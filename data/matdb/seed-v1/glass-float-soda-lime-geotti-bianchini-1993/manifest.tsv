@@ -1,0 +1,9 @@
+frankensim.matdb-manifest.v3
+pack_id	glass-float-soda-lime-geotti-bianchini-1993
+redistribution	permitted	Selected numbers converted to SI, with original notes. CC BY 3.0 DE, https://creativecommons.org/licenses/by/3.0/de/
+citation	Geotti-Bianchini, F. and Lohrengel, J. (1993), Thermal conductivity of float glass at room temperature, Glastechnische Berichte 66 (2), 25-29, Tables 1 and 2, https://doi.org/10.34657/14011
+license	CC BY 3.0 DE (https://creativecommons.org/licenses/by/3.0/de/)
+source	geotti-bianchini-lohrengel-1993	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	density	density	dimensional
+axis	temperature	temperature	absolute-temperature

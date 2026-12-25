@@ -1,0 +1,9 @@
+frankensim.matdb-source.v1
+observation	conductivity	Eleven soda-lime float glasses from eleven furnaces in five European countries: six clear, two bronze, two green, one grey	Table 1, p. 26: guarded hot plate at PTB Braunschweig, discs of 100 mm cut from plates 8 to 10 mm thick	Average of the eleven: 1.022, 1.069 and 1.108 W/(m K) at 10, 50 and 90 C; straight lines between them are at most 0.001 below a parabola through the three. The authors put the sum of statistical and systematic errors below 1.5 percent. The highest glass lies 1.1 to 1.2 percent above the average, the lowest 0.6 percent below. The 2.7 percent of this card is both together, formed here, so that it holds for one float glass of unknown make. Heat by conduction in the glass; colour does not matter below about 100 C.
+observation	density	The same eleven float glasses	Table 2, p. 26, at 20 C	Printed as a range, 2.480 to 2.518 g/cm3. The value here is its middle, formed here, and the uncertainty its half width, rounded up.
+curve	conductivity	conductivity	thermal_conductivity	temperature	K	W/m/K	283.15:1.022,323.15:1.069,363.15:1.108	linear
+uncertainty	conductivity	relative	0.027	1	not-given	-
+validity	conductivity	temperature	283.15	363.15	K
+scalar	density	density	density	2499	kg/m3	constant
+uncertainty	density	relative	0.008	1	not-given	-
+validity	density	temperature	293.15	293.15	K

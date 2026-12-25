@@ -5296,8 +5296,15 @@ authors state.
 
 The borosilicate glass is Corning code 7740, sold as Pyrex. In NIST SRD 81, 18
 measurements of 1959 to 1963 on pieces 25 mm thick lie 2 percent below to 8
-percent above the curve, 3 of 1980 lie 12 to 13 percent below it. Window glass
-is another glass: `pilkington-float-glass-reference` has its one value, at 25 C.
+percent above the curve, 3 of 1980 lie 12 to 13 percent below it.
+
+Window glass is another glass. Use
+[`glass-float-soda-lime-geotti-bianchini-1993`](glass-float-soda-lime-geotti-bianchini-1993/manifest.tsv)
+for it: 1.022 W/(m K) at 10 C, 1.069 at 50 C and 1.108 at 90 C, the average of
+eleven float glasses from eleven European furnaces, clear and coloured, with 2.7
+percent for one glass of unknown make. The `pilkington-float-glass-reference`
+bundle holds a producer's single value at 25 C, 0.937, which is 10 percent lower.
+
 The beryllia is 99.5 percent pure and 98 percent dense; a less dense ceramic
 conducts less.
 
