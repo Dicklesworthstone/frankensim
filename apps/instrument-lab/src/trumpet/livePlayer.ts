@@ -11,6 +11,8 @@ export const BLOCK = 128, PROBES = 9
 export const PICTURE = 2 * BLOCK
 /** Frames between two notes of the pressure in the tube, at least a dozen in every vibration. */
 export const SNAP = 4
+/** Frames of the player at rest that are shown before the first key: as many as a view needs to see that nothing vibrates. */
+export const STILL = 7 * PICTURE
 /** What a picture holds besides: the controls as the body delivered them, and the body. */
 export const DRIVES = 11, LIMBS = 11 + 6 * 3
 /** Pa at full scale, as in the recital. */

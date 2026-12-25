@@ -3,7 +3,7 @@
 import type {Bore} from "./model";
 import {PICTURE,PROBES,RATE,SNAP,DRIVES,LIMBS} from "./livePlayer.ts";
 import type {Seen} from "./liveWind";
-import {TIP,type Note,type Source,type Take,type Vibration} from "./take.ts";
+import {BODY,TIP,type Note,type Source,type Take,type Vibration} from "./take.ts";
 
 /** Seconds that stay, a whole number of pictures. */
 export const KEPT=6;
@@ -60,6 +60,8 @@ export class LiveTake implements Source{
     }
     this.end=frame+PICTURE;this.first=Math.max(this.first,this.end-FRAMES);
     const row=this.made++%PICTURES;this.limbs.set(body,row*LIMBS);this.drives.set(drive,row*DRIVES);
+    // The engine counts the pistons as the air meets them, from the third valve; the views count the fingers from the index.
+    for(let i=0,a=BODY.finger,n=(LIMBS-a)/3;i<3;i++)this.limbs.set(body.subarray(a+i*n,a+(i+1)*n),row*LIMBS+a+(2-i)*n);
     this.from=Math.max(this.from,this.made-PICTURES+1);
     this.revision++;
   }

@@ -4,7 +4,7 @@
 //
 // The engine's own frames are the clock. A key takes effect a fixed time after it was pressed, the
 // length of the queue, whatever block is being solved: two keys 11 ms apart are heard 11 ms apart.
-import {LivePlayer, BLOCK, DRIVES, FULL_SCALE_PA, LIMBS, PICTURE, PROBES, RATE, SNAP, type Ask} from './livePlayer'
+import {LivePlayer, BLOCK, DRIVES, FULL_SCALE_PA, LIMBS, PICTURE, PROBES, RATE, SNAP, STILL, type Ask} from './livePlayer'
 
 type Engine = {
   memory: WebAssembly.Memory
@@ -79,8 +79,7 @@ function block(x: Engine) {
   const wide = nodes + walls, air = new Int16Array(BLOCK / SNAP * wide), noted = held(Float32Array, x, x.seen(), air.length)
   for (let i = 0; i < air.length; i++) air[i] = Math.max(-32767, Math.min(32767, Math.round(i % wide < nodes ? noted[i]! : 1000 * noted[i]!)))
   picture.push({probes: out, air})
-  sink!.postMessage({type: 'audio', channels: [sound]}, [sound.buffer])
-  sent += BLOCK
+  if (awake) { sink!.postMessage({type: 'audio', channels: [sound]}, [sound.buffer]); sent += BLOCK }
   if (picture.length * BLOCK < PICTURE) return
   const probes = new Float32Array(PICTURE * PROBES), whole = new Int16Array(PICTURE / SNAP * wide)
   picture.forEach((p, i) => { probes.set(p.probes, i * p.probes.length); whole.set(p.air, i * p.air.length) })
@@ -158,6 +157,8 @@ function start({module, card, linear, sink: port}: Start) {
 function watch(x: Engine, wanted: {nodes: Uint32Array, walls: number}) {
   nodes = wanted.nodes.length; walls = wanted.walls; picture = []
   held(Uint32Array, x, x.watch(nodes, SNAP), nodes).set(wanted.nodes)
+  // Every view shows the player at rest until the first key.
+  if (!awake) for (let i = 0; i < STILL; i += BLOCK) block(x)
 }
 
 self.onmessage = ({data}: MessageEvent<ToWind>) => {

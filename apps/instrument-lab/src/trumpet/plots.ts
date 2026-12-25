@@ -238,7 +238,7 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
   // The same vibration in time, at the cup, after the valves and at the bell.
   const spots=[["In the cup",4],["After the valves",.45*r.length],["Bell throat",r.length-130]] as const,gapX=narrow?14:30,sw=(W-2*gapX)/3,sy=h-small-14;
   spots.forEach(([name,x],i)=>{
-    const q=r.path.reduce((a,b)=>abs(b.x-x)<abs(a.x-x)?b:a),left=m.l+i*(sw+gapX),N=120;let peak=1;
+    const q=r.path.reduce((a,b)=>abs(b.x-x)<abs(a.x-x)?b:a),left=m.l+i*(sw+gapX),N=120;let peak=20;
     for(let j=0;j<N;j++)peak=max(peak,abs(v.air(j/N,q.place)),ghost?abs(ghost.air(j/N,q.place)):0);
     // How long the steepest front would take for the whole swing, ms.
     const front=(k:Vibration)=>{let most=1e-9,hi=-1e9,lo=1e9;for(let j=0;j<24;j++){const p=k.air(j/24,q.place);most=max(most,k.air((j+1)/24,q.place)-p);hi=max(hi,p);lo=min(lo,p);}return(hi-lo)/most*k.period/24/48;};
@@ -249,6 +249,7 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
     line(c,ink.high,1.9,curve(v));
     c.beginPath();c.arc(SX(phase-Math.floor(phase)),SY(v.air(phase,q.place)),3.2,0,TAU);c.fillStyle=ink.text;c.fill();
     text(c,name,left,sy+4,ink.text,narrow?10:12);
+    if(v.peak<150)return;
     text(c,`front ${front(v).toFixed(2)} ms`,left+sw,narrow?sy+17:sy+4,ink.dim,10,"right",MONO);
     if(ghost&&!narrow)text(c,`${front(ghost).toFixed(2)} ms`,left+sw,sy+18,ink.ghost,10,"right",MONO);
   });

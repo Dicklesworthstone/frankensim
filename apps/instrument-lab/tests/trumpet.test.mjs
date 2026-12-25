@@ -10,10 +10,10 @@ import * as T from "three";
 import worker from "../cloudflare/trumpet.mjs";
 import { quickNormals, softNormals } from "../src/anatomy/softNormals.ts";
 import { harmonic, size, splitWaves } from "../src/ductWaves.ts";
-import { DRIVES, LIMBS, LivePlayer, PICTURE, PROBES, RATE, ROW, SNAP } from "../src/trumpet/livePlayer.ts";
+import { DRIVES, LIMBS, LivePlayer, PICTURE, PROBES, RATE, ROW, SNAP, STILL } from "../src/trumpet/livePlayer.ts";
 import { KEPT, LiveTake, placesOf } from "../src/trumpet/liveTake.ts";
 import { radiusAt, readBore } from "../src/trumpet/model.ts";
-import { TIP } from "../src/trumpet/take.ts";
+import { BODY, TIP } from "../src/trumpet/take.ts";
 
 test("G1 · an engine's tone in an exhaust pipe is told apart into the wave that leaves and the one that returns", () => {
   // Any two waves, built from their own formula, in a pipe of 44 mm at 400 C; then the same pressures rounded to 15 Pa.
@@ -111,6 +111,14 @@ test("G1 · six seconds of a running engine are read back sample for sample, als
     probes: Float32Array.from({ length: PICTURE * PROBES }, (_, i) => i % PROBES === 4 ? opening(frame + Math.floor(i / PROBES)) : 0),
     air: Int16Array.from({ length: PICTURE / SNAP * 4 }, (_, i) => 1000 * Math.sin(phase(frame + SNAP * Math.floor(i / 4) + SNAP - 1) - i % 4)),
   });
+  // The player at rest, some time after the engine began, is enough for every view.
+  for (let at = 9600; at < 9600 + STILL; at += PICTURE) {
+    assert.equal(take.vibration(take.end - 1), undefined);
+    take.add({ ...picture(at), probes: new Float32Array(PICTURE * PROBES), air: new Int16Array(PICTURE / SNAP * 4) });
+  }
+  assert.equal(take.end, 9600 + STILL);
+  assert.equal(take.vibration(take.end - 1).air(.4, 1), 0);
+  assert.equal(take.controls(take.end - 1)[0], -(9600 + 6 * PICTURE));
   let frame = 0;
   for (; frame < 1.5 * shelf; frame += PICTURE) take.add(picture(frame));
   assert.equal(take.end, frame);
@@ -127,8 +135,9 @@ test("G1 · six seconds of a running engine are read back sample for sample, als
   assert.ok(Math.abs(v.bell(.31, 0) - Math.sin(phase(v.start + .31 * v.period) - 3)) < .006, "the solved shape of the bell");
   assert.equal(v.bell(.31, 1), 0, "a shape the engine leaves out stays at rest");
   assert.ok(Math.abs(take.controls(frame - PICTURE / 2 - 1)[0] + frame - 1.5 * PICTURE) < 1e-3, "halfway between two pictures");
-  // After a pause nothing from before it may be joined to what comes.
-  take.add(picture(frame + 10 * PICTURE));
+  // After a pause nothing from before it may be joined to what comes. The engine's first piston is the third valve, whose finger is the last.
+  take.add({ ...picture(frame + 10 * PICTURE), body: Float32Array.from({ length: LIMBS }, (_, i) => i) });
+  assert.deepEqual([...take.body(take.end - 1)], [...Array(BODY.finger).keys(), ...[2, 1, 0].flatMap(k => [0, 1, 2, 3, 4, 5].map(j => BODY.finger + 6 * k + j))]);
   assert.equal(take.history(TIP.gap, frame + 10 * PICTURE + 5, 10), undefined);
   assert.equal(take.vibration(frame + 11 * PICTURE - 1), undefined);
 });

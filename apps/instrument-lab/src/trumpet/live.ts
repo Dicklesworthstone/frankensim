@@ -263,7 +263,8 @@ export async function playLive(o:Setup){
     /** Engine frame that is heard now, or the one held still. */
     get frame(){
       if(!take)return 0;
-      const now=clock.frame+(context.currentTime-clock.time-(context.outputLatency||0))*RATE;
+      // An engine at rest has no clock: everything it has solved has been heard.
+      const now=asleep?take.end-1:clock.frame+(context.currentTime-clock.time-(context.outputLatency||0))*RATE;
       return frozen>=0?frozen:Math.max(0,Math.min(take.end-1,now));
     },
     /** Hold the picture still at an engine frame that is still kept. The next note lets it run again. */
