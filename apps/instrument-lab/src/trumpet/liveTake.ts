@@ -16,7 +16,9 @@ PROBE[TIP.mouth]=2;PROBE[TIP.cup]=1;PROBE[TIP.out]=3;PROBE[TIP.gap]=4;PROBE[TIP.
 
 /** The engine's nodes to look at, with the names and places the views know: at most about 140, spread evenly over every duct. */
 export function placesOf(bore:Bore,ranges:ArrayLike<number>):{nodes:Uint32Array;places:Take["places"]}{
-  // Built in this order: the lungs, the airway, the pocket behind the lips, the chain's ducts, the loops in the order the air meets them.
+  // Built in this order: the lungs, the airway, the pocket behind the lips, the chain's ducts, then the loops in the order the air
+  // meets them, each with the passages of its piston behind it.
+  const loop=3+bore.parts.length,each=(ranges.length/2-loop)/bore.loops.length;
   const range=(i:number)=>[ranges[2*i]!,ranges[2*i+1]!] as const,nodes:number[]=[],places:Take["places"]=[];
   const add=(part:string,[from,to]:readonly[number,number],[a,b]:readonly[number,number],apart:number)=>{
     const cells=to-from-1,count=Math.max(1,Math.min(cells,Math.ceil((b-a)/apart)));
@@ -24,7 +26,7 @@ export function placesOf(bore:Bore,ranges:ArrayLike<number>):{nodes:Uint32Array;
   };
   const ends=(s:readonly(readonly[number,number])[])=>[s[0]![0],s.at(-1)![0]] as const;
   bore.parts.forEach((st,i)=>add("chain",range(3+i),ends(st),14));
-  [2,1,0].forEach((valve,i)=>add("loop"+(valve+1),range(3+bore.parts.length+i),ends(bore.loops[valve]!),[16,8,24][valve]!));
+  [2,1,0].forEach((valve,i)=>add("loop"+(valve+1),range(loop+each*i),ends(bore.loops[valve]!),[16,8,24][valve]!));
   add("tract",range(1),ends(bore.tract),33);
   return{nodes:Uint32Array.from(nodes),places};
 }

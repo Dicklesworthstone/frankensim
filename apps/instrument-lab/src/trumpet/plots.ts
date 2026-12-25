@@ -205,10 +205,12 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
   for(let i=r.path.length-1;i>=0;i--)c.lineTo(X(r.path[i]!.x),ty+fat(r.path[i]!.radius));
   c.closePath();c.fillStyle=wash;c.fill();
   for(const s of [1,-1])line(c,ink.metal,1.6,()=>r.path.forEach((p,i)=>{const y=ty+s*fat(p.radius);if(i)c.lineTo(X(p.x),y);else c.moveTo(X(p.x),y);}));
-  for(const l of r.loops){
+  // Where neighbouring names would run into each other, the first keeps its word and the others are numbers.
+  const mids=r.loops.map(l=>X(.5*(l.from+l.to))),crowded=mids.some((x,i)=>i>0&&x-mids[i-1]!<46);
+  r.loops.forEach((l,i)=>{
     line(c,ink.brass,2,()=>{c.moveTo(X(l.from),ty-tubeH/2-5);c.lineTo(X(l.to),ty-tubeH/2-5);});
-    text(c,`Valve ${l.valve}`,X(.5*(l.from+l.to)),ty-tubeH/2-14,ink.brass,11,"center");
-  }
+    text(c,crowded&&i?String(l.valve):`Valve ${l.valve}`,mids[i]!,ty-tubeH/2-14,ink.brass,11,"center");
+  });
   text(c,"Lips",m.l,ty+tubeH/2+12,ink.dim,11);text(c,`Bell rim, ${(r.length/1000).toFixed(2)} m`,w-m.r,ty+tubeH/2+12,ink.dim,11,"right");
   // Pressure against distance.
   const top=ty+tubeH/2+(narrow?26:34),bottom=h-small-(narrow?44:58),H=max(60,bottom-top),y0=top+H/2,Y=(p:number)=>y0-H/2*max(-1.05,min(1.05,p/scale));
@@ -240,7 +242,7 @@ export function tubeView(c:C,w:number,h:number,r:ReturnType<typeof route>,v:Vibr
     for(let j=0;j<N;j++)peak=max(peak,abs(v.air(j/N,q.place)),ghost?abs(ghost.air(j/N,q.place)):0);
     // How long the steepest front would take for the whole swing, ms.
     const front=(k:Vibration)=>{let most=1e-9,hi=-1e9,lo=1e9;for(let j=0;j<24;j++){const p=k.air(j/24,q.place);most=max(most,k.air((j+1)/24,q.place)-p);hi=max(hi,p);lo=min(lo,p);}return(hi-lo)/most*k.period/24/48;};
-    const sy0=sy+18+(small-30)/2,SY=(p:number)=>sy0-(small-34)/2*p/peak,SX=(u:number)=>left+sw*u;
+    const sy0=sy+(narrow?25:18)+(small-30)/2,SY=(p:number)=>sy0-(small-34)/2*p/peak,SX=(u:number)=>left+sw*u;
     line(c,ink.faint,1,()=>{c.moveTo(left,sy0);c.lineTo(left+sw,sy0);});
     const curve=(k:Vibration)=>()=>{for(let j=0;j<=N;j++){const y=SY(k.air(j/N,q.place));if(j)c.lineTo(SX(j/N),y);else c.moveTo(SX(0),y);}};
     if(ghost)line(c,ink.ghost,1.4,curve(ghost),[4,4]);

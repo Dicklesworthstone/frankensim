@@ -155,15 +155,19 @@ test("G3 · however close two keys fall, the newer one is blown, and no tap is l
 
 test("G1 · the places shown reach both ends of every duct", () => {
   const line = (from, to) => [[from, 5], [to, 5]], parts = [line(0, 689), line(691, 722), line(724, 755), line(757, 1378)], loops = [line(0, 172), line(0, 82), line(0, 266)], tract = line(-170, 0);
-  const cells = [40, 60, 6, 230, 12, 12, 210, 88, 28, 58], ranges = []; let at = 0;
-  for (const n of cells) { ranges.push(at, at + n); at += n; }
-  const { nodes, places } = placesOf({ parts, loops, tract }, ranges), drawn = [[1, tract, "tract"], ...parts.map((s, i) => [3 + i, s, "chain"]), ...[2, 1, 0].map((v, i) => [7 + i, loops[v], "loop" + (v + 1)])];
-  assert.ok(nodes.length === places.length && nodes.length <= 150, `${nodes.length} places`);
-  for (const [i, ends, name] of drawn) {
-    const own = [...nodes].map((n, k) => [n, places[k]]).filter(([n]) => n >= ranges[2 * i] && n < ranges[2 * i + 1]);
-    assert.deepEqual([own[0][0], own.at(-1)[0]], [ranges[2 * i], ranges[2 * i + 1] - 1]);
-    assert.deepEqual([own[0][1], own.at(-1)[1]], [[name, ends[0][0]], [name, ends.at(-1)[0]]]);
-    for (let k = 1; k < own.length; k++) assert.ok(own[k][0] > own[k - 1][0] && own[k][1][1] > own[k - 1][1][1]);
+  // The engine builds every loop with the passages of its piston behind it: three in the trumpet, none in a plain valve.
+  for (const passages of [[7, 7, 7], []]) {
+    const cells = [1, 70, 1, 289, 7, 7, 262, ...[107, 28, 67].flatMap((n) => [n, ...passages])], ranges = [], each = 1 + passages.length; let at = 0;
+    for (const n of cells) { ranges.push(at, at + n); at += n; }
+    const { nodes, places } = placesOf({ parts, loops, tract }, ranges), drawn = [[1, tract, "tract"], ...parts.map((s, i) => [3 + i, s, "chain"]), ...[2, 1, 0].map((v, i) => [7 + each * i, loops[v], "loop" + (v + 1)])];
+    assert.ok(nodes.length === places.length && nodes.length <= 150, `${nodes.length} places`);
+    for (const [i, ends, name] of drawn) {
+      const own = [...nodes].map((n, k) => [n, places[k]]).filter(([n]) => n >= ranges[2 * i] && n < ranges[2 * i + 1]);
+      assert.ok(own.length > 1, `${name} is not looked at`);
+      assert.deepEqual([own[0][0], own.at(-1)[0]], [ranges[2 * i], ranges[2 * i + 1] - 1]);
+      assert.deepEqual([own[0][1], own.at(-1)[1]], [[name, ends[0][0]], [name, ends.at(-1)[0]]]);
+      for (let k = 1; k < own.length; k++) assert.ok(own[k][0] > own[k - 1][0] && own[k][1][1] > own[k - 1][1][1]);
+    }
   }
 });
 
