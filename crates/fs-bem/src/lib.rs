@@ -296,6 +296,8 @@ pub mod radiation_bake;
 pub mod radiation_policy;
 /// Work-conjugate P1/P0 radiation for reciprocal acoustic feedback.
 pub mod reciprocal_radiation;
+/// Exterior loads of a closed surface of revolution, one angular order at a time.
+pub mod revolved_radiation;
 /// Generic coarse 3-D BEM potential-flow screening presets and interference cache.
 pub mod screen;
 pub mod wake2d;

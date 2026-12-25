@@ -44,6 +44,30 @@ volume to the regular polygon prism and verify the existing floor-image
 orientation and frequency bounds. This supplies no guarantee of acoustic
 accuracy from geometry alone.
 
+## A vibrating body of revolution (`revolved_radiation`)
+
+`RevolvedBody::new(outline, highest_k, refinement)` takes the half outline of
+a closed body, (radius, height) in metres, from the lower end of the axis to
+the upper one. `loads(k, motions)` returns, for each angular order,
+`int shape_r p_s dS / (rho c)` in square metres between the normal
+velocities given at its nodes: one end of a can, a bell, a buoy, a film over
+a tube. The time factor is `exp(-i w t)`, so a moved mass is a negative
+imaginary part. The surface equation is solved on the outline together with
+zero pressure at points inside (Schenck's CHIEF), in the least-squares
+sense. The resistance is found from the surface and from the far field; a
+frequency at which the two disagree is refused, and so are an outline that
+is open or runs the wrong way round, a wavenumber above the declared one,
+and more unknowns than `MAX_NODES`.
+
+G1: a sphere meets the exact spherical waves, also at the resonances of its
+inside, and a small can with a moving end is a point source. G3: the two ends
+of a can answer each other alike, the power that leaves arrives far away, and
+a finer outline changes little. A uniform pressure at `k a = pi` satisfies
+the surface equation of a sphere and is refused only by the points inside.
+No claim: an open body, a floor or a second body nearby, losses in the gas,
+motion along the surface. `examples/revolved_head_radiation.rs` tabulates the
+shapes of a stretched film over one end of a closed cylinder.
+
 ## Forward and reverse boundary pressures
 
 `helmholtz::bc::incident::UniformVolumePort` distributes a coherent

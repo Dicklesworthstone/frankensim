@@ -2889,7 +2889,7 @@ fn legendre_pair(n: usize, x: f64) -> (f64, f64) {
 /// refined by a fixed number of Newton steps (deterministic; converges
 /// to machine precision well inside the budget for every degree the
 /// [`MAX_SH_DEGREE`] cap admits).
-fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
+pub(crate) fn gauss_legendre(n: usize) -> (Vec<f64>, Vec<f64>) {
     let mut nodes = vec![0.0; n];
     let mut weights = vec![0.0; n];
     for i in 0..n {
