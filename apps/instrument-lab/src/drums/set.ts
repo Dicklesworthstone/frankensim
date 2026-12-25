@@ -5,7 +5,7 @@ import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type {KitField} from "../live/mix";
 import {alongWire,wireRow} from "./surface";
-import {assemble,bar,drawing,group,line,material,mesh,peg,tau,up,v} from "../steinwayCraft";
+import {assemble,bar,box,drawing,group,line,material,mesh,peg,section,tau,up,v} from "../steinwayCraft";
 import geometry from "./geometry.json";
 import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
 import {Section,type Hollow} from "./air";
@@ -318,15 +318,18 @@ function drum(parent:T.Object3D,m:Finishes,which:"kick"|"snare"|"tom-12"|"tom-14
   const reso=surface(g,kick?front(m):m.clear,R,0,()=>-D);
   const hardware=assemble(g,h=>{
     for(const s of [0,1]){
-      const y=(q:number)=>s?-D-q:q;
+      // The lower hoop mirrors the upper one, so its outline is walked the other way round to face outwards too.
+      const y=(q:number)=>s?-D-q:q,faced=(outline:number[][])=>s?outline.reverse():outline;
       if(kick){
         lathe(h,m.collar,[[R,y(0)],[R+.002,y(-.004)],[R+.0024,y(-.017)]]);
-        lathe(h,m.hoopWood,[[R+.003,y(-.016)],[R+.017,y(-.016)],[R+.0195,y(-.012)],[R+.0195,y(.018)],[R+.017,y(.022)],[R+.0055,y(.022)],[R+.003,y(.018)],[R+.003,y(-.016)]],128);
+        lathe(h,m.hoopWood,faced([[R+.003,y(-.016)],[R+.017,y(-.016)],[R+.0195,y(-.012)],[R+.0195,y(.018)],[R+.017,y(.022)],[R+.0055,y(.022)],[R+.003,y(.018)],[R+.003,y(-.016)]]),128);
       }else{
         lathe(h,m.collar,[[R,y(0)],[R+.0022,y(-.004)],[R+.0026,y(-.012)]]);
         // A flanged hoop: the band around the film's hoop, then the lip the rim shots land on.
-        lathe(h,m.chrome,[[R+.0032,y(-.024)],[R+.0145,y(-.0235)],[R+.0145,y(-.0215)],[R+.0052,y(-.021)],[R+.0052,y(.0105)],
-          [R+.0085,y(.0128)],[R+.0088,y(.0142)],[R+.0066,y(.0146)],[R+.0034,y(.0118)],[R+.0032,y(-.024)]],128);
+        const hoop=faced([[R+.0032,y(-.024)],[R+.0145,y(-.0235)],[R+.0145,y(-.0215)],[R+.0052,y(-.021)],[R+.0052,y(.0105)],
+          [R+.0085,y(.0128)],[R+.0088,y(.0142)],[R+.0066,y(.0146)],[R+.0034,y(.0118)],[R+.0032,y(-.024)]]);
+        if(which==="snare"&&s)gatedHoop(h,m,hoop,R,D);
+        else lathe(h,m.chrome,hoop,128);
       }
     }
     for(let i=0;i<lugs;i++){
@@ -385,6 +388,58 @@ function front(m:Finishes){
     clearcoat:.5,clearcoatRoughness:.16}),()=>{const etched=m.foil().clone();etched.map=drawn(["#ffffff","#8d6a35","#5c431d"]);return etched;});
 }
 
+type Outline=number[][];
+
+/** The snare's lower hoop, cut away where the wires leave the drum on their way to the strainer and to the butt plate. */
+function gatedHoop(h:T.Group,m:Finishes,hoop:Outline,R:number,D:number){
+  const half=Math.asin(.0495/(R+.0088)),y=(q:number)=>-D+q;
+  const left=[[R+.0032,y(.005)],[R+.0052,y(.005)],[R+.0052,y(.021)],[R+.0145,y(.0215)],[R+.0145,y(.0235)],[R+.0032,y(.024)],[R+.0032,y(.005)]];
+  const face=(angle:number,end:boolean)=>{
+    const f=end?-1:1,item=mesh(h,new T.ShapeGeometry(new T.Shape(hoop.map(([r,q])=>new T.Vector2(f*r!,q!)))),m.chrome);
+    item.rotation.y=angle-Math.PI/2+(end?Math.PI:0);
+  };
+  for(const gate of [.25*tau,.75*tau]){
+    lathe(h,m.chrome,left,14,gate-half,2*half);
+    lathe(h,m.chrome,hoop,56,gate+half,tau/2-2*half);
+    face(gate+half,false);face(gate+tau/2-half,true);
+  }
+}
+
+/** A flat strap that follows a line drawn in the plane across the drum. */
+function strap(h:T.Group,mat:T.Material,path:number[][],width:number,thick:number){
+  const c=new T.SplineCurve(path.map(([x,y])=>new T.Vector2(x!,y!))).getPoints(36);
+  const out=c.map((_,i)=>{const a=c[Math.max(0,i-1)]!,b=c[Math.min(c.length-1,i+1)]!;return new T.Vector2(a.y-b.y,b.x-a.x).setLength(thick/2);});
+  const geo=new T.ExtrudeGeometry(new T.Shape([...c.map((p,i)=>p.clone().add(out[i]!)),...c.map((p,i)=>p.clone().sub(out[i]!)).reverse()]),{depth:width,bevelEnabled:false});
+  geo.translate(0,0,-width/2);
+  return mesh(h,geo,mat);
+}
+
+/** What holds one end of the wires to the shell: a plate that only clamps the strap, or the strainer, whose lever drops them. */
+function wireHolder(h:T.Group,m:Finishes,s:number,lever:boolean,D:number){
+  const O=geometry.drums.snare.radius-.0012,x=(q:number)=>s*(O+q),y=(q:number)=>-D+q;
+  const screw=(q:number,at:number,z:number,r=.0031)=>{
+    peg(h,m.chrome,v(x(q-.0006),y(at),z),v(x(q+.0019),y(at),z),r,r*.84,20);
+    peg(h,m.frame,v(x(q+.0015),y(at),z),v(x(q+.0021),y(at),z),r*.46,r*.46,6);
+  };
+  const tall=lever?.070:.033,middle=.029+tall/2;
+  box(h,m.chrome,x(.0014),y(middle),0,.0042,tall,.034,.0012);
+  for(const z of lever?[0]:[-.0115,.0115])screw(.0035,.029+tall-.0055,z);
+  // The strap is pinched between two plates.
+  box(h,m.steel,x(.0196),y(.0375),0,.0026,.017,.028,.0006);
+  box(h,m.chrome,x(.0230),y(.0375),0,.0026,.017,.028,.0010);
+  for(const z of [-.0085,.0085])screw(.0243,.0375,z);
+  strap(h,m.rubber,[[x(.0074),-D-.0047],[x(.0150),-D-.0047],[x(.0192),y(-.0005)],[x(.0211),y(.010)],[x(.0213),y(.022)],[x(.0213),y(.049)]],.022,.0008);
+  if(!lever){box(h,m.chrome,x(.0105),y(.0395),0,.017,.019,.027,.0025);return;}
+  box(h,m.chrome,x(.0105),y(.064),0,.017,.037,.024,.003);
+  // The slide that the lever lifts, and the knurled wheel that sets how far.
+  box(h,m.steel,x(.0150),y(.0415),0,.0074,.021,.016,.0008);
+  peg(h,m.chrome,v(x(.0105),y(.080),0),v(x(.0105),y(.0968),0),.0023,.0023,14);
+  section(h,m.chrome,Array.from({length:72},(_,i)=>{const a=tau*i/72,r=i%2?.0079:.0073;return[x(.0105)+r*Math.cos(a),r*Math.sin(a)];}),y(.0846),.0085,.0006);
+  peg(h,m.chrome,v(x(.0140),y(.066),-.0162),v(x(.0140),y(.066),.0162),.0032,.0032,20);
+  for(const z of [-.0138,.0138])box(h,m.chrome,x(.0195),y(.083),z,.0085,.0437,.0024,.0008).rotation.z=-s*.313;
+  box(h,m.chrome,x(.0278),y(.1115),0,.0036,.034,.030,.0015).rotation.z=-s*.185;
+}
+
 function snareWires(g:T.Object3D,m:Finishes,D:number){
   const w=geometry.drums.snare.wires,root=group(g),y=-D-.0018;
   // Each strand is a coil a millimetre or so across: a fine screw thread is enough at this scale.
@@ -424,17 +479,14 @@ function snareWires(g:T.Object3D,m:Finishes,D:number){
     pos.needsUpdate=true;color.needsUpdate=true;updateNormals();
   };
   assemble(root,h=>{
-    const half=w.strands*w.spacing/2+.004;
+    // Every strand is soldered to a thin plate at each end, just clear of the film.
+    const half=w.strands*w.spacing/2+.004,q=w.length/2;
     for(const s of [-1,1]){
-      bar(h,m.chrome,v(s*(w.length/2+.004),y-.0004,-half),v(s*(w.length/2+.004),y-.0004,half),.012,.0016,.0004);
-      // A woven strap ties the wires to the strainer. Bare metal here would flash like a mirror.
-      bar(h,m.rubber,v(s*(w.length/2+.004),y+.0002,0),v(s*(w.length/2+.012),-D+.03,0),.022,.0008,.0002);
+      box(h,m.chrome,s*(q-.0015),y-.0017,0,.014,.0014,2*half,.0004);
+      box(h,m.steel,s*(q-.0035),y-.0036,0,.005,.0009,.024,.0002);
     }
-    // The strainer that lifts the wires away from the film.
-    const R=geometry.drums.snare.radius;
-    bar(h,m.chrome,v(-R-.012,-D+.052,0),v(-R-.012,-D+.012,0),.026,.017,.003);
-    bar(h,m.chrome,v(-R-.024,-D+.03,.008),v(-R-.026,-D+.085,.008),.009,.005,.0015);
-    bar(h,m.chrome,v(R+.011,-D+.046,0),v(R+.011,-D+.014,0),.024,.013,.003);
+    wireHolder(h,m,-1,true,D);
+    wireHolder(h,m,1,false,D);
   });
   return {root,strands,set};
 }
@@ -640,7 +692,8 @@ export function buildSet(parent:T.Object3D){
     peg(h,m.chrome,v(centre.x,.32,centre.z),centre.clone().add(v(0,-.012,0)),.0095,.0095,20);
     peg(h,m.steel,centre.clone().add(v(0,-.02,0)),centre.clone().add(v(0,.006,0)),.018,.018,20);
     for(let i=0;i<3;i++){
-      const a=.95+tau*i/3,arm=v(Math.cos(a),0,Math.sin(a)).applyQuaternion(new T.Quaternion().setFromUnitVectors(up,s.normal));
+      // The arms take the hoop beside its lugs and leave the wires' two gates free.
+      const a=tau*4/15+tau*i/3,arm=v(Math.cos(a),0,Math.sin(a)).applyQuaternion(new T.Quaternion().setFromUnitVectors(up,s.normal));
       const out=centre.clone().addScaledVector(arm,d.radius+.019);
       peg(h,m.chrome,centre,out,.0052,.0052,12);
       peg(h,m.chrome,out,out.clone().addScaledVector(s.normal,.058),.0048,.0048,12);
