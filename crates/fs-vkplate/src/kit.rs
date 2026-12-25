@@ -16,7 +16,6 @@ pub use crate::cylinder::{
 use crate::cylinder::cylinder_port_shape;
 use crate::kit_card;
 use crate::materials::KitMaterials;
-use fs_material::state_point::IsotropicElasticStatePoint;
 
 pub const OUT_RATE: f64 = 48_000.0;
 
@@ -36,6 +35,7 @@ pub static CUSN8: LazyLock<(f64, f64, f64)> = LazyLock::new(|| kit_card::shipped
 
 pub struct Piece {
     pub instrument: Instrument,
+    /// Steps per output frame; 0 for a clock slower than the output ([`slow_clock`]), which only a [`crate::live::Live`] reads.
     pub oversample: usize,
     /// Seconds of simulation to discard at the start (the snare wires' load coming on, hi-hat closing).
     pub settle: f64,
@@ -131,6 +131,23 @@ pub struct DrumSpec {
     /// dashpot when a pillow is given; `build_drum` refuses the two together. None leaves the
     /// render untouched.
     pub pillow: Option<crate::pillow::Pillow>,
+    /// Card route only: the load the strainer presses each strand against the head with [N/m], a setting of
+    /// whoever plays. None keeps the card's declared estimate.
+    pub strand_load_per_m: Option<f64>,
+    /// Card route only: the tension the strainer holds each strand at [N]. None keeps the card's declared estimate.
+    pub strand_tension_n: Option<f64>,
+    /// Whether a strand thrown off the head pulls back harder the further it bows, as a spring between two
+    /// ends that stay where they are ([`crate::coil::CoilWire::stretch_n`]).
+    pub strands_stretch: bool,
+    /// The tensions its player has given the struck head and the other one [N/m]; None keeps the card's.
+    pub head_tensions: Option<[f64; 2]>,
+    /// Card route only: another solid its heads and wires are drawn from, at the cards' thickness.
+    pub thin_parts: Option<crate::materials::ThinSolid>,
+    /// Whether the heads load on the gas as on a body that stands free ([`crate::radiation::FREE_STANDING_TABLE`]),
+    /// where sound passes round the rim; otherwise as in a wide wall.
+    pub free_standing: bool,
+    /// Whether a head stretches where it slopes ([`Body::attach_held_stretch`]), or by one mean over all of it.
+    pub local_stretch: bool,
 }
 
 /// What the build needs for the heads' compact dipole radiation (`crate::RadDipole`).
@@ -230,10 +247,6 @@ pub(crate) fn hertz_stick(tip_radius: f64, e_target: f64, nu_target: f64) -> Law
     sphere_law(tip_radius, card.preset_hickory, (e_target, nu_target), card.fitted_stick_loss_s_m)
 }
 
-fn elastic_values(material: &IsotropicElasticStatePoint) -> (f64, f64, f64) {
-    (material.young_modulus_pa(), material.poisson_ratio(), material.density_kg_m3())
-}
-
 fn instrument(rate: f64, gas: GasState, materials: Option<&KitMaterials>) -> Result<Instrument, String> {
     match materials {
         Some(materials) => Instrument::with_materials(rate, gas, materials.clone()),
@@ -281,13 +294,16 @@ fn head_body(
         support: None,
         muffle: drum.muffle,
     };
-    match loss {
+    let mut head = match loss {
         FilmLoss::FittedT60 => Body::perforated_plate(name, &spec, cutouts),
         FilmLoss::Sourced(law, angle) => {
             Body::plate_impl(name, &spec, Some((law, angle)), false, None, cutouts)
         }
         FilmLoss::NoSurfaceLoss => Body::plate_impl(name, &spec, None, false, None, cutouts),
-    }
+    }?;
+    // A head with a hole keeps the mean law.
+    if drum.local_stretch && cutouts.is_empty() { head.attach_held_stretch(elastic.0 * t, elastic.1)?; }
+    Ok(head)
 }
 
 /// Lowest (0,1) membrane frequency of a head, ignoring air (for the radiation resistance).
@@ -378,8 +394,8 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
     let rate = OUT_RATE * s.oversample as f64;
     let mut ins = instrument(rate, gas, materials)?;
     let mylar = kit_card::shipped().mylar;
-    let primary = materials.map_or(mylar, |m| elastic_values(m.primary()));
-    let secondary = materials.map_or(mylar, |m| elastic_values(m.secondary()));
+    let primary = materials.map_or(mylar, |m| m.surface_elastic(0));
+    let secondary = materials.map_or(mylar, |m| m.surface_elastic(1));
     let mut notes = vec![s.provenance.to_string()];
     match materials.and_then(KitMaterials::film_loss_note) {
         Some(film) => notes.extend([film, crate::materials::EDGE_LOSS_STATED_UNKNOWN_RECEIPT.into()]),
@@ -441,7 +457,7 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
     // whatever the film-loss source. The viscous layer is always attached, so
     // the load retains every shape the grid resolves.
     if !matches!(batter_loss, FilmLoss::FittedT60) {
-        let table = crate::radiation::RadiationTable::shipped()?;
+        let table = crate::radiation::RadiationTable::around(s.free_standing)?;
         // (0,1) stays on the compact monopole below; the volume shapes (0,n>=2)
         // take the baffled load less the monopole's share (each receipt says so), and less the
         // dipole's own-head share when it is attached, or the shape would pay that part twice.
@@ -522,10 +538,14 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
         let (coil, contact) = match materials.and_then(|m| m.snare_wire().map(|steel| (m, steel))) {
             Some((m, steel)) => {
                 let c = CoilWire::new(&wr.coil, steel, &gas)?;
+                let (c, wire) = match m.thin_solid() {
+                    Some(solid) => (c.drawn_from(solid), (solid.young_pa, solid.poisson)),
+                    None => (c, steel.contact_solid()),
+                };
                 notes.extend(c.notes(tension)?);
                 let Law::Power { mu, .. } = wr.contact;
-                let film = (m.secondary().young_modulus_pa(), m.secondary().poisson_ratio());
-                let (law, note) = crate::coil::turn_contact(&wr.coil, steel, film, s.reso.thickness, s.grid, preload_per_m, mu)?;
+                let film = m.surface_elastic(1);
+                let (law, note) = crate::coil::turn_contact(&wr.coil, wire, (film.0, film.1), s.reso.thickness, s.grid, preload_per_m, mu)?;
                 notes.push(note);
                 (Some(c), law)
             }
@@ -552,6 +572,9 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
                 Some(c) => Body::coil(&name, n, h, copies * c.mass_per_m(), copies * tension, copies * c.bending_n_m2(), &|omega, share| c.decay_rate(omega, share), x0, y)?,
                 None => Body::string(&name, n, h, copies * mass_per_m, copies * tension, wr.t60, x0, y),
             };
+            if let (true, Some(c)) = (s.strands_stretch, &coil) {
+                wb.resist_stretch(copies * c.stretch_n() / ((n + 1) as f64 * h));
+            }
             wb.origin = [0.0, 0.0, -s.depth];
             for k in 0..n {
                 wb.bias[k] = -copies * preload_per_m * h; // toward the head (outward is +, the head is above)
@@ -642,6 +665,13 @@ fn drum_spec_from_card(name: &'static str, wires: Option<Wires>) -> DrumSpec {
         provenance: FITTED_DRUM_RECEIPT,
         head_dipole: None,
         pillow: None,
+        strand_load_per_m: None,
+        strand_tension_n: None,
+        strands_stretch: false,
+        head_tensions: None,
+        thin_parts: None,
+        free_standing: false,
+        local_stretch: false,
     }
 }
 
@@ -704,19 +734,25 @@ pub fn card_drum(preset: &DrumSpec) -> Result<DrumSpec, String> {
         .map(|&(_, p)| p)
         .ok_or_else(|| format!("card_drum: no provenance text for {:?}", preset.name))?;
     let mut s = DrumSpec { strike_xy: card.strike_xy, provenance, ..*preset };
-    s.batter.tension = card.batter_tension;
-    s.reso.tension = card.reso_tension;
+    let tensions = preset.head_tensions.unwrap_or([card.batter_tension, card.reso_tension]);
+    if !tensions.iter().all(|t| t.is_finite() && *t > 0.0) {
+        return Err(format!("card_drum: {:?} cannot have heads at {tensions:?} N/m", preset.name));
+    }
+    [s.batter.tension, s.reso.tension] = tensions;
     if preset.wires.is_some_and(|w| w.coil != crate::coil::CANOPUS_VINTAGE) {
         return Err(format!("card_drum: {:?} has wires of another coil than Canopus Vintage, whose strand count is the only one printed here", preset.name));
     }
     let card_wires = shipped.wires_card;
     s.wires = preset.wires.map(|w| Wires {
         strands: crate::coil::CANOPUS_VINTAGE_STRANDS,
-        tension: card_wires.tension,
-        preload_per_m: card_wires.preload_per_m,
+        tension: preset.strand_tension_n.unwrap_or(card_wires.tension),
+        preload_per_m: preset.strand_load_per_m.unwrap_or(card_wires.preload_per_m),
         contact: card_wires.contact,
         ..w
     });
+    if [preset.strand_load_per_m, preset.strand_tension_n].into_iter().flatten().any(|v| preset.wires.is_none() || !(v.is_finite() && v > 0.0)) {
+        return Err(format!("card_drum: a strand's load and tension must be positive and need strands, on {:?}", preset.name));
+    }
     if preset.pillow.is_some() && card_name != "kick 18x18" {
         return Err(format!("card_drum: a pillow is offered on the kick only, not on {:?}", preset.name));
     }
@@ -985,8 +1021,55 @@ neither)"),
     )
 }
 
+/// Steps per output frame that a solver may choose from.
+const SUBSTEPS: [usize; 10] = [1, 2, 3, 4, 6, 8, 12, 16, 24, 32];
+
+/// Steps per output frame and output frames per step of a solver at `rate` [Hz], one of which is 1; None for a
+/// clock that [`crate::live::Live`] cannot read at [`OUT_RATE`].
+#[must_use]
+pub fn clock_ratio(rate: f64) -> Option<(usize, usize)> {
+    let whole = |x: f64, most: f64| (x.fract() == 0.0 && (1.0..=most).contains(&x)).then_some(x as usize);
+    whole(rate / OUT_RATE, 32.0).map(|steps| (steps, 1)).or_else(|| whole(OUT_RATE / rate, 4.0).map(|frames| (1, frames)))
+}
+
+/// The multiples of `slowest_hz` that can be read at [`OUT_RATE`], as subdivisions for
+/// [`Instrument::select_substeps`]: whole fractions of the output rate first, then its multiples.
+#[must_use]
+pub fn clock_ladder(slowest_hz: f64) -> Vec<usize> {
+    match clock_ratio(slowest_hz) {
+        Some((_, frames)) if frames > 1 => (1..frames).filter(|n| frames % n == 0).chain(SUBSTEPS.map(|n| n * frames)).collect(),
+        _ => SUBSTEPS.to_vec(),
+    }
+}
+
+/// The first clock from `slowest_hz` up on its ladder that reaches `needed_hz` too.
+#[must_use]
+pub fn clock_from(slowest_hz: f64, needed_hz: f64) -> f64 {
+    clock_ladder(slowest_hz).into_iter().map(|n| slowest_hz * n as f64).find(|&hz| hz >= needed_hz).unwrap_or(slowest_hz)
+}
+
+/// Give a piece that has not started the slowest clock from `slowest_hz` up that its structure allows, where the
+/// builders start at the output rate. On a coarse grid nothing moves fast enough to need more.
+pub fn slow_clock(piece: &mut Piece, slowest_hz: f64) -> Result<(), String> {
+    let ins = &mut piece.instrument;
+    if ins.step_index != 0 || clock_ratio(slowest_hz).is_none() {
+        return Err(format!("a clock from {slowest_hz} Hz up is for a piece at rest, and must divide {OUT_RATE} Hz or be a multiple of it"));
+    }
+    if !ins.air_modes.is_empty() {
+        return Err("the enclosed waves and their wall layers are fitted to the clock they were attached on: choose the clock first".into());
+    }
+    ins.rate = slowest_hz;
+    ins.rate *= ins.select_substeps(slowest_hz, &clock_ladder(slowest_hz), 0.6)? as f64;
+    ins.validate_bending_loss_clock()?;
+    ins.validate_head_radiation()?;
+    if piece.settle > 0.0 { ins.load_from_rest(piece.settle); }
+    piece.oversample = (ins.rate / OUT_RATE) as usize;
+    piece.notes.push(format!("stepped at {} kHz", ins.rate / 1000.0));
+    Ok(())
+}
+
 fn pick_oversample(ins: &mut Instrument, max_ratio: f64) -> Result<usize, String> {
-    let os = ins.select_substeps(OUT_RATE, &[1, 2, 3, 4, 6, 8, 12, 16, 24, 32], max_ratio)?;
+    let os = ins.select_substeps(OUT_RATE, &SUBSTEPS, max_ratio)?;
     ins.rate = OUT_RATE * os as f64;
     Ok(os)
 }
@@ -1076,6 +1159,11 @@ pub fn cymbal_struck_by(c: &CymbalSpec, hits: &[(f64, f64, f64)], gas: GasState,
     Ok(piece)
 }
 
+/// The plate of a cymbal alone, as [`cymbal`] sets it up.
+pub fn cymbal_plate(c: &CymbalSpec) -> Result<Body, String> {
+    cymbal_body(c.name, c, c.elastic, None)
+}
+
 /// A cymbal's thickness at its free edge [m].
 pub fn edge_thickness(c: &CymbalSpec) -> f64 {
     bow_thickness(c, c.radius)
@@ -1083,7 +1171,7 @@ pub fn edge_thickness(c: &CymbalSpec) -> f64 {
 
 fn build_cymbal(c: &CymbalSpec, hits: &[(f64, f64, f64, f64)], gas: GasState, materials: Option<&KitMaterials>, iface: &CymbalInterface, striker: Option<Striker>) -> Result<Piece, String> {
     let mut ins = instrument(OUT_RATE, gas, materials)?;
-    let elastic = materials.map_or(c.elastic, |m| elastic_values(m.primary()));
+    let elastic = materials.map_or(c.elastic, |m| m.surface_elastic(0));
     let mut body = cymbal_body(c.name, c, elastic, materials.and_then(KitMaterials::primary_bending_loss))?;
     body.origin = [0.0, 0.0, 0.0];
     let n = body.n;
@@ -1281,8 +1369,8 @@ fn build_hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f64,
     bs.bow_rise = -bs.bow_rise;
     bs.bell_rise = -bs.bell_rise;
     let mut ins = instrument(OUT_RATE, gas, materials)?;
-    let primary = materials.map_or(ts.elastic, |m| elastic_values(m.primary()));
-    let secondary = materials.map_or(bs.elastic, |m| elastic_values(m.secondary()));
+    let primary = materials.map_or(ts.elastic, |m| m.surface_elastic(0));
+    let secondary = materials.map_or(bs.elastic, |m| m.surface_elastic(1));
     let mut top = cymbal_shell(ts.name, &ts, false, primary, materials.and_then(KitMaterials::primary_bending_loss))?;
     top.origin = [0.0, 0.0, 0.0];
     let mut bot = cymbal_shell(bs.name, &bs, false, secondary, materials.and_then(KitMaterials::secondary_bending_loss))?;
@@ -1527,13 +1615,14 @@ pub fn attach_skrodzka_2006_batter_damping(p: &mut Piece, spec: &DrumSpec) -> Re
 pub fn attach_viscoelastic_wires(p: &mut Piece, spec: &DrumSpec) -> Result<String, String> {
     let wr = spec.wires.ok_or_else(|| format!("viscoelastic wire contact: {} has no wires", spec.name))?;
     let m = p.instrument.materials.clone().ok_or("viscoelastic wire contact: the drum was built without card materials")?;
+    if m.thin_solid().is_some() { return Err("viscoelastic wire contact: it reads the cards' steel and film, and this drum's are drawn from another solid".into()); }
     let steel = m.snare_wire().ok_or("viscoelastic wire contact: no sourced snare wire is bound (fitted strings)")?;
     let gas = p.instrument.gas.clone();
     let coil = crate::coil::CoilWire::new(&wr.coil, steel, &gas)?;
     let film = (m.secondary().young_modulus_pa(), m.secondary().poisson_ratio());
     let card = card_drum(spec)?;
     let wires = card.wires.ok_or("viscoelastic wire contact: the card drum has no wires")?;
-    let (law, _) = crate::coil::turn_contact(&wr.coil, steel, film, spec.reso.thickness, wr.coil.pitch_m, wires.preload_per_m, 0.0)?;
+    let (law, _) = crate::coil::turn_contact(&wr.coil, steel.contact_solid(), film, spec.reso.thickness, wr.coil.pitch_m, wires.preload_per_m, 0.0)?;
     let Law::Power { k: k_turn, .. } = law;
     let m_turn = coil.mass_per_m() * wr.coil.pitch_m;
     let (_, band_hi) = m.film_band_hz(1)?;
@@ -2733,8 +2822,9 @@ mod cavity_wall_loss_tests {
                     e += 0.5 * l.kappa_rest[m] * s * sp;
                     for j in 0..nj {
                         let den = 1.0 + 0.5 * k * l.xi[j];
-                        let (gj, cj) = (l.arm[m * nj + j] * den, l.visc[m * nj + j] * den);
-                        let (r, u) = (l.r[m * nj + j], l.u[m * nj + j]);
+                        let at = j * kappa.len() + m;
+                        let (gj, cj) = (l.arm[at] * den, l.visc[at] * den);
+                        let (r, u) = (l.r[at], l.u[at]);
                         e += 0.5 * gj * (sp - r) * (s - r) + 0.5 * cj / l.xi[j] * u * u;
                     }
                 }
@@ -2752,20 +2842,20 @@ mod cavity_wall_loss_tests {
         let mut f = 0.0;
         for m in 0..kappa.len() {
             let s = g[m] * w - x[m];
-            let base = m * nj;
+            let at = |j: usize| j * kappa.len() + m;
             let mut p = l.kappa_rest[m] * s;
             for j in 0..nj {
-                let a = s - l.r[base + j];
-                p += l.arm[base + j] * a;
-                l.r[base + j] += l.gain[j] * a;
+                let a = s - l.r[at(j)];
+                p += l.arm[at(j)] * a;
+                l.r[at(j)] += l.gain[j] * a;
             }
-            let u_sum: f64 = (0..nj).map(|j| l.visc[base + j] * l.u[base + j]).sum();
+            let u_sum: f64 = (0..nj).map(|j| l.visc[at(j)] * l.u[at(j)]).sum();
             let inv_mass = wt2[m] / kappa[m];
             let sk = 0.5 * k * l.visc_sum[m] * inv_mass;
             let next = (2.0 * x[m] - (1.0 - sk) * xp[m] + k * k * inv_mass * (p + u_sum)) / (1.0 + sk);
             let v = (next - xp[m]) / (2.0 * k);
             for j in 0..nj {
-                l.u[base + j] += l.gain[j] * (v - l.u[base + j]);
+                l.u[at(j)] += l.gain[j] * (v - l.u[at(j)]);
             }
             xp[m] = x[m];
             x[m] = next;
@@ -2797,7 +2887,7 @@ mod cavity_wall_loss_tests {
         let nj = layers.xi.len();
         let allowed_rise = |d2: &[f64; 2]| -> f64 {
             (0..2)
-                .map(|m| (0..nj).map(|j| layers.arm[m * nj + j] * (1.0 + 0.5 * k * layers.xi[j]) * k * layers.xi[j] * d2[m] * d2[m] / 64.0).sum::<f64>())
+                .map(|m| (0..nj).map(|j| layers.arm[j * 2 + m] * (1.0 + 0.5 * k * layers.xi[j]) * k * layers.xi[j] * d2[m] * d2[m] / 64.0).sum::<f64>())
                 .sum()
         };
         let second = |a: [f64; 2], b: [f64; 2], c: [f64; 2]| [a[0] - 2.0 * b[0] + c[0], a[1] - 2.0 * b[1] + c[1]];
@@ -3077,10 +3167,11 @@ mod cavity_wall_loss_tests {
                 let (mut viscous_reactance, mut thermal_softening) = (0.0, 0.0);
                 for j in 0..nj {
                     let (den, d) = (1.0 + 0.5 * k * l.xi[j], w * w + l.xi[j] * l.xi[j]);
-                    re += l.visc[m * nj + j] * den * w * w / d;
-                    im += l.arm[m * nj + j] * den * w * l.xi[j] / d;
-                    viscous_reactance += l.visc[m * nj + j] * den * w * l.xi[j] / d;
-                    thermal_softening += l.arm[m * nj + j] * den * l.xi[j] * l.xi[j] / d;
+                    let at = j * 4 + m;
+                    re += l.visc[at] * den * w * w / d;
+                    im += l.arm[at] * den * w * l.xi[j] / d;
+                    viscous_reactance += l.visc[at] * den * w * l.xi[j] / d;
+                    thermal_softening += l.arm[at] * den * l.xi[j] * l.xi[j] / d;
                 }
                 let (back_v, back_t) = (re / (2.0 * mass), im * k / (2.0 * mass * (om * k).sin()));
                 assert!(

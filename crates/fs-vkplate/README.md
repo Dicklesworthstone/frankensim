@@ -636,7 +636,8 @@ bakes it on the power-consistent Rayleigh route
     compact model alone.
   - A shape beyond the table's `j_mn <= 20` set takes the air mass of its
     untruncated evanescent field, `rho (integral of phi^2 dA) / sqrt(k_s^2 - k^2)`,
-    and no radiation resistance, so its radiation T60 is an upper bound. The
+    and the radiation resistance of such a shape in a rigid wall
+    (`radiation::wall_resistance`), none where the shape outruns the air. The
     receipt compares that air mass with the table's own for `j_mn >= 15`.
   - It costs more. On the offline 3.5 mm snare a head carries 623 columns
     instead of 86, and the wires-on render takes about 8x longer. Live grids

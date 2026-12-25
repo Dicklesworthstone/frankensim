@@ -16,6 +16,9 @@ use fs_sparse::precond::Precond;
 /// and every retry spends the same Newton budget.
 pub(crate) const ROUNDED_POSE_RETRIES: usize = 3;
 pub(crate) const RETRY_TIGHTENING: f64 = 0.125;
+/// How many last places of the largest pose a stalled iteration may leave in a
+/// row. It only decides what is worth auditing, never what is accepted.
+const STALLED_ULPS: f64 = 4.0;
 
 /// Which independent check refused a candidate. The core audits the response
 /// it solved; the body adapter repeats that audit at the rounded nodal pose.
@@ -181,13 +184,30 @@ pub(crate) struct Workspace {
     trial_response: Vec<f64>,
 }
 
+/// How one set of contacts answers forces on itself, `y = C x`.
+pub(crate) trait Response {
+    fn apply(&mut self, force: &[f64], response: &mut [f64]);
+
+    /// Solve `(I + C diag(slope)) step = -residual` directly. False when this
+    /// response has no direct solve for these slopes; the caller then iterates.
+    fn newton_step(&mut self, _slope: &[f64], _residual: &[f64], _step: &mut [f64]) -> bool {
+        false
+    }
+}
+
+impl<F: FnMut(&[f64], &mut [f64])> Response for F {
+    fn apply(&mut self, force: &[f64], response: &mut [f64]) {
+        self(force, response);
+    }
+}
+
 struct Compliance<F> {
     apply: RefCell<F>,
     applications: Cell<usize>,
     failed: Cell<bool>,
 }
 
-impl<F: FnMut(&[f64], &mut [f64])> Compliance<F> {
+impl<F: Response> Compliance<F> {
     fn apply(&self, x: &[f64], y: &mut [f64]) -> Result<(), SolveError> {
         if !x.iter().all(|v| v.is_finite()) {
             self.failed.set(true);
@@ -197,7 +217,7 @@ impl<F: FnMut(&[f64], &mut [f64])> Compliance<F> {
             y.fill(0.0);
             return Ok(());
         }
-        (self.apply.borrow_mut())(x, y);
+        self.apply.borrow_mut().apply(x, y);
         self.applications.set(self.applications.get() + 1);
         if !y.iter().all(|v| v.is_finite()) {
             self.failed.set(true);
@@ -216,7 +236,7 @@ struct NewtonOp<'a, F> {
     scratch: RefCell<(&'a mut [f64], &'a mut [f64])>,
 }
 
-impl<F: FnMut(&[f64], &mut [f64])> LinearOp for NewtonOp<'_, F> {
+impl<F: Response> LinearOp for NewtonOp<'_, F> {
     fn n(&self) -> usize {
         self.root.len()
     }
@@ -302,7 +322,7 @@ impl Workspace {
         compliance_diagonal_bound: &[f64],
         controls: Controls,
         acceptance: f64,
-        apply_compliance: impl FnMut(&[f64], &mut [f64]),
+        apply_compliance: impl Response,
         mut evaluate_law: impl FnMut(usize, f64) -> (f64, f64),
     ) -> Result<SolveReport, SolveError> {
         self.accepted = false;
@@ -407,54 +427,62 @@ impl Workspace {
             if report.newton_iterations == controls.max_newton_iterations {
                 return Err(exhausted());
             }
-            for i in 0..n {
-                self.root[i] = self.slope[i].sqrt();
-                self.rhs[i] = self.root[i] * self.residual[i];
-                let diagonal = self.slope[i].mul_add(compliance_diagonal_bound[i], 1.0);
-                if !diagonal.is_finite() || !self.rhs[i].is_finite() {
-                    return Err(SolveError::InvalidResponse);
-                }
-                self.inverse_diagonal[i] = diagonal.recip();
-            }
-            let op = NewtonOp {
-                compliance: &compliance,
-                root: &self.root,
-                scratch: RefCell::new((&mut self.op_input, &mut self.op_response)),
-            };
-            let linear = checked_cg(
-                &op,
-                &Diagonal(&self.inverse_diagonal),
-                &self.rhs,
-                CheckedCgConfig {
-                    tolerance: (0.1 * controls.relative_tolerance).clamp(32.0 * f64::EPSILON, 1e-3),
-                    max_iterations: controls.max_cg_iterations,
-                    max_corrections: 2,
-                },
-                |_| {
-                    if compliance.failed.get() {
-                        Err(SolveError::InvalidResponse)
-                    } else {
-                        Ok(())
+            let direct = compliance.apply.borrow_mut().newton_step(
+                &self.slope,
+                &self.residual,
+                &mut self.step,
+            );
+            if !direct {
+                for i in 0..n {
+                    self.root[i] = self.slope[i].sqrt();
+                    self.rhs[i] = self.root[i] * self.residual[i];
+                    let diagonal = self.slope[i].mul_add(compliance_diagonal_bound[i], 1.0);
+                    if !diagonal.is_finite() || !self.rhs[i].is_finite() {
+                        return Err(SolveError::InvalidResponse);
                     }
-                },
-            )
-            .map_err(|error| match error {
-                CheckedCgError::InvalidInput(reason) => SolveError::InvalidInput(reason),
-                CheckedCgError::Interrupted(error) => error,
-            })?;
-            report.cg_iterations += linear.report.iters;
-            if !linear.report.converged_euclidean() {
-                return Err(SolveError::LinearSolve {
-                    iterations: linear.report.iters,
-                    residual: linear.report.rel_residual,
-                });
-            }
-            for i in 0..n {
-                self.op_input[i] = self.root[i] * linear.x[i];
-            }
-            compliance.apply(&self.op_input, &mut self.step)?;
-            for i in 0..n {
-                self.step[i] -= self.residual[i];
+                    self.inverse_diagonal[i] = diagonal.recip();
+                }
+                let op = NewtonOp {
+                    compliance: &compliance,
+                    root: &self.root,
+                    scratch: RefCell::new((&mut self.op_input, &mut self.op_response)),
+                };
+                let linear = checked_cg(
+                    &op,
+                    &Diagonal(&self.inverse_diagonal),
+                    &self.rhs,
+                    CheckedCgConfig {
+                        tolerance: (0.1 * controls.relative_tolerance)
+                            .clamp(32.0 * f64::EPSILON, 1e-3),
+                        max_iterations: controls.max_cg_iterations,
+                        max_corrections: 2,
+                    },
+                    |_| {
+                        if compliance.failed.get() {
+                            Err(SolveError::InvalidResponse)
+                        } else {
+                            Ok(())
+                        }
+                    },
+                )
+                .map_err(|error| match error {
+                    CheckedCgError::InvalidInput(reason) => SolveError::InvalidInput(reason),
+                    CheckedCgError::Interrupted(error) => error,
+                })?;
+                report.cg_iterations += linear.report.iters;
+                if !linear.report.converged_euclidean() {
+                    return Err(SolveError::LinearSolve {
+                        iterations: linear.report.iters,
+                        residual: linear.report.rel_residual,
+                    });
+                }
+                for i in 0..n {
+                    self.op_input[i] = self.root[i] * linear.x[i];
+                }
+                compliance.apply(&self.op_input, &mut self.step)?;
+                for i in 0..n {
+                    self.step[i] -= self.residual[i];
+                }
             }
             let mut length = 1.0_f64;
             let mut improved = false;
@@ -478,7 +506,25 @@ impl Workspace {
                 length *= 0.5;
             }
             if !improved {
-                return Err(exhausted());
+                // A shallow overlap beside deep ones has fewer digits than the tolerance
+                // asks for: one coupled solve gives every row its response, so the rounding
+                // of the largest reaches the smallest. No step does better than that. Hand
+                // the candidate back with the residuals it has; the caller's audit allows
+                // for what a rounded pose cannot hold, and refuses the rest.
+                let declared = report.displacement_residual <= 1.0 && report.force_residual <= 1.0;
+                let largest = (0..n).fold(0.0_f64, |m, i| {
+                    m.max(predicted[i].abs()).max(self.response[i].abs())
+                });
+                let floor = STALLED_ULPS * f64::EPSILON * largest;
+                let settled = declared || self.residual.iter().all(|r| r.abs() <= floor);
+                if !settled {
+                    return Err(exhausted());
+                }
+                for i in 0..n {
+                    self.response[i] = predicted[i] - self.response[i];
+                }
+                self.accepted = true;
+                return Ok(report);
             }
             std::mem::swap(&mut self.d, &mut self.trial_d);
             std::mem::swap(&mut self.force, &mut self.trial_force);
@@ -512,7 +558,7 @@ mod tests {
                 &[2e-6; 2],
                 Controls::default(),
                 1.0,
-                |x, y| apply_dense(c, x, y),
+                |x: &[f64], y: &mut [f64]| apply_dense(c, x, y),
                 |i, d| {
                     if d > 0.0 {
                         (stiffness[i] * d, stiffness[i])
@@ -551,7 +597,7 @@ mod tests {
                 &[1.0; 2],
                 Controls::default(),
                 1.0,
-                |x, y| apply_dense(c, x, y),
+                |x: &[f64], y: &mut [f64]| apply_dense(c, x, y),
                 |_, d| if d > 0.0 { (d, 1.0) } else { (0.0, 0.0) },
             )
             .unwrap();
@@ -571,7 +617,7 @@ mod tests {
                 &[1.0; 2],
                 Controls::default(),
                 1.0,
-                |x, y| apply_dense(c, x, y),
+                |x: &[f64], y: &mut [f64]| apply_dense(c, x, y),
                 |_, d| (d.max(0.0), if d > 0.0 { 1.0 } else { 0.0 }),
             )
             .unwrap();
@@ -587,7 +633,7 @@ mod tests {
                 ..Controls::default()
             },
             1.0,
-            |x, y| apply_dense(c, x, y),
+            |x: &[f64], y: &mut [f64]| apply_dense(c, x, y),
             |_, d| (d.max(0.0), if d > 0.0 { 1.0 } else { 0.0 }),
         );
         assert!(matches!(

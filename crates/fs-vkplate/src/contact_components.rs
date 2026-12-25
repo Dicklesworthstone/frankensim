@@ -1,6 +1,7 @@
 //! Stable response-graph components and staged contact candidates.
 
 use super::{Body, Contact, ContactQueue, Crush, independent_forces, law};
+use crate::contact_condensed::Condensed;
 use crate::contact_island::{Controls, SolveError, SolveReport, Workspace as IslandWorkspace};
 
 #[derive(Clone, Copy)]
@@ -240,6 +241,7 @@ struct Group {
     nonlocal: Vec<usize>,
     nodes: Vec<(usize, usize)>,
     seen: Vec<bool>,
+    direct: Condensed,
 }
 
 impl Group {
@@ -348,14 +350,35 @@ impl Group {
         }
         if !scalar {
             let spent = report.compliance_applications;
-            report = core
-                .solve(
-                    &self.predicted,
-                    &self.previous_force,
-                    &self.bound,
+            let evaluate = |local: usize, d: f64| {
+                law(
+                    &contacts[self.indices[local]],
+                    self.previous[local],
+                    self.crush[local].as_ref(),
+                    d,
+                    k,
+                )
+            };
+            let (predicted, warm, bound) = (&self.predicted, &self.previous_force, &self.bound);
+            // A retry answers with the operator that the caller's audit applies.
+            let condensed = acceptance == 1.0
+                && !self.nonlocal.is_empty()
+                && self
+                    .direct
+                    .describe(bodies, contacts, &self.indices, queue, k);
+            let result = if condensed {
+                let direct = &mut self.direct;
+                core.solve(
+                    predicted, warm, bound, controls, acceptance, direct, evaluate,
+                )
+            } else {
+                core.solve(
+                    predicted,
+                    warm,
+                    bound,
                     controls,
                     acceptance,
-                    |force, response| {
+                    |force: &[f64], response: &mut [f64]| {
                         apply(
                             bodies,
                             contacts,
@@ -367,22 +390,15 @@ impl Group {
                             response,
                         )
                     },
-                    |local, d| {
-                        law(
-                            &contacts[self.indices[local]],
-                            self.previous[local],
-                            self.crush[local].as_ref(),
-                            d,
-                            k,
-                        )
-                    },
+                    evaluate,
                 )
-                .map_err(|error| match error {
-                    SolveError::InvalidLaw { contact } => SolveError::InvalidLaw {
-                        contact: self.indices[contact],
-                    },
-                    other => other,
-                })?;
+            };
+            report = result.map_err(|error| match error {
+                SolveError::InvalidLaw { contact } => SolveError::InvalidLaw {
+                    contact: self.indices[contact],
+                },
+                other => other,
+            })?;
             report.compliance_applications += spent;
             self.force.copy_from_slice(core.forces());
             self.pose.copy_from_slice(core.penetrations());

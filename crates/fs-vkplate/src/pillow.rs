@@ -460,6 +460,12 @@ impl PatchBranches {
         self.k = k;
     }
 
+    /// What the branches remember, out or in (`suspended`).
+    pub(crate) fn pass_on(&mut self, c: &mut crate::suspended::Carry) -> Result<(), String> {
+        for p in self.p.iter_mut().chain([&mut self.s]) { c.reals("a relaxing patch", p)?; }
+        c.real(&mut self.heat_j)
+    }
+
     /// The branches relax (initial conditions set directly on the body).
     pub(crate) fn reset(&mut self) {
         for p in &mut self.p {

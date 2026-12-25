@@ -1,5 +1,34 @@
 use super::*;
 
+/// Oracle: the definition of a mirror. An image lies as far behind the plane as the point lies before
+/// it, straight across, so every point of the plane is equally far from both. A plane along an axis is
+/// the floor of that axis bit for bit, whatever the length of the direction it was given with.
+#[test]
+fn a_tilted_plane_mirrors_a_point_straight_across() {
+    let (on, towards) = ([0.3, -0.2, -0.8], [0.04, 0.09, 1.0]);
+    let wall = plane(on, towards).unwrap();
+    let p = [0.7, 0.1, 0.6];
+    let q = wall.image(p);
+    let along = |a: [f64; 3], b: [f64; 3]| -> f64 { (0..3).map(|i| a[i] * b[i]).sum() };
+    let from = |a: [f64; 3], b: [f64; 3]| -> [f64; 3] { std::array::from_fn(|i| a[i] - b[i]) };
+    let length = along(towards, towards).sqrt();
+    let height = |a: [f64; 3]| along(from(a, on), towards) / length;
+    assert!(height(p) > 1.0 && (height(p) + height(q)).abs() < 1e-14);
+    let across = from(p, q);
+    for other in [on, [on[0] + 1.0, on[1], on[2] - 0.04], [on[0], on[1] + 1.0, on[2] - 0.09]] {
+        assert!(height(other).abs() < 1e-14);
+        let (a, b) = (from(p, other), from(q, other));
+        assert!((along(a, a) - along(b, b)).abs() < 1e-13);
+        assert!(along(across, from(other, on)).abs() < 1e-14);
+    }
+    let flat = plane([0.5, 9.0, -0.55], [0.0, 0.0, 3.0]).unwrap();
+    assert_eq!(flat.image(p).map(f64::to_bits), floor_z(-0.55).image(p).map(f64::to_bits));
+    for direction in [[0.0; 3], [f64::NAN, 0.0, 1.0], [f64::INFINITY, 0.0, 0.0]] {
+        assert!(plane(on, direction).is_err());
+    }
+    assert!(plane([f64::NAN, 0.0, 0.0], towards).is_err());
+}
+
 #[test]
 fn shell_compatibility_retains_motion_below_the_rest_height_ulp() {
     // Exact dyadic rest heights: at the origin the curvatures are (1,1,0),
@@ -1649,6 +1678,29 @@ fn g0_head_viscous_layer_increases_modal_damping() {
     let mut attached = kit::drum(&kit::snare_wires_off(), &[]).unwrap();
     attached.instrument.bodies[0].attach_head_radiation_with_viscous(&table, 0.1703, &gas, None, 140_000.0).unwrap();
     assert_eq!(attached.instrument.bodies[0].head_radiation().unwrap().damping, layered.damping);
+}
+
+/// 3000 rad/s stepped a thousand times a second: `(omega k / 2)^2` is 2.25, and the central difference throws it from
+/// 1 to -8 to 55.
+#[test]
+fn a_lone_spring_is_admitted_like_a_sheet() {
+    let mut ins = Instrument::new(1000.0);
+    ins.add(Body::point("free", 1.0));
+    assert_eq!(ins.stability().0, 0.0);
+    ins.add(Body::oscillators("spring", &[9e6], &[0.0]));
+    assert!((ins.stability().0 - 2.25).abs() < 1e-12, "{}", ins.stability().0);
+}
+
+#[test]
+fn a_spring_in_series_that_is_none_is_refused() {
+    for (give, alpha, holds) in [(1e-6, 1.5, true), (f64::NAN, 1.5, false), (-1e-6, 1.5, false), (1e-6, 0.5, false), (0.0, 0.5, true)] {
+        let mut ins = Instrument::new(48_000.0);
+        let weight = ins.add(Body::point("weight", 1.0));
+        let mut contact = Contact::new(vec![(weight, 0, 1.0)], vec![], -1e-4, Law::Power { k: 1e5, alpha, mu: 0.0 });
+        contact.series_compliance = give;
+        ins.contacts.push(contact);
+        assert_eq!(ins.try_step(&mut []).is_ok(), holds, "{give} m/N under an exponent of {alpha}");
+    }
 }
 
 #[test]

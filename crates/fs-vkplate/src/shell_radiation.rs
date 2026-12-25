@@ -595,7 +595,6 @@ impl Body {
         let rest = rest_modes(self, 2.0 * PI * listed_hz)?;
         let grid = RayleighGrid::new(&self.xy, self.h)?;
         let tau = 4.0 * dipole_radius / (3.0 * PI * c);
-        let ih2 = 1.0 / (self.h * self.h);
         let loaded: Vec<&(f64, Vec<f64>, usize)> = rest.modes.iter().filter(|m| m.0 <= 2.0 * PI * loaded_hz).collect();
         let unloaded = rest.modes.len() - loaded.len();
         if loaded.is_empty() {
@@ -603,25 +602,11 @@ impl Body {
         }
         let load = radiation_load(&loaded, &grid, self.h, rho, c, tau, cluster_overlap)
             .map_err(|e| format!("{name}: shell radiation: {e}"))?;
-        // sigma of this body's other losses on a shape with phi' M phi = 1
-        let other_of = |phi: &[f64]| -> f64 {
-            let mut other: f64 = phi.iter().zip(&self.mass).zip(&self.s0).map(|((p, m), s)| m * s * p * p).sum();
-            if self.s1 > 0.0 {
-                other += self.s1 * ih2 * self.lap.mass_flux_quadratic(phi, &self.mass);
-            }
-            if let Some(v) = &self.viscosity {
-                other += 0.5 * v.c.quad(phi);
-            }
-            if let Some(m) = &self.modal {
-                other += 0.5 * m.c.quad(phi);
-            }
-            other
-        };
         // (omega, sector, 2 sigma alone, eta without the dipole factor, sigma of the other losses, dropped share)
         let rows: Vec<(f64, usize, f64, f64, f64, f64)> = loaded.iter().enumerate()
-            .map(|(i, m)| (m.0, m.2, load.two_sigma[i], 2.0 * load.own[i].max(0.0) / m.0, other_of(&m.1[..]), load.share[i]))
+            .map(|(i, m)| (m.0, m.2, load.two_sigma[i], 2.0 * load.own[i].max(0.0) / m.0, self.loss_on(&m.1), load.share[i]))
             .collect();
-        let others: Vec<Vec<f64>> = load.clusters.iter().map(|k| k.shapes.iter().map(|p| other_of(&p[..])).collect()).collect();
+        let others: Vec<Vec<f64>> = load.clusters.iter().map(|k| k.shapes.iter().map(|p| self.loss_on(p)).collect()).collect();
         let mphi: Vec<Vec<f64>> = load.shapes.iter().map(|p| p.iter().zip(&self.mass).map(|(p, m)| p * m).collect()).collect();
         let two_sigma = load.rates.clone();
         // Gershgorin over the kept shapes' Gram matrix scaled by sqrt(2 sigma_i 2 sigma_j), as for heads

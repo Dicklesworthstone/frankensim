@@ -81,14 +81,54 @@ fn environment_materials(surface_pack: &[u8], secondary_pack: &[u8], striker_pac
     }
 }
 
-/// Each body admits at most one of curvature viscosity and a Maxwell film.
-/// Both are material bending heat. Exclude support, contact and air losses.
+/// A struck vessel from its own description ([fs_vkplate::vessel::Rig]), on the
+/// described grid coarsened by `grid_scale`. The gas record says what fills and
+/// surrounds it; without one that is the standard atmosphere. `slowest_clock_hz`
+/// and `cavity_cutoff_hz` let a coarse grid step more slowly and follow fewer of
+/// the standing waves inside; without them both are the description's.
+#[cfg(any(target_arch = "wasm32", test))]
+fn described_vessel(description: &str, grid_scale: f64, gas: Option<&str>, slowest_clock_hz: Option<f64>,
+    cavity_cutoff_hz: Option<f64>) -> Result<Live, String> {
+    if !grid_scale.is_finite() || grid_scale < 1.0 {
+        return Err("the grid scale must be a number of at least 1".into());
+    }
+    let mut rig = fs_vkplate::vessel::Rig::parse(description)?;
+    rig.vessel.grid *= grid_scale;
+    if let Some(hz) = slowest_clock_hz { rig.slowest_clock_hz = hz; }
+    if let (Some(own), Some(hz)) = (rig.vessel.cavity_cutoff_hz, cavity_cutoff_hz) { rig.vessel.cavity_cutoff_hz = Some(own.min(hz)); }
+    let gas = match gas {
+        Some(record) => fs_vkplate::live::gas_record(record)?,
+        None => fs_vkplate::standard_gas(),
+    };
+    Ok(rig.live(gas)?.sleeping_when_quiet().folding_mirrors())
+}
+
+/// How closely the hi-hat's rims are solved while someone plays. On a closed-hat stroke this keeps every octave's
+/// level within the scatter of the joint solve's own rim chatter, at a tenth of its time.
+#[cfg(any(target_arch = "wasm32", test))]
+const RIM_SWEEPS: fs_vkplate::ContactSweeps = fs_vkplate::ContactSweeps { most: 6, tolerance: 1e-3 };
+
+/// A piece of the kit from the same assembly ([fs_vkplate::kit_cards]) an offline performance is solved on.
+#[cfg(any(target_arch = "wasm32", test))]
+fn carded_piece(name: &str, grid_scale: f64, strand_load_per_m: Option<f64>, striker: Option<Vec<f64>>, slowest_clock_hz: Option<f64>,
+    air_modes_across: Option<f64>, head_tensions: Option<Vec<f64>>, solid: Option<Vec<f64>>) -> Result<Live, String> {
+    let striker = striker.map(|s| s.try_into().map_err(|_| "a striker is five numbers".to_string())).transpose()?;
+    let head_tensions = head_tensions.map(|t| t.try_into().map_err(|_| "a drum's heads have two tensions".to_string())).transpose()?;
+    let solid = solid.map(|s| fs_vkplate::materials::ThinSolid::from_numbers(&s)).transpose()?;
+    // Two rims pressed together have dozens of small contacts rubbing at once; swept, they keep up with the music.
+    let sweeps = (name == "hihat").then_some(RIM_SWEEPS);
+    let setup = fs_vkplate::kit_cards::Setup { strand_load_per_m, striker, slowest_clock_hz, air_modes_across, sweeps, head_tensions, solid, ..Default::default() };
+    fs_vkplate::kit_cards::playable(name, grid_scale, &setup)
+}
+
+/// Heat in the sheets themselves and in what holds their edges: bending (at most one of curvature viscosity and a
+/// Maxwell film a body) and the share of a film's pull that a yielding edge keeps. Exclude support, contact and air losses.
 #[cfg(any(target_arch = "wasm32", test))]
 fn material_bending_loss_j(live: &Live) -> f64 {
     live.ins
         .bodies
         .iter()
-        .map(|body| body.bending_loss_dissipated_j() + body.film_heat_j())
+        .map(|body| body.bending_loss_dissipated_j() + body.film_heat_j() + body.edge_heat_j())
         .sum()
 }
 
@@ -109,6 +149,34 @@ mod wasm {
         #[wasm_bindgen(constructor)]
         pub fn new(piece: &str, grid_scale: f64) -> Result<KitPiece, JsError> {
             Live::new(piece, grid_scale).map(|live| KitPiece { live, scale: grid_scale }).map_err(|e| JsError::new(&e))
+        }
+        /// A struck vessel from the text of its description file. `setPedalForce`
+        /// presses its pad onto the film, if the description has one. The gas
+        /// record (`T_K P_Pa RH`) is optional: the standard atmosphere. A coarse
+        /// grid may step at 12, 16 or 24 kHz (`slowest_clock_hz`) and follow the
+        /// standing waves inside only up to `cavity_cutoff_hz`.
+        #[wasm_bindgen(js_name = fromDescription)]
+        pub fn from_description(description: &str, grid_scale: f64, gas_record: Option<String>, slowest_clock_hz: Option<f64>,
+            cavity_cutoff_hz: Option<f64>) -> Result<KitPiece, JsError> {
+            described_vessel(description, grid_scale, gas_record.as_deref(), slowest_clock_hz, cavity_cutoff_hz)
+                .map(|live| KitPiece { live, scale: grid_scale })
+                .map_err(|e| JsError::new(&e))
+        }
+        /// A piece of the kit on its sourced cards, as a rendered performance has it. `strand_load_per_m`
+        /// is how hard the strainer presses each strand [N/m]; `striker` is the other end of the stick or
+        /// beater: mass [kg], `K`, `alpha`, `mu` of its contact law and the radius of its patch [m]. A coarse
+        /// grid may step at 12, 16 or 24 kHz (`slowest_clock_hz`) and follow a drum's standing air waves only
+        /// up to `air_modes_across` (`fs_vkplate::kit_cards::AIR_MODES_ACROSS` in a performance).
+        /// `head_tensions` are what a drum's struck head and its other head are tuned to [N/m]. `solid` draws
+        /// its heads and wires, or a cymbal, from another solid at the same thickness: Young's modulus [Pa],
+        /// Poisson's ratio, density [kg/m^3] and loss tangent (`fs_vkplate::materials::ThinSolid`).
+        #[wasm_bindgen(js_name = fromCards)]
+        pub fn from_cards(piece: &str, grid_scale: f64, strand_load_per_m: Option<f64>, striker: Option<Vec<f64>>,
+            slowest_clock_hz: Option<f64>, air_modes_across: Option<f64>, head_tensions: Option<Vec<f64>>,
+            solid: Option<Vec<f64>>) -> Result<KitPiece, JsError> {
+            carded_piece(piece, grid_scale, strand_load_per_m, striker, slowest_clock_hz, air_modes_across, head_tensions, solid)
+                .map(|live| KitPiece { live, scale: grid_scale })
+                .map_err(|e| JsError::new(&e))
         }
         /// One shared pair of hi-hat cymbals, settled under the declared downward
         /// initial pedal force [N]. Open, closed and foot events can share its motion.
@@ -318,6 +386,18 @@ mod wasm {
         pub fn strike(&mut self, x: f64, y: f64, speed: f64) {
             self.live.strike(x, y, speed);
         }
+        /// Another thing that can land on this piece, beside the one it was described with: mass [kg], k, alpha and mu of
+        /// F = k d^alpha (1 + mu d') in SI units, the radius of its face [m] and, for soft matter that lands side on, its
+        /// density [kg/m^3], radius and length [m]. Returns the number by which `strikeBy` knows it.
+        #[wasm_bindgen(js_name = addStriker)]
+        pub fn add_striker(&mut self, values: Vec<f64>) -> Result<usize, JsError> {
+            fs_vkplate::live::Striker::from_numbers(&values).and_then(|s| self.live.add_striker(s)).map_err(|e| JsError::new(&e))
+        }
+        /// `strike` with what `addStriker` numbered.
+        #[wasm_bindgen(js_name = strikeBy)]
+        pub fn strike_by(&mut self, kind: usize, x: f64, y: f64, speed: f64) -> Result<(), JsError> {
+            self.live.strike_by(kind, x, y, speed).map_err(|e| JsError::new(&e))
+        }
         /// Downward pedal force [N], with an explicit transition duration [s].
         /// This moves the shared hi-hat rod; it does not truncate emitted audio.
         #[wasm_bindgen(js_name = setPedalForce)]
@@ -358,6 +438,25 @@ mod wasm {
         pub fn displacement(&self) -> Vec<f32> {
             self.live.surface_displacement()
         }
+        fn body(&self, index: usize) -> Result<usize, JsError> {
+            if index < self.live.ins.bodies.len() { Ok(index) } else { Err(JsError::new(&format!("no body {index}; see info()"))) }
+        }
+        /// Node positions of body `index` in the order of `info().bodies` (x, y pairs [m] from its centre):
+        /// the lower of two plates, a second film, whatever else moves beside the struck surface.
+        #[wasm_bindgen(js_name = bodyXY)]
+        pub fn body_xy(&self, index: usize) -> Result<Vec<f32>, JsError> {
+            Ok(self.live.body_xy(self.body(index)?))
+        }
+        /// Transverse displacement of each node of body `index` [m], in the order of `bodyXY`.
+        #[wasm_bindgen(js_name = bodyDisplacement)]
+        pub fn body_displacement(&self, index: usize) -> Result<Vec<f32>, JsError> {
+            Ok(self.live.body_displacement(self.body(index)?))
+        }
+        /// Transverse velocity of each node of body `index` [m/s], in the order of `bodyXY`.
+        #[wasm_bindgen(js_name = bodyVelocity)]
+        pub fn body_velocity(&self, index: usize) -> Result<Vec<f32>, JsError> {
+            Ok(self.live.body_velocity(self.body(index)?))
+        }
         /// Kinetic energy of the piece after the last block [J].
         pub fn kinetic(&self) -> f64 {
             self.live.kinetic
@@ -366,10 +465,12 @@ mod wasm {
         pub fn force(&self) -> f64 {
             self.live.force
         }
-        /// JSON: name, grid scale, surface radius and node count, every body's name and nodes,
+        /// JSON: name, grid scale, surface radius and node count, every body's name, nodes, grid spacing `h` [m] and
+        /// `facing` (the side its displacement counts towards, along the piece's axis),
         /// and a drum's head-loss receipt (`headLoss`, including unknown edge loss with a film curve).
         pub fn info(&self) -> String {
-            let b: Vec<String> = self.live.ins.bodies.iter().map(|b| format!("{{\"name\":\"{}\",\"nodes\":{}}}", b.name, b.n)).collect();
+            let b: Vec<String> = self.live.ins.bodies.iter()
+                .map(|b| format!("{{\"name\":\"{}\",\"nodes\":{},\"h\":{},\"facing\":{}}}", b.name, b.n, b.h, b.facing)).collect();
             format!(
                 "{{\"piece\":\"{}\",\"gridScale\":{},\"radius\":{},\"surfaceNodes\":{},\"h\":{},\"rate\":{},\"gas\":{{\"temperatureK\":{},\"pressurePa\":{},\"densityKgM3\":{},\"soundSpeedMps\":{},\"sourceSpecies\":{}}},\"materials\":{},\"headLoss\":{},\"bodies\":[{}]}}",
                 self.live.name, self.scale, self.live.radius, self.live.surface_xy().len() / 2, self.live.surface_h(), self.live.ins.rate,
@@ -413,6 +514,48 @@ mod tests {
             Some(fs_vkplate::materials::FILM_LOSS_STATED_UNKNOWN_RECEIPT)
         );
         assert_eq!(head_loss_receipt("crash", Some(&declared)), None);
+    }
+
+    #[test]
+    fn a_described_vessel_sounds_and_its_pad_shortens_the_ring() {
+        let text = include_str!("../../../data/instruments/descriptions/drums/bongo-hembra.tsv");
+        // Pressure energy between 100 and 200 ms after one stroke.
+        let late = |pad_n: f64| {
+            let mut live = described_vessel(text, 2.0, None, None, None).unwrap();
+            live.set_hihat_pedal(pad_n, 0.004).unwrap();
+            live.render(&mut [0.0; 2400], 1.0);
+            live.strike(0.8 * live.radius, 0.0, 3.0);
+            let mut out = [0.0f32; 9600];
+            live.render(&mut out, 1.0);
+            assert!(out.iter().all(|p| p.is_finite()) && out.iter().any(|p| p.abs() > 0.01));
+            out[4800..].iter().map(|p| f64::from(p * p)).sum::<f64>()
+        };
+        let (free, held) = (late(0.0), late(5.0));
+        assert!(held < 0.25 * free, "free {free:e}, held {held:e}");
+        for scale in [0.5, 0.0, f64::NAN] {
+            assert!(described_vessel(text, scale, None, None, None).is_err());
+        }
+        assert!(described_vessel("", 2.0, None, None, None).is_err());
+    }
+
+    #[test]
+    fn a_described_vessel_sounds_in_the_gas_it_is_given() {
+        let text = include_str!("../../../data/instruments/descriptions/drums/bongo-hembra.tsv");
+        let peak = |gas: Option<&str>| {
+            let mut live = described_vessel(text, 2.0, gas, None, None).unwrap();
+            live.strike(0.3 * live.radius, 0.0, 3.0);
+            let mut out = [0.0f32; 2400];
+            live.render(&mut out, 1.0);
+            out.iter().fold(0.0f32, |m, p| m.max(p.abs()))
+        };
+        // The standard atmosphere by its numbers is the same trajectory.
+        let air = peak(None);
+        assert_eq!(air.to_bits(), peak(Some("293.15 101325 0")).to_bits());
+        let thin = peak(Some("293.15 10132.5 0"));
+        assert!(thin < 0.25 * air, "a tenth of the gas carries less sound: {thin} against {air}");
+        for record in ["293.15 -1 0", "293.15 101325", "293.15 101325 0 0"] {
+            assert!(described_vessel(text, 2.0, Some(record), None, None).is_err());
+        }
     }
 
     #[test]

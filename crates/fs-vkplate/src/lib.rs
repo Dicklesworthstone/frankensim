@@ -45,6 +45,16 @@ mod port_receiver;
 /// Rigid cylindrical pressure modes, aperture averages and wall dissipation.
 pub mod cylinder;
 pub mod pressure_basis;
+/// Standing pressure waves inside a rigid wall of revolution that tapers or curves.
+pub mod revolved_air;
+/// Gas swaying sideways through an opening as wide as its vessel.
+pub mod opening_waves;
+pub mod blunt_entry;
+/// The give of a sheet under a patch smaller than its grid's cell.
+pub mod unresolved_dimple;
+pub mod short_waves;
+/// A tensioned film closing a gas-filled vessel, with an optional probe and resting pad.
+pub mod vessel;
 
 pub use fs_material::gas::GasState;
 pub use fs_material::plane_stress_viscosity::PlaneStressViscosity;
@@ -63,11 +73,23 @@ pub use reference_inertia::PlateReferenceDensity;
 pub mod radiation;
 /// Row sums in `Iterator::sum`'s order, eight rows at a time (the radiation load's column and modal products).
 mod ordered_sums;
+mod mirror_fold;
+mod mirror_solve;
+mod strain_grid;
+mod delayed_sums;
+mod uneven_flux;
 /// Worker threads that share one pass over a matrix's rows, each row on one thread (the head loads' shape passes).
 mod pool;
 
 /// Full reciprocal narrowband resistance between work-conjugate body ports.
 pub mod mutual_radiation;
+
+/// A moving surface and the vent behind it as two sources in one free field.
+pub mod paired_radiation;
+
+/// Sound from elsewhere passing over a surface and pushing it.
+pub mod passing_wave;
+pub mod swung_rod;
 
 /// What an overhead microphone hears from a drum as one closed body on its floor (pexfp.378): an
 /// fs-bem observation table replayed outside the loop, the baffled path above its band.
@@ -86,6 +108,11 @@ pub mod hertz;
 /// A head film's generalized-Maxwell law on a plate's bending operator, fitted to the film card's
 /// loss-tangent curve (every grid mode carries the film loss).
 pub mod film;
+/// A stretched film's loss at an edge that yields a little under its pull.
+pub mod edge_loss;
+pub mod carried_frame;
+pub mod uneven_stretch;
+mod held_stretch;
 /// A drum pillow as a porous layer on the heads, from a measured JCAL card: its surface resistance
 /// as a dashpot plus Maxwell branches on the patch nodes (opt-in).
 pub mod pillow;
@@ -101,11 +128,14 @@ pub mod shell_loss;
 /// A free shell's radiation loss on its own rest modes (opt-in, MB 14574 (d)): `Body::attach_shell_radiation`.
 mod shell_radiation;
 
+mod contact_condensed;
 mod contact_island;
 mod contact_response;
 pub use contact_island::{Controls as ContactSolveControls, RefusalSite as ContactRefusalSite, SolveError as ContactSolveError, SolveReport as ContactSolveReport};
 mod friction_island;
 mod friction_response;
+mod contact_sweeps;
+pub use contact_sweeps::ContactSweeps;
 pub use friction_island::{Controls as FrictionSolveControls, SolveError as FrictionSolveError, SolveReport as FrictionSolveReport};
 
 /// Sourced fixed-preload shear memory and microslip loss on the body response.
@@ -113,7 +143,8 @@ pub mod mindlin_contact;
 pub use mindlin_contact::{MindlinContact, MindlinContactReport};
 
 mod face_contact;
-pub use face_contact::FacePatch;
+pub use face_contact::{FacePatch, round_the_rim};
+pub mod suspended;
 
 mod annular_support;
 pub use annular_support::AnnularSupport;
@@ -723,6 +754,8 @@ pub struct Body {
     /// Rows of `lap` whose mass-flux correction is a sum of signed zeros (see `flux_correction`),
     /// built with `cf` from the same mass: empty until then.
     flux_zero: Vec<bool>,
+    /// Whether the loss of a sheet of uneven mass may be summed in another order, and its weights then.
+    uneven: (bool, Option<uneven_flux::UnevenFlux>),
     /// The rows `flux_zero` leaves unmarked, ascending: the only rows predict's s1 term sums.
     flux_rows: Vec<usize>,
     /// 3-D placement for microphones: origin and outward normal (+1 up, -1 down).
@@ -739,12 +772,20 @@ pub struct Body {
     radiated_j: f64,
     /// The film's generalized-Maxwell law on the bending operator (`film`), if attached.
     film: Option<Box<film::FilmField>>,
+    /// A yielding edge's generalized-Maxwell law on the tension operator (`edge_loss`), if attached.
+    edge: Option<Box<film::FilmField>>,
+    /// What pulls that differ round the rim add to the tension's matrix (`uneven_stretch`), if attached.
+    uneven_stretch: Option<Csr>,
+    /// Where the sheet stretches as it slopes, in place of `berger`'s mean over all of it (`held_stretch`), if attached.
+    held: Option<Box<held_stretch::HeldStretch>>,
     /// A pillow's Maxwell branches on its patch nodes (`attach_pillow`), if attached.
     pillow: Option<Box<pillow::PatchBranches>>,
     /// Whether `stiff` also holds support springs (it is then not the bending operator alone).
     support_springs: bool,
     /// Whether `s0`/`s1` hold the legacy fitted T60 surface loss, which lumps every loss path.
     surface_t60: bool,
+    /// The plate whose short waves this body holds, one per node (`short_waves`).
+    shapes: Option<Box<short_waves::Shapes>>,
 }
 
 /// C = G'G is the assembled curvature-rate damping matrix. Retaining G lets
@@ -1220,10 +1261,18 @@ impl Body {
         };
         Ok(Body {
             name: name.into(), h, n, xy, rest_z, grid_index, mass, s0: s0v, s1, lap, stiff, viscosity, modal: None, shape_damping: None, tension: s.tension, berger, vk,
-            w: vec![0.0; n], wp: vec![0.0; n], wn: vec![0.0; n], f: vec![0.0; n], bias: vec![0.0; n], tmp: vec![0.0; n], lw: vec![0.0; n], lwp: vec![0.0; n], g: vec![0.0; n], psi: 0.0, psi_next: 0.0, sav: false, r_prev: 0.0, budget: 0.0, kc: 0.0, cf: vec![], flux_zero: vec![], flux_rows: vec![],
+            w: vec![0.0; n], wp: vec![0.0; n], wn: vec![0.0; n], f: vec![0.0; n], bias: vec![0.0; n], tmp: vec![0.0; n], lw: vec![0.0; n], lwp: vec![0.0; n], g: vec![0.0; n], psi: 0.0, psi_next: 0.0, sav: false, r_prev: 0.0, budget: 0.0, kc: 0.0, cf: vec![], flux_zero: vec![], uneven: (false, None), flux_rows: vec![],
             origin: [0.0; 3], facing: 1.0, radiates: true, area, air_mass: 0.0, head_radiation: None, radiated_j: 0.0,
-            film: None, pillow: None, support_springs: s.support.is_some(), surface_t60: s0 > 0.0 || s1 > 0.0,
+            film: None, edge: None, uneven_stretch: None, held: None, pillow: None, support_springs: s.support.is_some(), surface_t60: s0 > 0.0 || s1 > 0.0, shapes: None,
         })
+    }
+
+    /// A chain between two ends that stay where they are pulls the harder the further it is bowed (Kirchhoff,
+    /// Carrier): it is longer by `1/2 int w'^2 dx`, and `axial_n_per_m` [N/m] is what the whole of it answers
+    /// to being pulled longer. A thrown cable, a belt, a strand of wire.
+    pub(crate) fn resist_stretch(&mut self, axial_n_per_m: f64) {
+        // V = k dl^2 / 2 with dl = (w' L w) / (2 h)
+        self.berger = axial_n_per_m / (2.0 * self.h * self.h);
     }
 
     /// A 1-D string (a snare wire) of `n` nodes spaced `h`, both ends fixed beyond the last node.
@@ -1241,9 +1290,9 @@ impl Body {
             name: name.into(), h, n, xy, rest_z: vec![0.0; n], grid_index: BTreeMap::new(), mass: vec![mass_per_m * h; n],
             s0: vec![6.907755 / t60; n], s1: 0.0, lap: Csr::from_rows(&lrows), stiff: Csr::from_rows(&vec![BTreeMap::new(); n]), viscosity: None, modal: None, shape_damping: None,
             tension: tension / h, berger: 0.0, vk: None, // tension/h: the chain energy T/2 sum (dw)^2/h
-            w: vec![0.0; n], wp: vec![0.0; n], wn: vec![0.0; n], f: vec![0.0; n], bias: vec![0.0; n], tmp: vec![0.0; n], lw: vec![0.0; n], lwp: vec![0.0; n], g: vec![0.0; n], psi: 0.0, psi_next: 0.0, sav: false, r_prev: 0.0, budget: 0.0, kc: 0.0, cf: vec![], flux_zero: vec![], flux_rows: vec![],
+            w: vec![0.0; n], wp: vec![0.0; n], wn: vec![0.0; n], f: vec![0.0; n], bias: vec![0.0; n], tmp: vec![0.0; n], lw: vec![0.0; n], lwp: vec![0.0; n], g: vec![0.0; n], psi: 0.0, psi_next: 0.0, sav: false, r_prev: 0.0, budget: 0.0, kc: 0.0, cf: vec![], flux_zero: vec![], uneven: (false, None), flux_rows: vec![],
             origin: [0.0; 3], facing: 1.0, radiates: false, area: 0.0, air_mass: 0.0, head_radiation: None, radiated_j: 0.0,
-            film: None, pillow: None, support_springs: false, surface_t60: 6.907755 / t60 > 0.0,
+            film: None, edge: None, uneven_stretch: None, held: None, pillow: None, support_springs: false, surface_t60: 6.907755 / t60 > 0.0, shapes: None,
         }
     }
 
@@ -1410,10 +1459,54 @@ impl Body {
             name: name.into(), h: 1.0, n: 1, xy: vec![[0.0, 0.0]], rest_z: vec![0.0], grid_index: BTreeMap::new(), mass: vec![mass],
             s0: vec![0.0], s1: 0.0, lap: Csr::from_rows(&[BTreeMap::new()]), stiff: Csr::from_rows(&[BTreeMap::new()]), viscosity: None, modal: None, shape_damping: None,
             tension: 0.0, berger: 0.0, vk: None,
-            w: vec![0.0], wp: vec![0.0], wn: vec![0.0], f: vec![0.0], bias: vec![0.0], tmp: vec![0.0], lw: vec![0.0], lwp: vec![0.0], g: vec![0.0], psi: 0.0, psi_next: 0.0, sav: false, r_prev: 0.0, budget: 0.0, kc: 0.0, cf: vec![], flux_zero: vec![], flux_rows: vec![],
+            w: vec![0.0], wp: vec![0.0], wn: vec![0.0], f: vec![0.0], bias: vec![0.0], tmp: vec![0.0], lw: vec![0.0], lwp: vec![0.0], g: vec![0.0], psi: 0.0, psi_next: 0.0, sav: false, r_prev: 0.0, budget: 0.0, kc: 0.0, cf: vec![], flux_zero: vec![], uneven: (false, None), flux_rows: vec![],
             origin: [0.0; 3], facing: 1.0, radiates: false, area: 0.0, air_mass: 0.0, head_radiation: None, radiated_j: 0.0,
-            film: None, pillow: None, support_springs: false, surface_t60: false,
+            film: None, edge: None, uneven_stretch: None, held: None, pillow: None, support_springs: false, surface_t60: false, shapes: None,
         }
+    }
+
+    /// Independent oscillators as one body, a "node" each: unit masses, these stiffnesses [1/s^2] and these
+    /// losses [1/s], by which each falls as exp(-loss t). The modes of a rod or a plate, for one.
+    pub fn oscillators(name: &str, stiffness: &[f64], loss: &[f64]) -> Body {
+        assert_eq!(stiffness.len(), loss.len(), "{name}: one loss for each oscillator");
+        let n = stiffness.len();
+        let springs: Vec<BTreeMap<usize, f64>> = stiffness.iter().enumerate()
+            .map(|(i, k)| if *k > 0.0 { BTreeMap::from([(i, *k)]) } else { BTreeMap::new() }).collect();
+        let zero = vec![0.0; n];
+        Body {
+            n,
+            xy: vec![[0.0, 0.0]; n],
+            rest_z: zero.clone(),
+            mass: vec![1.0; n],
+            s0: loss.to_vec(),
+            lap: Csr::from_rows(&vec![BTreeMap::new(); n]),
+            stiff: Csr::from_rows(&springs),
+            w: zero.clone(),
+            wp: zero.clone(),
+            wn: zero.clone(),
+            f: zero.clone(),
+            bias: zero.clone(),
+            tmp: zero.clone(),
+            lw: zero.clone(),
+            lwp: zero.clone(),
+            g: zero,
+            ..Body::point(name, 1.0)
+        }
+    }
+
+    /// The rate [1/s] at which this body's own losses let a shape with phi' M phi = 1 fall, less its radiation.
+    pub(crate) fn loss_on(&self, phi: &[f64]) -> f64 {
+        let mut loss: f64 = phi.iter().zip(&self.mass).zip(&self.s0).map(|((p, m), s)| m * s * p * p).sum();
+        if self.s1 > 0.0 {
+            loss += self.s1 * (1.0 / (self.h * self.h)) * self.lap.mass_flux_quadratic(phi, &self.mass);
+        }
+        if let Some(v) = &self.viscosity {
+            loss += 0.5 * v.c.quad(phi);
+        }
+        if let Some(m) = &self.modal {
+            loss += 0.5 * m.c.quad(phi);
+        }
+        loss
     }
 
     /// Attach the exterior load of a clamped full circular head of `radius`
@@ -1714,6 +1807,29 @@ impl Body {
         Some(point)
     }
 
+    /// A point load on nine nodes, by the quadratic B-spline of the grid. Like the bilinear weights it keeps force
+    /// and moment; unlike them it takes hold of the grid almost equally wherever the point lies between the nodes,
+    /// so that a small body meets one sheet and not a pattern of nodes. None where a loaded node is missing.
+    #[must_use]
+    pub fn spline_footprint(&self, x: f64, y: f64) -> Option<Vec<(usize, f64)>> {
+        let along = |p: f64| {
+            let near = (p / self.h).round();
+            let t = p / self.h - near;
+            ((near.abs() < 1e15).then_some(near as i64), [0.5 * (0.5 - t).powi(2), 0.75 - t * t, 0.5 * (0.5 + t).powi(2)])
+        };
+        let ((i, across), (j, up)) = (along(x), along(y));
+        let (i, j) = (i? - 1, j? - 1);
+        let mut nodes = Vec::with_capacity(9);
+        for (a, wa) in (0i64..).zip(across) {
+            for (b, wb) in (0i64..).zip(up) {
+                if wa * wb > 0.0 {
+                    nodes.push((*self.grid_index.get(&(i + a, j + b))?, wa * wb));
+                }
+            }
+        }
+        Some(nodes)
+    }
+
     /// A point contact uses bilinear grid weights, preserving its position and total force.
     /// A finite felt face uses equally weighted nodes within `radius`. At an incomplete
     /// boundary cell, retain the nearest-node fallback rather than extrapolating off the body.
@@ -1753,6 +1869,9 @@ impl Body {
         for ((f, b), l) in self.f.iter_mut().zip(&self.bias).zip(&self.lw) {
             *f = b - t * l;
         }
+        if let Some(uneven) = &self.uneven_stretch {
+            uneven.mul_add(&self.w, -1.0, &mut self.f);
+        }
         if !self.stiff.col.is_empty() {
             if let Some(film) = self.film.as_deref_mut() {
                 // K w is kept for the film law's branches (`predict`); f gets the
@@ -1766,6 +1885,11 @@ impl Body {
                 self.stiff.mul_add(&self.w, -1.0, &mut self.f);
             }
         }
+    }
+
+    /// Whether the stretch differs from place to place, so that its energy has many ways to change.
+    fn stretches_locally(&self) -> bool {
+        self.vk.is_some() || self.held.is_some()
     }
 
     /// Nonlinear potential V(w) >= 0 and its gradient into `g`; returns V.
@@ -1783,12 +1907,18 @@ impl Body {
                 *g += c * l;
             }
         }
+        if let Some(held) = self.held.as_deref_mut() {
+            v += held.pull(&self.w, &mut self.g);
+        }
         if let Some(vk) = self.vk.as_mut() {
             let h2 = self.h * self.h;
             let w = &self.w;
             let VonKarman { eh, nb, rest_curv, airy, f, q, curv, annulus, z0, .. } = vk;
             let eh = *eh;
             if let Some(annulus) = annulus {
+                if let Some(energy) = annulus.stretch(w, z0, eh, h2, q, f, &mut self.g) {
+                    return (v + energy).max(0.0);
+                }
                 annulus.prepare_load(w, z0);
                 annulus.solve_with(f, |c| {
                     let qc = annulus.prepared_load_row(c, eh);
@@ -1865,12 +1995,19 @@ impl Body {
             *z = flux_tests::hooked(*z);
         }
         self.flux_rows = (0..self.n).filter(|&i| !self.flux_zero[i]).collect();
+        self.even_out();
         self.kc = k;
         if let Err(e) = self.prepare_head_radiation(k) {
             // Instrument::validate_head_radiation refuses this at build time
             // for the instrument's own clock; another clock cannot reach here.
             panic!("{e}");
         }
+    }
+
+    /// Where the sheet's mass varies, take its internal loss from weights multiplied out once, if that was asked for.
+    fn even_out(&mut self) {
+        self.uneven.1 = (self.uneven.0 && self.vk.is_some() && self.s1 > 0.0 && !self.flux_rows.is_empty())
+            .then(|| uneven_flux::UnevenFlux::new(&self.lap, &self.mass)).flatten();
     }
 
     /// Every w and wp is at most f64::MAX/4 in magnitude. That excludes NaN and infinity and keeps
@@ -1892,6 +2029,13 @@ impl Body {
     }
 
     fn predict(&mut self, k: f64) {
+        self.internal_forces(k);
+        self.free_motion(k);
+    }
+
+    /// What the body's own losses and nonlinear stretch push with, on top of what is already in `f`: added there,
+    /// except the gradient loss, which is in `tmp` for `free_motion`, and the stretch, `-g psi`, when `sav` is set.
+    fn internal_forces(&mut self, k: f64) {
         self.coefs(k);
         let n = self.n;
         if let Some(film) = self.film.as_deref_mut() {
@@ -1899,6 +2043,7 @@ impl Body {
             // which the admission's power iteration also calls).
             film.advance(&self.w, &self.wp, &mut self.f, k, &self.stiff);
         }
+        self.advance_edge(k);
         if let Some(pillow) = self.pillow.as_deref_mut() {
             pillow.advance(&self.w, &self.wp, &mut self.f, k);
         }
@@ -1923,7 +2068,12 @@ impl Body {
             // div(m grad velocity), not m Lap(velocity): the latter is not
             // symmetric when thickness varies and can create mechanical energy.
             let ih2 = 1.0 / (self.h * self.h);
-            if self.flux_state_bounded() {
+            if let Some(uneven) = &self.uneven.1 {
+                // `wn` is written last in this step: free until then.
+                for ((x, a), b) in self.wn[..n].iter_mut().zip(&self.w[..n]).zip(&self.wp[..n]) { *x = a - b; }
+                for ((t, a), b) in self.tmp[..n].iter_mut().zip(&self.lw[..n]).zip(&self.lwp[..n]) { *t = -(a - b) * ih2; }
+                uneven.add_extra(&self.wn[..n], -ih2, &mut self.tmp[..n]);
+            } else if self.flux_state_bounded() {
                 // A marked row's c / m_i is +0.0 / m_i = +0.0 (see `flux_zero_row`), so this pass is
                 // the expression below with that +0.0, in the same order: the add stays (-0.0 + 0.0
                 // is +0.0). The unmarked rows are then recomputed with their own sum.
@@ -1941,12 +2091,12 @@ impl Body {
                 }
             }
         }
-        let nl = self.berger > 0.0 || self.vk.is_some();
+        let nl = self.berger > 0.0 || self.stretches_locally();
         let mut scale = 0.0;
         if nl {
             let v = self.nonlinear_gradient();
             let root = (2.0 * v).sqrt();
-            if self.vk.is_some() {
+            if self.stretches_locally() {
                 // psi is advanced along g only, so it drifts from sqrt(2V): on a live grid it wandered
                 // between 0.5 and 1.5 times sqrt(2V) within 2 s, scaling the shell's curvature
                 // stiffness (which a shallow shell carries entirely in V) by that factor. Pull it back
@@ -1974,6 +2124,13 @@ impl Body {
                 }
             }
         }
+        self.sav = scale > 0.0;
+    }
+
+    /// Where the forces in `f` and those of `internal_forces` take the body in this step, before any contact.
+    fn free_motion(&mut self, k: f64) {
+        let n = self.n;
+        let scale = if self.sav { 1.0 } else { 0.0 };
         let k2 = k * k;
         let gwp: f64 = if scale > 0.0 { dot(&self.g, &self.wp) } else { 0.0 };
         let sc = self.psi - 0.25 * gwp;
@@ -2003,7 +2160,6 @@ impl Body {
             }
             wn[i] = rhs;
         }
-        self.sav = scale > 0.0;
         solve_body_response(cf, g, self.sav, h2, mu, self.head_radiation.as_deref_mut(), wn, k);
     }
 
@@ -2040,7 +2196,7 @@ impl Body {
             self.radiated_j += radiated;
             bending_loss += radiated;
         }
-        if self.vk.is_some() {
+        if self.stretches_locally() {
             // energy the loss terms removed over this step (the budget for raising psi next step):
             // Refresh at zero nonlinear gradient too: otherwise a zero-work
             // step retains credit already allocated by the previous step.
@@ -2054,9 +2210,11 @@ impl Body {
                 d0 += self.mass[i] * self.s0[i] * dv * dv;
                 self.tmp[i] = dv;
             }
-            let d1 = if self.s1 > 0.0 {
-                self.lap.mass_flux_quadratic(&self.tmp, &self.mass)
-            } else { 0.0 };
+            let d1 = match &self.uneven.1 {
+                Some(uneven) => uneven.loss(&self.tmp[..self.n]),
+                None if self.s1 > 0.0 => self.lap.mass_flux_quadratic(&self.tmp, &self.mass),
+                None => 0.0,
+            };
             self.budget = (d0 + self.s1 * ih2 * d1) / (2.0 * k) + bending_loss;
         }
         if self.sav {
@@ -2083,6 +2241,11 @@ impl Body {
     /// this step. Contacts and friction use the same frozen SAV gradient and
     /// cached air-load factor as the free prediction, without allocating.
     fn solve_force_response(&mut self, k: f64) {
+        // The operator is linear: no force, no displacement. Most samples
+        // carry contacts that are near but not touching.
+        if self.tmp.iter().all(|&force| force == 0.0) {
+            return;
+        }
         let h2 = self.h * self.h;
         let mu = if self.air_mass > 0.0 { self.air_mass / (self.area * self.area * k * k) } else { 0.0 };
         solve_body_response(&self.cf, &self.g, self.sav, h2, mu,
@@ -2111,7 +2274,7 @@ impl Body {
     }
 
     /// After setting w or wp directly (initial conditions), refresh the stored L wp.
-    /// A film law's branches relax: the set state has no film history.
+    /// A film's and an edge's branches relax: the set state has no history.
     pub fn sync(&mut self) {
         for x in self.lwp.iter_mut() {
             *x = 0.0;
@@ -2119,6 +2282,9 @@ impl Body {
         self.lap.mul_add(&self.wp, 1.0, &mut self.lwp);
         if let Some(film) = self.film.as_deref_mut() {
             film.reset();
+        }
+        if let Some(edge) = self.edge.as_deref_mut() {
+            edge.reset();
         }
         if let Some(pillow) = self.pillow.as_deref_mut() {
             pillow.reset();
@@ -2146,6 +2312,7 @@ impl Body {
                     *f -= excess * s;
                 }
             }
+            self.subtract_glassy_edge();
             if let Some(pillow) = self.pillow.as_deref() {
                 // A pillow's branches reach their glassy springs within a step.
                 pillow.subtract_glassy(&self.w, &mut self.f);
@@ -2318,18 +2485,23 @@ impl Body {
     /// radiation adds positive air inertia and dissipates without that correction.
     /// Coupling/contact/source work belongs to the complete instrument balance.
     /// With a film law it includes the branches' storage, and the law's midpoint heat is one more loss;
-    /// a pillow's branches likewise (`attach_pillow`, `pillow_heat_j`).
+    /// a yielding edge's and a pillow's branches likewise (`attach_edge_loss`, `edge_heat_j`;
+    /// `attach_pillow`, `pillow_heat_j`).
     pub fn discrete_energy(&self, k: f64) -> f64 {
         let velocity: Vec<f64> = self.w.iter().zip(&self.wp).map(|(w, wp)| (w - wp) / k).collect();
         let mut kw = vec![0.0; self.n];
         // A film law keeps e_inf of the card's bending stiffness; its branches hold the rest.
         let bending = self.film.as_deref().map_or(1.0, |f| f.e_inf());
         self.stiff.mul_add(&self.w, bending, &mut kw);
-        self.lap.mul_add(&self.w, self.tension, &mut kw);
+        self.lap.mul_add(&self.w, self.relaxed_tension(), &mut kw);
+        if let Some(uneven) = &self.uneven_stretch {
+            uneven.mul_add(&self.w, 1.0, &mut kw);
+        }
         let film = self
             .film
             .as_deref()
             .map_or(0.0, |f| f.stored_j(&self.w, &self.wp))
+            + self.edge_stored_j()
             + self.pillow.as_deref().map_or(0.0, |p| p.stored_j(&self.w, &self.wp));
         let kinetic = self.mass.iter().zip(&velocity).map(|(m, v)| 0.5*m*v*v).sum::<f64>();
         let volume_air = if self.air_mass > 0.0 {
@@ -2367,9 +2539,11 @@ impl Body {
             .film
             .as_deref()
             .map_or((1.0, 0.0), |f| (f.e_inf(), f.elastic_j()));
-        e + 0.5 * self.tension * self.lap.quad(&mid)
+        e + 0.5 * self.relaxed_tension() * self.lap.quad(&mid)
+            + 0.5 * self.uneven_stretch.as_ref().map_or(0.0, |uneven| uneven.quad(&mid))
             + 0.5 * bending * self.stiff.quad(&mid)
             + film
+            + self.edge_elastic_j()
             + self.pillow.as_deref().map_or(0.0, |p| p.elastic_j())
             + 0.5 * self.psi * self.psi
     }
@@ -2426,12 +2600,12 @@ fn solve_body_response(
             load.y[0] = uy;
             if sav && !cached_sav { load.b[0] = gzu; }
         }
-        radiation::project(&load.cols, load.par.as_ref(), response, &mut load.y[off..size]);
+        radiation::project(&load.cols, load.par.as_ref(), load.fold.as_mut(), response, &mut load.y[off..size]);
         if sav && !cached_sav {
             // b_r = sum_i u_ri (g_i D^-1_i), each column's `.sum()` in ascending node, eight columns at a time
             load.ga.clear();
             load.ga.extend(g.iter().zip(cf).map(|(g, a)| g * a[0]));
-            radiation::project_in_order(&load.cols, load.par.as_ref(), &load.ga, &mut load.b[off..size]);
+            radiation::project_in_order(&load.cols, load.par.as_ref(), load.fold.as_mut(), &load.ga, &mut load.b[off..size]);
         }
         radiation::cholesky_solve(&prepared.chol, size, &mut load.y[..size]);
         let cg = if sav {
@@ -2452,7 +2626,7 @@ fn solve_body_response(
             cg
         } else { 0.0 };
         let start = if off == 1 { h2 * load.y[0] } else { 0.0 };
-        radiation::spread(&load.cols, load.par.as_ref(), start, &load.y[off..size], &mut load.corr);
+        radiation::spread(&load.cols, load.par.as_ref(), load.fold.as_mut(), start, &load.y[off..size], &mut load.corr);
         for i in 0..n {
             let zg = if sav { g[i] * cf[i][0] } else { 0.0 };
             response[i] -= zg * cg + load.corr[i] * cf[i][0];
@@ -2592,14 +2766,14 @@ pub struct AirLayers {
     /// Per mode, the viscous and thermal shares of its decay rate at its own frequency [1/s].
     pub sigma_viscous: Vec<f64>,
     pub sigma_thermal: Vec<f64>,
-    /// Per mode and pole (mode-major): the viscous dashpots `c / (1 + k xi / 2)` on `X`'s centred velocity, and
+    /// Per pole and mode (one pole's modes side by side): the viscous dashpots `c / (1 + k xi / 2)` on `X`'s centred velocity, and
     /// the thermal arms' stiffnesses `G / (1 + k xi / 2)` on the stretch.
     pub visc: Vec<f64>,
     pub arm: Vec<f64>,
     /// Per mode: the air spring at rest, `kappa - sum_j G_j`, and the viscous dashpots' sum.
     pub kappa_rest: Vec<f64>,
     pub visc_sum: Vec<f64>,
-    /// State per mode and pole at the last half step, zero at rest: the viscous elements' low-passed air
+    /// State per pole and mode at the last half step, zero at rest: the viscous elements' low-passed air
     /// velocity, and the thermal arms' low-passed stretch.
     pub u: Vec<f64>,
     pub r: Vec<f64>,
@@ -2613,6 +2787,8 @@ pub struct AirLayers {
     pub reactance_fit_error: (f64, f64),
     /// The largest static softening of an air spring, `sum_j G_j / kappa`, over the modes.
     pub softening: f64,
+    /// Scratch of one step, per mode: stretch, pressure, the viscous arms' force and the centred velocity.
+    work: [Vec<f64>; 4],
 }
 
 /// One pole's response on the leapfrog's clock: the trapezoid-stepped `p / (p + xi)` at `omega`, which is the
@@ -2757,12 +2933,12 @@ impl AirLayers {
             let mut g_sum = 0.0;
             for j in 0..poles {
                 let den = 1.0 + 0.5 * k * xi[j];
-                visc[m * poles + j] = a_v * wv[j] / den;
-                arm[m * poles + j] = a_t * wt[j] / den;
+                visc[j * nm + m] = a_v * wv[j] / den;
+                arm[j * nm + m] = a_t * wt[j] / den;
                 g_sum += a_t * wt[j];
             }
             kappa_rest[m] = kappa[m] - g_sum;
-            visc_sum[m] = visc[m * poles..(m + 1) * poles].iter().sum();
+            visc_sum[m] = (0..poles).map(|j| visc[j * nm + m]).sum();
             if !(kappa_rest[m] > 0.0) {
                 return Err(format!("air layers: mode {m}'s thermal layer softens its air spring by {:.3} of kappa", g_sum / kappa[m]));
             }
@@ -2785,7 +2961,48 @@ impl AirLayers {
             resonance_band,
             reactance_fit_error,
             softening,
+            work: std::array::from_fn(|_| vec![0.0; nm]),
         })
+    }
+
+    /// One step of `k` [s] of every mode: from the projected volumes in `y` to each mode's pressure amplitude
+    /// there, moving the air coordinates `x`, `xp` and the arms. It goes pole by pole over all modes, which
+    /// vector instructions can do; the operations of any one mode keep the order of a pass mode by mode.
+    fn advance(&mut self, k: f64, kappa: &[f64], wt2: &[f64], x: &mut [f64], xp: &mut [f64], y: &mut [f64]) {
+        let nm = kappa.len();
+        if nm == 0 { return; }
+        let [stretch, p, viscous, v] = &mut self.work;
+        // the thermal arms on the stretch: P = kappa_rest s + sum G (s - r_bar), r a trapezoid
+        // low-pass of s at xi (r at the half steps); the heads take -P with the spring's
+        for (((s, p), (y, x)), rest) in stretch.iter_mut().zip(p.iter_mut()).zip(y.iter().zip(&*x)).zip(&self.kappa_rest) {
+            *s = y - x;
+            *p = rest * *s;
+        }
+        for ((arm, r), &gain) in self.arm.chunks_exact(nm).zip(self.r.chunks_exact_mut(nm)).zip(&self.gain) {
+            for (((p, s), arm), r) in p.iter_mut().zip(&*stretch).zip(arm).zip(r) {
+                let a = s - *r;
+                *p += arm * a;
+                *r += gain * a;
+            }
+        }
+        // the viscous elements on X's centred velocity V = (X+ - X-) / 2k:
+        // M (X+ - 2X + X-) / k^2 = P - sum c (V - u_bar), u a trapezoid low-pass of V at xi
+        viscous.fill(ordered_sums::empty_sum());
+        for (c, u) in self.visc.chunks_exact(nm).zip(self.u.chunks_exact(nm)) {
+            for ((sum, c), u) in viscous.iter_mut().zip(c).zip(u) { *sum += c * u; }
+        }
+        for m in 0..nm {
+            let inv_mass = wt2[m] / kappa[m];
+            let sk = 0.5 * k * self.visc_sum[m] * inv_mass;
+            let next = (2.0 * x[m] - (1.0 - sk) * xp[m] + k * k * inv_mass * (p[m] + viscous[m])) / (1.0 + sk);
+            v[m] = (next - xp[m]) / (2.0 * k);
+            xp[m] = x[m];
+            x[m] = next;
+            y[m] = -p[m]; // this mode's pressure amplitude, the thermal arms' share in it
+        }
+        for (u, &gain) in self.u.chunks_exact_mut(nm).zip(&self.gain) {
+            for (u, v) in u.iter_mut().zip(&*v) { *u += gain * (v - *u); }
+        }
     }
 }
 
@@ -3091,11 +3308,23 @@ pub struct Contact {
     /// P = max(d, 0)^1.5, which dissipates on every step (P is increasing). Only for alpha 1.5 and
     /// no crush; the law's Hunt-Crossley mu is then unused. None (the default) keeps the Power law.
     pub retardation_s: Option<f64>,
+    /// The load of matter that has to get out of the way as the bodies meet, beside the law's own
+    /// force (`blunt_entry`). None (the default) is a contact without it.
+    pub entry: Option<blunt_entry::BluntEntry>,
+    /// A linear spring in series with the law's own approach [m/N]: give of the two bodies that neither
+    /// of their models holds, such as a dimple smaller than a grid's cell (`unresolved_dimple`). It keeps
+    /// energy; the law's loss acts on the approach that remains. 0 (the default) is a contact without it.
+    pub series_compliance: f64,
 }
 
 impl Contact {
     pub fn new(a: Vec<(usize, usize, f64)>, b: Vec<(usize, usize, f64)>, gap: f64, law: Law) -> Contact {
-        Contact { a, b, gap, law, d_now: 0.0, active: true, peak_force: 0.0, force: 0.0, fixed_point_exit: false, crush: None, retardation_s: None }
+        Contact { a, b, gap, law, d_now: 0.0, active: true, peak_force: 0.0, force: 0.0, fixed_point_exit: false, crush: None, retardation_s: None, entry: None, series_compliance: 0.0 }
+    }
+
+    /// Whether `contact_response::law` alone has this contact's whole force.
+    fn composed(&self) -> bool {
+        self.entry.is_some() || self.series_compliance > 0.0
     }
 
     /// The same contact crushing as `crush` describes; its law must be Hertz (alpha 1.5).
@@ -3181,6 +3410,11 @@ pub struct Mic {
     ptaps: Vec<(usize, usize, f64, f64)>,      // cavity port, delay, weight lo, weight hi
     vtaps: Vec<(usize, usize, usize, f64, f64)>, // centered surface velocity, same paths
     pvtaps: Vec<(usize, usize, f64, f64)>,    // centered port flow, same paths
+    sway_taps: Vec<opening_waves::SwayTaps>,
+    /// What a push on a body made of modes sounds like while it lasts.
+    push_taps: Vec<short_waves::PushTaps>,
+    /// `taps` and `vtaps` sorted by delay (`Instrument::fold_mirror_images`).
+    sums: Option<delayed_sums::DelayedSums>,
     pressure_fraction: f64,
     front_axis: [f64; 3],
     ring: Vec<f64>,
@@ -3214,6 +3448,19 @@ pub fn floor_z(height: f64) -> Floor {
     Floor { point: [0.0, 0.0, height], normal: [0.0, 0.0, 1.0] }
 }
 
+/// The plane through `point` that faces `towards_air`: the floor under a structure described in its
+/// own tilted frame, or a wall beside it.
+///
+/// # Errors
+/// Refuses a point or a direction that is not finite, and a direction of no length.
+pub fn plane(point: [f64; 3], towards_air: [f64; 3]) -> Result<Floor, String> {
+    let length = towards_air[0].hypot(towards_air[1]).hypot(towards_air[2]);
+    if !point.iter().chain(&[length]).all(|x| x.is_finite()) || length < 1e-9 {
+        return Err("a rigid plane needs a finite point and a direction".into());
+    }
+    Ok(Floor { point, normal: towards_air.map(|x| x / length) })
+}
+
 /// The plane y = `height`, normal +y: the floor of a drum lying on its side (the kick, y up).
 pub fn floor_y(height: f64) -> Floor {
     Floor { point: [0.0, height, 0.0], normal: [0.0, 1.0, 0.0] }
@@ -3240,7 +3487,7 @@ impl Floor {
 
 impl Mic {
     pub fn new(pos: [f64; 3]) -> Mic {
-        Mic { pos, taps: vec![], ptaps: vec![], vtaps: vec![], pvtaps: vec![], pressure_fraction: 1.0, front_axis: [0.0, 0.0, 1.0], ring: vec![], unbaffled: None, floor: None, hp: (0.0, 0.0), closed: None, closed_more: vec![], closed_alignment: None }
+        Mic { pos, taps: vec![], ptaps: vec![], vtaps: vec![], pvtaps: vec![], sway_taps: vec![], push_taps: vec![], sums: None, pressure_fraction: 1.0, front_axis: [0.0, 0.0, 1.0], ring: vec![], unbaffled: None, floor: None, hp: (0.0, 0.0), closed: None, closed_more: vec![], closed_alignment: None }
     }
 
     /// Ideal coincident pressure/particle-velocity observation, in Pa equivalent:
@@ -3346,6 +3593,41 @@ fn contact_phi(d: f64, previous: f64, kk: f64, alpha: f64, mu: f64, k: f64) -> (
     let value = kk*elastic*damp;
     if value <= 0.0 { (0.0, 0.0) }
     else { (value, kk*(derivative*damp+elastic*damping_rate)) }
+}
+
+/// `contact_phi`, or `viscoelastic_phi` with a retardation, for the law in series with a linear spring of
+/// compliance `give` [m/N]: d = e + give F(e), F = K e^alpha. With e and e0 the law's own approaches at the
+/// two ends of the secant and r the secant slope of F between them, d - previous = (e - e0) (1 + give r)
+/// exactly, so the potential's secant needs no small differences:
+/// (own secant + give r (F + F0) / 2) / (1 + give r). The loss acts on e.
+fn series_phi(d: f64, previous: f64, law: Law, retardation: Option<f64>, give: f64, k: f64) -> (f64, f64) {
+    let Law::Power { k: kk, alpha, mu } = law;
+    if d <= 0.0 && previous <= 0.0 { return (0.0, 0.0); }
+    let own = |d: f64| {
+        if d <= 0.0 { return d; }
+        // increasing and convex in e: Newton from above comes down to the root
+        let mut e = d.min((d / (give * kk)).powf(1.0 / alpha));
+        for _ in 0..40 {
+            let force = kk * e.powf(alpha);
+            let next = (e - (e + give * force - d) / (1.0 + give * alpha * force / e)).max(0.0);
+            if next >= e || next == 0.0 { break; }
+            e = next;
+        }
+        e
+    };
+    let (e, e0) = (own(d), own(previous));
+    let (value, slope) = match retardation {
+        Some(retardation) => viscoelastic_phi(e, e0, kk, retardation, k),
+        None => contact_phi(e, e0, kk, alpha, mu, k),
+    };
+    let force = |e: f64| if e > 0.0 { kk * e.powf(alpha) } else { 0.0 };
+    let (r, r_slope) = power_secant(e, e0, alpha - 1.0);
+    let (r, r_slope) = (alpha * kk * r, alpha * kk * r_slope);
+    let (mean, mean_slope) = (0.5 * (force(e) + force(e0)), if e > 0.0 { 0.5 * alpha * force(e) / e } else { 0.0 });
+    let (top, bottom) = (value + give * r * mean, 1.0 + give * r);
+    let phi = top / bottom;
+    let in_e = (slope + give * (r_slope * mean + r * mean_slope) - phi * give * r_slope) / bottom;
+    (phi, in_e / (1.0 + 2.0 * give * mean_slope))
 }
 
 /// The secant of a crushing contact's potential between `previous` and `d` at its current memory,
@@ -3668,7 +3950,7 @@ fn solve_contacts(bodies: &mut [Body], contacts: &mut [Contact], q: &mut Contact
         let Law::Power { k: kk, alpha, mu } = contacts[jc].law;
         let c = &contacts[jc];
         let nonlocal = c.a.iter().chain(&c.b).any(|&(b, _, _)| bodies[b].nonlocal_response());
-        let queued = alpha == 1.5 && c.crush.is_none() && c.retardation_s.is_none() && !nonlocal;
+        let queued = alpha == 1.5 && c.crush.is_none() && c.retardation_s.is_none() && !c.composed() && !nonlocal;
         if !queued || c.a.iter().chain(&c.b).any(|&(b, i, _)| q.mark[b][i] == q.batch) {
             q.flush(bodies, contacts, k);
         }
@@ -3693,10 +3975,13 @@ fn solve_contacts(bodies: &mut [Body], contacts: &mut [Contact], q: &mut Contact
         // friction solve may have invalidated. The secant spans two steps.
         if !queued || d_pred.is_nan() || previous.is_nan() || (d_pred <= 0.0 && previous <= 0.0) {
             // solved now: the queue is empty, or this contact moves nothing
-            let f = match &mut c.crush {
+            if let Some(crush) = &mut c.crush {
+                // the memory through the secant's lower end, d^(n-1) (see `Crush`)
+                crush.deepest = crush.deepest.max(previous);
+            }
+            let f = match &c.crush {
+                _ if c.composed() => contact_response::composed_force(c, c.crush.as_ref(), d_pred, comp, previous, k),
                 Some(crush) => {
-                    // the memory through the secant's lower end, d^(n-1) (see `Crush`)
-                    crush.deepest = crush.deepest.max(previous);
                     crush_force(d_pred, comp, c.force, previous, c.law, crush, c.fixed_point_exit, k)
                 }
                 None => match c.retardation_s {
@@ -3889,6 +4174,30 @@ fn solve_frictions(bodies: &mut [Body], contacts: &[Contact], frictions: &mut [F
     }
 }
 
+/// The enclosed air's shapes on one surface: every node of it, or a quarter where the grid mirrors itself.
+#[derive(Clone)]
+enum AirPass {
+    Whole(ordered_sums::CrossRows),
+    Quarter(mirror_fold::MirrorFold),
+}
+
+impl AirPass {
+    /// `q[s] = sum_i shape_s(i) w(i)`.
+    fn project(&mut self, w: &[f64], q: &mut [f64]) {
+        match self {
+            Self::Whole(rows) => rows.products(w, q),
+            Self::Quarter(fold) => fold.project(w, q),
+        }
+    }
+    /// `f(i) += sum_s q[s] shape_s(i)`, `weights` holding the shapes one after another.
+    fn add(&mut self, weights: &[f64], q: &[f64], f: &mut [f64]) {
+        match self {
+            Self::Whole(_) => ordered_sums::add_scaled_rows(weights, q, f),
+            Self::Quarter(fold) => fold.add(q, f),
+        }
+    }
+}
+
 // --------------------------------------------------------------------- instrument
 #[derive(Clone)]
 pub struct Instrument {
@@ -3896,10 +4205,23 @@ pub struct Instrument {
     pub cavities: Vec<Cavity>,
     /// Enclosed-air modes beyond each cavity's lumped term (opt-in; none by default).
     pub air_modes: Vec<AirModes>,
+    /// The head weights of each set of air modes stored crosswise for the projection; `prepare` makes them.
+    air_rows: Vec<Vec<AirPass>>,
+    /// Shape passes of the enclosed air on a quarter of the grid where it has the symmetry (`fold_mirrors`).
+    fold_mirrors: bool,
+    /// Each body's acceleration times k^2 and velocity times 2k by node, for the microphones that hear them in sorted sums.
+    moves: Vec<[Vec<f64>; 2]>,
+    /// Per body made of modes: its number, whether a contact pushes on it in this step, and the acceleration that gives each mode.
+    pushes: Vec<(usize, bool, Vec<f64>)>,
     pub rads: Vec<RadDamp>,
     /// Two heads' compact dipole radiation (opt-in; none by default).
     pub rad_dipole: Option<RadDipole>,
     mutual_radiation: Vec<mutual_radiation::BoundResistance>,
+    paired_radiation: Vec<paired_radiation::PairedRadiation>,
+    opening_waves: Vec<opening_waves::OpeningWaves>,
+    passing_waves: Vec<passing_wave::PassingWave>,
+    launches: Vec<(usize, swung_rod::Launch)>,
+    frames: Vec<carried_frame::CarriedFrame>,
     pub links: Vec<Link>,
     pub contacts: Vec<Contact>,
     /// Dry friction on contact faces, solved jointly with all active normal
@@ -3920,6 +4242,10 @@ pub struct Instrument {
     cq: ContactQueue,
     contact_work: contact_response::Workspace,
     friction_work: friction_response::Workspace,
+    sweep_work: contact_sweeps::Workspace,
+    /// Solve touching contacts one after another in place of the joint solve, to the accuracy named here, wherever the
+    /// touched bodies allow it. None keeps the joint solve.
+    pub contact_sweeps: Option<ContactSweeps>,
     /// Accuracy and work limits for samples without active nonzero friction
     /// or retained Mindlin contacts.
     /// All active normal contacts participate, including separated ones.
@@ -3956,7 +4282,7 @@ impl Instrument {
         if !rate.is_finite() || rate <= 0.0 {
             return Err("instrument sample rate must be positive and finite".into());
         }
-        Ok(Instrument { bodies: vec![], cavities: vec![], air_modes: vec![], rads: vec![], rad_dipole: None, mutual_radiation: vec![], links: vec![], contacts: vec![], frictions: vec![], mindlin_contacts: vec![], strikes: vec![], drives: vec![], mics: vec![], rate, step_index: 0, gas, materials: None, prepared: false, cq: ContactQueue::default(), contact_work: contact_response::Workspace::default(), friction_work: friction_response::Workspace::default(), contact_solver_controls: ContactSolveControls::default(), friction_solver_controls: FrictionSolveControls::default(), contact_report: ContactSolveReport::default(), friction_report: FrictionSolveReport::default(), contact_failure: None, load_on: None })
+        Ok(Instrument { bodies: vec![], cavities: vec![], air_modes: vec![], air_rows: vec![], fold_mirrors: false, moves: vec![], pushes: vec![], rads: vec![], rad_dipole: None, mutual_radiation: vec![], paired_radiation: vec![], opening_waves: vec![], launches: vec![], frames: vec![], passing_waves: vec![], links: vec![], contacts: vec![], frictions: vec![], mindlin_contacts: vec![], strikes: vec![], drives: vec![], mics: vec![], rate, step_index: 0, gas, materials: None, prepared: false, cq: ContactQueue::default(), contact_work: contact_response::Workspace::default(), friction_work: friction_response::Workspace::default(), sweep_work: contact_sweeps::Workspace::default(), contact_sweeps: None, contact_solver_controls: ContactSolveControls::default(), friction_solver_controls: FrictionSolveControls::default(), contact_report: ContactSolveReport::default(), friction_report: FrictionSolveReport::default(), contact_failure: None, load_on: None })
     }
 
     /// Attach an original fixed-preload, single-tangent Hertz--Mindlin source.
@@ -4001,6 +4327,7 @@ impl Instrument {
         if self.step_index != 0 {
             return Err("mutual radiation must be attached before the first step".into());
         }
+        if !self.frames.is_empty() { return Err("mutual radiation does not know the motion of a frame that was set free".into()); }
         let load = source.bind(&footprints, |body, node| {
             self.bodies.get(body).and_then(|b| b.mass.get(node)).copied()
         })?;
@@ -4183,6 +4510,7 @@ impl Instrument {
         if self.step_index != 0 {
             return refuse("the instrument has already stepped".into());
         }
+        if !self.frames.is_empty() { return refuse("the table is of a body at rest, and a frame here was set free".into()); }
         let Some(m) = self.mics.get(mic) else {
             return refuse(format!("no microphone {mic}"));
         };
@@ -4302,7 +4630,12 @@ impl Instrument {
     fn structural_rate2(&self) -> (f64, String) {
         let mut worst = (0.0, String::new());
         for b in &self.bodies {
-            if b.n < 2 { continue; }
+            if b.n < 2 {
+                // A single degree of freedom is its own fastest shape; one without a spring has none.
+                let lam = b.mass.first().map_or(0.0, |m| b.stiff.val.iter().sum::<f64>() / m);
+                if lam > worst.0 { worst = (lam, b.name.clone()); }
+                continue;
+            }
             // The existing diagnostic mutates force caches; use a cold image.
             let mut image = b.clone();
             let linear = image.max_rate2();
@@ -4339,6 +4672,10 @@ impl Instrument {
         if link_rate2 > 0.0 || !link_rate2.is_finite() {
             worst.0 += link_rate2;
             worst.1.push_str(" + spring/dashpot links");
+        }
+        // On a frame that gives way the carried bodies answer all of these faster.
+        for frame in &self.frames {
+            worst.0 = worst.0 * frame.quickening(&self.bodies) + frame.support_rate2(rate);
         }
         worst
     }
@@ -4462,6 +4799,13 @@ impl Instrument {
             // The port's linear and quadratic losses use centered flow and
             // dissipate energy implicitly; they impose no explicit drag CFL.
         }
+        for pair in &self.paired_radiation {
+            let port = self.cavities[pair.vent].port.as_ref().expect("a paired vent exists");
+            gas_rate2 += pair.rate2(
+                inverse_volume_mass(&[pair.surface]),
+                port.area / (self.gas.density * port.length),
+            );
+        }
         for radiation in &self.rads {
             gas_rate2 += 2.0 * rate * radiation.resistance
                 * inverse_volume_mass(&radiation.bodies);
@@ -4479,7 +4823,7 @@ impl Instrument {
         // G_kl = v_k . v_l = sqrt(kappa_k kappa_l) g_k^T M^-1 g_l + delta_kl omega~_k^2. Two upper bounds, the
         // smaller taken: the trace bound sum_k kappa_k g_k^T M^-1 g_k + max_k omega~_k^2, and the largest absolute
         // row sum of G (Gershgorin), the tight one when the shapes are near orthogonal on the heads' mass.
-        for air in &self.air_modes {
+        for (set, air) in self.air_modes.iter().enumerate() {
             let (nm, ns) = (air.kappa.len(), air.q.len());
             let grams: Vec<(Vec<f64>, &Vec<f64>)> = air
                 .heads
@@ -4504,7 +4848,9 @@ impl Instrument {
                     let port = self.cavities[*cavity].port.as_ref().expect("air-mode vent must exist");
                     shape[k] * shape[l] * port.area / (self.gas.density * port.length)
                 }).sum();
-                heads + ports
+                // Their outside load is solved with their own motion and only takes energy: it adds no rate.
+                let openings: f64 = self.opening_waves.iter().filter(|o| o.air() == set).map(|o| o.quickening(k, l)).sum();
+                heads + ports + openings
             };
             let trace: f64 = (0..nm).map(|k| air.kappa[k] * gkl(k, k)).sum();
             let trace_bound = trace + air.wt2.iter().fold(0.0f64, |x, &y| x.max(y));
@@ -4544,6 +4890,32 @@ impl Instrument {
         shared
     }
 
+    /// Take the shape passes of every head radiation load and of the enclosed air over a quarter of a grid that is
+    /// its own mirror image in x and in y, where the shapes are even or odd across both axes ([`mirror_fold`]).
+    /// The sums are the same with their additions in another order, so a render keeps its physics and not its last
+    /// bits: opt-in, and refused on a grid or shapes without that symmetry, which keep their plain passes. Loads on
+    /// shared workers stay there. Returns the number of head loads and sets of air modes that are folded.
+    pub fn fold_mirror_images(&mut self) -> usize {
+        self.fold_mirrors = true;
+        let mut folded = 0;
+        for body in &mut self.bodies {
+            body.uneven.0 = true;
+            if body.cf.len() == body.n { body.even_out(); }
+            let Body { head_radiation, xy, h, vk, .. } = body;
+            if let Some(VonKarman { annulus: Some(annulus), matrix, .. }) = vk { folded += usize::from(annulus.reorder(matrix)); }
+            if let Some(load) = head_radiation.as_deref_mut().filter(|load| load.par.is_none()) {
+                folded += usize::from(load.fold_mirrors(xy, *h));
+            }
+        }
+        let passes = self.air_passes();
+        folded += passes.iter().filter(|heads| heads.iter().any(|pass| matches!(pass, AirPass::Quarter(_)))).count();
+        if self.prepared {
+            self.air_rows = passes;
+            for m in &mut self.mics { m.sums = Some(delayed_sums::DelayedSums::new(&m.taps, &m.vtaps)); }
+        }
+        folded
+    }
+
     /// (k^2 lambda_K + 2 k lambda_C) / 4 including rest curvature and explicit
     /// gas/material damping and spring/dashpot links; excludes contact and
     /// large-deflection changes.
@@ -4558,9 +4930,11 @@ impl Instrument {
     fn prepare(&mut self) {
         self.validate_mutual_radiation().expect("invalid mutual radiation assembly");
         let k = self.k();
+        for frame in &self.frames { frame.free_the_rims(&mut self.bodies); }
         for m in self.mics.iter_mut() {
             m.taps.clear();
             m.vtaps.clear();
+            m.push_taps.clear();
             let alpha = m.pressure_fraction;
             let beta = 1.0 - alpha;
             let mut dmax = 0;
@@ -4573,10 +4947,13 @@ impl Instrument {
                 if !b.radiates {
                     continue;
                 }
-                let h2 = b.h * b.h;
+                // A body made of a plate's modes sounds from that plate's places.
+                let s = b.shapes.as_deref().map_or(b, |shapes| shapes.plate());
+                let mut paths = Vec::new();
+                let h2 = s.h * s.h;
                 for (tp, axis) in targets.into_iter().flatten() {
-                    for i in 0..b.n {
-                        let p = [b.origin[0] + b.xy[i][0], b.origin[1] + b.xy[i][1], b.origin[2] + b.facing * b.rest_z[i]];
+                    for i in 0..s.n {
+                        let p = [b.origin[0] + s.xy[i][0], b.origin[1] + s.xy[i][1], b.origin[2] + b.facing * s.rest_z[i]];
                         let d = [tp[0] - p[0], tp[1] - p[1], tp[2] - p[2]];
                         let side = d[2] * b.facing;
                         if side == 0.0 || (side < 0.0 && m.unbaffled.is_none()) {
@@ -4592,6 +4969,11 @@ impl Instrument {
                         let polarity = if side < 0.0 { -1.0 } else { 1.0 };
                         let gain = polarity * self.gas.density * h2 / (2.0 * PI * r);
                         let projection = (0..3).map(|j| axis[j] * d[j] / r).sum::<f64>();
+                        if b.shapes.is_some() {
+                            // Several wavelengths away the velocity's own near field is nothing.
+                            paths.push((i, gain * (alpha - beta * projection), r / self.gas.sound_speed));
+                            continue;
+                        }
                         let wgt = gain / (k * k) * (alpha - beta * projection);
                         m.taps.push((bi, i, di, wgt * weights[0], wgt * weights[1]));
                         dmax = dmax.max(di + 2);
@@ -4610,6 +4992,18 @@ impl Instrument {
                             }
                         }
                     }
+                }
+                if let Some(shapes) = b.shapes.as_deref() {
+                    let (steps, gains) = shapes.heard(&paths, k);
+                    if let Some(pushed) = shapes.pushed(bi, &paths, (steps, &gains), self.rate) {
+                        dmax = dmax.max(pushed.end());
+                        m.push_taps.push(pushed);
+                    }
+                    for (mode, heard) in gains.iter().enumerate() {
+                        m.taps.push((bi, mode, steps, heard.acceleration / (k * k), 0.0));
+                        m.vtaps.push((bi, mode, steps, heard.velocity / (2.0 * k), 0.0));
+                    }
+                    dmax = dmax.max(steps + 2);
                 }
             }
             m.ptaps.clear();
@@ -4644,7 +5038,15 @@ impl Instrument {
                     }
                 }
             }
+            m.sway_taps.clear();
+            for (set, opening) in self.opening_waves.iter().enumerate() {
+                for (tp, axis) in targets.into_iter().flatten() {
+                    m.sway_taps.extend(opening.heard(set, (tp, axis, alpha), &self.gas, self.rate));
+                }
+            }
+            dmax = m.sway_taps.iter().fold(dmax, |d, taps| d.max(taps.first + taps.push.len()));
             m.ring = vec![0.0; (dmax + 2).next_power_of_two()];
+            m.sums = self.fold_mirrors.then(|| delayed_sums::DelayedSums::new(&m.taps, &m.vtaps));
             if let Some(observer) = m.closed.as_mut() {
                 observer.prepare(&m.taps, m.ring.len());
             }
@@ -4658,7 +5060,19 @@ impl Instrument {
                 Some(closed_body::CoherentObserverMix::new(&latencies))
             };
         }
+        self.air_rows = self.air_passes();
+        self.pushes = self.bodies.iter().enumerate().filter(|(_, b)| b.shapes.is_some()).map(|(body, b)| (body, false, vec![0.0; b.n])).collect();
         self.prepared = true;
+    }
+
+    fn air_passes(&self) -> Vec<Vec<AirPass>> {
+        self.air_modes.iter().map(|air| {
+            air.heads.iter().map(|(body, weights, _)| {
+                let (b, shapes) = (&self.bodies[*body], air.q.len());
+                let fold = self.fold_mirrors.then(|| mirror_fold::MirrorFold::new(&b.xy, b.h, shapes, |s| &weights[s * b.n..(s + 1) * b.n])).flatten();
+                fold.map_or_else(|| AirPass::Whole(ordered_sums::CrossRows::new(shapes, b.n, weights)), AirPass::Quarter)
+            }).collect()
+        }).collect()
     }
 
     /// One time step; returns each microphone's pressure sample [Pa].
@@ -4715,6 +5129,7 @@ impl Instrument {
         for b in self.bodies.iter_mut() {
             b.linear_forces();
         }
+        for frame in &mut self.frames { frame.after_linear(&self.bodies); }
         for l in &self.links {
             let (ba, na) = l.a;
             let (wa, va) = (self.bodies[ba].w[na], (self.bodies[ba].w[na] - self.bodies[ba].wp[na]) / k);
@@ -4728,6 +5143,7 @@ impl Instrument {
                 self.bodies[bb].f[nb] -= f;
             }
         }
+        for frame in &mut self.frames { frame.inside_begins(&self.bodies); }
         for c in self.cavities.iter_mut() {
             let mut dv = 0.0;
             for &hb in &c.heads {
@@ -4750,19 +5166,16 @@ impl Instrument {
         }
         // the enclosed air's modes beyond the lumped term (`AirModes`): forces from this step's head
         // displacement and air coordinate, then the air coordinate's leapfrog step on the same state
-        for air in self.air_modes.iter_mut() {
-            let (nm, ns) = (air.kappa.len(), air.q.len());
+        assert_eq!(self.air_rows.len(), self.air_modes.len(), "air modes joined after the first step");
+        for (set, (air, rows)) in self.air_modes.iter_mut().zip(&mut self.air_rows).enumerate() {
+            let nm = air.kappa.len();
             assert!(air.sigma.is_empty() || air.layers.is_some(), "air modes carry a wall-loss sigma without their boundary layers");
             if let Some(l) = &air.layers {
                 assert!((l.k - k).abs() <= 1e-12 * k, "the air modes' boundary layers were fitted on a {} s clock, stepped on {k} s", l.k);
             }
             air.y.iter_mut().for_each(|y| *y = 0.0);
-            for (body, weights, sign) in &air.heads {
-                let b = &self.bodies[*body];
-                for s in 0..ns {
-                    let gs = &weights[s * b.n..(s + 1) * b.n];
-                    air.q[s] = gs.iter().zip(&b.w).map(|(g, w)| g * w).sum::<f64>();
-                }
+            for ((body, _, sign), rows) in air.heads.iter().zip(rows.iter_mut()) {
+                rows.project(&self.bodies[*body].w, &mut air.q);
                 for m in 0..nm {
                     air.y[m] += sign[m] * air.q[air.shape[m]];
                 }
@@ -4773,6 +5186,7 @@ impl Instrument {
                     air.y[m] += shape[m] * port.x;
                 }
             }
+            for opening in self.opening_waves.iter().filter(|o| o.air() == set) { opening.drive(&mut air.y); }
             match &mut air.layers {
                 None => {
                     for m in 0..nm {
@@ -4783,53 +5197,32 @@ impl Instrument {
                         air.y[m] = -air.kappa[m] * stretch; // this mode's pressure amplitude
                     }
                 }
-                Some(l) => {
-                    let nj = l.xi.len();
-                    for m in 0..nm {
-                        let stretch = air.y[m] - air.x[m];
-                        let base = m * nj;
-                        // the thermal arms on the stretch: P = kappa_rest s + sum G (s - r_bar), r a trapezoid
-                        // low-pass of s at xi (r at the half steps); the heads take -P with the spring's
-                        let mut p = l.kappa_rest[m] * stretch;
-                        for j in 0..nj {
-                            let a = stretch - l.r[base + j];
-                            p += l.arm[base + j] * a;
-                            l.r[base + j] += l.gain[j] * a;
-                        }
-                        // the viscous elements on X's centred velocity V = (X+ - X-) / 2k:
-                        // M (X+ - 2X + X-) / k^2 = P - sum c (V - u_bar), u a trapezoid low-pass of V at xi
-                        let u_sum: f64 = l.visc[base..base + nj].iter().zip(&l.u[base..base + nj]).map(|(c, u)| c * u).sum();
-                        let inv_mass = air.wt2[m] / air.kappa[m];
-                        let sk = 0.5 * k * l.visc_sum[m] * inv_mass;
-                        let next = (2.0 * air.x[m] - (1.0 - sk) * air.xp[m] + k * k * inv_mass * (p + u_sum)) / (1.0 + sk);
-                        let v = (next - air.xp[m]) / (2.0 * k);
-                        for j in 0..nj {
-                            l.u[base + j] += l.gain[j] * (v - l.u[base + j]);
-                        }
-                        air.xp[m] = air.x[m];
-                        air.x[m] = next;
-                        air.y[m] = -p; // this mode's pressure amplitude, the thermal arms' share in it
-                    }
-                }
+                Some(l) => l.advance(k, &air.kappa, &air.wt2, &mut air.x, &mut air.xp, &mut air.y),
             }
-            for (body, weights, sign) in &air.heads {
-                let b = &mut self.bodies[*body];
-                let n = b.n;
+            for ((body, weights, sign), rows) in air.heads.iter().zip(rows) {
                 air.q.iter_mut().for_each(|q| *q = 0.0);
                 for m in 0..nm {
                     air.q[air.shape[m]] += sign[m] * air.y[m];
                 }
-                for s in 0..ns {
-                    let p = air.q[s];
-                    for (f, g) in b.f.iter_mut().zip(&weights[s * n..(s + 1) * n]) {
-                        *f += p * g;
-                    }
-                }
+                rows.add(weights, &air.q, &mut self.bodies[*body].f);
             }
             for (cavity, shape) in &air.ports {
                 let port = self.cavities[*cavity].port.as_mut().expect("air-mode vent must exist");
                 port.du += shape.iter().zip(&air.y).map(|(g, p)| g * p).sum::<f64>();
             }
+            for opening in self.opening_waves.iter_mut().filter(|o| o.air() == set) { opening.advance(&air.y, k); }
+        }
+        for frame in &mut self.frames { frame.inside_ends(&self.bodies); }
+        for pair in &mut self.paired_radiation {
+            // The surface and the port's volume are on the same integer step here.
+            let body = &mut self.bodies[pair.surface];
+            let area = body.h * body.h;
+            let port = self.cavities[pair.vent].port.as_mut().expect("a paired vent exists");
+            let (surface, vent) = pair.advance(body.w.iter().sum::<f64>() * area, port.x, k);
+            for f in &mut body.f {
+                *f -= surface * area;
+            }
+            port.du -= vent;
         }
         for c in &mut self.cavities {
             if let Some(q) = &mut c.port {
@@ -4843,6 +5236,7 @@ impl Instrument {
             for &bi in &r.bodies {
                 let b = &self.bodies[bi];
                 q += b.w.iter().zip(&b.wp).map(|(a, c)| a - c).sum::<f64>() / k * b.h * b.h;
+                for frame in &self.frames { q += frame.sweeps(bi, k, false); }
             }
             for &bi in &r.bodies {
                 let b = &mut self.bodies[bi];
@@ -4854,7 +5248,8 @@ impl Instrument {
         }
         if let Some(dipole) = &self.rad_dipole {
             let volume = |b: &Body| b.w.iter().zip(&b.wp).map(|(a, c)| a - c).sum::<f64>() / k * b.h * b.h;
-            let q = 0.5 * (volume(&self.bodies[dipole.heads.0]) - volume(&self.bodies[dipole.heads.1]));
+            let mut q = 0.5 * (volume(&self.bodies[dipole.heads.0]) - volume(&self.bodies[dipole.heads.1]));
+            for frame in &self.frames { q += 0.5 * (frame.sweeps(dipole.heads.0, k, false) - frame.sweeps(dipole.heads.1, k, false)); }
             for (bi, share) in [(dipole.heads.0, 0.5), (dipole.heads.1, -0.5)] {
                 let b = &mut self.bodies[bi];
                 let fa = -dipole.resistance * q * share * b.h * b.h;
@@ -4875,8 +5270,25 @@ impl Instrument {
             let v = d.at(t);
             self.bodies[d.body].f[d.node] += v;
         }
-        for b in self.bodies.iter_mut() {
-            b.predict(k);
+        for wave in &self.passing_waves {
+            wave.act(t, |body, node, pressure| {
+                let b = &mut self.bodies[body];
+                b.f[node] -= pressure * b.h * b.h;
+            });
+        }
+        if self.frames.is_empty() {
+            for b in self.bodies.iter_mut() {
+                b.predict(k);
+            }
+        } else {
+            for frame in &mut self.frames { frame.inside_begins(&self.bodies); }
+            for b in self.bodies.iter_mut() {
+                b.internal_forces(k);
+            }
+            for frame in &mut self.frames { frame.carry(&mut self.bodies, &self.contacts, k); }
+            for b in self.bodies.iter_mut() {
+                b.free_motion(k);
+            }
         }
         // launches
         for s in self.strikes.iter_mut() {
@@ -4905,15 +5317,19 @@ impl Instrument {
                 crush.deepest = 0.0;
             }
         }
+        self.let_go(k);
         // Normal, Coulomb and retained shear laws see one common final pose through the same
         // SAV and acoustic response used by body prediction. Tangential work
         // uses the centered interval; it cannot invalidate a finished normal solve.
-        let (normal_report, friction_report) = match friction_response::solve_contacts_with_friction_checked(
+        let swept = self.contact_sweeps.filter(|_| self.mindlin_contacts.is_empty()).and_then(|sweeps| contact_sweeps::solve(
+            &mut self.bodies, &mut self.contacts, &mut self.frictions, &mut self.cq, &mut self.contact_work,
+            &mut self.sweep_work, &mut self.friction_work.applied, k, sweeps));
+        let (normal_report, friction_report) = match swept.unwrap_or_else(|| friction_response::solve_contacts_with_friction_checked(
             &mut self.bodies, &mut self.contacts, &mut self.frictions,
             &mut self.mindlin_contacts,
             &mut self.cq, &mut self.contact_work, &mut self.friction_work,
             k, self.contact_solver_controls, self.friction_solver_controls,
-        ) {
+        )) {
             Ok(reports) => reports,
             Err(error) => {
                 self.contact_failure = Some(error.clone());
@@ -4927,7 +5343,8 @@ impl Instrument {
         }
         if let Some(dipole) = &mut self.rad_dipole {
             let volume = |b: &Body| b.wn.iter().zip(&b.wp).map(|(a, c)| a - c).sum::<f64>() / (2.0 * k) * b.h * b.h;
-            let q = 0.5 * (volume(&self.bodies[dipole.heads.0]) - volume(&self.bodies[dipole.heads.1]));
+            let mut q = 0.5 * (volume(&self.bodies[dipole.heads.0]) - volume(&self.bodies[dipole.heads.1]));
+            for frame in &self.frames { q += 0.5 * (frame.sweeps(dipole.heads.0, k, true) - frame.sweeps(dipole.heads.1, k, true)); }
             dipole.radiated_j += k * dipole.resistance * q * q;
         }
         for load in &mut self.mutual_radiation {
@@ -4936,12 +5353,48 @@ impl Instrument {
             });
         }
         // microphones: centred acceleration at this step
+        self.moves.resize_with(self.bodies.len(), Default::default);
+        for list in self.moves.iter_mut().flatten() { list.clear(); }
+        for (body, pushed, pushes) in &mut self.pushes {
+            if std::mem::take(pushed) { pushes.fill(0.0); }
+            for c in self.contacts.iter().filter(|c| c.active && c.force > 0.0) {
+                for (side, sign) in [(&c.a, -1.0), (&c.b, 1.0)] {
+                    for &(b, mode, w) in side.iter().filter(|part| part.0 == *body) {
+                        pushes[mode] += sign * w * c.force * self.bodies[b].compliance(mode, k) / (k * k);
+                        *pushed = true;
+                    }
+                }
+            }
+        }
         for (mi, m) in self.mics.iter_mut().enumerate() {
             let mask = m.ring.len() - 1;
             let base = self.step_index as usize;
-            for &(bi, i, di, lo, hi) in &m.taps {
+            if let Some(sums) = &m.sums {
+                for body in sums.bodies() {
+                    let (b, [accelerations, velocities]) = (&self.bodies[body], &mut self.moves[body]);
+                    let n = b.n;
+                    if accelerations.is_empty() {
+                        accelerations.extend(b.wn[..n].iter().zip(&b.w[..n]).zip(&b.wp[..n]).map(|((next, now), last)| next - 2.0 * now + last));
+                        for (shares, acceleration, _) in self.frames.iter().filter_map(|f| f.motion(body)) {
+                            for (i, a) in accelerations.iter_mut().enumerate() { *a += carried_frame::share(shares, &acceleration, i); }
+                        }
+                    }
+                    // 1/(2*k) is in the prepared weights
+                    if sums.hears_velocity() && velocities.is_empty() {
+                        velocities.extend(b.wn[..n].iter().zip(&b.wp[..n]).map(|(next, last)| next - last));
+                        for (shares, _, velocity) in self.frames.iter().filter_map(|f| f.motion(body)) {
+                            for (i, v) in velocities.iter_mut().enumerate() { *v += carried_frame::share(shares, &velocity, i); }
+                        }
+                    }
+                }
+                let moves = &self.moves;
+                sums.send(|body| [&moves[body][0], &moves[body][1]], &mut m.ring, base);
+            }
+            let one_by_one = m.sums.is_none();
+            for &(bi, i, di, lo, hi) in m.taps.iter().filter(|_| one_by_one) {
                 let b = &self.bodies[bi];
-                let a = b.wn[i] - 2.0 * b.w[i] + b.wp[i];
+                let mut a = b.wn[i] - 2.0 * b.w[i] + b.wp[i];
+                for (shares, acceleration, _) in self.frames.iter().filter_map(|f| f.motion(bi)) { a += carried_frame::share(shares, &acceleration, i); }
                 m.ring[(base + di) & mask] += lo * a;
                 m.ring[(base + di + 1) & mask] += hi * a;
             }
@@ -4950,9 +5403,10 @@ impl Instrument {
                 m.ring[(base + di) & mask] += lo * a;
                 m.ring[(base + di + 1) & mask] += hi * a;
             }
-            for &(bi, i, di, lo, hi) in &m.vtaps {
+            for &(bi, i, di, lo, hi) in m.vtaps.iter().filter(|_| one_by_one) {
                 let b = &self.bodies[bi];
-                let v = b.wn[i] - b.wp[i]; // 1/(2*k) is in the prepared weights
+                let mut v = b.wn[i] - b.wp[i]; // 1/(2*k) is in the prepared weights
+                for (shares, _, velocity) in self.frames.iter().filter_map(|f| f.motion(bi)) { v += carried_frame::share(shares, &velocity, i); }
                 m.ring[(base + di) & mask] += lo * v;
                 m.ring[(base + di + 1) & mask] += hi * v;
             }
@@ -4960,6 +5414,14 @@ impl Instrument {
                 let flow = self.cavities[ci].port.as_ref().map_or(0.0, |q| q.u - 0.5 * k * q.du);
                 m.ring[(base + di) & mask] += lo * flow;
                 m.ring[(base + di + 1) & mask] += hi * flow;
+            }
+            for taps in &m.push_taps {
+                if let Some((_, _, pushes)) = self.pushes.iter().find(|p| p.0 == taps.body && p.1) { taps.send(pushes, &mut m.ring, base); }
+            }
+            for taps in &m.sway_taps {
+                let (acceleration, velocity) = self.opening_waves[taps.set].motion(taps.sway);
+                for (d, weight) in taps.push.iter().enumerate() { m.ring[(base + taps.first + d) & mask] += weight * acceleration; }
+                for (d, weight) in taps.flow.iter().enumerate() { m.ring[(base + taps.first + d) & mask] += weight * velocity; }
             }
             let slot = base & mask;
             let mut y = m.ring[slot];
@@ -4994,6 +5456,7 @@ impl Instrument {
         for b in self.bodies.iter_mut() {
             b.rotate();
         }
+        for frame in &mut self.frames { frame.rotate(); }
         self.step_index += 1;
         Ok(())
     }
@@ -5012,8 +5475,8 @@ impl Instrument {
     /// exported stepper does not implement their simultaneous solve. These
     /// checks include contacts a scheduled strike may activate later. A head's
     /// measured shape damping (`Body::attach_shape_damping`) and a shell's radiation loss
-    /// (`Body::attach_shell_radiation`), which shares its form, are refused too, and so is a
-    /// pillow's branches (`Body::attach_pillow`).
+    /// (`Body::attach_shell_radiation`), which shares its form, are refused too, and so are a
+    /// pillow's branches (`Body::attach_pillow`) and a yielding edge's (`Body::attach_edge_loss`).
     pub fn image(&mut self) -> InstrumentImage {
         self.try_image().expect("cannot export stepper image")
     }
@@ -5043,10 +5506,37 @@ impl Instrument {
         if self.bodies.iter().any(|b| b.pillow.is_some()) {
             return Err("the exported stepper does not implement a pillow's branches; use Instrument::step");
         }
+        if self.bodies.iter().any(|b| b.edge.is_some()) {
+            return Err("the exported stepper does not implement a yielding edge's branches; use Instrument::step");
+        }
+        if self.bodies.iter().any(|b| b.shapes.is_some()) {
+            return Err("the exported stepper does not hear a body made of a plate's modes; use Instrument::step");
+        }
         if self.cavities.iter().filter_map(|c| c.port.as_ref()).any(|q|
             q.has_baffled_radiation() || q.flow_loss_coefficient() != 0.0)
         {
             return Err("the exported stepper does not implement nonlinear or memory vent pressure laws; use Instrument::step");
+        }
+        if self.bodies.iter().any(|b| b.uneven_stretch.is_some()) {
+            return Err("the exported stepper does not implement an unevenly stretched sheet; use Instrument::step");
+        }
+        if self.bodies.iter().any(|b| b.held.is_some()) {
+            return Err("the exported stepper does not implement a sheet that stretches where it slopes; use Instrument::step");
+        }
+        if !self.paired_radiation.is_empty() {
+            return Err("the exported stepper does not implement paired radiation; use Instrument::step");
+        }
+        if !self.opening_waves.is_empty() {
+            return Err("the exported stepper does not implement gas swaying through an opening; use Instrument::step");
+        }
+        if !self.passing_waves.is_empty() {
+            return Err("the exported stepper does not implement a passing wave; use Instrument::step");
+        }
+        if !self.frames.is_empty() {
+            return Err("the exported stepper does not implement a frame that moves; use Instrument::step");
+        }
+        if !self.launches.is_empty() {
+            return Err("the exported stepper does not implement a pending launch; use Instrument::step");
         }
         if !self.prepared {
             self.prepare();
@@ -5244,8 +5734,12 @@ impl Body {
 /// Output frames of physical history and lookahead required by the centered decimator.
 pub const DECIMATION_RADIUS_FRAMES: usize = 32;
 
-fn decimation_kernel(factor: usize) -> Vec<f64> {
-    let taps = 2 * DECIMATION_RADIUS_FRAMES * factor + 1;
+fn decimation_kernel(factor: usize) -> Vec<f64> { lowpass_kernel(factor, DECIMATION_RADIUS_FRAMES) }
+
+/// A windowed sinc on the faster of two clocks `factor` apart, its cutoff at half the slower one, reaching
+/// `radius` samples of the slower one to each side. Its sum is one.
+fn lowpass_kernel(factor: usize, radius: usize) -> Vec<f64> {
+    let taps = 2 * radius * factor + 1;
     let half = taps / 2;
     let fc = 0.5 / factor as f64;
     let mut kernel = vec![0.0; taps];
@@ -5300,6 +5794,93 @@ impl StreamingDecimator {
     fn clear(&mut self) { self.history.fill(0.0); self.next = 0; }
 }
 
+/// Steps of a solver slower than its output that the interpolator looks to each side.
+pub const INTERPOLATION_RADIUS_STEPS: usize = 16;
+
+/// The other way: a solver that takes one step per `factor` output frames, read at every frame. A windowed sinc
+/// passes 0 to 0.33 of the solver's rate and stops its images from 0.67 on; it delays by its radius.
+#[derive(Clone)]
+pub(crate) struct StreamingInterpolator {
+    /// One row of weights per output frame within a step, for the newest sample first.
+    phases: Vec<Vec<f64>>,
+    /// The newest sample first, twice over, so that every window of it is one slice.
+    history: Vec<f64>,
+    newest: usize,
+}
+impl StreamingInterpolator {
+    fn new(factor: usize) -> Self {
+        let kernel = lowpass_kernel(factor, INTERPOLATION_RADIUS_STEPS);
+        let taps = 2 * INTERPOLATION_RADIUS_STEPS + 1;
+        let weight = |i: usize| kernel.get(i).copied().unwrap_or(0.0) * factor as f64;
+        let phases = (0..factor).map(|phase| (0..taps).map(|step| weight(step * factor + phase)).collect()).collect();
+        Self { phases, history: vec![0.0; 2 * taps], newest: 0 }
+    }
+    fn push(&mut self, value: f64) {
+        let taps = self.history.len() / 2;
+        self.newest = (self.newest + taps - 1) % taps;
+        self.history[self.newest] = value;
+        self.history[self.newest + taps] = value;
+    }
+    fn value(&self, phase: usize) -> f64 {
+        self.phases[phase].iter().zip(&self.history[self.newest..]).map(|(w, x)| w * x).sum()
+    }
+    fn clear(&mut self) { self.history.fill(0.0); self.newest = 0; }
+}
+
+/// One receiver's pressure on its way from the solver's clock to the output's.
+#[derive(Clone)]
+pub(crate) enum OutputFilter {
+    /// The clocks are the same: the last pressure.
+    Same(f64),
+    /// Several steps per frame, and the value of the last frame.
+    Down(StreamingDecimator, f64),
+    /// Several frames per step.
+    Up(StreamingInterpolator),
+}
+impl OutputFilter {
+    fn new(steps_per_frame: usize, frames_per_step: usize) -> Self {
+        if frames_per_step > 1 { Self::Up(StreamingInterpolator::new(frames_per_step)) }
+        else if steps_per_frame > 1 { Self::Down(StreamingDecimator::new(steps_per_frame), 0.0) }
+        else { Self::Same(0.0) }
+    }
+    /// The pressure after one step; `first` marks the first step of an output frame.
+    fn push(&mut self, value: f64, first: bool) {
+        match self {
+            Self::Same(last) => *last = value,
+            // Offline decimation samples n*factor; the causal image keeps the output delay of DECIMATION_RADIUS_FRAMES.
+            Self::Down(filter, last) => {
+                filter.push(value);
+                if first { *last = filter.value(); }
+            }
+            Self::Up(filter) => filter.push(value),
+        }
+    }
+    /// The output frame `phase` frames after the newest step.
+    fn frame(&self, phase: usize) -> f64 {
+        match self {
+            Self::Same(last) | Self::Down(_, last) => *last,
+            Self::Up(filter) => filter.value(phase),
+        }
+    }
+    fn delay_frames(&self) -> usize {
+        match self {
+            Self::Same(_) => 0,
+            Self::Down(..) => DECIMATION_RADIUS_FRAMES,
+            Self::Up(filter) => INTERPOLATION_RADIUS_STEPS * filter.phases.len(),
+        }
+    }
+    fn clear(&mut self) {
+        match self {
+            Self::Same(last) => *last = 0.0,
+            Self::Down(filter, last) => {
+                filter.clear();
+                *last = 0.0;
+            }
+            Self::Up(filter) => filter.clear(),
+        }
+    }
+}
+
 /// Windowed-sinc low-pass then keep every `factor`-th sample.
 /// The retained band is 0..0.45 of the output rate (21.6 kHz at 48 kHz).
 /// The transition extends through Nyquist to 0.55 of that rate; frequencies
@@ -5340,6 +5921,35 @@ pub fn decimate_from(x: &[f64], factor: usize, start: usize) -> Vec<f64> {
 #[cfg(test)]
 mod settling_decimation_tests {
     use super::*;
+
+    #[test]
+    fn a_slower_solver_is_read_at_every_frame_with_its_band_kept_and_its_images_gone() {
+        for factor in [2, 3, 4] {
+            let mut filter = OutputFilter::new(1, factor);
+            let delay = filter.delay_frames();
+            assert_eq!(delay, INTERPOLATION_RADIUS_STEPS * factor);
+            // Two tones inside the kept band; what is read is the same tones, late by the delay, on the finer clock.
+            let tone = |step: f64| (2.0 * PI * 0.05 * step + 0.3).sin() + 0.5 * (2.0 * PI * 0.31 * step).cos();
+            let mut worst = 0.0_f64;
+            for frame in 0..400 * factor {
+                if frame % factor == 0 { filter.push(tone((frame / factor) as f64), true); }
+                let read = filter.frame(frame % factor);
+                if frame >= 2 * delay {
+                    worst = worst.max((read - tone((frame - delay) as f64 / factor as f64)).abs());
+                }
+            }
+            assert!(worst < 2e-3, "{factor} frames per step: {worst:e}");
+            // A constant holds no image of the step clock.
+            filter.clear();
+            let mut ripple = 0.0_f64;
+            for frame in 0..200 * factor {
+                if frame % factor == 0 { filter.push(1.0, true); }
+                let read = filter.frame(frame % factor);
+                if frame >= 2 * delay { ripple = ripple.max((read - 1.0).abs()); }
+            }
+            assert!(ripple < 1e-4, "{factor} frames per step: a constant ripples by {ripple:e}");
+        }
+    }
 
     #[test]
     fn upper_partials_survive_while_out_of_band_partials_do_not_fold_back() {
@@ -5436,12 +6046,11 @@ mod settling_decimation_tests {
     }
 }
 
-/// Float32 WAV bytes, interleaved channels.
-pub fn wav_f32(channels: &[Vec<f64>], rate: u32) -> Vec<u8> {
-    let nch = channels.len();
-    let frames = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+/// The 44 bytes that open a WAV file of `frames` interleaved float32 frames.
+#[must_use]
+pub fn wav_f32_header(nch: usize, frames: usize, rate: u32) -> Vec<u8> {
     let data_len = (frames * nch * 4) as u32;
-    let mut v = Vec::with_capacity(44 + data_len as usize);
+    let mut v = Vec::with_capacity(44);
     v.extend_from_slice(b"RIFF");
     v.extend_from_slice(&(36 + data_len).to_le_bytes());
     v.extend_from_slice(b"WAVEfmt ");
@@ -5454,6 +6063,15 @@ pub fn wav_f32(channels: &[Vec<f64>], rate: u32) -> Vec<u8> {
     v.extend_from_slice(&32u16.to_le_bytes());
     v.extend_from_slice(b"data");
     v.extend_from_slice(&data_len.to_le_bytes());
+    v
+}
+
+/// Float32 WAV bytes, interleaved channels.
+pub fn wav_f32(channels: &[Vec<f64>], rate: u32) -> Vec<u8> {
+    let nch = channels.len();
+    let frames = channels.iter().map(|c| c.len()).min().unwrap_or(0);
+    let mut v = wav_f32_header(nch, frames, rate);
+    v.reserve_exact(frames * nch * 4);
     for f in 0..frames {
         for c in channels {
             v.extend_from_slice(&(c[f] as f32).to_le_bytes());
@@ -5463,6 +6081,8 @@ pub fn wav_f32(channels: &[Vec<f64>], rate: u32) -> Vec<u8> {
 }
 
 pub mod kit;
+/// The kit's pieces on their sourced cards, ready to be played: one assembly, offline and live.
+pub mod kit_cards;
 pub mod live;
 #[cfg(test)]
 mod membrane_compliance_tests;
@@ -5715,6 +6335,52 @@ fn coil_mode_rings_at_its_discrete_frequency_and_decays_at_its_own_loss() {
         let lost = ins.bodies[0].modal_loss_dissipated_j();
         assert!(((e0 - e1) - lost).abs() < 1e-9 * e0, "mode {j}: energy fell {} J, counted {lost} J", e0 - e1);
     }
+}
+
+/// A stay cable (25 m, 1.2 kg/m, 4 kN) thrown out of its line: in one half sine it is a mass on a spring that
+/// hardens, whose period is an elliptic integral.
+#[cfg(test)]
+#[test]
+fn g1_a_cable_that_stretches_as_it_bows_keeps_the_period_of_its_elliptic_integral() {
+    let (n, length, line, pull) = (31usize, 25.0, 1.2, 4000.0);
+    let h = length / (n + 1) as f64;
+    let rate = 800.0;
+    let k = 1.0 / rate;
+    let phi: Vec<f64> = (0..n).map(|i| (2.0 / (n + 1) as f64).sqrt() * (PI * (i + 1) as f64 / (n + 1) as f64).sin()).collect();
+    let bend2 = 4.0 * (PI / (2.0 * (n + 1) as f64)).sin().powi(2);
+    let slack_rate = (pull * bend2 / (line * h * h)).sqrt();
+    let mut hardened = vec![];
+    for (axial, launch) in [(0.0, 3.0), (8.0e5, 0.2), (8.0e5, 3.0)] {
+        let mut b = Body::string("cable", n, h, line, pull, f64::INFINITY, 0.0, 0.0);
+        b.resist_stretch(axial);
+        let speed = launch / phi[n / 2]; // of the middle [m/s]
+        for i in 0..n { b.wp[i] = -speed * k * phi[i]; }
+        b.sync();
+        let mut ins = Instrument::new(rate);
+        ins.add(b);
+        ins.step(&mut []);
+        let e0 = ins.bodies[0].discrete_energy(k);
+        let q: Vec<f64> = (0..(20.0 * rate) as usize).map(|_| {
+            ins.step(&mut []);
+            ins.bodies[0].w.iter().zip(&phi).map(|(a, p)| a * p).sum()
+        }).collect();
+        let (psi, root) = ins.bodies[0].sav_state();
+        let e1 = ins.bodies[0].discrete_energy(k);
+        assert!((e1 / e0 - 1.0).abs() < 1e-9, "energy {e0} to {e1}");
+        assert!((psi - root).abs() < 0.02 * (2.0 * e0).sqrt(), "auxiliary {psi} beside {root}");
+        let ups: Vec<f64> = (1..q.len()).filter(|&s| q[s - 1] < 0.0 && q[s] >= 0.0)
+            .map(|s| (s - 1) as f64 + q[s - 1] / (q[s - 1] - q[s])).collect();
+        let measured = (ups.len() - 1) as f64 / ((ups[ups.len() - 1] - ups[0]) * k);
+        let top = q.iter().fold(0.0f64, |a, v| a.max(v.abs()));
+        let hard = axial * bend2 * top * top / (2.0 * h * pull); // the pull it gains at the top, over its own
+        // K(m) = pi / (2 agm(1, sqrt(1 - m)))
+        let (mut a, mut g) = (1.0f64, (1.0 - hard / (2.0 * (1.0 + hard))).sqrt());
+        for _ in 0..8 { (a, g) = (0.5 * (a + g), (a * g).sqrt()); }
+        let exact = slack_rate * (1.0 + hard).sqrt() * a / (2.0 * PI);
+        assert!((measured / exact - 1.0).abs() < 3e-3, "{axial} N/m, {hard:.3} harder: {measured} Hz beside {exact} Hz");
+        hardened.push(hard);
+    }
+    assert!(hardened[0] == 0.0 && hardened[1] < 0.1 && hardened[2] > 1.0, "{hardened:?}");
 }
 
 /// .372 phase 2 known-answer tests for the viscoelastic Hertz contact, thresholds frozen in the

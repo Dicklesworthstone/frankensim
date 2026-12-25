@@ -30,7 +30,7 @@ pub(crate) struct Workspace {
     reactions: Vec<(f64, bool)>,
     // Signed applied reactions, indexed like Instrument::frictions. These
     // accepted values also warm-start the next solve; trials never change them.
-    applied: Vec<[f64; 2]>,
+    pub(crate) applied: Vec<[f64; 2]>,
     mindlin_candidates: Vec<MindlinCandidate>,
 }
 

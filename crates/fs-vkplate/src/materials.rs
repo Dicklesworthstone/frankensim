@@ -92,6 +92,41 @@ pub fn axial_indentation_modulus(
     Ok(m)
 }
 
+/// A solid given by its numbers, for all the thin vibrating parts of a piece at once in place of those its cards
+/// describe: a diaphragm, a foil or a cable drawn from another alloy to the same thickness.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThinSolid {
+    pub young_pa: f64,
+    pub poisson: f64,
+    pub density_kg_m3: f64,
+    /// Its internal friction, the same at every frequency.
+    pub loss_tangent: f64,
+}
+
+impl ThinSolid {
+    /// Young's modulus [Pa], Poisson's ratio, density [kg/m^3] and loss tangent.
+    pub fn from_numbers(values: &[f64]) -> Result<Self, String> {
+        let &[young_pa, poisson, density_kg_m3, loss_tangent] = values else {
+            return Err(format!("a solid is E, nu, rho and a loss tangent, not {} numbers", values.len()));
+        };
+        let positive = |v: f64| v.is_finite() && v > 0.0;
+        if !(positive(young_pa) && positive(density_kg_m3) && poisson > -1.0 && poisson < 0.5 && positive(loss_tangent) && loss_tangent < 1.0) {
+            return Err(format!("no such solid: E {young_pa} Pa, nu {poisson}, rho {density_kg_m3} kg/m^3, loss tangent {loss_tangent}"));
+        }
+        Ok(Self { young_pa, poisson, density_kg_m3, loss_tangent })
+    }
+
+    /// Young's modulus, Poisson's ratio and density.
+    pub const fn elastic(&self) -> (f64, f64, f64) {
+        (self.young_pa, self.poisson, self.density_kg_m3)
+    }
+
+    /// How long a free wave of this frequency takes to lose 60 dB inside the solid [s]: `ln(1000) / (pi f tan d)`.
+    pub fn t60_s(&self, hz: f64) -> f64 {
+        1000f64.ln() / (std::f64::consts::PI * hz * self.loss_tangent)
+    }
+}
+
 /// The primary and secondary vibrating surfaces and one spherical impactor.
 /// The complete resolved bundles retain material/card identities, query points,
 /// selected claims and usage receipts. Imported packs additionally stay alive.
@@ -113,6 +148,8 @@ pub struct KitMaterials {
     tip_anisotropy: Option<[f64; 4]>,
     /// The head cards' film loss curve (`with_film_loss_curve`).
     film_curve: Option<FilmCurve>,
+    /// Another solid for both surfaces and the wires than the cards' (`all_thin_parts_of`).
+    thin: Option<ThinSolid>,
     /// Snare-wire steel and its shear modulus (`with_snare_wire`).
     snare_wire: Option<crate::coil::CoilSteel>,
 }
@@ -202,6 +239,7 @@ impl KitMaterials {
             in_plane_moduli: [None, None],
             tip_anisotropy: None,
             film_curve: None,
+            thin: None,
             snare_wire: None,
         };
         // Refuse a nonrepresentable contact before building any operators.
@@ -487,6 +525,31 @@ impl KitMaterials {
         self.film_curve.is_some()
     }
 
+    /// Every sheet and wire drawn from another solid; the striker stays the card's. The solid's loss takes the place of
+    /// the head cards' loss curve, over the same band, so a curve must have been chosen.
+    pub fn all_thin_parts_of(mut self, solid: ThinSolid) -> Result<Self, String> {
+        if self.film_curve.is_none() {
+            return Err("another solid for the sheets takes the place of a film loss curve, and none is chosen".into());
+        }
+        self.thin = Some(solid);
+        self.in_plane_moduli = [None, None];
+        Ok(self)
+    }
+
+    /// The other solid the thin parts are drawn from, if any.
+    pub const fn thin_solid(&self) -> Option<&ThinSolid> {
+        self.thin.as_ref()
+    }
+
+    /// Young's modulus [Pa], Poisson's ratio and density [kg/m^3] of the primary (0) or the secondary (1) surface.
+    pub fn surface_elastic(&self, surface: usize) -> (f64, f64, f64) {
+        let card = if surface == 0 { &self.primary } else { &self.secondary };
+        self.thin.map_or_else(
+            || (card.young_modulus_pa(), card.poisson_ratio(), card.density_kg_m3()),
+            |solid| solid.elastic(),
+        )
+    }
+
     /// The batter (0) or resonant (1) head card's film loss-tangent band [Hz],
     /// an error without a curve.
     pub fn film_band_hz(&self, head: usize) -> Result<(f64, f64), String> {
@@ -509,6 +572,9 @@ impl KitMaterials {
         let (lo, hi) = curve.band_hz[head.min(1)];
         if frequency_hz < lo || frequency_hz > hi {
             return Ok(None);
+        }
+        if let Some(solid) = &self.thin {
+            return Ok(Some(solid.loss_tangent));
         }
         film_curve_tan_delta(&self.packs[head.min(1)], curve, head.min(1), frequency_hz).map(Some)
     }
@@ -552,6 +618,12 @@ impl KitMaterials {
     /// A drum's film-loss receipt with a film loss curve, beside
     /// EDGE_LOSS_STATED_UNKNOWN_RECEIPT.
     pub fn film_loss_note(&self) -> Option<String> {
+        if let Some(s) = &self.thin {
+            return Some(format!(
+                "both heads and the wires drawn from another solid at the same thickness: E {:.3e} Pa, nu {}, {} kg/m^3, loss tangent {} at every frequency, carried by each head's generalized-Maxwell law on its bending operator",
+                s.young_pa, s.poisson, s.density_kg_m3, s.loss_tangent
+            ));
+        }
         self.film_curve.as_ref().map(|curve| {
             let [(b_lo, b_hi), (r_lo, r_hi)] = curve.band_hz;
             format!(
@@ -780,7 +852,8 @@ impl KitMaterials {
     /// end: E* on the batter film and the Hertz contact-time ratio
     /// (E*_a / E*_i)^(-2/5). Every tip prints HERTZ_HALF_SPACE_CAVEAT.
     pub fn striker_tip_note(&self) -> String {
-        let film = self.primary.young_modulus_pa() / (1.0 - self.primary.poisson_ratio().powi(2));
+        let (young, poisson, _) = self.surface_elastic(0);
+        let film = young / (1.0 - poisson.powi(2));
         let e_star = |tip: f64| 1.0 / (1.0 / tip + 1.0 / film);
         let (e, nu) = (
             self.striker.young_modulus_pa(),
@@ -863,6 +936,7 @@ impl KitMaterials {
     /// indentation modulus M, passed as (M, 0) so its compliance is exactly
     /// 1 / M; an isotropic tip keeps its (E, nu) arithmetic unchanged.
     pub(crate) fn impact_law(&self) -> crate::Law {
+        let (young, poisson, _) = self.surface_elastic(0);
         let tip = if self.tip_anisotropy.is_some() {
             (self.striker_tip_modulus_pa(), 0.0)
         } else {
@@ -874,10 +948,7 @@ impl KitMaterials {
         crate::hertz::sphere_law(
             self.striker_tip_radius_m,
             tip,
-            (
-                self.primary.young_modulus_pa(),
-                self.primary.poisson_ratio(),
-            ),
+            (young, poisson),
             self.impact_loss_s_m,
         )
     }
@@ -920,7 +991,7 @@ impl KitMaterials {
                 )
             },
         );
-        format!(
+        let mut info = format!(
             "{{\"primary\":{},\"secondary\":{},\"striker\":{},\"strikerVolumeM3\":{},\"strikerMassKg\":{},\"strikerTipRadiusM\":{},\"impactLossSM\":{},\"importedPacks\":{},\"bendingLoss\":{},\"filmLossStatedUnknown\":{},\"filmLossCurve\":{}}}",
             surface(&self.primary),
             surface(&self.secondary),
@@ -933,7 +1004,15 @@ impl KitMaterials {
             loss,
             film,
             curve
-        )
+        );
+        if let Some(s) = &self.thin {
+            info.pop();
+            info.push_str(&format!(
+                ",\"thinParts\":{{\"densityKgM3\":{},\"youngPa\":{},\"poisson\":{},\"lossTangent\":{}}}}}",
+                s.density_kg_m3, s.young_pa, s.poisson, s.loss_tangent
+            ));
+        }
+        info
     }
 }
 

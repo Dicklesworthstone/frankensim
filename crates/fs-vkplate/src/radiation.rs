@@ -14,8 +14,16 @@
 //! load to every shape its grid resolves (`ModalAirLoad::new_with_losses`), so
 //! that the air mass and the viscous layer reach every resolved mode; its
 //! volume shapes `(0,n)`, `n >= 2`, then take the baked load less the compact
-//! model's share, and `(0,1)` stays compact. The film's loss is never in this
-//! load: the film law is the plate's own.
+//! model's share, and `(0,1)` stays compact. Shapes too short for the table
+//! radiate by [`wall_resistance`], the same quantity in closed form. The film's
+//! loss is never in this load: the film law is the plate's own.
+//!
+//! A second table ([`CLOSED_ROUTE`], same format, from
+//! `examples/revolved_head_radiation.rs`) is for a head that closes one end of a
+//! rigid cylinder in free space. Sound passes round the rim there, so a shape
+//! whose waves are longer than the head radiates 0.6 to 0.8 of what it does in
+//! the baffle (the volume shapes half) and rings that much longer. [`Surround`]
+//! names which of the two a table describes.
 //!
 //! The time-domain load is narrowband. Each retained mode gets the diagonal
 //! resistance `Re Z_rr` and air mass `-Im Z_rr / omega` at its own loaded
@@ -31,14 +39,22 @@
 //! shapes and loads.
 
 use crate::GasState;
+use crate::mirror_fold::MirrorFold;
 use std::fmt::Write as _;
 
 /// The shipped table, baked by fs-bem's `examples/membrane_head_radiation.rs`.
 pub const SHIPPED_TABLE: &str = include_str!("../data/head-radiation-planar-baffled.tsv");
+/// The head that closes one end of a free rigid cylinder 1.2 radii deep, baked by fs-bem's
+/// `examples/revolved_head_radiation.rs`. It serves every drum-shaped body here, 0.4 to 1.6 radii deep.
+pub const FREE_STANDING_TABLE: &str = include_str!("../data/head-radiation-closed-cylinder-1.2.tsv");
 
 pub const TABLE_FORMAT: &str = "frankensim.vkplate-head-radiation.v1";
 pub const ROUTE: &str = "planar-baffled-rayleigh";
 pub const GEOMETRY: &str = "unit-disk-in-infinite-rigid-baffle";
+/// The closed cylinder solved on its outline, one angular order at a time, by
+/// fs-bem's `examples/revolved_head_radiation.rs`.
+pub const CLOSED_ROUTE: &str = "closed-body-of-revolution";
+pub const CLOSED_GEOMETRY: &str = "unit-disk-closing-rigid-cylinder";
 /// Families `m >= 1` load the head; the `m = 0` family is baked only to state
 /// the compact volume model's error (`R_compact / R_baffled`), never applied.
 pub const MODE_SET: &str = "clamped-membrane-bessel";
@@ -46,6 +62,15 @@ pub const MODE_SET: &str = "clamped-membrane-bessel";
 #[path = "../../fs-math/src/special/disk_modes.rs"]
 mod disk_modes;
 pub use disk_modes::{ModeShape, bessel_j, bessel_zero};
+
+/// What stands around the loaded disk.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Surround {
+    /// An infinite rigid wall in the disk's own plane.
+    Baffle,
+    /// A rigid closed cylinder behind the disk, in otherwise free gas.
+    Cylinder { depth_radii: f64 },
+}
 
 /// A parsed table: family blocks of `zhat` at increasing `ka` samples.
 #[derive(Clone, Debug)]
@@ -67,6 +92,7 @@ pub struct RadiationTable {
     interval_error: Vec<Vec<f64>>,
     pub discretization_bound: f64,
     pub content_hash: u64,
+    pub surround: Surround,
 }
 
 /// One interpolated entry. `resistance` is `None` below the family's
@@ -90,6 +116,14 @@ impl RadiationTable {
         RadiationTable::parse(SHIPPED_TABLE)
     }
 
+    /// The table for a head on a body that stands free in the gas, or in an infinite wall.
+    ///
+    /// # Errors
+    /// Refuses a damaged table.
+    pub fn around(free_standing: bool) -> Result<RadiationTable, String> {
+        RadiationTable::parse(if free_standing { FREE_STANDING_TABLE } else { SHIPPED_TABLE })
+    }
+
     /// Parse and verify a table. It refuses another format, route, geometry
     /// or mode family; a mode whose zero differs from this crate's own shape;
     /// and an incomplete, nonfinite or unordered sample grid.
@@ -100,6 +134,7 @@ impl RadiationTable {
             return Err(refuse("not a frankensim.vkplate-head-radiation.v1 table"));
         }
         let (mut route, mut geometry, mut mode_set, mut identity) = (None, None, None, Vec::new());
+        let mut depth = None;
         let mut discretization = None;
         let mut modes: Vec<ModeShape> = Vec::new();
         let mut ka: Vec<f64> = Vec::new();
@@ -115,6 +150,7 @@ impl RadiationTable {
                 "route" if cols.len() == 2 => route = Some(cols[1]),
                 "geometry" if cols.len() >= 2 => {
                     geometry = Some(cols[1]);
+                    depth = cols.get(2).and_then(|c| c.strip_prefix("depth ")).map(number).transpose()?;
                     identity.push(line.to_string());
                 }
                 "mode-set" if cols.len() >= 2 => {
@@ -176,11 +212,20 @@ impl RadiationTable {
                 _ => return Err(refuse("unknown or malformed row")),
             }
         }
-        if route != Some(ROUTE) || geometry != Some(GEOMETRY) || mode_set != Some(MODE_SET) {
+        let surround = match (route, geometry, depth) {
+            (Some(ROUTE), Some(GEOMETRY), None) => Some(Surround::Baffle),
+            (Some(CLOSED_ROUTE), Some(CLOSED_GEOMETRY), Some(depth_radii))
+                if depth_radii.is_finite() && depth_radii > 0.0 =>
+            {
+                Some(Surround::Cylinder { depth_radii })
+            }
+            _ => None,
+        };
+        let Some(surround) = surround.filter(|_| mode_set == Some(MODE_SET)) else {
             return Err(refuse(
                 "route, geometry or mode set is not the one this crate applies",
             ));
-        }
+        };
         let Some(discretization_bound) = discretization else {
             return Err(refuse("missing discretization bound"));
         };
@@ -290,6 +335,7 @@ impl RadiationTable {
             interval_error: Vec::new(),
             discretization_bound,
             content_hash: fnv1a(text.as_bytes()),
+            surround,
         };
         // This crate's interpolation rule against the bake at midpoints, per
         // interval and mode: resolved resistance relative to itself, reactance
@@ -466,8 +512,12 @@ pub struct ModalAirLoad {
     kept: KeptProjections,
     /// Scratch for `load_rhs`: each shape's `za + zb`, the weights of the right-hand side's shape sum.
     zs: Vec<f64>,
+    /// The rim's own motion as the shapes meet it, when the rim is free to move (`carried_frame`).
+    rim: Option<Rim>,
     /// Shared worker threads for the shape passes, with the shapes laid out for them (`share_workers`).
     pub(crate) par: Option<Parallel>,
+    /// The shapes folded onto a quarter of the grid (`fold_mirrors`), for passes on the stepping thread.
+    pub(crate) fold: Option<MirrorFold>,
     /// One line per retained mode, then the summary and stated scope.
     pub receipt: Vec<String>,
     /// Largest first-order share of the dropped in-family coupling, relative
@@ -488,6 +538,18 @@ struct KeptProjections {
     p_wn: Vec<f64>,
 }
 
+/// The surface moves by its own `w` and by what its rim carries it along, and the gas outside meets the sum. With
+/// `s` a node's share in the rim's three motions `q`, the shapes meet `U' s q` on top of `U' w`.
+#[derive(Clone, Debug)]
+struct Rim {
+    /// `U' s`, shape by shape.
+    on: Vec<[f64; 3]>,
+    /// This step's `-(A U' s q'' + B U' s q')`, one weight per shape for the right-hand side's shape sum.
+    push: Vec<f64>,
+    /// `U' s (qn - qp)`, for the heat.
+    swept: Vec<f64>,
+}
+
 fn same_bits(a: &[f64], b: &[f64]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.to_bits() == y.to_bits())
 }
@@ -503,11 +565,12 @@ pub(crate) struct Parallel {
 }
 
 /// `out[r] = crate::dot(&cols[r], x)` for each shape `r`; on the shared workers when there are any (each shape's dot
-/// on one thread, so the same bits).
-pub(crate) fn project(cols: &[Vec<f64>], par: Option<&Parallel>, x: &[f64], out: &mut [f64]) {
-    match par {
-        Some(p) => p.pool.run(&p.rows, p.nodes, x, crate::pool::Kind::Dot, out),
-        None => {
+/// on one thread, so the same bits). A fold gives the same sums in another order (`mirror_fold`).
+pub(crate) fn project(cols: &[Vec<f64>], par: Option<&Parallel>, fold: Option<&mut MirrorFold>, x: &[f64], out: &mut [f64]) {
+    match (par, fold) {
+        (Some(p), _) => p.pool.run(&p.rows, p.nodes, x, crate::pool::Kind::Dot, out),
+        (None, Some(fold)) => fold.project(x, out),
+        (None, None) => {
             for (o, col) in out.iter_mut().zip(cols) {
                 *o = crate::dot(col, x);
             }
@@ -517,23 +580,28 @@ pub(crate) fn project(cols: &[Vec<f64>], par: Option<&Parallel>, x: &[f64], out:
 
 /// `out[r]` for each shape `r` is the `.sum()` of `cols[r][i] * x[i]` in ascending node, eight shapes at a time
 /// (`ordered_sums`); on the shared workers when there are any.
-pub(crate) fn project_in_order(cols: &[Vec<f64>], par: Option<&Parallel>, x: &[f64], out: &mut [f64]) {
-    match par {
-        Some(p) => {
+pub(crate) fn project_in_order(cols: &[Vec<f64>], par: Option<&Parallel>, fold: Option<&mut MirrorFold>, x: &[f64], out: &mut [f64]) {
+    match (par, fold) {
+        (Some(p), _) => {
             let empty = crate::ordered_sums::empty_sum();
             p.pool.run(&p.rows, p.nodes, x, crate::pool::Kind::Ordered(empty), out);
         }
-        None => crate::ordered_sums::sums_of_products(|r| cols[r].as_slice(), x, out),
+        (None, Some(fold)) => fold.project(x, out),
+        (None, None) => crate::ordered_sums::sums_of_products(|r| cols[r].as_slice(), x, out),
     }
 }
 
 /// `out[i] = init + x[0] cols[0][i] + x[1] cols[1][i] + ...` for each node `i`, the terms added in ascending shape.
 /// One thread runs the shapes over every node; the shared workers, when there are any, take whole nodes from the
 /// node-by-node layout and add the same terms in the same order, so the same bits.
-pub(crate) fn spread(cols: &[Vec<f64>], par: Option<&Parallel>, init: f64, x: &[f64], out: &mut [f64]) {
-    match par {
-        Some(p) => p.pool.run(&p.columns, cols.len(), x, crate::pool::Kind::Ordered(init), out),
-        None => {
+pub(crate) fn spread(cols: &[Vec<f64>], par: Option<&Parallel>, fold: Option<&mut MirrorFold>, init: f64, x: &[f64], out: &mut [f64]) {
+    match (par, fold) {
+        (Some(p), _) => p.pool.run(&p.columns, cols.len(), x, crate::pool::Kind::Ordered(init), out),
+        (None, Some(fold)) => {
+            out.fill(init);
+            fold.add(x, out);
+        }
+        (None, None) => {
             out.fill(init);
             for (c, col) in x.iter().zip(cols) {
                 for (o, u) in out.iter_mut().zip(col) {
@@ -579,7 +647,7 @@ struct Retained {
     /// Stokes face-layer resistance at the loaded frequency.
     viscous_resistance: f64,
     /// `shape` indexes the table's modes; false: a shape beyond the table's
-    /// set (evanescent air mass, no radiation resistance).
+    /// set (evanescent air mass, radiation resistance in closed form).
     in_table: bool,
     /// A volume shape's share already on the compact net-volume model,
     /// `(R_c V^2, piston air mass V^2 / A^2)`, not in `resistance`/`air_mass`.
@@ -645,11 +713,50 @@ fn invert_spd(a: &[f64], n: usize) -> Result<Vec<f64>, String> {
     Ok(inverse)
 }
 
+/// `Re Z / (rho c a^2)` of a clamped-membrane shape in an infinite rigid wall, one face, at `ka` below its
+/// Bessel zero `j`: the power its waves longer than the air's carry away,
+/// `2 pi ka^2 j^2 int_0^1 J_m(ka s)^2 / (j^2 - ka^2 s^2)^2 dx`, `s^2 = 1 - x^2`.
+///
+/// The film's own waves are too short to send sound off; what does is the end of the film at its rim. This is
+/// the diagonal of the shipped table, whose 2902 resolved entries it meets within their discretization (1.9 %),
+/// for shapes of any order. Beyond the table's set the waves are so short that a body behind the rim changes
+/// little, so it also serves the head that stands free.
+///
+/// `None` at or above `j`, where the shape itself outruns the air.
+#[must_use]
+pub fn wall_resistance(shape: &ModeShape, ka: f64) -> Option<f64> {
+    let j = shape.zero;
+    if !(ka > 0.0 && ka < j) {
+        return None;
+    }
+    // Simpson's rule; the integrand turns at most ka / pi times over the interval.
+    let half = 16 + (2.0 * ka).ceil() as usize;
+    let step = 0.5 / half as f64;
+    let mut sum = 0.0;
+    for i in 0..=2 * half {
+        let x = i as f64 * step;
+        let s2 = (1.0 - x * x).max(0.0);
+        let gap = j * j - ka * ka * s2;
+        let wave = bessel_j(shape.m, ka * s2.sqrt());
+        let weight = if i == 0 || i == 2 * half { 1.0 } else if i % 2 == 1 { 4.0 } else { 2.0 };
+        sum += weight * wave * wave / (gap * gap);
+    }
+    Some(2.0 * std::f64::consts::PI * ka * ka * j * j * sum * step / 3.0)
+}
+
 /// Shapes are retained when the grid resolves them: at least six nodes per
 /// radial wavelength and per azimuthal wavelength at the rim. With spacing
 /// `h` on a head of radius `a` that is `j_mn <= 2 pi a / (6 h)` and
 /// `m <= 2 pi a / (6 h)`.
 pub const NODES_PER_WAVELENGTH: f64 = 6.0;
+
+/// A head whose own losses are modelled also carries, down to this many nodes per wavelength, the losses to the
+/// air (no air mass) of those shapes which send out at least [`LOUD_SHAPE_DB_S`]. The grid lowers their
+/// frequencies by up to a tenth, but without that they would ring on in the film alone.
+pub const NODES_PER_RADIATING_WAVELENGTH: f64 = 4.0;
+
+/// See [`NODES_PER_RADIATING_WAVELENGTH`]: the decay by radiation alone [dB/s] from which a shape counts.
+pub const LOUD_SHAPE_DB_S: f64 = 1.0;
 
 /// The loaded-frequency fixed point refuses beyond this many iterations.
 pub const MAX_LOADED_ITERATIONS: usize = 100;
@@ -815,8 +922,9 @@ impl ModalAirLoad {
     /// squared); `(0,1)` stays on the compact model alone. A shape beyond the
     /// table's set takes the air mass of its untruncated evanescent field,
     /// `rho A / sqrt(k_s^2 - k^2)` (A its area integral of phi^2, k_s its
-    /// Bessel zero over the radius), and no radiation resistance: its decay
-    /// is an upper bound.
+    /// Bessel zero over the radius), and the radiation resistance of
+    /// [`wall_resistance`]; on fewer than six nodes per wavelength, that
+    /// resistance alone ([`NODES_PER_RADIATING_WAVELENGTH`]).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new_with_losses(
         table: &RadiationTable,
@@ -865,14 +973,16 @@ impl ModalAirLoad {
         // that the table's set lacks.
         let tabulated = table.modes().len();
         let mut shapes: Vec<ModeShape> = table.modes().to_vec();
+        // Down to this order a shape may still be carried for its radiation alone.
+        let reach = if extend.is_some() { limit * NODES_PER_WAVELENGTH / NODES_PER_RADIATING_WAVELENGTH } else { limit };
         if extend.is_some() {
-            for m in 0..=(limit as usize) {
+            for m in 0..=(reach as usize) {
                 for n in 1.. {
                     if table.modes().iter().any(|s| s.m == m && s.n == n) {
                         continue;
                     }
                     let shape = ModeShape::new(m, n);
-                    if shape.zero > limit {
+                    if shape.zero > reach {
                         break;
                     }
                     shapes.push(shape);
@@ -884,6 +994,13 @@ impl ModalAirLoad {
             let in_table = index < tabulated;
             let label = format!("({},{})", shape.m, shape.n);
             let unresolved = shape.zero > limit || shape.m as f64 > limit;
+            let radiation_only = unresolved && shape.zero <= reach && {
+                let phi = sample(shape, false);
+                let (stiff, modal_mass) = quotient(&phi, &stiffness(&phi));
+                wall_resistance(shape, (stiff / modal_mass).sqrt() * radius / c)
+                    .is_some_and(|z| 10.0 / std::f64::consts::LN_10 * scale * z / modal_mass >= LOUD_SHAPE_DB_S)
+            };
+            let unresolved = unresolved && !radiation_only;
             if unresolved && shape.m == 0 {
                 volume_lines.push(format!(
                     "volume shape {label}: not resolved by this grid, no comparison"
@@ -966,9 +1083,9 @@ impl ModalAirLoad {
                 let air_at = |omega: f64| -> Result<(f64, Option<Zhat>), String> {
                     if in_table {
                         let z = table.zhat(index, index, omega * radius / c)?;
-                        Ok((-scale * z.reactance / omega, Some(z)))
+                        Ok((if radiation_only { 0.0 } else { -scale * z.reactance / omega }, Some(z)))
                     } else {
-                        Ok((evanescent(&phi, omega)?, None))
+                        Ok((if radiation_only { 0.0 } else { evanescent(&phi, omega)? }, None))
                     }
                 };
                 // Loaded frequency: omega^2 (M + Ma(omega)) = K, by fixed point.
@@ -1023,22 +1140,22 @@ impl ModalAirLoad {
                         ));
                     }
                     Some(None) => (0.0, z.as_ref().map(|z| scale * z.resistance_bound)),
-                    None => (0.0, None),
+                    None => (wall_resistance(shape, ka).map_or(0.0, |z| scale * z), None),
                 };
                 // A table shape's own air mass against its untruncated
                 // evanescent field (the law applied beyond the table).
-                let evanescent_check = (extend.is_some() && in_table)
+                let evanescent_check = (extend.is_some() && in_table && !radiation_only)
                     .then(|| evanescent(&phi, omega).ok().map(|e| e / air_total - 1.0))
                     .flatten();
                 // A volume shape's net volume already carries the compact
                 // monopole's resistance and the piston's air mass: apply the
-                // rest, so that its own load is the baffled table's (beyond
-                // the table, the evanescent air mass; the monopole stays).
+                // rest, so that its own load is the table's (beyond the
+                // table, the closed form's and the evanescent air mass).
                 let compact = if shape.m == 0 {
                     let volume: f64 = phi.iter().sum::<f64>() * h2;
-                    let (r_c, m_c) = (compact_r * volume * volume, piston * volume * volume);
-                    let r_off = if z.is_some() && below_resolution.is_none() { r_c } else { 0.0 };
-                    if !(resistance >= r_off && air_mass > m_c) {
+                    let (r_c, m_c) = (compact_r * volume * volume, if radiation_only { 0.0 } else { piston * volume * volume });
+                    let r_off = if below_resolution.is_none() { r_c } else { 0.0 };
+                    if !(resistance >= r_off && air_mass > m_c || radiation_only && resistance > r_off) {
                         dropped.push(format!(
                             "{label} kept on the compact model alone: its compact share (R {r_c:.3e} kg/s, air mass {m_c:.3e} kg) exceeds its own load (R {resistance:.3e} kg/s, air mass {air_mass:.3e} kg)"
                         ));
@@ -1196,7 +1313,7 @@ impl ModalAirLoad {
                 } else {
                     0.0
                 },
-                d_im.abs() / (a.omega * a.air_mass),
+                if a.air_mass > 0.0 { d_im.abs() / (a.omega * a.air_mass) } else { 0.0 },
             );
             loss_share = loss_share.max(share.0);
             mass_share = mass_share.max(share.1);
@@ -1217,9 +1334,10 @@ impl ModalAirLoad {
                     t60(bound)
                 ),
                 (false, _) => format!(
-                    "radiation NOT TABULATED (j_mn {:.3} lies beyond the table's set): no radiation resistance{}, so its T60 is an upper bound; air mass of the untruncated shape's evanescent field",
+                    "radiation NOT TABULATED (j_mn {:.3} lies beyond the table's set): T60 {:.3} s by the closed form for a head in a wall; {}",
                     shape.zero,
-                    if r_c > 0.0 { format!(" but the compact monopole's (T60 {:.3e} s)", t60(r_c)) } else { String::new() }
+                    t60(r.resistance + r_c),
+                    if r.air_mass + m_c > 0.0 { "air mass of the untruncated shape's evanescent field" } else { "no air mass (fewer than six nodes per wavelength)" }
                 ),
             };
             let tag = match (shape.m == 0, r.in_table) {
@@ -1283,10 +1401,17 @@ impl ModalAirLoad {
                     )
                 },
             );
+        let (route, scope) = match table.surround {
+            Surround::Baffle => (format!("{ROUTE}, {GEOMETRY}"), "each head in its own infinite rigid baffle; no shell diffraction".to_string()),
+            Surround::Cylinder { depth_radii } => (
+                format!("{CLOSED_ROUTE}, {CLOSED_GEOMETRY} {depth_radii} radii deep"),
+                format!("each head closing its own rigid cylinder, {depth_radii} radii deep, in free gas"),
+            ),
+        };
         let mut summary = String::new();
         let _ = write!(
             summary,
-            "head radiation: {n} shapes from table {:016x} ({ROUTE}, {GEOMETRY}, {MODE_SET}); largest dropped in-family coupling between tabulated shapes, first order: {:.2e} of a retained resistance, {:.2e} of a retained air mass; narrowband: Re Z_rr and -Im Z_rr/omega at each mode's loaded frequency (fixed point, refused beyond {MAX_LOADED_ITERATIONS} iterations); ka interpolation <= {:.1e} over the whole table (each shape states its own), discretization <= {:.1e} (relative); {} shapes dropped as upper bounds (modes the grid cannot resolve, shapes the table refused, volume shapes kept on the compact model alone); {refused_note}; {low_mac} shapes below MAC {LOW_MAC}",
+            "head radiation: {n} shapes from table {:016x} ({route}, {MODE_SET}); largest dropped in-family coupling between tabulated shapes, first order: {:.2e} of a retained resistance, {:.2e} of a retained air mass; narrowband: Re Z_rr and -Im Z_rr/omega at each mode's loaded frequency (fixed point, refused beyond {MAX_LOADED_ITERATIONS} iterations); ka interpolation <= {:.1e} over the whole table (each shape states its own), discretization <= {:.1e} (relative); {} shapes dropped as upper bounds (modes the grid cannot resolve, shapes the table refused, volume shapes kept on the compact model alone); {refused_note}; {low_mac} shapes below MAC {LOW_MAC}",
             table.content_hash,
             loss_share,
             mass_share,
@@ -1306,7 +1431,8 @@ impl ModalAirLoad {
             };
             let _ = write!(
                 summary,
-                "; extended to every shape the grid resolves (the head's own losses are modelled): {volume} volume shapes (m = 0, n >= 2) take the table's baffled load (or beyond it the evanescent air mass) less the compact net-volume model's own share, (0,1) staying on the compact model alone; {beyond} shapes beyond the table's set take the air mass of their untruncated evanescent field, rho A / sqrt(k_s^2 - k^2), and no radiation resistance, so their radiation is an upper bound; that air mass against the table's own shapes with j_mn >= 15: {check}"
+                "; extended to every shape the grid resolves (the head's own losses are modelled): {volume} volume shapes (m = 0, n >= 2) take the table's load (or beyond it the closed form's) less the compact net-volume model's own share, (0,1) staying on the compact model alone; {beyond} shapes beyond the table's set take the radiation resistance of a head in a wall in closed form and, on at least {NODES_PER_WAVELENGTH} nodes per wavelength, the air mass of their untruncated evanescent field, rho A / sqrt(k_s^2 - k^2); {} shapes on {NODES_PER_RADIATING_WAVELENGTH} to {NODES_PER_WAVELENGTH} nodes per wavelength take the resistance alone, the others there sending out less than {LOUD_SHAPE_DB_S} dB/s; that air mass against the table's own shapes with j_mn >= 15: {check}",
+                retained.iter().filter(|r| shapes[r.shape].zero > limit).count()
             );
         }
         receipt.push(summary);
@@ -1335,9 +1461,9 @@ impl ModalAirLoad {
         receipt.extend(dropped.iter().map(|line| format!("head radiation {line}")));
         receipt.extend(volume_lines);
         receipt.push(if extend.is_some() {
-            "head radiation scope: each head in its own infinite rigid baffle; no shell diffraction; no exterior coupling between the batter and resonant heads' m >= 1 motion; no cavity loading of m >= 1 modes; shapes beyond the table's set carry their evanescent air mass and no radiation resistance; shapes the grid cannot resolve carry no exterior load; a shape's load T60 is its radiation, compact share and viscous layer together, and a film loss is never in it (a film law is the plate's own, on its bending operator)".into()
+            format!("head radiation scope: {scope}; no exterior coupling between the batter and resonant heads' m >= 1 motion; no cavity loading of m >= 1 modes; shapes beyond the table's set carry their evanescent air mass and the radiation resistance of such a shape in a rigid wall, none where the shape outruns the air; shapes the grid cannot resolve carry no exterior load; a shape's load T60 is its radiation, compact share and viscous layer together, and a film loss is never in it (a film law is the plate's own, on its bending operator)")
         } else {
-            "head radiation scope: each head in its own infinite rigid baffle; no shell diffraction; no exterior coupling between the batter and resonant heads' m >= 1 motion; no cavity loading of m >= 1 modes; shapes outside the table's set carry no exterior load".into()
+            format!("head radiation scope: {scope}; no exterior coupling between the batter and resonant heads' m >= 1 motion; no cavity loading of m >= 1 modes; shapes outside the table's set carry no exterior load")
         });
         let nodes = xy.len();
         Ok(ModalAirLoad {
@@ -1365,7 +1491,9 @@ impl ModalAirLoad {
             ga: Vec::with_capacity(nodes),
             kept: KeptProjections::default(),
             zs: Vec::new(),
+            rim: None,
             par: None,
+            fold: None,
             receipt,
             dropped_loss_share: loss_share,
             dropped_mass_share: mass_share,
@@ -1391,6 +1519,14 @@ impl ModalAirLoad {
         debug_assert_eq!(columns.len(), shapes * nodes);
         self.par = Some(Parallel { pool: std::sync::Arc::clone(pool), rows: rows.into(), columns: columns.into(), nodes });
         true
+    }
+
+    /// Take this load's shape passes over a quarter of the grid, for nodes `xy` with spacing `h`. The sums are the
+    /// same with their additions in another order, so a caller who needs the bits of the plain passes must not ask.
+    /// Refused (returns `false`, nothing changes) on a grid or shapes without the two mirror symmetries.
+    pub(crate) fn fold_mirrors(&mut self, xy: &[[f64; 2]], h: f64) -> bool {
+        self.fold = MirrorFold::new(xy, h, self.cols.len(), |r| self.cols[r].as_slice());
+        self.fold.is_some()
     }
 
     /// `out = M v` for a modal-space matrix stored row-major: each row's `.sum()` in ascending column, eight
@@ -1421,13 +1557,13 @@ impl ModalAirLoad {
         if wp_kept {
             self.p_wp[..n].copy_from_slice(&kept.p_w[..n]);
         } else {
-            project(&self.cols, par, wp, &mut self.p_wp[..n]);
+            project(&self.cols, par, self.fold.as_mut(), wp, &mut self.p_wp[..n]);
         }
         kept.p_w.resize(n, 0.0);
         if w_kept {
             kept.p_w.copy_from_slice(&kept.p_wn[..n]);
         } else {
-            project(&self.cols, par, w, &mut kept.p_w);
+            project(&self.cols, par, self.fold.as_mut(), w, &mut kept.p_w);
         }
         for r in 0..n {
             let (pw, pwp) = (kept.p_w[r], self.p_wp[r]);
@@ -1440,7 +1576,47 @@ impl ModalAirLoad {
         ModalAirLoad::apply(&self.damping, &self.b[..n], &mut self.zb);
         self.zs.clear();
         self.zs.extend(self.za.iter().zip(&self.zb).map(|(a, b)| a + b));
-        spread(&self.cols, par, 0.0, &self.zs, &mut self.rhs);
+        if let Some(rim) = &self.rim {
+            for (z, push) in self.zs.iter_mut().zip(&rim.push) { *z += push; }
+        }
+        spread(&self.cols, par, self.fold.as_mut(), 0.0, &self.zs, &mut self.rhs);
+    }
+
+    pub(crate) fn rim_is_free(&self) -> bool {
+        self.rim.is_some()
+    }
+
+    /// Let the rim move: `shares` is each node's share in its three motions.
+    pub(crate) fn free_the_rim(&mut self, shares: &[[f64; 3]]) {
+        let on = self.cols.iter().map(|col| std::array::from_fn(|d| col.iter().zip(shares).map(|(u, s)| u * s[d]).sum())).collect();
+        let n = self.cols.len();
+        self.rim = Some(Rim { on, push: vec![0.0; n], swept: vec![0.0; n] });
+    }
+
+    /// The rim's motion in the step about to be taken: its acceleration, and what it travels from the last place to
+    /// the next. The gas's push on the surface joins the next `load_rhs`, its heat the next `radiated`.
+    pub(crate) fn rim_moves(&mut self, acceleration: &[f64; 3], travel: &[f64; 3], k: f64) {
+        let Some(rim) = &mut self.rim else { return };
+        let n = self.cols.len();
+        let along = |s: &[f64; 3], q: &[f64; 3]| s[0] * q[0] + s[1] * q[1] + s[2] * q[2];
+        for r in 0..n {
+            self.y[r] = along(&rim.on[r], acceleration);
+            rim.swept[r] = along(&rim.on[r], travel);
+            self.b[r] = rim.swept[r] / (2.0 * k);
+        }
+        ModalAirLoad::apply(&self.mass, &self.y[..n], &mut self.za);
+        ModalAirLoad::apply(&self.damping, &self.b[..n], &mut self.zb);
+        for ((push, a), b) in rim.push.iter_mut().zip(&self.za).zip(&self.zb) { *push = -(a + b); }
+    }
+
+    /// The gas's inertia against the rim's three motions, summed: at most this much adds to the surface's own mass.
+    pub(crate) fn rim_mass(&self, shares: &[[f64; 3]]) -> f64 {
+        (0..3).map(|d| {
+            let on: Vec<f64> = self.cols.iter().map(|col| col.iter().zip(shares).map(|(u, s)| u * s[d]).sum()).collect();
+            let mut air = vec![0.0; on.len()];
+            ModalAirLoad::apply(&self.mass, &on, &mut air);
+            on.iter().zip(&air).map(|(a, b)| a * b).sum::<f64>()
+        }).sum()
     }
 
     /// Energy the modal damping removes over one step at centred velocity
@@ -1449,9 +1625,12 @@ impl ModalAirLoad {
         let n = self.cols.len();
         let kept = &mut self.kept;
         kept.p_wn.resize(n, 0.0);
-        project(&self.cols, self.par.as_ref(), wn, &mut kept.p_wn);
+        project(&self.cols, self.par.as_ref(), self.fold.as_mut(), wn, &mut kept.p_wn);
         for r in 0..n {
             self.y[r] = kept.p_wn[r] - self.p_wp[r];
+        }
+        if let Some(rim) = &self.rim {
+            for (y, swept) in self.y.iter_mut().zip(&rim.swept) { *y += swept; }
         }
         kept.wn.clear();
         kept.wn.extend_from_slice(wn);
@@ -1567,7 +1746,9 @@ pub(crate) mod centered_tests {
             ga: Vec::with_capacity(nodes),
             kept: KeptProjections::default(),
             zs: Vec::new(),
+            rim: None,
             par: None,
+            fold: None,
             receipt: vec![],
             dropped_loss_share: 0.0,
             dropped_mass_share: 0.0,

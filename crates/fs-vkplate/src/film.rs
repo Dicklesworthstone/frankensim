@@ -304,7 +304,7 @@ impl FilmField {
         }
     }
 
-    fn prepare(&mut self, k: f64) {
+    pub(crate) fn prepare(&mut self, k: f64) {
         if self.k == k && self.coef.len() == self.moduli.len() {
             return;
         }
@@ -328,6 +328,14 @@ impl FilmField {
         self.k = k;
     }
 
+    /// What the branches remember, out or in (`suspended`).
+    pub(crate) fn pass_on(&mut self, c: &mut crate::suspended::Carry) -> Result<(), String> {
+        for p in self.p.iter_mut().chain([&mut self.s, &mut self.sw, &mut self.prev]) { c.reals("a relaxing sheet", p)?; }
+        c.flag(&mut self.primed)?;
+        c.real(&mut self.heat_j)?;
+        c.real(&mut self.last_j)
+    }
+
     /// The branches relax (initial conditions set directly on the body).
     pub(crate) fn reset(&mut self) {
         for p in &mut self.p {
@@ -343,16 +351,23 @@ impl FilmField {
     pub(crate) fn advance(&mut self, w: &[f64], wp: &[f64], f: &mut [f64], k: f64, stiff: &Csr) {
         self.prepare(k);
         let n = self.sw.len();
-        if !self.primed {
-            self.prev.fill(0.0);
-            stiff.mul_add(&wp[..n], 1.0, &mut self.prev);
-            self.primed = true;
-        }
+        self.prime(|prev| {
+            prev.fill(0.0);
+            stiff.mul_add(&wp[..n], 1.0, prev);
+        });
         self.step(w, wp, f);
     }
 
+    /// Fill the previous step's operator product with `fill`, once after a reset.
+    pub(crate) fn prime(&mut self, fill: impl FnOnce(&mut [f64])) {
+        if !self.primed {
+            fill(&mut self.prev);
+            self.primed = true;
+        }
+    }
+
     /// The recursion itself, with `self.sw` = K w and `self.prev` = K wp.
-    fn step(&mut self, w: &[f64], wp: &[f64], f: &mut [f64]) {
+    pub(crate) fn step(&mut self, w: &[f64], wp: &[f64], f: &mut [f64]) {
         let n = self.sw.len();
         for i in 0..n {
             self.delta[i] = w[i] - wp[i];

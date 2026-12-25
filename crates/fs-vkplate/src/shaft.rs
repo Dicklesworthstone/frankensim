@@ -171,6 +171,9 @@ pub fn across_grain_compliances(
 pub struct ShaftStrike {
     /// Contact-effective mass [kg].
     pub mass_kg: f64,
+    /// The wood's density [kg/m^3] and its modulus along the grain [Pa].
+    pub density: f64,
+    pub young_along: f64,
     /// The elastic contact law, `Law::Power` with the elastic K and `SHAFT_CONTACT_LOSS_S_M`.
     pub law: Law,
     /// The wood's crush across the grain, on that law's Hertz area.
@@ -301,6 +304,8 @@ impl ShaftStrike {
         ];
         Ok(Self {
             mass_kg,
+            density: rho,
+            young_along: e_l,
             law: Law::Power {
                 k: contact.k(),
                 alpha: 1.5,

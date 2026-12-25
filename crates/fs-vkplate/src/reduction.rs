@@ -272,6 +272,9 @@ pub(crate) fn contacts(
     if n > 512 {
         return Err("experimental Galerkin contact island exceeds 512 active contacts (2 MiB matrix budget)".into());
     }
+    if active.iter().any(|&j| contacts[j].composed()) {
+        return Err("experimental Galerkin contact island has no entry load and no spring in series".into());
+    }
     let ports: Vec<Vec<_>> = active
         .iter()
         .map(|&j| {

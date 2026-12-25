@@ -43,6 +43,13 @@ pub struct Port {
 }
 
 impl Port {
+    /// The air on its way through and what the outside remembers of it, out or in (`suspended`).
+    pub(crate) fn pass_on(&mut self, c: &mut crate::suspended::Carry) -> Result<(), String> {
+        for x in [&mut self.x, &mut self.u, &mut self.du, &mut self.dissipated_j] { c.real(x)?; }
+        c.same("openings that radiate", usize::from(self.radiation.is_some()))?;
+        self.radiation.as_mut().map_or(Ok(()), |radiation| radiation.pass_on(c))
+    }
+
     pub fn new(radius: f64, head_thickness: f64, pos: [f64; 3], facing: f64) -> Port {
         let area = PI * radius * radius;
         let interior_end_correction = 0.85 * radius;

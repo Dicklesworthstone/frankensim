@@ -91,6 +91,23 @@ fn the_shipped_table_meets_the_analytic_baffled_dipole_at_low_ka() {
     assert!(table.zhat(0, 0, 0.5 * lo).is_err() && table.zhat(0, 0, 2.0 * hi).is_err());
 }
 
+/// Oracle: a source small against the wave radiates `rho c k^2 V^2 / (4 pi)` into free space and twice that
+/// into the half of it before a wall, whatever body carries it. The volume of a shape (0,n) of unit mean
+/// square is `2 pi / j`.
+#[test]
+fn a_small_head_standing_free_radiates_half_of_what_it_does_in_a_wall() {
+    let (free, wall) = (RadiationTable::around(true).unwrap(), RadiationTable::around(false).unwrap());
+    assert_eq!(free.surround, crate::radiation::Surround::Cylinder { depth_radii: 1.2 });
+    assert_eq!(wall.surround, crate::radiation::Surround::Baffle);
+    let ka = 0.05_f64;
+    for (r, shape) in free.modes().iter().enumerate().filter(|(_, s)| s.m == 0 && s.n <= 3) {
+        let monopole = ka * ka * PI / (shape.zero * shape.zero);
+        let at = |table: &RadiationTable| table.zhat(r, r, ka).unwrap().resistance.unwrap();
+        assert!((at(&free) / monopole - 1.0).abs() < 0.02, "(0,{}): {} against {monopole}", shape.n, at(&free));
+        assert!((at(&wall) / monopole - 2.0).abs() < 0.04, "(0,{}): {} against twice {monopole}", shape.n, at(&wall));
+    }
+}
+
 #[test]
 fn a_table_for_another_owner_or_with_damaged_rows_refuses() {
     assert!(RadiationTable::parse(SHIPPED_TABLE).is_ok());
@@ -113,6 +130,33 @@ fn a_table_for_another_owner_or_with_damaged_rows_refuses() {
     ] {
         assert!(RadiationTable::parse(&text).is_err());
     }
+}
+
+/// Two routes to one quantity: the table's diagonal comes from boundary elements on the disk, the closed form from
+/// the film's spectrum over wave numbers. And its two limits: a small rocking film is a dipole, a small bulging one a
+/// source, both before a wall.
+#[test]
+fn the_closed_form_for_a_film_in_a_wall_is_the_tables_diagonal() {
+    use crate::radiation::{ModeShape, wall_resistance};
+    let table = RadiationTable::shipped().unwrap();
+    let mut met = 0;
+    for (r, shape) in table.modes().iter().enumerate() {
+        for ka in [0.3, 1.0, 2.2, 4.0, 6.2, 8.4, 11.0] {
+            if ka > 0.95 * shape.zero { continue; }
+            let Some(baked) = table.zhat(r, r, ka).ok().and_then(|z| z.resistance) else { continue };
+            let closed = wall_resistance(shape, ka).unwrap();
+            assert!((baked / closed - 1.0).abs() < 0.025, "({},{}) at ka {ka}: {baked} against {closed}", shape.m, shape.n);
+            met += 1;
+        }
+    }
+    assert!(met > 200, "only {met} entries compared");
+    let (rock, bulge) = (ModeShape::new(1, 9), ModeShape::new(0, 9));
+    let ka = 0.03_f64;
+    let dipole = ka.powi(4) * PI / (3.0 * rock.zero * rock.zero);
+    let source = 2.0 * ka * ka * PI / (bulge.zero * bulge.zero);
+    assert!((wall_resistance(&rock, ka).unwrap() / dipole - 1.0).abs() < 1e-3);
+    assert!((wall_resistance(&bulge, ka).unwrap() / source - 1.0).abs() < 1e-3);
+    assert!(wall_resistance(&rock, rock.zero).is_none() && wall_resistance(&rock, 0.0).is_none());
 }
 
 /// A clamped tensioned head without film loss, carrying the shipped load.

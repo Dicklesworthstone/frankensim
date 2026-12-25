@@ -29,6 +29,14 @@ pub(super) struct BaffledRadiation {
 }
 
 impl BaffledRadiation {
+    pub(super) fn pass_on(&mut self, c: &mut crate::suspended::Carry) -> Result<(), String> {
+        c.reals("an opening's past flow", &mut self.history)?;
+        c.count(&mut self.next)?;
+        if self.next >= self.history.len().max(1) { return Err("an opening's past flow has no such place".into()); }
+        c.real(&mut self.stored_j)?;
+        c.real(&mut self.radiated_j)
+    }
+
     pub(super) fn new(area: f64, density: f64, sound_speed: f64, dt: f64) -> Result<Self, String> {
         if ![area, density, sound_speed, dt]
             .iter()

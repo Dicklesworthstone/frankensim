@@ -2,8 +2,9 @@
 
 use super::{
     Body, Contact, ContactQueue, Crush, Law, contact_force, contact_phi, crush_force, crush_phi,
-    viscoelastic_force, viscoelastic_phi,
+    solve_force, viscoelastic_force, series_phi, viscoelastic_phi,
 };
+use crate::contact_condensed::Condensed;
 use crate::contact_island::{
     Controls, RETRY_TIGHTENING, ROUNDED_POSE_RETRIES, RefusalSite, SolveError, SolveReport,
     Workspace as IslandWorkspace,
@@ -28,6 +29,7 @@ pub(crate) struct Workspace {
     scalar_force: Vec<f64>,
     scalar_pose: Vec<f64>,
     actual_pose: Vec<f64>,
+    direct: Condensed,
 }
 
 /// Apply N^T A^-1 N without forming a contact matrix. Scatter all contact
@@ -76,13 +78,26 @@ pub(super) fn law(c: &Contact, previous: f64, crush: Option<&Crush>, d: f64, k: 
         alpha,
         mu,
     } = c.law;
-    match crush {
+    let (force, slope) = match crush {
+        _ if c.series_compliance > 0.0 => series_phi(d, previous, c.law, c.retardation_s, c.series_compliance, k),
         Some(crush) => crush_phi(d, previous, stiffness, crush, mu, k),
         None => match c.retardation_s {
             Some(retardation) => viscoelastic_phi(d, previous, stiffness, retardation, k),
             None => contact_phi(d, previous, stiffness, alpha, mu, k),
         },
+    };
+    match &c.entry {
+        None => (force, slope),
+        Some(entry) => {
+            let (load, rise) = entry.load(d, previous, k);
+            (force + load, slope + rise)
+        }
     }
+}
+
+/// The scalar solve of a contact with more than its law: an entry load or a spring in series.
+pub(super) fn composed_force(c: &Contact, crush: Option<&Crush>, predicted: f64, compliance: f64, previous: f64, k: f64) -> f64 {
+    solve_force(predicted, compliance, c.force, previous, c.fixed_point_exit, |d| law(c, previous, crush, d, k))
 }
 
 /// Pure scalar candidates: reuse the queue's interleaved Hertz arithmetic,
@@ -123,6 +138,7 @@ fn independent_forces(
         if alpha == 1.5
             && crush[slot].is_none()
             && c.retardation_s.is_none()
+            && !c.composed()
             && !(predicted[slot] <= 0.0 && previous[slot] <= 0.0)
         {
             let hi = contact_phi(predicted[slot], previous[slot], stiffness, alpha, mu, k).0;
@@ -141,6 +157,7 @@ fn independent_forces(
             queue.fx.push(c.fixed_point_exit);
         } else {
             force[slot] = match crush[slot].as_ref() {
+                crush if c.composed() => composed_force(c, crush, predicted[slot], diagonal[slot], previous[slot], k),
                 Some(crush) => crush_force(
                     predicted[slot],
                     diagonal[slot],
@@ -256,6 +273,16 @@ pub(super) fn prepare<const PARTITION: bool>(
         {
             return Err(SolveError::InvalidInput(
                 "retardation requires a nonnegative Hertz law without crushing",
+            ));
+        }
+        if !(c.series_compliance >= 0.0 && c.series_compliance.is_finite()) || (c.series_compliance > 0.0 && alpha < 1.0) {
+            return Err(SolveError::InvalidInput(
+                "a spring in series needs a finite compliance, not below zero, and a law whose exponent is at least 1",
+            ));
+        }
+        if c.crush.is_some() && c.series_compliance != 0.0 {
+            return Err(SolveError::InvalidInput(
+                "a crushing contact has no spring in series",
             ));
         }
         if c.crush.is_some_and(|a| {
@@ -376,6 +403,7 @@ pub(crate) fn solve_contacts_checked(
         scalar_pose,
         actual_pose,
         components,
+        direct,
         ..
     } = work;
     // Reduced work budgets retain the checked coupled driver. The inherited
@@ -439,33 +467,46 @@ pub(crate) fn solve_contacts_checked(
             scalar_pose,
         )?;
     }
+    let condensed = nonlocal
+        && !scalar
+        && !partitioned
+        && direct.describe(bodies, contacts, indices, queue, k);
     let mut retried_scalar_components = false;
     let (mut acceptance, mut rounded_pose_retries) = (1.0, 0);
     loop {
         if !scalar && !partitioned {
             let spent = report;
-            let result = core.solve(
-                predicted,
-                previous_force,
-                diagonal_bound,
-                Controls {
-                    max_newton_iterations: controls.max_newton_iterations - spent.newton_iterations,
-                    ..controls
-                },
-                acceptance,
-                |force, response| {
-                    apply_compliance(bodies, contacts, indices, touched, k, force, response)
-                },
-                |slot, d| {
-                    law(
-                        &contacts[indices[slot]],
-                        previous[slot],
-                        crush[slot].as_ref(),
-                        d,
-                        k,
-                    )
-                },
-            );
+            let left = Controls {
+                max_newton_iterations: controls.max_newton_iterations - spent.newton_iterations,
+                ..controls
+            };
+            let evaluate = |slot: usize, d: f64| {
+                law(
+                    &contacts[indices[slot]],
+                    previous[slot],
+                    crush[slot].as_ref(),
+                    d,
+                    k,
+                )
+            };
+            let (warm, bound) = (&*previous_force, &*diagonal_bound);
+            // A retry answers with the operator that the audit below applies.
+            let result = if condensed && rounded_pose_retries == 0 {
+                let direct = &mut *direct;
+                core.solve(predicted, warm, bound, left, acceptance, direct, evaluate)
+            } else {
+                core.solve(
+                    predicted,
+                    warm,
+                    bound,
+                    left,
+                    acceptance,
+                    |force: &[f64], response: &mut [f64]| {
+                        apply_compliance(bodies, contacts, indices, touched, k, force, response)
+                    },
+                    evaluate,
+                )
+            };
             report = result.map_err(|error| match error {
                 SolveError::InvalidLaw { contact } => SolveError::InvalidLaw {
                     contact: indices[contact],
@@ -483,6 +524,13 @@ pub(crate) fn solve_contacts_checked(
         };
         let sparse = scalar && !nonlocal;
         let candidate_report = report;
+        // The core went as far as the digits of its pose allow, or the retries are
+        // spent: only then does the audit allow for what a rounded pose cannot hold.
+        let settled = report.force_residual > acceptance;
+        let allow_rounding = settled || rounded_pose_retries == ROUNDED_POSE_RETRIES;
+        if settled {
+            report.force_residual = 0.0;
+        }
         let accepted = (|| {
             if !forces.iter().all(|f| f.is_finite() && *f >= 0.0)
                 || !penetrations.iter().all(|d| d.is_finite())
@@ -537,13 +585,22 @@ pub(crate) fn solve_contacts_checked(
             for (slot, &ci) in indices.iter().enumerate() {
                 let c = &contacts[ci];
                 let mut d = -c.gap;
+                // The penetration is a difference of these, each known to its last place.
+                let mut differenced = c.gap.abs();
                 for (terms, sign) in [(&c.a, 1.0), (&c.b, -1.0)] {
                     for &(b, i, w) in terms {
                         if w != 0.0 {
-                            d += sign * w * (bodies[b].wn[i] - bodies[b].tmp[i]);
+                            let (free, moved) = (bodies[b].wn[i], bodies[b].tmp[i]);
+                            d += sign * w * (free - moved);
+                            differenced += w.abs() * (free.abs() + moved.abs());
                         }
                     }
                 }
+                let rounding = if allow_rounding {
+                    f64::EPSILON * differenced
+                } else {
+                    0.0
+                };
                 let (actual_force, slope) = law(c, previous[slot], crush[slot].as_ref(), d, k);
                 if !d.is_finite()
                     || !actual_force.is_finite()
@@ -555,7 +612,8 @@ pub(crate) fn solve_contacts_checked(
                 }
                 let f = forces[slot];
                 let force_scale = controls.force_tolerance
-                    + controls.relative_tolerance * f.abs().max(actual_force.abs());
+                    + controls.relative_tolerance * f.abs().max(actual_force.abs())
+                    + slope * rounding;
                 let displacement_scale = controls.displacement_tolerance
                     + controls.relative_tolerance
                         * d.abs()

@@ -4,6 +4,7 @@
 //! uniform mode belongs to the lumped [crate::Cavity].
 
 pub use crate::pressure_basis::{MAX_MODES, MAX_PROJECTION_COEFFICIENTS};
+use crate::opening_waves::{Grip, Mouth, MouthShape};
 use crate::pressure_basis::{PressureBasis, PressureMode, WallIntegrals};
 use crate::radiation::bessel_j;
 use crate::{GasState, Instrument, Port};
@@ -232,7 +233,7 @@ pub fn cylinder_mode_wall_sigma(
     depth: f64,
     gas: &GasState,
 ) -> Result<f64, String> {
-    let (viscous, thermal, scale) = wall_integrals(md, radius, depth)?.terms(md.omega, gas)?;
+    let (viscous, thermal, scale) = wall_integrals(md, radius, depth, 2.0)?.terms(md.omega, gas)?;
     Ok((viscous + thermal) / scale)
 }
 
@@ -244,12 +245,13 @@ pub fn cylinder_mode_wall_sigma_parts(
     depth: f64,
     gas: &GasState,
 ) -> Result<(f64, f64), String> {
-    let (viscous, thermal, scale) = wall_integrals(md, radius, depth)?.terms(md.omega, gas)?;
+    let (viscous, thermal, scale) = wall_integrals(md, radius, depth, 2.0)?.terms(md.omega, gas)?;
     Ok((viscous / scale, thermal / scale))
 }
 
 /// Spatial integrals for the wall-loss law of Eq. (10-4.16).
-fn wall_integrals(md: &CylinderAirMode, radius: f64, depth: f64) -> Result<WallIntegrals, String> {
+/// The walls are the tube and `ends` flat ends: two, or one where the other is open.
+pub(crate) fn wall_integrals(md: &CylinderAirMode, radius: f64, depth: f64, ends: f64) -> Result<WallIntegrals, String> {
     let m = md.m as f64;
     let axial_only = md.m == 0 && md.n == 0;
     if !(radius > 0.0
@@ -286,9 +288,9 @@ fn wall_integrals(md: &CylinderAirMode, radius: f64, depth: f64) -> Result<WallI
     };
     let (kr, kz) = (md.alpha / radius, md.p as f64 * PI / depth);
     let volume_sq = rr * theta * zc;
-    let surface_sq = jm2 * radius * theta * zc + 2.0 * rr * theta;
+    let surface_sq = jm2 * radius * theta * zc + ends * rr * theta;
     let surface_grad = jm2 * radius * theta * ((m / radius).powi(2) * zc + kz * kz * zs)
-        + 2.0 * kr * kr * rr * theta;
+        + ends * kr * kr * rr * theta;
     Ok(WallIntegrals {
         volume_sq,
         surface_sq,
@@ -301,6 +303,9 @@ impl Cylinder {
     /// planar end patches. Their z coordinates and outward normals determine
     /// the axial phase. A fixed end contributes no moving patches. The optional
     /// vent contributes its area-mean shape to the same reciprocal projection.
+    /// A vent as wide as the tube also lets the gas sway sideways through it
+    /// ([crate::opening_waves]); behind a narrower one the end stays a wall
+    /// for the waves that move no net volume.
     /// Returns the new [crate::AirModes] index and basis in solver order.
     ///
     /// This must precede the first step. A failed preparation leaves the
@@ -361,6 +366,10 @@ impl Cylinder {
         } else {
             None
         };
+        let grips = match &cavity.port {
+            Some(port) if (port.area / PI).sqrt() >= a * (1.0 - 1e-9) => Some(self.grips(&modes, ins.gas.sound_speed)?),
+            _ => None,
+        };
         // Axial orders share one transverse shape. Preserve first-occurrence
         // order in all products and store the parity of each mode separately.
         let mut keys = vec![];
@@ -380,7 +389,7 @@ impl Cylinder {
             Some(
                 modes
                     .iter()
-                    .map(|md| wall_integrals(md, a, l))
+                    .map(|md| wall_integrals(md, a, l, if grips.is_some() { 1.0 } else { 2.0 }))
                     .collect::<Result<_, _>>()?,
             )
         } else {
@@ -392,6 +401,7 @@ impl Cylinder {
             aperture,
             walls,
         };
+        let before = grips.is_some().then(|| ins.clone());
         let slot = basis.attach(
             ins,
             index,
@@ -417,7 +427,43 @@ impl Cylinder {
                 }
             },
         )?;
+        if let (Some(grips), Some(before)) = (grips, before) {
+            if let Err(why) = ins.attach_opening_waves(slot, Mouth { radius: a, center: [0.0, 0.0, -l], facing: -1.0 }, grips) {
+                *ins = before;
+                return Err(why);
+            }
+        }
         Ok((slot, modes))
+    }
+
+    /// What the waves do on the sideways shapes of the open negative end. A
+    /// shape meets only the waves of its own radial number, with the sign of
+    /// their axial order, and the whole gas opposes it as a mass of
+    /// `rho A a / (alpha tanh(alpha l / a))`.
+    fn grips(self, modes: &[CylinderAirMode], sound_speed: f64) -> Result<Vec<Grip>, String> {
+        let (a, l) = (self.radius, self.depth);
+        let highest = modes.iter().fold(0.0f64, |w, md| w.max(md.omega)) * a / sound_speed;
+        let orders = modes.iter().map(|md| md.m + 1).max().unwrap_or(0);
+        let mut grips = vec![];
+        for order in 0..orders {
+            for shape in MouthShape::below(order, highest)? {
+                let area = shape.area() * a * a;
+                let rim = area * bessel_j(order, shape.alpha);
+                let still = area * a / (shape.alpha * (shape.alpha * l / a).tanh());
+                for sine in [false, true] {
+                    let own = |md: &CylinderAirMode| (md.m, md.n, md.sine) == (order, shape.nth, sine);
+                    if modes.iter().any(own) {
+                        let grip = |md: &CylinderAirMode| match (own(md), md.p % 2 == 0) {
+                            (false, _) => 0.0,
+                            (true, true) => rim,
+                            (true, false) => -rim,
+                        };
+                        grips.push(Grip { shape, sine, waves: modes.iter().map(grip).collect(), still });
+                    }
+                }
+            }
+        }
+        Ok(grips)
     }
 }
 

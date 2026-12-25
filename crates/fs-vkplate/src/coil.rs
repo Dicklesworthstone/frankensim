@@ -120,8 +120,8 @@ pub const STEEL_POISSON_RATIO_ASSUMED: f64 = 0.3;
 
 /// The wire's Hertz contact on a head film (ruling 7520 L12 (a)): the elliptical contact
 /// (`crate::hertz`) of a turn's surface (`CoilGeometry::turn_surface_radii_m`) on the flat
-/// film, steel E from the wire card with `STEEL_POISSON_RATIO_ASSUMED` and the film card's E and
-/// nu, both half-spaces. For `CANOPUS_VINTAGE` (d 0.5 mm, D 0.85 mm, p 3.4 mm: a 51.9 degree
+/// film, from the wire's and the film's Young's modulus and Poisson ratio (for the card's steel the
+/// ratio is `STEEL_POISSON_RATIO_ASSUMED`), both half-spaces. For `CANOPUS_VINTAGE` (d 0.5 mm, D 0.85 mm, p 3.4 mm: a 51.9 degree
 /// helix) the surface's radii are d/2 = 0.25 mm across the wire and, along it,
 /// (R^2 + (p/(2 pi))^2)/R + d/2 = 1.114 + 0.25 = 1.364 mm, so on the 4.903 GPa PET film K is
 /// 1.91e8 N/m^1.5 per turn; the wire's radius alone, a point contact, bounds it below at 1.18e8.
@@ -134,15 +134,13 @@ pub const STEEL_POISSON_RATIO_ASSUMED: f64 = 0.3;
 /// the film's thickness `film_m`.
 pub fn turn_contact(
     geometry: &CoilGeometry,
-    steel: &CoilSteel,
+    wire: (f64, f64),
     film: (f64, f64),
     film_m: f64,
     node_m: f64,
     preload_n_m: f64,
     loss_s_m: f64,
 ) -> Result<(crate::Law, String), String> {
-    let steel_e = steel.young_modulus_pa();
-    let wire = (steel_e, STEEL_POISSON_RATIO_ASSUMED);
     let (across, along) = geometry.turn_surface_radii_m();
     let turn = crate::hertz::EllipticHertz::isotropic(wire, film, across, along)?;
     let point = crate::hertz::EllipticHertz::isotropic(wire, film, across, across)?;
@@ -158,11 +156,12 @@ pub fn turn_contact(
     let (pa, pb) = turn.semi_axes_m(preload);
     let (ha, hb) = turn.semi_axes_m(0.1);
     let note = format!(
-        "snare wire contact: computed from the cards (Hertz, elliptical, helix): each turn's surface (radius {:.3} mm across the wire, {:.3} mm along its {:.1} deg helix) on the resonant film; steel E {:.4e} Pa (wire card; nu {STEEL_POISSON_RATIO_ASSUMED} assumed), film E {:.4e} Pa, nu {} (film card), E* {:.4e} Pa; K {:.4e} N/m^1.5 per turn (b/a {:.2}; the wire's radius alone, a point contact, gives {:.4e}), {:.3} turns per {:.1} mm node, {:.4e} per node; a half-space while the ellipse is small against the {:.0} um film: semi-axes {:.1} x {:.1} um at the {:.2} mN preload per turn, in range, and {:.0} x {:.0} um at 0.1 N per turn, above which the law is outside its range; Hunt-Crossley loss {loss_s_m} s/m declared",
+        "snare wire contact: computed from the cards (Hertz, elliptical, helix): each turn's surface (radius {:.3} mm across the wire, {:.3} mm along its {:.1} deg helix) on the resonant film; wire E {:.4e} Pa (nu {}), film E {:.4e} Pa, nu {}, E* {:.4e} Pa; K {:.4e} N/m^1.5 per turn (b/a {:.2}; the wire's radius alone, a point contact, gives {:.4e}), {:.3} turns per {:.1} mm node, {:.4e} per node; a half-space while the ellipse is small against the {:.0} um film: semi-axes {:.1} x {:.1} um at the {:.2} mN preload per turn, in range, and {:.0} x {:.0} um at 0.1 N per turn, above which the law is outside its range; Hunt-Crossley loss {loss_s_m} s/m declared",
         across * 1e3,
         along * 1e3,
         geometry.helix_angle_rad().to_degrees(),
-        steel_e,
+        wire.0,
+        wire.1,
         film.0,
         film.1,
         e_star,
@@ -286,6 +285,11 @@ impl CoilSteel {
             .property(YOUNG_MODULUS_PROPERTY)
             .map_or(f64::NAN, |p| p.value_si())
     }
+    /// Young's modulus and the Poisson ratio its contacts are computed with.
+    #[must_use]
+    pub fn contact_solid(&self) -> (f64, f64) {
+        (self.young_modulus_pa(), STEEL_POISSON_RATIO_ASSUMED)
+    }
     fn shear_modulus_pa(&self) -> f64 {
         self.shear
             .property(SHEAR_MODULUS_PROPERTY)
@@ -307,6 +311,8 @@ pub struct CoilWire {
     excess: ConcentricLossAngleSection,
     gas: GasState,
     steel_note: String,
+    /// The loss tangent of another solid the wire is drawn from ([`CoilWire::drawn_from`]).
+    other_loss: Option<f64>,
 }
 
 impl CoilWire {
@@ -387,13 +393,46 @@ impl CoilWire {
             excess,
             gas: *gas,
             steel_note,
+            other_loss: None,
         })
+    }
+
+    /// The same coil drawn from another solid: same wire, same turns. An isotropic solid bends by `E` and twists by
+    /// `E / 2 (1 + nu)`, and one loss tangent holds for both.
+    pub fn drawn_from(mut self, solid: &crate::materials::ThinSolid) -> Self {
+        let section = self.thermoelastic.elastic();
+        let ei = solid.young_pa * section.second_moment_m4();
+        let gj = ei / (1.0 + solid.poisson);
+        let (bend, twist) = ((1.0 + self.sin * self.sin) / ei, self.cos2 / gj);
+        let radius = self.geometry.wire_diameter_m / 2.0;
+        self.bending_n_m2 = 2.0 * self.sin / (bend + twist);
+        self.mass_per_m = solid.density_kg_m3 * PI * radius * radius / self.sin;
+        self.wire_bending_share = bend / (bend + twist);
+        self.torsion_share = twist / (bend + twist);
+        self.other_loss = Some(solid.loss_tangent);
+        self.steel_note = format!(
+            "drawn from another solid in place of the card's steel: E {:.3e} Pa, nu {}, {} kg/m^3, loss tangent {}",
+            solid.young_pa, solid.poisson, solid.density_kg_m3, solid.loss_tangent
+        );
+        self
     }
 
     /// Coil bending stiffness B [N m^2].
     #[must_use]
     pub const fn bending_n_m2(&self) -> f64 {
         self.bending_n_m2
+    }
+    /// Force per unit of relative elongation of the coil [N]: a coil `l` long is a spring of this over `l`.
+    /// Every turn of an open helix twists and bends (Timoshenko, Strength of Materials II, open-coiled
+    /// springs): one metre of wire turns by `F (D/2) (cos a / GJ, sin a / EI)`. The stretch of the wire
+    /// along itself is left out, a twentieth of it for Canopus's coil.
+    #[must_use]
+    pub fn stretch_n(&self) -> f64 {
+        let radius = self.geometry.mean_diameter_m() / 2.0;
+        let turning = 2.0 * self.sin / self.bending_n_m2; // cos^2 a / GJ + (1 + sin^2 a) / EI
+        let sin2 = self.sin * self.sin;
+        let compliance = turning * (self.torsion_share + self.wire_bending_share * sin2 / (1.0 + sin2));
+        self.sin / (radius * radius * compliance)
     }
     /// Coil mass per unit coil length [kg/m].
     #[must_use]
@@ -409,6 +448,9 @@ impl CoilWire {
     /// Material part of the decay rate [1/s] of a mode at `omega` whose potential energy is the
     /// fraction `share` coil bending.
     pub fn material_rate(&self, omega: f64, share: f64) -> f64 {
+        if let Some(tangent) = self.other_loss {
+            return 0.5 * omega * share * tangent;
+        }
         let ei = self.thermoelastic.elastic().bending_stiffness_n_m2();
         let (lo, hi) = self.excess.omega_band_rad_s();
         let excess = if (lo..=hi).contains(&omega) {

@@ -49,6 +49,34 @@ fn equal_rows_have_the_bits_of_their_plain_sums() {
 }
 
 #[test]
+fn rows_stored_crosswise_have_the_bits_of_their_plain_sums_both_ways() {
+    for count in [0, 1, 3, 4, 7, 8, 9, 17, 40] {
+        for len in [0, 1, 5, 8, 305] {
+            let rows = mixed(count * len, 31 * count as u64 + len as u64);
+            let row = |r: usize| &rows[r * len..(r + 1) * len];
+            let x = mixed(len, 5 + len as u64);
+            let mut out = vec![f64::NAN; count];
+            ordered_sums::CrossRows::new(count, len, &rows).products(&x, &mut out);
+            for (r, got) in out.iter().enumerate() {
+                assert_eq!(got.to_bits(), plain(row(r), &x).to_bits(), "row {r} of {count}, length {len}");
+            }
+            let factors = mixed(count, 9);
+            let mut together = mixed(len, 77);
+            let mut one_by_one = together.clone();
+            ordered_sums::add_scaled_rows(&rows, &factors, &mut together);
+            for (r, p) in factors.iter().enumerate() {
+                for (f, a) in one_by_one.iter_mut().zip(row(r)) {
+                    *f += p * a;
+                }
+            }
+            for (i, (a, b)) in together.iter().zip(&one_by_one).enumerate() {
+                assert_eq!(a.to_bits(), b.to_bits(), "entry {i} after {count} rows");
+            }
+        }
+    }
+}
+
+#[test]
 fn rows_longer_or_shorter_than_x_stop_where_zip_stops() {
     let x = mixed(100, 3);
     // a whole block cut at x's end, a block mixing rows shorter and longer than x, and a remainder that mixes them too

@@ -892,7 +892,7 @@ fn global_contact_oracle(
             &diagonal,
             Controls::default(),
             1.0,
-            |x, y| {
+            |x: &[f64], y: &mut [f64]| {
                 for (i, value) in y.iter_mut().enumerate() {
                     *value = dot(&compliance[i * count..(i + 1) * count], x);
                 }
@@ -1137,4 +1137,61 @@ fn rounded_pose_refusal_at_the_acceptance_edge_iterates_until_the_audit_passes()
         }
     }
     assert!(retried > 0, "no family member reached the rounded-pose refusal");
+}
+
+/// Three weights a centimetre from their datum lean on each other through stiff
+/// springs with nanometres of overlap. One ulp of the pose then changes a spring
+/// force by more than its relative tolerance, so no iteration can meet it. The
+/// step is accepted with exactly the error that ulp explains, at the forces an
+/// elimination in coordinates measured from the datum gives.
+#[test]
+fn a_touch_finer_than_the_pose_can_hold_is_solved_to_the_poses_last_place() {
+    let (k, stiffness) = (1e-5, 1e8);
+    let mut beyond = 0;
+    for member in 0..32 {
+        let offset = 1e-2 * (1.0 + f64::from(member) / 32.0);
+        let overlap = 3e-10 * (1.0 + f64::from(member) / 7.0);
+        let poses = [offset + overlap, offset, offset - overlap];
+        let mut bodies: Vec<Body> = poses.iter().map(|&w| point_body(1.0, k, w, w)).collect();
+        let mut contacts = chain_contacts();
+        for c in &mut contacts {
+            c.law = Law::Power {
+                k: stiffness,
+                alpha: 1.0,
+                mu: 0.0,
+            };
+        }
+        let free: Vec<f64> = bodies.iter().map(|b| b.wn[0]).collect();
+        let before = [poses[0] - poses[1], poses[1] - poses[2]];
+        let compliance = bodies[0].compliance(0, k);
+        let report = solve_contacts_checked(
+            &mut bodies,
+            &mut contacts,
+            &mut ContactQueue::default(),
+            &mut Workspace::default(),
+            k,
+            Controls::default(),
+        )
+        .unwrap();
+        assert!(report.force_residual <= 1.0 && report.displacement_residual <= 1.0);
+        // The step's force is a linear spring's mean over it, f = s (new overlap + old overlap) / 2:
+        // (2/s + 2c) f0 - c f1 = d0 and -c f0 + (2/s + 2c) f1 = d1, with d the free plus the old overlap.
+        let (d0, d1) = (free[0] - free[1] + before[0], free[1] - free[2] + before[1]);
+        let (own, shared) = (2.0 / stiffness + 2.0 * compliance, compliance);
+        let determinant = own * own - shared * shared;
+        let want = [
+            (own * d0 + shared * d1) / determinant,
+            (shared * d0 + own * d1) / determinant,
+        ];
+        let last_place = 4.0 * f64::EPSILON * offset * stiffness;
+        for (i, c) in contacts.iter().enumerate() {
+            assert!(c.force > 0.0);
+            assert!((c.force - want[i]).abs() <= last_place + 1e-9 * want[i]);
+            let held = 0.5 * stiffness * (bodies[i].wn[0] - bodies[i + 1].wn[0] + before[i]);
+            let miss = (c.force - held).abs();
+            assert!(miss <= last_place, "{miss} N against {last_place} N");
+            beyond += usize::from(miss > 1e-12 + 1e-10 * c.force);
+        }
+    }
+    assert!(beyond > 0, "every overlap still fits the tolerance");
 }

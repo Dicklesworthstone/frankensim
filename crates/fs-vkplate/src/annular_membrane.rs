@@ -5,6 +5,8 @@
 //! The load is the weak geometric strain, including its boundary contribution;
 //! merely adding three unknowns to the strong determinant load is incorrect.
 use super::{Band, Csr, PlateSpec, add};
+use crate::mirror_solve::MirrorSolve;
+use crate::strain_grid::StrainGrid;
 use std::collections::{BTreeMap, BTreeSet};
 
 type Row = Vec<(usize, f64)>;
@@ -115,6 +117,11 @@ pub(super) struct AnnularMembrane {
     lift: [Vec<f64>; 3],
     schur: Band,
     nc: usize,
+    /// The inner unknowns' places in the grid.
+    inner: Vec<(i64, i64)>,
+    /// The same load and gradient in another order of additions, and the solve by mirror images: `Self::reorder`.
+    quick: Option<Box<(StrainGrid, Option<MirrorSolve>)>>,
+    strain_grid: Option<StrainGrid>,
 }
 
 // Assemble the lower triangle of the complementary-energy Hessian. Self
@@ -321,6 +328,10 @@ impl AnnularMembrane {
             .collect();
         let strains = vec![0.0; strain_pairs.len()];
         let gradient_rows = OrderedGradient::new(&terms, grid.len())?;
+        let strain_grid = StrainGrid::new(grid, sorted, h, |i, j| {
+            let (x, y) = (i as f64 * h, j as f64 * h);
+            (x.hypot(y) < (radius + hole) * 0.5).then_some([1.0, x, y])
+        }).ok();
         Ok((
             Self {
                 terms,
@@ -333,9 +344,44 @@ impl AnnularMembrane {
                 lift,
                 schur,
                 nc,
+                inner: sorted.to_vec(),
+                quick: None,
+                strain_grid,
             },
             Csr::from_rows(&matrix),
         ))
+    }
+
+    /// From now on take the load, its gradient and, on a grid that is its own mirror image, the solve from passes that
+    /// add in another order: the same numbers to rounding, in other last bits. `matrix` is the one `new` returned.
+    /// False where the grid does not allow it.
+    pub(super) fn reorder(&mut self, matrix: &Csr) -> bool {
+        if self.quick.is_some() { return true; }
+        let Some(grid) = self.strain_grid.take() else { return false };
+        let places: BTreeMap<_, _> = self.inner.iter().zip(0..).map(|(&p, k)| (p, k)).collect();
+        let image = |mx: i64, my: i64| -> Option<Vec<(usize, f64)>> {
+            let mut to: Vec<(usize, f64)> = self.inner.iter().map(|&(i, j)| Some((*places.get(&(mx * i, my * j))?, 1.0))).collect::<Option<_>>()?;
+            to.extend([(self.nc, 1.0), (self.nc + 1, mx as f64), (self.nc + 2, my as f64)]);
+            Some(to)
+        };
+        // Four full blocks of a quarter of the unknowns beat the band while they are not much wider than it.
+        let mirrors = if self.nc <= 12 * self.core.b { image(-1, 1).zip(image(1, -1)) } else { None };
+        let solve = mirrors.and_then(|(x, y)| MirrorSolve::new(matrix, [&x, &y]));
+        self.quick = Some(Box::new((grid, solve)));
+        true
+    }
+
+    /// After [`Self::reorder`]: the strain load of `w` over the rest heights `z` into `q`, its stress function into `f`, the
+    /// gradient of the stretch energy added to `g`, and that energy. None before it.
+    pub(super) fn stretch(&mut self, w: &[f64], z: &[f64], eh: f64, h2: f64, q: &mut [f64], f: &mut [f64], g: &mut [f64]) -> Option<f64> {
+        let mut quick = self.quick.take()?;
+        let (grid, solve) = &mut *quick;
+        grid.load(w, z, eh, q);
+        f.copy_from_slice(q);
+        match solve { Some(solve) => solve.solve(f), None => self.solve(f) }
+        grid.add_pull(f, h2, g);
+        self.quick = Some(quick);
+        Some(h2 / (2.0 * eh) * super::dot(f, q))
     }
 
     // CUDA plan construction also uses this unfused solve to export A^-1.
@@ -748,6 +794,38 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn the_reordered_passes_give_the_same_stretch() {
+        for (h, hole, curved) in [(0.08, 0.1, true), (0.04, 0.1, false), (0.04, 0.25, true), (0.02, 0.1, true)] {
+            let body = plate(h, hole, curved);
+            let vk = body.vk.as_ref().unwrap();
+            let (n, na, h2) = (body.n, vk.matrix.n, h * h);
+            let mut plain = vk.annulus.as_ref().unwrap().clone();
+            let mut quick = plain.clone();
+            assert!(quick.stretch(&body.w, &vk.z0, vk.eh, h2, &mut vec![0.0; na], &mut vec![0.0; na], &mut vec![0.0; n]).is_none());
+            assert!(quick.reorder(&vk.matrix), "h {h}");
+            assert!(h < 0.03 || quick.quick.as_ref().unwrap().1.is_some(), "h {h}: a round plate is its own mirror image");
+            for phase in [0.0, 1.3] {
+                let w: Vec<f64> = body.xy.iter().map(|[x, y]| 0.004 * (17.0 * x + phase).sin() * (11.0 * y - phase).cos() + 0.001 * x).collect();
+                let (mut q, mut f, mut g) = (vec![0.0; na], vec![0.0; na], vec![0.0; n]);
+                plain.prepare_load(&w, &vk.z0);
+                for (c, q) in q.iter_mut().enumerate() { *q = plain.prepared_load_row(c, vk.eh); }
+                f.copy_from_slice(&q);
+                plain.solve(&mut f);
+                plain.gradient(&w, &vk.z0, &f, h2, &mut g);
+                let energy = h2 / (2.0 * vk.eh) * q.iter().zip(&f).map(|(a, b)| a * b).sum::<f64>();
+                let (mut q2, mut f2, mut g2) = (vec![0.0; na], vec![0.0; na], vec![0.0; n]);
+                let energy2 = quick.stretch(&w, &vk.z0, vk.eh, h2, &mut q2, &mut f2, &mut g2).unwrap();
+                assert!((energy2 / energy - 1.0).abs() < 1e-9, "h {h}: {energy2} J against {energy}");
+                for (what, a, b) in [("load", &q, &q2), ("stress", &f, &f2), ("pull", &g, &g2)] {
+                    let most = a.iter().fold(0.0_f64, |m, x| m.max(x.abs()));
+                    let apart = a.iter().zip(b).fold(0.0_f64, |m, (x, y)| m.max((x - y).abs()));
+                    assert!(apart < 1e-9 * most, "h {h} hole {hole}: {what} {apart:e} apart of {most:e}");
+                }
+            }
+        }
     }
 
     #[test]

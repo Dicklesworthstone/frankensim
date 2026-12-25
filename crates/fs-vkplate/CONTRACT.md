@@ -51,6 +51,11 @@ remains a separate surface law.
   valve seat for the load location, rotation work and opposite impulses.
   The caller supplies each sample's area-integrated force law. This
   small-motion description uses fixed projections throughout the step.
+- `Instrument::add_face_relief(lower, upper, relief)` adds clearance [m] to the
+  contacts already set between two faces, as a function of the upper face's own
+  x and y, and returns how many contacts there are. `round_the_rim` makes that
+  relief from heights read at equal steps round a circle. It refuses a model
+  that has stepped, relief that is not finite and a pair without contacts.
 - `Instrument::set_hertz_retardation` assigns a common retardation time
   in seconds to selected elastic Hertz contacts before stepping. It
   replaces their Hunt-Crossley loss and retains each site's own stiffness,
@@ -81,6 +86,227 @@ remains a separate surface law.
   supplies orthogonal eigenfunctions, wall geometry and truncation and
   checks coupled stability before stepping.
 - `cylinder::Cylinder` computes the rigid-wall pressure basis, the Pierce viscous and thermal wall integrals and the area-mean pressure on a circular vent. `attach` takes the index of a lumped cavity, derives axial phase from each moving end surface and replaces the vent's inner end correction exactly once. Dimensions are metres. The frequency cutoff is in Hz and below the time step's Nyquist limit. Preparation admits at most 65,536 modes, radial argument 128 and 16,777,216 projection coefficients. The G1 calibration-tube case checks the first two axial frequencies, pressure parity and reaction on one moving end. These are reduced linear acoustics with rigid isothermal wall layers and staircase area quadrature.
+- `revolved_air::RevolvedWall` gives the standing pressure waves inside a
+  rigid wall of revolution that may taper or curve, from its stations
+  `(z, R)` in metres; the far end is a plate, an opening or the wall's own
+  pole. `attach` couples them to a flat surface at `z = 0` as
+  `cylinder::Cylinder` does for a straight wall. Frequencies come from above.
+  More than 1,200 unknowns for one angular order are refused. G1 checks a
+  straight wall against the closed form, a bowl against the even waves of a
+  sphere and an open flask against the resonance of its neck.
+- `vessel::Vessel` assembles one tensioned film that closes a gas-filled
+  vessel whose far end is a rigid wall or open air. It adds no law of its
+  own: the film is a clamped `Body`, the gas a `Cavity` with the modes of
+  `cylinder::Cylinder` or, for a described wall, of
+  `revolved_air::RevolvedWall`, an open end a `Port` over the whole section, and the
+  outside gas loads the film through the shipped radiation table, that of an
+  infinite wall or, with `free_standing`, that of a closed cylinder in free
+  gas. The film is body 0, outward normal +z, at z = 0. `vessel::Rig` reads the same vessel
+  with one striking probe, an optional sprung pad and one to eight receivers
+  from a `frankensim.struck-vessel.v1` description; a missing or repeated
+  row is an error, and nothing is defaulted but two rows: without
+  `vessel.stands` (`free` or `in-wall`) the vessel is set in a wall, and
+  without `numerics.dent` (`face` or `grid`) the film gives under the probe
+  what its grid gives. Lengths are metres, tension N/m. The clock is the
+  slowest of `kit::clock_ladder` that the film holds alone and the film and
+  its gas hold together (coupled ratio below 0.95): a column too stiff for
+  the film's own clock is attached afresh on the next faster one, and a
+  vessel that no clock of the ladder holds is refused. G0 checks that a film
+  over an open duct gets that faster clock on a grid that needs it, and never
+  a slower one than the film alone.
+  G1 checks a sealed gauge diaphragm on its gas spring and a film over an
+  open pipe at its quarter wave; G0 checks the static balance of a pressed pad.
+- `Instrument::attach_paired_radiation(surface, vent, separation)` lets a
+  moving surface and a cavity's vent radiate into one free field as two
+  compact sources a stated distance [m] apart. It becomes the only owner of
+  both openings' net-volume radiation and takes over the part of their
+  exterior inertance that it carries. It refuses a started instrument, a
+  second owner of the same radiation, and openings closer than their own size
+  or too far apart for one compact pair. `paired_radiated_j` returns the
+  energy sent to the far field. G2 compares the power of prescribed flows
+  with the exact pair; G0 balances the energy of a vented loudspeaker.
+- `Instrument::attach_opening_waves(air, mouth, grips)` lets the gas sway
+  sideways through an opening as wide as its vessel. A wave of the enclosed
+  gas that moves no net volume does not feel a vent, and without this block
+  it rings as if the opening were shut. The opening moves in its own duct
+  shapes; each is a displacement [m] with the mass of the waves that are not
+  kept, driven by the kept ones and loaded by the outside gas with a passive
+  circuit whose four numbers come from a boundary-element solve of a can open
+  at one end (`opening_waves::LOADS`, shapes that cut on below
+  `omega a / c` = 10; others are refused). `Cylinder::attach` and
+  `RevolvedWall::attach` use it for every vent as wide as its tube, so a
+  `Vessel` with an open end has it. Receivers beyond the opening hear it.
+  `opening_radiated_j` and `opening_stored_j` are its shares of the energy
+  balance. G2 compares a knocked inlet duct, 0.6 m wide, with the closed form
+  below and above its cut-on, and the far field with the exact integral; G0
+  closes the energy balance to rounding.
+- `Body::attach_edge_loss(radius, compliance)` lets the edge of a round,
+  clamped, stretched film keep part of the film's pull: `compliance` is the
+  loss part of the edge's yielding per metre [m^2/N]. By Rellich's identity
+  every shape then has the damping ratio `compliance * tension / radius`, so
+  the law is stepped as a generalized-Maxwell film on the tension operator
+  (`film`), flat from 20 Hz to 20 kHz. It adds to the film's own loss;
+  `edge_heat_j` is its share of the energy balance. A shell, a slack film, a
+  second edge and a loss factor of 0.1 or more are refused. G1 compares the
+  identity with quadrature of the shapes and the decay of a stretched window
+  with the law; G0 closes the energy, also under Berger stretching.
+  `kit_cards::HOOP_LOSS_COMPLIANCE`, 2e-8 m^2/N, is the value every kit drum
+  uses. It is fitted to the decay of recorded drums; its comment names them.
+- `materials::ThinSolid` (Young's modulus, Poisson's ratio, density, one loss
+  tangent for all frequencies) draws every thin part of a piece from another
+  solid at the same thickness and the same pull:
+  `KitMaterials::all_thin_parts_of` for sheets bound to cards and their coiled
+  wires, `kit_cards::Setup::solid` for any piece of the kit. The striker stays
+  the card's. A sheet carries the loss through its bending law; a plate that
+  states its decay at two frequencies takes the solid's decay there, so
+  between and beyond them its loss is not flat. No yield, no creep, no change
+  of thickness. G1 draws a coil from its own steel's numbers and gets it back.
+- `coil::CoilWire::stretch_n` is what an open coil answers to being pulled longer
+  (each turn twists and bends; G1 against the textbook's close-wound spring), and
+  a chain between two fixed ends takes it as the pull it gains when it bows
+  (Kirchhoff and Carrier). G1 throws a stay cable out of its line until its pull
+  more than doubles and finds the period of its elliptic integral, energy kept to
+  1e-9. `kit_cards::Setup::strand_tension_n` sets what a strainer pulls each
+  strand with; `strands_slack` keeps that pull constant for a comparison. Not in
+  it: the wire's stretch along itself, the give of what holds the ends.
+- `carried_frame::StiffFrame` with `Instrument::carry(frame, held)` sets free the
+  stiff frame that sheets and strings are held by (a sieve in its shaker, a
+  trampoline on a lorry, a window in a door): three motions, one along its axis
+  and two tilts, on a sprung and damped support. A carried body's `w` is then its
+  place relative to the frame, so its own laws do not change; the whole is one
+  symmetric mass matrix, stepped without another solve. `push_frame` gives a
+  contact's force to the frame as well. Both ways of radiating a net volume and
+  every microphone hear the sum of the two motions, and a modal air load (its
+  mass and its resistance) acts on that sum, whichever of the two was attached
+  first. The whole step bound, gas and links included, rises by the
+  bodies' share of the frame's mass, and its support's own spring and dashpot
+  count in it. Not in it: the frame's own ringing, its
+  slide and spin, gravity. What strikes meets it as if it stood still during the
+  step, and a loss per mass reaches it half a step late. Refused: a started
+  instrument, a body carried twice, point bodies, closed-body, mutual or paired
+  radiation (before it is set free or after), an exported stepper. G1
+  finds the root `-(M/m) z J0(z) = 2 J1(z)` of a sheet on a floating ring and a
+  damped swing on supports; G0 keeps momentum and spin, with a lossy sheet to
+  half a step of its loss, and with air outside
+  finds what the pair loses in momentum and in energy in what the air took.
+- `Body::attach_uneven_stretch(radius, first_rad, pulls)` gives a flat round
+  sheet the membrane stress of equally spaced rim pulls of unequal strength (a
+  bolted foil, a tent, a screen, a head on its lugs). The mean stays the
+  tension already set; the differences add one symmetric matrix of springs, so
+  energy is kept and the step bound includes it. It is steady, linear in the
+  pulls, and refuses fewer than two, a pull that is not positive, a sheet
+  that is not flat or that would go slack. The exported stepper refuses it.
+- `Body::attach_held_stretch(extension_n_per_m, poisson)` lets a flat sheet
+  whose rim cannot come in (a trampoline, cling film under a finger, a tent
+  roof in hail, a burst disc, a head) stretch where it slopes: the Föppl
+  energy with the displacement in the plane eliminated, found at every step
+  through its stress function (`held_stretch`). It takes the place of the
+  sheet's mean law (`Nonlinear::Berger`), which stretches all of it alike.
+  The force is the exact derivative of the energy, so the solve keeps its
+  energy balance; a uniform pull gives the matrix of the tension exactly.
+  G1 finds the closed-form energy of a film blown into a shallow bowl. It
+  refuses a shell, a free edge, a hole, a sheet that has moved and a second
+  call; the exported stepper refuses it. A description asks for it with
+  `film.stretch local`, a kit drum with `Setup::heads_stretch_locally`; the
+  mean law stays the default.
+- `live::Striker` is one thing that can land on a playing surface: mass, contact
+  law, the soft matter it may bring and its face. `Live::add_striker` numbers
+  another one beside the piece's own and `Live::strike_by` lands it;
+  `Striker::from_numbers` reads it from five, eight, nine or ten numbers.
+- `blunt_entry::BluntEntry` is the load of a round body landing side on on
+  matter that has to get out of its way: Campbell and Weynberg's (1980)
+  coefficient of `rho R L v^2` over depth, given to the moving mass as
+  momentum. It sits on a `Contact` beside the elastic law (`Contact::entry`),
+  acts only on the way in, and its work never returns. `BluntEntry::pitched`
+  brings the same body down with its axis at an angle [rad], one end first:
+  each slice carries the load of its own depth (strip theory), so the load
+  starts at zero and peaks when the far end is wet. G1 compares it with the
+  sum over a thousand level slices and a dropped float with `m dv = -v dM`.
+  `BluntEntry::curved` gives the underside a curve along its length too: it
+  touches at a point and wets both ways, the load growing as the root of the
+  depth. G1 compares it with the sum over slices, a dropped float, the wetted
+  length at first touch and the straight limit.
+  No flow along the axis and no turning moment.
+- `passing_wave::PlaneWave` is a pressure known over time at one point that
+  travels on over a surface as a plane wave;
+  `Instrument::attach_passing_wave` pushes each node by `p h^2` at its own
+  delay. One way: nothing returns to the source.
+- `swung_rod::Rod::free` gives a slender elastic rod of varying radius its
+  free shapes up to a stated frequency, as a `Body` with one degree of
+  freedom for each. `FreeRod::at` lets any contact of this crate act at a
+  station. `Instrument::swing` lets it turn about a pivot and meet several
+  things in one blow, each at its own gap; its contacts stay out until then,
+  and nothing holds it in flight. A rod is let go once in a step: a second swing
+  before the step that begins the first is refused. The exported stepper refuses
+  a launch that is still pending. G1 checks a uniform bar's lines and weight; G0 checks
+  that a door stopped at two thirds of its width spares its hinge, that one
+  stopped at its edge kicks it by the opposite of its speed, and the energy
+  of a bar that falls on two stops.
+- `radiation::RadiationTable` holds one of two surroundings (`Surround`): the
+  disk in an infinite rigid baffle, or closing one end of a rigid cylinder in
+  free gas, of the depth the table names. Every head states in its receipt
+  which one loads it. `RadiationTable::around(free_standing)` reads the
+  shipped table of either.
+- `radiation::wall_resistance` is the radiation resistance of one shape of a
+  clamped film in a wall for waves on the film slower than sound, in closed
+  form; it takes the place of the table for shapes beyond it. When a head's
+  own losses are modelled, every shape its grid carries on six nodes per wave
+  is loaded, and shapes on four to six nodes that lose at least 1 dB/s by
+  radiation alone are loaded with that resistance and no air mass. G1 checks
+  it against the diagonal of the baked table and its two low-frequency limits.
+- `Live::giving_under_patch` makes every stroke sink into a stretched sheet as
+  its own small round face would where the grid cannot hold that dent
+  (`unresolved_dimple`): the missing give stands in series with the contact,
+  and the load lies on nine nodes by the grid's quadratic spline
+  (`Body::spline_footprint`). Strikers added later sink by their own faces. G1
+  checks the give of a point-loaded roof on three grids, and that a bead on a
+  burst disc passes on the same impulse on, between and beside the nodes.
+- `short_waves` lets a plate answer a landing with waves its own grid cannot
+  carry: the flat modes of a finer grid of the same plate, up to a stated
+  frequency. `Body::long_waves_at(patch)` is the part of a patch's load that
+  stays on the coarse grid, with the share of the fine modes taken out, so that
+  no motion is pushed twice. A mode is heard at a microphone through one gain
+  at its own frequency; while a contact pushes on it, the acceleration of the
+  push is heard through every node's own delay instead. G1 compares a ball on a
+  steel cover with the same cover solved on the fine grid: five bands from
+  200 Hz to 15 kHz agree within 1.5 dB, in the first 5 ms and after them.
+- `suspended::Carry` writes down everything a solve remembers and hands it back
+  to the same assembly in another process, bit for bit: the continued solve
+  makes the steps the unbroken one would have made. One walk writes and reads.
+  It refuses another assembly or clock, bytes that end early or too late, and
+  histories it does not hold (a closed body's observer, retained tangential
+  contact, mutual resistance of several bodies, a passing wave). It cannot
+  notice another description with the same names and counts.
+- `live::gas_record` reads the gas of a described vessel from one record,
+  `T_K P_Pa RH` or a mixture of species, and refuses trailing fields.
+- `plane(point, towards_air)` is a rigid plane in any orientation for the
+  image receivers, beside `floor_y` and `floor_z`.
+- `Live` carries one to `live::MAX_RECEIVERS` (48) pressure receivers of one
+  solve. The first is rendered; `other_pressures` reads the others at the
+  last frame. They never wake the solve or keep it awake.
+- `Instrument::contact_sweeps` (`ContactSweeps { most, tolerance }`, off
+  unless set) solves contacts and their Coulomb friction one after another in
+  sweeps, in place of the joint Newton solve. The pose always obeys the forces
+  applied, so momentum is exact; the tolerance says how well each force meets
+  its own law. Forces that did not settle within `most` sweeps are used as they
+  stand, and the step's reports then carry a residual above one. No sweep or no
+  positive tolerance is refused. It is not used beside Mindlin contacts, nor in a
+  step in which a contact presses or rubs a body whose nodes answer together (an
+  air load): the joint solve takes that step. Slip is read a little behind the
+  centred step, so in the step in which a surface turns round friction can give
+  a little energy back; `friction_work_j` shows it with its sign. G1
+  slides a crate to the distance its speed allows; G3 compares two lids pressed
+  rim on rim with the joint solve.
+- Five private modules carry sums the solver already had in another order:
+  `mirror_fold` and `mirror_solve` (a grid that is its own mirror image in x
+  and y, in quarters), `strain_grid` (the stretch of a bent sheet as passes
+  over the grid), `uneven_flux` (a loss that varies over the sheet) and
+  `delayed_sums` (arrivals sorted by delay). Each has a test against the plain
+  form and refuses a grid, a matrix or a sheet without the symmetry it needs.
+- `examples/strike_score.rs` plays one structure of a
+  `frankensim.strike-score.v1` file through one continuous solve and writes
+  the pressure at its receivers. With `--from`, `--until` and `--keep` one
+  score is solved in stretches, one after the other.
 - Core solver (`src/lib.rs`): `Body`, `Instrument`, `PlateSpec`, `Mic`, `standard_gas()`, stability admission (`stability()`), stepping (`step`, `try_step`), and discrete energy / dissipation accounts (`discrete_energy`, `dissipated_j`, etc.).
 - Kit presets and sourced assemblies (`src/kit.rs`, `src/kit_card.rs`): drum and cymbal builders, printed-weight shell scaling, cavity-mode and causal-vent attachments (`attach_cavity_modes`, `attach_baffled_vent_radiation`, `attach_shell_radiation`). All hardcoded drum, cymbal, snare-wire, alloy, striker/rim interface, and Skrodzka (2006) Table 1 preset tables are loaded bit-for-bit via `OnceLock` / `LazyLock` from `data/instruments/descriptions/kit/salamander-kit.preset.tsv` (`frankensim.instrument-preset.v1`) with per-row canonical provenance classes (`tests/preset_cards.rs`).
 - Source-bound material and striker definitions (`src/materials.rs`, `src/reference_inertia.rs`): `PlateReferenceDensity` (`Volumetric` and `Areal`), re-exported `GasState` and `PlaneStressViscosity`.
@@ -99,18 +325,30 @@ remains a separate surface law.
   through the selected Nyquist frequency. G0 and G3 cover material refusal and
   equivalent output rates. The estimate excludes contact and large deflections.
 - Contact and friction publication is gated by residual, Coulomb capacity, slip/traction alignment, and signed work checks before publishing forces, crush memory, or displacement corrections; `try_step` exposes bounded refusal.
+- Contacts on bodies whose nodes answer each other only through a few shared
+  shapes (an enclosed volume, carried fluid, a mean stretch) take a direct
+  Newton step (`contact_condensed`). It is the same compliance operator, with
+  nothing dropped, and the accepted forces pass the same audit at the full
+  bodies. Forces agree with the iterated solve to its tolerance, not bit for
+  bit.
+- Paired radiation is passive: both loads have a positive real part at every
+  frequency, and `Instrument::stability` counts their stiffness.
 - Causal vent radiation, narrowband mutual radiation, and Mindlin shear histories allocate no heap memory during steady stepping after preparation and account nonnegative physical dissipation separately from backward-velocity numerical storage corrections (`-dt/4 * v_half^T C v_half`).
-- External/GPU image exports explicitly refuse features not yet supported by external steppers (nonzero friction, Mindlin attachments, mutual radiation, causal/nonlinear vent radiation, shell radiation).
+- External/GPU image exports explicitly refuse features not yet supported by external steppers (nonzero friction, Mindlin attachments, mutual or paired radiation, causal/nonlinear vent radiation, shell radiation).
 
 ## Error model
 
 - Offline kit scores require a finite positive duration, strictly increasing stroke times in [0, duration) and finite positive speeds. The G0 `score_tests` cover rejection of the entire malformed score and checks for nonempty, equal-length, float32-representable pressure channels before WAV output.
 - Construction, attachment, and parameter admission return typed `Result<_, ...>` errors refusing non-finite, non-positive, non-reciprocal, or out-of-budget inputs (e.g. non-PSD mutual resistance, ports > 128, aperture paths > 4096 coefficients or > 1,048,576 delay samples, overlapping radiation loads).
-- Per-sample contact and joint friction solves return typed `ContactSolveError` / `FrictionSolveError` via `try_step`, naming the refusal site (`ContactRefusalSite`). Because earlier prediction stages inside a sample can advance other histories, a failed `try_step` requires restoring from a pre-step clone or rebuilding.
+- Per-sample contact and joint friction solves return typed `ContactSolveError` / `FrictionSolveError` via `try_step`, naming the refusal site (`ContactRefusalSite`). An island whose line search can no longer improve is handed back if every residual is within its tolerance, or within four units in the last place of the largest displacement the coupled solve carries; the audit at the full bodies then allows a contact's force the rounding of its own pose times its stiffness and nothing more, and refuses the rest. Because earlier prediction stages inside a sample can advance other histories, a failed `try_step` requires restoring from a pre-step clone or rebuilding.
 
 ## Determinism class
 
 - Deterministic sequential floating-point execution on a single host ISA using `BTreeMap` and fixed index ordering (no hash-order dependence, no internal PRNG state in core stepping).
+- The reordered sums (`mirror_fold`, `mirror_solve`, `strain_grid`,
+  `uneven_flux`, `delayed_sums`) are as repeatable as the plain ones but
+  differ from them in the last bits, so renders are compared only between
+  runs of the same binary.
 - Cross-ISA bit identity is not claimed; floating-point rounding order follows the native CPU implementation.
 
 ## Cancellation behavior
@@ -135,6 +373,9 @@ Unit and verification test modules under `crates/fs-vkplate/src/`:
 - `contact_island_tests.rs`, `friction_contact_tests.rs`, `friction_joint_tests.rs`, `mindlin_contact_tests.rs`: coupled contact islands, normal/Coulomb joint solves, rounded-pose retry and refusal sites, and Hertz-Mindlin unloading/dissipation balances.
 - `radiation_tests.rs`, `shell_radiation_tests.rs`, `closed_body_tests.rs`, `closed_body_alignment_tests.rs`, `microphone_delay_tests.rs`, `microphone_directional_tests.rs`: baffled Rayleigh integrals, cross-mode radiation clusters, closed-body alignment, and fractional-delay/aperture impulse responses.
 - `air_loss_tests.rs`, `film_tests.rs`, `flux_tests.rs`, `material_tests.rs`, `material_gas_tests.rs`, `membrane_compliance_tests.rs`, `shape_damping_tests.rs`: material-bound viscosity, film Maxwell loss, gas-state laws, and energy/dissipation accounting.
+- `contact_sweeps.rs`, `mirror_fold.rs`, `mirror_solve.rs`, `strain_grid.rs`, `uneven_flux.rs`, `delayed_sums.rs` (test modules inside each): a crate that slides to rest, a floor on elastic ground, a roof pushed into a saddle, a graded wall that passes the same heat through every layer, a line of buoys heard at its steering angle, and refusals of what lacks the symmetry.
+- `data/head-radiation-closed-cylinder-1.2.tsv` is made by `crates/fs-bem/examples/revolved_head_radiation.rs`; its header states the reciprocity and power balances and the change between two outlines.
+- `vessel.rs`, `revolved_air.rs`, `opening_waves.rs`, `edge_loss.rs`, `uneven_stretch.rs`, `held_stretch.rs`, `blunt_entry.rs`, `passing_wave.rs`, `swung_rod.rs`, `paired_radiation.rs`, `contact_condensed.rs`, `carried_frame.rs`, `unresolved_dimple.rs`, `short_waves.rs`, `suspended.rs` (test modules inside each): the gauge diaphragm, the open pipe, the vented loudspeaker, the exact pair of point sources, floats that move the same water against a dense inverse, and a landing solved directly against the iterated one.
 
 `fs-vkplate` does not yet implement the `fs-ports::component::Component` trait; it is consumed as a standalone solver rather than through `fs-system`.
 
@@ -143,7 +384,17 @@ Unit and verification test modules under `crates/fs-vkplate/src/`:
 - **Discretization:** Square-grid staircase boundaries and nodal `h^2` quadrature; no cut-cell boundary accuracy claim or automatic spatial/temporal convergence guarantee. Node count alone does not establish audio-band fidelity.
 - **Kinematics:** Moderate-rotation von Karman shallow-shell theory without laminate first-moment or rotary inertia (those belong to the native MITC shell formulation).
 - **Loss models:** Preset two-point `(f, T60)` damping parameters are phenomenological fits, not measured material viscosity; CuSn8 anelastic loss (`cusn8-eta`) borrows B20 cast-bell data; Mindlin shear holds normal preload and temperature fixed along one proportional tangent axis without wear or thermal state.
-- **Acoustics:** Lumped cavity / truncated rigid-cylinder cavity modes omit membrane cutout flow and vortex/jet noise; baffled Rayleigh and narrowband mutual radiation omit shell edge diffraction, broadband causal exterior scattering, and `Im(Z)` reactive loading beyond the explicit added-mass terms.
+- **Acoustics:** Lumped cavity / truncated rigid-cylinder cavity modes omit membrane cutout flow and vortex/jet noise; baffled Rayleigh and narrowband mutual radiation omit shell edge diffraction (the closed-cylinder head table includes it for one head of one depth, without the floor or the far head), broadband causal exterior scattering, and `Im(Z)` reactive loading beyond the explicit added-mass terms.
+- **Uneven stretch:** The pull runs through the given ones as the smoothest curve; no ripple of a flexible rim between its bolts, no friction that lets the sheet slip, no change of the pulls while the sheet moves. How uneven a given sheet is, is the description's to say.
+- **Radiation beyond the table:** Shapes there radiate one by one, as if in an infinite wall also when the vessel stands free, and exchange no power through the gas with other shapes. Shapes shorter than four nodes of the grid radiate nothing. The pressure at the listening points is still that of a head in a wall, also when the loss is that of a free-standing one.
+- **Dents:** The dent is static and round, of one radius at every force; its own inertia, an edge nearer than two cells and a sheet without tension are left out.
+- **Short waves:** The fine modes are linear: stretching neither feeds them nor takes from them. Forces other than the contacts built with them still reach the coarse grid's own flat modes. The harder the blow, the further off they are: on a bronze plate of 0.1 m radius a stick at 0.3 m/s agrees with a fine grid within 3 dB in every octave from 125 Hz to 8 kHz, and at 4 m/s it comes out 5 dB low from 500 Hz to 1 kHz.
+- **Relief:** Relief is fixed clearance; the faces neither wear nor bed in.
+- **Yielding edges:** One loss compliance for the whole band and the whole rim, on the small transverse motion alone; no claim that a given hoop's loss is flat in frequency, uniform around the rim or independent of its tension.
+- **Held stretch:** The sheet's inertia in its own plane, a loss of the stretching itself, a rim that gives and a sheet that goes slack are left out. On a grid the energy is low by some 5 % at 10 to 20 cells to the radius and 2.4 % at 45. It costs one banded solve a step.
+- **Paired openings and vessels:** Both openings must be small against the wavelength and see each other through free gas: no scattering by the vessel between them, no flange, no floor. Above `k d` = 2 the loads fall below the exact resistance. A vessel's wall is rigid and its section circular, and its receivers use the baffled path, which overstates a free-standing closed vessel's lowest partials.
+- **Swaying openings:** No flange, floor or second opening near it, no flow through it, and no pressure of one shape on another through the outside gas. The load is that of a can 1.6 radii deep, fitted to 6 to 12 % of its impedance for the slowest shapes and up to 36 % for the last ones in the table. It does not reach a moving frame that carries the vessel.
+- **Passing waves and swung rods:** A passing wave is not scattered by the surface or by what carries it, and a near source's spreading over the surface is left out. A swung rod has no shear, no rotary inertia and no sound of its own, moves in one plane, and whatever held it before the blow exerts no force during it.
 - **Composition kernel:** `fs-vkplate` is outside the workspace root member list and does not yet expose an `fs-ports::Component` adapter or ledgered `fs-cli` workflow.
 
 ## Opt-in H-matrix Airy stress solver adapter (`airy_hmatrix`, `frankensim-alien-w2-root-wbmsu.11`)
