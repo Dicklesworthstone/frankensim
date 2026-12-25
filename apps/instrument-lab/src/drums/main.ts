@@ -130,8 +130,24 @@ function fail(e:unknown){
 function invalidate(){if(!tick)tick=requestAnimationFrame(()=>{tick=0;paint();});}
 
 const take=()=>transport?.take,motion=():Motion|undefined=>take()?.motions.get(piece);
-/** The stroke being studied: the chosen one, or the latest on this piece. */
+/** The latest stroke on any drum, or the first of all before anything is struck. */
+function latest(sample:number){
+  let found:Stroke|undefined,at=-1;
+  for(const m of take()!.motions.values()){const n=m.last(sample);if(n>=0&&m.starts[n]!>at){at=m.starts[n]!;found=m.strokes[n];}}
+  return found??take()!.meta.strokes[0];
+}
+/** While the whole set plays, its graph stays with one drum for most of a second, long enough to be read. */
+let followed:Piece|undefined,followedSince=0;
+function legible(sample:number,s:Stroke|undefined){
+  if(!s||picked||!transport!.playing){followed=undefined;return s;}
+  const held=followed&&take()!.motions.get(followed);
+  if(held&&performance.now()-followedSince<800&&held.last(sample)>=0)return held.strokes[held.last(sample)];
+  if(followed!==s.piece){followed=s.piece;followedSince=performance.now();}
+  return s;
+}
+/** The stroke being studied: the chosen one, or the latest on this piece. A view of the whole set has no piece of its own. */
 function current(sample:number){
+  if((view==="set"||view==="spectrum")&&take())return picked??latest(sample);
   if(view==="player"&&take()){
     if(picked)return picked;
     const strokes=forDetail();
@@ -447,7 +463,7 @@ function energyPlot(mo:Motion,sample:number){
   facts([["Moving",unit(e(0),"J")],...kept.filter(([,x])=>x>0).map(([k,x]):[string,string]=>[k,unit(x,"J")])]);
 }
 function readout(sample:number){
-  const t=transport!,s=current(sample),mo=view==="player"&&s?t.take.motions.get(s.piece):motion();
+  const t=transport!,found=current(sample),s=view==="set"?legible(sample,found):found,mo=s?t.take.motions.get(s.piece):motion();
   plotted=null;
   if(!mo||!s&&(view==="player"||hasStroke(piece))){surface("plot");facts([]);return;}
   if(!s){if(view==="air")airPlot(mo,sample);else energyPlot(mo,sample);return;}
