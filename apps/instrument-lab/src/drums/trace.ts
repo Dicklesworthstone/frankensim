@@ -180,9 +180,9 @@ export class Motion{
   /** At every picture, twice the mean square root of the pressure inside and half the largest surface speed [Pa, m/s]. */
   private levels?:{air:Float32Array;speed:Float32Array};
   private readonly loudest=new Map<number,[air:number,speed:number]>();
-  /** Where the colours of a view of this drum end [Pa, m/s]. They follow the sound as it dies, but at half its rate in
-   *  decibels: half way between the loudest moment since the stroke and the loudest near this one. A pattern can be read
-   *  long after the blow, and a stroke still flares and fades. */
+  /** Where the colours of a view of this drum end [Pa, m/s]. They follow the sound as it dies, but at two thirds of its
+   *  rate in decibels: that far from the loudest moment since the stroke towards the loudest near this one. A pattern can
+   *  be read long after the blow, and a stroke still flares and fades. */
   ends(sample:number):[air:number,speed:number]{
     const {pictures,air:{rank},scale}=this.head,wide=this.meta.picture_frames;
     // The stored shapes are orthonormal: the sum of their squares is the mean square over the volume.
@@ -207,7 +207,7 @@ export class Motion{
       nowAir=Math.max(nowAir,weight*air[i]!);nowSpeed=Math.max(nowSpeed,weight*speed[i]!);
     }
     // 60 dB under the loudest moment nothing is left to see but the steps in which the motion is stored.
-    return[Math.sqrt(most[0]*Math.max(nowAir,most[0]/1000)),Math.sqrt(most[1]*Math.max(nowSpeed,most[1]/1000))];
+    return[Math.cbrt(most[0]*Math.max(nowAir,most[0]/1000)**2),Math.cbrt(most[1]*Math.max(nowSpeed,most[1]/1000)**2)];
   }
   /** Largest surface speed between a picture and the one before it [m/s]. */
   private speedAt(i:number){

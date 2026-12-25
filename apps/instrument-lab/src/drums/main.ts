@@ -2,6 +2,7 @@ import "../steinway.css";
 import "./drums.css";
 import {Transport,output} from "./transport";
 import {load,clamp,patterns,patternPeak,RATE,type Motion,type Stroke,type Take} from "./trace";
+import {airTones,skinTones} from "./air";
 import {stage,type Presentation,type Framing,type Stage} from "./stage";
 import {bearing,rehearsal,Sticks} from "./sticks";
 import {preparationMs,pressBoard,type Load} from "../anatomy/impactDrive";
@@ -403,15 +404,15 @@ function tools(){
   byId("stage").style.visibility=view==="spectrum"?"hidden":"visible";
   byId("hint").hidden=view==="spectrum";
   for(const id of ["minus","plus","home","renderer"])byId(id).hidden=view==="spectrum";
-  const mo=motion(),scale=(low:string,high:string|Text)=>{const s=document.createElement("span");s.append(low,document.createElement("i"),high);return s;};
+  const mo=motion(),scale=(low:string,{bar}:typeof skinTones,high:Text)=>{const s=document.createElement("span"),i=document.createElement("i");i.style.background=bar;s.append(low,i,high);return s;};
   const lines:(string|HTMLElement)[]=[];
   if(view==="player")lines.push(study.detail==="figure"?"Full figure":detailName[study.detail]+" · "+study.layer);
   else if(view==="spectrum")lines.push("dB re 1 Pa · Hz · the left of the two points");
   else{
     headScale=document.createTextNode("towards the player");airScale=view==="air"&&mo?document.createTextNode(""):undefined;
-    if(airScale)lines.push(scale("Air: thinner",airScale));
+    if(airScale)lines.push(scale("Air: thinner",airTones,airScale));
     if(mo&&transport)writeScales(mo,transport.position());
-    lines.push(scale(view==="air"?"Skin: away":"away",headScale));
+    lines.push(scale(view==="air"?"Skin: away":"away",skinTones,headScale));
     if(view==="strike"&&contact)lines.push("Tip force · dashed line to peak");
     if(view==="head"&&grid)lines.push("Every third ring and spoke");
   }
@@ -591,7 +592,7 @@ function dress(set:DrumSet,eye:Camera){
     // Ten times a second, like the other numbers.
     if(near&&(!t.playing||performance.now()-scalesWritten>95)){scalesWritten=performance.now();writeScales(m,sample,limit);}
     const k=limit?1/limit:0;
-    set.faces[p].colour(speed[0]!,k);if(under&&speed[1])under.colour(speed[1],k);
+    set.faces[p].colour(speed[0]!,k,t.playing);if(under&&speed[1])under.colour(speed[1],k,t.playing);
     if(p===piece&&view==="head"&&(arrows||grid))frame.field={face:set.faces[p],grid,speed:arrows?speed[0]:undefined,scale:k};
     if(p===piece&&view==="strike"&&contact){
       const s=current(sample);
@@ -604,7 +605,7 @@ function dress(set:DrumSet,eye:Camera){
     if(view==="air"&&p===piece){
       // White is the room's own pressure.
       const {air}=set.vessels[p]!;
-      air.hold(m.head.air.waves,m.meridians);air.paint(m.air(sample),m.ends(sample)[0]);
+      air.hold(m.head.air.waves,m.meridians);air.paint(m.air(sample),m.ends(sample)[0],t.playing);
     }
   }
   sticks!.show(t.take,sample,enlarge===1);

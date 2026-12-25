@@ -8,7 +8,7 @@ import {alongWire,wireRow} from "./surface";
 import {assemble,bar,box,drawing,group,line,material,mesh,peg,section,tau,up,v} from "../steinwayCraft";
 import geometry from "./geometry.json";
 import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
-import {Section,type Hollow} from "./air";
+import {Lingering,Section,skinTones,type Hollow} from "./air";
 import {packedNormals} from "../packedNormals";
 import type {Station} from "./technique";
 
@@ -28,7 +28,7 @@ export type Surface={
   mesh:T.Mesh;radius:number;inner:number;
   /** Displacement [m, drawn] of every point, ring by ring from the inside. */
   move(field:ArrayLike<number>|null,gain:number):void;
-  colour(field:ArrayLike<number>|null,scale:number):void;
+  colour(field:ArrayLike<number>|null,scale:number,linger?:boolean):void;
   /** Height of the surface at rest, `r` metres from its centre, in the mesh's own frame. */
   height(r:number):number;
   /** Interpolate the displacement at a bearing in solver coordinates. */
@@ -64,6 +64,7 @@ function surface(parent:T.Object3D,mat:T.MeshStandardMaterial,radius:number,inne
   updateNormals();
   g.boundingSphere=new T.Sphere(v(),radius*1.2);
   const m=mesh(parent,g,mat),index=g.getIndex()!,whole=Uint32Array.from(cells);
+  const lingering=new Lingering(count);
   let still=true,shown:number|null=null;
   return {mesh:m,radius,inner,height:rest,
     lift(x,y){
@@ -97,17 +98,15 @@ function surface(parent:T.Object3D,mat:T.MeshStandardMaterial,radius:number,inne
       for(let i=0;i<count;i++)p.setY(i,flat[i]!+(field?gain*(field[i]??0):0));
       p.needsUpdate=true;updateNormals();
     },
-    colour(field,scale){
-      const tint=new T.Color();
+    colour(field,scale,linger=false){
+      lingering.begin(linger);
       for(let i=0;i<count;i++){
-        const x=field?T.MathUtils.clamp((field[i]??0)*scale,-1,1):0;
-        tint.setRGB(1,1,1).lerp(x>0?warm:cool,Math.abs(x)**.7);
+        const tint=skinTones.of(lingering.share(i,field?(field[i]??0)*scale:0));
         c.setXYZ(i,tint.r,tint.g,tint.b);
       }
       c.needsUpdate=true;
     }};
 }
-const warm=new T.Color(0xff8a2a),cool=new T.Color(0x27b8d8);
 
 const once=<X>(make:()=>X)=>{let made:X|undefined;return ()=>made??=make();};
 // One seed per texture: the same drum on every visit.
@@ -463,7 +462,7 @@ function snareWires(g:T.Object3D,m:Finishes,D:number){
   const coil=new T.CylinderGeometry(.00095,.00095,w.length,sides,steps,true).rotateZ(-Math.PI/2);
   const geo=mergeGeometries(Array.from({length:w.strands},(_,i)=>coil.clone().translate(0,y,-offset(i))));
   const pos=geo.getAttribute("position") as T.BufferAttribute,flat=pos.clone();
-  const color=new T.BufferAttribute(new Float32Array(pos.count*3).fill(1),3),tint=new T.Color();
+  const color=new T.BufferAttribute(new Float32Array(pos.count*3).fill(1),3);
   pos.setUsage(T.DynamicDrawUsage);
   geo.setAttribute("color",color.setUsage(T.DynamicDrawUsage));mat.vertexColors=true;
   const updateNormals=packedNormals(geo);updateNormals();
@@ -480,8 +479,7 @@ function snareWires(g:T.Object3D,m:Finishes,D:number){
         // The end rings stay on the two bars. Positive travel points down.
         const moving=j>0&&j<steps&&row;
         const drop=moving?alongWire(row.displacement,x,h):0;
-        const speed=moving?T.MathUtils.clamp(-scale*alongWire(row.v,x,h),-1,1):0;
-        tint.setRGB(1,1,1).lerp(speed>0?warm:cool,Math.abs(speed)**.7);
+        const tint=skinTones.of(moving?-scale*alongWire(row.v,x,h):0);
         for(let k=a;k<=a+sides;k++){
           pos.setY(k,flat.getY(k)-drop);
           color.setXYZ(k,tint.r,tint.g,tint.b);

@@ -762,11 +762,11 @@ export class LiveSet{
         l.peak=Math.max(l.peak,lower.map.sample(f.lower.v,lower.velocity));
         lower.map.sample(f.lower.displacement,lower.travel);
         under.move(lower.travel,lower.facing);
-        under.colour(lower.velocity,2*lower.facing/l.peak);
+        under.colour(lower.velocity,2*lower.facing/l.peak,true);
       }
       if(piece==="snare")set.drums.snare.wires!.set(f.wires,l.ready.lower?.h,2/l.peak);
       if(piece==="hihat")set.seatHat(travel,!f.lower);
-      face.colour(velocity,2/l.peak);
+      face.colour(velocity,2/l.peak,true);
     }
   }
   get moving(){

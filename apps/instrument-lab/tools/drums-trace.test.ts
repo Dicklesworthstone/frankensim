@@ -5,6 +5,7 @@ import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/str
 import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke,type Take} from "../src/drums/trace";
 import {RINGS,SPOKES,type DrumSet} from "../src/drums/set";
+import {Lingering,airTones} from "../src/drums/air";
 import {Sticks} from "../src/drums/sticks";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
 import {between,brightness,peaks,transform} from "../src/drums/plots";
@@ -388,4 +389,17 @@ test("Damping lays three fingers on the tilted skin while thumb and index hold t
       assert.ok(Math.abs(distance(r)-distance(before))<1e-6);
     }
   }
+});
+
+test("a colour's strength fades while a take plays, and a stopped picture shows its own moment",()=>{
+  const l=new Lingering(1),at=(ms:number,x:number,playing=true)=>{l.begin(playing,ms);return l.share(0,x);};
+  assert.ok(Math.abs(at(1000,.8)-.8)<1e-6);
+  // The sign is this moment's; the strength is what is left of the last picture's.
+  assert.ok(Math.abs(at(1050,-.1)+.8/Math.E)<1e-6);
+  assert.ok(Math.abs(at(1066,3)-1)<1e-6);
+  assert.ok(Math.abs(at(1082,.1,false)-.1)<1e-6);
+  // Opposite pressures of one size are equally far from white, and rest is white itself.
+  const rest=airTones.of(0),far=(x:number)=>{const c=airTones.of(x);return Math.hypot(c.r-rest.r,c.g-rest.g,c.b-rest.b);};
+  assert.equal(far(0),0);
+  assert.ok(far(.01)>0&&far(.1)>far(.01)&&far(1)>far(.1)&&far(-1)>far(-.1));
 });

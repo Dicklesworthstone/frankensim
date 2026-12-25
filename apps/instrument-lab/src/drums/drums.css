@@ -35,7 +35,7 @@ body.live #vectors{visibility:hidden}
 #liveView button:not([aria-pressed=true]){border-color:#3c474a}
 #legend{flex-direction:column;align-items:flex-start;gap:3px}
 #legend span{display:flex;align-items:center;gap:9px}
-#legend i{display:inline-block;width:64px;height:7px;border-radius:4px;background:linear-gradient(90deg,#27b8d8,#f3efe5,#ff8a2a)}
+#legend i{display:inline-block;width:64px;height:7px;border-radius:4px}
 #pads{margin:10px 0 2px;display:flex;flex-wrap:wrap;gap:7px;align-items:center}
 #pads button{border-color:#3c474a;min-width:92px;min-height:48px;flex-direction:column;gap:0;touch-action:manipulation}
 #pads button kbd{font:11px var(--mono);color:var(--dim)}

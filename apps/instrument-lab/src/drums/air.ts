@@ -44,13 +44,41 @@ export function factors([m,p,,alpha]:Wave,index:number,across:number[],down:numb
   return out;
 }
 
-const high=new T.Color(0xff8a2a),low=new T.Color(0x27b8d8),rest=new T.Color(0xf4efe4);
+const LEVELS=256,ends=[0x27b8d8,0xff8a2a] as const;
+/** Colours for a signed share of a scale: blue below `rest`, orange above, mixed as a style sheet mixes them, so that a
+ *  legend's bar and a painted surface agree. Their strength is |share|**power. A small power lifts what is weak. */
+function tones(rest:number,power:number){
+  const mix=(end:number,t:number)=>[16,8,0].map(s=>{const a=rest>>s&255;return(a+((end>>s&255)-a)*t)/255;}) as [number,number,number];
+  const strength=(share:number)=>Math.min(1,Math.abs(share))**power,shades=ends.map(end=>
+    Array.from({length:LEVELS+1},(_,i)=>new T.Color().setRGB(...mix(end,i/LEVELS),T.SRGBColorSpace)));
+  return{
+    of:(share:number)=>shades[share>0?1:0]![Math.round(LEVELS*strength(share))]!,
+    bar:`linear-gradient(90deg,${Array.from({length:33},(_,i)=>`rgb(${mix(ends[i>16?1:0],strength(i/16-1)).map(q=>Math.round(255*q)).join(" ")})`).join(",")})`,
+  };
+}
+/** Strengths of the colours on one surface. At full speed a drum swings several times between two pictures. Its colours
+ *  would be strong in one, weak in the next, and the drum would flash. So while a take plays, a strength falls no faster
+ *  than `LINGER_MS` allows. The sign is always this moment's, and a stopped picture shows its own moment alone. */
+const LINGER_MS=50;
+export class Lingering{
+  private readonly kept:Float32Array;private at=0;private keep=0;
+  constructor(count:number){this.kept=new Float32Array(count);}
+  /** Call before every picture. */
+  begin(linger:boolean,now=performance.now()){this.keep=linger?Math.exp((this.at-now)/LINGER_MS):0;this.at=now;}
+  share(i:number,share:number){
+    const k=this.kept[i]=Math.max(Math.min(1,Math.abs(share)),this.kept[i]!*this.keep);
+    return share<0?-k:k;
+  }
+}
+/** The enclosed air's pressure hugs the skin. Most of it is a few hundredths of the largest, and still a pattern. */
+export const airTones=tones(0xf4efe4,.35),skinTones=tones(0xffffff,.7);
 
 export class Section{
   readonly group:T.Group;
   private readonly wall:T.Mesh;
   private readonly sheet:T.Mesh;
   private readonly colour:T.BufferAttribute;
+  private readonly lingering=new Lingering((2*ACROSS+1)*(DOWN+1));
   private waves:Wave[]=[];
   /** Radial and axial factors of every wave at every point of half the sheet. */
   private table=new Float32Array(0);
@@ -110,8 +138,8 @@ export class Section{
     this.place.needsUpdate=true;
   }
   /** Excess pressure [Pa] on the cut from the amplitude of every wave; `full` is the end of the colour scale. */
-  paint(amplitude:ArrayLike<number>,full:number){
-    this.follow();
+  paint(amplitude:ArrayLike<number>,full:number,linger=false){
+    this.follow();this.lingering.begin(linger);
     const row=ACROSS+1,wide=2*ACROSS+1,size=row*(DOWN+1),n=this.waves.length;
     // The solver's angle runs from our +x towards our -z; the half of the cut at +z here lies at this one.
     const angle=this.turn-Math.PI/2,near=new Float64Array(n),far=new Float64Array(n);
@@ -119,13 +147,11 @@ export class Section{
       const f=(amplitude[w]??0)*(sine?Math.sin(m*angle):Math.cos(m*angle));
       near[w]=f;far[w]=m%2?-f:f;
     });
-    const tint=new T.Color();
     for(let j=0;j<=DOWN;j++)for(let i=0;i<wide;i++){
       const at=j*row+Math.abs(i-ACROSS),f=i>=ACROSS?near:far;
       let p=0;
       for(let w=0;w<n;w++)p+=f[w]!*this.table[w*size+at]!;
-      const x=T.MathUtils.clamp(p/full,-1,1);
-      tint.copy(rest).lerp(x>0?high:low,Math.abs(x)**.6);
+      const tint=airTones.of(this.lingering.share(j*wide+i,p/full));
       this.colour.setXYZ(j*wide+i,tint.r,tint.g,tint.b);
     }
     this.colour.needsUpdate=true;
