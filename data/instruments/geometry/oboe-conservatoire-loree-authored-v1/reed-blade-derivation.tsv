@@ -18,3 +18,18 @@ reed_damping_zeta	0.145	-	derived	Wet cane internal hysteresis (~0.04) + embouch
 reed_rest_opening_h0	0.000360	m	derived	Almeida et al. (2007) ~2.0 mm2 / 5.6 mm equivalent slit width	Lip-loaded rest gap
 reed_closing_pressure_pm	14894	Pa	derived	P_M = k_h * h0 / S_r (S_r = 55.5 mm2)	Inside Almeida et al. (2007) 14-20 kPa oboe range
 eb6_blowing_pressure_pa	11400	Pa	derived	Extrapolation of Fuks & Sundberg (1996) Table A6 Ob2 ff (+3 cm H2O/semitone above Bb5 118 cm H2O -> ~116-133 cm H2O)	High-register Eb6 (1244.5 Hz) blowing pressure
+shell-scrape-scale	.9	-	authored-choice	Reed crow test	The template's thickness (0.06 mm tip, 0.12 at 1 mm, 0.48 heart, 0.58 back) times this. Chosen so that the reed alone crows near C 6, as makers test a finished reed, and not from any recording
+shell-corner-thickness	.4	-	authored-choice	Reeds 'n Stuff oboe profiling templates	Side of the tip as a share of its middle; the same choice as the slot's arch
+shell-modulus-along	5.82e9	Pa	published-measured	Obataya 1999, untreated cane after a week in water	Along the grain
+shell-modulus-across	4.4e8	Pa	authored-estimate	E_T_wet scaled as the measured modulus along the grain fell (5.82/8.5)	No measurement of wet cane across the grain was found
+shell-swept-area	1.71e-5	m2	derived	Shallow orthotropic shell (Donnell strains, von Karman terms, Ritz), one leaf against its mirror, tools/reed_shell.py	Volume both leaves sweep for each metre of mean opening over 5.6 mm, lips at 0.1 N, 2 kPa across. Replaces 55.5 mm2, which had no source
+shell-stiffness-easy	339	N/m	derived	Shallow orthotropic shell (Donnell strains, von Karman terms, Ritz), one leaf against its mirror, tools/reed_shell.py	Lips at 0.1 N on 3 to 8 mm behind the tip
+shell-stiffness-firm	330	N/m	derived	Shallow orthotropic shell (Donnell strains, von Karman terms, Ritz), one leaf against its mirror, tools/reed_shell.py	Lips at 0.3 N
+shell-moving-cane-easy	7.8e-7	kg	derived	Shallow orthotropic shell (Donnell strains, von Karman terms, Ritz), one leaf against its mirror, tools/reed_shell.py	First mode, seen by the mean opening, wet cane at 1078 kg/m3
+shell-moving-cane-firm	7.7e-7	kg	derived	Shallow orthotropic shell (Donnell strains, von Karman terms, Ritz), one leaf against its mirror, tools/reed_shell.py	First mode under the firmer lips
+shell-lip-share-easy	.052	-	derived	Shallow orthotropic shell (Donnell strains, von Karman terms, Ritz), one leaf against its mirror, tools/reed_shell.py	Mean square motion under lips 2 to 8 mm behind the tip against that of the opening, both leaves
+shell-lip-share-firm	.019	-	derived	Shallow orthotropic shell (Donnell strains, von Karman terms, Ritz), one leaf against its mirror, tools/reed_shell.py	The same with the lips 3.2 to 9.2 mm behind the tip
+shell-lip-patch	3.7e-5	m2	derived	6 mm of lip on a leaf 6.2 mm wide	One lip
+shell-cane-loss	.0442	-	authored-estimate	Obataya 1999 along the grain (0.0084), this card across the arch (0.08)	Strain energy taken as shared evenly between the two
+shell-free-swept-area	2.06e-5	m2	derived	Shallow orthotropic shell (Donnell strains, von Karman terms, Ritz), one leaf against its mirror, tools/reed_shell.py	No lips, no breath: for the crow test only
+shell-free-stiffness	308	N/m	derived	Shallow orthotropic shell (Donnell strains, von Karman terms, Ritz), one leaf against its mirror, tools/reed_shell.py	No lips, no breath: for the crow test only

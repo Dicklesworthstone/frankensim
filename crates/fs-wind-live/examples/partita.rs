@@ -46,7 +46,7 @@ fn main() -> io::Result<()> {
         (args.len() == 4 || corners) && args[3] == "--player" && !cfg!(target_arch = "wasm32");
     if (!contacts && (args.len() != 3 || posture.is_some())) || CELLS != 304 {
         return Err(io::Error::other(
-            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split NEW_FILE [--player [--intake] [--posture GAP_MM EFFORT|fixed RESPONSE_MS|distal]] [--wall wood|gold] < gestures",
+            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split|scraped NEW_FILE [--player [--intake] [--posture GAP_MM EFFORT|fixed RESPONSE_MS|distal]] [--wall wood|gold] < gestures",
         ));
     }
     let (variant, description) = match args[1].as_str() {
@@ -57,9 +57,10 @@ fn main() -> io::Result<()> {
         "cast" => (4, profile::CONSERVATOIRE_CAST),
         "soaked" => (5, profile::CONSERVATOIRE_SOAKED),
         "split" => (6, profile::CONSERVATOIRE_SOAKED_SPLIT),
+        "scraped" => (7, profile::CONSERVATOIRE_SCRAPED),
         _ => {
             return Err(io::Error::other(
-                "expected breath, dry, gold, foil, cast, soaked or split",
+                "expected breath, dry, gold, foil, cast, soaked, split or scraped",
             ));
         }
     };

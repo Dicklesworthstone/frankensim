@@ -69,6 +69,74 @@ fn g0_mould_and_soaked_strip_are_independent() {
     }
 }
 
+#[test]
+fn g0_leaves_solved_as_shells_carry_their_lips() {
+    let p = profile::CONSERVATOIRE_SCRAPED.lower(false);
+    let wet = profile::CONSERVATOIRE_SOAKED.lower(false);
+    // The same loads worked out in Python from the card's inputs: closing
+    // pressure, mass, stiffness and damping, easy and then firm.
+    let easy: [f64; 4] = [7136.8, 5.677e-6, 339., 0.3433];
+    let firm: [f64; 4] = [4631.6, 2.422e-6, 330., 0.2338];
+    let near = |got: &[f64], want: [f64; 4]| {
+        for (g, w) in got.iter().zip(want) {
+            assert!((g / w - 1.).abs() < 2e-3, "{got:?}");
+        }
+    };
+    near(&p.reed[2..6], easy);
+    near(&p.pinched.unwrap()[1..], firm);
+    // Neither opening is a number of the leaves, and a tongue does not
+    // grow lighter because the reed is easier to close.
+    assert_eq!(p.reed[0], wet.reed[0]);
+    assert_eq!(p.pinched.unwrap()[0], wet.pinched.unwrap()[0]);
+    assert!(p.tongue_force > 4. * p.reed[4] * p.reed[0]);
+    // The body below the well is the same instrument.
+    assert_eq!(p.length, wet.length);
+    assert_eq!(p.integrals(0.072, p.length), wet.integrals(0.072, p.length));
+    // Cast cane is oval. The staple is round.
+    assert_eq!(p.oval_loss(0.004), wet.oval_loss(0.004));
+    assert_eq!(p.oval_loss(0.04), None);
+}
+
+/// A reed on its staple, sounded without lips or oboe. Makers trim it
+/// until it crows a C. No part of the oboe or of its playing enters.
+#[test]
+fn g2_reed_alone_crows_near_c() {
+    let p = profile::CONSERVATOIRE_SCRAPED.lower(false);
+    let card = include_str!(
+        "../../../data/instruments/geometry/oboe-conservatoire-loree-authored-v1/reed-blade-derivation.tsv"
+    );
+    let value = |key: &str| -> f64 {
+        let row = card.lines().find(|l| l.split('\t').next() == Some(key));
+        row.unwrap().split('\t').nth(1).unwrap().parse().unwrap()
+    };
+    let (c, rho) = (347., 1.15);
+    // Pressure at the open end when the leaves breathe with one pascal. It
+    // vanishes, but for the mass of air outside, where the reed resonates.
+    let end = |give: f64, f: f64| {
+        let w = TAU * f;
+        let (mut pressure, mut flow) = (1., -w * give);
+        for piece in p.pieces.iter().filter(|q| q.x1 < 0.0651) {
+            let n = 200;
+            let step = (piece.x1 - piece.x0) / n as f64;
+            for i in 0..n {
+                let area = 0.5 * TAU * piece.radius(piece.x0 + (i as f64 + 0.5) * step).powi(2);
+                let z = rho * c / area;
+                let (s, k) = (w * step / c).sin_cos();
+                (pressure, flow) = (pressure * k + z * s * flow, flow * k - s / z * pressure);
+            }
+        }
+        let r = p.pieces.iter().find(|q| q.x1 > 0.0649).unwrap().r1;
+        pressure + w * rho * 0.61 * r / (0.5 * TAU * r * r) * flow
+    };
+    let crow = |give: f64| (300..3000).find(|&f| end(give, f as f64) <= 0.).unwrap() as f64;
+    let cents = |f: f64| 1200. * (f / 1046.5).log2();
+    // m³ taken in per pascal by the bare leaves.
+    let give = value("shell-free-swept-area").powi(2) / value("shell-free-stiffness");
+    assert!(cents(crow(give)).abs() < 100., "{}", cents(crow(give)));
+    // The template's full scrape, 374 N/m and 20.9 mm², is too stiff.
+    assert!(cents(crow(2.09e-5_f64.powi(2) / 374.)) > 120.);
+}
+
 #[cfg(feature = "fine-grid")]
 #[test]
 fn g3_soaked_reed_holds_the_lower_register() {

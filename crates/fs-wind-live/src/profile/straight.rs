@@ -122,7 +122,7 @@ pub(super) fn lower(card: Description) -> Profile {
     let span: f64 = 0.7; // assumed upper lip travel shortens the free scrape by 30%
     let k1 = k/span.powi(3);
     Profile {
-        mould:false, edge:card.edge, arch:card.arch, ports:10, pieces:vec![Frustum{x0:0.,x1:length,r0:bore,r1:bore}],
+        widths:&[], edge:card.edge, arch:card.arch, ports:10, pieces:vec![Frustum{x0:0.,x1:length,r0:bore,r1:bore}],
         holes, length, gas: vec![(0.,gas),(length,gas)], recovery:Some((0.,PI*bore*bore)),
         pinched:Some([h1,k1*h1/(face*span),m*span,k1,z]),
         reed:[rest,width,force/face,m,k,z,force/gauge.powi(2),2.,0.,0.],

@@ -44,6 +44,7 @@ pub const CONSERVATOIRE_WET: Description = Description {
 /// blades, body, fingering and gas. Hybrid specimen for a controlled trial.
 pub const CONSERVATOIRE_CAST: Description = Description {
     channel: &REED_MOULD,
+    widths: &MOULD_WIDTH,
     inlet_jet: true,
     ..CONSERVATOIRE_WET
 };
@@ -82,6 +83,30 @@ pub const CONSERVATOIRE_SOAKED: Description = Description {
     ..CONSERVATOIRE_CAST
 };
 
+/// A second reed for the same body: a thinner scrape on a measured staple.
+///
+/// The wet card sweeps 55.5 mm² for each metre its slit closes, a number
+/// without a source. That makes the reed yield like 190 mm³ of air, twice
+/// what its lips allow, and pulls every note of the scale by a different
+/// amount. Here the same arched shell that gives the slit its shape also
+/// gives the leaves: 17.1 mm² swept, their stiffness under an easy and a
+/// firm bite, the cane that moves and the part of the lips it carries.
+/// The rows `shell-` of the derivation card hold them with their inputs.
+///
+/// One input is a choice: the scrape is 0.9 as thick as the template's.
+/// Reed makers test a finished reed by its crow, a C sounded without lips
+/// or oboe. With the full scrape this reed would crow above it. The test
+/// `g2_reed_alone_crows_near_c` holds that, and no recording was used.
+pub const CONSERVATOIRE_SCRAPED: Description = Description {
+    channel: &STAPLED,
+    widths: MOULD_WIDTH.split_at(9).0,
+    shell: true,
+    stroke: Some(0.827),
+    arch: Some(0.565),
+    edge: [0., 1.],
+    ..CONSERVATOIRE_CAST
+};
+
 /// Normal (non-overtone) posture from Kaburagi et al., figure 5.
 /// The long tube identifies the MRI experiment, not an extra bore.
 /// A wind player's proxy, not a measurement of the performer.
@@ -116,6 +141,31 @@ const REED_MOULD: [(f64, f64); 17] = [
     (60., 11.2),
     (65., 12.8),
     (69., 14.3),
+];
+
+// Width readings (mm) from the dashed trace in the same mould, at the first
+// stations of REED_MOULD. Beyond 50 mm height and width coincide on the plot.
+const MOULD_WIDTH: [f64; 14] = [
+    6.5, 6.5, 6.5, 6.5, 6.5, 6.0, 5.7, 4.8, 4., 3.6, 2.8, 3., 3.2, 3.4,
+];
+
+// The cast cane to 23 mm, then the staple of a 1962 Mönnig oboe, which has
+// no waist: 1.74 mm across at 7 mm, widening evenly to 4.8 mm at 65 mm
+// (Nederveen, Acoustical Aspects of Woodwind Instruments, 1969). Below its
+// end the well steps back to the bore. The staple is taken as round.
+const STAPLED: [(f64, f64); 12] = [
+    (0., 2.5),
+    (2.5, 2.8),
+    (3., 2.5),
+    (5., 3.4),
+    (10., 4.4),
+    (15., 4.6),
+    (18., 5.5),
+    (23., 6.3),
+    (25., 5.682),
+    (65., 18.096),
+    (65.2, 18.096),
+    (67., 12.566),
 ];
 
 /// Same playing geometry and air. This selects the blade stock. The
@@ -175,6 +225,14 @@ enum BladeStock {
 pub struct Description {
     stock: Option<BladeStock>,
     channel: &'static [(f64, f64)],
+    /// Widest inside width at the first stations of `channel`, mm. Round
+    /// after the last one.
+    widths: &'static [f64],
+    /// Leaves from the derivation card's `shell-` rows, with their lips.
+    shell: bool,
+    /// Force of the tongue's fullest stroke, N, where it is not the force
+    /// that holds the slit shut. A tongue weighs the same on any reed.
+    stroke: Option<f64>,
     inlet_jet: bool,
     yielding_pair: bool,
     edge: [f64; 2],
@@ -194,6 +252,9 @@ pub struct Description {
 pub const ORIGINAL: Description = Description {
     stock: None,
     channel: &[],
+    widths: &[],
+    shell: false,
+    stroke: None,
     inlet_jet: false,
     yielding_pair: false,
     edge: [0.; 2],
@@ -332,7 +393,7 @@ impl Gas {
 }
 
 pub struct Profile {
-    mould: bool,
+    widths: &'static [f64],
     pub(crate) edge: [f64; 2],
     pub(crate) arch: Option<f64>,
     /// Active prefix of the fixed-capacity gesture and receiver arrays.
@@ -355,6 +416,22 @@ pub struct Profile {
     pub(crate) slit: f64,
     pub(crate) noise: [f64; 2],
     gas: Vec<(f64, Gas)>,
+}
+
+/// One value of the reed's derivation card.
+fn cane(key: &str) -> f64 {
+    include_str!(
+        "../../../data/instruments/geometry/oboe-conservatoire-loree-authored-v1/reed-blade-derivation.tsv"
+    )
+    .lines()
+    .find_map(|line| {
+        let (name, fields) = line.split_once('\t')?;
+        if name != key {
+            return None;
+        }
+        fields.split('\t').next()?.parse::<f64>().ok()
+    })
+    .expect("blade mechanics card")
 }
 
 // The only input text is the checked-in immutable performance. A schema change
@@ -501,7 +578,7 @@ impl Description {
         let faces = if self.yielding_pair { 2. } else { 1. };
         let [skew, loss] = self.edge;
         let mut pair = Profile {
-            mould: !self.channel.is_empty(),
+            widths: self.widths,
             edge: [skew, loss / faces],
             arch: self.arch,
             pieces,
@@ -552,6 +629,14 @@ impl Description {
             // The beam is never used for a symmetric pair.
             blade: crate::Blade::reference(26e-6),
         };
+        if self.shell {
+            pair.lip_shells();
+            pair.reed[6] = pair.reed[4] * pair.reed[0] / (faces * 60e-6_f64).powi(2);
+        }
+        if let Some(full) = self.stroke {
+            pair.tongue_force = full;
+            pair.tongue_slew = full / 0.005;
+        }
         if let Some(bite) = self.lips {
             pair.rest_lips(bite);
         }
@@ -685,7 +770,7 @@ impl Description {
             arch: self.arch,
             ports: HOLES,
             recovery: None,
-            mould: false,
+            widths: &[],
             pinched: None,
             pieces,
             holes: holes.try_into().unwrap(),
@@ -719,22 +804,17 @@ impl Description {
 }
 
 impl Profile {
-    // Width readings (mm) from the dashed trace in the same mould as
-    // REED_MOULD. Beyond 50 mm height and width coincide on the plot.
+    /// Loss of a channel wider than it is high, against a round one of the
+    /// same area: at the wall layer, and for slow flow.
     pub(crate) fn oval_loss(&self, x: f64) -> Option<(f64, f64)> {
-        if !self.mould {
-            return None;
-        }
-        const WIDTH: [f64; 14] = [
-            6.5, 6.5, 6.5, 6.5, 6.5, 6.0, 5.7, 4.8, 4., 3.6, 2.8, 3., 3.2, 3.4,
-        ];
+        let wide = self.widths;
         let i = self
             .pieces
             .iter()
-            .take(WIDTH.len() - 1)
+            .take(wide.len().saturating_sub(1))
             .position(|p| x < p.x1)?;
         let p = self.pieces[i];
-        let a = 0.0005 * (WIDTH[i] + (WIDTH[i + 1] - WIDTH[i]) * (x - p.x0) / (p.x1 - p.x0));
+        let a = 0.0005 * (wide[i] + (wide[i + 1] - wide[i]) * (x - p.x0) / (p.x1 - p.x0));
         let b = p.radius(x).powi(2) / a;
         // Leading boundary layer scales as perimeter/area. Average the
         // elliptic arc element on one quadrant at construction, then
@@ -799,25 +879,47 @@ impl Profile {
         }
     }
 
+    /// Put lips on leaves that were solved as arched shells. A shell yields
+    /// `gap` under the pressure k gap / S, with S the area it sweeps for
+    /// each metre of mean opening. The skin on the scrape adds its share of
+    /// mass and drag at the frequency the loaded leaves end up with.
+    fn lip_shells(&mut self) {
+        let patch = cane("shell-lip-patch");
+        let swept = cane("shell-swept-area");
+        let loss = cane("shell-cane-loss");
+        let leaves = |gap: f64, k: f64, moving: f64, share: f64| {
+            let mut m = moving;
+            let mut skin = THIGH_SKIN.patch(patch, (k / m).sqrt());
+            for _ in 0..80 {
+                m = moving + share * skin.mass;
+                skin = THIGH_SKIN.patch(patch, (k / m).sqrt());
+            }
+            let zeta = share * skin.resistance / (2. * (m * k).sqrt()) + loss / 2.;
+            [k * gap / swept, m, k, zeta]
+        };
+        let easy = leaves(
+            self.reed[0],
+            cane("shell-stiffness-easy"),
+            cane("shell-moving-cane-easy"),
+            cane("shell-lip-share-easy"),
+        );
+        self.reed[2..6].copy_from_slice(&easy);
+        if let Some([gap, firm @ ..]) = &mut self.pinched {
+            *firm = leaves(
+                *gap,
+                cane("shell-stiffness-firm"),
+                cane("shell-moving-cane-firm"),
+                cane("shell-lip-share-firm"),
+            );
+        }
+    }
+
     /// G3. The axial bending term scales with E longitudinal,
     /// the curved shell term with E transverse. Preserve lip mass and viscous
     /// resistance (the cane card attributes 0.04 of zeta to the material),
     /// the tongue force, the projected area and the wet contact law.
     fn substitute_blades(&mut self, cut: BladeStock) {
-        let cane = include_str!(
-            "../../../data/instruments/geometry/oboe-conservatoire-loree-authored-v1/reed-blade-derivation.tsv"
-        );
-        let reference = |key| {
-            cane.lines()
-                .find_map(|line| {
-                    let (name, fields) = line.split_once('\t')?;
-                    if name != key {
-                        return None;
-                    }
-                    fields.split('\t').next()?.parse::<f64>().ok()
-                })
-                .expect("blade mechanics card")
-        };
+        let reference = cane;
         use crate::blade::alloy;
         let bend = reference("k_bend_single");
         let arch = reference("k_shell_single");
