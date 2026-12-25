@@ -279,7 +279,7 @@ choose("kind",kind=>{
   close();
   body=next;
   tuning.splice(0,4,...body.tuning);
-  stage?.finish(body===instruments.gold);
+  stage?.finish(body===instruments.gold,body.radii);
   buildBoard();
   loadMeters();
   message(hint);
@@ -502,7 +502,7 @@ loadMeters();
 window.addEventListener("resize",refresh);
 import("./celloLiveStage").then(({liveStage})=>liveStage(model,instruments.wood)).then(next=>{
   stage=next;
-  next.finish(body===instruments.gold);
+  next.finish(body===instruments.gold,body.radii);
   next.view(view,thumb);
   next.layer(layer);
   next.update(probes);

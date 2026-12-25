@@ -70,7 +70,7 @@ button:focus-visible,summary:focus-visible,input:focus-visible,canvas:focus-visi
 .controls,.keyboard,.bench,details { padding:20px 23px }
 .controls { display:flex; flex-direction:column; justify-content:space-between; gap:16px; container-type:inline-size }
 @container (max-width:455px) {
-  .strokes { display:grid; grid-template-columns:repeat(3,1fr) }
+  .strokes { display:grid; grid-template-columns:repeat(4,1fr) }
 }
 .readout { border-block:1px solid var(--line); padding:12px 0; min-height:83px }
 #notes { color:var(--gold); font-size:27px }

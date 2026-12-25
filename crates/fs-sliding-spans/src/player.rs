@@ -14,6 +14,9 @@ const HOME: [f64; 4] = [0.028, 0.059, 0.084, 0.107];
 const SPREAD: [f64; 4] = [0.028, 0.018, 0.018, 0.016];
 const ACROSS: [f64; 4] = [0.048, 0.054, 0.051, 0.039];
 const UP: usize = 4;
+// Time (s) for a new stop to settle before a free finger goes to a span
+// that was left bare. A player choice, as the settings in `Player`.
+const BARE: f64 = 0.06;
 
 #[derive(Clone, Copy)]
 struct Digit {
@@ -398,6 +401,13 @@ pub struct Player {
     // Released open spans, eligible for a light spare-finger touch
     // when the next single voice is established.
     ringing: u8,
+    // Of those, spans left by a stop whose finger the next note needed.
+    bared: u8,
+    /// Share of its last load that a pad keeps on the span it has just
+    /// played while the hand goes on, and for how many steps.
+    pub trail: Option<(f64, usize)>,
+    // Digit, steps it has trailed and load (N) when its span was left.
+    trailing: [Option<(usize, usize, f64)>; 4],
     pub firmness: f64,
     pub enabled: bool,
     pub recruited: bool,
@@ -605,6 +615,9 @@ impl Player {
             last_plane: [0.; 4],
             idle_steps: 0,
             ringing: 0,
+            bared: 0,
+            trail: None,
+            trailing: [None; 4],
             firmness: 1.,
             enabled: false,
             recruited: false,
@@ -628,6 +641,10 @@ impl Player {
         let before = self.down;
         if pressed {
             self.ringing &= !(1 << i);
+            self.bared &= !(1 << i);
+            if let Some((id, ..)) = self.trailing[i].take() {
+                self.touch[i] = id;
+            }
             self.down |= 1 << i;
             self.target[i] = self.supports.board * (1. - (-stop / 12.).exp2());
             self.connected[i] = slide && before & (1 << i) != 0;
@@ -675,6 +692,7 @@ impl Player {
             self.focus.trailing_zeros() as usize
         };
         self.plan(start);
+        self.leave();
         let old = self.boundary[i];
         // A trill can turn back while the higher finger is still
         // landing. Restore the lower pad's own position, otherwise the
@@ -708,6 +726,37 @@ impl Player {
             } else if self.anchor == self.goal {
                 self.carry = Some((i, old, self.gesture[i].stop * self.supports.board));
                 self.touch[i] = self.fingers[i];
+            }
+        }
+    }
+
+    // A pad whose span is no longer played stays on it lightly if the next
+    // stop does not need that finger. Otherwise its span is left bare.
+    fn leave(&mut self) {
+        if self.trail.is_none() {
+            return;
+        }
+        for i in 0..4 {
+            let wanted = |id: usize| self.fingers.contains(&id);
+            if let Some((id, ..)) = self.trailing[i] {
+                if wanted(id) {
+                    self.trailing[i] = None;
+                    self.touch[i] = id;
+                    self.ringing |= 1 << i;
+                    self.bared |= 1 << i;
+                }
+                continue;
+            }
+            let id = self.touch[i];
+            if id == UP || self.focus & (1 << i) != 0 || self.digits[id].body.force == 0. {
+                continue;
+            }
+            if wanted(id) {
+                self.ringing |= 1 << i;
+                self.bared |= 1 << i;
+            } else {
+                self.trailing[i] = Some((id, 0, self.digits[id].body.force));
+                self.touch[i] = UP;
             }
         }
     }
@@ -829,41 +878,62 @@ impl Player {
     // crossing. Once the new stop has settled, a free finger can take
     // some of the old string's reaction without seating it. The same
     // home positions and touch force as at rest. No extra bow contact.
-    fn quiet_open(&mut self, reach: f64) -> Option<f64> {
-        let (_, force) = self.rest?;
-        let (hold, ramp) = self.release?;
-        let age = self.dwell - hold as f64 * DT;
-        if age <= 0.
-            || self.ringing == 0
+    fn quiet_open(&mut self, reach: f64) -> [Option<f64>; 4] {
+        let mut quiet = [None; 4];
+        let (Some((_, force)), Some((hold, ramp))) = (self.rest, self.release) else {
+            return quiet;
+        };
+        if self.ringing == 0
             || self.stroke == Stroke::Standard
             || !self.down.is_power_of_two()
             || self.carry.is_some()
         {
-            return None;
+            return quiet;
         }
         let lead = self.down.trailing_zeros() as usize;
         let playing = self.fingers[lead];
-        let phase = age / (ramp as f64 * DT);
-        for (i, &home) in HOME.iter().enumerate() {
-            if self.ringing & (1 << i) == 0 {
+        for i in 0..HOME.len() {
+            // A span left bare rings at a pitch nobody asked for. Go to it
+            // as soon as the new stop has settled.
+            let bare = self.bared & (1 << i) != 0;
+            let wait = if bare { BARE } else { hold as f64 * DT };
+            let age = self.dwell - wait;
+            if self.ringing & (1 << i) == 0 || age <= 0. {
                 continue;
             }
-            if phase >= 2. && (self.fingers[i] == UP || self.digits[i].body.force == 0.) {
+            let phase = age / (ramp as f64 * DT);
+            quiet[i] = Some(force * ease(phase.min(2. - phase)));
+            let on = self.fingers[i];
+            if phase >= 2. && (on == UP || self.digits[on].body.force == 0.) {
                 self.fingers[i] = UP;
                 self.ringing &= !(1 << i);
+                self.bared &= !(1 << i);
                 continue;
             }
-            let x = self.goal + home;
             // Don't cross the sounding finger or touch its neighbour
             // with the edge of the same pad. The hand stays in position.
-            let dx = (x - self.target[lead]) * (i as f64 - playing as f64).signum();
-            if x > reach || playing == i || (playing != UP && dx < 0.011) {
-                continue;
+            let free = |id: usize| {
+                let x = self.goal + HOME[id];
+                let dx = (x - self.target[lead]) * (id as f64 - playing as f64).signum();
+                let away = self.trailing.iter().flatten().any(|t| t.0 == id)
+                    || (0..4).any(|j| j != i && self.fingers[j] == id);
+                x <= reach && !away && playing != id && (playing == UP || dx >= 0.011)
+            };
+            // The finger of the same number comes first. One that is
+            // already down stays.
+            let next = if on != UP {
+                Some(on)
+            } else if free(i) {
+                Some(i)
+            } else {
+                (0..4).filter(|_| bare).find(|&id| free(id))
+            };
+            if let Some(id) = next {
+                self.fingers[i] = id;
+                self.target[i] = self.goal + HOME[id];
             }
-            self.fingers[i] = i;
-            self.target[i] = x;
         }
-        Some(force * ease(phase.min(2. - phase)))
+        quiet
     }
 
     pub fn step(
@@ -886,6 +956,7 @@ impl Player {
             }
             if self.idle_steps >= delay && (self.fingers[0] != UP || self.touch == [UP; 4]) {
                 self.ringing = 0;
+                self.bared = 0;
                 let elapsed = (self.idle_steps - delay) as f64 * DT;
                 rest = Some(load * ease(elapsed / 0.12));
                 self.goal = self.anchor.min(reach - HOME[self.supports.count - 1]);
@@ -948,7 +1019,7 @@ impl Player {
                 continue;
             }
             let x = self.target[i];
-            let spare = quiet.filter(|_| self.focus & (1 << i) == 0);
+            let spare = quiet[i].filter(|_| self.focus & (1 << i) == 0);
             let d = &mut self.digits[id];
             if used & (1 << id) == 0 {
                 used |= 1 << id;
@@ -1001,10 +1072,45 @@ impl Player {
             };
             ready &= d.body.seated > 0.96 || spare.is_some();
         }
+        // Pads left behind ride along with the hand. A key that is still
+        // held keeps its stop until the hand has to move.
+        let mut left = [UP; 4];
+        for i in 0..4 {
+            let Some((id, age, load)) = self.trailing[i] else {
+                continue;
+            };
+            let (share, steps) = self.trail.unwrap_or_default();
+            let d = &mut self.digits[id];
+            let over = age >= steps;
+            let carried = self.carry.is_some_and(|c| c.1 == id);
+            if carried || used & (1 << id) != 0 || (over && d.body.force == 0.) {
+                self.trailing[i] = None;
+                self.stops[i] = 0.;
+                continue;
+            }
+            used |= 1 << id;
+            let held = age == 0 && self.down & (1 << i) != 0 && self.anchor == self.goal;
+            let x = (self.anchor + HOME[id] + d.spread).clamp(1e-8, reach);
+            let fraction = x / self.supports.board;
+            d.wire = self.tension[i] / (self.lengths[i] * fraction * (1. - fraction));
+            d.gap = self.supports.slope * x;
+            d.pads = 1.;
+            let goal = if held {
+                load
+            } else if over {
+                0.
+            } else {
+                share * load
+            };
+            d.body.touch(d.wire, d.gap, goal, 1., DT);
+            self.trailing[i] = Some((id, age + usize::from(!held), load));
+            self.stops[i] = if d.body.force == 0. { 0. } else { x };
+            left[i] = id;
+        }
         // Keep the existing stop under load until the new finger seats.
         // Sound can travel past a partly seated pad to the lower stop.
         let mut behind = [None; 4];
-        let mut boundary = self.touch;
+        let mut boundary = std::array::from_fn(|i| self.touch[i].min(left[i]));
         // The lift check compares the arriving finger's position to its
         // target. The other finger can still set the vibrating length.
         let mut sounding = self.stops;
@@ -1158,6 +1264,7 @@ impl Player {
                 } else {
                     next as usize
                 });
+                self.leave();
             }
         }
         Some(())

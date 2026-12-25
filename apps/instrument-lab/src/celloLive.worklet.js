@@ -1,4 +1,4 @@
-const strokes={auto:0,detache:1,martele:2,staccato:3,portato:4,tremolo:5}
+const strokes={auto:0,detache:1,martele:2,staccato:3,portato:4,tremolo:5,spiccato:6}
 const tail=6*48000
 // A shared physical ribbon and one hand. There is one persistent
 // instrument per AudioContext. The eight outputs are forces in newtons.
@@ -13,17 +13,22 @@ class CelloProcessor extends AudioWorkletProcessor {
       : guides?.length===4 && v.init_rolling(card.byteLength,effusivity,...guides)
     if (!ok || !v.twist_cycles()) throw Error("Unresolved mechanical assembly")
     v.musician(1)
-    if (grip.byteLength!==304) throw Error("Invalid grip card")
-    new Uint8Array(v.memory.buffer,v.card(),grip.byteLength).set(new Uint8Array(grip))
-    if (!v.grasp(grip.byteLength,0)) throw Error("Unresolved grip")
+    // 38 values of the hand, then six of the bow it holds.
+    if (grip.byteLength!==352) throw Error("Invalid grip card")
+    new Uint8Array(v.memory.buffer,v.card(),304).set(new Uint8Array(grip,0,304))
+    if (!v.grasp(304,0) || !v.suspension(...new Float64Array(grip,304))) throw Error("Unresolved grip")
     v.pad_twist(true)
     // After a pause let the hand settle on the strings without
     // stopping them against the fingerboard. Leave the room ringing.
-    if (!v.ring_down(tail) || !v.rest_after(28800,.25)) throw Error("Unresolved release")
+    // A finger holds its stop while the bow lifts, then eases off. In a
+    // line it rides on its string for 85 ms at .42 of its load, as in the
+    // recital, so the open string does not sound behind the next note.
+    if (!v.ring_down(tail) || !v.rest_after(28800,.25) || !v.let_go(7920,9120) ||
+        !v.trail(.42,4080)) throw Error("Unresolved release")
     this.output=new Float32Array(v.memory.buffer,v.buffer(),8*135)
     this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
     this.limbs=new Float32Array(v.memory.buffer,v.limbs(),68)
-    this.packet=new Float32Array(152)
+    this.packet=new Float32Array(156)
     this.loads=new Float64Array(8)
     this.active=[null,null,null,null]
     this.desired=[null,null,null,null]
@@ -143,7 +148,7 @@ class CelloProcessor extends AudioWorkletProcessor {
     // A pitch change can carry the same alternating arm motion.
     // A stopped stroke needs a fresh draw.
     const joined=!detached && !modeChanged && this.running!==0 &&
-      this.stroke!==strokes.martele && this.stroke!==strokes.staccato
+      ![strokes.martele,strokes.staccato,strokes.spiccato].includes(this.stroke)
     for (let i=0;i<4;i++) {
       const a=this.active[i]
       if (!a) continue
@@ -256,6 +261,10 @@ class CelloProcessor extends AudioWorkletProcessor {
       for (let i=0;i<8;i++) p[76+i]=this.loads[i]/frames
       this.v.limbs()
       p.set(this.limbs,84)
+      p[152]=this.v.clearance()
+      p[153]=this.v.inclination()
+      p[154]=this.v.tip_flex()
+      p[155]=this.v.crossing_m()
       this.port.postMessage(p,[p.buffer])
       this.packet=null
       this.meter=1600

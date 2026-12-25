@@ -58,7 +58,7 @@ export async function connect(ctx:AudioContext,body:Assembly,signal:AbortSignal,
   analyser.smoothingTimeConstant=.58;
   mix.connect(analyser);
   mix.connect(ctx.destination);
-  const p=new Float32Array(152);
+  const p=Float32Array.from(body.idle);
   await new Promise<void>((resolve,reject)=>{
     const error=()=>reject(Error("The audio thread could not start the instrument"));
     unit.onprocessorerror=error;

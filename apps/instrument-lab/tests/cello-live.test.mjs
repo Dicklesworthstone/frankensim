@@ -143,22 +143,29 @@ test("G3 CC 92 varies the rate on a held stroke, CC 68 takes the next note",()=>
 })
 
 const page={skip:dir?false:"Set CELLO_LIVE_DIR to a built cello/play directory"}
-const guides=JSON.parse(readFileSync(new URL(
-  "../../../data/instruments/descriptions/cello/castelbarco-live.json",import.meta.url),"utf8")).return.gold_guide.stiffness_n_m
+// The page carries the gold strings' groove stiffness (N/m) and their heat
+// uptake (W √s/(m² K)) beside the card, as cello_live exported them.
+function carried(name){
+  const assets=dir+"/assets/"
+  const script=readdirSync(assets).filter(n=>n.startsWith("cello-live-")&&n.endsWith(".js"))
+    .map(n=>readFileSync(assets+n,"utf8")).join("")
+  const found=script.split(name+":").slice(1).map(s=>/^\[?(\d[\d.,e+]*)/.exec(s)?.[1]).filter(Boolean)
+  assert.equal(found.length,1,name)
+  return found[0].split(",").filter(Boolean).map(Number)
+}
 function instrument(kind){
   const assets=dir+"/assets/"
   const bytes=s=>readFileSync(assets+readdirSync(assets).find(n=>!n.startsWith(".") && n.endsWith("-"+s)))
-  // Shielded PX0314 substrate in W √s/(m² K), as exported by cello_live.
-  return {module:new WebAssembly.Module(bytes("spans.wasm")),card:Uint8Array.from(bytes(kind+".card")).buffer,
-    grip:Uint8Array.from(bytes(kind+".grip")).buffer,
-    guides:kind==="gold" ? guides : undefined,effusivity:kind==="gold" ? 1711.7506577500517 : undefined}
+  const body={module:new WebAssembly.Module(bytes("spans.wasm")),card:Uint8Array.from(bytes(kind+".card")).buffer,
+    grip:Uint8Array.from(bytes(kind+".grip")).buffer}
+  return kind==="gold" ? {...body,guides:carried("guides"),effusivity:carried("effusivity")[0]} : body
 }
 // Only supply the browser's block clock and message port. Exercise the
 // actual processor, card, moving hand, feedback loop and 8 force channels.
 function worklet(processorOptions){
   let packet
   const clock={sampleRate:48000,currentFrame:0,
-    AudioWorkletProcessor:class{port={postMessage(data){if(data.length===152)packet=data}}},
+    AudioWorkletProcessor:class{port={postMessage(data){if(data.length===156)packet=data}}},
     registerProcessor(name,C){assert.equal(name,"castelbarco");clock.unit=new C({processorOptions})}}
   runInNewContext(readFileSync(new URL("../src/celloLive.worklet.js",import.meta.url),"utf8"),clock)
   return {v:clock.unit.v,pose:()=>packet,send:data=>clock.unit.port.onmessage({data}),render(n){
@@ -175,10 +182,10 @@ test("G0 only a reachable grip can be mounted, once, before the attack",page,()=
     new Uint8Array(v.memory.buffer,v.card(),data.card.byteLength).set(new Uint8Array(data.card))
     assert.ok(v.init(data.card.byteLength))
     v.musician(1)
-    new Uint8Array(v.memory.buffer,v.card(),data.grip.byteLength).set(new Uint8Array(data.grip))
+    new Uint8Array(v.memory.buffer,v.card(),304).set(new Uint8Array(data.grip,0,304))
     return v
   }
-  const v=prepare(), n=data.grip.byteLength
+  const v=prepare(), n=304
   const grip=new Float64Array(v.memory.buffer,v.card(),n/8)
   assert.equal(v.grasp(n-8,0),0)
   assert.equal(v.grasp(n,2),0)
@@ -398,6 +405,66 @@ test("G3 a staccato group clears the hair between bites on both materials",page,
   }
 })
 
+test("G3 spiccato throws the hair off the string between strokes, by its own reaction",page,()=>{
+  for(const kind of ["wood","gold"]){
+    const {v,send,render}=worklet(instrument(kind))
+    const loads=new Float32Array(v.memory.buffer,v.limbs(),68)
+    const probe=new Float32Array(v.memory.buffer,v.buffer(),8*135)
+    for(const [wire,strokes] of [[1,6],[3,6]])for(let i=0;i<strokes;i++){
+      const voice={...bow,wire,id:10*wire+i,stop:3,articulation:"spiccato",load:1}
+      send({type:"gesture",frame:0,request:{voices:[voice],solo:true,
+        detached:true,finger:1,release:[0,0,0,0]}})
+      let peak=0,touching=0,left=0
+      for(let ms=0;ms<230;ms+=2){
+        render(96)
+        const normal=probe[(4+wire)*135+128]+probe[(4+wire)*135+129]
+        peak=Math.max(peak,normal)
+        if(normal>.05)touching+=2
+        // Only the strings, the hair and the stick can send it up again.
+        if(touching && v.clearance()>.0003)left++
+      }
+      const name=kind+" wire "+wire+" stroke "+i
+      assert.ok(peak>.5,name+" lands with "+peak+" N")
+      assert.ok(touching>10 && touching<150,name+" touches for "+touching+" ms")
+      assert.ok(left>10,name+" leaves the string")
+      const speed=probe[135*wire+129]
+      assert.ok(speed*(i%2 ? 1 : -1)>0,name+" alternates")
+    }
+    v.limbs()
+    assert.ok(Number.isFinite(loads[63]))
+  }
+})
+
+test("G3 a finger left behind shortens the ring of the string it has played",page,()=>{
+  for(const kind of ["wood","gold"]){
+    // One note on the low string, then one on the top string without a shift
+    // of the hand, and one on the third string, where the hand has to move.
+    // The same playing without the finger is the comparison. What remains
+    // in both includes the motion that the new note sends over the bridge.
+    for(const [wire,stop] of [[3,3],[2,10]]){
+      const left=stays=>{
+        const {v,send,render}=worklet(instrument(kind))
+        if(!stays)assert.ok(v.trail(.42,0))
+        const say=voice=>send({type:"gesture",frame:0,request:{voices:[{...bow,speed:.3,load:1.5,...voice}],
+          solo:true,detached:false,finger:1,release:[0,0,0,0]}})
+        const force=ms=>{
+          const x=[]
+          for(let i=0;i<ms;i+=2)x.push(...render(96)[0])
+          const mean=x.reduce((a,b)=>a+b,0)/x.length
+          return Math.sqrt(x.reduce((a,b)=>a+(b-mean)**2,0)/x.length)
+        }
+        say({id:1,wire:0,stop:3})
+        force(570)
+        say({id:2,wire,stop})
+        force(900)
+        return force(100)
+      }
+      const resting=left(true),free=left(false)
+      assert.ok(free>.01 && resting<.67*free,kind+" to wire "+wire+": "+resting+" N, "+free+" N without the finger")
+    }
+  }
+})
+
 test("G3 a staccato held at one tick of expression can still start moving",page,()=>{
   const {v,render,send}=worklet(instrument("wood"))
   const keys=keyboard("staccato").input("keyboard")
@@ -534,8 +601,8 @@ test("G5 the worklet sends a held note and zero breath directly to the physical 
   assert.ok(v.init(data.card.byteLength))
   assert.ok(v.twist_cycles())
   v.musician(1)
-  new Uint8Array(v.memory.buffer,v.card(),data.grip.byteLength).set(new Uint8Array(data.grip))
-  assert.ok(v.grasp(data.grip.byteLength,0))
+  new Uint8Array(v.memory.buffer,v.card(),304).set(new Uint8Array(data.grip,0,304))
+  assert.ok(v.grasp(304,0))
   v.pad_twist(true)
   v.melody(0,3,false,false)
   assert.ok(v.station(.059))

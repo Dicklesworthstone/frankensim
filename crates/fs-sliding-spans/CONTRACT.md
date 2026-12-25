@@ -360,6 +360,18 @@ choice. The string loses energy through the resulting contact. G3
 compares residual support force to a delayed reach and checks the
 bow stays on the sounding span through the touch and release.
 
+An idle host may call `trail(share, frames)`. When the hand goes on to
+another span, a pad whose finger the new stop does not need stays on the
+span it has just played, at `share` of its last load, rides with the hand
+and lifts after `frames` at 48 kHz (rounded up to four-frame steps, one
+second at most). If the new stop needs that finger, its span is left bare.
+A free finger then goes to it once the new stop has settled for 60 ms,
+within the reach, order and clearance above. A key still held keeps its
+stop until the hand has to move. Zero frames switch this off, which is
+the start. This is a player choice. The span loses energy through the
+pad. G3 compares the force a span leaves on the support with and without
+the trailing pad, for a next stop with another finger and with the same.
+
 Standalone hosts start in Independent. Call `musician(1)` before the
 first note to enable the player. Change effort while playing or pass
 zero with all notes lifted to disable it. `pose()` exposes 48 floats.

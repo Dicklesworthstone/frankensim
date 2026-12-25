@@ -31,12 +31,49 @@ def assembly(wires, body, metal=None):
     rows = []
     for i, (wire, offset) in enumerate(zip(wires, p.bow_stations(wires), strict=True)):
         reflection = np.exp(-np.pi*wire[4])
-        rows.append([*wire[:4], 0., 0., *wire[6:], offset, p.AFTERLENGTH, 0., 0.,
+        # Losses above the fundamental come from the string's own two factors.
+        rows.append([*wire, offset, p.AFTERLENGTH, 0., 0.,
                      reflection, reflection, reflection*np.exp(-2*np.pi*losses[i]),
                      DESCRIPTION["return"]["spreading"]])
     if body.ndim != 2 or body.shape[1] != 10 or not np.isfinite(body).all():
         raise ValueError("Expected angular frequency, damping and eight port velocities")
     return np.concatenate((header, np.ravel(rows), body.ravel())).astype("<f8")
+
+
+def carrier():
+    """Bow that turns about the thumb, from the taper of its stick. SI units:
+    inertia, ready height, return time, mass, stiffness and quality."""
+    bow = DESCRIPTION["bow"]
+    x, d = np.transpose(bow["diameters_mm"])/1e3
+    s = np.linspace(0., bow["thumb_from_head_m"], 4001)
+    lever = s[-1]-s
+    bending = bow["young_modulus_pa"]*np.pi/64*np.interp(s, x, d)**4
+    s_all = np.linspace(0., x[-1], 4001)
+    line = bow["density_kg_m3"]*np.pi/4*np.interp(s_all, x, d)**2
+    arm = s[-1]-s_all
+    mass, length = p.ribbon_modes()[0], p.hair()[2]
+    free = length-player.THUMB_AT
+    head = (player.MASS*player.BALANCE-np.trapezoid(line*arm, s_all)
+            - mass*(length/2-player.THUMB_AT))/lever[0]
+    inertia = (np.trapezoid(line*arm**2, s_all) + head*lever[0]**2
+               + mass*(free**3+player.THUMB_AT**3)/(3*length))
+    # The engine asks for a uniform stick between supports under a load at
+    # the middle. Give it the one that yields as much at the head.
+    tip = 1/np.trapezoid(s**2/bending, s)
+    return [inertia, bow["lift_m"], bow["return_s"], player.MASS,
+            16*tip*(free/length)**3, bow["held_q"]]
+
+
+def grooves(wires, nut, bridge, radii):
+    """Sideways stiffness of each string against its bridge groove, N/m. The
+    pull of its two bends presses it into a groove a little wider than itself."""
+    x = .68*bridge[:, 0]
+    slot = np.column_stack((x, 6*x**2-.073))
+    drop = np.sqrt(p.AFTERLENGTH**2-np.sum((slot-bridge[:, :2])**2, axis=1))
+    after = np.column_stack((slot-bridge[:, :2], -drop))
+    bend = sum(v/np.linalg.norm(v, axis=1)[:, None] for v in (nut-bridge, after))
+    ratio = DESCRIPTION["return"]["gold_guide"]["groove_radius_ratio"]
+    return wires[:, 1]*np.linalg.norm(bend, axis=1)/((ratio-1)*np.asarray(radii))
 
 
 def performer(wires):
@@ -49,7 +86,7 @@ def performer(wires):
     grip = np.r_[player.bow_weight(0.), player.BALANCE, player.THUMB_AT,
                  player.MOMENT_LIMIT, player.OPPOSITION, angles,
                  fingers.ravel(), player.SUPPORT.ravel()]
-    return dict(posture=player.posture(), grip=grip.tolist())
+    return dict(posture=player.posture(), grip=grip.tolist(), suspension=carrier())
 
 
 def export(target, wires, body, receivers, metal=None):
@@ -80,6 +117,7 @@ def export(target, wires, body, receivers, metal=None):
     if metal:
         # Same shielded substrate as in the full-length solver.
         geometry["effusivity"] = p.shielded_effusivity(metal)
+        geometry["guides"] = grooves(wires, nut, bridge, radii).tolist()
     with (target / (name+".json")).open("x") as file:
         json.dump(geometry, file, allow_nan=False)
     print(name, len(body), "modes,", keep, "samples, worst omitted energy fraction", omitted)
@@ -96,5 +134,5 @@ if __name__ == "__main__":
     wires = p.strings(metal)
     model = p.shell.modes(args.basis, wires, args.elements, metal)
     args.output.mkdir(exist_ok=True)
-    export(args.output, wires, model[0], (p.recital_kernel(model, angle)
-           for angle in (-np.pi/4, np.pi/4)), metal)
+    export(args.output, wires, model[0], (p.recital_kernel(model, 0., aside)
+           for aside in p.EARS), metal)

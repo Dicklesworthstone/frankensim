@@ -8,7 +8,6 @@ import { createHash } from "node:crypto";
 import { shareTags } from "../cloudflare/studios.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
-const description = JSON.parse(readFileSync(resolve(root,"../../data/instruments/descriptions/cello/castelbarco-live.json"),"utf8"));
 const [out, binary, cards] = process.argv.slice(2);
 if (!out || !binary || !cards) throw Error("Expected output directory, WASM module and coefficient directory");
 const files = new Map();
@@ -26,8 +25,7 @@ function instrument(kind) {
   const v = new WebAssembly.Instance(module).exports;
   if (card.length>v.capacity()) throw Error("Card exceeds WASM capacity");
   new Uint8Array(v.memory.buffer,v.card(),card.length).set(card);
-  if(kind==="gold") data.guides=description.return.gold_guide.stiffness_n_m;
-  const admitted=kind==="gold" ? data.effusivity>0 && data.guides.length===4 &&
+  const admitted=kind==="gold" ? data.effusivity>0 && data.guides?.length===4 &&
                                   v.init_rolling(card.length,data.effusivity,...data.guides)
                               : data.effusivity===undefined && v.init(card.length);
   if (!admitted || !v.twist_cycles() || data.rate!==48000 || room.length!==2*8*data.samples*4 ||
@@ -38,9 +36,12 @@ function instrument(kind) {
   const grip = Float64Array.from(data.grip);
   if (grip.length!==38 || !grip.every(Number.isFinite)) throw Error("Invalid player card");
   new Float64Array(v.memory.buffer,v.card(),grip.length).set(grip);
-  if (!v.grasp(grip.byteLength,0)) throw Error("Unreachable grip");
+  if (!v.grasp(grip.byteLength,0) || !v.suspension(...data.suspension) ||
+      v.articulation(6)!==0 || v.articulation(0)!==0) throw Error("Unreachable grip");
+  const hold = Float64Array.from([...grip,...data.suspension]);
   // Draw the same balanced idle posture before audio permission.
-  const idle = new Float32Array(152);
+  const idle = new Float32Array(156);
+  idle[152]=-1;
   idle[3]=card.readDoubleLE(8*8)-.122;
   idle[4]=card.readDoubleLE(8*(18+6));
   idle.set(new Float32Array(v.memory.buffer,v.pose(),48),28);
@@ -52,11 +53,11 @@ function instrument(kind) {
     return {length:value(0),offset:value(10),tail:value(11),sleeve:value(12),mass:value(13)};
   });
   return {...data,wires,hair:card.readDoubleLE(8*8),card:asset(kind+".card",card),room:asset(kind+".room",room),
-    grip:asset(kind+".grip",Buffer.from(grip.buffer)),idle:[...idle],
+    grip:asset(kind+".grip",Buffer.from(hold.buffer)),idle:[...idle],
     board:card.readDoubleLE(8),spacing:card.readDoubleLE(16),slope:card.readDoubleLE(24)};
 }
 const wood=instrument("wood"), gold=instrument("gold");
-for(const key of ["nut","bridge","radii","hair","posture","idle","board","spacing","slope"])
+for(const key of ["nut","bridge","hair","posture","idle","board","spacing","slope"])
   if(JSON.stringify(wood[key])!==JSON.stringify(gold[key]))throw Error("Need a separate mesh for "+key);
 // A heavier sleeve of the same volume fits the same mesh.
 for(const [i,{mass,...span}] of wood.wires.entries()){

@@ -570,6 +570,7 @@ impl LiveControl {
                 fresh.set_rate(self.player.rate());
                 fresh.rest = self.player.rest;
                 fresh.release = self.player.release;
+                fresh.trail = self.player.trail;
                 self.player = fresh;
                 if let Some(hand) = &mut self.grip {
                     hand.reset();
@@ -1097,6 +1098,23 @@ pub extern "C" fn let_go(hold: u32, unload: u32) -> bool {
         true
     })
 }
+/// Let the pad of a finished stop stay on its span with this share of its
+/// last load while the hand goes on to another one, for this many 48 kHz
+/// frames. It rides with the hand and leaves at once if the next stop
+/// needs the same finger. Zero frames switch this off, which is the start.
+#[unsafe(no_mangle)]
+pub extern "C" fn trail(share: f64, frames: u32) -> bool {
+    ENGINE.with_borrow_mut(|v| {
+        let Some(v) = v.as_mut().filter(|v| !v.active) else {
+            return false;
+        };
+        if !(share > 0. && share <= 1.) || frames > 48000 {
+            return false;
+        }
+        v.player.trail = (frames > 0).then_some((share, frames.div_ceil(4) as usize));
+        true
+    })
+}
 #[unsafe(no_mangle)]
 pub extern "C" fn render(n: usize) -> bool {
     if n == 0 || n > FRAMES {
@@ -1253,5 +1271,65 @@ mod tests {
         card[25] = 0.;
         card[20] = 0.04;
         assert!(matches!(admit(&card), Err(Invalid::Wire(0))));
+    }
+
+    #[test]
+    fn g3_pad_left_behind_quiets_the_span_it_played() {
+        // Two guide cables on one support. A draw on the first, stopped
+        // under a pad, is followed by one on the second. The first is
+        // no longer driven. Compare its force on the support with the
+        // hand leaving at once and with the pad riding along.
+        let cable = |tension: f64, offset: f64| {
+            [
+                0.69, tension, 0.01614, 0.00062, 0., 0., 0.059, 0., 0., 0., offset, 0.116, 0., 0.,
+                0.999, 0.999, 0.995, 0.13,
+            ]
+        };
+        let mut card = vec![
+            2., 0.69, 0.0073, 0.014, 0.22, 6.93e-5, 1210., 6., 0.61, 0.013, 0.0031, 1100., 35.,
+            145., 9e9, 1.146e6, 20., 64.,
+        ];
+        card.extend(cable(131.58, 0.));
+        card.extend(cable(295., 0.016));
+        card.extend([800., 4., 0.4, 0., 0., 0., 0.5, 0., 0., 0.]);
+        CARD.with_borrow_mut(|s| s[..card.len()].copy_from_slice(&card));
+        let after = |stop: f64, trailing: bool| {
+            assert!(init_coated(size_of_val(&card[..]), 1700.));
+            musician(1.);
+            assert!(ring_down(12 * 48000) && rest_after(28800, 0.25) && let_go(7920, 9120));
+            assert!(!trail(0., 4080) && !trail(f64::NAN, 4080) && !trail(0.42, 48001));
+            assert!(trail(0.42, if trailing { 4080 } else { 0 }));
+            assert!(draw(0.2, 0., 1.));
+            let force = |blocks: usize| {
+                let mut sum = 0.;
+                for _ in 0..blocks {
+                    assert!(render(128));
+                    sum += BLOCK.with_borrow(|out| {
+                        out[..FRAMES]
+                            .iter()
+                            .map(|x| f64::from(*x).powi(2))
+                            .sum::<f64>()
+                    });
+                }
+                sum
+            };
+            melody(0, 3., false, false);
+            force(150);
+            let bowed_level = force(75);
+            assert!(!trail(0.42, 4080), "cannot change during a draw");
+            note(0, 0., 0., false);
+            melody(1, stop, false, false);
+            force(150);
+            assert_eq!(landed(), 2);
+            force(75) / bowed_level
+        };
+        // The next stop needs another finger, then the same one.
+        for stop in [5., 3.] {
+            let (free, held) = (after(stop, false), after(stop, true));
+            assert!(
+                held < 0.25 * free,
+                "stop {stop}: {held} of the driven power left, {free} without the pad"
+            );
+        }
     }
 }

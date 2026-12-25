@@ -25,15 +25,16 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   const filmName="FrankenThreeD · WebGPU",choice=recitalRenderer(canvas,label,!!(gpu&&loadRenderer),filmName);
   const {scene,cello,studio,polished,key}=celloStudio(false);
   const glShadow=key.shadow,filmShadow=glShadow.clone();
-  const spans=order.map((i):[number,number,number]=>{
+  const strung=(radii:number[])=>order.map((i):[number,number,number]=>{
     const {length,tail}=body.wires[i]!;
-    return [length+tail,body.radii[i]!,length/(length+tail)];
+    return [length+tail,radii[i]!,length/(length+tail)];
   });
+  const spans=strung(body.radii);
   const g=body.wires[1]!;
   const model=makeCello(cello,{
     rate:body.rate,spans,ribbon:true,nut:order.map(i=>body.nut[i]!),
     bowDistance:.059,bowStation:spans[0]![2]-.059/spans[0]![0],
-    weight:{string:1,distance:g.sleeve,mass:g.mass},stand:STAND,
+    weight:g.mass ? {string:1,distance:g.sleeve,mass:g.mass} : undefined,stand:STAND,
   });
   const camera=new T.PerspectiveCamera(34,1,.02,12);
   const orbit=new OrbitControls(camera,canvas);
@@ -42,7 +43,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   let live=false,settle=0,widthPx=1,heightPx=1;
   let frame=0, lens="body", busy=true, queued=false, resized=true;
   const shares=[0,0,0,0];
-  const mount=liveHands(body);
+  let mount=liveHands(body);
   // Whole arms run into the coat or the shoulder girdle. Close to a hand
   // from behind, the arms are drawn alone.
   const dressed=seatedHands(cello,undefined,{fullSleeve:true},UPRIGHT), bare=seatedHands(cello);
@@ -255,9 +256,10 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
     pending=p??idle;
     schedule();
   }
-  return {view,update,layer(mode:Layer){layer=mode;schedule();},finish(gold:boolean){
+  return {view,update,layer(mode:Layer){layer=mode;schedule();},finish(gold:boolean,radii:number[]){
     scene.environment=gold ? polished : studio;
-    model.finish(gold);
+    model.finish(gold,strung(radii));
+    mount=liveHands({...body,radii});
     schedule();
   }};
 }

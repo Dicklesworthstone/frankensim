@@ -66,6 +66,7 @@
         <button data-stroke="martele" aria-pressed="false" title="Press first, then release the weight into a fast stroke.">Martelé</button>
         <button data-stroke="staccato" aria-pressed="false" title="Brake after a short draw. Keep the finger down.">Staccato</button>
         <button data-stroke="portato" aria-pressed="false" title="Repeat a note. Feel the pulse without changing direction.">Portato</button>
+        <button data-stroke="spiccato" aria-pressed="false" title="Drop the bow. The hair and the stick throw it back off the string.">Spiccato</button>
         <button data-stroke="tremolo" aria-pressed="false" title="Hold a note. Set how many strokes the arm attempts each second.">Tremolo</button>
       </div>
       <p id="stroke-hint" aria-live="polite">Connect overlapping notes in Solo. Follow the score in Bach.</p>
@@ -113,9 +114,10 @@
     <summary>Playing tips, MIDI controls and model limits</summary>
     <div class="guide">
       <div>
-        <h3>Try six strokes</h3>
+        <h3>Try seven strokes</h3>
         <p>In Solo, hold Z, press V and release V. Connected keeps the bow moving through a slur. Détaché changes direction. Martelé sets the hair firmly before a quick draw. Staccato stops after a few centimetres and leaves the finger in place.</p>
         <p>Try several notes on one bow with Portato. The hand eases its pressure between notes and changes direction when it runs low on hair. Hold one note with Tremolo and watch the bow hand reverse. The rate counts individual strokes. Choose another stroke for the next note.</p>
+        <p>In Spiccato the bow falls about two and a half millimetres onto the string. The stretched hair and the bending stick throw it back, and the hand catches it. The same drop stays on the string for about 70 ms near the hand and 20 ms near the tip. Play a long note first to move along the bow, then switch to Spiccato.</p>
         <p>Chords lets two neighbouring strings share the hair. A wider chord rolls from low to high. A stretch can exceed the hand’s reach.</p>
         <p>Choose Fingers or Bow hand to follow the player. Switch between skin, tendons and bones. Thumb turns the view under the neck or bow. Drag to orbit, right-drag to pan, pinch or scroll to zoom. Arrow keys turn the view, Shift and arrows pan, and Home resets it.</p>
         <p>Play Bach sends the opening two bars of BWV 1010 through the same live player. Start a note to take over. Stop or Escape lifts the bow and fingers. The body keeps ringing.</p>
@@ -129,10 +131,10 @@
       </div>
       <div>
         <h3>What you hear</h3>
-        <p>Four vibrating strings drive a shared bridge and body. Two virtual microphones listen one metre away. The spectrum spans 0–4 kHz. Gold replaces the solid parts and lowers the top string from A to E.</p>
-        <p>In gold, try E3 on the open E, then on D. The finger damps twist in the wire and can prevent a whistle. Keyboard and MIDI take D3 on G and climb the D string to C4. Touch any stop to choose the string yourself.</p>
+        <p>Four vibrating strings drive a shared bridge and body. Two microphones half a metre apart listen from 2.4 metres in the recital’s hall, one for each ear. The spectrum spans 0–4 kHz. Gold replaces the solid parts and lowers the top string from A to E.</p>
+        <p>In gold, play E3 on the open E, then on D, and let go each time. The open string still has over half its force after half a second. Then the hand settles on it. The stopped note loses about two thirds within a tenth of a second. A finger that has just played rests lightly on its string for a moment, so the note before dies away sooner beneath the next. Keyboard and MIDI take D3 on G and climb the D string to C4. Touch any stop to choose the string yourself.</p>
         <p>The bow pivots against the thumb. Four fingers load the stick through their middle joints. The left hand uses one flexor per finger. The drawing fits those fingertip directions and pad loads to a seated player’s reach. The elbows and sleeves are illustrative.</p>
-        <p>This real-time study uses approximate string losses and finite room responses. The recital uses a separate full performance solve. Note labels show requested fingerings. Green marks show actual hair contact.</p>
+        <p>The strings lose energy by the recital’s own law, fastest in their stiff high partials. The hall is followed until about a millionth of its energy is left. The recital uses a separate full performance solve. Note labels show requested fingerings. Green marks show actual hair contact.</p>
       </div>
     </div>
   </details>

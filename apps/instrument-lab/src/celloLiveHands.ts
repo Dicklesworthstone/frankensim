@@ -101,18 +101,20 @@ export function liveHands(body:Support){
     const stick=new V(Math.cos(angle),0,-Math.sin(angle)), out=new V(-stick.z,0,stick.x);
     const centre=points.reduce((sum,q)=>sum.add(q),new V()).multiplyScalar(.25);
     const height=Math.max(...points.map((q,i)=>q.dot(out)+body.radii[i]!));
-    const suspended=body.hair===0 && p[80]!>=0;
-    const tilt=suspended?p[81]!:0;
-    const lift=suspended?p[80]!:(p[147]!>0 || p[34] ? 0 : .004);
+    // A bow in flight turns about the thumb and lifts its free end.
+    const near=body.hair===0, flight=near?80:152, way=near?1:-1;
+    const suspended=p[flight]!>=0;
+    const tilt=suspended?p[flight+1]!:0;
+    const lift=suspended?p[flight]!:(p[147]!>0 || p[34] ? 0 : .004);
     // For a reversed mount the origin is at the handle (hair offset 0).
     // Lift is measured at the wire. The grip instead rotates about the
     // opposing thumb, only a short distance from the frog.
     const lever=card.thumbAt??0;
     const frog=centre.clone().addScaledVector(stick,p[3]!-body.hair)
       .addScaledVector(out,height-centre.dot(out)+(suspended?-lever*Math.sin(tilt):lift));
-    if(tilt)frog.addScaledVector(stick,lever*(Math.cos(tilt)-1));
+    if(tilt)frog.addScaledVector(stick,way*lever*(Math.cos(tilt)-1));
     return {card:{...card,duration:0,step:0,stride:p.length},
-      frog:frog.toArray(),angle:angle+tilt,lift,side,station,roll,
+      frog:frog.toArray(),angle:angle+way*tilt,lift,side,station,roll,
       pressure:p[147]!,intention:p[146]!,left,right};
   };
 }

@@ -837,7 +837,9 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
   // open D experiment drives the assembly's horizontal direction.
   const axes=[4,2,0,6].map(i=>stroke.bowDistance ? angles[i]! : 0);
   if (stroke.ribbon) axes.push(...axes.map(a=>a+Math.PI/2));
-  function applyFinish(isGold:boolean) {
+  // Each metal has strings of its own thickness.
+  function applyFinish(isGold:boolean,spans?:Instrument["spans"]) {
+    spans?.forEach(([,r],i)=>{ gauges[i]=r; });
     for(const part of surfaces) part.mesh.material=isGold ? part.alloy : part.original;
   }
   function material(isGold:boolean,bytes:ArrayBuffer,spans=stroke.spans) {
@@ -857,8 +859,7 @@ export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuff
     }
     project(basis,4);
     project(motion,split+4);
-    spans.forEach(([,r],i)=>{ gauges[i]=r; });
-    applyFinish(isGold);
+    applyFinish(isGold,spans);
   }
   if(stress)material(stroke.material==="gold-14k-px0314",stress);
   else applyFinish(stroke.material==="gold-14k-px0314");
