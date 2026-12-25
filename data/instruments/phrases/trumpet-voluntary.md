@@ -162,6 +162,14 @@ The body acts before the solve. Muscles turn the fingers, the tongue and the jaw
 over the tongue. The lungs spend the air that the solved jet uses. No push of the solved lips on the player's jaw is returned. The
 force of the mouthpiece on the lips is not computed, and the page shows none.
 
+`apps/instrument-lab/tools/trumpet_player.py` holds this player. It turns the list of notes into orders, one row a millisecond: what the
+lungs are to press, and where the tongue, the lips and the fingers are to go. `tools/trumpet-solve.mjs` beside it hands the orders to
+FrankenSim's compiled engine, whose own body carries them out. The card is the page's `device.txt` with one record added, `turbulence 1`,
+the seed of the jet's noise. The whole piece takes 234 s that way on one core of a server. Set beside the take on the page, every stroke
+of a valve (162) and every release of the tongue (121) comes within 1 ms. At the bell 147 held notes agree within 0.12 dB in level, 0.4
+cents in pitch and 0.18 dB in their partials. The starts agree less well, because the tongue lets go 0.2 ms later: in steps of 10 ms the
+level of the first 60 ms differs by 0.6 dB in the middle case, and by more than 4 dB on one note in ten.
+
 ## The church
 
 The four seats lie in a church of 13 by 34 by 12 m. The player stands on a bare wooden platform that reaches 4 m past the
@@ -223,10 +231,14 @@ and open end as the piece, in brass or in gold, and the same body: the lungs, th
 equations. A key says which note, a touch or a MIDI controller also says how hard. The player behind the keys knows for each of 31 notes,
 E3 to B♭5 in concert pitch, how much breath and which tension of the lips it asks for. The lips still decide what sounds.
 
-One thing is reduced. The piece takes four steps for each of its 48,000 samples a second and the playable trumpet takes two, because a
+Two things are reduced. The piece takes four steps for each of its 48,000 samples a second and the playable trumpet takes two, because a
 block of 128 samples must be ready within 2.67 ms. To measure what that changes, the first 26 seconds of the piece were solved again by
 the blocks at two steps, from the same orders. Over 31 held notes the pitch moves by 0.3 cents at the most, the level by 0.2 dB in the
 middle case and 0.6 dB at the most. The partials up to 10 kHz move by 0.3 dB (rms over a note) in the middle case, 0.7 dB at the most.
+
+The other is the turbulent noise of the jet between the lips. With it the engine needs 1.8 times as long, so the playable trumpet runs
+without it. Over 8 held notes of the opening the noise adds 0.4 dB between 8 and 16 kHz (0.5 dB at the most) and changes the bands below
+that by 0.14 dB at the most.
 
 The gold bell has seven solved shapes under 7 kHz and the brass bell three. The playable gold bell keeps its three lowest, so that it
 runs as fast as brass. Over 12 held notes of the opening the four left out move the pitch by 0.3 cents at the most and no partial by

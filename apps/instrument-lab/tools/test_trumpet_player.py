@@ -1,0 +1,105 @@
+"""G0/G3. What the declared trumpeter asks of the body, over the whole piece."""
+from pathlib import Path
+import unittest
+
+import numpy as np
+
+import trumpet_player as player
+
+LIST = Path(__file__).parents[3] / "data/instruments/phrases/trumpet-voluntary.tsv"
+SECONDS = 80.6
+
+
+class Orders(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.notes = player.read(LIST)
+        cls.timed = player.timed(cls.notes)
+        cls.t, cls.courses, cls.strokes = player.play(cls.notes, SECONDS)
+        cls.rows = player.rows(cls.courses, cls.strokes)
+
+    def at(self, seconds, column):
+        return np.interp(seconds, self.t, self.courses[:, column])
+
+    def test_rows_cover_the_piece_and_order_fingers_when_the_body_steps(self):
+        frames = self.rows[:, 0]
+        self.assertEqual(frames.sum(), round(SECONDS * 48_000))
+        self.assertTrue((frames >= 1).all() and (frames <= player.FRAMES).all())
+        self.assertTrue(np.isfinite(self.rows).all())
+        begins = np.r_[0, np.cumsum(frames)[:-1]]
+        moved = np.flatnonzero((np.diff(self.rows[:, 9:], axis=0) != 0).any(1)) + 1
+        self.assertGreater(len(moved), 100)
+        self.assertTrue((begins[moved] % player.STRIDE == 0).all())
+        # A row that is cut in two for a stroke leaves the other orders where they were.
+        ends = np.cumsum(frames) / 48
+        for column in (1, 2, 6, 8):
+            whole = np.interp(ends, 1000 * self.t, self.courses[:, column - 1])
+            self.assertLess(np.abs(whole - self.rows[:, column]).max(), 1e-9 + 1e-9 * np.abs(whole).max())
+
+    def test_each_note_finds_its_fingers_down_and_its_tongue_lowered(self):
+        wanted = {1: [], 2: [], 3: []}
+        for at, piston, press in self.strokes:
+            wanted[piston].append((at + player.LAG[0 if press else 1], press))
+        for n in self.timed:
+            middle = (n["on"] + n["stop"]) / 2
+            down = "".join(str(v) for v in (1, 2, 3) if [p for a, p in wanted[v] if a <= middle][-1:] == [True])
+            self.assertEqual(down, player.CHART[n["name"]][0], n["on"])
+            self.assertLess(self.at(n["on"] + 0.012, 1), 0.02, n["on"])
+            self.assertGreater(self.at(n["on"], 0), 1500, n["on"])
+
+    def test_no_breath_is_drawn_while_a_note_sounds(self):
+        drawing = self.courses[:, 0] < 0
+        self.assertGreater(drawing.sum(), 1000)
+        for n in self.timed:
+            self.assertFalse(drawing[(self.t >= n["on"] - 0.09) & (self.t <= n["stop"] + 0.02)].any(), n["on"])
+        nose = self.courses[:, 2] > 0
+        self.assertTrue(nose.any())
+        self.assertTrue((self.courses[nose, 0] <= 0).all(), "nobody blows a trumpet with the nose open")
+
+    def test_the_tongue_is_shut_between_tongued_notes(self):
+        for n, m in zip(self.timed, self.timed[1:]):
+            if m["tongued"]:
+                between = (self.t >= n["stop"] - 0.02) & (self.t <= m["release"])
+                self.assertGreater(self.courses[between, 1].max(), 0.98, m["on"])
+
+    def test_a_shake_keeps_one_embouchure_and_one_breath(self):
+        lips = np.sqrt(self.courses[:, 5] / self.courses[:, 4]) / (2 * np.pi)
+        shakes = [n for n in self.timed if n["how"] == "R" and n["stop"] - n["on"] < 0.1]
+        self.assertGreater(len(shakes), 20)
+        # The notes are 200 cents apart. The lips lean towards each by about 76 cents, and wander.
+        for n in shakes:
+            here = np.interp((n["on"] + n["stop"]) / 2, self.t, lips)
+            cents = 1200 * np.log2(here / player.SHAKE) * (1 if n["name"] == "D5" else -1)
+            self.assertGreater(cents, 40, n["on"])
+            self.assertLess(cents, 115, n["on"])
+
+    def test_the_wandering_of_the_breath_leaves_the_strengths_that_were_read(self):
+        drift = player.unwritten(player.wander(len(self.t), 1), self.t, self.timed)
+        for n in self.timed:
+            if not n["swell"]:
+                inside = (self.t >= n["on"]) & (self.t < max(n["stop"], n["on"] + 0.03))
+                self.assertLess(abs(drift[inside].mean()), 0.02, n["on"])
+        self.assertGreater(np.abs(drift).max(), 0.3)
+
+    def test_a_louder_note_asks_for_more_breath_and_nothing_else(self):
+        again = [dict(n) for n in self.notes]
+        k = next(i for i, n in enumerate(again) if n["how"] == "T" and n["stop"] - n["on"] > 1)
+        again[k]["push"] *= 1.1
+        _, louder, strokes = player.play(again, SECONDS)
+        inside = (self.t > again[k]["on"] + 0.2) & (self.t < again[k]["stop"] - 0.3)
+        ratio = louder[inside, 0] / self.courses[inside, 0]
+        self.assertTrue(np.allclose(ratio, 1.1, atol=1e-9))
+        self.assertEqual(strokes, self.strokes)
+        self.assertTrue(np.array_equal(louder[:, 1:], self.courses[:, 1:]))
+
+    def test_an_unknown_word_in_the_list_is_refused(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "list.tsv"
+            path.write_text("0.5\tBb4\tT\t1.0\t0\t\t\tpuf=0.1\n")
+            with self.assertRaisesRegex(ValueError, "puf"):
+                player.read(path)
+
+
+if __name__ == "__main__":
+    unittest.main()
