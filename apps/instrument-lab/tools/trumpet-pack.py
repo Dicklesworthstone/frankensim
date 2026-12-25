@@ -75,6 +75,15 @@ def period(gap: np.ndarray, at: int, lips: float) -> tuple[float, float]:
     return float(at + where[0]), float(np.median(steps[:3]))
 
 
+def between(x: np.ndarray, q: np.ndarray) -> np.ndarray:
+    """`x` at the fractional rows `q`: the cubic through the four rows around each. The film keeps every second frame, and a
+    straight line between two of them takes up to 5 % off a fifth harmonic at 2.3 kHz."""
+    i = np.clip(q.astype(int), 1, len(x) - 3)
+    f = (q - i).reshape(-1, *[1] * (x.ndim - 1))
+    a, b, c, d = (np.asarray(x[i + k], float) for k in (-1, 0, 1, 2))
+    return (f - 1) * (f - 2) * ((f + 1) * b / 2 - f * a / 6) + (f + 1) * f * ((f - 1) * d / 6 - (f - 2) * c / 2)
+
+
 def main() -> None:
     take, score, out, name = Path(sys.argv[1]), Path(sys.argv[2]), Path(sys.argv[3]), sys.argv[4]
     film = json.loads((take / "film.json").read_text())
@@ -108,18 +117,12 @@ def main() -> None:
         at = min(int(c * STEP * RATE), total - 2900)
         start, long = period(gap, at, lips[min(int(at / RATE * 1000), len(lips) - 1)])
         t = start + np.arange(PHASES) / PHASES * long
-        q = t / every
-        i = np.minimum(q.astype(int), len(field) - 2)
-        lo, hi = int(i[0]), int(i[-1]) + 2
-        part = np.array(field[lo:hi])
-        wave = part[i - lo] + (q - i)[:, None] * (part[i - lo + 1] - part[i - lo])
+        wave = between(field, t / every)
         peak = float(np.abs(wave / reach).max()) + 1e-9
         head[c, :4] = start, long, peak / 127, np.abs(wave).max()
         air[c] = np.rint(127 * wave / reach / peak)
         for k, (data, column) in enumerate(columns):
-            q = t + (LATE.get(column, 0) if data is frames else 0)
-            i = np.minimum(q.astype(int), total - 2)
-            x = data[i, column] + (q - i) * (data[i + 1, column] - data[i, column])
+            x = between(data[:, column], t + (LATE.get(column, 0) if data is frames else 0))
             top = float(np.abs(x).max()) + 1e-9
             head[c, 4 + k] = top / 127
             tip[c, :, k] = np.rint(127 * x / top)

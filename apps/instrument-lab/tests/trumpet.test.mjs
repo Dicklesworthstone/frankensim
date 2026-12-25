@@ -42,20 +42,25 @@ test("G2 · the flow at the lips and at the rim follows from the stored pressure
   const takes = process.env.TRUMPET_TAKES, take = JSON.parse(readFileSync(join(takes, "silver", "index.json"))), { phases, places, reach, step } = take, bore = readBore(readFileSync(join(takes, "device.txt"), "utf8"));
   const chain = places.map(([part, x], i) => ({ part, x, i })).filter(q => q.part === "chain"), fields = take.sample.fields.length + take.bell.modes.length, w = 4 + fields;
   const b = gunzipSync(readFileSync(join(takes, "silver", "m0.gz"))), count = b.readUInt32LE(0), air = 8 + 4 * count * w + 4 * 11 * b.readUInt32LE(4), tip = air + count * phases * places.length;
-  const x = chain.map(q => q.x / 1000), area = chain.map(q => Math.PI * (radiusAt(bore.chain, q.x) / 1000) ** 2), middle = v => v.sort((a, c) => a - c)[v.length >> 1];
+  const x = chain.map(q => q.x / 1000), area = chain.map(q => Math.PI * (radiusAt(bore.chain, q.x) / 1000) ** 2);
   // 6.6 to 7.5 s: a held B flat 4 with no valve down. The rim's flow is met in size and moment. The jet leaves out what the lips push themselves.
-  // The film keeps 8 bits, so at a single moment the weak fifth harmonic scatters by up to 17 %: the whole note is judged, not one place in it.
-  const rows = []; for (let row = Math.round(6.6 / step); row <= Math.round(7.5 / step); row++) rows.push(row);
+  // The film keeps 8 bits. A step of one bit, evenly spread, leaves 1 / sqrt(3 * phases) of a bit in a harmonic; splitWaves carries that to the rim, and the weak fifth harmonic scatters with it.
+  // What rounding accounts for is taken off the whole note's error, and a single moment may miss by twice its own rounding more. A rim flow 12 % too large must fail.
+  const rows = [], rms = v => Math.sqrt(v.reduce((s, a) => s + a * a, 0) / v.length); for (let row = Math.round(6.6 / step); row <= Math.round(7.5 / step); row++) rows.push(row);
+  let caught = 0;
   for (let n = 1; n <= 5; n++) {
-    const off = [], jet = [];
+    const off = [], jet = [], bit = [], wrong = [];
     for (const row of rows) {
       const head = k => b.readFloatLE(8 + 4 * (row * w + k)), series = f => Array.from({ length: phases }, (_, j) => f(row * phases + j)), stored = k => harmonic(series(j => 1e-6 * head(4 + k) * b.readInt8(tip + j * fields + k)), n);
-      const p = chain.map(q => harmonic(series(j => head(2) * reach[q.i] * b.readInt8(air + j * places.length + q.i)), n)), { flow } = splitWaves(x, area, p, n * 48000 / head(1), { density: 1.17, speed: 347.5 });
-      const rim = stored(5), end = flow.at(-1); off.push(Math.hypot(end[0] - rim[0], end[1] - rim[1]) / size(rim)); jet.push(Math.abs(size(flow[0]) / size(stored(4)) - 1));
+      const split = p => splitWaves(x, area, p, n * 48000 / head(1), { density: 1.17, speed: 347.5 }).flow, flow = split(chain.map(q => harmonic(series(j => head(2) * reach[q.i] * b.readInt8(air + j * places.length + q.i)), n)));
+      const rim = stored(5), end = flow.at(-1), miss = by => Math.hypot(end[0] - by * rim[0], end[1] - by * rim[1]) / (by * size(rim)); off.push(miss(1)); wrong.push(miss(1.12)); jet.push(Math.abs(size(flow[0]) / size(stored(4)) - 1));
+      bit.push(Math.hypot(...chain.map((q, j) => head(2) * reach[q.i] * size(split(chain.map((_, i) => [i === j ? 1 : 0, 0])).at(-1)))) / Math.sqrt(3 * phases) / size(rim));
     }
-    assert.ok(Math.max(...off) < .2, `harmonic ${n}, one moment: ${Math.max(...off)}`); assert.ok(middle(off) < .08, `harmonic ${n}: ${middle(off)}`);
+    const left = v => Math.sqrt(Math.max(0, rms(v) ** 2 - rms(bit) ** 2));
+    assert.ok(left(off) < .08, `harmonic ${n}: ${left(off)}`); off.forEach((v, i) => assert.ok(v < .1 + 2 * bit[i], `harmonic ${n} at ${rows[i] * step} s: ${v}, rounding ${bit[i]}`)); caught += left(wrong) > .08;
     if (n === 1) assert.ok(Math.max(...jet) < .15, `jet: ${Math.max(...jet)}`);
   }
+  assert.ok(caught >= 4, `a rim flow 12 % too large is seen in ${caught} of 5 harmonics`);
 });
 
 const sha = data => createHash("sha256").update(data).digest("hex");
@@ -84,7 +89,7 @@ test("G3 · a seat is served in ranges, and only when it is the recording that t
   assert.equal((await get(path, env, { range: "bytes=1000-" })).status, 416);
   assert.equal((await get(path, env, { range: "bytes=0-9", "if-range": '"another take"' })).status, 200);
   assert.equal((await get(path.replace(digest, "0".repeat(64)), env)).status, 409);
-  assert.equal((await get(path.replace("third", "nave"), env)).status, 404);
+  assert.equal((await get(path.replace("third", "first"), env)).status, 404);
 });
 
 test("G3 · every seat the page offers is one that its address serves, for the piece and for playing it yourself", async () => {

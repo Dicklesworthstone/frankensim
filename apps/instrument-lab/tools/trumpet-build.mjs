@@ -17,7 +17,7 @@ const put = (from, to) => copyFileSync(from, to, constants.COPYFILE_EXCL | const
 const score = hash(join(notes, "trumpet-voluntary.tsv")), shared = ["device.txt", "slots.json", "lobes.json"], models = ["silver", "gold", "linear"];
 // What playing it yourself needs, when the packed takes come with FrankenSim's engine for the browser: the engine, the gold
 // trumpet's description and the church's answer at each seat. Without the engine the page does not offer it.
-const playable = existsSync(join(takes, "engine.wasm")) ? ["engine.wasm", "gold.txt", "room-front.f32", "room-beside.f32", "room-third.f32", "room-nave.f32"] : [];
+const playable = existsSync(join(takes, "engine.wasm")) ? ["engine.wasm", "gold.txt", "room-front.f32", "room-beside.f32", "room-first.f32", "room-third.f32"] : [];
 const files = Object.fromEntries([...shared, ...models.map(id => id + "/index.json"), ...playable].map(name => [name, hash(join(takes, name))]));
 const parts = models.flatMap(id => {
   const take = JSON.parse(readFileSync(join(takes, id, "index.json")));

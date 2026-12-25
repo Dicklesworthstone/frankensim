@@ -33,7 +33,7 @@ const PHRASES:plot.Phrase[]=[
   {at:40.6,end:51,name:"Climb to the high G"},{at:51.05,end:55.08,name:"Call again"},{at:55.12,end:61.05,name:"Running notes"},{at:61.1,end:65.68,name:"Slur up to F"},
   {at:65.72,end:69.62,name:"Trill returns"},{at:69.66,end:80.55,name:"Last trill and close"},
 ];
-const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"In front",r:1.9,angle:.35},beside:{name:"To the side",r:2.71,angle:.78},third:{name:"Third row",r:4.02,angle:0},nave:{name:"Nave",r:6.3,angle:-.013}};
+const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"In front",r:1.81,angle:.35},beside:{name:"To the side",r:2.62,angle:.78},first:{name:"First row",r:4.02,angle:0},third:{name:"Third row",r:7.03,angle:-.016}};
 const MODELS:Record<string,string>={
   silver:"Silver-plated brass, solved in air that behaves as air does.",
   gold:"The same trumpet in solid 14-karat gold. Bell, pistons and fingers are solved again with the heavier metal.",
@@ -393,8 +393,9 @@ function aside(p:Source,d:Float32Array,v:Vibration,q:plot.Lips,down:number[],key
   put("noteName",sounding?name:"Rest");
   put("noteHz",sounding&&steady?`${hz.toFixed(1)} Hz  ${cents>=0?"+":"−"}${Math.abs(cents)} cents`:"");
   put("gap",Math.max(0,2*q.gap).toFixed(2));put("jet",String(Math.round(q.jet*.06)||0));
-  const [c,w,h]=plot.pen(sheet("detail"));plot.lipSection(c,bore,q,{x:0,y:0,w,h},4.2,false);
-  const [t,tw,th]=plot.pen(sheet("trace"));plot.traces(t,{x:2,y:2,w:tw-10,h:th-14},(fine?strips(p,v,3):undefined)??strobed(v,playing()?performance.now()*.0007:(cursor-v.start)/v.period,3),3*v.period/48);
+  // A filled window hides this panel on a narrow screen; a sheet without a size has nothing to draw on.
+  const shown=sheet("detail").clientWidth>0,[c,w,h]=plot.pen(sheet("detail"));if(shown)plot.lipSection(c,bore,q,{x:0,y:0,w,h},4.2,false);
+  const [t,tw,th]=plot.pen(sheet("trace"));if(shown)plot.traces(t,{x:2,y:2,w:tw-10,h:th-14},(fine?strips(p,v,3):undefined)??strobed(v,playing()?performance.now()*.0007:(cursor-v.start)/v.period,3),3*v.period/48);
   [...el("pistons").querySelectorAll("b")].forEach((b,i)=>{b.style.transform=`translateY(${(20*down[i]!).toFixed(2)}px)`;});
   if(!sounding){put("lock",note?"The tongue holds the breath back.":"The lips are at rest.");return;}
   const tube=slots.z[key]?key:"0",rung=plot.rungOf(plot.peaks(slots,tube).reduce((a,x)=>Math.abs(Math.log(x.hz/hz))<Math.abs(Math.log(a.hz/hz))?x:a).hz,tube);
