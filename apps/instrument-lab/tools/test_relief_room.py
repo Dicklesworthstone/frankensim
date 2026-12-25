@@ -1,0 +1,105 @@
+"""Enclosures with ribbed walls, heard from machinery with a beam and no instrument in sight."""
+import unittest
+
+import numpy as np
+
+import relief_room as relief
+from late_reflections import distant_images
+from room_boundary import OCTAVES, air_propagation, pressure_trains, tabulated_wall
+
+RATE = 48000
+# A press shop: brick between steel columns, crates on the floor, roof beams, the press on a bare plinth.
+BRICK, CRATES, ROOF = (.03, .03, .03, .04, .05, .07), (.3, .35, .4, .4, .45, .4), (.2, .15, .1, .05, .04, .05)
+SHOP = relief.Room((8.3, 13.1, 5.9), relief.Surface(BRICK, .3, .25), relief.Surface(CRATES, .5, .4),
+                   relief.Surface(ROOF, .25, .3), (0., 8.3, 0., 4.2), (.1, .07, .05, .05, .05, .05))
+PRESS, AXIS, EAR = (3.1, 2.4, 1.3), (.2, .97, .1), (3.9, 6.8, 1.7)
+
+
+def even(angle, f):
+    """The same in all directions, at the level of a free monopole."""
+    return np.ones_like(f)
+
+
+def hatch(angle, f):
+    """An opening of 90 mm radius in a panel, near enough: narrower with frequency."""
+    return 1/(1+(f/1900*np.sin(min(angle, np.pi/2)))**2+(angle > np.pi/2)*f/900)
+
+
+class RoughCube(unittest.TestCase):
+    """Sound spreads evenly only in a room of even proportions, so the statistical laws are tried in one."""
+    @classmethod
+    def setUpClass(cls):
+        rough = np.ones((4, relief.COSINES))
+        cube = relief.Room((12.,)*3, *(relief.Surface((.1,)*6),)*3)
+        ears = [(x, y, z) for x in (3., 9.) for y in (3., 9.) for z in (3., 9.)]
+        cls.time, cls.power = relief.trace(cube, (6.,)*3, np.array([0., 1., 0.]), np.ones(181), ears,
+                                           np.full(4, .1), rough, 12000, 700., np.random.default_rng(3))
+        cls.volume, cls.area = 12.**3, 6*144.
+
+    def level(self, lean=1.):
+        """Steady scattered field over 16 pi (1-a)/(S a), the diffuse field of a source of p^2 r^2 = 1."""
+        return lean*self.power.sum(axis=1).mean()/(16*np.pi*.9/(self.area*.1))
+
+    def test_steady_field_is_the_diffuse_one(self):
+        self.assertAlmostEqual(self.level(), 1, delta=.06)
+
+    def test_a_patch_a_third_too_loud_is_refused(self):
+        self.assertGreater(abs(self.level(4/3)-1), .06)
+
+    def test_decay_is_eyrings(self):
+        course = np.bincount((self.time.ravel()*100).astype(int), self.power.ravel())
+        left = np.cumsum(course[::-1])[::-1]
+        left /= left[0]
+        fall = 3*(np.argmax(left < 10**-2.5)-np.argmax(left < 10**-.5))*.01
+        eyring = 24*np.log(10)*self.volume/relief.SPEED/(-self.area*np.log(.9))
+        self.assertAlmostEqual(fall/eyring, 1, delta=.08)
+
+
+class Shop(unittest.TestCase):
+    def test_mirror_and_scattered_energy_make_one(self):
+        wall = SHOP.walls
+        f = 1000*2**np.linspace(-.5, .5, 33)
+        for cosine in (.2, .6, 1.):
+            mirror = abs(wall.mirrored(2*np.pi*f, np.array([cosine]))[0])**2
+            rest = np.interp(cosine, np.linspace(0, 1, relief.COSINES), wall.scattered()[3])
+            self.assertAlmostEqual(mirror.mean()+rest, 1, delta=2e-3)
+
+    def test_waveform_carries_the_energy_of_the_rays(self):
+        h, course = relief.scattered_paths(SHOP, PRESS, AXIS, hatch, [EAR], reach=250., rays=12000, humidity=None)
+        f = np.fft.rfftfreq(h.shape[1], 1/RATE)
+        power = abs(np.fft.rfft(h[0]))**2
+        for b, centre in enumerate(OCTAVES):
+            got = power[(f > centre*.8) & (f < centre*1.25)].mean()
+            self.assertAlmostEqual(got/course[0, b].sum(), 1, delta=.35)
+
+    def test_smooth_surfaces_scatter_nothing(self):
+        flat = relief.Room(SHOP.size, *(relief.Surface(BRICK),)*3)
+        h, _ = relief.scattered_paths(flat, PRESS, AXIS, hatch, [EAR], reach=60., rays=500)
+        self.assertEqual(abs(h).max(), 0)
+
+    def test_smooth_room_is_the_plain_image_solution(self):
+        flat = relief.Room(SHOP.size, *(relief.Surface(BRICK),)*3)
+        got = relief.mirrored_paths(flat, PRESS, AXIS, even, EAR, reach=60.)
+        ray = np.subtract(EAR, PRESS)
+        cells, sites = distant_images(SHOP.size, PRESS, ray, np.zeros(3), 60., 0)
+        cells, sites = np.vstack((np.zeros((1, 3), int), cells)), np.vstack((ray, sites))
+        wall, air = tabulated_wall(BRICK, RATE, 1024), air_propagation(RATE, 1024, .5)
+        want = pressure_trains(cells, sites, np.zeros(len(cells), int), 1, [(wall, wall)]*3, air, RATE, relief.SPEED, radius=1e-3,
+                               range_gain=relief.DENSITY/(4*np.pi*np.linalg.norm(sites, axis=1)), tail_limit=1e9)[0]
+        n = min(len(want), len(got)-64)
+        self.assertLess(abs(got[64:64+n]-want[:n]).max(), 2e-3*abs(want).max())
+
+    def test_what_the_plinth_changes_comes_by_its_image(self):
+        soft = relief.Room(SHOP.size, SHOP.walls, SHOP.floor, SHOP.ceiling, SHOP.deck, (.9,)*6)
+        a, b = (relief.mirrored_paths(r, PRESS, AXIS, even, (3.5, 3.6, 1.2), reach=60.) for r in (SHOP, soft))
+        first = np.argmax(abs(a-b) > .5*abs(a-b).max())
+        image = np.linalg.norm(np.subtract((3.5, 3.6, -1.2), PRESS))/relief.SPEED*RATE+64
+        self.assertAlmostEqual(first, image, delta=3)
+
+    def test_same_seed_same_room(self):
+        a, b = (relief.response(SHOP, PRESS, AXIS, hatch, [EAR], reach=80., rays=2000) for _ in range(2))
+        self.assertEqual(abs(a-b).max(), 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
