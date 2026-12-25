@@ -33,8 +33,8 @@ const PHRASES:plot.Phrase[]=[
   {at:40.6,end:51,name:"Climb to the high G"},{at:51.05,end:55.08,name:"Call again"},{at:55.12,end:61.05,name:"Running notes"},{at:61.1,end:65.68,name:"Slur up to F"},
   {at:65.72,end:69.62,name:"Trill returns"},{at:69.66,end:80.55,name:"Last trill and close"},
 ];
-// Metres from the bell, and radians off the way it points: down the nave and 8 degrees towards the floor.
-const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.80,angle:.626},beside:{name:"To the side",r:2.61,angle:.795},first:{name:"First row",r:4.25,angle:.258},third:{name:"Third row",r:7.03,angle:.141}};
+// Metres from the bell, and radians off the way it points: across the church and 8 degrees towards the floor.
+const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.81,angle:.659},beside:{name:"To the side",r:1.71,angle:1.416},first:{name:"In front",r:4.23,angle:.259},third:{name:"In the nave",r:10.0,angle:1.395}};
 const MODELS:Record<string,string>={
   silver:"Silver-plated brass, solved in air that behaves as air does.",
   gold:"The same trumpet in solid 14-karat gold. Bell, pistons and fingers are solved again with the heavier metal.",
@@ -251,15 +251,15 @@ function bodyCourses(p:Source,which:Limbs,t:number){
   if(which==="chest"){
     const both=at(BODY.left,.001),other=at(BODY.right,.001);
     if(both&&other)both.forEach((x,i)=>{both[i]=x+other[i]!;});
-    // What goes out is the rate at which the lungs empty, in litres a minute: 12 at most in a note, 270 for a breath let go in a rest. The lips chop the flow itself up at the pitch of the note,
+    // What goes out is the rate at which the lungs empty, in litres a minute: 18 at most in a note, 270 for a breath let go in a rest. The lips chop the flow itself up at the pitch of the note,
     // and a picture taken now and then would catch it at any point of that.
     const gone=both?.map((_,i)=>{const k=Math.max(1,i);return Math.max(0,both[k-1]!-both[k]!)*240/(to-from)*60;});
     return{from,to,rows:[{name:"Air in the lungs",unit:"l",digits:2,top:4.4,lines:[{color:plot.ink.low,data:both??new Float32Array(241)}]} as plot.Course,
-      {...one("Push of the muscles","kPa",1,14,plot.ink.flesh,BODY.muscle,.001),low:-4.8},one("Air breathed in","l/s",1,7.5,plot.ink.low,BODY.in,.001),{name:"Air going out",unit:"l/min",digits:0,top:14,lines:[{color:plot.ink.flow,data:gone??new Float32Array(241)}]}]};
+      {...one("Push of the muscles","kPa",1,18,plot.ink.flesh,BODY.muscle,.001),low:-4.8},one("Air breathed in","l/s",1,7.5,plot.ink.low,BODY.in,.001),{name:"Air going out",unit:"l/min",digits:0,top:19,lines:[{color:plot.ink.flow,data:gone??new Float32Array(241)}]}]};
   }
   if(which==="mouth")return{from,to,rows:[one("Gap over the tongue","mm",1,6,plot.ink.flesh,BODY.blade),one("Tongue against the ridge","N",2,2,plot.ink.brass,BODY.press),
-    {name:"Pressure in the lungs",unit:"kPa",digits:1,top:16,lines:[{color:plot.ink.high,data:Float32Array.from({length:241},(_,i)=>(p.controls(Math.max(0,(t+from+(to-from)*i/240)*RATE))?.[DRIVE.lungs]??0)/1000)}]} as plot.Course]};
-  return{from,to,rows:[each("Pistons down","mm",1,17,1),each("Pads on the buttons","N",1,17,2),each("Pull of the flexor tendons","N",0,80,3),each("Pull of the extensor tendons","N",0,40,4)]};
+    {name:"Pressure in the lungs",unit:"kPa",digits:1,top:20,lines:[{color:plot.ink.high,data:Float32Array.from({length:241},(_,i)=>(p.controls(Math.max(0,(t+from+(to-from)*i/240)*RATE))?.[DRIVE.lungs]??0)/1000)}]} as plot.Course]};
+  return{from,to,rows:[each("Pistons down","mm",1,17,1),each("Pads on the buttons","N",1,17,2),each("Pull of the flexor tendons","N",0,85,3),each("Pull of the extensor tendons","N",0,40,4)]};
 }
 
 /** The three valves now, 0 up to 1 down. */

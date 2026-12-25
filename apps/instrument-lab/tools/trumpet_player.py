@@ -44,13 +44,19 @@ CHART = {
 
 # --- Breath -----------------------------------------------------------------
 # Pa for each hertz of a note of strength 0. Breath in proportion to pitch is
-# what Fletcher and Tarnopolsky (1999) measured on trumpeters.
-EFFORT = 13.0
-# Over that rule at the ends of the range, for the level of an anechoic trumpet
-# (University of Iowa): .34 dB more for each semitone at one written dynamic.
-EVEN = {"F4": 1.4, "A4": 1.05, "G5": 1.12}
-# dB by which harmonics 3 to 10 of the solved note grow for one dB of breath. A
-# step that the list asks of the sound is made with that much less breath.
+# what Fletcher and Tarnopolsky (1999) measured on trumpeters. How much was chosen
+# by listening: less leaves the trumpet dull to a listener at its side.
+EFFORT = 17.5
+# Over or under that rule, for the level of an anechoic trumpet (University of
+# Iowa) at the solved bell: .34 dB more for each semitone at one written dynamic.
+EVEN = {
+    "F4": 1.22, "A4": 0.96, "Bb4": 0.915, "Bb4'": 0.915, "Eb5": 0.975,
+    "E5": 1.02, "F5": 0.965,
+}
+# The list's dB: harmonics 3 to 10 of the solved note grew by this many dB for
+# one dB of breath at 13 Pa for each hertz, where the list was begun. At today's
+# breath they grow by 2.1 to 3.3, so a step in the list is about half of one in
+# the sound. The list was read against the solved sound again since.
 STEP = {
     "F4": 4.5, "A4": 3.0, "Bb4": 5.5, "Bb4'": 6.4, "C5": 4.25, "D5": 4.25,
     "D5'": 5.0, "Eb5": 5.0, "E5": 5.1, "F5": 5.6, "G5": 6.0,
@@ -61,8 +67,10 @@ STEP = {
 PUSH = (0.35, 0.04), (0.70, 0.035)
 PUSH_TOP_S = 0.06
 # A short tongued note: the part of the breath that is still to come at its
-# onset, and s until it is there (read off the recording).
-OPEN = (0.03, 0.08)
+# onset, and s until it is there. Then it spends its weight: the breath falls by
+# this part from s after the onset to the end (both read off the recording).
+OPEN = (0.03, 0.03)
+FADE = (0.14, 0.02)
 # A held one opens this many dB under its later level where the list says
 # nothing, and is full after this many s. Asking for x dB gives -1.07 + .45 x.
 BLOOM, FULL = 1.9, 0.08
@@ -296,6 +304,8 @@ def shaped(t, n):
         return shape
     if length < 0.28:
         begin = 1 - OPEN[0] * (1 - ease(t, n["on"] - 0.01, n["on"] + OPEN[1]))
+        spent = (t - n["on"] - FADE[1]) / max(length - FADE[1], 0.02)
+        begin = begin * (1 - FADE[0] * np.clip(spent, 0, 1))
     else:
         under = -BLOOM
         if n["opens"] is not None:

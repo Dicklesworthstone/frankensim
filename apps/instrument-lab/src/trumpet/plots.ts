@@ -291,13 +291,15 @@ export function radiated(v:Vibration,take:Take,l:Lobes){
 let screen:{w:number;h:number;image:ImageData;canvas:HTMLCanvasElement;r:Uint16Array;t:Float32Array;reach:number}|undefined;
 /** The pressure field in the plane of the bell's axis. The bell's own size is to scale. */
 export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore:Bore,phase:number,seats:{name:string;r:number;angle:number;on:boolean}[]){
-  const reach=2.9,k=w/(reach+.55),x0=.55*k,y0=h*.54,sw=Math.ceil(w/3),sh=Math.ceil(h/3),R=900;
+  // Wide enough for the seat straight ahead. The field is the same all round the axis, so the bell stands high where that brings the seat beside it into the picture.
+  const reach=4.5,k=w/(reach+.55),deep=1.7,x0=.55*k,y0=max(min(112,h*.4),min(h*.54,h-48-deep*k)),B=2,sw=Math.ceil(w/B),sh=Math.ceil(h/B);
+  const far=hypot(reach,(h-y0)/k)+.1,R=Math.ceil(225*far);
   if(!screen||screen.w!==sw||screen.h!==sh||screen.reach!==k){
     const canvas=document.createElement("canvas");canvas.width=sw;canvas.height=sh;
     const r=new Uint16Array(sw*sh),t=new Float32Array(sw*sh);
     for(let j=0;j<sh;j++)for(let i=0;i<sw;i++){
-      const x=(3*i+1.5-x0)/k,y=(3*j+1.5-y0)/k,d=hypot(x,y);
-      r[j*sw+i]=min(R-1,round(d/4*R));t[j*sw+i]=Math.atan2(abs(y),x)/PI*l.angle.length-.5;
+      const x=(B*(i+.5)-x0)/k,y=(B*(j+.5)-y0)/k,d=hypot(x,y);
+      r[j*sw+i]=min(R-1,round(d/far*R));t[j*sw+i]=Math.atan2(abs(y),x)/PI*l.angle.length-.5;
     }
     screen={w:sw,h:sh,image:new ImageData(sw,sh),canvas,r,t,reach:k};
   }
@@ -307,7 +309,7 @@ export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore
     const n=i+1,om=TAU*f0*n,d=lobeAt(l,f0*n),g=RHO/(4*PI)*om;
     if(hypot(a,b)*g<1e-5)return;
     for(let q=0;q<R;q++){
-      const th=TAU*n*phase-om*(q/R*4)/SOUND,p=g*(-a*sin(th)+b*cos(th));
+      const th=TAU*n*phase-om*(q/R*far)/SOUND,p=g*(-a*sin(th)+b*cos(th));
       for(let z=0;z<A;z++)table[z*R+q]!+=p*d[z]!;
     }
   });
@@ -315,7 +317,7 @@ export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore
   const scale=max(.35,top*.8),D=s.image.data;
   for(let i=0;i<s.r.length;i++){
     const q=s.r[i]!,t=max(0,min(A-1.001,s.t[i]!)),z=t|0,u=t-z,p=table[z*R+q]!*(1-u)+table[(z+1)*R+q]!*u,[r,g,b]=shade(p,scale),j=4*i;
-    const near=min(1,q/(R*.035));
+    const near=min(1,q/R*far/.14);
     D[j]=r;D[j+1]=g;D[j+2]=b;D[j+3]=235*near;
   }
   s.canvas.getContext("2d")!.putImageData(s.image,0,0);
@@ -324,13 +326,11 @@ export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore
   const L=bore.total,draw=(sgn:number)=>{for(let x=L-520;x<=L;x+=4){const px=x0+(x-L)/1000*k,py=y0-sgn*radiusAt(bore.chain,x)/1000*k;if(x===L-520)c.moveTo(px,py);else c.lineTo(px,py);}};
   c.beginPath();draw(1);for(let x=L;x>=L-520;x-=4)c.lineTo(x0+(x-L)/1000*k,y0+radiusAt(bore.chain,x)/1000*k);c.closePath();c.fillStyle="#241c28";c.fill();
   for(const g of [1,-1])line(c,ink.metal,3,()=>draw(g));
-  // A seat outside the picture stands at its edge, and those that lie nearly in line are kept apart far enough to be read. Of two at the lower edge the nearer one has its name on the right.
-  let last=-1e9,below=0;
-  for(const z of [...seats].sort((a,b)=>a.angle-b.angle)){
-    const S=sin(z.angle),r=min(z.r,reach*.955,S>0?(h-46-y0)/(S*k):S<0?(y0-120)/(-S*k):reach),out=z.r>r*1.02,x=x0+r*cos(z.angle)*k,y=out&&S<.4?max(last+27,y0+r*S*k):y0+r*S*k;
-    last=y;
+  // A seat too far to be shown stands at the edge, in its direction from the bell, with an arrow and its name beside it.
+  for(const z of seats){
+    const C=cos(z.angle),S=sin(z.angle),r=min(z.r,(w-24-x0)/max(C*k,1e-6),(h-18-y0)/max(S*k,1e-6)),out=z.r>r*1.02,x=x0+r*C*k,y=y0+r*S*k,below=out&&S>.7,right=!below&&x+60>w;
     c.beginPath();c.arc(x,y,6,0,TAU);c.fillStyle=z.on?ink.brass:"#17121acc";c.fill();line(c,ink.brass,1.6,()=>c.arc(x,y,6,0,TAU));
-    c.shadowColor="#120d15";c.shadowBlur=5;const beside=out&&S>.4&&!below++;text(c,z.name+(out?S>.4?" ↘":" →":""),beside?x+11:x-11,y-13,ink.text,12,beside?"left":out?"right":"center");c.shadowBlur=0;
+    c.shadowColor="#120d15";c.shadowBlur=5;text(c,z.name+(below?" ↓":out?" →":""),below?x+13:right?x+8:x,below?y+4:y-13,ink.text,12,below?"left":right?"right":"center");c.shadowBlur=0;
   }
   const ruler=.5*k;line(c,ink.text,1.5,()=>{c.moveTo(w-24-ruler,h-22);c.lineTo(w-24,h-22);});text(c,"50 cm",w-24-ruler/2,h-33,ink.text,11,"center");
   return top;
@@ -454,7 +454,7 @@ export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,gho
     }
   }
   // Each harmonic of the note, as far as it moves the rim. Triangles mark where the metal rings by itself.
-  const f0=q.take.rate/q.v.period,top=4400,base=h-34,crown=h-low+30,X=(f:number)=>m.l+34+(w-m.l-34-(narrow?16:40))*f/top,Y=(a:number)=>base-(base-crown)*max(0,min(1,(log10(max(a,1e-9))+3)/4));
+  const f0=q.take.rate/q.v.period,top=4400,base=h-34,crown=h-low+30,X=(f:number)=>m.l+34+(w-m.l-34-(narrow?16:40))*f/top,Y=(a:number)=>base-(base-crown)*max(0,min(1,(log10(max(a,1e-9))+3)/4.1));
   for(const [a,name] of [[10,"10 µm"],[1,"1"],[.1,"0.1"],[.01,"0.01"]] as const){line(c,ink.hair,1,()=>{c.moveTo(m.l+34,Y(a));c.lineTo(X(top),Y(a));});text(c,name,m.l+28,Y(a),ink.dim,10,"right",MONO);}
   for(let f=1000;f<=4000;f+=1000)text(c,f+(f===4000?" Hz":""),X(f),base+15,ink.dim,11,"center");
   const sticks=(g:Wall,dx:number,width:number)=>{
@@ -515,7 +515,10 @@ export function rollView(c:C,w:number,h:number,take:Take,t:number,phrases:readon
     const on=t>=a&&t<b,y=Y(midi(name));c.fillStyle=on?light.now:b<=t?light.past:light.next;
     c.beginPath();c.roundRect(X(a),y-(on?4:2.5),max(2,X(b)-X(a)),on?8:5,2.5);c.fill();
   }
-  text(c,"organ alone",X(33.6),h/2,light.text,11,"center");
+  // The longest rest, named inside itself: on two lines where one would run over the notes beside it.
+  let rest=[0,0];take.score.forEach(([,b],i)=>{const next=take.score[i+1]?.[0]??b;if(next-b>rest[1]!-rest[0]!)rest=[b,next];});
+  const mid=X((rest[0]!+rest[1]!)/2),words=X(rest[1]!-rest[0]!)<72?["organ","alone"]:["organ alone"];
+  words.forEach((s,i)=>text(c,s,mid,h/2+13*(i-(words.length-1)/2),light.text,11,"center"));
   line(c,light.now,1.6,()=>{c.moveTo(X(t),2);c.lineTo(X(t),h-2);});
 }
 export type Phrase={at:number;end:number;name:string};
