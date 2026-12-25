@@ -49,16 +49,24 @@ class Surface:
 
 @dataclass(frozen=True)
 class Room:
-    """x and y along the floor, z up, in metres. `deck` is a flat part (x0, x1, y0, y1) of the floor, of the floor's own material unless given."""
+    """x and y along the floor, z up, in metres.
+
+    `walls` is one surface for all four, or four: at x = 0, at the far x, at
+    y = 0, at the far y. An open side is a wall that absorbs nearly all.
+    `deck` is a flat part (x0, x1, y0, y1) of the floor, of the floor's own
+    material unless given.
+    """
     size: tuple
-    walls: Surface
+    walls: Surface | tuple
     floor: Surface
     ceiling: Surface
     deck: tuple = (0., 0., 0., 0.)
     deck_absorption: tuple = ()
 
     def surfaces(self):
-        return self.walls, self.floor, self.ceiling, Surface(self.deck_absorption or self.floor.absorption)
+        """The four walls, floor, ceiling and deck."""
+        walls = (self.walls,)*4 if isinstance(self.walls, Surface) else self.walls
+        return *walls, self.floor, self.ceiling, Surface(self.deck_absorption or self.floor.absorption)
 
 
 def _beam_energy(beam):
@@ -71,8 +79,8 @@ def _beam_energy(beam):
 def trace(room, source, axis, energy, receivers, absorbed, scattered, rays, reach, rng, *, faintest=1e-7):
     """One band: flight time and p^2 of every scattered arrival, (receivers, arrivals) each.
 
-    `absorbed` (4) and `scattered` (4, 65) by surface: walls, floor,
-    ceiling, deck. `energy` (181) is the source's p^2 r^2 by degree.
+    `absorbed` (7) and `scattered` (7, 65) go in the order of
+    `Room.surfaces`. `energy` (181) is the source's p^2 r^2 by degree.
     """
     size, receivers = np.asarray(room.size, float), np.asarray(receivers, float)
     x0, x1, y0, y1 = room.deck
@@ -93,7 +101,7 @@ def trace(room, source, axis, energy, receivers, absorbed, scattered, rays, reac
         gone = gone+to[row, k]
         inward = np.where(d[row, k] > 0, -1., 1.)
         on_deck = (x[:, 0] >= x0) & (x[:, 0] <= x1) & (x[:, 1] >= y0) & (x[:, 1] < y1)
-        face = np.where(k < 2, 0, np.where(d[:, 2] > 0, 2, np.where(on_deck, 3, 1)))
+        face = np.where(k < 2, 2*k+(d[row, k] > 0), np.where(d[:, 2] > 0, 5, np.where(on_deck, 6, 4)))
         at = abs(d[row, k])*(COSINES-1)
         j = np.minimum(at.astype(int), COSINES-2)
         part = scattered[face, j]+(scattered[face, j+1]-scattered[face, j])*(at-j)
@@ -167,8 +175,9 @@ def mirrored_paths(room, source, axis, beam, receiver, *, reach, hits=24, rate=4
     """Pressure at a receiver per unit volume acceleration along the mirror paths; the beam delays all by 64 samples."""
     source, receiver, size = (np.asarray(v, float) for v in (source, receiver, room.size))
     axis = np.asarray(axis, float)/np.linalg.norm(axis)
-    wall, floor, ceiling, deck = (tabulated_wall(s.absorption, rate, memory) for s in room.surfaces())
-    pairs, air = [(wall, wall), (wall, wall), (floor, ceiling)], air_propagation(rate, memory, humidity)
+    faces = room.surfaces()
+    *sides, deck = (tabulated_wall(s.absorption, rate, memory) for s in faces)
+    pairs, air = [sides[0:2], sides[2:4], sides[4:6]], air_propagation(rate, memory, humidity)
     omega = 2*np.pi*np.fft.rfftfreq(memory, 1/rate)
     cells, sites = distant_images(size, source, receiver-source, np.zeros(3), reach, 0)
     keep = abs(cells).sum(axis=1) <= hits
@@ -180,11 +189,12 @@ def mirrored_paths(room, source, axis, beam, receiver, *, reach, hits=24, rate=4
         h = np.fft.rfft(patched_floor_paths(cell, source, delta, size, pairs, air, room.deck, deck))
         cosine = abs(delta)/np.linalg.norm(delta, axis=1)[:, None]
         count = abs(cell)
-        low = (count[:, 2]+(cell[:, 2] < 0))//2
-        rough = low-_deck_hits(room, source, delta)
-        for surface, a, n in ((room.walls, 0, count[:, 0]), (room.walls, 1, count[:, 1]),
-                              (room.floor, 2, rough), (room.ceiling, 2, count[:, 2]-low)):
-            h *= surface.mirrored(omega, cosine[:, a])**n[:, None]
+        low = (count+(cell < 0))//2
+        high = count-low
+        low[:, 2] -= _deck_hits(room, source, delta)     # the deck is flat
+        for a in range(3):
+            h *= faces[2*a].mirrored(omega, cosine[:, a])**low[:, a, None]
+            h *= faces[2*a+1].mirrored(omega, cosine[:, a])**high[:, a, None]
         return np.fft.irfft(h, memory)
 
     way = np.minimum(bins-1, (np.arccos(np.clip(sites @ axis/distance, -1, 1))*bins/np.pi).astype(int))

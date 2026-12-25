@@ -29,11 +29,11 @@ class RoughCube(unittest.TestCase):
     """Sound spreads evenly only in a room of even proportions, so the statistical laws are tried in one."""
     @classmethod
     def setUpClass(cls):
-        rough = np.ones((4, relief.COSINES))
+        rough = np.ones((7, relief.COSINES))
         cube = relief.Room((12.,)*3, *(relief.Surface((.1,)*6),)*3)
         ears = [(x, y, z) for x in (3., 9.) for y in (3., 9.) for z in (3., 9.)]
         cls.time, cls.power = relief.trace(cube, (6.,)*3, np.array([0., 1., 0.]), np.ones(181), ears,
-                                           np.full(4, .1), rough, 12000, 700., np.random.default_rng(3))
+                                           np.full(7, .1), rough, 12000, 700., np.random.default_rng(3))
         cls.volume, cls.area = 12.**3, 6*144.
 
     def level(self, lean=1.):
@@ -78,16 +78,34 @@ class Shop(unittest.TestCase):
         self.assertEqual(abs(h).max(), 0)
 
     def test_smooth_room_is_the_plain_image_solution(self):
-        flat = relief.Room(SHOP.size, *(relief.Surface(BRICK),)*3)
-        got = relief.mirrored_paths(flat, PRESS, AXIS, even, EAR, reach=60.)
+        """A shop with one side open to the yard and a tarpaulin on another, against the images alone."""
+        linings = BRICK, (.1, .2, .4, .5, .6, .6), (.9,)*6, CRATES, ROOF, BRICK
+        shop = relief.Room(SHOP.size, tuple(map(relief.Surface, linings[:4])), *map(relief.Surface, linings[4:]))
+        got = relief.mirrored_paths(shop, PRESS, AXIS, even, EAR, reach=60.)
         ray = np.subtract(EAR, PRESS)
         cells, sites = distant_images(SHOP.size, PRESS, ray, np.zeros(3), 60., 0)
         cells, sites = np.vstack((np.zeros((1, 3), int), cells)), np.vstack((ray, sites))
-        wall, air = tabulated_wall(BRICK, RATE, 1024), air_propagation(RATE, 1024, .5)
-        want = pressure_trains(cells, sites, np.zeros(len(cells), int), 1, [(wall, wall)]*3, air, RATE, relief.SPEED, radius=1e-3,
-                               range_gain=relief.DENSITY/(4*np.pi*np.linalg.norm(sites, axis=1)), tail_limit=1e9)[0]
-        n = min(len(want), len(got)-64)
+        w, air = [tabulated_wall(a, RATE, 1024) for a in linings], air_propagation(RATE, 1024, .5)
+        want, wrong = (pressure_trains(cells, sites, np.zeros(len(cells), int), 1, pairs, air, RATE, relief.SPEED, radius=1e-3,
+                                       range_gain=relief.DENSITY/(4*np.pi*np.linalg.norm(sites, axis=1)), tail_limit=1e9)[0]
+                       for pairs in ([w[:2], w[2:4], w[4:]], [w[:2], w[3:1:-1], w[4:]]))
+        n = min(len(want), len(wrong), len(got)-64)
         self.assertLess(abs(got[64:64+n]-want[:n]).max(), 2e-3*abs(want).max())
+        self.assertGreater(abs(got[64:64+n]-wrong[:n]).max(), .05*abs(want).max())
+
+    def test_each_wall_is_heard_from_its_own_side(self):
+        """With one rough wall, nothing scattered comes sooner than the shortest way over that wall."""
+        flat, ribbed = relief.Surface(BRICK), relief.Surface(BRICK, .5, .2)
+        for side in range(4):
+            shop = relief.Room(SHOP.size, tuple(ribbed if k == side else flat for k in range(4)), flat, flat)
+            h, _ = relief.scattered_paths(shop, PRESS, AXIS, even, [EAR], reach=40., rays=20000, humidity=None)
+            image = np.array(PRESS)
+            a = side//2
+            image[a] = 2*SHOP.size[a]*(side % 2)-image[a]
+            way = np.linalg.norm(image-EAR)/relief.SPEED*RATE
+            energy = np.cumsum(h[0]**2)
+            self.assertLess(energy[int(way)-40], 2e-3*energy[-1])
+            self.assertGreater(energy[int(way*1.25)], .02*energy[-1])
 
     def test_what_the_plinth_changes_comes_by_its_image(self):
         soft = relief.Room(SHOP.size, SHOP.walls, SHOP.floor, SHOP.ceiling, SHOP.deck, (.9,)*6)
