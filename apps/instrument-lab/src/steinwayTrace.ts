@@ -17,6 +17,12 @@ export const RATE = 48000;
 export const course = 13;
 export const keyName = (key:number) => ["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"][key%12]!+(Math.floor(key/12)-1);
 export const clamp = (x:number, lo:number, hi:number)=>Math.max(lo,Math.min(hi,x));
+// The left pedal slides the keys, the levers and the hammers together
+// towards the treble until each hammer misses the leftmost string of its
+// course, the one that the solve leaves out of the blow. Drawn in
+// proportion to the pedal's travel, up to a stop at 15 mm.
+export const softPedal=(f:Frame)=>f.left?.[2]??(f.controls?.soft?.018:0);
+export const slide=(f:Frame)=>.00324*clamp(softPedal(f)/.015,0,1);
 
 export async function readAsset(name:string) {
   const r = await fetch(name);

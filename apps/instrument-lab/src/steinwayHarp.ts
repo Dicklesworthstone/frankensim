@@ -31,7 +31,9 @@ export function layout(model:Model):Course[] {
     const start=end.clone().add(v(dx,0,Math.sqrt(length*length-dx*dx)));
     const along=end.clone().sub(start).normalize(),lateral=v(-along.z,0,along.x);
     const crown=start.clone().lerp(end,strike);
-    const pins=Array.from({length:count},(_,k)=>lateral.clone().multiplyScalar((bass?.00435:.00324)*(k-(count-1)/2)));
+    // Count the strings from the right. The solve takes the last one out
+    // of the blow under the left pedal, when the hammers have slid right.
+    const pins=Array.from({length:count},(_,k)=>lateral.clone().multiplyScalar((bass?.00435:.00324)*((count-1)/2-k)));
     const core=model.sections[i*2]!,radius=core+model.sections[i*2+1]!;
     return {key,x,ebony,start,end,crown,along,lateral,pins,count,length,mass,radius,core,T:tension,EI,
             strike,head,duplex,cents};

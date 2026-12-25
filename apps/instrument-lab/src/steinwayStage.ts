@@ -7,7 +7,7 @@ import {layout,soundbox} from "./steinwayHarp";
 import {action,hammerTip} from "./steinwayAction";
 import {pianist,type Layer} from "./steinwayAnatomy";
 import {pedalFoot} from "./steinwayPedal";
-import {clamp,type Frame,type Model} from "./steinwayTrace";
+import {clamp,slide,softPedal,type Frame,type Model} from "./steinwayTrace";
 
 type Renderer = Pick<T.WebGLRenderer,"render"|"setDrawingBufferSize"|"shadowMap"|"dispose"|"toneMapping"|"toneMappingExposure">;
 type Device = Renderer & {
@@ -43,7 +43,8 @@ function makePiano(parent:T.Group,model:Model) {
   const keys=layout(model);
   const casework=cabinet(g,m);
   const sound=soundbox(g,m,keys,model,model.meta.kind==="gold");
-  const player=pianist(g,model.meta,keys);
+  // The hands are solved on the keys, so they travel with them.
+  const bench=group(g),player=pianist(bench,model.meta,keys);
   const foot=pedalFoot(g,m);
   const act=action(g,m,keys);
   function animate(d:Display,f:Frame,playing:boolean,dry:boolean,eye?:T.Vector3) {
@@ -65,7 +66,7 @@ function makePiano(parent:T.Group,model:Model) {
     const throughDesk=keybed&&eye!==undefined&&eye.z<-.154;
     casework.desk.visible=!mechanism&&!plate&&!above&&!throughDesk&&lens!=="strings"&&lens!=="power";
     // Switch pedals use the sustain lever's nominal throw for display.
-    casework.pedals[0]!(f.left?.[2]??(f.controls?.soft ? .018 : 0));
+    casework.pedals[0]!(softPedal(f));
     casework.pedals[1]!(f.controls?.middle ? .018 : 0);
     casework.pedals[2]!(f.foot[2]!);
     sound.frame.visible=!plate&&!mechanism&&!above;
@@ -77,6 +78,7 @@ function makePiano(parent:T.Group,model:Model) {
       sound.wire.update(f,d.wire,lens==="strings"||lens==="live",solo);
     } else act.levers.visible=sound.wire.harp.visible=sound.wire.closeup.visible=false;
     sound.board.map(f,plate?d.mode:-2,d.mesh,d.gain,playing);
+    bench.position.x=slide(f);
     player.update(f,layer,keybed&&(!f.controls||f.contacting.size>0));
     foot.update(f,layer,d.lens==="pedal"&&!dry,d.barefoot);
   }

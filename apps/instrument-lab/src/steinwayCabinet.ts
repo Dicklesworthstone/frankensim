@@ -145,7 +145,8 @@ export function cabinet(parent:T.Group,m:Finishes){
     box(g,m.lacquer,0,-.102,-.006,1.534,.042,.043,.004);
     box(g,m.brass,0,-.044,.0153,1.408,.0012,.001);
     for(const s of [-1,1]){
-      box(g,m.lacquer,s*.655,-.016,-.128,.084,.072,.26,.004);
+      // The right block stands back to let the keyboard slide.
+      box(g,m.lacquer,s<0?-.655:.65625,-.016,-.128,s<0?.084:.0815,.072,.26,.004);
       // One continuous scroll from the top of the cheek to the
       // curved fallboard. The thickness runs across the keyboard.
       const scroll=new T.Shape();

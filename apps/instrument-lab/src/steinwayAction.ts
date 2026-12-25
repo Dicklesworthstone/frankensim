@@ -3,7 +3,7 @@
 // hammer solve, including compression, the rebound and the backcheck.
 import * as T from "three";
 import {assemble, bake, bar, bead, box, group, mesh, padShade, peg, section, v, type Finishes} from "./steinwayCraft";
-import {clamp, type Frame} from "./steinwayTrace";
+import {clamp, slide, type Frame} from "./steinwayTrace";
 import type {Course} from "./steinwayHarp";
 
 export const BALANCE=.246;
@@ -204,7 +204,7 @@ export function hammerTip(f:Frame,c:Course){
     if(u[6+i]!>0)return c.crown.clone().add(c.pins[i]!).add(v(0,u[9+i]!));
   }
   const t=crownAngle(y);
-  return c.crown.clone().add(v(0,y,R*(1-Math.cos(t))+H*Math.sin(t)));
+  return c.crown.clone().add(v(slide(f),y,R*(1-Math.cos(t))+H*Math.sin(t)));
 }
 
 // The strip is pressed around a wooden core then sliced into individual
@@ -258,7 +258,7 @@ function feltFace(parent:T.Group,m:Finishes){
   pos.setUsage(T.DynamicDrawUsage);
   const xyz=pos.clone();
   const face=mesh(parent,shape,m.crown);face.frustumCulled=false;
-  function update(c:Course,pivot:T.Vector3,angle:number,u?:Float32Array){
+  function update(c:Course,pivot:T.Vector3,angle:number,shift:number,u?:Float32Array){
     face.position.copy(pivot);face.rotation.x=angle;
     const sin=Math.sin(angle),cos=Math.cos(angle);
     const r=c.radius;
@@ -269,7 +269,7 @@ function feltFace(parent:T.Group,m:Finishes){
         const dz=R+sin*y+cos*z;
         for(let j=0;j<c.count;j++){
           const pin=c.pins[j]!;
-          const d=(x-pin.x)*c.lateral.x+(dz-pin.z)*c.lateral.z;
+          const d=(x+shift-pin.x)*c.lateral.x+(dz-pin.z)*c.lateral.z;
           if(Math.abs(d)>=r)continue;
           const underside=u[9+j]!+r-Math.sqrt(r*r-d*d);
           y=Math.min(y,(H+underside+sin*z)/cos);
@@ -411,11 +411,11 @@ export function actionPoints(f:Frame,c:Course){
   const p=f.key.get(c.key);
   const q=travel(f,c.key);
   const d=drive(c,q,sinceEscape(f,c.key),p?.launchY);
-  const pivot=c.crown.clone().add(v(0,-H,R));
+  const shift=slide(f),pivot=c.crown.clone().add(v(shift,-H,R));
   const tip=pivot.clone().add(v(0,d.tipY-drop,d.tipZ-rear));
   const jack=tip.add(v(0,.017*Math.cos(d.jack),.017*Math.sin(d.jack)));
   const heel=pivot.clone().add(v(0,-drop+d.arm*Math.sin(d.bend),-rear+d.arm*Math.cos(d.bend)));
-  const check=c.crown.clone().add(v(0,-H-.044-(c.crown.z+BALANCE-.0046)*q/TOUCH,-.0046));
+  const check=c.crown.clone().add(v(shift,-H-.044-(c.crown.z+BALANCE-.0046)*q/TOUCH,-.0046));
   return {pivot,jack,heel,check};
 }
 // The silent lead starts on the speaking wire's centreline, then runs
@@ -425,8 +425,10 @@ export function actionPoints(f:Frame,c:Course){
 const pinRadius=.00335;
 function lead(c:Course,i:number){
   const bass=c.count<3;
-  const distance=bass?.017+.011*i:.054+.012*i;
-  const fan=bass?(c.count===1?0:.0065+.0015*i):.0019*(1-i)-.00025;
+  // The rows of pins run from the left, the strings from the right.
+  const row=c.count-1-i;
+  const distance=bass?.017+.011*row:.054+.012*row;
+  const fan=bass?(c.count===1?0:.0065+.0015*row):.0019*(1-row)-.00025;
   const a=c.start.clone().add(c.pins[i]!);a.y+=c.radius;
   const travel=bass?c.along.clone().negate():v(0,0,1);
   const lateral=bass?c.lateral:v(1);
@@ -582,21 +584,24 @@ function damperLink(parent:T.Group,m:Finishes){
 // The key, free hammer, backcheck and damper command use measured samples.
 export function action(parent:T.Group,m:Finishes,keys:Course[]){
   const tops=group(parent),levers=group(parent),bank=group(parent),damper=group(parent);
+  // The key frame slides with all it carries. The strings' bearings, the
+  // dampers and their underlevers stay with the plate and the case.
+  const frame=group(levers),stack=group(bank);
   const keyboard=keytops(tops,m,keys);
   const bear=bearings(bank,levers,m,keys),lift=damperLink(levers,m);
-  const frontRail=assemble(levers,g=>{
+  const frontRail=assemble(frame,g=>{
     box(g,m.maple,0,-.049,0,.030,.017,.038,.001);
     peg(g,m.forest,v(0,-.0405),v(0,-.038),.008,.008,20);
     peg(g,m.steel,v(0,-.04),v(0,-.015),.00158);
   });
   // Keep the two bearings when sectioning the action to a single key.
-  const balanceRail=assemble(levers,g=>{
+  const balanceRail=assemble(frame,g=>{
     box(g,m.maple,0,-.049,0,.032,.017,.054,.002);
     box(g,m.forest,0,-.039,0,.028,.005,.018,.001);
     peg(g,m.brass,v(0,-.05),v(0,-.001),.00174);
     peg(g,m.felt,v(0,-.04),v(0,-.034),.0059);
   });
-  const flange=assemble(levers,g=>{
+  const flange=assemble(frame,g=>{
     box(g,m.maple,0,-.006,.012,.011,.018,.018,.0014);
     for(const s of [-1,1])box(g,m.maple,s*.0049,0,.003,.0024,.009,.015,.001);
     peg(g,m.brass,v(0,.005,.014),v(0,-.011,.014),.002);
@@ -617,7 +622,7 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
   // for the balance pin, with the backcheck and capstan seated on it.
   // A tapered dogleg runs between the key and the action centre. Form
   // that skew in the horizontal plane so the top stays level.
-  const arm=group(levers),tail=group(arm);
+  const arm=group(frame),tail=group(arm);
   const fore=box(arm,m.maple,0,0,0,.010,.023,.101,.00065);
   const beam=box(arm,m.maple,0,0,0,.010,.019,.180,.00068);
   function span(part:T.Mesh,a:T.Vector3,b:T.Vector3,len:number){
@@ -671,15 +676,15 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
     seat(capRod,head,c.crown.y-H-drop-cushion-capRadius,station,station);
     seat(stem,check,c.crown.y-H-.044,-.0046,-.018);
   }
-  const heads=repeat(bank,88,p=>makeHammer(p,m));
-  const faces=repeat(bank,88,p=>mesh(p,wrap(false),m.crown));
-  const detail=feltFace(bank,m);
-  const whip=repeat(bank,1,p=>makeWippen(p,m));
-  const heel=group(levers);
+  const heads=repeat(stack,88,p=>makeHammer(p,m));
+  const faces=repeat(stack,88,p=>mesh(p,wrap(false),m.crown));
+  const detail=feltFace(stack,m);
+  const whip=repeat(stack,1,p=>makeWippen(p,m));
+  const heel=group(frame);
   box(heel,m.maple,0,-.0051,0,.0079,.0053,.012,.0007);
   const pad=box(heel,m.crown,0,-.0088,0,.0078,.00245,.013,.00075);
-  const jacks=repeat(bank,1,p=>makeJack(p,m));
-  const repetition=repeat(bank,1,p=>makeRepetition(p,m));
+  const jacks=repeat(stack,1,p=>makeJack(p,m));
+  const repetition=repeat(stack,1,p=>makeRepetition(p,m));
   // The wire spans the distance from its head to the underlever. The
   // bass string plane is higher, so it needs correspondingly longer wires.
   const lifts=keys.filter(c=>c.key<=88).map(c=>{
@@ -698,9 +703,9 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
     box(p,m.walnut,0,.003,0,.007,.014,.009,.00065);
   });
   const pivots=keys.map(c=>c.crown.clone().add(v(0,-H,R)));
-  const rails=assemble(bank,g=>{
-    // The crossing bass is above the treble. End both rails at the
-    // break so neither slopes down through the speaking wires.
+  // The crossing bass is above the treble. End every rail at the
+  // break so none slopes down through the speaking wires.
+  const guides=assemble(bank,g=>{
     const centres=lifts.map((s,i)=>s.rod.clone().setY(keys[i]!.start.y-.023));
     for(const [i,a] of centres.entries()){
       peg(g,m.forest,a.clone().add(v(0,-.007)),a.clone().add(v(0,.007)),.00245,.00245,16);
@@ -710,6 +715,8 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
         bar(g,m.walnut,a.clone().setY(-.026),b.clone().setY(-.026),.019,.011,0);
       }
     }
+  });
+  const rail=assemble(stack,g=>{
     for(const [i,p] of pivots.entries()){
       const a=p.clone().add(v(0,-.018,.013));
       if(i&&i!==20)bar(g,m.walnut,a,pivots[i-1]!.clone().add(v(0,-.018,.013)),.022,.012,0);
@@ -723,7 +730,9 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
   let sectionKey:number|undefined;
   function update(f:Frame,open:boolean,solo?:number){
     levers.visible=open;
-    rails.visible=solo===undefined;
+    guides.visible=rail.visible=solo===undefined;
+    const shift=slide(f);
+    tops.position.x=frame.position.x=stack.position.x=shift;
     bear(solo);
     if(solo!==undefined&&solo!==sectionKey){
       const c=keys[solo]!;
@@ -766,7 +775,7 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
       const pivot=pivots[i]!;
       heads.put(n,pivot,t);
       if(solo===undefined)faces.put(n,pivot,t);
-      else detail.update(c,pivot,t,fly?.u);
+      else detail.update(c,pivot,t,shift,fly?.u);
       if(open){
         lift(c,h?.rod);
         arm.rotation.x=angle(q);

@@ -1,4 +1,4 @@
-import {clamp,keyName,nearest,RATE,type Blow,type Frame,type Model,type Note,type Page} from "./steinwayTrace";
+import {clamp,keyName,nearest,RATE,slide,type Blow,type Frame,type Model,type Note,type Page} from "./steinwayTrace";
 import type {Recital} from "./steinwayAudio";
 import type {Display,Stage} from "./steinwayStage";
 import {near} from "./steinwayCabinet";
@@ -299,7 +299,8 @@ export function panel(rec:Recital,f:Frame,p:Page,d:Display){
             ["Bridge speed",q?fmt(1000*q[4]!)+" mm/s":"—"],["Peak magnitude",fmt(peak(power),4)+" W"]);
           break;
         }
-        linePlot("Felt force · "+c[4]+" wires",force(now),at(z-a+1,i=>b.point(a+i),[6,7,8].slice(0,c[4]!)),(s-a)/(z-a));
+        const struck=[6,7,8].filter(i=>strike[i]!>0).length;
+        linePlot("Felt force · "+(struck<c[4]!?struck+" of ":"")+c[4]+(c[4]===1?" wire":" wires"),force(now),at(z-a+1,i=>b.point(a+i),[6,7,8].slice(0,c[4]!)),(s-a)/(z-a));
         metrics(["Peak load",force(strike[6]!+strike[7]!+strike[8]!)],["Time loaded",ms(b.load)],
           ["Impulse",fmt(b.impulse*1000,2)+" mN·s"],["Contact runs",String(b.touches.length)]);
       }else{
@@ -334,7 +335,7 @@ export function panel(rec:Recital,f:Frame,p:Page,d:Display){
       const series=at(320,i=>{const at=a+i*(z-a)/319;return (rec.pages.get(rec.index(at))??p).pedalAt(at);},[0,2]);
       linePlot("Foot · pedal travel",fmt(l[3]!*100,0)+"% lift",series,(s-a)/(z-a));
       metrics(["Pedal dip",mm(q[2]!)],["Pad force",force(q[4]!)],["Achilles",force(q[8]!)],["Tibialis",force(q[9]!)],
-        ...f.left?[["Soft pedal",mm(f.left[2]!)],["Left pad",force(f.left[4]!)]] as [string,string][]:[]);
+        ...f.left?[["Soft pedal",mm(f.left[2]!)],["Shift as drawn",mm(slide(f))],["Left pad",force(f.left[4]!)]] as [string,string][]:[]);
       break;
     }
     case "strings":{
@@ -380,8 +381,10 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
   if(!w||!h)return;
   const key=stage.keys[(d.pin??f.note.key)-21]!;
   const labels:{a:number;b:number;width:number}[]=[];
+  // The hands' joints and pads are read in the frame of the keys.
+  const shift=d.lens==="touch"||d.lens==="hands"||d.lens==="live"?slide(f):0;
   function mark(p:ReturnType<typeof near>,name:string,dx:number,dy:number,col=ice){
-    const {x,y,z}=stage.project(p);
+    const {x,y,z}=stage.project(shift?p.clone().setX(p.x+shift):p);
     if(z< -1||z>1||x<0||x>w||y<0||y>h)return;
     c.font="12px -apple-system,sans-serif";
     const width=c.measureText(name).width+16;
@@ -410,7 +413,7 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
       mark(hammerTip(f,key),"Felt · "+keyName(key.key),-62,-64,honey);
       if(!d.zoom){
         mark(p.pivot,"Pivot",-88,67);
-        if(w>450)mark(v(key.x,-.02,-.246),"Balance pin",-90,62);
+        if(w>450)mark(v(key.x+slide(f),-.02,-.246),"Balance pin",-90,62);
       }
     }
   }else if(d.lens==="pedal"&&d.labels!==false){
@@ -456,7 +459,7 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
         for(let i=0;i<=48;i++){
           const t=i*Math.PI/24;
           const p=chain.contact.clone().addScaledVector(along,patch.length*Math.cos(t));
-          p.x+=patch.width*Math.sin(t);
+          p.x+=patch.width*Math.sin(t)+shift;
           const a=stage.project(p);
           if(a.z< -1||a.z>1)return;
           if(i)c.lineTo(a.x,a.y);else c.moveTo(a.x,a.y);
