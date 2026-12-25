@@ -31,6 +31,7 @@
 </header>
 <div class="heading">
   <h1>Trumpet</h1>
+  <button class="go" id="begin" disabled aria-label="Play"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg></button>
   <div class="piece"><h2>Trumpet Voluntary</h2><p>Jeremiah Clarke, about 1700. The trumpet part, solved from breath to church. <button class="text" id="draft">First draft</button></p></div>
   <div class="choose"><label for="model">What is solved</label>
     <select id="model"><option value="silver">Silver-plated brass</option><option value="gold">Solid 14-karat gold</option><option value="linear">Same player, air that cannot steepen</option></select></div>
@@ -89,7 +90,7 @@
 </section>
 <section id="transport">
   <div class="controls">
-    <button id="play" disabled aria-label="Play"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path id="playIcon" d="M7 4l13 8-13 8z"/></svg></button>
+    <button class="go" id="play" disabled aria-label="Play"><svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path d="M7 4l13 8-13 8z"/></svg></button>
     <div id="clock">0:00 <span>/ 1:21</span></div>
     <select id="cue" aria-label="Go to a phrase"></select>
     <button id="loop" aria-pressed="false">Loop phrase</button>

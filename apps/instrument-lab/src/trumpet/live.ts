@@ -196,6 +196,11 @@ export async function playLive(o:Setup){
       if(push&&held.has("focus")){e.preventDefault();lift("focus",e.timeStamp);}
       lift("k"+e.code,e.timeStamp);return;
     }
+    // macOS tells of no other key that is let go while Command is down. So Command lets go of them.
+    if(e.key==="Meta"){
+      let n=0;for(const id of ["focus",...CODES.map(c=>"k"+c)])if(held.delete(id))n++;
+      if(n)changed(false,undefined,undefined,e.timeStamp);
+    }
     if(busy(e))return;
     if(e.key==="Escape"){rest();return;}
     if(push&&focused&&o.keys.contains(focused)){e.preventDefault();if(!e.repeat)press("focus",Number(focused.dataset.note),e.timeStamp);return;}

@@ -92,8 +92,10 @@ function setSpeed(n:number){
 let slowRun=false;
 function showPlay(){
   const on=playing()||divisor>1&&slowRun;
-  btn("play").setAttribute("aria-label",on?"Pause":"Play");
-  document.getElementById("playIcon")!.setAttribute("d",on?"M6 4h4.4v16H6zM13.6 4H18v16h-4.4z":"M7 4l13 8-13 8z");
+  for(const b of [btn("begin"),btn("play")]){
+    b.setAttribute("aria-label",on?"Pause":"Play");
+    b.querySelector("path")!.setAttribute("d",on?"M6 4h4.4v16H6zM13.6 4H18v16h-4.4z":"M7 4l13 8-13 8z");
+  }
 }
 function seekTo(frame:number,still=false){
   if(still){audio.pause();slowRun=false;}
@@ -127,7 +129,7 @@ async function open(){
       if(mine!==edition)return;
       if(Math.abs(audio.duration-p.take.seconds)>.05){fail(Error("The sound does not fit this take"));return;}
       // A jump to where the sound already stands would make it load twice.
-      ready=true;btn("play").disabled=false;if(cursor)audio.currentTime=cursor/RATE;
+      ready=true;btn("begin").disabled=btn("play").disabled=false;if(cursor)audio.currentTime=cursor/RATE;
       if(wanted){wanted=false;start();}else foresee();
     };
     audio.onerror=()=>{if(mine===edition)fail(Error("The sound could not be loaded"));};
@@ -158,6 +160,9 @@ function leaveLive(){
   session++;live?.close();live=undefined;playsLive=false;cursor=pieceAt;showMode();
   if(ready)audio.currentTime=cursor/RATE;
 }
+const glide=():ScrollBehavior=>matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth";
+/** In a low window the keys open below its edge. */
+const bring=(id:"live"|"transport")=>el(id).scrollIntoView({block:"nearest",behavior:glide()});
 /** Open the engine for the chosen trumpet. Called by a click, so that sound is allowed. */
 async function goLive(){
   const mine=++session,id=pick("model").value;
@@ -271,13 +276,14 @@ function solidLabels(c:CanvasRenderingContext2D,w:number,h:number,p:readonly num
     const order=list.map((q,i)=>({i,x:scene!.project(q[1]).x})).sort((a,b)=>a.x-b.x);
     order.forEach((q,k)=>{list[q.i]![2]=order[1]!.x+(k-1)*108-q.x;});
   }
-  const placed:{x:number;y:number;wide:number}[]=[];
+  const placed:{x:number;y:number;wide:number}[]=[],caption=el("headline"),side=caption.offsetLeft+caption.offsetWidth+14,below=caption.offsetTop+caption.offsetHeight+20;
   for(const [name,point,dx,dy] of list){
     const q=scene.project(point);if(!q.front)continue;
     const wide=c.measureText(name).width/2+8,x=Math.max(wide,Math.min(w-wide,q.x+dx));
-    let y=Math.max(78,Math.min(h-16,q.y+dy));
+    const top=x-wide<side?below:20;
+    let y=Math.max(top,Math.min(h-16,q.y+dy));
     // On a narrow screen a name would cover its neighbour: it moves further out.
-    while(placed.some(b=>Math.abs(b.x-x)<b.wide+wide-8&&Math.abs(b.y-y)<18)&&y>78&&y<h-16)y+=dy>0?20:-20;
+    while(placed.some(b=>Math.abs(b.x-x)<b.wide+wide-8&&Math.abs(b.y-y)<18)&&y>top&&y<h-16)y+=dy>0?20:-20;
     placed.push({x,y,wide});
     if(dx||dy){
       // The line ends beside the name when it comes from the side.
@@ -429,11 +435,11 @@ function wire(){
   pick("model").onchange=()=>{void open();if(playsLive)void goLive();};
   const playable=import.meta.env.DEV||!!files?.["engine.wasm"];
   el("modes").hidden=el("liveNote").hidden=!playable;
-  btn("toLive").onclick=()=>{if(!playsLive)void goLive();};btn("toPiece").onclick=leaveLive;
+  btn("toLive").onclick=()=>{if(!playsLive){void goLive();bring("live");}};btn("toPiece").onclick=()=>{leaveLive();bring("transport");};
   pick("liveSeat").onchange=()=>{void live?.sit(pick("liveSeat").value);refresh();};
   btn("liveTongue").onclick=e=>live?.tongue(e.timeStamp);btn("freeze").onclick=()=>hold(!live?.frozen);
   box("back").oninput=()=>{live?.freeze(heldAt+box("back").valueAsNumber*RATE);refresh();};
-  const slide=(by:number)=>{const b=el("keys");b.scrollBy({left:by*b.clientWidth*7/8,behavior:matchMedia("(prefers-reduced-motion:reduce)").matches?"auto":"smooth"});};
+  const slide=(by:number)=>{const b=el("keys");b.scrollBy({left:by*b.clientWidth*7/8,behavior:glide()});};
   btn("lower").onclick=()=>slide(-1);btn("higher").onclick=()=>slide(1);
   pick("frame").onchange=()=>{scene?.reset(pick("frame").value as Focus);refresh();};
   btn("reset").onclick=()=>{scene?.reset();refresh();};btn("turn").onclick=()=>{scene?.turn();refresh();};
@@ -444,7 +450,7 @@ function wire(){
   btn("moment").onclick=()=>{const p=pages();if(!p||!limb(view))return;const at=MOMENT[view].find(p,cursor/RATE);if(at!==undefined){stop();seekTo(Math.round(at*RATE),true);}};
   box("compare").onchange=()=>{refresh();if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);};
   btn("expand").onclick=()=>press(btn("expand"),document.querySelector("main")!.classList.toggle("large"));
-  btn("play").onclick=()=>{if(playing()||slowRun)stop();else start();};
+  btn("begin").onclick=btn("play").onclick=()=>{if(playsLive){leaveLive();start();}else if(playing()||slowRun)stop();else start();};
   audio.onplay=audio.onpause=()=>{showPlay();refresh();};
   audio.onended=()=>seekTo(0,true);
   box("seek").oninput=()=>{loop=false;press(btn("loop"),false);seekTo(box("seek").valueAsNumber);};

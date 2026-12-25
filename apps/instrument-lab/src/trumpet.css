@@ -30,6 +30,8 @@ header{display:flex;align-items:center;justify-content:space-between;height:68px
 h1{font:560 clamp(52px,6vw,96px)/1 var(--book);padding-bottom:.04em;letter-spacing:-.055em;color:var(--wine);font-variation-settings:"SOFT" 0,"WONK" 0}
 h2{font:460 clamp(20px,2vw,30px)/1.15 var(--book);letter-spacing:-.02em}
 .piece p{margin-top:5px;color:var(--dim);max-width:46ch}
+/* The switch between the piece and the keys stays in sight in a low window. */
+@media (min-width:1081px) and (max-height:900px){header{height:56px}.heading{margin:14px 0}h1{font-size:clamp(52px,4.6vw,66px)}.piece p{max-width:none}}
 .choose{margin-left:auto;flex-shrink:0}
 .choose label{display:block;margin-bottom:5px;font-size:12px;color:var(--dim)}
 .shell{display:flex;border-radius:6px;overflow:hidden;background:var(--stage);color:var(--stage-ink);box-shadow:0 1px 0 #fff8,0 18px 44px -26px #3b0f1899}
@@ -83,10 +85,11 @@ aside{display:flex;flex-direction:column;gap:14px;width:316px;flex-shrink:0;padd
 .jump button:last-child{flex-basis:100%}
 #transport{margin-top:14px;padding:14px 18px 10px;border:1px solid var(--rule);border-radius:6px;background:var(--card)}
 .controls{display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px}
-#play{display:grid;place-items:center;width:56px;height:56px;padding:0;border:0;border-radius:50%;background:var(--wine);color:#fff6e6;flex-shrink:0}
-#play:hover{background:#852737}
+.go{display:grid;place-items:center;width:56px;height:56px;padding:0;border:0;border-radius:50%;background:var(--wine);color:#fff6e6;flex-shrink:0}
+.go:hover{background:#852737}
+#begin{align-self:center;width:68px;height:68px}#begin svg{width:28px;height:28px}
 body main .performance-cover button{background:var(--wine);color:#fff6e6}
-#play svg{fill:currentColor}
+.go svg{fill:currentColor}
 #clock{min-width:98px;font:16px var(--mono)}
 #clock span{color:var(--dim)}
 .inspect{display:flex;gap:4px;margin-left:auto}
@@ -116,6 +119,7 @@ body main .performance-cover button{background:var(--wine);color:#fff6e6}
 #keys button[aria-pressed=true]{background:var(--wine);border-color:var(--wine);color:#fff6e6}#keys button[aria-pressed=true] small{color:#ffe9cf}
 #keys button:focus-visible{z-index:2;outline-offset:-3px}#keys button[aria-pressed=true]:focus-visible{outline-color:#ffe9cf}
 #live .tiny{min-height:18px}
+#live,#transport{scroll-margin:12px}
 footer{display:flex;justify-content:space-between;gap:20px;padding:14px 2px 0;font-size:13px;color:var(--dim)}
 footer a{white-space:nowrap}
 dialog{width:min(640px,94vw);max-height:84dvh;overflow:auto;padding:32px 36px;border:0;border-radius:6px;background:var(--card);color:var(--ink);line-height:1.6;box-shadow:0 30px 90px #2a0a1088}
@@ -142,6 +146,7 @@ main.large #live{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);margi
 }
 @media (max-width:760px){
   .heading{flex-wrap:wrap;gap:12px 20px;margin:18px 0 16px}
+  h1{width:100%}#begin{width:60px;height:60px}.piece{flex:1;min-width:0}
   .choose{margin-left:0;width:100%}.choose select{width:100%}
   #scene{min-height:min(58vh,440px)}
   #headline{left:14px;top:12px}#headline strong{font-size:20px}#hint{font-size:12px}
