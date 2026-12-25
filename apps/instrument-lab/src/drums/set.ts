@@ -116,35 +116,55 @@ function noise(seed:number){
   return()=>{s=Math.imul(s^s>>>15,0x2c1b3c6d)+0x9e3779b9>>>0;return ((s^s>>>13)>>>0)/4294967296;};
 }
 
-/** Which half-pixel ring round the middle of a square texture each of its pixels lies on. */
-const rings=once(()=>{
-  const n=1024,ring=new Uint16Array(n*n);
-  for(let y=0;y<n;y++)for(let x=0;x<n;x++)ring[y*n+x]=Math.floor(Math.hypot(x-n/2,y-n/2)*2)%n;
-  return ring;
+const PLATE=1024;
+/** How far each pixel of a round plate's picture lies from its middle, in pixels. */
+const reaches=once(()=>{
+  const n=PLATE,far=new Float32Array(n*n);
+  for(let y=0;y<n;y++)for(let x=0;x<n;x++)far[y*n+x]=Math.sqrt((x+.5-n/2)**2+(y+.5-n/2)**2);
+  return far;
 });
-function lathedBronze(seed:number,brilliant:number){
-  // Along v runs the radius: turning grooves; the hammer's dimples lie across them.
-  const n=1024,h=new Float32Array(n*n),r=noise(seed),ring=rings();
-  const groove=Float32Array.from({length:n},(_,i)=>.5*Math.sin(i*1.47)+.34*Math.sin(i*.61+1.7)+.4*(r()-.5));
-  for(let i=0;i<h.length;i++)h[i]=.95*groove[ring[i]!]!;
-  for(let k=0;k<1150;k++){
-    const a=r()*tau,q=(.17+.8*Math.sqrt(r()))*n/2,cx=n/2+q*Math.cos(a),cy=n/2+q*Math.sin(a),w=6+10*r()**2,deep=.5+1.1*r();
-    for(let y=Math.max(0,cy-3*w|0);y<Math.min(n,cy+3*w);y++)for(let x=Math.max(0,cx-3*w|0);x<Math.min(n,cx+3*w);x++)
-      h[y*n+x]!-=deep*Math.exp(-((x-cx)**2+(y-cy)**2)/(w*w));
+/** A random profile along the radius with the given mean slope. Waves shorter than about four times `soft` pixels are smoothed away. */
+function turned(r:()=>number,soft:number,slope:number){
+  const length=PLATE,raw=Float32Array.from({length},()=>r()-.5),h=new Float32Array(length),reach=Math.ceil(3.5*soft);
+  const weight=Float32Array.from({length:2*reach+1},(_,i)=>Math.exp(-(((i-reach)/soft)**2)/2));
+  for(let i=0;i<length;i++)for(let k=-reach;k<=reach;k++)h[i]!+=weight[k+reach]!*raw[(i+k+length)%length]!;
+  let square=0;
+  for(let i=1;i<length;i++)square+=(h[i]!-h[i-1]!)**2;
+  const gain=slope/Math.sqrt(square/(length-1));
+  return h.map(x=>x*gain);
+}
+/** Bronze as a lathe and a hammer leave it, heights in pixels of the picture. The turning marks are never finer than the
+ * picture can hold: those would beat against its grid and draw fans that no cymbal has. */
+function lathedBronze(seed:number,brilliant:number,radius:number){
+  const n=PLATE,h=new Float32Array(n*n),r=noise(seed),far=reaches(),mm=n/2/(1000*radius),steep=8;
+  const fine=turned(r,Math.max(1.15,.27*mm),.030),bands=turned(r,2.5*mm,.011),broad=turned(r,9*mm,.010);
+  const profile=fine.map((x,i)=>x+bands[i]!+broad[i]!);
+  for(let i=0;i<h.length;i++){const q=far[i]!,k=Math.floor(q);h[i]=profile[k]!+(q-k)*(profile[k+1]!-profile[k]!);}
+  // Hammer marks, about a centimetre across and shallow: round, so each is one curve across times the same curve down.
+  const across=new Float32Array(n);
+  for(let k=0;k<520*(radius/.254)**2;k++){
+    const a=r()*tau,q=(.27+.69*Math.sqrt(r()))*n/2,cx=n/2+q*Math.cos(a),cy=n/2+q*Math.sin(a),w=(4.5+4*r())*mm,deep=w*(.016+.045*r()**2);
+    const left=Math.max(0,cx-3*w|0),right=Math.min(n,Math.ceil(cx+3*w)),bottom=Math.min(n,Math.ceil(cy+3*w));
+    for(let x=left;x<right;x++)across[x]=Math.exp(-(((x-cx)/w)**2));
+    for(let y=Math.max(0,cy-3*w|0);y<bottom;y++){
+      const down=deep*Math.exp(-(((y-cy)/w)**2)),row=y*n;
+      for(let x=left;x<right;x++)h[row+x]!-=down*across[x]!;
+    }
   }
+  // The slopes are written `steep` times too large, so that eight bits hold them, and the material takes that back.
   const normal=drawing(n,n,p=>{
     const d=p.createImageData(n,n);
     for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-      const gx=h[y*n+Math.min(n-1,x+1)]!-h[y*n+Math.max(0,x-1)]!;
-      const gy=h[Math.min(n-1,y+1)*n+x]!-h[Math.max(0,y-1)*n+x]!;
-      const s=1/Math.sqrt((gx*.34)**2+(gy*.34)**2+1),k=4*(y*n+x);
-      d.data[k]=127.5-127.5*gx*.34*s;d.data[k+1]=127.5+127.5*gy*.34*s;d.data[k+2]=127.5+127.5*s;d.data[k+3]=255;
+      const gx=(h[y*n+Math.min(n-1,x+1)]!-h[y*n+Math.max(0,x-1)]!)*steep/2;
+      const gy=(h[Math.min(n-1,y+1)*n+x]!-h[Math.max(0,y-1)*n+x]!)*steep/2;
+      const s=1/Math.sqrt(gx*gx+gy*gy+1),k=4*(y*n+x);
+      d.data[k]=127.5-127.5*gx*s;d.data[k+1]=127.5+127.5*gy*s;d.data[k+2]=127.5+127.5*s;d.data[k+3]=255;
     }
     p.putImageData(d,0,0);
   });
   normal.colorSpace=T.NoColorSpace;
   const m=new T.MeshPhysicalMaterial({color:brilliant>.5?0xe9bd72:0xd3a058,metalness:1,roughness:.30-.1*brilliant,
-    normalMap:normal,normalScale:new T.Vector2(.34,.34),side:T.DoubleSide,vertexColors:true,clearcoat:.14,clearcoatRoughness:.3});
+    normalMap:normal,normalScale:new T.Vector2(1/steep,1/steep),side:T.DoubleSide,vertexColors:true,clearcoat:.14,clearcoatRoughness:.3});
   return m;
 }
 
@@ -264,7 +284,7 @@ export function finishes(){
   // The film goes on over the edge and down the side, so its collar is of the same stuff.
   const collar=either(new T.MeshPhysicalMaterial({color:0xe9e8e2,roughness:.45,side:T.DoubleSide}),karat);
   const film=(n:number)=>either(coated(n,0xf2f0ea),foil),skin=(n:number)=>either(hide(n),foil),milk=(n:number)=>either(milky(n),foil);
-  const bronze=(n:number,brilliant:number)=>{const plain=lathedBronze(n,brilliant);return either(plain,()=>{const c=plain.clone();c.color.set(0xffcf62);return c;});};
+  const bronze=(n:number,brilliant:number,radius:number)=>{const plain=lathedBronze(n,brilliant,radius);return either(plain,()=>{const c=plain.clone();c.color.set(0xffcf62);return c;});};
   const clear=either(new T.MeshPhysicalMaterial({color:0xf6f8fa,roughness:.12,transparent:true,opacity:.28,side:T.DoubleSide,
     depthWrite:false,vertexColors:true,clearcoat:1,clearcoatRoughness:.04}),foil);
   // Walls that have been cut open are seen from both sides.
@@ -429,7 +449,7 @@ const HOLE=.0065;
 function cymbal(parent:T.Object3D,m:Finishes,c:Cymbal,seed:number,brilliant=0,flip=1){
   const g=group(parent);
   // Origin at the hole, so that a stand holds it there.
-  const top=rise(c,HOLE),face=surface(g,m.bronze(seed,brilliant),c.radius,HOLE,r=>flip*(rise(c,r)-top));
+  const top=rise(c,HOLE),face=surface(g,m.bronze(seed,brilliant,c.radius),c.radius,HOLE,r=>flip*(rise(c,r)-top));
   return {g,face};
 }
 
