@@ -21,15 +21,18 @@ const FIRST=9,MIDDLE=7.6;
 // along, the last from a line 78 mm in front of the wrist.
 const roots=links.map(m=>v(m[5]!,78+m[7]!,m[6]!));
 
-/** A straight shaft: a point on it, its direction, its radius [mm]. */
-export type Shaft={at:V;along:V;radius:number};
+/** A straight shaft: a point on it, its direction, its radius there, and for a turned one the radius at each distance
+ *  along it [mm]. */
+export type Shaft={at:V;along:V;radius:number;outline?:(s:number)=>number};
+/** The radius of a shaft at a distance along it [mm]. */
+export const girth=(shaft:Shaft,s:number)=>shaft.outline?.(s)??shaft.radius;
 /** Anything a hand closes on: how far a point is outside its surface, and the way out from there [mm, hand's frame]. */
 export type Solid={distance(p:V):number;out(p:V):V};
 /** Five rays, thumb first, with what they hold or the pads they strike with. */
 export type Grasp={rays:Ray[];shaft?:Shaft;solid?:Solid};
 
 const away=(p:V,s:Shaft)=>{const d=p.clone().sub(s.at);return d.addScaledVector(s.along,-d.dot(s.along));};
-const rod=(s:Shaft):Solid=>({distance:p=>away(p,s).length()-s.radius,out:p=>away(p,s).normalize()});
+const rod=(s:Shaft):Solid=>({distance:p=>away(p,s).length()-girth(s,p.clone().sub(s.at).dot(s.along)),out:p=>away(p,s).normalize()});
 /** Smallest distance from a bone to the surface. */
 function clear(a:V,b:V,s:Solid){
   let best=Infinity;
@@ -106,13 +109,13 @@ function thumb(point:V,press:V):Ray{
 }
 
 /** Palm down on a shaft that crosses the palm from between thumb and forefinger to the heel of the hand,
- *  `crossing` radians from the hand's own direction. `along` points out past the thumb. */
-export function holdShaft(radius:number,crossing=.80):Grasp{
+ *  `crossing` radians from the hand's own direction. `along` points out past the thumb, and `outline` is read that way. */
+export function holdShaft(radius:number,crossing=.80,outline?:Shaft["outline"]):Grasp{
   const along=v(-sin(crossing),cos(crossing),.03).normalize();
-  const shaft:Shaft={at:v(-33,97,-27-radius),along,radius};
+  const shaft:Shaft={at:v(-33,97,-27-radius),along,radius,outline};
   // The thumb presses from the palm's side, across from the forefinger's first joint.
   const press=v(cos(crossing),sin(crossing),.12).normalize(),station=shaft.at.clone().addScaledVector(along,2);
-  const rays=[thumb(station.addScaledVector(press,-radius),press),...[1,2,3,4].map(d=>curl(d,rod(shaft),[0,.02,-.02,-.07,-.13][d]!))];
+  const rays=[thumb(station.addScaledVector(press,-girth(shaft,2)),press),...[1,2,3,4].map(d=>curl(d,rod(shaft),[0,.02,-.02,-.07,-.13][d]!))];
   return{rays,shaft};
 }
 
@@ -131,7 +134,7 @@ const mirror=(p:V)=>v(-p.x,p.y,p.z);
 /** The same grasp for the other hand. */
 export function mirrored(g:Grasp):Grasp{
   return{rays:g.rays.map(r=>({...r,joints:r.joints.map(mirror) as Ray["joints"],across:mirror(r.across),normal:mirror(r.normal)})),
-    shaft:g.shaft&&{at:mirror(g.shaft.at),along:mirror(g.shaft.along),radius:g.shaft.radius},
+    shaft:g.shaft&&{...g.shaft,at:mirror(g.shaft.at),along:mirror(g.shaft.along)},
     solid:g.solid&&{distance:p=>g.solid!.distance(mirror(p)),out:p=>mirror(g.solid!.out(mirror(p)))}};
 }
 

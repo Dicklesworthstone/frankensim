@@ -315,14 +315,24 @@ function lathe(parent:T.Object3D,mat:T.Material,profile:number[][],n=96,from=0,s
   return mesh(parent,new T.LatheGeometry(profile.map(([r,y])=>new T.Vector2(r!,y!)),n,from,span),mat);
 }
 
-/** Turn a solid piece through measured stations [radius, distance from its front], `length` long. The outline is the
- *  cubic through them that never swings past one, and an ellipse of the same slope rounds each end that lies beyond
- *  its last station by no more than the radius there; any other end stays open, inside its neighbour. The points
- *  stray less than 4 micrometres from the curve, so no corner of it shows. */
-function turnedSolid(parent:T.Object3D,mat:T.Material,stations:number[][],length:number,n=56){
+/** A turned outline: the cubic through measured stations [radius, distance from the front] that never swings past one. */
+function outlined(stations:number[][]){
   const R=stations.map(s=>s[0]!),Y=stations.map(s=>s[1]!),last=R.length-1;
   const rise=R.slice(1).map((r,i)=>(r-R[i]!)/(Y[i+1]!-Y[i]!));
   const slope=R.map((_,i)=>{const a=rise[Math.max(0,i-1)]!,b=rise[Math.min(last-1,i)]!;return a*b>0?2*a*b/(a+b):0;});
+  /** The radius at a distance from the front; beyond the stations, that of the nearest. */
+  const radius=(y:number)=>{
+    let i=0;while(i<last-1&&Y[i+1]!<=y)i++;
+    const h=Y[i+1]!-Y[i]!,t=Math.min(1,Math.max(0,(y-Y[i]!)/h)),w=1-t;
+    return R[i]!*w*w*(1+2*t)+R[i+1]!*t*t*(3-2*t)+h*(slope[i]!*t*w*w-slope[i+1]!*t*t*w);
+  };
+  return{R,Y,last,rise,slope,radius};
+}
+/** Turn a solid piece of such an outline, `length` long. An ellipse of the same slope rounds each end that lies beyond
+ *  its last station by no more than the radius there; any other end stays open, inside its neighbour. The points
+ *  stray less than 4 micrometres from the curve, so no corner of it shows. */
+function turnedSolid(parent:T.Object3D,mat:T.Material,stations:number[][],length:number,n=56){
+  const {R,Y,last,rise,slope,radius}=outlined(stations);
   /** From the axis to just before the station of radius `r`, `deep` behind the end; `s` is the slope to meet. */
   const round=(r:number,deep:number,s:number)=>{
     if(deep<=0||deep>r)return [];
@@ -333,10 +343,7 @@ function turnedSolid(parent:T.Object3D,mat:T.Material,stations:number[][],length
   for(let i=0;i<last;i++){
     const h=Y[i+1]!-Y[i]!,a=slope[i]!,b=slope[i+1]!,bend=Math.max(Math.abs(6*rise[i]!-4*a-2*b),Math.abs(2*a+4*b-6*rise[i]!))/h;
     const steps=Math.max(1,Math.ceil(h*Math.sqrt(bend/(8*4e-6))));
-    for(let k=0;k<steps;k++){
-      const t=k/steps,w=1-t;
-      outline.push([R[i]!*w*w*(1+2*t)+R[i+1]!*t*t*(3-2*t)+h*(a*t*w*w-b*t*t*w),Y[i]!+h*t]);
-    }
+    for(let k=0;k<steps;k++){const y=Y[i]!+h*k/steps;outline.push([radius(y),y]);}
   }
   outline.push([R[last]!,Y[last]!],...round(R[last]!,length-Y[last]!,-slope[last]!).reverse().map(([r,y])=>[r!,length-y!]));
   const solid=lathe(parent,mat,outline,n),at=solid.geometry.getAttribute("position"),uv=solid.geometry.getAttribute("uv");
@@ -881,15 +888,19 @@ export function stick(parent:T.Object3D,m:Finishes){
   turnedSolid(g,m.hickory,s,.4064).rotation.x=Math.PI/2;
   return g;
 }
+/** The shaft of the timpani stick, whose handle is turned with four grooves for the fingers, at 212, 250, 281 and 314 mm. */
+const malletShaft=[[.0045,.0235],[.0049,.050],[.0055,.080],[.0060,.108],[.0066,.138],[.0077,.160],[.0089,.187],[.0088,.194],[.0076,.212],[.0087,.232],
+  [.0074,.250],[.0084,.264],[.0076,.281],[.0088,.300],[.0077,.314],[.0085,.323],[.0080,.3292]];
+/** Its radius at a distance from the front of the head [m]. */
+export const malletRadius=outlined(malletShaft).radius;
 export function mallet(parent:T.Object3D,m:Finishes){
   const g=group(parent);
-  // The Kaufmann Barock 125, outlined on the maker's two photographs: 335 mm of beech with a swelling grip, and a wooden
-  // head 24.5 mm across under deerskin that is bound behind it with cord.
+  // The Kaufmann Barock 125, outlined on the maker's two photographs: 335 mm of beech, and a wooden head 24.5 mm across
+  // under deerskin that is bound behind it with cord.
   const part=(mat:T.Material,stations:number[][],length:number,n?:number)=>{turnedSolid(g,mat,stations,length,n).rotation.x=Math.PI/2;};
   part(m.deerskin,[[.00764,.00202],[.00962,.00324],[.01124,.00506],[.01225,.0081],[.01114,.01114],[.00967,.01316],[.0078,.01519],[.0069,.0164]],.0164,72);
   part(m.cord,Array.from({length:11},(_,i)=>[i%2?.0075:.0069,.0162+.00039*i]),.0201,48);
   part(m.deerskin,[[.0069,.0199],[.0077,.0213],[.0070,.0223],[.0052,.0233],[.0044,.0243]],.0243,48);
-  part(m.beech,[[.0045,.0235],[.0049,.050],[.0055,.080],[.0060,.108],[.0066,.138],[.0077,.160],[.0089,.187],[.0088,.194],[.0076,.212],[.0087,.232],
-    [.0074,.250],[.0084,.264],[.0076,.281],[.0088,.300],[.0077,.314],[.0085,.323],[.0080,.3292]],.335);
+  part(m.beech,malletShaft,.335);
   return g;
 }

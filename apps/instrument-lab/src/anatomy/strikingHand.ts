@@ -5,7 +5,7 @@
 import * as T from "three";
 import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
 import {handEnvelope,type Ray} from "./handEnvelope";
-import {holdShaft,openHand,opposing,pads,reachFor,reaching,type Grasp} from "./graspingArm";
+import {girth,holdShaft,openHand,opposing,pads,reachFor,reaching,type Grasp,type Shaft} from "./graspingArm";
 import {Surface,anatomyLayer,type Layer} from "../celloHands";
 import type {DigitChain} from "../celloAnatomy";
 import type {Load} from "./impactDrive";
@@ -118,11 +118,11 @@ export function looseHand(){
 
 /** Balance a shaft on the forefinger. The thumb runs up the shaft,
  * its pad forward of the curled fingers, leaving the butt free to pivot. */
-export function balance(radius:number){
-  const hand=holdShaft(radius),{at,along}=hand.shaft!;
+export function balance(radius:number,outline?:Shaft["outline"]){
+  const hand=holdShaft(radius,undefined,outline),{at,along}=hand.shaft!;
   const press=v(along.y,-along.x,.16);
   press.addScaledVector(along,-press.dot(along)).normalize();
-  hand.rays[0]=opposing(at.clone().addScaledVector(along,27).addScaledVector(press,-radius),press);
+  hand.rays[0]=opposing(at.clone().addScaledVector(along,27).addScaledVector(press,-girth(hand.shaft!,27)),press);
   return hand;
 }
 
@@ -239,10 +239,11 @@ export function strikingHand(parent:T.Group,left:boolean){
       // radial about the shaft and never shortens a finger bone.
       for(let i=0;i<positions.length;i+=3){
         point.fromArray(positions,i).sub(shaft.at);
-        point.addScaledVector(shaft.along,-point.dot(shaft.along));
+        const s=point.dot(shaft.along),radius=girth(shaft,s);
+        point.addScaledVector(shaft.along,-s);
         const r2=point.lengthSq();
-        if(r2>=shaft.radius**2||r2<1e-12)continue;
-        point.multiplyScalar(shaft.radius/Math.sqrt(r2)-1);
+        if(r2>=radius**2||r2<1e-12)continue;
+        point.multiplyScalar(radius/Math.sqrt(r2)-1);
         positions[i]=positions[i]!+point.x;positions[i+1]=positions[i+1]!+point.y;positions[i+2]=positions[i+2]!+point.z;
       }
     });

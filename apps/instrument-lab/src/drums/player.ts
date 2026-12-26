@@ -13,6 +13,7 @@ import {pedalAnatomy} from "../steinwayPedal";
 import {places,type DrumSet} from "./set";
 import {BREADTH,GRIP,chest,sides,type Reach,type Side,type Sticks,type Touch} from "./sticks";
 import type {Station} from "./live";
+import {malletRadius} from "./set";
 import {flatPalm} from "./technique";
 
 type V=T.Vector3;
@@ -23,8 +24,9 @@ const {sin,cos,sqrt,atan2,acos}=Math,{clamp,smoothstep}=T.MathUtils;
 const THIGH=.232*adult.stature_mm*.001,SHANK=.247*adult.stature_mm*.001;
 const posture=controller.posture,rollLimit=T.MathUtils.degToRad(posture.handleRollDeg);
 const both=(g:Grasp):Record<Side,Grasp>=>({right:g,left:mirrored(g)});
-// The butt end of a stick is 7.15 mm in radius where the hand holds it, a timpani stick's handle 7 mm.
-const stick=both(balance(7.15)),mallet=both(balance(7.0)),open=both(looseHand());
+// The butt end of a stick is 7.1 mm in radius where the hand holds it. A timpani stick's handle is as it is drawn.
+const handle=(s:number)=>malletRadius(GRIP.mallet-.001*s)*1000;
+const stick=both(balance(7.15)),mallet=both(balance(handle(0),handle)),open=both(looseHand());
 
 /** A rotation that takes two directions of the hand to two directions in the room; the first exactly. */
 function turn(a:V,b:V,A:V,B:V){

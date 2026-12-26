@@ -150,4 +150,6 @@ body.live.wide #pads{position:fixed;inset:auto 0 0;height:var(--tray);z-index:7;
   #dampHead{flex:1}
   #pads input[type=range]{flex:1;min-width:58px}
   .bodyTools button,#switches .bodyTools button{padding-inline:8px;min-height:37px}
+  footer{flex-wrap:wrap}
+  #reference{white-space:nowrap}
 }

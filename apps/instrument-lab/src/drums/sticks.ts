@@ -50,8 +50,9 @@ export function bearing(take:Take,piece:Piece,t:number){
   }
   return at(t);
 }
-/** From the tip to the middle of the hand [m]. */
-export const GRIP={stick:.275,mallet:.255};
+/** From the tip to the middle of the hand [m]. On the timpani stick the forefinger lies in the first groove of the
+ *  handle, and the other three fingers within 8 mm of the next ones. */
+export const GRIP={stick:.275,mallet:.210};
 /** The side of a head meets the surface: how far that is from its end, and from its axis [m]. */
 const HEAD={stick:[.0064,.0039],mallet:[.0081,.01225]} as const;
 
