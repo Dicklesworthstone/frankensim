@@ -4,7 +4,7 @@ import {createHash} from "node:crypto";
 import {readFileSync,mkdirSync,readdirSync,writeFileSync} from "node:fs";
 import {gzipSync} from "node:zlib";
 import {resolve,dirname,join} from "node:path";
-import {fileURLToPath} from "node:url";
+import {fileURLToPath,pathToFileURL} from "node:url";
 import {build} from "vite";
 import {shareTags} from "../cloudflare/studios.mjs";
 
@@ -95,6 +95,16 @@ if(concertBoard){
      board.readUInt32LE(12)!==88||!engine)
     throw Error("Concert keyboard needs the 48-coordinate normal board and its live engine");
   live.push(["piano/boards/concert.bin",board]);
+  // The engine leaves the published string losses, without a word, when the
+  // scale describes other wires than its own.
+  const {createPianoEngine}=await import(pathToFileURL(join(root,"public/live/piano/engine-factory.js")).href);
+  const {initSync,PianoEngine}=await import(pathToFileURL(join(engine,"engine.js")).href);
+  initSync({module:readFileSync(join(engine,"engine_bg.wasm"))});
+  const probe=createPianoEngine(PianoEngine,48000,{boardBytes:board,publishedFelt:true,receiversM:[1.82,.17,.53,1.82,.75,.53],
+    scaleCsv:readFileSync(join(root,"engine-piano/data/model-d-concert.csv"),"utf8")});
+  const {stringDamping}=JSON.parse(probe.info());
+  probe.free();
+  if(stringDamping!=="rt0425")throw Error("The live engine plays this scale with the string loss "+stringDamping);
   if(field){
     const data=readFileSync(field);
     const r=board.readUInt32LE(8);
@@ -102,7 +112,7 @@ if(concertBoard){
        !createHash("sha256").update(board).digest().equals(data.subarray(16,48))||
        data.length!==48+8*(9+r+r*data.readUInt32LE(12))||data.readDoubleLE(48)!==48000)
       throw Error("The keyboard field must match the signed board modes and clock");
-    live.push(["piano/boards/rim.bin",data]);
+    live.push(["piano/boards/hall.bin",data]);
   }
 }
 const address="assets/live-"+hash(Buffer.from(JSON.stringify(live.map(([path,bytes])=>[path,hash(bytes)]))));

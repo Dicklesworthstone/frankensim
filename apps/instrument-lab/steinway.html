@@ -127,19 +127,20 @@
         <option value="classic">Classic · mono</option>
       </select>
     </label>
-    <p>Concert uses the string scale tuned from A at 442 Hz and a published hammer felt model. Two points 58 cm apart receive sound directly from the moving board. Each key gets up to 96 string modes. The keyboard leaves out the recital’s room reflections and longitudinal string motion. Classic keeps the earlier tuning, felt and single microphone.</p>
+    <p>Concert plays on the recital’s soundboard and is heard from the same audience seat in the same hall. Its strings are tuned from A at 442 Hz and struck with a published hammer felt model. Each key gets up to 96 string modes. To answer in real time the board moves in 48 shapes instead of 512, and the strings’ lengthwise motion is left out. Classic keeps the earlier tuning, felt and single microphone.</p>
     <label>Resonance on next start
       <select id="resonance">
+        <option value="auto" selected>Automatic</option>
         <option value="full">Full · 600 Hz</option>
-        <option value="bass" selected>Bass only · 80 Hz</option>
+        <option value="bass">Bass only · 80 Hz</option>
       </select>
     </label>
-    <p>Untouched strings respond through the bridge. The keyboard starts with bass resonance through 80 Hz to keep up with live chords. Choose Full to include sympathetic motion through 600 Hz on a fast device. Struck and silently held keys still ring across their range in either setting. When more notes ring than the device holds, the quietest one ends. Return to Chopin and choose Play the piano to apply a change.</p>
+    <p>Untouched strings respond through the bridge. Automatic times this device before the first note. A fast one gets sympathetic motion through 600 Hz, which an audio model judged less electric on held chords in a blind test. A slower one keeps bass resonance through 80 Hz, so that it can still hold a pedalled passage. Struck and silently held keys ring across their range in every setting. When more notes ring than the device holds, the quietest one ends. Return to Chopin and choose Play the piano to apply a change.</p>
     <p>Choose Play the piano, then Connect MIDI to allow your controllers. Returning players with permission connect automatically. Every input and channel shares the 88 keys and three pedals. A continuous sustain pedal also works between the stops.</p>
     <p>Velocity sets the speed of the hammer on a scale <a href="https://iwk.mdw.ac.at/goebl/papers/Goebl-Bresin_JASA2003_reproAccuracy.pdf" target="_blank" rel="noreferrer">Goebl and Bresin</a> give for computer-monitored grands, the one the recital uses. The Touch slider follows the same scale and starts at the recital’s median blow, 1.3 m/s. Expression softens the next touch. The display also reads bend, pressure, slide, modulation and breath.</p>
     <p id="fingerMethod" hidden>Tendons pull each finger and the compressed pad drives its key. The readout shows peak loads before the hammer escapes. A repeated stroke can catch the returning lever once the jack resets. Release velocity overrides the usual lift for that stroke.</p>
     <p>In Touch, use Attack to inspect the last stroke before let-off while the sound continues. Follow key shows the moving pads together. Auto picks a starting finger and fits the next notes around the ones you hold. The thumb and little finger play closer to the front edge. MIDI supplies no hand pose. The surrounding hand is a kinematic illustration, with the left hand below middle C. A stretch or a repeated finger that cannot fit still plays.</p>
-    <p>The live Rust model runs in WebAssembly with a smaller board. It treats the key message as the instant of let-off. Start with low volume.</p>
+    <p>The live Rust model runs in WebAssembly. It treats the key message as the instant of let-off, and the sound then takes 11 ms to reach the seat. Start with low volume.</p>
     <p>Space plays or pauses. The arrow keys step one audio sample. Shift and an arrow jump between strikes. Slow motion is silent. Drag the piano to turn it, hold Shift to pan and double-click to reset.</p>
     <a href="https://github.com/Dicklesworthstone/frankensim/blob/main/data/instruments/phrases/op58.md" target="_blank" rel="noreferrer">Construction, readings and limits ↗</a>
   </dialog>

@@ -1,67 +1,47 @@
-"""Prepare the concert keyboard board from the uncondensed normal FE modes.
+"""Prepare the playable piano's board from the recital's.
 
-The input is the FSLPBRD1 surface, bridge rows, mass-normalized frequencies
-and material + radiation damping (507 modes to 5350 Hz for this edition).
-This is a cold Ritz projection. It never reads a performance or pressure.
-Like the impulse-POD board it admits only transverse loads. Feed the output
-to build-steinway.mjs through FSIM_LIVE_PIANO_BOARD.
+The input is the recital's board (FSLPBRD3, 512 coordinates to 11.6 kHz with
+its damping matrix) and the tables steinway_room.py solved for it, one per
+seat. The keyboard has time for 48 coordinates. The board's own modes stay up
+to 200 Hz. Above, dense_support.condense keeps each key's mean conductance and
+the mean pressure at the seats, band by band. It never reads a performance.
+
+The output admits only vertical string forces. Feed it to steinway_room.py
+--live-board for its hall table and to build-steinway.mjs through
+FSIM_LIVE_PIANO_BOARD.
 """
 import argparse
-from math import pi, tau
+from math import tau
 from pathlib import Path
 from struct import Struct
 
 import numpy as np
-from scipy.linalg import eigh
+from scipy.fft import rfft
+
+from dense_support import condense
 
 HEADER = Struct("<8s5I2dI")
-SCALE = Path(__file__).resolve().parents[1] / "engine-piano/data/model-d-concert.csv"
-
-
-def basis(freq, load, drag, scale, rank=48, keep=14, steps=5):
-    """Orthonormal velocity snapshots in narrow frequency intervals.
-
-    Each port is probed at its first 48 stiff-string partials, including
-    a 0.7% neighbourhood for loaded tuning. Distribute force work over
-    harmonic number, with a fractional frequency weight between velocity
-    (0) and acceleration (2). Rank, low prefix and weighting are reduction
-    choices. They are not parameters of the simulated wood.
-    """
-    if not 1 <= keep < rank <= min(128, len(freq)) or steps < 1:
-        raise ValueError("invalid reduction dimensions")
-    length, mu, force, ei = scale[:, 2:6].T
-    harmonic, port, spread = np.meshgrid(
-        np.arange(1, 49), np.arange(len(load)), [.993, 1., 1.007], indexing="ij")
-    n = harmonic.swapaxes(1, 2)
-    partial = n/(2*length)*np.sqrt((force+ei*(pi*n/length)**2)/mu)
-    hz = partial.swapaxes(1, 2)*spread
-    ok = hz < 5400
-    s = 1j*tau*hz[ok, None]
-    velocity = load[port[ok]] / (s + (tau*freq)**2/s + drag)
-    sample = velocity*np.sqrt(((hz[ok]/1000)**.8/harmonic[ok])[:, None])
-    x = np.vstack([sample.real, sample.imag])
-    bands = int(np.ceil(steps*np.log2(freq[-1]/freq[keep])))
-    edges = np.geomspace(freq[keep], freq[-1], bands+1)
-    groups = []
-    for ids in np.split(np.arange(keep, len(freq)), np.searchsorted(freq[keep:], edges[1:-1])):
-        if len(ids):
-            y = x[:, ids]
-            values, vectors = eigh(y.T @ y)
-            groups.extend((energy, ids, v) for energy, v in zip(values[::-1], vectors.T[::-1]))
-    u = np.zeros((len(freq), rank))
-    u[:keep, :keep] = np.eye(keep)
-    for i, (_, ids, b) in enumerate(sorted(groups, key=lambda g: -g[0])[:rank-keep], keep):
-        u[ids, i] = b
-    square, rotate = eigh((u.T*freq**2) @ u)
-    u = u @ rotate
-    u *= np.sign(u[np.argmax(abs(u), axis=0), np.arange(rank)])
-    if np.max(abs(u.T @ u - np.eye(rank))) > 1.e-10:
-        raise ValueError("nonorthogonal mass basis")
-    return np.sqrt(square), u
+HZ, SPAN = 48000, 1 << 17       # the tables' clock; a transform longer than any of them
+RANK, EXACT_HZ, PER_OCTAVE = 48, 200., 6.
 
 
 def surface_dtype(rank):
     return np.dtype([("point", "<3f8"), ("shape", f"<{rank}f4")])
+
+
+def seats(tables, modes):
+    """Transfer of every microphone per unit modal acceleration, 24 steps an octave."""
+    bins = np.round(50*2**(np.arange(184)/24)*SPAN/HZ).astype(int)
+    hear = []
+    for path in tables:
+        with np.load(path) as hall:
+            for name in hall.files:
+                table = hall[name]
+                if len(table) > SPAN or table.shape[1] < modes:
+                    raise ValueError("expected this board's hall table at 48 kHz")
+                hear.append(np.hstack([rfft(table[:, i:min(i+32, modes)], SPAN, axis=0)[bins]
+                                       for i in range(0, modes, 32)]))
+    return bins*HZ/SPAN, np.array(hear, dtype=complex)
 
 
 def apertures(surface, u, cell_m):
@@ -88,32 +68,35 @@ def apertures(surface, u, cell_m):
     return out
 
 
-def prepare(source, dest, cell_m=.010):
+def prepare(source, dest, tables, cell_m=.010):
     with source.open("rb") as src:
         magic, n, k, count, _, dense, mass, area, size = HEADER.unpack(src.read(HEADER.size))
-        if magic != b"FSLPBRD1" or k != 88 or not 48 < n <= 512 or dense or not 0 < count <= 65536:
-            raise ValueError("expected unreduced normal modes and diagonal damping")
+        if magic != b"FSLPBRD3" or k != 88 or not RANK < n <= 1024 or not dense or not 0 < count <= 120000:
+            raise ValueError("expected the recital's board with its damping matrix")
         about = src.read(size)
-        freq, ratio, volume = np.fromfile(src, "<f8", 3*n).reshape(n, 3).T
+        freq, _, volume = np.fromfile(src, "<f8", 3*n).reshape(n, 3).T
         load = np.fromfile(src, "<f8", k*n).reshape(k, n)
-        surface = np.fromfile(src, surface_dtype(n), count)
-        if len(surface) != count or src.read(1):
+        drag = np.fromfile(src, "<f8", n*n).reshape(n, n)
+        surface = np.fromfile(src, surface_dtype(n), count)     # the axial and lateral rows behind it are not used
+        if len(surface) != count:
             raise ValueError("wrong surface record size")
-    scale = np.loadtxt(SCALE, delimiter=",", skiprows=2)
-    if not np.array_equal(scale[:, 0], np.arange(21, 109)):
-        raise ValueError("expected the concert string scale in port order")
-    drag = 2*tau*freq*ratio
-    f, u = basis(freq, load, drag, scale)
-    c = (u.T*drag) @ u
+    at, hear = seats(tables, n)
+    f, basis, rows, c, gain = condense(freq, load, drag, hear, at, rank=RANK, exact_hz=EXACT_HZ,
+                                       per_octave=PER_OCTAVE)
+    if np.any(np.diff(f) < 0):
+        raise ValueError("coordinates out of order")
+    u = basis*gain
     samples = apertures(surface, u, cell_m)
-    about += (f"; normal Ritz, 14 exact, 5 bands/octave, unit forces at concert partials "
-              f"+/-0.7%, weight exponent 0.8, quadrature cells {cell_m} m").encode()
+    low = int(np.count_nonzero(freq < EXACT_HZ))
+    about += (f"; {len(f)} coordinates for the keyboard: the board's own to {EXACT_HZ:g} Hz, then "
+              f"{PER_OCTAVE:g} bands an octave to {freq[-1]:.0f} Hz with its mean conductance at every key "
+              f"and mean pressure at {len(hear)} microphones; quadrature cells {cell_m} m").encode()
     with dest.open("xb") as file:
-        file.write(HEADER.pack(magic, len(f), k, len(samples), 14, 1, mass, area, len(about)))
+        file.write(HEADER.pack(b"FSLPBRD1", len(f), k, len(samples), low, 1, mass, area, len(about)))
         file.write(about)
         np.column_stack([f, c.diagonal()/(2*tau*f), volume @ u]).astype("<f8").tofile(file)
-        (load @ u).astype("<f8").tofile(file)
-        ((c+c.T)*.5).astype("<f8").tofile(file)
+        rows.astype("<f8").tofile(file)
+        c.astype("<f8").tofile(file)
         samples.tofile(file)
     print(len(f), "coordinates to", f[-1], "Hz,", len(samples), "surface points")
 
@@ -122,6 +105,7 @@ if __name__ == "__main__":
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("source", type=Path)
     cli.add_argument("output", type=Path)
+    cli.add_argument("--hall", type=Path, nargs="+", required=True, help="tables from steinway_room.py, one per seat")
     cli.add_argument("--full-surface", action="store_true")
     args = cli.parse_args()
-    prepare(args.source, args.output, 0 if args.full_surface else .010)
+    prepare(args.source, args.output, args.hall, 0 if args.full_surface else .010)

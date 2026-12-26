@@ -237,8 +237,12 @@ def render(root, out, room, positions, order, action=None, *, diffraction=False)
               "time",round(monotonic()-start,2),"s",flush=True)
 
 
-def live_field(root, board, out, room, order, *, diffraction=False):
-    """Prepare the spatial integral only. No velocity or audio enters it."""
+def live_field(root, board, out, room, order, *, receiver="rim", diffraction=False, frames=None):
+    """Prepare the spatial integral only. No velocity or audio enters it.
+
+    The live engine holds 6,000,000 weights. A longer response ends there,
+    or after `frames` samples; the energy left out is printed.
+    """
     import hashlib
     import json
     import struct
@@ -258,16 +262,19 @@ def live_field(root, board, out, room, order, *, diffraction=False):
     x, y, area = points["area"].T
     take = SimpleNamespace(model=json.loads((root/"model.json").read_text()),
                            surface=np.column_stack([x, y, np.zeros_like(x), area, points["modes"]]))
-    paths = pair(take, "rim", room, order, diffraction=diffraction)
-    frames = max(map(len, paths))
-    if frames * r * 2 > 6_000_000:
-        raise ValueError("live surface exceeds propagation budget")
+    paths = pair(take, receiver, room, order, diffraction=diffraction)
+    if len(paths) != 2:
+        raise ValueError("the live field needs a pair of receivers")
+    frames = min(max(map(len, paths)), 6_000_000//(2*r), frames or 6_000_000)
+    whole, lost = (sum(float(np.sum(np.square(path[n:], dtype="f8"))) for path in paths) for n in (0, frames))
+    print(receiver, frames/HZ, "s kept; energy left out, dB:", 10*np.log10(max(lost/whole, 1e-30)))
     weights = np.zeros((frames, r, 2), dtype="<f4")
     for channel, path in enumerate(paths):
+        path = path[:frames]
         weights[:len(path), :, channel] = path
     if np.any(weights[:64]) or not np.all(np.isfinite(weights)):
         raise ValueError("invalid pressure or arrival before the first live partition")
-    meta = np.array([HZ, *air(take), *np.ravel(MICS["rim"]), *modes[:, 0]], dtype="<f8")
+    meta = np.array([HZ, *air(take), *np.ravel(MICS[receiver]), *modes[:, 0]], dtype="<f8")
     with out.open("xb") as f:
         f.write(struct.pack("<8sII", b"FSFIELD1", r, frames))
         f.write(hashlib.sha256(raw).digest())
@@ -285,10 +292,13 @@ if __name__ == "__main__":
     p.add_argument("--action", type=Path, help="concert_action --loads directory for keybed radiation")
     p.add_argument("--diffraction", action="store_true", help="add first-order diffraction around the lid")
     p.add_argument("--live-board", type=Path, help="write a paired live field for this board using only the take's air state")
+    p.add_argument("--live-frames", type=int, help="end the live field after this many samples, to save time per block")
     a = p.parse_args()
     if a.live_board:
-        if a.action or a.positions != list(MICS):
-            p.error("the live field observes the soundboard alone at the rim")
-        live_field(a.take, a.live_board, a.out, a.room, a.order, diffraction=a.diffraction)
+        if a.live_frames is not None and a.live_frames < 64:
+            p.error("--live-frames is a count of samples, 64 or more")
+        if a.action or len(a.positions) != 1:
+            p.error("the live field observes the soundboard alone at one --positions pair")
+        live_field(a.take, a.live_board, a.out, a.room, a.order, receiver=a.positions[0], diffraction=a.diffraction, frames=a.live_frames)
     else:
         render(a.take,a.out,a.room,a.positions,a.order,a.action,diffraction=a.diffraction)

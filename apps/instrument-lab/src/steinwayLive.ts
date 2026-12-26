@@ -363,23 +363,32 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
         return data.arrayBuffer();
       };
       const field=typeof __STEINWAY_FIELD__==="boolean"&&__STEINWAY_FIELD__;
-      const [boardBytes,fieldBytes]=await Promise.all([load("concert"),field?load("rim"):undefined]);
-      return {boardBytes,...(fieldBytes?{fieldBytes}:{}),silentBankHz:resonance==="bass"?80:600};
+      const [boardBytes,fieldBytes]=await Promise.all([load("concert"),field?load("hall"):undefined]);
+      // The engine accepts a hall only at the two points it was solved for.
+      return {boardBytes,...(fieldBytes?{fieldBytes,receiversM:Array.from(new Float64Array(fieldBytes,72,6)) as
+        unknown as readonly [number,number,number,number,number,number]}:{}),silentBankHz:resonance==="bass"?80:600};
     }
-    return resonance==="bass"?{boardCoordinates:0,silentBankHz:80}:{boardCoordinates:"auto" as const};
+    return resonance==="full"?{boardCoordinates:"auto" as const}:{boardCoordinates:0,silentBankHz:80};
   }
-  void Promise.all([ctx.resume(),board()]).then(([,options])=>{
+  void Promise.all([ctx.resume(),board()]).then(async([,options])=>{
     if(signal.aborted)return;
-    return LivePianoClient.create(ctx,{
+    const start=(changed:{silentBankHz?:number}={})=>LivePianoClient.create(ctx,{
     destination:gain,baseUrl:new URL(liveBase,location.href).href,fullScalePa:32,snapshotHz:20,
-    // The same two observation points as the rim recording. When a
-    // matching field is available it includes the direct path once.
+    // Two points at the rim, without a room. A hall field brings its own
+    // two points and includes the direct path once.
     ...(concert?{receiversM:[1.82,.17,.53,1.82,.75,.53] as const,
       publishedFelt:true,scaleCsv:concertScale,allowEmbeddedFallback:!extended,
       // Allow a pedalled four-note chord to ring under both hands.
       courseModeBudget:96,reserveVoices:extended?14:10}:{}),
-    targetMs:ahead*quantum,...options
+    targetMs:ahead*quantum,...options,...changed
     });
+    const c=await start();
+    // Full resonance takes 1.4 to 1.6 times the time. Keep it only where
+    // the engine's own speed test still holds a pedalled passage: 24 keys
+    // of 96 modes. Eight held-chord passages of Op. 58 rang 2278 at most.
+    if(resonance!=="auto"||!extended||signal.aborted||(c.limit?.modes??0)>=24*96)return c;
+    c.dispose();
+    return start({silentBankHz:80});
   }).then(c=>{
     if(!c)return;
     if(signal.aborted){c.dispose();return;}
@@ -420,7 +429,7 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     for(const [note,held] of waiting)strike(note,held.silent,held.speed,held.style,held.digit);
     const response=c.info.silentBankHz;
     waiting.clear();show("Ready · "+(c.info.outputChannels===2?"Concert stereo":"Classic mono")+
-      (c.info.fieldFrames?" · Rim in recital hall":"")+
+      (c.info.fieldFrames?" · Audience row in the recital hall":"")+
       " · "+c.info.boardCoordinates+" board coordinates"+
       (response===undefined?"":" · Resonance to "+response+" Hz")+
       (c.limit?" · "+c.info.courseModeBudget+" modes per key":""));
