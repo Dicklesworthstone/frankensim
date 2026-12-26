@@ -7,7 +7,8 @@ that plays them. They are compiled into one program. A server ran it for the pie
 trumpet yourself.
 
 Nothing in the sound is recorded, sampled, equalised or corrected. The recording named on the page decided the notes, their times, how
-strongly each is played against its neighbours and how the long ones swell. It did not decide the tone, the level or the tuning.
+strongly each is played against its neighbours and how the long ones swell. It did not decide the tone, the level or the tuning, except
+in five passing notes that are named below.
 
 ## What to look for
 
@@ -107,13 +108,21 @@ at all three places, most of them by 6 ms or more, were moved. In the middle the
 half of them within 4 ms. The turn at 40.8 s has the recorded lengths: an E5 of 35 ms, an F5 of 98 ms, an E5 of 28 ms that hardly
 speaks, and the D5 it falls on.
 
+A note before a rest or a tongued note stops where the recording's does. The second to eighth harmonics are followed from the note's
+loudest 40 ms until they have fallen by 5 and by 9 dB, on both channels of the recording and on the solved take with the organ under it.
+Where the take was off to the same side of both channels, and by 18 ms or more, the stop was moved by 80 % of the difference. That was
+done twice, and 42 stops moved. For two thirds of 118 notes the 5 dB point now lies between 21 ms before the recording's and 26 ms after
+it, while the recording's own channels differ by 35 ms (rms). A rest longer than 0.1 s is usually left to the breath, which lets the note
+fade. Two notes, at 48.2 and 51.9 s, stay full to their ends in the recording. There the last column says `shut=1`: the tongue stops the
+note, and the breath waits behind it.
+
 The strengths are the player's gestures. Long notes are read from harmonics 3 to 10 of the recording. Short ones are read a second time
 between 4 and 12 kHz, where the organ lies about 8 dB under the trumpet. Each note is compared only with itself or with other notes of
-the same name, so the recording's tone and tuning do not enter. How many decibels a trumpet gains for one decibel more breath was
-measured on the solved trumpet, note by note (3 dB on A4, 6 dB on G5), and turns each reading into breath. That was measured at 13 Pa of
-breath for each hertz. At the 17.5 Pa played now a trumpet gains 2.1 to 3.3 dB, so a decibel in the list is about half of one in the
-sound. A church flattens a swell. The solved church does this to a level note by 0.42 - 2.2 exp(-t / 0.30 s) dB, t seconds after the
-onset, and that much is taken off the readings.
+the same name, so the recording's tone and tuning do not enter. (Five passing notes are the exception, see below.) How many decibels
+a trumpet gains for one decibel more breath was measured on the solved trumpet, note by note (3 dB on A4, 6 dB on G5), and turns each
+reading into breath. That was measured at 13 Pa of breath for each hertz. At the 17.5 Pa played now a trumpet gains 2.1 to 3.3 dB, so a
+decibel in the list is about half of one in the sound. A church flattens a swell. The solved church does this to a level note by
+0.42 - 2.2 exp(-t / 0.30 s) dB, t seconds after the onset, and that much is taken off the readings.
 
 A note of 50 to 120 ms ends before the church has filled, so ten quick notes of the opening call, from F4 to D5, are blown harder than
 that reading says, by 0.2 to 3.8 dB. Each gets what its loudest 12 ms lacked below 2.5 kHz beside the recording's, both weighed against
@@ -139,7 +148,14 @@ the same way, from start to stop, and 22 notes were moved once more. The accents
 
 A trumpet that is blown harder sounds brighter, so the tone also tells how hard a note was blown. From 47 s on, the breath of 20 single
 notes follows how bright each one is in the recording beside other notes of its name. The same was tried before 47 s and dropped,
-because the AI models that listened put it behind.
+because the AI models that listened put it behind. Between 47 and 60 s the weights of 13 notes and the tongue's release before 12 were
+then read once more by the ways above.
+
+Quick notes that only lead to the next one are touched and not played out, and the trumpeter's lips do not climb all the way to them.
+Five such notes, at 4.8, 4.9, 5.9, 40.9 and 71.1 s, were solved in their places with several strengths and with lips a little slack for
+them. Kept was what comes nearest to the recorded note in pitch and in the weight of its fourth to eighth harmonics. So for these five
+the recording's pitch and brightness do enter, as the measure of how little the player gives them. Two of them have slacker lips now, by
+12 and 22 cents, and one has lips 6 cents tighter.
 
 The last column comes from practice. The player starts a note at its own place in the piece, after the notes before it, with other
 settings each time: a stronger or longer push of breath (`puff`, a part of the note's breath, and `back`, seconds), another tension of
@@ -225,7 +241,7 @@ church. The bell is 1.5 m above the boards and 8 m from the wall behind the plat
 towards the floor. Its beam is the field of the solved bell in open air. A trumpet sends its high harmonics straight ahead, so a listener
 to the side hears a darker trumpet and less of each tongue stroke.
 
-The page opens beside the player: two microphones 1.7 m from the bell and 1.7 m above the boards, 81 degrees off its axis, on the side of
+The page opens beside the player: two microphones 1.5 m from the bell and 1.7 m above the boards, 91 degrees off its axis, on the side of
 the nave. A second pair stands 1.8 m from the bell and 38 degrees off its axis. A third stands 4.2 m straight ahead and 2.0 m high, a
 little above the beam. The fourth lies 10 m down the nave, also to the side.
 
@@ -245,17 +261,24 @@ of 13 by 34 by 12 m, and played with a quarter less breath. The places are 1.7 m
 | 2.2 m, 70 degrees, 2.2 m high | 25 of 72 |
 | player facing across the church: 2.0 m, 75 degrees | 42 of 72 |
 | 1.5 m, 90 degrees | 48 of 72 |
-| 1.7 m, 80 degrees (where the page opens) | 51 of 63 |
+| 1.7 m, 80 degrees | 51 of 63 |
 
 The two places at 1.5 m and 45 degrees and at 1.8 m were heard with 16 Pa of breath for each hertz, the others with 17.5, and the note
 list was corrected twice on the way down the table. So the rows compare a place and a performance together. In the last comparison one
-of the eight listeners received no sound. The page opens at the last place, because it won most often and because its long notes were not
-marked worse than the measure's.
+of the eight listeners received no sound.
 
-Two readings agree with that choice. The solved instrument alone, in a dead room, barely shimmers: the slow beating of a held note's
-fourth to sixth harmonic comes from the church, and a listener beside the player gets enough of it. And just before the next note a short
+The last two places were later set against each other with one and the same performance. The one at 1.5 m was put nearer to the recording
+in 51 of 72 comparisons, and the page opens there. What can be read of the difference comes from the boards. Their echo reaches the
+microphones a few milliseconds after the straight sound and strengthens some harmonics while it weakens others, so two notes blown alike
+come out with different colours. The church changes the weight of the fourth to eighth harmonics from note to note by 2.0 dB at 1.7 m and
+by 1.5 dB at 1.5 m (rms, each sound's own middle value taken off). With the boards' echo left out it is 1.2 and 1.4 dB. Set against the
+recording, note by note, that weight strays by 3.7 dB at 1.7 m and by 2.8 dB at 1.5 m. The recording's own two channels differ by 2.6 dB.
+The first three harmonics do not gain by the move: they stray by 1.9 dB instead of 1.6.
+
+Two readings agree with a listener beside the player. The solved instrument alone, in a dead room, barely shimmers: the slow beating of a
+held note's fourth to sixth harmonic comes from the church, and a listener there gets enough of it. And just before the next note a short
 note of the opening call has fallen by 16.2, 14.0, 9.9 and 10.6 dB in the recording, in four bands from 300 Hz to 8 kHz. Beside the
-player it falls by 11.9, 12.8, 10.5 and 7.9 dB. The seat straight ahead gives 6.5, 10.2, 12.5 and 17.5.
+player it falls by 12.8, 12.6, 11.3 and 6.7 dB. The seat straight ahead gives 7.1, 9.4, 13.1 and 17.7.
 
 The times, strengths and tongue strokes in the note list were first read in a smaller church of the same kind.
 
@@ -277,7 +300,7 @@ gain, so the seat down the nave is much quieter.
 
 | Seat | 250 Hz | 1 kHz | 4 kHz | First 5 ms under the rest |
 |---|---|---|---|---|
-| To the side, 1.7 m (where the page opens) | 4.2 and 4.3 s | 3.0 s | 2.0 and 2.1 s | 0.4 and −0.4 dB |
+| To the side, 1.5 m (where the page opens) | 3.9 and 4.2 s | 2.9 s | 2.1 and 2.0 s | 0.0 and −0.9 dB |
 | Close by, 1.8 m | 3.7 and 4.3 s | 3.0 and 2.8 s | 2.0 and 1.9 s | −3.0 and −4.9 dB |
 | In front, 4.2 m | 3.0 and 2.2 s | 3.1 and 3.0 s | 2.1 s | −2.9 dB |
 | In the nave, 10 m | 4.1 s | 3.1 s | 2.0 and 2.1 s | 13.1 dB |

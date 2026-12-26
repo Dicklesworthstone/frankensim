@@ -72,6 +72,17 @@ class Orders(unittest.TestCase):
                 between = (self.t >= n["stop"] - 0.02) & (self.t <= m["release"])
                 self.assertGreater(self.courses[between, 1].max(), 0.98, m["on"])
 
+    def test_a_note_that_the_tongue_stops_keeps_its_breath_through_the_rest(self):
+        stopped = [n for n in self.timed if n.get("shut")]
+        self.assertTrue(stopped)
+        without = [{k: v for k, v in n.items() if k != "shut"} for n in self.notes]
+        _, faded, _ = player.play(without, SECONDS)
+        for n in stopped:
+            self.assertGreater(n["room"], player.BREATH_ENDS, "a shorter rest is the tongue's anyway")
+            self.assertGreater(self.at(n["stop"] + 0.005, 1), 0.98, n["on"])
+            self.assertGreater(self.at(n["stop"], 0), 0.8 * self.at((n["on"] + n["stop"]) / 2, 0), n["on"])
+            self.assertLess(np.interp(n["stop"], self.t, faded[:, 0]), 0.6 * self.at(n["stop"], 0), n["on"])
+
     def test_the_tongue_is_asked_to_move_as_fast_as_players_tongues_do(self):
         # The gap over it is 5.5 mm when it is down. Horn players' tongue tips cover some 15 mm in 60 ms,
         # 25 cm/s (Iltis and others 2015). In the middle of an eased stroke the speed is 1.88 times its mean.

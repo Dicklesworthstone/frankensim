@@ -82,9 +82,9 @@ HELD = 0.45                # s from which a note counts as held
 # this many s (the second where the list holds the note's swell), and is gone
 # this many s after the written end.
 LET, LET_S, LET_READ_S, GONE_S = 0.40, 0.22, 0.16, 0.060
-# s of silence from which the breath and not the tongue ends a note, and s from
-# which the player draws breath: with this suction in Pa in a hurry, and with
-# less of it where there is a second for it.
+# s of silence from which the breath and not the tongue ends a note, unless the
+# list says shut=1, and s from which the player draws breath: with this suction
+# in Pa in a hurry, and with less of it where there is a second for it.
 BREATH_ENDS, BREATHE, DRAW, CALM = 0.10, 0.28, 2200.0, 990.0
 # s of a rest long enough to breathe through the nose, and s in which the last
 # full breath before the entry is taken.
@@ -214,7 +214,7 @@ def read(path):
                 note[key] = [tuple(map(float, q.split(":"))) for q in value.split(";")]
             elif key in ("puff", "early", "near", "aim", "back"):
                 note[key] = float(value)
-            elif key == "ahead":
+            elif key in ("ahead", "shut"):
                 note[key] = int(value)
             else:
                 raise ValueError(f"{path}: {key}")
@@ -362,7 +362,9 @@ def breath_and_tongue(t, notes):
         rise = max(0.014, min(0.055, n["release"] - 0.002 - lo)) if n["tongued"] else 0.024
         breath += (n["force"] * shaped(t, n) - breath) * ease(t, lo, lo + rise)
         shut, tongue = None, stroke(n)
-        if n["room"] > BREATH_ENDS:
+        # Where the list says shut=1 the tongue ends the note, however long the
+        # rest, and the breath waits behind it.
+        if n["room"] > BREATH_ENDS and not (m and n.get("shut")):
             gone = min(GONE_S, 0.4 * (m["release"] - n["stop"] if m else 9.0))
             fall = min(LET_READ_S if n["swell"] else LET_S, LET * (n["stop"] - n["on"]))
             keep = 0.0 if n["room"] > 0.45 else 0.18
