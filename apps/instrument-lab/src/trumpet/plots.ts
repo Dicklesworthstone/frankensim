@@ -328,9 +328,9 @@ export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore
   for(const g of [1,-1])line(c,ink.metal,3,()=>draw(g));
   // A seat too far to be shown stands at the edge, in its direction from the bell, with an arrow and its name beside it.
   for(const z of seats){
-    const C=cos(z.angle),S=sin(z.angle),r=min(z.r,(w-24-x0)/max(C*k,1e-6),(h-18-y0)/max(S*k,1e-6)),out=z.r>r*1.02,x=x0+r*C*k,y=y0+r*S*k,below=out&&S>.7,right=!below&&x+60>w;
+    const C=cos(z.angle),S=sin(z.angle),r=min(z.r,(w-24-x0)/max(C*k,1e-6),(h-18-y0)/max(S*k,1e-6)),out=z.r>r*1.02,x=x0+r*C*k,y=y0+r*S*k,below=out&&S>.7,right=!below&&x+60>w,left=!below&&x<48;
     c.beginPath();c.arc(x,y,6,0,TAU);c.fillStyle=z.on?ink.brass:"#17121acc";c.fill();line(c,ink.brass,1.6,()=>c.arc(x,y,6,0,TAU));
-    c.shadowColor="#120d15";c.shadowBlur=5;text(c,z.name+(below?" ↓":out?" →":""),below?x+13:right?x+8:x,below?y+4:y-13,ink.text,12,below?"left":right?"right":"center");c.shadowBlur=0;
+    c.shadowColor="#120d15";c.shadowBlur=5;text(c,z.name+(below?" ↓":out?" →":""),below?x+13:right?x+8:left?x-6:x,below?y+4:y-13,ink.text,12,below||left?"left":right?"right":"center");c.shadowBlur=0;
   }
   const ruler=.5*k;line(c,ink.text,1.5,()=>{c.moveTo(w-24-ruler,h-22);c.lineTo(w-24,h-22);});text(c,"50 cm",w-24-ruler/2,h-33,ink.text,11,"center");
   return top;

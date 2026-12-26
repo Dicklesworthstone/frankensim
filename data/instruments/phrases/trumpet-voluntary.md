@@ -241,9 +241,9 @@ church. The bell is 1.5 m above the boards and 8 m from the wall behind the plat
 towards the floor. Its beam is the field of the solved bell in open air. A trumpet sends its high harmonics straight ahead, so a listener
 to the side hears a darker trumpet and less of each tongue stroke.
 
-The page opens beside the player: two microphones 1.5 m from the bell and 1.7 m above the boards, 91 degrees off its axis, on the side of
-the nave. A second pair stands 1.8 m from the bell and 38 degrees off its axis. A third stands 4.2 m straight ahead and 2.0 m high, a
-little above the beam. The fourth lies 10 m down the nave, also to the side.
+The page opens beside the player: two microphones 1.5 m from the bell and 1.7 m above the boards, on the side of the nave and a little
+behind the bell, 106 degrees off its axis. A second pair stands 1.8 m from the bell and 38 degrees off its axis. A third stands 4.2 m
+straight ahead and 2.0 m high, a little above the beam. The fourth lies 10 m down the nave, also to the side.
 
 The size of the church and the place of the listener are choices, made among declared rooms and places. AI models that can hear chose
 between two versions at a time by their nearness to the recording, without knowing which was which. The recording's organ was laid under
@@ -268,17 +268,29 @@ list was corrected twice on the way down the table. So the rows compare a place 
 of the eight listeners received no sound.
 
 The last two places were later set against each other with one and the same performance. The one at 1.5 m was put nearer to the recording
-in 51 of 72 comparisons, and the page opens there. What can be read of the difference comes from the boards. Their echo reaches the
-microphones a few milliseconds after the straight sound and strengthens some harmonics while it weakens others, so two notes blown alike
-come out with different colours. The church changes the weight of the fourth to eighth harmonics from note to note by 2.0 dB at 1.7 m and
-by 1.5 dB at 1.5 m (rms, each sound's own middle value taken off). With the boards' echo left out it is 1.2 and 1.4 dB. Set against the
-recording, note by note, that weight strays by 3.7 dB at 1.7 m and by 2.8 dB at 1.5 m. The recording's own two channels differ by 2.6 dB.
-The first three harmonics do not gain by the move: they stray by 1.9 dB instead of 1.6.
+in 51 of 72 comparisons. Then it was itself the measure for places around it, again with one performance for all:
+
+| Place set against 1.5 m, 90 degrees | Put nearer to the recording |
+|---|---|
+| 1.35 m, 75 degrees | 11 of 63 |
+| 1.35 m, 90 degrees | 20 of 72 |
+| 2.0 m, 105 degrees | 35 of 72 |
+| 2.0 m, 120 degrees | 23 of 63 |
+| 1.5 m, 120 degrees | 42 of 72 |
+| 1.5 m, 105 degrees | 47 of 72, and 10 of 16 in the first seven seconds alone |
+
+The page opens at the last of these. No reading made here says why it is preferred to 90 degrees. What can be read of the step from 1.7 m
+to 1.5 m comes from the boards. Their echo reaches the microphones a few milliseconds after the straight sound and strengthens some
+harmonics while it weakens others, so two notes blown alike come out with different colours. The church changes the weight of the fourth
+to eighth harmonics from note to note by 2.0 dB at 1.7 m and by 1.5 dB at 1.5 m (rms, each sound's own middle value taken off). With the
+boards' echo left out it is 1.2 and 1.4 dB. Set against the recording, note by note, that weight strays by 3.7 dB at 1.7 m and by 2.8 dB
+at 1.5 m. The recording's own two channels differ by 2.6 dB. The first three harmonics do not gain by the step: they stray by 1.9 dB
+instead of 1.6.
 
 Two readings agree with a listener beside the player. The solved instrument alone, in a dead room, barely shimmers: the slow beating of a
 held note's fourth to sixth harmonic comes from the church, and a listener there gets enough of it. And just before the next note a short
 note of the opening call has fallen by 16.2, 14.0, 9.9 and 10.6 dB in the recording, in four bands from 300 Hz to 8 kHz. Beside the
-player it falls by 12.8, 12.6, 11.3 and 6.7 dB. The seat straight ahead gives 7.1, 9.4, 13.1 and 17.7.
+player it falls by 12.6, 13.0, 11.4 and 5.3 dB. The seat straight ahead gives 7.1, 9.4, 13.1 and 17.7.
 
 The times, strengths and tongue strokes in the note list were first read in a smaller church of the same kind.
 
@@ -300,7 +312,7 @@ gain, so the seat down the nave is much quieter.
 
 | Seat | 250 Hz | 1 kHz | 4 kHz | First 5 ms under the rest |
 |---|---|---|---|---|
-| To the side, 1.5 m (where the page opens) | 3.9 and 4.2 s | 2.9 s | 2.1 and 2.0 s | 0.0 and −0.9 dB |
+| To the side, 1.5 m (where the page opens) | 4.1 and 4.0 s | 3.0 s | 2.0 s | 0.2 and 0.0 dB |
 | Close by, 1.8 m | 3.7 and 4.3 s | 3.0 and 2.8 s | 2.0 and 1.9 s | −3.0 and −4.9 dB |
 | In front, 4.2 m | 3.0 and 2.2 s | 3.1 and 3.0 s | 2.1 s | −2.9 dB |
 | In the nave, 10 m | 4.1 s | 3.1 s | 2.0 and 2.1 s | 13.1 dB |
