@@ -133,7 +133,7 @@ SLUR = (0.008, 0.050)      # s by which their glide in a slur comes early, and l
 # One embouchure for both notes of a shake, Hz, leaning this much to each; s
 # the lean takes, and by which it comes before the finger. Meanwhile the gap,
 # the breath and the lips' moving mass are these times a note's own.
-SHAKE, GIVE, SWING = 563.0, 0.045, (0.030, 0.010)
+SHAKE, GIVE, SWING = 571.0, 0.030, (0.030, 0.010)
 SHAKE_GAP, SHAKE_BREATH, SHAKE_MASS = 0.45, 1.2, 1.3
 ONE_BREATH = 0.06          # s over which the breath of a shake is one
 
@@ -152,6 +152,12 @@ SPREAD = 0.001             # s by which the way down is ordered before the way u
 UNSTEADY = 0.04
 HEARD = 0.12               # of the lips' wander is left: the player hears the rest and corrects it
 JAW = 4.0                  # the jaw's wander, in units of its vibrato
+# Nor do lips repeat themselves exactly. In healthy brass players one period of a
+# held note differs from the next by 0.4 % (median, Morris et al. 2018). Lips told
+# the same thing each time come to 0.1 % here. So their own pitch is uneven by
+# this much, rms, between these rates in Hz: fitted to give the solved notes that
+# 0.4 %. The band is a choice.
+UNEVEN, RATES = 0.0055, (15.0, 240.0)
 SEED = 1700
 # Cents either way of a vibrato that the list does not hold, and the swing at
 # the bell over the one that is left in the church.
@@ -226,9 +232,9 @@ def swell(t, note):
     return PchipInterpolator([x[0] - 9, *x, x[-1] + 9], [v[0], *v, v[-1]])(inside)
 
 
-def wander(n, who):
+def wander(n, who, rates=(0.5, 4.0)):
     """A muscle wandering about the force asked for, rms 1, each millisecond."""
-    band = butter(2, [0.5, 4.0], "band", fs=1000, output="sos")
+    band = butter(2, rates, "band", fs=1000, output="sos")
     course = sosfilt(band, np.random.default_rng(SEED + who).standard_normal(95_000))
     return (course / course[5000:].std())[5000:5000 + n]
 
@@ -482,7 +488,7 @@ def play(notes, seconds, metal="brass"):
     pitch, gap, mass, reach = lips(t, notes)
 
     breath *= 1 + UNSTEADY * unwritten(wander(len(t), 1), t, notes)
-    pitch *= 1 + HEARD * UNSTEADY * wander(len(t), 2)
+    pitch *= 1 + HEARD * UNSTEADY * wander(len(t), 2) + UNEVEN * wander(len(t), 4, RATES)
     beat = vibrato(t, notes) + JAW * UNSTEADY * wander(len(t), 3)
     bend, follow = np.full_like(t, 2.4), np.zeros_like(t)
     for n in notes:

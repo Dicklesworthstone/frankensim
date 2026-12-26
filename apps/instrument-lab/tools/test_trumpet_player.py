@@ -3,6 +3,7 @@ from pathlib import Path
 import unittest
 
 import numpy as np
+from scipy.signal import butter, sosfiltfilt
 
 import trumpet_player as player
 
@@ -94,12 +95,24 @@ class Orders(unittest.TestCase):
         lips = np.sqrt(self.courses[:, 5] / self.courses[:, 4]) / (2 * np.pi)
         shakes = [n for n in self.timed if n["how"] == "R" and n["stop"] - n["on"] < 0.1]
         self.assertGreater(len(shakes), 20)
-        # The notes are 200 cents apart. The lips lean towards each by about 76 cents, and wander.
+        # The notes are 200 cents apart. The lips lean towards each by a quarter of that, and wander.
+        leans = []
         for n in shakes:
-            here = np.interp((n["on"] + n["stop"]) / 2, self.t, lips)
-            cents = 1200 * np.log2(here / player.SHAKE) * (1 if n["name"] == "D5" else -1)
-            self.assertGreater(cents, 40, n["on"])
-            self.assertLess(cents, 115, n["on"])
+            edge = (n["stop"] - n["on"]) / 4
+            here = lips[(self.t > n["on"] + edge) & (self.t < n["stop"] - edge)].mean()
+            leans.append(1200 * np.log2(here / player.SHAKE) * (1 if n["name"] == "D5" else -1))
+            self.assertGreater(leans[-1], 10, n["on"])
+            self.assertLess(leans[-1], 95, n["on"])
+        self.assertAlmostEqual(np.mean(leans), 1200 * np.log2(1 + player.GIVE), delta=5)
+
+    def test_lips_in_a_held_note_are_as_uneven_as_the_player_says(self):
+        lips = np.log(self.courses[:, 5] / self.courses[:, 4]) / 2
+        quick = sosfiltfilt(butter(2, player.RATES[0], "high", fs=1000, output="sos"), lips)
+        held = [n for n in self.timed if n["stop"] - n["on"] > 0.7 and n["how"] != "R"]
+        self.assertGreater(len(held), 10)
+        for n in held:
+            inside = (self.t > n["on"] + 0.2) & (self.t < n["stop"] - 0.1)
+            self.assertAlmostEqual(quick[inside].std() / player.UNEVEN, 1, delta=0.15, msg=n["on"])
 
     def test_the_wandering_of_the_breath_leaves_the_strengths_that_were_read(self):
         drift = player.unwritten(player.wander(len(self.t), 1), self.t, self.timed)

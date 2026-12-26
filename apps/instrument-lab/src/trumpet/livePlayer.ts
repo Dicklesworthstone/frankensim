@@ -76,6 +76,7 @@ const SLUR_AIR = .55              // part of its breath a slur keeps while the l
 // trumpet, and the breath that gives way against it, so that the sound does not brighten as the pitch climbs.
 const SWAY = .04, YIELD = 1.3
 const UNSTEADY = .02, HEARD = .24, WANDER = 3  // no muscle holds a force still, Dideriksen and others
+const UNEVEN = .0055             // nor do lips repeat themselves exactly: their own pitch, between 15 and 240 Hz, as in the recital's player
 
 /** 0 before a, 1 after b, smooth between, as limbs start and stop. */
 function ease(t: number, a: number, b: number) {
@@ -99,11 +100,12 @@ class Hold {
   }
 }
 
-/** Slow unevenness of a muscle, rms 1, between half and four cycles a second. */
-function wander(seed: number) {
-  const parts = Array.from({ length: 7 }, (_, i) => {
+/** Unevenness of a muscle, rms 1. Slow: between half and four cycles a second. Quick: 15 to 240, evenly spread. */
+function wander(seed: number, quick = false) {
+  const length = quick ? 32 : 7, parts = Array.from({ length }, (_, i) => {
     const r = (k: number) => { const x = Math.sin(seed * 91.7 + i * 47.3 + k * 13.1) * 43758.5453; return x - Math.floor(x) }
-    return { f: .5 * 8 ** ((i + .2 + .6 * r(1)) / 7), p: 2 * Math.PI * r(2) }
+    const x = (i + .2 + .6 * r(1)) / length
+    return { f: quick ? 15 + 225 * x : .5 * 8 ** x, p: 2 * Math.PI * r(2) }
   })
   return (t: number) => parts.reduce((s, q) => s + Math.sin(2 * Math.PI * q.f * t / RATE + q.p), 0) * Math.sqrt(2 / parts.length)
 }
@@ -140,7 +142,7 @@ export class LivePlayer {
   private ended = 0
   private drawing = false
   private lungs = 1
-  private still = [wander(1), wander(2), wander(3)] as const
+  private still = [wander(1), wander(2), wander(3), wander(4, true)] as const
 
   /** Every order takes effect at its own audio frame. One that is already past happens now. */
   tell(event: Event) {
@@ -249,7 +251,7 @@ export class LivePlayer {
     if (this.drawing && (on || this.lungs > .98)) this.drawing = false
     const grow = on ? ease(t, this.since + ms(120), this.since + ms(420)) : 0
     const beat = this.vibrato * 1.6 * grow * Math.sin(2 * Math.PI * 4.4 * (t - this.since) / RATE) + (on ? WANDER * UNSTEADY * this.still[2](t) : 0)
-    const lips = this.lips.at(t) * 2 ** (this.bend / 12) * (1 + SWAY * beat + HEARD * UNSTEADY * this.still[1](t))
+    const lips = this.lips.at(t) * 2 ** (this.bend / 12) * (1 + SWAY * beat + HEARD * UNSTEADY * this.still[1](t) + UNEVEN * this.still[3](t))
     const mass = this.mass.at(t)
     const effort = this.drawing ? -2200 : this.breath.at(t) * (1 + UNSTEADY * this.still[0](t) - YIELD * SWAY * beat)
     out.push(count, effort, this.drawing ? 0 : 1 - this.gate.at(t), 0, GLOTTIS, mass, mass * (2 * Math.PI * lips) ** 2,

@@ -111,19 +111,20 @@ test("G2 · the flow at the lips and at the rim follows from the stored pressure
   const x = chain.map(q => q.x / 1000), area = chain.map(q => Math.PI * (radiusAt(bore.chain, q.x) / 1000) ** 2);
   // 6.6 to 7.5 s: a held B flat 4 with no valve down. The rim's flow is met in size and moment. The jet leaves out what the lips push themselves.
   // The film keeps 8 bits. A step of one bit, evenly spread, leaves 1 / sqrt(3 * phases) of a bit in a harmonic; splitWaves carries that to the rim, and the weak fifth harmonic scatters with it.
-  // What rounding accounts for is taken off the whole note's error, and a single moment may miss by twice its own rounding more. A rim flow 12 % too large must fail.
-  const rows = [], rms = v => Math.sqrt(v.reduce((s, a) => s + a * a, 0) / v.length); for (let row = Math.round(6.6 / step); row <= Math.round(7.5 / step); row++) rows.push(row);
+  // The lips' periods are not all alike, and the wave relation holds for a tone that repeats. A wrong flow stays in the mean over the note, and what differs from period to period does not.
+  // So the mean ratio of the two flows is held to 7 %. A single moment may miss by 10 %, by 2 % more for each harmonic (a shift in time turns the fifth five times as far as the first), and by twice its own rounding. A rim flow 12 % too large must fail.
+  const rows = []; for (let row = Math.round(6.6 / step); row <= Math.round(7.5 / step); row++) rows.push(row);
   let caught = 0;
   for (let n = 1; n <= 5; n++) {
-    const off = [], jet = [], bit = [], wrong = [];
+    const off = [], jet = [], bit = [], mean = [0, 0];
     for (const row of rows) {
       const head = k => b.readFloatLE(8 + 4 * (row * w + k)), series = f => Array.from({ length: phases }, (_, j) => f(row * phases + j)), stored = k => harmonic(series(j => 1e-6 * head(4 + k) * b.readInt8(tip + j * fields + k)), n);
       const split = p => splitWaves(x, area, p, n * 48000 / head(1), { density: 1.17, speed: 347.5 }).flow, flow = split(chain.map(q => harmonic(series(j => head(2) * reach[q.i] * b.readInt8(air + j * places.length + q.i)), n)));
-      const rim = stored(5), end = flow.at(-1), miss = by => Math.hypot(end[0] - by * rim[0], end[1] - by * rim[1]) / (by * size(rim)); off.push(miss(1)); wrong.push(miss(1.12)); jet.push(Math.abs(size(flow[0]) / size(stored(4)) - 1));
+      const rim = stored(5), end = flow.at(-1), s = size(rim) ** 2, ratio = [(end[0] * rim[0] + end[1] * rim[1]) / s, (end[1] * rim[0] - end[0] * rim[1]) / s]; off.push(Math.hypot(ratio[0] - 1, ratio[1])); mean[0] += ratio[0] / rows.length; mean[1] += ratio[1] / rows.length; jet.push(Math.abs(size(flow[0]) / size(stored(4)) - 1));
       bit.push(Math.hypot(...chain.map((q, j) => head(2) * reach[q.i] * size(split(chain.map((_, i) => [i === j ? 1 : 0, 0])).at(-1)))) / Math.sqrt(3 * phases) / size(rim));
     }
-    const left = v => Math.sqrt(Math.max(0, rms(v) ** 2 - rms(bit) ** 2));
-    assert.ok(left(off) < .08, `harmonic ${n}: ${left(off)}`); off.forEach((v, i) => assert.ok(v < .1 + 2 * bit[i], `harmonic ${n} at ${rows[i] * step} s: ${v}, rounding ${bit[i]}`)); caught += left(wrong) > .08;
+    const miss = by => Math.hypot(mean[0] / by - 1, mean[1] / by);
+    assert.ok(miss(1) < .07, `harmonic ${n}: ${miss(1)}`); off.forEach((v, i) => assert.ok(v < .1 + .02 * n + 2 * bit[i], `harmonic ${n} at ${rows[i] * step} s: ${v}, rounding ${bit[i]}`)); caught += miss(1.12) > .07;
     if (n === 1) assert.ok(Math.max(...jet) < .15, `jet: ${Math.max(...jet)}`);
   }
   assert.ok(caught >= 4, `a rim flow 12 % too large is seen in ${caught} of 5 harmonics`);
@@ -220,14 +221,16 @@ test("G4 · a page that does not come is asked for again after a rest, not with 
     moving: { seconds: 4, control: .004, pages: [right ? sha(page) : sha(limbs)] }, body: { step: .004, columns: [["left", "l"]], scale: [1], page: sha(limbs) } });
   const pages = new Pages("./silver/", take(true), e => failed.push(e), () => came++);
   const pictures = async count => { for (let i = 0; i < count; i++) { pages.want(0, false); pages.wantBody(); await new Promise(setImmediate); now += 16; } };
+  // A page is hashed on another thread, which a busy machine lets wait.
+  const until = async there => { for (let i = 0; i < 500 && !there(); i++) await new Promise(done => setTimeout(done, 10)); };
   await pictures(100);
   assert.deepEqual(asked, ["./silver/m0.gz", "./silver/body.gz"]); assert.equal(failed.length, 2);
   await pictures(50);
   assert.equal(asked.length, 4, "after two seconds once more"); assert.equal(pages.controls(0), undefined); assert.equal(came, 0);
-  away = false; await pictures(130); await new Promise(done => setTimeout(done, 20));
+  away = false; await pictures(130); await until(() => came === 2);
   assert.equal(asked.length, 6); assert.equal(came, 2); assert.equal(pages.controls(0)[0], 7); assert.equal(pages.body(0)[0], 0); assert.equal(pages.revision, 2);
   // Bytes of another build are refused, and the page can tell that from a lost connection.
-  const other = new Pages("./silver/", take(false), e => failed.push(e)); other.want(0, false); await new Promise(done => setTimeout(done, 20));
+  const other = new Pages("./silver/", take(false), e => failed.push(e)); other.want(0, false); const before = failed.length; await until(() => failed.length > before);
   assert.ok(failed.at(-1) instanceof Outdated); assert.ok(!(failed[0] instanceof Outdated)); assert.equal(other.controls(0), undefined);
 });
 
