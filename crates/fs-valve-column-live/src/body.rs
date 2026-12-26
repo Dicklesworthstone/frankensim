@@ -23,8 +23,8 @@ pub const TRUNK: usize = 11;
 /// Values of [`Body::observe`] for each finger.
 pub const DIGIT: usize = 6;
 
-/// Greatest mouth pressure at full lungs `[Pa]`: 233 cm of water, the mean
-/// of men of 20 to 54 years (Black and Hyatt 1969).
+/// Greatest mouth pressure at full lungs `[Pa]`: 233 cm of water. Trumpet
+/// players reach 234.6 +- 53.9 (Fiz and others 1993, Chest 104, 1203).
 const STRENGTH_PA: f64 = 22_800.0;
 /// Open area `[m^2]` and resistance `[Pa s/m^3]` of a nose (estimates).
 const NOSE_M2: f64 = 2.0e-4;
