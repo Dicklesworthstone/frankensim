@@ -6,6 +6,8 @@
 //! corners of the mouth. The drive at the valve never runs backwards.
 //! Optional --posture sets tongue clearance (mm), cheek effort (0..1 or
 //! fixed) and respiratory response (ms, or distal to spend air at the reed).
+//! With --raise a finger that has nothing to press is carried clear of its
+//! key and is back before the score wants it.
 //! Append --wall wood or --wall gold to load the turned body independently
 //! of the reed. Leave the socket rigid where the staple lines the bore.
 use fs_wind_live::{CELLS, SAMPLE_RATE, Setup, Voice, profile};
@@ -21,6 +23,35 @@ fn write_row(out: &mut impl Write, row: &[f64]) -> io::Result<()> {
         out.write_all(&v.to_le_bytes())?;
     }
     Ok(())
+}
+
+/// Clearance (m) of each finger in every row, given the frames of the row
+/// and the digits it leaves free. A long wait lifts a finger 8 mm, a short
+/// one less, by 40 mm for each second beyond the first tenth, and it is
+/// back 0.15 s before its next key. All assumed: no measured height of a
+/// woodwind player's fingers was found. The little fingers stay with their
+/// clusters and the thumb with the octave key.
+#[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+fn waiting(rows: &[(usize, [bool; 9])]) -> Vec<[f64; 9]> {
+    let rate = SAMPLE_RATE as f64;
+    let mut out = vec![[0.; 9]; rows.len()];
+    for finger in 0..6 {
+        let mut k = 0;
+        while k < rows.len() {
+            let run = rows[k..].iter().take_while(|r| r.1[finger]).count();
+            let total: usize = rows[k..k + run].iter().map(|r| r.0).sum();
+            let height = (0.04 * (total as f64 / rate - 0.1)).clamp(0., 0.008);
+            let mut left = total as f64 / rate;
+            for i in k..k + run {
+                if left > 0.15 {
+                    out[i][finger] = height;
+                }
+                left -= rows[i].0 as f64 / rate;
+            }
+            k += run + 1;
+        }
+    }
+    out
 }
 
 fn main() -> io::Result<()> {
@@ -41,12 +72,16 @@ fn main() -> io::Result<()> {
         }
         _ => (args, None),
     };
+    let (args, raise) = match args {
+        [args @ .., flag] if flag == "--raise" => (args, true),
+        _ => (args, false),
+    };
     let corners = args.len() == 5 && args[4] == "--intake";
     let contacts =
         (args.len() == 4 || corners) && args[3] == "--player" && !cfg!(target_arch = "wasm32");
-    if (!contacts && (args.len() != 3 || posture.is_some())) || CELLS != 304 {
+    if (!contacts && (args.len() != 3 || posture.is_some() || raise)) || CELLS != 304 {
         return Err(io::Error::other(
-            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split|scraped NEW_FILE [--player [--intake] [--posture GAP_MM EFFORT|fixed RESPONSE_MS|distal]] [--wall wood|gold] < gestures",
+            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked|split|scraped NEW_FILE [--player [--intake] [--raise] [--posture GAP_MM EFFORT|fixed RESPONSE_MS|distal]] [--wall wood|gold] < gestures",
         ));
     }
     let (variant, description) = match args[1].as_str() {
@@ -168,8 +203,27 @@ fn main() -> io::Result<()> {
     let mut fields = Vec::new();
     let mut work = Vec::new();
     let mut powers = [0.; 3];
-    for line in io::stdin().lock().lines() {
-        let line = line?;
+    let score: Vec<String> = io::stdin().lock().lines().collect::<io::Result<_>>()?;
+    #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
+    let heights = if raise {
+        let (body, _) = player.as_ref().unwrap();
+        let rows: Option<Vec<_>> = score
+            .iter()
+            .map(|line| {
+                let mut at = line.split_whitespace();
+                let (count, pads) = (at.next()?.parse().ok()?, at.next()?.parse().ok()?);
+                let shade = match at.nth(4) {
+                    Some(hole) => Some((hole.parse().ok()?, at.next()?.parse().ok()?)),
+                    None => None,
+                };
+                Some((count, body.free(pads, shade)))
+            })
+            .collect();
+        waiting(&rows.ok_or_else(|| io::Error::other("invalid gesture"))?)
+    } else {
+        Vec::new()
+    };
+    for (row, line) in score.iter().enumerate() {
         let mut values = line.split_whitespace();
         let invalid = || io::Error::other(format!("invalid gesture at frame {frame}"));
         let count: usize = values
@@ -231,6 +285,9 @@ fn main() -> io::Result<()> {
         #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]
         if let Some((body, _)) = &mut player {
             body.command(&voice);
+            if let Some(&clearance) = heights.get(row) {
+                body.raise(clearance);
+            }
         }
         for _ in 0..count {
             #[cfg(all(feature = "fine-grid", not(target_arch = "wasm32")))]

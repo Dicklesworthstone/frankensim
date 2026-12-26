@@ -1,7 +1,10 @@
 //! Fingertips on spring-return buttons. The player asks for key positions.
 //! Only mechanical travel opens the corresponding branches of the bore.
 use super::{SAMPLE_RATE, Voice};
-use fs_biomech::{flexion::Press, pulp::Relaxing};
+use fs_biomech::{
+    flexion::{Press, TravelLimits},
+    pulp::Relaxing,
+};
 use fs_control::actuators::muscle::MuscleDynParams;
 
 // Match the shared touch player's 4 kHz contact step. Average neural
@@ -9,6 +12,15 @@ use fs_control::actuators::muscle::MuscleDynParams;
 const STRIDE: usize = SAMPLE_RATE / 4000;
 const STEP: f64 = STRIDE as f64 / SAMPLE_RATE as f64;
 type Posture = [f64; 5];
+
+/// Highest that a waiting finger goes (m). It and the pace are assumed.
+const REACH: f64 = 0.012;
+const RISE: TravelLimits = TravelLimits {
+    lower_m: 0.,
+    upper_m: REACH,
+    speed_m_s: 0.25,
+    speed_increment_m_s: 8. * STEP,
+};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Link {
@@ -26,6 +38,10 @@ struct Button {
     muscle: MuscleDynParams,
     target: f64,
     excitation: f64,
+    /// Clearance wanted while the button is let go, and the clearance (m)
+    /// and speed (m/s) at which the hand now carries the finger.
+    aim: f64,
+    raised: [f64; 2],
     sum: [f64; 2],
     from: Posture,
     to: Posture,
@@ -50,6 +66,8 @@ impl Button {
             },
             target: 0.,
             excitation: 0.,
+            aim: 0.,
+            raised: [0.; 2],
             sum: [0.; 2],
             from: [0.; 5],
             to: [0.; 5],
@@ -94,6 +112,11 @@ impl Button {
     }
 
     fn step(&mut self, drive: [f64; 2]) {
+        if self.aim != 0. || self.raised != [0.; 2] {
+            let [height, speed] = &mut self.raised;
+            RISE.track(height, speed, self.aim, STEP.recip());
+            self.press.withdraw(*height);
+        }
         self.press
             .advance(drive, STEP, |u, a| self.muscle.activation_rate(u, a));
     }
@@ -108,7 +131,7 @@ impl Button {
             d.lever.jacobian_m_rad * q - d.lever.gap_m,
             d.state.slider_m,
             d.state.contact_n,
-            d.flexor.tension_n(q, d.flex),
+            d.flexor_tension_n(),
             d.ligament_nm(),
         ]
     }
@@ -132,6 +155,14 @@ impl Button {
     // linkage converts aperture to stroke and stroke back to aperture.
     fn depression(&self, fraction: f64) -> f64 {
         if self.opens { fraction } else { 1. - fraction }
+    }
+
+    /// Stroke that these pads want of this button.
+    fn wanted(&self, pads: u32, shade: Option<(usize, f64)>) -> f64 {
+        match shade {
+            Some((i, u)) if i == self.port => u,
+            _ => f64::from((pads >> self.port) & 1),
+        }
     }
 
     fn read(&self, phase: usize, j: usize) -> f64 {
@@ -163,11 +194,11 @@ impl<const N: usize> KeyBank<N> {
 
     pub fn command(&mut self, pads: u32, shade: Option<(usize, f64)>, strength: f64) {
         for b in &mut self.keys {
-            let lift = match shade {
-                Some((i, u)) if i == b.port => u,
-                _ => f64::from((pads >> b.port) & 1),
-            };
+            let lift = b.wanted(pads, shade);
             let down = b.depression(lift);
+            if down != 0. {
+                b.aim = 0.;
+            }
             if down == 1. {
                 // The velocity gesture recruits more or less flexor.
                 b.excitation = (b.seat + 0.10 * strength).min(1.);
@@ -175,6 +206,25 @@ impl<const N: usize> KeyBank<N> {
                 b.excitation = if down == 0. { 0. } else { b.hold(down) };
             }
             b.target = lift;
+        }
+    }
+
+    /// Which fingers these pads leave with nothing to press.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn free(&self, pads: u32, shade: Option<(usize, f64)>) -> [bool; N] {
+        std::array::from_fn(|i| {
+            let b = &self.keys[i];
+            b.depression(b.wanted(pads, shade)) == 0.
+        })
+    }
+
+    /// Carry each finger that presses nothing this far (m) clear of its
+    /// button. Bring it back before it is wanted: it starts late if not.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn raise(&mut self, clearance_m: [f64; N]) {
+        for (b, x) in self.keys.iter_mut().zip(clearance_m) {
+            let free = b.depression(b.target) == 0.;
+            b.aim = if free { x.clamp(0., REACH) } else { 0. };
         }
     }
 
@@ -253,5 +303,60 @@ fn spring_returns_and_partial_seating() {
             };
             assert_eq!(b.press.state.contact_n > 0., down);
         }
+    }
+}
+
+// G0/G3. A finger sent up while it waits stays off its key, moves
+// nothing there, and closes it when one that never left does.
+#[cfg(test)]
+#[test]
+fn a_raised_finger_clears_its_key_and_returns_in_time() {
+    use super::{Setup, profile};
+    let mut v = Voice::build::<false>(Setup {
+        description: profile::CONSERVATOIRE_SOAKED,
+        tapered_reed: false,
+        ..Setup::default()
+    })
+    .unwrap();
+    let card = || include!("../../../data/instruments/descriptions/oboe/touch.rs");
+    let mut closed = [[0_usize; 6]; 2];
+    for (raised, closed) in [false, true].into_iter().zip(&mut closed) {
+        let mut bank = KeyBank::new(&v, card());
+        let (open, mut row) = (bank.mask, [0.; 45]);
+        bank.command(open, None, 0.5);
+        assert_eq!(bank.free(open, None)[..6], [true; 6]);
+        bank.advance(&mut v);
+        for _ in 0..SAMPLE_RATE / 2 {
+            bank.advance(&mut v);
+        }
+        if raised {
+            bank.raise([0.008; 9]);
+        }
+        for _ in 0..SAMPLE_RATE / 2 {
+            bank.advance(&mut v);
+            assert!(bank.keys[..6].iter().all(|b| v.lifts[b.port] > 0.998));
+        }
+        bank.observe(&mut row);
+        for d in row.chunks_exact(5).take(6) {
+            let height = f64::from(d[1] - d[0]);
+            let near = if raised { 0.0075..0.0085 } else { 0.0..0.001 };
+            assert!(near.contains(&height), "{height}");
+        }
+        bank.raise([0.; 9]);
+        for _ in 0..SAMPLE_RATE * 15 / 100 {
+            bank.advance(&mut v);
+        }
+        bank.command(0, None, 0.5);
+        for n in 1..=SAMPLE_RATE / 10 {
+            bank.advance(&mut v);
+            for (t, b) in closed.iter_mut().zip(&bank.keys) {
+                if *t == 0 && v.lifts[b.port] < 0.5 {
+                    *t = n;
+                }
+            }
+        }
+    }
+    for (kept, sent) in closed[0].iter().zip(closed[1]) {
+        assert!(*kept > 0 && kept.abs_diff(sent) < SAMPLE_RATE / 2000);
     }
 }

@@ -282,6 +282,22 @@ mouth through the same room. The mean draw cancels chest expansion in
 the compact limit. No external scattering, changing glottal geometry
 or reversal of the mean pressure across the blades is modelled.
 
+Add `--raise` before `--posture` to carry each of the six plate fingers
+clear of its key while the score gives it nothing to press. The hand
+moves the pose about which the finger's two tendons balance
+(`flexion::Press::withdraw`), at up to 0.25 m/s and 8 m/s². The finger
+follows through its own inertia, ligaments and damping, so its height is
+an output. It goes 8 mm up for a wait of 0.3 s or more, less for a
+shorter one, and starts back so as to rest on its key 0.15 s before the
+next press. Heights and pace are assumed. No measured height of a
+woodwind player's waiting fingers was found. Without the flag every byte
+is as before. With it, over 30 s of music each of 147 presses reached
+half travel in the same probe row, and no 100 ms of the outlets' summed
+flow changed by more than 0.16 dB. The little fingers and the thumb stay
+on their touches. G1 solves the resting height in `fs-biomech` from the
+moments alone. G0/G3 here check that a raised finger moves no pad and
+closes its key within 0.5 ms of one that never left.
+
 The geometry from `oboe_init` continues after the port triples with the
 number of receivers, room sound speed (m/s), receiver pairs (m along
 the axis from the bell, m towards the keys) and each hole centre in

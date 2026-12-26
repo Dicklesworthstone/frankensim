@@ -413,6 +413,18 @@ impl Performer {
         self.airway.command(v.tongue_target);
     }
 
+    /// Which digits, in the order of the touch card, these pads leave with
+    /// nothing to press.
+    pub fn free(&self, pads: u32, shade: Option<(usize, f64)>) -> [bool; 9] {
+        self.hands.free(pads, shade)
+    }
+
+    /// Carry the free digits this far (m) clear of their keys. The caller
+    /// knows the score and brings each back before its next key.
+    pub fn raise(&mut self, clearance_m: [f64; 9]) {
+        self.hands.raise(clearance_m);
+    }
+
     /// Net inspiratory effort (Pa) and fraction of the available lip
     /// opening. Neither takes effect until the outward head is zero.
     pub fn inhale(&mut self, suction: f64, corners: f64) -> Result<(), Refusal> {

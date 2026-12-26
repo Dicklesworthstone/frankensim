@@ -250,6 +250,10 @@ pub struct Press {
     pub extensor: Tendon,
     pub flex: f64,
     pub extend: f64,
+    /// Flexion (rad) about which the opposed muscles balance at rest. One
+    /// pays out as the other takes up, so a limb changes its pose without
+    /// working against its own tendons. Zero is the pose of the card.
+    pub posture_rad: f64,
 }
 
 impl Press {
@@ -323,7 +327,18 @@ impl Press {
             },
             flex: 0.,
             extend: 0.,
+            posture_rad: 0.,
         }
+    }
+
+    /// Hold the free tip this far (m) behind its approach to the object.
+    pub fn withdraw(&mut self, clearance_m: f64) {
+        self.posture_rad = -clearance_m / self.lever.jacobian_m_rad;
+    }
+
+    pub fn flexor_tension_n(&self) -> f64 {
+        self.flexor
+            .tension_n(self.state.angle_rad - self.posture_rad, self.flex)
     }
 
     /// Signed resistance to bending away from rest.
@@ -350,7 +365,7 @@ impl Press {
         let mut at = *self;
         at.state.angle_rad =
             (k.gap_m + fraction * k.travel_m + skin.relaxed_depth(load)) / k.jacobian_m_rad;
-        let q = at.state.angle_rad;
+        let q = at.state.angle_rad - self.posture_rad;
         let torque = load * k.jacobian_m_rad + at.ligament_nm() - at.extensor.torque_nm(q, 0.);
         let f = &self.flexor;
         let stretch = torque / (f.arm_m * f.stiffness_n_m);
@@ -362,7 +377,7 @@ impl Press {
     pub fn advance(&mut self, drive: [f64; 2], dt_s: f64, rate: impl Fn(f64, f64) -> f64) {
         self.flex += dt_s * rate(drive[0], self.flex);
         self.extend += dt_s * rate(drive[1], self.extend);
-        let q = self.state.angle_rad;
+        let q = self.state.angle_rad - self.posture_rad;
         let torque = self.flexor.torque_nm(q, self.flex) + self.extensor.torque_nm(q, self.extend)
             - self.ligament_nm()
             - 4.5 * self.lever.jacobian_m_rad.powi(2) * self.state.speed_rad_s;
@@ -468,6 +483,49 @@ mod tests {
             assert!(p.hold(0.5 * fraction) < u);
             p.lever.preload_n *= 2.;
             assert!(p.hold(fraction) > u);
+        }
+    }
+
+    // A thumb waits clear of a doorbell and comes back to ring it. The
+    // height is a moment balance solved here by bisection: tendons about
+    // the new pose against the ligament about the old one.
+    #[test]
+    fn g1_withdrawn_tip_rests_where_the_moments_balance_and_presses_as_before() {
+        for clearance in [0.003, 0.008] {
+            let new = || Press::new(1.1, false, 1.5, 0.0004, 0.003, 0.012);
+            let run = |p: &mut Press, u: f64, n: usize| {
+                for _ in 0..n {
+                    p.advance([u, 0.], 0.00025, |u, a| (u - a) / 0.012);
+                }
+            };
+            let mut p = new();
+            p.withdraw(clearance);
+            let (mut lo, mut hi) = (1.5 * p.posture_rad, 0.);
+            for _ in 0..80 {
+                let q = 0.5 * (lo + hi);
+                let taut = |t: &Tendon| {
+                    let x = t.prestretch_m - t.arm_m * (q - p.posture_rad);
+                    t.arm_m * t.stiffness_n_m * x.max(0.)
+                };
+                let net = taut(&p.flexor) + taut(&p.extensor) - 0.12 * q - 15. * q.powi(3);
+                if net > 0. { lo = q } else { hi = q }
+            }
+            run(&mut p, 0., 8000);
+            let height = -p.state.angle_rad * p.lever.jacobian_m_rad;
+            assert!((height + lo * p.lever.jacobian_m_rad).abs() < 1e-9);
+            // Clear of the button, near the height asked for, and off it.
+            assert!((height / clearance - 1.).abs() < 0.06, "{height}");
+            assert_eq!([p.state.contact_n, p.state.slider_m], [0.; 2]);
+            // Back in its pose it presses exactly as one that never left.
+            p.withdraw(0.);
+            run(&mut p, 0., 8000);
+            let mut stayed = new();
+            run(&mut stayed, 0., 16_000);
+            for p in [&mut p, &mut stayed] {
+                run(p, 0.4, 2000);
+            }
+            assert!(stayed.state.contact_n > 1.);
+            assert!((p.state.contact_n - stayed.state.contact_n).abs() < 1e-9);
         }
     }
 }
