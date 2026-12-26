@@ -74,6 +74,25 @@ def openings(wall, conductance, span, step):
         yield np.array(points), share*np.array(widths)/total, (perimeter, step*total, share)
 
 
+# A sharp edge: discharge out and in, and the stroke, in hydraulic diameters,
+# that the fluid moves one way before a jet has formed.
+SHARP_EDGE = .61, .61, .60
+
+
+def fluid_plug(throats, depth, density, resistance, shapes, jet=SHARP_EDGE):
+    """The fluid in a wall's openings as one plug that loses energy at the edges.
+
+    Area, hydraulic diameter 4A/P of all openings together, depth, density,
+    resistance to small swings [Pa s/m^3] and the jet's three numbers, then the
+    plug's share in each mode of the wall. `throats` are the last items that
+    `openings` yields. The law itself is fs-airflow's reversing opening.
+    """
+    wetted, area = np.sum([throat[:2] for throat in throats], axis=0)
+    if not (wetted > 0 and area > 0 and depth > 0 and density > 0 and resistance >= 0):
+        raise ValueError("Invalid opening")
+    return np.r_[area, 4*area/wetted, depth, density, resistance, jet, shapes]
+
+
 def interior(ring, lower_skin, upper_skin, step, partitions=(), order=5):
     """Volume quadrature inside a prismatic rim and two sampled height maps.
 

@@ -71,6 +71,24 @@ def apertures(top, throats=None, mesh=DEFAULT):
         yield points, shares
 
 
+# Loss of the air that swings through the f-holes (`perforated_shell.fluid_plug`).
+# At small swings a cello's air resonance has Q 17 (Firth, STL-QPSR 15(4), 1974,
+# table III-A-II, cello 2; nine violins 7 to 25, Appl. Sci. 11, 11297, 2021). This
+# body without a loss at the edge has 45. SWINGING is the resistance that gives 17,
+# fitted to that measurement: the rest of the loss, seams included, has no
+# separate source here.
+SWINGING = 240.              # Pa s/m³
+
+
+def opening(neck, mesh=DEFAULT, rho=1.2041474):
+    """The two f-holes as one air plug for the solver's `--opening`: size, losses, then its share in each mode."""
+    parts = geometry(mesh.table.read_bytes())
+    top = [(nodes, triangles) for name, nodes, triangles, _ in parts if name.startswith("top")]
+    throats = [throat for _, _, throat in vent_layout(top, mesh)]
+    # The plate is 4 mm thick at the holes. Its air is already in the modes.
+    return enclosure.fluid_plug(throats, .004, rho, SWINGING, neck)
+
+
 def basis(path, mesh=DEFAULT):
     return enclosure.basis(path, mesh.table.read_bytes())
 

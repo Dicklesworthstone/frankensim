@@ -17,7 +17,7 @@ from baffled_radiation import compact_disk
 from cello_receiver import C, LAB, RATE, RHO, accelerance, impacts, reaction, spacing
 import cello_shell as shell
 from cello_alloy import composed_gold as yellow_gold
-from cello_prelude import compand
+from cello_prelude import compand, driven
 from modal_response import port_power, sampled_velocity
 from radiating_surface import normal_modes, patch_fluxes
 
@@ -191,7 +191,8 @@ def prelude_field(basis, run, dest, elements):
     controls = np.fromfile(run/"controls.f64", "<f8", count=body.size, offset=46*8)
     if len(body) != h["modes"] or not np.array_equal(body.ravel(), controls):
         raise ValueError("The shell reduction differs from the played instrument")
-    forces = -data[:, 3:11].astype(float)
+    model, forces = driven(model, run, data)
+    body = model[0]
     angles = [-75, -45, -22.5, 0, 22.5, 45, 75]
     # Seven one-metre direct paths + volume acceleration of the aperture
     # at 6 kHz. Interleave two 12 kHz microphone frames for the spectrum.

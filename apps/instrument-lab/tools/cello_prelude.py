@@ -350,8 +350,14 @@ def clock():
 # another 1.9 s and then drop by 15 dB in .4 s, where the hand lets go.
 # Times in ms from the start of the bar. Leave the hall time to fall silent.
 LIFT, HELD = 2800, 1900
-CLOSING = (200, 260, 1000, 1250, 1450, 1620, 2050, 2250, 2420, 2530, 2720, 2800), \
-          (1.6, 1.15, 1.15, 1.5, 1.25, .7, .7, 1., 1., 1.33, 2.1, 2.1)
+# The second swell cannot come from the hair's speed alone: a faster bow at one
+# place gets louder and stays smooth. The player draws towards the bridge
+# instead, slower and with more weight, which brings out the upper partials.
+# How far is the player's choice: the recording does not show the bow.
+CLOSING = (200, 260, 1000, 1200, 1300, 1450, 1600, 1750, 1900, 2050, 2200, 2350, 2560, 2760, 2800), \
+          (1.6, 1.15, 1.15, 1.29, 1.22, 1., .79, .79, .88, 1.01, 1.19, 1.46, 1.72, 1.77, 1.77)
+NEARING = (200, 1100, 1400, 2500), (0., -.032, -.036, -.038)   # m along the strings
+LEANING = (1600, 2500), (1., 1.4)     # weight, times what speed and place ask for
 AFTER = 1450, 2600                    # ms from the last bar line to the end, exercise and recital
 
 
@@ -706,8 +712,22 @@ def hair_plan(lengths, durations, place=OPENS, step=.001):
     return grid[places[::-1]]
 
 
+def lane(notes, duration, recital=True):
+    """Distance of the hair from the bridge along the strings at every millisecond, in metres."""
+    place = np.full(duration+1, BOW)
+    if recital and notes[-1][4] == 91:
+        start = min(a for a, *_, bar in notes if bar == 91)
+        # The arm takes a tenth of a second to start and to stop.
+        window = np.hanning(203)[1:-1]
+        moved = np.interp(np.arange(-100, duration+101)-start, *NEARING)
+        place += np.convolve(moved, window/window.sum(), "valid")
+        place[:start+50] = BOW
+    return place
+
+
 def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, answer=None):
     finger_losses = fingertip_losses(wires, tuning)
+    way = lane(notes, duration, recital)
     control = np.zeros((duration+1, 4, 4))
     control[:, :, :2] = 1.
     # Smooth changes of bow direction. Re-centre within the usable hair
@@ -929,7 +949,9 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
         # Keep the load proportional to Z*v/beta for each stop. These
         # are player settings, chosen after a bow-force sweep.
         weight = 1. if recital else (1.24, 1.19, 1.23, .81)[i]
-        normal = weight*np.sqrt(tension*density)*cruise[a:b]*length*ratio/BOW
+        normal = weight*np.sqrt(tension*density)*cruise[a:b]*length*ratio/way[a:b]
+        if recital and bar == 91 and i > 1:
+            normal *= np.interp(np.arange(a, b)-bars[90], *LEANING)
         # Keep the load through acceleration. Unload as the bow slows
         # into the reversal, letting the string ring through a crossing.
         release_stroke = b in releases
@@ -1078,6 +1100,18 @@ def recital_kernel(model, angle, aside=0.):
     return port_response(model, HALL, SEAT, recital_offset(angle, aside), FRAME, pressure=OMNIDIRECTIONAL)
 
 
+def driven(model, take, raw):
+    """The solved body with all that pushed it in a take: the strings at the notches and the pressure the air lost in the f-holes."""
+    body, xyz, flux, neck, *surface = model
+    forces = -raw[:, 3:11].astype(float)
+    if not (take/"opening.f32").exists():
+        return model, forces
+    drop = np.fromfile(take/"opening.f32", "<f4").astype(float)
+    if len(drop) != len(raw):
+        raise ValueError("The f-holes were solved for another duration")
+    return (np.column_stack((body, neck)), xyz, flux, neck, *surface), np.column_stack((forces, -drop))
+
+
 def microphones(model, forces):
     """Five capsules in the hall: left, centre, right, then the main pair.
 
@@ -1124,8 +1158,8 @@ def export(args, notes, strokes, bow, wires, model, *, written=None, fingering=N
     raw = np.memmap(args.output/"probes.f32", "<f4", mode="r").reshape(-1, width+1)
     if len(raw) != (len(bow)-1)*(RATE//1000):
         raise ValueError("Probe duration differs from the played bow motion")
-    forces = -raw[:, 3:11].astype(float)
-    work = np.einsum("ij,ij->", forces, raw[:, 11:19])/RATE
+    model, forces = driven(model, args.output, raw)
+    work = np.einsum("ij,ij->", forces[:, :8], raw[:, 11:19])/RATE
     print("Bridge work (J)", work)
     if not 0 < work:
         raise ValueError("Nonpositive bridge work")
@@ -1207,6 +1241,9 @@ def export(args, notes, strokes, bow, wires, model, *, written=None, fingering=N
         header["edges"] = hashlib.sha256(edges).hexdigest()
         header["bearing"] = bearing_changes(edges)
         header["reading"] = "recital"
+        # Metres from the bridge to the hair, every 100 ms.
+        way = BOW+np.fromfile(args.output/"contact.f64", "<f8")
+        header["bowPath"] = np.append(way[::100], way[-1]).round(5).tolist()
     meta = json.dumps(header, separators=(",", ":")).encode()
     with (args.output/"cello-prelude.bin").open("xb") as out:
         tag = b"BWV9" if args.split_ribbon else b"BWV8"
@@ -1241,6 +1278,7 @@ SHARE = 24                # ms in which the weight passes from one string to ano
 def rehearsal(notes, strokes, duration, wires, tuning, slurred=()):
     """Rows for the solver: when the hair is laid on, and each note that has to speak in that draw."""
     impedance = np.sqrt(wires[:, 1]*wires[:, 2])
+    place = lane(notes, duration)
     laid = [max(1, a-seated(notes, a, slurred)) for a in strokes]
     rows = []
     for j, start in enumerate(strokes):
@@ -1255,7 +1293,7 @@ def rehearsal(notes, strokes, duration, wires, tuning, slurred=()):
             # The lowest string leads a chord. Afterwards judge every note
             # that begins on its own and lasts eight periods.
             if first or (start+20 < a < after-1 and (last-a)*hz >= 8000.):
-                rows.append([laid[j], a, last, i, hz, BOW/wires[i, 0]*2**((pitch-tuning[i])/12), impedance[i]])
+                rows.append([laid[j], a, last, i, hz, place[a]/wires[i, 0]*2**((pitch-tuning[i])/12), impedance[i]])
     return np.array(rows, float)
 
 
@@ -1341,15 +1379,22 @@ def run(args):
     # from rest, including every release.
     draft = args.output / "gestures.f64"
     settings = []
+    way = lane(notes, duration, args.recital)
+    if args.recital:
+        settings.extend(["--moving-contact", args.output/"contact.f64"])
+        (way-BOW).astype("<f8").tofile(settings[-1])
     if getattr(args, "twist_cycles", False):
         settings.append("--twist-cycles")
     if args.recital and not args.shared_bow:
         settings.extend(["--carrier", *map(str, STICK+HOLD)])
+    if args.experimental_physics:
+        settings.extend(["--opening", args.output/"opening.f64"])
+        shell.opening(model[3]).astype("<f8").tofile(settings[-1])
     if performer:
         radii=np.array(gauges(metal))
         performance=cello_player.play(performer,args.output,notes,strokes,fingering,
                                       wires,radii,transfers(notes,strokes),control,bow,
-                                      tuning=tuning,
+                                      tuning=tuning,place=way,
                                       grip_rehearsal=dynamic)
         settings.extend(["--fingers",args.output/"returns.f64"])
         print("Prepared both hands,",len(strokes),"bows")
@@ -1390,6 +1435,8 @@ def run(args):
         settings.extend(["--contact-loads", args.output/"contacts.f32"])
     if args.recital:
         settings.extend(["--edge-states", args.output/"cello-edges.bin"])
+    if args.experimental_physics:
+        settings.extend(["--opening-pressure", args.output/"opening.f32"])
     subprocess.run([args.solver, path, probes, *settings], check=True, timeout=900)
     print(len(bridge), "modes,", len(notes), "events,", duration, "ms")
     export(args, notes, strokes, bow, wires, model, written=written, fingering=fingering)

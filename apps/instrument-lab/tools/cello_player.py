@@ -1239,8 +1239,20 @@ def coordinate(notes,control,bow,left,*,prelude=True):
     control[:,:,2]=np.gradient(bow,.001)[:,None]
 
 
-def right_arm(control,bow,wires,radii,*,nut=NUT,bridge=BRIDGE,offsets=None):
+def tangents(p,radii):
+    """Tilts of a straight ribbon resting on each pair of neighbours, and one past either end."""
+    delta=np.diff(p[...,[0,2]],axis=-2)
+    slopes=np.arctan2(-delta[...,1],delta[...,0])-np.arcsin(np.diff(radii)/np.linalg.norm(delta,axis=-1))
+    turn=np.diff(slopes)
+    if (turn<=0).any():
+        raise ValueError("Non-convex bridge")
+    return np.concatenate((slopes[...,:1]-turn[...,:1],slopes,slopes[...,-1:]+turn[...,1:]),axis=-1)
+
+
+def right_arm(control,bow,wires,radii,*,nut=NUT,bridge=BRIDGE,offsets=None,place=None):
     """Carry one straight ribbon across the convex bridge arc.
+
+    `place` moves it along the strings: metres from the bridge, by row.
 
     A supporting line touching a single wire can pivot between the two
     adjacent common tangents. When both bear load there is only one
@@ -1252,11 +1264,7 @@ def right_arm(control,bow,wires,radii,*,nut=NUT,bridge=BRIDGE,offsets=None):
     if count.max()>2 or np.any(touched[:,:2] & touched[:,2:]) or np.any(touched[:,0]&touched[:,3]):
         raise ValueError("Bow cannot reach the selected strings together")
     p=bridge+(nut-bridge)*(wires[:,6]/wires[:,0])[:,None]
-    delta=np.diff(p[:,[0,2]],axis=0)
-    slopes=np.arctan2(-delta[:,1],delta[:,0])-np.arcsin(np.diff(radii)/np.linalg.norm(delta,axis=1))
-    if (np.diff(slopes)<=0).any():
-        raise ValueError("Non-convex bridge")
-    edge=np.r_[slopes[0]-np.diff(slopes)[0],slopes,slopes[-1]+np.diff(slopes)[1]]
+    edge=tangents(p,radii)
     lo=np.where(touched,edge[:-1],edge[0]).max(axis=1)
     hi=np.where(touched,edge[1:],edge[-1]).min(axis=1)
     frames=np.arange(len(load))
@@ -1292,24 +1300,37 @@ def right_arm(control,bow,wires,radii,*,nut=NUT,bridge=BRIDGE,offsets=None):
     angle=PchipInterpolator(samples,[waypoints[t] for t in samples])(frames)
     if (angle<lo-1e-9).any() or (angle>hi+1e-9).any():
         raise ValueError(f"Bow through a string at {np.argmax(np.maximum(lo-angle,angle-hi))} ms")
+    if place is not None:
+        # The strings fan out toward the nut. Keep the same share of the way
+        # from one tangent to the next where the ribbon now is.
+        p=bridge+(nut-bridge)*(place[:,None]/wires[:,0])[...,None]
+        k=np.clip(np.searchsorted(edge,angle,side="right")-1,0,len(edge)-2)
+        share=(angle-edge[k])/np.diff(edge)[k]
+        moved=tangents(p,radii)
+        angle=(1.-share)*moved[frames,k]+share*moved[frames,k+1]
     # Small attitude changes come from the wrist during rapid attacks.
     # The moment arm is measured from the thumb to the bearing point.
     along=np.column_stack((np.cos(angle),np.zeros(len(bow)),-np.sin(angle)))
     normal=np.column_stack((-along[:,2],along[:,1],along[:,0]))
-    height=np.max(normal@p.T+radii,axis=1)
+    project=(lambda e: e@p.T) if place is None else (lambda e: np.einsum("ti,tki->tk",e,p))
+    height=np.max(project(normal)+radii,axis=1)
     # Withdraw during flight, leaving enough room for the string crown.
     near=frames-np.maximum.accumulate(np.where(count,frames,-1000))
     far=np.minimum.accumulate(np.where(count,frames,frames[-1]+1000)[::-1])[::-1]-frames
     lift=.004*ease(near/48.)*ease(far/48.)
-    centre=p.mean(axis=0)
+    centre=p.mean(axis=-2)
+    middle=normal@centre if place is None else (normal*centre).sum(axis=1)
     if offsets is not None:
         # With the frog to the right of the bridge, travel runs
         # from frog to tip. Use the same arc distances as the solver.
-        frog=centre+bow[:,None]*along+(height+lift-normal@centre)[:,None]*normal
+        frog=centre+bow[:,None]*along+(height+lift-middle)[:,None]*normal
         return frog,angle,lift,bow[:,None]+offsets-THUMB_AT
-    frog=centre+(bow-.61)[:,None]*along+(height+lift-normal@centre)[:,None]*normal
-    distance=(p-centre)@along.T + .61-bow-THUMB_AT
-    return frog,angle,lift,distance.T
+    frog=centre+(bow-.61)[:,None]*along+(height+lift-middle)[:,None]*normal
+    if place is None:
+        distance=((p-centre)@along.T + .61-bow-THUMB_AT).T
+    else:
+        distance=project(along)-(along*centre).sum(axis=1)[:,None]+(.61-bow-THUMB_AT)[:,None]
+    return frog,angle,lift,distance
 
 
 # A 4/4 bow chosen for this player, metres from thumb. Positive toward
@@ -1551,7 +1572,7 @@ class Performance:
 
 
 def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,*,tuning=None,
-         grip_rehearsal=False):
+         place=None,grip_rehearsal=False):
     left=prepare(notes,stops,len(bow)-1,wires,radii,crossings,tuning=tuning,strokes=strokes)
     # The pad's own load decides how much of each returning wave it keeps.
     fingers=simulate(solver,folder,"stopping",LINKS,left.rows,
@@ -1561,9 +1582,9 @@ def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,*,t
                               pad_loss=fingers[:,:,12:])
     with (folder/"returns.f64").open("xb") as stream:
         np.stack(paths,axis=-1).astype("<f8").tofile(stream)
-    distribute_bow(strokes,control,bow,right_arm(control,bow,wires,radii)[1])
+    distribute_bow(strokes,control,bow,right_arm(control,bow,wires,radii,place=place)[1])
     coordinate(notes,control,bow,left)
-    frog,angle,lift,distance=right_arm(control,bow,wires,radii)
+    frog,angle,lift,distance=right_arm(control,bow,wires,radii,place=place)
     performance=Performance(left,motion,roll,frog,angle,lift,distance,control[:,:,3].copy(),
                             [stop.wire for stop in (*stops,*left.damping)])
     if not grip_rehearsal:

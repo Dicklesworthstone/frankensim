@@ -271,6 +271,23 @@ class Cellist(unittest.TestCase):
         self.assertLess(abs(gap[bearing]).max(), 1e-10)
         self.assertGreater(distances[bearing].min(), .03)
         self.assertLess(distances[bearing].max(), .61)
+        # A bow told to stay where it is moves exactly as one told nothing.
+        still = hand.right_arm(c, x, w, radii, place=np.full(len(x), p.BOW))
+        for told, untold in zip(still, (frog, angle, lift, distances)):
+            np.testing.assert_allclose(told, untold, atol=1e-9)
+        # Towards the bridge the strings lie closer together. The hair must
+        # still rest on the crowns of those it plays and clear the others.
+        lane = p.lane(notes, duration)
+        ending = min(a for a, *_, bar in notes if bar == 91)
+        self.assertTrue((lane[:ending+50] == p.BOW).all())
+        self.assertLess(lane.min(), p.BOW-.03)
+        frog, angle, lift, distances = hand.right_arm(c, x, w, radii, place=lane)
+        normal = np.column_stack((np.sin(angle), np.zeros(len(angle)), np.cos(angle)))
+        seats = hand.BRIDGE+(hand.NUT-hand.BRIDGE)*(lane[:, None]/w[:, 0])[..., None]
+        gap = (frog*normal).sum(axis=1)[:, None]-np.einsum("ti,tki->tk", normal, seats)-radii
+        self.assertGreaterEqual((gap-lift[:, None]).min(), -1e-10)
+        self.assertLess(abs(gap[bearing]).max(), 1e-10)
+        self.assertLess(abs(np.diff(angle)).max(), .011)
         for a, b, k, _, _ in notes:
             self.assertTrue(bearing[a:b, k].any(), (a, b, k))
 
