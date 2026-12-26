@@ -39,6 +39,20 @@
 // never skips: the mixer's clock stands still rather than play past it (mix-worklet.js guard), so every
 // event acts on its own frame and the samples are the same however fast the computer is. It computes
 // nothing before its first score: a new instrument takes a while to count as silent, and nobody waits yet.
+//
+// A lane that plays live asks the mixer to share memory with it where the page may do that (cross-origin
+// isolated, with Atomics.waitAsync). WebKit carries every message of a MessagePort through the page's own
+// thread, also the one a Worker posts to itself: there a page that draws lost half the sound of engines that
+// were fast enough. The memory then holds the clock, the samples and the wake-up. Sample `frame` lies at
+// `frame` modulo RING, so writing and reading need no queue; what a lane skipped is written as silence.
+// The first words, as in mix-worklet.js (frames are kept as their low 32 bits and compared by difference):
+//   BEAT      mixer  goes up every 2 render quanta, and wakes the lane
+//   FRAME     mixer  audio before this frame comes too late: the end of the quantum being played
+//   HELD      mixer  1 while the music stands still
+//   END       lane   the frame after the last sample written
+//   SOUNDING  lane   0 while there is nothing left to play
+//   EPOCH     lane   of the samples (see resync)
+//   LATE, GAP lane   frames written after their time, and frames skipped: the audio lost
 
 const TURN_MS = 16;
 const BLOCK = 128;
@@ -47,6 +61,8 @@ const BLOCK = 128;
 // not rendering (suspended, interrupted, its device gone): the lane then stops rendering ahead instead of
 // filling the mixer's queue with audio for a clock that is not moving.
 const EXTRAPOLATE_MS = 1000;
+const BEAT = 0, FRAME = 1, HELD = 2, END = 3, SOUNDING = 4, EPOCH = 5, LATE = 6, GAP = 7, HEAD = 8;
+const RING = 32768; // a power of two. A sequence is rendered up to twice the look-ahead ahead of the clock
 
 export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, handOver = 0, onProgress = null } = {}) {
   chunk = Math.max(BLOCK, Math.round(chunk) || BLOCK);
@@ -68,10 +84,20 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
   let sentEnd = -1;              // context frame after the last block delivered
   let hole = false;              // the next block follows frames this lane skipped (it fell behind)
   const stats = { renderedFrames: 0, skippedFrames: 0, lateEvents: 0, wallMs: 0, audioMs: 0 };
+  let offered = null;            // memory the mixer was asked to share: {head, samples}
+  let ring = null;               // the same once it has answered
 
   port.onmessage = (event) => {
     const m = event.data;
-    if (m && m.type === 'clock') {
+    if (m && m.type === 'clock' && m.shared && offered) {
+      if (open) send();
+      ring = offered;
+      offered = null;
+      aheadFrames = Math.min(aheadFrames, RING / 4);
+      clock = { frame: m.frame, at: performance.now(), rate: m.sampleRate || 48000, seen: true, held: false };
+      listen();
+      schedulePump();
+    } else if (m && m.type === 'clock' && !ring) {
       // A tick that queued while this Worker was busy is stale by the time it is read. A tick
       // stamped with the wall clock (`wallMs`, Date.now() in the mixer) says by how much: advance
       // its frame by that age, less 1 ms for Date.now()'s whole-millisecond steps so the clock is
@@ -107,8 +133,15 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
     }
   };
 
-  const now = () => clock.held ? clock.frame
-    : clock.frame + (Math.min(EXTRAPOLATE_MS, performance.now() - clock.at) * clock.rate) / 1000;
+  const now = () => {
+    if (ring) {
+      clock.frame += (Atomics.load(ring.head, FRAME) - clock.frame) | 0;
+      clock.held = Atomics.load(ring.head, HELD) === 1;
+      return clock.frame;
+    }
+    return clock.held ? clock.frame
+      : clock.frame + (Math.min(EXTRAPOLATE_MS, performance.now() - clock.at) * clock.rate) / 1000;
+  };
 
   // hand something over when its frame is within `handOver` of the clock; in order, so nothing overtakes
   function later(frame, send) {
@@ -167,7 +200,20 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
   function schedulePump() {
     if (scheduled) return;
     scheduled = true;
-    wake.port2.postMessage(0);
+    if (ring) Atomics.notify(ring.head, BEAT);
+    else wake.port2.postMessage(0);
+  }
+  // one turn per beat of the mixer, or as soon as this lane asks for one. The next beat is awaited before the
+  // turn runs, so that a turn can ask for another. An engine that fails must reach the page as an error of
+  // this Worker, which a rejected promise does not
+  function listen() {
+    let beat;
+    do beat = Atomics.waitAsync(ring.head, BEAT, Atomics.load(ring.head, BEAT), 10); while (!beat.async);
+    beat.value.then(() => {
+      scheduled = false;
+      listen();
+      pump();
+    }).catch((e) => setTimeout(() => { throw e; }));
   }
 
   function send() {
@@ -177,13 +223,33 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
     later(message.frame, () => port.postMessage(message, [s.buffer]));
   }
 
+  // a rendered block into the shared memory. The mixer says which quantum it plays before it looks for its
+  // samples, and this lane looks at that after it has shown its own: no frame is lost without being counted
+  function write(samples, frame, rest) {
+    const { head, samples: kept } = ring;
+    for (let at = Math.max(sentEnd, frame - RING); at < frame;) {
+      const from = at & (RING - 1), n = Math.min(frame - at, RING - from);
+      kept.fill(0, from, from + n);
+      at += n;
+    }
+    for (let i = 0; i < samples.length; i++) kept[(frame + i) & (RING - 1)] = samples[i];
+    Atomics.store(head, EPOCH, epoch);
+    Atomics.store(head, END, (frame + samples.length) | 0);
+    Atomics.store(head, SOUNDING, 1);
+    const late = Math.min(samples.length, (Atomics.load(head, FRAME) - frame) | 0);
+    if (late > 0) Atomics.add(head, LATE, late);
+    if (!rest && frame > sentEnd) Atomics.add(head, GAP, frame - sentEnd);
+  }
+
   // a rendered block, to the mixer at once or gathered into the open message. `rest` tells the
   // mixer that the silence before this block is on purpose (the lane rested, or starts here); a
   // block after a skip is not a rest, so the mixer counts the skipped frames as a gap.
   function deliver(samples, frame) {
     const rest = frame !== sentEnd && !hole;
     hole = false;
+    if (ring) write(samples, frame, rest);
     sentEnd = frame + samples.length;
+    if (ring) return;
     if (open && (open.frame + open.len !== frame || open.epoch !== epoch)) send();
     if (chunk === BLOCK) {
       const message = { type: 'audio', frame, channels: [samples], epoch, rest };
@@ -223,6 +289,7 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
         // sent past sentEnd, so this mark also comes back when the clock does (a context that stalled
         // while the estimate ran on): the next stroke still lands `aheadFrames` after it arrives
         next = Math.max(sentEnd, Math.round(due !== undefined ? Math.min(horizon, due) : horizon));
+        if (ring && sentEnd < t - 1024) Atomics.store(ring.head, SOUNDING, 0);
         markRest(due);
         return;
       }
@@ -301,6 +368,12 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
   // the clock arrives every ~5 ms while the context runs; this keeps a lane alive between ticks
   setInterval(schedulePump, 10);
 
+  if (!handOver && globalThis.crossOriginIsolated === true && typeof Atomics.waitAsync === 'function') {
+    const memory = new SharedArrayBuffer(4 * (HEAD + RING));
+    offered = { head: new Int32Array(memory, 0, HEAD), samples: new Float32Array(memory, 4 * HEAD) };
+    port.postMessage({ type: 'memory', memory });
+  }
+
   return {
     stats,
     /** Next frame to be rendered (the context frame the current engine state belongs to). */
@@ -311,7 +384,7 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
     /** Pass on something that belongs to `frame` when the audio of that frame is handed over. */
     later,
     /** Compute up to `frames` ahead of the clock from now on. */
-    ahead(frames) { aheadFrames = frames; schedulePump(); },
+    ahead(frames) { aheadFrames = ring ? Math.min(frames, RING / 4) : frames; schedulePump(); },
     event(e) { insert(e); pump(); },
     sequence(startFrame, loopFrames, events) {
       for (let i = queue.length - 1; i >= 0; i--) if (queue[i].seq) queue.splice(i, 1);
@@ -357,6 +430,7 @@ export function createLane(port, engine, { aheadFrames = 1024, chunk = BLOCK, ha
       busyMs = 0;
       waitingSince = -1;
       open = null; // rendered for the old epoch: the mixer refuses it
+      if (ring) Atomics.store(ring.head, SOUNDING, 0);
       store = [];
       stored = 0;
       marked = -1;

@@ -198,3 +198,114 @@ test('a score lane computes nothing before its first score, however long its new
   assert.equal(heard(f, 1)[0].frame, 40960);
   assert.equal(f.sample(41000), 60);
 });
+
+// The real lane beside the real mixer. Their messages pass through `page`, which can stand still, as WebKit's do.
+const mixerSource = readFileSync(new URL('../public/live/mix-worklet.js', import.meta.url), 'utf8');
+const quietly = () => new Promise((done) => setTimeout(done));
+const loudest = (sound) => sound.reduce((a, b) => Math.max(a, b), 0);
+
+async function duet(isolated, options = {}) {
+  const page = { busy: false, waiting: [], passed: 0 };
+  const deliver = () => { while (!page.busy && page.waiting.length) page.waiting.shift()(); };
+  const link = () => {
+    const [a, b] = [{ onmessage: null, close() {} }, { onmessage: null, close() {} }];
+    for (const [from, to] of [[a, b], [b, a]]) from.postMessage = (data) => {
+      page.passed++;
+      page.waiting.push(() => to.onmessage?.({ data }));
+      setTimeout(deliver);
+    };
+    return [a, b];
+  };
+  class Channel { constructor() { [this.port1, this.port2] = link(); } }
+  const scope = { currentFrame: 0, sampleRate: 48000 };
+  let Mixer;
+  new Function('AudioWorkletProcessor', 'registerProcessor', 'scope',
+    `with(scope){${mixerSource}}`)(class { port = link()[0]; }, (_, C) => { Mixer = C; }, scope);
+  const mixer = new Mixer(), [mine, its] = link(), engine = { on: false, at: 0 };
+  // sample number n of the instrument is n + 1, so that silence and every slip can be told apart
+  const makeLane = new Function('MessageChannel', 'setInterval', 'globalThis', source.replace('export function createLane', 'function createLane') + '\nreturn createLane;');
+  const lane = makeLane(Channel, () => 0, { crossOriginIsolated: isolated })(mine, {
+    idle: () => !engine.on,
+    apply(e) { engine.on = Boolean(e.on); },
+    render: (n) => Float32Array.from({ length: n }, () => ++engine.at),
+  }, { aheadFrames: 1024, ...options });
+  mixer.control({ type: 'lane', id: 'x', port: its });
+  let stats;
+  mixer.port.postMessage = (m) => { if (m.type === 'stats') stats = m.lanes.x; };
+  const sound = [];
+  return {
+    lane, page, sound, mixer, stats: () => stats,
+    step() { scope.currentFrame += 128; },
+    free() { page.busy = false; deliver(); },
+    async play(quanta) {
+      for (let i = 0; i < quanta; i++) {
+        const out = new Float32Array(128);
+        mixer.process([], [[out]]);
+        scope.currentFrame += 128;
+        sound.push(...out);
+        await quietly(); await quietly();
+      }
+    },
+  };
+}
+
+test('on a page that shares memory, no sample is lost while the page stands still', async () => {
+  const d = await duet(true);
+  await d.play(40);
+  d.lane.event({ on: 1 });
+  await d.play(20);
+  const passed = d.page.passed;
+  d.page.busy = true;
+  await d.play(300); // 0.8 s of music
+  d.free();
+  await d.play(40);
+  assert.equal(d.page.passed, passed, 'neither sound, clock nor wake-up is a message');
+  const start = d.sound.indexOf(1);
+  assert.ok(start >= 0 && start < (40 + 12) * 128, 'the stroke sounds within the look-ahead');
+  assert.ok(d.sound.slice(0, start).every((v) => v === 0));
+  assert.ok(d.sound.slice(start).every((v, i) => v === i + 1), 'every sample once, in its place, twice round the memory');
+  assert.deepEqual([d.stats().lateFrames, d.stats().gapFrames, d.lane.stats.skippedFrames], [0, 0, 0]);
+});
+
+test('without shared memory the messages still carry the sound, and a page that stands still loses it', async () => {
+  const d = await duet(false);
+  await d.play(40);
+  d.lane.event({ on: 1 });
+  await d.play(60);
+  assert.ok(d.sound.some((v) => v > 0)); // how much of it arrives in time depends on this computer
+  d.page.busy = true;
+  await d.play(100);
+  assert.ok(d.sound.slice(-4096).every((v) => v === 0));
+});
+
+test('a rest leaves silence in the shared memory and is not counted as a loss', async () => {
+  const d = await duet(true);
+  await d.play(10);
+  for (let turn = 0; turn < 3; turn++) {
+    d.lane.event({ on: 1 });
+    await d.play(150 + turn);
+    const last = loudest(d.sound);
+    d.lane.event({ on: 0 });
+    await d.play(330); // longer than the memory holds: an old lap must not come back
+    assert.ok(loudest(d.sound) < last + 1300, 'only what was already computed still sounds');
+    assert.ok(d.sound.slice(-128 * 300).every((v) => v === 0));
+  }
+  assert.deepEqual([d.stats().lateFrames, d.stats().gapFrames], [0, 0]);
+  const heard = d.sound.filter((v) => v > 0);
+  assert.ok(heard.every((v, i) => v === i + 1), 'nothing twice, nothing missing');
+});
+
+test('an engine that falls behind counts exactly the frames that were not heard', async () => {
+  const d = await duet(true);
+  await d.play(10);
+  d.lane.event({ on: 1 });
+  await d.play(30);
+  // the audio device goes on for 30 quanta while the Worker is stuck in one long call
+  const out = new Float32Array(128);
+  for (let i = 0; i < 30; i++) { d.mixer.process([], [[out]]); d.sound.push(...out); out.fill(0); d.step(); }
+  await d.play(60);
+  const start = d.sound.indexOf(1), silent = d.sound.slice(start).filter((v) => v === 0).length;
+  const { lateFrames, gapFrames } = d.stats();
+  assert.ok(silent > 0);
+  assert.equal(lateFrames + gapFrames, silent);
+});

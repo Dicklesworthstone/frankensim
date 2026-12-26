@@ -357,6 +357,13 @@ the snare wires, or everything at once. Both results can be heard at one
 gain. A bongo's enclosed air sets that drum's time step, so its comparisons
 run at twice its own clock.
 
+Every piece is solved in a thread of its own, about 21 milliseconds ahead of
+the speakers. It writes its samples into memory that the browser's sound
+thread reads, so drawing the picture cannot hold the sound up. A browser that
+does not share memory gets the same samples as messages. The page counts
+every sample that comes too late and then lets the drums work further ahead,
+up to 43 milliseconds.
+
 One stroke on each piece, half a second, measured with that panel on 25
 December 2026. The level is the finer solution's against the live one, at the
 place where the live drums are heard:

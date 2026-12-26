@@ -78,7 +78,11 @@ const bundle=await build({
 for(const item of bundle.output)
   emit("drums/"+(item.fileName==="drums.html"?"index.html":item.fileName),
     item.type==="chunk"?item.code:item.source);
-emit("_headers",`/drums/
+// The two policies let the page share memory between the engines' Workers and the sound thread (public/live/lane.js).
+emit("_headers",`/drums/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+/drums/
   Cache-Control: no-cache
 /drums/assets/*
   Cache-Control: public, max-age=31536000, immutable

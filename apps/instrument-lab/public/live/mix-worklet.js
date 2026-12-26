@@ -39,6 +39,9 @@
 //                       (see process), so an older lane.js still gets the counts it got before.
 //   lane -> mix         {type:'rest', frame, epoch?}   nothing sounds before `frame`: the lane is
 //                       ready up to there without audio (its engine is silent)
+//   lane -> mix         {type:'memory', memory}   a SharedArrayBuffer laid out as lane.js says: from now on
+//                       the lane writes its samples there and reads the clock there, and gets no more
+//                       ticks. Answered by one last 'clock' message with `shared: true`
 //   mix  -> lane        {type:'clock', frame, sampleRate, wallMs, held}   every 2 render quanta:
 //                       the frame at which the NEXT quantum starts, and Date.now() when
 //                       the tick was sent (Date is the one clock this scope shares with Workers;
@@ -60,12 +63,16 @@
 // ramp down plays it, and a lane's next message has that long to arrive
 const RAMP = 256;
 const GUARD = 1024;
+// the memory a live lane shares (lane.js)
+const BEAT = 0, FRAME = 1, HELD = 2, END = 3, SOUNDING = 4, EPOCH = 5, LATE = 6, GAP = 7, HEAD = 8;
+const RING = 32768;
 
 class FsLiveMix extends AudioWorkletProcessor {
   constructor() {
     super();
     // id -> {port, queue:[{frame, channels, len}], lateFrames, gapFrames,
-    //        end: frame after the lane's last message, marked: it sends `rest`, streaming: older rule}
+    //        end: frame after the lane's last message, marked: it sends `rest`, streaming: older rule,
+    //        head, samples: the memory it shares, if it does}
     this.lanes = new Map();
     this.quantum = 0;
     this.alive = true;
@@ -88,10 +95,17 @@ class FsLiveMix extends AudioWorkletProcessor {
   shortLane(frame, frames) {
     let id, least = frames;
     for (const [name, lane] of this.lanes) {
-      const have = (lane.ready ?? -Infinity) - frame;
+      const have = lane.head ? (Atomics.load(lane.head, EPOCH) < this.cut ? 0 : this.waiting(lane, frame)) : (lane.ready ?? -Infinity) - frame;
       if (have < least) { least = have; id = name; }
     }
     return id;
+  }
+
+  // how many frames from `frame` on lie in the memory a lane shares
+  waiting(lane, frame) {
+    if (Atomics.load(lane.head, SOUNDING) === 0) return 0;
+    const n = (Atomics.load(lane.head, END) - frame) | 0;
+    return n > 0 && n <= RING ? n : 0;
   }
 
   stop(frame, why) {
@@ -147,6 +161,16 @@ class FsLiveMix extends AudioWorkletProcessor {
 
   receive(lane, message) {
     if (!message) return;
+    if (message.type === 'memory') {
+      lane.head = new Int32Array(message.memory, 0, HEAD);
+      lane.samples = new Float32Array(message.memory, 4 * HEAD);
+      lane.marked = true;
+      const held = this.held !== undefined;
+      Atomics.store(lane.head, HELD, held ? 1 : 0);
+      Atomics.store(lane.head, FRAME, this.frame | 0);
+      lane.port.postMessage({ type: 'clock', frame: this.frame, sampleRate, wallMs: Date.now(), held, cut: this.cut, shared: true });
+      return;
+    }
     const epoch = Number.isFinite(message.epoch) ? message.epoch : 0;
     if (epoch < this.cut) return; // of a score that was cut
     if (message.type === 'rest' && Number.isFinite(message.frame)) {
@@ -215,19 +239,38 @@ class FsLiveMix extends AudioWorkletProcessor {
       }
       covered += b - a;
     }
+    if (lane.head) {
+      const epoch = Atomics.load(lane.head, EPOCH);
+      if (before === undefined ? epoch < this.cut : epoch >= before) return covered;
+      const n = Math.min(f1 - f0, this.waiting(lane, f0)), src = lane.samples;
+      for (const dst of out) for (let i = 0; i < n; i++) dst[i] += src[(f0 + i) & (RING - 1)];
+      covered += n;
+    }
     return covered;
   }
 
   tick(frame) {
     this.quantum += 1;
-    const held = this.held !== undefined;
-    if (this.quantum % 2 === 0) {
-      const wallMs = Date.now();
-      for (const lane of this.lanes.values()) lane.port.postMessage({ type: 'clock', frame, sampleRate, wallMs, held, cut: this.cut });
+    const held = this.held !== undefined, wallMs = Date.now();
+    for (const lane of this.lanes.values()) {
+      if (lane.head) {
+        Atomics.store(lane.head, FRAME, frame | 0);
+        Atomics.store(lane.head, HELD, held ? 1 : 0);
+      }
+      if (this.quantum % 2) continue;
+      if (!lane.head) lane.port.postMessage({ type: 'clock', frame, sampleRate, wallMs, held, cut: this.cut });
+      else {
+        Atomics.add(lane.head, BEAT, 1);
+        Atomics.notify(lane.head, BEAT);
+      }
     }
     if (this.quantum % 38 === 0) {
       const lanes = {};
-      for (const [id, lane] of this.lanes) lanes[id] = { queuedFrames: lane.queued, lateFrames: lane.lateFrames, gapFrames: lane.gapFrames };
+      for (const [id, lane] of this.lanes) {
+        const { queued, lateFrames, gapFrames, head } = lane;
+        lanes[id] = head ? { queuedFrames: queued + this.waiting(lane, frame), lateFrames: lateFrames + Atomics.load(head, LATE), gapFrames: gapFrames + Atomics.load(head, GAP) }
+          : { queuedFrames: queued, lateFrames, gapFrames };
+      }
       this.port.postMessage({ type: 'stats', frame, held, lanes });
     }
     return true;
@@ -258,6 +301,7 @@ class FsLiveMix extends AudioWorkletProcessor {
     }
     for (const lane of this.lanes.values()) {
       const q = lane.queue;
+      if (lane.head) Atomics.store(lane.head, FRAME, f1 | 0);
       const covered = this.sum(lane, out, f0, f1);
       if (!lane.marked) {
         // older rule, for a lane that does not say when it rests: frames missing from a quantum
