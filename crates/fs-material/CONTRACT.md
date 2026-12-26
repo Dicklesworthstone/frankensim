@@ -429,6 +429,8 @@ and one heat port. In every proposal the node resolves the card's
 connected thermal owner moves the resistance with no pairing-specific loop.
 All of the Joule heat `I^2 R` leaves through the heat port, as `-P`. The
 state is `()`.
+The card may publish the property under any accepted spelling
+(`data/matdb/PROPERTY_NAMES.tsv`): the node follows the claim that answered.
 
 `Terminals::Current` receives the terminal currents (`FlowIn`, the form of a
 resistor in a current loop): the current through the conductor is

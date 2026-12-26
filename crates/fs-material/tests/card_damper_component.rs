@@ -16,13 +16,15 @@ use fs_matdb::{
     ClaimSet, InterpolationPolicy, MaterialCard, MaterialStateId, PropertyClaim, PropertyKey,
     PropertyValue, Provenance, QueryPoint, UncertaintyModel,
 };
-use fs_material::graph::{CardViscousDamper, GraphError};
+use fs_material::graph::{CardViscousDamper, ComponentParameterBlock, GraphError};
 use fs_material::liquid::{DYNAMIC_VISCOSITY_DIMS, DYNAMIC_VISCOSITY_PROPERTY};
 use fs_material::phase::component::UniformEnthalpyBody;
 use fs_material::phase::{
     EnthalpyPhaseKnot, EquilibriumEnthalpyPhaseCurve, EquilibriumPhaseState, SolidLiquidPhase,
 };
-use fs_material::state_point::MaterialPropertySelection;
+use fs_material::state_point::{
+    MaterialPropertySelection, ScalarAdmissibility, ScalarPropertyRequirement,
+};
 use fs_ports::component::conformance::{Case, check_component, check_port_tangent};
 use fs_ports::component::{Component, PortTangent};
 use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
@@ -485,6 +487,39 @@ fn leaving_card_validity_domain_refuses_atomically_standalone_and_in_system() {
         }
         assert!(refused, "overheating past 400 K must refuse");
     });
+}
+
+/// The card spells it `dynamic_viscosity`; its user may write `dynamic-viscosity`.
+#[test]
+fn a_parameter_block_answers_to_the_name_it_was_asked_for() {
+    let asked = "dynamic-viscosity";
+    let card = curve_oil_card(UncertaintyModel::Unstated);
+    let point = QueryPoint::new()
+        .with_quantity("T", absolute_temp_spec(), 340.0)
+        .unwrap();
+    let selection = MaterialPropertySelection::SingleClaimOnly;
+    let viscosity = ScalarPropertyRequirement::try_new(
+        asked,
+        DYNAMIC_VISCOSITY_DIMS,
+        ScalarAdmissibility::StrictlyPositive,
+    )
+    .unwrap();
+    let block = ComponentParameterBlock::from_material_card(
+        "film",
+        &card,
+        &point,
+        &[viscosity],
+        selection.clone(),
+    )
+    .unwrap();
+    let found = block
+        .parameter(asked)
+        .expect("under the name it was asked for");
+    assert_eq!(found.value_si, 0.04);
+    assert_eq!(found.property, DYNAMIC_VISCOSITY_PROPERTY);
+    assert_eq!(block.unstated_properties, [asked]);
+    let live = block.prepare_live_axis(&card, asked, "T", &selection);
+    assert!(live.is_some(), "the curve can be followed live");
 }
 
 #[test]

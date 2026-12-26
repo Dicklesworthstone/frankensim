@@ -146,7 +146,8 @@ pub struct ComponentParameterBlock {
     pub query_point: QueryPoint,
     /// Original property requirements retained for live state re-evaluation.
     requirements: Vec<ScalarPropertyRequirement>,
-    /// Resolved parameters keyed by property name.
+    /// Resolved parameters keyed by the property name each was required under. The source may
+    /// spell it otherwise ([`ResolvedParameter::property`]).
     pub parameters: BTreeMap<String, ResolvedParameter>,
     /// Conservative intersection of every resolved claim's validity domain.
     pub common_validity: ValidityDomain,
@@ -422,9 +423,9 @@ fn assemble_block(
         let sample = &answer.evidence.value;
         let uncertainty = sample.uncertainty.clone();
         let uncertainty_unstated = matches!(uncertainty, UncertaintyModel::Unstated);
-        let property = receipt.property.clone();
+        let required = prop.requirement().name().to_owned();
         if uncertainty_unstated {
-            unstated_properties.push(property.clone());
+            unstated_properties.push(required.clone());
         }
 
         let claim = claims
@@ -446,7 +447,7 @@ fn assemble_block(
         );
 
         let entry = ResolvedParameter {
-            property: property.clone(),
+            property: receipt.property.clone(),
             value_si: sample.value,
             dims: sample.dims,
             uncertainty,
@@ -457,7 +458,7 @@ fn assemble_block(
             curve_knots,
             axis_sensitivity,
         };
-        if parameters.insert(property, entry).is_some() {
+        if parameters.insert(required, entry).is_some() {
             return Err(MaterialStatePointError::InvalidDerived {
                 quantity: "duplicate property name in component parameter block",
             });

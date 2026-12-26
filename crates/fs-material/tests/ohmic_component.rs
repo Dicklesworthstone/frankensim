@@ -32,6 +32,13 @@
 //! - A validity flag declared dimensionless and bounded to one value is held
 //!   at its query value: the node answers the unflagged card's values to the
 //!   bit. An untyped flag, and a dimensionless range, still refuse.
+//!
+//! Added after `joule_heated_wire.fsim` was refused, its card publishing
+//! `electrical-resistivity` and the lowering asking for
+//! `electrical_resistivity`:
+//! - A conductor asked for under another accepted spelling is the same
+//!   conductor: equal outputs to the bit, and the slope of its Joule heat over
+//!   the enthalpy is the hand value.
 
 #![cfg(feature = "component")]
 #![allow(clippy::float_cmp)]
@@ -46,7 +53,9 @@ use fs_matdb::{
 };
 use fs_material::conductor::component::{OhmicResistor, Terminals};
 use fs_material::conductor::graph::MaterialOhmicNode;
-use fs_material::conductor::{ConductorError, ElectricalPropertyBasis, ResolvedConductorState};
+use fs_material::conductor::{
+    ConductorError, ElectricalPropertyBasis, OhmicDrive, ResolvedConductorState,
+};
 use fs_material::graph::LawNode;
 use fs_material::phase::component::UniformEnthalpyBody;
 use fs_material::phase::{
@@ -632,4 +641,51 @@ fn a_dimensionless_validity_flag_is_held_and_an_untyped_or_ranged_one_still_refu
     eprintln!("untyped flag refused: {error}");
     let error = flagged(dimensionless, [0.0, 1.0]).unwrap_err();
     eprintln!("ranged flag refused: {error}");
+}
+
+#[test]
+fn a_conductor_asked_for_under_another_spelling_is_the_same_conductor() {
+    let range = [KNOTS[0].0, KNOTS[2].0];
+    let basis = ElectricalPropertyBasis::Resistivity;
+    let (card, published) = card(&KNOTS, None);
+    let asked = PropertyKey::new("electrical_resistivity", basis.dimensions());
+    assert_ne!(&asked, published.source_key());
+    let material = resolve_material_state_point(
+        &card,
+        &published.material().query(),
+        &[basis.requirement_for(&asked).unwrap()],
+        MaterialPropertySelection::SingleClaimOnly,
+    )
+    .unwrap();
+    let identity = material.card_identity();
+    let original =
+        ResolvedConductorState::try_from_material_with_property(material, basis, &asked).unwrap();
+    let node = MaterialOhmicNode::try_new(&card, original, "T", range, LENGTH_M, AREA_M2).unwrap();
+    let plain = node_of(&KNOTS, LENGTH_M, AREA_M2);
+    for kelvin in [300.0, 325.0, 350.0, 399.0] {
+        let inputs = [kelvin - 300.0, 1.5];
+        let want = plain.evaluate(&[], &inputs).unwrap().outputs;
+        let got = node.evaluate(&[], &inputs).unwrap().outputs;
+        assert_eq!(
+            got.iter().map(|value| value.to_bits()).collect::<Vec<_>>(),
+            want.iter().map(|value| value.to_bits()).collect::<Vec<_>>()
+        );
+    }
+    // I^2 dR/dT over 10 J/(kg K), on the steeper of the two segments.
+    let knot = |kelvin: f64| EnthalpyPhaseKnot {
+        specific_enthalpy_j_kg: 10.0 * (kelvin - 300.0),
+        temperature_k: kelvin,
+        liquid_mass_fraction: 0.0,
+        bulk_density_kg_m3: 8000.0,
+    };
+    let curve = EquilibriumEnthalpyPhaseCurve::try_single_phase(
+        identity,
+        SolidLiquidPhase::Solid,
+        vec![knot(range[0]), knot(range[1])],
+    )
+    .unwrap();
+    let slope = node
+        .maximum_positive_joule_specific_enthalpy_slope(OhmicDrive::Current(1.5), &curve)
+        .unwrap();
+    close(slope, 1.5 * 1.5 * resistance_slope(300.0) / 10.0, 1e-9, 0.0);
 }

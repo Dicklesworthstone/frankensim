@@ -189,6 +189,11 @@ impl MaterialOhmicNode {
             let upper = context
                 .with(temperature_axis, high)
                 .map_err(|_| invalid("Ohmic upper source coordinate is invalid"))?;
+            // The card may spell the property otherwise than the conductor asked for it, so the
+            // claim that answered names the source, not the spelling.
+            let electrical = material
+                .property_by_key(response.original().source_key())
+                .map(|property| property.answer().receipt.selected);
             let mut source_line = None;
             for property in material.properties() {
                 if !property.fixed_external_support(Some(temperature_axis), false, true) {
@@ -229,7 +234,7 @@ impl MaterialOhmicNode {
                         .into());
                     }
                 }
-                if &claim.key == response.original().source_key() {
+                if electrical == Some(selected) {
                     source_line = Some(line);
                 }
             }

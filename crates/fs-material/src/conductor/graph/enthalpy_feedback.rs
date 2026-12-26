@@ -87,6 +87,10 @@ impl MaterialOhmicNode {
             };
             conductor.joule_power_w(conductor.current_a_for_drive(drive)?)
         };
+        let source = original
+            .material()
+            .property_by_key(original.source_key())
+            .map(|property| property.answer().receipt.selected);
         let mut bound: f64 = 0.0;
         for (index, pair) in curve.knots().windows(2).enumerate() {
             let start = query_at(&pair[0])?;
@@ -130,7 +134,7 @@ impl MaterialOhmicNode {
                         .into());
                     }
                 }
-                if &claim.key == original.source_key() {
+                if source == Some(selected) {
                     electrical = Some(path);
                 }
             }
