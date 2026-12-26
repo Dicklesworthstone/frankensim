@@ -125,6 +125,12 @@ weight of each note beside its neighbours. Only what the places agree on was fol
 and of 35 in the next. What is left is 0.9 dB (rms) in the phrases and 0.7 dB in the single notes. A note of the recording stands 1.3 dB
 off its neighbours (standard deviation), a note here 1.0 dB.
 
+An ear follows accents more than weights, so the loudest 40 ms of each note's first 0.3 s were compared last with those of the notes
+within 1.6 s of it, in four bands from 350 Hz to 7 kHz, as the mean of six places in the church with the organ under the solved
+trumpet. Eighteen notes stood out from their phrase, or stayed behind in it, by 1.8 dB or more and by more than twice what the places
+differ. Their breath was moved by 80 % of the difference, that of two notes by a little less. The accents now miss the recording's by
+0.9 dB (rms).
+
 A trumpet that is blown harder sounds brighter, so the tone also tells how hard a note was blown. From 47 s on, the breath of 20 single
 notes follows how bright each one is in the recording beside other notes of its name. The same was tried before 47 s and dropped,
 because the AI models that listened put it behind.
