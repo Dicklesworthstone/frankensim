@@ -41,11 +41,13 @@ class Orders(unittest.TestCase):
         wanted = {1: [], 2: [], 3: []}
         for at, piston, press in self.strokes:
             wanted[piston].append((at + player.LAG["brass"][0 if press else 1], press))
-        for n in self.timed:
+        for n, after in zip(self.timed, self.timed[1:] + [None]):
             middle = (n["on"] + n["stop"]) / 2
             down = "".join(str(v) for v in (1, 2, 3) if [p for a, p in wanted[v] if a <= middle][-1:] == [True])
             self.assertEqual(down, player.CHART[n["name"]][0], n["on"])
-            self.assertLess(self.at(n["on"] + 0.020, 1), 0.02, n["on"])
+            # A tongue that has to end the note sets out before its end (the D5 of 28 ms at 51.3 s).
+            home = player.PLAIN["shut"] if after and after["tongued"] else 0.0
+            self.assertLess(self.at(min(n["on"] + 0.020, n["stop"] - home), 1), 0.02, n["on"])
             self.assertGreater(self.at(n["on"], 0), 1500, n["on"])
 
     def test_heavier_pistons_are_sent_off_earlier_and_nothing_else_changes(self):
@@ -114,7 +116,7 @@ class Orders(unittest.TestCase):
             way, edge = n.get("ahead", 0), (n["stop"] - n["on"]) / 4
             ahead = player.SWING[1][way]
             here = lips[(self.t > n["on"] - ahead + edge) & (self.t < n["stop"] - ahead - edge)].mean()
-            leans.append(1200 * np.log2(here / player.SHAKE[way]) * (1 if n["name"] == "D5" else -1))
+            leans.append(1200 * np.log2(here / player.SHAKE) * (1 if n["name"] == "D5" else -1))
             self.assertGreater(leans[-1], 10, n["on"])
             self.assertLess(leans[-1], 95, n["on"])
         self.assertAlmostEqual(np.mean(leans), 1200 * np.log2(1 + player.GIVE), delta=5)

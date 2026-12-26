@@ -135,8 +135,8 @@ SLUR = (0.008, 0.050)      # s by which their glide in a slur comes early, and l
 # the breath and the lips' moving mass are these times a note's own. There are
 # two ways to play one: with the finger, or, where the list says ahead=1, with
 # lips that run ahead of it.
-SHAKE, GIVE, SWING = (571.0, 532.0), 0.030, (0.030, (0.010, 0.028))
-SHAKE_GAP, SHAKE_BREATH, SHAKE_MASS = 0.45, (1.2, 1.17), 1.3
+SHAKE, GIVE, SWING = 532.0, 0.030, (0.030, (0.010, 0.028))
+SHAKE_GAP, SHAKE_BREATH, SHAKE_MASS = 0.45, (1.12, 1.17), 1.3
 ONE_BREATH = 0.06          # s over which the breath of a shake is one
 
 # --- Fingers ----------------------------------------------------------------
@@ -419,7 +419,7 @@ def lips(t, notes):
                  REACH[0] + REACH[1] * 12 * math.log2(f / hz("F4"))]
         if n["how"] == "R":
             way = n.get("ahead", 0)
-            place[0] = SHAKE[way] * (1 + (GIVE if f > SHAKE[way] else -GIVE))
+            place[0] = SHAKE * (1 + (GIVE if f > SHAKE else -GIVE))
             place[1] *= SHAKE_GAP
             place[2] *= SHAKE_MASS
             middle = n["on"] - SWING[1][way]
