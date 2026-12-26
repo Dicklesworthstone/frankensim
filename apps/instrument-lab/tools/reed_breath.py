@@ -14,10 +14,9 @@ reed for that long. The breath stands a little higher behind it, except up to F 
 up. Blown hard, they start on looser lips.
 BREATH. Each note asks for a loudness: the phrase, its accent, one swell per slur, a little less as a slurred finger
 moves. EMBOUCHURE holds the range map of this reed and bore, computed with the solver that plays the piece: which
-breath gives which loudness on each fingering, and which lips keep it in tune. The lungs join the requests into one line
-and cannot jump: a note keeps half of what its own key would ask beyond the breath around it. What gathers behind the
-tongue for the next note stays out of the one that still sounds, and a note that dies may sink below what a player can
-hold.
+breath gives which loudness on each fingering, as a listener in the hall hears it, and which lips keep it in tune. The
+lungs join the requests into one line and cannot jump. What gathers behind the tongue for the next note stays out of the
+one that still sounds, and a note that dies may sink below what a player can hold.
 LIPS follow the breath, note by note. Under a slur the slit, which sets the pitch, goes with the finger; the support of
 the lips comes after it, as slowly as a muscle does, but up into the high notes just before it. In a trill the FINGERS
 of one stroke move together. Between E 5 and F 5 one finger trills, and lips and breath stay as they are.
@@ -59,7 +58,6 @@ DYING = 0.35  # share of a note after which it may sink below the softest breath
 # With 0.25 s for the first, a slur came out on one breath and each key as loud as the reed makes it: note by note the
 # loudness followed the wanted one at 0.59 (correlation), with these at 0.73, and the keys were 1.5 dB uneven, not 1.2.
 CHEST, SMOOTH = 0.04, 0.04
-OWN_BREATH, REACH = 0.5, 0.35  # share a note keeps of what its own key asks beyond the breath around it, and how far around (s)
 AHEAD = 0.022  # s the breath leads the fingers
 CHANGES = 0.025  # s, the time constant of a change of breath behind the tongue; 3 kPa then takes some 70 ms
 OVER = 0.015  # the most breath too much, in log, that may be left when the tongue lets the reed go
@@ -407,20 +405,9 @@ def play(study, embouchure, phrasing, out):
         p = np.zeros(j.shape)
         for m in np.unique(midi[j]):
             k = midi[j] == m
-            p[k] = np.interp(level[k], reed[m]["L"], np.log(reed[m]["P"])) + lean[j[k]]
+            p[k] = np.interp(level[k], reed[m]["L"], np.log(reed[m]["P"]))
         return np.clip(p, np.log(soft[j] if low is None else low), np.log(loud[j]))
 
-    # The chest does not even out the instrument note by note. It holds one line, and gives a note only part of what its
-    # own key would ask beyond the breath around it.
-    lean = np.zeros(count)
-    inside = blow & (x > 0.2) & (x < 0.85)
-    heard = np.bincount(note[inside], minlength=count)
-    own = np.bincount(note[inside], blown(note[inside], even[inside]), count) / np.maximum(heard, 1)
-    middle = (on + 0.5 * dur) / FS
-    near = np.exp(-0.5 * ((middle[:, None] - middle[None]) / REACH) ** 2) * np.minimum(length, 1.0)[None] * (heard > 0)[None]
-    lean = np.where(heard > 0, (1 - OWN_BREATH) * (near @ own / np.maximum(near.sum(1), 1e-9) - own), 0.0)
-    # Up to F sharp 4 a note needs all of its own to start in its register, and so does the F of a trill on E.
-    lean[(midi <= 66) | turned] = 0.0
     target = blown(note, even, least)
     for k in np.flatnonzero(waiting)[::-1]:  # behind the tongue, blow for the note to come
         j = note[k]
