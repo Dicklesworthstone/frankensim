@@ -638,6 +638,7 @@ async function start() {
     el("sample").textContent = (sample+1).toLocaleString("en-US");
     buttonLabel(el("contact"),take.contact(sample));
     el("normal").textContent = take.load[at]!.toFixed(2) + " N";
+    el("station").textContent = note ? (1000*note.station).toFixed(0)+" mm" : "—";
     const shares=contacts?.shares(sample);
     if(shares && prelude){
       const piece=prelude;

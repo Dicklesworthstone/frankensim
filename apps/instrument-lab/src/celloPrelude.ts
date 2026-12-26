@@ -12,6 +12,8 @@ type Header = {
   audio?:Partial<Record<Recording,string>>;
   sharedBowOffsetsM?:number[]; sharedBowRollM?:number[];
   count:number; rate:number; notes:Note[]; scales:number[]; bowDistance:number; transfers?:number[];
+  /** Metres from the bridge to the hair, every 100 ms. Absent for a bow kept at bowDistance. */
+  bowPath?:number[];
   nut?:[number,number,number][];
   spans:[number,number,number][];
 };
@@ -45,16 +47,16 @@ export async function readContacts(buffer:ArrayBuffer,take:ArrayBuffer,h:ReturnT
   const shares=(sample:number)=>order.map(i=>data[4*sample+i]!/255);
   const crossings=[];
   for (const ms of h.transfers ?? []) {
-    // Seek to the most evenly shared sample in each slur. The command
-    // begins 24 ms before the score mark and lasts 36 ms. Include up
-    // to one more sweep while the outgoing string unloads.
+    // Seek to the most evenly shared sample in each slur. The roll starts
+    // before the score mark. Stay with it until the outgoing string is free.
     const pair=h.at(ms*3).stops;
     if(pair.length!==2)throw new Error("Invalid crossing");
     const from=pair[0]!.string, to=pair[1]!.string;
     let best=0, target=0, last=0, bestEdge=0, edge:number|undefined;
-    for(let i=Math.max(0,(ms-24)*3);i<(ms+48)*3 && i<h.count;i++){
+    for(let i=Math.max(0,(ms-60)*3);i<(ms+250)*3 && i<h.count;i++){
       const left=data[i*4+order[from]!]!,right=data[i*4+order[to]!]!;
       if(left)last=i;
+      else if(i>ms*3)break;
       const overlap=Math.min(left,right);
       if(overlap>best){best=overlap;target=i;}
       // A single edge on the heavier string while both strings bear.
@@ -146,6 +148,15 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     combined[j]=Math.sqrt(max);
   }
   let first=0;
+  // Where the hair crosses the strings at a moment of the piece.
+  const path=h.bowPath;
+  if(path && (path.length<h.count/300 || path.some(x=>!(x>0) || x>=.2)))
+    throw new Error("Invalid bow contact path");
+  function station(sample:number) {
+    if(!path)return h.bowDistance;
+    const x=Math.max(0,Math.min(path.length-1,sample/300)), i=Math.min(path.length-2,Math.floor(x));
+    return path[i]!+(x-i)*(path[i+1]!-path[i]!);
+  }
   function inspect(sample:number){
     if((sample<first+72 && first>0) || (sample>=first+span-72 && first+span<h.count)){
       first=Math.max(0,Math.min(h.count-span,sample-(span>>1)));
@@ -235,7 +246,7 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     const i=Math.min(2,Math.floor(crossing));
     const bowOffset=offsets ? offsets[i]!+(crossing-i)*(offsets[i+1]!-offsets[i]!) : 0;
     return {
-      bar:current[4], string:order[current[2]]!, crossing, bowOffset,
+      bar:current[4], string:order[current[2]]!, crossing, bowOffset, station:station(sample),
       label:active.map(n=>n[4]===61 && n[3]===54 ? "F♯₃" : name(n[3])).join("·")
         || (t < h.notes[0]![0] ? name(current[3]) : "—"),
       stops:held.map(n=>({string:order[n[2]]!, ratio:2**((tuning[n[2]]!-n[3])/12)})),

@@ -1,7 +1,7 @@
 import * as T from "three";
 import {film,recitalRenderer,sample,stillSamples} from "./recitalRenderer";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import shell from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-bridge-bem.tsv?raw";
+import shell from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-corners-bridge-bem.tsv?raw";
 import assembly from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/cello-quartet.assembly?raw";
 import type { Stroke } from "./celloTrace";
 import type { PerformanceFrame } from "./celloPrelude";
@@ -1621,7 +1621,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
         target.sub(focusHand).add(next);
         focusHand.copy(next);
       }
-      if (frame) perform(frame,stick.visible && lens!=="player" ? probe.shares : undefined,player);
+      if (frame) perform(frame,stick.visible && lens!=="player" ? probe.shares : undefined,player,frame.station);
       const outside=lens==="air";
       if (outside && mapped) map.update(probe.index,probe.live,probe.pair,relief.getAttribute("aria-pressed")==="true");
       inspection=probe;
