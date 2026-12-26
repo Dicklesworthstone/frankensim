@@ -267,6 +267,22 @@ function staves(seed:number){
   return new T.MeshPhysicalMaterial({map,roughness:.34,clearcoat:.8,clearcoatRoughness:.12});
 }
 
+/** Turned wood under a thin lacquer. Its grain runs along the stick: `u` goes once round, `v` from end to end. */
+function grained(colour:number,seed:number){
+  const r=noise(seed),wide=256,long=1024;
+  const map=drawing(wide,long,p=>{
+    p.fillStyle="#fff";p.fillRect(0,0,wide,long);
+    const streak=(x:number,from:number,to:number,sway:number)=>{
+      // Drawn a turn to either side as well, so that the picture closes round the stick.
+      for(const turn of [-wide,0,wide]){p.beginPath();p.moveTo(x+turn,from);p.bezierCurveTo(x+turn+sway,from+(to-from)/3,x+turn-sway,from+2*(to-from)/3,x+turn+.4*sway,to);p.stroke();}
+    };
+    for(let i=0;i<34;i++){p.strokeStyle=`rgba(150,92,40,${.03+.07*r()})`;p.lineWidth=3+9*r();streak(wide*r(),-20,long+20,14*r()-7);}
+    for(let i=0;i<520;i++){const from=long*r();p.strokeStyle=`rgba(104,58,22,${.06+.16*r()})`;p.lineWidth=.5+.7*r();streak(wide*r(),from,from+18+90*r(),3*r()-1.5);}
+  });
+  map.wrapS=T.RepeatWrapping;map.anisotropy=8;
+  return new T.MeshPhysicalMaterial({map,color:colour,roughness:.5,clearcoat:.35,clearcoatRoughness:.3});
+}
+
 /** Every part that the gold edition replaces, film, wire and bronze, also knows its look in gold. */
 export function finishes(){
   const golden=new Map<T.Material,()=>T.Material>();
@@ -276,7 +292,8 @@ export function finishes(){
   const lacquer=sparkle(0x5d0d16,0xffb48a,7),maple=material(0xd2a36c,.5);
   const hoopWood=new T.MeshPhysicalMaterial({color:0x5a0c14,roughness:.28,clearcoat:1,clearcoatRoughness:.07});
   const copper=new T.MeshPhysicalMaterial({color:0xe39a68,metalness:1,roughness:.2,normalMap:beaten(61),normalScale:new T.Vector2(.13,.13)});
-  const frame=material(0x24272b,.4,.65),hickory=material(0xe2bb82,.46),leather=material(0xb9895c,.74);
+  const frame=material(0x24272b,.4,.65),deerskin=material(0xe8dcc3,.88),cord=material(0xcdb68c,.9);
+  const hickory=grained(0xf0cf9c,29),beech=grained(0xe3c39f,31);
   const karat=(more:T.MeshPhysicalMaterialParameters={})=>new T.MeshPhysicalMaterial({color:0xffcf62,metalness:1,roughness:.17,side:T.DoubleSide,...more});
   // Rolled foil under tension is bright and very slightly uneven; a turned cymbal keeps its grooves and hammer marks in any metal.
   const foil=once(()=>karat({color:0xf6b23c,roughness:.25,vertexColors:true,normalMap:beaten(19),normalScale:new T.Vector2(.045,.045)}));
@@ -289,13 +306,42 @@ export function finishes(){
   // Walls that have been cut open are seen from both sides.
   const cut=maple.clone();cut.side=T.DoubleSide;
   const lined=maple.clone();lined.vertexColors=true;
-  return {cut,lined,chrome,steel,rubber,felt,lacquer,maple,hoopWood,copper,frame,hickory,leather,collar,clear,film,skin,milk,bronze,
+  return {cut,lined,chrome,steel,rubber,felt,lacquer,maple,hoopWood,copper,frame,hickory,beech,deerskin,cord,collar,clear,film,skin,milk,bronze,
     staves:staves(23),wire:material(0xd3d8da,.26,.9),golden,either,karat,foil};
 }
 export type Finishes=ReturnType<typeof finishes>;
 
 function lathe(parent:T.Object3D,mat:T.Material,profile:number[][],n=96,from=0,span=tau){
   return mesh(parent,new T.LatheGeometry(profile.map(([r,y])=>new T.Vector2(r!,y!)),n,from,span),mat);
+}
+
+/** Turn a solid piece through measured stations [radius, distance from its front], `length` long. The outline is the
+ *  cubic through them that never swings past one, and an ellipse of the same slope rounds each end that lies beyond
+ *  its last station by no more than the radius there; any other end stays open, inside its neighbour. The points
+ *  stray less than 4 micrometres from the curve, so no corner of it shows. */
+function turnedSolid(parent:T.Object3D,mat:T.Material,stations:number[][],length:number,n=56){
+  const R=stations.map(s=>s[0]!),Y=stations.map(s=>s[1]!),last=R.length-1;
+  const rise=R.slice(1).map((r,i)=>(r-R[i]!)/(Y[i+1]!-Y[i]!));
+  const slope=R.map((_,i)=>{const a=rise[Math.max(0,i-1)]!,b=rise[Math.min(last-1,i)]!;return a*b>0?2*a*b/(a+b):0;});
+  /** From the axis to just before the station of radius `r`, `deep` behind the end; `s` is the slope to meet. */
+  const round=(r:number,deep:number,s:number)=>{
+    if(deep<=0||deep>r)return [];
+    const q=s*deep/r,u=q<.48?q/(1-q):.95,c=deep/(1-u),a=r/Math.sqrt(1-u*u),turn=Math.acos(u);
+    return Array.from({length:16},(_,k)=>[a*Math.sin(turn*k/16),c*(1-Math.cos(turn*k/16))]);
+  };
+  const outline=round(R[0]!,Y[0]!,slope[0]!);
+  for(let i=0;i<last;i++){
+    const h=Y[i+1]!-Y[i]!,a=slope[i]!,b=slope[i+1]!,bend=Math.max(Math.abs(6*rise[i]!-4*a-2*b),Math.abs(2*a+4*b-6*rise[i]!))/h;
+    const steps=Math.max(1,Math.ceil(h*Math.sqrt(bend/(8*4e-6))));
+    for(let k=0;k<steps;k++){
+      const t=k/steps,w=1-t;
+      outline.push([R[i]!*w*w*(1+2*t)+R[i+1]!*t*t*(3-2*t)+h*(a*t*w*w-b*t*t*w),Y[i]!+h*t]);
+    }
+  }
+  outline.push([R[last]!,Y[last]!],...round(R[last]!,length-Y[last]!,-slope[last]!).reverse().map(([r,y])=>[r!,length-y!]));
+  const solid=lathe(parent,mat,outline,n),at=solid.geometry.getAttribute("position"),uv=solid.geometry.getAttribute("uv");
+  for(let i=0;i<uv.count;i++)uv.setY(i,at.getY(i)/length);
+  return solid;
 }
 
 /** Shade the inside of a round shell by the light that reaches it: all of it at its lower end, open or under a clear
@@ -830,15 +876,20 @@ function kickPedal(parent:T.Object3D,m:Finishes){
 // A drumstick and a leather-covered timpani stick, each with the end of its head at the origin, pointing along -z.
 export function stick(parent:T.Object3D,m:Finishes){
   const g=group(parent);
-  // 5A: 406 mm long, 14.3 mm across, a taper over the last 75 mm and an acorn tip.
-  const s:number[][]=[[.0006,0],[.0036,.0016],[.0050,.0055],[.0045,.0095],[.0033,.0125],[.0035,.016],[.0072,.092],[.00715,.398],[.0055,.4055],[.0005,.4065]];
-  lathe(g,m.hickory,s,28).rotation.x=Math.PI/2;
+  // The 5A whose bending is solved (Z5A_PROFILE in crates/fs-vkplate/src/shaft.rs): 406.4 mm long and 14.2 mm across, its corners turned round.
+  const s=[[.0035,.0034],[.0045,.0134],[.0025,.0264],[.0035,.0414],[.007112,.1264],[.007112,.3914],[.00687,.4034]];
+  turnedSolid(g,m.hickory,s,.4064).rotation.x=Math.PI/2;
   return g;
 }
 export function mallet(parent:T.Object3D,m:Finishes){
   const g=group(parent);
-  // After the Kaufmann Barock 125: 335 mm long, with a wooden head 24.5 mm across and 8 mm high under leather.
-  lathe(g,m.leather,[[.0005,0],[.0098,.0002],[.0115,.0010],[.01225,.0026],[.01225,.0054],[.0115,.0070],[.0098,.0078],[.0058,.0081]],40).rotation.x=Math.PI/2;
-  lathe(g,m.hickory,[[.0058,.0079],[.0060,.09],[.0074,.29],[.0072,.330],[.0056,.3346],[.0005,.335]],28).rotation.x=Math.PI/2;
+  // The Kaufmann Barock 125, outlined on the maker's two photographs: 335 mm of beech with a swelling grip, and a wooden
+  // head 24.5 mm across under deerskin that is bound behind it with cord.
+  const part=(mat:T.Material,stations:number[][],length:number,n?:number)=>{turnedSolid(g,mat,stations,length,n).rotation.x=Math.PI/2;};
+  part(m.deerskin,[[.00764,.00202],[.00962,.00324],[.01124,.00506],[.01225,.0081],[.01114,.01114],[.00967,.01316],[.0078,.01519],[.0069,.0164]],.0164,72);
+  part(m.cord,Array.from({length:11},(_,i)=>[i%2?.0075:.0069,.0162+.00039*i]),.0201,48);
+  part(m.deerskin,[[.0069,.0199],[.0077,.0213],[.0070,.0223],[.0052,.0233],[.0044,.0243]],.0243,48);
+  part(m.beech,[[.0045,.0235],[.0049,.050],[.0055,.080],[.0060,.108],[.0066,.138],[.0077,.160],[.0089,.187],[.0088,.194],[.0076,.212],[.0087,.232],
+    [.0074,.250],[.0084,.264],[.0076,.281],[.0088,.300],[.0077,.314],[.0085,.323],[.0080,.3292]],.335);
   return g;
 }

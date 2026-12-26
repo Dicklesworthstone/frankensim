@@ -53,7 +53,7 @@ export function bearing(take:Take,piece:Piece,t:number){
 /** From the tip to the middle of the hand [m]. */
 export const GRIP={stick:.275,mallet:.255};
 /** The side of a head meets the surface: how far that is from its end, and from its axis [m]. */
-const HEAD={stick:[.0055,.0050],mallet:[.0040,.01225]} as const;
+const HEAD={stick:[.0064,.0039],mallet:[.0081,.01225]} as const;
 
 /** The lip of a drum's hoop: how far outside the film's edge, and how high above the film [m] (drawn in set.ts); and
  *  the radius of a shaft that lies on it [m]. */
