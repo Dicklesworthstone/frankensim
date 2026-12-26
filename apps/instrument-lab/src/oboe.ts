@@ -106,7 +106,7 @@ const labels: Record<string, [string, string]> = {
   ],
   lips: [
     "Embouchure",
-    "The lips roll in over the teeth and seal the sides of the cane. Watch them yield as the jaw moves. Between phrases the player can draw air in at the corners.",
+    "The lips roll in over the teeth, and the corners draw in like a purse string to seal the cane. Watch them yield as the jaw moves. Between phrases the player can draw air in at the corners.",
   ],
   mouth: [
     "Tongue and lips",

@@ -58,8 +58,10 @@ function complexion(){
 // A single surface from the wet margin, out through the lip roll,
 // to the cheek and mandible. Shared coordinates at both commissures.
 // `rolled` is the share of the red lip that a player turns in over the
-// teeth: less of it shows and the roll is flatter.
-export function lowerFace(seat:Surface,rolled=0){
+// teeth: less of it shows and the roll is flatter. `drawn` is how much
+// narrower the ring of muscle pulls the mouth, corners towards the
+// middle like a drawstring; the skin round it gathers in short folds.
+export function lowerFace(seat:Surface,rolled=0,drawn=0){
   const root=new T.Group()
   const skin=new T.MeshPhysicalMaterial({...complexion(),vertexColors:true,roughness:.51,
     ior:1.4,thickness:.016,attenuationDistance:.0023,attenuationColor:new T.Color(0xa84020)})
@@ -88,8 +90,9 @@ export function lowerFace(seat:Surface,rolled=0){
       const taper=up>0?1:1-.135*smooth(h,10,44)-.215*smooth(h,32,66)
       const masseter=bell((abs(angle)-1.33)/.28)*bell((up*h+9)/22)
       const cheekbone=bell((abs(angle)-.97)/.37)*bell((up*h-25)/18)
-      const z=(62+4.1*cheekbone+3.5*masseter)*sin(angle)*taper
-      const r=abs(z),lip=1-smooth(r,13,27),mid=bell(z/20)
+      const rest=(62+4.1*cheekbone+3.5*masseter)*sin(angle)*taper
+      const r=abs(rest),pull=drawn*(1-smooth(r,17,46))*(1-smooth(h,7,up>0?22:30))
+      const z=rest*(1-pull),lip=1-smooth(r,13,27),mid=bell(z/20)
       const corner=bell((r-24)/5)*bell(h/3)
       const bow=1.56*bell((r-4)/3.4)-.32*bell(z/3)
       const height=(up>0?7.9+bow*(1-.6*rolled):9.8-.48*bell(z/3.2))*(1-smooth(r,6,27))*(1-rolled)
@@ -98,7 +101,7 @@ export function lowerFace(seat:Surface,rolled=0){
       const fold=bell((r-16-.34*(21-up*h))/2.5)*bell((up*h-10)/13)
       const ridges=sin(2.21*z+.42*sin(h*.7)+1.6*sin(z*1.16))*.5+sin(z*3.1-h*.33)*.25
       const tone=skinTone.clone().lerp(blush,.47*bell((r-36)/18)*bell((up*h-15)/21))
-      let x=66*(cos(angle)-1)-.036*r*front+3.6*cheekbone
+      let x=66*(cos(angle*(1-pull))-1)-.036*r*front+3.6*cheekbone
       let y=up*h
       // Central tubercle above, two soft lobes below. The pale ridge
       // follows the border of the vermilion rather than a straight seam.
@@ -106,6 +109,10 @@ export function lowerFace(seat:Surface,rolled=0){
       const rim=bell((h-height)/.94)*lip*smooth(height,1,5)
       x+=front*(mid*3.4+lip*((7.35+lobe)*roll-4.1*bell(h/.96)+red*.09*ridges)
         +.31*rim-2.2*corner-1.54*fold)
+      // Gathered skin: uneven folds, 2 to 5 mm apart, that run out from the red.
+      const deep=.35+.65*sin(.47*z+.9*up)**2
+      const crease=drawn*lip*deep*bell((h-height-3.2-deep)/3.1)*Math.max(0,sin(1.7*z+1.3*sin(.71*z+up)+.05*h*sin(z)))**2
+      x+=front*(9*drawn*bell(r/19)*bell((h-7)/8)-1.5*crease)
       const away=smooth(h,0,3)
       y+=front*bell(h/8)*(.38*bell((r-18)/3)-.73*bell((r-24)/4))*away
       if(up>0){
@@ -127,7 +134,7 @@ export function lowerFace(seat:Surface,rolled=0){
         tone.multiplyScalar(1-.22*bell((h-14)/5)*mid-.26*smooth(h,37,57))
       }
       const wet=pink.clone().lerp(border,.3+.36*bell(h/1.4)+.1*ridges)
-      tone.lerp(wet,red).multiplyScalar(1+.082*rim-.28*corner-.12*fold-.46*lip*bell(h/1.35))
+      tone.lerp(wet,red).multiplyScalar(1+.082*rim-.28*corner-.12*fold-.5*crease-.46*lip*bell(h/1.35))
       // The two 12 cm² cheek patches move laterally. Fall off smoothly
       // towards the corners, jaw and cheekbone. No free-running motion.
       const swell=Math.sign(z)*bell((abs(angle)-.92)/.41)*bell((y-1)/17)*smooth(abs(angle),.25,.55)

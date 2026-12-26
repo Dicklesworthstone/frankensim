@@ -387,7 +387,10 @@ export function instrument(api) {
     }
     const stopping = decay - tail, stop = stroke === "detached" || stroke === "portato";
     const cutoff = stroke === "detached" ? 0 : Math.round(0.55 * (release - 8));
-    const tongue = held ? (touch > 0 ? load * ease((beat + 1) / 2.7) : 0)
+    // From B 4 up the tip leaves the blades in 8 ms, as fast as reeds have been filmed to open, and not in one step: that
+    // sent a knock down the bore ahead of the note. Lower notes need the quick release, or they start an octave up.
+    const leaves = key > 10 && contactSpan ? Math.max(0, Math.min(1, (contactSpan - 1 - beat - 0.5) / 3 + 0.5)) : touch > 0 ? 1 : 0;
+    const tongue = held ? (leaves ? load * leaves * ease((beat + 1) / 2.7) : 0)
       : !stop || stopping < cutoff ? 0 : 0.68 * (1 - ease((stopping - release + 1) / 12));
     nextPressure = pressure;
     if (held) {
