@@ -36,6 +36,7 @@ const phrase = [
 // hole 1), the breath of a middling effort in Pa, then the range the key was
 // rehearsed over: breath, unloaded slit in µm and lip support. Most rows are
 // the ones that play the Bach (instruments/descriptions/oboe/embouchure.json).
+// C sharp 5 also names a hole the first finger rolls half off, and how far.
 // The lowest five were tried again from every other key, because the long
 // tube starts an octave up when it is hurried.
 const fingers = [
@@ -52,12 +53,12 @@ const fingers = [
   [7697664, 5850, [2700, 3902, 5640, 6781, 9800], [130.8, 189.9, 270.2, 319.7, 440.7], [0.01, 0.017, 0.024, 0.028, 0.035]],
   [7697536, 5850, [2700, 3902, 5640, 6781, 9800], [129.8, 192.3, 280.1, 335.9, 476.6], [0.06, 0.06, 0.06, 0.06, 0.06]],
   [7692480, 5850, [2700, 4000, 5200, 6500, 9600], [129.6, 182, 231.4, 289.2, 427.2], [0.12, 0.15, 0.17, 0.17, 0.17]],
-  [7699904, 6860, [3000, 4749, 5975, 7517, 11900], [108, 170.8, 209.4, 252.3, 348.2], [0.499, 0.529, 0.498, 0.437, 0.224]],
+  [7864352, 6860, [3400, 4200, 5200, 6500, 8100, 10000], [149, 212, 268, 341, 428.5, 441], [0, 0, 0, 0, 0, 0], [5, 0.1]],
   [7602208, 6580, [2700, 4125, 6302, 7789, 11900], [134.2, 191, 304.2, 400.6, 756.1], [0, 0.024, 0.034, 0.029, 0]],
-  [8126468, 6580, [2700, 4125, 6302, 7789, 11900], [80, 132.5, 203.8, 245.8, 338.5], [0.28, 0.28, 0.28, 0.28, 0.28]],
+  [7733252, 6580, [3400, 4200, 5200, 6500, 8100, 10000], [142, 177, 225, 296.5, 369.2, 419], [0, 0, 0, 0, 0, 0]],
   [8192004, 6580, [2700, 4125, 6302, 7789, 11900], [117.1, 185.6, 285.7, 350.5, 516.1], [0.06, 0.06, 0.06, 0.06, 0.06]],
-  [7405572, 6860, [3000, 4749, 5975, 7517, 11900], [101.8, 134.9, 158, 187.4, 273.4], [0.34, 0.607, 0.691, 0.741, 0.739]],
-  [7438340, 6860, [3000, 4749, 5975, 7517, 11900], [86.8, 139.2, 173.8, 214.8, 318.8], [0.753, 0.804, 0.802, 0.782, 0.687]],
+  [7700484, 6860, [3400, 4200, 5200, 6500, 8100, 10000], [132.3, 168.4, 216.3, 279, 356.8, 440], [0.12, 0.12, 0.12, 0.12, 0.12, 0.12]],
+  [7692292, 6860, [3400, 4200, 5200, 6500, 8100, 10000], [123.7, 156.5, 201.3, 259.8, 329.8, 413.9], [0.32, 0.32, 0.32, 0.32, 0.32, 0.32]],
   [7696388, 6860, [3000, 4749, 5975, 7517, 11900], [102.6, 169.1, 213.5, 266.6, 402.3], [0.317, 0.334, 0.33, 0.319, 0.274]],
   [7698434, 6860, [3000, 4749, 5975, 7517, 11900], [100.5, 165.5, 209, 261, 394.2], [0.412, 0.422, 0.416, 0.404, 0.36]],
   [7697409, 6860, [3000, 4749, 5975, 7517, 11900], [94.1, 157.4, 199.4, 249.1, 372.7], [0.416, 0.448, 0.449, 0.439, 0.388]],
@@ -74,18 +75,31 @@ const fade = (x) => {
 // Slurs whose keys must not all move together, by 25 x old key + new key: ms by
 // which the opening keys follow the closing ones, and the wait of the octave keys.
 const order = {
-  134: [6, 0], 161: [-3, 0], 211: [-6, 0], 227: [-6, 0], 231: [3, 0], 241: [3, 10], 281: [6, 0],
-  290: [3, 10], 291: [-6, 18], 306: [3, 0], 316: [-6, 18], 340: [3, 10], 341: [-6, 18],
-  359: [6, 0], 361: [-3, 0], 367: [0, 10], 368: [6, 10], 369: [6, 0], 386: [-3, -10],
-  388: [3, -10], 412: [-3, -10], 413: [0, -10], 438: [0, -10], 439: [3, -10], 440: [-6, 0],
-  446: [0, 10], 471: [0, 10], 473: [3, 10], 489: [6, 0], 490: [-3, 0], 497: [0, -10],
-  499: [0, -10], 523: [-3, 0], 541: [3, 10], 542: [0, 18], 543: [-3, 0], 547: [6, 0], 571: [-3, 0],
-  594: [0, 18], 595: [0, 18], 619: [0, 18],
+  15: [-6, 10], 18: [-6, 0], 43: [-6, 18], 63: [-3, 0], 88: [-3, 0], 113: [-3, 0], 134: [6, 0],
+  138: [6, 0], 161: [-3, 0], 163: [-6, 0], 188: [-6, 0], 190: [-3, 10], 192: [0, 10],
+  211: [-6, 0], 213: [-6, 0], 215: [-6, 18], 217: [-6, 18], 227: [-6, 0], 231: [3, 0],
+  240: [-6, 18], 241: [3, 10], 242: [-6, 18], 243: [-3, 10], 265: [0, 18], 267: [6, 10],
+  268: [6, 18], 281: [6, 0], 290: [3, 10], 291: [-6, 18], 292: [0, 10], 293: [0, 10],
+  306: [3, 0], 313: [-6, 0], 315: [6, 18], 316: [-6, 18], 317: [0, 18], 318: [0, 10],
+  328: [6, 0], 329: [-3, 0], 330: [6, 0], 331: [6, 0], 332: [-6, 0], 334: [-6, 0], 336: [-6, 0],
+  346: [3, 10], 347: [6, 10], 348: [3, 10], 349: [6, 18], 359: [6, 0], 361: [-3, 0],
+  367: [0, 10], 368: [6, 10], 369: [6, 0], 375: [3, -10], 376: [-3, -10], 379: [3, 0],
+  380: [6, -10], 381: [3, -10], 383: [0, -10], 385: [-3, -10], 387: [-3, -10], 397: [3, 0],
+  399: [-3, -10], 412: [-3, -10], 425: [-3, 0], 426: [-6, -10], 428: [3, 0], 430: [-3, 10],
+  433: [-3, -10], 447: [0, -10], 449: [0, -10], 450: [-3, -10], 453: [6, 0], 455: [6, -10],
+  457: [3, 10], 458: [-3, -10], 460: [-3, -10], 471: [0, 10], 474: [0, -10], 489: [6, 0],
+  497: [0, -10], 499: [0, -10], 523: [-3, 0], 541: [3, 10], 542: [6, 0], 547: [6, 0],
+  571: [-3, 0], 592: [0, 10], 594: [0, 18], 595: [0, 18], 613: [-3, 0], 617: [0, 10],
+  619: [0, 18],
 };
 // Slit of the five lowest notes as they start, against that of the held note:
 // closer at first, giving way as the reed answers. E flat asks for firmer lips
 // too. Low E coming from another note needs an open slit and slack lips.
 const START = [-0.25, -0.1, -0.05, -0.15, -0.1];
+// The same five slurred to from C 5 and higher: slit, breath, and the control blocks they
+// take to come back. Rehearsed from four keys at two breaths, in 37 ways; C and E flat
+// again from eight keys, in ten.
+const FALL = [[-0.05, 0.15, 90], [0.1, 0.2, 60], [0.2, 0.35, 90], [0.3, 0.4, 90], [0.2, 0.35, 45]];
 
 function ease(x) {
   const u = Math.max(0, Math.min(1, x));
@@ -340,8 +354,24 @@ export function instrument(api) {
       // A soft low C from the tongue needs the open slit, a full one the closed.
       const set = key || slur ? 1 : Math.min(1, Math.max(0, (effort - 0.7) / 0.15));
       const slack = key === 4 && from >= 0;
-      opening *= 1 + (slack ? 0.1 : START[key] * set) * settle;
-      if (slack || key === 3) lip = Math.max(0, lip + (slack ? -0.1 : 0.1) * settle);
+      if (slur && from >= 12) {
+        // Slurred down from the second octave it stays there, for as long as the note is held,
+        // unless the chest pushes and the jaw drops with the fingers.
+        const [slit, push, hold] = FALL[key], w = 1 - ease(beat / hold);
+        opening *= 1 + slit * w;
+        p = Math.min(11900, p * (1 + push * w));
+      } else {
+        opening *= 1 + (slack ? 0.1 : START[key] * set) * settle;
+        if (slack || key === 3) lip = Math.max(0, lip + (slack ? -0.1 : 0.1) * settle);
+      }
+    }
+    // From open C sharp every finger lands at once. A closer reed takes the long tube over,
+    // with firmer lips to F and more breath to F sharp.
+    if (slur && from === 13 && (key === 5 || key === 6)) {
+      const w = 1 - ease(beat / 30);
+      opening *= 1 - 0.2 * w;
+      if (key === 5) lip += 0.15 * w;
+      else p *= 1 + 0.12 * w;
     }
     // Falls from the second octave. To G and A flat the chest pushes on while the octave
     // key shuts. To C sharp breath and lips ease until the left hand is off the keys.
@@ -367,7 +397,8 @@ export function instrument(api) {
       nextPressure *= Math.max(0, 1 - 1 / Math.max(1, release - stopping));
     const support = Math.max(0, lip + 0.028 * depth * Math.sin(phase - 0.35) + 0.03 * colour);
     const gap = 1 - 0.018 * travel - 0.009 * colour;
-    if (!api.oboe_begin(mask, nextPressure, opening * 1e-6 * gap, support, tongue, 23, 0, remaining))
+    const [hole, lift] = mask === now && fingers[key][5] || [23, 0];
+    if (!api.oboe_begin(mask, nextPressure, opening * 1e-6 * gap, support, tongue, hole, lift, remaining))
       throw Error("Air column refused this gesture");
     dirty = false;
   }

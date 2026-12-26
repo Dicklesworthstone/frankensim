@@ -556,6 +556,23 @@ try {
     assert(Math.abs(1200 * Math.log2(hz / 440) + 900) < 50,
       "MIDI " + (from + 60) + " down to C4 sounded at " + hz + " Hz");
   }
+  // G3. Slurred down from the second octave the long tube used to stay
+  // there: 44 of 130 such falls ended an octave up, the D nearly always.
+  // These six did. 4 of the 130 still do, so this list is no survey.
+  for (const [from, to, breath] of [[20, 0, 0.65], [17, 1, 0.65], [23, 1, 0.4], [15, 2, 0.4], [18, 2, 0.65], [19, 3, 0.4]]) {
+    const p = instrument(api);
+    p.play({ key: from, breath, vibrato: 0 });
+    for (let i = 0; i < 83; i++) p.next();
+    p.play({ key: to, legato: true });
+    const low = new Float32Array(30 * 128);
+    for (let i = 0; i < 112; i++) {
+      const frame = p.next();
+      if (i >= 82) low.set(frame.subarray(0, 128), (i - 82) * 128);
+    }
+    const hz = frequency(low, { liveMic: true });
+    assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (to - 9)) < 60,
+      `MIDI ${from + 60} slurred down to ${to + 60} at breath ${breath} sounded at ${hz} Hz`);
+  }
   for (const key of [0, 3, 4, 5, 7, 9]) for (const hard of [true, false]) {
     const player = instrument(api);
     player.play(oboeGesture(key, controls, {

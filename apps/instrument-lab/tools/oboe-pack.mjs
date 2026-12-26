@@ -11,7 +11,7 @@ import { concertPitches, frequency } from "./oboe-pitch.mjs";
 
 const [folder, receiver] = process.argv.slice(2, 4).map((path) => resolve(path));
 const variant = process.argv[4];
-assert(!variant || ["gold", "foil", "cantabile", "cast", "soaked"].includes(variant));
+assert(!variant || ["gold", "foil", "cantabile", "cast", "soaked", "scraped"].includes(variant));
 const rate = 48000,
   step = 4,
   width = 132,
@@ -104,8 +104,8 @@ async function pack(gas, commands, seconds, study = false) {
     t += frames;
   }
   assert.equal(t, seconds * rate);
-  const kind = study ? 0 : ["breath", "dry", "gold", "foil", "cast", "soaked"].indexOf(gas);
-  const stations = kind >= 4 ? 31 : 17;
+  const kind = study ? 0 : ["breath", "dry", "gold", "foil", "cast", "soaked", "split", "scraped"].indexOf(gas);
+  const stations = kind === 7 ? 26 : kind >= 4 ? 31 : 17;
   const headerBytes = 8 + 4 * (stations * 2 + 23 * 3);
   assert.equal(statSync(file).size, headerBytes + seconds * secondBytes);
   const channels = statSync(flux).size / (seconds * rate * 4);

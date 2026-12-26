@@ -35,7 +35,7 @@ type Take = {
   strokes?: [quarter: number, touch: number | null, peak: number, lift: number | null][];
   gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][];
   tip?: string; bore?: number[][]; joined?: boolean[]; timing?: [number, number, number][]; substitutions?: [number, number][];
-  cues?: { ventBefore?: number; sharpTouch?: number; sharpMs?: number; windReturn?: number; trill?: number[];
+  cues?: { ventBefore?: number; sharpTouch?: number; sharpMs?: number; sharpVent?: number; sharps?: number[]; windReturn?: number; trill?: number[];
     opening?: Moment; closing?: Moment };
   // A player who takes the piece at another pace ends at another second.
   seconds?: number; dances?: [string, number][];
@@ -1339,28 +1339,29 @@ function init() {
             // Read both instants on the oboe clock, even when the visitor
             // comes from a different player, a loop or the vent experiment.
             const corrente = schedules[5]!.filter(n => n[4] === 2);
-            // The player with loaded fingers changes the G♯ octave fingering.
-            const sharpVent = takes[5].contacts ? 1 : 2;
+            const sharpVent = takes[5].cues?.sharpVent ?? 2;
             el("sharpVent").textContent = String(sharpVent + 1);
-            const octaveCue = (note: Note, play: boolean) => () => {
+            const octaveCue = (note: Note, play: boolean, still?: number) => () => {
               comparing = false;
-              const frame = note[0] + (play ? 0 : Math.floor(note[1] / 2));
+              const frame = still ?? note[0] + (play ? 0 : Math.floor(note[1] / 2));
               playPassage(frame / rate, "octave", "tone", 5, play, sharpVent);
               stage?.reset();
             };
             el("octaves").onclick = octaveCue(corrente.find(n => n[3] === 14)!, true);
-            el("upperSharp").onclick = octaveCue(corrente.find(n => n[3] === 15 && n[2] === 80)!, false);
-            el("lowerSharp").onclick = octaveCue(corrente.find(n => n[3] === 15 && n[2] === 68)!, false);
-            // Only offer the comparison on a reading that carries both
-            // descents through F. The flute edition has its own slurs.
+            el("upperSharp").onclick = octaveCue(corrente.find(n => n[3] === 15 && n[2] === 80)!, false, takes[5].cues?.sharps?.[0]);
+            el("lowerSharp").onclick = octaveCue(corrente.find(n => n[3] === 15 && n[2] === 68)!, false, takes[5].cues?.sharps?.[1]);
+            // Only offer the comparison on a reading that carries the first
+            // descent through F. It may tongue the second one's F.
             const line = schedules[5]!;
             const falls = line.filter(([,, pitch, bar, dance], i) =>
               dance === 2 && (bar === 34 || bar === 41) && pitch === 65 &&
-              line[i - 1]?.[2] === 67 && takes[5]!.joined?.[i]);
-            if (falls.length === 2 && windReturn !== undefined) {
+              line[i - 1]?.[2] === 67);
+            const slurred = falls.map(fall => takes[5]!.joined?.[line.indexOf(fall)]);
+            if (falls.length === 2 && slurred[0] && windReturn !== undefined) {
               const [start, length] = falls[0]!;
               const pickup = corrente.find(n => n[3] === 35)!;
               el("breathGap").textContent = Math.round((pickup[0] - start - length) * 1000 / rate) + " ms";
+              el("secondFall").textContent = slurred[1] ? "" : ", where the tongue strikes F,";
               el("fallRest").onclick = listen(corrente.find(n => n[3] === 34)!);
               el("fallLeap").onclick = listen(corrente.find(n => n[3] === 40)!);
               // Fit the approach, tongue hold and release in the 200 ms window.

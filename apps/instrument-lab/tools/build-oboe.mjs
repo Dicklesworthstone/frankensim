@@ -93,11 +93,15 @@ if (extra[3]) {
   });
   if (!phrased) assert(timing.length === 0 || timing.length === 12);
   assert.deepEqual(trial.geometry.holes, data.geometry.holes);
-  assert.equal(trial.geometry.bore.length, 31);
-  assert.deepEqual(trial.geometry.bore.slice(17), data.geometry.bore.slice(3));
+  // The reeds differ above the socket. From there down it is the same oboe.
+  const below = (bore) => bore.slice(bore.findIndex(([x]) => x > 0.0719));
+  assert(trial.geometry.bore.length > data.geometry.bore.length);
+  assert.deepEqual(below(trial.geometry.bore), below(data.geometry.bore));
   assert.equal(trial.takes.length, 1);
   const [take] = trial.takes;
-  assert.equal(take.gas, "soaked");
+  assert(["soaked", "scraped"].includes(take.gas));
+  take.reed = take.gas;
+  take.gas = "soaked"; // both are wet cane, and the page has one place for it
   if (phrased) {
     take.player = trial.reading;
     phrasedNotes = trial.notes;
@@ -274,12 +278,27 @@ function lessonCues(notes, take) {
   const cues = {};
   take.cues = cues;
   const turn = note(3, 36, 76), strokes = [], key = 1 << 15;
+  // Two G sharps an octave apart in the Corrente, fingered alike but for one
+  // vent. Stop each halfway to the next stroke, before a finger moves again.
+  const pair = [note(2, 15, 80), note(2, 15, 68)].map(n => ({ n, pads: 0, end: 0 }));
   let onset, release, vents, interrupted = false;
   return (at, mask, tongue, shaded) => {
+    for (const g of pair) {
+      if (!g.n || g.end || at < g.n[0]) continue;
+      if (tongue > 0 || at >= g.n[0] + g.n[1]) g.end = at;
+      else g.pads ||= mask;
+    }
+    if (!cues.sharps && pair.every(g => g.end)) {
+      const [high, low] = pair, vent = high.pads ^ low.pads;
+      if (vent > 0 && !(vent & (vent - 1)) && !(low.pads & vent)) {
+        cues.sharps = pair.map(g => Math.round((g.n[0] + g.end) / 2));
+        cues.sharpVent = Math.log2(vent);
+      }
+    }
     // Stop halfway through each of the first three fingerings. Only
     // offer the comparison if just hole 16 opens and closes again.
     if (turn && at >= turn[0] && at < turn[0] + turn[1] && !interrupted && strokes.length < 4) {
-      interrupted = tongue > 0 || shaded;
+      interrupted = tongue > 0 || shaded === 15;
       if (!interrupted && mask !== strokes.at(-1)?.mask) strokes.push({ at, mask });
       if (strokes.length === 4) {
         const [a, b, c] = strokes;
@@ -297,7 +316,7 @@ function lessonCues(notes, take) {
       if (high && open === 6 && onset <= high[0] && (at > high[0] || starts(high[0]))) release = at;
       // The muscular player starts moving the tongue before contact. Its
       // command can straddle a field sample even if the contact misses it.
-      if (starts(sharp) && stroke <= 30 * ms && (take.contacts || at < Math.ceil(onset / tick) * tick)) {
+      if (starts(sharp) && stroke <= 80 * ms && (take.contacts || at < Math.ceil(onset / tick) * tick)) {
         cues.sharpTouch = Math.round((onset + at) / 2);
         cues.sharpMs = Math.round(stroke / ms);
       }
@@ -336,7 +355,7 @@ function player(dir, take, seconds) {
     const row = line.split(" ").map(Number);
     assert(row.length === 6 || row.length === 8);
     assert(row[0] > 0 && (row.length === 6 || (row[6] >= 0 && row[6] < 23)));
-    cue?.(frames, row[1], row[4], row.length === 8);
+    cue?.(frames, row[1], row[4], row[6]);
     frames += row[0];
     // Encode an absent shaded hole as zero. The solver numbers from zero.
     if (row.length === 8) row[6]++;
@@ -384,7 +403,7 @@ for (const take of [...data.takes, ...data.studies]) {
     assert.equal(raw.length, seconds * row);
     if (take.contacts) contactWindows(raw, seconds, index * data.step, row, take.contacts, strokes);
     if (take.player === "phrased") keyMoments(raw, seconds, index * data.step, row, take, phrasedNotes, travels);
-    if (!index && microscope && data.takes.includes(take)) take.tip = tip(dir, take.gas, raw);
+    if (!index && microscope && data.takes.includes(take)) take.tip = tip(dir, take.reed ?? take.gas, raw);
     if (extra.length && cuts.includes(take)) compare(raw, seconds, index, cuts.indexOf(take), motion);
     return [stream(raw, seconds, mic * 6, row - mic * 6, 2, row),
       ...[0, 1, 2, 3, 4].map((i) => stream(raw, seconds, mic * i, i === 4 ? mic * 2 : mic, 2, row))];
