@@ -557,6 +557,30 @@ summary::marker { color: var(--gold); }
 @media(max-width:790px){#phase{display:none;}}
 .part { text-shadow: 0 1px 4px #000; }
 .lesson { background: #11171c; border-top: 1px solid var(--line); padding: 12px 17px; }
+/* The hands' panel makes room for itself: no view changes the height of the page. */
+.visual[data-lens=player] .controls-help { display:none; }
+@media(min-width:791px) {
+  .visual { min-height:calc(clamp(480px,58vh,650px) + 204px); }
+  .visual[data-lens=player] .stage { min-height:calc(clamp(480px,58vh,650px) - 48px); }
+  .visual[data-lens=player] .lesson { display:flex; align-items:center; gap:16px; }
+  .visual[data-lens=player] #experiment { margin:0; flex-wrap:nowrap; }
+  .visual[data-lens=player] #explain { margin:0; }
+  .bench .visual.wide { min-height:calc(clamp(560px,72svh,850px) + 167px); }
+  .bench .visual.wide[data-lens=player] .stage { min-height:calc(clamp(560px,72svh,850px) - 80px); }
+}
+@media(min-width:791px) and (max-width:1099px) {
+  .visual { min-height:calc(clamp(480px,58vh,650px) + 206px); }
+  .visual[data-lens=player] .stage { min-height:calc(clamp(480px,58vh,650px) - 126px); }
+}
+@media(min-width:791px) and (max-width:1000px) { .visual { min-height:calc(clamp(480px,58vh,650px) + 292px); } }
+@media(min-width:791px) and (max-width:910px) { .visual { min-height:calc(clamp(480px,58vh,650px) + 376px); } }
+@media(max-width:790px) {
+  .controls-help,.visual[data-lens=player] #explain { display:none; }
+  .visual { min-height:calc(clamp(348px,106vw,460px) + 306px); }
+  .visual[data-lens=player] .stage { min-height:calc(clamp(348px,106vw,460px) - 53px); }
+  .hands-controls div button { flex:0 1 auto; }
+  .hands-controls #digit { width:auto; max-width:44%; }
+}
 #explain { font-size: 13px; color: #c3cdd5; line-height: 1.5; }
 #experiment { display: flex; align-items: center; gap: 8px; margin: 0 0 9px; flex-wrap: wrap; }
 #experiment output { margin-left: auto; font-size: 12px; color: var(--blue); }
