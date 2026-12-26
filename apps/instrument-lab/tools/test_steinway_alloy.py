@@ -39,12 +39,13 @@ class ConcertScale(unittest.TestCase):
         load = sum(int(r["unison"])*float(r["tension_n"]) for r in self.steel)/9806.65
         self.assertTrue(18<load<21,load)
 
-    def test_unisons_are_as_wide_as_the_table_says(self):
+    def test_every_string_has_the_offset_the_table_gives(self):
         setup = alloy.course_setup()
         for row in self.steel:
-            width = float(row["detune_cents"])*(int(row["unison"])-1)
-            self.assertAlmostEqual(width,float(setup[int(row["midi"])]["width_cents"]),delta=2e-4)
-            self.assertLess(width,8)
+            cents = [float(c) for c in str(row["detune_cents"]).split()]
+            self.assertEqual(len(cents),int(row["unison"]))
+            self.assertEqual(cents,setup[int(row["midi"])]["string_cents"])
+            self.assertLess(max(cents)-min(cents),4)
 
     def test_a4_and_the_stretch(self):
         f = {int(r["midi"]):pitch(r) for r in self.steel}
@@ -60,10 +61,10 @@ class ConcertScale(unittest.TestCase):
                 self.assertEqual(steel[same],gold[same])
             self.assertLess(float(gold["hammer_mass_kg"]),float(steel["hammer_mass_kg"]))
 
-    def test_a_single_string_refuses_a_width(self):
+    def test_a_single_string_refuses_a_second_offset(self):
         lines = alloy.COURSES.read_text().splitlines()
         at = next(i for i,line in enumerate(lines) if line.startswith("21\t"))
-        lines[at] = "\t".join([*lines[at].split("\t")[:4],"2.0","one string"])
+        lines[at] = "\t".join([*lines[at].split("\t")[:4],"1.0 -1.0","-"])
         with tempfile.TemporaryDirectory() as folder:
             bad = Path(folder)/"courses.tsv"
             bad.write_text("\n".join(lines)+"\n")

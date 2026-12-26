@@ -160,10 +160,13 @@ def mesh(meta, take, geometry, scale):
             i,w = seat[key]
             if key!=len(strings)+21:
                 raise ValueError("unordered courses")
+            # The view shows a course's width: the mean step between its strings.
+            cents = [float(c) for c in a["detune_cents"].split()]
+            step = (max(cents)-min(cents))/max(1,len(cents)-1)
             strings.append([key_x(key),int(key%12 in BLACK),*(w@tri[i]),
                             *[float(a[n]) for n in ["unison","length_m","linear_density_kg_m",
                             "tension_n","flexural_rigidity_nm2","strike_fraction","hammer_mass_kg",
-                            "duplex_length_m","detune_cents"]]])
+                            "duplex_length_m"]],step])
     if len(strings)!=88:
         raise ValueError("incomplete course table")
     meta.add("courses",strings)

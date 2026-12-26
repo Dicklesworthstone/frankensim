@@ -36,7 +36,7 @@ def duplex_length(key, length):
 
 
 def course_setup():
-    """Strings, strike point, rear length and width of every unison.
+    """Strings, strike point, rear length and tuning of every unison.
 
     The table names the source of every column. All editions share it, so
     the metal is the only difference between the steel and the gold grand.
@@ -47,9 +47,9 @@ def course_setup():
     if set(rows)!=set(range(21,109)):
         raise ValueError("expected A0 through C8 exactly once")
     for key,row in rows.items():
-        width,strings = float(row["width_cents"]),int(row["strings"])
-        if width<0 or (width>0)!=(strings>1):
-            raise ValueError(f"course {key} needs a width exactly when it has more than one string")
+        cents = row["string_cents"] = [float(c) for c in row["string_cents"].split()]
+        if len(cents)!=int(row["strings"]) or not abs(sum(cents))<.002:
+            raise ValueError(f"course {key} needs one offset per string, about their mean")
     return rows
 
 
@@ -63,7 +63,7 @@ def string_setup(row, setup):
     row.update(unison=entry["strings"],strike_fraction=entry["strike_fraction"],
                hammer_mass_kg=head_mass(float(row["hammer_mass_kg"])),
                duplex_length_m=rear,
-               detune_cents=round(float(entry["width_cents"])/max(1,int(entry["strings"])-1),4))
+               detune_cents=" ".join(f"{c:g}" for c in entry["string_cents"]) if len(entry["string_cents"])>1 else 0)
 
 
 def head_mass(listed):
@@ -382,7 +382,7 @@ def octave_scale(destination, metal, trim):
             r,d = sections[key]
             string_setup(row,setup)
             # The sharpest member has the greatest tension.
-            cents = .5*float(setup[key]["width_cents"])
+            cents = max(setup[key]["string_cents"])
             high = f*2**(cents/1200)
             hot = section(metal,r,d,length,high)[3]
             if hot>=metal.proof:
