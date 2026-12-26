@@ -205,7 +205,12 @@ pub fn ice_sublimation(t_k: f64) -> Result<IceSublimation, PsyError> {
     }
     let theta = t_k / TRIPLE_POINT_K;
     let coefficients = [-21.214_400_6, 27.320_381_9, -6.105_981_30];
-    let exponents = [0.003_333_333_33, 1.206_666_67, 1.703_333_33];
+    // IAPWS R14-08(2011), Eq. (6), prints the exponents with nine digits:
+    // 0.00333333333, 1.20666667 and 1.70333333. These are the fractions behind
+    // them, as `fs_mbd::kitchen_flow` has them, so that both give the same
+    // pressure. It moves by 2e-8 of itself at 230 K and by 1.2e-7 at 50 K; the
+    // release states an uncertainty of 1.1e-5 at the triple point.
+    let exponents = [1.0 / 300.0, 362.0 / 300.0, 511.0 / 300.0];
     let mut log_ratio = 0.0;
     let mut log_slope = 0.0;
     let mut latent_slope = 0.0;

@@ -18,9 +18,11 @@ fn g1_iapws_official_verification_point_and_triple_point() {
         611.657,
         1.0e-14,
     );
+    // Eq. (6) at 50 digits, with the exponents 1/300, 362/300 and 511/300. Their
+    // nine printed digits give 1.934_958_486_8e-40.
     relative_eq(
         ice.properties(50.0).unwrap().saturation_pressure_pa,
-        1.934_958_486_808_867_2e-40,
+        1.934_958_718_986_412_4e-40,
         2.0e-13,
     );
     assert_eq!(point.solid_density_kg_m3, 917.0);
