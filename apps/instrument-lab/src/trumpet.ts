@@ -33,6 +33,22 @@ const PHRASES:plot.Phrase[]=[
   {at:40.6,end:51,name:"Climb to the high G"},{at:51.05,end:55.08,name:"Call again"},{at:55.12,end:61.05,name:"Running notes"},{at:61.1,end:65.68,name:"Slur up to F"},
   {at:65.72,end:69.62,name:"Trill returns"},{at:69.66,end:80.55,name:"Last trill and close"},
 ];
+/** Moments worth watching, each with the view and the speed that show it best. In the gold trumpet or the other air some of them show something else. */
+interface Moment{at:number;end:number;view:View;speed:number;name:string;text:string;instead?:Partial<Record<string,string>>}
+const MOMENTS:Moment[]=[
+  {at:.86,end:1.3,view:"mouth",speed:20,name:"The tongue lets go",text:"The breath already presses behind the tongue. The tip drops, air rushes over it and the lips start to swing."},
+  {at:4.655,end:5.06,view:"slots",speed:20,name:"Four notes, no valve",text:"F, B♭, D and F in a third of a second, and no valve moves. The lips climb from the third resonance of the open tube to the sixth."},
+  {at:6.35,end:7.62,view:"wave",speed:1,name:"A front grows steep",text:"The crests of this loud B♭ run faster than its troughs. The front is steeper at the bell than at the mouthpiece, and a steep front sounds bright.",
+    instead:{linear:"In this imaginary air crests and troughs run equally fast. The front is no steeper at the bell than at the mouthpiece, and the B♭ loses its edge."}},
+  {at:7.75,end:9.25,view:"slots",speed:1,name:"The first trill",text:"One finger plays it. The first valve slides the whole ladder of resonances down a tone and back, and the lips stay on the fifth rung."},
+  {at:9.7,end:9.72,view:"lips",speed:400,name:"One puff of air",text:"On this D the lips open and shut 587 times a second. Slowed 400 times, one puff takes two thirds of a second."},
+  {at:20.75,end:21.85,view:"wall",speed:1,name:"The bell joins in",text:"This D sounds at 587 Hz, and the bell rings by itself at 590 Hz. No other note moves the rim as far.",
+    instead:{gold:"The gold bell rings by itself at 398 Hz. This D sounds at 587 Hz and moves the rim about an eighth as far as it moves the brass one."}},
+  {at:39.5,end:42.1,view:"chest",speed:1,name:"Air for the climb",text:"After 13 seconds of rest the player draws in 1.8 litres in half a second. The lungs hold 4 litres when the tune goes on."},
+  {at:43.4,end:44.55,view:"air",speed:1,name:"A beam of high harmonics",text:"The low harmonics of this F spread to every side. The high ones leave straight ahead, so the note sounds darker from the side."},
+  {at:75.1,end:79.3,view:"power",speed:1,name:"What leaves as sound",text:"The lungs push for almost four seconds to hold the last note. About a twentieth of that work leaves as sound, and the rest ends as warmth at the lips and in the tube.",
+    instead:{linear:"In this imaginary air about a fortieth of the work of the last note leaves as sound. Real air sends out twice as much, because its steep fronts are full of the high harmonics that the bell lets out."}},
+];
 // Metres from the bell, and radians off the way it points: across the church and 8 degrees towards the floor.
 const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.81,angle:.659},beside:{name:"To the side",r:1.51,angle:1.847},first:{name:"In front",r:4.23,angle:.259},third:{name:"In the nave",r:10.0,angle:1.395}};
 const MODELS:Record<string,string>={
@@ -117,6 +133,15 @@ function start(){
   const mine=edition;
   audio.play().catch(e=>{if(e.name!=="AbortError"&&mine===edition)fail(e);});
 }
+const words=(m:Moment)=>m.instead?.[pick("model").value]??m.text;
+/** One of the moments: its view, its speed, its place, and the words over the picture. It stops at its end. */
+function visit(m:Moment){
+  stop();loop=false;press(btn("loop"),false);change(m.view);setSpeed(m.speed);seekTo(Math.round(m.at*RATE),true);
+  put("hint",words(m));pick("guide").value=String(MOMENTS.indexOf(m));btn("again").hidden=false;
+  leadTo=Math.round(m.end*RATE);start();
+  const {top,bottom}=el("scene").getBoundingClientRect();
+  if(top<0||bottom>innerHeight)document.querySelector(".stage")!.scrollIntoView({block:"start",behavior:glide()});
+}
 function stop(){wanted=false;slowRun=false;audio.pause();showPlay();}
 
 /** Load what `model` and the seat ask for. The picture and the sound stay on the same instant. */
@@ -127,8 +152,9 @@ async function open(){
     const p=await takeOf(id);if(mine!==edition)return;
     if(model!==id){const was=finish();model=id;if(finish()!==was){plot.plate(finish());el("pistons").dataset.metal=finish();scene?.build(bore,finish());}}
     el("caption").textContent=MODELS[id]!;nameCompare();
+    if(pick("guide").value)put("hint",words(MOMENTS[Number(pick("guide").value)]!));
     p.want(cursor,false);refresh();progress();
-    const sha=p.take.audio[seat],file=`${id}/${seat}.flac`;
+    const sha=p.take.audio[seat],file=`${id}/${seat}.mp4`;
     // The public server checks the file against its digest before it answers a range.
     const url=location.hostname==="frankensim.org"?`./listen/${sha}/${file}`:`./${file}`;
     audio.onloadedmetadata=()=>{
@@ -211,8 +237,13 @@ function hold(on:boolean){
 // --- Views --------------------------------------------------------------------------------------------------------------------
 const flat=(v:View)=>!VIEWS[v].solid||!scene;
 function change(next:View){
-  view=next;refresh();
-  for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]"))press(b,b.dataset.view===next);
+  view=next;refresh();pick("guide").value="";btn("again").hidden=true;
+  for(const b of document.querySelectorAll<HTMLButtonElement>("[data-view]")){
+    press(b,b.dataset.view===next);if(b.dataset.view!==next)continue;
+    // On a phone the row of views is wider than the screen.
+    const row=b.parentElement!,r=row.getBoundingClientRect(),q=b.getBoundingClientRect();
+    if(q.left<r.left||q.right>r.right)row.scrollBy({left:q.left+q.width/2-r.left-r.width/2,behavior:glide()});
+  }
   const {title,hint,solid}=VIEWS[next],two=flat(next);
   put("lens",title);put("hint",playsLive&&next==="lips"?"One opening for each vibration. Hold still to step through it.":hint);
   el("space").style.visibility=two?"hidden":"visible";el("renderStatus").hidden=two;
@@ -305,8 +336,9 @@ function solidLabels(c:CanvasRenderingContext2D,w:number,h:number,p:readonly num
     const wide=c.measureText(name).width/2+8,x=Math.max(wide,Math.min(w-wide,q.x+dx));
     const top=x-wide<side?below:20;
     let y=Math.max(top,Math.min(h-16,q.y+dy));
-    // On a narrow screen a name would cover its neighbour: it moves further out.
-    while(placed.some(b=>Math.abs(b.x-x)<b.wide+wide-8&&Math.abs(b.y-y)<18)&&y>top&&y<h-16)y=dy>0?y+20:Math.max(top,y-20);
+    // On a narrow screen a name would cover its neighbour: it moves further out, or back past it where the picture ends.
+    const covered=()=>placed.some(b=>Math.abs(b.x-x)<b.wide+wide-8&&Math.abs(b.y-y)<18);
+    for(const step of dy>0?[20,-20]:[-20,20])while(covered()&&(step>0?y<h-16:y>top))y=Math.max(top,Math.min(h-16,y+step));
     placed.push({x,y,wide});
     if(dx||dy){
       // The line ends beside the name when it comes from the side.
@@ -327,8 +359,8 @@ function draw(ms:number){
     if(box("back").hidden===live!.frozen){box("back").hidden=!live!.frozen;press(btn("freeze"),live!.frozen);}
   }else if(divisor>1&&slowRun){
     cursor=slowFrom+(ms-slowAt)/1000*RATE/divisor;
-    const end=loop?PHRASES[phrase]!.end*RATE:total()-1;
-    if(cursor>=end){if(loop)seekTo(PHRASES[phrase]!.at*RATE);else{cursor=end;slowRun=false;showPlay();}}
+    const end=loop?PHRASES[phrase]!.end*RATE:leadTo>=0?leadTo:total()-1;
+    if(cursor>=end){if(loop)seekTo(PHRASES[phrase]!.at*RATE);else{cursor=end;leadTo=-1;slowRun=false;showPlay();}}
   }else if(playing()&&!audio.seeking){
     cursor=audio.currentTime*RATE;
     if(leadTo>=0&&cursor>=leadTo){const at=leadTo;seekTo(at,true);}
@@ -435,8 +467,8 @@ function aside(p:Source,d:Float32Array,v:Vibration,phase:number,q:plot.Lips,down
     put("lock",!note?"The lips are at rest.":q.tongue<.1?"The tongue holds the breath back.":air<.3?"The lungs are empty. The player breathes in when you let go of the key.":"The lips are not swinging.");
     return;
   }
-  const tube=slots.z[key]?key:"0",rung=plot.rungOf(plot.peaks(slots,tube).reduce((a,x)=>Math.abs(Math.log(x.hz/hz))<Math.abs(Math.log(a.hz/hz))?x:a).hz,tube);
-  put("lock",`The lips sound the ${ORDINAL[rung]??`${rung}th`} resonance ${key==="0"?"of the open tube":"with valve"+(key.length>1?"s ":" ")+plot.listed([...key])+" down"}.`);
+  const tube=slots.z[key]?key:"0",on=plot.under(plot.peaks(slots,tube),hz),rung=on&&plot.rungOf(on.hz,tube);
+  put("lock",`The lips ${rung?`sound the ${ORDINAL[rung]??`${rung}th`} resonance`:"are between two resonances"} ${key==="0"?"of the open tube":"with valve"+(key.length>1?"s ":" ")+plot.listed([...key])+" down"}.`);
 }
 
 // --- Start --------------------------------------------------------------------------------------------------------------------
@@ -485,6 +517,8 @@ function wire(){
   box("seek").oninput=()=>{loop=false;press(btn("loop"),false);seekTo(box("seek").valueAsNumber);};
   for(const [i,q] of PHRASES.entries())pick("cue").add(new Option(`${clock(q.at)}  ${q.name}`,String(i)));
   pick("cue").onchange=()=>{phrase=pick("cue").selectedIndex;seekTo(PHRASES[phrase]!.at*RATE);};
+  for(const [i,m] of MOMENTS.entries())pick("guide").add(new Option(m.name,String(i)));
+  pick("guide").onchange=btn("again").onclick=()=>{const m=MOMENTS[Number(pick("guide").value||-1)];if(m)visit(m);};
   btn("loop").onclick=()=>{loop=!loop;press(btn("loop"),loop);const q=PHRASES[phrase]!;if(loop&&(cursor<q.at*RATE||cursor>q.end*RATE))seekTo(q.at*RATE);};
   pick("speed").onchange=()=>{const n=Number(pick("speed").value),go=playing()||slowRun;setSpeed(n);if(go){if(n===1)slowRun=false;start();}};
   const step=(n:number)=>seekTo(Math.round(cursor)+n,true);

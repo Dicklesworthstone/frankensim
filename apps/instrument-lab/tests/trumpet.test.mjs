@@ -144,11 +144,12 @@ test("G3 · the trumpet's address keeps its query, and names that only begin ali
 
 test("G3 · a seat is served in ranges, and only when it is the recording that the page names", async () => {
   const sound = Uint8Array.from({ length: 1000 }, (_, i) => i % 251), digest = sha(sound);
-  const env = { ASSETS: { fetch: r => new URL(r.url).pathname === "/trumpet/silver/third.flac" ? new Response(sound) : new Response(null, { status: 404 }) } };
-  const path = `/trumpet/listen/${digest}/silver/third.flac`;
+  const env = { ASSETS: { fetch: r => new URL(r.url).pathname === "/trumpet/silver/third.mp4" ? new Response(sound) : new Response(null, { status: 404 }) } };
+  const path = `/trumpet/listen/${digest}/silver/third.mp4`;
   const part = await get(path, env, { range: "bytes=100-199" });
   assert.equal(part.status, 206);
   assert.equal(part.headers.get("content-range"), "bytes 100-199/1000");
+  assert.equal(part.headers.get("content-type"), "audio/mp4");
   assert.deepEqual(new Uint8Array(await part.arrayBuffer()), sound.slice(100, 200));
   const tail = await get(path, env, { range: "bytes=-10" });
   assert.deepEqual(new Uint8Array(await tail.arrayBuffer()), sound.slice(990));
@@ -161,11 +162,11 @@ test("G3 · a seat is served in ranges, and only when it is the recording that t
 
 test("G3 · every seat the page offers is one that its address serves, for the piece and for playing it yourself", async () => {
   const page = readFileSync(new URL("../trumpet.html", import.meta.url), "utf8"), sound = Uint8Array.of(1, 2, 3);
-  const env = { ASSETS: { fetch: r => new Response(sound, { status: /^\/trumpet\/\w+\/\w+\.flac$/.test(new URL(r.url).pathname) ? 200 : 404 }) } };
+  const env = { ASSETS: { fetch: r => new Response(sound, { status: /^\/trumpet\/\w+\/\w+\.mp4$/.test(new URL(r.url).pathname) ? 200 : 404 }) } };
   const seats = id => [...page.match(new RegExp(`<select id="${id}".*?</select>`, "s"))[0].matchAll(/value="(\w+)"/g)].map(m => m[1]);
   assert.ok(seats("seat").length > 2); assert.deepEqual(seats("liveSeat"), seats("seat"));
-  for (const seat of seats("seat")) for (const model of ["silver", "gold", "linear"]) assert.equal((await get(`/trumpet/listen/${sha(sound)}/${model}/${seat}.flac`, env)).status, 200, `${model}/${seat}`);
-  assert.equal((await get(`/trumpet/listen/${sha(sound)}/silver/balcony.flac`, env)).status, 404);
+  for (const seat of seats("seat")) for (const model of ["silver", "gold", "linear"]) assert.equal((await get(`/trumpet/listen/${sha(sound)}/${model}/${seat}.mp4`, env)).status, 200, `${model}/${seat}`);
+  assert.equal((await get(`/trumpet/listen/${sha(sound)}/silver/balcony.mp4`, env)).status, 404);
 });
 
 test("G1 · six seconds of a running engine are read back sample for sample, also where the shelf begins again", () => {

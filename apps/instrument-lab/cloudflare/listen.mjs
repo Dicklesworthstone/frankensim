@@ -10,7 +10,7 @@ export async function listen(request, env, file, sha) {
 
   const size = bytes.byteLength, tag = `"${sha}"`;
   const headers = new Headers({
-    "Content-Type": "audio/flac", "Accept-Ranges": "bytes", "ETag": tag,
+    "Content-Type": file.endsWith(".mp4") ? "audio/mp4" : "audio/flac", "Accept-Ranges": "bytes", "ETag": tag,
     "Cache-Control": "public, max-age=31536000, immutable",
   });
   const range = /^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range") || "");

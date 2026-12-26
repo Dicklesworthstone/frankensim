@@ -348,6 +348,11 @@ export function peaks(s:Slots,key:string){
 }
 /** First step of the ladder for a fingering, Hz: B flat 2, lowered 2, 1 and 3 semitones by the three valves. */
 const ladder=(key:string)=>116.541*2**(-[...key].reduce((a,k)=>a+[0,2,1,3][Number(k)]!,0)/12);
+/** The resonance that a sounding pitch stands on: within a semitone, or none while the lips are on their way from one to another. */
+export function under(P:{hz:number;z:number}[],hz:number){
+  const p=P.reduce((a,b)=>abs(Math.log(b.hz/hz))<abs(Math.log(a.hz/hz))?b:a);
+  return abs(Math.log2(p.hz/hz))<1/12?p:undefined;
+}
 export const rungOf=(hz:number,key:string)=>max(1,round(hz/ladder(key)));
 export function slotView(c:C,w:number,h:number,s:Slots,key:string,v:Vibration|undefined,take:Take,own:number,sounding:boolean){
   const m={l:w<640?16:86,r:w<640?16:36,t:h<SHORT?74:112,b:66},top=1500,Z=s.z[key]!,most=150;
@@ -363,7 +368,7 @@ export function slotView(c:C,w:number,h:number,s:Slots,key:string,v:Vibration|un
   }
   c.beginPath();c.moveTo(X(60),Y(0));Z.forEach((z,i)=>{const f=s.from_+i*s.step;if(f<=top)c.lineTo(X(f),Y(z));});c.lineTo(X(top),Y(0));c.closePath();c.fillStyle="rgba(240,195,106,.10)";c.fill();
   line(c,ink.brass,2,()=>Z.forEach((z,i)=>{const f=s.from_+i*s.step;if(f>top)return;if(i)c.lineTo(X(f),Y(z));else c.moveTo(X(f),Y(z));}));
-  const near=f0?P.reduce((a,b)=>abs(Math.log(b.hz/f0))<abs(Math.log(a.hz/f0))?b:a):undefined;
+  const near=f0?under(P,f0):undefined;
   P.forEach((p,i)=>{
     if(p.hz>top||(w<640&&i>7))return;
     // Its place on the ladder of a B-flat tube names a rung; the lowest resonance stands far below its place and keeps its own name.

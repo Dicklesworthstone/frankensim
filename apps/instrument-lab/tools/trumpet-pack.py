@@ -154,9 +154,10 @@ def main() -> None:
     audio = {}
     for pair in sys.argv[5:]:
         seat, wav = pair.split("=", 1)
-        flac = out / f"{seat}.flac"
-        subprocess.run(["ffmpeg", "-v", "error", "-n", "-i", wav, "-c:a", "flac", "-compression_level", "12", str(flac)], check=True)
-        audio[seat] = digest(flac)
+        # Lossless, and in an MP4 container: Safari loses the end of a bare FLAC file after a few jumps and starts over.
+        sound = out / f"{seat}.mp4"
+        subprocess.run(["ffmpeg", "-v", "error", "-n", "-i", wav, "-c:a", "flac", "-compression_level", "12", "-movflags", "+faststart", str(sound)], check=True)
+        audio[seat] = digest(sound)
 
     index = {
         "id": name,

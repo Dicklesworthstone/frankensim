@@ -53,9 +53,9 @@ nav::-webkit-scrollbar{display:none}
 #space:active{cursor:grabbing}
 #ink,#headline,#renderStatus{pointer-events:none}
 #headline{position:absolute;left:22px;top:16px;max-width:min(560px,calc(100% - 44px));text-shadow:0 1px 8px #17121a}
-/* Bright tubes pass behind the caption in the close framings. */
+/* Bright tubes pass behind the caption in the close framings, and bright waves in the air. */
 #headline{isolation:isolate;width:fit-content}
-.stage:has([data-view=trumpet][aria-pressed=true]) #headline::before{content:"";position:absolute;z-index:-1;inset:-8px -14px -10px;border-radius:10px;background:#17121ab8}
+.stage:has(:is([data-view=trumpet],[data-view=air])[aria-pressed=true]) #headline::before{content:"";position:absolute;z-index:-1;inset:-8px -14px -10px;border-radius:10px;background:#17121ab8}
 #headline strong{display:block;font:480 23px/1.2 var(--book);letter-spacing:-.015em}
 #hint{margin-top:3px;font-size:13px;color:#d6cab6}
 #renderStatus{position:absolute;right:14px;bottom:10px;font:11px var(--mono);color:var(--stage-dim)}
@@ -135,6 +135,7 @@ main.large #transport{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);
 main.large #score{height:50px;margin:8px 0 0}
 main.large .tiny{display:none}
 main.large .modes{display:none}
+@media (max-width:1300px){main.large :is(#guide,#again){display:none}}
 main.large:has(#live:not([hidden])){--bar:214px}
 main.large #live{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);margin:0;padding:9px 18px;border-width:1px 0 0;border-radius:0}
 @media (max-width:1080px){
@@ -164,7 +165,7 @@ main.large #live{position:fixed;inset:auto 0 0;z-index:5;height:var(--bar);margi
   #headline{left:14px;top:12px}#headline strong{font-size:20px}#hint{font-size:12px}
   .brand span{display:none}
   .inspect{margin-left:0}
-  #cue,#seat{flex:1 1 44%;min-width:0}
+  #cue,#seat,#guide{flex:1 1 44%;min-width:0}
   .modes button{flex:1}
   #midi{margin-left:0}
   /* Eight white keys at a time; the arrows move by an octave. */

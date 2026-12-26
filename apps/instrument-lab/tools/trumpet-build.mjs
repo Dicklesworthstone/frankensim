@@ -23,7 +23,7 @@ const parts = models.flatMap(id => {
   const take = JSON.parse(readFileSync(join(takes, id, "index.json")));
   if (take.id !== id || take.scoreHash !== score) throw Error(`${id} does not play the score in the repository`);
   const pages = [...take.moving.pages.map((sha, i) => [`m${i}.gz`, sha]), ...take.sample.pages.map((sha, i) => [`s${i}.gz`, sha]),
-    ["body.gz", take.body.page], ...Object.entries(take.audio).map(([seat, sha]) => [seat + ".flac", sha])];
+    ["body.gz", take.body.page], ...Object.entries(take.audio).map(([seat, sha]) => [seat + ".mp4", sha])];
   for (const [name, sha] of pages) if (hash(join(takes, id, name)) !== sha) throw Error(`${id}/${name} does not belong to its index`);
   return pages.map(([name]) => `${id}/${name}`);
 });
