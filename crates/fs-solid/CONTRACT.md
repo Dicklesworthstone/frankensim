@@ -6024,6 +6024,9 @@ cancellation, budget and late-jump rollback.
   retained in the result. Exhausted iterations refuse. Small pencils (n ≤ 64)
   whose requested block cannot fit LOBPCG use the native dense symmetric solver;
   invalid shapes, maps, nonfinite coefficients and asymmetry refuse explicitly.
+  On both routes a root that fails the transformed gate and is zero to rounding
+  beside the largest one counts as zero, like any direction the reference load
+  leaves alone.
   The reduced DOF map is component-independent. `buckling_loads_cancellable`
   polls inside the native Cholesky factorization and between bounded, resumable
   LOBPCG advances; resolved blocks stop before exhausting their iteration cap.

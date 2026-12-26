@@ -359,10 +359,14 @@ fn design_factor(
     .loads[0]
 }
 
-fn derivative_near(actual: f64, expected: f64) {
+/// A derivative against the quotient of two load factors `2 * step` apart. A
+/// factor near 300 of a node 3e4 times stiffer one way than the other is good
+/// to 2e-9, so the quotient of a factor that does not change is good to 2e-9 / step.
+fn derivative_near(actual: f64, expected: f64, step: f64) {
+    let rounding = 2e-9 / step;
     assert!(
-        (actual - expected).abs() <= 5e-5 * actual.abs().max(expected.abs()).max(1e-4),
-        "{actual:e} != {expected:e}"
+        (actual - expected).abs() <= 5e-5 * actual.abs().max(expected.abs()).max(1e-4) + rounding,
+        "{actual:e} != {expected:e}, step {step:e}"
     );
 }
 
@@ -512,7 +516,7 @@ fn g3_buckling_design_adjoints_match_member_load_support_and_geometry_difference
                     &fixed,
                     cx,
                 );
-                derivative_near(predicted, (plus - minus) / (2.0 * h));
+                derivative_near(predicted, (plus - minus) / (2.0 * h), h);
             }
         }
         for node in 0..4 {
@@ -542,6 +546,7 @@ fn g3_buckling_design_adjoints_match_member_load_support_and_geometry_difference
                         &fixed,
                         cx,
                     )) / (2.0 * h),
+                    h,
                 );
                 if node == 1 {
                     let (mut fp, mut fm) = (fixed, fixed);
@@ -569,6 +574,7 @@ fn g3_buckling_design_adjoints_match_member_load_support_and_geometry_difference
                             &fm,
                             cx,
                         )) / (2.0 * h),
+                        h,
                     );
                     let (mut rp, mut rm) = (case.loads().to_vec(), case.loads().to_vec());
                     let h = 1e-6;
@@ -595,6 +601,7 @@ fn g3_buckling_design_adjoints_match_member_load_support_and_geometry_difference
                             &fixed,
                             cx,
                         )) / (2.0 * h),
+                        h,
                     );
                 } else {
                     let (mut up, mut um) = (motion, motion);
@@ -622,6 +629,7 @@ fn g3_buckling_design_adjoints_match_member_load_support_and_geometry_difference
                             &fixed,
                             cx,
                         )) / (2.0 * h),
+                        h,
                     );
                 }
             }

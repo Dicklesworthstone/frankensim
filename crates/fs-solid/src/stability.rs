@@ -214,6 +214,8 @@ fn reference_strain(conn: &[usize], grads: &[[f64; 2]], u: &[[f64; 2]]) -> [f64;
 /// Both transformed and original-pencil relative residuals must be <= 1e-8;
 /// exhausted iterations refuse instead of publishing an unconverged prediction.
 /// No absolute cutoff on the inverse load can erase a small reference load.
+/// Below 4097 free DOFs, a root that is not resolved and is zero to rounding
+/// beside the largest one counts as zero, like a direction without load.
 ///
 /// If the requested block cannot fit LOBPCG's search space, pencils with at
 /// most 64 free DOFs use the native dense symmetric eigensolver. Up to 4096
@@ -226,8 +228,9 @@ fn reference_strain(conn: &[usize], grads: &[[f64; 2]], u: &[[f64; 2]]) -> [f64;
 /// # Errors
 /// Invalid, nonfinite, nonsymmetric or oversized pencils and invalid DOF maps
 /// return `InvalidInput`. Non-SPD stiffness or unconverged eigenpairs return
-/// `SolveFailed`. Near-zero unresolved eigenvalues and unrepresentable loads
-/// or work-normalized modes refuse rather than being silently discarded.
+/// `SolveFailed`. Unresolved eigenvalues that are not zero to rounding, as
+/// above, and unrepresentable loads or work-normalized modes refuse rather
+/// than being silently discarded.
 #[allow(clippy::too_many_lines)]
 pub fn buckling_loads(
     k: &Csr,
@@ -357,7 +360,7 @@ pub fn buckling_loads_cancellable(
         fwd(s);
         out.copy_from_slice(s);
     };
-    let (pairs, iters) = if let Some(state) = &mut iterative {
+    let (mut pairs, iters) = if let Some(state) = &mut iterative {
         let mut pairs = Vec::new();
         for _ in 0..steps {
             check_cancelled(cancelled)?;
@@ -376,6 +379,21 @@ pub fn buckling_loads_cancellable(
     } else {
         (small_buckling_pairs(n, count, &op, cancelled)?, 0)
     };
+    // A direction that the reference load leaves alone has the root zero.
+    // Rounding makes a number near zero of it, and the residual relative to
+    // that number says nothing. The scaled K and G have a largest entry of one
+    // each, so the largest root is at least one half and the floor of one
+    // below overstates it at most twice. For every size solved here a root
+    // counted as zero is at most 6e-11 of this scale.
+    let largest = pairs
+        .iter()
+        .fold(1.0_f64, |size, pair| size.max(pair.value.abs()));
+    let rounding = 64.0 * n as f64 * f64::EPSILON * largest;
+    for pair in &mut pairs {
+        if transformed_residual(pair) > 1e-8 && pair.value.abs() + pair.residual <= rounding {
+            (pair.value, pair.residual) = (0.0, 0.0);
+        }
+    }
     let mut loads = Vec::new();
     let mut modes = Vec::new();
     let mut relative_residuals = Vec::new();

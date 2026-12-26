@@ -62,6 +62,31 @@ fn tiny_full_blocks_and_noncompressive_modes_are_admitted() {
     let r = buckling_loads(&k, &diagonal(&[0.; 4]), &map(4), 4, 150).unwrap();
     assert!(r.loads.is_empty() && r.modes.is_empty());
 }
+/// The load acts along one direction only. Turned out of the axes, the other
+/// directions have a root near 1e-17 instead of zero.
+#[test]
+fn directions_without_load_do_not_take_the_answer_away() {
+    for step in 1..60 {
+        let (s, c) = (0.026 * f64::from(step)).sin_cos();
+        let turned = |a: f64, b: f64| {
+            matrix(2, |i, j| match (i, j) {
+                (0, 0) => a * c * c + b * s * s,
+                (1, 1) => a * s * s + b * c * c,
+                _ => (a - b) * s * c,
+            })
+        };
+        let r = buckling_loads(&turned(2e6, 100.), &turned(0., -1.3), &map(2), 2, 150).unwrap();
+        assert_eq!(r.loads.len(), 1, "step {step}");
+        close(r.loads[0] / (100. / 1.3), 1.0);
+    }
+    // Enough directions for the iterative solver, one of them loaded.
+    let v: Vec<f64> = (0..20).map(|i| (1.0 + f64::from(i)).sin()).collect();
+    let size: f64 = v.iter().map(|x| x * x).sum();
+    let g = matrix(20, |i, j| -v[i] * v[j] / size);
+    let r = buckling_loads(&Csr::identity(20), &g, &map(20), 2, 150).unwrap();
+    assert_eq!(r.loads.len(), 1);
+    close(r.loads[0], 1.0);
+}
 #[test]
 fn underresolved_iteration_refuses_then_converges() {
     let k = Csr::identity(20);
