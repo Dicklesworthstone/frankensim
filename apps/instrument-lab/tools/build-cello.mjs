@@ -4,7 +4,8 @@ import { build } from "vite";
 import { shareTags } from "../cloudflare/studios.mjs";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 const root = fileURLToPath(new URL("../",import.meta.url));
@@ -14,10 +15,11 @@ const performanceDir=resolve(process.env.CELLO_PERFORMANCE_DIR ?? resolve(root,"
 // Keep the original signed samples and scales. Include the extra second
 // on either side used by Spectrum, plus the centred FFT and travel delays.
 const pages=[];
-function emit(name,bytes,ext="bin"){
+function emit(name,bytes,ext="bin",draft=undefined){
   const hash=createHash("sha256").update(bytes).digest("hex").slice(0,20);
   const file="assets/"+name+"-"+hash+"."+ext;
-  writeFileSync(resolve(outDir,file),bytes);
+  if(draft)renameSync(draft,resolve(outDir,file));
+  else writeFileSync(resolve(outDir,file),bytes);
   pages.push(file);
   return "./"+file;
 }
@@ -32,6 +34,27 @@ const assets={};
 function asset(path,file){
   const [name,ext]=path.split("/").at(-1).split(".");
   assets["./"+path]=emit(name,readFileSync(file),ext);
+}
+// WebKit takes the place of a late jump for the end of a bare FLAC file: after
+// a jump to 281 of 288 s the piece ended there for good. In an MP4 box the same
+// frames play on. Nothing is encoded again: every frame must come out as it went in.
+function boxFlac(file,digest){
+  const flac=readFileSync(file);
+  if(digest && createHash("sha256").update(flac).digest("hex")!==digest)
+    throw new Error(file+" belongs to another performance");
+  const draft=resolve(outDir,"assets/draft.mp4");
+  execFileSync("ffmpeg",["-nostdin","-v","error","-y","-i",file,"-map","0:a","-c:a","copy",
+    "-fflags","+bitexact","-movflags","+faststart",draft]);
+  const boxed=readFileSync(draft);
+  let frames=4, last=false;
+  while(!last){
+    last=flac[frames]>127;
+    frames+=4+flac.readUIntBE(frames+1,3);
+  }
+  for(let at=0;at<boxed.length;at+=boxed.readUInt32BE(at))
+    if(boxed.toString("latin1",at+4,at+8)==="mdat" &&
+       boxed.subarray(at+8,at+boxed.readUInt32BE(at)).equals(flac.subarray(frames)))return [boxed,draft];
+  throw new Error("The box does not hold the frames of "+file);
 }
 for(const name of ["cello-stroke.bin","cello-rocking.bin","cello-bridge.bin","cello-performance/cello-air-stroke.bin"])
   asset(name,resolve(root,"src",name));
@@ -68,9 +91,11 @@ for(const folder of ["","gold","shared"].filter(f=>f!=="gold" || existsSync(reso
     edges=emit("edges",gzipSync(bytes));
     assets["./"+prefix+"cello-edges.bin"]=emit("cello-edges",bytes);
   }
-  for(const name of [...(header.audio?.["cello-pair.mp3"] ? ["cello-pair.mp3"] : []),"cello-prelude.mp3","cello-centre.flac","cello-modes.bin","cello-power.bin",
+  for(const name of [...(header.audio?.["cello-pair.mp3"] ? ["cello-pair.mp3"] : []),"cello-prelude.mp3","cello-modes.bin","cello-power.bin",
       ...(folder==="gold" ? ["cello-bridge.bin"] : folder==="shared" ? ["cello-contacts.bin"] : [])])
     asset(prefix+name,resolve(dir,name));
+  const [boxed,draft]=boxFlac(resolve(dir,"cello-centre.flac"),header.audio?.["cello-centre.flac"]);
+  assets["./"+prefix+"cello-centre.flac"]=emit("cello-centre",boxed,"mp4",draft);
   assets["./"+prefix+"cello-prelude.bin"]=emit("cello-prelude",take);
   if(createHash("sha256").update(take).digest("hex")!==meta.take)
     throw new Error("Pressure grid does not match the performance");
@@ -84,7 +109,8 @@ for(const folder of ["","gold","shared"].filter(f=>f!=="gold" || existsSync(reso
     bytes.writeUInt32LE(header.length,4);
     urls.push(emit("pressure",bytes));
   }
-  pageIndex[folder || "wood"]={step,urls,compressed,byteLength:take.byteLength,edges,player};
+  pageIndex[folder || "wood"]={step,urls,compressed,byteLength:take.byteLength,edges,player,
+    box:createHash("sha256").update(boxed).digest("hex")};
 }
 const bundle = await build({
   root, configFile: false, publicDir: false, base: "./", logLevel: "warn",

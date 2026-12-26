@@ -66,7 +66,7 @@ if(edition==="gold" && !goldAvailable){
 const bridgePath=(metal:boolean)=>metal ? takePath("gold")+"cello-bridge.bin" : "./cello-bridge.bin";
 // The standalone Explorer build publishes time-local sections. Development
 // and older Lab builds can still open the original single-file exports.
-declare const __CELLO_PAGES__: Record<Edition,{step:number;urls:string[];compressed:string;byteLength:number;edges?:string;
+declare const __CELLO_PAGES__: Record<Edition,{step:number;urls:string[];compressed:string;byteLength:number;edges?:string;box:string;
   player?:{compressed:string;byteLength:number}}>;
 const pages=typeof __CELLO_PAGES__==="undefined" ? undefined : __CELLO_PAGES__;
 const hint = music
@@ -181,8 +181,10 @@ async function start() {
     const running=loading.get(id);
     if(running)return running;
     const task=Promise.all([loadPerformance(key),load(takePath(key)+file)]).then(async ([[,owner],bytes])=>{
-      await verifyRecording(owner,file,bytes);
-      recordings.set(id,new Blob([bytes],{type:file.endsWith(".flac") ? "audio/flac" : "audio/mpeg"}));
+      // The build boxes the lossless recording in MP4 and passes the box's digest.
+      const box=file.endsWith(".flac") ? pages?.[key].box : undefined;
+      await verifyRecording(box ? {...owner,audio:{[file]:box}} : owner,file,bytes);
+      recordings.set(id,new Blob([bytes],{type:box ? "audio/mp4" : file.endsWith(".flac") ? "audio/flac" : "audio/mpeg"}));
     }).finally(()=>loading.delete(id));
     loading.set(id,task);
     return task;
