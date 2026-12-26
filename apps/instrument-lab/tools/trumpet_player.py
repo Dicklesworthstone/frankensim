@@ -132,9 +132,11 @@ EASY = (0.020, 0.070)
 SLUR = (0.008, 0.050)      # s by which their glide in a slur comes early, and lasts
 # One embouchure for both notes of a shake, Hz, leaning this much to each; s
 # the lean takes, and by which it comes before the finger. Meanwhile the gap,
-# the breath and the lips' moving mass are these times a note's own.
-SHAKE, GIVE, SWING = 571.0, 0.030, (0.030, 0.010)
-SHAKE_GAP, SHAKE_BREATH, SHAKE_MASS = 0.45, 1.2, 1.3
+# the breath and the lips' moving mass are these times a note's own. There are
+# two ways to play one: with the finger, or, where the list says ahead=1, with
+# lips that run ahead of it.
+SHAKE, GIVE, SWING = (571.0, 532.0), 0.030, (0.030, (0.010, 0.028))
+SHAKE_GAP, SHAKE_BREATH, SHAKE_MASS = 0.45, (1.2, 1.17), 1.3
 ONE_BREATH = 0.06          # s over which the breath of a shake is one
 
 # --- Fingers ----------------------------------------------------------------
@@ -212,6 +214,8 @@ def read(path):
                 note[key] = [tuple(map(float, q.split(":"))) for q in value.split(";")]
             elif key in ("puff", "early", "near", "aim", "back"):
                 note[key] = float(value)
+            elif key == "ahead":
+                note[key] = int(value)
             else:
                 raise ValueError(f"{path}: {key}")
         notes.append(note)
@@ -412,10 +416,11 @@ def lips(t, notes):
         place = [f * ratio, GAP * (hz("D5") / f) ** 1.5, LIP * hz("Bb4") / f,
                  REACH[0] + REACH[1] * 12 * math.log2(f / hz("F4"))]
         if n["how"] == "R":
-            place[0] = SHAKE * (1 + (GIVE if f > SHAKE else -GIVE))
+            way = n.get("ahead", 0)
+            place[0] = SHAKE[way] * (1 + (GIVE if f > SHAKE[way] else -GIVE))
             place[1] *= SHAKE_GAP
             place[2] *= SHAKE_MASS
-            middle = n["on"] - SWING[1]
+            middle = n["on"] - SWING[1][way]
             moves.append((middle - SWING[0] / 2, middle + SWING[0] / 2, place))
         elif not n["tongued"]:
             middle = n["on"] - SLUR[0]
@@ -482,7 +487,7 @@ def play(notes, seconds, metal="brass"):
     for n in notes:
         n["force"] = EFFORT * n["push"] * EVEN.get(n["name"], 1.0) * hz(n["name"])
         if n["how"] == "R":
-            n["force"] *= SHAKE_BREATH
+            n["force"] *= SHAKE_BREATH[n.get("ahead", 0)]
     one_breath(notes)
     breath, lowered, rests = breath_and_tongue(t, notes)
     pitch, gap, mass, reach = lips(t, notes)

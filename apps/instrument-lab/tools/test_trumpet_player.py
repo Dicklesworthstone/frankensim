@@ -96,11 +96,14 @@ class Orders(unittest.TestCase):
         shakes = [n for n in self.timed if n["how"] == "R" and n["stop"] - n["on"] < 0.1]
         self.assertGreater(len(shakes), 20)
         # The notes are 200 cents apart. The lips lean towards each by a quarter of that, and wander.
+        # They change over before the finger does, by as much as the player says.
+        self.assertEqual({n.get("ahead", 0) for n in shakes}, {0, 1})
         leans = []
         for n in shakes:
-            edge = (n["stop"] - n["on"]) / 4
-            here = lips[(self.t > n["on"] + edge) & (self.t < n["stop"] - edge)].mean()
-            leans.append(1200 * np.log2(here / player.SHAKE) * (1 if n["name"] == "D5" else -1))
+            way, edge = n.get("ahead", 0), (n["stop"] - n["on"]) / 4
+            ahead = player.SWING[1][way]
+            here = lips[(self.t > n["on"] - ahead + edge) & (self.t < n["stop"] - ahead - edge)].mean()
+            leans.append(1200 * np.log2(here / player.SHAKE[way]) * (1 if n["name"] == "D5" else -1))
             self.assertGreater(leans[-1], 10, n["on"])
             self.assertLess(leans[-1], 95, n["on"])
         self.assertAlmostEqual(np.mean(leans), 1200 * np.log2(1 + player.GIVE), delta=5)

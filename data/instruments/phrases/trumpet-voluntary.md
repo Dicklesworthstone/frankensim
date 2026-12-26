@@ -134,15 +134,21 @@ settings each time: a stronger or longer push of breath (`puff`, a part of the n
 the lips behind the tongue (`aim`), another gap between them there (`near`, a part of the note's usual gap), and a release that comes
 sooner or later before the sound (`early`, seconds). Every setting is tried with six courses of the player's unsteadiness. The one kept
 speaks soonest, on its own pitch from the first buzz and no louder than the note it opens. This is judged on the solved flow at the bell
-and the solved lips. The recording takes no part in it. Six starts were practised again with today's breath.
+and the solved lips. The recording takes no part in it. Six starts were practised again with today's breath. On a note of a trill the column can say
+`ahead=1`: its lips run ahead of the finger (see the table below).
 
 How a tongued note comes in is then read from the recording. A trumpeter strikes some notes and lets others grow, and a listener hears
 at once when every note opens alike. Each tongued note was solved in its place with ten strokes: a push of breath between 0.4 and 1.5
 times the first setting, and between the lips a quarter, half or all of the usual gap. From 15 ms before the written start to 60 ms
 after it, four bands between 0.7 and 9 kHz are each weighed against their own later level in the same note, on the recording and on the
 solved takes in the same way. So neither the tone nor the level is fitted, only how the note comes in. The stroke that comes nearest is
-kept. From 24 to 32 s, AI models that can hear preferred the first setting with 0.6 times its push on every note, and that is played
-there.
+kept. From 24 to 32 s, AI models that can hear preferred the first setting with 0.6 times its push on every note.
+
+Then the whole piece was solved once more with every push a little stronger, and once with the held notes opening about 4 dB softer. That
+gives each note's own answer. Its push, or the strength a held note opens with, was moved by 80 % of what the third to the sixteenth
+harmonic still lacked beside the recording between 14 and 44 ms after the start. Some of these changes were taken back: where the note
+then spoke late or too hard, and on seven notes, the first two of the piece among them, where the AI models preferred the gentler
+stroke. On 73 notes the beginnings now differ from the recording's by 2.5 dB (rms).
 
 The trumpet plays the first six seconds alone. There the recording also shows, note by note, when the tongue lets go, how the breath
 swells and falls, where it stops and how the pitch moves. These readings are taken from the recording and from the solved take alike,
@@ -162,8 +168,8 @@ under the trumpet, and these finer readings are left out.
 | Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 29 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording, with the slow drift of the pitch under them. How far a tension bends each note (2.0 to 3.7 cents for one percent) was measured on the model alone. So was how the breath follows: on each pitch in the way that lets the tone from 0.7 to 10 kHz pulse least. The church blurs a swing of pitch, so the lips swing farther than a listener hears. How much farther was set note by note, until the front pair heard the swing that the recording has |
 | Letting a note go | the breath begins to fall when 60 % of the note has passed, but no sooner than 0.22 s before the written end, or 0.16 s on a note whose swell is read. It is gone 0.06 s after the end | chosen so that a held note loses its sound above 2.5 kHz nearly as late as in the recording |
 | Lean at the start of a held note | 3.6 % more breath, strongest 0.12 s after the onset | read from the recording, one value for all notes over 0.45 s. There a held note stands 2.8 dB over its middle from 5 to 11 kHz for its first 0.2 s, and has settled after 0.4 s |
-| Breath in a trill | one breath through the whole trill, a fifth stronger than on other notes, and stronger and weaker over several notes. The valves change the note | rule; the breathing muscles do not follow ten notes a second. The extra fifth belongs to the closer lips of the next row |
-| Lips in a trill | tuned to 571 Hz for C5 and D5 alike, and leaning towards each of the two by 3 % of that. The lean goes with the finger: it takes 30 ms, and its middle comes 10 ms before the new note. At rest the lips stand less than half as far apart as on other notes (0.45 times), and 1.3 times as much of them vibrates | the opening and the mass were chosen among settings by what the solve does after each change of note. The lean was chosen by how far the tone jumps between C5 and D5: with 4.5 % the harmonics from the seventh to the sixteenth came out 6 dB weaker on D5 than on C5, and with 3 % they come out 4 dB weaker, as in the recording. In five passages that each hold one of the piece's trills, AI models that can hear put 3 % about 571 Hz nearer to the recording than 4.5 % about 563 Hz in 24 of 40 judgements |
+| Breath in a trill | one breath through the whole trill, stronger than on other notes, and stronger and weaker over several notes. The valves change the note. It is a fifth stronger in the first way of the next row, and 17 % stronger in the second | rule; the breathing muscles do not follow ten notes a second. The extra breath belongs to the closer lips of the next row. The 17 % were read from the recording: with them those two trills weigh as much beside the rest of the piece as they do there, within 1.5 dB in the mean of the two, in four bands from 0.35 to 9 kHz |
+| Lips in a trill | one setting for C5 and D5 alike, leaning towards each of the two by 3 %. There are two ways. In the trills at 19.7, 66.1 and 72.9 s the lips are tuned to 571 Hz and go with the finger: the lean takes 30 ms, and its middle comes 10 ms before the new note. In those at 8.1 and 25.4 s they are tuned to 532 Hz and run 28 ms ahead of the finger, and the C5 that the trill comes to rest on is slurred, with lips and breath of its own. In both the lips stand less than half as far apart at rest as on other notes (0.45 times), and 1.3 times as much of them vibrates | the opening and the mass were chosen among settings by what the solve does after each change of note. The second way was found from the course of the tone inside one note of the trill: in the recording a C5 opens there by 7 dB between 4.3 and 8.5 kHz and closes again before the D5; with lips 28 ms ahead it opens by 5 dB and closes again too, and with 10 ms that band stays nearly flat. Which trill is played which way was chosen by listening. AI models that can hear put the second way nearer to the recording in 18 of 24 judgements at 8.1 and 25.4 s, and in 3 of 24 at the other three |
 | Breath between notes | rises for the next note only when the tongue is home | rule; a breath that comes back earlier lets out a false note before the real one |
 | Unsteadiness | the breath wanders by 4 % (standard deviation) about what is asked for, between 0.5 and 4 times a second. So does the tension of the lips, and the player's ear takes three quarters of that out of the pitch. The jaw wanders by 16 % of its vibrato | choice. Healthy adults holding a constant force wander by 1.9 ± 0.5 %, usually below 5 % (Dideriksen and others, 2012, PMC3378401), nearly all of it below 4 to 5 Hz (Tracy, 2007, PMC2148254). No such measurement of a trumpeter was found |
 | Unevenness of the lips | their own pitch varies by 0.55 % (standard deviation) between 15 and 240 times a second, all through the piece | the size is fitted to a measurement of other players. In healthy brass players one period of a held note differs from the next by 0.4 % (median; Morris and others, 2018, *Movement Disorders*, PMC5839997). With even lips the solved held notes give 0.1 %. The rates are a choice. Asked whether held notes stand still, 0 for no and 2 for yes, AI models that can hear gave this performance 1.2 and the recording 0. The same study found a strength that varies by 2.0 % from period to period, and here it is 1.0 %. An opening of the lips that wavers too brought it to 2.0 %, but the listeners heard no gain, so it was left out |
@@ -292,11 +298,11 @@ litres. Then the lips stop, and the player breathes in when the key is let go.
 An AI model that can hear compared this performance with the recording, eight seconds at a time. No person has judged it yet. The model
 names these differences, the most audible first:
 
-- Held notes change less in colour and strength than the trumpeter's, the last note most of all. The trumpeter's open after the tongue,
-  shimmer unevenly and ease away.
-- The trill sounds like a string of separate notes. The trumpeter rolls through it on one stream of air, and the turn at its end
-  springs out of it.
-- Separate notes start hard and weigh much the same. The trumpeter leans on some and only touches others.
-- Quick repeated notes between 56 and 60 seconds rattle, as if each stroke of the tongue started the sound again.
-- The tone is narrower and more nasal than the recorded trumpet's, and some low notes sound hollow.
-- Notes end too much alike.
+- Held notes have a hard core that hardly changes. The trumpeter's open after the tongue, change colour as they swell and relax, and
+  lose their edge towards the end.
+- The trill is too regular, like a motor. The trumpeter lets some of its notes barely speak, and changes speed a little on the way.
+- Quick tongued notes come out too much alike. The trumpeter leans on some and only touches others, most of all between 56 and 60
+  seconds.
+- The tone is narrower and more nasal than the recorded trumpet's, and some low notes sound hollow. Above 5 kHz the recorded trumpet
+  is 3 to 6 dB stronger, and up to 9 dB on softer notes.
+- The sound stays close and sharply outlined, where the trumpeter's softens into the church. Notes end too tidily.
