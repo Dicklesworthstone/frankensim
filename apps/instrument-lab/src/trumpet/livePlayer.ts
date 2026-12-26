@@ -17,7 +17,7 @@ export const STILL = 7 * PICTURE
 export const PAST = 8
 /** What a picture holds besides: the controls as the body delivered them, and the body. */
 export const DRIVES = 11, LIMBS = 11 + 6 * 3
-/** Pa at full scale, as in the recital. */
+/** Pa at full scale. The recital is blown harder and has 12 there. */
 export const FULL_SCALE_PA = 8
 /** Values in a row: a frame count and twelve orders. */
 export const ROW = 13

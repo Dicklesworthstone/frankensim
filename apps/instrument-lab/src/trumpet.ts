@@ -43,11 +43,11 @@ const MOMENTS:Moment[]=[
   {at:7.75,end:9.25,view:"slots",speed:1,name:"The first trill",text:"One finger plays it. The first valve slides the whole ladder of resonances down a tone and back, and the lips stay on the fifth rung."},
   {at:9.7,end:9.72,view:"lips",speed:400,name:"One puff of air",text:"On this D the lips open and shut 587 times a second. Slowed 400 times, one puff takes two thirds of a second."},
   {at:20.75,end:21.85,view:"wall",speed:1,name:"The bell joins in",text:"This D sounds at 587 Hz, and the bell rings by itself at 590 Hz. No other note moves the rim as far.",
-    instead:{gold:"The gold bell rings by itself at 398 Hz. This D sounds at 587 Hz and moves the rim about an eighth as far as it moves the brass one."}},
+    instead:{gold:"The gold bell rings by itself at 398 Hz. This D sounds at 587 Hz and moves the rim about a ninth as far as it moves the brass one."}},
   {at:39.5,end:42.1,view:"chest",speed:1,name:"Air for the climb",text:"After 13 seconds of rest the player draws in 1.8 litres in half a second. The lungs hold 4 litres when the tune goes on."},
   {at:43.4,end:44.55,view:"air",speed:1,name:"A beam of high harmonics",text:"The low harmonics of this F spread to every side. The high ones leave straight ahead, so the note sounds darker from the side."},
-  {at:75.1,end:79.3,view:"power",speed:1,name:"What leaves as sound",text:"The lungs push for almost four seconds to hold the last note. About a twentieth of that work leaves as sound, and the rest ends as warmth at the lips and in the tube.",
-    instead:{linear:"In this imaginary air about a fortieth of the work of the last note leaves as sound. Real air sends out twice as much, because its steep fronts are full of the high harmonics that the bell lets out."}},
+  {at:75.1,end:79.3,view:"power",speed:1,name:"What leaves as sound",text:"The lungs push for almost four seconds to hold the last note. About 6 % of that work leaves as sound, and the rest ends as warmth at the lips and in the tube.",
+    instead:{linear:"In this imaginary air about 2 % of the work of the last note leaves as sound. Real air sends out almost three times as much, because its steep fronts are full of the high harmonics that the bell lets out."}},
 ];
 // Metres from the bell, and radians off the way it points: across the church and 8 degrees towards the floor.
 const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.81,angle:.659},beside:{name:"To the side",r:1.51,angle:1.847},first:{name:"In front",r:4.23,angle:.259},third:{name:"In the nave",r:10.0,angle:1.395}};
@@ -292,10 +292,10 @@ function bodyCourses(p:Source,which:Limbs,t:number){
     // and a picture taken now and then would catch it at any point of that.
     const gone=both?.map((_,i)=>{const k=Math.max(1,i);return Math.max(0,both[k-1]!-both[k]!)*240/(to-from)*60;});
     return{from,to,rows:[{name:"Air in the lungs",unit:"l",digits:2,top:4.4,lines:[{color:plot.ink.low,data:both??new Float32Array(241)}]} as plot.Course,
-      {...one("Push of the muscles","kPa",1,18,plot.ink.flesh,BODY.muscle,.001),low:-4.8},one("Air breathed in","l/s",1,7.5,plot.ink.low,BODY.in,.001),{name:"Air going out",unit:"l/min",digits:0,top:19,lines:[{color:plot.ink.flow,data:gone??new Float32Array(241)}]}]};
+      {...one("Push of the muscles","kPa",1,22,plot.ink.flesh,BODY.muscle,.001),low:-4.8},one("Air breathed in","l/s",1,7.5,plot.ink.low,BODY.in,.001),{name:"Air going out",unit:"l/min",digits:0,top:19,lines:[{color:plot.ink.flow,data:gone??new Float32Array(241)}]}]};
   }
   if(which==="mouth")return{from,to,rows:[one("Gap over the tongue","mm",1,6,plot.ink.flesh,BODY.blade),one("Tongue against the ridge","N",2,2,plot.ink.brass,BODY.press),
-    {name:"Pressure in the lungs",unit:"kPa",digits:1,top:20,lines:[{color:plot.ink.high,data:Float32Array.from({length:241},(_,i)=>(p.controls(Math.max(0,(t+from+(to-from)*i/240)*RATE))?.[DRIVE.lungs]??0)/1000)}]} as plot.Course]};
+    {name:"Pressure in the lungs",unit:"kPa",digits:1,top:24,lines:[{color:plot.ink.high,data:Float32Array.from({length:241},(_,i)=>(p.controls(Math.max(0,(t+from+(to-from)*i/240)*RATE))?.[DRIVE.lungs]??0)/1000)}]} as plot.Course]};
   return{from,to,rows:[each("Pistons down","mm",1,17,1),each("Pads on the buttons","N",1,17,2),each("Pull of the flexor tendons","N",0,85,3),each("Pull of the extensor tendons","N",0,40,4)]};
 }
 

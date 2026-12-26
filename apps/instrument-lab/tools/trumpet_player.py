@@ -45,8 +45,9 @@ CHART = {
 # --- Breath -----------------------------------------------------------------
 # Pa for each hertz of a note of strength 0. Breath in proportion to pitch is
 # what Fletcher and Tarnopolsky (1999) measured on trumpeters. How much was chosen
-# by listening: less leaves the trumpet dull to a listener at its side.
-EFFORT = 17.5
+# by listening: 17.5 leaves the trumpet dull to a listener at its side, 23 makes it
+# harsh, and between 18.7 and 21.4 no difference was heard.
+EFFORT = 20.0
 # Over or under that rule, for the level of an anechoic trumpet (University of
 # Iowa) at the solved bell: .34 dB more for each semitone at one written dynamic.
 EVEN = {
@@ -55,7 +56,7 @@ EVEN = {
 }
 # The list's dB: harmonics 3 to 10 of the solved note grew by this many dB for
 # one dB of breath at 13 Pa for each hertz, where the list was begun. At today's
-# breath they grow by 2.1 to 3.3, so a step in the list is about half of one in
+# breath they grow by 1.8 to 3.1, so a step in the list is about half of one in
 # the sound. The list was read against the solved sound again since.
 STEP = {
     "F4": 4.5, "A4": 3.0, "Bb4": 5.5, "Bb4'": 6.4, "C5": 4.25, "D5": 4.25,
