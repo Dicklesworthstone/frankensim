@@ -4,19 +4,26 @@
 usage: reed_breath.py STUDY EMBOUCHURE.json PHRASING.tsv OUT
 
 STUDY holds `gestures` and `score.json` as oboe.py --intake writes them. The fingerings, the shadings and the places
-where the player inhales are kept. So are the slurs and tongue strokes of the edition, except where PHRASING gives a
-stroke: there the tongue stays on the reed for that long, also between two notes that the edition slurs. OUT is a new
-folder for the same two files. This pass decides the rest:
+where the player inhales are kept. So are the slurs of the edition, except where PHRASING gives a tongue stroke between
+two notes that the edition slurs, or slurs two that it separates (stroke_ms -1). OUT is a new folder for the same two files. This pass decides the rest:
 
+CLOCK. PHRASING says when every note starts in the recording. Notes that answer the tongue late on this reed (`slow_ms`)
+are tongued that much sooner, so that they sound in time; the score still says when they sound.
+TONGUE. PHRASING also says how long before the next note the player lets go of the old one, and the tongue stays on the
+reed for that long. The breath stands a little higher behind it, except up to F 4: a pushed reed throws those an octave
+up. Blown hard, they start on looser lips.
 BREATH. Each note asks for a loudness: the phrase, its accent, one swell per slur, a little less as a slurred finger
 moves. EMBOUCHURE holds the range map of this reed and bore, computed with the solver that plays the piece: which
-breath gives which loudness on each fingering, and which lips keep it in tune. The lungs join the requests into one
-line and cannot jump.
-LIPS follow the breath, note by note, a little closer behind the tongue. Under a slur the slit, which sets the pitch,
-goes with the finger; the support of the lips comes after it, as slowly as a muscle does. In a trill the FINGERS of one
-stroke move together. Between E 5 and F 5 one finger trills, and lips and breath stay as they are. A soft F 5 takes the
-E flat key. VIBRATO is breath and jaw together, on notes long enough for it, one wave through a slur that opens and dies
-away, and bends the pitch by a few cents.
+breath gives which loudness on each fingering, and which lips keep it in tune. The lungs join the requests into one line
+and cannot jump: a note keeps half of what its own key would ask beyond the breath around it. What gathers behind the
+tongue for the next note stays out of the one that still sounds, and a note that dies may sink below what a player can
+hold.
+LIPS follow the breath, note by note. Under a slur the slit, which sets the pitch, goes with the finger; the support of
+the lips comes after it, as slowly as a muscle does, but up into the high notes just before it. In a trill the FINGERS
+of one stroke move together. Between E 5 and F 5 one finger trills, and lips and breath stay as they are.
+VIBRATO is breath, jaw and lips together, in the mix that was rehearsed for each pitch on held notes (`bend`), and as
+much of it as gives the depth that is wanted at that breath. PHRASING says how deep the player makes it in each third
+of a note; where the recording gave no figure it opens through a slur and dies away.
 
 Only the timing and the course of the phrase are read from the recording. Nothing here reads or changes a sound.
 A gesture row is: frames pads pressure_Pa opening_m tongue_N support [hole stroke].
@@ -34,45 +41,74 @@ HOP = 240  # 5 ms, the step of every slow control
 # Breath
 MIDDLE = -19.5  # dBA at the player's near microphone for a phrase mark of 0.6
 PHRASE, ACCENT, SWELL = 1.15 * 7, 2.6, 2.0  # dB for the full range of marks, for an accent, for one slur
-OWN = 1.4  # how far the player asks a long note to grow; the chest and the hall blur it to about 60 % of the recording's
+OWN = 2.4, 1.4  # how far the player asks a note to grow, below half a second and from 0.8 s; chest and hall blur it
 COURSE = 0.1  # s between the readings of the longest notes
-TAPER = 4.0  # dB a detached note eases before the tongue returns; nothing below 0.14 s, all of it from 0.34 s
+TAPER = 4.0  # dB a detached note eases before the tongue returns; nothing below 0.22 s, all of it from 0.42 s
 LAND = 1.5  # dB softer after a slurred fall of a fifth
 ROOM = 0.04, 0.03  # share of the range left unused at the soft end, above and up to G sharp 4
+YIELDS = 0.03  # s in which the lips close again after they gave way at the tongue
+SPEAKS, LETS = 0.08, 0.2  # s a note sounds before the breath may sink below what starts it, and s to get there
+QUICK = 0.03, 0.06  # the same up to F sharp 4, where a note needs far more breath to start than to go on
+LONG, LEAN = 0.6, 0.2  # s, a note that may sink though the next needs more breath, and s to lean into that one
 FULL = 11900.0, 11990.0  # Pa, the hardest a player blows an oboe: the steady line, and with vibrato
-SMOOTH = 0.065  # s, how fast the chest can change the line
+# Pa by MIDI note, the least breath under a note that sounds: up to A 5 the mean of the softest two professionals blew
+# there (Fuks & Sundberg 1996, Tables A5 and A6). On less the reed here hardly closed. From B flat 5 up it takes more.
+SOFTEST = (62, 65, 70, 74, 77, 81, 82, 86), (3650.0, 3750.0, 3950.0, 4250.0, 4500.0, 4650.0, 5300.0, 5300.0)
+DYING = 0.35  # share of a note after which it may sink below the softest breath that can be held
+# How fast the chest goes from the breath of one slurred note to that of the next, and how fast it can change at all (s).
+# With 0.25 s for the first, a slur came out on one breath and each key as loud as the reed makes it: note by note the
+# loudness followed the wanted one at 0.59 (correlation), with these at 0.73, and the keys were 1.5 dB uneven, not 1.2.
+CHEST, SMOOTH = 0.04, 0.04
+OWN_BREATH, REACH = 0.5, 0.35  # share a note keeps of what its own key asks beyond the breath around it, and how far around (s)
 AHEAD = 0.022  # s the breath leads the fingers
+CHANGES = 0.025  # s, the time constant of a change of breath behind the tongue; 3 kPa then takes some 70 ms
+OVER = 0.015  # the most breath too much, in log, that may be left when the tongue lets the reed go
+WAITS = np.linspace(0, 8, 81)  # time constants of the chest, and how much of a change is still to come after them
+REMAINS = -np.log((1 + WAITS) * np.exp(-WAITS))
 
 # Lips and tongue
 LIPS = 0.010  # s
 SLIT = 0.010  # s, how fast the reed's opening follows a slurred finger: it sets the pitch
 MUSCLE = 0.040  # s, how slowly the support of the lips follows where the new note wants more of it
+# s: in a slur up to F sharp 5 or higher it goes this fast, and starts this far ahead of the finger. With the finger and
+# at 40 ms, 35 such slurs were 24 cents flat 25 ms after the beat (the median), now 8. Starting 15 ms ahead bent the old
+# note up by 11 to 22 cents.
+PREPARED, AHEAD_OF = 0.010, 0.005
 LOOSE = 0.008  # s, how fast they let go for a note that wants less
-HELP = 0.2  # share by which the lips close at a slur to a note that speaks slowly, let out again in 40 ms
 JAW = 0.02  # s before the fingers, slurring down to F sharp 4 or below
 LIGHT = 0.272  # N, the tip of the tongue on the reed
-PINCH, LETTING_GO = 0.11, 0.06  # the reed is held this much closer behind the tongue, and let out in this time (s)
+# ms, the least it rests there between two notes: up to D 4, and above. After 14 ms the old note still rang when the reed
+# opened, and D 4 could start with its octave on top; tried at 14 to 36 ms on five of them.
+TOUCH = 26, 14
+ROLL = 0.04, 0.045, 0.05  # s after the beat, a finger rolling back from a hole it covered whole
+FRONT, SETTLES = 1.5, 0.025  # dB of breath behind the tongue above the note's own, and s in which it settles
+LETTING_GO = 0.03  # s in which the lips take up the held note's grip once the tongue is off
+EASY = 0.16, 7200.0, 8200.0  # D 4 to F 4, where the breath is hard (Pa, from none to all of it), this much wider instead
 
 # Vibrato
-WIDTH, CENTS = 1.1, 4.5  # dB and cents either way, whichever is smaller
-RATE = 4.8, 0.7  # Hz, and Hz more where the phrase is full
+# The chest moves the breath and the jaw and lips move with it. On the high notes the pitch swing is nearly all theirs.
+WIDTH, CENTS = 0.55, 3.0  # dB and cents either way, whichever is smaller: the chest's part
+FULLY = 5.0  # cents either way for a full pulse where the recording gave no figure for the note
+HALL = 1.33  # and where it did, this much more than was read there: the hall and the reading keep three quarters of a pulse
+DEEP = 1.7  # the most the jaw and lips do in a pulse, against what is comfortable
+RATE = 5.1, 0.7  # Hz, and Hz more where the phrase is full
 WAIT, OPENING = 0.30, 0.38  # s
 FADE = 0.20  # s, the pulse dies away over the end of a breath of notes
-NOD = 0.055  # share by which the jaw closes the slit at the top of the pulse, and lets it out at the bottom
 
-# One fingering each for E 5 and F 5. The other F, with hole 16 open, sounds a semitone sharp with the lips of a held
-# note. With the lips of an E it is in tune, so a trill or a turn on E uses it: one finger moves and the lips stay. The
-# forked F goes flat on little breath, 34 cents below 4.5 kPa. There the E flat key helps it, as oboists do. D sharp 6 and E 6 take
-# the first finger off or roll it: the cross fingerings of the edition left them with hardly any second harmonic.
-USUAL = {"7667716": "8192004", "8224772": "7405572", "7692833": "7495712", "7696436": "7890976 5 0.25"}
-SOFT_F = 177  # 77 with the E flat key
-FORK, TRILL_F = "7405572", "8224772"
+# The fingerings that this reed plays in tune, for those of the edition. Its cross fingerings for C sharp 5, E flat 5, F 5
+# and F sharp 5 lie 50 to 85 cents flat on lips that suit their neighbours; the player had to pinch for each of them and
+# let go again. On these the lips hardly move from D to G. A trill or a turn on E keeps the F with hole 16 shut, which is
+# in tune on the lips of an E: one finger moves and the lips stay. D sharp 6 and E 6 take the first finger off or roll
+# it: the cross fingerings of the edition left them with hardly any second harmonic.
+F, TRILL_F = "7700484", "8224772"
+USUAL = {"7667716": "8192004", "8224772": F, "7405572": F, "7438340": "7692292", "7699904": "7864352", "8126468": "7733252",
+         "7692833": "7495712", "7696436": "7890976 5 0.25"}
 LOW_B = 1 << 21  # for C 4 the low B hole stays open; the edition's hand closed it, and the note started an octave up
 # The breath hardly gives as a slurred finger moves. With 3 dB the sound sank before the finger did, and every note of a
 # slur seemed to start anew.
 EASE, INTO, OUT = 0.5, 0.028, 0.013  # dB, s before the change, s after it
 HAND = 0.0015  # s, spread of a finger's timing
-INHALE = 1500.0  # Pa
+INHALE = 2200.0  # Pa, a quick full breath: some 4 l/s through both corners of the mouth
 UNSTEADY = 0.010
 TRILL = 4800.0  # Pa, the least breath through an E–F trill or turn: with less the F does not speak on the lips of the E
 CARRY = 5600.0  # Pa, the least breath under a slur down to A 4 or lower; at 4000 the reed went out
@@ -87,8 +123,26 @@ def smooth(x, k):
     return np.convolve(np.pad(x, len(k) // 2, "edge"), k, "valid")
 
 
-def read(study):
+def recorded_clock(notes, starts):
+    """From the study's time to the recording's. A note starts where the recording has it, the strokes close to
+    a start keep their own pace, and the middle of the note gives way."""
+    on = np.array([n[0] for n in notes], float)
+    new = np.asarray(starts) * FS
+    room = 0.35 * np.minimum(np.diff(on), np.diff(new))
+    near = np.minimum(np.r_[room[0], room, room[-1]], 0.06 * FS)
+    x = np.stack([on - near[:-1], on + near[1:]], 1).ravel()
+    y = np.stack([new - near[:-1], new + near[1:]], 1).ravel()
+    far = 1e9  # before the first note and after the last the clock runs on
+    x, y = np.r_[x[0] - far, x, x[-1] + far], np.r_[y[0] - far, y, y[-1] + far]
+    return lambda t: np.round(np.interp(t, x, y)).astype(int)
+
+
+def read(study, marks, slow):
+    """The study on the recording's clock, and how much sooner (s) the hand and the tongue go for each note."""
     score = json.loads((study / "score.json").read_text())
+    starts = marks[:, 0]
+    if len(starts) != len(score["notes"]):
+        sys.exit("reed_breath: the phrasing does not belong to this score")
     low = [(n[0] - 0.06 * FS, n[0] + n[1] + 0.01 * FS) for n in score["notes"] if n[2] == 60]
     rows, start = [], []
     t = 0
@@ -101,30 +155,39 @@ def read(study):
         start.append(t)
         rows.append(r)
         t += int(r[0])
-    return np.array(start), rows, t, score
+    # Some notes answer the tongue late. Tongue, fingers and breath go sooner by as much, and the note is in time.
+    tongued = (np.array([not n[5] for n in score["notes"]]) | (marks[:, 7] > 0)) & (marks[:, 7] >= 0)
+    early = np.array([slow.get(n[2], 0) for n in score["notes"]]) * tongued / 1000
+    early = np.minimum(early, 0.3 * np.diff(starts, prepend=starts[0]))
+    clock = recorded_clock(score["notes"], starts - early)
+    for n in score["notes"]:
+        n[0], n[1] = int(clock(n[0])), int(clock(n[0] + n[1]) - clock(n[0]))
+    for dance in score["dances"]:
+        dance[1] = max(int(clock(dance[1])), 0)
+    score["seconds"] = int(np.ceil(clock(t) / FS))
+    return np.maximum(clock(np.array(start)), 0), rows, score["seconds"] * FS, score, early
 
 
-def finger_fs(start, end, rows, notes, helped, pads):
-    """Which F each F 5 is: the forked one, the forked one with the E flat key, or the one for ornaments on E.
-    Returns the notes with such an ornament."""
+def finger_turns(start, end, rows, notes):
+    """Give trills and turns on E 5 the F that one finger plays. Returns the notes with such an ornament, and from when
+    to when the finger moves in each."""
     turned = np.zeros(len(notes), bool)
+    moves = {}
     at = np.r_[start, end]
     on = np.array([n[0] for n in notes])
-    fork = np.array([r[1] == FORK for r in rows])
-    for a, b in np.flatnonzero(np.diff(np.r_[False, fork, False])).reshape(-1, 2):
+    fs = np.array([r[1] == F for r in rows])
+    for a, b in np.flatnonzero(np.diff(np.r_[False, fs, False])).reshape(-1, 2):
         i = np.searchsorted(on, (at[a] + at[b]) / 2, "right") - 1
         turned[i] |= notes[i][2] == 76 and at[a] > on[i] + 0.01 * FS
         for k in range(a, b):
-            j = np.searchsorted(on, at[k], "right") - 1
-            j = min(j + (notes[j][2] != 77), len(notes) - 1)  # the finger may be down before the note
             if turned[i]:
                 rows[k][1] = TRILL_F
-            elif notes[j][2] == 77 and helped[j]:
-                rows[k][1] = pads
-    return turned
+        if turned[i]:
+            moves[i] = moves.get(i, (at[a],))[0], at[b]
+    return turned, moves
 
 
-def finger_changes(start, rows, notes, slur, practised, end, behind):
+def finger_changes(start, rows, notes, slur, practised, end, behind, joined):
     """When each key moves. A practised slur opens, closes and works the octave key in the order that keeps the
     reed going, as nearly as a hand can."""
     times, keys = [], []
@@ -135,11 +198,17 @@ def finger_changes(start, rows, notes, slur, practised, end, behind):
             keys.append(k)
     times = np.array(times)
     # Where the tongue comes between two notes that the edition slurs, the fingers fall on a low note as the tongue
-    # lands. One that comes down with the note leaves a hole open just long enough to start it an octave up.
+    # lands. One that comes down with the note leaves a hole open just long enough to start it an octave up. So do
+    # fingers that are down before the tongue, on the last breath of the old note.
     for i, touch in behind.items():
         if notes[i][2] <= 64 and notes[i - 1][2] > notes[i][2]:
-            q = np.flatnonzero((times > touch) & (times < notes[i][0] + 0.01 * FS))
+            q = np.flatnonzero((times > touch - 0.03 * FS) & (times < notes[i][0] + 0.01 * FS))
             times[q] = touch + 1 + np.arange(len(q))
+    # Where the edition has the tongue and the recording slurs, the fingers no longer go ahead behind it.
+    for i in np.flatnonzero(joined):
+        q = np.flatnonzero((times > notes[i][0] - 0.06 * FS) & (times < notes[i][0] + 0.01 * FS))
+        if len(q):
+            times[q] += int(round(notes[i][0] - 0.011 * FS - times[q].mean()))
     # Inside a trill or a turn the fingers of one stroke move together.
     begins = np.array([n[0] for n in notes])
     k = 1
@@ -193,35 +262,47 @@ def finger_changes(start, rows, notes, slur, practised, end, behind):
 
 
 def play(study, embouchure, phrasing, out):
-    start, rows, end, score = read(study)
-    notes = score["notes"]
     card = json.loads(embouchure.read_text())
     reed = {int(m): c for m, c in card["range"].items()}
-    helped = card["soft_f5"]  # the forked F with the E flat key
-    reed[SOFT_F] = helped
+    # The player balances the keys by ear, in the hall: some arrive there louder than the reed alone would say.
+    for m, louder in card.get("hall_db", {}).items():
+        for c in (reed[int(m)], reed[int(m)].get("fade", {})):
+            c.update({"L": [v + louder for v in c["L"]]} if c else {})
+    for c in reed.values():
+        c["starts"] = c["P"][0]
+        if "fade" in c:  # a reed that sounds keeps going on less breath than it needs to start
+            more = c.pop("fade")
+            more["S"] = [(c["L"][0] - more["L"][0]) / np.log(c["P"][0] / more["P"][0])] * len(more["P"])
+            for k in {"P", "G", "L", "U", "S", "Q"} & c.keys():
+                c[k] = more.get(k, [c[k][0]] * len(more["P"])) + c[k]
     table = [line.split("\t") for line in phrasing.read_text().splitlines() if line and line[0] not in "#s"]
     marks = np.array([[float(x) for x in line[:10]] for line in table])
+    slow = {int(m): c["slow_ms"] for m, c in card["range"].items() if "slow_ms" in c}
+    start, rows, end, score, early = read(study, marks, slow)
+    joined = marks[:, 7] < 0
+    rests = np.where(marks[:, 1] <= 62, *TOUCH)
+    marks[:, 7] = np.where(marks[:, 7] > 0, np.maximum(marks[:, 7] - 1000 * early, rests), 0)
+    notes = score["notes"]
     course = {i: np.array([float(x) for x in line[10].split(",")]) for i, line in enumerate(table) if "," in line[10]}
-    if len(marks) != len(notes) or (marks[:, 1] != [n[2] for n in notes]).any():
+    deep = {i: np.array([float(x) for x in line[11].split(",")]) for i, line in enumerate(table) if "," in line[11]}
+    if (marks[:, 1] != [n[2] for n in notes]).any():
         sys.exit("reed_breath: the phrasing does not belong to this score")
-    slur = np.array([bool(n[5]) for n in notes])
+    slur = np.array([bool(n[5]) for n in notes]) | joined
     slur[0] = False
     count = len(notes)
     on = np.array([n[0] for n in notes])
     dur = np.array([n[1] for n in notes])
     midi = np.array([n[2] for n in notes])
+    for i in np.flatnonzero(joined):  # the edition separates these and the recording slurs them
+        for k in np.flatnonzero((start > on[i] - 0.08 * FS) & (start < on[i])):
+            rows[k][4] = "0"
+        dur[i - 1] = on[i] - on[i - 1]
     steps = end // HOP
     grid = np.arange(steps) * HOP
     row = np.searchsorted(start, grid, "right") - 1
     column = lambda k: np.array([float(r[k]) for r in rows])[row]
     written, opening0, tongue = (column(k) for k in (2, 3, 4))
     note = np.clip(np.searchsorted(on, grid + HOP // 2, "right") - 1, 0, None)
-    strokes = [(int(on[i] - marks[i, 7] * FS / 1000), int(on[i])) for i in np.flatnonzero(marks[:, 7] > 0)]
-    behind = dict(zip(np.flatnonzero(marks[:, 7] > 0).tolist(), (a for a, _ in strokes)))
-    slur[marks[:, 7] > 0] = False
-    for a, b in strokes:
-        k = slice(int(np.ceil(a / HOP)), int(np.ceil(b / HOP)))
-        tongue[k] = np.maximum(tongue[k], LIGHT)
     # Before a few notes the tongue lets go early. From there on the breath and the lips are the new note's.
     for i in np.flatnonzero(~slur)[1:]:
         k = int(on[i] // HOP)
@@ -232,6 +313,12 @@ def play(study, embouchure, phrasing, out):
             dur[i] += on[i] - go
             dur[i - 1] = min(dur[i - 1], go - on[i - 1])
             on[i] = go
+    strokes = [(int(on[i] - marks[i, 7] * FS / 1000), int(on[i])) for i in np.flatnonzero(marks[:, 7] > 0)]
+    behind = dict(zip(np.flatnonzero(marks[:, 7] > 0).tolist(), (a for a, _ in strokes)))
+    slur[marks[:, 7] > 0] = False
+    for a, b in strokes:
+        k = slice(int(np.ceil(a / HOP)), int(np.ceil(b / HOP)))
+        tongue[k] = np.maximum(tongue[k], LIGHT)
     note = np.clip(np.searchsorted(on, grid + HOP // 2, "right") - 1, 0, None)
     rng = np.random.default_rng(5)
 
@@ -261,31 +348,42 @@ def play(study, embouchure, phrasing, out):
     shaped = (rise != 0)[note]
     phrase = np.where(shaped, marks[:, 2][note], phrase)
     own = (rise[note] * (x - 0.5) / 0.55 + arch[note] * (1 - ((x - 0.5) / 0.275) ** 2).clip(-1, 1))
-    swell = np.where(shaped, OWN * own, SWELL * swell)
+    much = np.interp(length, [0.5, 0.8], OWN)[note]
+    swell = np.where(shaped, np.clip(much * own, -9, 5), SWELL * swell)
     for i, c in course.items():  # the longest notes go somewhere more than once
-        swell[note == i] = OWN * np.interp(age[note == i], COURSE * (np.arange(len(c)) + 0.5), c)
+        swell[note == i] = OWN[1] * np.interp(age[note == i], COURSE * (np.arange(len(c)) + 0.5), c)
     asked = MIDDLE + PHRASE * card["phrase_step_db"] * (phrase - 0.6) + ACCENT * marks[:, 3][note] + swell
-    alone = np.r_[~slur[1:], True] * (rise == 0) * (dur < 0.5 * FS) * np.clip((length - 0.14) / 0.2, 0, 1)
+    alone = np.r_[~slur[1:], True] * (rise == 0) * (dur < 0.5 * FS) * np.clip((length - 0.22) / 0.2, 0, 1)
     asked = asked - TAPER * alone[note] * np.clip((x - 0.25) / 0.65, 0, 1)
 
-    # A soft F takes the E flat key.
-    way = midi.copy()
-    for i in np.flatnonzero(midi == 77):
-        q = asked[(note == i) & blow]
-        if len(q) and np.median(q) < np.interp(helped["below"], reed[77]["P"], reed[77]["L"]):
-            way[i] = SOFT_F
-    turned = finger_fs(start, end, rows, notes, way == SOFT_F, str(helped["pads"]))
+    turned, moves = finger_turns(start, end, rows, notes)
 
     # The breath each fingering can use, Pa.
     soft, loud = np.zeros(count), np.zeros(count)
-    for i, m in enumerate(way):
-        a, b = reed[m]["P"][0], reed[m]["P"][-1]
+    for i, m in enumerate(midi):
+        a, b = reed[m]["slurred_Pa" if slur[i] and "slurred_Pa" in reed[m] else "starts"], reed[m]["P"][-1]
         soft[i], loud[i] = a * (b / a) ** ROOM[int(m <= 68)], b
     loud = np.minimum(loud, FULL[0])
     # A slur that falls onto the longer tube needs the breath that starts a reed, not only the breath that keeps one going.
     down = np.r_[False, slur[1:] & (midi[1:] < midi[:-1]) & (midi[1:] <= 69)]
-    soft = np.where(down, np.maximum(soft, CARRY), soft)
+    sounds = np.interp(midi, *SOFTEST)
+    soft = np.maximum(np.where(down, np.maximum(soft, CARRY), soft), sounds)
     soft = np.where(turned, np.maximum(soft, TRILL), soft)
+    # Once it sounds, the reed is let down below that. Before a slurred note it stays ready for the next.
+    # A long one may sink, and leans into the next at its end.
+    least = np.maximum([min(reed[m].get("holds_Pa", reed[m]["P"][0]), s) for m, s in zip(midi, soft)], sounds)
+    ready = np.maximum(least, np.minimum(soft, np.r_[slur[1:], False] * np.r_[soft[1:], 0.0]))
+    leans = np.where(length[note] < LONG, 1.0, np.clip((age - length[note]) / LEAN + 1.5, 0, 1))
+    least = np.exp(np.log(least[note]) * (1 - leans) + np.log(ready[note]) * leans)
+    settles = [reed[m].get("settles_s", QUICK if m <= 66 else (SPEAKS, LETS)) for m in midi]
+    speaks, lets = np.array(settles)[note].T
+    sunk = np.clip((age - speaks) / lets, 0, 1)
+    least = np.exp(np.log(soft[note]) * (1 - sunk) + np.log(least) * sunk)
+    # Those pressures were held. A note that dies before the tongue or a rest goes on through them, down to the least
+    # on which the reed still beats in tune.
+    dying = (np.r_[~slur[1:], True] & (length > 0.2))[note] * np.clip((x - DYING) / 0.5, 0, 1)
+    faint = np.array([1.03 * reed[m]["P"][0] for m in midi])[note]
+    least = np.exp(np.log(least) * (1 - dying) + np.log(np.minimum(faint, least)) * dying)
 
     # Under a slur the breath is shaped for the group. A lower note takes over from the one above.
     wide = bell(0.04, 80)
@@ -302,17 +400,28 @@ def play(study, embouchure, phrasing, out):
                 fall = LAND * min((midi[j - 1] - midi[j]) / 7, 1.0)
                 even[k] = np.minimum(even[k], before - fall + 14.0 * (k - k[0]) * HOP / FS)
 
-    def blown(j, level):
+    def blown(j, level, low=None):
         """log breath that gives note j this loudness"""
         j = np.atleast_1d(j)
         level = np.broadcast_to(np.atleast_1d(level), j.shape)
         p = np.zeros(j.shape)
-        for m in np.unique(way[j]):
-            k = way[j] == m
-            p[k] = np.interp(level[k], reed[m]["L"], np.log(reed[m]["P"]))
-        return np.clip(p, np.log(soft[j]), np.log(loud[j]))
+        for m in np.unique(midi[j]):
+            k = midi[j] == m
+            p[k] = np.interp(level[k], reed[m]["L"], np.log(reed[m]["P"])) + lean[j[k]]
+        return np.clip(p, np.log(soft[j] if low is None else low), np.log(loud[j]))
 
-    target = blown(note, even)
+    # The chest does not even out the instrument note by note. It holds one line, and gives a note only part of what its
+    # own key would ask beyond the breath around it.
+    lean = np.zeros(count)
+    inside = blow & (x > 0.2) & (x < 0.85)
+    heard = np.bincount(note[inside], minlength=count)
+    own = np.bincount(note[inside], blown(note[inside], even[inside]), count) / np.maximum(heard, 1)
+    middle = (on + 0.5 * dur) / FS
+    near = np.exp(-0.5 * ((middle[:, None] - middle[None]) / REACH) ** 2) * np.minimum(length, 1.0)[None] * (heard > 0)[None]
+    lean = np.where(heard > 0, (1 - OWN_BREATH) * (near @ own / np.maximum(near.sum(1), 1e-9) - own), 0.0)
+    # Up to F sharp 4 a note needs all of its own to start in its register, and so does the F of a trill on E.
+    lean[(midi <= 66) | turned] = 0.0
+    target = blown(note, even, least)
     for k in np.flatnonzero(waiting)[::-1]:  # behind the tongue, blow for the note to come
         j = note[k]
         if j + 1 < count and on[j + 1] - grid[k] < 0.16 * FS:
@@ -327,13 +436,59 @@ def play(study, embouchure, phrasing, out):
             coming[a:at] = True
             target[a:at] = np.minimum(target[a:at], q[0])
             target[at:b] = q
+    # Within a slur the chest moves slower than the fingers: it goes from the breath of one note to that of the next in
+    # its own time, and how loud a quick note comes out is the instrument's doing. What a note does inside stays.
+    for a, b in zip(edges[:-1], edges[1:]):
+        k = np.arange(a, b)[blow[a:b] & ~waiting[a:b]]
+        if len(k) < 2 or note[k[0]] == note[k[-1]]:
+            continue
+        which = note[k] - note[k[0]]
+        own = (np.bincount(which, target[k]) / np.maximum(np.bincount(which), 1))[which]
+        target[k] += smooth(own, bell(CHEST, int(4 * CHEST * FS / HOP))) - own
+        target[k] = np.clip(target[k], np.log(least[k]), np.log(loud[note[k]]))
     g = np.exp(-0.5 * (np.arange(-60, 61) * HOP / FS / SMOOTH) ** 2)
-    line = np.convolve(target * blow, g, "same") / np.maximum(np.convolve(blow * 1.0, g, "same"), 1e-9)
+    # What stands behind the tongue belongs to the next note. The sounding one keeps its own line until the tongue
+    # lands, and the chest changes over from there. Smoothed across the tongue, a dying note swelled into its stop.
+    line = np.zeros(steps)
+    lands = np.flatnonzero(waiting & ~np.r_[False, waiting[:-1]] & np.r_[False, blow[:-1]])
+    parts = np.r_[0, lands, steps]
+    for a, b in zip(parts[:-1], parts[1:]):
+        some, what = blow[a:b] * 1.0, target[a:b] * blow[a:b]
+        if b < steps and b - a > 1:  # carry its course on past the stop, so that a fall arrives with the tongue
+            m = min(60, b - a - 1)
+            what = np.r_[what, 2 * what[-1] - what[-2 : -2 - m : -1]]
+            some = np.r_[some, some[-2 : -2 - m : -1]]
+            what[b - a :] *= some[b - a :]
+        size = np.convolve(what, g)[60 : 60 + b - a], np.convolve(some, g)[60 : 60 + b - a]
+        line[a:b] = size[0] / np.maximum(size[1], 1e-9)
+    for a in lands:
+        after = np.arange(a, min(a + int(0.25 * FS / HOP), steps))
+        excess, starts = line[a - 1] - line[a], a + int(round(AHEAD * FS / HOP))
+        if excess > OVER:  # to less breath it goes in time: a reed let go on too much starts sharp, a low one an octave up
+            lead = np.interp(np.log(excess / OVER), REMAINS, WAITS) * CHANGES * FS / HOP
+            lead -= np.argmin(np.r_[waiting[after], False])
+            starts -= int(np.clip(lead, 0, min(0.06 * FS / HOP, 0.4 * dur[note[a - 1]] / HOP)))
+            x = np.arange(max(a - starts, 0)) * HOP / FS / CHANGES
+            line[a - len(x) : a] -= excess * (1 - (1 + x) * np.exp(-x))
+        x = np.maximum(after - starts, 0) * HOP / FS / CHANGES
+        line[after] += excess * (1 + x) * np.exp(-x) * np.cumprod(blow[after])
+        gone = after[~waiting[after]]
+        if len(gone):  # as the tongue leaves there is at least the breath that starts the reed
+            j = note[gone[0]]
+            k = after[(after >= gone[0] - 4) & (note[after] == j)]
+            line[k] = np.maximum(line[k], np.log(soft[j]))
+    # The breath stands a little stronger behind the tongue than the note will need, and settles once it is off.
+    front = np.zeros(steps)
+    for k in range(steps):
+        front[k] = 1.0 if waiting[k] else front[k - 1] * np.exp(-HOP / FS / SETTLES) if k else 0.0
+    # Not on the lowest notes, which jump an octave when they are pushed.
+    push = FRONT * np.clip((midi - 65) / 4, 0, 1) / np.array([reed[m]["S"][-1] for m in midi])
+    line = line + (push[note] * front)
     breath = np.exp(np.where(blow, line, 0.0))
     q = int(round(AHEAD * FS / HOP))
     still = np.r_[blow[q:], np.zeros(q, bool)]
     breath = np.where(blow, np.where(still, np.r_[breath[q:], breath[-1:].repeat(q)], breath), 0.0)
-    breath = np.clip(breath, np.where(coming, 0.0, soft[note] * 0.985), loud[note] * 1.02)
+    breath = np.clip(breath, np.where(coming, 0.0, least * 0.985), loud[note] * 1.02)
     k = np.ones(5) / 5
     near = np.maximum(np.convolve(blow * 1.0, k, "same"), 0.2)
     breath = np.where(blow, np.convolve(np.where(blow, breath, 0), k, "same") / near, 0)
@@ -343,26 +498,30 @@ def play(study, embouchure, phrasing, out):
         j = note[k]
         if j + 1 < count and on[j + 1] - grid[k] < 0.08 * FS:
             lips[k] = j + 1
+    climbs = slur & (midi >= 78) & (np.r_[128, midi[:-1]] < midi)
     for i in range(1, count):
         if slur[i] and midi[i] <= 66 and midi[i - 1] > midi[i]:
             k = int(on[i] // HOP)
             lips[max(0, k - int(round(JAW * FS / HOP))) : k] = i
+        elif climbs[i]:
+            k = int(on[i] // HOP)
+            lips[max(0, k - int(round(AHEAD_OF * FS / HOP))) : k] = i
     # A trill or a turn changes the fingering inside a written note. The lips belong to the note that sounds.
-    times, keys = finger_changes(start, rows, notes, slur, card["practised_slurs_ms"], end, behind)
+    times, keys = finger_changes(start, rows, notes, slur, card["practised_slurs_ms"], end, behind, joined)
     which = np.maximum(np.searchsorted(times, grid + HOP // 2, "right") - 1, 0)
     pads_now = np.array([int(k[0]) for k in keys])[which]
     partly = np.array([bool(k[1]) for k in keys])[which]  # a key on its way down, not a fingering of its own
     plays = {}
     for i in range(count):
-        plays.setdefault(int(pads_now[min(int((on[i] + 0.6 * dur[i]) // HOP), steps - 1)]), []).append(int(way[i]))
+        plays.setdefault(int(pads_now[min(int((on[i] + 0.6 * dur[i]) // HOP), steps - 1)]), []).append(int(midi[i]))
     usual = {k: max(set(m), key=m.count) for k, m in plays.items() if len(m) > 4}
-    sounding = way[lips].copy()
+    sounding = midi[lips].copy()
     turns = np.flatnonzero(np.diff(pads_now)) + 1
     for a, b in zip(np.r_[0, turns], np.r_[turns, steps]):
         m, j = usual.get(int(pads_now[a])), note[b - 1]
         # The first stroke of a turn begins with the note: the lips are ready for it as early as for any other.
         opens = grid[a] < on[j] + 0.01 * FS
-        if (m in reed and (b - a) * HOP >= 0.035 * FS and on[j] - 0.02 * FS < grid[a] and 0 < abs(m - way[j]) <= 4
+        if (m in reed and (b - a) * HOP >= 0.035 * FS and on[j] - 0.02 * FS < grid[a] and 0 < abs(m - midi[j]) <= 4
                 and not (opens and partly[a:b].any())):
             sounding[np.flatnonzero(lips == j)[0] if opens else a : b] = m
     logs = {m: np.log(c["P"]) for m, c in reed.items()}
@@ -380,20 +539,21 @@ def play(study, embouchure, phrasing, out):
         quick = tongue[k] >= 0.05 or not blow[k] or midi[lips[k]] <= 66
         follow = lambda tau: 1.0 if quick else 1 - np.exp(-HOP / FS / tau)
         a += follow(SLIT) * (np.log(part[k]) - a)
-        b += follow(MUSCLE if 0 <= firm[k] - b < 0.5 else LOOSE) * (firm[k] - b)
+        support = PREPARED if climbs[lips[k]] else MUSCLE
+        b += follow(support if 0 <= firm[k] - b < 0.5 else LOOSE) * (firm[k] - b)
         opening[k], firm[k] = np.exp(a) * max(breath[k], 1000.0), b
-    # W is the time (ms) a note took to speak in the rehearsal. The slower it is, the more the lips help it.
-    for i in range(1, count):
-        if slur[i] and midi[i] != midi[i - 1] and midi[i] > 66 and "W" in reed[way[i]]:
-            k = int(round(on[i] / HOP))
-            j = min(int((on[i] + dur[i]) // HOP), k + int(0.2 * FS / HOP), steps)
-            waits = at_breath(midi[i], max(breath[min(k + 4, steps - 1)], 1000.0), reed[way[i]]["W"])
-            opening[k:j] *= np.exp(-HELP * np.clip((waits - 20) / 40, 0, 1) * np.exp(-np.arange(j - k) * HOP / FS / 0.04))
+    # As the tongue leaves, the lips may give a little and close again: some notes then start in tune (`yields`).
+    for i, m in enumerate(midi):
+        if not slur[i] and "yields" in reed[m]:
+            near = int(on[i] // HOP) + np.arange(-int(0.06 * FS / HOP), int(0.06 * FS / HOP))
+            shut = near[tongue[np.clip(near, 0, steps - 1)] >= 0.05]
+            k = np.arange(shut[0], min(shut[-1] + int(0.2 * FS / HOP), steps)) if len(shut) else near[:0]
+            opening[k] *= np.exp(np.log1p(reed[m]["yields"]) * np.exp(-np.clip(k - shut[-1], 0, None) * HOP / FS / YIELDS)) if len(k) else 1
 
     # Vibrato belongs to one breath of notes. It waits, opens while the slur goes on, and lets go before the
     # tongue comes back. It does not start again when a finger moves.
-    def wander(tau):
-        w = np.convolve(rng.standard_normal(steps), np.exp(-0.5 * (np.arange(-int(3 * tau * FS / HOP),
+    def wander(tau, noise=None):
+        w = np.convolve(rng.standard_normal(steps) if noise is None else noise, np.exp(-0.5 * (np.arange(-int(3 * tau * FS / HOP),
                         int(3 * tau * FS / HOP) + 1) * HOP / FS / tau) ** 2), "same")
         return w / w.std()
 
@@ -416,22 +576,47 @@ def play(study, embouchure, phrasing, out):
     shape = shape + np.clip((whole - 1.7) / 0.6, 0, 1) * (longest - shape)
     mine = np.clip((whole - 0.6) / 0.2, 0, 1)
     wave = (1 - mine) * wave + mine * shape * (0.55 + 0.75 * full) * np.clip(left / 0.1, 0.4, 1)
-    rate = RATE[0] + RATE[1] * full + 0.3 * wander(0.3) + 0.25 * np.clip(since - 0.3, 0, 1.2)
+    # How deep the player makes it is a choice for each note. Where the recording shows it, that is the pulse.
+    builds = np.full(steps, 0.13)  # s, how soon the pulse is as deep as it is meant to be
+    for i, c in deep.items():
+        k = note == i
+        builds[k] = 0.045
+        wave[k] = HALL * np.interp(along[k], (np.arange(len(c)) + 0.5) / len(c), c) / FULLY * np.interp(age[k], [0, 0.1], [0.3, 1])
+    # A finger that trills does it on still lips. Where a pulse let them go, the F came out half way to the E.
+    for i, (a, b) in moves.items():
+        k = (note == i) & (grid > a - 0.1 * FS) & (grid < b)
+        wave[k], builds[k] = 0.0, 0.03
+    rate = RATE[0] + RATE[1] * full + 0.85 * wander(0.3) + 0.25 * np.clip(since - 0.3, 0, 1.2)
     phase = 2 * np.pi * np.cumsum(rate) * HOP / FS
     fresh = np.r_[False, (tongue[:-1] >= 0.05) & (tongue[1:] < 0.05)]
     grown, v = np.zeros(steps), 0.0
     for k in range(steps):
         v = (0.35 * v if fresh[k] else v) if blow[k] else 0.0
-        v += HOP / FS / 0.13 * (wave[k] - v)
+        v += HOP / FS / builds[k] * (wave[k] - v)
         grown[k] = v
     slope = lambda what, m, p: at_breath(m, max(p, 1000.0), reed[m][what])
     flat = np.ones(25) / 25
     db = smooth(np.maximum([slope("S", m, p) for m, p in zip(midi[note], breath)], 8.0), flat)
     cents = smooth(np.maximum([abs(slope("Q", m, p)) for m, p in zip(midi[note], breath)], 1.0), flat)
     width = np.minimum(np.minimum(WIDTH / db, CENTS / cents), 0.09)
-    pulse = grown * (1 + 0.22 * wander(0.25)) * (np.sin(phase) + 0.12 * np.sin(2 * phase + 0.6))
-    vibrato = width * pulse
-    nod = np.clip(NOD * pulse, -0.08, 0.08)
+    # No two swings are alike. Where the recording gave the depth, one swing differs from the next and the note as a
+    # whole keeps the depth it was given.
+    noise, told = rng.standard_normal(steps), np.isin(note, list(deep))
+    uneven = np.where(told, 0.25 * wander(0.07, noise), 0.35 * wander(0.25, noise))
+    turn = (1 + uneven).clip(0.2) * (np.sin(phase) + 0.12 * np.sin(2 * phase + 0.6))
+    vibrato = width * np.minimum(grown, 1.3) * turn
+    # "bend" is what jaw, lips and breath do together in a pulse, and how many cents that gave on a held note at each
+    # breath: once as far as is comfortable, once DEEP times that.
+    jaw, grip, puff = np.array([[reed[m]["bend"][k] for k in ("jaw", "lips", "breath")] for m in midi])[note].T
+    left_over = np.maximum(FULLY * grown - cents * width * np.minimum(grown, 1.3), 0)
+    first, last = np.zeros(steps), np.zeros(steps)
+    for m in np.unique(midi):
+        k, b = midi[note] == m, reed[m]["bend"]
+        first[k], last[k] = (np.interp(breath[k], b["P"], c) for c in b["cents"])
+    more = np.clip((left_over - first) / np.maximum(last - first, 1.0), 0, 1) * (last > first)
+    share = smooth(np.minimum(left_over / first, 1.0) + (DEEP - 1) * more, flat) * turn.clip(-1.3, 1.3)
+    nod, grip = smooth(jaw, flat) * share, smooth(grip, flat) * share
+    vibrato += smooth(puff, flat) * share
 
     def drift(tau, amount):
         x = np.convolve(rng.standard_normal(steps), np.exp(-np.arange(int(5 * tau * FS / HOP)) * HOP / FS / tau))
@@ -449,12 +634,15 @@ def play(study, embouchure, phrasing, out):
     breath = np.minimum(breath, FULL[0])
     breath_out = breath * (1 + vibrato + drift(0.15, UNSTEADY)) * gate
     opening = opening * (1 + drift(0.12, 0.4 * UNSTEADY)) * (1 - nod)
+    firm = np.clip(firm + grip, 0, 2.5)  # as far as the lips can take hold
     held = np.zeros(steps)
     for k in range(steps):
         if blow[k]:
             held[k] = 1.0 if tongue[k] >= 0.05 else held[k - 1] * np.exp(-HOP / FS / LETTING_GO) if k else 0.0
-    # Not on the low notes: a pinched reed starts them in the upper octave.
-    opening = opening * (1 - PINCH * held * np.clip((midi[lips] - 66) / 6, 0, 1))
+    # The lips do not pinch behind the tongue: that let the high partials in before the note. Blown hard, the low notes
+    # begin on lips a little looser than they will be, but for C 4, whose fundamental that drowns.
+    hard = np.clip((breath - EASY[1]) / (EASY[2] - EASY[1]), 0, 1) * (midi[lips] >= 62) * (midi[lips] <= 65)
+    opening = opening * (1 + EASY[0] * held * hard)
 
     # In: open quickly, pull hard, stop before the tongue seats.
     draw = np.zeros(steps)
@@ -463,7 +651,15 @@ def play(study, embouchure, phrasing, out):
         k = np.arange(b - a)
         draw[a:b] = np.maximum(INHALE * np.clip(np.minimum(k + 1, b - a - k) * HOP / FS / 0.035, 0, 1), 1.0)
 
-    when = np.unique(np.r_[grid, start, times, np.ravel(strokes).astype(int)])
+    # A finger slurring down to E 4 covers its hole whole and then rolls back to the share that keeps the note in tune.
+    # Landing on that share, it left the octave on top for 90 ms after F 4.
+    down = np.flatnonzero(slur & (midi == 64) & (np.r_[0, midi[:-1]] > 64))
+    hole = int((reed[64]["shade"] or "0").split()[0])
+    was = [int(keys[np.searchsorted(times, on[i] - 0.04 * FS, "right") - 1][0]) >> hole & 1 for i in down]
+    falls = on[down[np.array(was, int) == 0]]
+    rolls = (falls[:, None] + np.array(ROLL) * FS).astype(int).ravel()
+
+    when = np.unique(np.r_[grid, start, times, np.ravel(strokes).astype(int), rolls])
     when = when[when < end]
     shade = [reed[m]["shade"] for m in midi[note]]
     lines, last, since_row = [], None, 0
@@ -484,6 +680,10 @@ def play(study, embouchure, phrasing, out):
             p = min(breath_out[k], FULL[1]) if asked_pressure else 0.0
         if shade[k]:
             vent = shade[k].split() if (int(pads) >> int(shade[k].split()[0])) % 2 else ()
+        j = np.searchsorted(falls, t + 0.03 * FS, "right") - 1
+        if vent and j >= 0 and int(vent[0]) == hole and t < falls[j] + ROLL[-1] * FS:
+            back = np.searchsorted(ROLL, (t - falls[j]) / FS + 1e-9, "right") / len(ROLL)
+            vent = (vent[0], f"{1 + (float(vent[1]) - 1) * back:.2f}") if back else ()
         state = " ".join([pads, f"{p:.0f}", f"{min(max(gap, 1e-4), 6.3e-4):.7f}", force, f"{firm[k]:.3f}", *vent])
         if state == last:
             continue
@@ -494,7 +694,10 @@ def play(study, embouchure, phrasing, out):
     out.mkdir()
     gestures = "".join(lines).encode()
     (out / "gestures").write_bytes(gestures)
-    score["notes"] = [[*n[:5], bool(s)] for n, s in zip(notes, slur)]
+    # The score says when a note sounds, and the one before it lasts until then.
+    late = np.round(early * FS).astype(int).tolist()
+    meets = [e if a[0] + a[1] == b[0] else 0 for a, b, e in zip(notes, notes[1:], late[1:])] + [0]
+    score["notes"] = [[n[0] + e, n[1] - e + m, *n[2:5], bool(s)] for n, e, m, s in zip(notes, late, meets, slur)]
     score["controls"] = hashlib.sha256(gestures).hexdigest()
     (out / "score.json").write_text(json.dumps(score, ensure_ascii=False))
     speaking = breath_out[blow & (gate > 0.9)]
