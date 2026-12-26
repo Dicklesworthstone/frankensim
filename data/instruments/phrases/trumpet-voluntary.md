@@ -101,6 +101,12 @@ parts), how far a note opens under its later strength, and what practice settled
 The times are measured on the recording, where the church and the organ blur them. So each time is read in the same way on the recording
 and on solved takes in the solved church, whose true times are known, and only the difference corrects the list.
 
+A slur passes from one note to the next where the partials that only the first note has are as strong as those that only the second has.
+That moment was read for 54 slurs, on the recording and on the solved piece at three places in the church. Eighteen slurs that missed it
+at all three places, most of them by 6 ms or more, were moved. In the middle the slurs now lie within 1.3 ms of the recorded ones, and
+half of them within 4 ms. The turn at 40.8 s has the recorded lengths: an E5 of 35 ms, an F5 of 98 ms, an E5 of 28 ms that hardly
+speaks, and the D5 it falls on.
+
 The strengths are the player's gestures. Long notes are read from harmonics 3 to 10 of the recording. Short ones are read a second time
 between 4 and 12 kHz, where the organ lies about 8 dB under the trumpet. Each note is compared only with itself or with other notes of
 the same name, so the recording's tone and tuning do not enter. How many decibels a trumpet gains for one decibel more breath was
@@ -128,8 +134,8 @@ off its neighbours (standard deviation), a note here 1.0 dB.
 An ear follows accents more than weights, so the loudest 40 ms of each note's first 0.3 s were compared last with those of the notes
 within 1.6 s of it, in four bands from 350 Hz to 7 kHz, as the mean of six places in the church with the organ under the solved
 trumpet. Eighteen notes stood out from their phrase, or stayed behind in it, by 1.8 dB or more and by more than twice what the places
-differ. Their breath was moved by 80 % of the difference, that of two notes by a little less. The accents now miss the recording's by
-0.9 dB (rms).
+differ. Their breath was moved by 80 % of the difference, that of two notes by a little less. In a second pass whole notes were weighed
+the same way, from start to stop, and 22 notes were moved once more. The accents and the weights both miss the recording's by 0.9 dB (rms).
 
 A trumpet that is blown harder sounds brighter, so the tone also tells how hard a note was blown. From 47 s on, the breath of 20 single
 notes follows how bright each one is in the recording beside other notes of its name. The same was tried before 47 s and dropped,
@@ -155,6 +161,12 @@ gives each note's own answer. Its push, or the strength a held note opens with, 
 harmonic still lacked beside the recording between 14 and 44 ms after the start. Some of these changes were taken back: where the note
 then spoke late or too hard, and on seven notes, the first two of the piece among them, where the AI models preferred the gentler
 stroke. On 73 notes the beginnings now differ from the recording's by 2.5 dB (rms).
+
+While the tongue lets go and the lips settle, a trumpet also gives noise between its partials. Before the organ enters it can be read on
+the recording: what the first 60 ms of a note hold between the partials from 1.2 to 4.8 kHz, against the loudest 40 ms of the same note.
+Twelve starts of the opening were practised with this in view, with more or less push behind the tongue and the lips nearer together or
+farther apart. Ten later starts, noisier than others of the solved piece, were practised the same way, without the recording. At the
+mean of six places in the church the noise of the fourteen tongued starts of the opening now differs from the recording's by 1.9 dB (rms).
 
 The trumpet plays the first six seconds alone. There the recording also shows, note by note, when the tongue lets go, how the breath
 swells and falls, where it stops and how the pitch moves. These readings are taken from the recording and from the solved take alike,
