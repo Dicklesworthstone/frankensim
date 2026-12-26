@@ -274,6 +274,22 @@ pub struct OpeningStepReceipt {
     pub energy_balance_residual_j: f64,
 }
 
+/// What an opening took from the flow of a connected network in one step, see
+/// [`ReversingOpeningPort::resist`].
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ResistanceReceipt {
+    /// Volume flow through the opening `[m^3/s]`.
+    pub flow_m3_s: f64,
+    /// Pressure drop along that flow `[Pa]`: its sign is that of the flow.
+    pub pressure_drop_pa: f64,
+    /// Separation development factor `sigma in [0, 1]` used during the step.
+    pub active_separation_fraction: f64,
+    /// Linear viscous dissipation `dt * R_visc * Q^2 >= 0` `[J]`.
+    pub viscous_dissipation_j: f64,
+    /// Nonlinear vortex-separation dissipation `dt * sigma * K_sep * |Q|^3 >= 0` `[J]`.
+    pub separation_dissipation_j: f64,
+}
+
 /// Standalone passive reversing flow-separation pressure port.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReversingOpeningPort {
@@ -358,6 +374,44 @@ impl ReversingOpeningPort {
             viscous_dissipation_j: d_visc,
             separation_dissipation_j: d_sep,
             energy_balance_residual_j: residual,
+        })
+    }
+
+    /// Resist the flow that a connected network drives through this opening.
+    ///
+    /// For an air plug whose mass, neck included, already moves in that
+    /// network (coupled modes of a cavity and its walls, a duct, a field
+    /// solver). Only the two losses belong to the port here, so none of
+    /// [`ReversingOpeningSpec::inertance_kg_m4`] is used. `open_flow_m3_s` is
+    /// the flow there would be in this step without a loss, `mobility_m3_s_pa`
+    /// what one pascal against it takes away, both at the time where the
+    /// network takes its load. The network then gets `-pressure_drop_pa`.
+    ///
+    /// Transactional: refuses invalid input without modifying `self`.
+    pub fn resist(
+        &mut self,
+        open_flow_m3_s: f64,
+        mobility_m3_s_pa: f64,
+        dt_s: f64,
+    ) -> Result<ResistanceReceipt, ReversingOpeningError> {
+        check_positive("dt_s", dt_s)?;
+        check_finite("open_flow_m3_s", open_flow_m3_s)?;
+        check_positive("mobility_m3_s_pa", mobility_m3_s_pa)?;
+        let r_visc = self.spec.linear_viscous_resistance_pa_s_m3;
+        let a_lin = 1.0 / mobility_m3_s_pa + r_visc;
+        let drive = open_flow_m3_s / mobility_m3_s_pa;
+        let sigma = predict_step_separation(&self.spec, self.state, drive, dt_s, 0.0, a_lin);
+        let k_pos = sigma * self.spec.steady_separation_coeff(true);
+        let k_neg = sigma * self.spec.steady_separation_coeff(false);
+        let q = solve_passive_quadratic_flow(a_lin, k_pos, k_neg, drive);
+        let separated = if q >= 0.0 { k_pos } else { k_neg } * q.abs();
+        self.state = update_separation_state(&self.spec, self.state, q, q, dt_s);
+        Ok(ResistanceReceipt {
+            flow_m3_s: q,
+            pressure_drop_pa: (r_visc + separated) * q,
+            active_separation_fraction: sigma,
+            viscous_dissipation_j: dt_s * r_visc * q * q,
+            separation_dissipation_j: dt_s * separated * q * q,
         })
     }
 }

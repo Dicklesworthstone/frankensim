@@ -7062,6 +7062,14 @@ Added for bead `frankensim-0vpnf` (`crates/fs-airflow/src/reversing_opening.rs`,
   the exact steady Bernoulli/DG orifice law `Delta P = R_visc Q + (rho/(2 C_d^2 A^2))|Q|Q`
   in the large-excursion steady limit.
 
+- `ReversingOpeningPort::resist` serves an opening whose air mass already moves
+  in a connected network, such as the coupled modes of a cavity and its walls.
+  The port then owns the viscous and separated losses only and reads no
+  inertance. It takes the flow there would be without a loss and the network's
+  mobility, and solves the same quadratic for the flow that agrees with both.
+  The test puts the port's own inertance into such a network and compares it
+  with the whole port.
+
 ### Explicit No-Claim Boundaries
 - Lumped 1-D incompressible slug inertance and excursion-gated separation loss;
   does not resolve 3-D vortex-ring acoustics, aeroacoustic whistling, or compressible

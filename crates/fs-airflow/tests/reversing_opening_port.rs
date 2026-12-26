@@ -437,3 +437,46 @@ fn g4_g5_hostile_refusals_and_bitwise_determinism() {
     ));
     assert_eq!(pa.state(), snap);
 }
+
+/// G1: the losses alone, closed on a network that carries the slug's mass,
+/// give the port that owns that mass. A room with a door ajar in gusty wind.
+#[test]
+fn g1_resistance_in_a_network_that_owns_the_mass_is_the_whole_port() {
+    let end = 0.85 * 0.02;
+    let mut spec = sharp_circular_vent_spec(
+        0.02,
+        0.004,
+        EndCorrectionOwnership::LocalOnly {
+            inner_end_length_m: end,
+            outer_end_length_m: end,
+        },
+        true,
+    );
+    spec.cd_inflow = 0.72;
+    let mut whole = ReversingOpeningPort::new(spec).expect("port with its own mass");
+    let mut losses = ReversingOpeningPort::new(spec).expect("losses alone");
+    let dt = 1.0e-4;
+    let mobility = dt / (2.0 * spec.inertance_kg_m4());
+    let (mut flow, mut heat, mut separated) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for k in 0..4000usize {
+        let t = (k as f64 + 0.5) * dt;
+        let gust = 40.0 * (2.0 * PI * 11.0 * t).sin() + 25.0 * (2.0 * PI * 37.0 * t).cos();
+        let a = whole.step(gust, dt).expect("whole step");
+        let open = flow + mobility * gust;
+        let b = losses.resist(open, mobility, dt).expect("resisted step");
+        flow = 2.0 * b.flow_m3_s - flow;
+        assert!((a.midpoint_flow_m3_s - b.flow_m3_s).abs() < 1.0e-12);
+        assert!((a.separation_dissipation_j - b.separation_dissipation_j).abs() < 1.0e-15);
+        // The network sees exactly the drop it was charged for.
+        assert!((open - mobility * b.pressure_drop_pa - b.flow_m3_s).abs() < 1.0e-14);
+        heat += dt * b.pressure_drop_pa * b.flow_m3_s
+            - (b.viscous_dissipation_j + b.separation_dissipation_j);
+        separated += b.separation_dissipation_j;
+    }
+    assert!(heat.abs() < 1.0e-12 && separated > 1.0e-4, "{heat:.3e} {separated:.3e}");
+    assert_eq!(losses.resist(0.0, mobility, dt).expect("calm").pressure_drop_pa, 0.0);
+    let before = losses.state();
+    assert!(losses.resist(f64::NAN, mobility, dt).is_err());
+    assert!(losses.resist(0.1, 0.0, dt).is_err());
+    assert_eq!(before, losses.state());
+}

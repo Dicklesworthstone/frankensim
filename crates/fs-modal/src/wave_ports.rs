@@ -151,12 +151,11 @@ impl<const N: usize> FactoredJunction<N> {
         })
     }
 
-    /// Map free velocities [m/s] to port forces [N] and velocities [m/s].
-    pub fn step(&mut self, incoming: [f64; N]) -> ([f64; N], [f64; N]) {
+    // Forces that give these velocities across lines and structure in series.
+    fn solve(&self, gap: [f64; N]) -> [f64; N] {
         let mut force = [0.; N];
         for i in 0..N {
-            force[i] =
-                (incoming[i] - self.history[i] - dot(self.lower[i], force)) / self.lower[i][i];
+            force[i] = (gap[i] - dot(self.lower[i], force)) / self.lower[i][i];
         }
         for i in (0..N).rev() {
             for j in i + 1..N {
@@ -164,6 +163,12 @@ impl<const N: usize> FactoredJunction<N> {
             }
             force[i] /= self.lower[i][i];
         }
+        force
+    }
+
+    /// Map free velocities [m/s] to port forces [N] and velocities [m/s].
+    pub fn step(&mut self, incoming: [f64; N]) -> ([f64; N], [f64; N]) {
+        let force = self.solve(std::array::from_fn(|i| incoming[i] - self.history[i]));
         let mut velocity = [0.; N];
         self.history = [0.; N];
         for m in &mut self.modes {
@@ -176,6 +181,71 @@ impl<const N: usize> FactoredJunction<N> {
         (force, velocity)
     }
 
+    /// Add one port to the structure at rest, closed by a law instead of a
+    /// line. `shape` holds its participation in every mode, in mode order.
+    /// Its velocity and force are conjugate: m/s and N, or m³/s and Pa.
+    ///
+    /// # Errors
+    /// Rejects a wrong mode count, a nonfinite or an immobile port.
+    pub fn close(&self, shape: Vec<f64>) -> Result<ClosedPort<N>, &'static str> {
+        if shape.len() != self.modes.len() || !shape.iter().all(|c| c.is_finite()) {
+            return Err("a closed port needs one finite participation per mode");
+        }
+        let mut coupling = [0.; N];
+        let mut own = 0.;
+        for (m, c) in self.modes.iter().zip(&shape) {
+            own += m.pole.b * c * c;
+            for (x, s) in coupling.iter_mut().zip(m.pole.shape) {
+                *x += m.pole.b * c * s;
+            }
+        }
+        let answer = self.solve(coupling);
+        let mobility = own - dot(coupling, answer);
+        if !(mobility > 0. && mobility.is_finite()) {
+            return Err("the closed port does not move");
+        }
+        Ok(ClosedPort {
+            shape,
+            coupling,
+            answer,
+            mobility,
+            history: 0.,
+        })
+    }
+
+    /// Advance one sample with one closed port. `law` gets the velocity that
+    /// port would have this step without any load, and what one unit of force
+    /// adds to it while the lines stay attached. It returns the force on the
+    /// structure. Lines and law are solved for the same instant.
+    /// Returns port forces, port velocities and the closed port's velocity.
+    pub fn step_closed(
+        &mut self,
+        incoming: [f64; N],
+        port: &mut ClosedPort<N>,
+        law: impl FnOnce(f64, f64) -> f64,
+    ) -> ([f64; N], [f64; N], f64) {
+        let mut force = self.solve(std::array::from_fn(|i| incoming[i] - self.history[i]));
+        let open = port.history + dot(port.coupling, force);
+        let load = law(open, port.mobility);
+        for (f, a) in force.iter_mut().zip(port.answer) {
+            *f -= a * load;
+        }
+        let mut velocity = [0.; N];
+        let mut own = 0.;
+        self.history = [0.; N];
+        port.history = 0.;
+        for (m, &c) in self.modes.iter_mut().zip(&port.shape) {
+            let speed = m.accept(dot(m.pole.shape, force) + c * load);
+            for (i, &s) in m.pole.shape.iter().enumerate() {
+                velocity[i] += s * speed;
+                self.history[i] += s * m.pole.s;
+            }
+            own += c * speed;
+            port.history += c * m.pole.s;
+        }
+        (force, velocity, own)
+    }
+
     /// Integrated viscous dissipation [J] over all active modes.
     #[must_use]
     pub fn dissipated(&self) -> f64 {
@@ -184,6 +254,20 @@ impl<const N: usize> FactoredJunction<N> {
             .map(|m| m.loss * m.sum_square / m.rate)
             .sum()
     }
+}
+
+/// A port of a [`FactoredJunction`] that ends in a law of its own: the flow
+/// through an opening of an enclosure, a stop, a slipping joint. Its load is
+/// reduced to one scalar equation with every line attached.
+#[derive(Clone)]
+pub struct ClosedPort<const N: usize> {
+    shape: Vec<f64>,
+    // Velocity of each line port per unit of this port's force, lines off.
+    coupling: [f64; N],
+    // Line force taken off per unit of this port's force.
+    answer: [f64; N],
+    mobility: f64,
+    history: f64,
 }
 
 /// Prepared structure connected to N positive characteristic impedances.
@@ -320,6 +404,53 @@ mod tests {
         let mut clamp = FactoredJunction::new(vec![], [4.]).unwrap();
         assert_eq!(clamp.step([0.5]), ([2.], [0.]));
         assert!(FactoredJunction::new(vec![], [0.]).is_err());
+    }
+
+    #[test]
+    fn g1_closed_port_is_a_line_when_its_law_is_a_dashpot() {
+        // A pump frame on two pipes with a dashpot at a third point. A dashpot
+        // is the resistance of an infinite line with nothing coming in.
+        let rate = 4800.;
+        let shapes = [[0.4, -0.2, 0.7], [0.1, 0.6, -0.3], [0.5, 0.3, 0.2]];
+        let poles = [[740., 60.], [930., 75.], [2100., 40.]];
+        let lines = [300., 80., 45.];
+        let mut whole = Vec::new();
+        let mut part = Vec::new();
+        for ([omega, loss], [a, b, c]) in poles.into_iter().zip(shapes) {
+            whole.push(DampedMode::new(omega, loss, [a, b, c], rate).unwrap());
+            part.push(DampedMode::new(omega, loss, [a, b], rate).unwrap());
+        }
+        let mut whole = FactoredJunction::new(whole, lines).unwrap();
+        let mut part = FactoredJunction::new(part, [lines[0], lines[1]]).unwrap();
+        let mut free = part.clone();
+        let mut port = part.close(shapes.map(|s| s[2]).to_vec()).unwrap();
+        let mut idle = port.clone();
+        let mut open = part.clone();
+        let (mut heat, mut work) = (0., 0.);
+        for i in 0..4800 {
+            let u = if i < 6 { [0.01, -0.02] } else { [0.; 2] };
+            let (f, v) = whole.step([u[0], u[1], 0.]);
+            let mut load = 0.;
+            let (g, w, own) = part.step_closed(u, &mut port, |open, mobility| {
+                load = -open / (1. / lines[2] + mobility);
+                load
+            });
+            for j in 0..2 {
+                assert!((f[j] - g[j]).abs() < 1e-12 && (v[j] - w[j]).abs() < 1e-14);
+            }
+            assert!((load - f[2]).abs() < 1e-12 && (own - v[2]).abs() < 1e-14);
+            heat -= load * own / rate;
+            work += dot(g, w) / rate;
+            // Without a load the extra port changes nothing at all.
+            let (a, b) = free.step(u);
+            assert_eq!((a, b), {
+                let (a, b, _) = open.step_closed(u, &mut idle, |_, _| 0.);
+                (a, b)
+            });
+        }
+        assert!(heat > 0.1 * work);
+        assert!(((heat + part.dissipated()) / work - 1.).abs() < 1e-12);
+        assert!(part.close(vec![0.; 3]).is_err() && part.close(vec![1.]).is_err());
     }
 
     #[test]

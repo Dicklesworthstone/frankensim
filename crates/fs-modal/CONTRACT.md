@@ -1958,6 +1958,18 @@ loss in joules. All modes share a clock. With no modes the support is
 clamped. G1 compares both solvers on a two-foot foundation and checks
 that accumulated port work equals dissipation after free decay.
 
+`FactoredJunction::close` adds one `ClosedPort<N>`: a point or area of the
+same structure that ends in a law of its own instead of a line, such as the
+flow through an opening of an enclosure, a stop or a slipping joint. In
+`step_closed` the law gets the velocity that this port would have without a
+load and its mobility with every line attached, and returns the load. Lines
+and law are solved for the same instant, without iteration when the law
+solves its scalar equation exactly. Port shape and load are conjugate
+(m/s and N, or m³/s and Pa). G1 replaces a line with nothing arriving on it by
+a dashpot of the same resistance: loads, velocities and dissipation agree to
+rounding, and a port without a load leaves every other bit unchanged. The
+port starts at rest when it is closed, whatever the structure is doing.
+
 `moving_span` resolves a sine basis under travelling point forces. It
 accepts span mass, prestress, bending rigidity and a finite modal count.
 The support solve can include the rigid translation and rotation of a

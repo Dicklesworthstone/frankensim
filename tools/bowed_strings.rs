@@ -20,6 +20,14 @@ fs-math = { path = "../crates/fs-math" }
 //! offsets to hold each loaded pair in plane, then pivot off the trailing side.
 //! Follow those offsets with `--incline` to turn the hand through the
 //! differential settlement of a loaded pair before leaving the plane.
+//! `--moving-contact FILE`, before `--short-spans`, holds for every row how far
+//! the contact is from its reference distance, in metres away from the bridge.
+//! `--opening FILE`, after the termination and `--carrier`, gives the air plug
+//! of the body's openings the separated flow of its own size. Eight numbers:
+//! area (m²), hydraulic diameter, depth (m), density (kg/m³), linear resistance
+//! (Pa s/m³), discharge coefficients out and in, formation length in diameters.
+//! Then the plug's participation in every bridge mode. The plug's mass is in
+//! the modes. `--opening-pressure FILE` after the contact probes keeps its drop.
 //! `--rehearse-starts FILE` tries every start of a draw under other loads,
 //! each from the state that all the draws before it have left behind.
 #[path = "../crates/fs-vfit/src/waveguide/causal_transit.rs"]
@@ -43,6 +51,8 @@ pub mod loaded_span;
 pub mod quadratic_loss;
 #[path = "../crates/fs-modal/src/moving_span.rs"]
 pub mod moving_span;
+#[path = "../crates/fs-airflow/src/reversing_opening.rs"]
+pub mod reversing_opening;
 #[path = "../crates/fs-vfit/src/waveguide/error.rs"]
 pub mod waveguide;
 #[path = "../crates/fs-vfit/src/waveguide/section.rs"]
@@ -105,8 +115,8 @@ struct Groove {
 }
 
 impl Groove {
-    fn incident(&mut self, lateral: f64, path: &Path) -> f64 {
-        let a = path.read(path.nominal());
+    fn incident(&mut self, lateral: f64, path: &Path, contact: f64) -> f64 {
+        let a = path.read(contact);
         let b = -self.tail.read(self.tail.nominal());
         self.contact.incident(lateral, [a, b])
     }
@@ -134,6 +144,7 @@ struct Twist {
     finger: Path,
     cycles: Option<cycle_loss::CycleLoss<TAPS>>,
     inner: Span,
+    drift: f64,
 }
 
 impl Twist {
@@ -166,7 +177,7 @@ impl Twist {
 
     fn incident(&self, far: f64) -> [f64; 2] {
         let near = if let Some(g) = &self.groove {
-            g.back.read(g.back.nominal())
+            g.back.read(self.short / 2.)
         } else if self.short < 1. {
             let history = self.bridge.last_launch();
             let outgoing = self.inner.incoming([0., far])[0];
@@ -194,7 +205,11 @@ impl Twist {
     fn scatter(&mut self, mut outside: [f64; 2], force: [f64; 2]) {
         let launch = force.map(|f| f / (2. * self.z));
         outside[0] += self.direct() * (launch[0] + self.inner.direct() * launch[1]);
-        let [r, l] = self.inner.scatter(outside, launch);
+        let mut waves = self.inner.scatter(outside, launch);
+        if self.drift != 0. {
+            waves = Station::carry(self.drift, launch[0] + launch[1], waves);
+        }
+        let [r, l] = waves;
         self.bridge.push(r);
         self.finger
             .push(self.cycles.as_mut().map_or(l, |c| c.transmit(l)));
@@ -431,6 +446,26 @@ struct Wire {
     rosin: [Rosin; 2],
     inner: Span,
     guide: Option<(GuideSpan, f64)>,
+    reference: Option<Station>,
+}
+
+// Where a moving contact was built, as transit times to the near end in
+// steps, and what a metre along the guide adds to them. Transverse first.
+#[derive(Clone, Copy)]
+struct Station {
+    near: [f64; 2],
+    per_metre: [f64; 2],
+    // Speed over the wave speed, away from the near end.
+    drift: [f64; 2],
+}
+
+impl Station {
+    // The guide passes under a moving load with a kink in it. Its velocity
+    // differs from one side to the other by the load's speed times the
+    // change of slope, so the two launched waves are unequal.
+    fn carry(drift: f64, launch: f64, [near, far]: [f64; 2]) -> [f64; 2] {
+        [near - drift * launch, far + drift * launch]
+    }
 }
 
 impl Wire {
@@ -474,6 +509,7 @@ impl Wire {
                 finger: round_trip(full * (1. - far / length)),
                 cycles: None,
                 inner: Span::new(full * separation / (2. * length)).expect("torsional transit"),
+                drift: 0.,
             }
         });
         Self {
@@ -503,6 +539,44 @@ impl Wire {
             rosin: patches(Layer::reference()),
             inner: Span::new(separation * RATE / speed).expect("transverse transit"),
             guide: None,
+            reference: None,
+        }
+    }
+
+    // Let the contact move along the guide, within these offsets. A path
+    // reads its transfer at any shorter length, so build both for the
+    // longest one. The ends stay in place: what one side gains the other
+    // loses.
+    fn travel(&mut self, row: [f64; 10], [low, high]: [f64; 2]) {
+        let [length, tension, density, ei, eta, eta_b, ..] = row;
+        let speed = (tension / density).sqrt();
+        let per_metre = RATE / speed;
+        let far = self.stop.nominal();
+        let near = self.short;
+        let full = self.full;
+        let span = |longest: f64, time: f64| {
+            path(longest, speed, ei / tension, eta, eta_b, time / (2. * full))
+        };
+        self.to_bridge = span(near + high.max(0.) * per_metre, near);
+        self.from_bridge = self.to_bridge.clone();
+        self.stop = span(far - 2. * low.min(0.) * per_metre, far);
+        let twist = self.twist.as_ref();
+        self.reference = Some(Station {
+            near: [near, twist.map_or(0., |t| t.short)],
+            per_metre: [per_metre, twist.map_or(0., |t| t.full / length)],
+            drift: [0.; 2],
+        });
+    }
+
+    // Offset in metres, and its change over one step.
+    fn place(&mut self, offset: f64, change: f64) {
+        if let Some(s) = &mut self.reference {
+            s.drift = s.per_metre.map(|m| m * change);
+            self.short = s.near[0] + offset * s.per_metre[0];
+            if let Some(t) = &mut self.twist {
+                t.short = s.near[1] + offset * s.per_metre[1];
+                t.drift = s.drift[1];
+            }
         }
     }
 
@@ -793,11 +867,16 @@ impl Wire {
     }
 
     fn scatter(&mut self, waves: [f64; 2], force: [f64; 2]) {
-        let [near, far] = if let Some((guide, _)) = &mut self.guide {
+        let mut out = if let Some((guide, _)) = &mut self.guide {
             guide.accept(waves, force)
         } else {
             self.inner.scatter(waves, force.map(|f| f / (2. * self.z)))
         };
+        if let Some(s) = self.reference.filter(|s| s.drift[0] != 0.) {
+            let launch = (force[0] + force[1]) / (2. * self.z);
+            out = Station::carry(s.drift[0], launch, out);
+        }
+        let [near, far] = out;
         self.to_bridge.push(near);
         self.stop.push(far);
     }
@@ -1008,9 +1087,113 @@ impl Terminal {
 #[derive(Clone)]
 struct Supports {
     bridge: Body,
+    opening: Option<Opening>,
     terminal: Option<Terminal>,
     fingers: Option<std::sync::Arc<[[Returns; 4]]>>,
+    contact: Option<std::sync::Arc<[f64]>>,
     frame: usize,
+}
+
+// The air plug of the enclosure's openings: a port of the same modes, closed
+// by the losses of the flow through it.
+#[derive(Clone)]
+struct Opening {
+    port: wave_ports::ClosedPort<PORTS>,
+    vent: reversing_opening::ReversingOpeningPort,
+    drop: f64,
+    heat: [f64; 2],
+}
+
+impl Opening {
+    fn read(file: File, body: &Body, modes: usize) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        file.take(8 * (8 + modes as u64) + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() != 8 * (8 + modes) {
+            return Err(io::Error::other("incomplete opening"));
+        }
+        let mut values = bytes
+            .chunks_exact(8)
+            .map(|b| f64::from_le_bytes(b.try_into().unwrap()));
+        let [area, diameter, depth, density, resistance, out, inward, formation] =
+            std::array::from_fn(|_| values.next().unwrap());
+        let vent = reversing_opening::ReversingOpeningPort::new(
+            reversing_opening::ReversingOpeningSpec {
+                area_m2: area,
+                hydraulic_diameter_m: diameter,
+                neck_length_m: depth,
+                edge_radius_ratio: 0.,
+                end_correction: reversing_opening::EndCorrectionOwnership::ExternalBothProvided,
+                fluid_density_kg_m3: density,
+                linear_viscous_resistance_pa_s_m3: resistance,
+                cd_outflow: out,
+                cd_inflow: inward,
+                separation_formation_dh: formation,
+                separation_enabled: true,
+            },
+        )
+        .map_err(io::Error::other)?;
+        Ok(Self {
+            port: body.close(values.collect()).map_err(io::Error::other)?,
+            vent,
+            drop: 0.,
+            heat: [0.; 2],
+        })
+    }
+}
+
+impl Supports {
+    // Lines, modes and the opening's losses at one instant.
+    fn step(&mut self, free: Ports) -> (Ports, Ports) {
+        let Some(Opening {
+            port,
+            vent,
+            drop,
+            heat,
+        }) = &mut self.opening
+        else {
+            return self.bridge.step(free);
+        };
+        let (loads, speeds, _) = self.bridge.step_closed(free, port, |open, mobility| {
+            let taken = vent
+                .resist(open, mobility, 1. / RATE)
+                .expect("a finite flow through the opening");
+            *drop = taken.pressure_drop_pa;
+            heat[0] += taken.viscous_dissipation_j;
+            heat[1] += taken.separation_dissipation_j;
+            -*drop
+        });
+        (loads, speeds)
+    }
+
+    // Bring every guide's contact to where it is at this part of the frame.
+    fn place(&self, strings: &mut [Wire], t: f64) {
+        if let Some(track) = &self.contact {
+            let [a, b] = [track[self.frame], track[self.frame + 1]];
+            for s in strings {
+                s.place(a + t * (b - a), (b - a) / BLOCK as f64);
+            }
+        }
+    }
+}
+
+// One offset in metres for every row. Keep clear of the near end, where the
+// sampled transfer would need a wave of the present step.
+fn moving_contact(file: File, count: usize, rows: &[[f64; 10]; 4]) -> io::Result<Vec<f64>> {
+    let mut bytes = Vec::new();
+    file.take(8 * count as u64 + 1).read_to_end(&mut bytes)?;
+    let track: Vec<f64> = bytes
+        .chunks_exact(8)
+        .map(|b| f64::from_le_bytes(b.try_into().unwrap()))
+        .collect();
+    let inside = |x: &f64| {
+        rows.iter()
+            .all(|r| r[6] + x >= 0.045 && r[6] + x <= 0.25 * r[0])
+    };
+    if bytes.len() != 8 * count || !track.iter().all(inside) {
+        return Err(io::Error::other("invalid contact offsets"));
+    }
+    Ok(track)
 }
 
 // The player feels the slip of the hair. A single short release at the
@@ -1113,7 +1296,23 @@ fn main() -> io::Result<()> {
             strings[i].bend(rows[i], ribbon[0], count);
         }
     }
+    let track = if args.next_if(|s| s == "--moving-contact").is_some() {
+        let file = File::open(args.next().expect("contact offsets"))?;
+        let track = moving_contact(file, count + 1, &rows)?;
+        let reach = track
+            .iter()
+            .fold([0_f64; 2], |[a, b], &x| [a.min(x), b.max(x)]);
+        for (i, s) in strings.iter_mut().enumerate() {
+            s.travel(rows[i % 4], reach);
+        }
+        Some(track)
+    } else {
+        None
+    };
     let short_spans = args.next_if(|s| s == "--short-spans").is_some();
+    if short_spans && track.is_some() {
+        return Err(io::Error::other("a moving contact has no fixed short path"));
+    }
     let cyclic = args.next_if(|s| s == "--twist-cycles").is_some();
     let mut impedance = strings.each_ref().map(|s| 2. * s.z);
     if args.next_if(|s| s == "--grooves").is_some() {
@@ -1187,6 +1386,12 @@ fn main() -> io::Result<()> {
     } else {
         None
     };
+    let opening = if args.next_if(|a| a == "--opening").is_some() {
+        let file = File::open(args.next().expect("opening file"))?;
+        Some(Opening::read(file, &bridge, n)?)
+    } else {
+        None
+    };
     let fingers = if args.next_if(|arg| arg == "--fingers").is_some() {
         let file = File::open(args.next().expect("finger contact file"))?;
         if file.metadata()?.len() != ((count + 1) * 4 * 4 * 8) as u64 {
@@ -1213,8 +1418,10 @@ fn main() -> io::Result<()> {
     };
     let mut body = Supports {
         bridge,
+        opening,
         terminal,
         fingers,
+        contact: track.map(Into::into),
         frame: 0,
     };
     // Optional blocks: four effusivities, then six mechanical parameters
@@ -1336,7 +1543,10 @@ fn main() -> io::Result<()> {
     if cyclic {
         // Interpolation stays between the two endpoint lengths. Check
         // both possible rays before spending a single sample on a draw.
+        let track = body.contact.iter().flat_map(|track| track.iter());
+        let farthest = track.fold(0_f64, |a, &x| a.max(x));
         for (i, s) in strings[..4].iter_mut().enumerate() {
+            s.place(farthest, 0.);
             let Some(t) = &mut s.twist else { continue };
             let mut ratio = 1.0_f64;
             for (frame, (_, c)) in controls.iter().enumerate() {
@@ -1368,10 +1578,18 @@ fn main() -> io::Result<()> {
         } else {
             None
         };
+        let air = if args.next_if(|a| a == "--opening-pressure").is_some() {
+            assert!(body.opening.is_some(), "no opening to record");
+            let path = args.next().expect("opening pressure file");
+            Some(BufWriter::new(File::create_new(path)?))
+        } else {
+            None
+        };
         assert!(args.next().is_none());
         Some(ContactHistory {
             loads: BufWriter::new(File::create_new(path)?),
             edges,
+            air,
         })
     } else if let Some(option) = args.next() {
         let mut input = || {
@@ -1423,8 +1641,8 @@ fn main() -> io::Result<()> {
     .0;
     if let Some(mut history) = contacts {
         history.loads.flush()?;
-        if let Some(ref mut edges) = history.edges {
-            edges.flush()?;
+        for probe in [&mut history.edges, &mut history.air].into_iter().flatten() {
+            probe.flush()?;
         }
     }
     // For each prewarped midpoint mode the excess of input work over
@@ -1434,7 +1652,11 @@ fn main() -> io::Result<()> {
         assert!(loss <= t.work + 1e-9 * t.work.abs().max(1.));
         eprintln!("terminal work {:.9} J, loss {loss:.9} J", t.work);
     }
-    let loss = body.bridge.dissipated();
+    let mut loss = body.bridge.dissipated();
+    if let Some(Opening { heat: [thin, wake], .. }) = body.opening {
+        loss += thin + wake;
+        eprintln!("opening: viscous {thin:.9} J, separated flow {wake:.9} J");
+    }
     assert!(loss <= work + 1e-9 * work.abs().max(1.));
     eprintln!("shell work {work:.9} J, solid + diagonal radiation loss {loss:.9} J");
     out.flush()
@@ -1868,6 +2090,7 @@ fn practise(
 struct ContactHistory {
     loads: BufWriter<File>,
     edges: Option<BufWriter<File>>,
+    air: Option<BufWriter<File>>,
 }
 
 // Label the exact two contact regimes before any f32 conversion or
@@ -1924,6 +2147,7 @@ fn play(
     let (mut x, mut start) = adjusted.next().unwrap();
     let mut work = 0.;
     for (next, end) in adjusted {
+        body.place(strings, 0.);
         for (s, c) in strings.iter_mut().zip(start) {
             if let Some(t) = &mut s.twist
                 && let Some(cycles) = &mut t.cycles
@@ -1935,6 +2159,7 @@ fn play(
         for step in 0..BLOCK {
             let t = step as f64 / BLOCK as f64;
             let mut row = [0.0_f64; 3 + 2 * PORTS + 4 + 4 + 2];
+            body.place(strings, t);
             let incoming: Ports =
                 std::array::from_fn(|i| strings[i].to_bridge.read(strings[i].short));
             let tail: Ports = std::array::from_fn(|i| {
@@ -1952,10 +2177,10 @@ fn play(
                 if let Some(t) = &mut s.twist
                     && let Some(g) = &mut t.groove
                 {
-                    *v = g.incident(*v, &t.bridge);
+                    *v = g.incident(*v, &t.bridge, t.short / 2.);
                 }
             }
-            let (loads, bridge) = body.bridge.step(free);
+            let (loads, bridge) = body.step(free);
             work += dot(loads, bridge) / RATE;
             let mut largest = 0.;
             let mut tag = 0;
@@ -2091,6 +2316,10 @@ fn play(
             }
             if let Some(edges) = contacts.as_mut().and_then(|c| c.edges.as_mut()) {
                 edges.write_all(&[tag])?;
+            }
+            if let Some(air) = contacts.as_mut().and_then(|c| c.air.as_mut()) {
+                let drop = body.opening.as_ref().map_or(0., |o| o.drop);
+                air.write_all(&(drop as f32).to_le_bytes())?;
             }
             if let Some(forces) = support.as_mut() {
                 forces.push(std::array::from_fn(|k| row[3 + k]));
@@ -2311,7 +2540,7 @@ mod tests {
         for tick in 0..=10 {
             let back = t.incident(0.)[0];
             let g = t.groove.as_mut().unwrap();
-            let force = z * g.incident(0., &t.bridge);
+            let force = z * g.incident(0., &t.bridge, t.short / 2.);
             let axis = g.scatter(0., force);
             let expected = match tick {
                 2 => 0.5 * attenuation,
@@ -2340,6 +2569,7 @@ mod tests {
             finger: path(8., 1., 0., 0., 0., 0.),
             cycles: None,
             inner: Span::new(0.15).unwrap(),
+            drift: 0.,
         };
         t.inner.scatter([-0.21, 0.39], [0.; 2]);
         t.bridge.push(0.37);
@@ -2751,6 +2981,37 @@ mod tests {
         }
         let centroid = 0.1 * scale + (4. * 100. / RATE * 3.0_f64.sqrt()) / 6.;
         assert!((total / 576. - (1. - centroid / (0.6 * scale))).abs() < 1e-10);
+    }
+
+    #[test]
+    fn g2_trolley_running_out_on_a_cable_follows_the_lever_rule() {
+        // 1 N hangs from a lossless cable between rigid anchors and runs
+        // from 0.1 to 0.2 m of 0.6 m. Averaged over a round trip, the near
+        // anchor carries what the support of a plank would.
+        let scale = 48_000. / RATE;
+        let width = 4. * 100. / RATE * 3.0_f64.sqrt();
+        let row = [0.6 * scale, 100., 0.01, 0., 0., 0., 0.1 * scale, 0., 0., 0.];
+        let mut s = Wire::new(row, [10000., 10., 0.61], 0.116, [width, 0.001]);
+        let reach = 0.1 * scale;
+        s.travel(row, [0., reach]);
+        let trips = 60;
+        for trip in 0..trips {
+            let mut total = 0.;
+            for k in 0..576 {
+                let way = f64::from(trip * 576 + k) / f64::from(trips * 576);
+                s.place(reach * way, reach / f64::from(trips * 576));
+                let incoming = s.to_bridge.read(s.short);
+                s.scatter(s.outside(1., 1.), ribbon_load(1.));
+                s.from_bridge.push(-incoming);
+                total += 2. * s.z * incoming;
+            }
+            let x = 0.1 * scale + reach * (f64::from(trip) + 0.5) / f64::from(trips) + width / 6.;
+            let share = 1. - x / (0.6 * scale);
+            assert!(
+                (total / 576. - share).abs() < 0.002,
+                "{trip}: {total} {share}"
+            );
+        }
     }
 
     #[test]
