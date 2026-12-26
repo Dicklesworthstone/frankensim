@@ -315,6 +315,9 @@ function lathe(parent:T.Object3D,mat:T.Material,profile:number[][],n=96,from=0,s
   return mesh(parent,new T.LatheGeometry(profile.map(([r,y])=>new T.Vector2(r!,y!)),n,from,span),mat);
 }
 
+/** Where the film goes on over the edge of its shell. It has the film's own corners, so that the two meet without a gap. */
+function band(parent:T.Object3D,m:Finishes,profile:number[][]){return lathe(parent,m.collar,profile,SPOKES);}
+
 /** A turned outline: the cubic through measured stations [radius, distance from the front] that never swings past one. */
 function outlined(stations:number[][]){
   const R=stations.map(s=>s[0]!),Y=stations.map(s=>s[1]!),last=R.length-1;
@@ -385,10 +388,10 @@ function drum(parent:T.Object3D,m:Finishes,which:"kick"|"snare"|"tom-12"|"tom-14
       // The lower hoop mirrors the upper one, so its outline is walked the other way round to face outwards too.
       const y=(q:number)=>s?-D-q:q,faced=(outline:number[][])=>s?outline.reverse():outline;
       if(kick){
-        lathe(h,m.collar,[[R,y(0)],[R+.002,y(-.004)],[R+.0024,y(-.017)]]);
+        band(h,m,[[R,y(0)],[R+.002,y(-.004)],[R+.0024,y(-.017)]]);
         lathe(h,m.hoopWood,faced([[R+.003,y(-.016)],[R+.017,y(-.016)],[R+.0195,y(-.012)],[R+.0195,y(.018)],[R+.017,y(.022)],[R+.0055,y(.022)],[R+.003,y(.018)],[R+.003,y(-.016)]]),128);
       }else{
-        lathe(h,m.collar,[[R,y(0)],[R+.0022,y(-.004)],[R+.0026,y(-.012)]]);
+        band(h,m,[[R,y(0)],[R+.0022,y(-.004)],[R+.0026,y(-.012)]]);
         // A flanged hoop: the band around the film's hoop, then the lip the rim shots land on.
         const hoop=faced([[R+.0032,y(-.024)],[R+.0145,y(-.0235)],[R+.0145,y(-.0215)],[R+.0052,y(-.021)],[R+.0052,y(.0105)],
           [R+.0085,y(.0128)],[R+.0088,y(.0142)],[R+.0066,y(.0146)],[R+.0034,y(.0118)],[R+.0032,y(-.024)]]);
@@ -629,7 +632,7 @@ function kettle(parent:T.Object3D,m:Finishes,which:"kettle-low"|"kettle-high",se
   bowl.material=(m.copper as T.MeshPhysicalMaterial).clone();(bowl.material as T.Material).side=T.DoubleSide;
   const batter=surface(g,m.milk(seed),R,0,()=>0);
   const hardware=assemble(g,h=>{
-    lathe(h,m.collar,[[R,0],[R+.004,-.003],[R+.013,-.0135]]);
+    band(h,m,[[R,0],[R+.004,-.003],[R+.013,-.0135]]);
     lathe(h,m.steel,[[R+.0085,-.013],[R+.021,-.013],[R+.021,-.029],[R+.0085,-.029],[R+.0085,-.013]],128);
     for(let i=0;i<8;i++){
       const a=tau*(i+.5)/8,c=Math.cos(a),s=Math.sin(a),on=(r:number,y:number)=>v(r*c,y,r*s);
@@ -678,7 +681,7 @@ function bongo(parent:T.Object3D,m:Finishes,which:"bongo-macho"|"bongo-hembra",s
   daylight(lining,R,D);
   const batter=surface(g,m.film(seed),R,0,()=>0);
   const hardware=assemble(g,h=>{
-    lathe(h,m.collar,[[R,0],[R+.0028,-.003],[R+.0040,-.0125]]);
+    band(h,m,[[R,0],[R+.0028,-.003],[R+.0040,-.0125]]);
     lathe(h,m.chrome,[[R+.0044,-.012],[R+.0088,-.0085],[R+.0098,-.0035],[R+.0088,-.0002],[R+.0066,-.0008],[R+.0064,-.0065],[R+.0044,-.012]],96);
     lathe(h,m.chrome,[[foot+.006,-D+.014],[foot+.010,-D+.014],[foot+.010,-D-.004],[foot+.006,-D-.004],[foot+.006,-D+.014]],96);
     for(let i=0;i<4;i++){
