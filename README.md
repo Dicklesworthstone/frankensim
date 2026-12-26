@@ -9,7 +9,7 @@
 [![Status](https://img.shields.io/badge/status-active%20Rust%20workspace-2ea44f)](#implemented-workspace)
 [![Rust](https://img.shields.io/badge/rust-nightly%202024-b7410e)](rust-toolchain.toml)
 [![Crates](https://img.shields.io/badge/workspace-165%20native%20fs--%2A%20crates-0969da)](#implemented-workspace)
-[![Contracts](https://img.shields.io/badge/contracts-180%20of%20180%20tracked%20crates-8250df)](#contracts-and-verification)
+[![Contracts](https://img.shields.io/badge/contracts-181%20of%20181%20tracked%20crates-8250df)](#contracts-and-verification)
 [![Tests](https://img.shields.io/badge/tests-6974%20tracked%20integration%20test%20files-1f883d)](#contracts-and-verification)
 [![License](https://img.shields.io/badge/license-MIT%20%2B%20AI%20rider-yellow)](LICENSE)
 
@@ -31,8 +31,8 @@ These are demonstrations, not validated predictions. The [capability table](#cap
 
 ## About the source tree
 
-The tree contains 180 `fs-*` crate directories, with 165 in the native Cargo workspace
-and 15 standalone workspaces listed below. They include numerical kernels,
+The tree contains 181 `fs-*` crate directories, with 165 in the native Cargo workspace
+and 16 standalone workspaces listed below. They include numerical kernels,
 geometry representations, meshing, physics, solvers, adjoints, optimization,
 imaging, evidence, packaging and ledger implementations, together with their
 contracts and tests. The browser bindings that used to have one crate each are
@@ -61,11 +61,11 @@ edge is valid.
 | Derived repository fact | Value |
 |-------------------------|-------|
 | Native workspace `fs-*` crates | 165 |
-| Standalone `fs-*` workspaces | 15 (`fs-biomech`, `fs-diaphragm-live`, `fs-flyer-wasm`, `fs-impact-strings`, `fs-jet-bank-live`, `fs-jet-column-live`, `fs-modal-accelerator`, `fs-pluck-live`, `fs-runtime-wasm`, `fs-sliding-spans`, `fs-surface-accelerator`, `fs-surface-live`, `fs-vkplate`, `fs-wasm`, `fs-wind-live`) |
-| Tracked `fs-*` crate directories | 180 |
-| Tracked `CONTRACT.md` files | 180 of 180 |
+| Standalone `fs-*` workspaces | 16 (`fs-biomech`, `fs-diaphragm-live`, `fs-flyer-wasm`, `fs-impact-strings`, `fs-jet-bank-live`, `fs-jet-column-live`, `fs-modal-accelerator`, `fs-pluck-live`, `fs-runtime-wasm`, `fs-sliding-spans`, `fs-surface-accelerator`, `fs-surface-live`, `fs-valve-column-live`, `fs-vkplate`, `fs-wasm`, `fs-wind-live`) |
+| Tracked `fs-*` crate directories | 181 |
+| Tracked `CONTRACT.md` files | 181 of 181 |
 | Tracked crate integration-test files | 6974 |
-| `fs-*` layer inventory | `UTIL=15`, `L0=7`, `L1=14`, `L2=22`, `L3=63`, `L4=26`, `L5=3`, `L6=27`, `TOOL=3` |
+| `fs-*` layer inventory | `UTIL=15`, `L0=7`, `L1=14`, `L2=22`, `L3=64`, `L4=26`, `L5=3`, `L6=27`, `TOOL=3` |
 <!-- END GENERATED FRANKENSIM DOC FACTS -->
 
 The CLI integrates bounded thermal/airflow solves and a normalized thermal
@@ -100,8 +100,8 @@ Three programs live in this workspace:
 
 | Area | Current implementation |
 |------|------------------------|
-| Workspace | The Rust 2024 nightly workspace includes 165 native `fs-*` crates and `xtask`. The 15 standalone `fs-*` workspaces are listed above. |
-| Contracts | The committed inventory contains 180 contracts for 180 crates. A contract alone does not establish implementation completeness or passing conformance. |
+| Workspace | The Rust 2024 nightly workspace includes 165 native `fs-*` crates and `xtask`. The 16 standalone `fs-*` workspaces are listed above. |
+| Contracts | The committed inventory contains 181 contracts for 181 crates. A contract alone does not establish implementation completeness or passing conformance. |
 | Runtime substrate | Capability probing, SIMD facades, aligned arenas, two-lane execution, cancellation contexts, tile pools, tuner and race scaffolding |
 | Numerics | Deterministic elementary math, dense/sparse linear algebra, FFT/DCT, interval/affine/Taylor arithmetic, Chebyshev collocation, random/QMC streams, AD/adjoint infrastructure, e-process inference |
 | Geometry | Region/chart abstraction, SDF, mesh and F-rep charts, representation conversion hooks, transformations, tet meshing, remeshing, quality audits |
@@ -1605,7 +1605,7 @@ Different readers should start in different places.
 
 ## Contracts and Verification
 
-The committed inventory contains 180 `CONTRACT.md` files for 180 `fs-*` crate
+The committed inventory contains 181 `CONTRACT.md` files for 181 `fs-*` crate
 directories, including the scene query contract.
 The contract count is meant to be checkable, not aspirational.
 
@@ -1648,7 +1648,7 @@ The current DSR setup is preferred over GitHub Actions for this repository. If a
 |-- Cargo.toml                         # Workspace manifest
 |-- Cargo.lock                         # Committed lockfile
 |-- rust-toolchain.toml                # Nightly toolchain and components
-|-- crates/                            # Selected entries from 180 fs-* crates
+|-- crates/                            # Selected entries from 181 fs-* crates
 |   |-- fs-qty/                        # Dimensional quantities
 |   |-- fs-obs/                        # Structured observability
 |   |-- fs-evidence/                   # Evidence and certification wrappers

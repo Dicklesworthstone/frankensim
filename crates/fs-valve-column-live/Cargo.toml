@@ -1,0 +1,35 @@
+[package]
+name = "fs-valve-column-live"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Self-excited flap valve between a pressurised passage and a network of ducts whose path is switched by sliding ports"
+
+[package.metadata.frankensim]
+layer = "L3"
+
+# A small independent browser build, following the other standalone wasm crates.
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+fs-biomech = { path = "../fs-biomech" }
+fs-control = { path = "../fs-control" }
+fs-math = { path = "../fs-math" }
+fs-rand = { path = "../fs-rand" }
+
+[profile.dev]
+opt-level = 3
+debug = false
+incremental = false
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
+
+[lints.rust]
+unsafe_code = "deny"

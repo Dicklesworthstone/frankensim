@@ -332,6 +332,31 @@ impl Press {
         q * (0.12 + 15. * q * q)
     }
 
+    /// Flexor activation that keeps the slider at rest at a fraction of its
+    /// travel, with the extensor relaxed and the pad fully crept. This is
+    /// the static balance only. A moving finger can miss the mark.
+    pub fn hold(&self, fraction: f64) -> f64 {
+        let k = &self.lever;
+        let load = k.preload_n * (1. + k.spring_rise_fraction * fraction);
+        let skin = Relaxing {
+            relaxed: k.relaxed_n_m,
+            transient: k.transient_n_m,
+            cubic: k.cubic_n_m3,
+            limit_m: f64::INFINITY,
+            floor: 1.,
+            relax_s: k.relaxation_s,
+            rate_s_m: 0.,
+        };
+        let mut at = *self;
+        at.state.angle_rad =
+            (k.gap_m + fraction * k.travel_m + skin.relaxed_depth(load)) / k.jacobian_m_rad;
+        let q = at.state.angle_rad;
+        let torque = load * k.jacobian_m_rad + at.ligament_nm() - at.extensor.torque_nm(q, 0.);
+        let f = &self.flexor;
+        let stretch = torque / (f.arm_m * f.stiffness_n_m);
+        ((stretch - f.prestretch_m + f.arm_m * q) / f.excursion_m).clamp(0., 1.)
+    }
+
     /// One mechanical substep. Drives are normalized excitation, and the
     /// supplied activation law returns inverse seconds given drive and state.
     pub fn advance(&mut self, drive: [f64; 2], dt_s: f64, rate: impl Fn(f64, f64) -> f64) {
@@ -424,5 +449,25 @@ mod tests {
         }
         assert!((state.contact_n - load).abs() < 1e-12);
         assert!((state.slider_m - travel).abs() < 1e-14);
+    }
+
+    #[test]
+    fn g3_holding_activation_brings_a_dispenser_plunger_to_the_asked_depth() {
+        // The depth is what the integrator settles at from rest. The static
+        // inverse never sees it.
+        for (scale, travel, fraction) in [(1., 0.004, 0.35), (0.9, 0.003, 0.8)] {
+            let mut p = Press::new(scale, false, 1.5, 0.0004, travel, 0.012);
+            let u = p.hold(fraction);
+            assert!((0.05..0.95).contains(&u), "activation {u}");
+            for _ in 0..12_000 {
+                p.advance([u, 0.], 0.00025, |u, a| (u - a) / 0.012);
+            }
+            let reached = p.state.slider_m / travel;
+            assert!((reached - fraction).abs() < 1e-6, "{reached}");
+            // Twice the spring needs more, and half the depth less.
+            assert!(p.hold(0.5 * fraction) < u);
+            p.lever.preload_n *= 2.;
+            assert!(p.hold(fraction) > u);
+        }
     }
 }

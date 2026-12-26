@@ -20,6 +20,14 @@ pub use feed_line::{MatchedRestriction, StagedValve, SupplyLine, ValveStroke};
 #[path = "flow_receiver.rs"]
 mod flow_receiver;
 pub use flow_receiver::{Capsule, FlowReceiver, ReflectionBox};
+#[path = "open_end.rs"]
+mod open_end;
+/// Lines that carry tall waves, joined by ports that move.
+#[path = "finite_line.rs"]
+pub mod finite_line;
+/// Flaps that open and shut on the pressure across them.
+#[path = "flap_valve.rs"]
+pub mod flap_valve;
 
 /// Thermodynamic and transport properties of a compressible acoustic gas medium.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -174,6 +182,34 @@ impl WallQuadrature {
             w.weight[j] = g * pole.sqrt() * det::ln(10.0) / PI;
             w.sum += w.weight[j];
             decade *= 10.0;
+        }
+        w
+    }
+
+    /// Five poles and weights with the least greatest error against
+    /// `sqrt(s)` itself between 60 Hz and 16 kHz: 1.4 % of its magnitude,
+    /// where the decade rule of [`Self::new`] errs by up to 21 % and takes
+    /// a tenth too little from a tone of 250 Hz.
+    fn fitted(dt: f64) -> Self {
+        const LAGS: [[f64; 2]; WALL_POLES] = [
+            // Hz, sqrt(rad/s)
+            [17.747, 12.9201],
+            [175.851, 18.6776],
+            [979.782, 42.5308],
+            [5459.03, 104.066],
+            [54_092.3, 713.299],
+        ];
+        let mut w = Self {
+            rate: [0.0; WALL_POLES],
+            weight: [0.0; WALL_POLES],
+            sum: 0.0,
+        };
+        for (j, [hz, weight]) in LAGS.into_iter().enumerate() {
+            let pole = TAU * hz;
+            let g = 1.0 / (1.0 + 0.5 * dt * pole);
+            w.rate[j] = dt * pole * g;
+            w.weight[j] = g * weight;
+            w.sum += w.weight[j];
         }
         w
     }

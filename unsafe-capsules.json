@@ -51,6 +51,7 @@
 {"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/neon_f64.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"},
 {"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/wasm_f32.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"},
 {"crate": "fs-simd", "module": "crates/fs-simd/src/wide4/wasm_f64.rs", "safety_md": "crates/fs-simd/src/wide4/SAFETY.md"},
+{"crate": "fs-valve-column-live", "module": "crates/fs-valve-column-live/src/stream/host.rs", "safety_md": "crates/fs-valve-column-live/src/stream/SAFETY.md"},
 {"crate": "fs-wind-live", "module": "crates/fs-wind-live/src/wasm.rs", "safety_md": "crates/fs-wind-live/src/SAFETY.md"}
 ]
 }
