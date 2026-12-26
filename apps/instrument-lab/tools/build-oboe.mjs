@@ -310,9 +310,9 @@ function lessonCues(notes, take) {
     const open = mask & 6; // Bits 1 and 2 are holes 2 and 3.
     if (tongue > 0) onset ??= at;
     else if (onset !== undefined) {
-      // The reed needs a moment to speak, so the tongue may leave it up to
-      // 40 ms before the note begins.
-      const stroke = at - onset, starts = (time) => at <= time && time - at <= 40 * ms;
+      // The reed needs a moment to speak, so the tongue leaves it before the
+      // note begins: by up to 65 ms on the slowest key (slow_ms in the card).
+      const stroke = at - onset, starts = (time) => at <= time && time - at <= 70 * ms;
       if (high && open === 6 && onset <= high[0] && (at > high[0] || starts(high[0]))) release = at;
       // The muscular player starts moving the tongue before contact. Its
       // command can straddle a field sample even if the contact misses it.

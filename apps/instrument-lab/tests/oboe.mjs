@@ -1104,7 +1104,7 @@ try {
           for (const [note, ms, midi] of [
             [turn - 1, 17, 69], [turn - 1, 88, 71], [turn - 1, 157, 69],
             [turn, 180, 68], [turn, 360, 68],
-            [turn, 600, 69], [turn, 680, 68], [turn + 1, 120, 69],
+            [turn, 600, 69], [turn, 660, 68], [turn + 1, 120, 69],
           ]) {
             const hz = frequency(windowAt(note, ms, 1920, false));
             assert(hz && Math.abs(1200 * Math.log2(hz / tone(midi))) < 50,
@@ -1392,7 +1392,7 @@ try {
           await page.click("#windReturn");
           const pickup = trial.notes.find(n => n[4] === 2 && n[3] === 35)[0];
           // Find the strokes in the player's own commands. The tongue may
-          // leave the reed up to 40 ms before the note that it starts.
+          // leave the reed up to 65 ms before the note that it starts (G4).
           const strokes = [];
           let elapsed = 0, seated;
           for (const line of gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].commands + ".bin")))
@@ -1405,7 +1405,7 @@ try {
             }
             elapsed += frames;
           }
-          const strokeInto = start => strokes.findLast(([, off]) => off <= start && start - off <= 40 * 48);
+          const strokeInto = start => strokes.findLast(([, off]) => off <= start && start - off <= 70 * 48);
           const freed = strokeInto(pickup)[1];
           await page.waitForFunction(t => document.querySelector("#stamp").textContent === t,
             (Math.floor((freed - 55 * 48) / 800) / 60).toFixed(5) + " s");
@@ -1463,14 +1463,16 @@ try {
             const highA = trial.notes.findIndex(n => n[4] === 1 && n[3] === 47 && n[2] === 93);
             const levels = [];
             // Find in the player's own commands where the vent starts to close
-            // during A6. The steps are the last field sample before it, the
-            // next one and one 100 ms later.
+            // once the tongue has let the reed go for A6. That can be a little
+            // before the beat. The steps are the last field sample before it,
+            // the next one and one 100 ms later.
+            const spoken = strokeInto(trial.notes[highA][0])[1];
             let commanded = 0, closing, wasOpen = false;
             for (const line of gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].commands + ".bin")))
               .toString().trimEnd().split("\n")) {
               const [frames, pads, , , tongue] = line.split(" ").map(Number);
               const open = (pads & 2) !== 0;
-              if (wasOpen && !open && !tongue && commanded > trial.notes[highA][0] &&
+              if (wasOpen && !open && !tongue && commanded > spoken &&
                   commanded < trial.notes[highA + 1][0]) closing ??= commanded;
               wasOpen = open;
               commanded += frames;
@@ -1486,7 +1488,8 @@ try {
               const label = await page.textContent("#portLabel");
               if (i === 1) assert(parseInt(label.split(" · ")[1]) <= 60, "Not closing: " + label);
               else assert.equal(label, "Hole 2 · " + (i ? 0 : 100) + "% lift");
-              assert.equal(await page.textContent("#score .written"), "A6");
+              if (Number(time) * 48000 >= trial.notes[highA][0])
+                assert.equal(await page.textContent("#score .written"), "A6");
               assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
               // Compare both meters against the same 960 native samples.
               const start = Math.floor(Number(time) * 50) * 960;

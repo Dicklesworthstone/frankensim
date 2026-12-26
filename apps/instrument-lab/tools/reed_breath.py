@@ -41,6 +41,10 @@ HOP = 240  # 5 ms, the step of every slow control
 MIDDLE = -19.5  # dBA at the player's near microphone for a phrase mark of 0.6
 PHRASE, ACCENT, SWELL = 1.15 * 7, 2.6, 2.0  # dB for the full range of marks, for an accent, for one slur
 OWN = 2.4, 1.4  # how far the player asks a note to grow, below half a second and from 0.8 s; chest and hall blur it
+# dB: up to F sharp 4 a tongued note starts on more breath than it goes on with. Asked for one level it fell 3.3 dB between
+# 28 and 72 % of its length (31 notes at the instrument, 1.5 to 4.5; from G 4 up nothing), and 1 dB asked made 1.54.
+# So the player blows against that, on notes of the lengths measured.
+HOLDS = 3.3 / 1.54
 COURSE = 0.1  # s between the readings of the longest notes
 TAPER = 4.0  # dB a detached note eases before the tongue returns; nothing below 0.22 s, all of it from 0.42 s
 LAND = 1.5  # dB softer after a slurred fall of a fifth
@@ -81,6 +85,7 @@ TOUCH = 26, 14
 ROLL = 0.04, 0.045, 0.05  # s after the beat, a finger rolling back from a hole it covered whole
 FRONT, SETTLES = 1.5, 0.025  # dB of breath behind the tongue above the note's own, and s in which it settles
 LETTING_GO = 0.03  # s in which the lips take up the held note's grip once the tongue is off
+READY = 0.04  # s in which breath and lips come back from the start of a slow note to the note itself
 EASY = 0.16, 7200.0, 8200.0  # D 4 to F 4, where the breath is hard (Pa, from none to all of it), this much wider instead
 
 # Vibrato
@@ -350,6 +355,8 @@ def play(study, embouchure, phrasing, out):
     swell = np.where(shaped, np.clip(much * own, -9, 5), SWELL * swell)
     for i, c in course.items():  # the longest notes go somewhere more than once
         swell[note == i] = OWN[1] * np.interp(age[note == i], COURSE * (np.arange(len(c)) + 0.5), c)
+    sinks = ~slur * np.r_[~slur[1:], True] * (midi <= 66) * np.interp(length, [0.22, 0.3, 0.6, 0.9], [0, 1, 1, 0])
+    swell = swell + HOLDS * sinks[note] * (x - 0.5) / 0.44
     asked = MIDDLE + PHRASE * card["phrase_step_db"] * (phrase - 0.6) + ACCENT * marks[:, 3][note] + swell
     alone = np.r_[~slur[1:], True] * (rise == 0) * (dur < 0.5 * FS) * np.clip((length - 0.22) / 0.2, 0, 1)
     asked = asked - TAPER * alone[note] * np.clip((x - 0.25) / 0.65, 0, 1)
@@ -630,6 +637,16 @@ def play(study, embouchure, phrasing, out):
     # begin on lips a little looser than they will be, but for C 4, whose fundamental that drowns.
     hard = np.clip((breath - EASY[1]) / (EASY[2] - EASY[1]), 0, 1) * (midi[lips] >= 62) * (midi[lips] <= 65)
     opening = opening * (1 + EASY[0] * held * hard)
+    # Some notes start slowly on this reed: their octave sounds first and the fundamental comes 20 to 50 ms behind it.
+    # For those the player has a wider slit, more breath and firmer lips ready behind the tongue (`starts`, as shares of
+    # the note's own slit and breath, and in lip support), and lets go of them once the tongue is off.
+    ready = np.array([(0, 0, 0) if s else card["starts"].get(str(m), (0, 0, 0)) for m, s in zip(midi, slur)])[lips]
+    held = 0.0
+    for k in range(steps):
+        held = (1.0 if tongue[k] >= 0.05 else held * np.exp(-HOP / FS / READY)) if blow[k] else 0.0
+        wider, more_breath, firmer = ready[k] * held
+        opening[k], breath_out[k] = opening[k] * (1 + wider), breath_out[k] * (1 + more_breath)
+        firm[k] = np.clip(firm[k] + firmer, 0, 2.5)
 
     # In: open quickly, pull hard, stop before the tongue seats.
     draw = np.zeros(steps)
