@@ -678,8 +678,8 @@ fn truss_002h_exact_bounds_bracket_hand_oracles_and_replay() {
         assert!((tie_bounds.lower()..=tie_bounds.upper()).contains(&tie_oracle));
         assert!(tie_bounds.lower().is_finite() && tie_bounds.upper().is_finite());
         assert!(
-            tie_bounds.lower() >= 0.45 * tie_oracle,
-            "tie dual lower bound {} is not decision-useful against oracle {tie_oracle}",
+            tie_bounds.lower() >= 0.9999 * tie_oracle,
+            "tie dual lower bound {} gives away more than the solver's tolerance against {tie_oracle}",
             tie_bounds.lower()
         );
         assert!(tie_bounds.upper() < 1.0 + 1e-10);
@@ -795,8 +795,8 @@ fn truss_002h_exact_bounds_bracket_hand_oracles_and_replay() {
         assert!((two_oracle - 2.0).abs() < 1e-12);
         assert!((two_bounds.lower()..=two_bounds.upper()).contains(&two_oracle));
         assert!(
-            two_bounds.lower() >= 0.45 * two_oracle,
-            "two-bar dual lower bound {} is not decision-useful against oracle {two_oracle}",
+            two_bounds.lower() >= 0.9999 * two_oracle,
+            "two-bar dual lower bound {} gives away more than the solver's tolerance against {two_oracle}",
             two_bounds.lower()
         );
         assert!(

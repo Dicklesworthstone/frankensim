@@ -298,6 +298,9 @@ coordinates, work limits and cancellation.
 - The dual witness uses this crate's `c + A^T y >= 0`, `-b^T y` convention.
   A representable uniform shrink is re-evaluated directly from authoritative
   `A` with `fs-ivl`; every outward slack lower endpoint must be nonnegative.
+  The shrink stops one part in 2^40 short of the ratio that makes the iterate
+  feasible, and further only when that check refuses, so the floor gives away
+  the iterate's own error and not a fixed share of the optimum.
   The finite lower endpoint is combined with the primal endpoint only when
   they are ordered. `LayoutOptimalityCertificate` fields are private and bind
   `A`, `b`, `c`, both input iterates, solver settings, proof budgets, correction

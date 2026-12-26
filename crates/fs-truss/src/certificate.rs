@@ -1856,8 +1856,11 @@ fn prove_dual(
             scale = scale.min(ratio.lo().max(0.0));
         }
     }
+    // The ratios leave only the rounding of the products below uncovered, so back off by one part in
+    // 2^40. The outward check decides; each refusal backs off 32 times further, up to halving.
+    let mut backoff = 2.0f64.powi(-40);
     if scale < 1.0 {
-        scale *= 0.5;
+        scale *= 1.0 - backoff;
     }
     let mut scaled_dual = zeroed_f64(
         y.len(),
@@ -1874,7 +1877,8 @@ fn prove_dual(
             finite &= destination.is_finite();
         }
         if !finite {
-            scale *= 0.5;
+            backoff = (backoff * 32.0).min(0.5);
+            scale *= 1.0 - backoff;
             continue;
         }
         let candidate = dual_slacks(lp, &scaled_dual, cx)?;
@@ -1887,7 +1891,8 @@ fn prove_dual(
             accepted_slacks = Some(candidate);
             break;
         }
-        scale *= 0.5;
+        backoff = (backoff * 32.0).min(0.5);
+        scale *= 1.0 - backoff;
     }
     let slacks = if let Some(slacks) = accepted_slacks {
         slacks
