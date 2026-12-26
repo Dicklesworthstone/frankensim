@@ -272,7 +272,7 @@ def play(study, embouchure, phrasing, out):
         for c in (reed[int(m)], reed[int(m)].get("fade", {})):
             c.update({"L": [v + louder for v in c["L"]]} if c else {})
     for c in reed.values():
-        c["starts"] = c["P"][0]
+        c["starts"] = c.get("softest_start", c["P"][0])
         if "fade" in c:  # a reed that sounds keeps going on less breath than it needs to start
             more = c.pop("fade")
             more["S"] = [(c["L"][0] - more["L"][0]) / np.log(c["P"][0] / more["P"][0])] * len(more["P"])
@@ -467,10 +467,10 @@ def play(study, embouchure, phrasing, out):
         x = np.maximum(after - starts, 0) * HOP / FS / CHANGES
         line[after] += excess * (1 + x) * np.exp(-x) * np.cumprod(blow[after])
         gone = after[~waiting[after]]
-        if len(gone):  # as the tongue leaves there is at least the breath that starts the reed
+        if len(gone):  # as the tongue leaves there is at least the breath that starts the reed, and no longer than that
             j = note[gone[0]]
             k = after[(after >= gone[0] - 4) & (note[after] == j)]
-            line[k] = np.maximum(line[k], np.log(soft[j]))
+            line[k] = np.maximum(line[k], np.log(least[k]))
     # The breath stands a little stronger behind the tongue than the note will need, and settles once it is off.
     front = np.zeros(steps)
     for k in range(steps):
@@ -645,6 +645,9 @@ def play(study, embouchure, phrasing, out):
     for k in range(steps):
         held = (1.0 if tongue[k] >= 0.05 else held * np.exp(-HOP / FS / READY)) if blow[k] else 0.0
         wider, more_breath, firmer = ready[k] * held
+        if more_breath > 0:  # no further than the map goes: a loud E 4 blown past it began on its octave
+            share = np.clip((loud[lips[k]] / max(breath_out[k], 1.0) - 1) / more_breath, 0, 1)
+            wider, more_breath = wider * share, more_breath * share
         opening[k], breath_out[k] = opening[k] * (1 + wider), breath_out[k] * (1 + more_breath)
         firm[k] = np.clip(firm[k] + firmer, 0, 2.5)
 
