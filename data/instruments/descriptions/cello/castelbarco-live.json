@@ -15,7 +15,9 @@
     "diameters_mm": [[0, 6.27], [25, 6.65], [76, 7.11], [140, 7.62], [229, 8.07], [305, 8.46], [406, 8.84], [508, 9.14], [610, 9.40], [730, 9.40]],
     "thumb_from_head_m": 0.645, "young_modulus_pa": 2.2e10, "density_kg_m3": 985, "held_q": 8,
     "spiccato": "Two player choices, how high the hand holds the hair ready and how soon it is back there. The bow should land once and leave. On all four strings, open and a major third up, it does so from 1.5 to 5 mm at 36 ms. From 1.5 mm at 28 ms it lands three or four times.",
-    "lift_m": 0.0025, "return_s": 0.036
+    "lift_m": 0.0025, "return_s": 0.036,
+    "station": "Player's choice of where the bow starts, in metres from the bridge. The page's slider moves it. The recital plays at 0.086.",
+    "station_m": 0.059
   },
   "midi": {
     "calibration": "All mappings below are uncalibrated player requests. No controller modifies receiver samples.",

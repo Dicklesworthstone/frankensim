@@ -10,6 +10,9 @@ import cello_player as player
 
 
 DESCRIPTION = json.loads((p.DATA / "instruments/descriptions/cello/castelbarco-live.json").read_text())
+# The strings, their planes and the body's ports all read the bow's place here.
+p.BOW = DESCRIPTION["bow"]["station_m"]
+UPPER = 5000.  # Hz. Modes above it reach the microphones but do not push back on the live strings.
 
 
 def assembly(wires, body, metal=None):
@@ -132,7 +135,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     metal = p.yellow_gold() if args.gold else None
     wires = p.strings(metal)
-    model = p.shell.modes(args.basis, wires, args.elements, metal)
+    model = p.shell.modes(args.basis, wires, args.elements, metal, lined=True, matched=True)
     args.output.mkdir(exist_ok=True)
-    export(args.output, wires, model[0], (p.recital_kernel(model, 0., aside)
+    export(args.output, wires, model[0][model[0][:, 0] < 2*np.pi*UPPER], (p.recital_kernel(model, 0., aside)
            for aside in p.EARS), metal)

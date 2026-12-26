@@ -123,10 +123,14 @@ class Cellist(unittest.TestCase):
         # alone until the upper finger needs to start closing the pad.
         self.assertFalse(left.rows[175:230, 3, 7].any())
         self.assertGreater(left.rows[240, 3, 7], 0.)
-        # On a separate bow the string unloads, so the finger can
-        # prepare during the reversal as before.
+        # The old bow draws at speed until just before it turns. A finger
+        # that came down with it would change the pitch before the beat.
         separate = hand.contacts(notes, [upper, lower, upper], [], {}, strokes=[100, 250])
-        self.assertLess(separate[3][1].begin, 230)
+        self.assertEqual(separate[3][1].begin, second.begin)
+        # Two fingers of a chord land together, before the turn.
+        chord = [*notes, [250, 325, 2, 55, 90]]
+        pair = hand.contacts(chord, [upper, lower, upper, hand.Fingering(2, 2, .12, .15)], [], {}, strokes=[100, 250])
+        self.assertEqual(pair[3][1].begin, pair[1][0].begin)
         c = np.zeros((401, 4, 4))
         c[100:325, 3, 3] = .6
         hand.coordinate(notes, c, np.linspace(.35, .26, len(c)), left)
@@ -158,13 +162,13 @@ class Cellist(unittest.TestCase):
         if metal:
             self.assertEqual(damped[:4], [1, 2, 3, 3])
             self.assertEqual(set(damped[4:]), {2})
-            # Open D rings over the G near the fermata. A light touch
-            # catches D after the hair leaves, without stopping the G.
-            low = next(a for a, _, _, m, bar in notes if bar == 48 and m == 43)
+            # Open D rings over the last G of bar 47. A light touch
+            # catches D without stopping the G.
+            low = next(a for a, _, _, m, bar in reversed(notes) if bar == 47 and m == 43)
             rest = left.assigned[low+125]
             contact, = [j for j in rest if j >= len(notes)]
             self.assertEqual(left.damping[contact-len(notes)].wire, 2)
-            self.assertFalse((left.assigned[low] >= len(notes)).any())
+            self.assertFalse((left.assigned[low-60] >= len(notes)).any())
             self.assertFalse((left.assigned[low+270] >= len(notes)).any())
         else:
             self.assertEqual(damped, [1, 2, 3])
@@ -219,7 +223,9 @@ class Cellist(unittest.TestCase):
             for j in range(i):
                 both = (left.assigned[:, i] >= 0) & (left.assigned[:, j] >= 0)
                 self.assertTrue(np.all(left.aim[both, i, 1] > left.aim[both, j, 1]))
-        hand.distribute_bow(strokes, c, x)
+        hand.distribute_bow(strokes, c, x, hand.right_arm(c, x, w, radii)[1])
+        # A down-bow opens the piece: the frog leaves the string.
+        self.assertLess(x[strokes[1]], x[strokes[0]])
         travel = hand.soften(x, 13)
         arrivals = [c[b, new, 3] for b, _, new in crossings]
         hand.coordinate(notes, c, x, left)
@@ -231,10 +237,10 @@ class Cellist(unittest.TestCase):
         self.assertFalse([(b, k) for b, k in early if c[b:b+12, k, 3].any()])
         self.assertTrue(any(c[b, old, 3] and c[b, new, 3] for b, old, new in crossings))
         np.testing.assert_array_equal([c[b, new, 3] for b, _, new in crossings], arrivals)
-        # Every bass of the opening figure has a bow of its own. The hair
-        # leaves it while still moving. In wood the hand can reach the top
-        # string over the held bass, so the string rings on under its finger
-        # until the bow is well into the leap. The gold tuning needs a shift.
+        # Every bass of the opening figure leaves its string inside a bow.
+        # In wood the hand can reach the top string over the held bass, so
+        # the string rings on under its finger until the bow is well into
+        # the leap. The gold tuning needs a shift.
         leaps = [e for seq in left.presses for e in seq if e.last in (0, 8, 16, 24)]
         self.assertEqual(len(leaps), 4)
         for e in leaps:
@@ -267,6 +273,34 @@ class Cellist(unittest.TestCase):
         self.assertLess(distances[bearing].max(), .61)
         for a, b, k, _, _ in notes:
             self.assertTrue(bearing[a:b, k].any(), (a, b, k))
+
+    def test_practised_weight(self):
+        """G1. A hand that lags is asked early until it gives the practised weight."""
+        n = 2000
+        t = np.arange(n)
+        loads = np.zeros((n, 4))
+        loads[:, 1] = 2+np.sin(t/90.)
+        loads[:, 2] = .5*loads[:, 1]
+        cellist = object.__new__(hand.Performance)
+        cellist.distance, cellist.angle = np.full((n, 4), .3), np.zeros(n)
+        off = []
+        def press(solver, folder, control, name, *, drive=None):
+            given = control[:, :, 3].copy()
+            for i in range(1, n):
+                given[i] = given[i-1]+(given[i]-given[i-1])/6.
+            off.append(abs(loads-given).max())
+            control[:, :, 3] = given
+            grip = np.zeros((n, 4, 12))
+            grip[:, :, 4] = 20.
+            return grip, None
+        cellist.press = press
+        control = np.zeros((n, 4, 4))
+        _, thumb = cellist.follow(None, None, control, loads)
+        # The strings get the practised weight to the last bit.
+        np.testing.assert_array_equal(control[:, :, 3], loads)
+        self.assertLess(off[-1], .2*off[0])
+        self.assertLess(abs(cellist.wrist).max(), .3*2*off[-1]+1e-12)
+        np.testing.assert_allclose(thumb, 80.+hand.bow_weight(cellist.angle)-loads.sum(axis=1))
 
     @unittest.skipUnless(os.getenv("CELLO_TAKES"), "requires native player renders")
     def test_native_performances(self):

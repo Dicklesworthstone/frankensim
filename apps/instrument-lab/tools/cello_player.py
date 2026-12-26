@@ -3,6 +3,7 @@
 Millisecond score times, SI geometry. Finger numbers 1–4 run from index to
 little finger. Zero is an open string. No recording enters the search.
 """
+from collections import Counter
 from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import groupby, product
@@ -12,7 +13,7 @@ import struct
 import subprocess
 
 import numpy as np
-from scipy.ndimage import uniform_filter1d
+from scipy.ndimage import gaussian_filter1d, uniform_filter1d
 from scipy.interpolate import PchipInterpolator
 
 import cello_shell as shell
@@ -319,7 +320,10 @@ def shifts(notes,stops,duration,crossings,*,prelude=True):
         skip=min(abs(stops[g[0]-1].wire-stops[j].wire) for j in g)
         carry=prelude and g[0]>0 and opening_leap(notes,g[0]-1)
         reach=min(steps//2,np.searchsorted(abs(move),.008)) if skip<=1 or carry else 0
-        finish=min(a,a-(56 if a in incoming else 38)+reach)
+        # On a string that still sounds the old stop holds until the beat.
+        sounding={stops[j].wire for j in range(g[0]) if notes[j][1]==a}
+        beat=prelude and len(g)==1 and stops[g[0]].wire in sounding
+        finish=min(a,a-(56 if a in incoming else 14 if beat else 38)+reach)
         start=finish-steps
         if start<previous:
             raise ValueError(f"Overlapping shifts to {a} ms")
@@ -350,7 +354,8 @@ def contacts(notes,stops,crossings,release,*,strokes=(),reach=STANDARD):
     """Prepare before a slurred arrival. Keep a lower stop under a trill."""
     landing = {(time,new) for time,_,new in crossings}
     reversals = set(strokes)
-    ending = {(b,k):pitch for _,b,k,pitch,_ in notes if reach.stagger or b not in reversals}
+    ending = {(n[1],s.wire):j for j,(n,s) in enumerate(zip(notes,stops))}
+    together = Counter(n[0] for n in notes)
     held = [[] for _ in range(4)]
     # A wide pad must not shorten a lower voice on either string.
     # A higher voice is safe: its own finger lies in front.
@@ -386,10 +391,15 @@ def contacts(notes,stops,crossings,release,*,strokes=(),reach=STANDARD):
             continue
         row = held[target.finger-1]
         lead = 56 if (a,target.wire) in landing else 38
-        if ending.get((a,target.wire),pitch) < pitch:
+        old = ending.get((a,target.wire))
+        if (old is not None and (reach.stagger or together[a] == 1 or a not in reversals)
+                and (notes[old][3] < pitch or not reach.stagger and stops[old].position != target.position)):
             # A higher stop would cut off the lower voice under the
-            # moving bow. Allow just the pad travel to contact (about
-            # 14 ms to the dominant return), including from an open string.
+            # moving bow, which draws at speed until just before it turns.
+            # Allow just the pad travel to contact (about 14 ms to the
+            # dominant return), including from an open string. After a
+            # shift the pad lands as the hand arrives. The fingers of a
+            # new chord come down together.
             lead = 14
         start = max(0,a-lead)
         end = min(b-8,release.get(b,b))
@@ -1037,11 +1047,13 @@ def reaches(notes,strokes,wires,tuning):
                 centre=positions[np.argmin(abs(positions-high.position))]
                 stops[j]=replace(low,position=centre)
                 stops[j+1]=replace(high,position=centre)
-    # A single bow cannot jump the intermediate string while loaded.
+    # A loaded bow cannot jump the string between two others. Two single
+    # notes in one bow take the weight off and pass over it (transfers).
     groups=list(phrases(played))
     strokes=set(strokes)
     for (_,old),(a,new) in zip(groups,groups[1:]):
-        if min(abs(stops[i].wire-stops[j].wire) for i in old for j in new)>1:
+        if (min(abs(stops[i].wire-stops[j].wire) for i in old for j in new)>1
+                and (len(old)>1 or len(new)>1 or played[old[0]][1]!=a)):
             strokes.add(a)
     return played,sorted(strokes),stops
 
@@ -1053,20 +1065,35 @@ def soften(track,width):
     return track
 
 
-def distribute_bow(strokes,control,bow):
+SWING = 5                 # price of a hand faster than 1.5 m/s in a crossing, per (m/s)²
+REPEATED = 60.    # price of a second stroke in one direction, on the scale of the stroke lengths' own price
+
+
+def distribute_bow(strokes,control,bow,angle):
     """Choose where to spend each stroke, with a limited wrist moment.
 
     The same pressure near the tip costs much more grip force. Search
     alternating directions and stroke lengths on a 5 mm grid, favouring
-    the written gesture when possible. Repeated bows are a separate,
-    deliberate rearticulation. Never reset the stick between notes.
+    the written gesture when possible. A repeated direction is a separate,
+    deliberate rearticulation, dear enough that only a stroke with no other
+    way takes it: the recording's bow alternates through the whole piece.
+    A wide crossing swings the hand about the string, faster the farther
+    out the hair is, so it belongs in the lower half. `angle` is the bow's.
+    Never reset the stick between notes.
     """
     # Keep the index clear of the C string even on a low down-bow.
     grid=np.arange(8,109)*.005
     start=grid[:,None]
     move=grid-start
     direction=move>0.
+    # The piece opens on a down-bow, the frog drawn away from the string, as if
+    # an up-bow had come before. With the recording's four bows a bar that puts
+    # a down-bow under every bass that opens a bar of the figure.
     total=np.zeros((2,len(grid)))
+    total[0]=np.inf
+    # Before the hands are coordinated a slur over silent strings turns the
+    # sketched bow in one step. The arm takes some hundredths of a second.
+    turning=1000.*abs(np.gradient(gaussian_filter1d(angle,15.)))
     track=[]
     for a,b in zip(strokes,strokes[1:]+[len(bow)-1]):
         travel=bow[b]-bow[a]
@@ -1075,19 +1102,25 @@ def distribute_bow(strokes,control,bow):
         # below uses the full trace and individual string distances.
         load=control[a:b,:,3].sum(axis=1)
         arm=.61-start
-        peak=np.zeros_like(move)
+        peak,swing=np.zeros((2,*move.shape))
         for times in np.array_split(np.arange(b-a),12):
             if len(times):
                 t=times[load[times].argmax()]
                 u=(bow[a+t]-bow[a])/travel
                 peak=np.maximum(peak,load[t]*(arm-u*move))
+                t=times[turning[a+times].argmax()]
+                u=(bow[a+t]-bow[a])/travel
+                swing=np.maximum(swing,turning[a+t]*(arm-u*move))
         peak*=scale
         # Player preferences, not a force or pressure on the string.
-        score=24.*(1.-scale)**2+.14*(peak/.62)**2+3.*np.maximum(peak-.76,0.)**2
+        score=(24.*(1.-scale)**2+.14*(peak/.62)**2+3.*np.maximum(peak-.76,0.)**2
+               +SWING*np.maximum(swing-1.5,0.)**2)
         score[(scale<.36)|(scale>1.24)]=np.inf
         cost=np.stack([np.where(direction==i,score,np.inf) for i in range(2)])
-        parent=np.argmin(total[None,:,:]+.52*np.eye(2)[:,:,None],axis=1)
-        price=np.minimum(total+.52,total[::-1])
+        # Nothing comes before the first bow that it could repeat.
+        again=REPEATED if track else np.inf
+        parent=np.where(total[::-1]<=total+again,[[1],[0]],[[0],[1]])
+        price=np.minimum(total+again,total[::-1])
         cost+=price[:,:,None]
         track.append((a,b,travel,parent,cost.argmin(axis=1)))
         total=cost.min(axis=1)
@@ -1393,6 +1426,7 @@ class Performance:
     distance: np.ndarray
     target: np.ndarray
     wires: list
+    wrist: np.ndarray = None
 
     def grip_choices(self,path):
         # Prepare muscle targets, not five independent finger histories.
@@ -1418,11 +1452,36 @@ class Performance:
             raise ValueError("The thumb cannot pull on the bow")
         return grip,reaction
 
+    def follow(self,solver,folder,control,loads):
+        """Muscle commands under which the fingers give the practised weight.
+
+        Tissue and activation lag behind a command. So ask for what was
+        missing the last time, a few times over. The strings get the
+        practised weight itself, and the wrist holds the rest of the moment.
+        """
+        asked=loads.copy()
+        for name in ("grip-1","grip-2","grip-3","grip"):
+            control[:,:,3]=asked
+            grip,_=self.press(solver,folder,control,name)
+            missing=loads-control[:,:,3]
+            asked=np.maximum(0.,asked+missing)
+        self.wrist=np.sum(missing*self.distance,axis=1)
+        control[:,:,3]=loads
+        rest=np.sort(abs(self.wrist))
+        print("The wrist holds up to %.1f mN m of the bow's moment, %.2f in all but one frame in a hundred" %
+              (1e3*rest[-1],1e3*rest[int(.99*len(rest))]))
+        reaction=grip[:,:,4].sum(axis=1)+bow_weight(self.angle)-loads.sum(axis=1)
+        if reaction.min()<0.:
+            raise ValueError("The thumb cannot pull on the bow")
+        return grip,reaction
+
     def finish(self,solver,folder,control,factors,*,demands=None):
         # The rehearsal changes muscle demand. Let the fingers and
         # their soft tissue respond again, including activation lag.
         drive=None
-        if demands is None:
+        if factors.ndim==2:
+            grip,reaction=self.follow(solver,folder,control,factors)
+        elif demands is None:
             control[:,:,3]=self.target*factors[:,None]
         else:
             select=factors[:,None]==EFFORT
@@ -1430,7 +1489,8 @@ class Performance:
                 raise ValueError("Unrehearsed bow effort")
             drive=demands[np.arange(len(control)),select.argmax(axis=1)]
             control[:,:,3]=self.target
-        grip,reaction=self.press(solver,folder,control,"grip",drive=drive)
+        if factors.ndim==1:
+            grip,reaction=self.press(solver,folder,control,"grip",drive=drive)
         rows=np.zeros((len(grip),2,8))
         rows[:,:,:2]=SUPPORT
         rows[:,:,5:7]=1.
@@ -1501,7 +1561,7 @@ def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,*,t
                               pad_loss=fingers[:,:,12:])
     with (folder/"returns.f64").open("xb") as stream:
         np.stack(paths,axis=-1).astype("<f8").tofile(stream)
-    distribute_bow(strokes,control,bow)
+    distribute_bow(strokes,control,bow,right_arm(control,bow,wires,radii)[1])
     coordinate(notes,control,bow,left)
     frog,angle,lift,distance=right_arm(control,bow,wires,radii)
     performance=Performance(left,motion,roll,frog,angle,lift,distance,control[:,:,3].copy(),
