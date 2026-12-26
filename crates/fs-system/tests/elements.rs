@@ -1441,6 +1441,74 @@ fn a_residual_planted_on_a_junction_at_rest_is_still_refused_at_a_first_check() 
 }
 
 #[test]
+fn a_step_that_only_the_audit_of_a_junction_at_rest_refuses_is_solved_again() {
+    // The same pad at rest beside the 30 W the block carries. At its
+    // default tolerance the solve takes a heat rate to 1e-12 of those 30 W,
+    // 3e-11 W. The pad's junction, which nothing crosses any more, is
+    // allowed the rounding of its terms, about 1.7e-12 W. A step that left
+    // it with something between the two used to end the run: a scene of a
+    // motor on a mount stopped after 1.19 s, as its housing came to rest
+    // beside the turning rotor. Such a step is solved again, the pad's heat
+    // judged by its own size, and is taken with what its audit allows.
+    let dt = HELD_DT_S;
+    let (mut system, pad, pad_heat) = held_plane();
+    with_cx(|cx| {
+        for _ in 0..2_500 {
+            system.step(dt, cx).unwrap();
+        }
+    });
+    let rest_k = HELD_ROOM_K + HELD_POWER_W / HELD_PLANE_W_K[1];
+    let at_rest = system.checkpoint().unwrap();
+    let settled_w = system.last_input(pad_heat)[0];
+    let planted_w = 1.0e-11;
+    let planted = |system: &mut System, relative_tolerance: f64| {
+        system.restore(&at_rest).unwrap();
+        system.set_config(SolveConfig {
+            relative_tolerance,
+            ..SolveConfig::default()
+        });
+        assert!(system.guess(pad_heat, &[settled_w + planted_w]));
+        with_cx(|cx| system.step(dt, cx))
+    };
+
+    let report = planted(&mut system, SolveConfig::default().relative_tolerance).unwrap();
+    assert!(
+        report.iterations > 0,
+        "the first solve takes the step with no update"
+    );
+    assert_eq!(system.steps(), 2_501);
+    assert!((*system.state::<f64>(pad).unwrap() - rest_k).abs() <= 1.0e-11 * rest_k);
+    // The audit was told the rounding of the pad's terms, and of the 30 W
+    // it is solved with, and nothing looser.
+    let reach = HELD_PLANE_W_K[0] / (HELD_PLANE_W_K[0] + HELD_PLANE_W_K[1]);
+    let terms_w = HELD_PLANE_W_K[1] * reach * rest_k + reach * HELD_POWER_W;
+    let kind_w = 16.0 * f64::EPSILON * HELD_POWER_W;
+    let told_w = system.last_allowance(pad_heat)[0];
+    assert!(
+        told_w >= kind_w && told_w <= 1.5 * 16.0 * f64::EPSILON * terms_w + kind_w,
+        "{told_w} against {kind_w}"
+    );
+
+    // What a loosened solve leaves is refused as before, also right after
+    // a step that was solved again.
+    let refusal = planted(&mut system, 1.1e-12).expect_err("refused");
+    let SystemError::Interface {
+        connection,
+        defect_j,
+        tolerance_j,
+    } = refusal
+    else {
+        panic!("expected the audit's refusal, got {refusal}");
+    };
+    assert_eq!(connection, 0);
+    assert!(
+        defect_j.abs() > 3.0 * tolerance_j,
+        "{defect_j} against {tolerance_j}"
+    );
+    assert_eq!(system.steps(), 2_500);
+}
+
+#[test]
 fn a_body_that_has_come_to_its_plane_s_temperature_keeps_stepping() {
     // A pad of 50 J/K at 400 K on a plane of 2 and 6 W/K whose other side
     // is held at 300 K, with 30 W generated on the plane. The pad settles

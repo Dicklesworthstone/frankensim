@@ -2706,6 +2706,7 @@ impl SystemBuilder {
             parallel_workers: 1,
             parallel_pool: None,
             last_account_reduction: None,
+            by_own_size: false,
         })
     }
 }
@@ -3596,6 +3597,10 @@ pub struct System {
     parallel_pool: Option<TilePool>,
     /// Fixed-shape double-double account reduction of the last published step.
     last_account_reduction: Option<AccountStepReduction>,
+    /// Set while a step that an interface's energy check refused is solved
+    /// again ([`Self::step_with_optional_runner`]): every wire is then judged
+    /// by its own size, as in a block with a load line.
+    by_own_size: bool,
 }
 
 impl System {
@@ -4225,9 +4230,10 @@ impl System {
     /// What the solve of the last accepted step told the interface audit
     /// it had left in each input of `port`, in the input's unit: its
     /// rounding estimate and the configured absolute tolerance; in a block
-    /// with a load line also the rounding of the largest wire of its kind
-    /// in the block, or for a flow on the line the rounding of the
-    /// difference it is. Never the solve's relative tolerance. Zero for an
+    /// with a load line, and in a step solved again, also the rounding of
+    /// the largest wire of its kind in the block, or for a flow on the line
+    /// the rounding of the difference it is. Never the solve's relative
+    /// tolerance. Zero for an
     /// input that no block solved for. [`Self::restore`] retains the values
     /// belonging to the checkpoint's last accepted step.
     #[must_use]
@@ -5299,11 +5305,15 @@ impl System {
             // a mass at rest would be judged against the flow it would
             // have if it let go. Its size is what crosses and what the
             // other components give.
+            //
+            // A block without a line is measured by the same rule when its
+            // step is solved again (`by_own_size`); no wire of it crosses a
+            // line.
             group_scale.fill(0.0);
-            let on_a_line = !self.lines[block].is_empty();
+            let by_own_size = self.by_own_size || !self.lines[block].is_empty();
             for (row, &index) in unknowns.iter().enumerate() {
                 let driver = &self.drivers[index];
-                let (target, own, terms) = if on_a_line {
+                let (target, own, terms) = if by_own_size {
                     let target = driver.value(&self.outputs, &self.boundary_values);
                     let (own, terms) = match self.crossing(block, row) {
                         Some((flow, _)) => (
@@ -5387,7 +5397,7 @@ impl System {
                 }
                 kind_rounding[row] = 0.0;
                 let mut taken_at = allowance[row];
-                if on_a_line {
+                if by_own_size {
                     if let Some((_, rounding)) = self.crossing(block, row) {
                         allowance[row] += rounding;
                         taken_at = 0.5 * allowance[row];
@@ -5913,7 +5923,7 @@ impl System {
                         if prec != BlockPrecision::F64 {
                             told += ROUNDING_UNITS * eps * scale[row];
                         }
-                        if on_a_line && let Some((_, rounding)) = self.crossing(block, row) {
+                        if by_own_size && let Some((_, rounding)) = self.crossing(block, row) {
                             told += rounding;
                         }
                         told += kind_rounding[row];
@@ -6556,8 +6566,45 @@ impl System {
         self.step_with_optional_runner(dt_max_s, cx, Some(runner))
     }
 
-    #[allow(clippy::too_many_lines)]
+    /// One step, solved once more if an interface's energy check refuses it.
+    ///
+    /// In a block without a load line a wire is solved to a fraction of the
+    /// largest wire of its kind in the block. The energy check measures what
+    /// was left against the energy that crosses that one interface. Where
+    /// that energy passes through zero beside a large wire (the housing of a
+    /// running motor swinging or settling on its mount), the check refuses
+    /// what the solve took. The step is then solved again from the same
+    /// start, every wire judged by its own size and the check told the
+    /// rounding of the largest wire of its kind, as in a block with a load
+    /// line. A step that passes its check is never solved twice.
+    ///
+    /// Only a solve at the default relative tolerance or a tighter one is
+    /// repeated: what a loosened solve leaves is still refused. The second
+    /// solve is serial, so that it is the same for any number of workers.
+    /// If it fails too, the first refusal is returned.
     fn step_with_optional_runner<R: KernelRunner>(
+        &mut self,
+        dt_max_s: f64,
+        cx: &Cx<'_>,
+        runner: Option<&R>,
+    ) -> Result<StepReport, SystemError> {
+        let first = self.step_once(dt_max_s, cx, runner);
+        if !matches!(first, Err(SystemError::Interface { .. }))
+            || self.config.relative_tolerance > SolveConfig::default().relative_tolerance
+        {
+            return first;
+        }
+        self.by_own_size = true;
+        let second = self.step_once::<R>(dt_max_s, cx, None);
+        self.by_own_size = false;
+        match second {
+            Ok(_) | Err(SystemError::Cancelled) => second,
+            Err(_) => first,
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn step_once<R: KernelRunner>(
         &mut self,
         dt_max_s: f64,
         cx: &Cx<'_>,
@@ -6629,7 +6676,10 @@ impl System {
         let mut dt_s = cap_s.min(earliest_event_s);
 
         self.unresolved = 0;
-        self.step_tracker.reset(self.budgets);
+        // A step solved again keeps counting: both solves share its budget.
+        if !self.by_own_size {
+            self.step_tracker.reset(self.budgets);
+        }
         let mut shortenings = 0_u32;
         let iterations = loop {
             if self.controller_dirty {

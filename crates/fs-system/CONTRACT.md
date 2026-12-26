@@ -2080,6 +2080,21 @@ relation allows there.
   a block with a line the rounding of the block's largest power instead,
   flat: a junction below 3.55e-15 of that power was not audited at all.
   Removed, with its accessor `last_block_rounding_w`.)
+- A step whose interface energy audit refuses is solved once more, from the
+  same start, with every block measured and audited by the rule of a block
+  with a line: each wire relative to its own size, the audit told the
+  rounding of the largest wire of its kind. Without it a block without a
+  line could be taken with 1e-12 of its largest wire left at a junction
+  whose own energy was passing through zero, and the run ended there (a
+  synchronous motor on a sprung mount beside its 40 rad/s rotor: step 5948,
+  t = 1.1894 s, -7.5202e-19 J against 2.6147e-19 J). A step that passes its
+  audit is never solved twice, so its result is unchanged. The second solve
+  is serial, whatever the number of workers, and shares the step's budgets.
+  If it fails, the first refusal is returned. A solve whose
+  `relative_tolerance` is looser than the default is not repeated: what it
+  leaves is still refused. Not covered: the audits of multirate windows and
+  of located events, and blocks solved by a fixed-point or monolithic mode,
+  whose tests are unchanged.
 - When the block is accepted, the flows on the line, `released - C effort`,
   are written to the line's inputs. The audits, the ledger, `last_input` and
   the next step's start see what crossed, not what the solve iterated on.
