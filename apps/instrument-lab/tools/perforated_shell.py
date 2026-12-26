@@ -13,9 +13,10 @@ from scipy import sparse
 from scipy.interpolate import LinearNDInterpolator
 from scipy.linalg import eigh
 
+from elastic_alloy import plate_thickness
 from elastic_attachment import arm
 from enclosed_fluid import AIR, couple_air, standing_waves, uniform_compression, wall_forms
-from radiating_surface import (Exterior, geometry, half_space_inertance, patches,
+from radiating_surface import (Exterior, components, geometry, half_space_inertance, patches,
                                radiation_loss)
 
 
@@ -208,6 +209,15 @@ def combine(paths, output, source):
                 n = len(u)-1
                 raw[offset*n+skip*width:(offset+width)*n].tofile(out)
             offset += width
+
+
+def areal_mass(source, density):
+    """Mass per area of every triangle of a shell assembly [kg/m²], by part.
+
+    density maps each material label of the table to kg/m³.
+    """
+    thickness = plate_thickness(source)
+    return {name: density[tag]*thickness(name, tri) for name, tag, _, _, tri, _ in components(source)}
 
 
 def mobile_sections(nodes, tri, dry, areal_mass):

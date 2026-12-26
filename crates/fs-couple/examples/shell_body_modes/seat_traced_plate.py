@@ -1,7 +1,7 @@
 """Put a traced, tapered plate where an assembly table has a flat stand-in.
 
     seat_traced_plate.py BASE.tsv OUTLINE.tsv OUT.tsv --depths CROWN ARCH SOLE
-                         --density KG_M3 --notches X Y [X Y ...] [--part NAME] [--edge MM]
+                         --density KG_M3 --notches X Y [X Y ...] [--part NAME] [--edge MM] [--pack LABEL]
 
 The outline table holds closed loops in millimetres (the first is the outer
 edge, the rest are cut-outs, y up from the soles). The plate keeps the nodes by which the old one
@@ -10,7 +10,7 @@ ties, the drives and every other part of the assembly stay as they were. Its
 depth runs straight between three stated ones: at the crown, over the arch
 between the legs, and at the soles. The part carries its mean depth in the
 component row and its depth at every node in the meta row
-`nodal_thickness_mm_NAME`.
+`nodal_thickness_mm_NAME`. With --pack the part gets a material label of its own.
 
 In a shell table an upright plate meets the sheet below along a line. Its real
 foot is a block as deep as the plate is there, far stiffer than the sheet, so
@@ -262,6 +262,28 @@ def refine(nodes, tri, region, points, clear):
     return np.array(nodes), np.array(tri), np.array(region)
 
 
+def hand_over(lines, sheet, nodes):
+    """Let `nodes` of a sheet follow a foot although a seam already ties them to a neighbour: at those pairs the neighbour now follows the sheet."""
+    turned = {}
+    for i, row in enumerate(lines):
+        f = row.split("\t")
+        if f[0] != "tie" or f[2] != sheet or f[1] == sheet:
+            continue
+        pairs = list(zip(*(r.split("\t")[1].split() for r in lines[i+1:i+3])))
+        stay = [q for q in pairs if int(q[1]) not in nodes]
+        if len(stay) == len(pairs):
+            continue
+        turned.setdefault(f[1], []).extend(q for q in pairs if int(q[1]) in nodes)
+        assert stay, "a whole seam under one foot"
+        lines[i:i+3] = ["\t".join((*f[:4], str(len(stay)), str(len(stay)))),
+                        "master\t"+" ".join(q[0] for q in stay), "slave\t"+" ".join(q[1] for q in stay)]
+    taken = {(r.split("\t")[2], q) for i, r in enumerate(lines) if r.startswith("tie\t") for q in lines[i+2].split("\t")[1].split()}
+    for other, pairs in turned.items():
+        assert not any((other, q[0]) in taken for q in pairs), "a seam node of three zones under a foot"
+        yield from (f"tie\t{sheet}\t{other}\t0\t{len(pairs)}\t{len(pairs)}",
+                    "master\t"+" ".join(q[1] for q in pairs), "slave\t"+" ".join(q[0] for q in pairs))
+
+
 def stand(text, part, depth, clear=.0024):
     """Give the feet of an upright plate their depth (m) on the sheets below."""
     lines = text.rstrip("\n").split("\n")
@@ -284,6 +306,7 @@ def stand(text, part, depth, clear=.0024):
         under[line] = False
         slaves = np.flatnonzero(under)
         masters = [line[np.hypot(*(foot-p[k]).T).argmin()] for k in slaves]
+        ties += hand_over(lines, below, set(slaves.tolist()))
         ties += [f"tie\t{below}\t{below}\t0\t{len(slaves)}\t{len(slaves)}",
                  "master\t"+" ".join(map(str, masters)), "slave\t"+" ".join(map(str, slaves))]
         lines[first:first+count+faces] = \
@@ -295,7 +318,18 @@ def stand(text, part, depth, clear=.0024):
     return "\n".join(lines)+"\n"
 
 
-def build(base, outline, part, depths, density, notches, edge=1.4):
+def relabel(lines, part, pack):
+    """Give one part its own material label, in its component row and in the list of packs."""
+    at = next(i for i, r in enumerate(lines) if r.startswith(f"component\t{part}\t"))
+    row = lines[at].split("\t")
+    row[2] = pack
+    lines[at] = "\t".join(row)
+    at = next(i for i, r in enumerate(lines) if r.startswith("meta\tpacks\t"))
+    lines[at] = "meta\tpacks\t"+", ".join(
+        f"{part}={pack}" if p.startswith(part+"=") else p for p in lines[at].split("\t")[2].split(", "))
+
+
+def build(base, outline, part, depths, density, notches, edge=1.4, pack=None):
     table = Assembly(base, part)
     loops = read_outline(outline)
     placed, ground, stretch = seat(loops, table.seats, notches)
@@ -325,6 +359,8 @@ def build(base, outline, part, depths, density, notches, edge=1.4):
     count = [sum(r.startswith(kind+"\t") for r in lines) for kind in ("component", "node", "tri", "tie")]
     total = next(i for i, r in enumerate(lines) if r.startswith("meta\ttotals\t"))
     lines[total] = "meta\ttotals\t%d components, %d nodes, %d triangles, %d ties" % tuple(count)
+    if pack is not None:
+        relabel(lines, part, pack)
     return "\n".join(lines)
 
 
@@ -339,8 +375,9 @@ if __name__ == "__main__":
     parser.add_argument("--notches", type=float, nargs="+", required=True,
                         help="x y pairs along the crown, mm, in the table's axes")
     parser.add_argument("--edge", type=float, default=1.4, help="mm")
+    parser.add_argument("--pack", help="material label of the part, if not the base table's")
     args = parser.parse_args()
     text = build(args.base.read_text(), args.outline, args.part, args.depths, args.density,
-                 np.array(args.notches).reshape(-1, 2), args.edge)
+                 np.array(args.notches).reshape(-1, 2), args.edge, args.pack)
     with args.output.open("x") as file:
         file.write(text)

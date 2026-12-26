@@ -124,8 +124,9 @@ modes of every window by the inertia at the window's edges and stops if one is m
 ```bash
 MKL_THREADING_LAYER=TBB OMP_NUM_THREADS=3 uv run --python 3.12 --with numpy --with scipy --with pypardiso python \
   crates/fs-couple/examples/shell_body_modes/solve_tied_shell.py solve \
-  data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-bridge-bem.tsv body.bin body-work \
+  data/instruments/geometry/cello-castelbarco-1697-shell/shell-assembly-h12.5-outline-r24-corners-bridge-bem.tsv body.bin body-work \
   --card spruce=violin-spruce-norway-viala2020-shell --card maple=violin-maple-sycamore-sonderegger2013-shell-laemmlein \
+  --card bridgemaple=maple-bridge-rodgers-masino1990-shell \
   --gas 1.2041 343.2045
 ```
 

@@ -272,22 +272,29 @@ def forms(xyz, faces, thickness, displacement, metal):
 TAPER = "nodal_thickness_mm_"
 
 
+def plate_thickness(source):
+    """Mean thickness of each triangle [m] of a part of a shell assembly, as a function of (part, triangles).
+
+    A carved or tapered part lists its depth at every node, any other part has one gauge.
+    """
+    rows = [r for r in map(str.split, source.decode().splitlines()) if r]
+    gauge = {r[1]: float(r[3]) for r in rows if r[0] == "component"}
+    tapered = {r[1].removeprefix(TAPER): np.array(r[2:], float)/1000 for r in rows
+               if r[0] == "meta" and r[1].startswith(TAPER)}
+    return lambda name, tri: (tapered[name][tri].mean(axis=1) if name in tapered
+                              else np.full(len(tri), gauge[name]))
+
+
 def substitute(wet, vectors, geometry, source, metal):
     """Recompute the generalized eigenproblem, retaining one physical air spring."""
     size = len(wet)-1
-    rows = [r for r in map(str.split,source.decode().splitlines()) if r]
-    thickness = {r[1]:float(r[3]) for r in rows if r[0]=="component"}
-    # A carved or tapered part lists its depth at every node.
-    tapered = {r[1].removeprefix(TAPER):np.array(r[2:],float)/1000 for r in rows
-               if r[0]=="meta" and r[1].startswith(TAPER)}
+    thickness = plate_thickness(source)
     plates = {}
     offset = 0
     for name, nodes, tri, _ in geometry:
         end = offset+3*size*len(nodes)
         u = vectors[offset:end].reshape(size,len(nodes),3).transpose(1,2,0)
-        depth = (tapered[name][tri].mean(axis=1) if name in tapered
-                 else np.full(len(tri),thickness[name]))
-        plates.setdefault(name.split("-")[0],[]).append((nodes[:,:3],tri,u,depth))
+        plates.setdefault(name.split("-")[0],[]).append((nodes[:,:3],tri,u,thickness(name,tri)))
         offset = end
     k,m = np.zeros((2,size,size))
     for group in plates.values():

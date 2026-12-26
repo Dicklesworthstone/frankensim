@@ -195,6 +195,64 @@ def rectangle(width, depth):
     return area, area*depth**2/12, area*width**2/12, twist, 5*area/6, 5*area/6
 
 
+def inside(outline, points):
+    """Which (u, v) points lie in a closed polygon, by the even-odd rule."""
+    a, b = outline, np.roll(outline, -1, axis=0)
+    u, v = np.asarray(points).T[:, :, None]
+    cross = (a[:, 1] > v) != (b[:, 1] > v)
+    slope = np.divide(b[:, 0]-a[:, 0], b[:, 1]-a[:, 1], out=np.zeros(len(a)), where=a[:, 1] != b[:, 1])
+    return np.sum(cross & (u < a[:, 0]+(v-a[:, 1])*slope), axis=1) % 2 == 1
+
+
+def corner_fill(wall, side, width, spacing=.0005, reach=.010):
+    """Outline (m) of the solid that fills the sharpest convex corner of a wall.
+
+    wall runs once round a closed plan and side selects the stretch that holds
+    the corner, as a function of (u, v). The solid ends at a straight face of
+    the given width that leaves equal lengths of wall on both sides: a glue
+    block in a box, a gusset in a frame, a fillet weld in a duct.
+    """
+    ends = np.vstack((wall, wall[:1]))
+    s = np.r_[0., np.cumsum(np.linalg.norm(np.diff(ends, axis=0), axis=1))]
+    n = int(np.ceil(s[-1]/spacing))
+    line = np.column_stack([np.interp(np.arange(n)*s[-1]/n, s, c) for c in ends.T])
+    k = int(round(reach/spacing))
+    before, after = line-np.roll(line, k, axis=0), np.roll(line, -k, axis=0)-line
+    area = np.sum(line[:, 0]*np.roll(line[:, 1], -1)-np.roll(line[:, 0], -1)*line[:, 1])
+    turn = np.sign(area)*np.arctan2(before[:, 0]*after[:, 1]-before[:, 1]*after[:, 0],
+                                    np.sum(before*after, axis=1))
+    tip = np.argmax(np.where(side(*line.T), turn, -np.inf))
+    for half in range(1, n//4):
+        piece = line[np.arange(tip-half, tip+half+1) % n]
+        if np.linalg.norm(piece[-1]-piece[0]) >= width:
+            return piece
+    raise ValueError("The wall has no corner of this width")
+
+
+def solid(outline):
+    """Centroid, depth direction and Frame section of a prism on a polygon (m).
+
+    The area and second moments are exact. The depth direction is the principal
+    axis with the smaller moment, as a unit (u, v). Torsion follows Saint-Venant's
+    A^4/(40 Ip), within 13 percent for an equilateral triangle and 7 for a square.
+    """
+    p = outline-outline.mean(axis=0)
+    q = np.roll(p, -1, axis=0)
+    c = p[:, 0]*q[:, 1]-q[:, 0]*p[:, 1]
+    area = c.sum()/2
+    if area == 0.:
+        raise ValueError("Invalid section outline")
+    centre = ((p+q)*c[:, None]).sum(axis=0)/(6*area)
+    second = sum(np.einsum("i,ij,ik->jk", c, a, a) for a in (p, q, p+q))/24
+    second = second/area-np.outer(centre, centre)
+    (small, large), axes = np.linalg.eigh(second)
+    if not small > 0:
+        raise ValueError("Invalid section outline")
+    area = abs(area)
+    return outline.mean(axis=0)+centre, axes[:, 0], (
+        area, area*small, area*large, area**3/(40*(small+large)), 5*area/6, 5*area/6)
+
+
 class Frame:
     """Beam graph with eccentric joints and any number of distributed host ties."""
     def __init__(self):

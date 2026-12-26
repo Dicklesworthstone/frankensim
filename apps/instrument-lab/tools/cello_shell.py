@@ -6,18 +6,24 @@ import numpy as np
 
 from cello_receiver import SHELL, C, RHO, RATE
 from modal_response import kernels, microphone, propagation, receiver, response
-from elastic_attachment import (Frame, arm, half_space, longitudinal_section as timber,
-                                rectangle, section_directions, supported_patches,
+from elastic_attachment import (Frame, arm, corner_fill, half_space, inside,
+                                longitudinal_section as timber, rectangle,
+                                section_directions, solid, supported_patches,
                                 transverse_ports)
 import perforated_shell as enclosure
 from radiating_surface import (Exterior, components, delays, geometry, half_space_inertance,
                                patches, radiation_loss)
 from enclosed_fluid import (AIR, CAVITY_LIMIT, bore_loss, couple_air, standing_waves,
                             uniform_compression, wall_forms, wall_loss)
-from elastic_alloy import substitute
+from elastic_alloy import properties, substitute
 
-TABLE = SHELL / "shell-assembly-h12.5-outline-r24-bridge-bem.tsv"
+TABLE = SHELL / "shell-assembly-h12.5-outline-r24-corners-bridge-bem.tsv"
+# The cards of the woods that the table names.
+WOODS = {"spruce": "violin-spruce-norway-viala2020-shell",
+         "maple": "violin-maple-sycamore-sonderegger2013-shell-laemmlein",
+         "bridgemaple": "maple-bridge-rodgers-masino1990-shell"}
 BLOCKS = ((1,.185,.090),(-1,.551,.085))
+CORNERS = ((1, .030), (-1, .040))  # upper and lower corner blocks, width of the inner face
 AIR_VISCOSITY = AIR.viscosity
 
 
@@ -143,8 +149,8 @@ def fittings(skins, rotation, spacing=.0125, metal=None):
     if metal is not None:
         spruce = maple = ebony = (metal.young, metal.shear, metal.density, metal.loss)
     else:
-        maple = timber("violin-maple-sycamore-sonderegger2013-shell-laemmlein")
-        spruce = timber("violin-spruce-norway-viala2020-shell")
+        maple = timber(WOODS["maple"])
+        spruce = timber(WOODS["spruce"])
         ebony = (14.1e9, maple[1], 1210., maple[3])
     frame = Frame()
     for sign, end, width in BLOCKS:
@@ -191,10 +197,19 @@ def fittings(skins, rotation, spacing=.0125, metal=None):
     return frame
 
 
-def linings(frame, rib, rotation, metal):
-    """Two strips on each inside rim, interrupted by the end blocks."""
+def corner_blocks(ribs, rib_nodes):
+    """Plan of each corner block: what the ribs enclose at its corner up to its inner face."""
+    line = ribs.reshape(-1, rib_nodes, 3).mean(axis=1)[:, [0, 2]]
+    middle = line[abs(line[:, 1]-line[:, 1].mean()) < np.ptp(line[:, 1])/4]
+    waist = middle[np.argmin(abs(middle[:, 0])), 1]
+    return [corner_fill(line, lambda x, z, s=side, half=half: (s*x > 0) & (half*(z-waist) > 0), width)
+            for half, width in CORNERS for side in (1, -1)]
+
+
+def linings(frame, rib, rotation, metal, corners=()):
+    """Two strips on each inside rim, interrupted by the end and corner blocks."""
     points, normal, area, displacement = rib
-    material = (timber("violin-spruce-norway-viala2020-shell") if metal is None
+    material = (timber(WOODS["spruce"]) if metal is None
                 else (metal.young, metal.shear, metal.density, metal.loss))
     width, depth = .0025, .016
     volume = 0.
@@ -210,11 +225,14 @@ def linings(frame, rib, rotation, metal):
             ids = np.flatnonzero(side*centre[:,0] > 0.)
             for sign, end, span in BLOCKS:
                 ids = ids[(abs(centre[ids,0]) >= span/2) | (sign*centre[ids,2] < end-.030)]
+            for outline in corners:
+                ids = ids[~inside(outline, centre[ids][:, [0, 2]])]
             # Start immediately after the wraparound gap in the contour.
             ids = np.roll(ids, -np.argmax((ids-np.roll(ids,1)) % len(edge)))
-            volume += frame.bonded_edge(centre[ids], outward[ids], edge[:, :4], ids,
-                                        (points, area, displacement), rotation,
-                                        width, depth, material)
+            for run in np.split(ids, np.flatnonzero(np.diff(ids) % len(edge) != 1)+1):
+                volume += frame.bonded_edge(centre[run], outward[run], edge[:, :4], run,
+                                            (points, area, displacement), rotation,
+                                            width, depth, material)
     return volume
 
 
@@ -226,10 +244,16 @@ def player_supports(xyz, flux):
 
 
 class Fittings:
-    """Attachment footprints, inserts and support positions for the r24 shell."""
-    def __init__(self, weights, metal, lined):
-        self.weights, self.metal, self.lined = weights, metal, lined
+    """Attachment footprints, inserts and support positions for the r24 shell.
+
+    areal_mass, kg/m² by part, lets the shell recoil from what is fastened to
+    it. Its own modes leave out the motions of the body as a whole.
+    """
+    def __init__(self, weights, metal, lined, corners=(), areal_mass=None):
+        self.weights, self.metal, self.lined, self.corners = weights, metal, lined, corners
+        self.areal_mass = areal_mass
         self.skins = {(name, sign): [] for name in ("top", "back") for sign in (1, -1)}
+        self.seats = {(name, i): [] for name in ("top", "back") for i in range(len(corners))}
 
     def collect(self, name, nodes, normals, dry):
         if self.lined and name == "rib":
@@ -243,15 +267,31 @@ class Fittings:
                     area = np.linalg.norm(normals[mask], axis=1)
                     self.skins[plate, sign].append(
                         (nodes[mask, :3], area, dry[:, mask].transpose(1, 2, 0)))
+            for i, outline in enumerate(self.corners):
+                # The plate's mesh has nodes on the ribs' line itself.
+                middle = outline.mean(axis=0)
+                mask = inside(middle+1.02*(outline-middle), nodes[:, [0, 2]])
+                if mask.any():
+                    area = np.linalg.norm(normals[mask], axis=1)
+                    self.seats[plate, i].append(
+                        (nodes[mask, :3], area, dry[:, mask].transpose(1, 2, 0)))
 
     def assemble(self, rotation, points):
         blocked = np.zeros(len(points), dtype=bool)
         for sign, end, width in BLOCKS:
             blocked |= (sign*points[:, 2] > end-.030) & (abs(points[:, 0]) < width/2)
+        for outline in self.corners:
+            blocked |= inside(outline, points[:, [0, 2]])
         frame = fittings(self.skins, rotation, metal=self.metal)
+        wood = (timber(WOODS["spruce"]) if self.metal is None else
+                (self.metal.young, self.metal.shear, self.metal.density, self.metal.loss))
+        for i, outline in enumerate(self.corners):
+            (x, z), deep, section = solid(outline)
+            ends = [frame.patch_node(self.seats[plate, i], x, z, rotation) for plate in ("top", "back")]
+            frame.member(*ends, (deep[0], 0., deep[1]), section, wood)
         displaced = [self.weights[blocked].sum()]
         if self.lined:
-            displaced.append(linings(frame, self.rib, rotation, self.metal))
+            displaced.append(linings(frame, self.rib, rotation, self.metal, self.corners))
         return frame, displaced, blocked
 
     supports = staticmethod(player_supports)
@@ -281,7 +321,11 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
     blocks = BLOCKS if elements and fixtures is None else ()
     rule = cavity_points(source, mesh.step, blocks, mesh.rib_nodes)
     if blocks:
-        fixtures = Fittings(rule[1], metal, lined)
+        ribs = next(nodes for name, nodes, _, _ in parts if name == "rib")
+        density = {tag: metal.density if metal is not None else properties(card)("density", "kg/m^3")
+                   for tag, card in WOODS.items()}
+        fixtures = Fittings(rule[1], metal, lined, corner_blocks(ribs[:, :3], mesh.rib_nodes),
+                            enclosure.areal_mass(source, density))
 
     def ports_at(name, nodes, dry, rotation):
         if name != "bridge":

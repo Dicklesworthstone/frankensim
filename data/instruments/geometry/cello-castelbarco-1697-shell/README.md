@@ -78,7 +78,7 @@ ASSUMPTION. `specimen.tsv` gives the identity and the source ids of
   drawing of the bridge that Zhang, Woodhouse and Stoppani measured
   (["Motion of the cello bridge"](https://euphonics.org/wp-content/uploads/2022/03/Ailin_IC_cellobridge.pdf),
   J. Acoust. Soc. Am. 140, 2636, 2016). Derived coordinates only, in millimetres; no image is kept.
-- **`shell-assembly-h12.5-outline-r24-bridge-bem.tsv`**: the body of the recital. It is
+- **`shell-assembly-h12.5-outline-r24-bridge-bem.tsv`**: the same body on a real bridge. It is
   `shell-assembly-h12.5-outline-r24-bem.tsv` with that bridge in place of the one mapped from the violin, seated by
   `seat_traced_plate.py`: 2,850 nodes and 5,144 triangles, 2.6 mm deep at the crown, 8 mm over the arch and 11 mm at
   the soles (makers' figures: [Wood Sound Studio](https://woodsoundstudio.com/images/setup-charts/makers-measurements-p2.pdf),
@@ -86,6 +86,14 @@ ASSUMPTION. `specimen.tsv` gives the identity and the source ids of
   stands on a rigid footprint of its own depth; before, the bridge stood on a line and the top could bend under it.
   The depth at every node is in the `nodal_thickness_mm_bridge` row. The ties, the drives and the other parts are
   unchanged.
+- **`shell-assembly-h12.5-outline-r24-corners-bridge-bem.tsv`**: the body of the recital. The ribs stand 3 mm inside
+  the edge of the plates all the way round and run into the four corners, as on a real cello. Before, they followed the
+  violin's ribs mapped through the plan and cut the corners off. The overhang is the `Overhang` row of the same maker's
+  table. The bridge is the same outline, 2.5 mm deep at the crown, 8.5 mm over the arch and 11 mm at the soles, in a maple
+  of its own (pack `maple-bridge-rodgers-masino1990-shell`, 700 kg/m3): 2,868 nodes and 5,180 triangles. The whole table has
+  20,606 nodes, 35,954 triangles and 93 ties, and its cavity holds 32.60 L before the blocks and linings are taken off.
+  The blocks that fill the corners are not in the table: `apps/instrument-lab/tools/cello_shell.py` adds them with the
+  end blocks and the linings.
 - **`cello-{C,G,D,A}.assembly`**: the `assemble-shell` options, one bridge per
   string. Their comments name the table by its earlier file name,
   `cello-h12.5-s8-v5.tsv`.
@@ -276,6 +284,9 @@ no strings, so these are checks against measured cellos, not matches.
 Check T24 reproduces `shell-assembly-h12.5-outline-r24-bridge-bem.tsv` (md5 7334c47f72111d2d60449a635a2384cb) from the
 bem table and `bridge-outline.tsv`, also on Linux x86-64. Its modes come from
 `crates/fs-couple/examples/shell_body_modes/solve_tied_shell.py`, because the native solver takes one thickness per part.
+
+Check K24 reproduces `shell-assembly-h12.5-outline-r24-corners-bridge-bem.tsv` (md5 27e73e693086d4ab9b916b487ce610e9)
+from N24's specimen with `rib_overhang_mm=3` and from `bridge-outline.tsv`, also on Linux x86-64.
 
 ## Render the D3
 

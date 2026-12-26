@@ -1,0 +1,71 @@
+frankensim.matdb-source.v1
+observation	rodgers-masino-1990-bridge	Maple for violin-family bridges as Rodgers and Masino entered it in their finite element model of bridges: density 700 kg/m3, E_L 10000, E_R 2000 MPa, G_LR 1600, G_LT 1600, G_RT 720 MPa, nu_LR 0.375 (their table 1, which also gives E_T 1200 MPa, nu 0.48 and 0.47; a shell does not use those three)	Rodgers O. E., Masino T. R. (1990), The effect of wood removal on bridge frequencies, Catgut Acoustical Society Journal 1(6), series II, table 1. The same constants are used and discussed for violin bridges by Lodetti et al. (2023), Applied Sciences 13(2):928, https://doi.org/10.3390/app13020928	Constants chosen by the authors for typical bridge maple, not a measurement of one bridge. A cello bridge of these constants, cut to the traced outline and clamped at its feet, rings at 1219, 2144 and 2655 Hz with 15.3 g, where a published maple cello bridge of 16.1 g has 1287, 2254 and 2796 Hz. Axes: 1 = L (grain, across the instrument), 2 = R (up the bridge), thickness = T, so shear_modulus_12 = G_LR, 13 = G_LT and 23 = G_RT. The band of validity is the one in which the pack is used, not a measured one.
+observation	bridge-maple-loss-carried-over	SURROGATE. Loss factors of violin-back sycamore, not of bridge maple: eta_L 0.0130 and eta_LR 0.0162 (Laemmlein et al. 2020, 30 quarter-sawn plates), eta_R 0.0240 (Alkadri et al. 2018, plate C of table 1); eta_LT and eta_RT are unknown for maple and set equal to eta_LR	The same loss factors as in the pack violin-maple-sycamore-sonderegger2013-shell-laemmlein, whose text gives the sources in full. Kelvin-Voigt values V = eta x stiffness / omega_ref with the stiffness of this card and omega_ref = 2 pi 200 rad/s (constant_loss_reference_omega); the shell reduction applies each loss factor at every mode's own frequency	No loss of bridge maple was found in print. They do not enter any frequency.
+scalar	density	rodgers-masino-1990-bridge	density	700.0	kg/m^3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	T	280	320	K
+validity	density	omega	942.477796	62831.8531	rad/s
+scalar	young_modulus_1	rodgers-masino-1990-bridge	young_modulus_1	10000000000.0	Pa	constant
+uncertainty	young_modulus_1	unstated	-	-	-	-
+validity	young_modulus_1	T	280	320	K
+validity	young_modulus_1	omega	942.477796	62831.8531	rad/s
+scalar	young_modulus_2	rodgers-masino-1990-bridge	young_modulus_2	2000000000.0	Pa	constant
+uncertainty	young_modulus_2	unstated	-	-	-	-
+validity	young_modulus_2	T	280	320	K
+validity	young_modulus_2	omega	942.477796	62831.8531	rad/s
+scalar	poisson_ratio_12	rodgers-masino-1990-bridge	poisson_ratio_12	0.375	1	constant
+uncertainty	poisson_ratio_12	unstated	-	-	-	-
+validity	poisson_ratio_12	T	280	320	K
+validity	poisson_ratio_12	omega	942.477796	62831.8531	rad/s
+scalar	shear_modulus_12	rodgers-masino-1990-bridge	shear_modulus_12	1600000000.0	Pa	constant
+uncertainty	shear_modulus_12	unstated	-	-	-	-
+validity	shear_modulus_12	T	280	320	K
+validity	shear_modulus_12	omega	942.477796	62831.8531	rad/s
+scalar	shear_modulus_13	rodgers-masino-1990-bridge	shear_modulus_13	1600000000.0	Pa	constant
+uncertainty	shear_modulus_13	unstated	-	-	-	-
+validity	shear_modulus_13	T	280	320	K
+validity	shear_modulus_13	omega	942.477796	62831.8531	rad/s
+scalar	shear_modulus_23	rodgers-masino-1990-bridge	shear_modulus_23	720000000.0	Pa	constant
+uncertainty	shear_modulus_23	unstated	-	-	-	-
+validity	shear_modulus_23	T	280	320	K
+validity	shear_modulus_23	omega	942.477796	62831.8531	rad/s
+scalar	plane_stress_viscosity_11	bridge-maple-loss-carried-over	plane_stress_viscosity_11	106444.464	Pa*s	constant
+uncertainty	plane_stress_viscosity_11	unstated	-	-	-	-
+validity	plane_stress_viscosity_11	T	280	320	K
+validity	plane_stress_viscosity_11	omega	942.477796	62831.8531	rad/s
+scalar	plane_stress_viscosity_22	bridge-maple-loss-carried-over	plane_stress_viscosity_22	39302.5712	Pa*s	constant
+uncertainty	plane_stress_viscosity_22	unstated	-	-	-	-
+validity	plane_stress_viscosity_22	T	280	320	K
+validity	plane_stress_viscosity_22	omega	942.477796	62831.8531	rad/s
+scalar	plane_stress_viscosity_66	bridge-maple-loss-carried-over	plane_stress_viscosity_66	20626.4806	Pa*s	constant
+uncertainty	plane_stress_viscosity_66	unstated	-	-	-	-
+validity	plane_stress_viscosity_66	T	280	320	K
+validity	plane_stress_viscosity_66	omega	942.477796	62831.8531	rad/s
+scalar	plane_stress_viscosity_12	bridge-maple-loss-carried-over	plane_stress_viscosity_12	10847.2159	Pa*s	constant
+uncertainty	plane_stress_viscosity_12	unstated	-	-	-	-
+validity	plane_stress_viscosity_12	T	280	320	K
+validity	plane_stress_viscosity_12	omega	942.477796	62831.8531	rad/s
+scalar	plane_stress_viscosity_16	bridge-maple-loss-carried-over	plane_stress_viscosity_16	0	Pa*s	constant
+uncertainty	plane_stress_viscosity_16	unstated	-	-	-	-
+validity	plane_stress_viscosity_16	T	280	320	K
+validity	plane_stress_viscosity_16	omega	942.477796	62831.8531	rad/s
+scalar	plane_stress_viscosity_26	bridge-maple-loss-carried-over	plane_stress_viscosity_26	0	Pa*s	constant
+uncertainty	plane_stress_viscosity_26	unstated	-	-	-	-
+validity	plane_stress_viscosity_26	T	280	320	K
+validity	plane_stress_viscosity_26	omega	942.477796	62831.8531	rad/s
+scalar	transverse_shear_viscosity_13	bridge-maple-loss-carried-over	transverse_shear_viscosity_13	20626.4806	Pa*s	constant
+uncertainty	transverse_shear_viscosity_13	unstated	-	-	-	-
+validity	transverse_shear_viscosity_13	T	280	320	K
+validity	transverse_shear_viscosity_13	omega	942.477796	62831.8531	rad/s
+scalar	transverse_shear_viscosity_23	bridge-maple-loss-carried-over	transverse_shear_viscosity_23	9281.91628	Pa*s	constant
+uncertainty	transverse_shear_viscosity_23	unstated	-	-	-	-
+validity	transverse_shear_viscosity_23	T	280	320	K
+validity	transverse_shear_viscosity_23	omega	942.477796	62831.8531	rad/s
+scalar	transverse_shear_viscosity_13_23	bridge-maple-loss-carried-over	transverse_shear_viscosity_13_23	0	Pa*s	constant
+uncertainty	transverse_shear_viscosity_13_23	unstated	-	-	-	-
+validity	transverse_shear_viscosity_13_23	T	280	320	K
+validity	transverse_shear_viscosity_13_23	omega	942.477796	62831.8531	rad/s
+scalar	constant_loss_reference_omega	bridge-maple-loss-carried-over	constant_loss_reference_omega	1256.63706	rad/s	constant
+uncertainty	constant_loss_reference_omega	unstated	-	-	-	-
+validity	constant_loss_reference_omega	T	280	320	K
+validity	constant_loss_reference_omega	omega	942.477796	62831.8531	rad/s

@@ -59,6 +59,11 @@ ZSTEP = dict(top=float(opts.get("zone_step_top_mm", "0.2")), back=float(opts.get
 # instrument=viola is the cello's string and centre-drive rule (C and A outer strings, centre drive 2 mm below the mean string
 # contact height) for a specimen made by cello_specimen.py instrument=viola; it keeps the chinrest in `omitted` and adds a viola
 # `specimen` row.
+# rib_overhang_mm is the width of plate that a maker leaves beyond the outer face of the ribs. Without it the rib line is the CT ring stretched with the plates, so a cello
+# gets a violin's overhang at a cello's scale and ribs that pass inside the corners. With it the ribs follow the plates' own edge at that distance and run out into the
+# corners, where a circle of rib_corner_mm (midsurface) joins the two walls: the shell owner refuses neighbouring facets that turn by more than 25.8 degrees.
+RIB_OVERHANG = float(opts["rib_overhang_mm"]) if "rib_overhang_mm" in opts else None
+RIB_CORNER = float(opts.get("rib_corner_mm", "12"))
 INSTRUMENT = opts.get("instrument", "violin")
 if INSTRUMENT not in ("violin", "cello", "bass", "viola"):
     raise SystemExit("instrument must be violin, cello, bass or viola")
@@ -130,6 +135,28 @@ def smooth_closed(P, k):
     for _ in range(k):
         P = 0.25 * np.roll(P, 1, 0) + 0.5 * P + 0.25 * np.roll(P, -1, 0)
     return P
+
+
+def wall_line(first, second, inset, corner):
+    """Closed line at a constant distance inside the middle of two nearly equal closed outlines, its outward corners rounded to a radius: the path of a disc of radius
+    `corner` rolled along the inside of that edge. A corner sharper than the disc gets the disc's own arc."""
+    d = inset + corner
+    P = resample_closed(first if poly_area(first) > 0 else first[::-1], 0.25)
+    P = 0.5 * (P + np.vstack([second[((Q[:, None] - second[None]) ** 2).sum(2).argmin(1)] for Q in np.array_split(P, 32)]))
+    P = resample_closed(smooth_closed(P, 40), 0.25)
+    t = np.roll(P, -2, 0) - np.roll(P, 2, 0)
+    normal = np.c_[-t[:, 1], t[:, 0]] / np.hypot(*t.T)[:, None]
+    centre = P + d * normal
+    reach = np.concatenate([np.sqrt(((Q[:, None] - P[None]) ** 2).sum(2).min(1)) for Q in np.array_split(centre, 32)])
+    ok = np.flatnonzero(reach >= d - 0.05)
+    line = []
+    for i, j in zip(ok, np.roll(ok, -1)):
+        line.append(centre[i] - corner * normal[i])
+        a, b = (math.atan2(-normal[k][1], -normal[k][0]) for k in (i, j))
+        turn = (b - a + math.pi) % (2 * math.pi) - math.pi
+        steps = int(abs(turn) / 0.02)
+        line += [0.5 * (centre[i] + centre[j]) + corner * np.array([math.cos(a + turn * s / steps), math.sin(a + turn * s / steps)]) for s in range(1, steps)]
+    return np.array(line)
 
 
 def poly_area(P):
@@ -878,6 +905,14 @@ def main():
     n_in, sgn, ring_raw = best
     meta("rib_ring", "rib midsurface radius = mean of the section's r_min and r_max (ribs-sections.tsv) at each 2 degrees (3-point mean over theta), angle measured with sign %+d for z; %d of %d points lie inside the top outline" % (sgn, n_in, len(ring_raw)))
     ring = resample_closed(to_plan(ring_raw), EDGE * H)
+    if RIB_OVERHANG is not None:
+        t_wall = float(np.percentile(rs[:, 8], 10))
+        first = ring[0]
+        ring = resample_closed(wall_line(top_outline, resample_closed(back_outline, 0.25), RIB_OVERHANG + 0.5 * t_wall, RIB_CORNER), EDGE * H)
+        if poly_area(ring) * poly_area(ring_raw) < 0:
+            ring = ring[::-1]
+        ring = np.roll(ring, -int(np.argmin(np.hypot(*(ring - first).T))), 0)
+        meta("rib_line", "the ribs' midsurface lies %.2f mm (overhang) + %.2f mm (half the wall) inside the middle of the two plates' edges all round, in place of the stretched CT ring; its outward corners have radius %.1f mm (midsurface)" % (RIB_OVERHANG, 0.5 * t_wall, RIB_CORNER))
     # overhang: the plate outline beyond the rib midsurface
     fine_t, fine_b = resample_closed(top_outline, 0.5), resample_closed(back_outline, 0.5)
 

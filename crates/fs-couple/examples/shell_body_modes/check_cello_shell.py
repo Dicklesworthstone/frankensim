@@ -10,12 +10,15 @@
      solver's raster the conductance run read) and their computed conductance, and neck=bem gives
      shell-assembly-h12.5-outline-r24-bem.tsv (x86-64 Linux);
   T24 seat_traced_plate.py seats the traced bridge of bridge-outline.tsv on N24's bem table and gives
-     shell-assembly-h12.5-outline-r24-bridge-bem.tsv, the body of the recital (x86-64 Linux);
+     shell-assembly-h12.5-outline-r24-bridge-bem.tsv, the recital's body until 2026-12-26 (x86-64 Linux);
+  K24 N24's specimen with rib_overhang_mm=3, the ribs 3 mm inside the plates' edge and into the corners, then seat_traced_plate.py
+     with a bridge of its own maple, gives shell-assembly-h12.5-outline-r24-corners-bridge-bem.tsv, the body of the recital
+     (x86-64 Linux);
   E  cello_shell_card.py with the directory's assemble-shell output leaves cello-shell-D3.material-strings unchanged
      (its body and cavity records are the table's);
   A  gen_violin_shell_assembly.py with no cello option still gives il Cannone's shell-assembly-h6.tsv.
-The two tables reproduce only on the architecture that made them: with the same numpy 2.5.4 and triangle 20250106 the
-triangulation differs between x86-64 Linux and arm64 macOS. The cello tables were made on x86-64 Linux, so B, B24, N24's tables and T24 run there;
+The tables reproduce only on the architecture that made them: with the same numpy 2.5.4 and triangle 20250106 the
+triangulation differs between x86-64 Linux and arm64 macOS. The cello tables were made on x86-64 Linux, so B, B24, N24's tables, T24 and K24 run there;
 il Cannone's h6 table was made on arm64 macOS, so A runs there; elsewhere each is reported as skipped. C and E run anywhere.
 assemble-shell needs the material_strings binary; its output for the D assembly is kept as assemble-shell-D.txt and is
 used here only as E's input.
@@ -36,6 +39,9 @@ BEM_FLAGS = [f if f != "neck=ellipse" else "neck=bem" for f in LIVE_FLAGS]
 # depths at the crown, over the arch and at the soles [mm]; density of the plates' maple [kg/m3]; string notches x y [mm]
 TRACED_BRIDGE = ["--depths", "2.6", "8", "11", "--density", "665.1", "--notches",
                  "-23.5", "-111.25", "-7.833", "-112.75", "7.833", "-112", "23.5", "-107.5"]
+# The same on ribs that run into the corners; the bridge has a card of its own, 700 kg/m3, and stands .5 mm deeper over the arch
+CORNER_FLAGS = [*BEM_FLAGS, "rib_overhang_mm=3"]
+CORNER_BRIDGE = ["--depths", "2.5", "8.5", "11", "--density", "700", "--pack", "bridgemaple", *TRACED_BRIDGE[TRACED_BRIDGE.index("--notches"):]]
 # the raster crates/fs-bem/examples/fhole_conductance.rs read for top-plate-fhole-conductance-outline-r24.tsv (cello_fhole_walls.py's solver grid)
 SOLVER_RASTER_MD5 = "1baa279f3fe34d5c89686ac0445f34ac"
 WORK = Path(sys.argv[1])
@@ -103,8 +109,13 @@ if LINUX_X86:
     run(HERE / "seat_traced_plate.py", WORK / "shell-assembly-h12.5-outline-r24-bem.tsv", DATA / "bridge-outline.tsv",
         WORK / "shell-assembly-h12.5-outline-r24-bridge-bem.tsv", *TRACED_BRIDGE)
     same("T24 table", WORK / "shell-assembly-h12.5-outline-r24-bridge-bem.tsv", DATA / "shell-assembly-h12.5-outline-r24-bridge-bem.tsv")
+    # K24: the same body with the ribs on a constant overhang, and that bridge in its own maple
+    run(HERE / "gen_violin_shell_assembly.py", WORK / "outline-specimen", WORK / "corners-bem.tsv", *CORNER_FLAGS)
+    run(HERE / "seat_traced_plate.py", WORK / "corners-bem.tsv", DATA / "bridge-outline.tsv",
+        WORK / "shell-assembly-h12.5-outline-r24-corners-bridge-bem.tsv", *CORNER_BRIDGE)
+    same("K24 table", WORK / "shell-assembly-h12.5-outline-r24-corners-bridge-bem.tsv", DATA / "shell-assembly-h12.5-outline-r24-corners-bridge-bem.tsv")
 else:
-    print("SKIP N24 and T24 tables: made on x86-64 Linux, this is %s %s" % MACHINE)
+    print("SKIP N24, T24 and K24 tables: made on x86-64 Linux, this is %s %s" % MACHINE)
 # E: the D3 card's table-derived records
 run(HERE / "cello_shell_card.py", DATA / "cello-shell-D3.material-strings", DATA / "assemble-shell-D.txt", WORK / "cello-shell-D3.material-strings")
 same("E card", WORK / "cello-shell-D3.material-strings", DATA / "cello-shell-D3.material-strings")
