@@ -134,9 +134,15 @@ function start(){
   audio.play().catch(e=>{if(e.name!=="AbortError"&&mine===edition)fail(e);});
 }
 const words=(m:Moment)=>m.instead?.[pick("model").value]??m.text;
+/** The speed that stood before a moment brought its own, or 0. It returns when the moment ends or is left. */
+let own=0;
+function giveBack(){
+  const n=own,go=slowRun;own=0;if(!n||n===divisor)return;
+  setSpeed(n);if(go){if(n===1)slowRun=false;start();}
+}
 /** One of the moments: its view, its speed, its place, and the words over the picture. It stops at its end. */
 function visit(m:Moment){
-  stop();loop=false;press(btn("loop"),false);change(m.view);setSpeed(m.speed);seekTo(Math.round(m.at*RATE),true);
+  stop();loop=false;press(btn("loop"),false);change(m.view);own||=divisor;setSpeed(m.speed);seekTo(Math.round(m.at*RATE),true);
   put("hint",words(m));pick("guide").value=String(MOMENTS.indexOf(m));btn("again").hidden=false;
   leadTo=Math.round(m.end*RATE);start();
   const {top,bottom}=el("scene").getBoundingClientRect();
@@ -360,10 +366,10 @@ function draw(ms:number){
   }else if(divisor>1&&slowRun){
     cursor=slowFrom+(ms-slowAt)/1000*RATE/divisor;
     const end=loop?PHRASES[phrase]!.end*RATE:leadTo>=0?leadTo:total()-1;
-    if(cursor>=end){if(loop)seekTo(PHRASES[phrase]!.at*RATE);else{cursor=end;leadTo=-1;slowRun=false;showPlay();}}
+    if(cursor>=end){if(loop)seekTo(PHRASES[phrase]!.at*RATE);else{cursor=end;leadTo=-1;slowRun=false;showPlay();giveBack();}}
   }else if(playing()&&!audio.seeking){
     cursor=audio.currentTime*RATE;
-    if(leadTo>=0&&cursor>=leadTo){const at=leadTo;seekTo(at,true);}
+    if(leadTo>=0&&cursor>=leadTo){const at=leadTo;seekTo(at,true);giveBack();}
     else if(loop&&cursor>=PHRASES[phrase]!.end*RATE)seekTo(PHRASES[phrase]!.at*RATE);
   }
   const strobe=playsLive?live!.moving:playing(),redraw=scene?.needsDraw()&&!flat(view);
@@ -511,16 +517,16 @@ function wire(){
   btn("moment").onclick=()=>{const p=pages();if(!p||!limb(view))return;const at=MOMENT[view].find(p,cursor/RATE);if(at!==undefined){stop();seekTo(Math.round(at*RATE),true);}};
   box("compare").onchange=()=>{refresh();if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);};
   btn("expand").onclick=()=>press(btn("expand"),document.querySelector("main")!.classList.toggle("large"));
-  btn("begin").onclick=btn("play").onclick=()=>{if(playsLive){leaveLive();start();}else if(playing()||slowRun)stop();else start();};
+  btn("begin").onclick=btn("play").onclick=()=>{if(playsLive){leaveLive();start();}else if(playing()||slowRun)stop();else{if(leadTo<0)giveBack();start();}};
   audio.onplay=audio.onpause=()=>{showPlay();refresh();};
   audio.onended=()=>seekTo(0,true);
-  box("seek").oninput=()=>{loop=false;press(btn("loop"),false);seekTo(box("seek").valueAsNumber);};
+  box("seek").oninput=()=>{loop=false;press(btn("loop"),false);seekTo(box("seek").valueAsNumber);giveBack();};
   for(const [i,q] of PHRASES.entries())pick("cue").add(new Option(`${clock(q.at)}  ${q.name}`,String(i)));
-  pick("cue").onchange=()=>{phrase=pick("cue").selectedIndex;seekTo(PHRASES[phrase]!.at*RATE);};
+  pick("cue").onchange=()=>{phrase=pick("cue").selectedIndex;seekTo(PHRASES[phrase]!.at*RATE);giveBack();};
   for(const [i,m] of MOMENTS.entries())pick("guide").add(new Option(m.name,String(i)));
   pick("guide").onchange=btn("again").onclick=()=>{const m=MOMENTS[Number(pick("guide").value||-1)];if(m)visit(m);};
-  btn("loop").onclick=()=>{loop=!loop;press(btn("loop"),loop);const q=PHRASES[phrase]!;if(loop&&(cursor<q.at*RATE||cursor>q.end*RATE))seekTo(q.at*RATE);};
-  pick("speed").onchange=()=>{const n=Number(pick("speed").value),go=playing()||slowRun;setSpeed(n);if(go){if(n===1)slowRun=false;start();}};
+  btn("loop").onclick=()=>{loop=!loop;press(btn("loop"),loop);const q=PHRASES[phrase]!;if(loop&&(cursor<q.at*RATE||cursor>q.end*RATE))seekTo(q.at*RATE);giveBack();};
+  pick("speed").onchange=()=>{const n=Number(pick("speed").value),go=playing()||slowRun;own=0;setSpeed(n);if(go){if(n===1)slowRun=false;start();}};
   const step=(n:number)=>seekTo(Math.round(cursor)+n,true);
   btn("minus").onclick=()=>step(-1);btn("plus").onclick=()=>step(1);
   const jump=(find:Promise<number|undefined>)=>{const mine=edition;find.then(n=>{if(n!==undefined&&mine===edition)seekTo(n,true);}).catch(fail);};
