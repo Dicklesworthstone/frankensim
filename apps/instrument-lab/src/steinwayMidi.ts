@@ -44,7 +44,7 @@ export function pianoInput(invite:()=>void){
           const speed=midiVelocityToMS(g.velocity*127)*strength;
           const legato=gestures.legato(g.channel);
           keys.press(ch+g.note,g.note,speed===0,speed,legato);
-          show(note+(speed===0?"silent":(legato?"legato ":"touch ")+percent(speed/4.5)));
+          show(note+(speed===0?"silent":(legato?"legato ":"touch ")+speed.toFixed(2)+" m/s"));
           break;
         }
         case "release":

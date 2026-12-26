@@ -2,7 +2,8 @@
 // parse Rust scales, run WASM, or simulate piano physics.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createPianoEngine } from '../public/live/piano/engine-factory.js';
+import { createPianoEngine, effortForHammer } from '../public/live/piano/engine-factory.js';
+import { HAMMER_MAX_M_S, midiVelocityToMS } from '../public/live/piano/client.js';
 
 function recording() {
   const calls = [];
@@ -499,4 +500,49 @@ test('a supplied soundboard keeps its exact bytes across native preparation and 
   assert.equal(calls.length, before);
   Engine.withBoard = () => { throw new Error('not a live-piano board file'); };
   assert.throws(() => createPianoEngine(Engine, 48000, { boardBytes: whole }), /not a live-piano board/);
+});
+
+test('a spaced pair takes the voiced felt and per-key dampers, and an older binary refuses them aloud', () => {
+  const receiversM = [1.82, 0.17, 0.53, 1.82, 0.75, 0.53];
+  const damperSpecification = 'frankensim-piano-dampers-v1\npad,69,0.20,0.24,0.7\nfree,100\n';
+  const board = new Uint8Array([8, 9]);
+  const { Engine, calls } = recording();
+  Engine.spaced = (...args) => { calls.push(['spaced', ...args]); return { kind: 'spaced' }; };
+  assert.equal(createPianoEngine(Engine, 48000, { receiversM, publishedFelt: true, scaleCsv: scale }, board).kind, 'spaced');
+  assert.deepEqual(calls.at(-1).slice(9), [true, scale, false, undefined]);
+  for (const options of [{ voicedFelt: true }, { damperSpecification }]) {
+    assert.throws(() => createPianoEngine(Engine, 48000, { receiversM, ...options }, board), /newer piano WASM/);
+  }
+  assert.equal(calls.length, 1);
+  Engine.supportsVoicedFelt = () => true;
+  createPianoEngine(Engine, 48000, { receiversM, voicedFelt: true, damperSpecification, scaleCsv: scale }, board);
+  assert.deepEqual(calls.at(-1).slice(9), [false, scale, true, damperSpecification]);
+  for (const options of [{ voicedFelt: 1 }, { damperSpecification: 7 }]) {
+    assert.throws(() => createPianoEngine(Engine, 48000, { receiversM, ...options }, board), TypeError);
+  }
+  assert.throws(() => createPianoEngine(Engine, 48000, { voicedFelt: true }), /paired receiver/);
+});
+
+test('a MIDI velocity asks for the hammer speed of the published curve', () => {
+  // Goebl and Bresin's v = 2^((n-52)/25), then 1.10 (v - .24) at the strings.
+  assert.equal(midiVelocityToMS(0), 0);
+  assert.ok(Math.abs(midiVelocityToMS(52) - 1.1 * 0.76) < 1e-12);
+  assert.ok(Math.abs(midiVelocityToMS(77) - 1.1 * 1.76) < 1e-12);
+  assert.equal(midiVelocityToMS(127), HAMMER_MAX_M_S);
+  let softer = 0;
+  for (let n = 1; n < 125; n++) {
+    const speed = midiVelocityToMS(n);
+    assert.ok(speed > softer && speed < HAMMER_MAX_M_S, `velocity ${n}`);
+    softer = speed;
+  }
+});
+
+test('an engine without strikeKey is asked for the effort that gives the wanted blow', () => {
+  // Hammer speeds the published engine without strikeKey gave, middle finger on C4.
+  for (const [effort, hammer] of [[0.05, 0.744], [0.5, 1.43], [1.3, 2.485], [2.6, 3.919], [4.5, 5.709]])
+    assert.ok(Math.abs(effortForHammer(hammer) - effort) < 0.04 * effort + 0.02, `${hammer} m/s`);
+  // Nearer the balance rail the same finger turns the key faster: less effort.
+  assert.ok(effortForHammer(1.31, 77) < effortForHammer(1.31, 22));
+  assert.equal(effortForHammer(0.1), 0.001);
+  assert.equal(effortForHammer(8), 4.5);
 });

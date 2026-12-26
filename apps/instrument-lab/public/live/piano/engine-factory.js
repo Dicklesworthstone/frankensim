@@ -22,6 +22,18 @@ export function suppliedBoard(options) {
   return bytes;
 }
 
+/** The controller effort whose press throws the hammer at this speed [m/s], for an engine that has
+ * no strikeKey. It is that engine's own finger and lever solved forwards and read back: with the
+ * middle finger on C4, 39 mm behind the front edge, 0.74, 1.43, 2.49, 3.92 and 5.71 m/s come from
+ * efforts 0.05, 0.5, 1.3, 2.6 and 4.5. A finger that lands nearer the balance rail, 246 mm behind
+ * the edge, turns the key faster in proportion. From 1.3 to 4 m/s, nine of ten presses over all
+ * keys and fingers come within 13 % (1.2 dB) of the wanted speed. The scale ends near 0.65 m/s. */
+export function effortForHammer(hammerMS, stationMm = 39) {
+  const wanted = (hammerMS * (246 - stationMm)) / (246 - 39);
+  const commanded = 0.034 + (0.0404 + 0.00415 * wanted) * wanted;
+  return Math.max(0.001, Math.min(4.5, (4.5 * (100 * commanded - 6.25)) / 33.75));
+}
+
 export function createPianoEngine(Engine, sampleRate, options = {}, bytes = null) {
   bytes = suppliedBoard(options) ?? bytes;
   const substeps = options.substeps === undefined ? 1 : Number(options.substeps);
@@ -42,13 +54,19 @@ export function createPianoEngine(Engine, sampleRate, options = {}, bytes = null
     budget(options.maxDynamicModes, 'maxDynamicModes'), Number(options.fullScalePa) || 0];
   const coords = Number(options.boardCoordinates) || 0;
   if (options.receiversM !== undefined) {
-    const { receiversM, scaleCsv, publishedFelt, ...rest } = options;
+    const { receiversM, scaleCsv, publishedFelt, voicedFelt, damperSpecification, ...rest } = options;
     if (substeps !== 1 || hasPreparation(rest))
       throw new RangeError('paired piano output needs a single-rate board and standard atmosphere and materials');
     if (!Array.isArray(receiversM) || receiversM.length !== 6 ||
         !Array.from(receiversM).every(Number.isFinite) ||
-        (publishedFelt !== undefined && typeof publishedFelt !== 'boolean'))
-      throw new TypeError('expected two receiver positions in metres and an optional felt switch');
+        (publishedFelt !== undefined && typeof publishedFelt !== 'boolean') ||
+        (voicedFelt !== undefined && typeof voicedFelt !== 'boolean') ||
+        (damperSpecification !== undefined && typeof damperSpecification !== 'string'))
+      throw new TypeError('expected two receiver positions in metres, optional felt switches and damper text');
+    // An older binary would ignore the last two arguments without a word.
+    if ((voicedFelt || damperSpecification !== undefined) &&
+        (typeof Engine.supportsVoicedFelt !== 'function' || !Engine.supportsVoicedFelt()))
+      throw new Error('voicedFelt and damperSpecification need a newer piano WASM for paired output');
     if (scaleCsv !== undefined && (typeof scaleCsv !== 'string' || !scaleCsv.trim()
         || new TextEncoder().encode(scaleCsv).length > 256 * 1024))
       throw new RangeError('scaleCsv requires nonempty text of at most 256 KiB');
@@ -60,7 +78,8 @@ export function createPianoEngine(Engine, sampleRate, options = {}, bytes = null
     if (typeof Engine.spaced !== 'function')
       throw new Error('the selected piano WASM does not support two receivers');
     const engine = Engine.spaced(sampleRate, bytes ?? new Uint8Array(), bytes || coords === 32 ? 0 : coords,
-      ...limits, band, new Float64Array(receiversM), publishedFelt ?? false, scaleCsv ?? '');
+      ...limits, band, new Float64Array(receiversM), publishedFelt ?? false, scaleCsv ?? '',
+      voicedFelt ?? false, damperSpecification);
     const field = options.fieldBytes;
     if (field !== undefined) {
       try {
@@ -85,6 +104,8 @@ export function createPianoEngine(Engine, sampleRate, options = {}, bytes = null
     throw new RangeError('fieldBytes requires paired receivers');
   if (options.publishedFelt !== undefined)
     throw new RangeError('publishedFelt requires the paired receiver constructor');
+  if (options.voicedFelt !== undefined)
+    throw new RangeError('voicedFelt requires the paired receiver constructor');
   if (options.silentBankHz !== undefined) {
     const hz = options.silentBankHz;
     if (!Number.isFinite(hz) || hz < 0 || hz > 600) {

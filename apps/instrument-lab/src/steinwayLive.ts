@@ -1,6 +1,6 @@
 // Each live attack drives one digit through let-off. Never borrow a
 // recital gesture or project the small board onto the recital basis.
-import {LivePianoClient,type PianoSnapshot,type PianoArticulation,type PianoTouch} from "./live/pianoClient";
+import {LivePianoClient,midiVelocityToMS,type PianoSnapshot,type PianoArticulation,type PianoTouch} from "./live/pianoClient";
 import type {PianoInput} from "./steinwayMidi";
 import {output} from "./steinwayAudio";
 import concertScale from "../engine-piano/data/model-d-concert.csv?raw";
@@ -31,7 +31,7 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
   const host=byId("keyboard");
   const events=new AbortController(),{signal}=events;
   host.innerHTML=`<div class="choices">
-    <label>Touch <input aria-label="Touch strength" id="hammer" type="range" min="0.1" max="4.5" step="0.1" value="2.6"><output id="speedMS">58%</output></label>
+    <label>Touch <input aria-label="Touch strength" id="hammer" type="range" min="20" max="112" step="1" value="65"><output id="speedMS">1.31 m/s</output></label>
     <label hidden>Finger <select id="digit"><option value="0" selected>Auto</option><option value="1">Thumb</option><option value="2">Index</option><option value="3">Middle</option><option value="4">Ring</option><option value="5">Little</option></select></label>
     <label hidden>Articulation <select id="articulation"><option value="natural">Natural</option><option value="legato">Legato</option><option value="detached">Detached</option></select></label>
     <button id="silent" aria-pressed="false">Silent key</button>
@@ -125,7 +125,10 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     }
     if(enabled)byId("switches").append(scrub,follow);
   }
-  speed.oninput=()=>write("speedMS",Math.round(Number(speed.value)*100/4.5)+"%");
+  // The slider runs over MIDI velocities, so a step sounds alike anywhere
+  // on it. It starts at the median blow of the recital, 1.3 m/s.
+  const touch=()=>midiVelocityToMS(Number(speed.value));
+  speed.oninput=()=>write("speedMS",touch().toFixed(2)+" m/s");
   const quiet=byId("silent");
   const silent=()=>quiet.getAttribute("aria-pressed")==="true";
   quiet.onclick=()=>quiet.setAttribute("aria-pressed",String(!silent()));
@@ -156,10 +159,10 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
     const attack=client.info.articulation&&!silent?style:"natural";
     strokes.set(note,attack);
     if(silent)client.silentKeyDown(note);
-    else if(client.info.fingerAction)client.pressKey(note,finger,v,attack);
+    else if(client.info.fingerAction)client.strikeKey(note,finger,v,attack);
     else client.noteOn(note,v);
   }
-  function down(id:string,note:number,silent=false,v=Number(speed.value),repeat=false,legato=false){
+  function down(id:string,note:number,silent=false,v=touch(),repeat=false,legato=false){
     if(!keys.has(note))return;
     if(pressed.get(id)!==note)up(id);
     if(ctx.state==="suspended")void ctx.resume().catch(error);

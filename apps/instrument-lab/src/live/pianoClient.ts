@@ -15,12 +15,20 @@
 
 import { LIVE_BASE_URL, LiveRefusal, createLiveSink, type LiveSink } from './liveAudio';
 
-/** MIDI velocity 127 maps to this hammer speed. Linear and uncalibrated (blocks/impact_strings/midi.rs). */
-export const MIDI_MAX_VELOCITY_M_S = 4.5;
+/** The fastest blow the engine takes. MIDI velocities from 125 up reach it. */
+export const HAMMER_MAX_M_S = 8;
 
-/** The reference's uncalibrated linear MIDI-velocity -> hammer-speed map. */
+/** MIDI velocity n -> hammer speed at the strings, the recital's own map (at_string in
+ * tools/steinway_player.py, op58.md). Computer-monitored grands report v = 2^((n-52)/25) m/s
+ * (Goebl and Bresin, J. Acoust. Soc. Am. 114, 2273 (2003), note 11). The peak levels that two
+ * grands made at each n (their figure 7a) put the hammer at 1.10 (v - .24) at the strings. Their
+ * quietest note lies near .35 m/s. Below it the last ratio is kept. */
 export function midiVelocityToMS(velocity: number): number {
-  return (MIDI_MAX_VELOCITY_M_S * Math.max(0, Math.min(127, velocity))) / 127;
+  if (!(velocity > 0)) return 0;
+  const reported = 2 ** ((Math.min(127, velocity) - 52) / 25);
+  const quietest = 0.35;
+  return Math.min(HAMMER_MAX_M_S, reported > quietest ? 1.1 * (reported - 0.24)
+    : (reported * 1.1 * (quietest - 0.24)) / quietest);
 }
 
 /** Exactly what the live model contains; produced by the engine itself. */
@@ -375,6 +383,9 @@ export interface LivePianoOptions extends PianoEngineOptions {
   fieldBytes?: ArrayBuffer;
   /** Select the RT-0425 contact card on a spaced pair. */
   publishedFelt?: boolean;
+  /** Or the felt measured on voiced concert hammers. Needs a spaced pair and
+   * a binary that names it; not together with publishedFelt. */
+  voicedFelt?: boolean;
   /** A studio may offer its embedded mono piano on an older binary.
    * Missing outputChannels then identifies the unprepared fallback. */
   allowEmbeddedFallback?: boolean;
@@ -616,7 +627,13 @@ export class LivePianoClient {
     else this.send('pressKey', midi, digit, effort, style === 'legato' ? 1 : 2);
   }
 
-  /** Strike with a MIDI velocity through the reference's uncalibrated linear map (127 -> 4.5 m/s). */
+  /** The same press by a player who has practised it: the contraction is the one that throws the
+   * hammer at this speed in m/s, (0, 8]. The reply's touch reports the speed that was reached. */
+  strikeKey(midi: number, digit: number, hammerMS: number, style: PianoArticulation = 'natural'): void {
+    this.send('strikeKey', midi, digit, hammerMS, style === 'natural' ? 0 : style === 'legato' ? 1 : 2);
+  }
+
+  /** Strike with a MIDI velocity through the published velocity curve (midiVelocityToMS). */
   noteOnMidi(midi: number, velocity: number): void {
     if (velocity > 0) this.send('noteOn', midi, midiVelocityToMS(velocity));
     else this.send('noteOff', midi);

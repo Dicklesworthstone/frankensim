@@ -22,6 +22,7 @@
 //   {type:'cmd', name, args?, id?}
 //       noteOn(midi, speedMS)   post-escapement hammer velocity in m/s, (0, 8]
 //       pressKey(midi, digit, effort)   independent finger, controller effort (0, 4.5]
+//       strikeKey(midi, digit, speedMS, kind)   the same press, with the hammer speed it gives, (0, 8]
 //       noteOff(midi, releaseVelocity?)  optional MIDI 1..127, 0 means unspecified
 //       silentKeyDown(midi)     hold a key down without a strike: its strings ring along
 //       sustain(value)          pedal travel 0..1
@@ -48,7 +49,7 @@
 //   {type:'error', code:'refused'|'engine'|'worker_error', message, id?, command?}
 import init, { PianoEngine } from './engine.js';
 import { KEYBOARD_BOARD, fetchBoard, liveLimit } from './boards.js';
-import { createPianoEngine, suppliedBoard } from './engine-factory.js';
+import { createPianoEngine, effortForHammer, suppliedBoard } from './engine-factory.js';
 
 const CHUNK = 128;
 
@@ -273,23 +274,29 @@ function command(message) {
       else forget(key);
       break;
     }
+    case 'strikeKey':
     case 'pressKey': {
       if (!info.fingerAction) {
         fail('this engine accepts direct strikes only', { id, command: name, code: 'refused' });
         break;
       }
-      const [midi, digit, effort] = args.map(Number);
+      const [midi, digit, wanted] = args.map(Number);
+      const blow = name === 'strikeKey', most = blow ? 8 : 4.5;
       if (!Number.isInteger(midi) || midi < 21 || midi > 108 ||
-          !Number.isInteger(digit) || digit < 1 || digit > 5 || !(effort > 0 && effort <= 4.5)) {
-        fail('pressKey requires key 21..108, finger 1..5 and effort (0, 4.5]', { id, command: name, code: 'refused' });
+          !Number.isInteger(digit) || digit < 1 || digit > 5 || !(wanted > 0 && wanted <= most)) {
+        fail(`${name} requires key 21..108, finger 1..5 and ${blow ? 'a hammer speed (0, 8] m/s' : 'effort (0, 4.5]'}`,
+          { id, command: name, code: 'refused' });
         break;
       }
+      const solved = blow && typeof engine.strikeKey === 'function';
+      const raised = [1, 3, 6, 8, 10].includes(midi % 12) ? 1 : 0;
+      const effort = blow ? effortForHammer(wanted, info.touchStationsMm?.[raised]?.[digit - 1]) : wanted;
       const kind = args[3] ?? 0;
       if (![0, 1, 2].includes(kind) || (kind !== 0 && !info.articulation)) {
         fail('unsupported fingertip approach', { id, command: name, code: 'refused' });
         break;
       }
-      const result = info.articulation
+      const result = solved ? engine.strikeKey(midi, digit, wanted, kind) : info.articulation
         ? engine.articulate(midi, digit, effort, kind)
         : engine.pressKey(midi, digit, effort);
       if (!result.length) {
@@ -413,7 +420,7 @@ async function start(message) {
   engineOptions = message.options || {};
   if (engineOptions.receiversM && engineOptions.allowEmbeddedFallback === true &&
       typeof PianoEngine.spaced !== 'function') {
-    const { receiversM, publishedFelt, scaleCsv, ...original } = engineOptions;
+    const { receiversM, publishedFelt, voicedFelt, damperSpecification, scaleCsv, ...original } = engineOptions;
     engineOptions = original;
   }
   if (engineOptions.targetMs >= 5) targetFrames = Math.round((engineOptions.targetMs * sampleRate) / 1000);

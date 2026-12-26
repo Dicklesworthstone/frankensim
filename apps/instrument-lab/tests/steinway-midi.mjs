@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {silenceSpeakers} from "./silent-speakers.mjs";
+import {midiVelocityToMS} from "../public/live/piano/client.js";
 
 const [url,engine="chromium",permission="granted",action="direct",resonance]=process.argv.slice(2);
 assert.ok(action==="finger"||action==="direct");
@@ -79,7 +80,7 @@ async function exercise(){
     await wait("midiState","unavailable");
     assert.ok(await page.isHidden("#midi"));
     await page.keyboard.down("a");
-    assert.deepEqual(await last(),driven?["pressKey",60,1,2.6]:["noteOn",60,2.6]);
+    assert.deepEqual(await last(),driven?["strikeKey",60,1,midiVelocityToMS(65),0]:["noteOn",60,midiVelocityToMS(65)]);
     if(driven)await wait("touchReadout","C4 · Thumb");
     await page.keyboard.up("a");
     for(let i=0;i<5;i++)await page.keyboard.press("z");
@@ -110,13 +111,13 @@ async function exercise(){
     // CC 68 belongs to the zone manager on this device. Switching
     // it off before note-off must preserve the release of this stroke.
     await send("Keys",[0xb0,68,64],[0x91,60,127]);
-    assert.deepEqual(await last(),["pressKey",60,1,4.5,1]);
+    assert.deepEqual(await last(),["strikeKey",60,1,8,1]);
     await wait("touchReadout","legato · 0.00 m/s at contact");
     await send("Keys",[0xb0,68,0],[0x91,60,0]);
     assert.deepEqual(await last(),["noteOff",60,1]);
     await page.selectOption("#articulation","detached");
     await send("Keys",[0x91,62,127]);
-    assert.deepEqual(await last(),["pressKey",62,2,4.5,2]);
+    assert.deepEqual(await last(),["strikeKey",62,2,8,2]);
     await wait("touchReadout","detached · 0.75 m/s at contact");
     await page.selectOption("#articulation","natural");
     await send("Keys",[0x81,62,0]);
@@ -127,8 +128,8 @@ async function exercise(){
     assert.deepEqual(await down(),[]);
   }
   await send("Keys",[0xb0,11,64],[0xb0,43,17],[0x91,60,127]);
-  const effort=4.5*((64*128+17)/16383);
-  assert.deepEqual(await last(),driven?["pressKey",60,1,effort]:["noteOn",60,effort]);
+  const blow=8*((64*128+17)/16383);
+  assert.deepEqual(await last(),driven?["strikeKey",60,1,blow,0]:["noteOn",60,blow]);
   if(driven)await wait("touchReadout","C4 · Thumb");
   await page.waitForFunction(()=>/Moving strings\s*[1-9]/.test(document.querySelector("#metrics").innerText));
   await send("Keys",[0xb1,101,0],[0xb1,100,0],[0xb1,6,12],[0xe1,0,96]);

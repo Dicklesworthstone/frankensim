@@ -6,9 +6,14 @@
 // Units: strikes are POST-ESCAPEMENT hammer velocities in m/s; audio samples
 // are pressure [Pa] / info.fullScalePa at the declared Rayleigh receiver.
 
-/** MIDI velocity 127 maps to this hammer speed; linear and UNCALIBRATED (grand_piano/midi.rs). */
-export const MIDI_MAX_VELOCITY_M_S = 4.5;
-export const midiVelocityToMS = (velocity) => (MIDI_MAX_VELOCITY_M_S * Math.max(0, Math.min(127, velocity))) / 127;
+/** The fastest blow the engine takes, and the published map from MIDI velocity to hammer speed at
+ * the strings: Goebl and Bresin, J. Acoust. Soc. Am. 114, 2273 (2003). See src/live/pianoClient.ts. */
+export const HAMMER_MAX_M_S = 8;
+export const midiVelocityToMS = (velocity) => {
+  if (!(velocity > 0)) return 0;
+  const reported = 2 ** ((Math.min(127, velocity) - 52) / 25);
+  return Math.min(HAMMER_MAX_M_S, reported > 0.35 ? 1.1 * (reported - 0.24) : (reported * 1.1 * (0.35 - 0.24)) / 0.35);
+};
 
 const KEY_HEADER = 9;
 
@@ -167,7 +172,8 @@ export class PianoClient {
   /** Strike a key (MIDI 21..108) with a post-escapement hammer velocity in m/s, (0, 8]. */
   noteOn(midi, speedMS) { this._send('noteOn', midi, speedMS); }
   pressKey(midi, digit, effort) { this._send('pressKey', midi, digit, effort); }
-  /** Strike with a MIDI velocity through the reference's uncalibrated linear map (127 -> 4.5 m/s). */
+  strikeKey(midi, digit, hammerMS) { this._send('strikeKey', midi, digit, hammerMS); }
+  /** Strike with a MIDI velocity through the published velocity curve (midiVelocityToMS). */
   noteOnMidi(midi, velocity) { if (velocity > 0) this._send('noteOn', midi, midiVelocityToMS(velocity)); else this._send('noteOff', midi); }
   noteOff(midi, releaseVelocity = 0) { this._send('noteOff', midi, releaseVelocity); }
   /** Sustain pedal travel 0..1 including lost travel on a guided action. */
