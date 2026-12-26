@@ -10,7 +10,7 @@ key_range.midi	21..108	-	authored	A0 (MIDI 21) through C8 (MIDI 108); 88 keys to
 key_range.published_table	24..107	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A (C1..B7 rows in steinway-d-rt0425.preset.tsv)
 key_range.extrapolated_ends	21..23,108	-	hand-set	bass A0..B0 (a0_length_m=2.010 m, step=0.001 m/key, d=1.480e-3 m, T=1722.0 N) and treble C8 (0.052 m, d=0.734e-3 m) in preset_table
 tuning.a4_reference_hz	441.0	Hz	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A
-tuning.unison_detune_cents	0.8	cents	hand-set	u-unison-detune: trichord members at -0.8, 0, +0.8 cents (literal in steinway_scale.rs; no open measured grand-piano distribution)
+tuning.unison_detune_cents	0.8	cents	hand-set	u-unison-detune: trichord members at -0.8, 0, +0.8 cents (literal in steinway_scale.rs). Widths measured on two other grands, note by note: concert-courses.tsv
 strings.bass_break_midi	40	-	empirical-whole-instrument-law	MIDI 24..40 (C1..E2) homogenized wrapped bass strings; MIDI 41..107 (F2..B7) plain-string bridge in preset_table
 strings.wire_young_modulus_pa	2.02e11	Pa	measured-with-source	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3
 strings.steel_density_kg_m3	7850.0	kg/m^3	measured-with-source	Chabassier & Durufle (2012) INRIA RT-0425 Appendix A (plain steel wire density)

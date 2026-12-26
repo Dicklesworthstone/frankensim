@@ -17,6 +17,11 @@ import numpy as np
 from cello_alloy import yellow_gold
 from steinway_fingering import SCALE
 
+COURSES = Path(__file__).resolve().parents[3]/"data/instruments/descriptions/piano/concert-courses.tsv"
+CONCERT_A = 442.  # Hz
+# The maple shank of fs-couple's flexure link [m, m2, m4, kg/m3].
+SHANK_LENGTH,HEAD_ARM,SHANK_AREA,SHANK_INERTIA,SHANK_DENSITY = .086,.04,32.38e-6,83.44e-12,560.
+
 
 def duplex_length(key, length):
     """A short, undamped afterlength in the treble.
@@ -30,18 +35,48 @@ def duplex_length(key, length):
     return length/next(partial for partial in (2,3,4,6,8) if length/partial<=.1)
 
 
-def unison_spacing():
-    """Estimated cents between adjacent wires, shared by all three editions.
+def course_setup():
+    """Strings, strike point, rear length and width of every unison.
 
-    An identical split on every course gave the partials of a chord
-    coincident beats. Model a close tuning with independent small errors.
-    Keep the draw tied to the key even when a course has only one wire.
+    The table names the source of every column. All editions share it, so
+    the metal is the only difference between the steel and the gold grand.
     """
-    rng = np.random.Generator(np.random.PCG64(274))
-    return {key: rng.uniform(0.,.35) for key in range(21,109)}
+    with COURSES.open() as file:
+        rows = {int(row["midi"]):row for row in csv.DictReader(
+            (line for line in file if not line.startswith("#")),delimiter="\t")}
+    if set(rows)!=set(range(21,109)):
+        raise ValueError("expected A0 through C8 exactly once")
+    for key,row in rows.items():
+        width,strings = float(row["width_cents"]),int(row["strings"])
+        if width<0 or (width>0)!=(strings>1):
+            raise ValueError(f"course {key} needs a width exactly when it has more than one string")
+    return rows
 
 
-def concert_scale(destination):
+def string_setup(row, setup):
+    """Write one course's strings into a row of the renderer's scale."""
+    key = int(row["midi"])
+    entry = setup[key]
+    rear = duplex_length(key,float(row["length_m"]))
+    if rear:
+        rear *= 2**(-float(entry["rear_cents"])/1200)
+    row.update(unison=entry["strings"],strike_fraction=entry["strike_fraction"],
+               hammer_mass_kg=head_mass(float(row["hammer_mass_kg"])),
+               duplex_length_m=rear,
+               detune_cents=round(float(entry["width_cents"])/max(1,int(entry["strings"])-1),4))
+
+
+def head_mass(listed):
+    """Head that makes head and wooden shank weigh the listed hammer mass.
+
+    RT-0425 lists the mass that the string feels. The renderer solves the
+    shank as a beam, so its share must not be counted a second time.
+    """
+    return (listed-SHANK_DENSITY*(SHANK_AREA*SHANK_LENGTH/3+SHANK_INERTIA/SHANK_LENGTH))/(
+        1+(HEAD_ARM/SHANK_LENGTH)**2)
+
+
+def concert_tuning():
     """Tune out from an equal-tempered C4–B4 at concert A = 442 Hz.
 
     For a simply supported stiff string, partial k has squared frequency
@@ -50,9 +85,8 @@ def concert_scale(destination):
     compare partial 1 to partial 2 of the octave below. Using higher
     partials there would amplify the stiff short wires' inharmonicity.
     These intervals apply to the centre wire before bridge loading.
+    Returns the scale's rows, each tension and each first partial.
     """
-    concert_a = 442.
-    spacing = unison_spacing()
     with SCALE.open() as file:
         rows = list(csv.DictReader(line for line in file if not line.startswith("#")))
     constants, tension = {}, {}
@@ -65,7 +99,7 @@ def concert_scale(destination):
         raise ValueError("expected A0 through C8 exactly once")
     for key in range(60,72):
         mass, bend = constants[key]
-        tension[key] = mass*(concert_a*2**((key-69)/12))**2-bend
+        tension[key] = mass*(CONCERT_A*2**((key-69)/12))**2-bend
     for keys,step,p,q in ((range(59,20,-1),12,4,2),(range(72,109),-12,1,2)):
         for key in keys:
             mass,bend = constants[key]
@@ -73,15 +107,22 @@ def concert_scale(destination):
             tension[key] = (q/p)**2*(tension[key+step]+q*q*stiffness)*mass/other-p*p*bend
     if not all(isfinite(t) and t>0 for t in tension.values()):
         raise ValueError("invalid 88-key tension map")
+    return rows,tension,{key:((tension[key]+bend)/mass)**.5
+                         for key,(mass,bend) in constants.items()}
+
+
+def concert_scale(destination):
+    """Write the steel grand's scale for the renderer."""
+    rows,tension,_ = concert_tuning()
+    setup = course_setup()
     with destination.open("x") as file:
-        file.write(f"# RT-0425 D scale, pinned A4={concert_a}\n")
+        file.write(f"# RT-0425 D scale, pinned A4={CONCERT_A}\n")
         writer = csv.DictWriter(file,rows[0].keys(),lineterminator="\n")
         writer.writeheader()
         for row in rows:
             key = int(row["midi"])
             row["tension_n"] = tension[key]
-            row["detune_cents"] = spacing[key]
-            row["duplex_length_m"] = duplex_length(key,float(row["length_m"]))
+            string_setup(row,setup)
             writer.writerow(row)
 
 
@@ -246,12 +287,12 @@ def tube(metal):
     """Same outer section area as the original round stock, 0.25 mm wall.
     Use the beam's actual rotational mass as well as the rigid translation.
     """
-    length, head_arm = .086,.04
-    outer = (32.38e-6/pi)**.5
+    length, head_arm = SHANK_LENGTH,HEAD_ARM
+    outer = (SHANK_AREA/pi)**.5
     inner = outer-.00025
     area = pi*(outer**2-inner**2)
     moment = pi/4*(outer**4-inner**4)
-    old = 560.*(32.38e-6*length/3 + 83.44e-12/length)
+    old = SHANK_DENSITY*(SHANK_AREA*length/3 + SHANK_INERTIA/length)
     beam = metal.density*(area*length/3+moment/length)
     trim = (beam-old)/(1+(head_arm/length)**2)
     # Cowper shear correction for an annular cross section.
@@ -317,6 +358,47 @@ def section(metal, radius, wrap, length, f):
     return mu,rigidity,tension,tension/axial_area
 
 
+def octave_scale(destination, metal, trim):
+    """Write the alloy grand's scale, every course an octave under steel's.
+
+    The wires keep their radii and lengths, so the pitch needs less stress
+    than the metal can bear. Returns the courses over proof at concert
+    pitch, each course's greatest stress and the rows of the stress table.
+    """
+    sections = wire_geometry()
+    setup = course_setup()
+    pitch = concert_tuning()[2]
+    over = []
+    extremes = []
+    stress = []
+    with SCALE.open() as scale, destination.open("x") as file:
+        reader = csv.DictReader(line for line in scale if not line.startswith("#"))
+        writer = csv.DictWriter(file,reader.fieldnames,lineterminator="\n")
+        writer.writeheader()
+        for row in reader:
+            key = int(row["midi"])
+            f = pitch[key]
+            length = float(row["length_m"])
+            r,d = sections[key]
+            string_setup(row,setup)
+            # The sharpest member has the greatest tension.
+            cents = .5*float(setup[key]["width_cents"])
+            high = f*2**(cents/1200)
+            hot = section(metal,r,d,length,high)[3]
+            if hot>=metal.proof:
+                over.append(key)
+            mu,ei,t,_ = section(metal,r,d,length,f*.5)
+            peak = section(metal,r,d,length,high*.5)[3]
+            m = float(row["hammer_mass_kg"])-trim
+            if not (t>0 and peak<min(metal.proof,metal.ultimate) and m>0):
+                raise ValueError(f"unbuildable course at {key}")
+            row.update(tension_n=t,linear_density_kg_m=mu,flexural_rigidity_nm2=ei,hammer_mass_kg=m)
+            extremes.append(peak)
+            stress.append([key,hot,peak,t])
+            writer.writerow(row)
+    return over,extremes,stress
+
+
 def build(mesh,out):
     out.mkdir(parents=True,exist_ok=False)
     gold = yellow_gold()
@@ -325,39 +407,9 @@ def build(mesh,out):
     beam,trim = tube(gold)
     with (out/"beam.txt").open("x") as f:
         f.write(" ".join(map(str,beam))+"\n")
-    sections = wire_geometry()
     axial_scale(out/"concert.fspx")
     axial_scale(out/"gold.fspx", gold)
-    spacing = unison_spacing()
-    over = []
-    extremes = []
-    stress = []
-    with SCALE.open() as scale, (out/"gold.csv").open("x") as file:
-        reader = csv.DictReader(line for line in scale if not line.startswith("#"))
-        writer = csv.DictWriter(file,reader.fieldnames,lineterminator="\n")
-        writer.writeheader()
-        for row in reader:
-            key = int(row["midi"])
-            f = 440*2**((key-69)/12)
-            length = float(row["length_m"])
-            r,d = sections[key]
-            row["detune_cents"] = spacing[key]
-            # The sharpest member has the greatest tension.
-            cents = (int(row["unison"])-1)*.5*spacing[key]
-            high = f*2**(cents/1200)
-            hot = section(gold,r,d,length,high)[3]
-            if hot>=gold.proof:
-                over.append(key)
-            mu,ei,t,_ = section(gold,r,d,length,f*.5)
-            peak = section(gold,r,d,length,high*.5)[3]
-            m = float(row["hammer_mass_kg"])-trim
-            if not (t>0 and peak<min(gold.proof,gold.ultimate) and m>0):
-                raise ValueError(f"unbuildable course at {key}")
-            row.update(tension_n=t,linear_density_kg_m=mu,flexural_rigidity_nm2=ei,hammer_mass_kg=m,
-                       duplex_length_m=duplex_length(key,length))
-            extremes.append(peak)
-            stress.append([key,hot,peak,t])
-            writer.writerow(row)
+    over,extremes,stress = octave_scale(out/"gold.csv",gold,trim)
     record = dict(mesh=geometry,beam=beam,headTrimKg=trim,proofPa=gold.proof,
                   nominalOverProof=over,operatingAHz=220,maxStressPa=max(extremes),
                   stressTable=stress)

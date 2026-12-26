@@ -109,6 +109,7 @@ class Reading:
         self._phrase()
         self._scatter(chance)
         self._single()
+        self._swell()
         self._spread(chance)
         self._return()
 
@@ -316,6 +317,17 @@ class Reading:
             met = max(.08, at_string(s.velocity))*10**(own[s.source]/20)
             s.velocity = min(REACH, .24 + met/1.10)
 
+    def _swell(self):
+        """Widen the rise and fall of each hand inside a phrase. See SWELL."""
+        for hand in "LR":
+            part = [s for s in self.strokes if s.hand == hand]
+            at = np.array([s.arrival/1000 for s in part])
+            level = np.array([20*math.log10(at_string(s.velocity)) for s in part])
+            wave = smooth(at, level, .3) - smooth(at, level, 2)
+            for s, more in zip(part, (SWELL-1)*wave):
+                met = max(.08, at_string(s.velocity))*10**(more/20)
+                s.velocity = min(REACH, .24 + met/1.10)
+
     def _free(self):
         """Strokes that take part in the unevenness of a hand."""
         return [s for s in self.strokes
@@ -397,6 +409,13 @@ def reach(speed):
 # recording pianos print. Phrases, voices and single strokes: the table level.
 TOUCH = .777
 
+# The level table comes from what ten performances have in common. What all of
+# them share swells less inside a phrase than any one of them does: between
+# Gaussian means of .3 and 2 s the hammer level of a hand moves by 1.4 dB
+# (standard deviation), theirs by 1.6 to 2.1. Widened by this factor, and
+# after the limits of the hand, it moves by 1.8 dB.
+SWELL = 1.45
+
 # Unevenness of single blows against their neighbours, dB. The robust standard
 # deviation in the same ten performances. A fast line of single notes is evener.
 EVEN = {"song": 1.29, "rest": 1.73, "running": 1.04}
@@ -420,6 +439,15 @@ RETURN = .47
 LEAPS = {"290", "305", "2759", "2762"}
 # A thumb that comes straight from another key (twice), a low G after a tenth.
 CROSSINGS = {"1858", "2149", "4483"}
+
+
+def smooth(at, x, spread):
+    """Gaussian mean of x over the seconds at."""
+    out = np.empty(len(x))
+    for i in range(0, len(x), 400):
+        near = np.exp(-.5*((at[i:i+400, None]-at[None])/spread)**2)
+        out[i:i+400] = near@x/near.sum(1)
+    return out
 
 
 def travel_time(speed):

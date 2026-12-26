@@ -6,16 +6,21 @@ from statistics import median
 import unittest
 from dataclasses import replace
 
+import numpy as np
+
 from cello_alloy import yellow_gold
 from steinway_alloy import axial_rigidities
 from steinway_fingering import SCALE, plan
 from steinway_player import (ACCOMPANY, EVEN, INDIVIDUAL, LEAPS, REACH, RETURN, SHIFT, SHIFTING,
                              TOUCH, UNREAD, Reading, at_string, pedal_arcs, reach, shift_arcs,
-                             table, travel_time)
+                             smooth, table, travel_time)
 
 
 # Bars in which the reading has a pitch that the engraving does not.
 VARIANTS = {21, 22, 26, 38, 52, 53, 80, 83, 85, 109, 114, 140, 148, 182, 183, 186, 188}
+# Soft strokes set in tenths of a decibel, at the softest speed their finger
+# can reach there. Every other level is in half decibels.
+SOFTEST = {"1947", "4203", "4805"}
 
 
 class Phrased(Reading):
@@ -28,6 +33,9 @@ class Phrased(Reading):
         pass
 
     def _single(self):
+        pass
+
+    def _swell(self):
         pass
 
     def _return(self):
@@ -49,9 +57,19 @@ class Free(Reading):
 
 
 class Uneven(Free):
-    """Without the single blows, which are chosen and not chance."""
+    """Without the single blows and the wider swells, which are not chance."""
 
     def _single(self):
+        pass
+
+    def _swell(self):
+        pass
+
+
+class Voiced(Free):
+    """With the single blows, before the swells are widened."""
+
+    def _swell(self):
         pass
 
 
@@ -169,17 +187,34 @@ class Opening(unittest.TestCase):
         self.assertEqual(set(rows), {s.source for s in Declared().strokes})
         for source, pair in rows.items():
             for x in pair:
-                self.assertEqual(x*2, round(x*2), source)
+                steps = 10 if source in SOFTEST else 2
+                self.assertAlmostEqual(x*steps, round(x*steps), places=9, msg=source)
             self.assertLess(max(map(abs, pair)), 12.5, source)
         # A stroke gains or loses its own level at the string.
         plain, own = ({s.source: at_string(s.velocity) for s in r.strokes}
-                      for r in (Uneven(), Free()))
+                      for r in (Uneven(), Voiced()))
         checked = 0
         for source, (_, x) in rows.items():
             if x and min(plain[source], own[source]) > .13 and own[source] < .98*at_string(REACH):
                 self.assertAlmostEqual(20*math.log10(own[source]/plain[source]), x, places=6)
                 checked += 1
         self.assertGreater(checked, 1000)
+
+    def test_a_phrase_swells_as_much_as_a_single_pianist(self):
+        def swell(strokes):
+            parts = []
+            for hand in "LR":
+                part = [s for s in strokes if s.hand == hand]
+                at = np.array([s.arrival/1000 for s in part])
+                x = np.array([20*math.log10(at_string(s.velocity)) for s in part])
+                parts.append(smooth(at, x, .3)-smooth(at, x, 2))
+            return np.concatenate(parts)
+        common, played = swell(Voiced().strokes), swell(Free().strokes)
+        # Ten measured performances: 1.6 to 2.1 dB each.
+        self.assertLess(common.std(), 1.6)
+        self.assertTrue(1.6 < played.std() < 2.1, played.std())
+        # The same shape, only wider.
+        self.assertGreater(np.corrcoef(common, played)[0, 1], .97)
 
     def test_the_right_foot_moves_once_at_a_time(self):
         arcs = list(pedal_arcs())

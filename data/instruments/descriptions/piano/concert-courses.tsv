@@ -1,0 +1,96 @@
+# One nine-foot grand's courses. The strings share the wire, length and mean tension of RT-0425 (model-d-scale-et.csv).
+# strings: 8 single, 5 double, 75 triple, 243 in all. Total: J. Barron, Piano: The Making of a Steinway Concert Grand (2006). Triple at C2: Chabassier, Chaigne and Joly, INRIA RR-8181 (2012), Fig. 11.
+# strike_fraction: mean of the two contemporary concert grands in Conklin (1990), Fig. 11, read from the figure.
+# rear_cents: rear length against the exact subdivision, as a pitch error. One draw (seed 11) from the scatter measured on a grand in concert condition by Oberg and Askenfelt, JASA 131, 856 (2012): mean +50, sd 60 cents. Estimated, not a specimen.
+# width_cents: from the lowest to the highest string of a note, the strings between spaced evenly; the mean of the next two columns.
+# grand_cents: width measured on a concert grand by J. Plath, Zenodo 3271369; every note carries one of the measured widths (seed 11).
+# model_b_cents: width identified from the splitting of the partials of a Steinway Model B, Versilian Community Sample Library (CC0). tuning says how: read, between = interpolated, beyond = median width of the notes read.
+midi	strings	strike_fraction	rear_cents	width_cents	grand_cents	model_b_cents	tuning
+21	1	0.122500	-	0	0	0	one string
+22	1	0.122491	-	0	0	0	one string
+23	1	0.122481	-	0	0	0	one string
+24	1	0.122472	-	0	0	0	one string
+25	1	0.122463	-	0	0	0	one string
+26	1	0.122454	-	0	0	0	one string
+27	1	0.122444	-	0	0	0	one string
+28	1	0.122435	-	0	0	0	one string
+29	2	0.122426	-	1.6950	0.4700	2.9200	beyond
+30	2	0.122417	-	1.6950	0.4700	2.9200	beyond
+31	2	0.122407	-	1.9050	0.8900	2.9200	beyond
+32	2	0.122398	-	2.0700	1.2200	2.9200	beyond
+33	2	0.122389	-	1.8650	0.8100	2.9200	beyond
+34	3	0.122380	-	1.8650	0.8100	2.9200	beyond
+35	3	0.122370	-	2.4400	1.9600	2.9200	beyond
+36	3	0.122361	-	2.2200	1.5200	2.9200	beyond
+37	3	0.122352	-	2.0700	1.2200	2.9200	beyond
+38	3	0.122343	-	1.6950	0.4700	2.9200	beyond
+39	3	0.122333	-	1.7650	0.6100	2.9200	beyond
+40	3	0.122324	-	3.5700	1.5200	5.6200	read
+41	3	0.122315	-	2.4250	0.8900	3.9600	between
+42	3	0.122306	-	1.6600	1.0200	2.3000	read
+43	3	0.122296	-	1.5350	0.9000	2.1700	between
+44	3	0.122287	-	1.5350	1.0200	2.0500	read
+45	3	0.122278	-	2.0300	0.5200	3.5400	between
+46	3	0.122269	-	2.9600	0.9000	5.0200	read
+47	3	0.122259	-	1.9700	0.4700	3.4700	between
+48	3	0.122250	-	1.2000	0.4700	1.9300	read
+49	3	0.122086	-	1.5100	0.8400	2.1800	between
+50	3	0.121923	-	1.6550	0.8900	2.4200	read
+51	3	0.121759	-	1.6750	0.8400	2.5100	between
+52	3	0.121595	-	1.7000	0.7900	2.6100	read
+53	3	0.121432	-	1.7650	1.5800	1.9500	between
+54	3	0.121268	-	1.0500	0.8100	1.2900	read
+55	3	0.121104	-	0.9550	0.5400	1.3700	between
+56	3	0.120883	-	1.1350	0.8200	1.4500	between
+57	3	0.120663	-	1.2400	0.9600	1.5200	between
+58	3	0.120442	-	1.0350	0.4700	1.6000	between
+59	3	0.120221	-	1.0800	0.4900	1.6700	between
+60	3	0.120000	-	1.3550	0.9600	1.7500	read
+61	3	0.119750	-	1.4150	1.1800	1.6500	between
+62	3	0.119500	-	1.1800	0.8200	1.5400	read
+63	3	0.119250	-	1.9000	1.5700	2.2300	between
+64	3	0.119000	-	1.7650	0.6100	2.9200	read
+65	3	0.118750	-	2.1450	1.5800	2.7100	between
+66	3	0.118156	-	1.7300	0.9600	2.5000	read
+67	3	0.117563	32.68	1.9250	1.1800	2.6700	between
+68	3	0.116969	32.34	2.0350	1.2200	2.8500	read
+69	3	0.116375	-6.24	1.4000	0.4900	2.3100	between
+70	3	0.115781	-24.39	1.3650	0.9600	1.7700	read
+71	3	0.114937	37.81	1.8550	0.9000	2.8100	between
+72	3	0.114094	82.79	2.3250	0.7900	3.8600	read
+73	3	0.113250	71.17	2.5650	0.9000	4.2300	between
+74	3	0.108500	-1.93	2.7050	0.8100	4.6000	read
+75	3	0.107542	89.01	2.3050	0.4700	4.1400	between
+76	3	0.106483	87.77	2.6250	1.5700	3.6800	read
+77	3	0.105425	82.75	2.5200	1.2200	3.8200	between
+78	3	0.104367	96.32	2.5900	1.2200	3.9600	read
+79	3	0.103308	2.35	3.1700	1.5200	4.8200	between
+80	3	0.102250	26.26	3.8150	1.9600	5.6700	read
+81	3	0.101400	95.30	3.1850	0.8400	5.5300	between
+82	3	0.100550	99.81	3.1400	0.8900	5.3900	read
+83	3	0.099700	-24.36	3.5150	0.8200	6.2100	between
+84	3	0.098850	34.09	3.9600	0.8900	7.0300	read
+85	3	0.098000	-48.15	3.2200	0.8400	5.6000	between
+86	3	0.097050	72.94	2.3550	0.5400	4.1700	read
+87	3	0.096100	37.58	2.8400	0.5400	5.1400	between
+88	3	0.095150	34.46	3.2700	0.4300	6.1100	read
+89	3	0.094200	40.69	1.9100	0.9000	2.9200	beyond
+90	3	0.092667	167.25	1.9050	0.8900	2.9200	beyond
+91	3	0.091033	134.94	2.2500	1.5800	2.9200	beyond
+92	3	0.089400	-1.96	2.2450	1.5700	2.9200	beyond
+93	3	0.087767	118.29	2.2500	1.5800	2.9200	beyond
+94	3	0.086133	55.71	1.7200	0.5200	2.9200	beyond
+95	3	0.084500	98.18	2.0700	1.2200	2.9200	beyond
+96	3	0.083200	103.31	2.2500	1.5800	2.9200	beyond
+97	3	0.081900	-19.73	1.8700	0.8200	2.9200	beyond
+98	3	0.080600	20.81	1.9050	0.8900	2.9200	beyond
+99	3	0.079300	87.89	1.7050	0.4900	2.9200	beyond
+100	3	0.078000	111.11	2.0700	1.2200	2.9200	beyond
+101	3	0.076937	84.01	1.6950	0.4700	2.9200	beyond
+102	3	0.075875	48.37	1.9050	0.8900	2.9200	beyond
+103	3	0.074813	30.68	2.4400	1.9600	2.9200	beyond
+104	3	0.073750	66.37	2.2200	1.5200	2.9200	beyond
+105	3	0.072813	69.61	1.7300	0.5400	2.9200	beyond
+106	3	0.071875	94.79	1.8700	0.8200	2.9200	beyond
+107	3	0.070938	55.02	1.9400	0.9600	2.9200	beyond
+108	3	0.070000	123.14	1.9700	1.0200	2.9200	beyond
