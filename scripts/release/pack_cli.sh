@@ -1,13 +1,13 @@
 #!/usr/bin/env bash
 # Pack frankensim for people who have neither Rust nor this repository.
 #
-#   scripts/release/pack_cli.sh <commit> <folder with the built programs> <target triple> <output folder>
+#   scripts/release/pack_cli.sh <commit> <folder with the built programs> <target triple> <output folder> [<catalog>]
 #
 # The archive holds `frankensim`, `fs-checker`, docs/START_HERE.md, the licence, the examples, and every
 # file that the program's help and messages name, under the paths they print. The kitchen assemblies
 # use the cards in materials, next to the executable. All files come from <commit>.
 # The programs are refused unless they were built from it. Build them with `dsr` first. An existing output
-# is never overwritten.
+# is never overwritten. <catalog> is a folder that build_catalog.py made from the same commit; it becomes `catalog`.
 set -euo pipefail
 
 die() {
@@ -15,10 +15,12 @@ die() {
     exit 1
 }
 
-[ $# -eq 4 ] || die "expected <commit> <folder with the built programs> <target triple> <output folder>"
+[ $# -eq 4 ] || [ $# -eq 5 ] ||
+    die "expected <commit> <folder with the built programs> <target triple> <output folder> [<catalog>]"
 programs=$(cd "$2" && pwd)
 target=$3
 out=$(cd "$4" && pwd)
+catalog=${5:+$(cd "$5" && pwd)}
 cd "$(dirname "${BASH_SOURCE[0]}")/../.."
 commit=$(git rev-parse --verify "$1^{commit}")
 version=$(git show "$commit:Cargo.toml" | sed -n 's/^version = "\(.*\)"$/\1/p' | head -n 1)
@@ -33,6 +35,10 @@ if about=$("$programs/frankensim" --version 2>/dev/null); then
     case $about in
     *" dirty"*) die "$programs/frankensim was built from changed files: $about" ;;
     esac
+fi
+
+if [ -n "$catalog" ]; then
+    head -n 1 "$catalog/CATALOG.tsv" | grep -q "from $commit\$" || die "$catalog was not built from $commit"
 fi
 
 name=frankensim-$version-$target
@@ -107,6 +113,12 @@ cp "$packs"/{aluminum-pure-thermal-nbs-c447,shell-heat-transfer-oil-s2-2011,stee
     "$packs/al6061t6-lathe-0p30um-vacuum.fsintpk" \
     "$out/$name/examples/contact-pair/cold-hot.fsintpk" "$out/$name/materials/"
 echo "kitchen joint cold-hot.fsintpk is the synthetic fixture in examples/contact-pair/README.md"
+# Not in materials: there a card answers to any word of its name, and `mild steel` would fit two.
+if [ -n "$catalog" ]; then
+    mkdir "$out/$name/catalog"
+    cp "$catalog"/*.fsmcdpk "$catalog/CATALOG.tsv" "$catalog/LEFT_OUT.tsv" "$out/$name/catalog/"
+    head -n 1 "$catalog/CATALOG.tsv"
+fi
 git show "$commit:docs/START_HERE.md" >"$out/$name/START_HERE.md"
 cp "$programs/frankensim" "$programs/fs-checker" "$out/$name/"
 

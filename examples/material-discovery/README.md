@@ -36,6 +36,27 @@ path takes precedence. If a name matches several cards, use the full state
 or hash shown by `material check`. A project can use `--materials acme-alloy-7`
 when it names this same card. Its binding still has to match.
 
+## Take a card from the catalog of a release
+
+A release archive has a folder `catalog` with about 500 cards whose sources allow
+copies. `catalog/CATALOG.tsv` lists the properties, licence and citation of each.
+Look at a card, copy it into `materials`, then use it by the words of its name:
+
+```sh
+./frankensim material check catalog/inconel-x750-nasa-cr-71699.fsmcdpk
+cp catalog/inconel-x750-nasa-cr-71699.fsmcdpk materials/
+```
+
+```text
+material    inconel x750
+```
+
+Copy only the cards you need. A name that fits two cards in `materials` is
+refused, and some cards of the catalog are second sources for a built-in
+material. Many hold at one temperature only, or their source states none; a run
+then says what is missing. `catalog/LEFT_OUT.tsv` names the bundles of this
+repository that are not in the folder, with the reason.
+
 ## Search for a property or choose a material
 
 `complete` means the pack covers the requested properties and conditions.
