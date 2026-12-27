@@ -150,9 +150,21 @@ class Orders(unittest.TestCase):
         self.assertEqual(strokes, self.strokes)
         self.assertTrue(np.array_equal(louder[:, 1:], self.courses[:, 1:]))
 
-    def test_the_call_is_blown_harder_than_the_tune_and_nothing_else_differs(self):
+    def test_only_the_call_has_light_lips(self):
+        for n in self.timed:
+            if n["how"] == "R":
+                continue
+            middle = (n["on"] + n["stop"]) / 2
+            usual = player.LIP * player.hz("Bb4") / player.hz(n["name"]) * n.get("mass", 1.0)
+            light = n["on"] < player.CALL_ENDS and n["name"] != "F4"
+            # In a short note the lips are still on their way from the last one.
+            if n["stop"] - n["on"] > 0.25:
+                self.assertAlmostEqual(self.at(middle, 4) / usual, 0.35 if light else 1.0, delta=1e-6, msg=n["on"])
+            self.assertEqual(n["lips"].mass, 0.35 if light else 1.0, n["on"])
+
+    def test_the_effort_of_the_call_moves_its_breath_and_nothing_else(self):
         call, tune = player.EFFORT
-        self.assertGreater(call, tune)
+        self.assertLess(call, tune)             # its lips are lighter
         with mock.patch.object(player, "EFFORT", (call, call)):
             t, alike, strokes = player.play(self.notes, SECONDS)
         ends = next(n for n in self.timed if n["on"] > player.CALL_ENDS)["release"] - 0.1

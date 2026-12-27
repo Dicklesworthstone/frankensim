@@ -20,6 +20,7 @@ by the solved notes themselves or by listening.
 import argparse
 import math
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 from scipy.interpolate import PchipInterpolator
@@ -46,10 +47,10 @@ CHART = {
 # Pa for each hertz of a note of strength 0. Breath in proportion to pitch is
 # what Fletcher and Tarnopolsky (1999) measured on trumpeters. How much was chosen
 # by listening from the player's side, for the call that opens the piece and for
-# the tune after it. The call is blown harder: 17.5 leaves it dull, 23 makes it
-# harsh, and between 18.7 and 21.4 no difference was heard. In the tune 20 has a
-# metallic edge that 17.5 has not.
-EFFORT, CALL_ENDS = (20.0, 17.5), 6.3
+# the tune after it. The call is played with lighter lips (LIGHT, below), which
+# are as loud with less breath. In the tune 20 has a metallic edge that 17.5 has
+# not.
+EFFORT, CALL_ENDS = (11.7, 17.5), 6.3
 # Over or under that rule, for the level of an anechoic trumpet (University of
 # Iowa) at the solved bell: .34 dB more for each semitone at one written dynamic.
 EVEN = {
@@ -128,6 +129,33 @@ LIP = 1.7e-4
 # and how far the lips reach into the cup at F4 and for each semitone more.
 GAP = 4.5e-5
 REACH = (1.0e-3, 1.29e-4)
+
+
+class Lips(NamedTuple):
+    mass: float            # part of LIP that moves
+    own: float             # the lips' own frequency over the note's
+    even: float            # breath over EFFORT's, as in EVEN
+    step: float            # as in STEP
+    bend: float            # as in BEND
+    follow: float          # as in FOLLOW
+    push: float            # part of PUSH
+
+
+# In the call about a third of that mass moves: .06 g at B flat 4, what a strip 7
+# mm wide, 2 mm tall and 2 mm thick from each lip weighs. The rows were found on
+# the solved trumpet alone, as the tune's were: each note in tune, and about as
+# loud as heavier lips make it with 20 Pa for each hertz. Lips as light as these
+# speak without a push of breath. That the call has them and the tune has not was
+# chosen by listening. Light lips play the low F a third of a semitone flat, so
+# it keeps the others, with 24.4 Pa for each hertz and their push.
+LIGHT = {
+    "F4": Lips(1.0, 1.02, 2.0855, 4.5, 1.98, -0.87, 1.0),
+    "Bb4": Lips(0.35, 1.0269, 1.0112, 4.5325, 2.0841, 0.0, 0.0),
+    "C5": Lips(0.35, 1.0545, 1.1653, 3.3546, 2.7026, 0.0, 0.0),
+    "D5": Lips(0.35, 1.0347, 1.0534, 3.8752, 4.0737, 0.0, 0.0),
+    "Eb5": Lips(0.35, 0.9856, 0.9869, 3.9802, 4.2007, 0.0, 0.0),
+    "F5": Lips(0.35, 0.9916, 0.9770, 5.0996, 5.0007, 0.0, 0.0),
+}
 # Where they wait behind the tongue, over the note's own place, and s after the
 # release in which they settle on it.
 AIM = {"Eb5": 1.06, "E5": 1.06, "G5": 1.05}
@@ -193,9 +221,17 @@ def ease(t, a, b):
     return x * x * x * (10 - 15 * x + 6 * x * x)
 
 
-def louder(name, db):
+def lips_for(name, on):
+    """The lips that play this note at this place in the piece."""
+    if on < CALL_ENDS:
+        return LIGHT[name]
+    plain = name.rstrip("'")
+    return Lips(1.0, CHART[name][2], EVEN.get(name, 1.0), STEP[name], BEND[plain], FOLLOW[plain], 1.0)
+
+
+def louder(lips, db):
     """The part of a note's breath that makes it `db` stronger."""
-    return 10 ** (np.asarray(db) / STEP[name] / 20)
+    return 10 ** (np.asarray(db) / lips.step / 20)
 
 
 def read(path):
@@ -207,7 +243,8 @@ def read(path):
             continue
         cells += [""] * (8 - len(cells))
         note = dict(on=float(cells[0]), name=cells[1], how=cells[2], stop=float(cells[3]))
-        note["push"] = float(louder(cells[1], float(cells[4] or 0)))
+        note["lips"] = lips_for(note["name"], note["on"])
+        note["push"] = float(louder(note["lips"], float(cells[4] or 0)))
         pairs = [w.split(":") for w in cells[5].split()]
         note["swell"] = [tuple(map(float, p)) for p in pairs]
         note["opens"] = float(cells[6]) if cells[6] else None
@@ -306,7 +343,7 @@ def shaped(t, n):
     """The course of one note's breath, 1 for its own strength."""
     length = n["stop"] - n["on"]
     if n["swell"]:
-        shape = louder(n["name"], swell(t, n))
+        shape = louder(n["lips"], swell(t, n))
     elif length > 0.16:
         shape = 1 - 0.06 * ease(t, n["on"] + 0.3 * length, n["stop"])
     else:
@@ -323,13 +360,13 @@ def shaped(t, n):
         under = -BLOOM
         if n["opens"] is not None:
             under = min(6.0, max(-9.0, (n["opens"] + ASK[0]) / ASK[1]))
-        begin = louder(n["name"], under * (1 - ease(t, n["on"] - 0.01, n["on"] + FULL)))
+        begin = louder(n["lips"], under * (1 - ease(t, n["on"] - 0.01, n["on"] + FULL)))
     high = np.log(hz(n["name"]) / hz("Eb5")) / np.log(hz("F5") / hz("Eb5"))
     high = min(1.0, max(0.0, high))
     puff, back = (a + (b - a) * high for a, b in zip(*PUSH))
     if hz(n["name"]) > 740:
         back = PUSH_TOP_S
-    puff, back = n.get("puff", puff), n.get("back", back)
+    puff, back = n.get("puff", n["lips"].push * puff), n.get("back", back)
     return shape * begin * (1 + puff * (1 - ease(t, n["release"], n["release"] + back)))
 
 
@@ -419,9 +456,9 @@ def lips(t, notes):
     `mass` and `reach` in the list are parts of those."""
     moves = []                               # from, to, and what they go to
     for n in notes:
-        f, (_, _, ratio) = hz(n["name"]), CHART[n["name"]]
-        ratio *= n.get("hold", 1.0)
-        place = [f * ratio, GAP * (hz("D5") / f) ** 1.5, LIP * hz("Bb4") / f,
+        f = hz(n["name"])
+        ratio = n["lips"].own * n.get("hold", 1.0)
+        place = [f * ratio, GAP * (hz("D5") / f) ** 1.5, LIP * n["lips"].mass * hz("Bb4") / f,
                  REACH[0] + REACH[1] * 12 * math.log2(f / hz("F4"))]
         place[2] *= n.get("mass", 1.0)
         place[3] *= n.get("reach", 1.0)
@@ -496,7 +533,7 @@ def play(notes, seconds, metal="brass"):
     notes = timed(notes)
     for n in notes:
         effort = EFFORT[n["on"] > CALL_ENDS]
-        n["force"] = effort * n["push"] * EVEN.get(n["name"], 1.0) * hz(n["name"])
+        n["force"] = effort * n["push"] * n["lips"].even * hz(n["name"])
         if n["how"] == "R":
             n["force"] *= SHAKE_BREATH[n.get("ahead", 0)]
     one_breath(notes)
@@ -508,8 +545,8 @@ def play(notes, seconds, metal="brass"):
     beat = vibrato(t, notes) + JAW * UNSTEADY * wander(len(t), 3)
     bend, follow = np.full_like(t, 2.4), np.zeros_like(t)
     for n in notes:
-        inside, name = (t >= n["on"]) & (t <= n["stop"]), n["name"].rstrip("'")
-        bend[inside], follow[inside] = BEND[name], FOLLOW[name]
+        inside = (t >= n["on"]) & (t <= n["stop"])
+        bend[inside], follow[inside] = n["lips"].bend, n["lips"].follow
     window = np.hanning(41)
     pull = SMEAR * CENTS * beat / bend / 100
     pitch *= 1 + pull
