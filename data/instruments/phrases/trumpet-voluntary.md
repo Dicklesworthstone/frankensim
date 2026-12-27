@@ -92,6 +92,26 @@ One run of 80.6 s starts from rest and takes 192,000 steps a second. It holds:
   That loss grows as the square root of frequency, and the solve follows this within 1.4 % from 60 Hz to 16 kHz;
 - three valves with their loops, the elastic wall of the bell, and the load of the open air at its mouth.
 
+## Beside a trumpet in a dead room
+
+The University of Iowa recorded a Bach Stradivarius 37 in an anechoic chamber, every semitone at two loudnesses, mezzo-forte and
+fortissimo, with one microphone 1.5 m away (theremin.music.uiowa.edu, Electronic Music Studios). No church and no organ stand between
+that trumpet and the listener, so the solved tone can be checked against it. A bell sends its high harmonics ahead in a beam. That beam
+was solved for this bell in open air and taken out of the recorded notes, for a microphone straight ahead. Which way it stood is not
+stated, but the recorded notes carry the marks of the beam as it is within about 10 degrees of the axis.
+
+Each of the 53 held notes of the tune was then set beside the recorded note of the same name, at the loudness that comes nearest, which
+in the middle case lies 0.6 of the way from mezzo-forte to fortissimo. Over the first twelve harmonics they differ by 2.3 dB (rms, in the
+middle case; harmonics more than 45 dB under the strongest count a fifth). The recorded trumpet's own notes differ by 1.3 dB from one
+semitone to the next, and by 2.1 dB over three semitones.
+
+What is left has nearly the same shape on every note. The first harmonic is about 3 dB too strong, and the third and fourth are about
+2 dB too weak. Other mouthpieces, lips of other masses and forms, other shapes of the mouth and a tube a few per cent wider in any one
+place were tried, and none of them takes this away. In gold the difference is the same 2.2 dB.
+
+These recordings enter the performance in two places only: how loud the notes are against each other (Lung pressure, in the table
+below), and how heavy the lips may be on three held notes of the opening.
+
 ## The player
 
 The note list `trumpet-voluntary.tsv` has 174 notes, read by eye and ear from the recording. Its columns are the onset in seconds, the
@@ -183,7 +203,7 @@ call with this F nearer to the recording.
 
 Three held notes of the call have heavier lips than its quick ones. In the B♭s at 0.9 and 1.6 s 1.6 times as much moves, with more
 breath, so that they stay as loud, and in the high F at 3.6 s 1.3 times as much. Without that these three are brighter than a trumpet
-gets. With it the B♭s stand 1 and 3 dB from 3 to 5 kHz, and 3 and 6 dB from 5 to 8 kHz, over the brightest fortissimo that the
+gets. With it the B♭s stand 1 and 2 dB from 3 to 5 kHz, and 1 and 3 dB from 5 to 8 kHz, over the brightest fortissimo that the
 University of Iowa recorded in a dead room, and the high F stands under it. How much heavier these lips are was chosen by listening,
 among 1.3, 1.45 and 1.6 times, when all lips of the call were still as heavy as the tune's. In the church, from 5 to 10 kHz against their
 own middle, the three notes stand 1, 2 and 7 dB under the recorded ones.
