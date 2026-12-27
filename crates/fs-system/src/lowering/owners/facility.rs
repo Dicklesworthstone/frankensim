@@ -9,9 +9,8 @@ use fs_thermal::facility::dynamic::ModulatedConductance;
 
 use crate::RouteTemperature;
 use crate::lowering::{
-    ComponentOracleRow, InterfaceKindTag, InterfaceLoweringContext, InterfaceLoweringKey,
-    LoweredInterfaceOutput, LoweringError, LoweringGraph, LoweringRegistry, OracleKind,
-    ProvenanceRecorder, ResolvedInterfaceCard,
+    InterfaceKindTag, InterfaceLoweringContext, InterfaceLoweringKey, LoweredInterfaceOutput,
+    LoweringError, LoweringGraph, LoweringRegistry, ProvenanceRecorder, ResolvedInterfaceCard,
 };
 
 /// Canonical Rust component path for [`ModulatedConductance`].
@@ -24,20 +23,15 @@ pub const MODULATED_CONDUCTANCE_FAMILY: &str = "modulated-conductance";
 /// Legacy alias card family lowered onto [`ModulatedConductance`].
 pub const KITCHEN_MODULATED_CONDUCTANCE_FAMILY: &str = "kitchen-modulated-conductance";
 
-/// Register validated oracle rows for `fs_thermal::facility` lowering components.
+/// Require the active table's conductance evidence for both card families.
 ///
 /// # Errors
 /// Returns [`LoweringError::MissingOracleRow`] if oracle metadata validation fails.
 pub fn register_facility_oracles(registry: &mut LoweringRegistry) -> Result<(), LoweringError> {
-    registry.register_oracle_row(ComponentOracleRow {
-        component: MODULATED_CONDUCTANCE_COMPONENT.to_owned(),
-        oracle_kind: OracleKind::ClosedForm,
-        counts_as_validation: true,
-        expected_order: 2.0,
-        observed_order: 2.0,
-        tolerance: 0.2,
-        test_path: "crates/fs-system/tests/facility_elements.rs::modulated_conductance_passes_conformance_zero_u_jacobian_and_coupled_system".to_owned(),
-    })
+    registry
+        .oracle_table()
+        .require_validated(MODULATED_CONDUCTANCE_COMPONENT)?;
+    Ok(())
 }
 
 /// Register universal facility lowering plugins (`modulated-conductance` and

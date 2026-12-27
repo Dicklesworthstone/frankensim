@@ -1,0 +1,32 @@
+; A tray is picked up flat, lifted by 17 cm, moved aside by 14 cm and turned by 80 degrees, and
+; passes two positions on the way. Which four-bar linkage does that?
+;
+;   frankensim study examples/studies/lift_and_turn_linkage.fsim ledger.db
+;   frankensim report <run> ledger.db      writes a page with drawings and one .fsim for each linkage
+;
+; Each .fsim can be run and edited like any other assembly (see examples/studies/README.md).
+(fsim-study :version 1
+  (metadata :name "lift-and-turn"
+    :purpose "carry a tray through four positions with one crank")
+  (versions :schema 1)
+  (seeds :root 29)
+  (budgets :wall-time 60s :memory 64MiB)
+  (capabilities "synthesis.four-bar-linkage")
+  (units :storage "SI")
+  ; Where the tray's own origin is, and how far the tray has turned. Three to five positions.
+  (positions
+    (position :at (0m 0m) :angle 0deg)
+    (position :at (0.04m 0.08m) :angle 25deg)
+    (position :at (0.09m 0.12m) :angle 50deg)
+    (position :at (0.14m 0.17m) :angle 80deg))
+  ; Fixed pivots stand on the ground. Moving pivots sit on the tray and are given in the tray's frame.
+  ; The transmission angle, between the tray and the rocker, says how well the linkage pushes: at 90
+  ; degrees best, at 0 it jams.
+  (domain :type planar-linkage
+    :fixed-pivots (rectangle :x (-0.3m 0.4m) :y (-0.3m 0.3m))
+    :moving-pivots (rectangle :x (-0.15m 0.15m) :y (-0.15m 0.15m))
+    :links (0.04m 0.6m)
+    :least-transmission-angle 25deg)
+  (physics :type four-bar-linkage :crank-speed 1rad/s)
+  ; Or (objective :type transmission-angle :sense maximize).
+  (objective :type size :sense minimize))

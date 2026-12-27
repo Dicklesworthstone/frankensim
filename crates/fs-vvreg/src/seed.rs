@@ -4,10 +4,11 @@
 //! G1 analytic entries pin an authored canonical spec as the deck: the
 //! exact parameterization, the closed form where it is beyond doubt, and a
 //! derivation-required discipline where quoting a formula from memory
-//! would itself be the mnemonic trap the registry exists to close. G2
-//! benchmark entries are seeded as known targets in a deliberately
-//! UNPINNED state: they refuse citation until exact edition, license, deck
-//! hash, QoIs, and acceptance envelopes are pinned.
+//! would itself be the mnemonic trap the registry exists to close. Five G2
+//! benchmarks are pinned to the reference files in `data/validation/published`,
+//! which the tests that run them read too. The other G2 entries are known
+//! targets that have not been run: they refuse citation until exact edition,
+//! license, deck hash, QoIs, and acceptance envelopes are pinned.
 
 use crate::{
     AcceptanceEnvelope, DeckPin, Edition, LicenseState, OracleBinding, PrimaryReference, Qoi,
@@ -34,6 +35,7 @@ pub(crate) fn entries() -> Vec<RegistryEntry> {
     rows.extend_from_slice(G1_MECHANISMS);
     rows.extend_from_slice(G1_ELECTROMAGNETICS);
     rows.extend_from_slice(G1_THERMO_FLOW);
+    rows.extend_from_slice(G2_PUBLISHED);
     rows.extend_from_slice(G2_UNPINNED);
     rows
 }
@@ -708,8 +710,144 @@ the pinned topology degenerates at e = r.",
     },
 ];
 
-/// G2 rows seeded as known targets, deliberately unpinned: exact edition,
-/// license, deck hash, and acceptance data must be added before citation.
+/// Published problems that FrankenSim runs. The deck is the reference file: the
+/// problem's definition, where it comes from, and the published values. Each
+/// envelope is the one the named test applies to its finest mesh or time step;
+/// `docs/PUBLISHED_BENCHMARKS.md` shows the results.
+const G2_PUBLISHED: &[RegistryEntry] = &[
+    RegistryEntry {
+        id: "g2-iftomm-andrews-squeezer",
+        tier: RegistryTier::G2Benchmark,
+        family: "IFToMM",
+        title: "Andrews' squeezer: seven links in three closed loops",
+        edition: Edition::Exact {
+            version: "IFToMM library description of 2016-04-18; angles from the IVP Test Set, release 2.4",
+        },
+        source: "https://www.iftomm-multibody.org/benchmark/problem/Andrews'_squeezer_mechanism/",
+        license: IFTOMM_TERMS,
+        oracle: OracleBinding::SelfContained,
+        deck: DeckPin::AuthoredSpec {
+            spec: include_str!("../../../data/validation/published/andrews-squeezer.tsv"),
+        },
+        qois: &[Qoi {
+            name: "joint_angles_at_30_ms",
+            unit: "rad",
+            envelope: tol(1e-3, 0.0),
+        }],
+        notes: "Run by crates/fs-mbd/tests/articulated_prescribed_bilateral_motion.rs.",
+    },
+    RegistryEntry {
+        id: "g2-iftomm-rectangular-bricard",
+        tier: RegistryTier::G2Benchmark,
+        family: "IFToMM",
+        title: "Rectangular Bricard linkage: six bars that move although over-constrained",
+        edition: Edition::Exact {
+            version: "IFToMM library, result file read 2026-12-22 (its BLAKE3 digest is in the deck)",
+        },
+        source: "https://www.iftomm-multibody.org/benchmark/problem/Rectangular_Bricard_mechanism/",
+        license: IFTOMM_TERMS,
+        oracle: OracleBinding::SelfContained,
+        deck: DeckPin::AuthoredSpec {
+            spec: include_str!("../../../data/validation/published/rectangular-bricard.tsv"),
+        },
+        qois: &[
+            Qoi {
+                name: "position_of_p2",
+                unit: "m",
+                envelope: tol(1e-3, 0.0),
+            },
+            Qoi {
+                name: "energy_drift",
+                unit: "J",
+                envelope: AcceptanceEnvelope::Interval { lo: 0.0, hi: 1e-3 },
+            },
+        ],
+        notes: "Run by crates/fs-mbd/tests/articulated_prescribed_bilateral_motion.rs. The solver \
+is given only independent closing equations; the test checks that the redundant one holds.",
+    },
+    RegistryEntry {
+        id: "g2-nafems-t4",
+        tier: RegistryTier::G2Benchmark,
+        family: "NAFEMS",
+        title: "NAFEMS T4: steady heat flow in a plate with convection",
+        edition: Edition::Exact {
+            version: "NAFEMS report FEBSTA Rev. 1, October 1986, test T4",
+        },
+        source: "https://ansyshelp.ansys.com/public/Views/Secured/corp/v251/en/ans_vm/Hlp_V_VMC6.html",
+        license: NAFEMS_TERMS,
+        oracle: OracleBinding::SelfContained,
+        deck: DeckPin::AuthoredSpec {
+            spec: include_str!("../../../data/validation/published/nafems-t4.tsv"),
+        },
+        qois: &[Qoi {
+            name: "temperature_above_surroundings",
+            unit: "K",
+            envelope: tol(0.12, 0.0),
+        }],
+        notes: "Run by crates/fs-conduction/tests/analytic.rs. The published 18.3 is rounded.",
+    },
+    RegistryEntry {
+        id: "g2-nafems-r0083-ca2",
+        tier: RegistryTier::G2Benchmark,
+        family: "NAFEMS",
+        title: "NAFEMS R0083 CA2: sound from a cylinder with a vibrating side wall",
+        edition: Edition::Exact {
+            version: "NAFEMS report R0083 (2003), benchmark CA2",
+        },
+        source: "https://ansyshelp.ansys.com/public/views/secured/corp/v252/en/ans_vm/vmr083ca2.html",
+        license: NAFEMS_TERMS,
+        oracle: OracleBinding::SelfContained,
+        deck: DeckPin::AuthoredSpec {
+            spec: include_str!("../../../data/validation/published/nafems-r0083-ca2.tsv"),
+        },
+        qois: &[Qoi {
+            name: "far_pressure_over_midplane_pressure",
+            unit: "1",
+            envelope: tol(0.02, 0.0),
+        }],
+        notes: "Run by crates/fs-bem/tests/acoustics_core_e3.rs. The reference is another program's \
+result, not a measurement or an exact solution.",
+    },
+    RegistryEntry {
+        id: "g2-team-13",
+        tier: RegistryTier::G2Benchmark,
+        family: "TEAM",
+        title: "TEAM problem 13: nonlinear magnetostatic model with thin steel channels",
+        edition: Edition::Exact {
+            version: "COMPUMAG definition file of June 2018 (its BLAKE3 digest is in the deck)",
+        },
+        source: "https://www.compumag.org/wp/wp-content/uploads/2018/06/problem13.pdf",
+        license: LicenseState::Restricted {
+            terms: "published by COMPUMAG for open comparison, no licence stated",
+            storage: "the definition stays at its address; the deck quotes the numbers a run needs",
+        },
+        oracle: OracleBinding::SelfContained,
+        deck: DeckPin::AuthoredSpec {
+            spec: include_str!("../../../data/validation/published/team-13.tsv"),
+        },
+        qois: &[Qoi {
+            name: "mean_difference_over_25_sections",
+            unit: "1",
+            envelope: AcceptanceEnvelope::Interval { lo: 0.0, hi: 0.03 },
+        }],
+        notes: "Run by crates/fs-em/tests/em_3d_gauged_e4.rs at 1000 ampere-turns.",
+    },
+];
+
+/// The library allows use for research; its files stay with their owners.
+const IFTOMM_TERMS: LicenseState = LicenseState::Restricted {
+    terms: "IFToMM library terms of use: free for research, contents belong to their owners",
+    storage: "the full files stay at the source; the deck quotes only the numbers compared",
+};
+
+/// The reports are sold. Nothing here was copied from them.
+const NAFEMS_TERMS: LicenseState = LicenseState::Restricted {
+    terms: "NAFEMS reports are sold; problem and values come from public pages that quote them",
+    storage: "the report is not held; the deck names the public pages",
+};
+
+/// G2 rows seeded as known targets and not run: exact edition, license, deck
+/// hash, and acceptance data must be added before citation.
 const G2_UNPINNED: &[RegistryEntry] = &[
     RegistryEntry {
         id: "g2-team-10",
@@ -727,24 +865,6 @@ const G2_UNPINNED: &[RegistryEntry] = &[
             envelope: AcceptanceEnvelope::Unpinned,
         }],
         notes: "Family name only: exact geometry revision, excitation, material law, circuit, QoI set, and acceptance data must be pinned before citation.",
-    },
-    RegistryEntry {
-        id: "g2-team-13",
-        tier: RegistryTier::G2Benchmark,
-        family: "TEAM",
-        title: "TEAM problem 13: nonlinear magnetostatic model with thin steel channels",
-        edition: Edition::Unpinned,
-        source: "COMPUMAG TEAM benchmark suite, official problem definition 13",
-        license: LicenseState::Unpinned,
-        oracle: OracleBinding::Unpinned,
-        deck: DeckPin::Unpinned,
-        qois: &[Qoi {
-            name: "flux_density_probe_set",
-            unit: "T",
-            envelope: AcceptanceEnvelope::Unpinned,
-        }],
-        notes: "The problem number alone is not a deck: pin geometry revision, B-H \
-curve, excitation, QoIs, and acceptance data.",
     },
     RegistryEntry {
         id: "g2-team-20",
@@ -816,79 +936,6 @@ acceptance data before citation.",
             envelope: AcceptanceEnvelope::Unpinned,
         }],
         notes: "Pin geometry, winding excitation, conductivity set, slip sweep, and \
-acceptance data before citation.",
-    },
-    RegistryEntry {
-        id: "g2-iftomm-rectangular-bricard",
-        tier: RegistryTier::G2Benchmark,
-        family: "IFToMM",
-        title: "IFToMM rectangular Bricard linkage: redundantly constrained multibody benchmark",
-        edition: Edition::Unpinned,
-        source: "IFToMM Library of Computational Benchmark Problems",
-        license: LicenseState::Unpinned,
-        oracle: OracleBinding::Unpinned,
-        deck: DeckPin::Unpinned,
-        qois: &[Qoi {
-            name: "joint_trajectory_reference",
-            unit: "m",
-            envelope: AcceptanceEnvelope::Unpinned,
-        }],
-        notes: "Redundantly constrained with a configuration-dependent \
-dependent-constraint subset: the pinned deck must include the exact \
-input/result artifacts, not just the mechanism name.",
-    },
-    RegistryEntry {
-        id: "g2-iftomm-andrews-squeezer",
-        tier: RegistryTier::G2Benchmark,
-        family: "IFToMM",
-        title: "IFToMM Andrews squeezer mechanism: stiff multibody dynamics benchmark",
-        edition: Edition::Unpinned,
-        source: "IFToMM Library of Computational Benchmark Problems",
-        license: LicenseState::Unpinned,
-        oracle: OracleBinding::Unpinned,
-        deck: DeckPin::Unpinned,
-        qois: &[Qoi {
-            name: "angle_trajectory_reference",
-            unit: "rad",
-            envelope: AcceptanceEnvelope::Unpinned,
-        }],
-        notes: "Pin the exact benchmark input/result artifact version and tolerance \
-bands before citation.",
-    },
-    RegistryEntry {
-        id: "g2-nafems-thermal-set",
-        tier: RegistryTier::G2Benchmark,
-        family: "NAFEMS",
-        title: "NAFEMS thermal benchmark set",
-        edition: Edition::Unpinned,
-        source: "NAFEMS benchmark index (exact case IDs and reports to be pinned)",
-        license: LicenseState::Unpinned,
-        oracle: OracleBinding::Unpinned,
-        deck: DeckPin::Unpinned,
-        qois: &[Qoi {
-            name: "case_temperature_probe",
-            unit: "K",
-            envelope: AcceptanceEnvelope::Unpinned,
-        }],
-        notes: "NAFEMS artifacts are licensed: pin exact case ID, report edition, \
-license terms, and storage location before citation.",
-    },
-    RegistryEntry {
-        id: "g2-nafems-r0083-acoustic",
-        tier: RegistryTier::G2Benchmark,
-        family: "NAFEMS",
-        title: "NAFEMS R0083 acoustic benchmark",
-        edition: Edition::Unpinned,
-        source: "NAFEMS report R0083 (exact edition and case selection to be pinned)",
-        license: LicenseState::Unpinned,
-        oracle: OracleBinding::Unpinned,
-        deck: DeckPin::Unpinned,
-        qois: &[Qoi {
-            name: "acoustic_pressure_probe",
-            unit: "Pa",
-            envelope: AcceptanceEnvelope::Unpinned,
-        }],
-        notes: "Licensed report: pin edition, case, license, deck hash, QoIs, and \
 acceptance data before citation.",
     },
     RegistryEntry {

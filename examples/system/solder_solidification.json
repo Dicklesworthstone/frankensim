@@ -1,0 +1,54 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 4,
+  "step_s": 0.025,
+  "sample_every_s": 0.025,
+  "elements": {
+    "block": {"kind": "heat_capacity", "capacity_j_k": 0.1, "temperature_k": 293.15},
+    "sac305": {
+      "kind": "enthalpy_body",
+      "mass_kg": 0.000014,
+      "specific_enthalpy_j_kg": 110823,
+      "phase": "solid-liquid",
+      "enthalpy_curve": [
+        [-10010.8, 250, 0, 7350],
+        [45704, 490.15, 0, 7350],
+        [109042, 493.15, 1, 7350],
+        [126423, 560, 1, 7350]
+      ]
+    },
+    "sn63pb37": {
+      "kind": "enthalpy_body",
+      "mass_kg": 0.000014,
+      "specific_enthalpy_j_kg": 75358,
+      "phase": "solid-liquid",
+      "enthalpy_curve": [
+        [-7594.4, 250, 0, 8390],
+        [28688, 456.15, 0, 8390],
+        [66588, 456.15, 1, 8390],
+        [87358, 560, 1, 8390]
+      ]
+    },
+    "sn63_coining": {
+      "kind": "enthalpy_body",
+      "mass_kg": 0.000014,
+      "specific_enthalpy_j_kg": 71120,
+      "phase": "solid-liquid",
+      "enthalpy_curve": [
+        [-6472.5, 250, 0, 8400],
+        [24450, 456.15, 0, 8400],
+        [62350, 456.15, 1, 8400],
+        [83120, 560, 1, 8400]
+      ]
+    },
+    "sac305_link": {"kind": "conductance", "conductance_w_k": 0.002},
+    "sn63pb37_link": {"kind": "conductance", "conductance_w_k": 0.002},
+    "sn63_coining_link": {"kind": "conductance", "conductance_w_k": 0.002}
+  },
+  "connections": [
+    {"join": ["sac305.heat", "sac305_link.a"]},
+    {"join": ["sn63pb37.heat", "sn63pb37_link.a"]},
+    {"join": ["sn63_coining.heat", "sn63_coining_link.a"]},
+    {"join": ["block.heat", "sac305_link.b", "sn63pb37_link.b", "sn63_coining_link.b"]}
+  ]
+}

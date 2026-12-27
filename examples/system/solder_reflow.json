@@ -1,0 +1,52 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 2,
+  "step_s": 0.05,
+  "sample_every_s": 0.05,
+  "elements": {
+    "sac305": {
+      "kind": "enthalpy_body",
+      "mass_kg": 0.000014,
+      "specific_enthalpy_j_kg": 34069.2,
+      "phase": "solid-liquid",
+      "enthalpy_curve": [
+        [-10010.8, 250, 0, 7350],
+        [45704, 490.15, 0, 7350],
+        [111542, 493.15, 1, 7350],
+        [128923, 560, 1, 7350]
+      ]
+    },
+    "sac305_heater": {"kind": "heater", "power_w": 0.25},
+    "sn63pb37": {
+      "kind": "enthalpy_body",
+      "mass_kg": 0.000014,
+      "specific_enthalpy_j_kg": 25845.6,
+      "phase": "solid-liquid",
+      "enthalpy_curve": [
+        [-7594.4, 250, 0, 8390],
+        [28688, 456.15, 0, 8390],
+        [71288, 456.15, 1, 8390],
+        [92058, 560, 1, 8390]
+      ]
+    },
+    "sn63pb37_heater": {"kind": "heater", "power_w": 0.25},
+    "sn63_coining": {
+      "kind": "enthalpy_body",
+      "mass_kg": 0.000014,
+      "specific_enthalpy_j_kg": 22027.5,
+      "phase": "solid-liquid",
+      "enthalpy_curve": [
+        [-6472.5, 250, 0, 8400],
+        [24450, 456.15, 0, 8400],
+        [67050, 456.15, 1, 8400],
+        [87820, 560, 1, 8400]
+      ]
+    },
+    "sn63_coining_heater": {"kind": "heater", "power_w": 0.25}
+  },
+  "connections": [
+    {"join": ["sac305.heat", "sac305_heater.heat"]},
+    {"join": ["sn63pb37.heat", "sn63pb37_heater.heat"]},
+    {"join": ["sn63_coining.heat", "sn63_coining_heater.heat"]}
+  ]
+}

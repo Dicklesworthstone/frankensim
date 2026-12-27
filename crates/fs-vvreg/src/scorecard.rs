@@ -11,6 +11,9 @@
 //! Honesty rules:
 //! - A cell without executed evidence renders `NO-DATA`, never zero. Zero
 //!   executed adversarial challenges is `NO-DATA`, not a clean bill.
+//! - A run compared with an exact formula verifies code and says nothing
+//!   about the physical world. It is counted and listed apart from runs
+//!   compared with a measurement.
 //! - Empirical interval coverage is `NO-DATA` until the e07 coverage
 //!   machinery is live; nominal coverage is never extrapolated.
 //! - Supplying run records or assessments grants no authority: the
@@ -46,6 +49,13 @@ const RUN_RECORD_IDENTITY_DOMAIN: &str = "org.frankensim.fs-vvreg.scorecard-run-
 const COVERAGE_NO_DATA_REASON: &str = "empirical interval-coverage machinery (e07) is not live; nominal coverage is never extrapolated";
 const EMPTY_REGIME_LABEL: &str = "(no declared regime restriction)";
 const UNREGISTERED_REGIME_LABEL: &str = "(no dataset registered)";
+
+/// Axes whose references were measured.
+const MEASURED_AXES: [EvidenceAxis; 3] = [
+    EvidenceAxis::ControlledExperimentalValidation,
+    EvidenceAxis::BlindPredictiveValidation,
+    EvidenceAxis::FieldMonitoring,
+];
 
 /// Portfolio axes counted as external reference coverage. Numerical
 /// verification, transferability, and independent reproduction are portfolio
@@ -321,6 +331,7 @@ impl EnvelopeCheck {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CellRunRow {
     dataset_id: String,
+    compared_with_measurement: bool,
     run_identity: ContentHash,
     predicted: f64,
     reference: f64,
@@ -334,6 +345,13 @@ impl CellRunRow {
     #[must_use]
     pub fn dataset_id(&self) -> &str {
         &self.dataset_id
+    }
+
+    /// Whether the reference was measured, as opposed to computed from a
+    /// formula or by another code.
+    #[must_use]
+    pub const fn compared_with_measurement(&self) -> bool {
+        self.compared_with_measurement
     }
 
     /// Ledger identity binding the producing run.
@@ -895,12 +913,17 @@ impl ScorecardCalibrationSummary {
 
     fn canonicalized(&self) -> Self {
         let mut out = self.clone();
-        out.conformal.strata.sort_by(|a, b| a.stratum.cmp(&b.stratum));
+        out.conformal
+            .strata
+            .sort_by(|a, b| a.stratum.cmp(&b.stratum));
         out.e_process
             .per_stratum
             .sort_by(|a, b| a.stratum.cmp(&b.stratum));
-        out.next_experiments
-            .sort_by(|a, b| a.rank.cmp(&b.rank).then_with(|| a.candidate_id.cmp(&b.candidate_id)));
+        out.next_experiments.sort_by(|a, b| {
+            a.rank
+                .cmp(&b.rank)
+                .then_with(|| a.candidate_id.cmp(&b.candidate_id))
+        });
         out
     }
 }
@@ -1103,6 +1126,11 @@ pub fn build_scorecard_with_calibration(
             .expect("every dataset acceptance record registered its cell");
         draft.runs.push(CellRunRow {
             dataset_id: record.dataset_id().to_string(),
+            compared_with_measurement: dataset
+                .evidence_level()
+                .portfolio_axes()
+                .iter()
+                .any(|axis| MEASURED_AXES.contains(axis)),
             run_identity: record.run_identity(),
             predicted: record.predicted(),
             reference: record.reference(),
@@ -1312,6 +1340,16 @@ impl VvScorecard {
         &self.known_gaps
     }
 
+    /// Runs whose reference was measured.
+    #[must_use]
+    pub fn runs_compared_with_measurements(&self) -> usize {
+        self.cells
+            .iter()
+            .flat_map(|cell| &cell.runs)
+            .filter(|run| run.compared_with_measurement)
+            .count()
+    }
+
     /// Executed (non-`NO-DATA`) assessment count.
     #[must_use]
     pub const fn executed_assessments(&self) -> usize {
@@ -1463,6 +1501,13 @@ impl VvScorecard {
             .join(" ");
         let _ = writeln!(out, "datasets_by_axis: {axes}");
         let _ = writeln!(out, "ledgered_run_records: {}", self.run_record_count);
+        let measured = self.runs_compared_with_measurements();
+        let _ = writeln!(out, "runs_compared_with_measurements: {measured}");
+        let _ = writeln!(
+            out,
+            "code_verification_runs: {} (compared with an exact formula or another code)",
+            self.run_record_count - measured
+        );
         let _ = writeln!(
             out,
             "executed_adversarial_challenges: {}/{}",
@@ -1606,14 +1651,28 @@ impl VvScorecard {
         }
         out.push('\n');
 
-        if self.run_record_count != 0 {
-            out.push_str("### Run detail\n\n");
+        for (heading, measured) in [
+            ("### Runs compared with measurements\n\n", true),
+            (
+                "### Code verification: runs compared with an exact formula or another code\n\n",
+                false,
+            ),
+        ] {
+            let listed = |run: &&CellRunRow| run.compared_with_measurement == measured;
+            if !self
+                .cells
+                .iter()
+                .any(|cell| cell.runs.iter().any(|run| listed(&run)))
+            {
+                continue;
+            }
+            out.push_str(heading);
             out.push_str(
                 "| qoi | regime | dataset | predicted | reference | reference uncertainty | signed error | envelope | run identity |\n",
             );
             out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n");
             for cell in &self.cells {
-                for run in &cell.runs {
+                for run in cell.runs.iter().filter(listed) {
                     let _ = writeln!(
                         out,
                         "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
@@ -1694,6 +1753,12 @@ impl VvScorecard {
         }
         out.push('}');
         let _ = write!(out, ",\"ledgered_run_records\":{}", self.run_record_count);
+        let measured = self.runs_compared_with_measurements();
+        let _ = write!(
+            out,
+            ",\"runs_compared_with_measurements\":{measured},\"code_verification_runs\":{}",
+            self.run_record_count - measured
+        );
         let _ = write!(
             out,
             ",\"supplied_assessments\":{}",
@@ -1792,6 +1857,11 @@ impl VvScorecard {
                 }
                 out.push_str("{\"dataset\":");
                 crate::push_json_str(&mut out, &run.dataset_id);
+                let _ = write!(
+                    out,
+                    ",\"compared_with_measurement\":{}",
+                    run.compared_with_measurement
+                );
                 out.push_str(",\"run_identity\":");
                 crate::push_json_str(&mut out, &hex(run.run_identity));
                 out.push_str(",\"predicted\":");
@@ -1969,19 +2039,12 @@ fn render_calibration_markdown(out: &mut String, cal: &ScorecardCalibrationSumma
     let e = &cal.e_process;
     out.push_str("## Mondrian conformal & e-process calibration\n\n");
     let _ = writeln!(out, "conformal_alpha: {}", c.alpha);
-    let _ = writeln!(
-        out,
-        "calibration_window: {}",
-        hex(c.calibration_window_id)
-    );
+    let _ = writeln!(out, "calibration_window: {}", hex(c.calibration_window_id));
     let _ = writeln!(out, "recalibrating: {}", c.recalibrating);
     let _ = writeln!(
         out,
         "crc_risk: {} <= {} (L_false_accept={}, L_indeterminate={})",
-        c.crc_empirical_risk,
-        c.crc_risk_bound,
-        c.crc_false_accept_loss,
-        c.crc_indeterminate_loss
+        c.crc_empirical_risk, c.crc_risk_bound, c.crc_false_accept_loss, c.crc_indeterminate_loss
     );
     let _ = writeln!(
         out,
@@ -1995,9 +2058,7 @@ fn render_calibration_markdown(out: &mut String, cal: &ScorecardCalibrationSumma
         e.alpha_wealth_remaining
     );
     out.push('\n');
-    out.push_str(
-        "| stratum | n | floor | status | coverage | q_hat | winkler | crps |\n",
-    );
+    out.push_str("| stratum | n | floor | status | coverage | q_hat | winkler | crps |\n");
     out.push_str("| --- | --- | --- | --- | --- | --- | --- | --- |\n");
     for s in &c.strata {
         let cov = s
@@ -2120,7 +2181,11 @@ fn push_calibration_json(out: &mut String, cal: &ScorecardCalibrationSummary) {
         }
         out.push_str("{\"stratum\":");
         crate::push_json_str(out, &row.stratum);
-        let _ = write!(out, ",\"observations\":{},\"log_e_value\":", row.observations);
+        let _ = write!(
+            out,
+            ",\"observations\":{},\"log_e_value\":",
+            row.observations
+        );
         VvScorecard::push_json_f64(out, row.log_e_value);
         let _ = write!(out, ",\"rejected\":{}}}", row.rejected);
     }

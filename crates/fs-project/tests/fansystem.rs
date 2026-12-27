@@ -504,6 +504,7 @@ mod wire_surface {
                 temp_hi: kelvin(398.15),
                 source: "matdb".to_string(),
                 conductivity_tolerance: None,
+                query_at: Vec::new(),
             }]),
             interface_cards: Some(vec![InterfaceCardBinding {
                 interface: "cpu-sink-tim".to_string(),

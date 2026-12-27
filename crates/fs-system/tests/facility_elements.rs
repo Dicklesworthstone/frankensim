@@ -1064,8 +1064,17 @@ fn product_registry_lowers_both_modulated_conductance_families_by_default() {
 
     // The registry fs-cli and fs-runtime build: kernel defaults plus owners.
     let mut registry = LoweringRegistry::with_kernel_defaults();
+    let row = registry
+        .oracle_table()
+        .require_validated_type::<ModulatedConductance>()
+        .expect("conductance evidence must exist before registration")
+        .clone();
     try_register_owner_defaults(&mut registry)
         .expect("owner defaults, facility included, must register cleanly");
+    assert_eq!(
+        registry.oracle_table().get(MODULATED_CONDUCTANCE_COMPONENT),
+        Some(&row)
+    );
     for family in [
         MODULATED_CONDUCTANCE_FAMILY,
         KITCHEN_MODULATED_CONDUCTANCE_FAMILY,

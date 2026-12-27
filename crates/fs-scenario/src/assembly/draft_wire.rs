@@ -12,7 +12,9 @@ use std::collections::BTreeSet;
 use crate::assembly::draft::{
     ControllerDecl, ControllerLaw, DraftAssemblyInput, DraftEnvironment, DraftGeometrySource,
     DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl, DraftPartKind,
-    FidelityErrorBudget, FidelityPolicy, FidelityRung, GasComponent, GearGenerator, GearMeshDecl,
+    FidelityErrorBudget, FidelityPolicy, FidelityRung, Frame2dGenerator, Frame2dKinematics,
+    Frame2dLoadDecl, Frame2dMemberDecl, Frame2dModeDecl, Frame2dNodalMassDecl, Frame2dSupportDecl,
+    GasComponent, GearGenerator, GearMeshDecl,
     JointDecl, JointKind, JointLimits, MicrophonePattern, PhysicsDomain, PrimitiveShape,
     ProbeDecl, ProbeKind, SourceDecl, SourceTarget, SpiralSpringGenerator, StepPolicy,
     TensionedDiskGenerator, ThirdBodyDecl, TimeHistory, TimePlan, TimeScheme, TimingEdge,
@@ -521,6 +523,7 @@ fn write_part(w: &mut Writer, p: &DraftPartDecl) {
         DraftPartKind::RigidBody => 7,
         DraftPartKind::FlexibleBody => 8,
         DraftPartKind::SpringBeam => 9,
+        DraftPartKind::Frame2d => 10,
     });
     match &p.geometry {
         DraftGeometrySource::Standard(gs) => {
@@ -535,6 +538,18 @@ fn write_part(w: &mut Writer, p: &DraftPartDecl) {
             w.qty(g.pressure_angle);
             w.float(g.profile_shift);
             w.qty(g.bore_radius);
+            w.tag(u8::from(g.tip_relief.is_some()));
+            if let Some(tr) = g.tip_relief {
+                w.qty(tr);
+            }
+            w.tag(u8::from(g.tip_relief_start.is_some()));
+            if let Some(trs) = g.tip_relief_start {
+                w.float(trs);
+            }
+            w.tag(u8::from(g.profile_crowning.is_some()));
+            if let Some(pc) = g.profile_crowning {
+                w.qty(pc);
+            }
         }
         DraftGeometrySource::SpiralSpring(s) => {
             w.tag(2);
@@ -626,6 +641,67 @@ fn write_part(w: &mut Writer, p: &DraftPartDecl) {
                 }
             }
         }
+        DraftGeometrySource::Frame2d(f) => {
+            w.tag(5);
+            w.count(f.nodes.len(), w.budget.max_nested_items, "frame2d nodes");
+            for &[x, y] in &f.nodes {
+                w.qty(x);
+                w.qty(y);
+            }
+            w.count(f.members.len(), w.budget.max_nested_items, "frame2d members");
+            for m in &f.members {
+                w.integer(u64::from(m.node_i));
+                w.integer(u64::from(m.node_j));
+                w.qty(m.area);
+                w.qty(m.inertia);
+                w.qty(m.outer_fiber);
+            }
+            w.count(f.supports.len(), w.budget.max_nested_items, "frame2d supports");
+            for s in &f.supports {
+                w.integer(u64::from(s.node));
+                let mask = u8::from(s.fixed[0])
+                    | (u8::from(s.fixed[1]) << 1)
+                    | (u8::from(s.fixed[2]) << 2);
+                w.tag(mask);
+            }
+            w.count(f.loads.len(), w.budget.max_nested_items, "frame2d loads");
+            for l in &f.loads {
+                w.integer(u64::from(l.node));
+                w.qty(l.fx);
+                w.qty(l.fy);
+                w.qty(l.mz);
+            }
+            w.count(f.nodal_masses.len(), w.budget.max_nested_items, "frame2d nodal masses");
+            for nm in &f.nodal_masses {
+                w.integer(u64::from(nm.node));
+                w.qty(nm.mass);
+            }
+            w.tag(u8::from(f.allowable_stress.is_some()));
+            if let Some(lim) = f.allowable_stress {
+                w.qty(lim);
+            }
+            w.tag(match f.kinematics {
+                Frame2dKinematics::Linear => 0,
+                Frame2dKinematics::Corotational => 1,
+            });
+            match f.mode {
+                Frame2dModeDecl::Static { load_steps } => {
+                    w.tag(0);
+                    w.integer(u64::from(load_steps));
+                }
+                Frame2dModeDecl::Dynamic {
+                    rayleigh_a0,
+                    rayleigh_a1,
+                    ground_dir,
+                } => {
+                    w.tag(1);
+                    w.qty(rayleigh_a0);
+                    w.qty(rayleigh_a1);
+                    w.float(ground_dir[0]);
+                    w.float(ground_dir[1]);
+                }
+            }
+        }
     }
     w.count(p.materials.len(), w.budget.max_nested_items, "materials");
     for m in &p.materials {
@@ -689,6 +765,7 @@ fn read_part(r: &mut Reader<'_>) -> Result<DraftPartDecl, AssemblyError> {
         7 => DraftPartKind::RigidBody,
         8 => DraftPartKind::FlexibleBody,
         9 => DraftPartKind::SpringBeam,
+        10 => DraftPartKind::Frame2d,
         _ => return Err(r.fail("draft part kind")),
     };
     let geometry = match r.tag()? {
@@ -700,6 +777,9 @@ fn read_part(r: &mut Reader<'_>) -> Result<DraftPartDecl, AssemblyError> {
             pressure_angle: r.qty()?,
             profile_shift: r.float()?,
             bore_radius: r.qty()?,
+            tip_relief: if r.boolean()? { Some(r.qty()?) } else { None },
+            tip_relief_start: if r.boolean()? { Some(r.float()?) } else { None },
+            profile_crowning: if r.boolean()? { Some(r.qty()?) } else { None },
         }),
         2 => DraftGeometrySource::SpiralSpring(SpiralSpringGenerator {
             inner_radius: r.qty()?,
@@ -767,6 +847,82 @@ fn read_part(r: &mut Reader<'_>) -> Result<DraftPartDecl, AssemblyError> {
             }
             _ => return Err(r.fail("primitive shape tag")),
         }),
+        5 => {
+            let n_nodes = r.count(r.budget.max_nested_items, "frame2d nodes")?;
+            let mut nodes = Vec::with_capacity(n_nodes);
+            for _ in 0..n_nodes {
+                nodes.push([r.qty()?, r.qty()?]);
+            }
+            let n_members = r.count(r.budget.max_nested_items, "frame2d members")?;
+            let mut members = Vec::with_capacity(n_members);
+            for _ in 0..n_members {
+                members.push(Frame2dMemberDecl {
+                    node_i: u32_value(r)?,
+                    node_j: u32_value(r)?,
+                    area: r.qty()?,
+                    inertia: r.qty()?,
+                    outer_fiber: r.qty()?,
+                });
+            }
+            let n_supports = r.count(r.budget.max_nested_items, "frame2d supports")?;
+            let mut supports = Vec::with_capacity(n_supports);
+            for _ in 0..n_supports {
+                let node = u32_value(r)?;
+                let mask = r.tag()?;
+                if mask > 7 {
+                    return Err(r.fail("frame2d support mask"));
+                }
+                supports.push(Frame2dSupportDecl {
+                    node,
+                    fixed: [(mask & 1) != 0, (mask & 2) != 0, (mask & 4) != 0],
+                });
+            }
+            let n_loads = r.count(r.budget.max_nested_items, "frame2d loads")?;
+            let mut loads = Vec::with_capacity(n_loads);
+            for _ in 0..n_loads {
+                loads.push(Frame2dLoadDecl {
+                    node: u32_value(r)?,
+                    fx: r.qty()?,
+                    fy: r.qty()?,
+                    mz: r.qty()?,
+                });
+            }
+            let n_masses = r.count(r.budget.max_nested_items, "frame2d nodal masses")?;
+            let mut nodal_masses = Vec::with_capacity(n_masses);
+            for _ in 0..n_masses {
+                nodal_masses.push(Frame2dNodalMassDecl {
+                    node: u32_value(r)?,
+                    mass: r.qty()?,
+                });
+            }
+            let allowable_stress = if r.boolean()? { Some(r.qty()?) } else { None };
+            let kinematics = match r.tag()? {
+                0 => Frame2dKinematics::Linear,
+                1 => Frame2dKinematics::Corotational,
+                _ => return Err(r.fail("frame2d kinematics tag")),
+            };
+            let mode = match r.tag()? {
+                0 => Frame2dModeDecl::Static {
+                    load_steps: u32_value(r)?,
+                },
+                1 => Frame2dModeDecl::Dynamic {
+                    rayleigh_a0: r.qty()?,
+                    rayleigh_a1: r.qty()?,
+                    ground_dir: [r.float()?, r.float()?],
+                },
+                _ => return Err(r.fail("frame2d mode tag")),
+            };
+            DraftGeometrySource::Frame2d(Frame2dGenerator {
+                nodes,
+                members,
+                supports,
+                loads,
+                nodal_masses,
+                allowable_stress,
+                kinematics,
+                mode,
+            })
+        }
         _ => return Err(r.fail("draft geometry source tag")),
     };
     let n_mat = r.count(r.budget.max_nested_items, "materials")?;
@@ -1013,7 +1169,10 @@ fn write_gear_mesh(w: &mut Writer, g: &GearMeshDecl) {
     if let Some(bl) = g.backlash {
         w.qty(bl);
     }
-    w.hash(g.mesh_card);
+    w.tag(u8::from(g.mesh_card.is_some()));
+    if let Some(mc) = g.mesh_card {
+        w.hash(mc);
+    }
 }
 
 fn read_gear_mesh(r: &mut Reader<'_>) -> Result<GearMeshDecl, AssemblyError> {
@@ -1026,7 +1185,7 @@ fn read_gear_mesh(r: &mut Reader<'_>) -> Result<GearMeshDecl, AssemblyError> {
         pressure_angle: r.qty()?,
         center_distance: r.qty()?,
         backlash: if r.boolean()? { Some(r.qty()?) } else { None },
-        mesh_card: r.hash()?,
+        mesh_card: if r.boolean()? { Some(r.hash()?) } else { None },
     })
 }
 

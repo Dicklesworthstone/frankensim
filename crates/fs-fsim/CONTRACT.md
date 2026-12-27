@@ -113,6 +113,12 @@
   (`modal.frequency_hz`, `modal.natural_rad_s`, `modal.damping_ratio`,
   `harmonic.transfer_magnitude`, `stationary.state.<name>`).
 
+- `(envelope product-tolerance :property "thermal_conductivity")` selects a
+  consumed property for a separate supplier-tolerance sweep. The codec
+  canonicalizes the name and rejects empty or duplicate selections. The
+  selected card supplies the width. Omitting this clause leaves the
+  parameter budget unchanged.
+
 ## Invariants
 - Pure Rust, zero filesystem, zero `fs-ledger`/SQLite dependencies; compiles natively and for `wasm32-unknown-unknown`.
 - `fs-ir` re-exports `ast`, `json`, `sexpr`, `IrError`, and `IrErrorKind` verbatim from `fs-fsim`.
@@ -140,6 +146,18 @@ None.
 
 ## No-claim boundaries
 Syntax parsing, card-pack decoding, and structural admission do not mint scientific authority or run physics stepping; those belong to `fs-matdb` cards and `fs-system`.
+
+## Joint cards and their two materials
+
+An interface card's first surface must be the material of the part at `:a` and
+its second that of the part at `:b`, by `fs_matdb::same_material`. A mismatch
+refuses with `cli-assembly-joint-material` and names both materials on each
+side; every material of a part must match, and a part without a material never
+does. `:accept-substitute "<reason>"` admits the mismatch and records
+`AdmittedAssembly::joint_substitutes`, which `fs-cli` puts in the report and the
+verdict. The clause refuses where the pair matches or the interface has no joint
+card. Gear meshes, whose card belongs to two joints rather than an interface,
+are not checked.
 
 ## Anchor escapement clauses (bead `frankensim-rc-1109-root-3gc12.13.2`)
 

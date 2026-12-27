@@ -156,7 +156,11 @@ body.
   entries (authored canonical specs), 6 derivation-required G1 targets
   (Geneva, Atkinson, Bennett mobility, isentropic nozzle, Sod, Lax —
   registered, non-citable until their delegated oracle/deck content is
-  pinned), and 15 deliberately unpinned G2 targets.
+  pinned), 5 citable G2 benchmarks whose decks are the reference files in
+  `data/validation/published` (Andrews' squeezer, the rectangular Bricard
+  linkage, NAFEMS T4, NAFEMS R0083 CA2 and TEAM 13; results in
+  `docs/PUBLISHED_BENCHMARKS.md`), and 10 unpinned G2 targets that have not
+  been run.
 - `standards::StandardEditionKey` — exact `(standard_id, part, edition)`
   identity. `part=None` means the standard is not partitioned; it never means
   "choose any part." Lookups never inherit support from another edition.
@@ -329,7 +333,10 @@ body.
   per portfolio axis, external-reference coverage (`EXTERNAL_AXES` =
   cross-code, controlled-experimental, blind-predictive, field), sorted
   per-run signed-error rows with the declared `ReferenceUncertainty`
-  rendered next to the model error, envelope arithmetic
+  rendered next to the model error (runs compared with a measurement in one
+  table and count, runs compared with a formula or another code in another:
+  `CellRunRow::compared_with_measurement`, from the dataset's evidence
+  level), envelope arithmetic
   (`EnvelopeCheck::{Pass, Fail, Unpinned}`), interval coverage (always
   `NO-DATA` until e07 machinery exists), and a `FalseAcceptanceCell` that
   is `NoData` whenever zero bound challenges executed. Run records naming
@@ -642,7 +649,7 @@ None.
 ## Conformance tests
 
 `tests/conformance.rs`: G1 seeds split into 12 citable receipts + 6
-derivation-blocked refusals; the synthetic-forge regression (a fully
+derivation-blocked refusals; 5 G2 rows citable and 10 refused; the synthetic-forge regression (a fully
 pinned synthetic row validates but no caller-built registry can mint a
 receipt, and seeded receipts bind the registry digest); the bead's named
 fixtures — registry lint
@@ -971,7 +978,10 @@ overflow/underflow refusals.
   `AccessDenialReceipt`), cutoff enforcement, non-machine-minted
   `UnlockAuthorization` checks, BLAKE3 `payload_commitment` integrity, envelope
   + `fs_evidence::coverage::verify_empirical_coverage` grading, and permanent
-  spent-for-blind-use status. `seeded_cooling_enclosure_blind_case()` provides
-  the canonical synthetic software fixture for the cooling vertical; real
-  external Level-4 validation requires independently acquired physical blind
-  observations and authenticated human unlock custody.
+  spent-for-blind-use status. `SealedBlindCase::seal` takes observations only as a
+  `BlindObservationFile`, read from a file that states where and when they were
+  measured, by whom, who withheld them, and their source; the custody and the file
+  digest are part of the preregistration digest. The reader checks that custody is
+  stated, not that it is true. No real blind observations are in the repository yet;
+  Level-4 validation needs independently acquired ones and authenticated human
+  unlock custody.

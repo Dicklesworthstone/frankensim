@@ -349,6 +349,10 @@ pub struct MaterialBinding {
     /// at both bounds for the Parameters budget term. Absent means undeclared,
     /// never zero uncertainty.
     pub conductivity_tolerance: Option<MaterialTolerance>,
+    /// The conditions besides temperature under which the card states its
+    /// conductivity, by the card's own names, each at one value. Empty when
+    /// the card asks for none; a condition left out is refused, not assumed.
+    pub query_at: Vec<(String, QtyAny)>,
 }
 
 /// A declared symmetric relative interval on a bound card's property, with the
@@ -621,6 +625,52 @@ pub struct ConductionRegion {
     pub seed: [QtyAny; 3],
 }
 
+/// An existing catalog card or a bank whose admitted geometry selects its card.
+/// Catalog strings stay intact until validation can report an unknown name.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AirflowCorrelation {
+    /// Original named correlation, with its own characteristic length.
+    Catalog(String),
+    /// Bare circular tubes in crossflow. Flow area is the unobstructed area
+    /// upstream of the bank. The card computes the maximum inter-tube speed.
+    TubeBank(fs_convection::tube_bank::TubeBankGeometry),
+}
+
+impl From<&str> for AirflowCorrelation {
+    fn from(name: &str) -> Self {
+        Self::Catalog(name.to_owned())
+    }
+}
+
+impl From<String> for AirflowCorrelation {
+    fn from(name: String) -> Self {
+        Self::Catalog(name)
+    }
+}
+
+impl AirflowCorrelation {
+    /// Canonical card identity for the project and conduction receipt.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Catalog(name) => name,
+            Self::TubeBank(geometry) => geometry.card_name(),
+        }
+    }
+
+    /// Only catalog cards accept the single-body or duct input groups.
+    #[must_use]
+    pub fn catalog_id(&self) -> Option<fs_convection::CorrelationId> {
+        let Self::Catalog(name) = self else {
+            return None;
+        };
+        fs_convection::CorrelationId::ALL
+            .iter()
+            .copied()
+            .find(|id| id.name() == name)
+    }
+}
+
 /// Physical law applied to one selected exterior boundary.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ThermalBoundaryCondition {
@@ -662,15 +712,15 @@ pub enum ThermalBoundaryCondition {
         /// Channel hydraulic diameter over this boundary (m).
         hydraulic_diameter: QtyAny,
         /// Channel free-flow cross-section carrying the branch flow (m^2).
+        /// For a tube bank this is the unobstructed approach section.
         flow_area: QtyAny,
         /// Stream-wise channel length over this boundary (m); with the
         /// hydraulic diameter it fixes the developing-flow ratio the card
         /// domain may require.
         channel_length: QtyAny,
-        /// `fs-convection` card name (for example
-        /// `convection.circular-duct-laminar-cwt`). The card's own validity
-        /// domain gates the derivation at solve time.
-        correlation: String,
+        /// Named catalog card or geometry-selected bank. The card's domain
+        /// gates the derivation at the solved branch flow.
+        correlation: AirflowCorrelation,
     },
     /// Buoyancy-driven convection to still ambient air (schema v10): the
     /// coefficient is DERIVED at solve time from the named natural-convection
@@ -716,6 +766,16 @@ pub struct ThermalBoundary {
     pub target: String,
     /// Declared boundary law.
     pub condition: ThermalBoundaryCondition,
+}
+
+/// How far off the author expects a stated convection coefficient to be
+/// (schema v19). It is the author's word, not a measurement.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CoefficientError {
+    /// Target of the [`ThermalBoundaryCondition::Convection`] boundary.
+    pub target: String,
+    /// Largest relative error either way, above 0 and below 1.
+    pub relative: f64,
 }
 
 /// One exterior surface radiating to a declared isothermal reservoir.
@@ -1035,6 +1095,9 @@ pub struct ConductionSetup {
     pub regions: Vec<ConductionRegion>,
     /// Boundary laws over selected exterior faces.
     pub boundaries: Vec<ThermalBoundary>,
+    /// Stated errors of convection coefficients. A boundary without one has
+    /// a coefficient whose error nobody states.
+    pub coefficient_errors: Vec<CoefficientError>,
     /// Whether exterior faces not selected above are deliberately adiabatic.
     /// When false, the execution stage must refuse any uncovered face.
     pub adiabatic_remainder: bool,
@@ -1047,6 +1110,18 @@ pub struct ConductionSetup {
     pub enclosure_radiation: Option<ConductionEnclosure>,
     /// Optional finite-time solve. Absence retains the steady model.
     pub transient: Option<ConductionTransient>,
+}
+
+impl ConductionSetup {
+    /// The stated relative error of the convection coefficient on `target`.
+    #[must_use]
+    pub fn coefficient_error(&self, target: &str) -> Option<f64> {
+        let stated = |row: &&CoefficientError| row.target == target;
+        self.coefficient_errors
+            .iter()
+            .find(stated)
+            .map(|row| row.relative)
+    }
 }
 
 /// The cooling section: declared-empty lists are facts, not omissions.
@@ -2204,6 +2279,36 @@ impl ProjectSpec {
                         "declare exterior thermal laws, including an explicit zero heat flux for a radiation-only target",
                     ));
                 }
+                let mut with_error = BTreeSet::new();
+                for row in &conduction.coefficient_errors {
+                    let stated = conduction.boundaries.iter().any(|boundary| {
+                        boundary.target == row.target
+                            && matches!(
+                                boundary.condition,
+                                ThermalBoundaryCondition::Convection { .. }
+                            )
+                    });
+                    if !stated || !with_error.insert(row.target.as_str()) {
+                        out.push(violation(
+                            "project-conduction-coefficient-error",
+                            format!(
+                                "the coefficient error on `{}` does not belong to one convection boundary",
+                                row.target
+                            ),
+                            "state `:coefficient-error` once, in the `(convection ...)` clause it belongs to",
+                        ));
+                    }
+                    if !(row.relative > 0.0 && row.relative < 1.0) {
+                        out.push(violation(
+                            "project-conduction-coefficient-error",
+                            format!(
+                                "the coefficient error on `{}` is {}",
+                                row.target, row.relative
+                            ),
+                            "write the largest relative error, above 0 and below 1: `:coefficient-error 0.1` for 10 %",
+                        ));
+                    }
+                }
                 let mut has_anchor = false;
                 let mut airflow_orders: BTreeSet<(String, u32)> = BTreeSet::new();
                 for boundary in &conduction.boundaries {
@@ -2423,10 +2528,10 @@ impl ProjectSpec {
                                     "declare an inlet temperature the operating envelope covers",
                                 ));
                             }
-                            if !fs_convection::CorrelationId::ALL
-                                .iter()
-                                .any(|id| id.name() == correlation)
+                            if matches!(correlation, AirflowCorrelation::Catalog(_))
+                                && correlation.catalog_id().is_none()
                             {
+                                let correlation = correlation.name();
                                 out.push(violation(
                                     "project-conduction-airflow-correlation",
                                     format!(
@@ -3099,6 +3204,22 @@ impl ProjectSpec {
                                 binding.region
                             ),
                             "state why the interval has its width and where that width comes from",
+                        ));
+                    }
+                }
+                for (index, (axis, value)) in binding.query_at.iter().enumerate() {
+                    if !value.value.is_finite()
+                        || binding.query_at[..index]
+                            .iter()
+                            .any(|(seen, _)| seen == axis)
+                    {
+                        out.push(violation(
+                            "project-material-conditions",
+                            format!(
+                                "material binding for `{}` states `{axis}` twice or without a finite value",
+                                binding.region
+                            ),
+                            "state each condition of the card once, with one finite value",
                         ));
                     }
                 }

@@ -385,6 +385,44 @@ and prediction-versus-actual calibration identity.
 - **No-claim**: Does not upgrade surrogate `ColorRank` past `Estimated`; truth
   verification probes remain caller-scheduled.
 
+## The walk-in cooling pack belongs to one kitchen (`walkin_spread`, `3gc12.29.43`)
+
+- **Claim**: `WalkInKitchen::compile_pack` builds the pack for one walk-in: how many
+  4 in pans go in, how hot, how long the door stands open, the rated capacity, and
+  the room as measured (`WalkInRoom`: envelope conductance, door discharge
+  coefficient, fraction of the rated capacity) with the standard deviations of those
+  three. The grid covers that kitchen's own questions (`domain`), and each
+  calibration draw asks one of them of the model in a room drawn from the measured
+  spread. So the half-widths change with the kitchen, and a room known less well
+  gives wider ones. A measured value enters once: a rated 12,000 Btu/h at a fraction
+  of 0.8 gives the answers of a rated 9,600 Btu/h.
+- `WalkInRoom::REFERENCE` stands for a room nobody measured, and
+  `walkin_stage1_physics_oracle` is `walkin_stage1_physics` in it.
+- **Tests**: `tests/walkin_spread_and_wire.rs`
+  (`the_error_bars_belong_to_the_kitchen_the_pack_is_compiled_for`, which also
+  counts how many of 400 fresh questions fall inside 90 % bars, and
+  `a_measured_room_changes_the_answer_once_and_a_poor_measurement_widens_the_bars`).
+- **No-claim**: the half-widths say how far the pack may be from
+  `walkin_stage1_physics`, not how far that model may be from a real walk-in.
+- **Cooling events** (`3gc12.30.5`): the two observed-minute columns reserve
+  -1 for a stage that never started, -2 for a missing end after eight hours
+  and -3 for unresolved timing. When food arrives below a stage's starting
+  temperature, its earlier elapsed time is unknown. A later stage can still
+  have two observed crossings. Only positive-weight corners participate.
+  A legacy zero is ambiguous. Generic pack queries escalate when timing is
+  incomplete. `assess_walkin_wave` still gives peak air, peak load and any
+  available stage. Both wire decoders derive timing rules from the column names
+  and require the declared input order and units. A raw grid substituted after
+  sealing lacks those rules and fails the integrity check.
+- **Calibration and use** (`3gc12.30.6`): all draws count. An omitted stage
+  contributes no interval claim to the maximum residual. Predicting finite
+  minutes against a missing event scores infinite error. The resulting
+  coverage is marginal over single model questions, including abstentions.
+  The portion screen holds entry, traffic and rated capacity fixed. Below
+  135 F it lacks the earlier elapsed time and offers no portion. It gives
+  no coverage after search, no recovery or scheduling result and no food
+  safety determination.
+
 ## Learned-Component Evidence Cards & Proposer/Authority Boundary (`card`, `f85xj.14.1` / `.14.3`)
 
 - **Claim**: `LearnedComponentCard` enforces mandatory disclosure (purpose,

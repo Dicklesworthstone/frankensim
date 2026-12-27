@@ -5,6 +5,10 @@
 
 #[path = "lowering_registry/acoustic_initial_state.rs"]
 mod acoustic_initial_state;
+#[path = "lowering_registry/heated_block.rs"]
+mod heated_block;
+#[path = "lowering_registry/slab.rs"]
+mod slab;
 #[path = "lowering_registry/thermal_contact.rs"]
 mod thermal_contact;
 #[cfg(feature = "slices")]
@@ -770,6 +774,9 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                     pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
                     profile_shift: 0.0,
                     bore_radius: QtyAny::new(0.004, LENGTH),
+                    tip_relief: None,
+                    tip_relief_start: None,
+                    profile_crowning: None,
                 }),
                 materials: vec![mat_ref(steel_hash)],
                 physics: BTreeSet::from([PhysicsDomain::Mechanics]),
@@ -790,6 +797,9 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
                     pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
                     profile_shift: 0.0,
                     bore_radius: QtyAny::new(0.006, LENGTH),
+                    tip_relief: None,
+                    tip_relief_start: None,
+                    profile_crowning: None,
                 }),
                 materials: vec![mat_ref(steel_hash)],
                 physics: BTreeSet::from([PhysicsDomain::Mechanics]),
@@ -899,7 +909,7 @@ fn unseen_multi_domain_device_lowers_with_zero_rust_changes() {
             pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
             center_distance: QtyAny::new(0.06, LENGTH),
             backlash: None,
-            mesh_card: mesh_hash,
+            mesh_card: Some(mesh_hash),
         }],
         interfaces: vec![
             DraftInterfaceDecl {
@@ -3125,6 +3135,9 @@ fn two_gear_draft(z: [u32; 2], k: f64, mesh_dims: Dims, w0: f64) -> (DraftAssemb
             pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
             profile_shift: 0.0,
             bore_radius: q(bore, LENGTH),
+            tip_relief: None,
+            tip_relief_start: None,
+            profile_crowning: None,
         }),
         materials: vec![mat_ref(steel)],
         physics: BTreeSet::from([PhysicsDomain::Mechanics]),
@@ -3159,7 +3172,7 @@ fn two_gear_draft(z: [u32; 2], k: f64, mesh_dims: Dims, w0: f64) -> (DraftAssemb
             pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
             center_distance: q(0.001 * f64::from(z[0] + z[1]), LENGTH),
             backlash: None,
-            mesh_card,
+            mesh_card: Some(mesh_card),
         }],
         interfaces: Vec::new(),
         sources: Vec::new(),
@@ -3362,6 +3375,9 @@ fn two_gear_draft_opts(
                 pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
                 profile_shift: 0.0,
                 bore_radius: q(bore, LENGTH),
+                tip_relief: None,
+                tip_relief_start: None,
+                profile_crowning: None,
             }),
             materials: vec![mat_ref(steel)],
             physics,
@@ -3397,7 +3413,7 @@ fn two_gear_draft_opts(
             pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
             center_distance: q(center_distance_m, LENGTH),
             backlash: backlash_m.map(|b| q(b, LENGTH)),
-            mesh_card,
+            mesh_card: Some(mesh_card),
         }],
         interfaces: Vec::new(),
         sources: Vec::new(),
@@ -3755,6 +3771,9 @@ fn involute_gear_mesh_refuses_bad_damping_and_backlash_underflow() {
                 pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
                 profile_shift: 0.0,
                 bore_radius: q(bore, LENGTH),
+                tip_relief: None,
+                tip_relief_start: None,
+                profile_crowning: None,
             }),
             materials: vec![mat_ref(steel)],
             physics: BTreeSet::from([PhysicsDomain::Mechanics]),
@@ -3789,7 +3808,7 @@ fn involute_gear_mesh_refuses_bad_damping_and_backlash_underflow() {
                 pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
                 center_distance: q(3.0, LENGTH),
                 backlash: Some(q(f64::from_bits(1), LENGTH)),
-                mesh_card,
+                mesh_card: Some(mesh_card),
             }],
             interfaces: Vec::new(),
             sources: Vec::new(),
@@ -3883,6 +3902,9 @@ fn involute_gear_mesh_refuses_non_meshing_pairs_and_card_mismatches_and_warns_on
                 pressure_angle: QtyAny::dimensionless(angles_deg[i].to_radians()),
                 profile_shift: 0.0,
                 bore_radius: q(bore, LENGTH),
+                tip_relief: None,
+                tip_relief_start: None,
+                profile_crowning: None,
             }),
             materials: vec![mat_ref(steel)],
             physics: BTreeSet::from([PhysicsDomain::Mechanics]),
@@ -3917,7 +3939,7 @@ fn involute_gear_mesh_refuses_non_meshing_pairs_and_card_mismatches_and_warns_on
                 pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
                 center_distance: q(center_distance_m, LENGTH),
                 backlash: None,
-                mesh_card,
+                mesh_card: Some(mesh_card),
             }],
             interfaces: Vec::new(),
             sources: Vec::new(),
@@ -5018,6 +5040,9 @@ fn thermal_expansion_and_young_modulus_scaling_and_refusals() {
                         pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
                         profile_shift: 0.0,
                         bore_radius: QtyAny::new(0.002, LENGTH),
+                        tip_relief: None,
+                        tip_relief_start: None,
+                        profile_crowning: None,
                     }),
                     materials: vec![
                         query_at_t(rho_hash, 293.15, None),

@@ -1,0 +1,144 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 600,
+  "step_s": 15,
+  "sample_every_s": 15,
+  "materials": {
+    "fir_rh15": {
+      "pack": "lumber/douglas-fir-msr-1800f-green-evans-2003.fsmcdpk",
+      "phase": "solid",
+      "temperature_axis": "temperature",
+      "temperature_kind": "absolute-temperature",
+      "state": [
+        {"name": "source-douglas-fir-1800f-18e", "value": "1", "kind": "dimensional"},
+        {"name": "clear-specimen", "value": "0", "kind": "dimensional"},
+        {"name": "conditioning-rh-percent", "value": "15", "kind": "dimensional"},
+        {"name": "moisture-percent-dry-basis", "value": "4.1", "kind": "dimensional"},
+        {"name": "engineering-reference-model", "value": "1", "kind": "dimensional"},
+        {"name": "heat-across-grain", "value": "1", "kind": "dimensional"}
+      ],
+      "temperature_min_k": 288.15,
+      "temperature_max_k": 308.15,
+      "reference_specific_enthalpy_j_kg": 0,
+      "heat_capacity_property": "specific-heat-capacity",
+      "density_property": "density",
+      "conductivity_property": "thermal-conductivity",
+      "conductivity_kind": "thermal-conductivity"
+    },
+    "fir_rh65": {
+      "pack": "lumber/douglas-fir-msr-1800f-green-evans-2003.fsmcdpk",
+      "phase": "solid",
+      "temperature_axis": "temperature",
+      "temperature_kind": "absolute-temperature",
+      "state": [
+        {"name": "source-douglas-fir-1800f-18e", "value": "1", "kind": "dimensional"},
+        {"name": "clear-specimen", "value": "0", "kind": "dimensional"},
+        {"name": "conditioning-rh-percent", "value": "65", "kind": "dimensional"},
+        {"name": "moisture-percent-dry-basis", "value": "11.6", "kind": "dimensional"},
+        {"name": "engineering-reference-model", "value": "1", "kind": "dimensional"},
+        {"name": "heat-across-grain", "value": "1", "kind": "dimensional"}
+      ],
+      "temperature_min_k": 288.15,
+      "temperature_max_k": 308.15,
+      "reference_specific_enthalpy_j_kg": 0,
+      "heat_capacity_property": "specific-heat-capacity",
+      "density_property": "density",
+      "conductivity_property": "thermal-conductivity",
+      "conductivity_kind": "thermal-conductivity"
+    },
+    "pine_rh15": {
+      "pack": "lumber/southern-pine-msr-mix-green-evans-2003.fsmcdpk",
+      "phase": "solid",
+      "temperature_axis": "temperature",
+      "temperature_kind": "absolute-temperature",
+      "state": [
+        {"name": "source-southern-pine-msr-mix", "value": "1", "kind": "dimensional"},
+        {"name": "clear-specimen", "value": "0", "kind": "dimensional"},
+        {"name": "conditioning-rh-percent", "value": "15", "kind": "dimensional"},
+        {"name": "moisture-percent-dry-basis", "value": "4.2", "kind": "dimensional"},
+        {"name": "engineering-reference-model", "value": "1", "kind": "dimensional"},
+        {"name": "heat-across-grain", "value": "1", "kind": "dimensional"}
+      ],
+      "temperature_min_k": 288.15,
+      "temperature_max_k": 308.15,
+      "reference_specific_enthalpy_j_kg": 0,
+      "heat_capacity_property": "specific-heat-capacity",
+      "density_property": "density",
+      "conductivity_property": "thermal-conductivity",
+      "conductivity_kind": "thermal-conductivity"
+    },
+    "pine_rh65": {
+      "pack": "lumber/southern-pine-msr-mix-green-evans-2003.fsmcdpk",
+      "phase": "solid",
+      "temperature_axis": "temperature",
+      "temperature_kind": "absolute-temperature",
+      "state": [
+        {"name": "source-southern-pine-msr-mix", "value": "1", "kind": "dimensional"},
+        {"name": "clear-specimen", "value": "0", "kind": "dimensional"},
+        {"name": "conditioning-rh-percent", "value": "65", "kind": "dimensional"},
+        {"name": "moisture-percent-dry-basis", "value": "10.9", "kind": "dimensional"},
+        {"name": "engineering-reference-model", "value": "1", "kind": "dimensional"},
+        {"name": "heat-across-grain", "value": "1", "kind": "dimensional"}
+      ],
+      "temperature_min_k": 288.15,
+      "temperature_max_k": 308.15,
+      "reference_specific_enthalpy_j_kg": 0,
+      "heat_capacity_property": "specific-heat-capacity",
+      "density_property": "density",
+      "conductivity_property": "thermal-conductivity",
+      "conductivity_kind": "thermal-conductivity"
+    }
+  },
+  "elements": {
+    "fir_rh15": {
+      "kind": "conduction_body",
+      "box_m": [0.03749, 0.08694, 1],
+      "cells": [16, 1, 1],
+      "material": "fir_rh15",
+      "reference_temperature_k": 293.15,
+      "temperature_k": 293.15,
+      "ports": ["x_min", "x_max"],
+      "solve": {"energy_tolerance_j": 1e-8, "tolerance": 1e-13, "max_iterations": 4000, "restart": 20}
+    },
+    "fir_rh65": {
+      "kind": "conduction_body",
+      "box_m": [0.03805, 0.08887, 1],
+      "cells": [16, 1, 1],
+      "material": "fir_rh65",
+      "reference_temperature_k": 293.15,
+      "temperature_k": 293.15,
+      "ports": ["x_min", "x_max"],
+      "solve": {"energy_tolerance_j": 1e-8, "tolerance": 1e-13, "max_iterations": 4000, "restart": 20}
+    },
+    "pine_rh15": {
+      "kind": "conduction_body",
+      "box_m": [0.03782, 0.08745, 1],
+      "cells": [16, 1, 1],
+      "material": "pine_rh15",
+      "reference_temperature_k": 293.15,
+      "temperature_k": 293.15,
+      "ports": ["x_min", "x_max"],
+      "solve": {"energy_tolerance_j": 1e-8, "tolerance": 1e-13, "max_iterations": 4000, "restart": 20}
+    },
+    "pine_rh65": {
+      "kind": "conduction_body",
+      "box_m": [0.03856, 0.08923, 1],
+      "cells": [16, 1, 1],
+      "material": "pine_rh65",
+      "reference_temperature_k": 293.15,
+      "temperature_k": 293.15,
+      "ports": ["x_min", "x_max"],
+      "solve": {"energy_tolerance_j": 1e-8, "tolerance": 1e-13, "max_iterations": 4000, "restart": 20}
+    }
+  },
+  "connections": [
+    {"prescribe": "fir_rh15.x_min", "heat_rate_w": 4.347},
+    {"prescribe": "fir_rh15.x_max", "heat_rate_w": 0},
+    {"prescribe": "fir_rh65.x_min", "heat_rate_w": 4.4435},
+    {"prescribe": "fir_rh65.x_max", "heat_rate_w": 0},
+    {"prescribe": "pine_rh15.x_min", "heat_rate_w": 4.3725},
+    {"prescribe": "pine_rh15.x_max", "heat_rate_w": 0},
+    {"prescribe": "pine_rh65.x_min", "heat_rate_w": 4.4615},
+    {"prescribe": "pine_rh65.x_max", "heat_rate_w": 0}
+  ]
+}

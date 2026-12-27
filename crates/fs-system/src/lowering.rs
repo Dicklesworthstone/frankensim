@@ -43,12 +43,12 @@ use fs_scenario::assembly::draft::{
     DraftPartKind, FidelityRung, GearMeshDecl, JointDecl, JointKind, PhysicsDomain, PrimitiveShape,
     SourceDecl, SourceTarget, SpiralSpringGenerator, StepPolicy, ThirdBodyDecl, TimeHistory,
 };
-use fs_scenario::assembly::{GeometrySource, MaterialRef, ParameterKey};
+use fs_scenario::assembly::{AssemblyError, GeometrySource, MaterialRef, ParameterKey};
 use fs_scenario::entity::{Entity, EntityCatalog, EntityId, EntityKind};
 
 use crate::elements::{
-    Conductance, Damper, ElementError, FlowSource, Force, HeatCapacity, Heater, Mass, Motion,
-    Slider, SliderEnd, Slip, SourceAccount, Spring, Storage, Waveform,
+    Conductance, Damper, ElementError, FlowSource, Force, Heater, Mass, Motion, Slider, SliderEnd,
+    Slip, SourceAccount, Spring, Storage, Waveform,
 };
 use crate::{
     AdmissionError, BlockPrecision, CausalizationAudit, ExecutionPlan, HeatSink, NodeId, PortRef,
@@ -68,6 +68,8 @@ pub use budget_select::{
 #[cfg(feature = "slices")]
 pub mod owners;
 
+/// A card's property along its temperature axis, and the heat stores built on one.
+mod card_line;
 /// Controllers from the description, lowered onto held sampled laws.
 mod control;
 
@@ -76,6 +78,7 @@ pub mod oracle_table;
 
 /// Card-bound diffuse-gray surface exchange on the shared thermal ports.
 mod radiation;
+mod slab;
 mod thermal_contact;
 
 pub use oracle_table::{
@@ -825,8 +828,8 @@ pub struct GearMeshLoweringReceipt {
     pub driver: EntityId,
     /// Driven gear entity.
     pub driven: EntityId,
-    /// Mesh card content hash.
-    pub mesh_card: ContentHash,
+    /// Mesh card content hash (`None` when stiffness is computed from tooth geometry).
+    pub mesh_card: Option<ContentHash>,
     /// Mesh card family dispatched.
     pub card_family: String,
     /// Kinematic transmission ratio applied.
@@ -1149,6 +1152,7 @@ pub fn resolve_geometry_fingerprint(geom: &DraftGeometrySource) -> ContentHash {
         DraftGeometrySource::SpiralSpring(s) => hash_parametric_geometry(&s.to_geometry_source()),
         DraftGeometrySource::TensionedDisk(d) => hash_parametric_geometry(&d.to_geometry_source()),
         DraftGeometrySource::Primitive(p) => hash_parametric_geometry(&p.to_geometry_source()),
+        DraftGeometrySource::Frame2d(f) => hash_parametric_geometry(&f.to_geometry_source()),
     }
 }
 
@@ -1167,6 +1171,7 @@ pub fn geometry_generator_label(geom: &DraftGeometrySource) -> String {
         DraftGeometrySource::Gear(_) => "Gear.draft.v1".to_owned(),
         DraftGeometrySource::SpiralSpring(_) => "SpiralSpring.draft.v1".to_owned(),
         DraftGeometrySource::TensionedDisk(_) => "TensionedDisk.draft.v1".to_owned(),
+        DraftGeometrySource::Frame2d(_) => "Frame2d.draft.v1".to_owned(),
         DraftGeometrySource::Primitive(p) => match p {
             PrimitiveShape::Box { .. } => "Primitive.Box.draft.v1".to_owned(),
             PrimitiveShape::Cylinder { .. } => "Primitive.Cylinder.draft.v1".to_owned(),
@@ -1224,6 +1229,7 @@ pub fn geometry_volume_m3(geom: &DraftGeometrySource) -> Option<(f64, &'static s
             "volume = pi * radius^2 * thickness",
         )),
         DraftGeometrySource::Primitive(PrimitiveShape::Planform { .. } | PrimitiveShape::Rotor { .. })
+        | DraftGeometrySource::Frame2d(_)
         | DraftGeometrySource::Standard(_) => None,
     }
 }
@@ -1961,10 +1967,12 @@ impl ProvenanceRecorder {
         property: &str,
         env: MatDbQueryEnv,
     ) -> Result<(&'a MaterialCard, QueryPoint, fs_matdb::MaterialAnswer), LoweringError> {
-        if mat_ref.require_known(property).is_err() {
+        if let Err(AssemblyError::UnknownPropertyDefaulted { property }) =
+            mat_ref.require_known(property)
+        {
             return Err(LoweringError::UnknownPropertyDefaulted {
                 item: item_scope.to_owned(),
-                property: property.to_owned(),
+                property,
             });
         }
         let card = cards
@@ -2435,8 +2443,8 @@ pub struct GearMeshLoweringContext<'a> {
     pub draft: &'a DraftAssembly,
     /// Gear-mesh declaration being lowered.
     pub mesh: &'a GearMeshDecl,
-    /// Resolved mesh card entry.
-    pub card: &'a InterfaceCardEntry,
+    /// Resolved mesh card entry (`None` when `:stiffness-model tooth` derives stiffness from teeth).
+    pub card: Option<&'a InterfaceCardEntry>,
     /// Card store.
     pub cards: &'a CardStore,
     /// Material claim selection policy.
@@ -2719,6 +2727,21 @@ pub enum Observed {
         /// Axial induced velocity at the rotor disk, m/s.
         induced_velocity_m_s: f64,
     },
+    /// A planar structural frame/truss's accepted stress, deflection, drift, and strain energy.
+    Frame2d {
+        /// Peak member axial stress `max |N/A|`, Pa.
+        max_axial_stress_pa: f64,
+        /// Peak combined axial + bending outer-fiber stress, Pa.
+        max_combined_stress_pa: f64,
+        /// Peak utilization ratio `combined_stress / allowable`, 1.
+        max_stress_ratio: f64,
+        /// Peak nodal translational displacement, m.
+        max_displacement_m: f64,
+        /// Peak member transverse chord drift ratio, 1.
+        max_drift_ratio: f64,
+        /// Elastic strain energy, J.
+        strain_energy_j: f64,
+    },
 }
 
 /// Reads one part's [`Observed`] value from a state of its lowered system.
@@ -2809,7 +2832,8 @@ mod source_admission_tests {
         feature = "cht-slices",
         feature = "nuclear-slices",
         feature = "aero-slices",
-        feature = "machine-slices"
+        feature = "machine-slices",
+        feature = "solid-slices"
     ))]
     #[test]
     fn assembly_reference_generated_tables_match_live_registry() {
@@ -2845,7 +2869,7 @@ mod source_admission_tests {
         assert_eq!(
             &doc[start..stop],
             generated,
-            "docs/ASSEMBLY_REFERENCE.md generated LoweringRegistry tables are out of sync with the live registry; regenerate with FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices,machine-slices assembly_reference_generated_tables_match_live_registry"
+            "docs/ASSEMBLY_REFERENCE.md generated LoweringRegistry tables are out of sync with the live registry; regenerate with FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices,machine-slices,solid-slices assembly_reference_generated_tables_match_live_registry"
         );
     }
 }

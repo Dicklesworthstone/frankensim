@@ -2619,6 +2619,21 @@ const fn action_kind_name(kind: crate::action::ActionKind) -> &'static str {
     }
 }
 
+/// Sum retained, non-overlapping half-widths in budget order with the same
+/// outward rounding as [`EngineeringUncertaintyBudget::total`]. Supply each
+/// joint block once. No measured sources, invalid data and overflow have no
+/// finite subtotal. A measured zero is `Some(0.0)`.
+pub fn sum_known_half_widths(widths: impl IntoIterator<Item = f64>) -> Option<f64> {
+    let mut total = None;
+    for width in widths {
+        if !width.is_finite() || width < 0.0 {
+            return None;
+        }
+        total = Some(add_up(total.unwrap_or(0.0), width));
+    }
+    total.filter(|sum| sum.is_finite())
+}
+
 fn add_up(left: f64, right: f64) -> f64 {
     if left == f64::INFINITY || right == f64::INFINITY {
         f64::INFINITY

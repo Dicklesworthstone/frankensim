@@ -3,8 +3,9 @@
 //!
 //! Mechanical enforcement guarantees:
 //! 1. [`SealedBlindCase`] holds preregistered blind observations privately
-//!    behind a BLAKE3 domain-separated commitment (`payload_commitment`). It
-//!    exposes NO accessor to inspect observations, labels, or outcomes before
+//!    behind a BLAKE3 domain-separated commitment (`payload_commitment`). It takes
+//!    them only from a [`BlindObservationFile`], which records who measured them and
+//!    who withheld them, and exposes NO accessor to inspect observations, labels, or outcomes before
 //!    unlock; calibration and premature-read attempts refuse with typed errors
 //!    and append immutable [`AccessDenialReceipt`] records.
 //! 2. [`SealedBlindCase::commit_predictions`] locks a finite, timestamp-checked
@@ -24,6 +25,7 @@
 use core::fmt;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
+use std::path::Path;
 
 use fs_blake3::{ContentHash, hash_domain};
 use fs_evidence::coverage::{
@@ -31,7 +33,8 @@ use fs_evidence::coverage::{
     verify_empirical_coverage,
 };
 
-const PREREG_DOMAIN: &str = "org.frankensim.fs-vvreg.blind-preregistration.v1";
+const PREREG_DOMAIN: &str = "org.frankensim.fs-vvreg.blind-preregistration.v2";
+const OBSERVATION_FILE_DOMAIN: &str = "org.frankensim.fs-vvreg.blind-observation-file.v1";
 const PAYLOAD_DOMAIN: &str = "org.frankensim.fs-vvreg.blind-payload.v1";
 const PREDICTION_DOMAIN: &str = "org.frankensim.fs-vvreg.blind-prediction.v1";
 const UNLOCK_DOMAIN: &str = "org.frankensim.fs-vvreg.blind-unlock.v1";
@@ -70,6 +73,8 @@ pub struct PreregistrationRecord {
     pub evaluation_cutoff_unix_s: u64,
     /// Reviewer/owner identity who sealed the preregistration.
     pub preregistered_by: String,
+    /// Who measured the observations and who withheld them.
+    pub custody: ObservationCustody,
     /// BLAKE3 commitment over canonical sorted blind observations.
     pub payload_commitment: ContentHash,
     /// BLAKE3 digest of this complete preregistration record.
@@ -91,6 +96,167 @@ pub struct BlindObservation {
     pub observed_value: f64,
     /// Measurement standard uncertainty (`>= 0.0`, finite).
     pub measurement_sigma: f64,
+}
+
+/// First line of a blind-observation file.
+pub const OBSERVATION_FILE_HEADER: &str = "# frankensim blind observations v1";
+const OBSERVATION_COLUMNS: &str =
+    "specimen_id,stratum,qoi_name,unit,observed_value,measurement_sigma";
+const MAX_OBSERVATION_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Who measured a set of blind observations, where and when, and who kept them
+/// from the people making the predictions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservationCustody {
+    /// Place and date of the measurement.
+    pub measured_at: String,
+    /// Person or laboratory that measured.
+    pub measured_by: String,
+    /// Person who withheld the values until the predictions were committed.
+    pub withheld_by: String,
+    /// Report, data set or notebook the values come from.
+    pub source: String,
+    /// BLAKE3 digest of the file as read.
+    pub file_digest: ContentHash,
+}
+
+/// Blind observations read from a file that records their custody.
+///
+/// [`BlindObservationFile::read`] is the only way to make one outside this module's
+/// tests, so values typed next to a prediction cannot be sealed as blind:
+///
+/// ```compile_fail,E0308
+/// use fs_vvreg::blind_protocol::{BlindObservation, SealedBlindCase};
+/// let typed: Vec<BlindObservation> = Vec::new();
+/// let digest = fs_blake3::hash_bytes(b"geometry");
+/// let _ = SealedBlindCase::seal("case", digest, "steady", Vec::new(), 1, 2, "chair", typed);
+/// ```
+///
+/// The file is text: [`OBSERVATION_FILE_HEADER`], then `measured_at: ...`,
+/// `measured_by: ...`, `withheld_by: ...` and `source: ...`, then the column line
+/// `specimen_id,stratum,qoi_name,unit,observed_value,measurement_sigma` and one line per
+/// observation. The reader checks that custody is stated, not that it is true.
+#[derive(Clone, PartialEq)]
+pub struct BlindObservationFile {
+    custody: ObservationCustody,
+    observations: Vec<BlindObservation>,
+}
+
+impl fmt::Debug for BlindObservationFile {
+    /// Shows the custody and the number of observations, never their values.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("BlindObservationFile")
+            .field("custody", &self.custody)
+            .field("observation_count", &self.observations.len())
+            .finish()
+    }
+}
+
+impl BlindObservationFile {
+    /// Read observations and their custody from `path`.
+    ///
+    /// # Errors
+    /// Refuses an unreadable or oversized file, a missing, blank, repeated or unknown
+    /// custody field, and a malformed row.
+    pub fn read(path: &Path) -> Result<Self, BlindProtocolError> {
+        let refuse = |detail: String| BlindProtocolError::ObservationFile {
+            path: path.display().to_string(),
+            detail,
+        };
+        let size = std::fs::metadata(path)
+            .map_err(|e| refuse(e.to_string()))?
+            .len();
+        if size > MAX_OBSERVATION_FILE_BYTES {
+            return Err(refuse(format!(
+                "{size} bytes; at most {MAX_OBSERVATION_FILE_BYTES} are read"
+            )));
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| refuse(e.to_string()))?;
+        Self::parse(&text).map_err(refuse)
+    }
+
+    /// Custody of the observations; their values stay private until unlock.
+    #[must_use]
+    pub const fn custody(&self) -> &ObservationCustody {
+        &self.custody
+    }
+
+    fn parse(text: &str) -> Result<Self, String> {
+        let mut lines = text
+            .lines()
+            .enumerate()
+            .map(|(k, line)| (k + 1, line.trim()))
+            .filter(|(_, line)| !line.is_empty());
+        if lines.next().map(|(_, line)| line) != Some(OBSERVATION_FILE_HEADER) {
+            return Err(format!(
+                "the first line must be `{OBSERVATION_FILE_HEADER}`"
+            ));
+        }
+
+        const FIELDS: [&str; 4] = ["measured_at", "measured_by", "withheld_by", "source"];
+        let mut custody: BTreeMap<&str, String> = BTreeMap::new();
+        loop {
+            let Some((number, line)) = lines.next() else {
+                return Err(format!(
+                    "the column line `{OBSERVATION_COLUMNS}` is missing"
+                ));
+            };
+            if line == OBSERVATION_COLUMNS {
+                break;
+            }
+            let (key, value) = line
+                .split_once(':')
+                .map(|(key, value)| (key.trim(), value.trim()))
+                .ok_or_else(|| {
+                    format!("line {number} is neither a custody field nor the column line")
+                })?;
+            let Some(field) = FIELDS.into_iter().find(|field| *field == key) else {
+                return Err(format!("line {number}: unknown custody field `{key}`"));
+            };
+            if value.is_empty() {
+                return Err(format!("custody field `{field}` is blank"));
+            }
+            if custody.insert(field, value.to_string()).is_some() {
+                return Err(format!("custody field `{field}` is given twice"));
+            }
+        }
+        let mut take = |field: &str| {
+            custody
+                .remove(field)
+                .ok_or_else(|| format!("custody field `{field}` is missing"))
+        };
+        let custody = ObservationCustody {
+            measured_at: take("measured_at")?,
+            measured_by: take("measured_by")?,
+            withheld_by: take("withheld_by")?,
+            source: take("source")?,
+            file_digest: hash_domain(OBSERVATION_FILE_DOMAIN, text.as_bytes()),
+        };
+
+        let mut observations = Vec::new();
+        for (number, line) in lines {
+            let cells: Vec<&str> = line.split(',').map(str::trim).collect();
+            let [specimen_id, stratum, qoi_name, unit, observed, sigma] = cells[..] else {
+                return Err(format!("line {number} has {} columns, not 6", cells.len()));
+            };
+            let numeric = |cell: &str| {
+                cell.parse::<f64>()
+                    .map_err(|_| format!("line {number}: `{cell}` is not a number"))
+            };
+            observations.push(BlindObservation {
+                specimen_id: specimen_id.to_string(),
+                stratum: stratum.to_string(),
+                qoi_name: qoi_name.to_string(),
+                unit: unit.to_string(),
+                observed_value: numeric(observed)?,
+                measurement_sigma: numeric(sigma)?,
+            });
+        }
+        Ok(Self {
+            custody,
+            observations,
+        })
+    }
 }
 
 /// One frozen model prediction committed BEFORE unsealing the blind case.
@@ -233,6 +399,13 @@ pub enum BlindProtocolError {
         /// Field name.
         field: &'static str,
     },
+    /// The observation file could not be read, or its custody or rows are incomplete.
+    ObservationFile {
+        /// Path of the file.
+        path: String,
+        /// Reason.
+        detail: String,
+    },
     /// Duplicate specimen or QoI identifier.
     DuplicateIdentifier {
         /// Identifier value.
@@ -299,6 +472,9 @@ impl fmt::Display for BlindProtocolError {
             }
             Self::DuplicateIdentifier { id } => {
                 write!(f, "blind protocol duplicate identifier `{id}`")
+            }
+            Self::ObservationFile { path, detail } => {
+                write!(f, "blind observation file `{path}` refused: {detail}")
             }
             Self::SealedCalibrationAccessRefused { case_id, actor } => write!(
                 f,
@@ -409,8 +585,8 @@ pub struct SealedBlindCase {
 }
 
 impl SealedBlindCase {
-    /// Seal a new Level-D blind held-out case with preregistration metadata and
-    /// private observations (permutation-invariant commitment digest).
+    /// Seal a new Level-D blind held-out case with preregistration metadata and the
+    /// observations of a custody file (permutation-invariant commitment digest).
     ///
     /// # Errors
     /// Fails closed on blank fields, zero geometry digest, invalid cutoffs,
@@ -424,8 +600,12 @@ impl SealedBlindCase {
         preregistered_at_unix_s: u64,
         evaluation_cutoff_unix_s: u64,
         preregistered_by: impl Into<String>,
-        mut observations: Vec<BlindObservation>,
+        observation_file: BlindObservationFile,
     ) -> Result<Self, BlindProtocolError> {
+        let BlindObservationFile {
+            custody,
+            mut observations,
+        } = observation_file;
         let case_id = case_id.into();
         let operating_conditions = operating_conditions.into();
         let preregistered_by = preregistered_by.into();
@@ -531,7 +711,8 @@ impl SealedBlindCase {
             {
                 return Err(BlindProtocolError::InvalidValue {
                     field: "observation.value",
-                    detail: "observed_value and measurement_sigma must be finite (sigma >= 0)".into(),
+                    detail: "observed_value and measurement_sigma must be finite (sigma >= 0)"
+                        .into(),
                 });
             }
             if !seen_pairs.insert((o.specimen_id.clone(), o.qoi_name.clone())) {
@@ -547,6 +728,15 @@ impl SealedBlindCase {
             "{case_id}|{}|{operating_conditions}|{preregistered_at_unix_s}|{evaluation_cutoff_unix_s}|{preregistered_by}|{}\n",
             geometry_digest.to_hex(),
             payload_commitment.to_hex(),
+        );
+        let _ = writeln!(
+            pre_buf,
+            "{}|{}|{}|{}|{}",
+            custody.measured_at,
+            custody.measured_by,
+            custody.withheld_by,
+            custody.source,
+            custody.file_digest.to_hex(),
         );
         for q in &declared_qois {
             let _ = writeln!(
@@ -567,6 +757,7 @@ impl SealedBlindCase {
             preregistered_at_unix_s,
             evaluation_cutoff_unix_s,
             preregistered_by,
+            custody,
             payload_commitment,
             preregistration_digest,
         };
@@ -610,8 +801,9 @@ impl SealedBlindCase {
             case_id: self.prereg.case_id.clone(),
             actor: actor.clone(),
             attempted_action: "calibration-access",
-            detail: "sealed Level-D blind case is structurally excluded from calibration partitions"
-                .into(),
+            detail:
+                "sealed Level-D blind case is structurally excluded from calibration partitions"
+                    .into(),
         };
         self.access_denials.push(receipt);
         Err(BlindProtocolError::SealedCalibrationAccessRefused {
@@ -949,12 +1141,9 @@ impl SpentBlindCase {
     }
 }
 
-/// Construct one seeded Level-D preregistered thermal enclosure blind case for
-/// the cooling vertical (`f85xj.4.9` WHAT(d)), ready for `.7.5` blind execution.
-///
-/// # Errors
-/// Never errors for the built-in canonical fixture.
-pub fn seeded_cooling_enclosure_blind_case() -> Result<SealedBlindCase, BlindProtocolError> {
+/// Invented observations that exercise the protocol in this module's tests.
+#[cfg(test)]
+fn seeded_cooling_enclosure_blind_case() -> Result<SealedBlindCase, BlindProtocolError> {
     let geom = hash_domain(
         "org.frankensim.fs-vvreg.seeded-geometry.v1",
         b"cooling-level-d-finned-enclosure-v1:120mmx80mmx35mm:al6061t6",
@@ -972,50 +1161,23 @@ pub fn seeded_cooling_enclosure_blind_case() -> Result<SealedBlindCase, BlindPro
         1_790_000_000,
         1_795_000_000,
         "independent-vv-chair",
-        vec![
-            BlindObservation {
-                specimen_id: "enc-run-01".into(),
-                stratum: "forced-convection".into(),
-                qoi_name: "die.t_max".into(),
-                unit: "K".into(),
-                observed_value: 341.2,
-                measurement_sigma: 0.3,
-            },
-            BlindObservation {
-                specimen_id: "enc-run-02".into(),
-                stratum: "forced-convection".into(),
-                qoi_name: "die.t_max".into(),
-                unit: "K".into(),
-                observed_value: 344.8,
-                measurement_sigma: 0.3,
-            },
-            BlindObservation {
-                specimen_id: "enc-run-03".into(),
-                stratum: "forced-convection".into(),
-                qoi_name: "die.t_max".into(),
-                unit: "K".into(),
-                observed_value: 338.9,
-                measurement_sigma: 0.3,
-            },
-            BlindObservation {
-                specimen_id: "enc-run-04".into(),
-                stratum: "forced-convection".into(),
-                qoi_name: "die.t_max".into(),
-                unit: "K".into(),
-                observed_value: 346.1,
-                measurement_sigma: 0.3,
-            },
-            BlindObservation {
-                specimen_id: "enc-run-05".into(),
-                stratum: "forced-convection".into(),
-                qoi_name: "die.t_max".into(),
-                unit: "K".into(),
-                observed_value: 342.5,
-                measurement_sigma: 0.3,
-            },
-        ],
+        BlindObservationFile::parse(INVENTED_FILE).expect("test file"),
     )
 }
+
+#[cfg(test)]
+const INVENTED_FILE: &str = "# frankensim blind observations v1
+measured_at: nowhere, invented for a unit test
+measured_by: nobody
+withheld_by: nobody
+source: this file
+specimen_id,stratum,qoi_name,unit,observed_value,measurement_sigma
+enc-run-01,forced-convection,die.t_max,K,341.2,0.3
+enc-run-02,forced-convection,die.t_max,K,344.8,0.3
+enc-run-03,forced-convection,die.t_max,K,338.9,0.3
+enc-run-04,forced-convection,die.t_max,K,346.1,0.3
+enc-run-05,forced-convection,die.t_max,K,342.5,0.3
+";
 
 #[cfg(test)]
 mod tests {
@@ -1137,6 +1299,86 @@ mod tests {
             spent.attempt_second_blind_unseal(),
             Err(BlindProtocolError::AlreadySpent { .. })
         ));
+    }
+
+    #[test]
+    fn an_observation_file_needs_every_custody_field_and_well_formed_rows() {
+        let file = BlindObservationFile::parse(INVENTED_FILE).expect("complete file");
+        assert_eq!(file.custody().measured_by, "nobody");
+        assert_eq!(file.observations.len(), 5);
+        let shown = format!("{file:?}");
+        assert!(
+            !shown.contains("341.2"),
+            "Debug must not show values: {shown}"
+        );
+
+        for (old, new, reason) in [
+            (
+                "# frankensim blind observations v1",
+                "# numbers",
+                "first line",
+            ),
+            ("measured_by: nobody\n", "", "`measured_by` is missing"),
+            (
+                "withheld_by: nobody",
+                "withheld_by:",
+                "`withheld_by` is blank",
+            ),
+            (
+                "source: this file",
+                "source: a\nsource: b",
+                "`source` is given twice",
+            ),
+            (
+                "source: this file",
+                "sauce: this file",
+                "unknown custody field `sauce`",
+            ),
+            ("K,341.2,0.3", "K,341.2", "5 columns, not 6"),
+            ("K,341.2,0.3", "K,warm,0.3", "`warm` is not a number"),
+            (
+                "specimen_id,stratum",
+                "specimen,stratum",
+                "neither a custody field",
+            ),
+        ] {
+            assert!(INVENTED_FILE.contains(old));
+            let refusal = BlindObservationFile::parse(&INVENTED_FILE.replacen(old, new, 1))
+                .expect_err(reason);
+            assert!(refusal.contains(reason), "{refusal} / {reason}");
+        }
+        let absent =
+            BlindObservationFile::read(Path::new("/nonexistent/blind.csv")).expect_err("no file");
+        assert!(matches!(absent, BlindProtocolError::ObservationFile { .. }));
+    }
+
+    #[test]
+    fn custody_is_bound_into_the_preregistration() {
+        let sealed = |text: &str| {
+            SealedBlindCase::seal(
+                "custody-01",
+                hash_domain("geometry", b"box"),
+                "steady",
+                vec![DeclaredBlindQoi {
+                    qoi_name: "die.t_max".into(),
+                    unit: "K".into(),
+                    max_abs_error: 2.5,
+                    nominal_coverage: 0.90,
+                }],
+                1,
+                2,
+                "chair",
+                BlindObservationFile::parse(text).expect("file"),
+            )
+            .expect("seal")
+            .preregistration()
+            .clone()
+        };
+        let a = sealed(INVENTED_FILE);
+        let b = sealed(&INVENTED_FILE.replacen("withheld_by: nobody", "withheld_by: someone", 1));
+        assert_eq!(a.payload_commitment, b.payload_commitment);
+        assert_ne!(a.preregistration_digest, b.preregistration_digest);
+        assert_eq!(b.custody.withheld_by, "someone");
     }
 
     #[test]

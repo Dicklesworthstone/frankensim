@@ -41,16 +41,34 @@ impl ScalarVerdict {
         }
     }
 
+    /// Strictly parse a producer-recorded outcome string into [`ScalarVerdict`].
+    ///
+    /// Recognizes both standard (`pass`/`fail`) and cooling-solver
+    /// (`satisfied`/`violated`) spellings, plus blank strings, explicit
+    /// `unassessed` and the decision card's `not-assessed`. Any other stored
+    /// outcome returns `Err(trimmed)` so callers can refuse or surface the
+    /// unrecognized word rather than misreporting it as `UNASSESSED`.
+    pub fn try_from_outcome(outcome: &str) -> Result<Self, String> {
+        let trimmed = outcome.trim();
+        match trimmed.to_ascii_lowercase().as_str() {
+            "pass" | "compliant" | "satisfied" => Ok(Self::Pass),
+            "fail" | "non-compliant" | "non_compliant" | "violated" => Ok(Self::Fail),
+            "indeterminate" | "unknown" | "inconclusive" => Ok(Self::Indeterminate),
+            "refused" | "refusal" => Ok(Self::Refused),
+            "unassessed" | "not-assessed" | "not_assessed" | "not assessed" | "" => {
+                Ok(Self::Unassessed)
+            }
+            _ => Err(trimmed.to_string()),
+        }
+    }
+
     /// Map a producer-recorded lowercase outcome string into [`ScalarVerdict`].
+    ///
+    /// Unrecognized non-empty stored outcomes fail closed to [`Self::Refused`]
+    /// rather than falling back to [`Self::Unassessed`].
     #[must_use]
     pub fn from_outcome(outcome: &str) -> Self {
-        match outcome.trim().to_ascii_lowercase().as_str() {
-            "pass" | "compliant" => Self::Pass,
-            "fail" | "non-compliant" | "non_compliant" => Self::Fail,
-            "indeterminate" | "unknown" | "inconclusive" => Self::Indeterminate,
-            "refused" | "refusal" => Self::Refused,
-            _ => Self::Unassessed,
-        }
+        Self::try_from_outcome(outcome).unwrap_or(Self::Refused)
     }
 }
 
@@ -146,6 +164,7 @@ pub struct EvidenceScalar {
     unit: String,
     color: Color,
     dominant_term: DominantBudgetTerm,
+    largest_known: Option<String>,
     verdict: ScalarVerdict,
     budget_ref: String,
 }
@@ -219,9 +238,15 @@ impl EvidenceScalar {
             unit,
             color,
             dominant_term,
+            largest_known: None,
             verdict,
             budget_ref,
         })
+    }
+
+    pub(crate) fn with_largest_known(mut self, kinds: Option<String>) -> Self {
+        self.largest_known = kinds;
+        self
     }
 
     /// Quantity identifier.
@@ -302,10 +327,14 @@ impl EvidenceScalar {
             } => {
                 let gaps = missing_terms.join(", ");
                 match known_half_width {
-                    Some(hw) if *hw > 0.0 => {
+                    Some(hw) => {
+                        let largest = self.largest_known.as_ref().map_or_else(
+                            String::new,
+                            |kinds| format!(", largest known {kinds}"),
+                        );
                         let _ = write!(
                             out,
-                            "{} {} (±{} + NO-DATA: {}) [{}] verdict={} budget={}",
+                            "{} {} (±{} known{largest} + NO-DATA: {}) [{}] verdict={} budget={}",
                             val,
                             self.unit,
                             format_scalar(*hw),

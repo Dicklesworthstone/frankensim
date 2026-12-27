@@ -1,0 +1,29 @@
+# Rectangular Bricard linkage: six hinged bars in a closed loop that moves although its constraints are redundant, falling for 10 s.
+# Read by crates/fs-mbd/tests/articulated_prescribed_bilateral_motion.rs and pinned by crates/fs-vvreg/src/seed.rs.
+edition	IFToMM Library of Computational Benchmark Problems, "Rectangular Bricard mechanism", files read 2026-12-22
+source	https://www.iftomm-multibody.org/benchmark/problem/Rectangular_Bricard_mechanism/
+cite	Masoudi, Uchida, Vilela, Luaces, Cuadrado, McPhee, A library of computational benchmark problems for the multibody dynamics community, ECCOMAS Multibody Dynamics 2013, Zagreb
+licence	IFToMM library terms: free to use for research, the contents remain the property of their owners. Only the numbers below are quoted; get the full files from the source.
+blake3	7b1108d533b3f2e34e55cfb5f8c7849e7ab64cb507fdad1c8577654cdbe7a73f	result file, read 2026-12-22
+blake3	0a3dcc67e316f76b8e63de11d6334ba3bedb616d241e0be60399b7510f6f39f5	problem description, read 2026-12-22
+# Every bar: length 1 m, mass 1 kg spread evenly, square section 0.1 m. Gravity 9.81 m/s2 along -y. Starts at rest.
+# Hinge positions at the start in m, and hinge axes. The bar from P5 to P0 is fixed.
+hinge	P0	0 0 0	y
+hinge	P1	1 0 0	z
+hinge	P2	1 -1 0	x
+hinge	P3	1 -1 1	y
+hinge	P4	0 -1 1	z
+hinge	P5	0 0 1	x
+# Published position of P2: time in s, then x, y, z in m.
+value	1	0.274480821502606	-0.886709422248341	-0.462326344954931
+value	2	-0.778131913655605	-0.980351196006116	-0.197253194476456
+value	3	-0.771277832524408	-0.979267832087177	-0.202563086553822
+value	4	0.283550694039742	-0.888024300497997	-0.459795707205356
+value	5	0.999926563674175	-0.999999997112423	-0.0000734334380210
+value	6	0.265400177429469	-0.885427074304278	-0.464777569524014
+value	7	-0.784909627776210	-0.981402099641082	-0.191956318101367
+value	8	-0.764349047131556	-0.978152294119590	-0.207883053569274
+value	9	0.292609317634504	-0.889370602107368	-0.457186108269184
+value	10	0.999731013813967	-0.999999963832946	-0.000268950009249
+# The library's own limit on the drift of the total energy:
+limit	energy	0.001	J

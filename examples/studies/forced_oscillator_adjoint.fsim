@@ -2,7 +2,7 @@
   (units si)
   (seed 0x111201)
   (versions (schema 1))
-  (budget (wall-time 60s) (memory 256MiB) (max-evals 60))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 120))
   (capability (allow "fs-system") (allow "fs-adjoint") (allow "fs-dfo"))
   (model
     :assembly "../assemblies/forced_oscillator.fsim"

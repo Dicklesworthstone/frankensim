@@ -449,6 +449,18 @@ fn jvp_z_matches_finite_differences_and_vjp_z_satisfies_adjoint_identity() {
             cx,
         );
         check_jvp_vjp_identities(
+            "HeatCapacity::following",
+            &HeatCapacity::following(&[(250.0, 10.0), (308.0, 30.0), (850.0, 20.0)]).unwrap(),
+            &305.0,
+            dt,
+            &[60.0],
+            &[309.5],
+            &[1.25],
+            &[-0.8],
+            &[2.7],
+            cx,
+        );
+        check_jvp_vjp_identities(
             "Damper",
             &Damper::new(5.0).unwrap(),
             &(),
@@ -742,6 +754,32 @@ fn missing_tier_stage_residual_refuses_unregistered_storage_tier() {
                 required: RequiredTier::StageResidual,
             } if node == "cap_storage"
         ));
+    });
+}
+
+#[test]
+fn a_body_that_follows_its_heat_capacity_passes_stage_residual_conformance() {
+    // 20 to 30 J/K over 100 K and 30 to 25 J/K over 200 K: 8000 J in all.
+    let body = HeatCapacity::following(&[(250.0, 10.0), (450.0, 30.0), (850.0, 20.0)]).unwrap();
+    with_cx(|cx| {
+        for body in [body.clone(), body.clone().publishing()] {
+            for (old, heat_w, end) in [(350.0, 2000.0, 650.0), (650.0, -2000.0, 350.0)] {
+                let case = Case {
+                    state: &old,
+                    stale: &300.0,
+                    dt_s: 4.0,
+                    inputs: &[heat_w],
+                };
+                check_stage_residual(&body, &case, &[end], 1.0e-6, 1.0e-8, cx).unwrap();
+                // Beyond the card neither the residual nor the end of the step has a value.
+                let (mut r, mut outputs) = ([0.0], [0.0; 2]);
+                let outputs = &mut outputs[..body.ports().len()];
+                let refused = body.residual(&old, 4.0, &[heat_w], &[900.0], &mut r, outputs, cx);
+                assert!(matches!(refused, Err(ElementError::Law { .. })));
+                let accepted = body.accept(&old, 4.0, &[heat_w], &[900.0], &mut 0.0, cx);
+                assert!(matches!(accepted, Err(ElementError::Law { .. })));
+            }
+        }
     });
 }
 

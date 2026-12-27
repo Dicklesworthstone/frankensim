@@ -214,9 +214,17 @@ impl CompiledBarrier {
     }
 }
 
-/// Flagship Barrier 1: Kitchen PTFE 260 °C / Biot thermal safety envelope.
-/// Normalized coordinate `x = (T_C - 200.0) / 60.0` (`|x| <= 0.5` safe initial,
-/// `|x| >= 1.0` unsafe `>= 260 °C`). `h(x) = 0.8 - x^2`.
+/// Marker that the four pre-compiled constants below are synthetic quadratic
+/// neighborhood benchmark polynomials for `fs-sos` Putinar-certificate roundtrip
+/// testing — NOT sourced physical material safety limits (for example, the
+/// symmetric `0.8 - x^2` neighborhood around `x = 0` goes negative for a pan at
+/// 20 °C or a slack 0 MPa string). CLI safety commands MUST NOT present these
+/// as physical verdicts without a sourced physical limit and rest-state check.
+pub const FLAGSHIP_BARRIERS_ARE_SYNTHETIC_BENCHMARKS: bool = true;
+
+/// Synthetic Benchmark Barrier 1 (NOT a sourced physical PTFE limit; symmetric
+/// neighborhood `h(x) = 0.8 - x^2` around `x = 0` rejects `T_C < 146.3 °C`
+/// including a 20 °C pan). Retained solely for L4→L3 Putinar SOS roundtrip tests.
 pub const KITCHEN_PTFE_260C_BARRIER: CompiledBarrier = CompiledBarrier::from_terms(
     "kitchen-ptfe-260c",
     1,
@@ -226,8 +234,8 @@ pub const KITCHEN_PTFE_260C_BARRIER: CompiledBarrier = CompiledBarrier::from_ter
     1.0e-3,
 );
 
-/// Flagship Barrier 2: Wright Flyer stall / ground contact envelope.
-/// Normalized `(alpha_norm, speed_dev)`. `h(x) = 0.75 - x_0^2 - x_1^2`.
+/// Synthetic Benchmark Barrier 2 (NOT a sourced physical stall envelope;
+/// unscaled normalized neighborhood `h(x) = 0.75 - x_0^2 - x_1^2`).
 pub const WRIGHT_FLYER_STALL_GROUND_BARRIER: CompiledBarrier = CompiledBarrier::from_terms(
     "wright-flyer-stall-ground",
     2,
@@ -241,8 +249,8 @@ pub const WRIGHT_FLYER_STALL_GROUND_BARRIER: CompiledBarrier = CompiledBarrier::
     1.0e-3,
 );
 
-/// Flagship Barrier 3: Steam-turbine overspeed & casing thermal envelope.
-/// Normalized `(omega_dev, temp_dev)`. `h(x) = 0.80 - x_0^2 - 0.5 * x_1^2`.
+/// Synthetic Benchmark Barrier 3 (NOT a sourced physical turbine limit;
+/// unscaled normalized neighborhood `h(x) = 0.80 - x_0^2 - 0.5 * x_1^2`).
 pub const STEAM_TURBINE_OVERSPEED_BARRIER: CompiledBarrier = CompiledBarrier::from_terms(
     "steam-turbine-overspeed",
     2,
@@ -256,8 +264,8 @@ pub const STEAM_TURBINE_OVERSPEED_BARRIER: CompiledBarrier = CompiledBarrier::fr
     1.0e-3,
 );
 
-/// Flagship Barrier 4: Piano gold-string ultimate tensile strength (UTS) limit.
-/// Normalized `x = (sigma_mpa - 1500.0) / 1000.0`. `h(x) = 0.85 - x^2`.
+/// Synthetic Benchmark Barrier 4 (NOT a sourced physical string UTS limit;
+/// symmetric neighborhood `h(x) = 0.85 - x^2` rejects a slack 0 MPa string).
 pub const PIANO_GOLD_STRING_UTS_BARRIER: CompiledBarrier = CompiledBarrier::from_terms(
     "piano-gold-string-uts",
     1,

@@ -40,6 +40,7 @@
   (interface "escapement" :kind mechanical-contact :a "frame" :b "balance"
     :source "Swiss-lever anchor escapement pallet geometry (lift 0.45 rad, draw 0.15 rad)"
     :card "100Cr6 chrome bearing steel"
+    :accept-substitute "the pallet and the escape wheel it rubs on are not parts in this file"
     :family "anchor-escapement"
     :query-at (T 323.15K normal_force 50N sliding_speed 0.40m/s test_duration 1800s)
     :unlock-start -0.15rad :unlock-end -0.05rad

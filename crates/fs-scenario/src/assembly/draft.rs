@@ -73,6 +73,8 @@ pub enum DraftPartKind {
     FlexibleBody,
     /// Discrete spring, beam, reed, mainspring, or hairspring.
     SpringBeam,
+    /// Planar structural frame or truss lowered onto `fs-solid::Frame2d`.
+    Frame2d,
 }
 
 impl DraftPartKind {
@@ -90,6 +92,7 @@ impl DraftPartKind {
             Self::RigidBody => "rigid_body",
             Self::FlexibleBody => "flexible_body",
             Self::SpringBeam => "spring_beam",
+            Self::Frame2d => "frame_2d",
         }
     }
 }
@@ -209,6 +212,12 @@ pub struct GearGenerator {
     pub profile_shift: f64,
     /// Central bore radius [m] (`>= 0`, strictly below root radius).
     pub bore_radius: QtyAny,
+    /// Optional flank tip relief magnitude `C_a` [m] (`>= 0`, material removed near tip).
+    pub tip_relief: Option<QtyAny>,
+    /// Optional active flank start fraction `u_start in (0.05, 0.99)` where tip relief begins.
+    pub tip_relief_start: Option<f64>,
+    /// Optional symmetric profile crowning `C_alpha` [m] (`>= 0`).
+    pub profile_crowning: Option<QtyAny>,
 }
 
 impl GearGenerator {
@@ -227,25 +236,38 @@ impl GearGenerator {
     /// Convert to the v1 `GeometrySource::Parametric` parameter table.
     #[must_use]
     pub fn to_geometry_source(&self) -> GeometrySource {
+        let mut params = vec![
+            (
+                ParameterKey::new("teeth", Dims::NONE),
+                QtyAny::dimensionless(f64::from(self.teeth)),
+            ),
+            (ParameterKey::new("module", LENGTH), self.module),
+            (ParameterKey::new("face_width", LENGTH), self.face_width),
+            (
+                ParameterKey::new("pressure_angle", Dims::NONE),
+                self.pressure_angle,
+            ),
+            (
+                ParameterKey::new("profile_shift", Dims::NONE),
+                QtyAny::dimensionless(self.profile_shift),
+            ),
+            (ParameterKey::new("bore_radius", LENGTH), self.bore_radius),
+        ];
+        if let Some(tr) = self.tip_relief {
+            params.push((ParameterKey::new("tip_relief", LENGTH), tr));
+        }
+        if let Some(trs) = self.tip_relief_start {
+            params.push((
+                ParameterKey::new("tip_relief_start", Dims::NONE),
+                QtyAny::dimensionless(trs),
+            ));
+        }
+        if let Some(pc) = self.profile_crowning {
+            params.push((ParameterKey::new("profile_crowning", LENGTH), pc));
+        }
         GeometrySource::Parametric {
             generator: "Gear.draft.v1".to_owned(),
-            params: vec![
-                (
-                    ParameterKey::new("teeth", Dims::NONE),
-                    QtyAny::dimensionless(f64::from(self.teeth)),
-                ),
-                (ParameterKey::new("module", LENGTH), self.module),
-                (ParameterKey::new("face_width", LENGTH), self.face_width),
-                (
-                    ParameterKey::new("pressure_angle", Dims::NONE),
-                    self.pressure_angle,
-                ),
-                (
-                    ParameterKey::new("profile_shift", Dims::NONE),
-                    QtyAny::dimensionless(self.profile_shift),
-                ),
-                (ParameterKey::new("bore_radius", LENGTH), self.bore_radius),
-            ],
+            params,
         }
     }
 }
@@ -765,6 +787,219 @@ impl TensionedDiskGenerator {
     }
 }
 
+/// One member of a planar structural frame ([`Frame2dGenerator`]).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame2dMemberDecl {
+    /// Start node index (`0..nodes.len()`).
+    pub node_i: u32,
+    /// End node index (`0..nodes.len()`, distinct from `node_i`).
+    pub node_j: u32,
+    /// Cross-sectional area `A` [m²].
+    pub area: QtyAny,
+    /// Second moment of area `I` [m⁴].
+    pub inertia: QtyAny,
+    /// Extreme-fiber half-depth `c` [m] (`>= 0`).
+    pub outer_fiber: QtyAny,
+}
+
+/// One nodal support `[fix_x, fix_y, fix_theta]` of a planar structural frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Frame2dSupportDecl {
+    /// Supported node index.
+    pub node: u32,
+    /// Constrained DOFs `[ux, uy, theta]`.
+    pub fixed: [bool; 3],
+}
+
+/// One static nodal load `[Fx, Fy, Mz]` of a planar structural frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame2dLoadDecl {
+    /// Loaded node index.
+    pub node: u32,
+    /// Horizontal force [N].
+    pub fx: QtyAny,
+    /// Vertical force [N].
+    pub fy: QtyAny,
+    /// In-plane bending moment [N·m].
+    pub mz: QtyAny,
+}
+
+/// One lumped translational nodal mass of a planar structural frame.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame2dNodalMassDecl {
+    /// Node index.
+    pub node: u32,
+    /// Translational mass [kg].
+    pub mass: QtyAny,
+}
+
+/// Geometric kinematics of a planar structural frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Frame2dKinematics {
+    /// Small-displacement linear beam-column kinematics.
+    Linear,
+    /// Exact chord-rotation corotational kinematics.
+    Corotational,
+}
+
+/// Analysis stepping mode of a planar structural frame.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Frame2dModeDecl {
+    /// Quasistatic load-controlled equilibrium (`load_steps >= 1`).
+    Static {
+        /// Load increments per step (`>= 1`).
+        load_steps: u32,
+    },
+    /// Implicit average-acceleration Newmark-β dynamics with Rayleigh damping.
+    Dynamic {
+        /// Mass-proportional Rayleigh damping coefficient `a0` [1/s].
+        rayleigh_a0: QtyAny,
+        /// Stiffness-proportional Rayleigh damping coefficient `a1` [s].
+        rayleigh_a1: QtyAny,
+        /// Ground-motion influence direction `(dx, dy)`.
+        ground_dir: [f64; 2],
+    },
+}
+
+/// Parametric planar structural frame/truss description lowered onto `fs-solid::Frame2d`
+/// (shared between certified truss studies `.29.67` and seismic frame studies `.29.14`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Frame2dGenerator {
+    /// Planar node coordinates `[x, y]` [m].
+    pub nodes: Vec<[QtyAny; 2]>,
+    /// Structural members connecting pairs of nodes.
+    pub members: Vec<Frame2dMemberDecl>,
+    /// Nodal support constraints.
+    pub supports: Vec<Frame2dSupportDecl>,
+    /// Declared static nodal load pattern.
+    pub loads: Vec<Frame2dLoadDecl>,
+    /// Optional lumped translational nodal masses.
+    pub nodal_masses: Vec<Frame2dNodalMassDecl>,
+    /// Optional allowable stress limit [Pa] for utilization ratio reporting.
+    pub allowable_stress: Option<QtyAny>,
+    /// Small-displacement (`Linear`) or large-rotation (`Corotational`) kinematics.
+    pub kinematics: Frame2dKinematics,
+    /// Static or dynamic analysis mode.
+    pub mode: Frame2dModeDecl,
+}
+
+impl Frame2dGenerator {
+    /// Convert to a canonical parametric [`GeometrySource`] for deterministic fingerprinting.
+    #[must_use]
+    pub fn to_geometry_source(&self) -> GeometrySource {
+        let mut params = Vec::new();
+        params.push((
+            ParameterKey::new("node_count", Dims::NONE),
+            QtyAny::dimensionless(self.nodes.len() as f64),
+        ));
+        params.push((
+            ParameterKey::new("member_count", Dims::NONE),
+            QtyAny::dimensionless(self.members.len() as f64),
+        ));
+        params.push((
+            ParameterKey::new("kinematics", Dims::NONE),
+            QtyAny::dimensionless(match self.kinematics {
+                Frame2dKinematics::Linear => 0.0,
+                Frame2dKinematics::Corotational => 1.0,
+            }),
+        ));
+        if let Some(lim) = self.allowable_stress {
+            params.push((ParameterKey::new("allowable_stress", PRESSURE), lim));
+        }
+        for (i, &[x, y]) in self.nodes.iter().enumerate() {
+            params.push((ParameterKey::new(format!("node_{i}_x"), LENGTH), x));
+            params.push((ParameterKey::new(format!("node_{i}_y"), LENGTH), y));
+        }
+        for (i, m) in self.members.iter().enumerate() {
+            params.push((
+                ParameterKey::new(format!("member_{i}_i"), Dims::NONE),
+                QtyAny::dimensionless(f64::from(m.node_i)),
+            ));
+            params.push((
+                ParameterKey::new(format!("member_{i}_j"), Dims::NONE),
+                QtyAny::dimensionless(f64::from(m.node_j)),
+            ));
+            params.push((
+                ParameterKey::new(format!("member_{i}_area"), Dims([2, 0, 0, 0, 0, 0])),
+                m.area,
+            ));
+            params.push((
+                ParameterKey::new(format!("member_{i}_inertia"), Dims([4, 0, 0, 0, 0, 0])),
+                m.inertia,
+            ));
+            params.push((
+                ParameterKey::new(format!("member_{i}_outer_fiber"), LENGTH),
+                m.outer_fiber,
+            ));
+        }
+        for (i, s) in self.supports.iter().enumerate() {
+            let mask = u8::from(s.fixed[0])
+                | (u8::from(s.fixed[1]) << 1)
+                | (u8::from(s.fixed[2]) << 2);
+            params.push((
+                ParameterKey::new(format!("support_{i}_node"), Dims::NONE),
+                QtyAny::dimensionless(f64::from(s.node)),
+            ));
+            params.push((
+                ParameterKey::new(format!("support_{i}_mask"), Dims::NONE),
+                QtyAny::dimensionless(f64::from(mask)),
+            ));
+        }
+        for (i, l) in self.loads.iter().enumerate() {
+            params.push((
+                ParameterKey::new(format!("load_{i}_node"), Dims::NONE),
+                QtyAny::dimensionless(f64::from(l.node)),
+            ));
+            params.push((ParameterKey::new(format!("load_{i}_fx"), FORCE), l.fx));
+            params.push((ParameterKey::new(format!("load_{i}_fy"), FORCE), l.fy));
+            params.push((ParameterKey::new(format!("load_{i}_mz"), TORQUE), l.mz));
+        }
+        for (i, nm) in self.nodal_masses.iter().enumerate() {
+            params.push((
+                ParameterKey::new(format!("mass_{i}_node"), Dims::NONE),
+                QtyAny::dimensionless(f64::from(nm.node)),
+            ));
+            params.push((ParameterKey::new(format!("mass_{i}_m"), MASS), nm.mass));
+        }
+        match self.mode {
+            Frame2dModeDecl::Static { load_steps } => {
+                params.push((
+                    ParameterKey::new("mode", Dims::NONE),
+                    QtyAny::dimensionless(0.0),
+                ));
+                params.push((
+                    ParameterKey::new("load_steps", Dims::NONE),
+                    QtyAny::dimensionless(f64::from(load_steps)),
+                ));
+            }
+            Frame2dModeDecl::Dynamic {
+                rayleigh_a0,
+                rayleigh_a1,
+                ground_dir,
+            } => {
+                params.push((
+                    ParameterKey::new("mode", Dims::NONE),
+                    QtyAny::dimensionless(1.0),
+                ));
+                params.push((ParameterKey::new("rayleigh_a0", FREQUENCY), rayleigh_a0));
+                params.push((ParameterKey::new("rayleigh_a1", TIME), rayleigh_a1));
+                params.push((
+                    ParameterKey::new("ground_dir_x", Dims::NONE),
+                    QtyAny::dimensionless(ground_dir[0]),
+                ));
+                params.push((
+                    ParameterKey::new("ground_dir_y", Dims::NONE),
+                    QtyAny::dimensionless(ground_dir[1]),
+                ));
+            }
+        }
+        GeometrySource::Parametric {
+            generator: "Frame2d.draft.v1".to_owned(),
+            params,
+        }
+    }
+}
+
 /// Geometry source for a draft part: either any v1 `GeometrySource` (imported
 /// chart or bore/outline/arching parametric table) or one of the mechanical /
 /// primitive parametric generators.
@@ -780,6 +1015,8 @@ pub enum DraftGeometrySource {
     TensionedDisk(TensionedDiskGenerator),
     /// Parametric geometric primitive.
     Primitive(PrimitiveShape),
+    /// Planar structural frame or truss (`fs-solid::Frame2d`).
+    Frame2d(Frame2dGenerator),
 }
 
 /// One part in the unfrozen canonical assembly draft.
@@ -989,8 +1226,12 @@ pub struct GearMeshDecl {
     pub center_distance: QtyAny,
     /// Optional circumferential backlash [m] (nonnegative finite).
     pub backlash: Option<QtyAny>,
-    /// Content identity of the mesh contact/efficiency card.
-    pub mesh_card: ContentHash,
+    /// Optional content identity of the mesh contact/efficiency card.
+    ///
+    /// When `None`, lowering computes periodic mesh stiffness directly from the
+    /// two gear parts' tooth geometry (2-D FE + involute outline) and elastic
+    /// material cards instead of an interface card.
+    pub mesh_card: Option<ContentHash>,
 }
 
 /// Third-body intervening medium (lubricant, thermal interface material, oxide layer).
@@ -1923,6 +2164,26 @@ fn check_geometry(
                     ),
                 ));
             }
+            if let Some(tr) = g.tip_relief {
+                check_qty(tr, LENGTH, &format!("{item}.gear.tip_relief"), false, true)?;
+            }
+            if let Some(trs) = g.tip_relief_start
+                && (!trs.is_finite() || trs <= 0.05 || trs >= 0.99)
+            {
+                return Err(DraftAssemblyError::new(
+                    format!("{item}.gear.tip_relief_start"),
+                    "tip relief start fraction must be finite in (0.05, 0.99)",
+                ));
+            }
+            if let Some(pc) = g.profile_crowning {
+                check_qty(
+                    pc,
+                    LENGTH,
+                    &format!("{item}.gear.profile_crowning"),
+                    false,
+                    true,
+                )?;
+            }
         }
         DraftGeometrySource::SpiralSpring(s) => {
             check_qty(
@@ -2009,6 +2270,101 @@ fn check_geometry(
                     format!("{item}.tensioned_disk.azimuths"),
                     format!("azimuths must be at least 3, got {}", d.azimuths),
                 ));
+            }
+        }
+        DraftGeometrySource::Frame2d(f) => {
+            if f.nodes.len() < 2 {
+                return Err(DraftAssemblyError::new(
+                    format!("{item}.frame2d.nodes"),
+                    "frame2d requires at least 2 nodes",
+                ));
+            }
+            if f.members.is_empty() {
+                return Err(DraftAssemblyError::new(
+                    format!("{item}.frame2d.members"),
+                    "frame2d requires at least 1 member",
+                ));
+            }
+            let n_nodes = f.nodes.len();
+            for (idx, &[x, y]) in f.nodes.iter().enumerate() {
+                check_qty(x, LENGTH, &format!("{item}.frame2d.nodes[{idx}].x"), false, false)?;
+                check_qty(y, LENGTH, &format!("{item}.frame2d.nodes[{idx}].y"), false, false)?;
+            }
+            if let Some(lim) = f.allowable_stress {
+                check_qty(lim, PRESSURE, &format!("{item}.frame2d.allowable_stress"), true, false)?;
+            }
+            for (idx, m) in f.members.iter().enumerate() {
+                let ni = m.node_i as usize;
+                let nj = m.node_j as usize;
+                if ni >= n_nodes || nj >= n_nodes || ni == nj {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.frame2d.members[{idx}]"),
+                        format!("invalid member endpoints ({ni}, {nj}) for {n_nodes} nodes"),
+                    ));
+                }
+                let a = f.nodes[ni];
+                let b = f.nodes[nj];
+                if (b[0].value - a[0].value).hypot(b[1].value - a[1].value) <= 0.0 {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.frame2d.members[{idx}]"),
+                        "member has zero length",
+                    ));
+                }
+                check_qty(m.area, Dims([2, 0, 0, 0, 0, 0]), &format!("{item}.frame2d.members[{idx}].area"), true, false)?;
+                check_qty(m.inertia, Dims([4, 0, 0, 0, 0, 0]), &format!("{item}.frame2d.members[{idx}].inertia"), true, false)?;
+                check_qty(m.outer_fiber, LENGTH, &format!("{item}.frame2d.members[{idx}].outer_fiber"), false, true)?;
+            }
+            for (idx, s) in f.supports.iter().enumerate() {
+                if (s.node as usize) >= n_nodes {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.frame2d.supports[{idx}]"),
+                        format!("support node {} out of range", s.node),
+                    ));
+                }
+            }
+            for (idx, l) in f.loads.iter().enumerate() {
+                if (l.node as usize) >= n_nodes {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.frame2d.loads[{idx}]"),
+                        format!("load node {} out of range", l.node),
+                    ));
+                }
+                check_qty(l.fx, FORCE, &format!("{item}.frame2d.loads[{idx}].fx"), false, false)?;
+                check_qty(l.fy, FORCE, &format!("{item}.frame2d.loads[{idx}].fy"), false, false)?;
+                check_qty(l.mz, TORQUE, &format!("{item}.frame2d.loads[{idx}].mz"), false, false)?;
+            }
+            for (idx, nm) in f.nodal_masses.iter().enumerate() {
+                if (nm.node as usize) >= n_nodes {
+                    return Err(DraftAssemblyError::new(
+                        format!("{item}.frame2d.nodal_masses[{idx}]"),
+                        format!("nodal mass node {} out of range", nm.node),
+                    ));
+                }
+                check_qty(nm.mass, MASS, &format!("{item}.frame2d.nodal_masses[{idx}].mass"), false, true)?;
+            }
+            match f.mode {
+                Frame2dModeDecl::Static { load_steps } => {
+                    if load_steps == 0 {
+                        return Err(DraftAssemblyError::new(
+                            format!("{item}.frame2d.mode.load_steps"),
+                            "static load_steps must be at least 1",
+                        ));
+                    }
+                }
+                Frame2dModeDecl::Dynamic {
+                    rayleigh_a0,
+                    rayleigh_a1,
+                    ground_dir,
+                } => {
+                    check_qty(rayleigh_a0, FREQUENCY, &format!("{item}.frame2d.mode.rayleigh_a0"), false, true)?;
+                    check_qty(rayleigh_a1, TIME, &format!("{item}.frame2d.mode.rayleigh_a1"), false, true)?;
+                    if !ground_dir[0].is_finite() || !ground_dir[1].is_finite() {
+                        return Err(DraftAssemblyError::new(
+                            format!("{item}.frame2d.mode.ground_dir"),
+                            "ground_dir must be finite",
+                        ));
+                    }
+                }
             }
         }
         DraftGeometrySource::Primitive(p) => match p {
@@ -2943,7 +3299,9 @@ impl DraftAssembly {
             if let Some(b) = mesh.backlash {
                 check_qty(b, LENGTH, &format!("{scope}.backlash"), false, true)?;
             }
-            check_hash(mesh.mesh_card, &format!("{scope}.mesh_card"))?;
+            if let Some(mc) = mesh.mesh_card {
+                check_hash(mc, &format!("{scope}.mesh_card"))?;
+            }
         }
 
         // 6. Interfaces validation.

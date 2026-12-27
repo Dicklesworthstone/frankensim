@@ -10,8 +10,8 @@ use fs_assimilate::Color;
 use fs_assimilate::kitchen::{
     AssimilationError, CalibrationMaturity, DriftAlertKind, EquipmentParameterKind,
     KITCHEN_ASSIMILATION_AUTHORITY, KITCHEN_ASSIMILATION_COLOR_LABEL,
-    KITCHEN_ASSIMILATION_NO_CLAIM, KitchenAssimilationConfig, KitchenObservationRecord,
-    PhysicalSensorKind, ProcessNoiseFloor, TrustTier, assert_oem_clean,
+    KITCHEN_ASSIMILATION_NO_CLAIM, KitchenAssimilationConfig, KitchenAssimilationResult,
+    KitchenObservationRecord, PhysicalSensorKind, ProcessNoiseFloor, TrustTier, assert_oem_clean,
     compute_studentized_family_band, det_sqrt, run_nightly_kitchen_assimilation,
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -641,11 +641,48 @@ fn kitchen_assimilation_non_promotion_oem_gate_replay_and_cancellation() {
         );
         assert!(matches!(a.color, Color::Estimated { .. }));
         assert_eq!(a.calibration_window_utc, "2026-11-01T00:00:00Z");
-        assert_eq!(a.calibration_expiry_utc, "2026-12-01T00:00:00Z");
+        assert_eq!(
+            a.calibration_expiry_utc.as_deref(),
+            Some("2026-12-01T00:00:00Z")
+        );
+        assert_eq!(a.maturity, CalibrationMaturity::M3SiteCalibrated);
+
+        // The same readings, asked about before and after the stated expiry, and with none stated.
+        let asked = |as_of: &str, expiry: Option<&str>| {
+            let mut asked = cfg.clone();
+            asked.as_of_utc = Some(as_of.to_string());
+            asked.calibration_expiry_utc = expiry.map(str::to_string);
+            run_nightly_kitchen_assimilation(&asked, &obs, cx).expect("asked")
+        };
+        let expired = |r: &KitchenAssimilationResult| {
+            r.alerts
+                .iter()
+                .any(|alert| alert.kind == DriftAlertKind::CalibrationExpired)
+        };
+        let stated = Some("2026-12-01T00:00:00Z");
+        let in_time = asked("2026-12-01T00:00:00Z", stated);
+        assert_eq!(in_time.maturity, CalibrationMaturity::M3SiteCalibrated);
+        assert!(!expired(&in_time));
+        let late = asked("2026-12-01T00:00:01Z", stated);
+        assert_eq!(
+            late.maturity,
+            CalibrationMaturity::M2DemotedNeedsMaintenance
+        );
+        assert!(expired(&late));
+        assert_ne!(late.posterior_digest_hex, in_time.posterior_digest_hex);
+        let unstated = asked("2027-12-01T00:00:00Z", None);
+        assert_eq!(unstated.calibration_expiry_utc, None);
+        assert!(!expired(&unstated));
+
+        // Without readings a parameter grows less certain by its own process noise.
+        let floor = ProcessNoiseFloor::kitchen_default();
+        let ua = EquipmentParameterKind::WalkInUaWPerK;
+        assert!((floor.std_after(ua, 0.3, 0.0) - 0.3).abs() < 1.0e-12);
+        assert!((floor.std_after(ua, 0.3, 700.0) - (0.09_f64 + 7.0).sqrt()).abs() < 1.0e-12);
 
         // Inverted calibration expiry must refuse.
         let mut bad_ts = cfg.clone();
-        bad_ts.calibration_expiry_utc = "2026-10-01T00:00:00Z".to_string();
+        bad_ts.calibration_expiry_utc = Some("2026-10-01T00:00:00Z".to_string());
         assert!(matches!(
             run_nightly_kitchen_assimilation(&bad_ts, &obs, cx),
             Err(AssimilationError::InvalidTimestamp(_))

@@ -1,0 +1,40 @@
+# NAFEMS R0083, case CA2: sound from a cylinder whose side wall moves in and out while its ends stay still.
+# Read by crates/fs-bem/tests/acoustics_core_e3.rs and pinned by crates/fs-vvreg/src/seed.rs.
+edition	NAFEMS report R0083 (2003), benchmark CA2; first solved by Seybert, Soenarko, Rizzo and Shippy, J. Acoust. Soc. Am. 77(2), 1985
+source	https://help.altair.com/hwsolvers/os/topics/solvers/os/nafems_test_problem_ca2_r.htm
+source	https://ansyshelp.ansys.com/public/views/secured/corp/v252/en/ans_vm/vmr083ca2.html
+licence	The NAFEMS report is sold and was not used. The problem and the reported values are taken from the two public pages above.
+# Cylinder of radius 1 m and length 4 m in open air of 1.225 kg/m3 and 340 m/s. The side wall moves at 1 m/s.
+# Sound pressure 100 m from the centre, divided by its value in the mid-plane.
+# Columns: angle from the mid-plane in degrees, then for wave number 1 per m and for 2 per m.
+# "value" is the NADwork 3.2 result the report compares with; the other two rows are programs quoted on the same pages.
+value	0	1.00	1.00
+value	10	1.00	0.93
+value	20	0.99	0.79
+value	30	0.95	0.60
+value	40	0.92	0.39
+value	50	0.88	0.16
+value	60	0.84	0.10
+value	70	0.80	0.29
+value	80	0.78	0.41
+value	90	0.77	0.46
+ansys	0	1.000	0.999
+ansys	10	0.995	0.935
+ansys	20	0.980	0.780
+ansys	30	0.955	0.592
+ansys	40	0.923	0.389
+ansys	50	0.884	0.163
+ansys	60	0.844	0.099
+ansys	70	0.807	0.293
+ansys	80	0.782	0.424
+ansys	90	0.772	0.468
+sysnoise	0	1.00	1.00
+sysnoise	10	0.99	0.94
+sysnoise	20	0.98	0.80
+sysnoise	30	0.95	0.60
+sysnoise	40	0.91	0.38
+sysnoise	50	0.86	0.15
+sysnoise	60	0.82	0.11
+sysnoise	70	0.78	0.29
+sysnoise	80	0.75	0.41
+sysnoise	90	0.74	0.45

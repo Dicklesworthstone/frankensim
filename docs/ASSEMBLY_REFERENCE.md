@@ -7,7 +7,7 @@ The registry tables below are **generated directly from `LoweringRegistry`** and
 > **Regenerate tables after editing `LoweringRegistry`:**
 > ```bash
 > FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline --jobs 2 -p fs-system --lib \
->   --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices \
+>   --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices,machine-slices,solid-slices \
 >   assembly_reference_generated_tables_match_live_registry
 > ```
 
@@ -31,6 +31,15 @@ Optional top-level clauses:
 - `(analysis-options :harmonic-frequencies (1.0 2.0 5.0) :modal-max 4)` — options for `--analysis modal|harmonic|stationary`.
 - `(requirement "<name>" [:analysis transient|stationary|modal|harmonic] :probe "<probe>" :stat min|max|final|mean|rms :relation at-most|at-least :limit <qty>)` — QoI check evaluated by `fs-checker`.
 - `(envelope ...)` — explicit geometry/BC half-widths and measurement/model-form uncertainty terms for determinate QoI verdicts.
+- `(envelope product-tolerance :property "thermal_conductivity")` asks the
+  requirement budget to vary each consumed conductivity claim by its supplier
+  tolerance. Repeat the clause for other properties. A claim used more than
+  once moves together. `explain` reports the effect on the probe separately
+  from source uncertainty under `parameters`. With no clause the budget uses
+  only source uncertainty for these claims. An unused property, an unstated
+  tolerance or a standard deviation alone leaves the requested bound unknown.
+  The [Firepanel example](MATERIAL_DATA_INVENTORY.md#a-board-with-a-declared-density-tolerance)
+  shows the resulting speed change when density varies.
 
 ### Quantity Units & Six-Base SI Dimensions
 
@@ -66,7 +75,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | `part:(solid, {mechanics, thermal, electromagnetics}, lumped)` | `solid` | `mechanics, thermal, electromagnetics` | `lumped` | `fs_em::conduction::eddy_brake_component::EddyCurrentBrake`, `fs_system::elements::Mass`, `fs_system::elements::HeatCapacity` |
 | `part:(solid, {mechanics, electromagnetics}, lumped)` | `solid` | `mechanics, electromagnetics` | `lumped` | `fs_material::piezoelectric::component::PiezoTransducer`, `fs_system::elements::Mass` |
 | `part:(solid, {thermal}, lumped)` | `solid` | `thermal` | `lumped` | `fs_system::elements::HeatCapacity` |
-| `part:(solid, {thermal}, one_d_field)` | `solid` | `thermal` | `one_d_field` | `fs_system::elements::Conductance` |
+| `part:(solid, {thermal}, one_d_field)` | `solid` | `thermal` | `one_d_field` | `fs_system::elements::Conductance`, `fs_system::elements::conductance_matrix::ConductanceMatrix` |
 | `part:(solid, {thermal, fluid}, lumped)` | `solid` | `thermal, fluid` | `lumped` | `fs_porous::adsorption_bed::AdsorptionBed` |
 | `part:(solid, {thermal, fluid}, one_d_field)` | `solid` | `thermal, fluid` | `one_d_field` | `fs_porous::component::PorousBody1d` |
 | `part:(solid, {thermal, fluid}, lattice_boltzmann)` | `solid` | `thermal, fluid` | `lattice_boltzmann` | `fs_lbm::conjugate::component::VoxelChtDomain` |
@@ -85,6 +94,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 | `part:(rigid_body, {mechanics, thermal}, lumped)` | `rigid_body` | `mechanics, thermal` | `lumped` | `fs_system::elements::Mass`, `fs_system::elements::HeatCapacity` |
 | `part:(rigid_body, {mechanics, aerodynamics}, one_d_field)` | `rigid_body` | `mechanics, aerodynamics` | `one_d_field` | `fs_system::elements::Mass`, `fs_airscrew::component::RotorComponent` |
 | `part:(spring_beam, {mechanics}, lumped)` | `spring_beam` | `mechanics` | `lumped` | `fs_system::elements::Spring` |
+| `part:(frame_2d, {mechanics}, finite_element)` | `frame_2d` | `mechanics` | `finite_element` | `fs_solid::frame2d::component::Frame2dComponent` |
 
 ### Registered Interfaces (`interface:<kind>:<family>`)
 
@@ -129,7 +139,7 @@ Every slot below is registered in `LoweringRegistry` (`crates/fs-system/src/lowe
 
 | Slot key | Card family | Lowered Component(s) |
 | --- | --- | --- |
-| `gear_mesh:involute-gear-mesh` | `involute-gear-mesh` | `fs_system::elements::Spring`, `fs_mbd::component::mechanisms::CompliantGearMesh`, `fs_mbd::component::mechanisms::BacklashMesh` |
+| `gear_mesh:involute-gear-mesh` | `involute-gear-mesh` | `fs_system::elements::Spring`, `fs_mbd::component::mechanisms::CompliantGearMesh`, `fs_mbd::component::mechanisms::ToothGearMesh`, `fs_mbd::component::mechanisms::BacklashMesh` |
 
 ### Registered Multi-Part Owner Groups (`group:<name>`)
 
@@ -169,7 +179,9 @@ All gallery files cited below live in [`examples/assemblies/`](../examples/assem
 Fields:
 - `:kind` — `rigid-body` | `solid` | `spring-beam` | `driven-body` | `cavity` | `shell` | `duct` | `string` | `flexible-body` | `valve-pattern`
 - `:geometry` — `(box <lx> <ly> <lz>)` | `(cylinder <radius> <height>)` | `(sphere <radius>)` | `(tube <ri> <ro> <length>)` | `(planform :span <m> :root-chord <m> :tip-chord <m> :sweep <rad|deg> :dihedral <rad|deg> :twist <rad|deg> :camber <1|%> :section "<card>")` | `(rotor :radius <m> :hub-radius <m> :blades <u32> :chord ((<r/R> <m>) ...) :twist ((<r/R> <rad|deg>) ...) :section "<card>")` | `(spiral-spring :inner-radius ... :outer-radius ... :turns ... :blade-thickness ... :blade-height ...)` | `(tensioned-disk :radius ... :thickness ... :tension ... :radial-intervals ... :azimuths ...)` | `(gear :teeth <u32> :module <m> :face-width <m> :pressure-angle <rad>)`
-- `:material` — material card identity resolved from `--materials <pack.fsmcdpk>`; optional `:query-temp <K>` or `:query-at (<key> <val> ...)`
+- `:material` selects a card from `--materials <pack.fsmcdpk>`. Use `:query-temp <K>` or `:query-at (<key> <val> ...)` to choose the reference state. Use the card's condition names. A purely thermal `(one-d-field 1)` slab refuses conditions its conductivity claim does not use. For other parts an unused condition can leave the `parameters` term unmeasured and the requirement `indeterminate`.
+  - A slab integrates conductivity between the two face temperatures. For data filed by mean temperature, the solver looks up the mean of the two faces. The faces or their mean must stay in the corresponding range.
+  - A lumped thermal solid, a rigid thermal body, an ohmic wire and an eddy brake integrate heat capacity from the initial temperature. A step outside a continuous curve's range is refused. A single point or separate tabulated observations supply a fixed value.
 - `:nuclear-data` — nuclear-data card identity resolved from `--materials <pack.fsmcdpk>`; required whenever `:physics` includes `nuclear`, refused otherwise
 - `:physics` — non-empty set of `mechanics`, `thermal`, `fluid`, `electromagnetics`, `acoustics`, `tribology`, `chemistry`, `nuclear`, `aerodynamics`
 - `:fidelity` — `lumped` | `(modal <n>)` | `(reduced-order <n>)` | `(one-d-field <cells>)` | `(finite-element :order <1..6> :h-target <m>)` | `(lattice-boltzmann :dx <m>)` | `(boundary-element <panels>)` (lifting-surface vortex lattice uses `(boundary-element <spanwise panels>)`; blade-element rotor uses `(one-d-field <stations>)`)
@@ -268,12 +280,14 @@ Fields:
 - `:kind` — `thermal-contact` | `mechanical-contact` | `glue` | `power-port` | `electrical-contact` | `shear-film` | `heat-route` | `temperature-source` | `piston-face` | `hertz-contact` | `rope` | `latch` | `normal-load`
 - `:a "<part>"`, `:b "<part>"` — endpoints (`:a` and `:b` must differ)
 - Card-backed interfaces add `:card "<identity>"`, `:family "<registered-family>"`, optional `:query-at (...)`, and family-specific state fields (`:area`, `:normal-pressure`, `:normal-force`, `:initial-slip`, `:unlock-start`, `:impulse-start`, `:pallet-lift-angle`, `:draw-angle`, `:gear-ratio`, etc.)
+- A joint card holds for the two surfaces it was measured between, in that order. The part at `:a` must be made of the card's first material and the part at `:b` of its second: the same name, or names that [`data/matdb/GRADES.tsv`](../data/matdb/GRADES.tsv) lists under one grade. Any other pair is refused with both materials named. To run with a stand-in card, say why with `:accept-substitute "<reason>"`; the report and every verdict then carry the reason, and the verdict's `parameters` term has no data
 - Card-less interfaces declare physical geometry/routing directly (`shear-film` takes `:fluid "<card>" :gap <m> :area <m^2>` or journal bearing `:inner-radius <m> :length <m> :gap <m> :eccentricity-ratio <1>`; `heat-route` takes `:fraction <1>`; `hertz-contact` takes `:maximum-force <N> :maximum-penetration <m> :gap <m>`)
 
 Minimal examples (gallery: [`examples/assemblies/two_body_conduction.fsim`](../examples/assemblies/two_body_conduction.fsim), [`examples/assemblies/gas_piston.fsim`](../examples/assemblies/gas_piston.fsim), [`examples/assemblies/drum_strike.fsim`](../examples/assemblies/drum_strike.fsim)):
 ```lisp
 (interface "atkins_joint" :kind thermal-contact :a "hot" :b "cold"
   :card "6061-T6 aluminum alloy" :family "thermal-contact-resistance"
+  :accept-substitute "the catalogue has no joint between pure aluminum faces"
   :area 0.0025m^2 :normal-pressure 313000Pa)
 
 (interface "face" :kind piston-face :a "piston" :b "gas")

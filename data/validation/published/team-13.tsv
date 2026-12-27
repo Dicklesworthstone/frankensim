@@ -1,0 +1,70 @@
+# TEAM problem 13: a coil magnetises a thin steel plate standing between two steel channels.
+# Read by crates/fs-em/tests/em_3d_gauged_e4.rs and pinned by crates/fs-vvreg/src/seed.rs.
+edition	COMPUMAG TEAM problem 13, "3-D Non-Linear Magnetostatic Model", definition file of June 2018
+source	https://www.compumag.org/wp/wp-content/uploads/2018/06/problem13.pdf
+source	https://ngsolve.github.io/TEAM-problems/TEAM-13/solution_of_team13_problem.html
+cite	Measurements: as listed on the NGSolve page, which takes them from page 13 of a TEAM problem 13 description (the file at the first source leaves that table blank)
+licence	The definition is published by COMPUMAG for open comparison; no licence is stated. Only the numbers below are quoted.
+blake3	76d05164352112ddf8b2c3dd5c8c71d993c55b0683563b84ffd544c71fa5f16b	COMPUMAG definition, read 2026-12-22
+# Lengths in mm; z = 0 is a mirror plane. The second channel is the first one turned half a turn about z.
+steel	plate	x -1.6 1.6	y -25 25	z -63.2 63.2
+steel	channel, two flat limbs	x 2.1 125.3	y 15 65	z 60 63.2 and -63.2 -60
+steel	channel, upright limb	x 122.1 125.3	y 15 65	z -63.2 63.2
+coil	1000 ampere-turns	outside 200 square with corner radius 50	inside 150 square with corner radius 25	z -50 50
+# Steel: flux density in T, field in A/m.
+bh	0	0
+bh	0.0025	16
+bh	0.005	30
+bh	0.0125	54
+bh	0.025	93
+bh	0.05	143
+bh	0.1	191
+bh	0.2	210
+bh	0.3	222
+bh	0.4	233
+bh	0.5	247
+bh	0.6	258
+bh	0.7	272
+bh	0.8	289
+bh	0.9	313
+bh	1.0	342
+bh	1.1	377
+bh	1.2	433
+bh	1.3	509
+bh	1.4	648
+bh	1.5	933
+bh	1.55	1228
+bh	1.6	1934
+bh	1.65	2913
+bh	1.7	4993
+bh	1.75	7189
+bh	1.8	9423
+# Above 1.8 T: B = mu0 H + a H^2 + b H + c up to 2.22 T, then B = mu0 H + 2.16.
+high-field	-2.381e-10	2.327e-5	1.590
+# Measured flux density averaged over a cross-section of the steel, in T.
+# Columns: section number, the axis the section is cut across, its position in mm, the measured value.
+value	1	z	0	1.330
+value	2	z	10	1.329
+value	3	z	20	1.286
+value	4	z	30	1.225
+value	5	z	40	1.129
+value	6	z	50	0.985
+value	7	z	60	0.655
+value	8	x	2.1	0.259
+value	9	x	10	0.453
+value	10	x	20	0.554
+value	11	x	30	0.637
+value	12	x	40	0.698
+value	13	x	50	0.755
+value	14	x	60	0.809
+value	15	x	80	0.901
+value	16	x	100	0.945
+value	17	x	110	0.954
+value	18	x	122.1	0.956
+value	19	z	60	0.960
+value	20	z	50	0.965
+value	21	z	40	0.970
+value	22	z	30	0.974
+value	23	z	20	0.981
+value	24	z	10	0.984
+value	25	z	0	0.985

@@ -32,7 +32,7 @@ use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_mbd::component::mechanisms::{
     BacklashFlankSpec, BacklashMesh, BacklashMeshState, CompliantGearMesh, DryClutch,
-    GearMeshState, MechanismError,
+    GearMeshState, MechanismError, ToothGearMesh, ToothGearMeshState,
 };
 use fs_ports::PortKind;
 use fs_ports::component::Component;
@@ -681,5 +681,141 @@ fn dry_clutch_conformance_zero_alloc_and_flywheel_spinup_equal_momentum_oracle()
     );
     eprintln!(
         "DryClutch measured temporal order = {order:.6} (Q_slip={q_end:.4} J vs exact {q_slip_exact:.4} J)"
+    );
+}
+
+#[test]
+fn tooth_gear_mesh_conformance_zero_alloc_energy_and_order_oracle() {
+    // 20T/40T steel gear pair (m=2mm, b=15mm) periodic 2-D FE tooth stiffness & tip relief:
+    let n = 64usize;
+    let k_cycle: Vec<f64> = (0..n)
+        .map(|j| {
+            let phi = ((j as f64) + 0.5) / (n as f64);
+            let k_base = 105_000.0;
+            if phi < 0.635 {
+                k_base * 1.18
+            } else {
+                k_base * 0.72
+            }
+        })
+        .collect();
+    let e_cycle: Vec<f64> = (0..n)
+        .map(|j| {
+            let phi = ((j as f64) + 0.5) / (n as f64);
+            -4.0e-4 * (core::f64::consts::TAU * phi).cos()
+        })
+        .collect();
+    let mesh = ToothGearMesh::from_cycle_samples(-2.0, 20.0, 0.25, &k_cycle, &e_cycle)
+        .expect("valid ToothGearMesh");
+
+    let s0 = ToothGearMeshState {
+        driver_angle_rad: 0.17,
+        twist_rad: 0.0025,
+    };
+    let stale = ToothGearMeshState {
+        driver_angle_rad: -0.4,
+        twist_rad: -0.01,
+    };
+    let inputs = [20.0, -9.5, 300.0];
+
+    with_cx(11, |cx| {
+        let case = Case {
+            state: &s0,
+            stale: &stale,
+            dt_s: 1.0e-4,
+            inputs: &inputs,
+        };
+        check_component(&mesh, &case, cx).expect("ToothGearMesh check_component");
+        check_port_tangent(&mesh, &case, 1e-6, 1e-4, cx).expect("ToothGearMesh check_port_tangent");
+        // Also test near-zero driver speed (small-dtheta Taylor branch):
+        let inputs_slow = [1.0e-12, -2.0, 300.0];
+        let case_slow = Case {
+            state: &s0,
+            stale: &stale,
+            dt_s: 1.0e-4,
+            inputs: &inputs_slow,
+        };
+        check_component(&mesh, &case_slow, cx).expect("ToothGearMesh check_component (slow)");
+        check_port_tangent(&mesh, &case_slow, 1e-7, 1e-4, cx)
+            .expect("ToothGearMesh check_port_tangent (slow)");
+        check_zero_alloc_propose(&mesh, &case, 2, 10, |f| allocations_of(f), cx)
+            .expect("ToothGearMesh zero-alloc propose");
+    });
+
+    // Snapshot codec round-trip:
+    let mut words = Vec::new();
+    assert!(mesh.encode_state(&s0, &mut words));
+    assert_eq!(mesh.decode_state(&words), Some(s0));
+
+    // Coupled two-flywheel 2nd-order convergence + exact energy closure with varying stiffness:
+    let j_a = 1.48e-4_f64;
+    let j_b = 2.36e-3_f64;
+    let c_sink = 400.0_f64;
+    let t0 = 300.0_f64;
+    let run = |n_steps: usize| -> (f64, f64) {
+        let t_final = 2.0e-4_f64;
+        let dt = t_final / (n_steps as f64);
+        let mut b = SystemBuilder::new();
+        let n_a = b
+            .add_with_tangent(
+                "pinion",
+                Mass::in_domain(PortKind::RotationalTorqueAngularVelocity, j_a).unwrap(),
+                Motion {
+                    position_m: 0.0,
+                    velocity_m_s: 20.0,
+                },
+            )
+            .unwrap();
+        let n_b = b
+            .add_with_tangent(
+                "wheel",
+                Mass::in_domain(PortKind::RotationalTorqueAngularVelocity, j_b).unwrap(),
+                Motion {
+                    position_m: 0.0,
+                    velocity_m_s: 0.0,
+                },
+            )
+            .unwrap();
+        let n_m = b
+            .add_with_tangent("mesh", mesh.clone(), ToothGearMeshState::default())
+            .unwrap();
+        let n_s = b
+            .add_with_tangent("sink", HeatCapacity::new(c_sink).unwrap(), t0)
+            .unwrap();
+        let (pa, pb) = (b.port(n_a, "p").unwrap(), b.port(n_b, "p").unwrap());
+        let (ma, mb, mh) = (
+            b.port(n_m, "shaft_a").unwrap(),
+            b.port(n_m, "shaft_b").unwrap(),
+            b.port(n_m, "heat").unwrap(),
+        );
+        let sh = b.port(n_s, "heat").unwrap();
+        b.bond(pa, ma).unwrap();
+        b.bond(pb, mb).unwrap();
+        b.bond(sh, mh).unwrap();
+        let mut sys = b.seal().unwrap();
+        sys.guess(mh, &[t0]);
+        with_cx(12, |cx| {
+            for _ in 0..n_steps {
+                sys.step(dt, cx).expect("ToothGearMesh step");
+            }
+        });
+        let m_end: ToothGearMeshState = *sys.state(n_m).unwrap();
+        (m_end.twist_rad, sys.ledger().energy_residual_j())
+    };
+
+    let (x40, res40) = run(40);
+    let (x80, res80) = run(80);
+    let (x160, res160) = run(160);
+    let order = ((x40 - x80).abs() / (x80 - x160).abs()).log2();
+    assert!(
+        res40.abs() < 1e-10 && res80.abs() < 1e-10 && res160.abs() < 1e-10,
+        "ToothGearMesh energy residual must vanish to roundoff: {res40:.3e}, {res80:.3e}, {res160:.3e}"
+    );
+    assert!(
+        (order - 2.0).abs() <= 0.15,
+        "ToothGearMesh temporal convergence order={order:.6} (x40={x40:.8}, x80={x80:.8}, x160={x160:.8})"
+    );
+    eprintln!(
+        "ToothGearMesh measured temporal order = {order:.6}, energy_residual = {res160:.3e} J"
     );
 }

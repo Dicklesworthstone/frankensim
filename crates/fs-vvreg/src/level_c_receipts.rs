@@ -691,6 +691,124 @@ fn sha256_hex(bytes: &[u8]) -> String {
     hex
 }
 
+const FIN_HEIGHT_M: f64 = 0.0113;
+const CHANNEL_M: f64 = 0.00186;
+const HYDRAULIC_M: f64 = 2.0 * CHANNEL_M * FIN_HEIGHT_M / (CHANNEL_M + FIN_HEIGHT_M);
+
+// Invert the half-channel energy balance by bracketing, independently of
+// the writer's fixed point iteration. Ignoring the fin gives an upper bound.
+fn pires_heat_balance(watts: f64) -> (f64, f64) {
+    let base = 0.090 * CHANNEL_M / 2.0;
+    let fin = 0.090 * FIN_HEIGHT_M;
+    let efficiency = |h: f64| {
+        let mh = (2.0 * h / (200.0 * 0.00086)).sqrt() * FIN_HEIGHT_M;
+        mh.tanh() / mh
+    };
+    let (mut lo, mut hi) = (0.0, watts / (22.0 * base));
+    for _ in 0..64 {
+        let h = f64::midpoint(lo, hi);
+        if 22.0 * h * (base + efficiency(h) * fin) < watts {
+            lo = h;
+        } else {
+            hi = h;
+        }
+    }
+    (hi * HYDRAULIC_M / 0.02514, efficiency(hi))
+}
+
+/// Check the compact numerical table against the exact bytes named by
+/// each finest-grid workflow. Old numerical-only rows carry no run links.
+fn check_pires_runs(
+    row: &BTreeMap<String, JsonVal>,
+    points: &BTreeMap<u32, (f64, f64)>,
+    line: usize,
+) -> Result<(), LevelCReceiptError> {
+    if !row.contains_key("ledger_runs") && !row.contains_key("package_root") {
+        return Ok(());
+    }
+    let runs = row
+        .get("ledger_runs")
+        .and_then(JsonVal::as_array)
+        .filter(|runs| runs.len() == points.len())
+        .ok_or_else(|| err(line, "expected one ledger run per Pires-Fonseca point"))?;
+    let digest = |s: &str| fs_blake3::hash_bytes(s.as_bytes()).to_hex();
+    let mut seen = BTreeSet::new();
+    for run in runs {
+        let run = run
+            .as_object()
+            .ok_or_else(|| err(line, "invalid ledger run"))?;
+        let key = req_f64(run, "re", line)?;
+        let Some((&re, &(nu, eta))) = points.iter().find(|(re, _)| f64::from(**re) == key) else {
+            return Err(err(line, format!("unexpected ledger Re={key}")));
+        };
+        let bad = |why: &str| err(line, format!("Pires-Fonseca Re={re}: {why}"));
+        if !seen.insert(re) {
+            return Err(bad("duplicate ledger run"));
+        }
+        let receipt = req_str(run, "workflow_receipt", line)?;
+        let scene = req_str(run, "scene_json", line)?;
+        let result = req_str(run, "result_json", line)?;
+        let root = req_str(run, "package_root", line)?;
+        if req_str(run, "run_id", line)? != format!("cht-{}", digest(receipt)) {
+            return Err(bad("run_id does not identify the workflow receipt"));
+        }
+        let receipt = parse_json(receipt).map_err(|_| bad("invalid workflow receipt"))?;
+        let receipt = receipt
+            .as_object()
+            .ok_or_else(|| bad("expected workflow object"))?;
+        if req_str(receipt, "schema", line)? != "frankensim.cli.cooling-cht-run-receipt.v1"
+            || req_str(receipt, "driver", line)? != "cli.cooling-cht"
+            || req_str(receipt, "source", line)? != digest(scene)
+        {
+            return Err(bad("workflow does not identify this cooling scene"));
+        }
+        if !is_hex64(root)
+            || req_str(receipt, "package_root", line)? != root
+            || (re == 2000 && req_str(row, "package_root", line)? != root)
+        {
+            return Err(bad("package root differs from the workflow"));
+        }
+        let artifact = req_str(run, "result_artifact", line)?;
+        if req_str(receipt, "result_json", line)? != artifact || digest(result) != artifact {
+            return Err(bad("result artifact differs from the workflow"));
+        }
+        let scene = parse_json(scene).map_err(|_| bad("invalid scene JSON"))?;
+        let velocity = scene
+            .as_object()
+            .and_then(|s| s.get("faces")?.as_object()?.get("x-")?.as_object())
+            .and_then(|face| face.get("velocity_m_s")?.as_array()?.first()?.as_f64())
+            .ok_or_else(|| bad("missing inlet velocity"))?;
+        if (velocity * HYDRAULIC_M / 1.516e-5 - key).abs() > 1e-8 {
+            return Err(bad(
+                "scene inlet velocity belongs to another Reynolds number",
+            ));
+        }
+        let result = parse_json(result).map_err(|_| bad("invalid result JSON"))?;
+        let result = result
+            .as_object()
+            .ok_or_else(|| bad("expected result object"))?;
+        if req_str(result, "schema", line)? != "frankensim.cooling-cht.result.v1"
+            || req_f64(result, "cells", line)? != 4860.0
+        {
+            return Err(bad("expected finest 4860-cell cooling result"));
+        }
+        let energy = result
+            .get("energy")
+            .and_then(JsonVal::as_object)
+            .ok_or_else(|| bad("missing energy balance"))?;
+        let q = req_f64(energy, "advective_outflow_w", line)?;
+        let residual = req_f64(energy, "balance_relative_residual", line)?;
+        if q <= 0.0 || !(0.0..=PIRES_FONSECA_MAX_ENERGY_RESIDUAL).contains(&residual) {
+            return Err(bad("invalid outflow or energy residual"));
+        }
+        let (prediction, efficiency) = pires_heat_balance(q);
+        if round6(prediction) != nu || round6(efficiency) != eta {
+            return Err(bad("Nu or fin efficiency disagrees with retained outflow"));
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn validate_pires_fonseca_fin_row(
     obj: &BTreeMap<String, JsonVal>,
@@ -773,7 +891,7 @@ fn validate_pires_fonseca_fin_row(
     ]
     .into_iter()
     .collect();
-    let mut seen_re = BTreeSet::new();
+    let mut predictions = BTreeMap::new();
     let mut max_rel = 0.0_f64;
     let mut min_env = f64::INFINITY;
     let mut max_env = 0.0_f64;
@@ -799,7 +917,7 @@ fn validate_pires_fonseca_fin_row(
                 format!("points[{idx}] unexpected Re={re_f}; expected one of {:?}", PIRES_FONSECA_REQUIRED_RE),
             ));
         }
-        if !seen_re.insert(re_u32) {
+        if predictions.contains_key(&re_u32) {
             return Err(err(line_no, format!("duplicate point for Re={re_u32}")));
         }
         let (exp_nu, exp_env) = measured[&re_u32];
@@ -812,6 +930,7 @@ fn validate_pires_fonseca_fin_row(
         }
         let nu_comp = req_f64(pt, "nu_computed", line_no)?;
         let fin_eff = req_f64(pt, "fin_efficiency", line_no)?;
+        predictions.insert(re_u32, (nu_comp, fin_eff));
         let rel_err = req_f64(pt, "rel_err", line_no)?;
         let env_rel = req_f64(pt, "envelope_rel", line_no)?;
         if !(nu_comp > 0.0 && fin_eff > 0.0 && fin_eff <= 1.0 && rel_err >= 0.0 && env_rel > 0.0) {
@@ -873,12 +992,16 @@ fn validate_pires_fonseca_fin_row(
     canonical.push(']');
 
     let required_re: BTreeSet<u32> = PIRES_FONSECA_REQUIRED_RE.into_iter().collect();
+    let seen_re = predictions.keys().copied().collect::<BTreeSet<_>>();
     if seen_re != required_re {
         return Err(err(
             line_no,
-            format!("pires-fonseca missing required Re points: got {seen_re:?}, expected {required_re:?}"),
+            format!(
+                "pires-fonseca missing required Re points: got {seen_re:?}, expected {required_re:?}"
+            ),
         ));
     }
+    check_pires_runs(obj, &predictions, line_no)?;
     let digest = sha256_hex(canonical.as_bytes());
     if digest != plan_or_run_hash {
         return Err(err(

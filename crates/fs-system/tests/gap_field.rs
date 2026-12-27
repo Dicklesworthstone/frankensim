@@ -149,6 +149,53 @@ fn the_field_conforms_and_its_efforts_are_the_mean_gradient_along_the_step() {
     }
 }
 
+#[test]
+fn expanding_layer_returns_elastically_and_books_both_ports_on_one_energy() {
+    let (s, r, k) = (2.0, 1.25, 3.0);
+    let layer = GapField::dielectric_layer(s, r, k, LIMITS).unwrap();
+    assert_eq!(layer.ports()[0].role(), PortRole::FlowIn);
+    let rest = GapFieldState {
+        coordinate: 0.0,
+        gap_m: r,
+    };
+    let a = GapFieldState {
+        coordinate: -0.25,
+        gap_m: 0.875,
+    };
+    let b = GapFieldState {
+        coordinate: 0.75,
+        gap_m: 1.125,
+    };
+    assert_eq!(layer.stored_energy_j(&rest).unwrap(), 0.0);
+    let (_, held) = conforms(&layer, &a, &rest, 0.5, &[0.0, 0.0]);
+    let g = a.gap_m;
+    let capacitance = (s * r / g) / g;
+    let pull = a.coordinate.powi(2) / (capacitance * g);
+    assert!((held[0] - a.coordinate / capacitance).abs() < 1e-14);
+    assert!((held[1] - pull - k * (g - r.powi(3) / g.powi(2)) / 3.0).abs() < 1e-14);
+    assert!(held[1] < 0.0);
+
+    // Independent two-point Gauss quadrature of the electrical gradient.
+    // The elastic energy uses the three principal stretches squared.
+    let elastic = |gap: f64| k * r * r * ((gap / r).powi(2) + 2.0 * r / gap - 3.0) / 6.0;
+    let (receipt, moving) = conforms(&layer, &a, &rest, 0.5, &[2.0, 0.5]);
+    let mut voltage = 0.0;
+    let mut force = (elastic(b.gap_m) - elastic(g)) / (b.gap_m - g);
+    for sign in [-1.0, 1.0] {
+        let t = 0.5 * (1.0 + sign / 3.0_f64.sqrt());
+        let x = a.coordinate + t * (b.coordinate - a.coordinate);
+        let gap = g + t * (b.gap_m - g);
+        voltage += 0.5 * x * gap * gap / (s * r);
+        force += 0.5 * x * x * gap / (s * r);
+    }
+    assert!((moving[0] - voltage).abs() < 1e-14);
+    assert!((moving[1] - force).abs() < 1e-14);
+    let energy =
+        |z: GapFieldState| (z.coordinate * z.gap_m).powi(2) / (2.0 * s * r) + elastic(z.gap_m);
+    assert!((receipt.stored_change_j - (energy(b) - energy(a))).abs() < 1e-14);
+    assert_eq!(receipt.dissipated_j, 0.0);
+}
+
 /// A field joined to a mass and a held force: the mass sets the velocity at
 /// which the gap opens and receives the force less the field's attraction.
 struct Device {
@@ -441,6 +488,10 @@ fn a_gap_discharging_through_a_resistance_takes_the_monolithic_discrete_gradient
 #[test]
 fn refusals_leave_nothing_behind() {
     // Construction.
+    for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert!(GapField::dielectric_layer(2.0, bad, 1.0, LIMITS).is_err());
+        assert!(GapField::dielectric_layer(2.0, 1.0, bad, LIMITS).is_err());
+    }
     for (scale, limits) in [
         (0.0, LIMITS),
         (-1.0, LIMITS),
@@ -519,6 +570,10 @@ fn refusals_leave_nothing_behind() {
         words
     };
     let base = words(&element);
+    let layer = |r, k| words(&GapField::dielectric_layer(2.0, r, k, LIMITS).unwrap());
+    assert_ne!(base, layer(1.0, 3.0));
+    assert_ne!(layer(1.0, 3.0), layer(1.1, 3.0));
+    assert_ne!(layer(1.0, 3.0), layer(1.0, 4.0));
     assert_ne!(base, words(&field(true, 2.0)));
     assert_ne!(base, words(&field(false, 2.5)));
     assert_ne!(base, words(&GapField::capacitor(2.0, [0.4, 1.5]).unwrap()));

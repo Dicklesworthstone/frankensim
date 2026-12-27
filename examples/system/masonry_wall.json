@@ -1,0 +1,55 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 1.0,
+  "step_s": 0.5,
+  "sample_every_s": 0.5,
+  "elements": {
+    "ordinary": {
+      "kind": "layer_conductor",
+      "conductivity_a": [[292.65,0.72],[293.65,0.72]],
+      "conductivity_b": [[292.65,0.16],[293.65,0.16]],
+      "geometry": {"kind": "planar", "distances_m": [0.1, 0.016], "area_m2": 1.0},
+      "contact_resistance_m2_k_w": 0.0
+    },
+    "type_x": {
+      "kind": "layer_conductor",
+      "conductivity_a": [[292.65,0.72],[293.65,0.72]],
+      "conductivity_b": [[292.65,0.14],[293.65,0.14]],
+      "geometry": {"kind": "planar", "distances_m": [0.1, 0.016], "area_m2": 1.0},
+      "contact_resistance_m2_k_w": 0.0
+    },
+    "ppw10_ordinary": {
+      "kind": "layer_conductor",
+      "conductivity_a": [[292.65,0.29],[293.65,0.29]],
+      "conductivity_b": [[292.65,0.16],[293.65,0.16]],
+      "geometry": {"kind": "planar", "distances_m": [0.1, 0.016], "area_m2": 1.0},
+      "contact_resistance_m2_k_w": 0.0
+    },
+    "fsri_stock": {
+      "kind": "layer_conductor",
+      "conductivity_a": [[292.65,0.72],[293.65,0.72]],
+      "conductivity_b": [[288.15,0.152],[318.15,0.153]],
+      "geometry": {"kind": "planar", "distances_m": [0.1, 0.0128], "area_m2": 1.0},
+      "contact_resistance_m2_k_w": 0.0
+    },
+    "fsri_dry": {
+      "kind": "layer_conductor",
+      "conductivity_a": [[292.65,0.72],[293.65,0.72]],
+      "conductivity_b": [[288.15,0.087],[318.15,0.09]],
+      "geometry": {"kind": "planar", "distances_m": [0.1, 0.0128], "area_m2": 1.0},
+      "contact_resistance_m2_k_w": 0.0
+    }
+  },
+  "connections": [
+    {"prescribe": "ordinary.a", "temperature_k": 293.65},
+    {"prescribe": "ordinary.b", "temperature_k": 292.65},
+    {"prescribe": "type_x.a", "temperature_k": 293.65},
+    {"prescribe": "type_x.b", "temperature_k": 292.65},
+    {"prescribe": "ppw10_ordinary.a", "temperature_k": 293.65},
+    {"prescribe": "ppw10_ordinary.b", "temperature_k": 292.65},
+    {"prescribe": "fsri_stock.a", "temperature_k": 293.65},
+    {"prescribe": "fsri_stock.b", "temperature_k": 292.65},
+    {"prescribe": "fsri_dry.a", "temperature_k": 293.65},
+    {"prescribe": "fsri_dry.b", "temperature_k": 292.65}
+  ]
+}

@@ -1,0 +1,43 @@
+;; Gerdau Grade 60 bars from one heat. Jenkins and Frosch (2015), Table 3.6.
+;; Independent 0.5 m massless springs drive identical A36 reference sliders.
+;; The boxes preserve only axial area. The nominal #3 and #5 areas are
+;; 0.11 and 0.31 in^2 (Caltrans BCM 52-1, attachment 3, p. 2).
+;; https://dot.ca.gov/-/media/dot-media/programs/engineering/documents/structureconstruction/bcrp-vol2/bcm-52-1-att03-a11y.pdf
+;; The first 3 ms remain tensile. This idealization extends the initial
+;; slope to zero. It omits yielding, bar inertia, rate effects and bond.
+(assembly "a615_tension"
+  (version 1) (units "SI") (seed 0xa615)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded)
+  (environment :ambient-temp 298.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.003s :dt 0.00001s :sample-rate 100000Hz :scheme sdirk2)
+  (part "bar_3" :kind spring-beam :geometry (box 0.5m 0.01m 0.00709676m)
+    :material "rebar-a615-grade60-gerdau-jenkins-2015" :physics (mechanics) :fidelity lumped
+    :query-at (source-us-bar-number 3 source-astm-a615-grade 60
+      source-gerdau-muncie-jenkins-heat 1 source-test-rate-known 0 source-test-temperature-known 0))
+  (part "slider_3" :kind rigid-body :geometry (box 0.2m 0.25m 0.25m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0.24m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (joint "pull_3" :kind prismatic :parent root :child "slider_3"
+    :axis (1 0 0) :spring "bar_3")
+  (probe "extension_3" :kind field-quantity :target "slider_3"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 100000Hz)
+  (part "bar_5" :kind spring-beam :geometry (box 0.5m 0.01m 0.01999996m)
+    :material "rebar-a615-grade60-gerdau-jenkins-2015" :physics (mechanics) :fidelity lumped
+    :query-at (source-us-bar-number 5 source-astm-a615-grade 60
+      source-gerdau-muncie-jenkins-heat 1 source-test-rate-known 0 source-test-temperature-known 0))
+  (part "slider_5" :kind rigid-body :geometry (box 0.2m 0.25m 0.25m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0.24m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (joint "pull_5" :kind prismatic :parent root :child "slider_5"
+    :axis (1 0 0) :spring "bar_5")
+  (probe "extension_5" :kind field-quantity :target "slider_5"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 100000Hz))

@@ -82,6 +82,23 @@ clamped, prestressed, nonlinear, and thermoelastic/Kelvin-Voigt bending plates.
 Legacy `fs-couple` nonlinear `AcousticAssembly` backend parity remains outside
 this contract.
 
+## Landfill controls (`mechanism-systems`, `frankensim-1znst`)
+
+`landfill::compactor::Job` specifies the waste bed, seeded lifts, lane centres
+and traversal count. The operator Component samples accepted state once per
+tick. The articulated motion owner evaluates the governor, torque converter,
+gearing, cylinder pressure limits and drum loads at its own force stages.
+A rejected motion trial restores the operator checkpoint. A new lift stages
+fresh material and a prescribed raise of 0.55 times the loose thickness.
+Ground history is committed only at accepted wheel poses.
+
+`landfill::FlareControl` lowers a monotone lean equilibrium branch to one
+inverse and three forward lookup Components. It refuses extrapolation.
+Both control graphs carry signals only. Their zero stored energy gives no
+certificate for mechanical or chemical work. Mechanical work is measured
+separately at the crank and ground. The calibrated waste law and estimated
+machine parameters are for demonstration only.
+
 ## Explicit free-root articulated assemblies
 
 With `slices`, `owners.mbd.articulated-tree` lowers an explicit `free` joint
@@ -1053,6 +1070,55 @@ material authority. Owner-group thermal timelines retain their own caloric
 and contact laws. The lowering-registry tests compare both solver tiers with
 an independent midpoint energy solve and check atomic domain-exit refusal.
 
+## Live card-bound slab
+
+`(solid, {thermal}, one-d-field 1)` is a box between two heat ports with no
+heat capacity: `Q = (A / L)` times the integral of `k(T)` from face `b` to
+face `a`. Where the card gives the conductivity over a range of temperature (a
+`LinearInside` curve, a surface with one temperature axis, or one value with a
+stated range), the slab lowers to `ConductanceMatrix` following it. The
+reference conductance is `k(query-at) A / L`; the factor is the curve's mean
+between the two faces over that reference, summed exactly over its straight
+pieces, with its two partials.
+A card filed by `mean-temperature` is read at the mean of the faces, as such
+measurements are reported. The other query coordinates stay as declared.
+
+A face beyond the card's temperatures refuses the step and names the range and
+both faces; for a card by mean temperature the mean must lie inside. A card
+with a value at one temperature, with none, or with separate points and no line
+between them says nothing about the rest: its value is held, in the constant
+element and with the identity it had before. The receipt records
+`thermal_conductivity.reference` and `thermal_conductance.reference` where the
+slab follows its card and the names without `.reference` where it does not.
+
+No claim: heat stored in the slab, heat to its sides, or a conductivity that
+differs with direction or time.
+
+## Live card-bound heat capacity
+
+A lumped body's change in stored energy is its mass times the area under
+its card's specific heat between the two temperatures. This holds for the
+purely thermal solid, the thermo-mechanical body, the ohmic wire and the eddy
+brake. Where the card gives the property over a range of temperature, as in the
+slab above, the body lowers to `HeatCapacity::following` with the card's own
+straight pieces. A step finds its end temperature from the heat exactly, piece
+by piece, by the root of a quadratic; the ledger books the same area.
+
+A start, a step or a heat impulse beyond the card's temperatures is refused and
+names the range. A card with a value at one temperature, with none, or with
+separate points is held in the constant element, with the identity it had
+before. A card whose points all have one value steps to the bit as the constant
+does, but ends where the card ends. Where the property varies, the receipt
+records `specific_heat_capacity.reference` and `heat_capacity.reference` at the
+declared query point, and `heat_capacity.least`, the smallest on the card, by
+which an energy error bounds a temperature error.
+
+The mass stays fixed. The nuclear fuel pin, Zener beam, adsorption bed
+and induction load keep the heat capacity at the declared query point.
+
+No claim: latent heat (the enthalpy owner has it), temperature differences
+inside the body, or a mass that changes with temperature.
+
 ## Diffuse-gray radiative exchange
 
 `ConductanceMatrix::gray_radiation(area_m2, [emissivity_a, emissivity_b])`
@@ -1541,11 +1607,12 @@ physics owners below fs-couple can be composed without it.
     - `PoseGap`: two words, the translation and the turn, both finite;
       identity: the gap's four coefficients `g0`, `a`, `c`, `k`.
     - `GapField`: two words, the field coordinate and the gap; a decode
-      refuses a gap outside the open range. Identity: the kind (capacitor
-      or inductor), the coupling scale and both limits.
+      refuses a gap outside the open range. Identity includes the kind,
+      coupling scale and both limits. A dielectric layer also records its
+      reference thickness and axial stiffness.
     - `Storage`, `Spring`, `HeatCapacity`: one word, respectively integrated
       flow, extension and temperature. Identities retain capacity, both spring
-      coefficients, or thermal capacity.
+      coefficients, or thermal capacity and, where it has them, its points.
     - `Force`, `FlowSource`, `Heater`: three words, both source-clock words
       and signed energy received. Identity retains the waveform kind and every
       exact constant, sine parameter or ordered table knot.
@@ -1713,7 +1780,8 @@ physics owners below fs-couple can be composed without it.
   Two-port signs: joined to masses by common flow, a port receives minus the
   mass's velocity, so port `a` on mass A and `b` on mass B extend at
   `v_B - v_A` and return the force on each end. A `HeatCapacity` asks for a
-  half step (`Proposal::Shorten`) instead of crossing absolute zero.
+  half step (`Proposal::Shorten`) instead of crossing absolute zero; one
+  `following` points of temperature and capacity is refused beyond them.
   The dual elements support common-effort networks:
   - `Storage::in_domain(kind, capacity)` has a flow-input port `p` and an
     `f64` state `q`, with `q_new = q_old + dt * flow`,
@@ -4434,7 +4502,9 @@ solved together. Nothing in the module is deleted.
   within 2.1e-7 and 4.5e-7 at 4 ms (measured there on ts2 at 3a42d0c16d,
   each column resolved against the rounding of its outputs; asserted within
   1e-4).
-- The elements are ideal and their parameters constant. A `HeatCapacity`
+- The elements are ideal and their parameters constant, except where
+  `HeatCapacity::following` or `ConductanceMatrix::following` takes a card's
+  curve. A `HeatCapacity`
   stores its absolute temperature, so a small heat increment is rounded to an
   ulp of that temperature each step; its ledger account, a compensated sum of
   receipts, does not lose it.
@@ -5556,7 +5626,28 @@ hold. The element has no fringing, saturation or leakage, and no motion of its
 own. A `Mass` carries the moving boundary, joined to `gap` by a common-flow
 junction with ratio -1, so that the mass's velocity opens the gap.
 
-`tests/gap_field.rs` (4 tests):
+`GapField::dielectric_layer` uses the capacitor ports with compliant
+electrodes and an incompressible neo-Hookean solid. For uncharged free
+thickness `r` [m], axial stiffness `k` [N/m] there and reference scale
+`s = epsilon A₀`, equal lateral stretches give area `A₀ r/g`. Thus
+`C = s r/g²` and the total stored energy is
+`H = x² g²/(2 s r) + k (g-r)² (1+2r/g)/6`. The layer supplies its own
+return force. The gap effort is signed and may assist opening.
+The same lossless step integrates the cubic electrical gradient exactly
+by Simpson's rule and adds the exact elastic secant
+`k (g_m - r³/(g_start g_end))/3`. Positive finite `r`, `1/r` and `k`
+are required. Near the free thickness, rounding the absolute gap can
+dominate the elastic energy change. For a moving layer the receipt
+includes the magnitude of the net force times half the spacing to the
+next representable gap. The port still uses velocity times step duration
+and storage still uses the actual gap change.
+Uniform stretch and ideal electrodes exclude clamping,
+localized deformation, electrical breakdown and viscoelastic loss.
+
+`tests/gap_field.rs` (5 tests):
+- the layer at a held compression and through a change of charge sign and
+  thickness, including tangent conformance, two-point Gauss quadrature of
+  electrical efforts and an independent strain energy difference
 - the conformance kit and the tangent check, over 64 states and inputs of
   both kinds. The efforts are held to Simpson's rule on the gradient (which
   is quadratic along the segment) within 16 eps of its size, and the stored

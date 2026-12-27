@@ -230,5 +230,9 @@ required-features = ["machine-slices"]
 name = "impact_fracture_battery"
 required-features = ["fracture-slices"]
 
+[[test]]
+name = "frame2d_lowering"
+required-features = ["solid-slices"]
+
 [lints]
 workspace = true

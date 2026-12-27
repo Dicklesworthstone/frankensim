@@ -40,12 +40,12 @@
   (constraints :volume-fraction 0.45)
   (optimizer
     :type level-set-compliance
-    :move-cells 0.35
+    :move-cells 0.5
     :band-cells 6.0
     :ell0 0.0
     :mu-al 4.0
     :sobolev-alpha 2.0
     :nucleation-period 4
-    :hole-radius-cells 1.5
+    :hole-radius-cells 2.0
     :steps 32)
 )

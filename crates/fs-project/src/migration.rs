@@ -94,6 +94,9 @@ pub enum MigrationRule {
     /// to `Scenario`, `AssemblyInput` / v2 `AssemblyDescription`, and optional
     /// `Performance`. Historical projects retain their original payloads.
     ScenarioAssemblyV18,
+    /// Version 18 uses named airflow cards only. Preserve those names without
+    /// inventing tube pitches, a layout or a row count.
+    AirflowTubeBankV19,
 }
 
 impl MigrationRule {
@@ -125,6 +128,7 @@ impl MigrationRule {
             MigrationRule::ConductionEnclosureRadiationV16 => "conduction-enclosure-radiation-v16",
             MigrationRule::TransientSurfaceCapacityV17 => "transient-surface-capacity-v17",
             MigrationRule::ScenarioAssemblyV18 => "scenario-assembly-v18",
+            MigrationRule::AirflowTubeBankV19 => "airflow-tube-bank-v19",
         }
     }
 
@@ -150,6 +154,7 @@ impl MigrationRule {
             MigrationRule::ConductionEnclosureRadiationV16 => 15,
             MigrationRule::TransientSurfaceCapacityV17 => 16,
             MigrationRule::ScenarioAssemblyV18 => 17,
+            MigrationRule::AirflowTubeBankV19 => 18,
         }
     }
 }
@@ -267,6 +272,7 @@ pub fn migrate_envelope(
         15 => MigrationRule::ConductionEnclosureRadiationV16,
         16 => MigrationRule::TransientSurfaceCapacityV17,
         17 => MigrationRule::ScenarioAssemblyV18,
+        18 => MigrationRule::AirflowTubeBankV19,
         v if v == FSIM_VERSION => {
             return Err(ProjectError {
                 code: "fsim-migration-not-needed",
@@ -314,7 +320,8 @@ pub fn migrate_envelope(
         | MigrationRule::TransientRegionalInitialTemperatureV15
         | MigrationRule::ConductionEnclosureRadiationV16
         | MigrationRule::TransientSurfaceCapacityV17
-        | MigrationRule::ScenarioAssemblyV18 => {
+        | MigrationRule::ScenarioAssemblyV18
+        | MigrationRule::AirflowTubeBankV19 => {
             // The document's internal `versions.schema` field must move with
             // the envelope: the validator admits only the current schema.
             // The rewrite is exactly these two byte strings, never a
@@ -335,6 +342,46 @@ pub fn migrate_envelope(
         }
     };
     let decoded = parse_sexpr(&migrated)?;
+    if (1..19).contains(&declared_version)
+        && decoded
+            .spec
+            .cooling
+            .as_ref()
+            .and_then(|cooling| cooling.conduction.as_ref())
+            .is_some_and(|setup| {
+                setup.boundaries.iter().any(|boundary| {
+                    matches!(
+                        boundary.condition,
+                        crate::ThermalBoundaryCondition::AirflowConvection {
+                            correlation: crate::AirflowCorrelation::TubeBank(_),
+                            ..
+                        }
+                    )
+                })
+            })
+    {
+        return Err(ProjectError {
+            code: "fsim-migration-payload",
+            detail: format!("schema version {declared_version} predates tube-bank airflow laws"),
+            hint: "declare the bank geometry in a current-version project".into(),
+        });
+    }
+    if (1..19).contains(&declared_version)
+        && decoded
+            .spec
+            .cooling
+            .as_ref()
+            .and_then(|cooling| cooling.conduction.as_ref())
+            .is_some_and(|setup| !setup.coefficient_errors.is_empty())
+    {
+        return Err(ProjectError {
+            code: "fsim-migration-payload",
+            detail: format!(
+                "schema version {declared_version} predates the stated error of a convection coefficient"
+            ),
+            hint: "state `:coefficient-error` in a current-version project".into(),
+        });
+    }
     if declared_version > 0
         && declared_version < 18
         && decoded.spec.scenario_assembly.is_some()

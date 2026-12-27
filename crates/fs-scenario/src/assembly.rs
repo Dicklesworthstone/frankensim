@@ -173,14 +173,19 @@ pub struct MaterialRef {
 }
 impl MaterialRef {
     /// Refuse a consumer's attempt to substitute a value for an explicit unknown.
+    /// A hyphen and an underscore are the same letter, as they are on a card.
     /// A successful check does not resolve a card or prove that it has a value.
     pub fn require_known(&self, property: &str) -> Result<(), AssemblyError> {
-        if self.unknown.iter().any(
-            |u| matches!(u, UnknownProperty::Unknown { property: p, .. } if p.name == property),
-        ) {
-            return Err(AssemblyError::UnknownPropertyDefaulted {
-                property: property.to_owned(),
-            });
+        let letters = |name: &str| name.replace('-', "_");
+        for UnknownProperty::Unknown {
+            property: unknown, ..
+        } in &self.unknown
+        {
+            if letters(&unknown.name) == letters(property) {
+                return Err(AssemblyError::UnknownPropertyDefaulted {
+                    property: unknown.name.clone(),
+                });
+            }
         }
         Ok(())
     }

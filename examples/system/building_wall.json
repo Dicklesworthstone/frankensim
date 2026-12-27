@@ -1,0 +1,36 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 1,
+  "step_s": 0.5,
+  "sample_every_s": 0.5,
+  "elements": {
+    "stock_inside": {"kind": "heat_node", "conductances_w_k": [80], "temperature_k": 299.15},
+    "stock_lining": {
+      "kind": "layer_conductor",
+      "conductivity_a": [[288.15,0.152],[318.15,0.153]],
+      "conductivity_b": [[288.15,0.033],[318.15,0.038]],
+      "geometry": {"kind": "planar", "distances_m": [0.0128, 0.089], "area_m2": 10},
+      "contact_resistance_m2_k_w": 0
+    },
+    "stock_shell": {"kind": "heat_node", "conductances_w_k": [70.54012761750697], "temperature_k": 299.15},
+    "dry_inside": {"kind": "heat_node", "conductances_w_k": [80], "temperature_k": 299.15},
+    "dry_lining": {
+      "kind": "layer_conductor",
+      "conductivity_a": [[288.15,0.087],[318.15,0.09]],
+      "conductivity_b": [[288.15,0.033],[318.15,0.038]],
+      "geometry": {"kind": "planar", "distances_m": [0.0128, 0.089], "area_m2": 10},
+      "contact_resistance_m2_k_w": 0
+    },
+    "dry_shell": {"kind": "heat_node", "conductances_w_k": [70.54012761750697], "temperature_k": 299.15}
+  },
+  "connections": [
+    {"prescribe": "stock_inside.body0", "temperature_k": 308.15},
+    {"join": ["stock_inside.source", "stock_lining.a"]},
+    {"join": ["stock_lining.b", "stock_shell.source"]},
+    {"prescribe": "stock_shell.body0", "temperature_k": 290.15},
+    {"prescribe": "dry_inside.body0", "temperature_k": 308.15},
+    {"join": ["dry_inside.source", "dry_lining.a"]},
+    {"join": ["dry_lining.b", "dry_shell.source"]},
+    {"prescribe": "dry_shell.body0", "temperature_k": 290.15}
+  ]
+}

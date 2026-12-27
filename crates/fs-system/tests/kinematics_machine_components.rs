@@ -5,8 +5,10 @@
 
 #![deny(unsafe_code)]
 
-use std::alloc::{GlobalAlloc, Layout, System as SysAlloc};
-use std::cell::Cell;
+#[path = "../../fs-ports/tests/component_reference/allocations.rs"]
+mod allocations;
+
+use allocations::allocations_of;
 use std::f64::consts::PI;
 
 use fs_alloc::{ArenaConfig, ArenaPool};
@@ -27,52 +29,6 @@ use fs_system::machine_slices::{
     PlanarFourBarTransmission, RotatingMachineMonitor,
 };
 use fs_system::SystemBuilder;
-
-struct CountingAlloc;
-
-thread_local! {
-    static COUNTING_ENABLED: Cell<bool> = const { Cell::new(false) };
-    static ALLOC_COUNT: Cell<usize> = const { Cell::new(0) };
-}
-
-fn record_alloc() {
-    if COUNTING_ENABLED.try_with(Cell::get).unwrap_or(false) {
-        let _ = ALLOC_COUNT.try_with(|c| c.set(c.get() + 1));
-    }
-}
-
-#[global_allocator]
-static GLOBAL: CountingAlloc = CountingAlloc;
-
-#[allow(unsafe_code)]
-unsafe impl GlobalAlloc for CountingAlloc {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        record_alloc();
-        unsafe { SysAlloc.alloc(layout) }
-    }
-
-    unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        record_alloc();
-        unsafe { SysAlloc.alloc_zeroed(layout) }
-    }
-
-    unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record_alloc();
-        unsafe { SysAlloc.realloc(ptr, layout, new_size) }
-    }
-
-    unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        unsafe { SysAlloc.dealloc(ptr, layout) }
-    }
-}
-
-fn allocations_of<F: FnOnce()>(f: F) -> usize {
-    ALLOC_COUNT.with(|c| c.set(0));
-    COUNTING_ENABLED.with(|t| t.set(true));
-    f();
-    COUNTING_ENABLED.with(|t| t.set(false));
-    ALLOC_COUNT.with(Cell::get)
-}
 
 fn with_cx<R>(seed: u64, f: impl FnOnce(&Cx<'_>) -> R) -> R {
     let gate = CancelGate::new_clock_free();
@@ -157,6 +113,174 @@ fn sample_ball_bearing() -> RollingBearingSpec {
         dynamic_load_rating_n: 14_000.0,
         failure_card: sample_failure_card(),
     }
+}
+
+/// Drive one second at successively refined midpoint samples. The value
+/// check catches a wrong gain even if each refinement still quarters the error.
+fn motion_order<C: Component>(
+    exact: f64,
+    tolerance: f64,
+    advance: impl Fn(&Cx<'_>, i32, f64) -> f64,
+) {
+    use fs_ports::component::conformance::{LadderSide, OrderGate, RefinementLadder};
+    let table = fs_system::ComponentOracleTable::tracked_defaults();
+    let row = table.require_validated_type::<C>().unwrap();
+    let mut dts = Vec::new();
+    let mut errors = Vec::new();
+    with_cx(31, |cx| {
+        for n in [8, 16, 32, 64] {
+            let dt = 1.0 / f64::from(n);
+            let actual = advance(cx, n, dt);
+            dts.push(dt);
+            errors.push((actual - exact).abs());
+            if n == 64 {
+                assert!(
+                    errors[3] < tolerance,
+                    "{} {actual} vs {exact}",
+                    row.component
+                );
+                assert!((1.01 * actual - exact).abs() > tolerance);
+            }
+        }
+    });
+    println!(
+        "{} reference={exact} dt={dts:?} errors={errors:?}",
+        row.component
+    );
+    let ladder = RefinementLadder::new(dts, errors).unwrap();
+    let verdict = OrderGate { theoretical: 2.0 }
+        .check(&row.component, LadderSide::Primal, &ladder)
+        .unwrap();
+    println!("{}", verdict.json_line(true));
+    assert!((verdict.fit.observed - row.observed_order).abs() < 1e-5);
+}
+
+#[test]
+fn four_bar_integrated_rocker_order() {
+    let bar = PlanarFourBarTransmission::new(
+        PlanarFourBar {
+            l1_ground: 0.24,
+            l2_crank: 0.08,
+            l3_coupler: 0.20,
+            l4_rocker: 0.18,
+        },
+        BranchSign::Plus,
+        1e-3,
+    )
+    .unwrap();
+    // Solve the triangle at the fixed rocker pivot. This does not use the
+    // component's crank-side assembly or its differentiated velocity ratio.
+    let rocker = |theta: f64| {
+        let x = 0.08 * theta.cos() - 0.24;
+        let y = 0.08 * theta.sin();
+        let d = x.hypot(y);
+        y.atan2(x) - ((d * d + 0.18 * 0.18 - 0.20 * 0.20) / (2.0 * d * 0.18)).acos()
+    };
+    motion_order::<PlanarFourBarTransmission>(rocker(1.6) - rocker(0.6), 7e-6, |cx, n, dt| {
+        let mut old = bar.initial_state(0.6).unwrap();
+        let mut angle = 0.0;
+        for _ in 0..n {
+            let mut next = old;
+            let mut out = [0.0; 2];
+            bar.propose(&old, dt, &[1.0, -3.5], &mut next, &mut out, cx)
+                .unwrap();
+            angle += dt * out[1];
+            old = next;
+        }
+        assert!((old.theta4_rad - rocker(1.6)).abs() < 1e-11);
+        angle
+    });
+}
+
+#[test]
+fn cam_integrated_lift_order() {
+    let cam = CamFollowerTransmission::new(CamProfileLaw::Polynomial345 {
+        lift_m: 0.012,
+        rise_angle_rad: PI,
+    })
+    .unwrap();
+    // Bernstein form of the quintic rise with zero end velocity and acceleration.
+    let lift = |theta: f64| {
+        let x = theta / PI;
+        let y = 1.0 - x;
+        0.012 * x.powi(3) * (10.0 * y * y + 5.0 * x * y + x * x)
+    };
+    motion_order::<CamFollowerTransmission>(lift(1.6) - lift(0.6), 8e-8, |cx, n, dt| {
+        let mut old = cam.initial_state(0.6).unwrap();
+        let mut displacement = 0.0;
+        for _ in 0..n {
+            let mut next = old;
+            let mut out = [0.0; 2];
+            cam.propose(&old, dt, &[1.0, 25.0], &mut next, &mut out, cx)
+                .unwrap();
+            displacement += dt * out[1];
+            old = next;
+        }
+        assert!((old.lift_m - lift(1.6)).abs() < 1e-13);
+        displacement
+    });
+}
+
+#[test]
+fn monitor_shaft_angle_order_and_defect_frequencies() {
+    let monitor = RotatingMachineMonitor::new(
+        "spindle",
+        sample_failure_card(),
+        1200.0,
+        0.0,
+        Some(sample_gear_pair_20t_40t()),
+        Some(sample_ball_bearing()),
+    )
+    .unwrap();
+    // Only the accumulated angle has an integration order. Feed midpoint
+    // angular speed 120 + 20 sin(t) rad/s on [0, 1].
+    let exact = 120.0 + 20.0 * (1.0 - 1.0_f64.cos());
+    motion_order::<RotatingMachineMonitor>(exact, 1e-4, |cx, n, dt| {
+        let mut old = MachineMonitorState::new(300.0);
+        for i in 0..n {
+            let omega = 120.0 + 20.0 * ((f64::from(i) + 0.5) * dt).sin();
+            let mut new = old;
+            monitor
+                .propose(&old, dt, &[omega, 300.0], &mut new, &mut [0.0; 2], cx)
+                .unwrap();
+            old = new;
+        }
+        old.shaft_angle_rad
+    });
+    // Tooth and ball pass rates are algebraic, with zero contact angle.
+    with_cx(32, |cx| {
+        let old = MachineMonitorState::new(300.0);
+        let mut state = old;
+        monitor
+            .propose(
+                &old,
+                0.1,
+                &[60.0 * PI, 300.0],
+                &mut state,
+                &mut [0.0; 2],
+                cx,
+            )
+            .unwrap();
+        let d = monitor.emit_diagnostics(&state, cx).unwrap();
+        let ratio = 0.007938 / 0.0385;
+        for (label, expected_hz) in [
+            ("GMF_1X", 600.0),
+            ("BPFO", 135.0 * (1.0 - ratio)),
+            ("BPFI", 135.0 * (1.0 + ratio)),
+        ] {
+            let line = d
+                .combined_spectrum
+                .components
+                .iter()
+                .find(|c| c.label == label)
+                .unwrap();
+            let hz = line.shaft_order * state.last_speed_rpm / 60.0;
+            assert!(
+                (hz - expected_hz).abs() < 1e-10,
+                "{label} {hz} vs {expected_hz} Hz"
+            );
+        }
+    });
 }
 
 #[test]

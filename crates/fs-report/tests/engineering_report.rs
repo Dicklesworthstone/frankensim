@@ -4,6 +4,7 @@
 
 use fs_evidence::Color;
 use fs_ladder::{ConvergenceEvaluator, ConvergencePlan, MeshRung};
+use fs_report::engineering_report::TimedReadings;
 use fs_report::{
     BudgetAttributionItem, EngineeringReport, MaterialReportItem, NextActionItem, NoClaimItem,
     QoiReportItem, ReportProvenance,
@@ -85,6 +86,7 @@ fn test_engineering_report_html_rendering() {
         thermal_conductivity: "167.0 W/(m·K)".to_string(),
         specific_heat: "896.0 J/(kg·K)".to_string(),
         density: "2700.0 kg/m^3".to_string(),
+        other_values: Vec::new(),
         source_pack: "frankensim-materials-2026.1".to_string(),
     });
 
@@ -147,6 +149,46 @@ fn test_engineering_report_determinism() {
         "JSON renders bit-identically"
     );
     assert_eq!(r1.content_hash(), r2.content_hash(), "Content hashes match");
+}
+
+#[test]
+fn histories_keep_single_sample_extremes_and_actual_times() {
+    let mut report = EngineeringReport::new("run", "part");
+    assert!(!report.render_json().contains("over_time"));
+    assert!(!report.render_html().contains("Over time"));
+    let times: Vec<_> = (0..=5000).map(f64::from).collect();
+    let mut values = vec![300.0; times.len()];
+    values[1001] = 444.0;
+    values[1002] = 200.0;
+    values[1200] = 444.0;
+    report
+        .over_time
+        .push(TimedReadings::from_samples("<tip>", "thermocouple", "K", &times, &values).unwrap());
+    let clock = [0.0, 0.25, 1.0];
+    let series =
+        |values: &[f64]| TimedReadings::from_samples("x", "field-quantity", "m", &clock, values);
+    report.over_time.push(series(&[0.0, 1.0, 0.0]).unwrap());
+    report.over_time.push(series(&[2.0; 3]).unwrap());
+    let html = report.render_html();
+    assert!(html.contains("&lt;tip&gt;") && !html.contains("<tip>"));
+    assert_eq!(html.matches("<svg").count(), 2);
+    let points: Vec<_> = html
+        .split(" points=\"")
+        .skip(1)
+        .map(|s| s.split('"').next().unwrap())
+        .collect();
+    assert!(points[0].split_whitespace().count() <= 4 * 512);
+    assert!(points[0].contains("102.502,0.000 102.605,128.000"));
+    assert!(points[1].contains("128.000,0.000"));
+    let json = report.render_json();
+    assert!(json.contains(
+        "\"maximum\": {\"index\": 1001, \"time_s\": 1001.000000, \"value\": 444.000000}"
+    ));
+    assert!(json.contains(
+        "\"minimum\": {\"index\": 1002, \"time_s\": 1002.000000, \"value\": 200.000000}"
+    ));
+    assert!(series(&[0.0, f64::NAN, 0.0]).is_none());
+    assert!(series(&[1.0]).is_none());
 }
 
 #[test]
@@ -446,6 +488,120 @@ fn g0_evidence_scalar_no_naked_scalars_and_no_plus_minus_no_data() {
 }
 
 #[test]
+fn known_budget_counts_each_source_once_across_requirements_and_surfaces_ties() {
+    use fs_report::{BudgetTermItem, DominantBudgetTerm, RequirementReportItem, ScalarVerdict};
+
+    let q = QoiReportItem {
+        name: "T".into(),
+        description: "peak".into(),
+        nominal_value: 302.0,
+        unit: "K".into(),
+        color: Color::Estimated {
+            estimator: "thermal".into(),
+            dispersion: f64::NAN,
+        },
+        discretization_error: f64::NAN,
+        parameter_uncertainty: 0.125,
+        surrogate_error: f64::NAN,
+        total_uncertainty_budget: f64::NAN,
+        source_root: "run:peak".into(),
+    };
+    let term = |kind: &str, value: Option<f64>| BudgetTermItem {
+        qoi: q.name.clone(),
+        kind: kind.into(),
+        state: if value.is_some() {
+            "interval"
+        } else {
+            "no-data"
+        }
+        .into(),
+        value,
+        reason: "thermal estimate".into(),
+        owner: "thermal".into(),
+    };
+    let mut report = EngineeringReport::new("cooling", "fan").with_qoi(q.clone());
+    for (id, outcome) in [("first", "pass"), ("second", "indeterminate")] {
+        report = report
+            .with_requirement(RequirementReportItem {
+                id: id.into(),
+                qoi: q.name.clone(),
+                region: "base".into(),
+                effective_limit: 352.0,
+                required_margin: 5.0,
+                nominal_margin: 50.0,
+                unit: "K".into(),
+                outcome: outcome.into(),
+                unmeasured_terms: vec!["discretization".into()],
+                decision_headroom: Some(23.875),
+            })
+            .with_budget_term(term("parameters", Some(0.125)))
+            .with_budget_term(term("boundary-conditions", Some(20.0)))
+            .with_budget_term(term("model-form", Some(1.0)))
+            .with_budget_term(term("discretization", None));
+    }
+    let mut other = term("geometry", Some(500.0));
+    other.qoi = "another probe".into();
+    report = report.with_budget_term(other);
+    let scalars = report.evidence_scalars().unwrap();
+    assert_eq!(scalars[0].verdict(), ScalarVerdict::Indeterminate);
+    assert_eq!(
+        scalars[0].dominant_term(),
+        &DominantBudgetTerm::Unmeasured {
+            missing_terms: vec!["discretization".into()],
+            known_half_width: Some((20.125_f64.next_up() + 1.0).next_up()),
+        }
+    );
+    let json = report.render_json();
+    assert!(
+        json.contains(
+            "±21.1250 known, largest known boundary-conditions + NO-DATA: discretization"
+        )
+    );
+    assert!(json.contains("\"total_budget\": null, \"known_half_width\": 21.125"));
+    let html = report.render_html();
+    assert!(html.contains("±21.1250 known + NO-DATA (1 unmeasured)"));
+    assert!(html.contains("Largest known boundary-conditions"));
+
+    report.requirements.clear();
+    report.budget_terms = vec![
+        term("model-form", Some(20.0)),
+        term("boundary-conditions", Some(20.0)),
+        term("parameters", Some(0.125)),
+    ];
+    let total = (40.0_f64.next_up() + 0.125).next_up();
+    report.qois[0].total_uncertainty_budget = total;
+    assert_eq!(
+        report.evidence_scalars().unwrap()[0].dominant_term(),
+        &DominantBudgetTerm::Measured {
+            kind: "model-form, boundary-conditions".into(),
+            half_width: total,
+        }
+    );
+
+    report.qois[0].total_uncertainty_budget = f64::NAN;
+    report.budget_terms = vec![term("discretization", None)];
+    assert!(report.render_json().contains("\"known_half_width\": null"));
+    report
+        .budget_terms
+        .push(term("solver-algebraic", Some(0.0)));
+    assert!(
+        report
+            .render_json()
+            .contains("±0.0000 known + NO-DATA: discretization")
+    );
+    report.budget_terms.clear();
+    report.qois[0].color = Color::Verified {
+        lo: 302.0,
+        hi: 302.0,
+    };
+    report.qois[0].total_uncertainty_budget = 0.0;
+    assert_eq!(
+        report.evidence_scalars().unwrap()[0].dominant_term(),
+        &DominantBudgetTerm::ExactZero
+    );
+}
+
+#[test]
 fn g0_defaults_applied_section_renders_empty_and_escaped_receipts() {
     use fs_report::DefaultAppliedItem;
 
@@ -474,4 +630,109 @@ fn g0_defaults_applied_section_renders_empty_and_escaped_receipts() {
     assert!(lenient_json.contains("\"defaults_applied\": ["));
     assert!(lenient_json.contains("\"field\": \"power.dissipation[chip<0>].duty\""));
     assert!(lenient_json.contains("continuous \\\"full-load\\\" <conservative> assumption"));
+}
+
+#[test]
+fn g0_requirement_outcomes_satisfied_violated_and_unrecognized_verdicts() {
+    use fs_report::{RequirementReportItem, ScalarVerdict};
+
+    let qoi = || QoiReportItem {
+        name: "T_max".into(),
+        description: "heatsink peak temperature".into(),
+        nominal_value: 309.05,
+        unit: "K".into(),
+        color: Color::Estimated {
+            estimator: "thermal".into(),
+            dispersion: 1.5,
+        },
+        discretization_error: 0.5,
+        parameter_uncertainty: 1.0,
+        surrogate_error: 0.0,
+        total_uncertainty_budget: 1.5,
+        source_root: "run:heatsink".into(),
+    };
+    let req = |id: &str, outcome: &str| RequirementReportItem {
+        id: id.into(),
+        qoi: "T_max".into(),
+        region: "die".into(),
+        effective_limit: 348.15,
+        required_margin: 0.0,
+        nominal_margin: 39.1,
+        unit: "K".into(),
+        outcome: outcome.into(),
+        unmeasured_terms: Vec::new(),
+        decision_headroom: None,
+    };
+
+    // 1. Cooling-solver `satisfied` maps to PASS in HTML results table and JSON.
+    let kept = EngineeringReport::new("run_3w", "Heatsink 3W")
+        .with_qoi(qoi())
+        .with_requirement(req("req-temp", "satisfied"));
+    assert!(kept.audit_no_naked_scalars().is_ok());
+    assert_eq!(kept.evidence_scalars().unwrap()[0].verdict(), ScalarVerdict::Pass);
+    let kept_html = kept.render_html();
+    let kept_json = kept.render_json();
+    assert!(kept_html.contains("<code>PASS</code>"), "{kept_html}");
+    assert!(!kept_html.contains("<code>UNASSESSED</code>"), "{kept_html}");
+    assert!(kept_json.contains("\"verdict\": \"PASS\""), "{kept_json}");
+    assert!(kept_json.contains("verdict=PASS"), "{kept_json}");
+    // Reader sees Quantities of Interest results before Provenance table.
+    let qoi_pos = kept_html.find("Quantities of Interest").unwrap();
+    let prov_pos = kept_html.find("Provenance &amp; The Five Explicits").unwrap();
+    assert!(qoi_pos < prov_pos, "results table should appear before provenance");
+
+    // 2. Cooling-solver `violated` maps to FAIL in HTML results table and JSON.
+    let mut hot_qoi = qoi();
+    hot_qoi.nominal_value = 372.62;
+    let broken = EngineeringReport::new("run_15w", "Heatsink 15W")
+        .with_qoi(hot_qoi.clone())
+        .with_requirement(req("req-temp", "violated"));
+    assert!(broken.audit_no_naked_scalars().is_ok());
+    assert_eq!(broken.evidence_scalars().unwrap()[0].verdict(), ScalarVerdict::Fail);
+    let broken_html = broken.render_html();
+    let broken_json = broken.render_json();
+    assert!(broken_html.contains("<code>FAIL</code>"), "{broken_html}");
+    assert!(!broken_html.contains("<code>UNASSESSED</code>"), "{broken_html}");
+    assert!(broken_json.contains("\"verdict\": \"FAIL\""), "{broken_json}");
+    assert!(broken_json.contains("verdict=FAIL"), "{broken_json}");
+
+    // 3. A `violated` requirement must never be hidden behind a `pass` requirement on the same QoI.
+    let mixed = EngineeringReport::new("run_mixed", "Heatsink Mixed")
+        .with_qoi(hot_qoi)
+        .with_requirement(req("req-a", "pass"))
+        .with_requirement(req("req-b", "violated"));
+    assert_eq!(mixed.evidence_scalars().unwrap()[0].verdict(), ScalarVerdict::Fail);
+    assert!(mixed.render_json().contains("\"verdict\": \"FAIL\""));
+
+    // The decision card's word for "nobody assessed it" is not an unknown word.
+    assert_eq!(
+        ScalarVerdict::try_from_outcome(fs_report::DecisionOutcome::NotAssessed.as_engine_str()),
+        Ok(ScalarVerdict::Unassessed)
+    );
+
+    // 4. An unrecognized stored outcome must never silently read as UNASSESSED.
+    assert_eq!(
+        ScalarVerdict::try_from_outcome("deferred-check"),
+        Err("deferred-check".to_string())
+    );
+    assert_eq!(ScalarVerdict::from_outcome("deferred-check"), ScalarVerdict::Refused);
+    let unknown = EngineeringReport::new("run_unknown", "Heatsink Unknown")
+        .with_qoi(qoi())
+        .with_requirement(req("req-pass", "pass"))
+        .with_requirement(req("req-weird", "deferred-check"));
+    assert_eq!(unknown.evidence_scalars().unwrap()[0].verdict(), ScalarVerdict::Refused);
+    let unknown_html = unknown.render_html();
+    let unknown_json = unknown.render_json();
+    assert!(unknown_html.contains("<code>REFUSED</code>"), "{unknown_html}");
+    assert!(unknown_html.contains("deferred-check"), "{unknown_html}");
+    assert!(!unknown_html.contains("<code>UNASSESSED</code>"), "{unknown_html}");
+    assert!(unknown_json.contains("\"verdict\": \"REFUSED\""), "{unknown_json}");
+    let errs = unknown
+        .audit_no_naked_scalars()
+        .expect_err("unrecognized stored outcome must fail audit");
+    assert!(
+        errs.iter()
+            .any(|v| v.code == "unrecognized-requirement-outcome" && v.detail.contains("deferred-check")),
+        "expected unrecognized-requirement-outcome violation, got {errs:?}"
+    );
 }

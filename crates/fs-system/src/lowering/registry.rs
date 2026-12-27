@@ -898,25 +898,28 @@ impl LoweringRegistry {
 
         // 3. Lower gear meshes.
         for mesh in &input.gear_meshes {
-            let entry =
-                cards
-                    .interface(&mesh.mesh_card)
-                    .ok_or_else(|| LoweringError::MissingCard {
+            let (card_entry, card_family) = match mesh.mesh_card {
+                Some(mc) => {
+                    let entry = cards.interface(&mc).ok_or_else(|| LoweringError::MissingCard {
                         item: format!("gear_mesh:{}", mesh.name),
                         card_kind: "interface",
-                        card_hash: mesh.mesh_card,
+                        card_hash: mc,
                     })?;
-            let key = GearMeshLoweringKey::new(entry.family.clone());
+                    (Some(entry), entry.family.clone())
+                }
+                None => (None, "involute-gear-mesh".to_owned()),
+            };
+            let key = GearMeshLoweringKey::new(card_family.clone());
             let ctor = self.gear_meshes.get(&key).ok_or_else(|| {
                 LoweringError::MissingGearMeshConstructor {
                     mesh: mesh.name.clone(),
-                    card_family: entry.family.clone(),
+                    card_family: card_family.clone(),
                 }
             })?;
             let ctx = GearMeshLoweringContext {
                 draft,
                 mesh,
-                card: entry,
+                card: card_entry,
                 cards,
                 selection_policy: self.selection_policy,
             };
@@ -926,7 +929,7 @@ impl LoweringRegistry {
                 driver: mesh.driver,
                 driven: mesh.driven,
                 mesh_card: mesh.mesh_card,
-                card_family: entry.family.clone(),
+                card_family,
                 ratio: out.ratio,
                 geometry_checks_passed: out.geometry_checks_passed,
                 card_geometry_status: out.card_geometry_status,

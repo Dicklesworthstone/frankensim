@@ -1,0 +1,48 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 1600,
+  "step_s": 200,
+  "sample_every_s": 200,
+  "materials": {
+    "water": {
+      "pack": "../assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk",
+      "phase": "liquid",
+      "temperature_axis": "temperature",
+      "temperature_kind": "absolute-temperature",
+      "state": [
+        {"name": "pressure", "value": "100kPa", "kind": "pressure"},
+        {"name": "phase-liquid", "value": "1", "kind": "dimensional"}
+      ],
+      "temperature_min_k": 283.15,
+      "temperature_max_k": 353.15,
+      "reference_specific_enthalpy_j_kg": 0,
+      "heat_capacity_property": "specific_heat_capacity",
+      "density_property": "density",
+      "conductivity_property": "thermal_conductivity",
+      "conductivity_kind": "thermal-conductivity"
+    }
+  },
+  "elements": {
+    "pan": {
+      "kind": "conduction_body",
+      "box_m": [0.1525, 0.254, 0.038],
+      "cells": [4, 7, 2],
+      "material": "water",
+      "reference_temperature_k": 300,
+      "temperature_k": 330.35,
+      "ports": ["x_max", "y_max", "z_max"],
+      "solve": {"energy_tolerance_j": 1e-6, "tolerance": 1e-12, "max_iterations": 1000, "restart": 30}
+    },
+    "x_max_air": {"kind": "conductance", "conductance_w_k": 0.09652},
+    "y_max_air": {"kind": "conductance", "conductance_w_k": 0.05795},
+    "z_max_air": {"kind": "conductance", "conductance_w_k": 0.38735}
+  },
+  "connections": [
+    {"join": ["pan.x_max", "x_max_air.a"]},
+    {"prescribe": "x_max_air.b", "temperature_k": 255.35},
+    {"join": ["pan.y_max", "y_max_air.a"]},
+    {"prescribe": "y_max_air.b", "temperature_k": 255.35},
+    {"join": ["pan.z_max", "z_max_air.a"]},
+    {"prescribe": "z_max_air.b", "temperature_k": 255.35}
+  ]
+}

@@ -11,8 +11,9 @@
 //! trajectory, envelope declarations, integration, scoring, and receipts.
 //!
 //! The reduced grasp is intentionally narrower than a general rigid-contact
-//! solve. An object is supported by a horizontal surface until two opposing
-//! compliant pad contacts establish sufficient owner-reported static friction.
+//! solve. The horizontal table reacts at the oriented box corners. Sliding
+//! and spin are separate lumped friction modes. Two opposing compliant pads
+//! carry the object when their owner-reported static friction is sufficient.
 //! Collision scoring uses oriented convex envelopes driven by owner poses. They
 //! cover the articulated links, declared keep-out volume, and manipulated
 //! object, including non-adjacent self pairs; they are not triangle meshes.
@@ -51,6 +52,7 @@ use fs_query::{
     convex_penetration_depth, convex_separation,
 };
 use fs_scene::BodyRole;
+use fs_solver::box_qp::{BoxQpOptions, BoxQpWorkspace, solve_box_qp_with_cx};
 use fs_tribo::{
     ContactFrame, FrictionLaw, InputAuthority, InterfaceMedium, InterfaceSystemRef, TangentialSlip,
 };
@@ -188,8 +190,7 @@ pub const DEFAULT_KINETIC_MU: f64 = 0.68;
 ///
 /// `object_mass_kg`, `static_mu`, and `kinetic_mu` are optional overrides of
 /// the task preset and the owner's declared interface. `obstacles` extends
-/// the preset keep-out box. Leaving all four at their defaults reproduces the
-/// pre-0.6.14 receipts exactly.
+/// the preset keep-out box.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ManipulationConfig {
     /// Household scene/object preset.
@@ -230,7 +231,7 @@ impl Default for ManipulationConfig {
 pub struct ManipulationScene {
     /// Benchmark object mass [kg]. These are declared demo estimates.
     pub object_mass_kg: f64,
-    /// Full axis-aligned visual/support envelope [m].
+    /// Full visual/support envelope along the object's own axes [m].
     pub object_dimensions_m: Vec3,
     /// Object half-width opposed by the two finger pads [m].
     pub grasp_half_width_m: f64,
@@ -325,7 +326,7 @@ pub enum ManipulationError {
     NonFiniteParameter { index: usize },
     /// The source-bound articulated owner refused an input or derived value.
     Robot(fs_mbd::articulated::ArticulatedError),
-    /// The signal graph refused admission or a controller sample.
+    /// The signal graph or a constrained rollout step was refused.
     Controller(String),
     /// A canonical Lie-group operation refused.
     Geometry(fs_ga::GaError),
@@ -360,7 +361,9 @@ impl fmt::Display for ManipulationError {
                 )
             }
             Self::Robot(error) => write!(formatter, "iiwa articulated owner refused: {error}"),
-            Self::Controller(error) => write!(formatter, "iiwa controller refused: {error}"),
+            Self::Controller(error) => {
+                write!(formatter, "iiwa control or constraint refused: {error}")
+            }
             Self::Geometry(error) => write!(formatter, "iiwa Lie owner refused: {error}"),
             Self::Contact(error) => write!(formatter, "finger contact owner refused: {error}"),
             Self::Friction(error) => write!(formatter, "finger friction owner refused: {error}"),
@@ -577,7 +580,7 @@ pub struct ManipulationEvaluator {
     catalog: CatalogRobotModel,
     scene: ManipulationScene,
     initial_object_pose: Se3,
-    object_walls: Vec<(ColliderPose, [f64; 3])>,
+    object_boxes: Vec<(ColliderPose, [f64; 3])>,
     interface: InterfaceSystemRef,
     friction: FrictionLaw,
     contact_frame: ContactFrame,
@@ -592,10 +595,17 @@ impl ManipulationEvaluator {
         let definition = TaskDefinition::for_task(config.task);
         let initial_configuration = grasp_configuration(definition.initial_yaw);
         let goal_configuration = grasp_configuration(definition.goal_yaw);
-        let initial_object_pose = end_effector_pose(&catalog, &initial_configuration)?;
-        let goal_object_pose = end_effector_pose(&catalog, &goal_configuration)?;
-        let initial_object_position_m = initial_object_pose.translation();
-        let goal_object_position_m = goal_object_pose.translation();
+        let initial_object_position_m =
+            end_effector_pose(&catalog, &initial_configuration)?.translation();
+        let goal_object_position_m =
+            end_effector_pose(&catalog, &goal_configuration)?.translation();
+        // The pickup flange is pitched. Keep its station and heading, but
+        // start the free object resting on a face with its tool-frame +Z down.
+        let heading =
+            fs_ga::So3::exp(So3Tangent::new(Vec3::new(0.0, 0.0, definition.initial_yaw)))?;
+        let level =
+            heading.body_plus(So3Tangent::new(Vec3::new(0.0, core::f64::consts::PI, 0.0)))?;
+        let initial_object_pose = Se3::from_parts(level, initial_object_position_m)?;
         let support_height_m = initial_object_position_m.z - 0.5 * definition.dimensions_m.z;
         if !support_height_m.is_finite() || support_height_m <= 0.0 {
             return Err(ManipulationError::InvalidConfig {
@@ -649,9 +659,14 @@ impl ManipulationEvaluator {
             yaw_rad: 0.0,
             role: BodyRole::KeepOut,
         };
-        let object_walls = core::iter::once(preset)
+        let object_boxes = core::iter::once(preset)
             .chain(config.obstacles.iter().copied())
-            .filter(|wall| wall.role == BodyRole::KeepOut)
+            .filter(|body| {
+                // A shelf above the table can carry the object without
+                // counting as a keep-out. The table already owns a flush slab.
+                body.role == BodyRole::KeepOut
+                    || body.center_m.z > scene.support_height_m - body.half_extents_m.z
+            })
             .map(|wall| {
                 let h = wall.half_extents_m;
                 (wall.body().collider().1, [h.x, h.y, h.z])
@@ -662,7 +677,7 @@ impl ManipulationEvaluator {
             catalog,
             scene,
             initial_object_pose,
-            object_walls,
+            object_boxes,
             interface,
             friction,
             contact_frame,
@@ -734,6 +749,10 @@ impl ManipulationEvaluator {
             let model = self.catalog.model();
             let mut workspace = ArticulatedWorkspace::new(model);
             let mut stops = JointStops::new(&self.catalog, TreeBoundary::Prescribed)?;
+            let mut table = TableSupport::new(
+                &self.scene,
+                self.config.step_s / OBJECT_CONTACT_SUBSTEPS as f64,
+            );
             // Each query owns a short-lived arena. Only the accepted endpoint
             // contacts survive to supply the next step's reaction wrenches.
             let query = |poses: &[Se3], object, kernel_id, iteration| {
@@ -901,7 +920,6 @@ impl ManipulationEvaluator {
                     &mut workspace,
                 )?;
                 let next_tool_pose = kinematics.world_from_link[END_EFFECTOR_LINK];
-                let substep_s = self.config.step_s / OBJECT_CONTACT_SUBSTEPS as f64;
                 let mut settled_grip = grip;
                 for _ in 0..OBJECT_CONTACT_SUBSTEPS {
                     settled_grip = self.pad_contact_state(
@@ -912,7 +930,7 @@ impl ManipulationEvaluator {
                         object_angular_velocity_body,
                         gripper_width_m,
                         width_delta / self.config.step_s,
-                        substep_s,
+                        table.step_s,
                     )?;
                     peak_grip_force_n = peak_grip_force_n.max(settled_grip.normal_force_n);
                     self.integrate_object_state(
@@ -920,7 +938,8 @@ impl ManipulationEvaluator {
                         &mut object_velocity_world,
                         &mut object_angular_velocity_body,
                         &settled_grip,
-                        substep_s,
+                        &mut table,
+                        &control_cx,
                     )?;
                 }
                 let was_grasped = grasped;
@@ -1045,15 +1064,23 @@ impl ManipulationEvaluator {
                 .rotation()
                 .rotate(Vec3::new(0.0, 0.0, 1.0))?,
         ];
+        let projected_x = projected_half_extent(object_axes_tool, object_half_extents, 0);
         let projected_y = projected_half_extent(object_axes_tool, object_half_extents, 1);
         let projected_z = projected_half_extent(object_axes_tool, object_half_extents, 2);
         // The certified envelope pass owns approach collision. This reduced
         // constitutive solve owns only an actuated parallel-jaw grasp, so an
         // entirely open jaw must not behave like an undeclared broad collision
         // manifold and kick an object before the squeeze command begins.
+        // The inward-facing pressure law only applies while the object
+        // overlaps the jaw opening. Beyond either finger it would pull a
+        // dropped object back across the gap at maximum indentation.
         let pads_overlap_object = gripper_width_m < OPEN_GRIPPER_WIDTH_M - 1.0e-6
+            && relative.x.abs() < projected_x + 0.5 * gripper_width_m
             && relative.y.abs() <= projected_y + PAD_FACE_HALF_WIDTH_M
             && relative.z.abs() <= projected_z + PAD_FACE_HALF_HEIGHT_M;
+        if !pads_overlap_object {
+            return Ok(PadContactState::default());
+        }
 
         let tool_rotation = tool_pose.rotation();
         let tool_velocity_world = tool_rotation.rotate(tool_twist_body.linear)?;
@@ -1101,55 +1128,42 @@ impl ManipulationEvaluator {
             -PAD_ROTATIONAL_STIFFNESS_NM_PER_RAD * angular_error_tool.z
                 - rotational_damping_tool.z * relative_angular_velocity_tool.z,
         );
-        let grasp_lever_m = (0.5 * gripper_width_m).max(0.5 * MIN_GRIPPER_WIDTH_M);
-
-        let mut force_on_object_tool = Vec3::new(0.0, 0.0, 0.0);
-        let mut torque_on_object_tool = Vec3::new(0.0, 0.0, 0.0);
-        let mut force_on_tool_body = Vec3::new(0.0, 0.0, 0.0);
-        let mut torque_on_tool_body = Vec3::new(0.0, 0.0, 0.0);
-        let mut normal_force_n = 0.0;
-        let mut static_capacity_n = 0.0;
-        let mut active_pads = 0_u8;
-        let mut commanded_wrench_within_capacity = true;
-        let bilateral_geometry = pads_overlap_object
-            && [-1.0_f64, 1.0_f64].into_iter().all(|side| {
-                let contact_offset_tool = box_face_center_offset(
-                    object_axes_tool,
-                    object_half_extents,
-                    Vec3::new(side, 0.0, 0.0),
-                );
-                let object_contact_tool = relative + contact_offset_tool;
-                let pad_position_tool = Vec3::new(side * 0.5 * gripper_width_m, 0.0, 0.0);
-                side * (object_contact_tool.x - pad_position_tool.x) > 0.0
-            });
-
-        for side in [-1.0_f64, 1.0_f64] {
-            let support_direction = Vec3::new(side, 0.0, 0.0);
-            let contact_offset_tool =
-                box_face_center_offset(object_axes_tool, object_half_extents, support_direction);
-            let object_contact_tool = relative + contact_offset_tool;
-            let pad_position_tool = Vec3::new(side * 0.5 * gripper_width_m, 0.0, 0.0);
-            let object_contact_offset_world = tool_rotation.rotate(contact_offset_tool)?;
-            let pad_position_world = tool_rotation.rotate(pad_position_tool)?;
-            let object_contact_velocity_world = object_velocity_world
-                + object_angular_velocity_world.cross(object_contact_offset_world);
-            let finger_velocity_tool = Vec3::new(side * 0.5 * gripper_speed_m_per_s, 0.0, 0.0);
-            let pad_velocity_world = tool_velocity_world
-                + tool_angular_velocity_world.cross(pad_position_world)
-                + tool_rotation.rotate(finger_velocity_tool)?;
-            let contact_velocity_tool = tool_rotation
-                .inverse()
-                .rotate(object_contact_velocity_world - pad_velocity_world)?;
-            let indentation_m = (side * (object_contact_tool.x - pad_position_tool.x)).max(0.0);
-            if !pads_overlap_object || indentation_m == 0.0 {
+        // The opposing face centres are at +/- r. The best-aligned box
+        // axis has positive projection of magnitude at least 1/sqrt(3).
+        let r = box_face_center_offset(
+            object_axes_tool,
+            object_half_extents,
+            Vec3::new(1.0, 0.0, 0.0),
+        );
+        let mut pads = [(-1.0, 0.0, Vec3::default()), (1.0, 0.0, Vec3::default())];
+        for (side, load, velocity) in &mut pads {
+            let indentation_m = r.x + *side * relative.x - 0.5 * gripper_width_m;
+            if indentation_m <= 0.0 {
                 continue;
             }
-            let indentation_rate_m_per_s = side * contact_velocity_tool.x;
-            let pad_normal_force_n = self.pad_force(
+            // Compare both velocities at the same point. Rigid co-rotation
+            // of an off-centre grasp must not look like sliding on the pad.
+            *velocity = relative_center_velocity_tool
+                + relative_angular_velocity_tool.cross(r.scale(*side))
+                - Vec3::new(*side * 0.5 * gripper_speed_m_per_s, 0.0, 0.0);
+            *load = self.pad_force(
                 indentation_m.min(MAX_PAD_INDENTATION_M),
-                indentation_rate_m_per_s,
+                *side * velocity.x,
                 contact_step_s,
             )?;
+        }
+        let bilateral_geometry = pads.iter().all(|(_, load, _)| *load > 0.0);
+        let normal_force_n = pads[0].1 + pads[1].1;
+        // The two normal forces already produce a moment when r is tilted.
+        // Split the remaining torque between opposing shear and pad torsion.
+        let remaining = desired_total_torque_tool - r.cross(Vec3::new(-normal_force_n, 0.0, 0.0));
+        let shear = Vec3::new(0.0, remaining.z, -remaining.y).scale(0.5 / r.x);
+        let desired_torsion_nm = 0.5 * remaining.x - r.cross(shear).x;
+        let mut force_on_object_tool = Vec3::default();
+        let mut torque_on_object_tool = Vec3::default();
+        let mut static_capacity_n = 0.0;
+        let mut commanded_wrench_within_capacity = true;
+        for (side, pad_normal_force_n, contact_velocity_tool) in pads {
             if pad_normal_force_n == 0.0 {
                 continue;
             }
@@ -1171,13 +1185,7 @@ impl ManipulationEvaluator {
             // opposing components generate the y/z restoring moments of a
             // parallel-jaw grasp. The owner-provided Coulomb limit bounds the
             // combined request at each pad.
-            let desired_pad_wrench_tangent_tool = Vec3::new(
-                0.0,
-                desired_pad_tangent_tool.y
-                    + side * desired_total_torque_tool.z / (2.0 * grasp_lever_m),
-                desired_pad_tangent_tool.z
-                    - side * desired_total_torque_tool.y / (2.0 * grasp_lever_m),
-            );
+            let desired_pad_wrench_tangent_tool = desired_pad_tangent_tool + shear.scale(side);
             let desired_tangent_magnitude_n = vec_norm(desired_pad_wrench_tangent_tool);
             commanded_wrench_within_capacity &=
                 desired_tangent_magnitude_n <= friction.static_limit;
@@ -1194,7 +1202,6 @@ impl ManipulationEvaluator {
             } else {
                 clamp_vector_norm(desired_pad_wrench_tangent_tool, friction.static_limit)
             };
-            let desired_torsion_nm = 0.5 * desired_total_torque_tool.x;
             let torsion_limit_nm = friction.static_limit * PAD_EFFECTIVE_RADIUS_M;
             commanded_wrench_within_capacity &= desired_torsion_nm.abs() <= torsion_limit_nm;
             let torsional_velocity_rad_per_s = relative_angular_velocity_tool.x;
@@ -1239,29 +1246,24 @@ impl ManipulationEvaluator {
                 tangent_force_tool.z,
             );
             force_on_object_tool = force_on_object_tool + pad_force_on_object_tool;
-            let pad_tangent_force_tool = Vec3::new(0.0, tangent_force_tool.y, tangent_force_tool.z);
             torque_on_object_tool = torque_on_object_tool
-                + contact_offset_tool.cross(pad_tangent_force_tool)
+                + r.scale(side).cross(pad_force_on_object_tool)
                 + Vec3::new(torsion_on_object_nm, 0.0, 0.0);
-            let reaction_force_tool = pad_force_on_object_tool.scale(-1.0);
-            force_on_tool_body = force_on_tool_body + reaction_force_tool;
-            torque_on_tool_body = torque_on_tool_body
-                + object_contact_tool.cross(reaction_force_tool)
-                - Vec3::new(torsion_on_object_nm, 0.0, 0.0);
-            normal_force_n += pad_normal_force_n;
             static_capacity_n += friction.static_limit;
-            active_pads += 1;
         }
 
         Ok(PadContactState {
             normal_force_n,
-            can_support: active_pads == 2
+            can_support: bilateral_geometry
                 && angular_error <= 0.55
                 && vec_norm(desired_total_tangent_tool) <= static_capacity_n
                 && commanded_wrench_within_capacity,
             force_on_object_world: tool_rotation.rotate(force_on_object_tool)?,
             torque_on_object_world: tool_rotation.rotate(torque_on_object_tool)?,
-            wrench_on_tool_body: Wrench::new(torque_on_tool_body, force_on_tool_body),
+            wrench_on_tool_body: Wrench::new(
+                (torque_on_object_tool + relative.cross(force_on_object_tool)).scale(-1.0),
+                force_on_object_tool.scale(-1.0),
+            ),
         })
     }
 
@@ -1299,7 +1301,7 @@ impl ManipulationEvaluator {
         })?;
         let half = self.scene.object_dimensions_m.scale(0.5);
         let mut contacts = [ContactPoint::ZERO; BOX_BOX_MAX_CONTACTS];
-        for (wall, extents) in &self.object_walls {
+        for (wall, extents) in &self.object_boxes {
             let count = box_box(
                 &mut contacts,
                 &ContactQuery::EXACT,
@@ -1352,16 +1354,11 @@ impl ManipulationEvaluator {
         object_velocity_world: &mut Vec3,
         object_angular_velocity_body: &mut Vec3,
         grip: &PadContactState,
-        step_s: f64,
+        table: &mut TableSupport<'_>,
+        cx: &Cx<'_>,
     ) -> Result<(), ManipulationError> {
-        // Real unilateral viscoelastic table support + exact Backward-Euler Coulomb dry
-        // friction driven by `scene.kinetic_friction_mu` (replaces the former z-clamp +
-        // 0.82/0.72 magic decay; Bead frankensim-rc-1109-root-3gc12.13.3).
-        let mass = self.scene.object_mass_kg;
-        let rot = object_pose.rotation();
-        let pos0 = object_pose.translation();
-        let supported_z = self.scene.support_height_m + 0.5 * self.scene.object_dimensions_m.z;
-        let inertia = box_inertia_diagonal(mass, self.scene.object_dimensions_m);
+        let step_s = table.step_s;
+        let inertia = table.inertia;
         self.apply_object_contacts(
             *object_pose,
             object_velocity_world,
@@ -1370,83 +1367,173 @@ impl ManipulationEvaluator {
             step_s,
         )?;
 
-        // Predict unconstrained velocity under gravity + gripper pad forces
-        let free_force_world = GRAVITY_WORLD_M_PER_S2.scale(mass) + grip.force_on_object_world;
-        let v_free = *object_velocity_world + free_force_world.scale(step_s / mass);
-        let z_pred = pos0.z + v_free.z * step_s;
-        let pen = supported_z - z_pred;
-
-        // Implicit 1-D unilateral normal contact force (non-adhesive: n_table >= 0)
-        let k_table = 80_000.0 * mass;
-        let c_table = 2.0 * 0.95 * (mass * k_table).sqrt();
-        let (v_next, n_table) = if pen > 0.0 {
-            let denom = mass + step_s * (c_table + step_s * k_table);
-            let n_raw = (k_table * pen - c_table * v_free.z) * (mass / denom);
-            let n_comp = n_raw.max(0.0);
-            let vz_next = v_free.z + (n_comp / mass) * step_s;
-
-            // Exact Backward-Euler isotropic Coulomb dry friction (proximal projection)
-            let mu = self.scene.kinetic_friction_mu;
-            let dv_fric = mu * (n_comp / mass) * step_s;
-            let vt = v_free.x.hypot(v_free.y);
-            let (vx_next, vy_next) = if vt <= dv_fric || vt <= 1.0e-15 {
-                (0.0, 0.0)
-            } else {
-                let s = (vt - dv_fric) / vt;
-                (v_free.x * s, v_free.y * s)
-            };
-            (Vec3::new(vx_next, vy_next, vz_next), n_comp)
-        } else {
-            (v_free, 0.0)
-        };
-
-        *object_velocity_world = v_next;
-        let position = pos0 + object_velocity_world.scale(step_s);
-
-        // Rotational Newton-Euler update + implicit contact-patch rocking damping & Coulomb spin
-        let torque_body = rot.inverse().rotate(grip.torque_on_object_world)?;
-        let angular_momentum = Vec3::new(
-            inertia.x * object_angular_velocity_body.x,
-            inertia.y * object_angular_velocity_body.y,
-            inertia.z * object_angular_velocity_body.z,
+        let rot = object_pose.rotation();
+        let mass = self.scene.object_mass_kg;
+        let initial_velocity = *object_velocity_world;
+        let acceleration = GRAVITY_WORLD_M_PER_S2 + grip.force_on_object_world.scale(1.0 / mass);
+        *object_velocity_world = initial_velocity + acceleration.scale(step_s);
+        let omega = *object_angular_velocity_body;
+        let momentum = Vec3::new(
+            inertia.x * omega.x,
+            inertia.y * omega.y,
+            inertia.z * omega.z,
         );
-        let gyroscopic = object_angular_velocity_body.cross(angular_momentum);
-        let om_free = *object_angular_velocity_body
-            + (Vec3::new(
-                (torque_body.x - gyroscopic.x) / inertia.x,
-                (torque_body.y - gyroscopic.y) / inertia.y,
-                (torque_body.z - gyroscopic.z) / inertia.z,
-            ) - object_angular_velocity_body.scale(0.08))
-            .scale(step_s);
+        let torque = rot.inverse().rotate(grip.torque_on_object_world)? - omega.cross(momentum);
+        *object_angular_velocity_body = omega + table.inverse_inertia(torque).scale(step_s);
 
-        *object_angular_velocity_body = if n_table > 0.0 {
-            let rx = 0.5 * self.scene.object_dimensions_m.x;
-            let ry = 0.5 * self.scene.object_dimensions_m.y;
-            let r_patch = 0.35 * rx.hypot(ry);
-            let c_rock_x = c_table * ry * ry;
-            let c_rock_y = c_table * rx * rx;
-            let om_x = om_free.x / (1.0 + step_s * c_rock_x / inertia.x);
-            let om_y = om_free.y / (1.0 + step_s * c_rock_y / inertia.y);
-            // Exact Backward-Euler Coulomb torsional friction about contact normal
-            let dw_spin = (self.scene.kinetic_friction_mu * n_table * r_patch / inertia.z) * step_s;
-            let om_z = if om_free.z.abs() <= dw_spin {
-                0.0
-            } else {
-                om_free.z.signum() * (om_free.z.abs() - dw_spin)
-            };
-            Vec3::new(om_x, om_y, om_z)
-        } else {
-            om_free
-        };
-
-        let object_rotation =
+        let displacement = table.resolve(
+            *object_pose,
+            initial_velocity,
+            object_velocity_world,
+            object_angular_velocity_body,
+            cx,
+        )?;
+        let rotation =
             rot.body_plus(So3Tangent::new(object_angular_velocity_body.scale(step_s)))?;
-        *object_pose = Se3::from_parts(object_rotation, position)?;
+        *object_pose = Se3::from_parts(rotation, object_pose.translation() + displacement)?;
         Ok(())
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+/// One unilateral spring and dashpot per corner. Four loaded corners recover
+/// the level table's stiffness and damping. The eight impulses share the same
+/// rigid body, so solving them together avoids an order-dependent rocking bias.
+struct TableSupport<'a> {
+    scene: &'a ManipulationScene,
+    step_s: f64,
+    inertia: Vec3,
+    corners: [Vec3; 8],
+    qp: BoxQpWorkspace,
+}
+
+impl<'a> TableSupport<'a> {
+    fn new(scene: &'a ManipulationScene, step_s: f64) -> Self {
+        let half = scene.object_dimensions_m.scale(0.5);
+        Self {
+            scene,
+            step_s,
+            inertia: box_inertia_diagonal(scene.object_mass_kg, scene.object_dimensions_m),
+            corners: core::array::from_fn(|i| {
+                Vec3::new(
+                    if i & 1 == 0 { -half.x } else { half.x },
+                    if i & 2 == 0 { -half.y } else { half.y },
+                    if i & 4 == 0 { -half.z } else { half.z },
+                )
+            }),
+            qp: BoxQpWorkspace::new(8),
+        }
+    }
+
+    fn inverse_inertia(&self, v: Vec3) -> Vec3 {
+        Vec3::new(
+            v.x / self.inertia.x,
+            v.y / self.inertia.y,
+            v.z / self.inertia.z,
+        )
+    }
+
+    /// Apply the table impulse to the free velocities and return the integrated
+    /// world displacement, including any stop partway through the substep.
+    fn resolve(
+        &mut self,
+        pose: Se3,
+        initial: Vec3,
+        velocity: &mut Vec3,
+        omega: &mut Vec3,
+        cx: &Cx<'_>,
+    ) -> Result<Vec3, ManipulationError> {
+        let h = self.step_s;
+        let mass = self.scene.object_mass_kg;
+        let n = pose.rotation().inverse().rotate(Vec3::new(0.0, 0.0, 1.0))?;
+        let height = pose.translation().z - self.scene.support_height_m;
+        let k = 80_000.0 * mass / 4.0;
+        let c = 2.0 * 0.95 * (mass * k / 4.0).sqrt();
+        let drag = c + h * k;
+        let arms = self.corners.map(|r| r.cross(n));
+        let gradient: [f64; 8] = core::array::from_fn(|i| {
+            let gap = height + self.corners[i].dot(n);
+            // Backward Euler on compression max(0, -gap). For an open
+            // corner the dashpot only sees motion after the gap closes.
+            let bias = if gap > 0.0 { gap / h } else { k * gap / drag };
+            velocity.z + arms[i].dot(*omega) + bias
+        });
+        if gradient.iter().all(|&g| g >= 0.0) {
+            return Ok(velocity.scale(h));
+        }
+
+        // H_ij = J_i M^-1 J_j^T + delta_ij / (h (c + h k)).
+        // Complementarity gives either a compressive impulse or zero load.
+        let response = arms.map(|arm| self.inverse_inertia(arm));
+        let mut matrix = [0.0; 64];
+        for i in 0..8 {
+            for j in 0..8 {
+                matrix[i * 8 + j] = 1.0 / mass + arms[i].dot(response[j]);
+            }
+            matrix[i * 8 + i] += 1.0 / (h * drag);
+        }
+        let mut impulses = [0.0; 8];
+        let report = solve_box_qp_with_cx(
+            &matrix,
+            &gradient,
+            Some(&[0.0; 8]),
+            None,
+            BoxQpOptions {
+                min_grad_sq: 1.0e-22,
+                ..BoxQpOptions::default()
+            },
+            &mut impulses,
+            &mut self.qp,
+            cx,
+        )
+        .map_err(|e| controller_refusal(format!("table contact: {e}")))?;
+        if !report.status.is_converged() {
+            return Err(controller_refusal(format!(
+                "table contact: {:?}",
+                report.status
+            )));
+        }
+        let normal_impulse = impulses.iter().sum::<f64>();
+        velocity.z += normal_impulse / mass;
+        for (dw, impulse) in response.into_iter().zip(impulses) {
+            *omega = *omega + dw.scale(impulse);
+        }
+
+        // Reduced friction model: dry sliding at the centre and a separate
+        // torsional resistance about the world normal in body coordinates.
+        let capacity = self.scene.kinetic_friction_mu * normal_impulse;
+        let half = self.scene.object_dimensions_m.scale(0.5);
+        let spin_limit = capacity * 0.35 * half.x.hypot(half.y);
+        let spin_response = self.inverse_inertia(n);
+        let spin_impulse = (omega.dot(n) / n.dot(spin_response)).clamp(-spin_limit, spin_limit);
+        *omega = *omega - spin_response.scale(spin_impulse);
+
+        let speed = velocity.x.hypot(velocity.y);
+        let dv = capacity / mass;
+        let mut moving_s = h;
+        if speed > dv {
+            let remaining = 1.0 - dv / speed;
+            velocity.x *= remaining;
+            velocity.y *= remaining;
+        } else {
+            // The deceleration along the initial slide includes both the
+            // applied load and friction. Only integrate until motion stops.
+            let start_speed = initial.x.hypot(initial.y);
+            if start_speed > 0.0 {
+                let along = (initial.x * velocity.x + initial.y * velocity.y) / start_speed;
+                moving_s *= start_speed / (start_speed + (dv - along).max(0.0));
+            }
+            velocity.x = 0.0;
+            velocity.y = 0.0;
+        }
+        Ok(Vec3::new(
+            0.5 * moving_s * (initial.x + velocity.x),
+            0.5 * moving_s * (initial.y + velocity.y),
+            h * velocity.z,
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default)]
 struct PadContactState {
     normal_force_n: f64,
     can_support: bool,
@@ -2690,6 +2777,15 @@ mod tests {
             })?;
             assert_eq!(evaluator.catalog.model().dof_count(), ARM_JOINT_COUNT);
             assert_eq!(evaluator.catalog.model().link_count(), ARM_LINK_COUNT);
+            let half = evaluator.scene.object_dimensions_m.scale(0.5);
+            for x in [-half.x, half.x] {
+                for y in [-half.y, half.y] {
+                    let bottom = evaluator
+                        .initial_object_pose
+                        .transform_point(Vec3::new(x, y, half.z))?;
+                    assert!((bottom.z - evaluator.scene.support_height_m).abs() < 1.0e-12);
+                }
+            }
             assert!(
                 (evaluator.scene.initial_object_position_m.z
                     - evaluator.scene.goal_object_position_m.z)
@@ -2709,6 +2805,237 @@ mod tests {
             );
         }
         Ok(())
+    }
+
+    #[test]
+    fn raised_shelf_carries_the_object_without_duplicating_the_table()
+    -> Result<(), ManipulationError> {
+        let scene = ManipulationEvaluator::new(ManipulationConfig::default())?.scene();
+        let response = |rise, offset| -> Result<Twist, ManipulationError> {
+            let top = scene.support_height_m + rise;
+            let arm = ManipulationEvaluator::new(ManipulationConfig {
+                obstacles: vec![ObstacleBox {
+                    center_m: Vec3::new(-1.0 + offset, 0.0, top - 0.05),
+                    half_extents_m: Vec3::new(0.15, 0.15, 0.05),
+                    yaw_rad: 0.4,
+                    role: BodyRole::Support,
+                }],
+                ..ManipulationConfig::default()
+            })?;
+            let z = top + 0.5 * scene.object_dimensions_m.z - 0.001;
+            let mut v = Twist::zero();
+            arm.apply_object_contacts(
+                Se3::from_parts(fs_ga::So3::identity(), Vec3::new(-1.0, 0.0, z))?,
+                &mut v.linear,
+                &mut v.angular,
+                box_inertia_diagonal(scene.object_mass_kg, scene.object_dimensions_m),
+                arm.config.step_s / OBJECT_CONTACT_SUBSTEPS as f64,
+            )?;
+            Ok(v)
+        };
+        assert!(response(0.03, 0.0)?.linear.z > 0.0);
+        assert_eq!(response(0.03, 0.5)?, Twist::zero());
+        assert_eq!(response(0.0, 0.0)?, Twist::zero());
+        Ok(())
+    }
+
+    #[test]
+    fn closing_jaws_exert_no_force_beyond_either_pad() -> Result<(), ManipulationError> {
+        let arm = ManipulationEvaluator::new(ManipulationConfig::default())?;
+        let tool = arm.initial_object_pose;
+        let width = 0.086;
+        for side in [-1.0, 1.0] {
+            let x = side * (0.5 * width + arm.scene.grasp_half_width_m + 0.001);
+            let centre = tool.transform_point(Vec3::new(x, 0.0, 0.0))?;
+            let grip = arm.pad_contact_state(
+                tool,
+                Twist::zero(),
+                Se3::from_parts(tool.rotation(), centre)?,
+                Vec3::default(),
+                Vec3::default(),
+                width,
+                -MAX_GRIPPER_SPEED_M_PER_S,
+                arm.config.step_s / OBJECT_CONTACT_SUBSTEPS as f64,
+            )?;
+            assert_eq!(grip.normal_force_n, 0.0);
+            assert_eq!(grip.wrench_on_tool_body, Wrench::default());
+            assert!(!grip.can_support);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn tilted_pad_contact_balances_both_wrenches() -> Result<(), ManipulationError> {
+        let arm = ManipulationEvaluator::new(ManipulationConfig::default())?;
+        let tool = arm.initial_object_pose;
+        let tilt = Vec3::new(0.0, 0.08, 0.1);
+        let relative = Se3::from_parts(
+            fs_ga::So3::identity().body_plus(So3Tangent::new(tilt))?,
+            Vec3::new(0.001, 0.002, -0.003),
+        )?;
+        let object = tool.compose(relative)?;
+        // The object and both fingers rotate as one about the tool origin.
+        let spin = Vec3::new(0.0, 0.0, 8.0);
+        let grip = arm.pad_contact_state(
+            tool,
+            Twist::new(spin, Vec3::default()),
+            object,
+            tool.rotation().rotate(spin.cross(relative.translation()))?,
+            relative.rotation().inverse().rotate(spin)?,
+            0.086,
+            0.0,
+            arm.config.step_s / OBJECT_CONTACT_SUBSTEPS as f64,
+        )?;
+        assert!(grip.can_support && grip.normal_force_n > 0.0);
+        let restoring = tool
+            .rotation()
+            .rotate(tilt.scale(-PAD_ROTATIONAL_STIFFNESS_NM_PER_RAD))?;
+        assert!((grip.torque_on_object_world - restoring).norm() < 1.0e-11);
+        let reaction = grip.wrench_on_tool_body;
+        let force = grip.force_on_object_world;
+        let moment =
+            grip.torque_on_object_world + (object.translation() - tool.translation()).cross(force);
+        assert!((force + tool.rotation().rotate(reaction.force)?).norm() < 1.0e-11);
+        assert!((moment + tool.rotation().rotate(reaction.torque)?).norm() < 1.0e-11);
+        Ok(())
+    }
+
+    #[test]
+    fn table_reacts_to_tilt_and_releases_in_free_flight() -> Result<(), ManipulationError> {
+        let arm = ManipulationEvaluator::new(ManipulationConfig::default())?;
+        let scene = arm.scene();
+        let h = arm.config.step_s / OBJECT_CONTACT_SUBSTEPS as f64;
+        let mut table = TableSupport::new(&scene, h);
+        let gate = CancelGate::new_clock_free();
+        ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 0,
+                    kernel_id: 0x4152,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            );
+            let mut trial = |angle, clearance, spin| -> Result<Twist, ManipulationError> {
+                let rot = Se3::identity()
+                    .rotation()
+                    .body_plus(So3Tangent::new(Vec3::new(angle, 0.0, 0.0)))?;
+                let z = scene.support_height_m + 0.5 * scene.object_dimensions_m.z + clearance;
+                let mut pose = Se3::from_parts(rot, Vec3::new(-1.0, 0.0, z))?;
+                let mut v = Twist::new(Vec3::new(spin, 0.0, 0.0), Vec3::new(0.1, 0.0, 0.0));
+                arm.integrate_object_state(
+                    &mut pose,
+                    &mut v.linear,
+                    &mut v.angular,
+                    &PadContactState::default(),
+                    &mut table,
+                    &cx,
+                )?;
+                Ok(v)
+            };
+            // The centre clears the level support, but one edge crosses the table.
+            let left = trial(0.08, 0.002, 0.0)?;
+            let right = trial(-0.08, 0.002, 0.0)?;
+            assert!(left.angular.x < 0.0 && left.linear.z > 0.0);
+            assert!((left.angular.x + right.angular.x).abs() < 1.0e-12);
+            assert!((left.linear.z - right.linear.z).abs() < 1.0e-12);
+            let airborne = trial(0.08, 0.02, 1.0)?;
+            assert_eq!(airborne.angular, Vec3::new(1.0, 0.0, 0.0));
+            assert_eq!(
+                airborne.linear,
+                Vec3::new(0.1, 0.0, h * GRAVITY_WORLD_M_PER_S2.z)
+            );
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn table_sliding_work_equals_release_energy() -> Result<(), ManipulationError> {
+        let gate = CancelGate::new_clock_free();
+        ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 0,
+                    kernel_id: 0x4152,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            );
+            for (step_s, mu) in [(1.0 / 45.0, 0.32), (1.0 / 240.0, DEFAULT_KINETIC_MU)] {
+                let arm = ManipulationEvaluator::new(ManipulationConfig {
+                    step_s,
+                    kinetic_mu: Some(mu),
+                    ..ManipulationConfig::default()
+                })?;
+                let scene = arm.scene();
+                let mut table = TableSupport::new(&scene, step_s / OBJECT_CONTACT_SUBSTEPS as f64);
+                let g = -GRAVITY_WORLD_M_PER_S2.z;
+                // Press one jaw against the level mug at static compression,
+                // first below breakaway and then hard enough to start sliding.
+                let z = scene.support_height_m + 0.5 * scene.object_dimensions_m.z - g / 80_000.0;
+                let start = Vec3::new(-1.0, 0.0, z);
+                let yaw = -4.0_f64.atan2(3.0);
+                let rot =
+                    fs_ga::So3::identity().body_plus(So3Tangent::new(Vec3::new(0.0, 0.0, yaw)))?;
+                let mut press = |offset| -> Result<_, ManipulationError> {
+                    let mut pose = Se3::from_parts(rot, start)?;
+                    let mut v = Vec3::default();
+                    let mut omega = Vec3::default();
+                    let tool =
+                        Se3::from_parts(rot, pose.transform_point(Vec3::new(offset, 0.0, 0.0))?)?;
+                    let push = arm.pad_contact_state(
+                        tool,
+                        Twist::zero(),
+                        pose,
+                        v,
+                        omega,
+                        0.096,
+                        0.0,
+                        table.step_s,
+                    )?;
+                    assert!(push.normal_force_n > 0.0 && !push.can_support);
+                    arm.integrate_object_state(
+                        &mut pose, &mut v, &mut omega, &push, &mut table, &cx,
+                    )?;
+                    Ok((pose, v, omega))
+                };
+                let (stuck, held, _) = press(0.0021)?;
+                assert_eq!((held.x, held.y), (0.0, 0.0));
+                let drift = stuck.translation() - start;
+                assert!(drift.x.hypot(drift.y) < 8.0 * f64::EPSILON);
+                let (mut pose, mut v, mut omega) = press(0.005)?;
+                assert!(v.x > 0.0 && v.y < 0.0);
+                let release = pose.translation();
+                let energy = 0.5 * scene.object_mass_kg * v.dot(v);
+                for _ in 0..200 {
+                    arm.integrate_object_state(
+                        &mut pose,
+                        &mut v,
+                        &mut omega,
+                        &PadContactState::default(),
+                        &mut table,
+                        &cx,
+                    )?;
+                }
+                let d = pose.translation() - release;
+                let work = mu * scene.object_mass_kg * g * d.x.hypot(d.y);
+                assert!(v.norm() < 1.0e-11 && omega.norm() < 1.0e-11);
+                assert!(d.z.abs() < 1.0e-12 && (4.0 * d.x + 3.0 * d.y).abs() < 1.0e-12);
+                assert!(
+                    (work - energy).abs() < 1.0e-11,
+                    "mu={mu}, {work} != {energy}"
+                );
+            }
+            Ok(())
+        })
     }
 
     #[test]

@@ -19,6 +19,7 @@
     :axis (1 0 0) :stiffness 1000N/m)
   (interface "pad" :kind mechanical-contact :a "block" :b "belt"
     :card "pure-PLA-FDM-circular-pattern" :family "dry-friction"
+    :accept-substitute "the steel box only sets the mass; its face is printed PLA on a metal plate"
     :normal-force 5N :initial-slip 0m/s
     :query-at (sliding_speed 0.0025m/s))
   (source "belt_drive" :part "belt" :port "mechanics"

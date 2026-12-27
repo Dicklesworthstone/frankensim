@@ -24,14 +24,15 @@ exhausted cannot obtain more physics merely by resuming it.
 ## What resumes
 
 The existing design artifact retains every phi node as sixteen hexadecimal
-IEEE-754 bits. The final iteration row retains the augmented-Lagrange
-multiplier, and its ordinal determines the next global update. Resume checks
+IEEE-754 bits. The final iteration row retains the area multiplier, and its
+ordinal determines the next global update. Resume checks
 the lattice and node count, finite values, contiguous iteration ordinals,
 exact row trace hash, and agreement between the final row and geometry.
 
-The multiplier and global ordinal are restored with the geometry. Resetting
-just one of them would change the volume-control trajectory or restart the
-hole-nucleation schedule. The retained geometry is canonically re-solved before
+The multiplier and global ordinal are restored with the geometry. Resetting the
+ordinal would restart the hole-nucleation schedule. A plain single-load study
+reads a new multiplier off the boundary at every step, so its restored value is
+only a record; the multi-load optimizers continue from theirs. The retained geometry is canonically re-solved before
 the next shape sensitivity is used; an old displacement field is not reused on
 a new geometry.
 

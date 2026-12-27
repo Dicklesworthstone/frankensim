@@ -113,12 +113,29 @@ bindings; it runs no solves and admits no scenarios itself.
   outward-heat-flux, convection, or airflow-convection boundary laws keyed by
   assignment target, and an explicit adiabatic-remainder decision. Its absence
   remains loadable but is a typed execution gap; this layer never invents a
-  seed or boundary condition. An `AirflowConvection` law (schema v4) declares
+  seed or boundary condition. A `(convection ...)` clause may end with
+  `:coefficient-error 0.1` (schema v19, `3gc12.29.97`): the largest relative
+  error, above 0 and below 1, that the author expects of the coefficient. It
+  is stored in `ConductionSetup::coefficient_errors`, one row for a target,
+  and `project-conduction-coefficient-error` names a row that is out of range,
+  repeated or without its convection boundary. Omission adds nothing to the
+  canonical bytes. Migration rejects earlier versions that contain it.
+  The author supplies the allowance. An `AirflowConvection` law (schema v4) declares
   no coefficient and no reference temperature: it names a declared vent
   branch, a per-branch unique stream-wise order, an inlet temperature inside
   the envelope's ambient range, positive channel hydraulic diameter, flow
-  area, and length, and an `fs-convection` card id that must exist in that
-  crate's catalog. Structural validation checks exactly those facts
+  area, and length, and a named `fs-convection` card. Version 19 also accepts
+  a geometry-selected card in the same field, for example
+  `:correlation (tube-bank :layout "inline" :rows 7 :diameter 0.007m :transverse-pitch 0.014m :longitudinal-pitch 0.011m)`.
+  The layout is `"inline"` or `"staggered"`. The row count is streamwise
+  and pitches are centre-to-centre lengths. The area is the unobstructed
+  upstream section. `TubeBankGeometry` checks clearance, rows and pitch
+  ratios. The solver passes the approach Reynolds number based on outside
+  tube diameter to the bank owner, which computes the maximum gap speed
+  and admits or refuses the operating point. Bulk and wall Prandtl numbers
+  use the same frozen air state. This describes mean heat exchange on bare
+  pins. It supplies no pressure loss, short-pin correction or flow split.
+  Structural validation checks the declarations
   (`project-conduction-airflow-*` findings); deriving the coefficient, marching
   the air, and closing the solid/air fixed point are solve-stage authority,
   not this layer's. Optional `ConductionRadiation` (schema v5) adds named
@@ -356,10 +373,13 @@ bindings; it runs no solves and admits no scenarios itself.
   uniform temperatures and regional enthalpies; pre-v15 payloads declaring
   regional initialization refuse. Actual heat exchange, conductivity-domain
   checks and conservation remain execution responsibilities.
-- `FSIM_VERSION = 18`. Readers refuse other versions
+- `FSIM_VERSION = 19`. Readers refuse other versions
   (`fsim-unsupported-version`); `migrate_envelope` is the only path from an
   older envelope, applies a registered `MigrationRule`, and returns a
-  `ProjectMigrationReceipt` (old/new hashes + rule, `verifies()`). Version 18
+  `ProjectMigrationReceipt` (old/new hashes + rule, `verifies()`).
+  `MigrationRule::AirflowTubeBankV19` preserves v18 catalog names and
+  channel dimensions. Earlier envelopes cannot carry a bank declaration.
+  Version 18
   adds the optional `(scenario-assembly ...)` section lowering to `Scenario`,
   `AssemblyInput` / frozen v2 `AssemblyDescription`, and optional `Performance`
   via `MigrationRule::ScenarioAssemblyV18`. After field validation, declared
@@ -368,7 +388,7 @@ bindings; it runs no solves and admits no scenarios itself.
   the configuration chart refuse even when the hex is well formed. The
   input limit is 65,536 decoded bytes. Pre-v18 payloads declaring
   `(scenario-assembly ...)` refuse migration. The registered rules preserve
-  released v1–v17 inputs through named optional accretions; a synthetic
+  released v1–v18 inputs through named optional accretions; a synthetic
   version-0 proof rule also exercises the machinery.
 - The defaultable fields are exactly two, and every applied default is
   receipted: power-row `duty` (`1.0`, continuous dissipation is the
@@ -419,6 +439,21 @@ bindings; it runs no solves and admits no scenarios itself.
   pin, which resolves through matdb's receipted pinned-claim query. There is
   no auto-pick path, and `PreferObservationBacked` is deliberately never used
   by the resolver. A pin never bypasses validity.
+- Card conditions (`:query-at`, `material_query`): most cards state a property
+  under conditions besides the temperature, such as the phase, or that the
+  source gives no pressure. A binding states them as an assembly file does,
+  `:query-at (source-phase-liquid 0.0 bulk-density 41.0kg·m^-3)`, by the card's
+  own names, each at one value. The card says which axis is its temperature
+  (`T`, or the one axis it declares as an absolute temperature); the solve
+  supplies that one. Nothing is assumed: a condition that is left out, unknown
+  to the card, in other units or outside its range is refused
+  (`project-material-conditions`) with the text to write, and so is a card whose
+  source gives no temperature. Claims that differ in their conditions are told
+  apart by them. The receipts keep the whole question. The key is optional and
+  additive: a project without it keeps its bytes, its hash and the plain query
+  by name, so the schema version stays 18; an older reader refuses the key as
+  unknown. One list serves every property a binding needs, which is the
+  conductivity today.
 - The per-region required range is the envelope's ambient range with its
   ceiling raised to every declared thermal limit on that region (data must be
   valid up to the limit being judged); an interface must be covered wherever
@@ -464,11 +499,20 @@ bindings; it runs no solves and admits no scenarios itself.
   `ConductionMesh` boundary slot's outward normal. Every exact coincident
   matching-P1 pair reported by `fs_conduction::ThermalInterfaces` must be
   claimed by exactly one declared interface; that interface's own selector
-  must select a face containing the same triangle. Every declared interface
+  must select a face containing the same triangle. A body may take part in
+  several interfaces: a trace with only one side in an interface's two bodies
+  is another interface's to claim. Every declared interface
   must lower at least once. Success retains the oriented `from`/`to` slots
   plus covering source artifact/source-identity/face ordinals for both
   regions and the interface selector. It does not select a card or
   construct an operator.
+- `uncertainty::{declared_inputs, changed}` list every declared number of a
+  project that a study can vary, plus the warmest ambient of its operating
+  envelope, as `DeclaredInput { field, entity, value, lowest, highest }` in SI
+  units and file order, and return a validated copy of the project with new
+  values. The range is what the project's own declarations allow. A name is
+  `field:entity`, unique in one project; a value the project's rules refuse, or
+  an input of another project, is an error. Neither solves anything.
 
 ## Invariants
 
@@ -614,7 +658,8 @@ selector variants in both canonical spellings, including the maximum `u32`
 explicit face index.
 The f85xj.17.3 assignment battery also constructs two disconnected tetrahedra
 with duplicated matching-P1 traces, proves exact source-face orientation
-lowers the declared interface to the correct `from`/`to` boundary slots, and
+lowers the declared interface to the correct `from`/`to` boundary slots,
+lowers both joints of the middle body of a three-body stack, and
 proves wrong orientation, source-face budget exhaustion, and pre-cancellation
 refuse atomically.
 

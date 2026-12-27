@@ -970,7 +970,14 @@ pub fn resolve_conduction_interface_pairs(
                 (None, None, Some(from_source), Some(to_source)) => {
                     Some((candidate.side_b, candidate.side_a, from_source, to_source))
                 }
-                (None, None, None, None) => None,
+                // With one side only, the trace lies between one of these two
+                // bodies and a third. Another interface has to claim it, or
+                // it is refused below as undeclared with both owners named.
+                (None, None, None, None)
+                | (Some(_), None, None, None)
+                | (None, Some(_), None, None)
+                | (None, None, Some(_), None)
+                | (None, None, None, Some(_)) => None,
                 _ => {
                     result.violations.push(violation(
                         "project-conduction-interface-orientation",

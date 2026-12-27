@@ -47,6 +47,178 @@ pub struct QoiReportItem {
     pub source_root: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Reading {
+    index: usize,
+    time_s: f64,
+    value: f64,
+}
+
+/// A scalar probe on its recorded clock. Only the summary and a bounded
+/// drawing are kept here. The probe artifact retains every sample.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimedReadings {
+    name: String,
+    kind: String,
+    unit: String,
+    count: usize,
+    first: Reading,
+    minimum: Reading,
+    maximum: Reading,
+    last: Reading,
+    points: String,
+}
+
+impl TimedReadings {
+    /// Use the first occurrence of each extreme. The clock must increase
+    /// strictly, and each finite reading must have its own finite time.
+    #[must_use]
+    pub fn from_samples(
+        name: &str,
+        kind: &str,
+        unit: &str,
+        times_s: &[f64],
+        values: &[f64],
+    ) -> Option<Self> {
+        if values.is_empty()
+            || values.len() != times_s.len()
+            || !times_s.iter().chain(values).all(|v| v.is_finite())
+            || times_s.windows(2).any(|w| w[1] <= w[0])
+        {
+            return None;
+        }
+        let reading = |index: usize| Reading {
+            index,
+            time_s: times_s[index],
+            value: values[index],
+        };
+        let extrema = |start: usize, end: usize| {
+            let (mut low, mut high) = (start, start);
+            for i in start + 1..end {
+                if values[i] < values[low] {
+                    low = i;
+                }
+                if values[i] > values[high] {
+                    high = i;
+                }
+            }
+            (low, high)
+        };
+        let count = values.len();
+        let (lo, hi) = extrema(0, count);
+        let mut points = String::new();
+        if lo != hi {
+            let fraction = |x: f64, a: f64, b: f64| {
+                if (b - a).is_finite() {
+                    (x - a) / (b - a)
+                } else {
+                    (x * 0.5 - a * 0.5) / (b * 0.5 - a * 0.5)
+                }
+            };
+            let x = |t| 512.0 * fraction(t, times_s[0], times_s[count - 1]);
+            let column = |t| x(t).floor().min(511.0);
+            // Keep the entry, both extremes and the exit in time order.
+            // Even a single-sample excursion between pixels stays visible.
+            let mut start = 0;
+            for group in times_s.chunk_by(|a, b| column(*a) == column(*b)) {
+                let end = start + group.len();
+                let (low, high) = extrema(start, end);
+                let mut indices = [start, low, high, end - 1];
+                indices.sort_unstable();
+                for (j, &i) in indices.iter().enumerate() {
+                    if j == 0 || i != indices[j - 1] {
+                        let y = 128.0 * fraction(values[i], values[lo], values[hi]);
+                        let _ = write!(points, "{:.3},{:.3} ", x(times_s[i]), 128.0 - y);
+                    }
+                }
+                start = end;
+            }
+        }
+        Some(Self {
+            name: name.to_owned(),
+            kind: kind.to_owned(),
+            unit: unit.to_owned(),
+            count,
+            first: reading(0),
+            minimum: reading(lo),
+            maximum: reading(hi),
+            last: reading(count - 1),
+            points,
+        })
+    }
+
+    fn write_json(&self, out: &mut String) {
+        let _ = write!(
+            out,
+            "    {{\"name\": \"{}\", \"kind\": \"{}\", \"unit\": \"{}\", \"count\": {}",
+            escape_json(&self.name),
+            escape_json(&self.kind),
+            escape_json(&self.unit),
+            self.count
+        );
+        for (key, r) in [
+            ("first", self.first),
+            ("minimum", self.minimum),
+            ("maximum", self.maximum),
+            ("last", self.last),
+        ] {
+            let _ = write!(
+                out,
+                ", \"{key}\": {{\"index\": {}, \"time_s\": {}, \"value\": {}}}",
+                r.index,
+                json_num(r.time_s),
+                json_num(r.value)
+            );
+        }
+        out.push('}');
+    }
+
+    fn write_html(&self, out: &mut String) {
+        let name = escape_html(&self.name);
+        let unit = escape_html(&self.unit);
+        let _ = write!(
+            out,
+            "<figure class=\"history\"><figcaption><strong>{name}</strong> ({unit}) · {} samples</figcaption>\n<dl>",
+            self.count
+        );
+        let distinguish = self.minimum.value != self.maximum.value
+            && html_num(self.minimum.value) == html_num(self.maximum.value);
+        for (label, r) in [
+            ("Start", self.first),
+            ("Lowest", self.minimum),
+            ("Highest", self.maximum),
+            ("End", self.last),
+        ] {
+            let _ = write!(
+                out,
+                "<div><dt>{label}</dt><dd>{} {unit}<br><small>at {} s</small></dd></div>",
+                if distinguish {
+                    r.value.to_string()
+                } else {
+                    html_num(r.value)
+                },
+                r.time_s
+            );
+        }
+        out.push_str("</dl>\n");
+        if !self.points.is_empty() {
+            let _ = writeln!(
+                out,
+                "<div class=\"scale\">{} {unit}</div><svg role=\"img\" aria-label=\"{name} ({unit}) over time in seconds\" viewBox=\"-2 -2 516 132\" width=\"100%\">\
+                 <path d=\"M0 0H512M0 64H512M0 128H512\" fill=\"none\" stroke=\"#d0d7de\"/>\
+                 <polyline fill=\"none\" stroke=\"#0969da\" stroke-width=\"1.5\" stroke-linejoin=\"round\" points=\"{}\"/></svg>\
+                 <div class=\"scale\">{} {unit}</div><div class=\"clock\"><span>{} s</span><span>{} s</span></div>",
+                self.maximum.value,
+                self.points,
+                self.minimum.value,
+                self.first.time_s,
+                self.last.time_s
+            );
+        }
+        out.push_str("</figure>\n");
+    }
+}
+
 /// Material and interface provenance entry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MaterialReportItem {
@@ -60,7 +232,10 @@ pub struct MaterialReportItem {
     pub specific_heat: String,
     /// Mass density with units.
     pub density: String,
-    /// Source material card pack identity.
+    /// Every other number read from the card, each with its name and unit. The page has a column
+    /// for them only when a row has some.
+    pub other_values: Vec<String>,
+    /// Where the card's numbers come from, and the identity of the pack that carried it.
     pub source_pack: String,
 }
 
@@ -125,6 +300,12 @@ pub struct BudgetTermItem {
     pub reason: String,
     /// Owner that must supply the term.
     pub owner: String,
+}
+
+struct BudgetSummary {
+    missing: Vec<String>,
+    known: Option<f64>,
+    largest: Option<String>,
 }
 
 /// One retained stage receipt the report was projected from.
@@ -222,10 +403,18 @@ pub struct EngineeringReport {
     pub run_id: String,
     /// Declared simulation project name.
     pub project_name: String,
+    /// Requirement sentences from the producer, presented before the tables.
+    /// The JSON twin contains their underlying quantities and verdicts.
+    pub answers: Vec<String>,
+    /// Producers that ran the full model can explicitly rule out a surrogate.
+    /// Other reports retain the distinction between missing data and zero error.
+    pub uses_surrogate: Option<bool>,
     /// Provenance metadata and Five Explicits.
     pub provenance: ReportProvenance,
     /// Evaluated Quantities of Interest and error budgets.
     pub qois: Vec<QoiReportItem>,
+    /// Thermocouples and scalar field probes recorded over time.
+    pub over_time: Vec<TimedReadings>,
     /// Discretization ladder convergence analysis.
     pub convergence: Option<ConvergenceResult>,
     /// Parameter/BC uncertainty quantification results.
@@ -279,16 +468,21 @@ fn html_plus_minus(value: f64) -> String {
     }
 }
 
-/// Render a possibly-unavailable magnitude for JSON: finite values print
-/// with six decimals (the shortest round-trip exponent form below 1e-3, never
-/// a false zero), anything else prints `null` (JSON has no NaN).
+/// Keep the six-place spelling where it round-trips. A consumer must be
+/// able to reconstruct the budget and compare a margin to its reserve even
+/// when the last significant digit lies beyond the displayed precision.
 fn json_num(value: f64) -> String {
     if !value.is_finite() {
         "null".to_string()
     } else if value != 0.0 && value.abs() < FIXED_DECIMAL_FLOOR {
         format!("{value:e}")
     } else {
-        format!("{value:.6}")
+        let fixed = format!("{value:.6}");
+        if fixed.parse::<f64>() == Ok(value) {
+            fixed
+        } else {
+            value.to_string()
+        }
     }
 }
 
@@ -299,6 +493,8 @@ impl EngineeringReport {
         Self {
             run_id: run_id.into(),
             project_name: project_name.into(),
+            answers: Vec::new(),
+            uses_surrogate: None,
             provenance: ReportProvenance {
                 code_version: env!("CARGO_PKG_VERSION").to_string(),
                 constellation_lock: "frankensim-constellation-lock-v1".to_string(),
@@ -309,6 +505,7 @@ impl EngineeringReport {
                 mem_budget_bytes: 1024 * 1024 * 1024,
             },
             qois: Vec::new(),
+            over_time: Vec::new(),
             convergence: None,
             uncertainty: None,
             materials: Vec::new(),
@@ -428,6 +625,11 @@ impl EngineeringReport {
         let mut html = String::with_capacity(32 * 1024);
         html.push_str("<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n");
         html.push_str("  <meta charset=\"UTF-8\">\n");
+        if !self.answers.is_empty() || !self.over_time.is_empty() || !self.materials.is_empty() {
+            html.push_str(
+                "  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n",
+            );
+        }
         let _ = write!(
             html,
             "  <title>FrankenSim Engineering Report — {}</title>\n",
@@ -440,6 +642,7 @@ impl EngineeringReport {
              h1, h2, h3 { color: #24292f; margin-top: 24px; margin-bottom: 12px; border-bottom: 1px solid #d0d7de; padding-bottom: 6px; }\n\
              table { width: 100%; border-collapse: collapse; margin: 16px 0; font-size: 14px; }\n\
              th, td { border: 1px solid #d0d7de; padding: 8px 12px; text-align: left; }\n\
+             td small code { overflow-wrap: anywhere; }\n\
              th { background-color: #f6f8fa; font-weight: 600; }\n\
              .badge { display: inline-block; padding: 2px 8px; border-radius: 12px; font-size: 12px; font-weight: 600; }\n\
              .badge-verified { background: #dafbe1; color: #1a7f37; border: 1px solid #2da44e; }\n\
@@ -449,6 +652,20 @@ impl EngineeringReport {
              .alert-box { background: #fff8c5; border: 1px solid #d4a72c; border-radius: 6px; padding: 16px; margin: 16px 0; }\n\
              .code-block { background: #f6f8fa; border: 1px solid #d0d7de; border-radius: 6px; padding: 12px; font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; overflow-x: auto; }\n"
         );
+        if !self.answers.is_empty() || !self.over_time.is_empty() || !self.materials.is_empty() {
+            html.push_str(
+                ".container { overflow-wrap: anywhere; }\n\
+                 @media screen { table { display: block; max-width: 100%; overflow-x: auto; } }\n\
+                 @media screen { td { min-width: 6em; } }\n\
+                 .answer { padding: 12px 16px; background: #eef7ff; border-left: 4px solid #0969da; }\n\
+                 .history { margin: 20px 0; padding: 12px; border: 1px solid #d0d7de; border-radius: 6px; break-inside: avoid; }\n\
+                 .history dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 114px), 1fr)); gap: 12px; }\n\
+                 .history dd { margin: 0; font-variant-numeric: tabular-nums; }\n\
+                 .history dt, .history small, .scale, .clock { font-size: 13px; color: #57606a; }\n\
+                 .clock { display: flex; justify-content: space-between; gap: 12px; }\n\
+                 @media (max-width: 650px) { body { padding: 0; } .container { border: 0; padding: 14px; } h1 { font-size: 24px; } h2 { font-size: 20px; } }\n",
+            );
+        }
         html.push_str("  </style>\n</head>\n<body>\n<div class=\"container\">\n");
 
         // 1. Header & Executive Summary
@@ -460,43 +677,25 @@ impl EngineeringReport {
             escape_html(&self.run_id)
         );
 
-        // Five Explicits & Provenance
-        html.push_str("<h2>1. Provenance &amp; The Five Explicits</h2>\n<table>\n");
-        html.push_str("<tr><th>Dimension</th><th>Explicit Declaration</th></tr>\n");
-        let _ = write!(
-            html,
-            "<tr><td>Code Version</td><td><code>{}</code></td></tr>\n",
-            escape_html(&self.provenance.code_version)
-        );
-        let _ = write!(
-            html,
-            "<tr><td>Constellation Lock</td><td><code>{}</code></td></tr>\n",
-            escape_html(&self.provenance.constellation_lock)
-        );
-        let _ = write!(
-            html,
-            "<tr><td>Machine Fingerprint</td><td><code>{}</code></td></tr>\n",
-            escape_html(&self.provenance.machine_fingerprint)
-        );
-        let _ = write!(
-            html,
-            "<tr><td>Units System</td><td>{}</td></tr>\n",
-            escape_html(&self.provenance.units_system)
-        );
-        let _ = write!(
-            html,
-            "<tr><td>Deterministic Seed</td><td><code>0x{:04x}</code></td></tr>\n",
-            self.provenance.rng_seed
-        );
-        let _ = write!(
-            html,
-            "<tr><td>Budgets</td><td>Wall: {}s | Memory: {} MB</td></tr>\n",
-            self.provenance.wall_budget_s,
-            self.provenance.mem_budget_bytes / (1024 * 1024)
-        );
-        html.push_str("</table>\n");
+        if !self.answers.is_empty() {
+            html.push_str("<h2>1. Answer</h2>\n");
+            for line in &self.answers {
+                let _ = writeln!(html, "<p class=\"answer\">{}</p>", escape_html(line));
+            }
+        }
+        // Only reports with an Answer use consecutive section numbers.
+        // Keep the original headings of other producers' sealed pages.
+        let mut next = 3;
+        let mut heading = |out: &mut String, old: &str, name: &str| {
+            if self.answers.is_empty() {
+                let _ = writeln!(out, "<h2>{old}. {name}</h2>");
+            } else {
+                let _ = writeln!(out, "<h2>{next}. {name}</h2>");
+                next += 1;
+            }
+        };
 
-        // 2. Quantities of Interest & Error Budget
+        // 2. Quantities of Interest & Error Budget (results first for the reader)
         html.push_str("<h2>2. Quantities of Interest &amp; Error Budget</h2>\n");
         html.push_str("<table>\n<tr><th>QoI Name</th><th>Nominal Value</th><th>Unit</th><th>Evidence Color</th><th>Verdict</th><th>Discretization</th><th>Uncertainty</th><th>Surrogate</th><th>Total Budget</th></tr>\n");
         for q in &self.qois {
@@ -506,36 +705,56 @@ impl EngineeringReport {
                 Color::Estimated { .. } => "<span class=\"badge badge-estimated\">Estimated</span>",
             };
             let verdict = self.qoi_verdict(&q.name);
-            let unmeasured = self.qoi_unmeasured_terms(&q.name);
-            let total_cell = if !unmeasured.is_empty() {
-                if q.total_uncertainty_budget.is_finite() && q.total_uncertainty_budget > 0.0 {
-                    format!(
-                        "{} + NO-DATA ({})",
-                        html_plus_minus(q.total_uncertainty_budget),
-                        unmeasured.len()
-                    )
-                } else {
-                    format!("NO-DATA ({} unmeasured)", unmeasured.len())
-                }
+            let unrecognized = self.unrecognized_qoi_outcomes(&q.name);
+            let verdict_cell = if unrecognized.is_empty() {
+                format!("<code>{}</code>", verdict.as_str())
             } else {
-                html_plus_minus(q.total_uncertainty_budget)
+                format!(
+                    "<code>{}</code><br><small>unrecognized outcome: <code>{}</code></small>",
+                    verdict.as_str(),
+                    escape_html(&unrecognized.join(", "))
+                )
             };
+            let budget = self.qoi_budget(q);
+            let mut total_cell = if budget.missing.is_empty() {
+                html_plus_minus(q.total_uncertainty_budget)
+            } else {
+                let gaps = format!("NO-DATA ({} unmeasured)", budget.missing.len());
+                match budget.known {
+                    Some(width) => format!("{} known + {gaps}", html_plus_minus(width)),
+                    None => gaps,
+                }
+            };
+            if let Some(largest) = budget.largest {
+                let _ = write!(total_cell, "<br>Largest known {}", escape_html(&largest));
+            }
             let _ = write!(
                 html,
-                "<tr><td><strong>{}</strong><br><small>{}</small></td><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td><strong>{}</strong></td></tr>\n",
+                "<tr><td><strong>{}</strong><br><small>{}</small></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td><strong>{}</strong></td></tr>\n",
                 escape_html(&q.name),
                 escape_html(&q.description),
                 html_num(q.nominal_value),
                 escape_html(&q.unit),
                 color_badge,
-                verdict.as_str(),
+                verdict_cell,
                 html_plus_minus(q.discretization_error),
                 html_plus_minus(q.parameter_uncertainty),
-                html_plus_minus(q.surrogate_error),
+                if self.uses_surrogate == Some(false) && !q.surrogate_error.is_finite() {
+                    "Not applicable".to_owned()
+                } else {
+                    html_plus_minus(q.surrogate_error)
+                },
                 total_cell
             );
         }
         html.push_str("</table>\n");
+
+        if !self.over_time.is_empty() {
+            html.push_str("<h3>Over time</h3>\n");
+            for series in &self.over_time {
+                series.write_html(&mut html);
+            }
+        }
 
         // 2a. Requirements
         if !self.requirements.is_empty() {
@@ -637,9 +856,11 @@ impl EngineeringReport {
         // 2d. Defaults Applied (No-Silent-Defaults Receipt)
         html.push_str("<h3>2d. Defaults Applied (No-Silent-Defaults Receipt)</h3>\n");
         if self.defaults_applied.is_empty() {
-            html.push_str(
-                "<p class=\"muted\">None — zero defaults applied (strict validation-grade declaration).</p>\n",
-            );
+            html.push_str(if self.answers.is_empty() {
+                "<p class=\"muted\">None — zero defaults applied (strict validation-grade declaration).</p>\n"
+            } else {
+                "<p class=\"muted\">No defaults applied (strict validation-grade declaration).</p>\n"
+            });
         } else {
             html.push_str("<table>\n<tr><th>Field</th><th>Applied Value</th><th>Rationale</th></tr>\n");
             for d in &self.defaults_applied {
@@ -656,7 +877,7 @@ impl EngineeringReport {
 
         // 3. Discretization Convergence Section
         if let Some(conv) = &self.convergence {
-            html.push_str("<h2>3. Discretization Convergence Ladder</h2>\n");
+            heading(&mut html, "3", "Discretization Convergence Ladder");
             let _ = write!(
                 html,
                 "<p><strong>Target QoI:</strong> {} | <strong>Status:</strong> <code>{}</code> | <strong>Theoretical Order:</strong> {:.2} | <strong>Observed Order:</strong> {}</p>\n",
@@ -695,7 +916,11 @@ impl EngineeringReport {
 
         // 4. Parameter / BC Uncertainty Section
         if let Some(uq) = &self.uncertainty {
-            html.push_str("<h2>4. Parameter &amp; Boundary Condition Uncertainty</h2>\n");
+            heading(
+                &mut html,
+                "4",
+                "Parameter &amp; Boundary Condition Uncertainty",
+            );
             let color = match &uq.evidence_color {
                 Color::Verified { .. } => "Verified",
                 Color::Validated { .. } => "Validated",
@@ -744,12 +969,22 @@ impl EngineeringReport {
 
         // 5. Materials & Geometry Import
         if !self.materials.is_empty() {
-            html.push_str("<h2>5. Material &amp; Interface Provenance</h2>\n");
-            html.push_str("<table>\n<tr><th>Region</th><th>Material Card</th><th>Conductivity k</th><th>Specific Heat Cp</th><th>Density ρ</th><th>Pack</th></tr>\n");
+            heading(&mut html, "5", "Material &amp; Interface Provenance");
+            let others = self.materials.iter().any(|m| !m.other_values.is_empty());
+            let head = if others { "<th>Other values</th>" } else { "" };
+            let _ = write!(
+                html,
+                "<table>\n<tr><th>Region</th><th>Material Card</th><th>Conductivity k</th><th>Specific Heat Cp</th><th>Density ρ</th>{head}<th>Source and pack</th></tr>\n"
+            );
             for m in &self.materials {
+                let cell = if others {
+                    format!("<td>{}</td>", escape_html(&m.other_values.join("; ")))
+                } else {
+                    String::new()
+                };
                 let _ = write!(
                     html,
-                    "<tr><td><strong>{}</strong></td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+                    "<tr><td><strong>{}</strong></td><td><small><code>{}</code></small></td><td>{}</td><td>{}</td><td>{}</td>{cell}<td><small><code>{}</code></small></td></tr>\n",
                     escape_html(&m.region_name),
                     escape_html(&m.material_card_id),
                     escape_html(&m.thermal_conductivity),
@@ -763,7 +998,7 @@ impl EngineeringReport {
 
         // 5b. Retained stage receipts
         if !self.stages.is_empty() {
-            html.push_str("<h2>5b. Retained Stage Receipts</h2>\n");
+            heading(&mut html, "5b", "Retained Stage Receipts");
             html.push_str("<p><em>Every value in this report is projected from one of these ledger artifacts; the hashes are the audit trail.</em></p>\n");
             html.push_str("<table>\n<tr><th>Ordinal</th><th>Stage</th><th>Receipt Hash</th><th>Summary (copied from the receipt)</th></tr>\n");
             for s in &self.stages {
@@ -793,9 +1028,8 @@ impl EngineeringReport {
 
         // 5c. Lineage
         if !self.lineage.is_empty() {
-            html.push_str(
-                "<h2>5c. Lineage</h2>\n<table>\n<tr><th>Artifact</th><th>Content Hash</th></tr>\n",
-            );
+            heading(&mut html, "5c", "Lineage");
+            html.push_str("<table>\n<tr><th>Artifact</th><th>Content Hash</th></tr>\n");
             for l in &self.lineage {
                 let _ = write!(
                     html,
@@ -808,9 +1042,8 @@ impl EngineeringReport {
         }
 
         // 6. Known Gaps & No-Claims Section
-        html.push_str(
-            "<h2>6. Known Gaps &amp; No-Claims Boundaries</h2>\n<div class=\"alert-box\">\n",
-        );
+        heading(&mut html, "6", "Known Gaps &amp; No-Claims Boundaries");
+        html.push_str("<div class=\"alert-box\">\n");
         html.push_str("<p><em>FrankenSim makes explicit no-claim boundaries where physical validation or continuum authority is absent:</em></p>\n<ul>\n");
         for nc in &self.no_claims {
             let _ = write!(
@@ -825,7 +1058,7 @@ impl EngineeringReport {
 
         // 7. Replay Instructions
         if !self.replay_command.is_empty() {
-            html.push_str("<h2>7. Replay &amp; Verification</h2>\n");
+            heading(&mut html, "7", "Replay &amp; Verification");
             let _ = write!(
                 html,
                 "<p>Replay this exact simulation run deterministically using the command below:</p>\n\
@@ -833,6 +1066,43 @@ impl EngineeringReport {
                 escape_html(&self.replay_command)
             );
         }
+
+        // 8. Provenance & The Five Explicits (placed after results for reader clarity)
+        heading(&mut html, "8", "Provenance &amp; The Five Explicits");
+        html.push_str("<table>\n");
+        html.push_str("<tr><th>Dimension</th><th>Explicit Declaration</th></tr>\n");
+        let _ = write!(
+            html,
+            "<tr><td>Code Version</td><td><code>{}</code></td></tr>\n",
+            escape_html(&self.provenance.code_version)
+        );
+        let _ = write!(
+            html,
+            "<tr><td>Constellation Lock</td><td><code>{}</code></td></tr>\n",
+            escape_html(&self.provenance.constellation_lock)
+        );
+        let _ = write!(
+            html,
+            "<tr><td>Machine Fingerprint</td><td><code>{}</code></td></tr>\n",
+            escape_html(&self.provenance.machine_fingerprint)
+        );
+        let _ = write!(
+            html,
+            "<tr><td>Units System</td><td>{}</td></tr>\n",
+            escape_html(&self.provenance.units_system)
+        );
+        let _ = write!(
+            html,
+            "<tr><td>Deterministic Seed</td><td><code>0x{:04x}</code></td></tr>\n",
+            self.provenance.rng_seed
+        );
+        let _ = write!(
+            html,
+            "<tr><td>Budgets</td><td>Wall: {}s | Memory: {} MB</td></tr>\n",
+            self.provenance.wall_budget_s,
+            self.provenance.mem_budget_bytes / (1024 * 1024)
+        );
+        html.push_str("</table>\n");
 
         html.push_str("</div>\n</body>\n</html>\n");
         html
@@ -890,6 +1160,9 @@ impl EngineeringReport {
         json.push_str("  },\n");
 
         // QoIs
+        if let Some(used) = self.uses_surrogate {
+            let _ = writeln!(json, "  \"uses_surrogate\": {used},");
+        }
         json.push_str("  \"qois\": [\n");
         for (i, q) in self.qois.iter().enumerate() {
             if i > 0 {
@@ -901,13 +1174,20 @@ impl EngineeringReport {
                 Color::Estimated { .. } => "Estimated",
             };
             let verdict = self.qoi_verdict(&q.name);
-            let compact = self
-                .qoi_to_evidence_scalar(q)
-                .map(|s| s.render_compact_inline())
-                .unwrap_or_else(|_| "INVALID-SCALAR".to_string());
+            let scalar = self.qoi_to_evidence_scalar(q);
+            let compact = scalar.as_ref().map_or_else(
+                |_| "INVALID-SCALAR".to_string(),
+                EvidenceScalar::render_compact_inline,
+            );
+            let known = match scalar.as_ref().map(EvidenceScalar::dominant_term) {
+                Ok(DominantBudgetTerm::Unmeasured { known_half_width, .. }) => *known_half_width,
+                Ok(DominantBudgetTerm::Measured { half_width, .. }) => Some(*half_width),
+                Ok(DominantBudgetTerm::ExactZero) => Some(0.0),
+                Err(_) => None,
+            };
             let _ = write!(
                 json,
-                "    {{\"name\": \"{}\", \"value\": {}, \"unit\": \"{}\", \"color\": \"{}\", \"verdict\": \"{}\", \"discretization_error\": {}, \"parameter_uncertainty\": {}, \"surrogate_error\": {}, \"total_budget\": {}, \"source_root\": \"{}\", \"compact_summary\": \"{}\"}}",
+                "    {{\"name\": \"{}\", \"value\": {}, \"unit\": \"{}\", \"color\": \"{}\", \"verdict\": \"{}\", \"discretization_error\": {}, \"parameter_uncertainty\": {}, \"surrogate_error\": {}, \"total_budget\": {}, \"known_half_width\": {}, \"source_root\": \"{}\", \"compact_summary\": \"{}\"}}",
                 escape_json(&q.name),
                 json_num(q.nominal_value),
                 escape_json(&q.unit),
@@ -917,11 +1197,23 @@ impl EngineeringReport {
                 json_num(q.parameter_uncertainty),
                 json_num(q.surrogate_error),
                 json_num(q.total_uncertainty_budget),
+                known.map_or_else(|| "null".to_string(), |v| v.to_string()),
                 escape_json(&q.source_root),
                 escape_json(&compact)
             );
         }
         json.push_str("\n  ],\n");
+
+        if !self.over_time.is_empty() {
+            json.push_str("  \"over_time\": [\n");
+            for (i, series) in self.over_time.iter().enumerate() {
+                if i > 0 {
+                    json.push_str(",\n");
+                }
+                series.write_json(&mut json);
+            }
+            json.push_str("\n  ],\n");
+        }
 
         // Requirements
         json.push_str("  \"requirements\": [\n");
@@ -1078,7 +1370,7 @@ impl EngineeringReport {
             }
             let _ = write!(
                 json,
-                "    {{\"region\": \"{}\", \"card\": \"{}\", \"thermal_conductivity\": \"{}\", \"specific_heat\": \"{}\", \"density\": \"{}\", \"pack\": \"{}\"}}",
+                "    {{\"region\": \"{}\", \"card\": \"{}\", \"thermal_conductivity\": \"{}\", \"specific_heat\": \"{}\", \"density\": \"{}\", \"pack\": \"{}\"",
                 escape_json(&m.region_name),
                 escape_json(&m.material_card_id),
                 escape_json(&m.thermal_conductivity),
@@ -1086,6 +1378,13 @@ impl EngineeringReport {
                 escape_json(&m.density),
                 escape_json(&m.source_pack)
             );
+            if !m.other_values.is_empty() {
+                let values = m.other_values.iter();
+                let quoted = values.map(|v| format!("\"{}\"", escape_json(v)));
+                let list = quoted.collect::<Vec<_>>().join(", ");
+                let _ = write!(json, ", \"other_values\": [{list}]");
+            }
+            json.push('}');
         }
         json.push_str("\n  ],\n");
 
@@ -1255,6 +1554,18 @@ impl EngineeringReport {
         hash_domain("org.frankensim.report.engineering.v1", html.as_bytes())
     }
 
+    fn unrecognized_qoi_outcomes(&self, qoi_name: &str) -> Vec<String> {
+        let mut unknown = Vec::new();
+        for r in self.requirements.iter().filter(|r| r.qoi == qoi_name) {
+            if let Err(raw) = ScalarVerdict::try_from_outcome(&r.outcome)
+                && !unknown.contains(&raw)
+            {
+                unknown.push(raw);
+            }
+        }
+        unknown
+    }
+
     fn qoi_verdict(&self, qoi_name: &str) -> ScalarVerdict {
         let mut verdicts = self
             .requirements
@@ -1277,64 +1588,83 @@ impl EngineeringReport {
         })
     }
 
-    fn qoi_unmeasured_terms(&self, qoi_name: &str) -> Vec<String> {
-        let mut missing: Vec<String> = self
-            .budget_terms
+    fn qoi_budget(&self, q: &QoiReportItem) -> BudgetSummary {
+        // Several requirements can carry the same source rows. Count each
+        // source once, in producer order. Conflicting copies are unresolved.
+        let mut rows: Vec<(&str, Option<f64>)> = Vec::new();
+        for t in self.budget_terms.iter().filter(|t| t.qoi == q.name) {
+            let value = t
+                .value
+                .filter(|v| t.state != "no-data" && v.is_finite() && *v >= 0.0);
+            if let Some((_, prior)) = rows.iter_mut().find(|(name, _)| *name == t.kind) {
+                if *prior != value {
+                    *prior = None;
+                }
+            } else {
+                rows.push((&t.kind, value));
+            }
+        }
+        let mut missing: Vec<_> = rows
             .iter()
-            .filter(|t| t.qoi == qoi_name && (t.state == "no-data" || t.value.is_none()))
-            .map(|t| t.kind.clone())
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| (*name).to_string())
             .collect();
-        if missing.is_empty() {
-            for r in self.requirements.iter().filter(|r| r.qoi == qoi_name) {
-                for term in &r.unmeasured_terms {
-                    if !missing.contains(term) {
-                        missing.push(term.clone());
-                    }
+        for r in self.requirements.iter().filter(|r| r.qoi == q.name) {
+            for term in &r.unmeasured_terms {
+                if !missing.contains(term) {
+                    missing.push(term.clone());
                 }
             }
         }
-        missing
+        let known = if missing.is_empty() {
+            q.total_uncertainty_budget
+                .is_finite()
+                .then_some(q.total_uncertainty_budget)
+        } else {
+            rows.retain(|(name, _)| !missing.iter().any(|gap| gap == *name));
+            fs_evidence::uncertainty::sum_known_half_widths(rows.iter().filter_map(|r| r.1))
+        };
+        // Older complete reports may have only the three summary columns.
+        // They can label a supplied total, never establish a partial sum.
+        if rows.is_empty() && missing.is_empty() {
+            rows.extend([
+                ("discretization", Some(q.discretization_error)),
+                ("parameters", Some(q.parameter_uncertainty)),
+                ("surrogate", Some(q.surrogate_error)),
+            ]);
+        }
+        let max = rows
+            .iter()
+            .filter_map(|r| r.1)
+            .filter(|v| v.is_finite())
+            .fold(0.0, f64::max);
+        let largest = (known.is_some() && max > 0.0).then(|| {
+            rows.iter()
+                .filter_map(|(kind, v)| (*v == Some(max)).then_some(*kind))
+                .collect::<Vec<_>>()
+                .join(", ")
+        });
+        BudgetSummary {
+            missing,
+            known,
+            largest,
+        }
     }
 
-    fn qoi_to_evidence_scalar(&self, q: &QoiReportItem) -> Result<EvidenceScalar, NakedScalarError> {
+    fn qoi_to_evidence_scalar(
+        &self,
+        q: &QoiReportItem,
+    ) -> Result<EvidenceScalar, NakedScalarError> {
         let verdict = self.qoi_verdict(&q.name);
-        let unmeasured = self.qoi_unmeasured_terms(&q.name);
-        let dominant = if !unmeasured.is_empty() {
-            let known_sum = [
-                q.discretization_error,
-                q.parameter_uncertainty,
-                q.surrogate_error,
-            ]
-            .into_iter()
-            .filter(|v| v.is_finite() && *v > 0.0)
-            .sum::<f64>();
-            let known = if q.total_uncertainty_budget.is_finite() && q.total_uncertainty_budget > 0.0
-            {
-                Some(q.total_uncertainty_budget)
-            } else if known_sum > 0.0 {
-                Some(known_sum)
-            } else {
-                None
-            };
+        let budget = self.qoi_budget(q);
+        let dominant = if !budget.missing.is_empty() {
             DominantBudgetTerm::Unmeasured {
-                missing_terms: unmeasured,
-                known_half_width: known,
+                missing_terms: budget.missing,
+                known_half_width: budget.known,
             }
         } else if q.total_uncertainty_budget.is_finite() && q.total_uncertainty_budget > 0.0 {
-            let mut best_kind = "total";
-            let mut best_val = 0.0_f64;
-            for (kind, v) in [
-                ("discretization", q.discretization_error),
-                ("parameters", q.parameter_uncertainty),
-                ("surrogate", q.surrogate_error),
-            ] {
-                if v.is_finite() && v > best_val {
-                    best_val = v;
-                    best_kind = kind;
-                }
-            }
             DominantBudgetTerm::Measured {
-                kind: best_kind.to_string(),
+                kind: budget.largest.clone().unwrap_or_else(|| "total".into()),
                 half_width: q.total_uncertainty_budget,
             }
         } else if let Color::Verified { lo, hi } = q.color
@@ -1366,6 +1696,7 @@ impl EngineeringReport {
             verdict,
             q.source_root.clone(),
         )
+        .map(|scalar| scalar.with_largest_known(budget.largest))
     }
 
     /// Project every QoI row into a validated compact [`EvidenceScalar`].
@@ -1411,7 +1742,7 @@ impl EngineeringReport {
             if matches!(q.color, Color::Estimated { .. })
                 && q.total_uncertainty_budget.is_finite()
                 && q.total_uncertainty_budget == 0.0
-                && self.qoi_unmeasured_terms(&q.name).is_empty()
+                && self.qoi_budget(q).missing.is_empty()
             {
                 violations.push(NakedScalarViolation {
                     surface: surface.clone(),
@@ -1424,6 +1755,17 @@ impl EngineeringReport {
                     surface,
                     code: "invalid-evidence-scalar",
                     detail: err.to_string(),
+                });
+            }
+        }
+        for (idx, r) in self.requirements.iter().enumerate() {
+            if let Err(raw) = ScalarVerdict::try_from_outcome(&r.outcome) {
+                violations.push(NakedScalarViolation {
+                    surface: format!("engineering_report.requirements[{idx}] ({})", r.id),
+                    code: "unrecognized-requirement-outcome",
+                    detail: format!(
+                        "stored requirement outcome `{raw}` is unrecognized and cannot be treated as UNASSESSED"
+                    ),
                 });
             }
         }
@@ -1485,6 +1827,11 @@ mod magnitude_tests {
         assert_eq!(json_num(0.0), "0.000000");
         assert_eq!(json_num(20.0), "20.000000");
         assert_eq!(json_num(0.0012), "0.001200");
+        for boundary in [0.001_f64, 3.281_284_802_6, 20.015_229, 353.15] {
+            for x in [boundary.next_down(), boundary, boundary.next_up()] {
+                assert_eq!(json_num(x).parse::<f64>().unwrap().to_bits(), x.to_bits());
+            }
+        }
         assert_eq!(html_num(301.995_778), "301.9958");
         assert_eq!(json_num(f64::NAN), "null");
         assert_eq!(html_num(f64::INFINITY), "NO-DATA");

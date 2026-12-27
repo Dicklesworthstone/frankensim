@@ -99,6 +99,12 @@ fn level_c_receipt_parser_refuses_tampering_and_missing_ladders() {
         .find(|l| l.contains("pires-fonseca-2024-flat-strip-fins"))
         .expect("committed pires-fonseca row");
     assert!(parse_level_c_receipts(pf_row).is_ok());
+    // An old numerical receipt may have no ledger. A partial or empty
+    // association must never silently fall back to numerical-only admission.
+    for partial in [r#""ledger_runs": [], "#, r#""package_root": "unrelated", "#] {
+        let mixed = pf_row.replacen('{', &format!("{{{partial}"), 1);
+        assert!(parse_level_c_receipts(&mixed).is_err());
+    }
 
     let pf_re2000_fail = pf_row
         .replace("6.282864", "6.608")

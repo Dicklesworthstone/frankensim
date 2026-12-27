@@ -105,6 +105,15 @@ fn g1_seeds_split_into_citable_and_derivation_blocked() {
     );
 }
 
+/// The G2 problems that tests run against published values.
+const PUBLISHED: [&str; 5] = [
+    "g2-iftomm-andrews-squeezer",
+    "g2-iftomm-rectangular-bricard",
+    "g2-nafems-r0083-ca2",
+    "g2-nafems-t4",
+    "g2-team-13",
+];
+
 #[test]
 fn unpinned_family_name_citation_fails_with_a_typed_refusal() {
     // THE fixture the bead demands: a family name (TEAM, NAFEMS, CFR,
@@ -114,10 +123,10 @@ fn unpinned_family_name_citation_fails_with_a_typed_refusal() {
         Err(CitationRefusal::UnpinnedEdition { id }) => assert_eq!(id, "g2-team-10"),
         other => panic!("unpinned TEAM 10 must refuse on the edition gate, got {other:?}"),
     }
-    // Every seeded G2 row is currently unpinned and must refuse.
+    // Every G2 row that has not been run must refuse; the ones that run cite.
     let mut g2_count = 0_usize;
     for entry in reg.entries() {
-        if entry.tier != RegistryTier::G2Benchmark {
+        if entry.tier != RegistryTier::G2Benchmark || PUBLISHED.contains(&entry.id) {
             continue;
         }
         g2_count += 1;
@@ -128,13 +137,13 @@ fn unpinned_family_name_citation_fails_with_a_typed_refusal() {
         );
         let refusal = reg
             .cite(entry.id)
-            .expect_err("no seeded G2 row is citable until its deck is pinned");
+            .expect_err("a G2 row is not citable until its deck is pinned");
         assert!(
             matches!(refusal, CitationRefusal::UnpinnedEdition { id } if id == entry.id),
             "G2 refusals fire on the documented first gate (edition): {entry:?}"
         );
     }
-    assert_eq!(g2_count, 15, "the G2 benchmark seed families from the bead");
+    assert_eq!(g2_count, 10, "the G2 targets that have not been run");
 }
 
 #[test]
@@ -194,8 +203,8 @@ fn entry_validation_uses_the_same_bounded_slug_rule_as_lookup() {
 fn registry_lint_partitions_citable_from_refused_and_finds_no_integrity_defects() {
     let reg = registry();
     let lint = reg.lint();
-    assert_eq!(lint.citable.len(), 12);
-    assert_eq!(lint.refused.len(), 21);
+    assert_eq!(lint.citable.len(), 17);
+    assert_eq!(lint.refused.len(), 16);
     assert!(
         lint.integrity.is_empty(),
         "seed integrity defects: {:?}",
@@ -204,7 +213,10 @@ fn registry_lint_partitions_citable_from_refused_and_finds_no_integrity_defects(
     assert_eq!(reg.entries().len(), 33);
     assert_eq!(reg.references().len(), 30);
     for id in &lint.citable {
-        assert!(id.starts_with("g1-"), "citable id {id} must be a G1 seed");
+        assert!(
+            id.starts_with("g1-") || PUBLISHED.contains(id),
+            "citable id {id} must be a G1 seed or a published problem that runs"
+        );
     }
     let mut unpinned_editions = 0_usize;
     let mut unbound_oracles = 0_usize;
@@ -221,7 +233,7 @@ fn registry_lint_partitions_citable_from_refused_and_finds_no_integrity_defects(
             other => panic!("unexpected seed refusal kind: {other:?}"),
         }
     }
-    assert_eq!(unpinned_editions, 15);
+    assert_eq!(unpinned_editions, 10);
     assert_eq!(unbound_oracles, 6);
 }
 

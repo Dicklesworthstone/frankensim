@@ -1,0 +1,22 @@
+(assembly-study "spring_two_loads"
+  (units si)
+  (seed 0x614202)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 16))
+  (capability (allow "fs-system") (allow "fs-uq"))
+  (model
+    :assembly "../assemblies/forced_oscillator.fsim"
+    :materials ("../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
+    :interfaces ()
+    :analysis transient)
+  (kind design)
+  (variables
+    (var "stiffness" :target (joint "spring_damper" "stiffness")
+      :initial 200N/m :bounds (100N/m 12000N/m)))
+  (scenario "light"
+    (set :target (source "load") :value 10N))
+  (scenario "heavy"
+    (set :target (source "load") :value 25N))
+  (objective :probe "mass_pos" :stat final :sense target :target 0.005m)
+  (constraint "velocity" :probe "mass_vel" :stat max :relation at-most :limit 0.4m/s)
+  (optimizer :method doe :max-iters 8))

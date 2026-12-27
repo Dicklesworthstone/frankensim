@@ -1,8 +1,8 @@
 # Devices described as data
 
-Each file here is a `frankensim.system.v0` scene: elements from
-`fs_system::elements` or `fs_system::constitutive` and the connections between
-their ports. Run one with
+Each top-level JSON file describes a device by its elements and port
+connections. A `frankensim.system.v0` scene takes SI numbers. In
+`frankensim.system.v1`, dimensional quantities carry units. Run one with
 
     frankensim system examples/system/quarter_car.json
     frankensim --json system examples/system/quarter_car.json
@@ -11,6 +11,71 @@ their ports. Run one with
 connections. Nothing in the CLI integrates anything: the scene is lowered to
 a `fs_system::System` and stepped by the composition kernel, and the report
 is the kernel's state and its energy and entropy ledger.
+
+### Drive a fingertip through contact and release
+
+    frankensim --json system examples/system/electric_fingertip.json
+    frankensim --json system examples/system/dielectric_fingertip.json
+
+Both scenes apply two current pulses to a 9 g pad facing a separate 1 g
+load across a 0.1 mm gap. A negative prescribed current charges the film.
+Follow `film.charge_c` to 75 and 100 µC. Read `-load.position_m` for travel
+in the pushing direction. After each push, look for zero `tip.reaction_n`
+with `tip.closure_m` below 0.0001 m while the load still moves.
+
+The contact law uses a measured or assumed point on the force curve. Here
+5 N at 0.25 mm penetration sets the coefficient for exponent 1.5. The
+force and penetration in `solve` are search limits.
+
+The fixed-area capacitor has a separate return spring. The expanding
+`dielectric_layer` includes its own return in `film.net_force_n`. At the
+reference gap the same charge gives twice the fixed-area pull. Divide
+both charging and discharging currents in the second scene by √2 to
+compare at equal blocked force. These ideal models give no material,
+voltage or sound rating.
+
+The [contact tests](../../crates/fs-cli/tests/system_command/contact.rs)
+compare peak **load travel** in each 100 ms window against an independent
+two-mass calculation (RK4, 5 µs). The 0.25 ms report samples can miss a peak.
+
+| Film and drive | First pulse | Second pulse |
+|---|---:|---:|
+| Fixed area, original currents | 0.969 mm | 1.757 mm |
+| Expanding, same charge | 1.537 mm | 2.365 mm |
+| Expanding, same blocked force | 0.844 mm | 1.399 mm |
+
+Matching the blocked force reverses the ordering. At fixed charge the
+expanding film's electrical pull falls as the gap closes, and its elastic
+return grows faster than the linear spring's.
+
+### Rain and drainage
+
+    frankensim --json system examples/system/runoff.json
+
+The nine square metres start dry. The storm supplies 0.45 kg/s for five
+seconds over the whole grid. A point inflow adds 0.5 kg/s for three seconds.
+Together they deliver 3.75 litres. Each cell lists bed elevation in metres,
+depth in metres and the two discharges per unit width in m²/s, with x varying
+fastest. The roughness and drain curve are illustrative.
+
+Compare `volume_m3` with the accumulated `roof.outlet_m3_s` discharge.
+`below_spill_m3` is the portion below the lowest path to an exit. Here the
+central square can hold a litre below its millimetre-high sill. The depth
+and speed probes show where the rest is moving. Evaporation is excluded.
+
+### Steady heat flow through a wall section
+
+    frankensim --json system examples/system/steady/plane_section.json
+
+This separate `frankensim.system.plane-section.v1` example solves a steady
+boundary-value problem. It has no time steps or checkpoints. It reproduces
+the geometry of [ISO 10211 case 2](https://doc.comsol.com/6.4/doc/com.comsol.help.models.heat.thermal_bridge_2d_composite_structure/thermal_bridge_2d_composite_structure.html).
+Read `temperatures_k` at the nine named probes and `outward_w_m` for the
+heat leaving each exterior segment per metre of wall. The sum of the
+signed exterior flows should be close to zero. Use `--validate` to check
+the input and mesh budget before solving.
+
+### String and bridge
 
 Run the reduced string, bridge and body example with
 
@@ -72,6 +137,7 @@ save/resume commands work with `self_heating_damper.json` and
 | `spun_puck.json` | a 0.5 kg puck (`rigid_network`) sliding at 2 m/s and spinning at 100 rad/s on a 1 cm `hertz_patch` under 5 N, mapped from its force and torque ports; its heat warms the ice | the last step's force and moment against a quadrature of local Coulomb friction over the Hertz pressure to 1e-3; both below their pure-slide and pure-spin values; the lost kinetic energy equal to the ice's heat |
 | `bowed_mode.json` | one undamped 2 Hz mode of a string (`modal_structure`) rubbed by a bow (the interface's prescribed end) at 0.1 m/s through Coulomb friction (`friction_interface` reading the end of the string's flow): kinetic friction pushes the mode until it catches the bow, then it rides stuck | the closed forms: the catch at `sin w t1 = V w / Fk` and the heat of the slide; stuck, the position as the held effort gives it, `2 V tan(w s / 2) / w` per step of length `s` (2.2e-7 m past the continuous ride at 0.2 s, the held force's work on that gap booked as the interface's numerical loss); a 0.5 m/s bow, never caught, against the sliding solution |
 | `two_slabs.json` | two 30 mm steel-like slabs at 400 K and 300 K (`conduction_body`, fs-conduction's backward-Euler finite-element body on a 4 x 2 x 2 box grid) exchange heat through a 0.5 W/K wall at their facing ends | the energy across the wall against the one-dimensional plane-wall series, at second order on 4 and 8 cells |
+| [refrigerated_pan.json](refrigerated_pan.json) and [freezer_pan.json](freezer_pan.json) | One eighth of a 305 × 508 × 76 mm water pan with three insulated symmetry planes. Each exposed face exchanges heat with air at 10 W/(m² K) using its area mean. Keep the [water pack](../assemblies/packs/water-liquid-iapws-sr6-08.fsmcdpk) at its sibling path. | Check the three heat rates against area × film coefficient × temperature drop. Integrate the end-of-step rates over 200 s steps and compare with the octant's stored energy change. The [Observatory guide](../../apps/observatory/README.md) describes mesh sensitivity. No freezing or food safety prediction. |
 | `two_slabs_trace.json` | the same two slabs joined face to face by a `trace_contact`: each facing end is a trace (one temperature and one heat load for every vertex of the face) and the heat crosses at fs-conduction's interface points through 8e-4 m^2 K/W, which is declared in the scene and not measured (the 0.5 W/K wall over the 20 x 20 mm face) | the energy across the contact and the least and greatest temperature of each slab and each contact face against fs-conduction's own matching contact on one mesh, within 1e-9 J and 1e-9 K on 4 and 8 cells |
 | `two_slabs_mapped.json` | the same with the second slab meshed 3 x 3 across against 2 x 2, so the two faces do not match: `mapped` gives the budgets of fs-conduction's common refinement of the two faces; the 8e-4 m^2 K/W is again declared, not measured | the same quantities against fs-conduction's own non-matching contact on one mesh, within 1e-9 J and 1e-9 K on 4 and 8 cells |
 | `two_blocks_atkins.json` | two 30 x 20 x 20 mm blocks at 305 K and 290 K joined by a `trace_contact` whose resistance is read from a measured card: the bare 6061-T6 joint of Atkins (NASA, 1964; lathe-cut faces of 0.30 um RMS, in vacuum) at 313 kPa and 297.5 K, from the pack in `atkins1964/`. The blocks' conductivity (167 W/m K) and volumetric heat capacity (2.4192e6 J/m^3 K) are declared in the scene, not measured and not from a card, and nothing checks that the blocks are the card's two surfaces | the reported resistance against the table the source prints, at 313 kPa, at 1123 kPa and midway between 70 kPa and 313 kPa, within 1e-12; and the run against the same scene with the printed 3.1606e-4 m^2 K/W typed in, within 1e-9 J and 1e-9 K |
@@ -87,9 +153,17 @@ save/resume commands work with `self_heating_damper.json` and
 | `rlc_loop.json` | a `capacitor` of 1e-4 F charged to 1e-3 C rings down through a 0.01 H `inductor` and a 2 ohm `resistor`, whose heat warms 1 J/K of air | the midpoint rule for the same loop over 2000 steps: the current to 1e-9 of its peak scale and the charge to 1e-9 of the first charge; the energy the loop has lost, more than half of the first, is the air's heat to 1e-10 of the first energy (the same test as `torsion_pendulum.json`) |
 | `parallel_rlc.json` | a current source drives a capacitor, inductor and resistor in parallel; all Joule heat warms the case | independent coupled voltage/current equations, source work, electrical storage and heat |
 | `nonlinear_rlc.json` | the same topology with voltage-dependent capacitance and flux-dependent inductance, crossing both curves' knees | independent charge/flux differential equations, original constitutive energies and Joule heat |
+| [m19_discharge.json](m19_discharge.json) | A nonlinear coil discharges into 2 Ω. The resistor heats a 0.1 J/K case. | [Fourteen M19 points](../../docs/MATERIAL_DATA_INVENTORY.md#electrical-steel-and-magnet-conditions), independent integrals for elapsed time and magnetic energy, reversed current and support refusal in `apps/observatory/tests/system-runner.test.mjs`. |
+| [solder_reflow.json](solder_reflow.json) | Heat three 14 mg samples from 440 K at 0.25 W each. Compare SAC305 and two Sn63Pb37 solid heat capacities. | At each time the input energy determines the solid, two-phase or liquid state from the [heating charts](../../docs/MATERIAL_DATA_INVENTORY.md#solder-heating-comparison). |
+| [solder_solidification.json](solder_solidification.json) | Cool the three samples from 500 K on a shared block. The [14 mg data](../../docs/MATERIAL_DATA_INVENTORY.md#solder-solidification) give the latent heat released on cooling. | The block gains the samples' lost energy. The recorded heat through each link determines the sample temperature and remaining liquid fraction. |
+| [thermal_coupon.json](thermal_coupon.json) | A 30 mW heat input on one face of a 2 mm slab. [Sn63Pb37](../material-discovery/solder-sn63pb37-lloyd-1995.json) starts at 306.95 K, with conductivity and volume heat capacity held fixed. | The Observatory system test compares both face temperatures with the insulated-slab cosine series at three [measured states](../../docs/MATERIAL_DATA_INVENTORY.md#heat-flow-through-solid-and-liquid-sn63pb37) and checks the 0.09 J energy change. |
+| [steel_loss_calorimeter.json](steel_loss_calorimeter.json) | [50PN-470 sample loss](../material-discovery/steel-50pn470-kang-ahn-2026.json) at 0.6 T and 60 Hz heats an illustrative 0.5 J/K fixture connected to a 293.15 K bath. | `apps/observatory/tests/system-runner.test.mjs` checks each temperature against `ΔT = (P/G)(1 − exp(−Gt/C))` at 60 and 400 Hz and refuses the gap at 150 Hz. Constant measured watts, no feedback or inferred sample temperature. |
 | `battery_discharge.json` | a `battery` with a flat 12 V open-circuit curve (illustrative values, not a measured cell): 3600 C behind a 0.05 ohm series resistance and a 0.02 ohm / 100 F polarization pair on a 1 F bus, at 0.9 state of charge, discharging into a 1.93 ohm `resistor_branch` for 10 s, each resistance heating its own body | the stationary discharge in closed form at i = 12 V / 2 ohm: the remaining charge and state of charge, both capacitor charges, the polarization, bus and terminal voltages, the terminal current, the cell's two heat rates R i^2 and the three bodies' temperatures 300 K + R i^2 t / C, to 1e-9 of scale; the ledger closes to 1e-9 J (`a_flat_battery_holds_its_stationary_discharge_and_heats_each_body_by_its_resistance`) |
 | `transformer_coupled_loops.json` | a `kirchhoff_circuit` netlist: 10 V on port 0 across the primary of a 2:1 ideal transformer whose secondary drives a 1 ohm resistor and a 2 H inductor, coupled by a 1 H mutual inductance to a 3 H inductor closed through 0.5 ohm; each resistor heats a 40 J/K body | the midpoint rule for the two coupled loop currents, solved independently over 100 steps of 0.1 s: both flux linkages, the source current (the secondary's mean current over the ratio), the second loop's heat rate and both bodies' temperatures, to 1e-9 of scale; the ledger closes to 1e-9 J (`coupled_inductors_behind_a_transformer_follow_the_midpoint_rule`) |
 | `motor_drive_buck.json` | a `motor_drive` (illustrative values): a battery on a sloped open-circuit curve, 11 V empty to 12.6 V full, feeds through a lead a four-switch converter run as a synchronous buck at half duty (5 ms period, with the switches' output capacitances) and a motor whose rotor (0.4 kg m^2) and stator (0.8 kg m^2) are both free, from 30 and 2 rad/s, for 0.7 s; every heat port is held at 300 K | no torque acts on either shaft, so the two momenta sum to their start to 1e-12 while the drive turns the shafts apart; the reported speeds and relative speed are the momenta over the inertias to 1e-9; the ledger closes to 1e-9 J (`free_shafts_keep_their_momentum_through_a_switching_program`) |
+| `engine_one_cylinder.json` | one cylinder of a four-stroke engine (`engine_cylinder`, illustrative values for a 0.5 L spark-ignition cylinder: 86 mm by 86 mm, 10:1, 1.2 kJ of fuel heat a cycle) turns a 0.2 kg m^2 `inertia` against two `rotary_damper`s, its bearings and a generator, for 0.6 s; written with units (`frankensim.system.v1`). The burn is a Wiebe curve the file gives, not a computed flame. Change `compression_ratio` and run it again to see what it does to `last_cycle_efficiency`; `cylinder.volume_m3` and `cylinder.pressure_pa` of the samples are the pressure-volume loop | efficiency below the ideal `1 - r^(1 - gamma)` and rising from 6:1 to 10:1 in both models; other scenes in `tests/system_command/engine.rs` check the Otto and diesel formulas and fs-system's own engine. No measured engine is compared; species and emissions are not modelled |
+| `engine_methane_emissions.json` | the same cylinder burning methane, with 1 kJ of fuel heat a cycle: `closed_cycle.emissions` adds fs-gas's finite-rate GRI-Mech 3.0 NO and NO2 at the lean mixture whose burn releases that heat in the charge (an equivalence ratio between 0.55 and 1; the 1.2 kJ of the other example would be near stoichiometric once the charge warms), with one burned zone and with four. Change `burn_start` to see what spark timing does to `emissions.no_ppm` | the burn releases the declared heat at the mixture a hand calculation gives; a later spark gives less NO; NO stays above its equilibrium value where the exhaust opens; nitrogen atoms balance (`tests/system_command/engine.rs`). Ungraded: no measured engine map is compared; soot is not computed |
+| `synchronous_drive_gears.json` | a battery, a three-phase inverter and a synchronous motor under speed and current control (`synchronous_drive`, illustrative values) turn a 0.05 kg m^2 shaft and a brake through steel gears with 20 and 40 teeth (`gear_pair`, stiffness from the ISO 1996 method C card) for 3 s, on a rubber motor mount; written with units. Battery, power stage, motor, gearbox and brake each warm by the heat that goes into them. To try other gears, replace `pack` by the teeth, sizes and a `mesh_stiffness` of your own | output at half the motor's speed and twice its torque; the energy the battery and the other stores give up is the work and heat reported; `tests/system_command/synchronous_drive.rs` also doubles the ratio and holds the output still, which runs the motor into its 8 A limit. No measured motor is compared; resistances do not change as the parts warm |
 | `hydraulic_accumulator.json` | an `accumulator` of 1e-9 m^3/Pa holding 0.2 L (200 kPa) is fed 0.1 L/s by a `flow_source` and drains through a `hydraulic_resistor` of 1e9 Pa s/m^3 to a far end held at zero pressure; the resistor's heat warms 50 J/K of oil | the midpoint rule for `C p' = J - p / R` over 2000 steps: the pressure and the volume to 1e-9 of their size; the supplied work, the resistor's heat and the oil's stored heat to 1e-9; the store's volume and pressure, the drain's flow, heat rate and heat, the supply's energy and the oil's temperature equal, bit for bit, those of the electrical scene with the same values (`an_accumulator_drains_through_a_hydraulic_resistor_as_the_electrical_node_does`) |
 | `carreau_pipe.json` | a shear-thinning liquid (an illustrative Carreau-Yasuda law, no measured material) driven through a 5 mm pipe by 10 kPa; all of the viscous heat warms the liquid's 0.2 J/K, whose Arrhenius shift thins it, so the flow rises as it warms | the Rabinowitsch-Mooney integral of the same law at the temperature the pipe read, to 1e-7; supply work = pipe heat = the liquid's stored heat |
 | `geared_oscillator.json` | an ideal 2.5:1 transformer couples a mass to an anchored spring | reflected stiffness `ratio² × stiffness`, the midpoint oscillation phase and conserved energy |
@@ -107,6 +181,36 @@ save/resume commands work with `self_heating_damper.json` and
 | `glass_flywheel_hot.json` | the same disc in soda-lime silica glass (the NIST SRM 1826b card in `glass1826b/`, 2548.668 kg/m³ at 293.15 K), 1.60 kg, given `temperature_k` 373.15: the disc freely expanded by the card's 9.6e-6 /K over the 80 K rise, so its inertia about the axis grows by 0.154 % to 0.00802 kg m² while its mass stays put; 1 N m for 1 s spins it to 124.7 rad/s | the certificate's density; the strain 7.68e-4; mass bits equal to the cold disc's; the inertia scaled by (1 + strain)^2 and the volume by (1 + strain)^3; the spin of the expanded disc; refusals for a temperature on a state with no temperature coordinate, a negative temperature and a coefficient off its card (tests/system_command/solids.rs) |
 | `self_heating_damper.json` | the damped pair with all of its heat in 1 J/K of damper fluid, whose temperature thins the damper by an Arrhenius shift: the damping falls to 0.81 of its value as the fluid warms by 0.93 K | the exact recursion of the scheme (damping held over each step at the temperature the step began with) to 1e-11, and first-order convergence to the coupled differential equations |
 | `quarter_car.json` | a car body and wheel on a suspension spring and shock absorber, a tyre spring driven over a 30 mm bump; 70 % of the shock's heat warms it, the rest goes to the air | the ledger: road work = mechanical energy + heat, and the 70/30 split |
+
+## Compare engine-out NOx at two spark timings
+
+Run `frankensim system examples/system/engine_methane_nox.json`. Change
+`burn_start` from `-20 deg` to `-5 deg` and repeat. The prescribed speed
+is 2500 rpm. Compare the work per cycle and the one-zone and four-zone
+wet ppm at 140° past combustion TDC. Use `--json` before `system` for
+`elements[].emissions.trace` with crank angle, zone temperatures,
+finite-rate NO and NO₂, and equilibrium NO. A zero zone temperature marks
+gas that has yet to burn. This optional chemistry can take much longer
+than the shaft calculation.
+
+In `closed_cycle.emissions` set `fuel` to `methane` or `natural_gas`.
+Give natural gas a `composition` in mole fractions, for example
+`{"methane":0.935,"ethane":0.035,"propane":0.007,"nitrogen":0.015,"carbon_dioxide":0.008}`.
+Set `zones` from 2 to 12 and `egr_mass_fraction` from 0 to 0.35.
+Use a fuelled Wiebe burn, a wall temperature and at least one full
+four-stroke cycle. The comparison takes the observed charge temperature
+and last cycle's mean shaft speed. A stated `equivalence_ratio` from
+0.55 to 1.55 gives the gas model its own energy. `fuel_energy_per_cycle`
+still drives the shaft. To infer the lean mixture from that heat instead,
+omit `equivalence_ratio` as in `engine_methane_emissions.json`.
+
+The example also supplies `closed_cycle.pt_rh_temperature`. Try 350 K
+and 750 K with `equivalence_ratio` set to 1.05. Compare `emissions.nox_ppm`
+and `emissions.outlet_nox_ppm` before and after the fitted Pt-Rh catalyst.
+Its conversion uses the multi-zone inlet. The temperature stays fixed.
+Omit `pt_rh_temperature` to report only the engine. These results are
+ungraded. The model does not compute soot, catalyst warm-up or a measured
+tailpipe rating.
 
 ## Dry friction and prescribed motion
 
@@ -184,6 +288,16 @@ moves. The interface turns that motion's work into heat on its `heat`
 port, joined to the pad as a heater would be, and reports the traction
 from its signal output `traction`. The work is the interface's own
 account, so the ledger closes with the pad's heat and the wall's.
+
+[`sliding_work.json`](sliding_work.json) holds a ring and block at 120 N
+and 0.5 m/s for an illustrative ten seconds of steady sliding. The
+[dry interface](../../data/matdb/seed-v1/kowalski-2025-engjl250-gbz12-bronze-dry-interface/interface.tsv)
+gives μ = 0.186 at the end of a 1,200 s test. The friction force is
+22.32 N. Multiplying by 5 m gives 111.6 J, enough to raise the ideal
+20 J/K receiver by 5.58 K. Neither the heat capacity nor its starting
+temperature is a measurement of the test fixture. The Coulomb law needs
+a static coefficient, set equal to the kinetic value here. Nonzero imposed
+slip never calls on it. This example predicts no breakaway threshold.
 
 `spun_puck.json` rubs a rigid body on a `hertz_patch`: one circular patch
 whose slip and spin friction fs-tribo solves together. Its `wrench` port

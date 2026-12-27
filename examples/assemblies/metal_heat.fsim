@@ -1,0 +1,46 @@
+(assembly "metal_heat"
+  (version 1) (units "SI") (seed 0x090a)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 300K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1s :dt 0.01s :sample-rate 100Hz)
+  ;; Five independent 10 mm cubes. Hold the end faces 1 K apart.
+  ;; Evaluate each reference conductivity at the midpoint, with no contact loss.
+  (part "titanium" :kind solid :geometry (box 0.01m 0.01m 0.01m)
+    :material "titanium-ti6al4v-mil-hdbk-5j" :query-at (temperature 300K)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "ti_hot" :part "titanium" :port "a" :history (constant 300.5K))
+  (source "ti_cold" :part "titanium" :port "b" :history (constant 299.5K))
+  (probe "titanium_heat_rate" :kind field-quantity :target "titanium"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "magnesium" :kind solid :geometry (box 0.01m 0.01m 0.01m)
+    :material "magnesium-az31b-mil-hdbk-5j" :query-at (temperature 300K)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "mg_hot" :part "magnesium" :port "a" :history (constant 300.5K))
+  (source "mg_cold" :part "magnesium" :port "b" :history (constant 299.5K))
+  (probe "magnesium_heat_rate" :kind field-quantity :target "magnesium"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "tungsten" :kind solid :geometry (box 0.01m 0.01m 0.01m)
+    :material "tungsten-pure-ho-1972" :query-at (temperature 300K)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "w_hot" :part "tungsten" :port "a" :history (constant 300.5K))
+  (source "w_cold" :part "tungsten" :port "b" :history (constant 299.5K))
+  (probe "tungsten_heat_rate" :kind field-quantity :target "tungsten"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "silver" :kind solid :geometry (box 0.01m 0.01m 0.01m)
+    :material "silver-pure-ho-1972" :query-at (temperature 300K)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "ag_hot" :part "silver" :port "a" :history (constant 300.5K))
+  (source "ag_cold" :part "silver" :port "b" :history (constant 299.5K))
+  (probe "silver_heat_rate" :kind field-quantity :target "silver"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "gold" :kind solid :geometry (box 0.01m 0.01m 0.01m)
+    :material "gold-pure-ho-1972" :query-at (temperature 300K)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "au_hot" :part "gold" :port "a" :history (constant 300.5K))
+  (source "au_cold" :part "gold" :port "b" :history (constant 299.5K))
+  (probe "gold_heat_rate" :kind field-quantity :target "gold"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+)

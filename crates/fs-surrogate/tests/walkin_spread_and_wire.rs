@@ -23,9 +23,10 @@ use fs_surrogate::quantized::{
     validate_archetype_id,
 };
 use fs_surrogate::walkin_spread::{
-    FDA_BOX_AIR_MAX_DECIDEGF, FDA_STAGE1_MAX_MIN, FDA_STAGE2_MAX_MIN, WALKIN_STAGE1_ARCHETYPE_ID,
-    compile_walkin_stage1_pack, optimize_walkin_cooling_spread, walkin_stage1_physics_oracle,
-    walkin_validity_domain,
+    FDA_BOX_AIR_MAX_DECIDEGF, FDA_STAGE1_MAX_MIN, FDA_STAGE2_MAX_MIN, StageTime,
+    WALKIN_STAGE1_ARCHETYPE_ID, WalkInKitchen, WalkInRoom, assess_walkin_wave,
+    compile_walkin_stage1_pack, optimize_walkin_cooling_spread, walkin_stage1_physics,
+    walkin_stage1_physics_oracle, walkin_validity_domain,
 };
 
 const WINDOW_UTC: &str = "2026-11-23T00:00:00Z";
@@ -328,7 +329,7 @@ fn canonical_json_and_binary_fssurpk_exact_roundtrip_bit_identical_digest_and_ta
     ));
 
     // Expired query fails closed -> Escalate!
-    let valid_query = [8, 20, 1_200, 6, 12_000];
+    let valid_query = [8, 20, 1_400, 6, 12_000];
     let generous = [100, 100, 100, 5_000];
     assert!(matches!(
         rect_pack
@@ -449,8 +450,18 @@ fn law_v_l16_oem_denylist_and_archetype_regex_enforced_in_json_and_binary() {
     }
 }
 
+// The denominator includes every draw. A missing answer makes no interval
+// claim. A finite answer against censored truth always counts as a miss.
+fn covers_reported(pred: &[i64], truth: &[i64], widths: &[i64]) -> bool {
+    (0..4).all(|i| {
+        let stage = i == 1 || i == 2;
+        (stage && pred[i] < 0)
+            || ((!stage || truth[i] >= 0) && pred[i].abs_diff(truth[i]) <= widths[i] as u64)
+    })
+}
+
 #[test]
-fn walkin_25_pan_stage1_btu_wall_caught_vs_fldt_stub_and_t1_t0_spread_mitigated() {
+fn walkin_25_pan_stage1_btu_wall_and_single_portion_screen() {
     let domain = walkin_validity_domain().unwrap();
     let held_out_x = generate_calibration_iid(&domain, 400, 0x7777_8888, 5).unwrap();
     let held_out_y: Vec<Vec<i64>> = held_out_x
@@ -478,7 +489,7 @@ fn walkin_25_pan_stage1_btu_wall_caught_vs_fldt_stub_and_t1_t0_spread_mitigated(
             .zip(&held_out_y)
             .filter(|(x, truth)| {
                 let pred = pack.evaluator.evaluate_i64(&pack.domain, x).unwrap();
-                pack.band.covers_joint(&pred, truth)
+                covers_reported(&pred, truth, &pack.band.half_widths)
             })
             .count();
         let emp = (hits as f64) / (held_out_x.len() as f64);
@@ -491,7 +502,7 @@ fn walkin_25_pan_stage1_btu_wall_caught_vs_fldt_stub_and_t1_t0_spread_mitigated(
         // 25-pan 4" hot load @ 140 F entering a 12,000 Btu/hr walk-in (8 min/hr door traffic):
         //   1) FLDT linear 6-hour stub FALSELY reports SAFE (~11,295 <= 12,000 Btu/hr)!
         //   2) Compiled physics surrogate CATCHES the Stage-1 BTU Wall (> 41 F air excursion + Stage-1 > 120 m)!
-        //   3) T-1/T-0 spread + 2" pan optimizer produces a conformal-certified safe schedule!
+        //   3) A smaller isolated load can pass the screen at the same entry and traffic.
         let report = optimize_walkin_cooling_spread(
             &pack,
             25,
@@ -508,33 +519,32 @@ fn walkin_25_pan_stage1_btu_wall_caught_vs_fldt_stub_and_t1_t0_spread_mitigated(
             report.naive_fldt_stub.avg_6hr_load_btu_hr
         );
         assert!(
-            !report.naive_surrogate.conformal_fda_compliant,
+            !report.naive_surrogate.within_screen(),
             "compiled physics surrogate MUST flag 25-pan Stage-1 BTU Wall violation"
         );
         assert!(
-            report.naive_surrogate.outputs[0] > FDA_BOX_AIR_MAX_DECIDEGF,
+            report.naive_surrogate.peak_air_decidegf > FDA_BOX_AIR_MAX_DECIDEGF,
             "naive 25-pan peak box air {} DecidegF must exceed 410 DecidegF (41 F)",
-            report.naive_surrogate.outputs[0]
+            report.naive_surrogate.peak_air_decidegf
         );
         assert!(
-            report.naive_surrogate.outputs[1] > FDA_STAGE1_MAX_MIN,
-            "naive 25-pan 4-inch Stage-1 cooling {} min must exceed 120 min FDA limit",
-            report.naive_surrogate.outputs[1]
+            report.naive_surrogate.stages[0].minutes().unwrap() > FDA_STAGE1_MAX_MIN,
+            "{:?}",
+            report.naive_surrogate
         );
-
-        let schedule = report
-            .optimized
-            .expect("T-1/T-0 spread optimizer must find a conformal-certified safe schedule");
-        assert!(schedule.t1_waves >= 1 && schedule.t0_waves >= 1);
-        assert_eq!(schedule.pan_depth_tenths_in, 20); // switches to shallow 2" pans!
-        assert!(schedule.worst_wave.conformal_fda_compliant);
-        assert!(
-            schedule.worst_wave.upper_bounds[0] <= FDA_BOX_AIR_MAX_DECIDEGF,
-            "optimized peak air upper bound {} DecidegF exceeds 410 DecidegF",
-            schedule.worst_wave.upper_bounds[0]
+        assert_eq!(report.naive_surrogate.stages[1].minutes(), None);
+        let portion = report.candidate.expect("one conditional load");
+        assert!(portion.portions > 1);
+        let wave = portion.wave;
+        assert_eq!(&wave.query[1..], &[20, 1_400, 8, 12_000]);
+        assert_eq!(
+            wave.query[0],
+            (50 + portion.portions - 1) / portion.portions
         );
-        assert!(schedule.worst_wave.upper_bounds[1] <= FDA_STAGE1_MAX_MIN);
-        assert!(schedule.worst_wave.upper_bounds[2] <= FDA_STAGE2_MAX_MIN);
+        assert!(wave.within_screen());
+        assert!(wave.peak_upper_decidegf() <= FDA_BOX_AIR_MAX_DECIDEGF);
+        assert!(wave.stages[0].minutes().unwrap() + wave.half_widths[1] <= FDA_STAGE1_MAX_MIN);
+        assert!(wave.stages[1].minutes().unwrap() + wave.half_widths[2] <= FDA_STAGE2_MAX_MIN);
     }
 
     // Planted negatives:
@@ -572,6 +582,295 @@ fn walkin_25_pan_stage1_btu_wall_caught_vs_fldt_stub_and_t1_t0_spread_mitigated(
             .unwrap(),
         QuantizedDecision::Escalate { .. }
     ));
+}
+
+#[test]
+fn walkin_missing_crossings_survive_both_wires_and_only_active_corners_count() {
+    let pack =
+        compile_walkin_stage1_pack(MERKLE_ROOT_SAMPLE, WINDOW_UTC, EXPIRY_UTC, 150, 50_000, 42)
+            .unwrap();
+    let incomplete = [18, 40, 1_650, 18, 9_000];
+    assert!(optimize_walkin_cooling_spread(&pack, 18, i64::MIN, 18, 9_000, None).is_err());
+    // Direct 15-second integration has crossed 135 F but never 70 F.
+    assert_eq!(
+        walkin_stage1_physics_oracle(&incomplete).unwrap(),
+        [780, -2, -1, 18479]
+    );
+    let adjacent = [12, 40, 1_650, 18, 9_000];
+    let truth = walkin_stage1_physics_oracle(&adjacent).unwrap();
+    assert!(truth[1] > 0 && truth[2] == -2);
+    let entry = |f| walkin_stage1_physics_oracle(&[6, 20, f, 10, 12_000]).unwrap();
+    assert!(entry(1350)[1] > 0);
+    assert_eq!(entry(1349)[1], StageTime::Unresolved.encode());
+    assert!(entry(700)[2] > 0);
+    assert_eq!(&entry(410)[1..3], &[-3, -3]);
+    for reopened in [
+        FldtSurrogatePackV1::from_binary(&pack.to_binary().unwrap()).unwrap(),
+        FldtSurrogatePackV1::from_canonical_json(&pack.to_canonical_json().unwrap()).unwrap(),
+    ] {
+        let wave = |q| assess_walkin_wave(&reopened, q, Some(WINDOW_UTC)).unwrap();
+        let ordinary = wave([12, 20, 1_400, 10, 12_000]);
+        assert!(ordinary.stages.iter().all(|s| s.minutes().is_some()));
+        let missed = wave(incomplete);
+        assert_eq!(
+            missed.stages,
+            [StageTime::Unfinished, StageTime::NotStarted]
+        );
+        assert_eq!(missed.peak_load_btu_hr, 18_479);
+        assert!(!missed.within_screen());
+        assert!(
+            matches!(reopened.query(&incomplete, &[i64::MAX; 4]).unwrap(),
+            QuantizedDecision::Escalate { reason } if reason.contains("not-started"))
+        );
+        assert_eq!(
+            wave(adjacent).stages,
+            [StageTime::Elapsed(truth[1]), StageTime::Unfinished]
+        );
+        assert_eq!(
+            wave([13, 40, 1_650, 18, 9_000]).stages,
+            [StageTime::Unresolved; 2]
+        );
+        assert!(
+            assess_walkin_wave(&reopened, ordinary.query, Some("2026-12-24T00:00:00Z")).is_err()
+        );
+        let prior_unknown =
+            optimize_walkin_cooling_spread(&reopened, 6, 1_300, 10, 12_000, None).unwrap();
+        assert!(prior_unknown.candidate.is_none(), "missing pre-entry time");
+        let prior = wave([6, 20, 1_150, 10, 12_000]);
+        assert_eq!(prior.stages[0], StageTime::Unresolved);
+        assert_eq!(prior.stages[1].minutes(), Some(entry(1150)[2]));
+    }
+    // Extending a date in memory cannot make an expired calibration usable.
+    let mut stale = pack.clone();
+    stale.header.calibration_expiry_utc = "2027-12-23T00:00:00Z".into();
+    let later = Some("2026-12-24T00:00:00Z");
+    assert!(matches!(
+        assess_walkin_wave(&stale, [12, 20, 1_400, 10, 12_000], later),
+        Err(QuantizedError::DigestMismatch)
+    ));
+    assert!(matches!(
+        optimize_walkin_cooling_spread(&stale, 12, 1_400, 10, 12_000, later),
+        Err(QuantizedError::DigestMismatch)
+    ));
+    // Entry is read by position and times are in whole minutes.
+    let reseal = |header| {
+        FldtSurrogatePackV1::seal(
+            header,
+            pack.domain.clone(),
+            pack.evaluator.clone(),
+            pack.band.clone(),
+        )
+    };
+    let mut swapped = pack.header.clone();
+    swapped.inputs.swap(2, 3);
+    assert!(matches!(
+        reseal(swapped),
+        Err(QuantizedError::InvalidHeader(_))
+    ));
+    let mut wrong = pack.header.clone();
+    wrong.outputs[1].unit = FldtUnit::Ms;
+    assert!(matches!(
+        reseal(wrong),
+        Err(QuantizedError::InvalidHeader(_))
+    ));
+    // Old encodings used the horizon as a crossing and subtracted it
+    // twice. Even a valid digest must not turn that zero into elapsed time.
+    let mut header = pack.header;
+    header.outputs[1].name = "stage1_135_to_70_min".into();
+    header.outputs[2].name = "stage2_70_to_41_min".into();
+    let QuantizedEvaluator::Rectilinear(grid) = pack.evaluator else {
+        unreachable!()
+    };
+    let mut values = grid.values().to_vec();
+    for row in values.chunks_exact_mut(4) {
+        if row[1] < 0 {
+            row[1] = 417;
+            row[2] = 0;
+        }
+    }
+    let grid = RectilinearLookupEvaluator::new(grid.axes().to_vec(), 4, values).unwrap();
+    let old = FldtSurrogatePackV1::seal(
+        header,
+        pack.domain,
+        QuantizedEvaluator::Rectilinear(grid),
+        pack.band,
+    )
+    .unwrap();
+    assert!(matches!(
+        old.query(&incomplete, &[i64::MAX; 4]).unwrap(),
+        QuantizedDecision::Escalate { .. }
+    ));
+    assert_eq!(
+        assess_walkin_wave(&old, incomplete, None).unwrap().stages,
+        [StageTime::Unresolved; 2]
+    );
+    // Same table bytes, but an unsealed grid would mix the old zeros into
+    // neighboring times. Replacing the evaluator must invalidate the pack.
+    let mut unbound = old;
+    let QuantizedEvaluator::Rectilinear(grid) = &unbound.evaluator else {
+        unreachable!()
+    };
+    let raw =
+        RectilinearLookupEvaluator::new(grid.axes().to_vec(), 4, grid.values().to_vec()).unwrap();
+    unbound.evaluator = QuantizedEvaluator::Rectilinear(raw);
+    assert!(!unbound.verify_integrity());
+    assert!(matches!(
+        unbound
+            .query_preverified_at_utc(&incomplete, &[i64::MAX; 4], None)
+            .unwrap(),
+        QuantizedDecision::Escalate { .. }
+    ));
+}
+
+/// 25 pans at 140 F, 8 min/h of open door, 12,000 Btu/h rated, nothing measured.
+fn lunch_kitchen() -> WalkInKitchen {
+    WalkInKitchen {
+        pans_4in: 25,
+        entry_decidegf: 1_400,
+        door_open_min_per_hr: 8,
+        evap_capacity_btu_hr: 12_000,
+        room: WalkInRoom::REFERENCE,
+        room_std: WalkInRoom {
+            envelope_ua_w_per_k: 0.0,
+            door_discharge_coefficient: 0.0,
+            evaporator_capacity_fraction: 0.0,
+        },
+    }
+}
+
+fn pack_of(kitchen: &WalkInKitchen) -> FldtSurrogatePackV1 {
+    kitchen
+        .compile_pack(
+            WALKIN_STAGE1_ARCHETYPE_ID,
+            MERKLE_ROOT_SAMPLE,
+            WINDOW_UTC,
+            EXPIRY_UTC,
+            false,
+            200,
+            100_000,
+            42,
+        )
+        .expect("pack")
+}
+
+#[test]
+fn the_error_bars_belong_to_the_kitchen_the_pack_is_compiled_for() {
+    let lunch = lunch_kitchen();
+    let bars = |k: &WalkInKitchen| pack_of(k).band.half_widths;
+    let few_pans = WalkInKitchen {
+        pans_4in: 6,
+        ..lunch.clone()
+    };
+    let hot = WalkInKitchen {
+        entry_decidegf: 1_650,
+        ..lunch.clone()
+    };
+    println!(
+        "bars {:?} {:?} {:?}",
+        bars(&lunch),
+        bars(&few_pans),
+        bars(&hot)
+    );
+    assert_ne!(bars(&lunch), bars(&few_pans));
+    assert_ne!(bars(&lunch), bars(&hot));
+
+    // They hold: of 400 questions of its own, the kitchen's 90 % bars miss about one in ten, and
+    // they are narrower than the bars of a pack for every kitchen.
+    for kitchen in [&lunch, &few_pans, &hot] {
+        let pack = pack_of(kitchen);
+        let questions = generate_calibration_iid(&pack.domain, 400, 0x7777_8888, 5).unwrap();
+        let held = questions
+            .iter()
+            .filter(|x| {
+                let says = pack.evaluator.evaluate_i64(&pack.domain, x).unwrap();
+                covers_reported(
+                    &says,
+                    &walkin_stage1_physics(x, &kitchen.room).unwrap(),
+                    &pack.band.half_widths,
+                )
+            })
+            .count();
+        println!("held {held} of 400, bars {:?}", pack.band.half_widths);
+        assert!(held >= 348, "{held} of 400");
+    }
+    let general =
+        compile_walkin_stage1_pack(MERKLE_ROOT_SAMPLE, WINDOW_UTC, EXPIRY_UTC, 200, 100_000, 42)
+            .unwrap();
+    assert!(bars(&lunch)[0] < general.band.half_widths[0]);
+
+    // A question another kitchen would ask is not answered.
+    let bigger_unit = pack_of(&lunch).query(&[25, 40, 1_400, 8, 15_000], &[i64::MAX; 4]);
+    assert!(matches!(
+        bigger_unit.unwrap(),
+        QuantizedDecision::Escalate { .. }
+    ));
+}
+
+#[test]
+fn a_measured_room_changes_the_answer_once_and_a_poor_measurement_widens_the_bars() {
+    let lunch = lunch_kitchen();
+    let load = [25, 40, 1_400, 8, 12_000];
+    let reference = walkin_stage1_physics(&load, &WalkInRoom::REFERENCE).unwrap();
+    assert_eq!(reference, walkin_stage1_physics_oracle(&load).unwrap());
+
+    // 20 % of the capacity gone is a unit rated 20 % smaller, not one smaller still.
+    let tired = WalkInRoom {
+        evaporator_capacity_fraction: 0.8,
+        ..WalkInRoom::REFERENCE
+    };
+    let mut smaller_unit = load;
+    smaller_unit[4] = 9_600;
+    assert_eq!(
+        walkin_stage1_physics(&load, &tired).unwrap(),
+        walkin_stage1_physics_oracle(&smaller_unit).unwrap()
+    );
+
+    // An envelope that leaks 10 W/K more adds 10 W for each kelvin between kitchen and room: 41 F
+    // apart when the load comes in, 777 Btu/h.
+    let leaky = WalkInRoom {
+        envelope_ua_w_per_k: 38.0,
+        ..WalkInRoom::REFERENCE
+    };
+    let more = walkin_stage1_physics(&load, &leaky).unwrap();
+    assert!(
+        (more[3] - reference[3] - 777).abs() <= 1,
+        "{more:?} {reference:?}"
+    );
+    assert!(more[0] > reference[0]);
+
+    // A doorway that lets half as much air through is half the open time.
+    let calm = WalkInRoom {
+        door_discharge_coefficient: 0.663 / 2.0,
+        ..WalkInRoom::REFERENCE
+    };
+    let mut half_open = load;
+    half_open[3] = 4;
+    assert_eq!(
+        walkin_stage1_physics(&load, &calm).unwrap(),
+        walkin_stage1_physics_oracle(&half_open).unwrap()
+    );
+
+    let sure = pack_of(&lunch).band.half_widths;
+    let unsure = pack_of(&WalkInKitchen {
+        room_std: WalkInRoom {
+            evaporator_capacity_fraction: 0.1,
+            ..lunch.room_std
+        },
+        ..lunch.clone()
+    })
+    .band
+    .half_widths;
+    println!("bars {sure:?}, with the capacity known to 10 % {unsure:?}");
+    assert!(unsure[0] > 2 * sure[0]);
+
+    let broken = WalkInKitchen {
+        room: WalkInRoom {
+            evaporator_capacity_fraction: 0.0,
+            ..WalkInRoom::REFERENCE
+        },
+        ..lunch
+    };
+    assert!(broken.domain().is_err());
 }
 
 #[test]

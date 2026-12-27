@@ -1,0 +1,15 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 300,
+  "step_s": 0.5,
+  "sample_every_s": 1,
+  "elements": {
+    "fixture": {"kind": "heat_capacity", "capacity_j_k": 0.5, "temperature_k": 293.15},
+    "sample": {"kind": "heater", "power_w": 0.0009876},
+    "link": {"kind": "conductance", "conductance_w_k": 0.002}
+  },
+  "connections": [
+    {"join": ["fixture.heat", "sample.heat", "link.a"]},
+    {"prescribe": "link.b", "temperature_k": 293.15}
+  ]
+}

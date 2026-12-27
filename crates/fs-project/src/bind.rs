@@ -30,10 +30,11 @@ use fs_matdb::{
     MaterialAnswer, MaterialCard, PropertySupportError, PropertyUsageReceipt, QueryPoint,
     SelectionPolicy, UncertaintyModel,
 };
-use fs_qty::Dims;
+use fs_qty::{Dims, QtyAny};
 use fs_regime::RegimeAuditCard;
 use fs_scenario::Violation;
 
+use crate::material_query::{conditions_text, material_query};
 use crate::spec::{EntityDecl, ProjectSpec, dims, is_canonical_binding_text};
 
 /// Canonical matdb property name for bulk thermal conductivity, aligned
@@ -222,6 +223,9 @@ pub struct ResolvedBinding {
     /// Material rows have no value here because their manufactured state is
     /// already the card identity.
     pub declared_interface_state: Option<String>,
+    /// The conditions besides temperature the project stated for a material
+    /// card. Empty for a card that asks for none, and for an interface.
+    pub conditions: Vec<(String, QtyAny)>,
     /// Low endpoint (K) of the range the properties were resolved over.
     pub range_lo: f64,
     /// High endpoint (K) of the range the properties were resolved over.
@@ -307,9 +311,14 @@ impl MaterialResolution {
         for binding in &self.bindings {
             for property in &binding.properties {
                 let pin = binding.pinned_claim.as_deref().unwrap_or("-");
+                let conditions = if binding.conditions.is_empty() {
+                    String::new()
+                } else {
+                    format!(" at {}", conditions_text(&binding.conditions))
+                };
                 let _ = writeln!(
                     out,
-                    "{} | card {} ({}) | source {} | interface-state {} | range [{}, {}] K | pin {} | {} = [{}, {}] {} | uncertainty {} | claim {} from {} ({}) | regime-card {}@{} | receipts {},{}",
+                    "{} | card {} ({}) | source {} | interface-state {} | range [{}, {}] K{conditions} | pin {} | {} = [{}, {}] {} | uncertainty {} | claim {} from {} ({}) | regime-card {}@{} | receipts {},{}",
                     binding.target.describe(),
                     binding.card,
                     binding.card_identity,
@@ -674,6 +683,7 @@ fn resolve_material_bindings(
             binding.card.clone(),
             binding.source.clone(),
             None,
+            &binding.query_at,
             &range,
             pin,
             &requirements.temperature_axis,
@@ -812,6 +822,7 @@ fn resolve_interface_bindings(
             binding.card.clone(),
             binding.source.clone(),
             Some(&binding.state),
+            &[],
             &range,
             pin,
             &requirements.temperature_axis,
@@ -891,6 +902,7 @@ fn resolve_card_properties(
     card_hex: String,
     declared_source: String,
     declared_interface_state: Option<&crate::spec::InterfaceState>,
+    conditions: &[(String, QtyAny)],
     range: &RequiredRange,
     pin: Option<ClaimId>,
     axis: &str,
@@ -920,6 +932,7 @@ fn resolve_card_properties(
             axis,
             property,
             declared_interface_state,
+            conditions,
         ) {
             Some(row) => resolved.push(row),
             None => clean = false,
@@ -933,6 +946,7 @@ fn resolve_card_properties(
             declared_source,
             declared_interface_state: declared_interface_state
                 .map(crate::spec::InterfaceState::render),
+            conditions: conditions.to_vec(),
             range_lo: range.lo,
             range_hi: range.hi,
             pinned_claim: pin.map(|claim| claim.0.to_hex()),
@@ -941,6 +955,7 @@ fn resolve_card_properties(
     }
 }
 
+#[allow(clippy::too_many_arguments)] // one call site; the binding row again
 fn resolve_property(
     resolution: &mut MaterialResolution,
     target: &BindingTarget,
@@ -951,12 +966,13 @@ fn resolve_property(
     axis: &str,
     property: &RequiredProperty,
     state: Option<&crate::spec::InterfaceState>,
+    conditions: &[(String, QtyAny)],
 ) -> Option<ResolvedProperty> {
     let EnvelopeAnswer {
         lower: low,
         upper: high,
     } = query_range(
-        resolution, target, claims, axis, range, pin, property, state,
+        resolution, target, claims, axis, range, pin, property, state, conditions,
     )?;
     let sample = &low.evidence.value;
     if sample.dims != property.dims {
@@ -1029,6 +1045,7 @@ fn resolve_property(
     })
 }
 
+#[allow(clippy::too_many_arguments)] // one call site; the binding row again
 fn query_range(
     resolution: &mut MaterialResolution,
     target: &BindingTarget,
@@ -1038,12 +1055,34 @@ fn query_range(
     pin: Option<ClaimId>,
     property: &RequiredProperty,
     state: Option<&crate::spec::InterfaceState>,
+    conditions: &[(String, QtyAny)],
 ) -> Option<EnvelopeAnswer> {
-    let corners = QueryPoint::new().with(axis, range.lo).and_then(|lower| {
-        QueryPoint::new()
-            .with(axis, range.hi)
-            .map(|upper| (lower, upper))
-    });
+    let query = match state {
+        Some(_) => None,
+        None => {
+            match material_query(
+                &target.describe(),
+                claims,
+                &property.property,
+                pin,
+                conditions,
+            ) {
+                Ok(query) => query,
+                Err(refusal) => {
+                    resolution.violations.push(refusal);
+                    return None;
+                }
+            }
+        }
+    };
+    let axis = query
+        .as_ref()
+        .map_or(axis, |query| query.temperature_axis.as_str());
+    let point = |kelvin| match &query {
+        Some(query) => query.at(kelvin),
+        None => QueryPoint::new().with(axis, kelvin),
+    };
+    let corners = point(range.lo).and_then(|lower| Ok((lower, point(range.hi)?)));
     let (lower, upper) = match corners {
         Ok(corners) => corners,
         Err(error) => {
@@ -1072,7 +1111,10 @@ fn query_range(
             range.hi,
             selection,
         ),
-        None => claims.query_envelope(&property.property, &lower, &upper, selection),
+        None => match &query {
+            Some(query) => claims.query_envelope_typed(&query.key, &lower, &upper, selection),
+            None => claims.query_envelope(&property.property, &lower, &upper, selection),
+        },
     };
     match answer {
         Ok(answer) => Some(answer),

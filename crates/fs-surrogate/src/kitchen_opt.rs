@@ -1931,7 +1931,12 @@ pub fn qsr_validity_domain() -> Result<IntegerBoxDomain, QuantizedError> {
 /// Default per-target `L_inf` normalization scales for QSR conformal calibration.
 pub const QSR_CONFORMAL_SCALES: [i64; 6] = [10, 10, 15, 5, 8, 8];
 
-/// First-principles QSR Peak-Rush & UHC physics oracle (`KM2.2`/`KM1.1`/`KM2.3`):
+/// What every result of the quick-service what-if must say: [`qsr_peak_rush_physics_oracle`] is made up.
+pub const QSR_WHATIF_DEMONSTRATION: &str =
+    "Demonstration with built-in numbers, not advice for your kitchen.";
+
+/// Made-up smooth curves standing in for a quick-service lunch rush. The coefficients were typed in; none comes
+/// from a measurement or a solved model, so nothing built on them says how a real line behaves. They have:
 /// - Multi-vat deep-fryer frozen-load oil slump & recovery time `[s]`,
 /// - Flat-top/clamshell griddle frozen-patty platen recovery time `[s]`,
 /// - Conveyor-oven deck droop (`oven_residence_s`) + explicitly separated `cut_box_dwell_s` `[s]`,
@@ -2151,6 +2156,8 @@ impl QsrWhatIfProjection {
             self.is_commitment
         );
         push_escaped_json_str(&mut out, &self.haccp_disclaimer);
+        out.push_str(",\"demonstration\":");
+        push_escaped_json_str(&mut out, QSR_WHATIF_DEMONSTRATION);
         let _ = write!(
             out,
             ",\"fryer_recovery_s\":{},\"griddle_recovery_s\":{},\"conveyor_oven_to_ready_s\":{},\"conveyor_oven_residence_s\":{},\"conveyor_cut_box_dwell_s\":{},\"uhc_sog_out_min\":{},\"uhc_drop_135f_min\":{},\"uhc_effective_hold_min\":{},\"overnight_walkin_drift_decidegf\":{},\"half_widths\":[{},{},{},{},{},{}]}}",

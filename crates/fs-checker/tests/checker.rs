@@ -334,6 +334,52 @@ fn cli_never_replaces_an_expected_root() {
     }
 }
 
+/// A package that somebody changed and gave a new root agrees with itself. Without the sender's root the program says so
+/// and does not call it unchanged; with that root it refuses the package.
+#[cfg(unix)]
+#[test]
+fn cli_does_not_call_a_rewritten_package_unchanged() {
+    use std::io::{Write, pipe};
+    use std::process::Command;
+
+    let sent = EvidencePackage::new(prov()).with_claim(estimated("c1"));
+    let forged = EvidencePackage::new(prov()).with_claim(estimated("c2"));
+    let root = package_root(&sent).to_hex();
+    let run = |package: &EvidencePackage, more: &[&str]| {
+        let (reader, mut writer) = pipe().expect("package pipe");
+        writer.write_all(package_json(package).as_bytes()).unwrap();
+        drop(writer);
+        let out = Command::new(env!("CARGO_BIN_EXE_fs-checker"))
+            .arg("/dev/stdin")
+            .args(more)
+            .stdin(reader)
+            .output()
+            .expect("run the standalone checker");
+        (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    };
+
+    let (code, words) = run(&forged, &[]);
+    assert_eq!(code, Some(0), "{words}");
+    assert!(words.starts_with("verdict=pass\n"), "{words}");
+    assert!(words.contains("can also write a new root"), "{words}");
+    assert!(!words.contains("unchanged"), "{words}");
+    let (code, words) = run(&forged, &["--expected-root", &root]);
+    assert_eq!(code, Some(4), "{words}");
+    assert!(words.starts_with("verdict=fail\n"), "{words}");
+    let (code, words) = run(&sent, &["--expected-root", &root]);
+    assert_eq!(code, Some(0), "{words}");
+    assert!(
+        words.contains("with the root that you gave, unchanged"),
+        "{words}"
+    );
+    let (code, data) = run(&sent, &["--json"]);
+    assert_eq!(code, Some(0), "{data}");
+    assert!(
+        data.starts_with("{\"breakdown\":{\"estimated\":1,"),
+        "{data}"
+    );
+}
+
 #[test]
 fn content_address_mismatch_catches_provenance_tamper() {
     let pkg = EvidencePackage::new(prov()).with_claim(estimated("c1"));

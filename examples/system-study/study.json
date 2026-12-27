@@ -1,0 +1,15 @@
+{
+  "schema": "frankensim.system-study.v1",
+  "scene": "wall.json",
+  "method": "sobol",
+  "seed": 731,
+  "samples": 128,
+  "replicates": 4,
+  "wall_s": 120,
+  "inputs": [
+    {"name": "insulation", "path": ["materials", "foam", "conductivity_w_m_k"], "uniform": [0.03, 0.05], "unit": "W/(m K)"},
+    {"name": "film", "path": ["segments", "cold", "resistance_m2_k_w"], "uniform": [0.08, 0.4], "unit": "m2 K/W"},
+    {"name": "position", "path": ["probes", "sensor", "point_m", 0], "uniform": [0.06, 0.14], "unit": "m"}
+  ],
+  "probes": ["outward_w_m.cold", "temperatures_k.interface", "temperatures_k.sensor"]
+}

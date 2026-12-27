@@ -278,6 +278,67 @@ fn heat_capacity_harmonic_heating_order() {
     log_temporal(&name, "heat-capacity-harmonic", &report.verdict);
 }
 
+#[cfg(feature = "slices")]
+#[test]
+fn modulated_conductance_temperature_difference_order() {
+    use fs_thermal::facility::ModulatedConductance;
+
+    let name = canonical_component_name::<ModulatedConductance>();
+    // With finite unequal capacities the difference alone obeys dD/dt = -k D.
+    let (c1, c2, g, u, horizon) = (500.0_f64, 300.0_f64, 25.0_f64, 0.6_f64, 10.0_f64);
+    let exact = 150.0 * (-g * u * (1.0 / c1 + 1.0 / c2) * horizon).exp();
+    let mut widths = Vec::new();
+    let mut errors = Vec::new();
+    for steps in [8, 16, 32, 64] {
+        let dt = horizon / f64::from(steps);
+        let mut b = SystemBuilder::new();
+        let hot = b
+            .add_with_tangent("hot", HeatCapacity::new(c1).unwrap(), 450.0)
+            .unwrap();
+        let cold = b
+            .add_with_tangent("cold", HeatCapacity::new(c2).unwrap(), 300.0)
+            .unwrap();
+        let link = b
+            .add_with_tangent("link", ModulatedConductance::new(g).unwrap(), ())
+            .unwrap();
+        for (body, port) in [(hot, "a"), (cold, "b")] {
+            b.bond(b.port(body, "heat").unwrap(), b.port(link, port).unwrap())
+                .unwrap();
+        }
+        b.boundary(
+            b.port(link, "u").unwrap(),
+            Box::new(move |_, _, v| v[0] = u),
+        )
+        .unwrap();
+        let mut system = b.seal().unwrap();
+        assert!(system.guess(system.port(link, "a").unwrap(), &[450.0]));
+        assert!(system.guess(system.port(link, "b").unwrap(), &[300.0]));
+        with_cx(61, |cx| {
+            for _ in 0..steps {
+                system.step(dt, cx).unwrap();
+            }
+        });
+        let diff = system.state::<f64>(hot).unwrap() - system.state::<f64>(cold).unwrap();
+        if steps == 64 {
+            let wrong = 150.0 * (-1.01 * g * u * (1.0 / c1 + 1.0 / c2) * horizon).exp();
+            assert!(
+                (diff - wrong).abs() > 0.001,
+                "failed to discriminate a 1% conductance error"
+            );
+        }
+        widths.push(dt);
+        errors.push((diff - exact).abs());
+    }
+    println!("{name} T={horizon}s D={exact}K dt={widths:?} errors={errors:?}");
+    assert!(errors[3] < 0.001, "{errors:?}");
+    let verdict = gate_and_log(&name, "modulated thermal decay", 2.0, widths, errors);
+    let table = ComponentOracleTable::tracked_defaults();
+    let row = table
+        .require_validated_type::<ModulatedConductance>()
+        .unwrap();
+    assert!((verdict.fit.observed - row.observed_order).abs() < 1e-5);
+}
+
 #[test]
 fn thermal_conductance_two_body_relaxation_order() {
     let name = canonical_component_name::<Conductance>();
@@ -1668,6 +1729,58 @@ fn minimal_rigid_body_draft() -> (DraftAssembly, CardStore) {
     )
     .unwrap();
     (draft, cards)
+}
+
+#[cfg(all(feature = "slices", feature = "machine-slices"))]
+#[test]
+fn owner_registration_respects_the_active_oracles() {
+    use fs_system::lowering::owners::facility::{
+        MODULATED_CONDUCTANCE_COMPONENT, register_facility_components,
+    };
+    use fs_system::lowering::owners::machine_slices::{
+        CAM_FOLLOWER_COMPONENT, PLANAR_FOUR_BAR_COMPONENT, ROTATING_MACHINE_MONITOR_COMPONENT,
+        register_machine_slice_components,
+    };
+    for name in [
+        MODULATED_CONDUCTANCE_COMPONENT,
+        PLANAR_FOUR_BAR_COMPONENT,
+        CAM_FOLLOWER_COMPONENT,
+        ROTATING_MACHINE_MONITOR_COMPONENT,
+    ] {
+        let mut absent = ComponentOracleTable::tracked_defaults();
+        let original = absent
+            .remove(name)
+            .expect("owner requires tracked evidence");
+        let mut demoted = absent.clone();
+        let mut row = original.clone();
+        row.counts_as_validation = false;
+        row.oracle_kind = OracleKind::SelfConsistency;
+        demoted.insert(row).unwrap();
+        let mut outlier = absent.clone();
+        let mut wrong = original;
+        wrong.observed_order = wrong.expected_order + 2.0 * wrong.tolerance;
+        assert!(
+            matches!(outlier.insert(wrong), Err(LoweringError::MissingOracleRow { component, .. }) if component == name)
+        );
+        for table in [absent, demoted, outlier] {
+            let mut reg = LoweringRegistry::with_kernel_defaults().with_oracle_table(table);
+            let before = reg.declared_components().clone();
+            let refusal = if name == MODULATED_CONDUCTANCE_COMPONENT {
+                register_facility_components(&mut reg)
+            } else {
+                register_machine_slice_components(&mut reg)
+            }
+            .unwrap_err();
+            println!("{name} {refusal:?}");
+            assert!(
+                matches!(refusal, LoweringError::MissingOracleRow { component, .. } if component == name)
+            );
+            assert_eq!(reg.declared_components(), &before);
+            assert!(reg.oracle_table().require_validated(name).is_err());
+            reg.verify_registered_oracles()
+                .expect("kernel neighbors remain usable");
+        }
+    }
 }
 
 #[test]

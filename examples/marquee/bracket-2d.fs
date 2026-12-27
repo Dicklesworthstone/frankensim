@@ -3,4 +3,4 @@
   (versions (constellation :lock "2026-07"))
   (budget (wall 300s) (mem 1024MiB))
   (capability :cores 1 :mem 1024MiB :wall 300s :ops (study.*))
-  (study.run "bracket-2d.fsim" :hash "5cdb3f5e8cedba44f4cedb80c28ff36dcb1e92098fb2c5f6ea5359090252907d"))
+  (study.run "bracket-2d.fsim" :hash "cab2ec194ba6664dd29211e4c8f0238b48dfd5ef45cf37196c9df5920116e5ef"))

@@ -1,0 +1,37 @@
+{
+  "schema": "frankensim.system.v1",
+  "units": {"system": "SI"},
+  "duration": "90 ms",
+  "step": "50 us",
+  "sample_every": "0.5 ms",
+  "elements": {
+    "cylinder": {
+      "kind": "engine_cylinder",
+      "bore": "82.55 mm",
+      "stroke": "114.3 mm",
+      "connecting_rod": "254 mm",
+      "compression_ratio": 12,
+      "gamma": 1.3,
+      "fuel_energy_per_cycle": "1.2 kJ",
+      "burn": "wiebe",
+      "burn_start": "-20 deg",
+      "burn_duration": "50 deg",
+      "intake_pressure": "95 kPa",
+      "intake_temperature": "340 K",
+      "wall_conductance": "6 W/K",
+      "closed_cycle": {
+        "wall_temperature": "430 K",
+        "pt_rh_temperature": "750 K",
+        "emissions": {"fuel": "methane", "equivalence_ratio": 0.68, "egr_mass_fraction": 0.08}
+      }
+    }
+  },
+  "connections": [
+    {"prescribe": "cylinder.crank", "angular_velocity": "261.79938779914943 rad/s"},
+    {"prescribe": "cylinder.fuel_scale", "value": 1},
+    {"route": "cylinder.combustion_heat",
+     "rest": {"sink": "fuel", "temperature": "3400 K"}, "temperature": {"fixed": "3400 K"}},
+    {"route": "cylinder.exhaust_heat",
+     "rest": {"sink": "walls-and-exhaust", "temperature": "340 K"}, "temperature": {"fixed": "340 K"}}
+  ]
+}

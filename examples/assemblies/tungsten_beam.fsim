@@ -1,0 +1,21 @@
+;; One free bending mode and six through-thickness thermal relaxation terms.
+;; Use the fully dense W handbook model at 300 K. To start at 500 K, change
+;; all three temperatures together. Keep properties fixed during ring-down.
+(assembly "tungsten_beam"
+  (version 1) (units "SI") (seed 0x5709)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 300K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.1s :dt 0.00025s :sample-rate 4000Hz :scheme sdirk2)
+  (part "beam" :kind solid :geometry (box 0.1m 0.01m 0.001m)
+    :material "tungsten-fully-dense-nasa-snp-2024"
+    :query-at (temperature 300K source-theoretical-density-fraction 1)
+    :physics (mechanics thermal) :fidelity (modal 6)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0m/s 0m/s 1m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
+      :temperature 300K))
+  (probe "tip_position" :kind field-quantity :target "beam"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 4000Hz)
+  (probe "beam_temperature" :kind thermocouple :target "beam" :sample-rate 4000Hz))

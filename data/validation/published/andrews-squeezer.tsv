@@ -1,0 +1,41 @@
+# Andrews' squeezer: seven planar links, closed by three loops, driven by a constant torque for 0.05 s.
+# Read by crates/fs-mbd/tests/articulated_prescribed_bilateral_motion.rs and pinned by crates/fs-vvreg/src/seed.rs.
+edition	IFToMM Library of Computational Benchmark Problems, "Andrews' squeezer mechanism", description revised 2016-04-18
+edition	Test Set for IVP Solvers, release 2.4 (February 2008), problem "Andrews' squeezing mechanism"
+source	https://www.iftomm-multibody.org/benchmark/problem/Andrews'_squeezer_mechanism/
+source	https://archimede.uniba.it/~testset/report/andrews.pdf
+cite	Masoudi, Uchida, Vilela, Luaces, Cuadrado, McPhee, A library of computational benchmark problems for the multibody dynamics community, ECCOMAS Multibody Dynamics 2013, Zagreb
+licence	IFToMM library terms: free to use for research, the contents remain the property of their owners. Only the numbers below are quoted; get the full files from the sources.
+blake3	d8b95c4b8d57a0c0bdbefe7d6f0e8d7699081bcbd29851086cb4e8a8af6408b4	IFToMM result file, read 2026-12-22
+blake3	b0be43bc99d021dd229b11314dfe29fad9138893340f29c7862ad694390fca1f	IFToMM problem description, read 2026-12-22
+blake3	80a5adaa098cce219bda12b8fe45b4631030630e8af6f034de2b546f35277dec	IVP Test Set report, read 2026-12-22
+# Points in m. Inertia about each link's centre of mass, in kg m2. No gravity. Every link starts at rest.
+ground	A	-0.06934	-0.00227
+ground	B	-0.03635	0.03273
+ground	C	0.01400	0.07200
+link	OF	mass 0.04325	centre 0.00092 0	inertia 2.194e-6	length 0.007
+link	EF	mass 0.00365	centre 0.0165 0	inertia 4.410e-7	length 0.028
+link	HE	mass 0.00706	centre 0.00579 0	inertia 5.667e-7	length 0.02
+link	GE	mass 0.00706	centre 0.00579 0	inertia 5.667e-7	length 0.02
+link	AG	mass 0.07050	centre 0.02308 0.00916	inertia 1.169e-5	length 0.04
+link	AH	mass 0.05498	centre 0.01228 -0.00449	inertia 1.912e-5	length 0.04
+link	EBD	mass 0.02373	centre 0.01043 0.01626	inertia 5.255e-6	B 0 0.035	D 0.02 0.017
+spring	C to D	4530 N/m	natural length 0.07785 m
+torque	on OF	0.033 N m
+# Angles of the IVP Test Set in rad: at the start, then its reference solution at 0.03 s (solver PSIDE, tolerances 1e-14).
+start	beta	-0.0617138900142764496358948458001
+start	theta	0
+start	gamma	0.455279819163070380255912382449
+start	phi	0.222668390165885884674473185609
+start	delta	0.487364979543842550225598953530
+start	omega	-0.222668390165885884674473185609
+start	epsilon	1.23054744454982119249735015568
+value	beta	15.81077119629904	rad
+value	theta	-15.75637105984298	rad
+value	gamma	0.04082224013073101	rad
+value	phi	-0.5347301163226948	rad
+value	delta	0.5244099658805304	rad
+value	omega	0.5347301163226948	rad
+value	epsilon	1.048080741042263	rad
+# IFToMM's version starts at beta = -0.0620 rad and runs 0.05 s. Its limit on the drift of the energy balance:
+limit	energy	1e-5	J

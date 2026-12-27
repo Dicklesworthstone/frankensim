@@ -1,0 +1,86 @@
+solid box
+ facet normal 0 0 0
+  outer loop
+   vertex 0 0 0
+   vertex 0 10 0
+   vertex 12 10 0
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0 0 0
+   vertex 12 10 0
+   vertex 12 0 0
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0 0 6
+   vertex 12 0 6
+   vertex 12 10 6
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0 0 6
+   vertex 12 10 6
+   vertex 0 10 6
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0 0 0
+   vertex 12 0 0
+   vertex 12 0 6
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0 0 0
+   vertex 12 0 6
+   vertex 0 0 6
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0 10 0
+   vertex 0 10 6
+   vertex 12 10 6
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0 10 0
+   vertex 12 10 6
+   vertex 12 10 0
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0 0 0
+   vertex 0 0 6
+   vertex 0 10 6
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 0 0 0
+   vertex 0 10 6
+   vertex 0 10 0
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 12 0 0
+   vertex 12 10 0
+   vertex 12 10 6
+  endloop
+ endfacet
+ facet normal 0 0 0
+  outer loop
+   vertex 12 0 0
+   vertex 12 10 6
+   vertex 12 0 6
+  endloop
+ endfacet
+endsolid box

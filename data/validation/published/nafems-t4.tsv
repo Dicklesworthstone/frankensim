@@ -1,0 +1,13 @@
+# NAFEMS test T4: steady heat flow in a plate with convection from two edges.
+# Read by crates/fs-conduction/tests/analytic.rs and pinned by crates/fs-vvreg/src/seed.rs.
+edition	Barlow and Davis, Selected FE Benchmarks in Structural and Thermal Analysis, NAFEMS report FEBSTA Rev. 1, October 1986, test T4
+source	https://ansyshelp.ansys.com/public/Views/Secured/corp/v251/en/ans_vm/Hlp_V_VMC6.html
+source	https://help.altair.com/hwsolvers/os/topics/solvers/os/nafems_test_problem_t4_r.htm
+licence	The NAFEMS report is sold and was not used. The problem and its answer are taken from the two public pages above.
+# A plate 0.6 m wide (x) and 1.0 m high (y), conductivity 52 W/(m K). Temperatures in degrees Celsius.
+edge	y = 0	held at 100
+edge	x = 0	insulated
+edge	x = 0.6 and y = 1	750 W/(m2 K) to surroundings at 0
+value	temperature at x = 0.6 m, y = 0.2 m	18.3	degC
+# The same problem summed as a series (not a published number): 18.2537565 degC, which rounds to the published value.
+series	temperature at x = 0.6 m, y = 0.2 m	18.2537565	degC

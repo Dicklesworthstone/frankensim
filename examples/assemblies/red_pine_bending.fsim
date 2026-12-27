@@ -1,0 +1,82 @@
+(assembly "red_pine_bending"
+  (version 1) (units "SI") (seed 0xb05)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded)
+  (environment :ambient-temp 296.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.005s :dt 0.000025s :sample-rate 40000Hz)
+  ;; Lebow et al. (2010), 25 mm square clear sapwood on a 356 mm span.
+  ;; Pin and roller, two undamped linear members, lumped reference mass.
+  ;; No overhang inertia. Each 100 N step is a model input, independent
+  ;; of the slow test used for apparent stiffness. The names give kPa.
+  ;; No full-board strength, failure criterion or vibration calibration.
+  (part "control" :kind frame-2d
+    :geometry (frame-2d :mode (dynamic) :kinematics linear
+      :nodes ((0m 0m) (0.178m 0m) (0.356m 0m))
+      :members ((0 1 :area 0.000625m^2 :inertia 3.255208333333333e-8m^4 :outer-fiber 0.0125m)
+                (1 2 :area 0.000625m^2 :inertia 3.255208333333333e-8m^4 :outer-fiber 0.0125m))
+      :supports ((0 :fix-x true :fix-y true :fix-theta false)
+                 (2 :fix-x false :fix-y true :fix-theta false))
+      :loads ((1 :fx 0N :fy -100N :mz 0N*m)))
+    :material "red-pine-ethanolamine-copper-lebow-2010"
+    :physics (mechanics) :fidelity (finite-element :order 1 :h-target 0.178m)
+    :query-at (red-pine-no2-parent 1 small-clear-sapwood 1 ethanolamine-copper 0
+               treatment-pressure 0kPa group-cuo-retention 0kg/m^3 incising-specified 0
+               conditioning-rh-percent 65 moisture-percent-dry-basis 13.2
+               bending-span 0.356m sg-test-volume-assumed 1))
+  (source "control_load" :part "control" :port "load" :history (constant 100N))
+  (probe "control_midspan" :kind field-quantity :target "control"
+    :quantity "max_displacement" :dims (1 0 0 0 0 0) :sample-rate 40000Hz)
+  (part "p1207" :kind frame-2d
+    :geometry (frame-2d :mode (dynamic) :kinematics linear
+      :nodes ((0m 0m) (0.178m 0m) (0.356m 0m))
+      :members ((0 1 :area 0.000625m^2 :inertia 3.255208333333333e-8m^4 :outer-fiber 0.0125m)
+                (1 2 :area 0.000625m^2 :inertia 3.255208333333333e-8m^4 :outer-fiber 0.0125m))
+      :supports ((0 :fix-x true :fix-y true :fix-theta false)
+                 (2 :fix-x false :fix-y true :fix-theta false))
+      :loads ((1 :fx 0N :fy -100N :mz 0N*m)))
+    :material "red-pine-ethanolamine-copper-lebow-2010"
+    :physics (mechanics) :fidelity (finite-element :order 1 :h-target 0.178m)
+    :query-at (red-pine-no2-parent 1 small-clear-sapwood 1 ethanolamine-copper 1
+               treatment-pressure 1207kPa group-cuo-retention 3.51kg/m^3 incising-specified 0
+               conditioning-rh-percent 65 moisture-percent-dry-basis 14.5
+               bending-span 0.356m sg-test-volume-assumed 1))
+  (source "p1207_load" :part "p1207" :port "load" :history (constant 100N))
+  (probe "p1207_midspan" :kind field-quantity :target "p1207"
+    :quantity "max_displacement" :dims (1 0 0 0 0 0) :sample-rate 40000Hz)
+  (part "p1379" :kind frame-2d
+    :geometry (frame-2d :mode (dynamic) :kinematics linear
+      :nodes ((0m 0m) (0.178m 0m) (0.356m 0m))
+      :members ((0 1 :area 0.000625m^2 :inertia 3.255208333333333e-8m^4 :outer-fiber 0.0125m)
+                (1 2 :area 0.000625m^2 :inertia 3.255208333333333e-8m^4 :outer-fiber 0.0125m))
+      :supports ((0 :fix-x true :fix-y true :fix-theta false)
+                 (2 :fix-x false :fix-y true :fix-theta false))
+      :loads ((1 :fx 0N :fy -100N :mz 0N*m)))
+    :material "red-pine-ethanolamine-copper-lebow-2010"
+    :physics (mechanics) :fidelity (finite-element :order 1 :h-target 0.178m)
+    :query-at (red-pine-no2-parent 1 small-clear-sapwood 1 ethanolamine-copper 1
+               treatment-pressure 1379kPa group-cuo-retention 3.98kg/m^3 incising-specified 0
+               conditioning-rh-percent 65 moisture-percent-dry-basis 14.5
+               bending-span 0.356m sg-test-volume-assumed 1))
+  (source "p1379_load" :part "p1379" :port "load" :history (constant 100N))
+  (probe "p1379_midspan" :kind field-quantity :target "p1379"
+    :quantity "max_displacement" :dims (1 0 0 0 0 0) :sample-rate 40000Hz)
+  (part "p1551" :kind frame-2d
+    :geometry (frame-2d :mode (dynamic) :kinematics linear
+      :nodes ((0m 0m) (0.178m 0m) (0.356m 0m))
+      :members ((0 1 :area 0.000625m^2 :inertia 3.255208333333333e-8m^4 :outer-fiber 0.0125m)
+                (1 2 :area 0.000625m^2 :inertia 3.255208333333333e-8m^4 :outer-fiber 0.0125m))
+      :supports ((0 :fix-x true :fix-y true :fix-theta false)
+                 (2 :fix-x false :fix-y true :fix-theta false))
+      :loads ((1 :fx 0N :fy -100N :mz 0N*m)))
+    :material "red-pine-ethanolamine-copper-lebow-2010"
+    :physics (mechanics) :fidelity (finite-element :order 1 :h-target 0.178m)
+    :query-at (red-pine-no2-parent 1 small-clear-sapwood 1 ethanolamine-copper 1
+               treatment-pressure 1551kPa group-cuo-retention 3.96kg/m^3 incising-specified 0
+               conditioning-rh-percent 65 moisture-percent-dry-basis 14.3
+               bending-span 0.356m sg-test-volume-assumed 1))
+  (source "p1551_load" :part "p1551" :port "load" :history (constant 100N))
+  (probe "p1551_midspan" :kind field-quantity :target "p1551"
+    :quantity "max_displacement" :dims (1 0 0 0 0 0) :sample-rate 40000Hz)
+)

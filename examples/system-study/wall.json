@@ -1,0 +1,23 @@
+{
+  "schema": "frankensim.system.plane-section.v1",
+  "spacing_m": 0.25,
+  "budget": {"max_cells": 64, "max_iterations": 150, "relative_tolerance": 1e-11, "wall_s": 5},
+  "materials": {
+    "foam": {"conductivity_w_m_k": 0.04, "source": "Assumed for the two-layer wall example"},
+    "masonry": {"conductivity_w_m_k": 0.8, "source": "Assumed for the two-layer wall example"}
+  },
+  "regions": {
+    "insulation": {"min_m": [0, 0], "max_m": [0.05, 1], "material": "foam"},
+    "block": {"min_m": [0.05, 0], "max_m": [0.15, 1], "material": "masonry"}
+  },
+  "segments": {
+    "warm": {"from_m": [0, 0], "to_m": [0, 1], "kind": "fixed", "temperature_k": 303.15},
+    "cold": {"from_m": [0.15, 0], "to_m": [0.15, 1], "kind": "film", "bath_k": 283.15, "resistance_m2_k_w": 0.12},
+    "top": {"from_m": [0, 1], "to_m": [0.15, 1], "kind": "insulated"},
+    "bottom": {"from_m": [0, 0], "to_m": [0.15, 0], "kind": "insulated"}
+  },
+  "probes": {
+    "interface": {"point_m": [0.05, 0.5]},
+    "sensor": {"point_m": [0.10, 0.5], "region": "block"}
+  }
+}

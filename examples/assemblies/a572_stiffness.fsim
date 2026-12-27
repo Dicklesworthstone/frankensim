@@ -1,0 +1,41 @@
+;; Compare the initial axial stiffness of two Grade 50 reduced sections.
+;; Lee and Choi (2021), Table 5. Dimensions are held fixed at both temperatures.
+;; Each ideal massless gauge segment holds an identical A36 slider. The slider
+;; is a fixture at room conditions, independent of the coupon temperature.
+;; No thermal evolution, yielding, damping, residual stress or rate correction.
+(assembly "a572_stiffness"
+  (version 1) (units "SI") (seed 0xa572)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded)
+  (environment :ambient-temp 298.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.016s :dt 0.00001s :sample-rate 10000Hz :scheme sdirk2)
+  (part "room_coupon" :kind spring-beam :geometry (box 0.05m 0.02m 0.006m)
+    :material "steel-a572-grade50-lee-choi-2021" :physics (mechanics) :fidelity lumped
+    :query-at (temperature 298.15K source-astm-a572-grade 50 plate-thickness 0.006m
+      gauge-length 0.05m source-lee-choi-steady-tension 1 source-test-rate-known 0))
+  (part "room_slider" :kind rigid-body :geometry (box 0.2m 0.25m 0.25m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0.005m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (joint "room_guide" :kind prismatic :parent root :child "room_slider"
+    :axis (1 0 0) :spring "room_coupon")
+  (probe "room_extension" :kind field-quantity :target "room_slider"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 10000Hz)
+  (part "hot_coupon" :kind spring-beam :geometry (box 0.05m 0.02m 0.006m)
+    :material "steel-a572-grade50-lee-choi-2021" :physics (mechanics) :fidelity lumped
+    :query-at (temperature 873.15K source-astm-a572-grade 50 plate-thickness 0.006m
+      gauge-length 0.05m source-lee-choi-steady-tension 1 source-test-rate-known 0))
+  (part "hot_slider" :kind rigid-body :geometry (box 0.2m 0.25m 0.25m)
+    :material "steel-a36-onlinemetals" :physics (mechanics) :fidelity lumped
+    :query-at (engineering-reference-model 1 source-specimens-matched 0 source-hot-rolled 1
+      source-test-temperature-known 0 source-test-method-known 0)
+    :initial (:position (0m 0m 0m) :orientation (1 0 0 0)
+      :linear-velocity (0.005m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)))
+  (joint "hot_guide" :kind prismatic :parent root :child "hot_slider"
+    :axis (1 0 0) :spring "hot_coupon")
+  (probe "hot_extension" :kind field-quantity :target "hot_slider"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 10000Hz))

@@ -9,6 +9,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use fs_package::{ContentHash, EvidencePackage, hash_checker_decision};
 
+mod compliance_limit;
+pub(crate) use compliance_limit::proves_itself;
+pub use compliance_limit::{COMPLIANCE_LIMIT_FAMILY, ComplianceLimit, MAX_COMPLIANCE_LIMIT_CELLS};
+
 /// Exact family id for the bounded interval straight-line program.
 pub const EXACT_INTERVAL_FAMILY: &str = "frankensim/exact-interval";
 /// Exact family id for the dense linear residual certificate.
@@ -51,7 +55,7 @@ const _: () = assert!(MAX_SEMANTIC_WITNESSES == 4_096);
 const _: () = assert!(MAX_SEMANTIC_PAYLOAD_BYTES == 8 * 1024 * 1024);
 
 const REGISTRY_REVISION: &[u8] =
-    b"fs-checker-semantic-registry/v1;exact-interval-v1;bounded-linf-residual-v1";
+    b"fs-checker-semantic-registry/v1;exact-interval-v1;bounded-linf-residual-v1;compliance-lower-limit-v1";
 const EXACT_I53_LIMIT: i64 = 9_007_199_254_740_992;
 
 /// Owner-local compiled-plugin declaration consumed by `xtask check-identities`.
@@ -65,7 +69,7 @@ pub const SEMANTIC_PLUGIN_IDENTITY_SCHEMA_DECLARATION: &[&str] = &[
     "domain_const=SEMANTIC_PLUGIN_IDENTITY_DOMAIN",
     "encoder=SemanticPluginDescriptor::fingerprint",
     "encoder_helpers=semantic_plugin_fingerprint_with_schema",
-    "schema_constants=SEMANTIC_PLUGIN_IDENTITY_VERSION,SEMANTIC_PLUGIN_IDENTITY_DOMAIN,SEMANTIC_IMPLEMENTATION_VERSION,EXACT_INTERVAL_FAMILY,BOUNDED_LINF_RESIDUAL_FAMILY,MAX_INTERVAL_NODES,MAX_RESIDUAL_DIMENSION,MAX_RESIDUAL_MATRIX_ENTRIES,MAX_SEMANTIC_WITNESS_BYTES,MAX_SEMANTIC_WITNESSES,MAX_SEMANTIC_PAYLOAD_BYTES,MAX_SEMANTIC_OPERATIONS,EXACT_I53_LIMIT,REGISTRY_REVISION,crates/fs-package/src/lib.rs#MAX_SEMANTIC_WITNESS_PAYLOAD_BYTES",
+    "schema_constants=SEMANTIC_PLUGIN_IDENTITY_VERSION,SEMANTIC_PLUGIN_IDENTITY_DOMAIN,SEMANTIC_IMPLEMENTATION_VERSION,EXACT_INTERVAL_FAMILY,BOUNDED_LINF_RESIDUAL_FAMILY,COMPLIANCE_LIMIT_FAMILY,MAX_COMPLIANCE_LIMIT_CELLS,MAX_INTERVAL_NODES,MAX_RESIDUAL_DIMENSION,MAX_RESIDUAL_MATRIX_ENTRIES,MAX_SEMANTIC_WITNESS_BYTES,MAX_SEMANTIC_WITNESSES,MAX_SEMANTIC_PAYLOAD_BYTES,MAX_SEMANTIC_OPERATIONS,EXACT_I53_LIMIT,REGISTRY_REVISION,crates/fs-package/src/lib.rs#MAX_SEMANTIC_WITNESS_PAYLOAD_BYTES",
     "schema_functions=SemanticPluginDescriptor::admit_retained_fingerprint,verify_portable_semantics_after_integrity,dispatch_plugin,verify_exact_interval,verify_bounded_linf_residual,finite_scalar,exact_binary,node_ref,outward,next_up,next_down,bounded_detail,OperationBudget::new,OperationBudget::used,OperationBudget::charge,Cursor::new,Cursor::take,Cursor::u8,Cursor::u32,Cursor::u64,Cursor::i64,Cursor::finish,LocalInterval::finite,LocalInterval::point,LocalInterval::add,LocalInterval::sub,LocalInterval::mul,LocalInterval::div,LocalInterval::neg,LocalInterval::hull,LocalInterval::abs_upper,SlpValue::exact,SlpValue::interval,PluginError::malformed,PluginError::resource,PluginError::mismatch,PluginError::unknown_family,PluginError::unsupported_version,PluginError::panic,atom,stable_usize,admit_retained_semantic_hash,crates/fs-package/src/lib.rs#hash_checker_decision",
     "schema_dependencies=fs-package:semantic-witness",
     "digest=blake3-derive-key",
@@ -244,6 +248,12 @@ fn semantic_plugin_fingerprint_with_schema(
                 &stable_usize(max_residual_matrix_entries).to_le_bytes(),
             );
         }
+        COMPLIANCE_LIMIT_FAMILY => {
+            atom(
+                &mut bytes,
+                &stable_usize(MAX_COMPLIANCE_LIMIT_CELLS).to_le_bytes(),
+            );
+        }
         _ => atom(&mut bytes, b"unknown-compiled-plugin"),
     }
     atom(&mut bytes, registry_revision);
@@ -286,7 +296,7 @@ fn classify_semantic_registry_identity_fields(schema: &SemanticRegistrySchema<'_
     );
 }
 
-const PLUGINS: [SemanticPluginDescriptor; 2] = [
+const PLUGINS: [SemanticPluginDescriptor; 3] = [
     SemanticPluginDescriptor {
         family: EXACT_INTERVAL_FAMILY,
         schema_version: INITIAL_SEMANTIC_SCHEMA_VERSION,
@@ -294,6 +304,11 @@ const PLUGINS: [SemanticPluginDescriptor; 2] = [
     },
     SemanticPluginDescriptor {
         family: BOUNDED_LINF_RESIDUAL_FAMILY,
+        schema_version: INITIAL_SEMANTIC_SCHEMA_VERSION,
+        maximum_payload_bytes: MAX_SEMANTIC_WITNESS_BYTES,
+    },
+    SemanticPluginDescriptor {
+        family: COMPLIANCE_LIMIT_FAMILY,
         schema_version: INITIAL_SEMANTIC_SCHEMA_VERSION,
         maximum_payload_bytes: MAX_SEMANTIC_WITNESS_BYTES,
     },
@@ -1147,6 +1162,7 @@ fn dispatch_plugin(
     let result = match descriptor.family {
         EXACT_INTERVAL_FAMILY => verify_exact_interval(payload, budget)?,
         BOUNDED_LINF_RESIDUAL_FAMILY => verify_bounded_linf_residual(payload, budget)?,
+        COMPLIANCE_LIMIT_FAMILY => compliance_limit::verify(payload, budget)?,
         _ => return Err(PluginError::unknown_family()),
     };
     if result.lo.to_bits() != claimed.0.to_bits() || result.hi.to_bits() != claimed.1.to_bits() {

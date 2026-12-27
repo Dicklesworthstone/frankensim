@@ -2560,9 +2560,12 @@ impl StageResidual for FlowSource {
     }
 }
 
-/// A body of constant heat capacity [J/K]. Port `heat` receives the heat rate
-/// into it [W] and returns its mean temperature over the step [K]. Its stored
-/// energy is measured from absolute zero, `C T`.
+/// A body that stores heat. Port `heat` receives the heat rate into it [W] and
+/// returns its mean temperature over the step [K].
+///
+/// [`HeatCapacity::new`] takes one capacity [J/K]; its stored energy is measured
+/// from absolute zero, `C T`. [`HeatCapacity::following`] takes the capacity of
+/// the body's material at several temperatures and refuses to leave them.
 ///
 /// [`HeatCapacity::publishing`] adds a signal output `temperature`: the
 /// body's temperature at the start of the step [K]. It carries no power. A
@@ -2571,8 +2574,21 @@ impl StageResidual for FlowSource {
 /// first-order feedback; refine the step for it.
 #[derive(Debug, Clone)]
 pub struct HeatCapacity {
+    /// The one capacity, or that of the first point.
     capacity_j_k: f64,
+    /// Where the capacity is known. Empty: one capacity at every temperature.
+    points: Arc<[CapacityPoint]>,
+    /// Two points differ in capacity.
+    varies: bool,
     ports: Vec<PortSpec>,
+}
+
+/// A temperature, the capacity there, and the energy a body stores there.
+#[derive(Debug, Clone, Copy)]
+struct CapacityPoint {
+    kelvin: f64,
+    capacity_j_k: f64,
+    energy_j: f64,
 }
 
 impl HeatCapacity {
@@ -2583,8 +2599,223 @@ impl HeatCapacity {
     pub fn new(capacity_j_k: f64) -> Result<Self, ElementError> {
         Ok(Self {
             capacity_j_k: positive("capacity_j_k", capacity_j_k)?,
+            points: Arc::new([]),
+            varies: false,
             ports: vec![heat("heat", PortRole::FlowIn)],
         })
+    }
+
+    /// A body whose capacity [J/K] runs in straight lines between `points` of
+    /// temperature [K] and capacity.
+    ///
+    /// The heat it takes up between two temperatures is the area under those
+    /// lines. A step finds its end from that area piece by piece, each by the
+    /// root of a quadratic, without iteration. The stored energy counts the
+    /// first capacity from absolute zero to the first point, so a body whose
+    /// points all have one capacity stores `C T` and steps as
+    /// [`HeatCapacity::new`] does, to the bit.
+    ///
+    /// A state, step or heat impulse outside the points is refused with
+    /// [`ElementError::Law`]. The last capacity is never held beyond them.
+    ///
+    /// # Errors
+    /// Fewer than two points, temperatures that do not increase from above
+    /// zero, or a capacity that is not positive and finite.
+    pub fn following(points: &[(f64, f64)]) -> Result<Self, ElementError> {
+        if points.len() < 2 {
+            return Err(ElementError::Table {
+                what: "a heat capacity over temperature needs two points",
+            });
+        }
+        let mut known: Vec<CapacityPoint> = Vec::with_capacity(points.len());
+        for &(kelvin, capacity) in points {
+            let kelvin = temperature(kelvin)?;
+            let capacity_j_k = positive("capacity_j_k", capacity)?;
+            let energy_j = match known.last() {
+                None => capacity_j_k * kelvin,
+                Some(before) if before.kelvin < kelvin => {
+                    let across = kelvin - before.kelvin;
+                    let rise = capacity_j_k - before.capacity_j_k;
+                    finite("slope of a heat capacity [J/K^2]", rise / across)?;
+                    before.energy_j + (0.5 * before.capacity_j_k + 0.5 * capacity_j_k) * across
+                }
+                Some(_) => {
+                    return Err(ElementError::Table {
+                        what: "the temperatures of a heat capacity must increase",
+                    });
+                }
+            };
+            known.push(CapacityPoint {
+                kelvin,
+                capacity_j_k,
+                energy_j: finite("stored energy [J]", energy_j)?,
+            });
+        }
+        let first = known[0].capacity_j_k;
+        Ok(Self {
+            varies: known
+                .iter()
+                .any(|point| point.capacity_j_k.to_bits() != first.to_bits()),
+            points: known.into(),
+            ..Self::new(first)?
+        })
+    }
+
+    /// The temperatures [K] between which the capacity is known. `None`: one
+    /// capacity at every temperature.
+    #[must_use]
+    pub fn covers(&self) -> Option<(f64, f64)> {
+        Some((self.points.first()?.kelvin, self.points.last()?.kelvin))
+    }
+
+    /// `kelvin`, where the capacity is known there.
+    fn admit(&self, kelvin: f64) -> Result<f64, ElementError> {
+        match self.covers() {
+            Some((first, last)) if !(first..=last).contains(&kelvin) => Err(ElementError::Law {
+                reason: format!(
+                    "the material's heat capacity is known from {first} K to {last} K, and the body would be at {kelvin} K"
+                ),
+            }),
+            _ => Ok(kelvin),
+        }
+    }
+
+    /// The start of the line that ends at point `upper`, and its slope [J/K^2].
+    fn line(&self, upper: usize) -> (CapacityPoint, f64) {
+        let (from, to) = (self.points[upper - 1], self.points[upper]);
+        let slope = (to.capacity_j_k - from.capacity_j_k) / (to.kelvin - from.kelvin);
+        (from, slope)
+    }
+
+    /// The end of the line a temperature lies on: to the right of a point, and
+    /// to the left of the last.
+    fn line_at(&self, kelvin: f64) -> usize {
+        let after = self.points.partition_point(|point| point.kelvin <= kelvin);
+        after.clamp(1, self.points.len() - 1)
+    }
+
+    /// The capacity at a temperature [J/K].
+    fn capacity_at(&self, kelvin: f64) -> Result<f64, ElementError> {
+        let kelvin = self.admit(kelvin)?;
+        if !self.varies {
+            return Ok(self.capacity_j_k);
+        }
+        let upper = self.line_at(kelvin);
+        Ok(self.capacity_on_line(upper, kelvin))
+    }
+
+    fn capacity_on_line(&self, upper: usize, t: f64) -> f64 {
+        let (start, slope) = self.line(upper);
+        let end = self.points[upper];
+        // Evaluate from the nearer endpoint so the knots stay exact.
+        let near = if t - start.kelvin < end.kelvin - t {
+            start
+        } else {
+            end
+        };
+        near.capacity_j_k + slope * (t - near.kelvin)
+    }
+
+    /// Sum over the lines from the colder to the warmer temperature of
+    /// `part(capacity at the piece's start, slope, start, end)`, negative where
+    /// `next` is the colder. No difference of two stored energies is taken, so
+    /// a small change loses nothing.
+    fn between(&self, old: f64, next: f64, part: impl Fn(f64, f64, f64, f64) -> f64) -> f64 {
+        let (low, high) = (old.min(next), old.max(next));
+        let last = self.points.partition_point(|point| point.kelvin < high);
+        let mut sum = 0.0;
+        for upper in self.line_at(low)..=last.clamp(1, self.points.len() - 1) {
+            let (from, slope) = self.line(upper);
+            let (start, end) = (from.kelvin.max(low), self.points[upper].kelvin.min(high));
+            let capacity = self.capacity_on_line(upper, start);
+            sum += part(capacity, slope, start, end);
+        }
+        if next < old { -sum } else { sum }
+    }
+
+    /// The heat [J] that takes the body from `old` to `next`.
+    fn heat_between(&self, old: f64, next: f64) -> Result<f64, ElementError> {
+        if !self.varies {
+            return Ok(self.capacity_j_k * (self.admit(next)? - self.admit(old)?));
+        }
+        Ok(self.between(
+            self.admit(old)?,
+            self.admit(next)?,
+            |capacity, slope, start, end| {
+                let across = end - start;
+                across * (capacity + 0.5 * slope * across)
+            },
+        ))
+    }
+
+    /// The temperature the body reaches from `old` with `heat_j` more. Of a
+    /// body of one capacity at every temperature it may be zero or less.
+    fn after(&self, old: f64, heat_j: f64) -> Result<f64, ElementError> {
+        if !self.varies {
+            return self.admit(self.admit(old)? + heat_j / self.capacity_j_k);
+        }
+        finite("heat over the step [J]", heat_j)?;
+        let warming = heat_j > 0.0;
+        let (mut at, mut left) = (self.admit(old)?, heat_j);
+        // The line the body enters by this heat: at a point, the one beyond it.
+        let mut upper = self
+            .points
+            .partition_point(|point| point.kelvin < at || (warming && point.kelvin <= at));
+        while left.abs() > 0.0 {
+            if upper == 0 || upper == self.points.len() {
+                let (first, last) = (self.points[0], self.points[self.points.len() - 1]);
+                return Err(ElementError::Law {
+                    reason: format!(
+                        "the material's heat capacity is known from {} K to {} K, and {heat_j} J in one step take the body from {old} K out of that range",
+                        first.kelvin, last.kelvin
+                    ),
+                });
+            }
+            let knot = self.points[if warming { upper } else { upper - 1 }];
+            let end = knot.kelvin;
+            let capacity = self.capacity_on_line(upper, at);
+            let across = end - at;
+            let room = across * capacity.midpoint(knot.capacity_j_k);
+            if left.abs() == room.abs() {
+                return Ok(end);
+            }
+            if left.abs() < room.abs() {
+                // C(T)^2 is affine in heat. Work in fractions of this
+                // segment so squaring a large or tiny capacity stays finite.
+                let fraction = left / room;
+                if fraction == 0.0 {
+                    return Ok(at);
+                }
+                let scale = capacity.max(knot.capacity_j_k);
+                let (a, b) = (capacity / scale, knot.capacity_j_k / scale);
+                let there = ((1.0 - fraction) * a * a + fraction * b * b).sqrt();
+                let next = at + across * (fraction * (a + b) / (a + there));
+                return Ok(next.clamp(at.min(end), at.max(end)));
+            }
+            left -= room;
+            at = end;
+            upper = if warming { upper + 1 } else { upper - 1 };
+        }
+        Ok(at)
+    }
+
+    /// The capacity where a step ends [J/K].
+    fn capacity_after(&self, old: f64, dt_s: f64, inputs: &[f64]) -> Result<f64, ElementError> {
+        if self.points.is_empty() {
+            return Ok(self.capacity_j_k);
+        }
+        self.capacity_at(self.after(old, dt_s * inputs[0])?)
+    }
+
+    /// The size of the terms in the balance of a step, for its rounding [J].
+    fn balance_scale(&self, old: f64, next: f64) -> Result<f64, ElementError> {
+        if !self.varies {
+            return Ok(self.capacity_j_k * (old.abs() + next.abs()));
+        }
+        Ok(self.stored_energy_j(&old)?
+            + self.stored_energy_j(&next)?
+            + self.capacity_at(old)? * old
+            + self.capacity_at(next)? * next)
     }
 
     /// The same body with the signal output `temperature`, its temperature
@@ -2629,6 +2860,14 @@ impl Component for HeatCapacity {
 
     fn identity_words(&self, words: &mut Vec<u64>) {
         words.push(self.capacity_j_k.to_bits());
+        // The words of one capacity end here, as they did before there were points.
+        if !self.points.is_empty() {
+            words.push(u64::from_le_bytes(*b"heatcrv1"));
+            words.push(self.points.len() as u64);
+            for point in self.points.iter() {
+                words.extend([point.kelvin.to_bits(), point.capacity_j_k.to_bits()]);
+            }
+        }
     }
 
     fn state_dimensions(&self) -> Option<Dims> {
@@ -2640,11 +2879,21 @@ impl Component for HeatCapacity {
     }
 
     fn class(&self) -> Class {
-        Class::ExactLinear
+        if self.varies {
+            Class::Smooth
+        } else {
+            Class::ExactLinear
+        }
     }
 
     fn stored_energy_j(&self, temperature_k: &f64) -> Result<f64, ElementError> {
-        Ok(self.capacity_j_k * temperature_k)
+        let kelvin = self.admit(*temperature_k)?;
+        if !self.varies {
+            return Ok(self.capacity_j_k * kelvin);
+        }
+        let (from, slope) = self.line(self.line_at(kelvin));
+        let across = kelvin - from.kelvin;
+        Ok(from.energy_j + across * (from.capacity_j_k + 0.5 * slope * across))
     }
 
     fn propose(
@@ -2659,7 +2908,7 @@ impl Component for HeatCapacity {
         cx.checkpoint()?;
         inputs_finite(inputs)?;
         let heat_j = dt_s * inputs[0];
-        let next = old + heat_j / self.capacity_j_k;
+        let next = self.after(*old, heat_j)?;
         if !(next > 0.0) {
             // A constant capacity holds only above absolute zero; a step that
             // would cross it is too long for the heat it carries.
@@ -2671,7 +2920,7 @@ impl Component for HeatCapacity {
         if let Some(published) = outputs.get_mut(1) {
             *published = *old;
         }
-        let scale = self.capacity_j_k * (old.abs() + next.abs());
+        let scale = self.balance_scale(*old, next)?;
         Ok(Proposal::Step(Receipt::lossless(heat_j, roundoff(scale))))
     }
 
@@ -2688,20 +2937,36 @@ impl Component for HeatCapacity {
             return Ok(None);
         }
         nonnegative("heat impulse [J]", heat_j)?;
-        let old_k = temperature(*old)?;
-        let delta_k = finite(
-            "heat impulse temperature rise [K]",
-            heat_j / self.capacity_j_k,
-        )?;
-        let next_k = temperature(old_k + delta_k)?;
-        *new = next_k;
-        let ratio = delta_k / old_k;
-        let rep_k = if ratio == 0.0 {
-            old_k
+        let old_k = self.admit(temperature(*old)?)?;
+        // The temperature at which `heat_j` carries the entropy the body gains.
+        let (next_k, rep_k) = if self.varies {
+            let next_k = self.after(old_k, heat_j)?;
+            let entropy_j_k = self.between(old_k, next_k, |capacity, slope, start, end| {
+                let across = end - start;
+                (capacity - slope * start) * (across / start).ln_1p() + slope * across
+            });
+            let rep_k = if entropy_j_k > 0.0 {
+                (heat_j / entropy_j_k).clamp(old_k, next_k)
+            } else {
+                old_k
+            };
+            (next_k, rep_k)
         } else {
-            delta_k / ratio.ln_1p()
+            let delta_k = finite(
+                "heat impulse temperature rise [K]",
+                heat_j / self.capacity_j_k,
+            )?;
+            let next_k = self.admit(temperature(old_k + delta_k)?)?;
+            let ratio = delta_k / old_k;
+            let rep_k = if ratio == 0.0 {
+                old_k
+            } else {
+                delta_k / ratio.ln_1p()
+            };
+            (next_k, rep_k)
         };
-        let scale = self.capacity_j_k * (old_k.abs() + next_k.abs()) + heat_j;
+        *new = next_k;
+        let scale = self.balance_scale(old_k, next_k)? + heat_j;
         Ok(Some(HeatImpulseReceipt {
             receipt: Receipt::lossless(heat_j, roundoff(scale)),
             temperature_k: rep_k,
@@ -2712,14 +2977,15 @@ impl Component for HeatCapacity {
 impl PortTangent for HeatCapacity {
     fn jvp(
         &self,
-        _old: &f64,
+        old: &f64,
         dt_s: f64,
-        _inputs: &[f64],
+        inputs: &[f64],
         d_inputs: &[f64],
         d_outputs: &mut [f64],
         _cx: &Cx<'_>,
     ) -> Result<(), ElementError> {
-        d_outputs[0] = 0.5 * dt_s / self.capacity_j_k * d_inputs[0];
+        let there = self.capacity_after(*old, dt_s, inputs)?;
+        d_outputs[0] = 0.5 * dt_s / there * d_inputs[0];
         // The published start temperature does not depend on the heat of
         // this step.
         if let Some(published) = d_outputs.get_mut(1) {
@@ -2730,14 +2996,15 @@ impl PortTangent for HeatCapacity {
 
     fn vjp(
         &self,
-        _old: &f64,
+        old: &f64,
         dt_s: f64,
-        _inputs: &[f64],
+        inputs: &[f64],
         bar_outputs: &[f64],
         bar_inputs: &mut [f64],
         _cx: &Cx<'_>,
     ) -> Result<(), ElementError> {
-        bar_inputs[0] = 0.5 * dt_s / self.capacity_j_k * bar_outputs[0];
+        let there = self.capacity_after(*old, dt_s, inputs)?;
+        bar_inputs[0] = 0.5 * dt_s / there * bar_outputs[0];
         Ok(())
     }
 }
@@ -2755,11 +3022,10 @@ impl StageResidual for HeatCapacity {
         z: &mut [f64],
     ) -> Result<(), ElementError> {
         inputs_finite(inputs)?;
-        let next = old + dt_s * inputs[0] / self.capacity_j_k;
-        z[0] = if next.is_finite() && next > 0.0 {
-            next
-        } else {
-            *old
+        // A guess of the inputs may lie beyond the points; the solved step may not.
+        z[0] = match self.after(*old, dt_s * inputs[0]) {
+            Ok(next) if next.is_finite() && next > 0.0 => next,
+            _ => *old,
         };
         Ok(())
     }
@@ -2777,7 +3043,7 @@ impl StageResidual for HeatCapacity {
         cx.checkpoint()?;
         inputs_finite(inputs)?;
         let next = temperature(z[0])?;
-        r[0] = self.capacity_j_k * (next - old) - dt_s * inputs[0];
+        r[0] = self.heat_between(*old, next)? - dt_s * inputs[0];
         outputs[0] = 0.5 * (old + next);
         if let Some(published) = outputs.get_mut(1) {
             *published = *old;
@@ -2797,8 +3063,7 @@ impl StageResidual for HeatCapacity {
         cx: &Cx<'_>,
     ) -> Result<(), ElementError> {
         cx.checkpoint()?;
-        let _ = temperature(z[0])?;
-        dr[0] = self.capacity_j_k * dz[0];
+        dr[0] = self.capacity_at(temperature(z[0])?)? * dz[0];
         d_outputs[0] = 0.5 * dz[0];
         if let Some(published) = d_outputs.get_mut(1) {
             *published = 0.0;
@@ -2818,8 +3083,7 @@ impl StageResidual for HeatCapacity {
         cx: &Cx<'_>,
     ) -> Result<(), ElementError> {
         cx.checkpoint()?;
-        let _ = temperature(z[0])?;
-        bar_z[0] = self.capacity_j_k * bar_r[0] + 0.5 * bar_outputs[0];
+        bar_z[0] = self.capacity_at(temperature(z[0])?)? * bar_r[0] + 0.5 * bar_outputs[0];
         Ok(())
     }
 
@@ -2833,10 +3097,11 @@ impl StageResidual for HeatCapacity {
         _cx: &Cx<'_>,
     ) -> Result<Receipt, ElementError> {
         inputs_finite(inputs)?;
-        let next = temperature(z[0])?;
+        self.admit(*old)?;
+        let next = self.admit(temperature(z[0])?)?;
         *new = next;
         let heat_j = dt_s * inputs[0];
-        let scale = self.capacity_j_k * (old.abs() + next.abs()) + heat_j.abs();
+        let scale = self.balance_scale(*old, next)? + heat_j.abs();
         Ok(Receipt::lossless(heat_j, roundoff(scale)))
     }
 }

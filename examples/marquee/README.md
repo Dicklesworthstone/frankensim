@@ -382,9 +382,11 @@ corners and positive at least once. The ledger retains the coefficients for
 replay and the report includes them. Keep `"domain-unit-source"` without
 coefficients for the original example.
 
-`bracket-2d.fsim` records the proposed elasticity study. Its physics is still
-unimplemented; it is not an executable thermal example or evidence that
-elasticity/topology optimization works.
+`bracket-2d.fsim` is a different study through the same command: it shapes a
+plate, clamped on the left and pushed down on the right, for the least compliance
+at 45 % of the area. It ends at 11.95 J on its own grid. Two finer grids give
+12.39 and 12.67 J, so the report puts the compliance at about 13.2 J, give or take
+0.54 J, and proves that no layout of that area can be below 10.48 J.
 
 With a built `frankensim` binary:
 

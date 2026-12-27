@@ -51,6 +51,8 @@ pub use escapement::ANCHOR_ESCAPEMENT_FAMILY;
 pub mod gas;
 #[cfg(feature = "fracture-slices")]
 pub mod impact_fracture;
+#[cfg(feature = "solid-slices")]
+pub mod frame2d;
 pub mod induction;
 pub mod journal;
 pub mod latch;
@@ -175,6 +177,10 @@ pub fn try_register_owners(
     ] {
         registry.oracle_table().require_validated(required)?;
     }
+    #[cfg(feature = "solid-slices")]
+    registry
+        .oracle_table()
+        .require_validated(frame2d::FRAME2D_COMPONENT)?;
 
     registry.register_group_verified(
         mbd::GROUP,
@@ -221,6 +227,8 @@ pub fn try_register_owners(
     nuclear::register(registry)?;
     #[cfg(feature = "aero-slices")]
     aero::register(registry)?;
+    #[cfg(feature = "solid-slices")]
+    frame2d::register(registry)?;
     registry.register_group_verified(LOSS_ROUTES, &[], select_loss_routes, lower_loss_routes)?;
     Ok(())
 }

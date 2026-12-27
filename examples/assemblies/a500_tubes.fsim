@@ -1,0 +1,49 @@
+;; Two separate, ideal cantilevers. Yang and Tousignant (2022) Table 2,
+;; T324-127-1F curved coupons. Use the measured sections and mean axial E.
+;; Both spans, clamps and loads are illustrative. No weld or connection.
+;; Annulus A = pi t (D-t), I = pi (D^4 - (D-2t)^4) / 64. One linear
+;; frame element each, with translational mass from a separate HSS reference.
+(assembly "a500_tubes"
+  (version 1) (units "SI") (seed 0xA500)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded)
+  (environment :ambient-temp 298.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 0.256s :dt 0.001s :sample-rate 1000Hz)
+  (part "branch" :kind frame-2d
+    :geometry (frame-2d :mode (dynamic) :kinematics linear
+      :nodes ((0m 0m) (6m 0m))
+      :members ((0 1 :area 0.003318872727031865m^2 :inertia 0.000005878096972755222m^4 :outer-fiber 0.0638m))
+      :supports ((0 :fix-x true :fix-y true :fix-theta true))
+      :loads ((1 :fx 0N :fy -250N :mz 0N*m)))
+    :material "steel-a500-grade-c-chs-yang-tousignant-2022"
+    :physics (mechanics) :fidelity (finite-element :order 1 :h-target 6m)
+    :query-at (tube-outside-diameter 0.1276m wall-thickness 0.0089m
+      source-a500-grade-c 1 source-cold-formed 1 source-yang-t324-127-1f 1
+      source-specimens-matched 0 source-test-temperature-known 0 source-test-rate-known 0))
+  (part "chord" :kind frame-2d
+    :geometry (frame-2d :mode (dynamic) :kinematics linear
+      :nodes ((0m 0m) (6m 0m))
+      :members ((0 1 :area 0.009223747446866168m^2 :inertia 0.00011501203682403655m^4 :outer-fiber 0.1625m))
+      :supports ((0 :fix-x true :fix-y true :fix-theta true))
+      :loads ((1 :fx 0N :fy -250N :mz 0N*m)))
+    :material "steel-a500-grade-c-chs-yang-tousignant-2022"
+    :physics (mechanics) :fidelity (finite-element :order 1 :h-target 6m)
+    :query-at (tube-outside-diameter 0.325m wall-thickness 0.0093m
+      source-a500-grade-c 1 source-cold-formed 1 source-yang-t324-127-1f 1
+      source-specimens-matched 0 source-test-temperature-known 0 source-test-rate-known 0))
+  (source "branch_load" :part "branch" :port "load" :history (constant 250N))
+  (probe "branch_tip" :kind field-quantity :target "branch"
+    :quantity "max_displacement" :dims (1 0 0 0 0 0) :sample-rate 1000Hz)
+  (probe "branch_stress" :kind field-quantity :target "branch"
+    :quantity "max_combined_stress" :dims (-1 1 -2 0 0 0) :sample-rate 1000Hz)
+  (probe "branch_energy" :kind field-quantity :target "branch"
+    :quantity "strain_energy" :dims (2 1 -2 0 0 0) :sample-rate 1000Hz)
+  (source "chord_load" :part "chord" :port "load" :history (constant 250N))
+  (probe "chord_tip" :kind field-quantity :target "chord"
+    :quantity "max_displacement" :dims (1 0 0 0 0 0) :sample-rate 1000Hz)
+  (probe "chord_stress" :kind field-quantity :target "chord"
+    :quantity "max_combined_stress" :dims (-1 1 -2 0 0 0) :sample-rate 1000Hz)
+  (probe "chord_energy" :kind field-quantity :target "chord"
+    :quantity "strain_energy" :dims (2 1 -2 0 0 0) :sample-rate 1000Hz))

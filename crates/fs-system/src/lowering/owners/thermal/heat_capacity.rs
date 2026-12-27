@@ -101,41 +101,11 @@ pub(super) fn prepare_curve(
     }) {
         return Err(invalid("reference temperature requires kelvin"));
     }
-    // Packs use both spellings. Neither can bypass an explicit unknown, and
-    // two declarations must not silently select different sources by owner.
-    let names = ["specific_heat_capacity", "specific-heat-capacity"];
-    for name in names {
-        if request.material.require_known(name).is_err() {
-            return Err(LoweringError::UnknownPropertyDefaulted {
-                item: request.item.to_owned(),
-                property: name.to_owned(),
-            });
-        }
-    }
-    let card =
-        request
-            .cards
-            .material(&request.material.card)
-            .ok_or(LoweringError::MissingCard {
-                item: request.item.to_owned(),
-                card_kind: "material",
-                card_hash: request.material.card,
-            })?;
-    let has = |name| !card.claims().claims_for(name).is_empty();
-    let property = match (has(names[0]), has(names[1])) {
-        (true, true) => {
-            return Err(invalid(
-                "both specific_heat_capacity and specific-heat-capacity are declared; the material property is ambiguous",
-            ));
-        }
-        (false, true) => names[1],
-        _ => names[0],
-    };
     let (card, point, answer) = ProvenanceRecorder::select_material_property(
         request.item,
         request.cards,
         request.material,
-        property,
+        "specific_heat_capacity",
         request.env,
     )?;
     let sample = &answer.evidence.value;

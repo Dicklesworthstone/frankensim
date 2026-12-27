@@ -18,6 +18,7 @@ pub mod decision;
 pub mod fansystem;
 pub mod interface_state;
 pub mod kitchen_compile;
+mod material_query;
 pub mod migration;
 pub mod spec;
 pub mod study;
@@ -68,7 +69,11 @@ pub const STUDY_FSIM_VERSION: u32 = 1;
 /// directly to `fs_scenario::Scenario`, `AssemblyInput` / frozen v2
 /// `AssemblyDescription`, and optional `Performance`. Older projects retain
 /// their thermal-only payloads without inventing assembly or performance data.
-pub const FSIM_VERSION: u32 = 18;
+/// Version 19 adds geometry-selected tube banks to airflow convection.
+/// It also admits a stated relative error on a user-supplied convection
+/// coefficient. Older projects retain their original uncertainty gaps.
+/// Existing catalog strings retain their original meaning.
+pub const FSIM_VERSION: u32 = 19;
 
 pub use assignment::{
     ConductionInterfaceLimits, ConductionInterfaceResolution, ConductionSourceFace,
@@ -90,26 +95,30 @@ pub use decision::{
     ProjectDecisionError, project_decision_authorities, project_decision_authority,
 };
 pub use fs_io::{HalfSpaceSide, MeshSelector};
+pub use material_query::{
+    ClaimConditions, MaterialQuery, claim_conditions, conditions_row, conditions_text,
+    material_query,
+};
 pub use migration::{
     MigratedOrNative, MigratedProject, MigrationRule, ProjectMigrationReceipt, migrate_envelope,
     parse_sexpr_migrating,
 };
 pub use spec::{
-    ADMITTED_DEFAULTS, AirflowLeakage, Budgets, ConductionEnclosure, ConductionRadiation,
-    ConductionRegion, ConductionSetup, ConductionTransient, ConsequenceClass, Cooling,
-    DecisionGate, DefaultPolicyEntry, DefaultReceipt, EnclosureRadiatingSurface,
-    EnclosureViewFactorEvidence, EntityDecl, Envelope, Fan, FanCurveDecl, FanCurvePoint,
-    FanToleranceBasis, GeometryArtifact, GeometryAssignment, InterfaceCardBinding, InterfaceState,
-    LoweredProjectAssembly, MaterialBinding, MaterialTolerance, Metadata, OutputRequest,
-    PerfectContactBinding, PowerDissipation, ProjectConfigurationState, ProjectNoteBinding,
-    ProjectParameterAssignment, ProjectPerformanceSection, ProjectSpec, RadiatingSurface,
-    RadiationEmissivityResponse, RadiationSpatialModel, RequirementDirection, RequirementSeverity,
-    RequirementSource, RequirementSourceKind, RequirementSourceReview, SafetyFactorPolicy,
-    ScenarioAssemblySection, Seeds, SolverSettings, SurfaceOffset, ThermalBoundary,
-    ThermalBoundaryCondition, ThermalLimit, TransientBoundarySchedule, TransientBoundaryStep,
-    TransientBoundaryTarget, TransientEnthalpy, TransientEnthalpyKnot,
-    TransientInitialTemperature, TransientPhaseConductivity, TransientPowerStep,
-    TransientRegionCapacity, TransientRegionEnthalpy, TransientRegionPower,
+    ADMITTED_DEFAULTS, AirflowCorrelation, AirflowLeakage, Budgets, CoefficientError,
+    ConductionEnclosure, ConductionRadiation, ConductionRegion, ConductionSetup,
+    ConductionTransient, ConsequenceClass, Cooling, DecisionGate, DefaultPolicyEntry,
+    DefaultReceipt, EnclosureRadiatingSurface, EnclosureViewFactorEvidence, EntityDecl, Envelope,
+    Fan, FanCurveDecl, FanCurvePoint, FanToleranceBasis, GeometryArtifact, GeometryAssignment,
+    InterfaceCardBinding, InterfaceState, LoweredProjectAssembly, MaterialBinding,
+    MaterialTolerance, Metadata, OutputRequest, PerfectContactBinding, PowerDissipation,
+    ProjectConfigurationState, ProjectNoteBinding, ProjectParameterAssignment,
+    ProjectPerformanceSection, ProjectSpec, RadiatingSurface, RadiationEmissivityResponse,
+    RadiationSpatialModel, RequirementDirection, RequirementSeverity, RequirementSource,
+    RequirementSourceKind, RequirementSourceReview, SafetyFactorPolicy, ScenarioAssemblySection,
+    Seeds, SolverSettings, SurfaceOffset, ThermalBoundary, ThermalBoundaryCondition, ThermalLimit,
+    TransientBoundarySchedule, TransientBoundaryStep, TransientBoundaryTarget, TransientEnthalpy,
+    TransientEnthalpyKnot, TransientInitialTemperature, TransientPhaseConductivity,
+    TransientPowerStep, TransientRegionCapacity, TransientRegionEnthalpy, TransientRegionPower,
     TransientSurfaceCapacity, UnitsDoctrine, Vent, Versions, audit_default_receipts,
     lookup_default_policy, requirement_source_reviews,
 };

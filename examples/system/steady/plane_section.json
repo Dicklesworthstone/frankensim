@@ -1,0 +1,42 @@
+{
+  "schema": "frankensim.system.plane-section.v1",
+  "spacing_m": 0.001,
+  "budget": {
+    "max_cells": 30000,
+    "max_iterations": 5000,
+    "relative_tolerance": 1e-8,
+    "wall_s": 300
+  },
+  "materials": {
+    "concrete": {"conductivity_w_m_k": 1.15, "source": "ISO 10211 case 2, concrete"},
+    "wood": {"conductivity_w_m_k": 0.12, "source": "ISO 10211 case 2, wood"},
+    "insulation": {"conductivity_w_m_k": 0.029, "source": "ISO 10211 case 2, insulation"},
+    "aluminium": {"conductivity_w_m_k": 230, "source": "ISO 10211 case 2, aluminium"}
+  },
+  "regions": {
+    "outer_layer": {"min_m": [0, 0.0415], "max_m": [0.5, 0.0475], "material": "concrete"},
+    "batten": {"min_m": [0, 0.0365], "max_m": [0.015, 0.0415], "material": "wood"},
+    "flange": {"min_m": [0, 0.035], "max_m": [0.015, 0.0365], "material": "aluminium"},
+    "web": {"min_m": [0, 0.0015], "max_m": [0.0015, 0.035], "material": "aluminium"},
+    "lining": {"min_m": [0, 0], "max_m": [0.5, 0.0015], "material": "aluminium"},
+    "infill": {"min_m": [0.0015, 0.0015], "max_m": [0.015, 0.035], "material": "insulation"},
+    "main_insulation": {"min_m": [0.015, 0.0015], "max_m": [0.5, 0.0415], "material": "insulation"}
+  },
+  "segments": {
+    "inside": {"from_m": [0, 0], "to_m": [0.5, 0], "kind": "film", "resistance_m2_k_w": 0.11, "bath_k": 293.15},
+    "outside": {"from_m": [0, 0.0475], "to_m": [0.5, 0.0475], "kind": "film", "resistance_m2_k_w": 0.06, "bath_k": 273.15},
+    "left": {"from_m": [0, 0], "to_m": [0, 0.0475], "kind": "insulated"},
+    "right": {"from_m": [0.5, 0], "to_m": [0.5, 0.0475], "kind": "insulated"}
+  },
+  "probes": {
+    "left_outer": {"point_m": [0, 0.0475]},
+    "left_wood": {"point_m": [0, 0.0415]},
+    "left_flange": {"point_m": [0, 0.0365]},
+    "left_inner": {"point_m": [0, 0]},
+    "batten_top": {"point_m": [0.015, 0.0415]},
+    "batten_bottom": {"point_m": [0.015, 0.0365]},
+    "right_outer": {"point_m": [0.5, 0.0475]},
+    "right_concrete": {"point_m": [0.5, 0.0415]},
+    "right_inner": {"point_m": [0.5, 0]}
+  }
+}

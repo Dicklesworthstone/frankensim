@@ -1100,6 +1100,9 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                     pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
                     profile_shift: 0.0,
                     bore_radius: QtyAny::new(1.0e-3, LENGTH),
+                    tip_relief: None,
+                    tip_relief_start: None,
+                    profile_crowning: None,
                 }),
                 materials: vec![mat("mat:cu-zn-watch-brass")],
                 physics: domain_set(&[PhysicsDomain::Mechanics]),
@@ -1120,6 +1123,9 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
                     pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
                     profile_shift: 0.0,
                     bore_radius: QtyAny::new(3.0e-4, LENGTH),
+                    tip_relief: None,
+                    tip_relief_start: None,
+                    profile_crowning: None,
                 }),
                 materials: vec![mat("mat:hardened-steel-escape")],
                 physics: domain_set(&[PhysicsDomain::Mechanics, PhysicsDomain::Tribology]),
@@ -1239,7 +1245,7 @@ fn build_mechanical_watch(scenario: &Scenario) -> DraftAssembly {
             pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
             center_distance: QtyAny::new(0.007125, LENGTH),
             backlash: Some(QtyAny::new(5.0e-6, LENGTH)),
-            mesh_card: h("iface:involute-watch-gear-mesh"),
+            mesh_card: Some(h("iface:involute-watch-gear-mesh")),
         }],
         interfaces: vec![
             DraftInterfaceDecl {
@@ -1342,6 +1348,9 @@ fn all_eight_target_devices_admit_and_round_trip_with_zero_escape_hatches() {
         pressure_angle: QtyAny::dimensionless(20.0_f64.to_radians()),
         profile_shift: 0.0,
         bore_radius: QtyAny::new(4.0e-3, LENGTH),
+        tip_relief: None,
+        tip_relief_start: None,
+        profile_crowning: None,
     };
     assert!((gear.pitch_radius_m() - 0.012).abs() < 1e-15);
     assert!(matches!(

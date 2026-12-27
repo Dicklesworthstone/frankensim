@@ -1,0 +1,27 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 30,
+  "step_s": 0.25,
+  "sample_every_s": 0.5,
+  "elements": {
+    "load": {"kind": "resistor", "resistance_ohm": 5},
+    "case": {"kind": "heat_capacity", "capacity_j_k": 1, "temperature_k": 320},
+    "stack": {
+      "kind": "layer_conductor",
+      "conductivity_a": [[300,148], [323.2,133], [350,119], [373.2,108], [400,98.9],
+                         [473.2,81.4], [500,76.2], [573.2,65.1], [600,61.9], [673.2,53.6], [700,50.8]],
+      "conductivity_b": [[303.15,32.031], [313.15,31.054], [323.15,30.122], [333.15,29.231], [343.15,28.38], [353.15,27.566],
+                         [363.15,26.787], [373.15,26.042], [393.15,24.645], [413.15,23.362], [433.15,22.182], [453.15,21.095],
+                         [473.15,20.091], [493.15,19.165], [513.15,18.308], [533.15,17.514], [553.15,16.778], [573.15,16.095],
+                         [593.15,15.46], [613.15,14.87], [633.15,14.321], [653.15,13.81], [673.15,13.333]],
+      "geometry": {"kind": "planar", "distances_m": [0.002, 0.005], "area_m2": 0.0001},
+      "contact_resistance_m2_k_w": 0.00001
+    }
+  },
+  "connections": [
+    {"prescribe": "load.a", "current_a": 4},
+    {"prescribe": "load.b", "current_a": 0},
+    {"join": ["case.heat", "load.heat", "stack.a"]},
+    {"prescribe": "stack.b", "temperature_k": 320}
+  ]
+}

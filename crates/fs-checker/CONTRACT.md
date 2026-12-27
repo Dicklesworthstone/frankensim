@@ -114,8 +114,11 @@ versioned identity.
   context is required when producing a release-approval signature.
 - `semantic_plugin_registry()` is a closed, compiled-in registry. Protocol v6
   implements exact family/version dispatch for
-  `frankensim/exact-interval@1` and
-  `frankensim/bounded-linf-residual@1`; unknown families and versions refuse.
+  `frankensim/exact-interval@1`, `frankensim/bounded-linf-residual@1` and
+  `frankensim/compliance-lower-limit@1`; unknown families and versions refuse.
+- `ComplianceLimit { lame_lambda, lame_mu, traction, band, area, threshold,
+  displacement }` with `claim(id)` builds the one claim the third family can
+  prove (see "Built-in canonical witness schemas").
 - `Verdict { Pass, Fail }`;
   `SignatureStatus { Unsigned, Refused, Unverified, Authenticated(payload) }`;
   the authenticated payload has private fields and read-only accessors.
@@ -195,6 +198,19 @@ The authority order is fixed and fail-closed:
   `b - A*x` using local outward interval arithmetic and returns
   `[+0, max_i |r_i|]`. Each dimension is at most 128 and the matrix is at most
   16,384 entries.
+- `compliance-lower-limit@1` is seven little-endian binary64 scalars (plane
+  strain Lame constants, traction, loaded band, area, threshold) followed by the
+  nodal displacement of a square lattice of at most 32 cells per side. For the
+  unit square clamped on the left and loaded downward on a band of the right
+  edge, minimum potential energy gives, for every layout of area at most `A`,
+  every `u` that vanishes on the clamp and every `m >= 0`,
+  `C >= L(u)^2 / (m A + integral of max(e(u) - m, 0))`. The checker evaluates the
+  right-hand side with outward rounding. `u` is bilinear in a cell, so the
+  integrand is convex along each axis and the mean of four corner values bounds
+  the integral over a rectangle from above; each cell is cut into 4 x 4. The
+  LOWER end of the interval is the limit. A displacement that moves the clamp, a
+  load that does no work on it, an area outside `(0, 1]` and a negative threshold
+  refuse. No optimizer, solver or mesh of the design is trusted.
 - Per-witness payload is at most 256 KiB; a package has at most 4,096 witnesses,
   8 MiB aggregate witness bytes, and 1,000,000 charged primitive operations.
   Checker caps reuse the public `fs-package` envelope caps with compile-time
@@ -350,6 +366,12 @@ magnitude budget must reconcile with its parts. The normal dependency graph is
 `fs-package -> {fs-blake3, fs-crosswalk, fs-evidence -> fs-obs}`: it contains no
 solver and the checker cannot run a solve by construction.
 
+The program `fs-checker <package> [--expected-root <root>] [--json]` prints this report: in words, or with `--json` as the
+record `frankensim.checker.cli.v1`. It exits with 0 for a pass, 2 for a wrong command line, 3 for a file that it cannot
+read and 4 for a package that fails. A package carries its own root, so whoever changes a claim can write the new root into
+the file, and it passes. Only `--expected-root` with the sender's root finds that. The words say so after every pass
+without it, and call a package unchanged only after a pass with it. Test: `cli_does_not_call_a_rewritten_package_unchanged`.
+
 ## No-claim boundaries
 
 - Identity validation proves exact versioned byte binding only. It does not
@@ -406,7 +428,12 @@ The sole positive independent-semantic authority path is:
 4. the closed registry recomputes every attached witness after structural and
    expected-root checks, sealing package root, claim/witness/plugin identities,
    resource charges, and refusals into `SemanticReport`;
-5. origin policies independently authenticate the exact typed source subject;
+5. origin policies independently authenticate the exact typed source subject.
+   One family needs no such policy: a `compliance-lower-limit@1` claim is a
+   theorem about its own payload. It is admitted when its producer, sentence and
+   certificate address are exactly those the family writes for that payload, on
+   top of step 4; anything else in the claim goes to the caller's policy, which
+   by default refuses it;
 6. release approval signs both the scientific admission context and semantic
    context.
 

@@ -245,9 +245,18 @@ fn reference_uncertainty_is_rendered_with_the_error() {
         .expect("synthetic scorecard builds");
 
     let markdown = scorecard.render_markdown();
-    assert!(markdown.contains("### Run detail"));
     assert!(markdown.contains("+/-0.25"));
     assert!(markdown.contains("uncertainty unstated"));
+    // One run met a measurement and the other a formula, in separate tables.
+    assert_eq!(scorecard.runs_compared_with_measurements(), 1);
+    assert!(markdown.contains("runs_compared_with_measurements: 1\ncode_verification_runs: 1 "));
+    let (measured, verified) = markdown
+        .split_once("### Runs compared with measurements")
+        .and_then(|(_, rest)| rest.split_once("### Code verification"))
+        .expect("two run tables");
+    assert!(measured.contains("| synthetic-experiment |"));
+    assert!(!measured.contains("| synthetic-analytic |"));
+    assert!(verified.contains("| synthetic-analytic |"));
 
     let json = scorecard.render_json();
     assert!(json.contains(
@@ -604,7 +613,8 @@ fn sample_calibration() -> ScorecardCalibrationSummary {
             cumulative_log_det_gain: 1.42,
             certified_optimality_ratio: 0.98,
             theoretical_floor_ratio: 0.632_120_558_828_557_7,
-            rationale: "Radiation stratum is below n=10 floor; maximizes Fisher log-det.".to_string(),
+            rationale: "Radiation stratum is below n=10 floor; maximizes Fisher log-det."
+                .to_string(),
         }],
     }
 }

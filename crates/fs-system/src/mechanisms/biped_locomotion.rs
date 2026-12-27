@@ -614,7 +614,7 @@ struct PreparedContactObstacle {
     sin_yaw: f64,
     cos_yaw: f64,
     bound_radius_m: f64,
-    contact_exempt: bool,
+    is_support: bool,
 }
 
 impl PreparedContactObstacle {
@@ -629,13 +629,13 @@ impl PreparedContactObstacle {
             sin_yaw,
             cos_yaw,
             bound_radius_m: (hx * hx + hy * hy + hz * hz).sqrt(),
-            contact_exempt: obs.role == BodyRole::Support,
+            is_support: obs.role == BodyRole::Support,
         }
     }
 
     #[inline]
     fn link_contact(&self, link: usize, pose: Se3, radius: f64) -> Option<(f64, Vec3, Vec3)> {
-        if self.contact_exempt && CONTACT_COLLIDER_LINKS.contains(&link) {
+        if self.is_support && CONTACT_COLLIDER_LINKS.contains(&link) {
             return None;
         }
         let p = pose.translation();
@@ -766,9 +766,8 @@ pub struct ObstacleBox {
     pub yaw_rad: f64,
     /// Keep-out (nothing may enter) or support (things rest on it).
     ///
-    /// A caller that draws a floor, a foundation, or a work surface declares
-    /// it here as [`BodyRole::Support`]. That is what makes a mis-placed
-    /// surface a refusal instead of a robot rendered inside the floor.
+    /// In force mode, sole patches load the top face of a support inside
+    /// its footprint. Other links still interact with the solid box.
     pub role: BodyRole,
 }
 
@@ -1374,7 +1373,7 @@ impl G1WalkingEvaluator {
                 for point_body in FOOT_CONTACT_POINTS_BODY_M {
                     let point_world = pose.transform_point(point_body)?;
                     let surface =
-                        terrain_surface(self.config.challenge, point_world.x, point_world.y);
+                        sole_surface(self.config.challenge, point_world, &prepared_contacts);
                     maximum_abs_terrain_height_m =
                         maximum_abs_terrain_height_m.max(surface.height_m.abs());
                     minimum_sole_height_m[foot] =
@@ -1874,6 +1873,34 @@ fn tangential_velocity(velocity: Vec3, normal: Vec3) -> Vec3 {
     normal
         .cross(velocity.cross(normal))
         .scale(1.0 / normal.dot(normal))
+}
+
+/// Each sole point loads one surface, even when several boxes describe the
+/// same floor. A shelf entirely above the point cannot push it upwards.
+fn sole_surface(
+    challenge: G1Challenge,
+    point: Vec3,
+    contacts: &[PreparedContactObstacle],
+) -> TerrainSurface {
+    let mut surface = terrain_surface(challenge, point.x, point.y);
+    for body in contacts {
+        let [x, y, z] = body.center_m;
+        let [hx, hy, hz] = body.half_extents_m;
+        if !body.is_support || z + hz <= surface.height_m || point.z < z - hz {
+            continue;
+        }
+        let dx = point.x - x;
+        let dy = point.y - y;
+        let local_x = body.cos_yaw * dx + body.sin_yaw * dy;
+        let local_y = body.cos_yaw * dy - body.sin_yaw * dx;
+        if local_x.abs() <= hx && local_y.abs() <= hy {
+            surface = TerrainSurface {
+                height_m: z + hz,
+                normal_world: Vec3::new(0.0, 0.0, 1.0),
+            };
+        }
+    }
+    surface
 }
 
 fn terrain_surface(challenge: G1Challenge, x_m: f64, y_m: f64) -> TerrainSurface {
@@ -2857,6 +2884,61 @@ mod tests {
                 assert!((point.z - expected_z).abs() < 1.0e-10);
             }
         }
+        Ok(())
+    }
+
+    #[test]
+    fn raised_support_loads_only_the_sole_patch_in_its_footprint() -> Result<(), G1WalkingError> {
+        let mut config = G1WalkingConfig::default();
+        config.duration_s = config.step_s;
+        let flat = G1WalkingEvaluator::new(config.clone())?;
+        let kinematics = forward_kinematics(
+            flat.catalog.model(),
+            BaseState::stationary(Se3::identity()),
+            &flat.reference_position,
+            &[0.0; G1_MODEL_ACTUATORS],
+        )?;
+        let heel = kinematics.world_from_link[LEFT_FOOT_LINK]
+            .transform_point(FOOT_CONTACT_POINTS_BODY_M[0])?;
+        let rise = 0.5 * static_contact_indentation_m(&flat.catalog);
+        let ledge = ObstacleBox {
+            center_m: [heel.x, heel.y + 0.015, rise - 0.03],
+            half_extents_m: [0.025, 0.004, 0.03],
+            yaw_rad: core::f64::consts::FRAC_PI_2,
+            role: BodyRole::Support,
+        };
+        let policy = [0.0; fs_mbd::robot_models::G1_POLICY_DIMENSION];
+        let run = |obstacles| {
+            G1WalkingEvaluator::new(G1WalkingConfig {
+                obstacles,
+                ..config.clone()
+            })?
+            .trace(&policy)
+        };
+        let baseline = flat.trace(&policy)?;
+        assert_eq!(
+            run(vec![ObstacleBox {
+                yaw_rad: 0.0,
+                ..ledge
+            }])?,
+            baseline
+        );
+        assert_eq!(
+            run(vec![ObstacleBox {
+                center_m: [heel.x, heel.y, -0.03],
+                ..ledge
+            }])?,
+            baseline
+        );
+        let loaded = run(vec![ledge])?;
+        assert_eq!(loaded.termination_reason, G1TerminationReason::Horizon);
+        assert_ne!(loaded.trace.last(), baseline.trace.last());
+        // At rest Hertz force scales as indentation^(3/2). Only one of
+        // eight equally preloaded patches has 1.5 times its initial sag.
+        let excess = (1.5 * 1.5_f64.sqrt() - 1.0) / 8.0;
+        let expected = config.step_s * excess * excess;
+        assert!((loaded.impact_integral - expected).abs() < 1.0e-12);
+        assert_eq!(run(vec![ledge, ledge])?, loaded);
         Ok(())
     }
 

@@ -27,10 +27,11 @@ pub mod plugins;
 mod semantic;
 
 pub use semantic::{
-    BOUNDED_LINF_RESIDUAL_FAMILY, EXACT_INTERVAL_FAMILY, INITIAL_SEMANTIC_SCHEMA_VERSION,
-    MAX_INTERVAL_NODES, MAX_RESIDUAL_DIMENSION, MAX_RESIDUAL_MATRIX_ENTRIES,
-    MAX_SEMANTIC_OPERATIONS, MAX_SEMANTIC_PAYLOAD_BYTES, MAX_SEMANTIC_WITNESS_BYTES,
-    MAX_SEMANTIC_WITNESSES, SEMANTIC_IMPLEMENTATION_VERSION, SEMANTIC_PLUGIN_IDENTITY_DOMAIN,
+    BOUNDED_LINF_RESIDUAL_FAMILY, COMPLIANCE_LIMIT_FAMILY, ComplianceLimit, EXACT_INTERVAL_FAMILY,
+    INITIAL_SEMANTIC_SCHEMA_VERSION, MAX_COMPLIANCE_LIMIT_CELLS, MAX_INTERVAL_NODES,
+    MAX_RESIDUAL_DIMENSION, MAX_RESIDUAL_MATRIX_ENTRIES, MAX_SEMANTIC_OPERATIONS,
+    MAX_SEMANTIC_PAYLOAD_BYTES, MAX_SEMANTIC_WITNESS_BYTES, MAX_SEMANTIC_WITNESSES,
+    SEMANTIC_IMPLEMENTATION_VERSION, SEMANTIC_PLUGIN_IDENTITY_DOMAIN,
     SEMANTIC_PLUGIN_IDENTITY_VERSION, SEMANTIC_REGISTRY_IDENTITY_DOMAIN,
     SEMANTIC_REGISTRY_IDENTITY_VERSION, SEMANTIC_REPORT_IDENTITY_DOMAIN,
     SEMANTIC_REPORT_IDENTITY_VERSION, SemanticClaimReceipt, SemanticClaimStatus, SemanticFailure,
@@ -1117,6 +1118,23 @@ fn build_report(
     )
 }
 
+/// Admits a claim that says exactly what its own payload proves, and hands any
+/// other certificate to the capability the caller supplied, if there is one.
+/// The payload has already been recomputed when origins are examined.
+struct OwnProof<'a>(Option<&'a dyn SourceCertificateVerifier>);
+
+impl SourceCertificateVerifier for OwnProof<'_> {
+    fn verify(&self, request: &SourceCertificateRequest<'_>) -> VerificationDecision {
+        if semantic::proves_itself(request) {
+            return VerificationDecision::accept(semantic_registry_fingerprint());
+        }
+        match self.0 {
+            Some(verifier) => verifier.verify(request),
+            None => VerificationDecision::reject(semantic_registry_fingerprint()),
+        }
+    }
+}
+
 fn build_report_from_preflight(
     pkg: &EvidencePackage,
     expected_root: Option<ContentHash>,
@@ -1149,8 +1167,18 @@ fn build_report_from_preflight(
             },
         })
         .or(capabilities.signatures);
+    let own_proof = OwnProof(capabilities.source_certificates);
+    let carries_own_proof = pkg.declared_claims_unverified().iter().any(|claim| {
+        claim
+            .declared_semantic_witness_unverified()
+            .is_some_and(|witness| witness.family() == COMPLIANCE_LIMIT_FAMILY)
+    });
     let effective_capabilities = VerificationCapabilities {
-        source_certificates: capabilities.source_certificates,
+        source_certificates: if carries_own_proof {
+            Some(&own_proof)
+        } else {
+            capabilities.source_certificates
+        },
         anchored_sources: capabilities.anchored_sources,
         falsifiers: capabilities.falsifiers,
         derivations: capabilities.derivations,

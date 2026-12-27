@@ -97,6 +97,28 @@ body is what the physics needs.
   no cited efficiency refuses (`cli-solve-qoi-fan-power-no-efficiency`); it
   never assumes 100 %.
 
+### Crossflow over round pins or tubes
+
+The plate fins in this example use the duct card. For a project with a bank
+of bare round pins in crossflow, schema 19 accepts geometry in the
+`airflow-convection` row's correlation field. This example has seven rows
+along the flow and 3.62 mm outside diameter.
+
+```lisp
+:correlation (tube-bank :layout "inline" :rows 7 :diameter 0.00362m :transverse-pitch 0.00724m :longitudinal-pitch 0.00543m)
+```
+
+Both pitches measure centre-to-centre spacing. Use the **unobstructed
+upstream area** for `:flow-area`. The solver derives approach speed from
+branch flow. The card then computes the maximum gap speed, twice the
+approach speed here. Supplying the gap area would count the contraction
+twice. For `"staggered"` rows the card also checks the diagonal passage.
+
+The conduction receipt's `tube_bank` object reports both speeds, the
+maximum-gap Reynolds number, geometry and source. The card estimates
+bank-mean heat transfer. It leaves pressure loss, bypass and short-pin end
+effects to the designer. Model discrepancy remains unquantified.
+
 ## The decision this example exists for: compare fan operating points
 
 Solve the project, then solve a copy with `:speed-ratio 0.9`, into the same
@@ -127,9 +149,26 @@ import-verify → assign → material-resolve → flow-network → conduction �
   operating point sat inside the card's domain, the derived coefficient, the
   air temperature rise, and the balance residual.
 - **qoi** extracts the region maximum and composes it with the sourced
-  limit. Every one of the eight engineering-uncertainty terms is an explicit
-  `NO-DATA`, so the verdict is **Estimated / indeterminate** — the product is
-  honest that nothing here is a compliance decision.
+  limit. The run states a half-width for seven of the eight
+  engineering-uncertainty terms and leaves one, `discretization`, as an explicit
+  `NO-DATA`: a single mesh says nothing about how far its own answer is from a
+  finer one. One missing term is enough to make the verdict **Estimated /
+  indeterminate**. `heatsink-fan-ladder.fsim` (below) measures that term too.
+  MEASURED 2026-12-21, in kelvin on a maximum of 301.9957 K against 353.15 K:
+
+  | Term | Half-width (K) | What it stands for |
+  |---|---:|---|
+  | boundary-conditions | 20.0 | ambient from 293.15 to 313.15 K, fan curve ±5% |
+  | model-form | 1.34 | the duct correlation ±15% |
+  | geometry | 0.018 | every face moved by ±0.05 mm |
+  | parameters | 0.0012 | conductivity ±8% |
+  | roundoff | 4.5e-7 | arithmetic |
+  | solver-algebraic | 1.1e-7 | the linear solve |
+  | measurement | 0 | no measured data enters this prediction |
+  | discretization | NO-DATA | one mesh only |
+
+  The room's temperature is what matters here: the warmest declared room adds
+  20 K, and everything else together adds less than 1.4 K.
 - **report** projects the retained receipts into an HTML report, a JSON
   twin, and a format-9 evidence package (Estimated claims only), seals all
   three in the ledger; `report` / `package` export exactly those bytes and
@@ -143,7 +182,8 @@ tets, T in [301.9660, 301.9958] K (the maximum is the QoI), and tet volumes
 summing to 5.2800007e-5 m³ against the analytic 52.8 cm³.
 
 Read the HTML: every number cites the receipt hash it was copied from, and
-the uncertainty table prints `NO-DATA` where nothing was measured. See
+the uncertainty table prints `NO-DATA` where nothing was measured (here, the
+mesh). See
 `heatsink-fan-ladder.fsim` for the same project with `(solver :fidelity
 "ladder")`, a 900 s time budget and 256 MiB of declared memory (the verified
 solver bound's interval factor needs about 1.2M entries): the conduction stage then solves the
@@ -247,6 +287,13 @@ G1 test `g1_chip_footprint_power_enters_through_the_declared_surface` checks
 all of this. Surfaces do not depend on the selector kind, so a STEP body's
 named face group should serve through `(named-group ...)`; that path is not
 yet exercised end to end.
+
+Because the heat enters through the skin, the run also proves a range for the
+hottest point: 301.659 to 305.050 K around the computed 302.690 K (MEASURED
+2026-12-24). That fills the `discretization` term, which one mesh otherwise
+leaves as `NO-DATA`, and the verdict against 353.15 K becomes `satisfied`.
+The range is for the conduction problem as posed; the tolerances of its inputs,
+the drawing and the film card are not in it.
 
 ## Without the fan: natural convection
 

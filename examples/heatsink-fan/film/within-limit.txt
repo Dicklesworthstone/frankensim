@@ -1,0 +1,7 @@
+heatsink
+ material test metal, 20 W/(m K), 1 %
+ shape box.stl, mm
+ heat 1 W on the bottom
+ air 20 C, 500 W/m2K, 10 %
+ insulated sides, ends
+ keep hottest point below 90 C

@@ -781,6 +781,151 @@ fn g3_conduction_interface_undeclared_names_slots_regions_and_candidates() {
     });
 }
 
+/// The two-trace fixture with a third body under `solid-b`: a stack such as
+/// a chip, a spreader and a heatsink, whose middle part has two joints.
+fn three_body_conduction_fixture() -> (ProjectSpec, ImportedMeshLibrary, ConductionMesh) {
+    let positions = vec![
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [-1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 0.0, 0.0],
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, -1.0],
+    ];
+    let tets = vec![[0, 1, 2, 3], [4, 6, 5, 7], [8, 9, 10, 11]];
+    let complex = TetComplex::from_tets(positions.len(), tets);
+    let mesh = ConductionMesh::new(complex, positions).expect("three valid tets");
+
+    let (mut spec, _, _, _, _) = two_trace_conduction_fixture();
+    let artifact = spec.geometry.as_ref().expect("fixture geometry")[0].clone();
+    let named = |target: &str, group: &str| GeometryAssignment {
+        artifact: artifact.role.clone(),
+        target: target.to_string(),
+        length_unit: "m".to_string(),
+        selector: MeshSelector::NamedGroup {
+            name: group.to_string(),
+        },
+        allow_overlap: true,
+    };
+    let assignments = spec.assignments.as_mut().expect("fixture assignments");
+    assignments.push(named("solid-c", "SIDE_C"));
+    assignments.push(named("lower-bondline", "LOWER"));
+    spec.assembly.as_mut().expect("fixture assembly").extend([
+        EntityDecl::Region {
+            parent: "stack".to_string(),
+            name: "solid-c".to_string(),
+            display: "Solid C".to_string(),
+            expect_id: None,
+        },
+        EntityDecl::Interface {
+            parent: "rig".to_string(),
+            name: "lower-bondline".to_string(),
+            display: "Lower bondline".to_string(),
+            from: "solid-b".to_string(),
+            to: "solid-c".to_string(),
+            expect_id: None,
+        },
+    ]);
+    // Each body's mating faces, wound to point out of it.
+    let corners = [
+        [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]],
+        [[0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, 1.0, 0.0]],
+        [[0.0, 0.0, 0.0], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+        [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+    ];
+    let soup = Soup {
+        positions: corners
+            .iter()
+            .flatten()
+            .map(|p| Point3::new(p[0], p[1], p[2]))
+            .collect(),
+        triangles: vec![[0, 1, 2], [3, 4, 5], [6, 7, 8], [9, 10, 11]],
+    };
+    let group = |name: &str, faces: &[u32]| NamedFaceGroup {
+        name: name.to_string(),
+        faces: faces.to_vec(),
+    };
+    let mut library = ImportedMeshLibrary::new();
+    library.insert(
+        &artifact,
+        soup,
+        "m",
+        vec![
+            group("SIDE_A", &[0]),
+            group("SIDE_B", &[1, 2]),
+            group("SIDE_C", &[3]),
+            group("BONDLINE", &[0, 1]),
+            group("LOWER", &[2, 3]),
+        ],
+    );
+    (spec, library, mesh)
+}
+
+#[test]
+fn g0_one_body_takes_part_in_two_conduction_joints() {
+    let (mut spec, library, mesh) = three_body_conduction_fixture();
+    let gate = CancelGate::new_clock_free();
+    with_cx(&gate, |cx| {
+        let resolve = |spec: &ProjectSpec| {
+            resolve_conduction_interface_pairs(
+                spec,
+                &library,
+                AssignmentLimits::DEFAULT,
+                ConductionInterfaceLimits::DEFAULT,
+                &mesh,
+                cx,
+            )
+        };
+        let both = resolve(&spec);
+        assert!(both.admissible(), "{:?}", both.violations);
+        assert_eq!(both.pairs.len(), 2);
+        // The joint, its bodies, and the axis and sense in which the first
+        // body's trace points.
+        for (interface, from, to, axis, sense) in [
+            ("bondline", "solid-a", "solid-b", 0, 1.0),
+            ("lower-bondline", "solid-b", "solid-c", 2, -1.0),
+        ] {
+            let pair = both
+                .pairs
+                .iter()
+                .find(|pair| pair.interface == interface)
+                .expect("each joint has its own pair");
+            assert_eq!(
+                (pair.from_region.as_str(), pair.to_region.as_str()),
+                (from, to)
+            );
+            let normal = |slot: usize| mesh.boundary()[slot].outward_normal[axis];
+            assert!((normal(pair.from_boundary_slot) - sense).abs() < 1e-12);
+            assert!((normal(pair.to_boundary_slot) + sense).abs() < 1e-12);
+        }
+
+        // A contact nobody declared is still refused, and by both its bodies.
+        spec.assembly
+            .as_mut()
+            .expect("fixture assembly")
+            .retain(|entity| {
+                !matches!(entity, EntityDecl::Interface { name, .. } if name == "lower-bondline")
+            });
+        spec.assignments
+            .as_mut()
+            .expect("fixture assignments")
+            .retain(|row| row.target != "lower-bondline");
+        let missing = resolve(&spec);
+        assert_eq!(
+            missing.violations[0].code,
+            "project-conduction-interface-undeclared"
+        );
+        assert!(!missing.violations[0].what.contains("<unresolved>"));
+        assert!(missing.pairs.is_empty());
+    });
+}
+
 #[test]
 fn g0_g4_conduction_interface_lowering_refuses_orientation_and_budget_atomically() {
     let (mut wrong_orientation, library, mesh, _, _) = two_trace_conduction_fixture();

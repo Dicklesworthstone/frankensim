@@ -110,6 +110,15 @@
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::turek_hron_fsi_poiseuille_and_two_way_coupling_oracle"
     },
     {
+      "component": "fs_lbm::film::runoff::Runoff",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 1.0,
+      "observed_order": 1.011023,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-lbm/tests/lbm_lubrication_films/runoff.rs::rated_outlet_decay_is_first_order_above_the_sill"
+    },
+    {
       "component": "fs_material::conductor::component::OhmicResistor",
       "oracle_kind": "closed_form",
       "counts_as_validation": true,
@@ -171,6 +180,15 @@
       "observed_order": 1.999490,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/mechanism_components.rs::compliant_gear_mesh_conformance_zero_alloc_and_damped_geared_flywheel_oracle"
+    },
+    {
+      "component": "fs_mbd::component::mechanisms::ToothGearMesh",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.0,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-system/tests/mechanism_components.rs::tooth_gear_mesh_conformance_zero_alloc_energy_and_order_oracle"
     },
     {
       "component": "fs_mbd::component::mechanisms::DryClutch",
@@ -243,6 +261,15 @@
       "observed_order": 2.000490,
       "tolerance": 0.2,
       "test_path": "crates/fs-runtime/src/live_source.rs::live_source_harmonic_work_temporal_order"
+    },
+    {
+      "component": "fs_solid::frame2d::component::Frame2dComponent",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.0,
+      "tolerance": 0.2,
+      "test_path": "crates/fs-solid/src/frame2d/component.rs::tests::dynamic_sdof_column_converges_at_second_order_to_closed_form_cosine"
     },
     {
       "component": "fs_system::elements::Admittance",
@@ -479,6 +506,33 @@
       "test_path": "crates/fs-system/tests/component_order_oracles.rs::restriction_two_vessel_blowdown_order"
     },
     {
+      "component": "fs_system::machine_slices::kinematics_linkage::CamFollowerTransmission",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000797,
+      "tolerance": 0.02,
+      "test_path": "crates/fs-system/tests/kinematics_machine_components.rs::cam_integrated_lift_order"
+    },
+    {
+      "component": "fs_system::machine_slices::kinematics_linkage::PlanarFourBarTransmission",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000783,
+      "tolerance": 0.02,
+      "test_path": "crates/fs-system/tests/kinematics_machine_components.rs::four_bar_integrated_rocker_order"
+    },
+    {
+      "component": "fs_system::machine_slices::machine_diagnostics::RotatingMachineMonitor",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000207,
+      "tolerance": 0.02,
+      "test_path": "crates/fs-system/tests/kinematics_machine_components.rs::monitor_shaft_angle_order_and_defect_frequencies"
+    },
+    {
       "component": "fs_system::self_consistency::ComponentConformanceAudit",
       "oracle_kind": "self_consistency",
       "counts_as_validation": false,
@@ -504,6 +558,15 @@
       "observed_order": 2.004055,
       "tolerance": 0.2,
       "test_path": "crates/fs-system/tests/owner_component_oracles.rs::thermal_timeline_sdirk2_and_be_temporal_order"
+    },
+    {
+      "component": "fs_thermal::facility::dynamic::ModulatedConductance",
+      "oracle_kind": "closed_form",
+      "counts_as_validation": true,
+      "expected_order": 2.0,
+      "observed_order": 2.000529,
+      "tolerance": 0.02,
+      "test_path": "crates/fs-system/tests/component_order_oracles.rs::modulated_conductance_temperature_difference_order"
     },
     {
       "component": "fs_tribo::journal::component::JournalBearing",

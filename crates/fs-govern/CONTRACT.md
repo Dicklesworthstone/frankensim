@@ -1318,11 +1318,23 @@ No-claim boundaries:
 
 ## Instrument selector and bake-off receipt governance (`frankensim-rc-1109-root-3gc12.10.3`)
 
-- **`selector` (`src/selector.rs`, 1,130 lines):** Moved verbatim from `fs-couple`
-  into `fs-govern` (`layer = "UTIL"`). Parses `instrument-claims.json` snapshots
+- **`selector` (`src/selector.rs`):** Moved from `fs-couple` into
+  `fs-govern` (`layer = "UTIL"`). Parses `instrument-claims.json` snapshots
   (`REGISTRY_SCHEMA_V1`), enforces D19/D25 admission and pre-gated CPU-panic
   fallback rules, and emits deterministic `fs-blake3` content-addressed
   `SelectionReceipt` (`SELECTION_RECEIPT_SCHEMA`) records with zero physics.
+  Live audio requires a green, explicitly assigned claim, a measured release
+  row and sufficient tier headroom. `MeasuredBudget::parse` binds the reviewed
+  quantity to the v1 measurement bytes because the file names only the filling
+  and image. `Selector::select_measured` checks that exact reference, fixture,
+  state count, audio block size, sample rate and host. The caller supplies
+  those operating conditions. A path alone grants no playback rights.
+  Switching a running voice into a hold mid-note requires both a state
+  lift and a settled gesture, even when only the hold fits the budget.
+  A deferred receipt names the target but sets `render_audio` to false.
+  The next control point can select it once settled or at a phrase boundary.
+  `Selector::select` supplies no measurements. Declared experiments and
+  non-audio peak queries remain available. Refused rows never qualify.
 - **`bakeoff` (`src/bakeoff.rs`, 697 lines):** Moved verbatim from `fs-couple`
   into `fs-govern` (`layer = "UTIL"`). Encodes D21 menu-preserving bake-off
   verdicts (`BakeoffOutcome::{KeepBoth, KeepSubset, RefuseNewcomer}`) and

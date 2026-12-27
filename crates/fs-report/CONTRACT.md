@@ -184,9 +184,9 @@ render determinism, and caller-order row rendering.
   identity, and exact canonical JSON. It deliberately does not use
   `SemanticWitness`, which is reserved for `Verified` source certificates; the
   projection authenticates no card authority and cannot restore color.
-- Reference-run assembly for every requirement-bearing QoI, deterministic HTML,
-  report routing through the CLI, and `frankensim explain` remain staged behind
-  their prerequisite work.
+- The CLI can export deterministic engineering pages and their JSON data for
+  assemblies and thermal solves. A reference run for every quantity remains
+  outside this crate.
 - `semantic_diff` compares scalar feature maps; the GEOMETRIC diff proper
   (varifold / optimal-transport distance with transport-plan visualization and
   per-region attribution across chart types) is the fuller deliverable.
@@ -211,7 +211,29 @@ render determinism, and caller-order row rendering.
   `NO-DATA (N unmeasured)` total-budget disclosure in HTML Section 2, emits
   backward-compatible `verdict` and `compact_summary` fields per QoI in the JSON
   twin, and fails closed before sealing in `fs-cli`'s report stage.
-- Conformance test: `tests/engineering_report.rs::g0_evidence_scalar_no_naked_scalars_and_no_plus_minus_no_data`.
+- `ScalarVerdict::try_from_outcome` reads the stored outcome of a requirement:
+  `satisfied` (cooling solver) and `pass` are `PASS`, `violated` and `fail` are
+  `FAIL`, `not-assessed` (decision card) and a blank are `UNASSESSED`. A word it
+  does not know is shown as `REFUSED` with the word beside it, and
+  `audit_no_naked_scalars` reports it, so the report is not sealed.
+- When some budget terms have no data, the JSON twin keeps `total_budget: null`
+  and gives the sum of the terms that are known as `known_half_width`. A term
+  that several requirements share counts once; copies that disagree count as
+  not measured.
+- When the producer supplies requirement answers, they precede the results
+  table. The provenance table remains last. A full-model calculation can
+  explicitly mark surrogate error as inapplicable.
+- A timed probe's `over_time` entry records the first reading, first minimum,
+  first maximum and final reading with their zero-based indices and accepted
+  times in seconds. A history requires one finite, strictly increasing time
+  per finite value. The page plots up to four readings per horizontal pixel
+  in time order. Constant histories need only the table. The probe artifact
+  retains the full series.
+- Material entries record individual property values and their sources.
+  The report adds no authority to a reference value or a held input.
+- Conformance tests: `tests/engineering_report.rs::{g0_evidence_scalar_no_naked_scalars_and_no_plus_minus_no_data,
+  g0_requirement_outcomes_satisfied_violated_and_unrecognized_verdicts,
+  known_budget_counts_each_source_once_across_requirements_and_surfaces_ties}`.
 
 ## Defaults Applied Section (bead frankensim-extreal-program-f85xj.17.7)
 

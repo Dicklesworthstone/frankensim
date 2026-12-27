@@ -1,0 +1,40 @@
+{
+  "schema": "frankensim.system.v1",
+  "duration": "1.2 s",
+  "step": "10 ms",
+  "sample_every": "10 ms",
+  "elements": {
+    "pvc1": {"kind": "spring", "stiffness": "3584 N/m"},
+    "pvc1_grip": {"kind": "velocity_source", "velocity": {"held_table": [
+      ["0 s", "10 mm/min"], ["0.6 s", "-10 mm/min"]
+    ]}},
+    "pvc2": {"kind": "spring", "stiffness": "3280 N/m"},
+    "pvc2_grip": {"kind": "velocity_source", "velocity": {"held_table": [
+      ["0 s", "10 mm/min"], ["0.6 s", "-10 mm/min"]
+    ]}},
+    "pvc3": {"kind": "spring", "stiffness": "3032 N/m"},
+    "pvc3_grip": {"kind": "velocity_source", "velocity": {"held_table": [
+      ["0 s", "10 mm/min"], ["0.6 s", "-10 mm/min"]
+    ]}},
+    "pvc4": {"kind": "spring", "stiffness": "3088 N/m"},
+    "pvc4_grip": {"kind": "velocity_source", "velocity": {"held_table": [
+      ["0 s", "10 mm/min"], ["0.6 s", "-10 mm/min"]
+    ]}},
+    "pvc5": {"kind": "spring", "stiffness": "3476 N/m"},
+    "pvc5_grip": {"kind": "velocity_source", "velocity": {"held_table": [
+      ["0 s", "10 mm/min"], ["0.6 s", "-10 mm/min"]
+    ]}}
+  },
+  "connections": [
+    {"join": ["pvc1_grip.p", "pvc1.b"]},
+    {"prescribe": "pvc1.a", "velocity": "0 m/s"},
+    {"join": ["pvc2_grip.p", "pvc2.b"]},
+    {"prescribe": "pvc2.a", "velocity": "0 m/s"},
+    {"join": ["pvc3_grip.p", "pvc3.b"]},
+    {"prescribe": "pvc3.a", "velocity": "0 m/s"},
+    {"join": ["pvc4_grip.p", "pvc4.b"]},
+    {"prescribe": "pvc4.a", "velocity": "0 m/s"},
+    {"join": ["pvc5_grip.p", "pvc5.b"]},
+    {"prescribe": "pvc5.a", "velocity": "0 m/s"}
+  ]
+}

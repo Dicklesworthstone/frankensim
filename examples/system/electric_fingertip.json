@@ -1,0 +1,33 @@
+{
+  "schema": "frankensim.system.v1",
+  "duration": "200 ms",
+  "step": "0.05 ms",
+  "sample_every": "0.25 ms",
+  "elements": {
+    "film": {"kind": "gap_capacitor", "epsilon_area": "2.65626e-9 F*m",
+     "gap": "10 mm", "gap_limits": ["1 mm", "15 mm"]},
+    "pad": {"kind": "mass", "mass": "9 g"},
+    "return": {"kind": "spring", "stiffness": "355.55556 N/m"},
+    "drag": {"kind": "damper", "damping": "2 N*s/m"},
+    "tip": {"kind": "contact_interface", "exponent": 1.5,
+     "stiffness": {"force": "5 N", "penetration": "0.25 mm"}, "gap": "0.1 mm",
+     "solve": {"maximum_force": "50 N", "maximum_penetration": "2 mm"}},
+    "load": {"kind": "mass", "mass": "1 g"},
+    "support": {"kind": "spring", "stiffness": "829.23123 N/m"},
+    "loss": {"kind": "damper", "damping": "0.1 N*s/m"},
+    "bath": {"kind": "heat_capacity", "capacity": "1 J/K", "temperature": "300 K"}
+  },
+  "connections": [
+    {"prescribe": "film.field", "current": {"held_table": [
+      ["0 ms", "-3.75 mA"], ["20 ms", "0 A"], ["25 ms", "3.75 mA"], ["45 ms", "0 A"],
+      ["100 ms", "-5 mA"], ["120 ms", "0 A"], ["125 ms", "5 mA"], ["145 ms", "0 A"]
+    ]}},
+    {"join": ["pad.p", {"port": "film.gap", "ratio": -1}, "return.a", "drag.a", "tip.a"]},
+    {"join": ["load.p", "tip.b", "support.a", "loss.a"]},
+    {"join": ["bath.heat", "drag.heat", "loss.heat"]},
+    {"prescribe": "return.b", "velocity": "0 m/s"},
+    {"prescribe": "drag.b", "velocity": "0 m/s"},
+    {"prescribe": "support.b", "velocity": "0 m/s"},
+    {"prescribe": "loss.b", "velocity": "0 m/s"}
+  ]
+}

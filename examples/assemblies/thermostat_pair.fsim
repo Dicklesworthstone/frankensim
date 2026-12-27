@@ -18,6 +18,7 @@
     :physics (thermal) :fidelity lumped)
   (interface "atkins_joint" :kind thermal-contact :a "hot" :b "cold"
     :card "6061-T6 aluminum alloy" :family "thermal-contact-resistance"
+    :accept-substitute "the catalogue has no joint between pure aluminum faces"
     :area 0.0025m^2 :normal-pressure 313000Pa)
   (controller "thermostat" :sensor ("hot" "temperature") :actuator ("hot" "thermal")
     :sample-rate 16Hz :law (pid :kp 200W/K :ki 40W/K/s :kd 0W*s/K :setpoint 303.15K))

@@ -1,0 +1,65 @@
+(fsim-study :version 1
+  (metadata
+    :name "truss-cantilever-2d"
+    :created "2026-12-22"
+    :context-of-use "Certified least-weight planar truss synthesis on a finite ground-structure grid"
+    :intended-decision "Select the lightest feasible truss layout with an outward-verified dual optimality floor and elastically verified circular-tube sections"
+    :decision-gate scoping-estimate
+    :consequence advisory)
+  (versions :schema 1)
+  (seeds :root 2967)
+  (budgets
+    :wall-time 120.0 s
+    :memory 536870912 B
+    :max-iterations 100000)
+  (capabilities
+    "optimization.truss-layout"
+    "certificate.outward-dual"
+    "physics.frame2d"
+  )
+  (units :storage "SI")
+  (domain
+    :type truss-outline-2d
+    :outline (rectangle :width 2.0 :height 1.0)
+    :grid-spacing-m 0.5
+    :longest-bar-m 1.6)
+  (physics
+    :type truss-2d
+    :material-card "steel-a36-onlinemetals"
+    :density-kg-m3 7805.73312827728
+    :youngs-modulus-pa 199947961501.88248
+    :tensile-limit-pa 250000000.0
+    :compressive-limit-pa 250000000.0
+    :section (circular-tube :inner-diameter-ratio 0.85)
+    :buckling-length-factor 1.0)
+  (scenario
+    :supports (
+      (support :at (0.0 0.0) :fix-x true :fix-y true)
+      (support :at (0.0 1.0) :fix-x true :fix-y true)
+    )
+    :load-cases (
+      (load-case :name "tip-down"
+        :loads (
+          (load :at (2.0 0.5) :fx 0.0 :fy -100000.0)
+        ))
+    ))
+  (catalog
+    (section :name "CHS-33.7x2.6" :area-m2 0.000254)
+    (section :name "CHS-42.4x3.2" :area-m2 0.000394)
+    (section :name "CHS-48.3x3.2" :area-m2 0.000453)
+    (section :name "CHS-60.3x3.6" :area-m2 0.000641)
+    (section :name "CHS-76.1x4.0" :area-m2 0.000906)
+    (section :name "CHS-88.9x5.0" :area-m2 0.001318)
+    (section :name "CHS-114.3x6.3" :area-m2 0.002138)
+    (section :name "CHS-139.7x8.0" :area-m2 0.003310)
+    (section :name "CHS-168.3x10.0" :area-m2 0.004973)
+  )
+  (objective :type mass :sense minimize :unit "kg")
+  (optimizer
+    :type pdhg-layout
+    :max-iterations 100000
+    :tol 1e-7
+    :prune-frac 1e-4
+    :member-adding-threshold 2000
+    :max-member-adding-rounds 24)
+)

@@ -351,6 +351,11 @@ fn ad_004_unknown_material_property_is_explicit() {
             property: "loss_factor".into()
         })
     );
+    // The refusal names the unknown as declared, whichever spelling asks.
+    assert_eq!(
+        m.require_known("loss-factor"),
+        m.require_known("loss_factor")
+    );
     m.require_known("density").unwrap();
     input.parts[0].materials[0].query_point.push((
         ParameterKey::new("loss_factor", Dims::NONE),

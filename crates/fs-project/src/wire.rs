@@ -14,9 +14,10 @@
 //! silent re-emission.
 
 use fs_blake3::{ContentHash, hash_domain};
+use fs_convection::tube_bank::{TubeBankGeometry, TubeBankLayout};
 use fs_io::{HalfSpaceSide, MeshSelector};
 use fs_ir::{Node, NodeKind};
-use fs_qty::QtyAny;
+use fs_qty::{Length, QtyAny};
 use fs_scenario::Violation;
 
 use crate::FSIM_VERSION;
@@ -26,18 +27,18 @@ mod enclosure;
 #[path = "wire/scenario_assembly.rs"]
 mod scenario_assembly;
 use crate::spec::{
-    AirflowLeakage, Budgets, ConductionRadiation, ConductionRegion, ConductionSetup,
-    ConductionTransient, ConsequenceClass, Cooling, DecisionGate, DefaultReceipt, EntityDecl,
-    Envelope, Fan, FanCurveDecl, FanCurvePoint, FanEfficiency, FanEfficiencyBasis,
-    FanToleranceBasis, GeometryArtifact, GeometryAssignment, InterfaceCardBinding, InterfaceState,
-    MaterialBinding, MaterialTolerance, Metadata, OutputRequest, PerfectContactBinding,
-    PowerDissipation, ProjectSpec, RadiatingSurface, RadiationEmissivityResponse,
-    RadiationSpatialModel, RequirementDirection, RequirementSeverity, RequirementSource,
-    RequirementSourceKind, SafetyFactorPolicy, Seeds, SolverSettings, SurfaceOffset,
-    ThermalBoundary, ThermalBoundaryCondition, ThermalLimit, TransientBoundarySchedule,
-    TransientBoundaryStep, TransientBoundaryTarget, TransientEnthalpy, TransientEnthalpyKnot,
-    TransientInitialTemperature, TransientPhaseConductivity, TransientPowerStep,
-    TransientRegionCapacity, TransientRegionEnthalpy, TransientRegionPower,
+    AirflowCorrelation, AirflowLeakage, Budgets, CoefficientError, ConductionRadiation,
+    ConductionRegion, ConductionSetup, ConductionTransient, ConsequenceClass, Cooling,
+    DecisionGate, DefaultReceipt, EntityDecl, Envelope, Fan, FanCurveDecl, FanCurvePoint,
+    FanEfficiency, FanEfficiencyBasis, FanToleranceBasis, GeometryArtifact, GeometryAssignment,
+    InterfaceCardBinding, InterfaceState, MaterialBinding, MaterialTolerance, Metadata,
+    OutputRequest, PerfectContactBinding, PowerDissipation, ProjectSpec, RadiatingSurface,
+    RadiationEmissivityResponse, RadiationSpatialModel, RequirementDirection, RequirementSeverity,
+    RequirementSource, RequirementSourceKind, SafetyFactorPolicy, Seeds, SolverSettings,
+    SurfaceOffset, ThermalBoundary, ThermalBoundaryCondition, ThermalLimit,
+    TransientBoundarySchedule, TransientBoundaryStep, TransientBoundaryTarget, TransientEnthalpy,
+    TransientEnthalpyKnot, TransientInitialTemperature, TransientPhaseConductivity,
+    TransientPowerStep, TransientRegionCapacity, TransientRegionEnthalpy, TransientRegionPower,
     TransientSurfaceCapacity, UnitsDoctrine, Vent, Versions,
 };
 
@@ -209,6 +210,15 @@ fn qty(value: QtyAny) -> Result<Node, ProjectError> {
         detail: error.to_string(),
         hint: "quantities must be finite and canonically spellable".to_string(),
     })
+}
+
+/// The value of one card condition: a plain number when it has no dimension.
+pub(crate) fn condition_node(value: QtyAny) -> Result<Node, ProjectError> {
+    if value.dims == fs_qty::Dims::NONE {
+        Ok(float(value.value))
+    } else {
+        qty(value)
+    }
 }
 
 fn qty_vec3(value: [QtyAny; 3]) -> Result<Node, ProjectError> {
@@ -391,6 +401,15 @@ fn lower_structure(spec: &ProjectSpec, sections: &mut Vec<Node>) -> Result<(), P
                     kw("tolerance-source"),
                     text(&tolerance.source),
                 ]);
+            }
+            if !binding.query_at.is_empty() {
+                let mut conditions = Vec::with_capacity(2 * binding.query_at.len());
+                for (axis, value) in &binding.query_at {
+                    conditions.push(sym(axis));
+                    conditions.push(condition_node(*value)?);
+                }
+                row.push(kw("query-at"));
+                row.push(list(conditions));
             }
             items.push(list(row));
         }
@@ -645,15 +664,21 @@ fn lower_conduction(setup: &ConductionSetup) -> Result<Node, ProjectError> {
             ThermalBoundaryCondition::Convection {
                 coefficient,
                 reference_temperature,
-            } => list(vec![
-                sym("convection"),
-                kw("target"),
-                text(&boundary.target),
-                kw("coefficient"),
-                qty(*coefficient)?,
-                kw("reference-temperature"),
-                qty(*reference_temperature)?,
-            ]),
+            } => {
+                let mut row = vec![
+                    sym("convection"),
+                    kw("target"),
+                    text(&boundary.target),
+                    kw("coefficient"),
+                    qty(*coefficient)?,
+                    kw("reference-temperature"),
+                    qty(*reference_temperature)?,
+                ];
+                if let Some(relative) = setup.coefficient_error(&boundary.target) {
+                    row.extend([kw("coefficient-error"), float(relative)]);
+                }
+                list(row)
+            }
             ThermalBoundaryCondition::NaturalConvection {
                 characteristic_length,
                 ambient_temperature,
@@ -694,7 +719,25 @@ fn lower_conduction(setup: &ConductionSetup) -> Result<Node, ProjectError> {
                 kw("channel-length"),
                 qty(*channel_length)?,
                 kw("correlation"),
-                text(correlation),
+                match correlation {
+                    AirflowCorrelation::Catalog(name) => text(name),
+                    AirflowCorrelation::TubeBank(bank) => list(vec![
+                        sym("tube-bank"),
+                        kw("layout"),
+                        text(match bank.layout() {
+                            TubeBankLayout::Inline => "inline",
+                            TubeBankLayout::Staggered => "staggered",
+                        }),
+                        kw("rows"),
+                        int(i64::from(bank.rows())),
+                        kw("diameter"),
+                        qty(bank.diameter().erase())?,
+                        kw("transverse-pitch"),
+                        qty(bank.transverse_pitch().erase())?,
+                        kw("longitudinal-pitch"),
+                        qty(bank.longitudinal_pitch().erase())?,
+                    ]),
+                },
             ]),
         };
         boundaries.push(row);
@@ -1301,7 +1344,12 @@ pub fn parse_json(src: &str) -> Result<DecodedProject, ProjectError> {
     let decoded = recognize(&node)?;
     let canonical_json = print_json(&decoded.spec)?;
     if src != canonical_json {
-        return Err(non_canonical(src, &canonical_json, "json"));
+        return Err(non_canonical(
+            src,
+            &canonical_json,
+            "json",
+            decoded.recognition.first(),
+        ));
     }
     require_no_relaxations(&decoded)?;
     Ok(decoded)
@@ -1324,7 +1372,12 @@ pub fn parse_sexpr_lenient(src: &str) -> Result<DecodedProject, ProjectError> {
 
 fn require_canonical(src: &str, decoded: &DecodedProject) -> Result<(), ProjectError> {
     if src != decoded.canonical {
-        return Err(non_canonical(src, &decoded.canonical, "s-expression"));
+        return Err(non_canonical(
+            src,
+            &decoded.canonical,
+            "s-expression",
+            decoded.recognition.first(),
+        ));
     }
     require_no_relaxations(decoded)
 }
@@ -1345,17 +1398,36 @@ fn require_no_relaxations(decoded: &DecodedProject) -> Result<(), ProjectError> 
     }
 }
 
-fn non_canonical(src: &str, canonical: &str, syntax: &str) -> ProjectError {
+fn non_canonical(
+    src: &str,
+    canonical: &str,
+    syntax: &str,
+    finding: Option<&Violation>,
+) -> ProjectError {
     let position = src
         .bytes()
         .zip(canonical.bytes())
         .position(|(a, b)| a != b)
         .unwrap_or_else(|| src.len().min(canonical.len()));
+    let detail = format!("{syntax} input differs from the canonical spelling at byte {position}");
+    // Re-rendering an unrecognized clause can drop it entirely. Report
+    // the cause before suggesting any rewrite of the user's project.
+    let (detail, hint) = if let Some(finding) = finding {
+        (
+            format!("{detail} ({}: {})", finding.code, finding.what),
+            finding.fix.clone(),
+        )
+    } else {
+        (
+            detail,
+            "persist the canonical bytes; use the lenient parser to canonicalize with a receipt"
+                .into(),
+        )
+    };
     ProjectError {
         code: "fsim-non-canonical",
-        detail: format!("{syntax} input differs from the canonical spelling at byte {position}"),
-        hint: "persist the canonical bytes; use the lenient parser to canonicalize with a receipt"
-            .to_string(),
+        detail,
+        hint,
     }
 }
 
@@ -2344,6 +2416,7 @@ fn read_materials(body: &[Node], out: &mut Vec<Violation>) -> Vec<MaterialBindin
                 "conductivity-tolerance-rel",
                 "tolerance-basis",
                 "tolerance-source",
+                "query-at",
             ],
             out,
         );
@@ -2377,9 +2450,43 @@ fn read_materials(body: &[Node], out: &mut Vec<Violation>) -> Vec<MaterialBindin
             temp_hi: expect_qty(field(&pairs, "temp-hi"), "binding.temp-hi", out),
             source: expect_str(field(&pairs, "source"), "binding.source", out),
             conductivity_tolerance,
+            query_at: read_conditions(field(&pairs, "query-at"), out),
         });
     }
     bindings
+}
+
+/// `:query-at (axis value axis value ...)`, spelled as in an assembly file.
+fn read_conditions(node: Option<&Node>, out: &mut Vec<Violation>) -> Vec<(String, QtyAny)> {
+    let Some(node) = node else {
+        return Vec::new();
+    };
+    let rows = if let NodeKind::List(items) = &node.kind {
+        let (pairs, rest) = items.as_chunks::<2>();
+        let read = pairs
+            .iter()
+            .map(|[axis, value]| match (&axis.kind, &value.kind) {
+                (NodeKind::Symbol(axis), NodeKind::Float(value)) => {
+                    Some((axis.clone(), QtyAny::dimensionless(*value)))
+                }
+                (NodeKind::Symbol(axis), NodeKind::Qty { value, dims, .. }) => {
+                    Some((axis.clone(), QtyAny::new(*value, *dims)))
+                }
+                _ => None,
+            });
+        read.collect::<Option<Vec<_>>>()
+            .filter(|rows| rest.is_empty() && !rows.is_empty())
+    } else {
+        None
+    };
+    rows.unwrap_or_else(|| {
+        out.push(Violation {
+            code: "project-malformed-clause",
+            what: "`binding.query-at` expected pairs of a condition and its value".to_string(),
+            fix: "write `:query-at (source-phase-liquid 0.0 bulk-density 41.0kg·m^-3)`: the card's own names, a decimal point in plain numbers, units on the others".to_string(),
+        });
+        Vec::new()
+    })
 }
 
 fn read_interface_cards(body: &[Node], out: &mut Vec<Violation>) -> Vec<InterfaceCardBinding> {
@@ -2766,6 +2873,82 @@ fn read_cooling(
     })
 }
 
+fn read_airflow_correlation(
+    node: Option<&Node>,
+    out: &mut Vec<Violation>,
+) -> Option<AirflowCorrelation> {
+    let Some(("tube-bank", body)) = node.and_then(section_name) else {
+        return Some(expect_str(node, "conduction.boundary.correlation", out).into());
+    };
+    let pairs = read_pairs(
+        body,
+        "tube-bank",
+        &[
+            "layout",
+            "rows",
+            "diameter",
+            "transverse-pitch",
+            "longitudinal-pitch",
+        ],
+        out,
+    );
+    let layout = match expect_str(field(&pairs, "layout"), "tube-bank.layout", out).as_str() {
+        "inline" => TubeBankLayout::Inline,
+        "staggered" => TubeBankLayout::Staggered,
+        other => {
+            out.push(Violation {
+                code: "project-conduction-tube-bank-layout",
+                what: format!("unknown tube-bank layout {other:?}"),
+                fix: "choose `inline` or `staggered` explicitly".into(),
+            });
+            return None;
+        }
+    };
+    let rows = field(&pairs, "rows").and_then(|node| match node.kind {
+        NodeKind::Int(n) => u32::try_from(n).ok(),
+        _ => None,
+    });
+    let Some(rows) = rows else {
+        out.push(Violation {
+            code: "project-conduction-tube-bank-rows",
+            what: "the tube bank needs an integer streamwise row count".into(),
+            fix: "use a positive integer row count within the card domain".into(),
+        });
+        return None;
+    };
+    let mut length = |key: &str| -> Option<Length> {
+        let quantity = expect_qty(field(&pairs, key), &format!("tube-bank.{key}"), out);
+        quantity
+            .to_typed()
+            .map_err(|_| {
+                out.push(Violation {
+                    code: "project-conduction-tube-bank-length",
+                    what: format!("tube-bank {key} must be a length"),
+                    fix: "supply a dimensioned length in metres".into(),
+                });
+            })
+            .ok()
+    };
+    let bank = TubeBankGeometry::try_new(
+        layout,
+        rows,
+        length("diameter")?,
+        length("transverse-pitch")?,
+        length("longitudinal-pitch")?,
+    );
+    match bank {
+        Ok(bank) => Some(AirflowCorrelation::TubeBank(bank)),
+        Err(error) => {
+            out.push(Violation {
+                code: "project-conduction-tube-bank-geometry",
+                what: error.to_string(),
+                fix: "check row count, tube clearance and pitch ratios against the selected bank card".into(),
+            });
+            None
+        }
+    }
+}
+
 fn read_conduction(body: &[Node], out: &mut Vec<Violation>) -> Option<ConductionSetup> {
     let pairs = read_pairs(
         body,
@@ -2816,6 +2999,7 @@ fn read_conduction(body: &[Node], out: &mut Vec<Violation>) -> Option<Conduction
     }
 
     let mut boundaries = Vec::new();
+    let mut coefficient_errors = Vec::new();
     match field(&pairs, "boundaries").and_then(section_name) {
         Some(("boundaries", rows)) => {
             for boundary_node in rows {
@@ -2864,7 +3048,12 @@ fn read_conduction(body: &[Node], out: &mut Vec<Violation>) -> Option<Conduction
                         let b_pairs = read_pairs(
                             b_body,
                             "convection",
-                            &["target", "coefficient", "reference-temperature"],
+                            &[
+                                "target",
+                                "coefficient",
+                                "reference-temperature",
+                                "coefficient-error",
+                            ],
                             out,
                         );
                         let target = expect_str(
@@ -2882,6 +3071,16 @@ fn read_conduction(body: &[Node], out: &mut Vec<Violation>) -> Option<Conduction
                             "conduction.boundary.reference-temperature",
                             out,
                         );
+                        if let Some(node) = field(&b_pairs, "coefficient-error") {
+                            coefficient_errors.push(CoefficientError {
+                                target: target.clone(),
+                                relative: expect_float(
+                                    Some(node),
+                                    "conduction.boundary.coefficient-error",
+                                    out,
+                                ),
+                            });
+                        }
                         boundaries.push(ThermalBoundary {
                             target,
                             condition: ThermalBoundaryCondition::Convection {
@@ -2952,11 +3151,11 @@ fn read_conduction(body: &[Node], out: &mut Vec<Violation>) -> Option<Conduction
                             "conduction.boundary.channel-length",
                             out,
                         );
-                        let correlation = expect_str(
-                            field(&b_pairs, "correlation"),
-                            "conduction.boundary.correlation",
-                            out,
-                        );
+                        let Some(correlation) =
+                            read_airflow_correlation(field(&b_pairs, "correlation"), out)
+                        else {
+                            continue;
+                        };
                         boundaries.push(ThermalBoundary {
                             target,
                             condition: ThermalBoundaryCondition::AirflowConvection {
@@ -3027,6 +3226,7 @@ fn read_conduction(body: &[Node], out: &mut Vec<Violation>) -> Option<Conduction
     Some(ConductionSetup {
         regions,
         boundaries,
+        coefficient_errors,
         adiabatic_remainder,
         radiation: field(&pairs, "radiation").and_then(|node| read_radiation(node, out)),
         enclosure_radiation: field(&pairs, "enclosure-radiation")

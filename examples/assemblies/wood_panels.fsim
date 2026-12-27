@@ -1,0 +1,81 @@
+(assembly "wood_panels"
+  (version 1) (units "SI") (seed 0xb046)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1s :dt 0.01s :sample-rate 100Hz)
+  ;; Seven separate 1 m² slabs, each with a 1 K difference along x.
+  ;; Product values are declared scalar references. No direction or
+  ;; conditioning is inferred from the mechanical tests on similar panels.
+  (part "birch" :kind solid :geometry (box 0.018m 1m 1m)
+    :material "wisa-birch-plywood-18mm-upm007-2026"
+    :query-at (source-grade-wisa-upm007-2026 1 nominal-thickness 0.018m ply-count 13
+               source-temperature-known 0 source-moisture-condition-known 0
+               source-pressure-known 0 source-is-declared-value 1 source-conductivity-direction-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (part "spruce" :kind solid :geometry (box 0.018m 1m 1m)
+    :material "wisa-spruce-plywood-18mm-upm001-2026"
+    :query-at (source-grade-wisa-spruce-plywood-18mm-upm001-2026 1 nominal-thickness 0.018m
+               ply-count 7 surface-is-coated 0 source-temperature-known 0 source-moisture-condition-known 0
+               source-pressure-known 0 source-is-declared-value 1 source-specimens-matched 0
+               source-conductivity-direction-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (part "osb4" :kind solid :geometry (box 0.03m 1m 1m)
+    :material "smartply-strongdeck-osb4-30mm-reference"
+    :query-at (source-product-smartply-strongdeck 1 nominal-thickness 0.03m
+               source-temperature-known 0 source-moisture-condition-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  ;; Each P5 thickness has its own product record.
+  (part "p5_18" :kind solid :geometry (box 0.018m 1m 1m)
+    :material "egger-p5-particleboard-18mm-2026"
+    :query-at (source-product-egger-p5-rec225-2026 1 nominal-thickness 0.018m
+               source-temperature-known 0 source-moisture-condition-known 0
+               source-bulk-density-reference 600kg/m^3)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (part "p5_22" :kind solid :geometry (box 0.022m 1m 1m)
+    :material "egger-p5-particleboard-22mm-2026"
+    :query-at (source-product-egger-p5-rec225-2026 1 nominal-thickness 0.022m
+               source-temperature-known 0 source-moisture-condition-known 0
+               source-bulk-density-reference 600kg/m^3)
+    :physics (thermal) :fidelity (one-d-field 1))
+  ;; Evaluate both NIST fits at the mean face temperature. The 10%
+  ;; specimens are two glued 16 mm sheets. Species and layups are unmatched.
+  (part "dry" :kind solid :geometry (box 0.032m 1m 1m)
+    :material "plywood-dry-nist-srd81"
+    :query-at (temperature 293.15K)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (part "conditioned" :kind solid :geometry (box 0.032m 1m 1m)
+    :material "plywood-10-percent-water-nist-srd81"
+    :query-at (temperature 293.15K)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "birch_hot" :part "birch" :port "a" :history (constant 293.65K))
+  (source "birch_cold" :part "birch" :port "b" :history (constant 292.65K))
+  (source "spruce_hot" :part "spruce" :port "a" :history (constant 293.65K))
+  (source "spruce_cold" :part "spruce" :port "b" :history (constant 292.65K))
+  (source "osb4_hot" :part "osb4" :port "a" :history (constant 293.65K))
+  (source "osb4_cold" :part "osb4" :port "b" :history (constant 292.65K))
+  (source "p5_18_hot" :part "p5_18" :port "a" :history (constant 293.65K))
+  (source "p5_18_cold" :part "p5_18" :port "b" :history (constant 292.65K))
+  (source "p5_22_hot" :part "p5_22" :port "a" :history (constant 293.65K))
+  (source "p5_22_cold" :part "p5_22" :port "b" :history (constant 292.65K))
+  (source "dry_hot" :part "dry" :port "a" :history (constant 293.65K))
+  (source "dry_cold" :part "dry" :port "b" :history (constant 292.65K))
+  (source "conditioned_hot" :part "conditioned" :port "a" :history (constant 293.65K))
+  (source "conditioned_cold" :part "conditioned" :port "b" :history (constant 292.65K))
+  (probe "birch_heat_rate" :kind field-quantity :target "birch"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (probe "spruce_heat_rate" :kind field-quantity :target "spruce"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (probe "osb4_heat_rate" :kind field-quantity :target "osb4"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (probe "p5_18_heat_rate" :kind field-quantity :target "p5_18"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (probe "p5_22_heat_rate" :kind field-quantity :target "p5_22"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (probe "dry_heat_rate" :kind field-quantity :target "dry"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (probe "conditioned_heat_rate" :kind field-quantity :target "conditioned"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+)

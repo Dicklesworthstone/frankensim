@@ -18,6 +18,7 @@
       :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s) :temperature 290K))
   (interface "atkins_joint" :kind thermal-contact :a "slab_hot" :b "slab_cold"
     :card "6061-T6 aluminum alloy" :family "thermal-contact-resistance"
+    :accept-substitute "the catalogue has no joint between pure aluminum faces"
     :area 0.000576m^2 :normal-pressure 7696000Pa)
   (probe "hot_mean_temp" :kind thermocouple :target "slab_hot" :sample-rate 20Hz)
   (probe "cold_mean_temp" :kind thermocouple :target "slab_cold" :sample-rate 20Hz)

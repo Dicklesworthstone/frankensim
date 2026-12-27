@@ -709,6 +709,16 @@ pub fn calibrate_joint_conformal_from_pairs(
     scales: &[i64],
     alpha_ppm: u32,
 ) -> Result<JointConformalBand, QuantizedError> {
+    calibrate_pairs(predictions, truths, scales, alpha_ppm, false)
+}
+
+pub(crate) fn calibrate_pairs(
+    predictions: &[Vec<i64>],
+    truths: &[Vec<i64>],
+    scales: &[i64],
+    alpha_ppm: u32,
+    walkin: bool,
+) -> Result<JointConformalBand, QuantizedError> {
     if predictions.is_empty() {
         return Err(QuantizedError::Empty("calibration predictions"));
     }
@@ -733,7 +743,7 @@ pub fn calibrate_joint_conformal_from_pairs(
     }
     let n = predictions.len();
     let mut scores: Vec<(u128, u128)> = Vec::with_capacity(n);
-    for (pred, truth) in predictions.iter().zip(truths) {
+    'draw: for (pred, truth) in predictions.iter().zip(truths) {
         if pred.len() != k {
             return Err(QuantizedError::DimMismatch {
                 what: "prediction target vector",
@@ -749,7 +759,19 @@ pub fn calibrate_joint_conformal_from_pairs(
             });
         }
         let mut best: (u128, u128) = (0, 1);
-        for ((&p, &t), &s) in pred.iter().zip(truth).zip(scales) {
+        for (j, ((&p, &t), &s)) in pred.iter().zip(truth).zip(scales).enumerate() {
+            if walkin && (j == 1 || j == 2) {
+                // An abstention makes no interval claim for this stage.
+                // Still score every other answer in this draw. A finite
+                // prediction with censored truth scores +infinity, ordered
+                // after the finite scores below. Both count towards n.
+                if p < 0 {
+                    continue;
+                }
+                if t < 0 {
+                    continue 'draw;
+                }
+            }
             let err = (i128::from(p) - i128::from(t)).unsigned_abs();
             let cand = (err, s as u128);
             if cmp_rational(cand, best) == Ordering::Greater {
@@ -761,7 +783,7 @@ pub fn calibrate_joint_conformal_from_pairs(
 
     let numer = u128::from(ALPHA_SCALE_PPM - alpha_ppm) * (n as u128 + 1);
     let rank = numer.div_ceil(u128::from(ALPHA_SCALE_PPM));
-    if rank > n as u128 {
+    if rank > scores.len() as u128 {
         return Ok(JointConformalBand {
             alpha_ppm,
             calibration_count: n,
@@ -1185,6 +1207,8 @@ pub struct RectilinearLookupEvaluator {
     strides: Vec<usize>,
     /// Row-major grid vertex table of length `node_count * output_dim`.
     values: Vec<i64>,
+    // Derived from the authenticated output names on sealing and readback.
+    pub(crate) timing: Option<crate::walkin_spread::Timing>,
 }
 
 impl RectilinearLookupEvaluator {
@@ -1256,6 +1280,7 @@ impl RectilinearLookupEvaluator {
             output_dim,
             strides,
             values,
+            timing: None,
         })
     }
 
@@ -1421,6 +1446,7 @@ impl RectilinearLookupEvaluator {
 
         let n_corners = 1usize << d;
         let mut corner_flat = [0usize; 1 << MAX_RECTILINEAR_DIM];
+        let mut stages = None;
         for (mask, slot) in corner_flat.iter_mut().enumerate().take(n_corners) {
             let mut flat = 0usize;
             for j in 0..d {
@@ -1428,11 +1454,30 @@ impl RectilinearLookupEvaluator {
                 flat += (lo_indices[j] + bit) * self.strides[j];
             }
             *slot = flat * self.output_dim;
+            if let Some(layout) = self.timing {
+                // A zero-weight neighbor at a knot cannot censor the knot.
+                if (0..d).any(|j| {
+                    let other = 1 - ((mask >> j) & 1);
+                    self.axes[j][lo_indices[j] + other] == x[j]
+                }) {
+                    continue;
+                }
+                let entry = self.axes[2][lo_indices[2] + ((mask >> 2) & 1)];
+                let row = &self.values[*slot..*slot + self.output_dim];
+                stages = Some(layout.merge(stages, row, entry));
+            }
         }
 
         let mut out = Vec::with_capacity(self.output_dim);
         let mut buf = [0i128; 1 << MAX_RECTILINEAR_DIM];
         for k in 0..self.output_dim {
+            if let Some(status) = stages
+                && (1..=2).contains(&k)
+                && status[k - 1] < 0
+            {
+                out.push(i128::from(status[k - 1]) << Q32_SHIFT);
+                continue;
+            }
             for c in 0..n_corners {
                 buf[c] = i128::from(self.values[corner_flat[c] + k]) << Q32_SHIFT;
             }
@@ -2451,7 +2496,7 @@ impl FldtSurrogatePackV1 {
     pub fn seal(
         header: FldtSurrogatePackHeader,
         domain: IntegerBoxDomain,
-        evaluator: QuantizedEvaluator,
+        mut evaluator: QuantizedEvaluator,
         band: JointConformalBand,
     ) -> Result<Self, QuantizedError> {
         header.validate()?;
@@ -2520,6 +2565,12 @@ impl FldtSurrogatePackV1 {
                 }
             }
         }
+        let timing = crate::walkin_spread::Timing::layout(&header.inputs, &header.outputs)?;
+        if let QuantizedEvaluator::Rectilinear(rect) = &mut evaluator {
+            rect.timing = timing;
+        } else if timing.is_some() {
+            return Err(QuantizedError::InvalidGrid("walk-in timing needs a grid"));
+        }
         let payload = encode_pack_payload(&header, &domain, &evaluator, &band)?;
         let digest = hash_domain(PACK_DIGEST_DOMAIN, &payload);
         Ok(Self {
@@ -2531,10 +2582,29 @@ impl FldtSurrogatePackV1 {
         })
     }
 
-    /// Recompute the canonical BLAKE3 digest and verify zero tampering.
+    /// Whether this grid has the walk-in cooling stage layout, including
+    /// legacy packs. Use the typed assessment to preserve missing events
+    /// and enforce its decision tolerances.
+    #[must_use]
+    pub fn has_walkin_timing(&self) -> bool {
+        matches!(&self.evaluator, QuantizedEvaluator::Rectilinear(r) if r.timing.is_some())
+    }
+
+    // A grid reconstructed from raw values has no event semantics until sealed.
+    // The wire bytes cover the axes and values, not this derived runtime field.
+    fn timing_matches_header(&self) -> bool {
+        let actual = match &self.evaluator {
+            QuantizedEvaluator::Rectilinear(rect) => rect.timing,
+            _ => None,
+        };
+        crate::walkin_spread::Timing::layout(&self.header.inputs, &self.header.outputs)
+            .is_ok_and(|expected| actual == expected)
+    }
+
+    /// Recompute the canonical BLAKE3 digest and check the derived event layout.
     #[must_use]
     pub fn verify_integrity(&self) -> bool {
-        if self.header.validate().is_err() {
+        if self.header.validate().is_err() || !self.timing_matches_header() {
             return false;
         }
         match encode_pack_payload(&self.header, &self.domain, &self.evaluator, &self.band) {
@@ -2591,6 +2661,26 @@ impl FldtSurrogatePackV1 {
         decision_tolerances: &[i64],
         now_utc: Option<&str>,
     ) -> Result<QuantizedDecision, QuantizedError> {
+        let decision = self.query_fields(x, decision_tolerances, now_utc)?;
+        if let QuantizedDecision::UseSurrogate { outputs, .. } = &decision
+            && self.has_walkin_timing()
+            && (outputs[1] < 0 || outputs[2] < 0)
+        {
+            return Ok(QuantizedDecision::Escalate {
+                reason: crate::walkin_spread::timing_refusal(outputs),
+            });
+        }
+        Ok(decision)
+    }
+
+    // The typed walk-in reader can still use peak and load when a stage
+    // is unavailable. Generic callers must never receive a code as time.
+    pub(crate) fn query_fields(
+        &self,
+        x: &[i64],
+        decision_tolerances: &[i64],
+        now_utc: Option<&str>,
+    ) -> Result<QuantizedDecision, QuantizedError> {
         if decision_tolerances.len() != self.evaluator.output_dim() {
             return Err(QuantizedError::DimMismatch {
                 what: "decision_tolerances",
@@ -2602,6 +2692,7 @@ impl FldtSurrogatePackV1 {
             || self.header.schema_version != SURROGATE_PACK_SCHEMA_VERSION
             || self.header.color != SURROGATE_PACK_COLOR
             || self.header.haccp_disclaimer != SURROGATE_PACK_HACCP_DISCLAIMER
+            || !self.timing_matches_header()
         {
             return Ok(QuantizedDecision::Escalate {
                 reason: "surrogate pack header contract invariant failed".to_string(),
@@ -3441,7 +3532,12 @@ impl FldtSurrogatePackV1 {
                 "rectilinear grid + calibration trajectories exceed RULE 1.1 cap (2000)",
             ));
         }
-        let rect = RectilinearLookupEvaluator::from_oracle(axes, outputs.len(), &mut oracle)?;
+        let mut rect = RectilinearLookupEvaluator::from_oracle(axes, outputs.len(), &mut oracle)?;
+        rect.timing = crate::walkin_spread::Timing::layout(&inputs, &outputs)?;
+        if rect.timing.is_some() && rect.axes.len() != 5 {
+            return Err(QuantizedError::InvalidGrid("walk-in grid needs five axes"));
+        }
+        let timing = rect.timing;
         let evaluator = QuantizedEvaluator::Rectilinear(rect);
 
         let mut cal_preds = Vec::with_capacity(calibration_x.len());
@@ -3450,8 +3546,7 @@ impl FldtSurrogatePackV1 {
             cal_preds.push(evaluator.evaluate_i64(&domain, x)?);
             cal_truths.push(oracle(x)?);
         }
-        let band =
-            calibrate_joint_conformal_from_pairs(&cal_preds, &cal_truths, scales, alpha_ppm)?;
+        let band = calibrate_pairs(&cal_preds, &cal_truths, scales, alpha_ppm, timing.is_some())?;
         let header = FldtSurrogatePackHeader::new(
             archetype_id,
             source_package_merkle_root,

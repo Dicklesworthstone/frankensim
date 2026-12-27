@@ -692,6 +692,100 @@ fn brand_and_model_names_are_accepted_law_vl16_lifted() {
     }
 }
 
+/// A hood whose corners were swapped used to cover nothing, and a cold room could stand at -276 K.
+#[test]
+fn sizes_and_air_flows_that_no_kitchen_has_are_refused() {
+    let refused = |change: fn(&mut KitchenAssembly), code: &str| {
+        let mut kitchen = mrkt_five_dish_assembly();
+        kitchen.validate().expect("the kitchen as it is");
+        change(&mut kitchen);
+        let diags = kitchen.validate().expect_err(code);
+        let codes: Vec<&str> = diags.iter().map(|d| d.code.as_str()).collect();
+        assert_eq!(codes, [code]);
+    };
+    refused(
+        |k| {
+            let hood = &mut k.hoods[0];
+            std::mem::swap(&mut hood.x_min_mm, &mut hood.x_max_mm);
+        },
+        "INVALID_HOOD_SPEC",
+    );
+    refused(|k| k.hoods[0].exhaust_cfm = -4_200.0, "INVALID_HOOD_SPEC");
+    refused(
+        |k| k.hoods[1].makeup_air_fraction = 85.0,
+        "INVALID_HOOD_SPEC",
+    );
+    refused(|k| k.fixtures[0].depth_mm = 0.0, "INVALID_FIXTURE_SIZE");
+    refused(
+        |k| k.walk_ins[0].setpoint_k = -276.15,
+        "INVALID_WALKIN_SPEC",
+    );
+    refused(|k| k.walk_ins[0].setpoint_k = 3.0, "INVALID_WALKIN_SPEC");
+    refused(
+        |k| k.walk_ins[0].door_area_m2 = -1.85,
+        "INVALID_WALKIN_SPEC",
+    );
+    refused(
+        |k| k.carriers[0].initial_interior_k = 75.0,
+        "INVALID_CARRIER_SPEC",
+    );
+    refused(
+        |k| k.carriers[0].door_open_duration_s = -25.0,
+        "INVALID_CARRIER_SPEC",
+    );
+    refused(
+        |k| k.vessels[0].wall_thickness_mm = -1.0,
+        "INVALID_VESSEL_GEOMETRY",
+    );
+}
+
+/// A second range outside the hood used to pass for the one of the same name under it.
+#[test]
+fn a_name_stands_only_once_in_each_list_of_a_kitchen() {
+    fn second_combi(k: &mut KitchenAssembly, name: &str) {
+        let mut combi = k.fixtures[0].clone();
+        combi.fixture_id = name.to_string();
+        combi.rated_power_w = 0.0;
+        combi.circuit_id = None;
+        k.fixtures.push(combi);
+    }
+    let codes = |change: fn(&mut KitchenAssembly)| -> Vec<String> {
+        let mut kitchen = mrkt_five_dish_assembly();
+        change(&mut kitchen);
+        let diags = kitchen.validate().err().unwrap_or_default();
+        diags.into_iter().map(|d| d.code).collect()
+    };
+    assert_eq!(
+        codes(|k| second_combi(k, "combi-1")),
+        ["DUPLICATE_FIXTURE_ID"]
+    );
+    assert!(codes(|k| second_combi(k, "combi-2")).is_empty());
+    assert_eq!(
+        codes(|k| k.hoods.push(k.hoods[0].clone())),
+        ["DUPLICATE_HOOD_ID"]
+    );
+    assert_eq!(
+        codes(|k| k.walk_ins.push(k.walk_ins[0].clone())),
+        ["DUPLICATE_WALKIN_ID"]
+    );
+    assert_eq!(
+        codes(|k| k.carriers.push(k.carriers[0].clone())),
+        ["DUPLICATE_CARRIER_ID"]
+    );
+    assert_eq!(
+        codes(|k| k.vessels.push(k.vessels[0].clone())),
+        ["DUPLICATE_VESSEL_ID"]
+    );
+    assert_eq!(
+        codes(|k| k.batches.push(k.batches[0].clone())),
+        ["DUPLICATE_BATCH_ID"]
+    );
+    assert_eq!(
+        codes(|k| k.gas_headers.push(k.gas_headers[0].clone())),
+        ["DUPLICATE_GAS_HEADER_ID"]
+    );
+}
+
 #[test]
 fn planted_negative_physical_compatibility_ptfe_induction_and_cavity_geometry() {
     let mut ptfe_over = mrkt_five_dish_assembly();

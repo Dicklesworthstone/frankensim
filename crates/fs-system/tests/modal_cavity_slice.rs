@@ -16,7 +16,7 @@ use fs_ports::{PortKind, StableId, component::*};
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::{draft::*, *};
 use fs_scenario::{EntityDeclaration as Ed, *};
-use fs_system::{lowering::owners::register_owner_defaults, phs_exact::*, *};
+use fs_system::{LoweringError, lowering::owners::register_owner_defaults, phs_exact::*, *};
 
 const MYLAR: &[u8] =
     include_bytes!("../../fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk");

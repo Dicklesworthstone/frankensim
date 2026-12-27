@@ -30,8 +30,10 @@ use crate::{
 
 mod contact_inputs;
 mod design;
+mod inputs;
 mod schedule;
 pub use design::{DesignControl, DesignOperatingCase, DesignPolicy};
+pub use inputs::{DeclaredInput, InputField, changed, declared_inputs};
 mod lhs;
 pub use lhs::LhsLayout;
 pub mod mean_control;
@@ -94,6 +96,53 @@ pub enum Target {
 }
 
 impl Target {
+    /// Every field.
+    pub const ALL: [Self; 18] = [
+        Self::Power,
+        Self::PowerScheduleScale,
+        Self::ConvectionCoefficient,
+        Self::ConvectionTemperature,
+        Self::AirInletTemperature,
+        Self::HeatFlux,
+        Self::FanSpeedRatio,
+        Self::NaturalConvectionAmbient,
+        Self::RadiationReservoirTemperature,
+        Self::FixedTemperature,
+        Self::InitialTemperature,
+        Self::InitialSpecificEnthalpy,
+        Self::ThermalCapacityScale,
+        Self::EnthalpyReferenceDensity,
+        Self::ContactPressure,
+        Self::ContactThickness,
+        Self::ContactGap,
+        Self::ContactTorque,
+    ];
+
+    /// The word for this field in a study.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Power => "power",
+            Self::PowerScheduleScale => "power-schedule-scale",
+            Self::ConvectionCoefficient => "convection-coefficient",
+            Self::ConvectionTemperature => "convection-temperature",
+            Self::AirInletTemperature => "air-inlet-temperature",
+            Self::HeatFlux => "heat-flux",
+            Self::FanSpeedRatio => "fan-speed-ratio",
+            Self::NaturalConvectionAmbient => "natural-convection-ambient",
+            Self::RadiationReservoirTemperature => "radiation-reservoir-temperature",
+            Self::FixedTemperature => "fixed-temperature",
+            Self::InitialTemperature => "initial-temperature",
+            Self::InitialSpecificEnthalpy => "initial-specific-enthalpy",
+            Self::ThermalCapacityScale => "thermal-capacity-scale",
+            Self::EnthalpyReferenceDensity => "enthalpy-reference-density",
+            Self::ContactPressure => "contact-pressure",
+            Self::ContactThickness => "contact-thickness",
+            Self::ContactGap => "contact-gap",
+            Self::ContactTorque => "contact-torque",
+        }
+    }
+
     /// Exact source coordinate for continuous manufactured-joint inputs.
     #[must_use]
     pub const fn contact_axis(self) -> Option<&'static str> {
@@ -305,27 +354,10 @@ fn integer(node: &Node) -> Result<u64> {
 }
 fn parse_target(node: &Node) -> Result<Target> {
     match &node.kind {
-        NodeKind::Symbol(name) => Ok(match name.as_str() {
-            "power" => Target::Power,
-            "power-schedule-scale" => Target::PowerScheduleScale,
-            "convection-coefficient" => Target::ConvectionCoefficient,
-            "convection-temperature" => Target::ConvectionTemperature,
-            "air-inlet-temperature" => Target::AirInletTemperature,
-            "heat-flux" => Target::HeatFlux,
-            "fan-speed-ratio" => Target::FanSpeedRatio,
-            "natural-convection-ambient" => Target::NaturalConvectionAmbient,
-            "radiation-reservoir-temperature" => Target::RadiationReservoirTemperature,
-            "fixed-temperature" => Target::FixedTemperature,
-            "initial-temperature" => Target::InitialTemperature,
-            "initial-specific-enthalpy" => Target::InitialSpecificEnthalpy,
-            "thermal-capacity-scale" => Target::ThermalCapacityScale,
-            "enthalpy-reference-density" => Target::EnthalpyReferenceDensity,
-            "contact-pressure" => Target::ContactPressure,
-            "contact-thickness" => Target::ContactThickness,
-            "contact-gap" => Target::ContactGap,
-            "contact-torque" => Target::ContactTorque,
-            _ => return Err(error("unsupported random project field")),
-        }),
+        NodeKind::Symbol(name) => Target::ALL
+            .into_iter()
+            .find(|target| target.name() == name)
+            .ok_or_else(|| error("unsupported random project field")),
         _ => Err(error("parameter target must be a symbol")),
     }
 }

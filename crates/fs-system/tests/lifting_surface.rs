@@ -22,7 +22,7 @@ use fs_system::elements::HeatCapacity;
 use fs_system::{SolveConfig, SystemBuilder};
 use fs_wing::component::{
     LOAD_DRAG_N, LOAD_LIFT_N, LiftingSurfaceComponent, LiftingSurfaceConfig, LiftingSurfaceState,
-    ThinAirfoilSection,
+    ThinAirfoilSection, ThinCamber,
 };
 use fs_wing::nonlinear::StripSpec;
 use fs_wing::prepared::{GenericPanel, GenericSurface};
@@ -127,12 +127,12 @@ fn free_flight_glider_ledger_closes_to_1e_9_and_shadow_pose_tracks_rigid_body() 
     );
 
     let section = ThinAirfoilSection {
-        camber_ratio: 0.02,
+        camber: ThinCamber::parabolic(0.02),
         cd0: 0.015,
         cd_alpha2: 0.30,
         alpha_cd_min_rad: 0.0,
         include_cm: false,
-        stall_window_rad: Some((0.24, 0.44)),
+        stall_turn_rad: Some(0.20),
         max_abs_alpha_rad: 1.3,
         re_domain: (1.0e3, 1.0e8),
     };

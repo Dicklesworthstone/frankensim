@@ -1,0 +1,37 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 10.0,
+  "step_s": 0.125,
+  "sample_every_s": 0.125,
+  "elements": {
+    "roof": {
+      "kind": "runoff",
+      "shape": [3, 3],
+      "spacing_m": [1.0, 1.0],
+      "density_kg_m3": 1000.0,
+      "gravity_m_s2": 9.81,
+      "friction": {"manning_n": 0.03, "source": "Hypothetical rough surface for the drainage example"},
+      "cells": [
+        [0.020, 0, 0, 0], [0.010, 0, 0, 0], [0.020, 0, 0, 0],
+        [0.010, 0, 0, 0], [0.000, 0, 0, 0], [0.010, 0, 0, 0],
+        [0.020, 0, 0, 0], [0.010, 0, 0, 0], [0.020, 0, 0, 0]
+      ],
+      "inlet": 4,
+      "outlet": {"cell": 4, "sill_m": 0.001, "rating": [[0, 0], [0.002, 0.0006], [0.01, 0.002]]},
+      "probes": {"corner": 0, "drain": 4}
+    }
+  },
+  "connections": [
+    {"prescribe": "roof.rain", "stream": [
+      {"held_table": [[0, 0.45], [5, 0]]},
+      {"held_table": [[0, 4.4145], [5, 0]]}
+    ]},
+    {"prescribe": "roof.inlet", "stream": [
+      {"held_table": [[0, 0.5], [3, 0]]},
+      {"held_table": [[0, 4.905], [3, 0]]}
+    ]},
+    {"prescribe": "roof.outlet", "contents": [0, 0]},
+    {"prescribe": "roof.outfall", "contents": [0, 0]},
+    {"prescribe": "roof.bath", "temperature_k": 293.15}
+  ]
+}

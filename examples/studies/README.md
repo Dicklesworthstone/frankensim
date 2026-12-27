@@ -6,13 +6,44 @@ design and sampling runs support `--resume`. Tangent studies run atomically.
 
 | Study | Assembly | Kind / Solver | What emerges |
 | --- | --- | --- | --- |
-| `forced_oscillator_adjoint.fsim` | `forced_oscillator.fsim` | Design (`adjoint`, `trajectory_adjoint` + `verify_gradient`) | Drives final displacement toward `0.009 m` under the `mass_vel <= 0.32 m/s` cap. The report assesses the final velocity constraint separately from the assembly's maximum position limit. Missing uncertainty terms leave robustness indeterminate. |
-| `srm1453_slab_adjoint.fsim` | `srm1453_slab.fsim` | Design (`adjoint`, stationary `step_sensitivity_adjoint` + `verify_gradient`) | Sizes NIST SRM 1453 board thickness `lx` in `[12.86, 13.88] mm` to hit `3.16 W`. At the selected point the independent face tolerances violate the fixed 20 K assumption, leaving the physical verdict against `3.35 W` indeterminate. |
+| `forced_oscillator_adjoint.fsim` | `forced_oscillator.fsim` | Design (`adjoint`, `trajectory_adjoint` + `verify_gradient`) | Drives final displacement toward `0.009 m` under the `mass_vel <= 0.32 m/s` cap, which stops the load at about 13.71 N. The report assesses the final velocity constraint separately from the assembly's maximum position limit. Missing uncertainty terms leave robustness indeterminate. |
+| [`spring_two_loads.fsim`](spring_two_loads.fsim) | `forced_oscillator.fsim` | Design (`doe`, Latin hypercube) | Ranks eight spring stiffnesses under 10 and 25 N. Seek 5 mm at 50 ms under both loads. A maximum sampled velocity over 0.4 m/s in either case puts a spring behind feasible ones. The closest sampled spring by worst target error need not be a continuous optimum. |
+| `srm1453_slab_adjoint.fsim` | `srm1453_slab.fsim` | Design (`adjoint`, stationary `step_sensitivity_adjoint` + `verify_gradient`) | Sizes NIST SRM 1453 board thickness `lx` in `[12.86, 13.88] mm` to hit `3.16 W`. At the selected point all eight error terms have a number and stay under the `3.35 W` limit, so the verdict is `pass`. |
 | `hairspring_rate_study.fsim` | `balance_hairspring.fsim` | Design (`auto` -> `fs-dfo` `NelderMeadState` fallback) | Records adjoint refusal (`beat-frequency` non-smooth) and tunes hairspring blade thickness from `50 um` (`3.38 Hz`) to `4.0 Hz` (28,800 vph). |
 | `srm1453_slab_uq.fsim` | `srm1453_slab.fsim` | Uncertainty (`fs-uq` `anytime-pass-prob` + card claims) | Propagates NIST SRM 1453 thermal-conductivity card uncertainty plus thickness and face-temperature tolerances under a `GaussianMixtureCs` anytime-valid stopping rule. |
 | [`gas_piston_temperature_uq.fsim`](gas_piston_temperature_uq.fsim) | `gas_piston.fsim` | Uncertainty (`tangent`) | Estimates the spread of nitrogen temperature at 20 ms for a uniform ±60 N external load tolerance. The 310 K limit applies to the final reading only. Gas mass and material card inputs stay fixed. |
 | `heatsink_fin_spacing_study.fsim` | `pires_fonseca_laminar_fin_cht.fsim` | Design (`auto` -> `fs-dfo` fallback on 3-D `VoxelChtDomain`) | Searches channel half-widths of 0.70 to 1.10 mm inside a fixed 1.36 mm half-pitch. The objective is the final peak temperature. The cap applies to the maximum over time. The measured Nusselt comparison at 0.93 mm does not validate temperature rankings at other widths. |
 | `gas_cavity_modal_tuning.fsim` | `gas_piston.fsim` | Design (`modal`, `auto` -> `fs-dfo` fallback) | Tunes cylindrical N2 cavity length `h` in `[0.12, 0.30] m` to hit `13.5 Hz` modal resonance (`h ~ 0.1587 m`) with an optimum 8-term verdict table (`ruchardt_freq`). *(Not a clarinet tone-hole model; woodwind tone-hole `.fsim` lowering awaits `3gc12.12.5`.)* |
+| [`lift_and_turn_linkage.fsim`](lift_and_turn_linkage.fsim) | written by the study | Linkage (`synthesize_four_bar`) | Finds four-bar linkages that lift a tray by 17 cm, move it aside by 14 cm and turn it by 80 degrees through two positions on the way. Each comes out as an assembly file. When `frankensim run` turns it, the tray passes every position. |
+
+### From positions to a linkage that runs
+
+A linkage study starts from three to five positions of a body, and from limits
+on where the pivots may be, how long the links may be and how badly the linkage
+may push (its transmission angle).
+
+```bash
+frankensim study examples/studies/lift_and_turn_linkage.fsim linkage.db
+frankensim report study-<id> linkage.db
+```
+
+`report` writes a page with a drawing of each linkage and, for each, a
+`study-<id>.linkage_1.fsim` that runs like any other assembly:
+
+```bash
+frankensim run study-<id>.linkage_1.fsim run.db \
+  --materials examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk \
+  --interfaces examples/assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk
+```
+
+The run reports how far the crank and the rocker have turned. The top of the
+file says which crank angle belongs to which position. The parts in it are
+stand-ins: a heavy plate that keeps the crank turning, a thin bar for the
+rocker, and a tray without mass. Put in your own parts, loads and drag.
+
+With five positions the study finds every linkage there is, and "there is none"
+is a proof. With three or four there are infinitely many. The study samples them,
+improves the best, and says how closely it looked if it finds none.
 
 ### Reading the oscillator margin
 

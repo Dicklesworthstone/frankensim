@@ -6,12 +6,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use fs_blake3::{ContentHash, hash_bytes};
 use fs_evidence::uncertainty::RequirementRelation;
-use fs_matdb::{NormalizedInterfacePack, NormalizedMaterialCardPack, PackError};
+use fs_matdb::{NormalizedInterfacePack, NormalizedMaterialCardPack, PackError, same_material};
 use fs_qty::{Dims, QtyAny};
 use fs_scenario::assembly::draft::{
     ControllerDecl, ControllerLaw, DraftAssembly, DraftAssemblyInput, DraftEnvironment,
     DraftGeometrySource, DraftInitialState, DraftInterfaceDecl, DraftInterfaceKind, DraftPartDecl,
-    DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, GearGenerator, GearMeshDecl,
+    DraftPartKind, FidelityErrorBudget, FidelityPolicy, FidelityRung, Frame2dGenerator,
+    Frame2dKinematics, Frame2dLoadDecl, Frame2dMemberDecl, Frame2dModeDecl, Frame2dNodalMassDecl,
+    Frame2dSupportDecl, GearGenerator, GearMeshDecl,
     JointDecl, JointKind, JointLimits, MicrophonePattern, PhysicsDomain, PrimitiveShape, ProbeDecl,
     ProbeKind, SourceDecl, SourceTarget, SpiralSpringGenerator, StepPolicy, TensionedDiskGenerator,
     ThirdBodyDecl, TimeHistory, TimePlan, TimeScheme, TimingEdge,
@@ -99,6 +101,20 @@ pub struct PackEntry {
     pub identity: String,
     /// Exact canonical pack bytes.
     pub bytes: Vec<u8>,
+}
+
+impl PackEntry {
+    /// Whether an assembly's `selector` names this card: its hash in hex, its whole identity, or the first parts of
+    /// its identity up to a `/`.
+    #[must_use]
+    pub fn answers_to(&self, selector: &str) -> bool {
+        self.identity == selector
+            || self
+                .identity
+                .strip_prefix(selector)
+                .is_some_and(|rest| rest.starts_with('/'))
+            || self.card.to_hex() == selector
+    }
 }
 
 /// Maximum distinct card packs admitted by [`PackCatalog::from_raw_bytes`]
@@ -365,6 +381,8 @@ pub struct TargetEnvelope {
 /// Uncertainty envelopes declared in an assembly document.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct DeclaredEnvelopes {
+    /// Consumed properties whose supplier tolerances enter the parameter budget.
+    pub product_tolerances: BTreeSet<String>,
     /// Geometry tolerance envelopes.
     pub geometry: Vec<GeomEnvelope>,
     /// Boundary-condition envelopes.
@@ -448,6 +466,9 @@ pub struct AdmittedAssembly {
     pub precision: BlockPrecision,
     /// Unsourced dimensional literals found under [`LiteralAdmissionPolicy::Warn`].
     pub literal_warnings: Vec<UnsourcedLiteral>,
+    /// Joints that use a card measured between other materials, by interface name: which pair
+    /// the card measured, which pair it joins here and the author's reason (`:accept-substitute`).
+    pub joint_substitutes: BTreeMap<String, String>,
     /// Transactionally resolved L4 solver/physics `(option ...)` settings from
     /// authoring expansion (defaults with `authored_mask() == 0` for canonical v2 sources).
     pub resolved_options: crate::resolver::AttachOptionSet,
@@ -782,8 +803,8 @@ fn parse_fidelity(n: &Node, scope: &str) -> Result<FidelityRung, SolveRefusal> {
 const GEAR_MESH_FAMILY: &str = "involute-gear-mesh";
 
 /// `(gear :teeth <int> :module <m> :face-width <m> :pressure-angle <rad> [:profile-shift <x>]
-/// :bore-radius <m>)`: an involute gear, its profile shift 0 unless declared. Draft admission
-/// checks the ranges.
+/// [:tip-relief <m>] [:tip-relief-start <frac>] [:profile-crowning <m>] :bore-radius <m>)`:
+/// an involute gear, its profile shift 0 unless declared. Draft admission checks the ranges.
 fn parse_gear(v: &[Node]) -> Result<DraftGeometrySource, SolveRefusal> {
     let scope = "geometry gear";
     let keys = [
@@ -793,6 +814,9 @@ fn parse_gear(v: &[Node]) -> Result<DraftGeometrySource, SolveRefusal> {
         "pressure-angle",
         "profile-shift",
         "bore-radius",
+        "tip-relief",
+        "tip-relief-start",
+        "profile-crowning",
     ];
     let kw = kwargs(v, &keys, scope)?;
     let teeth = match req(&kw, "teeth", scope)?.kind {
@@ -803,6 +827,18 @@ fn parse_gear(v: &[Node]) -> Result<DraftGeometrySource, SolveRefusal> {
     };
     let length = |k: &str| as_qty_d(req(&kw, k, scope)?, LENGTH, &format!("gear.{k}"));
     let profile_shift = kw.get("profile-shift");
+    let tip_relief = kw
+        .get("tip-relief")
+        .map(|n| as_qty_d(n, LENGTH, "gear.tip-relief"))
+        .transpose()?;
+    let tip_relief_start = kw
+        .get("tip-relief-start")
+        .map(|n| as_f64(n, "gear.tip-relief-start"))
+        .transpose()?;
+    let profile_crowning = kw
+        .get("profile-crowning")
+        .map(|n| as_qty_d(n, LENGTH, "gear.profile-crowning"))
+        .transpose()?;
     Ok(DraftGeometrySource::Gear(GearGenerator {
         teeth,
         module: length("module")?,
@@ -814,13 +850,17 @@ fn parse_gear(v: &[Node]) -> Result<DraftGeometrySource, SolveRefusal> {
         )?,
         profile_shift: profile_shift.map_or(Ok(0.0), |n| as_f64(n, "gear.profile-shift"))?,
         bore_radius: length("bore-radius")?,
+        tip_relief,
+        tip_relief_start,
+        profile_crowning,
     }))
 }
 
 /// `(gear-mesh "name" :driver "<part>" :driven "<part>" :pressure-angle <rad>
-/// :center-distance <m> [:backlash <m>] :card "<interface card>")`: an involute mesh between
-/// two gear parts declared above it. The tooth counts are the parts' own, and the card is
-/// bound to the `involute-gear-mesh` family.
+/// :center-distance <m> [:backlash <m>] (:card "<interface card>" | :stiffness-model tooth))`:
+/// an involute mesh between two gear parts declared above it. When `:stiffness-model tooth`
+/// is given, stiffness is computed directly from the tooth geometry and part materials
+/// instead of an interface card.
 fn parse_gear_mesh(
     items: &[Node],
     parts: &[DraftPartDecl],
@@ -840,6 +880,7 @@ fn parse_gear_mesh(
         "center-distance",
         "backlash",
         "card",
+        "stiffness-model",
     ];
     let kw = kwargs(&items[2..], &keys, &scope)?;
     let gear = |k: &str| -> Result<(EntityId, u32), SolveRefusal> {
@@ -854,9 +895,35 @@ fn parse_gear_mesh(
         }
     };
     let ((driver, teeth_driver), (driven, teeth_driven)) = (gear("driver")?, gear("driven")?);
-    let sel = as_str(req(&kw, "card", &scope)?, "card")?;
-    let mesh_card = resolve_card(packs, CardPackKind::Interface, sel, &scope)?;
-    families.insert(mesh_card, GEAR_MESH_FAMILY.to_owned());
+    let mesh_card = match (kw.get("card"), kw.get("stiffness-model")) {
+        (Some(_), Some(_)) => {
+            return Err(err(format!(
+                "{scope}: specify either :card or :stiffness-model tooth, not both"
+            )));
+        }
+        (None, Some(model_node)) => {
+            let model = match &model_node.kind {
+                NodeKind::Symbol(s) | NodeKind::Str(s) => s.as_str(),
+                _ => {
+                    return Err(err(format!(
+                        "{scope}: :stiffness-model requires `tooth` or `\"tooth\"`"
+                    )));
+                }
+            };
+            if model != "tooth" {
+                return Err(err(format!(
+                    "{scope}: unsupported :stiffness-model `{model}` (expected `tooth`)"
+                )));
+            }
+            None
+        }
+        _ => {
+            let sel = as_str(req(&kw, "card", &scope)?, "card")?;
+            let mc = resolve_card(packs, CardPackKind::Interface, sel, &scope)?;
+            families.insert(mc, GEAR_MESH_FAMILY.to_owned());
+            Some(mc)
+        }
+    };
     Ok(GearMeshDecl {
         name,
         driver,
@@ -1009,6 +1076,233 @@ fn parse_rotor(
     }))
 }
 
+fn parse_frame2d(items: &[Node]) -> Result<DraftGeometrySource, SolveRefusal> {
+    let scope = "geometry frame-2d";
+    let kw = kwargs(
+        items,
+        &[
+            "nodes",
+            "members",
+            "supports",
+            "loads",
+            "masses",
+            "allowable-stress",
+            "kinematics",
+            "mode",
+        ],
+        scope,
+    )?;
+    let parse_u32 = |n: &Node, what: &str| -> Result<u32, SolveRefusal> {
+        match n.kind {
+            NodeKind::Int(i) if i >= 0 => {
+                u32::try_from(i).map_err(|_| err(format!("{scope}: {what} `{i}` exceeds u32")))
+            }
+            _ => Err(err(format!("{scope}: {what} requires a non-negative integer"))),
+        }
+    };
+    let parse_bool = |n: &Node, what: &str| -> Result<bool, SolveRefusal> {
+        match as_sym(n, what)? {
+            "true" => Ok(true),
+            "false" => Ok(false),
+            other => Err(err(format!("{scope}: {what} expects true or false, got `{other}`"))),
+        }
+    };
+    const INERTIA_L4: Dims = Dims([4, 0, 0, 0, 0, 0]);
+    const TORQUE: Dims = Dims([2, 1, -2, 0, 0, 0]);
+    const MASS_D: Dims = Dims([0, 1, 0, 0, 0, 0]);
+
+    let node_list = as_list(req(&kw, "nodes", scope)?, "frame-2d.nodes")?;
+    let mut nodes = Vec::with_capacity(node_list.len());
+    for (idx, item) in node_list.iter().enumerate() {
+        let xy = as_list(item, "frame-2d.node")?;
+        if xy.len() != 2 {
+            return Err(err(format!("{scope}: nodes[{idx}] must have 2 coordinates (x y)")));
+        }
+        nodes.push([
+            as_qty_d(&xy[0], LENGTH, "frame-2d.node.x")?,
+            as_qty_d(&xy[1], LENGTH, "frame-2d.node.y")?,
+        ]);
+    }
+
+    let member_list = as_list(req(&kw, "members", scope)?, "frame-2d.members")?;
+    let mut members = Vec::with_capacity(member_list.len());
+    for (idx, item) in member_list.iter().enumerate() {
+        let entry = as_list(item, "frame-2d.member")?;
+        if entry.len() < 4 {
+            return Err(err(format!(
+                "{scope}: members[{idx}] must be (i j :area ... :inertia ... [:outer-fiber ...])"
+            )));
+        }
+        let mscope = format!("{scope} members[{idx}]");
+        let node_i = parse_u32(&entry[0], "member.i")?;
+        let node_j = parse_u32(&entry[1], "member.j")?;
+        let mkw = kwargs(&entry[2..], &["area", "inertia", "outer-fiber"], &mscope)?;
+        let area = as_qty_d(req(&mkw, "area", &mscope)?, AREA, "frame-2d.member.area")?;
+        let inertia = as_qty_d(req(&mkw, "inertia", &mscope)?, INERTIA_L4, "frame-2d.member.inertia")?;
+        let outer_fiber = match mkw.get("outer-fiber") {
+            Some(n) => as_qty_d(n, LENGTH, "frame-2d.member.outer-fiber")?,
+            None => QtyAny::new(0.0, LENGTH),
+        };
+        members.push(Frame2dMemberDecl {
+            node_i,
+            node_j,
+            area,
+            inertia,
+            outer_fiber,
+        });
+    }
+
+    let mut supports = Vec::new();
+    if let Some(snodes) = kw.get("supports") {
+        for (idx, item) in as_list(snodes, "frame-2d.supports")?.iter().enumerate() {
+            let entry = as_list(item, "frame-2d.support")?;
+            if entry.is_empty() {
+                return Err(err(format!("{scope}: supports[{idx}] is empty")));
+            }
+            let sscope = format!("{scope} supports[{idx}]");
+            let node = parse_u32(&entry[0], "support.node")?;
+            let skw = kwargs(&entry[1..], &["fix-x", "fix-y", "fix-theta"], &sscope)?;
+            let fix_x = skw.get("fix-x").map_or(Ok(false), |n| parse_bool(n, "fix-x"))?;
+            let fix_y = skw.get("fix-y").map_or(Ok(false), |n| parse_bool(n, "fix-y"))?;
+            let fix_theta = skw
+                .get("fix-theta")
+                .map_or(Ok(false), |n| parse_bool(n, "fix-theta"))?;
+            supports.push(Frame2dSupportDecl {
+                node,
+                fixed: [fix_x, fix_y, fix_theta],
+            });
+        }
+    }
+
+    let mut loads = Vec::new();
+    if let Some(lnodes) = kw.get("loads") {
+        for (idx, item) in as_list(lnodes, "frame-2d.loads")?.iter().enumerate() {
+            let entry = as_list(item, "frame-2d.load")?;
+            if entry.is_empty() {
+                return Err(err(format!("{scope}: loads[{idx}] is empty")));
+            }
+            let lscope = format!("{scope} loads[{idx}]");
+            let node = parse_u32(&entry[0], "load.node")?;
+            let lkw = kwargs(&entry[1..], &["fx", "fy", "mz"], &lscope)?;
+            let fx = lkw.get("fx").map_or(Ok(QtyAny::new(0.0, FORCE)), |n| {
+                as_qty_d(n, FORCE, "frame-2d.load.fx")
+            })?;
+            let fy = lkw.get("fy").map_or(Ok(QtyAny::new(0.0, FORCE)), |n| {
+                as_qty_d(n, FORCE, "frame-2d.load.fy")
+            })?;
+            let mz = lkw.get("mz").map_or(Ok(QtyAny::new(0.0, TORQUE)), |n| {
+                as_qty_d(n, TORQUE, "frame-2d.load.mz")
+            })?;
+            loads.push(Frame2dLoadDecl { node, fx, fy, mz });
+        }
+    }
+
+    let mut nodal_masses = Vec::new();
+    if let Some(mnodes) = kw.get("masses") {
+        for (idx, item) in as_list(mnodes, "frame-2d.masses")?.iter().enumerate() {
+            let entry = as_list(item, "frame-2d.mass")?;
+            if entry.len() != 2 {
+                return Err(err(format!(
+                    "{scope}: masses[{idx}] must be (<node> <mass>)"
+                )));
+            }
+            nodal_masses.push(Frame2dNodalMassDecl {
+                node: parse_u32(&entry[0], "mass.node")?,
+                mass: as_qty_d(&entry[1], MASS_D, "frame-2d.mass")?,
+            });
+        }
+    }
+
+    let allowable_stress = kw
+        .get("allowable-stress")
+        .map(|n| as_qty_d(n, PRESSURE, "frame-2d.allowable-stress"))
+        .transpose()?;
+
+    let kinematics = match kw.get("kinematics") {
+        None => Frame2dKinematics::Linear,
+        Some(n) => match as_sym(n, "frame-2d.kinematics")? {
+            "linear" => Frame2dKinematics::Linear,
+            "corotational" => Frame2dKinematics::Corotational,
+            other => {
+                return Err(err(format!(
+                    "{scope}: unsupported :kinematics `{other}`; use linear or corotational"
+                )));
+            }
+        },
+    };
+
+    let mode = match kw.get("mode") {
+        None => Frame2dModeDecl::Static { load_steps: 1 },
+        Some(n) => match &n.kind {
+            NodeKind::Symbol(s) if s == "static" => Frame2dModeDecl::Static { load_steps: 1 },
+            NodeKind::List(v) if !v.is_empty() => match as_sym(&v[0], "frame-2d.mode")? {
+                "static" => {
+                    let mkw = kwargs(&v[1..], &["load-steps"], "frame-2d.mode.static")?;
+                    let load_steps = mkw
+                        .get("load-steps")
+                        .map_or(Ok(1), |s| parse_u32(s, "load-steps"))?;
+                    Frame2dModeDecl::Static { load_steps }
+                }
+                "dynamic" => {
+                    let mkw = kwargs(
+                        &v[1..],
+                        &["rayleigh-a0", "rayleigh-a1", "ground-dir"],
+                        "frame-2d.mode.dynamic",
+                    )?;
+                    let rayleigh_a0 = mkw
+                        .get("rayleigh-a0")
+                        .map_or(Ok(QtyAny::new(0.0, FREQUENCY)), |q| {
+                            as_qty_d(q, FREQUENCY, "rayleigh-a0")
+                        })?;
+                    let rayleigh_a1 = mkw
+                        .get("rayleigh-a1")
+                        .map_or(Ok(QtyAny::new(0.0, TIME)), |q| {
+                            as_qty_d(q, TIME, "rayleigh-a1")
+                        })?;
+                    let ground_dir = match mkw.get("ground-dir") {
+                        None => [1.0, 0.0],
+                        Some(g) => {
+                            let gl = as_list(g, "ground-dir")?;
+                            if gl.len() != 2 {
+                                return Err(err(format!(
+                                    "{scope}: :ground-dir must have 2 elements (dx dy)"
+                                )));
+                            }
+                            [as_f64(&gl[0], "ground-dir.x")?, as_f64(&gl[1], "ground-dir.y")?]
+                        }
+                    };
+                    Frame2dModeDecl::Dynamic {
+                        rayleigh_a0,
+                        rayleigh_a1,
+                        ground_dir,
+                    }
+                }
+                other => {
+                    return Err(err(format!(
+                        "{scope}: unsupported :mode `{other}`; use static or dynamic"
+                    )));
+                }
+            },
+            _ => {
+                return Err(err(format!(
+                    "{scope}: :mode expects static, (static ...), or (dynamic ...)"
+                )));
+            }
+        },
+    };
+
+    Ok(DraftGeometrySource::Frame2d(Frame2dGenerator {
+        nodes,
+        members,
+        supports,
+        loads,
+        nodal_masses,
+        allowable_stress,
+        kinematics,
+        mode,
+    }))
+}
+
 fn parse_geom(
     n: &Node,
     packs: &CardPackSet,
@@ -1028,6 +1322,9 @@ fn parse_geom(
     }
     if head_sym == "rotor" {
         return parse_rotor(&v[1..], packs, part_scope);
+    }
+    if head_sym == "frame-2d" {
+        return parse_frame2d(&v[1..]);
     }
     if head_sym == "tensioned-disk" {
         let scope = "geometry tensioned-disk";
@@ -1157,11 +1454,7 @@ fn resolve_card(
     };
     let hits: Vec<ContentHash> = slice
         .iter()
-        .filter(|p| {
-            p.card.to_hex() == sel
-                || p.identity == sel
-                || p.identity.starts_with(&format!("{sel}/"))
-        })
+        .filter(|p| p.answers_to(sel))
         .map(|p| p.card)
         .collect();
     match hits.as_slice() {
@@ -1201,6 +1494,93 @@ fn build_card_store(
             .map_err(|e| err(format!("interface store error: {e}")))?;
     }
     Ok(store)
+}
+
+/// A joint card holds for the two surfaces it was measured between. Every
+/// interface with such a card has to join those two materials, `:a` to the
+/// card's first surface and `:b` to its second (a law need not be the same in
+/// both directions, so a swapped pair is not the measured one), or say why
+/// another pair may stand in. Returns the stand-ins, by interface name.
+fn check_joints(
+    draft: &DraftAssembly,
+    cards: &CardStore,
+    mut joints: BTreeMap<String, ([EntityId; 2], Option<String>)>,
+) -> Result<BTreeMap<String, String>, SolveRefusal> {
+    let refusal = |what: String, fix: &str| CodecRefusal {
+        code: "cli-assembly-joint-material",
+        what,
+        fix: fix.to_owned(),
+    };
+    let input = draft.input();
+    let mut substitutes = BTreeMap::new();
+    for interface in &input.interfaces {
+        let Some((sides, substitute)) = joints.remove(&interface.name) else {
+            continue;
+        };
+        let scope = format!("interface `{}`", interface.name);
+        let entry = match &interface.kind {
+            DraftInterfaceKind::MechanicalContact { law_card, .. }
+            | DraftInterfaceKind::ThermalContact { law_card, .. }
+            | DraftInterfaceKind::ElectricalContact { law_card, .. }
+            | DraftInterfaceKind::Glue { law_card } => cards.interface(law_card),
+            _ => None,
+        };
+        let Some(entry) = entry else {
+            if substitute.is_some() {
+                return Err(refusal(
+                    format!("{scope} has no joint card"),
+                    "remove :accept-substitute",
+                ));
+            }
+            continue;
+        };
+        let measured = [entry.card.surface_a(), entry.card.surface_b()]
+            .map(|surface| surface.material.chemistry.as_str());
+        let bodies = sides.map(|side| -> Vec<&str> {
+            input
+                .parts
+                .iter()
+                .filter(|part| part.entity == side)
+                .flat_map(|part| &part.materials)
+                .filter_map(|material| cards.material(&material.card))
+                .map(|card| card.id().chemistry.as_str())
+                .collect()
+        });
+        let fits = bodies.iter().zip(measured).all(|(body, surface)| {
+            !body.is_empty() && body.iter().all(|name| same_material(name, surface))
+        });
+        let [a, b] = bodies.map(|body| match body.as_slice() {
+            [] => "no stated material".to_owned(),
+            names => format!("`{}`", names.join("` + `")),
+        });
+        let [first, second] = measured;
+        match (fits, substitute) {
+            (true, None) => {}
+            (true, Some(_)) => {
+                return Err(refusal(
+                    format!("{scope} joins the materials its card was measured between"),
+                    "remove :accept-substitute",
+                ));
+            }
+            (false, Some(reason)) => {
+                let note = format!(
+                    "measured between `{first}` and `{second}`, used between {a} and {b}: {reason}"
+                );
+                substitutes.insert(interface.name.clone(), note);
+            }
+            (false, None) => {
+                return Err(refusal(
+                    format!(
+                        "{scope}: its card was measured between `{first}` and `{second}`, but \
+                         :a is {a} and :b is {b}"
+                    ),
+                    "use the measured materials in that order, or another card; if this card may \
+                     stand in, say why with :accept-substitute \"reason\"",
+                ));
+            }
+        }
+    }
+    Ok(substitutes)
 }
 
 /// `(controller "name" :sensor ("part" "signal") :actuator ("part" "port")
@@ -1438,6 +1818,18 @@ fn parse_envelope(items: &[Node], out: &mut DeclaredEnvelopes) -> Result<(), Sol
         "envelope.kind",
     )?;
     let sc = format!("envelope `{k}`");
+    if k == "product-tolerance" {
+        let kw = kwargs(&items[2..], &["property"], &sc)?;
+        let name = as_str(req(&kw, "property", &sc)?, "property")?.trim();
+        let canonical = fs_matdb::canonical_property_name(name);
+        if name.is_empty()
+            || name.chars().any(char::is_control)
+            || !out.product_tolerances.insert(canonical.into_owned())
+        {
+            return Err(err(format!("{sc} invalid or duplicate property `{name}`")));
+        }
+        return Ok(());
+    }
     let src = |kw: &BTreeMap<&str, &Node>| {
         let s = as_str(req(kw, "source", &sc)?, "source")?.trim();
         (!s.is_empty())
@@ -1535,6 +1927,7 @@ fn shape_label(geometry: &DraftGeometrySource) -> &'static str {
         DraftGeometrySource::Primitive(PrimitiveShape::Planform { .. }) => "planform",
         DraftGeometrySource::Primitive(PrimitiveShape::Rotor { .. }) => "rotor",
         DraftGeometrySource::TensionedDisk(_) => "tensioned-disk",
+        DraftGeometrySource::Frame2d(_) => "frame-2d",
         _ => "non-primitive",
     }
 }
@@ -1648,12 +2041,21 @@ fn parse_optional_source(
     kw: &BTreeMap<&str, &Node>,
     scope: &str,
 ) -> Result<Option<String>, SolveRefusal> {
-    let Some(node) = kw.get("source") else {
+    parse_optional_note(kw, "source", scope)
+}
+
+/// An author's note under `key`: absent, or text that is not blank.
+fn parse_optional_note(
+    kw: &BTreeMap<&str, &Node>,
+    key: &str,
+    scope: &str,
+) -> Result<Option<String>, SolveRefusal> {
+    let Some(node) = kw.get(key) else {
         return Ok(None);
     };
-    let s = as_str(node, "source")?.trim();
+    let s = as_str(node, key)?.trim();
     if s.is_empty() {
-        return Err(err(format!("{scope} requires non-empty :source")));
+        return Err(err(format!("{scope} requires non-empty :{key}")));
     }
     Ok(Some(s.to_owned()))
 }
@@ -2043,6 +2445,7 @@ pub(crate) fn admit_canonical_ast(
     let mut req_ids = BTreeSet::new();
     let mut envelopes = DeclaredEnvelopes::default();
     let (mut sourced_parts, mut sourced_interfaces) = (BTreeSet::new(), BTreeSet::new());
+    let mut interface_sides = BTreeMap::new();
 
     for clause in &root_items[2..] {
         let items = as_list(clause, "clause")?;
@@ -2302,6 +2705,7 @@ pub(crate) fn admit_canonical_ast(
                     "driven-body" => DraftPartKind::DrivenBody,
                     "cavity" => DraftPartKind::Cavity,
                     "shell" => DraftPartKind::Shell,
+                    "frame-2d" => DraftPartKind::Frame2d,
                     o => return Err(err(format!("{scope} unsupported kind `{o}`"))),
                 };
                 let parse_mat_query = |map: &BTreeMap<&str, &Node>, sc: &str| {
@@ -2712,18 +3116,21 @@ pub(crate) fn admit_canonical_ast(
                         "face-a",
                         "face-b",
                         "source",
+                        "accept-substitute",
                     ],
                     &scope,
                 )?;
                 if parse_optional_source(&kw, &scope)?.is_some() {
                     sourced_interfaces.insert(iname.clone());
                 }
+                let substitute = parse_optional_note(&kw, "accept-substitute", &scope)?;
                 let ea = *by_name
                     .get(as_str(req(&kw, "a", &scope)?, "a")?)
                     .ok_or_else(|| err(format!("{scope} unknown part a")))?;
                 let eb = *by_name
                     .get(as_str(req(&kw, "b", &scope)?, "b")?)
                     .ok_or_else(|| err(format!("{scope} unknown part b")))?;
+                interface_sides.insert(iname.clone(), ([ea, eb], substitute));
                 let face_a = kw
                     .get("face-a")
                     .map(|n| as_str(n, "face-a"))
@@ -3221,6 +3628,7 @@ pub(crate) fn admit_canonical_ast(
         });
     }
     let card_store = build_card_store(packs, &families)?;
+    let joint_substitutes = check_joints(&draft, &card_store, interface_sides)?;
     Ok(AdmittedAssembly {
         canonical_source,
         source_hash,
@@ -3241,6 +3649,7 @@ pub(crate) fn admit_canonical_ast(
         envelopes,
         precision: precision.unwrap_or(BlockPrecision::F64),
         literal_warnings,
+        joint_substitutes,
         resolved_options: crate::resolver::AttachOptionSet::default(),
     })
 }
@@ -3748,7 +4157,8 @@ mod tests {
                       displacement-eq-x 0.2m";
         let mount = format!(
             "(interface \"mount\" :kind mechanical-contact :a \"rotor\" :b \"pad\" \
-             :card \"{}\" :family \"relaxation-bushing\" :memory ({memory}))",
+             :card \"{}\" :family \"relaxation-bushing\" :memory ({memory}) \
+             :accept-substitute \"parser fixture\")",
             law_card.to_hex()
         );
         let warm = "(interface \"warm\" :kind temperature-source :a \"rotor\" :b \"cell\")";
@@ -3989,6 +4399,7 @@ mod tests {
         };
         let ok = with(
             "(envelope geometry :part \"rotor\" :axis lx :half-width 0.001m :source \"ISO 2768-m\") \
+             (envelope product-tolerance :property \"thermal-conductivity\") \
              (envelope boundary-conditions :target \"h\" :half-width 0.5W :source \"PSU 5%\") \
              (envelope measurement :probe \"tp\" :half-width 0.05K :source \"SPRT\") \
              (envelope model-form :probe \"tp\" :half-width 0.1K :source \"Biot<0.01\")",
@@ -4001,10 +4412,21 @@ mod tests {
             ),
             (1, 1)
         );
+        assert!(
+            ok.envelopes
+                .product_tolerances
+                .contains("thermal_conductivity")
+        );
         let chk = |bad: &str, needle: &str| {
             let e = with(bad).err().unwrap();
             assert!(e.what.contains(needle), "`{}` missing `{needle}`", e.what);
         };
+        chk(
+            "(envelope product-tolerance :property \"thermal-conductivity\") \
+             (envelope product-tolerance :property \"thermal_conductivity\")",
+            "duplicate property",
+        );
+        chk("(envelope product-tolerance :property \" \")", "invalid");
         chk(
             "(envelope geometry :part \"c\" :axis lx :half-width 0.001m :source \"s\")",
             "cylinder",
@@ -4562,6 +4984,9 @@ mod tests {
                 pressure_angle: angle,
                 profile_shift,
                 bore_radius: q(bore, LENGTH),
+                tip_relief: None,
+                tip_relief_start: None,
+                profile_crowning: None,
             })
         };
         assert_eq!(input.parts[0].geometry, gear(20, 0.0, 0.004));
@@ -4575,12 +5000,12 @@ mod tests {
             pressure_angle: angle,
             center_distance: q(0.0605, LENGTH),
             backlash: Some(q(0.000_05, LENGTH)),
-            mesh_card: packs.interfaces()[0].card,
+            mesh_card: Some(packs.interfaces()[0].card),
         };
         assert_eq!(input.gear_meshes, vec![want]);
         let entry = a
             .card_store
-            .interface(&input.gear_meshes[0].mesh_card)
+            .interface(&input.gear_meshes[0].mesh_card.unwrap())
             .unwrap();
         assert_eq!(entry.family, "involute-gear-mesh");
         let b = admit_assembly_source(&a.canonical_source, &packs).unwrap();
@@ -4909,7 +5334,7 @@ mod tests {
   (part "balance" :kind rigid-body :geometry (box 0.01m 0.01m 0.001m)
     :physics (mechanics) :fidelity lumped)
   (interface "esc" :kind mechanical-contact :a "frame" :b "balance"
-    :card "{card_hex}" :family "anchor-escapement"
+    :card "{card_hex}" :family "anchor-escapement" :accept-substitute "parser fixture"
     :query-at (T 323.15K)
     :unlock-start -0.15rad :unlock-end -0.05rad
     :impulse-start -0.05rad :impulse-end 0.25rad
@@ -5552,7 +5977,8 @@ mod tests {
              (part \"gnd\" :kind driven-body :geometry (box 0.1m 0.1m 0.1m) \
                :physics (mechanics) :fidelity lumped) \
              (interface \"shunt\" :kind electrical-contact :a \"bed\" :b \"gnd\" \
-               :card \"{ic_hex}\" :family \"electrical-admittance\"))"
+               :card \"{ic_hex}\" :accept-substitute \"parser fixture\" \
+               :family \"electrical-admittance\"))"
         );
         let admitted = admit_assembly_source(src.as_bytes(), &packs)
             .expect(":materials and electrical-contact must admit");
@@ -5666,9 +6092,11 @@ mod tests {
                :source \"Stationary ambient air reference frame\" \
                :physics (mechanics) :fidelity lumped) \
              (interface \"top_conv\" :kind thermal-contact :a \"pan\" :face-a \"z_max\" :b \"ambient\" \
-               :card \"{card_name}\" :family \"thermal-conductance\") \
+               :card \"{card_name}\" :family \"thermal-conductance\" \
+               :accept-substitute \"parser fixture\") \
              (interface \"top_rad\" :kind thermal-contact :a \"pan\" :face-a \"z_max\" :b \"ambient\" \
-               :card \"{card_name}\" :family \"thermal-conductance\") \
+               :card \"{card_name}\" :family \"thermal-conductance\" \
+               :accept-substitute \"parser fixture\") \
              (probe \"core_tc\" :kind thermocouple :target \"pan\" \
                :position (0.1525m 0.254m 0.038m) :sample-rate 10Hz))"
         );
@@ -5692,5 +6120,144 @@ mod tests {
         assert!((position[0].value - 0.1525).abs() < 1e-12);
         assert!((position[1].value - 0.254).abs() < 1e-12);
         assert!((position[2].value - 0.038).abs() < 1e-12);
+    }
+
+    /// A joint card counts for the pair it was measured between and no other,
+    /// unless the file says why it may stand in.
+    #[test]
+    fn g0_a_joint_card_joins_only_the_pair_it_was_measured_between() {
+        use fs_evidence::ValidityDomain;
+        use fs_matdb::{
+            ClaimSet, InterpolationPolicy, MaterialStateId, NormalizedPack, ObservationDataset,
+            PropertyClaim, PropertyKey, PropertyValue, Provenance, SurfaceSpec, SystemContext,
+            UncertaintyModel,
+        };
+
+        let state = |chemistry: &str| MaterialStateId {
+            chemistry: chemistry.into(),
+            phase: "wrought".into(),
+            process: "as-received".into(),
+            revision: 0,
+        };
+        // Every pack needs one value and the observation behind it; the values are not read here.
+        let claims = |tag: &str| {
+            let provenance = || Provenance {
+                source: "test".into(),
+                license: "CC-BY-4.0".into(),
+                artifact: None,
+            };
+            let mut claims = ClaimSet::new();
+            let observation = claims
+                .register_observation(ObservationDataset {
+                    specimen: tag.into(),
+                    method: "test".into(),
+                    artifact: hash_bytes(tag.as_bytes()),
+                    caveats: "test".into(),
+                    provenance: provenance(),
+                })
+                .unwrap();
+            claims
+                .insert_claim(PropertyClaim {
+                    key: PropertyKey::new("emissivity", Dims::NONE),
+                    value: PropertyValue::Scalar {
+                        value: 0.5,
+                        dims: Dims::NONE,
+                    },
+                    validity: ValidityDomain::unconstrained(),
+                    uncertainty: UncertaintyModel::Unstated,
+                    interpolation: InterpolationPolicy::ConstantWithinValidity,
+                    observations: vec![observation],
+                    provenance: provenance(),
+                })
+                .unwrap();
+            NormalizedPack::new(
+                tag,
+                "test",
+                hash_bytes(tag.as_bytes()),
+                "CC-BY-4.0",
+                claims,
+                Vec::new(),
+                Vec::new(),
+            )
+            .unwrap()
+        };
+        let metals = [
+            "aluminum-6061-t6-cryogenic",
+            "stainless-304-nist-cryogenic",
+            "silver",
+        ];
+        let mut raw: Vec<Vec<u8>> = metals
+            .iter()
+            .map(|name| {
+                NormalizedMaterialCardPack::new(state(name), claims(name))
+                    .unwrap()
+                    .to_bytes()
+            })
+            .collect();
+        let side = |chemistry: &str| SurfaceSpec {
+            material: state(chemistry),
+            texture_frame: "lathe-cut".into(),
+        };
+        let context = SystemContext {
+            medium: "dry-contact".into(),
+            third_body: None,
+            environment: "vacuum".into(),
+            history: "first loading".into(),
+        };
+        // The joint's source and the metals' source name the same metals differently.
+        let (first, second) = ("6061-T6 aluminum alloy", "Type 304 stainless steel (SS304)");
+        let joint =
+            NormalizedInterfacePack::new(side(first), side(second), context, claims("joint"))
+                .unwrap();
+        raw.push(joint.to_bytes());
+        let raw: Vec<&[u8]> = raw.iter().map(Vec::as_slice).collect();
+        let packs = PackCatalog::from_raw_bytes(&raw).unwrap();
+        let admit = |a: &str, b: &str, more: &str| {
+            let part = |name: &str, metal: &str| {
+                format!(
+                    "(part \"{name}\" :kind solid :geometry (box 0.1m 0.1m 0.1m) \
+                     :material \"{metal}\" :physics (thermal) :fidelity lumped)"
+                )
+            };
+            let source = format!(
+                "(assembly \"joint\" (version 1) (units \"SI\") (seed 0x4) \
+                 (versions (constellation \"2026-07\") (workspace \"joint\")) \
+                 (budget (wall 10s) (mem 32MiB)) \
+                 (capability :cores 1cores :mem 32MiB :wall 10s :ops (assembly.*)) \
+                 (reference-state unloaded) (environment earth-lab-air) \
+                 (time-plan :horizon 1.0s :dt 0.1s :sample-rate 10Hz) {} {} \
+                 (interface \"joint\" :kind thermal-contact :a \"a\" :b \"b\" \
+                 :card \"{first}\" :family \"thermal-contact-resistance\" {more}))",
+                part("a", a),
+                part("b", b),
+            );
+            admit_assembly_source(source.as_bytes(), &packs)
+        };
+        let [aluminum, steel, silver] = metals;
+
+        let measured = admit(aluminum, steel, "").expect("the measured pair needs no word");
+        assert!(measured.joint_substitutes.is_empty());
+
+        // One wrong side, the other wrong side, and the measured pair turned round.
+        for (a, b) in [(silver, steel), (aluminum, silver), (steel, aluminum)] {
+            let refusal = admit(a, b, "").err().expect("another pair is refused");
+            assert_eq!(refusal.code, "cli-assembly-joint-material");
+            for name in [first, second, a, b] {
+                assert!(refusal.what.contains(&format!("`{name}`")), "{refusal}");
+            }
+            let reason = "no silver joint has been measured";
+            let note = format!(":accept-substitute \"{reason}\"");
+            let run = admit(a, b, &note).expect("a stated reason lets it run");
+            let kept = &run.joint_substitutes["joint"];
+            for name in [first, second, a, b, reason] {
+                assert!(kept.contains(name), "{kept}");
+            }
+        }
+
+        // A reason that explains nothing would mark a sound joint as doubtful.
+        let idle = admit(aluminum, steel, ":accept-substitute \"to be safe\"");
+        assert_eq!(idle.err().unwrap().code, "cli-assembly-joint-material");
+        let blank = admit(silver, steel, ":accept-substitute \" \"");
+        assert!(blank.err().unwrap().what.contains("non-empty"));
     }
 }

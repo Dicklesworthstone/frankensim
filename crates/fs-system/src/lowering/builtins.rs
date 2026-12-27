@@ -8,6 +8,7 @@ use super::acoustic::{
     lower_acoustic_cavity_family, lower_acoustic_duct_family, lower_acoustic_plate_family,
     lower_acoustic_string_family,
 };
+use super::card_line::SpecificHeat;
 use super::gear::{
     gear_mass, lower_fixed_joint, lower_involute_gear_mesh, lower_prismatic_joint,
     lower_revolute_joint, revolute_axis, revolute_initial_motion, revolute_mass,
@@ -469,6 +470,8 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
     #[cfg(feature = "mbd-slices")]
     const COMPLIANT_GEAR_MESH: &str = "fs_mbd::component::mechanisms::CompliantGearMesh";
     #[cfg(feature = "mbd-slices")]
+    const TOOTH_GEAR_MESH: &str = "fs_mbd::component::mechanisms::ToothGearMesh";
+    #[cfg(feature = "mbd-slices")]
     const BACKLASH_MESH: &str = "fs_mbd::component::mechanisms::BacklashMesh";
     #[cfg(feature = "mbd-slices")]
     const DRY_CLUTCH: &str = "fs_mbd::component::mechanisms::DryClutch";
@@ -483,7 +486,7 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
         registry.oracle_table().require_validated(required)?;
     }
     #[cfg(feature = "mbd-slices")]
-    for required in [COMPLIANT_GEAR_MESH, BACKLASH_MESH, DRY_CLUTCH] {
+    for required in [COMPLIANT_GEAR_MESH, TOOTH_GEAR_MESH, BACKLASH_MESH, DRY_CLUTCH] {
         registry.oracle_table().require_validated(required)?;
     }
     registry.check_and_record_components(
@@ -531,7 +534,7 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
             [PhysicsDomain::Thermal],
             FidelityRungKind::OneDField,
         ),
-        &[COND],
+        &[COND, COND_MAT],
         lower_one_d_thermal_conductance,
     )?;
 
@@ -576,7 +579,8 @@ pub fn try_register_kernel_defaults(registry: &mut LoweringRegistry) -> Result<(
 
     // 6. Gear mesh: involute-gear-mesh.
     #[cfg(feature = "mbd-slices")]
-    let gear_mesh_components: &[&str] = &[SPRING, COMPLIANT_GEAR_MESH, BACKLASH_MESH];
+    let gear_mesh_components: &[&str] =
+        &[SPRING, COMPLIANT_GEAR_MESH, TOOTH_GEAR_MESH, BACKLASH_MESH];
     #[cfg(not(feature = "mbd-slices"))]
     let gear_mesh_components: &[&str] = &[SPRING];
     registry.register_gear_mesh_verified(
@@ -1045,12 +1049,7 @@ fn lower_lumped_rigid_thermal_body(
     }
     let mut recorder = ProvenanceRecorder::default();
     let (rho, _) = ctx.query_material(&mut recorder, 0, "density", "density")?;
-    let (cp, _) = ctx.query_material(
-        &mut recorder,
-        0,
-        "specific_heat_capacity",
-        "specific_heat_capacity",
-    )?;
+    let heat = SpecificHeat::of(ctx, &mut recorder, "specific_heat_capacity")?;
     let gen_label = geometry_generator_label(&ctx.part.geometry);
     let scale = resolve_linear_expansion_scale(ctx, &mut recorder, &scope, &gen_label)?;
     let (vol, vol_formula) =
@@ -1060,7 +1059,6 @@ fn lower_lumped_rigid_thermal_body(
                 .to_owned(),
         })?;
     let mass_kg = rho.value * vol;
-    let capacity_j_k = mass_kg * cp.value;
 
     recorder.record_geometry_derived(
         "volume",
@@ -1078,11 +1076,10 @@ fn lower_lumped_rigid_thermal_body(
         &gen_label,
         "mass = density * volume",
     );
-    recorder.record_geometry_derived(
-        "heat_capacity",
-        capacity_j_k,
-        HEAT_CAPACITY_DIMS,
-        ctx.geometry_fingerprint,
+    heat.record_capacity(
+        ctx,
+        &mut recorder,
+        mass_kg,
         &gen_label,
         "heat_capacity = mass * specific_heat_capacity",
     );
@@ -1119,11 +1116,7 @@ fn lower_lumped_rigid_thermal_body(
     let mech_name = format!("{}.mechanics", ctx.part.name);
     let therm_name = format!("{}.thermal", ctx.part.name);
     let mass = control::publish_if_sensed(ctx, mass);
-    let cap = HeatCapacity::new(capacity_j_k).map_err(|source| LoweringError::Element {
-        item: scope,
-        source,
-    })?;
-    let cap = control::publish_heat_if_sensed(ctx, cap);
+    let cap = control::publish_heat_if_sensed(ctx, heat.store(&scope, mass_kg, t_init)?);
 
     let mech_node =
         graph.add_with_tangent_and_residual(&mech_name, Some(ctx.part.entity), mass, init)?;
@@ -1155,19 +1148,14 @@ fn lower_lumped_thermal_solid(
     let scope = format!("part:{}", ctx.part.name);
     let mut recorder = ProvenanceRecorder::default();
     let (rho, _) = ctx.query_material(&mut recorder, 0, "density", "density")?;
-    let (cp, _) = ctx.query_material(
-        &mut recorder,
-        0,
-        "specific_heat_capacity",
-        "specific_heat_capacity",
-    )?;
+    let heat = SpecificHeat::of(ctx, &mut recorder, "specific_heat_capacity")?;
     let gen_label = geometry_generator_label(&ctx.part.geometry);
     let (vol, vol_formula) =
         geometry_volume_m3(&ctx.part.geometry).ok_or_else(|| LoweringError::Invalid {
             item: scope.clone(),
             detail: "lumped thermal solid requires closed-form volume geometry".to_owned(),
         })?;
-    let capacity_j_k = rho.value * vol * cp.value;
+    let mass_kg = rho.value * vol;
 
     recorder.record_geometry_derived(
         "volume",
@@ -1177,21 +1165,16 @@ fn lower_lumped_thermal_solid(
         &gen_label,
         vol_formula,
     );
-    recorder.record_geometry_derived(
-        "heat_capacity",
-        capacity_j_k,
-        HEAT_CAPACITY_DIMS,
-        ctx.geometry_fingerprint,
+    heat.record_capacity(
+        ctx,
+        &mut recorder,
+        mass_kg,
         &gen_label,
         "heat_capacity = density * volume * specific_heat_capacity",
     );
     let t_init = lumped_initial_temp(ctx, &scope, &mut recorder);
 
-    let cap = HeatCapacity::new(capacity_j_k).map_err(|source| LoweringError::Element {
-        item: scope,
-        source,
-    })?;
-    let cap = control::publish_heat_if_sensed(ctx, cap);
+    let cap = control::publish_heat_if_sensed(ctx, heat.store(&scope, mass_kg, t_init)?);
     let node =
         graph.add_with_tangent_and_residual(&ctx.part.name, Some(ctx.part.entity), cap, t_init)?;
     let port = graph.port(node, "heat")?;
@@ -1226,43 +1209,70 @@ fn lower_one_d_thermal_conductance(
         let g = geometry_generator_label(&ctx.part.geometry);
         return Err(inv(format!("requires box geometry, got `{g}`")));
     };
-    let prop = ctx
+    let material = ctx
         .part
         .materials
         .first()
-        .and_then(|m| ctx.cards.material(&m.card))
+        .ok_or_else(|| inv("material reference index 0 is missing".to_owned()))?;
+    let card = ctx.cards.material(&material.card);
+    let prop = card
         .filter(|c| !c.claims().claims_for("thermal-conductivity").is_empty())
         .map_or("thermal_conductivity", |_| "thermal-conductivity");
     let mut rec = ProvenanceRecorder::default();
-    let (k, _) = ctx.query_material(&mut rec, 0, prop, "thermal_conductivity")?;
-    if k.dims != THERMAL_CONDUCTIVITY_DIMS {
-        return Err(inv(format!(
-            "conductivity needs W/(m*K), got {:?}",
-            k.dims.0
-        )));
+    let (k, follows, claim) = slab::conductivity(ctx, &mut rec, prop)?;
+    // This part reads only k. No other law can consume a condition absent
+    // from the selected claim. Read the material input to exclude the
+    // ambient P added during lookup. The codec supplies a lone T by default.
+    let selected = card
+        .and_then(|c| c.claims().claim(claim))
+        .ok_or_else(|| inv("the selected conductivity claim is missing".to_owned()))?;
+    for (key, _) in &material.query_point {
+        if key.name == "T" && material.query_point.len() == 1 {
+            continue;
+        }
+        if !selected.declares_axis(&key.name) {
+            return Err(inv(format!(
+                "the selected {prop} claim does not cover condition `{}`",
+                key.name
+            )));
+        }
     }
     let (aol, gf, gl) = (
         (ly.value * lz.value) / lx.value,
         ctx.geometry_fingerprint,
         "Primitive.Box.draft.v1",
     );
-    let g_w_k = k.value * aol;
+    let g_w_k = k * aol;
     rec.record_geometry_derived("area_over_length", aol, LENGTH_DIMS, gf, gl, "(ly*lz)/lx");
-    rec.record_geometry_derived(
-        "thermal_conductance",
-        g_w_k,
-        CONDUCTANCE_DIMS,
-        gf,
-        gl,
-        "k*A/L",
-    );
-    let cond = Conductance::new(g_w_k).map_err(|source| LoweringError::Element {
-        item: scope,
+    // Where the conductivity follows the faces, this is only its value at the declared state.
+    let (parameter, formula) = if follows.is_some() {
+        ("thermal_conductance.reference", "k(query-at)*A/L")
+    } else {
+        ("thermal_conductance", "k*A/L")
+    };
+    rec.record_geometry_derived(parameter, g_w_k, CONDUCTANCE_DIMS, gf, gl, formula);
+    let element_error = |source| LoweringError::Element {
+        item: scope.clone(),
         source,
-    })?;
-    let node =
-        graph.add_with_tangent_and_residual(&ctx.part.name, Some(ctx.part.entity), cond, ())?;
+    };
+    let guess = follows.as_ref().map(slab::CardSlab::reference_kelvin);
+    let (name, owner) = (&ctx.part.name, Some(ctx.part.entity));
+    let node = match follows {
+        None => {
+            let held = Conductance::new(g_w_k).map_err(element_error)?;
+            graph.add_with_tangent_and_residual(name, owner, held, ())?
+        }
+        Some(law) => {
+            let live = law.element(g_w_k).map_err(element_error)?;
+            graph.add_with_tangent_and_residual(name, owner, live, ())?
+        }
+    };
     let (pa, pb) = (graph.port(node, "a")?, graph.port(node, "b")?);
+    // The first trial of a face nobody holds is a temperature the card covers.
+    if let Some(kelvin) = guess {
+        graph.set_initial_guess(pa, vec![kelvin]);
+        graph.set_initial_guess(pb, vec![kelvin]);
+    }
     graph.expose_port(ctx.part.entity, "a", pa);
     graph.expose_port(ctx.part.entity, "b", pb);
     graph.observers.insert(

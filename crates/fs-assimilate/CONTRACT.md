@@ -788,9 +788,8 @@ Joseph Kalman updater (`assimilate`) with zero additional crate dependencies:
   `AssimilationError::HoldoutBoundaryViolated`.
 - **Mandatory Positive Process-Noise Floor (`Q > 0`):** Every sequential parameter
   update injects strictly positive `Q_k * dt_hours` prior to Huber-weighted Joseph
-  Kalman assimilation across the 5 canonical kitchen equipment parameters
-  (`CondenserFoulingFactor`, `WalkInUaWPerK`, `GasketInfiltrationCd`,
-  `BurnerDeratingFactor`, `CombiHumidityBias`), preventing covariance collapse.
+  Kalman assimilation across the 9 kitchen equipment parameters
+  (`EquipmentParameterKind::ALL`), preventing covariance collapse.
 - **Hierarchical Studentized Dish-Family Conformal Pooling (`P3-C05`):** Pools
   studentized residuals `|r_i| / sigma_hat_family` over a 28-day rolling window,
   returning valid finite bands when `ceil((1 - alpha) * (N + 1)) <= N` (solving
@@ -799,10 +798,17 @@ Joseph Kalman updater (`assimilate`) with zero additional crate dependencies:
 - **Drift Detection & Automatic Demotion (`M3 -> M2`):** Emits structured alerts
   and demotes site maturity (`M3 -> M2`) when 14-day rolling coverage falls below
   `(1 - alpha - 0.05)` or rolling innovation residuals shift `> 2.5 sigma`, while
-  flagging `recompile_surrogate_pack_required` when posterior means shift beyond
-  threshold.
+  flagging `recompile_surrogate_pack_required` when a posterior mean lies further
+  than the threshold from the value the surrogate in use was compiled with
+  (`surrogate_mean`, by `surrogate_shift`; the baseline when the caller states no
+  other, and no alert for a parameter the surrogate does not take, `None`).
+- **Age of a calibration:** `calibration_expiry_utc` is `None` when the operator
+  stated none; no date is assumed. A run asked for a time (`as_of_utc`) after the
+  stated expiry carries a `CalibrationExpired` alert and is demoted `M3 -> M2`.
+  `ProcessNoiseFloor::std_after` gives a parameter's standard deviation some hours
+  after its last reading (`sqrt(std^2 + Q_k * hours)`).
 - **No-Claim & Non-Promotion Boundaries:** All outputs carry `Color::Estimated`,
-  explicit `calibration_window_utc` + `calibration_expiry_utc`, Law V-L16 OEM
+  explicit `calibration_window_utc` and the stated expiry, Law V-L16 OEM
   screening, and `PreOperationalDesignScreen / NoRegulatoryCertification`.
 
 ## Identifiability-Gated Joint Parameter/State/Discrepancy Inference (`joint_inference`, `f85xj.12.6`)

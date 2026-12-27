@@ -235,7 +235,10 @@ fn push_json_gear_meshes(out: &mut String, gear_meshes: &[GearMeshLoweringReceip
         out.push_str(",\"driven\":");
         push_json_str(out, &g.driven.token());
         out.push_str(",\"mesh_card\":");
-        push_json_str(out, &g.mesh_card.to_hex());
+        match g.mesh_card {
+            Some(h) => push_json_str(out, &h.to_hex()),
+            None => out.push_str("null"),
+        }
         out.push_str(",\"card_family\":");
         push_json_str(out, &g.card_family);
         out.push_str(",\"ratio\":");

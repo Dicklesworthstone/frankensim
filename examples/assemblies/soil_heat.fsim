@@ -1,0 +1,78 @@
+;; Each specimen is a separate 100 mm layer with a 1 m² face and a 1 K drop.
+;; Keep the measured conductivity constant for this comparison. The study
+;; gives no test temperature. These boundaries do not reproduce the needle test.
+;; PNS-3 and PNS-4 pair dry and saturated soil. PS-6 pairs dry and natural clay.
+(assembly "soil_heat"
+  (version 1) (units "SI") (seed 0x0b13)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1s :dt 0.01s :sample-rate 100Hz)
+  (part "sand_dry" :kind solid :geometry (box 0.1m 1m 1m)
+    :material "coarse-sand-pns3-lukawska-2020"
+    :query-at (source-dry 1 source-fully-saturated 0
+               source-natural-water 0 source-dense-class 1
+               effective-stress-known 0 consolidation-history-known 0
+               porosity-known 0 test-temperature-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "sand_dry_hot" :part "sand_dry" :port "a" :history (constant 293.65K))
+  (source "sand_dry_cold" :part "sand_dry" :port "b" :history (constant 292.65K))
+  (probe "sand_dry_heat_rate" :kind field-quantity :target "sand_dry"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "sand_saturated" :kind solid :geometry (box 0.1m 1m 1m)
+    :material "coarse-sand-pns3-lukawska-2020"
+    :query-at (source-dry 0 source-fully-saturated 1
+               source-natural-water 0 source-dense-class 1
+               effective-stress-known 0 consolidation-history-known 0
+               porosity-known 0 test-temperature-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "sand_saturated_hot" :part "sand_saturated" :port "a" :history (constant 293.65K))
+  (source "sand_saturated_cold" :part "sand_saturated" :port "b" :history (constant 292.65K))
+  (probe "sand_saturated_heat_rate" :kind field-quantity :target "sand_saturated"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "gravel_dry" :kind solid :geometry (box 0.1m 1m 1m)
+    :material "gravel-pns4-lukawska-2020"
+    :query-at (source-dry 1 source-fully-saturated 0
+               source-natural-water 0 source-dense-class 1
+               effective-stress-known 0 consolidation-history-known 0
+               porosity-known 0 test-temperature-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "gravel_dry_hot" :part "gravel_dry" :port "a" :history (constant 293.65K))
+  (source "gravel_dry_cold" :part "gravel_dry" :port "b" :history (constant 292.65K))
+  (probe "gravel_dry_heat_rate" :kind field-quantity :target "gravel_dry"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "gravel_saturated" :kind solid :geometry (box 0.1m 1m 1m)
+    :material "gravel-pns4-lukawska-2020"
+    :query-at (source-dry 0 source-fully-saturated 1
+               source-natural-water 0 source-dense-class 1
+               effective-stress-known 0 consolidation-history-known 0
+               porosity-known 0 test-temperature-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "gravel_saturated_hot" :part "gravel_saturated" :port "a" :history (constant 293.65K))
+  (source "gravel_saturated_cold" :part "gravel_saturated" :port "b" :history (constant 292.65K))
+  (probe "gravel_saturated_heat_rate" :kind field-quantity :target "gravel_saturated"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "clay_dry" :kind solid :geometry (box 0.1m 1m 1m)
+    :material "clay-ps6-lukawska-2020"
+    :query-at (source-water-percent-or-limit 2 water-upper-bound-exclusive 1
+               remolded-water-added 0 saturation-known 0
+               effective-stress-known 0 consolidation-history-known 0
+               porosity-known 0 test-temperature-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "clay_dry_hot" :part "clay_dry" :port "a" :history (constant 293.65K))
+  (source "clay_dry_cold" :part "clay_dry" :port "b" :history (constant 292.65K))
+  (probe "clay_dry_heat_rate" :kind field-quantity :target "clay_dry"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "clay_natural" :kind solid :geometry (box 0.1m 1m 1m)
+    :material "clay-ps6-lukawska-2020"
+    :query-at (source-water-percent-or-limit 22.86 water-upper-bound-exclusive 0
+               remolded-water-added 0 saturation-known 0
+               effective-stress-known 0 consolidation-history-known 0
+               porosity-known 0 test-temperature-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "clay_natural_hot" :part "clay_natural" :port "a" :history (constant 293.65K))
+  (source "clay_natural_cold" :part "clay_natural" :port "b" :history (constant 292.65K))
+  (probe "clay_natural_heat_rate" :kind field-quantity :target "clay_natural"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz))

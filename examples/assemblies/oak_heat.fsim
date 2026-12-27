@@ -1,0 +1,45 @@
+(assembly "oak_heat"
+  (version 1) (units "SI") (seed 0xb052)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1s :dt 0.01s :sample-rate 100Hz)
+  ;; Uncoated 20 by 50 by 100 mm oak coupons, 1 K across the 20 mm side.
+  ;; Scalar hot-wire measurements. Orientation and final moisture unknown.
+  ;; Compare matched finishing conditions only. No storage or interface films.
+  (part "untreated" :kind solid :geometry (box 0.02m 0.05m 0.1m)
+    :material "oak-pressure-treatment-sahin-kol-2010"
+    :query-at (source-ankara-oak-sapwood 1 surface-finished 0 boric-acid-solution-percent 0
+               borax-solution-percent 0 reported-pressure-bar 0 oven-dry-mass-gain-percent 0
+               incising-specified 0 conditioning-rh-percent 65 conditioning-temperature 293.15K
+               source-conductivity-direction-known 0 conductivity-test-moisture-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "untreated_hot" :part "untreated" :port "a" :history (constant 293.65K))
+  (source "untreated_cold" :part "untreated" :port "b" :history (constant 292.65K))
+  (probe "untreated_heat_rate" :kind field-quantity :target "untreated"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "borax" :kind solid :geometry (box 0.02m 0.05m 0.1m)
+    :material "oak-pressure-treatment-sahin-kol-2010"
+    :query-at (source-ankara-oak-sapwood 1 surface-finished 0 boric-acid-solution-percent 0
+               borax-solution-percent 2.5 reported-pressure-bar 3 oven-dry-mass-gain-percent 1.06
+               incising-specified 0 conditioning-rh-percent 65 conditioning-temperature 293.15K
+               source-conductivity-direction-known 0 conductivity-test-moisture-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "borax_hot" :part "borax" :port "a" :history (constant 293.65K))
+  (source "borax_cold" :part "borax" :port "b" :history (constant 292.65K))
+  (probe "borax_heat_rate" :kind field-quantity :target "borax"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "boric_acid" :kind solid :geometry (box 0.02m 0.05m 0.1m)
+    :material "oak-pressure-treatment-sahin-kol-2010"
+    :query-at (source-ankara-oak-sapwood 1 surface-finished 0 boric-acid-solution-percent 5
+               borax-solution-percent 0 reported-pressure-bar 3 oven-dry-mass-gain-percent 3.65
+               incising-specified 0 conditioning-rh-percent 65 conditioning-temperature 293.15K
+               source-conductivity-direction-known 0 conductivity-test-moisture-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "boric_acid_hot" :part "boric_acid" :port "a" :history (constant 293.65K))
+  (source "boric_acid_cold" :part "boric_acid" :port "b" :history (constant 292.65K))
+  (probe "boric_acid_heat_rate" :kind field-quantity :target "boric_acid"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+)

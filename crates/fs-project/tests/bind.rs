@@ -263,6 +263,7 @@ fn reference_spec(board_card: &str, spreader_card: &str, tim_card: &str) -> Proj
                 temp_hi: kelvin(398.15),
                 source: "seed-v1".to_string(),
                 conductivity_tolerance: None,
+                query_at: Vec::new(),
             },
             MaterialBinding {
                 region: "spreader".to_string(),
@@ -273,6 +274,7 @@ fn reference_spec(board_card: &str, spreader_card: &str, tim_card: &str) -> Proj
                 temp_hi: kelvin(398.15),
                 source: "seed-v1".to_string(),
                 conductivity_tolerance: None,
+                query_at: Vec::new(),
             },
         ]),
         interface_cards: Some(vec![InterfaceCardBinding {
@@ -1103,6 +1105,150 @@ fn missing_sections_name_the_precondition_instead_of_panicking() {
         "project-binding-preconditions",
         "material resolution needs",
         "structural validation",
+    );
+}
+
+/// Copper as the shipped cards state it: a curve over a temperature axis the
+/// card names itself, for one phase, from a source that gives no pressure.
+fn conditional_copper(phase_liquid: f64, knots: Vec<(f64, f64)>) -> PropertyClaim {
+    use fs_qty::QuantitySpec;
+    use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
+    let flag = QuantitySpec::dimensional(fs_qty::Dims::NONE);
+    let kind = |kind| QuantitySpec::semantic(SemanticType::new(kind, ValueForm::Static));
+    let absolute = kind(QuantityKind::AbsoluteTemperature);
+    let (low, high) = (knots[0].0, knots[knots.len() - 1].0);
+    PropertyClaim {
+        key: PropertyKey::with_quantity(
+            THERMAL_CONDUCTIVITY_PROPERTY,
+            kind(QuantityKind::ThermalConductivity),
+        ),
+        value: PropertyValue::Curve {
+            abscissa: "temperature".to_string(),
+            abscissa_dims: KELVIN,
+            knots,
+            dims: THERMAL_CONDUCTIVITY_DIMS,
+        },
+        validity: ValidityDomain::unconstrained()
+            .with_quantity("temperature", absolute, low, high)
+            .with_quantity("source-phase-liquid", flag, phase_liquid, phase_liquid)
+            .with_quantity("source-pressure-known", flag, 0.0, 0.0),
+        uncertainty: stated(),
+        interpolation: InterpolationPolicy::LinearInside,
+        observations: Vec::new(),
+        provenance: provenance("handbook table"),
+    }
+}
+
+/// The reference project with this copper on the spreader and these conditions
+/// in its binding.
+fn bind_spreader(claims: Vec<PropertyClaim>, query_at: &[(&str, QtyAny)]) -> MaterialResolution {
+    let (mut library, board, _, tim) = reference_library();
+    let spreader = library.insert_material(material_card(copper_state(), claims));
+    let mut spec = reference_spec(&board, &spreader, &tim);
+    spec.materials.as_mut().expect("materials")[1].query_at = query_at
+        .iter()
+        .map(|&(axis, value)| (axis.to_string(), value))
+        .collect();
+    resolve_bindings(&spec, &library, &BindingRequirements::thermal_steady_v1())
+}
+
+#[test]
+fn a_card_with_conditions_names_them_and_binds_once_the_project_states_them() {
+    let code = "project-material-conditions";
+    let (no, yes) = (QtyAny::dimensionless(0.0), QtyAny::dimensionless(1.0));
+    let (phase, pressure) = ("source-phase-liquid", "source-pressure-known");
+    let knots = vec![(200.0, 413.0), (300.0, 398.0), (400.0, 392.0)];
+    let bind = |stated: &[(&str, QtyAny)]| {
+        bind_spreader(vec![conditional_copper(0.0, knots.clone())], stated)
+    };
+    // Left out: refused, and the refusal holds the text to write.
+    assert_code(
+        &bind(&[]),
+        code,
+        "source-phase-liquid = 0.0, source-pressure-known = 0.0",
+        "`:query-at (source-phase-liquid 0.0 source-pressure-known 0.0)`",
+    );
+    let bound = bind(&[(pressure, no), (phase, no)]);
+    assert!(bound.admissible(), "{:?}", bound.violations);
+    let row = &bound.bindings[1];
+    let low = 413.0 - 15.0 * (row.range_lo - 200.0) / 100.0;
+    let high = 398.0 - 6.0 * (row.range_hi - 300.0) / 100.0;
+    assert!((row.properties[0].value_lo - low).abs() < 1e-9);
+    assert!((row.properties[0].value_hi - high).abs() < 1e-9);
+    // The receipt keeps the whole question, and the table shows the conditions.
+    assert_eq!(
+        row.properties[0].receipt_lo.receipt.query_point,
+        [(phase, 0.0), (pressure, 0.0), ("temperature", row.range_lo)]
+            .map(|(axis, value)| (axis.to_string(), value))
+    );
+    let table = bound.render_table();
+    assert!(
+        table.contains("K at source-pressure-known = 0.0, source-phase-liquid = 0.0 |"),
+        "{table}"
+    );
+
+    assert_code(
+        &bind(&[(phase, no)]),
+        code,
+        "only under conditions",
+        ":query-at (",
+    );
+    assert_code(
+        &bind(&[(phase, yes), (pressure, no)]),
+        code,
+        "`source-phase-liquid` is stated as 1.0, and the card's `thermal-conductivity` holds only at 0.0",
+        "bind another card",
+    );
+    assert_code(
+        &bind(&[(phase, no), (pressure, no), ("temper", yes)]),
+        code,
+        "has no condition `temper`",
+        ":query-at (",
+    );
+    assert_code(
+        &bind(&[(phase, no), (pressure, no), ("temperature", kelvin(300.0))]),
+        code,
+        "`temperature` is the card's temperature",
+        "leave it out",
+    );
+    assert_code(
+        &bind(&[(phase, no), (pressure, QtyAny::new(0.0, PASCAL))]),
+        code,
+        "`source-pressure-known` is stated in",
+        "write `:query-at (",
+    );
+}
+
+#[test]
+fn conditions_choose_between_claims_and_a_plain_card_takes_none() {
+    let (no, yes) = (QtyAny::dimensionless(0.0), QtyAny::dimensionless(1.0));
+    let both = vec![
+        conditional_copper(0.0, vec![(200.0, 413.0), (400.0, 392.0)]),
+        conditional_copper(1.0, vec![(200.0, 170.0), (400.0, 171.0)]),
+    ];
+    for (liquid, near) in [(no, 405.0), (yes, 170.5)] {
+        let stated = [
+            ("source-phase-liquid", liquid),
+            ("source-pressure-known", no),
+        ];
+        let bound = bind_spreader(both.clone(), &stated);
+        assert!(bound.admissible(), "{:?}", bound.violations);
+        let value = bound.bindings[1].properties[0].value_lo;
+        assert!((value - near).abs() < 9.0, "{liquid:?}: {value}");
+    }
+    // A card may call its axis `temperature` and leave the kind out.
+    let mut named = conductivity_claim(390.0, 200.0, 450.0, "copper datasheet", stated());
+    named.validity = ValidityDomain::unconstrained().with("temperature", 200.0, 450.0);
+    let bound = bind_spreader(vec![named], &[]);
+    assert!(bound.admissible(), "{:?}", bound.violations);
+    assert!((bound.bindings[1].properties[0].value_lo - 390.0).abs() < 1e-9);
+    // A card that needs only a temperature refuses a condition it never had.
+    let plain = conductivity_claim(390.0, 200.0, 450.0, "copper datasheet", stated());
+    assert_code(
+        &bind_spreader(vec![plain], &[("source-phase-liquid", no)]),
+        "project-material-conditions",
+        "has no condition `source-phase-liquid`",
+        "needs only a temperature",
     );
 }
 

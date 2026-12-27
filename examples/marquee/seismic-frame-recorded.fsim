@@ -1,0 +1,52 @@
+; Certified recorded-motion seismic moment-frame flagship study (`frankensim-rc-1109-root-3gc12.29.14`).
+; Runs a 2-story, 1-bay reinforced-concrete moment frame with corotational
+; Gauss-Lobatto fiber sections (Mander concrete + Menegotto-Pinto steel)
+; across the BSD-3-Clause El Centro 1940 NS recorded ground-motion pack,
+; evaluates anytime-valid sequential drift-exceedance probability with honest
+; accounting of any `frankensim-dzl4c` concrete-domain refusals, and selects
+; the lightest admissible RC column section from the catalogue.
+(fsim-study :version 1
+  (metadata
+    :name "seismic-frame-recorded-2s1b"
+    :intended-decision "Select the lightest reinforced-concrete column section meeting a 2% inter-story drift exceedance target under recorded ground motions"
+    :decision-gate preliminary-sizing
+    :consequence high)
+  (seeds :root 2914)
+  (budgets
+    :wall-time 1800.0
+    :memory 268435456
+    :max-iterations 64)
+  (physics
+    :type seismic-frame-2d
+    :stories 2
+    :bays 1
+    :story-height-m 3.2
+    :bay-width-m 6.0
+    :floor-mass-kg 80000.0
+    :damping-ratio 0.05
+    :sections-per-member 5
+    :concrete-fc-pa 35000000.0
+    :concrete-eps-cc 0.0022
+    :concrete-ec-pa 28000000000.0
+    :concrete-eps-cu 0.018
+    :concrete-density-kg-m3 2400.0
+    :steel-e-pa 200000000000.0
+    :steel-fy-pa 420000000.0
+    :steel-hardening 0.01
+    :steel-density-kg-m3 7850.0)
+  (sections
+    :beam (section :name "RC-500x350-6D22")
+    :column-catalog (
+      (section :name "RC-350x350-4D20")
+      (section :name "RC-450x450-8D25")
+      (section :name "RC-550x550-8D28")
+    ))
+  (motions
+    :pack "../../data/seismic/el_centro_1940_bsd/pack.json"
+    :dt-substeps 1)
+  (criterion
+    :drift-limit 0.02
+    :target-probability 0.35
+    :alpha 0.05
+    :margin 0.05
+    :cvar-beta 0.80))

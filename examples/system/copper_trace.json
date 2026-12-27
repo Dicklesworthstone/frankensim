@@ -1,0 +1,44 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 4,
+  "step_s": 0.00390625,
+  "sample_every_s": 0.015625,
+  "materials": {
+    "iacs": {
+      "pack": "../assemblies/packs/copper-annealed-iacs-conductor-hb100-tp3287.fsmcdpk",
+      "phase": "solid",
+      "temperature_axis": "temperature",
+      "temperature_kind": "absolute-temperature",
+      "state": [
+        {"name": "pressure", "value": "100000Pa", "kind": "pressure"},
+        {"name": "source-pressure-known", "value": "0", "kind": "dimensional"}
+      ],
+      "temperature_min_k": 293.15,
+      "temperature_max_k": 303.15,
+      "reference_specific_enthalpy_j_kg": 0,
+      "heat_capacity_property": "specific_heat_capacity",
+      "density_property": "density",
+      "resistivity_property": "electrical_resistivity"
+    }
+  },
+  "elements": {
+    "drive": {"kind": "current_source", "current_a": {"held_table": [[0, 3.5], [2.5, 0]]}},
+    "copper": {"kind": "resistor", "material": "iacs", "length_m": 0.12, "area_m2": 3.5e-8},
+    "joint": {"kind": "resistor", "resistance_ohm": 0.000396},
+    "trace": {"kind": "enthalpy_body", "material": "iacs", "mass_kg": 0.000037338, "specific_enthalpy_j_kg": 0},
+    "stack": {
+      "kind": "layer_conductor",
+      "conductivity_a": [[283.15, 61], [303.15, 61]],
+      "conductivity_b": [[283.15, 0.64], [303.15, 0.64]],
+      "geometry": {"kind": "planar", "distances_m": [0.00015, 0.00166], "area_m2": 0.0004},
+      "contact_resistance_m2_k_w": 0.00025
+    }
+  },
+  "connections": [
+    {"join": ["drive.p", "copper.a", "joint.a"]},
+    {"prescribe": "copper.b", "current_a": 0},
+    {"prescribe": "joint.b", "current_a": 0},
+    {"join": ["trace.heat", "copper.heat", "joint.heat", "stack.a"]},
+    {"prescribe": "stack.b", "temperature_k": 293.15}
+  ]
+}

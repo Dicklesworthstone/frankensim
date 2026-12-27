@@ -35,12 +35,14 @@
     :axis (0 0 1) :damping 0.005N*m*s/rad)
   (interface "four_bar" :kind mechanical-contact :a "crank" :b "rocker"
     :card "steel pinion"
+    :accept-substitute "the linkage takes its lengths and stiffness from this file and reads nothing from the card"
     :family "planar-four-bar"
     :query-at (l1_ground 0.24m l2_crank 0.08m l3_coupler 0.20m l4_rocker 0.18m
                initial_crank_angle 0.6 branch_sign 1 min_transmission_sin 0.001
                coupler_stiffness 2000N*m/rad))
   (interface "spindle_monitor" :kind mechanical-contact :a "crank" :b "housing"
     :card "100Cr6 chrome bearing steel"
+    :accept-substitute "the monitor takes its limits from this file and only cites the card"
     :family "rotating-machine-monitor"
     :query-at (temp_k_min 253.15K temp_k_max 393.15K
                speed_min 0rad/s speed_max 628.3185307179587rad/s

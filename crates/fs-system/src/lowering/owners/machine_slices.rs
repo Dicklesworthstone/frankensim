@@ -23,9 +23,8 @@ use fs_scenario::assembly::draft::DraftInterfaceKind;
 
 use crate::elements::Spring;
 use crate::lowering::{
-    ComponentOracleRow, InterfaceKindTag, InterfaceLoweringContext, InterfaceLoweringKey,
-    LoweredInterfaceOutput, LoweringError, LoweringGraph, LoweringRegistry, OracleKind,
-    ProvenanceRecorder,
+    InterfaceKindTag, InterfaceLoweringContext, InterfaceLoweringKey, LoweredInterfaceOutput,
+    LoweringError, LoweringGraph, LoweringRegistry, ProvenanceRecorder,
 };
 use crate::machine_slices::{
     CamFollowerTransmission, DEFAULT_MIN_TRANSMISSION_SIN, MachineMonitorState,
@@ -62,45 +61,25 @@ const LINEAR_STIFFNESS_DIMS: Dims = Dims([0, 1, -2, 0, 0, 0]);
 const SPRING_COMPONENT: &str = "fs_system::elements::Spring";
 const RAD_PER_S_TO_RPM: f64 = 60.0 / TAU;
 
-/// Register validated oracle rows for `machine-slices` Components.
+/// Check all machine oracles before installing any of the three families.
+/// The caller's active table is authoritative, including deliberately absent rows.
 ///
 /// # Errors
 /// Returns [`LoweringError::MissingOracleRow`] if oracle metadata validation fails.
 pub fn register_machine_slice_oracles(
     registry: &mut LoweringRegistry,
 ) -> Result<(), LoweringError> {
-    registry.register_oracle_row(ComponentOracleRow {
-        component: PLANAR_FOUR_BAR_COMPONENT.to_owned(),
-        oracle_kind: OracleKind::ClosedForm,
-        counts_as_validation: true,
-        expected_order: 2.0,
-        observed_order: 2.0,
-        tolerance: 0.2,
-        test_path: "crates/fs-system/tests/kinematics_machine_components.rs::planar_four_bar_conformance_zero_alloc_power_invariance_and_coupled_system".to_owned(),
-    })?;
-    registry.register_oracle_row(ComponentOracleRow {
-        component: CAM_FOLLOWER_COMPONENT.to_owned(),
-        oracle_kind: OracleKind::ClosedForm,
-        counts_as_validation: true,
-        expected_order: 2.0,
-        observed_order: 2.0,
-        tolerance: 0.2,
-        test_path: "crates/fs-system/tests/kinematics_machine_components.rs::cam_follower_conformance_zero_alloc_and_coupled_spring_system".to_owned(),
-    })?;
-    registry.register_oracle_row(ComponentOracleRow {
-        component: ROTATING_MACHINE_MONITOR_COMPONENT.to_owned(),
-        oracle_kind: OracleKind::ClosedForm,
-        counts_as_validation: true,
-        expected_order: 2.0,
-        observed_order: 2.0,
-        tolerance: 0.2,
-        test_path: "crates/fs-system/tests/kinematics_machine_components.rs::rotating_machine_monitor_conformance_diagnostics_and_fail_closed_envelope".to_owned(),
-    })?;
+    for component in [
+        PLANAR_FOUR_BAR_COMPONENT,
+        CAM_FOLLOWER_COMPONENT,
+        ROTATING_MACHINE_MONITOR_COMPONENT,
+    ] {
+        registry.oracle_table().require_validated(component)?;
+    }
     Ok(())
 }
 
-/// Register the `planar-four-bar` and `cam-follower` interface lowerings into
-/// `registry`.
+/// Register the four-bar, cam follower and rotating monitor interface lowerings.
 ///
 /// # Errors
 /// Returns [`LoweringError`] if oracle validation or slot registration fails.

@@ -1,0 +1,22 @@
+{
+  "schema": "frankensim.system.v0",
+  "duration_s": 3,
+  "step_s": 0.005,
+  "sample_every_s": 0.05,
+  "elements": {
+    "coupon": {
+      "kind": "conduction_body",
+      "box_m": [0.002, 0.01, 0.01],
+      "cells": [40, 1, 1],
+      "conductivity_w_m_k": 54.7,
+      "volumetric_heat_capacity_j_m3_k": 1850000,
+      "temperature_k": 306.95,
+      "ports": ["x_min", "x_max"],
+      "solve": {"energy_tolerance_j": 1e-9, "tolerance": 1e-13, "max_iterations": 400, "restart": 24}
+    }
+  },
+  "connections": [
+    {"prescribe": "coupon.x_min", "heat_rate_w": 0.03},
+    {"prescribe": "coupon.x_max", "heat_rate_w": 0}
+  ]
+}

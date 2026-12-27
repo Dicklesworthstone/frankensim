@@ -2615,6 +2615,170 @@ fn a_publishing_heat_capacity_reports_the_temperature_its_step_began_with() {
     }
 }
 
+/// 10 J/K at 250 K, 30 at 450 K and 20 at 850 K, straight between them.
+fn bent() -> HeatCapacity {
+    HeatCapacity::following(&[(250.0, 10.0), (450.0, 30.0), (850.0, 20.0)]).unwrap()
+}
+
+#[test]
+fn a_body_takes_up_the_area_under_its_heat_capacity() {
+    let body = bent();
+    assert_eq!(body.class(), Class::Smooth);
+    assert_eq!(body.covers(), Some((250.0, 850.0)));
+    // 20 to 30 J/K over 100 K and 30 to 25 J/K over 200 K: 2500 J and 5500 J.
+    let heat_j = 2500.0 + 5500.0;
+    for (start, end, heat_w) in [(350.0, 650.0, heat_j / 4.0), (650.0, 350.0, -heat_j / 4.0)] {
+        let outputs = conforms(&body, &start, &300.0, 4.0, &[heat_w]);
+        within(outputs[0], 0.5 * (start + end), 1.0e-14);
+        let stored = body.stored_energy_j(&end).unwrap() - body.stored_energy_j(&start).unwrap();
+        within(stored, 4.0 * heat_w, 1.0e-14);
+    }
+    // The 20 J/K at the start, held, would end 100 K hotter.
+    let held = conforms(
+        &HeatCapacity::new(20.0).unwrap(),
+        &350.0,
+        &300.0,
+        4.0,
+        &[heat_j / 4.0],
+    );
+    within(held[0], 0.5 * (350.0 + 750.0), 1.0e-14);
+    // On one line and across the bend, from many starts.
+    let mut n = Numbers(20_261_226);
+    for _ in 0..100 {
+        let (start, heat_w, dt) = (
+            n.next(330.0, 800.0),
+            n.next(-900.0, 900.0),
+            n.next(1.0e-6, 1.0),
+        );
+        conforms(&body, &start, &300.0, dt, &[heat_w]);
+    }
+}
+
+#[test]
+fn a_heat_step_is_independent_of_the_capacity_scale() {
+    with_cx(|cx| {
+        for scale in [1e-200, 1.0, 1e180] {
+            let body = HeatCapacity::following(&[(300.0, scale), (302.0, 3.0 * scale)]).unwrap();
+            // 1.5 units from the cold end, 2.5 back from the hot end.
+            for (start, heat) in [(300.0, 1.5), (302.0, -2.5)] {
+                let mut next = 0.0;
+                body.propose(&start, 1.0, &[heat * scale], &mut next, &mut [0.0], cx)
+                    .unwrap();
+                assert_eq!(next, 301.0);
+            }
+        }
+    });
+}
+
+#[test]
+fn a_body_is_refused_beyond_the_temperatures_its_heat_capacity_covers() {
+    let flat = HeatCapacity::following(&[(250.0, 20.0), (850.0, 20.0)]).unwrap();
+    with_cx(|cx| {
+        // 25 to 20 J/K over the last 200 K are 4500 J, and 20 J/K are 4000 J.
+        for (body, start, most_j) in [(bent(), 650.0, 4500.0), (flat, 650.0, 4000.0)] {
+            let (mut next, mut outputs) = (0.0, [0.0]);
+            let mut ends = |heat_j: f64| {
+                let answer = body.propose(&start, 1.0, &[heat_j], &mut next, &mut outputs, cx);
+                answer.map(|_| next)
+            };
+            within(ends(0.999 * most_j).unwrap(), 850.0, 1.0e-3);
+            assert_eq!(ends(most_j).unwrap(), 850.0);
+            for beyond in [1.001 * most_j, 9.0e4, -9.0e4] {
+                let Err(ElementError::Law { reason }) = ends(beyond) else {
+                    panic!("{beyond} J leave the card");
+                };
+                assert!(reason.contains("known from 250 K to 850 K"), "{reason}");
+            }
+            assert!(
+                body.receive_heat_impulse(&start, 0, 9.0e4, &mut 0.0, cx)
+                    .is_err()
+            );
+            // A positive impulse cannot bring an invalid starting state back onto the card.
+            let mut untouched = 123.0;
+            assert!(
+                body.receive_heat_impulse(&249.0, 0, 30.0, &mut untouched, cx)
+                    .is_err()
+            );
+            assert_eq!(untouched, 123.0);
+            assert!(body.stored_energy_j(&900.0).is_err());
+            assert!(!body.encode_state(&900.0, &mut Vec::new()));
+        }
+    });
+    for points in [
+        &[(300.0, 10.0)][..],
+        &[(300.0, 10.0), (300.0, 11.0)][..],
+        &[(0.0, 10.0), (300.0, 11.0)][..],
+        &[(300.0, 10.0), (400.0, 0.0)][..],
+    ] {
+        assert!(HeatCapacity::following(points).is_err(), "{points:?}");
+    }
+}
+
+#[test]
+fn a_heat_capacity_that_does_not_change_keeps_every_bit() {
+    let flat = HeatCapacity::following(&[(200.0, 40.0), (350.0, 40.0), (900.0, 40.0)]).unwrap();
+    let one = HeatCapacity::new(40.0).unwrap();
+    assert_eq!(flat.class(), one.class());
+    let mut n = Numbers(20_261_227);
+    for _ in 0..50 {
+        let (start, heat_w, dt) = (
+            n.next(250.0, 850.0),
+            n.next(-900.0, 900.0),
+            n.next(1.0e-5, 1.0),
+        );
+        assert_eq!(
+            conforms(&flat, &start, &300.0, dt, &[heat_w]),
+            conforms(&one, &start, &300.0, dt, &[heat_w])
+        );
+        assert_eq!(
+            receipt_of(&flat, &start, &300.0, dt, &[heat_w]),
+            receipt_of(&one, &start, &300.0, dt, &[heat_w])
+        );
+        with_cx(|cx| {
+            let heat_j = dt * heat_w.abs();
+            let received = [&flat, &one].map(|body| {
+                let mut next = 0.0;
+                let receipt = body.receive_heat_impulse(&start, 0, heat_j, &mut next, cx);
+                (receipt.unwrap(), next)
+            });
+            assert_eq!(received[0], received[1]);
+        });
+    }
+}
+
+#[test]
+fn a_heat_impulse_brings_the_entropy_of_the_area_under_the_curve() {
+    let body = bent();
+    let capacity = |kelvin: f64| {
+        if kelvin < 450.0 {
+            10.0 + 0.1 * (kelvin - 250.0)
+        } else {
+            30.0 - 0.025 * (kelvin - 450.0)
+        }
+    };
+    let gained =
+        |from: f64, to: f64| (to - from) * simpson_mean(|t| capacity(t) / t, from, to - from);
+    with_cx(|cx| {
+        let mut end = 0.0;
+        let received = body
+            .receive_heat_impulse(&350.0, 0, 8000.0, &mut end, cx)
+            .unwrap()
+            .unwrap();
+        within(end, 650.0, 1.0e-14);
+        within(
+            8000.0 / received.temperature_k,
+            gained(350.0, 450.0) + gained(450.0, 650.0),
+            1.0e-11,
+        );
+        // Nothing received: the temperature the body has.
+        let nothing = body
+            .receive_heat_impulse(&350.0, 0, 0.0, &mut end, cx)
+            .unwrap()
+            .unwrap();
+        assert_eq!((end, nothing.temperature_k), (350.0, 350.0));
+    });
+}
+
 // Streams: gas volumes joined by restrictions.
 
 const AIR_J_KG_K: f64 = 287.0;

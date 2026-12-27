@@ -219,6 +219,7 @@ fn reference_project() -> ProjectSpec {
             temp_hi: kelvin(398.15),
             source: "matdb".to_string(),
             conductivity_tolerance: None,
+            query_at: Vec::new(),
         }]),
         interface_cards: Some(vec![InterfaceCardBinding {
             interface: "cpu-sink-tim".to_string(),
@@ -293,6 +294,7 @@ fn reference_project() -> ProjectSpec {
                         },
                     },
                 ],
+                coefficient_errors: vec![],
                 adiabatic_remainder: false,
                 radiation: None,
                 enclosure_radiation: None,
@@ -1034,6 +1036,57 @@ fn material_tolerance_round_trips_in_both_spellings_and_moves_the_hash() {
 }
 
 #[test]
+fn material_conditions_round_trip_in_both_spellings_and_refuse_a_half_pair() {
+    let mut spec = reference_project();
+    spec.materials.as_mut().expect("materials")[0].query_at = vec![
+        (
+            "source-phase-liquid".to_string(),
+            QtyAny::dimensionless(0.0),
+        ),
+        (
+            "bulk-density".to_string(),
+            QtyAny::new(41.5, fs_qty::Dims([-3, 1, 0, 0, 0, 0])),
+        ),
+    ];
+    let written = "(source-phase-liquid 0.0 bulk-density 41.5kg·m^-3)";
+    let sexpr = print_sexpr(&spec).expect("renders");
+    assert!(sexpr.contains(&format!(":query-at {written}")), "{sexpr}");
+    assert_eq!(parse_sexpr(&sexpr).expect("canonical").spec, spec);
+    assert_eq!(
+        parse_json(&print_json(&spec).expect("json"))
+            .expect("canonical json")
+            .spec,
+        spec
+    );
+    assert!(spec.validate().is_empty(), "{:?}", spec.validate());
+    let plain = print_sexpr(&reference_project()).expect("renders");
+    assert!(
+        !plain.contains("query-at"),
+        "a project without conditions keeps its bytes"
+    );
+    for broken in [
+        "(source-phase-liquid)",
+        "(source-phase-liquid \"solid\")",
+        "0.0",
+    ] {
+        let read = parse_sexpr_lenient(&sexpr.replace(written, broken)).expect("syntax is fine");
+        assert!(
+            read.findings()
+                .iter()
+                .any(|f| f.what.contains("binding.query-at")),
+            "{broken}: {:?}",
+            read.findings()
+        );
+    }
+    spec.materials.as_mut().expect("materials")[0].query_at[1].0 = "source-phase-liquid".into();
+    assert!(
+        spec.validate()
+            .iter()
+            .any(|v| v.code == "project-material-conditions")
+    );
+}
+
+#[test]
 fn material_tolerance_refuses_partial_invalid_or_pre_v6_declarations() {
     let sexpr = print_sexpr(&tolerance_project()).expect("renders");
     // All three keys or none.
@@ -1376,7 +1429,7 @@ fn airflow_convection_law(order: u32) -> ThermalBoundary {
             hydraulic_diameter: QtyAny::new(0.004, fs_project::spec::dims::LENGTH),
             flow_area: QtyAny::new(8.0e-4, fs_project::spec::dims::AREA),
             channel_length: QtyAny::new(0.05, fs_project::spec::dims::LENGTH),
-            correlation: "convection.circular-duct-laminar-cwt".to_string(),
+            correlation: "convection.circular-duct-laminar-cwt".into(),
         },
     }
 }
@@ -1411,6 +1464,66 @@ fn airflow_convection_law_round_trips_and_validates_clean() {
         "the writer output is canonical"
     );
     assert!(decoded.spec.validate().is_empty());
+}
+
+#[test]
+fn g0_tube_bank_preserves_geometry_and_migrates_v18_catalog_rows_only() {
+    let spec = with_airflow_laws(vec![airflow_convection_law(0)]);
+    let duct = print_sexpr(&spec).unwrap();
+    let as_v18 = |text: &str| {
+        text.replacen(
+            &format!("(fsim-project :version {FSIM_VERSION}"),
+            "(fsim-project :version 18",
+            1,
+        )
+        .replacen(
+            &format!("(versions :schema {FSIM_VERSION}"),
+            "(versions :schema 18",
+            1,
+        )
+    };
+    let old = as_v18(&duct);
+    let prior = parse_sexpr_migrating(&old).unwrap();
+    assert_eq!(prior.decoded.spec, spec);
+    let migration = prior.migration.unwrap();
+    assert_eq!(migration.rule.label(), "airflow-tube-bank-v19");
+    assert!(migration.verifies(old.as_bytes(), duct.as_bytes()));
+
+    let bank = duct.replace(
+        "\"convection.circular-duct-laminar-cwt\"",
+        "(tube-bank :layout \"inline\" :rows 7 :diameter 0.007m :transverse-pitch 0.014m :longitudinal-pitch 0.011m)",
+    );
+    let decoded = parse_sexpr(&bank).unwrap();
+    assert!(decoded.findings().is_empty(), "{:?}", decoded.findings());
+    assert_eq!(print_sexpr(&decoded.spec).unwrap(), bank);
+    let json = fs_project::print_json(&decoded.spec).unwrap();
+    assert_eq!(fs_project::parse_json(&json).unwrap().spec, decoded.spec);
+    assert_eq!(
+        parse_sexpr_migrating(&as_v18(&bank)).unwrap_err().code,
+        "fsim-migration-payload"
+    );
+    for (invalid, code) in [
+        (
+            bank.replace("0.014m", "0.018m"),
+            "project-conduction-tube-bank-geometry",
+        ),
+        (
+            bank.replace("0.011m", "0.011s"),
+            "project-conduction-tube-bank-length",
+        ),
+    ] {
+        let error = parse_sexpr(&invalid).unwrap_err();
+        assert_eq!(error.code, "fsim-non-canonical");
+        assert!(error.detail.contains(code), "{error}");
+        assert!(!error.hint.contains("persist the canonical bytes"));
+        assert!(
+            fs_project::parse_sexpr_lenient(&invalid)
+                .unwrap()
+                .findings()
+                .iter()
+                .any(|finding| finding.code == code)
+        );
+    }
 }
 
 #[test]
@@ -1465,7 +1578,7 @@ fn airflow_convection_law_hostile_declarations_refuse_by_name() {
     if let ThermalBoundaryCondition::AirflowConvection { correlation, .. } =
         &mut unknown_card.condition
     {
-        *correlation = "convection.made-up".to_string();
+        *correlation = "convection.made-up".into();
     }
     assert!(
         codes(&with_airflow_laws(vec![unknown_card]))
@@ -4018,4 +4131,55 @@ fn g0_no_silent_defaults_doctrine_registry_refusal_battery_and_sloppy_repair() {
         prev = now;
     }
     assert_eq!(prev, 0, "fully repaired project must validate with 0 findings");
+}
+
+/// A stated error of a coefficient stays with its clause through writing and reading, and one that cannot be right is named.
+#[test]
+fn g0_a_coefficient_error_is_kept_in_its_clause_and_checked() {
+    let with = |errors: &[(&str, f64)]| {
+        let mut spec = reference_project();
+        let setup = spec.cooling.as_mut().unwrap().conduction.as_mut().unwrap();
+        setup.coefficient_errors = errors
+            .iter()
+            .map(|(target, relative)| fs_project::CoefficientError {
+                target: (*target).to_string(),
+                relative: *relative,
+            })
+            .collect();
+        spec
+    };
+    let plain = print_sexpr(&with(&[])).expect("renders");
+    assert!(!plain.contains("coefficient-error"));
+    let stated = with(&[("cpu-sink-tim", 0.125)]);
+    let text = print_sexpr(&stated).expect("renders");
+    let kept = text.matches(":coefficient-error 0.125)").count();
+    assert_eq!(kept, 1, "{text}");
+    let read = parse_sexpr(&text).expect("its own spelling");
+    assert_eq!(read.spec, stated);
+    let setup = read.spec.cooling.unwrap().conduction.unwrap();
+    assert_eq!(setup.coefficient_error("cpu-sink-tim"), Some(0.125));
+    assert_eq!(setup.coefficient_error("cpu"), None);
+    // A file of the version before cannot carry it.
+    let mut older = text;
+    for head in ["(fsim-project :version ", "(versions :schema "] {
+        older = older.replacen(&format!("{head}{FSIM_VERSION}"), &format!("{head}18"), 1);
+    }
+    let refused = parse_sexpr_migrating(&older).unwrap_err();
+    assert_eq!(refused.code, "fsim-migration-payload");
+    assert!(refused.detail.contains("coefficient"), "{refused}");
+    for wrong in [
+        &[("cpu-sink-tim", 0.0)][..],
+        &[("cpu-sink-tim", 1.0)],
+        &[("cpu-sink-tim", f64::NAN)],
+        &[("cpu", 0.1)],
+        &[("cpu-sink-tim", 0.1), ("cpu-sink-tim", 0.2)],
+    ] {
+        let found = with(wrong).validate();
+        assert!(
+            found
+                .iter()
+                .any(|one| one.code == "project-conduction-coefficient-error"),
+            "{wrong:?}: {found:?}"
+        );
+    }
 }

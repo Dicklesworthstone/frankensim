@@ -72,6 +72,9 @@ pub mod cosim;
 pub mod diagnostics;
 pub mod elements;
 mod erased;
+/// Typed controls and mechanical assembly for a rolling compactor and gas flare.
+#[cfg(feature = "mechanism-systems")]
+pub mod landfill;
 pub mod ledger;
 #[cfg(feature = "loewner-mor")]
 pub mod loewner_mor;

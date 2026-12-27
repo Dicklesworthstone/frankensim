@@ -29,6 +29,7 @@
     :physics (mechanics) :fidelity lumped)
   (interface "pin_to_coolant" :kind thermal-contact :a "pin" :b "coolant"
     :card "UO2"
+    :accept-substitute "the coolant part stands for the water and only holds its temperature"
     :family "thermal-contact-resistance"
     :area 0.0029845130209103036m^2)
   ; Hold external reactivity balancing Doppler feedback at initial volume-mean temperature 650 K

@@ -33,6 +33,7 @@
   (joint "lift" :kind prismatic :parent root :child "fitting" :axis (0 0 -1))
   (interface "shoes" :kind mechanical-contact :a "platform" :b "rail"
     :card "pure-PLA-FDM-circular-pattern" :family "dry-friction"
+    :accept-substitute "the guide shoes are taken as printed PLA on a metal rail"
     :normal-force 5N :initial-slip 0m/s :query-at (sliding_speed 0.0025m/s))
   (interface "latch" :kind latch :a "fitting" :b "beam")
   (source "cut" :interface "latch" :port "closed"

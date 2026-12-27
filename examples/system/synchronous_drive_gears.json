@@ -1,0 +1,86 @@
+{
+  "schema": "frankensim.system.v1",
+  "units": {"system": "SI"},
+  "duration": "3 s",
+  "step": "200 us",
+  "sample_every": "10 ms",
+  "elements": {
+    "drive": {
+      "kind": "synchronous_drive",
+      "battery": {
+        "capacity": "7200 C",
+        "soc_voltage": [[0, "20 V"], [0.5, "24 V"], [1, "26 V"]],
+        "series_resistance": "50 mOhm",
+        "polarization_resistance": "80 mOhm",
+        "polarization_capacitance": "5 F",
+        "bus_capacitance": "100 mF"
+      },
+      "lead_resistance": "30 mOhm",
+      "inverter": {
+        "dc_capacitance": "150 mF",
+        "high_on_resistance": ["10 mOhm", "12 mOhm", "14 mOhm"],
+        "low_on_resistance": ["14 mOhm", "10 mOhm", "12 mOhm"]
+      },
+      "motor": {
+        "d_inductance": "10 mH",
+        "q_inductance": "14 mH",
+        "winding_resistance": "0.2 Ohm",
+        "pm_flux_linkage": "0.08 Wb",
+        "pole_pairs": 3,
+        "rotor_inertia": "0.025 kg*m^2",
+        "stator_inertia": "0.07 kg*m^2",
+        "bearing_drag": "0.002 N*m*s"
+      },
+      "speed": {
+        "sample_period": "200 us",
+        "proportional_gain": "0.4 N*m*s",
+        "integral_gain": "4 N*m",
+        "anti_windup_time": "50 ms",
+        "positive_torque_limit": "3 N*m",
+        "negative_torque_limit": "3 N*m",
+        "motoring_power": "60 W",
+        "regeneration_power": "15 W"
+      },
+      "current": {
+        "proportional_gain": ["2 Ohm", "2 Ohm"],
+        "integral_gain": ["200 Ohm/s", "200 Ohm/s"],
+        "anti_windup_time": ["2 ms", "2 ms"],
+        "current_limit": "8 A"
+      },
+      "start": {"soc": 0.75, "battery_bus_voltage": "25 V"}
+    },
+    "mount": {"kind": "torsion_spring", "stiffness": "200 N*m"},
+    "mount_rubber": {"kind": "rotary_damper", "damping": "2 N*m*s"},
+    "gears": {"kind": "gear_pair", "pack": "../assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk"},
+    "output_shaft": {"kind": "inertia", "inertia": "0.05 kg*m^2"},
+    "load": {"kind": "rotary_damper", "damping": "0.04 N*m*s"},
+    "battery_pack": {"kind": "heat_capacity", "capacity": "400 J/K", "temperature": "293.15 K"},
+    "power_stage": {"kind": "heat_capacity", "capacity": "40 J/K", "temperature": "293.15 K"},
+    "motor_body": {"kind": "heat_capacity", "capacity": "300 J/K", "temperature": "293.15 K"},
+    "gearbox": {"kind": "heat_capacity", "capacity": "150 J/K", "temperature": "293.15 K"},
+    "brake": {"kind": "heat_capacity", "capacity": "200 J/K", "temperature": "293.15 K"}
+  },
+  "connections": [
+    {"prescribe": "drive.target_speed", "relative_speed": "40 rad/s"},
+    {"join": ["drive.rotor", "gears.shaft_a"]},
+    {"join": ["output_shaft.p", "gears.shaft_b", "load.a"]},
+    {"join": ["drive.stator", "mount.a", "mount_rubber.a"]},
+    {"prescribe": "mount.b", "angular_velocity": "0 rad/s"},
+    {"prescribe": "mount_rubber.b", "angular_velocity": "0 rad/s"},
+    {"prescribe": "load.b", "angular_velocity": "0 rad/s"},
+    {"route": "drive.heat_battery_series", "to": [["battery_pack.heat", 1.0]]},
+    {"route": "drive.heat_battery_polarization", "to": [["battery_pack.heat", 1.0]]},
+    {"route": "drive.heat_lead", "to": [["power_stage.heat", 1.0]]},
+    {"route": "drive.heat_a_high", "to": [["power_stage.heat", 1.0]]},
+    {"route": "drive.heat_a_low", "to": [["power_stage.heat", 1.0]]},
+    {"route": "drive.heat_b_high", "to": [["power_stage.heat", 1.0]]},
+    {"route": "drive.heat_b_low", "to": [["power_stage.heat", 1.0]]},
+    {"route": "drive.heat_c_high", "to": [["power_stage.heat", 1.0]]},
+    {"route": "drive.heat_c_low", "to": [["power_stage.heat", 1.0]]},
+    {"route": "drive.heat_winding", "to": [["motor_body.heat", 1.0]]},
+    {"route": "drive.heat_bearing", "to": [["motor_body.heat", 1.0]]},
+    {"route": "mount_rubber.heat", "to": [["motor_body.heat", 1.0]]},
+    {"route": "gears.heat", "to": [["gearbox.heat", 1.0]]},
+    {"route": "load.heat", "to": [["brake.heat", 1.0]]}
+  ]
+}

@@ -19,30 +19,36 @@ The schemas below are promised. Each has a policy record in `schema-policy.json`
 carrying its version location, compatibility promise, migration obligation, and
 deprecation horizon.
 
-| Id | Owner | Version constant | Current |
-|----|-------|------------------|---------|
-| `project.fsim` | `fs-project` | `FSIM_VERSION` | 18 |
-| `study.fsim` | `fs-project` | `STUDY_FSIM_VERSION` | 1 |
-| `package.format` | `fs-package` | `FORMAT_VERSION` | 9 |
-| `checker.protocol` | `fs-checker` | `CHECKER_PROTOCOL_VERSION` | 7 |
-| `euler.scientific-contract` | `fs-euler-disc-e2e` | `EULER_CONTRACT_SCHEMA_VERSION` | 1 |
-| `euler.owner-matrix` | `fs-euler-disc-e2e` | `EULER_OWNER_MATRIX_SCHEMA_VERSION` | 1 |
-| `euler.claim-policy` | `fs-euler-disc-e2e` | `EULER_CLAIM_POLICY_SCHEMA_VERSION` | 1 |
-| `euler.protocol` | `fs-euler-disc-e2e` | `EULER_PROTOCOL_SCHEMA_VERSION` | 1 |
-| `scenario.ir` | `fs-scenario` | `SCENARIO_IR_VERSION` | 2 |
-| `scenario.assembly` | `fs-scenario` | `ASSEMBLY_DESCRIPTION_SCHEMA_VERSION` | 2 |
-| `scenario.gesture` | `fs-scenario` | `GESTURE_SCHEDULE_SCHEMA_VERSION` | 2 |
-| `scenario.performance` | `fs-scenario` | `PERFORMANCE_SCHEMA_VERSION` | 1 |
-| `scenario.kitchen` | `fs-scenario` | `KITCHEN_ASSEMBLY_SCHEMA_VERSION` | 1 |
-| `matdb.pack` | `fs-matdb` | `MATDB_SURFACE_PACK_SCHEMA_VERSION` | 8 |
-| `ledger.schema` | `fs-ledger` | `SCHEMA_VERSION` | 21 |
-| `sbom.source_manifest` | `xtask` | `SCHEMA` | `frankensim-source-manifest-v1` |
-| `maturity.registry` | `xtask` | `REGISTRY_SCHEMA` | `frankensim-capability-maturity-v1` |
+<!-- BEGIN GENERATED: frozen-schemas -->
+| Id | Owner | Version constant | Current | An older document | Constants that move with it |
+|----|-------|------------------|---------|-------------------|----------------------------|
+| `project.fsim` | `fs-project` | `FSIM_VERSION` | `18` | `auto-migration-receipt` | none |
+| `study.fsim` | `fs-project` | `STUDY_FSIM_VERSION` | `1` | `no-predecessor` | none |
+| `package.format` | `fs-package` | `FORMAT_VERSION` | `9` | `refuse-unmigratable` | `CHECKER_SUPPORTED_PACKAGE_FORMAT` = `9`, `CHECKER_DECISION_IDENTITY_VERSION` = `9`, `SUPPORTED_PACKAGE_FORMAT` = `9` |
+| `checker.protocol` | `fs-checker` | `CHECKER_PROTOCOL_VERSION` | `7` | `refuse-unmigratable` | none |
+| `euler.scientific-contract` | `fs-euler-disc-e2e` | `EULER_CONTRACT_SCHEMA_VERSION` | `1` | `no-predecessor` | `VV_SCHEMA_VERSION` = `3`, `VV_ARTIFACT_FAMILY` = `org.frankensim.fs-evidence.vv-artifact.v3`, `AUTHORITY_ALGEBRA_VERSION` = `2`, `EXPERIMENT_CAMPAIGN_SCHEMA_VERSION_V1` = `1` |
+| `euler.owner-matrix` | `fs-euler-disc-e2e` | `EULER_OWNER_MATRIX_SCHEMA_VERSION` | `1` | `no-predecessor` | none |
+| `euler.claim-policy` | `fs-euler-disc-e2e` | `EULER_CLAIM_POLICY_SCHEMA_VERSION` | `1` | `no-predecessor` | none |
+| `euler.protocol` | `fs-euler-disc-e2e` | `EULER_PROTOCOL_SCHEMA_VERSION` | `1` | `no-predecessor` | none |
+| `scenario.ir` | `fs-scenario` | `SCENARIO_IR_VERSION` | `2` | `auto-migration-receipt` | `LEGACY_SCENARIO_IR_VERSION` = `1` |
+| `scenario.assembly` | `fs-scenario` | `ASSEMBLY_DESCRIPTION_SCHEMA_VERSION` | `2` | `auto-migration-receipt` | `LEGACY_ASSEMBLY_DESCRIPTION_SCHEMA_VERSION` = `1` |
+| `scenario.gesture` | `fs-scenario` | `GESTURE_SCHEDULE_SCHEMA_VERSION` | `2` | `auto-migration-receipt` | none |
+| `scenario.performance` | `fs-scenario` | `PERFORMANCE_SCHEMA_VERSION` | `1` | `no-predecessor` | none |
+| `scenario.kitchen` | `fs-scenario` | `KITCHEN_ASSEMBLY_SCHEMA_VERSION` | `1` | `no-predecessor` | none |
+| `matdb.pack` | `fs-matdb` | `MATDB_SURFACE_PACK_SCHEMA_VERSION` | `8` | `auto-migration-receipt` | `MATDB_PACK_SCHEMA_VERSION` = `1`, `MATDB_TYPED_PACK_SCHEMA_VERSION` = `2`, `MATDB_TYPED_AXIS_PACK_SCHEMA_VERSION` = `3`, `MATDB_HARDNESS_PACK_SCHEMA_VERSION` = `4`, `MATDB_TENSOR_PACK_SCHEMA_VERSION` = `5`, `MATDB_STRAIN_PACK_SCHEMA_VERSION` = `6`, `MATDB_STRESS_PACK_SCHEMA_VERSION` = `7`, `SPECIES_PACK_SCHEMA_VERSION` = `1`, `INTERFACE_PACK_SCHEMA_VERSION` = `1`, `MODEL_PACK_SCHEMA_VERSION` = `1`, `MATERIAL_CARD_PACK_SCHEMA_VERSION` = `1`, `MATERIAL_CARD_MODEL_PACK_SCHEMA_VERSION` = `2` |
+| `ledger.schema` | `fs-ledger` | `SCHEMA_VERSION` | `21` | `auto-migration-receipt` | none |
+| `sbom.source_manifest` | `xtask` | `SCHEMA` | `frankensim-source-manifest-v1` | `no-predecessor` | `SPDX_VERSION` = `SPDX-2.3` |
+| `maturity.registry` | `xtask` | `REGISTRY_SCHEMA` | `frankensim-capability-maturity-v1` | `no-predecessor` | none |
+| `flyer.replay-identity-basis` | `fs-evidence` | `RUN_IDENTITY_BASIS_SCHEMA_VERSION_V1` | `1` | `no-predecessor` | none |
+| `flyer.input-trace` | `fs-evidence` | `INPUT_TRACE_SCHEMA_VERSION_V1` | `1` | `no-predecessor` | `INPUT_TRACE_DOMAIN_V1` = `fs-flyer/applied-input-trace/v1`, `INPUT_TRACE_SCHEMA_ID_V1` = `org.frankensim.wright-flyer.input-trace.v1`, `INPUT_TRACE_DOMAIN` = `fs-flyer/applied-input-trace/v1`, `INPUT_TRACE_SCHEMA_ID` = `org.frankensim.wright-flyer.input-trace.v1` |
+| `flyer.checkpoint-state-frame` | `fs-evidence` | `CHECKPOINT_STATE_FRAME_SCHEMA_VERSION_V1` | `1` | `no-predecessor` | none |
+| `flyer.artifact-execution-closure` | `fs-evidence` | `ARTIFACT_CLOSURE_MANIFEST_SCHEMA_VERSION_V1` | `1` | `no-predecessor` | `ARCHIVE_OBJECT_HEADER_SCHEMA_VERSION_V1` = `1` |
+<!-- END GENERATED: frozen-schemas -->
 
-The registry is authoritative; this table is a reading aid. `check-schemas`
-reads each constant out of its declared source file and refuses if the recorded
-value has drifted, so the promise cannot describe a format that no longer
-exists.
+The table is written from the registry, and `check-schemas` refuses a document
+whose table differs from it. The check also reads each constant out of its
+declared source file and refuses if the recorded value has drifted, so the
+promise cannot describe a format that no longer exists.
 
 `scenario.assembly` is the long-lived Assembly Description sidecar (IRP
 M6.1-W1a, route B), bound to the hash of canonical scenario IR v2. Its bounded
@@ -56,16 +62,8 @@ does not change that grammar, its version or its pinned canonical hashes.
 retains any existing v1 dimension crosswalk or v2 source-canonicalization receipt.
 It does not claim migration from a nonexistent historical tolerance encoding.
 
-Five of these carry a **lockstep set**: constants that must move in the same
-commit. The registry records every current binding:
-
-| Frozen schema | Lockstep constants and recorded values |
-|---------------|----------------------------------------|
-| `package.format` | `CHECKER_SUPPORTED_PACKAGE_FORMAT=9`, `CHECKER_DECISION_IDENTITY_VERSION=9`, `SUPPORTED_PACKAGE_FORMAT=9` |
-| `euler.scientific-contract` | `VV_SCHEMA_VERSION=3`, `VV_ARTIFACT_FAMILY="org.frankensim.fs-evidence.vv-artifact.v3"`, `AUTHORITY_ALGEBRA_VERSION=2`, `EXPERIMENT_CAMPAIGN_SCHEMA_VERSION_V1=1` |
-| `scenario.ir` | `LEGACY_SCENARIO_IR_VERSION=1` |
-| `matdb.pack` | `MATDB_PACK_SCHEMA_VERSION=1`, `MATDB_TYPED_PACK_SCHEMA_VERSION=2`, `MATDB_TYPED_AXIS_PACK_SCHEMA_VERSION=3`, `MATDB_HARDNESS_PACK_SCHEMA_VERSION=4`, `MATDB_TENSOR_PACK_SCHEMA_VERSION=5`, `MATDB_STRAIN_PACK_SCHEMA_VERSION=6`, `MATDB_STRESS_PACK_SCHEMA_VERSION=7`, `SPECIES_PACK_SCHEMA_VERSION=1`, `INTERFACE_PACK_SCHEMA_VERSION=1`, `MODEL_PACK_SCHEMA_VERSION=1`, `MATERIAL_CARD_PACK_SCHEMA_VERSION=1`, `MATERIAL_CARD_MODEL_PACK_SCHEMA_VERSION=2` |
-| `sbom.source_manifest` | `SPDX_VERSION="SPDX-2.3"` |
+The last column is the **lockstep set**: constants that must move in the same
+commit as the schema's own version.
 
 Lockstep values are verified against their declared source locations in the
 same way as the primary version constants. This is a compatibility constraint,
@@ -73,25 +71,19 @@ not evidence that any scientific result is correct.
 
 ## Migration obligations
 
-Every frozen schema declares exactly one obligation, and `check-schemas`
-enforces the matching evidence.
+Every frozen schema declares exactly one obligation (the table's fifth column),
+and `check-schemas` enforces the matching evidence.
 
 - **`auto-migration-receipt`** — an older document loads and migrates, emitting
   a receipt that names each applied rule (or decodes byte-identically under its
   frozen predecessor grammar while preserving usage-receipt verification).
   Requires at least one named cross-version migration test, verified to exist.
-  Held by `project.fsim`, `scenario.ir`, `scenario.gesture`, `matdb.pack`, and
-  `ledger.schema`.
 - **`refuse-unmigratable`** — an older document is refused by name with an
   honest error rather than reinterpreted approximately. Requires a named
-  refusal/advertisement test. Held by `package.format` and `checker.protocol`.
-  This is a real obligation, not an absence of one: silently accepting a stale
+  refusal/advertisement test. This is a real obligation, not an absence of one: silently accepting a stale
   package would be worse than refusing it.
 - **`no-predecessor`** — the schema has never been bumped, so there is nothing
-  to migrate from. Held by `euler.scientific-contract`,
-  `euler.owner-matrix`, `euler.claim-policy`, `euler.protocol`, `study.fsim`,
-  `scenario.assembly`, `scenario.performance`, `sbom.source_manifest`, and
-  `maturity.registry`.
+  to migrate from.
 
 `no-predecessor` is the load-bearing case. It may cite no evidence, and the
 check additionally refuses any `no-predecessor` record whose current version has
@@ -101,9 +93,9 @@ moved past its first. A first bump therefore **cannot** land quietly: it fails
 
 ### The honest boundary
 
-Seven frozen schemas have no cross-version migration test because they have no
-predecessor, and two have a refusal test rather than a migration path. This
-document does not claim that all twelve schemas have exercised migrations. It
+A `no-predecessor` schema has no cross-version migration test, and a
+`refuse-unmigratable` schema has a refusal test rather than a migration path.
+This document does not claim that every schema has an exercised migration. It
 claims that each declares how its predecessor is handled, that obligations
 which require evidence name a test that exists, and that no declaration can
 silently expire.

@@ -4,7 +4,7 @@
 //! no field.
 //!
 //! With field coordinate `x`, the charge on the plates [C] or the flux
-//! linkage of the winding [Wb], and gap `g` [m], the stored energy is
+//! linkage of the winding [Wb], and gap `g` [m], the fixed-area energy is
 //! `H = x^2 g / (2 s)`. The coupling scale `s` is `epsilon A` [F m] for a
 //! capacitor and `mu N^2 A` [H m] for an inductor. Its gradient is the
 //! terminal voltage (capacitor) or current (inductor) `x g / s`, and the
@@ -29,6 +29,11 @@
 //! `e_x dx + e_g dg` is `H(end) - H(start)` for every step, and joined to a
 //! circuit and a mass the device is integrated by the same discrete-gradient
 //! rule as one monolithic system.
+//!
+//! [`GapField::dielectric_layer`] allows the electrodes to expand laterally.
+//! At reference thickness `r` and axial stiffness `k`, its capacitance is
+//! `s r / g²` and its energy includes the elastic return of the layer.
+//! Port `gap` then reports the signed net force resisting opening.
 //!
 //! The gap is admitted on an open interval; a state or a step end outside
 //! it is refused, never clamped. The coupling scale is a constant: a field
@@ -58,8 +63,18 @@ pub struct GapField {
     scale: f64,
     /// The open interval of admitted gaps [m].
     limits_m: [f64; 2],
-    inductor: bool,
+    law: Law,
     ports: [PortSpec; 2],
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Law {
+    Capacitor,
+    Inductor,
+    DielectricLayer {
+        reference_m: f64,
+        stiffness_n_m: f64,
+    },
 }
 
 impl GapField {
@@ -71,7 +86,35 @@ impl GapField {
     /// A coupling scale that is not positive and finite or whose reciprocal
     /// is not, or limits that are not finite with `0 <= lower < upper`.
     pub fn capacitor(epsilon_area_f_m: f64, gap_limits_m: [f64; 2]) -> Result<Self, ElementError> {
-        Self::build(epsilon_area_f_m, gap_limits_m, false)
+        Self::build(epsilon_area_f_m, gap_limits_m, Law::Capacitor)
+    }
+
+    /// Incompressible neo-Hookean dielectric between compliant electrodes,
+    /// with uniform thickness and equal, traction-free lateral stretches.
+    /// `epsilon_area_f_m` uses the area at the uncharged free thickness
+    /// `reference_gap_m`. The axial stiffness [N/m] is measured there.
+    /// The layer has no leakage, viscoelasticity or breakdown model.
+    ///
+    /// # Errors
+    /// As for [`Self::capacitor`]. Thickness, its reciprocal and stiffness
+    /// must also be positive and finite.
+    pub fn dielectric_layer(
+        epsilon_area_f_m: f64,
+        reference_gap_m: f64,
+        stiffness_n_m: f64,
+        gap_limits_m: [f64; 2],
+    ) -> Result<Self, ElementError> {
+        let reference_m = positive("reference_gap_m", reference_gap_m)?;
+        positive("1 / reference_gap_m", 1.0 / reference_m)?;
+        let stiffness_n_m = positive("stiffness_n_m", stiffness_n_m)?;
+        Self::build(
+            epsilon_area_f_m,
+            gap_limits_m,
+            Law::DielectricLayer {
+                reference_m,
+                stiffness_n_m,
+            },
+        )
     }
 
     /// The air gap of a winding of `N` turns with permeability times pole
@@ -82,10 +125,10 @@ impl GapField {
     /// # Errors
     /// As for [`Self::capacitor`].
     pub fn inductor(mu_turns_area_h_m: f64, gap_limits_m: [f64; 2]) -> Result<Self, ElementError> {
-        Self::build(mu_turns_area_h_m, gap_limits_m, true)
+        Self::build(mu_turns_area_h_m, gap_limits_m, Law::Inductor)
     }
 
-    fn build(scale: f64, limits_m: [f64; 2], inductor: bool) -> Result<Self, ElementError> {
+    fn build(scale: f64, limits_m: [f64; 2], law: Law) -> Result<Self, ElementError> {
         let scale = positive("coupling_scale", scale)?;
         positive("1 / coupling_scale", 1.0 / scale)?;
         let [lower, upper] = limits_m;
@@ -101,7 +144,7 @@ impl GapField {
                 value: upper,
             });
         }
-        let field = if inductor {
+        let field = if matches!(law, Law::Inductor) {
             PortRole::EffortIn
         } else {
             PortRole::FlowIn
@@ -109,7 +152,7 @@ impl GapField {
         Ok(Self {
             scale,
             limits_m,
-            inductor,
+            law,
             ports: [
                 port("field", Some(PortKind::ElectricalVoltageCurrent), field),
                 port(
@@ -137,7 +180,7 @@ impl GapField {
     /// capacitor's.
     #[must_use]
     pub fn is_inductor(&self) -> bool {
-        self.inductor
+        matches!(self.law, Law::Inductor)
     }
 
     /// The state, refused unless finite with its gap inside the limits.
@@ -164,6 +207,24 @@ impl GapField {
         let s = self.scale;
         let xm = f64::midpoint(a.coordinate, b.coordinate);
         let gm = f64::midpoint(a.gap_m, b.gap_m);
+        if let Law::DielectricLayer {
+            reference_m: r,
+            stiffness_n_m: k,
+        } = self.law
+        {
+            // Simpson integrates the cubic electrical gradient exactly.
+            let weight = |x: f64, g: f64| (x / s) * (g / r);
+            let wa = weight(a.coordinate, a.gap_m);
+            let wm = 4.0 * weight(xm, gm);
+            let wb = weight(b.coordinate, b.gap_m);
+            let voltage = (wa * a.gap_m + wb * b.gap_m + wm * gm) / 6.0;
+            let pull = (wa * a.coordinate + wb * b.coordinate + wm * xm) / 6.0;
+            // Elastic secant k/3 (gm - r³/(ga gb)), factored near rest.
+            let da = (a.gap_m - r) / a.gap_m;
+            let db = (b.gap_m - r) / b.gap_m;
+            let extension = f64::midpoint(a.gap_m - r, b.gap_m - r) + r * (da + db - da * db);
+            return [voltage, pull + (k / 3.0) * extension];
+        }
         let dx = b.coordinate - a.coordinate;
         let dg = b.gap_m - a.gap_m;
         [
@@ -216,11 +277,22 @@ impl Component for GapField {
 
     fn identity_words(&self, words: &mut Vec<u64>) {
         words.extend([
-            u64::from(self.inductor),
+            match self.law {
+                Law::Capacitor => 0,
+                Law::Inductor => 1,
+                Law::DielectricLayer { .. } => 2,
+            },
             self.scale.to_bits(),
             self.limits_m[0].to_bits(),
             self.limits_m[1].to_bits(),
         ]);
+        if let Law::DielectricLayer {
+            reference_m,
+            stiffness_n_m,
+        } = self.law
+        {
+            words.extend([reference_m.to_bits(), stiffness_n_m.to_bits()]);
+        }
     }
 
     fn ports(&self) -> &[PortSpec] {
@@ -234,6 +306,16 @@ impl Component for GapField {
     fn stored_energy_j(&self, state: &GapFieldState) -> Result<f64, ElementError> {
         self.admitted(state)?;
         let x = state.coordinate;
+        if let Law::DielectricLayer {
+            reference_m: r,
+            stiffness_n_m: k,
+        } = self.law
+        {
+            let g = state.gap_m;
+            let voltage = (x / self.scale) * (g / r) * g;
+            let elastic = (k / 6.0) * (g - r).powi(2) * (1.0 + 2.0 * (r / g));
+            return Ok(0.5 * x * voltage + elastic);
+        }
         Ok(0.5 * (x * (x / self.scale)) * state.gap_m)
     }
 
@@ -266,9 +348,18 @@ impl Component for GapField {
         // The kernel books the two port works apart; one may nearly cancel
         // the other, so the rounding is set by each, not by their sum.
         let scale = before_j + after_j + field_work_j.abs() + gap_work_j.abs();
+        // The port uses dt*v, while storage uses the change in the rounded
+        // absolute gap. Near the layer's free thickness the elastic energy
+        // vanishes quadratically, but the force only linearly. Account for
+        // the one addition in end() at the spacing of the resulting gap.
+        let gap_error_j = if matches!(self.law, Law::DielectricLayer { .. }) && inputs[1] != 0.0 {
+            0.5 * force.abs() * (end.gap_m.next_up() - end.gap_m)
+        } else {
+            0.0
+        };
         Ok(Proposal::Step(Receipt::lossless(
             stored_change_j,
-            roundoff(scale),
+            roundoff(scale) + gap_error_j,
         )))
     }
 }
@@ -287,6 +378,22 @@ impl PortTangent for GapField {
         let s = self.scale;
         let xm = f64::midpoint(old.coordinate, end.coordinate);
         let gm = f64::midpoint(old.gap_m, end.gap_m);
+        if let Law::DielectricLayer {
+            reference_m: r,
+            stiffness_n_m: k,
+        } = self.law
+        {
+            // Differentiate the electrical Simpson mean and the elastic secant.
+            let product = |x: f64, y: f64| (x / s) * (y / r);
+            let (x, g) = (end.coordinate, end.gap_m);
+            let by_charge = (2.0 * product(gm, gm) + product(g, g)) / 6.0;
+            let mixed = (2.0 * product(xm, gm) + product(x, g)) / 3.0;
+            let by_gap = (2.0 * product(xm, xm) + product(x, x)) / 6.0
+                + (k / 3.0) * (0.5 + (r / old.gap_m) * (r / g).powi(2));
+            d_outputs[0] = dt_s * (by_charge * d_inputs[0] + mixed * d_inputs[1]);
+            d_outputs[1] = dt_s * (mixed * d_inputs[0] + by_gap * d_inputs[1]);
+            return Ok(());
+        }
         let dx = end.coordinate - old.coordinate;
         let dg = end.gap_m - old.gap_m;
         // The derivatives of the two efforts with respect to the end point:

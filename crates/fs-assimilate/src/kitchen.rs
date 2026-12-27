@@ -232,6 +232,13 @@ impl ProcessNoiseFloor {
         }
     }
 
+    /// The standard deviation of `parameter` `hours` after it was `std`, with no reading in between: the variance
+    /// grows by `Q_k` per hour, as it does between two readings.
+    #[must_use]
+    pub fn std_after(&self, parameter: EquipmentParameterKind, std: f64, hours: f64) -> f64 {
+        det_sqrt(self.q_per_hour[parameter.index()].mul_add(hours.max(0.0), std * std))
+    }
+
     /// Validate that every parameter carries a strictly positive finite floor `Q_k > 0`.
     ///
     /// # Errors
@@ -289,8 +296,12 @@ pub struct KitchenAssimilationConfig {
     pub archetype_id: String,
     /// ISO-8601 UTC start/label of calibration window (`YYYY-MM-DDTHH:MM:SSZ`).
     pub calibration_window_utc: String,
-    /// ISO-8601 UTC expiry timestamp (`YYYY-MM-DDTHH:MM:SSZ`, strictly after window).
-    pub calibration_expiry_utc: String,
+    /// ISO-8601 UTC expiry timestamp (`YYYY-MM-DDTHH:MM:SSZ`, strictly after window). `None` when the operator
+    /// stated none: only they know when the kitchen changes, so none is assumed.
+    pub calibration_expiry_utc: Option<String>,
+    /// The time the result is wanted for (same form). After the stated expiry the result is demoted to `M2`.
+    /// `None` does not judge the expiry.
+    pub as_of_utc: Option<String>,
     /// Hard blind-holdout cutoff timestamp [Unix seconds]; records with `t > calibration_end_epoch_s`
     /// are hard-refused so held-out validation data never leaks into calibration.
     pub calibration_end_epoch_s: u64,
@@ -314,8 +325,12 @@ pub struct KitchenAssimilationConfig {
     pub innovation_rolling_window: usize,
     /// Coverage drop margin below `(1 - alpha)` triggering `M3 -> M2` demotion (default `0.05`).
     pub coverage_drop_margin: f64,
-    /// Relative parameter shift from baseline requiring surrogate pack recompilation (default `0.05`).
+    /// Relative parameter shift from [`Self::surrogate_mean`] requiring surrogate pack recompilation (default
+    /// `0.05`).
     pub surrogate_recompile_shift_threshold: f64,
+    /// The value of each parameter the surrogate in use was compiled with; `None` for one it does not take, which
+    /// can never make it stale. Defaults to the baseline.
+    pub surrogate_mean: [Option<f64>; KITCHEN_PARAM_COUNT],
 }
 
 impl KitchenAssimilationConfig {
@@ -328,13 +343,15 @@ impl KitchenAssimilationConfig {
         calibration_expiry_utc: impl Into<String>,
         calibration_end_epoch_s: u64,
     ) -> Self {
+        let baseline_mean = [1.0, 28.0, 0.663, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0];
         Self {
             site_id: site_id.into(),
             archetype_id: archetype_id.into(),
             calibration_window_utc: calibration_window_utc.into(),
-            calibration_expiry_utc: calibration_expiry_utc.into(),
+            calibration_expiry_utc: Some(calibration_expiry_utc.into()),
+            as_of_utc: None,
             calibration_end_epoch_s,
-            baseline_mean: [1.0, 28.0, 0.663, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0],
+            baseline_mean,
             prior_variance: [
                 1.0e-4, 4.0, 1.0e-3, 1.0e-3, 4.0e-4, 1.0e-3, 1.0e-2, 4.0, 1.0e-2,
             ],
@@ -347,6 +364,7 @@ impl KitchenAssimilationConfig {
             innovation_rolling_window: DEFAULT_INNOVATION_ROLLING_WINDOW,
             coverage_drop_margin: DEFAULT_COVERAGE_DROP_MARGIN,
             surrogate_recompile_shift_threshold: 0.05,
+            surrogate_mean: baseline_mean.map(Some),
         }
     }
 
@@ -363,11 +381,16 @@ impl KitchenAssimilationConfig {
         assert_oem_clean("site_id", &self.site_id)?;
         assert_oem_clean("archetype_id", &self.archetype_id)?;
         validate_utc_timestamp("calibration_window_utc", &self.calibration_window_utc)?;
-        validate_utc_timestamp("calibration_expiry_utc", &self.calibration_expiry_utc)?;
-        if self.calibration_expiry_utc <= self.calibration_window_utc {
-            return Err(AssimilationError::InvalidTimestamp(
-                "calibration_expiry_utc must be strictly later than calibration_window_utc",
-            ));
+        if let Some(expiry) = &self.calibration_expiry_utc {
+            validate_utc_timestamp("calibration_expiry_utc", expiry)?;
+            if *expiry <= self.calibration_window_utc {
+                return Err(AssimilationError::InvalidTimestamp(
+                    "calibration_expiry_utc must be strictly later than calibration_window_utc",
+                ));
+            }
+        }
+        if let Some(as_of) = &self.as_of_utc {
+            validate_utc_timestamp("as_of_utc", as_of)?;
         }
         for i in 0..KITCHEN_PARAM_COUNT {
             if !self.baseline_mean[i].is_finite() {
@@ -378,6 +401,11 @@ impl KitchenAssimilationConfig {
             if !self.prior_variance[i].is_finite() || self.prior_variance[i] <= 0.0 {
                 return Err(AssimilationError::InvalidInput(
                     "prior_variance entries must be finite and positive",
+                ));
+            }
+            if self.surrogate_mean[i].is_some_and(|v| !v.is_finite()) {
+                return Err(AssimilationError::InvalidInput(
+                    "surrogate_mean entries must be finite",
                 ));
             }
         }
@@ -425,6 +453,13 @@ impl KitchenAssimilationConfig {
     }
 }
 
+/// How far a measured parameter lies from the value a surrogate was compiled with, relative to that value (to 1
+/// for a value below 1, so that an offset of 0 has a scale).
+#[must_use]
+pub fn surrogate_shift(measured: f64, compiled: f64) -> f64 {
+    (measured - compiled).abs() / compiled.abs().max(1.0)
+}
+
 /// Site calibration maturity state (`M3` active vs `M2` demoted on drift/fouling).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CalibrationMaturity {
@@ -456,6 +491,8 @@ pub enum DriftAlertKind {
     CondenserFoulingDrift,
     /// Parameter posterior shifted sufficiently to require surrogate pack recompilation.
     ParameterShiftSurrogateRecompileRequired,
+    /// The result is wanted for a time after the stated expiry of its calibration.
+    CalibrationExpired,
 }
 
 impl DriftAlertKind {
@@ -469,6 +506,7 @@ impl DriftAlertKind {
             Self::ParameterShiftSurrogateRecompileRequired => {
                 "parameter_shift_surrogate_recompile_required"
             }
+            Self::CalibrationExpired => "calibration_expired",
         }
     }
 }
@@ -551,8 +589,8 @@ pub struct KitchenAssimilationResult {
     pub maturity: CalibrationMaturity,
     /// Calibration window UTC stamp.
     pub calibration_window_utc: String,
-    /// Calibration expiry UTC stamp.
-    pub calibration_expiry_utc: String,
+    /// Calibration expiry UTC stamp, when one was stated.
+    pub calibration_expiry_utc: Option<String>,
     /// Number of authoritative observations ingested.
     pub ingested_observations: usize,
     /// Per-parameter posterior and Kalman-gain diagnostics.
@@ -1078,8 +1116,6 @@ pub fn run_nightly_kitchen_assimilation(
         let post_mean = belief.component_mean(k)?;
         let post_std = det_sqrt(belief.variance(k)?.max(0.0));
         let base_mean = config.baseline_mean[k];
-        let denom = base_mean.abs().max(1.0);
-        let rel_shift = (post_mean - base_mean).abs() / denom;
 
         if let Some(detected_hr) = first_alert_hr[k] {
             demote_to_m2 = true;
@@ -1104,7 +1140,11 @@ pub fn run_nightly_kitchen_assimilation(
             });
         }
 
-        if obs_counts[k] > 0 && rel_shift > config.surrogate_recompile_shift_threshold {
+        if obs_counts[k] > 0
+            && let Some(compiled) = config.surrogate_mean[k]
+            && let rel_shift = surrogate_shift(post_mean, compiled)
+            && rel_shift > config.surrogate_recompile_shift_threshold
+        {
             recompile_surrogate_pack_required = true;
             let elapsed_total_hr =
                 (config.calibration_end_epoch_s.saturating_sub(t_start)) as f64 / 3_600.0;
@@ -1115,7 +1155,7 @@ pub fn run_nightly_kitchen_assimilation(
                 threshold: config.surrogate_recompile_shift_threshold,
                 detected_at_elapsed_hours: elapsed_total_hr,
                 message: format!(
-                    "{} posterior shifted {:.1}% from baseline (> {:.1}%); schedule fldt.physics.surrogate_pack.v1 recompile",
+                    "{} is {post_mean:.4} by the readings, {:.1}% from the {compiled:.4} the surrogate was compiled with (> {:.1}%); compile it again",
                     param.as_str(),
                     100.0 * rel_shift,
                     100.0 * config.surrogate_recompile_shift_threshold
@@ -1160,6 +1200,24 @@ pub fn run_nightly_kitchen_assimilation(
         }
     }
 
+    if let (Some(expiry), Some(as_of)) = (&config.calibration_expiry_utc, &config.as_of_utc)
+        && as_of > expiry
+    {
+        demote_to_m2 = true;
+        let elapsed_total_hr =
+            (config.calibration_end_epoch_s.saturating_sub(t_start)) as f64 / 3_600.0;
+        alerts.push(DriftAlert {
+            kind: DriftAlertKind::CalibrationExpired,
+            subject: config.site_id.clone(),
+            measured_metric: 1.0,
+            threshold: 0.0,
+            detected_at_elapsed_hours: elapsed_total_hr,
+            message: format!(
+                "the calibration expired on {expiry} and the result is for {as_of}; demoted M3->M2 until the kitchen is measured again"
+            ),
+        });
+    }
+
     let maturity = if demote_to_m2 {
         CalibrationMaturity::M2DemotedNeedsMaintenance
     } else {
@@ -1174,7 +1232,14 @@ pub fn run_nightly_kitchen_assimilation(
     payload.push(0);
     payload.extend_from_slice(config.calibration_window_utc.as_bytes());
     payload.push(0);
-    payload.extend_from_slice(config.calibration_expiry_utc.as_bytes());
+    // A stated expiry is never empty, so an empty field means that none was stated.
+    payload.extend_from_slice(
+        config
+            .calibration_expiry_utc
+            .as_deref()
+            .unwrap_or_default()
+            .as_bytes(),
+    );
     payload.push(0);
     payload.extend_from_slice(&config.calibration_end_epoch_s.to_le_bytes());
     payload.extend_from_slice(maturity.code().as_bytes());

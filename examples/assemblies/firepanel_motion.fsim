@@ -1,0 +1,23 @@
+;; A square metre of 12.5 mm Firepanel A1 on an ideal horizontal guide.
+;; Only density varies. Fixed dimensions, no drag, no flexure or fire model.
+;; The speed limit is illustrative. A manufacturer's tolerance is not a
+;; measurement uncertainty, so a complete error bound remains unavailable.
+(assembly "firepanel_motion"
+  (version 1) (units "SI") (seed 0xfa1)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded) (environment earth-lab-air)
+  (time-plan :horizon 0.5s :dt 0.005s :sample-rate 200Hz)
+  (part "board" :kind rigid-body :geometry (box 1m 1m 0.0125m)
+    :material "fermacell-firepanel-a1-125" :physics (mechanics) :fidelity lumped
+    :query-at (nominal-thickness 0.0125m source-firepanel-a1 1
+      source-temperature-known 0 source-moisture-state-known 0))
+  (joint "slide" :kind prismatic :parent root :child "board" :axis (1 0 0))
+  (source "push" :part "board" :port "mechanics" :history (constant 12N))
+  (probe "travel" :kind field-quantity :target "board"
+    :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 200Hz)
+  (probe "speed" :kind field-quantity :target "board"
+    :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 200Hz)
+  (envelope product-tolerance :property "density")
+  (requirement "end_speed" :probe "speed" :stat final :relation at-most :limit 0.41m/s))

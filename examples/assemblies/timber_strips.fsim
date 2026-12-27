@@ -1,0 +1,75 @@
+(assembly "timber_strips"
+  (version 1) (units "SI") (seed 0xb07)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state unloaded)
+  (environment :ambient-temp 293.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1.5s :dt 0.005s :sample-rate 100Hz)
+  ;; Four independent 5 m by 200 mm strips, all 100 mm thick.
+  ;; Compare Stora Enso 100 L3s (30/40/30) and L5s (five 20 mm layers).
+  ;; Along and across refer to cover grain. Use 10 N normal to the panel.
+  ;; One undamped Euler-Bernoulli element per strip, effective EI from
+  ;; the bonded section and lumped mass from the product-family EPD.
+  ;; No rolling shear compliance, plate action, layer stresses or design loads.
+  (part "l3s_along" :kind frame-2d
+    :geometry (frame-2d :mode (dynamic) :kinematics linear
+      :nodes ((0m 0m) (5m 0m))
+      :members ((0 1 :area 0.02m^2 :inertia 1.6666666666666667e-5m^4 :outer-fiber 0.05m))
+      :supports ((0 :fix-x true :fix-y true :fix-theta true))
+      :loads ((1 :fx 0N :fy -10N :mz 0N*m)))
+    :material "stora-enso-clt-100-l3s-bsl02-2026"
+    :physics (mechanics) :fidelity (finite-element :order 1 :h-target 5m)
+    :query-at (source-bsl02-spruce-c24 1 adhesive-pur-type1 1 cross-layers-rex 0
+               nominal-thickness 0.1m ply-count 3 face-ply-thickness 0.03m
+               cross-ply-thickness 0.04m reference-moisture-percent 12 perfect-bond-strip 1
+               strip-angle-deg-from-face-grain 0 mass-from-epd-unit 1))
+  (source "l3s_along_load" :part "l3s_along" :port "load" :history (constant 10N))
+  (probe "l3s_along_tip" :kind field-quantity :target "l3s_along"
+    :quantity "max_displacement" :dims (1 0 0 0 0 0) :sample-rate 100Hz)
+  (part "l3s_across" :kind frame-2d
+    :geometry (frame-2d :mode (dynamic) :kinematics linear
+      :nodes ((0m 0m) (5m 0m))
+      :members ((0 1 :area 0.02m^2 :inertia 1.6666666666666667e-5m^4 :outer-fiber 0.05m))
+      :supports ((0 :fix-x true :fix-y true :fix-theta true))
+      :loads ((1 :fx 0N :fy -10N :mz 0N*m)))
+    :material "stora-enso-clt-100-l3s-bsl02-2026"
+    :physics (mechanics) :fidelity (finite-element :order 1 :h-target 5m)
+    :query-at (source-bsl02-spruce-c24 1 adhesive-pur-type1 1 cross-layers-rex 0
+               nominal-thickness 0.1m ply-count 3 face-ply-thickness 0.03m
+               cross-ply-thickness 0.04m reference-moisture-percent 12 perfect-bond-strip 1
+               strip-angle-deg-from-face-grain 90 mass-from-epd-unit 1))
+  (source "l3s_across_load" :part "l3s_across" :port "load" :history (constant 10N))
+  (probe "l3s_across_tip" :kind field-quantity :target "l3s_across"
+    :quantity "max_displacement" :dims (1 0 0 0 0 0) :sample-rate 100Hz)
+  (part "l5s_along" :kind frame-2d
+    :geometry (frame-2d :mode (dynamic) :kinematics linear
+      :nodes ((0m 0m) (5m 0m))
+      :members ((0 1 :area 0.02m^2 :inertia 1.6666666666666667e-5m^4 :outer-fiber 0.05m))
+      :supports ((0 :fix-x true :fix-y true :fix-theta true))
+      :loads ((1 :fx 0N :fy -10N :mz 0N*m)))
+    :material "stora-enso-clt-100-l5s-bsl02-2026"
+    :physics (mechanics) :fidelity (finite-element :order 1 :h-target 5m)
+    :query-at (source-bsl02-spruce-c24 1 adhesive-pur-type1 1 cross-layers-rex 0
+               nominal-thickness 0.1m ply-count 5 face-ply-thickness 0.02m
+               cross-ply-thickness 0.02m reference-moisture-percent 12 perfect-bond-strip 1
+               strip-angle-deg-from-face-grain 0 mass-from-epd-unit 1))
+  (source "l5s_along_load" :part "l5s_along" :port "load" :history (constant 10N))
+  (probe "l5s_along_tip" :kind field-quantity :target "l5s_along"
+    :quantity "max_displacement" :dims (1 0 0 0 0 0) :sample-rate 100Hz)
+  (part "l5s_across" :kind frame-2d
+    :geometry (frame-2d :mode (dynamic) :kinematics linear
+      :nodes ((0m 0m) (5m 0m))
+      :members ((0 1 :area 0.02m^2 :inertia 1.6666666666666667e-5m^4 :outer-fiber 0.05m))
+      :supports ((0 :fix-x true :fix-y true :fix-theta true))
+      :loads ((1 :fx 0N :fy -10N :mz 0N*m)))
+    :material "stora-enso-clt-100-l5s-bsl02-2026"
+    :physics (mechanics) :fidelity (finite-element :order 1 :h-target 5m)
+    :query-at (source-bsl02-spruce-c24 1 adhesive-pur-type1 1 cross-layers-rex 0
+               nominal-thickness 0.1m ply-count 5 face-ply-thickness 0.02m
+               cross-ply-thickness 0.02m reference-moisture-percent 12 perfect-bond-strip 1
+               strip-angle-deg-from-face-grain 90 mass-from-epd-unit 1))
+  (source "l5s_across_load" :part "l5s_across" :port "load" :history (constant 10N))
+  (probe "l5s_across_tip" :kind field-quantity :target "l5s_across"
+    :quantity "max_displacement" :dims (1 0 0 0 0 0) :sample-rate 100Hz)
+)

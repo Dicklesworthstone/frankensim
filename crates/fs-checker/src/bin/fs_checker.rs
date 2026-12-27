@@ -45,7 +45,13 @@ fn push_json_string(out: &mut String, value: &str) {
     out.push('"');
 }
 
-fn format_error_json(code: &str, message: &str) -> String {
+fn format_error(code: &str, message: &str, json: bool) -> String {
+    if !json {
+        return format!(
+            "ERROR {code}: {}\nFIX: see `fs-checker --help`\n",
+            plain(message)
+        );
+    }
     let mut out = String::from("{\"schema\":");
     push_json_string(&mut out, CLI_SCHEMA);
     let _ = write!(
@@ -129,6 +135,56 @@ fn format_report_json(report: &CheckReport, path: &str) -> String {
     out
 }
 
+/// Text without control characters: a name or a finding may come from a file that somebody else wrote.
+fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
+}
+
+/// The result for a person. A package that agrees with its own root may still have been written anew by somebody else, so a
+/// check without the sender's root says so.
+fn format_report_text(report: &CheckReport, path: &str, rooted: bool) -> String {
+    let passed = report.passed();
+    let mut out = format!("verdict={}\n", if passed { "pass" } else { "fail" });
+    if !passed {
+        for finding in report.findings() {
+            let _ = writeln!(out, "  {}: {}", finding.kind, plain(&finding.detail));
+        }
+        out.push_str("  do not rely on this file; ask the sender for it again\n");
+        return out;
+    }
+    let root = report.merkle_root().to_hex();
+    let _ = writeln!(out, "merkle_root={root}");
+    let b = report.breakdown();
+    let claims: Vec<String> = [
+        (b.verified, "verified"),
+        (b.validated, "validated"),
+        (b.estimated, "estimated"),
+        (b.waived, "waived"),
+    ]
+    .into_iter()
+    .filter(|(count, _)| *count > 0)
+    .map(|(count, kind)| format!("{count} {kind}"))
+    .collect();
+    if !claims.is_empty() {
+        let _ = writeln!(out, "  claims: {}", claims.join(", "));
+    }
+    if rooted {
+        out.push_str("  this is the package with the root that you gave, unchanged\n");
+    } else {
+        let _ = writeln!(
+            out,
+            "  the file is whole, but whoever changes it can also write a new root into it\n  \
+             to rule that out, get the `merkle_root` from the sender by another way and type:\n  \
+             fs-checker {} --expected-root <the sender's root>",
+            plain(path)
+        );
+    }
+    out.push_str("  no solver ran here, so this does not show that the physics is right\n");
+    out
+}
+
 fn read_bounded_utf8(path: &PathBuf) -> Result<String, String> {
     let file = File::open(path).map_err(|e| format!("cannot open package file: {e}"))?;
     let mut buf = Vec::new();
@@ -144,7 +200,9 @@ fn read_bounded_utf8(path: &PathBuf) -> Result<String, String> {
 }
 
 fn usage() -> &'static str {
-    "Usage: fs-checker <package.fspkg|package.json> [--expected-root <64-hex>] [--json]\n"
+    "Usage: fs-checker <package.fspkg|package.json> [--expected-root <64-hex>] [--json]\n\
+     Checks a package of `frankensim package`. With the root that the sender names, it also shows that nobody wrote the\n\
+     package anew. `--json` prints every field of the result.\n"
 }
 
 fn main() -> ExitCode {
@@ -158,6 +216,7 @@ fn main() -> ExitCode {
         };
     }
 
+    let json = args.iter().any(|arg| arg == "--json");
     let mut package_path: Option<PathBuf> = None;
     let mut expected_root: Option<ContentHash> = None;
     let mut i = 0usize;
@@ -170,16 +229,17 @@ fn main() -> ExitCode {
                 if expected_root.is_some() {
                     eprint!(
                         "{}",
-                        format_error_json("checker-usage", "duplicate --expected-root")
+                        format_error("checker-usage", "duplicate --expected-root", json)
                     );
                     return ExitCode::from(EXIT_USAGE);
                 }
                 let Some(hex) = args.get(i + 1) else {
                     eprint!(
                         "{}",
-                        format_error_json(
+                        format_error(
                             "checker-usage",
-                            "--expected-root requires a 64-hex hash"
+                            "--expected-root requires a 64-hex hash",
+                            json,
                         )
                     );
                     return ExitCode::from(EXIT_USAGE);
@@ -187,9 +247,10 @@ fn main() -> ExitCode {
                 let Some(parsed) = ContentHash::from_hex(hex) else {
                     eprint!(
                         "{}",
-                        format_error_json(
+                        format_error(
                             "checker-invalid-root",
-                            "--expected-root must be 64 hexadecimal characters"
+                            "--expected-root must be 64 hexadecimal characters",
+                            json,
                         )
                     );
                     return ExitCode::from(EXIT_USAGE);
@@ -200,7 +261,7 @@ fn main() -> ExitCode {
             arg if arg.starts_with('-') => {
                 eprint!(
                     "{}",
-                    format_error_json("checker-usage", &format!("unknown flag `{arg}`"))
+                    format_error("checker-usage", &format!("unknown flag `{arg}`"), json)
                 );
                 return ExitCode::from(EXIT_USAGE);
             }
@@ -208,7 +269,11 @@ fn main() -> ExitCode {
                 if package_path.is_some() {
                     eprint!(
                         "{}",
-                        format_error_json("checker-usage", "provide exactly one package file path")
+                        format_error(
+                            "checker-usage",
+                            "provide exactly one package file path",
+                            json
+                        )
                     );
                     return ExitCode::from(EXIT_USAGE);
                 }
@@ -221,7 +286,7 @@ fn main() -> ExitCode {
     let Some(path) = package_path else {
         eprint!(
             "{}",
-            format_error_json("checker-usage", "missing package file path")
+            format_error("checker-usage", "missing package file path", json)
         );
         return ExitCode::from(EXIT_USAGE);
     };
@@ -229,13 +294,18 @@ fn main() -> ExitCode {
     let text = match read_bounded_utf8(&path) {
         Ok(text) => text,
         Err(err) => {
-            eprint!("{}", format_error_json("checker-input", &err));
+            eprint!("{}", format_error("checker-input", &err, json));
             return ExitCode::from(EXIT_INPUT);
         }
     };
 
     let report = fs_checker::check_json(&text, expected_root, None);
-    let rendered = format_report_json(&report, &path.to_string_lossy());
+    let shown = path.to_string_lossy();
+    let rendered = if json {
+        format_report_json(&report, &shown)
+    } else {
+        format_report_text(&report, &shown, expected_root.is_some())
+    };
     print!("{rendered}");
 
     if report.passed() {

@@ -251,51 +251,11 @@ fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
     })
 }
 
-/// Material packs use both historical underscore keys and the normalized
-/// hyphenated vocabulary. Neither spelling may bypass an explicit unknown.
-fn material_key(
-    ctx: &GroupLoweringContext<'_>,
-    material: &MaterialRef,
-    it: &Scoped,
-    [legacy, normalized]: [&'static str; 2],
-) -> Result<&'static str, LoweringError> {
-    for name in [legacy, normalized] {
-        if material.require_known(name).is_err() {
-            return Err(LoweringError::UnknownPropertyDefaulted {
-                item: it.item.clone(),
-                property: name.to_owned(),
-            });
-        }
-    }
-    let card = ctx
-        .cards
-        .material(&material.card)
-        .ok_or(LoweringError::MissingCard {
-            item: it.item.clone(),
-            card_kind: "material",
-            card_hash: material.card,
-        })?;
-    let has = |name| !card.claims().claims_for(name).is_empty();
-    match (has(legacy), has(normalized)) {
-        (true, true) => Err(it.invalid(format!(
-            "both {legacy} and {normalized} are declared; the material property is ambiguous"
-        ))),
-        (false, true) => Ok(normalized),
-        _ => Ok(legacy),
-    }
-}
-
 fn box_conductivity(
     ctx: &GroupLoweringContext<'_>,
     material: &MaterialRef,
     it: &mut Scoped,
 ) -> Result<ConductivityModel, LoweringError> {
-    let property = material_key(
-        ctx,
-        material,
-        it,
-        ["thermal_conductivity", "thermal-conductivity"],
-    )?;
     if material.query_point.iter().any(|(key, value)| {
         matches!(key.name.as_str(), "T" | "temperature")
             && (key.dims != TEMPERATURE_DIMS || value.dims != TEMPERATURE_DIMS)
@@ -306,7 +266,7 @@ fn box_conductivity(
         &it.item,
         ctx.cards,
         material,
-        property,
+        "thermal_conductivity",
         query_env(ctx),
     )?;
     let sample = &answer.evidence.value;
@@ -469,17 +429,11 @@ fn query_box_material(
         ));
     }
     let rho = it.material(ctx, material, "density", DENSITY_DIMS)?;
-    let cp = material_key(
-        ctx,
-        material,
-        it,
-        ["specific_heat_capacity", "specific-heat-capacity"],
-    )?;
     let (cp_q, _) = it.r.query_material_property(
         &it.item,
         ctx.cards,
         material,
-        cp,
+        "specific_heat_capacity",
         "specific_heat_capacity.held",
         env,
     )?;

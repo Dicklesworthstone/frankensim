@@ -1,0 +1,44 @@
+(assembly "adhesive_heat"
+  (version 1) (units "SI") (seed 0xa030)
+  (versions (constellation "2026-07") (workspace "gallery-v1"))
+  (budget (wall 60s) (mem 64MiB))
+  (capability :cores 1cores :mem 64MiB :wall 60s :ops (assembly.*))
+  (reference-state assembled)
+  (environment :ambient-temp 298.15K :ambient-pressure 101325Pa)
+  (time-plan :horizon 1s :dt 0.01s :sample-rate 100Hz)
+  ;; Three 20 mm square bulk layers, each 0.5 mm thick. Fixed 1 K across each.
+  ;; Use 25 C data for 8329TCF. RTV167 and 2216 use nominal conductivities
+  ;; at unspecified test temperature. No adherends, contact films or storage.
+  (part "epoxy" :kind solid :geometry (box 0.0005m 0.02m 0.02m)
+    :material "3m-2216-gray-cured-2024"
+    :query-at (source-grade-2216-gray 1 base-to-accelerator-volume-ratio 0.6666666666666666
+               source-test-temperature-known 0 source-cure-history-known 0
+               source-moisture-condition-known 0 source-test-direction-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "epoxy_hot" :part "epoxy" :port "a" :history (constant 298.65K))
+  (source "epoxy_cold" :part "epoxy" :port "b" :history (constant 297.65K))
+  (probe "epoxy_heat_rate" :kind field-quantity :target "epoxy"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "rtv167" :kind solid :geometry (box 0.0005m 0.02m 0.02m)
+    :material "momentive-rtv167-seven-day-cure-2021"
+    :query-at (source-grade-momentive-rtv167 1 one-component 1
+               cure-time 604800s cure-temperature 298.15K
+               cure-relative-humidity 0.5 source-test-temperature-known 0
+               routine-thermal-test 0 source-test-direction-known 0)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "rtv167_hot" :part "rtv167" :port "a" :history (constant 298.65K))
+  (source "rtv167_cold" :part "rtv167" :port "b" :history (constant 297.65K))
+  (probe "rtv167_heat_rate" :kind field-quantity :target "rtv167"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+  (part "tcf" :kind solid :geometry (box 0.0005m 0.02m 0.02m)
+    :material "mg-chemicals-8329tcf-cured-2018"
+    :query-at (source-grade-mg-8329tcf 1 mix-a-to-b-volume-ratio 1
+               cure-time 86400s cure-temperature 295.15K
+               ambient-conditioned 1 source-conditioning-humidity-known 0
+               temperature 298.15K)
+    :physics (thermal) :fidelity (one-d-field 1))
+  (source "tcf_hot" :part "tcf" :port "a" :history (constant 298.65K))
+  (source "tcf_cold" :part "tcf" :port "b" :history (constant 297.65K))
+  (probe "tcf_heat_rate" :kind field-quantity :target "tcf"
+    :quantity "heat_rate" :dims (2 1 -3 0 0 0) :sample-rate 1Hz)
+)

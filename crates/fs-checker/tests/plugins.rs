@@ -21,10 +21,10 @@ const ARTIFACT_HASH: &str = "0123456789abcdef0123456789abcdef0123456789abcdef012
 const EXACT_WITNESS_HASH: &str = "a0e653f9901ee63e4f03c147715362cff0ae6f002e786e992f3a008138cc3345";
 const RESIDUAL_WITNESS_HASH: &str =
     "3744095132bc420c754081385509648b71c88c5de7a0d1b5dddf22eea37e3730";
-const EXACT_PLUGIN_HASH: &str = "cfa4f85607b2cc2572636d8b54148119c1c7d070020ae9889e1759bcdb660a1d";
+const EXACT_PLUGIN_HASH: &str = "edca5183b4a017fb8a17900eaa9d18fc7cea47e648b3f799b6ab950ef2720575";
 const RESIDUAL_PLUGIN_HASH: &str =
-    "280aa2b1245d6fb2f0e0ed3ef46a44f93790a3e845b01f52b2f3a2aa3763b43b";
-const REGISTRY_HASH: &str = "c1e227caea2216aad8cdf87fc51f41ce0b276768465f6868a5621fc3daa664fc";
+    "8a3acb7ef307cf7845604110fa72e5b5c404230b2c8726fcd1f17407ced0259d";
+const REGISTRY_HASH: &str = "36bc0511179d6a35a968ebfa78574a1b1fcadf979c580cc542837a512c31030f";
 
 // Canonical exact-interval v1 program: integer leaves 1 and 2, exact addition,
 // result node 2. All integer/index fields are little-endian by schema.
@@ -254,9 +254,10 @@ fn signed_for_release(package: EvidencePackage, semantic_context: ContentHash) -
 fn facade_exposes_the_one_closed_registry_and_pinned_identities() {
     let registry = fs_checker::plugins::semantic_plugin_registry();
     assert_eq!(registry, fs_checker::semantic_plugin_registry());
-    assert_eq!(registry.len(), FIXTURES.len());
+    assert_eq!(registry.len(), FIXTURES.len() + 1);
     assert_eq!(registry[0].family(), FIXTURES[0].family);
     assert_eq!(registry[1].family(), FIXTURES[1].family);
+    assert_eq!(registry[2].family(), fs_checker::COMPLIANCE_LIMIT_FAMILY);
     assert!(registry.iter().all(|descriptor| {
         descriptor.schema_version() == fs_checker::plugins::INITIAL_SEMANTIC_SCHEMA_VERSION
             && descriptor.maximum_payload_bytes() == fs_checker::plugins::MAX_SEMANTIC_WITNESS_BYTES

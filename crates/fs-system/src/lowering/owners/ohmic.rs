@@ -31,12 +31,12 @@ use fs_scenario::assembly::draft::{
     DraftGeometrySource, DraftPartKind, PhysicsDomain, PrimitiveShape, SourceTarget,
 };
 
+use super::super::card_line::SpecificHeat;
 use super::super::control;
-use crate::elements::HeatCapacity;
 use crate::lowering::{
-    AREA_DIMS, FidelityRungKind, HEAT_CAPACITY_DIMS, LENGTH_DIMS, LoweredPartOutput, LoweringError,
-    LoweringGraph, LoweringRegistry, MASS_DIMS, PartLoweringContext, PartLoweringKey,
-    ProvenanceRecorder, TEMPERATURE_DIMS, VOLUME_DIMS, build_query_point, geometry_generator_label,
+    AREA_DIMS, FidelityRungKind, LENGTH_DIMS, LoweredPartOutput, LoweringError, LoweringGraph,
+    LoweringRegistry, MASS_DIMS, PartLoweringContext, PartLoweringKey, ProvenanceRecorder,
+    TEMPERATURE_DIMS, VOLUME_DIMS, build_query_point, geometry_generator_label,
     lumped_initial_temp,
 };
 
@@ -156,7 +156,7 @@ fn lower_lumped_ohmic_wire(
     let cp_prop = pick_property_name(card, &["specific_heat_capacity", "specific-heat-capacity"])
         .unwrap_or("specific_heat_capacity");
     let (rho, _) = ctx.query_material(&mut recorder, 0, "density", "density")?;
-    let (cp, _) = ctx.query_material(&mut recorder, 0, cp_prop, "specific_heat_capacity")?;
+    let heat = SpecificHeat::of(ctx, &mut recorder, cp_prop)?;
 
     let (elec_prop, basis) = if let Some(name) =
         pick_property_name(card, &["electrical_resistivity", "electrical-resistivity"])
@@ -278,7 +278,6 @@ fn lower_lumped_ohmic_wire(
     })?;
 
     let mass_kg = rho.value * vol_m3;
-    let capacity_j_k = mass_kg * cp.value;
     let gen_label = geometry_generator_label(&ctx.part.geometry);
     recorder.record_geometry_derived(
         "length",
@@ -312,11 +311,10 @@ fn lower_lumped_ohmic_wire(
         &gen_label,
         "mass = density * volume",
     );
-    recorder.record_geometry_derived(
-        "heat_capacity",
-        capacity_j_k,
-        HEAT_CAPACITY_DIMS,
-        ctx.geometry_fingerprint,
+    heat.record_capacity(
+        ctx,
+        &mut recorder,
+        mass_kg,
         &gen_label,
         "heat_capacity = mass * specific_heat_capacity",
     );
@@ -333,11 +331,7 @@ fn lower_lumped_ohmic_wire(
 
     let therm_name = format!("{}.thermal", ctx.part.name);
     let ohmic_name = format!("{}.ohmic", ctx.part.name);
-    let cap = HeatCapacity::new(capacity_j_k).map_err(|source| LoweringError::Element {
-        item: scope,
-        source,
-    })?;
-    let cap = control::publish_heat_if_sensed(ctx, cap);
+    let cap = control::publish_heat_if_sensed(ctx, heat.store(&scope, mass_kg, t_init)?);
 
     let therm_node =
         graph.add_with_tangent_and_residual(&therm_name, Some(ctx.part.entity), cap, t_init)?;

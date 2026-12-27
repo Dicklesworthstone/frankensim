@@ -2058,6 +2058,8 @@ impl KitchenAssembly {
             }
             headers.insert(h.header_id.as_str(), h);
         }
+        self.validate_names(diags);
+        self.validate_hoods(diags);
         let fixtures = self.validate_fixtures(&circuits, &headers, diags);
         let carriers = self.validate_carriers_and_walkins(&fixtures, diags);
         let vessels = self.validate_vessels(diags);
@@ -2069,6 +2071,101 @@ impl KitchenAssembly {
             carriers,
             vessels,
             batches,
+        }
+    }
+
+    /// Entries are looked up by name, so a repeated name answers for both: a range beside the hood
+    /// would pass for the one under it.
+    fn validate_names(&self, diags: &mut Vec<KitchenCompileDiagnostic>) {
+        let lists: [(&str, &str, &str, Vec<&str>); 7] = [
+            (
+                "gas_headers",
+                "header_id",
+                "DUPLICATE_GAS_HEADER_ID",
+                self.gas_headers
+                    .iter()
+                    .map(|h| h.header_id.as_str())
+                    .collect(),
+            ),
+            (
+                "hoods",
+                "hood_id",
+                "DUPLICATE_HOOD_ID",
+                self.hoods.iter().map(|h| h.hood_id.as_str()).collect(),
+            ),
+            (
+                "fixtures",
+                "fixture_id",
+                "DUPLICATE_FIXTURE_ID",
+                self.fixtures
+                    .iter()
+                    .map(|f| f.fixture_id.as_str())
+                    .collect(),
+            ),
+            (
+                "carriers",
+                "carrier_id",
+                "DUPLICATE_CARRIER_ID",
+                self.carriers
+                    .iter()
+                    .map(|c| c.carrier_id.as_str())
+                    .collect(),
+            ),
+            (
+                "walk_ins",
+                "walkin_id",
+                "DUPLICATE_WALKIN_ID",
+                self.walk_ins.iter().map(|w| w.walkin_id.as_str()).collect(),
+            ),
+            (
+                "vessels",
+                "vessel_id",
+                "DUPLICATE_VESSEL_ID",
+                self.vessels.iter().map(|v| v.vessel_id.as_str()).collect(),
+            ),
+            (
+                "batches",
+                "batch_id",
+                "DUPLICATE_BATCH_ID",
+                self.batches.iter().map(|b| b.batch_id.as_str()).collect(),
+            ),
+        ];
+        for (list, key, code, names) in lists {
+            let mut seen = SmallStrSet::new();
+            for (i, name) in names.into_iter().enumerate() {
+                if !seen.insert(name) {
+                    diags.push(KitchenCompileDiagnostic::error(
+                        code,
+                        format!("$.{list}[{i}].{key}"),
+                        format!("{key} {name:?} already names another entry of {list}"),
+                        vec![format!("give each entry of {list} its own {key}")],
+                    ));
+                }
+            }
+        }
+    }
+
+    fn validate_hoods(&self, diags: &mut Vec<KitchenCompileDiagnostic>) {
+        for (i, h) in self.hoods.iter().enumerate() {
+            if !(h.x_min_mm < h.x_max_mm
+                && h.y_min_mm < h.y_max_mm
+                && h.canopy_height_mm.is_finite()
+                && h.canopy_height_mm > 0.0
+                && h.exhaust_cfm.is_finite()
+                && h.exhaust_cfm >= 0.0
+                && (0.0..=1.2).contains(&h.makeup_air_fraction))
+            {
+                diags.push(KitchenCompileDiagnostic::error(
+                    "INVALID_HOOD_SPEC",
+                    format!("$.hoods[{i}]"),
+                    format!(
+                        "hood {} needs x_min_mm < x_max_mm, y_min_mm < y_max_mm, canopy_height_mm above 0, \
+                         exhaust_cfm of at least 0 and makeup_air_fraction from 0 to 1.2",
+                        h.hood_id
+                    ),
+                    vec!["give the canopy's two corners, the smaller x and y first".to_string()],
+                ));
+            }
         }
     }
 
@@ -2117,6 +2214,20 @@ impl KitchenAssembly {
                     format!("{p}.rated_power_w"),
                     "rated_power_w must be finite and non-negative".to_string(),
                     vec!["provide rated_power_w >= 0".to_string()],
+                ));
+            }
+            if [fx.width_mm, fx.depth_mm, fx.height_mm]
+                .iter()
+                .any(|size| !size.is_finite() || *size <= 0.0)
+            {
+                diags.push(KitchenCompileDiagnostic::error(
+                    "INVALID_FIXTURE_SIZE",
+                    &p,
+                    format!(
+                        "fixture {} needs width_mm, depth_mm and height_mm above 0",
+                        fx.fixture_id
+                    ),
+                    vec!["give the outside dimensions in mm".to_string()],
                 ));
             }
             if let Some(cid) = &fx.circuit_id {
@@ -2179,11 +2290,19 @@ impl KitchenAssembly {
                 || car.ua_w_per_k <= 0.0
                 || !car.transit_duration_s.is_finite()
                 || car.transit_duration_s < 0.0
+                || !car.door_open_duration_s.is_finite()
+                || car.door_open_duration_s < 0.0
+                || !car.internal_volume_m3.is_finite()
+                || car.internal_volume_m3 <= 0.0
+                || !car.initial_interior_k.is_finite()
+                || car.initial_interior_k <= 200.0
             {
                 diags.push(KitchenCompileDiagnostic::error(
                     "INVALID_CARRIER_SPEC",
                     p,
-                    "carrier UA must be positive finite and transit_duration_s >= 0".to_string(),
+                    "carrier UA and internal volume must be positive finite, transit_duration_s and \
+                     door_open_duration_s at least 0, initial_interior_k above 200 K"
+                        .to_string(),
                     vec!["specify measured insulated shell UA [W/K]".to_string()],
                 ));
             }
@@ -2208,11 +2327,16 @@ impl KitchenAssembly {
                 || wi.wall_r_value_m2_k_w <= 0.0
                 || !wi.evaporator_capacity_w.is_finite()
                 || wi.evaporator_capacity_w <= 0.0
+                || !wi.door_area_m2.is_finite()
+                || wi.door_area_m2 <= 0.0
+                || !wi.setpoint_k.is_finite()
+                || wi.setpoint_k <= 200.0
             {
                 diags.push(KitchenCompileDiagnostic::error(
                     "INVALID_WALKIN_SPEC",
                     p,
-                    "walk-in volume, wall R-value, and evaporator capacity must be positive finite"
+                    "walk-in volume, wall R-value, evaporator capacity and door area must be positive \
+                     finite, the setpoint above 200 K"
                         .to_string(),
                     vec!["provide measured walk-in box volume [m^3] and R-value".to_string()],
                 ));
@@ -2236,6 +2360,8 @@ impl KitchenAssembly {
                 || v.height_mm <= 0.0
                 || !v.empty_mass_kg.is_finite()
                 || v.empty_mass_kg <= 0.0
+                || !v.wall_thickness_mm.is_finite()
+                || v.wall_thickness_mm <= 0.0
             {
                 diags.push(KitchenCompileDiagnostic::error(
                     "INVALID_VESSEL_GEOMETRY",
