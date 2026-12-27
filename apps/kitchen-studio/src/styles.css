@@ -83,6 +83,16 @@ input {
   overflow: hidden;
 }
 
+.viewport-shell[aria-busy="true"]::before {
+  content: "Preparing the kitchen…";
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-content: center;
+  color: var(--ink-2);
+  pointer-events: none;
+}
+
 .studio-canvas {
   display: block;
   width: 100%;

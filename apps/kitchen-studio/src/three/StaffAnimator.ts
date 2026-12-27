@@ -37,6 +37,33 @@ export interface CookRigHandle {
   readonly rightHandSocket: THREE.Group;
   readonly heldVesselGroup: THREE.Group;
   skinnedRig: ClonedStaffBinaryRig | null;
+  /** How the skinned rig's bones lie as Blender left them, in the cook's own frame: x left, y up, z ahead. */
+  rest: ReadonlyMap<string, THREE.Quaternion>;
+}
+
+const ALONG_BONE = new THREE.Vector3(0, 1, 0);
+
+function attitudesAtRest(cook: THREE.Object3D, bones: ReadonlyMap<string, THREE.Bone>): Map<string, THREE.Quaternion> {
+  cook.updateWorldMatrix(true, true);
+  const toCook = cook.getWorldQuaternion(new THREE.Quaternion()).invert();
+  const rest = new Map<string, THREE.Quaternion>();
+  for (const [name, bone] of bones) {
+    rest.set(name, bone.getWorldQuaternion(new THREE.Quaternion()).premultiply(toCook));
+  }
+  return rest;
+}
+
+/**
+ * Point a limb straight down and `out` to the left, then swing it by `angle` about the cook's x axis (negative: forward).
+ * It goes the shortest way from its rest attitude, so no sleeve is wrung. `parent` is the attitude its parent is drawn in.
+ */
+function aimBone(rig: CookRigHandle, name: string, parent: THREE.Quaternion, out: number, angle: number): THREE.Quaternion {
+  const attitude = rig.rest.get(name)!;
+  const from = ALONG_BONE.clone().applyQuaternion(attitude);
+  const to = new THREE.Vector3(out, -Math.cos(angle), -Math.sin(angle)).normalize();
+  const drawn = new THREE.Quaternion().setFromUnitVectors(from, to).multiply(attitude);
+  rig.skinnedRig!.bones.get(name)!.quaternion.copy(parent).invert().multiply(drawn);
+  return drawn;
 }
 
 export class StaffAnimator {
@@ -80,6 +107,7 @@ export class StaffAnimator {
       }
       if (!cloned) continue;
       cloned.root.name = `SKINNED_${rig.cook_id}_${cloned.presetKey}`;
+      cloned.root.rotation.y = Math.PI; // the Blender rigs look along -z, a cook's own frame along +z
       cloned.root.traverse((obj) => {
         obj.userData = {
           ...obj.userData,
@@ -91,6 +119,7 @@ export class StaffAnimator {
       });
       rig.skinnedRig = cloned;
       rig.rootGroup.add(cloned.root);
+      rig.rest = attitudesAtRest(rig.rootGroup, cloned.bones);
       // Hide procedural mannequin limbs once canonical SkinnedMesh is live, while keeping
       // proceduralGroup visible so the socket-attached heldVesselGroup and eyeAnchor stay active.
       for (const mesh of rig.proceduralBodyMeshes) {
@@ -186,20 +215,18 @@ export class StaffAnimator {
       const b = rig.skinnedRig.bones;
       const head = b.get("head");
       if (head) head.rotation.y = headYaw;
-      const uL = b.get("upper_arm_L");
-      const uR = b.get("upper_arm_R");
-      if (uL) uL.rotation.x = lShoulderX * 0.5;
-      if (uR) uR.rotation.x = rShoulderX * 0.5;
-      const fL = b.get("forearm_L");
-      const fR = b.get("forearm_R");
-      if (fL) fL.rotation.x = -cook.pose.left_elbow_rad * 0.55;
-      if (fR) fR.rotation.x = -cook.pose.right_elbow_rad * 0.55;
-      const tL = b.get("thigh_L");
-      const tR = b.get("thigh_R");
-      if (tL) tL.rotation.x = swing * 0.7;
-      if (tR) tR.rotation.x = -swing * 0.7;
+      // Arms and legs swing as the mannequin's do, the elbows 8 degrees out to clear the hips.
+      for (const [side, out, shoulder, elbow, hip] of [
+        ["L", 0.14, lShoulderX, cook.pose.left_elbow_rad, swing],
+        ["R", -0.14, rShoulderX, cook.pose.right_elbow_rad, -swing],
+      ] as const) {
+        aimBone(rig, `thigh_${side}`, rig.rest.get("pelvis")!, 0, hip * 0.7);
+        const upperArm = aimBone(rig, `upper_arm_${side}`, rig.rest.get(`clavicle_${side}`)!, out, shoulder);
+        aimBone(rig, `forearm_${side}`, upperArm, 0, shoulder - elbow);
+      }
     }
 
+    rig.heldVesselGroup.rotation.x = cook.pose.right_elbow_rad - rShoulderX; // level, whatever the arm does
     // Socket-attached held vessel visibility
     rig.heldVesselGroup.visible = cook.attached_socket !== "none" && cook.held_vessel_archetype !== "none";
   }
@@ -246,7 +273,7 @@ export class StaffAnimator {
     const shoeGeo = trackGeo(new THREE.BoxGeometry(0.105, 0.055, 0.25));
 
     const leftLeg = new THREE.Group();
-    leftLeg.position.set(-0.105, c.hip_height_m, 0);
+    leftLeg.position.set(0.105, c.hip_height_m, 0);
     const lLegMesh = tag(new THREE.Mesh(legGeo, palette.chefPants));
     lLegMesh.position.y = -legLen * 0.5;
     const lShoe = tag(new THREE.Mesh(shoeGeo, palette.rubberMat));
@@ -254,7 +281,7 @@ export class StaffAnimator {
     leftLeg.add(lLegMesh, lShoe);
 
     const rightLeg = new THREE.Group();
-    rightLeg.position.set(0.105, c.hip_height_m, 0);
+    rightLeg.position.set(-0.105, c.hip_height_m, 0);
     const rLegMesh = tag(new THREE.Mesh(legGeo, palette.chefPants));
     rLegMesh.position.y = -legLen * 0.5;
     const rShoe = tag(new THREE.Mesh(shoeGeo, palette.rubberMat));
@@ -299,7 +326,7 @@ export class StaffAnimator {
     const foreArmGeo = trackGeo(new THREE.CylinderGeometry(0.038, 0.032, c.forearm_m, 10));
 
     const leftShoulder = new THREE.Group();
-    leftShoulder.position.set(-c.shoulder_breadth_m * 0.46, torsoH - 0.04, 0);
+    leftShoulder.position.set(c.shoulder_breadth_m * 0.46, torsoH - 0.04, 0);
     const lUpper = tag(new THREE.Mesh(upperArmGeo, palette.chefJacket));
     lUpper.position.y = -c.upper_arm_m * 0.5;
     const leftForearm = new THREE.Group();
@@ -310,7 +337,7 @@ export class StaffAnimator {
     leftShoulder.add(lUpper, leftForearm);
 
     const rightShoulder = new THREE.Group();
-    rightShoulder.position.set(c.shoulder_breadth_m * 0.46, torsoH - 0.04, 0);
+    rightShoulder.position.set(-c.shoulder_breadth_m * 0.46, torsoH - 0.04, 0);
     const rUpper = tag(new THREE.Mesh(upperArmGeo, palette.chefJacket));
     rUpper.position.y = -c.upper_arm_m * 0.5;
     const rightForearm = new THREE.Group();
@@ -336,7 +363,7 @@ export class StaffAnimator {
     } else if (heldVessel === "NSF-HOTEL-PAN-FULL-4IN") {
       const gnGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.08, 0.28));
       const gn = tag(new THREE.Mesh(gnGeo, palette.stainlessDoor), false);
-      gn.position.set(-0.14, 0, 0.18);
+      gn.position.set(0.14, 0, 0.18);
       heldVesselGroup.add(gn);
     } else if (heldVessel === "NSF-FRY-BASKET-TWIN") {
       const basketGeo = trackGeo(new THREE.BoxGeometry(0.15, 0.12, 0.26));
@@ -369,6 +396,7 @@ export class StaffAnimator {
       rightHandSocket,
       heldVesselGroup,
       skinnedRig: null,
+      rest: new Map(),
     };
   }
 

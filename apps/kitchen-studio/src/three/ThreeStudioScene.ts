@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import {
   disposeLoadedAssetTree,
   disposeStaffTemplateCache,
@@ -19,6 +20,7 @@ import { RUSH_TICKS, TickScheduler } from "../sim/TickScheduler.ts";
 import { CameraController, type CameraPresetId } from "./CameraController.ts";
 import { applyEquipmentSnapshot } from "./EquipmentBinder.ts";
 import { buildKitchenScene, type LoadedKitchenScene } from "./KitchenSceneLoader.ts";
+import { linkShaders } from "./linkShaders.ts";
 import { StudioOverlayManager, type OverlayMode } from "./Overlays.ts";
 import {
   createKitchenMaterialPalette,
@@ -32,8 +34,8 @@ import { StaffAnimator } from "./StaffAnimator.ts";
  *
  * Strictly enforces every Mode P non-negotiable:
  * - setPixelRatio(Math.min(window.devicePixelRatio, 2))
- * - ACESFilmicToneMapping @ exposure 1.35 + SRGBColorSpace
- * - Single PCFSoftShadowMap 2048^2 key light (bias -0.0002), zero post-processing chain
+ * - ACESFilmicToneMapping @ exposure 1 + SRGBColorSpace
+ * - Single PCFShadowMap 2048^2 key light (bias -0.0002), zero post-processing chain
  * - renderer.setSize(w, h, false) guarded by ResizeObserver with 2 px dead-band
  * - Live canonical Blender exemplar & SkinnedMesh staff loading with strict generation guard
  * - Deep geometry/material/texture/skeleton traverse dispose + renderer.forceContextLoss()
@@ -103,6 +105,8 @@ export class ThreeStudioScene {
   private rafId: number | null;
   private disposed: boolean;
   private frameCounter: number;
+  /** Pictures wait while this is above zero: their kitchen, or shaders they need, are on the way. */
+  private holds = 0;
 
   private readonly onClickBound: (e: MouseEvent) => void;
   private readonly onContextLostBound: (e: Event) => void;
@@ -158,10 +162,11 @@ export class ThreeStudioScene {
     });
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.35;
+    this.renderer.toneMappingExposure = 1;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // three has no soft type any more: it would switch to this one in the first picture, away from every shader linked before.
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0d1016);
@@ -170,14 +175,15 @@ export class ThreeStudioScene {
     this.camera = new THREE.PerspectiveCamera(42, 16 / 9, 0.1, 120);
 
     // Commercial Studio Lighting (single shadow-casting key light + hemisphere + cool rim fill)
-    const hemiLight = new THREE.HemisphereLight(0xfff6e8, 0x2c3442, 0.95);
+    const hemiLight = new THREE.HemisphereLight(0xfff6e8, 0x2c3442, 0.5);
     this.scene.add(hemiLight);
 
-    this.keyLight = new THREE.DirectionalLight(0xfff3de, 1.9);
+    this.keyLight = new THREE.DirectionalLight(0xfff3de, 1.5);
     this.keyLight.position.set(-7.5, 11.5, -8.5);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(2048, 2048);
     this.keyLight.shadow.bias = -0.0002;
+    this.keyLight.shadow.normalBias = 0.03; // without it the floor shades itself in waves
     this.keyLight.shadow.camera.near = 1.0;
     this.keyLight.shadow.camera.far = 42;
     this.keyLight.shadow.camera.left = -14;
@@ -189,6 +195,8 @@ export class ThreeStudioScene {
     const rimLight = new THREE.DirectionalLight(0x9fc4f0, 0.58);
     rimLight.position.set(8.5, 6.2, 7.5);
     this.scene.add(rimLight);
+
+    this.surroundSteel();
 
     this.palette = createKitchenMaterialPalette();
     this.cameraController = new CameraController(this.camera, this.canvas, (preset) => {
@@ -224,6 +232,7 @@ export class ThreeStudioScene {
       this.callbacks.onContextLost?.("WebGL graphics context was interrupted by the browser.");
     };
     this.onContextRestoredBound = () => {
+      this.surroundSteel();
       this.syncViewportSize(true);
       this.callbacks.onContextRestored?.();
       this.startLoop();
@@ -234,6 +243,17 @@ export class ThreeStudioScene {
     this.canvas.addEventListener("webglcontextrestored", this.onContextRestoredBound);
 
     this.startLoop();
+  }
+
+  /** Steel shows what stands around it; with nothing there it draws black. */
+  private surroundSteel(): void {
+    const room = new RoomEnvironment();
+    const generator = new THREE.PMREMGenerator(this.renderer);
+    this.scene.environment?.dispose();
+    this.scene.environment = generator.fromScene(room, 0.03).texture;
+    this.scene.environmentIntensity = 0.4;
+    generator.dispose();
+    room.dispose();
   }
 
   private evaluateCurrent(simTimeSec: number, tickIndex: number): StudioFrameSnapshot {
@@ -256,7 +276,7 @@ export class ThreeStudioScene {
     const staffRef = this.staffAnimator;
     const kitchenRef = this.kitchenScene;
 
-    this.pendingLoadPromise = (async () => {
+    const load = (async () => {
       const [asset, skinnedCount] = await Promise.all([
         loadCanonicalExemplarAsset(slug),
         staffRef.mountCanonicalStaffRigs(),
@@ -297,8 +317,26 @@ export class ThreeStudioScene {
         skinnedStaffCount: skinnedCount,
       });
     })();
+    // A slow network gets the procedural kitchen first.
+    const patience = new Promise<void>((resolve) => setTimeout(resolve, 3000));
+    const pictures = [this.drawAfter(Promise.race([load, patience])), this.drawAfter(load, false)];
+    this.pendingLoadPromise = Promise.all([load, ...pictures]).then(() => {
+      if (!this.disposed) this.renderSingleFrame();
+    });
   }
 
+  /** Draw the next picture once `arrival` is there and the shaders are linked; the last one stays up meanwhile. */
+  private async drawAfter(arrival: Promise<void>, holdNow = true): Promise<void> {
+    if (holdNow) this.holds += 1;
+    this.container.setAttribute("aria-busy", "true");
+    await arrival.catch(() => undefined);
+    if (!holdNow) this.holds += 1;
+    if (!this.disposed) await linkShaders(this.renderer, this.scene, this.camera);
+    this.holds -= 1;
+    if (this.holds === 0) this.container.removeAttribute("aria-busy");
+  }
+
+  /** The kitchen is loaded, its shaders are linked, and it has been drawn. */
   waitForAssetsReady(): Promise<void> {
     return this.pendingLoadPromise;
   }
@@ -550,7 +588,7 @@ export class ThreeStudioScene {
         if (baseHex !== null) {
           mat.color.setHex(baseHex);
         }
-        if (hotSet.has(mesh)) {
+        if (hotSet.has(mesh) && mat.name.startsWith("thermal_")) {
           if (planckRgb) {
             if (isInduction) {
               // Live fs-render Planck blackbody incandescent coil/pan radiance
@@ -679,6 +717,9 @@ export class ThreeStudioScene {
   }
 
   private renderSingleFrame(): void {
+    if (this.holds > 0) {
+      return;
+    }
     this.renderer.render(this.scene, this.camera);
     this.frameCounter += 1;
   }
@@ -706,6 +747,7 @@ export class ThreeStudioScene {
     this.staffAnimator.dispose();
     disposeStaffTemplateCache();
     this.kitchenScene.dispose();
+    this.scene.environment?.dispose();
     this.palette.dispose();
 
     // Defensive deep traverse across entire scene graph for zero GPU leaks

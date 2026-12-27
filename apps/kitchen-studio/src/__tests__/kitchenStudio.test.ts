@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { describe, it } from "node:test";
+import { readFile } from "node:fs/promises";
+import { before, describe, it } from "node:test";
+import * as THREE from "three";
 import {
   EQUIPMENT_CATALOG,
   KITCHEN_ARCHETYPES,
@@ -38,6 +40,11 @@ import {
 import { buildCanonicalWhatIfFsim, validatedProjectHash } from "../controls/NativeLoopbackClient.ts";
 import { evaluateWalkInSurrogatePack } from "../controls/SurrogatePackEvaluator.ts";
 import { buildWalkInSurrogateFromWasm } from "../sim/StudioWasmBridge.ts";
+import { loadCanonicalExemplarAsset } from "../../loaders/kitchenAssetLoader.mjs";
+import { CameraController } from "../three/CameraController.ts";
+import { buildKitchenScene } from "../three/KitchenSceneLoader.ts";
+import { createKitchenMaterialPalette } from "../three/ProceduralMaterials.ts";
+import { StaffAnimator } from "../three/StaffAnimator.ts";
 import {
   THERMAL_MAX_C,
   THERMAL_MIN_C,
@@ -537,5 +544,76 @@ describe("KM10.9 What-If Customizer, Integer Surrogate & Split-Screen Diff Engin
     const fsim = buildCanonicalWhatIfFsim("fast-casual-v1", bus.snapshot());
     assert.equal(findOemBrandLeak(fsim), null);
     assert.ok(fsim.includes("PreOperationalDesignScreen/NoRegulatoryCertification"));
+  });
+});
+
+describe("The Blender kitchens as they are drawn", () => {
+  before(() => {
+    // The page asks its server for these files; here they come from the repository.
+    globalThis.fetch = async (url) =>
+      new Response(await readFile(new URL(String(url).replace("./kitchen-assets", "../../../../assets/kitchens"), import.meta.url)));
+  });
+
+  const isShell = (o: THREE.Object3D): boolean =>
+    [o.name, o.parent?.name ?? ""].some((name) => /^arch_(walls|ceiling)/.test(name));
+
+  for (const { slug } of KITCHEN_ARCHETYPES) {
+    it(`${slug}: the overview camera sees into the room, and a cook still has walls and a ceiling`, async () => {
+      const asset = await loadCanonicalExemplarAsset(slug);
+      assert.ok(asset);
+      const kitchen = buildKitchenScene(slug, createKitchenMaterialPalette());
+      kitchen.rootGroup.add(asset.sceneGroup);
+      kitchen.rootGroup.updateMatrixWorld(true);
+      const camera = new THREE.PerspectiveCamera();
+      const element = { addEventListener() {}, removeEventListener() {}, style: {} } as unknown as HTMLElement;
+      const page = globalThis as unknown as { window?: unknown };
+      page.window ??= { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: true, addEventListener() {} }) };
+      new CameraController(camera, element).bindKitchen(kitchen, true);
+
+      const { width_m: w, depth_m: d, ceiling_height_m: h } = kitchen.blueprint.spec;
+      const inside = new THREE.Box3().setFromPoints([kitchen.zUpToWorld([0, 0, 0]), kitchen.zUpToWorld([w, d, h])]).expandByScalar(-0.1);
+      // A partition in the middle of the room may hide things, and so may the rim on top of the walls, the room's outline.
+      const isRim = (hit: THREE.Intersection): boolean => hit.face!.normal.y > 0.5 && hit.point.y < h + 0.05;
+      const shellHit = (from: THREE.Vector3, to: THREE.Vector3): THREE.Intersection | undefined => {
+        const ray = new THREE.Raycaster(from, to.clone().sub(from).normalize(), 0, from.distanceTo(to));
+        const hits = ray.intersectObject(asset.sceneGroup, true);
+        return hits.find((hit) => isShell(hit.object) && !inside.containsPoint(hit.point) && !isRim(hit));
+      };
+      const eye = kitchen.zUpToWorld([w * 0.5, d * 0.5, 1.5]);
+      let seen = 0;
+      for (const fx of [0.2, 0.5, 0.8]) for (const fy of [0.2, 0.5, 0.8]) {
+        if (!shellHit(camera.position, kitchen.zUpToWorld([w * fx, d * fy, 0.9]))) seen += 1;
+      }
+      assert.equal(seen, 9, `places in the room in sight from ${camera.position.toArray()}`);
+      for (const [x, y, z] of [[0.5, 0.5, h + 1], [-1, d * 0.45, 1.5], [w + 1, d * 0.55, 1.5], [w * 0.05, -1, 2.6], [w * 0.05, d + 1, 2.6]] as const) {
+        assert.ok(shellHit(eye, kitchen.zUpToWorld([x, y, z])), `the room is open towards ${[x, y, z]}`);
+      }
+    });
+  }
+
+  it("every cook stands on their feet, looks ahead and has both hands in front of them", async () => {
+    const kitchen = buildKitchenScene("michelin-brigade-v1", createKitchenMaterialPalette());
+    const staff = new StaffAnimator(kitchen, createKitchenMaterialPalette());
+    assert.ok((await staff.mountCanonicalStaffRigs()) >= 3);
+    for (const second of [0, 3.7, 11.3]) {
+      const engine = new KitchenPhysicsEngine("michelin-brigade-v1", null, "surrogate");
+      staff.applySnapshot(engine.evaluateAt(second, Math.round(second * 60), new ParamBus().snapshot()));
+      kitchen.rootGroup.updateMatrixWorld(true);
+      for (const id of staff.getCookIds()) {
+        const rig = staff.getRig(id)!;
+        const at = (bone: string): THREE.Vector3 =>
+          rig.rootGroup.worldToLocal(rig.skinnedRig!.bones.get(bone)!.getWorldPosition(new THREE.Vector3()));
+        for (const [side, sign] of [["L", 1], ["R", -1]] as const) {
+          assert.ok(at(`foot_${side}`).y < 0.2, `${id}: ${side} foot at ${at(`foot_${side}`).y} m`);
+          assert.ok(at(`toe_${side}`).z > at(`foot_${side}`).z, `${id}: ${side} toes point backwards`);
+          const hand = at(`hand_${side}`);
+          assert.ok(hand.z > 0.1 && hand.y < at(`upper_arm_${side}`).y && hand.y > 0.6, `${id}: ${side} hand at ${hand.toArray()}`);
+          assert.ok(hand.x * sign > 0.1, `${id}: ${side} hand on the wrong side`);
+        }
+        const { position, target } = staff.getHeadPovPose(id)!;
+        const ahead = rig.rootGroup.worldToLocal(target.clone()).sub(rig.rootGroup.worldToLocal(position.clone()));
+        assert.ok(at("gaze_target").z > at("head").z && ahead.z > 0, `${id} looks back through the own head`);
+      }
+    }
   });
 });

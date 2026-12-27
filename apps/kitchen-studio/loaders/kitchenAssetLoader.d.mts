@@ -43,6 +43,11 @@ export function loadCanonicalExemplarAsset(
   basePrefix?: string,
 ): Promise<LoadedExemplarBinaryAsset | null>;
 
+export function openRoomShell(
+  sceneGroup: THREE.Object3D,
+  room: { readonly width_m: number; readonly depth_m: number; readonly ceiling_height_m: number },
+): void;
+
 export function cloneCanonicalStaffRig(
   cohortId: "P05_FEMALE" | "P50_ADULT" | "P95_MALE",
   basePrefix?: string,

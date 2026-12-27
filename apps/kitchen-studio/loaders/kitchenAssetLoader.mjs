@@ -102,6 +102,33 @@ export function disposeLoadedAssetTree(root) {
 }
 
 /**
+ * The Blender rooms are closed boxes. Drop every wall and ceiling face that looks out of the room, and draw the rest
+ * from its front only: a camera outside looks past the near walls and the ceiling, one inside still sees them all.
+ */
+export function openRoomShell(sceneGroup, room) {
+  const slack = 0.05; // panels and windows stand up to 4 cm off their wall
+  sceneGroup.traverse((mesh) => {
+    // A mesh with several materials arrives as a group of that name.
+    if (!mesh.isMesh || ![mesh.name, mesh.parent?.name].some((name) => /^arch_(walls|ceiling)/.test(name ?? ""))) return;
+    const { index, attributes: { position: p, normal: n } } = mesh.geometry;
+    const kept = [];
+    for (let t = 0; t < index.count; t += 3) {
+      const v = index.getX(t);
+      const looksOut =
+        (n.getX(v) < -0.5 && p.getX(v) < slack) ||
+        (n.getX(v) > 0.5 && p.getX(v) > room.width_m - slack) ||
+        (n.getZ(v) > 0.5 && p.getZ(v) > -slack) ||
+        (n.getZ(v) < -0.5 && p.getZ(v) < slack - room.depth_m) ||
+        (n.getY(v) > 0.5 && p.getY(v) > room.ceiling_height_m + slack);
+      if (!looksOut) kept.push(v, index.getX(t + 1), index.getX(t + 2));
+    }
+    mesh.geometry.setIndex(kept);
+    mesh.material.side = THREE.FrontSide;
+    mesh.castShadow = false; // the lamps stand outside
+  });
+}
+
+/**
  * Load one canonical commercial kitchen binary scene + its paired `.scene3d.v1.json` manifest.
  * Returns null only if assets are unreachable (e.g. non-HTTP unit environment).
  */
@@ -144,6 +171,10 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
     const rawMeshes = [];
     sceneGroup.traverse((obj) => {
       if (!obj.isMesh || obj.isSkinnedMesh) return;
+      // The steel asks for brushed reflections, but no mesh says which way it was brushed: the shader divides by zero.
+      if (!obj.geometry.attributes.tangent && !obj.geometry.attributes.uv) obj.material.anisotropy = 0;
+      // The tile pattern was drawn by Blender nodes, which a glb cannot carry: the colour under it, from framework.py.
+      if (obj.material.name === "quarry_tile_floor") obj.material.color.setRGB(0.35, 0.14, 0.1);
       let matchedFx = null;
       let cur = obj;
       while (cur) {
@@ -317,6 +348,8 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
         origMat.dispose();
       }
     }
+
+    openRoomShell(sceneGroup, manifest.room_shell);
 
     const stats = countSceneGeometry(sceneGroup);
     return {
