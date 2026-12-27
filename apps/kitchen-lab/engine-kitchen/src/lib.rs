@@ -17,7 +17,7 @@
 //! - **Lab 3 (`cold_chain_rig`)**: `fs-multiphase::cycle::RefrigerantModelV1` (Péneloux
 //!   Peng-Robinson `R-448A` / `R-290` / transcritical `R-744`), `fs-airflow::opening`
 //!   Gosney-Olama (`C_d = 0.663`), 6-cell `fs-porous` hotel pan chilling, `fs-surrogate`
-//!   5D Q32 pure-`i128` conformal surrogate + T-1/T-0 optimizer, Gordon-Taylor `T_g`
+//!   5D Q32 pure-`i128` single-load estimates, Gordon-Taylor `T_g`
 //!   insulated carrier crispness, and `fs-eproc`;
 //! - **Lab 4 (`prep_spatial_rig`)**: `fs-solid::cutting` (Atkins slice-push, Archard dulling,
 //!   deterministic `1 -> 2 -> 4 -> 8` `EpochTopologicalSplit`) + `fs-mbd::kitchen_flow`
@@ -393,6 +393,22 @@ impl KitchenTwinSim {
         self.snapshot_buf.clone()
     }
 
+    /// Requested load followed by the optional isolated portion. Each
+    /// record contains five query axes, two encoded stages, peak air and
+    /// width in tenths F, then peak load in Btu/h. Empty on refusal.
+    #[must_use]
+    pub fn walkin_screen(&self) -> Vec<f64> {
+        let mut detail = Vec::with_capacity(20);
+        let cold = &self.cold.last;
+        for wave in cold.requested.iter().chain(cold.portion.iter().map(|p| &p.wave)) {
+            detail.extend(wave.query.map(|x| x as f64));
+            detail.extend(wave.stages.map(|s| s.encode() as f64));
+            detail.extend([wave.peak_air_decidegf as f64, wave.half_widths[0] as f64,
+                wave.peak_load_btu_hr as f64]);
+        }
+        detail
+    }
+
     /// Flat 10-cell porous depth profiles (116 floats):
     /// - `[0..10]` stove steak T [°C] (0 = sear face, 5 = core, 9 = top)
     /// - `[10..20]` stove steak dry-basis moisture X_w
@@ -641,15 +657,22 @@ impl KitchenTwinSim {
         out[92] = c.evap_glide_k;
         out[93] = if c.is_supercritical_co2 { 1.0 } else { 0.0 };
         out[94] = c.fldt_stub_avg_btu_hr;
-        out[95] = c.surrogate_peak_air_f;
-        out[96] = c.surrogate_peak_air_hw_f;
-        out[97] = c.surrogate_stage1_min;
-        out[98] = c.surrogate_peak_load_btu_hr;
-        out[99] = if c.surrogate_out_of_domain { 1.0 } else { 0.0 };
-        out[100] = c.opt_pan_depth_in;
-        out[101] = f64::from(c.opt_t1_waves);
-        out[102] = f64::from(c.opt_t0_waves);
-        out[103] = c.opt_peak_air_ub_f;
+        // Retain the 128-value snapshot. The former day assignments stay
+        // empty. The full conditional query travels in walkin_screen().
+        out[95..=103].fill(-1.0);
+        out[99] = 1.0;
+        out[101..=102].fill(0.0);
+        if let Some(wave) = &c.requested {
+            out[95] = wave.peak_air_decidegf as f64 / 10.0;
+            out[96] = wave.half_widths[0] as f64 / 10.0;
+            out[97] = wave.stages[0].encode() as f64;
+            out[98] = wave.peak_load_btu_hr as f64;
+            out[99] = 0.0;
+        }
+        if let Some(portion) = &c.portion {
+            out[100] = portion.wave.query[1] as f64 / 10.0;
+            out[103] = portion.wave.peak_upper_decidegf() as f64 / 10.0;
+        }
         out[104] = c.carrier_food_c;
         out[105] = c.carrier_headspace_rh;
         out[106] = c.carrier_crust_moisture_w;
@@ -811,10 +834,18 @@ mod tests {
         assert!(c[88] > 1.5 && c[88] < c[89], "R-448A COP {} must be in (1.5, Carnot {})", c[88], c[89]);
         assert!(c[92] > 4.5 && c[92] < 7.5, "R-448A zeotropic glide expected ~6 K, got {}", c[92]);
         assert!(c[84] > 200.0, "Gosney-Olama door infiltration must be > 200 W, got {}", c[84]);
-        // Q32 conformal optimizer solves the 25-pan Stage-1 BTU Wall below 41 F!
+        assert!(c[85] > 500.0, "25 hot 65 C hotel pans must reject > 500 W into the walk-in, got {}", c[85]);
+        // Only the isolated portion has a second observed interval.
         assert!(c[95] > 41.0, "Naive 25x4in load must breach 41 F box air, got {} F", c[95]);
-        assert!(c[103] <= 41.0, "Q32 certified optimizer upper bound must stay <= 41 F, got {} F", c[103]);
-        assert_eq!(c[100], 2.0, "Q32 optimizer should select 2.0 in shallow hotel pans");
+        assert!((36.0..=41.0).contains(&c[103]), "single portion peak plus width {}", c[103]);
+        assert_eq!(c[100], 2.0, "one portion in shallow hotel pans");
+        assert_eq!(&c[101..103], &[0.0, 0.0]);
+        let screen = sim.walkin_screen();
+        assert_eq!(screen.len(), 20);
+        assert_eq!(&screen[..5], &[25.0, 40.0, 1490.0, 7.0, 12000.0]);
+        assert!(screen[6] < 0.0 && screen[16] > 0.0);
+        assert_eq!(&screen[12..15], &screen[2..5]);
+        assert_eq!(c[103], (screen[17] + screen[18]) / 10.0);
 
         // Switch to R-744 (CO2) at hot 38 C kitchen ambient -> transcritical gas-cooler!
         sim.set_cold_config(25, 4.0, 38.0, 0.55, 0.12, true, 2, 0.0, 0.35, 22.0, 4.5, false, false);
@@ -822,6 +853,19 @@ mod tests {
         let c_co2 = sim.snapshot();
         assert_eq!(c_co2[93], 1.0, "R-744 at 38 C ambient must operate in transcritical gas-cooler mode");
         assert!(c_co2[84] < c[84] * 0.4, "Vinyl strip curtain must cut Gosney-Olama infiltration > 60%");
+
+        sim.set_cold_config(6, 2.0, 29.0, 0.55, 0.12, false, 0, 0.0, 0.0, 22.0, 4.5, true, true);
+        assert!(sim.walkin_screen()[6] > 0.0);
+        sim.set_cold_config(25, 4.0, 29.0, 0.55, 0.12, false, 0, 0.0, 0.0, 22.0, 4.5, true, false);
+        assert!(sim.walkin_screen()[6] < 0.0);
+        sim.cold.screen_at("2027-11-25T00:00:00Z");
+        sim.pack_snapshot();
+        assert!(sim.walkin_screen().is_empty());
+        let expired = sim.snapshot();
+        assert_eq!(expired[99], 1.0);
+        assert!(expired[97] < 0.0 && expired[103] < 0.0);
+        sim.set_cold_config(35, 4.0, 29.0, 0.55, 0.12, false, 0, 0.0, 0.0, 22.0, 4.5, true, false);
+        assert!(sim.walkin_screen().is_empty());
     }
 
     #[test]

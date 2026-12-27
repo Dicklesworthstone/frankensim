@@ -1,4 +1,4 @@
-import { EQUIPMENT_CATALOG, type ExemplarSlug, type KitchenBlueprint } from "./KitchenSpecs.ts";
+import { canSwapFuel, EQUIPMENT_CATALOG, type ExemplarSlug, type KitchenBlueprint } from "./KitchenSpecs.ts";
 import { type CanonicalParamKey } from "./ParamBus.ts";
 import { type WasmPhysicsModuleLike } from "./ReplaySchema.ts";
 import { RUSH_TICKS, STUDIO_DT_SEC } from "./TickScheduler.ts";
@@ -206,12 +206,7 @@ function summarizeBlueprintLoads(bp: KitchenBlueprint): {
     const kw = spec.rated_power_w / 1000;
     if (spec.category === "hot_cooking") {
       totalHotKw += kw;
-      const isSwappable =
-        fx.archetype_id.includes("RANGE") ||
-        fx.archetype_id.includes("EURO-ISLAND") ||
-        fx.archetype_id.includes("GRIDDLE") ||
-        fx.archetype_id.includes("CHARBROILER");
-      if (isSwappable) {
+      if (canSwapFuel(fx.archetype_id)) {
         swappableHotKw += kw;
       }
     } else if (spec.category === "cold_storage") {

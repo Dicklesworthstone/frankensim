@@ -15,6 +15,8 @@
 
 import * as THREE from "three";
 import { createInitialOvenState, stepOvenKernel, type OvenConfig, type OvenState } from "../sim/physicsKernels";
+import { loadKitchenPhysics } from "../sim/wasmBridge";
+import { WasmOvenDriver } from "../sim/wasmLiveDrivers";
 import { bindCanvasResize, createScrollSafeOrbit, createStudioRenderer, drawStripChart, getSoftParticleTexture, glOf, observeInView, shaderGate } from "./kit";
 import { buildFixture, type Ext, type Model, type Piece } from "./models/all";
 import { palette, perforation } from "./models/materials";
@@ -393,6 +395,8 @@ export function mountOvenLab(root: HTMLElement): void {
     initialMassG: 850,
   };
   let state: OvenState = createInitialOvenState(cfg);
+  let wasmDriver: WasmOvenDriver | null = null;
+  root.dataset.engine = "ts-fallback";
   const histCrust: number[] = [];
   const histCore: number[] = [];
   const HIST_MAX = 90;
@@ -404,19 +408,46 @@ export function mountOvenLab(root: HTMLElement): void {
       histCore.shift();
     }
   }
+  function stepOven(dtS: number): void {
+    if (wasmDriver) {
+      wasmDriver.step(dtS, cfg, state);
+    } else {
+      stepOvenKernel(state, cfg, dtS);
+    }
+  }
   function startBake(prewarmS: number): void {
-    state = createInitialOvenState(cfg);
+    if (wasmDriver) {
+      wasmDriver.syncConfig(cfg, true);
+      wasmDriver.readInto(state);
+    } else {
+      state = createInitialOvenState(cfg);
+    }
     histCrust.length = 0;
     histCore.length = 0;
     record();
     // The same spacing as the live chart's points, so the strip's time axis is uniform.
     const steps = Math.round(prewarmS / CHART_DT_S);
     for (let s = 0; s < steps; s += 1) {
-      stepOvenKernel(state, cfg, CHART_DT_S);
+      stepOven(CHART_DT_S);
       record();
     }
   }
   startBake(PREWARM_S);
+  void loadKitchenPhysics().then(
+    (runtime) => {
+      try {
+        const driver = new WasmOvenDriver(runtime, cfg);
+        const elapsed = Math.min(state.time_s, BAKE_END_S);
+        wasmDriver = driver;
+        root.dataset.engine = "rust-wasm";
+        startBake(elapsed);
+        syncOvenUI();
+      } catch {
+        // Keep the deterministic TypeScript kernel if WASM fails to instantiate.
+      }
+    },
+    () => undefined,
+  );
 
   // DOM bindings
   const tempIn = root.querySelector<HTMLInputElement>("[data-oven-temp]");
@@ -536,7 +567,7 @@ export function mountOvenLab(root: HTMLElement): void {
     if (!inView || document.hidden) return;
     tAnim += dt;
 
-    if (state.time_s < BAKE_END_S) stepOvenKernel(state, cfg, Math.min(dt * SIM_RATE, BAKE_END_S - state.time_s + 1e-6));
+    if (state.time_s < BAKE_END_S) stepOven(Math.min(dt * SIM_RATE, BAKE_END_S - state.time_s + 1e-6));
     chartAccum += dt;
     if (chartAccum >= CHART_EVERY_S) {
       chartAccum = 0;
@@ -577,7 +608,7 @@ export function mountOvenLab(root: HTMLElement): void {
       jump: (s: number) => {
         const n = Math.max(1, Math.round(s / 10));
         for (let i = 0; i < n; i += 1) {
-          stepOvenKernel(state, cfg, Math.min(10, Math.max(0, BAKE_END_S - state.time_s)) || 1e-9);
+          stepOven(Math.min(10, Math.max(0, BAKE_END_S - state.time_s)) || 1e-9);
           record();
         }
         syncOvenUI();

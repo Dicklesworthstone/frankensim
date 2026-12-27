@@ -3,7 +3,10 @@ import "@fontsource-variable/jetbrains-mono";
 import "./styles/main.css";
 
 import { EXEMPLARS, computeKitchenTelemetry, type ExemplarId } from "./sim/exemplars";
-import { loadKitchenWasmRuntime, type KitchenWasmRuntime } from "./sim/wasmBridge";
+import { loadKitchenBilling, loadKitchenPhysics, loadKitchenWasmRuntime, type KitchenPhysicsRuntime, type KitchenWasmRuntime, type WasmStudioKitchenKernel } from "./sim/wasmBridge";
+import { evaluateFleetRowWithWasm } from "./sim/wasmLiveDrivers";
+import { initFleetBills } from "./sim/fleetBills";
+import { initPanStudy } from "./sim/panStudy";
 import { BRIGADE_PIECES, mountBrigadeStage } from "./three/brigadeStage";
 import { coldPieces, mountColdChainLab } from "./three/coldChainLab";
 import { EQUIPMENT_PIECES, mountEquipmentTurntable } from "./three/equipmentTurntable";
@@ -118,12 +121,17 @@ function initReveal(): void {
   for (const el of items) io.observe(el);
 }
 
-function initFleetMatrix(hero: HeroController | null): void {
+function initFleetMatrix(
+  hero: HeroController | null,
+  wasmReadyPromise: Promise<KitchenPhysicsRuntime>,
+): void {
   const tbody = document.querySelector<HTMLElement>("[data-fleet-body]");
   const scenarioBtns = Array.from(document.querySelectorAll<HTMLButtonElement>("[data-fleet-scenario]"));
   if (!tbody) return;
 
   let scenario: FleetScenario = "gas";
+  let studioKernel: WasmStudioKitchenKernel | null = null;
+  tbody.dataset.engine = "ts-fallback";
 
   const renderRows = () => {
     const elecPct = scenario === "electric" ? 100 : 15;
@@ -132,7 +140,9 @@ function initFleetMatrix(hero: HeroController | null): void {
 
     tbody.innerHTML = "";
     for (const spec of EXEMPLARS) {
-      const m = computeKitchenTelemetry(spec, spec.nominalOrdersPerHr * loadMult, elecPct, ambC);
+      const m = studioKernel
+        ? evaluateFleetRowWithWasm(studioKernel, spec, loadMult, elecPct, ambC)
+        : computeKitchenTelemetry(spec, spec.nominalOrdersPerHr * loadMult, elecPct, ambC);
       const amps = spec.electricalService.split(" ")[0] ?? spec.electricalService;
       const tr = document.createElement("tr");
       // data-label names each cell for the phone layout, where every kitchen becomes a card.
@@ -166,6 +176,19 @@ function initFleetMatrix(hero: HeroController | null): void {
     });
   }
   renderRows();
+
+  void wasmReadyPromise.then(
+    (runtime) => {
+      try {
+        studioKernel = runtime.createStudioKernel();
+        tbody.dataset.engine = "rust-wasm";
+        renderRows();
+      } catch {
+        // Keep the deterministic TypeScript fleet telemetry fallback if WASM fails.
+      }
+    },
+    () => undefined,
+  );
 }
 
 function initRangeTrackFills(): void {
@@ -293,9 +316,26 @@ function bootstrap(): void {
   // paper in the stove's: both start on another thread now too.
   prefetchFoodTexels();
 
+  // Keep the combined API for the console. Each panel waits only for the
+  // module it actually calls, so a missing bundle cannot disable its sibling.
+  const wasmPromise = loadKitchenWasmRuntime();
+  void wasmPromise.then(
+    (runtime) => {
+      if (window.__KITCHEN_LAB__) window.__KITCHEN_LAB__.wasm = runtime;
+      document.documentElement.dataset.frankensimWasm = "ready";
+      document.documentElement.dataset.frankensimMatdbDigest = runtime.matdbCatalogDigest;
+    },
+    () => {
+      document.documentElement.dataset.frankensimWasm = "unavailable";
+    },
+  );
+
   const heroRoot = document.getElementById("hero");
   const hero = heroRoot ? tryMount("hero", () => mountHeroKitchen(heroRoot)) : null;
-  initFleetMatrix(hero);
+  initFleetMatrix(hero, loadKitchenPhysics());
+  initFleetBills(loadKitchenBilling());
+  const study = document.getElementById("pan-study");
+  if (study) initPanStudy(study);
 
   const mountedChapters: string[] = hero ? ["hero"] : [];
   /** A chapter to mount: `done` once asked for, `ran` once its mount has run; `pieces` what it builds (see below). */
@@ -434,27 +474,6 @@ function bootstrap(): void {
     for (const entry of pendingMounts) if (entry.pieces) aheadObserver.observe(entry.el);
   });
 
-  // The figures run the TypeScript models in src/sim/ ("Under the hood" says so); nothing on the page calls the
-  // compiled engines yet. Load them, about 1.6 MB compressed, only when something reads `wasmReady`.
-  let wasmReady: Promise<KitchenWasmRuntime> | null = null;
-  const loadWasmOnce = (): Promise<KitchenWasmRuntime> => {
-    if (wasmReady) return wasmReady;
-    const loading = loadKitchenWasmRuntime();
-    wasmReady = loading;
-    void loading.then(
-      (runtime) => {
-        if (window.__KITCHEN_LAB__) {
-          window.__KITCHEN_LAB__.wasm = runtime;
-        }
-        document.documentElement.dataset.frankensimWasm = "ready";
-        document.documentElement.dataset.frankensimMatdbDigest = runtime.matdbCatalogDigest;
-      },
-      () => {
-        document.documentElement.dataset.frankensimWasm = "unavailable";
-      },
-    );
-    return loading;
-  };
   window.__KITCHEN_LAB__ = {
     hero,
     mountedChapters,
@@ -465,7 +484,7 @@ function bootstrap(): void {
       }
     },
     get wasmReady() {
-      return loadWasmOnce();
+      return wasmPromise;
     },
     wasm: null,
   };

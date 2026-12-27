@@ -200,20 +200,13 @@ function buildFixtureMesh(
     readonly archetype_id: string;
     readonly category: string;
     readonly display_name: string;
-    readonly width_m: number;
-    readonly depth_m: number;
-    readonly height_m: number;
-    readonly work_surface_m: number;
-    readonly door_swing_deg: number;
     readonly source_citation: string;
   },
   palette: KitchenMaterialPalette,
   trackGeo: <T extends THREE.BufferGeometry>(g: T) => T,
   trackMat: <T extends THREE.Material>(m: T) => T,
 ): FixtureRuntimeRig {
-  const w = spec.width_m;
-  const d = spec.depth_m;
-  const h = spec.height_m;
+  const [w, d, h] = placement.local_extents_m;
 
   const group = new THREE.Group();
   group.name = `FIXTURE_${placement.fixture_id}`;
@@ -224,11 +217,13 @@ function buildFixtureMesh(
     displayName: spec.display_name,
   };
 
-  // Fixture local origin sits at corner (x_m, y_m, z_m) in Z-up -> (x_m, z_m, -y_m) in Y-up.
-  // Interior local geometry extends in +X [0..w], +Y [0..h], -Z [0..-d].
-  const [gx, gy, gz] = blenderZUpToWebglYUp([placement.x_m, placement.y_m, placement.z_m]);
-  group.position.set(gx, gy, gz);
-  group.rotation.y = placement.yaw_rad;
+  // The procedural meshes face local y = depth, the Blender assets face
+  // y = 0. Turn around the footprint centre before applying the scene pose.
+  const c = Math.cos(placement.yaw_rad), s = Math.sin(placement.yaw_rad);
+  group.position.set(...blenderZUpToWebglYUp([
+    placement.x_m + c * w - s * d, placement.y_m + s * w + c * d, placement.z_m,
+  ]));
+  group.rotation.y = placement.yaw_rad + Math.PI;
   const baseLocalPos = group.position.clone();
 
   const thermalTargets: THREE.Mesh[] = [];
@@ -336,7 +331,6 @@ function buildFixtureMesh(
     doorPivot.name = `${placement.fixture_id}_WalkInDoor`;
     doorPivot.position.set(w * 0.5 - 0.457, 0, -d - 0.01);
     doorHingeAxis = "y";
-    doorSign = -1;
 
     const leafGeo = trackGeo(new THREE.BoxGeometry(0.914, 1.981, 0.085));
     const leaf = registerMesh(new THREE.Mesh(leafGeo, palette.stainlessDoor), true);
@@ -522,7 +516,6 @@ function buildFixtureMesh(
     doorPivot.name = `${placement.fixture_id}_${id.includes("COMBI") ? "CombiDoor" : "ReachInDoor"}`;
     doorPivot.position.set(0.03, 0, -d - 0.01);
     doorHingeAxis = "y";
-    doorSign = -1;
 
     const dLeafGeo = trackGeo(new THREE.BoxGeometry(w - 0.06, h * 0.78, 0.05));
     const dLeafMat = id.includes("COMBI") ? palette.glassOven : palette.stainlessDoor;
@@ -577,7 +570,7 @@ function buildFixtureMesh(
       foamMesh.position.set(w * 0.5, 0.92, -d * 0.5);
       group.add(foamMesh);
     }
-  } else if (id.includes("SPEED-RACK")) {
+  } else if (id.includes("SPEEDRACK")) {
     // 20-Tier End-Load Mobile Aluminum Sheet-Pan Speed Rack (20.5" x 26" x 69")
     const postGeo = trackGeo(new THREE.BoxGeometry(0.032, h - 0.12, 0.032));
     const corners: readonly [number, number][] = [
@@ -597,14 +590,7 @@ function buildFixtureMesh(
       pan.position.set(w * 0.5, 0.24 + tier * 0.18, -d * 0.5);
       group.add(pan);
     }
-  } else if (id.includes("HEAT-LAMP-PASS")) {
-    // 60 in Heated Expo Pass with overhead amber IR strip warmer
-    addLegs(0.86);
-    const deckGeo = trackGeo(new THREE.BoxGeometry(w, 0.05, d));
-    const deck = registerMesh(new THREE.Mesh(deckGeo, palette.stainless304), true);
-    deck.position.set(w * 0.5, 0.89, -d * 0.5);
-    group.add(deck);
-
+  } else if (id.includes("HEATLAMP")) {
     const lampMat = trackMat(
       new THREE.MeshStandardMaterial({
         color: 0xffa04a,
@@ -613,34 +599,34 @@ function buildFixtureMesh(
         roughness: 0.2,
       }),
     );
-    const lampGeo = trackGeo(new THREE.BoxGeometry(w * 0.9, 0.07, 0.14));
+    const lampGeo = trackGeo(new THREE.BoxGeometry(w, h, d));
     const lamp = registerMesh(new THREE.Mesh(lampGeo, lampMat), true);
-    lamp.position.set(w * 0.5, 1.42, -d * 0.5);
+    lamp.position.set(w * 0.5, h * 0.5, -d * 0.5);
     group.add(lamp);
   } else {
-    // Prep Tables, Refrigerated Makelines, 3-Compartment Sink, Door-Type Dishmachine
-    addLegs(id.includes("SANDWICH") || id.includes("DISH") ? 0.12 : 0.86);
-    const topY = id.includes("SANDWICH") || id.includes("DISH") ? h * 0.5 : 0.89;
-    const topH = id.includes("SANDWICH") || id.includes("DISH") ? h - 0.12 : 0.05;
+    // Smallwares have their own elevation, even when set on a counter.
+    const table = id.includes("PREPTABLE");
+    const topH = table ? 0.05 : placement.feature_tag === "rotary_slicer" ? 0.08 : h;
+    if (table) addLegs(h - topH);
+    const topY = table ? h - topH / 2 : topH / 2;
     const bodyGeo = trackGeo(new THREE.BoxGeometry(w, topH, d));
     const body = registerMesh(new THREE.Mesh(bodyGeo, palette.stainless304), true);
     body.position.set(w * 0.5, topY, -d * 0.5);
     group.add(body);
 
-    if (id.includes("PREP-TABLE") || id.includes("SANDWICH")) {
+    if (table || id.includes("MAKELINE")) {
       const boardGeo = trackGeo(new THREE.BoxGeometry(w * 0.86, 0.022, 0.28));
       const board = registerMesh(new THREE.Mesh(boardGeo, palette.hdpeBoard), false);
       board.position.set(w * 0.5, 0.925, -d + 0.16);
       group.add(board);
     }
 
-    if (id.includes("SANDWICH")) {
-      // Articulated undercounter refrigerated makeline cabinet door (matches door_swing_deg: 115)
+    if (id.includes("MAKELINE")) {
+      // Articulated undercounter refrigerated makeline cabinet door.
       doorPivot = new THREE.Group();
       doorPivot.name = `${placement.fixture_id}_ReachInDoor`;
       doorPivot.position.set(0.06, 0, -d - 0.01);
       doorHingeAxis = "y";
-      doorSign = -1;
       const mLeafW = Math.min(w * 0.44, 0.68);
       const mLeafH = 0.66;
       const mLeafGeo = trackGeo(new THREE.BoxGeometry(mLeafW, mLeafH, 0.04));
@@ -652,20 +638,16 @@ function buildFixtureMesh(
 
     // Optional reciprocating rotary deli slicer carriage
     if (placement.feature_tag === "rotary_slicer") {
-      const baseSlicerGeo = trackGeo(new THREE.BoxGeometry(0.42, 0.08, 0.34));
-      const baseSlicer = registerMesh(new THREE.Mesh(baseSlicerGeo, palette.stainlessDark), false);
-      baseSlicer.position.set(w * 0.72, 0.954, -d * 0.42);
-      group.add(baseSlicer);
 
       const bladeGeo = trackGeo(new THREE.CylinderGeometry(0.14, 0.14, 0.012, 20));
       const blade = registerMesh(new THREE.Mesh(bladeGeo, palette.stainlessDoor), false);
       blade.rotation.z = Math.PI * 0.35;
-      blade.position.set(w * 0.72, 1.07, -d * 0.42);
+      blade.position.set(w * 0.5, h * 0.55, -d * 0.42);
       group.add(blade);
 
       slicerCarriage = new THREE.Group();
       slicerCarriage.name = `${placement.fixture_id}_RotarySlicerCarriage`;
-      slicerCarriage.position.set(w * 0.72, 1.04, -d * 0.55);
+      slicerCarriage.position.set(w * 0.5, h * 0.5, -d * 0.55);
       const trayGeo = trackGeo(new THREE.BoxGeometry(0.18, 0.12, 0.16));
       const tray = registerMesh(new THREE.Mesh(trayGeo, palette.aluminumSheet), false);
       slicerCarriage.add(tray);

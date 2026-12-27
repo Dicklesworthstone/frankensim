@@ -8,6 +8,12 @@ a measured reference. The KQ3 surge receipt was computed, but from a fixture wri
 (`canonical_tuesday_surge_fixture`) whose "held-out day" and site are invented; it is not an observation of
 a kitchen.
 
+The two `frontier_3d_refusal_bands` files (withdrawn 2026-12-21) say `refusal-band-calibrated`, but their numbers
+were typed into `kitchen_wave4_portability.rs` and their host is `PENDING_CENTRAL_RCH_MEASUREMENT`. The command
+`kitchen-wave4 refusal-bands` now runs the 3-D porous slab sweep and reads the edge from its output. It prints
+"not calibrated" for the microwave cavity, because that sweep assumes its edge (`L_edge / D_p` = 4.0) instead of
+finding it.
+
 They are kept here, byte for byte, so the history is easy to read. Nothing reads this folder. With them
 gone from `data/kitchens/grades/`, `data/kitchens/wave2b/grades/` and `data/kitchens/wave2c/`, a family is
 ungraded until `kitchengrade` runs its model against a published measured reference and writes the sealed
@@ -45,6 +51,8 @@ says it must not be applied until a real build-host run. They stay where they ar
 | `grades/conveyor-and-popup-toasters/receipt.jsonl` | conveyor-and-popup-toasters | 1 | placeholder host wave1-oracle-verification-host |
 | `grades/dish-pit-booster-heater-and-warewasher-load/receipt.jsonl` | dish-pit-booster-heater-and-warewasher-load | 1 | placeholder host wave1-oracle-verification-host |
 | `grades/electric-and-induction-ranges/receipt.jsonl` | electric-and-induction-ranges | 1 | placeholder host wave1-oracle-verification-host |
+| `grades/frontier_3d_refusal_bands.json` | frontier-3d-refusal-km1-2-porous, frontier-3d-refusal-km3-2-cavity-maxwell | 157 | typed numbers, no sweep behind them |
+| `grades/frontier_3d_refusal_bands.jsonl` | frontier-3d-refusal-km1-2-porous, frontier-3d-refusal-km3-2-cavity-maxwell | 2 | typed numbers, placeholder host PENDING_CENTRAL_RCH_MEASUREMENT |
 | `grades/frying-pans-and-searing/receipt.jsonl` | frying-pans-and-searing | 1 | placeholder host wave2a-oracle-verification-host |
 | `grades/gas-ranges-and-woks/receipt.jsonl` | gas-ranges-and-woks | 1 | placeholder host wave1-oracle-verification-host |
 | `grades/griddles-charbroilers-and-salamanders/receipt.jsonl` | griddles-charbroilers-and-salamanders | 1 | placeholder host wave2a-oracle-verification-host |

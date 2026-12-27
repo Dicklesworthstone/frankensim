@@ -12,7 +12,7 @@ import * as THREE from "three";
 import { DOOR, KIT, MENUS, RANGE_BURNERS, RANGE_PLACES, SLOTS, TABLE_SPOTS, clockOf, kitOf, madeIt, menuDishes, type Kit, type Morning, type Station } from "../sim/cateringMorning";
 import { BUYS, buyKey, limitKey, planKey, type Buy, type KitSettings } from "../sim/buyOne";
 import type { KitAsk, KitDone } from "../sim/kitRuns.worker";
-import { bindCanvasResize, clipFitter, createScrollSafeOrbit, createStudioRenderer, observeInView, shaderGate } from "./kit";
+import { bindCanvasResize, clipFitter, createScrollSafeOrbit, observeInView, shaderGate, viewGl } from "./kit";
 import { CARRIER, CARRIER_COLS, CARRIER_X0, CUTOFF, END_HOLD_S, LINE_Z, MorningKitchen, OVEN, RANGE, ROLL_MIN, SEC_PER_MIN, SLOT_COLOR, TABLE, TABLE_Z, fmtLate, kitchenPieces, ovenX, ovenX0, pauseBadgeMaterial, rangeSideX, rangeX0, softPadTexture, type CookSpec, type KitchenMoment } from "./morningKitchen";
 import type { Piece } from "./models/all";
 import { studioEnvironment, studioLights } from "./models/stage";
@@ -128,16 +128,14 @@ export function mountKitLab(root: HTMLElement): void {
   const stageEl = root.querySelector<HTMLElement>("[data-kit-stage]");
   const canvas = root.querySelector<HTMLCanvasElement>("[data-kit-canvas]");
   if (!stageEl || !canvas) return;
-  const maybeRenderer = createStudioRenderer(canvas, false);
-  if (!maybeRenderer) return;
-  const renderer = maybeRenderer;
-  renderer.toneMappingExposure = 1.0;
+  const renderer = viewGl(canvas, { alpha: false, exposure: 1.0 });
+  if (!renderer) stageEl.hidden = true;
   const phone = window.matchMedia("(max-width: 720px)").matches;
 
   const scene = new THREE.Scene();
   scene.background = backdrop();
   scene.fog = new THREE.Fog(0x151510, 8, 16);
-  scene.environment = studioEnvironment(renderer);
+  if (renderer) scene.environment = studioEnvironment(renderer);
   scene.environmentIntensity = 0.6;
   const lights = studioLights(scene, new THREE.Vector3(-0.6, 0.9, 0.1), 5.2, phone ? 1024 : 2048);
   lights.key.position.set(-1.4, 6.4, 4.6);
@@ -152,9 +150,11 @@ export function mountKitLab(root: HTMLElement): void {
   floor.position.set(-0.5, 0, 0.2);
   scene.add(floor);
 
-  const kitchen = new MorningKitchen(COOKS, ROOM);
-  kitchen.rollOut = true;
-  scene.add(kitchen.group);
+  const kitchen = renderer && new MorningKitchen(COOKS, ROOM);
+  if (kitchen) {
+    kitchen.rollOut = true;
+    scene.add(kitchen.group);
+  }
 
   /* The floor in front of each station: red while every place at that station is taken. */
   const padTex = softPadTexture();
@@ -175,7 +175,7 @@ export function mountKitLab(root: HTMLElement): void {
 
   /* A cook free while work waits for a station with no room: a pause badge over their head. */
   const badgeMat = pauseBadgeMaterial(AMBER);
-  const badges = kitchen.cooks.map(() => {
+  const badges = (kitchen?.cooks ?? []).map(() => {
     const b = new THREE.Sprite(badgeMat);
     b.scale.setScalar(0.26);
     b.renderOrder = 5;
@@ -260,19 +260,21 @@ export function mountKitLab(root: HTMLElement): void {
     controls.target.copy(TARGET);
     controls.update();
   };
-  const gate = shaderGate(renderer, camera);
-  bindCanvasResize(stageEl, renderer, camera, gate);
-  frame();
-  new ResizeObserver(() => {
-    const w = stageEl.clientWidth;
-    const h = stageEl.clientHeight;
-    if (w === fitW && h === fitH && (hudEl ? hudEl.offsetTop + hudEl.offsetHeight : 0) <= hudMax) return;
+  const gate = renderer && shaderGate(renderer, camera);
+  if (renderer && gate) {
+    bindCanvasResize(stageEl, renderer, camera, gate);
     frame();
-  }).observe(stageEl);
-  if (hudEl)
     new ResizeObserver(() => {
-      if (hudEl.offsetTop + hudEl.offsetHeight > hudMax) frame();
-    }).observe(hudEl);
+      const w = stageEl.clientWidth;
+      const h = stageEl.clientHeight;
+      if (w === fitW && h === fitH && (hudEl ? hudEl.offsetTop + hudEl.offsetHeight : 0) <= hudMax) return;
+      frame();
+    }).observe(stageEl);
+    if (hudEl)
+      new ResizeObserver(() => {
+        if (hudEl.offsetTop + hudEl.offsetHeight > hudMax) frame();
+      }).observe(hudEl);
+  }
 
   /* ---------------------------------------------------------------------------------------------------------- */
   /* The page.                                                                                                   */
@@ -429,7 +431,8 @@ export function mountKitLab(root: HTMLElement): void {
     svg += `<line class="van" x1="${xOf(DOOR)}" x2="${xOf(DOOR)}" y1="${y0 - 8}" y2="${axisY}"/><text class="vanl${vanR ? " r" : ""}" x="${xOf(DOOR) + (vanR ? -4 : 4)}" y="${y0 - 9}">Van due 10:30</text>`;
     if (m && m.late > 0.5) svg += `<line class="van late" x1="${xOf(m.depart)}" x2="${xOf(m.depart)}" y1="${y0 - 8}" y2="${axisY}"/><text class="vanl late" x="${xOf(m.depart) + 4}" y="${y0 - 9}">${m.finished ? `Leaves ${clockOf(m.depart)}` : "Still waiting"}</text>`;
     if (stale) svg += `<text class="planning" x="${((X0 + X1) / 2).toFixed(1)}" y="${(y0 + axisY) / 2 + 4}">Planning…</text>`;
-    svg += `<line class="cur" x1="${X0}" x2="${X0}" y1="${y0 - 6}" y2="${axisY + 2}"/></svg>`;
+    if (kitchen) svg += `<line class="cur" x1="${X0}" x2="${X0}" y1="${y0 - 6}" y2="${axisY + 2}"/>`;
+    svg += "</svg>";
     chartEl.innerHTML = svg;
     cursor = chartEl.querySelector<SVGLineElement>(".cur");
   }
@@ -673,8 +676,10 @@ export function mountKitLab(root: HTMLElement): void {
       // On past the last work, and past the van until its carriers are out of the door.
       endMin = Math.max(DOOR + 6, last + 6, m.depart + ROLL_MIN + 2);
       fill = fillOf(m, endMin);
-      kitchen.setKit(kitOf(m.settings));
-      loopS = kitchen.plan(m, m.settings.cooks, endMin, endMin * SEC_PER_MIN + END_HOLD_S);
+      if (kitchen) {
+        kitchen.setKit(kitOf(m.settings));
+        loopS = kitchen.plan(m, m.settings.cooks, endMin, endMin * SEC_PER_MIN + END_HOLD_S);
+      }
       tMin = frac * endMin;
       loopT = tMin * SEC_PER_MIN;
     }
@@ -752,6 +757,7 @@ export function mountKitLab(root: HTMLElement): void {
 
   /** The pads and badges at minute t, `dt` seconds after the last frame. */
   function showMarks(t: number, dt: number): void {
+    if (!kitchen) return;
     const m = shown?.m ?? null;
     const k = Math.floor(t);
     const kit = m ? kitOf(m.settings) : KIT;
@@ -790,6 +796,7 @@ export function mountKitLab(root: HTMLElement): void {
       else renderLadder();
     }).observe(el);
   }
+  if (!renderer || !gate || !kitchen) return;
   for (const k of kitchen.cooks) void k.st.ready.then(() => void gate.refresh(scene));
 
   let inView = false;
@@ -799,7 +806,7 @@ export function mountKitLab(root: HTMLElement): void {
   let frozen: number | null = null;
   let last = performance.now();
   const fitClip = clipFitter(camera, scene, 0.05);
-  function animate(now: number): void {
+  const animate = (now: number): void => {
     requestAnimationFrame(animate);
     const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
     last = now;
@@ -819,7 +826,7 @@ export function mountKitLab(root: HTMLElement): void {
     controls.update();
     fitClip();
     renderer.render(scene, camera);
-  }
+  };
   requestAnimationFrame(animate);
   void gate.refresh(scene);
 

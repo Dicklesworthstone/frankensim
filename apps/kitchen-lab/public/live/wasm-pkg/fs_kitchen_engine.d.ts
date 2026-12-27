@@ -95,6 +95,12 @@ export class KitchenTwinSim {
      */
     trigger_deglaze(ml: number): void;
     trigger_knife_cut(): void;
+    /**
+     * Requested load followed by the optional isolated portion. Each
+     * record contains five query axes, two encoded stages, peak air and
+     * width in tenths F, then peak load in Btu/h. Empty on refusal.
+     */
+    walkin_screen(): Float64Array;
 }
 
 /**
@@ -108,7 +114,8 @@ export class StudioKitchenKernel {
      */
     engine_info(): string;
     /**
-     * Return the current 56-field flat `Float64Array` telemetry vector.
+     * Return the current telemetry. Schema 3 appends four walk-in inputs
+     * to the original 56 fields. The evaluated pan count remains at 45.
      */
     evaluate_snapshot(): Float64Array;
     /**
@@ -193,17 +200,18 @@ export interface InitOutput {
     readonly kitchentwinsim_step_frame: (a: number, b: number) => number;
     readonly kitchentwinsim_trigger_deglaze: (a: number, b: number) => void;
     readonly kitchentwinsim_trigger_knife_cut: (a: number) => void;
+    readonly kitchentwinsim_walkin_screen: (a: number) => [number, number];
     readonly studiokitchenkernel_engine_info: (a: number) => [number, number];
     readonly studiokitchenkernel_evaluate_snapshot: (a: number) => [number, number];
-    readonly studiokitchenkernel_evaluate_whatif: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number];
+    readonly studiokitchenkernel_evaluate_whatif: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number, number, number];
     readonly studiokitchenkernel_fallback_mask: (a: number) => number;
     readonly studiokitchenkernel_matdb_catalog_digest: (a: number) => [number, number];
     readonly studiokitchenkernel_new: () => number;
     readonly studiokitchenkernel_render_audio_block: (a: number, b: number) => [number, number];
     readonly studiokitchenkernel_reset: (a: number) => void;
     readonly studiokitchenkernel_schema_version: (a: number) => number;
-    readonly studiokitchenkernel_set_kitchen_spec: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => void;
-    readonly studiokitchenkernel_set_params: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => void;
+    readonly studiokitchenkernel_set_kitchen_spec: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number) => [number, number];
+    readonly studiokitchenkernel_set_params: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number, j: number, k: number, l: number, m: number) => [number, number];
     readonly studiokitchenkernel_state_digest_hex: (a: number) => [number, number];
     readonly studiokitchenkernel_step: (a: number, b: number) => number;
     readonly wasm_init: () => void;
@@ -211,6 +219,7 @@ export interface InitOutput {
     readonly __wbindgen_free: (a: number, b: number, c: number) => void;
     readonly __wbindgen_malloc: (a: number, b: number) => number;
     readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;
+    readonly __externref_table_dealloc: (a: number) => void;
     readonly __wbindgen_start: () => void;
 }
 

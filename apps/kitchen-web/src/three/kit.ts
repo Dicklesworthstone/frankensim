@@ -207,9 +207,9 @@ export function createStudioRenderer(canvas: HTMLCanvasElement, alpha = true): T
   const renderer = viewGl(canvas, { alpha });
   if (renderer) return renderer;
   {
-    // Each chapter's model runs inside its 3D loop, so without WebGL its status line would wait forever: say why.
+    // Only this view needs WebGL. Other figures in the same section can have independent workers.
     canvas
-      .closest("section")
+      .closest("figure, section")
       ?.querySelectorAll<HTMLElement>(".status")
       .forEach((s) => {
         s.dataset.state = "warn";
@@ -520,7 +520,7 @@ export function drawStripChart(
 
   for (let si = 0; si < series.length; si += 1) {
     const s = series[si];
-    if (s.values.length < 2) continue;
+    if (!s.values.length) continue;
     ctx.save();
     if (s.dashed) ctx.setLineDash([5, 3]);
     ctx.strokeStyle = s.color;
@@ -530,7 +530,7 @@ export function drawStripChart(
     let lastX = padL;
     let lastY = padT + ph;
     for (let i = 0; i < n; i += 1) {
-      const x = padL + (i / (n - 1)) * pw;
+      const x = n === 1 ? padL + pw : padL + (i / (n - 1)) * pw;
       const f = Math.max(0, Math.min(1, (s.values[i] - opts.minY) / Math.max(1e-3, opts.maxY - opts.minY)));
       const y = padT + ph * (1 - f);
       if (i === 0) ctx.moveTo(x, y);
@@ -541,7 +541,7 @@ export function drawStripChart(
     ctx.stroke();
 
     // Subtle luminous area fill under primary series
-    if (si === 0 && !s.dashed) {
+    if (n > 1 && si === 0 && !s.dashed) {
       ctx.lineTo(padL + pw, padT + ph);
       ctx.lineTo(padL, padT + ph);
       ctx.closePath();

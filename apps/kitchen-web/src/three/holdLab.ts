@@ -30,7 +30,7 @@ import {
   type HoldRun,
 } from "../sim/holdHot";
 import type { HoldAsk, HoldDone } from "../sim/holdRuns.worker";
-import { bindCanvasResize, clipFitter, createScrollSafeOrbit, createStudioRenderer, observeInView, shaderGate } from "./kit";
+import { bindCanvasResize, clipFitter, createScrollSafeOrbit, observeInView, shaderGate, viewGl } from "./kit";
 import { buildFixture, type Model, type Piece } from "./models/all";
 import { palette } from "./models/materials";
 import { makeStaff } from "./models/people";
@@ -140,11 +140,10 @@ export function mountHoldLab(root: HTMLElement): void {
   const stageEl = root.querySelector<HTMLElement>("[data-hd-stage]");
   const canvas = root.querySelector<HTMLCanvasElement>("[data-hd-canvas]");
   if (!stageEl || !canvas) return;
-  const maybeRenderer = createStudioRenderer(canvas, false);
-  if (!maybeRenderer) return;
-  const renderer = maybeRenderer;
-  renderer.toneMappingExposure = 1.0;
-  renderer.localClippingEnabled = true;
+  // The worker and the chart are independent of the 3D stage.
+  const renderer = viewGl(canvas, { alpha: false, exposure: 1.0 });
+  if (renderer) renderer.localClippingEnabled = true;
+  else stageEl.hidden = true;
   const phone = window.matchMedia("(max-width: 720px)").matches;
   const detail = holdDetail();
   /** On a phone the four stand in two stacks of two, the full carriers on top (so the lone pans' labels sit in their
@@ -154,7 +153,7 @@ export function mountHoldLab(root: HTMLElement): void {
   const scene = new THREE.Scene();
   scene.background = backdrop();
   scene.fog = new THREE.Fog(0x151510, 6, 14);
-  scene.environment = studioEnvironment(renderer);
+  if (renderer) scene.environment = studioEnvironment(renderer);
   scene.environmentIntensity = 0.6;
   const lights = studioLights(scene, new THREE.Vector3(0, 0.4, -0.3), 2.4, phone ? 1024 : 2048);
   lights.key.position.set(-1.6, 4.2, 3.2);
@@ -389,7 +388,7 @@ export function mountHoldLab(root: HTMLElement): void {
   let fitW = 0;
   let fitH = 0;
   const frame = () => {
-    if (userMoved) return;
+    if (!renderer || userMoved) return;
     aim();
     const w = Math.max(1, stageEl.clientWidth);
     const h = Math.max(1, stageEl.clientHeight);
@@ -432,8 +431,8 @@ export function mountHoldLab(root: HTMLElement): void {
     controls.target.copy(TARGET);
     controls.update();
   };
-  const gate = shaderGate(renderer, camera);
-  bindCanvasResize(stageEl, renderer, camera, gate);
+  const gate = renderer && shaderGate(renderer, camera);
+  if (renderer && gate) bindCanvasResize(stageEl, renderer, camera, gate);
 
   /* ---------------------------------------------------------------------------------------------------------- */
   /* The page.                                                                                                   */
@@ -508,7 +507,7 @@ export function mountHoldLab(root: HTMLElement): void {
     loopT = 0;
     renderAll();
     for (const t of tagEls.values()) if (t) t.dataset.last = "";
-    void gate.refresh(scene);
+    void gate?.refresh(scene);
     // The other packing temperature, ready for a press.
     const other = f === 185 ? 165 : 185;
     if (worker && !cache.has(other)) worker.postMessage({ startF: other } satisfies HoldAsk);
@@ -835,10 +834,10 @@ export function mountHoldLab(root: HTMLElement): void {
       renderControls();
       ask();
     });
-  void cook.ready.then(() => void gate.refresh(scene));
+  void cook.ready.then(() => void gate?.refresh(scene));
 
   let inView = false;
-  observeInView(stageEl, (v) => {
+  observeInView(renderer ? stageEl : root, (v) => {
     inView = v;
   });
   let last = performance.now();
@@ -855,21 +854,22 @@ export function mountHoldLab(root: HTMLElement): void {
     requestAnimationFrame(animate);
     const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
     last = now;
-    if (!inView || document.hidden || !gate.ready()) return;
+    if (!inView || document.hidden || (gate && !gate.ready())) return;
     loopT = (loopT + dt) % loopS();
     const t = now / 1000;
     playMin = frozen !== null ? Math.min(DAY_END - done, Math.max(-PRIME_MIN, frozen)) : minuteAt(loopT);
+    showChart(playMin);
+    if (!renderer) return;
     paint(playMin);
     cook.stand(t);
     showHud(playMin);
-    showChart(playMin);
     controls.update();
     fitClip();
     renderer.render(scene, camera);
     showTags(playMin);
   }
   requestAnimationFrame(animate);
-  void gate.refresh(scene);
+  void gate?.refresh(scene);
 
   // A hook for checking the page by script.
   Object.assign(stageEl, {

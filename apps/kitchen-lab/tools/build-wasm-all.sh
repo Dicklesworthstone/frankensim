@@ -16,15 +16,16 @@ for pair in "engine-stove:fs_kitchen_stove:stove" "engine-oven:fs_kitchen_oven:o
   echo "Installed $HERE/public/live/$outname/engine_bg.wasm ($(wc -c < "$HERE/public/live/$outname/engine_bg.wasm") bytes)"
 done
 
-cat > "$HERE/public/live/wasm-manifest.json" <<'EOF'
-{
-  "schema": "fs.kitchen_lab.wasm_manifest.v1",
-  "engines": {
-    "stove": "./stove/engine_bg.wasm",
-    "oven": "./oven/engine_bg.wasm",
-    "walkin": "./walkin/engine_bg.wasm",
-    "carrier": "./carrier/engine_bg.wasm"
-  }
+# Keep the packages built separately, including the twin and kitchen-run.
+node --input-type=module <<'EOF'
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const file = "public/live/wasm-manifest.json";
+const manifest = existsSync(file)
+  ? JSON.parse(readFileSync(file, "utf8"))
+  : { schema: "fs.kitchen_lab.wasm_manifest.v1", engines: {} };
+for (const name of ["stove", "oven", "walkin", "carrier"]) {
+  manifest.engines[name] = `./${name}/engine_bg.wasm`;
 }
+writeFileSync(file, JSON.stringify(manifest, null, 2) + "\n");
 EOF
 echo "Updated $HERE/public/live/wasm-manifest.json"

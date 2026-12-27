@@ -2,7 +2,7 @@
  * CHAPTER 4 - THE COLD CHAIN (#cold). Two live modes, built on the procedural model library (./models). Every moving or
  * glowing thing on screen is read from a kernel's state each frame; nothing here integrates or invents behaviour.
  *
- * Walk-in (`stepWalkinKernel`): NSF-WALKIN-COOLER with its right wall, front-right panel and roof cut away, receiving
+ * Walk-in (Rust Lab 2 or `stepWalkinKernel`): NSF-WALKIN-COOLER with its right wall, front-right panel and roof cut away, receiving
  * hot GN 1/1 hotel pans on NSF-SPEEDRACK-20PAN racks.
  *   door swing      <- cfg.doorOpenFrac, set("door"); the strip curtain sways while it is open (the model's tick)
  *   pans and racks  <- cfg.panCount and cfg.panDepthIn. A 2 in pan takes one 3 in slide, a 4 in pan every second
@@ -18,8 +18,8 @@
  *                      density follows the box-kitchen temperature contrast. Cold box air slumps out under the
  *                      neutral plane and fogs where it meets the kitchen; kitchen air comes in over it and fogs inside.
  *   food tint       <- state.pan_core_c, a faint warm cast on the food while it is hot
- * Carrier (`stepCarrierKernel`; hold times from `fullModelHoldTimes`, or from the measured fast-estimate table in
- * sim/carrierFastEstimate.ts when that is on): NSF-CARRIER-INSULATED on a work table, its right wall cut
+ * Carrier (Rust Lab 2 or `stepCarrierKernel`, with first observations from the selected run):
+ * NSF-CARRIER-INSULATED on a work table, its right wall cut
  * away to show the load and the foamed double wall.
  *   vent cap        <- cfg.ventFraction, set("vent")
  *   pans            <- cfg.foodMassKg, one lidded GN 1/1 pan per 2 kg, set("pans")
@@ -29,7 +29,8 @@
  */
 
 import * as THREE from "three";
-import { HOLD_HORIZON_MIN, buildFastEstimate, fullModelHoldTimes } from "../sim/carrierFastEstimate";
+import { HOLD_HORIZON_MIN, buildFastEstimate } from "../sim/carrierFastEstimate";
+import type { ColdReply, ColdRequest } from "../sim/coldChain.worker";
 import {
   HACCP_COLD_LIMIT_C,
   HOT_HOLD_FLOOR_C,
@@ -42,7 +43,8 @@ import {
   type WalkinConfig,
   type WalkinState,
 } from "../sim/physicsKernels";
-import { bindCanvasResize, clipFitter, createScrollSafeOrbit, createStudioRenderer, drawStripChart, getSoftParticleTexture, observeInView, shaderGate } from "./kit";
+import { MAX_WALKIN_DOOR_FRACTION, type WasmColdChainTelemetry } from "../sim/wasmLiveDrivers";
+import { bindCanvasResize, clipFitter, createScrollSafeOrbit, drawStripChart, getSoftParticleTexture, observeInView, shaderGate, viewGl } from "./kit";
 import { buildFixture, type Ext, type Model, type Piece } from "./models/all";
 import { speedRackSlides } from "./models/cold";
 import { palette } from "./models/materials";
@@ -255,9 +257,9 @@ function fadeFloor(size: number, r0: number, r1: number, tint = 0x8c8480): THREE
   return m;
 }
 
-function studioScene(renderer: THREE.WebGLRenderer, centre: THREE.Vector3, span: number, envIntensity: number): { scene: THREE.Scene; lights: Lights } {
+function studioScene(renderer: THREE.WebGLRenderer | null, centre: THREE.Vector3, span: number, envIntensity: number): { scene: THREE.Scene; lights: Lights } {
   const scene = new THREE.Scene();
-  scene.environment = studioEnvironment(renderer);
+  if (renderer) scene.environment = studioEnvironment(renderer);
   scene.environmentIntensity = envIntensity;
   const lights = studioLights(scene, centre, span);
   return { scene, lights };
@@ -365,11 +367,10 @@ export function mountColdChainLab(root: HTMLElement): void {
   const canvas = root.querySelector<HTMLCanvasElement>("[data-cold-canvas]")!;
   const chartCanvas = root.querySelector<HTMLCanvasElement>("[data-cold-chart]");
 
-  const maybeRenderer = createStudioRenderer(canvas, true);
-  if (!maybeRenderer) return;
-  const renderer = maybeRenderer;
-  renderer.toneMappingExposure = 0.95;
-  renderer.localClippingEnabled = true;
+  // The chart and both solvers work without a GPU. Only the stage needs WebGL.
+  const renderer = viewGl(canvas, { alpha: true, exposure: 0.95 });
+  if (renderer) renderer.localClippingEnabled = true;
+  else stageEl.hidden = true;
   const phone = Math.min(window.innerWidth, window.innerHeight) < 600;
   // The room close up on a laptop, a step coarser on a phone; racks and their loads, many of them, a step coarser still.
   const roomDetail = roomDetailFor();
@@ -377,8 +378,8 @@ export function mountColdChainLab(root: HTMLElement): void {
 
   const camera = new THREE.PerspectiveCamera(36, 16 / 10, 0.03, 40);
   const controls = createScrollSafeOrbit(camera, canvas, [0, 1, 0], { minDistance: 0.6, maxDistance: 9, maxPolarAngle: Math.PI * 0.48 });
-  const gate = shaderGate(renderer, camera);
-  bindCanvasResize(stageEl, renderer, camera, gate);
+  const gate = renderer && shaderGate(renderer, camera);
+  if (renderer && gate) bindCanvasResize(stageEl, renderer, camera, gate);
   let userMoved = false;
   controls.addEventListener("start", () => {
     userMoved = true;
@@ -591,23 +592,13 @@ export function mountColdChainLab(root: HTMLElement): void {
     ratedEvapW: 3800,
   };
   let wiState: WalkinState = createInitialWalkinState();
+  let cycle: WasmColdChainTelemetry | null = null;
+  let refrigerantCode = 0;
+  let stripCurtain = false;
   const wiHistBox: number[] = [];
   const wiHistPan: number[] = [];
   const wiInit = createInitialWalkinState();
   const STEAM_REF = psatPa(wiInit.pan_core_c) - psatPa(wiInit.box_air_c);
-
-  function prewarmWalkin(): void {
-    wiHistBox.length = 0;
-    wiHistPan.length = 0;
-    wiHistBox.push(wiState.box_air_c);
-    wiHistPan.push(wiState.pan_core_c);
-    for (let s = 0; s < 14; s += 1) {
-      stepWalkinKernel(wiState, wiCfg, 30.0);
-      wiHistBox.push(wiState.box_air_c);
-      wiHistPan.push(wiState.pan_core_c);
-    }
-  }
-  prewarmWalkin();
 
   const carCfg: CarrierConfig = {
     ventFraction: 0.15,
@@ -619,21 +610,95 @@ export function mountColdChainLab(root: HTMLElement): void {
   const carHistFood: number[] = [];
   const carHistTg: number[] = [];
 
-  function prewarmCarrier(): void {
-    carHistFood.length = 0;
-    carHistTg.length = 0;
-    carHistFood.push(carState.food_temp_c);
-    carHistTg.push(carState.crust_tg_c);
-    for (let s = 0; s < 12; s += 1) {
-      stepCarrierKernel(carState, carCfg, 20.0);
-      carHistFood.push(carState.food_temp_c);
-      carHistTg.push(carState.crust_tg_c);
+  const trials = {
+    walkin: { id: 0, paused: false, nextFrame: 0 },
+    carrier: { id: 0, paused: false, nextFrame: 0 },
+  };
+  const sampleSeconds = 15;
+  const time = () => mode === "walkin" ? wiState.time_s : carState.time_s;
+  const finished = () => time() >= (mode === "walkin" ? 14400 : HOLD_HORIZON_MIN * 60);
+  const elapsed = (s: number) => `${Math.floor(s / 60)} min ${String(Math.floor(s % 60)).padStart(2, "0")} s`;
+  let worker: Worker | null = null;
+  let busy = false;
+  let surrogateEnabled = false;
+
+  function clearTrial(scene: ColdMode): void {
+    trials[scene].id++;
+    if (scene === "walkin") {
+      wiState = createInitialWalkinState();
+      cycle = null;
+      wiHistBox.length = wiHistPan.length = 0;
+    } else {
+      carState = createInitialCarrierState(carCfg);
+      carHistFood.length = carHistTg.length = 0;
     }
   }
-  prewarmCarrier();
 
-  let surrogateEnabled = false;
-  let chartAccum = 0;
+  function restart(): void {
+    clearTrial(mode);
+    requestSample();
+    syncColdReadouts();
+  }
+
+  function record(scene: ColdMode): void {
+    const append = (history: number[], value: number) => {
+      history.push(value);
+      if (history.length > 90) history.shift();
+    };
+    if (scene === "walkin") {
+      append(wiHistBox, wiState.box_air_c);
+      append(wiHistPan, wiState.pan_core_c);
+    } else {
+      append(carHistFood, carState.food_temp_c);
+      append(carHistTg, carState.crust_tg_c);
+    }
+    trials[scene].nextFrame = performance.now() + 500;
+  }
+
+  function requestSample(): void {
+    if (busy || finished()) return;
+    if (worker) {
+      busy = true;
+      worker.postMessage({
+        mode, trial: trials[mode].id, dt: sampleSeconds, walkin: wiCfg, carrier: carCfg,
+        options: mode === "walkin" ? { refrigerantCode, stripCurtain } : {},
+      } satisfies ColdRequest);
+    } else {
+      if (mode === "walkin") stepWalkinKernel(wiState, wiCfg, sampleSeconds);
+      else stepCarrierKernel(carState, carCfg, sampleSeconds);
+      record(mode);
+    }
+    syncColdReadouts();
+  }
+
+  function fallback(): void {
+    worker?.terminate();
+    worker = null;
+    busy = false;
+    root.dataset.engine = "ts-fallback";
+    refrigerantCode = 0;
+    stripCurtain = false;
+    clearTrial("walkin");
+    clearTrial("carrier");
+    requestSample();
+  }
+
+  function receive({ data }: MessageEvent<ColdReply>): void {
+    busy = false;
+    if (data.mode === "unavailable") return fallback();
+    root.dataset.engine = "rust-wasm";
+    // A reset or a drag may supersede the in-flight solve. Send just the
+    // latest setup next, without queuing a solve per pointer event.
+    if (data.trial === trials[data.mode].id) {
+      if (data.mode === "walkin") {
+        wiState = data.state;
+        cycle = data.cycle;
+      } else carState = data.state;
+      record(data.mode);
+    }
+    if (!time()) requestSample();
+    else syncColdReadouts();
+  }
   // The fast estimate's table: built from the full model in idle time after the chapter mounts (about 70 ms on a
   // laptop), or at once if the fast estimate is switched on before that.
   let fast: ReturnType<typeof buildFastEstimate> | null = null;
@@ -652,6 +717,9 @@ export function mountColdChainLab(root: HTMLElement): void {
   const wiDoorIn = root.querySelector<HTMLInputElement>("[data-wi-door]");
   const wiAmbIn = root.querySelector<HTMLInputElement>("[data-wi-amb]");
   const wiResetBtn = root.querySelector<HTMLButtonElement>("[data-wi-reset]");
+  const systems = root.querySelector<HTMLElement>("[data-wi-cycle-controls]")!;
+  const systemBtns = Array.from(systems.querySelectorAll<HTMLButtonElement>("[data-wi-cycle]"));
+  const curtain = root.querySelector<HTMLButtonElement>("[data-wi-curtain]")!;
   const wiPansVal = root.querySelector<HTMLElement>("[data-wi-pans-val]");
   const wiDoorVal = root.querySelector<HTMLElement>("[data-wi-door-val]");
   const wiAmbVal = root.querySelector<HTMLElement>("[data-wi-amb-val]");
@@ -668,6 +736,11 @@ export function mountColdChainLab(root: HTMLElement): void {
 
   const outGrid = root.querySelector<HTMLElement>("[data-cold-readouts]")!;
   const alertBanner = root.querySelector<HTMLElement>("[data-cold-alert]")!;
+  const play = root.querySelector<HTMLButtonElement>("[data-cold-play]")!;
+  const step = root.querySelector<HTMLButtonElement>("[data-cold-step]")!;
+  const clock = root.querySelector<HTMLElement>("[data-cold-time]")!;
+  const engine = root.querySelector<HTMLElement>("[data-cold-engine]")!;
+  if (wiDoorIn) wiDoorIn.max = String(Math.round(MAX_WALKIN_DOOR_FRACTION * 100));
 
   // Framing: each mode's subject, seen from its own side, fitted to the stage's shape: half its width `rx` and half
   // its height `ry` as seen (the walk-in's is wide: its door swings out to the left).
@@ -695,15 +768,41 @@ export function mountColdChainLab(root: HTMLElement): void {
     carControlsEl.hidden = mode !== "carrier";
     userMoved = false;
     frame();
+    if (!time()) requestSample();
     syncColdReadouts();
   }
 
   function syncColdReadouts(): void {
+    const source = root.dataset.engine;
+    engine.textContent = source === "ts-fallback" ? "TypeScript fallback" : source === "rust-wasm" ? "Rust/WASM" : "Starting…";
+    if (!renderer) engine.textContent += " · Chart only (WebGL unavailable)";
+    play.textContent = finished() ? "Replay" : trials[mode].paused ? "Resume" : "Pause";
+    step.disabled = busy || finished();
+    clock.textContent = time() ? elapsed(time()) : "Calculating…";
     if (mode === "walkin") {
+      systems.hidden = curtain.hidden = source !== "rust-wasm";
+      curtain.setAttribute("aria-pressed", String(stripCurtain));
+      for (const b of systemBtns) b.setAttribute("aria-pressed", String(Number(b.dataset.wiCycle) === refrigerantCode));
+      walkin.hooks.set?.("curtain", stripCurtain ? 1 : 0);
       if (wiPansVal) wiPansVal.textContent = `${wiCfg.panCount} pans`;
-      if (wiDoorVal) wiDoorVal.textContent = `${Math.round(wiCfg.doorOpenFrac * 100)}% open`;
+      const duty = `${Math.round(wiCfg.doorOpenFrac * 100)}% · ${Math.round(wiCfg.doorOpenFrac * 60)} min/h`;
+      if (wiDoorVal) wiDoorVal.textContent = duty;
+      wiDoorIn?.setAttribute("aria-valuetext", duty);
       if (wiAmbVal) wiAmbVal.textContent = `${Math.round(wiCfg.kitchenAmbientC)} °C`;
+    } else {
+      if (carVentVal) carVentVal.textContent = carCfg.ventFraction === 0 ? "Sealed" : `${Math.round(carCfg.ventFraction * 100)}% open`;
+      if (carMassVal) carMassVal.textContent = `${(carCfg.foodMassKg ?? 4.5).toFixed(1)} kg`;
+      if (carAmbVal) carAmbVal.textContent = `${Math.round(carCfg.ambientC ?? 22)} °C`;
+    }
+    if (!time()) {
+      alertBanner.dataset.state = "ok";
+      alertBanner.textContent = "Computing the first sample for this setup…";
+      outGrid.replaceChildren();
+      if (chartCanvas) chartCanvas.getContext("2d")?.clearRect(0, 0, chartCanvas.width, chartCanvas.height);
+      return;
+    }
 
+    if (mode === "walkin") {
       const boxF = (wiState.box_air_c * 9) / 5 + 32;
       outGrid.innerHTML = `
         <div class="stat-cell"><span>Air in the box</span><b class="num">${wiState.box_air_c.toFixed(1)} °C (${boxF.toFixed(1)} °F)</b></div>
@@ -712,13 +811,17 @@ export function mountColdChainLab(root: HTMLElement): void {
         <div class="stat-cell"><span>Warm air at the door</span><b class="num">${(wiState.infiltration_w / 1000).toFixed(2)} kW</b></div>
         <div class="stat-cell"><span>Coil cooling</span><b class="num">${(wiState.evap_cooling_w / 1000).toFixed(2)} kW</b></div>
         <div class="stat-cell"><span>Frost on the coil</span><b class="num">${wiState.frost_mass_kg.toFixed(2)} kg (coil at ${Math.round(wiState.frost_ua_factor * 100)}%)</b></div>
+        ${cycle ? cycle.cycleAvailable ? `
+          <div class="stat-cell"><span>Cycle COP${cycle.isSupercriticalCo2 ? " · transcritical CO₂" : ""}</span><b class="num">${cycle.copCooling.toFixed(2)}</b></div>
+          <div class="stat-cell"><span>Low / high pressure</span><b class="num">${cycle.pEvapBar.toFixed(1)} / ${cycle.pHighBar.toFixed(1)} bar</b></div>
+        ` : '<div class="stat-cell"><span>Cycle unavailable</span><b>Default cooling</b></div>' : ""}
       `;
       if (wiState.box_excursion_41f) {
         alertBanner.dataset.state = "danger";
-        alertBanner.textContent = `Above 41 °F (5 °C): the air in the box reached ${wiState.peak_box_air_c.toFixed(1)} °C. The hot pans and the open door brought in more heat than the coil could take out.`;
+        alertBanner.textContent = `Box air exceeded 41 °F (5 °C) during this run. Its peak was ${wiState.peak_box_air_c.toFixed(2)} °C.`;
       } else {
         alertBanner.dataset.state = "ok";
-        alertBanner.textContent = `Holding at or below 41 °F (5 °C), with the warm air through the doorway and the frost on the coil both counted.`;
+        alertBanner.textContent = `Box air has stayed at or below 41 °F (5 °C) so far. Its peak was ${wiState.peak_box_air_c.toFixed(2)} °C.`;
       }
       if (chartCanvas) {
         drawStripChart(
@@ -736,52 +839,35 @@ export function mountColdChainLab(root: HTMLElement): void {
         );
       }
     } else {
-      if (carVentVal) carVentVal.textContent = `${Math.round(carCfg.ventFraction * 100)}% ${carCfg.ventFraction < 0.2 ? "(Sealed)" : "(Vented)"}`;
-      if (carMassVal) carMassVal.textContent = `${(carCfg.foodMassKg ?? 4.5).toFixed(1)} kg`;
-      if (carAmbVal) carAmbVal.textContent = `${Math.round(carCfg.ambientC ?? 22)} °C`;
-
-      // The two hold times: from the fast estimate when it is on and will answer, otherwise from the full model.
       const est = surrogateEnabled ? fastTable().estimate(carCfg) : null;
-      const times = est?.inRange ? est.times : fullModelHoldTimes(carCfg);
       const crispPct = Math.round(carState.crispness_index * 100);
       const foodF = (carState.food_temp_c * 9) / 5 + 32;
-      const hold = (min: number) => (min >= HOLD_HORIZON_MIN ? `over ${HOLD_HORIZON_MIN / 60} h` : `${min.toFixed(0)} min`);
+      const firstSeen = (min: number | null) =>
+        min === null ? (finished() ? "Unseen in 3 h" : "Not yet") : elapsed(min * 60);
+      const estimate = (min: number) =>
+        min >= HOLD_HORIZON_MIN - 1e-8 ? "No time within 3 h" : `${min.toFixed(1)} min`;
 
       outGrid.innerHTML = `
-        <div class="stat-cell"><span>Food</span><b class="num">${carState.food_temp_c.toFixed(1)} °C (${foodF.toFixed(0)} °F)</b></div>
+        <div class="stat-cell"><span>Food</span><b class="num">${carState.food_temp_c.toFixed(1)} °C (${foodF.toFixed(1)} °F)</b></div>
         <div class="stat-cell"><span>Crust softening point</span><b class="num">${carState.crust_tg_c.toFixed(1)} °C</b></div>
         <div class="stat-cell"><span>Crispness</span><b class="num">${crispPct}%</b></div>
         <div class="stat-cell"><span>Humidity in the box</span><b class="num">${Math.round(carState.headspace_rh * 100)}%</b></div>
-        <div class="stat-cell"><span>Soggy after packing</span><b class="num">${hold(times.soggyMin)}</b></div>
-        <div class="stat-cell"><span>Below 135 °F after packing</span><b class="num">${hold(times.below135Min)}</b></div>
+        <div class="stat-cell"><span>First at or below 35% crispness</span><b class="num">${firstSeen(carState.minutes_until_soggy)}</b></div>
+        <div class="stat-cell"><span>First below 135 °F</span><b class="num">${firstSeen(carState.minutes_until_below_135f)}</b></div>
       `;
 
-      // First the state of the food now (a safety warning is never hidden), then where the hold times came from.
-      let state: "ok" | "warn" = "ok";
-      let now: string;
-      if (carState.food_temp_c < HOT_HOLD_FLOOR_C) {
-        state = "warn";
-        now = `Below 135 °F (57 °C): the food is no longer safely hot-held.`;
-      } else if (carState.crispness_index <= 0.35) {
-        state = "warn";
-        now = `Soggy: steam trapped in the box has softened the crust. Open the vent to trade heat for crispness.`;
-      } else if (times.soggyMin < HOLD_HORIZON_MIN) {
-        now = `Crisp and above 135 °F, ${(carState.time_s / 60).toFixed(0)} min after packing. The steam in the box is softening the crust: soggy ${hold(times.soggyMin)} after packing.`;
-      } else {
-        now = `Crisp and above 135 °F, ${(carState.time_s / 60).toFixed(0)} min after packing, and at this vent setting the crust stays crisp for over ${HOLD_HORIZON_MIN / 60} h.`;
-      }
-      let source = "";
+      const cool = carState.food_temp_c < HOT_HOLD_FLOOR_C;
+      const soft = carState.crispness_index <= 0.35;
+      let message = `The food is ${cool ? "below" : "at or above"} 135 °F. Crispness is ${soft ? "at or below" : "above"} 35%.`;
       if (est && !est.inRange) {
-        state = "warn";
-        source =
-          est.reason === "range"
-            ? ` Out of range for the fast estimate, which covers 15–32 °C outside, 2–8 kg of food and food packed at 75–92 °C, so the full model gives the times.`
-            : ` Too close to the vent setting where the box stops going soggy for the fast estimate to answer, so the full model gives the times.`;
+        message += est.reason === "range"
+          ? " Out of range for the fast estimate. Try 15–32 °C outside and 2–8 kg of food."
+          : " The table cannot estimate this setting. Nearby runs disagree on whether a threshold is reached in three hours.";
       } else if (est?.inRange) {
-        source = ` Times from the fast estimate: checked against the full model at ${est.checkedPoints.toLocaleString("en-US")} points across its range, its worst error was ${est.boundMin.soggyMin.toFixed(1)} min for soggy and ${est.boundMin.below135Min.toFixed(1)} min for 135 °F.`;
+        message += ` Times from the fast estimate (TypeScript, from packing) are ${estimate(est.times.soggyMin)} for softening and ${estimate(est.times.below135Min)} for 135 °F. Across ${est.checkedPoints.toLocaleString("en-US")} checks against the TypeScript model, the largest differences were ${est.boundMin.soggyMin.toFixed(1)} and ${est.boundMin.below135Min.toFixed(1)} min respectively.`;
       }
-      alertBanner.dataset.state = state;
-      alertBanner.textContent = now + source;
+      alertBanner.dataset.state = cool || soft || (est && !est.inRange) ? "warn" : "ok";
+      alertBanner.textContent = message;
 
       if (chartCanvas) {
         drawStripChart(
@@ -808,44 +894,50 @@ export function mountColdChainLab(root: HTMLElement): void {
   wiPansIn?.addEventListener("input", () => {
     wiCfg.panCount = Number(wiPansIn.value);
     loadsDirty = true;
-    syncColdReadouts();
+    restart();
   });
   for (const b of wiDepthBtns) {
     b.addEventListener("click", () => {
+      if (wiCfg.panDepthIn === Number(b.dataset.wiDepth)) return;
       wiCfg.panDepthIn = Number(b.dataset.wiDepth);
       for (const x of wiDepthBtns) x.setAttribute("aria-pressed", String(Number(x.dataset.wiDepth) === wiCfg.panDepthIn));
       loadsDirty = true;
-      syncColdReadouts();
+      restart();
     });
   }
   wiDoorIn?.addEventListener("input", () => {
     wiCfg.doorOpenFrac = Number(wiDoorIn.value) / 100;
-    syncColdReadouts();
+    restart();
   });
   wiAmbIn?.addEventListener("input", () => {
     wiCfg.kitchenAmbientC = Number(wiAmbIn.value);
-    syncColdReadouts();
+    restart();
   });
-  wiResetBtn?.addEventListener("click", () => {
-    wiState = createInitialWalkinState();
-    wiHistBox.length = 0;
-    wiHistPan.length = 0;
-    wiHistBox.push(wiState.box_air_c);
-    wiHistPan.push(wiState.pan_core_c);
-    syncColdReadouts();
+  wiResetBtn?.addEventListener("click", restart);
+  curtain.addEventListener("click", () => {
+    stripCurtain = !stripCurtain;
+    restart();
   });
+  for (const b of systemBtns) {
+    b.addEventListener("click", () => {
+      const next = Number(b.dataset.wiCycle);
+      if (next === refrigerantCode) return;
+      refrigerantCode = next;
+      restart();
+    });
+  }
 
   carVentIn?.addEventListener("input", () => {
     carCfg.ventFraction = Number(carVentIn.value) / 100;
-    syncColdReadouts();
+    restart();
   });
   carMassIn?.addEventListener("input", () => {
     carCfg.foodMassKg = Number(carMassIn.value);
-    syncColdReadouts();
+    restart();
   });
   carAmbIn?.addEventListener("input", () => {
     carCfg.ambientC = Number(carAmbIn.value);
-    syncColdReadouts();
+    restart();
   });
   carSurrBtn?.addEventListener("click", () => {
     surrogateEnabled = !surrogateEnabled;
@@ -857,27 +949,35 @@ export function mountColdChainLab(root: HTMLElement): void {
     carSurrBtn?.setAttribute("aria-pressed", "true");
     carCfg.ambientC = 42;
     carCfg.foodMassKg = 11.5;
-    if (carAmbIn) {
-      carAmbIn.value = "42";
-      carAmbIn.dispatchEvent(new Event("input", { bubbles: true }));
+    if (carAmbIn) carAmbIn.value = "42";
+    if (carMassIn) carMassIn.value = "11.5";
+    restart();
+  });
+  carResetBtn?.addEventListener("click", restart);
+  play.addEventListener("click", () => {
+    if (finished()) {
+      trials[mode].paused = false;
+      return restart();
     }
-    if (carMassIn) {
-      carMassIn.value = "11.5";
-      carMassIn.dispatchEvent(new Event("input", { bubbles: true }));
-    }
+    trials[mode].paused = !trials[mode].paused;
     syncColdReadouts();
   });
-  carResetBtn?.addEventListener("click", () => {
-    carState = createInitialCarrierState(carCfg);
-    carHistFood.length = 0;
-    carHistTg.length = 0;
-    carHistFood.push(carState.food_temp_c);
-    carHistTg.push(carState.crust_tg_c);
-    syncColdReadouts();
+  step.addEventListener("click", () => {
+    trials[mode].paused = true;
+    requestSample();
   });
 
+  try {
+    worker = new Worker(new URL("../sim/coldChain.worker.ts", import.meta.url), { type: "module" });
+    worker.onmessage = receive;
+    worker.onerror = fallback;
+    worker.onmessageerror = fallback;
+    root.dataset.engine = "loading";
+  } catch {
+    fallback();
+  }
   setColdMode("walkin");
-  observeInView(stageEl, (visible) => {
+  observeInView(stageEl.closest(".lab") ?? stageEl, (visible) => {
     inView = visible;
   });
 
@@ -1105,7 +1205,17 @@ export function mountColdChainLab(root: HTMLElement): void {
   let tAnim = 0;
   // What the last frame drew, for checking the budget from a console.
   (window as unknown as Record<string, unknown>).__KITCHEN_COLD__ = {
-    stats: () => ({ mode, triangles: renderer.info.render.triangles, calls: renderer.info.render.calls, pans: panSpots.length, puffs: steam.count + doorFog.count + plume.count + haze.count }),
+    stats: () => ({
+      mode,
+      engine: root.dataset.engine,
+      seconds: time(),
+      paused: trials[mode].paused,
+      busy,
+      triangles: renderer?.info.render.triangles ?? 0,
+      calls: renderer?.info.render.calls ?? 0,
+      pans: panSpots.length,
+      puffs: steam.count + doorFog.count + plume.count + haze.count,
+    }),
   };
 
   const fitWalkin = clipFitter(camera, wiScene, 0.03);
@@ -1117,33 +1227,13 @@ export function mountColdChainLab(root: HTMLElement): void {
     if (!inView || document.hidden) return;
     tAnim += dt;
 
-    if (mode === "walkin") {
-      if (wiState.time_s < 14400) stepWalkinKernel(wiState, wiCfg, dt * 35.0);
-    } else {
-      if (carState.time_s < 10800) stepCarrierKernel(carState, carCfg, dt * 30.0);
+    const trial = trials[mode];
+    if (!busy && !trial.paused && !finished()) {
+      // One fixed sample at most, even after the tab or worker was slow.
+      if (now >= trial.nextFrame) requestSample();
     }
 
-    chartAccum += dt;
-    if (chartAccum >= 0.3) {
-      chartAccum = 0;
-      if (mode === "walkin") {
-        wiHistBox.push(wiState.box_air_c);
-        wiHistPan.push(wiState.pan_core_c);
-        if (wiHistBox.length > 90) {
-          wiHistBox.shift();
-          wiHistPan.shift();
-        }
-      } else {
-        carHistFood.push(carState.food_temp_c);
-        carHistTg.push(carState.crust_tg_c);
-        if (carHistFood.length > 90) {
-          carHistFood.shift();
-          carHistTg.shift();
-        }
-      }
-      syncColdReadouts();
-    }
-
+    if (!renderer || !gate) return;
     if (Math.abs(camera.aspect - framedAspect) > 0.01 && !userMoved) frame();
     renderer.getDrawingBufferSize(dbs);
     puffScale.value = dbs.y * 0.5 * camera.projectionMatrix.elements[5]!;
@@ -1162,6 +1252,6 @@ export function mountColdChainLab(root: HTMLElement): void {
     if (gate.ready()) renderer.render(mode === "walkin" ? wiScene : carScene, camera);
   }
   requestAnimationFrame(animate);
-  void gate.refresh(wiScene);
-  void gate.refresh(carScene);
+  void gate?.refresh(wiScene);
+  void gate?.refresh(carScene);
 }

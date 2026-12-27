@@ -775,7 +775,7 @@
               <p class="kick"><span class="joint on" aria-hidden="true"></span><b>04</b><i></i>Cold chain</p>
               <h2 class="d3" id="cold-title">From the walk-in <em class="g">to the doorstep</em>.</h2>
               <p class="kicker">
-                In the walk-in, hot pans and an open door work against the cooling coil. In the delivery box, the vent trades heat for crispness. Over a week, every case of meat and fish has to arrive in time to be ready for its lunch, thawed if it came frozen, and be gone by the end of its last day. And a case of short ribs, weighed from the box to the plate, shows how many lunches it really makes. All four are live models; the first three tell you when the food crosses a safety line.
+                In the walk-in, hot pans and an open door work against the cooling coil. In the delivery box, the vent trades heat for crispness. Follow a week of deliveries from the freezer to the prep table, then weigh a case of short ribs from the box to the plate to see how many lunches it makes.
               </p>
             </div>
             <a class="more" href="#cold-how">How it's computed<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v14M6 13l6 6 6-6" /></svg></a>
@@ -813,15 +813,24 @@
                         <button type="button" data-wi-depth="6" aria-pressed="false">6 in</button>
                       </div>
                     </div>
-                    <label class="range"><span><b>Door open</b><output data-wi-door-val>30% open</output></span><input type="range" min="0" max="100" step="5" value="30" data-wi-door aria-label="How long the door stays open" /></label>
+                    <label class="range"><span><b>Door open</b><output data-wi-door-val>30% · 18 min/h</output></span><input type="range" min="0" max="55" step="5" value="30" data-wi-door aria-label="Door open time as a percentage of each hour" /></label>
                     <label class="range"><span><b>Kitchen temperature</b><output data-wi-amb-val>32 °C</output></span><input type="range" min="18" max="42" step="1" value="32" data-wi-amb aria-label="Kitchen temperature" /></label>
+                    <div class="field" data-wi-cycle-controls hidden>
+                      <p class="micro">Refrigeration system</p>
+                      <div class="seg fill" role="group" aria-label="Refrigeration system">
+                        <button type="button" data-wi-cycle="0" aria-pressed="true">R-448A</button>
+                        <button type="button" data-wi-cycle="1" aria-pressed="false">R-290</button>
+                        <button type="button" data-wi-cycle="2" aria-pressed="false">R-744 · CO₂</button>
+                      </div>
+                    </div>
                     <div class="btnrow">
+                      <button type="button" class="toggle sm" data-wi-curtain aria-pressed="false" hidden><i aria-hidden="true"></i>Strip curtain</button>
                       <button type="button" class="btn sm" data-wi-reset>Reset the cooler</button>
                     </div>
                   </div>
 
                   <div class="lab-side" data-carrier-controls hidden>
-                    <label class="range"><span><b>Vent</b><output data-car-vent-val>15% (Sealed)</output></span><input type="range" min="0" max="100" step="5" value="15" data-car-vent aria-label="Vent opening" /></label>
+                    <label class="range"><span><b>Vent</b><output data-car-vent-val>15% open</output></span><input type="range" min="0" max="100" step="5" value="15" data-car-vent aria-label="Vent opening" /></label>
                     <label class="range"><span><b>Food</b><output data-car-mass-val>4.5 kg</output></span><input type="range" min="1.0" max="12.0" step="0.5" value="4.5" data-car-mass aria-label="Food in the box" /></label>
                     <label class="range"><span><b>Outside</b><output data-car-amb-val>22 °C</output></span><input type="range" min="5" max="44" step="1" value="22" data-car-amb aria-label="Outside temperature" /></label>
                     <div class="btnrow">
@@ -829,10 +838,18 @@
                       <button type="button" class="btn sm" data-car-ood-preset>Try it out of range</button>
                       <button type="button" class="btn sm" data-car-reset>Reset</button>
                     </div>
-                    <p class="hint">The fast estimate is a table built from the full model, and it answers only inside the range the table covers. Outside it, it says so and the full model takes over.</p>
+                    <p class="hint">Compare this run with a separate TypeScript estimate from packing at 84 °C. The table declines settings outside its range or near an uncertain crossing.</p>
                   </div>
 
-                  <div class="status" data-cold-alert data-state="ok">Running the walk-in against the 41 °F (5 °C) limit…</div>
+                  <div class="field">
+                    <div class="btnrow">
+                      <button type="button" class="btn sm" data-cold-play>Pause</button>
+                      <button type="button" class="btn sm" data-cold-step>+15 s</button>
+                      <b class="num" data-cold-time></b>
+                    </div>
+                    <p class="hint"><b data-cold-engine>Starting…</b> · Each edit starts a fresh trial at the first 15 s sample.</p>
+                  </div>
+                  <div class="status" data-cold-alert data-state="ok">Loading the walk-in…</div>
                   <div class="readout" data-cold-readouts></div>
                 </div>
               </div>
@@ -843,11 +860,12 @@
                 <div class="how-body">
               <div>
                 <p>In an open doorway, warm air flows in at the top while cold air drains out at the bottom, faster for a taller door and a bigger temperature difference. Frost on the coil lowers how much heat it can take out. In the delivery box, the crust goes soft when steam lowers its glass transition below the food's temperature.</p>
-                <p>A design check against the food-safety limits.</p>
+                <p>The walk-in compares air temperature with 41 °F. The delivery box records the first observed crispness at or below 35% and food temperature below 135 °F. The charts show the latest 90 samples. These models cannot establish food safety.</p>
               </div>
               <div>
                 <code class="formula">Q_door ∝ A · √(g · H · Δρ / ρ) · f_open<br />T_g = (w_s · T_gs + k · w_w · T_gw) / (w_s + k · w_w)</code>
-                <p class="model">Models: <code>stepWalkinKernel</code> and <code>stepCarrierKernel</code>; the fast estimate is a table of <code>stepCarrierKernel</code> runs with its error measured against more of them. Doorway exchange after Gosney and Olama; crust glass transition by Gordon-Taylor with a fitted k = 4.6.</p>
+                <p class="model">The Rust/WASM rig starts with 65 °C pans in a 2.5 °C room. Its door setting represents the fraction of each hour open, up to 33 minutes. If the rig is unavailable, a separate TypeScript model starts at 85 °C and 3.3 °C. Only the TypeScript model supplies the fast estimate and its error checks.</p>
+                <p>Pause the walk-in and reset it. Switch the curtain on to compare doorway heat at 15 seconds. Each refrigeration system pairs a fluid with its own compressor displacement. Cycle COP measures cooling per unit of compressor power before frost and the thermostat reduce delivered cooling.</p>
               </div>
                 </div>
               </details>
@@ -1395,6 +1413,41 @@
                 </div>
               </div>
             </div>
+            <section id="pan-study" aria-labelledby="pan-title">
+              <div class="pan-setup">
+              <h3 id="pan-title">How close is the model to the thermometer?</h3>
+              <p>Try an uncovered pan of tomato sauce from the
+                <a href="https://www.foodprotection.org/publications/food-protection-trends/archive/2013-01cooling-of-foods-in-retail-foodservice-operations/">school kitchen study</a>.
+                The measured values show the mean and standard deviation of three trials. The chili above uses a separate model.</p>
+              <div class="pan-controls">
+                <select aria-label="Sauce depth and cooling method"></select>
+                <button type="button" class="btn go sm">Run this pan</button>
+              </div>
+              </div>
+              <table>
+                <caption>Minutes from 135 °F to each temperature</caption>
+                <thead><tr><th scope="col">Tomato sauce</th><th scope="col">70 °F</th><th scope="col">41 °F</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">Measured centre ± SD</th><td data-pan-mean></td><td data-pan-mean></td></tr>
+                  <tr><th scope="row">Rust · centre</th><td data-pan-core>—</td><td data-pan-core>—</td></tr>
+                  <tr><th scope="row">Rust · warmest</th><td data-pan-worst>—</td><td data-pan-worst>—</td></tr>
+                  <tr><th scope="row">Study limit</th><td>120</td><td>360</td></tr>
+                </tbody>
+              </table>
+              <div class="pan-answer">
+                <div aria-live="polite"><p role="status"></p><p data-pan-detail></p></div>
+                <div data-pan-files></div>
+                <p class="pan-note">Browser estimates from Rust/WASM. CLI builds can differ. Use for comparison only.</p>
+                <details>
+                  <summary>Timing and model limits</summary>
+                  <p>Each clock starts at its own crossing of 135 °F. “Unreached” means that point did not reach the temperature
+                    in the 24 hours after loading. The rule uses the warmest point.</p>
+                  <p>The model assumes an 85 °C start, 80% humidity and steady room air.
+                    The air speed of <span data-pan-speed></span> was fitted using 2-inch pans.</p>
+                  <p data-pan-basis></p>
+                </details>
+              </div>
+            </section>
             <figcaption class="fig-foot how" id="cool-how">
               <details>
                 <summary class="how-title">How it's computed</summary>
@@ -2214,6 +2267,33 @@
             <figcaption class="fig-foot">
               <p>Sizes, equipment counts, electrical service and aisle widths come from each kitchen's build manifest. Cooking load, exhaust and cooling follow from how much burner heat reaches the pan: about 42% for open gas and 86% for induction.</p>
             </figcaption>
+          </figure>
+          <figure class="fig reveal" id="fleet-bills">
+            <header class="fig-head">
+              <h3 class="todo">What would a different demand charge cost?</h3>
+              <span class="tagged">Monthly bills</span>
+            </header>
+            <div class="fig-body">
+              <p class="hint">The utility charges for the highest 15-minute average load each month. Each kitchen keeps its own 30-day schedule and equipment. The scenarios above apply only to the first table.</p>
+              <form>
+                <label>Demand charge (USD/kW per month)
+                  <input type="number" value="25" min="0" step="any" required />
+                </label>
+                <button class="btn go sm" type="submit">Compare bills</button>
+                <span class="hint" role="status" aria-live="polite"></span>
+              </form>
+              <div hidden data-bills>
+                <table class="data fleet" aria-label="Estimated monthly utility bills in USD">
+                  <thead><tr>
+                    <th scope="col">Kitchen</th><th scope="col">15-min peak</th>
+                    <th scope="col">Original bill</th><th scope="col">New bill</th>
+                    <th scope="col">Change</th><th scope="col">Downloads</th>
+                  </tr></thead>
+                  <tbody></tbody>
+                </table>
+              </div>
+            </div>
+            <figcaption class="fig-foot"><p>Design estimates in USD from the Rust engine. The schedules use assumed equipment loads. Open a report to see the design flags. Save the request and changes to repeat a comparison in Kitchen Lab.</p></figcaption>
           </figure>
         </div>
       </section>

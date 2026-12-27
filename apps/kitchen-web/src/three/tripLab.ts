@@ -14,7 +14,7 @@ import { RoundedBoxGeometry } from "three/examples/jsm/geometries/RoundedBoxGeom
 import { DOOR, MENUS, OVENS, SLOTS, clockOf, madeIt, menuDishes, type Morning } from "../sim/cateringMorning";
 import { AT_N, FOR_N, TRIP_AT, TRIP_FOR, costOf, free, tripKey, tripMorning, type Trip, type TripMap, type TripSettings } from "../sim/combiTrip";
 import type { TripAsk, TripDone } from "../sim/tripRuns.worker";
-import { bindCanvasResize, clipFitter, createScrollSafeOrbit, createStudioRenderer, observeInView, shaderGate } from "./kit";
+import { bindCanvasResize, clipFitter, createScrollSafeOrbit, observeInView, shaderGate, viewGl } from "./kit";
 import { CARRIER, CARRIER_COLS, CARRIER_X0, CUTOFF, END_HOLD_S, LINE_Z, MORNING_PIECES, MorningKitchen, OVEN, OVEN_X0, RANGE, ROLL_MIN, SEC_PER_MIN, SLOT_COLOR, TABLE, TABLE_Z, fmtLate, ovenX, ovenX0, pauseBadgeMaterial, rangeX0, shortName, softPadTexture, type CookSpec } from "./morningKitchen";
 import type { Piece } from "./models/all";
 import { studioEnvironment, studioLights } from "./models/stage";
@@ -205,23 +205,23 @@ export function mountTripLab(root: HTMLElement): void {
   const camCanvas = { twin: root.querySelector<HTMLCanvasElement>('[data-trip-cam="twin"]'), seen: root.querySelector<HTMLCanvasElement>('[data-trip-cam="seen"]') };
   const monsEl = root.querySelector<HTMLElement>(".tp-mons");
   if (!stageEl || !canvas || !camCanvas.twin || !camCanvas.seen || !monsEl) return;
-  const maybeRenderer = createStudioRenderer(canvas, false);
-  if (!maybeRenderer) return;
-  const renderer = maybeRenderer;
-  renderer.toneMappingExposure = 1.0;
-  const rTwin = createStudioRenderer(camCanvas.twin, false);
-  const rSeen = createStudioRenderer(camCanvas.seen, false);
-  if (!rTwin || !rSeen) return;
-  // A camera's picture, not a photograph: one pixel to a pixel of the page.
-  for (const r of [rTwin, rSeen]) {
-    r.setPixelRatio(1);
-    r.toneMappingExposure = 1.0;
+  const options = { alpha: false, exposure: 1.0 };
+  const renderer = viewGl(canvas, options);
+  const rTwin = renderer && viewGl(camCanvas.twin, options);
+  const rSeen = rTwin && viewGl(camCanvas.seen, options);
+  if (!rTwin || !rSeen) {
+    stageEl.hidden = true;
+    monsEl.hidden = true;
+  } else {
+    // A camera's picture uses one pixel per pixel on the page.
+    rTwin.setPixelRatio(1);
+    rSeen.setPixelRatio(1);
   }
   const phone = window.matchMedia("(max-width: 720px)").matches;
 
   /* Two scenes lit alike: the morning with the trip, on the stage and the camera's right-hand screen, and the twin's
    * planned morning, on its left-hand screen. */
-  const env = studioEnvironment(renderer);
+  const env = renderer && rSeen && studioEnvironment(renderer);
   const makeScene = (kitchen: MorningKitchen, shadowMap: number) => {
     const scene = new THREE.Scene();
     scene.background = backdrop();
@@ -243,10 +243,10 @@ export function mountTripLab(root: HTMLElement): void {
     scene.add(kitchen.group);
     return scene;
   };
-  const kitchen = new MorningKitchen(COOKS);
-  const twin = new MorningKitchen(COOKS);
-  const scene = makeScene(kitchen, phone ? 1024 : 2048);
-  const twinScene = makeScene(twin, phone ? 1024 : 2048);
+  const kitchen = rSeen && new MorningKitchen(COOKS);
+  const twin = rSeen && new MorningKitchen(COOKS);
+  const scene = kitchen ? makeScene(kitchen, phone ? 1024 : 2048) : new THREE.Scene();
+  const twinScene = twin ? makeScene(twin, phone ? 1024 : 2048) : new THREE.Scene();
 
   /* What only the stage shows: the camera on its stand and its view's edges, the red floor, the pause badges. */
   const marks = new THREE.Group();
@@ -263,7 +263,7 @@ export function mountTripLab(root: HTMLElement): void {
     return { mesh, mat, on: 0 };
   });
   const badgeMat = pauseBadgeMaterial(AMBER);
-  const badges = kitchen.cooks.map(() => {
+  const badges = (kitchen?.cooks ?? []).map(() => {
     const b = new THREE.Sprite(badgeMat);
     b.scale.setScalar(0.26);
     b.renderOrder = 5;
@@ -377,24 +377,26 @@ export function mountTripLab(root: HTMLElement): void {
     controls.target.copy(TARGET);
     controls.update();
   };
-  const gate = shaderGate(renderer, camera);
-  const twinGate = shaderGate(rTwin, cctv);
-  const seenGate = shaderGate(rSeen, cctv);
-  bindCanvasResize(stageEl, renderer, camera, gate);
+  const gate = renderer && rSeen && shaderGate(renderer, camera);
+  const twinGate = rTwin && rSeen && shaderGate(rTwin, cctv);
+  const seenGate = rSeen && shaderGate(rSeen, cctv);
   const screenEl = { twin: camCanvas.twin.parentElement!, seen: camCanvas.seen.parentElement! };
-  bindCanvasResize(screenEl.twin, rTwin, cctv, twinGate);
-  bindCanvasResize(screenEl.seen, rSeen, cctv, seenGate);
-  frame();
-  new ResizeObserver(() => {
-    const w = stageEl.clientWidth;
-    const h = stageEl.clientHeight;
-    if (w === fitW && h === fitH && (hudEl ? hudEl.offsetTop + hudEl.offsetHeight : 0) <= hudMax) return;
+  if (renderer && rTwin && rSeen && gate && twinGate && seenGate) {
+    bindCanvasResize(stageEl, renderer, camera, gate);
+    bindCanvasResize(screenEl.twin, rTwin, cctv, twinGate);
+    bindCanvasResize(screenEl.seen, rSeen, cctv, seenGate);
     frame();
-  }).observe(stageEl);
-  if (hudEl)
     new ResizeObserver(() => {
-      if (hudEl.offsetTop + hudEl.offsetHeight > hudMax) frame();
-    }).observe(hudEl);
+      const w = stageEl.clientWidth;
+      const h = stageEl.clientHeight;
+      if (w === fitW && h === fitH && (hudEl ? hudEl.offsetTop + hudEl.offsetHeight : 0) <= hudMax) return;
+      frame();
+    }).observe(stageEl);
+    if (hudEl)
+      new ResizeObserver(() => {
+        if (hudEl.offsetTop + hudEl.offsetHeight > hudMax) frame();
+      }).observe(hudEl);
+  }
 
   /* The twin's mark on the camera's picture: a box round the combi that is out, where the camera shows it. */
   const boxEl = root.querySelector<HTMLElement>("[data-tp-box]");
@@ -746,16 +748,18 @@ export function mountTripLab(root: HTMLElement): void {
       for (const m of [r.plan, actual]) for (const j of m.jobs) last = Math.max(last, j.t1);
       // On past the last work, and past each van until its carriers are out of the door.
       endMin = Math.max(DOOR + 6, last + 6, r.plan.depart + ROLL_MIN + 2, actual.depart + ROLL_MIN + 2);
-      let loop = kitchen.plan(actual, actual.settings.cooks, endMin, endMin * SEC_PER_MIN + END_HOLD_S);
-      let twinLoop = twinFor && twinFor.plan === r.plan && twinFor.endMin === endMin && Math.abs(twinFor.loop - loop) < 1e-6 ? twinFor.loop : twin.plan(r.plan, r.plan.settings.cooks, endMin, loop);
-      if (twinLoop > loop + 1e-6) loop = kitchen.plan(actual, actual.settings.cooks, endMin, twinLoop);
-      // The twin's walks home can grow its loop as well: then both run to the longer.
-      if (loop > twinLoop + 1e-6) twinLoop = twin.plan(r.plan, r.plan.settings.cooks, endMin, loop);
-      twinFor = { plan: r.plan, endMin, loop: twinLoop };
-      loopS = Math.max(loop, twinLoop);
-      tMin = frac * endMin;
-      loopT = tMin * SEC_PER_MIN;
-      placeBox(shownTrip.oven);
+      if (kitchen && twin) {
+        let loop = kitchen.plan(actual, actual.settings.cooks, endMin, endMin * SEC_PER_MIN + END_HOLD_S);
+        let twinLoop = twinFor && twinFor.plan === r.plan && twinFor.endMin === endMin && Math.abs(twinFor.loop - loop) < 1e-6 ? twinFor.loop : twin.plan(r.plan, r.plan.settings.cooks, endMin, loop);
+        if (twinLoop > loop + 1e-6) loop = kitchen.plan(actual, actual.settings.cooks, endMin, twinLoop);
+        // The twin's walks home can grow its loop as well: then both run to the longer.
+        if (loop > twinLoop + 1e-6) twinLoop = twin.plan(r.plan, r.plan.settings.cooks, endMin, loop);
+        twinFor = { plan: r.plan, endMin, loop: twinLoop };
+        loopS = Math.max(loop, twinLoop);
+        tMin = frac * endMin;
+        loopT = tMin * SEC_PER_MIN;
+        placeBox(shownTrip.oven);
+      }
     }
     renderControls();
     renderMap();
@@ -862,6 +866,7 @@ export function mountTripLab(root: HTMLElement): void {
 
   /** The red floor and the badges at minute t, `dt` seconds after the last frame. */
   function showMarks(t: number, dt: number): void {
+    if (!kitchen) return;
     const m = actual;
     outPads.forEach((p, o) => {
       const want = m && o === shownTrip.oven && t >= shownTrip.at && t < shownTrip.at + shownTrip.mins ? 1 : 0;
@@ -896,6 +901,7 @@ export function mountTripLab(root: HTMLElement): void {
       renderMap();
     }).observe(mapEl);
   }
+  if (!renderer || !rTwin || !rSeen || !gate || !twinGate || !seenGate || !kitchen || !twin) return;
   new ResizeObserver(() => placeBox(shownTrip.oven)).observe(screenEl.seen);
   for (const k of kitchen.cooks) void k.st.ready.then(() => void gate.refresh(scene).then(() => void seenGate.refresh(scene)));
   for (const k of twin.cooks) void k.st.ready.then(() => void twinGate.refresh(twinScene));
@@ -914,7 +920,7 @@ export function mountTripLab(root: HTMLElement): void {
   let screenNext: "twin" | "seen" = "twin";
   const fitClip = clipFitter(camera, scene, 0.05);
   const fitCctv = clipFitter(cctv, scene, 0.05);
-  function animate(now: number): void {
+  const animate = (now: number): void => {
     requestAnimationFrame(animate);
     const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
     last = now;
@@ -939,7 +945,7 @@ export function mountTripLab(root: HTMLElement): void {
       if (screenNext === "twin" || frozen !== null) {
         twin.pose(loopT);
         twin.show(tMin, SCREEN_S * 2);
-        if (twinGate.ready()) rTwin!.render(twinScene, cctv);
+        if (twinGate.ready()) rTwin.render(twinScene, cctv);
       }
       if ((screenNext === "seen" || frozen !== null) && seenGate.ready()) {
         const fog = scene.fog as THREE.Fog;
@@ -949,14 +955,14 @@ export function mountTripLab(root: HTMLElement): void {
         fog.near = twinFog.near;
         fog.far = twinFog.far;
         marks.visible = false;
-        rSeen!.render(scene, cctv);
+        rSeen.render(scene, cctv);
         marks.visible = true;
         fog.near = near;
         fog.far = far;
       }
       screenNext = screenNext === "twin" ? "seen" : "twin";
     }
-  }
+  };
   requestAnimationFrame(animate);
   void gate.refresh(scene).then(() => void twinGate.refresh(twinScene).then(() => void seenGate.refresh(scene)));
 

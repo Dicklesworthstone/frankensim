@@ -38,21 +38,27 @@
     :physics (mechanics) :fidelity lumped)
 
   (interface "top_air" :kind thermal-contact :a "pan" :face-a "z_max" :b "ambient"
+    :accept-substitute "the fixture resistance models the assumed 10 W/(m^2 K) cold-room film"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.15494m^2 :normal-pressure 1000000Pa)
   (interface "bottom_air" :kind thermal-contact :a "pan" :face-a "z_min" :b "ambient"
+    :accept-substitute "the fixture resistance models the assumed 10 W/(m^2 K) cold-room film"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.15494m^2 :normal-pressure 1000000Pa)
   (interface "side_x_min" :kind thermal-contact :a "pan" :face-a "x_min" :b "ambient"
+    :accept-substitute "the fixture resistance models the assumed 10 W/(m^2 K) cold-room film"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.038608m^2 :normal-pressure 1000000Pa)
   (interface "side_x_max" :kind thermal-contact :a "pan" :face-a "x_max" :b "ambient"
+    :accept-substitute "the fixture resistance models the assumed 10 W/(m^2 K) cold-room film"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.038608m^2 :normal-pressure 1000000Pa)
   (interface "side_y_min" :kind thermal-contact :a "pan" :face-a "y_min" :b "ambient"
+    :accept-substitute "the fixture resistance models the assumed 10 W/(m^2 K) cold-room film"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.02318m^2 :normal-pressure 1000000Pa)
   (interface "side_y_max" :kind thermal-contact :a "pan" :face-a "y_max" :b "ambient"
+    :accept-substitute "the fixture resistance models the assumed 10 W/(m^2 K) cold-room film"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.02318m^2 :normal-pressure 1000000Pa)
 

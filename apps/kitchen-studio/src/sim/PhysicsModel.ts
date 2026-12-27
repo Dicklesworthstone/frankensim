@@ -2,6 +2,8 @@ import {
   ANTHROPOMETRIC_COHORTS,
   EQUIPMENT_CATALOG,
   getBlueprint,
+  canSwapFuel,
+  sceneForExemplar,
   type BlueprintCookStation,
   type BlueprintFixturePlacement,
   type ExemplarSlug,
@@ -16,19 +18,14 @@ import {
   buildWalkInSurrogateFromWasm,
 } from "./StudioWasmBridge.ts";
 import {
-  CANONICAL_COORDINATE_CONTRACT,
   REPLAY_SCHEMA_ID,
-  SCENE3D_SCHEMA_ID,
-  SCENE3D_SCHEMA_VERSION,
   quatFromAxisAngle,
   resolveOriginCapability,
   type CookStateSnapshot,
   type EquipmentStateSnapshot,
-  type FixtureScene3d,
   type OriginCapabilityReport,
   type Scene3dManifest,
   type StudioFrameSnapshot,
-  type SweptVolume3d,
   type Vec3,
   type WasmPhysicsModuleLike,
 } from "./ReplaySchema.ts";
@@ -45,8 +42,8 @@ import { hashString32 } from "./TickScheduler.ts";
  * - Bikerman foam column height H_f = Sigma * j_g for boiling stockpots
  * - Gosney-Olama (1975) doorway density-driven walk-in cooler infiltration
  * - Stull/ISO 7243 indoor Wet-Bulb Globe Temperature (WBGT) heat stress
- * - Exact 2D OBB/capsule minimum clearance (min_clearance_mm) across fixtures,
- *   swept doors, mobile speed racks, and anthropometric cook capsules.
+ * - 2D torso-to-wall and torso-to-fixture gaps using world bounds and
+ *   conservative door sweeps in the occupied band.
  */
 
 const CFM_TO_M3_S = 0.00047194745;
@@ -54,120 +51,9 @@ const AIR_DENSITY_KG_M3 = 1.165;
 const GRAVITY_M_S2 = 9.80665;
 const R_GAS_J_MOL_K = 8.314462618;
 
-/**
- * Synthesize a schema-valid fs.kitchen.scene3d.v1 manifest for any of the 5
- * canonical kitchen archetypes from exact SI specs (assets/kitchens/specs/*.tsv).
- */
+/** Return the manifest paired with the drawn GLB, including its real digest. */
 export function buildManifestForExemplar(slug: ExemplarSlug): Scene3dManifest {
-  const bp = getBlueprint(slug);
-  const fixtures: FixtureScene3d[] = [];
-  let totalTriangles = 1800; // room shell + floor + walls + lighting baffles
-
-  for (const placement of bp.fixtures) {
-    const spec = EQUIPMENT_CATALOG[placement.archetype_id];
-    if (!spec) {
-      continue;
-    }
-    const minX = placement.x_m;
-    const minY = placement.y_m;
-    const minZ = placement.z_m;
-    const maxX = minX + spec.width_m;
-    const maxY = minY + spec.depth_m;
-    const maxZ = minZ + spec.height_m;
-
-    const sweptVolumes: SweptVolume3d[] = [];
-    if (spec.door_swing_deg > 0) {
-      const doorRadius = Math.min(spec.width_m * 0.65, 0.86);
-      sweptVolumes.push({
-        volume_id: `${placement.fixture_id}-door-sweep`,
-        kind: "door_swing",
-        aabb_world_m: {
-          min_m: [minX, maxY, minZ],
-          max_m: [maxX, Math.min(bp.spec.depth_m - 0.05, maxY + doorRadius), Math.min(bp.spec.ceiling_height_m - 0.05, maxZ)],
-        },
-        clearance_required_m: doorRadius,
-      });
-    }
-
-    const joints =
-      spec.door_swing_deg > 0
-        ? [
-            {
-              joint_id: `${placement.fixture_id}-door-hinge`,
-              node_name: `${placement.fixture_id}_DoorLeaf`,
-              hinge_axis: "z" as const,
-              pivot_local_m: [spec.door_hinge_offset_m, spec.depth_m, spec.height_m * 0.5] as Vec3,
-              angle_min_rad: 0,
-              angle_max_rad: (spec.door_swing_deg * Math.PI) / 180,
-              bound_signal: `${placement.fixture_id}.door_angle_rad`,
-            },
-          ]
-        : [];
-
-    const thermalSlots =
-      spec.category === "hot_cooking" || spec.category === "hot_holding" || spec.category === "cold_storage"
-        ? [
-            {
-              slot_id: `${placement.fixture_id}-thermal-primary`,
-              material_name: `MAT_${placement.fixture_id.toUpperCase()}`,
-              bound_channel: `${placement.fixture_id}.surface_temp_c`,
-            },
-          ]
-        : [];
-
-    const triCount = Math.min(spec.triangle_budget, Math.round(spec.triangle_budget * 0.65));
-    totalTriangles += triCount;
-
-    fixtures.push({
-      fixture_id: placement.fixture_id,
-      archetype_id: placement.archetype_id,
-      gltf_node: `NODE_${placement.fixture_id.replace(/[^a-zA-Z0-9]/g, "_")}`,
-      pose: {
-        x_m: placement.x_m,
-        y_m: placement.y_m,
-        z_m: placement.z_m,
-        yaw_rad: placement.yaw_rad,
-      },
-      local_extents_m: [spec.width_m, spec.depth_m, spec.height_m],
-      world_aabb_m: {
-        min_m: [minX, minY, minZ],
-        max_m: [maxX, maxY, maxZ],
-      },
-      swept_volumes: sweptVolumes,
-      joints,
-      sockets: [
-        {
-          socket_id: `${placement.fixture_id}-stance`,
-          kind: "stance_anchor",
-          local_pos_m: [spec.width_m * 0.5, spec.depth_m + 0.45, 0],
-          forward_dir: [0, -1, 0],
-        },
-      ],
-      thermal_slots: thermalSlots,
-      triangle_count: triCount,
-    });
-  }
-
-  const hashSeed = hashString32(`${slug}:${bp.spec.archetype_id}:${totalTriangles}`);
-  const hexDigest = hashSeed.toString(16).padStart(8, "0").repeat(8);
-
-  return {
-    schema_id: SCENE3D_SCHEMA_ID,
-    schema_version: SCENE3D_SCHEMA_VERSION,
-    scene_id: `scene-${slug}`,
-    archetype_id: bp.spec.archetype_id,
-    glb_path: `assets/kitchens/bundles/${slug}_bundle`,
-    glb_blake3_hex: hexDigest,
-    triangle_count: totalTriangles,
-    max_triangle_budget: bp.spec.max_scene_triangles,
-    coordinate_contract: CANONICAL_COORDINATE_CONTRACT,
-    room_shell: {
-      width_m: bp.spec.width_m,
-      depth_m: bp.spec.depth_m,
-      ceiling_height_m: bp.spec.ceiling_height_m,
-    },
-    fixtures,
-  };
+  return sceneForExemplar(slug);
 }
 
 /**
@@ -419,17 +305,13 @@ export class KitchenPhysicsEngine {
       let mobileOffset: Vec3 = [0, 0, 0];
 
       if (spec.category === "hot_cooking") {
-        const isGasSwappable =
-          fx.archetype_id.includes("RANGE") ||
-          fx.archetype_id.includes("EURO-ISLAND") ||
-          fx.archetype_id.includes("GRIDDLE") ||
-          fx.archetype_id.includes("CHARBROILER");
+        const isGasSwappable = canSwapFuel(fx.archetype_id);
         const effPowerScale = isInduction && isGasSwappable ? wasmIndEffScale : 1.0;
         firingKw = (spec.rated_power_w / 1000) * effPowerScale * (0.35 + 0.65 * firingFrac) * (0.85 + 0.15 * rushCycle);
         // Radiative/convective split: induction reduces waste convective plume into hood by ~54%
         const convSplit = isGasSwappable ? 0.52 * fuelConvectiveFactor : 0.48;
         totalConvectiveKw += firingKw * convSplit;
-        if (isInduction || fx.archetype_id.includes("ELEC") || fx.archetype_id.includes("INDUCTION") || fx.archetype_id.includes("COMBI")) {
+        if (!spec.gas || (isInduction && isGasSwappable)) {
           totalElectricalDemandKw += firingKw;
         } else {
           totalElectricalDemandKw += firingKw * 0.12;
@@ -499,17 +381,15 @@ export class KitchenPhysicsEngine {
         const isWalkin = fx.archetype_id.includes("WALKIN");
         const openTrigger = 1 - Math.max(0.05, doorDutyFrac * 2.0);
         const doorWave = 0.5 + 0.5 * Math.sin(simTimeSec * (0.31 + 0.08 * rushScale) + phaseOffset);
-        if (spec.door_swing_deg > 0 && doorDutyFrac > 0 && doorWave > openTrigger) {
+        if (isWalkin && spec.door_swing_deg > 0 && doorDutyFrac > 0 && doorWave > openTrigger) {
           const frac = Math.min(1, (doorWave - openTrigger) / Math.max(0.08, 1 - openTrigger));
           doorAngleRad = ((spec.door_swing_deg * Math.PI) / 180) * frac * 0.72;
-          if (isWalkin) {
-            walkinDoorOpenFrac = Math.max(walkinDoorOpenFrac, frac);
-          }
+          walkinDoorOpenFrac = Math.max(walkinDoorOpenFrac, frac);
         }
         const baseColdC = fx.archetype_id.includes("BLAST") ? -14.0 : 3.2;
         const copPenalty = 3.21 / Math.max(1.1, activeR448aCop);
         totalElectricalDemandKw += (spec.rated_power_w / 1000) * copPenalty;
-        const infiltrationRise = isWalkin ? 3.8 * doorDutyFrac + 2.4 * walkinDoorOpenFrac : 1.5 * doorDutyFrac;
+        const infiltrationRise = isWalkin ? 3.8 * doorDutyFrac + 2.4 * walkinDoorOpenFrac : 0;
         surfaceTempC = ambientC - 4.0;
         coreTempC =
           isWalkin && wasmVec
@@ -558,15 +438,31 @@ export class KitchenPhysicsEngine {
         mobile_offset_m: mobileOffset,
       });
 
-      if (spec.category !== "ventilation" && fx.z_m < 0.5) {
-        const doorProjection = doorAngleRad > 0.08 ? Math.sin(Math.min(Math.PI / 2, doorAngleRad)) * Math.min(spec.width_m * 0.55, 0.72) : 0;
+      // World bounds include the fixture's yaw. Exclude overhead hoods and
+      // floor-level trim from the occupied band used for aisle clearance.
+      const { min_m: lo, max_m: hi } = fx.world_aabb_m;
+      if (lo[2] < 1.2 && hi[2] > 0.3) {
+        const [x, y] = mobileOffset;
         activeBoxes.push({
-          id: fx.fixture_id,
-          x0: fx.x_m + mobileOffset[0],
-          y0: fx.y_m + mobileOffset[1],
-          x1: fx.x_m + spec.width_m + mobileOffset[0],
-          y1: fx.y_m + spec.depth_m + mobileOffset[1] + doorProjection,
+          id: fx.fixture_id, x0: lo[0] + x, y0: lo[1] + y, x1: hi[0] + x, y1: hi[1] + y,
         });
+        // Only the panel's own span projects into the aisle. Scale the
+        // outward reach up to the conservative swept bounds at 90 degrees.
+        if (doorAngleRad > 0.08) {
+          const reach = Math.sin(Math.min(Math.PI / 2, doorAngleRad));
+          const project = (p: number, axis: 0 | 1) => {
+            const base = Math.min(hi[axis], Math.max(lo[axis], p));
+            return base + (p - base) * reach + mobileOffset[axis];
+          };
+          for (const { kind, aabb_world_m: box } of fx.swept_volumes) {
+            if (kind !== "door_swing" || box.min_m[2] >= 1.2 || box.max_m[2] <= 0.3) continue;
+            activeBoxes.push({
+              id: fx.fixture_id,
+              x0: project(box.min_m[0], 0), y0: project(box.min_m[1], 1),
+              x1: project(box.max_m[0], 0), y1: project(box.max_m[1], 1),
+            });
+          }
+        }
       }
     }
 
@@ -667,8 +563,8 @@ export class KitchenPhysicsEngine {
       const dx = p1[0] - p0[0];
       const dy = p1[1] - p0[1];
       const moving = Math.hypot(dx, dy) > 0.05 && segU > 0.08 && segU < 0.92;
-      // When paused at cookline, face -Y (toward appliances); while walking, face travel heading.
-      const headingRad = moving ? Math.atan2(dy, dx) : -Math.PI / 2;
+      // Face the station while stopped, including counters on rotated walls.
+      const headingRad = moving ? Math.atan2(dy, dx) : c.headings_rad[segU < 0.5 ? segIdx : nextIdx]!;
       const stridePhase = moving ? simTimeSec * 5.2 + idx * 1.7 : 0;
 
       const workLift = 0.45 + 0.25 * Math.sin(simTimeSec * 2.4 + idx * 1.1);
@@ -698,11 +594,17 @@ export class KitchenPhysicsEngine {
       };
     });
 
-    // Exact minimum clearance calculation across aisles (cook-vs-fixture, cook-vs-cook, mobile rack-vs-fixture)
-    let minClearM = bp.spec.min_aisle_clear_m;
-    let bottleneckPair: [string, string] = ["aisle-nominal", "room-envelope"];
+    // Signed gaps between cook torsos, walls and occupied fixture bounds.
+    let minClearM = Infinity;
+    let bottleneckPair: [string, string] = ["", "room-envelope"];
 
     for (const cook of cooks) {
+      const [x, y] = cook.pose.root_pos_m;
+      const wall = Math.min(x, y, bp.spec.width_m - x, bp.spec.depth_m - y) - cook.torso_radius_m;
+      if (wall < minClearM) {
+        minClearM = wall;
+        bottleneckPair = [cook.cook_id, "room-envelope"];
+      }
       for (const box of activeBoxes) {
         const d = circleToAabbDistance2dM(
           cook.pose.root_pos_m[0],
@@ -741,7 +643,7 @@ export class KitchenPhysicsEngine {
         continue;
       }
       for (let j = 0; j < activeBoxes.length; j += 1) {
-        if (i === j) {
+        if (bi.id === activeBoxes[j]!.id) {
           continue;
         }
         const bj = activeBoxes[j]!;

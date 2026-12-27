@@ -13,7 +13,7 @@ import * as THREE from "three";
 import { DOOR, MENUS, SERVE, SLOTS, clockOf, menuDishes, type Crew, type Morning, type MorningDish } from "../sim/cateringMorning";
 import type { PairAsk, PairDone } from "../sim/pairRuns.worker";
 import { FAR_DOOR, limitKey, planKey, travels, type PairPlan, type PairSettings } from "../sim/twoKitchens";
-import { bindCanvasResize, clipFitter, createScrollSafeOrbit, createStudioRenderer, observeInView, shaderGate } from "./kit";
+import { bindCanvasResize, clipFitter, createScrollSafeOrbit, observeInView, shaderGate, viewGl } from "./kit";
 import { CARRIER, CARRIER_COLS, CARRIER_X0, CUTOFF, END_HOLD_S, LINE_Z, MORNING_PIECES, MorningKitchen, OVEN_X0, ROLL_MIN, SEC_PER_MIN, SLOT_COLOR, TABLE, TABLE_Z, fmtLate, shortName, type CookSpec, type KitchenMoment } from "./morningKitchen";
 import type { Piece } from "./models/all";
 import { studioEnvironment, studioLights } from "./models/stage";
@@ -52,16 +52,13 @@ export function mountPairLab(root: HTMLElement): void {
   const halfEl = { hub: root.querySelector<HTMLElement>('[data-pr-half="hub"]'), far: root.querySelector<HTMLElement>('[data-pr-half="far"]') };
   const canvasEl = { hub: root.querySelector<HTMLCanvasElement>('[data-pair-canvas="hub"]'), far: root.querySelector<HTMLCanvasElement>('[data-pair-canvas="far"]') };
   if (!stageEl || !halfEl.hub || !halfEl.far || !canvasEl.hub || !canvasEl.far) return;
-  const rHub = createStudioRenderer(canvasEl.hub, false);
-  if (!rHub) return;
-  const rFar = createStudioRenderer(canvasEl.far, false);
-  if (!rFar) return;
-  rHub.toneMappingExposure = 1.0;
-  rFar.toneMappingExposure = 1.0;
+  const rHub = viewGl(canvasEl.hub, { alpha: false, exposure: 1.0 });
+  const rFar = rHub && viewGl(canvasEl.far, { alpha: false, exposure: 1.0 });
+  if (!rFar) stageEl.hidden = true;
   const phone = window.matchMedia("(max-width: 720px)").matches;
 
   /* Two scenes, one kitchen in each, lit alike. */
-  const env = studioEnvironment(rHub);
+  const env = rHub && rFar && studioEnvironment(rHub);
   const makeScene = (kitchen: MorningKitchen) => {
     const scene = new THREE.Scene();
     scene.background = backdrop();
@@ -92,9 +89,8 @@ export function mountPairLab(root: HTMLElement): void {
     };
     return { scene, lit };
   };
-  const kitchen = { hub: new MorningKitchen(HUB_COOKS), far: new MorningKitchen(FAR_COOKS) };
-  const view = { hub: makeScene(kitchen.hub), far: makeScene(kitchen.far) };
-  const renderer = { hub: rHub, far: rFar };
+  const kitchen = rFar && { hub: new MorningKitchen(HUB_COOKS), far: new MorningKitchen(FAR_COOKS) };
+  const view = kitchen && { hub: makeScene(kitchen.hub), far: makeScene(kitchen.far) };
 
   /* One camera for both: the kitchens stand alike in their scenes, so a drag on either turns both. */
   const camera = new THREE.PerspectiveCamera(32, 16 / 6, 0.05, 60);
@@ -122,6 +118,7 @@ export function mountPairLab(root: HTMLElement): void {
   let hudMax = 0;
   let hudW = 0;
   const frame = () => {
+    if (!view) return;
     if (userMoved) return;
     aim();
     const half = halfEl.hub!;
@@ -173,23 +170,25 @@ export function mountPairLab(root: HTMLElement): void {
     controls[0]!.target.copy(TARGET);
     for (const c of controls) c.update();
   };
-  const gate = { hub: shaderGate(rHub, camera), far: shaderGate(rFar, camera) };
-  bindCanvasResize(halfEl.hub, rHub, camera, gate.hub);
-  bindCanvasResize(halfEl.far, rFar, camera, gate.far);
-  frame();
-  // The HUDs too: they wrap to a second line once their text is in, and the view must clear them. Only a HUD taller
-  // than any so far at this width refits it.
-  let fitW = 0;
-  let fitH = 0;
-  const ro = new ResizeObserver(() => {
-    const w = halfEl.hub!.clientWidth;
-    const h = halfEl.hub!.clientHeight;
-    if (w === fitW && h === fitH && Math.max(0, ...hudEls.map((e) => e.offsetTop + e.offsetHeight)) <= hudMax) return;
-    fitW = w;
-    fitH = h;
+  const gate = rHub && rFar && { hub: shaderGate(rHub, camera), far: shaderGate(rFar, camera) };
+  if (rHub && rFar && gate) {
+    bindCanvasResize(halfEl.hub, rHub, camera, gate.hub);
+    bindCanvasResize(halfEl.far, rFar, camera, gate.far);
     frame();
-  });
-  for (const el of [halfEl.hub, ...hudEls]) ro.observe(el);
+    // The HUDs too: they wrap to a second line once their text is in, and the view must clear them. Only a HUD taller
+    // than any so far at this width refits it.
+    let fitW = 0;
+    let fitH = 0;
+    const ro = new ResizeObserver(() => {
+      const w = halfEl.hub!.clientWidth;
+      const h = halfEl.hub!.clientHeight;
+      if (w === fitW && h === fitH && Math.max(0, ...hudEls.map((e) => e.offsetTop + e.offsetHeight)) <= hudMax) return;
+      fitW = w;
+      fitH = h;
+      frame();
+    });
+    for (const el of [halfEl.hub, ...hudEls]) ro.observe(el);
+  }
 
   /* ---------------------------------------------------------------------------------------------------------- */
   /* The page.                                                                                                   */
@@ -365,7 +364,8 @@ export function mountPairLab(root: HTMLElement): void {
     // Lunch, at the client.
     svg += `<line class="lunch${p && p.lunchLate > 0.5 ? " late" : ""}" x1="${xOf(lunch)}" x2="${xOf(lunch)}" y1="4" y2="${axisY}"/><text class="lunchl${p && p.lunchLate > 0.5 ? " late" : ""}${xOf(lunch) > X1 - 70 ? " r" : ""}" x="${(xOf(lunch) + (xOf(lunch) > X1 - 70 ? -4 : 4)).toFixed(1)}" y="${axisY + 28}">lunch ${p && !p.finished ? "after " : ""}${clockOf(lunch)}</text>`;
     if (stale) svg += `<text class="planning" x="${((X0 + X1) / 2).toFixed(1)}" y="${axisY / 2 + 4}">Planning…</text>`;
-    svg += `<line class="cur" x1="${X0}" x2="${X0}" y1="4" y2="${axisY + 2}"/></svg>`;
+    if (kitchen) svg += `<line class="cur" x1="${X0}" x2="${X0}" y1="4" y2="${axisY + 2}"/>`;
+    svg += "</svg>";
     chartEl.innerHTML = svg;
     cursor = chartEl.querySelector<SVGLineElement>(".cur");
   }
@@ -509,12 +509,14 @@ export function mountPairLab(root: HTMLElement): void {
       for (const m of p.far ? [p.hub, p.far] : [p.hub]) for (const j of m.jobs) last = Math.max(last, j.t1);
       // On past the last work, and past each van until its carriers are out of the door.
       endMin = Math.max(DOOR + 6, last + 6, p.hub.depart + ROLL_MIN + 2, p.far ? p.far.depart + ROLL_MIN + 2 : 0);
-      let loop = endMin * SEC_PER_MIN + END_HOLD_S;
-      loop = kitchen.hub.plan(p.hub, HUB_CREW, endMin, loop);
-      const farLoop = kitchen.far.plan(p.far, p.settings.farCooks, endMin, loop);
-      if (farLoop > loop + 1e-6) loop = kitchen.hub.plan(p.hub, HUB_CREW, endMin, farLoop);
-      loopS = Math.max(loop, farLoop);
-      view.far.lit(p.far ? 1 : DARK);
+      if (kitchen && view) {
+        let loop = endMin * SEC_PER_MIN + END_HOLD_S;
+        loop = kitchen.hub.plan(p.hub, HUB_CREW, endMin, loop);
+        const farLoop = kitchen.far.plan(p.far, p.settings.farCooks, endMin, loop);
+        if (farLoop > loop + 1e-6) loop = kitchen.hub.plan(p.hub, HUB_CREW, endMin, farLoop);
+        loopS = Math.max(loop, farLoop);
+        view.far.lit(p.far ? 1 : DARK);
+      }
       tMin = frac * endMin;
       loopT = tMin * SEC_PER_MIN;
     }
@@ -591,6 +593,7 @@ export function mountPairLab(root: HTMLElement): void {
       renderChart();
     }).observe(chartEl);
   }
+  if (!rHub || !rFar || !gate || !kitchen || !view) return;
   for (const side of ["hub", "far"] as const) for (const k of kitchen[side].cooks) void k.st.ready.then(() => void gate[side].refresh(view[side].scene));
 
   let inView = false;
@@ -600,7 +603,7 @@ export function mountPairLab(root: HTMLElement): void {
   let frozen: number | null = null;
   let last = performance.now();
   const fitClip = clipFitter(camera, view.hub.scene, 0.05);
-  function animate(now: number): void {
+  const animate = (now: number): void => {
     requestAnimationFrame(animate);
     const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
     last = now;
@@ -620,9 +623,9 @@ export function mountPairLab(root: HTMLElement): void {
     }
     for (const c of controls) c.update();
     fitClip();
-    renderer.hub.render(view.hub.scene, camera);
-    renderer.far.render(view.far.scene, camera);
-  }
+    rHub.render(view.hub.scene, camera);
+    rFar.render(view.far.scene, camera);
+  };
   requestAnimationFrame(animate);
   void gate.hub.refresh(view.hub.scene);
   void gate.far.refresh(view.far.scene);

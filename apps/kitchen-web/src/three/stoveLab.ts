@@ -36,6 +36,8 @@ import {
   type StoveHeatSource,
   type StoveState,
 } from "../sim/physicsKernels";
+import { loadKitchenPhysics } from "../sim/wasmBridge";
+import { WasmStoveDriver, type WasmStoveTelemetry } from "../sim/wasmLiveDrivers";
 import { bindCanvasResize, createScrollSafeOrbit, createStudioRenderer, drawStripChart, observeInView, shaderGate } from "./kit";
 import { buildFixture, type Ext, type Model, type Piece } from "./models/all";
 import "./models/electricHob";
@@ -1007,6 +1009,26 @@ export function mountStoveLab(root: HTMLElement): void {
   const outPower = root.querySelector<HTMLElement>("[data-st-power]");
   const smokeBadge = root.querySelector<HTMLElement>("[data-st-smoke]");
 
+  let wasmDriver: WasmStoveDriver | null = null;
+  let wasmTelemetry: WasmStoveTelemetry | null = null;
+  root.dataset.engine = "ts-fallback";
+  void loadKitchenPhysics().then(
+    (runtime) => {
+      try {
+        const driver = new WasmStoveDriver(runtime, cfg);
+        wasmTelemetry = driver.step(12, cfg, state);
+        wasmDriver = driver;
+        root.dataset.engine = "rust-wasm";
+        lastMass = state.steak_mass_g;
+        lastVapor = state.vapor_released_g;
+        syncStoveReadouts();
+      } catch {
+        // Keep the deterministic TypeScript kernel if WASM fails to instantiate.
+      }
+    },
+    () => undefined,
+  );
+
   function syncStoveReadouts(): void {
     if (outPan) outPan.textContent = `${state.pan_surface_c.toFixed(1)} °C`;
     if (outCore) outCore.textContent = `${state.core_temp_c.toFixed(1)} °C`;
@@ -1016,12 +1038,18 @@ export function mountStoveLab(root: HTMLElement): void {
     if (outPower) outPower.textContent = `${Math.round(state.net_power_in_w)} W`;
     if (smokeBadge) {
       const fat = FAT_PROPS[cfg.fat];
-      if (state.smoking) {
+      const engineTag = wasmTelemetry
+        ? ` · Rust/WASM (ΔE=${Math.abs(wasmTelemetry.ledgerEnergyResidualJ).toExponential(1)} J)`
+        : "";
+      if (wasmTelemetry && cfg.source === "induction" && wasmTelemetry.inductionStatusCode === 3) {
+        smokeBadge.textContent = `Induction cutout (low impedance, 0 W · δ=${wasmTelemetry.inductionSkinDepthMm.toFixed(2)} mm)${engineTag}`;
+        smokeBadge.dataset.state = "warn";
+      } else if (state.smoking) {
         const fatName: Record<string, string> = { butter: "butter", canola: "canola oil", lard: "lard" };
-        smokeBadge.textContent = `Smoking: the ${fatName[cfg.fat] ?? fat.label.split(" ")[0]!.toLowerCase()} is past its ${fat.smokeC.toFixed(0)} °C smoke point`;
+        smokeBadge.textContent = `Smoking: the ${fatName[cfg.fat] ?? fat.label.split(" ")[0]!.toLowerCase()} is past its ${state.smoke_point_c.toFixed(0)} °C smoke point${engineTag}`;
         smokeBadge.dataset.state = "warn";
       } else {
-        smokeBadge.textContent = `Clean sear · smoke point ${fat.smokeC.toFixed(0)} °C`;
+        smokeBadge.textContent = `Clean sear · smoke point ${state.smoke_point_c.toFixed(0)} °C${engineTag}`;
         smokeBadge.dataset.state = "ok";
       }
     }
@@ -1185,7 +1213,12 @@ export function mountStoveLab(root: HTMLElement): void {
     }
   });
   function resetAll(): void {
-    state = createInitialStoveState(cfg);
+    if (wasmDriver) {
+      wasmDriver.syncConfig(cfg, true);
+      wasmTelemetry = wasmDriver.readInto(cfg, state);
+    } else {
+      state = createInitialStoveState(cfg);
+    }
     phase = "rest";
     phaseT = 0;
     pourTarget = 0;
@@ -1278,7 +1311,11 @@ export function mountStoveLab(root: HTMLElement): void {
     }
     const surface = floorY + FILM + Math.max(0, state.deglaze_liquid_g) / 1000 / WINE_RHO / Math.max(1e-4, Math.PI * floorR * floorR - SLAB_AREA_M2);
     stream.update(dt, surface, (x, z, g) => {
-      state.deglaze_liquid_g += g;
+      if (wasmDriver) {
+        wasmDriver.addDeglazeGrams(g);
+      } else {
+        state.deglaze_liquid_g += g;
+      }
       rippleClock += 1;
       if (rippleClock % 3 === 0) {
         const r = ripples[rippleNext++ % ripples.length]!;
@@ -1289,7 +1326,11 @@ export function mountStoveLab(root: HTMLElement): void {
     }, tAnim);
 
     const simDt = dt * SIM_SPEED;
-    stepStoveKernel(state, cfg, simDt);
+    if (wasmDriver) {
+      wasmTelemetry = wasmDriver.step(simDt, cfg, state);
+    } else {
+      stepStoveKernel(state, cfg, simDt);
+    }
     chartAccum += dt;
     if (chartAccum >= 0.25) {
       chartAccum = 0;

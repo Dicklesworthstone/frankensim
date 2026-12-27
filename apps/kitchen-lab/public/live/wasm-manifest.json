@@ -5,18 +5,29 @@
       "crate": "fs-kitchen-engine",
       "js": "./wasm-pkg/fs_kitchen_engine.js",
       "wasm": "./wasm-pkg/fs_kitchen_engine_bg.wasm",
-      "bytes": 1942402,
-      "sha256": "7b11b3fd33c7014a99de4bc92bb78d8faf6e39c84f45351d9dcd249f4f189bcf",
+      "bytes": 3052310,
+      "sha256": "01921f387436d3514609f34b8121026a96827e40e02066cd95256e49bfb9f4cd",
       "target": "wasm32-unknown-unknown",
       "wasm_bindgen": "0.2.128",
-      "wasm_opt": "version 125 (-Oz --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals --enable-reference-types)",
-      "rch_job": "j-30128051526304694",
       "frankensim_crates": 21,
       "embedded_matdb_packs": 10,
-      "clock_free_verified": true,
+      "clock_free_verified": false,
       "exports": [
         "KitchenTwinSim",
         "StudioKitchenKernel"
+      ]
+    },
+    "kitchen_run": {
+      "crate": "fs-kitchen-run-wasm",
+      "js": "./wasm-pkg-run/fs_kitchen_run.js",
+      "wasm": "./wasm-pkg-run/fs_kitchen_run_bg.wasm",
+      "bytes": 1909438,
+      "sha256": "5039bc15e1981195240378a9f0275b3e37d167267eef9e8b5a7eb9f71009a887",
+      "target": "wasm32-unknown-unknown",
+      "exports": [
+        "kitchenRun",
+        "kitchenWhatIf",
+        "WhatIfReport"
       ]
     }
   }

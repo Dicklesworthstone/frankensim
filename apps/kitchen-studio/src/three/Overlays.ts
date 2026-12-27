@@ -1,5 +1,5 @@
 import * as THREE from "three";
-import { EQUIPMENT_CATALOG } from "../sim/KitchenSpecs.ts";
+import { ANTHROPOMETRIC_COHORTS } from "../sim/KitchenSpecs.ts";
 import { blenderZUpToWebglYUp, type StudioFrameSnapshot } from "../sim/ReplaySchema.ts";
 import { createLcg, hashString32 } from "../sim/TickScheduler.ts";
 import { type LoadedKitchenScene } from "./KitchenSceneLoader.ts";
@@ -12,7 +12,7 @@ import { thermalColorFromCelsius } from "./ProceduralMaterials.ts";
  * 2. `thermal`   — Thermal IR False-Color (20°C -> 350°C calibrated Inferno shader)
  * 3. `airflow`   — Airflow, Hood Plume & WBGT (deterministic LCG Heskestad entrainment
  *                  streamlines reacting live to eta_cap & hood_cfm + upper/lower WBGT tint)
- * 4. `collision` — Collision-Hull, Swept Door-Arc & Aisle-Congestion debug wireframes
+ * 4. `collision` — Collision-Hull, Swept Door Bounds & Aisle-Congestion debug wireframes
  *                  with live min_clearance_mm color signaling.
  */
 
@@ -44,7 +44,7 @@ export class StudioOverlayManager {
   // Collision hulls, swept door arcs & cook capsules overlay group
   private readonly collisionGroup: THREE.Group;
   private readonly mobileBoxHolders: Map<string, { readonly holder: THREE.Group; readonly baseLocalPos: THREE.Vector3 }>;
-  private readonly doorSweepWedges: Map<string, THREE.Mesh>;
+  private readonly doorSweeps: Map<string, THREE.Mesh>;
   private readonly cookCapsules: Map<string, THREE.Mesh>;
   private readonly aisleHeatFloor: THREE.Mesh;
 
@@ -56,7 +56,7 @@ export class StudioOverlayManager {
     this.scene = kitchenScene;
     this.thermalMaterials = new Map();
     this.mobileBoxHolders = new Map();
-    this.doorSweepWedges = new Map();
+    this.doorSweeps = new Map();
     this.cookCapsules = new Map();
     this.ownedGeometries = [];
     this.ownedMaterials = [];
@@ -181,32 +181,27 @@ export class StudioOverlayManager {
       }
       this.collisionGroup.add(holder);
 
-      const spec = EQUIPMENT_CATALOG[rig.archetype_id];
-      if (spec && spec.door_swing_deg > 0) {
-        const radius = Math.min(w * 0.65, 0.86);
-        const arcRad = (spec.door_swing_deg * Math.PI) / 180;
-        const wedgeGeo = new THREE.CircleGeometry(radius, 20, 0, arcRad);
-        this.ownedGeometries.push(wedgeGeo);
-        // Dedicated material per door so each wedge's active opacity updates independently
-        const wedgeMat = new THREE.MeshBasicMaterial({
-          color: 0xf07a77,
-          transparent: true,
-          opacity: 0.22,
-          side: THREE.DoubleSide,
-          depthWrite: false,
+      const sweep = rig.placement.swept_volumes.find((v) => v.kind === "door_swing");
+      if (sweep) {
+        const { min_m: lo, max_m: hi } = sweep.aabb_world_m;
+        const plane = new THREE.PlaneGeometry(hi[0] - lo[0], hi[1] - lo[1]);
+        this.ownedGeometries.push(plane);
+        const material = new THREE.MeshBasicMaterial({
+          color: 0xf07a77, transparent: true, opacity: 0.22, side: THREE.DoubleSide, depthWrite: false,
         });
-        this.ownedMaterials.push(wedgeMat);
-        const wedge = new THREE.Mesh(wedgeGeo, wedgeMat);
-        wedge.rotation.x = -Math.PI * 0.5;
-        wedge.position.set(w * 0.15, 0.035, -d);
-        this.doorSweepWedges.set(fixtureId, wedge);
-        holder.add(wedge);
+        this.ownedMaterials.push(material);
+        const swept = new THREE.Mesh(plane, material);
+        swept.rotation.x = -Math.PI * 0.5;
+        swept.position.set((lo[0] + hi[0]) / 2, 0.035, -(lo[1] + hi[1]) / 2);
+        this.doorSweeps.set(fixtureId, swept);
+        this.collisionGroup.add(swept);
       }
     }
 
     // Active cook torso collision capsules
     for (const cook of kitchenScene.blueprint.cooks) {
-      const capGeo = new THREE.CylinderGeometry(0.21, 0.21, 1.65, 14, 1, false);
+      const radius = ANTHROPOMETRIC_COHORTS[cook.cohort].torso_capsule_radius_m;
+      const capGeo = new THREE.CylinderGeometry(radius, radius, 1.65, 14, 1, false);
       this.ownedGeometries.push(capGeo);
       const cap = new THREE.Mesh(capGeo, capsuleMat);
       this.cookCapsules.set(cook.cook_id, cap);
@@ -389,7 +384,7 @@ export class StudioOverlayManager {
       cap.position.set(gx, 0.85, gz);
     }
 
-    // Translate rolling mobile equipment collision hulls & highlight active door sweep wedges independently
+    // Highlight the full swept area without changing its dimensions.
     for (const eq of snapshot.equipment) {
       const mobile = this.mobileBoxHolders.get(eq.fixture_id);
       if (mobile) {
@@ -400,14 +395,11 @@ export class StudioOverlayManager {
           mobile.baseLocalPos.z + oz,
         );
       }
-      const wedge = this.doorSweepWedges.get(eq.fixture_id);
-      if (!wedge) {
-        continue;
+      const sweep = this.doorSweeps.get(eq.fixture_id);
+      if (sweep) {
+        const mat = sweep.material as THREE.MeshBasicMaterial;
+        mat.opacity = eq.door_angle_rad > 0.08 ? 0.52 : 0.22;
       }
-      const active = eq.door_angle_rad > 0.08;
-      wedge.scale.setScalar(active ? 1.06 : 0.86);
-      const mat = wedge.material as THREE.MeshBasicMaterial;
-      mat.opacity = active ? 0.52 : 0.22;
     }
 
     // Aisle floor tint reacts directly to live min_clearance_mm (< 450 mm amber/red, >= 750 mm green)

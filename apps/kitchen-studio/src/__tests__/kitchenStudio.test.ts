@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { before, describe, it } from "node:test";
 import * as THREE from "three";
 import {
+  ANTHROPOMETRIC_COHORTS,
   EQUIPMENT_CATALOG,
   KITCHEN_ARCHETYPES,
   findOemBrandLeak,
@@ -40,8 +41,9 @@ import {
 import { buildCanonicalWhatIfFsim, validatedProjectHash } from "../controls/NativeLoopbackClient.ts";
 import { evaluateWalkInSurrogatePack } from "../controls/SurrogatePackEvaluator.ts";
 import { buildWalkInSurrogateFromWasm } from "../sim/StudioWasmBridge.ts";
-import { loadCanonicalExemplarAsset } from "../../loaders/kitchenAssetLoader.mjs";
+import { EXEMPLAR_ASSET_DIR_MAP, loadCanonicalExemplarAsset } from "../../loaders/kitchenAssetLoader.mjs";
 import { CameraController } from "../three/CameraController.ts";
+import { applySceneTemperatures, fixtureIdAt } from "../three/EquipmentBinder.ts";
 import { buildKitchenScene } from "../three/KitchenSceneLoader.ts";
 import { createKitchenMaterialPalette } from "../three/ProceduralMaterials.ts";
 import { StaffAnimator } from "../three/StaffAnimator.ts";
@@ -197,7 +199,7 @@ describe("ReplaySchema, Quaternion SLERP & Scene3D Contract", () => {
     assert.deepEqual(back, orig);
   });
 
-  it("validates all 5 canonical kitchen archetypes for SI room bounds, triangle budgets, and Law V-L16", () => {
+  it("validates all 5 canonical kitchen archetypes for SI room bounds, triangle budgets, and Law V-L16", async () => {
     assert.equal(KITCHEN_ARCHETYPES.length, 5);
     for (const arch of KITCHEN_ARCHETYPES) {
       assert.ok(isValidGenericArchetypeId(arch.archetype_id));
@@ -220,22 +222,44 @@ describe("ReplaySchema, Quaternion SLERP & Scene3D Contract", () => {
         assert.ok(fx.world_aabb_m.max_m[2] <= parsed.room_shell.ceiling_height_m + 1e-4, `${arch.slug}:${fx.fixture_id} maxZ`);
       }
 
-      // Verify zero static floor-level fixture overlaps
+      // Read the actual scene shipped beside the GLB, independent of the model.
+      const key = EXEMPLAR_ASSET_DIR_MAP[arch.slug];
+      const dir = new URL(`../../../../assets/kitchens/exemplars/${key}/`, import.meta.url);
+      const drawn = parseAndValidateScene3dManifest(await readFile(new URL(`${key}.scene3d.v1.json`, dir), "utf8"));
+      assert.deepEqual(manifest, drawn);
       const bp = getBlueprint(arch.slug);
-      const floorFixtures = bp.fixtures.filter((f) => {
-        const s = EQUIPMENT_CATALOG[f.archetype_id];
-        return s && s.category !== "ventilation" && f.z_m < 0.5;
-      });
+      assert.deepEqual(bp.fixtures.map(f => f.fixture_id), drawn.fixtures.map(f => f.fixture_id));
+      const assembly = JSON.parse(await readFile(new URL(`${key}.fsim.json`, dir), "utf8"));
+      for (const f of bp.fixtures) {
+        const equipment = assembly.fixtures.find((a: { fixture_id: string }) => a.fixture_id === f.fixture_id);
+        assert.equal(EQUIPMENT_CATALOG[f.archetype_id]!.rated_power_w, equipment.rated_power_w);
+        assert.deepEqual(f.world_aabb_m, drawn.fixtures.find(d => d.fixture_id === f.fixture_id)!.world_aabb_m);
+      }
+      const floorFixtures = drawn.fixtures.filter(({ world_aabb_m: box }) =>
+        box.min_m[2] < 1.2 && box.max_m[2] > 0.3);
+      for (const person of bp.cooks) {
+        const radius = ANTHROPOMETRIC_COHORTS[person.cohort].torso_capsule_radius_m;
+        for (const [x, y] of person.waypoints_m) {
+          const room = drawn.room_shell;
+          assert.ok(Math.min(x, y, room.width_m - x, room.depth_m - y) > radius);
+          for (const { fixture_id, world_aabb_m: box } of floorFixtures) {
+            const dx = Math.max(0, box.min_m[0] - x, x - box.max_m[0]);
+            const dy = Math.max(0, box.min_m[1] - y, y - box.max_m[1]);
+            assert.ok(Math.hypot(dx, dy) > radius, `${arch.slug}: ${person.cook_id} in ${fixture_id}`);
+          }
+        }
+      }
+      // Keep the floor layout check, including rotated equipment.
       for (let i = 0; i < floorFixtures.length; i += 1) {
         const a = floorFixtures[i]!;
-        const sa = EQUIPMENT_CATALOG[a.archetype_id]!;
-        for (let j = i + 1; j < floorFixtures.length; j += 1) {
-          const b = floorFixtures[j]!;
-          const sb = EQUIPMENT_CATALOG[b.archetype_id]!;
-          const overlapX = a.x_m < b.x_m + sb.width_m - 1e-3 && a.x_m + sa.width_m > b.x_m + 1e-3;
-          const overlapY = a.y_m < b.y_m + sb.depth_m - 1e-3 && a.y_m + sa.depth_m > b.y_m + 1e-3;
+        const aa = a.world_aabb_m;
+        for (const b of floorFixtures.slice(i + 1)) {
+          const bb = b.world_aabb_m;
+          const overlapX = aa.min_m[0] < bb.max_m[0] - 1e-3 && bb.min_m[0] < aa.max_m[0] - 1e-3;
+          const overlapY = aa.min_m[1] < bb.max_m[1] - 1e-3 && bb.min_m[1] < aa.max_m[1] - 1e-3;
+          const overlapZ = aa.min_m[2] < bb.max_m[2] - 1e-3 && bb.min_m[2] < aa.max_m[2] - 1e-3;
           assert.equal(
-            overlapX && overlapY,
+            overlapX && overlapY && overlapZ,
             false,
             `${arch.slug}: static overlap between ${a.fixture_id} and ${b.fixture_id}`,
           );
@@ -352,6 +376,16 @@ describe("Coupled Commercial Kitchen Physics Equations", () => {
     assert.ok(computeGosneyOlamaInfiltrationW(28, 3, 0.5) > 1000);
     assert.ok(computeMaillardProgress(210, 120) > computeMaillardProgress(130, 120));
     assert.equal(computeMaillardProgress(85, 300), 0);
+  });
+
+  it("measures the gap behind the saucier against the drawn pass table", () => {
+    const bus = new ParamBus();
+    bus.set("crew_headcount", 1);
+    const first = new KitchenPhysicsEngine("michelin-brigade-v1", null, "surrogate")
+      .evaluateAt(0, 0, bus.snapshot());
+    // Table edge at 2.438 + 0.762 m, cook centre at 3.58 m, torso radius 0.205 m.
+    assert.deepEqual(first.clearance.bottleneck_pair, ["chef-saucier", "pass-table-1"]);
+    assert.equal(first.clearance.min_clearance_mm, 175);
   });
 
   it("maintains positive aisle clearance (min_clearance_mm > 0) across all 5 exemplars over full 180s rush", () => {
@@ -562,6 +596,39 @@ describe("The Blender kitchens as they are drawn", () => {
       const asset = await loadCanonicalExemplarAsset(slug);
       assert.ok(asset);
       const kitchen = buildKitchenScene(slug, createKitchenMaterialPalette());
+      const frame = new KitchenPhysicsEngine(slug, null, "surrogate").evaluateAt(20, 1200, new ParamBus().snapshot());
+      applySceneTemperatures(asset.thermalMeshes, frame);
+      const tintedFixtures = new Set<string>();
+      const tint = new THREE.Color();
+      for (const mesh of asset.thermalMeshes) {
+        const batch = mesh instanceof THREE.InstancedMesh ? mesh : null;
+        for (let i = 0; i < (batch?.count ?? 1); i++) {
+          const id = fixtureIdAt(mesh, batch ? i : undefined);
+          if (!id) continue;
+          tintedFixtures.add(id);
+          const eq = frame.equipment.find(e => e.fixture_id === id);
+          assert.ok(eq, id);
+          const c = thermalColorFromCelsius(eq.surface_temp_c);
+          if (batch?.instanceColor) batch.getColorAt(i, tint);
+          else tint.copy((mesh.material as THREE.MeshStandardMaterial).color);
+          assert.ok(Math.hypot(tint.r - c.r, tint.g - c.g, tint.b - c.b) < 1e-6, id);
+        }
+      }
+      assert.deepEqual(tintedFixtures, new Set(kitchen.fixtures.keys()));
+      for (const cold of asset.coldApplianceMeshes ?? []) {
+        assert.equal(EQUIPMENT_CATALOG[cold.archetypeId]!.category, "cold_storage", cold.fixtureId);
+      }
+      // The procedural fallback uses a different local front. Its collision
+      // boxes still occupy exactly the drawn footprints after the yaw transform.
+      for (const rig of kitchen.fixtures.values()) {
+        const [w, d, h] = rig.extents_m;
+        rig.rootGroup.updateMatrix();
+        const bounds = new THREE.Box3(new THREE.Vector3(0, 0, -d), new THREE.Vector3(w, h, 0))
+          .applyMatrix4(rig.rootGroup.matrix);
+        const { min_m: lo, max_m: hi } = rig.placement.world_aabb_m;
+        assert.ok(bounds.min.distanceTo(new THREE.Vector3(lo[0], lo[2], -hi[1])) < 1e-4, rig.fixture_id);
+        assert.ok(bounds.max.distanceTo(new THREE.Vector3(hi[0], hi[2], -lo[1])) < 1e-4, rig.fixture_id);
+      }
       kitchen.rootGroup.add(asset.sceneGroup);
       kitchen.rootGroup.updateMatrixWorld(true);
       const camera = new THREE.PerspectiveCamera();

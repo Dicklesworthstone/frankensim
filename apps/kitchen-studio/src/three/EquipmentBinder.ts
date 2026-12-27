@@ -1,7 +1,42 @@
 import * as THREE from "three";
 import { blenderZUpToWebglYUp, type StudioFrameSnapshot } from "../sim/ReplaySchema.ts";
 import { type LoadedKitchenScene } from "./KitchenSceneLoader.ts";
-import { fryingOilColor, maillardCrustColor } from "./ProceduralMaterials.ts";
+import { fryingOilColor, maillardCrustColor, thermalColorFromCelsius } from "./ProceduralMaterials.ts";
+
+/** A GPU batch can span several fixtures, or include an unassigned wall panel. */
+export function fixtureIdAt(mesh: THREE.Object3D, instance?: number): string | undefined {
+  const data = mesh.userData;
+  return instance !== undefined && data.fixtureByInstance
+    ? data.fixtureByInstance[instance]?.fixture_id : data.fixtureId;
+}
+
+export function applySceneTemperatures(meshes: readonly THREE.Mesh[], snapshot: StudioFrameSnapshot): void {
+  const colors = new Map(snapshot.equipment.map(eq => [
+    eq.fixture_id, thermalColorFromCelsius(eq.surface_temp_c),
+  ]));
+  const ambient = thermalColorFromCelsius(snapshot.plume.lower_zone_wbgt_c);
+  const tint = new THREE.Color();
+  for (const mesh of meshes) {
+    const mat = mesh.material as THREE.MeshStandardMaterial;
+    if (!mat.color || !mat.emissive) continue;
+    if (mesh instanceof THREE.InstancedMesh && mesh.userData.mixedFixtures) {
+      // A single material would paint all the instances like the first one.
+      mat.color.setHex(0xffffff);
+      mat.emissiveIntensity = 0;
+      for (let i = 0; i < mesh.count; i++) {
+        const c = colors.get(fixtureIdAt(mesh, i) ?? "") ?? ambient;
+        mesh.setColorAt(i, tint.setRGB(c.r, c.g, c.b));
+      }
+      mesh.instanceColor!.needsUpdate = true;
+      mesh.userData.thermalTint = true;
+    } else {
+      const c = colors.get(fixtureIdAt(mesh) ?? "") ?? ambient;
+      mat.color.setRGB(c.r, c.g, c.b);
+      mat.emissive.copy(mat.color);
+      mat.emissiveIntensity = 0.2;
+    }
+  }
+}
 
 /**
  * EquipmentBinder — binds single-source-of-truth StudioFrameSnapshot channels
@@ -48,7 +83,7 @@ export function applyEquipmentSnapshot(
 
     // 4. Rotary slicer carriage reciprocation along worktop axis
     if (rig.slicerCarriage) {
-      rig.slicerCarriage.position.x = rig.extents_m[0] * 0.72 + (state.slicer_carriage_frac - 0.5) * 0.24;
+      rig.slicerCarriage.position.x = rig.extents_m[0] * 0.5 + (state.slicer_carriage_frac - 0.5) * 0.24;
     }
 
     // 5. Boiling pot liquid level & Bikerman foam column height

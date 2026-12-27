@@ -72,6 +72,7 @@ METRIC_META = {
 FAMILIES_CATALOG: list[dict[str, Any]] = [
     {
         "id": "gas-ranges-and-woks",
+        "example": ("commissary_lpg_3200", "A six-burner range running on LPG"),
         "title": "Gas Ranges & Woks",
         "section": "Heat Sources & Stovetop",
         "wave": "Wave 1",
@@ -81,6 +82,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "electric-and-induction-ranges",
+        "example": ("commissary_induction_3200", "An induction range on a production day"),
         "title": "Electric & Induction Ranges",
         "section": "Heat Sources & Stovetop",
         "wave": "Wave 1",
@@ -90,6 +92,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "boiling-pots-tilt-skillets-and-kettles",
+        "appliance": "appliances/wave2a/kx_boil_01_stockpot_sauces.fsim.json",
         "title": "Boiling Pots, Tilt Skillets & Kettles",
         "section": "Stovetop & Liquid Cooking",
         "wave": "Wave 2",
@@ -99,6 +102,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "frying-pans-and-searing",
+        "appliance": "appliances/wave2a/kx_sear_01_pan_searing_fats_eggs.fsim.json",
         "title": "Frying Pans & Searing",
         "section": "Stovetop & Liquid Cooking",
         "wave": "Wave 2",
@@ -108,6 +112,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "wine-deglazing-and-pan-sauces",
+        "appliance": "appliances/wave2a/kx_deglaze_01_wine_pansauce.fsim.json",
         "title": "Wine Deglazing & Pan Sauces",
         "section": "Stovetop & Liquid Cooking",
         "wave": "Wave 2",
@@ -117,6 +122,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "griddles-charbroilers-and-salamanders",
+        "example": ("commissary_griddle_3200", "A griddle sharing the kitchen with fryers and a range"),
         "title": "Griddles, Charbroilers & Salamanders",
         "section": "Heavy Thermal Equipment",
         "wave": "Wave 2",
@@ -126,6 +132,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "commercial-deep-fryers",
+        "example": ("commissary_fried_3200", "Two fryers cooking 32 loads of frozen fries"),
         "title": "Commercial Deep Fryers",
         "section": "Heavy Thermal Equipment",
         "wave": "Wave 2",
@@ -135,6 +142,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "hot-holding-cabinets-and-cambros",
+        "example": ("commissary_cabinet_3200", "Three cabinets keeping food warm"),
         "title": "Hot-Holding Cabinets & Insulated Pan Carriers",
         "section": "Holding & Finishing",
         "wave": "Wave 1",
@@ -144,6 +152,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "overhead-ir-heat-lamps",
+        "appliance": "appliances/wave1/kx_lamp_01_heatlamp.fsim.json",
         "title": "Overhead IR Heat Lamps",
         "section": "Holding & Finishing",
         "wave": "Wave 1",
@@ -153,6 +162,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "sous-vide-immersion-circulators",
+        "appliance": "appliances/wave1/kx_sv_01a_sousvide.fsim.json",
         "title": "Sous-Vide Immersion Circulators",
         "section": "Holding & Finishing",
         "wave": "Wave 1",
@@ -162,6 +172,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "commercial-ovens-and-steamers",
+        "example": ("commissary_oven_3200", "A roll-in oven on a production day"),
         "title": "Commercial Ovens & Steamers",
         "section": "Ovens, Baking & Dielectric",
         "wave": "Wave 2",
@@ -171,6 +182,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "commercial-air-fryers",
+        "appliance": "appliances/wave1/kx_airfry_01a_airfryer.fsim.json",
         "title": "Commercial Air Fryers",
         "section": "Ovens, Baking & Dielectric",
         "wave": "Wave 1",
@@ -180,6 +192,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "conveyor-and-popup-toasters",
+        "appliance": "appliances/wave1/kx_toast_01a_toaster.fsim.json",
         "title": "Conveyor & Pop-Up Toasters",
         "section": "Ovens, Baking & Dielectric",
         "wave": "Wave 1",
@@ -189,6 +202,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "commercial-microwaves",
+        "appliance": "wave2b/appliances/kx_mw_01_commercial_microwave.fsim.json",
         "title": "Commercial Microwaves",
         "section": "Ovens, Baking & Dielectric",
         "wave": "Wave 2",
@@ -198,6 +212,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "baking-crusting-and-yeast-fermentation",
+        "appliance": "wave2b/appliances/kx_bake_01_proofing_retarding_baking.fsim.json",
         "title": "Baking, Crusting & Yeast Fermentation",
         "section": "Ovens, Baking & Dielectric",
         "wave": "Wave 2",
@@ -207,6 +222,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "cold-chain-walkins-blast-chillers-and-ice-machines",
+        "example": ("commissary_frost_3200", "A walk-in freezer with door openings and defrost cycles"),
         "title": "Cold Chain: Walk-Ins, Blast Chillers & Ice Machines",
         "section": "Cold Chain, Ventilation & Utilities",
         "wave": "Wave 1",
@@ -216,6 +232,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "exhaust-hoods-makeup-air-and-hvac",
+        "example": ("mall_fan_400", "An exhaust fan working against a filter"),
         "title": "Exhaust Hoods, Makeup Air & HVAC",
         "section": "Cold Chain, Ventilation & Utilities",
         "wave": "Wave 3",
@@ -225,6 +242,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "dish-pit-booster-heater-and-warewasher-load",
+        "appliance": "appliances/wave1/kx_boost_01_booster.fsim.json",
         "title": "Dish-Pit Booster Heater & Warewasher Load",
         "section": "Cold Chain, Ventilation & Utilities",
         "wave": "Wave 1",
@@ -234,6 +252,7 @@ FAMILIES_CATALOG: list[dict[str, Any]] = [
     },
     {
         "id": "knives-slicers-graters-and-food-processors",
+        "appliance": "wave2c/assemblies/kx_cut_01_knife_push_vs_slice.fsim.json",
         "title": "Knives, Slicers, Graters & Food Processors",
         "section": "Mechanical Prep",
         "wave": "Wave 2",
@@ -1396,6 +1415,33 @@ def build_site(
                 "citations": [sanitize_public_prose(c) for c in (status.get("citations") or [])],
             },
         }
+        # Only public examples from the same revision as the evidence.
+        # Older revisions can have evidence for a family without a runnable input.
+        if "example" in meta or "appliance" in meta:
+            if "appliance" in meta:
+                source = "data/kitchens/" + meta["appliance"]
+                example = {"layout_only": True}
+            else:
+                stem, description = meta["example"]
+                source = f"crates/fs-cli/tests/kitchen_wasm_parity/{stem}.request.json"
+                example = {"description": description}
+            filename = Path(source).name
+            raw = reader.read_bytes(source)
+            if raw is not None:
+                try:
+                    request = json.loads(raw.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+                    raise RuntimeError(f"invalid JSON in {filename}: {exc}") from exc
+                if "appliance" in meta:
+                    if (not isinstance(request, dict) or "schema" in request or "operation" in request
+                            or not request.get("assembly_id") or not isinstance(request.get("shell"), dict)
+                            or not isinstance(request.get("fixtures"), list) or not request["fixtures"]):
+                        raise RuntimeError(f"{filename} is not a standalone appliance assembly")
+                elif not isinstance(request, dict) or request.get("schema") != "frankensim.kitchen_run_request.v1":
+                    raise RuntimeError(f"{filename} is not a kitchen-run request")
+                (out_dir / "examples").mkdir(exist_ok=True)
+                (out_dir / "examples" / filename).write_bytes(raw)
+                family_doc["example"] = {"filename": filename, **example}
         write_canonical_json(fam_dir / f"{fid}.json", family_doc)
 
         family_summaries.append(

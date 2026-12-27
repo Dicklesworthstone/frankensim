@@ -43,6 +43,7 @@ const MIME = {
   ".woff2": "font/woff2",
   ".woff": "font/woff",
   ".json": "application/json; charset=utf-8",
+  ".wasm": "application/wasm",
   ".glb": "model/gltf-binary",
 };
 
@@ -292,12 +293,25 @@ async function main() {
         await page.screenshot({ path: path.join(VERIFY_DIR, "ch4-cold.png"), fullPage: false });
         console.log("[verify-chrome] Saved /tmp/kitchen_web_verify/ch4-cold.png");
 
-        // Switch to the delivery box: the fast estimate must answer in range (quoting its measured error) and refuse
-        // out of range.
+        // Compare the same elapsed sample, even on a slow solver or display.
+        const sample = () => page.waitForFunction(() => {
+          const stats = window.__KITCHEN_COLD__?.stats();
+          return stats?.engine === "rust-wasm" && stats.seconds > 0 && !stats.busy;
+        });
+        const doorLoad = () => page.$$eval("[data-cold-readouts] .stat-cell", cells =>
+          parseFloat(cells.find(c => c.textContent.includes("Warm air at the door"))?.querySelector("b")?.textContent || "NaN"));
+        await page.click("[data-cold-play]");
+        await page.click("[data-wi-reset]");
+        await sample();
+        const open = await doorLoad();
+        await page.click("[data-wi-curtain]");
+        await sample();
+        const screened = await doorLoad();
+        if (!(screened > 0 && screened < open)) throw new Error(`Door loads were ${open} and ${screened} kW`);
+
         await page.click('button[data-cold-mode="carrier"]');
-        await sleep(500);
+        await sample();
         await page.click("[data-car-surrogate]");
-        await sleep(500);
         const inState = await page.evaluate(() => {
           const el = document.querySelector("[data-cold-alert]");
           return { state: el?.getAttribute("data-state"), text: el?.textContent || "" };
@@ -307,7 +321,7 @@ async function main() {
           throw new Error(`Fast estimate did not answer in range: ${JSON.stringify(inState)}`);
         }
         await page.click("[data-car-ood-preset]");
-        await sleep(500);
+        await sample();
         const oodState = await page.evaluate(() => {
           const el = document.querySelector("[data-cold-alert]");
           return { state: el?.getAttribute("data-state"), text: el?.textContent || "" };

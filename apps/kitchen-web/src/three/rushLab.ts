@@ -15,7 +15,7 @@
 import * as THREE from "three";
 import { KEEPERS, PLANS, RUSH_MENU, SERVICE, modesFor, planOf, planSettings, runRush, rushMenu, type DayRun, type Mode, type PanLook, type RushDay, type RushRun, type RushSettings } from "../sim/serviceRush";
 import type { PlanAsk, PlanScore } from "../sim/rushPlans.worker";
-import { bindCanvasResize, clipFitter, createScrollSafeOrbit, createStudioRenderer, observeInView, shaderGate } from "./kit";
+import { bindCanvasResize, clipFitter, createScrollSafeOrbit, observeInView, shaderGate, viewGl } from "./kit";
 import { buildFixture, type Model, type Piece } from "./models/all";
 import { T, hotelPan as tilePan } from "./models/cold";
 import { Shop } from "./models/shop";
@@ -218,16 +218,14 @@ export function mountRushLab(root: HTMLElement): void {
   const stageEl = root.querySelector<HTMLElement>("[data-rush-stage]");
   const canvas = root.querySelector<HTMLCanvasElement>("[data-rush-canvas]");
   if (!stageEl || !canvas) return;
-  const maybeRenderer = createStudioRenderer(canvas, false);
-  if (!maybeRenderer) return;
-  const renderer = maybeRenderer;
-  renderer.toneMappingExposure = 1.0;
+  const renderer = viewGl(canvas, { alpha: false, exposure: 1.0 });
+  if (!renderer) stageEl.hidden = true;
   const phone = window.matchMedia("(max-width: 720px)").matches;
 
   const scene = new THREE.Scene();
   scene.background = backdrop();
   scene.fog = new THREE.Fog(0x151510, 8, 16);
-  scene.environment = studioEnvironment(renderer);
+  if (renderer) scene.environment = studioEnvironment(renderer);
   scene.environmentIntensity = 0.6;
   const lights = studioLights(scene, new THREE.Vector3(-0.6, 0.9, -0.2), 4.2, phone ? 1024 : 2048);
   lights.key.position.set(-1.8, 6.2, 4.4);
@@ -319,7 +317,7 @@ export function mountRushLab(root: HTMLElement): void {
   const bagSpot = (k: number) => new THREE.Vector3(PASS.x0 + 0.26 + (k % 11) * 0.2, PASS.h + 0.0005, PASS_Z + 0.2 + Math.floor(k / 11) * 0.16);
 
   /* The cooks. */
-  const cooks: CookRig[] = COOKS.map((c, i) => {
+  const cooks: CookRig[] = (renderer ? COOKS : []).map((c, i) => {
     const st = makeStaff(c.cohort, 2, { seed: c.seed, apron: c.apron, sleeves: i === 1 ? "rolled" : "cuffed" });
     st.place(c.x, STATION_Z, Math.PI);
     scene.add(st.group);
@@ -369,10 +367,12 @@ export function mountRushLab(root: HTMLElement): void {
     controls.target.copy(TARGET);
     controls.update();
   };
-  const gate = shaderGate(renderer, camera);
-  bindCanvasResize(stageEl, renderer, camera, gate);
-  frame();
-  new ResizeObserver(() => frame()).observe(stageEl);
+  const gate = renderer && shaderGate(renderer, camera);
+  if (renderer && gate) {
+    bindCanvasResize(stageEl, renderer, camera, gate);
+    frame();
+    new ResizeObserver(frame).observe(stageEl);
+  }
 
   /* ---------------------------------------------------------------------------------------------------------- */
   /* The page: day, menu (what is held), crew, the thighs' station, forecast error; the chart; the tiles.        */
@@ -506,7 +506,8 @@ export function mountRushLab(root: HTMLElement): void {
         svg += `<rect class="cell" x="${(xOf(k * 5) + 0.4).toFixed(1)}" y="${y + 1}" width="${(bw - 0.8).toFixed(1)}" height="${ROW_H - 2}" style="opacity:${(0.06 + 0.94 * f).toFixed(2)}"/>`;
       }
     });
-    svg += `<line class="cur" x1="${X0}" x2="${X0}" y1="${TOP0 - 4}" y2="${ROW0 + 3 * ROW_H + 2}"/></svg>`;
+    if (renderer) svg += `<line class="cur" x1="${X0}" x2="${X0}" y1="${TOP0 - 4}" y2="${ROW0 + 3 * ROW_H + 2}"/>`;
+    svg += "</svg>";
     chartEl.innerHTML =
       svg +
       `<p class="wk-keys rs-keys"><span class="in">Orders in (peak ${inTop} in 5 min)</span><span class="wait">Tickets on the rail</span><span class="held">Portions in the cabinet</span><span class="busy">Cook busy</span></p>`;
@@ -775,7 +776,7 @@ export function mountRushLab(root: HTMLElement): void {
     for (const o of day.orders) last = Math.max(last, o.plated);
     endMin = Math.min(SERVICE.end, Math.ceil(last) + 4);
     loopS = endMin * SEC_PER_MIN + END_HOLD_S;
-    buildRoutines();
+    if (renderer) buildRoutines();
     tMin = frac * endMin;
     loopT = tMin * SEC_PER_MIN;
     renderMenu();
@@ -924,7 +925,6 @@ export function mountRushLab(root: HTMLElement): void {
   }
 
   update();
-  show(0, 0);
   if (chartEl) {
     let lastW = chartEl.clientWidth;
     new ResizeObserver(() => {
@@ -933,6 +933,8 @@ export function mountRushLab(root: HTMLElement): void {
       renderChart(day, endMin);
     }).observe(chartEl);
   }
+  if (!renderer || !gate) return;
+  show(0, 0);
   for (const k of cooks) void k.st.ready.then(() => void gate.refresh(scene));
 
   let inView = false;
@@ -942,7 +944,7 @@ export function mountRushLab(root: HTMLElement): void {
   let frozen: number | null = null;
   let last = performance.now();
   const fitClip = clipFitter(camera, scene, 0.05);
-  function animate(now: number): void {
+  const animate = (now: number): void => {
     requestAnimationFrame(animate);
     const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
     last = now;
@@ -955,7 +957,7 @@ export function mountRushLab(root: HTMLElement): void {
     controls.update();
     fitClip();
     renderer.render(scene, camera);
-  }
+  };
   requestAnimationFrame(animate);
   void gate.refresh(scene);
 

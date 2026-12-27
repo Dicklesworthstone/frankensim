@@ -27,8 +27,22 @@ solves it), **in-app model** (app TypeScript equations advance it), or
 | --- | --- | --- | --- |
 | Live full-kitchen coupled thermodynamics, GRI-Mech 3.0 gas vs 25 kHz induction, Heskestad/MUA capture, Gosney-Olama walk-in infiltration, Peng-Robinson R-448A/R-744 cycles, ISO 7243 WBGT, Q32 i128 walk-in estimate for one load (see below), betting e-process, Planck blackbody RGB & 48 kHz ISO 532-1 sound (`Core Solve [WASM]`) | **core solve** (`StudioKitchenKernel` in `public/wasm-pkg/fs_kitchen_engine_bg.wasm`) | `../kitchen-lab/engine-kitchen/src/studio_kernel.rs`, `src/sim/StudioWasmBridge.ts`, `src/sim/PhysicsModel.ts` | `fs-gas`, `fs-em`, `fs-airflow`, `fs-porous`, `fs-multiphase`, `fs-ports`, `fs-thermochem`, `fs-matdb`, `fs-material`, `fs-surrogate`, `fs-eproc`, `fs-render`, `fs-modal`, `fs-aeroac`, `fs-psycho`, `fs-blake3`, `fs-qty`, `fs-math` |
 | Split-screen What-If comparison | **core solve** when `StudioWasmBridge` is ready; **in-app model** (`SurrogatePackEvaluator.ts`) when WASM is unavailable (the HUD then shows `Page Model [Not Validated]`) | `src/controls/ComparisonEngine.ts`, `src/controls/WhatIfPanel.ts`, `src/controls/SurrogatePackEvaluator.ts` | same as above via `StudioKitchenKernel` |
-| Crew aisle kinematics, clearance sampling & replay interpolation | **in-app model** (deterministic seeded LCG + shortest-arc quaternion SLERP over `fldt.catering.sim_replay.v2`) | `src/sim/PhysicsModel.ts`, `src/sim/ReplaySchema.ts`, `src/three/StaffAnimator.ts` | — |
+| Crew aisle kinematics, clearance sampling & replay interpolation | **in-app model** (station-to-station paths + shortest-arc quaternion SLERP over `fldt.catering.sim_replay.v2`) | `src/sim/PhysicsModel.ts`, `src/sim/ReplaySchema.ts`, `src/three/StaffAnimator.ts` | — |
 | Canonical 3D Blender glTF 2.0 scenes, GPU instancing, overlays & HUD | **scripted** presentation driven by live WASM hot/cold/hood temperatures, `fs-render` Planck `hot_glow_rgb`, and `fs-airflow` plume velocity / MUA backdraft state | `loaders/kitchenAssetLoader.mjs`, `src/three/ThreeStudioScene.ts`, `src/three/Overlays.ts`, `src/ui/InspectorPanel.ts` | — |
+
+### Floor plan and clearance
+
+Studio reads each GLB's `.scene3d.v1.json` for fixture poses, bounds,
+door sweeps and standing positions. The matching `.fsim.json` supplies
+nameplate loads and fuel types. The crew follows scripted routes between
+those stations. Speed racks stay where the scene places them.
+
+**MIN CLEAR** is the smallest current gap between a cook's torso and a
+wall, another cook or equipment spanning the 0.3–1.2 m height band.
+It uses axis-aligned world bounds and estimates the reach of opening
+doors from the full swept areas shown in Collision mode. A negative
+number indicates overlap in this model. Hands and carried items can
+extend beyond the torso. This estimate cannot establish safe egress.
 
 ### Walk-in estimate
 

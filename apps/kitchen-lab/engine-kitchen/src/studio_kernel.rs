@@ -59,8 +59,8 @@ use crate::{sanitize_clamp, with_clock_free_cx};
 
 /// Flat `Float64Array` snapshot length returned by [`StudioKitchenKernel::evaluate_snapshot`]
 /// and [`StudioKitchenKernel::evaluate_whatif`].
-pub const STUDIO_SNAPSHOT_LEN: usize = 56;
-pub const STUDIO_KERNEL_SCHEMA_VERSION: u32 = 2;
+pub const STUDIO_SNAPSHOT_LEN: usize = 60;
+pub const STUDIO_KERNEL_SCHEMA_VERSION: u32 = 3;
 
 const CFM_TO_M3_S: f64 = 0.000_471_947_45;
 const DRY_AIR_R_J_KG_K: f64 = 8.314_462_618 / 0.028_964_7;
@@ -349,7 +349,8 @@ impl StudioKitchenKernel {
         self.sim_time_s
     }
 
-    /// Return the current 56-field flat `Float64Array` telemetry vector.
+    /// Return the current telemetry. Schema 3 appends four walk-in inputs
+    /// to the original 56 fields. The evaluated pan count remains at 45.
     #[must_use]
     pub fn evaluate_snapshot(&self) -> Vec<f64> {
         self.snapshot_buf.clone()
@@ -421,7 +422,7 @@ impl StudioKitchenKernel {
         let mut h = DomainHasher::new("fs-kitchen-studio.state-digest.v2");
         h.update(&[self.spec.exemplar_code]);
         h.update(&self.step_count.to_le_bytes());
-        // Hash deterministic physics channels [0..48] + Planck RGB [52..56] (excluding live audio jitter)
+        // Hash deterministic channels, including the walk-in inputs. Skip live audio jitter.
         for &v in &self.snapshot_buf[..48] {
             let bits = if v == 0.0 { 0u64 } else { v.to_bits() };
             h.update(&bits.to_le_bytes());
@@ -891,16 +892,16 @@ impl StudioKitchenKernel {
         // 9. REAL 5D Q32 Pure-`i128` Conformal Walk-In Surrogate (`fs-surrogate::walkin_spread`)
         let pack = walkin_surrogate_pack();
         let eff_wave_pans: i64 = if p.walkin_staggered {
-            ((f64::from(p.walkin_hot_pans) * 0.48).ceil() as i64).max(1)
+            i64::from(p.walkin_hot_pans.div_ceil(2))
         } else {
             i64::from(p.walkin_hot_pans)
         };
         let depth_tenths = (p.pan_depth_in * 10.0).round() as i64;
-        let entry_df: i64 = if p.walkin_staggered { 1_200 } else { 1_600 };
-        let door_min_hr = (p.walkin_door_duty_frac * 60.0).round().max(2.0) as i64;
+        // Splitting a load does not pre-cool the food or reduce traffic.
+        let entry_df = 1_600;
+        let door_min_hr = (p.walkin_door_duty_frac * 60.0).round() as i64;
         let evap_btu_hr = (12_000.0 * (0.60 + 0.40 * cop_cap_factor))
-            .round()
-            .clamp(9_000.0, 18_000.0) as i64;
+            .round() as i64;
 
         // Guard raw total pan count against certified convex hull ceiling (30 pans) fail-closed!
         let raw_ood = p.walkin_hot_pans > 30
@@ -918,36 +919,30 @@ impl StudioKitchenKernel {
             sur_box_pass,
             sur_s1_pass,
         ) = if raw_ood {
-            // Evaluate clamped corner only for conservative preview while marking OOD = 0.0 (ESCALATE)
-            let clamped = [
-                eff_wave_pans.clamp(1, 30),
-                depth_tenths.clamp(20, 40),
-                entry_df.clamp(900, 1_650),
-                door_min_hr.clamp(2, 18),
-                evap_btu_hr.clamp(9_000, 18_000),
-            ];
-            let preview = assess_walkin_wave(pack, clamped, Some("2026-11-24T12:00:00Z")).ok();
-            let (pk, s1, s2, ld) = preview.map_or((510, 160, 240, 18_500), |a| {
-                (a.outputs[0], a.outputs[1], a.outputs[2], a.outputs[3])
-            });
-            (0.0, pk as f64, s1 as f64, s2 as f64, ld as f64, 999.0, 999.0, 0.0, 0.0)
+            (0.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.0, 0.0)
         } else {
             let query = [eff_wave_pans, depth_tenths, entry_df, door_min_hr, evap_btu_hr];
             match assess_walkin_wave(pack, query, Some("2026-11-24T12:00:00Z")) {
-                Ok(a) => (
-                    1.0,
-                    a.outputs[0] as f64,
-                    a.outputs[1] as f64,
-                    a.outputs[2] as f64,
-                    a.outputs[3] as f64,
-                    a.half_widths[0] as f64,
-                    a.half_widths[1] as f64,
-                    if a.upper_bounds[0] <= FDA_BOX_AIR_MAX_DECIDEGF { 1.0 } else { 0.0 },
-                    if a.upper_bounds[1] <= FDA_STAGE1_MAX_MIN { 1.0 } else { 0.0 },
-                ),
+                Ok(a) => {
+                    let complete = a.stages.iter().all(|s| s.minutes().is_some());
+                    let first = a.stages[0].minutes().is_some_and(|m| {
+                        m + a.half_widths[1] <= FDA_STAGE1_MAX_MIN
+                    });
+                    (
+                        1.0, // Timing can be unavailable inside the pack domain.
+                        a.peak_air_decidegf as f64,
+                        a.stages[0].encode() as f64,
+                        a.stages[1].encode() as f64,
+                        a.peak_load_btu_hr as f64,
+                        a.half_widths[0] as f64,
+                        a.half_widths[1] as f64,
+                        if complete && a.peak_upper_decidegf() <= FDA_BOX_AIR_MAX_DECIDEGF { 1.0 } else { 0.0 },
+                        if complete && first { 1.0 } else { 0.0 },
+                    )
+                }
                 Err(_) => {
                     fallback_mask |= 1 << 9;
-                    (0.0, 510.0, 160.0, 240.0, 18_500.0, 999.0, 999.0, 0.0, 0.0)
+                    (0.0, -1.0, -1.0, -1.0, -1.0, -1.0, -1.0, 0.0, 0.0)
                 }
             }
         };
@@ -1017,6 +1012,10 @@ impl StudioKitchenKernel {
         out[53] = glow_rgb[1];
         out[54] = glow_rgb[2];
         out[55] = if backdraft_warn { 1.0 } else { 0.0 };
+        out[56] = depth_tenths as f64;
+        out[57] = entry_df as f64;
+        out[58] = door_min_hr as f64;
+        out[59] = evap_btu_hr as f64;
 
         Ok((mdot_moist, infil_total_w, cop_cap_factor, fallback_mask))
     }
@@ -1133,21 +1132,25 @@ mod tests {
         assert!(open[21] > closed[21] + 500.0, "Gosney-Olama open={} W vs closed={} W", open[21], closed[21]);
         assert!(open[24] > closed[24] + 0.5, "Walk-in air temp open={} C vs closed={} C", open[24], closed[24]);
 
-        // 3. Real fs-surrogate Q32 pure-i128: 25-pan 4" FAIL > 41 F, T-1/T-0 2" PASS <= 41 F, 35-pan ESCALATE OOD!
+        // The full load misses the final crossing. Screen one shallow portion separately.
         let dump25 = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 24.0, 101_325.0, 0.50, 0.15, 25, 4.0, false, 90.0).unwrap();
-        assert_eq!(dump25[36], 1.0, "25-pan 4in dump is in certified 5D hull");
+        assert_eq!(dump25[36], 1.0, "the peak is in range despite incomplete timing");
+        assert!(dump25[39] < 0.0);
         assert_eq!(dump25[43], 0.0, "25-pan 4in dump must FAIL > 41 F (peak={} dF)", dump25[37]);
 
-        let t1t0 = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 24.0, 101_325.0, 0.50, 0.10, 25, 2.0, true, 90.0).unwrap();
-        assert_eq!(t1t0[36], 1.0, "T-1/T-0 2in schedule is in certified 5D hull");
+        let t1t0 = k.evaluate_whatif(false, 0.80, 4_800.0, 8.0, 24.0, 101_325.0, 0.50, 0.15, 25, 2.0, true, 90.0).unwrap();
+        assert_eq!(t1t0[45], 13.0);
+        assert_eq!(t1t0[56], 20.0);
+        assert_eq!(&t1t0[57..], &dump25[57..]);
+        assert_eq!(t1t0[36], 1.0, "one shallow load has both crossings");
         assert_eq!(
-            t1t0[43], 1.0,
-            "T-1/T-0 2in schedule must PASS <= 41 F (peak={} + hw={} dF)",
+            t1t0[43], if t1t0[37] + t1t0[41] <= 410.0 { 1.0 } else { 0.0 },
+            "single-load temperature screen (peak={} + hw={} dF)",
             t1t0[37], t1t0[41]
         );
         assert_eq!(
-            t1t0[44], 1.0,
-            "T-1/T-0 2in schedule must PASS Stage-1 <= 120m (s1={} + hw={} min)",
+            t1t0[44], if t1t0[38] + t1t0[42] <= 120.0 { 1.0 } else { 0.0 },
+            "single-load first interval (s1={} + hw={} min)",
             t1t0[38], t1t0[42]
         );
 

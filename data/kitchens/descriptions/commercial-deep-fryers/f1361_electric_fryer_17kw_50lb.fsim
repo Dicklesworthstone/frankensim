@@ -1,9 +1,11 @@
 ;; ASTM F1361-07 17 kW (17.4 kW measured) 50 lb electric open deep-fat fryer vat.
 ;;
-;; Lowers declaratively onto conservation-enforced `fs-system` thermal components:
-;; 50 lb oil vat (`shell-heat-transfer-oil-s2-2011`, 14 x 18 x 7.5 in = 0.3556 x 0.4572 x 0.1905 m)
-;; coupled to a 14-gauge 304 stainless frypot shell and room air via card-bound
-;; `thermal-contact-resistance` interfaces, under a PI thermostat at 350 F (449.82 K).
+;; Full-box comparison at constant power. Filling the entire 14 x 18 x 7.5 in
+;; vat with the Shell S2 surrogate at its 350 K density gives 25.58 kg.
+;; The appliance rating is 50 lb. For a 22.68 kg fill, a stainless liner
+;; and a fixed ambient bath, see examples/assemblies/fryer_charge.fsim.
+;; This example uses aluminum and water as thermal stores. The heater
+;; stays on for the full 400 s. No thermostat or food load is modeled.
 ;;
 ;; Reference: FSTC Report 501311541-R0 (`data/kitchens/references/astm-f1361/f1361-electric-fryer-17kw-50lb.json`).
 ;; No preheat time, idle rate, or final temperature is prescribed in this description.
@@ -25,7 +27,7 @@
               :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
               :temperature 295.65K))
 
-  ;; Frypot liner shell (thermal capacitance equivalent to 14-ga 304 SS liner).
+  ;; Aluminum block serving as a lumped liner.
   (part "frypot_shell" :kind solid :geometry (box 0.36m 0.46m 0.012m)
     :material "aluminum-pure-nbs-c447"
     :query-temp 293.15K
@@ -34,7 +36,7 @@
               :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
               :temperature 295.65K))
 
-  ;; Laboratory room-air thermal reservoir (295.65 K).
+  ;; A large water reservoir represents the room at an initial 295.65 K.
   (part "room_air" :kind solid :geometry (box 5m 5m 5m)
     :material "water-liquid-iapws-sr6-08"
     :query-at (temperature 295.65K pressure 100000Pa phase-liquid 1)
@@ -43,11 +45,13 @@
               :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s)
               :temperature 295.65K))
 
-  ;; Oil-to-frypot-shell thermal coupling and frypot-to-ambient heat loss.
+  ;; Oil-to-liner coupling and oil surface loss to the reservoir.
   (interface "oil_to_shell" :kind thermal-contact :a "oil_vat" :b "frypot_shell"
+    :accept-substitute "the fixture represents the oil film along the frypot wall"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.47m^2 :normal-pressure 1000000Pa)
   (interface "vat_ambient_loss" :kind thermal-contact :a "oil_vat" :b "room_air"
+    :accept-substitute "the fixture approximates heat loss from the oil surface to the room"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.1626m^2 :normal-pressure 1000000Pa)
 

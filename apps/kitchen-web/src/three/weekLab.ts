@@ -32,7 +32,7 @@ import {
   type Strategy,
 } from "../sim/commissaryWeek";
 import type { WeekPlanAsk, WeekPlanScore } from "../sim/weekPlans.worker";
-import { bindCanvasResize, clipFitter, createScrollSafeOrbit, createStudioRenderer, getSoftParticleTexture, observeInView, shaderGate } from "./kit";
+import { bindCanvasResize, clipFitter, createScrollSafeOrbit, getSoftParticleTexture, observeInView, shaderGate, viewGl } from "./kit";
 import { buildFixture, type Model, type Piece } from "./models/all";
 import { speedRackSlides } from "./models/cold";
 import { palette } from "./models/materials";
@@ -361,15 +361,13 @@ export function mountWeekLab(root: HTMLElement): void {
   const mountT0 = performance.now();
   const stageEl = root.querySelector<HTMLElement>("[data-week-stage]")!;
   const canvas = root.querySelector<HTMLCanvasElement>("[data-week-canvas]")!;
-  const maybeRenderer = createStudioRenderer(canvas, false);
-  if (!maybeRenderer) return;
-  const renderer = maybeRenderer;
-  renderer.toneMappingExposure = 1.0;
+  const renderer = viewGl(canvas, { alpha: false, exposure: 1.0 });
+  if (!renderer) stageEl.hidden = true;
 
   const scene = new THREE.Scene();
   scene.background = backdrop();
   scene.fog = new THREE.Fog(0x151510, 9, 17);
-  scene.environment = studioEnvironment(renderer);
+  if (renderer) scene.environment = studioEnvironment(renderer);
   scene.environmentIntensity = 0.6;
   const lights = studioLights(scene, new THREE.Vector3(0.6, 0.8, -0.3), 5.2, 2048);
   lights.key.position.set(-2.2, 6.4, 4.6);
@@ -486,7 +484,7 @@ export function mountWeekLab(root: HTMLElement): void {
     spoon.visible = false;
     return { c, st, x, at, tray, src: src.group, spoon, routine: null };
   };
-  const cooks: Cook[] = [0, 1, 2].map(makeCook);
+  const cooks: Cook[] = renderer ? [0, 1, 2].map(makeCook) : [];
   /** The crew on the plan; a cook past it steps out of the picture with their tray and pan. */
   let crew: Crew = 3;
   const seatCrew = (): void => {
@@ -497,7 +495,7 @@ export function mountWeekLab(root: HTMLElement): void {
       added = true;
       void k.st.ready.then(() => {
         k.st.hand("R").add(k.spoon);
-        void gate.refresh(scene);
+        void gate?.refresh(scene);
       });
     }
     cooks.forEach((k, i) => {
@@ -515,7 +513,7 @@ export function mountWeekLab(root: HTMLElement): void {
       k.tray.position.copy(k.at);
       k.src.position.set(k.x + 0.26 - HALF.w / 2, TABLE.h, TABLE_Z + 0.5 + HALF.d / 2);
     });
-    if (added) void gate.refresh(scene);
+    if (added) void gate?.refresh(scene);
   };
 
   /* Camera: from the front, raised, holding the line, the table and all six racks. */
@@ -566,10 +564,12 @@ export function mountWeekLab(root: HTMLElement): void {
     controls.target.copy(TARGET);
     controls.update();
   };
-  const gate = shaderGate(renderer, camera);
-  bindCanvasResize(stageEl, renderer, camera, gate);
-  frame();
-  new ResizeObserver(() => frame()).observe(stageEl);
+  const gate = renderer && shaderGate(renderer, camera);
+  if (renderer && gate) {
+    bindCanvasResize(stageEl, renderer, camera, gate);
+    frame();
+    new ResizeObserver(frame).observe(stageEl);
+  }
 
   /* ---------------------------------------------------------------------------------------------------------- */
   /* The page: plan, menu, racks, forecast error; the week chart; the tiles; the status line.                    */
@@ -860,8 +860,10 @@ export function mountWeekLab(root: HTMLElement): void {
     const base = atStart ? null : runCommissary({ ...settings, strategy: "day" }, week);
     const frac = spans.total > 0 ? weekT / spans.total : 0;
     spans = timeline(run, crew);
-    seatCrew();
-    buildRoutines();
+    if (renderer) {
+      seatCrew();
+      buildRoutines();
+    }
     for (const b of crewBtns) b.setAttribute("aria-pressed", String(Number(b.dataset.wkCrew) === crew));
     weekT = frac * spans.total;
     renderMenu();
@@ -1231,6 +1233,7 @@ export function mountWeekLab(root: HTMLElement): void {
   // A browser that restores the slider's value on reload or back starts on that week, not the drawn one.
   if (week !== KITCHEN) relabel();
   update();
+  if (!renderer || !gate) return;
   show(0, 0);
   for (const k of cooks)
     void k.st.ready.then(() => {
@@ -1245,7 +1248,7 @@ export function mountWeekLab(root: HTMLElement): void {
   });
   let frozen: number | null = null;
   let last = performance.now();
-  function animate(now: number): void {
+  const animate = (now: number): void => {
     requestAnimationFrame(animate);
     const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
     last = now;
@@ -1256,7 +1259,7 @@ export function mountWeekLab(root: HTMLElement): void {
     controls.update();
     fitClip();
     renderer.render(scene, camera);
-  }
+  };
   const fitClip = clipFitter(camera, scene, 0.05);
   requestAnimationFrame(animate);
   void gate.refresh(scene);

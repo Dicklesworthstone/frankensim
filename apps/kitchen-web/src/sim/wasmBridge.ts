@@ -149,21 +149,29 @@ interface RawRunModule {
   kitchenWhatIf(request: string, changes: string): WasmWhatIfReport;
 }
 
-export interface KitchenWasmRuntime {
+export interface KitchenPhysicsRuntime {
   readonly engineInfo: string;
   readonly matdbCatalogDigest: string;
   readonly studioSchemaVersion: number;
   readonly studioFallbackMask: number;
   createKitchenTwin(): WasmKitchenTwinSim;
   createStudioKernel(): WasmStudioKitchenKernel;
+}
+
+export interface KitchenBillingRuntime {
   runKitchenScreen(requestJson: string): string;
   runKitchenWhatIf(requestJson: string, changesJson: string): { json: string; html: string };
 }
 
+export type KitchenWasmRuntime = KitchenPhysicsRuntime & KitchenBillingRuntime;
+
+let physics: Promise<KitchenPhysicsRuntime> | undefined;
+let billing: Promise<KitchenBillingRuntime> | undefined;
 let cachedRuntimePromise: Promise<KitchenWasmRuntime> | null = null;
 
 function isBrowserEnv(): boolean {
-  return typeof window !== "undefined" && typeof document !== "undefined";
+  // Both the page and chapter workers have a location. Bun loads from disk.
+  return typeof location !== "undefined" && location.protocol !== "file:";
 }
 
 async function importDynamicModule<T>(specifier: string): Promise<T> {
@@ -175,7 +183,7 @@ async function importDynamicModule<T>(specifier: string): Promise<T> {
 async function loadRawEngineModule(): Promise<RawEngineModule> {
   if (isBrowserEnv()) {
     // Under the site's base (/kitchen-lab/ when published), where Vite copies public/wasm.
-    const base = new URL(`${import.meta.env?.BASE_URL ?? "/"}wasm/kitchen-engine/`, window.location.origin);
+    const base = new URL(`${import.meta.env?.BASE_URL ?? "/"}wasm/kitchen-engine/`, location.origin);
     const mod = await importDynamicModule<RawEngineModule>(
       new URL("fs_kitchen_engine.js", base).href,
     );
@@ -201,7 +209,7 @@ async function loadRawEngineModule(): Promise<RawEngineModule> {
 
 async function loadRawRunModule(): Promise<RawRunModule> {
   if (isBrowserEnv()) {
-    const base = new URL(`${import.meta.env?.BASE_URL ?? "/"}wasm/kitchen-run/`, window.location.origin);
+    const base = new URL(`${import.meta.env?.BASE_URL ?? "/"}wasm/kitchen-run/`, location.origin);
     const mod = await importDynamicModule<RawRunModule>(
       new URL("fs_kitchen_run.js", base).href,
     );
@@ -223,53 +231,44 @@ async function loadRawRunModule(): Promise<RawRunModule> {
   return mod;
 }
 
-/**
- * Initialize and cache the compiled FrankenSim Rust/WASM runtime
- * (`fs_kitchen_engine_bg.wasm` + `fs_kitchen_run_bg.wasm`).
- */
-export function loadKitchenWasmRuntime(): Promise<KitchenWasmRuntime> {
-  if (!cachedRuntimePromise) {
-    cachedRuntimePromise = (async () => {
-      const [engineMod, runMod] = await Promise.all([
-        loadRawEngineModule(),
-        loadRawRunModule(),
-      ]);
-
-      // Probe compiled WASM provenance once on startup.
-      const probeTwin = new engineMod.KitchenTwinSim();
-      const probeStudio = new engineMod.StudioKitchenKernel();
-      let engineInfo: string;
-      let matdbCatalogDigest: string;
-      let studioSchemaVersion: number;
-      let studioFallbackMask: number;
-      try {
-        engineInfo = probeTwin.engine_info();
-        matdbCatalogDigest = probeTwin.matdb_catalog_digest();
-        studioSchemaVersion = probeStudio.schema_version();
-        studioFallbackMask = probeStudio.fallback_mask();
-      } finally {
-        probeTwin.free();
-        probeStudio.free();
-      }
-
+/** A chapter worker needs only the physical models, even if billing is offline. */
+export function loadKitchenPhysics(): Promise<KitchenPhysicsRuntime> {
+  return physics ??= loadRawEngineModule().then((engine) => {
+    const twin = new engine.KitchenTwinSim();
+    let studio: WasmStudioKitchenKernel | undefined;
+    try {
+      studio = new engine.StudioKitchenKernel();
       return {
-        engineInfo,
-        matdbCatalogDigest,
-        studioSchemaVersion,
-        studioFallbackMask,
-        createKitchenTwin: () => new engineMod.KitchenTwinSim(),
-        createStudioKernel: () => new engineMod.StudioKitchenKernel(),
-        runKitchenScreen: (requestJson: string) => runMod.kitchenRun(requestJson),
-        runKitchenWhatIf: (requestJson: string, changesJson: string) => {
-          const rep = runMod.kitchenWhatIf(requestJson, changesJson);
-          try {
-            return { json: rep.json, html: rep.html };
-          } finally {
-            rep.free();
-          }
-        },
+        engineInfo: twin.engine_info(),
+        matdbCatalogDigest: twin.matdb_catalog_digest(),
+        studioSchemaVersion: studio.schema_version(),
+        studioFallbackMask: studio.fallback_mask(),
+        createKitchenTwin: () => new engine.KitchenTwinSim(),
+        createStudioKernel: () => new engine.StudioKitchenKernel(),
       };
-    })();
-  }
-  return cachedRuntimePromise;
+    } finally {
+      twin.free();
+      studio?.free();
+    }
+  });
+}
+
+export function loadKitchenBilling(): Promise<KitchenBillingRuntime> {
+  return billing ??= loadRawRunModule().then((run): KitchenBillingRuntime => ({
+    runKitchenScreen: (request) => run.kitchenRun(request),
+    runKitchenWhatIf(request, changes) {
+      const report = run.kitchenWhatIf(request, changes);
+      try {
+        return { json: report.json, html: report.html };
+      } finally {
+        report.free();
+      }
+    },
+  }));
+}
+
+/** Combined API for callers that need both modules. */
+export function loadKitchenWasmRuntime(): Promise<KitchenWasmRuntime> {
+  return cachedRuntimePromise ??= Promise.all([loadKitchenPhysics(), loadKitchenBilling()])
+    .then(([models, bills]) => ({ ...models, ...bills }));
 }

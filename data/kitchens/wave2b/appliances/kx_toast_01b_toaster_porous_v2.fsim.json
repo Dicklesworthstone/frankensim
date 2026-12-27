@@ -14,7 +14,7 @@
       "initial_aw": 0.95,
       "initial_temp_k": 295.15,
       "mass_kg": 0.12,
-      "matdb_card_digest": "73f7dfb27440aead5e93907b5f30a71ff0028990e3d8e0b3a96646981592f824",
+      "matdb_card_digest": "273480b8855243478bb9d266679a89d197d434300e0aaa53071ff8bd3201971e",
       "thickness_mm": 12.0,
       "vessel_id": "toaster-v2-belt"
     }

@@ -348,6 +348,7 @@ em.g {
 .brand {
   justify-self: start;
   display: inline-flex;
+  min-width: max-content;
   align-items: center;
   gap: 0.6rem;
   font-weight: 800;
@@ -470,9 +471,14 @@ a:hover > .joint,
 .menu {
   display: none;
 }
-@media (max-width: 1279px) {
+@media (max-width: 1319px) {
   .ext {
     display: none;
+  }
+}
+@media (max-width: 1279px) {
+  .chapters a {
+    padding-inline: 0.42rem;
   }
 }
 @media (max-width: 1139px) {
@@ -2075,7 +2081,54 @@ table.data {
   color: #fff;
 }
 
+#pan-study {
+  padding: clamp(1rem, 3vw, 2rem); color: var(--soft); border-top: 1px solid var(--line-2);
+  font-size: .94rem; line-height: 1.55; overflow-wrap: anywhere;
+}
+#pan-study h3 { color: white; font-size: 1.2rem; margin: 0 0 .4rem; }
+#pan-study a { color: var(--chapter); text-decoration: underline; text-underline-offset: .2rem; }
+#pan-study [role=status] { font-weight: 600; }
+#pan-study[data-outcome=within] [role=status] { color: var(--ok); }
+#pan-study:is([data-outcome=outside], [data-outcome=unavailable]) [role=status] { color: var(--bad); }
+#pan-study [data-pan-detail] { font-variant-numeric: tabular-nums; color: white; text-wrap: balance; }
+#pan-study [data-pan-files]:not(:empty) { margin-top: .5rem; }
+#pan-study .pan-controls, #pan-study .pan-note { margin-top: .75rem; }
+#pan-study details p, #pan-study summary { margin-top: .45rem; }
+@media (min-width: 960px) {
+  #pan-study { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 1.25rem 3rem; align-items: start; }
+  #pan-study table { grid-column: 2; grid-row: 1 / 3; margin: 0; }
+}
+#pan-study .pan-controls, #pan-study [data-pan-files] { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem 1rem; }
+#pan-study select {
+  min-width: 0; max-width: 100%; padding: .6rem; border: 1px solid var(--line-2);
+  border-radius: .5rem; background: #141b22; color: white; font: inherit;
+}
+#pan-study table { width: 100%; max-width: 42rem; border-collapse: collapse; margin: 1rem 0; }
+#pan-study caption { text-align: left; padding-bottom: .35rem; }
+#pan-study th, #pan-study td { padding: .45rem .15rem; text-align: right; border-bottom: 1px solid var(--line-2); }
+#pan-study th:first-child { text-align: left; font-weight: 500; }
+#pan-study td { font: 500 clamp(.72rem, 1.6vw, .93rem) var(--mono); color: white; white-space: nowrap; }
+#pan-study .pan-note, #pan-study details { font-size: .83rem; }
+#pan-study details { margin-bottom: .75rem; }
+#pan-study summary { cursor: pointer; }
+
 /* ---------- 06 · All five kitchens ---------- */
+#fleet-bills { margin-top: 1.5rem; }
+#fleet-bills form, #fleet-bills .files { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem 1rem; }
+#fleet-bills form { margin: 1rem 0; color: var(--soft); font-size: .9rem; }
+#fleet-bills label { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
+#fleet-bills input {
+  max-width: 100%; width: 7rem; padding: .45rem .6rem; border: 1px solid var(--line-2);
+  border-radius: .5rem; background: rgb(0 0 0 / .2); color: white; font: 500 1rem var(--mono);
+}
+#fleet-bills .files { gap: .6rem; font-size: .8rem; }
+#fleet-bills .files a { color: var(--chapter); text-decoration: underline; text-underline-offset: .2rem; }
+#fleet-bills td.act { white-space: normal; }
+#fleet-bills td.name small { display: block; }
+@media (max-width: 599px) {
+  #fleet-bills input { width: 100%; }
+  #fleet-bills .files a { padding-block: .45rem; }
+}
 .fleet-top {
   display: flex;
   flex-wrap: wrap;

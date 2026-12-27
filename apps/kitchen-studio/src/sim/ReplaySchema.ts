@@ -29,7 +29,7 @@ export interface Pose3d {
 
 export interface SweptVolume3d {
   readonly volume_id: string;
-  readonly kind: "door_swing" | "drawer_pull" | "basket_lift" | "hood_lift" | "rack_sweep";
+  readonly kind: "door_swing" | "drawer_pull" | "basket_lift" | "hood_lift" | "rack_sweep" | "slicer_carriage";
   readonly aabb_world_m: Aabb3d;
   readonly clearance_required_m: number;
 }
@@ -72,8 +72,8 @@ export interface FixtureScene3d {
 }
 
 export interface CoordinateContract {
-  readonly source_frame: "blender_z_up_rhs_m";
-  readonly export_frame: "gltf_y_up_rhs_m";
+  readonly source_frame: "blender_z_up_rhs_m" | "blender_z_up_meters_rh";
+  readonly export_frame: "gltf_y_up_rhs_m" | "gltf2_y_up_meters_rh";
   readonly blender_to_gltf_matrix: readonly (readonly [number, number, number, number])[];
   readonly gltf_to_blender_matrix: readonly (readonly [number, number, number, number])[];
 }

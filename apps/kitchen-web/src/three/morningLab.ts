@@ -9,7 +9,7 @@
 import * as THREE from "three";
 import { BURNERS, DOOR, MENUS, OVENS, SERVE, SLOTS, TABLE_SPOTS, clockOf, madeIt, menuDishes, planMorning, type Crew, type Morning, type MorningSettings } from "../sim/cateringMorning";
 import type { LimitAsk, LimitScore } from "../sim/morningLimits.worker";
-import { bindCanvasResize, clipFitter, createScrollSafeOrbit, createStudioRenderer, observeInView, shaderGate } from "./kit";
+import { bindCanvasResize, clipFitter, createScrollSafeOrbit, observeInView, shaderGate, viewGl } from "./kit";
 import { CARRIER, CARRIER_COLS, CARRIER_X0, CUTOFF, END_HOLD_S, LINE_Z, MorningKitchen, OVEN_X0, RANGE, SEC_PER_MIN, SLOT_COLOR, TABLE, TABLE_Z, fmtLate, shortName, type CookSpec } from "./morningKitchen";
 import { studioEnvironment, studioLights } from "./models/stage";
 import { backdrop, tilePlane } from "./weekLab";
@@ -31,16 +31,14 @@ export function mountMorningLab(root: HTMLElement): void {
   const stageEl = root.querySelector<HTMLElement>("[data-morning-stage]");
   const canvas = root.querySelector<HTMLCanvasElement>("[data-morning-canvas]");
   if (!stageEl || !canvas) return;
-  const maybeRenderer = createStudioRenderer(canvas, false);
-  if (!maybeRenderer) return;
-  const renderer = maybeRenderer;
-  renderer.toneMappingExposure = 1.0;
+  const renderer = viewGl(canvas, { alpha: false, exposure: 1.0 });
+  if (!renderer) stageEl.hidden = true;
   const phone = window.matchMedia("(max-width: 720px)").matches;
 
   const scene = new THREE.Scene();
   scene.background = backdrop();
   scene.fog = new THREE.Fog(0x151510, 8, 16);
-  scene.environment = studioEnvironment(renderer);
+  if (renderer) scene.environment = studioEnvironment(renderer);
   scene.environmentIntensity = 0.6;
   const lights = studioLights(scene, new THREE.Vector3(-0.4, 0.9, 0.1), 4.6, phone ? 1024 : 2048);
   lights.key.position.set(-1.2, 6.4, 4.6);
@@ -55,9 +53,9 @@ export function mountMorningLab(root: HTMLElement): void {
   floor.position.set(0, 0, 0.2);
   scene.add(floor);
 
-  const kitchen = new MorningKitchen(COOKS);
-  scene.add(kitchen.group);
-  const cooks = kitchen.cooks;
+  const kitchen = renderer && new MorningKitchen(COOKS);
+  if (kitchen) scene.add(kitchen.group);
+  const cooks = kitchen?.cooks ?? [];
 
   /* Camera: from behind the worktable, raised, the line across the aisle. */
   const camera = new THREE.PerspectiveCamera(32, 16 / 10, 0.05, 60);
@@ -126,10 +124,12 @@ export function mountMorningLab(root: HTMLElement): void {
     controls.target.copy(TARGET);
     controls.update();
   };
-  const gate = shaderGate(renderer, camera);
-  bindCanvasResize(stageEl, renderer, camera, gate);
-  frame();
-  new ResizeObserver(() => frame()).observe(stageEl);
+  const gate = renderer && shaderGate(renderer, camera);
+  if (renderer && gate) {
+    bindCanvasResize(stageEl, renderer, camera, gate);
+    frame();
+    new ResizeObserver(frame).observe(stageEl);
+  }
 
   /* ---------------------------------------------------------------------------------------------------------- */
   /* The page.                                                                                                   */
@@ -275,7 +275,8 @@ export function mountMorningLab(root: HTMLElement): void {
     const vanR = m.late > 0.5 || xOf(DOOR) > X1 - 100;
     svg += `<line class="van" x1="${xOf(DOOR)}" x2="${xOf(DOOR)}" y1="${y0 - 8}" y2="${axisY}"/><text class="vanl${vanR ? " r" : ""}" x="${xOf(DOOR) + (vanR ? -4 : 4)}" y="${y0 - 9}">Van due 10:30</text>`;
     if (m.late > 0.5) svg += `<line class="van late" x1="${xOf(m.depart)}" x2="${xOf(m.depart)}" y1="${y0 - 8}" y2="${axisY}"/><text class="vanl late${xOf(m.depart) > X1 - 90 ? " r" : ""}" x="${xOf(m.depart) + (xOf(m.depart) > X1 - 90 ? -4 : 4)}" y="${y0 - 9}">${m.finished ? `Leaves ${clockOf(m.depart)}` : "Still waiting"}</text>`;
-    svg += `<line class="cur" x1="${X0}" x2="${X0}" y1="${y0 - 6}" y2="${axisY + 2}"/></svg>`;
+    if (renderer) svg += `<line class="cur" x1="${X0}" x2="${X0}" y1="${y0 - 6}" y2="${axisY + 2}"/>`;
+    svg += "</svg>";
     const dishes = menuDishes(settings.menu);
     const keys = dishes.map((d, k) => `<span style="--k:${SLOT_COLOR[k]}">${d.name}</span>`).join("");
     chartEl.innerHTML = svg + `<p class="wk-keys mo-keys">${keys}<span class="half">Half a lane: a pan minded</span></p>`;
@@ -509,7 +510,7 @@ export function mountMorningLab(root: HTMLElement): void {
     let last = 0;
     for (const j of morning.jobs) last = Math.max(last, j.t1);
     endMin = Math.max(DOOR, morning.depart, last) + 6;
-    loopS = kitchen.plan(morning, settings.cooks, endMin, endMin * SEC_PER_MIN + END_HOLD_S);
+    if (kitchen) loopS = kitchen.plan(morning, settings.cooks, endMin, endMin * SEC_PER_MIN + END_HOLD_S);
     tMin = frac * endMin;
     loopT = tMin * SEC_PER_MIN;
     renderMenu();
@@ -552,8 +553,8 @@ export function mountMorningLab(root: HTMLElement): void {
 
   /* One moment of the morning: the kitchen, and the readouts when the minute changes. */
   function show(t: number, dt: number): void {
-    const now = kitchen.show(t, dt);
-    if (now.minute) {
+    const now = kitchen?.show(t, dt);
+    if (now?.minute) {
       const gone = morning.finished && t >= morning.depart;
       if (hudClock) {
         hudClock.textContent = clockOf(t);
@@ -573,7 +574,6 @@ export function mountMorningLab(root: HTMLElement): void {
   }
 
   update();
-  show(0, 0);
   if (chartEl) {
     let lastW = chartEl.clientWidth;
     new ResizeObserver(() => {
@@ -582,6 +582,8 @@ export function mountMorningLab(root: HTMLElement): void {
       renderChart(morning, endMin);
     }).observe(chartEl);
   }
+  if (!renderer || !gate || !kitchen) return;
+  show(0, 0);
   for (const k of cooks) void k.st.ready.then(() => void gate.refresh(scene));
 
   let inView = false;
@@ -591,7 +593,7 @@ export function mountMorningLab(root: HTMLElement): void {
   let frozen: number | null = null;
   let last = performance.now();
   const fitClip = clipFitter(camera, scene, 0.05);
-  function animate(now: number): void {
+  const animate = (now: number): void => {
     requestAnimationFrame(animate);
     const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
     last = now;
@@ -604,7 +606,7 @@ export function mountMorningLab(root: HTMLElement): void {
     controls.update();
     fitClip();
     renderer.render(scene, camera);
-  }
+  };
   requestAnimationFrame(animate);
   void gate.refresh(scene);
 

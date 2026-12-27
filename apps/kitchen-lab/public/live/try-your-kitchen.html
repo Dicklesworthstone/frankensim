@@ -16,7 +16,9 @@
   h1 { font-size: 1.6rem; margin: 0 0 .5rem; }
   p.lede { color: var(--muted); margin: 0 0 1.25rem; max-width: 46rem; }
   .drops:not([hidden]) { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr)); }
-  label.drop { display: block; border: 2px dashed var(--line); border-radius: .75rem; padding: 1rem; background: var(--card); cursor: pointer; min-height: 6rem; }
+  label.drop:not([hidden]) { display: block; border: 2px dashed var(--line); border-radius: .75rem; padding: 1rem; background: var(--card); cursor: pointer; min-height: 6rem; }
+  #study { font:inherit; margin:.25rem 0 .75rem; padding:.4rem; max-width:100%; }
+  #service-files:not([hidden]) { margin-top:.75rem; }
   label.drop.over { border-color: var(--accent); }
   label.drop strong { display: block; }
   label.drop span { color: var(--muted); font-size: .9rem; overflow-wrap: anywhere; }
@@ -27,26 +29,79 @@
   #status { color: var(--muted); }
   #status.bad { color: var(--bad); }
   a[download] { display: inline-block; margin: 0 1rem .5rem 0; }
+  #preview p { margin: .75rem 0; }
+  #preview .choice { display: grid; grid-template-columns: 16rem 1fr; align-items: center; gap: 1rem; }
+  #examples summary { cursor:pointer; color:var(--accent); }
+  #examples select { display:block; max-width:100%; margin-top:.25rem; padding:.4rem; font:inherit; }
+  #examples .bar { margin:.5rem 0; }
+  #offline-copy a { color: var(--accent); font-weight: 600; margin-bottom: 0; }
+  @media (max-width: 40rem) {
+    #preview .choice { grid-template-columns: 1fr; gap: .25rem; }
+  }
   #result, #example-files { overflow-wrap: anywhere; }
-  #saved-report { max-width: 100%; }
+  input[type=file] { max-width: 100%; }
+  .compare-files { background:var(--card); border:1px solid var(--line); border-radius:.75rem; padding:1rem; margin:.75rem 0; }
+  .compare-files .bar { margin:0; }
+  .compare-files .bar button { background:transparent; color:var(--accent); padding:.25rem 0; }
+  .compare-files [role=status] { white-space:pre-line; margin-top:.5rem; font-size:.9rem; }
+  .compare-files h3, .compare-files p { margin:.5rem 0; }
+  .compare-files table { width:100%; border-collapse:collapse; table-layout:fixed; font-variant-numeric:tabular-nums; }
+  .compare-files :is(th,td) { text-align:right; vertical-align:top; border-bottom:1px solid var(--line); padding:.4rem .1rem; }
+  .compare-files th:first-child { width:40%; text-align:left; font-weight:500; }
+  .compare-files thead th { color:var(--muted); }
+  .compare-files tr.changed td:last-child { font-weight:650; color:var(--accent); }
+  .compare-files small { display:block; margin:.35rem 0; color:var(--muted); }
+  .native-cases { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr)); gap:1rem; }
+  .native-cases label { min-width:0; }
+  .native-cases select { display:block; font:inherit; width:100%; margin:.3rem 0; padding:.45rem; }
   .readings { padding: 0; list-style: none; font-variant-numeric: tabular-nums; }
   .readings li { display: flex; align-items: baseline; justify-content: space-between; gap: .8rem; border-top: 1px solid var(--line); padding: .6rem 0; }
   .readings small { display: block; color: var(--muted); }
+  :is(.cooling,.voltages) .readings strong { max-width:48%; text-align:right; }
+  .cooling > small, .cooling details > small { color:var(--muted); }
   .appliance-day small { white-space: pre-line; }
+  .appliance-day .readings li { display: grid; grid-template-columns: minmax(0, 1fr) fit-content(45%); row-gap: .3rem; }
+  .appliance-day .readings strong { max-width: none; }
+  .servings { grid-column: 1 / -1; font-size: .92rem; }
+  .servings summary { color: var(--accent); cursor: pointer; }
+  .servings p { margin: .35rem 0; }
+  .recipe { margin:1.25rem 0; }
+  .recipe h3 { margin-bottom:.25rem; }
+  .recipe p { margin:.4rem 0; }
+  .recipe dl { margin:1rem 0; display:grid; gap:1px; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); border-radius:.75rem; background:var(--line); overflow:hidden; border:1px solid var(--line); }
+  .recipe dl div { background:var(--card); padding:.65rem .85rem; }
+  .recipe dt { color:var(--muted); font-size:.9rem; }
+  .recipe dd { margin:0; font-weight:650; font-variant-numeric:tabular-nums; }
+  .recipe summary { cursor:pointer; }
+  .recipe summary small { display:block; margin-left:1rem; }
+  .recipe .limit { border-left:3px solid var(--accent); padding-left:.75rem; }
+  :is(.crew,.delivery) details { margin:.7rem 0; }
+  :is(.crew,.delivery) summary { cursor:pointer; }
+  :is(.crew,.delivery) summary small { display:block; margin:.25rem 0 0 1rem; color:var(--muted); }
+  .crew .readings strong { flex-shrink:0; max-width:42%; text-align:right; }
+  .crew select, .crew input { display:block; width:100%; margin:.3rem 0 .8rem; font:inherit; }
+  .crew input[type=range] { accent-color:var(--accent); min-height:2rem; }
+  .crew .floor { display:grid; gap:1rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr)); }
+  .floor svg { display:block; width:100%; height:auto; max-height:29rem; }
+  .floor small { display:block; color:var(--muted); }
   .readings strong { flex-shrink: 0; max-width: 45%; text-align: end; }
   #idle-options .readings li { flex-direction: column; gap: .3rem; }
   #idle-options .readings strong { max-width: 100%; text-align: start; }
-  #bill-editor, .fan-editor { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; margin: 1rem 0; }
-  .fan-editor .bad { color: var(--bad); }
+  #bill-editor, .fan-editor, .door-editor { background: var(--card); border: 1px solid var(--line); border-radius: .75rem; padding: 1rem; margin: 1rem 0; }
+  :is(.fan-editor, .door-editor) .bad { color: var(--bad); }
   .fan-editor p { margin: 0 0 1rem; }
   .fan-editor .bar { margin-bottom: 0; }
   #bill-editor h3 { margin: 0; }
   #bill-editor p { color: var(--muted); margin: .4rem 0 1rem; }
   .bill-fields { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); }
+  #burner-fields[hidden] { display:none; }
+  #burner-fields { min-width:0; border:1px solid var(--line); margin:.75rem 0; }
   .bill-fields label:not([hidden]) { display: flex; flex-direction: column; justify-content: end; font-size: .9rem; }
   .bill-fields :is(input,select) { width: 100%; min-width: 0; margin-top: .25rem; border: 1px solid var(--line); border-radius: .4rem; padding: .6rem; font: 1rem system-ui; color: var(--ink); background: var(--bg); }
   #counterpart { border: 0; padding: 0; margin: .75rem 0 0; min-width: 0; }
   .bill-fields input:user-invalid { border-color: var(--bad); }
+  #price-fields h3 { overflow-wrap: anywhere; margin-bottom: .4rem; }
+  #price-fields > label input { font: inherit; width: 7rem; }
   #load-shifts { margin-top: 1rem; }
   #bill-editor .bar { margin-bottom: 0; }
   :is(#bill-editor, .fan-editor) button[type=reset] { background: transparent; color: var(--accent); }
@@ -63,31 +118,129 @@
 <body>
 <main>
   <h1>Screen your own kitchen</h1>
-  <p class="lede">Drop a kitchen-run request to screen its layout, circuits, gas, hoods, walk-in doors and peak demand. With a schedule, you can enter utility rates and compare monthly bills. Load a change set to compare several options. Your files stay on this device.</p>
+  <p class="lede">Drop a kitchen-run request or an appliance file (.fsim.json) to screen the layout, circuits, gas, hoods and connected load. With a schedule, you can enter utility rates and compare monthly bills. Load a change set to compare several options. Your files stay on this device.</p>
   <section id="preview" hidden>
-    <p>Local preview · This engine may lack recent models. Estimates are for design screening only.</p>
-    <p><button type="button" id="example">Load commissary example</button>
+    <p><strong id="edition">Local preview</strong> · This engine may lack recent models. Estimates are for design screening only.</p>
+    <p id="native-storage" hidden>Running or comparing sends the inputs to the CLI on this computer. Each run saves its inputs and any reports in the results folder printed in the terminal. Canceling leaves those files in place.</p>
+    <label id="study-label" hidden>Study
+      <select id="study">
+        <option value="">Equipment and bill</option>
+        <option value="service">Panel voltages</option>
+        <option value="startup">Switch-on times</option>
+        <option value="purchase">Purchase payback</option>
+        <option value="crew">Crew movement</option>
+        <option value="motion">Staff and rack motion</option>
+        <option value="rush">Ticket rush</option>
+        <option value="checkup">Appliance checkup</option>
+        <option value="coldwatch">Cold-room log</option>
+        <option value="delivery">Delivery containers</option>
+        <option value="yield">Oven yield and batch cost</option>
+        <option value="uq">Appliance tolerances</option>
+      </select>
+    </label>
+    <label id="seconds-label" hidden>Time limit (1–<span id="max-seconds">600</span> s)
+      <input id="seconds" type="number" min="1" max="600" step="1" value="180" required>
+    </label>
+    <p id="service-note" hidden></p>
+    <label id="finish-option" hidden><input type="checkbox" id="no-finish">
+      Exclude optional finishing steps from the search</label>
+    <div id="equipment-examples">
+    <p id="offline-copy" hidden><a href="./kitchen-offline.html" download="kitchen-offline.html">Save offline copy</a>
+      Run this version later without a connection. Includes the engine and examples only. Save your own files separately.</p>
+    <p class="choice"><button type="button" id="example">Load commissary example</button>
       Compare a higher demand charge with opening two fewer days a month.</p>
-    <p><button type="button" id="fan-example">Load hood example</button>
+    <p class="choice"><button type="button" id="fan-example">Load hood example</button>
       Run a synthetic fan and compare filter resistance and exhaust temperature.</p>
-    <p><button type="button" id="fryer-example">Load fryer example</button>
+    <p class="choice"><button type="button" id="fryer-example">Load fryer example</button>
       See how much energy goes into preheating, idling and cooking. A full day can take several minutes to simulate.</p>
+    <p class="choice"><button type="button" id="cooling-example">Load pan cooling example</button>
+      Compare covered and open pans of marinara with a shallow sheet pan. This synthetic study also includes a two-pan batch and a carrier.</p>
+    <details id="examples">
+      <summary>All kitchens and equipment examples</summary>
+      <p>Load a kitchen to edit its bill after running it, or include the example changes to compare options. Then choose Run.</p>
+      <label>Example
+        <select id="kitchen-choice">
+          <optgroup label="Kitchens">
+            <option value="fast_casual_1100">Fast casual</option>
+            <option value="fine_dining_950">Fine dining</option>
+            <option value="mall_qsr_400">Mall counter</option>
+            <option value="freestanding_qsr_1450">Freestanding quick service</option>
+            <option value="commissary_catering_3200">Catering commissary</option>
+          </optgroup>
+          <optgroup label="Equipment">
+            <option value="mall_fan_400" data-plan="Compare a loaded filter and hotter exhaust.">Hood with exhaust fan</option>
+            <option value="commissary_frost_3200" data-plan="Change how long the freezer door stays open.">Walk-in freezer and defrost</option>
+            <option value="commissary_induction_3200" data-plan="Compare rates, operating days and a switch to tri-ply pans.">Induction range with pans</option>
+            <option value="commissary_lpg_3200" data-plan="Compare rates, operating days and a switch to natural gas.">Propane range</option>
+            <option value="commissary_models_3200">Electric fryer and gas range</option>
+            <option value="commissary_fried_3200">Fryer with frozen fries</option>
+            <option value="commissary_cabinet_3200">Holding cabinets</option>
+            <option value="commissary_griddle_3200">Griddle with frozen patties</option>
+            <option value="commissary_oven_3200">Convection oven with potatoes</option>
+            <option value="commissary_combi_3200">Combination oven with steam</option>
+          </optgroup>
+        </select>
+      </label>
+      <p id="example-plan"></p>
+      <div class="bar">
+        <button id="load-kitchen" type="button">Load kitchen</button>
+        <button id="load-comparison" type="button">Load kitchen and changes</button>
+      </div>
+    </details>
     <div id="example-files"></div>
+    </div>
   </section>
   <div class="drops">
-    <label class="drop" id="request-drop"><strong>Request</strong><span id="request-name">kitchen-run request JSON</span><input id="request" type="file" accept=".json,application/json"></label>
+    <label class="drop" id="request-drop"><strong>Request</strong><span id="request-name">Kitchen request or appliance JSON</span><input id="request" type="file" accept=".json,application/json"></label>
     <label class="drop" id="changes-drop"><strong>Change set (optional)</strong><span id="changes-name">kitchen-whatif change set JSON</span><input id="changes" type="file" accept=".json,application/json"></label>
+    <label class="drop" id="wiring-drop" hidden><strong>Panel wiring</strong><span id="wiring-name">Wiring JSON</span><input id="wiring" type="file" accept=".json,application/json"></label>
+    <label class="drop" id="readings-drop" hidden><strong id="readings-label">Probe readings</strong><span id="readings-name">Readings JSON</span><input id="readings" type="file" accept=".json,application/json"></label>
+    <label class="drop" id="climate-drop" hidden><strong>Climate (if referenced)</strong><span id="climate-name">Climate CSV</span><input id="climate" type="file" accept=".csv,text/csv"></label>
+    <button type="button" id="clear-climate" hidden>Clear climate file</button>
   </div>
+  <div id="service-files" class="drops" hidden>
+    <label class="drop" id="tickets-drop"><strong>Tickets</strong><span id="tickets-name">Tickets CSV</span><input id="tickets" type="file" accept=".csv,text/csv"></label>
+    <label class="drop" id="routes-drop"><strong>Menu routes</strong><span id="routes-name">Menu routes JSON</span><input id="routes" type="file" accept=".json,application/json"></label>
+    <button type="button" id="clear-service">Clear ticket files</button>
+  </div>
+  <form id="burner-settings" hidden>
+    <label><input id="estimate-burner" type="checkbox"> <span id="burner-action">Estimate one gas hob’s NOx and CO in the exhaust</span></label>
+    <p id="burner-saved" hidden>Leave unchecked to run the saved request. Each fixture keeps its own ratio. The oxygen reference applies to all burners.</p>
+    <fieldset class="bill-fields" id="burner-fields" hidden disabled>
+      <legend>Ungraded operating point · separate from the monthly bill</legend>
+      <label>Gas fixture<select id="burner-id" required></select></label>
+      <small id="burner-fixed" hidden></small>
+      <label>Fuel–air equivalence ratio (φ)<input id="burner-phi" type="number" step="any" min="0" placeholder="e.g. 0.78" required></label>
+      <label>Dry reference O₂ (%)<input id="burner-o2" type="number" step="any" min="0" max="20" value="3" required></label>
+    </fieldset>
+  </form>
+  <form id="prices" hidden>
+    <p id="price-note"></p>
+    <div id="price-fields"></div>
+  </form>
   <div class="bar">
     <button id="run" type="button" disabled>Run</button>
     <button id="cancel" type="button" hidden>Cancel run</button>
+    <span id="elapsed" hidden></span>
     <button id="clear-changes" type="button" hidden>Remove change set</button>
-    <label>Open saved report <input id="saved-report" type="file" accept=".json,application/json"></label>
+    <label>Open saved report or crew replay <input id="saved-report" type="file" accept=".json,application/json" multiple>
+      <small style="display:block">Choose one report, two bills or burner reports, a motion replay with its scene, or a crew replay with its request and grid.</small>
+    </label>
     <span id="status" role="status" aria-live="polite">Loading the engine…</span>
   </div>
   <div id="downloads"></div>
   <div id="result"></div>
 </main>
+<template id="compare-files-template">
+  <section class="compare-files">
+    <div class="bar">
+      <label>Compare with another run <input id="second-report" type="file" accept=".json,application/json"></label>
+      <button type="button" hidden>Clear comparison</button>
+    </div>
+    <div role="status"></div>
+    <div id="saved-comparison"></div>
+  </section>
+</template>
 <template id="fan-template">
   <form class="fan-editor">
     <p>Change either value to compare it with the original hood. Change both for two separate options.</p>
@@ -110,6 +263,23 @@
     <p>Edit rates or days to compare with the selected request. The base electricity rate applies outside any time-of-use windows. The window times stay fixed.</p>
     <p id="kept-option" hidden></p>
     <div class="bill-fields" id="bill-fields"></div>
+    <details id="element-limits" hidden>
+      <summary>Compare heater power</summary>
+      <p>Enter watts per unit. The model uses that power whenever the element is on. This changes neither the equipment rating nor the circuit. Compare the individual loads as well as the bill.</p>
+      <div class="bill-fields" id="element-fields"></div>
+    </details>
+    <details id="idle-settings" hidden>
+      <summary>Compare bath cover and toaster standby</summary>
+      <p id="cover-hint" hidden>Enter the percentage of water exposed to air. A lid covers the rest. Enter 0 for a closed bath or 100 for a fully open bath.</p>
+      <p id="standby-hint" hidden>Keep the same service hours and bread loads. Heating only with bread can save electricity and leave the first slices cooler. Toast estimates are ungraded.</p>
+      <div class="bill-fields" id="idle-fields"></div>
+    </details>
+    <details id="microwave-settings" hidden>
+      <summary>Compare microwave heating</summary>
+      <p>Power applies while the oven is on with food inside. Keep the same dishes, times and equipment ratings. Set waves from below relative to the top, from 0% near a metal floor to 100% fully exposed.</p>
+      <p>Check the loads as well as the bill. This ungraded model can overestimate drying and miss cold spots.</p>
+      <div class="bill-fields" id="microwave-fields"></div>
+    </details>
     <details id="load-shifts" hidden>
       <summary></summary>
       <p>Move an appliance's entire entered load earlier (negative) or later (positive). Only loads that can move within the same day appear here. Check readiness and staffing separately.</p>
@@ -148,34 +318,79 @@
 </template>
 <script type="module">
   const $ = (id) => document.getElementById(id);
-  // A standalone copy can read existing reports without a server or a WASM package.
-  const offline = location.protocol === "file:";
+  // The plain HTML can review saved results. The offline download also has
+  // its own engine and examples and never falls back to a network request.
+  const embedded = $("kitchen-files") && JSON.parse($("kitchen-files").textContent);
+  const native = !embedded && location.hostname === "127.0.0.1" && document.body.hasAttribute("data-native");
+  const readerOnly = location.protocol === "file:" && !embedded;
   let worker, engine, loadingAt;
   const outstanding = new Set();
   const files = { request: null, changes: null };
   let ready = false;
   let revision = 0;
   let originalRequest;
-  let pricedFile;
+  let editedFile;
   let pendingBill;
-  const fanJobs = new Map();
-  let nextFanJob = 0;
+  const panelJobs = new Map();
+  let nextPanelJob = 0;
   let reviewing = false;
 
   const status = (text, bad = false) => {
     $("status").textContent = text;
     $("status").classList.toggle("bad", bad);
   };
-  const update = () => { $("run").disabled = !(ready && files.request); };
+  const update = () => { $("run").disabled = !(ready && files.request) || (study() === "purchase" && !priceInputs); };
 
-  if (offline) {
+  if (readerOnly) {
     document.querySelector("h1").textContent = document.title = "Review a kitchen report";
-    document.querySelector(".lede").textContent = "Open a saved estimate or comparison on this device. To calculate a new result, use the Kitchen Lab preview.";
+    document.querySelector(".lede").textContent = "Open a saved estimate, comparison, staffing report or crew replay on this device. To calculate a new result, use the Kitchen Lab preview.";
     document.querySelector(".drops").hidden = $("run").hidden = true;
-    status("Select kitchen_run.json or kitchen_whatif.json.");
+    status("Select a kitchen run, comparison, checkup, log, switch-on, payback, delivery, tolerance, panel, ticket, crew or replay JSON report.");
   }
 
-  const blank = { request: "kitchen-run request JSON", changes: "kitchen-whatif change set JSON" };
+  const study = () => native && $("study").value || undefined;
+  const inputs = native ? ["request", "changes", "tickets", "routes", "wiring", "readings", "climate"] : ["request", "changes"];
+  const blank = Object.fromEntries(inputs.map(id => [id, $(id + "-name").textContent]));
+  let priceInputs;
+  async function priceFields() {
+    priceInputs = null;
+    const box = $("price-fields"), note = $("price-note");
+    box.replaceChildren();
+    note.textContent = "Select the kitchen request and the change set to enter prices.";
+    if (!files.request || !files.changes) return;
+    const before = revision;
+    try {
+      const [request, changes] = await Promise.all([files.request.text(), files.changes.text()]);
+      if (before !== revision) return;
+      const unit = JSON.parse(request)?.operation?.tariff?.currency;
+      if (!unit) { note.textContent = "Use a kitchen with a schedule and a tariff in its original request."; return; }
+      const { options } = JSON.parse(changes);
+      if (!Array.isArray(options) || !options.length || !options.every(o => typeof o?.name === "string" && o.name.trim()) ||
+          new Set(options.map(o => o.name)).size !== options.length) throw new Error();
+      note.textContent = `Enter prices in ${unit}. Extra cost defaults to zero. An optional useful life limits the months counted.`;
+      const number = (parent, text, min, max, required) => {
+        const input = add(add(parent, "label", text), "input");
+        Object.assign(input, { type: "number", min, max, step: "any", required });
+        return input;
+      };
+      const months = number(box, "Comparison period (months) ", 1, 1200, true);
+      const rows = options.map(({ name }) => {
+        add(box, "h3", name);
+        const row = add(box, "div");
+        row.className = "bill-fields";
+        const price = number(row, "Purchase price", 0, 1e9, true);
+        const extra = number(row, "Extra cost per month (optional)", -1e7, 1e7, false);
+        const life = number(row, "Useful life in months (optional)", 1, 1200, false);
+        return () => [name, { price: price.valueAsNumber,
+          extra_cost_per_month: extra.value ? extra.valueAsNumber : undefined,
+          life_months: life.value ? life.valueAsNumber : undefined }];
+      });
+      priceInputs = () => ({ horizon_months: months.valueAsNumber, prices: Object.fromEntries(rows.map(row => row())) });
+      update();
+    } catch {
+      if (before === revision) note.textContent = "Choose a valid kitchen request and a change set with distinct option names.";
+    }
+  }
   function clearOutput(box) {
     for (const a of box.querySelectorAll("a[download]")) URL.revokeObjectURL(a.href);
     box.replaceChildren();
@@ -183,13 +398,79 @@
   function clearReport() {
     reviewing = false;
     $("cancel").hidden = true;
-    fanJobs.clear();
+    panelJobs.clear();
     originalRequest = pendingBill = null;
     clearOutput($("downloads"));
     clearOutput($("result"));
     delete document.body.dataset.kind;
     delete document.body.dataset.runMs;
   }
+
+  async function burnerFields() {
+    const form = $("burner-settings"), select = $("burner-id"), file = files.request;
+    form.hidden = true;
+    form.reset();
+    select.replaceChildren();
+    $("burner-fields").disabled = $("burner-fields").hidden = true;
+    if (!native || !file || study() || files.changes) return;
+    const before = revision;
+    let request;
+    try { request = JSON.parse(await file.text()); } catch { return; }
+    if (before !== revision || !Array.isArray(request?.assembly?.fixtures)) return;
+    const op = request.operation, saved = op?.burner_emissions;
+    const models = op?.schedule?.models ?? op?.models;
+    if (saved ? !saved.fixtures || Array.isArray(saved.fixtures) : !models) return;
+    $("burner-action").textContent = saved ? "Edit saved exhaust settings" : "Estimate one gas hob’s NOx and CO in the exhaust";
+    $("burner-saved").hidden = !saved;
+    $("burner-o2").value = saved?.reference_o2_dry_pct ?? 3;
+    for (const fixture of request.assembly.fixtures) {
+      const id = fixture?.fixture_id, model = models?.[id];
+      if (fixture?.heating_source !== "GasBurner" ||
+          (saved ? !Object.hasOwn(saved.fixtures, id) : model?.kind !== "gas_hob")) continue;
+      const point = saved?.fixtures[id];
+      if (saved && (!point || typeof point !== "object" || Array.isArray(point))) continue;
+      const fuel = point?.fuel ?? model?.fuel ?? "natural_gas", burner = point?.burner ?? model?.burner ?? "open_top";
+      if (![id, fuel, burner].every(s => typeof s === "string" && s)) continue;
+      const option = new Option(`${id} · ${burner.replaceAll("_", " ")} · ${fuel.replaceAll("_", " ")}`, id);
+      option.dataset.burner = burner;
+      option.dataset.fuel = fuel;
+      if (saved) {
+        option.dataset.phi = point.equivalence_ratio ?? "";
+        const inlet = point.inlet_temp_k ?? saved.inlet_temp_k;
+        const fixed = [];
+        if (Number.isFinite(inlet)) fixed.push(`${inlet} K inlet`);
+        if (Number.isFinite(point.residence_time_s)) fixed.push(`${point.residence_time_s} s residence time`);
+        else if (Number.isFinite(point.rated_input_w)) fixed.push(`${point.rated_input_w} W sea-level LHV rating`);
+        if (fixed.length) option.dataset.fixed = "Kept from the file · " + fixed.join(" · ");
+      }
+      select.add(option);
+    }
+    form.hidden = !select.length;
+    if (select.length) showBurnerRatio();
+  }
+  function showBurnerRatio() {
+    const ratio = $("burner-phi"), point = $("burner-id").selectedOptions[0].dataset;
+    ratio.value = point.phi ?? "";
+    ratio.required = point.phi !== "";
+    ratio.placeholder = ratio.required ? "e.g. 0.78" : "Use model default";
+    $("burner-fixed").hidden = !point.fixed;
+    $("burner-fixed").textContent = point.fixed ?? "";
+  }
+  $("burner-settings").oninput = event => {
+    if (!$("burner-saved").hidden) {
+      if (event.target === $("burner-id")) showBurnerRatio();
+      if (event.target === $("burner-phi"))
+        $("burner-id").selectedOptions[0].dataset.phi = event.target.value;
+    }
+    $("burner-fields").disabled = $("burner-fields").hidden = !$("estimate-burner").checked;
+    revision++;
+    clearReport();
+    stopJobs();
+    if (ready) status(!$("burner-saved").hidden && !$("estimate-burner").checked
+      ? "Run to use the original saved settings." : "Run to apply the selected exhaust settings.");
+    update();
+  };
+  $("burner-settings").onsubmit = event => { event.preventDefault(); $("run").click(); };
 
   function take(kind, file) {
     // Invalidate both pending file reads and worker replies for the old pair.
@@ -198,9 +479,12 @@
     stopJobs();
     clearOutput($("example-files"));
     files[kind] = file ?? null;
-    if (kind === "request" && file !== pricedFile) pricedFile = null;
+    if (native) burnerFields();
+    if (kind === "request" && file !== editedFile) editedFile = null;
     $(`${kind}-name`).textContent = file?.name ?? blank[kind];
-    $("clear-changes").hidden = !files.changes;
+    $("clear-changes").hidden = !!study() || !files.changes;
+    $("clear-climate").hidden = study() !== "coldwatch" || !files.climate;
+    if (study() === "purchase" && (kind === "request" || kind === "changes")) priceFields();
     if (ready) status(files.request ? "Ready." : "Select a request.");
     update();
   }
@@ -208,7 +492,77 @@
     $("changes").value = "";
     take("changes", null);
   });
-  for (const kind of ["request", "changes"]) {
+  if (native) {
+    $("study-label").hidden = $("seconds-label").hidden = false;
+    $("no-finish").onchange = () => take("request", files.request);
+    $("study").onchange = () => {
+      const task = study();
+      $("finish-option").hidden = task !== "yield";
+      $("no-finish").checked = false;
+      $("equipment-examples").hidden = !!task;
+      $("prices").hidden = task !== "purchase";
+      $("changes-drop").hidden = !!task && task !== "purchase";
+      $("changes-drop").querySelector("strong").textContent = task === "purchase" ? "Change set" : "Change set (optional)";
+      $("service-note").hidden = !task;
+      $("service-files").hidden = task !== "crew" && task !== "rush";
+      $("max-seconds").textContent = $("seconds").max = $("service-files").hidden ? "600" : "1200";
+      $("wiring-drop").hidden = task !== "service";
+      const cold = task === "coldwatch";
+      $("readings-drop").hidden = !cold && task !== "checkup";
+      $("climate-drop").hidden = !cold;
+      $("readings-label").textContent = cold ? "Temperature log" : "Probe readings";
+      $("readings").accept = cold ? ".csv,text/csv" : ".json,application/json";
+      blank.readings = cold ? "Log CSV" : "Readings JSON";
+      blank.request = task === "checkup" || task === "uq" ? "Appliance spec JSON" : cold ? "Cold-room request JSON" :
+        task === "delivery" ? "Delivery request JSON" : task === "motion" ? "Motion scene JSON" :
+        task === "yield" ? "Porous cook-yield request JSON" : "Kitchen request or appliance JSON";
+      for (const key of ["readings", "climate"]) {
+        $(key).value = "";
+        take(key, null);
+      }
+      $("service-note").textContent = task === "delivery"
+        ? "Choose a delivery request with the items, containers and trip. Compare food temperatures and crust readings from the moment frying ends."
+        : task === "yield"
+        ? "Use your batch and prices. With a browning target and no search.finish list, the solver can add a broiler. Exclude finishing steps if that equipment is unavailable. This leaves the current program unchanged."
+        : task === "uq"
+        ? "Choose a fryer or holding cabinet spec with stated tolerances. Compare preheat and recovery times across the sampled settings."
+        : task === "purchase"
+        ? "Compare each option against the original monthly bill using your purchase prices. This study does not simulate service or sales."
+        : task === "startup"
+        ? "Compare switch-on times against your own schedule. The kitchen needs operation.startup with staff arrival and readiness targets."
+        : cold
+        ? "Choose a coldwatch request and a temperature log. If the request names a climate CSV, select that file too. A copy of the request will use the uploaded climate.csv."
+        : task === "checkup"
+        ? "Choose an appliance spec and its checkup readings JSON to compare the measurements with the model."
+        : task === "service"
+        ? "Choose a kitchen request and its panel wiring JSON. Compare voltages with all loads on and with each circuit alone."
+        : task === "motion"
+        ? "Choose a kitchen-motion scene such as speed_rack.json. Use anonymous staff IDs. Inspect recorded positions, tasks and clearance estimates."
+        : task === "crew"
+        ? "Choose a crew work list on its own, or a rush request with tickets and menu routes. If the rush has no crew section, the Lab links both files in a new request and uses the rush staffing."
+        : "Choose a request with operation.rush, the tickets CSV and the menu routes JSON. This measures queue times and throughput.";
+      take("request", files.request);
+    };
+    $("prices").oninput = () => {
+      revision++;
+      clearReport();
+      stopJobs();
+      if (ready) status("Run to compare with these prices.");
+      update();
+    };
+    $("prices").onsubmit = event => { event.preventDefault(); $("run").click(); };
+    $("clear-climate").onclick = () => {
+      $("climate").value = "";
+      take("climate", null);
+    };
+    $("clear-service").onclick = () => {
+      for (const key of ["tickets", "routes"]) {
+        $(key).value = "";
+        take(key, null);
+      }
+    };
+  }
+  for (const kind of inputs) {
     const input = $(kind);
     const drop = $(`${kind}-drop`);
     input.addEventListener("change", () => take(kind, input.files[0]));
@@ -222,18 +576,26 @@
     });
   }
 
-  if (location.hostname === "127.0.0.1" && new URLSearchParams(location.search).has("preview")) {
+  if (native || embedded || (location.hostname === "127.0.0.1" && new URLSearchParams(location.search).has("preview"))) {
     $("preview").hidden = false;
+    $("offline-copy").hidden = !!embedded || native;
+    $("native-storage").hidden = !native;
+    if (native) $("edition").textContent = "Native preview";
+    if (embedded) $("edition").textContent = "Offline copy";
     const exampleButtons = $("preview").querySelectorAll("button");
-    async function loadExample(fixture, kinds) {
+    async function loadExample(fixture, kinds, cooling, bill) {
       const before = revision;
       for (const button of exampleButtons) button.disabled = true;
       try {
         const pair = await Promise.all(kinds.map(async (kind) => {
           const name = `${fixture}.${kind}.json`;
-          const response = await fetch(`./${name}`);
-          if (!response.ok) throw new Error(`Could not load ${name}.`);
-          return [kind, new File([await response.blob()], name, { type: "application/json" })];
+          const file = bill ? bill[kind] : await readAsset(name);
+          if (cooling) {
+            const kitchen = JSON.parse(await file.text());
+            kitchen.operation = { cooling };
+            return [kind, new File([JSON.stringify(kitchen, null, 2)], "pan-cooling.request.json", { type: "application/json" })];
+          }
+          return [kind, new File([file], name, { type: "application/json" })];
         }));
         // A selected file or a run started during the fetch takes precedence.
         if (before !== revision) return;
@@ -248,8 +610,10 @@
           take(kind, file);
         }
         const links = $("example-files");
-        links.append("Save the example to edit on your device.", document.createElement("br"));
+        links.append(bill ? "Kitchen Web bill loaded. Run to repeat the comparison, or remove the change set and run to edit the base schedule."
+          : "Save the example to edit on your device.", document.createElement("br"));
         for (const [, file] of pair) download(file.name, file, file.type, links);
+        if (bill) $("request-drop").scrollIntoView({ block: "center" });
       } catch (error) {
         if (before === revision) status(error.message, true);
       } finally {
@@ -259,6 +623,63 @@
     $("example").addEventListener("click", () => loadExample("commissary_catering_3200", ["request", "changes"]));
     $("fan-example").addEventListener("click", () => loadExample("mall_fan_400", ["request"]));
     $("fryer-example").addEventListener("click", () => loadExample("commissary_fried_3200", ["request"]));
+    $("cooling-example").onclick = () => {
+      // Inputs from the kitchen_cooling test's hotel pan and passive carrier.
+      // Held air fixes the surroundings. It makes no refrigeration capacity claim.
+      const pan = { footprint_m: [.30, .50], pan_depth_m: .0635, food_depth_m: .0508, emissivity: .17 };
+      loadExample("mall_qsr_400", ["request"], {
+        step_s: 60, horizon_h: 10, start_h: 14, food_emissivity: .95,
+        rule: { start_k: 330.3722222222222, stage1_k: 294.2611111111111, stage1_h: 2, end_k: 278.15, total_h: 6 },
+        products: [{ id: "marinara", card: "sauce-marinara-tomato", family: "plant-tissue", n_cells: 12, t0_k: 347.0388888888889 }],
+        containers: [
+          { id: "open-2in", ...pan }, { id: "lid-2in", ...pan, lid: { exchanges_per_h: .5 } },
+          { id: "sheet-0.75in", footprint_m: [.33, .457], pan_depth_m: .0254, food_depth_m: .01905, emissivity: .09 },
+        ],
+        devices: [{ id: "air-at-2C", kind: "held_air", air_k: 275.15, air_rh: .8, air_speed_m_s: .5 }],
+        batches: [{ id: "two-pans", device: "air-at-2C", loads: [{ product: "marinara", container: "open-2in", pans: 2 }] }],
+        holding: {
+          min_k: 330.3722222222222, step_s: 60,
+          holders: [{ id: "carrier", kind: "carrier", interior_m: [.33, .53, .21], wall_r_m2_k_w: .8,
+            heat_capacity_j_k: 4000, exchanges_per_h: .5, t0_k: 333.15, air_speed_m_s: 0 }],
+          cases: [{ product: "marinara", container: "lid-2in", holder: "carrier", pans: 1, hold_h: 4 }],
+        },
+      });
+    };
+    const choice = $("kitchen-choice");
+    if (embedded && location.hostname === "127.0.0.1" && location.hash.startsWith("#bill=")) {
+      const ref = new URLSearchParams(location.hash.slice(1)).get("bill");
+      history.replaceState(null, "", location.pathname + location.search);
+      async function openBill() {
+        const before = revision;
+        try {
+          if (!ref?.startsWith("blob:" + location.origin + "/")) throw new Error();
+          const pair = await (await fetch(ref, { mode: "same-origin", redirect: "error" })).json();
+          if (before !== revision) return;
+          if (![...choice.options].some(o => o.value === pair.id) ||
+              JSON.parse(pair.request)?.schema !== "frankensim.kitchen_run_request.v1" ||
+              JSON.parse(pair.changes)?.schema !== "frankensim.kitchen_changes.v1") throw new Error();
+          choice.value = pair.id;
+          describeExample();
+          await loadExample(pair.id, ["request", "changes"], undefined, pair);
+        } catch {
+          if (before === revision) $("example-files").textContent =
+            "This bill link is unavailable. Open it again from Kitchen Web or select the request and change set below.";
+        }
+      }
+      openBill();
+    }
+    function describeExample() {
+      if (native && choice.value === "commissary_models_3200") {
+        $("example-plan").textContent = "Choose Load kitchen to estimate exhaust NOx and CO at a gas hob, or include changes to compare bills.";
+        return;
+      }
+      $("example-plan").textContent = choice.selectedOptions[0].dataset.plan ??
+        "Compare a higher demand charge with opening two fewer days a month.";
+    }
+    choice.addEventListener("change", describeExample);
+    describeExample();
+    $("load-kitchen").onclick = () => loadExample(choice.value, ["request"]);
+    $("load-comparison").onclick = () => loadExample(choice.value, ["request", "changes"]);
   }
 
   function download(name, text, type, target = $("downloads")) {
@@ -303,11 +724,14 @@
       label.append(code);
       $("bill-fields").append(label);
     }
+    const modelFields = new Set(["element_w", "open_share", "always_on", "underside_share"]);
     function addField(key, caption, value, max, group = "rate", shift) {
       const label = document.createElement("label");
       label.textContent = caption;
       const input = document.createElement("input");
       input.name = group === "day" ? `days.${key}` : group === "tou" ? `tou.${key}.per_kwh` : key;
+      if (modelFields.has(group)) input.name = `models.${key}.${group}`;
+      if (group === "level") input.name = `levels.${key.day}.${key.id}.${key.index}`;
       if (shift) input.name = `shift.${key}`;
       input.type = "number";
       input.min = String(shift?.min ?? 0);
@@ -316,8 +740,11 @@
       input.required = true;
       input.defaultValue = value == null ? "" : String(value);
       label.append(input);
-      $(shift ? "shift-fields" : "bill-fields").append(label);
+      const target = group === "level" || group === "underside_share" ? "microwave-fields"
+        : group === "element_w" ? "element-fields" : group === "open_share" ? "idle-fields" : "bill-fields";
+      $(shift ? "shift-fields" : target).append(label);
       fields.push({ key, input, value, group, shift });
+      return input;
     }
     const unit = currency || "cost";
     addField("energy_per_kwh", `Base electricity (${unit}/kWh)`, tariff?.energy_per_kwh, 100);
@@ -355,6 +782,64 @@
       const label = document.createElement("label");
       label.append("Option name (optional)", optionName);
       $("bill-fields").prepend(priority, label);
+      // Bounds from kitchen_ops. The assembly rating covers the entire fixture.
+      const elementRange = new Map([
+        ["dish_booster", [100, 200000]], ["kettle", [100, 200000]], ["air_fryer", [100, 100000]],
+        ["water_bath", [10, 100000]], ["toaster", [10, 100000]], ["heat_lamp", [10, 100000]],
+      ]);
+      for (const { fixture_id: id, rated_power_w } of assembly?.fixtures ?? []) {
+        const model = schedule.models?.[id];
+        if (native && model?.kind === "microwave") {
+          if (Number.isFinite(model.underside_share))
+            addField(id, `${id} · Waves from below (%)`, model.underside_share * 100, 100, "underside_share");
+          for (const [day, plan] of Object.entries(schedule.day_types)) {
+            const oven = plan.appliances?.[id];
+            if (!oven?.loads?.length) continue;
+            const settings = oven.settings ?? [];
+            // The native day uses the last entry that has started. Expose only
+            // intervals that affect a load, including the initial full power.
+            const levels = [];
+            let end = 86400;
+            for (let index = settings.length - 1; index >= -1; index--) {
+              const [start, power] = index < 0 ? [0, 1] : settings[index];
+              if (start >= end) continue;
+              if (oven.loads.some(load => load.at_s < end && load.at_s + load.duration_s > start))
+                levels.push({ index, start, power });
+              end = start;
+            }
+            for (const { index, start, power } of levels.reverse())
+              addField({ day, id, settings, index }, `${id} · ${day} · Power from ${timeOfDay(Math.max(0, start))} (%)`, power * 100, 100, "level");
+          }
+        }
+        if (native && model?.kind === "water_bath" && Number.isFinite(model.open_share)) {
+          $("cover-hint").hidden = false;
+          addField(id, `${id} · Water exposed (%)`, model.open_share * 100, 100, "open_share");
+        }
+        if (native && model?.kind === "toaster" && typeof model.always_on === "boolean") {
+          $("standby-hint").hidden = false;
+          const input = document.createElement("select");
+          input.name = `models.${id}.always_on`;
+          for (const [text, flag] of [["All scheduled hours", true], ["Only with bread", false]]) {
+            const selected = flag === model.always_on;
+            input.add(new Option(text, String(flag), selected, selected));
+          }
+          const label = document.createElement("label");
+          label.append(`${id} · Heater on`, input);
+          $("idle-fields").append(label);
+          fields.push({ key: id, input, value: model.always_on, group: "always_on" });
+        }
+        if (!elementRange.has(model?.kind) || !Number.isFinite(model.element_w) || !(model.units > 0)) continue;
+        const [min, limit] = elementRange.get(model.kind);
+        const max = Math.min(limit, rated_power_w / model.units);
+        if (!(min <= model.element_w && model.element_w <= max)) continue;
+        const label = `${id} · ${model.units} ${model.units === 1 ? "unit" : "units"} · W per unit`;
+        addField(id, label, model.element_w, max, "element_w").min = String(min);
+      }
+      $("idle-settings").hidden = !$("idle-fields").childElementCount;
+      $("microwave-settings").hidden = !$("microwave-fields").childElementCount;
+      if ($("standby-hint").hidden || $("cover-hint").hidden)
+        $("idle-settings").querySelector("summary").textContent = $("standby-hint").hidden ? "Compare bath cover" : "Compare toaster standby";
+      $("element-limits").hidden = !$("element-fields").childElementCount;
       // Model conversions, heat release and setback need a richer change set.
       for (const { fixture_id: id, heating_source, rated_power_w } of assembly?.fixtures ?? []) {
         if (heating_source !== "GasBurner" || schedule.models?.[id] ||
@@ -398,20 +883,36 @@
         : "Enter a flat tariff in one currency. Enter 0 for any charge that does not apply. This creates a new request on this device and leaves your original file unchanged.";
       for (const input of rateInputs) input.disabled = input.parentElement.hidden = comparing;
       for (const { input, group } of fields) {
-        if (group === "day" || group === "shift") input.disabled = input.parentElement.hidden = !comparing;
+        if (group === "day" || group === "shift" || group === "level" || modelFields.has(group))
+          input.disabled = input.parentElement.hidden = !comparing;
       }
       optionName.disabled = !comparing;
       if (optionName.parentElement) optionName.parentElement.hidden = !comparing;
       $("load-shifts").hidden = !comparing || !$("shift-fields").childElementCount;
+      $("element-limits").hidden = !comparing || !$("element-fields").childElementCount;
+      $("idle-settings").hidden = !comparing || !$("idle-fields").childElementCount;
+      $("microwave-settings").hidden = !comparing || !$("microwave-fields").childElementCount;
       $("replacement").hidden = !comparing || gasLoad.options.length === 1;
       counterpart.disabled = counterpart.hidden = !comparing || !gasLoad.value;
       $("kept-option").hidden = !comparing || !kept;
       $("compare").textContent = !comparing ? "Calculate bill" : kept ? "Compare both plans" : "Compare plan";
     }
     if (!tariff) unpricedMode(false);
-    const changed = () => fields.filter(({ input, value }) => !input.disabled && input.valueAsNumber !== value);
+    const fieldValue = input => input.type === "select-one" ? input.value === "true" : input.valueAsNumber;
+    const changed = () => fields.filter(({ input, value }) => !input.disabled && fieldValue(input) !== value);
+    function enableComparison() {
+      $("compare").disabled = !ready || form.matches(":invalid") || (!gasLoad.value && !changed().length);
+    }
     function invalidate() {
       revision++;
+      if (native && pendingBill) {
+        stopClock();
+        $("cancel").hidden = true;
+        if (!panelJobs.size && outstanding.size) {
+          stopJobs();
+          worker.addEventListener("message", () => { if (form.isConnected) enableComparison(); }, { once: true });
+        }
+      }
       pendingBill = null;
       clearOutput($("bill-comparison"));
       $("bill-status").textContent = "";
@@ -429,7 +930,7 @@
           !gasLoad.value || !keptReplacement || Object.hasOwn(keptReplacement.fixtures, gasLoad.value);
       }
       if (!target.validity.valid) $("bill-status").textContent = target.validationMessage;
-      $("compare").disabled = !ready || form.matches(":invalid") || (!gasLoad.value && !changed().length);
+      enableComparison();
     });
     form.addEventListener("reset", () => {
       invalidate();
@@ -449,9 +950,21 @@
       if ($("compare").disabled) return;
       const rates = {};
       const days = Object.create(null);
+      const models = Object.create(null);
       for (const { key, input, group, shift } of changed()) {
-        const value = input.valueAsNumber;
+        const value = fieldValue(input);
         if (group === "day") (days[key] ??= {}).days_per_month = value;
+        else if (modelFields.has(group)) {
+          (models[key] ??= {})[group] = group === "open_share" || group === "underside_share" ? value / 100 : value;
+        } else if (group === "level") {
+          const { day, id, settings, index } = key;
+          const appliances = (days[day] ??= {}).appliances ??= Object.create(null);
+          // Merge patches replace arrays. Preserve every untouched time and
+          // level, adding an initial point only when the default changes.
+          const next = (appliances[id] ??= { settings: settings.slice() }).settings;
+          if (index < 0) next.unshift([0, value / 100]);
+          else next[index + next.length - settings.length] = [settings[index][0], value / 100];
+        }
         else if (shift) {
           const day = days[peakDay] ??= {};
           day.typed_duty ??= { fixtures: Object.create(null) };
@@ -477,6 +990,7 @@
       const patch = {};
       if (Object.keys(rates).length) patch.tariff = rates;
       if (Object.keys(days).length) patch.schedule = { day_types: days };
+      if (Object.keys(models).length) (patch.schedule ??= {}).models = models;
       const ops = [];
       if (gasLoad.value) {
         const { voltage_v, archetype_id, rated_power_w } = form.elements;
@@ -531,7 +1045,7 @@
     const items = document.createElement("ul");
     items.className = "readings";
     items.setAttribute("aria-label", title);
-    for (const [name, description, value] of rows) {
+    for (const [name, description, value, servings] of rows) {
       const item = document.createElement("li");
       const label = document.createElement("span");
       const detail = document.createElement("small");
@@ -540,6 +1054,7 @@
       label.append(name, detail);
       amount.textContent = value;
       item.append(label, amount);
+      if (servings) item.append(servings);
       items.append(item);
     }
     return items;
@@ -580,7 +1095,7 @@
     let job;
     const changed = () => inputs.filter(field => field.valueAsNumber !== card[field.name]);
     function clear() {
-      fanJobs.delete(job);
+      panelJobs.delete(job);
       clearOutput(box);
       message.textContent = "";
       message.classList.remove("bad");
@@ -623,8 +1138,8 @@
       });
       compare.disabled = true;
       message.textContent = "Comparing…";
-      job = "fan-" + ++nextFanJob;
-      fanJobs.set(job, data => {
+      job = "fan-" + ++nextPanelJob;
+      panelJobs.set(job, data => {
         compare.disabled = false;
         if (data.type === "error") {
           message.classList.add("bad");
@@ -680,6 +1195,10 @@
         ["Energy", "", money(start.energy_saved_per_month, "month")],
         ["Electric demand", "", money(start.demand_saved_per_month, "month")],
       ]));
+      if (native && !reviewing) {
+        const use = add(section, "button", "Compare against my actual schedule");
+        use.onclick = () => chooseStudy("startup");
+      }
     }
     if (idle) {
       const section = panel("idle-options", "Idle time and annual costs");
@@ -702,12 +1221,84 @@
   }
 
   const watts = value => Number.isFinite(value) ? value + " W" : "Unavailable";
-  function showUtilityLoads(box, { service, circuits, gas_headers }) {
+  function useEditedRequest(request, name) {
+    editedFile = new File([request], name, { type: "application/json" });
+    const selected = new DataTransfer();
+    selected.items.add(editedFile);
+    $("request").files = selected.files;
+    take("request", editedFile);
+    originalRequest = request;
+  }
+
+  function showUtilityLoads(box, { service, circuits, gas_headers, gas_fixtures_without_header, powered_fixtures_without_circuit }) {
     const panel = document.createElement("details");
     panel.id = "utility-loads";
     const heading = document.createElement("summary");
     heading.textContent = "Electrical service, circuits and gas";
     panel.append(heading);
+    const kitchen = !reviewing && originalRequest && !files.changes && !study()
+      ? JSON.parse(originalRequest) : null;
+    // Older engines omit this list. Inspect only the matching live input,
+    // never a file next to a saved report. Keep the report bytes unchanged.
+    const unassignedGas = gas_fixtures_without_header ?? kitchen?.assembly?.fixtures
+      ?.filter(f => f.heating_source === "GasBurner" && f.rated_power_w > 0 && f.gas_header_id == null)
+      .map(f => f.fixture_id);
+    const fields = document.createElement("div");
+    fields.className = "bill-fields";
+    const edits = [];
+    function omitted(missing, targets, field, title, note) {
+      if (!Array.isArray(missing) || !missing.length) return;
+      panel.open = true;
+      heading.textContent = title + " · " + heading.textContent;
+      add(panel, "p", note + " " + missing.join(", ") + ".");
+      if (!kitchen || !targets?.length) return;
+      const electric = field === "circuit_id";
+      for (const id of missing) {
+        const fixture = kitchen.assembly?.fixtures?.find(f => f.fixture_id === id);
+        if (!fixture || fixture[field] != null) continue;
+        const label = add(fields, "label", id + " · " + watts(fixture.rated_power_w) + (electric ? " · Circuit" : " · Gas header"));
+        const choice = document.createElement("select");
+        choice.name = field;
+        choice.add(new Option("Leave disconnected", ""));
+        for (const target of targets) {
+          if (electric) {
+            const supply = `${target.voltage_v} V · ${target.phases}-phase`;
+            choice.add(new Option(`${target.circuit_id} · ${supply} · limit ${watts(target.continuous_limit_w)}`, target.circuit_id));
+          } else choice.add(new Option(target.header_id + " · capacity " + watts(target.capacity_w), target.header_id));
+        }
+        label.append(choice);
+        edits.push([fixture, choice]);
+      }
+    }
+    omitted(unassignedGas, gas_headers, "gas_header_id", "Incomplete gas load", "No gas line counts these burners yet.");
+    if (unassignedGas?.length && !gas_fixtures_without_header)
+      add(panel, "p", "This warning comes from your request. The engine did not include the missing line in its saved report.");
+    omitted(powered_fixtures_without_circuit, circuits, "circuit_id", "Incomplete circuit loads",
+      "The equipment total includes these appliances. The branch totals leave them out.");
+    if (edits.length) {
+      const form = document.createElement("form");
+      const kind = edits.every(([, c]) => c.name === edits[0][1].name)
+        ? edits[0][1].name === "circuit_id" ? "circuit" : "gas" : "utilities";
+      form.id = "connect-" + kind;
+      if (kind !== "gas") add(form, "p", "Choose the circuit specified for each appliance. This screen totals loads and does not check equipment compatibility.");
+      const apply = document.createElement("button");
+      apply.textContent = "Connect and recalculate";
+      apply.disabled = true;
+      form.onchange = () => { apply.disabled = !edits.some(([, choice]) => choice.value); };
+      form.onsubmit = event => {
+        event.preventDefault();
+        if (!ready || outstanding.size || apply.disabled || (native && !$("seconds").reportValidity())) return;
+        for (const [fixture, choice] of edits) {
+          if (choice.value) fixture[choice.name] = choice.value;
+        }
+        useEditedRequest(JSON.stringify(kitchen, null, 2) + "\n", kind + "_request.json");
+        $("run").click();
+      };
+      form.append(fields, apply);
+      panel.append(form);
+    } else if (!reviewing && ["gas_request.json", "circuit_request.json", "utilities_request.json"].includes(editedFile?.name)) {
+      panel.open = true;
+    }
     if (Number.isFinite(service?.demand_w)) {
       heading.textContent += " · Service headroom " + watts(service.headroom_w);
       const note = document.createElement("p");
@@ -761,16 +1352,371 @@
     return lines.join("\n");
   }
 
+  const temp = k => ((k - 273.15) * 1.8 + 32).toFixed(1) + " °F";
+  function duration(s) {
+    const ms = Math.round(s * 1000);
+    const minutes = Math.floor(ms / 60000);
+    const seconds = (ms % 60000) / 1000;
+    return minutes ? minutes + " min" + (seconds ? " " + seconds + " s" : "") : seconds + " s";
+  }
+
+  // Each day's trace describes one unit even when the fixture's energy covers several.
+  function servingDetails(a) {
+    if (!a.draws && !a.batches && !a.held && !a.cooked && !a.reheated) return null;
+    const finite = Number.isFinite;
+    const panel = document.createElement("details");
+    panel.className = "servings";
+    const summary = document.createElement("summary");
+    panel.append(summary);
+    const line = parts => {
+      const p = document.createElement("p");
+      p.textContent = parts.join(" · ");
+      panel.append(p);
+    };
+    const d = a.draws;
+    if (finite(d?.count)) {
+      summary.textContent = d.count + (d.count === 1 ? " rinse" : " rinses");
+      const parts = [];
+      if (finite(d.water_kg)) parts.push(d.water_kg + " kg drawn");
+      if (finite(d.coldest_out_k)) parts.push("Coldest draw mean " + temp(d.coldest_out_k));
+      if (finite(d.below_180f)) parts.push(d.below_180f + " below 180 °F");
+      if (parts.length) line(parts);
+    } else {
+      const loads = [a.batches, a.held, a.cooked, a.reheated].find(v => Array.isArray(v) && v.length);
+      if (!loads) return null;
+      const batch = loads === a.batches;
+      const noun = batch ? ["batch", "batches"] : loads === a.held ? ["plate", "plates"] : ["load", "loads"];
+      summary.textContent = loads.length + " " + noun[loads.length === 1 ? 0 : 1];
+      const gaps = new Set();
+      for (const [i, load] of loads.entries()) {
+        if (!load) continue;
+        const parts = [i + 1 + ". " + (batch ? "Water" : load.food || "Food")];
+        if (finite(load.kg)) parts.push(load.kg + " kg");
+        if (finite(load.heat_up_s)) parts.push("Heat-up " + duration(load.heat_up_s));
+        else if (batch) parts.push("Heat-up time unavailable");
+        if (finite(load.heat_up_kwh)) parts.push(load.heat_up_kwh + " kWh to heat");
+        if (finite(load.absorbed_kwh)) parts.push(load.absorbed_kwh + " kWh absorbed");
+        if (finite(load.in_s) && finite(load.out_s)) parts.push("Time in appliance " + duration(load.out_s - load.in_s));
+        if (finite(load.placed_s) && finite(load.taken_s)) parts.push("Held " + duration(load.taken_s - load.placed_s));
+        if (finite(load.centre_at_bath_after_s)) parts.push("Centre near bath setting after " + duration(load.centre_at_bath_after_s));
+        for (const [key, label] of [["out_k","Outlet"], ["placed_k","Start"], ["centre_k","Centre"], ["mean_k","Mean"], ["coldest_k","Coldest"], ["hottest_k","Hottest"]]) {
+          if (finite(load[key])) parts.push(label + " " + temp(load[key]));
+        }
+        if (finite(load.water_lost_kg)) parts.push("Water lost " + load.water_lost_kg + " kg");
+        if (finite(load.water_lost)) parts.push("Water lost " + (100 * load.water_lost).toFixed(1) + "%");
+        if (finite(load.coldest_at_165f_after_s)) parts.push("Coldest point reached 165 °F after " + duration(load.coldest_at_165f_after_s));
+        if (finite(load.part_boiled_dry_after_s)) parts.push("Part boiled dry after " + duration(load.part_boiled_dry_after_s));
+        for (const [key, label] of servingTimes) {
+          if (finite(load[key])) parts.push(label + " " + timeOfDay(load[key]));
+        }
+        line(parts);
+        if (load.known_gap) gaps.add(load.known_gap);
+      }
+      for (const gap of gaps) line(["Model limit", gap]);
+    }
+    if (a.units > 1) summary.textContent += " per unit";
+    return panel;
+  }
+
+  function add(parent, tag, text = "") {
+    const el = document.createElement(tag);
+    el.textContent = text;
+    parent.append(el);
+    return el;
+  }
+
+  // Show the solver's observations at gesture boundaries. The served weight
+  // already includes oil on the surface, which is separate in a step's mass.
+  function showRecipe(box, recipe) {
+    const section = document.createElement("section");
+    section.className = "recipe";
+    const finite = Number.isFinite;
+    add(section, "h2", "From prep to plate");
+    add(section, "p", "Recipe time " + reading(recipe.took_s, "s") + " · Design estimate only. Verify temperatures with a probe.");
+    if (recipe.basis) add(section, "small", recipe.basis);
+    for (const batch of recipe.batches) {
+      const served = batch.served ?? {};
+      add(section, "h3", [batch.batch_id, batch.food].filter(Boolean).join(" · "));
+      if (batch.known_gap) add(section, "p", "Model limit · " + batch.known_gap).className = "limit";
+      const summary = add(section, "dl", "");
+      for (const [name, value, unit] of [
+        ["Time in process", served.took_s, "s"], ["Serving weight", served.weight_kg, "kg"],
+        ["Core at serving", served.core_k, "K"], ["Coldest point", served.coldest_k, "K"],
+        ["Yield", served.yield_fraction, "1"], ["Water lost", served.water_lost_fraction, "1"],
+      ]) {
+        const cell = add(summary, "div", "");
+        add(cell, "dt", name);
+        add(cell, "dd", reading(value, unit));
+      }
+      if (finite(served.surface_oil_kg) && served.surface_oil_kg > 0)
+        add(section, "p", "Serving weight includes " + served.surface_oil_kg + " kg of surface oil.");
+      for (const [i, step] of (batch.steps ?? []).entries()) {
+        const panel = add(section, "details", "");
+        const title = add(panel, "summary", (i + 1) + ". " + (step.step || "Unnamed step"));
+        const finish = step.after ?? {};
+        const clock = finite(step.from_s) && finite(step.to_s) ? duration(step.to_s - step.from_s) : "Duration unavailable";
+        add(title, "small", clock + " · Core " + reading(finish.core_k, "K") + " · Food mass " + reading(finish.mass_kg, "kg"));
+        const rows = [];
+        for (const [key, label, unit] of [
+          ["core_k", "Core", "K"], ["coldest_k", "Coldest point", "K"], ["surface_k", "Surface", "K"],
+          ["mass_kg", "Food mass", "kg"], ["water_kg", "Water in food", "kg"], ["crust_mm", "Crust", "mm"],
+          ["volume_ratio", "Volume ratio"], ["crisp_margin_k", "Crispness margin", "ΔK"],
+        ]) {
+          const start = step.before?.[key];
+          if (finite(start) || finite(finish[key])) rows.push([label, "Start " + reading(start, unit), reading(finish[key], unit)]);
+        }
+        panel.append(readingsList("End of step " + (i + 1), rows));
+        add(panel, "small", "Heat into food " + reading(step.heat_in_kj, "kJ") + " · Net vapour out " + reading(step.vapour_out_kg, "kg"));
+      }
+      const chain = batch.chain;
+      if (chain) add(section, "small", "Relative balance residuals · Mass " + reading(chain.mass_residual_rel) +
+        " · Energy " + reading(chain.energy_residual_rel));
+    }
+    if (recipe.appliances?.length) {
+      add(section, "h3", "Appliance electricity");
+      section.append(readingsList("Recipe appliances", recipe.appliances.map(a =>
+        [a.fixture_id, "Heat to food " + reading(a.heat_to_food_kwh, "kWh"), reading(a.electric_kwh, "kWh")])));
+    }
+    if (recipe.gestures_without_followed_food?.length)
+      add(section, "p", "No tracked food in these steps · " + recipe.gestures_without_followed_food.join(", "));
+    if (recipe.limits?.length) {
+      const limits = add(section, "details", "");
+      add(limits, "summary", "Model limits");
+      const list = add(limits, "ul", "");
+      for (const limit of recipe.limits) add(list, "li", limit);
+    }
+    box.append(section);
+  }
+
+  const coldFields = new Map([
+    ["kwh", ["Daily electricity", "kWh"]], ["door_kwh", ["Change vs doors shut", "kWh"]],
+    ["box_peak_k", ["Warmest room air", "K"]], ["runtime", ["Compressor runtime", "1"]],
+    ["frost.clean_air_capacity_w", ["Clean air-side capacity", "W"]],
+    ["frost.min_air_capacity_w", ["Minimum air-side capacity", "W"]],
+    ["frost.peak_frost_kg", ["Peak frost", "kg"]],
+    ["frost.before_defrost_air_capacity_w", ["Before last defrost", "W"]],
+    ["frost.after_defrost_air_capacity_w", ["After last defrost", "W"]],
+    ["frost.drained_kg", ["Meltwater drained", "kg"]],
+  ]);
+  function coldMetric(path, unit) {
+    const match = /^cold_rooms\.rooms\[([^\]]+)\]\.door_discipline\[as_planned\]\.(.+)$/.exec(path);
+    const field = match && coldFields.get(match[2]);
+    if (field && field[1] === unit) return { name: field[0], where: match[1], value: n => reading(n, unit) };
+  }
+  function showDoorDay(box, room, spec) {
+    const day = room.door_discipline;
+    const plan = day?.days?.find(d => d.variant === "as_planned");
+    if (!plan) return;
+    const id = room.room_id;
+    const section = add(box, "section");
+    section.className = "door-day";
+    add(section, "h3", "Cold room · " + id);
+    add(section, "p", "Planned openings · second day of operation · ungraded. Temperatures refer to room air only.");
+    const rows = [];
+    for (const [key, [label, unit]] of coldFields) {
+      if (key.startsWith("frost.") && !plan.frost) continue;
+      const value = key.startsWith("frost.") ? plan.frost[key.slice(6)] : plan[key];
+      const note = key === "box_peak_k" ? "Set point " + reading(room.setpoint_k, "K") : "";
+      rows.push([label, note, reading(value, unit)]);
+    }
+    if (day.currency && Number.isFinite(plan.cost))
+      rows.push(["Daily energy cost", day.day_type, reading(plan.cost, day.currency)]);
+    section.append(readingsList("Planned door use", rows));
+    if (plan.frost) {
+      add(section, "small", "Air-side capacity is the coil limit at a fixed temperature difference. The actual heat removed can be lower.");
+      if (plan.frost.before_defrost_air_capacity_w === null && plan.frost.after_defrost_air_capacity_w === null)
+        add(section, "p", "No completed defrost window was reported.");
+    }
+    const variants = add(section, "details");
+    add(variants, "summary", "Compare curtains, gasket leaks and closed doors");
+    variants.append(readingsList("Cold room alternatives", day.days.map(d => [
+      d.variant.replaceAll("_", " "), "Peak air " + reading(d.box_peak_k, "K"), reading(d.kwh, "kWh"),
+    ])));
+    const seconds = spec?.door?.open_seconds;
+    if (!Number.isFinite(seconds)) return;
+    const form = add(section, "form");
+    form.setAttribute("aria-label", "Compare door time at " + id);
+    form.className = "door-editor";
+    const fields = add(form, "div");
+    fields.className = "bill-fields";
+    const label = add(fields, "label", "Seconds per opening · original " + seconds + " s");
+    const input = add(label, "input");
+    Object.assign(input, { type: "number", required: true, min: 0, max: 3600, step: "any", defaultValue: seconds });
+    const bar = add(form, "div");
+    bar.className = "bar";
+    const compare = add(bar, "button", "Compare door time");
+    compare.disabled = true;
+    const cancel = add(bar, "button", "Cancel run");
+    cancel.type = "button";
+    cancel.hidden = true;
+    cancel.onclick = () => $("cancel").click();
+    const message = add(bar, "span");
+    message.setAttribute("role", "status");
+    const result = add(section, "div");
+    result.className = "door-comparison";
+    input.oninput = () => {
+      clearOutput(result);
+      message.textContent = "";
+      message.classList.remove("bad");
+      compare.disabled = !input.validity.valid || input.valueAsNumber === seconds;
+    };
+    form.onsubmit = event => {
+      event.preventDefault();
+      if (compare.disabled) return;
+      const open_seconds = input.valueAsNumber;
+      const patch = { cold_rooms: { rooms: { [id]: { door: { open_seconds } } } } };
+      const prefix = "cold_rooms.rooms[" + id + "].door_discipline[as_planned].";
+      const metric = prefix + (Number.isFinite(plan.frost?.min_air_capacity_w) ? "frost.min_air_capacity_w" : "kwh");
+      const changes = JSON.stringify({
+        schema: "frankensim.kitchen_changes.v1", objective: { metric },
+        options: [{ name: open_seconds + " s per opening", ops: [{ op: "set_operation", patch }] }],
+      });
+      clearOutput(result);
+      input.disabled = compare.disabled = true;
+      cancel.hidden = false;
+      message.textContent = "Comparing with the original openings…";
+      const job = "door-" + ++nextPanelJob;
+      panelJobs.set(job, data => {
+        input.disabled = compare.disabled = false;
+        cancel.hidden = true;
+        message.classList.toggle("bad", data.type === "error");
+        message.textContent = data.type === "error" ? data.error : "";
+        if (data.type === "error") return;
+        const report = JSON.parse(data.json);
+        const cost = report.options[0].metric_changes.find(m => m.path === prefix + "cost" && m.unit === "currency");
+        if (day.currency && Number.isFinite(cost?.before) && Number.isFinite(cost.after))
+          message.textContent = `Daily energy cost · ${cost.before} → ${cost.after} ${day.currency}`;
+        download("kitchen_changes.json", changes, "application/json", result);
+        showOptions(report, result);
+        showWhatIf(data, result, result);
+      });
+      submit({ id: job, request: originalRequest, changes });
+    };
+  }
+
+  function showCooling(box, cooling) {
+    const section = add(box, "section");
+    section.className = "cooling";
+    const { rule, holding } = cooling;
+    const temperature = k => Number.isFinite(k) ? temp(k) : "Unavailable";
+    const time = minutes => Number.isFinite(minutes) ? minutes + " min"
+      : minutes === null ? "No crossing recorded" : "Unavailable";
+    add(section, "h2", "Pan cooling and hot holding");
+    add(section, "p", "These estimates compare the model with the targets in the request. They cannot establish food safety.");
+    if (rule) add(section, "p", `Each clock starts when that point reaches ${temperature(rule.start_k)}. The warmest point determines the result. Target one is ${temperature(rule.stage1_k)} in ${rule.stage1_h} h. The final target is ${temperature(rule.end_k)} in ${rule.total_h} h total. Modeled time · ${cooling.horizon_h} h.`);
+    function load(parent, row) {
+      const title = [row.product, row.container, row.device].filter(Boolean).join(" · ");
+      add(parent, "h3", title);
+      const result = row.passes === true ? "Both targets met" : row.passes === false ? "Targets not met" : "No verdict";
+      add(parent, "p", `${row.pans} ${row.pans === 1 ? "pan" : "pans"} · ${row.food_kg} kg · ${result}`);
+      const stage = (label, key, margin) => {
+        const note = Number.isFinite(margin)
+          ? " · " + (margin === 0 ? "At limit" : Math.abs(margin) + (margin < 0 ? " min over" : " min to spare")) : "";
+        return [label, "Centre · " + time(row.core?.[key]), "Warmest · " + time(row.worst?.[key]) + note];
+      };
+      parent.append(readingsList(title, [
+        stage("First target", "stage1_min", row.stage1_margin_min),
+        stage("Final target", "total_min", row.total_margin_min),
+      ]));
+    }
+    function device(parent, row) {
+      if (Number.isFinite(row.air_peak_k)) add(parent, "p", "Device air · " + temperature(row.air_start_k) + " initially · Peak " + temperature(row.air_peak_k));
+      if (row.coil_card_clamped_steps) add(parent, "p", "Coil model limited to its recorded range on " + row.coil_card_clamped_steps + " steps.");
+      add(parent, "small", row.basis || "Model basis unavailable");
+    }
+    for (const row of cooling.runs ?? []) {
+      load(section, row);
+      device(section, row);
+    }
+    for (const batch of cooling.batches ?? []) {
+      const panel = add(section, "details");
+      const fit = batch.fits === false ? " · Exceeds available positions" : "";
+      add(panel, "summary", `Batch · ${batch.batch_id} · ${batch.device} · ${batch.food_kg} kg${fit}`);
+      if (Number.isFinite(batch.pan_positions)) add(panel, "p", `${batch.pans} pans · ${batch.pan_positions} positions`);
+      device(panel, batch);
+      for (const row of batch.loads ?? []) load(panel, row);
+    }
+    for (const row of holding?.runs ?? []) {
+      add(section, "h3", `Hot holding · ${row.product} · ${row.container} · ${row.holder}`);
+      add(section, "p", `Time at or above the requested ${temperature(holding.min_k)} threshold during ${row.hold_h} h of holding`);
+      const above = minutes => minutes === null && row.held === true ? "Entire modeled period" : time(minutes);
+      section.append(readingsList("Holding times", [["Coldest point", "Centre · " + above(row.core_above_min), above(row.worst_above_min)]]));
+      add(section, "small", row.basis || "Model basis unavailable");
+    }
+    for (const note of cooling.not_computed ?? []) add(section, "p", "Not computed · " + note);
+    if (cooling.assumptions?.length) {
+      const notes = add(section, "details");
+      add(notes, "summary", "Cooling model assumptions");
+      for (const note of cooling.assumptions) add(notes, "p", note);
+    }
+  }
+
+  function showBurners(box, a, b) {
+    const section = add(box, "section");
+    section.className = "burner-exhaust";
+    const pair = !!b;
+    add(section, "h3", "Burner exhaust · ungraded" + (pair ? " · First → Second" : ""));
+    add(section, "p", "One operating point per hob. NOx mass is expressed as NO₂ equivalent. Soot is not computed. These estimates cannot establish indoor air quality, safety or compliance.");
+    if (!pair && !reviewing) add(section, "p", "Save this report and run another setting to compare exhaust. Bill options below exclude this calculation.");
+    for (const [which, data] of pair ? [["First · ", a], ["Second · ", b]] : [["", a]]) {
+      const skipped = data.uncomputed_combustion_fixtures;
+      const detail = add(section, "details");
+      add(detail, "summary", which + data.burners.length + " computed" +
+        (skipped.length ? " · emissions not computed for " + skipped.map(r => r.fixture_id).join(", ") : ""));
+      add(detail, "small", data.mechanism);
+      for (const row of skipped) add(detail, "p", row.fixture_id + " · " + row.reason);
+    }
+    const index = data => new Map(data?.burners.map(row => [row.fixture_id, row]));
+    const first = index(a), second = index(b);
+    const equalBasis = !pair || a.reference_o2_dry_pct === b.reference_o2_dry_pct;
+    if (!equalBasis) add(section, "p", "Different dry O₂ references. Corrected ppm values are omitted from the comparison.");
+    const format = value => Number.isFinite(value) ? String(Number(value.toPrecision(6))) : "Unavailable";
+    for (const id of new Set([...first.keys(), ...second.keys()])) {
+      const x = first.get(id), y = second.get(id);
+      const describe = row => row ? `${row.burner} · ${row.fuel}`.replaceAll("_", " ") : "No reading";
+      add(section, "h4", id + " · " + describe(x) + (pair ? " → " + describe(y) : ""));
+      const rows = [];
+      function row(name, unit, key) {
+        rows.push([name, unit, format(x?.[key]) + (pair ? " → " + format(y?.[key]) : "")]);
+      }
+      row("Equivalence ratio", "Fuel–air ratio relative to stoichiometric", "equivalence_ratio");
+      if ([x, y].some(r => Number.isFinite(r?.sea_level_rating_lhv_w)))
+        row("Sea-level burner rating", "W per burner · lower heating value", "sea_level_rating_lhv_w");
+      row("Site pressure", "Pa", "pressure_pa");
+      row("Inlet temperature", "K", "inlet_temp_k");
+      row("Flame residence time", "s", "residence_time_s");
+      row("O₂ in dry exhaust", "%", "o2_dry_pct");
+      if (!equalBasis) row("Reference O₂", "% dry", "reference_o2_dry_pct");
+      for (const [key, label] of [["nox", "NOx"], ["co", "CO"]]) {
+        if (equalBasis) row(label, `ppm dry at ${a.reference_o2_dry_pct}% O₂`, key + "_ppm_dry_at_ref_o2");
+        row(label, "ppm wet", key + "_ppm_wet");
+        row(label, "mg/kWh · higher heating value", key + "_mg_per_kwh_hhv");
+        row(label, "mg/kWh · lower heating value", key + "_mg_per_kwh_lhv");
+      }
+      section.append(readingsList(id + " exhaust", rows));
+    }
+  }
+
   function showRun(report) {
     const box = $("result");
-    const line = (tag, text) => {
-      const element = document.createElement(tag);
-      element.textContent = text;
-      box.append(element);
-    };
+    const line = (tag, text) => add(box, tag, text);
     line("h2", report.assembly_id);
     line("p", `${report.evidence_color} · ${report.authority}`);
+    for (const note of report.assumed ?? []) line("p", "Assumed · " + note);
+    if (Number.isFinite(report.demand?.connected_electric_kw) && !report.bill?.month) {
+      line("h3", "Connected electrical load · " + report.demand.connected_electric_kw + " kW");
+      line("p", Number.isFinite(report.demand.peak_15min_kw) ?
+        "15-minute peak · " + report.demand.peak_15min_kw + " kW" :
+        "This is the connected load ceiling. A 15-minute peak needs a duty profile. Energy use needs an operating schedule.");
+    }
     showFlags(box, "Design flags", report.flags);
+    if (report.burner_emissions) showBurners(box, report.burner_emissions);
+    if (report.cooling) showCooling(box, report.cooling);
+    if (report.recipe?.batches?.length) showRecipe(box, report.recipe);
+    const rooms = report.cold_rooms?.rooms ?? [];
+    const hoods = report.ventilation?.hoods ?? [];
+    const operation = !reviewing && (rooms.length || hoods.length) ? JSON.parse(originalRequest).operation : null;
+    for (const room of rooms) showDoorDay(box, room, operation?.cold_rooms?.rooms?.[room.room_id]);
     showUtilityLoads(box, report);
     const bill = report.bill;
     const month = bill?.month;
@@ -811,7 +1757,7 @@
       if (priced) note.append(" Energy costs exclude demand and fixed charges.");
       const rows = day.appliances.map(a => {
         const cost = priced && Number.isFinite(a.energy_cost) ? `${a.energy_cost} ${bill.currency}` : "";
-        return [a.units > 1 ? `${a.fixture_id} × ${a.units}` : a.fixture_id, dailyUse(a), cost];
+        return [a.units > 1 ? `${a.fixture_id} × ${a.units}` : a.fixture_id, dailyUse(a), cost, servingDetails(a)];
       });
       panel.append(heading, note, readingsList("Daily appliance use · " + day.day_type, rows));
       box.append(panel);
@@ -828,8 +1774,6 @@
       box.append(panel);
     }
     if (bill?.startup_card || bill?.setback_advisor) showOperatingAdvice(box, bill);
-    const hoods = report.ventilation?.hoods ?? [];
-    const operation = !reviewing && hoods.length ? JSON.parse(originalRequest).operation : null;
     for (const hood of hoods) {
       const fan = hood.exhaust_fan;
       if (!fan) continue;
@@ -872,6 +1816,72 @@
     return field && unit === field[1] ? { name: field[0], hood: match[1] } : null;
   }
 
+  // The day starts at midnight. The end of that day is 24:00, distinct from 00:00.
+  function timeOfDay(s) {
+    if (!Number.isFinite(s) || s < 0 || s > 86400) return "Unavailable";
+    const ms = Math.round(s * 1000);
+    const two = n => String(n).padStart(2, "0");
+    const hm = two(Math.floor(ms / 3600000)) + ":" + two(Math.floor(ms / 60000) % 60);
+    if (!(ms % 60000)) return hm;
+    const fraction = ms % 1000 ? "." + String(ms % 1000).padStart(3, "0").replace(/0+$/, "") : "";
+    return hm + ":" + two(Math.floor(ms / 1000) % 60) + fraction;
+  }
+  const servingTimes = new Map([
+    ["filled_s", "Filled at"], ["emptied_s", "Emptied at"], ["placed_s", "Placed at"],
+    ["taken_s", "Taken at"], ["in_s", "Loaded at"], ["out_s", "Removed at"],
+  ]);
+  const servingFields = new Map([
+    ...Array.from(servingTimes, ([key, name]) => [key, [name, "s", timeOfDay]]),
+    ["kg", ["Mass", "kg"]], ["placed_k", ["Starting temperature", "K"]],
+    ["count", ["Rinses", "count"]], ["below_180f", ["Rinses below 180 °F", "count"]],
+    ["coldest_out_k", ["Coldest draw mean", "K"]], ["water_kg", ["Water drawn", "kg"]],
+    ["heat_up_s", ["Heat-up time", "s"]], ["heat_up_kwh", ["Energy to heat", "kWh"]],
+    ["out_k", ["Outlet", "K"]], ["water_lost_kg", ["Water lost", "kg"]],
+    ["centre_k", ["Centre", "K"]], ["water_lost", ["Water lost", "1"]],
+    ["centre_at_bath_after_s", ["Time for centre to approach bath setting", "s"]],
+    ["mean_k", ["Mean", "K"]], ["coldest_k", ["Coldest", "K"]], ["hottest_k", ["Hottest", "K"]],
+    ["absorbed_kwh", ["Energy absorbed", "kWh"]], ["part_boiled_dry_after_s", ["Time to boil dry in part", "s"]],
+    ["coldest_at_165f_after_s", ["Time for coldest point to reach 165 °F", "s"]],
+  ]);
+  function servingMetric(path, unit) {
+    const batch = /^recipe\.batches\[([^\]]+)\]\.served\.(\w+)$/.exec(path);
+    if (batch) {
+      const field = recipeFields.get(batch[2]);
+      if (!field || field[1] !== unit) return null;
+      // Keep small differences that can decide a rank. A margin is an
+      // interval in kelvins, not an absolute temperature.
+      const value = n => {
+        if (!Number.isFinite(n)) return "Unavailable";
+        if (unit === "1") return (n * 100).toFixed(4) + "%";
+        if (unit === "K") return batch[2] === "crisp_margin_k" ? n + " ΔK" : ((n - 273.15) * 1.8 + 32).toFixed(3) + " °F";
+        return reading(n, unit);
+      };
+      return { name: field[0], where: batch[1], value, recipe: true };
+    }
+    const appliance = /^recipe\.appliances\[([^\]]+)\]\.electric_kwh$/.exec(path);
+    if (appliance && unit === "kWh")
+      return { name: "Recipe electricity", where: appliance[1], value: n => reading(n, unit), recipe: true };
+    const match = /^bill\.day_types\[([^\]]+)\]\.appliances\[([^\]]+)\]\.(?:draws|(batches|held|cooked|reheated)\[(\d+)\])\.(\w+)$/.exec(path);
+    const field = match && servingFields.get(match[5]);
+    if (!field || field[1] !== unit) return null;
+    const [, day, id, kind, index] = match;
+    const noun = kind === "batches" ? "batch" : kind === "held" ? "plate" : "load";
+    const where = id + " · " + day + (index ? " · " + noun + " " + index : "");
+    return { name: field[0], where, value: field[2] ?? (n => reading(n, unit)) };
+  }
+  const recipeFields = new Map([
+    ["took_s", ["Time in process", "s"]], ["core_k", ["Core at serving", "K"]],
+    ["mean_k", ["Mean at serving", "K"]], ["weight_kg", ["Serving weight", "kg"]],
+    ["yield_fraction", ["Yield", "1"]], ["crisp_margin_k", ["Crispness margin", "K"]],
+  ]);
+  function reading(n, unit) {
+    if (!Number.isFinite(n)) return "Unavailable";
+    if (unit === "K") return temp(n);
+    if (unit === "s") return duration(n);
+    if (unit === "1") return (100 * n).toFixed(1) + "%";
+    return !unit || unit === "count" ? String(n) : n + " " + unit;
+  }
+
   function showOptions(report, box = $("result")) {
     const heading = document.createElement("h2");
     heading.textContent = report.assembly_id;
@@ -883,14 +1893,17 @@
     const metric = report.objective;
     for (const option of report.options) {
       const title = document.createElement("h3");
-      const ranked = Number.isFinite(option.objective?.after) && Number.isInteger(option.rank);
+      const ranked = !report.not_run?.length && Number.isFinite(option.objective?.after) && Number.isInteger(option.rank);
       title.textContent = ranked ? `${option.name} · Rank ${option.rank}` : option.name;
       box.append(title);
       if (metric) {
-        const value = n => Number.isFinite(n) ? `${n} ${metric.unit}` : "Unavailable";
+        const serving = servingMetric(metric.metric, metric.unit) ?? coldMetric(metric.metric, metric.unit);
+        const value = serving?.value ?? (n => Number.isFinite(n) ? `${n} ${metric.unit}` : "Unavailable");
         const line = document.createElement("p");
         const fan = fanMetric({ path: metric.metric, unit: metric.unit });
-        const name = fan ? `${fan.name} at ${fan.hood}` : billMetrics.get(metric.metric) ?? metric.metric;
+        let name = billMetrics.get(metric.metric) ?? metric.metric;
+        if (fan) name = `${fan.name} at ${fan.hood}`;
+        if (serving) name = serving.name + " · " + serving.where;
         line.textContent = `${name} · ${value(option.objective?.before)} → ${value(option.objective?.after)}`;
         box.append(line);
       }
@@ -898,11 +1911,726 @@
     }
   }
 
+  function showRush(box, report) {
+    const { service, tickets, intervals, achievable } = report;
+    const section = add(box, "section");
+    section.className = "crew";
+    add(section, "h2", "Ticket rush · " + (service.date || service.first_ticket) + " · " + tickets.basis);
+    add(section, "p", tickets.completed + "/" + tickets.count + " tickets completed · " + tickets.unfinished +
+      " unfinished · Arrivals " + service.first_ticket + "–" + service.last_ticket + " · Closing " + service.end);
+    add(section, "p", "Median " + reading(tickets.p50_min, "min") + " · P90 " + reading(tickets.p90_min, "min") +
+      " · P90 target " + reading(tickets.p90_target_min, "min") + " · Longest " + reading(tickets.max_min, "min"));
+    if (tickets.unfinished) {
+      add(section, "strong", "The queue did not clear. A P90 within target can still leave tickets open.");
+      const pending = add(section, "details");
+      add(pending, "summary", "Unfinished tickets at closing");
+      for (const item of report.unfinished) add(pending, "p", item.ticket + " · " + item.where);
+    }
+    const peak = intervals.reduce((best, row) => row.binding_wait_min > (best?.binding_wait_min ?? 0) ? row : best, null);
+    if (peak) add(section, "h3", "Largest queue by wait · " + peak.binding_station + " at " + peak.start);
+    add(section, "p", "Each 15-minute row groups tickets by arrival. P90 is the 90th percentile of ticket time. The station shown has the most total waiting across portions ready in that interval. Concurrent waits add up.");
+    section.append(readingsList("Tickets by arrival", intervals.map(row => [
+      row.start + " · " + row.tickets + " tickets" + (row.unfinished ? " · " + row.unfinished + " unfinished" : ""),
+      row.binding_station ? row.binding_station + " · " + row.binding_wait_min + " portion-minutes waiting" : "No station queue",
+      "P90 " + reading(row.p90_min, "min") + (row.p90_over_target ? " · Over target" : ""),
+    ])));
+    if (achievable) {
+      add(section, "h3", "Arrival rates tested · " + achievable.basis);
+      const passed = Number.isFinite(achievable.tickets_per_hour) ?
+        "Queue cleared and P90 met at " + reading(achievable.tickets_per_hour, "tickets/h") : "No passing rate reported";
+      const missed = Number.isFinite(achievable.tickets_per_hour_missed) ?
+        "Missed at " + reading(achievable.tickets_per_hour_missed, "tickets/h") : "No failing rate reported";
+      add(section, "p", passed + " · " + missed);
+      add(section, "small", achievable.method);
+    }
+    const staff = add(section, "details");
+    add(staff, "summary", "Cooks and stations");
+    staff.append(readingsList("Cook utilization", report.cooks.map(c =>
+      [c.group, c.cooks + (c.cooks === 1 ? " cook" : " cooks"), reading(c.utilization, "1") + " busy"])));
+    for (const station of report.stations) add(staff, "p", station.station + " · " + station.kind + " · " + station.basis);
+    const ignored = Object.entries(service.ignored_items ?? {});
+    if (ignored.length) add(section, "p", "Excluded from kitchen work · " + ignored.map(([item,n]) => item + " × " + n).join(", "));
+    for (const reason of report.not_computed) add(section, "p", "Unavailable · " + reason);
+  }
+
+  function showCrew(box, report) {
+    const section = add(box, "section");
+    section.className = "crew";
+    add(section, "h2", report.assembly_id + " · Staffing");
+    add(section, "p", "Compare each run with the first plan. Waits add up across people and can overlap on the clock. Open a run for locations and individual waits.");
+    const base = report.runs[0];
+    const difference = (value, first, less, more) => {
+      const ms = Math.round((value - first) * 1000);
+      return ms ? duration(Math.abs(ms) / 1000) + " " + (ms < 0 ? less : more) : "No change";
+    };
+    for (const run of report.runs) {
+      const card = add(section, "details");
+      const title = add(card, "summary");
+      const done = run.jobs_done === run.jobs;
+      add(title, "strong", run.run + " · " + run.people + (run.people === 1 ? " person" : " people"));
+      const finish = done ? "finished in " + duration(run.last_job_done_s) : "unfinished";
+      add(title, "small", run.jobs_done + "/" + run.jobs + " jobs · " + finish + " · " + duration(run.in_the_way_s) + " waiting");
+      if (run !== base && done && base.jobs_done === run.jobs && base.jobs === run.jobs) {
+        add(title, "small", "Finish · " + difference(run.last_job_done_s, base.last_job_done_s, "earlier", "later") +
+          " · Waits · " + difference(run.in_the_way_s, base.in_the_way_s, "less", "more"));
+      }
+      add(card, "p", run.in_the_way_times + " delays · " + reading(run.walked_m, "m") + " walked");
+      const tickets = run.tickets;
+      if (tickets) {
+        add(title, "small", "Tickets · " + tickets.done + " done · " + tickets.open + " open · " +
+          tickets.done_after_closing + " after closing · P90 " + reading(tickets.p90_min, "min"));
+        add(card, "p", "Times cover the same completed tickets in each model. Scheduling can change the times even when nobody walks." +
+          (tickets.open ? " Open tickets are excluded from both times." : ""));
+        card.append(readingsList("Time to serve completed tickets", [
+          ["Crew simulation", "Median " + reading(tickets.p50_min, "min"), "P90 " + reading(tickets.p90_min, "min")],
+          ["Ticket rush", "Median " + reading(tickets.p50_without_walking_min, "min"), "P90 " + reading(tickets.p90_without_walking_min, "min")],
+        ]));
+      }
+      for (const spot of run.no_room_for_all_at ?? [])
+        add(card, "p", spot.station + " · " + spot.workers + " workers · Work positions available " + spot.places);
+      add(card, "h3", "Where people waited");
+      if (!run.in_the_way_at.length) add(card, "p", "No delays by place reported.");
+      card.append(readingsList("Delays by place", run.in_the_way_at.map(s => [
+        s.place, s.what + " · " + s.times + " times" + (Number.isFinite(s.clear_mm) ? " · " + s.clear_mm + " mm clear" : ""),
+        reading(s.seconds, "s"),
+      ])));
+      add(card, "h3", "Wait by person");
+      card.append(readingsList("Wait by person", run.each_person.map(p => [
+        p.id, p.role + " · Walking " + reading(p.walks_s, "s") + " · Working " + reading(p.works_s, "s"), reading(p.waits_s, "s"),
+      ])));
+    }
+    add(section, "h3", "Model assumptions");
+    const assumptions = add(section, "ul");
+    for (const text of report.assumed) add(assumptions, "li", text);
+  }
+
+  const motionSchema = "fldt.catering.sim_replay.v2";
+  // A replay samples the room less often than it records conflicts. Keep the
+  // actual event marker distinct from the people in the preceding sample.
+  function showReplay(box, report, request, gridText) {
+    const motion = report.schema_id === motionSchema;
+    const w = motion ? report.room_width_m * 1000 : report.room_width_mm;
+    const h = motion ? report.room_depth_m * 1000 : report.room_depth_mm;
+    const frames = report.frames, events = motion ? [] : report.conflict_events;
+    const section = add(box, "section");
+    section.className = "crew";
+    add(section, "h2", motion ? "Staff and rack motion" : report.scenario_id + " · Crew replay");
+    if (motion) add(section, "small", report.archetype_id);
+    const detail = motion ? "Last sample at " + duration(frames.at(-1).t_ms / 1000) : events.length + " delays";
+    add(section, "p", frames.length + " recorded samples · " + detail + " · Design estimate only. No clinical or workplace safety certification.");
+    if (motion) {
+      const audit = report.collision_audit;
+      // The native audit also uses 1000 mm when no minimum was measured.
+      const gap = audit.min_clearance_mm === 1000 ? "unconfirmed (1000 mm can be a fallback)" : audit.min_clearance_mm + " mm";
+      add(section, "p", "Minimum clearance over the recording · " + gap + " · Maximum overlap · " + audit.max_penetration_mm +
+        " mm. The recording can stop before the task ends.");
+    }
+    const kind = e => e.kind.replaceAll("_", " ");
+    const totals = new Map();
+    for (const e of events) totals.set(kind(e), (totals.get(kind(e)) ?? 0) + e.duration_ms);
+    if (events.length) add(section, "p", Array.from(totals, ([name, ms]) => name + " · " + duration(ms / 1000)).join(" / "));
+    const select = add(add(section, "label", "Jump to a delay · longest first"), "select");
+    add(select, "option", "Browse samples").value = "";
+    const ranked = [...events].sort((a, b) => b.duration_ms - a.duration_ms);
+    for (const [i, e] of ranked.entries())
+      add(select, "option", duration(e.duration_ms / 1000) + " · " + kind(e) + " · " + e.actor_id + " at " + duration(e.t_ms / 1000)).value = i;
+    select.disabled = !events.length;
+    select.parentElement.hidden = motion;
+    const event = add(section, "p");
+    const label = add(section, "label");
+    const clock = add(label, "strong");
+    const slider = add(label, "input");
+    slider.type = "range";
+    slider.min = 0;
+    slider.max = frames.length - 1;
+    slider.value = 0;
+    slider.disabled = frames.length === 1;
+    const floor = add(section, "div");
+    floor.className = "floor";
+    function draw(parent, name, attrs) {
+      const el = document.createElementNS("http://www.w3.org/2000/svg", name);
+      for (const [key, value] of Object.entries(attrs)) el.setAttribute(key, value);
+      parent.append(el);
+      return el;
+    }
+    const svg = draw(floor, "svg", { viewBox: "0 0 " + w + " " + h, role: "img", "aria-label": "Recorded positions, numbered as in the crew list" });
+    draw(svg, "rect", { width: w, height: h, fill: "var(--card)", stroke: "var(--ink)", "stroke-width": 28 });
+    const fixtures = draw(svg, "g", { class: "fixtures" });
+    const cells = draw(svg, "g", { class: "congestion" });
+    const r = Math.max(w, h) / 36;
+    if (motion && frames[0].racks.length) {
+      // Use actual sample centres, never an interpolated path through a fixture.
+      const stride = Math.ceil(frames.length / 60);
+      for (let i = 0; i < frames.length; i += stride) {
+        for (const rack of frames[i].racks)
+          draw(svg, "circle", { cx: rack.x_mm, cy: h - rack.y_mm, r: r/8, fill: "var(--muted)", opacity: .55 });
+      }
+    }
+    const markers = draw(svg, "g", {});
+    const list = add(floor, "div");
+    function show(i, conflict) {
+      const f = frames[i];
+      clock.textContent = "Sample " + (i + 1) + " of " + frames.length + " · " + duration(f.t_ms / 1000);
+      slider.value = i;
+      slider.setAttribute("aria-valuetext", clock.textContent);
+      event.textContent = conflict ? ["Ring", conflict.actor_id, conflict.blocker_id, kind(conflict)].filter(Boolean).join(" · ") + " at " + duration(conflict.t_ms / 1000) +
+        " for " + duration(conflict.duration_ms / 1000) + ". People are shown at the sample time below." : "";
+      markers.replaceChildren();
+      const rows = f.actors.map((a, n) => {
+        const x = a.x_mm, y = h - a.y_mm;
+        draw(markers, "circle", { cx: x, cy: y, r, fill: "var(--accent)" });
+        draw(markers, "text", { x, y, fill: "var(--card)", "text-anchor": "middle", "dominant-baseline": "central", "font-size": r * 1.2 }).textContent = n + 1;
+        const task = motion ? a.active_task_id.replaceAll("_", " ") : a.active_task_id;
+        return [(n + 1) + ". " + (motion ? a.actor_id : a.id), task + (a.yielding ? " · Yielding" : ""), x + ", " + a.y_mm + " mm"];
+      });
+      if (conflict) draw(markers, "circle", { cx: conflict.x_mm, cy: h - conflict.y_mm, r: r * 1.3, fill: "none", stroke: "var(--bad)", "stroke-width": r / 5 });
+      list.replaceChildren(readingsList("People at sample time", rows));
+      if (motion && f.racks.length) {
+        const racks = f.racks.map((rack, n) => {
+          const x = rack.x_mm, y = h - rack.y_mm, label = "R" + (n + 1);
+          draw(markers, "rect", { x: x-r, y: y-r, width: 2*r, height: 2*r, rx: r/5, fill: "var(--ink)" });
+          draw(markers, "text", { x, y, fill: "var(--card)", "text-anchor": "middle", "dominant-baseline": "central", "font-size": r }).textContent = label;
+          return [label + ". " + rack.rack_id, rack.pan_count + " pans", x + ", " + rack.y_mm + " mm"];
+        });
+        list.append(readingsList("Racks at sample time", racks));
+        add(list, "small", "Dots show sampled rack positions across the recording. Squares mark rack centres at the selected time.");
+      }
+      add(list, "small", w + " × " + h + " mm · Positions measured from the lower left. Numbers mark centres only. Between samples, positions are unknown.");
+    }
+    slider.oninput = () => { select.value = ""; show(slider.valueAsNumber); };
+    select.onchange = () => {
+      const e = ranked[select.value];
+      show(e ? Math.max(0, frames.findLastIndex(f => f.t_ms <= e.t_ms)) : slider.valueAsNumber, e);
+    };
+    show(0);
+    const overlay = add(add(section, "label", "Overlay fixtures from the original request (optional)"), "input");
+    overlay.type = "file";
+    overlay.accept = ".json,application/json";
+    const info = add(section, "small", "Load the original layout to see fixture outlines.");
+    function outline(id, x, y, width, height) {
+      const shape = draw(fixtures, "rect", { x, y: h-y-height, width, height,
+        fill: "var(--line)", "fill-opacity": .65, stroke: "var(--muted)", "stroke-width": 18 });
+      draw(shape, "title", {}).textContent = id;
+    }
+    overlay.onchange = async () => {
+      const file = overlay.files[0];
+      fixtures.replaceChildren();
+      info.textContent = "";
+      if (!file) return;
+      try {
+        if (file.size > 8 * 1024 * 1024) throw new Error("Requests are limited to 8 MiB.");
+        const source = JSON.parse(await file.text());
+        if (file !== overlay.files[0] || !section.isConnected) return;
+        if (motion) {
+          if (source?.archetype_id !== report.archetype_id || source.room_width_m !== report.room_width_m ||
+              source.room_depth_m !== report.room_depth_m || !Array.isArray(source.fixtures) || !source.fixtures.length)
+            throw new Error("Choose the motion scene with the same room and fixtures.");
+          for (const { x_min_m: x, y_min_m: y, x_max_m: right, y_max_m: top, fixture_id: id } of source.fixtures) {
+            if (![x,y,right,top].every(Number.isFinite) || right <= x || top <= y || typeof id !== "string")
+              throw new Error("Missing motion fixture bounds.");
+            outline(id, x*1000, y*1000, (right-x)*1000, (top-y)*1000);
+          }
+          info.textContent = "Fixture outlines use the scene’s metre coordinates. Check that this is the original layout.";
+          return;
+        }
+        const a = source?.assembly;
+        if (a?.assembly_id !== report.scenario_id || a.shell?.width_mm !== w || a.shell?.depth_mm !== h || !a.fixtures?.length)
+          throw new Error("Choose a request for the same kitchen and room dimensions.");
+        // FixtureInstance::footprint_mm anchors the front corner, not the centre.
+        for (const { x_mm: x, y_mm: y, width_mm: u, depth_mm: d, front_facing: side, fixture_id: id } of a.fixtures) {
+          const rect = { "+x": [x-d, y, d, u], "-x": [x, y-u, d, u], "+y": [x-u, y-d, u, d], "-y": [x, y, u, d] }[side];
+          if (!Array.isArray(rect) || ![x,y,u,d].every(Number.isFinite) || u <= 0 || d <= 0) throw new Error("Missing fixture dimensions or facing.");
+          outline(id, ...rect);
+        }
+        info.textContent = "Outlines include overhead equipment. The kitchen name and room size match. Verify the layout version.";
+      } catch (error) {
+        if (file !== overlay.files[0]) return;
+        fixtures.replaceChildren();
+        info.textContent = "Could not overlay fixtures. " + error.message;
+      }
+    };
+    if (request) {
+      const original = new DataTransfer();
+      original.items.add(request);
+      overlay.files = original.files;
+      overlay.onchange();
+    }
+    if (motion) return;
+    const mode = add(add(section, "label", "Whole shift on the floor plan"), "select");
+    mode.className = "map-mode";
+    add(mode, "option", "Positions only").value = "";
+    add(mode, "option", "Time waiting for others").value = "wait";
+    add(mode, "option", "Occupancy · time per m²").value = "occupancy";
+    const legend = add(section, "p");
+    legend.className = "map-key";
+    floor.before(mode.parentElement, legend);
+    function setGrid(text) {
+      mode.parentElement.hidden = true;
+      cells.replaceChildren();
+      legend.textContent = "";
+      if (!text) return;
+      try {
+        const g = JSON.parse(text);
+        const { nx, ny, cell_size_mm: size, conflict_counts: counts, flux_milli_agent_s_per_m2: occupancy } = g;
+        // The solver increments a cell on each conflict tick, while adjacent
+        // ticks become one replay event. Check both clocks before drawing.
+        const dt = report.dt_ms;
+        if (g.schema !== "fldt.catering.congestion_contour.v1" || g.scenario_id !== report.scenario_id ||
+            g.origin_x_mm !== 0 || g.origin_y_mm !== 0 || ![size, dt].every(n => Number.isSafeInteger(n) && n > 0) ||
+            nx !== Math.ceil(w / size) || ny !== Math.ceil(h / size) ||
+            ![counts, occupancy].every(v => Array.isArray(v) && v.length === nx * ny && v.every(n => Number.isSafeInteger(n) && n >= 0)) ||
+            counts.reduce((a, n) => a + n * dt, 0) !== events.reduce((a, e) => a + e.duration_ms, 0))
+          throw new Error();
+        mode.parentElement.hidden = false;
+        mode.value = "wait";
+        mode.onchange = () => {
+          cells.replaceChildren();
+          legend.textContent = "";
+          if (!mode.value) return;
+          const waiting = mode.value === "wait";
+          const values = waiting ? counts : occupancy;
+          const peak = values.reduce((a, n) => Math.max(a, n), 0);
+          if (!peak) {
+            legend.textContent = waiting ? "No delays in this run. Select occupancy to see where the crew spent time." : "No occupancy recorded.";
+            return;
+          }
+          const label = (n, x, y) => (waiting ? duration(n * dt / 1000) : n / 1000 + " person·s/m²") +
+            " at " + x + ", " + y + " mm";
+          const best = values.indexOf(peak);
+          const summary = `Stronger color shows more ${waiting ? "waiting" : "occupancy"}. Peak ${label(peak, best % nx * size, Math.floor(best / nx) * size)}. ${size} mm cells measured from the lower left. Tap a cell for details.`;
+          legend.textContent = summary;
+          values.forEach((n, i) => {
+            if (!n) return;
+            const x = i % nx * size, y = Math.floor(i / nx) * size;
+            const cell = draw(cells, "rect", { x, y: Math.max(0, h - y - size),
+              width: Math.min(size, w - x), height: Math.min(size, h - y),
+              fill: waiting ? "var(--bad)" : "var(--accent)", "fill-opacity": .12 + .78 * Math.sqrt(n / peak) });
+            draw(cell, "title", {}).textContent = label(n, x, y);
+            cell.onclick = () => { legend.textContent = summary + " Selected " + label(n, x, y) + "."; };
+          });
+        };
+        mode.onchange();
+      } catch {
+        legend.textContent = "Choose the congestion grid from the same run. The room, time step and recorded delays must agree.";
+      }
+    }
+    setGrid(gridText);
+    if (!gridText || mode.parentElement.hidden) {
+      const grid = add(add(section, "label", "Overlay a congestion_contour.v1.json from this run"), "input");
+      grid.type = "file";
+      grid.accept = ".json,application/json";
+      grid.onchange = async () => {
+        const file = grid.files[0];
+        setGrid();
+        if (!file) return;
+        if (file.size > 8 * 1024 * 1024) { legend.textContent = "Grids are limited to 8 MiB."; return; }
+        try {
+          const text = await file.text();
+          if (grid.files[0] === file && section.isConnected) setGrid(text);
+        } catch {
+          if (grid.files[0] === file) legend.textContent = "Could not read this grid.";
+        }
+      };
+    }
+  }
+
+  function showVoltages(report, terminal) {
+    const box = add($("result"), "section");
+    box.className = "voltages";
+    const fmt = (n, unit) => Number.isFinite(n) ? Number(n.toFixed(3)) + " " + unit : "Unavailable";
+    const volts = v => fmt(v, "V");
+    add(box, "h2", "Panel voltages · " + report.assembly_id);
+    add(box, "p", "Ungraded design estimate. The all-on case energizes every circuit at rated load. The individual case energizes just the named circuit. Neither predicts demand over a shift.");
+    add(box, "h3", "Appliance supply changes");
+    if (report.updated_models.length) {
+      box.append(readingsList("Voltage changes", report.updated_models.map(m =>
+        [m.fixture_id, m.circuit_id, volts(m.previous_supply_v) + " → " + volts(m.terminal_supply_v)])));
+      if (terminal) {
+        add(box, "p", "The next equipment run will use these all-on voltages throughout the schedule. Check that the assumptions suit your study.");
+        const use = add(box, "button", "Use adjusted voltages in a new request");
+        use.type = "button";
+        use.onclick = () => useRequest(terminal, "request_at_terminal_voltage.json", "Adjusted voltages");
+      }
+    } else add(box, "p", "No appliance supply fields were updated.");
+    for (const p of report.panels) {
+      add(box, "h3", p.panel_id + " · " + volts(p.source_v_ll_v) + " line to line");
+      const u = p.unbalance;
+      add(box, "p", "Average line voltage under load · " + volts(u.average_ll_v) +
+        " · Maximum deviation from average · " + fmt(100 * u.max_deviation_ratio, "%"));
+      const circuits = report.circuits.filter(c => c.panel_id === p.panel_id);
+      box.append(readingsList(p.panel_id, circuits.map(c =>
+        [c.circuit_id, c.fixtures.join(", ") + " · " + c.connection + " · Alone " + volts(c.voltage_alone_v),
+          "All on " + volts(c.voltage_all_on_v) + " · Drop " + fmt(c.voltage_drop_all_on_pct, "%")])));
+      const more = add(box, "details");
+      add(more, "summary", "Modeled currents and power");
+      more.append(readingsList("All circuits on", circuits.map(c =>
+        [c.circuit_id, "All on · Peak leg RMS current " + fmt(c.max_leg_current_all_on_a, "A"), fmt(c.real_power_all_on_w, "W")])));
+      const fault = p.fault_currents_a;
+      if (fault) add(more, "p", "Bolted fault current estimates · Three phase " + fmt(fault.bolted_three_phase_a, "A") +
+        " · A–B " + fmt(fault.bolted_line_to_line_ab_a, "A") + " · A–neutral " + fmt(fault.bolted_line_to_neutral_an_a, "A"));
+    }
+    add(box, "p", "Model limits · " + report.no_claim);
+  }
+
+  async function readSaved(files) {
+    if (files.length > 3) throw new Error("Choose up to three files from a single study.");
+    if (files.some(file => file.size > 8 * 1024 * 1024)) throw new Error("Saved reports are limited to 8 MiB each.");
+    const entries = await Promise.all(files.map(async file => ({ file, data: JSON.parse(await file.text()) })));
+    const [first, second] = entries;
+    if (entries.length === 1) return { file: first.file, report: validateEstimate(first.data) };
+    const motion = entries.find(e => e.data?.schema_id === motionSchema);
+    if (motion) {
+      const scene = entries.find(e => e !== motion && Array.isArray(e.data?.staff));
+      if (entries.length !== 2 || !scene) throw new Error("Choose one motion replay and its original scene.");
+      return { file: motion.file, report: validateEstimate(motion.data), request: scene };
+    }
+    if (entries.length === 2 && entries.every(e => e.data?.schema === "frankensim.kitchen_run.v1" &&
+        (e.data.bill || e.data.burner_emissions))) {
+      return { file: first.file, report: validateEstimate(first.data), second };
+    }
+    const bySchema = new Map(entries.map(e => [e.data?.schema, e]));
+    const replay = bySchema.get("fldt.catering.sim_replay.v1");
+    const request = bySchema.get("frankensim.kitchen_run_request.v1");
+    const grid = bySchema.get("fldt.catering.congestion_contour.v1");
+    if (!replay || [replay, request, grid].filter(Boolean).length !== entries.length)
+      throw new Error("Choose two runs with bills or burner exhaust, or one replay and its matching request or grid.");
+    return { file: replay.file, report: validateEstimate(replay.data), request, grid };
+  }
+
+  const studyViews = new Map([
+    ["frankensim-kitchen-cook-yield-v1", ["kitchen_cook_yield.json", showBatch]],
+    ["frankensim-kitchen-checkup-v1", ["kitchen_checkup.json", showDiagnostics]],
+    ["frankensim-kitchen-coldwatch-v1", ["kitchen_coldwatch.json", showDiagnostics]],
+    ["frankensim.kitchen_purchase_audit.v1", ["capex_audit_report.json", showCosts]],
+    ["frankensim.kitchen_switch_on.v1", ["demand_shaver_report.json", showCosts]],
+    ["frankensim-kitchen-uq-report-v1", ["kitchen_uq.json", showTolerances]],
+    ["frankensim-kitchen-delivery-v1", ["kitchen_delivery.json", showDelivery]],
+  ]);
+  function showStudy(report) {
+    const [name, display] = studyViews.get(report.schema);
+    display(report);
+    return name;
+  }
+
+  function validateEstimate(report) {
+    const name = s => typeof s === "string" && s.trim();
+    const time = s => Number.isFinite(s) && s >= 0;
+    const count = n => Number.isInteger(n) && n >= 0;
+    if (report?.schema === "frankensim-kitchen-checkup-v1" || report?.schema === "frankensim-kitchen-coldwatch-v1") {
+      const { fit, log, learned, drift, not_computed } = report;
+      if (report.authority !== "PreOperationalDesignScreen/NoRegulatoryCertification" ||
+          !Array.isArray(not_computed) || !not_computed.every(name)) throw new Error("Expected a design estimate with its limits.");
+      if (report.schema === "frankensim-kitchen-checkup-v1") {
+        if (report.evidence_color !== "Estimated" || !name(report.appliance?.id) || !name(fit?.basis) ||
+            !time(fit.delivered_fraction?.value) || !Array.isArray(fit.readings) || !fit.readings.length ||
+            !fit.readings.every(r => [r?.min, r?.temp_k, r?.predicted_k].every(time)) ||
+            ![report.causes, report.findings].every(rows => Array.isArray(rows) &&
+              rows.every(c => name(c?.cause) && typeof c.fits === "boolean")))
+          throw new Error("Expected a checkup with fitted power and paired temperature readings.");
+      } else if (report.color !== "Estimated" || !name(report.room_id) || !name(report.basis) ||
+          !count(log?.readings) || !name(log.first) || !name(log.last) || !count(log.gaps) ||
+          !(learned === null || (Array.isArray(learned?.days) && learned.days.length && learned.days.every(name))) ||
+          (drift && (!learned || !time(drift.capacity_vs_learned) || !time(drift.envelope_vs_learned))) ||
+          !Array.isArray(report.alarms) || !report.alarms.every(a => name(a?.parameter) && name(a.since) &&
+            Number.isFinite(a.change) && typeof a.fault === "boolean" && name(a.likely_cause)))
+        throw new Error("Expected a cold-room log with its learning period and tracked changes.");
+      return report;
+    }
+    if (report?.schema === "frankensim-kitchen-uq-report-v1") {
+      if (report.authority !== "PreOperationalDesignScreen/NoRegulatoryCertification" || report.basis !== "ungraded" ||
+          !name(report.appliance_id) || !name(report.no_claim) || !count(report.samples) || !report.samples || !count(report.seed) ||
+          !Array.isArray(report.inputs) || !report.inputs.every(i => name(i?.name) && Number.isFinite(i.mean) && time(i.sd) && name(i.unit)) ||
+          !Array.isArray(report.results) || !report.results.length || !report.results.every(r => name(r?.qoi) && r.unit === "s" &&
+            time(r.at_stated_inputs) && (name(r.band_withheld) || ([r.p05, r.p50, r.p95].every(time) && r.p05 <= r.p50 && r.p50 <= r.p95)) &&
+            (r.share_within_limit == null || (time(r.share_within_limit) && r.share_within_limit <= 1))))
+        throw new Error("Expected ungraded appliance time estimates with tolerances.");
+      return report;
+    }
+    if (report?.schema === "frankensim-kitchen-delivery-v1") {
+      const traceOK = t => Array.isArray(t?.minute) && t.minute.length && t.minute.every(time) &&
+        [t.centre_c, t.surface_c, t.crust_water_pct, t.crust_margin_k, t.container_air_c].every(values =>
+          Array.isArray(values) && values.length === t.minute.length && values.every(Number.isFinite));
+      if (report.authority !== "PreOperationalDesignScreen/NoRegulatoryCertification" || report.evidence_color !== "Estimated" ||
+          !name(report.basis) || !Number.isFinite(report.hot_until_c) || !Array.isArray(report.assumptions) ||
+          !Array.isArray(report.items) || !report.items.length || !report.items.every(i => name(i?.id) &&
+            Array.isArray(i.containers) && i.containers.length && i.containers.every(c => name(c?.container) &&
+              [c.hot_from_min,c.hot_until_min,c.crisp_from_min,c.crisp_until_min].every(t => t === null || time(t)) &&
+              [c.radius_km,c.servable_until_min,c.horizon_min].every(time) && traceOK(c.trace))))
+        throw new Error("Expected a delivery estimate with container readings.");
+      return report;
+    }
+    if (report?.schema === "frankensim-kitchen-cook-yield-v1") {
+      const names = list => Array.isArray(list) && list.every(name);
+      const stage = s => name(s?.mode) && [s.cavity_c, s.until_core_c].every(n => n == null || Number.isFinite(n)) &&
+        [s.min, s.irradiance_w_m2, s.h_c_w_m2_k].every(n => n == null || time(n)) &&
+        (s.steam_fraction == null || (time(s.steam_fraction) && s.steam_fraction <= 1));
+      const program = p => name(p?.id) && typeof p.feasible === "boolean" && names(p.why_not) &&
+        Array.isArray(p.stages) && p.stages.length > 0 && p.stages.length <= 4 && p.stages.every(stage) &&
+        (p.rest_min == null || time(p.rest_min)) && (p.pull_core_c == null || Number.isFinite(p.pull_core_c)) &&
+        [p.loss_kg, p.yield_pct, p.cook_min, p.energy_kwh, p.usd_cook_loss, p.usd_energy,
+          p.usd_oven_time, p.usd_per_batch].every(v => v === null || Number.isFinite(v));
+      const selected = ["recommended", "current-is-best"].includes(report.recommendation_status);
+      if (report.authority !== "PreOperationalDesignScreen/NoRegulatoryCertification" ||
+          report.evidence_color !== "Estimated" || report.model !== "porous" || !name(report.basis) ||
+          !name(report.product?.id) || !time(report.product.batch_kg) || !program(report.current) ||
+          ![report.objective_terms, report.not_computed].every(names) ||
+          (report.cheapest_feasible != null && (!program(report.cheapest_feasible) || !report.cheapest_feasible.feasible)) ||
+          !Array.isArray(report.programs) || !report.programs.every(program) ||
+          (selected ? !program(report.recommended) || !report.recommended.feasible :
+            report.recommended !== null || !["more-expensive-than-current", "no-feasible-program"].includes(report.recommendation_status)))
+        throw new Error("Expected a porous batch estimate with the original program, costs and selection outcome.");
+      return report;
+    }
+    if (studyViews.has(report?.schema)) {
+      const names = list => Array.isArray(list) && list.every(name);
+      if (report.disclaimer !== "PreOperationalDesignScreen/NoRegulatoryCertification" || report.is_commitment !== false)
+        throw new Error("Expected a design estimate.");
+      if (report.schema === "frankensim.kitchen_purchase_audit.v1") {
+        if (!name(report.currency) || !time(report.horizon_months) || !Number.isFinite(report.bill_now_per_month) ||
+            !names(report.not_in_either_bill) || !Array.isArray(report.options) || !report.options.length ||
+            !report.options.every(o => name(o?.name) && time(o.price) && time(o.months_counted) &&
+              names(o.new_problems) && names(o.not_in_bill) && (o.payback_months === null || time(o.payback_months)) &&
+              (o.saved_per_month === null || Number.isFinite(o.saved_per_month))))
+          throw new Error("Expected a purchase report with option prices and a comparison period.");
+      } else if (!name(report.day_type) || !name(report.staff_arrive) || !names(report.says) ||
+          !names(report.left_as_scheduled) || !Array.isArray(report.appliances) ||
+          !report.appliances.every(a => [a?.fixture_id, a?.your_switch_on, a?.your_ready, a?.ready_by, a?.switch_on, a?.ready].every(name)))
+        throw new Error("Expected a switch-on report with the submitted and proposed times.");
+      return report;
+    }
+    if (report?.schema === "frankensim-kitchen-service-report-v1") {
+      if (report.authority !== "PreOperationalDesignScreen/NoRegulatoryCertification" ||
+          report.basis !== "ungraded" || !name(report.assembly_id) || !name(report.no_claim) ||
+          ![report.panels,report.circuits,report.updated_models].every(Array.isArray) ||
+          !report.panels.every(p => name(p?.panel_id) && time(p.source_v_ll_v) &&
+            time(p.unbalance?.average_ll_v) && time(p.unbalance.max_deviation_ratio)) ||
+          !report.circuits.every(c => name(c?.circuit_id) && Array.isArray(c.fixtures) && name(c.connection) &&
+            report.panels.some(p => p.panel_id === c.panel_id) && time(c.voltage_alone_v) && time(c.voltage_all_on_v) &&
+            Number.isFinite(c.voltage_drop_all_on_pct)) ||
+          !report.updated_models.every(m => name(m?.fixture_id) && name(m.circuit_id) &&
+            time(m.previous_supply_v) && time(m.terminal_supply_v)))
+        throw new Error("Expected an ungraded kitchen-service report with panels and circuit voltages.");
+      return report;
+    }
+    if (report?.schema === "frankensim-kitchen-rush-v1") {
+      const t = report.tickets;
+      if (report.authority !== "PreOperationalDesignScreen/NoRegulatoryCertification" || report.evidence_color !== "Estimated" ||
+          !name(report.service?.first_ticket) || !name(report.service.last_ticket) || !name(report.service.end) ||
+          !name(t?.basis) || ![t.count,t.completed,t.unfinished].every(count) || t.completed + t.unfinished !== t.count ||
+          ![report.unfinished,report.cooks,report.stations,report.not_computed,report.intervals].every(Array.isArray) ||
+          report.unfinished.length !== t.unfinished || !report.intervals.every(r => name(r?.start) && count(r.tickets) &&
+            count(r.unfinished) && r.unfinished <= r.tickets && time(r.binding_wait_min) && (!r.binding_wait_min || name(r.binding_station))))
+        throw new Error("Expected a kitchen-rush estimate with ticket counts and intervals.");
+      return report;
+    }
+    const point = a => Number.isFinite(a?.x_mm) && Number.isFinite(a.y_mm);
+    if (report?.schema_id === motionSchema) {
+      // Studio archives use the same schema ID but have a different frame format.
+      const audit = report.collision_audit;
+      if (report.schema_version !== 2 || !name(report.archetype_id) ||
+          audit?.ergonomic_evidence_color !== "Color::Estimated" ||
+          audit.ergonomic_no_claim !== "PreOperationalDesignScreen/NoClinicalOrOshaCertification" ||
+          !Number.isFinite(audit.min_clearance_mm) || !time(audit.max_penetration_mm) ||
+          ![report.room_width_m, report.room_depth_m].every(n => Number.isFinite(n * 1000) && Number.isFinite(n) && n > 0) ||
+          !Array.isArray(report.frames) || !report.frames.length ||
+          !report.frames.every((f, i, frames) => count(f?.t_ms) && (!i || f.t_ms > frames[i-1].t_ms) &&
+            Array.isArray(f.actors) && f.actors.length && f.actors.every(a => point(a) && name(a.actor_id) && name(a.active_task_id)) &&
+            Array.isArray(f.racks) && f.racks.every(r => point(r) && name(r.rack_id) && count(r.pan_count))))
+        throw new Error("Expected a kitchen-motion recording with staff and rack positions and an estimated clearance audit.");
+      return report;
+    }
+    if (report?.schema === "fldt.catering.sim_replay.v1") {
+      if (report.ergonomic_evidence_color !== "Color::Estimated" ||
+          report.ergonomic_disclaimer !== "PreOperationalDesignScreen/NoClinicalOrOshaCertification" ||
+          report.no_pii !== true || report.no_video_bytes !== true || !name(report.scenario_id) ||
+          ![report.room_width_mm, report.room_depth_mm].every(n => Number.isFinite(n) && n > 0) ||
+          !Array.isArray(report.frames) || !report.frames.length ||
+          !report.frames.every((f, i, frames) => time(f?.t_ms) && (!i || f.t_ms >= frames[i-1].t_ms) &&
+            Array.isArray(f.actors) && f.actors.every(a => point(a) && name(a.id) && name(a.active_task_id))) ||
+          !Array.isArray(report.conflict_events) || !report.conflict_events.every(e => point(e) &&
+            name(e.kind) && name(e.actor_id) && time(e.t_ms) && time(e.duration_ms)))
+        throw new Error("Expected a numeric kitchen-spatial replay with recorded samples.");
+      return report;
+    }
+    if (report?.schema === "frankensim.kitchen_crew.v1") {
+      if (report.authority !== "PreOperationalDesignScreen/NoRegulatoryCertification" ||
+          !name(report.assembly_id) || !Array.isArray(report.assumed) || !Array.isArray(report.runs) || !report.runs.length ||
+          !report.runs.every(r => name(r?.run) && [r.people,r.jobs,r.jobs_done,r.in_the_way_times].every(count) &&
+            (!r.tickets || [r.tickets.done,r.tickets.open,r.tickets.done_after_closing].every(count)) &&
+            r.jobs_done <= r.jobs && time(r.last_job_done_s) && time(r.in_the_way_s) &&
+            Array.isArray(r.in_the_way_at) && Array.isArray(r.each_person)))
+        throw new Error("Expected a kitchen-spatial staffing report.");
+      return report;
+    }
+    const partial = ["frankensim.kitchen_run.partial.v1", "frankensim.kitchen_whatif.partial.v1"].includes(report?.schema);
+    const run = report?.schema === "frankensim.kitchen_run.v1" || report?.schema === "frankensim.kitchen_run.partial.v1";
+    if (run && report.burner_emissions != null) {
+      const e = report.burner_emissions;
+      if (e.grade !== "ungraded" || e.soot !== "not computed" || !name(e.mechanism) ||
+          !time(e.reference_o2_dry_pct) || e.reference_o2_dry_pct >= 20 ||
+          !Array.isArray(e.burners) || !e.burners.every(r => name(r?.fixture_id) && name(r.fuel) && name(r.burner) &&
+            r.grade === e.grade && r.reference_o2_dry_pct === e.reference_o2_dry_pct &&
+            [r.equivalence_ratio, r.o2_dry_pct, r.nox_ppm_dry_at_ref_o2, r.co_ppm_dry_at_ref_o2].every(Number.isFinite)) ||
+          !Array.isArray(e.uncomputed_combustion_fixtures) || !e.uncomputed_combustion_fixtures.every(r =>
+            name(r?.fixture_id) && name(r.reason) && r.emissions === "not computed") ||
+          new Set([...e.burners, ...e.uncomputed_combustion_fixtures].map(r => r.fixture_id)).size !==
+            e.burners.length + e.uncomputed_combustion_fixtures.length)
+        throw new Error("Expected ungraded exhaust readings and skipped fixtures with distinct IDs and a consistent dry O₂ reference.");
+    }
+    if (report?.authority !== "PreOperationalDesignScreen/NoRegulatoryCertification" ||
+        (partial ? !Array.isArray(report.not_run) || !report.not_run.length || !report.not_run.every(name) : report.not_run?.length) ||
+        report.is_commitment !== false || report.evidence_color !== "Estimated" ||
+        typeof report.assembly_id !== "string" || !report.assembly_id.trim() ||
+        (run ? !Array.isArray(report.flags) || !Array.isArray(report.not_computed)
+          : (!partial && report.schema !== "frankensim.kitchen_whatif.v1") || !Array.isArray(report.options) ||
+            (!partial && !report.options.length) || !report.options.every(o => typeof o?.name === "string" && Array.isArray(o.metric_changes))))
+      throw new Error("Choose a kitchen_run.json, kitchen_whatif.json, kitchen_service.json, kitchen_rush.json, crew_report.json, sim_replay.v1.json, kitchen_delivery.json, kitchen_uq.json, capex_audit_report.json or demand_shaver_report.json estimate.");
+    return report;
+  }
+
+  function showPartial(report) {
+    reviewing = true;
+    add($("result"), "p", "Time limit reached. Incomplete estimate. Omitted from this run · " + report.not_run.join(", "));
+    if (report.schema === "frankensim.kitchen_run.partial.v1") {
+      showRun({ ...report, bill: null });
+      return "kitchen_run.partial.json";
+    }
+    add($("result"), "p", "Only completed plans are shown. No overall ranking is available.");
+    showOptions(report);
+    return "kitchen_whatif.partial.json";
+  }
+
+  // Older native reports kept per-unit readings in bill rows before they entered
+  // the metric registry. Match the rows themselves, independent of their order.
+  function compareSaved(box, a, b) {
+    const line = add;
+    function index(rows, key) {
+      const result = new Map();
+      for (const row of rows ?? []) {
+        const name = row?.[key];
+        if (typeof name !== "string" || !name.trim() || result.has(name))
+          throw new Error("Each " + key + " must have a unique name.");
+        result.set(name, row);
+      }
+      return result;
+    }
+    function table(parent, rows) {
+      if (!rows.length) return;
+      const t = document.createElement("table");
+      const head = t.createTHead().insertRow();
+      for (const name of ["Reading", "First", "Second"]) line(head, "th", name).scope = "col";
+      const body = t.createTBody();
+      for (const [name, unit, first, second, format] of rows) {
+        const row = body.insertRow();
+        line(row, "th", name).scope = "row";
+        for (const value of [first, second]) line(row, "td", format ? format(value) : reading(value, unit));
+        if (first !== second) row.className = "changed";
+      }
+      parent.append(t);
+    }
+    const sameMoney = a.currency && a.currency === b.currency;
+    if (!sameMoney && (a.currency || b.currency)) line(box, "p", "Currencies differ or are missing. Costs are omitted.");
+    const fields = (x, y, columns) => columns.flatMap(([key, name, unit, format]) =>
+      unit && (Number.isFinite(x?.[key]) || Number.isFinite(y?.[key])) ? [[name, unit, x?.[key], y?.[key], format]] : []);
+    const totals = fields(a.month, b.month, [
+      ["total_cost", "Monthly cost", sameMoney && a.currency], ["electric_kwh", "Electricity", "kWh"],
+      ["gas_therm", "Gas", "therms"], ["peak_15min_kw", "15-minute peak", "kW"],
+    ]).concat(fields(a.carbon, b.carbon, [["total_kg_per_month", "Emissions", "kg CO₂"]]));
+    if (totals.length) line(box, "h3", "Monthly estimates");
+    const changes = totals.filter(([label,, x, y]) => ["Monthly cost", "15-minute peak"].includes(label) &&
+      Number.isFinite(x) && Number.isFinite(y) && x !== y);
+    if (changes.length) line(box, "p", changes.map(([label, unit, x, y]) =>
+      label + " change " + billChange(y - x) + " " + unit).join(" · "));
+    table(box, totals);
+    line(box, "small", "Daily energy covers all units. Rinses and individual loads are per unit. Compare like loads in schedule order. These estimates cannot establish safety.");
+    const loadFields = Array.from(servingFields, ([key, field]) => [key, ...field]);
+    const left = index(a.day_types, "day_type"), right = index(b.day_types, "day_type");
+    for (const day of new Set([...left.keys(), ...right.keys()])) {
+      const x = left.get(day), y = right.get(day);
+      line(box, "h3", "One day · " + day);
+      table(box, fields(x, y, [["days_per_month", "Days per month", "count"]]));
+      const first = index(x?.appliances, "fixture_id"), second = index(y?.appliances, "fixture_id");
+      for (const id of new Set([...first.keys(), ...second.keys()])) {
+        const before = first.get(id), after = second.get(id);
+        const panel = document.createElement("details");
+        const summary = line(panel, "summary", id);
+        if (!before || !after) summary.append(before ? " · First only" : " · Second only");
+        const basis = item => item ? item.basis || "basis unavailable" : "unavailable";
+        line(panel, "small", "First · " + basis(before) + " / Second · " + basis(after));
+        table(panel, fields(before, after, [
+          ["units", "Units", "count"], ["electric_kwh", "Electricity", "kWh"], ["gas_therm", "Gas", "therms"],
+          ["energy_cost", "Daily energy cost", sameMoney && a.currency], ["peak_share_kw", "Share at peak", "kW"],
+        ]));
+        for (const [key, noun] of [["draws", "Rinses"], ["batches", "Batch"], ["held", "Plate"], ["cooked", "Load"], ["reheated", "Reheat"]]) {
+          const loads = item => key === "draws" && item?.draws ? [item.draws] : Array.isArray(item?.[key]) ? item[key] : [];
+          const p = loads(before), q = loads(after);
+          for (let i = 0; i < Math.max(p.length, q.length); i++) {
+            const u = p[i], v = q[i];
+            const food = new Set([u?.food, v?.food].filter(Boolean));
+            line(panel, "strong", [key === "draws" ? noun : noun + " " + (i + 1), ...food, "per unit"].join(" · "));
+            if (food.size > 1) line(panel, "p", "Different foods at this position. Readings are not paired.");
+            else table(panel, fields(u, v, loadFields));
+            for (const gap of new Set([u?.known_gap, v?.known_gap])) if (gap) line(panel, "small", "Model limit · " + gap);
+          }
+        }
+        panel.open = !!panel.querySelector(".changed, p") || !before || !after;
+        box.append(panel);
+      }
+    }
+  }
+
+  function offerComparison(base, first, paired) {
+    const panel = $("compare-files-template").content.firstElementChild.cloneNode(true);
+    const input = panel.querySelector("input"), clear = panel.querySelector("button");
+    const message = panel.querySelector("[role=status]"), box = panel.querySelector("#saved-comparison");
+    let ticket = 0;
+    function reset() {
+      ticket++;
+      clearOutput(box);
+      message.textContent = "";
+      clear.hidden = true;
+    }
+    clear.addEventListener("click", () => {
+      reset();
+      input.value = "";
+      input.focus();
+    });
+    async function compare(file, data) {
+      if (!file) return;
+      reset();
+      const current = ticket;
+      clear.hidden = false;
+      message.textContent = "Reading the second run…";
+      try {
+        const second = data ? validateEstimate(data) : (await readSaved([file])).report;
+        if (ticket !== current || !panel.isConnected) return;
+        const bills = base.bill && second.bill, exhaust = base.burner_emissions && second.burner_emissions;
+        if (second.schema !== base.schema || !(bills || exhaust))
+          throw new Error("Choose a kitchen_run.json with a matching bill or burner exhaust section.");
+        if (base.assembly_id !== second.assembly_id) throw new Error("Choose a run for " + base.assembly_id + ".");
+        message.textContent = "First · " + first.name + "\nSecond · " + file.name;
+        if (base.assembly_blake3 !== second.assembly_blake3) message.append(" The assembly versions differ.");
+        if (exhaust) showBurners(box, base.burner_emissions, second.burner_emissions);
+        else if (base.burner_emissions || second.burner_emissions) add(box, "p", "Only one run contains burner exhaust. Comparing bills only.");
+        if (bills) compareSaved(box, base.bill, second.bill);
+        showFlags(box, "Design flags in the second run", second.flags);
+        download("second_kitchen_run.json", file, "application/json", box);
+      } catch (error) {
+        if (ticket !== current || !panel.isConnected) return;
+        clearOutput(box);
+        message.textContent = "Could not compare. " + error.message;
+      }
+    }
+    input.addEventListener("change", () => compare(input.files[0]));
+    $("result").append(panel);
+    if (paired) compare(paired.file, paired.data);
+  }
+
   // A saved result has no input authority. Keep the request selection, but
   // never attach its editor or a previous run's HTML to an imported result.
   $("saved-report").addEventListener("change", async ({target}) => {
-    const file = target.files[0];
-    if (!file) return;
+    const selection = Array.from(target.files);
+    if (!selection.length) return;
     target.value = "";
     const id = ++revision;
     clearReport();
@@ -911,23 +2639,39 @@
     status("Reading saved report…");
     update();
     try {
-      if (file.size > 8 * 1024 * 1024) throw new Error("Saved reports are limited to 8 MiB.");
-      const text = await file.text();
+      const { file, report, second, request, grid } = await readSaved(selection);
       if (id !== revision) return;
-      const report = JSON.parse(text);
       const run = report?.schema === "frankensim.kitchen_run.v1";
-      if (report?.authority !== "PreOperationalDesignScreen/NoRegulatoryCertification" ||
-          report.is_commitment !== false || report.evidence_color !== "Estimated" ||
-          typeof report.assembly_id !== "string" || !report.assembly_id.trim() ||
-          (run ? !Array.isArray(report.flags) || !Array.isArray(report.not_computed)
-            : report.schema !== "frankensim.kitchen_whatif.v1" || !Array.isArray(report.options) ||
-              !report.options.length || !report.options.every(o => typeof o?.name === "string" && Array.isArray(o.metric_changes))))
-        throw new Error("Expected a kitchen_run.json or kitchen_whatif.json design estimate.");
       const notice = document.createElement("strong");
       notice.textContent = "Unverified saved estimate · " + file.name + ". No simulation was run.";
       $("result").append(notice);
-      if (run) showRun(report);
-      else {
+      let filename = "kitchen_whatif.json";
+      if (report.schema_id === motionSchema) {
+        showReplay($("result"), report, request?.file);
+        filename = "sim_replay.v2.json";
+      } else if (report.schema.endsWith(".partial.v1")) {
+        filename = showPartial(report);
+      } else if (studyViews.has(report.schema)) {
+        filename = showStudy(report);
+      } else if (report.schema === "frankensim-kitchen-service-report-v1") {
+        showVoltages(report);
+        filename = "kitchen_service.json";
+      } else if (report.schema === "frankensim-kitchen-rush-v1") {
+        showRush($("result"), report);
+        filename = "kitchen_rush.json";
+      } else if (report.schema === "frankensim.kitchen_crew.v1") {
+        showCrew($("result"), report);
+        filename = "crew_report.json";
+      } else if (report.schema === "fldt.catering.sim_replay.v1") {
+        if (request || grid) add($("result"), "p", "Selected overlays · " +
+          [request, grid].filter(Boolean).map(e => e.file.name).join(" · ") + ". Verify that the files came from the same run.");
+        showReplay($("result"), report, request?.file, grid && JSON.stringify(grid.data));
+        filename = "sim_replay.v1.json";
+      } else if (run) {
+        filename = "kitchen_run.json";
+        if (report.bill || report.burner_emissions) offerComparison(report, file, second);
+        showRun(report);
+      } else {
         showOptions(report);
         const details = document.createElement("details");
         const summary = document.createElement("summary");
@@ -937,9 +2681,9 @@
         details.append(summary, pre);
         $("result").append(details);
       }
-      download(run ? "kitchen_run.json" : "kitchen_whatif.json", file, "application/json");
+      download(filename, file, "application/json");
       document.body.dataset.kind = "saved";
-      status(offline ? "Viewing saved results offline." : "Viewing saved results. Run uses the request and changes selected above.");
+      status(readerOnly ? "Viewing saved results offline." : "Viewing saved results. Run uses the request and changes selected above.");
     } catch (error) {
       if (id !== revision) return;
       clearReport();
@@ -947,12 +2691,309 @@
     }
   });
 
-  function showWhatIf({ json, html }, target = $("result"), links = $("downloads")) {
+  function useRequest(request, filename, label) {
+    const selected = new DataTransfer();
+    selected.items.add(new File([request], filename, { type: "application/json" }));
+    $("changes").value = "";
+    take("changes", null);
+    $("request").files = selected.files;
+    take("request", selected.files[0]);
+    if (study()) {
+      $("study").value = "";
+      $("study").dispatchEvent(new Event("change"));
+    }
+    status(label + " selected. Run to screen it on its own.");
+    $("run").focus();
+  }
+
+  function showNativeCases(target, cases) {
+    const panel = add(target, "details");
+    panel.className = "compare-files";
+    add(panel, "summary", "Compare any two plans or reuse one");
+    const choices = add(panel, "div");
+    choices.className = "native-cases";
+    const keptPair = target === $("bill-comparison") && cases.length === 3;
+    const selects = ["First plan", "Second plan"].map((title, i) => {
+      const select = add(add(choices, "label", title), "select");
+      for (const [index, item] of cases.entries())
+        select.add(new Option(index ? index + ". " + item.name : item.name, index));
+      select.selectedIndex = keptPair ? i + 1 : i;
+      select.onchange = render;
+      return select;
+    });
+    const output = add(panel, "div");
+    function render() {
+      clearOutput(output);
+      const [a, b] = selects.map(s => cases[s.selectedIndex]);
+      if (a === b) {
+        add(output, "p", "Choose two different plans.");
+        return;
+      }
+      for (const [side, item] of [["First", a], ["Second", b]]) {
+        const row = add(output, "div");
+        row.className = "bar";
+        const use = add(row, "button", `Use ${side.toLowerCase()} plan as new request`);
+        use.type = "button";
+        use.onclick = () => useRequest(item.request, item.stem + ".request.json", item.name);
+        download(item.stem + ".request.json", item.request, "application/json", row);
+        download(item.stem + ".kitchen_run.json", item.json, "application/json", row);
+      }
+      const [first, second] = [a, b].map(item => JSON.parse(item.json));
+      showFlags(output, "First plan flags", first.flags);
+      showFlags(output, "Second plan flags", second.flags);
+      if (first.bill && second.bill) compareSaved(output, first.bill, second.bill);
+      else add(output, "p", "A bill is missing. Open the downloaded reports for individual results.");
+    }
+    panel.ontoggle = () => { if (panel.open && !output.childElementCount) render(); };
+    if (keptPair) panel.open = true;
+  }
+
+  function chooseStudy(task) {
+    $("study").value = task;
+    $("study").dispatchEvent(new Event("change"));
+    $("study").focus();
+  }
+
+  function showDiagnostics(report) {
+    const box = add($("result"), "section");
+    box.className = "diagnostics";
+    if (report.schema === "frankensim-kitchen-checkup-v1") {
+      const { fit } = report;
+      const pct = n => (100 * n).toFixed(2) + "%";
+      add(box, "h2", "Appliance checkup · " + report.appliance.id);
+      add(box, "p", "Estimated input · " + pct(fit.delivered_fraction.value) + " of nameplate. The readings cannot identify a unique cause.");
+      const band = fit.delivered_fraction_with_model_error;
+      if (Number.isFinite(band?.model_sd) && Number.isFinite(band.lo95) && Number.isFinite(band.hi95))
+        add(box, "p", "95% range including estimated model error · " + pct(band.lo95) + "–" + pct(band.hi95));
+      else add(box, "p", "Range including model error unavailable.");
+      box.append(readingsList("Probe and fit", fit.readings.map(r =>
+        [r.min + " min", "Predicted " + temp(r.predicted_k), "Probe " + temp(r.temp_k)])));
+      for (const c of [...report.findings, ...report.causes])
+        add(box, "p", (c.fits ? "Consistent with the readings · " : "Outside the fitted range · ") + c.cause);
+      add(box, "small", fit.basis);
+    } else {
+      const { log, learned, drift } = report;
+      add(box, "h2", "Cold-room log · " + report.room_id);
+      add(box, "p", log.first + " to " + log.last + " · " + log.readings + " readings · " + log.gaps + " gaps");
+      add(box, "p", learned ? "Baseline from " + learned.days.length + " days" : "No baseline established.");
+      if (drift) box.append(readingsList("Relative to learned values", [
+        ["Cooling capacity", "Of baseline", reading(drift.capacity_vs_learned, "1")],
+        ["Envelope conductance", "Of baseline", reading(drift.envelope_vs_learned, "1")],
+        ["Weekly energy change", "Planned operation", reading(drift.extra_kwh_per_week, "kWh")],
+      ]));
+      else add(box, "p", "Drift estimate unavailable.");
+      for (const a of report.alarms)
+        add(box, "p", (a.fault ? "Possible fault · " : "Change · ") + a.parameter + " · " +
+          reading(a.change, "1") + " since " + a.since + " · " + a.likely_cause);
+      add(box, "small", report.basis);
+    }
+    for (const reason of report.not_computed) add(box, "p", "Unavailable · " + reason);
+    add(box, "p", "Design estimate only. Consult the original report for assumptions and limitations.");
+  }
+
+  function showBatch(report) {
+    const box = add($("result"), "section");
+    const { current, recommended, programs, recommendation_status: status } = report;
+    const unit = (n, u) => Number.isFinite(n) ? n + " " + u : "Unavailable";
+    // The CLI reports three decimals. Keep fractional cents in the breakdown.
+    const dollars = new Intl.NumberFormat("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 3 });
+    const usd = n => Number.isFinite(n) ? dollars.format(n) : "Unpriced";
+    const modes = p => p.stages.map(s => s.mode).join(" → ");
+    add(box, "h2", "Oven yield and batch cost");
+    add(box, "p", report.product.id + " · " + report.product.batch_kg + " kg · " + report.basis +
+      " design estimate. A modeled result cannot establish food safety.");
+    add(box, "p", programs.filter(p => p.feasible).length + " of " + programs.length +
+      " alternatives met the model’s constraints. Costs include " + report.objective_terms.join(", ") + ".");
+    const titles = {
+      "no-feasible-program": "No program met all constraints",
+      "more-expensive-than-current": "No recommendation · feasible options cost more",
+      "current-is-best": "Current program is already lowest cost",
+      "recommended": "Selected by the model",
+    };
+    add(box, "h3", titles[status]);
+    if (status === "recommended") {
+      add(box, "p", modes(recommended) + " · " + usd(recommended.usd_per_batch) + " per batch");
+      if (Number.isFinite(report.savings_usd_per_batch))
+        add(box, "p", usd(report.savings_usd_per_batch) + " less per batch than the current program, based on the included costs.");
+    }
+    const finishes = new Set(programs.flatMap(p => p.stages.map(s => s.mode)).filter(m => m === "broil" || m === "sear"));
+    if (finishes.size) add(box, "p", "Check available equipment. This search includes " + [...finishes].join(" and ") + " stages.");
+    function showProgram(p, title) {
+      add(box, "h3", title + " · " + modes(p));
+      add(box, "p", p.feasible ? "Meets the modeled constraints." : "Outside the modeled constraints.");
+      for (const reason of p.why_not) add(box, "p", reason);
+      const stages = p.stages.map((s, index) => {
+        const conditions = [];
+        if (s.cavity_c != null) conditions.push((s.mode === "sear" ? "Plate " : "Cavity ") + s.cavity_c + " °C");
+        if (s.steam_fraction != null) conditions.push("Steam fraction " + Number((100 * s.steam_fraction).toFixed(1)) + "%");
+        if (s.irradiance_w_m2 != null) conditions.push("Irradiance " + s.irradiance_w_m2 + " W/m²");
+        if (s.h_c_w_m2_k != null) conditions.push("Contact " + s.h_c_w_m2_k + " W/(m² K)");
+        if (s.until_core_c != null) conditions.push("Core at change " + s.until_core_c + " °C");
+        if (index === p.stages.length - 1 && p.pull_core_c != null)
+          conditions.push("Modeled core at pull " + p.pull_core_c + " °C");
+        return [(index + 1) + " · " + s.mode, conditions.join(" · "), unit(s.min, "min")];
+      });
+      if (p.rest_min != null) stages.push(["Rest", "Outside oven time", unit(p.rest_min, "min")]);
+      if (stages.some(([, details, duration]) => details || duration !== "Unavailable")) {
+        add(box, "h4", "Modeled stages");
+        box.append(readingsList(title + " stages", stages));
+      }
+      box.append(readingsList(title, [
+        ["Batch yield", "After cooking and rest", unit(p.yield_pct, "%")],
+        ["Cook loss", unit(p.loss_kg, "kg"), usd(p.usd_cook_loss)],
+        ["Electricity", unit(p.energy_kwh, "kWh"), usd(p.usd_energy)],
+        ["Oven time", unit(p.cook_min, "min"), usd(p.usd_oven_time)],
+        ["Modeled cost", "Per batch · USD", usd(p.usd_per_batch)],
+      ]));
+    }
+    showProgram(current, "Current");
+    if (status === "recommended") showProgram(recommended, "Modeled alternative");
+    if (status === "more-expensive-than-current" && report.cheapest_feasible)
+      showProgram(report.cheapest_feasible, "Lowest cost among feasible options");
+    for (const gap of report.not_computed) add(box, "p", gap);
+  }
+
+  function showTolerances(report) {
+    const box = add($("result"), "section");
+    box.className = "tolerances";
+    add(box, "h2", report.appliance_id + " · Appliance tolerances");
+    add(box, "p", report.samples + " samples · Seed " + report.seed + " · " + report.no_claim);
+    box.append(readingsList("Tolerances", report.inputs.map(i => [
+      i.name.replaceAll("_", " "), "Mean " + i.mean + " " + i.unit, "SD " + i.sd + " " + i.unit,
+    ])));
+    for (const r of report.results) {
+      add(box, "h3", r.qoi.replace(/-s$/, "").replaceAll("-", " "));
+      add(box, "p", "At stated inputs · " + duration(r.at_stated_inputs));
+      if (r.band_withheld) add(box, "p", "Range withheld · " + r.band_withheld);
+      else box.append(readingsList("Sampled times", [
+        ["5th percentile", "Lower estimate", duration(r.p05)], ["Median", "", duration(r.p50)],
+        ["95th percentile", "Upper estimate", duration(r.p95)],
+      ]));
+      if (Number.isFinite(r.limit)) add(box, "p", "Limit " + duration(r.limit) + " · " +
+        (Number.isFinite(r.share_within_limit) ? reading(r.share_within_limit, "1") + " of samples within limit" : "Share unavailable") +
+        " · Model decision " + (r.decision ?? "unavailable"));
+      const unknown = r.error_budget?.unknown_terms;
+      if (Array.isArray(unknown) && unknown.length) add(box, "small", "Unknown error · " + unknown.join(", "));
+      if (r.error_budget?.unbounded) add(box, "small", "Unbounded error · " + r.error_budget.unbounded);
+    }
+  }
+
+  function showDelivery(report) {
+    const box = add($("result"), "section");
+    box.className = "delivery";
+    add(box, "h2", "Delivery containers · " + report.basis);
+    add(box, "p", "Minutes start when the food leaves the oil. The model uses a centre temperature above " +
+      report.hot_until_c + " °C and a positive crust margin. Drive distance accounts for packing and handover. These estimates cannot establish food safety.");
+    const windowText = (from, until, still, horizon) => from === null ? "No crossing into range" :
+      until !== null ? `${from}–${until} min` : still ? `${from} min through the end at ${horizon} min` : "End unavailable";
+    for (const item of report.items) {
+      add(box, "h3", item.id + " · " + reading(item.portion_g, "g"));
+      if (!item.containers.some(c => c.radius_km > 0)) add(box, "p", "No modeled driving distance in any container.");
+      for (const c of item.containers) {
+        const panel = add(box, "details");
+        const title = add(panel, "summary", c.container + " · " + c.radius_km + " km");
+        add(title, "small", c.servable_until_min ? "Both conditions until " + c.servable_until_min + " min" : "No overlap");
+        add(panel, "p", "Above temperature target · " + windowText(c.hot_from_min, c.hot_until_min, c.still_hot_at_end, c.horizon_min));
+        add(panel, "p", "Crisp · " + windowText(c.crisp_from_min, c.crisp_until_min, c.still_crisp_at_end, c.horizon_min));
+        if (c.wall_card_held_at_range_end) add(panel, "p", "Wall properties were held at the end of the measured range.");
+        const t = c.trace;
+        const label = add(panel, "label");
+        const now = add(label, "strong");
+        const slider = add(label, "input");
+        slider.type = "range";
+        slider.min = 0;
+        slider.max = t.minute.length - 1;
+        slider.value = 0;
+        slider.style.width = "100%";
+        const sample = add(panel, "p");
+        slider.oninput = () => {
+          const i = slider.valueAsNumber;
+          now.textContent = "Minute " + t.minute[i];
+          slider.setAttribute("aria-valuetext", now.textContent);
+          sample.textContent = `Centre ${t.centre_c[i]} °C · Surface ${t.surface_c[i]} °C · Container air ${t.container_air_c[i]} °C · Crust water ${t.crust_water_pct[i]}% · Crispness margin ${t.crust_margin_k[i]} K`;
+        };
+        slider.oninput();
+      }
+    }
+    const limits = add(box, "details");
+    add(limits, "summary", "Model assumptions");
+    const list = add(limits, "ul");
+    for (const text of report.assumptions) add(list, "li", text);
+  }
+
+  function showCosts(report) {
+    const box = add($("result"), "section");
+    const money = n => Number.isFinite(n) && report.currency ? n + " " + report.currency : "Unavailable";
+    if (report.schema === "frankensim.kitchen_purchase_audit.v1") {
+      add(box, "h2", "Purchase payback · " + report.horizon_months + " months");
+      add(box, "p", "Original monthly bill · " + money(report.bill_now_per_month) +
+        ". Estimates use energy bills and your entered costs only. Check performance and service separately.");
+      if (report.not_in_either_bill.length) add(box, "p", "Outside the original bill · " + report.not_in_either_bill.join(", "));
+      for (const row of report.options) {
+        add(box, "h3", row.name);
+        if (row.new_problems.length) add(box, "p", "New design flags · " + row.new_problems.join(", ")).className = "bad";
+        if (row.not_in_bill.length) add(box, "p", "Newly unbilled · " + row.not_in_bill.join(", "));
+        if (row.not_in_bill.length || !Number.isFinite(row.saved_per_month)) {
+          add(box, "p", "Not assessed · No comparable monthly bill.");
+          continue;
+        }
+        const payback = Number.isFinite(row.payback_months) ? row.payback_months + " months" : "No payback";
+        if (row.ahead_after_those_months < 0)
+          add(box, "p", money(-row.ahead_after_those_months) + " short after " + row.months_counted + " months.");
+        box.append(readingsList(row.name, [
+          ["Purchase", "Monthly extra cost " + money(row.extra_cost_per_month), money(row.price)],
+          ["Monthly bill", "Net monthly saving " + money(row.saved_per_month), money(row.bill_after_per_month)],
+          ["Simple payback", "Break-even price " + money(row.worth_at_most), payback],
+          ["Net after " + row.months_counted + " months", "Includes purchase cost", money(row.ahead_after_those_months)],
+        ]));
+      }
+    } else {
+      add(box, "h2", "Switch-on times · " + report.day_type);
+      add(box, "p", "Staff arrive at " + report.staff_arrive + ". Times compare the submitted schedule with the CLI plan.");
+      if (report.currency && Number.isFinite(report.saved_per_month)) {
+        for (const line of report.says) add(box, "p", line);
+      } else {
+        add(box, "p", "Without a tariff, compare the 15-minute peak and readiness times only.");
+        for (const line of report.late ?? []) add(box, "p", line);
+      }
+      box.append(readingsList("Start times", report.appliances.map(a => [a.fixture_id,
+        `Scheduled ${a.your_switch_on} · ready ${a.your_ready} · needed by ${a.ready_by}`,
+        `Start ${a.switch_on} · ready ${a.ready}`])));
+      box.append(readingsList("Monthly comparison", [
+        ["Monthly bill", "Scheduled " + money(report.your_bill_per_month), money(report.bill_per_month)],
+        ["15-minute peak", "Scheduled " + reading(report.your_month_peak_15min_kw, "kW"), reading(report.month_peak_15min_kw, "kW")],
+        ["Energy saving", "Per month", money(report.energy_saved_per_month)],
+        ["Demand saving", "Per month", money(report.demand_saved_per_month)],
+      ]));
+      if (report.left_as_scheduled.length) add(box, "p", "Unchanged · " + report.left_as_scheduled.join(", "));
+    }
+  }
+
+  function showWhatIf({ json, html, cases, folder, inputs }, target = $("result"), links = $("downloads")) {
     if (target === $("result")) showOptions(JSON.parse(json));
+    if (cases?.length > 1) showNativeCases(target, cases);
+    else if (folder) add(target, "p", `See ${folder}/report for the available plan files.`);
+    if (native && inputs && JSON.parse(inputs.request).operation?.tariff?.currency) {
+      const price = add(target, "button", "Enter purchase prices for these options");
+      price.type = "button";
+      price.className = "price-plans";
+      price.onclick = () => {
+        for (const key of ["request", "changes"]) {
+          const selected = new DataTransfer();
+          selected.items.add(new File([inputs[key]], key + ".json", { type: "application/json" }));
+          $(key).files = selected.files;
+          take(key, selected.files[0]);
+        }
+        chooseStudy("purchase");
+      };
+    }
     download("kitchen_whatif.json", json, "application/json", links);
+    showReport("kitchen-whatif report", html, target, links);
+  }
+  function showReport(title, html, target, links) {
     download("report.html", html, "text/html", links);
     const frame = document.createElement("iframe");
-    frame.title = "kitchen-whatif report";
+    frame.title = title;
     frame.setAttribute("sandbox", "");
     frame.srcdoc = html;
     target.append(frame);
@@ -961,32 +3002,63 @@
   // The synchronous WASM solve can't read a cancellation message. Keep the
   // three trusted assets for this page's lifetime so replacing a busy worker
   // never needs to contact the server, even when the page is now offline.
-  async function asset(file) {
-    const response = await fetch(new URL(file, import.meta.url), { mode: "same-origin" });
+  function embeddedURL(file) {
+    const source = embedded[file];
+    if (typeof source !== "string" || !source.startsWith("data:")) throw new Error(`Missing ${file} in the offline copy.`);
+    return source;
+  }
+  async function readAsset(file) {
+    const source = embedded ? embeddedURL(file) : new URL(file, import.meta.url);
+    const response = await fetch(source, { mode: "same-origin" });
     if (!response.ok) throw new Error(`Could not load ${file}.`);
-    return URL.createObjectURL(await response.blob());
+    return response.blob();
+  }
+  async function asset(file) {
+    // A file: page can have an opaque origin. A module worker loaded from
+    // blob:null may fail there, so keep the embedded data URLs intact.
+    return embedded ? embeddedURL(file) : URL.createObjectURL(await readAsset(file));
   }
   async function startWorker() {
     ready = false;
     loadingAt = performance.now();
     try {
-      engine ??= await Promise.all([asset("./run-worker.mjs"), asset("./wasm-pkg-run/fs_kitchen_run.js"),
-        asset("./wasm-pkg-run/fs_kitchen_run_bg.wasm")]);
+      engine ??= native ? [await asset("run-worker.mjs")] : await Promise.all([asset("run-worker.mjs"), asset("wasm-pkg-run/fs_kitchen_run.js"),
+        asset("wasm-pkg-run/fs_kitchen_run_bg.wasm")]);
       const [script, binding, wasm] = engine;
       worker = new Worker(script, { type: "module" });
       worker.addEventListener("message", receive);
       worker.addEventListener("error", fail);
-      worker.postMessage({ binding, wasm });
+      worker.postMessage({ binding, wasm, native });
     } catch (error) {
       fail(error);
     }
   }
+  let clock;
+  function stopClock() {
+    clearInterval(clock);
+    $("elapsed").hidden = true;
+    $("elapsed").textContent = "";
+  }
   function submit(job) {
+    if (native) job.seconds = $("seconds").valueAsNumber;
     worker.postMessage(job);
     outstanding.add(job.id);
+    if (native && job.id === revision) {
+      stopClock();
+      $("cancel").hidden = false;
+      const start = performance.now();
+      const tick = () => {
+        const elapsed = Math.floor((performance.now() - start) / 1000);
+        $("elapsed").textContent = `${elapsed} s elapsed · ${job.seconds} s limit`;
+      };
+      $("elapsed").hidden = false;
+      tick();
+      clock = setInterval(tick, 1000);
+    }
   }
   function stopJobs() {
     if (!outstanding.size) return;
+    stopClock();
     outstanding.clear();
     worker.terminate();
     if (!reviewing) status("Restarting the engine…");
@@ -994,6 +3066,7 @@
   }
   function fail(error) {
     if (error.currentTarget && error.currentTarget !== worker) return;
+    stopClock();
     outstanding.clear();
     ready = false;
     update();
@@ -1003,19 +3076,29 @@
   }
   function receive({ currentTarget, data }) {
     if (currentTarget !== worker) return;
+    if (data.type === "progress") {
+      if (data.id === revision && outstanding.has(data.id)) {
+        if (pendingBill) $("bill-status").textContent = data.text;
+        else status(data.text);
+      }
+      return;
+    }
+    if (data.id === revision) stopClock();
     outstanding.delete(data.id);
+    if (data.kind === "partial" && (panelJobs.has(data.id) || pendingBill))
+      data = { ...data, type: "error", error: `Time limit reached. Incomplete study saved in ${data.folder}.` };
     if (data.type === "ready") {
       ready = true;
       document.body.dataset.loadMs = (performance.now() - loadingAt).toFixed(0);
-      if (!reviewing) status(`Ready. The engine loaded in ${document.body.dataset.loadMs} ms.`);
+      if (!reviewing) status(native ? "Ready to run the local CLI." : `Ready. The engine loaded in ${document.body.dataset.loadMs} ms.`);
       update();
       return;
     } else if (data.type === "failed") {
       if (!reviewing) status(`The engine did not load: ${data.error}`, true);
       return;
-    } else if (fanJobs.has(data.id)) {
-      const finish = fanJobs.get(data.id);
-      fanJobs.delete(data.id);
+    } else if (panelJobs.has(data.id)) {
+      const finish = panelJobs.get(data.id);
+      panelJobs.delete(data.id);
       finish(data);
       return;
     } else if (data.id !== revision) {
@@ -1026,12 +3109,7 @@
       // Adopt the newly priced file only after kitchen-run accepts it. Later
       // comparisons, manual reruns and downloads must all use these same bytes.
       const { request } = pendingBill;
-      pricedFile = new File([request], "priced_request.json", { type: "application/json" });
-      const selected = new DataTransfer();
-      selected.items.add(pricedFile);
-      $("request").files = selected.files;
-      take("request", pricedFile);
-      originalRequest = request;
+      useEditedRequest(request, "priced_request.json");
     }
     if (pendingBill) {
       const { changes, currency, keep } = pendingBill;
@@ -1092,23 +3170,103 @@
       download("kitchen_changes.json", changes, "application/json", box);
       showWhatIf(data, box, box);
     } else if (data.type === "result") {
-      if (pricedFile) download(pricedFile.name, pricedFile, "application/json");
-      if (data.kind === "whatif") {
+      if (editedFile) download(editedFile.name, originalRequest ?? editedFile, "application/json");
+      for (const note of data.skipped ?? []) add($("result"), "p", note);
+      if (data.completed) {
+        originalRequest = data.completed.request;
+        add($("result"), "p", "Opened an appliance file. Download the completed request to check or change the fixture directions.");
+        if (data.kind === "whatif") for (const note of data.completed.assumed) add($("result"), "p", "Assumed · " + note);
+        download("kitchen_request.json", originalRequest, "application/json");
+      }
+      if (data.kind === "partial") {
+        try {
+          const name = showPartial(validateEstimate(JSON.parse(data.json)));
+          download(name, data.json, "application/json");
+          document.body.dataset.kind = "partial";
+          status(`Time limit reached. Partial result saved in ${data.folder}.`);
+        } catch (error) {
+          clearReport();
+          status(error.message, true);
+        }
+        update();
+        return;
+      } else if (["purchase", "startup", "delivery", "uq", "yield"].includes(data.kind)) {
+        try {
+          const report = validateEstimate(JSON.parse(data.json));
+          const filename = showStudy(report);
+          if (data.kind === "yield") download("batch.request.json", originalRequest, "application/json");
+          if (data.purchase) {
+            download("purchase.json", data.purchase, "application/json");
+            download("request.json", files.request, "application/json");
+            download("changes.json", files.changes, "application/json");
+          }
+          download(filename, data.json, "application/json");
+        } catch (error) {
+          clearReport();
+          status(error.message, true);
+          update();
+          return;
+        }
+      } else if (data.kind === "checkup" || data.kind === "coldwatch") {
+        download(`kitchen_${data.kind}.json`, data.json, "application/json");
+        if (data.observations) download("observations.json", data.observations, "application/json");
+        if (data.roomRequest) {
+          add($("result"), "p", "The saved request uses the selected climate.csv beside it. Your original file is unchanged.");
+          download("coldwatch.request.json", data.roomRequest, "application/json");
+          download("climate.csv", files.climate, "text/csv");
+        }
+        showReport(data.kind === "checkup" ? "Appliance checkup" : "Cold-room log", data.html, $("result"), $("downloads"));
+      } else if (data.kind === "crew" || data.kind === "rush" || data.kind === "service" || data.kind === "motion") {
+        try {
+          const report = validateEstimate(JSON.parse(data.json));
+          if (data.kind === "motion") {
+            showReplay($("result"), report, files.request);
+            download("sim_replay.v2.json", data.json, "application/json");
+          } else if (data.kind === "service") {
+            showVoltages(report, data.terminal);
+            download("kitchen_service.json", data.json, "application/json");
+            download("request_at_terminal_voltage.json", data.terminal, "application/json");
+          } else if (data.kind === "crew") {
+            if (data.crewRequest) {
+              add($("result"), "p", "Used the rush staffing and linked the selected tickets and routes in crew.request.json. Your original request is unchanged.");
+              download("crew.request.json", data.crewRequest, "application/json");
+            }
+            showCrew($("result"), report);
+            download("crew_report.json", data.json, "application/json");
+            if (data.replay) {
+              showReplay($("result"), validateEstimate(JSON.parse(data.replay)), files.request, data.grid);
+              download("sim_replay.v1.json", data.replay, "application/json");
+              if (data.grid) download("congestion_contour.v1.json", data.grid, "application/json");
+            } else add($("result"), "p", "See the run folder for replay files. This viewer accepts up to 8 MiB.");
+          } else {
+            showRush($("result"), report);
+            download("kitchen_rush.json", data.json, "application/json");
+          }
+        } catch (error) {
+          clearReport();
+          status("Could not display the native result. " + error.message, true);
+          update();
+          return;
+        }
+      } else if (data.kind === "whatif") {
         showWhatIf(data);
       } else {
         download("kitchen_run.json", data.json, "application/json");
-        showRun(JSON.parse(data.json));
+        const report = JSON.parse(data.json);
+        showRun(report);
+        if (report.burner_emissions) download("burner_request.json", originalRequest, "application/json");
+        if (report.bill || report.burner_emissions) offerComparison(report, files.request);
       }
       document.body.dataset.runMs = data.ms.toFixed(0);
       document.body.dataset.kind = data.kind;
-      status(`Done in ${data.ms.toFixed(0)} ms.`);
+      status(`Done in ${data.ms.toFixed(0)} ms.` + (data.folder ? ` Saved in ${data.folder}.` : ""));
       update();
     } else if (data.type === "error") {
       status(data.error, true);
       update();
     }
   }
-  if (!offline) startWorker();
+  if (!readerOnly) startWorker();
 
   const utilityLabels = new Map([
     ["service.capacity_w", "Service capacity"], ["service.demand_w", "Service demand"],
@@ -1118,6 +3276,10 @@
   ]);
   function showConsequences(option, box, currency) {
     const fanRows = [];
+    const coldRows = [];
+    const servingRows = [];
+    const recipeRows = [];
+    const recipeBases = new Set();
     const utilityRows = [];
     const bases = new Set();
     for (const change of option.metric_changes ?? []) {
@@ -1131,6 +3293,20 @@
           continue;
         }
       }
+      const cold = coldMetric(change.path, change.unit);
+      if (cold) {
+        coldRows.push([cold.name, cold.where + " · original " + cold.value(change.before), cold.value(change.after)]);
+        continue;
+      }
+      const serving = servingMetric(change.path, change.unit);
+      if (serving) {
+        const original = "Original " + serving.value(change.before);
+        if (serving.recipe && change.basis) recipeBases.add(change.basis);
+        const note = [serving.where, original, !serving.recipe && change.basis].filter(Boolean).join(" · ");
+        const rows = serving.recipe ? recipeRows : servingRows;
+        rows.push([serving.name, note, serving.value(change.after)]);
+        continue;
+      }
       const field = fanMetric(change);
       if (!field) continue;
       const {unit, before, after, basis} = change;
@@ -1142,6 +3318,20 @@
       const heading = document.createElement("p");
       heading.textContent = "Utility changes · negative headroom means demand exceeds capacity";
       box.append(heading, readingsList("Utility changes", utilityRows));
+    }
+    if (coldRows.length) {
+      add(box, "p", "Cold room changes · planned openings · ungraded");
+      box.append(readingsList("Cold room changes", coldRows));
+    }
+    if (servingRows.length) {
+      const heading = document.createElement("p");
+      heading.textContent = "Appliance changes per unit";
+      box.append(heading, readingsList(heading.textContent, servingRows));
+    }
+    if (recipeRows.length) {
+      add(box, "p", "Recipe changes");
+      for (const basis of recipeBases) add(box, "small", basis);
+      box.append(readingsList("Recipe changes", recipeRows));
     }
     if (fanRows.length) {
       const heading = document.createElement("p");
@@ -1184,17 +3374,75 @@
     update();
   });
   $("run").addEventListener("click", async () => {
+    if (native && !$("seconds").reportValidity()) return;
+    if (!$("burner-settings").hidden && !$("burner-settings").reportValidity()) return;
+    if (study() === "purchase" && !$("prices").reportValidity()) return;
     const id = ++revision;
     clearReport();
     $("run").disabled = true;
     $("cancel").hidden = false;
     status("Reading files…");
     try {
-      const [request, changes] = await Promise.all([files.request.text(), files.changes?.text()]);
+      const task = study();
+      if (task === "service" && !files.wiring) throw new Error("Select the panel wiring JSON.");
+      const log = task === "checkup" || task === "coldwatch";
+      if (log && !files.readings) throw new Error(task === "checkup" ? "Select the probe readings JSON." : "Select the temperature log CSV.");
+      const selected = async file => (task === "crew" || task === "rush") && file ? { name: file.name, text: await file.text() } : undefined;
+      const [source, changes, tickets, routes, wiring, readings, climate] = await Promise.all([
+        files.request.text(), !task || task === "purchase" ? files.changes?.text() : undefined, selected(files.tickets), selected(files.routes),
+        task === "service" ? files.wiring.text() : undefined,
+        log ? files.readings.text() : undefined,
+        task === "coldwatch" && files.climate ? { name: files.climate.name, text: await files.climate.text() } : undefined,
+      ]);
       if (id !== revision || !ready) return;
+      if (/\.fsim$/i.test(files.request.name) && !source.trimStart().startsWith("{"))
+        throw new Error("This is a text assembly. In Observatory, choose Run assembly → Open .fsim… and select the file. You can also use frankensim run <file.fsim> with the installed material packs. Kitchen Lab accepts kitchen JSON, including .fsim.json.");
+      let request = source;
+      if (!task && !$("burner-settings").hidden && $("estimate-burner").checked) {
+        const kitchen = JSON.parse(source), hob = $("burner-id").selectedOptions[0];
+        const saved = kitchen.operation.burner_emissions;
+        const reference_o2_dry_pct = $("burner-o2").valueAsNumber;
+        if (!(reference_o2_dry_pct >= 0 && reference_o2_dry_pct < 20))
+          throw new Error("Enter a dry reference O₂ from 0% to below 20%.");
+        if (saved) {
+          let edited = reference_o2_dry_pct !== (saved.reference_o2_dry_pct ?? 3);
+          if (edited) saved.reference_o2_dry_pct = reference_o2_dry_pct;
+          for (const option of $("burner-id").options) {
+            const point = saved.fixtures[option.value], value = option.dataset.phi;
+            if (value === "" && point.equivalence_ratio == null) continue;
+            const phi = Number(value);
+            if (!Number.isFinite(phi) || phi <= 0) throw new Error("Enter a positive equivalence ratio for " + option.value + ".");
+            if (phi !== point.equivalence_ratio) {
+              point.equivalence_ratio = phi;
+              edited = true;
+            }
+          }
+          if (edited) request = JSON.stringify(kitchen, null, 2) + "\n";
+        } else {
+          const equivalence_ratio = $("burner-phi").valueAsNumber;
+          if (!(equivalence_ratio > 0)) throw new Error("Enter a positive equivalence ratio.");
+          if (!["natural_gas","methane","ch4"].includes(hob.dataset.fuel))
+            throw new Error("This exhaust model cannot calculate " + hob.dataset.fuel + ". Clear the exhaust option to run the kitchen alone.");
+          kitchen.operation.burner_emissions = { reference_o2_dry_pct, fixtures: {
+            [hob.value]: { burner: hob.dataset.burner, fuel: hob.dataset.fuel, equivalence_ratio },
+          } };
+          request = JSON.stringify(kitchen, null, 2) + "\n";
+        }
+      }
+      if (!task && (!native || changes !== undefined) && request.includes("burner_emissions") &&
+          JSON.parse(request)?.operation?.burner_emissions)
+        throw new Error("Run burner exhaust in Native Kitchen Lab without a change set. Open two saved runs to compare exhaust.");
+      if (task === "yield" && $("no-finish").checked) {
+        const batch = JSON.parse(source);
+        if (!batch?.search || typeof batch.search !== "object" || Array.isArray(batch.search))
+          throw new Error("Choose a cook-yield request with a search section.");
+        batch.search.finish = [];
+        request = JSON.stringify(batch, null, 2) + "\n";
+      }
       if (changes !== undefined && !changes.trim()) throw new Error("The change set is empty.");
       if (changes === undefined) originalRequest = request;
-      submit({ id, request, changes });
+      submit({ id, request, changes, task, tickets, routes, wiring, readings, climate,
+        pricing: task === "purchase" ? priceInputs() : undefined });
       status("Running…");
     } catch (error) {
       if (id !== revision) return;

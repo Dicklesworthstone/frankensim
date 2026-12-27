@@ -45,9 +45,11 @@
 
   ;; Liner-to-skin insulated wall path and outer-skin ambient loss.
   (interface "wall_insulation" :kind thermal-contact :a "cabinet_liner" :b "outer_skin"
+    :accept-substitute "the fixture represents the insulation between the cabinet panels"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.72m^2 :normal-pressure 1000000Pa)
   (interface "skin_ambient_loss" :kind thermal-contact :a "outer_skin" :b "room_air"
+    :accept-substitute "the fixture represents the air film on the outside of the cabinet"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 1.20m^2 :normal-pressure 1000000Pa)
 

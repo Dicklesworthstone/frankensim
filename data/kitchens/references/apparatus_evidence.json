@@ -1,0 +1,121 @@
+{
+  "scope": "Apparatus readings for the kitchen reference IDs below. Page numbers count from the PDF cover. Protocol dimensions and catalog options are separate from observations of the tested units.",
+  "use": "Evidence only. No model input, partition, receipt or grade changes. Null means the cited sources do not establish the quantity.",
+  "cabinet_decision": "EV-210 before regrading. Both dry tests disable humidity heating. Installation is required by the 12 ft3 operating manual, but the reports do not document pan placement, retained water or assembly mass. Neither cabinet has enough evidence to assign a passive capacity or a base loss path. Keep the dry model and its grade exclusions unchanged.",
+  "references": {
+    "f2140-electric-cabinet-2192w-12ft3": {
+      "report": "501322051.00-R0",
+      "pdf_sha256": "5ec868ad09008a6844db79ca4e3ea4f3d440bd0ac9d0b09142a2fa66e9bdaafb",
+      "report_pages": {
+        "4": "Exterior 27.75 x 32.25 x 43.75 in, interior 25 x 27.75 x 30.5 in (W x D x H).",
+        "5": "Minimum water capacity 3.4 US gal. Dry and moist idle consumption 0.0 and 0.2 US gal/h respectively.",
+        "6": "No deviations listed.",
+        "8": "Separate air and immersion elements with independent controls, fan, removable stainless reservoir. Insulated bottom and door, 20 gauge exterior, 22 gauge interior. Overall height includes casters. Total 2192 W at 120 V. The 1692 W configuration uses the optional 1500 W element."
+      },
+      "parts_list": {
+        "pdf_sha256": "c607705d489f4c8122d6a398bf7d7564682f567235b8b5d6164cc86cdc78a399",
+        "2, 4": "2019-11-06 assembly drawing and parts table. Items 7 and 22 are 120 V, 2000 W each, above the ceiling and over the lower water pan respectively. Item 17 is a 20 x 12 x 4 in stainless pan. Item 25 is its cover."
+      },
+      "manual": {
+        "pdf_sha256": "27a3c33e9252526d00e39d43067305ae3153d903f4f452040c251fa16855918a",
+        "3": "Requires the water pan to be installed during operation.",
+        "8": "Fill instructions depend on holding time, start-up and desired humidity. No specific lab dry-mode instruction."
+      },
+      "dry_test_water_kg": null,
+      "base_assembly_mass_kg": null,
+      "limit": "The total rating does not establish heater duty. Keep water capacity separate from initial fill. Zero reported consumption is consistent with more than one fill state. The 13.25 in height difference includes hardware outside the cavity."
+    },
+    "f2140-electric-cabinet-1650w-22ft3": {
+      "report": "501322028.00-R0",
+      "pdf_sha256": "b3df4486afe0cc9ae9875187ef9eec9cfbe06dbd37ff85367a30f071385d9839",
+      "report_pages": {
+        "4": "Exterior 32.8 x 33.5 x 69.5 in, interior 24 x 26.5 x 60 in (W x D x H).",
+        "5": "Minimum water capacity 0.5 US gal. Dry and moist idle consumption 0.0 and 0.2 US gal/h respectively.",
+        "6": "No deviations listed.",
+        "8": "Independently controlled air and humidity heaters, blower and removable 12 x 20 in stainless pan. Insulated bottom, 20 gauge exterior, 22 gauge interior. Total 1650 W at 120 V."
+      },
+      "manual": {
+        "pdf_sha256": "e987d61b30d235f28fd6a7a1c76b934455ecc822ee29f7eca2fd1699b82d2325",
+        "5-6, 8": "The removable water pan sits inside a separate dry heat basin. The instruction to keep the basin dry says nothing about water in the pan during testing.",
+        "9": "Two heating elements with separate controls for air temperature and moisture."
+      },
+      "specification": {
+        "pdf_sha256": "0155db938136f483d3408bd957ebb31a0e71d81442f7d159e06951bd6fb843e8",
+        "2": "The 120 V standard configuration draws 1650 W total. The 1750 W air element belongs to a different power option. The 12-pair cabinet lists 29.75 in width and 375 lb shipping weight. Neither is an installed wall measurement."
+      },
+      "element_ratings_w": null,
+      "dry_test_water_kg": null,
+      "base_assembly_mass_kg": null,
+      "limit": "The dry idle rate gives no initial inventory or pan placement. Exterior dimensions alone do not isolate the jacket, bumper or base."
+    },
+    "f1275-electric-griddle-11kw-36in": {
+      "report": "501311437-R0",
+      "pdf_sha256": "e49a45c498054df16f947c501737b347b758de65540e0254ec5e7d95ff2f09a9",
+      "report_pages": {
+        "6-8": "F1275-03 heavy load, 24 patties per load. Light-load tests excluded. No reported patty dimensions or contact coefficient.",
+        "11": "Chromium finish on a 3/4 in steel plate."
+      },
+      "protocol": {
+        "source": "ASTM F1275-03 (reapproved 2008), p. 3, section 7.1",
+        "patty_mass_lb": 0.25,
+        "nominal_diameter_in": 5,
+        "thickness_in": 0.375
+      },
+      "contact": {
+        "source": "CIGR Ejournal, 2007, pp. 3 and 7, sections 2.2 and 4.2",
+        "coefficient_w_m2_k": 300,
+        "basis": "The kitchen card uses a fit to surface temperatures in single-sided frying with one turn at 180 and 200 C. The study used 130 g patties with 6% fat, 90 mm diameter and 20 mm thickness. It describes freezing after cooking for analysis. A frozen start is unverified.",
+        "excluded_evidence": [
+          "Food Science and Technology Research, 2000, pp. 130-135, assumes 900 W/(m2 K) for double-sided cooking under pressure.",
+          "LWT, 2002, measured frozen patties in a clamshell grill with two heated surfaces.",
+          "Journal of Food Engineering, 2019, pp. 165-166, used turkey starting at 20 C."
+        ]
+      },
+      "limit": "The grade fixture uses 4.75 in from US patent 4,521,435 and derives thickness from mass and density. The nominal 5 in circle has 10.8% more area. At fixed mass and density the derived thickness falls by 9.75%. The protocol gives no measured footprint on the hot plate."
+    },
+    "f1361-electric-fryer-17kw-50lb": {
+      "report": "501311541-R0",
+      "pdf_sha256": "f6a8c36b283ccb85e9324d2cac67c61122dd907e4da1a4b25c28b4eb9e15983d",
+      "report_pages": {
+        "4": "Fry vat 14 x 18 x 7.5 in.",
+        "6-8": "F1361-07 heavy loads only, 3 lb per load. The initial 0 F temperature belongs to the fries. The input-rate test used oil.",
+        "10": "Standard equipment includes twin baskets with coated handles. The sheet also lists optional accessories."
+      },
+      "protocol": "ASTM F1361-07 (reapproved 2013), p. 3, section 6.7 calls for six manufacturer-supplied baskets of nominal size 6 3/8 x 12 x 5 3/8 in.",
+      "basket_mass_kg": null,
+      "basket_drop_temperature_c": null,
+      "limit": "The catalog dimensions and shipping mass of a replacement basket cannot establish immersed metal mass. Ambient and food temperatures do not establish basket temperature at immersion."
+    },
+    "f2861-electric-combi-22kw-12-pan": {
+      "report": "501322027.00-R0",
+      "pdf_sha256": "0ee9ef23489040490bed8a83786da7ef439f6e0386d070b1e0e5594fc436b6a5",
+      "report_pages": {
+        "6": "Steam preheat at 206 V used 1.61 kWh in 5.42 min.",
+        "9": "No deviations listed.",
+        "13": "At 208/240 V the sheet lists 18 kW for the steam generator, 21.6 kW for convection and 22.4 kW total."
+      },
+      "interpretation": "Mean steam preheat input is 17.82 kW. Scaling resistive branches from 208 V by (206/208)^2 gives 17.66 kW for steam and 21.19 kW for convection. Generator operation with auxiliary loads is consistent with the total. The report has no branch trace to distinguish it from a mix of heater duties.",
+      "convection_duty_during_steam": null
+    },
+    "f1521-induction-hob-2p6kw": {
+      "report": "501325013.12-R0",
+      "pdf_sha256": "d64601d00e50a5de80f1c13586e9f1c614ecc2add2ace31d7b812567f8146a51",
+      "report_pages": {
+        "4": "20 US qt stainless pot, diameter 12.63 in, depth 7.5 in. Pot plus lid 8.46 lb. The 9.75 x 9.75 in dimension describes the tempered glass cook surface.",
+        "10": "The portable range family includes 1800, 2600 and 3500 W versions."
+      },
+      "manual": {
+        "document": "49232A",
+        "pdf_sha256": "1a0e16f99e272a24b9d83c1f0a61495f283944d9747f69e33455380a911ded9a",
+        "8": "Flat magnetic base, minimum diameter 4.75 in and recommended maximum 10.25 in.",
+        "9": "2600 W at 208 or 240 V. The 50/60 Hz specification is for mains power.",
+        "11": "The 2600 W unit uses coil 48865. The 1800 W and 3500 W units list different coils, 48864 and 48866."
+      },
+      "winding_geometry": null,
+      "switching_frequency_hz": null,
+      "magnetic_base_diameter_in": null,
+      "pot_layer_stack": null,
+      "limit": "The vessel diameter need not equal its magnetic footprint. Neither the glass size nor the compatible pan range measures the winding."
+    }
+  }
+}

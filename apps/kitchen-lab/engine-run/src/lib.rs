@@ -42,6 +42,8 @@ mod kitchen_food;
 mod kitchen_heat;
 #[path = "../../../../crates/fs-cli/src/kitchen_ops.rs"]
 mod kitchen_ops;
+#[path = "../../../../crates/fs-cli/src/kitchen_recipe.rs"]
+mod kitchen_recipe;
 #[path = "../../../../crates/fs-cli/src/kitchen_run.rs"]
 mod kitchen_run;
 #[path = "../../../../crates/fs-cli/src/kitchen_rush.rs"]
@@ -50,6 +52,8 @@ mod kitchen_rush;
 mod kitchen_vent;
 #[path = "../../../../crates/fs-cli/src/kitchen_whatif.rs"]
 mod kitchen_whatif;
+#[path = "../../../../crates/fs-cli/src/live.rs"]
+mod live;
 
 use fs_scenario::kitchen::write_canonical_json;
 

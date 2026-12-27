@@ -2674,6 +2674,7 @@ function walkIn(k: WalkInSpec): Builder {
         open: setDoor,
         set: (name, v) => {
           if (name === "door") setDoor(v);
+          else if (name === "curtain") stripJ.forEach((strip) => { strip.visible = v > 0.5; });
           else if (name === "frost") setFrostAll(v);
           else if (name === "cutaway") {
             cut = v > 0.5;

@@ -148,15 +148,39 @@ test("Lab 3 (WASM): Peng-Robinson R-448A glide, R-744 transcritical CO2, Gosney-
     assert.ok(c[92] > 4.5 && c[92] < 7.5, `R-448A zeotropic glide expected ~6 K, got ${c[92]}`);
     assert.ok(c[84] > 200.0, `Gosney-Olama door infiltration expected > 200 W, got ${c[84]}`);
     assert.ok(c[95] > 41.0, `Naive 25x4in load must breach 41 F, got ${c[95]}`);
-    assert.ok(c[103] <= 41.0, `Q32 certified optimizer upper bound must stay <= 41 F, got ${c[103]}`);
-    assert.equal(c[100], 2.0, "Q32 optimizer should choose 2.0 in shallow pans");
 
-    // R-744 (CO2) at 38 C kitchen ambient -> transcritical gas-cooler + vinyl curtain drop
+    // Compare the curtain before changing pan geometry resets the cold rig.
     sim.set_cold_config(25, 4.0, 38.0, 0.55, 0.12, true, 2, 0.0, 0.35, 22.0, 4.5, false, false);
     sim.step_frame(0.5);
     const cCo2 = sim.snapshot();
     assert.equal(cCo2[93], 1.0, "R-744 at 38 C ambient must run transcritical");
     assert.ok(cCo2[84] < c[84] * 0.4, "Vinyl strip curtain must cut Gosney-Olama infiltration > 60%");
+
+    const load = (pans, depth) => {
+      sim.set_cold_config(pans, depth, 29.0, 0.55, 0.12, false, 0, 0, 0, 22.0, 4.5, true, false);
+      return Array.from(sim.walkin_screen());
+    };
+    const shallow = load(6, 2);
+    assert.ok(shallow[5] > 0 && shallow[6] > 0, `observed stages: ${shallow}`);
+    const screen = load(25, 4);
+    assert.equal(screen.length, 20);
+    assert.deepEqual(screen.slice(0, 5), [25, 40, 1490, 7, 12000]);
+    assert.deepEqual(screen.slice(2, 5), screen.slice(12, 15));
+    assert.equal(screen[6], -2, `second stage unfinished at eight hours: ${screen}`);
+    assert.ok(screen[16] > 0, "the separate portion completed stage two");
+    assert.equal(c[103], (screen[17] + screen[18]) / 10);
+    assert.ok(c[103] > 0 && c[103] <= 41.0);
+    assert.equal(c[100], 2.0);
+    assert.deepEqual(Array.from(c.slice(101, 103)), [0, 0]);
+    assert.deepEqual(load(35, 4), []);
+    const refused = sim.snapshot();
+    assert.equal(refused[99], 1);
+    assert.ok(refused[97] < 0 && refused[103] < 0, "previous times and portion must clear");
+    assert.deepEqual(load(6, 2), shallow);
+    // Five shallow pans do not make an integer number of four-inch equivalents.
+    assert.equal(load(5, 2).length, 10, "keep the requested load without rounding it down");
+    assert.ok(sim.snapshot()[103] < 0);
+
   } finally {
     sim.free();
   }

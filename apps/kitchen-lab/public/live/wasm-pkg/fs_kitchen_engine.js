@@ -1,5 +1,3 @@
-/* @ts-self-types="./fs_kitchen_engine.d.ts" */
-
 /**
  * Top-level unified FrankenSim Commercial Kitchen Digital Twin exported to native Rust & WASM.
  */
@@ -278,6 +276,18 @@ export class KitchenTwinSim {
     trigger_knife_cut() {
         wasm.kitchentwinsim_trigger_knife_cut(this.__wbg_ptr);
     }
+    /**
+     * Requested load followed by the optional isolated portion. Each
+     * record contains five query axes, two encoded stages, peak air and
+     * width in tenths F, then peak load in Btu/h. Empty on refusal.
+     * @returns {Float64Array}
+     */
+    walkin_screen() {
+        const ret = wasm.kitchentwinsim_walkin_screen(this.__wbg_ptr);
+        var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
+        wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
+        return v1;
+    }
 }
 if (Symbol.dispose) KitchenTwinSim.prototype[Symbol.dispose] = KitchenTwinSim.prototype.free;
 
@@ -312,7 +322,8 @@ export class StudioKitchenKernel {
         }
     }
     /**
-     * Return the current 56-field flat `Float64Array` telemetry vector.
+     * Return the current telemetry. Schema 3 appends four walk-in inputs
+     * to the original 56 fields. The evaluated pan count remains at 45.
      * @returns {Float64Array}
      */
     evaluate_snapshot() {
@@ -340,6 +351,9 @@ export class StudioKitchenKernel {
      */
     evaluate_whatif(fuel_induction, burner_firing_frac, hood_cfm, mua_crossdraft_pct, ambient_c, barometric_pressure_pa, ambient_rh, walkin_door_duty_frac, walkin_hot_pans, pan_depth_in, walkin_staggered, rush_orders_per_hr) {
         const ret = wasm.studiokitchenkernel_evaluate_whatif(this.__wbg_ptr, fuel_induction, burner_firing_frac, hood_cfm, mua_crossdraft_pct, ambient_c, barometric_pressure_pa, ambient_rh, walkin_door_duty_frac, walkin_hot_pans, pan_depth_in, walkin_staggered, rush_orders_per_hr);
+        if (ret[3]) {
+            throw takeFromExternrefTable0(ret[2]);
+        }
         var v1 = getArrayF64FromWasm0(ret[0], ret[1]).slice();
         wasm.__wbindgen_free(ret[0], ret[1] * 8, 8);
         return v1;
@@ -416,7 +430,10 @@ export class StudioKitchenKernel {
      * @param {number} other_elec_rated_kw
      */
     set_kitchen_spec(exemplar_code, floor_area_m2, ceiling_height_m, hood_bottom_clearance_m, design_exhaust_cfm, total_hot_rated_kw, swappable_hot_rated_kw, cold_rated_kw, other_elec_rated_kw) {
-        wasm.studiokitchenkernel_set_kitchen_spec(this.__wbg_ptr, exemplar_code, floor_area_m2, ceiling_height_m, hood_bottom_clearance_m, design_exhaust_cfm, total_hot_rated_kw, swappable_hot_rated_kw, cold_rated_kw, other_elec_rated_kw);
+        const ret = wasm.studiokitchenkernel_set_kitchen_spec(this.__wbg_ptr, exemplar_code, floor_area_m2, ceiling_height_m, hood_bottom_clearance_m, design_exhaust_cfm, total_hot_rated_kw, swappable_hot_rated_kw, cold_rated_kw, other_elec_rated_kw);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * Push canonical ParamBus operating parameters into the live WASM kernel.
@@ -434,7 +451,10 @@ export class StudioKitchenKernel {
      * @param {number} rush_orders_per_hr
      */
     set_params(fuel_induction, burner_firing_frac, hood_cfm, mua_crossdraft_pct, ambient_c, barometric_pressure_pa, ambient_rh, walkin_door_duty_frac, walkin_hot_pans, pan_depth_in, walkin_staggered, rush_orders_per_hr) {
-        wasm.studiokitchenkernel_set_params(this.__wbg_ptr, fuel_induction, burner_firing_frac, hood_cfm, mua_crossdraft_pct, ambient_c, barometric_pressure_pa, ambient_rh, walkin_door_duty_frac, walkin_hot_pans, pan_depth_in, walkin_staggered, rush_orders_per_hr);
+        const ret = wasm.studiokitchenkernel_set_params(this.__wbg_ptr, fuel_induction, burner_firing_frac, hood_cfm, mua_crossdraft_pct, ambient_c, barometric_pressure_pa, ambient_rh, walkin_door_duty_frac, walkin_hot_pans, pan_depth_in, walkin_staggered, rush_orders_per_hr);
+        if (ret[1]) {
+            throw takeFromExternrefTable0(ret[0]);
+        }
     }
     /**
      * Canonical `fs-blake3` 64-character hex digest of the active coupled physics state.
@@ -476,6 +496,15 @@ function __wbg_get_imports() {
         __proto__: null,
         __wbg___wbindgen_throw_5d9e815e6fdf150f: function(arg0, arg1) {
             throw new Error(getStringFromWasm0(arg0, arg1));
+        },
+        __wbg_now_d1fb6650485d7f3e: function() {
+            const ret = Date.now();
+            return ret;
+        },
+        __wbindgen_generic_0000000000000001: function(arg0, arg1) {
+            // Cast intrinsic for `Ref(String) -> Externref`.
+            const ret = getStringFromWasm0(arg0, arg1);
+            return ret;
         },
         __wbindgen_init_externref_table: function() {
             const table = wasm.__wbindgen_externrefs;
@@ -573,6 +602,12 @@ function passStringToWasm0(arg, malloc, realloc) {
 
     WASM_VECTOR_LEN = offset;
     return ptr;
+}
+
+function takeFromExternrefTable0(idx) {
+    const value = wasm.__wbindgen_externrefs.get(idx);
+    wasm.__externref_table_dealloc(idx);
+    return value;
 }
 
 let cachedTextDecoder = new TextDecoder('utf-8', { ignoreBOM: true, fatal: true });

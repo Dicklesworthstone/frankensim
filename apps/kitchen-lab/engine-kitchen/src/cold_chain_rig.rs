@@ -16,8 +16,8 @@
 //!   Stage-1 (`135->70°F <= 120 min`) & Stage-2 (`70->41°F <= 240 min`) cooling compliance;
 //! - `fs_surrogate::walkin_spread`: real 5D Q32 pure-`i128` rectilinear conformal surrogate
 //!   pack (`compile_walkin_stage1_pack`, `assess_walkin_wave`, `optimize_walkin_cooling_spread`,
-//!   `fldt_linear_6hr_stub`) comparing FLDT's 6-hour blind spot against certified conformal
-//!   upper bounds + one-click T-1/T-0 cooling-spread wave optimizer;
+//!   `fldt_linear_6hr_stub`) comparing FLDT's 6-hour average against a single-load
+//!   estimate and a possible change in portion size;
 //! - `fs_porous::kinetics::{gordon_taylor_tg_k, crust_crispness_margin_k}` +
 //!   `fs_multiphase::CondensationModelV1` for the Insulated Food Carrier crispness vs 135°F hold;
 //! - `fs_eproc::BettingEProcess`: anytime-valid walk-in 41°F excursion & fouling monitor.
@@ -41,7 +41,7 @@ use fs_ports::component::RefrigerantSpecies;
 use fs_qty::{Pressure, Temperature};
 use fs_surrogate::quantized::FldtSurrogatePackV1;
 use fs_surrogate::walkin_spread::{
-    WalkInSpreadReport, assess_walkin_wave, compile_walkin_stage1_pack, fldt_linear_6hr_stub,
+    WalkInPortion, WalkInWaveAssessment, assess_walkin_wave, compile_walkin_stage1_pack, fldt_linear_6hr_stub,
     optimize_walkin_cooling_spread,
 };
 
@@ -50,7 +50,7 @@ use crate::matdb_packs::library;
 pub const PAN_CELLS: usize = 6;
 const BTU_HR_PER_W: f64 = 3.412_141_633;
 
-/// Cached certified 5D Q32 pure-`i128` rectilinear walk-in surrogate pack compiled once
+/// Cached 5D Q32 pure-`i128` rectilinear walk-in surrogate pack compiled once
 /// from the real conservation-law oracle (`1,152` grid nodes + `128` Philox i.i.d. calibration draws).
 static WALKIN_SURROGATE_PACK: OnceLock<FldtSurrogatePackV1> = OnceLock::new();
 
@@ -183,23 +183,11 @@ pub struct ColdChainTelemetry {
     pub is_supercritical_co2: bool,
     pub compressor_power_w: f64,
     pub pr_first_law_defect: f64,
-    // Q32 certified conformal surrogate + FLDT blind spot + T-1/T-0 optimizer
+    // Estimates for one isolated load in the reference room.
     pub fldt_stub_avg_btu_hr: f64,
     pub fldt_stub_reported_safe: bool,
-    pub surrogate_peak_air_f: f64,
-    pub surrogate_peak_air_hw_f: f64,
-    pub surrogate_stage1_min: f64,
-    pub surrogate_stage1_hw_min: f64,
-    pub surrogate_stage2_min: f64,
-    pub surrogate_peak_load_btu_hr: f64,
-    pub surrogate_out_of_domain: bool,
-    pub surrogate_fda_compliant: bool,
-    pub opt_pan_depth_in: f64,
-    pub opt_t1_waves: u32,
-    pub opt_t0_waves: u32,
-    pub opt_max_pans_wave: u32,
-    pub opt_entry_temp_f: f64,
-    pub opt_peak_air_ub_f: f64,
+    pub requested: Option<WalkInWaveAssessment>,
+    pub portion: Option<WalkInPortion>,
     // Insulated carrier crispness (Gordon-Taylor Tg + Colburn-Hougen condensation)
     pub carrier_food_c: f64,
     pub carrier_headspace_rh: f64,
@@ -230,7 +218,6 @@ pub struct ColdChainRig {
     carrier_crust_w: f64,
     carrier_time_s: f64,
     eproc: BettingEProcess,
-    last_opt: Option<WalkInSpreadReport>,
     pub last: ColdChainTelemetry,
 }
 
@@ -252,7 +239,6 @@ impl ColdChainRig {
             carrier_crust_w: 0.055, // Fresh crispy fried crust (~5.5% moisture -> Tg > 90 C)
             carrier_time_s: 0.0,
             eproc: BettingEProcess::new(0.20),
-            last_opt: None,
             last: ColdChainTelemetry {
                 time_s: 0.0,
                 box_air_c: 2.5,
@@ -281,20 +267,8 @@ impl ColdChainRig {
                 pr_first_law_defect: 0.0,
                 fldt_stub_avg_btu_hr: 11_300.0,
                 fldt_stub_reported_safe: true,
-                surrogate_peak_air_f: 51.0,
-                surrogate_peak_air_hw_f: 1.4,
-                surrogate_stage1_min: 148.0,
-                surrogate_stage1_hw_min: 6.0,
-                surrogate_stage2_min: 220.0,
-                surrogate_peak_load_btu_hr: 17_700.0,
-                surrogate_out_of_domain: false,
-                surrogate_fda_compliant: false,
-                opt_pan_depth_in: 2.0,
-                opt_t1_waves: 2,
-                opt_t0_waves: 2,
-                opt_max_pans_wave: 13,
-                opt_entry_temp_f: 130.0,
-                opt_peak_air_ub_f: 39.8,
+                requested: None,
+                portion: None,
                 carrier_food_c: 84.0,
                 carrier_headspace_rh: 0.42,
                 carrier_crust_moisture_w: 0.055,
@@ -361,8 +335,12 @@ impl ColdChainRig {
         *self = Self::new(self.config.clone());
     }
 
-    /// Run the real pure-`i128` Q32 conformal walk-in surrogate + T-1/T-0 cooling-spread optimizer.
+    /// The Lab replays the reference room on a fixed scenario date.
     pub fn refresh_surrogate_and_optimizer(&mut self) {
+        self.screen_at("2026-11-24T12:00:00Z");
+    }
+
+    pub(crate) fn screen_at(&mut self, as_of: &str) {
         let pack = walkin_surrogate_pack();
         let n_pans = i64::from(self.config.pan_count);
         let depth_tenths = (self.config.pan_depth_in * 10.0).round() as i64;
@@ -375,45 +353,25 @@ impl ColdChainRig {
         self.last.fldt_stub_reported_safe = stub.reported_safe;
 
         let query = [n_pans, depth_tenths, entry_df, door_min_hr, evap_btu_hr];
-        match assess_walkin_wave(pack, query, Some("2026-11-24T12:00:00Z")) {
-            Ok(a) => {
-                self.last.surrogate_out_of_domain = false;
-                self.last.surrogate_peak_air_f = a.outputs[0] as f64 * 0.1;
-                self.last.surrogate_peak_air_hw_f = a.half_widths[0] as f64 * 0.1;
-                self.last.surrogate_stage1_min = a.outputs[1] as f64;
-                self.last.surrogate_stage1_hw_min = a.half_widths[1] as f64;
-                self.last.surrogate_stage2_min = a.outputs[2] as f64;
-                self.last.surrogate_peak_load_btu_hr = a.outputs[3] as f64;
-                self.last.surrogate_fda_compliant = a.conformal_fda_compliant;
-            }
-            Err(_) => {
-                // Out of certified 5D box -> explicit conformal OOD escalation!
-                self.last.surrogate_out_of_domain = true;
-                self.last.surrogate_fda_compliant = false;
-            }
+        self.last.requested = assess_walkin_wave(pack, query, Some(as_of)).ok();
+        self.last.portion = None;
+        // Never round a load down or move an out-of-domain input onto the
+        // boundary. The portion search takes whole four-inch equivalents.
+        if self.last.requested.is_none() {
+            return;
         }
-
-        let pans_4in_equiv = ((self.config.pan_count as f64 * self.config.pan_depth_in / 4.0)
-            .round() as i64)
-            .clamp(1, 30);
-        if let Ok(rep) = optimize_walkin_cooling_spread(
+        let volume = n_pans * depth_tenths;
+        if volume % 40 != 0 {
+            return;
+        }
+        self.last.portion = optimize_walkin_cooling_spread(
             pack,
-            pans_4in_equiv,
+            volume / 40,
             entry_df,
-            door_min_hr.clamp(2, 18),
+            door_min_hr,
             evap_btu_hr,
-            Some("2026-11-24T12:00:00Z"),
-        ) {
-            if let Some(ref opt) = rep.optimized {
-                self.last.opt_pan_depth_in = opt.pan_depth_tenths_in as f64 * 0.1;
-                self.last.opt_t1_waves = opt.t1_waves as u32;
-                self.last.opt_t0_waves = opt.t0_waves as u32;
-                self.last.opt_max_pans_wave = opt.max_pans_per_wave as u32;
-                self.last.opt_entry_temp_f = opt.entry_temp_decidegf as f64 * 0.1;
-                self.last.opt_peak_air_ub_f = opt.worst_wave.upper_bounds[0] as f64 * 0.1;
-            }
-            self.last_opt = Some(rep);
-        }
+            Some(as_of),
+        ).ok().and_then(|report| report.candidate);
     }
 
     /// Advance Walk-In (PR-EOS + Gosney-Olama + 6-cell Porous Hotel Pan) and Insulated Carrier by `dt_s`.
@@ -538,29 +496,49 @@ impl ColdChainRig {
                 q_rad_w_m2: 0.0,
             },
         };
-        let (single_pan_load_w, mass_def, enth_def) =
+        let (single_pan_sensible_w, single_pan_latent_w, mass_def, enth_def) =
             match self.pan_solver.advance_step(&self.pan_state, dt, bc_pan, None, cx) {
                 Ok((next, rec)) => {
                     self.pan_state = next;
-                    // Both top and bottom faces of the hotel pan reject heat (2 * half-slab outer face)
-                    let q_out_w = (-(rec.outer_heat_in_j + rec.boundary_stream_enthalpy_in_j) / dt)
-                        .max(0.0)
-                        * 2.0;
+                    // Both top and bottom faces of the GN 1/1 hotel pan reject sensible convective
+                    // heat (`-rec.outer_heat_in_j * 2.0`), while only the open top face (1x)
+                    // evaporates moisture through the air-food interface (the solid stainless-steel
+                    // pan bottom is vapor-impermeable).
+                    // (`rec.boundary_stream_enthalpy_in_j` uses the JANAF formation datum where
+                    // h_vapor ≈ -13.42 MJ/kg, so we compute latent+sensible vapor enthalpy relative
+                    // to liquid water at walk-in box air temperature.)
+                    let q_sens_w = (-rec.outer_heat_in_j / dt).max(0.0) * 2.0;
+                    let m_evap_kg = (-rec.boundary_mass_in_kg).max(0.0);
+                    let h_vap_to_box_liq = (self
+                        .pan_solver
+                        .vapor_enthalpy_janaf_j_kg(rec.outer_surface_temp_k)
+                        - self.pan_solver.water_enthalpy_janaf_j_kg(self.box_air_k))
+                    .max(0.0);
+                    let q_lat_w = (m_evap_kg * h_vap_to_box_liq / dt).max(0.0);
                     (
-                        q_out_w,
+                        q_sens_w,
+                        q_lat_w,
                         rec.mass_conservation_defect,
                         rec.enthalpy_conservation_defect,
                     )
                 }
-                Err(_) => (0.0, 0.0, 0.0),
+                Err(_) => (0.0, 0.0, 0.0, 0.0),
             };
-        let total_pan_load_w = single_pan_load_w * f64::from(self.config.pan_count);
+        let pan_n = f64::from(self.config.pan_count);
+        let total_pan_sensible_w = single_pan_sensible_w * pan_n;
+        let total_pan_latent_w = single_pan_latent_w * pan_n;
+        let total_pan_load_w = total_pan_sensible_w + total_pan_latent_w;
 
-        // Box wall conduction + fan motor + lights (~420 W baseline + UA_wall * (T_amb - T_box))
-        let q_wall_misc_w = 280.0 + 18.0 * (t_amb_k - self.box_air_k).max(0.0);
-        // Walk-in air + shelving + chilled-inventory thermal capacitance (~145 kJ/K)
+        // Box wall conduction + fan motor + lights (~280 W baseline + UA_wall * (T_amb - T_box))
+        let q_wall_misc_w = 280.0 + 18.0 * (t_amb_k - self.box_air_k);
+        // Walk-in air + shelving + chilled-inventory thermal capacitance (~145 kJ/K).
+        // Evaporator latent removal is bounded by coil mass-transfer (minimum SHR ~ 0.60):
+        // excess vapor from steaming pans adds coil frost/humidity rather than heating dry-bulb air.
+        let q_coil_latent_w = (q_infil_lat_w + total_pan_latent_w).min(0.40 * q_evap_delivered_w);
+        let q_evap_sensible_w = (q_evap_delivered_w - q_coil_latent_w).max(0.0);
         let c_box_j_k = 145_000.0;
-        let q_net_box_w = total_pan_load_w + q_infil_w + q_wall_misc_w - q_evap_delivered_w;
+        let q_net_box_w =
+            total_pan_sensible_w + q_infil_sens_w + q_wall_misc_w - q_evap_sensible_w;
         self.box_air_k = (self.box_air_k + (q_net_box_w / c_box_j_k) * dt).clamp(268.0, 315.0);
         if self.box_air_k > self.peak_box_air_k {
             self.peak_box_air_k = self.box_air_k;

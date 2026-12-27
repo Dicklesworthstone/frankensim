@@ -702,6 +702,47 @@ class KitchenExplorerBuildAndPublishTests(unittest.TestCase):
             self.assertIsNone(comp["clip_path"])
             self.assertIn("withheld_reason", comp)
 
+    def test_run_download_preserves_the_selected_request_or_refuses_to_publish(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            source = root / "source"
+            request = Path("crates/fs-cli/tests/kitchen_wasm_parity/commissary_fried_3200.request.json")
+            original = builder.SourceReader(REPO_ROOT, "HEAD", None).read_bytes(str(request))
+            self.assertIsNotNone(original)
+            (source / request.parent).mkdir(parents=True)
+            (source / request).write_bytes(original)
+            appliance = Path("data/kitchens/appliances/wave1/kx_lamp_01_heatlamp.fsim.json")
+            layout = builder.SourceReader(REPO_ROOT, "HEAD", None).read_bytes(str(appliance))
+            self.assertIsNotNone(layout)
+            (source / appliance.parent).mkdir(parents=True)
+            (source / appliance).write_bytes(layout)
+            built = root / "built"
+            builder.build_site(builder.SourceReader(REPO_ROOT, None, source), built)
+            staged = root / "staged"
+            policy = publisher.load_private_patterns(None, ["Private Kitchen"])
+            publisher.stage_and_audit(APP_DIR, built, staged, policy)
+            families = staged / "data/families"
+            fryer = json.loads((families / "commercial-deep-fryers.json").read_text())
+            self.assertEqual(fryer["example"]["filename"], request.name)
+            self.assertFalse(fryer["example"].get("layout_only"))
+            lamp = json.loads((families / "overhead-ir-heat-lamps.json").read_text())
+            self.assertEqual(lamp["example"], {"filename": appliance.name, "layout_only": True})
+            self.assertEqual((staged / "data/examples" / appliance.name).read_bytes(), layout)
+            self.assertNotIn("example", json.loads((families / "gas-ranges-and-woks.json").read_text()))
+            self.assertEqual((staged / "data/examples" / request.name).read_bytes(), original)
+
+            for bad in (b"[", b"[]", b'{"schema":"frankensim.kitchen_run.v1"}'):
+                (source / request).write_bytes(bad)
+                with self.assertRaisesRegex(RuntimeError, "commissary_fried_3200"):
+                    builder.build_site(builder.SourceReader(REPO_ROOT, None, source), root / "invalid")
+
+            # Reformatting or redacting an input could change its identity or its behavior.
+            for key, value in [("private_notes", "internal"), ("label", "Private Kitchen")]:
+                changed = {**json.loads(original), key: value}
+                (built / "examples" / request.name).write_text(json.dumps(changed).replace("Private", r"\u0050rivate"))
+                with self.assertRaisesRegex(publisher.RedactionViolationError, request.name):
+                    publisher.stage_and_audit(APP_DIR, built, root / key, policy)
+
     def test_publish_hard_fails_on_private_client_name_and_local_path_leaks(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)

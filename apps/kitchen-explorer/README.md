@@ -3,6 +3,17 @@
 Public, zero-dependency static verification dashboard for all 19 commercial kitchen
 appliance and process families plus coupled full-kitchen shift benchmarks.
 
+On **Limits & Status**, choose **Download kitchen input (JSON)**. Drop the
+file in the [local Kitchen Lab](../kitchen-lab/README.md) request panel
+or run the command shown on the page in the download folder.
+Eight families have scheduled operating days. The other eleven use appliance
+assemblies for checking layout, connected loads and fixture directions. They
+have no operating schedule or cooking result. For the fryer example, use
+`frankensim kitchen-run commissary_fried_3200.request.json results`.
+Open `results/kitchen_run.json` to see energy use. **Download family data**
+provides the evidence behind the tabs. The example has its own operating
+schedule and rates, and does not reproduce the grading experiment.
+
 ## Regulatory Scope (Non-Waivable)
 
 > **PreOperationalDesignScreen / NoRegulatoryCertification**

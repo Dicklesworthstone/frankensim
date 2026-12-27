@@ -194,6 +194,20 @@ function renderStatusTab(doc) {
       h('p', null, st.limits_summary || 'No status summary available.'),
       st.reference_protocol ? h('p.small.muted', null, `Reference protocol: ${st.reference_protocol}`) : null,
       st.blocked ? h('div.note.warn', null, h('strong', null, 'Blocked: '), st.blocked) : null,
+      doc.example && h('section.run-example', null,
+        h('h3', null, doc.example.layout_only ? 'Check an appliance layout' : 'Run an example kitchen'),
+        h('p', null, doc.example.layout_only
+          ? 'Check the room, fixtures and connected loads. This file has no operating schedule. It gives no estimate of daily energy or cooking results.'
+          : doc.example.description + '. Edit the schedule and rates to try your own day. Grades apply only to the measured tests.'),
+        h('a.btn.primary', {
+          download: doc.example.filename,
+          href: DATA + 'examples/' + encodeURIComponent(doc.example.filename),
+        }, 'Download kitchen input (JSON)'),
+        h('p', null, 'Open this file in the Kitchen Lab request panel or run this command in the download folder.'),
+        h('code', null, `frankensim kitchen-run ${doc.example.filename} results`),
+        h('p', null, 'Open ', h('code', null, 'results/kitchen_run.json'),
+          doc.example.layout_only ? ' to check the connected load and assumed fixture directions.' : ' for the energy breakdown.')
+      ),
       limits.length
         ? h('div', null, h('h4', null, 'Explicit validity & model-form limits'), h('ul', null, limits.map((x) => h('li', null, x))))
         : null,

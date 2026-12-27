@@ -199,7 +199,9 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
         arch.includes("WALKIN") ||
         arch.includes("REACHIN") ||
         arch.includes("BLAST") ||
-        arch.includes("ICE") ||
+        arch.includes("ICEMACHINE") ||
+        arch.includes("MAKELINE-COLD") ||
+        arch.includes("UNDERCOUNTER") ||
         arch.includes("FREEZER") ||
         arch.includes("REFRIG");
       const isHood = arch.includes("HOOD") || arch.includes("CANOPY") || arch.includes("VENT");
@@ -266,6 +268,7 @@ export async function loadCanonicalExemplarAsset(slug, basePrefix = "./kitchen-a
         fixtureId: repFx?.fixture_id,
         archetypeId: repFx?.archetype_id,
         fixtureByInstance,
+        mixedFixtures: fixtureByInstance.some((fx) => fx !== repFx),
         canonicalAsset: true,
       };
       instancedContainer.add(inst);

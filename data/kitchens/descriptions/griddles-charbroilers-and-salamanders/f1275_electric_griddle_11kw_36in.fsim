@@ -35,6 +35,7 @@
 
   ;; Top cooking surface convective/ambient interface (`z_max`, 1.0 ft^2 = 0.0929 m^2).
   (interface "top_surface_loss" :kind thermal-contact :a "plate" :face-a "z_max" :b "room_air"
+    :accept-substitute "the fixture represents the air film over the griddle"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.0929m^2 :normal-pressure 1000000Pa)
 

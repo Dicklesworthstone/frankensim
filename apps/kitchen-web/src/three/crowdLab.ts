@@ -7,7 +7,7 @@
  * crew's pans an hour against what the same crew would turn out if nobody were ever in anybody's way.
  */
 import * as THREE from "three";
-import { bindCanvasResize, clipFitter, createScrollSafeOrbit, createStudioRenderer, observeInView, shaderGate } from "./kit";
+import { bindCanvasResize, clipFitter, createScrollSafeOrbit, observeInView, shaderGate, viewGl } from "./kit";
 import { makeTool, type ToolKind } from "./heroKitchen";
 import { buildFixture, type Model, type Piece as FixturePiece } from "./models/all";
 import { Routine, makeStaff, type RoutineStep, type Staff, type WorkKind } from "./models/people";
@@ -54,16 +54,14 @@ export function mountCrowdLab(root: HTMLElement): void {
   const stageEl = root.querySelector<HTMLElement>("[data-crowd-stage]");
   const canvas = root.querySelector<HTMLCanvasElement>("[data-crowd-canvas]");
   if (!stageEl || !canvas) return;
-  const maybeRenderer = createStudioRenderer(canvas, false);
-  if (!maybeRenderer) return;
-  const renderer = maybeRenderer;
-  renderer.toneMappingExposure = 1.0;
+  const renderer = viewGl(canvas, { alpha: false, exposure: 1.0 });
+  if (!renderer) stageEl.hidden = true;
   const phone = window.matchMedia("(max-width: 720px)").matches;
 
   const scene = new THREE.Scene();
   scene.background = backdrop();
   scene.fog = new THREE.Fog(0x151510, 12, 24);
-  scene.environment = studioEnvironment(renderer);
+  if (renderer) scene.environment = studioEnvironment(renderer);
   scene.environmentIntensity = 0.6;
   const lights = studioLights(scene, new THREE.Vector3(0, 0.9, 2.2), 7.5, phone ? 1024 : 2048);
   lights.key.position.set(-2.0, 8.0, 7.0);
@@ -81,7 +79,7 @@ export function mountCrowdLab(root: HTMLElement): void {
 
   // Every piece once; the island's tables move with the layout.
   const models: (Model | null)[] = K0.pieces.map((p) => {
-    if (!p.id) return null;
+    if (!renderer || !p.id) return null;
     const m = buildFixture(p.id, ext(p), 2);
     poseFixture(m.group, p);
     scene.add(m.group);
@@ -100,9 +98,11 @@ export function mountCrowdLab(root: HTMLElement): void {
       f.setFlow(2, lit[i] ? 0.55 : 0);
     });
   }
-  const hood = buildFixture(HOOD.id, HOOD, 1);
-  hood.group.position.set(-HOOD.w / 2, HOOD_Y, HOOD.d);
-  scene.add(hood.group);
+  if (renderer) {
+    const hood = buildFixture(HOOD.id, HOOD, 1);
+    hood.group.position.set(-HOOD.w / 2, HOOD_Y, HOOD.d);
+    scene.add(hood.group);
+  }
 
   /*
    * Whoever stands waiting: a ring on the floor round their feet and a pause badge over their head (the badge shows
@@ -181,7 +181,7 @@ export function mountCrowdLab(root: HTMLElement): void {
       badge.visible = false;
       scene.add(ring, badge);
       marks.push({ ring, badge });
-      void st.ready.then(() => void gate.refresh(scene));
+      void st.ready.then(() => void gate?.refresh(scene));
     }
     return staff[i]!;
   }
@@ -242,8 +242,8 @@ export function mountCrowdLab(root: HTMLElement): void {
     controls.target.copy(TARGET);
     controls.update();
   };
-  const gate = shaderGate(renderer, camera);
-  bindCanvasResize(stageEl, renderer, camera, gate);
+  const gate = renderer && shaderGate(renderer, camera);
+  if (renderer && gate) bindCanvasResize(stageEl, renderer, camera, gate);
 
   /* The page. */
   const q = <T extends Element = HTMLElement>(sel: string) => root.querySelector<T>(sel);
@@ -306,7 +306,7 @@ export function mountCrowdLab(root: HTMLElement): void {
   const atVec = (a: [number, number, number]) => new THREE.Vector3(a[0], a[1], a[2]);
   function play(): void {
     const set = runOf(key, crew, false);
-    if (!set || set === playing) return;
+    if (!renderer || !set || set === playing) return;
     playing = set;
     const run = set.shown;
     plays = run.cooks.map((day, i) => {
@@ -555,6 +555,7 @@ export function mountCrowdLab(root: HTMLElement): void {
   }
   /** Before a run is in: the crew standing at their prep places. */
   function showStill(): void {
+    if (!renderer) return;
     for (let i = 0; i < crew; i++) {
       cookAt(i).group.visible = true;
       new Routine(staff[i]!, prepStance(i).from, [{ kind: "stand", duration: 1 }], false).apply(0);
@@ -582,6 +583,11 @@ export function mountCrowdLab(root: HTMLElement): void {
 
   showStill();
   renderPage();
+  if (!renderer || !gate) {
+    ask();
+    if (chartEl) new ResizeObserver(renderChart).observe(chartEl);
+    return;
+  }
   frame();
   const ro = new ResizeObserver(() => {
     frame();
@@ -609,7 +615,7 @@ export function mountCrowdLab(root: HTMLElement): void {
   let last = performance.now();
   let lastHud = "";
   const fitClip = clipFitter(camera, scene, 0.05);
-  function animate(now: number): void {
+  const animate = (now: number): void => {
     requestAnimationFrame(animate);
     const dt = Math.max(0, Math.min(0.05, (now - last) / 1000));
     last = now;
@@ -636,7 +642,7 @@ export function mountCrowdLab(root: HTMLElement): void {
     controls.update();
     fitClip();
     renderer.render(scene, camera);
-  }
+  };
   requestAnimationFrame(animate);
   void gate.refresh(scene);
 

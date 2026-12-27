@@ -35,6 +35,7 @@
 
   ;; Plume-coupled convective rejection from top plate face (`z_max`) to canopy air.
   (interface "plume_convection" :kind thermal-contact :a "hot_top_plate" :face-a "z_max" :b "canopy_air"
+    :accept-substitute "the fixture models heat transfer to the canopy without resolving plume flow"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.5574m^2 :normal-pressure 1000000Pa)
 

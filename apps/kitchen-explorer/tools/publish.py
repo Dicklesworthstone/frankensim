@@ -318,6 +318,7 @@ def stage_and_audit(
     # 2. Stage built JSON data (stripping explicitly designated non-redistributable clip keys).
     out_data = out_dir / "data"
     out_data.mkdir(parents=True, exist_ok=True)
+    violations: list[str] = []
     for src in sorted(data_dir.rglob("*")):
         if not src.is_file():
             continue
@@ -325,16 +326,25 @@ def stage_and_audit(
         dst = out_data / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         if src.suffix == ".json":
-            doc = json.loads(src.read_text(encoding="utf-8"))
+            raw = src.read_bytes()
+            doc = json.loads(raw.decode("utf-8"))
             cleaned, n_strip = strip_non_redistributable_json(doc)
             stripped_total += n_strip
-            dst.write_text(json.dumps(cleaned, indent=2, sort_keys=True, ensure_ascii=False) + "\n", encoding="utf-8")
+            text = json.dumps(cleaned, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+            if rel.parts[0] == "examples":
+                # Changing even one input can change the calculation. Scan decoded
+                # strings as usual and audit the original bytes again below.
+                if n_strip or cleaned != doc:
+                    raise RedactionViolationError(f"{rel}: kitchen input requires redaction")
+                scan_staged_text(str(rel), text, private_patterns, violations)
+                dst.write_bytes(raw)
+            else:
+                dst.write_text(text, encoding="utf-8")
         else:
             shutil.copy2(src, dst)
         staged_files.append(dst)
 
     # 3. Verify mandatory non-waivable disclaimer is present in index.html & js/method.js.
-    violations: list[str] = []
     for req_rel in ("index.html", "js/method.js"):
         req_path = out_dir / req_rel
         if not req_path.is_file() or DISCLAIMER not in req_path.read_text(encoding="utf-8"):

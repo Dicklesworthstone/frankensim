@@ -46,9 +46,11 @@
 
   ;; Fan-stirred cavity-to-pan-load convective coupling and cavity wall ambient loss.
   (interface "cavity_to_load" :kind thermal-contact :a "oven_cavity" :b "five_pan_load"
+    :accept-substitute "the fixture resistance approximates heat transfer from the cavity to the pans"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 3.02m^2 :normal-pressure 1000000Pa)
   (interface "cavity_ambient_loss" :kind thermal-contact :a "oven_cavity" :b "room_air"
+    :accept-substitute "the fixture represents heat loss through the unmodelled oven walls"
     :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76"
     :family "thermal-contact-resistance" :area 0.85m^2 :normal-pressure 1000000Pa)
 
