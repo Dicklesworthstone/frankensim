@@ -17,6 +17,10 @@ cargo run --locked -p fs-cli -- --json report study-<receipt-hash> weighted-dwr.
 cargo run --locked -p fs-cli -- --json package study-<receipt-hash> weighted-dwr.db
 ```
 
+This example as shipped accepts no step. The check refuses all 16 candidates of
+the first search, so `study` ends `no-feasible-descent` (exit 4) with the
+starting bracket, and `--resume` returns the same result.
+
 The declaration belongs INSIDE the existing load family, before `:additional`:
 
 ```lisp

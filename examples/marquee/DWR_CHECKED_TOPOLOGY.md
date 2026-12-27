@@ -13,6 +13,11 @@ cargo run -p fs-cli -- --json study --resume study-<receipt-hash> dwr-study.db
 cargo run -p fs-cli -- --json report study-<receipt-hash> dwr-study.db
 ```
 
+This example as shipped accepts no step. The check refuses all 16 candidates of
+the first search, so `study` ends `no-feasible-descent` (exit 4) with the
+starting bracket, and `--resume` returns the same result. It shows the check
+refusing steps, not an improved bracket.
+
 The optional declaration follows `:cg-poll-iters` (and `:refine-from`, when
 present), before prescribed design regions:
 

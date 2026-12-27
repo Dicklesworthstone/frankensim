@@ -161,6 +161,10 @@ cargo run --release -p fs-cli -- --json study \
   examples/marquee/bracket-stress-restoration-2d.fsim ./restoration.db --budget 1
 ```
 
+This example as shipped accepts no repair. It ends `no-feasible-descent` (exit 4)
+with the worst sampled stress still 0.586 Pa above its 1 Pa limit, and
+`--resume` returns the same result.
+
 The explicit opt-in is `:stress-restoration-reduction 0.01` immediately after
 `:max-recovery-solves` in the load family, before `:additional`. Its finite value
 must lie in `[0,1)`. Let `e = max(0, worst_sampled_stress - admitted_limit)`.
