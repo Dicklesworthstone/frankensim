@@ -126,9 +126,9 @@ function seekTo(frame:number,still=false){
   showPlay();
 }
 function start(){
+  if(cursor>=total()-2)seekTo(0);
   if(divisor>1){slowRun=true;slowFrom=cursor;slowAt=performance.now();showPlay();return;}
   if(!ready){wanted=true;return;}
-  if(cursor>=total()-2)seekTo(0);
   if(Math.abs(audio.currentTime*RATE-cursor)>1)audio.currentTime=cursor/RATE;
   const mine=edition;
   audio.play().catch(e=>{if(e.name!=="AbortError"&&mine===edition)fail(e);});
@@ -140,10 +140,11 @@ function giveBack(){
   const n=own,go=slowRun;own=0;if(!n||n===divisor)return;
   setSpeed(n);if(go){if(n===1)slowRun=false;start();}
 }
-/** One of the moments: its view, its speed, its place, and the words over the picture. It stops at its end. */
+/** Its words over the picture, its name in the list. */
+function tell(m:Moment){put("hint",words(m));pick("guide").value=String(MOMENTS.indexOf(m));btn("again").hidden=false;}
+/** One of the moments: its view, its speed, its place, and its words. It stops at its end. */
 function visit(m:Moment){
-  stop();loop=false;press(btn("loop"),false);change(m.view);own||=divisor;setSpeed(m.speed);seekTo(Math.round(m.at*RATE),true);
-  put("hint",words(m));pick("guide").value=String(MOMENTS.indexOf(m));btn("again").hidden=false;
+  stop();loop=false;press(btn("loop"),false);change(m.view);own||=divisor;setSpeed(m.speed);seekTo(Math.round(m.at*RATE),true);tell(m);
   leadTo=Math.round(m.end*RATE);start();
   const {top,bottom}=el("scene").getBoundingClientRect();
   if(top<0||bottom>innerHeight)document.querySelector(".stage")!.scrollIntoView({block:"start",behavior:glide()});
@@ -484,7 +485,9 @@ async function prepare(){
     if(made){made.build(bore,finish());scene=made;(window as unknown as {trumpet?:unknown}).trumpet=made;}
   }catch(e){console.warn("Trumpet view",e);}
   if(!scene)el("renderStatus").textContent="";
-  change(view);foresee();
+  // A moment may have been chosen before the picture was ready.
+  const chosen=pick("guide").value;change(view);if(chosen)tell(MOMENTS[Number(chosen)]!);
+  foresee();
 }
 /** Once the page is idle and silent, build what the views of the player need. A phone builds it when it is asked for. */
 function foresee(){
@@ -544,7 +547,8 @@ function wire(){
       if(e.key==="Escape"&&btn("expand").ariaPressed==="true")btn("expand").click();
       return;
     }
-    if(e.key===" "&&!(e.target instanceof HTMLButtonElement)){e.preventDefault();btn("play").click();}
+    // The space bar presses a button or ticks a box that has the focus.
+    if(e.key===" "&&!(e.target instanceof HTMLButtonElement||e.target instanceof HTMLInputElement)){e.preventDefault();btn("play").click();}
     if(e.key==="ArrowLeft"||e.key==="ArrowRight"){e.preventDefault();step((e.key==="ArrowRight"?1:-1)*(e.shiftKey?RATE:1));}
     if(e.key==="Escape"&&btn("expand").ariaPressed==="true")btn("expand").click();
   });
