@@ -619,7 +619,7 @@ mod tests {
                 TiledSdf::build_clipped(&MeshSamplingEstimate { chart: &clean }, 0.25, clip, cx)
                     .expect("clipped nominal field still samples");
             assert_eq!(sdf.abstract_distance_kind(), NumericalKind::NoClaim);
-            let receipt = mesh_sdf_evidence(&clean, quality, sdf);
+            let receipt = mesh_sdf_evidence(&clean, 0.25, quality, sdf);
             assert_eq!(receipt.numerical.kind, NumericalKind::NoClaim);
             assert!(receipt.value.nominal_field_bound().is_finite());
             assert!(receipt.value.abstract_distance_bound().is_none());
