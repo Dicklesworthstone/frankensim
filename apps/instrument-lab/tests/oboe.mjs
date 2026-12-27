@@ -1392,8 +1392,9 @@ try {
           // that full seal can still pass air around the central contact.
           await page.click("#windReturn");
           const pickup = trial.notes.find(n => n[4] === 2 && n[3] === 35)[0];
-          // Find the strokes in the player's own commands. The tongue may
-          // leave the reed up to 65 ms before the note that it starts (G4).
+          // Find the strokes in the player's own commands. The tongue may leave the
+          // reed up to 65 ms before the note that it starts (G4), and up to 11 ms after
+          // the beat of a low one, whose octave speaks first.
           const strokes = [];
           let elapsed = 0, seated;
           for (const line of gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].commands + ".bin")))
@@ -1406,7 +1407,7 @@ try {
             }
             elapsed += frames;
           }
-          const strokeInto = start => strokes.findLast(([, off]) => off <= start && start - off <= 70 * 48);
+          const strokeInto = (start, early = 70) => strokes.findLast(([, off]) => off - start <= 12 * 48 && start - off <= early * 48);
           const freed = strokeInto(pickup)[1];
           await page.waitForFunction(t => document.querySelector("#stamp").textContent === t,
             (Math.floor((freed - 55 * 48) / 800) / 60).toFixed(5) + " s");
@@ -1423,7 +1424,7 @@ try {
           await snap("wind-return");
           await page.click("#windRelease");
           await page.waitForFunction(t => document.querySelector("#stamp").textContent === t,
-            ((Math.floor(pickup / 800) + 1) / 60).toFixed(5) + " s");
+            ((Math.floor(Math.max(pickup, freed) / 800) + 1) / 60).toFixed(5) + " s");
           assert.equal(await page.textContent("#score .written"), "E4");
           assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
           assert(parseFloat(await page.textContent("#slit")) > 0);
@@ -1467,7 +1468,8 @@ try {
             // once the tongue has let the reed go for A6. That can be a little
             // before the beat. The steps are the last field sample before it,
             // the next one and one 100 ms later.
-            const spoken = strokeInto(trial.notes[highA][0])[1];
+            // It speaks slowest of all, tongued 161 ms before its beat.
+            const spoken = strokeInto(trial.notes[highA][0], 170)[1];
             let commanded = 0, closing, wasOpen = false;
             for (const line of gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].commands + ".bin")))
               .toString().trimEnd().split("\n")) {
@@ -1485,9 +1487,11 @@ try {
               await page.waitForSelector('#oboe[data-ready="octave"]');
               assert.equal(await vent.nth(i).getAttribute("aria-pressed"), "true");
               assert.equal(await page.isVisible("#viewHint"), false);
-              // Open, then shut or still on its way down, then shut.
+              // Open, then shut or plainly on its way down, then shut. The picture falls
+              // anywhere from 0 to 17 ms after the command (4.9 ms in L115, 3.7 ms in
+              // L133), so how far the key has come by then differs from take to take.
               const label = await page.textContent("#portLabel");
-              if (i === 1) assert(parseInt(label.split(" · ")[1]) <= 60, "Not closing: " + label);
+              if (i === 1) assert(parseInt(label.split(" · ")[1]) <= 80, "Not closing: " + label);
               else assert.equal(label, "Hole 2 · " + (i ? 0 : 100) + "% lift");
               if (Number(time) * 48000 >= trial.notes[highA][0])
                 assert.equal(await page.textContent("#score .written"), "A6");
@@ -1775,8 +1779,16 @@ try {
       const first = buffers[0], next = buffers.find(b => b.args[0] === first.stop);
       const pcm = Float32Array.from(rendered.flatMap(chunk => Array.from(chunk)));
       const sound = v => Math.abs(v) > 0.001;
-      const start = pcm.findIndex(sound) - first.samples.findIndex(sound);
       const cut = Math.round(next.args[1] * 48000);
+      // A loaded machine can lose a block of 128 frames from this capture well before
+      // the switch (one run in eight at a load of 300). So find the start again on the
+      // first 64 frames compared below, a whole number of blocks away.
+      const near = pcm.findIndex(sound) - first.samples.findIndex(sound);
+      const lost = [0, 1, 2, 3, 4, 5, 6, 7, 8].find(k => {
+        const at = near - 128 * k + cut - 1024;
+        return first.samples.subarray(cut - 1024, cut - 960).every((v, i) => v === pcm[at + i]);
+      }) ?? 0;
+      const start = near - 128 * lost;
       for (let i = cut - 1024; i < cut + 1024; i++) {
         if (pcm[start + i] !== (i < cut ? first : next).samples[i]) return i - cut;
       }

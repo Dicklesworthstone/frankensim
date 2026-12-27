@@ -103,17 +103,17 @@ const order = {
 const LOW = [0.08, 0.1, 0], MIDDLE = [0.04, 0.05, 0.05], HIGH = [0, 0.06, 0.05];
 const SWING = Array.from({ length: 25 }, (_, key) => key === 0 ? [0.008, 0, 0] : [13, 22].includes(key) ? [0.02, 0.05, 0]
   : key < 13 ? LOW : key < 19 || key === 24 ? MIDDLE : HIGH);
-// D 4 to F sharp 4 held. On the breath that starts the long tube they stood 6 to 9 phon over the keys above them. The player
-// still starts them on it, then lets the breath down, 80 to 240 ms into the note, to HOLD at full effort. For each key the
-// least breath that holds the note, and slit and lips along the breath, from the recital's rehearsed rows. A full vibrato
-// takes 1.4 times that least breath: with less, D, E and F fell out of their register. All of it chosen on this model alone.
+// D 4 to F sharp 4 held. On the breath that starts the long tube they stood 6 to 16 phon over the five keys above them. The
+// player still starts them on it, then lets the breath down, 80 to 240 ms into the note, to HOLD at full effort. For each key
+// the least breath that holds the note, the same under a full vibrato (on less, D, E and F fell out of their register), and
+// slit and lips along the breath: the recital's rehearsed rows, for E flat its own of above. Chosen on this model alone.
 const HOLD = 5000;
 const STAY = {
-  2: [3700, [3486, 4116, 4860, 5400, 6000, 6500, 7200, 8000, 9000, 9800], [177, 207, 245, 275, 303, 325, 360, 400, 450, 490], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
-  3: [4400, [4200, 5200, 6400, 7800, 9200], [203.7, 252.2, 310.4, 378.3, 446.2], [0.1, 0.1, 0.1, 0.1, 0.1]],
-  4: [3700, [2997, 3564, 4238, 5040, 5600, 6400, 7500, 9300], [128, 155, 193, 229, 260, 298, 345, 425], [0.18, 0.15, 0.09, 0.08, 0.08, 0.08, 0.1, 0.1]],
-  5: [3700, [2700, 3211, 3818, 4541, 5400, 6000, 6900, 7800, 8800, 9800], [118.8, 141.3, 168, 199.8, 237.6, 285, 327.8, 370.5, 418, 465.5], [0.3, 0.3, 0.3, 0.3, 0.3, 0.2, 0.2, 0.2, 0.2, 0.2]],
-  6: [3700, [2966, 3518, 4173, 4950, 5500, 6000, 6600, 7400, 8200, 9000, 9800], [112, 138, 167, 212, 245, 267, 295, 333, 373, 408, 445], [0.44, 0.44, 0.34, 0.29, 0.32, 0.32, 0.32, 0.32, 0.32, 0.32, 0.32]],
+  2: [3700, 5180, [3486, 4116, 4860, 5400, 6000, 6500, 7200, 8000, 9000, 9800], [177, 207, 245, 275, 303, 325, 360, 400, 450, 490], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
+  3: [4200, 4200, [4200, 5200, 6400, 7800, 9200], [220, 272.4, 335.2, 408.6, 481.9], [0.08, 0.08, 0.08, 0.08, 0.08]],
+  4: [3700, 5180, [2997, 3564, 4238, 5040, 5600, 6400, 7500, 9300], [128, 155, 193, 229, 260, 298, 345, 425], [0.18, 0.15, 0.09, 0.08, 0.08, 0.08, 0.1, 0.1]],
+  5: [3700, 5180, [2700, 3211, 3818, 4541, 5400, 6000, 6900, 7800, 8800, 9800], [118.8, 141.3, 168, 199.8, 237.6, 285, 327.8, 370.5, 418, 465.5], [0.3, 0.3, 0.3, 0.3, 0.3, 0.2, 0.2, 0.2, 0.2, 0.2]],
+  6: [3700, 5180, [2966, 3518, 4173, 4950, 5500, 6000, 6600, 7400, 8200, 9000, 9800], [112, 138, 167, 212, 245, 267, 295, 333, 373, 408, 445], [0.44, 0.44, 0.34, 0.29, 0.32, 0.32, 0.32, 0.32, 0.32, 0.32, 0.32]],
 };
 // Slit of the five lowest notes as they start, against that of the held note:
 // closer at first, giving way as the reed answers. E flat asks for firmer lips
@@ -344,8 +344,8 @@ export function instrument(api) {
   function hold(k, effort, ms, sounding) {
     const start = reach(k, effort);
     if (!STAY[k]) return start;
-    const [least, P, G, U] = STAY[k], w = sounding ? 1 : ease((ms - 80) / 160);
-    return between(Math.max(HOLD * effort, least * (1 + 0.4 * vibrato) * Math.min(1, effort / 0.35)), P, G, U)
+    const [least, swung, P, G, U] = STAY[k], w = sounding ? 1 : ease((ms - 80) / 160);
+    return between(Math.max(HOLD * effort, (least + (swung - least) * vibrato) * Math.min(1, effort / 0.35)), P, G, U)
       .map((x, i) => start[i] + w * (x - start[i]));
   }
   function command() {

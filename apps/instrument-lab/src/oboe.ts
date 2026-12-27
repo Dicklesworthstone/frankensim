@@ -1366,9 +1366,10 @@ function init() {
               el("fallLeap").onclick = listen(corrente.find(n => n[3] === 40)!);
               // Fit the approach, tongue hold and release in the 200 ms window.
               el("windReturn").onclick = freezePlayer(windReturn);
-              // First field frame strictly after the tongue command ends.
-              const tick = rate / 60;
-              el("windRelease").onclick = freezePlayer((Math.floor(pickup[0] / tick) + 1) * tick);
+              // First field frame of the note strictly after the tongue command ends, which
+              // on a low key can be a few ms after the beat.
+              const tick = rate / 60, freed = windReturn + 0.055 * rate;
+              el("windRelease").onclick = freezePlayer((Math.floor(Math.max(pickup[0], freed) / tick) + 1) * tick);
               el("twoFalls").hidden = false;
             }
             el("bassLine").onclick = listen(line.find((n) => n[4] === 4 && n[3] === 48)!);
