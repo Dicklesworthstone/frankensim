@@ -62,7 +62,7 @@ weight. During the piece the pressure of the air inside pushes on each shape, an
 | The bell sliding on its braces | 590 Hz | 398 Hz |
 | Next rings | 3,640 and 6,231 Hz | 2,455 and 4,202 Hz |
 | Rim's travel on the piece's held D (587 Hz), rms | 5.8 µm | 0.6 µm |
-| Rim's travel on its held low F (349 Hz), rms | 1.5 µm | 2.9 µm |
+| Rim's travel on its held low F (349 Hz), rms | 1.5 µm | 3.0 µm |
 | Moving mass of a piston | 45 g | 70 g |
 | Piston half way down and half way up after the finger starts | 14 and 20 ms | 16 and 25 ms |
 
@@ -72,7 +72,7 @@ others measured (J. Acoust. Soc. Am. 138, 2015). Both metals have the same shape
 thickness, braces, springs and loss, so that only the numbers of the metal differ.
 
 Measured on steady notes blown more softly than the piece, the metal changes the pitch by less than a cent, and the whole sound by 0.4 dB
-at the most. In the piece the brass bell takes 0.9 to 1.5 dB more than the gold one from the harmonics of a held D above the sixth. On the
+at the most. In the piece the brass bell takes 0.7 to 1.4 dB more than the gold one from the harmonics of a held D above the sixth. On the
 other held notes no harmonic up to the eighteenth differs by more than 1 dB. That is a small difference, and it is what these equations
 give. The page does not enlarge it.
 
@@ -102,17 +102,17 @@ was solved for this bell in open air and taken out of the recorded notes, for a 
 stated, but the recorded notes carry the marks of the beam as it is within about 10 degrees of the axis.
 
 Each of the 53 held notes of the tune was then set beside the recorded note of the same name, at the loudness that comes nearest, which
-in the middle case lies 0.6 of the way from mezzo-forte to fortissimo. Over the first twelve harmonics they differ by 2.3 dB (rms, in the
+in the middle case lies two thirds of the way from mezzo-forte to fortissimo. Over the first twelve harmonics they differ by 2.3 dB (rms, in the
 middle case; harmonics more than 45 dB under the strongest count a fifth). The recorded trumpet's own notes differ by 1.3 dB from one
 semitone to the next, and by 2.1 dB over three semitones.
 
 What is left has nearly the same shape on every note. The first harmonic is about 3 dB too strong, and the third and fourth are about
 2 dB too weak. Other mouthpieces, lips of other masses and forms, other shapes of the mouth and a tube a few per cent wider in any one
-place were tried, and none of them takes this away. In gold the difference is the same 2.2 dB.
+place were tried, and none of them takes this away. In gold the difference is the same, 2.3 dB.
 
 The page draws this in **Tone**, there as it was recorded, with the beam in both. Its films keep eleven harmonics of each note. Over
 those the solved trumpet and the real one differ by 2.1 dB in brass and by 2.0 dB in gold, and notes of the real one three semitones
-apart by 2.0 dB. In the air that cannot steepen the difference is 7.2 dB. The levels used are in
+apart by 2.0 dB. In the air that cannot steepen the difference is 7.3 dB. The levels used are in
 `data/instruments/measured-tones/trumpet-bach37-iowa.json`, and a test of the page repeats the comparison.
 
 These recordings enter the performance in three places only: how loud the notes are against each other (Lung pressure, in the table
@@ -256,12 +256,17 @@ in 11 of 16 judgements, so those stayed. In the middle case the 44 notes of 0.28
 
 Last comes the question when a note has found its pitch. On the solved flow at the bell each vibration is compared with the one before
 it. A note has settled when the two are alike (a correlation above 0.93) and as long as the written note asks, within 45 cents. Half of
-all the notes are there 8 ms after they begin, and nine in ten after 16 ms. Four tongued starts, at 16.4, 17.2, 51.5 and 57.2 s, were
-practised with this alone as the aim. They now take 6 to 20 ms, and in the first practice above they had taken 20 to 64 ms. The
-recording takes no part in this. AI models that can hear put the five places with these starts, and with two quick F5s held to the
-recorded length, nearer to it than the first practice in 24 of 40 judgements. After that the F4 at 16.4 s was given a quicker start. Six
-starts between 2.5 and 6 s were practised in the same way, but from 4 to 12 s the models preferred the first practice's all 12 times, so
-those stayed.
+all the notes are there 8 ms after they begin, and nine in ten after 18 ms. Four tongued starts, at 16.4, 17.2, 51.5 and 57.2 s, were
+practised with this alone as the aim. They take 6 ms, and in the first practice above they had taken 20 to 64 ms. The recording takes no
+part in this. AI models that can hear put the five places with these starts, and with two quick F5s held to the recorded length, nearer
+to it than the first practice in 24 of 40 judgements. Six starts between 2.5 and 6 s were practised in the same way, but from 4 to 12 s
+the models preferred the first practice's all 12 times, so those stayed.
+
+How far apart the lips wait behind the tongue decides how steady the first buzz is. Eighteen notes of the tune were solved both ways.
+Waiting at a fifth to a half of the note's own gap, the lips still have to move apart while the note begins, and over its first ten
+vibrations the pitch wanders by 90 cents (rms, mean of the eighteen). Waiting at the note's own gap it wanders by 39. So these eighteen
+notes, and most others, start from their own gap (`near=1`). Three of them have a gentler push or a later release for it, so that none
+starts much louder than it goes on. The starts of the four low Fs were practised again with their wider gap, and have more push.
 
 While the tongue lets go and the lips settle, a trumpet also gives noise between its partials. Before the organ enters it can be read on
 the recording: what the first 60 ms of a note hold between the partials from 1.2 to 4.8 kHz, against the loudest 40 ms of the same note.
