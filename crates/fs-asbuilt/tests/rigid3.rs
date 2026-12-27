@@ -5,6 +5,7 @@
 #![allow(clippy::needless_range_loop)] // Fixed 3x3/6x6 indices mirror the source modules.
 #![allow(clippy::float_cmp)] // G5 bitwise-replay assertions compare exact bits on purpose.
 
+use fs_asbuilt::minimax::{Minimax3Registration, register3_minimax};
 use fs_asbuilt::rigid3::{
     Covariance3, CrossFiducialModel3, DegeneracyDiagnosis, Fiducial3, MetrologyModel3, Point3,
     Rigid3Error, estimate_calibrated_rigid3, register3, register3_similarity,
@@ -823,4 +824,134 @@ fn g5_replay_is_bitwise_and_identity_moves_with_inputs() {
     // The calibration identity is bound into the identity but must not move
     // the numbers.
     assert_eq!(first.covariance(), fourth.covariance());
+}
+
+// ---------------------------------------------------------------------------
+// The smallest largest deviation.
+// ---------------------------------------------------------------------------
+
+/// The corners of a block of 60 x 40 x 20, moved as `error` says and then turned and shifted far from the origin.
+fn block(error: impl Fn(usize, Point3) -> [f64; 3]) -> Vec<Fiducial3> {
+    let turn = rotation_matrix([0.3, -1.0, 0.7], 2.1);
+    (0..8)
+        .map(|k| {
+            let side = |bit: usize, length: f64| if k & bit == 0 { 0.0 } else { length };
+            let design = p3(side(1, 60.0), side(2, 40.0), side(4, 20.0));
+            let off = error(k, design);
+            let made = p3(
+                design.x() + off[0],
+                design.y() + off[1],
+                design.z() + off[2],
+            );
+            Fiducial3::new(design, apply_pose(&turn, [900.0, -40.0, 310.0], 1.0, made))
+        })
+        .collect()
+}
+
+fn largest(found: &Minimax3Registration) -> f64 {
+    let sizes = found.deviations().iter().map(|d| {
+        let [x, y, z] = *d;
+        (x * x + y * y + z * z).sqrt()
+    });
+    sizes.fold(0.0, f64::max)
+}
+
+#[test]
+fn g0_half_the_error_of_a_distance_cannot_be_avoided() {
+    // One corner lies too far out along the diagonal to the opposite corner. No alignment changes the distance between the
+    // two, so one of them is off by half its error; a shift by that half leaves no corner off by more.
+    let error = [0.06, 0.04, 0.02];
+    let truth = 0.5 * (0.06f64 * 0.06 + 0.04 * 0.04 + 0.02 * 0.02).sqrt();
+    let one = block(|k, _| if k == 7 { error } else { [0.0; 3] });
+    let found = with_default_cx(|cx| register3_minimax(&one, 1e-3, &[], cx)).expect("block");
+    assert!(found.at_least() <= truth && truth <= found.at_most());
+    assert!(found.at_most() - found.at_least() <= 1e-3 * found.at_most());
+    assert!((largest(&found) - found.at_most()).abs() < 1e-8);
+    let squares = with_default_cx(|cx| register3(&one, cx)).expect("least squares");
+    assert!(found.least_squares_largest() > 1.7 * truth);
+    assert!(found.registration().residual_rms() > squares.residual_rms());
+
+    // A block that is 0.05 too long: the shift by half of it is both the least-squares fit and the best one.
+    let long = block(|_, p| [if p.x() > 0.0 { 0.05 } else { 0.0 }, 0.0, 0.0]);
+    let found = with_default_cx(|cx| register3_minimax(&long, 1e-6, &[], cx)).expect("long block");
+    assert!(found.at_least() <= 0.025 && 0.025 <= found.at_most());
+    assert_eq!(found.steps(), 1);
+    // The deviations lie along the design's own axes, however the part lies in the machine.
+    for (fiducial, off) in long.iter().zip(found.deviations()) {
+        let expected = if fiducial.design().x() > 0.0 {
+            0.025
+        } else {
+            -0.025
+        };
+        assert!((off[0] - expected).abs() < 1e-9, "{off:?}");
+        assert!(off[1].abs() < 1e-9 && off[2].abs() < 1e-9, "{off:?}");
+    }
+
+    let same = block(|_, _| [0.0; 3]);
+    let found = with_default_cx(|cx| register3_minimax(&same, 1e-3, &[], cx)).expect("same block");
+    assert!(found.at_least() == 0.0 && found.at_most() < 1e-8 && found.steps() == 1);
+}
+
+#[test]
+fn g3_no_alignment_gets_below_the_lower_limit() {
+    let mut random = TestRng(0x0A5B_0107);
+    let turn = rotation_matrix([1.0, 0.2, -0.4], 0.8);
+    let holes: Vec<Fiducial3> = (0..25)
+        .map(|k| {
+            let design = p3(25.0 * f64::from(k % 5), 25.0 * f64::from(k / 5), 0.0);
+            let [dx, dy, dz] = [(); 3].map(|()| 0.02 * random.normal());
+            let made = p3(design.x() + dx, design.y() + dy, dz);
+            Fiducial3::new(design, apply_pose(&turn, [5.0, 6.0, 7.0], 1.0, made))
+        })
+        .collect();
+    let found = with_default_cx(|cx| register3_minimax(&holes, 1e-3, &[], cx)).expect("holes");
+    assert!(found.at_most() - found.at_least() <= 1e-3 * found.at_most());
+    assert!(found.least_squares_largest() > found.at_most());
+    let best = found.registration();
+    for _ in 0..500 {
+        // Turns by up to some 1e-4 about the middle of the plate and shifts of like effect.
+        let axis = [(); 3].map(|()| random.normal());
+        let tilt = rotation_matrix(axis, 1e-4 * random.normal());
+        let shift = [(); 3].map(|()| 0.01 * random.normal());
+        let worst = holes.iter().fold(0.0f64, |worst, hole| {
+            let place = best.apply(hole.design()).expect("finite");
+            let middle = best.apply(p3(50.0, 50.0, 0.0)).expect("finite");
+            let arm = p3(
+                place.x() - middle.x(),
+                place.y() - middle.y(),
+                place.z() - middle.z(),
+            );
+            let moved = apply_pose(&tilt, [middle.x(), middle.y(), middle.z()], 1.0, arm);
+            let q = hole.measured();
+            let (x, y, z) = (
+                q.x() - moved.x() - shift[0],
+                q.y() - moved.y() - shift[1],
+                q.z() - moved.z() - shift[2],
+            );
+            worst.max((x * x + y * y + z * z).sqrt())
+        });
+        assert!(worst >= found.at_least(), "{worst} < {}", found.at_least());
+    }
+
+    // A length between the two limits is told apart from the best alignment when it is asked for.
+    let between = 0.5 * (found.at_least() + found.at_most());
+    let asked =
+        with_default_cx(|cx| register3_minimax(&holes, 1e-3, &[between], cx)).expect("holes");
+    assert!(asked.at_least() > between || asked.at_most() <= between);
+    assert!(asked.steps() > found.steps());
+}
+
+#[test]
+fn the_smallest_largest_deviation_refuses_like_the_plain_fit() {
+    let one = block(|_, _| [0.0; 3]);
+    let gap = with_default_cx(|cx| register3_minimax(&one, 0.0, &[], cx));
+    assert!(matches!(gap, Err(Rigid3Error::InvalidScalar { .. })));
+    let invalid = with_default_cx(|cx| register3_minimax(&one, 1e-3, &[f64::NAN], cx));
+    assert!(matches!(invalid, Err(Rigid3Error::InvalidScalar { .. })));
+    let few = with_default_cx(|cx| register3_minimax(&one[..2], 1e-3, &[], cx));
+    assert!(matches!(few, Err(Rigid3Error::TooFewFiducials { .. })));
+    let cancelled = with_cx(true, ExecMode::Deterministic, Budget::INFINITE, |cx| {
+        register3_minimax(&one, 1e-3, &[], cx)
+    });
+    assert!(matches!(cancelled, Err(Rigid3Error::Cancelled { .. })));
 }

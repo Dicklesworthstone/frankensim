@@ -507,6 +507,16 @@ pub struct PrimalSolverConfig {
     /// when a caller-supplied `initial_qacc` warmstart is provided on a constrained problem
     /// (MuJoCo `mj_effSkipQaccSmooth`, H3; default `false` retains cost-guarded warmstart).
     pub skip_qacc_smooth: bool,
+    /// Opt-in non-associated Signorini–Coulomb normal-complementarity outer loop for
+    /// elliptic contacts (`false` by default; enabled by MJCF/URDF robotics imports).
+    ///
+    /// Eliminates associated-cone normal dilation (`jar_n + R_0 f_n = +||f_j (jar_t + R_t f_t)||`)
+    /// on sliding elliptic contacts by shifting each elliptic contact's normal reference by
+    /// `-s_t` via a safeguarded Aitken/secant outer loop.
+    pub enable_non_associated_normal: bool,
+    /// Maximum outer normal-shift iterations when `enable_non_associated_normal` is `true`
+    /// (`24` default).
+    pub non_associated_iterations: usize,
 }
 
 impl Default for PrimalSolverConfig {
@@ -524,6 +534,8 @@ impl Default for PrimalSolverConfig {
             max_downdates: MAX_DOWNDATE_F64,
             diagonal_equilibration_threshold: 1.0e6,
             skip_qacc_smooth: false,
+            enable_non_associated_normal: false,
+            non_associated_iterations: 24,
         }
     }
 }
@@ -958,6 +970,52 @@ pub fn classify_elliptic_zone(mu: f64, n_coord: f64, t_coord: f64) -> EllipticZo
     } else {
         EllipticZone::Middle
     }
+}
+
+/// Evaluate one elliptic contact (`dim in {3, 4, 6}`) under the **non-associated**
+/// soft-normal Signorini–Coulomb law (`jar[0] + R_0 f_n = 0` when active, `f_n = 0` when
+/// `jar[0] >= 0`, tangential force radially clamped to `||f_T / friction||_2 <= f_n`).
+///
+/// Matches the converged fixed point of [`solve_primal_proximal`] with
+/// `enable_non_associated_normal = true` across all `impratio > 0`, `condim in {3, 4, 6}`,
+/// and anisotropic friction 5-tuples.
+#[must_use]
+pub fn evaluate_elliptic_contact_non_associated(
+    dim: ContactDim,
+    friction: FrictionTuple,
+    d_weights: &[f64],
+    jar: &[f64],
+) -> (ConstraintState, [f64; 6], f64) {
+    let d = dim.dim();
+    let m = dim.friction_dim();
+    let mut force = [0.0_f64; 6];
+    if jar[0] >= 0.0 {
+        return (ConstraintState::Satisfied, force, 0.0);
+    }
+    let fn_val = -d_weights[0] * jar[0];
+    force[0] = fn_val;
+    if m == 0 {
+        return (
+            ConstraintState::Quadratic,
+            force,
+            0.5 * d_weights[0] * jar[0] * jar[0],
+        );
+    }
+    for j in 0..m {
+        force[j + 1] = -d_weights[j + 1] * jar[j + 1];
+    }
+    let tn = cone_normalized_tangent_norm(m, friction, &force[1..=m]);
+    let state = if tn > fn_val {
+        clamp_tangent_to_cone(m, friction, fn_val, &mut force);
+        ConstraintState::Cone
+    } else {
+        ConstraintState::Quadratic
+    };
+    let mut cost = 0.0_f64;
+    for k in 0..d {
+        cost += 0.5 * d_weights[k] * jar[k] * jar[k];
+    }
+    (state, force, cost)
 }
 
 /// Evaluate one elliptic contact (`dim in {3, 4, 6}`): returns `(state, force, cost)`
@@ -2413,9 +2471,10 @@ impl EncodedSystem {
         cost
     }
 
-    fn update_constraints(
+    fn update_constraints_with_mode(
         &self,
         jaref: &[f64],
+        non_associated_normal: bool,
         state: &mut [ConstraintState],
         force: &mut [f64],
     ) -> usize {
@@ -2457,13 +2516,22 @@ impl EncodedSystem {
                 }
                 ContactGroupKind::Elliptic => {
                     let d = g.dim.dim();
-                    let (gs, gf, _) = evaluate_elliptic_contact(
-                        g.dim,
-                        g.mu,
-                        g.friction,
-                        &self.d_vec[st..(st + d)],
-                        &jaref[st..(st + d)],
-                    );
+                    let (gs, gf, _) = if non_associated_normal {
+                        evaluate_elliptic_contact_non_associated(
+                            g.dim,
+                            g.friction,
+                            &self.d_vec[st..(st + d)],
+                            &jaref[st..(st + d)],
+                        )
+                    } else {
+                        evaluate_elliptic_contact(
+                            g.dim,
+                            g.mu,
+                            g.friction,
+                            &self.d_vec[st..(st + d)],
+                            &jaref[st..(st + d)],
+                        )
+                    };
                     for k in 0..d {
                         state[st + k] = gs;
                         force[st + k] = gf[k];
@@ -2475,6 +2543,15 @@ impl EncodedSystem {
             }
         }
         ncone
+    }
+
+    fn update_constraints(
+        &self,
+        jaref: &[f64],
+        state: &mut [ConstraintState],
+        force: &mut [f64],
+    ) -> usize {
+        self.update_constraints_with_mode(jaref, false, state, force)
     }
 
     fn update_grad(&self, ma: &[f64], force: &[f64], grad: &mut [f64]) {
@@ -4141,6 +4218,110 @@ fn primal_prox_shift(
     (0.5 * enc.scale * imp, max_ds)
 }
 
+/// Compute the next non-associated De Saxcé normal shifts (`new_shift[st] = -s_t`)
+/// for elliptic contact groups using per-contact safeguarded Aitken/secant
+/// acceleration, returning `(na_improvement, max_na_err, max_ds)`.
+///
+/// On a sliding (`Cone`) elliptic contact, the associated elliptic cone satisfies
+/// `jar_s[0] + R_0 f_n == ||f_j (jar_s[j+1] + R_{j+1} f_{j+1})||_2 = s_t` identically
+/// for all `impratio > 0`, `condim in {3, 4, 6}`, anisotropic 5-tuples, and
+/// `adhesion >= 0`. Setting `prox_shift[st] = -s_t` enforces exact soft-normal
+/// Signorini complementarity (`jar_unshifted[0] + R_0 f_n == 0` when active,
+/// `jar_unshifted[0] >= 0` when separated) with zero sliding normal dilation.
+#[allow(clippy::too_many_arguments)]
+fn non_associated_normal_shift(
+    enc: &EncodedSystem,
+    jaref: &[f64],
+    force: &[f64],
+    prox_shift: &[f64],
+    prev_x: &mut [f64],
+    prev_g: &mut [f64],
+    has_prev: &mut [bool],
+    new_shift: &mut [f64],
+) -> (f64, f64, f64) {
+    let mut imp = 0.0_f64;
+    let mut max_df_n = 0.0_f64;
+    let mut max_ds = 0.0_f64;
+
+    for (gi, g) in enc.groups.iter().enumerate() {
+        if !matches!(g.kind, ContactGroupKind::Elliptic) {
+            continue;
+        }
+        let st = g.row_start;
+        let m = g.dim.friction_dim();
+        let fn_val = force[st];
+        let jar_n_phys = jaref[st] + prox_shift[st];
+        let cur_x = -prox_shift[st];
+
+        // Already cleanly separated in Top zone with nonnegative unshifted normal residual.
+        if fn_val <= 0.0 && jar_n_phys >= 0.0 {
+            new_shift[st] = prox_shift[st];
+            prev_x[gi] = cur_x;
+            prev_g[gi] = cur_x;
+            has_prev[gi] = false;
+            continue;
+        }
+
+        let mut u_eff = [0.0_f64; 5];
+        for j in 0..m {
+            let r = st + 1 + j;
+            u_eff[j] = g.friction[j] * (jaref[r] + enc.r_vec[r] * force[r]);
+        }
+        let g_val = scaled_norm(&u_eff[..m]);
+
+        let na_err = if fn_val > 0.0 {
+            (jar_n_phys + enc.r_vec[st] * fn_val).abs()
+        } else {
+            (-jar_n_phys).max(0.0)
+        };
+        let df_n = enc.d_vec[st] * na_err;
+        if df_n > max_df_n {
+            max_df_n = df_n;
+        }
+        imp += df_n * na_err;
+
+        // Do not extrapolate across Top/Middle or Cone/Quadratic kinks.
+        let next_x = if fn_val <= 0.0 || g_val == 0.0 {
+            has_prev[gi] = false;
+            prev_x[gi] = cur_x;
+            prev_g[gi] = g_val;
+            g_val
+        } else if has_prev[gi] {
+            let dx = cur_x - prev_x[gi];
+            let dg = g_val - prev_g[gi];
+            let accel = if dx.abs() > 1.0e-15 {
+                let rho = dg / dx;
+                if rho.is_finite() && rho > -2.0 && rho < 0.96 {
+                    let raw = cur_x + (g_val - cur_x) / (1.0 - rho);
+                    let bound = 12.0 * (g_val - cur_x).abs();
+                    let step = (raw - cur_x).clamp(-bound, bound);
+                    (cur_x + step).max(0.0)
+                } else {
+                    g_val
+                }
+            } else {
+                g_val
+            };
+            prev_x[gi] = cur_x;
+            prev_g[gi] = g_val;
+            accel
+        } else {
+            prev_x[gi] = cur_x;
+            prev_g[gi] = g_val;
+            has_prev[gi] = true;
+            g_val
+        };
+
+        new_shift[st] = -next_x;
+        let ds = new_shift[st] - prox_shift[st];
+        if ds.abs() > max_ds {
+            max_ds = ds.abs();
+        }
+    }
+
+    (0.5 * enc.scale * imp, enc.scale * max_df_n, max_ds)
+}
+
 /// Pre-shift linearized Newton predictor (`primalProxPredict`, `engine_solver.c:5685-5726`):
 /// when rows flip out of `Quadratic` after a proximal shift, solves with the pre-shift
 /// Cholesky factor against restored linearized quadratic forces and accepts iff strict descent.
@@ -4459,6 +4640,9 @@ pub struct PrimalProximalWorkspace {
     jaref_warm_tmp: Vec<f64>,
     prox_shift: Vec<f64>,
     prox_new: Vec<f64>,
+    na_prev_x: Vec<f64>,
+    na_prev_g: Vec<f64>,
+    na_has_prev: Vec<bool>,
 }
 
 impl PrimalProximalWorkspace {
@@ -4539,6 +4723,8 @@ impl PrimalProximalWorkspace {
             + self.jaref_warm_tmp.capacity()
             + self.prox_shift.capacity()
             + self.prox_new.capacity()
+            + self.na_prev_x.capacity()
+            + self.na_prev_g.capacity()
             + self.ss.dense_hessian_pool.as_ref().map_or(0, |d| {
                 d.h_init.capacity()
                     + d.h_work.capacity()
@@ -4929,11 +5115,35 @@ pub fn solve_primal_proximal_into(
     } else {
         0
     };
+    let has_elliptic = enc
+        .groups
+        .iter()
+        .any(|g| matches!(g.kind, ContactGroupKind::Elliptic));
+    let na_max = if cfg.enable_non_associated_normal
+        && cfg.non_associated_iterations > 0
+        && has_elliptic
+    {
+        cfg.non_associated_iterations
+    } else {
+        0
+    };
+    let outer_max = prox_max.max(na_max);
+    let na_tol = cfg.tolerance.max(1.0e-12);
+    let na_force_tol = (cfg.tolerance * 10.0).max(1.0e-9);
     ws.prox_shift.clear();
     ws.prox_shift.resize(enc.nefc, 0.0_f64);
     ws.prox_new.clear();
     ws.prox_new.resize(enc.nefc, 0.0_f64);
-    let mut inner_tol = if prox_max > 0 {
+    if na_max > 0 {
+        let ng = enc.groups.len();
+        ws.na_prev_x.clear();
+        ws.na_prev_x.resize(ng, 0.0_f64);
+        ws.na_prev_g.clear();
+        ws.na_prev_g.resize(ng, 0.0_f64);
+        ws.na_has_prev.clear();
+        ws.na_has_prev.resize(ng, false);
+    }
+    let mut inner_tol = if prox_max > 0 && na_max == 0 {
         cfg.tolerance.max(1.0e-3)
     } else {
         cfg.tolerance
@@ -4942,14 +5152,14 @@ pub fn solve_primal_proximal_into(
     let mut used_pred = false;
     let mut last_prox_imp = 0.0_f64;
     let mut last_max_ds = 0.0_f64;
-    let mut outer_converged = prox_max == 0;
+    let mut outer_converged = outer_max == 0;
     let mut outer = 0_usize;
 
     loop {
         let inner_iter =
             solve_inner_pass(enc, ss, cfg, inner_tol, &mut flg_done, &mut used_pred);
         if shift_pending {
-            if inner_iter == 0 {
+            if inner_iter == 0 && !flg_done {
                 for r in 0..enc.nefc {
                     ss.jaref[r] += ws.prox_new[r] - ws.prox_shift[r];
                 }
@@ -4960,22 +5170,47 @@ pub fn solve_primal_proximal_into(
             ws.prox_shift.copy_from_slice(&ws.prox_new);
             shift_pending = false;
         }
-        if outer >= prox_max || ss.total_iter >= cfg.max_iterations {
+        if outer >= outer_max || ss.total_iter >= cfg.max_iterations {
             break;
         }
 
-        let (prox_imp, max_ds) = primal_prox_shift(
-            enc,
-            &ss.state,
-            &ss.force,
-            &ws.prox_shift,
-            &mut ws.prox_new,
-        );
+        let (noslip_imp, noslip_max_ds) = if prox_max > 0 {
+            primal_prox_shift(
+                enc,
+                &ss.state,
+                &ss.force,
+                &ws.prox_shift,
+                &mut ws.prox_new,
+            )
+        } else {
+            ws.prox_new.fill(0.0);
+            (0.0, 0.0)
+        };
+        let (na_imp, na_scaled_df, na_max_ds) = if na_max > 0 {
+            non_associated_normal_shift(
+                enc,
+                &ss.jaref,
+                &ss.force,
+                &ws.prox_shift,
+                &mut ws.na_prev_x,
+                &mut ws.na_prev_g,
+                &mut ws.na_has_prev,
+                &mut ws.prox_new,
+            )
+        } else {
+            (0.0, 0.0, 0.0)
+        };
+
+        let prox_imp = noslip_imp + na_imp;
+        let max_ds = noslip_max_ds.max(na_max_ds);
         last_prox_imp = prox_imp;
         last_max_ds = max_ds;
         ss.outer_iter += 1;
 
-        if max_ds == 0.0 || prox_imp < cfg.noslip_tolerance {
+        let noslip_done =
+            prox_max == 0 || noslip_max_ds == 0.0 || noslip_imp < cfg.noslip_tolerance;
+        let na_done = na_max == 0 || (na_imp < na_tol && na_scaled_df < na_force_tol);
+        if max_ds == 0.0 || (noslip_done && na_done) {
             if inner_tol > cfg.tolerance {
                 inner_tol = cfg.tolerance;
                 flg_done = ensure_newton_ready(enc, ss, cfg, inner_tol);
@@ -4990,12 +5225,14 @@ pub fn solve_primal_proximal_into(
             break;
         }
 
-        inner_tol = if outer + 1 >= prox_max
-            || (cfg.noslip_tolerance > 0.0 && prox_imp < 10.0 * cfg.noslip_tolerance)
+        inner_tol = if na_max > 0 {
+            cfg.tolerance
+        } else if outer + 1 >= prox_max
+            || (cfg.noslip_tolerance > 0.0 && noslip_imp < 10.0 * cfg.noslip_tolerance)
         {
             cfg.tolerance
         } else {
-            cfg.tolerance.max((0.1 * prox_imp).min(1.0e-3))
+            cfg.tolerance.max((0.1 * noslip_imp).min(1.0e-3))
         };
         let (next_done, next_pred) = prepare_shifted_step(
             enc,
@@ -5719,18 +5956,21 @@ fn solve_dual_noslip_into(
 
 /// Closed-form inverse constraint-force evaluation for [`PrimalProblem`] rows given a
 /// known acceleration `qacc`, with zero Cholesky factorization and zero iterative solve
-/// (matching MuJoCo `mj_invConstraint` on the primal associated-cone law).
+/// (matching MuJoCo `mj_invConstraint` on the associated-cone law, or the non-associated
+/// soft-normal elliptic law when `non_associated_normal` is `true`).
 ///
 /// Evaluates `jar = J qacc - aref` across `equalities`, `friction_loss`, and `contacts`
 /// (`condim 1/3/4/6`, elliptic or pyramidal, with adhesion), writes the exact generalized
 /// constraint force `qfrc_constraint_out = J^T f + qfrc_adhesion`, fills physical contact
 /// forces/states, and returns the count of active constraint rows.
+#[allow(clippy::too_many_arguments)]
 pub fn evaluate_primal_inverse_forces_into(
     nv: usize,
     equalities: &[EqualityRow],
     friction_loss: &[FrictionLossRow],
     contacts: &[PrimalContact],
     qacc: &[f64],
+    non_associated_normal: bool,
     ws: &mut PrimalProximalWorkspace,
     qfrc_constraint_out: &mut [f64],
     contact_forces_out: &mut Vec<[f64; 6]>,
@@ -5804,7 +6044,12 @@ pub fn evaluate_primal_inverse_forces_into(
     ws.ss.state.resize(enc.nefc, ConstraintState::Satisfied);
     ws.ss.force.clear();
     ws.ss.force.resize(enc.nefc, 0.0_f64);
-    let _ = enc.update_constraints(&ws.ss.jaref, &mut ws.ss.state, &mut ws.ss.force);
+    let _ = enc.update_constraints_with_mode(
+        &ws.ss.jaref,
+        non_associated_normal,
+        &mut ws.ss.state,
+        &mut ws.ss.force,
+    );
 
     enc.mul_jt(&ws.ss.force, qfrc_constraint_out);
     if enc.has_adhesion {

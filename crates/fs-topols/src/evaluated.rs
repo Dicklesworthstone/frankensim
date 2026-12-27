@@ -16,7 +16,8 @@ use fs_cutfem::{
 use fs_material::IsotropicElastic;
 
 const MATERIAL_STRAIN_LIMIT: f64 = 1.0;
-const SOLVER_TOL: f64 = 1e-12;
+/// Largest recomputed relative residual of an accepted final solve.
+pub const SOLVER_TOL: f64 = 1e-12;
 const SOLVER_MAX_ITERS: usize = 60_000;
 
 pub(crate) mod controlled;

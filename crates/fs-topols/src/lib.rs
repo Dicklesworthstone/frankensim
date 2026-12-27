@@ -81,6 +81,7 @@ pub mod topder;
 /// self-adjoint gradient audit, Goodhart finer-rung check, and body-fitted
 /// CSR Q1 cross-solve.
 pub mod topopt3d;
+pub mod stiffness_limit;
 pub mod veloext;
 pub mod volume;
 pub mod weno;
@@ -116,6 +117,7 @@ pub use robust_stress::{
     RobustSampledStressEvaluation, RobustStressCandidate, RobustStressReport, RobustStressStop,
     evaluate_robust_sampled_stress, optimize_compliance_multi_load_stress_guarded,
 };
+pub use stiffness_limit::{LimitField, limit_field};
 pub use stress::{
     SampledStressEvaluation, SampledStressLimit, StressGuardedCandidate, StressGuardedReport,
     StressGuardedStop, evaluate_sampled_stress, optimize_compliance_stress_guarded,

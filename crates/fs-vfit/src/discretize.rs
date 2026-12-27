@@ -2680,4 +2680,88 @@ mod fusion_equivalence {
              \"lengths\":[4,7,64,256,1024]}}"
         );
     }
+
+    #[test]
+    fn fused_fir_certifies_1000_random_inputs_and_5_repeat_speedup() {
+        use std::hint::black_box;
+        use std::time::Instant;
+
+        let mut seed = 0x517c_c1b7_2722_0a95_u64;
+        let mut rng = move || {
+            seed = seed.wrapping_add(0x9e3779b97f4a7c15);
+            let mut z = seed;
+            z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+            ((z ^ (z >> 31)) as f64 / u64::MAX as f64) * 2.0 - 1.0
+        };
+
+        // 1,000 random inputs across realistic acoustic FIR tap lengths.
+        for len in [16usize, 64, 256, 512] {
+            let fir: Vec<f64> = (0..len).map(|_| rng() * 0.01).collect();
+            let mut line =
+                DelayedFilter::from_impulse_response(1.0 / 48_000.0, fir.clone()).expect("line");
+            let mut ref_buf = vec![0.0f64; len];
+            let mut ref_write = 0usize;
+            for step in 0..1_000 {
+                let x = rng() * 100.0;
+                let fused = line.push(x).expect("push");
+                let reference = reference_push(&mut ref_buf, &mut ref_write, &fir, x);
+                assert_eq!(
+                    fused.to_bits(),
+                    reference.to_bits(),
+                    "len {len} random input {step}: fused {fused:e} != ref {reference:e}"
+                );
+            }
+        }
+
+        // 5-repeat before (modulo reference) vs after (fused contiguous-slice push) timing
+        // across 48,000 samples (1.0 s at 48 kHz) for both power-of-two (256) and
+        // non-power-of-two (257) runtime tap lengths.
+        let samples = 48_000usize;
+        for raw_len in [256usize, 257usize] {
+            let len = black_box(raw_len);
+            let fir: Vec<f64> = (0..len).map(|_| rng() * 0.01).collect();
+            let inputs: Vec<f64> = (0..samples).map(|_| rng()).collect();
+            let mut ref_times = Vec::with_capacity(5);
+            let mut fused_times = Vec::with_capacity(5);
+            for _ in 0..5 {
+                let mut ref_buf = vec![0.0f64; len];
+                let mut ref_write = 0usize;
+                let mut ref_acc = 0.0;
+                let t0 = Instant::now();
+                for &x in &inputs {
+                    ref_acc += reference_push(
+                        black_box(&mut ref_buf),
+                        &mut ref_write,
+                        black_box(&fir),
+                        x,
+                    );
+                }
+                ref_times.push(t0.elapsed().as_secs_f64());
+                black_box(ref_acc);
+
+                let mut line = DelayedFilter::from_impulse_response(1.0 / 48_000.0, fir.clone())
+                    .expect("line");
+                let mut fused_acc = 0.0;
+                let t1 = Instant::now();
+                for &x in &inputs {
+                    fused_acc += line.push(x).expect("push");
+                }
+                fused_times.push(t1.elapsed().as_secs_f64());
+                black_box(fused_acc);
+                assert_eq!(ref_acc.to_bits(), fused_acc.to_bits());
+            }
+            ref_times.sort_by(f64::total_cmp);
+            fused_times.sort_by(f64::total_cmp);
+            let med_ref = ref_times[2];
+            let med_fused = fused_times[2];
+            let profile = if cfg!(debug_assertions) { "debug" } else { "release" };
+            println!(
+                "CERT_DELAY_FILTER\tprofile={profile}\ttaps={len}\tsamples={samples}\t\
+                 ref_median_s={med_ref:.6}\tfused_median_s={med_fused:.6}\t\
+                 speedup={:.3}x\tmax_diff=0.0(bitwise)",
+                med_ref / med_fused.max(f64::MIN_POSITIVE)
+            );
+        }
+    }
 }

@@ -43,6 +43,8 @@ pub mod transient;
 pub mod thermoelastic;
 /// Work-conjugate bilateral physical attachments in the shared shell pencil.
 pub mod connections;
+/// Offset, shear-flexible beams glued to the shell, bending about whatever neutral surface results.
+pub mod bonded_beams;
 
 /// Explicit displacement/director inertia discretization.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

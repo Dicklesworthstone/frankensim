@@ -78,9 +78,10 @@ pub use rounded_cylinder::{
 pub use tet_refinement::{TetRefinement, TetRefinementError, TetRefinementLimits};
 pub use volumetric::{
     AdmittedPlc, AuditedLabeledTetComplex, ConstraintRecoveredPlc, FlatTetRepair,
-    LabeledTetComplex, QualityCensus, RecoveryEvidence, RefinementEvidence, RefinementOptions,
-    RegionId, RegionKind, RegionSpec, UnverifiedPlc, VolumeConservationWitness, VolumeMethod,
-    VolumetricError, VolumetricPolicy, box_triangles, box_vertices, volumetricize,
+    LabeledTetComplex, MatchedFaces, QualityCensus, RecoveryEvidence, RefinementEvidence,
+    RefinementOptions, RegionId, RegionKind, RegionSpec, UnverifiedPlc, VolumeConservationWitness,
+    VolumeMethod, VolumetricError, VolumetricPolicy, WholeWalls, box_triangles, box_vertices,
+    match_joined_faces, volumetricize,
 };
 
 /// Crate version, re-exported for provenance stamping.

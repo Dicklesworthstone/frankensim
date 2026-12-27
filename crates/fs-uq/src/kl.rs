@@ -8,7 +8,7 @@
 use fs_la::eigen::jacobi_eigh;
 
 /// Stationary covariance families for field construction.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CovarianceKind {
     /// Exponential: σ²·exp(−r/ℓ) (rough fields).
     Exponential,

@@ -72,7 +72,6 @@ impl OptimizeCheckpoint {
             fixture,
             validation,
             next_iteration,
-            ell,
         )?;
         Ok(Self { geometry, fixture, settings, next_iteration, ell })
     }
@@ -179,7 +178,6 @@ impl OptimizeCheckpoint {
             self.fixture,
             step_settings,
             self.next_iteration,
-            self.ell,
             poll_iters,
             &mut control,
         )? {

@@ -989,6 +989,17 @@ NURBS/topology-preserving SDF re-fit export, and supplier manufacturability lane
   `import_step_tessellation` (preserving quarantine, localized leak refusal, and
   `NumericalKind::Estimate` honesty), and validates against the stock OpenCASCADE 7.8
   `holed_block.step` fixture (matching `2077.8053 mm^3` and Betti numbers `[1, 2, 1]`).
+  Plane triangles include the largest normal offset of their vertices.
+  Cylinders and cones bounded by circular rings use the angular span of
+  each triangle, including cross-ring diagonals, plus the radial residual.
+  For open C1 unit-weight spline patches with four rectangular line or spline
+  trims, derivative control nets bound interpolation over every grid cell.
+  With normalized parameters and `n` subdivisions, the chord charge is at most
+  `(Muu + 2 Muv + Mvv)/(8 n²)` plus the largest offset at a shared vertex.
+  Each `M` bounds a second partial derivative in metres. Unsupported weights,
+  knots or trims and insufficient subdivision budgets refuse before SDF import.
+  Rational STEP data can still round-trip through decode and export. The router
+  charges the combined tessellation and mesh-to-SDF estimates in metres.
 - **Pure-Rust STEP AP203/AP214/AP242 B-rep export & SDF refit (`export_step_brep`,
   `refit_sdf_to_step_brep`):** emits full ISO 10303-21 product/unit/context/B-rep
   structures (analytic and rational/polynomial NURBS), fits G⁰-watertight 6-patch

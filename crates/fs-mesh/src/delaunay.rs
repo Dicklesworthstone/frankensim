@@ -294,6 +294,14 @@ impl Mesh {
                 // predicates are exact for whatever apex results, and every sphere
                 // through a, b, c meets the facet plane in the same circumcircle,
                 // so the decision does not depend on which apex is used.
+                //
+                // The rounded normal only orders the axes; it does not decide
+                // which are in the plane. MEASURED 2026-12-22 on a rotated
+                // gridded wall: three hull points so nearly in line that the
+                // normal rounds to exactly zero while its exact value is
+                // 7e-22. The axis then picked lay in the facet's plane, the
+                // facet read as having no area, and the insertion swallowed
+                // two input vertices. An axis in the plane is passed over.
                 let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
                 let ac = [c[0] - a[0], c[1] - a[1], c[2] - a[2]];
                 let n = [
@@ -301,23 +309,25 @@ impl Mesh {
                     ab[2] * ac[0] - ab[0] * ac[2],
                     ab[0] * ac[1] - ab[1] * ac[0],
                 ];
-                let axis = (0..3)
-                    .max_by(|&i, &j| n[i].abs().partial_cmp(&n[j].abs()).expect("finite normal"))
-                    .expect("three axes");
+                let mut axes = [0, 1, 2];
+                axes.sort_by(|&i: &usize, &j| n[j].abs().total_cmp(&n[i].abs()));
                 let edge = (ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2])
                     .max(ac[0] * ac[0] + ac[1] * ac[1] + ac[2] * ac[2])
                     .sqrt();
-                let mut apex = a;
-                apex[axis] += if n[axis] >= 0.0 { edge } else { -edge };
-                let side = orient3d(a, b, c, apex);
-                if side == Sign::Zero {
-                    // The facet has no area at all (exactly collinear vertices — a
-                    // degenerate ghost the collinear-run battery does mint). Keep
-                    // the historical convention: it conflicts with everything, so
-                    // it never survives the next insertion.
-                    return true;
+                for axis in axes {
+                    let mut apex = a;
+                    apex[axis] += if n[axis] >= 0.0 { edge } else { -edge };
+                    let side = orient3d(a, b, c, apex);
+                    if side != Sign::Zero {
+                        return insphere(a, b, c, apex, p) == side;
+                    }
                 }
-                insphere(a, b, c, apex, p) == side
+                // All three axes lie in the facet's plane, so it has no area at
+                // all (exactly collinear vertices — a degenerate ghost the
+                // collinear-run battery does mint). Keep the historical
+                // convention: it conflicts with everything, so it never
+                // survives the next insertion.
+                true
             }
         }
     }

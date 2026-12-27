@@ -53,23 +53,32 @@ with zero meshing anywhere in the loop.
   scales cannot ship. `nucleate`: greedy best-gain hole punching with
   spacing, box-edge margins (clamps/loads excluded), and per-event
   ledger rows (`NucleationEvent`).
+- `stiffness_limit::limit_field` → `LimitField`: a displacement and an energy
+  threshold that show how stiff ANY layout of a given area could be. For every
+  layout `Ω` of area at most `A`, every `u` that vanishes on the clamp and every
+  `m >= 0`, `C(Ω) >= L(u)² / (m A + ∫ max(e(u) − m, 0))`. The field is the
+  displacement of a plate of variable thickness with the same total material
+  (15 thickness updates, sparse LDLᵀ). This module proves nothing: any field and
+  threshold give a valid limit, and `fs-checker` recomputes it. At area 0.45 the
+  canonical load gives 9.68, 10.24 and 10.49 J at levels 3, 4 and 5.
 - `optimize::optimize_compliance` + `OptimizeSettings`/`Cantilever` →
   `OptimizeReport`: the descent loop — CutFEM solve (traction-free Γ,
   strong box-edge clamps, a checked right-box-edge traction band), nodal
   strain-energy densities sampled inside material, normal extension,
-  fs-adjoint Sobolev H¹ smoothing, `v_n = w − ℓ`, one interface move
-  per iteration, redistance + audit, augmented-Lagrangian volume
-  multiplier NORMALIZED BY THE MEAN ENERGY SCALE (an O(1) multiplier
-  against O(J) energies shrinks the structure to nothing at full
-  speed — measured failure mode), then a scheduled material-area
+  fs-adjoint Sobolev H¹ smoothing, one interface move per iteration with
+  `v_n = clamp(ln(w/ℓ), −1, 1)`, where `ℓ` is the median boundary energy
+  density and also the multiplier each row reports (`boundary_speeds`),
+  redistance + audit, then a scheduled material-area
   projection (`schedule_material_area`: a common nodal offset moves the
   area at most 0.04 toward the target per update, cannot overshoot it,
   and holds it within 1e-3 once reached; best effort, since the plain step
-  stands if no offset meets the tolerance on a very coarse grid). Without
-  it, the vmax-normalized velocity moves a full step however close the
-  area is, and the multiplier winds up and swings for tens of steps
-  (q61wp.16.1; 20/24/28/32-step bracket sweeps went from 1 feasible to
-  all feasible). Scheduled nucleation by EXCHANGE RATE
+  stands if no offset meets the tolerance on a very coarse grid).
+  `ell0` and `mu_al` steer only the multi-load optimizers. Until 2026-12-22
+  the velocity was `w − ℓ` divided by its LARGEST value, which the stress peaks
+  at the clamp and the load pad set, so most of the boundary hardly moved: the
+  32-step bracket ended at 23.38 J with settings that now give 12.29 J. The
+  multi-load optimizers (`robust_descent`, `robust_descent_v2`) still divide by
+  the largest value. Scheduled nucleation by EXCHANGE RATE
   (`topder::nucleate_by_exchange`): a hole is punched where the compliance
   topological derivative `DT(x)` is below `Λ`, the median interface
   `σ:ε = 2w`. Because the area is re-projected, a hole is a trade of interior
@@ -77,8 +86,9 @@ with zero meshing anywhere in the loop.
   cover only the clamped strip and the load pad; free edges need only room
   for the hole. The node must be `ρ + h` deep. The former multiplier
   threshold and six-radius margin on ALL edges never admitted a hole on the
-  canonical bracket; now it nucleates 6, and 32 steps reach 23.38 J vs
-  48.07 J without holes (-31.1% vs its first feasible design). Ledger rows
+  canonical bracket. With move 0.5 and hole radius 2 cells it now ends at
+  11.95 J with 5 holes; the same shape solved on levels 6 and 7 has 12.39 and
+  12.67 J. Ledger rows
   with compliance, volume, ℓ, drift, and FNV snapshot hashes. The load is
   definitionally zero outside the checked `EdgeBand`; unrelated SDF cuts on
   the same edge are skipped, while a caller-supplied cut through supported load

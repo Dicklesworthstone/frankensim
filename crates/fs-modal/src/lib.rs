@@ -48,6 +48,8 @@ pub mod time;
 pub mod moving_span;
 /// Linear spectrum, support participation and distributed loading of pinned spans.
 pub mod pinned_span;
+/// Bending modes of a tapered column standing under its own weight.
+pub mod standing_column;
 /// Reciprocal wave-port closure for mass-normalized modes.
 pub mod wave_ports;
 /// Static-response-preserving reduction of a band of lossless modes.

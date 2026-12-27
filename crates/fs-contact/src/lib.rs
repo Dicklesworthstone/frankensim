@@ -85,6 +85,10 @@ pub mod multicontact;
 
 /// Ordered fs-matdb interface-card binding for generic contact consumers.
 pub mod interface_binding;
+/// Source-bound compliant elastomer pad contact and ordered rubber-interface owners (P12).
+pub mod elastomer_contact;
+/// Source-bound adhesive bonded-joint shear-lag and DMA harmonic dissipation owners (A03).
+pub mod bonded_joint;
 /// Sustained contact force laws against original mechanical displacement paths.
 pub mod sustained;
 /// Davis--Yin 3-operator splitting for statically indeterminate multi-bearing

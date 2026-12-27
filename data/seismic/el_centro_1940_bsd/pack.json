@@ -1,0 +1,101 @@
+{
+  "schema": "frankensim.seismic.ground-motion-pack.v1",
+  "pack_id": "el-centro-1940-ns-bsd-suite-v1",
+  "source": "PEER OpenSees Gallery Example3/elCentro.AT2 (commit fd3958fde8a3d0a350321b3fbdd3f415ee16e2a2, Peknold El Centro 1940 NS component; event 1940-05-19 Imperial Valley, El Centro Array #9)",
+  "license": "BSD-3-Clause",
+  "attribution": "Copyright (c) 2024, Structural Artificial Intelligence Research Lab (peer-open-source/opensees-gallery). See PROVENANCE.md for verbatim BSD-3-Clause licence notice and upstream SHA-256 checksums.",
+  "motions": [
+    {
+      "id": "el-centro-1940-ns-0p40x",
+      "station": "El Centro Array #9 (USGS 117)",
+      "event": "Imperial Valley 1940-05-19 (M 6.95)",
+      "component": "NS",
+      "units": "g",
+      "format": "opensees-at2",
+      "path": "el_centro_1940_ns.at2",
+      "blake3": "2cb578f16a0be9bdae11d660f3b54884ca9788045414af680ab77be3adab4b9f",
+      "sha256": "e9ae5a8c2163c28a2e52f29f8b363e2f19a3eac400e61ff73c547f8eb309b6ab",
+      "scaling": {
+        "mode": "factor",
+        "value": 0.40
+      }
+    },
+    {
+      "id": "el-centro-1940-ns-0p60x",
+      "station": "El Centro Array #9 (USGS 117)",
+      "event": "Imperial Valley 1940-05-19 (M 6.95)",
+      "component": "NS",
+      "units": "g",
+      "format": "opensees-at2",
+      "path": "el_centro_1940_ns.at2",
+      "blake3": "2cb578f16a0be9bdae11d660f3b54884ca9788045414af680ab77be3adab4b9f",
+      "sha256": "e9ae5a8c2163c28a2e52f29f8b363e2f19a3eac400e61ff73c547f8eb309b6ab",
+      "scaling": {
+        "mode": "factor",
+        "value": 0.60
+      }
+    },
+    {
+      "id": "el-centro-1940-ns-0p80x",
+      "station": "El Centro Array #9 (USGS 117)",
+      "event": "Imperial Valley 1940-05-19 (M 6.95)",
+      "component": "NS",
+      "units": "g",
+      "format": "opensees-at2",
+      "path": "el_centro_1940_ns.at2",
+      "blake3": "2cb578f16a0be9bdae11d660f3b54884ca9788045414af680ab77be3adab4b9f",
+      "sha256": "e9ae5a8c2163c28a2e52f29f8b363e2f19a3eac400e61ff73c547f8eb309b6ab",
+      "scaling": {
+        "mode": "factor",
+        "value": 0.80
+      }
+    },
+    {
+      "id": "el-centro-1940-ns-1p00x",
+      "station": "El Centro Array #9 (USGS 117)",
+      "event": "Imperial Valley 1940-05-19 (M 6.95)",
+      "component": "NS",
+      "units": "g",
+      "format": "opensees-at2",
+      "path": "el_centro_1940_ns.at2",
+      "blake3": "2cb578f16a0be9bdae11d660f3b54884ca9788045414af680ab77be3adab4b9f",
+      "sha256": "e9ae5a8c2163c28a2e52f29f8b363e2f19a3eac400e61ff73c547f8eb309b6ab",
+      "scaling": {
+        "mode": "factor",
+        "value": 1.00
+      }
+    },
+    {
+      "id": "el-centro-1940-ns-pga0p35g",
+      "station": "El Centro Array #9 (USGS 117)",
+      "event": "Imperial Valley 1940-05-19 (M 6.95)",
+      "component": "NS",
+      "units": "g",
+      "format": "opensees-at2",
+      "path": "el_centro_1940_ns.at2",
+      "blake3": "2cb578f16a0be9bdae11d660f3b54884ca9788045414af680ab77be3adab4b9f",
+      "sha256": "e9ae5a8c2163c28a2e52f29f8b363e2f19a3eac400e61ff73c547f8eb309b6ab",
+      "scaling": {
+        "mode": "pga_g",
+        "value": 0.35
+      }
+    },
+    {
+      "id": "el-centro-1940-ns-psa0p60g-t0p5",
+      "station": "El Centro Array #9 (USGS 117)",
+      "event": "Imperial Valley 1940-05-19 (M 6.95)",
+      "component": "NS",
+      "units": "g",
+      "format": "opensees-at2",
+      "path": "el_centro_1940_ns.at2",
+      "blake3": "2cb578f16a0be9bdae11d660f3b54884ca9788045414af680ab77be3adab4b9f",
+      "sha256": "e9ae5a8c2163c28a2e52f29f8b363e2f19a3eac400e61ff73c547f8eb309b6ab",
+      "scaling": {
+        "mode": "psa_g",
+        "value": 0.60,
+        "period_s": 0.50,
+        "damping_ratio": 0.05
+      }
+    }
+  ]
+}

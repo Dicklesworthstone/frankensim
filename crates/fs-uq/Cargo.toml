@@ -25,6 +25,7 @@ fs-robust = { path = "../fs-robust" }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }
+fs-conduction = { path = "../fs-conduction" }
 fs-qty = { path = "../fs-qty" }
 
 [lints]

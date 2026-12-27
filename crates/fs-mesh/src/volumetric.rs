@@ -11,7 +11,7 @@
 use crate::delaunay::{GHOST, MeshError, Tetrahedralization, delaunay};
 use crate::recovery::{
     FacetCorrespondence, FacetRecoveryStats, RecoveryOptions, RecoveryStats, recover_facets,
-    recover_facets_with_points, recover_segments,
+    recover_segments,
 };
 use fs_exec::Cx;
 use fs_geom::Point3;
@@ -20,7 +20,13 @@ use fs_rep_mesh::{Soup, winding_exact};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{self, Write as _};
 
+mod contacts;
 mod curved;
+mod walls;
+
+pub use contacts::{MatchedFaces, match_joined_faces};
+pub use walls::WholeWalls;
+use walls::{Wall, recover_walls};
 
 /// Retain quoted, escaped path diagnostics, including non-Unicode paths.
 struct PlcDumpPath<'a>(&'a std::ffi::OsString);
@@ -376,6 +382,8 @@ pub struct RegionSpec {
 pub struct UnverifiedPlc {
     vertices: Vec<[f64; 3]>,
     regions: Vec<RegionSpec>,
+    /// `Some`: flat faces may be recovered whole, keeping these patches apart.
+    patches: Option<Vec<BTreeSet<[u32; 3]>>>,
 }
 
 /// Closed-manifold, finite, uniquely labeled PLC.
@@ -384,7 +392,9 @@ pub struct AdmittedPlc {
     vertices: Vec<[f64; 3]>,
     regions: Vec<RegionSpec>,
     unique_facets: Vec<[u32; 3]>,
+    walls: Vec<Wall>,
     unique_segments: Vec<[u32; 2]>,
+    whole: Option<WholeWalls>,
     policy: VolumetricPolicy,
 }
 
@@ -395,6 +405,7 @@ pub struct ConstraintRecoveredPlc {
     regions: Vec<RegionSpec>,
     correspondence: FacetCorrespondence,
     unique_facets: Vec<[u32; 3]>,
+    walls: Vec<Wall>,
     unique_segments: Vec<[u32; 2]>,
     policy: VolumetricPolicy,
     recovery: RecoveryEvidence,
@@ -413,14 +424,21 @@ pub struct RecoveryEvidence {
     pub segments: RecoveryStats,
     /// Facet recovery statistics.
     pub facets: FacetRecoveryStats,
+    /// Set when the body's own triangles could not all be recovered and its
+    /// flat faces were recovered whole instead.
+    pub whole_walls: Option<WholeWalls>,
 }
 
 impl RecoveryEvidence {
-    /// Canonical JSON ledger row.
+    /// Canonical JSON ledger row. `whole_walls` is absent, not null, for a
+    /// body recovered triangle by triangle.
     #[must_use]
     pub fn to_json(&self) -> String {
+        let whole = self.whole_walls.map_or(String::new(), |whole| {
+            format!(",\"whole_walls\":{}", whole.to_json())
+        });
         format!(
-            "{{\"max_depth\":{},\"max_steiner\":{},\"segments\":{},\"facets\":{}}}",
+            "{{\"max_depth\":{},\"max_steiner\":{},\"segments\":{},\"facets\":{}{whole}}}",
             self.options.max_depth,
             self.options.max_steiner,
             self.segments.to_json(),
@@ -478,8 +496,9 @@ pub struct FlatTetRepair {
     /// (`found - unrepaired`).
     pub repaired: u32,
     /// Flat tets and slivers remaining after the pass (a face or ring face
-    /// on a wall, a ring crossing a region, an open ring, or no
-    /// volume-conserving fan that does not mint another thin tet).
+    /// on a wall, a ring crossing a region, an open ring, or neither a
+    /// volume-conserving fan nor, in [`volumetricize`], one new interior
+    /// vertex that does not mint another thin tet).
     pub unrepaired: u32,
     /// Repair rounds run.
     pub rounds: u32,
@@ -543,7 +562,27 @@ impl UnverifiedPlc {
     /// Wrap caller geometry. No checks run here.
     #[must_use]
     pub fn new(vertices: Vec<[f64; 3]>, regions: Vec<RegionSpec>) -> Self {
-        Self { vertices, regions }
+        Self {
+            vertices,
+            regions,
+            patches: None,
+        }
+    }
+
+    /// Lets [`volumetricize`] recover the flat faces of this body whole when
+    /// its own triangles cannot all be recovered, or leave slivers.
+    ///
+    /// Each of `patches` holds the facets the caller will address as one
+    /// surface. No flat face is joined across the edge of a patch, so
+    /// `source_faces` still gives every patch exactly; within one flat face a
+    /// mesh face is attributed to the input triangle under its centroid.
+    /// Vertices may move by the rounding error of single-precision
+    /// coordinates, and [`RecoveryEvidence::whole_walls`] records how far.
+    #[must_use]
+    pub fn allowing_whole_walls(mut self, patches: Vec<Vec<[u32; 3]>>) -> Self {
+        let sorted = |patch: Vec<[u32; 3]>| patch.into_iter().map(sorted3).collect();
+        self.patches = Some(patches.into_iter().map(sorted).collect());
+        self
     }
 
     /// Finite coords, unique region ids, closed 2-manifold per region.
@@ -604,9 +643,13 @@ impl UnverifiedPlc {
             return Err(VolumetricError::NoSolid);
         }
         let unique_facets: Vec<[u32; 3]> = unique_faces.into_iter().collect();
+        let walls: Vec<Wall> = (0u32..)
+            .zip(&unique_facets)
+            .map(|(index, facet)| Wall::single(index, *facet))
+            .collect();
         let mut segs = BTreeSet::new();
-        for f in &unique_facets {
-            for (u, v) in [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])] {
+        for wall in &walls {
+            for (u, v) in wall.outline_edges() {
                 let seg = if self.vertices.len() <= 32 {
                     if (crate::delaunay::coord_key(self.vertices[u as usize]), u)
                         <= (crate::delaunay::coord_key(self.vertices[v as usize]), v)
@@ -634,7 +677,9 @@ impl UnverifiedPlc {
             vertices: self.vertices,
             regions: self.regions,
             unique_facets,
+            walls,
             unique_segments,
+            whole: None,
             policy,
         })
     }
@@ -683,7 +728,7 @@ impl AdmittedPlc {
         let mut tetra = delaunay(&points, cx)?;
         let (seg_stats, _) =
             recover_segments(&mut tetra, &self.unique_segments, self.policy.recovery, cx)?;
-        let (facet_stats, correspondence) = if self.vertices.len() <= 32 {
+        let (facet_stats, correspondence) = if self.vertices.len() <= 32 && self.whole.is_none() {
             let mut order: Vec<(usize, [u32; 3])> = self
                 .unique_facets
                 .iter()
@@ -711,12 +756,21 @@ impl AdmittedPlc {
             corr.rows.sort_by_key(|&(face, fid)| (fid, face));
             (stats, corr)
         } else {
-            let facet_loops: Vec<Vec<u32>> = self
-                .unique_facets
-                .iter()
-                .map(|f| vec![f[0], f[1], f[2]])
-                .collect();
-            recover_facets(&mut tetra, &facet_loops, self.policy.recovery, cx)?
+            // A joined wall starts from the points that lie on it.
+            let mut seeds = Vec::new();
+            for (id, wall) in (0u32..).zip(&self.walls) {
+                if wall.facets.len() > 1 {
+                    let tiles = wall.tiles(&tetra.mesh.points, &self.unique_facets, cx)?;
+                    seeds.extend(tiles.into_iter().map(|tile| (tile, id)));
+                }
+            }
+            recover_walls(
+                &mut tetra,
+                (&self.unique_facets, &self.walls),
+                (&[], &seeds),
+                self.policy.recovery,
+                cx,
+            )?
         };
         // Audit FIRST: a kernel defect (a swallowed vertex, a non-Delaunay
         // cavity) shows up as unrecoverable constraints, and the constraint
@@ -737,12 +791,14 @@ impl AdmittedPlc {
             regions: self.regions,
             correspondence,
             unique_facets: self.unique_facets,
+            walls: self.walls,
             unique_segments: self.unique_segments,
             recovery: RecoveryEvidence {
                 options: self.policy.recovery,
                 refinement: RefinementEvidence::default(),
                 segments: seg_stats,
                 facets: facet_stats,
+                whole_walls: self.whole,
             },
             policy: self.policy,
         };
@@ -924,16 +980,26 @@ impl ConstraintRecoveredPlc {
             self.policy.recovery,
             cx,
         )?;
-        let facet_loops: Vec<Vec<u32>> = self
-            .unique_facets
+        let mut wall_of = vec![0u32; self.unique_facets.len()];
+        for (id, wall) in (0u32..).zip(&self.walls) {
+            for &facet in &wall.facets {
+                wall_of[facet as usize] = id;
+            }
+        }
+        let splits: Vec<(u32, u32)> = split_points
             .iter()
-            .map(|f| vec![f[0], f[1], f[2]])
+            .map(|&(facet, vertex)| (wall_of[facet as usize], vertex))
             .collect();
-        let (facet_stats, correspondence) = recover_facets_with_points(
+        let seeds: Vec<([u32; 3], u32)> = self
+            .correspondence
+            .rows
+            .iter()
+            .map(|&(tile, facet)| (tile, wall_of[facet as usize]))
+            .collect();
+        let (facet_stats, correspondence) = recover_walls(
             &mut self.tetra,
-            &facet_loops,
-            split_points,
-            &self.correspondence.rows,
+            (&self.unique_facets, &self.walls),
+            (&splits, &seeds),
             self.policy.recovery,
             cx,
         )?;
@@ -1136,6 +1202,12 @@ impl LabeledTetComplex {
     /// one value, so leaving them in is a silent constraint; the census that
     /// follows this pass is what the receipt discloses.
     pub fn repair_flat_tets(&mut self) -> FlatTetRepair {
+        self.repair_flat_tets_adding(false)
+    }
+
+    /// [`Self::repair_flat_tets`]; with `points`, a tet no flip removes may
+    /// cost one new interior vertex (see [`Self::cone_flat_ring`]).
+    fn repair_flat_tets_adding(&mut self, points: bool) -> FlatTetRepair {
         let mut report = FlatTetRepair::default();
         let volume =
             |positions: &[[f64; 3]], tet: [u32; 4]| tet_volume_triple(positions, tet).abs();
@@ -1209,6 +1281,7 @@ impl LabeledTetComplex {
             }
         }
         let mut snapshot = self.tets.clone();
+        let mut progressed = false;
         'sweeps: loop {
             report.rounds += 1;
             // Bring the face map and classifications to the current tets.
@@ -1240,8 +1313,8 @@ impl LabeledTetComplex {
                 let degenerate = !is_sliver;
                 attempts += 1;
                 let region = self.region_of_tet[flat_index];
-                let flipped =
-                    self.try_remove_flat(flat_index, flat, region, &by_face, &walls, largest);
+                let flipped = self
+                    .try_remove_flat(flat_index, flat, region, &by_face, &walls, largest, points);
                 // Dropping removes the tet's volume from the region: exact
                 // only for a zero-volume flat, so a sliver that resists every
                 // flip stays disclosed rather than shaved off.
@@ -1254,7 +1327,14 @@ impl LabeledTetComplex {
                 }
                 gave_up.insert(key);
             }
-            if !committed {
+            if committed {
+                progressed = true;
+            } else if points && progressed {
+                // A tet whose ring held another flat one may go now that the
+                // other has gone.
+                gave_up.clear();
+                progressed = false;
+            } else {
                 break;
             }
         }
@@ -1498,7 +1578,9 @@ impl LabeledTetComplex {
     /// turn; the first whose tets are all positively oriented and whose
     /// volumes sum to the removed ones is committed. Nothing is committed
     /// when a ring face is a wall, the ring crosses a region, or the ring is
-    /// not a closed cycle.
+    /// not a closed cycle. With `points`, [`Self::cone_flat_ring`] removes a
+    /// diagonal that no fan does.
+    #[allow(clippy::too_many_arguments)]
     fn try_remove_flat(
         &mut self,
         flat_index: usize,
@@ -1507,6 +1589,7 @@ impl LabeledTetComplex {
         by_face: &BTreeMap<[u32; 3], Vec<usize>>,
         walls: &BTreeSet<[u32; 3]>,
         largest: f64,
+        points: bool,
     ) -> bool {
         // A flat tet may touch the walls: a rotated grid quad on the boundary
         // yields a sliver whose two wall faces are the quad's two surface
@@ -1588,6 +1671,13 @@ impl LabeledTetComplex {
                 .remove_edge_through_flat(flat_index, edge, others, region, by_face, walls, largest)
             {
                 return true;
+            }
+        }
+        if points {
+            for (edge, others) in [(diag_1, diag_2), (diag_2, diag_1)] {
+                if self.cone_flat_ring(flat_index, edge, others, region, by_face, walls, largest) {
+                    return true;
+                }
             }
         }
         if std::env::var_os("FS_MESH_TRACE_REPAIR").is_some() {
@@ -1716,6 +1806,95 @@ impl LabeledTetComplex {
             );
         }
         false
+    }
+
+    /// Replace the flat tet and the ring of tets around its diagonal `edge`
+    /// by one new vertex joined to every outer face of that polyhedron.
+    ///
+    /// On a surface gridded in squares no flip may do: the flat tet stands
+    /// between two cubes cut along opposite diagonals, and one fan mints the
+    /// next flat tet while the other is inverted (MEASURED 2026-12-22 inside
+    /// the 6 mm fins of a heatsink gridded at 5 mm: 4 left of 4,422 tets).
+    /// One vertex always does: the middle of `edge` sees every outer face of
+    /// the ring, whose tets are positive, and lies in the plane of the flat
+    /// tet's two far faces, so moved a little into the ring it sees those
+    /// too. Of nine such points the one with the largest smallest angle is
+    /// taken. No outer face changes, so neither do walls and regions.
+    #[allow(clippy::too_many_arguments)]
+    fn cone_flat_ring(
+        &mut self,
+        flat_index: usize,
+        edge: [u32; 2],
+        others: [u32; 2],
+        region: RegionId,
+        by_face: &BTreeMap<[u32; 3], Vec<usize>>,
+        walls: &BTreeSet<[u32; 3]>,
+        largest: f64,
+    ) -> bool {
+        let Some((ring, polygon)) =
+            self.flat_edge_ring(flat_index, edge, others, region, by_face, walls)
+        else {
+            return false;
+        };
+        let Ok(new) = u32::try_from(self.positions.len()) else {
+            return false;
+        };
+        let old_volume: f64 = ring
+            .iter()
+            .chain(core::iter::once(&flat_index))
+            .map(|&index| tet_volume_triple(&self.positions, self.tets[index]).abs())
+            .sum();
+        let m = polygon.len();
+        let [pu, pv] = edge.map(|w| self.positions[w as usize]);
+        let middle: [f64; 3] = core::array::from_fn(|k| 0.5 * (pu[k] + pv[k]));
+        let centre: [f64; 3] = core::array::from_fn(|k| {
+            let sum: f64 = polygon.iter().map(|&w| self.positions[w as usize][k]).sum();
+            sum / m as f64
+        });
+        let mut best: Option<(f64, [f64; 3], Vec<[u32; 4]>)> = None;
+        self.positions.push(middle);
+        for step in 1..10 {
+            let s = f64::from(step) / 10.0;
+            let point: [f64; 3] =
+                core::array::from_fn(|k| s.mul_add(centre[k] - middle[k], middle[k]));
+            self.positions[new as usize] = point;
+            // The polygon's closing side is the flat tet's other diagonal.
+            let cone: Option<Vec<[u32; 4]>> = (0..m)
+                .flat_map(|i| edge.map(|end| [polygon[i], polygon[(i + 1) % m], end, new]))
+                .map(|tet| match tet_orient(&self.positions, tet) {
+                    Sign::Positive => Some(canonical_positive_tet(&self.positions, tet)),
+                    Sign::Negative => Some(canonical_positive_tet(
+                        &self.positions,
+                        [tet[0], tet[2], tet[1], tet[3]],
+                    )),
+                    Sign::Zero => None,
+                })
+                .collect();
+            let Some(cone) = cone else { continue };
+            let (mut thinnest, mut new_volume, mut angle) = (f64::INFINITY, 0.0, f64::INFINITY);
+            for tet in &cone {
+                let volume = tet_volume_triple(&self.positions, *tet).abs();
+                thinnest = volume.min(thinnest);
+                new_volume += volume;
+                let corners = tet.map(|w| self.positions[w as usize]);
+                angle = crate::exude::min_dihedral_deg(&corners).min(angle);
+            }
+            // A tet on the wrong side of its face adds volume.
+            if thinnest > 1e-9 * largest
+                && (new_volume - old_volume).abs() <= 1e-9 * largest.max(old_volume)
+                && angle >= REPAIR_SLIVER_DIHEDRAL_DEG
+                && best.as_ref().is_none_or(|(held, _, _)| angle > *held)
+            {
+                best = Some((angle, point, cone));
+            }
+        }
+        let Some((_, point, cone)) = best else {
+            self.positions.pop();
+            return false;
+        };
+        self.positions[new as usize] = point;
+        self.commit_flat_edge_fan(flat_index, &ring, region, cone);
+        true
     }
 
     fn flat_edge_ring(
@@ -2117,6 +2296,232 @@ impl AuditedLabeledTetComplex {
         &self.witness
     }
 
+    /// Combine independently audited complexes whose regions are disjoint.
+    ///
+    /// Each part keeps its own vertex space (offset by the preceding vertex
+    /// count) so non-conforming bodies stay decoupled at the mesh level and
+    /// downstream region-owned operators see distinct nodal traces. When
+    /// `parent_map` is supplied for a part, each local `source_faces` parent
+    /// facet id is remapped to the caller's combined parent-facet numbering.
+    ///
+    /// # Errors
+    /// Refuses an empty list, duplicate `RegionId`s, mismatched length units,
+    /// `u32` vertex-index overflow, or an out-of-range `parent_map` entry.
+    pub fn merge_disjoint(
+        parts: Vec<(Self, Option<Vec<u32>>)>,
+    ) -> Result<Self, VolumetricError> {
+        let mut iter = parts.into_iter();
+        let Some((first, first_map)) = iter.next() else {
+            return Err(VolumetricError::NoSolid);
+        };
+        let length_unit = first.labeled.length_unit.clone();
+        if length_unit.is_empty() || length_unit != first.witness.length_unit {
+            return Err(VolumetricError::MissingUnit);
+        }
+        let cubic_unit = first.witness.cubic_unit.clone();
+        let mut positions = Vec::new();
+        let mut tets = Vec::new();
+        let mut region_of_tet = Vec::new();
+        let mut source_faces = Vec::new();
+        let mut seen_regions = BTreeSet::new();
+        let mut per_region_producer = Vec::new();
+        let mut per_region_auditor = Vec::new();
+        let mut per_region_surface = Vec::new();
+        let mut excluded_cavity = 0.0f64;
+        let mut excluded_exterior = 0.0f64;
+        let mut all_exact = true;
+
+        let mut refinement = RefinementEvidence::default();
+        let mut stop_rank = 0u8;
+        let stop_priority = |label: &str| match label {
+            "off" => 0u8,
+            "converged" => 1,
+            "round-cap" => 2,
+            "steiner-budget" => 3,
+            "tet-cap" => 4,
+            "no-progress" => 5,
+            _ => 1,
+        };
+        let mut options = RecoveryOptions {
+            max_depth: 0,
+            max_steiner: 0,
+        };
+        let mut segments = RecoveryStats {
+            segments_in: 0,
+            recovered: 0,
+            unrecovered: 0,
+            steiner_inserted: 0,
+            max_depth_used: 0,
+            sub_edges: 0,
+        };
+        let mut facets = FacetRecoveryStats {
+            facets_in: 0,
+            recovered: 0,
+            unrecovered: 0,
+            steiner_inserted: 0,
+            rounds_used: 0,
+            sub_faces: 0,
+        };
+        let mut whole_walls: Option<WholeWalls> = None;
+        let mut flat_repair = FlatTetRepair::default();
+
+        for (part, parent_map) in std::iter::once((first, first_map)).chain(iter) {
+            if part.labeled.length_unit != length_unit
+                || part.witness.length_unit != length_unit
+                || part.witness.cubic_unit != cubic_unit
+            {
+                return Err(VolumetricError::Audit {
+                    reason: "merged complexes disagree on length unit",
+                });
+            }
+            let v_off = u32::try_from(positions.len()).map_err(|_| VolumetricError::Budget {
+                what: "vertices",
+                requested: positions.len(),
+                maximum: u32::MAX as usize,
+            })?;
+            let new_len = positions
+                .len()
+                .checked_add(part.labeled.positions.len())
+                .ok_or(VolumetricError::Budget {
+                    what: "vertices",
+                    requested: usize::MAX,
+                    maximum: u32::MAX as usize,
+                })?;
+            if u32::try_from(new_len).is_err() {
+                return Err(VolumetricError::Budget {
+                    what: "vertices",
+                    requested: new_len,
+                    maximum: u32::MAX as usize,
+                });
+            }
+            for &(rid, _) in &part.witness.per_region_auditor {
+                if !seen_regions.insert(rid) {
+                    return Err(VolumetricError::DuplicateRegion { region: rid });
+                }
+            }
+            positions.extend_from_slice(&part.labeled.positions);
+            for &[a, b, c, d] in &part.labeled.tets {
+                tets.push([a + v_off, b + v_off, c + v_off, d + v_off]);
+            }
+            region_of_tet.extend_from_slice(&part.labeled.region_of_tet);
+            for &(tri, parent) in &part.labeled.source_faces {
+                let mapped_parent = match &parent_map {
+                    Some(map) => *map.get(parent as usize).ok_or(VolumetricError::Audit {
+                        reason: "merged source_faces parent id out of range",
+                    })?,
+                    None => parent,
+                };
+                source_faces.push(([tri[0] + v_off, tri[1] + v_off, tri[2] + v_off], mapped_parent));
+            }
+            if part.witness.method != VolumeMethod::ExactDyadic {
+                all_exact = false;
+            }
+            per_region_producer.extend_from_slice(&part.witness.per_region_producer);
+            per_region_auditor.extend_from_slice(&part.witness.per_region_auditor);
+            per_region_surface.extend_from_slice(&part.witness.per_region_surface);
+            excluded_cavity += part.witness.excluded_cavity;
+            excluded_exterior += part.witness.excluded_exterior;
+
+            let r = part.labeled.recovery;
+            refinement.rounds = refinement.rounds.saturating_add(r.refinement.rounds);
+            refinement.steiner_inserted = refinement
+                .steiner_inserted
+                .saturating_add(r.refinement.steiner_inserted);
+            refinement.recovery_steiner = refinement
+                .recovery_steiner
+                .saturating_add(r.refinement.recovery_steiner);
+            refinement.worst_before = refinement.worst_before.max(r.refinement.worst_before);
+            refinement.worst_after = refinement.worst_after.max(r.refinement.worst_after);
+            refinement.offenders_remaining = refinement
+                .offenders_remaining
+                .saturating_add(r.refinement.offenders_remaining);
+            refinement.skipped_outside = refinement
+                .skipped_outside
+                .saturating_add(r.refinement.skipped_outside);
+            refinement.protected_by_policy = refinement
+                .protected_by_policy
+                .saturating_add(r.refinement.protected_by_policy);
+            refinement.walls_split = refinement
+                .walls_split
+                .saturating_add(r.refinement.walls_split);
+            refinement.encroach_skipped = refinement
+                .encroach_skipped
+                .saturating_add(r.refinement.encroach_skipped);
+            let rank = stop_priority(r.refinement.stop);
+            if rank >= stop_rank {
+                stop_rank = rank;
+                refinement.stop = r.refinement.stop;
+            }
+            options.max_depth = options.max_depth.max(r.options.max_depth);
+            options.max_steiner = options.max_steiner.max(r.options.max_steiner);
+            segments.segments_in = segments.segments_in.saturating_add(r.segments.segments_in);
+            segments.recovered = segments.recovered.saturating_add(r.segments.recovered);
+            segments.unrecovered = segments.unrecovered.saturating_add(r.segments.unrecovered);
+            segments.steiner_inserted = segments
+                .steiner_inserted
+                .saturating_add(r.segments.steiner_inserted);
+            segments.max_depth_used = segments.max_depth_used.max(r.segments.max_depth_used);
+            segments.sub_edges = segments.sub_edges.saturating_add(r.segments.sub_edges);
+            facets.facets_in = facets.facets_in.saturating_add(r.facets.facets_in);
+            facets.recovered = facets.recovered.saturating_add(r.facets.recovered);
+            facets.unrecovered = facets.unrecovered.saturating_add(r.facets.unrecovered);
+            facets.steiner_inserted = facets
+                .steiner_inserted
+                .saturating_add(r.facets.steiner_inserted);
+            facets.rounds_used = facets.rounds_used.max(r.facets.rounds_used);
+            facets.sub_faces = facets.sub_faces.saturating_add(r.facets.sub_faces);
+            if let Some(w) = r.whole_walls {
+                whole_walls = Some(match whole_walls {
+                    Some(prev) => WholeWalls {
+                        walls: prev.walls.saturating_add(w.walls),
+                        points_added: prev.points_added.saturating_add(w.points_added),
+                        largest_move: prev.largest_move.max(w.largest_move),
+                    },
+                    None => w,
+                });
+            }
+            let f = part.labeled.flat_repair;
+            flat_repair.found = flat_repair.found.saturating_add(f.found);
+            flat_repair.repaired = flat_repair.repaired.saturating_add(f.repaired);
+            flat_repair.unrepaired = flat_repair.unrepaired.saturating_add(f.unrepaired);
+            flat_repair.rounds = flat_repair.rounds.saturating_add(f.rounds);
+            flat_repair.perturbation_rounds = flat_repair
+                .perturbation_rounds
+                .saturating_add(f.perturbation_rounds);
+        }
+        Ok(Self {
+            labeled: LabeledTetComplex {
+                positions,
+                tets,
+                region_of_tet,
+                source_faces,
+                length_unit: length_unit.clone(),
+                recovery: RecoveryEvidence {
+                    refinement,
+                    options,
+                    segments,
+                    facets,
+                    whole_walls,
+                },
+                flat_repair,
+            },
+            witness: VolumeConservationWitness {
+                method: if all_exact {
+                    VolumeMethod::ExactDyadic
+                } else {
+                    VolumeMethod::MeasuredF64
+                },
+                length_unit,
+                cubic_unit,
+                per_region_producer,
+                per_region_auditor,
+                per_region_surface,
+                excluded_cavity,
+                excluded_exterior,
+            },
+        })
+    }
+
     /// Lossless bit-exact binary encoding for content-addressed mesh reuse across runs.
     #[must_use]
     pub fn encode_bytes(&self) -> Vec<u8> {
@@ -2217,6 +2622,13 @@ impl AuditedLabeledTetComplex {
         }
         put_f64(&mut out, w.excluded_cavity);
         put_f64(&mut out, w.excluded_exterior);
+        // Absent for a body recovered triangle by triangle, whose bytes are
+        // those of the format before this field.
+        if let Some(whole) = &r.whole_walls {
+            put_u32(&mut out, whole.walls);
+            put_u32(&mut out, whole.points_added);
+            put_f64(&mut out, whole.largest_move);
+        }
         out
     }
 
@@ -2345,7 +2757,7 @@ impl AuditedLabeledTetComplex {
             rounds_used: get_u32(&mut cursor)?,
             sub_faces: get_u64(&mut cursor)?,
         };
-        let recovery = RecoveryEvidence {
+        let mut recovery = RecoveryEvidence {
             refinement: RefinementEvidence {
                 rounds,
                 steiner_inserted,
@@ -2362,6 +2774,7 @@ impl AuditedLabeledTetComplex {
             options,
             segments,
             facets,
+            whole_walls: None,
         };
         let flat_repair = FlatTetRepair {
             found: get_u32(&mut cursor)?,
@@ -2393,6 +2806,13 @@ impl AuditedLabeledTetComplex {
         let excluded_cavity = get_f64(&mut cursor)?;
         let excluded_exterior = get_f64(&mut cursor)?;
         if !cursor.is_empty() {
+            recovery.whole_walls = Some(WholeWalls {
+                walls: get_u32(&mut cursor)?,
+                points_added: get_u32(&mut cursor)?,
+                largest_move: get_f64(&mut cursor)?,
+            });
+        }
+        if !cursor.is_empty() {
             return Err("trailing bytes in audited mesh payload".to_string());
         }
         Ok(Self {
@@ -2421,22 +2841,109 @@ impl AuditedLabeledTetComplex {
 
 /// One-shot type-state pipeline.
 ///
+/// The body's own triangles are recovered first. If that fails, or leaves
+/// slivers, and the caller allowed it ([`UnverifiedPlc::allowing_whole_walls`]),
+/// its flat faces are recovered whole, with points about one wall thickness
+/// apart and closer on each further attempt.
+///
 /// # Errors
-/// Any admission, recovery, carving, or audit refusal.
+/// Any admission, recovery, carving, or audit refusal. A body that neither
+/// way can mesh keeps the refusal of the first.
 pub fn volumetricize(
-    plc: UnverifiedPlc,
+    mut plc: UnverifiedPlc,
     policy: VolumetricPolicy,
     cx: &Cx<'_>,
 ) -> Result<AuditedLabeledTetComplex, VolumetricError> {
-    let regions = plc.regions.clone();
-    let input_vertices = plc.vertices.len();
+    let patches = plc.patches.take();
     let admitted = plc.admit(policy, cx)?;
+    let Some(patches) = patches else {
+        return mesh(admitted, cx)?.audit(cx);
+    };
+    // A round face can use up any budget, so the first attempt gets a small
+    // one; the full one is kept for a body that nothing else can mesh.
+    let full = admitted.policy.recovery;
+    let few = OWN_TRIANGLES_POINTS.saturating_mul(admitted.unique_facets.len() + 50);
+    let mut first = admitted.clone();
+    first.policy.recovery.max_steiner =
+        full.max_steiner.min(u32::try_from(few).unwrap_or(u32::MAX));
+    match mesh(first, cx) {
+        Ok(mut meshed) if meshed.labeled.flat_repair.unrepaired == 0 => {
+            meshed.labeled.recovery.options = full;
+            return meshed.audit(cx);
+        }
+        Ok(_) | Err(VolumetricError::UnrecoveredConstraint { .. }) => {}
+        Err(error) => return Err(error),
+    }
+    for finer in WHOLE_WALL_SPACINGS {
+        let Some(mut filled) = walls::filled(&admitted, &patches, finer, cx)? else {
+            break;
+        };
+        // Once recovery has added as many points as the body was given, the
+        // next spacing costs less than going on.
+        let given = u32::try_from(filled.vertices.len()).unwrap_or(u32::MAX);
+        let enough = given.max(RecoveryOptions::default().max_steiner);
+        filled.policy.recovery.max_steiner = full.max_steiner.min(enough);
+        let why = match mesh(filled, cx) {
+            Ok(mut meshed) if meshed.labeled.flat_repair.unrepaired == 0 => {
+                meshed.labeled.recovery.options = full;
+                return meshed.audit(cx);
+            }
+            Err(VolumetricError::Mesh(MeshError::Cancelled)) => {
+                return Err(VolumetricError::Mesh(MeshError::Cancelled));
+            }
+            Ok(meshed) => format!("{} slivers left", meshed.labeled.flat_repair.unrepaired),
+            Err(error) => error.to_string(),
+        };
+        if std::env::var_os("FS_MESH_TRACE_RECOVERY").is_some() {
+            eprintln!("TRACE whole walls: spacing {finer}: {why}");
+        }
+    }
+    mesh(admitted, cx)?.audit(cx)
+}
+
+/// Points per input facet that recovering a body's own triangles may add
+/// before its flat faces are tried whole. MEASURED 2026-12-22: the twelve
+/// bodies of `examples/` and `data/reference-project/` need at most 1.3.
+const OWN_TRIANGLES_POINTS: usize = 2;
+
+/// Spacings tried for a body meshed with its flat faces whole, in units of
+/// the first one.
+const WHOLE_WALL_SPACINGS: [f64; 4] = [1.0, 0.7, 0.5, 0.35];
+
+/// A carved, repaired complex with what its audit needs.
+struct Meshed {
+    labeled: LabeledTetComplex,
+    regions: Vec<RegionSpec>,
+    cavity_vol: f64,
+    exterior_vol: f64,
+}
+
+impl Meshed {
+    fn audit(self, cx: &Cx<'_>) -> Result<AuditedLabeledTetComplex, VolumetricError> {
+        let Self {
+            labeled,
+            regions,
+            cavity_vol,
+            exterior_vol,
+        } = self;
+        labeled.audit(&regions, cavity_vol, exterior_vol, cx)
+    }
+}
+
+/// Recovery, carving and repair of one admitted body.
+fn mesh(admitted: AdmittedPlc, cx: &Cx<'_>) -> Result<Meshed, VolumetricError> {
+    let regions = admitted.regions.clone();
+    let whole = admitted.whole;
+    // Points added to a body with whole walls may be moved like Steiner points.
+    let added = whole.map_or(0, |whole| whole.points_added as usize);
+    let input_vertices = admitted.vertices.len() - added;
     let mut recovered = admitted.recover(cx)?;
     if let Some(refinement) = recovered.policy.refinement {
         recovered = recovered.refine_constrained(refinement, cx)?;
     }
-    let (unique_facets, unique_segments, policy) = (
+    let (unique_facets, walls, unique_segments, policy) = (
         recovered.unique_facets.clone(),
+        recovered.walls.clone(),
         recovered.unique_segments.clone(),
         recovered.policy.clone(),
     );
@@ -2476,7 +2983,9 @@ pub fn volumetricize(
             vertices: points,
             regions: regions.clone(),
             unique_facets: unique_facets.clone(),
+            walls: walls.clone(),
             unique_segments: unique_segments.clone(),
+            whole,
             policy: policy.clone(),
         };
         let candidate = retry.recover(cx).and_then(|recovered| {
@@ -2517,7 +3026,22 @@ pub fn volumetricize(
             break;
         }
     }
-    labeled.audit(&regions, cavity_vol, exterior_vol, cx)
+    if labeled.flat_repair.unrepaired > 0 {
+        let flips = labeled.flat_repair;
+        let last = labeled.repair_flat_tets_adding(true);
+        labeled.flat_repair = FlatTetRepair {
+            repaired: flips.found.saturating_sub(last.unrepaired),
+            unrepaired: last.unrepaired,
+            rounds: flips.rounds + last.rounds,
+            ..flips
+        };
+    }
+    Ok(Meshed {
+        labeled,
+        regions,
+        cavity_vol,
+        exterior_vol,
+    })
 }
 
 /// Rounds of Steiner perturbation and re-meshing `volumetricize` spends on
@@ -3190,4 +3714,101 @@ fn radius_edge_ratio(p: &[[f64; 3]; 4], volume: f64) -> f64 {
         }
     }
     circumradius / shortest
+}
+
+#[cfg(test)]
+mod merge_disjoint_tests {
+    use super::*;
+    use fs_alloc::{ArenaConfig, ArenaPool};
+    use fs_exec::{Budget, CancelGate, ExecMode, StreamKey};
+
+    #[test]
+    fn merge_disjoint_preserves_volumes_parent_maps_and_codec_roundtrip() {
+        let gate = CancelGate::new_clock_free();
+        let pool = ArenaPool::new(ArenaConfig::default());
+        pool.scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 7,
+                    kernel_id: 1,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            );
+            let a = volumetricize(
+                UnverifiedPlc::new(
+                    box_vertices(0.0, 1.0, 0.0, 1.0, 0.0, 1.0),
+                    vec![RegionSpec {
+                        id: RegionId(1),
+                        kind: RegionKind::Solid,
+                        seed: [0.5, 0.5, 0.5],
+                        triangles: box_triangles(0),
+                    }],
+                ),
+                VolumetricPolicy::fixture_default("m"),
+                &cx,
+            )
+            .expect("mesh box A");
+            let b = volumetricize(
+                UnverifiedPlc::new(
+                    box_vertices(0.25, 0.75, 0.25, 0.75, 1.0, 1.5),
+                    vec![RegionSpec {
+                        id: RegionId(2),
+                        kind: RegionKind::Solid,
+                        seed: [0.5, 0.5, 1.25],
+                        triangles: box_triangles(0),
+                    }],
+                ),
+                VolumetricPolicy::fixture_default("m"),
+                &cx,
+            )
+            .expect("mesh box B");
+            let map_a: Vec<u32> = (0..12).collect();
+            let map_b: Vec<u32> = (12..24).collect();
+            let merged = AuditedLabeledTetComplex::merge_disjoint(vec![
+                (a.clone(), Some(map_a)),
+                (b.clone(), Some(map_b)),
+            ])
+            .expect("merge disjoint boxes");
+
+            assert_eq!(
+                merged.labeled().positions().len(),
+                a.labeled().positions().len() + b.labeled().positions().len()
+            );
+            assert_eq!(
+                merged.labeled().tets().len(),
+                a.labeled().tets().len() + b.labeled().tets().len()
+            );
+            assert_eq!(merged.witness().per_region_auditor.len(), 2);
+            assert!((merged.witness().per_region_auditor[0].1 - 1.0).abs() < 1e-12);
+            assert!((merged.witness().per_region_auditor[1].1 - 0.125).abs() < 1e-12);
+            let parents: BTreeSet<u32> = merged
+                .labeled()
+                .source_faces()
+                .iter()
+                .map(|&(_, p)| p)
+                .collect();
+            assert_eq!(parents.len(), 24);
+            assert_eq!(*parents.first().unwrap(), 0);
+            assert_eq!(*parents.last().unwrap(), 23);
+
+            // Round-trip through lossless binary cache codec.
+            let encoded = merged.encode_bytes();
+            let decoded = AuditedLabeledTetComplex::decode_bytes(&encoded).expect("decode merged");
+            assert_eq!(decoded, merged);
+
+            // Duplicate RegionId must refuse.
+            let dup = AuditedLabeledTetComplex::merge_disjoint(vec![(a.clone(), None), (a, None)]);
+            assert!(matches!(
+                dup,
+                Err(VolumetricError::DuplicateRegion {
+                    region: RegionId(1)
+                })
+            ));
+        });
+    }
 }

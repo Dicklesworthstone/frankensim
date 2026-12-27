@@ -161,6 +161,19 @@ before the held step and accounts separately for direct support terms.
 G1 checks both reactions and relative displacement against the cosine
 response of a unit mass to a step of the base.
 
+## Standing columns under their own weight
+
+`standing_column` finds the first bending modes of an Euler-Bernoulli column
+clamped at its foot, with any bending stiffness and any mass per length along
+it. The weight above each section softens the column. One whose weight buckles
+it has no first mode and is refused. Up to 64 cubic Hermite elements with three
+Gauss points assemble a dense pencil for `eigh_gen_dense`. Modes are scaled so
+that the tip moves by one, which makes `tip_mass_kg` the mass of an equivalent
+oscillator at the tip.
+
+Shear, rotary inertia, damping, a foot that gives, and large deflections are not
+modelled.
+
 ## Public types and semantics
 - `slice_window(k, m, (low, high], opts) -> SliceReport` — the certified
   sparse front door. Certifies the exact in-window eigenvalue count as

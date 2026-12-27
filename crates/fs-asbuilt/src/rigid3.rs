@@ -505,7 +505,7 @@ fn symmetrize_and_validate_spd<const N: usize>(
     Ok(covariance)
 }
 
-fn checkpoint(
+pub(crate) fn checkpoint(
     cx: &fs_exec::Cx<'_>,
     ordinal: usize,
     phase: &'static str,
@@ -1022,7 +1022,17 @@ pub fn register3(
         .try_reserve_exact(fiducials.len())
         .map_err(|_| Rigid3Error::AllocationFailed)?;
     weights.resize(fiducials.len(), 1.0);
-    let core = weighted_kabsch(fiducials, &weights, cx)?;
+    register3_weighted(fiducials, &weights, cx)
+}
+
+/// [`register3`] with a positive weight for every fiducial: the global minimum of the weighted sum of squares. The residual
+/// RMS that it publishes stays the plain one.
+pub(crate) fn register3_weighted(
+    fiducials: &[Fiducial3],
+    weights: &[f64],
+    cx: &fs_exec::Cx<'_>,
+) -> Result<Rigid3Registration, Rigid3Error> {
+    let core = weighted_kabsch(fiducials, weights, cx)?;
     let registration = rigid_from_core(fiducials, &core, cx)?;
     cx.checkpoint().map_err(|_| Rigid3Error::Cancelled {
         phase: "rigid3.publish",

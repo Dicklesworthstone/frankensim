@@ -833,3 +833,33 @@ finite rigid rotations with free thermal expansion; the closed-form shallow
 two-bar force curve through both folds; bit-identical split path resumption;
 collapsed/domain-invalid members, removed mechanisms, exhausted work/payload,
 unbalanced seeds, malformed checkpoints and cancellation.
+
+
+## Certified Truss Study Pipeline (`study`, `frankensim-rc-1109-root-3gc12.29.67`)
+
+`fs_truss::study` composes ground-structure generation (`build_outline_ground_structure` for
+rectangular and simple polygonal outlines), single-load and multi-load plastic layout LP
+optimization (direct Chambolle–Pock PDHG and Gilbert–Tyas member adding for large candidate
+sets), outward-rounded interval dual optimality certification (`build_dual_floor_certificate`
+and standalone tamper-detecting `verify_truss_dual_certificate` via `fs_ivl::Interval`),
+homothetic Euler buckling + discrete catalogue snapping, iterative compatible linear-elastic
+re-analysis and bar enlargement (`elastic::solve`), grouped cut-list CSV formatting, and
+self-contained SVG engineering drawing export.
+
+The ideal mass is a numerical estimate. A small equilibrium residual can put
+it below the proven floor. Direct single-load studies repair the forces in
+newtons against the original free loads. Outward interval arithmetic bounds
+the physical mass from each repaired signed force, its length, the two stress
+limits and density. Only an ordered pair of proven bounds yields
+`optimality_gap_pct`, an upper bound on `100 × (ceiling − floor) / ceiling`.
+The floor stands alone if no such repair is available.
+
+### No-Claim Boundary
+- The outward-verified dual floor (`proven_floor_kg`) bounds ONLY the continuous-area ideal
+  plastic truss on the declared finite grid. It does not cover Euler buckling, discrete
+  catalogue section rounding, compatible elastic redistribution, connection/gusset mass,
+  self-weight, local wall buckling, out-of-plane instability, or nonlinear collapse.
+- Ideal plastic weight, outward-verified floor, plastic-sized catalogue weight, and
+  elastically verified catalogue weight are always kept separate. When a grid exceeds
+  certification bounds or dual scaling fails, the study reports `OptimalityProofStatus::Unproven`
+  with the reason rather than fabricating a bound.

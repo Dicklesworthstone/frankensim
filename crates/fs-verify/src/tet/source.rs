@@ -56,18 +56,7 @@ impl Source<'_> {
             return Ok(conductivity.defect_integral(e, linear, cell.volume));
         }
         let Self::Affine(f) = self else { unreachable!("constant source handled above") };
-        let bubble = bubble_coefficients(f[e], &cell.points);
-        let mut coefficients = [[Iv::zero(); 3]; 10];
-        let mut powers = [[0usize; 4]; 10];
-        for i in 0..4 { coefficients[i] = linear[i]; powers[i][i] = 1; }
-        let mut term = 4;
-        for i in 0..4 {
-            for j in (i+1)..4 {
-                coefficients[term] = bubble[term-4];
-                powers[term][i] = 1; powers[term][j] = 1;
-                term += 1;
-            }
-        }
+        let (coefficients, powers) = lifted(f[e], cell, linear);
         let mut integral = Iv::zero();
         for i in 0..10 {
             for j in i..10 {
@@ -83,6 +72,42 @@ impl Source<'_> {
         integral.lo = integral.lo.max(0.0);
         Ok(integral)
     }
+    /// Integral of (q_RT0+b+K grad v).K^-1.w for a second defect w that is
+    /// linear in the cell, such as that of a dual with a constant source.
+    pub(super) fn defect_product(self, e: usize, cell: &Cell, linear: &[[Iv; 3]; 4],
+        other: &[[Iv; 3]; 4], conductivity: Conductivity<'_>) -> Iv
+    {
+        let bubble = match self { Self::Affine(f) if self.constant(e).is_none() => f[e], _ => [0.0; 4] };
+        let (coefficients, powers) = lifted(bubble, cell, linear);
+        let terms = if self.constant(e).is_some() { 4 } else { 10 };
+        let mut integral = Iv::zero();
+        for i in 0..terms {
+            for (j, &w) in other.iter().enumerate() {
+                let mut power = [0; 4];
+                power[j] = 1;
+                integral = integral.add(conductivity.inverse_bilinear(e, coefficients[i], w)
+                    .mul(mass_moment(powers[i], power, cell.volume)));
+            }
+        }
+        integral
+    }
+}
+
+/// The linear part and the source lifting as coefficients of l_i and l_i l_j.
+fn lifted(source: [f64; 4], cell: &Cell, linear: &[[Iv; 3]; 4]) -> ([[Iv; 3]; 10], [[usize; 4]; 10]) {
+    let bubble = bubble_coefficients(source, &cell.points);
+    let mut coefficients = [[Iv::zero(); 3]; 10];
+    let mut powers = [[0usize; 4]; 10];
+    for i in 0..4 { coefficients[i] = linear[i]; powers[i][i] = 1; }
+    let mut term = 4;
+    for i in 0..4 {
+        for j in (i+1)..4 {
+            coefficients[term] = bubble[term-4];
+            powers[term][i] = 1; powers[term][j] = 1;
+            term += 1;
+        }
+    }
+    (coefficients, powers)
 }
 
 /// Coefficients of lambda_i*lambda_j in increasing (i,j) order. Pairing terms

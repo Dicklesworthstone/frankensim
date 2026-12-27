@@ -22,17 +22,13 @@ struct EvaluatedDesign {
 }
 
 struct ShapeDirection {
-    smooth: Vec<f64>,
-    mean_energy: f64,
+    /// Boundary speeds in [-1, 1]; see [`crate::optimize::boundary_speeds`].
+    speeds: Vec<f64>,
+    /// Multiplier of the area constraint: the density the speeds compare with.
+    multiplier: f64,
     topological: Option<Vec<f64>>,
     /// Interface exchange rate: median `σ:ε = 2w` over interface probes.
     interface_exchange: f64,
-}
-
-struct GeometryMove {
-    normal_multiplier: f64,
-    scale: f64,
-    with_holes: bool,
 }
 
 struct GeometryTrial {
@@ -175,11 +171,6 @@ impl ComplianceKernel {
         if smooth.iter().any(|v| !v.is_finite()) {
             return Err(invalid_input("Sobolev smoothing produced non-finite shape sensitivities"));
         }
-        #[allow(clippy::cast_precision_loss)]
-        let mean_energy = smooth.iter().sum::<f64>() / smooth.len() as f64;
-        if !mean_energy.is_finite() {
-            return Err(invalid_input("mean shape energy is not finite"));
-        }
         // Both shape and hole sensitivities belong to this exact solved φ.
         // Never probe the old displacement field on an already-advected design.
         let topological = if self.settings.nucleation_period > 0 && iteration > 0
@@ -215,34 +206,29 @@ impl ComplianceKernel {
             None
         };
         let interface_exchange = crate::optimize::interface_exchange_rate(&energy, &seeded);
-        Ok(ShapeDirection { smooth, mean_energy, topological, interface_exchange })
+        let (speeds, multiplier) = crate::optimize::boundary_speeds(&smooth, &seeded);
+        Ok(ShapeDirection { speeds, multiplier, topological, interface_exchange })
     }
 
     fn propose(
         &self,
         state: &EvaluatedDesign,
         direction: &ShapeDirection,
-        movement: GeometryMove,
     ) -> Result<GeometryTrial, CutFemError> {
         let settings = self.settings;
         let h = state.phi.h();
         let mut phi = state.phi.clone();
-        let vn: Vec<f64> = direction.smooth.iter().map(|w| w - movement.normal_multiplier).collect();
-        if vn.iter().any(|v| !v.is_finite()) {
-            return Err(invalid_input("shape velocity overflowed"));
-        }
-        let vmax = vn.iter().fold(0.0f64, |m, v| m.max(v.abs())).max(1e-12);
         let band = build_band(&phi, settings.band_cells);
-        let duration = movement.scale * settings.move_cells * h / vmax;
+        let duration = settings.move_cells * h;
         if !duration.is_finite() {
             return Err(invalid_input("shape advection duration overflowed"));
         }
-        advect(&mut phi, &band, &Velocity::Normal(&vn), duration, 0.45);
+        advect(&mut phi, &band, &Velocity::Normal(&direction.speeds), duration, 0.45);
         let mut load_pad_nodes = retain_cantilever_load_pad(&mut phi, self.support);
         let mut audit = redistance(&mut phi, settings.band_cells);
         load_pad_nodes += retain_cantilever_load_pad(&mut phi, self.support);
         let mut events = Vec::new();
-        if let Some(dt_field) = direction.topological.as_ref().filter(|_| movement.with_holes) {
+        if let Some(dt_field) = &direction.topological {
             events = crate::topder::nucleate_by_exchange(
                 &mut phi, dt_field, direction.interface_exchange,
                 settings.hole_radius_cells * h,
@@ -326,21 +312,12 @@ pub fn optimize_compliance(
     }
     let kernel = ComplianceKernel::new(phi, fixture, settings)?;
     let mut current = kernel.evaluate(phi.clone())?;
-    let mut ell = settings.ell0;
     for iteration in 0..settings.iterations {
         let direction = kernel.direction(&current, iteration)?;
         let GeometryTrial { phi: trial_phi, audit, events, load_pad_nodes } =
-            kernel.propose(&current, &direction, GeometryMove {
-                normal_multiplier: ell, scale: 1.0, with_holes: true,
-            })?;
+            kernel.propose(&current, &direction)?;
         let candidate = kernel.evaluate(trial_phi)?;
-        let next_ell = ell + settings.mu_al * direction.mean_energy.abs().max(1e-30)
-            * (candidate.volume - settings.volfrac) / settings.volfrac;
-        if !next_ell.is_finite() {
-            return Err(invalid_input("volume multiplier update overflowed"));
-        }
-        ell = next_ell.max(0.0);
-        append_iteration(&mut report, &candidate, iteration, ell, audit, events, load_pad_nodes);
+        append_iteration(&mut report, &candidate, iteration, direction.multiplier, audit, events, load_pad_nodes);
         *phi = candidate.phi.clone();
         current = candidate;
     }
@@ -499,7 +476,7 @@ mod shape_derivative_gate {
         let mut errors = Vec::new();
         for level in [4u32, 5, 6] {
             let (kernel, current, _) = start(level, 1);
-            let s = kernel.direction(&current, 0).unwrap().smooth;
+            let s = kernel.direction(&current, 0).unwrap().speeds;
             let (fd, noise, pr) = gate(&kernel, &current, &s);
             assert!(noise <= FD_NOISE, "level {level}: FD noise {noise:e}");
             errors.push(fd / pr - 1.0);
@@ -512,12 +489,11 @@ mod shape_derivative_gate {
     #[test]
     fn every_sampled_iteration_moves_compliance_as_its_shape_derivative_predicts() {
         let (kernel, mut current, settings) = start(5, 7);
-        let mut ell = settings.ell0;
         let mut checked = 0;
         for iteration in 0..settings.iterations {
             let direction = kernel.direction(&current, iteration).unwrap();
             if iteration % 3 == 0 {
-                let (fd, noise, pr) = gate(&kernel, &current, &direction.smooth);
+                let (fd, noise, pr) = gate(&kernel, &current, &direction.speeds);
                 println!("{{\"iteration\":{iteration},\"fd\":{fd:e},\"predicted\":{pr:e},\"noise\":{noise:e}}}");
                 assert!(fd < 0.0 && pr < 0.0, "iteration {iteration}: the velocity is not a descent direction");
                 assert!(noise <= FD_NOISE, "iteration {iteration}: FD noise {noise:e}");
@@ -527,12 +503,8 @@ mod shape_derivative_gate {
                 assert!((fd / (0.5 * pr) - 1.0).abs() > LEVEL5_CONSISTENCY, "the band cannot see a factor-2 error");
                 checked += 1;
             }
-            let trial = kernel.propose(&current, &direction, GeometryMove {
-                normal_multiplier: ell, scale: 1.0, with_holes: true,
-            }).unwrap();
+            let trial = kernel.propose(&current, &direction).unwrap();
             let candidate = kernel.evaluate(trial.phi).unwrap();
-            ell = (ell + settings.mu_al * direction.mean_energy.abs().max(1e-30)
-                * (candidate.volume - settings.volfrac) / settings.volfrac).max(0.0);
             current = candidate;
         }
         assert_eq!(checked, 3);

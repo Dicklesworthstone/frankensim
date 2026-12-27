@@ -62,8 +62,38 @@ pub(super) fn goal_bound_impl(
         return Err(TetError::Invalid("finite cell weights required for the exact functional"));
     }
     let primal = energy_bound_impl(problem, candidate, budget, keep_going)?;
-    let mut dual_boundary = Vec::with_capacity(problem.boundary.len());
-    for face in problem.boundary {
+    let dual_boundary = homogeneous(problem.boundary, keep_going)?;
+    let dual_problem = Problem { source: Source::Constant(weights), boundary: &dual_boundary, ..*problem };
+    let dual = energy_bound_impl(&dual_problem, dual_candidate, budget, keep_going)?;
+    let (cells, faces) = build(problem, candidate, budget, keep_going)?;
+    let (dual_cells, _) = build(&dual_problem, dual_candidate, budget, keep_going)?;
+    let mut value = Iv::zero();
+    let mut volume = Iv::zero();
+    for (e, cell) in cells.iter().enumerate() {
+        poll(keep_going)?;
+        let u = problem.tets[e].map(|i| Iv::point(candidate[i]));
+        volume = volume.add(cell.volume);
+        value = value.add(linear_integral(&u, cell.volume).mul(Iv::point(weights[e])));
+    }
+    let residual = residual_correction(problem, candidate, (&cells, &faces),
+        dual_candidate, &dual_cells, keep_going)?;
+    let remainder = Iv::point(primal.energy_error_upper).mul(Iv::point(dual.energy_error_upper));
+    let enclosure = value.add(residual).add(Iv { lo: -remainder.hi, hi: remainder.hi });
+    poll(keep_going)?;
+    if enclosure.is_unbounded() || volume.is_unbounded() || volume.lo <= 0.0 {
+        return Err(TetError::Unbounded);
+    }
+    Ok(GoalBound { enclosure, candidate_value: value, residual_correction: residual,
+        remainder_upper: remainder.hi, domain_volume: volume, primal, dual })
+}
+
+/// The boundary of the dual problem: the same faces and coefficients, with
+/// every prescribed temperature, flux and reference set to zero.
+pub(super) fn homogeneous(
+    boundary: &[BoundaryFace], keep_going: &mut impl FnMut() -> bool,
+) -> Result<Vec<BoundaryFace>, TetError> {
+    let mut dual_boundary = Vec::with_capacity(boundary.len());
+    for face in boundary {
         poll(keep_going)?;
         dual_boundary.push(BoundaryFace { vertices: face.vertices, condition: match face.condition {
             BoundaryCondition::Dirichlet(_) => BoundaryCondition::Dirichlet([0.0; 3]),
@@ -72,23 +102,24 @@ pub(super) fn goal_bound_impl(
             BoundaryCondition::Contact { partner, resistance } => BoundaryCondition::Contact { partner, resistance },
         }});
     }
-    let dual_problem = Problem { source: Source::Constant(weights), boundary: &dual_boundary, ..*problem };
-    let dual = energy_bound_impl(&dual_problem, dual_candidate, budget, keep_going)?;
-    let (cells, faces) = build(problem, candidate, budget, keep_going)?;
-    let (dual_cells, _) = build(&dual_problem, dual_candidate, budget, keep_going)?;
-    let mut value = Iv::zero();
+    Ok(dual_boundary)
+}
+
+/// l(z_h)-a(v,z_h) for the primal data, evaluated outward. `primal` is the
+/// geometry built for `candidate`, `dual_cells` that built for `dual_candidate`.
+pub(super) fn residual_correction(
+    problem: &Problem<'_>, candidate: &[f64], primal: (&[Cell], &[Face]),
+    dual_candidate: &[f64], dual_cells: &[Cell], keep_going: &mut impl FnMut() -> bool,
+) -> Result<Iv, TetError> {
+    let (cells, faces) = primal;
     let mut residual = Iv::zero();
-    let mut volume = Iv::zero();
     for (e, cell) in cells.iter().enumerate() {
         poll(keep_going)?;
-        let u = problem.tets[e].map(|i| Iv::point(candidate[i]));
         let z = problem.tets[e].map(|i| Iv::point(dual_candidate[i]));
-        volume = volume.add(cell.volume);
-        value = value.add(linear_integral(&u, cell.volume).mul(Iv::point(weights[e])));
         residual = residual.add(problem.source.load(e, &z, cell.volume))
             .sub(problem.conductivity.bilinear_integral(e, cell.gradient, dual_cells[e].gradient, cell.volume));
     }
-    for face in &faces {
+    for face in faces {
         poll(keep_going)?;
         let z = face.vertices.map(|i| Iv::point(dual_candidate[i]));
         match face.condition {
@@ -110,14 +141,47 @@ pub(super) fn goal_bound_impl(
             _ => {}
         }
     }
-    let remainder = Iv::point(primal.energy_error_upper).mul(Iv::point(dual.energy_error_upper));
-    let enclosure = value.add(residual).add(Iv { lo: -remainder.hi, hi: remainder.hi });
-    poll(keep_going)?;
-    if enclosure.is_unbounded() || volume.is_unbounded() || volume.lo <= 0.0 {
-        return Err(TetError::Unbounded);
+    Ok(residual)
+}
+
+/// The computable half of a(u-v, z-z_h), as an enclosure.
+///
+/// Write p for (-K grad v, h(v-u_ref), jump/R) and s for an equilibrated flux
+/// with its traces, in the inner product of the energy majorant. The exact flux
+/// q is both kinds, so q-p is orthogonal to q-s: q lies on the sphere centered
+/// at (p+s)/2 with radius |s-p|/2 (Prager and Synge). With r, s', p' the dual's,
+/// a(u-v, z-z_h) = (q-p, r-p') = (q-p, s'-p'), because r-s' has no sources and
+/// q-p is a gradient. Hence
+///   a(u-v, z-z_h) = (s-p, s'-p')/2 +- |s-p| |s'-p'|/2,
+/// half the remainder of Cauchy-Schwarz alone. This returns (s-p, s'-p').
+pub(super) fn defect_product(
+    problem: &Problem<'_>, candidate: &[f64], primal: (&[Cell], &[Face], &EnergyBound),
+    dual_problem: &Problem<'_>, dual_candidate: &[f64], dual: (&[Cell], &[Face], &EnergyBound),
+    keep_going: &mut impl FnMut() -> bool,
+) -> Result<Iv, TetError> {
+    let mut total = Iv::zero();
+    for (e, cell) in primal.0.iter().enumerate() {
+        poll(keep_going)?;
+        let (own, other) = (&primal.2.outward_flux_integrals[e], &dual.2.outward_flux_integrals[e]);
+        total = total.add(problem.source.defect_product(e, cell, &cell_defect(problem, e, cell, own),
+            &cell_defect(dual_problem, e, &dual.0[e], other), problem.conductivity));
+        for (i, &f) in cell.faces.iter().enumerate() {
+            let face = &primal.1[f];
+            let pair = match (face.condition, dual.1[f].condition) {
+                (Some(BoundaryCondition::Robin { h, reference }), Some(BoundaryCondition::Robin { reference: zero, .. })) =>
+                    Some((robin_defect(face, h, reference, own[i], candidate),
+                        robin_defect(&dual.1[f], h, zero, other[i], dual_candidate), h)),
+                (Some(BoundaryCondition::Contact { partner, resistance }), _) if face.sides[0].0 == e =>
+                    Some((contact_defect(face, partner, resistance, own[i], candidate),
+                        contact_defect(&dual.1[f], partner, resistance, other[i], dual_candidate), resistance)),
+                _ => None,
+            };
+            if let Some((a, b, scale)) = pair {
+                total = total.add(product_integral(&a, &b, face.area).div_pos(Iv::point(scale)));
+            }
+        }
     }
-    Ok(GoalBound { enclosure, candidate_value: value, residual_correction: residual,
-        remainder_upper: remainder.hi, domain_volume: volume, primal, dual })
+    if total.is_unbounded() { Err(TetError::Unbounded) } else { Ok(total) }
 }
 
 /// Enclose the whole-domain mean temperature. The dual candidate belongs to

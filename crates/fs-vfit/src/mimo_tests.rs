@@ -262,6 +262,71 @@ fn band() -> Vec<f64> {
         .collect()
 }
 
+/// From poles that are a little off, two relocations find the true ones, and a pole nobody can start from is named.
+#[test]
+fn a_common_pole_fit_starts_from_the_poles_it_is_given_g1() {
+    let truth = [rlc(300.0, 0.05, 2.0), rlc(900.0, 0.03, 1.0)];
+    let omega = band();
+    let response = |first: f64, second: f64| -> Vec<C64> {
+        omega
+            .iter()
+            .map(|&w| {
+                let s = C64::new(0.0, w);
+                truth.iter().zip([first, second]).fold(
+                    C64::ZERO,
+                    |sum, (&(pole, residue), share)| {
+                        let up = residue * (s - pole).recip();
+                        let down = residue.conj() * (s - pole.conj()).recip();
+                        sum + (up + down).scale(share)
+                    },
+                )
+            })
+            .collect()
+    };
+    let channels = [response(1.0, 0.5), response(0.4, -1.0)];
+    let responses = [channels[0].as_slice(), channels[1].as_slice()];
+    let pair = |pole: C64| PoleTerm::Pair {
+        pole,
+        residue: C64::ZERO,
+    };
+    let start = [pair(truth[0].0.scale(1.03)), pair(truth[1].0.scale(0.98))];
+    // The order comes from the poles, not from the options.
+    let options = FitOptions {
+        iterations: 2,
+        ..FitOptions::new(12)
+    };
+    let (models, report) =
+        common_pole_vector_fit_from(&omega, &responses, &start, &options).unwrap();
+    assert!(report.weighted_rms < 1e-9, "{}", report.weighted_rms);
+    for model in &models {
+        assert_eq!(model.terms.len(), 2);
+        for term in &model.terms {
+            let PoleTerm::Pair { pole, .. } = *term else {
+                panic!("a pair became {term:?}");
+            };
+            let off = truth
+                .iter()
+                .map(|(wanted, _)| (pole - *wanted).abs() / wanted.abs())
+                .fold(f64::INFINITY, f64::min);
+            assert!(off < 1e-9, "{pole:?} is {off} away");
+        }
+    }
+
+    for bad in [C64::new(f64::NAN, 900.0), C64::new(-1.0, -900.0)] {
+        let told =
+            common_pole_vector_fit_from(&omega, &responses, &[start[0], pair(bad)], &options);
+        assert!(
+            matches!(told, Err(VfError::BadSample { index: 1 })),
+            "{told:?}"
+        );
+    }
+    let none = common_pole_vector_fit_from(&omega, &responses, &[], &options);
+    assert!(
+        matches!(none, Err(VfError::BadOrder { order: 0 })),
+        "{none:?}"
+    );
+}
+
 #[test]
 fn mimo_fit_recovers_a_shared_pole_reciprocal_model_g1() {
     let truth = passive_model(5.0);

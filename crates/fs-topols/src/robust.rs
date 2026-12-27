@@ -457,6 +457,12 @@ mod tests {
         GridSdf::from_fn(1usize << level, &|_, y| (y - 0.5).abs() - 0.35)
     }
 
+    /// Beam reaching the `Top` edge (`y > 0.2` is material, void below `y = 0.2`)
+    /// so both `Right` and `Top` traction bands have full material support.
+    fn top_reaching_beam(level: u32) -> GridSdf {
+        GridSdf::from_fn(1usize << level, &|_, y| 0.2 - y)
+    }
+
     fn settings(level: u32) -> OptimizeSettings {
         OptimizeSettings { level, iterations: 0, ..OptimizeSettings::default() }
     }
@@ -477,7 +483,7 @@ mod tests {
 
     #[test]
     fn worst_case_and_weighted_sum_are_distinct_declared_aggregates() {
-        let phi = beam(3);
+        let phi = top_reaching_beam(3);
         let cases = [
             RobustLoadCase::new(DesignBoxEdge::Right, 0.45, 0.55, [0.0, -2.0], 0.25).unwrap(),
             RobustLoadCase::new(DesignBoxEdge::Top, 0.75, 1.0, [1.0, 0.0], 0.75).unwrap(),
@@ -485,11 +491,27 @@ mod tests {
         let sum = evaluate_robust_design(&phi, &cases, settings(3), RobustAggregate::WeightedSum).unwrap();
         let worst = evaluate_robust_design(&phi, &cases, settings(3), RobustAggregate::WorstWeightedCase).unwrap();
         assert_eq!(sum.case_compliances, worst.case_compliances);
-        assert!(sum.objective >= worst.objective);
+        assert!(sum.case_compliances[0] > 0.0 && sum.case_compliances[1] > 0.0);
+        assert!(sum.objective > worst.objective);
         assert_eq!(sum.weighted_sum_compliance, sum.objective);
         assert_eq!(worst.worst_weighted_compliance, worst.objective);
         assert_eq!(sum.snapshot, worst.snapshot);
         assert_eq!(sum.volume, worst.volume);
+    }
+
+    #[test]
+    fn unsupported_top_edge_traction_band_refuses() {
+        let phi = beam(3);
+        let cases = [
+            RobustLoadCase::new(DesignBoxEdge::Right, 0.45, 0.55, [0.0, -2.0], 0.25).unwrap(),
+            RobustLoadCase::new(DesignBoxEdge::Top, 0.75, 1.0, [1.0, 0.0], 0.75).unwrap(),
+        ];
+        let err = evaluate_robust_design(&phi, &cases, settings(3), RobustAggregate::WeightedSum)
+            .expect_err("Top traction band outside beam(3) material must refuse");
+        assert!(
+            matches!(&err, CutFemError::InvalidElasticityInput { what } if what.contains("Top traction band")),
+            "expected Top traction band refusal, got {err:?}"
+        );
     }
 
     #[test]
@@ -512,7 +534,7 @@ mod tests {
 
     #[test]
     fn robust_guard_refusal_does_not_mutate_caller_geometry() {
-        let mut phi = beam(3);
+        let mut phi = top_reaching_beam(3);
         let before = phi.nodes().to_vec();
         let cases = [
             RobustLoadCase::new(DesignBoxEdge::Right, 0.375, 0.625, [0.0, -1.0], 1.0).unwrap(),

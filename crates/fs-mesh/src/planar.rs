@@ -228,6 +228,30 @@ fn sample(input: &Loop<'_>, remaining: usize) -> Result<(Vec<[f64; 2]>, Option<f
     Ok((points, eps))
 }
 
+/// Constrained Delaunay triangulation of `points` inside the first ring and
+/// outside the others, without adding any. The corners of the rings come first
+/// in `points`, ring after ring; `rings` holds how many each has.
+pub(crate) fn triangulate(
+    points: &[[f64; 2]],
+    rings: &[usize],
+    cx: &Cx<'_>,
+) -> Result<Vec<[usize; 3]>, PlanarError> {
+    let mut loops = Vec::with_capacity(rings.len());
+    let mut segments = Vec::new();
+    let mut base = 0;
+    for (loop_id, &n) in rings.iter().enumerate() {
+        loops.push(points[base..base + n].to_vec());
+        segments.extend((0..n).map(|i| Segment {
+            a: base + i,
+            b: base + (i + 1) % n,
+            source: base + i,
+            loop_id,
+        }));
+        base += n;
+    }
+    triangulation::initial(points, &segments, &loops, cx)
+}
+
 /// Mesh without changing supplied vertices or replacing a hole by material.
 /// Exact predicates are applied to represented coordinates. If a required
 /// segment split has no representable collinear midpoint, precision refuses.

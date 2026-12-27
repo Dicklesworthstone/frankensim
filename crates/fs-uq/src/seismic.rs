@@ -23,6 +23,15 @@ pub use recorded::{
     LinearResponseSpectrum, LinearSpectrumPoint, RecordedIda, ida_fragility_from_records,
 };
 
+/// Provenance- and licence-admitted recorded ground-motion data packs and
+/// refusal-aware sequential exceedance tracking (`frankensim-rc-1109-root-3gc12.29.14`).
+pub mod recorded_pack;
+pub use recorded_pack::{
+    AdmittedGroundMotion, AdmittedMotionPack, DEFAULT_MAX_SAMPLES_PER_MOTION, MotionFileFormat,
+    MotionScaling, RECORDED_MOTION_PACK_SCHEMA, RecordedPackError, SequentialExceedanceSummary,
+    SequentialExceedanceTracker, parse_opensees_at2,
+};
+
 /// The Kanai–Tajimi power spectral density: filtered white noise
 /// through the soil layer (`wg`, `zg`) at intensity `s0`.
 #[derive(Debug, Clone, Copy, PartialEq)]

@@ -48,7 +48,7 @@ use std::f64::consts::{PI, TAU};
 use std::fmt::Write as _;
 
 /// Versioned semantics label for the native STEP `ADVANCED_BREP` decoder & tessellator.
-pub const STEP_BREP_DECODER_VERSION: &str = "step-advanced-brep-v1";
+pub const STEP_BREP_DECODER_VERSION: &str = "step-advanced-brep-v2";
 /// Stable materializer identity stamped on STEP import receipts.
 pub const STEP_BREP_MATERIALIZER_NAME: &str = "fs-io-native-step-brep";
 /// Versioned semantics label for the pure-Rust STEP `ADVANCED_BREP` exporter.
@@ -169,15 +169,15 @@ impl StepLengthUnit {
     }
 }
 
-/// Canonical Rep Router conversion-edge specification for `STEP B-rep -> SDF`.
+/// Rep Router edge for `STEP B-rep -> SDF`, including the SDF sampling charge.
 #[must_use]
-pub fn step_brep_import_converter_spec(chord_tol_m: f64) -> ConverterSpec {
+pub fn step_brep_import_converter_spec(combined_error_m: f64) -> ConverterSpec {
     ConverterSpec {
         from: "step-brep".to_string(),
         to: "sdf".to_string(),
-        name: "step-brep->sdf/adaptive-tessellate-v1".to_string(),
+        name: "step-brep->sdf/adaptive-tessellate-v2".to_string(),
         base_cost_s: 0.05,
-        error: ErrorModel::AdditiveAbs(chord_tol_m.max(0.0)),
+        error: ErrorModel::AdditiveAbs(combined_error_m.max(0.0)),
         certified: false,
     }
 }
@@ -2557,6 +2557,185 @@ pub struct StepBrepImportOutcome {
     pub router_edge: ConverterSpec,
 }
 
+// Factors multiplying forward differences in the first and second derivative
+// control nets, in coordinates normalized to [0,1]. A zero second denominator
+// means a kink is possible, so a bounded second derivative cannot be assumed.
+fn spline_factors(
+    knots: &[f64],
+    degree: usize,
+    id: u64,
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<Vec<[f64; 2]>, StepBrepRefusal> {
+    let count = knots.len() - degree - 1;
+    let span = knots[count] - knots[degree];
+    let mut factors = Vec::with_capacity(count - 1);
+    for i in 0..count - 1 {
+        if i.is_multiple_of(POLL_STRIDE) {
+            check_cx(cx, "spline_derivatives")?;
+        }
+        let end = knots[i + degree + 1];
+        let first = degree as f64 * span / (end - knots[i + 1]);
+        let second = if i + 2 < count {
+            (degree - 1) as f64 * span / (end - knots[i + 2])
+        } else {
+            0.0
+        };
+        if !first.is_finite()
+            || !second.is_finite()
+            || first <= 0.0
+            || (i + 2 < count && second <= 0.0)
+        {
+            return Err(StepBrepRefusal::Geometry {
+                source_fingerprint,
+                stage: "spline_derivatives",
+                what: format!(
+                    "STEP #{id} requires regular C1 spans. Split at repeated knots or supply a faceted surface."
+                ),
+            });
+        }
+        factors.push([first, second]);
+    }
+    Ok(factors)
+}
+
+fn second_difference(a: Point3, b: Point3, c: Point3, factors: &[[f64; 2]], i: usize) -> f64 {
+    let before = b.delta_from(a).scale(factors[i][0]);
+    let after = c.delta_from(b).scale(factors[i + 1][0]);
+    let value = vec_sub(after, before).scale(factors[i][1]).norm();
+    if value.is_finite() {
+        value
+    } else {
+        f64::INFINITY
+    }
+}
+
+// Nonnegative spline bases sum to one. Maxima of derivative control-vector
+// norms therefore bound derivatives everywhere, including between samples.
+// On an n by n grid the two linear interpolations cost (Muu+Mvv)/(8 n²).
+// Splitting each bilinear cell on its diagonal adds at most Muv/(4 n²):
+// its corner cross difference multiplies min(s,t) - st, in [0,1/4].
+fn spline_chord_factor(
+    bs: &StepBSplineSurface,
+    id: u64,
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<f64, StepBrepRefusal> {
+    bs.validate(source_fingerprint)?;
+    if bs.u_closed || bs.v_closed || bs.weights.iter().flatten().any(|&w| w != 1.0) {
+        return Err(StepBrepRefusal::Geometry {
+            source_fingerprint,
+            stage: "spline_chord_bound",
+            what: format!("face #{id} needs an open, unit-weight spline patch for a chord bound"),
+        });
+    }
+    let u = spline_factors(&bs.knots_u, bs.degree_u, id, source_fingerprint, cx)?;
+    let v = spline_factors(&bs.knots_v, bs.degree_v, id, source_fingerprint, cx)?;
+    let p = &bs.control_points;
+    let (mut uu, mut uv, mut vv) = (0.0_f64, 0.0_f64, 0.0_f64);
+    for (i, row) in p.iter().enumerate() {
+        for (j, &a) in row.iter().enumerate() {
+            if (i * row.len() + j).is_multiple_of(POLL_STRIDE) {
+                check_cx(cx, "spline_chord_bound")?;
+            }
+            if i + 2 < p.len() {
+                uu = uu.max(second_difference(a, p[i + 1][j], p[i + 2][j], &u, i));
+            }
+            if j + 2 < row.len() {
+                vv = vv.max(second_difference(a, row[j + 1], row[j + 2], &v, j));
+            }
+            if i < u.len() && j < v.len() {
+                let du = p[i + 1][j].delta_from(a);
+                let next = p[i + 1][j + 1].delta_from(row[j + 1]);
+                let mixed = vec_sub(next, du).norm() * u[i][0] * v[j][0];
+                if !mixed.is_finite() {
+                    return Err(StepBrepRefusal::Geometry {
+                        source_fingerprint,
+                        stage: "spline_chord_bound",
+                        what: format!("face #{id} has a non-finite mixed derivative"),
+                    });
+                }
+                uv = uv.max(mixed);
+            }
+        }
+    }
+    Ok(((uu + vv + 2.0 * uv) / 8.0).next_up())
+}
+
+// Select the shared subdivision count *before* emitting any boundary
+// vertices. Straight edges of a bowed face need the same samples on the
+// adjoining planar face. Other edges retain their own sampling policy.
+fn spline_grid(
+    solid: &StepBrepSolid,
+    limits: StepBrepLimits,
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<(Vec<usize>, Vec<f64>), StepBrepRefusal> {
+    let mut edges = vec![0; solid.edges.len()];
+    let mut bounds = vec![0.0; solid.faces.len()];
+    let cap = limits.max_surface_grid.min(limits.max_curve_segments);
+    let mut n = 1;
+    let mut count = 0;
+    for (fi, face) in solid.faces.iter().enumerate() {
+        let StepBrepSurface::BSpline(bs) = &face.surface else {
+            continue;
+        };
+        check_cx(cx, "spline_grid")?;
+        if face.loops.len() != 1 || face.loops[0].edges.len() != 4 {
+            return Err(StepBrepRefusal::Geometry {
+                source_fingerprint,
+                stage: "spline_grid",
+                what: format!(
+                    "face #{} needs four rectangular isoline trims for a chord bound",
+                    face.step_id
+                ),
+            });
+        }
+        let factor = spline_chord_factor(bs, face.step_id, source_fingerprint, cx)?;
+        let required = det::sqrt(factor / limits.chord_tol_m).ceil();
+        if !required.is_finite() || required > cap as f64 {
+            return Err(StepBrepRefusal::Resource {
+                source_fingerprint,
+                stage: "spline_grid",
+                what: format!(
+                    "face #{} needs {required} subdivisions for {} m, grid/edge cap {cap}",
+                    face.step_id, limits.chord_tol_m
+                ),
+            });
+        }
+        n = n.max(required as usize);
+        count += 1;
+        bounds[fi] = factor;
+        for oe in &face.loops[0].edges {
+            if !matches!(
+                solid.edges.get(oe.edge_index).map(|edge| &edge.curve),
+                Some(StepBrepCurve::Line { .. } | StepBrepCurve::BSpline(_))
+            ) {
+                return Err(StepBrepRefusal::Geometry {
+                    source_fingerprint,
+                    stage: "spline_grid",
+                    what: format!("face #{} needs line or spline isoline trims", face.step_id),
+                });
+            }
+            edges[oe.edge_index] = 1;
+        }
+    }
+    if count > limits.max_output_triangles / (2 * n * n) {
+        return Err(StepBrepRefusal::Resource {
+            source_fingerprint,
+            stage: "spline_grid",
+            what: format!("{count} spline faces at {n} subdivisions exceed the triangle budget"),
+        });
+    }
+    for segments in &mut edges {
+        *segments *= n;
+    }
+    for bound in &mut bounds {
+        *bound /= (n * n) as f64;
+    }
+    Ok((edges, bounds))
+}
+
 /// Crack-free adaptive tessellation of a decoded STEP `ADVANCED_BREP` solid.
 ///
 /// Every unique `EDGE_CURVE` is sampled once into a shared vertex pool so adjacent
@@ -2576,6 +2755,7 @@ pub fn tessellate_step_brep(
     limits.validate(source_fingerprint)?;
 
     let solid = &decoded.solid;
+    let (spline_segments, spline_bounds) = spline_grid(solid, limits, source_fingerprint, cx)?;
     let mut positions: Vec<Point3> = solid.vertices.iter().map(|v| v.position).collect();
     let mut max_dev_m: f64 = 0.0;
 
@@ -2588,7 +2768,16 @@ pub fn tessellate_step_brep(
         if ei.is_multiple_of(POLL_STRIDE) {
             check_cx(cx, "tessellate_edges")?;
         }
-        let (pts, dev) = sample_edge_curve(solid, edge, limits, &mut positions, source_fingerprint)?;
+        let (pts, dev) = sample_edge_curve(
+            solid, edge, limits, spline_segments[ei], &mut positions, source_fingerprint, cx,
+        )?;
+        if !dev.is_finite() || dev > limits.chord_tol_m {
+            return Err(StepBrepRefusal::Resource {
+                source_fingerprint,
+                stage: "tessellate_edges",
+                what: format!("edge #{} deviation {dev} m exceeds {} m at {} segments", edge.step_id, limits.chord_tol_m, pts.len() - 1),
+            });
+        }
         max_dev_m = max_dev_m.max(dev);
         edge_samples.push(pts);
     }
@@ -2610,7 +2799,18 @@ pub fn tessellate_step_brep(
             source_fingerprint,
             cx,
         )?;
-        max_dev_m = max_dev_m.max(surf_dev);
+        // The spline term bounds interpolation at exact surface vertices.
+        // The convex combination of actual vertex offsets costs at most
+        // the largest such offset, including at shared trims.
+        let dev = surf_dev + spline_bounds[fi];
+        if !dev.is_finite() || dev > limits.chord_tol_m {
+            return Err(StepBrepRefusal::Geometry {
+                source_fingerprint,
+                stage: "tessellate_faces",
+                what: format!("face #{} bound {dev} m exceeds {} m. Refine the trim or relax chord_tol_m.", face.step_id, limits.chord_tol_m),
+            });
+        }
+        max_dev_m = max_dev_m.max(dev);
         if triangles.len() + ft.len() > limits.max_output_triangles {
             return Err(StepBrepRefusal::Resource {
                 source_fingerprint,
@@ -2719,7 +2919,7 @@ pub fn import_step_brep_to_sdf(
     )
     .map_err(|err| StepBrepRefusal::Import(Box::new(err)))?;
 
-    let router_edge = step_brep_import_converter_spec(dev_hi);
+    let router_edge = step_brep_import_converter_spec(sdf.receipt().combined_numerical().hi);
     Ok(StepBrepImportOutcome {
         brep,
         tessellation,
@@ -2733,8 +2933,10 @@ fn sample_edge_curve(
     solid: &StepBrepSolid,
     edge: &StepBrepEdge,
     limits: StepBrepLimits,
+    spline_segments: usize,
     positions: &mut Vec<Point3>,
     source_fingerprint: u64,
+    cx: &Cx<'_>,
 ) -> Result<(Vec<u32>, f64), StepBrepRefusal> {
     let v_start = edge.start_vertex as u32;
     let v_end = edge.end_vertex as u32;
@@ -2743,7 +2945,16 @@ fn sample_edge_curve(
     let closed_loop = edge.start_vertex == edge.end_vertex;
 
     match &edge.curve {
-        StepBrepCurve::Line { .. } => Ok((vec![v_start, v_end], 0.0)),
+        StepBrepCurve::Line { .. } => {
+            let mut verts = vec![v_start];
+            for i in 1..spline_segments {
+                let t = i as f64 / spline_segments as f64;
+                verts.push(positions.len() as u32);
+                positions.push(p_start.offset(p_end.delta_from(p_start).scale(t)));
+            }
+            verts.push(v_end);
+            Ok((verts, 0.0))
+        }
         StepBrepCurve::Circle {
             center,
             x_dir,
@@ -2849,35 +3060,36 @@ fn sample_edge_curve(
         StepBrepCurve::BSpline(bs) => {
             bs.validate(source_fingerprint)?;
             let (t0, t1) = bs.domain();
-            // Adaptive power-of-two refinement bounded by `max_curve_segments` until
-            // midpoint chord deviation <= `chord_tol_m`.
-            let mut n = (bs.control_points.len() * 2).clamp(8, limits.max_curve_segments);
-            let mut measured_dev = f64::INFINITY;
-            while n <= limits.max_curve_segments {
-                let mut worst = 0.0_f64;
-                for k in 0..n {
-                    let ta = t0 + (t1 - t0) * (k as f64 / n as f64);
-                    let tb = t0 + (t1 - t0) * ((k + 1) as f64 / n as f64);
-                    let tm = 0.5 * (ta + tb);
-                    let pa = bs.eval(ta);
-                    let pb = bs.eval(tb);
-                    let pm = bs.eval(tm);
-                    let mid = Point3::new(
-                        0.5 * (pa.x + pb.x),
-                        0.5 * (pa.y + pb.y),
-                        0.5 * (pa.z + pb.z),
-                    );
-                    worst = worst.max(pm.delta_from(mid).norm());
-                }
-                measured_dev = worst;
-                if worst <= limits.chord_tol_m || n >= limits.max_curve_segments {
-                    break;
-                }
-                n = (n * 2).min(limits.max_curve_segments);
+            if bs.weights.iter().any(|&w| w != 1.0) {
+                return Err(StepBrepRefusal::Geometry {
+                    source_fingerprint,
+                    stage: "spline_chord_bound",
+                    what: format!("edge #{} needs unit weights for a chord bound", edge.step_id),
+                });
             }
+            let factors = spline_factors(&bs.knots, bs.degree, edge.step_id, source_fingerprint, cx)?;
+            let mut curvature = 0.0_f64;
+            for (i, p) in bs.control_points.windows(3).enumerate() {
+                if i.is_multiple_of(POLL_STRIDE) {
+                    check_cx(cx, "spline_edge_bound")?;
+                }
+                curvature = curvature.max(second_difference(p[0], p[1], p[2], &factors, i));
+            }
+            let n = if spline_segments == 0 {
+                (det::sqrt(curvature / (8.0 * limits.chord_tol_m)).ceil() as usize)
+                    .clamp(8, limits.max_curve_segments)
+            } else {
+                spline_segments
+            };
+            let (start, end) = if edge.same_sense { (t0, t1) } else { (t1, t0) };
+            let offset = p_start.delta_from(bs.eval(start)).norm()
+                .max(p_end.delta_from(bs.eval(end)).norm());
             let mut verts = Vec::with_capacity(n + 1);
             verts.push(v_start);
             for k in 1..n {
+                if k.is_multiple_of(POLL_STRIDE) {
+                    check_cx(cx, "spline_edge_samples")?;
+                }
                 let frac = k as f64 / n as f64;
                 let t = if edge.same_sense {
                     t0 + (t1 - t0) * frac
@@ -2889,9 +3101,50 @@ fn sample_edge_curve(
                 verts.push(id);
             }
             verts.push(v_end);
-            Ok((verts, measured_dev))
+            Ok((verts, (offset + curvature / (8.0 * (n * n) as f64)).next_up()))
         }
     }
+}
+
+// Triangulate the straight outline first. Projecting dozens of collinear
+// samples into a rotated plane can turn roundoff into spurious ears.
+// Split the boundary triangle instead, preserving every adjoining grid ID.
+fn split_planar_edges(
+    mut pending: Vec<[u32; 3]>,
+    mut splits: BTreeMap<(u32, u32), &[u32]>,
+    source_fingerprint: u64,
+    cx: &Cx<'_>,
+) -> Result<Vec<[u32; 3]>, StepBrepRefusal> {
+    if splits.is_empty() {
+        return Ok(pending);
+    }
+    let mut out = Vec::with_capacity(pending.len());
+    pending.reverse();
+    'triangle: while let Some([a, b, c]) = pending.pop() {
+        check_cx(cx, "split_planar_edges")?;
+        for [u, v, tip] in [[a, b, c], [b, c, a], [c, a, b]] {
+            if let Some(line) = splits.remove(&(u.min(v), u.max(v))) {
+                for span in line.windows(2).rev() {
+                    let [x, y] = [span[0], span[1]];
+                    pending.push(if line[0] == u {
+                        [x, y, tip]
+                    } else {
+                        [y, x, tip]
+                    });
+                }
+                continue 'triangle;
+            }
+        }
+        out.push([a, b, c]);
+    }
+    if !splits.is_empty() {
+        return Err(StepBrepRefusal::Geometry {
+            source_fingerprint,
+            stage: "split_planar_edges",
+            what: "a shared straight trim is missing from the planar mesh".into(),
+        });
+    }
+    Ok(out)
 }
 
 #[allow(clippy::too_many_lines)]
@@ -2918,11 +3171,32 @@ fn tessellate_face(
                 // Flip 2D frame so `e1 x e2 == -normal` (outward normal).
                 (*y_dir, *x_dir)
             };
-            let _ = normal;
+            let mut offset = 0.0_f64;
+            let mut splits = BTreeMap::new();
             let mut loops_verts: Vec<Vec<u32>> = Vec::with_capacity(face.loops.len());
             for lp in &face.loops {
-                let ring = assemble_loop_vertices(lp, edge_samples, true);
+                let mut ring = assemble_loop_vertices(lp, edge_samples, true);
+                let mut interior = BTreeSet::new();
+                for oe in &lp.edges {
+                    let line = &edge_samples[oe.edge_index];
+                    if line.len() > 2
+                        && matches!(solid.edges[oe.edge_index].curve, StepBrepCurve::Line { .. })
+                    {
+                        let (a, b) = (line[0], line[line.len() - 1]);
+                        splits.insert((a.min(b), a.max(b)), line.as_slice());
+                        interior.extend(line[1..line.len() - 1].iter().copied());
+                    }
+                }
                 if ring.len() >= 3 {
+                    // Signed distance to the plane is affine over each triangle.
+                    for (i, &vi) in ring.iter().enumerate() {
+                        if i.is_multiple_of(POLL_STRIDE) {
+                            check_cx(cx, "plane_offset")?;
+                        }
+                        let d = positions[vi as usize].delta_from(*origin).dot(*normal);
+                        offset = offset.max(d.abs());
+                    }
+                    ring.retain(|vi| !interior.contains(vi));
                     loops_verts.push(ring);
                 }
             }
@@ -2937,7 +3211,8 @@ fn tessellate_face(
                 source_fingerprint,
                 cx,
             )?;
-            Ok((tris, 0.0))
+            let tris = split_planar_edges(tris, splits, source_fingerprint, cx)?;
+            Ok((tris, offset))
         }
         StepBrepSurface::Cylinder {
             origin,
@@ -2982,7 +3257,6 @@ fn tessellate_face(
             cx,
         ),
         StepBrepSurface::BSpline(bs) => tessellate_bspline_face(
-            solid,
             face,
             bs,
             edge_samples,
@@ -3089,6 +3363,62 @@ fn assemble_loop_vertices(
     ring
 }
 
+// A diagonal can sweep farther than one ring segment when the two trims
+// start at different angles. At each triangle height the ideal radius is
+// affine. Projecting the triangle onto the arc bisector bounds the radial
+// shortfall by r_max * (1 - cos(span/2)) plus the vertex residual.
+// Three directions with pairwise chords below sqrt(3) fit in the minor
+// arc of the farthest pair. Wider or degenerate wraps need another mesh.
+fn ring_chord_bound(
+    tris: &[[u32; 3]],
+    positions: &[Point3],
+    origin: Point3,
+    axis: Vec3,
+    radius: f64,
+    slope: f64,
+    cx: &Cx<'_>,
+) -> Result<f64, StepBrepRefusal> {
+    let mut worst = 0.0_f64;
+    for (i, tri) in tris.iter().enumerate() {
+        if i.is_multiple_of(POLL_STRIDE) {
+            check_cx(cx, "ring_chord_bound")?;
+        }
+        let mut directions = [None::<Vec3>; 3];
+        let (mut r_max, mut offset, mut chord_sq) = (0.0_f64, 0.0_f64, 0.0_f64);
+        for (j, &id) in tri.iter().enumerate() {
+            let d = positions[id as usize].delta_from(origin);
+            let z = d.dot(axis);
+            let radial = vec_sub(d, axis.scale(z));
+            let r = radial.norm();
+            let ideal = radius + slope * z;
+            if !r.is_finite() || !ideal.is_finite() {
+                return Ok(f64::INFINITY);
+            }
+            if r <= f64::EPSILON * z.abs().max(radius.abs()) {
+                // At a cone tip the azimuth is undefined. Charge the
+                // full offset from the axis instead of normalizing noise.
+                offset = offset.max(r + ideal.abs());
+                continue;
+            }
+            offset = offset.max((r - ideal).abs());
+            r_max = r_max.max(r);
+            let dir = radial.scale(r.recip());
+            for &other in directions[..j].iter().flatten() {
+                let diff = vec_sub(dir, other);
+                chord_sq = chord_sq.max(diff.dot(diff));
+            }
+            directions[j] = Some(dir);
+        }
+        if chord_sq >= 3.0 {
+            return Ok(f64::INFINITY);
+        }
+        let sin_sq = 0.25 * chord_sq;
+        let sag = r_max * sin_sq / (1.0 + det::sqrt(1.0 - sin_sq));
+        worst = worst.max((offset + sag).next_up());
+    }
+    Ok(worst)
+}
+
 /// Tessellate a `CYLINDRICAL_SURFACE` face.
 ///
 /// Fast-paths exact closed cylindrical rings (e.g. drilled holes, shafts, pipes with
@@ -3164,8 +3494,7 @@ fn tessellate_cylinder_face(
             y_dir,
             face.same_sense,
         );
-        let n_max = ring_lo.len().max(ring_hi.len()).max(3);
-        let dev = radius * (1.0 - det::cos(PI / n_max as f64)).max(0.0);
+        let dev = ring_chord_bound(&tris, positions, origin, axis, radius, 0.0, cx)?;
         return Ok((tris, dev));
     }
 
@@ -3205,7 +3534,7 @@ fn tessellate_cone_face(
     source_fingerprint: u64,
     cx: &Cx<'_>,
 ) -> Result<(Vec<[u32; 3]>, f64), StepBrepRefusal> {
-    let mut full_circles: Vec<(f64, f64, Vec<u32>)> = Vec::new();
+    let mut full_circles: Vec<(f64, Vec<u32>)> = Vec::new();
     let mut apex_vertex: Option<(f64, u32)> = None;
     let mut non_seam_other = false;
     let mut seen_edges: BTreeSet<usize> = BTreeSet::new();
@@ -3220,7 +3549,6 @@ fn tessellate_cone_face(
                 StepBrepCurve::Circle {
                     center,
                     axis: ca,
-                    radius: cr,
                     ..
                 } if edge.start_vertex == edge.end_vertex && ca.dot(axis).abs() > 0.999_999 => {
                     let z = center.delta_from(origin).dot(axis);
@@ -3230,7 +3558,7 @@ fn tessellate_cone_face(
                     } else {
                         samples.clone()
                     };
-                    full_circles.push((z, *cr, ring));
+                    full_circles.push((z, ring));
                 }
                 StepBrepCurve::Line { .. } => {
                     // Check if one endpoint lies on the cone axis (apex).
@@ -3255,8 +3583,8 @@ fn tessellate_cone_face(
         if full_circles[0].0 > full_circles[1].0 {
             full_circles.swap(0, 1);
         }
-        let (_, r0, ring_lo_raw) = &full_circles[0];
-        let (_, r1, ring_hi_raw) = &full_circles[1];
+        let (_, ring_lo_raw) = &full_circles[0];
+        let (_, ring_hi_raw) = &full_circles[1];
         let ring_lo = sort_ring_by_theta(ring_lo_raw, positions, origin, x_dir, y_dir);
         let ring_hi = sort_ring_by_theta(ring_hi_raw, positions, origin, x_dir, y_dir);
         let tris = stitch_two_rings_cylinder(
@@ -3268,13 +3596,14 @@ fn tessellate_cone_face(
             y_dir,
             face.same_sense,
         );
-        let n_max = ring_lo.len().max(ring_hi.len()).max(3);
-        let dev = r0.max(*r1) * (1.0 - det::cos(PI / n_max as f64)).max(0.0);
+        let dev = ring_chord_bound(
+            &tris, positions, origin, axis, radius, det::tan(semi_angle_rad), cx,
+        )?;
         return Ok((tris, dev));
     }
 
     if !non_seam_other && full_circles.len() == 1 && let Some((z_apex, apex_vid)) = apex_vertex {
-        let (z_base, r_base, ring_raw) = &full_circles[0];
+        let (z_base, ring_raw) = &full_circles[0];
         let ring = sort_ring_by_theta(ring_raw, positions, origin, x_dir, y_dir);
         let n = ring.len();
         let mut tris = Vec::with_capacity(n);
@@ -3289,11 +3618,12 @@ fn tessellate_cone_face(
                 tris.push([a, b, apex_vid]);
             }
         }
-        let dev = *r_base * (1.0 - det::cos(PI / n.max(3) as f64)).max(0.0);
+        let dev = ring_chord_bound(
+            &tris, positions, origin, axis, radius, det::tan(semi_angle_rad), cx,
+        )?;
         return Ok((tris, dev));
     }
 
-    let _ = (radius, semi_angle_rad);
     tessellate_uv_general_face(
         face,
         &face.surface,
@@ -3320,7 +3650,6 @@ fn tessellate_cone_face(
 /// quads stitch directly onto the exact shared boundary edge vertices with zero cracks.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn tessellate_bspline_face(
-    solid: &StepBrepSolid,
     face: &StepBrepFace,
     bs: &StepBSplineSurface,
     edge_samples: &[Vec<u32>],
@@ -3415,8 +3744,9 @@ fn tessellate_bspline_face(
         if let (Some(bot), Some(rgt), Some(tp), Some(lft)) = (bottom, right, top, left)
             && bot.len() == tp.len()
             && lft.len() == rgt.len()
+            && bot.len() == lft.len()
+            && bot.len() <= limits.max_surface_grid + 1
             && bot.len() >= 2
-            && lft.len() >= 2
         {
             let nu = bot.len();
             let nv = lft.len();
@@ -3427,34 +3757,35 @@ fn tessellate_bspline_face(
             }
             grid[0].copy_from_slice(&lft);
             grid[nu - 1].copy_from_slice(&rgt);
-            for (iu, row) in grid.iter_mut().enumerate().take(nu - 1).skip(1) {
+            let mut offset = 0.0_f64;
+            for (iu, row) in grid.iter_mut().enumerate() {
+                check_cx(cx, "spline_grid")?;
                 let u = u0 + (u1 - u0) * (iu as f64 / (nu - 1) as f64);
-                for (iv, slot) in row.iter_mut().enumerate().take(nv - 1).skip(1) {
+                for (iv, slot) in row.iter_mut().enumerate() {
                     let v = v0 + (v1 - v0) * (iv as f64 / (nv - 1) as f64);
-                    let id = positions.len() as u32;
-                    positions.push(bs.eval(u, v));
-                    *slot = id;
+                    let ideal = bs.eval(u, v);
+                    if !point_is_finite(ideal) {
+                        return Err(StepBrepRefusal::Geometry {
+                            source_fingerprint,
+                            stage: "spline_grid",
+                            what: format!("face #{} has a non-finite grid point", face.step_id),
+                        });
+                    }
+                    if iu == 0 || iv == 0 || iu + 1 == nu || iv + 1 == nv {
+                        offset = offset.max(ideal.delta_from(positions[*slot as usize]).norm());
+                    } else {
+                        *slot = positions.len() as u32;
+                        positions.push(ideal);
+                    }
                 }
             }
             let mut tris = Vec::with_capacity((nu - 1) * (nv - 1) * 2);
-            let mut worst_dev = 0.0_f64;
             for iu in 0..(nu - 1) {
-                let um = u0 + (u1 - u0) * ((iu as f64 + 0.5) / (nu - 1) as f64);
                 for iv in 0..(nv - 1) {
-                    let vm = v0 + (v1 - v0) * ((iv as f64 + 0.5) / (nv - 1) as f64);
                     let a = grid[iu][iv];
                     let b = grid[iu + 1][iv];
                     let c = grid[iu + 1][iv + 1];
                     let d = grid[iu][iv + 1];
-                    let pa = positions[a as usize];
-                    let pc = positions[c as usize];
-                    let diag_mid = Point3::new(
-                        0.5 * (pa.x + pc.x),
-                        0.5 * (pa.y + pc.y),
-                        0.5 * (pa.z + pc.z),
-                    );
-                    let true_mid = bs.eval(um, vm);
-                    worst_dev = worst_dev.max(true_mid.delta_from(diag_mid).norm());
                     if face.same_sense {
                         tris.push([a, b, c]);
                         tris.push([a, c, d]);
@@ -3464,24 +3795,15 @@ fn tessellate_bspline_face(
                     }
                 }
             }
-            return Ok((tris, worst_dev));
+            return Ok((tris, offset));
         }
     }
 
-    // Fallback: general trimmed B-spline face via UV projection + exact loop triangulation.
-    let _ = solid;
-    tessellate_uv_general_face(
-        face,
-        &face.surface,
-        edge_samples,
-        positions,
-        limits,
+    Err(StepBrepRefusal::Geometry {
         source_fingerprint,
-        cx,
-        |p| project_point_to_bspline_uv(bs, p),
-        bs.u_closed,
-        bs.v_closed,
-    )
+        stage: "spline_grid",
+        what: format!("face #{} trims do not match the four spline isolines", face.step_id),
+    })
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
@@ -3535,31 +3857,89 @@ where
 
     let mut tris = triangulate_2d_loops(positions, &loops_verts, &project, source_fingerprint, cx)?;
 
-    // Measure chordal midpoint sagitta on interior triangles and subdivide interior
-    // triangles whose centroid deviates > `chord_tol_m` from the true curved surface
-    // (centroid 1->3 split never splits boundary edges, preserving 100% crack-free seams!).
+    // Taylor-expand at the barycentric point. First-order terms cancel.
+    // Each coordinate has variance <= range²/4, so Cauchy-Schwarz bounds
+    // the mixed term. Centroids are refinement sites only.
     let mut worst_dev = 0.0_f64;
-    let max_subdiv_tris = (tris.len() * 8).min(limits.max_surface_grid * limits.max_surface_grid * 4);
+    let max_subdiv_tris = (tris.len() * 8)
+        .min(limits.max_surface_grid * limits.max_surface_grid * 4)
+        .min(limits.max_output_triangles);
     let mut refined = Vec::with_capacity(tris.len());
     let mut queue: VecDeque<([u32; 3], u8)> = tris.drain(..).map(|t| (t, 0u8)).collect();
     while let Some((tri, depth)) = queue.pop_front() {
+        check_cx(cx, "refine_uv")?;
         let [a, b, c] = tri;
-        let uva = uv_map.get(&a).copied().unwrap_or_else(|| uv_of(positions[a as usize]));
-        let uvb = uv_map.get(&b).copied().unwrap_or_else(|| uv_of(positions[b as usize]));
-        let uvc = uv_map.get(&c).copied().unwrap_or_else(|| uv_of(positions[c as usize]));
-        let uvm = [(uva[0] + uvb[0] + uvc[0]) / 3.0, (uva[1] + uvb[1] + uvc[1]) / 3.0];
-        let pa = positions[a as usize];
-        let pb = positions[b as usize];
-        let pc = positions[c as usize];
-        let flat_mid = Point3::new(
-            (pa.x + pb.x + pc.x) / 3.0,
-            (pa.y + pb.y + pc.y) / 3.0,
-            (pa.z + pb.z + pc.z) / 3.0,
-        );
-        let surf_pt = surface.eval_uv(uvm[0], uvm[1]);
-        let dev = surf_pt.delta_from(flat_mid).norm();
-        if dev > limits.chord_tol_m && depth < 3 && refined.len() + queue.len() + 3 <= max_subdiv_tris
-        {
+        let uva = uv_map
+            .get(&a)
+            .copied()
+            .unwrap_or_else(|| uv_of(positions[a as usize]));
+        let uvb = uv_map
+            .get(&b)
+            .copied()
+            .unwrap_or_else(|| uv_of(positions[b as usize]));
+        let uvc = uv_map
+            .get(&c)
+            .copied()
+            .unwrap_or_else(|| uv_of(positions[c as usize]));
+        let du = uva[0].max(uvb[0]).max(uvc[0]) - uva[0].min(uvb[0]).min(uvc[0]);
+        let lo = uva[1].min(uvb[1]).min(uvc[1]);
+        let hi = uva[1].max(uvb[1]).max(uvc[1]);
+        let dv = hi - lo;
+        let (uu, uv, vv) = match *surface {
+            StepBrepSurface::Cylinder { radius, .. } => (radius, 0.0, 0.0),
+            StepBrepSurface::Sphere { radius, .. } => (radius, radius, radius),
+            StepBrepSurface::Torus {
+                major_radius,
+                minor_radius,
+                ..
+            } => (major_radius + minor_radius, minor_radius, minor_radius),
+            StepBrepSurface::Cone {
+                radius,
+                semi_angle_rad,
+                ..
+            } => {
+                let slope = det::tan(semi_angle_rad);
+                let (x, y) = (radius + lo * slope, radius + hi * slope);
+                if x.min(y) < 0.0 {
+                    return Err(StepBrepRefusal::Geometry {
+                        source_fingerprint,
+                        stage: "refine_uv",
+                        what: format!("face #{} crosses the cone apex", face.step_id),
+                    });
+                }
+                (x.max(y), slope.abs(), 0.0)
+            }
+            StepBrepSurface::Plane { .. } | StepBrepSurface::BSpline(_) => unreachable!(),
+        };
+        let mut offset = 0.0_f64;
+        for (id, [u, v]) in tri.into_iter().zip([uva, uvb, uvc]) {
+            let d = surface
+                .eval_uv(u, v)
+                .delta_from(positions[id as usize])
+                .norm();
+            offset = if d.is_finite() {
+                offset.max(d)
+            } else {
+                f64::INFINITY
+            };
+        }
+        let dev = (offset + (uu * du * du + 2.0 * uv * du * dv + vv * dv * dv) / 8.0).next_up();
+        if !dev.is_finite() || dev > limits.chord_tol_m {
+            if !dev.is_finite() || depth >= 3 || refined.len() + queue.len() + 3 > max_subdiv_tris {
+                return Err(StepBrepRefusal::Resource {
+                    source_fingerprint,
+                    stage: "refine_uv",
+                    what: format!(
+                        "face #{} at depth {depth} cannot meet {} m, bound {dev} m",
+                        face.step_id, limits.chord_tol_m
+                    ),
+                });
+            }
+            let uvm = [
+                (uva[0] + uvb[0] + uvc[0]) / 3.0,
+                (uva[1] + uvb[1] + uvc[1]) / 3.0,
+            ];
+            let surf_pt = surface.eval_uv(uvm[0], uvm[1]);
             let mid_id = positions.len() as u32;
             positions.push(surf_pt);
             uv_map.insert(mid_id, uvm);
@@ -6668,52 +7048,6 @@ fn in_cone_2d_inclusive(prev: [f64; 2], v: [f64; 2], next: [f64; 2], target: [f6
     } else {
         orient2d_f64(prev, v, target) >= 0.0 && orient2d_f64(v, next, target) >= 0.0
     }
-}
-
-fn project_point_to_bspline_uv(bs: &StepBSplineSurface, p: Point3) -> [f64; 2] {
-    let ((u0, u1), (v0, v1)) = bs.domain();
-    let grid = 16usize;
-    let mut best_u = u0;
-    let mut best_v = v0;
-    let mut best_d2 = f64::INFINITY;
-    for iu in 0..=grid {
-        let u = u0 + (u1 - u0) * (iu as f64 / grid as f64);
-        for iv in 0..=grid {
-            let v = v0 + (v1 - v0) * (iv as f64 / grid as f64);
-            let q = bs.eval(u, v);
-            let d = q.delta_from(p);
-            let d2 = d.dot(d);
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best_u = u;
-                best_v = v;
-            }
-        }
-    }
-    // Local coordinate-descent refinement.
-    let mut step_u = (u1 - u0) / grid as f64;
-    let mut step_v = (v1 - v0) / grid as f64;
-    for _ in 0..16 {
-        for &(du, dv) in &[
-            (step_u, 0.0),
-            (-step_u, 0.0),
-            (0.0, step_v),
-            (0.0, -step_v),
-        ] {
-            let nu = (best_u + du).clamp(u0, u1);
-            let nv = (best_v + dv).clamp(v0, v1);
-            let d = bs.eval(nu, nv).delta_from(p);
-            let d2 = d.dot(d);
-            if d2 < best_d2 {
-                best_d2 = d2;
-                best_u = nu;
-                best_v = nv;
-            }
-        }
-        step_u *= 0.5;
-        step_v *= 0.5;
-    }
-    [best_u, best_v]
 }
 
 fn angle_in_frame(p: Point3, center: Point3, x_dir: Vec3, y_dir: Vec3) -> f64 {

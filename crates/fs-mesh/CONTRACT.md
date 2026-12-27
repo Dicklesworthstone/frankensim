@@ -525,6 +525,87 @@ half-edge round-trips, closed-manifold audits).
     slot, so no part of the void is a sealed cavity and every wall is a thin
     feature — recovers all 188 facets with one Steiner point, 1136 tets,
     exact volume, smallest dihedral 2.0°.
+25. Delaunay kernel, coplanar ghost rule: which axis lifts the apex. Item 18
+    offsets the apex along the axis most aligned with the facet's rounded
+    normal. That normal only orders the axes. On three hull points nearly in
+    line it can round to exactly zero (MEASURED 2026-12-22 on a rotated
+    gridded wall: exact normal 7e-22 along x, rounded normal 0), the axis
+    then picked can lie in the facet's plane, and the zero orientation was
+    read as "no area, conflicts with everything": from there the cavities
+    absorbed 166 tets not in conflict and two input vertices were swallowed,
+    and the audit refused the body. An axis in the plane is now passed over;
+    only when all three are has the facet no area. The decision is independent
+    of the apex, so a facet whose first axis was already off the plane decides
+    as before.
+26. One new vertex where no flip does. On a surface gridded in squares a flat
+    tet can stand between two cubes cut along opposite diagonals: one fan of
+    either diagonal's ring mints the next flat tet, the other is inverted,
+    and the perturbation of item 23 breaks more squares than it repairs. For
+    what then remains, `volumetricize` replaces the flat tet and the ring
+    around one of its diagonals by one interior vertex joined to every outer
+    face. Such a vertex exists for a flat tet: the middle of the diagonal sees
+    every outer face of the ring and lies in the plane of the other two, so a
+    point a little inside the ring sees all of them. It is taken only when
+    the volume is conserved and no new tet is below the 1° floor; outer faces,
+    walls and regions do not change, and a mesh with nothing left over after
+    item 23 is not touched. MEASURED 2026-12-22: the chip heatsink gridded at
+    5 mm goes from 4 flat tets of 4422 to none, with 4 vertices more and a
+    smallest dihedral of 6.0°. With items 25 and 26 every one of 168 rotated
+    gridded walls (thickness 1.5 to 9 mm, seven angles) can be solved on, at
+    f64 (49 before) and at the f32 precision of an STL file (4 before); 48
+    such walls are in `tests/body_corpus.rs`.
+27. Whole flat faces. A round flat face is cut into triangles along arbitrary
+    diagonals of co-circular corners, and recovering those triangles splits
+    them again and again. A caller that allows it
+    (`UnverifiedPlc::allowing_whole_walls`) gets the face recovered as one
+    polygon instead, in four steps. (a) Input facets that meet at an edge,
+    bound the same regions and lie in one plane become one wall. The patches
+    the caller names stay apart, so a named surface keeps its exact area, and
+    every mesh face is attributed to the input facet under its centroid.
+    (b) Corners that rounding left off their walls' planes are moved onto
+    them, by at most 16 times that rounding. It is taken as f32 precision at
+    the body's farthest coordinate, and at most 5e-5 of its bounding diagonal.
+    A face that is not flat after that keeps its own triangles, and nothing
+    moves in a body whose faces are flat already. (c) Points are added on the
+    walls and inside, spaced by twice the volume over the area (the part's
+    thickness), at most about 10,000 of them. A wall's recovery then starts
+    from the Delaunay triangulation of the mesh vertices on it, so it splits
+    only the tiles the mesh does not follow. MEASURED 2026-12-23 on a plate
+    with ten fins 1.5 mm thick, started from the input's own triangles
+    instead: 27,824 points added and 22 walls still open. (d) The mesh is
+    accepted only without a tet below the 1° floor. If there is one, or
+    recovery has added as many points as the body was given (and at least
+    4,000), the spacing goes to 0.7, 0.5 and 0.35 of the first. The body's own triangles always go first,
+    with a budget of two points per facet, and get their full budget last. So
+    a body that needs no more than that keeps its mesh byte for byte.
+    `RecoveryEvidence::whole_walls` holds the number of joined walls, the
+    points added and the largest move, and is absent otherwise. MEASURED
+    2026-12-22: 14 parts (pins, discs, tubes, washers, drilled plates, a
+    bracket, a nut, a gear and two plain bodies), at four angles, 0, 0.5 and
+    3 m from the origin, at f64 and f32, give 336 meshes in 336 cases with a
+    smallest dihedral of 1.01°. Three vendor STL files of 452 to 1,020 facets
+    that were refused give 16,000 to 18,000 tets at 1.0° to 2.6°. No claim is
+    made for solids that touch, for a file that holds several bodies, or for
+    curved faces: a cylinder stays the prism its file describes.
+28. Exact triangulation of a polygon with holes. Whether a diagonal and a
+    triangle lie inside was read from a rounded midpoint and a rounded
+    centroid. On rim corners nearly in a row (a straight side, turned) both
+    can land across the rim, and the face was refused. A diagonal is now
+    placed by exact orientations at the corner it leaves, and an empty
+    triangle with at least one such diagonal is inside.
+29. One contact area for two bodies. Bodies drawn one by one share no facet
+    where they touch. `match_joined_faces` cuts the flat faces in which the
+    joined pairs of regions lie on each other along both outlines. Both
+    bodies then have the common part as the same facets, and the rest of each
+    face stays outside it. A corner on another body's edge and a crossing of
+    two outlines become vertices of every facet with that edge, so each body
+    stays closed, with its volume and its area. The common plane is tested
+    exactly on the given coordinates, no cut joins two patches the caller
+    named, and faces whose common part already matches come back bit for bit.
+    A contact is left uncut when two outlines miss each other by less than
+    four times the rounding of f32 coordinates, touch in a single point, or
+    would leave a triangle no higher than that. No claim is made for curved
+    contacts, for faces with a gap between them, or for bodies that overlap.
 
 ## Error model
 

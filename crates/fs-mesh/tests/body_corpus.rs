@@ -30,9 +30,9 @@ use asupersync::types::Budget;
 use fs_exec::{CancelGate, Cx, ExecMode, StreamKey};
 use fs_mesh::{
     RecoveryOptions, RegionId, RegionKind, RegionSpec, UnverifiedPlc, VolumetricPolicy,
-    volumetricize,
+    match_joined_faces, volumetricize,
 };
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn with_cx<R>(f: impl FnOnce(&Cx<'_>) -> R) -> R {
     let gate = CancelGate::new();
@@ -703,6 +703,339 @@ fn the_rotated_heatsink_shell_volumetricizes_with_the_exact_volume() {
     );
 }
 
+/// A wall `thickness` thick whose surface is gridded in 5 mm squares.
+fn gridded_wall(thickness: f64, ny: u32, nz: u32) -> Builder {
+    let mut b = Builder::new();
+    let at = |i: u32| 0.005 * f64::from(i);
+    let (y1, z1) = (at(ny), at(nz));
+    for i in 0..ny {
+        let (a, c) = (at(i), at(i + 1));
+        for (z, nz) in [(0.0, -1.0), (z1, 1.0)] {
+            let quad = [
+                [0.0, a, z],
+                [thickness, a, z],
+                [thickness, c, z],
+                [0.0, c, z],
+            ];
+            b.quad(quad, [0.0, 0.0, nz]);
+        }
+        for j in 0..nz {
+            let (d, e) = (at(j), at(j + 1));
+            for (x, nx) in [(0.0, -1.0), (thickness, 1.0)] {
+                b.quad([[x, a, d], [x, c, d], [x, c, e], [x, a, e]], [nx, 0.0, 0.0]);
+            }
+        }
+    }
+    for j in 0..nz {
+        let (d, e) = (at(j), at(j + 1));
+        for (y, ny) in [(0.0, -1.0), (y1, 1.0)] {
+            let quad = [
+                [0.0, y, d],
+                [thickness, y, d],
+                [thickness, y, e],
+                [0.0, y, e],
+            ];
+            b.quad(quad, [0.0, ny, 0.0]);
+        }
+    }
+    b
+}
+
+/// An ordinary part at an ordinary angle: a gridded wall, turned, at f64 and
+/// at the f32 precision of an STL file. Every grid line is a row of points
+/// nearly in line and every grid square has co-circular corners. MEASURED
+/// 2026-12-22 over 168 walls at each precision: 49 and 4 could be solved on
+/// before CONTRACT items 25 and 26, all of them after.
+#[test]
+fn a_gridded_wall_volumetricizes_at_any_angle() {
+    for thickness in [0.0015, 0.006, 0.009] {
+        for (ny, nz) in [(4, 3), (7, 5)] {
+            for degrees in [0.0f64, 11.0, 31.0, 58.0] {
+                for single in [false, true] {
+                    let wall = gridded_wall(thickness, ny, nz);
+                    let turn = |p: [f64; 3]| {
+                        let q = rotate(
+                            p,
+                            degrees.to_radians(),
+                            degrees.to_radians() / 2.0,
+                            [0.0; 3],
+                        );
+                        if single {
+                            q.map(|x| f64::from(x as f32))
+                        } else {
+                            q
+                        }
+                    };
+                    let (y1, z1) = (0.005 * f64::from(ny), 0.005 * f64::from(nz));
+                    let seed = turn([thickness / 2.0, y1 / 2.0 + 3e-4, z1 / 2.0 + 2e-4]);
+                    let verts = wall.verts.iter().map(|p| turn(*p)).collect();
+                    let name = format!("{thickness} m, {ny}x{nz}, {degrees} deg, single {single}");
+                    let audited = solve_body(verts, wall.tris, seed)
+                        .unwrap_or_else(|error| panic!("{name}: {error}"));
+                    let expected = thickness * y1 * z1;
+                    let tolerance = if single { 1e-5 } else { 1e-9 };
+                    let volume = region_volume(&audited);
+                    assert!(
+                        ((volume - expected) / expected).abs() < tolerance,
+                        "{name}: volume {volume} vs analytic {expected}"
+                    );
+                    let census = audited.labeled().quality();
+                    assert!(
+                        census.flat_tets == 0 && census.min_dihedral_deg >= 1.0,
+                        "{name}: {}",
+                        census.to_json()
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// `n` corners on a circle.
+fn circle(radius: f64, n: u32) -> Vec<[f64; 2]> {
+    (0..n)
+        .map(|k| {
+            let (sin, cos) = (f64::from(k) * std::f64::consts::TAU / f64::from(n)).sin_cos();
+            [radius * cos, radius * sin]
+        })
+        .collect()
+}
+
+/// An upright prism over `outer`, with a hole of as many corners. The caps are
+/// cut the way a file cuts them: from the first corner, or as a strip between
+/// the two rings.
+fn prism(outer: &[[f64; 2]], hole: Option<&[[f64; 2]]>, height: f64) -> Builder {
+    let mut b = Builder::new();
+    let n = outer.len();
+    let up = |p: [f64; 2], z: f64| [p[0], p[1], z];
+    for k in 0..n {
+        let next = (k + 1) % n;
+        for (ring, sign) in [(Some(outer), 1.0), (hole, -1.0)] {
+            let Some(ring) = ring else { continue };
+            let (p, q) = (ring[k], ring[next]);
+            let away = [sign * (q[1] - p[1]), sign * (p[0] - q[0]), 0.0];
+            b.quad([up(p, 0.0), up(q, 0.0), up(q, height), up(p, height)], away);
+        }
+        for (z, sign) in [(0.0, -1.0), (height, 1.0)] {
+            if let Some(hole) = hole {
+                let strip = [outer[k], outer[next], hole[next], hole[k]];
+                b.quad(strip.map(|p| up(p, z)), [0.0, 0.0, sign]);
+            } else if k > 0 && next > 0 {
+                let ids = [outer[0], outer[k], outer[next]].map(|p| b.vid(up(p, z)));
+                b.tris.push(if sign > 0.0 {
+                    ids
+                } else {
+                    [ids[0], ids[2], ids[1]]
+                });
+            }
+        }
+    }
+    b
+}
+
+/// The volume a closed outward surface encloses.
+fn enclosed(verts: &[[f64; 3]], tris: &[[u32; 3]]) -> f64 {
+    let corner = |v: u32| sub(verts[v as usize], verts[0]);
+    tris.iter()
+        .map(|t| dot(corner(t[0]), cross(corner(t[1]), corner(t[2]))) / 6.0)
+        .sum()
+}
+
+fn allowing_whole_walls(
+    verts: Vec<[f64; 3]>,
+    regions: Vec<RegionSpec>,
+    patches: Vec<Vec<[u32; 3]>>,
+) -> Result<fs_mesh::AuditedLabeledTetComplex, fs_mesh::VolumetricError> {
+    let policy = VolumetricPolicy {
+        length_unit: "m".to_string(),
+        recovery: RecoveryOptions::default(),
+        max_vertices: verts.len(),
+        max_tets: 4_000_000,
+        refinement: None,
+    };
+    let plc = UnverifiedPlc::new(verts, regions).allowing_whole_walls(patches);
+    with_cx(|cx| volumetricize(plc, policy, cx))
+}
+
+fn solid(triangles: Vec<[u32; 3]>, seed: [f64; 3]) -> Vec<RegionSpec> {
+    vec![RegionSpec {
+        id: RegionId(1),
+        kind: RegionKind::Solid,
+        seed,
+        triangles,
+    }]
+}
+
+/// Pins, discs, tubes and drilled plates, straight and turned, at f64 and at
+/// the f32 precision of an STL file, near the origin and half a metre away.
+/// Recovering their own triangles splits the round faces again and again: only
+/// the tube, straight and at f64, is meshed that way at any budget (CONTRACT
+/// item 27).
+#[test]
+fn round_parts_volumetricize_at_any_angle() {
+    // A square seen from its middle along 32 rays, so that its ring matches
+    // the hole's.
+    let square: Vec<[f64; 2]> = circle(0.02, 32)
+        .into_iter()
+        .map(|p| {
+            let reach = p[0].abs().max(p[1].abs());
+            [0.02 * p[0] / reach, 0.02 * p[1] / reach]
+        })
+        .collect();
+    let (pin, disc) = (circle(0.005, 32), circle(0.02, 48));
+    let (tube, bore) = (circle(0.010, 32), circle(0.007, 32));
+    let parts = [
+        ("pin", prism(&pin, None, 0.020), [0.0003, 0.0002, 0.009]),
+        ("disc", prism(&disc, None, 0.003), [0.0003, 0.0002, 0.0014]),
+        (
+            "tube",
+            prism(&tube, Some(&bore), 0.025),
+            [0.0084, 0.0002, 0.011],
+        ),
+        (
+            "plate",
+            prism(&square, Some(&pin), 0.004),
+            [0.012, 0.0011, 0.0017],
+        ),
+    ];
+    for (part, body, seed) in &parts {
+        let own = solve_body(body.verts.clone(), body.tris.clone(), *seed);
+        assert_eq!(own.is_ok(), *part == "tube", "{part}: its own triangles");
+        for (degrees, away) in [(0.0f64, 0.0), (31.0, 0.0), (58.0, 0.5)] {
+            for single in [false, true] {
+                let place = |p: [f64; 3]| {
+                    let (a, b) = (degrees.to_radians(), degrees.to_radians() / 2.0);
+                    let q = rotate(p, a, b, [away; 3]);
+                    if single {
+                        q.map(|x| f64::from(x as f32))
+                    } else {
+                        q
+                    }
+                };
+                let name = format!("{part}, {degrees} deg, {away} m away, single {single}");
+                let verts: Vec<[f64; 3]> = body.verts.iter().map(|p| place(*p)).collect();
+                let expected = enclosed(&verts, &body.tris);
+                let regions = solid(body.tris.clone(), place(*seed));
+                let audited = allowing_whole_walls(verts, regions, Vec::new())
+                    .unwrap_or_else(|error| panic!("{name}: {error}"));
+                let census = audited.labeled().quality();
+                assert!(
+                    census.flat_tets == 0 && census.min_dihedral_deg >= 1.0,
+                    "{name}: {}",
+                    census.to_json()
+                );
+                let whole = audited.labeled().recovery().whole_walls;
+                let whole = whole.unwrap_or_else(|| panic!("{name}: no whole walls"));
+                // Only the rounding of the coordinates may be taken out.
+                let rounding = f64::from(f32::EPSILON) * (away + 0.03);
+                let allowed = if single { 4.0 * rounding } else { 0.0 };
+                assert!(whole.largest_move <= allowed, "{name}: {}", whole.to_json());
+                let volume = region_volume(&audited);
+                let tolerance = if single { 1e-4 } else { 1e-9 };
+                assert!(
+                    ((volume - expected) / expected).abs() < tolerance,
+                    "{name}: volume {volume} vs enclosed {expected}"
+                );
+                let bytes = audited.encode_bytes();
+                let read = fs_mesh::AuditedLabeledTetComplex::decode_bytes(&bytes);
+                assert_eq!(read.as_ref(), Ok(&audited), "{name}: read back");
+            }
+        }
+    }
+}
+
+/// A surface the caller addresses keeps its exact area when the flat face it
+/// is part of is recovered whole.
+#[test]
+fn a_patch_of_a_round_face_keeps_its_area() {
+    let body = prism(&circle(0.005, 32), None, 0.020);
+    let area = |verts: &[[f64; 3]], t: [u32; 3]| {
+        let [a, b, c] = t.map(|v| verts[v as usize]);
+        let n = cross(sub(b, a), sub(c, a));
+        0.5 * dot(n, n).sqrt()
+    };
+    let on_top = |t: &[u32; 3]| t.iter().all(|&v| body.verts[v as usize][2] > 0.019);
+    let mut patch: Vec<[u32; 3]> = body.tris.iter().copied().filter(on_top).collect();
+    patch.truncate(9);
+    let expected: f64 = patch.iter().map(|t| area(&body.verts, *t)).sum();
+    let sorted = |mut t: [u32; 3]| {
+        t.sort_unstable();
+        t
+    };
+    let mut table: Vec<[u32; 3]> = body.tris.iter().map(|t| sorted(*t)).collect();
+    table.sort_unstable();
+    let patch_ids: Vec<u32> = (0u32..)
+        .zip(&table)
+        .filter(|(_, t)| patch.iter().any(|p| sorted(*p) == **t))
+        .map(|(id, _)| id)
+        .collect();
+    let regions = solid(body.tris.clone(), [0.0003, 0.0002, 0.009]);
+    let audited = allowing_whole_walls(body.verts.clone(), regions, vec![patch])
+        .expect("a pin with a patch on its end volumetricizes");
+    let labeled = audited.labeled();
+    assert!(labeled.recovery().whole_walls.is_some());
+    let got: f64 = labeled
+        .source_faces()
+        .iter()
+        .filter(|(_, facet)| patch_ids.contains(facet))
+        .map(|(face, _)| area(labeled.positions(), *face))
+        .sum();
+    assert!(
+        ((got - expected) / expected).abs() < 1e-9,
+        "{got} vs {expected}"
+    );
+}
+
+/// A round cavity closed in a block. Its volume is not part of the solid, and
+/// its walls get points like the block's own.
+#[test]
+fn a_block_around_a_round_cavity_volumetricizes() {
+    let corners = [
+        [-0.015, -0.015],
+        [0.015, -0.015],
+        [0.015, 0.015],
+        [-0.015, 0.015],
+    ];
+    let block = prism(&corners, None, 0.020);
+    let inner = prism(&circle(0.010, 24), None, 0.010);
+    let mut verts = block.verts.clone();
+    let base = u32::try_from(verts.len()).expect("vertex count");
+    verts.extend(inner.verts.iter().map(|p| [p[0], p[1], p[2] + 0.005]));
+    let wall: Vec<[u32; 3]> = inner.tris.iter().map(|t| t.map(|v| v + base)).collect();
+    let mut surface = block.tris.clone();
+    surface.extend(wall.iter().map(|t| [t[0], t[2], t[1]]));
+    let mut regions = solid(surface, [0.0131, 0.0002, 0.009]);
+    regions.push(RegionSpec {
+        id: RegionId(2),
+        kind: RegionKind::Cavity,
+        seed: [0.0003, 0.0002, 0.009],
+        triangles: wall,
+    });
+    let audited = allowing_whole_walls(verts, regions, Vec::new())
+        .expect("a block with a round cavity volumetricizes");
+    let expected = enclosed(&block.verts, &block.tris) - enclosed(&inner.verts, &inner.tris);
+    let volume = region_volume(&audited);
+    assert!(
+        ((volume - expected) / expected).abs() < 1e-9,
+        "{volume} vs {expected}"
+    );
+    let census = audited.labeled().quality();
+    assert!(census.min_dihedral_deg >= 1.0, "{}", census.to_json());
+    assert!(audited.labeled().recovery().whole_walls.is_some());
+}
+
+/// Allowing whole walls changes nothing for a body whose own triangles can be
+/// recovered.
+#[test]
+fn a_body_meshed_by_its_own_triangles_keeps_its_mesh() {
+    let (verts, tris) = comb(2);
+    let seed = [0.04, 0.03, 0.0025];
+    let own = solve_body(verts.clone(), tris.clone(), seed).expect("the comb volumetricizes");
+    let allowed = allowing_whole_walls(verts, solid(tris, seed), Vec::new());
+    let allowed = allowed.expect("the comb still volumetricizes");
+    assert_eq!(allowed.encode_bytes(), own.encode_bytes());
+}
+
 #[test]
 fn plate_with_through_hole_top_and_bottom_recover_as_holed_polygonal_facets() {
     use fs_geom::Point3;
@@ -775,4 +1108,278 @@ fn plate_with_through_hole_top_and_bottom_recover_as_holed_polygonal_facets() {
         assert!(!fcorr.rows.is_empty());
         assert!(t.audit(true).clean());
     });
+}
+
+fn rectangle(x: [f64; 2], y: [f64; 2]) -> Vec<[f64; 2]> {
+    vec![[x[0], y[0]], [x[1], y[0]], [x[1], y[1]], [x[0], y[1]]]
+}
+
+/// Upright prisms `(outline, bottom, height)` as separate files give them:
+/// corners at the same place are one vertex, and every body has triangles of
+/// its own.
+fn standing(parts: &[(&[[f64; 2]], f64, f64)]) -> (Vec<[f64; 3]>, Vec<RegionSpec>) {
+    let mut all = Builder::new();
+    let mut regions = Vec::new();
+    for (index, &(outline, bottom, height)) in parts.iter().enumerate() {
+        let body = prism(outline, None, height);
+        let place = |p: &[f64; 3]| all.vid([p[0], p[1], p[2] + bottom]);
+        let ids: Vec<u32> = body.verts.iter().map(place).collect();
+        let corners = outline.len() as f64;
+        let middle = [0, 1].map(|k| outline.iter().map(|p| p[k]).sum::<f64>() / corners);
+        regions.push(RegionSpec {
+            id: RegionId(u32::try_from(index).expect("few bodies") + 1),
+            kind: RegionKind::Solid,
+            seed: [middle[0] + 3e-4, middle[1] + 2e-4, bottom + 0.45 * height],
+            triangles: body
+                .tris
+                .iter()
+                .map(|t| t.map(|v| ids[v as usize]))
+                .collect(),
+        });
+    }
+    (all.verts, regions)
+}
+
+fn surface(verts: &[[f64; 3]], tris: &[[u32; 3]]) -> f64 {
+    let area = |t: &[u32; 3]| {
+        let [a, b, c] = t.map(|v| verts[v as usize]);
+        let n = cross(sub(b, a), sub(c, a));
+        dot(n, n).sqrt() / 2.0
+    };
+    tris.iter().map(area).sum()
+}
+
+/// The area two bodies have as the same facets.
+fn shared(verts: &[[f64; 3]], a: &RegionSpec, b: &RegionSpec) -> f64 {
+    let key = |mut t: [u32; 3]| {
+        t.sort_unstable();
+        t
+    };
+    let theirs: BTreeSet<_> = b.triangles.iter().copied().map(key).collect();
+    let mut both = a.triangles.clone();
+    both.retain(|&t| theirs.contains(&key(t)));
+    surface(verts, &both)
+}
+
+/// The area of a convex outline inside a rectangle, by cutting the outline
+/// along the four sides.
+fn covered(outline: &[[f64; 2]], x: [f64; 2], y: [f64; 2]) -> f64 {
+    let mut rest = outline.to_vec();
+    for (axis, limit, sign) in [
+        (0, x[0], 1.0),
+        (0, x[1], -1.0),
+        (1, y[0], 1.0),
+        (1, y[1], -1.0),
+    ] {
+        let within = |p: [f64; 2]| sign * (p[axis] - limit);
+        let mut kept = Vec::new();
+        for k in 0..rest.len() {
+            let (p, q) = (rest[k], rest[(k + 1) % rest.len()]);
+            let (a, b) = (within(p), within(q));
+            if a >= 0.0 {
+                kept.push(p);
+            }
+            if (a > 0.0 && b < 0.0) || (a < 0.0 && b > 0.0) {
+                let t = a / (a - b);
+                kept.push([p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1])]);
+            }
+        }
+        rest = kept;
+    }
+    let next = |k: usize| rest[(k + 1) % rest.len()];
+    let twice = |(k, p): (usize, &[f64; 2])| p[0] * next(k)[1] - p[1] * next(k)[0];
+    rest.iter().enumerate().map(twice).sum::<f64>() / 2.0
+}
+
+type Measure = fn(&[[f64; 3]], &[[u32; 3]]) -> f64;
+
+/// The bodies after the cut, each checked against itself before: a closed
+/// surface around the same volume, with the same area.
+fn matched(
+    verts: &[[f64; 3]],
+    regions: &[RegionSpec],
+    joined: &[(u32, u32)],
+    name: &str,
+) -> (Vec<[f64; 3]>, Vec<RegionSpec>) {
+    let joined: Vec<_> = joined
+        .iter()
+        .map(|&(a, b)| (RegionId(a), RegionId(b)))
+        .collect();
+    let cut = with_cx(|cx| match_joined_faces(verts, regions, &[], &joined, cx))
+        .expect("nothing cancels it");
+    assert!(!cut.is_empty(), "{name}: nothing was cut");
+    let mut all = verts.to_vec();
+    all.extend(&cut.crossings);
+    let mut after = regions.to_vec();
+    for (region, old) in after.iter_mut().zip(regions) {
+        region.triangles = cut.surface(region.id, &old.triangles);
+        let sides = |t: &[u32; 3]| [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])];
+        let listed: Vec<(u32, u32)> = region.triangles.iter().flat_map(sides).collect();
+        let once: BTreeSet<(u32, u32)> = listed.iter().copied().collect();
+        assert_eq!(listed.len(), once.len(), "{name}: a side used twice");
+        assert!(
+            once.iter().all(|&(u, v)| once.contains(&(v, u))),
+            "{name}: body {:?} is open",
+            region.id
+        );
+        let measures: [(&str, Measure); 2] = [("volume", enclosed), ("surface", surface)];
+        for (what, measure) in measures {
+            let before = measure(verts, &old.triangles);
+            let now = measure(&all, &region.triangles);
+            assert!(
+                (now / before - 1.0).abs() < 1e-12,
+                "{name}: {what} of {:?} was {before}, is {now}",
+                region.id
+            );
+        }
+    }
+    (all, after)
+}
+
+/// G0. However a part lies on a board, both get the covered area as the same
+/// facets, and nothing else, and the pair can be meshed.
+#[test]
+fn bodies_that_touch_share_exactly_the_covered_area() {
+    let (x, y) = ([0.0, 0.06], [0.0, 0.04]);
+    let board = rectangle(x, y);
+    let round = |at: [f64; 2]| -> Vec<[f64; 2]> {
+        let there = |p: [f64; 2]| [p[0] + at[0], p[1] + at[1]];
+        circle(0.008, 24).into_iter().map(there).collect()
+    };
+    for (name, part) in [
+        ("inside", rectangle([0.02, 0.04], [0.0125, 0.0275])),
+        ("along an edge", rectangle([0.0, 0.02], [0.0125, 0.0275])),
+        ("in a corner", rectangle([0.0, 0.02], [0.0, 0.015])),
+        ("from edge to edge", rectangle([0.02, 0.04], [0.0, 0.04])),
+        ("the same outline", board.clone()),
+        ("over an edge", rectangle([-0.01, 0.02], [0.0125, 0.0275])),
+        ("over a corner", rectangle([0.045, 0.07], [0.025, 0.05])),
+        ("over all edges", rectangle([-0.01, 0.07], [-0.01, 0.05])),
+        ("over two edges", rectangle([0.02, 0.03], [-0.01, 0.05])),
+        ("round, inside", round([0.031, 0.021])),
+        ("round, over an edge", round([0.0575, 0.021])),
+    ] {
+        let (verts, regions) = standing(&[(&board, 0.0, 0.002), (&part, 0.002, 0.003)]);
+        let (verts, regions) = matched(&verts, &regions, &[(1, 2)], name);
+        let area = shared(&verts, &regions[0], &regions[1]);
+        let expected = covered(&part, x, y);
+        assert!(
+            (area / expected - 1.0).abs() < 1e-12,
+            "{name}: {area} m2 in common, by the outlines {expected}"
+        );
+        let volumes: f64 = regions
+            .iter()
+            .map(|region| enclosed(&verts, &region.triangles))
+            .sum();
+        let audited = allowing_whole_walls(verts, regions, Vec::new())
+            .unwrap_or_else(|error| panic!("{name}: {error}"));
+        let volume = region_volume(&audited);
+        assert!((volume / volumes - 1.0).abs() < 1e-9, "{name}: {volume}");
+    }
+}
+
+/// G0. A face carries any number of joints, and what two bodies already share
+/// stays shared when a third one's outline ends on it.
+#[test]
+fn one_face_carries_several_joints() {
+    let board = rectangle([0.0, 0.06], [0.0, 0.04]);
+    let left = rectangle([0.01, 0.022], [0.0125, 0.0275]);
+    let right = rectangle([0.022, 0.05], [0.0125, 0.0275]);
+    let lid = rectangle([0.005, 0.055], [0.01, 0.03]);
+    let (verts, regions) = standing(&[
+        (&board, 0.0, 0.002),
+        (&left, 0.002, 0.003),
+        (&right, 0.002, 0.003),
+        (&lid, 0.005, 0.001),
+    ]);
+    let joints = [(1, 2), (1, 3), (2, 3), (4, 2), (3, 4)];
+    let (verts, regions) = matched(&verts, &regions, &joints, "two chips under a lid");
+    let common = |a: usize, b: usize| shared(&verts, &regions[a - 1], &regions[b - 1]);
+    for (a, b, expected) in [
+        (1, 2, 0.012 * 0.015),
+        (1, 3, 0.028 * 0.015),
+        (2, 3, 0.003 * 0.015),
+        (2, 4, 0.012 * 0.015),
+        (3, 4, 0.028 * 0.015),
+        (1, 4, 0.0),
+    ] {
+        assert!((common(a, b) - expected).abs() < 1e-15, "{a} and {b}");
+    }
+
+    let beside = rectangle([0.06, 0.12], [0.0, 0.04]);
+    let across = rectangle([0.05, 0.07], [0.0125, 0.0275]);
+    let (verts, regions) = standing(&[
+        (&board, 0.0, 0.002),
+        (&beside, 0.0, 0.002),
+        (&across, 0.002, 0.003),
+    ]);
+    let (verts, regions) = matched(&verts, &regions, &[(1, 2)], "two boards");
+    let (verts, regions) = matched(&verts, &regions, &[(1, 3), (2, 3)], "a chip on both");
+    let common = |a: usize, b: usize| shared(&verts, &regions[a - 1], &regions[b - 1]);
+    for (a, b, expected) in [
+        (1, 2, 0.04 * 0.002),
+        (1, 3, 0.01 * 0.015),
+        (2, 3, 0.01 * 0.015),
+    ] {
+        assert!((common(a, b) - expected).abs() < 1e-15, "{a} and {b}");
+    }
+}
+
+/// G0. The part of a face that a caller addresses as one surface keeps its
+/// area when the common part lies across its edge.
+#[test]
+fn a_patch_keeps_its_area_when_its_face_is_cut() {
+    let board = rectangle([0.0, 0.06], [0.0, 0.04]);
+    let part = rectangle([0.045, 0.07], [0.025, 0.05]);
+    let (verts, regions) = standing(&[(&board, 0.0, 0.002), (&part, 0.002, 0.003)]);
+    let on_top = |t: &&[u32; 3]| t.iter().all(|&v| verts[v as usize][2] == 0.002);
+    let halves: Vec<Vec<[u32; 3]>> = regions[0]
+        .triangles
+        .iter()
+        .filter(on_top)
+        .map(|&triangle| vec![triangle])
+        .collect();
+    assert_eq!(halves.len(), 2);
+    let joined = [(RegionId(1), RegionId(2))];
+    let cut = with_cx(|cx| match_joined_faces(&verts, &regions, &halves, &joined, cx))
+        .expect("nothing cancels it");
+    let mut all = verts.clone();
+    all.extend(&cut.crossings);
+    let body = cut.surface(RegionId(1), &regions[0].triangles);
+    let mut pieces = 0;
+    for half in &halves {
+        let now = cut.patch(half);
+        pieces += now.len();
+        assert!(now.iter().all(|triangle| body.contains(triangle)));
+        assert!((surface(&all, &now) / 0.0012 - 1.0).abs() < 1e-12);
+    }
+    assert!(pieces > 2, "neither half is cut");
+    // A list that names the whole body is the body.
+    assert_eq!(cut.patch(&regions[0].triangles), body);
+}
+
+/// G0. Nothing is cut without a joint, across a gap, along a mere edge, where
+/// the facets already match, or where two outlines miss each other by less
+/// than the coordinates of a file can tell.
+#[test]
+fn faces_that_do_not_touch_or_already_match_stay_as_they_are() {
+    let board = rectangle([0.0, 0.06], [0.0, 0.04]);
+    let inside = rectangle([0.02, 0.04], [0.0125, 0.0275]);
+    let beside = rectangle([0.06, 0.08], [0.0, 0.04]);
+    let nearly = rectangle([1e-10, 0.02], [0.0125, 0.0275]);
+    let joint = [(RegionId(1), RegionId(2))];
+    for (name, part, bottom, joined) in [
+        ("no joint", &inside, 0.002, &joint[..0]),
+        ("a gap", &inside, 0.002 + 1e-9, &joint[..]),
+        ("one edge", &beside, 0.002, &joint[..]),
+        ("nearly on the edge", &nearly, 0.002, &joint[..]),
+    ] {
+        let (verts, regions) = standing(&[(&board, 0.0, 0.002), (part, bottom, 0.003)]);
+        let cut = with_cx(|cx| match_joined_faces(&verts, &regions, &[], joined, cx));
+        assert!(cut.expect("nothing cancels it").is_empty(), "{name}");
+    }
+    let (verts, regions) = standing(&[(&board, 0.0, 0.002), (&inside, 0.002, 0.003)]);
+    let (verts, regions) = matched(&verts, &regions, &[(1, 2)], "once");
+    let again = with_cx(|cx| match_joined_faces(&verts, &regions, &[], &joint, cx));
+    assert!(again.expect("nothing cancels it").is_empty(), "twice");
 }

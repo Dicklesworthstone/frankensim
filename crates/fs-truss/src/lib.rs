@@ -42,6 +42,9 @@ pub mod lp;
 pub mod material;
 pub mod rodcheck;
 pub mod sizing;
+/// Certified single- and multi-load planar truss synthesis, elastic verification,
+/// cut lists, and engineering SVG drawings.
+pub mod study;
 
 pub use certificate::{
     ArithmeticEnclosureMethod, CertifiedObjectiveBounds, HARD_MAX_CERTIFICATE_ACTIVE_ROWS,

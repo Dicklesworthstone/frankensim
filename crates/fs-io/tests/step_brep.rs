@@ -327,6 +327,282 @@ fn c_bracket_undercut_soup() -> Soup {
     }
 }
 
+fn spline_roof_mm(bow_m: f64, weight: f64, cx: &Cx<'_>) -> Vec<u8> {
+    let mut walls = box_soup(0.0, 0.1, 0.0, 0.1, -0.02, 0.0);
+    walls.triangles.drain(2..4); // Replace both top triangles with one patch.
+    let mut solid = fs_io::soup_to_planar_step_brep(&walls, "roof", cx).unwrap();
+    let edges = [(4, 5), (5, 6), (6, 7), (7, 4)]
+        .into_iter()
+        .map(|(a, b)| StepBrepOrientedEdge {
+            edge_index: solid
+                .edges
+                .iter()
+                .position(|edge| edge.start_vertex == a.min(b) && edge.end_vertex == a.max(b))
+                .unwrap(),
+            forward: a < b,
+        })
+        .collect();
+    let control_points = (0..4)
+        .map(|i| {
+            (0..4)
+                .map(|j| {
+                    let z = match (i, j) {
+                        (1, 1 | 2) => bow_m,
+                        (2, 1 | 2) => -bow_m,
+                        _ => 0.0,
+                    };
+                    Point3::new(0.1 * f64::from(i) / 3.0, 0.1 * f64::from(j) / 3.0, z)
+                })
+                .collect()
+        })
+        .collect();
+    let mut weights = vec![vec![1.0; 4]; 4];
+    weights[1][1] = weight;
+    let knots = vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0];
+    solid.faces.push(StepBrepFace {
+        step_id: 42,
+        surface: StepBrepSurface::BSpline(StepBSplineSurface {
+            degree_u: 3,
+            degree_v: 3,
+            control_points,
+            weights,
+            knots_u: knots.clone(),
+            knots_v: knots,
+            u_closed: false,
+            v_closed: false,
+        }),
+        same_sense: true,
+        loops: vec![StepBrepLoop {
+            is_explicit_outer: true,
+            orientation: true,
+            edges,
+        }],
+    });
+    export_step_brep(
+        &solid,
+        &StepBrepExportConfig {
+            output_unit: StepLengthUnit::Millimetre,
+            ..StepBrepExportConfig::default()
+        },
+        cx,
+    )
+    .unwrap()
+    .bytes
+}
+
+#[test]
+fn cubic_roof_chord_bound_covers_off_center_witnesses_and_charges_sdf_separately() {
+    with_cx(&CancelGate::new(), |cx| {
+        let bytes = spline_roof_mm(0.01, 1.0, cx);
+        let limits = StepBrepLimits::default();
+        let out =
+            import_step_brep_to_sdf(&bytes, None, limits, 0.01, cx).expect("100 mm cubic roof");
+        assert_eq!(out.brep.receipt.source_unit, StepLengthUnit::Millimetre);
+        let (fi, face) = out
+            .brep
+            .solid
+            .faces
+            .iter()
+            .enumerate()
+            .find(|(_, f)| matches!(f.surface, StepBrepSurface::BSpline(_)))
+            .unwrap();
+        let StepBrepSurface::BSpline(bs) = &face.surface else {
+            unreachable!()
+        };
+        assert!(bs.eval(0.5, 0.5).z.abs() < 1e-14);
+        assert!((bs.eval(0.25, 0.5).z - 0.002_109_375).abs() < 1e-14);
+        let mut previous = 0;
+        for tol in [1e-4, 5e-5] {
+            let mesh = tessellate_step_brep(
+                &out.brep,
+                StepBrepLimits {
+                    chord_tol_m: tol,
+                    ..limits
+                },
+                cx,
+            )
+            .unwrap();
+            let bound = mesh.receipt.max_chordal_deviation_m;
+            let count = mesh.face_ids.iter().filter(|&&i| i == fi).count();
+            let diagnostic = format!(
+                "face #{} tol={tol} m grid={} triangles={count} bound={bound} m",
+                face.step_id, limits.max_surface_grid
+            );
+            assert!(
+                count > previous && count > 2 && bound <= tol,
+                "{diagnostic}"
+            );
+            previous = count;
+            assert!(mesh.receipt.halfedge_manifold, "{diagnostic}");
+            assert_eq!(mesh.receipt.betti_numbers, [1, 0, 1], "{diagnostic}");
+            let mut incidences = std::collections::BTreeMap::new();
+            for &[a, b, c] in &mesh.soup.triangles {
+                let [p, q, r] = [a, b, c].map(|i| mesh.soup.positions[i as usize]);
+                let (u, v) = (q.delta_from(p), r.delta_from(p));
+                let gram = u.dot(u) * v.dot(v) - u.dot(v) * u.dot(v);
+                assert!(gram > 1e-20, "degenerate [{a},{b},{c}], {diagnostic}");
+                for (u, v) in [(a, b), (b, c), (c, a)] {
+                    *incidences.entry((u.min(v), u.max(v))).or_insert(0) += 1;
+                }
+            }
+            assert!(
+                incidences.values().all(|&n| n == 2),
+                "open seam, {diagnostic}"
+            );
+            // Independent Bernstein expansion and point-to-triangle distance.
+            for u in [0.0, 0.137, 0.25, 0.619, 0.75, 0.983, 1.0] {
+                for v in [0.0, 0.217, 0.5, 0.793, 1.0] {
+                    let z = 0.09 * u * (1.0 - u) * (1.0 - 2.0 * u) * v * (1.0 - v);
+                    let p = Point3::new(0.1 * u, 0.1 * v, z);
+                    let distance = mesh
+                        .soup
+                        .triangles
+                        .iter()
+                        .zip(&mesh.face_ids)
+                        .filter(|&(_, &i)| i == fi)
+                        .map(|(tri, _)| {
+                            let [a, b, c] = tri.map(|i| mesh.soup.positions[i as usize]);
+                            fs_rep_mesh::point_triangle_distance(p, a, b, c)
+                        })
+                        .fold(f64::INFINITY, f64::min);
+                    assert!(
+                        distance <= bound,
+                        "{diagnostic} witness={p:?} distance={distance} m"
+                    );
+                }
+            }
+        }
+        let receipt = out.sdf.receipt();
+        let chord = receipt.tessellation_deviation().hi;
+        let sampled = receipt.mesh_sdf_numerical().hi;
+        let combined = receipt.combined_numerical();
+        assert!(chord >= out.tessellation.receipt.max_chordal_deviation_m && chord > 0.0);
+        assert!(sampled > 0.0 && combined.hi >= sampled + chord);
+        assert_eq!(combined.kind, NumericalKind::Estimate);
+        assert_eq!(
+            out.router_edge.error,
+            fs_geom::router::ErrorModel::AdditiveAbs(combined.hi)
+        );
+        assert!(!out.router_edge.certified);
+    });
+}
+
+#[test]
+fn cubic_roof_refuses_exhausted_caps_unsupported_weights_and_cancellation_before_routing() {
+    let gate = CancelGate::new();
+    let bytes = with_cx(&gate, |cx| {
+        let flat = spline_roof_mm(0.0, 1.0, cx);
+        let capped = StepBrepLimits {
+            max_surface_grid: 2,
+            ..StepBrepLimits::default()
+        };
+        let control =
+            import_step_brep_to_sdf(&flat, None, capped, 0.01, cx).expect("flat 100 mm roof");
+        assert!(control.tessellation.receipt.max_chordal_deviation_m < 1e-12);
+        assert_eq!(control.tessellation.receipt.triangle_count, 12);
+        let bytes = spline_roof_mm(0.01, 1.0, cx);
+        for limits in [
+            capped,
+            StepBrepLimits {
+                max_output_triangles: 12,
+                ..StepBrepLimits::default()
+            },
+        ] {
+            let err = import_step_brep_to_sdf(&bytes, None, limits, 0.01, cx).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    StepBrepRefusal::Resource {
+                        stage: "spline_grid",
+                        ..
+                    }
+                ),
+                "{limits:?} {err:?}"
+            );
+        }
+        let weighted = spline_roof_mm(0.01, 0.7, cx);
+        let err = import_step_brep_to_sdf(&weighted, None, capped, 0.01, cx).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StepBrepRefusal::Geometry {
+                    stage: "spline_chord_bound",
+                    ..
+                }
+            ),
+            "{err:?}"
+        );
+        bytes
+    });
+    gate.request();
+    with_cx(&gate, |cx| {
+        let err =
+            import_step_brep_to_sdf(&bytes, None, StepBrepLimits::default(), 0.01, cx).unwrap_err();
+        assert!(matches!(err, StepBrepRefusal::Cancelled { .. }));
+    });
+}
+
+#[test]
+fn real_opencascade_shifted_trim_counts_the_longer_diagonal() {
+    with_cx(&CancelGate::new(), |cx| {
+        let limits = StepBrepLimits {
+            chord_tol_m: 2e-5,
+            min_circle_segments: 48,
+            ..StepBrepLimits::default()
+        };
+        let bytes = holed_block_step_bytes();
+        let parsed = parse_step(&bytes).unwrap();
+        let mut decoded = decode_step_brep(&parsed, None, limits, cx).unwrap();
+        // Keep both circles but give the upper trim its own start,
+        // 0.4 of a segment ahead. No shared seam edge in this form.
+        let solid = &mut decoded.solid;
+        let face = solid.faces.iter_mut().find(|f| f.step_id == 402).unwrap();
+        face.loops = face.loops[0]
+            .edges
+            .iter()
+            .filter(|oe| {
+                matches!(
+                    solid.edges[oe.edge_index].curve,
+                    StepBrepCurve::Circle { .. }
+                )
+            })
+            .map(|&oe| StepBrepLoop {
+                is_explicit_outer: false,
+                orientation: false,
+                edges: vec![oe],
+            })
+            .collect();
+        assert_eq!(face.loops.len(), 2);
+        let start = solid
+            .vertices
+            .iter_mut()
+            .find(|v| v.step_id == 266)
+            .unwrap();
+        let step = std::f64::consts::TAU / 48.0;
+        let (s, c) = det::sin_cos(0.4 * step);
+        start.position = Point3::new(0.012 + 0.003 * c, 0.006 + 0.003 * s, 0.008);
+        let mesh = tessellate_step_brep(&decoded, limits, cx).unwrap();
+        // Midpoint of a cross-ring diagonal. Ring edges alone deviate only 6.42 µm.
+        let sag = 0.003 * (1.0 - det::cos(0.7 * step));
+        let bound = mesh.receipt.max_chordal_deviation_m;
+        assert!(
+            sag > 1e-5 && sag <= bound + 1e-14 && bound <= 2e-5,
+            "{sag} {bound}"
+        );
+        let tight = StepBrepLimits {
+            chord_tol_m: 1e-5,
+            ..limits
+        };
+        assert!(matches!(
+            tessellate_step_brep(&decoded, tight, cx),
+            Err(StepBrepRefusal::Geometry {
+                stage: "tessellate_faces",
+                ..
+            })
+        ));
+    });
+}
+
 #[test]
 fn real_opencascade_holed_block_step_import_exact_volume_betti_and_sdf() {
     let gate = CancelGate::new();

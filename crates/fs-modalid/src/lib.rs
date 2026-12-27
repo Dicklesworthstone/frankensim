@@ -36,6 +36,7 @@ use fs_vfit::{RationalModel, vector_fit};
 
 /// Shared damped-pole fitting for sampled free-decay observations.
 pub mod ringdown;
+pub mod survey;
 pub use ringdown::{RingdownError, RingdownIdentification, identify_ringdown};
 
 /// One channel of measured FRF samples (shared frequency grid).

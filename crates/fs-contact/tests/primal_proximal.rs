@@ -2225,3 +2225,201 @@ fn p4_dual_noslip_eliminates_incline_creep_with_zero_normal_dilation() {
         );
     }
 }
+
+#[test]
+fn non_associated_primal_eliminates_sliding_normal_dilation_and_matches_dual_pgs() {
+    use fs_contact::primal_proximal::{
+        PgsNesterovConfig, PrimalProximalWorkspace, PrimalSolution,
+        evaluate_primal_inverse_forces_into, solve_dual_pgs_nesterov,
+        solve_primal_proximal_into,
+    };
+
+    // Single 1 kg particle on a horizontal plane: normal axis = DoF 0, tangents = DoFs 1, 2.
+    // Pressed downward with 10 N while sliding rapidly along +t1 across multiple friction
+    // coefficients and impedance ratios (`impratio = 1` and `impratio = 100`).
+    let mass = [
+        1.0, 0.0, 0.0, //
+        0.0, 1.0, 0.0, //
+        0.0, 0.0, 1.0,
+    ];
+    let qfrc_smooth = [-10.0, 22.0, -12.0];
+    let r0 = 1.0e-4;
+    let jac = vec![
+        1.0, 0.0, 0.0, // normal
+        0.0, 1.0, 0.0, // slide1
+        0.0, 0.0, 1.0, // slide2
+    ];
+
+    for (mu0, mu1, impratio, adhesion) in [
+        (0.5, 0.5, 1.0, 0.0),
+        (0.8, 0.8, 100.0, 0.0),
+        (1.5, 0.9, 10.0, 0.0),
+        (0.6, 0.6, 1.0, 3.0),
+    ] {
+        let contact = PrimalContact {
+            dim: ContactDim::Slide3,
+            encoding: ConeEncoding::Elliptic,
+            friction: [mu0, mu1, 0.005, 1.0e-4, 1.0e-4],
+            normal_compliance: r0,
+            impratio,
+            jacobian: jac.clone(),
+            aref: [0.0; 6],
+            adhesion,
+        };
+        let problem = PrimalProblem {
+            nv: 3,
+            mass_matrix: &mass,
+            metric_addition: None,
+            qfrc_smooth: &qfrc_smooth,
+            initial_qacc: None,
+            equalities: &[],
+            friction_loss: &[],
+            contacts: &[contact],
+        };
+
+        // Negative control: default associated primal solver exhibits artificial normal dilation.
+        let assoc_sol = solve_primal_proximal(&problem, PrimalSolverConfig::default())
+            .expect("associated primal solve");
+        assert!(
+            assoc_sol.qacc[0] > 0.1,
+            "negative control failed: expected associated normal dilation for mu=({mu0},{mu1}), impratio={impratio}, got v_n={}",
+            assoc_sol.qacc[0]
+        );
+
+        // Non-associated primal Newton converges tightly and matches dual PGS with zero normal dilation.
+        let na_cfg = PrimalSolverConfig {
+            enable_non_associated_normal: true,
+            tolerance: 1.0e-12,
+            ..PrimalSolverConfig::default()
+        };
+        let na_sol = solve_primal_proximal(&problem, na_cfg).expect("non-associated primal solve");
+        let (dual_sol, pgs_rec) = solve_dual_pgs_nesterov(
+            &problem,
+            PgsNesterovConfig {
+                max_iterations: 400,
+                tolerance: 1.0e-16,
+                ..PgsNesterovConfig::default()
+            },
+        )
+        .expect("dual pgs solve");
+        assert!(na_sol.receipt.converged, "non-associated Newton must converge");
+        assert!(pgs_rec.converged);
+        assert!(
+            na_sol.receipt.outer_iterations <= 12,
+            "Aitken acceleration should converge quickly, got {} outer iters",
+            na_sol.receipt.outer_iterations
+        );
+        assert!(
+            na_sol.receipt.max_cone_violation <= 1.0e-12,
+            "cone violation {}",
+            na_sol.receipt.max_cone_violation
+        );
+
+        // Exact soft-normal Signorini complementarity: jar_n_unshifted + R0 * (f_n + adhesion) == 0.
+        let fn_phys = na_sol.contact_forces[0][0];
+        let f_hat_n = fn_phys + adhesion;
+        let jar_n_shifted_adh = na_sol.qacc[0] - r0 * adhesion;
+        let normal_comp_err = (jar_n_shifted_adh + r0 * f_hat_n).abs();
+        assert!(
+            normal_comp_err < 1.0e-9,
+            "non-associated normal complementarity error {normal_comp_err} (mu=({mu0},{mu1}), impratio={impratio}, adh={adhesion})"
+        );
+
+        for k in 0..3 {
+            assert!(
+                (na_sol.qacc[k] - dual_sol.qacc[k]).abs() < 1.0e-7,
+                "qacc[{k}] mismatch vs dual PGS: na={} dual={}",
+                na_sol.qacc[k],
+                dual_sol.qacc[k]
+            );
+            assert!(
+                (na_sol.contact_forces[0][k] - dual_sol.contact_forces[0][k]).abs() < 1.0e-6,
+                "force[{k}] mismatch vs dual PGS: na={} dual={}",
+                na_sol.contact_forces[0][k],
+                dual_sol.contact_forces[0][k]
+            );
+        }
+
+        // Closed-form inverse evaluation under non_associated_normal = true closes algebraically!
+        let mut ws = PrimalProximalWorkspace::new();
+        let mut qfrc_con_inv = vec![0.0_f64; 3];
+        let mut cf_inv = Vec::new();
+        let mut cs_inv = Vec::new();
+        let active = evaluate_primal_inverse_forces_into(
+            3,
+            &[],
+            &[],
+            problem.contacts,
+            &na_sol.qacc,
+            true,
+            &mut ws,
+            &mut qfrc_con_inv,
+            &mut cf_inv,
+            &mut cs_inv,
+        )
+        .expect("inverse eval");
+        assert!(active >= 1);
+        for k in 0..3 {
+            assert!(
+                (qfrc_con_inv[k] - na_sol.qfrc_constraint[k]).abs() < 1.0e-8,
+                "inverse constraint force[{k}] mismatch: inv={} fwd={}",
+                qfrc_con_inv[k],
+                na_sol.qfrc_constraint[k]
+            );
+        }
+
+        // Workspace reuse produces 0-ULP bit-identical results and zero steady-state growth.
+        let mut sol_ws = PrimalSolution::default();
+        solve_primal_proximal_into(&problem, na_cfg, &mut ws, &mut sol_ws).expect("ws 1");
+        for (a, b) in sol_ws.qacc.iter().zip(na_sol.qacc.iter()) {
+            assert_eq!(a.to_bits(), b.to_bits(), "0-ULP qacc mismatch on workspace");
+        }
+        let cap_before = ws.retained_capacity_bytes();
+        for _ in 0..10 {
+            solve_primal_proximal_into(&problem, na_cfg, &mut ws, &mut sol_ws).expect("ws loop");
+        }
+        assert_eq!(ws.retained_capacity_bytes(), cap_before);
+    }
+
+    // Separating sliding contact (`qfrc_n = +2 > 0`, `qfrc_t = 10`) must give exact zero force
+    // under non-associated primal Newton (whereas associated cone creates phantom normal force).
+    let sep_qfrc = [2.0, 10.0, 0.0];
+    let sep_contact = PrimalContact {
+        dim: ContactDim::Slide3,
+        encoding: ConeEncoding::Elliptic,
+        friction: [0.8, 0.8, 0.005, 1.0e-4, 1.0e-4],
+        normal_compliance: r0,
+        impratio: 1.0,
+        jacobian: jac,
+        aref: [0.0; 6],
+        adhesion: 0.0,
+    };
+    let sep_prob = PrimalProblem {
+        nv: 3,
+        mass_matrix: &mass,
+        metric_addition: None,
+        qfrc_smooth: &sep_qfrc,
+        initial_qacc: None,
+        equalities: &[],
+        friction_loss: &[],
+        contacts: &[sep_contact],
+    };
+    let assoc_sep = solve_primal_proximal(&sep_prob, PrimalSolverConfig::default()).expect("assoc sep");
+    assert!(
+        assoc_sep.contact_forces[0][0] > 1.0,
+        "negative control: associated cone generates phantom force on separating sliding contact"
+    );
+    let na_sep = solve_primal_proximal(
+        &sep_prob,
+        PrimalSolverConfig {
+            enable_non_associated_normal: true,
+            tolerance: 1.0e-12,
+            ..PrimalSolverConfig::default()
+        },
+    )
+    .expect("na sep");
+    assert!(na_sep.receipt.converged);
+    assert_eq!(na_sep.contact_states[0], ConstraintState::Satisfied);
+    assert!(na_sep.contact_forces[0][0].abs() <= 1.0e-12);
+    assert!((na_sep.qacc[0] - 2.0).abs() <= 1.0e-11);
+}

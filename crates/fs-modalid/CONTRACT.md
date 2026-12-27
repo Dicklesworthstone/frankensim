@@ -62,6 +62,19 @@ measurement side of the simulate-vs-measure calibration loop.
   owner, admitting signed feedthrough for opposite-polarity accelerance sensors.
   Shapes stay in input-channel order. `identify` retains its explicit
   reference-channel behavior for compatibility.
+- `survey::survey` finds modes shared by all channels. It divides the responses by
+  one common power of two before calculating delay or fitting and restores the
+  measured scale of each mode shape. It refuses invalid stabilization rules,
+  fewer than 12 frequency lines and common denominator fits whose stacked
+  matrix would exceed 128 MiB. Orders 2, 4, 6 … up to 64 by default
+  (`SurveyOptions::max_order`) each start from the poles of the one before and one new pair at the line that is explained
+  worst (`fs_vfit::mimo::common_pole_vector_fit_from`, ten relocations). The climb ends when four further orders lower the
+  misfit by less than a tenth and it is below half of the response, or says why it ended otherwise (`ClimbEnd`). Poles are
+  followed through all orders, one to one, the nearest frequency first; dampings closer than half the distance of two lines
+  count as equal. Each pole that stayed is then worth what the fit loses without it: in its own half-power widths of lines
+  and in average lines of the misfit. It is kept from 5 widths on, or from 200 average lines on if it carries a thousandth
+  of the response; the least one below that goes to `doubtful`, and the rest is weighed again. No mode is an empty list,
+  not an error. `FrfData::mean_delay` is negative for responses in the other sign convention.
 - `rfp_fit` — classical rational-fraction-polynomial identifier on a
   Forsythe-recurrence basis. HONEST MECHANISM (review-corrected): on
   a positive-frequencies-only grid the basis is NOT orthonormal in
@@ -156,6 +169,13 @@ comparison, window-corrected ordering, source identity and typed refusals.
    magnitudes are figures-only across the CC-BY literature; honest
    label).
 
+8. `survey` on a measured plate (`examples/modes/`, 12 points): checked against thin-plate theory in the band 300 to
+   400 Hz by a test of `fs-cli`. The two limits of step 4, 5 and 200, are FITTED: to twelve choices of points (24, 7 or 3)
+   and band (four between 50 and 900 Hz) of that plate, where true modes were worth at least 7 widths and false poles at
+   most 4. In a line-by-line copy in Python these twelve and four more choices with 12 points gave every mode and no false
+   one, and so did made-up responses with ten modes and up to 10 % noise at four points; at one point the weakest of the
+   ten was missed at 10 %. No other measured part has been tried.
+
 ## Error model
 
 Typed `ModalIdError` (shape, SNR refusal, fit passthrough, CSV line,
@@ -189,6 +209,10 @@ combined-residue semantics.
 These analytic receptance fixtures verify the joint numerical identification
 path; they do not establish measured-specimen agreement, statistical interval
 coverage, or a uniquely resolved basis for repeated eigenspaces.
+
+`src/survey/tests.rs`: six modes with 1 % noise, one of them at rest at one point (G1); two modes half a percent apart
+(G2); noise alone; the sign of the mean delay; the worth of a pole against a second fit without it (G0); an exponential
+window; refusals.
 
 `tests/window_poles.rs` checks exact pole recovery over damping and window
 strength, strongly windowed end-to-end identification, corrected split-sample
@@ -229,11 +253,10 @@ SNR refusal/acceptance boundaries. Native results are batch-pending.
   matrix-valued Loewner identification remain follow-ups. Channels must share
   one physical input and compatible calibrated response units. The existing
   median SNR gate remains conservative for collections of weak/noisy sensors.
-- No measured-trace benchmark: no license-compatible published FRF
-  TRACE was available (figures-only across the CC-BY literature);
-  the published-parameter round-trip is the honest v1 benchmark, and
-  ingesting a real measured dataset is the stated trigger for the
-  follow-up.
+- Only `survey` has a measured trace as a benchmark (invariant 8), of one plate. `identify`, `identify_multichannel` and
+  `rfp_fit` have the published-parameter round-trip of invariant 7. A copy in Python of the rule of `identify_multichannel`,
+  given 7 points of that plate between 50 and 500 Hz, found 1 of ten modes with the highest order 14, 6 with 24, 10 with 32
+  and two false ones besides with 38: its answer needs more than one order.
 - Uncertainty is split-sample spread, not a statistical confidence
   interval with coverage guarantees (recorded; a bootstrap/posterior
   treatment is a follow-up).
@@ -246,10 +269,10 @@ SNR refusal/acceptance boundaries. Native results are batch-pending.
   samples per half-width); a legitimate coarse survey grid can still
   refuse — conservative, but a stated limitation (coherence data
   sidesteps it).
-- Stabilization verdicts cover FINAL-order poles only: a mode stable
-  through intermediate orders but relocated at the top order gets no
-  verdict (stated; longest-run-over-all-orders diagrams are a
-  follow-up).
+- Stabilization verdicts of `identify` and `identify_multichannel` cover
+  FINAL-order poles only: a mode stable through intermediate orders but
+  relocated at the top order gets no verdict. `survey` follows poles over
+  all orders.
 - Table pairing is greedy, not a globally optimal assignment, and does not
   infer sensor-channel correspondence. Tables with different channel counts
   fall back to frequency and disclose `mac=None`; inconsistent widths within

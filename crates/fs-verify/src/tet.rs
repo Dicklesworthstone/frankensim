@@ -36,6 +36,7 @@ mod audit;
 mod contact;
 mod geometry;
 mod goal;
+mod peak;
 mod source;
 use source::Source;
 mod tensor;
@@ -46,6 +47,7 @@ pub use audit::{
     verify_energy_bound_independently, verify_region_mean_certificate,
 };
 pub use goal::{GoalBound, MeanBound, goal_bound, mean_bound};
+pub use peak::{PeakBlocker, PeakBudget, PeakCertificate, PeakError, PeakHub, PeakLimit};
 pub use tensor::{ConductivityTensor, TensorTetProblem, tensor_energy_bound, tensor_goal_bound, tensor_mean_bound};
 pub use tensor::{AffineSourceTetProblem, affine_source_energy_bound, affine_source_goal_bound, affine_source_mean_bound};
 pub use tensor::{RegionMeanBound, RegionMeanSelection};
@@ -177,8 +179,16 @@ fn energy_bound_impl(
     keep_going: &mut impl FnMut() -> bool,
 ) -> Result<EnergyBound, TetError> {
     let (cells, faces) = build(problem, candidate, budget, keep_going)?;
-    let (mut flux, proposal_iterations) = propose(problem, &cells, &faces, budget, keep_going)?;
-    equilibrate(problem, &cells, &faces, &mut flux, keep_going)?;
+    energy_bound_on(problem, candidate, &cells, &faces, budget, keep_going)
+}
+
+/// The same bound on geometry the caller has already built for `candidate`.
+fn energy_bound_on(
+    problem: &Problem<'_>, candidate: &[f64], cells: &[Cell], faces: &[Face], budget: FluxBudget,
+    keep_going: &mut impl FnMut() -> bool,
+) -> Result<EnergyBound, TetError> {
+    let (mut flux, proposal_iterations) = propose(problem, candidate, cells, faces, budget, keep_going)?;
+    equilibrate(problem, cells, faces, &mut flux, keep_going)?;
     let mut total = Iv::zero();
     let mut contributions = Vec::with_capacity(cells.len());
     let mut outward = Vec::with_capacity(cells.len());
@@ -188,23 +198,11 @@ fn energy_bound_impl(
             let face = &faces[cell.faces[i]];
             signed(flux[cell.faces[i]], face.sign(e))
         });
-        let mut defect = [[Iv::zero(); 3]; 4];
-        for (j, value) in defect.iter_mut().enumerate() {
-            *value = problem.conductivity.apply(e, cell.gradient);
-            for (i, integral) in local.iter().enumerate() {
-                let basis = scale(sub(cell.points[j], cell.points[i]),
-                    integral.div_pos(cell.volume.scale_pos(3.0)));
-                for d in 0..3 { value[d] = value[d].add(basis[d]); }
-            }
-        }
+        let defect = cell_defect(problem, e, cell, &local);
         let mut eta = problem.source.defect_integral(e, cell, &defect, problem.conductivity)?;
         for (i, &f) in cell.faces.iter().enumerate() {
             if let Some(BoundaryCondition::Robin { h, reference }) = faces[f].condition {
-                let qn = local[i].div_pos(faces[f].area);
-                let residual = std::array::from_fn::<_, 3, _>(|j| {
-                    qn.sub(Iv::point(h).mul(Iv::point(candidate[faces[f].vertices[j]])
-                        .sub(Iv::point(reference[j]))))
-                });
+                let residual = robin_defect(&faces[f], h, reference, local[i], candidate);
                 eta = eta.add(integral_square(&residual, faces[f].area, 12.0)
                     .div_pos(Iv::point(h)));
             }
@@ -212,9 +210,7 @@ fn energy_bound_impl(
                 // One shared flux with opposite outward signs. Count the
                 // interface energy only once, not once for each solid.
                 if faces[f].sides[0].0 == e {
-                    let jump = contact::jump(&faces[f], partner, candidate);
-                    let rq = local[i].div_pos(faces[f].area).mul(Iv::point(resistance));
-                    let defect = jump.map(|v| rq.sub(v));
+                    let defect = contact_defect(&faces[f], partner, resistance, local[i], candidate);
                     eta = eta.add(integral_square(&defect, faces[f].area, 12.0)
                         .div_pos(Iv::point(resistance)));
                 }
@@ -237,10 +233,45 @@ fn energy_bound_impl(
     })
 }
 
+/// q+K grad v at the cell's corners, from its outward flux integrals. The part
+/// of q that carries a source varying within the cell is not included.
+fn cell_defect(problem: &Problem<'_>, e: usize, cell: &Cell, outward: &[Iv; 4]) -> [[Iv; 3]; 4] {
+    let mut defect = [[Iv::zero(); 3]; 4];
+    for (j, value) in defect.iter_mut().enumerate() {
+        *value = problem.conductivity.apply(e, cell.gradient);
+        for (i, integral) in outward.iter().enumerate() {
+            let basis = scale(sub(cell.points[j], cell.points[i]),
+                integral.div_pos(cell.volume.scale_pos(3.0)));
+            for d in 0..3 { value[d] = value[d].add(basis[d]); }
+        }
+    }
+    defect
+}
+/// q.n-h(v-u_ref) at the face's corners.
+fn robin_defect(face: &Face, h: f64, reference: [f64; 3], outward: Iv, candidate: &[f64]) -> [Iv; 3] {
+    let qn = outward.div_pos(face.area);
+    std::array::from_fn(|j| {
+        qn.sub(Iv::point(h).mul(Iv::point(candidate[face.vertices[j]]).sub(Iv::point(reference[j]))))
+    })
+}
+/// R q.n-jump(v) at the face's corners.
+fn contact_defect(face: &Face, partner: [usize; 3], resistance: f64, outward: Iv, candidate: &[f64]) -> [Iv; 3] {
+    let jump = contact::jump(face, partner, candidate);
+    let rq = outward.div_pos(face.area).mul(Iv::point(resistance));
+    jump.map(|v| rq.sub(v))
+}
+
 /// Weighted graph projection improves the proposal. It is intentionally not
 /// trusted: early CG termination is safe because exact forest repair follows.
+///
+/// A cooled or joined face has two proposals: the gradient beside it and its
+/// own law, h(v-ref) or jump/R. The majorant charges a face flux f about
+/// a(f-f_cells)^2 + b(f-f_law)^2 with a = V/(k A^2) and b = 1/(hA) or R/A, so
+/// the start is their weighted mean and a+b is the face's resistance to change.
+/// The gradient alone misses a weakly cooled metal part's flux by a large
+/// factor, and 1/h then multiplies that error.
 fn propose(
-    problem: &Problem<'_>, cells: &[Cell], faces: &[Face], budget: FluxBudget,
+    problem: &Problem<'_>, candidate: &[f64], cells: &[Cell], faces: &[Face], budget: FluxBudget,
     keep_going: &mut impl FnMut() -> bool,
 ) -> Result<(Vec<Iv>, usize), TetError> {
     let n = cells.len();
@@ -262,15 +293,31 @@ fn propose(
             }
             Iv::point(q)
         };
-        let f = midpoint(proposed)?;
-        rhs[a] -= f;
-        if let Some(&(b, _)) = face.sides.get(1) { rhs[b] += f; }
         let resistance = face.sides.iter().map(|&(e, _)| {
             let k = problem.conductivity.normal_coefficient(e, face.normal_area, face.area)?;
             midpoint(cells[e].volume).map(|v| v / k)
         }).collect::<Result<Vec<_>, _>>()?.into_iter().sum::<f64>();
         let area = midpoint(face.area)?;
-        let weight = if fixed { 0.0 } else { area * area / resistance };
+        let law = match face.condition {
+            Some(BoundaryCondition::Robin { h, reference }) => Some((1.0 / h,
+                (0..3).map(|i| candidate[face.vertices[i]] - reference[i]).sum::<f64>() / 3.0)),
+            Some(BoundaryCondition::Contact { partner, resistance }) => Some((resistance,
+                (0..3).map(|i| candidate[face.vertices[i]] - candidate[partner[i]]).sum::<f64>() / 3.0)),
+            _ => None,
+        };
+        let (proposed, weight) = match law {
+            _ if fixed => (proposed, 0.0),
+            None => (proposed, area * area / resistance),
+            Some((film, drop)) => {
+                // film * area / resistance = b/a, without the squared areas.
+                let b = film * area / resistance;
+                let f = (midpoint(proposed)? + b * (area * drop / film)) / (1.0 + b);
+                (Iv::point(f), area * area / (resistance + film * area))
+            }
+        };
+        let f = midpoint(proposed)?;
+        rhs[a] -= f;
+        if let Some(&(b, _)) = face.sides.get(1) { rhs[b] += f; }
         if !weight.is_finite() || (!fixed && weight <= 0.0) || !f.is_finite() {
             return Err(TetError::Unbounded);
         }

@@ -194,7 +194,9 @@ empty work, every observed interruption point and callback-unwind atomicity.
   Unsafe substitution leaves scratch output for caller fallback. The original
   `ilu0`/`Precond::apply` APIs retain their allocation/nonfinite panic behavior.
   SaAmg:
-  symmetric strength graph, GREEDY INDEX-ORDER aggregation with
+  symmetric strength graph, whose threshold θ applies to the given matrix and
+  is halved on each coarser level (Vaněk, Mandel & Brezina 1996), GREEDY
+  INDEX-ORDER aggregation with
   lowest-index tie-breaks (P2 on setup), Jacobi-smoothed prolongator
   (the historical power-estimate weight is retained only when the conservative
   bound proves ω·ρ(D⁻¹A) < 2; otherwise ω targets 4/3 using that bound),
@@ -311,7 +313,11 @@ growth. These new gates have not yet run centrally.
    that missed-mode failure and extreme power-normalization scales.
 9. AMG on 2D Poisson: near-grid-independent PCG iterations (32² vs 64²
    within a tested band), operator complexity < 2, and the anisotropic
-   ε = 1e-3 fixture converges (tested).
+   ε = 1e-3 fixture converges (tested). On 3D Poisson (16³ and 24³) the
+   complexity also stays < 2 and the coarsest level has at most 64 unknowns
+   (tested). Before 2026-12-22 one threshold served every level: the 24³
+   hierarchy held 3.4 times the matrix's entries, the 16³ one stopped at 514
+   unknowns, and a 134,400-cell cooling-cht duct reached 7.6.
 
 ## Error model
 Structural violations panic with structured messages: out-of-range COO

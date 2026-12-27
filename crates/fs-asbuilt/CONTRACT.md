@@ -133,6 +133,12 @@ as correlated cross-QoI geometry terms.
   block is a left rotation-vector perturbation about the weighted design
   centroid image. For isotropic models the sandwich reduces exactly to the
   generalized-least-squares covariance.
+- `minimax::register3_minimax(&[Fiducial3], relative_gap, decide, &Cx)` uses
+  Lawson reweighting to minimize the largest rigid point deviation. The
+  result gives the retained alignment, every displacement in design axes,
+  the maximum deviation of the ordinary fit and a bracket on the optimum.
+  The search aims to resolve each threshold in `decide` and meet the
+  requested gap. A bounded search can return a wider interval.
 - `datum::DatumSystem` declares the drawing-style datum hierarchy over
   fiducial indices: A (plane, at least three targets), B (direction, at least
   two), C (one point), pairwise disjoint.
@@ -256,6 +262,16 @@ as correlated cross-QoI geometry terms.
   reflection/cancellation configurations instead
   of publishing `atan2(0, 0)`'s arbitrary zero-angle convention, without an
   epsilon heuristic.
+- Every positive weighting gives a lower bound through its optimal weighted
+  RMS, while any rigid alignment supplies an upper bound. The final interval
+  evaluation encloses an orthonormal frame and eliminates translation using
+  weighted centroids. For the centered cross moment C, the quadratic part
+  of the rotation cost uses M = tr(C) I − sym(C). A positive-definite M has
+  smallest eigenvalue at least 4 det(M)/tr(M)². This bounds any remaining
+  improvement in squared error by the squared torque norm divided by that
+  eigenvalue bound. If positivity is unresolved the lower bound is zero.
+  The bracket applies to the supplied finite coordinates and omits any
+  uncertainty in the measurements.
 - Public point, registration, and as-built result fields cannot be forged; all numeric inputs
   are finite, residual/tolerance/noise are non-negative, and unrecoverable
   non-finite arithmetic or a non-finite final result is refused.
@@ -441,7 +457,7 @@ The calibrated registration and spatial assessment also take an explicit `Cx`,
 poll at bounded 256-point scan boundaries plus finalization, and publish no
 partial result after cancellation. They do not yet have affine `ChildBudget`
 entry points; this absence is a no-claim, not declared resource enforcement.
-The `rigid3`, `datum`, and `propagate` entry points follow the same pattern:
+The `rigid3`, `minimax`, `datum`, and `propagate` entry points follow the same pattern:
 explicit `Cx`, 256-point scan strides, a final publication checkpoint,
 structured `Cancelled { phase }` refusals with no partial output, and no
 affine `ChildBudget` forms yet (the same no-claim). The 3x3
@@ -521,7 +537,11 @@ firing on a seeded 25.4 unit error and staying silent near unity, the
 analytic axis-configuration 6-dof covariance, Monte-Carlo covariance
 agreement on synthetic noise, Huber outlier downweighting and fit
 improvement, typed model refusals, oversized-input refusal, G4 structured
-cancellation, and G5 bitwise replay with input-sensitive model identity.
+cancellation, and G5 bitwise replay with input-sensitive model identity. For
+the smallest largest deviation: G0 a wrong distance, of which half cannot be
+avoided, and a part without error; G3 500 other alignments, none below the
+lower limit, and a length between the limits that is told apart when asked;
+its refusals.
 
 `tests/datum.rs`: the hand-worked block fixture recovering a seeded pose
 exactly, structural hierarchy invariances (B out-of-plane and C transverse
@@ -542,6 +562,9 @@ eight-term-budget e2e lane logging the correlation structure.
 
 ## No-claim boundaries
 
+- `minimax` says how well the SUPPLIED points can be aligned, all of them with the
+  same weight. It does not know datums, tolerances of single features, or what
+  lies between the points, and it adds no uncertainty of the measurement.
 - Registration requires KNOWN correspondences in both the 2-D and 3-D
   modules. Correspondence-free ICP remains an explicit [F] follow-on and is
   not smuggled in behind the Kabsch path. CT VOLUME registration (volumetric

@@ -98,6 +98,10 @@ name = "fracture_damage"
 path = "tests/fracture_damage/main.rs"
 
 [[test]]
+name = "frame3d"
+path = "tests/frame3d/main.rs"
+
+[[test]]
 name = "frames_rods_shells"
 path = "tests/frames_rods_shells/main.rs"
 

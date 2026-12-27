@@ -17,6 +17,8 @@ pub mod chance;
 /// Bounded selection of complete experiments from local observation Jacobians.
 pub mod experimental_design;
 pub mod kl;
+/// Spatially varying log-normal random material fields via coarse-grid KL + interpolation.
+pub mod spatial_field;
 pub mod mlmc;
 pub mod pce;
 pub mod product_batch;
@@ -108,6 +110,12 @@ pub use anytime::{
 };
 pub use chance::{ChanceSolution, NoFeasibleChanceCandidate, chance_constrained_min};
 pub use kl::{CovarianceKind, KlExpansion};
+pub use spatial_field::{
+    CoarseGrid, DEFAULT_POINTS_PER_CORRELATION_LENGTH, MAX_COARSE_KL_POINTS,
+    MAX_DENSE_ISOTROPIC_KL_POINTS, SpatialFieldError, SpatialFieldStudyReport,
+    SpatialRandomField, SpatialSpreadSummary, SpatialVariationSpec, VariationProvenance,
+    exact_1d_bar_lognormal_resistance_moments, propagate_spatial_vs_uniform,
+};
 pub use mlmc::{MlmcReport, mlmc_estimate};
 pub use pce::{PceModel, fit_pce};
 pub use submodular_oed::{
@@ -127,13 +135,14 @@ pub use opt_stochastic::{
     StochasticNodeMode, StochasticOptError, StochasticOptRunner, StochasticRunnerBudget,
 };
 pub use seismic::{
-    AccelerationUnit, BilinearIdaModel, FragilityPoint, GroundMotionRecord,
-    GroundMotionRecordError, GroundMotionSampling, IdaIntensity, KanaiTajimi,
-    LinearResponseSpectrum, LinearSdofControls, LinearSdofError, LinearSdofResponse,
-    LinearSdofState, LinearSpectrumPoint, RecordedIda,
-    bilinear_peak_ductility, cqc, ida_fragility, ida_fragility_from_records,
-    ida_fragility_with_sampling, linear_sdof_response, linear_sdof_response_from_state,
-    sdof_peak, srss,
+    AccelerationUnit, AdmittedGroundMotion, AdmittedMotionPack, BilinearIdaModel,
+    DEFAULT_MAX_SAMPLES_PER_MOTION, FragilityPoint, GroundMotionRecord, GroundMotionRecordError,
+    GroundMotionSampling, IdaIntensity, KanaiTajimi, LinearResponseSpectrum, LinearSdofControls,
+    LinearSdofError, LinearSdofResponse, LinearSdofState, LinearSpectrumPoint, MotionFileFormat,
+    MotionScaling, RECORDED_MOTION_PACK_SCHEMA, RecordedIda, RecordedPackError,
+    SequentialExceedanceSummary, SequentialExceedanceTracker, bilinear_peak_ductility, cqc,
+    ida_fragility, ida_fragility_from_records, ida_fragility_with_sampling, linear_sdof_response,
+    linear_sdof_response_from_state, parse_opensees_at2, sdof_peak, srss,
 };
 
 /// Crate version, re-exported for provenance stamping.

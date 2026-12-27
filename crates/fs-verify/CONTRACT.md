@@ -436,6 +436,27 @@ transport data.
   and dual equilibrated fluxes, exact residual correction, remainder, volume,
   and final enclosure. Any mutation to QoI, conductivity, source, BCs, single-
   patch flux, residual, enclosure, or digest fails closed.
+- `AffineSourceTetProblem::peak_limit` encloses the hottest temperature of a body
+  heated only through its surface. At a point x of a flat heated face,
+  `T(x) = integral W T + (1/k) integral Phi g`, with W the smooth ball weight
+  `105/(32 pi R^3) (1 - r^2/R^2)^2` and Phi its potential, reflected in the planes
+  that bound the body inside the ball and taken on the body's side of them only: an
+  image's ball reaches farther out, to what may stand across a slot. The average is a
+  bounded functional: the
+  equilibrated primal and dual fluxes bound its error (Prager-Synge, halved
+  remainder). Points between the averaging points are reached through the exact
+  overlap of two balls. By the maximum principle the hottest point lies on a
+  heated face or is no hotter than the surroundings, so covering the heated
+  faces covers the body. `upper` and `lower` enclose the highest temperature;
+  `coldest` and `upper` enclose every temperature.
+- `check_peak_limit` establishes a presented `PeakCertificate` again from the
+  problem, the candidate and the certificate's dual fields; a limit those fields
+  do not support for this problem is refused.
+- The peak limit refuses by name: heat generated inside, imposed cooling flux,
+  heat entering bodies of different conductivity, and heated points whose ball
+  meets a slanted face, an inside corner, a joint, a prescribed temperature, a
+  change of material or a direction-dependent conductivity. An exhausted patch
+  budget keeps the last proved limit and reports `tolerance_met = false`.
 - `tet::evaluate_upper_bound_requirement` and `tet::aggregate_verdicts` enforce
   that `NoData` or `Estimated` terms never yield `Satisfied` and `Indeterminate`
   never aggregates into `Satisfied`.

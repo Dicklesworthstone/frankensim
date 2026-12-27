@@ -80,6 +80,8 @@ pub mod base_response;
 /// Analytic parabolic suspension-cable, beam-deck deflection, and Selberg flutter screening model.
 pub mod suspension_span;
 pub mod frame2d;
+/// Linear 3-D frames: releases, offsets, member loads and mechanism classification.
+pub mod frame3d;
 pub mod hyper2d;
 /// Three-dimensional finite-strain hyperelasticity on linear tetrahedra.
 pub mod hyper3;

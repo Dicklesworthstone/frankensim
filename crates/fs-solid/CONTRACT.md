@@ -14556,3 +14556,60 @@ complete CSR structure and value bits and all assembly diagnostics across worker
 - **Scope:** `fs_solid::contact_patch` provides a safe-Rust 2-D plane-strain local continuum solid escalation lane backed by `LinearProblem` (Standard / B-bar) and `SmallStrainPlaneProblem` (`J2Plasticity` + `J2Plasticity::advance_with_energy`) when reduced `fs_contact::normal_patch` laws refuse on finite depth (`HalfSpaceDepth`), thin-layer stiffening (`ThinLayer`), patch/curvature/strain limits, or local yield onset (`YieldOnset`).
 - **Ownership & verification:** `resolve_contact_patch` and `resolve_contact_patch_refined` enforce cooperative `fs_exec::Cx` cancellation, pre-allocation `ResolvedPatchBudget` caps, domain truncation bounds (`DomainTruncated`), reaction and Clapeyron / First-Law energy balance, and `OverlapDiscrepancy::compare` against admitted `LineNormalPatchReceipt` lineages. `IndentationOwnershipLedger` enforces exactly-once indentation ownership per `(material_region_id, interval_id)` with BLAKE3 checkpoints and refuses analytic-plus-resolved double indentation (`DuplicateIndentationOwnership` / `DoubleIndentationViolation`).
 - **Evidence & no-claim boundary:** Every resolved receipt carries `ResolvedPatchAuthority::NumericalOnly` with explicit no-claims: spatial refinement quantifies discretization sensitivity and never confers physical validation; adhesion, finite strain, thermal softening, and rate-dependent viscoplasticity return `UnavailableCapability` without fallback.
+
+
+## Planar Frame Component Adapter (`frame2d::component`, `frankensim-rc-1109-root-3gc12.29.67`)
+
+Behind the `component` feature flag, `fs_solid::frame2d::component::Frame2dComponent`
+exposes the native planar force-based beam-column solver (`Frame2d`) as a pure
+`fs_ports::component::Component` v1 owner (shared by truss elastic verification in `.29.67`
+and seismic frame studies in `.29.14`).
+
+- **Ports:** work-conjugate `PortKind::Mechanical` `EffortIn` power ports `load` (scaled
+  nodal load pattern) and `base` (uniform seismic base inertial force `-M r a_g`), plus
+  `SignalOut` observation ports `max_axial_stress`, `max_combined_stress`, `max_stress_ratio`,
+  `max_displacement`, `max_drift`, and `strain_energy`.
+- **Conservation:** `Frame2dComponentMode::Static` solves `Frame2d::static_load_with_cx`
+  with exact elastic strain energy `U(u)` and non-negative quasistatic relaxation work
+  `W_in - dU = 1/2 (u_1 - u_0)^T K (u_1 - u_0) >= 0` for linear kinematics.
+  `Frame2dComponentMode::Dynamic` advances one average-acceleration Newmark-beta step via
+  `Frame2d::newmark_with_load_observed` with Rayleigh damping, closing
+  `d(U + T) + D_Rayleigh = W_load + W_base` to roundoff and converging at order 2 in `dt`.
+- **No-claim:** inherits `Frame2d`'s planar Euler–Bernoulli small-strain assumptions (no
+  warping/torsion, out-of-plane buckling, joint panel deformation, or element shear failure).
+
+## Linear Three-Dimensional Frames (`frame3d`)
+
+`fs_solid::frame3d` analyses arbitrary graphs of straight prismatic members. The member
+stiffness and its axial-force tangent are the `fs_plate` Timoshenko kernel. The module adds
+end releases and springs, rigid end offsets, ground springs, prescribed support motion,
+member loads, free strains, recovery along each member, and linearized buckling.
+
+- **Pipeline:** `Frame3d::new` validates and assembles a `Frame3dModel`, `analyze` classifies
+  and factors the stiffness once, and `FrameAnalysis::solve` runs each `LoadCase` on it.
+  Coherent SI; node DOFs are `[ux, uy, uz, rx, ry, rz]` in global axes.
+- **Refusal versus outcome:** a malformed model or load is a `SolidError`. A structure that
+  cannot carry its load is a `StaticOutcome` with a `TerminationClass` and no solution.
+  Nothing is regularized to make a solve succeed.
+- **Classification:** decided on the operator scaled to a unit diagonal, so units and rotation
+  scales cannot change a class. `Mechanism` needs a verified null mode with its residual; a
+  small pivot alone never makes one. Lagrange constraints leave the inertia count only after
+  their rank is verified. `ClassificationPolicy` and `DeclaredScales` have no defaults. The
+  receipt reports the smallest eigenvalue of the unit-diagonal operator, not a pivot ratio,
+  because a pivot depends on the elimination order.
+- **Releases:** static condensation runs only over an invertible block. A released motion with
+  no stiffness is projected out with the work the load does on it, and a load that does work
+  on it makes a mechanism. `CondensationReceipt::transformation` identifies the one
+  transformation used for the stiffness, the load and any condensed geometric stiffness.
+- **Receipts:** `BalanceReceipt` (force and moment resultants about a stated point) and
+  `EnergyReceipt` (applied, support and free-strain work against stored energy) are separate.
+  Passing one says nothing about the other.
+- **Recovery:** `MemberResponse::extrema` is analytic on each load segment and evaluates both
+  sides of every jump. It does not depend on the number of plotting stations.
+- **Members through nodes:** `through::ThroughMembers` cuts a member at the nodes it passes,
+  moves its loads onto the pieces, and joins the solved pieces into one whole-member response.
+- **Tests:** `tests/frame3d/` holds the closed-form, invariance, classification and refusal
+  cases.
+- **No-claim:** no section warping, imperfections, second-order effects, plasticity or
+  dynamics. Buckling results always list torsional, flexural-torsional and lateral-torsional
+  modes as excluded and never certify that the spectrum is complete.

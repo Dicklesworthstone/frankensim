@@ -39,9 +39,11 @@ pub struct OptimizeSettings {
     pub band_cells: f64,
     /// Interface travel per iteration, in cells.
     pub move_cells: f64,
-    /// Initial volume multiplier ℓ.
+    /// Initial volume multiplier ℓ of the multi-load optimizer. The single-load
+    /// optimizer reads its multiplier off the boundary and holds the area with a
+    /// schedule; there this is only the value before the first step.
     pub ell0: f64,
-    /// Augmented-Lagrangian multiplier gain.
+    /// Multiplier gain of the multi-load optimizer; the single-load one ignores it.
     pub mu_al: f64,
     /// Sobolev smoothing α (≈ h²·scale).
     pub sobolev_alpha: f64,
@@ -87,7 +89,9 @@ pub struct OptimizeReport {
     pub compliance: Vec<f64>,
     /// Material volume per iteration.
     pub volume: Vec<f64>,
-    /// Multiplier per iteration.
+    /// Multiplier of the area constraint per iteration. In the single-load
+    /// optimizer it is the median strain-energy density on the free boundary of
+    /// the design the step started from.
     pub ell: Vec<f64>,
     /// Redistancing audits.
     pub audits: Vec<RedistanceAudit>,
@@ -368,6 +372,31 @@ pub(crate) fn interface_exchange_rate(energy: &[f64], seeded: &[bool]) -> f64 {
     rates[rates.len() / 2]
 }
 
+/// Speed of each lattice node for one boundary update, in `[-1, 1]`: outward
+/// where the material works harder than the typical boundary, inward where it
+/// works less.
+///
+/// At the best layout of a given area every free boundary carries the same
+/// strain-energy density, so the driving quantity is the ratio of the local
+/// density to the median boundary density, taken as a logarithm and cut off at
+/// a factor of `e` either way. Dividing by the LARGEST density instead lets the
+/// stress peaks at the clamp and the load pad, tens of times the median, set
+/// the step for the whole boundary, which then hardly moves. A constant added
+/// to every speed does not matter: [`schedule_material_area`] fixes the area
+/// after each move.
+///
+/// Also returns the median density, which is the multiplier of the area
+/// constraint: material moved from where the boundary carries less to where it
+/// carries more pays off. All are zero when no boundary carries energy.
+pub(crate) fn boundary_speeds(energy: &[f64], seeded: &[bool]) -> (Vec<f64>, f64) {
+    let typical = 0.5 * interface_exchange_rate(energy, seeded);
+    if !(typical.is_finite() && typical > 0.0) {
+        return (vec![0.0; energy.len()], 0.0);
+    }
+    let speed = |w: &f64| if *w > 0.0 { (w / typical).ln().clamp(-1.0, 1.0) } else { -1.0 };
+    (energy.iter().map(speed).collect(), typical)
+}
+
 /// Hole centers keep `ρ + h` from every box edge and stay clear of the
 /// clamped left strip and the loaded right pad (each widened by `ρ + 2h`).
 pub(crate) fn cantilever_nucleation_region(
@@ -427,7 +456,7 @@ mod tests {
 
     fn oracle_compliance(phi: &GridSdf, level: u32) -> f64 {
         let grid = Quadtree::uniform(level);
-        let material = IsotropicElastic::new(1.0, 0.3, 1.0).expect("fixture material");
+        let material = IsotropicElastic::new(OptimizeSettings::default().youngs, 0.3, 1.0).expect("fixture material");
         let clamp = |x: f64, _: f64| x < 1e-9;
         let traction = |_: f64, _: f64| [0.0, -1.0];
         CutElasticity {
@@ -476,6 +505,21 @@ mod tests {
         assert!(report.volume[1] < report.volume[0]);
         assert_eq!(report.volume[1].to_bits(), material_volume(&Quadtree::uniform(settings.level), &phi).to_bits());
         assert_eq!(report.compliance[1].to_bits(), oracle_compliance(&phi, settings.level).to_bits());
+    }
+
+    #[test]
+    fn a_stress_peak_does_not_set_the_step_of_the_whole_boundary() {
+        // Four boundary nodes and one inside; then the first carries a peak.
+        let seeded = [true, true, true, true, false];
+        let calm = boundary_speeds(&[2.0, 1.0, 4.0, 2.0, 0.0], &seeded);
+        assert_eq!(calm.1, 2.0, "the median boundary density");
+        assert_eq!(calm.0[1..], [-(2f64.ln()), 2f64.ln(), 0.0, -1.0]);
+        let peak = boundary_speeds(&[2e6, 1.0, 4.0, 2.0, 0.0], &seeded);
+        assert_eq!(peak.0[0], 1.0);
+        assert!(peak.0[1] <= -(2f64.ln()), "{peak:?}");
+        // Stiffness units cancel; without energy nothing moves.
+        assert_eq!(boundary_speeds(&[8.0, 4.0, 16.0, 8.0, 0.0], &seeded).0, calm.0);
+        assert_eq!(boundary_speeds(&[0.0; 5], &seeded), (vec![0.0; 5], 0.0));
     }
 
     #[test]

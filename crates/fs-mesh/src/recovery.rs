@@ -124,6 +124,16 @@ pub(crate) fn chord_parameter(p: [f64; 3], a: [f64; 3], b: [f64; 3]) -> Option<f
     parameter_on_segment(p, a, b)
 }
 
+/// The mesh vertices on the segment from `a` to `b`, both included, in that
+/// order, for the volumetric layer.
+pub(crate) fn chain_between(points: &[[f64; 3]], a: u32, b: u32) -> Vec<u32> {
+    let mut chain = chain_on_chord(points, None, a, b);
+    if chain[0] != a {
+        chain.reverse();
+    }
+    chain
+}
+
 /// `snap_to_line` for the volumetric layer.
 pub(crate) fn snap_point_to_line(point: [f64; 3], a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     snap_to_line(point, a, b)
@@ -1826,6 +1836,20 @@ fn admit_holes(
     Ok(true)
 }
 
+/// Whether the segment from the rim corner `a` to `b` starts inside the
+/// polygon, which lies left of the walk from the corner before `a` to the one
+/// after it. Exact: where a rim runs nearly straight, the rounded midpoint of
+/// a segment lands on either side of it.
+fn starts_inside((before, after): ([f64; 2], [f64; 2]), a: [f64; 2], b: [f64; 2]) -> bool {
+    let left = |p, q, r| orient2d(p, q, r) == Sign::Positive;
+    let (of_first, of_second) = (left(before, a, b), left(a, after, b));
+    if orient2d(before, a, after) == Sign::Negative {
+        of_first || of_second
+    } else {
+        of_first && of_second
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn admit_and_triangulate_holed_polygon(
     points: &[[f64; 3]],
@@ -1892,12 +1916,32 @@ fn admit_and_triangulate_holed_polygon(
     let pos_of: BTreeMap<u32, [f64; 2]> = verts.iter().copied().collect();
     let mut boundary_edges: Vec<([u32; 2], [f64; 2], [f64; 2])> = Vec::new();
     let mut boundary_set: BTreeSet<[u32; 2]> = BTreeSet::new();
+    // The rim corners before and after each of `verts`, walked with the
+    // polygon on the left.
+    let mut around: Vec<([f64; 2], [f64; 2])> = Vec::with_capacity(verts.len());
     for (loop_verts, loop_proj) in std::iter::once((outer, outer_proj.as_slice())).chain(
         holes
             .iter()
             .map(Vec::as_slice)
             .zip(holes_proj.iter().map(Vec::as_slice)),
     ) {
+        let n = loop_proj.len();
+        let beside = |i: usize| (loop_proj[(i + n - 1) % n], loop_proj[(i + 1) % n]);
+        let lowest = (0..n).min_by(|&i, &j| {
+            let (p, q) = (loop_proj[i], loop_proj[j]);
+            p[0].total_cmp(&q[0]).then(p[1].total_cmp(&q[1]))
+        });
+        let lowest = lowest.expect("a loop has corners");
+        let turn = orient2d(beside(lowest).0, loop_proj[lowest], beside(lowest).1);
+        let inside_on_left = (turn == Sign::Positive) == around.is_empty();
+        around.extend((0..n).map(|i| {
+            let (before, after) = beside(i);
+            if inside_on_left {
+                (before, after)
+            } else {
+                (after, before)
+            }
+        }));
         for i in 0..loop_verts.len() {
             let a = loop_verts[i];
             let b = loop_verts[(i + 1) % loop_verts.len()];
@@ -1917,18 +1961,7 @@ fn admit_and_triangulate_holed_polygon(
             if boundary_set.contains(&key) {
                 continue;
             }
-            let mid = [f64::midpoint(pa[0], pb[0]), f64::midpoint(pa[1], pb[1])];
-            if on_polygon_boundary(&outer_proj, mid) || !in_polygon(&outer_proj, mid, cx)? {
-                continue;
-            }
-            let mut inside_hole = false;
-            for h_proj in &holes_proj {
-                if in_polygon(h_proj, mid, cx)? {
-                    inside_hole = true;
-                    break;
-                }
-            }
-            if inside_hole {
+            if !starts_inside(around[i], pa, pb) {
                 continue;
             }
             if verts
@@ -1993,23 +2026,12 @@ fn admit_and_triangulate_holed_polygon(
                 {
                     continue;
                 }
-                let centroid = [(pa[0] + pb[0] + pc[0]) / 3.0, (pa[1] + pb[1] + pc[1]) / 3.0];
-                if on_polygon_boundary(&outer_proj, centroid)
-                    || !in_polygon(&outer_proj, centroid, cx)?
-                {
-                    continue;
+                // Nothing crosses it and a diagonal runs inside the polygon, so
+                // a triangle with one is inside too. One without is a hole.
+                let rim = [[a, b], [b, c], [a, c]];
+                if !rim.iter().all(|edge| boundary_set.contains(edge)) {
+                    tris.push([a, b, c]);
                 }
-                let mut in_hole = false;
-                for h_proj in &holes_proj {
-                    if in_polygon(h_proj, centroid, cx)? {
-                        in_hole = true;
-                        break;
-                    }
-                }
-                if in_hole {
-                    continue;
-                }
-                tris.push([a, b, c]);
             }
         }
     }
@@ -2070,15 +2092,41 @@ fn polygon_coplanar_tiling_with_holes(
     )? {
         return Ok(None);
     }
-    let Some(i) =
-        (1..loop_verts.len() - 1).find(|&i| orient2d(proj[0], proj[i], proj[i + 1]) != Sign::Zero)
-    else {
-        return Ok(None);
+    // The plane its tiles lie on, through far-apart corners: three neighbours
+    // on a many-cornered rim magnify their rounding across the whole face.
+    let spread = |i: usize, j: usize| {
+        let (a, b) = (
+            points[loop_verts[i] as usize],
+            points[loop_verts[j] as usize],
+        );
+        let (u, v) = (
+            [0, 1, 2].map(|k| a[k] - origin[k]),
+            [0, 1, 2].map(|k| b[k] - origin[k]),
+        );
+        let n = [
+            u[1] * v[2] - u[2] * v[1],
+            u[2] * v[0] - u[0] * v[2],
+            u[0] * v[1] - u[1] * v[0],
+        ];
+        n[0] * n[0] + n[1] * n[1] + n[2] * n[2]
     };
+    let away = |i: usize| {
+        let p = points[loop_verts[i] as usize];
+        (0..3)
+            .map(|k| (p[k] - origin[k]) * (p[k] - origin[k]))
+            .sum::<f64>()
+    };
+    let far = (1..loop_verts.len()).max_by(|&i, &j| away(i).total_cmp(&away(j)));
+    let far = far.expect("a facet has three corners");
+    let wide = (1..loop_verts.len()).max_by(|&i, &j| spread(far, i).total_cmp(&spread(far, j)));
+    let wide = wide.expect("a facet has three corners");
+    if orient2d(proj[0], proj[far], proj[wide]) == Sign::Zero {
+        return Ok(None);
+    }
     let corners = [
         origin,
-        points[loop_verts[i] as usize],
-        points[loop_verts[i + 1] as usize],
+        points[loop_verts[far.min(wide)] as usize],
+        points[loop_verts[far.max(wide)] as usize],
     ];
 
     let mut boundary_edges: Vec<(u32, u32, [f64; 2], [f64; 2])> =
@@ -3404,6 +3452,48 @@ mod tests {
         ];
         let projx = project_facet(&yz, &[0, 1, 2, 3]);
         assert_eq!(projx, vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]);
+    }
+
+    /// Rim corners in a row stop being in line once a part is turned: each
+    /// lands a rounding error inside or outside the line of its neighbours,
+    /// closer than a midpoint or a centroid can be computed.
+    #[test]
+    fn a_holed_polygon_with_corners_nearly_in_a_row_triangulates_at_any_angle() {
+        with_cx(|cx, _gate| {
+            for step in 0..24u32 {
+                let (sin, cos) = (0.11 * f64::from(step)).sin_cos();
+                let mut points = Vec::new();
+                for (half, count) in [(2.0, 8u32), (1.0, 4)] {
+                    for side in 0..4u32 {
+                        for k in 0..count {
+                            let along = half * (2.0 * f64::from(k) / f64::from(count) - 1.0);
+                            let [x, y] = match side {
+                                0 => [along, -half],
+                                1 => [half, along],
+                                2 => [-along, half],
+                                _ => [-half, -along],
+                            };
+                            points.push([cos * x - sin * y, sin * x + cos * y, 0.0]);
+                        }
+                    }
+                }
+                let outer: Vec<u32> = (0..32).collect();
+                for hole in [(32..48).collect::<Vec<u32>>(), (32..48).rev().collect()] {
+                    let tris = admit_and_triangulate_holed_polygon(&points, &outer, &[hole], cx)
+                        .unwrap()
+                        .unwrap_or_else(|| panic!("turned by {step} steps: refused"));
+                    let area: f64 = tris
+                        .iter()
+                        .map(|t| {
+                            let [a, b, c] = t.map(|v| points[v as usize]);
+                            tri_area([a[0], a[1]], [b[0], b[1]], [c[0], c[1]])
+                        })
+                        .sum();
+                    assert_eq!(tris.len(), 48, "turned by {step} steps");
+                    assert!((area - 12.0).abs() < 1e-12, "area {area} at step {step}");
+                }
+            }
+        });
     }
 
     #[test]

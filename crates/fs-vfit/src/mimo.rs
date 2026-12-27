@@ -330,6 +330,27 @@ pub fn common_pole_vector_fit(
     fit_common_responses(omega, responses, opts, None)
 }
 
+/// [common_pole_vector_fit] from the caller's own starting poles instead of a
+/// spread over the band. Their number is the order; `opts.order` is not read.
+/// Their residues are not read either.
+///
+/// Poles that already sit on resonances stay there within a few relocations, so
+/// that a fit of the next order may add one pair where the last one failed.
+///
+/// # Errors
+/// As [common_pole_vector_fit], and [VfError::BadSample] with the index of a
+/// starting pole that is not finite or, in a pair, not in the upper half plane.
+pub fn common_pole_vector_fit_from(
+    omega: &[f64],
+    responses: &[&[C64]],
+    start: &[PoleTerm],
+    opts: &FitOptions,
+) -> Result<(Vec<RationalModel>, FitReport), VfError> {
+    let order = admitted_order(start)?;
+    let options = FitOptions { order, ..*opts };
+    fit_common_responses(omega, responses, &options, Some(start))
+}
+
 /// Fit channel-specific residues at one declared shared pole set.
 ///
 /// This uses the same vector weighting, normalization and unconstrained
@@ -345,6 +366,15 @@ pub fn common_pole_residue_fit(
     poles: &[PoleTerm],
     opts: &FitOptions,
 ) -> Result<(Vec<RationalModel>, FitReport), VfError> {
+    let options = FitOptions {
+        order: admitted_order(poles)?,
+        iterations: 0,
+        ..*opts
+    };
+    fit_common_responses(omega, responses, &options, Some(poles))
+}
+
+fn admitted_order(poles: &[PoleTerm]) -> Result<usize, VfError> {
     for (index, pole) in poles.iter().enumerate() {
         let valid = match pole {
             PoleTerm::Real { pole, .. } => pole.is_finite(),
@@ -356,16 +386,14 @@ pub fn common_pole_residue_fit(
             return Err(VfError::BadSample { index });
         }
     }
-    let order = poles.iter().map(PoleTerm::state_dim).sum();
-    let options = FitOptions { order, ..*opts };
-    fit_common_responses(omega, responses, &options, Some(poles))
+    Ok(poles.iter().map(PoleTerm::state_dim).sum())
 }
 
 fn fit_common_responses(
     omega: &[f64],
     responses: &[&[C64]],
     opts: &FitOptions,
-    fixed_poles: Option<&[PoleTerm]>,
+    start: Option<&[PoleTerm]>,
 ) -> Result<(Vec<RationalModel>, FitReport), VfError> {
     if opts.order == 0 {
         return Err(VfError::BadOrder { order: opts.order });
@@ -426,16 +454,10 @@ fn fit_common_responses(
         weights.push(weight);
     }
     let per_entry = vec![*opts; responses.len()];
-    let mut terms =
-        fixed_poles.map_or_else(|| initial_poles(omega, opts.order), <[PoleTerm]>::to_vec);
+    let mut terms = start.map_or_else(|| initial_poles(omega, opts.order), <[PoleTerm]>::to_vec);
     let (mut iterations_run, mut final_pole_movement) = (0, 0.0);
     let hi = omega.iter().copied().fold(0.0, f64::max);
-    let iterations = if fixed_poles.is_some() {
-        0
-    } else {
-        opts.iterations
-    };
-    for _ in 0..iterations {
+    for _ in 0..opts.iterations {
         let (next, movement) = relocate_shared(omega, &h, &weights, &terms, &per_entry)?;
         terms = next;
         iterations_run += 1;

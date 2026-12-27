@@ -23,6 +23,14 @@ cargo run -p fs-cli --bin frankensim -- --json solve \
 the two STLs refuses on the pinned source hash, and passing one refuses
 `cli-import-source-count`.
 
+The two faces need not have the same outline. A chip on a larger board, a
+part that reaches over an edge and several parts on one face all solve from
+plain STL files. The joint gets the covered area, and the rest of the face
+keeps its cooling. The faces must lie in one plane exactly, so give both files
+the same coordinate there. The test
+`g1_chips_on_a_larger_board_leave_the_rest_of_it_cooled` shows a project with
+two chips.
+
 ## What conservation fixes
 
 All 5 W have one exit, the joint, so the contact heat is exactly −5 W (hot to

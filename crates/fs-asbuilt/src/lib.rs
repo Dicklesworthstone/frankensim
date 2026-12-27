@@ -39,6 +39,8 @@ pub mod dimensioned;
 /// As-built deviation, thickness/gap, warpage-form, and profile-roughness
 /// fields over supplied surface correspondences.
 pub mod field;
+/// Bounds on the minimum achievable maximum point deviation under rigid alignment.
+pub mod minimax;
 /// Registration pose covariance propagated into correlated cross-QoI
 /// geometry-budget terms.
 pub mod propagate;

@@ -527,13 +527,18 @@ pub fn pcg<P: Precond>(
 // Smoothed-aggregation AMG
 // ---------------------------------------------------------------------------
 
-/// One AMG level: the operator, its smoother, and the prolongator down
-/// from the finer level (absent on the finest).
+/// One AMG level: the smoother, which holds the level's operator, and the
+/// transfer to the next coarser level (absent on the coarsest).
 struct AmgLevel {
-    a: Csr,
     smoother: Chebyshev,
-    /// Prolongator from THIS (coarser) level up to the finer one.
-    p_from_coarse: Option<Csr>,
+    transfer: Option<Transfer>,
+}
+
+/// The prolongator from the next coarser level, and its transpose, which
+/// restricts the residual in every cycle.
+struct Transfer {
+    prolong: Csr,
+    restrict: Csr,
 }
 
 /// Smoothed-aggregation AMG V-cycle preconditioner.
@@ -693,12 +698,18 @@ fn add_scaled(x: &Csr, y: &Csr, s: f64) -> Csr {
 impl SaAmg {
     /// Set up the hierarchy: strength θ, Chebyshev smoother degree, and
     /// the coarsest-size cutoff. Deterministic across reruns (tested).
+    ///
+    /// θ applies to `a` itself and is halved on each coarser level (Vaněk,
+    /// Mandel & Brezina, Computing 56 (1996) 179-196). A smoothed coarse
+    /// operator couples more neighbours, each more weakly, so a fixed θ calls
+    /// most of them weak: in three dimensions the second level then hardly
+    /// shrinks and the hierarchy holds several times the entries of `a`.
     #[must_use]
     pub fn new(a: &Csr, theta: f64, smoother_degree: usize) -> SaAmg {
         let mut levels = Vec::new();
         let mut level_sizes = Vec::new();
         let mut current = a.clone();
-        let mut p_down: Option<Csr> = None;
+        let mut strength = theta;
         loop {
             let n = current.nrows();
             level_sizes.push(n);
@@ -707,27 +718,30 @@ impl SaAmg {
             let (agg, n_agg) = if done {
                 (Vec::new(), 0)
             } else {
-                aggregate(&current, theta)
+                aggregate(&current, strength)
             };
             // Stagnation guard: coarsening must actually shrink.
             let stagnated = !done && n_agg * 10 >= n * 9;
-            levels.push(AmgLevel {
-                a: current.clone(),
-                smoother,
-                p_from_coarse: p_down.take(),
-            });
             if done || stagnated {
+                levels.push(AmgLevel {
+                    smoother,
+                    transfer: None,
+                });
                 break;
             }
-            let p = smoothed_prolongator(&current, &agg, n_agg);
-            let pt = transpose(&p);
-            let ap = spgemm(&current, &p);
-            current = spgemm(&pt, &ap);
-            p_down = Some(p);
+            let prolong = smoothed_prolongator(&current, &agg, n_agg);
+            let restrict = transpose(&prolong);
+            let ap = spgemm(&current, &prolong);
+            current = spgemm(&restrict, &ap);
+            strength *= 0.5;
+            levels.push(AmgLevel {
+                smoother,
+                transfer: Some(Transfer { prolong, restrict }),
+            });
         }
         // Coarsest-level ILU(0) for the PCG coarse solve (shift-retry on
         // breakdown: SPD Galerkin products rarely need it, but be safe).
-        let coarse = &levels.last().unwrap().a;
+        let coarse = &levels.last().unwrap().smoother.a;
         let coarse_ilu = ilu0(coarse).ok();
         SaAmg {
             levels,
@@ -739,49 +753,48 @@ impl SaAmg {
     /// Operator complexity: Σ nnz(A_ℓ)/nnz(A₀) — the memory-honesty metric.
     #[must_use]
     pub fn operator_complexity(&self) -> f64 {
-        let base = self.levels[0].a.nnz().max(1) as f64;
-        self.levels.iter().map(|l| l.a.nnz() as f64).sum::<f64>() / base
+        let base = self.levels[0].smoother.a.nnz().max(1) as f64;
+        self.levels
+            .iter()
+            .map(|l| l.smoother.a.nnz() as f64)
+            .sum::<f64>()
+            / base
     }
 
     fn vcycle(&self, level: usize, r: &[f64], z: &mut [f64]) {
         let lvl = &self.levels[level];
-        let n = lvl.a.nrows();
-        if level + 1 == self.levels.len() {
+        let a = &lvl.smoother.a;
+        let n = a.nrows();
+        let Some(Transfer { prolong, restrict }) = &lvl.transfer else {
             // Coarsest: IC-preconditioned CG to tight tolerance.
             z.fill(0.0);
             if let Some(ilu) = &self.coarse_ilu {
-                pcg(&lvl.a, r, z, ilu, 1e-12, 4 * n.max(16));
+                pcg(a, r, z, ilu, 1e-12, 4 * n.max(16));
             } else {
-                pcg(&lvl.a, r, z, &IdentityPrecond, 1e-12, 4 * n.max(16));
+                pcg(a, r, z, &IdentityPrecond, 1e-12, 4 * n.max(16));
             }
             return;
-        }
+        };
         // Pre-smooth.
         lvl.smoother.apply(r, z);
         // Residual: rr = r − A z.
         let mut az = vec![0.0f64; n];
-        lvl.a.spmv(z, &mut az);
+        a.spmv(z, &mut az);
         let rr: Vec<f64> = r.iter().zip(&az).map(|(a, b)| a - b).collect();
-        // Restrict with Pᵀ (the coarser level's stored prolongator).
-        let p = self.levels[level + 1]
-            .p_from_coarse
-            .as_ref()
-            .expect("non-coarsest level must carry a prolongator");
-        let nc = p.ncols();
-        let pt = transpose(p);
+        let nc = prolong.ncols();
         let mut rc = vec![0.0f64; nc];
-        pt.spmv(&rr, &mut rc);
+        restrict.spmv(&rr, &mut rc);
         // Coarse correction.
         let mut zc = vec![0.0f64; nc];
         self.vcycle(level + 1, &rc, &mut zc);
         // Prolongate and add.
         let mut up = vec![0.0f64; n];
-        p.spmv(&zc, &mut up);
+        prolong.spmv(&zc, &mut up);
         for (zi, ui) in z.iter_mut().zip(&up) {
             *zi += ui;
         }
         // Post-smooth on the corrected residual.
-        lvl.a.spmv(z, &mut az);
+        a.spmv(z, &mut az);
         let r2: Vec<f64> = r.iter().zip(&az).map(|(a, b)| a - b).collect();
         let mut dz = vec![0.0f64; n];
         lvl.smoother.apply(&r2, &mut dz);

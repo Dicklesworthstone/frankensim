@@ -44,6 +44,10 @@
 //! everything sequential; repeat runs bitwise (inherited and tested
 //! downstream through fs-modal).
 
+/// Sourced directional lumber and plywood/OSB structural panel adapters (B14a).
+pub mod directional_panel;
+/// Sourced multi-ply Classical Laminate Theory (CLT) & FSDT laminate solver (A05 / B07).
+pub mod laminate;
 pub mod grid;
 pub mod loading;
 /// One-way pressure observation of a vibrating plane in a homogeneous fluid.

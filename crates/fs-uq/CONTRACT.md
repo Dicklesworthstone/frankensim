@@ -752,3 +752,23 @@ admission and cancellation without changing the record.
   Wilson 95% horizon failure bounds, and a risk-constrained sequential
   `Continue / Inspect / Repair / Retire` [`DecisionErrorReceipt`] with explicit
   false-alarm cost, missed-failure risk, value of inspection, and PO-24 flag.
+
+
+### Recorded Ground-Motion Data Packs & Refusal-Aware Sequential Fragility (`seismic::recorded_pack`, `frankensim-rc-1109-root-3gc12.29.14`)
+
+- `seismic::recorded_pack::AdmittedMotionPack` admits JSON ground-motion pack
+  manifests (`schema = "frankensim.seismic.ground-motion-pack.v1"`) with
+  mandatory `pack_id`, `source`, and non-empty `license` fields — refusing any
+  pack missing a licence (`RecordedPackError::MissingLicense`) before reading
+  payload files.
+- Each motion entry requires `id`, `station`, `event`, `component`, explicit
+  `units` (`g`, `m/s^2`, `cm/s^2`), `format` (`peer-at2`, `opensees-at2`, or
+  `inline`), and explicit `scaling` (`factor`, `pga_g`, or `psa_g` via
+  `GroundMotionRecord::linear_response_spectrum`). Declared `blake3` checksums
+  are verified fail-closed via `fs-blake3`.
+- `AdmittedGroundMotion::scaled_acceleration_m_s2(dt_substeps)` supports exact
+  piecewise-linear timestep subdivision (`dt / k`) for temporal convergence
+  studies without altering the underlying recorded waveform.
+- `SequentialExceedanceTracker` wraps `fs_eproc::GaussianMixtureCs` and tracks
+  solver-refused motions (`refused`) openly rather than dropping them, counting
+  refusals conservatively in the sequential exceedance upper bound.

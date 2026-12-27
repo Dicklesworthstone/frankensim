@@ -499,6 +499,38 @@ fn amg_grid_independence_and_complexity() {
     );
 }
 
+/// In three dimensions a smoothed coarse operator couples many more
+/// neighbours. With one strength threshold for every level, the 24^3 grid
+/// kept 3.4 times the matrix's entries and the 16^3 grid stopped at 514
+/// unknowns, which every cycle then solved again.
+#[test]
+fn amg_keeps_coarsening_in_three_dimensions() {
+    for g in [16usize, 24] {
+        let n = g * g * g;
+        let mut coo = Coo::new(n, n);
+        for u in 0..n {
+            coo.push(u, u, 6.0);
+            for (stride, position) in [(1, u % g), (g, u / g % g), (g * g, u / (g * g))] {
+                if position + 1 < g {
+                    coo.push(u, u + stride, -1.0);
+                    coo.push(u + stride, u, -1.0);
+                }
+            }
+        }
+        let a = coo.assemble();
+        let amg = SaAmg::new(&a, 0.08, 3);
+        assert!(
+            amg.operator_complexity() < 2.0 && *amg.level_sizes.last().unwrap() <= 64,
+            "g={g} levels={:?} complexity={}",
+            amg.level_sizes,
+            amg.operator_complexity()
+        );
+        let mut x = vec![0.0; n];
+        let rep = pcg(&a, &rhs(n), &mut x, &amg, 1e-10, 200);
+        assert!(rep.converged && rep.iters <= 25, "g={g}: {rep:?}");
+    }
+}
+
 #[test]
 fn amg_survives_anisotropy() {
     // ε = 1e-3: strength-based aggregation must follow the strong (y)

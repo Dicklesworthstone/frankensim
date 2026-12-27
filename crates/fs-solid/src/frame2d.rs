@@ -54,6 +54,10 @@ use fs_material::section::ConcentricElasticSection;
 /// Physical-time permanent creep on the original fiber-section frame solver.
 pub mod creep;
 
+/// Executable `fs-ports::Component` v1 adapter for planar elastic/dynamic frames and trusses.
+#[cfg(feature = "component")]
+pub mod component;
+
 /// Strain-life observation on accepted native static and inertial fiber states.
 pub mod fatigue;
 

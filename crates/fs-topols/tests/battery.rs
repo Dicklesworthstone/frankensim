@@ -347,7 +347,7 @@ fn try_cantilever_solution(
             ),
         }
     })?;
-    let material = IsotropicElastic::new(1.0, 0.3, 1.0).map_err(|error| {
+    let material = IsotropicElastic::new(OptimizeSettings::default().youngs, 0.3, 1.0).map_err(|error| {
         CutFemError::InvalidElasticityInput {
             what: format!("cantilever material card was refused: {error}"),
         }
@@ -514,7 +514,7 @@ fn tls_005_sensitivity_numerical_gates() {
     let j0 = cantilever_compliance(&grid, &phi, 1.0, 0.12);
     // Gate A: topological derivative vs a real punched hole.
     let probe = [0.5, 0.5];
-    let (lambda, mu) = IsotropicElastic::new(1.0, 0.3, 1.0)
+    let (lambda, mu) = IsotropicElastic::new(OptimizeSettings::default().youngs, 0.3, 1.0)
         .expect("valid sensitivity fixture material")
         .lame();
     // Strain at the probe from a fresh solve (reuse the optimizer's
