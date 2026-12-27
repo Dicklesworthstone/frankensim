@@ -498,7 +498,7 @@
             <div class="preset-list">
               <button data-preset="chronometer" class="preset-btn active" type="button" aria-pressed="true">
                 <span class="preset-top"><b>Pristine chronometer</b><span class="tag" data-tone="ok">Nominal</span></span>
-                <span class="preset-desc">20 °C, ~280° amplitude, rate within COSC limits: the reference state.</span>
+                <span class="preset-desc">20 °C, nothing disturbed: about 315° of amplitude. The rate swings by some 7 s/d as the tourbillon turns the balance through gravity; over a full turn it averages within the chronometer limits.</span>
               </button>
               <button data-preset="thermal-drift" class="preset-btn" type="button" aria-pressed="false">
                 <span class="preset-top"><b>Thermal rate drift</b><span class="tag" data-tone="torch">Thermoelastic</span></span>
@@ -507,7 +507,7 @@
               </button>
               <button data-preset="melt-gold" class="preset-btn" type="button" aria-pressed="false">
                 <span class="preset-top"><b>Melt the 18k case</b><span class="tag" data-tone="torch">Phase change</span></span>
-                <span class="preset-desc">A full flame soaks the whole watch; after about a minute the 6h band slumps and gold drips away.</span>
+                <span class="preset-desc">A full flame soaks the whole watch; after about a minute the 6h band melts and slumps. Leave the flame on and the watch stops with its mainspring still wound: the heat has taken the spring's temper.</span>
                 <span class="preset-ff mono">fast-forward 75 s</span>
               </button>
               <button data-preset="melt-then-ln2" class="preset-btn" type="button" aria-pressed="false">
@@ -517,7 +517,7 @@
               </button>
               <button data-preset="cryo-freeze" class="preset-btn" type="button" aria-pressed="false">
                 <span class="preset-top"><b>Cryogenic seizure</b><span class="tag" data-tone="cryo">Cryogenic</span></span>
-                <span class="preset-desc">LN₂ pools over the dial-up tourbillon; the pivot oil congeals near 190 K and the balance seizes.</span>
+                <span class="preset-desc">LN₂ pools over the dial-up tourbillon; the pivot oil congeals and the balance seizes near 200 K.</span>
                 <span class="preset-ff mono">fast-forward 50 s</span>
               </button>
               <button data-preset="oil-flood" class="preset-btn" type="button" aria-pressed="false">
@@ -555,7 +555,7 @@
               </button>
               <button data-preset="shatter-sapphire" class="preset-btn" type="button" aria-pressed="false">
                 <span class="preset-top"><b>Shatter sapphire crystal</b><span class="tag" data-tone="cryo">Thermal shock</span></span>
-                <span class="preset-desc">Close the exhibition sapphire crystal, heat the movement hot, then quench with 77 K LN₂ so Hasselman stress exceeds 400 MPa and fractures the corundum.</span>
+                <span class="preset-desc">Close the sapphire crystal and aim a full flame at it. One spot runs far ahead of the rest, and within seconds the thermal stress passes sapphire's 400 MPa and cracks it. The nitrogen that follows cools the watch; the crystal is already gone.</span>
                 <span class="preset-ff mono">fast-forward 32 s</span>
               </button>
             </div>
@@ -614,8 +614,8 @@
               <div class="card-head"><h3>Chronometry</h3></div>
               <dl class="kv">
                 <div><dt>Thermal sensitivity</dt><dd id="chr-sens" class="mono">—</dd></div>
-                <div><dt>Rate interval</dt><dd id="chr-interval" class="mono">—</dd></div>
-                <div><dt>COSC E value</dt><dd id="chr-cosc" class="mono">—</dd></div>
+                <div><dt title="Straight line through the last 60 beats, with twice its standard error. It swings once per turn of the cage.">Rate, last 12 s</dt><dd id="chr-interval" class="mono">—</dd></div>
+                <div><dt title="Mean over one full turn of the tourbillon cage. Chronometer limits for the mean daily rate: −4 to +6 s/d.">Rate, one cage turn</dt><dd id="chr-turn" class="mono">—</dd></div>
                 <div><dt>Balance air drag</dt><dd id="chr-drag" class="mono">—</dd></div>
               </dl>
             </div>

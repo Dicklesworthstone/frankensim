@@ -35,7 +35,7 @@ shattered sapphire crystal, warped balance wheel & drooping hairspring, and 3D P
 cd apps/pocket-watch
 npm run wasm            # Rebuilds the legacy Rust -> WASM engine (engine-watch)
 npm run wasm:assembly   # Builds generic fs-runtime-wasm + stages pocket_watch_escapement.fsim & 3 packs into public/assembly/
-npm test                # Runs the legacy engine-watch Node WASM tests
+npm test                # Runs the engine-watch Node WASM tests, and holds the page's experiment texts against that engine
 npm run test:assembly   # Runs the generic fs-runtime-wasm Node tests (zero engine-watch code)
 npm run build           # Typechecks (tsc --noEmit) and builds the production Vite bundle
 npm run dev             # Launches the interactive 3D lab (?engine=assembly runs the core .fsim kernel)
@@ -47,6 +47,16 @@ In `?engine=assembly` the timegrapher and scene use the balance angle (`turn`)
 and angular velocity (`spin`, rad/s) from the same solver step, including the
 initial state. If an older staged assembly lacks `spin`, restage the assembly
 assets with `npm run wasm:assembly`.
+
+The rate of the untouched watch swings by about 7 s/day either way, once per turn of the tourbillon
+cage, because the balance is a little out of poise and the cage turns it through gravity. Over a full
+turn the swing averages out. The status pill therefore judges the mean over the last cage turn
+(60 s), which the timegrapher takes from the beats at its two ends. The engine's `cosc_e_value()`
+reads the rate over 12 s and counts each swing against the watch, so the page does not show it.
+
+The sapphire law takes the temperature spread of the whole movement for the crystal's own, and its
+boiling term holds two fitted numbers (120 W and 0.45). In the page's experiments the flame alone
+sets the crack; the nitrogen adds nothing.
 
 The table uses three classes:
 - **core solve**: a FrankenSim crate advances, composes, or solves the subsystem.

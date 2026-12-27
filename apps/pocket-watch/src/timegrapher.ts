@@ -10,13 +10,19 @@
 // squares fit dev = a + b t + c s (s = -1/2 tick, +1/2 tock) gives rate = -86400 b and
 // beat error = |c|, exactly how an acoustic timegrapher reads a movement.
 
-import { WATCH_NODES_METADATA, type WatchSnapshot } from "./snapshotLayout";
+import { WATCH_NODES_METADATA, type WatchSnapshot } from "./snapshotLayout.ts";
 
 export const NOMINAL_BEAT_S = 0.2;
 const WINDOW_S = 30;
 const MAX_POINTS = 360;
 const BOUNCE_GATE_S = 0.06;
 const GAP_RESET_S = 1.6;
+/** One turn of the tourbillon cage. The balance is a little out of poise, so the rate swings once per turn. */
+export const CAGE_TURN_S = 60;
+/** Beats averaged at either end of the turn: five ticks and five tocks, so the beat error cancels. */
+const TURN_BLOCK = 10;
+/** A momentary rate further out than this is no swing of the cage: twice the 7.8 s/day of the untouched watch. */
+export const CAGE_SWING_S_DAY = 15;
 
 export type BeatSource = "impacts" | "crossings" | "readout";
 
@@ -30,6 +36,8 @@ interface BeatPoint {
 export interface TimegrapherReadings {
   readonly source: BeatSource;
   readonly rateSDay: number | null;
+  /** Mean rate over the last full turn of the cage; null until the watch has run for one. */
+  readonly turnMeanSDay: number | null;
   readonly beatErrorMs: number | null;
   readonly beats: number;
   readonly spanS: number;
@@ -208,6 +216,31 @@ export class HorologicalTimegrapher {
     this.fit = { a: solve(0), b: solve(1), c: solve(2), tMean };
   }
 
+  /**
+   * The rate over one whole turn of the cage, from the beats at its two ends. Gravity pulls on the
+   * out-of-poise balance from every side in that time, so the swing of the momentary rate drops out.
+   */
+  private turnMean(): number | null {
+    const block = (from: number): { t: number; d: number } => {
+      let t = 0;
+      let d = 0;
+      for (let i = from; i < from + TURN_BLOCK; i++) {
+        t += this.points[i]!.t;
+        d += this.points[i]!.devS;
+      }
+      return { t: t / TURN_BLOCK, d: d / TURN_BLOCK };
+    };
+    const last = this.points.length - TURN_BLOCK;
+    if (last < TURN_BLOCK) return null;
+    const end = block(last);
+    for (let i = last - TURN_BLOCK; i >= 0; i--) {
+      if (end.t - this.points[i + TURN_BLOCK - 1]!.t < CAGE_TURN_S - 2) continue;
+      const start = block(i);
+      if (end.t - start.t >= CAGE_TURN_S) return (-(end.d - start.d) / (end.t - start.t)) * 86_400;
+    }
+    return null;
+  }
+
   public readings(labT: number): TimegrapherReadings {
     if (this.fitDirty) this.solveFit();
     const pts = this.windowPoints();
@@ -217,6 +250,7 @@ export class HorologicalTimegrapher {
       return {
         source: this.points.length ? this.sourceKind : "readout",
         rateSDay: null,
+        turnMeanSDay: null,
         beatErrorMs: null,
         beats: pts.length,
         spanS: span,
@@ -226,6 +260,7 @@ export class HorologicalTimegrapher {
     return {
       source: this.sourceKind,
       rateSDay: -this.fit.b * 86_400,
+      turnMeanSDay: this.turnMean(),
       beatErrorMs: Math.abs(this.fit.c) * 1000,
       beats: pts.length,
       spanS: span,
@@ -391,6 +426,67 @@ export class HorologicalTimegrapher {
     else note = "waiting for beats…";
     ctx.fillText(note, padL, H - 5);
   }
+}
+
+export interface StatusText {
+  readonly detail: string;
+  /** One or two words for the compact pill. */
+  readonly short: string;
+  readonly title: string;
+  readonly tone: "ok" | "warn" | "danger";
+}
+
+const signedRate = (v: number): string => `${v < 0 ? "−" : "+"}${Math.abs(v).toFixed(1)} s/day`;
+
+/**
+ * What a running watch's rate is worth. The engine compares a rate read from the last 12 s with the
+ * chronometer limits; that rate swings with the cage, so the untouched watch leaves the limits and
+ * comes back once a minute. The limits are for the mean, so the mean over a full turn is judged.
+ */
+export function runningStatus(amplitudeDeg: number, rateSDay: number | null, turnMeanSDay: number | null): StatusText {
+  if (rateSDay === null) {
+    return { detail: "Measuring the rate", short: "Measuring", title: "Running. The rate shows after the first dozen beats.", tone: "ok" };
+  }
+  if (amplitudeDeg < 180 || Math.abs(rateSDay) > CAGE_SWING_S_DAY) {
+    return {
+      detail: "Multiphysics perturbed",
+      short: "Perturbed",
+      title: `Running, but disturbed: ${amplitudeDeg.toFixed(0)}° of amplitude, ${signedRate(rateSDay)}. The untouched watch keeps about 315° and stays within ${CAGE_SWING_S_DAY} s/day at every moment.`,
+      tone: "warn",
+    };
+  }
+  if (turnMeanSDay === null) {
+    return {
+      detail: "Timing one turn of the cage",
+      short: "Timing",
+      title:
+        "Running. The rate swings by several seconds a day as the tourbillon cage turns the balance through gravity. The mean over one full turn, 60 s, is what counts.",
+      tone: "ok",
+    };
+  }
+  const mean = `Mean rate over the last turn of the tourbillon cage: ${signedRate(turnMeanSDay)}. The limits for a chronometer's mean daily rate are −4 and +6 s/day.`;
+  return turnMeanSDay >= -4 && turnMeanSDay <= 6
+    ? {
+        detail: "Within chronometer limits",
+        short: "In limits",
+        title: `${mean} The momentary rate swings around the mean as the cage turns. This is a reading of one minute, not a certificate.`,
+        tone: "ok",
+      }
+    : { detail: "Outside chronometer limits", short: "Off limits", title: mean, tone: "warn" };
+}
+
+/**
+ * The engine calls a stop it cannot explain "mainspring unwound". A sound spring drives the watch down
+ * to about 23% of its wind; one that is wound further and has no reserve has lost its temper instead.
+ */
+export function annealedSpring(windFraction: number, reserveH: number, torqueNm: number): StatusText | null {
+  if (windFraction < 0.25 || reserveH > 0) return null;
+  return {
+    detail: "Mainspring lost its temper",
+    short: "Spring soft",
+    title: `The mainspring is still ${Math.round(windFraction * 100)}% wound, but the heat has taken its temper: hardened steel held above about 700 K relaxes, and only ${(torqueNm * 1000).toFixed(1)} mN·m of torque is left. Winding does not bring it back; press Reset.`,
+    tone: "danger",
+  };
 }
 
 type CellState = "hot" | "warm" | "cold" | "nominal" | "muted" | "molten" | "frozen" | "gold" | "ice";

@@ -12,7 +12,7 @@ import {
 } from "./assemblyWatchAdapter.mjs";
 import { decodeWatchSnapshot, formatHorologicalTime, type WatchSnapshot } from "./snapshotLayout";
 import { VirtualMicrophoneAudio } from "./audioEngine";
-import { HorologicalTimegrapher, renderNodeLedgerTable } from "./timegrapher";
+import { annealedSpring, HorologicalTimegrapher, renderNodeLedgerTable, runningStatus } from "./timegrapher";
 import {
   PocketWatchScene,
   type ActiveToolMode,
@@ -327,7 +327,7 @@ async function boot(): Promise<void> {
   const contactEls = $$<HTMLElement>(".contact[data-bit]");
   const chrSens = $("#chr-sens");
   const chrInterval = $("#chr-interval");
-  const chrCosc = $("#chr-cosc");
+  const chrTurn = $("#chr-turn");
   const chrDrag = $("#chr-drag");
 
   const ledgerCard = $("#ledger-card");
@@ -1478,7 +1478,7 @@ async function boot(): Promise<void> {
       }
 
       case "cryo-freeze":
-        // Dial-up so the LN₂ pools over the balance; the oil congeals near 190 K and seizes it.
+        // Dial-up so the LN₂ pools over the balance; the oil congeals and seizes it near 200 K.
         resetWatchAll();
         setPose([0, 0, -1], "1.0 g · dial up");
         ln2PosMm = [0.0, -11.0, 3.0];
@@ -1496,7 +1496,12 @@ async function boot(): Promise<void> {
         setRange(sliderOilRate, oilRate);
         syncToolsToSim();
         applyCameraPreset("tourbillon");
-        startFastForward("Flooding the hairspring", [{ steps: ffSteps(7), dt: FF_DT }]);
+        // Then take the dropper away: left on, it would go on filling a watch that is full.
+        startFastForward("Flooding the hairspring", [{ steps: ffSteps(7), dt: FF_DT }], () => {
+          oilRate = 0.0;
+          setRange(sliderOilRate, 0);
+          syncToolsToSim();
+        });
         break;
 
       case "magnet-attack":
@@ -1812,34 +1817,48 @@ async function boot(): Promise<void> {
       : rate === null
         ? "— s/d"
         : `${signed(rate, Math.abs(rate) >= 100 ? 0 : 1)}${Math.abs(rate) >= 10_000 ? "" : " s/d"}`;
+    const amp = snap.balanceAmplitudeDeg;
+    // In .fsim mode the scene's cage is a display only: no poise error turns with it.
+    const running = snap.statusCode <= 1 && !assemblySim ? runningStatus(amp, rate, tg.turnMeanSDay) : null;
     setText(hudRateSDay, rateStr);
     setAttr(
       hudRateSDay,
       "data-tone",
-      stopped ? "bad" : rate === null ? "" : rate >= -4 && rate <= 6 ? "ok" : Math.abs(rate) < 60 ? "warn" : "bad",
+      stopped
+        ? "bad"
+        : rate === null
+          ? ""
+          : (rate >= -4 && rate <= 6) || running?.tone === "ok"
+            ? "ok"
+            : Math.abs(rate) < 60
+              ? "warn"
+              : "bad",
     );
-    const amp = snap.balanceAmplitudeDeg;
-    setText(hudAmp, `${amp.toFixed(0)}°`);
+    // At rest the engine's figure is the angle the balance stands at, not a swing.
+    const ampStr = stopped ? "—" : `${amp.toFixed(0)}°`;
+    setText(hudAmp, ampStr);
     setAttr(
       hudAmp,
       "data-tone",
-      assemblySim
-        ? amp >= 75 && amp <= 115
-          ? "ok"
-          : amp >= 45
-            ? "warn"
-            : "bad"
-        : amp >= 220 && amp <= 320
-          ? "ok"
-          : amp >= 150
-            ? "warn"
-            : "bad",
+      stopped
+        ? "bad"
+        : assemblySim
+          ? amp >= 75 && amp <= 115
+            ? "ok"
+            : amp >= 45
+              ? "warn"
+              : "bad"
+          : amp >= 220 && amp <= 320
+            ? "ok"
+            : amp >= 150
+              ? "warn"
+              : "bad",
     );
     const beatStr = stopped ? "—" : `${beatErr.toFixed(1)} ms`;
     setText(hudBeatError, beatStr);
     setAttr(hudBeatError, "data-tone", stopped ? "bad" : beatErr < 0.6 ? "ok" : beatErr < 1.5 ? "warn" : "bad");
     setText(tgRate, rateStr);
-    setText(tgAmp, `${amp.toFixed(0)}°`);
+    setText(tgAmp, ampStr);
     setText(tgBeatErr, beatStr);
     setText(
       tgSource,
@@ -1857,24 +1876,27 @@ async function boot(): Promise<void> {
       short = "Overbanked";
       title = `${label}. The field is gone, but it dragged the lever across its banking; the guard pin now rides the safety roller and holds it there. A watchmaker would have to open the case: press Reset.`;
     }
-    // The engine gives this label while it has no rate yet, and then for a rate read from a few beats. A chronometer
-    // certificate takes days of tests, so the page says what is known.
-    if (!simPaused && label === "RUNNING — CHRONOMETER CERTIFIED") {
-      [detail, short, title] =
-        rate === null
-          ? ["Measuring the rate", "Measuring", "Running. The rate shows after the first dozen beats."]
-          : [
-              "Within chronometer limits",
-              "In limits",
-              "Running with a rate between −4 and +6 s/day, the limits for a chronometer's mean daily rate, and at least 180° of amplitude. This is a reading of a few beats, not a certificate.",
-            ];
-    }
+    const annealed =
+      label === "STOPPED — MAINSPRING UNWOUND" && lastEsc
+        ? annealedSpring(snap.mainspringWind, lastEsc[13] ?? 1, snap.mainspringTorqueNm)
+        : null;
+    const status = simPaused ? null : (running ?? annealed);
+    if (status) ({ detail, short, title } = status);
     setText(statusHead, head);
     setText(statusDetail, detail);
     setText(statusShort, short);
     hudStatusPill.title = title;
     const cls =
-      "status-pill " + (simPaused ? "status-warn" : snap.statusCode === 0 ? "status-ok" : snap.statusCode === 1 ? "status-warn" : "status-danger");
+      "status-pill " +
+      (simPaused
+        ? "status-warn"
+        : status
+          ? `status-${status.tone}`
+          : snap.statusCode === 0
+            ? "status-ok"
+            : snap.statusCode === 1
+              ? "status-warn"
+              : "status-danger");
     if (hudStatusPill.className !== cls) hudStatusPill.className = cls;
 
     const reserveH = lastEsc ? (lastEsc[13] ?? snap.mainspringWind * 42) : snap.mainspringWind * 42;
@@ -1894,7 +1916,7 @@ async function boot(): Promise<void> {
         ? `${(snap.mainspringTorqueNm * 1e6).toFixed(1)} µN·m`
         : `${(snap.mainspringTorqueNm * 1000).toFixed(2)} mN·m`,
     );
-    setText(hudBalanceAmp, `${amp.toFixed(1)}°`);
+    setText(hudBalanceAmp, stopped ? "at rest" : `${amp.toFixed(1)}°`);
     setText(hudPivotClearance, `${snap.minPivotClearanceUm.toFixed(2)} µm`);
     setText(hudTotalBeats, Math.floor(snap.totalBeats).toLocaleString("en-US"));
 
@@ -1968,7 +1990,8 @@ async function boot(): Promise<void> {
           const warpPct = Math.round(Math.max(lastDamageArc[1] ?? 0, lastDamageArc[5] ?? 0) * 100);
           const cokePct = Math.round((lastDamageArc[3] ?? 0) * 100);
           const weldUnm = lastDamageArc[13] ?? 0;
-          setText(dmgCrackWarp, `${crackPct}% · ${warpPct}%`);
+          // The engine's heat map knows no open case: without the crystals there is nothing to crack.
+          setText(dmgCrackWarp, `${chkOpenCase.checked ? "no crystal" : `${crackPct}%`} · ${warpPct}%`);
           setText(dmgCokeWeld, `${cokePct}% · ${weldUnm.toFixed(2)} µN·m`);
         }
       }
@@ -1980,8 +2003,9 @@ async function boot(): Promise<void> {
       const lo = sim.rate_interval_lo_s_day();
       const hi = sim.rate_interval_hi_s_day();
       const dg = Math.max(Math.abs(lo), Math.abs(hi)) >= 100 ? 0 : 1;
-      setText(chrInterval, `${signed(lo, dg)} … ${signed(hi, dg)} s/d`);
-      setText(chrCosc, sim.cosc_e_value().toFixed(2));
+      const beats = timegrapher.readings(snap.labTimeS);
+      setText(chrInterval, beats.stopped ? "stopped" : `${signed(lo, dg)} … ${signed(hi, dg)} s/d`);
+      setText(chrTurn, beats.stopped ? "stopped" : beats.turnMeanSDay === null ? "after 60 s" : `${signed(beats.turnMeanSDay, 1)} s/d`);
       setText(chrDrag, `${sim.balance_aero_drag_s_inv().toExponential(2)} s⁻¹`);
       if (lastEsc) {
         const v = lastEsc;

@@ -11,7 +11,7 @@
     "deploy:cf": "npm run build:cf && npx wrangler deploy --config cloudflare/wrangler.jsonc",
     "preview": "vite preview",
     "lint": "tsc --noEmit",
-    "test": "node --test test/watchEngine.test.mjs",
+    "test": "node --test test/watchEngine.test.mjs test/experiments.test.mjs",
     "test:assembly": "node --test test/pocketWatchAssembly.test.mjs",
     "wasm:assembly": "bash tools/build-runtime-wasm.sh web",
     "wasm:assembly:node": "bash tools/build-runtime-wasm.sh nodejs",
