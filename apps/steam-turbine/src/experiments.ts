@@ -21,15 +21,19 @@ export interface ExperimentSpec {
   apply: (sim: SteamTurbineSim) => void;
 }
 
+/** Live steam for a cold start. On rated steam (110 bar, 525 °C) the governor holds the run-up,
+ * because the cold rotor's surface would be overstressed; cooler steam lets it through. */
+export const COLD_START_STEAM = { bar: 40, celsius: 340 };
+
 export const EXPERIMENTS: ExperimentSpec[] = [
   {
     id: "nominal",
     title: "Nominal 50 MW CHP Design Point",
     tag: "DESIGN",
     summary:
-      "110 bar / 525 °C live steam synchronized at 3,000 rpm with 12-bar CHP process extraction and 7.5 kPa vacuum condensing.",
+      "110 bar / 525 °C live steam synchronized at 3,000 rpm with 12-bar CHP process extraction, condensing at about 8.6 kPa.",
     whatToWatch:
-      "Observe ~49 MW output, ~41% CHP utilization vs ~28% electric efficiency (rising >53% in CHP Swing), ~93% LP exhaust dryness, and exact fs-system::Ledger energy closure.",
+      "The engine settles at about 51 MW output, 42% CHP utilization (53% in CHP Swing) against 29.5% electric efficiency, and 91% dryness at the LP exhaust, with the energy ledger closed at every step.",
     camera: "overview",
     cutaway: "half",
     shader: "pbr",
@@ -45,7 +49,7 @@ export const EXPERIMENTS: ExperimentSpec[] = [
     summary:
       "Opens the 11 kV synchronous generator tie breaker at full 50 MW load, unloading 160 kN·m of electromagnetic braking torque instantaneously.",
     whatToWatch:
-      "Watch shaft speed surge past 3,060 rpm as the 4% droop + fs-control SpeedController slams the HP control valve shut to catch the rotor.",
+      "Watch shaft speed surge to about 3,140 rpm, below the 3,300 rpm overspeed trip, while the 4% droop + fs-control SpeedController slams the HP control valve shut. Friction and windage then bring it slowly back.",
     camera: "hp_valves",
     cutaway: "half",
     shader: "pbr",
@@ -62,7 +66,7 @@ export const EXPERIMENTS: ExperimentSpec[] = [
     summary:
       "Injects 18% non-condensable air into the vacuum condenser shell, blanketing the 3,600 tube bundle via fs-multiphase CondensationModelV1.",
     whatToWatch:
-      "Shell-side condensation HTC collapses, condenser pressure climbs from ~7.5 kPa toward >25 kPa, Mollier end-point lifts, and MW output falls.",
+      "The shell-side condensation HTC falls by half, condenser pressure climbs from about 8.6 to 13 kPa, the Mollier end-point lifts, and output falls by about 1 MW.",
     camera: "exhaust",
     cutaway: "half",
     shader: "pbr",
@@ -79,7 +83,7 @@ export const EXPERIMENTS: ExperimentSpec[] = [
     summary:
       "Degrades tilting-pad bearing preload & oil supply pressure while adding 75,000 g·mm blade fouling unbalance on the 8-DOF gyroscopic rotor.",
     whatToWatch:
-      "8-DOF fs-mbd spectral abscissa max Re(λ) climbs past zero into Hopf oil-whip instability, the whirl orbit blooms with 0.46× sub-synchronous motion, and audio develops a ~23 Hz growl.",
+      "The 8-DOF fs-mbd spectral abscissa max Re(λ) jumps past zero and the vibration trip fires within a second. The breaker stays closed, so the grid holds the shaft at 3,000 rpm: over the next ten seconds the whirl settles at about half running speed, and the audio growls at about 25 Hz.",
     camera: "seals",
     cutaway: "half",
     shader: "pbr",
@@ -94,18 +98,20 @@ export const EXPERIMENTS: ExperimentSpec[] = [
   },
   {
     id: "cold_start",
-    title: "Cold Start Roll-Up Through 1st Critical Speed",
+    title: "Cold Start Roll-Up on Cooler Steam",
     tag: "THERMOMECH",
     summary:
-      "Starts cold (45 °C metal, 143 rpm turning roll, breaker open) and accelerates smoothly across the ~1,800 rpm first lateral critical speed.",
+      "Starts from the turning gear with the breaker open and about 40 °C metal, on 40 bar / 340 °C steam: rated steam would overstress the cold rotor.",
     whatToWatch:
-      "Switch to IR Thermal Map and Campbell tab: watch the thinner CrMoV rotor heat faster than the thick cast HP casing, building positive differential axial expansion.",
+      "The governor slows the run-up as the rotor's thermal stress grows: a few hundred rpm per minute, so 3,000 rpm takes more than ten minutes (the fast-forward buttons help). The Campbell tab puts the first critical speed at about 3,200 rpm, above running speed, and the rotor warms and expands ahead of the thick cast HP casing.",
     camera: "overview",
     cutaway: "half",
     shader: "temp",
     rightTab: "rotor",
     apply: (sim) => {
       sim.reset(true);
+      sim.set_live_steam_bar(COLD_START_STEAM.bar);
+      sim.set_live_steam_temp_c(COLD_START_STEAM.celsius);
       sim.set_load_setpoint(0.28);
       sim.set_rotor_unbalance_g_mm(18_000);
       sim.refresh_campbell();
@@ -118,7 +124,7 @@ export const EXPERIMENTS: ExperimentSpec[] = [
     summary:
       "Drops boiler superheat temperature from 525 °C down to 365 °C at 125 bar so expansion dives deep into the IAPWS-IF97 Region 4 wet dome.",
     whatToWatch:
-      "LP last-stage dryness falls below 84%, Baumann moisture penalty cuts IP/LP efficiency, dense wet-mist particles fill the blue exhaust diffuser, and crackle hiss rises.",
+      "LP last-stage dryness falls from 91% to about 81.5%, the Baumann moisture penalty cuts IP/LP efficiency from 79% to 73%, dense wet-mist particles fill the blue exhaust diffuser, and crackle hiss rises.",
     camera: "lp_stage",
     cutaway: "half",
     shader: "wetcreep",
@@ -157,7 +163,7 @@ export const EXPERIMENTS: ExperimentSpec[] = [
     summary:
       "Opens the 12-bar controlled extraction valve to 90% at 102% admission to supply maximum district/process steam while maintaining 50 Hz sync.",
     whatToWatch:
-      "Extraction flow rises sharply, LP condensing duty drops, and overall CHP combined thermal+electric utilization climbs sharply.",
+      "Extraction flow rises from 7.6 to 17.5 kg/s, condensing duty drops from 100 to 91 MW, and combined heat and power utilization climbs from 42% to 53%.",
     camera: "overview",
     cutaway: "half",
     shader: "pbr",
@@ -175,7 +181,7 @@ export const EXPERIMENTS: ExperimentSpec[] = [
     summary:
       "Starves lube oil pressure/cooler flow to 24% with warm cooling water so thin-film viscous shear heats the Babbitt journal bearings past 110 °C.",
     whatToWatch:
-      "Watch oil film thickness h_min collapse, Babbitt temperature climb in IR mode, and fs-control::ThermalDeratingPolicy progressively derate and trip the unit.",
+      "Watch the oil film thin from 145 to about 30 µm and the Babbitt temperature climb past the 110 °C alarm after about 20 s. fs-control::ThermalDeratingPolicy cuts the output to about half within 40 s and to nothing within about seven minutes, yet the bearing still creeps up to its 120 °C trip.",
     camera: "exhaust",
     cutaway: "half",
     shader: "temp",

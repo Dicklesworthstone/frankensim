@@ -44,6 +44,7 @@ function makeHarness(initialNowMs = 1000) {
     },
   });
   return {
+    sim,
     ctrl,
     posted,
     timers,
@@ -221,6 +222,91 @@ test("overload budget cap drops unserviceable debt rather than spiraling", () =>
     assert.ok(calls > 0);
   } finally {
     ctrl.dispose();
+  }
+});
+
+/** Run `seconds` of fast-forward to its end; the harness clock stands still, so one slice covers it. */
+function fastForward(h, seconds) {
+  const from = h.posted.length;
+  h.ctrl.handleMessage({ type: "fastForward", seconds });
+  while (h.timers.size > 0) h.runNextTimer();
+  return h.posted.slice(from).map((p) => p.reply);
+}
+
+test("the oil whip experiment runs past the step the engine refuses whole", () => {
+  const h = makeHarness(0);
+  try {
+    h.ctrl.emitReady();
+    h.ctrl.handleMessage({ type: "setRunning", running: false });
+    h.ctrl.handleMessage({ type: "applyExperiment", experimentId: "oil_whip", epoch: 1, label: "oil whip" });
+    // The tripped unit's steam chest holds a few grams, and at 12.68 s the shipped engine's mass
+    // audit refuses a 20 ms step of it.
+    const replies = fastForward(h, 16);
+    const refusals = replies.filter((r) => r.type === "engineError").map((r) => r.message);
+    assert.deepEqual(refusals, [], "the page would stop");
+    const last = decodeSnapshot(latestSnapshotSlice(replies[replies.length - 1]));
+    assert.ok(Math.abs(last.timeS - 16) < 0.03, `engine clock ${last.timeS} s after 16 s`);
+    assert.equal(replies.reduce((n, r) => n + r.stepCount, 0), 800);
+  } finally {
+    h.ctrl.dispose();
+  }
+});
+
+test("a refused step is taken in halves, over the same 20 ms, and logged", () => {
+  const h = makeHarness(0);
+  try {
+    h.ctrl.emitReady();
+    h.ctrl.handleMessage({ type: "setRunning", running: false });
+    const start = h.sim.snapshot()[0];
+    const step = h.sim.step.bind(h.sim);
+    const asked = [];
+    // Refuse the whole second step and the first half of it.
+    h.sim.step = (dt) => {
+      asked.push(dt);
+      return asked.length === 2 || asked.length === 3 ? false : step(dt);
+    };
+    const [frame] = fastForward(h, 3 * FIXED_DT_S);
+    assert.equal(frame.type, "frame");
+    assert.equal(frame.stepCount, 3);
+    assert.deepEqual(asked, [0.02, 0.02, 0.01, 0.005, 0.005, 0.01, 0.02]);
+    const snaps = [0, 1, 2].map((i) =>
+      decodeSnapshot(frame.snapshots.subarray(i * frame.snapshotLen, (i + 1) * frame.snapshotLen)),
+    );
+    snaps.forEach((s, i) => assert.ok(Math.abs(s.timeS - start - (i + 1) * FIXED_DT_S) < 1e-9));
+    assert.deepEqual(frame.retakenSteps, [{ timeS: snaps[1].timeS, pieces: 3 }]);
+    const log = new EventLog();
+    log.restart("boot", snaps[0]);
+    log.observe(snaps[1]);
+    log.retaken(frame.retakenSteps[0].pieces);
+    const event = log.events[log.events.length - 1];
+    assert.equal(event.t, snaps[1].timeS);
+    assert.match(event.text, /refused a 20 ms step whole; taken in 3 shorter/);
+    // The next frame does not report it again.
+    assert.deepEqual(fastForward(h, FIXED_DT_S)[0].retakenSteps, []);
+  } finally {
+    h.ctrl.dispose();
+  }
+});
+
+test("a step refused down to the smallest piece still stops the page at the last accepted state", () => {
+  const h = makeHarness(0);
+  try {
+    h.ctrl.emitReady();
+    const before = h.sim.state_digest_hex();
+    const asked = [];
+    h.sim.step = (dt) => {
+      asked.push(dt);
+      return false;
+    };
+    const replies = fastForward(h, FIXED_DT_S);
+    const error = replies[replies.length - 1];
+    assert.equal(error.type, "engineError");
+    assert.deepEqual(asked, [0.02, 0.01, 0.005, 0.0025, 0.00125]);
+    assert.equal(error.frame.stepCount, 0);
+    assert.equal(error.frame.stateDigest, before);
+    assert.equal(h.timers.size, 0, "a stopped page schedules nothing");
+  } finally {
+    h.ctrl.dispose();
   }
 });
 

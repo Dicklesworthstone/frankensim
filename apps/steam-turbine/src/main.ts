@@ -44,7 +44,7 @@ import {
   drawStageProfileChart,
   type StageChartMode,
 } from "./metrology";
-import { EXPERIMENTS, type CameraPreset, type CutawayMode, type ShaderMode } from "./experiments";
+import { COLD_START_STEAM, EXPERIMENTS, type CameraPreset, type CutawayMode, type ShaderMode } from "./experiments";
 import { FIELD_MODE_SPECS } from "./turbineShaders";
 import {
   DEFAULT_LANES,
@@ -219,6 +219,8 @@ async function boot(): Promise<void> {
         const s = decodeSnapshot(slice);
         trendRec.record(s);
         eventLog.observe(s);
+        const retaken = frame.retakenSteps.find((r) => r.timeS === s.timeS);
+        if (retaken) eventLog.retaken(retaken.pieces);
         lastDecoded = s;
       }
       latestSnap = lastDecoded;
@@ -746,15 +748,19 @@ async function boot(): Promise<void> {
     resetControlSlidersToNominal();
     ctlLoad.set(20);
     ctlExt.set(0);
+    ctlPBoiler.set(COLD_START_STEAM.bar);
+    ctlTBoiler.set(COLD_START_STEAM.celsius);
     syncBreakerBtn(false);
     // The engine keeps the active design (hardware) and restarts only the operating state.
     send({
       type: "reset",
       coldStart: true,
       epoch: ++activeEpoch,
-      label: "Cold start (design kept), breaker open, load setpoint 20 %",
+      label: `Cold start (design kept) on ${COLD_START_STEAM.bar} bar, ${COLD_START_STEAM.celsius} °C steam, breaker open, load setpoint 20 %`,
       initialLoadSetpoint: 0.20,
     });
+    sendControl("live_steam_bar", COLD_START_STEAM.bar);
+    sendControl("live_steam_temp_c", COLD_START_STEAM.celsius);
   });
 
   btnReset.addEventListener("click", () => {
@@ -937,6 +943,8 @@ async function boot(): Promise<void> {
           syncBreakerBtn(false);
           ctlLoad.set(28);
           ctlExt.set(0);
+          ctlPBoiler.set(COLD_START_STEAM.bar);
+          ctlTBoiler.set(COLD_START_STEAM.celsius);
           ctlUnbal.set(18000);
         }
         if (exp.id === "wet_steam") {
@@ -973,6 +981,7 @@ async function boot(): Promise<void> {
         expToastTitle.textContent = exp.title;
         expToastDesc.textContent = exp.whatToWatch;
         expToast.classList.remove("hidden");
+        navHint.classList.add("faded"); // it lies where the banner opens
         renderExperimentCards();
       });
       expList.appendChild(btn);

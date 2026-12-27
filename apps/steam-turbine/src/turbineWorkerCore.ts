@@ -9,6 +9,8 @@ import type { SteamTurbineSim } from "./wasm-pkg/fs_steam_turbine.js";
 
 /** Fixed engine time step [s] matching the plant's sub-step bound and fine trend rate (50 Hz). */
 export const FIXED_DT_S = 0.02;
+/** A refused fixed step is halved at most this often (0.02 s down to 1.25 ms) before giving up. */
+export const MAX_STEP_HALVINGS = 4;
 /** Wall-time cap [ms] per live worker tick burst before dropping unserviceable rate backlog. */
 export const WORKER_TICK_BUDGET_MS = 14;
 /** Maximum steps per live worker tick burst so telemetry and controls stay responsive. */
@@ -64,9 +66,18 @@ export interface BootGeometryBundle {
   bladeRows: Float64Array;
 }
 
+/** A fixed step the engine refused whole and accepted in `pieces` shorter steps. */
+export interface RetakenStep {
+  /** Engine clock [s] at the end of the step: the `timeS` of its snapshot. */
+  timeS: number;
+  pieces: number;
+}
+
 export interface TelemetryFrame {
   type: "frame";
   epoch: number;
+  /** Fixed steps since the previous frame that needed shorter steps; usually empty. */
+  retakenSteps: RetakenStep[];
   /**
    * Packed fixed-step snapshots:
    * - When `stepCount > 0`, contains `stepCount * snapshotLen` floats (every accepted `FIXED_DT_S`
@@ -289,6 +300,7 @@ export class TurbineWorkerController {
   private wantDigest = false;
   private stepMs = 3.0;
   private hasMeasuredStep = false;
+  private retakenSteps: RetakenStep[] = [];
 
   constructor(sim: SteamTurbineSim, host: WorkerHostAdapter) {
     this.sim = sim;
@@ -618,17 +630,34 @@ export class TurbineWorkerController {
     this.epoch = epoch;
     this.simDebtS = 0;
     this.fastForwardRemainingS = 0;
+    this.retakenSteps = [];
     this.lastTickWallMs = this.host.nowMs();
   }
 
   private advanceSingleFixedStep(): Float64Array | null {
     const t0 = this.host.nowMs();
-    const ok = this.sim.step(FIXED_DT_S);
+    const pieces = this.advance(FIXED_DT_S, MAX_STEP_HALVINGS);
     const dtMs = Math.max(0, this.host.nowMs() - t0);
-    if (!ok) return null;
+    if (pieces === 0) return null;
     this.stepMs = this.hasMeasuredStep ? 0.85 * this.stepMs + 0.15 * dtMs : dtMs;
     this.hasMeasuredStep = true;
-    return this.sim.snapshot();
+    const snap = this.sim.snapshot();
+    if (pieces > 1) this.retakenSteps.push({ timeS: snap[0]!, pieces });
+    return snap;
+  }
+
+  /**
+   * Cover `dtS` with as few engine steps as the engine accepts; returns their number, or 0 when
+   * even the smallest one is refused. A refused step leaves the plant unchanged, so its interval
+   * can be taken again in two halves; each half passes the same conservation audits.
+   */
+  private advance(dtS: number, halvingsLeft: number): number {
+    if (this.sim.step(dtS)) return 1;
+    if (halvingsLeft === 0) return 0;
+    const first = this.advance(0.5 * dtS, halvingsLeft - 1);
+    if (first === 0) return 0;
+    const second = this.advance(0.5 * dtS, halvingsLeft - 1);
+    return second === 0 ? 0 : first + second;
   }
 
   private buildFrame(accepted: Float64Array[], includeDigest: boolean): TelemetryFrame {
@@ -650,9 +679,12 @@ export class TurbineWorkerController {
         snapshots.set(accepted[i]!, i * snapshotLen);
       }
     }
+    const retakenSteps = this.retakenSteps;
+    this.retakenSteps = [];
     return {
       type: "frame",
       epoch: this.epoch,
+      retakenSteps,
       snapshots,
       snapshotLen,
       stepCount,

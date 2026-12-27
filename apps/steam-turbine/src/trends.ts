@@ -220,6 +220,11 @@ export class EventLog {
     this.prev = s;
   }
 
+  /** Log that the engine refused the last fixed step whole and accepted it in shorter ones. */
+  retaken(pieces: number): void {
+    this.add(this.lastT, "info", `Engine refused a 20 ms step whole; taken in ${pieces} shorter steps`);
+  }
+
   /** Log an operator action at the current simulated time. */
   operator(text: string): void {
     this.add(this.lastT, "operator", text);
