@@ -1,7 +1,11 @@
-# Kitchen Explorer (`frankensim.org/kitchen-tests/`)
+# Kitchen Explorer
 
-Public, zero-dependency static verification dashboard for all 19 commercial kitchen
+Zero-dependency static verification dashboard for all 19 commercial kitchen
 appliance and process families plus coupled full-kitchen shift benchmarks.
+
+**Not public at the moment.** The page is written for `frankensim.org/kitchen-tests/`,
+but that address forwards to the [Kitchen Lab](https://frankensim.org/kitchen-lab/)
+(checked on 2026-12-27). To see it, follow the commands at the end of this file.
 
 On **Limits & Status**, choose **Download kitchen input (JSON)**. Drop the
 file in the [local Kitchen Lab](../kitchen-lab/README.md) request panel
