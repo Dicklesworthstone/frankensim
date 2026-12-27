@@ -42,7 +42,7 @@
       <button data-view="trumpet" aria-pressed="true">Trumpet</button><button data-view="player">Player</button><button data-view="chest">Lungs</button><button data-view="mouth">Mouth</button><button data-view="lips">Lips</button><button data-view="hands">Hands</button><button data-view="valves">Valves</button><button data-view="wave">Tube</button><button data-view="slots">Resonances</button><button data-view="colour">Tone</button><button data-view="wall">Metal</button><button data-view="air">Air</button><button data-view="power">Power</button>
     </nav>
     <div id="scene">
-      <canvas id="space" aria-label="Trumpet in three dimensions. Drag to turn, scroll to zoom."></canvas>
+      <canvas id="space" tabindex="0" aria-label="Trumpet in three dimensions. Drag or use the arrow keys to turn. Scroll, or press plus and minus, to zoom. Home resets the view."></canvas>
       <canvas id="ink" aria-hidden="true"></canvas>
       <div id="headline"><strong id="lens"></strong><div id="hint" aria-live="polite"></div></div>
       <div id="renderStatus" role="status">Preparing 3D…</div>
@@ -123,7 +123,7 @@
 <p>Lips can miss. What you hear is where they settled, and the panel beside the picture says which resonance that is. A breath also ends: a held C5 at medium strength uses up the lungs in about half a minute, and they fill again when you let go of the key. <strong>Hold still</strong> stops the picture so that you can step back through the last five seconds.</p></div>
 <h3>How to look around</h3>
 <p><strong>Moments to watch</strong> jumps to nine places in the piece and opens the view that shows each best.</p>
-<p>Drag to turn a view and scroll or pinch to zoom. The arrow keys step by one sample, or by a second with Shift. The space bar plays and pauses. At full speed, moving waves are shown about once a second, like a stroboscope. Slowed down, they are exact.</p>
+<p>Drag to turn a view and scroll or pinch to zoom. If you reach the picture with the Tab key, the arrow keys turn it, plus and minus zoom, and Home resets it. Anywhere else the arrow keys step by one sample, or by a second with Shift. The space bar plays and pauses. At full speed, moving waves are shown about once a second, like a stroboscope. Slowed down, they are exact.</p>
 <p><a href="./method.md">Methods, sources and limits</a></p>
 </dialog>
 </main>

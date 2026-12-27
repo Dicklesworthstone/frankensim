@@ -183,29 +183,50 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     const from=focus==="mouth"?v(.45,.8,1):focus==="chest"?v(1,.9,.55):focus==="bones"?v(-.2,1,.8):v(.35,1,-.75);
     key.target.position.copy(target);key.position.copy(target).add(from.normalize().multiplyScalar(1200));
   };
-  let held:number|undefined,px=0,py=0,pinch=0;
+  const orbit=(dx:number,dy:number)=>{yaw-=dx*.0075;pitch=T.MathUtils.clamp(pitch+dy*.0065,-1.35,1.35);dirty=true;};
+  const pan=(dx:number,dy:number)=>{
+    const s=2*places()[focus].r/zoom/max(1,h),right=v(1,0,0).applyQuaternion(camera.quaternion),up=v(0,1,0).applyQuaternion(camera.quaternion);
+    drift.addScaledVector(right,-dx*s).addScaledVector(up,dy*s);dirty=true;
+  };
+  const magnify=(by:number)=>{zoom=T.MathUtils.clamp(zoom*by,.5,9);dirty=true;};
+  let held:number|undefined,px=0,py=0,pinch=0,byPointer=false,entered=-1e4;
   const touches=new Map<number,{x:number;y:number}>();
-  canvas.addEventListener("pointerdown",e=>{canvas.setPointerCapture(e.pointerId);touches.set(e.pointerId,{x:e.clientX,y:e.clientY});held=e.pointerId;px=e.clientX;py=e.clientY;pinch=0;});
+  /** The newest finger turns the picture, from where it is now: after a pinch the one that stays goes on without a jump. */
+  const follow=()=>{const last=[...touches].at(-1);held=last?.[0];if(last){px=last[1].x;py=last[1].y;}pinch=0;};
+  canvas.addEventListener("pointerdown",e=>{canvas.setPointerCapture(e.pointerId);touches.set(e.pointerId,{x:e.clientX,y:e.clientY});byPointer=true;follow();});
   canvas.addEventListener("pointermove",e=>{
     if(!touches.has(e.pointerId))return;
     touches.set(e.pointerId,{x:e.clientX,y:e.clientY});
     if(touches.size===2){
       const [a,b]=[...touches.values()] as [{x:number;y:number},{x:number;y:number}],d=hypot(a.x-b.x,a.y-b.y);
-      if(pinch)zoom=T.MathUtils.clamp(zoom*d/pinch,.5,9);
-      pinch=d;dirty=true;return;
+      if(pinch)magnify(d/pinch);
+      pinch=d;return;
     }
     if(e.pointerId!==held)return;
     const dx=e.clientX-px,dy=e.clientY-py;px=e.clientX;py=e.clientY;
-    if(e.shiftKey||e.buttons===2){
-      const s=2*places()[focus].r/zoom/max(1,h),right=v(1,0,0).applyQuaternion(camera.quaternion),up=v(0,1,0).applyQuaternion(camera.quaternion);
-      drift.addScaledVector(right,-dx*s).addScaledVector(up,dy*s);
-    }else{yaw-=dx*.0075;pitch=T.MathUtils.clamp(pitch+dy*.0065,-1.35,1.35);}
-    dirty=true;
+    (e.shiftKey||e.buttons===2?pan:orbit)(dx,dy);
   });
-  const drop=(e:PointerEvent)=>{touches.delete(e.pointerId);if(held===e.pointerId)held=undefined;pinch=0;};
+  const drop=(e:PointerEvent)=>{if(touches.delete(e.pointerId))follow();};
   canvas.addEventListener("pointerup",drop);canvas.addEventListener("pointercancel",drop);canvas.addEventListener("lostpointercapture",drop);
   canvas.addEventListener("contextmenu",e=>e.preventDefault());
-  canvas.addEventListener("wheel",e=>{e.preventDefault();zoom=T.MathUtils.clamp(zoom*exp(-e.deltaY*.0012),.5,9);dirty=true;},{passive:false});
+  canvas.addEventListener("pointerenter",e=>{entered=e.timeStamp;});
+  canvas.addEventListener("wheel",e=>{
+    // A scroll that only carries the page past the picture goes on until it rests. A trackpad's pinch comes as small steps with Ctrl.
+    if(!e.ctrlKey&&e.timeStamp-entered<300){entered=e.timeStamp;return;}
+    e.preventDefault();magnify(exp(-e.deltaY*(e.ctrlKey?.01:.0012)));
+  },{passive:false});
+  // Reached with the Tab key, the picture takes the arrows. After a click on it they still step through the piece.
+  canvas.addEventListener("blur",()=>{byPointer=false;});
+  canvas.addEventListener("keydown",e=>{
+    if(byPointer||e.ctrlKey||e.altKey||e.metaKey)return;
+    const x=Number(e.key==="ArrowRight")-Number(e.key==="ArrowLeft"),y=Number(e.key==="ArrowUp")-Number(e.key==="ArrowDown");
+    if(x||y){if(e.shiftKey)pan(16*x,-16*y);else orbit(16*x,16*y);}
+    else if(e.key==="+"||e.key==="=")magnify(1.15);
+    else if(e.key==="-")magnify(1/1.15);
+    else if(e.key==="Home")reset();
+    else return;
+    e.preventDefault();e.stopPropagation();
+  });
 
   const colour=new T.Color();
   function draw(f:Frame,cutaway:boolean){
@@ -230,7 +251,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     for(const [part,on] of [[head,show==="mouth"&&!!body&&!!f.lips],[trunk,show==="chest"&&!!body]] as const)if(part&&part.root.visible!==on){part.root.visible=on;dirty=true;}
     if(head?.root.visible&&head.pose(body!,f.lips!,(p,out)=>{const [r,g,b]=shade(p,16000);return out.setRGB(r/255,g/255,b/255,T.SRGBColorSpace);}))dirty=true;
     if(trunk?.root.visible&&trunk.pose(body!))dirty=true;
-    if((f.covered??0)!==covered||(f.below??0)!==below){covered=f.covered??0;below=f.below??0;above=f.above??0;dirty=true;}
+    if((f.covered??0)!==covered||(f.below??0)!==below||(f.above??0)!==above){covered=f.covered??0;below=f.below??0;above=f.above??0;dirty=true;}
     if(cutaway!==open){open=cutaway;horn.cut(open);dirty=true;}
     if(f.bell||bent){horn.flex(f.bell);bent=!!f.bell;dirty=true;}
     if(open&&f.field){
