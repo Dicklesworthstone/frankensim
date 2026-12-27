@@ -480,6 +480,55 @@ try {
       cents = 1200 * Math.log2(hz / 440) - 100 * (key - 9);
     assert(Math.abs(cents) < 60, "Key " + (key + 60) + " sounded at " + hz + " Hz");
   }
+  // G3. The vibrato at its usual depth used to move a held note by 0 to 2 cents.
+  // It must be heard as pitch, and not as a swell and fade.
+  for (const key of [4, 8, 13, 21, 24]) {
+    const player = instrument(api), sound = new Float32Array(560 * 128), pitch = [], level = [];
+    player.play({ key, breath: 1, vibrato: 0.45 });
+    for (let j = 0; j < 560; j++) sound.set(player.next().subarray(0, 128), 128 * j);
+    const f = 440 * 2 ** ((key - 9) / 12);
+    let last;
+    // Phase of the fundamental every 10 ms over the last three swings, 0.6 s.
+    for (let at = sound.length - 30720; at + 1920 <= sound.length; at += 480) {
+      let re = 0, im = 0, power = 0;
+      for (let i = 0; i < 1920; i++) {
+        const x = sound[at + i] * (1 - Math.cos(2 * Math.PI * i / 1920)), a = 2 * Math.PI * f * (at + i) / 48000;
+        re += x * Math.cos(a);
+        im -= x * Math.sin(a);
+        power += x * x;
+      }
+      const phase = Math.atan2(im, re);
+      if (last !== undefined) pitch.push(1200 * Math.log2(1 + Math.asin(Math.sin(phase - last)) * 100 / (2 * Math.PI * f)));
+      level.push(10 * Math.log10(power));
+      last = phase;
+    }
+    const span = (x) => Math.max(...x) - Math.min(...x);
+    assert(span(pitch) > 4 && span(level) < 6, "Vibrato on MIDI " + (key + 60) + " moves the pitch by "
+      + span(pitch).toFixed(1) + " cents and the level by " + span(level).toFixed(1) + " dB");
+  }
+  // G3. The same swing threw a held low C up to its octave and back.
+  for (const breath of [0.65, 1]) {
+    const player = instrument(api), sound = new Float32Array(720 * 128);
+    player.play({ key: 0, breath, vibrato: 1 });
+    for (let j = 0; j < 720; j++) sound.set(player.next().subarray(0, 128), 128 * j);
+    for (let at = 280 * 128; at + 2048 <= sound.length; at += 960) {
+      const hz = frequency(sound.subarray(at, at + 2048), { liveMic: true });
+      assert(hz > 250 && hz < 285, "Low C with vibrato at breath " + breath + " sounded at " + hz + " Hz");
+    }
+  }
+  // G3. On a slit a little too wide the reed only trembles and the note goes hollow. A flat 4 stood
+  // 14 dB under the G beside it at the same soft breath.
+  const held = [7, 8, 9, 10, 11].map((key) => {
+    const player = instrument(api);
+    let power = 0;
+    player.play({ key, breath: 0.6, vibrato: 0 });
+    for (let j = 0; j < 300; j++) {
+      const sound = player.next().subarray(0, 128);
+      if (j >= 220) for (const x of sound) power += x * x;
+    }
+    return 10 * Math.log10(power);
+  });
+  assert(Math.max(...held) - Math.min(...held) < 8, "G 4 to B 4 on one soft breath, dB: " + held.map((v) => v.toFixed(1)));
   // G3. A hard strike plus pressure used to launch low C and E-flat
   // into other bore modes. Check the quiet end on the same fingerings.
   const controls = { breath: 1, vibrato: 0, attack: 64 / 127, bend: 0, lip: 0 };

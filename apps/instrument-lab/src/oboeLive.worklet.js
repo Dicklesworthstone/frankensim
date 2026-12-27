@@ -39,6 +39,8 @@ const phrase = [
 // C sharp 5 also names a hole the first finger rolls half off, and how far.
 // The lowest five were tried again from every other key, because the long
 // tube starts an octave up when it is hurried.
+// G to B of the first octave have the slits at which this reed still closes in every period. Up to 18% wider, as here until
+// 27 December, it only trembles: A flat came out hollow and 14 dB under the G. Their middling breaths make them about equally loud.
 const fingers = [
   [7340032, 8800, [8300, 8800, 9944], [414, 430, 473], [0.1, 0.1, 0.1]],
   [6815744, 7700, [7400, 8000, 8500], [410.4, 437, 458.8], [0, 0, 0]],
@@ -47,11 +49,11 @@ const fingers = [
   [7667712, 8000, [5600, 6400, 7500, 9300], [271.7, 311.4, 360.5, 444.1], [0.1, 0.1, 0.1, 0.1]],
   [7634944, 7280, [6600, 6900, 7800, 8800, 9800], [348, 359.6, 400.2, 446.6, 496.5], [0, 0, 0, 0, 0]],
   [7708672, 7320, [6600, 7800, 8800, 9800], [312, 358.8, 400.4, 445.1], [0.28, 0.28, 0.28, 0.28]],
-  [7696384, 7000, [2700, 3902, 5640, 6781, 9800], [124.2, 190.3, 289, 354.9, 531.7], [0.05, 0.05, 0.05, 0.05, 0.05]],
-  [7698432, 7000, [2700, 3902, 5640, 6781, 9800], [139.1, 210.6, 311, 374.2, 531.5], [0.05, 0.05, 0.05, 0.05, 0.05]],
-  [7631872, 6250, [2700, 3902, 5640, 6781, 9800], [132.2, 200.4, 287.3, 336.8, 443.5], [0.023, 0.023, 0.023, 0.023, 0.023]],
-  [7697664, 5850, [2700, 3902, 5640, 6781, 9800], [130.8, 189.9, 270.2, 319.7, 440.7], [0.01, 0.017, 0.024, 0.028, 0.035]],
-  [7697536, 5850, [2700, 3902, 5640, 6781, 9800], [129.8, 192.3, 280.1, 335.9, 476.6], [0.06, 0.06, 0.06, 0.06, 0.06]],
+  [7696384, 6200, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [117.4, 146.2, 182.3, 226.6, 280.6, 349.5, 447.9, 541.4], [0, 0, 0, 0, 0, 0, 0, 0]],
+  [7698432, 5900, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [117.4, 146.2, 182.3, 225.5, 275.8, 335.6, 412, 508.9], [0, 0, 0, 0, 0, 0, 0, 0]],
+  [7631872, 6250, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [114.9, 144.4, 180.2, 223.9, 275.3, 337, 415.9, 478], [0, 0, 0, 0, 0, 0, 0, 0]],
+  [7697664, 6500, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [115.1, 139, 167.2, 205.1, 255.3, 310.8, 379.2, 444], [0.071, 0.074, 0.078, 0.082, 0.068, 0.049, 0.033, 0.036]],
+  [7697536, 5900, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [124, 151.9, 184.4, 226.9, 276.7, 337.2, 413.8, 492.5], [0, 0, 0, 0, 0.01, 0.024, 0.036, 0.036]],
   [7692480, 5850, [2700, 4000, 5200, 6500, 9600], [129.6, 182, 231.4, 289.2, 427.2], [0.12, 0.15, 0.17, 0.17, 0.17]],
   [7864352, 6860, [3400, 4200, 5200, 6500, 8100, 10000], [149, 212, 268, 341, 428.5, 441], [0, 0, 0, 0, 0, 0], [5, 0.1]],
   [7602208, 6580, [2700, 4125, 6302, 7789, 11900], [134.2, 191, 304.2, 400.6, 756.1], [0, 0.024, 0.034, 0.029, 0]],
@@ -92,6 +94,15 @@ const order = {
   571: [-3, 0], 592: [0, 10], 594: [0, 18], 595: [0, 18], 613: [-3, 0], 617: [0, 10],
   619: [0, 18],
 };
+// What the player does in one swing of the vibrato: the jaw closes the slit and the chest pushes by these shares, and the
+// lips take this much more hold. The mix that moved the pitch of a held note most and its loudness least, rehearsed for the
+// recital's player (`bend` in descriptions/oboe/embouchure.json). A full vibrato goes 1.7 times as far, the most rehearsed.
+// On these fingerings that made C sharp 5 and B flat 5 swell and fade by 3 to 9 dB. Theirs is the steadiest mix that
+// still moves the pitch, of 9 and 4 tried. Low C stands so near its octave that every larger swing of 11 tried threw it
+// there and back.
+const LOW = [0.08, 0.1, 0], MIDDLE = [0.04, 0.05, 0.05], HIGH = [0, 0.06, 0.05];
+const SWING = Array.from({ length: 25 }, (_, key) => key === 0 ? [0.008, 0, 0] : [13, 22].includes(key) ? [0.02, 0.05, 0]
+  : key < 13 ? LOW : key < 19 || key === 24 ? MIDDLE : HIGH);
 // Slit of the five lowest notes as they start, against that of the held note:
 // closer at first, giving way as the reed answers. E flat asks for firmer lips
 // too. Low E coming from another note needs an open slit and slack lips.
@@ -322,7 +333,7 @@ export function instrument(api) {
       phraseAir = a + (b - a) * u * u * (3 - 2 * u);
       if (score === phrase.length) phraseAir *= 1 - 0.13 * ease((age - 135) / 180);
     }
-    const effort = breath * phraseAir + 0.057 * pulse * Math.min(1, 4 * breath);
+    const effort = breath * phraseAir, [jaw, lips, chest] = SWING[key].map((x) => 1.7 * x * pulse * Math.min(1, 4 * breath));
     let [p, opening, lip] = reach(key, effort);
     if (held && from >= 0 && from !== key) {
       // The chest and lips take over from the note before. Down to a low note the jaw goes first.
@@ -346,6 +357,7 @@ export function instrument(api) {
         p *= 1 - 0.12 * fade(-0.5 * ((ms - 8) / (ms < 8 ? 8 : 13)) ** 2);
       }
     }
+    p *= 1 + chest;
     // The reed is held a little closer behind the tongue, except on low notes.
     if (!slur) opening *= 1 - 0.11 * Math.min(1, Math.max(0, (key - 6) / 6)) * (touch > 0 ? 1 : fade(-(beat - contactSpan) * block / rate / 0.06));
     // The long tube starts in its second mode unless the lips set the reed for it first.
@@ -398,8 +410,8 @@ export function instrument(api) {
       if (wind >= 2) nextPressure += (p - pressure) * remaining / (remaining + block * Math.max(0, 4 - Math.min(wind, age)));
     } else if (stopping >= (stroke === "detached" ? 3 : 0))
       nextPressure *= Math.max(0, 1 - 1 / Math.max(1, release - stopping));
-    const support = Math.max(0, lip + 0.028 * depth * Math.sin(phase - 0.35) + 0.03 * colour);
-    const gap = 1 - 0.018 * travel - 0.009 * colour;
+    const support = Math.max(0, lip + lips + 0.03 * colour);
+    const gap = (1 - 0.018 * travel - 0.009 * colour) * (1 - jaw);
     const [hole, lift] = mask === now && fingers[key][5] || [23, 0];
     if (!api.oboe_begin(mask, nextPressure, opening * 1e-6 * gap, support, tongue, hole, lift, remaining))
       throw Error("Air column refused this gesture");
