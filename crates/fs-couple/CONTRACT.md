@@ -17,6 +17,34 @@
 
 ## New sections (newest first)
 
+### Porous wall lining on a rigid cavity (`render::plate::impact::cavity::lining`)
+
+`CavityWallLining` puts a rigid-backed porous layer on chosen rigid faces of a
+rectangular cavity (`vibroacoustic::RectangularWalls`, never the moving top).
+The layer is the existing rigid-frame JCA(L) diffusive realization
+(`fs_material::porous::diffusive::PorousDiffusive`) on a staggered
+one-dimensional slab of 1 to 32 slices (16 by default). No porous law is
+reimplemented and nothing is fitted to acoustic targets. The layer meets the
+cavity's pressure modes through the exact wall Gram matrix of the cosine basis
+(`vibroacoustic::rectangular_cavity_wall_gram`), one skew-symmetric port per
+wall channel. `CavityCoupling::attach_wall_lining` accepts one lining on an
+unlined, neck-free basis of matching mode count without external compression
+memory, and refuses anything else.
+
+The time-domain exchange (`prepare_exchange`) advances cavity and lining by
+implicit midpoint. The viscous and thermal arms reduce to positive
+resistances, so each step stores energy reversibly and dissipates a
+nonnegative amount, and uniform compression stays sealed at DC. `energy()`
+includes the lining's stored energy; `lining_energy()` reports it alone.
+`impedance` and `dynamic_stiffness` refuse a lined cavity and name
+`VibroacousticModel::with_cavity_boundary_admittance` for harmonic work.
+
+Tests: `tests/cavity_porous_lining.rs` (the slab against the exact JCA(L)
+surface admittance, the wall Gram matrix against exact areas, passivity,
+energy closure and the sealed DC mode). No claim covers more than one layer per
+cavity, non-rectangular cavities, a vibrating frame, or agreement of a lined
+render with a measured instrument.
+
 ### Pressure reflection at a coupling boundary
 
 `fs_duct::reflectance::ReflectionPlan` owns the inverse harmonic transform
