@@ -173,6 +173,14 @@ the usual value). The amounts come from what sets the two low Fs of the recordin
 this F differs from the other, and the tone of a low F stays the model's. Of 24 answers about the opening, 21 put the call with this F
 nearer to the recording.
 
+Three held notes of the call have heavier lips too. The B♭s at 0.9 and 1.6 s have 1.6 times the usual moving mass, and more breath, so
+that they stay as loud. The high F at 3.6 s has 1.3 times the mass at the usual strength. At the call's breath, lips of the usual mass
+make these three brighter than a trumpet gets: at the bell they stand about 5 dB from 3 to 5 kHz, and 10 to 12 dB from 5 to 8 kHz, over
+the brightest fortissimo that the University of Iowa recorded in a dead room. How much heavier the lips are was chosen by listening,
+among 1.3, 1.45 and 1.6 times. Beside the call with the usual lips, AI models that can hear put this one nearer to the recording in 32 of
+40 judgements. With a darker high F it lost, 2 to 10. In the church, from 5 to 10 kHz against their own middle, the three notes stand
+0.3 dB under, 2.2 dB over and 1.1 dB under the recorded ones.
+
 The last column comes from practice. The player starts a note at its own place in the piece, after the notes before it, with other
 settings each time: a stronger or longer push of breath (`puff`, a part of the note's breath, and `back`, seconds), another tension of
 the lips behind the tongue (`aim`), another gap between them there (`near`, a part of the note's usual gap), and a release that comes
@@ -224,7 +232,7 @@ under the trumpet, and these finer readings are left out.
 | What | Value | Kind |
 |---|---|---|
 | Lung pressure | 20 Pa for each hertz of the note in the opening call and 17.5 Pa in the tune, times 1.22 on the low F and 0.92 to 1.02 on the others; 22.2 kPa at the most, for a moment as the tongue lets go | choice, made by listening from the player's side (see The church). N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The factors make the level at the bell climb with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
-| Moving mass of both lips | 0.17 g at B♭4, falling as one over frequency | choice; the rule is Adachi and Sato's, the mass is larger |
+| Moving mass of both lips | 0.17 g at B♭4, falling as one over frequency; 1.3 to 1.6 times that on four notes of the opening call | choice; the rule is Adachi and Sato's, the mass is larger. The four notes are described above |
 | Lips' own frequency against the note | 0.95 to 1.02 | chosen on the model alone, where a note starts at once over a wide range of breath |
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes | chosen on the model alone |
 | Breath as the tongue lets go | 35 % above the note's own where nothing else is written, gone after 0.04 s | chosen on the model alone; without it the high F speaks 75 ms late. How much stronger or weaker it is on each tongued note is read from the recording |
@@ -383,6 +391,6 @@ names these differences, the most audible first:
 - The trill is too regular, like a motor. The trumpeter lets some of its notes barely speak, and changes speed a little on the way.
 - Quick tongued notes come out too much alike. The trumpeter leans on some and only touches others, most of all between 56 and 60
   seconds.
-- The tone is narrower and more nasal than the recorded trumpet's, and some low notes sound hollow. Above 5 kHz the recorded trumpet
-  is 3 to 6 dB stronger, and up to 9 dB on softer notes.
+- The tone is narrower and more nasal than the recorded trumpet's, and some low notes sound hollow. In the tune the highest harmonics
+  are too weak: from 5 to 10 kHz, against its own middle, a held note stands about 7 dB under the recorded one and a quick note 9 dB.
 - The sound stays close and sharply outlined, where the trumpeter's softens into the church. Notes end too tidily.
