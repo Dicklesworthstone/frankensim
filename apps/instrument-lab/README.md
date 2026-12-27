@@ -9,6 +9,12 @@ Two tracks, always labelled:
   examples in `crates/fs-couple/examples`, with every clip's command, render time and energy
   closure parsed from its own log. One fixed playback gain per comparison; nothing is
   normalized, equalized or reverberated.
+  The [percussion motion study](./index.html#percussion-motion) replays five saved
+  strikes from the earlier modal solver. Step by one saved frame or jump to the
+  largest excursion at a marked vertex. Time starts at the first saved frame.
+  The traces show upward displacement in millimetres even when the mesh is
+  magnified. On the splash, **Bending only** omits the zero-frequency motion
+  from both the mesh and the trace. The study loads on demand and is silent.
 - **Live** runs the physical models in WebAssembly. `fs-surface-live` uses
   `fs-vkplate` on a coarser grid with one Worker per piece.
   `fs-impact-strings` steps the interacting impactors, strings, pads and board
@@ -277,9 +283,14 @@ not reach their requested gap before the next event. Seeking restores the
 appropriate pedal target without replaying earlier strikes.
 
 Rebuild `fs-surface-live` together with the frontend for the `prepareHiHatPedal`
-export. An older engine is refused rather than silently replacing the shared
-pair with independent open/closed presets. The shared pair currently has no
-grid-specific loudness table; its declared gain is left unscaled.
+export. The shared pair uses its declared gain without a grid correction.
+
+With the earlier binding that has neither adjustable air nor a pedal, press
+**Play the fixed kit** to use its seven presets. Air and materials are built
+in. **H** and MIDI note 42 strike the closed pair. Open and foot notes, CC4
+and the pedal keys have no effect. Both snare settings and strike replay work.
+This requires a separate choice before playback. A failed gas or material
+calculation never switches a running kit to presets.
 
 ## Live snare
 
@@ -1408,13 +1419,23 @@ changes the detail while music plays.
 - **A score** is computed ahead. The page measures how fast the lanes run, says how long the wait is, and
   starts once enough is ready for the music to play to its end without a gap (`src/live/ahead.ts`). No
   note is skipped or thinned.
-- **Live keys** cannot wait. The Worker measures once, before the first note, how many string modes the
-  computer can keep moving at full detail (`liveLimit`), and the page shows it as a number of notes. When
-  one more key would pass that limit, the quietest note that is dying away ends; every other note keeps
-  all its modes.
+- **Try this** uses the same score player for the five keyboard examples. The
+  piano starts from rest with the selected soundboard and string construction.
+  All six strikes of the C major chord land together, even on a device whose live
+  keys can sustain only two notes. The keys, pedal and energy ledger follow the
+  audible score. Press a key or use a pedal to return to live playing.
+- **Live keys** use a fixed voice budget. Before play the Worker strikes twelve keys and
+  then two on separate copies of the requested piano. Short scales use their available
+  pitches. Each chord gets 512 warm-up frames before timing blocks of 128 frames.
+  The two loads let `liveLimit` estimate how much work the board and sympathetic
+  strings still require after a strike. Playback uses the untouched original engine.
+  The regular keyboard targets 80% of real time and always admits at least 400
+  dynamic modes, about two notes. The display warns if that minimum leaves too
+  little headroom. A new strike can end the quietest note even when its key is
+  held. The ledger records the retired energy. The remaining notes keep every
+  partial. Scrolling the keyboard offscreen pauses visual updates only.
 
-The Worker keeps a copy of the engine (`PianoEngine.copy()`) from before that measurement and plays the
-copy, which renders the same samples as a new engine. The boards are the offline
+The boards are the offline
 binary's POD reductions of the same FE slice of the 16-division board the graded renders use
 (`board-rt16.fsb`); generate them natively with the engine's `gen_board` example:
 

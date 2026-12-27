@@ -6,9 +6,12 @@
 //! caller) or an explicit `gas,record,<record>`; there is no private air.
 //! The existing pressure-mode and physical-motion owners provide the basis.
 use std::io::Read;
-use fs_couple::{render::plate::impact::cavity::CavityCoupling,
-    vibroacoustic::{AcousticMedium, CavityModes, rectangular_cavity_modes}};
-use fs_material::gas::GasState;
+use fs_couple::{render::plate::impact::cavity::{CavityCoupling,
+    lining::{CavityWallLining, DEFAULT_LINING_SLICES}},
+    vibroacoustic::{AcousticMedium, CavityModes, RectangularWalls,
+        rectangular_cavity_modes, rectangular_cavity_wall_gram}};
+use fs_material::{gas::GasState, porous::{PorousAmbient, PorousCard, PorousFluidLaw,
+    diffusive::PorousDiffusive}};
 use super::{board_geometry::{PreparedBoard, motion::{MotionSurface, SourceBridgePort,
     EDGE_CUBIC_QUADRATURE}}, linear::{Bank, BoardMode, MAX_BOARD_MODES}};
 
@@ -21,6 +24,59 @@ const MAX_INTERFACE_SAMPLES: usize = 262_144;
 const MAX_INTEGRATION_TERMS: usize = 250_000_000;
 const MAX_REFINEMENT: usize = 6;
 const MAX_RELATIVE_CHANGE: f64 = 1e-6;
+const POROUS_DIFFUSIVE_POLES: usize = 16;
+const POROUS_DIFFUSIVE_MAX_REL_ERR: f64 = 1e-4;
+
+#[derive(Clone, Debug)]
+struct LiningSpec {
+    card: PorousCard,
+    thickness_m: f64,
+    walls: RectangularWalls,
+    walls_label: String,
+}
+
+fn parse_porous_card(name: &str) -> Result<PorousCard, String> {
+    match name {
+        "pinta-fleece-foam02" => Ok(PorousCard::pinta_fleece_foam02()),
+        "melamine-uf-nguyen2024" => Ok(PorousCard::melamine_uf_nguyen2024()),
+        "basotect-foam02" => Ok(PorousCard::basotect_foam02()),
+        _ => Err(format!(
+            "unknown cavity porous lining card {name:?}; available sourced cards: \
+             pinta-fleece-foam02, melamine-uf-nguyen2024, basotect-foam02"
+        )),
+    }
+}
+
+fn parse_lined_walls(spec: &str) -> Result<(RectangularWalls, String), String> {
+    if spec == "all" {
+        return Ok((RectangularWalls::all_rigid(), "bottom+west+east+south+north".into()));
+    }
+    let mut walls = RectangularWalls::default();
+    let mut names = Vec::new();
+    for token in spec.split('+').map(str::trim) {
+        if token.is_empty() {
+            return Err(format!("empty wall name in cavity lining specification {spec:?}"));
+        }
+        let slot = match token {
+            "bottom" => &mut walls.bottom,
+            "west" => &mut walls.west,
+            "east" => &mut walls.east,
+            "south" => &mut walls.south,
+            "north" => &mut walls.north,
+            "top" => return Err("cavity lining cannot cover the moving soundboard top face".into()),
+            _ => return Err(format!("unknown cavity wall {token:?}; expected bottom, west, east, south, north or all")),
+        };
+        if *slot {
+            return Err(format!("duplicate cavity wall {token:?} in lining specification"));
+        }
+        *slot = true;
+        names.push(token);
+    }
+    if !walls.any() {
+        return Err("cavity lining must name at least one rigid wall".into());
+    }
+    Ok((walls, names.join("+")))
+}
 
 #[derive(Clone, Debug)]
 pub struct Specification {
@@ -30,6 +86,7 @@ pub struct Specification {
     count: usize,
     damping_ratio: f64,
     medium: AcousticMedium,
+    gas_state: Option<GasState>,
     temperature_k: f64,
     pressure_pa: f64,
     /// The declaration the medium came from, for the report.
@@ -37,6 +94,8 @@ pub struct Specification {
     /// `gas,ambient`: the medium is the instrument's air, bound by `in_air`.
     from_ambient: bool,
     bound: bool,
+    /// Optional rigid-backed JCA(L) porous wall lining on non-soundboard faces.
+    lining: Option<LiningSpec>,
 }
 
 #[derive(Debug)]
@@ -47,6 +106,7 @@ pub struct Projected {
     structural: usize,
     overlaps: Vec<f64>, // row-major structural-by-acoustic, bare board basis
     damping_per_s: Vec<f64>,
+    lining: Option<CavityWallLining>,
     description: String,
     reads_ambient: bool,
 }
@@ -78,8 +138,9 @@ impl Specification {
         if rows.next() != Some(HEADER) { return Err(format!("expected {HEADER}")); }
         let mut source = None; let mut origin = None; let mut dimensions = None;
         let mut count = None; let mut damping = None;
+        let mut lining: Option<LiningSpec> = None;
         // None inside: `gas,ambient`, bound later to the instrument's air.
-        let mut gas: Option<Option<(AcousticMedium, f64, f64, String)>> = None;
+        let mut gas: Option<Option<(AcousticMedium, GasState, String)>> = None;
         for row in rows {
             let fields: Vec<_> = row.split(',').map(str::trim).collect();
             match fields.as_slice() {
@@ -98,13 +159,21 @@ impl Specification {
                     once(&mut count, n.parse::<usize>().map_err(|_| "invalid cavity mode count")?, "modes")?;
                 }
                 ["damping-ratio", zeta] => { once(&mut damping, finite(zeta)?, "damping-ratio")?; }
+                // Optional rigid-backed JCA(L) porous wall lining:
+                // `lining,<sourced-card>,<thickness_m>,<walls>`
+                ["lining", card_name, thickness_s, walls_spec] => {
+                    let card = parse_porous_card(card_name)?;
+                    let thickness_m = finite(thickness_s)?;
+                    let (walls, walls_label) = parse_lined_walls(walls_spec)?;
+                    once(&mut lining, LiningSpec { card, thickness_m, walls, walls_label }, "lining")?;
+                }
                 // The instrument's selected air, or an explicitly different sealed
                 // gas: `gas,record,T P RH`, `gas,record,mixture ...`.
                 ["gas", "ambient"] => { once(&mut gas, None, "gas")?; }
                 ["gas", "record", record] => {
                     let state = super::ambient::parse(record).map_err(|e| format!("cavity gas: {e}"))?;
                     once(&mut gas, Some((AcousticMedium { rho0: state.density, c0: state.sound_speed },
-                        state.temperature, state.pressure, format!("gas record {record}"))), "gas")?;
+                        state, format!("gas record {record}"))), "gas")?;
                 }
                 ["gas", "dry-air-ussa1976", ..] => return Err("cavity gas,dry-air-ussa1976 is retired: declare gas,ambient for the instrument's air, or gas,record,T P 0 for the same dry air".into()),
                 _ => return Err(format!("unknown cavity row or wrong field count: {row}")),
@@ -116,17 +185,37 @@ impl Specification {
         let damping_ratio = damping.ok_or("missing cavity damping-ratio row")?;
         let gas = gas.ok_or("missing cavity gas row")?;
         let from_ambient = gas.is_none();
-        let (medium, temperature_k, pressure_pa, gas_label) = gas.unwrap_or_else(||
-            (AcousticMedium { rho0: 0., c0: 0. }, 0., 0., "the instrument's selected air".into()));
+        let (medium, gas_state, temperature_k, pressure_pa, gas_label) = match gas {
+            Some((medium, state, label)) => {
+                (medium, Some(state), state.temperature, state.pressure, label)
+            }
+            None => (AcousticMedium { rho0: 0., c0: 0. }, None, 0., 0.,
+                "the instrument's selected air".into()),
+        };
         if origin_m.iter().any(|v| v.abs() > 100.)
             || dimensions_m.iter().any(|v| !(1e-4..=20.).contains(v))
             || !(1..=MAX_CAVITY_MODES).contains(&count)
             || !(0.0..1.0).contains(&damping_ratio) {
             return Err("cavity requires origin within 100 m, dimensions in [0.0001,20] m, 1..=8 pressure modes and damping ratio in [0,1)".into());
         }
+        if let Some(ref l) = lining {
+            if !(1e-3..=0.25).contains(&l.thickness_m) {
+                return Err("cavity porous lining thickness must lie in [0.001, 0.25] m".into());
+            }
+            let fits_x = (!l.walls.west && !l.walls.east)
+                || if l.walls.west && l.walls.east { 2.0 * l.thickness_m < dimensions_m[0] }
+                   else { l.thickness_m < dimensions_m[0] };
+            let fits_y = (!l.walls.south && !l.walls.north)
+                || if l.walls.south && l.walls.north { 2.0 * l.thickness_m < dimensions_m[1] }
+                   else { l.thickness_m < dimensions_m[1] };
+            let fits_z = !l.walls.bottom || l.thickness_m < dimensions_m[2];
+            if !(fits_x && fits_y && fits_z) {
+                return Err("cavity porous lining thickness exceeds the cavity interior clearance".into());
+            }
+        }
         Ok(Self { source: source.ok_or("missing cavity source attribution")?, origin_m,
-            dimensions_m, count, damping_ratio, medium, temperature_k, pressure_pa, gas_label,
-            from_ambient, bound: !from_ambient })
+            dimensions_m, count, damping_ratio, medium, gas_state, temperature_k, pressure_pa,
+            gas_label, from_ambient, bound: !from_ambient, lining })
     }
 
     /// Whether the card declared `gas,ambient`.
@@ -137,6 +226,7 @@ impl Specification {
     pub fn in_air(mut self, air: &GasState) -> Self {
         if self.from_ambient {
             self.medium = AcousticMedium { rho0: air.density, c0: air.sound_speed };
+            self.gas_state = Some(*air);
             (self.temperature_k, self.pressure_pa, self.bound) = (air.temperature, air.pressure, true);
         }
         self
@@ -176,6 +266,62 @@ impl Specification {
         }
         let cavity = self.basis(&[[0., 0.]])?;
         let damping_per_s: Vec<_> = cavity.omegas.iter().map(|w| 2. * self.damping_ratio * w).collect();
+        let (lining, lining_note) = if let Some(ref l) = self.lining {
+            let gas = self.gas_state.as_ref()
+                .ok_or("cavity porous lining requires a coherent gas state")?;
+            let law = PorousFluidLaw::try_new(l.card.clone(), PorousAmbient::air().eta)
+                .map_err(|e| format!("cavity porous lining: {e}"))?;
+            let band = [
+                std::f64::consts::TAU * l.card.valid_hz.0,
+                std::f64::consts::TAU * l.card.valid_hz.1,
+            ];
+            let diffusive = PorousDiffusive::new(
+                &law,
+                gas,
+                POROUS_DIFFUSIVE_POLES,
+                band,
+                POROUS_DIFFUSIVE_MAX_REL_ERR,
+            )
+            .map_err(|e| format!("cavity porous lining diffusive realization: {e}"))?;
+            let gram = rectangular_cavity_wall_gram(
+                self.dimensions_m[0],
+                self.dimensions_m[1],
+                self.dimensions_m[2],
+                self.medium.c0,
+                self.count,
+                l.walls,
+            )
+            .map_err(|e| e.to_string())?;
+            let area = l.walls.area_m2(
+                self.dimensions_m[0],
+                self.dimensions_m[1],
+                self.dimensions_m[2],
+            );
+            let note = format!(
+                "; porous wall lining card={} ({}), thickness={} m, walls={} ({:.4} m^2), \
+                 PorousDiffusive poles={} slices={} sampled_max_err=({:.2e} complex, {:.2e} loss)",
+                l.card.name,
+                l.card.provenance,
+                l.thickness_m,
+                l.walls_label,
+                area,
+                POROUS_DIFFUSIVE_POLES,
+                DEFAULT_LINING_SLICES,
+                diffusive.sampled_max_complex_error(),
+                diffusive.sampled_max_real_loss_error(),
+            );
+            let wall_lining = CavityWallLining::new(
+                diffusive,
+                l.thickness_m,
+                DEFAULT_LINING_SLICES,
+                gram,
+                self.count,
+            )
+            .map_err(|e| e.to_string())?;
+            (Some(wall_lining), note)
+        } else {
+            (None, String::new())
+        };
         let mut cells = vec![[[1.,0.,0.], [0.,1.,0.], [0.,0.,1.]]];
         let mut previous: Option<(Vec<f64>, Vec<f64>)> = None;
         let mut work = 0usize;
@@ -194,11 +340,11 @@ impl Specification {
                     .map(|((a,b),(scale,old_scale))| (a-b).abs()
                         / scale.max(*old_scale).max(f64::MIN_POSITIVE)).fold(0.0_f64, f64::max);
                 if relative <= MAX_RELATIVE_CHANGE {
-                    let description = format!("explicit sealed rectangular cavity beneath planar board: source {}; upper-face origin {:?} m, dimensions {:?} m, {} pressure modes including uniform compression; {} at {} K and {} Pa, rho={} kg/m3, c={} m/s; viscous acoustic damping ratio {}; {} interface samples at refinement {}, relative overlap-change estimate {:.3e} (not an integration or modal-truncation certificate); rigid remaining walls, no inferred grand-piano enclosure",
+                    let description = format!("explicit sealed rectangular cavity beneath planar board: source {}; upper-face origin {:?} m, dimensions {:?} m, {} pressure modes including uniform compression; {} at {} K and {} Pa, rho={} kg/m3, c={} m/s; viscous acoustic damping ratio {}{}; {} interface samples at refinement {}, relative overlap-change estimate {:.3e} (not an integration or modal-truncation certificate); rigid remaining walls, no inferred grand-piano enclosure",
                         self.source, self.origin_m, self.dimensions_m, self.count, self.gas_label, self.temperature_k,
                         self.pressure_pa, self.medium.rho0, self.medium.c0, self.damping_ratio,
-                        samples, level, relative);
-                    return Ok(Projected { cavity, structural: modes.len(), overlaps, damping_per_s, description,
+                        lining_note, samples, level, relative);
+                    return Ok(Projected { cavity, structural: modes.len(), overlaps, damping_per_s, lining, description,
                         reads_ambient: self.from_ambient });
                 }
             }
@@ -270,10 +416,17 @@ impl Projected {
             let row = bank.project_board_shape(&bare)?;
             for (r, value) in row.into_iter().enumerate() { loaded[r*count+j] = value; }
         }
-        CavityCoupling::new_with_mode_budget(&self.cavity, self.structural, &loaded,
-            &self.damping_per_s, MAX_BOARD_MODES + MAX_CAVITY_MODES).map_err(|e| e.to_string())
+        let coupling = CavityCoupling::new_with_mode_budget(&self.cavity, self.structural, &loaded,
+            &self.damping_per_s, MAX_BOARD_MODES + MAX_CAVITY_MODES).map_err(|e| e.to_string())?;
+        if let Some(lining) = &self.lining {
+            coupling.attach_wall_lining(lining.clone()).map_err(|e| e.to_string())
+        } else {
+            Ok(coupling)
+        }
     }
     pub fn report(&self) -> String { self.description.clone() }
+    /// Whether this cavity includes a passive rigid-backed porous wall lining.
+    pub fn has_lining(&self) -> bool { self.lining.is_some() }
     /// Whether this cavity holds the instrument's selected air (`gas,ambient`).
     pub fn reads_ambient(&self) -> bool { self.reads_ambient }
 }
@@ -390,5 +543,30 @@ mod tests {
         let retired = card("1,0.4,0.2", 3).replace("gas,record,293.15 101325 0", "gas,dry-air-ussa1976,293.15,101325");
         let message = Specification::read(&retired).unwrap_err();
         assert!(message.contains("gas,ambient") && message.contains("gas,record,T P 0"), "{message}");
+    }
+
+    #[test]
+    fn porous_lining_row_admits_sourced_cards_refuses_invalid_and_damps_passively() {
+        let base = card("1,0.4,0.2", 3).replace("damping-ratio,0.02", "damping-ratio,0");
+        let lined = format!("{base}lining,pinta-fleece-foam02,0.05,all\n");
+        let spec = Specification::read(&lined).unwrap();
+        let projected = spec.project_motion(&modes(), &piston()).unwrap();
+        assert!(projected.report().contains("pinta-fleece-foam02-50mm"));
+        assert!(projected.report().contains("Zenodo 18242697"));
+        let course = super::super::geometry::demonstration_scale().unwrap()[48];
+        let bank = Bank::new(&[course], &modes(), 192_000, 1000., 3, false).unwrap();
+        let loaded = projected.loaded(&bank).unwrap();
+        assert!(loaded.wall_lining().is_some());
+        // Refusals: unknown card, top face, duplicate wall, exceeds cavity depth.
+        for bad in [
+            format!("{base}lining,invented-wool,0.05,all\n"),
+            format!("{base}lining,pinta-fleece-foam02,0.05,top\n"),
+            format!("{base}lining,pinta-fleece-foam02,0.05,bottom+bottom\n"),
+            format!("{base}lining,pinta-fleece-foam02,0.20,bottom\n"),
+            format!("{base}lining,pinta-fleece-foam02,0.0,bottom\n"),
+            format!("{lined}lining,basotect-foam02,0.02,bottom\n"),
+        ] {
+            assert!(Specification::read(&bad).is_err(), "must refuse: {bad}");
+        }
     }
 }

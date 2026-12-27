@@ -1,0 +1,16 @@
+# Koen Goorman (15 August 2000), Table 4.1, p. 34, Umax,exp and delta p_exp.
+# http://www.lmm.jussieu.fr/~lagree/TEXTES/RAPPORTS/thesisKOEN.pdf
+# Measurements by J. v.d. Tillaart (TU Eindhoven R-1491-S, 1999). Uncertainty unstated.
+# Sections 4.1-4.2 describe a 70.5 mm channel, 2.2 mm high at the inlet, converging
+# to about half height before a 1.25 mm divergent end. Distance starts at that end.
+# The hot wire reads speed magnitude. Each peak belongs to a steady downstream profile.
+# Use the printed Pa values. Inlet speed and Re_H were fitted to peak speed (section 4.3).
+# Section 4.4 specifies 2 mm. In column 6 parts III and IV list only the 1 mm profile,
+# so the last peak has no secure station. Exclude it from fixed-distance comparisons.
+column	pressure_drop_pa	peak_speed_m_s	downstream_mm
+1	7.8	1.49	2
+2	34	5.25	2
+3	75	8.97	2
+4	135	12.77	2
+5	541	27.07	2
+6	990	36.08	-

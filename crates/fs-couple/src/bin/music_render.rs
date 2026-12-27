@@ -319,6 +319,42 @@ fn axial_duct(length: f64, inlet: f64, outlet: f64) -> Result<Duct, &'static str
     })
 }
 
+/// Preserve the accepted filter's actual convergence history. The first
+/// rung has no predecessor, so its peak shift can be infinite in memory.
+fn line_realization_json(line: &fs_couple::driving_point::LineRealization) -> String {
+    use fs_couple::driving_point::PoleState;
+
+    fn number(x: f64) -> String {
+        if x.is_finite() {
+            format!("{x:e}")
+        } else {
+            "null".to_owned()
+        }
+    }
+    let mut sizes = Vec::new();
+    let mut tails = Vec::new();
+    let mut shifts = Vec::new();
+    for rung in &line.rungs_tried {
+        sizes.push(rung.n_fft.to_string());
+        tails.push(number(rung.tail_energy));
+        shifts.push(number(rung.peak_shift_cents));
+    }
+    let delays = line
+        .pole_states
+        .iter()
+        .filter(|state| matches!(state, PoleState::BulkDelay { .. }))
+        .count();
+    format!(
+        "{{\"converged_taps\":{},\"poles_extracted\":{},\"bulk_delays\":{delays},\
+         \"n_fft_rungs\":[{}],\"tail_energy\":[{}],\"peak_shift_cents\":[{}]}}",
+        line.n_fft,
+        line.pole_states.len() - delays,
+        sizes.join(","),
+        tails.join(","),
+        shifts.join(",")
+    )
+}
+
 fn reed_context(samples: usize, block: usize, air: &GasState, duct: &Duct, graph: bool) -> RenderContext {
     let reed = BeatingReed {
         rest_opening_m: 4.0e-4,
@@ -585,7 +621,11 @@ fn main() {
                     air.temperature,air.pressure,air.water_mole_fraction,
                     thermochemical::provenance(std::slice::from_ref(&gas_record)));
             }
-            reed_context(samples, block, &air, &duct, fixture == "reed-graph")
+            let context = reed_context(samples, block, &air, &duct, fixture == "reed-graph");
+            let voice = context.reed_voice(0).expect("reed fixture hosts voice 0");
+            ambient_provenance.push_str(",\"line_realization\":");
+            ambient_provenance.push_str(&line_realization_json(voice.line_realization()));
+            context
         }
         "string" => {
             // The pinned fixture's transfer is an authored number: say the air
@@ -642,6 +682,25 @@ fn main() {
 mod schedule_input_tests {
     use super::*;
     use fs_scenario::gesture::{GestureTarget, GestureTrack, GestureValue};
+
+    #[test]
+    fn reed_line_receipt_is_independent_of_graph_scheduling() {
+        let gas = GasState::try_new(&GasSpec::dry_air_ussa1976(), 293.15, 101_325.0).unwrap();
+        let duct = cylindrical_duct(0.5, 0.0022).unwrap();
+        let render = |graph| {
+            let mut context = reed_context(4096, 256, &gas, &duct, graph);
+            let line = context.reed_voice(0).unwrap().line_realization();
+            let receipt = line_realization_json(line);
+            assert!(receipt.contains(&format!("\"converged_taps\":{},", line.n_fft)));
+            assert!(receipt.contains("\"peak_shift_cents\":[null"));
+            let mut audio = vec![0.0; 4096];
+            for chunk in audio.chunks_mut(256) {
+                context.block(chunk).unwrap();
+            }
+            (receipt, audio)
+        };
+        assert_eq!(render(false), render(true));
+    }
 
     #[test]
     fn tapered_ducts_render_from_endpoint_geometry() {

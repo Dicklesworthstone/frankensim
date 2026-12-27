@@ -144,6 +144,14 @@ name = "adhesive_contact_friction"
 path = "tests/adhesive_contact_friction/main.rs"
 
 [[test]]
+name = "cavity_porous_lining"
+path = "tests/cavity_porous_lining.rs"
+
+[[test]]
+name = "kernel_fusion_cert"
+path = "tests/kernel_fusion_cert.rs"
+
+[[test]]
 name = "conduction_enthalpy_area"
 path = "tests/conduction_enthalpy_area/main.rs"
 

@@ -27,61 +27,80 @@ export const KEYBOARD_BOARD = 48;
 // The keys of the load measurement below: twelve struck together, the Strandbar part's densest moment.
 export const PROBE_KEYS = [38, 45, 50, 54, 56, 57, 59, 61, 63, 64, 66, 73];
 
-// The share of real time that 128-frame blocks of `engine` cost: the median of eight groups of four
+// The share of real time that 128-frame blocks of `engine` cost: the median of five groups of four
 // blocks, after 512 frames that are not timed (the strikes, the first touch of every buffer).
-function blockLoad(engine, rate) {
-  engine.render(512);
+function blockLoad(engine, rate, paired) {
+  const render = paired ? (n) => engine.renderPair(n) : (n) => engine.render(n);
+  render(512);
   const groups = [];
-  for (let g = 0; g < 8; g++) {
+  for (let g = 0; g < 5; g++) {
     const t0 = performance.now();
-    for (let i = 0; i < 4; i++) engine.render(128);
+    for (let i = 0; i < 4; i++) render(128);
     groups.push(performance.now() - t0);
   }
   const error = engine.lastError();
   if (error) throw new Error(error);
   groups.sort((a, b) => a - b);
-  return ((groups[3] + groups[4]) / 2) / ((512 * 1000) / rate);
+  return groups[2] / ((512 * 1000) / rate);
 }
 
 // How many string modes this computer can keep moving under live keys, so how many notes it holds at
 // full detail. A block costs idle + perMode * modes (the board and the silent strings do not shrink when
-// fewer notes sound); `share` of real time may be spent. Two copies are timed, with twelve keys and with
-// none, and `base` is left untouched. No note is ever computed with less detail: past the limit the
-// engine ends the quietest note that is dying away. `least` modes are always allowed, about two notes.
+// fewer notes sound). A never-struck instrument may skip that work. Measure the slope between two
+// sounding chords on copies, leaving `base` untouched. Past the limit the engine ends the quietest
+// note that is dying away. `least` modes are always allowed, about two notes by default.
 export function liveLimit(base, rate, { share = 0.8, least = 400, measure = blockLoad } = {}) {
-  const most = JSON.parse(base.info()).maxDynamicModes;
+  const { maxDynamicModes: most, maxSoundingKeys, outputChannels } = JSON.parse(base.info());
   const timed = (keys) => {
     const engine = base.copy();
     try {
       let struck = 0;
       for (const k of keys) if (engine.noteOn(k, 3.5)) struck += 1;
-      const load = measure(engine, rate);
-      return { struck, load, modes: engine.stats()[2] };
+      const load = measure(engine, rate, outputChannels === 2);
+      const [, sounding, modes] = engine.stats();
+      if (!struck || !sounding || !(modes > 0)) throw new Error('the load measurement could not strike a key');
+      return { sounding, load, modes };
     } finally {
       engine.free();
     }
   };
-  const loaded = timed(probeKeys(base)); // first: the wasm is still being optimized
-  const idle = timed([]).load;
-  if (!loaded.struck || !(loaded.modes > 0)) throw new Error('the load measurement could not strike a key');
-  const perNote = loaded.modes / loaded.struck;
-  const perMode = Math.max(0, loaded.load - idle) / loaded.modes;
-  const fits = idle >= share ? 0 : perMode > 0 ? (share - idle) / perMode : most;
-  const modes = Math.min(most, Math.max(Math.min(least, most), Math.floor(fits)));
-  return { modes, notes: Math.max(1, Math.floor(modes / perNote)), idle, perNote: perMode * perNote, short: fits < least };
+  const { keys, available } = probeKeys(base);
+  const loaded = timed(keys);
+  const light = keys.length > 2 ? timed(keys.slice(0, 2)) : loaded;
+  const perNote = loaded.modes / loaded.sounding;
+  const span = loaded.modes - light.modes;
+  // Bound a noisy slope by the cost of the full chord. Neither the fixed
+  // work nor the incremental work of a mode can be negative.
+  const perMode = span > 0 ? Math.max(0, Math.min(loaded.load / loaded.modes, (loaded.load - light.load) / span)) : 0;
+  const idle = Math.max(0, light.load - perMode * light.modes, loaded.load - perMode * loaded.modes);
+  // Timer noise can put the smaller chord above the larger one. A flat
+  // slope is not evidence that every additional mode is free.
+  const fits = idle > share ? 0 : perMode > 0 ? (share - idle) / perMode : loaded.modes;
+  const floor = Math.min(least, most);
+  const modes = Math.min(most, Math.max(floor, Math.floor(fits)));
+  const ceiling = Math.min(available, maxSoundingKeys ?? available);
+  const notes = Math.min(ceiling, Math.max(1, Math.floor(modes / perNote)));
+  const probe = { notes: light.sounding, load: light.load };
+  // A short scale can run out of keys before reaching the mode floor.
+  // Otherwise a requested reserve may exceed even the large test chord.
+  const required = loaded.sounding === ceiling ? Math.min(floor, loaded.modes) : floor;
+  return { modes, notes, idle, perNote: perMode * perNote, short: fits < required, probe };
 }
 
 // Imported scales need not contain those pitches: spread the strikes across their own keys instead of
 // timing refused strikes and silence.
 function probeKeys(engine) {
-  if (typeof engine.keyGeometry !== 'function') return PROBE_KEYS; // legacy built-in-scale WASM
+  if (typeof engine.keyGeometry !== 'function') return { keys: PROBE_KEYS, available: 88 }; // legacy built-in scale
   const geometry = engine.keyGeometry(); // MIDI, length, strike fraction, unison, f1
   if (!geometry.length || geometry.length % 5) throw new Error('the load measurement requires nonempty key geometry');
   const keys = Array.from({ length: geometry.length / 5 }, (_, i) => geometry[5 * i]).sort((a, b) => a - b);
   if (keys.some((k) => !Number.isInteger(k) || k < 21 || k > 108)) throw new Error('the load measurement received invalid key geometry');
-  if (PROBE_KEYS.every((k) => keys.includes(k))) return PROBE_KEYS;
+  if (PROBE_KEYS.every((k) => keys.includes(k))) return { keys: PROBE_KEYS, available: keys.length };
   const count = Math.min(PROBE_KEYS.length, keys.length);
-  return Array.from({ length: count }, (_, i) => keys[Math.round((i * (keys.length - 1)) / Math.max(1, count - 1))]);
+  return {
+    keys: Array.from({ length: count }, (_, i) => keys[Math.round((i * (keys.length - 1)) / Math.max(1, count - 1))]),
+    available: keys.length,
+  };
 }
 
 // One fetch per board per Worker: a board asked for again shares the request.

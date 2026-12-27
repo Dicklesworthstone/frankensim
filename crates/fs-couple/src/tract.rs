@@ -361,15 +361,15 @@ impl TractChart {
     ) -> Result<Vec<f64>, TractError> {
         let duct = self.to_duct();
         Self::impedance_peaks(count, |omega| {
-            Ok(fs_duct::input_impedance_wall(
+            fs_duct::input_impedance_wall(
                 &duct,
                 gas,
                 omega,
                 fs_duct::LossModel::Bessel,
                 termination,
                 wall,
-            )?
-            .impedance)
+            )
+            .map(|response| response.impedance)
         })
     }
 
@@ -388,8 +388,8 @@ impl TractChart {
     ) -> Result<Vec<f64>, TractError> {
         let duct = self.to_duct();
         Self::impedance_peaks(count, |omega| {
-            Ok(fs_duct::input_impedance_tabulated(&duct, gas, omega, fs_duct::LossModel::Bessel, table, wall)?
-                .impedance)
+            fs_duct::input_impedance_tabulated(&duct, gas, omega, fs_duct::LossModel::Bessel, table, wall)
+                .map(|response| response.impedance)
         })
     }
 
@@ -397,32 +397,10 @@ impl TractChart {
     /// refined by a parabola through the log magnitudes around it.
     fn impedance_peaks(
         count: usize,
-        mut impedance_at: impl FnMut(f64) -> Result<fs_math::c64::C64, TractError>,
+        impedance_at: impl FnMut(f64) -> Result<fs_math::c64::C64, fs_duct::DuctError>,
     ) -> Result<Vec<f64>, TractError> {
-        let mut formants = Vec::new();
-        let mut prev2 = 0.0f64;
-        let mut prev1 = 0.0f64;
-        let mut f = 80.0f64;
-        while f < 4200.0 && formants.len() < count {
-            let omega = core::f64::consts::TAU * f;
-            let z = impedance_at(omega)?;
-            let mag = (z.re * z.re + z.im * z.im).sqrt();
-            if prev1 > prev2 && prev1 > mag && prev2 > 0.0 {
-                // Parabolic refine on the log magnitude.
-                let (a, b, c) = (prev2.ln(), prev1.ln(), mag.ln());
-                let denom = a - 2.0 * b + c;
-                let shift = if denom.abs() > 1e-12 {
-                    0.5 * (a - c) / denom
-                } else {
-                    0.0
-                };
-                formants.push(f - 2.0 + shift * 2.0);
-            }
-            prev2 = prev1;
-            prev1 = mag;
-            f += 2.0;
-        }
-        Ok(formants)
+        fs_duct::impedance_resonance_peaks(80.0, 4200.0, 2.0, count, impedance_at)
+            .map_err(TractError::Duct)
     }
 }
 
@@ -431,8 +409,6 @@ impl TractChart {
 pub struct TractVoice {
     line: DelayedFilter,
     chart: TractChart,
-    gas_density: f64,
-    gas_sound_speed: f64,
     zc_flow: f64,
     rate: u32,
     p_minus: f64,
@@ -480,8 +456,6 @@ impl TractVoice {
         Ok(Self {
             line,
             chart,
-            gas_density: gas.density,
-            gas_sound_speed: gas.sound_speed,
             zc_flow,
             rate,
             p_minus: 0.0,
@@ -507,59 +481,27 @@ impl TractVoice {
                 what: "morph requires matching section counts",
             });
         }
-        if !(0.0..=1.0).contains(&fraction) || !fraction.is_finite() {
-            return Err(TractError::Invalid {
-                what: "morph fraction must lie in [0, 1]",
-            });
-        }
-        let sections: Vec<TractSection> = self
-            .chart
-            .sections
-            .iter()
-            .zip(&target.sections)
-            .map(|(a, b)| TractSection {
-                area_m2: det::exp(
-                    (1.0 - fraction) * det::ln(a.area_m2) + fraction * det::ln(b.area_m2),
-                ),
-                length_m: (1.0 - fraction) * a.length_m + fraction * b.length_m,
-            })
-            .collect();
-        let chart = TractChart {
-            sections,
-            source_id: format!("morph({} -> {})", self.chart.source_id, target.source_id),
-            license: self.chart.license.clone(),
-        };
-        let gas_state = gas;
+        let chart = self.chart.log_area_morph(target, fraction)?;
+        // Realize the target line and its volume-flow impedance from the same gas.
+        let mut next = Self::new(chart, gas, self.rate, self.wall.as_ref())?;
         let history = self.line.history();
-        // Same convergence ladder and passivity refusal as `new`.
-        let line = characteristic_line_dense(
-            &chart.to_duct(),
-            gas_state,
-            Termination::IdealOpen,
-            self.rate,
-            8192,
-            self.gas_density * self.gas_sound_speed / chart.sections[0].area_m2,
-            self.wall.as_ref(),
-            None,
-        )?;
-        // Carry: replay the recent outgoing history into the fresh
-        // line so its state is primed, not zeroed.
-        if history.is_empty() {
-            self.line = line;
-        } else {
-            let mut primed = line;
-            for &h in history.iter().rev().take(4096).rev() {
-                let _ = primed.push(h);
-            }
-            self.line = primed;
-            // p-minus CONTINUITY: the junction must resume from the
-            // replayed line's own present reflection, not the old
-            // line's (the mismatch injected a micro-click per rebuild
-            // - measured as the morph out-clicking the hard switch).
-            self.p_minus = self.line.incoming();
+        if let Some((&last, older)) = history.split_last() {
+            // Lift the complete retained wave in O(N), as for a keyframe
+            // switch. Replaying the last sample also computes the returning
+            // pressure under the new taps for the next junction solve.
+            let (dt, taps) = next.line.quiescent_fir().ok_or(TractError::Invalid {
+                what: "tract morph needs a plain FIR line",
+            })?;
+            let mut line = DelayedFilter::from_impulse_response_with_history(dt, taps.to_vec(), older)
+                .map_err(|_| TractError::Invalid {
+                    what: "invalid outgoing wave history",
+                })?;
+            next.p_minus = line.push(last).map_err(|_| TractError::Invalid {
+                what: "morph history replay left the finite set",
+            })?;
+            next.line = line;
         }
-        self.chart = chart;
-        self.zc_flow = self.gas_density * self.gas_sound_speed / self.chart.sections[0].area_m2;
+        *self = next;
         Ok(())
     }
 
@@ -955,6 +897,32 @@ mod tract_tests {
             "{{\"suite\":\"fs-couple\",\"case\":\"vt-003-morph\",\"morph_click\":{morph_click:.3},\
              \"hard_click\":{hard_click:.3},\"f1_track\":{f1_track:?}}}"
         );
+    }
+
+    #[test]
+    fn vt_005_gas_change_updates_both_realization_and_volume_port() {
+        let chart = TractChart::assaneo_a();
+        let gas = air();
+        let hot = GasState::try_new(&GasSpec::dry_air_ussa1976(), 373.15, 101_325.0).expect("hot air");
+        let wall = tissue_wall();
+        let mut morphed = TractVoice::new(chart.clone(), &gas, RATE, Some(&wall)).unwrap();
+        let mut direct = TractVoice::new(chart.clone(), &hot, RATE, Some(&wall)).unwrap();
+        let cold_z = morphed.zc_flow;
+        morphed.morph_step(&chart, 1.0, &hot).unwrap();
+        assert_ne!(morphed.zc_flow.to_bits(), cold_z.to_bits());
+        assert_eq!(morphed.zc_flow.to_bits(), direct.zc_flow.to_bits());
+        for sample in 0..512 {
+            let flow = if sample == 0 { 1e-6 } else { 0.0 };
+            assert_eq!(
+                morphed.step(flow).unwrap().to_bits(),
+                direct.step(flow).unwrap().to_bits()
+            );
+        }
+        // Remaking a sounding, unchanged tract must preserve the in-flight wave.
+        morphed.morph_step(&chart, 0.0, &hot).unwrap();
+        assert_eq!(morphed.line.history(), direct.line.history());
+        assert_eq!(morphed.p_minus.to_bits(), direct.p_minus.to_bits());
+        assert_eq!(morphed.step(0.0).unwrap().to_bits(), direct.step(0.0).unwrap().to_bits());
     }
 
     #[test]

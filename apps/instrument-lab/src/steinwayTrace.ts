@@ -15,6 +15,7 @@ declare const __STEINWAY__: Partial<Record<Edition, Files>>;
 export const editions = __STEINWAY__;
 export const RATE = 48000;
 export const course = 13;
+export const black=(midi:number)=>[1,3,6,8,10].includes(midi%12);
 export const keyName = (key:number) => ["C","C♯","D","D♯","E","F","F♯","G","G♯","A","A♯","B"][key%12]!+(Math.floor(key/12)-1);
 export const clamp = (x:number, lo:number, hi:number)=>Math.max(lo,Math.min(hi,x));
 // The left pedal slides the keys, the levers and the hammers together

@@ -1,4 +1,4 @@
-import {bankOf,pitch,stops,watt,type Lens,type Moment} from "./study";
+import {bankOf,pitch,stops,watt,type Lens,type Moment} from "./controls";
 import type {Episode} from "./take";
 
 // The attack clock is independent of the transport. It never changes the

@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {Group,MeshStandardMaterial,Raycaster,Triangle,Vector3} from "three";
-import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,rests,liveAssembly,cards,variants,baseName,onset,LIFT} from "../src/guitar-engine.js";
+import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,INTERVAL,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,PULL,SHIFT,instrument,order,plants,rests,liveAssembly,replayAssembly,cards,variants,baseName,onset,LIFT} from "../src/guitar-engine.js";
 import {at,moment,solvePage,peakTouch,copyTraces,traceAt,contactHistory,PACKET,ROW_AT} from "../src/guitar-pages.js";
 import {vibratingWire} from "../src/guitar-luthier.js";
 import {bridgePower,wristLoads} from "../src/guitar-plots.js";
@@ -1478,6 +1478,9 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   assert.ok(surface.visible&&study.visible&&!concert.visible);
   assert.ok(study.children.every(m=>m.layers.mask===2));
   assert.ok(surface.children.every(m=>m.layers.mask===4));
+  // A change in grip must update both sets of nail plates together.
+  assert.equal(surface.children[1].geometry,study.children[1].geometry);
+  assert.ok(surface.children[1].geometry.attributes.position.count>0);
   assert.deepEqual(surface.children[0].geometry.attributes.position.array,original);
   assert.equal(simultaneous.poses[0].pressure,poses[0].pressure);
   draw(frame);
@@ -1836,10 +1839,24 @@ test("G5. A page asked for before its checkpoint arrives is solved from it once 
     assert.deepEqual(pages[1].result.traces,solvePage(b,INTERVAL).traces);
     // Seek past an absent group. The high-water mark alone cannot
     // distinguish the gap from a completed, silent checkpoint.
-    tell({module,assembly:{...model,player,commands},name:"wood",generation:8});
+    const score=replayAssembly({...model,player,commands},"wood");
+    const replay=new Guitar(module,score,"wood");
+    const sent=structuredClone(score,{transfer:[score.wood.packed.buffer]});
+    assert.equal(score.wood.packed.byteLength,0);
+    assert.deepEqual(cards(sent,"wood"),cards(model,"wood"));
+    // The local replay still owns its WASM state after the transfer.
+    // Find the first simultaneous motor command, even on an exact seek.
+    const at=commands.find((e,i)=>i&&e[0]===commands[i-1][0])[0];
+    const initial=new Float64Array(states.buffer,0,b.state.length);
+    for(const t of [at-1,at,at+1,player.samples]){
+      replay.seek(t,initial);
+      const first=commands.findIndex(e=>e[0]>=t);
+      assert.equal(replay.cursor,first<0?commands.length:first);
+    }
+    tell({module,assembly:sent,name:"wood",generation:8});
     const latest=m=>tell({...m,generation:8});
     latest({index:1});latest({index:2});
-    latest({first:2,piece:states.slice(2*size)});
+    latest({first:2,piece:states.subarray(2*size)});
     assert.equal(pages.length,3);
     assert.equal(pages[2].index,2);
     assert.deepEqual(pages[2].result.traces,pages[1].result.traces);

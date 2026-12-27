@@ -2,10 +2,9 @@ import "./harpsichord.css";
 import { manual as liveManual } from "./harpsichordLive";
 import { offlineBank } from "./harpsichordOffline";
 import { contactAt, scoreHands, liveHands, supportAt, type HandMode } from "./harpsichordHands";
-import { createStage, type Layout, type View } from "./harpsichordStage";
-
-import { diagram, type Layer, type CrossSection } from "./harpsichordStage";
+import type { createStage, Layout, View, Layer, CrossSection } from "./harpsichordStage";
 import {
+  diagram,
   comparison,
   canvas2d,
   drawJoin,
@@ -464,6 +463,14 @@ function loadTake(entry: Entry) {
     t.attackRows ??= 321;
     t.returnRows ??= 384;
     t.edgeRows ??= 512;
+    // Before the balance rail was specified, both ranks used the same
+    // cam travel (plucked_bank at cf4509ff7d, assembly slot 18). Restore
+    // it once for the live solver and the 3D jacks. A partially specified
+    // lever action must still fail the live construction check.
+    if (t.card.pivot_to_nut_m === undefined && !t.levers && !t.arm &&
+        t.wires.every(w => w.lift === undefined)) {
+      for (const wire of t.wires) wire.lift = t.card.travel_m;
+    }
     if (
       (t.levers ? t.attackRows !== 513 || t.returnRows !== 512 || t.edgeRows !== 1024 ||
         !t.gripRows || t.gripRows % 2 || t.levers.length !== 56 :
@@ -2298,7 +2305,8 @@ async function init() {
     // Start compilation and the port-table transfer before the GPU starts up.
     switchManual();
   }
-  const rendering = createStage(el<HTMLCanvasElement>("model"), first, el("renderer"), wake)
+  const rendering = import("./harpsichordStage")
+    .then(({ createStage }) => createStage(el<HTMLCanvasElement>("model"), first, el("renderer"), wake))
     .then((s) => {
       stage = s;
       el<HTMLButtonElement>("space").disabled = false;

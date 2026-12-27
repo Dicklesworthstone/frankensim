@@ -1176,11 +1176,15 @@ impl MatrixFirLine {
             let stride = ladder.max_taps / n_fft;
             let rolloff: Vec<_> = reference_rolloff.iter().step_by(stride).copied().collect();
             let mut taps = Vec::with_capacity(n * n);
-            for r_pos in &next {
+            {
                 matrix_admission::poll(&mut cancelled)?;
-                taps.push(crate::driving_point::realize_reflectance_ir_with_rolloff(
-                    r_pos, &rolloff, n_fft, true,
-                ));
+                let mut plan = fs_duct::reflectance::ReflectionPlan::new(&rolloff)?;
+                for r_pos in &next {
+                    matrix_admission::poll(&mut cancelled)?;
+                    let mut ir = plan.impulse_response(r_pos)?;
+                    crate::driving_point::fold_precursor_in_place(&mut ir);
+                    taps.push(ir);
+                }
             }
             let total_energy: f64 = taps.iter().flatten().map(|&h| h * h).sum();
             let entry_tail: Vec<f64> = taps

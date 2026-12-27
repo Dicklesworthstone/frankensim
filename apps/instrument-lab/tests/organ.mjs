@@ -97,6 +97,24 @@ try {
   await page.locator("#seek").evaluate(el=>{el.value="21.15";el.dispatchEvent(new Event("input"));});
   await shot("organ");
   assert.equal(await page.innerText("#step"),"21.15 s");
+  const switcher=page.locator("#gpu.recital-choice");
+  if(await switcher.count()&&await page.evaluate(async()=>!!await navigator.gpu?.requestAdapter())){
+    const starts=await page.evaluate(()=>window.starts.length);
+    await switcher.press("Enter");
+    await page.waitForSelector(".recital-film:visible");
+    assert.match(await switcher.innerText(),/WebGPU/);
+    await page.click('[data-lens="spectrum"]');
+    await page.waitForSelector('#organ[aria-busy="false"]');
+    assert.equal(await page.locator(".recital-film").isVisible(),false);
+    assert.equal(await switcher.isVisible(),false);
+    await page.click('[data-lens="organ"]');
+    await page.waitForSelector(".recital-film:visible");
+    await switcher.press("Space");
+    await page.waitForSelector(".recital-film",{state:"detached"});
+    assert.equal(await switcher.innerText(),renderer);
+    assert.equal(await page.innerText("#step"),"21.15 s");
+    assert.equal(await page.evaluate(()=>window.starts.length),starts);
+  }
   await page.click("#maker");
   await page.waitForSelector('#organ[data-framing="10"]');
   await shot("maker");
@@ -438,7 +456,7 @@ try {
   await page.click('[data-lens="organ"]');
   await page.click("#plus");
   await page.click("#reset");
-  assert.match(renderer,/WebGPU|WebGL 2 fallback/);
+  assert.match(renderer,/WebGPU|WebGL 2 · Fast/);
   const shown=async take=>{
     await page.waitForSelector('#gold[aria-pressed="'+(take.stock==="gold")+'"]:enabled');
     await page.waitForFunction(hash=>{

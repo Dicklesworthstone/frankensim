@@ -7,8 +7,11 @@
 // "Start the live piano".
 
 import './live-piano.css';
-import { resumeContext } from '../audio';
-import { LivePianoClient, midiVelocityToMS, type PianoInfo, type PianoSnapshot, type PianoStats, type PianoStringMaterials } from './pianoClient';
+import { claimPlayback, registerPlayer, resumeContext } from '../audio';
+import { LivePianoClient, midiVelocityToMS, parsePianoSnapshot, type PianoEngineOptions, type PianoInfo, type PianoSnapshot, type PianoStats, type PianoStringMaterials } from './pianoClient';
+import { exercises } from './pianoExercise';
+import { createLiveMix, PianoLane } from './mix';
+import { ScoreAhead, aboutTime } from './ahead';
 import { LiveRefusal } from './liveAudio';
 import { PianoStage, noteName, type PianoView, type StageScales } from './pianoStage';
 import { LiveMidiInput, type MidiInputState } from './midiInput';
@@ -34,63 +37,26 @@ const BOARD_ERROR_DB: Record<number, number> = { 32: 1.52, 48: 0.79, 64: 1.17, 9
 const SPEED_MIN = 0.5;
 const SPEED_MAX = 4.5;
 
-interface DemoStep { at: number; run: () => void }
-interface Demo { label: string; text: string; build: (s: LivePianoSection) => DemoStep[] }
-
-const DEMOS: Record<string, Demo> = {
+const DEMOS: Record<keyof typeof exercises, { label: string; text: string }> = {
   dynamics: {
     label: 'pp → ff on one key',
     text: 'A3 three times, at 0.6, 2.0 and 4.5 m/s. The wool felt is a stiffening power law, so a faster hammer drives it into its stiff range: the contact is shorter and stronger and excites more of the upper partials. Watch the felt force on the hammer, listen for the brighter attack.',
-    build: (s) => [
-      { at: 0, run: () => s.press(57, 0.6, 'demo') },
-      { at: 1300, run: () => s.release(57, 'demo') },
-      { at: 1500, run: () => s.press(57, 2.0, 'demo') },
-      { at: 2800, run: () => s.release(57, 'demo') },
-      { at: 3000, run: () => s.press(57, 4.5, 'demo') },
-      { at: 4700, run: () => s.release(57, 'demo') },
-    ],
   },
   octave: {
     label: 'Octave with pedal',
     text: 'Pedal down, then C3 and C4. The keys come up at once, but with the dampers lifted both notes keep ringing, coupled through the one bridge and soundboard they share. After five seconds the pedal comes up.',
-    build: (s) => [
-      { at: 0, run: () => s.setPedal(1, 'demo') },
-      { at: 60, run: () => s.press(48, 2.2, 'demo') },
-      { at: 420, run: () => s.press(60, 2.2, 'demo') },
-      { at: 700, run: () => { s.release(48, 'demo'); s.release(60, 'demo'); } },
-      { at: 5600, run: () => s.setPedal(0, 'demo') },
-    ],
   },
   chord: {
     label: 'A chord, then lift the pedal',
-    text: 'Pedal down and a C major chord across two octaves, released immediately: the pedal holds it. After three seconds the pedal lifts and the dampers fall on every string at once. Watch the damper share of the dissipated energy in the ledger.',
-    build: (s) => {
-      const chord = [48, 52, 55, 60, 64, 67];
-      return [
-        { at: 0, run: () => s.setPedal(1, 'demo') },
-        { at: 80, run: () => chord.forEach((m) => s.press(m, 2.4, 'demo')) },
-        { at: 420, run: () => chord.forEach((m) => s.release(m, 'demo')) },
-        { at: 3400, run: () => s.setPedal(0, 'demo') },
-      ];
-    },
+    text: 'Six keys play C major. The keys rise together and the pedal holds the chord. After three seconds the pedal lifts. Watch the damper share of the dissipated energy in the ledger.',
   },
   sympathetic: {
     label: 'Sympathetic strings',
     text: 'C4, E4 and G4 held down without a sound, then C3 struck short. Their dampers are up, so the soundboard drives their strings, and the partials of C3 that match theirs keep ringing in them after C3 itself is damped. After four seconds the three keys come up and their dampers fall.',
-    build: (s) => [
-      { at: 0, run: () => [60, 64, 67].forEach((m) => s.pressSilent(m)) },
-      { at: 100, run: () => s.press(48, 4.0, 'demo') },
-      { at: 320, run: () => s.release(48, 'demo') },
-      { at: 4300, run: () => [60, 64, 67].forEach((m) => s.release(m, 'demo')) },
-    ],
   },
   lowest: {
     label: 'Lowest string (A0)',
     text: 'A0: one wound string, 2.01 m long. Its partials follow from its tension, bending stiffness and mass, so they stretch progressively above whole multiples of 27.5 Hz. This live model keeps its first 200 of them.',
-    build: (s) => [
-      { at: 0, run: () => s.press(21, 2.8, 'demo') },
-      { at: 5200, run: () => s.release(21, 'demo') },
-    ],
   },
 };
 
@@ -159,7 +125,7 @@ export class LivePianoSection {
   private readonly down = new Map<number, number>();
   private readonly pointerKeys = new Map<number, number>();
   private readonly codeKeys = new Map<string, number>();
-  private readonly demoKeys = new Set<number>();
+  private options: PianoEngineOptions = {};
   private touchMode: 'position' | 'fixed' = 'position';
   private fixedSpeed = 2.5;
   private octave = 4;
@@ -170,8 +136,7 @@ export class LivePianoSection {
   private localPedals: PianoMidiPedals = { sustain: 0, sostenuto: false, unaCorda: false };
   private midiPedals: PianoMidiPedals = { sustain: 0, sostenuto: false, unaCorda: false };
   private silentKeys = false;
-  private demoTimers: number[] = [];
-  private demoName: string | null = null;
+  private demo: AbortController | null = null;
   private lastStats: PianoStats | null = null;
   private sounding = new Set<number>();
   private lastAnnounce = 0;
@@ -367,7 +332,7 @@ export class LivePianoSection {
     <div class="panel lp-try" aria-labelledby="${id}-try">
       <div class="panel-head"><h3 id="${id}-try">Try this</h3><button type="button" class="btn sm ghost lp-demo-stop" hidden>Stop</button></div>
       <div class="lp-demos"></div>
-      <p class="small lp-demo-text" role="status">Each one only presses keys and the pedal on a timeline; everything you hear is computed.</p>
+      <p class="small lp-demo-text" role="status">The piano computes these examples ahead to keep every note. Play a key to take over.</p>
     </div>
     <div class="panel lp-ledger-panel" aria-labelledby="${id}-ledger">
       <div class="panel-head"><h3 id="${id}-ledger">Energy ledger</h3><span class="tag live">live</span></div>
@@ -406,7 +371,7 @@ export class LivePianoSection {
       <div class="stat"><dt>Peak pressure</dt><dd data-s="peak">–</dd></div>
       <div class="stat"><dt>Clipped</dt><dd data-s="clipped">–</dd></div>
       <div class="stat"><dt>Ended early</dt><dd data-s="forced">–</dd></div>
-      <div class="stat lp-stat-wide"><dt>This device holds</dt><dd data-s="quality">–</dd></div>
+      <div class="stat lp-stat-wide"><dt>Voice budget</dt><dd data-s="quality">–</dd></div>
     </dl>
     <p class="small muted lp-stats-note">Latency is the audio queued ahead of the playhead, plus the sound's travel to
       the microphone 1&nbsp;m above the board, plus your output device. The hammer's 2&nbsp;mm flight to the string adds
@@ -537,7 +502,7 @@ export class LivePianoSection {
         !info ? 'Strings of silent keys: how much of them moves is stated here once the engine has started.' : bank > 0
           ? `Strings of silent keys, in part: above ${bank} Hz they stay rigid, each partial feels its damper alone (a pad also couples the partials of its string), and they trade work with the board in one explicit step per sample, whose numerical work the ledger shows. Against the same partials attached as full strings an A3 strike differs by −48 dB with the dampers down and −54 dB under the pedal. With them an A3 mf strike decays early at −14.9 dB/s (offline −14.8, on the same board) and has 0.6 dB more energy above 2 kHz than offline; held as rigid chords it decayed at −7.1 dB/s with 2.4 dB less. Higher notes lean on the silent partials above the band: C6 has 1.8 dB less energy above 2 kHz, and decays early 1.4 dB/s more slowly, than with every silent partial to 2.4 kHz moving (a 1200 Hz band leaves 1.0 dB and matches the decay, for about a fifth more computation). A key you hold down silently (Press silently) joins with all its partials.`
           : 'Strings of silent keys stay on the bridge as rigid chords: their mass and tension load it, but they do not move. Offline, on the same board, they move: their partials near the struck note\'s partials take about 13 % of an A3 mf strike into their dampers, and above each of their partials that partial\'s share of their mass no longer loads the bridge. So the live A3 decays more slowly early on (−7.1 against −14.8 dB/s) and has 2.4 dB less energy above 2 kHz. A key you hold down silently (Press silently) is not reduced: its strings join from rest and ring along with what you play.',
-        `As many notes at once as the device can compute, at most ${info ? info.maxSoundingKeys : 24}${this.client?.limit ? `: here about ${this.client.limit.notes}` : ', measured when you press Start'}. When another key is struck the quietest note ends early; this is counted ("Ended early") and its energy appears as retired in the ledger. A note is never computed with less detail to make room: it keeps all its string modes from the strike to its end.`,
+        `The engine admits up to ${info ? info.maxSoundingKeys : 24} keys. ${this.client?.limit ? this.holds(this.client) : 'Start measures a large and a small chord to set the voice budget.'} When a new strike exceeds that budget, the quietest note can end even if its key is held. “Ended early” counts those notes and the ledger records their remaining energy as retired. Each sounding note keeps all its string modes.`,
         wavesOn
           ? `Longitudinal string waves cover the ${wavesKeys} plain-steel keys (MIDI 41–108) only; the ${linearKeys} wound bass keys (MIDI 21–40) remain linear until wound axial rigidity EA is measured. Measured V8 cost on the sustained comping probe is +42 to +46 µs/step (1.85–2.63× linear across 128–32 board coordinates, with the dT/T = 10⁻⁶ dormancy gate), exceeding the +27.6 µs/step cost of stepping from 32 to 128 board coordinates.`
           : 'Strings stay linear by default; opt-in longitudinal string waves cover the 68 plain-steel keys (MIDI 41–108, 10 kHz axial band, dT/T = 10⁻⁶ dormancy gate) while the 20 wound bass keys (MIDI 21–40) stay linear until wound axial rigidity EA is measured. Measured V8 cost is +42 to +46 µs/step on the sustained comping probe (1.85–2.63× linear across 128–32 board coordinates), exceeding the +27.6 µs/step cost of stepping from 32 to 128 board coordinates.',
@@ -658,9 +623,10 @@ export class LivePianoSection {
 
     // demos
     for (const button of this.root.querySelectorAll<HTMLButtonElement>('.lp-demo')) {
-      button.addEventListener('click', () => this.runDemo(button.dataset.demo ?? ''));
+      button.addEventListener('click', () => void this.runDemo(button.dataset.demo ?? ''));
     }
-    q<HTMLButtonElement>(this.root, '.lp-demo-stop').addEventListener('click', () => this.cancelDemo(true));
+    q<HTMLButtonElement>(this.root, '.lp-demo-stop').addEventListener('click', this.cancelDemo);
+    this.cleanups.push(registerPlayer(this.cancelDemo));
 
     // computer keyboard
     this.listen(window, 'keydown', (e) => this.onKeyDown(e));
@@ -675,7 +641,7 @@ export class LivePianoSection {
       } else if (this.client) {
         void resumeContext().catch(() => undefined);
       }
-      this.kick();
+      this.syncSnapshots();
     });
     const onMotion = (): void => {
       this.stage.reducedMotion = this.reduced.matches;
@@ -695,7 +661,7 @@ export class LivePianoSection {
     this.cleanups.push(() => resize.disconnect());
     const io = new IntersectionObserver((entries) => {
       this.visible = entries.some((entry) => entry.isIntersecting);
-      this.kick();
+      this.syncSnapshots();
     }, { rootMargin: '80px 0px' });
     io.observe(this.root);
     this.cleanups.push(() => io.disconnect());
@@ -793,9 +759,10 @@ export class LivePianoSection {
       if (this.disposed) return;
       status.textContent = `Loading the ${boardBytes ? 'selected soundboard' : 'engine'}, assembling 88 keys and measuring how many notes this device holds…`;
       const plainSteelWaves = !boardBytes && !stringMaterials && q<HTMLInputElement>(this.root, '.lp-waves-enabled').checked;
-      const client = await LivePianoClient.create(ctx, { ...(boardBytes ? { boardBytes } : { boardCoordinates: KEYBOARD_BOARDS[detail] }),
+      this.options = { ...(boardBytes ? { boardBytes } : { boardCoordinates: KEYBOARD_BOARDS[detail] }),
         ...(stringMaterials ? { stringMaterials } : {}),
-        ...(plainSteelWaves ? { plainSteelWaves: true } : {}) });
+        ...(plainSteelWaves ? { plainSteelWaves: true } : {}) };
+      const client = await LivePianoClient.create(ctx, this.options);
       if (this.disposed) {
         client.dispose();
         return;
@@ -815,7 +782,7 @@ export class LivePianoSection {
       this.syncPedals(true);
       const few = client.limit !== undefined && (client.limit.short || client.limit.notes < 4);
       this.announce(`Live piano ready in ${Math.round(client.initMs)} milliseconds. ${few ? this.holds(client) : 'Play the keys, or use the computer keyboard.'}`, few);
-      this.kick();
+      this.syncSnapshots();
       // A browser that already allows MIDI needs no second click: the keyboard plays now.
       void this.midiInput.connectIfAllowed();
     } catch (error) {
@@ -841,7 +808,11 @@ export class LivePianoSection {
     this.client.dispose();
     this.client = null;
     this.queue.length = 0;
+    this.lastShown = null;
+    this.stage.clear();
+    this.stage.draw(0);
     this.lastStats = null;
+    for (const stat of this.root.querySelectorAll('[data-s]')) stat.textContent = '–';
     this.root.classList.remove('lp-running');
     for (const b of this.root.querySelectorAll<HTMLButtonElement>('.lp-demo')) b.disabled = true;
     q<HTMLElement>(this.root, '.lp-note').hidden = false;
@@ -852,9 +823,13 @@ export class LivePianoSection {
   private holds(client: LivePianoClient): string {
     const limit = client.limit;
     if (!limit) return '';
-    const light = this.detail.value === 'full' ? ' Light leaves room for more.' : '';
-    return limit.short ? `This device is too slow for two notes at this detail, so the sound may drop out.${light}`
-      : `This device holds about ${limit.notes} notes at this detail.${light}`;
+    const notes = `${limit.notes} ${limit.notes === 1 ? 'note' : 'notes'}`;
+    if (!limit.short) return `The measured budget is about ${notes} at this detail.`;
+    const probe = limit.probe;
+    const speed = probe && probe.load > 1
+      ? `The ${probe.notes}-note test ran at ${(1 / probe.load).toFixed(2)}× real time.`
+      : 'The test left little room for other work.';
+    return `${speed} The minimum budget allows about ${notes}. Sound may drop out.`;
   }
 
   private nudgeStart(): void {
@@ -864,18 +839,19 @@ export class LivePianoSection {
 
   // ------------------------------------------------------------------ notes
   /** Strike (counted per key: a key already down is not struck again). */
-  press(midi: number, speed: number, source: 'pointer' | 'kbd' | 'midi' | 'demo'): void {
+  press(midi: number, speed: number, _source: 'pointer' | 'kbd' | 'midi'): void {
     if (!this.client || midi < FIRST || midi > LAST) return;
+    this.cancelDemo();
     const count = this.down.get(midi) ?? 0;
     this.down.set(midi, count + 1);
-    if (source === 'demo') this.demoKeys.add(midi);
     if (count > 0) return;
-    this.soundKey(midi, speed, this.silentKeys && source !== 'demo');
+    this.soundKey(midi, speed, this.silentKeys);
   }
 
   /** MIDI re-strikes are gestures, not additional holds on an already-owned key. */
   private pressMidi(midi: number, speed: number, acquireHold: boolean): void {
     if (!this.client) return;
+    this.cancelDemo();
     if (acquireHold) this.down.set(midi, (this.down.get(midi) ?? 0) + 1);
     this.soundKey(midi, speed, this.silentKeys);
   }
@@ -893,21 +869,9 @@ export class LivePianoSection {
     setText(q(this.root, '.lp-speed-out'), `${noteName(midi)} at ${v.toFixed(2)} m/s`);
   }
 
-  /** A demo holds a key down without striking it: its dampers lift and its strings ring along. */
-  pressSilent(midi: number): void {
-    if (!this.client || midi < FIRST || midi > LAST) return;
-    const count = this.down.get(midi) ?? 0;
-    this.down.set(midi, count + 1);
-    this.demoKeys.add(midi);
-    if (count > 0) return;
-    this.client.silentKeyDown(midi);
-    this.keyEls.get(midi)?.classList.add('on');
-  }
-
-  release(midi: number, source: 'pointer' | 'kbd' | 'midi' | 'demo', velocity = 0): void {
+  release(midi: number, _source: 'pointer' | 'kbd' | 'midi', velocity = 0): void {
     const count = this.down.get(midi) ?? 0;
     if (count <= 0) return;
-    if (source === 'demo') this.demoKeys.delete(midi);
     if (count > 1) {
       this.down.set(midi, count - 1);
       return;
@@ -917,17 +881,17 @@ export class LivePianoSection {
     this.keyEls.get(midi)?.classList.remove('on');
   }
 
-  setPedal(value: number, _source: 'ui' | 'space' | 'demo'): void {
+  setPedal(value: number, _source: 'ui' | 'space'): void {
     this.localPedals.sustain = Math.max(0, Math.min(1, value));
     this.syncPedals();
   }
 
-  private paintPedal(): void {
+  private paintPedal(travel = this.pedal): void {
     const range = q<HTMLInputElement>(this.root, '.lp-pedal-range');
-    range.value = String(this.pedal);
-    range.style.setProperty('--fill', `${(this.pedal * 100).toFixed(0)}%`);
-    q<HTMLButtonElement>(this.root, '.lp-pedal-btn').setAttribute('aria-pressed', String(this.pedal > 0));
-    setText(q(this.root, '.lp-pedal-out'), this.pedal === 0 ? 'up' : this.pedal === 1 ? 'down' : `${Math.round(this.pedal * 100)} % travel`);
+    range.value = String(travel);
+    range.style.setProperty('--fill', `${(travel * 100).toFixed(0)}%`);
+    q<HTMLButtonElement>(this.root, '.lp-pedal-btn').setAttribute('aria-pressed', String(travel > 0));
+    setText(q(this.root, '.lp-pedal-out'), travel === 0 ? 'up' : travel === 1 ? 'down' : `${Math.round(travel * 100)} % travel`);
   }
 
   /** Pressing it latches the dampers of the keys held down at that moment (engine `set_sostenuto`). */
@@ -943,6 +907,7 @@ export class LivePianoSection {
   }
 
   private syncPedals(force = false): void {
+    this.cancelDemo();
     const pedals = combinePianoPedals(this.localPedals, this.midiPedals);
     if (force || pedals.sustain !== this.pedal) this.client?.sustain(pedals.sustain);
     if (force || pedals.sostenuto !== this.sostenuto) this.client?.sostenuto(pedals.sostenuto);
@@ -957,7 +922,7 @@ export class LivePianoSection {
 
   /** Every key up, the pedals up, the engine told so (blur, hidden tab). */
   private silence(): void {
-    this.cancelDemo(false);
+    this.cancelDemo();
     this.midiPerformance.reset();
     for (const [pointer] of this.pointerKeys) {
       try { this.kbd.releasePointerCapture(pointer); } catch { /* not captured */ }
@@ -1107,47 +1072,109 @@ export class LivePianoSection {
   }
 
   // ------------------------------------------------------------------ demos
-  private runDemo(name: string): void {
+  private async runDemo(name: string): Promise<void> {
     const demo = DEMOS[name];
-    if (!demo || !this.client) return;
-    this.cancelDemo(true);
-    // Each timeline assumes unmodified hammers and dampers initially down.
-    this.setPedal(0, 'demo');
-    this.setSostenuto(false);
-    this.setUnaCorda(false);
-    this.demoName = name;
-    setText(q(this.root, '.lp-demo-text'), demo.text);
+    const score = exercises[name];
+    if (!demo || !score || !this.client) return;
+    claimPlayback(this.cancelDemo);
+    this.silence();
+    const { signal } = this.demo = new AbortController();
+    this.syncSnapshots();
+    const message = q<HTMLElement>(this.root, '.lp-demo-text');
+    setText(message, 'Preparing the complete score on your piano…');
     q<HTMLElement>(this.root, '.lp-demo-stop').hidden = false;
     for (const b of this.root.querySelectorAll<HTMLButtonElement>('.lp-demo')) {
       b.classList.toggle('is-running', b.dataset.demo === name);
     }
-    const steps = demo.build(this);
-    let last = 0;
-    for (const step of steps) {
-      last = Math.max(last, step.at);
-      this.demoTimers.push(window.setTimeout(step.run, step.at));
+    const fail = (error: unknown) => {
+      if (signal.aborted) return;
+      this.cancelDemo();
+      this.announce(`The example stopped. ${error instanceof Error ? error.message : String(error)}`, true);
+    };
+    try {
+      const ctx = await resumeContext();
+      if (signal.aborted) return;
+      const mix = await createLiveMix(ctx, ctx.destination);
+      if (signal.aborted) { mix.dispose(); return; }
+      let lane: PianoLane | undefined;
+      signal.addEventListener('abort', () => {
+        // Allow the mixer's five-millisecond ramp to finish before disconnecting.
+        mix.hold();
+        window.setTimeout(() => { lane?.dispose(); mix.dispose(); }, 20);
+      });
+      const ahead = new ScoreAhead(mix, wait => {
+        setText(message, wait ? `Computing the complete score${wait.seconds === null ? '…' : ' · ' + aboutTime(wait.seconds)}` : demo.text);
+      });
+      signal.addEventListener('abort', () => ahead.dispose());
+      // The same construction, without the interactive worker's measured voice limit.
+      lane = new PianoLane(mix, { options: this.options, chunk: 512, handOver: 48000, snapshotHz: 30 });
+      lane.onFailure = fail;
+      lane.onStats = s => {
+        if (s.refusedNoteOns || s.forcedRetirements) fail('The piano could not keep every note.');
+        else if (s.stretchOutOfDomain) fail('Motion exceeded the selected string model’s bounds.');
+      };
+      await lane.ready;
+      if (signal.aborted) return;
+      const snaps: { frame: number; data: Float32Array }[] = [];
+      lane.onSnapshot = (frame, data, epoch) => {
+        if (epoch === ahead.epoch) snaps.push({ frame, data });
+      };
+      let end = 0;
+      if (!await ahead.start([['piano', lane]], start => {
+        // Leave a second for the dampers and receiver after the last gesture.
+        end = start + score[score.length - 1]!.frame + 48000;
+        return { end, play: () => ({ events: score.map(e => ({ ...e, frame: start + e.frame })) }) };
+      }) || signal.aborted) return;
+      const delay = this.client?.latencyEstimateMs();
+      const offset = delay ? 48 * (delay.receiverMs + delay.outputMs) : 0;
+      const tick = () => {
+        if (signal.aborted) return;
+        // Follow the mix clock through any holds. A waiting score has rendered
+        // future states that must not yet be displayed or counted as heard.
+        const now = mix.frame(ctx.currentTime * 48000 - offset);
+        let last;
+        while (snaps.length && snaps[0]!.frame <= now) last = snaps.shift();
+        if (last && this.running()) this.showExercise(parsePianoSnapshot(last.data));
+        if (now >= end) this.cancelDemo();
+        else requestAnimationFrame(tick);
+      };
+      tick();
+    } catch (error) {
+      fail(error);
     }
-    this.demoTimers.push(window.setTimeout(() => this.finishDemo(), last + 400));
   }
 
-  private finishDemo(): void {
-    this.demoTimers = [];
-    this.demoName = null;
+  private showExercise(s: PianoSnapshot): void {
+    const held = new Set(s.keys.filter(k => k.held).map(k => k.midi));
+    for (const [midi, key] of this.keyEls) key.classList.toggle('on', held.has(midi));
+    this.paintPedal(s.sustain);
+    this.show(s, performance.now());
+    const value = (id: string, v: string) => setText(q(this.root, `[data-s="${id}"]`), v);
+    value('voices', String(s.keys.length));
+    value('modes', `${s.dynamicStrings} · ${s.dynamicModes}`);
+    value('peak', `${s.peakPa.toFixed(2)} Pa`);
+    value('forced', String(s.forcedRetirements));
+    value('quality', 'Full score');
+    for (const id of ['rtf', 'latency', 'underruns', 'clipped']) value(id, '–');
+  }
+
+  private cancelDemo = (): void => {
+    if (!this.demo) return;
+    this.demo.abort();
+    this.demo = null;
+    setText(q(this.root, '.lp-demo-text'), 'Ready to play. Press a key or choose another example.');
+    this.paintPedal();
+    for (const key of this.keyEls.values()) key.classList.remove('on', 'held');
+    this.sounding.clear();
+    if (this.client?.stats) this.onStats(this.client.stats);
     q<HTMLElement>(this.root, '.lp-demo-stop').hidden = true;
     for (const b of this.root.querySelectorAll<HTMLButtonElement>('.lp-demo')) b.classList.remove('is-running');
-  }
-
-  private cancelDemo(releasePedal: boolean): void {
-    for (const timer of this.demoTimers) window.clearTimeout(timer);
-    const wasRunning = this.demoName !== null;
-    for (const midi of [...this.demoKeys]) this.release(midi, 'demo');
-    this.demoKeys.clear();
-    if (wasRunning && releasePedal) this.setPedal(0, 'demo');
-    this.finishDemo();
-  }
+    this.syncSnapshots();
+  };
 
   // ------------------------------------------------------------------ engine reports
   private onSnapshot(snapshot: PianoSnapshot): void {
+    if (this.demo || !this.running()) return;
     const latency = this.client?.latencyEstimateMs();
     // Show each state when it is heard: after the queued audio, the
     // receiver's travel and filter delay, and the output device.
@@ -1158,6 +1185,7 @@ export class LivePianoSection {
   }
 
   private onStats(stats: PianoStats): void {
+    if (this.demo) return;
     const previous = this.lastStats;
     this.lastStats = stats;
     const set = (key: string, html: string): void => {
@@ -1174,7 +1202,7 @@ export class LivePianoSection {
     set('clipped', String(stats.clippedSamples));
     set('forced', String(stats.forcedRetirements));
     const holds = this.client?.limit;
-    set('quality', `${holds ? `about ${holds.notes}<small>notes</small> ` : ''}${stats.quality.maxDynamicModes.toLocaleString('en-US')}<small>modes</small>`);
+    set('quality', `${holds ? `about ${holds.notes} <small>${holds.notes === 1 ? 'note' : 'notes'} · </small>` : ''}${stats.quality.maxDynamicModes.toLocaleString('en-US')} <small>modes</small>`);
     if ((stats.stretchOutOfDomain ?? 0) > 0 && (previous?.stretchOutOfDomain ?? 0) === 0) {
       this.announce('String motion exceeded the supplied slope/strain bounds or lost positive tension. Playback has included motion outside the selected extension model\'s valid range.', true);
     } else if (previous) {
@@ -1210,6 +1238,14 @@ export class LivePianoSection {
     return this.visible && !document.hidden && !this.disposed;
   }
 
+  // This view is the only consumer. The audio and the energy ledger
+  // keep advancing when the view leaves the screen.
+  private syncSnapshots(): void {
+    const visible = !this.demo && this.running();
+    this.client?.setSnapshotHz(visible ? 30 : 0);
+    if (!visible) this.queue.length = 0;
+  }
+
   private kick(): void {
     if (!this.raf && this.running()) this.raf = requestAnimationFrame((t) => this.frame(t));
   }
@@ -1217,18 +1253,25 @@ export class LivePianoSection {
   private frame(now: number): void {
     this.raf = 0;
     if (!this.running()) return;
-    const dt = this.lastFrame ? Math.min(100, now - this.lastFrame) : 16;
-    this.lastFrame = now;
     let shown: PianoSnapshot | null = null;
     while (this.queue.length && (this.queue[0]?.due ?? Infinity) <= now) shown = this.queue.shift()?.snapshot ?? shown;
-    if (shown) {
-      this.lastShown = shown;
+    if (shown) this.show(shown, now);
+    if (this.queue.length) this.kick();
+  }
+
+  private show(shown: PianoSnapshot, now: number): void {
+    // An empty keyboard can still have a ringing board. Only skip a
+    // repeated empty pose when every board coordinate is unchanged.
+    const previous = this.lastShown;
+    if (!previous || shown.keys.length || previous.keys.length ||
+        shown.boardCoordinates.some((v, i) => v !== previous.boardCoordinates[i])) {
       this.stage.show(shown);
-      this.paintLedger(shown);
+      this.lastShown = shown;
+      this.stage.draw(this.lastFrame ? Math.min(250, now - this.lastFrame) : 16);
+      this.lastFrame = now;
       this.paintSounding(shown);
     }
-    this.stage.draw(dt);
-    if (this.client) this.raf = requestAnimationFrame((t) => this.frame(t));
+    this.paintLedger(shown);
   }
 
   private paintScales(scales: StageScales): void {
@@ -1271,7 +1314,10 @@ export class LivePianoSection {
     const now = new Set<number>();
     for (const k of s.keys) if (k.relativeEnergyJ > 1e-7) now.add(k.midi);
     for (const midi of this.sounding) if (!now.has(midi)) this.keyEls.get(midi)?.classList.remove('held');
-    for (const midi of now) this.keyEls.get(midi)?.classList.toggle('held', !this.down.has(midi));
+    for (const midi of now) {
+      const key = this.keyEls.get(midi);
+      key?.classList.toggle('held', !key.classList.contains('on'));
+    }
     this.sounding = now;
   }
 

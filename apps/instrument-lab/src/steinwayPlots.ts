@@ -1,11 +1,11 @@
 import {clamp,keyName,nearest,RATE,slide,type Blow,type Frame,type Model,type Note,type Page} from "./steinwayTrace";
 import type {Recital} from "./steinwayAudio";
 import type {Display,Stage} from "./steinwayStage";
-import {near} from "./steinwayCabinet";
-import {v} from "./steinwayCraft";
-import {handName,padBearing} from "./steinwayAnatomy";
-import {tendonPoints} from "./steinwaySkin";
-import {actionPoints,hammerTip} from "./steinwayAction";
+import {handName,padBearing} from "./steinwayContacts";
+
+export function initial():Display{
+  return {lens:"grand",layer:"skin",mode:-1,mesh:false,open:false,zoom:false,gain:3500,wire:18,probe:"force"};
+}
 
 export const byId=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 export function write(id:string,value:string){
@@ -377,6 +377,7 @@ export function panel(rec:Recital,f:Frame,p:Page,d:Display){
 }
 
 export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
+  const {near,v,tendonPoints,actionPoints,hammerTip}=stage.landmarks;
   const {c,w,h}=surface("overlay");
   if(!w||!h)return;
   const key=stage.keys[(d.pin??f.note.key)-21]!;

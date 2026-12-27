@@ -2,7 +2,7 @@
 //! strike speed. A change of leverage has to reach the real solver.
 use fs_impact_strings::{
     Config, Description, LivePiano, midi_velocity_to_m_s,
-    refmods::course_cards::hammer_parameters, touch::press,
+    refmods::course_cards::hammer_parameters, touch::{Intent, press, strike},
 };
 
 #[test]
@@ -25,6 +25,61 @@ fn controller_range_reaches_the_jack_at_both_ends_of_the_keyboard() {
             }
         }
     }
+}
+
+/// G3. The wanted blow against the solved one. The lever, the flesh and
+/// the hammer's mass differ from key to key and from finger to finger, so
+/// one effort for all of them misses (the wrong case at the end).
+#[test]
+fn a_practised_blow_has_the_wanted_speed_under_every_finger() {
+    for key in [21, 22, 60, 61, 106, 108] {
+        let kg = hammer_parameters(key).unwrap().0;
+        for digit in 1..=5 {
+            let mut previous: Option<fs_impact_strings::touch::Throw> = None;
+            for wanted in [0.75, 1.3, 2.54, 3.63, 4.42] {
+                let t = strike(key, digit, wanted, kg)
+                    .unwrap_or_else(|| panic!("refused key {key}, finger {digit}, {wanted} m/s"));
+                assert!((t.hammer_m_s / wanted - 1.).abs() <= 0.02, "{key} {digit} {wanted}: {t:?}");
+                assert_eq!(t, strike(key, digit, wanted, kg).unwrap());
+                if let Some(softer) = previous {
+                    assert!(t.elapsed_s < softer.elapsed_s && t.motor_m_s > softer.motor_m_s);
+                    assert!(t.peak_normal_n > softer.peak_normal_n);
+                }
+                previous = Some(t);
+            }
+            // Beyond what flesh and key can do: the nearest blow, not a refusal.
+            let faint = strike(key, digit, 1e-3, kg).unwrap();
+            assert!(faint.hammer_m_s < 0.75 && faint.motor_m_s < 0.0625, "{key} {digit}: {faint:?}");
+        }
+    }
+    let kg = hammer_parameters(60).unwrap().0;
+    let effort = |digit| press(60, digit, 2.6, kg).unwrap().hammer_m_s;
+    assert!((effort(1) / effort(2) - 1.).abs() > 0.02);
+    for refused in [0., -1., f64::NAN, f64::INFINITY, 8.001] {
+        assert!(strike(60, 2, refused, kg).is_none());
+    }
+}
+
+/// G3/G5. A blow stated by its speed excites the same string as the same
+/// blow stated by its effort, also when the key is caught on its way up.
+#[test]
+fn a_wanted_blow_reaches_the_string_through_the_same_lever() {
+    use fs_impact_strings::touch::Approach;
+    let desc = Description::embedded().unwrap().truncated(8).unwrap();
+    let mut config = Config::live(48_000);
+    config.damper_guide = Some(fs_impact_strings::concert_guide());
+    let mut p = LivePiano::new(&desc, config).unwrap();
+    for approach in [Approach::Natural, Approach::Pressed, Approach::Struck] {
+        let blow = p.articulate(55, 3, Intent::Hammer(1.3), approach).unwrap();
+        assert!((blow.hammer_m_s / 1.3 - 1.).abs() <= 0.02, "{approach:?} {blow:?}");
+        for _ in 0..2400 { p.step(); }
+        p.note_off(55);
+        // Not yet back on the rail: the next finger meets a moving lever.
+        for _ in 0..1920 { p.step(); }
+    }
+    assert!(p.take_error().is_none());
+    assert_eq!(p.counters.contact_failures, 0);
+    assert!(p.articulate(55, 3, Intent::Hammer(0.), Approach::Natural).is_err());
 }
 
 #[test]
@@ -204,7 +259,7 @@ fn pressed_and_struck_attacks_reach_the_receiver() {
     let play = |kind| {
         let mut model = initial.clone();
         let stroke = match kind {
-            Some(a) => model.articulate(60, 2, 3.5, a),
+            Some(a) => model.articulate(60, 2, Intent::Effort(3.5), a),
             None => model.press_key(60, 2, 3.5),
         }.unwrap();
         let pressure: Vec<_> = (0..2400).map(|_| model.step()).collect();
@@ -281,7 +336,7 @@ fn g3_contact_probe_and_attack_follow_the_sounding_key_without_advancing_it() {
     let mut p = LivePiano::new(&desc, cfg).unwrap();
     assert!(p.finger_contact(60).is_none() && p.finger_attack(60).is_none());
     for (key, digit) in [(60, 1), (61, 3), (108, 5)] {
-        let t = p.articulate(key, digit, 3., fs_impact_strings::touch::Approach::Struck).unwrap();
+        let t = p.articulate(key, digit, Intent::Effort(3.), fs_impact_strings::touch::Approach::Struck).unwrap();
         let a = p.finger_attack(key).unwrap();
         assert_eq!(a[0].elapsed_s, 0.);
         assert_eq!(a[0].state[1], t.approach_m_s);

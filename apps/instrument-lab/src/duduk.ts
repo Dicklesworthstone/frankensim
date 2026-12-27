@@ -1,10 +1,10 @@
 import './duduk.css'
 import {openPerformance} from './openPerformance'
-import {stage,type Probe} from './dudukStage'
+import type {stage,Probe} from './dudukStage'
 import {el,get,time,label,rate,panel,overlay,strip,Pages,views,jointsWidth,breathPanel,spectrumView,type Take} from './dudukProbes'
 import {Spectrum,orderAt,timeOffset,windowSize} from './dudukSpectrum'
 import {performer,type Instant} from './dudukLive'
-import {digitName,contactDiagram,jointAngles} from './dudukHands'
+import {digitName,contactDiagram,jointAngles} from './windContacts'
 
 const btn=(id:string)=>el<HTMLButtonElement>(id)
 const select=(id:string)=>el<HTMLSelectElement>(id)
@@ -32,6 +32,7 @@ const presets:Record<string,string>={
 const manifests=new Map<string,Take>()
 const tracks=new Map<string,string>()
 let view='portrait',model='low',cursor=0,edition=0
+let requestedView=view
 let scene:Awaited<ReturnType<typeof stage>>,pages:Pages,take:Take,low:Take
 let live:ReturnType<typeof performer>|undefined
 let slow=false,loop=false,ready=false,exact=false,focus=0,lead=-1
@@ -103,7 +104,8 @@ function start(){
   })
 }
 function changeView(next:string){
-  if(!scene&&(next==='portrait'||next==='reed'))next='spectrum'
+  requestedView=next
+  if(!scene&&(next==='portrait'||next==='reed'||next==='bore'))next='spectrum'
   view=next;previous=-1
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-view]'))pressed(b,b.dataset.view===next)
   const [title,description]=views[next]!
@@ -175,7 +177,7 @@ function useTake(data:Take){
   el('caption').textContent=presets[id]+' · 21 Dec 2026'
   btn('contact').disabled=btn('before').disabled=!take.contacts.length
   btn('release').disabled=!take.releases.length
-  changeView(view)
+  changeView(requestedView)
 }
 async function switchTo(resume=false){
   const stamp=++edition,id=material.value,listener=seat.value
@@ -452,9 +454,29 @@ function animate(ms:number){
   }
   previous=cursor
 }
+async function prepareScene(){
+  el('touch').hidden=true
+  try{
+    const {stage}=await import('./dudukStage')
+    const next=await stage(el<HTMLCanvasElement>('space'),el('renderStatus'),chooseDigit)
+    if(next){
+      // The listener may already have changed body, view or playing mode.
+      const current=live?low:take
+      if(current)next.build(current.geometry,current.instrument==='gold',current.grip)
+      scene=next
+      el('touch').hidden=false
+      if(current)changeView(requestedView)
+      return
+    }
+  }catch(error){console.warn('Duduk view',error)}
+  el('flat').hidden=false
+  for(const name of ['portrait','reed','bore']){
+    const tab=document.querySelector<HTMLButtonElement>(`[data-view=${name}]`)!
+    tab.disabled=true;tab.title='Requires WebGL 2 or WebGPU'
+  }
+}
 async function main(){
-  // The low-body manifest or renderer can fail before the track
-  // controls exist. Once initialised we can retry just the track.
+  // Once the low-body manifest is available we can retry just the track.
   btn('retry').onclick=()=>location.reload()
   const modal=el<HTMLDialogElement>('method')
   btn('about').onclick=()=>{live?.stop();modal.showModal()}
@@ -463,14 +485,8 @@ async function main(){
     'Watch the double reed and follow 31 phrases. Choose Play it above to play the instrument without loading the solo.',
     '31',document.querySelector<HTMLButtonElement>('[data-mode=live]')!)
   for(let i=0;i<10;i++)el('fingers').append(document.createElement('i'))
-  ;[scene,low]=await Promise.all([stage(el<HTMLCanvasElement>('space'),el('renderStatus'),chooseDigit),manifest('low')])
-  if(!scene){
-    el('flat').hidden=false;el('touch').hidden=true
-    for(const name of ['portrait','reed','bore']){
-      const tab=document.querySelector<HTMLButtonElement>(`[data-view=${name}]`)!
-      tab.disabled=true;tab.title='Requires WebGL 2 or WebGPU'
-    }
-  }
+  void prepareScene()
+  low=await manifest('low')
   for(const line of low.score)cue.add(new Option(time(line.notes[0]![0])+' · '+line.title))
   if(keyboard){
     useTake(low)

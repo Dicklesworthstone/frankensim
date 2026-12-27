@@ -134,33 +134,39 @@ fn account(
 }
 
 struct Span {
-    // Empty means at rest. Preserve capacity across the kernel's initial
-    // state clones so a first strike needs no allocation in propose().
+    // A cam can be moving before its first contact. Keep clocking the
+    // detent, but leave the resting modes implicit until a load arrives.
+    active: bool,
     modes: Vec<TransverseMode>,
+    contact: Option<[f64; 2]>,
+}
+
+impl Span {
+    fn displacement(&self) -> [f64; 2] {
+        self.contact
+            .unwrap_or_else(|| transverse::displacement(&self.modes))
+    }
 }
 
 impl Clone for Span {
     fn clone(&self) -> Self {
         let mut modes = Vec::with_capacity(self.modes.capacity());
         modes.extend_from_slice(&self.modes);
-        Self { modes }
+        Self {
+            active: self.active,
+            modes,
+            contact: self.contact,
+        }
     }
 }
 
 #[derive(Clone)]
 struct SpanState {
     spans: Vec<Span>,
+    // Sum of the retained modal energies, measured from the modes themselves
+    // in wire order. This travels with the accepted state on swaps and retries.
+    mechanical_j: f64,
     source: Sum,
-}
-
-impl SpanState {
-    fn energy(&self) -> f64 {
-        self.spans
-            .iter()
-            .filter(|s| !s.modes.is_empty())
-            .map(|s| transverse::energy(&s.modes))
-            .sum()
-    }
 }
 
 struct Spans {
@@ -179,7 +185,7 @@ impl Component for Spans {
         Class::NonSmooth
     }
     fn stored_energy_j(&self, s: &SpanState) -> Result<f64, Self::Error> {
-        Ok(s.energy() + s.source.value())
+        Ok(s.mechanical_j + s.source.value())
     }
 
     fn propose(
@@ -195,43 +201,59 @@ impl Component for Spans {
         let (forces, tail) = outputs.split_at_mut(2 * WIRES);
         let mut direct = [0.; 2];
         let (mut work, mut discarded) = (0., 0.);
+        let mut retained = -0.0; // Same identity as Sum<f64> for an empty bank.
         for (i, next) in new.spans.iter_mut().enumerate() {
             let drive = &inputs[4 * i..][..4];
             let reaction = &mut forces[2 * i..][..2];
+            next.active = drive[3] != 0.;
             next.modes.clear();
-            if drive[3] == 0. {
+            next.contact = None;
+            if !next.active {
                 reaction.fill(0.);
                 continue;
             }
             cx.checkpoint().map_err(|_| "cancelled")?;
-            let accepted = &old.spans[i].modes;
-            let start = if accepted.is_empty() {
+            let force = [drive[0], drive[1]];
+            let accepted = &old.spans[i];
+            let start = if accepted.modes.is_empty() {
+                if force == [0.; 2] {
+                    reaction.fill(0.);
+                    next.active = drive[3] != 2.;
+                    if next.active {
+                        retained += 0.; // A resting wire has positive zero energy.
+                    }
+                    continue;
+                }
                 &self.at_rest[i]
             } else {
-                accepted
+                &accepted.modes
             };
             next.modes.extend_from_slice(start);
-            let force = [drive[0], drive[1]];
             let pull = transverse::advance(&mut next.modes, force, drive[2], &mut direct);
             reaction.copy_from_slice(&pull);
             if force != [0.; 2] {
-                let a = transverse::displacement(start);
+                let a = accepted.displacement();
                 let b = transverse::displacement(&next.modes);
+                // The next held force starts at the end of this one.
+                next.contact = Some(b);
                 work += force[0] * (b[0] - a[0]) + force[1] * (b[1] - a[1]);
             }
-            if drive[3] == 2. {
-                let energy = transverse::energy(&next.modes);
-                if energy < 1e-14 {
-                    discarded += energy;
-                    next.modes.clear();
-                }
+            let energy = transverse::energy(&next.modes);
+            if drive[3] == 2. && energy < 1e-14 {
+                discarded += energy;
+                next.active = false;
+                next.contact = None;
+                next.modes.clear();
+            } else {
+                retained += energy;
             }
         }
         tail[..2].copy_from_slice(&direct);
+        new.mechanical_j = retained;
         new.source = old.source;
         account(
-            old.energy(),
-            new.energy(),
+            old.mechanical_j,
+            new.mechanical_j,
             work,
             discarded,
             &mut new.source,
@@ -388,7 +410,9 @@ impl Performance {
         let spans = at_rest
             .iter()
             .map(|row| Span {
+                active: false,
                 modes: Vec::with_capacity(row.len()),
+                contact: None,
             })
             .collect();
         let drive = b.add(
@@ -409,6 +433,7 @@ impl Performance {
             },
             SpanState {
                 spans,
+                mechanical_j: -0.0,
                 source: Sum::default(),
             },
         )?;
@@ -520,9 +545,9 @@ impl Performance {
                     .zip(&spans.spans)
                     .zip(detents)
                 {
-                    cmd[2] = if s.modes.is_empty() { 0. } else { 1. };
+                    cmd[2] = if s.active { 1. } else { 0. };
                     let point = if cmd[0] > 0. || w.loaded {
-                        transverse::displacement(&s.modes)
+                        s.displacement()
                     } else {
                         [0.; 2]
                     };
@@ -565,7 +590,7 @@ impl Performance {
         let board = self.system.state::<BoardState>(self.board).unwrap();
         let ledger = self.system.ledger();
         [
-            wires.energy(),
+            wires.mechanical_j,
             board.energy(),
             -wires.source.value(),
             -board.source.value(),
@@ -677,6 +702,13 @@ mod tests {
                     *active |= channel.iter().any(|x| x.abs() > 1e-8);
                 }
                 let [e, b, a, f, heat, discarded, defect] = k.energies_j();
+                let measured: f64 = reference
+                    .wires
+                    .iter()
+                    .filter(|w| w.active)
+                    .map(Wire::energy)
+                    .sum();
+                assert_eq!(e.to_bits(), measured.to_bits());
                 assert!((a + f - e - b - heat - discarded).abs() < 1e-12);
                 assert!(defect.abs() < 1e-12);
                 if free && previous > 1e-9 {
@@ -737,7 +769,11 @@ mod tests {
         assert!(k.render(&mut [0.; 1], &mut [0.; 2]).is_err());
         k.render(&mut [], &mut []).unwrap();
         assert_eq!(k.system().steps(), 0);
-        for _ in 0..9 {
+        k.render(&mut [0.; BLOCK], &mut [0.; BLOCK]).unwrap();
+        let spans = &k.system.state::<SpanState>(k.spans).unwrap().spans;
+        assert!(spans[..2].iter().all(|s| s.active && s.modes.is_empty()));
+        assert!(spans[2..].iter().all(|s| !s.active));
+        for _ in 1..9 {
             k.render(&mut [0.; BLOCK], &mut [0.; BLOCK]).unwrap();
         }
         let energies = k.energies_j();

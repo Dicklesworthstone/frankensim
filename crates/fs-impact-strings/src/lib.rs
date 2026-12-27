@@ -128,7 +128,7 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
             "\"fullScalePa\":{},\"midiMaxVelocityMS\":{},\"stations\":{},",
             "\"lateralBankHz\":{},\"lateralDragRatio\":{},",
             "\"silentBankHz\":{},\"silentBankModes\":{},\"stringStretchingSelected\":{},\"stretchDormancyRatio\":{:e},\"stretchWavesKeys\":{},\"stretchLinearKeys\":{},\"damperSpecificationSelected\":{},",
-            "{}\"damperGuide\":{},\"retireRingingJ\":{:e},\"retireDampedJ\":{:e},\"stringDamping\":\"{}\",\"hammerLaw\":\"{}\",",
+            "{}\"damperGuide\":{},\"retireRingingJ\":{:e},\"retireDampedJ\":{:e},\"stringLossFactor\":{:e},\"stringDamping\":\"{}\",\"hammerLaw\":\"{}\",",
             "\"stringGasLoading\":\"{}\",\"stringMaterials\":{},\"atmosphericPropagation\":{}}}"
         ),
         output_rate, c.sample_rate, substeps, piano.courses().len(), piano.total_strings(), piano.table_modes(),
@@ -144,7 +144,7 @@ fn describe_clock(piano: &LivePiano, output_rate: u32, substeps: usize,
         c.silent_bank_hz, piano.bank_modes(), c.string_stretching.is_some(), c.stretch_dormancy_ratio,
         piano.stretch_waves_keys(), piano.courses().len().saturating_sub(piano.stretch_waves_keys()),
         c.damper_specification.is_some(),
-        seats, guide, c.retire_ringing_j, c.retire_damped_j,
+        seats, guide, c.retire_ringing_j, c.retire_damped_j, c.string_loss_factor,
         if let Some(materials) = piano.string_materials() {
             match materials.bending_loss_law() {
                 crate::preparation::materials::BendingLossLaw::KelvinVoigt => "source-kelvin-voigt",

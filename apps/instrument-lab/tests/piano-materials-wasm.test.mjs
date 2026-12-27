@@ -7,6 +7,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { createPianoEngine } from '../public/live/piano/engine-factory.js';
+import { liveLimit } from '../public/live/piano/boards.js';
 import { pianoBinding, pianoEnergy, playScore, restartScore } from '../../instrument-explorer/tools/phrases/piano.mjs';
 
 const at = (path) => new URL(path, import.meta.url);
@@ -41,6 +42,36 @@ test('G3: a reset carries pedal travel and keeps simultaneous events in score or
   assert.throws(() => restartScore(rows, 9), /strike/);
   assert.throws(() => restartScore(rows.filter(([at]) => at !== 9), 10), /held key/);
   assert.throws(() => restartScore([[0, 'sostenuto', 0, 1], ...rows], 10), /sostenuto/);
+});
+
+test('real WASM: sizing a chord leaves the first attack and the sympathetic bank untouched', { skip }, async () => {
+  const piano = createPianoEngine(await engine(), 48000, { maxDynamicModes: 2400 });
+  const control = piano.copy();
+  try {
+    const limit = liveLimit(piano, 48000);
+    assert.ok(limit.modes >= 400 && limit.modes <= 2400 && Number.isFinite(limit.idle));
+    assert.equal(limit.probe.notes, 2);
+    assert.ok(limit.probe.load > 0 && Number.isFinite(limit.probe.load));
+    assert.deepEqual(piano.stats(), control.stats());
+    for (const p of [piano, control]) {
+      const { courseModeBudget, partialBandHz } = JSON.parse(p.info());
+      assert.ok(p.setQuality(courseModeBudget, partialBandHz, limit.modes));
+      assert.ok(p.sustain(1));
+      assert.ok(p.noteOn(64, 2.8));
+    }
+    const attack = piano.render(4096);
+    assert.ok(attack.some(x => Math.abs(x) > 1e-6));
+    assert.deepEqual(attack, control.render(4096));
+    assert.deepEqual(piano.stats(), control.stats());
+    for (const p of [piano, control]) assert.ok(p.noteOn(48, 3.5));
+    assert.deepEqual(piano.render(1024), control.render(1024));
+    assert.equal(piano.stats()[1], 2, 'the measured minimum must keep both keys sounding');
+    assert.equal(piano.stats()[6], 0, 'the first held note must not be retired');
+    assert.deepEqual(piano.stats(), control.stats());
+  } finally {
+    control.free();
+    piano.free();
+  }
 });
 
 test('G3/G5: selecting sympathetic modes keeps the 600 Hz pressure and held keys', { skip }, async () => {

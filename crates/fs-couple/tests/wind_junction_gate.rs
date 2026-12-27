@@ -149,8 +149,9 @@ fn worst_reflectance_gap(char_duct: &Duct, tmm_duct: &Duct, gas: &GasState) -> f
 /// response is re-read by pushing a unit impulse through a CLONE.
 fn line_taps(line: &fs_vfit::discretize::DelayedFilter) -> Vec<f64> {
     let mut probe = line.clone();
-    let mut taps = Vec::with_capacity(4096);
-    for k in 0..4096usize {
+    let n = probe.history().len();
+    let mut taps = Vec::with_capacity(n);
+    for k in 0..n {
         let x = if k == 0 { 1.0 } else { 0.0 };
         taps.push(probe.push(x).expect("push"));
     }
@@ -247,18 +248,16 @@ fn wind_gate_summary_enumerates_every_registry_row() {
     );
 }
 
-/// Oversized FFT extents must clamp INSIDE the documented [256, 8192]
-/// band BEFORE power-of-two rounding (bead frankensim-u6pph): the
-/// pre-fix code rounded first and panicked on `usize::MAX`. The
-/// capped-oversized requests must select the same FFT extent as
-/// authoring the cap directly, and in-band values must still round UP
-/// to their own power of two — the budget is neither broadened nor
-/// lowered. `DelayedFilter::history()` exposes the outgoing-wave ring
-/// buffer, so its length is the public witness for the selected FIR
-/// extent; it is not an accessor for the FIR coefficients.
+/// Explicit overrides clamp to `[256, 8192]` before rounding up to a power
+/// of two (frankensim-u6pph). Rounding first used to panic on `usize::MAX`.
+/// The length of the outgoing wave history witnesses the selected FIR extent.
+/// The adaptive `LineLadder` rejects invalid budgets before any rounding
+/// or allocation (frankensim-irp-v5-instrument-realism-pexfp.82).
 #[test]
 fn fft_extents_clamp_before_rounding_and_preserve_sizes() {
-    use fs_couple::driving_point::{characteristic_line_dense, impedance_line};
+    use fs_couple::driving_point::{
+        DrivingPointError, LineLadder, characteristic_line_dense, impedance_line, realize_line,
+    };
 
     let duct = Duct {
         segments: vec![Segment::Cylinder {
@@ -343,4 +342,35 @@ fn fft_extents_clamp_before_rounding_and_preserve_sizes() {
     .expect("usize::MAX request must clamp instead of panicking");
     assert_eq!(capped_z.history().len(), 8192);
     assert_eq!(max_z.history().len(), 8192);
+
+    // LineLadder oversize requests refuse without overflow.
+    for bad_max_taps in [usize::MAX, 100_000, 128, 3000] {
+        let bad_ladder = LineLadder {
+            max_taps: bad_max_taps,
+            ..LineLadder::default()
+        };
+        let err = realize_line(
+            &duct,
+            &gas,
+            Termination::UnflangedOpen,
+            RATE,
+            zc,
+            None,
+            &bad_ladder,
+        )
+        .expect_err("oversized or invalid max_taps must refuse without overflow");
+        assert!(matches!(err, DrivingPointError::Invalid { .. }));
+    }
+    let (ladder_line, realization) = realize_line(
+        &duct,
+        &gas,
+        Termination::UnflangedOpen,
+        RATE,
+        zc,
+        None,
+        &LineLadder::default(),
+    )
+    .expect("default ladder converges");
+    assert!(realization.n_fft.is_power_of_two());
+    assert_eq!(ladder_line.history().len(), realization.n_fft);
 }

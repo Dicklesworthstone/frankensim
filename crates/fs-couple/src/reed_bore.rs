@@ -630,6 +630,34 @@ pub(crate) fn solve_reed_wave_strict(
         |outgoing| Ok(reed_flow_mismatch(reed, rho, zc, r0, p_minus_hist, p_m, outgoing, u_body)))
 }
 
+/// Solve one beating-reed characteristic wave junction in the selected
+/// [`ReedSolverMode`] (`Strict` bisection or declared fast `FastNewton`).
+///
+/// # Errors
+/// Invalid parameters or unbracketed/non-finite junction state.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_reed_wave_mode(
+    mode: ReedSolverMode,
+    reed: BeatingReed,
+    rho: f64,
+    zc: f64,
+    r0: f64,
+    p_minus_hist: f64,
+    p_m: f64,
+    guess: f64,
+    u_body: f64,
+    stats: &mut FastSolveStats,
+) -> Result<f64, AcousticRealizeError> {
+    match mode {
+        ReedSolverMode::Strict => {
+            solve_reed_wave_strict(reed, rho, zc, r0, p_minus_hist, p_m, guess, u_body)
+        }
+        ReedSolverMode::FastNewton => {
+            solve_reed_wave_fast(reed, rho, zc, r0, p_minus_hist, p_m, guess, u_body, stats)
+        }
+    }
+}
+
 /// The same strict characteristic junction with the shared material slit law.
 /// The actual gap is pressure-dependent on this quasistatic branch; it is not
 /// frozen at the preceding sample or replaced by the reed's rest opening.

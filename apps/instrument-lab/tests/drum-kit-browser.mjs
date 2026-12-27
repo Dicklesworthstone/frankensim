@@ -1,4 +1,5 @@
 // G3 · node tests/drum-kit-browser.mjs SITE_ROOT chromium|webkit [SHOT_PREFIX]
+// FIXED_KIT=1 exercises a binding without atmosphere or shared-pedal exports.
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {resolve} from "node:path";
@@ -7,6 +8,7 @@ import {silenceSpeakers} from "./silent-speakers.mjs";
 
 const [root,engine,prefix]=process.argv.slice(2);
 const phone=engine==="webkit";
+const fixed=process.env.FIXED_KIT==="1";
 const pw=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH||"playwright");
 const server=await preview({configFile:false,appType:"mpa",build:{outDir:resolve(root)},preview:{host:"127.0.0.1",port:0}});
 let browser;
@@ -15,10 +17,21 @@ try{
   const page=await browser.newPage({viewport:phone?{width:390,height:844}:{width:1280,height:860},hasTouch:phone,
     userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
   await page.addInitScript(()=>{
+    window.voices=[];
     window.Worker=class extends Worker{
+      postMessage(message,...args){
+        if(message.type==="strike")window.lastStroke=message;
+        super.postMessage(message,...args);
+      }
       constructor(...args){
         super(...args);
-        this.addEventListener("message",({data})=>{if(data.type==="take")window.take=data.samples;});
+        this.addEventListener("message",({data})=>{
+          if(data.type==="take")window.take=data.samples;
+          if(data.type==="ready"){
+            window.voices.push([data.info.piece,data.gasRecord,data.hihatPedal]);
+            if(data.info.piece==="hihat-closed")window.pair={scale:data.scale,gain:data.pressureGain};
+          }
+        });
       }
     };
     const play=AudioBufferSourceNode.prototype.start;
@@ -39,9 +52,13 @@ try{
     };
   });
   await page.addInitScript(silenceSpeakers);
-  const errors=[],live=new Set();
+  const errors=[],live=new Set(),loaded=new Set(),revalidated=new Set();
   page.on("pageerror",e=>errors.push(e.message));
-  page.on("response",r=>{if(!r.ok())errors.push([r.url(),r.status()]);});
+  page.on("response",r=>{
+    if(r.ok())loaded.add(r.url());
+    else if(r.status()===304)revalidated.add(r.url());
+    else errors.push([r.url(),r.status()]);
+  });
   page.on("request",r=>{if(r.url().includes("/live/"))live.add(r.url());});
   const shot=async name=>{if(prefix)await page.screenshot({path:prefix+"-"+name+".png",fullPage:true});};
   await page.goto("http://127.0.0.1:"+server.httpServer.address().port+"/drum-kit/");
@@ -52,6 +69,16 @@ try{
   await shot("ready");
   if(phone)await page.click('[data-detail="light"]');
   await start.click();
+  if(fixed){
+    await page.getByRole("button",{name:/Play the fixed kit/}).waitFor();
+    assert.match(await page.innerText(".kit-overlay"),/closed hi-hat.*built-in air/);
+    if(phone)await page.locator(".kit-overlay").tap({position:{x:25,y:25}});
+    else await page.locator(".kit-key").filter({hasText:"Kick"}).click();
+    assert.ok(await start.isEnabled());
+    assert.ok(![...live].some(u=>u.endsWith(".wasm")));
+    await shot("offer");
+    await start.click();
+  }
   await stop.click();
   assert.ok(await start.isEnabled());
   const t=Date.now();
@@ -92,13 +119,42 @@ try{
   assert.match(await replay.innerText(),/snare with wires on/);
   assert.deepEqual(await page.evaluate(()=>window.played),[48000,1,24000,true,true]);
   console.log(engine,"tom and wired snare replays match all 24,000 samples each");
-  await page.click('[data-force="0"]');
-  assert.equal(await page.getByLabel("Hi-hat pedal force in newtons").inputValue(),"0");
+  if(fixed){
+    const voices=await page.evaluate(()=>window.voices);
+    assert.deepEqual(voices.map(v=>v[0]).sort(),["crash","hihat-closed","kick","ride","snare","snare-off","tom-12","tom-14"]);
+    assert.ok(voices.every(([,gas,pedal])=>gas===undefined && pedal===undefined));
+    assert.ok(!await page.getByLabel("Hi-hat pedal force in newtons").isVisible());
+    await page.evaluate(()=>{window.played=null;});
+    await page.keyboard.press("o");
+    if(phone){
+      const {width,height}=await canvas.boundingBox();
+      await canvas.tap({position:{x:width*.37,y:height*410/1150}});
+    }else await page.locator(".kit-key").filter({hasText:"Hi-hat"}).click();
+    await replay.click();
+    assert.match(await replay.innerText(),/hi-hat/);
+    assert.deepEqual(await page.evaluate(()=>window.played),[48000,1,24000,true,true]);
+    // Waiting through the tom and snare must not age the unplayed closed pair.
+    const binding=[...live].find(u=>u.endsWith("/kit/engine.js"));
+    assert.ok(binding);
+    assert.equal(await page.evaluate(async url=>{
+      const {default:init,KitPiece}=await import(url);
+      await init();
+      const p=new KitPiece("hihat-closed",pair.scale);
+      p.strike(lastStroke.x,lastStroke.y,lastStroke.speed);
+      const direct=p.render(take.length,pair.gain);
+      p.free();
+      return take.findIndex((x,i)=>x!==direct[i]);
+    },binding),-1);
+  }else{
+    await page.click('[data-force="0"]');
+    assert.equal(await page.getByLabel("Hi-hat pedal force in newtons").inputValue(),"0");
+  }
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1));
   await stop.click();
   assert.ok(await replay.isDisabled());
   assert.ok(await page.getByLabel("Kit playback scale").isEnabled());
   await page.waitForFunction(()=>meter.context.state==="suspended");
+  for(const url of revalidated)assert.ok(loaded.has(url),`No initial response for ${url}`);
   assert.deepEqual(errors,[]);
 }finally{
   await browser?.close();

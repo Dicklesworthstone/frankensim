@@ -17,6 +17,33 @@
 
 ## New sections (newest first)
 
+### Pressure reflection at a coupling boundary
+
+`fs_duct::reflectance::ReflectionPlan` owns the inverse harmonic transform
+for scalar driving points, modal matrices and regional orifice transfers.
+Matrix assembly checks cancellation between entries. The matrix and outlet
+paths reuse scratch only on the same grid. Coupling still selects the
+window and ladder, folds the scalar and modal precursors, imposes the
+outlet delays and tests the resulting gains. A successful transform
+alone gives no guarantee of a passive line or converged resonance.
+This change leaves the wind taper and its grid dependence unchanged.
+
+### Vocal tract changes and rejected glottal samples
+
+`TractVoice::morph_step` uses the supplied medium for both the characteristic
+line and the volume-flow impedance. It carries the newest outgoing samples
+that fit the new line and recomputes its returning pressure before committing
+the chart. G3/G5 `vt_005` compares a gas change with direct initialization
+and checks that an unchanged, sounding tract retains its waves.
+
+The one-mass glottal valve refuses mucosal delays above 8,192 samples
+(64 KiB of values). Two-mass and body-cover valves model phase mechanically.
+An invalid pressure or impedance, or a refused fixed-line push, leaves
+fold coordinates, gap history, channel momentum and force counts unchanged
+(G0 `gl_032`, `gl_033`). A failed crossfade still follows the moving
+line's poison rule. These checks cover the fold step, without a rollback
+guarantee for a subsequent upstream airway commit.
+
 ### Optional side-port covers and jet receptivity (frankensim-0vpl7)
 
 The `(duct ...)` clause accepts `:cover-radius` and `:rim-width` as

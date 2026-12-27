@@ -19,6 +19,9 @@ pub const CSV_HEADER: &str = "midi,unison,length_m,linear_density_kg_m,tension_n
 /// a fixed small count would remove most of the bass attack spectrum.
 pub const MAX_STRING_MODES: usize = 512;
 
+/// Most strings that one course holds.
+pub const MAX_COURSE_STRINGS: usize = 3;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct PartialRetention {
     pub count: usize,
@@ -59,7 +62,17 @@ pub struct Course {
     pub felt_area_m2: f64,
     /// Zero explicitly disables a duplex segment.
     pub duplex_length_m: f64,
+    /// Even step from each string to the next, centred on the course's pitch.
     pub detune_cents: f64,
+    /// Measured tuning of each string instead of the even step: cents from the
+    /// course's pitch for the first `unison` entries, zero after them.
+    pub string_cents: Option<[f64; MAX_COURSE_STRINGS]>,
+    /// Bending rigidity of each string as a relative difference from the
+    /// course's, for the first `unison` entries, zero after them. Members that
+    /// share one load are never one wire of one length: tuned alike at their
+    /// first mode, they part at the higher ones as the square of the mode
+    /// number.
+    pub string_rigidity: Option<[f64; MAX_COURSE_STRINGS]>,
 }
 
 /// Frozen numerical section binding. Private fields prevent an independent EA
@@ -311,7 +324,7 @@ impl Course {
                 }
             }
         }
-        if !(21..=108).contains(&self.midi) || !(1..=3).contains(&self.unison) {
+        if !(21..=108).contains(&self.midi) || !(1..=MAX_COURSE_STRINGS).contains(&self.unison) {
             return Err("course needs a piano MIDI key (21..108) and 1..3 strings".into());
         }
         for value in [self.length_m, self.linear_density_kg_m, self.tension_n,
@@ -326,6 +339,23 @@ impl Course {
             || self.duplex_length_m < 0.0 || !self.detune_cents.is_finite()
             || self.detune_cents.abs() > 100.0 {
             return Err("invalid rigidity, strike station, duplex length or unison spread".into());
+        }
+        if let Some(cents) = &self.string_cents {
+            if self.unison < 2
+                || self.detune_cents != 0.0
+                || cents.iter().any(|x| !x.is_finite() || x.abs() > 100.0)
+                || cents[self.unison..].iter().any(|x| *x != 0.0) {
+                return Err("a course tuned string by string needs two strings or more, one finite offset within 100 cents for each and no even step".into());
+            }
+        }
+        if let Some(rigidity) = &self.string_rigidity {
+            if self.unison < 2
+                || self.flexural_rigidity_nm2 == 0.0
+                || rigidity.iter().any(|x| !x.is_finite() || x.abs() >= 1.0)
+                || rigidity[self.unison..].iter().any(|x| *x != 0.0)
+                || rigidity.iter().sum::<f64>().abs() > 1e-9 {
+                return Err("a rigidity for each string needs two strings or more, a course that bends and one relative difference under 1 for each, zero on average".into());
+            }
         }
         for n in [1, MAX_STRING_MODES] {
             if !self.partial_hz(n, self.tension_n).is_finite() {
@@ -381,6 +411,14 @@ impl Course {
         det::sin(n as f64 * PI * self.strike_fraction) / det::sqrt(self.modal_mass_kg())
     }
 
+    /// Tuning of one string of the course in cents from the course's pitch.
+    pub fn cents_of_string(&self, member: usize) -> f64 {
+        self.string_cents.map_or_else(
+            || (member as f64 - 0.5 * (self.unison - 1) as f64) * self.detune_cents,
+            |cents| cents[member],
+        )
+    }
+
     /// Retuning changes tensile state, leaving EI fixed. In particular the
     /// bending contribution must NOT be multiplied by the detune factor.
     pub fn tension_at_cents(&self, cents: f64) -> Result<f64, String> {
@@ -393,6 +431,28 @@ impl Course {
             return Err("retuning would require nonpositive or nonfinite tension".into());
         }
         Ok(tension)
+    }
+
+    /// One string of the course as it is strung: its own bending rigidity, and
+    /// the tension that puts its first mode at its own tuning. The bonded
+    /// section describes the course's mean string, so a string that bends
+    /// otherwise carries none; its loss law stays with the course.
+    pub fn string(&self, member: usize) -> Result<Course, String> {
+        if member >= self.unison {
+            return Err(format!("key {}: the course has no string {member}", self.midi));
+        }
+        let mut own = *self;
+        if let Some(rigidity) = self.string_rigidity {
+            own.flexural_rigidity_nm2 = self.flexural_rigidity_nm2 * (1.0 + rigidity[member]);
+            own.string_rigidity = None;
+            own.bonded_section = None;
+            // The course's pitch is its mean string's, whatever this one's rigidity.
+            let k = PI / self.length_m;
+            own.tension_n = self.tension_n
+                + (self.flexural_rigidity_nm2 - own.flexural_rigidity_nm2) * k * k;
+        }
+        own.tension_n = own.tension_at_cents(self.cents_of_string(member))?;
+        Ok(own)
     }
 }
 
@@ -453,7 +513,7 @@ pub fn demonstration_scale() -> Result<Vec<Course>, String> {
             hammer_mass_kg: 0.011 - 0.006 * fraction,
             felt_thickness_m: 0.009 - 0.003 * fraction,
             felt_area_m2: 0.00010, duplex_length_m: if bass { 0.0 } else { length / 3.03 },
-            detune_cents: 0.8,
+            detune_cents: 0.8, string_cents: None, string_rigidity: None,
         };
         course.validate()?;
         courses.push(course);
@@ -463,6 +523,9 @@ pub fn demonstration_scale() -> Result<Vec<Course>, String> {
 
 /// Strict, unit-explicit input. No inferred dimensions, substituted rows or
 /// silently repaired data. Subsets are legal for measured single-note studies.
+/// The last field is one even step for the whole course or, separated by blanks,
+/// one measured offset for each of its strings. The sixth is the course's bending
+/// rigidity and, where its strings differ, the relative difference of each after it.
 pub fn read_scale(text: &str) -> Result<Vec<Course>, String> {
     let mut courses = Vec::new();
     let mut seen = [false; 88];
@@ -480,10 +543,32 @@ pub fn read_scale(text: &str) -> Result<Vec<Course>, String> {
         let parse = |i: usize| values[i].parse::<f64>().map_err(|_| format!("line {}: invalid field {}", line + 1, i + 1));
         let midi = values[0].parse::<u8>().map_err(|_| format!("line {}: invalid MIDI key", line + 1))?;
         let unison = values[1].parse::<usize>().map_err(|_| format!("line {}: invalid unison count", line + 1))?;
+        let tuning = values[11].split_ascii_whitespace().map(str::parse::<f64>).collect::<Result<Vec<_>, _>>()
+            .map_err(|_| format!("line {}: invalid field 12", line + 1))?;
+        let (detune_cents, string_cents) = match tuning.as_slice() {
+            [step] => (*step, None),
+            each if each.len() == unison && unison <= MAX_COURSE_STRINGS => {
+                let mut cents = [0.0; MAX_COURSE_STRINGS];
+                cents[..unison].copy_from_slice(each);
+                (0.0, Some(cents))
+            }
+            _ => return Err(format!("line {}: field 12 needs one even step or one offset per string", line + 1)),
+        };
+        let bending = values[5].split_ascii_whitespace().map(str::parse::<f64>).collect::<Result<Vec<_>, _>>()
+            .map_err(|_| format!("line {}: invalid field 6", line + 1))?;
+        let (flexural_rigidity_nm2, string_rigidity) = match bending.as_slice() {
+            [one] => (*one, None),
+            [one, each @ ..] if each.len() == unison && unison <= MAX_COURSE_STRINGS => {
+                let mut rigidity = [0.0; MAX_COURSE_STRINGS];
+                rigidity[..unison].copy_from_slice(each);
+                (*one, Some(rigidity))
+            }
+            _ => return Err(format!("line {}: field 6 needs one rigidity, alone or with one relative difference per string", line + 1)),
+        };
         let c = Course { midi, unison, length_m: parse(2)?, linear_density_kg_m: parse(3)?,
-            tension_n: parse(4)?, flexural_rigidity_nm2: parse(5)?, bonded_section: None, strike_fraction: parse(6)?,
+            tension_n: parse(4)?, flexural_rigidity_nm2, bonded_section: None, strike_fraction: parse(6)?,
             hammer_mass_kg: parse(7)?, felt_thickness_m: parse(8)?, felt_area_m2: parse(9)?,
-            duplex_length_m: parse(10)?, detune_cents: parse(11)? };
+            duplex_length_m: parse(10)?, detune_cents, string_cents, string_rigidity };
         c.validate().map_err(|e| format!("line {}: {e}", line + 1))?;
         let index = usize::from(midi - 21);
         if seen[index] { return Err(format!("line {}: duplicate key {midi}", line + 1)); }
@@ -501,10 +586,16 @@ pub fn read_scale(text: &str) -> Result<Vec<Course>, String> {
 pub fn write_scale(courses: &[Course]) -> String {
     let mut text = format!("{CSV_HEADER}\n");
     for c in courses {
-        text.push_str(&format!("{},{},{:.17e},{:.17e},{:.17e},{:.17e},{:.17e},{:.17e},{:.17e},{:.17e},{:.17e},{:.17e}\n",
+        let tuning = c.string_cents.map_or_else(|| format!("{:.17e}", c.detune_cents), |cents|
+            cents[..c.unison].iter().map(|x| format!("{x:.17e}")).collect::<Vec<_>>().join(" "));
+        let mut bending = format!("{:.17e}", c.flexural_rigidity_nm2);
+        for own in c.string_rigidity.iter().flat_map(|own| &own[..c.unison]) {
+            bending.push_str(&format!(" {own:.17e}"));
+        }
+        text.push_str(&format!("{},{},{:.17e},{:.17e},{:.17e},{bending},{:.17e},{:.17e},{:.17e},{:.17e},{:.17e},{tuning}\n",
             c.midi, c.unison, c.length_m, c.linear_density_kg_m, c.tension_n,
-            c.flexural_rigidity_nm2, c.strike_fraction, c.hammer_mass_kg,
-            c.felt_thickness_m, c.felt_area_m2, c.duplex_length_m, c.detune_cents));
+            c.strike_fraction, c.hammer_mass_kg,
+            c.felt_thickness_m, c.felt_area_m2, c.duplex_length_m));
     }
     text
 }
@@ -585,6 +676,71 @@ mod tests {
             let shifted = c.tension_at_cents(12.0).unwrap();
             assert!((1200.0 * (c.partial_hz(1, shifted) / target).log2() - 12.0).abs() < 1e-9);
         }
+    }
+    /// Wires that share one load are never pulled to exactly one pitch: a course
+    /// keeps the measured offset of each string, through the file as well.
+    #[test]
+    fn a_course_keeps_the_measured_tuning_of_each_string() {
+        let even = Course { unison: 3, detune_cents: 0.8, ..demonstration_scale().unwrap()[48] };
+        assert_eq!([0, 1, 2].map(|m| even.cents_of_string(m)), [-0.8, 0.0, 0.8]);
+        let own = Course { detune_cents: 0.0, string_cents: Some([-1.59, 0.38, 1.33]), ..even };
+        own.validate().unwrap();
+        let read = read_scale(&write_scale(&[own])).unwrap();
+        assert_eq!(read, [own]);
+        for (member, cents) in [-1.59, 0.38, 1.33].into_iter().enumerate() {
+            let tension = read[0].tension_at_cents(read[0].cents_of_string(member)).unwrap();
+            let actual = 1200.0 * (own.partial_hz(1, tension) / own.partial_hz(1, own.tension_n)).log2();
+            assert!((actual - cents).abs() < 1e-9, "string {member}: {actual} cents");
+        }
+        // Refused: a step beside offsets, an offset for a string that is not
+        // there, a lone string (its pitch is its tension) and a count that fits
+        // neither form.
+        assert!(Course { detune_cents: 0.8, ..own }.validate().is_err());
+        assert!(Course { unison: 2, ..own }.validate().is_err());
+        assert!(Course { unison: 1, string_cents: Some([5.0, 0.0, 0.0]), ..own }.validate().is_err());
+        assert!(read_scale(&write_scale(&[own]).replacen(",3,", ",2,", 1)).is_err());
+    }
+    /// Three hoist ropes on one crosshead, set to one first mode although their
+    /// rigidities differ: they part at the higher modes. Pinned beam under
+    /// tension: f_n^2 = n^2 f_1^2 (1 + B n^2)/(1 + B), B = EI (pi/L)^2 / T.
+    #[test]
+    fn members_tuned_alike_at_the_first_mode_part_at_the_higher_ones() {
+        let rope = Course { midi: 60, unison: 3, length_m: 12.0, linear_density_kg_m: 1.1,
+            tension_n: 9_000.0, flexural_rigidity_nm2: 900.0, detune_cents: 0.0,
+            string_cents: None, duplex_length_m: 0.0,
+            string_rigidity: Some([-0.02, 0.005, 0.015]), ..demonstration_scale().unwrap()[48] };
+        rope.validate().unwrap();
+        assert_eq!(read_scale(&write_scale(&[rope])).unwrap(), [rope]);
+        let first = rope.partial_hz(1, rope.tension_n);
+        for (member, relative) in [-0.02, 0.005, 0.015].into_iter().enumerate() {
+            let own = rope.string(member).unwrap();
+            assert!((own.partial_hz(1, own.tension_n) / first - 1.0).abs() < 1e-13);
+            let bending = 900.0 * (1.0 + relative) * (PI / 12.0_f64).powi(2);
+            let whole = 9_000.0 + 900.0 * (PI / 12.0_f64).powi(2);
+            let b = bending / (whole - bending);
+            for n in [1, 5, 20] {
+                let m = n as f64;
+                let expected = m * first * ((1.0 + b * m * m) / (1.0 + b)).sqrt();
+                assert!((own.partial_hz(n, own.tension_n) / expected - 1.0).abs() < 1e-12);
+            }
+        }
+        let mode = |member: usize| { let s = rope.string(member).unwrap(); s.partial_hz(20, s.tension_n) };
+        assert!(mode(2) > mode(1) && mode(1) > mode(0));
+        // Alike members give the course back bit for bit.
+        let alike = Course { string_rigidity: None, detune_cents: 0.8, ..rope };
+        for member in 0..3 {
+            let own = alike.string(member).unwrap();
+            assert_eq!(own.tension_n.to_bits(),
+                alike.tension_at_cents(alike.cents_of_string(member)).unwrap().to_bits());
+            assert_eq!(own.flexural_rigidity_nm2.to_bits(), alike.flexural_rigidity_nm2.to_bits());
+        }
+        // Refused: a member that is not there, a difference for one that is not
+        // there, a lone member, a member without rigidity, a limp course.
+        assert!(rope.string(3).is_err());
+        assert!(Course { unison: 2, ..rope }.validate().is_err());
+        assert!(Course { unison: 1, string_rigidity: Some([0.01, 0.0, 0.0]), ..rope }.validate().is_err());
+        assert!(Course { string_rigidity: Some([-1.0, 0.5, 0.5]), ..rope }.validate().is_err());
+        assert!(Course { flexural_rigidity_nm2: 0.0, ..rope }.validate().is_err());
     }
     #[test]
     fn mass_normalization_and_winding_are_not_unit_mass_or_solid_copper() {

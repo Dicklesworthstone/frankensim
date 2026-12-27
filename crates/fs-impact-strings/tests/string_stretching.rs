@@ -231,7 +231,7 @@ fn offline_board_preserves_the_live_limit_and_bounds_the_shape_array() {
     assert!(Description::from_board(&data).is_err());
     let large = Description::from_offline_board(small.courses.clone(), &data).unwrap();
     assert_eq!(large.board_bytes(), data);
-    for (modes, cells) in [(513_u32, 1_u32), (512, 65_537)] {
+    for (modes, cells) in [(1025_u32, 1_u32), (512, 65_537)] {
         data[8..12].copy_from_slice(&modes.to_le_bytes());
         data[16..20].copy_from_slice(&cells.to_le_bytes());
         let err = Description::from_offline_board(small.courses.clone(), &data).err().unwrap();
@@ -487,6 +487,59 @@ fn saved_motion_resumes_the_receiver_and_moving_support_bit_exactly() {
     assert!(rec.save(&p).unwrap() == next.save(&q).unwrap());
 }
 
+/// G5. What the observers receive never acts back on the board: visited once
+/// a block they read what they read step by step, across two impacts that
+/// each change the basis inside a block, and at a saved boundary.
+#[test]
+fn observers_visited_in_blocks_read_the_same_motion() {
+    use fs_impact_strings::kernel::{Observed, continuation::Recording};
+    let (desc, mut cfg) = sympathetic_fixture(900.);
+    cfg.damper_guide = Some(fs_impact_strings::concert_guide());
+    let mut step = LivePiano::new(&desc, cfg).unwrap();
+    let mut block = step.clone();
+    block.observe_in_blocks(64);
+    let (mut one, mut many) = (Recording::new(&step, [1; 32]).unwrap(), Recording::new(&block, [1; 32]).unwrap());
+    let (mut pressure, mut velocity) = (Vec::new(), Vec::new());
+    let (mut heard, mut all) = (Observed::default(), Observed::default());
+    let mut row = vec![0.0; desc.board.len()];
+    let mut saved = 0;
+    for n in 0..6300 {
+        for p in [&mut step, &mut block] {
+            match n {
+                100 => p.note_on(57, 2.7).unwrap(),
+                2500 => p.note_off(57),
+                2611 => p.note_on(69, 1.8).unwrap(),
+                _ => (),
+            }
+        }
+        pressure.push(step.step());
+        step.board_velocities(&mut row).unwrap();
+        velocity.extend(row.iter().map(|v| *v as f32));
+        assert_eq!(block.step(), 0.0);
+        block.take_observed(&mut heard);
+        all.pressure_pa.extend(&heard.pressure_pa);
+        all.velocity.extend(&heard.velocity);
+        let (a, b) = (step.strike_probe(57), block.strike_probe(57));
+        if let (Some(a), Some(b)) = (a, b) {
+            assert_eq!(a.force_n, b.force_n);
+            assert!((a.bridge_m_s - b.bridge_m_s).abs() < 1e-12, "frame {n}");
+        }
+        let ready = [one.observe(&step).unwrap(), many.observe_block(&block, &heard.motion).unwrap()];
+        assert_eq!(ready[0], ready[1], "frame {n}");
+        if ready[0] {
+            assert!(one.save(&step).unwrap() == many.save(&block).unwrap());
+            saved += 1;
+        }
+    }
+    block.observe_in_blocks(1);
+    block.take_observed(&mut heard);
+    all.pressure_pa.extend(&heard.pressure_pa);
+    all.velocity.extend(&heard.velocity);
+    assert!(saved > 0 && pressure.iter().any(|p| p.abs() > 0.0));
+    assert!(all.pressure_pa.iter().map(|p| p[0]).eq(pressure));
+    assert_eq!(all.velocity, velocity);
+}
+
 /// G1/G3. Two equal guy wires on opposite sides of a mast pull equally
 /// when a separate cable shakes the head vertically. Only the fourth
 /// support coordinate admits horizontal motion. Breaking symmetry by
@@ -690,11 +743,12 @@ fn a_refused_prefix_expansion_preserves_the_ringing_nonlinear_bank() {
 }
 
 /// G0/G3. A guy cable between an anchor and a moving support. At the
-/// zero crossing the transverse energy is kinetic. At zero transverse
-/// amplitude a moving anchor can still load the EA/L spring even if no
-/// axial resonance falls in band. Neither is a quiescent cable.
+/// zero crossing the transverse energy is kinetic: that cable is not at
+/// rest. At zero transverse amplitude a displaced anchor still loads the
+/// EA/L spring even if no axial resonance falls in band: that cable may
+/// sleep, and pulls on as before.
 #[test]
-fn moving_or_stretched_cable_does_not_sleep_at_zero_deflection() {
+fn a_cable_sleeps_at_zero_deflection_only_without_speed_and_keeps_its_load() {
     use refmods::linear::string_stretching::{Material, WaveMaterial};
     let mut span = stretch_adapter::Stretch::new(
         Material { axial_rigidity_n: 100_000., maximum_slope: 0.1 },
@@ -706,10 +760,16 @@ fn moving_or_stretched_cable_does_not_sleep_at_zero_deflection() {
     for (speed, extension) in [(0.002, 0.), (0., 1e-6), (0., -1e-6)] {
         let mut moving = span.clone();
         let kick = moving.step_gated(&[0.], &[0.], 0., extension, dt, &mut [speed], false, 1e-6).unwrap();
-        assert!(!moving.is_dormant(), "v={speed}, extension={extension}");
-        assert_eq!(kick.retired, 0.);
+        assert_eq!(moving.is_dormant(), speed == 0., "v={speed}, extension={extension}");
+        assert!(kick.retired.abs() < 1e-22);
+        assert!((kick.axial_reaction - 100_000. * extension).abs() < 1e-15);
         let stored = moving.stored(&[0.], &[0.], 0., extension);
         assert!((stored - 50_000. * extension * extension).abs() < 1e-18);
+        if moving.is_dormant() {
+            let held = moving.hold(extension);
+            assert!((held.axial_reaction - 100_000. * extension).abs() < 1e-15);
+            assert!(held.work.abs() < 1e-22 && held.loss == 0.);
+        }
     }
     span.step_gated(&[0.], &[0.], 0., 0., dt, &mut [0.], false, 1e-6).unwrap();
     assert!(span.is_dormant());

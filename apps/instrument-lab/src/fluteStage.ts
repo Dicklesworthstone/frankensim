@@ -1,12 +1,12 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { fluteModel, type Hands } from './fluteModel';
-import { contactForce } from './windAnatomy.ts';
+import { contactForce } from './windContacts.ts';
 import adult from '../../../data/anatomy/human/airway.json' with {type:'json'};
 import { pressureRelief, platePair, magnification, plateMode, type Covers } from './fluteSection';
 import type { Radiation } from './flutePlots';
 import { recitalStage } from './luthier';
-import { film as resolveFilm } from './clarinet/toscaOptics';
+import { film as resolveFilm, recitalRenderer } from './recitalRenderer';
 import type { Exposure, FluteGeometry } from './fluteTrace';
 
 // Match the WebGPU softbox rig on WebGL with a linear HDR panorama.
@@ -29,10 +29,12 @@ function atelier(){
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
     const amber=a[x]!*A[y]!*5+b[x]!*B[y]!*4+strip[y]!*key[x]!*3.8;
     const blue=f[x]!*F[y]!*2.2+g[x]!*G[y]!*2+strip[y]!*rim[x]!*5+edge[y]!*1.6;
-    const soft=horizon[y]!+ripple[x]!,i=4*(y*width+x);
-    texels[i]=half(soft+amber+blue*.55);
-    texels[i+1]=half(soft+amber*.89+blue*.8);
-    texels[i+2]=half(soft*1.2+amber*.74+blue);
+    // Keep dark bands between the softboxes. Silver reflects the
+    // room at grazing angles, including the gaps between the keys.
+    const soft=.27*(horizon[y]!+ripple[x]!),i=4*(y*width+x);
+    texels[i]=half(soft+amber+blue*.36);
+    texels[i+1]=half(soft+amber*.76+blue*.58);
+    texels[i+2]=half(soft*1.2+amber*.54+blue*.78);
     texels[i+3]=0x3c00;
   }
   const tex=new T.DataTexture(texels,width,height,T.RGBAFormat,T.HalfFloatType);
@@ -64,32 +66,8 @@ type Module={
 };
 export type Shot={phase:number;from:number;to:number};
 const [rendererFactory]=Object.values(import.meta.glob<Module>('../../../../franken_threed/tools/ingest/three_renderer.mjs'));
-// The keyboard supplies a current knot. A recital may need to load a
-// trace first. A second click while it loads can cancel the selection.
-export function handView(change:()=>void){
-  const root=document.getElementById('hand-view')!;
-  const buttons=Array.from(root.querySelectorAll('button'));
-  let selected=-1;
-  function select(next:number){
-    selected=next;
-    buttons.forEach((b,j)=>b.setAttribute('aria-pressed',String(j===selected)));
-  }
-  buttons.forEach((button,i)=>button.onclick=()=>{
-    select(selected===i?-1:i);
-    change();
-  });
-  return {
-    clear(){select(-1);},
-    show(available:boolean){root.hidden=!available;},
-    get active(){return !root.hidden&&selected>=0;},
-    get cut(){return selected===1;},
-    get region(){return root.hidden?undefined:(['mouth','lips','lungs'] as const)[selected-2];},
-  };
-}
-
 export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure){
   const api=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
-  const pending=api?.requestAdapter().catch(()=>null);
   const scene=new T.Scene();
   const camera=new T.PerspectiveCamera(29,1,.001,24);
   // Keep submillimetre joints distinct at recital distance without
@@ -153,11 +131,13 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   scene.add(rack,salon);
   scene.environmentIntensity=1.2;
   scene.add(new T.HemisphereLight(0xfff7ed,0x29415a,.28));
+  let keyLight!:T.DirectionalLight;
   for(const [x,y,z,color,power] of [[-1,1,1,0xffe6cd,2.65],[0,1,-1,0x96ceff,1.45],
     [.66,.28,1,0xffdfb2,.7]] as const){
     const lamp=new T.DirectionalLight(color,power);
     lamp.position.set(x,y,z);
     if(x===-1){
+      keyLight=lamp;
       // A single solar key selects the three-cascade directional route.
       // Bound the fallback's orthographic map to the moving rack, in metres.
       lamp.castShadow=true;
@@ -173,7 +153,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   const label=document.querySelector<HTMLElement>('#renderer')!;
   const warning=document.querySelector<HTMLElement>('#scene-error')!;
   let gpu:Surface|undefined,gl:T.WebGLRenderer|undefined;
-  let canvas=root.querySelector('canvas')!;
+  const canvas=root.querySelector('canvas')!;
   let present:ReturnType<typeof resolveFilm>|undefined;
   let mode=0,queued=false,dirty=false,active=6,frame=initial;
   let revision=0;
@@ -186,7 +166,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   let shot:Shot|undefined;
   let closeup=0,showAir=true,section=true,live=false,backlog=0;
   let hands:Hands|undefined;
-  let lastW=0,lastH=0,lastDpr=0;
+  let lastW=0,lastH=0,lastRatio=0,lastDpr=0,lastLive=false;
   function size(){
     const w=root.clientWidth,h=root.clientHeight;
     if(!w||!h)return;
@@ -194,19 +174,23 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
     // Browser bilinear scaling can miss a key rim between sample points.
     // Bound the full HDR stack, including when the stage is expanded.
     const density=T.MathUtils.clamp(window.devicePixelRatio,1,4);
-    if(lastW===w&&lastH===h&&lastDpr===density)return;
     const budget=w<610?2400000:3200000;
-    const ratio=Math.min(present?Math.max(3,2*density):2*density,
+    // Keep two samples per axis in motion. On pause restore the denser
+    // grid for the silver rims before accumulating the still exposures.
+    const ratio=Math.min(present&&!live?Math.max(3,2*density):2*density,
       Math.sqrt(budget/(w*h)),4096/Math.max(w,h));
+    lastLive=live;
+    if(lastW===w&&lastH===h&&lastDpr===density&&lastRatio===ratio)return;
     if(present){
-      canvas.width=Math.round(w*Math.min(density,ratio));
-      canvas.height=Math.round(h*Math.min(density,ratio));
+      const width=Math.round(w*Math.min(density,ratio)),height=Math.round(h*Math.min(density,ratio));
+      if(choice.film.width!==width)choice.film.width=width;
+      if(choice.film.height!==height)choice.film.height=height;
     }
     camera.aspect=w/h;
     camera.updateProjectionMatrix();
     if(gpu||gl){
       (gpu??gl)!.setDrawingBufferSize(w,h,ratio);
-      lastW=w;lastH=h;lastDpr=density;
+      lastW=w;lastH=h;lastDpr=density;lastRatio=ratio;
     }
   }
   const refine=document.querySelector<HTMLButtonElement>('#refine')!;
@@ -227,15 +211,26 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   const passes=64; // room probes may still be finishing before the 16 still samples
   function render(remaining=passes){
     window.clearTimeout(settle);
-    if(!root.clientWidth||!visible())return;
+    if((!gl&&!gpu)||!root.clientWidth||!visible())return;
     dirty=true;
     if(queued)return;
     queued=true;
-    requestAnimationFrame(async()=>{
+    // Playback has already sampled the audio clock in its animation
+    // callback. Submit that pose before paint, coalescing synchronous
+    // camera changes. Idle refinements still wait for the next frame.
+    const schedule=live?queueMicrotask:requestAnimationFrame;
+    schedule(async()=>{
       if(!visible()||!root.clientWidth){queued=dirty=false;return;}
       const card=material,submitted=revision,angle=mode;
       dirty=false;
       try{
+        // A mode request may have arrived during a previous exposure.
+        // Change the shadow projection and output only between draws.
+        if(switchTo!==undefined){
+          activate(switchTo);
+          switchTo=undefined;
+        }
+        if(present&&lastLive!==live)size();
         depthRange();
         annotate();
         if(gpu){
@@ -249,10 +244,10 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
           if(current!==scale)device.setRenderScale(scale);
           const started=performance.now();
           await device.renderAsync(scene,camera);
-          if(device!==gpu)return;
+          if(device!==studio)return;
           // Cinematic owns temporal history. Resolve only this exposure
           // so fast keys and jet changes never inherit an old silhouette.
-          present?.();
+          present?.('single');
           if(live&&!timed){
             const elapsed=performance.now()-started;
             if(dirty&&elapsed>37)backlog=Math.min(12,backlog+1);
@@ -281,7 +276,13 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
               settle=window.setTimeout(()=>render(remaining-1),remaining===passes&&!extra?100:0);
           }
         }
-        else gl?.render(scene,camera);
+        else{
+          if(!gl||gl.getContext().isContextLost())return;
+          gl.render(scene,camera);
+        }
+        const name=gpu?cinematic:quick;
+        if(canvas.dataset.renderer!==name)canvas.dataset.renderer=label.textContent=name;
+        choice.show(!!gpu);
         // A shader can finish compiling after the next shot was selected.
         // Film capture waits for the submitted revision, not the playhead.
         if(card===material&&angle===mode){
@@ -292,7 +293,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       }catch(e){
         endRefinement();
         // A lost session can reject a frame before onDeviceLost fires.
-        if((e as {code?:string})?.code==='GPU_CANVAS_DEVICE_LOST')recover();
+        if(gpu)recover(e);
         else warning.textContent=String(e);
       }
       finally{queued=false;if(dirty)render();}
@@ -721,10 +722,34 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
   size();
   home();
   depthRange();
-  try{
-    const adapter=await pending;
-    if(!adapter||!rendererFactory)throw Error('WebGPU unavailable');
-    const [factory,three]=await Promise.all([rendererFactory(),import('three/webgpu')]);
+  const quick='WebGL 2 · Fast',cinematic='FrankenThreeD · WebGPU · Cinematic';
+  const choice=recitalRenderer(canvas,label,!!(api&&rendererFactory),cinematic);
+  const studioShadow=keyLight.shadow,quickShadow=studioShadow.clone();
+  let studio:Surface|undefined;
+  let resolve:typeof present;
+  let cards:ReturnType<typeof atelier>|undefined;
+  let switchTo:boolean|undefined;
+  function activate(useStudio:boolean){
+    endRefinement();
+    gpu=useStudio?studio:undefined;
+    present=gpu?resolve:undefined;
+    scene.environment=gpu?null:(cards??=atelier());
+    keyLight.shadow=gpu?studioShadow:quickShadow;
+    camera.coordinateSystem=keyLight.shadow.camera.coordinateSystem=
+      gpu?T.WebGPUCoordinateSystem:T.WebGLCoordinateSystem;
+    keyLight.shadow.camera.updateProjectionMatrix();
+    camera.updateProjectionMatrix();
+    if(!gpu){
+      for(const k of ['refinement','samples','probes','depth','scale','f16'])delete canvas.dataset[k];
+    }
+    refine.hidden=!gpu||live||!visible()||!!shot;
+    backlog=lastW=0;
+    size();
+  }
+  async function prepareStudio(){
+    if(!api||!rendererFactory)throw Error('WebGPU unavailable');
+    const [adapter,factory,three]=await Promise.all([api.requestAdapter(),rendererFactory(),import('three/webgpu')]);
+    if(!adapter)throw Error('WebGPU adapter unavailable');
     const Cinematic=factory.createWebGPURendererClass(three,{
       // Use FrankenThreeD's filtered lighting rig. A Three panorama selects
       // the node path for the entire scene, bypassing temporal AA and PCSS.
@@ -733,58 +758,70 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       firstAdapter:{gpu:api,adapter},maxDraws:384,idleRefine:true,idleMaxSamples:16,
     });
     const source=document.createElement('canvas');
-    gpu=new Cinematic({canvas:source,alpha:true,antialias:true});
-    shadows(gpu);
-    await gpu.init();
-    present=resolveFilm(gpu.backend.device,source,canvas);
-    size();
-    await gpu.renderAsync(scene,camera);
-    present();
-    gpu.onDeviceLost=recover;
-    label.textContent='FrankenThreeD · WebGPU · Cinematic';
-  }catch(e){
-    console.warn('Flute WebGPU path unavailable',e);
-    fallback();
+    const device=new Cinematic({canvas:source,alpha:true,antialias:true});
+    try{
+      shadows(device);
+      await device.init();
+      resolve=resolveFilm(device.backend.device,source,choice.film);
+      studio=device;
+      device.onDeviceLost=info=>{if(studio===device)recover(info.message);};
+    }catch(error){device.dispose();throw error;}
   }
-  function recover(){
-    if(!gpu)return;
-    controls.dispose();
-    try{fallback();attach();render();}
-    catch(e){warning.textContent='Lost graphics device. Reload to retry. '+e;}
+  function recover(error:unknown){
+    console.warn('Flute WebGPU path unavailable',error);
+    choice.unavailable();
+    const old=studio;
+    studio=resolve=undefined;
+    if(!gl){
+      // No fallback surface. Stop submitting to the lost device while
+      // the keyboard, plots and the playback clock keep running.
+      endRefinement();
+      gpu=present=undefined;
+      refine.hidden=true;
+      choice.show(false);
+      delete canvas.dataset.renderer;
+      label.textContent='';
+      warning.textContent='Lost graphics device. Reload to retry.';
+    }
+    else if(gpu||switchTo){
+      switchTo=false;
+      render();
+    }
+    old?.dispose();
   }
-  function fallback(){
-    endRefinement();
-    refine.hidden=true;
-    present=undefined;
-    gpu?.dispose();
-    gpu=undefined;
-    const fresh=canvas.cloneNode(false) as HTMLCanvasElement;
-    canvas.replaceWith(fresh);
-    canvas=fresh;
-    lastW=0;
-    scene.environment=atelier();
+  try{
     gl=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
+  }catch(error){
+    // A WebGPU-only device resolves to the second canvas. The original
+    // remains the pointer target for the same orbit and picking controls.
+    if(!api||!rendererFactory)throw error;
+  }
+  if(gl){
     shadows(gl);
     gl.toneMapping=T.AgXToneMapping;
-    gl.toneMappingExposure=.91;
-    size();
-    gl.render(scene,camera);
-    label.textContent='WebGL 2 · fallback';
-    delete canvas.dataset.refinement;
-    delete canvas.dataset.samples;
-    delete canvas.dataset.probes;
-    delete canvas.dataset.depth;
-    delete canvas.dataset.scale;
-    delete canvas.dataset.f16;
-    delete canvas.dataset.card;
-    canvas.addEventListener('webglcontextlost',()=>warning.textContent='Graphics interrupted');
+    gl.toneMappingExposure=.76;
+    canvas.addEventListener('webglcontextlost',e=>{
+      e.preventDefault();
+      if(!gpu)warning.textContent='Graphics interrupted';
+    });
     canvas.addEventListener('webglcontextrestored',()=>{warning.textContent='';render();});
+    choice.bind(async useStudio=>{
+      try{
+        if(useStudio&&!studio)await prepareStudio();
+        switchTo=useStudio;
+        render();
+      }catch(error){recover(error);}
+    });
+  }else{
+    await prepareStudio();
+    choice.bind(undefined);
   }
+  activate(!gl);
+  render();
   new ResizeObserver(()=>{endRefinement();if(root.clientWidth){size();home();render();}}).observe(root);
   const ray=new T.Raycaster();
   let origin=[0,0];
   function attach(){
-    canvas.dataset.renderer=label.textContent!;
     controls=new OrbitControls(camera,canvas);
     controls.minDistance=.004;
     controls.maxDistance=15;

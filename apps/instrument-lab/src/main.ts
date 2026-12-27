@@ -3,12 +3,11 @@ import "@fontsource-variable/inter";
 import "@fontsource/jetbrains-mono/400.css";
 import "@fontsource/jetbrains-mono/500.css";
 import "./styles.css";
-import kitSource from "../../../crates/fs-vkplate/src/kit.rs?raw";
+import kitCard from "../../../data/instruments/descriptions/kit/salamander-kit.preset.tsv?raw";
 import { GroupPlayer, claimPlayback } from "./audio";
 import { ClipGroupView, type Manifest } from "./clipgroup";
 import { LineChart, type Series } from "./chart";
-import { BoardView, buildKeyboard, type PianoModel } from "./board3d";
-import { ModalViewer } from "./modal3d";
+import type { BoardView, PianoModel } from "./board3d";
 import { SoundboardMixer } from "./mixer";
 import { dpr, el, fmt, fmtSci, hidpi, json, noteName, onVisible, onWidthChange, sciNode, asset } from "./util";
 
@@ -23,7 +22,9 @@ window.addEventListener("vite:preloadError", (event) => {
   if (Date.now() - last < 60_000) return; // reloaded just now: let the error stand
   try { sessionStorage.setItem(KEY, String(Date.now())); } catch { return; } // cannot remember it: never risk a loop
   event.preventDefault();
-  setTimeout(() => location.reload(), 3000);
+  setTimeout(() => {
+    if (!document.querySelector('#hero-toggle[aria-pressed="true"]')) location.reload();
+  }, 3000);
 });
 
 type SeriesData = Record<string, Record<string, number[] | number>>;
@@ -34,12 +35,7 @@ const $$ = <T extends Element = HTMLElement>(sel: string, root: ParentNode = doc
 const manifestP = json<Manifest & { performances?: Record<string, [number, string, number, number][]> }>(asset("data/manifest.json"));
 let seriesCache: Promise<SeriesData> | null = null;
 const seriesP = (): Promise<SeriesData> => (seriesCache ??= json<SeriesData>(asset("data/series.json")));
-const idle = (cb: () => void): void => {
-  const ric = (window as unknown as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
-  if (ric) ric(cb, { timeout: 1500 });
-  else setTimeout(cb, 300);
-};
-const pianoP = json<PianoModel>(asset("data/piano-model.json"));
+const pianoP = json<PianoModel>(asset("data/piano-model.json")).catch(() => null);
 
 // ------------------------------------------------------------------- navigation
 function initNav(): void {
@@ -69,8 +65,33 @@ function initNav(): void {
 }
 
 // ------------------------------------------------------------------------ hero
+/** An 88-key strip (A0..C8) with absolutely positioned keys. */
+function buildKeyboard(host: HTMLElement): Map<number, HTMLElement> {
+  const keys = new Map<number, HTMLElement>();
+  const isBlack = (m: number): boolean => [1, 3, 6, 8, 10].includes(m % 12);
+  const whites: number[] = [];
+  for (let m = 21; m <= 108; m++) if (!isBlack(m)) whites.push(m);
+  const ww = 100 / whites.length;
+  for (let m = 21; m <= 108; m++) {
+    const k = document.createElement("div");
+    if (isBlack(m)) {
+      const left = whites.indexOf(m - 1);
+      k.className = "k";
+      k.style.left = `${(left + 1) * ww - ww * 0.32}%`;
+      k.style.width = `${ww * 0.64}%`;
+    } else {
+      k.className = "w";
+      k.style.left = `${whites.indexOf(m) * ww}%`;
+      k.style.width = `${ww}%`;
+    }
+    host.append(k);
+    keys.set(m, k);
+  }
+  return keys;
+}
+
 async function initHero(): Promise<void> {
-  const [manifest, model] = await Promise.all([manifestP, pianoP]);
+  const manifest = await manifestP;
   const clip = manifest.clips["hero"];
   if (!clip) return;
   const ev = clip.evidence;
@@ -86,71 +107,125 @@ async function initHero(): Promise<void> {
 
   const player = new GroupPlayer({ hero: asset(clip.audio) }, "hero");
   const btn = $<HTMLButtonElement>("#hero-play")!;
-  const label = btn.querySelector("span")!;
-  player.onState = (s) => {
-    label.textContent = s === "playing" ? "Pause" : s === "loading" ? "Loading…" : s === "paused" ? "Resume the offline grand" : "Hear the offline grand";
-    btn.querySelector("svg")!.innerHTML = s === "playing" ? '<path d="M4 2.5h3v11H4zM9 2.5h3v11H9z" fill="currentColor"/>' : '<path d="M4 2.5v11l9-5.5z" fill="currentColor"/>';
-  };
-  btn.addEventListener("click", () => player.toggle());
-
+  const toggle = $<HTMLButtonElement>("#hero-toggle")!;
+  const seek = $<HTMLInputElement>("#hero-seek")!;
   const stage = $("#hero-stage")!;
-  const board = new BoardView(stage, model);
-  onVisible(stage, () => board.mount(), "100px");
   const keys = buildKeyboard($("#hero-kbd")!);
   const perf = manifest.performances?.["hero"] ?? [];
-  const scope = $<HTMLCanvasElement>("#hero-scope")!;
-  const drawScope = (t: number): void => {
-    hidpi(scope, 0.12, 64);
-    const g = scope.getContext("2d")!;
-    const { width: W, height: H } = scope;
-    g.fillStyle = "#07080b";
-    g.fillRect(0, 0, W, H);
-    const env = clip.envelope_pa;
-    const n = env.hi.length;
-    const peak = clip.peak_pa;
-    const px = (t / clip.duration_s) * W;
-    for (let i = 0; i < n; i++) {
-      const x = (i / n) * W;
-      const top = H / 2 - (env.hi[i]! / peak) * (H / 2 - 3);
-      const bot = H / 2 - (env.lo[i]! / peak) * (H / 2 - 3);
-      g.fillStyle = x <= px ? "rgba(217,169,79,0.95)" : "rgba(201,194,179,0.35)";
-      g.fillRect(x, top, Math.max(1, W / n + 0.5), Math.max(1, bot - top));
-    }
-    g.fillStyle = "rgba(143,137,125,0.95)";
-    g.font = `${10 * dpr()}px "JetBrains Mono", monospace`;
-    g.fillText(`left microphone · peak ${fmt(peak)} Pa`, 8 * dpr(), 13 * dpr());
-  };
-  onWidthChange(scope, () => drawScope(player.time));
   const clock = $("#hero-clock")!;
   const hud = $("#hero-hud-right")!;
-  player.onTime = (t) => {
-    drawScope(t);
+  const duration = clip.duration_s;
+  let board: BoardView | undefined;
+
+  // Draw each side of the waveform once per size. Only its reveal and
+  // the native range input move while the pressure recording plays.
+  const scope = $<HTMLCanvasElement>("#hero-scope")!;
+  const played = el("canvas", { "aria-hidden": "true" });
+  scope.after(played);
+  onWidthChange(scope, () => {
+    hidpi(scope, 0.12, 64);
+    const { width: W, height: H } = scope;
+    played.width = W;
+    played.height = H;
+    const g = scope.getContext("2d")!;
+    g.clearRect(0, 0, W, H);
+    const env = clip.envelope_pa;
+    const n = env.hi.length;
+    const scale = (H / 2 - 3) / clip.peak_pa;
+    g.fillStyle = "#706d68";
+    for (let i = 0; i < n; i++) {
+      const top = H / 2 - env.hi[i]! * scale;
+      const bot = H / 2 - env.lo[i]! * scale;
+      g.fillRect(i * W / n, top, Math.max(1, W / n + 0.5), Math.max(1, bot - top));
+    }
+    const ink = played.getContext("2d")!;
+    ink.drawImage(scope, 0, 0);
+    ink.globalCompositeOperation = "source-in";
+    ink.fillStyle = "#e4b965";
+    ink.fillRect(0, 0, W, H);
+    g.fillStyle = "#b9b4aa";
+    g.font = `${10 * dpr()}px "JetBrains Mono", monospace`;
+    g.fillText(`left microphone · peak ${fmt(clip.peak_pa)} Pa`, 8 * dpr(), 13 * dpr());
+  });
+
+  // These are score indicators. Reconstruct from the last pedal lifts
+  // on a seek so a later pedal press cannot revive a released chord.
+  const down = new Set<number>(), sustained = new Set<number>();
+  let next = -1;
+  function display(t: number): void {
     clock.textContent = `${t.toFixed(2)} s`;
-    let sustain = 0;
-    const down = new Map<number, { on: number; off: number; v: number }>();
-    for (const [time, ev2, key, val] of perf) {
+    seek.valueAsNumber = t;
+    seek.setAttribute("aria-valuetext", `${t.toFixed(2)} of ${duration.toFixed(2)} seconds`);
+    played.style.clipPath = `inset(0 ${100 * Math.max(0, 1 - t / duration)}% 0 0)`;
+    if (next >= 0 && (next === 0 || t >= perf[next - 1]![0]) && (next === perf.length || t < perf[next]![0])) return;
+    let pedal = false;
+    down.clear();
+    sustained.clear();
+    next = 0;
+    for (const [time, event, key, value] of perf) {
       if (time > t) break;
-      if (ev2 === "sustain") sustain = val;
-      else if (ev2 === "note_on") down.set(key, { on: time, off: Infinity, v: val });
-      else if (ev2 === "note_off") {
-        const d = down.get(key);
-        if (d) d.off = time;
+      next++;
+      if (event === "sustain") {
+        pedal = value > 0.5;
+        if (!pedal) sustained.clear();
+      } else if (event === "note_on") {
+        sustained.delete(key);
+        down.add(key);
+      } else if (event === "note_off" && down.delete(key) && pedal) {
+        sustained.add(key);
       }
     }
-    const act = new Map<number, number>();
-    const held: string[] = [];
-    for (const [key, d] of down) {
-      const age = t - d.on;
-      let a = Math.exp(-age / 3.5) * Math.min(1, d.v / 1.7);
-      if (d.off < t) a *= sustain > 0.5 ? 1 : Math.exp(-(t - d.off) / 0.12);
-      else held.push(noteName(key));
-      if (a > 0.02) act.set(key, a);
+    for (const [midi, key] of keys) {
+      key.classList.toggle("on", down.has(midi));
+      key.classList.toggle("held", sustained.has(midi));
     }
-    for (const [m, k] of keys) k.classList.toggle("on", (down.get(m)?.off ?? -1) > t);
-    board.setActivity(act);
-    hud.textContent = `${sustain > 0.5 ? "sustain pedal down" : "pedal up"}${held.length ? " · keys " + held.join(" ") : ""}`;
+    board?.setActivity(down, sustained);
+    const notes = Array.from(down, noteName).join(" ");
+    hud.textContent = next === 0 ? (board ? "88 bridge stations · Drag to rotate" : "88 keys · Seek in the waveform") :
+      `${pedal ? "Pedal down" : "Pedal up"}${notes ? " · " + notes : ""}${sustained.size ? " · " + sustained.size + " sustained" : ""}`;
+  }
+  player.onTime = display;
+  player.onState = (state) => {
+    const busy = state === "loading", active = busy || state === "playing";
+    btn.querySelector("span")!.textContent = busy ? "Loading…" : active ? "Pause" : state === "paused" ? "Resume the offline grand" : "Hear the offline grand";
+    btn.querySelector("path")!.setAttribute("d", active ? "M4 2.5h3v11H4zM9 2.5h3v11H9z" : "M4 2.5v11l9-5.5z");
+    toggle.replaceChildren(btn.querySelector("svg")!.cloneNode(true));
+    toggle.setAttribute("aria-pressed", String(active));
+    toggle.setAttribute("aria-label", busy ? "Cancel loading" : active ? "Pause the offline grand" : "Play the offline grand");
+    if (state === "paused") display(player.time);
   };
-  drawScope(0);
+  for (const button of [btn, toggle]) button.onclick = () => player.toggle();
+  let resume = false;
+  seek.max = String(duration);
+  seek.oninput = () => {
+    const t = seek.valueAsNumber;
+    if (player.state === "playing" || player.state === "loading") {
+      resume = true;
+      player.pause();
+    }
+    player.seek(t);
+  };
+  seek.onchange = () => {
+    if (resume) player.toggle();
+    resume = false;
+  };
+  player.onState("idle");
+  display(0);
+  btn.disabled = toggle.disabled = seek.disabled = false;
+
+  onVisible(stage, () => {
+    void Promise.all([pianoP, import("./board3d")]).then(([model, { BoardView }]) => {
+      if (!model) throw Error("Piano mesh unavailable");
+      const view = new BoardView(stage, model);
+      if (view.mount()) {
+        board = view;
+        next = -1;
+        display(player.time);
+      }
+    }).catch(() => {
+      stage.append(el("div", { class: "stage-note" }, "The board could not load. The keyboard follows the performance below."));
+    });
+  }, "100px");
 }
 
 // ---------------------------------------------------------------- clip groups
@@ -249,7 +324,7 @@ async function initCharts(): Promise<void> {
   });
 
   const beats = $<HTMLCanvasElement>('[data-chart="beats"]');
-  if (beats) onVisible(beats, () => {
+  if (beats && model) onVisible(beats, () => {
     const s: Series[] = [];
     const partial2 = (r: PianoModel["scale_et"][number]): number => 2 * r.f1 * Math.sqrt(1 + 4 * r.B) / Math.sqrt(1 + r.B);
     for (const [id, label, color, dash, sc] of [["octhi2-et", "equal-tempered", "#e86a3c", undefined, model.scale_et], ["octhi3-stretch", "stretch-tuned", "#63d2c0", [6, 4], model.scale_stretch]] as const) {
@@ -264,7 +339,7 @@ async function initCharts(): Promise<void> {
   });
 
   const stretch = $<HTMLCanvasElement>('[data-chart="stretch"]');
-  if (stretch) onVisible(stretch, () => {
+  if (stretch && model) onVisible(stretch, () => {
     const et = model.scale_et, st = model.scale_stretch;
     const midi = et.map((r) => r.midi);
     const cents = et.map((r, i) => 1200 * Math.log2(st[i]!.f1 / r.f1));
@@ -277,31 +352,21 @@ async function initCharts(): Promise<void> {
 
 // --------------------------------------------------------------------- viewers
 function initViewers(): void {
-  for (const stage of $$("[data-viz]")) {
-    const panel = stage.parentElement!;
-    const viewer = new ModalViewer(stage, {
-      play: $<HTMLButtonElement>("[data-viz-play]", panel),
-      scrub: $<HTMLInputElement>("[data-viz-scrub]", panel),
-      clock: $("[data-viz-clock]", stage),
-      scaleLabel: $("[data-viz-scale]", stage),
-      label: $("[data-viz-label]", stage),
+  const panel = $<HTMLDetailsElement>("#percussion-motion");
+  if (!panel) return;
+  const followLink = () => { if (location.hash === "#" + panel.id) panel.open = true; };
+  window.addEventListener("hashchange", followLink);
+  followLink();
+  let started = false;
+  const open = () => {
+    if (!panel.open || started) return;
+    started = true;
+    void import("./modal3d").then(({ ModalViewer }) => new ModalViewer(panel)).catch(() => {
+      $("[data-viz-status]", panel)!.textContent = "The 3D viewer could not start. Reload to try again.";
     });
-    const labels: Record<string, string> = {
-      "drum-slowmo": "Both heads · 4 m/s stick at (60, 10) mm · stretching",
-      "cymbal-slowmo": "Splash shell · 2 m/s stick at 68 mm",
-      "cymbal-ring": "Splash shell · 2 m/s stick · first second",
-    };
-    onVisible(stage, () => void viewer.load(stage.dataset.viz!, labels[stage.dataset.viz!]).catch(() => {
-      stage.insertAdjacentHTML("beforeend", '<div class="stage-note">This solver-state replay is still being computed for this build.</div>');
-    }));
-    const pick = $("[data-viz-pick]", panel);
-    pick?.addEventListener("click", (e) => {
-      const b = (e.target as HTMLElement).closest<HTMLButtonElement>("button[data-viz-file]");
-      if (!b) return;
-      for (const x of $$("button", pick)) x.setAttribute("aria-pressed", String(x === b));
-      void viewer.load(b.dataset.vizFile!, labels[b.dataset.vizFile!]);
-    });
-  }
+  };
+  panel.addEventListener("toggle", open);
+  open();
 }
 
 // ------------------------------------------------------------------------ live
@@ -334,14 +399,17 @@ function initLive(): void {
     const d = root.querySelector<HTMLDetailsElement>("details.evidence");
     if (d) d.open = true;
   };
-  idle(() => {
-    const jobs: Promise<void>[] = [];
-    if (kit) jobs.push(import("./live/kitStage").then((m) => { m.mountLiveKit(kit); }));
-    if (piano) jobs.push(import("./live/pianoSection").then((m) => { m.mountLivePiano(piano); opened(piano); }));
-    void Promise.all(jobs).then(() => {
-      if (location.hash) document.querySelector(location.hash)?.scrollIntoView();
-    });
-  });
+  if (kit) onVisible(kit, () => void import("./live/kitStage").then((m) => {
+    m.mountLiveKit(kit);
+  }).catch(() => {
+    kit.textContent = "The live kit could not load. Reload the page to try again.";
+  }), "900px");
+  if (piano) onVisible(piano, () => void import("./live/pianoSection").then((m) => {
+    m.mountLivePiano(piano);
+    opened(piano);
+  }).catch(() => {
+    piano.textContent = "The live piano could not load. Reload the page to try again.";
+  }), "900px");
   // An engine start is a deliberate act: offline clips yield to it.
   for (const root of [kit, piano]) root?.addEventListener("click", (e) => {
     const b = (e.target as HTMLElement).closest("button");
@@ -357,12 +425,23 @@ const REFUSALS: [string, string][] = [
     "An adaptive soundboard reduction to 3.2 kHz was refused against its declared work budget before it started. The renders here use an explicit 128-mode Ritz reduction of the 0–2.4 kHz board instead."],];
 
 async function initMethod(): Promise<void> {
-  // The kit's own source: the snare's description and the crash's, verbatim.
-  const esc = (s: string): string => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  const snare = /pub fn snare\(\) -> DrumSpec \{\n([\s\S]*?)\n\}/.exec(kitSource)?.[1] ?? "";
-  const crash = /pub fn crash\(\) -> CymbalSpec \{\n\s*([\s\S]*?)\n\}/.exec(kitSource)?.[1] ?? "";
-  $("#spec-drum")!.innerHTML = esc(snare.replace(/^ {4}/gm, ""));
-  $("#spec-cymbal")!.innerHTML = esc(crash.replace(/,\s*(?=[a-z_0-9]+:)/g, ",\n").replace(/^CymbalSpec \{ /, "").replace(/ \}$/, ""));
+  // Same rows and column positions as fs_vkplate::kit_card::shipped.
+  function preset(id: string, key: string, fields: Record<number, string>): void {
+    const row = kitCard.split("\n").find(line => line.startsWith(key + "\t"));
+    if (!row) return;
+    const [, , raw, units] = row.split("\t");
+    const values = raw!.split(","), unit = units!.split(",");
+    $(id)!.textContent = Object.entries(fields).map(([index, label]) =>
+      label.padEnd(20) + values[+index] + " " + unit[+index]).join("\n");
+  }
+  preset("#spec-drum", "drum\tsnare 14x6", {
+    0: "Shell radius", 1: "Depth", 2: "Batter thickness", 3: "Batter tension",
+    8: "Snare-side film", 9: "Snare-side tension", 14: "Grid spacing",
+  });
+  preset("#spec-cymbal", "cymbal\tcrash 18", {
+    0: "Radius", 1: "Bow thickness", 2: "Bell thickness", 3: "Bell radius",
+    4: "Bow rise", 5: "Bell rise", 6: "Grid spacing",
+  });
   const pm = await pianoP;
   const table = $("#scale-table")!;
   const cols: [string, (r: PianoModel["scale_et"][number]) => string][] = [
@@ -373,10 +452,11 @@ async function initMethod(): Promise<void> {
   table.append(el("thead", {}, el("tr", {}, ...cols.map(([h]) => el("th", {}, h)))));
   const body = el("tbody");
   for (const midi of [21, 33, 48, 60, 69, 96]) {
-    const r = pm.scale_et.find((x) => x.midi === midi);
+    const r = pm?.scale_et.find((x) => x.midi === midi);
     if (r) body.append(el("tr", {}, ...cols.map(([, f]) => el("td", { class: "num" }, f(r)))));
   }
-  table.append(body);
+  if (pm) table.append(body);
+  else table.replaceWith(el("p", { class: "muted" }, "The piano scale could not load."));
   const list = $("#refusals")!;
   for (const [msg, why] of REFUSALS) list.append(el("div", { class: "refusal" }, el("p", {}, why), el("pre", {}, msg)));
   const manifest = await manifestP;
@@ -404,7 +484,7 @@ function initMixer(): void {
 
 async function initRegisterNote(): Promise<void> {
   const model = await pianoP;
-  const a0 = model.scale_et.find((r) => r.midi === 21);
+  const a0 = model?.scale_et.find((r) => r.midi === 21);
   const p = $('[data-group="piano-register"] p.muted');
   if (!a0 || !p) return;
   const cents = (n: number): number => 1200 * Math.log2(Math.sqrt(1 + a0.B * n * n) / Math.sqrt(1 + a0.B));
@@ -444,6 +524,11 @@ function initVerisim(): void {
 }
 
 initNav();
+// The family browser also boots on the standalone instrument review page.
+const families = $("#instruments-root");
+if (families) onVisible(families, () => void import("./instruments").catch(() => {
+  families.textContent = "The instrument families could not load. Reload the page to try again.";
+}), "1000px");
 void initHero();
 initVerisim();
 initStrandbar();

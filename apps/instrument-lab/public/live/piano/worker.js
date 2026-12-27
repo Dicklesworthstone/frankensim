@@ -37,9 +37,9 @@
 //       dispose()
 // Worker -> main thread
 //   {type:'ready', info, board:{xy, shapes, modeHz}, keyGeometry, initMs, limit?}
-//       limit        {modes, notes, idle, perNote, short}: the string modes and about how many notes this
-//                    computer holds, the share of real time the silent piano and each note cost, and
-//                    whether even the least allowed (about two notes) is more than fits
+//       limit        {modes, notes, idle, perNote, short, probe}: one budget at the requested detail.
+//                    idle is estimated fixed work after a strike. short means less than the target
+//                    headroom. probe gives the measured load and note count of the smaller chord.
 //       keyGeometry  Float64Array, per key: midi, length_m, strike_fraction, unison, f1_hz
 //   {type:'snapshot', data:Float32Array, renderedFrames, aheadMs}   (layout: see parseSnapshot in client.js)
 //   {type:'stats', realtimeFactor, load, worstChunkMs, queuedMs, targetMs, underruns, underrunFrames,

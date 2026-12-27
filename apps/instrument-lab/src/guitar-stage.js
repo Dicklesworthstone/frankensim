@@ -4,6 +4,7 @@ import {makeHands} from "./guitar-hands.js";
 import {seatedPlayer} from "./anatomy/seated";
 import {HALL,instrument,RATE} from "./guitar-engine.js";
 import {wristAt} from "./guitar-posture.js";
+import {film,sample,stillSamples} from "./recitalRenderer";
 
 const [loadRenderer]=Object.values(import.meta.glob("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 const {PI,cos,sin,exp,min,max}=Math;
@@ -13,18 +14,29 @@ const {PI,cos,sin,exp,min,max}=Math;
 function lightProbe(){
   const w=768,h=384;
   const pixels=new Uint16Array(w*h*4);
-  for(let i=0;i<w*h;i++){
-    const a=((i%w+.5)/w-.5)*PI*2, b=((Math.floor(i/w)+.5)/h-.5)*PI;
-    const panel=(x,y,dx,dy)=>exp(-(((a-x)/dx)**8+((b-y)/dy)**8));
-    const warm=panel(2.8,.32,.13,.69)*9+panel(-.72,.41,.053,.8)*4+
-      panel(1.63,1.12,1.75,.12)*3+.52*panel(2,-.75,1.2,.38)+
-      1.2*panel(1.14,-.33,.32,.45)+.35*max(0,-sin(b));
-    const blue=panel(.32,.4,.38,.49)*3.6+panel(1.88,.13,.052,.61)*3+panel(-2,.2,.6,.71)*1.8;
-    const light=.028+.08*max(0,sin(b));
-    pixels[4*i]=T.DataUtils.toHalfFloat(light+warm+.5*blue);
-    pixels[4*i+1]=T.DataUtils.toHalfFloat(light+warm*.79+.73*blue);
-    pixels[4*i+2]=T.DataUtils.toHalfFloat(light+warm*.53+blue);
-    pixels[4*i+3]=T.DataUtils.toHalfFloat(1);
+  // Factor the radiance of each softbox into azimuth and elevation.
+  // Evaluate the profile once per row and column, including on mobile.
+  const band=(n,arc,centre,width)=>Float64Array.from({length:n},(_,i)=>
+    exp(-(((((i+.5)/n-.5)*arc-centre)/width)**8)));
+  const panel=(x,y,dx,dy)=>{
+    const az=band(w,2*PI,x,dx),el=band(h,PI,y,dy);
+    return (i,j)=>az[i]*el[j];
+  };
+  const key=panel(2.8,.32,.13,.69),rim=panel(-.72,.41,.053,.8);
+  const ceiling=panel(1.63,1.12,1.75,.12),floor=panel(2,-.75,1.2,.38),rail=panel(1.14,-.33,.32,.45);
+  const sky=panel(.32,.4,.38,.49),edge=panel(1.88,.13,.052,.61),window=panel(-2,.2,.6,.71);
+  const one=T.DataUtils.toHalfFloat(1);
+  for(let j=0;j<h;j++){
+    const up=sin(((j+.5)/h-.5)*PI),bounce=.35*max(0,-up),light=.028+.08*max(0,up);
+    for(let i=0;i<w;i++){
+      const warm=key(i,j)*9+rim(i,j)*4+ceiling(i,j)*3+.52*floor(i,j)+1.2*rail(i,j)+bounce;
+      const blue=sky(i,j)*3.6+edge(i,j)*3+window(i,j)*1.8;
+      const k=4*(j*w+i);
+      pixels[k]=T.DataUtils.toHalfFloat(light+warm+.5*blue);
+      pixels[k+1]=T.DataUtils.toHalfFloat(light+warm*.79+.73*blue);
+      pixels[k+2]=T.DataUtils.toHalfFloat(light+warm*.53+blue);
+      pixels[k+3]=one;
+    }
   }
   const env=new T.DataTexture(pixels,w,h,T.RGBAFormat,T.HalfFloatType);
   env.mapping=T.EquirectangularReflectionMapping;
@@ -75,26 +87,27 @@ function recital(parent,saddle){
 export async function makeStage(canvas,a,report) {
   const scene=new T.Scene();
   scene.environment=lightProbe();
-  scene.environmentIntensity=.245;
-  scene.add(new T.HemisphereLight(0xe1ebff,0xb86639,.35));
+  // The diffuse return comes from a cool ceiling and the timber floor.
+  // Keep the long, bright reflections in the probe instead of evaluating
+  // a pair of underside directional lights at every fragment in all views.
+  scene.environmentIntensity=.29;
+  scene.add(new T.HemisphereLight(0xc8e0ff,0xe29862,.61));
   function lamp(rgb,strength,x,y,z){
     const light=new T.DirectionalLight(rgb,strength);
     light.position.set(x,y,z);
     scene.add(light);
     return light;
   }
-  const key=lamp(0xffede0,2.16,-1.19,.84,.66);
+  const key=lamp(0xffead6,2.30,-1.19,.84,.66);
   key.castShadow=true;
   key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera,{left:-.55,right:.55,bottom:-.53,top:.53,near:.1,far:3});
   key.shadow.camera.updateProjectionMatrix();
-  key.shadow.normalBias=.00035;key.shadow.bias=-.00005;key.shadow.radius=3;
-  lamp(0xffc68f,2.18,.64,.75,-.66);
-  lamp(0xffefdc,.31,.65,-.44,.7);
-  lamp(0xffd59d,.47,-.33,-.73,-.55);
+  key.shadow.normalBias=.00035;key.shadow.bias=-.00005;key.shadow.radius=4;
+  lamp(0xffc18b,2.36,.64,.75,-.66);
   // Local soft pools fall off across the soundboard and across the
   // back of the neck. Keep the narrow glints on metal a cooler white.
-  for(const [x,y,z,p,c] of [[-.27,.21,.64,.23,0xfff0dc],[.34,.31,-.51,.19,0xdeedff]]){
+  for(const [x,y,z,p,c] of [[-.44,.23,.45,.21,0xffeacc],[.34,.31,-.51,.21,0xc1e1ff]]){
     const spot=new T.PointLight(c,p);
     spot.position.set(x,y,z);scene.add(spot);
   }
@@ -311,7 +324,10 @@ export async function makeStage(canvas,a,report) {
   let delayed=0,lastFrame=0;
   let lost=false,pixel=0;
   const pan=v(0,0,0);
+  // A page view change supplies its new pose on the next render. Drawing
+  // the old pose here would put Anatomy insets under the Full controls.
   function reframe(name) {
+    clearTimeout(settle);
     framing=name;zoom=1;pan.set(0,0,0);
     const pose={
       anatomy:[.019,.028,.01,1.109,.427,-.095,.115,PI-.085],
@@ -338,15 +354,23 @@ export async function makeStage(canvas,a,report) {
     target.set(...pose.slice(0,3));
     [span,vertical,baseYaw,basePitch,tilt]=pose.slice(3);
     yaw=pitch=0;
-    draw();
   }
+  function home(){reframe(framing);draw();}
   function layout(grip){
-    const w=canvas.clientWidth,h=canvas.clientHeight;
+    // The canvas fills #window. Re-reading its layout after updating
+    // the score and force labels would force a synchronous reflow on
+    // every note. Resizes and renderer changes invalidate this pair.
+    const w=width||canvas.clientWidth,h=height||canvas.clientHeight;
     if(!w||!h)return false;
     if(width!==w||height!==h){
       width=w;height=h;
       const scale=min(2.6,max(2,window.devicePixelRatio),Math.sqrt(2600000/(w*h)));
       renderer.setDrawingBufferSize(w,h,scale);
+      if(device){
+        const density=min(scale,window.devicePixelRatio);
+        studio.width=Math.round(w*density);
+        studio.height=Math.round(h*density);
+      }
     }
     const upper=latest.study?Math.round(h*.64):h;
     camera.layers.set(0);
@@ -487,28 +511,20 @@ export async function makeStage(canvas,a,report) {
   // A canvas can only host one kind of context. Keep the original WebGL
   // canvas drawing while FrankenThreeD loads, and reuse both on later swaps.
   const glShadow=key.shadow,gpuShadow=glShadow.clone();
-  let gl,gpu,loading=false,returning=false,prepareGL=true;
+  let gl,gpu,studio,present,loading=false,returning=false,prepareGL=true,multiple;
   let canGPU=!!(loadRenderer&&navigator.gpu?.requestAdapter);
   function describe(){
     const active=canvas.dataset.renderer,other=device?"WebGL 2":"FrankenThreeD · WebGPU";
-    const busy=loading?"Loading FrankenThreeD…":returning?"Switching to WebGL 2…":
+    const busy=loading||device&&studio!==canvas?"Loading FrankenThreeD…":returning?"Switching to WebGL 2…":
       !device&&lost?"Restoring WebGL 2…":"";
     name.disabled=!!busy||(device?!gl||lost:!canGPU);
     name.textContent=busy||active;
     name.title=busy||active+" · "+(name.disabled?other+" unavailable":"Switch to "+other);
     name.setAttribute("aria-label",name.title);
   }
-  function activate(next){
+  function configure(next){
     renderer=next;
     device=next!==gl;
-    const target=next.domElement;
-    if(target!==canvas){
-      target.hidden=canvas.hidden;
-      delete target.dataset.ready;
-      delete target.dataset.build;
-      delete target.dataset.idle;
-      canvas.replaceWith(target);canvas=target;
-    }
     width=height=delayed=lastFrame=0;
     // Native camera capture changes the clip convention on the parent and
     // its children. Restore it before layout projects the first overlay.
@@ -519,7 +535,12 @@ export async function makeStage(canvas,a,report) {
     }
     renderer.shadowMap.enabled=true;
     renderer.shadowMap.type=T.PCFShadowMap;
-    attach();describe();draw();
+  }
+  function activate(next){
+    configure(next);
+    if((device?studio:next.domElement)===canvas)attach();
+    describe();
+    draw();
   }
   function webgl(){
     gl=new T.WebGLRenderer({canvas,antialias:true,alpha:true,powerPreference:"high-performance"});
@@ -595,13 +616,13 @@ export async function makeStage(canvas,a,report) {
       if(e.ctrlKey||e.metaKey||e.altKey)return;
       const delta={ArrowLeft:[-14,0],ArrowRight:[14,0],ArrowUp:[0,-14],ArrowDown:[0,14]}[e.key];
       if(delta)orbit(...delta,e.shiftKey);
-      else if(e.key==="Home")reframe(framing);
+      else if(e.key==="Home")home();
       else if(e.key==="+"||e.key==="=")adjust(1/.82);
       else if(e.key==="-")adjust(.82);
       else return;
       e.preventDefault();
     };
-    document.querySelector("#undo").onclick=()=>reframe(framing);
+    document.querySelector("#undo").onclick=home;
     document.querySelector("#away").onclick=()=>adjust(.82);
     document.querySelector("#near").onclick=()=>adjust(1/.82);
   }
@@ -614,7 +635,7 @@ export async function makeStage(canvas,a,report) {
     if(!gpu)return;
     console.warn("FrankenThreeD unavailable",e);
     gpu.dispose();
-    gpu=null;canGPU=false;
+    gpu=present=studio=null;canGPU=false;
     if(!device)describe();
     else if(gl)backToGL();
     else {
@@ -624,21 +645,33 @@ export async function makeStage(canvas,a,report) {
       name.setAttribute("aria-label",name.title);
     }
   }
-  async function draw(refinements=48) {
+  async function draw(pass=0) {
     clearTimeout(settle);
+    if(pass&&document.hidden)return;
     if(running){pending=true;return;}
     if(!renderer||!latest||(!device&&lost)||canvas.hidden)return;
     running=true;
-    const d=latest;
+    const d=latest,lens=framing;
+    // Compiling the first portrait or ArrayCamera pipeline can take
+    // seconds. Present this pose with the existing WebGL renderer while
+    // Studio prepares it. Never draw the insets under the Full controls.
+    const preview=device&&gl&&!lost&&canvas===studio&&multiple!==d.study;
+    multiple=d.study;
+    if(preview)configure(gl);
+    let again=false;
     try {
-      const model=setup(d.card.wires.length);
-      const grip=model.player(d);
-      dress(d.view==="whole"&&!d.study?grip:null,d);
-      if(!layout(grip))return;
-      mark(grip,d);
-      model.guitar.update(d);
-      frameGuitar(model.guitar.fixed,d.study);
-      backdrop(d);
+      // A still exposure must see unchanged instance and vertex versions.
+      // Input, playback, resizing and a backend change all restart at zero.
+      if(!pass){
+        const model=setup(d.card.wires.length);
+        const grip=model.player(d);
+        dress(d.view==="whole"&&!d.study?grip:null,d);
+        if(!layout(grip))return;
+        mark(grip,d);
+        model.guitar.update(d);
+        frameGuitar(model.guitar.fixed,d.study);
+        backdrop(d);
+      }
       if(device){
         // Preserve the canvas and overlay resolution. Reconstruct from
         // fewer samples only during sustained slow playback. Refine
@@ -649,8 +682,16 @@ export async function makeStage(canvas,a,report) {
         lastFrame=d.moving?now:0;
         const scale=delayed===6&&!d.study?.78:1;
         if(renderer.getRenderScale()!==scale)renderer.setRenderScale(scale);
+        if(pass){
+          const ratio=renderer.domElement.width/width;
+          if(d.study)for(const c of views.cameras)sample(c,c.viewport.z*ratio,c.viewport.w*ratio,pass);
+          else sample(camera,renderer.domElement.width,renderer.domElement.height,pass);
+        }
         await renderer.renderAsync(scene,d.study?views:camera);
-        if(!gpu||returning)return;
+        if(!gpu||returning||lens!==framing||d.view!==latest.view||d.build!==latest.build)return;
+        present??=film(renderer.backend.device,renderer.domElement,studio);
+        present(d.moving?"single":pass?"refine":"fresh");
+        again=!d.moving&&pass+1<stillSamples;
       }else{
         // Building the filtered light probe changes the WebGL viewport.
         // Do it before the first camera, also after context restoration.
@@ -659,18 +700,32 @@ export async function makeStage(canvas,a,report) {
         if(!d.study)renderer.setViewport(0,0,width,height);
         renderer.render(scene,d.study?views:camera);
       }
-      if(device)canvas.dataset.idle=renderer.info?.f3d?.idle?.reason||"";
+      // A device can be ready long before its first shaders and image.
+      // Size the new surface from the mounted one and leave the old
+      // picture in place until the first successful presentation.
+      const target=device?studio:renderer.domElement;
+      if(target!==canvas){
+        target.hidden=canvas.hidden;
+        canvas.replaceWith(target);canvas=target;
+        attach();describe();
+      }
+      if(device){
+        canvas.dataset.idle=renderer.info?.f3d?.idle?.reason||"";
+        canvas.dataset.samples=String(pass+1);
+      }
       canvas.dataset.ready=d.view;
+      canvas.dataset.camera=lens;
       canvas.dataset.build=d.build;
     } catch(e){
       if(!device){report(e);lost=true;}
       else failedGPU(e);
     } finally {
       running=false;
-      if(returning){returning=pending=false;activate(gl);}
+      if(preview)activate(gpu);
+      else if(returning){returning=pending=false;activate(gl);}
       else if(pending){pending=false;draw();}
-      else if(device&&gpu&&refinements&&!d.moving&&!d.study&&canvas.dataset.idle!=="converged-reuse"){
-        settle=setTimeout(()=>draw(refinements-1),24);
+      else if(again&&!document.hidden){
+        settle=setTimeout(()=>draw(pass+1),pass?24:110);
       }
     }
   }
@@ -685,11 +740,12 @@ export async function makeStage(canvas,a,report) {
       const GPU=createWebGPURendererClass(three,{
         firstAdapter:{gpu:navigator.gpu,adapter:first},maxDraws:1024,
         scene:{batchDisjointViews:true},
-        visualPreset:"studio",visualStaging:"none",autoIbl:"studio-softbox",
-        agxLook:"punchy",idleRefine:true,idleMaxSamples:16,
+        visualPreset:"studio",visualStaging:"none",forwardStudio:true,skinScattering:true,
         dof:{focusDistance:1.2,fStop:14,focalLengthMm:55,maxCocPx:2}
       });
-      next=new GPU({canvas:canvas.cloneNode(false),alpha:true,antialias:true});
+      next=new GPU({canvas:document.createElement("canvas"),alpha:true,antialias:true});
+      next.toneMapping=T.AgXToneMapping;
+      next.toneMappingExposure=1;
       await next.init();
     } catch(e){
       next?.dispose();
@@ -699,7 +755,8 @@ export async function makeStage(canvas,a,report) {
       describe();return;
     }
     loading=false;gpu=next;
-    gpu.domElement.dataset.renderer="FrankenThreeD · WebGPU";
+    studio=canvas.cloneNode(false);
+    studio.dataset.renderer="FrankenThreeD · WebGPU";
     gpu.onDeviceLost=failedGPU;
     activate(gpu);
   }
@@ -710,7 +767,7 @@ export async function makeStage(canvas,a,report) {
     await webgpu();
   }
   name.onclick=()=>device?backToGL():webgpu();
-  new ResizeObserver(()=>draw()).observe(canvas.parentElement);
+  new ResizeObserver(()=>{width=height=0;draw();}).observe(canvas.parentElement);
   return {frame:reframe,render(d){
     latest=d;
     canvas.hidden=d.power||["spectrum","release"].includes(d.view);
@@ -740,13 +797,15 @@ function salon(scene){
     c.fillStyle=g;c.fillRect(x,y,w,h);
   }
   function bake(){
-    c.filter="blur(7px)";c.drawImage(c.canvas,0,0);c.filter="none";
+    c.filter="blur(4px)";c.drawImage(c.canvas,0,0);c.filter="none";
     const a=c.getImageData(0,0,w,h);
     const t=new T.DataTexture(new Uint8Array(a.data.buffer),w,h);
     t.colorSpace=T.SRGBColorSpace;t.generateMipmaps=true;
     t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;
     t.flipY=true;t.needsUpdate=true;
-    return new T.MeshBasicMaterial({map:t,color:0x747270});
+    // Already exposed in sRGB. A second film curve crushes the dim
+    // panels to black and clips the small pools of light at their feet.
+    return new T.MeshBasicMaterial({map:t,color:0xb4babe,toneMapped:false});
   }
   c.fillStyle="#213231";c.fillRect(0,0,w,h);
   const bay=w/5;
@@ -780,7 +839,29 @@ function salon(scene){
     c.fillStyle="#543520";c.fillRect(0,y+6,w,12);
     c.fillStyle="#816447";c.fillRect(0,y+7,w,3);
   }
-  pool(w/2,h,1100,380,"#080c0dea","#080c0d8f");
+  for(let j=0;j<=5;j++){
+    const x=j*bay;
+    // Skim the wainscot below the illuminated pilasters. The sources
+    // remain fixed in the room as the player or camera turns.
+    if(j%2===0){
+      pool(x,694,134,210,"#feb3697c","#d8844332");
+      pool(x,756,64,111,"#ffe3ab8c","#fcb35538");
+    }else{
+      pool(x,670,174,242,"#8ebde853","#6f96c239");
+      // The reading lamps are low enough to cast a narrow reflection
+      // on the polished rail. Bake the halo, the glass and its return
+      // together so even a close orbit needs no bloom pass.
+      for(const d of [-28,28]){
+        pool(x+d,664,72,117,"#ffca75c8","#f59c4448");
+        shade(x+d-8,646,16,35,["#d48e47","#fff3cb","#c1833c"]);
+        c.fillStyle="#fff4c5";c.fillRect(x+d-4,648,8,28);
+        c.fillStyle="#ab753c";c.fillRect(x+d-10,682,20,4);
+        pool(x+d,719,40,9,"#fff4c3c9","#ffb96c6d");
+        pool(x+d,784,32,108,"#f8aa5b40","#f7974621");
+      }
+    }
+  }
+  pool(w/2,h,1100,292,"#080c0de0","#080c0d76");
   const wall=bake();
   for(let j=0;j<4;j++){
     const mesh=new T.Mesh(new T.PlaneGeometry(1,1),wall);

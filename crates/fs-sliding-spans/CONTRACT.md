@@ -583,3 +583,46 @@ pressure effects on the pad, arm and waves and spectral response to finger chang
 (G5). The timing diagnostic covers the solver and excludes Web Audio
 convolution, output buffering, hardware and display. It cannot certify
 an audio deadline on another device or equivalence to the studio render.
+
+## Purpose and layer
+
+Layer L3 standalone live-binding crate (`[workspace]`, `cdylib` + `rlib`, depends on `fs-biomech` and `fs-math`). Couples stiff tensioned strings/spans with moving thermal-resin friction contacts, passive modal bridge termination, and biomechanical finger/arm/grip player control for native callers and real-time WASM AudioWorklets (live violin and cello).
+
+## Public types and semantics
+
+- Native API: `SpanNetwork::new`, `SpanNetwork::guided`, `SpanNetwork::advance`, `rebound::RockingGuide`, and `Carrier` for non-musical and musical span-contact assemblies.
+- WASM host ABI: `capacity`, `init`, `init_coated`, `init_rolling`, `musician`, `articulation`, `tremolo_rate`, `station`, `bearing`, `draw`, `controls`, `ring_down`, `rest_after`, `let_go`, `pad_twist`, `resolve_twist`, `grasp`, `anticipate_grip`, `suspension`, `recruit`, `pose`, `limbs`, `bowed`, `landed`, and block render exports.
+
+## Invariants
+
+- SI units throughout (m, s, N, Pa, K, kg, rad); 48 kHz output clock with 96 kHz mechanical substeps and 12 kHz / 1 kHz biomechanical updates; up to 4 lanes × 2 polarizations and ≤ 1,024 modal rows; movable boundary keeps 2,048 ticks at 96 kHz.
+- Coupled ribbon traction solve must converge within 64 iterations or reject the block; bank is released before reinitialization to avoid detaching mapped WASM buffers.
+- No audio automatic gain control; 2 Pa full scale; idle-only configuration calls (`ring_down`, `rest_after`, `let_go`, `grasp`, `suspension`, `recruit`) refuse mutation while active.
+
+## Error model
+
+- Invalid geometry, unresolved/non-causal delay lines, partially specified torsional triples, nonfinite card bytes, failed 8×8 bridge junction or coupled friction solves, and out-of-range control inputs fail closed (returning `false`/`-1` or rejecting initialization/block output).
+
+## Determinism class
+
+- Same-build deterministic replay and exact block-size partition invariance (G5, including SIMD vs scalar bridge ordering within the chosen build); no cross-ISA bit-identity claim or equivalence claim to the offline studio render.
+
+## Cancellation behavior
+
+- Bounded synchronous per-block execution owned by the host AudioWorklet or native loop; bounded `ring_down` decay budget (96,000–576,000 frames) with no unbounded runs.
+
+## Unsafe boundary
+
+- `unsafe` is restricted strictly to `#[unsafe(no_mangle)]` FFI/WASM ABI export attributes in `src/lib.rs` (and minimal raw buffer pointer plumbing for the AudioWorklet linear-memory interface).
+
+## Feature flags
+
+- None (`Cargo.toml` defines no optional Cargo features; optional WASM SIMD is selected via `RUSTFLAGS="-C target-feature=+simd128"`).
+
+## Conformance tests
+
+- Rust unit/integration tests including `tests/crossings.rs` and `tests/rebound.rs` (G0 wave energy and tailpiece work balance, G1 stiff-string phase, belt reaction, pivoted guide, rotating-shaft twist, handle force balance, G3 lifted edge, spiccato, rest/let-go, recruitment) plus browser/WASM suite `apps/instrument-lab/tests/violin-live.test.mjs` (G0, G3, G5).
+
+## No-claim boundaries
+
+- Reduced planar biomechanics and delay-line/allpass dispersion model; no claim of measured historical instrument properties, performer technique reproduction, broadband dispersion or moving-end passivity, plate deformation reconstruction, distributed axial hair motion, notch slip/plastic contact, audio deadline certification on arbitrary devices, or equivalence to the offline studio render.

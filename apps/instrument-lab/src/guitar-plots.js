@@ -8,9 +8,24 @@ const {PI,cos,sin,abs,min,max,log10}=Math;
 const mono='"JetBrains Mono",monospace';
 const $=s=>document.getElementById(s);
 
+// Measurements made after the browser lays out a score stay valid
+// until the next resize. Reading clientWidth between note and force
+// updates would synchronously lay out the whole page several times.
+const sizes=new WeakMap();
+export function watchPlots(redraw){
+  const observer=new ResizeObserver(entries=>{
+    for(const {target,contentRect:r} of entries){
+      if(r.width&&r.height)sizes.set(target,[Math.round(r.width),Math.round(r.height)]);
+      else sizes.delete(target);
+    }
+    redraw();
+  });
+  for(const canvas of document.querySelectorAll("#staff,#trace,#plot,#studies canvas"))observer.observe(canvas);
+}
 function panel(canvas){
   const c=canvas.getContext("2d");
-  const w=canvas.clientWidth,h=canvas.clientHeight,r=Math.min(2.25,devicePixelRatio||1);
+  const [w,h]=sizes.get(canvas)??[canvas.clientWidth,canvas.clientHeight];
+  const r=Math.min(2.25,devicePixelRatio||1);
   if(canvas.width!==Math.round(w*r)||canvas.height!==Math.round(h*r)){
     canvas.width=Math.round(w*r);canvas.height=Math.round(h*r);
   }

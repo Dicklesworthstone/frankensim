@@ -35,6 +35,50 @@ fn band(x: &[f64], start: usize, len: usize, lo: f64, hi: f64) -> f64 {
     energy
 }
 
+/// The first partials of a struck A2, with a loss factor of the wire's own.
+fn with_loss_factor(factor: f64) -> Vec<f64> {
+    let mut cfg = Config::live(RATE);
+    cfg.string_loss_factor = factor;
+    let mut p = LivePiano::new(&Description::embedded().unwrap(), cfg).unwrap();
+    p.note_on(45, 1.0).unwrap();
+    (0..RATE as usize).map(|_| p.step()).collect()
+}
+
+/// A loss factor takes the same part of the energy in every radian, so what it
+/// adds to a partial's fall is `10 log10(e) eta omega t`: proportional to the
+/// partial's own frequency, and nothing else about the string.
+#[test]
+fn a_loss_factor_takes_the_same_part_of_every_cycle() {
+    let (eta, seconds) = (1.0e-3, 0.5);
+    let (bare, lossy) = (with_loss_factor(0.0), with_loss_factor(eta));
+    let (first, then) = (9_600, 9_600 + (seconds * f64::from(RATE)) as usize);
+    let fall = |x: &[f64], hz: f64| {
+        let width = 0.04 * hz;
+        let early = band(x, first, 9_600, hz - width, hz + width);
+        let late = band(x, then, 9_600, hz - width, hz + width);
+        10.0 * (early / late).log10()
+    };
+    for hz in [220.0, 440.0, 660.0, 880.0] {
+        let added = fall(&lossy, hz) - fall(&bare, hz);
+        let expected = 10.0 / std::f64::consts::LN_10 * eta * std::f64::consts::TAU * hz * seconds;
+        println!("{hz} Hz: {added:.2} dB more in {seconds} s, {expected:.2} dB expected");
+        assert!((added / expected - 1.0).abs() < 0.15, "{hz} Hz: {added:.2} dB, expected {expected:.2}");
+    }
+}
+
+#[test]
+fn a_loss_factor_is_refused_beside_the_law_that_already_holds_it() {
+    let mut cfg = Config::live(RATE);
+    cfg.string_loss_factor = 1.0e-4;
+    cfg.rt0425_string_damping = true;
+    assert!(LivePiano::new(&Description::embedded().unwrap(), cfg).is_err());
+    for wrong in [-1.0e-4, 0.1, f64::NAN] {
+        let mut cfg = Config::live(RATE);
+        cfg.string_loss_factor = wrong;
+        assert!(LivePiano::new(&Description::embedded().unwrap(), cfg).is_err(), "{wrong}");
+    }
+}
+
 /// dB lost by A0's 1.5-2.2 kHz band between the windows centred 0.3 s and 0.9 s.
 fn high_band_drop(rt0425: bool) -> f64 {
     let x = render(Some(rt0425), 21, 1.0);

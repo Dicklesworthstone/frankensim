@@ -1,5 +1,5 @@
 import {wind,type performanceData} from "./take";
-import {bankOf, names, pitch, powerAt, type Display} from "./study";
+import {bankOf, names, pitch, powerAt, type Display} from "./controls";
 
 type Data=Awaited<ReturnType<typeof performanceData>>;
 type Sample=(frame:number)=>number;

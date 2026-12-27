@@ -1,4 +1,4 @@
-import type {DataTexture,Group,Vector3} from "three";
+import type {DataTexture,Group,Mesh,Vector3} from "three";
 
 export function skinMaps():{map:DataTexture;normalMap:DataTexture};
 
@@ -19,8 +19,8 @@ type Ray={
   support?:(x:number,y:number)=>number;
   pulp?:(x:number,y:number,z:number,volar:number)=>number;
 };
-export function makeHandView(group:Group,options?:{solidForearm?:boolean;closeSkin?:boolean;fullSleeve?:boolean}):(grip:{
+export function makeHandView(group:Group,options?:{solidForearm?:boolean;closeSkin?:boolean;fullSleeve?:boolean;sharedNails?:Mesh}):(grip:{
   poses:Ray[];
   conform?:(positions:number[]|Float32Array)=>void;
   arms:{shoulder:Vector3;wrist:Vector3;elbow:Vector3;closeUp?:boolean}[];
-},cut:boolean,bonesOnly?:boolean)=>void;
+},cut:boolean,bonesOnly?:boolean)=>Mesh;

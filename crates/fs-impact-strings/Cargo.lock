@@ -814,6 +814,33 @@ name = "fs-iface"
 version = "0.0.1"
 
 [[package]]
+name = "fs-impact-strings"
+version = "0.0.1"
+dependencies = [
+ "asupersync",
+ "fs-bem",
+ "fs-biomech",
+ "fs-blake3",
+ "fs-couple",
+ "fs-evidence",
+ "fs-fft",
+ "fs-la",
+ "fs-matdb",
+ "fs-material",
+ "fs-math",
+ "fs-mbd",
+ "fs-modal",
+ "fs-nlmodal",
+ "fs-phs",
+ "fs-plate",
+ "fs-qty",
+ "fs-thermochem",
+ "fs-time",
+ "getrandom 0.4.3",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "fs-io"
 version = "0.0.1"
 dependencies = [
@@ -875,33 +902,6 @@ dependencies = [
  "fs-sparse",
  "fs-thermal",
  "fs-time",
-]
-
-[[package]]
-name = "fs-impact-strings"
-version = "0.0.1"
-dependencies = [
- "asupersync",
- "fs-bem",
- "fs-biomech",
- "fs-blake3",
- "fs-couple",
- "fs-evidence",
- "fs-fft",
- "fs-la",
- "fs-matdb",
- "fs-material",
- "fs-math",
- "fs-mbd",
- "fs-modal",
- "fs-nlmodal",
- "fs-phs",
- "fs-plate",
- "fs-qty",
- "fs-thermochem",
- "fs-time",
- "getrandom 0.4.3",
- "wasm-bindgen",
 ]
 
 [[package]]
@@ -1069,8 +1069,10 @@ dependencies = [
 name = "fs-plate"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-exec",
  "fs-fft",
+ "fs-matdb",
  "fs-material",
  "fs-math",
  "fs-modal",
@@ -1307,10 +1309,13 @@ version = "0.0.1"
 name = "fs-thermal"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-exec",
  "fs-la",
+ "fs-matdb",
  "fs-math",
  "fs-ports",
+ "fs-qty",
  "fs-solver",
  "fs-sparse",
  "fs-time",

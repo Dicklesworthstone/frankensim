@@ -213,3 +213,46 @@ independence and playing through view changes. G5 compares different
 block partitions and checks the worklet against a second instance of
 the served engine. These tests cover digital output before the device
 driver. They do not certify speaker latency or all mobile devices.
+
+## Purpose and layer
+
+Layer L3 standalone live-binding crate (`[workspace]`, `cdylib` + `rlib`, depends on `fs-biomech`, `fs-control`, `fs-math`, and `fs-rand` aliased as `random`). Couples a moving sheet jet, vented elastic 128-cell duct, biomechanical player touch/respiration, and retarded acoustic pressure receivers for native and WASM/browser hosts.
+
+## Public types and semantics
+
+- Native types `JetColumn::assemble`, `JetAperture`, `SuctionBoundary`, `SuctionLine`, `BranchedDuct::set_vent_covers`, and re-exported `fs_biomech::flexion` actuation types.
+- WASM host buffer ABI (`buffers` 6–15, `touch`, `breathe`, `render`, etc.) driving one 48 kHz stereo voice (1–128 frames/block, 2 Pa full scale).
+
+## Invariants
+
+- All physical inputs/outputs are SI (Pa, m, s, m³/s, N); substep clock resolves both the 128-cell axial grid (4 substeps per 48 kHz sample) and shear-layer convection.
+- Observer probes never enter the momentum solve; a suction line at rest produces exact zeros without drawing noise; vent cover disk radius must strictly exceed every branch port radius.
+- Failed setup or render invalidates output; no recording dependency exists in the browser path.
+
+## Error model
+
+- Invalid aperture/duct/vent-cover geometry, nonfinite inputs, out-of-range block sizes, or biomechanical/respiratory solver refusals fail closed and invalidate the setup or audio block.
+
+## Determinism class
+
+- Bit-identical replay within the same build, feature set (`live-noise` vs default Gaussian sequence), clock, RNG seed, and ordered control stream (verified by paired G5 recital comparison in `tests/flute-live.test.mjs`). No cross-ISA bit-identity claim.
+
+## Cancellation behavior
+
+- Bounded synchronous per-block (1–128 frames) and 1 kHz touch/breath stepping owned by the host AudioWorklet/Worker or native caller.
+
+## Unsafe boundary
+
+- `unsafe` is restricted strictly to `#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]` ABI symbol export attributes in `src/lib.rs` for the WASM buffer interface.
+
+## Feature flags
+
+- `live-noise`: switches the turbulent inlet noise sampler to Ziggurat draws for real-time browser builds; default retains the native Gaussian sequence for paired offline comparison.
+
+## Conformance tests
+
+- Rust integration tests `tests/voice.rs` (`cargo test --locked --manifest-path crates/fs-jet-column-live/Cargo.toml --features live-noise`) plus Node/browser suites `apps/instrument-lab/tests/flute-live.test.mjs` and `flute-live-browser.mjs` covering G0 (aperture work closure), G1 (suction transit, OU covariance), G2 (scale pitch), G3 (probe independence, vent covers), and G5 (bit-exact paired replay and block-partition invariance).
+
+## No-claim boundaries
+
+- Reduced axial duct and convective shear-layer closures; no claim of 3D turbulence, resolved turbulent spectra, wide-angle scattering, local shocks, individual cup tilt or pad leakage, human turbulence measurements, speaker/driver latency, or universal mobile device headroom.

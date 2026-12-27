@@ -7,6 +7,7 @@ export type Edition = Gas | 'gold' | 'ice' | 'sweep';
 export const gasOf=(id:Edition):Gas=>id==='gold'?'warm':id==='ice'?'cold':id==='sweep'?'study':id;
 export const editionFor=(gas:Gas,gold:boolean):Edition=>gold?({warm:'gold',cold:'ice',study:'sweep'} as const)[gas]:gas;
 declare const __FLUTE__: Record<Edition,Binding>;
+const bindings=typeof __FLUTE__==='undefined'?undefined:__FLUTE__;
 export type Event = [number,number,number,number];
 // The live stage needs only the physical instrument, without a take.
 export type FluteGeometry = Pick<Metadata,'length'|'stub'|'holes'|'bore'|'cells'|'gas'|'ventCover'> & {
@@ -102,9 +103,9 @@ export async function verify(bytes:ArrayBuffer,expected:string,key:string) {
     throw Error('Wrong performance file — '+key);
 }
 
-export const hasHands=()=>!!__FLUTE__.warm.hand;
+export const hasHands=()=>!!bindings?.warm.hand;
 export async function handTrace(samples:number){
-  const digest=__FLUTE__.warm.hand!;
+  const digest=bindings!.warm.hand!;
   const key='assets/hands-'+digest.slice(0,16)+'.bin';
   const bytes=await (await open(key)).arrayBuffer();
   await verify(bytes,digest,key);
@@ -370,7 +371,7 @@ function cache<K,V>(limit:number,load:(key:K)=>Promise<V>){
   };
 }
 const recording=cache(2,async(key:number)=>{
-  const id=editions[Math.floor(key/4)]!,mic=__FLUTE__[id].mics[key%4]!;
+  const id=editions[Math.floor(key/4)]!,mic=bindings![id].mics[key%4]!;
   const bytes=await asset(id,mic.name,mic.audio);
   const sound=await new OfflineAudioContext(1,1,48000).decodeAudioData(bytes);
   if(sound.sampleRate!==48000||sound.numberOfChannels!==mic.angles.length)
@@ -379,7 +380,7 @@ const recording=cache(2,async(key:number)=>{
 });
 const editions:Edition[]=['warm','cold','study','gold','ice','sweep'];
 const prepared=cache(3,async(id:Edition)=>{
-  const binding=__FLUTE__[id];
+  const binding=bindings![id];
   const data=new Uint8Array(binding.parts.reduce((a,b)=>a+b,0));
   await Promise.all(binding.parts.map(async(size,i)=>{
     const at=binding.parts.slice(0,i).reduce((a,b)=>a+b,0);

@@ -1,6 +1,6 @@
 import type {Recording} from "./studyArchive.ts";
-import {contactForce,type Region,digitAt} from "../windAnatomy.ts";
-import {contactDiagram,digitName,jointAngles} from "../dudukHands.ts";
+import type {Region} from "../windAnatomy.ts";
+import {contactDiagram,contactForce,digitAt,digitName,jointAngles} from "../windContacts.ts";
 import {paper,mint,gold,rose,muted} from "./observatory.ts";
 import adult from "../../../../data/anatomy/human/airway.json" with {type:"json"};
 

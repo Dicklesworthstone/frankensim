@@ -146,6 +146,7 @@ pub struct ContactModalSystem {
     compliance_m_per_n: f64,
     forces: Vec<f64>,
     storage: ContactStorage,
+    fast_probe: bool,
     last: Option<ContactModalFrame>,
 }
 
@@ -193,7 +194,7 @@ impl ContactModalSystem {
         let storage = ContactStorage::new(Box::new(ZeroStorage), 1, vec![contact.law().clone()])
             .map_err(ModalCouplingError::ContactLaw)?;
         let system = Self { forces: vec![0.0; network.mode_count()], network, contact,
-            config, column, compliance_m_per_n, storage, last: None };
+            config, column, compliance_m_per_n, storage, fast_probe: false, last: None };
         let x = extension(&system.network.models, &system.column, 0.0)?;
         system.check_penetration(x)?;
         limit("total initial energy including contact", system.total_energy_j()?, system.network.config.maximum_total_energy_j)?;
@@ -221,6 +222,13 @@ impl ContactModalSystem {
     /// Last complete contact-inclusive diagnostic, absent before the first sample.
     #[must_use]
     pub const fn last_frame(&self) -> Option<&ContactModalFrame> { self.last.as_ref() }
+    /// Declared fast mode: use safeguarded Illinois secant inside the exact same
+    /// monotone reaction bracket and constitutive force tolerance instead of plain
+    /// bisection. Strict bisection remains the default (`false`).
+    pub fn set_fast_probe(&mut self, fast: bool) { self.fast_probe = fast; }
+    /// Whether this contact uses the declared fast safeguarded-secant probe mode.
+    #[must_use]
+    pub const fn fast_probe(&self) -> bool { self.fast_probe }
     /// Accepted network plus contact-potential energy [J].
     pub fn total_energy_j(&self) -> Result<f64, ModalCouplingError> {
         let x = extension(&self.network.models, &self.column, 0.0)?;
@@ -248,8 +256,8 @@ impl ContactModalSystem {
         let x0 = dot(&self.column, &self.network.old_q)?;
         let x_free=finite(x0+dot(&self.column,&self.network.free_delta)?)?;
         let law = SlitContactStep::new(self.contact.law(), -x0).map_err(ModalCouplingError::ContactLaw)?;
-        let (reaction, iterations) = solve_contact(&law, x0, x_free, self.compliance_m_per_n,
-            self.network.dt, self.config, gate)?;
+        let (reaction, iterations) = solve_contact_mode(&law, x0, x_free, self.compliance_m_per_n,
+            self.network.dt, self.config, self.fast_probe, gate)?;
         self.forces.copy_from_slice(external);
         if reaction != 0.0 {
             for (force, b) in self.forces.iter_mut().zip(&self.column) { *force = finite(*force-b*reaction)?; }
@@ -419,7 +427,14 @@ pub(super) fn force_tolerance(applied: f64, expected: f64, c: ModalContactConfig
     finite(c.force_absolute_tolerance_n + c.force_relative_tolerance*applied.abs().max(expected.abs()))
 }
 fn solve_contact(law: &SlitContactStep, x0: f64, free: f64, compliance: f64, dt: f64,
-    config: ModalContactConfig, gate: Option<&CancelGate>) -> Result<(f64,usize),ModalCouplingError>
+    config: ModalContactConfig, gate: Option<&CancelGate>)
+    -> Result<(f64,usize),ModalCouplingError>
+{
+    solve_contact_mode(law, x0, free, compliance, dt, config, false, gate)
+}
+fn solve_contact_mode(law: &SlitContactStep, x0: f64, free: f64, compliance: f64, dt: f64,
+    config: ModalContactConfig, fast_secant: bool, gate: Option<&CancelGate>)
+    -> Result<(f64,usize),ModalCouplingError>
 {
     let evaluate = |reaction: f64| -> Result<(f64,f64),ModalCouplingError> {
         poll(gate)?;
@@ -427,7 +442,155 @@ fn solve_contact(law: &SlitContactStep, x0: f64, free: f64, compliance: f64, dt:
         let (expected,_) = law_force(law,x0,x,dt)?;
         Ok((finite(reaction-expected)?,force_tolerance(reaction,expected,config)?))
     };
-    solve_reaction(evaluate, config)
+    if fast_secant {
+        match bracket_reaction_secant(evaluate, config)? {
+            Bracket::Root { reaction, iterations } => Ok((reaction, iterations)),
+            Bracket::Exhausted { residual_n, tolerance_n, iterations, .. } =>
+                Err(ModalCouplingError::ContactSolve { residual_n, tolerance_n, iterations }),
+        }
+    } else {
+        solve_reaction(evaluate, config)
+    }
+}
+
+/// Solve one scalar opening-contact reaction `R = F(x0, free - compliance * R)`
+/// under the exact `fs-dcontact` `OpeningContactStep` law and `ModalContactConfig`
+/// tolerance, selecting either strict bisection (`fast_secant = false`) or the
+/// declared fast safeguarded Illinois secant probe (`fast_secant = true`).
+///
+/// # Errors
+/// Invalid obstacle/config, non-finite arithmetic, force-ceiling exceedance, or
+/// root nonconvergence.
+pub fn solve_opening_contact(
+    law: &Obstacle,
+    x0: f64,
+    free: f64,
+    compliance: f64,
+    dt: f64,
+    config: ModalContactConfig,
+    fast_secant: bool,
+) -> Result<(f64, usize), ModalCouplingError> {
+    validate_contact_law(law, config)?;
+    if !x0.is_finite() || !free.is_finite() || !compliance.is_finite() || compliance <= 0.0
+        || !dt.is_finite() || dt <= 0.0
+    {
+        return Err(invalid("opening contact solve requires finite kinematics and positive compliance/dt"));
+    }
+    let step = SlitContactStep::new(law, -x0).map_err(ModalCouplingError::ContactLaw)?;
+    solve_contact_mode(&step, x0, free, compliance, dt, config, fast_secant, None)
+}
+
+/// Declared fast mode: safeguarded Illinois secant inside the exact same
+/// monotone bracket `[lo, hi]` and constitutive residual tolerance as
+/// [`bracket_reaction`]. Falls back to midpoint whenever the secant iterate
+/// leaves the inner 98% of `(lo, hi)` or after two consecutive non-halving steps,
+/// guaranteeing convergence wherever bisection converges.
+pub(super) fn bracket_reaction_secant(
+    evaluate: impl Fn(f64) -> Result<(f64, f64), ModalCouplingError>,
+    config: ModalContactConfig,
+) -> Result<Bracket, ModalCouplingError> {
+    let (at_zero, _) = evaluate(0.0)?;
+    if at_zero == 0.0 {
+        return Ok(Bracket::Root { reaction: 0.0, iterations: 0 });
+    }
+    let mut lo = 0.0;
+    let mut f_lo = at_zero;
+    let mut hi = (-at_zero).min(config.maximum_force_n);
+    let (at_hi, tol_hi) = evaluate(hi)?;
+    if at_hi.abs() <= tol_hi {
+        return Ok(Bracket::Root { reaction: hi, iterations: 0 });
+    }
+    if at_hi < 0.0 {
+        return Err(ModalCouplingError::Budget {
+            what: "contact normal force",
+            value: hi - at_hi,
+            limit: config.maximum_force_n,
+        });
+    }
+    let mut f_hi = at_hi;
+    let mut residual = at_hi;
+    let mut tolerance = tol_hi;
+    let mut used = 0;
+    let mut best = (hi, at_hi, tol_hi);
+    // Illinois side weights prevent one-sided stalling on convex Hertz curves.
+    let mut w_lo = 1.0_f64;
+    let mut w_hi = 1.0_f64;
+    let mut last_side: i8 = 0;
+    let mut stale_steps: u8 = 0;
+    for iteration in 1..=config.max_iterations {
+        used = iteration;
+        let width = hi - lo;
+        let mid = f64::midpoint(lo, hi);
+        if mid == lo || mid == hi {
+            return Ok(Bracket::Exhausted {
+                best: best.0,
+                residual_n: residual,
+                tolerance_n: tolerance,
+                iterations: iteration,
+            });
+        }
+        let trial = if stale_steps >= 2 {
+            stale_steps = 0;
+            w_lo = 1.0;
+            w_hi = 1.0;
+            mid
+        } else {
+            let a = w_lo * f_lo;
+            let b = w_hi * f_hi;
+            let denom = b - a;
+            let sec = if denom.is_finite() && denom > 0.0 {
+                lo - a * (width / denom)
+            } else {
+                mid
+            };
+            let margin = 0.01 * width;
+            if sec.is_finite() && sec > lo + margin && sec < hi - margin {
+                sec
+            } else {
+                mid
+            }
+        };
+        let (r, t) = evaluate(trial)?;
+        residual = r;
+        tolerance = t;
+        if r.abs() <= t {
+            return Ok(Bracket::Root { reaction: trial, iterations: iteration });
+        }
+        if r.abs() * best.2 < best.1.abs() * t {
+            best = (trial, r, t);
+        }
+        if r < 0.0 {
+            lo = trial;
+            f_lo = r;
+            if last_side < 0 {
+                w_hi *= 0.5;
+            } else {
+                w_lo = 1.0;
+                w_hi = 1.0;
+            }
+            last_side = -1;
+        } else {
+            hi = trial;
+            f_hi = r;
+            if last_side > 0 {
+                w_lo *= 0.5;
+            } else {
+                w_lo = 1.0;
+                w_hi = 1.0;
+            }
+            last_side = 1;
+        }
+        if (hi - lo) > 0.5 * width {
+            stale_steps = stale_steps.saturating_add(1);
+        } else {
+            stale_steps = 0;
+        }
+    }
+    Err(ModalCouplingError::ContactSolve {
+        residual_n: residual,
+        tolerance_n: tolerance,
+        iterations: used,
+    })
 }
 
 /// How a bracket search for a contact reaction ended without a refusal of its own.

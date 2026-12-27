@@ -92,29 +92,31 @@ class Surface {
       }
       this.stencil??=new Map();
       const arcs=[];
-      for(const a of adjacent)arcs.push(a.size,...a);
+      for(const a of adjacent){
+        arcs.push(a.size);
+        for(const i of a)arcs.push(i*3);
+      }
       this.stencil.set(start,[new Uint32Array(arcs),new Float32Array(3*adjacent.length)]);
     }
-    const [edges,delta]=this.stencil.get(start),p=this.positions;
+    const [edges,next]=this.stencil.get(start),p=this.positions;
+    const first=start*3;
     for(const gain of [.62,.53,-.37,.48]){
-      for(let i=start,j=0;i<end;i++){
+      for(let b=0,j=0;b<next.length;b+=3){
         let x=0,y=0,z=0;
         const count=edges[j++];
-        for(let k=0;k<count;k++){
-          const a=edges[j++]*3;
+        for(let limit=j+count;j<limit;){
+          const a=edges[j++];
           x+=p[a];y+=p[a+1];z+=p[a+2];
         }
-        const b=(i-start)*3;
-        if(count){
-          delta[b]=gain*(x/count-p[3*i]);
-          delta[b+1]=gain*(y/count-p[3*i+1]);
-          delta[b+2]=gain*(z/count-p[3*i+2]);
-        }
+        // Preserve the Float32 rounding of both the displacement and
+        // the resulting position. Swap the whole patch between passes.
+        const k=first+b;
+        next[b]=p[k]+(count?Math.fround(gain*(x/count-p[k])):0);
+        next[b+1]=p[k+1]+(count?Math.fround(gain*(y/count-p[k+1])):0);
+        next[b+2]=p[k+2]+(count?Math.fround(gain*(z/count-p[k+2])):0);
       }
-      for(let j=0;j<delta.length;j++){
-        const k=start*3+j;
-        p[k]=Math.fround(p[k]+delta[j]);
-      }
+      if(this.faces)for(let i=0;i<next.length;i++)p[first+i]=next[i];
+      else p.set(next,first);
     }
   }
   finish(){
@@ -168,8 +170,9 @@ function circle(n){
 }
 function ellipse(sheet,first,at,side,up,r,h,col,scale=1,n=16){
   sheet.ring(n,first);
-  for(const [c,s] of circle(n)){
-    const a=c*r,b=s*h;
+  const angles=circle(n);
+  for(let i=0;i<n;i++){
+    const a=angles[i][0]*r,b=angles[i][1]*h;
     sheet.point(at.x+a*side.x+b*up.x,at.y+a*side.y+b*up.y,at.z+a*side.z+b*up.z,col,scale);
   }
 }
@@ -243,8 +246,9 @@ function commissure(g,x,y){
 
 // Fine relief in material coordinates, attached to the same vertices
 // at every sample. The palette and the grain are illustrations.
-function grain(fabric,close=false){
-  const n=256,N=n*n,grain=new Uint8Array(4*N),normal=new Uint8Array(4*N);
+const grainSize=256,grainPixels=[];
+function grainImage(fabric,close){
+  const n=grainSize,N=n*n,grain=new Uint8Array(4*N),normal=new Uint8Array(4*N);
   let seed=fabric?49:67;
   const noise=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296)-.5;
   const band=k=>{
@@ -256,14 +260,16 @@ function grain(fabric,close=false){
       return between(row(j),row((j+1)%k),smooth(b-j));
     };
   };
+  // Keep the seed sequence identical for both finishes. The cloth
+  // consumes the same random draws but needs only the two low bands.
   const fine=band(97),mid=band(37),cloud=band(9),blood=band(5);
   const bump=new Float32Array(N);
   for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-    const k=x+y*n,f=fine(x,y),m=mid(x,y),c=cloud(x,y),l=blood(x,y);
+    const k=x+y*n,f=fabric?0:fine(x,y),m=fabric?0:mid(x,y),c=cloud(x,y),l=blood(x,y);
     const a=2*PI*x/n,b=2*PI*y/n;
-    const weave=cos(46*a+2*sin(b))*cos(56*b+sin(a));
-    const furrow=abs(sin(12*a+37*b+5*m+4*c))**9;
-    const ridge=abs(sin(8*a-23*b+3*m-6*l))**14;
+    const weave=fabric?cos(46*a+2*sin(b))*cos(56*b+sin(a)):0;
+    const furrow=fabric?0:abs(sin(12*a+37*b+5*m+4*c))**9;
+    const ridge=fabric?0:abs(sin(8*a-23*b+3*m-6*l))**14;
     bump[k]=fabric?.18*weave+.065*noise():.074*noise()+.08*f-.071*furrow-.035*ridge;
     if(close){
       // In the close view the small intersecting furrows have rounded
@@ -286,8 +292,15 @@ function grain(fabric,close=false){
     const s=127/Math.hypot(1,dx,dy);
     normal.set([128+dx*s,128+dy*s,128+s,255],4*i);
   }
+  return [grain,normal];
+}
+
+function grain(fabric,close=false){
+  // The three finishes have fixed seeds and no pose or scale inputs.
+  // Share read-only pixels, keeping texture transforms and disposal local.
+  const [grain,normal]=grainPixels[fabric?2:close?1:0]??=grainImage(fabric,close);
   function texture(bytes){
-    const map=new T.DataTexture(bytes,n,n);
+    const map=new T.DataTexture(bytes,grainSize,grainSize);
     map.generateMipmaps=true;
     map.minFilter=T.LinearMipmapLinearFilter;
     map.magFilter=T.LinearFilter;
@@ -378,6 +391,7 @@ function knuckleSkin(ring,g,j,radius,run,approach=run){
       :r*(1.045-.064*f-.083*t*t+.038*bell((t-.29)/.22))
       *(g.p.palmDown?(j===1?1.12:1.075):1);
     const row=pattern?.[i+13],curve=smooth(t);
+    const bump=detail?bell(f/.58):0,blush=detail?.054*bell((f-.4)/.2):0;
     ring(pts[j],mid,top,(x,y,a,k)=>{
       const volar=max(0,-y),dorsal=max(0,y);
       const h=profile?y*shaft*(.923+.04*square(x))-.82*volar*volar
@@ -396,7 +410,7 @@ function knuckleSkin(ring,g,j,radius,run,approach=run){
         const crown=l<h*sa?sqrt(max(0,h*h-l*l)):(h-l*sa)/ca;
         z=between(z,crown+.46*dorsal*smooth(one),smooth(dorsal)*smooth(sa/.46));
       }
-      if(detail)z+=dorsal*((profile?.14:.58)+(profile?.41:.64)*bell((abs(x)-.44)/.24))*bell(f/.58);
+      if(detail)z+=dorsal*((profile?.14:.58)+(profile?.41:.64)*bell((abs(x)-.44)/.24))*bump;
       // Flexion flattens and fans the small folds over the condyles.
       // Keep them attached to the meridian, even on a rotating thumb.
       const {shift,fold,wrinkle,ends,slip}=row?row[k]:ridges(f,x,dorsal,g.p.d,j,detail);
@@ -407,7 +421,7 @@ function knuckleSkin(ring,g,j,radius,run,approach=run){
       a[3]=(.95+.08*dorsal)*(1-(curved?.42:.28)*line);
       colour.copy(skin).lerp(warm,.4*one+.24*line).lerp(light,.32*volar);
       if(detail)colour.lerp(knuckleTint,(curved?.63:.44)*one*dorsal)
-        .lerp(crease,(curved?.29:.16)*line+.054*bell((f-.4)/.2)*dorsal)
+        .lerp(crease,(curved?.29:.16)*line+blush*dorsal)
         .lerp(warm,j===2?.19*smooth(f):0);
       if(g.close&&dorsal>0){
         // Split the dorsal folds over the two condyles. They spread
@@ -700,12 +714,15 @@ function flesh(sheet,g){
     nearMatrix=matrixAt!==null&&z<matrix+1;
     const progress=smooth(1+z/13);
     const origin=tip.at(z,progress);
+    const full=g.detail?bell((z+8.2)/3.55):0;
+    const girth=p.contour?between(g.girth[3]/6.5,size,smooth((z+10)/9)):size;
+    const lip=p.contour&&shortNail(p)?smooth((-z-1.05)/1.9):smooth((-z-1.9)/1.95);
+    const corn=p.left?smooth((z+6)/5):0;
+    const collar=opposes(p)&&p.contour?smooth((z+14.5)/3):1;
     ring(origin,tip.axis,tip.up,(x,y,a)=>{
       const soft=max(0,-y);
       // Rounded lateral pulp and a shallow pad under the distal tuft.
       // Pin the ends and the nail bed so loading cannot lever the nail off.
-      const full=g.detail?bell((z+8.2)/3.55):0;
-      const girth=p.contour?between(g.girth[3]/6.5,size,smooth((z+10)/9)):size;
       const lat=girth*r*x*(1+.075*y*y+(p.contour?.021:.061)*full)+x*.22*p.indent;
       const nx=lat/tip.half;
       let high=between(girth,size,.62)*h*y-(.64+.36*full)*soft+.21*y*square(x);
@@ -715,15 +732,12 @@ function flesh(sheet,g){
         const root=p.contour?smooth((z+15-.85*nx*nx)/3.2):smooth((z+12.65)/1.1);
         // Hold the pad under the cropped plate up to its white margin.
         // An earlier rise lets the skin break through at an oblique view.
-        const lip=p.contour&&shortNail(p)?smooth((-z-1.05)/1.9):smooth((-z-1.9)/1.95);
         const fraction=root*smooth((1.10-abs(nx))/.18)*lip;
         high=between(high+fold,tip.blade(z,nx)-.14,fraction);
         if(p.contour)high+=.24*bell((z+12.14-1.1*nx*nx)/.59)*y*y;
       }
-      const corn=p.left?smooth((z+6)/5):0;
       a[0]=lat;a[1]=high;a[2]=-.15*x*x*progress;
       a[3]=.988-.06*abs(x);
-      const collar=opposes(p)&&p.contour?smooth((z+14.5)/3):1;
       colour.copy(skin).lerp(warm,.25*collar+.16*progress).lerp(light,between(.36*soft*soft,.47*soft,collar));
       if(p.contour&&y>0)colour.lerp(crease,.11*y*bell((z+12.05-1.15*nx*nx)/.38));
       colour.lerp(pale,(.27+.33*corn+.4*load)*soft);
@@ -1419,7 +1433,7 @@ function interdigit(sheet,rays){
 
 // The caller places the local frame and supplies ten articulated poses.
 // A palm surface and distributed pressure contacts are optional.
-export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleeve=false}={}){
+export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleeve=false,sharedNails}={}){
   const layer=(r,detail)=>new Surface(group,r,detail);
   // In a metre-scale scene these assumed optical depths enable the
   // studio renderer's shadow-thickness and wrapped diffuse lighting.
@@ -1428,14 +1442,19 @@ export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleev
   const skinLayer=closeSkin?layer(.49,{...grain(false,true),ior:1.4,
     thickness:.016,attenuationDistance:.0023,attenuationColor:tint(0xa84020)})
     :layer(.565,grain(false));
-  const nails=closeSkin?layer(.35,{ior:1.51,clearcoat:.38,clearcoatRoughness:.23}):layer(.31);
+  // A cutaway and an intact view of the same grip can share the nail
+  // vertices and normals. Keep visibility and camera layers independent.
+  const nails=sharedNails?null:closeSkin?layer(.35,{ior:1.51,clearcoat:.38,clearcoatRoughness:.23}):layer(.31);
+  const plates=sharedNails?sharedNails.clone(false):nails.mesh;
+  if(sharedNails)group.add(plates);
   // Faded sleeve ends must leave the background depth intact for the
   // WebGPU renderer's screen-space lighting.
   const weave={...grain(true),side:T.FrontSide};
   const cloth=layer(.83,fullSleeve?weave:{...weave,transparent:true,depthWrite:false,alphaTest:.005});
   const boneLayer=layer(.47),fibres=layer(.36),cushion=layer(.52);
   const edgeLayer=layer(.53);
-  const layers={skinLayer,nails,cloth,boneLayer,fibres,cushion,edgeLayer};
+  const layers={skinLayer,cloth,boneLayer,fibres,cushion,edgeLayer};
+  if(nails)layers.nails=nails;
   if(solidForearm&&!fullSleeve)layers.forearm=layer(.83,weave);
   return (grip,cut,bonesOnly=false)=>{
     bonesOnly=cut&&bonesOnly;
@@ -1443,7 +1462,7 @@ export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleev
     if(edgeLayer.mesh.visible)pressurePads(edgeLayer,grip.palm);
     skinLayer.mesh.visible=!cut;
     boneLayer.mesh.visible=cut;
-    nails.mesh.visible=!bonesOnly;
+    plates.visible=!bonesOnly;
     fibres.mesh.visible=cushion.mesh.visible=cut&&!bonesOnly;
     const guides=grip.poses.map(guide);
     if(closeSkin)for(const g of guides)g.close=true;
@@ -1468,15 +1487,16 @@ export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleev
       }
       for(const ray of rays){
         if(cut)skeleton(layers,ray,bases[ray.p.d],bonesOnly);
-        if(!bonesOnly)nail(nails,ray);
+        if(nails&&!bonesOnly)nail(nails,ray);
       }
     }
     // Fit the outside of the hand to nearby solids before computing
     // normals. The guided joints and internal loads stay untouched.
     if(!cut&&grip.conform){
       grip.conform(skinLayer.positions);
-      grip.conform(nails.positions);
+      if(nails)grip.conform(nails.positions);
     }
     for(const layer of Object.values(layers))if(layer.mesh.visible)layer.finish();
+    return plates;
   };
 }

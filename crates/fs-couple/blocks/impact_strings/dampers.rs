@@ -542,7 +542,7 @@ mod tests {
             tension_n: 100.0, flexural_rigidity_nm2: 0.0, strike_fraction: 0.12,
             bonded_section: None,
             hammer_mass_kg: 0.008, felt_thickness_m: 0.008, felt_area_m2: 0.0001,
-            duplex_length_m: 0.0, detune_cents: 0.0 }
+            duplex_length_m: 0.0, detune_cents: 0.0, string_cents: None, string_rigidity: None }
     }
     fn bank(bridge: f64) -> Bank {
         Bank::new(&[course()], &[BoardMode { frequency_hz: 100.0, damping_ratio: 0.0,

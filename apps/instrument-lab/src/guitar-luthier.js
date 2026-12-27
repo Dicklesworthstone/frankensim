@@ -423,12 +423,17 @@ function neckStock(parent,wood,plan){
   },true);
 }
 
+const boardEnd=.115,bridgeReach=.0914,bridgeOffset=.0093,wingRadius=.014;
+function boardWidth(plan,x){
+  const nut=plan.saddle-spanAt(0),extra=plan.stations.length-6;
+  return .051+(x-nut)*(.009/-nut)+extra*(.0088+.0029*(x-nut)/spanAt(0));
+}
 function fingerboard(parent,wood,plan){
   const {ebony,steel}=wood;
-  const nut=plan.saddle-spanAt(0),count=plan.stations.length,extra=count-6;
+  const nut=plan.saddle-spanAt(0);
   const zAt=x=>crownZ((x-plan.saddle)*1000)*mm;
-  const width=x=>.051+(x-nut)*(.009/-nut)+extra*(.0088+.0029*(x-nut)/spanAt(0));
-  const board=new T.Shape(),end=.115;
+  const width=x=>boardWidth(plan,x);
+  const board=new T.Shape(),end=boardEnd;
   const [mouth,y0,r]=plan.mouth;
   const edge=y=>Math.min(end,mouth-Math.sqrt(Math.max(0,(r+.00075)**2-(y-y0)**2)));
   board.moveTo(nut,width(nut)/2);
@@ -466,15 +471,15 @@ function bridge(parent,wood,a){
   const half=span/2;
   // The end scoop takes wood off the *top* of the wing. The whole
   // rectangular footprint stays glued down. The grain runs along Y.
-  const corner=X+.0093;
+  const corner=X+bridgeOffset;
   const uv=(x,y,z)=>[x,y,z,.5+(x-corner)/.17,.5+y/.217];
-  const edge=.0914;
+  const edge=bridgeReach;
   for(const sign of [-1,1]){
     const shape=(i,j)=>{
       const t=i/48*2-1,y=mix(half-.00028,edge,j/38);
       const dip=.006*(1-.55*t*t);
       const chamfer=1-.77*eased(y,edge-dip,edge+.00024);
-      return uv(corner+.014*t,sign*y,(.0012+.0033*pow(1-t*t,1.65))*chamfer);
+      return uv(corner+wingRadius*t,sign*y,(.0012+.0033*pow(1-t*t,1.65))*chamfer);
     };
     surface(parent,rose,48,38,shape,sign<0);
     for(const i of [0,48])surface(parent,rose,38,1,(j,k)=>{
@@ -574,6 +579,34 @@ function bridge(parent,wood,a){
   consolidate(parent);
 }
 
+// Indirect light is occluded where the fingerboard and bridge meet the
+// top. Bake a soft horizon at their actual footprints in plank UVs.
+// The two neck widths share the wood maps, but not this contact map.
+function soundboard(plan,spruce){
+  const mat=spruce.clone(),w=384,h=512;
+  const data=new Uint8Array(w*h*4).fill(255);
+  for(let j=0;j<h;j++){
+    const x=.245+.51*((j+.5)/h-.5);
+    const board=x<boardEnd+.032;
+    const dx=Math.max(0,board?x-boardEnd:Math.abs(x-plan.saddle-bridgeOffset)-wingRadius);
+    if(dx>.032)continue;
+    const extent=board?boardWidth(plan,x)/2:bridgeReach;
+    for(let i=0;i<w;i++){
+      const y=.38*Math.abs((i+.5)/w-.5),dy=Math.max(0,y-extent);
+      const distance=Math.sqrt(dx*dx+dy*dy);
+      if(distance>.032)continue;
+      const height=board?.006:y<.05?.008:.004;
+      const sky=distance/Math.sqrt(distance*distance+height*height);
+      data[4*(j*w+i)]=Math.round(255*(.28+.72*sky));
+    }
+  }
+  const map=new T.DataTexture(data,w,h);
+  map.magFilter=map.minFilter=T.LinearFilter;
+  map.needsUpdate=true;
+  mat.aoMap=map;
+  return mat;
+}
+
 // The plates meet along the outline, with a different depth at
 // every station. A triangulation of the perimeter alone cuts straight
 // through the arch. Carry the curvature over the entire back instead.
@@ -591,7 +624,7 @@ function shell(a,wood,top,back,sides,lining,cavity){
   const [mx,my,r]=a.mouth;
   const face=new T.Shape(edge.map(p=>new T.Vector2(p.x,p.y))),hole=new T.Path();
   hole.absarc(mx,my,r,0,PI*2,true);face.holes.push(hole);
-  plank(top,face,.00016-frontGauge,frontGauge-.00032,spruce,.00016);
+  plank(top,face,.00016-frontGauge,frontGauge-.00032,soundboard(a,spruce),.00016);
   mesh(top,new T.RingGeometry(.046,.063,384),wood.inlay,mx,my,.000092);
   for(const [distance,radius,mat] of [[.04384,.00034,dyed],[.04441,.00024,bone],[.04519,.00049,ebony],[.06325,.00035,ebony]])
     mesh(top,new T.TorusGeometry(distance,radius,8,256),mat,mx,my,.00005);
@@ -1108,23 +1141,64 @@ function timber(species){
     phase+=uneven*(dark?.86:cedar?.55:ebony?.46:.74);
     growth[i]=phase;
   }
+  // The two leaves are book-matched. Evaluate each growth line once
+  // per row, retaining each pixel's original three independent draws
+  // for grain, pigment and normal in scan order.
+  const half=w/2,spruce=species==="spruce";
+  const fibreGain=dark?.22:cedar?.134:ebony?.34:.068;
+  const lateLoss=dark?.23:cedar?.13:ebony?.12:.143;
+  const row=()=>new Float64Array(half+1);
+  const rings=row(),fibre=row(),pores=row(),base=row();
+  // Separate the across-grain phases from the lengthwise drift.
+  // The angle sum needs just one sine/cosine pair per row or column.
+  function wave(phase,cosine=false){
+    const s=row(),c=row(),out=row();
+    for(let d=0;d<=half;d++){
+      const angle=phase(d+w/4);
+      s[d]=sin(angle);c[d]=cos(angle);
+    }
+    return drift=>{
+      const a=cosine ? -sin(drift) : cos(drift),b=cosine ? cos(drift) : sin(drift);
+      for(let d=0;d<=half;d++)out[d]=s[d]*a+c[d]*b;
+      return out;
+    };
+  }
+  const bend=wave(x=>.002*x),broad=wave(x=>.039*x,true);
+  const narrow=wave(x=>.113*x),slow=wave(x=>.008*x,true);
+  const rays=wave(x=>.41*sin(.18*x)+2.4*pigment[Math.floor(x/13)]);
+  const cells=wave(x=>2.4*x+pigment[x]*3,true);
+  const figured=!cedar&&!ebony;
+  const streak=dark?wave(x=>.26*x):wave(x=>.72*x,true);
+  const ripple=dark?wave(x=>.01*x):wave(x=>.023*x);
+  for(let d=0;d<=half;d++){
+    const x=d+w/4;
+    fibre[d]=pigment[x]+.42*pigment[x+2];
+  }
   for(let j=0;j<h;j++){
     const wandering=1.1*sin(.011*j)+.4*sin(.027*j)+.9*j/h;
-    const light=dark?1:.98+.03*cos(j*.009);
+    const light=dark?1:.98+.03*cos(j*.009),drift=.27*sin(.01*j);
+    const curved=bend(.008*j),wide=broad(wandering*.18),fine=narrow(.006*j),low=slow(-.01*j);
+    const radial=rays(.32*j+.3*wandering),pits=cells(wandering*.3);
+    const lines=figured?streak(dark?wandering:.016*j):null;
+    const curls=figured?ripple(dark ? .008*j : drift):null;
+    for(let d=0;d<=half;d++){
+      const x=d+w/4;
+      rings[d]=growth[x]+wandering+curved[d]*.87;
+      const bands=.64*wide[d]+.25*fine[d]+.21*low[d];
+      const ray=radial[d],p=Math.max(0,pits[d]),p2=p*p;
+      const pore=pores[d]=p2*p2*p*Math.max(0,ray);
+      base[d]=dark?.83+.21*bands+.1*lines[d]-.21*pore+.155*sin(.021*x+curls[d]):
+        cedar?.89+.076*bands+.03*ray-.25*pore:
+        ebony?.93+.19*bands-.4*pore:
+        light+.038*bands+.011*ray+.012*lines[d]+.024*curls[d];
+    }
     for(let i=0;i<w;i++){
-      const x=Math.floor(Math.abs(i-w/2)+w/4);
-      const k=4*(j*w+i);
-      const ring=growth[x]+wandering+sin(.002*x+.008*j)*.87+rand()*.28;
-      const late=pow(.5+.5*cos(ring),6);
-      const fibres=pigment[x]+.42*pigment[x+2]+rand()*.35;
-      const bands=.64*cos(.039*x+wandering*.18)+.25*sin(.113*x+.006*j)+.21*cos(.008*x-.01*j);
-      const ray=sin(.32*j+.41*sin(.18*x)+.3*wandering+2.4*pigment[Math.floor(x/13)]);
-      const pore=pow(Math.max(0,cos(2.4*x+wandering*.3+pigment[x]*3)),5)*Math.max(0,ray);
-      const stripe=dark?.83+.21*bands+.22*fibres-.23*late+.1*sin(.26*x+wandering)-.21*pore+.155*sin(.021*x+sin(.008*j+.01*x)):
-        cedar?.89+.076*bands+.134*fibres-.13*late+.03*ray-.25*pore:
-        ebony?.93+.19*bands+.34*fibres-.12*late-.4*pore:
-        light+.038*bands+.068*fibres-.143*late+.011*ray+.012*cos(.72*x+.016*j)+.024*sin(.023*x+.27*sin(.01*j));
-      const seam=species==="spruce"&&Math.abs(i-w/2)<1?.81:1;
+      const d=Math.abs(i-half),k=4*(j*w+i);
+      const ring=rings[d]+rand()*.28;
+      const c=.5+.5*cos(ring),c2=c*c,late=c2*c2*c2;
+      const fibres=fibre[d]+rand()*.35,pore=pores[d];
+      const stripe=base[d]+fibres*fibreGain-late*lateLoss;
+      const seam=spruce&&d===0?.81:1;
       const f=seam*stripe;
       color[k]=Math.min(255,f*red);
       color[k+1]=f*green;
@@ -1142,7 +1216,8 @@ function timber(species){
     return tex;
   };
   const map=make(color),normalMap=make(normal);map.colorSpace=T.SRGBColorSpace;
-  return new T.MeshPhysicalMaterial({map,normalMap,normalScale:new T.Vector2(.19,.19),
-    roughness:ebony?.56:dark?.38:.43,clearcoat:ebony?.04:dark?.64:.57,clearcoatRoughness:dark?.19:.245,
+  const relief=(spruce||dark)?.25:.19;
+  return new T.MeshPhysicalMaterial({map,normalMap,normalScale:new T.Vector2(relief,relief),
+    roughness:ebony?.56:dark?.34:.40,clearcoat:ebony?.04:dark?.73:.64,clearcoatRoughness:dark?.17:spruce?.22:.245,
     reflectivity:.32,side:T.DoubleSide});
 }

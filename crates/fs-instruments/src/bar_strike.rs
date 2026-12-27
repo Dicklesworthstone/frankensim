@@ -102,11 +102,30 @@ pub fn structure(card: &Card, rung: usize, density: f64) -> Result<Structure, St
     })
 }
 
+/// Surface only. No material, mallet or BEM inputs are needed to inspect a drilled blank.
+fn station_surface(text: &str, cx: &fs_exec::Cx<'_>) -> Result<fs_mesh::solid_parts::SolidPart, Error> {
+    use fs_mesh::planar::PlanarBudget;
+    use fs_mesh::solid_parts::{SolidPartOptions, profile_bar};
+    let options = SolidPartOptions {
+        chord_tolerance_m: 1e-4,
+        maximum_edge_m: 0.01,
+        minimum_angle_deg: 20.0,
+        coordinate_grid_m: 1.0 / 1_099_511_627_776.0,
+        planar_budget: PlanarBudget {
+            max_vertices: 4096,
+            max_triangles: 8192,
+            max_refinement_steps: 4096,
+        },
+        max_surface_triangles: 40_000,
+    };
+    Ok(profile_bar(&card::station_geometry(text)?, &options, cx)?)
+}
+
 pub fn run_cli(args: Vec<String>) -> Result<(), Error> {
-    let usage = "usage: bar_strike CARD.bar [--force-tsv HISTORY.tsv] OUT_DIR | bar_strike CARD.bar --modes-only | bar_strike CARD.bar --observer-cost | bar_strike CARD.bar --surface-check X,Y,Z ... | bar_strike --instrument DESC.tsv (--list | --lower OUT_DIR | CONFIG (--card | --modes-only | --observer-cost | --surface-check X,Y,Z ... | [--force-tsv HISTORY.tsv] OUT_DIR))";
+    let usage = "usage: bar_strike CARD.bar [--force-tsv HISTORY.tsv] OUT_DIR | bar_strike CARD.bar --solid | bar_strike CARD.bar --modes-only | bar_strike CARD.bar --observer-cost | bar_strike CARD.bar --surface-check X,Y,Z ... | bar_strike --instrument DESC.tsv (--list | --lower OUT_DIR | CONFIG (--card | --solid | --modes-only | --observer-cost | --surface-check X,Y,Z ... | [--force-tsv HISTORY.tsv] OUT_DIR))";
     let root = std::env::current_dir()?;
     let mut inputs = Inputs::new();
-    let (card, rest): (Card, &[String]) = if args.first().map(String::as_str)
+    let (text, rest): (String, &[String]) = if args.first().map(String::as_str)
         == Some("--instrument")
     {
         if args.len() < 3 {
@@ -140,7 +159,7 @@ pub fn run_cli(args: Vec<String>) -> Result<(), Error> {
             "configuration",
             fs_blake3::hash_bytes(args[2].as_bytes()).to_hex(),
         );
-        (Card::parse_recorded(&text, &root, &mut inputs)?, &args[3..])
+        (text, &args[3..])
     } else {
         let surface_check = args.len() > 2 && args[1] == "--surface-check";
         let prescribed = args.len() == 4 && args[1] == "--force-tsv";
@@ -148,8 +167,22 @@ pub fn run_cli(args: Vec<String>) -> Result<(), Error> {
             return Err(usage.into());
         }
         let text = std::fs::read_to_string(&args[0]).map_err(|e| format!("{}: {e}", args[0]))?;
-        (Card::parse_recorded(&text, &root, &mut inputs)?, &args[1..])
+        (text, &args[1..])
     };
+    if rest == ["--solid"] {
+        use std::io::Write;
+        let part = bar::with_cx(|cx| station_surface(&text, cx))?;
+        writeln!(
+            std::io::stdout().lock(),
+            "{{\"card_blake3\":\"{}\",\"surface\":{},\"vertices_m\":{:?},\"triangles\":{:?}}}",
+            fs_blake3::hash_bytes(text.as_bytes()).to_hex(),
+            part.receipt().to_json(),
+            part.vertices(),
+            part.triangles(),
+        )?;
+        return Ok(());
+    }
+    let card = Card::parse_recorded(&text, &root, &mut inputs)?;
     if rest[0] == "--force-tsv" {
         let [_, path, out] = rest else {
             return Err(usage.into());

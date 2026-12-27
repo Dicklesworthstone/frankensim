@@ -198,7 +198,7 @@ export function cabinet(parent:T.Group,m:Finishes){
   });
   // The interior of the lid has a satin finish. At grazing angles the
   // polished rim would otherwise mirror individual strings into the shot.
-  const satin=material(0x0c0d10,.68,.18);
+  const satin=material(0x191619,.38,.18);
   const lid=assemble(parent,g=>{
     // Horizontal hinge along the bass side. All lid coordinates are
     // relative to that hinge so the open lid retains its plan form.
@@ -258,12 +258,31 @@ export function hall(parent:T.Group) {
   // Y points to the tail, and Z is height above the soundboard.
   const w=23.40,d=16.10,h=9.80;
   const centre=near(w/2-3.9,d/2-6.8,-.77);
-  const maple=grain(0x603c2a,13,9,.51,true),wall=material(0x151e2f,.77),dark=material(0x0c111a),
-    rail=material(0x765336,.31,.6),blue=material(0x1f364d,.41,.08);
-  const light=new T.MeshBasicMaterial({color:0xffcc89});
+  const maple=grain(0x633d28,13,9,.62,true),dark=material(0x0c111a),
+    rail=material(0x765336,.31,.6),blue=material(0x17293c,.52,.08);
+  const light=new T.MeshBasicMaterial({color:0xffe1ab,toneMapped:false});
+  // One repeat per four acoustic panels. Bake the light spilling past
+  // the two brass strips here, leaving the moving shadows to the piano.
+  const fixtures=[1.86,5.07];
+  const panel=drawing(256,1024,p=>{
+    const wash=p.createLinearGradient(0,0,0,1024);
+    wash.addColorStop(0,"#0b1019");wash.addColorStop(.46,"#1d3449");
+    wash.addColorStop(.79,"#192b3d");wash.addColorStop(1,"#080e19");
+    p.fillStyle=wash;p.fillRect(0,0,256,1024);
+    for(const y of fixtures){
+      p.save();p.translate(128,1024*(1-y/h));p.scale(1,1.72);
+      const halo=p.createRadialGradient(0,0,4,0,0,116);
+      halo.addColorStop(0,"#ffcc80ac");halo.addColorStop(.32,"#f8a44c4c");
+      halo.addColorStop(.72,"#bb64211a");halo.addColorStop(1,"#ae652100");
+      p.fillStyle=halo;p.fillRect(-116,-116,232,232);
+      p.restore();
+    }
+  });
+  panel.wrapS=T.RepeatWrapping;
+  const wall=new T.MeshBasicMaterial({map:panel,toneMapped:false});
   const shade=drawing(256,256,p=>{
     const gr=p.createRadialGradient(128,128,1,128,128,128);
-    gr.addColorStop(0,"#000a");gr.addColorStop(.65,"#0006");gr.addColorStop(1,"#0000");
+    gr.addColorStop(0,"#100805c9");gr.addColorStop(.48,"#1008054d");gr.addColorStop(1,"#10080500");
     p.fillStyle=gr;p.fillRect(0,0,256,256);
   });
   function occlusion(x:number,z:number,w:number,h:number,y:number){
@@ -272,9 +291,21 @@ export function hall(parent:T.Group) {
     plane.rotation.x=-Math.PI/2;
     plane.position.set(x,y,z);
   }
-  occlusion(-.126,-1.198,3.9,4.6,baseY+.0002);
-  for(const [x,z] of [[-.604,-.336],[.604,-.336],[-.32,-2.534]] as const)occlusion(x,z,.48,.4,baseY+.0004);
-  const floor=mesh(parent,new T.PlaneGeometry(w,d),maple,false);
+  for(const [x,z] of [[-.604,-.336],[.604,-.336],[-.32,-2.534]] as const)occlusion(x,z,.28,.21,baseY+.0004);
+  // A warm pool under the instrument fades to cool indirect light
+  // toward the walls. Modulate the diffuse term only, so a glancing
+  // reflection can still cross the shaded part of the maple.
+  const boards=new T.PlaneGeometry(w,d,128,96),vertices=boards.getAttribute("position");
+  const tint=new T.BufferAttribute(new Float32Array(vertices.count*3),3);
+  for(let i=0;i<vertices.count;i++){
+    const x=vertices.getX(i)+centre.x,z=centre.z-vertices.getY(i)+1.2;
+    const pool=Math.exp(-(.14*x*x+.085*z*z));
+    const shade=1-.86*Math.exp(-1.48*(x+.12)**2-.59*z*z);
+    tint.setXYZ(i,(.09+1.13*pool)*shade,(.14+.88*pool)*shade,(.27+.60*pool)*shade);
+  }
+  boards.setAttribute("color",tint);
+  maple.vertexColors=true;maple.envMapIntensity=.16;
+  const floor=mesh(parent,boards,maple,false);
   floor.rotation.x=-Math.PI/2;floor.position.copy(centre);
   const ceiling=mesh(parent,new T.PlaneGeometry(w,d),dark,false);
   ceiling.rotation.x=Math.PI/2;ceiling.position.copy(centre);ceiling.position.y+=h;
@@ -284,7 +315,9 @@ export function hall(parent:T.Group) {
     const normal=v(Math.sin(angle),0,Math.cos(angle));
     const wallGroup=assemble(parent,g=>{
       const bays=Math.round(width/2.25)*4;
-      box(g,wall,0,h/2,-.045,width,h,.09);
+      const panels=box(g,wall,0,h/2,-.045,width,h,.09);
+      const uv=panels.geometry.getAttribute("uv");
+      for(let i=0;i<uv.count;i++)uv.setX(i,uv.getX(i)*bays/4);
       box(g,dark,0,.13,.018,width,.26,.036);
       for(const height of [.28,3.47,6.6]){
         box(g,rail,0,height,.035,width,.018,.025);
@@ -294,7 +327,7 @@ export function hall(parent:T.Group) {
         const x=(i/bays-.5)*width;
         box(g,blue,x,.5*h,.024,.034,h,.05);
         box(g,rail,x+.027,.5*h,.023,.009,h,.021);
-        if(i%4===2)for(const y of [1.86,5.07]){
+        if(i%4===2)for(const y of fixtures){
           box(g,rail,x,y,.074,.103,1.98,.062);
           box(g,light,x,y,.115,.024,1.67,.021);
         }

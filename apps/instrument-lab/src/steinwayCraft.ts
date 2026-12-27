@@ -173,18 +173,31 @@ export function grain(base:number,scale:number,height:number,rough=.37,boards=fa
   mat.map=drawing(1024,512,p=>{
     const data=p.createImageData(1024,512);
     const rgb=[(base>>>16)&255,(base>>>8)&255,base&255];
-    for(let y=0;y<512;y++)for(let x=0;x<1024;x++) {
-      const u=x*tau/1024,t=y*tau/512;
-      const h=62*t+3*Math.sin(t*3+u)+.48*Math.sin(t*8+u*2)+.42*Math.cos(5*u-2*t);
-      const late=Math.max(0,Math.cos(h))**9;
-      const pore=Math.sin(t*182+Math.cos(u*5))*Math.cos(t*51-u*3);
+    // Each harmonic has an integer number of cycles in the tile. One
+    // row advances two of the 1024 angular samples. Wrap before lookup.
+    const phase=Float64Array.from({length:1024},(_,x)=>x*tau/1024);
+    const sin=phase.map(Math.sin),cos=phase.map(Math.cos);
+    const porePhase=phase.map(u=>Math.cos(u*5));
+    const poreS=porePhase.map(Math.sin),poreC=porePhase.map(Math.cos);
+    const curlS=sin.map(Math.sin),curlC=sin.map(Math.cos);
+    for(let y=0;y<512;y++) {
+      const t=y*tau/512;
       // Put the gaps between planks in the mip chain. Subpixel coplanar
       // boxes here cause sparkling lines from the far end of the room.
       const plank=boards?(y%64===0?.53:.97+.075*Math.sin(7*Math.floor(y/64))):1;
-      const light=plank*(.971-.14*late+.023*pore+.044*Math.sin(3*t)+.025*Math.cos(14*t+Math.sin(u)));
-      const k=(x+y*1024)*4;
-      for(let j=0;j<3;j++)data.data[k+j]=rgb[j]!*light;
-      data.data[k+3]=255;
+      const warmth=.044*Math.sin(3*t),row=2*y;
+      const pSin=Math.sin(t*182),pCos=Math.cos(t*182),cSin=Math.sin(14*t),cCos=Math.cos(14*t);
+      for(let x=0;x<1024;x++) {
+        const h=62*t+3*sin[(3*row+x)&1023]!+.48*sin[(8*row+2*x)&1023]!+.42*cos[(5*x-2*row)&1023]!;
+        const c=Math.max(0,Math.cos(h)),fourth=c*c*c*c;
+        const late=fourth*fourth*c;
+        const pore=(pSin*poreC[x]!+pCos*poreS[x]!)*cos[(51*row-3*x)&1023]!;
+        const curl=cCos*curlC[x]!-cSin*curlS[x]!;
+        const light=plank*(.971-.14*late+.023*pore+warmth+.025*curl);
+        const k=(x+y*1024)*4;
+        for(let j=0;j<3;j++)data.data[k+j]=rgb[j]!*light;
+        data.data[k+3]=255;
+      }
     }
     p.putImageData(data,0,0);
   });
@@ -217,26 +230,31 @@ export function studio() {
   const w=1024,h=512,a=new Uint16Array(w*h*4);
   // Each soft box is separable in azimuth and elevation. Sample each
   // axis once, including the seam at ±pi, before assembling the HDR map.
-  function panel(center:number,level:number,width:number,depth:number,gain:number) {
+  function panel(center:number,level:number,width:number,depth:number,gain:number,power=6) {
     const az=Float64Array.from({length:w},(_,x)=>{
       const d=(x/w-.5)*tau-center;
-      return gain*Math.exp(-((Math.atan2(Math.sin(d),Math.cos(d))/width)**6));
+      return gain*Math.exp(-((Math.atan2(Math.sin(d),Math.cos(d))/width)**power));
     });
-    const el=Float64Array.from({length:h},(_,y)=>Math.exp(-((((y/h-.5)*Math.PI-level)/depth)**6)));
+    const el=Float64Array.from({length:h},(_,y)=>Math.exp(-((((y/h-.5)*Math.PI-level)/depth)**power)));
     return (x:number,y:number)=>az[x]!*el[y]!;
   }
   const amber1=panel(.84,.36,.077,.67,3),amber2=panel(-.45,.54,.27,.48,2.3);
   const amber3=panel(-1.5,.06,1.1,.037,1.4),amber4=panel(2.78,.32,.15,.5,2.2);
-  const sky1=panel(1.86,.22,.32,.61,3),sky2=panel(-2.4,.5,.17,.58,5);
+  const sky1=panel(1.86,.22,.32,.61,3),sky2=panel(-2.4,.5,.094,.58,1.63,2);
   const sky3=panel(.18,.75,.6,.035,3.6),sky4=panel(.06,.105,.8,.032,1.15);
+  // Light coming back from the soundboard and the maple floor. The
+  // open lid faces below the horizon. Let that return follow its normal
+  // and the viewer instead of painting a highlight on the underside.
+  const board=panel(-2.39,-.67,.15,.12,.83,2),floor=panel(-.74,-.24,.085,.21,.31,2);
+  const reveal=panel(-.58,-.15,.019,.44,.95),returnLight=panel(-1.93,-.56,.18,.22,.48,2);
   const ceiling=Float64Array.from({length:w},(_,x)=>.6+.4*Math.cos(6*(x/w-.5)*tau));
   for(let y=0;y<h;y++){
     const el=(y/h-.5)*Math.PI;
     const base=.047+.18*Math.max(0,Math.sin(el));
     const lamp=12*Math.exp(-(((el-1.16)/.13)**4));
     for(let x=0;x<w;x++){
-      const amber=amber1(x,y)+amber2(x,y)+amber3(x,y)+amber4(x,y);
-      const sky=sky1(x,y)+sky2(x,y)+sky3(x,y)+sky4(x,y);
+      const amber=amber1(x,y)+amber2(x,y)+amber3(x,y)+amber4(x,y)+board(x,y)+floor(x,y);
+      const sky=sky1(x,y)+sky2(x,y)+sky3(x,y)+sky4(x,y)+reveal(x,y)+returnLight(x,y);
       const light=lamp*ceiling[x]!;
       const i=(x+w*y)*4;
       a[i]=T.DataUtils.toHalfFloat(base+light+amber+sky*.65);

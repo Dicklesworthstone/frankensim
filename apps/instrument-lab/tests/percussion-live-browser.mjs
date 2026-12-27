@@ -14,6 +14,7 @@ try {
   page.on("pageerror", e => errors.push(e.message));
   page.on("request", r => { if (/drum\/engine.*\.wasm/.test(r.url())) bindings.push(r.url()); });
   await page.goto(url);
+  await page.locator("#live-kit-root").scrollIntoViewIfNeeded();
   const playback = page.getByLabel("Kit playback scale");
   assert.equal(await playback.inputValue(), "monitor");
   for (const scale of ["headroom", "pressure", "monitor"]) {

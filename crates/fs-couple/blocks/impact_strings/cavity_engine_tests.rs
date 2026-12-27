@@ -202,3 +202,71 @@ fn cavity_admission_is_cold_atomic_and_zero_overlap_keeps_the_original_note() {
     held.note_off(69).unwrap();
     held.configure_cavity(&zero).unwrap();
 }
+
+#[test]
+fn porous_felt_lining_removes_energy_passively_in_struck_piano() {
+    use fs_couple::render::plate::impact::cavity::lining::{CavityWallLining, DEFAULT_LINING_SLICES};
+    use fs_couple::vibroacoustic::{
+        AcousticMedium, RectangularWalls, rectangular_cavity_modes, rectangular_cavity_wall_gram,
+    };
+    use fs_material::gas::{GasSpec, GasState};
+    use fs_material::porous::{PorousAmbient, PorousCard, PorousFluidLaw, diffusive::PorousDiffusive};
+
+    let gas = GasState::try_new(&GasSpec::dry_air_ussa1976(), 293.15, 101_325.0).unwrap();
+    let medium = AcousticMedium { rho0: gas.density, c0: gas.sound_speed };
+    let (lx, ly, lz, modes) = (1.5, 1.0, 0.28, 4);
+    let air = rectangular_cavity_modes(lx, ly, lz, medium, 0.0, modes, &[[0.5, 0.5]]).unwrap();
+    let mut unlined_piano = piano();
+    let mut lined_piano = piano();
+    let ports = unlined_piano.bank.board_count;
+    let mut overlap = vec![0.0; ports * modes];
+    for p in 0..ports {
+        for m in 0..modes {
+            let phase = ((p + 1) * (2 * m + 1)) as f64;
+            overlap[p * modes + m] = 0.2 * phase.sin() / ((p + 1) as f64 + 0.5 * m as f64);
+        }
+    }
+    let zero_drag = vec![0.0; modes];
+    let unlined = CavityCoupling::new(&air, ports, &overlap, &zero_drag).unwrap();
+
+    let card = PorousCard::pinta_fleece_foam02();
+    let law = PorousFluidLaw::try_new(card.clone(), PorousAmbient::air().eta).unwrap();
+    let band = [std::f64::consts::TAU * card.valid_hz.0, std::f64::consts::TAU * card.valid_hz.1];
+    let diffusive = PorousDiffusive::new(&law, &gas, 16, band, 1e-4).unwrap();
+    let gram = rectangular_cavity_wall_gram(
+        lx, ly, lz, gas.sound_speed, modes, RectangularWalls::all_rigid(),
+    ).unwrap();
+    let lining = CavityWallLining::new(diffusive, 0.05, DEFAULT_LINING_SLICES, gram, modes).unwrap();
+    let lined = CavityCoupling::new(&air, ports, &overlap, &zero_drag)
+        .unwrap()
+        .attach_wall_lining(lining)
+        .unwrap();
+
+    unlined_piano.configure_cavity(&unlined).unwrap();
+    lined_piano.configure_cavity(&lined).unwrap();
+    unlined_piano.note_on(69, 1.5).unwrap();
+    lined_piano.note_on(69, 1.5).unwrap();
+    let mut prev_loss = 0.0;
+    let mut peak_diff = 0.0_f64;
+    for _ in 0..2400 {
+        let u = unlined_piano.step().unwrap();
+        let l = lined_piano.step().unwrap();
+        assert!(
+            lined_piano.accounting.cavity_loss_j >= prev_loss - 1e-12,
+            "lining pumped energy: {} -> {}",
+            prev_loss,
+            lined_piano.accounting.cavity_loss_j
+        );
+        prev_loss = lined_piano.accounting.cavity_loss_j;
+        peak_diff = peak_diff.max((l - u).abs());
+    }
+    assert!(
+        unlined_piano.accounting.cavity_loss_j.abs() < 1e-15,
+        "unlined zero-drag cavity loss should be floating-point roundoff only: {:e}",
+        unlined_piano.accounting.cavity_loss_j
+    );
+    assert!(lined_piano.accounting.cavity_loss_j > 1e-12);
+    assert!(peak_diff > 1e-12);
+    balanced(&unlined_piano);
+    balanced(&lined_piano);
+}

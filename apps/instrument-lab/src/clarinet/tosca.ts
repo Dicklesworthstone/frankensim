@@ -4,7 +4,7 @@ import { oral, perimeter, probes, travel } from "./toscaLive.worklet.js";
 import alloyUrl from "./wind-alloy.wasm?url";
 import playerUrl from "./wind-grip.wasm?url&no-inline";
 import { NODES, WIDTH, STRIDE, RATE, LIP, readGeometry, type Geometry } from "./engine";
-import { stage, type Surface } from "./toscaStage";
+import type { stage, Surface } from "./toscaStage";
 import { microscopeBench } from "./toscaReed";
 import { fingers, laboratory, type Lab, type Data, type Chunk, vent } from "./toscaPhysics";
 import { airway, contactHistory, gauges, history, pitch, plot, resonances, soundscape, soundscapeStatus, span, workPlot, workStart, type Frame } from "./toscaPlots";
@@ -15,7 +15,9 @@ declare const __TOSCA__: {
   score:{frame:number;end:number;written:string;concert:string;attack:string;index:number}[];
   frames:number;rate:number;width:number;interval:number;burst:number;starts:number[];takes:Data[];engineHash:string;alloyHash:string;page:number;openingFrames:number;
 };
-const {score,frames,rate,width,interval,burst,starts,takes,engineHash,alloyHash,page,openingFrames}=__TOSCA__;
+// Vite substitutes the full performance manifest at each use of the define.
+const performanceData=__TOSCA__;
+const {score,frames,rate,width,interval,burst,starts,takes,engineHash,alloyHash,page,openingFrames}=performanceData;
 const duration=frames/rate, rows=Math.ceil(frames/interval);
 const get=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const seek=get<HTMLInputElement>("seek"), play=get<HTMLButtonElement>("play"), listener=get<HTMLSelectElement>("mic");
@@ -127,7 +129,7 @@ const fields=cache<Awaited<ReturnType<typeof probeData>>>(5);
 const sounds=cache<Awaited<ReturnType<typeof listen>>>(5);
 const reels=cache<Float32Array>(3);
 const bench=microscopeBench({
-  config:__TOSCA__, decode:id=>reels(id,()=>unpack(id)),
+  config:performanceData, decode:id=>reels(id,()=>unpack(id)),
   page:async(index,key,f)=>{
     const c=takes[index]!.chunks[pageAt(f)]!;
     const {audio}=await sounds(c.probe+key,()=>listen(c,key));
@@ -1107,7 +1109,7 @@ async function open(){
   const model=await modelFor(takes[0]!);
   profile=model.profile;lab=model.lab;
   select("body");
-  const opening=stage(profile,wake,(kind,i)=>{
+  const opening=import("./toscaStage").then(({stage})=>stage(profile,wake,(kind,i)=>{
     manual();
     if(playingLive && (kind==="tip"||kind==="history"))return;
     if(kind==="tip"){get("blade").click();return;}
@@ -1119,7 +1121,7 @@ async function open(){
     if(kind==="section")station=i;
     else selectedHole=i;
     select(kind);
-  }).then(async result=>{
+  })).then(async result=>{
     scene=result;updateTools();invalidate();
     if(air>=3)scene.material(profile,true);
     const preview=await first.catch(()=>undefined);
@@ -1237,7 +1239,7 @@ async function open(){
     inspect(liveRow);
     wake();
     get("liveStatus").textContent="Hold any note to begin";
-    releaseKeys=keyboard(wasm,flags,score,__TOSCA__.rehearsal,()=>{
+    releaseKeys=keyboard(wasm,flags,score,performanceData.rehearsal,()=>{
       unlock();frame?.dispatchEvent(new Event("studio-play"));return ctx!;
     },(row,on)=>{
       blowing=on;liveRow=row;
@@ -1252,8 +1254,6 @@ async function open(){
     return;
   }
   await first;
-  // Do not block listening on shader compilation.
-  await Promise.race([opening,new Promise(resolve=>setTimeout(resolve,200))]);
   if(!await choose(0,"salon"))return;
   initialControls.forEach(control=>control.disabled=false);
   // The metal shader uses the same pipeline. Compile the solver and

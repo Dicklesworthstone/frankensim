@@ -5,7 +5,7 @@ import {workshop} from "./workshop.ts";
 import {breathLab} from "./breathLab.ts";
 import {playable} from "./playable.ts";
 import {playerLesson} from "./playerLesson.ts";
-import {stage,type Inset} from "./recitalStage.ts";
+import type {stage,Inset} from "./recitalStage.ts";
 import {labels} from "./annotations.ts";
 import {openTake,loadHead,book,useWorker,performedGesture,type Body,type Recording} from "./studyArchive.ts";
 import FieldWorker from "./fieldWorker.ts?worker&inline";
@@ -51,7 +51,7 @@ const live=playable(context,()=>{
 btn("play-live").onclick=()=>{
   if(!a||loading||bad)return;
   pausePlayback();
-  void live.open(a,Promise.resolve(scene));
+  void live.open(a,prepareScene(gold));
 };
 btn("breathe").onclick=()=>{
   if(!a||!scene||loading||bad)return;
@@ -307,11 +307,19 @@ let savedBody:Body="concert",savedSide="0";
 let drawing:Promise<typeof scene>|undefined;
 function prepareScene(aurum:boolean){
   const original=book("clare");
-  return drawing??=loadHead(original).then(async data=>{
-    try{
-      scene=await stage(el("stage"),el("renderer"),Float32Array.from(original.geometry),data,inset,aurum);
-      return scene;
-    }catch{write("renderer","3D unavailable · traces active");return undefined;}
+  return drawing??=Promise.all([import("./recitalStage.ts"),loadHead(original)]).then(async ([{stage},data])=>{
+    const next=await stage(el("stage"),el("renderer"),Float32Array.from(original.geometry),data,inset,aurum);
+    // The recording or even a material change may finish before the mesh.
+    if(a){
+      next.resizeBody(a.g);
+      next.metal(gold);
+      btn("breathe").disabled=loading||bad;
+      schedule();
+    }
+    return scene=next;
+  }).catch(()=>{
+    write("renderer","3D unavailable · traces active");
+    return undefined;
   });
 }
 async function choose(id:Body,aurum=gold){
@@ -340,7 +348,7 @@ async function choose(id:Body,aurum=gold){
     const progress=el("progress") as HTMLProgressElement;
     el("stage").setAttribute("aria-busy","true");
     progress.value=0;write("loadingText",aurum?"Solving gold…":"Preparing…");
-    const head=prepareScene(aurum);
+    void prepareScene(aurum);
     const loaded=record(m).then(async r=>{
       // The old recording keeps playing while the target loads. Prime
       // both sides of a boundary so the change cannot land on stale data.
@@ -354,7 +362,7 @@ async function choose(id:Body,aurum=gold){
       await Promise.all(tasks);
       return r;
     });
-    const [r]=await Promise.all([loaded,head]);
+    const r=await loaded;
     if(bad)return;
     const resume=!!source&&token===intent;
     const wasSlow=slow;
@@ -524,8 +532,9 @@ if(query.has("live")){
   // The direct instrument loads only the solver and the mesh. No performance
   // page, audio file or score checkpoint is needed to make the first sound.
   const aurum=query.has("gold");
-  void live.open(book("clare",aurum),prepareScene(aurum).catch(()=>undefined));
-}else void choose("concert",query.has("gold")).then(()=>{
+  void live.open(book("clare",aurum),prepareScene(aurum));
+}else void choose("concert",query.has("gold")).then(async ()=>{
+  if(query.has("breath"))await drawing;
   if(!bad&&a&&scene&&query.has("breath")){
     const value=query.get("breath");
     breath.open(a,scene,value==="26"?26:value==="58"?58:0);

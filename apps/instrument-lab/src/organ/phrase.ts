@@ -1,6 +1,5 @@
 import {keyPipe,type Take} from "./take";
-import {bankOf,pitch} from "./study";
-import {colours} from "./stage";
+import {bankOf,colours,pitch} from "./controls";
 
 export function phrase(follow:(index:number,t:number)=>void) {
   const canvas=document.querySelector<HTMLCanvasElement>("#detail")!;

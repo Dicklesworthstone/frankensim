@@ -1,8 +1,9 @@
 import * as T from "three";
+import {recitalChoice} from "../recitalRenderer";
 import {model,type History,type View} from "./model.ts";
 import {anatomy,anatomyLabels,type Gesture} from "../windAnatomy.ts";
 
-type Cinema = Pick<T.WebGLRenderer,"setDrawingBufferSize"|"dispose"|"shadowMap"> & {
+type Cinema = Pick<T.WebGLRenderer,"setDrawingBufferSize"|"dispose"|"shadowMap"|"toneMapping"|"toneMappingExposure"> & {
   init():Promise<void>; renderAsync(s:T.Scene,c:T.Camera):Promise<void>;
   info:{f3d:{idle?:{samples:number;converged:boolean;reason:string}}};
   onDeviceLost:(info:{message:string})=>void;
@@ -11,13 +12,10 @@ type Cinema = Pick<T.WebGLRenderer,"setDrawingBufferSize"|"dispose"|"shadowMap">
 // reflection of the first, so a settled image never shifts the camera.
 const subpixels=[[1,-3],[-1,3],[5,1],[-5,-1],[-3,-5],[3,5],[7,-7],[-7,7]] as const;
 const stillSamples=subpixels.length;
-const warmup=8;
-// CAD, cutaway and probe coordinates are mm. Lighting and the cinematic
-// renderer's distance-dependent effects operate in metres.
+// CAD, cutaway and probe coordinates are mm. Lighting uses metres.
 const metresPerMm=.001;
-// The cinematic canvas uses a single HDR sample per pixel before its
-// temporal resolve. Give the silhouette spatial coverage even while the
-// camera moves. Bound the attachments for expanded views and phones.
+// Give the silhouette spatial coverage even while the camera moves.
+// Bound the attachments for expanded views and phones.
 export function portraitScale(w:number,h:number,dpr:number){
   return Math.min(Math.max(1,dpr)*2,4,4096/Math.max(w,h),Math.sqrt(3_600_000/(w*h)));
 }
@@ -117,7 +115,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   scene.add(drawing);
   let view:View="whistle",roll=0,yaw=0,zoom=1,pose=0;
   let width=0,height=0,density=0;
-  let busy=false,dirty=false,refine=0,failed=false;
+  let busy=false,dirty=false,refine=0;
   let pendingPose:(()=>void)|undefined;
   let renderer:Cinema|T.WebGLRenderer;
   const canvas=document.createElement("canvas");
@@ -125,7 +123,8 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   const sum=document.createElement("canvas");
   const settings:CanvasRenderingContext2DSettings & {colorType:string}={alpha:true,colorType:"float16"};
   const mix=sum.getContext("2d",settings)!;
-  let target=document.createElement("canvas");
+  const raster=document.createElement("canvas"), film=document.createElement("canvas");
+  let target=raster;
   host.replaceChildren(canvas);
   const trace=document.getElementById("trace") as HTMLCanvasElement;
   const ink=trace.getContext("2d")!;
@@ -233,8 +232,10 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     const scale=portraitScale(w,h,devicePixelRatio);
     if(width!==w || height!==h||density!==scale) {
       renderer.setDrawingBufferSize(w,h,scale);
-      canvas.width=sum.width=target.width;
-      canvas.height=sum.height=target.height;
+      // The output stays visible when only the renderer changes. Allocate
+      // the large float accumulator only after the player has stopped moving.
+      if(canvas.width!==target.width) canvas.width=target.width;
+      if(canvas.height!==target.height) canvas.height=target.height;
       width=w; height=h;density=scale;
     }
     const mm=(i:number)=>geometry[i]!*1000;
@@ -306,50 +307,80 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       camera.updateMatrixWorld();
       mouthpiece.updateWorldMatrix(true,false);
       clip.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
-      mouthpiece.visible=frustum.setFromProjectionMatrix(clip).intersectsObject(mouthpiece);
+      mouthpiece.visible=frustum.setFromProjectionMatrix(clip,camera.coordinateSystem).intersectsObject(mouthpiece);
     }
   }
-  function fallback(reason:string) {
-    const next=document.createElement("canvas");
-    const gl=new T.WebGLRenderer({canvas:next,alpha:true,antialias:true});
-    gl.shadowMap.enabled=!!inset;gl.shadowMap.type=T.PCFShadowMap;
-    gl.toneMapping=T.ACESFilmicToneMapping;
-    width=height=0;
-    renderer=gl;
-    target=next;
-    indicator.textContent="WebGL 2 fallback · "+reason;
-    canvas.dataset.renderer="webgl2";
-  }
   const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
-  try {
+  const quick="WebGL 2 · Fast",cinematic="FrankenThreeD · WebGPU";
+  const choice=recitalChoice(indicator,!!(gpu&&load),cinematic);
+  const filmShadow=soft.shadow, fastShadow=filmShadow.clone();
+  let fast:T.WebGLRenderer|undefined,native:Cinema|undefined;
+  let nextStudio:boolean|undefined,lost=false;
+  function activate(studio:boolean) {
+    renderer=studio?native!:fast!;
+    target=studio?film:raster;
+    soft.shadow=studio?filmShadow:fastShadow;
+    camera.coordinateSystem=soft.shadow.camera.coordinateSystem=
+      studio?T.WebGPUCoordinateSystem:T.WebGLCoordinateSystem;
+    soft.shadow.camera.updateProjectionMatrix();
+    scene.environmentIntensity=studio?.48:.35;
+    density=0;
+    delete canvas.dataset.samples;
+    delete canvas.dataset.refinement;
+  }
+  async function install() {
     const adapter=await gpu?.requestAdapter();
     if(!load || !adapter) throw Error("WebGPU unavailable");
     const [f3d,three]=await Promise.all([load(),import("three/webgpu")]);
+    // Keep the dark bore and the polished returns under the same
+    // authored softboxes. The projected stills below handle anti-aliasing.
     const Render=f3d.createWebGPURendererClass(three,{
-      firstAdapter:{gpu,adapter},visualPreset:"cinematic",visualStaging:"none",autoIbl:"none",
-      agxLook:"punchy",idleRefine:true,idleMaxSamples:stillSamples,maxDraws:96,
+      firstAdapter:{gpu,adapter},visualPreset:"studio",visualStaging:"none",autoIbl:"none",
+      forwardStudio:true,skinScattering:true,maxDraws:96,
       // Both cut and intact heads remain resident across changes of
       // view. The two adult rigs add 12.4 MiB each including indices.
       scene:{maxGeometryBytes:160*1024*1024},
     });
-    const r=new Render({canvas:target,antialias:true,alpha:true});
+    const r=new Render({canvas:film,antialias:true,alpha:true});
+    r.toneMapping=T.AgXToneMapping;r.toneMappingExposure=1.1;
     r.shadowMap.enabled=!!inset;r.shadowMap.type=T.PCFShadowMap;
-    renderer=r;
-    await r.init();
-    frame();
-    await r.renderAsync(scene,camera);
-    canvas.dataset.renderer="franken_threed";
-    indicator.textContent="FrankenThreeD · WebGPU";
-    r.onDeviceLost=()=>{ if(renderer===r) recover("GPU device lost"); };
-  } catch(e) {
-    console.warn("Whistle renderer",e);
-    fallback(gpu?"WebGPU initialization failed":"WebGPU unavailable");
+    try { await r.init(); } catch(error) { r.dispose(); throw error; }
+    r.onDeviceLost=info=>{if(native===r)recover(info.message);};
+    native=r;
   }
-  function recover(reason:string) {
-    if(failed) return;
-    failed=true;
-    try { fallback(reason); request(); }
-    catch { indicator.textContent="3D unavailable · audio and measurements remain active"; }
+  function recover(reason:unknown) {
+    canvas.dataset.reason=String(reason);
+    choice.unavailable();
+    const failed=native;
+    native=undefined;
+    if(!fast)indicator.textContent="3D unavailable · audio and measurements remain active";
+    else if(renderer===failed || nextStudio) {
+      nextStudio=false;
+      request();
+    }
+    failed?.dispose();
+  }
+  const context=raster.getContext("webgl2",{alpha:true,antialias:true});
+  if(context) {
+    fast=new T.WebGLRenderer({canvas:raster,context,alpha:true,antialias:true});
+    fast.shadowMap.enabled=!!inset;fast.shadowMap.type=T.PCFShadowMap;
+    fast.toneMapping=T.ACESFilmicToneMapping;fast.toneMappingExposure=.78;
+    activate(false);
+    raster.addEventListener("webglcontextlost",e=>{
+      e.preventDefault();lost=true;
+      if(renderer===fast)indicator.textContent="Restoring WebGL…";
+    });
+    raster.addEventListener("webglcontextrestored",()=>{lost=false;request();});
+    choice.bind(async studio=>{
+      try {
+        if(studio&&!native)await install();
+        nextStudio=studio;
+        request();
+      } catch(error){ recover(error); }
+    });
+  }else{
+    await install();
+    activate(true);
   }
   let queued=false;
   function enqueue(){
@@ -363,12 +394,12 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       void draw();
     });
   }
-  // Cinematic relights its GI probes over hundreds of frames on this
-  // mesh. While they update, the native idle tracker can stay at zero.
-  // Resolve a short, bounded set of actual projections independently.
-  // Add premultiplied colour AND coverage, including transparent edges.
+  // Resolve the same bounded set of projections on either backend.
+  // Average premultiplied colour and coverage, including transparent edges.
   function present(i:number){
     if(i>=0){
+      if(sum.width!==target.width)sum.width=target.width;
+      if(sum.height!==target.height)sum.height=target.height;
       // Running mean keeps all eight bits on canvases without float16.
       // Scale the destination separately from source alpha so translucent
       // pixels get the same sample weights as the metal.
@@ -384,6 +415,12 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     }
     screen.globalCompositeOperation="copy";
     screen.drawImage(i<0?target:sum,0,0);
+    const studio=renderer===native;
+    choice.show(studio);
+    const label=studio?cinematic:quick;
+    if(indicator.textContent!==label)indicator.textContent=label;
+    const backend=studio?"franken_threed":"webgl2";
+    if(canvas.dataset.renderer!==backend)canvas.dataset.renderer=backend;
     // Publish the labels with the completed pose. A finger change can
     // otherwise leave joints labelled on empty space during a GPU draw.
     camera.updateProjectionMatrix();
@@ -398,6 +435,11 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     // A resize or a queued refinement may outlive its view. The next
     // show() will schedule a frame once the new probes are available.
     if(busy || !snapshot || (!dirty && refine<=0)) return;
+    if(nextStudio!==undefined) {
+      activate(nextStudio);
+      nextStudio=undefined;
+    }
+    if(renderer===fast?lost:!native)return;
     busy=true;
     const generation=changed,buffer=target;
     const i=stillSamples-refine;
@@ -424,10 +466,12 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       // GPU submission finishes. Show the completed frame and draw the
       // next pose on the next callback. Only stills accumulate projections,
       // and a change of view, model or renderer invalidates either kind.
-      if((i<0||!dirty)&&generation===changed&&buffer===target&&target.width&&target.height)present(i);
+      if(nextStudio===undefined&&(i<0||!dirty)&&generation===changed&&buffer===target&&target.width&&target.height)present(i);
     } catch(e) {
-      console.error("Whistle display failed",e);
-      recover("WebGPU frame failed");
+      if(renderer===fast) {
+        lost=true;
+        indicator.textContent="3D unavailable · audio and measurements remain active";
+      } else recover(e);
     } finally {
       camera.updateProjectionMatrix();
       busy=false;
@@ -435,7 +479,9 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     }
   }
   function request() {
-    refine=stillSamples+warmup;
+    // Present the centred frame immediately. Only the next eight
+    // exposures enter the stationary image.
+    refine=stillSamples+1;
     canvas.dataset.coverage="0";
     dirty=true;
     enqueue();

@@ -5,21 +5,19 @@ import * as T from 'three'
 import human from '../../../../data/anatomy/human/hand.json' with {type:'json'}
 import {armPose} from './arm.js'
 import {makeHandView} from './hand.js'
+import {jointFrame} from '../windContacts.ts'
 
 const V=T.Vector3
 const {sin,cos}=Math
 
 /** Linkage::pose_at rotated through the measured lateral spread. */
 export function jointChain(g:number[],q:number,splay=0){
-  const dx=g[3]!*cos(splay)+g[4]!*sin(splay)
-  const dy=g[4]!*cos(splay)-g[3]!*sin(splay)
-  const side=g[5]!,across=new V(side*dy,-side*dx,0)
+  const {dx,dy,side,angles}=jointFrame(g,q,splay)
+  const across=new V(side*dy,-side*dx,0)
   const joints=[new V(g[0]!,g[1]!,g[2]!).multiplyScalar(1000)]
-  const angles:number[]=[]
   for(let j=0;j<3;j++){
-    const angle=g[9+j]!+g[12+j]!*q
+    const angle=angles[j]!
     const tangent=new V(dx*cos(angle),dy*cos(angle),-side*sin(angle))
-    angles.push(angle)
     joints.push(joints[j]!.clone().addScaledVector(tangent,1000*g[6+j]!))
   }
   return {joints,angles,side,across,dx,dy}

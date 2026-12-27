@@ -381,6 +381,135 @@ pub fn rectangular_cavity_modes(
     })
 }
 
+/// Which rigid walls of a rectangular cavity `[0, Lx] x [0, Ly] x [0, Lz]`
+/// (with the moving structural interface on `z = 0`) carry a uniform lining.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RectangularWalls {
+    /// Bottom face `z = Lz`, opposite the moving structural interface.
+    pub bottom: bool,
+    /// Side face `x = 0`.
+    pub west: bool,
+    /// Side face `x = Lx`.
+    pub east: bool,
+    /// Side face `y = 0`.
+    pub south: bool,
+    /// Side face `y = Ly`.
+    pub north: bool,
+}
+
+impl RectangularWalls {
+    /// All five rigid faces of the rectangular cavity (excluding the moving top `z = 0`).
+    #[must_use]
+    pub const fn all_rigid() -> Self {
+        Self {
+            bottom: true,
+            west: true,
+            east: true,
+            south: true,
+            north: true,
+        }
+    }
+
+    /// True if at least one rigid face is selected.
+    #[must_use]
+    pub const fn any(self) -> bool {
+        self.bottom || self.west || self.east || self.south || self.north
+    }
+
+    /// Exact total area [m^2] of the selected walls on a box `(lx, ly, lz)`.
+    #[must_use]
+    pub fn area_m2(self, lx: f64, ly: f64, lz: f64) -> f64 {
+        let mut area = 0.0;
+        if self.bottom {
+            area += lx * ly;
+        }
+        if self.west {
+            area += ly * lz;
+        }
+        if self.east {
+            area += ly * lz;
+        }
+        if self.south {
+            area += lx * lz;
+        }
+        if self.north {
+            area += lx * lz;
+        }
+        area
+    }
+}
+
+/// Exact analytical wall Gram matrix `M_W[j * count + k] = integral_W psi_j psi_k dA`
+/// [m^2] on the selected rigid faces of the rectangular cavity used by
+/// [`rectangular_cavity_modes`].
+///
+/// Uses the exact same cosine basis and mode ordering as
+/// [`rectangular_cavity_modes`], with `z = 0` on the moving top interface and
+/// `z = lz` on the bottom floor.
+///
+/// # Errors
+/// [`VibroError`] on non-positive geometry, zero count, or empty wall selection.
+pub fn rectangular_cavity_wall_gram(
+    lx: f64,
+    ly: f64,
+    lz: f64,
+    c0: f64,
+    count: usize,
+    walls: RectangularWalls,
+) -> Result<Vec<f64>, VibroError> {
+    for (value, what) in [
+        (lx, "cavity dimension lx must be positive and finite"),
+        (ly, "cavity dimension ly must be positive and finite"),
+        (lz, "cavity dimension lz must be positive and finite"),
+        (c0, "sound speed must be positive and finite"),
+    ] {
+        if !(value > 0.0 && value.is_finite()) {
+            return Err(VibroError::BadParameter { what });
+        }
+    }
+    if count == 0 {
+        return Err(VibroError::BadParameter {
+            what: "cavity mode count must be positive",
+        });
+    }
+    if !walls.any() {
+        return Err(VibroError::BadParameter {
+            what: "cavity wall Gram matrix requires at least one rigid face",
+        });
+    }
+    let all = rectangular_mode_indices([lx, ly, lz], c0, count)?;
+    let eps = |k: usize| if k == 0 { 1.0 } else { 2.0 };
+    let parity = |a: usize, b: usize| if (a + b).is_multiple_of(2) { 1.0 } else { -1.0 };
+    let cells = count
+        .checked_mul(count)
+        .ok_or(VibroError::BadParameter {
+            what: "cavity wall Gram matrix size overflow",
+        })?;
+    let mut gram = vec![0.0; cells];
+    for (j, &(_, lj, mj, nj)) in all.iter().enumerate() {
+        for (k, &(_, lk, mk, nk)) in all.iter().enumerate() {
+            let mut sum = 0.0;
+            if walls.bottom && lj == lk && mj == mk {
+                sum += parity(nj, nk) * (lx / eps(lj)) * (ly / eps(mj));
+            }
+            if walls.west && mj == mk && nj == nk {
+                sum += (ly / eps(mj)) * (lz / eps(nj));
+            }
+            if walls.east && mj == mk && nj == nk {
+                sum += parity(lj, lk) * (ly / eps(mj)) * (lz / eps(nj));
+            }
+            if walls.south && lj == lk && nj == nk {
+                sum += (lx / eps(lj)) * (lz / eps(nj));
+            }
+            if walls.north && lj == lk && nj == nk {
+                sum += parity(mj, mk) * (lx / eps(lj)) * (lz / eps(nj));
+            }
+            gram[j * count + k] = sum;
+        }
+    }
+    Ok(gram)
+}
+
 /// A min-heap entry, ordered by the same frequency and lexicographic rule as
 /// the public basis. Unrepresentable frontier frequencies are kept as infinity;
 /// they cannot be returned as admitted natural frequencies.

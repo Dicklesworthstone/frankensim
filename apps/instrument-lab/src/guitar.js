@@ -4,8 +4,7 @@ import {PERIOD,peakTouch,contactHistory} from "./guitar-pages.js";
 import {grips,grasp,harmonic,nodes,link,motion as command,tremolo,pickingStudy} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,readInstruments,Transport,channels} from "./guitar-transport.js";
-import {makeStage} from "./guitar-stage.js";
-import {score,probes,bandHz,tablature,wristLoads,contactTrace} from "./guitar-plots.js";
+import {score,probes,bandHz,tablature,wristLoads,contactTrace,watchPlots} from "./guitar-plots.js";
 import {MidiPlayer} from "./guitar-midi.js";
 import {listenToMidi} from "./live/midiPorts.ts";
 import {midiPermission} from "./live/midiInput.ts";
@@ -173,8 +172,11 @@ function render(){
   if(!tr||loading)return;
   const manual=tr.manual;
   const tick=manual?{sample:tr.liveTime,row:tr.liveRow,section:tr.section}:
-    tr.pages.moment(tr.current(),tr.playing&&!tr.slow);
-  if(tr.playing)redraw();
+    tr.pages.moment(tr.current(),tr.playing&&!tr.slow&&!tr.buffering);
+  if(tr.buffering){
+    if(!opening)title("status","Preparing playback…");
+    title("play","Pause");title("widePlay","Pause");
+  }else if(tr.playing)redraw();
   if(!tick?.section)return;
   const {sample:t,row,section}=tick;
   if(manual&&recital&&!recital.pattern)compareStrokes(t);
@@ -305,8 +307,6 @@ function render(){
       const peak=contactTrace(studies[i].querySelector("canvas"),curves[i]);
       if(peakHold)loads[i]=peak;
     }
-    // The sidebar chart has its own width. Measure it while layout
-    // is still current, before the force labels and string controls change.
     probes(d);
     for(const [i,force] of loads.entries()){
       const text=(peakHold?"peak ":"")+force.toFixed(2);
@@ -347,8 +347,6 @@ function render(){
     }
   }
   if(!study)probes(d);
-  // Move the scrubber after the tablature and charts have measured
-  // their canvases. The cursor's changing position invalidates layout.
   if(!manual){
     $("seek").value=t;
     $("marker").style.left=100*t/tr.limit+"%";
@@ -363,7 +361,7 @@ function render(){
     pad?fingers[pad]+(section[SURFACE+pad*TIP+3]?" · rest stroke":" · damping"):
     event.pending||event[0]<0||t>=event[3]?"":event[7]?(event[10]>0?"Hammer-on":"Pull-off"):
       "pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle"+(event.angle?" · "+event.angle+"°":"");
-  if(!opening)title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
+  if(!opening&&!tr.buffering)title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
 }
 
 function showTab(){
@@ -1209,6 +1207,7 @@ function setup(){
   });
   window.addEventListener("keyup",e=>release(e.code));
   new ResizeObserver(()=>{score($("roll"),player);redraw();}).observe($("scrub"));
+  watchPlots(redraw);
   show("whole");
   // Resolve a study link against this performance. A sample number
   // would go stale as soon as a player changed the phrasing.
@@ -1265,24 +1264,34 @@ function stringControls(source){
   score($("roll"),player);
 }
 
+// A lost picture must not stop a solved passage or silence the live player.
+// The nail and spectrum panels read the same probes without a 3D context.
+function noPicture(error){
+  console.warn("Guitar drawing unavailable",error);
+  const button=$("renderer");
+  button.disabled=true;
+  button.title=button.textContent="3D unavailable · Try Nail or Spectrum";
+  button.setAttribute("aria-label",button.title);
+}
 async function start(){
   lock(true);
   $("about").onclick=()=>{if(transport?.live)allUp();$("notes").showModal();};
-  const [bytes,module]=await Promise.all([readInstruments(),read("guitar.wasm").then(b=>WebAssembly.compile(b))]);
+  // Start the solver and score without waiting for the scene bundle.
+  const sound=Promise.all([readInstruments(),read("guitar.wasm").then(b=>WebAssembly.compile(b))]);
+  const picture=import("./guitar-stage.js").catch(noPicture);
+  const [bytes,module]=await sound;
   collection=JSON.parse(new TextDecoder().decode(bytes));
   assembly=instrument(collection,$("courses").value+$("build").value);
   stringControls(assembly.player);
   transport=new Transport(module,assembly,redraw,fail);
   const openStudy=setup();
   const loadingSound=change();
-  makeStage($("model"),collection,fail).then(s=>{
-    stage=s;
+  picture.then(async scene=>{
+    if(!scene)return;
+    stage=await scene.makeStage($("model"),collection,noPicture);
     if(view!=="spectrum"&&view!=="release")stage.frame(cameraView());
     redraw();
-  }).catch(e=>{
-    title("renderer","3D unavailable · "+e.message);
-    console.error(e);
-  });
+  }).catch(noPicture);
   await loadingSound;
   await openStudy(new URLSearchParams(location.search));
 }

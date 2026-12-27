@@ -1,4 +1,5 @@
-//! A single live press. MIDI and the screen specify an effort. There
+//! A single live press. MIDI and the screen specify an effort, or the
+//! speed of the blow that a practised effort would give. There
 //! is no fingering in conventional MIDI, so the operator specifies the
 //! digit. Keys in a chord are independent. On repetition a new finger
 //! can meet the same moving lever before it reaches the back rail. The
@@ -72,11 +73,101 @@ impl TouchSample {
     }
 }
 
+/// What the player brings to the key.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Intent {
+    /// The linear 0..4.5 m/s controller scale, before transmission through
+    /// flesh and the key. The speed of the blow is what comes out of it.
+    Effort(f64),
+    /// Speed of the hammer at let-off [m/s]. A key sensor reports, and a
+    /// score asks for, the blow and not the contraction behind it.
+    Hammer(f64),
+}
+
 /// Effort uses the linear 0..4.5 m/s controller scale, before transmission
 /// through flesh and the key. No inverse fitting to a desired strike speed.
 /// Return None if the launch cannot be physically realized.
 pub fn press(midi: u8, digit: usize, effort: f64, head_kg: f64) -> Option<Throw> {
-    launch(midi, digit, effort, head_kg, Approach::Natural, (0., 0.), None).map(|(t, _, _)| t)
+    launch(midi, digit, contraction(effort)?, head_kg, Approach::Natural, (0., 0.), None).map(|(t, _, _)| t)
+}
+
+/// The same press by a player who has practised the blow.
+pub fn strike(midi: u8, digit: usize, hammer_m_s: f64, head_kg: f64) -> Option<Throw> {
+    rehearse(midi, digit, hammer_m_s, head_kg, Approach::Natural, (0., 0.), &mut Vec::new()).map(|(t, _, _)| t)
+}
+
+/// Keys to the bottom per second, at piano and at forte.
+const TEMPO: [f64; 2] = [1. / 0.160, 1. / 0.025];
+/// Peak speed of a striking fingertip at forte [m/s].
+const STRUCK: f64 = 0.748;
+
+/// Mean speed commanded over the nominal dip, and the speed at which a
+/// striking fingertip arrives with that contraction [m/s].
+fn contraction(effort: f64) -> Option<(f64, f64)> {
+    if !(effort > 0. && effort <= crate::MIDI_MAXIMUM_VELOCITY_M_S) {
+        return None;
+    }
+    // Goebl, Bresin & Galembo (JASA 118, 2005), p. 1154, citing
+    // Askenfelt & Jansson: about 160 ms to bottom at piano, 25 ms
+    // at forte. Use those tempos to set the scale of the player's
+    // contraction, with uniform acceleration from rest and a linear
+    // tempo control. Neither the actual travel time nor the speed
+    // at let-off is prescribed. A step in motor velocity excites
+    // an oscillation that can reverse adjacent soft MIDI dynamics.
+    let fraction = effort / crate::MIDI_MAXIMUM_VELOCITY_M_S;
+    let speed = action::WHITE_DIP * (TEMPO[0] + (TEMPO[1] - TEMPO[0]) * fraction);
+    // Furuya et al., BMC Neurosci. 11, 82 (2010), table 1,
+    // doi:10.1186/1471-2202-11-82. Their mean struck-forte peak
+    // fingertip speed sets the scale. Arrival at that peak and
+    // proportional scaling by controller effort are player estimates.
+    Some((speed, STRUCK * effort / crate::MIDI_MAXIMUM_VELOCITY_M_S))
+}
+
+/// Find the contraction with which this digit, on this station of this key
+/// and with the lever where it is now, lets the jack go at the wanted speed.
+/// Flesh, lever and hammer still decide everything else, the time the key
+/// takes included. Slower than the 160 ms of a quiet touch is allowed.
+/// Within 2 % (0.17 dB), a sixth of the scatter of a pianist's fingers in a
+/// running line. A blow softer or harder than this finger can make becomes
+/// the softest or the hardest it can.
+fn rehearse(midi: u8, digit: usize, hammer_m_s: f64, head_kg: f64, approach: Approach, pickup: (f64, f64),
+    attack: &mut Vec<TouchSample>)
+    -> Option<(Throw, Mechanism, State)> {
+    if !(hammer_m_s > 0. && hammer_m_s <= 8.) {
+        return None;
+    }
+    let drive = |speed: f64| (speed, STRUCK * ((speed / action::WHITE_DIP - TEMPO[0]) / (TEMPO[1] - TEMPO[0])).clamp(0., 1.));
+    // The first try and the slope of the next ones come from the middle of
+    // the keyboard. They decide the number of tries and where inside the
+    // 2 % the search ends, nothing else.
+    let slope = 0.0404 + 0.0083 * hammer_m_s;
+    let mut speed = 0.034 + (0.0404 + 0.00415 * hammer_m_s) * hammer_m_s;
+    let (mut slow, mut fast) = (0., f64::INFINITY);
+    let mut nearest: Option<(f64, f64)> = None;
+    for _ in 0..12 {
+        attack.clear();
+        let thrown = launch(midi, digit, drive(speed), head_kg, approach, pickup, Some(&mut *attack));
+        let error = match &thrown {
+            Some((t, _, _)) => t.hammer_m_s - hammer_m_s,
+            // Too weak to lift the hammer to let-off, or too hard for the flesh.
+            None if speed < 0.1 => f64::NEG_INFINITY,
+            None => f64::INFINITY,
+        };
+        if error.abs() <= 0.02 * hammer_m_s {
+            return thrown;
+        }
+        if thrown.is_some() && nearest.is_none_or(|(e, _)| error.abs() < e) {
+            nearest = Some((error.abs(), speed));
+        }
+        if error < 0. { slow = speed } else { fast = speed }
+        if fast - slow < 0.01 * fast {
+            break;
+        }
+        let next = speed - error * slope;
+        speed = if next > slow && next < fast { next } else if fast.is_finite() { 0.5 * (slow + fast) } else { 1.3 * slow };
+    }
+    attack.clear();
+    launch(midi, digit, drive(nearest?.1), head_kg, approach, pickup, Some(attack))
 }
 
 /// Nominal finger stations [mm behind the white key front], ordered
@@ -85,11 +176,10 @@ pub fn press(midi: u8, digit: usize, effort: f64, head_kg: f64) -> Option<Throw>
 /// MIDI has no longitudinal contact coordinate. This is player intent.
 pub const TOUCH_STATIONS_MM: [[u8; 5]; 2] = [[22, 36, 39, 36, 28], [60, 73, 77, 72, 63]];
 
-fn launch(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach, pickup: (f64, f64),
-    mut attack: Option<&mut Vec<TouchSample>>)
+fn launch(midi: u8, digit: usize, (speed, struck): (f64, f64), head_kg: f64, approach: Approach,
+    pickup: (f64, f64), mut attack: Option<&mut Vec<TouchSample>>)
     -> Option<(Throw, Mechanism, State)> {
     if !(21..=108).contains(&midi)
-        || !(effort > 0. && effort <= crate::MIDI_MAXIMUM_VELOCITY_M_S)
         || !(0.002..=0.020).contains(&head_kg)
     {
         return None;
@@ -99,24 +189,11 @@ fn launch(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach,
     let depth_m = f64::from(*station) * 0.001;
     let limb = Limb::finger(digit, action::posture(digit, 0.), 0.)?;
     let m = action::assemble(limb, depth_m, head_kg, Some(midi))?;
-    // Goebl, Bresin & Galembo (JASA 118, 2005), p. 1154, citing
-    // Askenfelt & Jansson: about 160 ms to bottom at piano, 25 ms
-    // at forte. Use those tempos to set the scale of the player's
-    // contraction, with uniform acceleration from rest and a linear
-    // tempo control. Neither the actual travel time nor the speed
-    // at let-off is prescribed. A step in motor velocity excites
-    // an oscillation that can reverse adjacent soft MIDI dynamics.
-    let fraction = effort / crate::MIDI_MAXIMUM_VELOCITY_M_S;
-    let speed = action::WHITE_DIP * (1. / 0.160 + (1. / 0.025 - 1. / 0.160) * fraction);
     let acceleration = 2. * speed * speed / action::WHITE_DIP;
     let approach_m_s = match approach {
         Approach::Natural => action::approach(speed),
         Approach::Pressed => 0.,
-        // Furuya et al., BMC Neurosci. 11, 82 (2010), table 1,
-        // doi:10.1186/1471-2202-11-82. Their mean struck-forte peak
-        // fingertip speed sets the scale. Arrival at that peak and
-        // proportional scaling by controller effort are player estimates.
-        Approach::Struck => 0.748 * effort / crate::MIDI_MAXIMUM_VELOCITY_M_S,
+        Approach::Struck => struck,
     };
     let initial = action::pickup(&m, pickup.0, pickup.1, approach_m_s);
     let drive = |t: f64| (initial[0] + 0.5 * t * t * acceleration, t * acceleration);
@@ -222,13 +299,16 @@ impl LeverMotion {
         Err("lever did not clear the repetition jack".into())
     }
 
-    pub(crate) fn down(midi: u8, digit: usize, effort: f64, head_kg: f64, approach: Approach,
+    pub(crate) fn down(midi: u8, digit: usize, intent: Intent, head_kg: f64, approach: Approach,
         returning: Option<&Self>)
         -> Result<(Throw, Self), String> {
         let pickup = returning.map(Self::pickup).transpose()?.unwrap_or_default();
         let mut attack = Vec::with_capacity(128);
-        let (t, mut m, u) = launch(midi, digit, effort, head_kg, approach, pickup, Some(&mut attack))
-            .ok_or("press did not reach let-off")?;
+        let (t, mut m, u) = match intent {
+            Intent::Effort(effort) => contraction(effort)
+                .and_then(|drive| launch(midi, digit, drive, head_kg, approach, pickup, Some(&mut attack))),
+            Intent::Hammer(speed) => rehearse(midi, digit, speed, head_kg, approach, pickup, &mut attack),
+        }.ok_or("press did not reach let-off")?;
         m.lever.mass_kg -= action::reflected_head(head_kg) * action::RATIO * action::RATIO;
         let hold = action::WHITE_DIP * m.lever.arm + 0.0021;
         let mut motion = Self {

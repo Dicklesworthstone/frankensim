@@ -3,12 +3,11 @@
 // hammer solve, including compression, the rebound and the backcheck.
 import * as T from "three";
 import {assemble, bake, bar, bead, box, group, mesh, padShade, peg, section, v, type Finishes} from "./steinwayCraft";
-import {clamp, slide, type Frame} from "./steinwayTrace";
+import {black,clamp,slide,type Frame} from "./steinwayTrace";
 import type {Course} from "./steinwayHarp";
 
 export const BALANCE=.246;
 export const TOUCH=.226;
-export const black=(midi:number)=>[1,3,6,8,10].includes(midi%12);
 export const angle=(q:number)=>Math.asin(clamp(q/TOUCH,-1,1));
 export const leverTop=(key:number,z:number,q:number)=>(black(key)?.012:0)*Math.cos(angle(q))-(BALANCE-z)*q/TOUCH;
 

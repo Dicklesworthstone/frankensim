@@ -41,7 +41,7 @@ use fs_couple::render::plate::impact::linear::{
     LinearImpactConfig, LinearImpactSystem, VolumeConnection,
 };
 use fs_couple::render::plate::impact::{BodyPotential, ImpactBody, VolumeSpring};
-use fs_couple::render::schedule::force::coupled::ModalCouplingConfig;
+use fs_couple::render::schedule::force::coupled::{ModalCouplingConfig, PreparedModalBudget};
 use fs_couple::render::schedule::force::coupled::contact::ModalContactConfig;
 use fs_couple::render::schedule::force::coupled::contact::multiple::MultiContactConfig;
 use fs_dcontact::Obstacle;
@@ -280,8 +280,26 @@ pub fn describe(
     })
 }
 
+/// Conservative prepared-network budget covering the drum's retained mode
+/// window (up to 128 modes). Preparation uses one input-independent exact-ZOH
+/// transition and upper-triangle blocked loss Gramians instead of rebuilding
+/// per-force matrix exponentials during contact.
+fn prepared_modal_budget(total_modes: usize) -> PreparedModalBudget {
+    let max_modes = total_modes.max(64);
+    let d = (3 * max_modes) as u64;
+    let max_dense_bytes = ((d * d) as usize).saturating_mul(256).saturating_mul(8);
+    let max_multiply_terms = d.saturating_pow(3).saturating_mul(1_500);
+    PreparedModalBudget {
+        max_modes,
+        max_dense_bytes,
+        max_multiply_terms,
+    }
+}
+
 /// Compile the instrument into fs-couple's prepared linear impact image
-/// ([`describe`] for the arguments).
+/// ([`describe`] for the arguments), using the prepared exact-ZOH modal bank
+/// (`PreparedModalBudget` + `sums_by_rows`) and safeguarded-secant contact
+/// probing.
 ///
 /// # Errors
 /// Any refusal of the modal, coupling or contact owners.
@@ -293,12 +311,14 @@ pub fn compile_system(
     gate: &CancelGate,
 ) -> Result<LinearImpactSystem, Refusal> {
     let d = describe(inst, head_states, stick)?;
-    LinearImpactSystem::new_with_dampers(
+    LinearImpactSystem::new_prepared(
         d.bodies,
         d.contacts,
         d.volumes,
         Vec::new(),
         mechanics_config(rate_hz, d.total),
+        prepared_modal_budget(d.total),
+        true,
         gate,
     )
     .map_err(mechanics_refusal)

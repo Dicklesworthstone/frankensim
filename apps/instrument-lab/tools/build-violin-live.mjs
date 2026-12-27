@@ -87,8 +87,11 @@ const stage=await build({root,configFile:false,publicDir:false,logLevel:'warn',
   build:{write:false,lib:{entry:resolve(root,'src/violinStage.ts'),formats:['es']},
     rollupOptions:{output:{codeSplitting:false}}}})
 const output=(Array.isArray(stage)?stage[0]:stage).output
-const [chunk]=output
-if(output.length!==1||chunk.type!=='chunk'||!chunk.exports.includes('start')||
+// The renderer switch styles the second surface as well as its control.
+// Embed that stylesheet too. A blob import cannot fetch sibling files.
+const chunk=output.find(file=>file.type==='chunk')
+const style=output.find(file=>file.type==='asset'&&file.fileName.endsWith('.css'))
+if(output.length!==2||!chunk||!style||!chunk.exports.includes('start')||
   !Object.keys(chunk.modules).some(k=>k.endsWith('/franken_threed/tools/ingest/three_renderer.mjs')))
   throw Error('Expected the self-contained FrankenThreeD stage')
 // The page is one classic script. Carry the shared MIDI modules beside it.
@@ -164,7 +167,8 @@ const vars={
   LENGTHS:JSON.stringify([card[0],card[10],card[20],card[30]]),
   BONES:JSON.stringify(bones),
   REST:JSON.stringify([...new Float32Array(v.memory.buffer,v.pose(),48)]),
-  STYLE:read('src/violinLive.css')+read('src/violinInsets.css'), PLAYER:read('src/violinLive.js'),
+  STYLE:read('src/violinLive.css')+read('src/violinInsets.css')+Buffer.from(style.source).toString('utf8'),
+  PLAYER:read('src/violinLive.js'),
   WORKLET:read('src/violin.worklet.js'), MIDI:midiCode,
   BODY:fs.readFileSync(resolve(root,'src/violinBody.webp')).toString('base64'),
   WASM:bytes.toString('base64'), MODEL:Buffer.concat([Buffer.from(assembly.buffer),...kernels]).toString('base64'),

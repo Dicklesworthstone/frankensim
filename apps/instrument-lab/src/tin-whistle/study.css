@@ -316,7 +316,8 @@ details,article section {min-width:0}
   body:is([data-lens="column"],[data-lens="sweep"]) .bench :is(#trace,#stage) {top:46px;height:calc(100% - 46px)}
   #guide,.camera {top:8px}
   #context {font-size:9px;left:9px;bottom:25px}
-  #renderer {left:9px;bottom:9px;font-size:9px}
+  #renderer {left:9px;right:auto;bottom:9px;font-size:9px}
+  #renderer.recital-choice {bottom:2px;padding:0 4px}
   .slow button {padding:0 9px}
   #precise {font-size:10px}
   aside {padding:14px}

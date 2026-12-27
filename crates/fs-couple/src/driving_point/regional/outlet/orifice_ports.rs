@@ -35,7 +35,7 @@
 
 use super::{OutletError, RegisterHoleShuntLine, invalid};
 use super::super::RegionalDuct;
-use crate::driving_point::{DrivingPointError, reflectance_rolloff, realize_reflectance_ir_with_rolloff};
+use crate::driving_point::{DrivingPointError, reflectance_rolloff};
 use fs_duct::exterior::MAX_ORIFICE_PORTS;
 use fs_duct::{LossModel, Termination, WallModel};
 use fs_fft::{C64 as FftC64, Fft};
@@ -682,9 +682,13 @@ impl RegionalDuct {
             }
         }
         let rolloff = reflectance_rolloff(n);
+        let mut plan =
+            fs_duct::reflectance::ReflectionPlan::new(&rolloff).map_err(DrivingPointError::Duct)?;
         let mut s12 = Vec::with_capacity(m);
         for (i, pos) in s12_pos.iter().enumerate() {
-            let mut ir = realize_reflectance_ir_with_rolloff(pos, &rolloff, n, false);
+            let mut ir = plan
+                .impulse_response(pos)
+                .map_err(DrivingPointError::Duct)?;
             let reg_delay = ((sites[i].bore_one_way_time_s * rate).floor().max(1.0) as usize).min(ir.len());
             for slot in &mut ir[..reg_delay] {
                 *slot = 0.0;
@@ -693,16 +697,15 @@ impl RegionalDuct {
         }
         let scale_21 = 2.0 / zc;
         let s21: Vec<Vec<f64>> = s12.iter().map(|ir| ir.iter().map(|&h| h * scale_21).collect()).collect();
-        let mut s22: Vec<Vec<f64>> = s22_pos
-            .iter()
-            .map(|pos| {
-                let mut ir = realize_reflectance_ir_with_rolloff(pos, &rolloff, n, false);
-                for slot in &mut ir[half + 1..] {
-                    *slot = 0.0;
-                }
-                ir
-            })
-            .collect();
+        let mut s22 = Vec::with_capacity(m * m);
+        for pos in &s22_pos {
+            let mut ir = plan
+                .impulse_response(pos)
+                .map_err(DrivingPointError::Duct)?;
+            ir[half + 1..].fill(0.0);
+            s22.push(ir);
+        }
+        drop(plan);
         let tail_damp = enforce_passive_matrix(&mut s22, &r_ref, m, n, rule);
         Ok(RealizedPorts { ports: m, s12, s21, s22, r_ref, k_quad, tail_damp })
     }

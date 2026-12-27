@@ -135,6 +135,23 @@ try {
       assert.ok(await page.locator("#live-piano .lp-refusal").isHidden(), "the engine reported a problem");
       for (const code of chord) await page.keyboard.up(code);
       if (process.env.SHOTS) await page.locator("#live-piano-root").screenshot({ path: `${process.env.SHOTS}/keys-${detail}.png` });
+      // The fixed example must keep all six after the fingers lift, even
+      // on the very same two-note keyboard. Read actual sounding strings.
+      const example = page.locator('#live-piano .lp-demo[data-demo="chord"]');
+      await example.click();
+      await page.waitForFunction(() => {
+        const root = document.querySelector("#live-piano");
+        return root.querySelector('[data-s="quality"]').textContent === "Full score"
+          && root.querySelector('[data-s="voices"]').textContent === "6"
+          && root.querySelector(".lp-pedal-out").textContent === "down"
+          && root.querySelectorAll("[data-midi].held").length === 6;
+      }, null, { timeout: 120_000 });
+      assert.equal(await stat("forced"), "0");
+      await page.keyboard.down("KeyA");
+      await page.locator("#live-piano .lp-demo-stop").waitFor({ state: "hidden" });
+      await page.waitForFunction(() => /modes/.test(document.querySelector('#live-piano [data-s="quality"]').textContent));
+      assert.equal(await stat("quality"), before, "the score must leave the live voice limit unchanged");
+      await page.keyboard.up("KeyA");
     }
     assert.match(await page.evaluate(() => document.querySelector("#live-piano-root .lp-honesty").textContent), /32 board coordinates/, "Light plays the light board");
   }

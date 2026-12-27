@@ -157,7 +157,11 @@ fn invalid_future_inputs_refuse_during_admission() {
 fn refused_callback_does_not_consume_sample_zero_controls_or_touch_output() {
     let events = vec![event(0, 0, 0, 0.5)];
     let mut renderer = ScheduledRenderer::new(context(8), events.clone(), 1).unwrap();
-    assert!(matches!(renderer.block(&mut []), Err(RenderError::EmptyBlock)));
+    let error = renderer.block(&mut []).expect_err("an empty block must refuse");
+    assert!(matches!(error, RenderError::EmptyBlock));
+    let detail = error.to_string();
+    let reported: Box<dyn std::error::Error + Send + Sync> = Box::new(error);
+    assert_eq!(reported.to_string(), detail);
     let mut oversized = [91.0; 9];
     assert!(matches!(renderer.block(&mut oversized), Err(RenderError::Sizing { .. })));
     assert_eq!(oversized, [91.0; 9]);

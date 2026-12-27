@@ -290,11 +290,13 @@ export interface PianoLimit {
   /** String modes that may move at once, and about how many notes that is. */
   modes: number;
   notes: number;
-  /** Share of real time that the silent piano and each further note cost. */
+  /** Estimated fixed and per-note costs after a strike, as fractions of real time. */
   idle: number;
   perNote: number;
-  /** True when even two notes cost more than this computer has: expect gaps. */
+  /** Minimum budget exceeds the target load, which leaves a margin for other work. */
   short: boolean;
+  /** Measured on the small sounding chord. A load above 1 missed real time. */
+  probe?: { notes: number; load: number };
 }
 
 export interface PianoBenchRow {

@@ -61,18 +61,32 @@ export function chapel(group:T.Group) {
   vignette.addColorStop(.65,"#09193373");vignette.addColorStop(1,"#040917ef");
   g.fillStyle=vignette;g.fillRect(0,0,512,2048);
   const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;tex.anisotropy=8;
-  const stained=new T.MeshStandardMaterial({color:0x010205,emissive:0xbad6ff,emissiveMap:tex,emissiveIntensity:.34,envMapIntensity:.08});
+  const stained=new T.MeshStandardMaterial({color:0x010205,emissive:0xc1deff,emissiveMap:tex,emissiveIntensity:.58,envMapIntensity:.08});
   const batch=new Map<T.Material,T.BufferGeometry[]>();
   function part(geo:T.BufferGeometry,mat:T.Material,x:number,y:number,z:number){
     const members=batch.get(mat)??[];
     members.push(geo.translate(x,y,z));batch.set(mat,members);
   }
   // Recess the glass between stone piers, clear of the reflecting tin.
-  const recess=new T.MeshBasicMaterial({color:0x091527});
+  // The diffuse return is much broader than the bright leading seen
+  // in the pipes. Bake it on the rear wall in metres, behind the piers.
+  const bounce=document.createElement("canvas");
+  bounce.width=1000;bounce.height=680;
+  const wall=bounce.getContext("2d")!;
+  wall.fillStyle="#071021";wall.fillRect(0,0,1000,680);
+  wall.translate(500,540);wall.scale(40,-40);
+  const washMap=new T.CanvasTexture(bounce);
+  washMap.colorSpace=T.SRGBColorSpace;
+  const recess=new T.MeshBasicMaterial({map:washMap,toneMapped:false});
   part(new T.BoxGeometry(25,17,.2),recess,0,5,-2.93);
   for(let i=-5;i<=5;i++){
     const x=i*2.12;
     if(i%2!==0){
+      wall.save();wall.translate(x,4.75);wall.scale(1,2.12);
+      const spill=wall.createRadialGradient(0,0,.22,0,0,2.52);
+      spill.addColorStop(0,"#84abd5");spill.addColorStop(.37,"#385685");
+      spill.addColorStop(.74,"#26355e61");spill.addColorStop(1,"#15254000");
+      wall.fillStyle=spill;wall.fillRect(-2.52,-2.52,5.04,5.04);wall.restore();
       part(new T.PlaneGeometry(1.42,6.6),stained,x,3.65,-2.79);
       part(new T.BoxGeometry(1.7,.105,.43),dark,x,.32,-2.57);
       for(const side of [-1,1]){
@@ -111,7 +125,7 @@ export function chapel(group:T.Group) {
   const reflection=new T.CanvasTexture(wash);
   reflection.wrapS=reflection.wrapT=T.MirroredRepeatWrapping;
   reflection.colorSpace=T.SRGBColorSpace;reflection.anisotropy=8;
-  mat.emissive.setHex(0x7496eb);mat.emissiveIntensity=.17;mat.emissiveMap=reflection;
+  mat.emissive.setHex(0x8fb4f1);mat.emissiveIntensity=.28;mat.emissiveMap=reflection;
   for(let i=-21;i<=21;i++){
     const board=new T.BoxGeometry(.567,.025,25.9);
     const pos=board.getAttribute("position"),uv=board.getAttribute("uv");

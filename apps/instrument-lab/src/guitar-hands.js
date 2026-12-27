@@ -100,7 +100,7 @@ export function makeHands(parent,assembly){
   return d=>{
     concert.visible=d.showHands&&d.view==="whole"&&!d.study;
     study.visible=d.showHands&&!concert.visible;
-    surface.visible=study.visible&&d.study;
+    surface.visible=study.visible&&!!d.study;
     if(!d.showHands)return null;
     if(previous?.frame===d)return previous.grip;
     const grip=poseAt(d);
@@ -136,7 +136,7 @@ export function makeHands(parent,assembly){
     // Only the woven sleeves are single-sided. Hide both before posing
     // the cutaway so the fingertip views alone build the cloth.
     if(study.visible)for(const child of study.children)if(child.material.side===FrontSide)child.visible=!expose;
-    draw(grip,d.cut,d.cut&&d.bones);
+    const plates=draw(grip,d.cut,d.cut&&d.bones);
     if(study.visible){
       if(expose)wrists??=makeWristView(study);
       wrists?.(grip,expose,d.deepLayer);
@@ -146,7 +146,7 @@ export function makeHands(parent,assembly){
       for(const child of study.children)child.layers.set(d.study?1:0);
       if(surface.visible){
         if(!skin){
-          skin=makeHandView(surface,{solidForearm:true,closeSkin:true});
+          skin=makeHandView(surface,{solidForearm:true,closeSkin:true,sharedNails:plates});
           for(const child of surface.children)child.layers.set(2);
         }
         skin(grip,false);

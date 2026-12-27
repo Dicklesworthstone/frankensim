@@ -1,9 +1,9 @@
 import "./steinway.css";
 import {Recital,output} from "./steinwayAudio";
 import {editions,readModel,clamp,keyName,RATE,type Edition,type Mic,type Frame,type Note,type Page} from "./steinwayTrace";
-import {initial,stage,type Stage,type Lens,type Display} from "./steinwayStage";
-import {byId,write,score,choose,clock,panel,overlay,plotSample,waveform} from "./steinwayPlots";
-import {handName} from "./steinwayAnatomy";
+import type {Stage,Lens,Display} from "./steinwayStage";
+import {initial,byId,write,score,choose,clock,panel,overlay,plotSample,waveform} from "./steinwayPlots";
+import {handName} from "./steinwayContacts";
 import {livePiano} from "./steinwayLive";
 import {pianoInput} from "./steinwayMidi";
 
@@ -130,7 +130,7 @@ async function changeEdition(kind:Edition,mic:Mic){
     if(!old){
       pendingModel=false;
       const first=frame;
-      void stage(byId("stage"),model,first,status).then(result=>{
+      void import("./steinwayStage").then(({stage})=>stage(byId("stage"),model,first,status)).then(result=>{
         screen3d=result;
         write("renderer",result.canvas.dataset.renderer??"");
         result.onPaint((d,f)=>{if(display.lens===d.lens)overlay(result,d,f,recital.mic);});

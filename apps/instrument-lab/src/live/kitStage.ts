@@ -4,7 +4,7 @@
 
 import { claimPlayback, registerPlayer } from "../audio";
 import { el } from "../util";
-import { createLiveAudioContext, LIVE_SAMPLE_RATE } from "./liveAudio";
+import { createLiveAudioContext, LIVE_BASE_URL, LIVE_SAMPLE_RATE } from "./liveAudio";
 import { createLiveMix, KitLane, type GasSourceOptions, type KitBurst, type KitField, type KitMaterialOptions, type KitReady, type LiveMix } from "./mix";
 import { HIHAT_CLOSED_FORCE_N, HIHAT_TRANSITION_SECONDS } from "./hiHat";
 import { LiveMidiInput, type MidiInputState } from "./midiInput";
@@ -99,7 +99,9 @@ export function mountLiveKit(root: HTMLElement): void {
   const stopButton = el("button", { class: "btn sm", type: "button", disabled: "" }, "Stop kit");
   const replay = el("button", { class: "btn sm kit-replay", type: "button", disabled: "" }, "Replay last hit");
   const pending = el("p", { class: "small", role: "status", hidden: "" });
-  const overlay = el("div", { class: "kit-overlay" }, start, el("p", { class: "small muted" }, "Seven pieces, including one hi-hat you can open and close while it rings."));
+  const setup = el("p", { class: "small muted", role: "status" }, "Seven pieces. Try the snare with the wires on, then off.");
+  const overlay = el("div", { class: "kit-overlay" }, start, setup);
+  let presetOnly = false;
   const slowLabel = el("div", { class: "kit-slow", hidden: "" }, `first ${(32 * 0.25).toFixed(0)} ms after the stroke, ${SLOW}× slower`);
   const stage = el("div", { class: "kit-stage" }, canvas, overlay, slowLabel);
   const hud = el("div", { class: "kit-hud", role: "status" });
@@ -138,7 +140,7 @@ export function mountLiveKit(root: HTMLElement): void {
     // the pieces are built again on the other grids; a stopped kit takes them at its next start
     if (!running && !start.disabled) return;
     stop();
-    void begin();
+    void begin(presetOnly);
   });
   const controls = el("div", { class: "kit-controls" }, detail.element, stopButton, replay, pending,
     el("label", {}, el("span", { class: "small muted" }, "Playback "), output),
@@ -162,7 +164,7 @@ export function mountLiveKit(root: HTMLElement): void {
       el("label", {}, el("span", {}, "Input"), midiDevice),
       el("label", {}, el("span", {}, "Channel"), midiChannel)), midiButton, midiStatus,
     el("p", { class: "small muted" }, "Snare pads follow the wire buttons. Timbale notes 65 and 66 always strike the wires-off snare."),
-    el("p", { class: "small muted" }, "Pad velocity sets the physical stick speed. CC4 controls the hi-hat pedal: 0 releases it, 127 presses it to 80 N. Once CC4 arrives, closed/open note numbers preserve that pedal position. Without CC4, notes 42 and 46 request closed/open targets; note 44 only presses the pedal. Live input starts the 120 ms motion when the message arrives, without the preparation possible for a known score."));
+    el("p", { class: "small muted", "data-pedal": "" }, "Pad velocity sets the physical stick speed. CC4 controls the hi-hat pedal: 0 releases it, 127 presses it to 80 N. Once CC4 arrives, closed/open note numbers preserve that pedal position. Without CC4, notes 42 and 46 request closed/open targets; note 44 only presses the pedal. Live input starts the 120 ms motion when the message arrives, without the preparation possible for a known score."));
   const numberInput = (value: number, min: number, max: number): HTMLInputElement =>
     el("input", { type: "number", value: String(value), min: String(min), max: String(max), step: "any", required: "" });
   const temperature = numberInput(20, 0, 50);
@@ -381,11 +383,26 @@ export function mountLiveKit(root: HTMLElement): void {
     el("p", { class: "small" }, "Replay lets you hear up to half a second of the last piece you struck, including any ringing left in it. It plays the computed samples at their original speed, even when the live mix has gaps. A new stroke brings back the live mix."),
     el("p", { class: "small" }, "Choose Wires on or Wires off, then press S or tap the snare. Each setting has its own simulated drum and can keep ringing while you play the other. The surface shows the last one struck. The buttons do not move wires on a vibrating drum."),
     el("p", { class: "small" }, "Each piece runs a finite-difference simulation. It includes tensioned Mylar heads and the air between them, von Kármán shells for the bronze cymbals, Hertz stick contacts, a felt beater, snare wires and dry friction between the hi-hat rims. The live grids lose detail above a few kHz. Full and Light try the same grids on every device. Light uses fewer points, so it needs less computing time. A piece that goes quiet rests until you play it again."),
-    el("p", { class: "small" }, "Press H or touch the hi-hat to strike it. O releases the pedal; P presses it. The force slider moves the same pull rod between 0 and 80 N over 120 ms, preserving both cymbals' motion. Closing a ringing hat brings its rims into contact; pedal-only actions add no stick strike. The starting force is settled before playback."),
+    el("p", { class: "small", "data-pedal": "" }, "Press H or touch the hi-hat to strike it. O releases the pedal; P presses it. The force slider moves the same pull rod between 0 and 80 N over 120 ms, preserving both cymbals' motion. Closing a ringing hat brings its rims into contact; pedal-only actions add no stick strike. The starting force is settled before playback."),
     el("p", { class: "small muted" }, "The colours show computed transverse surface velocity (warm up, cool down) about 20 ms ahead of the sound. Energy is the kinetic energy of the piece. Force is the peak stick force of the last stroke."),
     el("p", { class: "small muted" }, "Choose playback before starting. Listening mix uses a fixed fader per channel and the available grid calibrations to keep quiet parts audible. Overlapping hits can exceed full scale. The −3 dB option gives the whole mix more headroom. Common pressure maps 200 Pa to full scale on every channel and grid. All three play the same simulated microphone pressures."));
   root.replaceChildren(el("div", { class: "panel kit-live" }, stage, el("div", { class: "kit-bar" }, controls, buttons), midiPanel, atmosphere, materialsPanel, hud, evidence));
   root.style.minHeight = "0";
+
+  // The original engine has a closed pair, with no pedal or selectable air.
+  // Keep the decision with the player. No refused physical input is retried
+  // with a different constructor, even if the controls look like the defaults.
+  function offerPresets(): void {
+    presetOnly = true;
+    stop();
+    setup.textContent = "This engine has a closed hi-hat and built-in air and materials. Custom settings won’t apply.";
+    hatMode.replaceWith(el("span", { class: "small muted" }, "Fixed kit · closed hi-hat · built-in air and materials"));
+    hatForce.parentElement!.style.display = "none";
+    atmosphere.hidden = materialsPanel.hidden = true;
+    midiPanel.querySelector("[data-pedal]")!.textContent = "Note 42 strikes the closed hi-hat. This kit ignores open and foot notes (46 and 44) and pedal messages (CC4).";
+    evidence.querySelector("[data-pedal]")!.textContent = "Press H or touch the hi-hat to strike the closed pair. This engine has no moving pedal.";
+    start.focus({ preventScroll: true });
+  }
 
   const g = canvas.getContext("2d")!;
   const lives = new Map<PieceId, Live>();
@@ -465,6 +482,8 @@ export function mountLiveKit(root: HTMLElement): void {
     onMessage: (message) => {
       if (!root.isConnected) { midiInput.disconnect(); return; }
       if (!running || !ctx || ctx.state !== "running") return;
+      if (presetOnly && ((message.kind === "noteon" && (message.key === 44 || message.key === 46))
+        || (message.kind === "cc" && message.controller === 4))) return;
       // Every action from this message uses one frame, beyond the normal render
       // horizon by two audio quanta. A pedal and its strike cannot acquire
       // different implicit "now" frames in separate worker messages.
@@ -538,7 +557,7 @@ export function mountLiveKit(root: HTMLElement): void {
     g.clearRect(0, 0, W, H);
     g.drawImage(base, 0, 0);
     const now = performance.now();
-    let busy = false;
+    let flash = false;
     let slowTag = false;
     for (const p of PIECES) {
       const L = lives.get(p.id === "snare" ? shownSnare : p.id)!;
@@ -569,7 +588,6 @@ export function mountLiveKit(root: HTMLElement): void {
         if ("filter" in g) g.filter = `blur(${(0.45 * Math.min(cw, ch)).toFixed(1)}px)`;
         g.drawImage(L.off, s.cx - (L.m / 2) * cw, s.cy - (L.m / 2) * ch, L.m * cw, L.m * ch);
         g.restore();
-        busy = true;
       }
       // an energy halo: brightness follows the piece's kinetic energy on a log scale
       if (fade > 0.01) {
@@ -580,7 +598,6 @@ export function mountLiveKit(root: HTMLElement): void {
         ellipse(g, s.cx, s.cy, s.rx * 1.02 + 6 * S * fade, s.ry * 1.02 + 6 * S * fade);
         g.stroke();
         g.restore();
-        busy = true;
       }
       // where the stick landed (fades in 250 ms)
       if (L.lastStrike && now - L.lastStrike.at < 250) {
@@ -590,11 +607,13 @@ export function mountLiveKit(root: HTMLElement): void {
         g.fillStyle = `rgba(255,255,255,${0.7 * a})`;
         ellipse(g, x, y, 5 * S * (1 + 1.5 * (1 - a)), 3 * S * (1 + 1.5 * (1 - a)));
         g.fill();
-        busy = true;
+        flash = true;
       }
     }
     slowLabel.hidden = !slowTag;
-    if ((busy || running) && visible) raf = requestAnimationFrame(draw);
+    // New fields wake the canvas themselves. Only the hit flash and slow
+    // replay move between solver messages.
+    if ((flash || slowTag) && visible) raf = requestAnimationFrame(draw);
     else raf = 0;
   }
   const kickDraw = (): void => { if (!raf && visible) raf = requestAnimationFrame(draw); };
@@ -634,6 +653,7 @@ export function mountLiveKit(root: HTMLElement): void {
 
   // ------------------------------------------------------------- playing
   function setHatForce(forceN: number, frame?: number, transitionSeconds = HIHAT_TRANSITION_SECONDS): void {
+    if (presetOnly) return;
     if (!Number.isFinite(forceN) || forceN < 0 || forceN > HIHAT_CLOSED_FORCE_N) return;
     const changed = forceN !== hatForceN;
     hatForceN = forceN;
@@ -724,13 +744,14 @@ export function mountLiveKit(root: HTMLElement): void {
     // nothing plays: the audio device rests until the next start resumes it
     if (ctx && ctx.state !== "closed") void ctx.suspend();
     overlay.hidden = false;
-    start.textContent = "▶ Start the kit";
+    start.textContent = presetOnly ? "▶ Play the fixed kit" : "▶ Start the kit";
     start.disabled = false;
     stopButton.disabled = true;
     pending.hidden = true;
     output.disabled = false;
     hud.textContent = "";
     readout.hidden = true;
+    kickDraw();
     atmosphereStatus.textContent = materialStatus.textContent = "Press Start the kit to apply.";
   };
   stopButton.addEventListener("click", stop);
@@ -739,11 +760,14 @@ export function mountLiveKit(root: HTMLElement): void {
   registerPlayer(onClaimed);
   window.addEventListener("pagehide", stop);
 
-  async function begin(): Promise<void> {
+  async function begin(acceptPresets = false): Promise<void> {
     if (running || start.disabled) return;
-    let environment: ReturnType<typeof readAtmosphere>;
-    let selectedMaterials: ReturnType<typeof captureMaterials>;
-    try { environment = readAtmosphere(); selectedMaterials = captureMaterials(); }
+    if (presetOnly && !acceptPresets) { start.focus(); return; }
+    let environment: ReturnType<typeof readAtmosphere> | undefined;
+    let selectedMaterials: ReturnType<typeof captureMaterials> | undefined;
+    try {
+      if (!presetOnly) { environment = readAtmosphere(); selectedMaterials = captureMaterials(); }
+    }
     catch (e) { hud.textContent = (e as Error).message; return; }
     // Every lane receives this same immutable record even if controls are edited while startup awaits.
     claimPlayback(onClaimed);
@@ -757,14 +781,25 @@ export function mountLiveKit(root: HTMLElement): void {
     stopButton.disabled = false;
     hud.textContent = "";
     start.textContent = "Building the kit…";
-    atmosphereStatus.textContent = `Building in ${environment.label}…`;
-    materialStatus.textContent = `Building with ${selectedMaterials.label}…`;
+    if (environment) atmosphereStatus.textContent = `Building in ${environment.label}…`;
+    if (selectedMaterials) materialStatus.textContent = `Building with ${selectedMaterials.label}…`;
     try {
       ctx ??= createLiveAudioContext();
       await ctx.resume();
       if (my !== session) return;
-      const materials = await selectedMaterials.load();
-      const gasSources = await environment.load?.();
+      if (!presetOnly) {
+        // Inspect only the JS interface at the same versioned URL as the
+        // workers. No WebAssembly, file imports or worker startup for this check.
+        const binding = new URL(`${LIVE_BASE_URL}/kit/engine.js`, document.baseURI);
+        const { KitPiece } = await import(/* @vite-ignore */ binding.href);
+        if (my !== session) return;
+        if (typeof KitPiece.withGas !== "function" && typeof KitPiece.prototype.prepareHiHatPedal !== "function") {
+          offerPresets();
+          return;
+        }
+      }
+      const materials = await selectedMaterials?.load();
+      const gasSources = await environment?.load?.();
       if (my !== session) return;
       const trim = headroom ? ctx.createGain() : null;
       const gate = ctx.createGain();
@@ -788,10 +823,11 @@ export function mountLiveKit(root: HTMLElement): void {
       let built = 0;
       await Promise.all(VOICES.map(async (def) => {
         const L = lives.get(def.id)!;
-        const lane = new KitLane(m, def.id, { gasRecord: environment.record, gasSources, materials,
+        const piece = presetOnly && def.id === "hihat" ? "hihat-closed" : def.id;
+        const lane = new KitLane(m, piece, { gasRecord: environment?.record, gasSources, materials,
           gain: monitor ? KIT_MONITOR[def.id] : undefined,
-          ...(def.id === "hihat" ? { hihatPedal: { initialForceN: initialHatForceN } } : {}),
-          aheadFrames: KIT_AHEAD_FRAMES, benchMs: def.benchMs, scales: [...grids[def.id]], fieldHz: 45 });
+          ...(piece === "hihat" ? { hihatPedal: { initialForceN: initialHatForceN } } : {}),
+          aheadFrames: KIT_AHEAD_FRAMES, benchMs: def.benchMs, scales: [...grids[piece]], fieldHz: 45 });
         L.lane = lane;
         lane.onField = (f) => {
           L.field = f;
@@ -800,7 +836,7 @@ export function mountLiveKit(root: HTMLElement): void {
           L.force = Math.max(L.force, f.force);
           kickDraw();
         };
-        lane.onStats = (s) => { if (s.asleep) { L.kinetic = 0; L.kpeak = 0; } };
+        lane.onStats = (s) => { if (s.asleep) { L.kinetic = 0; L.kpeak = 0; kickDraw(); } };
         lane.onTake = (id, samples) => {
           if (my !== session || id !== takeId || takePiece !== def.id || !ctx) return;
           take = ctx.createBuffer(1, samples.length, LIVE_SAMPLE_RATE);
@@ -821,8 +857,9 @@ export function mountLiveKit(root: HTMLElement): void {
         };
         const r = await lane.ready;
         if (my !== session) { lane.dispose(); return; }
-        if (r.gasRecord !== environment.record) throw new Error("The kit engine did not retain the requested atmosphere. Reload after rebuilding the live kit.");
-        if (def.id === "hihat" && r.hihatPedal?.initialForceN !== initialHatForceN) {
+        if (presetOnly && r.info.piece !== piece) throw new Error(`The engine did not prepare the requested ${piece} preset.`);
+        if (r.gasRecord !== environment?.record) throw new Error("The kit engine did not retain the requested atmosphere. Reload after rebuilding the live kit.");
+        if (piece === "hihat" && r.hihatPedal?.initialForceN !== initialHatForceN) {
           throw new Error("The kit engine did not prepare the shared hi-hat pedal. Rebuild the live kit before playing it.");
         }
         if (gasSources && !(r.info.gas?.sourceSpecies && r.info.gas.sourceSpecies > 0)) {
@@ -863,16 +900,17 @@ export function mountLiveKit(root: HTMLElement): void {
           const waiting = VOICES.filter(p => !lives.get(p.id)!.ready);
           pending.hidden = !waiting.length;
           pending.textContent = waiting.length ? "Play now. Still preparing " + waiting.map(voiceName).join(", ") + "." : "";
-          if (def.id === "hihat" && hatForceN !== initialHatForceN) lane.pedal(hatForceN, HIHAT_TRANSITION_SECONDS);
+          if (piece === "hihat" && hatForceN !== initialHatForceN) lane.pedal(hatForceN, HIHAT_TRANSITION_SECONDS);
         }
       }));
       if (my !== session) return;
-      if (!running && hatForceN !== initialHatForceN) lives.get("hihat")?.lane?.pedal(hatForceN, HIHAT_TRANSITION_SECONDS);
+      if (!presetOnly && !running && hatForceN !== initialHatForceN) lives.get("hihat")?.lane?.pedal(hatForceN, HIHAT_TRANSITION_SECONDS);
       play();
       midiButton.disabled = !midiSupported;
-      if (midiSupported) midiStatus.textContent = "Kit ready. Connect a MIDI drum controller to play its pads and pedal.";
+      if (midiSupported) midiStatus.textContent = "Kit ready. Connect a MIDI drum controller to play its pads.";
       // A browser that already allows MIDI needs no second click: the pads play now.
       if (midiSupported) void midiInput.connectIfAllowed();
+      if (!environment || !selectedMaterials) { paintHud(); return; }
       const gas = lives.get("kick")?.ready?.info.gas;
       atmosphereStatus.textContent = `${environment.label}. ${gas
         ? `Density ${gas.densityKgM3.toFixed(3)} kg/m³ · sound speed ${gas.soundSpeedMps.toFixed(1)} m/s. ` : ""}All seven pieces use this atmosphere.`;
@@ -893,7 +931,7 @@ export function mountLiveKit(root: HTMLElement): void {
       materialStatus.textContent = `Materials were not applied: ${(e as Error).message}`;
     }
   }
-  start.addEventListener("click", () => void begin());
+  start.addEventListener("click", () => void begin(presetOnly));
   atmosphereForm.addEventListener("submit", e => {
     e.preventDefault();
     try {

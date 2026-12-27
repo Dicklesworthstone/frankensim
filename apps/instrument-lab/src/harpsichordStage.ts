@@ -1,7 +1,12 @@
 import * as T from "three";
+import {recitalRenderer} from "./recitalRenderer";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
-import { player, type Playing } from "./harpsichordHands";
+import type { Playing } from "./harpsichordHands";
+import { boardY, cavityY, diagram } from "./harpsichordAtlas";
+import { armPose } from "./anatomy/arm.js";
+import { makeHandView } from "./anatomy/hand.js";
+import { armLayout, carriage, jointPose, manualKeys } from "./anatomy/manual.js";
 
 import { canvas, decoration, platform, engraving, finishPainting, moulding, nameplate } from "./harpsichordMarquetry";
 export type View =
@@ -20,8 +25,6 @@ export type View =
   | "cycle"
   | "modes";
 export type Layer = "rms" | "signed";
-export const diagram = (v: View) =>
-  ["jack", "release", "sound", "wire", "spectrum", "touch", "pair", "cycle", "modes"].includes(v);
 export type Wire = {
   x: number;
   pivot?: number;
@@ -460,8 +463,61 @@ export type CrossSection = {
   air: Int16Array;
   height: Float32Array;
 };
-export const boardY = 0.255,
-  cavityY = -0.21;
+function player(root: T.Group, layout: Layout) {
+  const centre = 500 * 61 * layout.card.pitch_m;
+  const keys = manualKeys(36, 56, 42.5, 2 * centre - 85, 9.82);
+  const natural = keys.filter(key => !key.sharp);
+  const rise = new T.Group();
+  rise.position.set(0, -.04332, .257);
+  rise.rotation.x = -Math.PI / 2;
+  rise.scale.setScalar(.001);
+  root.add(rise);
+  let draw: ReturnType<typeof makeHandView> | undefined;
+  const vector = (a: number[]) => new T.Vector3(a[0], a[1], a[2]);
+  return (frame?: Playing) => {
+    rise.visible = !!frame && frame.mode !== "bare";
+    if (!frame || !rise.visible) return;
+    if (!draw) {
+      draw = makeHandView(rise);
+      // The fade at the sleeve cuff has no solid shadow silhouette.
+      // Keep the fingers and tendons as full Cinematic casters.
+      rise.traverse(part => {
+        if (part instanceof T.Mesh && part.material.transparent) part.castShadow = false;
+      });
+    }
+    const { time, angles, fingers, palms } = frame;
+    // Plane through the individual balance pin, in the coordinate
+    // system of the shared hand. Raised slips start 56 mm from the nose.
+    const width = 2*centre-85, pitch = width/natural.length;
+    const support = (x: number, y: number) => {
+      if (x < 42.5 || x >= 42.5 + width || y < 0 || y > 135) return -100;
+      const key = natural[Math.floor((x-42.5)/pitch)]!;
+      let i = key.key - 36;
+      if (y >= 56 && y < 132) {
+        const near = i + (x < key.x ? -1 : 1);
+        if (keys[near]?.sharp && Math.abs(keys[near]!.x - x) < 5.15) i = near;
+      }
+      return keys[i]!.z - angles[i]! * (257 - y - 1000*layout.levers![i]![0]);
+    };
+    const arms = palms.map((palm, j) => {
+      const { wrist, shoulder, guide } = armLayout(palm, j ? 1 : -1, centre);
+      return armPose(vector(wrist), vector(shoulder), vector(guide));
+    });
+    const tips = carriage(palms, fingers, frame.travel, time);
+    const poses = tips.map((tip, id) => {
+      const side = id < 5 ? -1 : 1, d = id % 5;
+      const palm = palms[id < 5 ? 0 : 1]!, data = fingers[id]?.data;
+      return {
+        ...jointPose(palm, tip, d, side, data?.slice(3,6)),
+        support, active: !!data && data[7]! > 0, pressure: data?.[7] ?? 0,
+        indent: 1000 * (data?.[6] ?? 0), nailBend: 0,
+        deep: data?.[8] ?? 0, shallow: data?.[9] ?? 0, ligament: data?.[10] ?? 0,
+      };
+    });
+    draw({ poses, arms }, frame.mode === "tendons");
+  };
+}
+
 // Exploded section on the native solver grid. The upper relief encodes
 // velocity. The lower map is piecewise constant over the pressure volumes.
 // Both layers are schematic offsets from z=0. Neither drives the solve.
@@ -1453,7 +1509,8 @@ export async function createStage(
   wake: () => void,
 ) {
   const api = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
-  const adapter = api?.requestAdapter().catch(() => null);
+  const studioLabel = "FrankenThreeD · WebGPU · Cinematic";
+  const choice = recitalRenderer(surface, badge, !!(api && load), studioLabel);
   const scene = new T.Scene();
   const camera = new T.PerspectiveCamera(32, 1, 0.012, 18);
   const floor = platform(scene, (layout.wires.length / layout.card.ranks + 5) * layout.card.pitch_m);
@@ -1489,7 +1546,7 @@ export async function createStage(
     pose();
   }
   let actionStamp = "";
-  scene.add(new T.HemisphereLight(0xfff3e8, 0xa08675, 0.28));
+  scene.add(new T.HemisphereLight(0xe3efff, 0xbc805c, 0.5));
   const lamp = (p: T.Vector3, c: number, intensity: number) => {
     const light = new T.DirectionalLight(c, intensity);
     light.position.copy(p);
@@ -1513,8 +1570,10 @@ export async function createStage(
 
   let driver: GPUDriver | T.WebGLRenderer;
   let present: ReturnType<typeof presentation> | undefined;
-  let glOutput: CanvasRenderingContext2D | undefined;
-  let el = surface;
+  let fast: T.WebGLRenderer | undefined, native: GPUDriver | undefined;
+  let resolve: typeof present, rendering: Promise<void> | undefined;
+  const el = surface, glShadow = key.shadow, studioShadow = glShadow.clone();
+  const gallery = studio();
   let view: View = "case",
     yaw = 0,
     alt = 0,
@@ -1589,22 +1648,25 @@ export async function createStage(
       const desired = present ? Math.max(3.5, 2 * density) : 2 * density;
       const budget = present && w >= 760 ? 6_000_000 : 4_500_000;
       const scale = Math.min(desired, Math.sqrt(budget / (w * h)), 4096 / Math.max(w, h));
-      if (present || glOutput) {
-        el.width = Math.round(w * density);
-        el.height = Math.round(h * density);
-        if (glOutput) {
-          glOutput.imageSmoothingEnabled = true;
-          // At exactly 2:1 a bilinear sample averages all four source
-          // pixels. A second sharpening filter rings along the gold rails.
-          glOutput.imageSmoothingQuality = scale === desired ? "low" : "high";
-          glOutput.globalCompositeOperation = "copy";
-        }
+      if (present) {
+        choice.film.width = Math.round(w * density);
+        choice.film.height = Math.round(h * density);
       }
       driver.setDrawingBufferSize(w, h, scale);
       pose();
     }
   }
-  function configure() {
+  function configure(next: typeof driver) {
+    driver = next;
+    present = driver === fast ? undefined : resolve;
+    scene.environment = present ? null : gallery;
+    key.shadow = present ? studioShadow : glShadow;
+    camera.coordinateSystem = key.shadow.camera.coordinateSystem =
+      present ? T.WebGPUCoordinateSystem : T.WebGLCoordinateSystem;
+    key.shadow.camera.updateProjectionMatrix();
+    busy = false;
+    dirty = true;
+    rev++;
     driver.shadowMap.enabled = true;
     driver.shadowMap.type = T.PCFShadowMap;
     resize();
@@ -1625,99 +1687,74 @@ export async function createStage(
       if (start === rev && driver === active) present?.show(sample, start, steady);
     } else {
       driver.render(scene, camera);
-      glOutput?.drawImage(driver.domElement, 0, 0, el.width, el.height);
     }
   }
   const bounds = new ResizeObserver(resize);
-  function fallback() {
-    if (driver) {
-      bounds.disconnect();
-      present?.dispose();
-      present = undefined;
-      driver.dispose();
-      const replacement = el.cloneNode(false) as HTMLCanvasElement;
-      el.replaceWith(replacement);
-      el = replacement;
-      for (const key of ["preset", "take", "view", "frame", "idle", "action", "resolution", "draws"])
-        delete el.dataset[key];
-      el.style.visibility = "hidden";
-    }
-    scene.environment = studio();
-    // Resolve MSAA at native density even on compositors that sample a
-    // scaled WebGL canvas at only one point per display pixel.
-    glOutput = el.getContext("2d") ?? undefined;
+  function webgl() {
+    // Resolve the multisampled stage directly in the display canvas.
+    // No readback through a second 2D context on every key stroke.
     const gl = new T.WebGLRenderer({
-      canvas: glOutput ? document.createElement("canvas") : el,
+      canvas: el,
       antialias: true,
       alpha: true,
+      powerPreference: "high-performance",
     });
     gl.toneMapping = T.AgXToneMapping;
-    gl.toneMappingExposure = 1.13;
-    driver = gl;
-    configure();
-    el.dataset.renderer = badge.textContent = "WebGL 2 fallback · Cinematic unavailable";
-    badge.classList.add("fallback");
+    gl.toneMappingExposure = 1.18;
     gl.domElement.addEventListener("webglcontextlost", (e) => {
       e.preventDefault();
-      badge.textContent = "Graphics interrupted";
+      if (gl === driver) badge.textContent = "Graphics interrupted";
     });
     gl.domElement.addEventListener("webglcontextrestored", () => {
+      if (driver !== gl) return;
       badge.textContent = el.dataset.renderer!;
       resize();
     });
+    return gl;
   }
-  const first = await adapter;
-  if (load && first) {
+  function fallback(error: unknown) {
+    console.warn("Harpsichord Cinematic unavailable", error);
+    choice.unavailable();
+    const failed = native;
+    native = undefined;
+    resolve?.dispose();
+    resolve = undefined;
+    if (fast) configure(fast);
+    else badge.textContent = "Graphics interrupted · Reload to restore 3D";
+    failed?.dispose();
+  }
+  async function cinematic() {
+    const first = await api?.requestAdapter();
+    if (!load || !first) throw Error("No WebGPU adapter");
+    const [engine, lib] = await Promise.all([load(), import("three/webgpu")]);
+    const Renderer = engine.createWebGPURendererClass(lib, {
+      firstAdapter: { gpu: api, adapter: first },
+      visualPreset: "cinematic",
+      visualStaging: "none",
+      autoIbl: "studio-softbox",
+      agxLook: "punchy",
+      maxDraws: 512,
+      renderScale: 1,
+      idleRefine: true,
+      idleMaxSamples: 12,
+    });
+    const source = document.createElement("canvas");
+    const gpu = new Renderer({ canvas: source, alpha: true, antialias: true });
+    native = gpu;
+    await gpu.init();
+    resolve = presentation(gpu.backend.device, source, choice.film);
+    gpu.onDeviceLost = info => { if (native === gpu) fallback(info.message); };
+    return gpu;
+  }
+  try { fast = webgl(); }
+  catch (e) { if (!api || !load) throw e; }
+  configure(fast ?? await cinematic());
+  if (fast) choice.bind(async useStudio => {
     try {
-      const [engine, lib] = await Promise.all([load(), import("three/webgpu")]);
-      const Renderer = engine.createWebGPURendererClass(lib, {
-        firstAdapter: { gpu: api, adapter: first },
-        visualPreset: "cinematic",
-        visualStaging: "none",
-        autoIbl: "studio-softbox",
-        agxLook: "punchy",
-        maxDraws: 512,
-        renderScale: 1,
-        idleRefine: true,
-        idleMaxSamples: 12,
-      });
-      const source = document.createElement("canvas");
-      const gpu = new Renderer({ canvas: source, alpha: true, antialias: true });
-      driver = gpu;
-      await gpu.init();
-      present = presentation(gpu.backend.device, source, el);
-      configure();
-      await render();
-      const info = gpu.info.f3d;
-      if (
-        info.route !== "general-webgpu" ||
-        info.visualPreset.name !== "cinematic" ||
-        !info.presentedRenders ||
-        !info.nativeDrawCalls
-      )
-        throw Error("Cinematic frame not presented");
-      el.dataset.preset = info.visualPreset.name;
-      el.dataset.renderer = badge.textContent = "FrankenThreeD · WebGPU · Cinematic";
-      gpu.onDeviceLost = () => {
-        if (driver !== gpu) return;
-        try {
-          pointers.clear();
-          fallback();
-          attach();
-          busy = false;
-          dirty = true;
-          rev++;
-          wake();
-        } catch (e) {
-          badge.textContent = "Graphics interrupted · Reload to restore 3D";
-          console.error(e);
-        }
-      };
-    } catch (e) {
-      console.warn("WebGPU unavailable", e);
-      fallback();
-    }
-  } else fallback();
+      if (!useStudio) await rendering;
+      configure(useStudio ? native ?? await cinematic() : fast!);
+    } catch (e) { fallback(e); }
+  });
   const pointers = new Map<number, T.Vector2>();
   const zoom = (factor: number) => {
     dolly = T.MathUtils.clamp(dolly * factor, 0.18, 2.2);
@@ -1859,7 +1896,7 @@ export async function createStage(
     busy = true;
     const start = rev,
       active = driver;
-    render(changed ? 0 : jitterCycle - refine, steady)
+    rendering = render(changed ? 0 : jitterCycle - refine, steady)
       .then(() => {
         if (start === rev) {
           el.dataset.frame = String(index);
@@ -1867,13 +1904,21 @@ export async function createStage(
           else delete el.dataset.hands;
           if ("renderAsync" in active) {
             const info = active.info.f3d;
+            if (!el.dataset.preset && (info.route !== "general-webgpu" || info.visualPreset.name !== "cinematic" ||
+                !info.presentedRenders || !info.nativeDrawCalls)) throw Error("Cinematic frame not presented");
+            el.dataset.preset = info.visualPreset.name;
             el.dataset.resolution = String(active.getRenderScale());
             if (info.nativeDrawCalls) el.dataset.draws = String(info.nativeDrawCalls);
             if (info.idle) {
               el.dataset.idle = info.idle.reason;
               if (info.idle.reason === "converged-reuse") refine = 0;
             }
+          } else if (el.dataset.preset) {
+            for (const key of ["preset", "idle", "resolution", "draws"]) delete el.dataset[key];
           }
+          const name = active === fast ? "WebGL 2 · Fast" : studioLabel;
+          if (el.dataset.renderer !== name) el.dataset.renderer = badge.textContent = name;
+          choice.show(active !== fast);
           el.dataset.take = take.id;
           el.dataset.view = view;
           el.dataset.action = stamp;
@@ -1881,6 +1926,7 @@ export async function createStage(
       })
       .catch((e) => {
         if (driver !== active) return;
+        if (active === native && fast) { fallback(e); return; }
         badge.textContent = "3D frame failed · Reload to retry";
         console.error(e);
       })

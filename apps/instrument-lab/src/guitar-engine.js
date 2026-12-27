@@ -29,9 +29,20 @@ export function liveAssembly(a,name){
   const bank={wires:concert,concert,packed:cards(a,name,true)};
   return {wood:bank,gold:bank,player:{digits:a.player.digits,approach:a.player.approach}};
 }
+function commands(a,name){
+  return a.commands??gestures(a.player,name==="bridge",name==="gold"?a.gold.wires:a.wood.wires);
+}
+// The replay and the page worker use the same score and soundbox. Pack
+// the chosen room once, without cloning the other instruments, the drawing
+// geometry or the arrays of impulse responses across the worker boundary.
+export function replayAssembly(a,name){
+  const {wires}=name==="gold"?a.gold:a.wood;
+  const bank={wires,packed:cards(a,name)};
+  return {wood:bank,gold:bank,player:{samples:a.player.samples},commands:commands(a,name)};
+}
 export function cards(a, name, live=false) {
   const b = name === "gold" ? a.gold : a.wood;
-  if(live&&b.packed)return b.packed;
+  if(b.packed instanceof Float64Array)return b.packed;
   const n=b.wires.length;
   if(b.scale!==undefined&&b.scale!==fretScale)throw Error("Fret scale differs from the fitted neck");
   const width=(b.axial?3:2)*n;
@@ -221,7 +232,9 @@ export class Guitar {
     if(b.box_section_size()!==SECTION)throw Error("Wrong wire section size");
     this.section=new Float32Array(b.memory.buffer,b.box_section(128),SECTION);
     this.sample = this.cursor = 0;
-    this.events=live?[]:assembly.commands??gestures(assembly.player,name==="bridge",assembly[name==="gold"?"gold":"wood"].wires);
+    this.events=live?[]:commands(assembly,name);
+    if(!live&&assembly.commands&&this.events.some((e,i)=>i&&e[0]<this.events[i-1][0]))
+      throw Error("Guitar commands out of sample order");
   }
   save() {
     if (!this.b.box_checkpoint(false)) throw Error("Cannot save");
@@ -232,8 +245,14 @@ export class Guitar {
     this.state.set(values);
     if (!this.b.box_checkpoint(true)) throw Error("Invalid checkpoint");
     this.sample = sample;
-    this.cursor = this.events.findIndex(e=>e[0]>=sample);
-    if (this.cursor < 0) this.cursor = this.events.length;
+    // Seeking must retain every command on this sample, in motor order.
+    let lo=0,hi=this.events.length;
+    while(lo<hi){
+      const mid=Math.floor((lo+hi)/2);
+      if(this.events[mid][0]<sample)lo=mid+1;
+      else hi=mid;
+    }
+    this.cursor=lo;
   }
   solve(count, visit, capture) {
     const end = this.sample + count;

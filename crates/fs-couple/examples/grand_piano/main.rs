@@ -1268,7 +1268,12 @@ fn render_with_cavity(path: &str, scale: Vec<geometry::Course>, modes: &[linear:
             piano.radiation_energy_j(), piano.accounting.radiation_loss_j);
     }
     if piano.has_cavity() {
-        println!("Cavity storage {:.9} J; explicit air momentum loss {:.9} J, each included once in the combined balance.",
+        let kind = if cavity.is_some_and(cavity::Projected::has_lining) {
+            "cavity dissipation (air momentum + porous wall lining)"
+        } else {
+            "explicit air momentum loss"
+        };
+        println!("Cavity storage {:.9} J; {kind} {:.9} J, each included once in the combined balance.",
             piano.cavity_energy_j(), piano.accounting.cavity_loss_j);
     }
     if piano.damper_resolution().is_some() {
@@ -1732,7 +1737,7 @@ mod render_tests {
             linear_density_kg_m:0.02, tension_n:100.0, flexural_rigidity_nm2:0.0,
             bonded_section:None,
             strike_fraction:0.205, hammer_mass_kg:0.008, felt_thickness_m:0.008,
-            felt_area_m2:0.0001, duplex_length_m:0.0, detune_cents:0.0 };
+            felt_area_m2:0.0001, duplex_length_m:0.0, detune_cents:0.0, string_cents:None, string_rigidity:None };
         let board = [linear::BoardMode { frequency_hz:100.0, damping_ratio:0.0,
             bridge:[0.0;88], volume:0.1 }];
         let build = |selection: Option<&str>| {

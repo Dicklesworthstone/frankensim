@@ -679,6 +679,21 @@ pub struct GlottalFrame {
     pub shut: bool,
 }
 
+/// A one-mass fold retains at most 64 KiB of gap history per valve.
+pub const MAX_MUCOSAL_DELAY_SAMPLES: usize = 8192;
+
+fn mucosal_delay_samples(thickness_m: f64, rate: u32) -> Result<usize, GlottisError> {
+    // The surface wave travels at the declared 1 m/s estimate. Never shorten
+    // its propagation time to fit memory.
+    let samples = (thickness_m * f64::from(rate)).round();
+    if !samples.is_finite() || samples > MAX_MUCOSAL_DELAY_SAMPLES as f64 {
+        return Err(GlottisError::Invalid {
+            what: "mucosal delay exceeds the retained-history budget",
+        });
+    }
+    Ok((samples as usize).max(1))
+}
+
 enum Valve {
     OneDof { phs: PortHamiltonian, x: Vec<f64> },
     TwoMass { phs: PortHamiltonian, x: Vec<f64> },
@@ -907,36 +922,7 @@ fn two_mass_phs(card: &FoldCard, shut: [bool; 2]) -> Result<PortHamiltonian, Glo
     );
     let c1 = 2.0 * card.zeta(0, shut[0]) * det::sqrt(k1 * m1);
     let c2 = 2.0 * card.zeta(1, shut[1]) * det::sqrt(k2 * m2);
-    #[rustfmt::skip]
-    let q = vec![
-        k1 + kc, 0.0,      -kc,     0.0,
-        0.0,     1.0 / m1, 0.0,     0.0,
-        -kc,     0.0,      k2 + kc, 0.0,
-        0.0,     0.0,      0.0,     1.0 / m2,
-    ];
-    let storage = Box::new(fs_phs::QuadraticStorage::new(q, 4)?);
-    #[rustfmt::skip]
-    let j = vec![
-        0.0, 1.0, 0.0, 0.0,
-       -1.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, 1.0,
-        0.0, 0.0,-1.0, 0.0,
-    ];
-    #[rustfmt::skip]
-    let r = vec![
-        0.0, 0.0, 0.0, 0.0,
-        0.0, c1,  0.0, 0.0,
-        0.0, 0.0, 0.0, 0.0,
-        0.0, 0.0, 0.0, c2,
-    ];
-    #[rustfmt::skip]
-    let g = vec![
-        0.0, 0.0,
-        1.0, 0.0,
-        0.0, 0.0,
-        0.0, 1.0,
-    ];
-    PortHamiltonian::new(4, 2, j, r, g, storage).map_err(GlottisError::Phs)
+    fs_phs::coupled_mass_spring_damper(m1, k1, c1, m2, k2, c2, kc).map_err(GlottisError::Phs)
 }
 
 /// Build Story and Titze's three-mass pHS, the quadratic part of eq 1-5 with eq 7-8's dampers: state `[q_l, p_l, q_u,
@@ -1775,6 +1761,16 @@ impl GlottalIsland {
         gas: &GasState,
         sample_rate_hz: u32,
     ) -> Result<Self, GlottisError> {
+        if sample_rate_hz == 0 {
+            return Err(GlottisError::Invalid {
+                what: "sample rate must be positive",
+            });
+        }
+        let mucosal_delay = if two_mass {
+            0 // The vertical phase difference is part of the mechanical state.
+        } else {
+            mucosal_delay_samples(card.thickness_m, sample_rate_hz)?
+        };
         let TensionedFold {
             phs,
             linear,
@@ -1797,7 +1793,6 @@ impl GlottalIsland {
                 x: vec![0.0; 2],
             }
         };
-        let mucosal_delay = ((card.thickness_m / 1.0) * f64::from(sample_rate_hz)).round() as usize;
         Ok(Self {
             valve,
             linear,
@@ -1816,10 +1811,7 @@ impl GlottalIsland {
             obstacle,
             p_minus: 0.0,
             p_plus_prev: 0.0,
-            gap_history: std::collections::VecDeque::from(vec![
-                card.rest_gap_m;
-                mucosal_delay.max(1)
-            ]),
+            gap_history: std::collections::VecDeque::from(vec![card.rest_gap_m; mucosal_delay]),
             tension: 1.0,
             tension_work_j: 0.0,
             strips: None,
@@ -2580,6 +2572,11 @@ impl GlottalIsland {
     /// # Errors
     /// As [`Self::step`].
     pub fn step_port(&mut self, port: UpstreamPort) -> Result<GlottalFrame, GlottisError> {
+        if !port.open_circuit_pa.is_finite() || !port.impedance.is_finite() {
+            return Err(GlottisError::Invalid {
+                what: "upstream pressure and impedance must be finite",
+            });
+        }
         if let Some(area) = self.orifice_area_m2 {
             return self.step_orifice(port, area);
         }
@@ -2588,11 +2585,7 @@ impl GlottalIsland {
         // surface-wave mechanism); the two-mass island's vertical
         // phase difference plays that role structurally.
         let flow_gap = match &self.valve {
-            Valve::OneDof { .. } => {
-                let delayed = self.gap_history.pop_front().unwrap_or(gap);
-                self.gap_history.push_back(gap);
-                delayed
-            }
+            Valve::OneDof { .. } => self.gap_history.front().copied().unwrap_or(gap),
             Valve::TwoMass { .. } | Valve::BodyCover { .. } => gap,
         };
         // IMPLICIT junction solve (the brass-loop lesson, executed here
@@ -2658,33 +2651,43 @@ impl GlottalIsland {
         // The pressure under the folds at the solved flow: the ideal port's own pressure, bit for bit.
         let p_sub_pa = port.pressure_pa(flow);
         let dp_dt = (momentum - self.momentum_pa_s) / self.dt;
-        self.momentum_pa_s = momentum;
         let p_supra = 2.0 * self.p_minus + self.zc_flow * flow;
         let dp = p_sub_pa - p_supra;
         let face = self.card.fold_length_m * self.card.thickness_m;
-        let (record, passes) = if let Valve::OneDof { phs, x } = &mut self.valve {
+        let (record, passes) = if let Valve::OneDof { phs, x } = &self.valve {
             // Pressure force + collision on the single coordinate.
             let h = self.card.rest_gap_m + x[0];
             let f_col = slit_contact_force(&self.obstacle, h)?;
             let f = face * dp + f_col;
             let rec = fs_phs::linear_exact::step_render(phs, &self.linear, x, &[f], self.dt)?;
-            x.clone_from(&rec.x);
             (rec, 1)
         } else if matches!(self.valve, Valve::BodyCover { .. }) {
             self.body_cover_step(p_sub_pa, p_supra)?
         } else {
             self.two_mass_fold_step(channel, p_sub_pa, flow, momentum, dp_dt)?
         };
-        self.force_passes = (
-            self.force_passes.0.max(passes),
-            self.force_passes.1 + u64::from(passes),
-        );
         // Scatter into the tract: p+ = p_supra - p-, pushed THIS step
         // (a stale one-sample push added junction phase slip).
         let p_plus = p_supra - self.p_minus;
         self.p_minus = self.line.push(p_plus).map_err(|_| GlottisError::Invalid {
             what: "tract line left the finite set",
         })?;
+        // Publish the fold, delay and channel state only once the line has
+        // accepted this sample. A failed crossfade retains ShapeLine's own
+        // poison semantics.
+        match &mut self.valve {
+            Valve::OneDof { x, .. } => {
+                x.clone_from(&record.x);
+                let _ = self.gap_history.pop_front();
+                self.gap_history.push_back(gap);
+            }
+            Valve::TwoMass { x, .. } | Valve::BodyCover { x, .. } => x.clone_from(&record.x),
+        }
+        self.momentum_pa_s = momentum;
+        self.force_passes = (
+            self.force_passes.0.max(passes),
+            self.force_passes.1 + u64::from(passes),
+        );
         self.p_plus_prev = p_plus;
         let fold_energy_j = record.delta_h; // per-step ledger delta
         let gap_m = self.gap_m();
@@ -2808,9 +2811,6 @@ impl GlottalIsland {
         let mut record = step(&*self, &[base[0] + f[0], base[1] + f[1]])?;
         record.delta_h +=
             fold_spring_energy(&springs, &record.x) - fold_spring_energy(&springs, &x0);
-        if let Valve::TwoMass { x, .. } = &mut self.valve {
-            x.clone_from(&record.x);
-        }
         Ok((record, passes))
     }
 
@@ -2872,9 +2872,6 @@ impl GlottalIsland {
             strips.fold_spring_energy(&springs, &record.x) - strips.fold_spring_energy(&springs, &x0);
         record.dissipated += closed[0] * (end[0] - q0[0]) * (record.x[0] - q0[0]) / dt
             + closed[1] * (end[1] - q0[1]) * (record.x[2] - q0[1]) / dt;
-        if let Valve::TwoMass { x, .. } = &mut self.valve {
-            x.clone_from(&record.x);
-        }
         Ok((record, passes))
     }
 
@@ -2962,9 +2959,6 @@ impl GlottalIsland {
         let mut record = step(&*self, &[base[0] + f[0], base[1] + f[1], f[2]])?;
         record.delta_h += body_cover_spring_energy(&springs, body_k, &record.x)
             - body_cover_spring_energy(&springs, body_k, &x0);
-        if let Valve::BodyCover { x, .. } = &mut self.valve {
-            x.clone_from(&record.x);
-        }
         Ok((record, passes))
     }
 }
@@ -3405,6 +3399,59 @@ mod glottis_tests {
             })
         ));
         println!("{{\"suite\":\"fs-couple\",\"case\":\"gl-005-refusals\",\"verdict\":\"pass\"}}");
+    }
+
+    #[test]
+    fn gl_032_mucosal_history_is_bounded_before_allocation() {
+        let cap = MAX_MUCOSAL_DELAY_SAMPLES;
+        assert_eq!(mucosal_delay_samples(cap as f64 / f64::from(RATE), RATE).unwrap(), cap);
+        assert!(mucosal_delay_samples((cap + 1) as f64 / f64::from(RATE), RATE).is_err());
+        let mut card = FoldCard::two_mass_standard();
+        card.thickness_m = 1e20;
+        let line = DelayedFilter::from_impulse_response(1.0 / f64::from(RATE), vec![0.0; 4]).unwrap();
+        assert!(matches!(
+            GlottalIsland::new_with_tract_line(card, false, line, 0.01, &air(), RATE),
+            Err(GlottisError::Invalid {
+                what: "mucosal delay exceeds the retained-history budget"
+            })
+        ));
+    }
+
+    #[test]
+    fn gl_033_rejected_samples_preserve_fold_and_channel_state() {
+        let snapshot = |isl: &GlottalIsland| {
+            let x = match &isl.valve {
+                Valve::OneDof { x, .. } | Valve::TwoMass { x, .. } | Valve::BodyCover { x, .. } => x,
+            };
+            let ShapeLine::Fixed(line) = &isl.line else { unreachable!() };
+            (
+                x.clone(), isl.gap_history.clone(), line.history(), line.incoming(),
+                isl.momentum_pa_s, isl.force_passes, isl.p_minus, isl.p_plus_prev, isl.tension_work_j,
+            )
+        };
+        for two_mass in [false, true] {
+            // The first coefficient is finite but a real outgoing pressure
+            // overflows it. This refusal occurs after the candidate fold solve.
+            let line = DelayedFilter::from_impulse_response(
+                1.0 / f64::from(RATE), vec![f64::MAX, 0.0, 0.0, 0.0],
+            ).unwrap();
+            let mut isl = GlottalIsland::new_with_tract_line(
+                FoldCard::two_mass_standard(), two_mass, line, 0.01, &air(), RATE,
+            ).unwrap();
+            if let Some(first) = isl.gap_history.front_mut() {
+                *first *= 0.8;
+            }
+            let before = snapshot(&isl);
+            for pressure in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+                assert!(isl.step(pressure).is_err());
+                assert_eq!(snapshot(&isl), before);
+            }
+            assert!(matches!(
+                isl.step(1200.0),
+                Err(GlottisError::Invalid { what: "tract line left the finite set" })
+            ));
+            assert_eq!(snapshot(&isl), before);
+        }
     }
 
     /// The viscous resistance is the cited Poiseuille sum, section by section

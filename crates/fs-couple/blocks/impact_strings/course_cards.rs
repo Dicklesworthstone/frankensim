@@ -12,8 +12,8 @@
 //! and precision rather than quietly forcing equal temperament. A4 is near 441 Hz.
 //! A0/Bb0/B0 and C8 are absent in Appendix A: the four extensions below are
 //! explicit estimates. A0's 2.01 m length is from Steinway's Model D specifications.
-//! Unison counts, duplex lengths, patch areas/thicknesses and relaxation spectrum
-//! remain estimated. Do not relabel these as measured felt coupons.
+//! Strings per key are the published count (`strings_per_key`). Duplex lengths,
+//! patch areas/thicknesses and relaxation spectrum remain estimated. Do not relabel these as measured felt coupons.
 use super::geometry::Course;
 use fs_material::{WoolFelt, visco::GeneralizedMaxwell};
 use fs_math::det;
@@ -218,6 +218,18 @@ fn hammer_material_with_allocation(c: &Course, per_string: bool)
     Ok((law, prony))
 }
 
+/// Strings struck by one key of the nine-foot grand: 8 single (A0-E1), 5 double
+/// (F1-A1) and 75 triple, 243 in all; the wound notes B-flat 1 to E2 are triples.
+/// Total: J. Barron, "Piano: The Making of a Steinway Concert Grand" (2006).
+/// The triple at C2: Chabassier, Chaigne & Joly, INRIA RR-8181 (2012), Fig. 11.
+fn strings_per_key(midi: u8) -> usize {
+    match midi {
+        ..=28 => 1,
+        29..=33 => 2,
+        _ => 3,
+    }
+}
+
 pub fn courses() -> Result<Vec<Course>, String> {
     let card = piano_preset();
     let e_pa = card.scalar("wire_young_modulus_pa");
@@ -262,14 +274,14 @@ pub fn courses() -> Result<Vec<Course>, String> {
         let d = 0.001 * d_mm;
         let fraction = f64::from(midi - 21) / 87.0;
         let c = Course {
-            midi, unison: if midi < 31 { 1 } else if midi <= 40 { 2 } else { 3 },
+            midi, unison: strings_per_key(midi),
             length_m: length, linear_density_kg_m: rho * PI * d * d / 4.0,
             tension_n: tension, flexural_rigidity_nm2: e_pa * PI * d.powi(4) / 64.0,
             bonded_section: None,
             strike_fraction: strike / length, hammer_mass_kg: hammer_parameters(midi)?.0,
             felt_thickness_m: felt_a0 - felt_span * fraction, felt_area_m2: felt_area,
             duplex_length_m: if midi <= 40 { 0.0 } else { length / duplex_div },
-            detune_cents,
+            detune_cents, string_cents: None, string_rigidity: None,
         };
         c.validate()?;
         result.push(c);
@@ -295,6 +307,17 @@ mod tests {
         assert_eq!(string_damping_rt0425(21).unwrap().0, 0.0);
         assert!(string_damping_rt0425(20).is_err());
         assert!(string_damping_rt0425(109).is_err());
+    }
+    #[test]
+    fn the_nine_foot_grand_carries_its_published_243_strings() {
+        let s = courses().unwrap();
+        assert_eq!(s.iter().map(|c| c.unison).sum::<usize>(), 243);
+        for (count, keys) in [(1, 21..=28), (2, 29..=33), (3, 34..=108)] {
+            assert!(s.iter().filter(|c| keys.contains(&c.midi)).all(|c| c.unison == count));
+        }
+        // Not an input: the frame's total load, published as about 20 tonnes.
+        let tonnes = s.iter().map(|c| c.tension_n * c.unison as f64).sum::<f64>() / 9806.65;
+        assert!((18.0..=21.0).contains(&tonnes), "{tonnes} t");
     }
     #[test]
     fn published_scale_break_and_tensions_are_not_smoothed_or_retuned() {

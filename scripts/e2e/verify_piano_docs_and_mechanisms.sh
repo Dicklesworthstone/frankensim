@@ -88,7 +88,7 @@ fi
 # 2. Verify fs-kinematics & fs-machine Component v1 conformance + lowering + docs lockstep.
 run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-system --features slices,machine-slices --test kinematics_machine_components
 run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-system --lib --features slices,machine-slices machine_slices_lowering_registers_four_bar_cam_and_monitor
-run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices,machine-slices assembly_reference_generated_tables_match_live_registry
+run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices,machine-slices,solid-slices assembly_reference_generated_tables_match_live_registry
 
 # 2b. Live frankensim run E2E on involute_gear_pair.fsim and planar_four_bar_linkage.fsim
 #     (exercising PlanarFourBarTransmission + RotatingMachineMonitor + bit-exact replay).

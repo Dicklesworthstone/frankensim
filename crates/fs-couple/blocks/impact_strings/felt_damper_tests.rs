@@ -17,6 +17,7 @@ fn course() -> Course {
         felt_area_m2: 0.0001,
         duplex_length_m: 0.,
         detune_cents: 0.,
+        string_cents: None, string_rigidity: None,
     }
 }
 

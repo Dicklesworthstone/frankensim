@@ -319,11 +319,11 @@ impl Bank {
             for polarization in 0..planes {
             let group_start = strings.len();
             for member in 0..c.unison {
-                let cents = (member as f64 - 0.5*(c.unison-1) as f64)*c.detune_cents;
-                let tension = c.tension_at_cents(cents)?;
+                let own = c.string(member)?;
+                let tension = own.tension_n;
                 for duplex in [false, true] {
                     if duplex && c.duplex_length_m == 0.0 { continue; }
-                    let card = if duplex { Course { length_m: c.duplex_length_m, ..*c } } else { *c };
+                    let card = if duplex { Course { length_m: c.duplex_length_m, ..own } } else { own };
                     let retention = card.partial_retention(tension, band_hz, max_modes)?;
                     capped_string_segments += usize::from(retention.capped);
                     let start = modes.len();

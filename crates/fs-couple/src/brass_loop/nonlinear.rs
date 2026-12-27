@@ -308,19 +308,30 @@ impl NonlinearLip {
     ///
     /// # Errors
     /// A bore without a flaring bell, a shell the owner refuses, or a driver the bore refuses.
-    pub fn with_bell_shell(mut self, duct: &Duct, record: BellShellRecord) -> Result<Self, String> {
-        let faces = self.bore.solver().mesh().positions().to_vec();
-        let wall = ModalBellWall::from_duct(
+    pub fn with_bell_shell(self, duct: &Duct, record: BellShellRecord) -> Result<Self, String> {
+        self.bind_bell_shell(
             duct,
-            &faces,
             record,
             ShellMaterial {
                 density_kg_m3: BRASS_DENSITY_KG_M3,
                 young_pa: BRASS_YOUNG_PA,
                 poisson: BRASS_POISSON_RATIO,
             },
-            self.clock.gas_step_s(),
-        )?;
+        )
+    }
+
+    /// Bind a homogeneous shell using the record and material returned by [`BellShellRecord::from_card`].
+    ///
+    /// # Errors
+    /// As for [`Self::with_bell_shell`], including a section refused by the shell owner.
+    pub fn bind_bell_shell(
+        mut self,
+        duct: &Duct,
+        record: BellShellRecord,
+        material: ShellMaterial,
+    ) -> Result<Self, String> {
+        let faces = self.bore.solver().mesh().positions().to_vec();
+        let wall = ModalBellWall::from_duct(duct, &faces, record, material, self.clock.gas_step_s())?;
         let frequencies = wall.frequencies_hz();
         self.bell_shell = Some(BellShellInfo {
             record,

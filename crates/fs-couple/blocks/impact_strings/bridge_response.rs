@@ -99,8 +99,7 @@ impl BridgeResponse {
             if port.modes.start!=next_mode || port.modes.end>bank.modes.len() {
                 return Err("harmonic string mode order disagrees with bank".into());
             }
-            let cents=(port.member as f64-0.5*(course.unison-1) as f64)*course.detune_cents;
-            let tension=course.tension_at_cents(cents)?;
+            let tension=course.string(port.member)?.tension_n;
             let length=if port.duplex {course.duplex_length_m}else{course.length_m};
             for i in 0..r {for j in 0..r {
                 endpoint_k[i*r+j]+=tension/length*port.bridge[i]*port.bridge[j];

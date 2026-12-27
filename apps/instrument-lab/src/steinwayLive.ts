@@ -4,10 +4,9 @@ import {LivePianoClient,midiVelocityToMS,type PianoSnapshot,type PianoArticulati
 import type {PianoInput} from "./steinwayMidi";
 import {output} from "./steinwayAudio";
 import concertScale from "../engine-piano/data/model-d-concert.csv?raw";
-import {black} from "./steinwayAction";
 import {bars,byId,metrics,strokePlot,write} from "./steinwayPlots";
-import {chooseDigit,touchPosture} from "./steinwayAnatomy";
-import {clamp,course,keyName,RATE,type Frame,type Model} from "./steinwayTrace";
+import {chooseDigit,touchPosture} from "./steinwayContacts";
+import {black,clamp,course,keyName,RATE,type Frame,type Model} from "./steinwayTrace";
 
 declare const __STEINWAY_LIVE__:string;
 declare const __STEINWAY_BOARD__:boolean;

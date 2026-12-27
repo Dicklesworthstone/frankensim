@@ -25,6 +25,8 @@ pub mod cylinder;
 pub mod meridian;
 /// Passive pressure/velocity exchange around an existing mechanical step.
 pub mod exchange;
+/// Passive rigid-backed porous wall lining on cavity pressure modes.
+pub mod lining;
 /// Passive inertial openings coupled to the same distributed pressure field.
 pub mod neck;
 /// Prepared linear bodies, simultaneous contact and distributed air.
@@ -53,6 +55,8 @@ pub struct CavityCoupling {
     maximum_modes: usize,
     medium: crate::vibroacoustic::AcousticMedium,
     necks: Vec<neck::CompiledNeck>,
+    // Optional passive porous lining on rigid cavity walls (time-domain exchange).
+    lining: Option<lining::CavityWallLining>,
     // A constitutive owner now needs accepted memory to observe pressure.
     external_compression_memory: bool,
 }
@@ -119,7 +123,32 @@ impl CavityCoupling {
         Ok(Self { structural, omegas:cavity.omegas.clone(), damping:damping_per_s.to_vec(),
             springs, dynamic, total, maximum_modes,
             medium: crate::vibroacoustic::AcousticMedium {rho0:cavity.rho0,c0:cavity.c0},
-            necks:Vec::new(), external_compression_memory:false })
+            necks:Vec::new(), lining:None, external_compression_memory:false })
+    }
+
+    /// Attach a passive rigid-backed porous wall lining on this cavity basis.
+    ///
+    /// Consumed by [`Self::prepare_exchange`]; replaces no explicit momentum
+    /// drag and refuses stacking a second lining or attaching to an unsupported
+    /// basis size.
+    pub fn attach_wall_lining(mut self, lining: lining::CavityWallLining) -> Result<Self, ImpactError> {
+        if self.lining.is_some()
+            || self.external_compression_memory
+            || !self.necks.is_empty()
+            || lining.cavity_modes() != self.cavity_modes()
+        {
+            return Err(invalid(
+                "cavity wall lining requires one unlined neck-free basis of matching mode count",
+            ));
+        }
+        self.lining = Some(lining);
+        Ok(self)
+    }
+
+    /// Attached porous wall lining, if any.
+    #[must_use]
+    pub fn wall_lining(&self) -> Option<&lining::CavityWallLining> {
+        self.lining.as_ref()
     }
 
     /// Original solid/striker coordinates; these keep their original addresses.
@@ -188,6 +217,9 @@ impl CavityCoupling {
         -> Result<(Vec<ImpactBody>, Vec<Obstacle>, Vec<FeltPad>), ImpactError>
     {
         if gate.is_requested() { return Err(ImpactError::Cancelled); }
+        if self.lining.is_some() {
+            return Err(invalid("cavity wall lining requires prepare_exchange, not ImpactSystem::build"));
+        }
         let count = bodies.iter().try_fold(0usize, |n,b| n.checked_add(b.potential.count()));
         if count != Some(self.structural) || contacts.len() > 32 || pads.len() > 16
             || !dt_s.is_finite() || dt_s <= 0.0

@@ -25,7 +25,7 @@ use crate::modal_acoustic_time::{
 };
 use crate::render::schedule::force::coupled::{
     CoupledModalSystem, ModalColumnConnection, ModalCouplingConfig,
-    ModalCouplingError,
+    ModalCouplingError, PreparedModalBudget,
     contact::{ContactModalSystem, ModalContactConfig},
     contact::multiple::{MultiContactConfig, MultiContactModalSystem, MAX_NORMAL_CONTACTS},
 };
@@ -155,6 +155,58 @@ impl LinearImpactSystem {
         bodies: Vec<ImpactBody>, contacts: Vec<Obstacle>, volumes: Vec<VolumeConnection>,
         dampers: Vec<ViscousDamper>, config: LinearImpactConfig, gate: &CancelGate,
     ) -> Result<Self, ImpactError> {
+        Self::build(bodies, contacts, volumes, dampers, config, None, false, gate)
+    }
+
+    /// Compile the same linear impact description into the prepared exact-ZOH
+    /// modal-bank fast mode (`PreparedModalBudget` + row-ordered upper-triangle
+    /// loss Gramians, with optional safeguarded-secant contact probing).
+    ///
+    /// This is a declared fast mode: it replaces per-step held-input matrix
+    /// exponentials and `HeatCache` key scans with a single pre-prepared
+    /// input-independent transition matrix (`RowBlocks` + `StateSums` reuse)
+    /// and upper-triangle blocked loss Gramians (`with_sums_by_rows`). Every
+    /// physical coordinate, damping rate, contact law and energy-balance gate
+    /// remains unchanged; floating-point rounding differs from `Ordinary` in
+    /// the last bits (~1e-13 relative).
+    ///
+    /// # Errors
+    /// Same admission errors as [`Self::new_with_dampers`], plus
+    /// `PreparedModalBudget` byte/work/mode refusals.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_prepared(
+        bodies: Vec<ImpactBody>,
+        contacts: Vec<Obstacle>,
+        volumes: Vec<VolumeConnection>,
+        dampers: Vec<ViscousDamper>,
+        config: LinearImpactConfig,
+        budget: PreparedModalBudget,
+        fast_contact_probe: bool,
+        gate: &CancelGate,
+    ) -> Result<Self, ImpactError> {
+        Self::build(
+            bodies,
+            contacts,
+            volumes,
+            dampers,
+            config,
+            Some(budget),
+            fast_contact_probe,
+            gate,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        bodies: Vec<ImpactBody>,
+        contacts: Vec<Obstacle>,
+        volumes: Vec<VolumeConnection>,
+        dampers: Vec<ViscousDamper>,
+        config: LinearImpactConfig,
+        prepared_budget: Option<PreparedModalBudget>,
+        fast_contact_probe: bool,
+        gate: &CancelGate,
+    ) -> Result<Self, ImpactError> {
         if gate.is_requested() { return Err(ImpactError::Cancelled); }
         let counts: Vec<_> = bodies.iter().map(|b| b.potential.count()).collect();
         let count = counts.iter().try_fold(0usize, |n, &m| n.checked_add(m))
@@ -226,7 +278,15 @@ impl LinearImpactSystem {
             links.push(ModalColumnConnection { column: damper.weights, stiffness_n_m: 0.0,
                 damping_n_s_m: damper.damping_n_s_m, rest_extension_m: 0.0 });
         }
-        let network = CoupledModalSystem::new_with_columns(models, links, config.coupling, gate).map_err(owner)?;
+        let network = match prepared_budget {
+            Some(budget) => CoupledModalSystem::new_with_columns_prepared(
+                models, links, config.coupling, budget, gate,
+            )
+            .and_then(CoupledModalSystem::with_sums_by_rows)
+            .map_err(owner)?,
+            None => CoupledModalSystem::new_with_columns(models, links, config.coupling, gate)
+                .map_err(owner)?,
+        };
         let mut points = Vec::with_capacity(point_count);
         for ob in contacts {
             // Re-admit raw-parts escape values before reading individual rows.
@@ -250,7 +310,11 @@ impl LinearImpactSystem {
             0 => Prepared::Bilateral(network),
             1 => {
                 let (column, law, limits) = points.remove(0);
-                Prepared::Single(ContactModalSystem::new_with_column(network, column, law, limits, gate).map_err(owner)?)
+                let mut single = ContactModalSystem::new_with_column(network, column, law, limits, gate).map_err(owner)?;
+                if fast_contact_probe {
+                    single.set_fast_probe(true);
+                }
+                Prepared::Single(single)
             }
             _ => Prepared::Multiple(MultiContactModalSystem::new_with_columns(network, points, config.multiple, gate).map_err(owner)?),
         };

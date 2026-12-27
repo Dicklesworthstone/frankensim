@@ -1,7 +1,7 @@
 import "./style.css";
-import { stage, colours,stopIds,soundingRanks } from "./stage";
+import type {stage} from "./stage";
 import { performanceData, listen, compare, compareWall, opening, wind, keyPipe, type Take } from "./take";
-import {bankOf,liveFrame,names,pitch,stops,type Lens} from "./study";
+import {bankOf,colours,liveFrame,names,pitch,soundingRanks,stopIds,stops,type Lens} from "./controls";
 import {waterfall} from "./spectrum";
 import {readings} from "./readings";
 import {phrase} from "./phrase";
@@ -312,7 +312,8 @@ let loading:AbortController|undefined;
 const loadingTake=()=>!data || loading!==undefined;
 let rendering:Promise<void>|undefined;
 function prepare(t:Take) {
-  rendering??=stage(el("organ") as HTMLCanvasElement,t,el("gpu"),i=>{if(lens==="organ"||lens==="wind")pin(i);},hearStop,wake)
+  rendering??=import("./stage").then(({stage})=>
+    stage(el("organ") as HTMLCanvasElement,t,el("gpu"),i=>{if(lens==="organ"||lens==="wind")pin(i);},hearStop,wake))
     .then(s=>{scene=s;wake();})
     .catch(e=>{
       console.error(e);

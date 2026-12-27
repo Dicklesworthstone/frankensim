@@ -823,8 +823,7 @@ impl StringMaterials {
             let capacity = &self.capacities[&course.midi];
             let mut tension = 0.0_f64;
             for member in 0..course.unison {
-                let cents = (member as f64 - 0.5 * (course.unison - 1) as f64) * course.detune_cents;
-                tension = tension.max(course.tension_at_cents(cents)?);
+                tension = tension.max(course.string(member)?.tension_n);
             }
             let layer = capacity.governing_layer();
             let fail = |e: MaterialStatePointError| format!("string material key {}: {e}", course.midi);

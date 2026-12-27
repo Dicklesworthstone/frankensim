@@ -28,7 +28,7 @@ fn point_dampers_converge_quadratically_to_the_shared_board_exponential() {
         tension_n:100.0,flexural_rigidity_nm2:0.0,strike_fraction:0.12,
         bonded_section:None,
         hammer_mass_kg:0.008,felt_thickness_m:0.008,felt_area_m2:0.0001,
-        duplex_length_m:0.0,detune_cents:0.0 };
+        duplex_length_m:0.0,detune_cents:0.0,string_cents:None,string_rigidity:None };
     let mut p=Instrument::new(vec![c,Course{midi:64,..c}],&[BoardMode {
         frequency_hz:100.0,damping_ratio:0.0,bridge:[12.0;88],volume:0.1,
     }],48_000,1,1,false).unwrap();

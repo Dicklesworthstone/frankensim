@@ -535,6 +535,15 @@ html[data-material="gold"] #material select {
   color: var(--gold);
   background: #192025;
 }
+#renderer.recital-choice {
+  top: 7px;
+  left: 13px;
+  padding: 3px 7px;
+  border-radius: 4px;
+  font-size: 10px;
+  background: #0b171bd9;
+  color: #eeefec;
+}
 #reading {
   left: 13px;
   top: 35px;
@@ -1163,6 +1172,14 @@ h2 {
     left: 9px;
     top: 7px;
   }
+  #renderer.recital-choice {
+    top: 4px;
+    left: 7px;
+    font-size: 9px;
+  }
+  #renderer.recital-choice + #reading {
+    top: 30px;
+  }
   #reading {
     font-size: 9px;
     top: 21px;
@@ -1624,7 +1641,7 @@ body[data-concert] .heading::after {
 #inspect.macro #microhint {
   pointer-events: none;
 }
-#stage:has(.macro:not([hidden])) #model {
+#stage:has(.macro:not([hidden])) :is(#model, .recital-film) {
   height: calc(100% - 145px);
   top: 52px;
 }
@@ -1636,7 +1653,7 @@ body[data-concert] .heading::after {
   padding: 3px 5px;
 }
 @media (max-width: 625px) {
-  #stage:has(.macro:not([hidden])) #model {
+  #stage:has(.macro:not([hidden])) :is(#model, .recital-film) {
     height: calc(100% - 130px);
     top: 48px;
   }

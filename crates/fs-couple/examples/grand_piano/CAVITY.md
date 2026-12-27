@@ -53,6 +53,25 @@ mode. The uniform mode has no momentum coordinate and receives no drag. This
 is a causal acoustic loss selection, not hysteretic loss inferred from a wall
 material or a reverberation-time measurement.
 
+An optional `lining,<card>,<thickness_m>,<walls>` row attaches a passive
+rigid-backed JCA(L) porous wall lining (`fs_material::porous::PorousFluidLaw`
+and `PorousDiffusive`) to the named rigid case faces (`all`, or `+`-separated
+subset of `bottom`, `west`, `east`, `south`, `north`; never the moving
+soundboard `top`). Available sourced cards:
+- `pinta-fleece-foam02`: FOAM 02 Pinta Plano Polar (Zenodo 18242697, CC-BY-4.0;
+  polyester-fleece felt-class nonwoven, disclosed as felt-class rather than
+  wool piano felt),
+- `melamine-uf-nguyen2024`: Nguyen et al. 2024 UF melamine foam (CC-BY-4.0),
+- `basotect-foam02`: FOAM 02 Basotect melamine (Zenodo 18242697, CC-BY-4.0).
+
+The lining is realized in the time-domain cavity exchange as staggered 1-D
+rigid-backed `PorousDiffusive` slabs over the exact analytical rectangular
+wall Gram matrix. The implicit midpoint update accounts for reversible storage
+in the slab and nonnegative dissipation. The cavity remains sealed at DC. The lining applies to
+time-domain playback renders (`grand_piano` and `piano_exterior render`);
+force-driven harmonic `admittance` refuses lined cards rather than ignoring
+the wall law.
+
 Missing files, duplicate or invalid rows, unsupported geometry and exceeded
 work/rate budgets fail before rendering. A rejected card cannot select an
 uncoupled fallback.
@@ -68,7 +87,31 @@ cargo run --release -p fs-couple --example grand_piano -- \
   --note 69 --velocity 1 --duration 2
 ```
 
-The same option is accepted by `piano_exterior render` and
+`--note` selects a key for the demonstration, which strikes it at 0, 1 and
+2 seconds if the render lasts that long. To compare the decay of **one**
+strike, use `--performance strike.csv` in place of `--note` and `--velocity`.
+For an A3 held down from the first sample, put these two lines in `strike.csv`.
+
+```csv
+sample,event,key,value
+0,note_on,57,2
+```
+
+For a lining comparison, start with two copies of the same enclosure card
+that fits the board. Set `damping-ratio,0` in both to isolate the wall loss.
+Append this line to the second card only.
+
+```text
+lining,pinta-fleece-foam02,0.05,all
+```
+
+Run the same executable twice with distinct output names, the same receiver
+and `--duration 3.1 --wav-format float32`. Check equal input work, then compare
+cavity dissipation and the pressure waveforms at a common gain. A change in
+the energy stored in the cavity alone cannot tell you how much the lining
+absorbed. The lining stores and returns energy as well as dissipating it.
+
+The `--cavity` option is also accepted by `piano_exterior render` and
 `piano_exterior render-loaded`, after their usual positional arguments. The
 first computes exterior pressure from cavity-loaded motion. The second also
 retains the existing passive exterior radiation reaction. Mono and stereo

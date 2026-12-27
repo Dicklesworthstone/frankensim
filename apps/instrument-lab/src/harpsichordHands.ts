@@ -1,9 +1,5 @@
-import { Group, Mesh, Vector3 } from "three";
-import { armPose } from "./anatomy/arm.js";
-import { makeHandView } from "./anatomy/hand.js";
-import { armLayout, carriage, jointPose, manualKeys, type ContactGrip } from "./anatomy/manual.js";
+import type { ContactGrip } from "./anatomy/manual.js";
 import type { Take, Probes } from "./harpsichord";
-import type { Layout } from "./harpsichordStage";
 
 export type HandMode = "hands" | "tendons" | "bare";
 type Live = {
@@ -143,59 +139,4 @@ export function liveHands(live: Live | undefined, mode: HandMode): Playing | und
     }
   }
   return state;
-}
-
-export function player(root: Group, layout: Layout) {
-  const centre = 500 * 61 * layout.card.pitch_m;
-  const keys = manualKeys(36, 56, 42.5, 2 * centre - 85, 9.82);
-  const natural = keys.filter(key => !key.sharp);
-  const rise = new Group();
-  rise.position.set(0, -.04332, .257);
-  rise.rotation.x = -Math.PI / 2;
-  rise.scale.setScalar(.001);
-  root.add(rise);
-  let draw: ReturnType<typeof makeHandView> | undefined;
-  const vector = (a: number[]) => new Vector3(a[0], a[1], a[2]);
-  return (frame?: Playing) => {
-    rise.visible = !!frame && frame.mode !== "bare";
-    if (!frame || !rise.visible) return;
-    if (!draw) {
-      draw = makeHandView(rise);
-      // The fade at the sleeve cuff has no solid shadow silhouette.
-      // Keep the fingers and tendons as full Cinematic casters.
-      rise.traverse(part => {
-        if (part instanceof Mesh && part.material.transparent) part.castShadow = false;
-      });
-    }
-    const { time, angles, fingers, palms } = frame;
-    // Plane through the individual balance pin, in the coordinate
-    // system of the shared hand. Raised slips start 56 mm from the nose.
-    const width = 2*centre-85, pitch = width/natural.length;
-    const support = (x: number, y: number) => {
-      if (x < 42.5 || x >= 42.5 + width || y < 0 || y > 135) return -100;
-      const key = natural[Math.floor((x-42.5)/pitch)]!;
-      let i = key.key - 36;
-      if (y >= 56 && y < 132) {
-        const near = i + (x < key.x ? -1 : 1);
-        if (keys[near]?.sharp && Math.abs(keys[near]!.x - x) < 5.15) i = near;
-      }
-      return keys[i]!.z - angles[i]! * (257 - y - 1000*layout.levers![i]![0]);
-    };
-    const arms = palms.map((palm, j) => {
-      const { wrist, shoulder, guide } = armLayout(palm, j ? 1 : -1, centre);
-      return armPose(vector(wrist), vector(shoulder), vector(guide));
-    });
-    const tips = carriage(palms, fingers, frame.travel, time);
-    const poses = tips.map((tip, id) => {
-      const side = id < 5 ? -1 : 1, d = id % 5;
-      const palm = palms[id < 5 ? 0 : 1]!, data = fingers[id]?.data;
-      return {
-        ...jointPose(palm, tip, d, side, data?.slice(3,6)),
-        support, active: !!data && data[7]! > 0, pressure: data?.[7] ?? 0,
-        indent: 1000 * (data?.[6] ?? 0), nailBend: 0,
-        deep: data?.[8] ?? 0, shallow: data?.[9] ?? 0, ligament: data?.[10] ?? 0,
-      };
-    });
-    draw({ poses, arms }, frame.mode === "tendons");
-  };
 }

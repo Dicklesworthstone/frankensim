@@ -15,6 +15,8 @@ const files={"assembly.json":readFileSync(json),"guitar.wasm":readFileSync(wasm)
 const a=JSON.parse(files["assembly.json"]), mod=new WebAssembly.Module(files["guitar.wasm"]);
 const hash=createHash("sha256");
 const pack=8,groups={};
+const scores=new Map();
+a.scores={};
 for(const name of variants) {
   const bytes=readFileSync(resolve(takes,name+".bin"));
   const bank=new Guitar(mod,instrument(a,name),baseName(name));
@@ -32,21 +34,28 @@ for(const name of variants) {
     groups[name+"."+pack+"."+i+".bin"]=gzipSync(bytes.subarray(i*stride,(i+pack)*stride));
   // Resolve joint angles once. Different JS engines can disagree by
   // an ulp in trigonometry, enough to change a sample after contact.
-  files[name+".json"]=JSON.stringify(bank.events);
+  const commands=JSON.stringify(bank.events),file=name+".json";
+  files[file]=commands;
+  // Two finishes can share a performance. Compare the resolved commands,
+  // including timing and motor order, before sharing their download.
+  if(!scores.has(commands))scores.set(commands,file);
+  a.scores[name]=scores.get(commands);
 }
-for(const bytes of Object.values(files))hash.update(bytes);
-const key="solve-"+hash.digest("hex").slice(0,16);
-Object.assign(files,groups);
-// Keep the complete, content-addressed assembly available. A browser
-// only needs the room paths for the body it is actually playing.
+// The stage needs the wire layout and braces even before the first
+// note. Load the fields and paths only for the selected soundbox.
 for(const [prefix,plan] of [["",a],["ten-",a.ten]]){
   for(const body of ["wood","gold"]){
-    const bank=plan[body],file=prefix+body+".room.json";
-    files[file]=JSON.stringify(bank.arrivals);
-    bank.arrivals=file;
+    const {modes,shapes,air,arrivals,...geometry}=plan[body];
+    const response=prefix+body+".body.json";
+    files[response]=JSON.stringify({modes,shapes,air,arrivals});
+    plan[body]={...geometry,response};
   }
 }
 files["instruments.json"]=JSON.stringify(a);
+// A changed browser layout must not alias the previous cached manifest.
+for(const bytes of Object.values(files))hash.update(bytes);
+const key="solve-"+hash.digest("hex").slice(0,16);
+Object.assign(files,groups);
 mkdirSync(outDir);
 mkdirSync(resolve(outDir,key));
 for(const [title,bytes] of Object.entries(files))writeFileSync(resolve(outDir,key,title),bytes,{flag:"wx"});

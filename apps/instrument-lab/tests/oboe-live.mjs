@@ -518,7 +518,7 @@ try {
   }
   // G3. On a slit a little too wide the reed only trembles and the note goes hollow. A flat 4 stood
   // 14 dB under the G beside it at the same soft breath.
-  const held = [7, 8, 9, 10, 11].map((key) => {
+  const steady = (key) => {
     const player = instrument(api);
     let power = 0;
     player.play({ key, breath: 0.6, vibrato: 0 });
@@ -527,8 +527,23 @@ try {
       if (j >= 220) for (const x of sound) power += x * x;
     }
     return 10 * Math.log10(power);
-  });
+  };
+  const held = [7, 8, 9, 10, 11].map(steady);
   assert(Math.max(...held) - Math.min(...held) < 8, "G 4 to B 4 on one soft breath, dB: " + held.map((v) => v.toFixed(1)));
+  // G3. Held on the breath that starts them, D 4 to F sharp 4 stood 9 dB over those five.
+  const long = [2, 3, 4, 5, 6].map(steady), mean = (x) => x.reduce((a, b) => a + b) / x.length;
+  assert(mean(long) - mean(held) < 5, "D 4 to F sharp 4 on the same breath, dB: " + long.map((v) => v.toFixed(1)));
+  // G3. Let down too far, the same notes fall out of their register under a full vibrato.
+  for (const key of [2, 4, 5]) {
+    const player = instrument(api), sound = new Float32Array(600 * 128);
+    player.play({ key, breath: 0.35, vibrato: 1 });
+    for (let j = 0; j < 600; j++) sound.set(player.next().subarray(0, 128), 128 * j);
+    for (let at = 280 * 128; at + 2048 <= sound.length; at += 3080) {
+      const hz = frequency(sound.subarray(at, at + 2048), { liveMic: true });
+      assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (key - 9)) < 110,
+        "MIDI " + (key + 60) + " with vibrato on a soft breath sounded at " + hz + " Hz");
+    }
+  }
   // G3. A hard strike plus pressure used to launch low C and E-flat
   // into other bore modes. Check the quiet end on the same fingerings.
   const controls = { breath: 1, vibrato: 0, attack: 64 / 127, bend: 0, lip: 0 };

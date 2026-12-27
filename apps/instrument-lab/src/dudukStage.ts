@@ -1,4 +1,5 @@
 import * as T from 'three'
+import {recitalRenderer} from './recitalRenderer'
 import {restingTip} from './dudukHands'
 import {ventGrip} from './anatomy/ventGrip'
 import {lowerFace} from './anatomy/embouchure'
@@ -8,7 +9,11 @@ import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
 export type Geometry = [number,number,number,number,number][]
 export type Probe = {row:Float32Array,tip:Float32Array,player?:Float32Array,oral?:Float32Array}
-type GPURenderer = T.WebGLRenderer & {init():Promise<void>,renderAsync(scene:T.Scene,camera:T.Camera):Promise<void>}
+type GPURenderer = T.WebGLRenderer & {
+  init():Promise<void>
+  renderAsync(scene:T.Scene,camera:T.Camera):Promise<void>
+  onDeviceLost:(info:{message:string})=>void
+}
 type Factory = {createWebGPURendererClass(lib:typeof import('three/webgpu'),options:object):new(o:T.WebGLRendererParameters)=>GPURenderer}
 const [load] = Object.values(import.meta.glob<Factory>('../../../../franken_threed/tools/ingest/three_renderer.mjs'))
 const tau=2*Math.PI
@@ -373,36 +378,81 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   const wood=timber(false),cane=timber(true),enamel=makerMark()
   scene.environment=reflection();scene.environmentIntensity=.52
   const lamp=(x:number,y:number,z:number,color:number,power:number)=>{
-    const light=new T.DirectionalLight(color,power);light.position.set(x,y,z);scene.add(light)
+    const light=new T.DirectionalLight(color,power)
+    light.position.set(x,y,z).multiplyScalar(110);scene.add(light)
+    return light
   }
-  lamp(-3,5,4,0xffebda,1.33);lamp(1,3,-2,0x99dfff,2.67);lamp(2,-4,-2,0xffbf88,.95)
+  const keyLight=lamp(-3,5,4,0xffebda,1.85)
+  lamp(1,3,-2,0x99dfff,2.67);lamp(2,-4,-2,0xffbf88,.95)
   scene.add(new T.HemisphereLight(0xf6efe1,0x413339,.33))
-  let renderer:T.WebGLRenderer|undefined,gpu:GPURenderer|undefined
+  // Millimetres, centred on the part being inspected. Keep the finger
+  // shadows attached to the wood as the player lifts and rolls each pad.
+  keyLight.castShadow=true
+  const shadow=keyLight.shadow
+  shadow.mapSize.set(1536,1536)
+  Object.assign(shadow.camera,{left:-310,right:310,bottom:-310,top:310,near:120,far:1500})
+  shadow.bias=-.00008;shadow.normalBias=.22;shadow.radius=2.3
+  const studioShadow=shadow.clone()
+  let fast:T.WebGLRenderer|undefined,native:GPURenderer|undefined,gpu:GPURenderer|undefined
+  let pending:Promise<void>|undefined,w=0,h=0,density=0,dirty=true
   const api=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu
-  try{
-    const adapter=await api?.requestAdapter()
-    if(adapter&&load){
-      const [{createWebGPURendererClass},lib]=await Promise.all([load(),import('three/webgpu')])
-      const GPU=createWebGPURendererClass(lib,{firstAdapter:{gpu:api,adapter},maxDraws:100,
-        visualPreset:'cinematic',visualStaging:'none',autoIbl:'none',agxLook:'punchy',idleRefine:true,idleMaxSamples:20})
-      gpu=new GPU({canvas,alpha:true,antialias:true})
-      await gpu.init();renderer=gpu
-    }
-  }catch(e){console.warn('FrankenThreeD initialization',e);gpu=undefined}
-  if(!renderer){
-    // A failed WebGPU initialization can already own the canvas context.
-    // Try WebGL on a fresh canvas before falling back to the 2D probes.
-    if(!canvas.getContext('webgl2',{alpha:true,antialias:true})){
-      const fresh=canvas.cloneNode(false) as HTMLCanvasElement
-      if(!fresh.getContext('webgl2',{alpha:true,antialias:true}))return
-      canvas.replaceWith(fresh);canvas=fresh
-    }
-    renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true})
-    renderer.toneMapping=T.AgXToneMapping;renderer.toneMappingExposure=1.12
+  const studio='FrankenThreeD · WebGPU',quick='WebGL 2 · Fast'
+  const choice=recitalRenderer(canvas,status,!!(api&&load),studio)
+  function activate(device?:GPURenderer){
+    gpu=device
+    keyLight.shadow=device?studioShadow:shadow
+    camera.coordinateSystem=keyLight.shadow.camera.coordinateSystem=
+      device?T.WebGPUCoordinateSystem:T.WebGLCoordinateSystem
+    keyLight.shadow.camera.updateProjectionMatrix()
+    density=0;dirty=true
   }
-  status.textContent=gpu?'FrankenThreeD · WebGPU':'WebGL 2 · fallback'
-  canvas.dataset.renderer=status.textContent
-  const engine=renderer
+  function fallback(error:unknown){
+    console.warn('Duduk WebGPU unavailable',error)
+    choice.unavailable()
+    const failed=native
+    native=pending=undefined
+    activate()
+    failed?.dispose()
+    if(!fast)status.textContent='3D unavailable · audio and probes only'
+  }
+  async function install(){
+    if(!api||!load)throw Error('No WebGPU')
+    const [adapter,{createWebGPURendererClass},lib]=await Promise.all([
+      api.requestAdapter(),load(),import('three/webgpu')])
+    if(!adapter)throw Error('No WebGPU adapter')
+    const GPU=createWebGPURendererClass(lib,{firstAdapter:{gpu:api,adapter},maxDraws:192,
+      visualPreset:'cinematic',visualStaging:'none',autoIbl:'none',agxLook:'punchy',idleRefine:true,idleMaxSamples:20})
+    const r=native=new GPU({canvas:choice.film,alpha:true,antialias:true})
+    await r.init()
+    r.shadowMap.enabled=true;r.shadowMap.type=T.PCFShadowMap
+    r.onDeviceLost=info=>{if(native===r)fallback(info.message)}
+    return r
+  }
+  try{
+    fast=new T.WebGLRenderer({canvas,alpha:true,antialias:true})
+    fast.toneMapping=T.AgXToneMapping;fast.toneMappingExposure=1.21
+    fast.shadowMap.enabled=true;fast.shadowMap.type=T.PCFShadowMap
+    canvas.addEventListener('webglcontextlost',e=>{e.preventDefault();if(!gpu)status.textContent='Waiting for graphics…'})
+    canvas.addEventListener('webglcontextrestored',()=>{dirty=true})
+  }catch{if(!api||!load)return}
+  if(fast){
+    activate()
+    choice.bind(async studio=>{
+      try{
+        if(!studio)await pending
+        activate(studio?native??await install():undefined)
+      }catch(e){fallback(e)}
+    })
+  }else{
+    try{activate(await install())}catch(e){fallback(e);return}
+  }
+  function present(studioFrame:boolean){
+    choice.show(studioFrame)
+    const label=studioFrame?studio:quick
+    if(status.textContent!==label)status.textContent=label
+    if(canvas.dataset.renderer!==label)canvas.dataset.renderer=label
+    if(!canvas.dataset.ready)canvas.dataset.ready='1'
+  }
   let skin:T.Mesh,bindings:T.Group,blades:ReturnType<typeof blade>[]=[]
   const sections=new Map<1|-1,T.Mesh>()
   let key:ReturnType<typeof extension>|undefined
@@ -413,7 +463,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   let grip:number[][],geometry:Geometry
   let length=490,focus='whole',roll=-.77,yaw=.43,slope=0,zoom=1,pan=0
   let drag:number|undefined,cutRoll=0,face:1|-1=1
-  let dx=0,dy=0,w=0,h=0,pending=false,dirty=true
+  let dx=0,dy=0
   let stopper:T.Group
   function build(shape:Geometry,gold:boolean,joints:number[][]){
     const materials=new Set<T.Material>()
@@ -518,6 +568,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       seam.rotation.x=Math.PI/2;seam.position.y=y;cover.add(seam)
     }
     stopper.add(cover)
+    instrument.traverse(m=>{if(m instanceof T.Mesh)m.castShadow=m.receiveShadow=true})
     dirty=true
   }
   let digit=6
@@ -660,7 +711,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     camera.updateMatrixWorld()
   }
   function draw(probe:Probe,view:string,anatomy:boolean){
-    if(!skin)return
+    const engine=gpu??fast
+    if(!skin||!engine)return
     if(pending){dirty=true;return}
     const cut=view==='bore',show=view==='hands'&&!!probe.player
     if(show&&!player){
@@ -714,19 +766,21 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       if(show)motion=player.pose(probe.player!,anatomy)
     }
     const close=focus==='tip'||view==='reed'
-    const resize=canvas.clientWidth!==w||canvas.clientHeight!==h
+    const resize=canvas.clientWidth!==w||canvas.clientHeight!==h||density!==devicePixelRatio
     const pose=dirty||resize||wasCut!==cut
     if(!pose&&!motion&&(lungs||Math.abs(gap-lastGap)<(close?.0007:.09)&&lift===lastLift))return
     dirty=false;wasCut=cut;lastGap=gap;lastLift=lift
     if(resize){
       w=Math.max(1,canvas.clientWidth);h=Math.max(1,canvas.clientHeight)
-      engine.setPixelRatio(Math.min(Math.max(devicePixelRatio,1.5),2,Math.sqrt(2900000/(w*h))))
-      engine.setSize(w,h,false);camera.aspect=w/h
+      density=devicePixelRatio
+      const ratio=Math.min(Math.max(density,1.5),2,Math.sqrt(2900000/(w*h)))
+      engine.setDrawingBufferSize(w,h,ratio);camera.aspect=w/h
     }
     if(pose)fit(cut)
     skin.visible=!cut;bindings.visible=!cut
     if(cut&&!sections.has(face)){
       const section=new T.Mesh(body(geometry,face),skin.material)
+      section.castShadow=section.receiveShadow=true
       sections.set(face,section);instrument.add(section)
     }
     sections.forEach((mesh,side)=>{mesh.visible=cut&&side===face})
@@ -737,11 +791,11 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     }
     if(instrument.visible)for(const b of blades)b.bend(gap,view==='reed'?12:1)
     if(gpu){
-      pending=true
-      gpu.renderAsync(scene,camera).then(()=>{canvas.dataset.ready='1'}).catch(e=>{
-        status.textContent='WebGPU interrupted · reload the scene';console.error(e)
-      }).finally(()=>{pending=false})
-    }else{engine.render(scene,camera);canvas.dataset.ready='1'}
+      const device=gpu
+      pending=device.renderAsync(scene,camera).then(()=>{
+        if(device===gpu)present(true)
+      }).catch(e=>{if(device===gpu)fallback(e)}).finally(()=>{pending=undefined})
+    }else{engine.render(scene,camera);present(false)}
   }
   function project(x:number,y=0,z=0){
     const root=focus==='chest'&&thorax?thorax.root:focus==='oral'&&mouth?mouth.root:
@@ -761,5 +815,6 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       else roll+=Math.PI
       dirty=true
     },
-    needsDraw(){return !pending&&(dirty||canvas.clientWidth!==w||canvas.clientHeight!==h)}}
+    needsDraw(){return !!(fast||gpu)&&!pending&&
+      (dirty||density!==devicePixelRatio||canvas.clientWidth!==w||canvas.clientHeight!==h)}}
 }

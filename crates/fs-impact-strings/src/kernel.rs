@@ -132,6 +132,14 @@ pub struct Config {
     /// fp-realism-v1) the authored law decays the bass's upper partials about
     /// 5x too fast; the published one cuts brightness error 16.4 -> 11.4 dB.
     pub rt0425_string_damping: bool,
+    /// Loss factor `1/Q` of the wire's own motion, the same at every
+    /// frequency: every partial loses this part of its energy per radian,
+    /// beside the gas drag and the bending loss of its material (moving
+    /// dislocations, friction at the terminations). `0.0` (default) leaves it
+    /// out. An identified number, not a material constant: name its source.
+    /// RT-0425's law was fitted to whole notes and already holds it, so the
+    /// two are refused together.
+    pub string_loss_factor: f64,
     /// Hammer felt stiffness. `false` is the reference preset's default card,
     /// whose legacy conversion divides RT-0425's K_H across the unison (each
     /// string too soft, by the reference's own comment). `true` applies K_H to
@@ -175,10 +183,11 @@ pub struct Config {
     pub string_stretching: Option<String>,
     /// Amplitude gate (`dT / T` tension-shift ratio) for `string_stretching`
     /// segments. When positive (e.g. `1e-6` in the browser engine), quiet and
-    /// sympathetic segments below this ratio stay dormant (zero nonlinear
-    /// subflow work), waking when `dT / T >= gate` and sleeping again below
-    /// `0.25 * gate` once transverse motion, axial modes and total stored
-    /// extension energy (including the support) fall below their floors.
+    /// sympathetic segments below this ratio stay dormant: straight between
+    /// their supports, they keep their axial stiffness, inertia and loss and
+    /// leave out the geometric strain. They wake when `dT / T >= gate`, without
+    /// a jump of the support force, and sleep again below `0.25 * gate`,
+    /// transverse kinetic energy included.
     /// Sleep and wake energies are booked in `Ledger::retired_j` / `coupling_j`.
     /// `0.0` (default) disables dormancy.
     pub stretch_dormancy_ratio: f64,
@@ -253,6 +262,7 @@ impl Config {
             retire_ringing_j: 1.0e-10,
             retire_damped_j: 1.0e-8,
             rt0425_string_damping: false,
+            string_loss_factor: 0.0,
             rt0425_hammer_stiffness: false,
             rt0425_hammer_dissipation: false,
             felt_pack_hammers: false,
@@ -425,7 +435,7 @@ impl Description {
     /// streaming, embedded and browser admission path.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn from_offline_board(courses: Vec<Course>, bytes: &[u8]) -> Result<Self, String> {
-        Self::decode_board(courses, bytes, 512)
+        Self::decode_board(courses, bytes, OFFLINE_BOARD_MODES)
     }
 
     fn decode_board(courses: Vec<Course>, bytes: &[u8], limit: usize) -> Result<Self, String> {
@@ -997,43 +1007,154 @@ fn settle_owed(s: &ASeg, v: &mut [f64]) {
 
 /// `out = row^T * a` for a row-major `r x r` matrix `a`.
 fn matvec_into_row(row: &[f64], a: &[f64], r: usize, out: &mut [f64]) {
+    debug_assert_eq!(out.len(), r);
     out.fill(0.0);
-    for (b, weight) in row.iter().enumerate() {
-        for (o, x) in out.iter_mut().zip(&a[b * r..(b + 1) * r]) {
-            *o += weight * x;
-        }
+    crate::dense::weighted_rows(row, a, out);
+}
+
+/// Most board coordinates of a native offline solve. The time per sample
+/// grows with the square, the set-up at each onset with the cube.
+const OFFLINE_BOARD_MODES: usize = 1024;
+
+/// From this many board coordinates on, a full matrix (512 KiB and more) is
+/// read from outside a core's near cache at every sample, and half of a
+/// symmetric one is worth reading instead. Smaller boards keep `matvec`.
+const HALF_STORAGE_FROM: usize = 256;
+
+/// `y = a x` for a symmetric `a`.
+fn symmetric_matvec(a: &[f64], x: &[f64], y: &mut [f64]) {
+    if x.len() < HALF_STORAGE_FROM {
+        matvec(a, x, y);
+    } else {
+        crate::dense::symmetric_product(a, x, y);
     }
 }
 
+/// Single-precision copies of the matrices of a large board whose rounding
+/// cannot enter the coupled motion: the part that half a step of board damping
+/// takes away (its rounding shifts a damping rate by a ten-millionth, and the
+/// energy books take the loss that really happened) and the two changes of
+/// basis on the way to the receiver and the recorded velocities. Empty, and
+/// not used, below `HALF_STORAGE_FROM` coordinates.
+#[derive(Clone, Debug, Default)]
+struct Single {
+    taken: Vec<f32>,
+    phi: Vec<f32>,
+    phi_s: Vec<f32>,
+    x: Vec<f32>,
+    y: Vec<f32>,
+}
+
+impl Single {
+    fn store(&mut self, r: usize, flow: &[f64], phi: &[f64], phi_s: &[f64]) {
+        if r < HALF_STORAGE_FROM {
+            return;
+        }
+        self.taken.clear();
+        self.taken.extend(flow.iter().enumerate().map(|(at, v)| {
+            (f64::from(u8::from(at / r == at % r)) - v) as f32
+        }));
+        for (copy, matrix) in [(&mut self.phi, phi), (&mut self.phi_s, phi_s)] {
+            copy.clear();
+            copy.extend(matrix.iter().map(|v| *v as f32));
+        }
+    }
+
+    /// The vector in single precision. False without a large board.
+    fn load(&mut self, x: &[f64]) -> bool {
+        if self.taken.is_empty() {
+            return false;
+        }
+        self.x.clear();
+        self.x.extend(x.iter().map(|v| *v as f32));
+        true
+    }
+
+    /// `out = x - (1 - exp(-C dt/2)) x`. False without a large board.
+    fn decay(&mut self, x: &[f64], out: &mut [f64]) -> bool {
+        if !self.load(x) {
+            return false;
+        }
+        self.y.resize(x.len(), 0.0);
+        crate::dense::symmetric_product_single(&self.taken, &self.x, &mut self.y);
+        for ((o, v), d) in out.iter_mut().zip(x).zip(&self.y) {
+            *o = v - f64::from(*d);
+        }
+        true
+    }
+
+    /// Rows of static coordinates from rows in the current basis.
+    fn observe(&mut self, r: usize, x: &[f64], out: &mut [f64]) -> bool {
+        if !self.load(x) {
+            return false;
+        }
+        self.y.resize(x.len(), 0.0);
+        crate::dense::product_single(&self.phi, r, &self.x, &mut self.y);
+        for (o, v) in out.iter_mut().zip(&self.y) {
+            *o = f64::from(*v);
+        }
+        true
+    }
+
+    /// Rows in the original board basis from rows of static coordinates.
+    fn display(&mut self, r: usize, x: &[f64], out: &mut [f32]) -> bool {
+        if !self.load(x) {
+            return false;
+        }
+        crate::dense::product_single(&self.phi_s, r, &self.x, out);
+        true
+    }
+}
+
+/// What the observers of the board received, one row per step.
+#[derive(Clone, Debug, Default)]
+pub struct Observed {
+    /// Pressure at the receiver and at its partner [Pa].
+    pub pressure_pa: Vec<[f64; 2]>,
+    /// Board velocity in static coordinates: the receivers' input.
+    pub motion: Vec<f64>,
+    /// The same velocity in the original board basis (`board_velocities`).
+    pub velocity: Vec<f32>,
+}
+
 /// Native: `y[i] = dot(row_i, x)` bit for bit, four rows per sweep of `x`
-/// (pass 16), in `dot`'s two-exit loop shape (see the native `dot`).
+/// (pass 16). Each row takes two groups of four columns per step, one after
+/// the other into the same four lane sums: with a single group AArch64's
+/// vectorizer de-interleaves the rows and adds in scalar order, twice as slow.
 #[cfg(not(target_arch = "wasm32"))]
 #[inline]
 fn matvec(a: &[f64], x: &[f64], y: &mut [f64]) {
     let r = x.len();
     let n = a.chunks_exact(r).len().min(y.len());
     let quads = n / 4;
+    let (pairs, rest) = x.as_chunks::<8>();
     for (block, out) in a[..quads * 4 * r].chunks_exact(4 * r).zip(y.as_chunks_mut::<4>().0) {
-        let (r0, rest) = block.split_at(r);
-        let (r1, rest) = rest.split_at(r);
-        let (r2, r3) = rest.split_at(r);
+        let rows: [&[[f64; 8]]; 4] =
+            std::array::from_fn(|q| &block[q * r..(q + 1) * r].as_chunks::<8>().0[..pairs.len()]);
         let mut s = [[0.0_f64; 4]; 4];
-        let (cx, rv) = x.as_chunks::<4>();
-        let (c0, t0) = r0.as_chunks::<4>();
-        let (c1, t1) = r1.as_chunks::<4>();
-        let (c2, t2) = r2.as_chunks::<4>();
-        let (c3, t3) = r3.as_chunks::<4>();
-        for ((((v, p0), p1), p2), p3) in cx.iter().zip(c0).zip(c1).zip(c2).zip(c3) {
-            for l in 0..4 {
-                s[0][l] += p0[l] * v[l];
-                s[1][l] += p1[l] * v[l];
-                s[2][l] += p2[l] * v[l];
-                s[3][l] += p3[l] * v[l];
+        for (i, v) in pairs.iter().enumerate() {
+            for (sum, row) in s.iter_mut().zip(&rows) {
+                let c = &row[i];
+                let mut t = *sum;
+                for l in 0..4 {
+                    t[l] += c[l] * v[l];
+                }
+                for l in 0..4 {
+                    t[l] += c[4 + l] * v[4 + l];
+                }
+                *sum = t;
             }
         }
-        for (k, (o, tail)) in out.iter_mut().zip([t0, t1, t2, t3]).enumerate() {
-            let mut t = (s[k][0] + s[k][1]) + (s[k][2] + s[k][3]);
-            for (p, q) in tail.iter().zip(rv) {
+        let (lanes, tail) = rest.as_chunks::<4>();
+        for ((sum, row), o) in s.iter_mut().zip(block.chunks_exact(r)).zip(out) {
+            let (c, c_tail) = row[8 * pairs.len()..].as_chunks::<4>();
+            for (p, v) in c.iter().zip(lanes) {
+                for l in 0..4 {
+                    sum[l] += p[l] * v[l];
+                }
+            }
+            let mut t = (sum[0] + sum[1]) + (sum[2] + sum[3]);
+            for (p, q) in c_tail.iter().zip(tail) {
                 t += p * q;
             }
             *o = t;
@@ -1813,6 +1934,22 @@ pub struct ImpactAssembly {
     bz: Vec<Zoh>,
     s_inv: Vec<f64>,
     sd_inv: Vec<f64>,
+    single: Single,
+    /// Steps per block of observation; 1 = every step is observed at once.
+    block: usize,
+    /// Board velocities in the current basis that no observer has seen yet.
+    unobserved: Vec<f64>,
+    observed: Observed,
+    /// Every course that couples to the board now, one contiguous row each:
+    /// the active courses in order, then the silent ones that hold partials.
+    /// `port_gl` holds the bridge shapes, `port_hsd` those shapes through
+    /// `sd_inv`. The rows repeat `gl` and `hsd` of the courses, so that one
+    /// time step passes over all of them in blocks and not one at a time.
+    port_gl: Vec<f64>,
+    port_hsd: Vec<f64>,
+    /// One number per port, twice (scratch of one time step).
+    port_x: Vec<f64>,
+    port_y: Vec<f64>,
     /// Woodbury core of the bridge Schur solve, K x K for K sounding keys:
     /// S^-1 x = D^-1 x + Y M Y^T x, Y = [wy_k], M = W^1/2 (I - W^1/2 Y^T G W^1/2)^-1 W^1/2.
     wmk: Vec<f64>,
@@ -1884,11 +2021,15 @@ pub struct ImpactAssembly {
     stretch_spec: Vec<Option<(Material, Option<WaveMaterial>)>>,
     /// One nonlinear owner per physical segment, independent of active/bank ownership.
     stretches: Vec<Option<Box<Stretch>>>,
-    /// Courses with a retained nonlinear segment, and physical termination rows
-    /// projected once into the current loaded board basis. No per-sample projection.
+    /// Courses with a retained nonlinear segment, and their physical termination
+    /// rows projected once into the current loaded board basis: for each such
+    /// course the transverse row, then the axial one. No per-sample projection.
     stretch_courses: Vec<usize>,
-    stretch_gl: Vec<f64>,
-    stretch_al: Vec<f64>,
+    stretch_rows: Vec<f64>,
+    /// Board displacement along each of those rows at the last extension flow,
+    /// and the impulse that flow gives back through each.
+    stretch_at: Vec<f64>,
+    stretch_push: Vec<f64>,
     stretching: bool,
     stretch_waves_keys: usize,
     stretch_geometry_valid: bool,
@@ -1943,6 +2084,14 @@ impl Clone for ImpactAssembly {
             bz: self.bz.clone(),
             s_inv: self.s_inv.clone(),
             sd_inv: self.sd_inv.clone(),
+            single: self.single.clone(),
+            block: self.block,
+            unobserved: self.unobserved.clone(),
+            observed: self.observed.clone(),
+            port_gl: spare(&self.port_gl),
+            port_hsd: spare(&self.port_hsd),
+            port_x: spare(&self.port_x),
+            port_y: spare(&self.port_y),
             wmk: spare(&self.wmk),
             wu: spare(&self.wu),
             contact_gl_resp: spare(&self.contact_gl_resp),
@@ -1996,8 +2145,9 @@ impl Clone for ImpactAssembly {
             stretch_spec: self.stretch_spec.clone(),
             stretches: self.stretches.clone(),
             stretch_courses: self.stretch_courses.clone(),
-            stretch_gl: self.stretch_gl.clone(),
-            stretch_al: self.stretch_al.clone(),
+            stretch_rows: self.stretch_rows.clone(),
+            stretch_at: self.stretch_at.clone(),
+            stretch_push: self.stretch_push.clone(),
             stretching: self.stretching,
             stretch_waves_keys: self.stretch_waves_keys,
             stretch_geometry_valid: self.stretch_geometry_valid,
@@ -2115,7 +2265,7 @@ impl ImpactAssembly {
         let board = &desc.board;
         let r = board.len();
         let span_limit = crate::refmods::linear::MAX_BOARD_MODES;
-        if r == 0 || r > if cfg!(target_arch = "wasm32") { span_limit } else { 512 }
+        if r == 0 || r > if cfg!(target_arch = "wasm32") { span_limit } else { OFFLINE_BOARD_MODES }
             || desc.surface.len().saturating_mul(r) > 32 * 1024 * 1024
             || desc.surface.iter().any(|p| p.mode_shape.len() != r)
         {
@@ -2168,6 +2318,19 @@ impl ImpactAssembly {
                 }
             }
         }
+        if !(0.0..0.1).contains(&cfg.string_loss_factor) {
+            return Err("string loss factor must lie in [0, 0.1)".into());
+        }
+        if cfg.string_loss_factor > 0.0 {
+            if cfg.rt0425_string_damping {
+                return Err("RT-0425's fitted string loss already holds the wire's own loss factor".into());
+            }
+            // Relative to the chord between the supports, like bending: a
+            // string carried along by its bridge loses nothing in itself.
+            for (loss, mode) in losses.iter_mut().zip(&bank.modes) {
+                loss.strain_rate += cfg.string_loss_factor * mode.omega;
+            }
+        }
         let omega: Vec<f64> = bank.modes.iter().map(|m| m.omega).collect();
         let zoh = zoh_probe(rate, &omega)?;
         let dur = 0.5 * dt; // each loss half-flow spans half a step
@@ -2204,8 +2367,7 @@ impl ImpactAssembly {
         let mut key_segs: Vec<Vec<usize>> = vec![Vec::new(); courses.len()];
         for (si, s) in bank.strings.iter().enumerate() {
             let c = &courses[s.course];
-            let cents = (s.member as f64 - 0.5 * (c.unison - 1) as f64) * c.detune_cents;
-            let tension = c.tension_at_cents(cents)?;
+            let tension = c.string(s.member)?.tension_n;
             let length = if s.duplex { c.duplex_length_m } else { c.length_m };
             // A frequency-dependent modal gas rate must never be extrapolated
             // into an invented frequency-independent drag on the residual chord.
@@ -2565,6 +2727,14 @@ impl ImpactAssembly {
             bz: vec![Zoh::default(); r],
             s_inv: identity(r),
             sd_inv: identity(r),
+            single: Single::default(),
+            block: 1,
+            unobserved: Vec::new(),
+            observed: Observed::default(),
+            port_gl: Vec::new(),
+            port_hsd: Vec::new(),
+            port_x: Vec::new(),
+            port_y: Vec::new(),
             wmk: Vec::with_capacity(32 * 32),
             wu: Vec::with_capacity(32),
             contact_gl_resp: Vec::with_capacity(32 * 32),
@@ -2621,8 +2791,9 @@ impl ImpactAssembly {
             stretch_spec,
             stretches: vec![None; n_segments],
             stretch_courses: Vec::new(),
-            stretch_gl: vec![0.0; n_courses * r],
-            stretch_al: vec![0.0; n_courses * r],
+            stretch_rows: Vec::new(),
+            stretch_at: Vec::new(),
+            stretch_push: Vec::new(),
             cfg,
         };
         piano.rebuild(&[], &[])?;
@@ -2856,6 +3027,8 @@ impl ImpactAssembly {
     fn rebuild(&mut self, activate: &[usize], retire: &[(usize, usize)]) -> Result<(), String> {
         // Owed damper flows settle first either way: the same motion, kept on failure.
         self.settle_damp();
+        // The waiting rows are in the basis that ends here.
+        self.observe_pending();
         // Named fields, so a restore cannot swap two same-typed states.
         struct Saved {
             active: Vec<ACourse>, slots: Vec<Option<usize>>, q: Vec<f64>, v: Vec<f64>, bq: Vec<f64>, bvel: Vec<f64>,
@@ -2863,7 +3036,7 @@ impl ImpactAssembly {
             wmk: Vec<f64>, wu: Vec<f64>, contact_gl_resp: Vec<f64>, ledger: Ledger, counters: Counters,
             bank: Vec<BankMode>, bank_courses: Vec<BankCourse>, bank_gl: Vec<f64>,
             stretches: Vec<Option<Box<Stretch>>>, stretch_courses: Vec<usize>,
-            stretch_gl: Vec<f64>, stretch_al: Vec<f64>, stretch_geometry_valid: bool,
+            stretch_rows: Vec<f64>, stretch_at: Vec<f64>, stretch_geometry_valid: bool,
         }
         let saved = Saved {
             active: self.active.clone(), slots: self.keys.iter().map(|key| key.slot).collect(),
@@ -2873,22 +3046,23 @@ impl ImpactAssembly {
             contact_gl_resp: self.contact_gl_resp.clone(), ledger: self.ledger, counters: self.counters,
             bank: self.bank.clone(), bank_courses: self.bank_courses.clone(), bank_gl: self.bank_gl.clone(),
             stretches: self.stretches.clone(), stretch_courses: self.stretch_courses.clone(),
-            stretch_gl: self.stretch_gl.clone(), stretch_al: self.stretch_al.clone(),
+            stretch_rows: self.stretch_rows.clone(), stretch_at: self.stretch_at.clone(),
             stretch_geometry_valid: self.stretch_geometry_valid,
         };
         let result = self.rebuild_in_place(activate, retire);
         if result.is_err() {
             let Saved {
                 active, slots, q, v, bq, bvel, phi, k_phys, flow, bz, s_inv, sd_inv, wmk, wu, contact_gl_resp, ledger, counters,
-                bank, bank_courses, bank_gl, stretches, stretch_courses, stretch_gl, stretch_al, stretch_geometry_valid,
+                bank, bank_courses, bank_gl, stretches, stretch_courses, stretch_rows, stretch_at, stretch_geometry_valid,
             } = saved;
             self.bank = bank;
             self.bank_courses = bank_courses;
             self.bank_gl = bank_gl;
             self.stretches = stretches;
             self.stretch_courses = stretch_courses;
-            self.stretch_gl = stretch_gl;
-            self.stretch_al = stretch_al;
+            self.stretch_push.resize(stretch_at.len(), 0.0);
+            self.stretch_rows = stretch_rows;
+            self.stretch_at = stretch_at;
             self.stretch_geometry_valid = stretch_geometry_valid;
             for (key, slot) in self.keys.iter_mut().zip(slots) {
                 key.slot = slot;
@@ -2910,7 +3084,15 @@ impl ImpactAssembly {
             self.ledger = ledger;
             self.counters = counters;
         }
+        self.single.store(self.r, &self.flow, &self.phi, &self.phi_s);
         result
+    }
+
+    /// Board velocities after half a step of the board's own damping, in `tmp`.
+    fn damp_board(&mut self) {
+        if !self.single.decay(&self.bvel, &mut self.tmp) {
+            symmetric_matvec(&self.flow, &self.bvel, &mut self.tmp);
+        }
     }
 
     fn rebuild_in_place(&mut self, activate: &[usize], retire: &[(usize, usize)]) -> Result<(), String> {
@@ -3040,7 +3222,10 @@ impl ImpactAssembly {
         }
         // Nonlinear motion belongs to the physical retained union. A smaller
         // active grant can leave a bank tail, and retirement can leave axial
-        // resonance in an entirely sympathetic string.
+        // resonance in an entirely sympathetic string. A string that retains no
+        // transverse partial still holds its supports lengthwise, so its owner
+        // stays: dropping it would switch that spring off at retirement and on
+        // again at the next strike.
         if self.stretching {
             let mut retained: Vec<usize> = self.segs.iter().map(|s| s.bank_n).collect();
             for ac in &self.active {
@@ -3053,7 +3238,7 @@ impl ImpactAssembly {
                 let Some((material, waves)) = self.stretch_spec[seg.course] else { continue; };
                 let old = self.stretches[si].as_deref();
                 let old_n = old.map_or(0, Stretch::transverse_modes);
-                if n == old_n && projected_extension[si].is_none() {
+                if old.is_some() && n == old_n && projected_extension[si].is_none() {
                     continue;
                 }
                 let b = dot(&self.g_st[seg.course * r..(seg.course + 1) * r], &qs);
@@ -3062,25 +3247,20 @@ impl ImpactAssembly {
                     let range = seg.off..seg.off + old_n;
                     st.stored(&self.q[range.clone()], &self.m.beta[range], b, axial)
                 }));
-                let mut replacement = None;
-                let mut after = 0.0;
-                if n > 0 {
-                    let density = self.courses[seg.course].linear_density_kg_m;
-                    let mut st = Stretch::new(material, waves, seg.length_m, density,
-                        seg.tension_n, n, self.cfg.sample_rate)?;
-                    let range = seg.off..seg.off + n;
-                    let start_dormant = old.is_none()
-                        && self.cfg.stretch_dormancy_ratio > 0.0
-                        && st.strain_ratio(&self.q[range.clone()], &self.m.beta[range.clone()], b)
-                            < self.cfg.stretch_dormancy_ratio;
-                    if start_dormant {
-                        st.set_dormant_from_rest();
-                    } else {
-                        st.reproject_from(old, &self.q[range.clone()], &self.m.beta[range.clone()], b, axial)?;
-                        after = st.stored(&self.q[range.clone()], &self.m.beta[range], b, axial);
-                    }
-                    replacement = Some(Box::new(st));
+                let density = self.courses[seg.course].linear_density_kg_m;
+                let mut replacement = Stretch::new(material, waves, seg.length_m, density,
+                    seg.tension_n, n, self.cfg.sample_rate)?;
+                let range = seg.off..seg.off + n;
+                let start_dormant = old.is_none()
+                    && self.cfg.stretch_dormancy_ratio > 0.0
+                    && replacement.strain_ratio(&self.q[range.clone()], &self.m.beta[range.clone()], b)
+                        < self.cfg.stretch_dormancy_ratio;
+                if start_dormant {
+                    replacement.set_dormant(axial);
+                } else {
+                    replacement.reproject_from(old, &self.q[range.clone()], &self.m.beta[range.clone()], b, axial)?;
                 }
+                let after = replacement.stored(&self.q[range.clone()], &self.m.beta[range], b, axial);
                 if !before.is_finite() || !after.is_finite() {
                     return Err(format!("key {}: string extension projection energy is unresolved", self.courses[seg.course].midi));
                 }
@@ -3104,7 +3284,7 @@ impl ImpactAssembly {
                     // numerical reduction work, never physical damping or a strike.
                     self.ledger.coupling_j += after - before;
                 }
-                self.stretches[si] = replacement;
+                self.stretches[si] = Some(Box::new(replacement));
             }
             self.stretch_courses = self.keys.iter().enumerate().filter_map(|(ci, key)|
                 key.segs.iter().any(|&si| self.stretches[si].is_some()).then_some(ci)).collect();
@@ -3201,19 +3381,18 @@ impl ImpactAssembly {
             return Err("loaded soundboard mode unresolved or above output band".into());
         }
         self.phi = phi;
-        for &ci in &self.stretch_courses {
-            for j in 0..r {
-                self.stretch_gl[ci * r + j] = (0..r)
-                    .map(|i| self.g_st[ci * r + i] * self.phi[i * r + j]).sum();
-                self.stretch_al[ci * r + j] = (0..r)
-                    .map(|i| self.a_st[ci * r + i] * self.phi[i * r + j]).sum();
-            }
+        let ports = 2 * self.stretch_courses.len();
+        self.stretch_rows.resize(ports * r, 0.0);
+        self.stretch_at.resize(ports, 0.0);
+        self.stretch_push.resize(ports, 0.0);
+        for (&ci, rows) in self.stretch_courses.iter().zip(self.stretch_rows.chunks_exact_mut(2 * r)) {
+            let (transverse, axial) = rows.split_at_mut(r);
+            matvec_into_row(&self.g_st[ci * r..(ci + 1) * r], &self.phi, r, transverse);
+            matvec_into_row(&self.a_st[ci * r..(ci + 1) * r], &self.phi, r, axial);
         }
         for (bi, course) in self.bank_courses.iter_mut().enumerate() {
             let g = &self.g_st[course.port * r..(course.port + 1) * r];
-            for j in 0..r {
-                self.bank_gl[bi * r + j] = (0..r).map(|i| g[i] * self.phi[i * r + j]).sum();
-            }
+            matvec_into_row(g, &self.phi, r, &mut self.bank_gl[bi * r..(bi + 1) * r]);
             let gl = &self.bank_gl[bi * r..(bi + 1) * r];
             course.gl_norm2 = dot(gl, gl);
         }
@@ -3222,27 +3401,21 @@ impl ImpactAssembly {
         let mut mv = vec![0.0; r];
         matvec(&mass, &qs, &mut mq);
         matvec(&mass, &vs, &mut mv);
-        for j in 0..r {
-            self.bq[j] = (0..r).map(|i| self.phi[i * r + j] * mq[i]).sum();
-            self.bvel[j] = (0..r).map(|i| self.phi[i * r + j] * mv[i]).sum();
-        }
+        matvec_into_row(&mq, &self.phi, r, &mut self.bq);
+        matvec_into_row(&mv, &self.phi, r, &mut self.bvel);
         // Phi^T K_end Phi for the energy books (K_end = diag(lam_s) excludes the
         // modal endpoint stiffness, which lives in the string potential), and
         // Phi^T C Phi, the physical board damping in the loaded basis.
-        let mut c_phi = vec![0.0; r * r];
-        for a in 0..r {
-            matvec_into_row(&self.c_st[a * r..(a + 1) * r], &self.phi, r, &mut c_phi[a * r..(a + 1) * r]);
-        }
-        let mut c = vec![0.0; r * r];
-        for i in 0..r {
-            for j in i..r {
-                let stiffness: f64 = (0..r).map(|a| self.phi[a * r + i] * self.lam_s[a] * self.phi[a * r + j]).sum();
-                self.k_phys[i * r + j] = stiffness;
-                self.k_phys[j * r + i] = stiffness;
-                let damping: f64 = (0..r).map(|a| self.phi[a * r + i] * c_phi[a * r + j]).sum();
-                c[i * r + j] = 0.5 * self.dt * damping;
-                c[j * r + i] = 0.5 * self.dt * damping;
+        let mut weighted = self.phi.clone();
+        for (row, l) in weighted.chunks_exact_mut(r).zip(&self.lam_s) {
+            for x in row {
+                *x *= l;
             }
+        }
+        self.k_phys = crate::dense::symmetric_congruence(&self.phi, &weighted, r);
+        let mut c = crate::dense::symmetric_congruence(&self.phi, &crate::dense::product(&self.c_st, &self.phi, r), r);
+        for x in &mut c {
+            *x *= 0.5 * self.dt;
         }
         // Exact half-step flow exp(-C dt/2) of that damping.
         self.flow = crate::dense::exp_neg_small(&c, r)?;
@@ -3266,10 +3439,8 @@ impl ImpactAssembly {
         for ac in &mut self.active {
             let g = &self.g_st[ac.ci * r..(ac.ci + 1) * r];
             let a = &self.a_st[ac.ci * r..(ac.ci + 1) * r];
-            for j in 0..r {
-                ac.gl[j] = (0..r).map(|i| g[i] * self.phi[i * r + j]).sum();
-                ac.al[j] = (0..r).map(|i| a[i] * self.phi[i * r + j]).sum();
-            }
+            matvec_into_row(g, &self.phi, r, &mut ac.gl);
+            matvec_into_row(a, &self.phi, r, &mut ac.al);
             ac.gl_norm2 = dot(&ac.gl, &ac.gl);
             let w: f64 = ac.segs.iter().map(|s| s.w_schur).sum();
             let lw: f64 = ac.segs.iter().map(|s| s.loss_w).sum();
@@ -3319,6 +3490,21 @@ impl ImpactAssembly {
                 self.contact_gl_resp.push(dot(&self.active[a].gl, &self.active[b].resp));
             }
         }
+        self.port_gl.clear();
+        self.port_hsd.clear();
+        for ac in &self.active {
+            self.port_gl.extend_from_slice(&ac.gl);
+            self.port_hsd.extend_from_slice(&ac.hsd);
+        }
+        for (bi, course) in self.bank_courses.iter().enumerate().filter(|(_, course)| course.modes != 0) {
+            self.port_gl.extend_from_slice(&self.bank_gl[bi * r..(bi + 1) * r]);
+            self.port_hsd.extend_from_slice(&course.hsd);
+        }
+        let ports = self.port_gl.len() / r;
+        self.port_x.clear();
+        self.port_x.resize(ports, 0.0);
+        self.port_y.clear();
+        self.port_y.resize(ports, 0.0);
         self.engagement_cached = f64::NAN; // pad coefficients depend on gl
         if self.cfg.active_coefficients {
             let cache = &mut self.active_coefficients;
@@ -3380,14 +3566,8 @@ impl ImpactAssembly {
             let u = v - self.m.beta[k] * bdot;
             e += 0.5 * u * u + 0.5 * self.m.w2[k] * x * x;
         }
-        // Without a sympathetic receiver, retirement would discard this axial
-        // resonance too; transverse quietness alone cannot make it disappear.
-        if self.segs[s.seg].bank_n == 0 && let Some(st) = self.stretches[s.seg].as_deref() {
-            let ci = self.segs[s.seg].course;
-            let axial = dot(&self.stretch_al[ci * self.r..(ci + 1) * self.r], &self.bq);
-            let range = s.off..s.off + st.transverse_modes();
-            e += st.stored(&self.q[range.clone()], &self.m.beta[range], b, self.segs[s.seg].orient_axial(axial));
-        }
+        // Axial motion is not counted: its owner outlives retirement, also where
+        // no sympathetic partial of the string is retained.
         e
     }
     /// Relative energy of all dynamic strings of a sounding key [J].
@@ -3413,12 +3593,12 @@ impl ImpactAssembly {
     /// A live contraction. Keep the lever and fingertip state after let-off
     /// so that an early release can intercept the descending key.
     pub fn press_key(&mut self, midi: u8, digit: usize, effort: f64) -> Result<crate::touch::Throw, String> {
-        self.articulate(midi, digit, effort, crate::touch::Approach::Natural)
+        self.articulate(midi, digit, crate::touch::Intent::Effort(effort), crate::touch::Approach::Natural)
     }
 
     /// Start at the key surface with the chosen fingertip momentum.
     /// Actual key-up remains independent and can interrupt this motion.
-    pub fn articulate(&mut self, midi: u8, digit: usize, effort: f64, approach: crate::touch::Approach)
+    pub fn articulate(&mut self, midi: u8, digit: usize, intent: crate::touch::Intent, approach: crate::touch::Approach)
         -> Result<crate::touch::Throw, String> {
         self.cfg.damper_guide.ok_or("a physical press needs guided returns")?;
         let ci = self.key_index(midi).ok_or("key is not present in the scale")?;
@@ -3427,7 +3607,7 @@ impl ImpactAssembly {
         // Only a released finger supplies a physical return to intercept.
         let returning = if key.held { None } else { key.finger.as_ref() };
         let (blow, motion) = crate::touch::LeverMotion::down(
-            midi, digit, effort, self.courses[ci].hammer_mass_kg, approach, returning)?;
+            midi, digit, intent, self.courses[ci].hammer_mass_kg, approach, returning)?;
         self.note_on(midi, blow.hammer_m_s)?;
         self.keys[ci].finger = Some(motion);
         Ok(blow)
@@ -3980,7 +4160,7 @@ impl ImpactAssembly {
         // retirement bookkeeping. Never truncate a decaying instrument.
         if self.unexcited && self.active.is_empty() && !self.stretching {
             self.refresh_pads();
-            return self.receive_pressure();
+            return self.complete_step();
         }
         let r = self.r;
         let dur = 0.5 * self.dt;
@@ -4005,9 +4185,10 @@ impl ImpactAssembly {
         let mut board_loss = 0.0;
 
         // ---- intrinsic string loss, pre half-flow (implicit midpoint) ----
+        // The sums over all ports below run in the order active, then silent.
+        let silent = self.active.len();
         if !self.active.is_empty() || coupled_bank {
-            self.rhs.copy_from_slice(&self.bvel);
-            for ac in &self.active {
+            for (sum, ac) in self.port_x.iter_mut().zip(&self.active) {
                 let mut source = 0.0;
                 for s in &ac.segs {
                     let cross = if self.cfg.active_coefficients {
@@ -4015,35 +4196,27 @@ impl ImpactAssembly {
                     } else { &self.m.cross[s.off..s.off + s.n] };
                     source += dot(cross, &self.v[s.off..s.off + s.n]);
                 }
-                for (x, g) in self.rhs.iter_mut().zip(&ac.gl) {
-                    *x += g * source;
-                }
+                *sum = source;
             }
-            for (bi, course) in self.bank_courses.iter().enumerate() {
-                if course.modes == 0 { continue; }
+            for (sum, course) in self.port_x[silent..].iter_mut().zip(self.bank_courses.iter().filter(|c| c.modes != 0)) {
                 let mut source = 0.0;
                 for seg in &course.segs {
                     for m in &self.bank[seg.start + seg.taken..seg.end] {
                         source += m.flow.cross * self.v[m.k];
                     }
                 }
-                for (x, g) in self.rhs.iter_mut().zip(&self.bank_gl[bi * r..(bi + 1) * r]) {
-                    *x += g * source;
-                }
+                *sum = source;
             }
-            for ac in &mut self.active {
-                ac.bm = dot(&ac.hsd, &self.rhs);
-            }
-            for (bi, course) in self.bank_courses.iter_mut().enumerate() {
-                if course.modes == 0 { continue; }
-                course.bm = dot(&course.hsd, &self.rhs);
-                course.b0 = dot(&self.bank_gl[bi * r..(bi + 1) * r], &self.bq);
-            }
-            self.force_b.fill(0.0);
-            self.rhs.fill(0.0); // becomes the coupling right-hand side below
-            for ac in &mut self.active {
-                let bm = ac.bm;
-                let b0 = dot(&ac.gl, &self.bq);
+            self.rhs.copy_from_slice(&self.bvel);
+            crate::dense::weighted_rows(&self.port_x, &self.port_gl, &mut self.rhs);
+            // Midpoint bridge velocity and present bridge position of each port;
+            // the same places then take its loss force and its reaction.
+            matvec(&self.port_hsd, &self.rhs, &mut self.port_x);
+            matvec(&self.port_gl, &self.bq, &mut self.port_y);
+            for (ac, (loss_force, coupling)) in self.active.iter_mut().zip(self.port_x.iter_mut().zip(&mut self.port_y)) {
+                let bm = *loss_force;
+                let b0 = *coupling;
+                ac.bm = bm;
                 ac.b0 = b0;
                 let mut reaction_loss = 0.0;
                 let mut reaction = 0.0;
@@ -4059,13 +4232,14 @@ impl ImpactAssembly {
                     reaction_loss += s.endpoint_drag * bm - acc3 - bm * s.sum_c4;
                     reaction += reac + b0 * s.w_schur;
                 }
-                for ((f, x), g) in self.force_b.iter_mut().zip(self.rhs.iter_mut()).zip(&ac.gl) {
-                    *f += g * reaction_loss;
-                    *x += g * reaction;
-                }
+                *loss_force = reaction_loss;
+                *coupling = reaction;
             }
-            for (bi, course) in self.bank_courses.iter().enumerate() {
-                if course.modes == 0 { continue; }
+            for (course, (loss_force, coupling)) in self.bank_courses.iter_mut().filter(|c| c.modes != 0)
+                .zip(self.port_x[silent..].iter_mut().zip(&mut self.port_y[silent..]))
+            {
+                course.bm = *loss_force;
+                course.b0 = *coupling;
                 let (mut acc3, mut reaction) = (0.0, course.b0 * course.w_schur);
                 for seg in &course.segs {
                     for m in &self.bank[seg.start + seg.taken..seg.end] {
@@ -4077,13 +4251,13 @@ impl ImpactAssembly {
                         reaction += force;
                     }
                 }
-                let reaction_loss = course.endpoint_drag * course.bm - acc3 - course.bm * course.sum_c4;
-                for ((f, x), g) in self.force_b.iter_mut().zip(self.rhs.iter_mut())
-                    .zip(&self.bank_gl[bi * r..(bi + 1) * r]) {
-                    *f += g * reaction_loss;
-                    *x += g * reaction;
-                }
+                *loss_force = course.endpoint_drag * course.bm - acc3 - course.bm * course.sum_c4;
+                *coupling = reaction;
             }
+            self.force_b.fill(0.0);
+            crate::dense::weighted_rows(&self.port_x, &self.port_gl, &mut self.force_b);
+            self.rhs.fill(0.0); // the coupling right-hand side from here on
+            crate::dense::weighted_rows(&self.port_y, &self.port_gl, &mut self.rhs);
             for (v, f) in self.bvel.iter_mut().zip(&self.force_b) {
                 let old = *v;
                 *v = old - dur * f;
@@ -4093,7 +4267,7 @@ impl ImpactAssembly {
             self.rhs.fill(0.0);
         }
         // ---- board loss, pre half-flow (exact matrix exponential) ----
-        matvec(&self.flow, &self.bvel, &mut self.tmp);
+        self.damp_board();
         board_loss += 0.5 * self.bvel.iter().zip(&self.tmp).map(|(a, b)| a * a - b * b).sum::<f64>();
         // ---- exact-ZOH free motion and the coupled unforced end position ----
         for j in 0..r {
@@ -4106,7 +4280,7 @@ impl ImpactAssembly {
         // Every retained mode contributes to this same reciprocal solve.
         // Preserve the active-only Woodbury path when there is no bank tail.
         if coupled_bank {
-            matvec(&self.s_inv, &self.rhs, &mut self.end);
+            symmetric_matvec(&self.s_inv, &self.rhs, &mut self.end);
         } else {
             for ((e, x), z) in self.end.iter_mut().zip(&self.rhs).zip(&self.bz) {
                 *e = z.bq * x;
@@ -4151,9 +4325,9 @@ impl ImpactAssembly {
                 }
             }
         }
-        self.rhs.fill(0.0);
-        for ac in &mut self.active {
-            let bbar = 0.5 * (ac.b0 + dot(&ac.gl, &self.tmp));
+        matvec(&self.port_gl, &self.tmp, &mut self.port_y);
+        for (ac, port) in self.active.iter_mut().zip(&mut self.port_y) {
+            let bbar = 0.5 * (ac.b0 + *port);
             let mut reaction = 0.0;
             for s in &mut ac.segs {
                 let range = s.off..s.off + s.n;
@@ -4170,14 +4344,10 @@ impl ImpactAssembly {
                 reaction += reac;
                 s.src = src;
             }
-            for (x, g) in self.rhs.iter_mut().zip(&ac.gl) {
-                *x += g * reaction;
-            }
+            *port = reaction;
         }
-        for (bi, course) in self.bank_courses.iter_mut().enumerate() {
-            if course.modes == 0 { continue; }
-            let gl = &self.bank_gl[bi * r..(bi + 1) * r];
-            let bbar = 0.5 * (course.b0 + dot(gl, &self.tmp));
+        for (course, port) in self.bank_courses.iter_mut().filter(|c| c.modes != 0).zip(&mut self.port_y[silent..]) {
+            let bbar = 0.5 * (course.b0 + *port);
             let (mut reaction, mut source) = (0.0, 0.0);
             for seg in &course.segs {
                 for m in &self.bank[seg.start + seg.taken..seg.end] {
@@ -4189,10 +4359,10 @@ impl ImpactAssembly {
                 }
             }
             course.src = source;
-            for (x, g) in self.rhs.iter_mut().zip(gl) {
-                *x += g * reaction;
-            }
+            *port = reaction;
         }
+        self.rhs.fill(0.0);
+        crate::dense::weighted_rows(&self.port_y, &self.port_gl, &mut self.rhs);
         for j in 0..r {
             self.bq[j] = self.tmp[j];
             self.bvel[j] = self.bfv[j] + self.bz[j].bv * self.rhs[j];
@@ -4205,27 +4375,22 @@ impl ImpactAssembly {
             catch_loss += c;
         }
         // ---- board loss, post half-flow ----
-        matvec(&self.flow, &self.bvel, &mut self.tmp);
+        self.damp_board();
         board_loss += 0.5 * self.bvel.iter().zip(&self.tmp).map(|(a, b)| a * a - b * b).sum::<f64>();
         self.bvel.copy_from_slice(&self.tmp);
         // ---- intrinsic string loss, post half-flow ----
         if !self.active.is_empty() || coupled_bank {
+            for (sum, ac) in self.port_x.iter_mut().zip(&self.active) {
+                *sum = ac.segs.iter().map(|s| s.src).sum();
+            }
+            for (sum, course) in self.port_x[silent..].iter_mut().zip(self.bank_courses.iter().filter(|c| c.modes != 0)) {
+                *sum = course.src;
+            }
             self.rhs.copy_from_slice(&self.bvel);
-            for ac in &self.active {
-                let source: f64 = ac.segs.iter().map(|s| s.src).sum();
-                for (x, g) in self.rhs.iter_mut().zip(&ac.gl) {
-                    *x += g * source;
-                }
-            }
-            for (bi, course) in self.bank_courses.iter().enumerate() {
-                if course.modes == 0 { continue; }
-                for (x, g) in self.rhs.iter_mut().zip(&self.bank_gl[bi * r..(bi + 1) * r]) {
-                    *x += g * course.src;
-                }
-            }
-            self.force_b.fill(0.0);
-            for ac in &self.active {
-                let bm = dot(&ac.hsd, &self.rhs);
+            crate::dense::weighted_rows(&self.port_x, &self.port_gl, &mut self.rhs);
+            matvec(&self.port_hsd, &self.rhs, &mut self.port_x);
+            for (ac, port) in self.active.iter().zip(&mut self.port_x) {
+                let bm = *port;
                 let mut reaction_loss = 0.0;
                 for s in &ac.segs {
                     let range = s.off..s.off + s.n;
@@ -4239,13 +4404,10 @@ impl ImpactAssembly {
                     string_loss += 0.5 * loss;
                     reaction_loss += s.endpoint_drag * bm - acc3 - bm * s.sum_c4;
                 }
-                for (f, g) in self.force_b.iter_mut().zip(&ac.gl) {
-                    *f += g * reaction_loss;
-                }
+                *port = reaction_loss;
             }
-            for (bi, course) in self.bank_courses.iter().enumerate() {
-                if course.modes == 0 { continue; }
-                let bm = dot(&course.hsd, &self.rhs);
+            for (course, port) in self.bank_courses.iter().filter(|c| c.modes != 0).zip(&mut self.port_x[silent..]) {
+                let bm = *port;
                 let mut acc3 = 0.0;
                 for seg in &course.segs {
                     for m in &self.bank[seg.start + seg.taken..seg.end] {
@@ -4255,11 +4417,10 @@ impl ImpactAssembly {
                         acc3 += drag;
                     }
                 }
-                let reaction_loss = course.endpoint_drag * bm - acc3 - bm * course.sum_c4;
-                for (f, g) in self.force_b.iter_mut().zip(&self.bank_gl[bi * r..(bi + 1) * r]) {
-                    *f += g * reaction_loss;
-                }
+                *port = course.endpoint_drag * bm - acc3 - bm * course.sum_c4;
             }
+            self.force_b.fill(0.0);
+            crate::dense::weighted_rows(&self.port_x, &self.port_gl, &mut self.force_b);
             for (v, f) in self.bvel.iter_mut().zip(&self.force_b) {
                 let old = *v;
                 *v = old - dur * f;
@@ -4281,8 +4442,10 @@ impl ImpactAssembly {
         self.ledger.catch_loss_j += catch_loss;
 
         // ---- Rayleigh receiver on the physical (bare) board velocity ----
-        matvec(&self.phi, &self.bvel, &mut self.st_v);
-        self.receive_pressure()
+        if self.block <= 1 && !self.single.observe(self.r, &self.bvel, &mut self.st_v) {
+            matvec(&self.phi, &self.bvel, &mut self.st_v);
+        }
+        self.complete_step()
     }
 
     fn observe_pressure(mic: &mut BaffledPressure, extra: &mut [BaffledPressure], v: &[f64])
@@ -4294,6 +4457,80 @@ impl ImpactAssembly {
             pressure += group.step_trace(velocities)?;
         }
         Ok(pressure)
+    }
+
+    /// Hand the board's motion to its observers in blocks of `steps`: nothing
+    /// they receive acts back on it, and the changes of basis on the way to
+    /// them then load their large matrices once a block. `step` returns 0 and
+    /// `take_observed` delivers the readings. A block ends early where the
+    /// board's basis changes. 1 goes back to one reading for each step.
+    pub fn observe_in_blocks(&mut self, steps: usize) {
+        self.observe_pending();
+        self.block = steps.max(1);
+    }
+
+    /// The readings completed since the last call, in the order of the steps.
+    pub fn take_observed(&mut self, out: &mut Observed) {
+        out.pressure_pa.clear();
+        out.motion.clear();
+        out.velocity.clear();
+        std::mem::swap(out, &mut self.observed);
+    }
+
+    /// Show the waiting rows to the observers.
+    fn observe_pending(&mut self) {
+        if self.unobserved.is_empty() {
+            return;
+        }
+        let r = self.r;
+        let mut rows = std::mem::take(&mut self.unobserved);
+        let mut done = std::mem::take(&mut self.observed);
+        let from = done.motion.len();
+        done.motion.resize(from + rows.len(), 0.0);
+        done.velocity.resize(from + rows.len(), 0.0);
+        let (motion, velocity) = (&mut done.motion[from..], &mut done.velocity[from..]);
+        if !self.single.observe(r, &rows, motion) {
+            for (x, y) in rows.chunks_exact(r).zip(motion.chunks_exact_mut(r)) {
+                matvec(&self.phi, x, y);
+            }
+        }
+        if !self.single.display(r, motion, velocity) {
+            let mut wide = vec![0.0; r];
+            for (x, y) in motion.chunks_exact(r).zip(velocity.chunks_exact_mut(r)) {
+                matvec(&self.phi_s, x, &mut wide);
+                for (y, v) in y.iter_mut().zip(&wide) {
+                    *y = *v as f32;
+                }
+            }
+        }
+        for row in motion.chunks_exact(r) {
+            self.st_v.copy_from_slice(row);
+            let pressure = self.receive_pressure();
+            done.pressure_pa.push([pressure, self.partner_pa]);
+        }
+        rows.clear();
+        self.unobserved = rows;
+        self.observed = done;
+    }
+
+    /// Count the step, observe it now or with its block, retire what is quiet.
+    fn complete_step(&mut self) -> f64 {
+        self.counters.samples += 1;
+        let pressure = if self.block > 1 {
+            self.unobserved.extend_from_slice(&self.bvel);
+            if self.counters.samples.is_multiple_of(self.block as u64) {
+                self.observe_pending();
+            }
+            0.0
+        } else {
+            self.receive_pressure()
+        };
+        self.retire_clock += 1;
+        if self.retire_clock >= 512 {
+            self.retire_clock = 0;
+            self.retire_quiet();
+        }
+        pressure
     }
 
     fn receive_pressure(&mut self) -> f64 {
@@ -4320,18 +4557,12 @@ impl ImpactAssembly {
                 0.0
             }
         };
-        self.counters.samples += 1;
         let magnitude = pressure.abs().max(self.partner_pa.abs());
         if magnitude > self.counters.peak_pa {
             self.counters.peak_pa = magnitude;
         }
         if magnitude >= self.cfg.full_scale_pa {
             self.counters.clipped_samples += 1;
-        }
-        self.retire_clock += 1;
-        if self.retire_clock >= 512 {
-            self.retire_clock = 0;
-            self.retire_quiet();
         }
         pressure
     }
@@ -4672,14 +4903,17 @@ impl ImpactAssembly {
         let gate = self.cfg.stretch_dormancy_ratio;
         let sleep_ratio = if allow_sleep && gate > 0.0 { 0.25 * gate } else { 0.0 };
         let mut work = 0.0;
-        let mut board_kin_before: Option<f64> = None;
         let mut loss = 0.0;
-        for &ci in &self.stretch_courses {
-            let gl = &self.stretch_gl[ci * self.r..(ci + 1) * self.r];
-            let al = &self.stretch_al[ci * self.r..(ci + 1) * self.r];
-            let mut b = 0.0;
-            let mut axial_bridge = 0.0;
-            let mut have_bridge = false;
+        // The board does not move during these flows, nor between the two that
+        // meet at a sample: the second finds it where the first read it.
+        if !reuse_geometry {
+            matvec(&self.stretch_rows, &self.bq, &mut self.stretch_at);
+        }
+        for ((&ci, at), push) in self.stretch_courses.iter()
+            .zip(self.stretch_at.as_chunks::<2>().0)
+            .zip(self.stretch_push.as_chunks_mut::<2>().0)
+        {
+            let [b, axial_bridge] = *at;
             let mut reaction = 0.0;
             let mut axial_reaction = 0.0;
             let active_slot = self.keys[ci].slot;
@@ -4687,16 +4921,21 @@ impl ImpactAssembly {
                 let Some(st) = self.stretches[si].as_deref_mut() else { continue; };
                 if st.is_dormant() {
                     if reuse_geometry {
+                        // The support has not moved since the preceding half-flow.
+                        let support = st.held_support();
+                        let held = st.hold(support);
+                        axial_reaction += self.segs[si].orient_axial(held.axial_reaction);
+                        work += held.work;
+                        loss += held.loss;
                         continue;
-                    }
-                    if !have_bridge {
-                        b = dot(gl, &self.bq);
-                        axial_bridge = dot(al, &self.bq);
-                        have_bridge = true;
                     }
                     let off = self.segs[si].off;
                     let range = off..off + st.transverse_modes();
                     if st.strain_ratio(&self.q[range.clone()], &self.m.beta[range.clone()], b) < gate {
+                        let held = st.hold(self.segs[si].orient_axial(axial_bridge));
+                        axial_reaction += self.segs[si].orient_axial(held.axial_reaction);
+                        work += held.work;
+                        loss += held.loss;
                         continue;
                     }
                     match st.wake(&self.q[range.clone()], &self.m.beta[range.clone()], b, self.segs[si].orient_axial(axial_bridge)) {
@@ -4708,10 +4947,6 @@ impl ImpactAssembly {
                             continue;
                         }
                     }
-                } else if !have_bridge {
-                    b = dot(gl, &self.bq);
-                    axial_bridge = dot(al, &self.bq);
-                    have_bridge = true;
                 }
                 if let Some(slot) = active_slot {
                     if let Some(s) = self.active[slot].segs.iter_mut().find(|s| s.seg == si)
@@ -4754,30 +4989,14 @@ impl ImpactAssembly {
                     self.counters.stretch_out_of_domain += 1;
                 }
             }
-            if reaction != 0.0 || axial_reaction != 0.0 {
-                if board_kin_before.is_none() {
-                    board_kin_before = Some(0.5 * self.bvel.iter().map(|x| x * x).sum::<f64>());
-                }
-                if reaction != 0.0 {
-                    let push = -dt * reaction;
-                    for (x, g) in self.bvel.iter_mut().zip(gl) {
-                        *x += push * g;
-                    }
-                }
-                if axial_reaction != 0.0 {
-                    let push = -dt * axial_reaction;
-                    for (x, a) in self.bvel.iter_mut().zip(al) {
-                        *x += push * a;
-                    }
-                }
-            }
+            *push = [-dt * reaction, -dt * axial_reaction];
         }
-        if let Some(before) = board_kin_before {
-            let after = 0.5 * self.bvel.iter().map(|x| x * x).sum::<f64>();
-            self.ledger.coupling_j += work + (after - before);
-        } else if work != 0.0 {
-            self.ledger.coupling_j += work;
+        if self.stretch_push.iter().any(|&push| push != 0.0) {
+            let before = dot(&self.bvel, &self.bvel);
+            crate::dense::weighted_rows(&self.stretch_push, &self.stretch_rows, &mut self.bvel);
+            work += 0.5 * (dot(&self.bvel, &self.bvel) - before);
         }
+        self.ledger.coupling_j += work;
         loss
     }
 
@@ -4804,8 +5023,9 @@ impl ImpactAssembly {
     }
 
     fn extension_energy(&self, ci: usize) -> f64 {
-        let b = dot(&self.stretch_gl[ci * self.r..(ci + 1) * self.r], &self.bq);
-        let axial = dot(&self.stretch_al[ci * self.r..(ci + 1) * self.r], &self.bq);
+        let Ok(at) = self.stretch_courses.binary_search(&ci) else { return 0.0 };
+        let (transverse, along) = self.stretch_rows[2 * at * self.r..2 * (at + 1) * self.r].split_at(self.r);
+        let (b, axial) = (dot(transverse, &self.bq), dot(along, &self.bq));
         self.keys[ci].segs.iter().filter_map(|&si| {
             self.stretches[si].as_deref().map(|st| {
                 let off = self.segs[si].off;
@@ -4956,10 +5176,11 @@ impl ImpactAssembly {
     /// The last velocity sent to the receiver, expressed in the original
     /// board basis. This is the time derivative of `board_coordinates`
     /// before time sampling. No finite differences of the display trace.
-    pub fn board_velocities(&self, out: &mut [f64]) -> Result<(), &'static str> {
+    pub fn board_velocities(&mut self, out: &mut [f64]) -> Result<(), &'static str> {
         if out.len() != self.r {
             return Err("supply one velocity per soundboard coordinate");
         }
+        self.observe_pending();
         matvec(&self.phi_s, &self.st_v, out);
         Ok(())
     }
@@ -4977,7 +5198,7 @@ impl ImpactAssembly {
             speed_m_s: key.model.velocity(&key.motion),
             jack_m: key.model.jack_position(&key.motion),
             bridge_m: b,
-            bridge_m_s: self.bridge_velocity(midi)?,
+            bridge_m_s: if self.unobserved.is_empty() { self.bridge_velocity(midi)? } else { dot(&ac.gl, &self.bvel) },
             ..StrikeProbe::default()
         };
         for s in &ac.segs {
@@ -5002,7 +5223,12 @@ impl ImpactAssembly {
     pub fn bridge_velocity(&self, midi: u8) -> Option<f64> {
         let ci = self.key_index(midi)?;
         let g = &self.g_st[ci * self.r..(ci + 1) * self.r];
-        Some(dot(g, &self.st_v))
+        if self.unobserved.is_empty() {
+            return Some(dot(g, &self.st_v));
+        }
+        let mut now = vec![0.0; self.r];
+        matvec(&self.phi, &self.bvel, &mut now);
+        Some(dot(g, &now))
     }
     /// Total felt force of a key's hammer during the last step [N].
     pub fn hammer_force(&self, midi: u8) -> Option<f64> {

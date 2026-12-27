@@ -13,6 +13,34 @@ export const SOUND_SPEED = 343; // authored dry-air teaching value, m/s
 // normal coordinate per node; shells retain all three displacement components.
 export type ReplayBody = { kind:'head'|'shell'; modes:number; head?:number; frequencies_hz:number[];
   nodes:Float32Array; shapes:Float32Array; tris:Uint32Array; q:Float32Array };
+
+// Sample the closest saved vertex in the undeformed xy plane. Only one row
+// of the shape matrix is needed. Match the Float32 mesh accumulation below,
+// including downward-positive head coordinates and the shell's rigid mode.
+export function replayProbe(body: ReplayBody, x: number, y: number, flexOnly = false) {
+  const { nodes, modes, q, shapes } = body;
+  const head = body.kind === 'head', stride = head ? 2 : 3, axes = head ? 1 : 3;
+  let distance = Infinity, node = 0;
+  for (let i = 0; i < nodes.length; i += stride) {
+    const d = Math.hypot(nodes[i]! - x, nodes[i + 1]! - y);
+    if (d < distance) { distance = d; node = i / stride; }
+  }
+  const offset = node * modes * axes + axes - 1;
+  const values = new Float32Array(q.length / modes);
+  let peak = 0;
+  for (let f = 0; f < values.length; f++) {
+    let z = 0;
+    for (let k = 0; k < modes; k++) {
+      if (flexOnly && body.frequencies_hz[k] === 0) continue;
+      const dz = shapes[offset + k * axes]! * q[f * modes + k]!;
+      z = Math.fround(head ? z - dz : z + dz);
+    }
+    values[f] = z;
+    if (Math.abs(z) > Math.abs(values[peak]!)) peak = f;
+  }
+  return { node, values, peak };
+}
+
 export function replayDisplacement(body:ReplayBody,frame:number,out:Float32Array,solo=-1):void {
   const components=body.kind==='head'?1:3,vertices=body.nodes.length/(body.kind==='head'?2:3);
   if(frame<0||!Number.isInteger(frame)||(frame+1)*body.modes>body.q.length||out.length!==vertices*3)throw new RangeError('Replay frame or output shape');

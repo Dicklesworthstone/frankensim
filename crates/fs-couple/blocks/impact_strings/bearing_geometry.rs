@@ -85,9 +85,7 @@ pub fn apply(board_text: &str, scale_text: &str, points_text: &str) -> Result<St
                             })
                             .sum::<f64>()
                 });
-                let cents =
-                    (member as f64 - 0.5 * (course.unison - 1) as f64) * course.detune_cents;
-                let tension = course.tension_at_cents(cents)?;
+                let tension = course.string(member)?.tension_n;
                 let force = forces.entry(key).or_insert([0.; 3]);
                 for start in [3, 6] {
                     let support = [

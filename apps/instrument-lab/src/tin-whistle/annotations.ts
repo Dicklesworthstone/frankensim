@@ -92,17 +92,29 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,wor
       call(f,w*.62,h*(compact?.77:.845),"Foot  "+(row[15]!*1e6).toFixed(1)+" mL/s",blue);
     }else if(view==="holes"){
       if(!enabled)return;
+      // Projected hole spacing can be narrower than a signed reading.
+      // Fan out to one fixed column per finger over a dark backing so
+      // a moving palm never hides the sign or the percentage.
+      const pitch=Math.min(compact?50:72,(w-16)/6);
+      const centre=(point(mm(48),mm(10))[0]+point(mm(28),mm(10))[0])/2;
+      const left=clamp(centre-3*pitch,8,w-8-6*pitch);
+      const height=px*4,top=Math.min(h*.74,h-height-46);
+      c.fillStyle="#09171bf2";c.strokeStyle="#41565c";c.lineWidth=1;
+      c.beginPath();c.roundRect(left,top,6*pitch,height,6);c.fill();c.stroke();
+      c.textAlign="center";
       for(let j=0;j<6;j++){
         const i=5-j,[x,y]=point(mm(28+i*4),mm(10));
         const q=row[158+i]!*1e6,open=row[152+i]!;
-        const color=q<0?blue:gold,dx=compact?0:6;
+        const color=q<0?blue:gold,u=left+(j+.5)*pitch;
         const r=compact?9:12;
-        path(x,y-r,x-dx,h*.25,mint+"99");
-        bead(x-dx,h*.25,r+1.5,mint);bead(x-dx,h*.25,r,"#11252b");
-        text((j<3?"L":"R")+(j%3+1),x-dx,h*.25,mint);
-        path(x,y+r,x,h*.74,color+"88");
-        text((q>0?"+":"")+q.toFixed(compact?0:1),x,h*(compact?.75:.78),color);
-        text(Math.round(100*open)+"%",x,h*(compact?.81:.85),milk);
+        path(x,y-r,u,h*.25,mint+"99");
+        bead(u,h*.25,r+1.5,mint);bead(u,h*.25,r,"#11252b");
+        text((j<3?"L":"R")+(j%3+1),u,h*.25,mint);
+        path(x,y+r,u,top,color+"a8");
+        if(j)path(u-pitch/2,top+6,u-pitch/2,top+height-6,"#35494f");
+        c.fillStyle=color;
+        c.fillText((q>0?"+":"")+q.toFixed(compact?0:1),u,top+px*1.2,pitch-5);
+        text(Math.round(100*open)+"%",u,top+px*2.9,milk);
       }
     }else if(view==="column"){
       const k=Math.floor(frame/16);

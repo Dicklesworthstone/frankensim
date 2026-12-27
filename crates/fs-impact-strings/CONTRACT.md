@@ -20,7 +20,7 @@ No cross-ISA bit identity, measured specimen accuracy, perceptual grade,
 or universal real-time rate is claimed.
 
 The playable board reader accepts at most 128 modes. For convergence
-comparisons the native offline reader admits up to 512 modes, with at
+comparisons the native offline reader admits up to 1024 modes, with at
 most 33,554,432 mode samples in the surface array. Both use the same
 geometry, damping and port decoder. G0 tests cover the separate limits
 and round trips. A larger slice alone certifies neither convergence nor
@@ -65,6 +65,31 @@ tests address the operator. The room shape, absorption, specular paths
 and truncation order remain estimates. On the paired keyboard the original
 per-key wire loss follows a change of tension or unison tuning as long as
 the speaking lengths, wire sections and counts are unchanged.
+
+A course's strings share one length, wire and tension card. Their pitches
+differ by one even step from string to string, or by one offset in cents
+per string (`Course::string_cents`, column 12 of the scale file), so a
+group of nearly equal cables can be tuned as it was measured. A course
+that gives both forms, an offset for a string it does not have, an offset
+over 100 cents, or an offset for its only string is refused. The offset
+moves the tension only.
+
+The strings may also differ in bending rigidity (`Course::string_rigidity`,
+column 6 of the scale file: the course's value, alone or followed by the
+relative difference of each string, zero on average). The tension of each is set so that its first mode keeps its own
+tuning, so members that agree at the first mode part at the higher ones as
+the square of the mode number. A difference stands for the wire's thickness
+and for the length between its supports alike; mass, length and loss law
+stay the course's. G0 in `blocks/impact_strings/geometry.rs` checks three
+hoist ropes on one crosshead against the pinned-beam law and the refusals.
+
+A wire can carry a loss factor of its own (`string_loss_factor`, in
+`[0, 0.1)`): each partial then loses the same part of its energy per
+radian, at every frequency, beside gas drag and bending loss. It acts on
+the string's motion relative to the chord between its supports. It is an
+identified number whose source the caller names, and it is refused beside
+RT-0425's fitted law, which already holds it. G0 in
+`tests/string_damping.rs` checks the decay per cycle and the refusal.
 
 ## Continuing a native recording
 
@@ -124,12 +149,15 @@ including partial braking and energy closure. G5 exercises continuation
 through a change of active set.
 
 At a cable's zero crossing, a low instantaneous slope alone does not
-admit dormancy. The gate includes transverse kinetic energy and checks
-total extension storage at the moving support, including when the
-longitudinal band retains no resonances. G0/G3 in
-`tests/string_stretching.rs` exercise a moving and a statically
-extended guy cable. The gate is an approximation. It does not certify
-inaudibility or bound the force from an externally driven support.
+admit dormancy. The gate includes transverse kinetic energy. A dormant
+cable is straight, not gone: its lengthwise stiffness, inertia and loss
+are linear in the motion of its support, act at any amplitude and stay.
+Only the strain that is quadratic in its slope is left out, and with it
+the tension its support's lengthwise motion would add to that slope. G1
+in `src/stretch.rs` shakes a straight rod at its end against the wave
+equation. G0/G3 in `tests/string_stretching.rs` exercise a moving and a
+statically extended guy cable. The gate is an approximation. It does not
+certify inaudibility.
 
 ## Finger and lever
 
@@ -195,3 +223,47 @@ G3/G5 in `tests/silent_bank.rs` and `piano-materials-wasm.test.mjs`
 check pressure after pedal travel at rest, continuity after release
 and the default pressure at explicit 600 Hz. A narrower band changes
 pressure and makes no guarantee about real-time playback.
+
+## Purpose and layer
+
+Layer L6 standalone browser/native live-binding crate (`[workspace]`, `cdylib` + `rlib`). Couples tensioned spans, reciprocal Hertz/felt impactors, modal supports, biomechanical touch (`fs-biomech`), and Rayleigh/enclosed acoustic pressure receivers (`fs-modal`, `fs-plate`, `fs-nlmodal`, `fs-couple`, `fs-fft`, and native `fs-bem` oracle).
+
+## Public types and semantics
+
+- `PressureStream::step_pressure`, `listening_pair` / `render_pair`, and `field::FieldPair` for direct Rayleigh half-space and enclosed radiation-matrix pressure observation in pascals (and fixed full-scale normalized float output).
+- `kernel::continuation::Recording` for same-build native continuation at complete 2,048-sample blocks.
+- `seat_contacts`, `finger_attack`, `finger_contact`, and the WASM keyboard/piano binding mapping controller events and `data/instruments/descriptions/piano` onto the coupled assembly.
+
+## Invariants
+
+- Playable board reader admits ≤ 128 modes; native offline reader admits ≤ 1024 modes and ≤ 33,554,432 mode samples; `field::FieldPair` requires first 64 frames zero and admits ≤ 128 modes, ≤ 131,072 frames, and ≤ 6,000,000 coefficients.
+- Contact seating recessions must be finite, nonnegative, strictly less than initial facing thickness, with at least one contact flush; undriven partial band lies in `[0, 600]` Hz.
+- Observation/listening changes preserve mechanical energy; failed rebuilds roll back without corrupting the accepted assembly.
+
+## Error model
+
+- Invalid board/field dimensions, mismatched run identity or unsupported atmospheric memory on continuation, out-of-range seating recessions, and invalid setup parameters return explicit errors and refuse state replacement (`tests/rebuild_rollback.rs`).
+
+## Determinism class
+
+- Same-build deterministic replay and clone/continuation parity (G5 across odd block boundaries, guided fall continuations, and copied states); no cross-ISA bit-identity claim.
+
+## Cancellation behavior
+
+- Bounded synchronous per-block execution owned by the native caller or AudioWorklet host; continuation cuts cleanly at 2,048-sample block boundaries with caught impactors.
+
+## Unsafe boundary
+
+- `[lints.rust] unsafe_code = "forbid"` in `Cargo.toml`; zero `unsafe` code in this crate.
+
+## Feature flags
+
+- `cpu-backports`: explicit comparison build feature for restored paths prior to browser qualification; native callers select paths via `Config`.
+
+## Conformance tests
+
+- 23 integration test suites in `tests/` (`acoustic_medium`, `audio_rate`, `axial_reduction`, `board_total_loss`, `clone`, `compression`, `felt_pack`, `guided_return`, `hammer_stiffness`, `impact_basis`, `integrator_warping`, `kernel_parts`, `pedals`, `rebuild_rollback`, `receiver_fft`, `scale_preparation`, `silent_bank`, `silent_keys`, `steinway_probes`, `string_damping`, `string_packs`, `string_stretching`, `touch`) plus browser/WASM parity (`piano-materials-wasm.test.mjs`) covering G0, G1, G3, and G5.
+
+## No-claim boundaries
+
+- No claim of cross-ISA bit identity, measured individual instrument/specimen accuracy, perceptual grading, universal real-time deadline headroom, room/head/pinna HRTF modeling, guide bounce/friction, wear inference, or chord/support torsion/sliding.

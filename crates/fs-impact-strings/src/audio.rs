@@ -131,10 +131,10 @@ impl PressureStream {
         self.healthy()?;
         self.assembly.press_key(midi, digit, effort)
     }
-    pub fn articulate(&mut self, midi: u8, digit: usize, effort: f64, approach: crate::touch::Approach)
+    pub fn articulate(&mut self, midi: u8, digit: usize, intent: crate::touch::Intent, approach: crate::touch::Approach)
         -> Result<crate::touch::Throw, String> {
         self.healthy()?;
-        self.assembly.articulate(midi, digit, effort, approach)
+        self.assembly.articulate(midi, digit, intent, approach)
     }
     pub fn silent_key_down(&mut self, midi: u8) -> Result<(), String> {
         self.healthy()?;

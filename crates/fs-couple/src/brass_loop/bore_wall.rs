@@ -69,6 +69,82 @@ pub const BELL_MIN_AZIMUTHS: usize = 16;
 /// The most points round the bell's mesh.
 pub const BELL_MAX_AZIMUTHS: usize = 128;
 
+/// Isotropic elastic constants of one homogeneous bell wall.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ShellMaterial {
+    /// Density [kg/m^3].
+    pub density_kg_m3: f64,
+    /// Young's modulus [Pa].
+    pub young_pa: f64,
+    /// Poisson ratio.
+    pub poisson: f64,
+}
+
+impl ShellMaterial {
+    /// MITC3+ section with isotropic shear and a single transverse-shear correction.
+    ///
+    /// # Errors
+    /// The plate owner refuses unphysical elastic data or thickness.
+    pub fn section(self, thickness_m: f64) -> Result<fs_plate::shell::mitc::ShearShellSection, fs_plate::PlateError> {
+        let g = self.young_pa / (2.0 * (1.0 + self.poisson));
+        fs_plate::shell::mitc::ShearShellSection::from_orthotropic_solid(
+            self.young_pa, self.young_pa, self.poisson, g, g, g, thickness_m, self.density_kg_m3, 0.0, 5.0 / 6.0,
+        )
+    }
+}
+
+impl BellShellRecord {
+    /// Resolve the section and the uniform modal loss from the same material state.
+    /// The caller supplies the geometry and discretization as for a parsed shell.
+    ///
+    /// # Errors
+    /// Missing or ambiguous coefficients, undeclared conditions and frequency-specific
+    /// data refuse. A single measured resonance cannot supply every mode's loss.
+    pub fn from_card(
+        card: &MaterialCard,
+        point: &QueryPoint,
+        thickness_m: f64,
+        max_frequency_hz: f64,
+        azimuths: usize,
+    ) -> Result<(Self, ShellMaterial), String> {
+        use fs_material::state_point::{
+            ScalarAdmissibility, ScalarPropertyRequirement, resolve_isotropic_elastic_state_point,
+        };
+        let refuse = |e| format!("bell shell material refused: {e:?}");
+        use MaterialPropertySelection::SingleClaimOnly;
+        let elastic = resolve_isotropic_elastic_state_point(card, point, SingleClaimOnly).map_err(refuse)?;
+        let eta = ScalarPropertyRequirement::try_new("loss_factor", Dims::NONE, ScalarAdmissibility::NonNegative)
+            .map_err(refuse)?;
+        let loss = resolve_material_state_point(card, point, &[eta], SingleClaimOnly).map_err(refuse)?;
+        for property in elastic.resolved().properties().iter().chain(loss.properties()) {
+            let answer = property.answer();
+            let validity = &answer.evidence.model.validity;
+            // Treatment and other provenance flags are held at a single dimensionless value.
+            let flags: Vec<_> = validity.axis_quantities().iter().filter_map(|(axis, &quantity)| {
+                (quantity == fs_qty::QuantitySpec::dimensional(Dims::NONE)
+                    && validity.bound(axis).is_some_and(|(lo, hi)| lo == hi))
+                    .then_some((axis.as_str(), quantity))
+            }).collect();
+            if !property.has_only_owned_coordinates_and_fixed_external_conditions(&flags)
+                || !property.is_constant_at_fixed_temperature()
+            {
+                return Err(format!("bell shell needs a static {}", property.requirement().name()));
+            }
+            let claim = card.claims().claim(answer.receipt.selected).ok_or("missing bell shell claim")?;
+            if let Some(axis) = point.axes().keys().find(|axis| !claim.declares_axis(axis)) {
+                return Err(format!("bell shell {} does not cover {axis}", claim.key.name()));
+            }
+        }
+        let material = ShellMaterial {
+            density_kg_m3: elastic.density_kg_m3(),
+            young_pa: elastic.young_modulus_pa(),
+            poisson: elastic.poisson_ratio(),
+        };
+        let loss_factor = loss.properties()[0].value_si();
+        Ok((Self { thickness_m, loss_factor, max_frequency_hz, azimuths }, material))
+    }
+}
+
 /// The brass wall's reduction for the shell: surface density and stiffness at a cell radius.
 #[derive(Clone, Debug)]
 pub struct ThinBrassWall {

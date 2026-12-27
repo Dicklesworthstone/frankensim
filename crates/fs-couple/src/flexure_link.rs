@@ -33,6 +33,27 @@ impl Geometry {
         }
         Ok(())
     }
+
+    /// End mass [kg] whose rigid swing, beam included, has the given mass
+    /// reflected to the tip along the stroke, `reflected = I_hinge / L^2`.
+    ///
+    /// Published striker masses are often this whole reflected ("effective")
+    /// mass. [`Prepared::from_geometry`] takes the end mass alone and adds the
+    /// beam and the end mass's offset itself, so a reflected mass passed there
+    /// counts both twice.
+    ///
+    /// # Errors
+    /// Refuses invalid geometry and a reflected mass the bare beam already reaches.
+    pub fn end_mass_from_reflected(self,reflected_kg:f64) -> Result<f64,String> {
+        self.validate()?;
+        let beam=self.density_kg_m3
+            *(self.area_m2*self.length_m/3.0+self.inertia_m4/self.length_m);
+        let end=(reflected_kg-beam)/(1.0+(self.head_offset_m/self.length_m).powi(2));
+        if !end.is_finite()||end<=0.0 {
+            return Err("reflected mass does not exceed the beam's own share".into());
+        }
+        Ok(end)
+    }
 }
 
 /// Authoritative state lives here, not in the prepared owner's scratch model.
@@ -184,6 +205,35 @@ mod tests {
             s=next;
         }
         assert!(loss>0.0);
+    }
+    /// A 4 kg sledgehammer on a hickory handle, swung about the hand. Its
+    /// moment of inertia is summed here over slices of the handle and the
+    /// offset head, independently of the block's closed form.
+    #[test]
+    fn a_swung_sledgehammer_recovers_its_head_from_the_mass_felt_at_the_blow() {
+        let handle=Geometry { length_m:0.85, area_m2:7.5e-4, inertia_m4:5.6e-8,
+            density_kg_m3:810.0, young_pa:14.9e9, shear_pa:0.9e9, shear_factor:0.85,
+            head_offset_m:0.09, jack_station_m:0.30, damping_ratio:0.01 };
+        let head=4.0;let n=20_000;let dx=handle.length_m/f64::from(n);
+        let mut about_hand=head*(handle.length_m.powi(2)+handle.head_offset_m.powi(2));
+        for i in 0..n {
+            let x=(f64::from(i)+0.5)*dx;
+            about_hand+=handle.density_kg_m3*dx*(handle.area_m2*x*x+handle.inertia_m4);
+        }
+        let felt=about_hand/handle.length_m.powi(2);
+        assert!((handle.end_mass_from_reflected(felt).unwrap()/head-1.0).abs()<1e-8);
+
+        // The prepared swing carries exactly the felt mass when given the head,
+        // and 5 % too much when the felt mass is mistaken for the head.
+        let swing=|end:f64| {
+            let p=Prepared::from_geometry(handle,end,48_000).unwrap();
+            2.0*(p.energy(&p.launch(0.0,3.0),0.0)-p.energy(&p.launch(0.0,0.0),0.0))/9.0
+        };
+        assert!((swing(head)/felt-1.0).abs()<1e-8);
+        assert!((swing(felt)/felt-1.052).abs()<1e-3);
+        for bad in [0.1,0.0,-1.0,f64::NAN,f64::INFINITY] {
+            assert!(handle.end_mass_from_reflected(bad).is_err());
+        }
     }
     #[test]
     fn invalid_geometry_is_not_silently_repaired() {

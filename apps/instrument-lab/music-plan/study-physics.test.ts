@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync, existsSync } from 'node:fs';
-import { computeLesson, defaults, besselJ0, TRACT, orthotropicModulus, replayDisplacement, type ReplayBody } from './study-physics.ts';
+import { computeLesson, defaults, besselJ0, TRACT, orthotropicModulus, replayDisplacement, replayProbe, type ReplayBody } from './study-physics.ts';
 import { studies, familyFor } from './studies.ts';
 import { instruments } from './content.ts';
 import { resonator, bessel, excite, evaluateModes, modalEnergy, sonification, type ResonatorKind } from './resonance-physics.ts';
@@ -71,15 +71,32 @@ test('native replay preserves vector shells, signed head normals and exact store
   const head:ReplayBody={...shell,kind:'head',nodes:new Float32Array([0,0]),shapes:new Float32Array([2,3])};
   replayDisplacement(head,0,delta);assert.deepEqual([...delta],[0,0,-1]);
   assert.throws(()=>replayDisplacement(head,.5,delta),RangeError);assert.throws(()=>replayDisplacement(head,2,delta),RangeError);
-  for(const name of ['cymbal','drum']){
-    const header=JSON.parse(readFileSync(new URL(`../public/viz/${name}-slowmo.json`,import.meta.url),'utf8'));
-    const file=readFileSync(new URL(`../public/viz/${name}-slowmo.bin`,import.meta.url));
+  for(const name of ['cymbal-slowmo','drum-slowmo','snare','drum-hard','cymbal-ring']){
+    const header=JSON.parse(readFileSync(new URL(`../public/viz/${name}.json`,import.meta.url),'utf8'));
+    const file=readFileSync(new URL(`../public/viz/${name}.bin`,import.meta.url));
     const array=(ref:{offset:number;length:number},integer=false)=>{
       const values=Array.from({length:ref.length},(_,i)=>integer?file.readUInt32LE(ref.offset+i*4):file.readFloatLE(ref.offset+i*4));return integer?new Uint32Array(values):new Float32Array(values);
     };
     for(const b of header.bodies){
       const body:ReplayBody={...b,nodes:array(b.nodes),shapes:array(b.shapes),tris:array(b.tris,true),q:array(b.q)};
       const vertices=body.nodes.length/(body.kind==='head'?2:3),out=new Float32Array(vertices*3);
+      // G3. The trace must agree with the moving marker, including when
+      // rigid motion is omitted and when the nearest vertex is off-axis.
+      const head = body.kind === 'head';
+      const probe = replayProbe(body, head ? .06 : .068, head ? .01 : 0);
+      assert.equal(probe.node, head ? 34 : 160);
+      if (name === 'drum-slowmo') {
+        near(probe.peak * header.dt_s, body.head ? .01698 : .00085);
+        near(probe.values[probe.peak]!, body.head ? -.00178259 : -.00222016);
+      }
+      const alternate = replayProbe(body, head ? 0 : .1016, 0, !head);
+      assert.equal(alternate.node, head ? 0 : 224);
+      for (const f of [0, probe.peak, alternate.peak, header.frames - 1]) {
+        replayDisplacement(body, f, out);
+        assert.equal(probe.values[f], out[3 * probe.node + 2]);
+        replayDisplacement(body, f, out, head ? -1 : -2);
+        assert.equal(alternate.values[f], out[3 * alternate.node + 2]);
+      }
       for(const frame of [0,750,header.frames-1]){
         replayDisplacement(body,frame,out);assert.ok(out.every(Number.isFinite));
         // Independently read the binary as little-endian scalars at one node.

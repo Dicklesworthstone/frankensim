@@ -15,25 +15,41 @@ export function tube(g:Float32Array, section:boolean, seated=false) {
   const bevel=section?0:(ro-ri)*.36,steps=section?0:8;
   const holes=6,halves=96,sides=section?112:224,signs=section?[-1]:[-1,1];
   const ends=seated?[mm(8)]:[mm(27),mm(8)];
-  const stations=[{x:mm(27),gap:0,dx:0,dz:0}];
+  const step=(section?Math.PI:2*Math.PI)/sides;
+  const stations=[{x:mm(27),gap:0,dx:0,dz:0,band:0}];
+  let widest=0;
   for(let i=holes-1;i>=0;i--) {
     const center=mm(28+4*i),r=mm(29+4*i);
+    // Return to a straight rail at least one angular step clear of
+    // both the drilled bore and its polished exterior lip.
+    const band=Math.ceil(Math.asin(Math.max(r/ri,(r+bevel)/ro))/step)+1;
+    widest=Math.max(widest,band);
     for(let k=0;k<=halves;k++) {
       const a=Math.PI*k/halves,dx=-Math.cos(a),dz=k===halves?0:Math.sin(a);
-      stations.push({x:center+r*dx,gap:r*dz,dx,dz});
+      stations.push({x:center+r*dx,gap:r*dz,dx,dz,band});
     }
   }
-  stations.push({x:mm(8),gap:0,dx:0,dz:0});
+  stations.push({x:mm(8),gap:0,dx:0,dz:0,band:0});
 
-  // Size drilled returns, two cylinders and end rings before filling them.
+  // Only the arc facing the drills changes along the tube. Outside it,
+  // every line of constant angle is straight from one hole to the next.
+  const strips=Array.from({length:widest+2},(_,j)=>stations.filter(p=>!p.gap||j<=p.band));
+  const columns=Array.from({length:sides+1},(_,j)=>
+    strips[Math.min(section?sides-j:Math.min(j,sides-j),widest+1)]!);
   const returns=holes*signs.length;
-  let vertices=returns*(halves+1)*(steps+2)+2*(stations.length+ends.length)*(sides+1);
-  let quads=returns*halves*(steps+1)+(2*(stations.length-1)+ends.length)*sides;
-  const cutAway=(sign:number,gap:number)=>sign>0 && gap>1e-6;
+  let vertices=returns*(halves+1)*(steps+2)+2*ends.length*(sides+1);
+  let quads=returns*halves*(steps+1)+ends.length*sides;
+  for(const [j,col] of columns.entries()){
+    vertices+=2*col.length;
+    // One triangle per axial interval on either side, on both cylinders.
+    if(j)quads+=columns[j-1]!.length+col.length-2;
+  }
+  // The flat section meets the same rails. Only the drilled side has
+  // interruptions between the two ends of each hole.
   if(section) for(const sign of [-1,1]) {
     let adjacent=false;
     for(const {gap} of stations) {
-      if(cutAway(sign,gap)) { adjacent=false; continue; }
+      if(gap) { if(sign>0)adjacent=false; continue; }
       vertices+=2;
       if(adjacent) quads++;
       adjacent=true;
@@ -43,8 +59,8 @@ export function tube(g:Float32Array, section:boolean, seated=false) {
   const shades=new T.Float32BufferAttribute(vertices*3,3);
   const positions=new T.Float32BufferAttribute(vertices*3,3);
   const normals=new T.Float32BufferAttribute(vertices*3,3);
-  // Even the cutaway has over 130k cylinder vertices.
-  const index=new T.Uint32BufferAttribute(quads*6,1),indices=index.array;
+  const Index=vertices<65536?T.Uint16BufferAttribute:T.Uint32BufferAttribute;
+  const index=new Index(quads*6,1),indices=index.array;
   let start=0,nextIndex=0,nextVertex=0;
   function finishSurface(material:number){
     geo.addGroup(start,nextIndex-start,material);
@@ -58,13 +74,14 @@ export function tube(g:Float32Array, section:boolean, seated=false) {
     positions.setXYZ(nextVertex,x,y,z);
     return nextVertex++;
   }
-  function quad(a:number,b:number,c:number,d:number,reverse=false) {
+  function triangle(a:number,b:number,c:number,reverse:boolean) {
     indices[nextIndex++]=a;
     indices[nextIndex++]=reverse?c:b;
     indices[nextIndex++]=reverse?b:c;
-    indices[nextIndex++]=c;
-    indices[nextIndex++]=reverse?a:d;
-    indices[nextIndex++]=reverse?d:a;
+  }
+  function quad(a:number,b:number,c:number,d:number,reverse=false) {
+    triangle(a,b,c,reverse);
+    triangle(c,d,a,reverse);
   }
   for(let i=holes-1,station=1;i>=0;i--) {
     const center=mm(28+4*i),r=mm(29+4*i);
@@ -99,21 +116,38 @@ export function tube(g:Float32Array, section:boolean, seated=false) {
     light=radius===ri?.052:1;
     const sign=radius===ri?-1:1;
     const trim=radius===ro?bevel:0;
-    for(const [k,{x,gap,dx,dz}] of stations.entries()) {
-      const edge=Math.asin((gap+trim*dz)/radius);
-      for(let j=0;j<=sides;j++) {
-        const angle=section?Math.PI+(Math.PI-edge)*j/sides:edge+(2*Math.PI-2*edge)*j/sides;
+    let previous=0;
+    for(const [j,col] of columns.entries()) {
+      const first=nextVertex;
+      const base=(section?Math.PI:0)+step*j;
+      for(const [k,{x,gap,dx,dz,band}] of col.entries()) {
+        let angle=base;
+        if(gap){
+          const weight=section||j>sides/2?(sides-j)/band-1:1-j/band;
+          angle+=weight*Math.asin((gap+trim*dz)/radius);
+        }
         const y=Math.cos(angle), z=Math.sin(angle);
         // The head mesh owns the socket wall. In the assembly the
         // tube's outside starts at the shoulder, its inside at the
         // insertion stop. Keep the full length on the section faces.
         const axial=seated&&sign>0&&k===0?shoulder:x+trim*dx;
-        const v=vertex(axial,radius*y,radius*z,0,sign*y,sign*z,angle/(2*Math.PI));
-        if(j && k) {
-          if(sign>0) quad(v-sides-2,v-sides-1,v,v-1);
-          else quad(v-1,v,v-sides-1,v-sides-2);
+        vertex(axial,radius*y,radius*z,0,sign*y,sign*z,angle/(2*Math.PI));
+      }
+      if(j){
+        const left=columns[j-1]!;
+        const rows=left.length>col.length?left:col;
+        let a=previous,b=first;
+        // The shorter column is a subset of the longer one. Advance
+        // only where the station exists, fanning into the opposite rail.
+        for(let k=1;k<rows.length;k++){
+          const c=col[b-first+1]===rows[k]?b+1:b;
+          const d=left[a-previous+1]===rows[k]?a+1:a;
+          if(c!==b)triangle(a,b,c,sign<0);
+          if(d!==a)triangle(c,d,a,sign<0);
+          a=d;b=c;
         }
       }
+      previous=first;
     }
     finishSurface(sign>0?1:2);
   }
@@ -128,7 +162,7 @@ export function tube(g:Float32Array, section:boolean, seated=false) {
   if(section) for(const sign of [-1,1]) {
     let prev=-1;
     for(const {x,gap} of stations) {
-      if(cutAway(sign,gap)) { prev=-1; continue; }
+      if(gap) { if(sign>0)prev=-1; continue; }
       const v=vertex(x,sign*ri,0,0,0,1);
       vertex(x,sign*ro,0,0,0,1);
       if(prev!==-1) quad(prev,prev+1,v+1,v,sign>0);

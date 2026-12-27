@@ -35,3 +35,45 @@ mix and some preset mechanical parameters were fitted to recordings.
 Material packs have independent loss declarations. There is no claim of
 specimen accuracy, headroom for arbitrary simultaneous inputs or an error
 bound outside the spatial and temporal bandwidth of the grid.
+
+## Purpose and layer
+
+Layer L6 standalone browser/native live-binding crate (`[workspace]`, `cdylib` + `rlib`, depends on `fs-vkplate` plus `wasm-bindgen`/`asupersync`/`getrandom` on `wasm32`). Exposes finite-difference membranes, von Kármán shells, enclosed air, contacts, and Rayleigh acoustic pressure receivers via `KitPiece` (browser/WASM) and `Instrument`/`SurfaceImpact` (native).
+
+## Public types and semantics
+
+- Browser WASM export `KitPiece` (`render`, copy/clone, sensitivity scaling) and native bindings `Instrument` and `SurfaceImpact` (plus optional actuator node without requiring a named preset).
+
+## Invariants
+
+- SI inputs (m, m/s, K, N); material and gas owners admit records and own thermodynamic state.
+- Declared microphone sensitivity scales only output pressure (`1.0` yields pascals; common-pressure view maps 200 Pa to full scale) and never enters mechanical state or sleep gates.
+- Initialization settles physical preload before exposure; copied voices retain accepted field and receiver history.
+
+## Error model
+
+- Contact refusals and invalid material/gas/geometry admissions fail closed: `KitPiece.render` throws a JavaScript error carrying the solver diagnosis without publishing a partial output block; callers release the failed piece and restart from a fresh assembly or prior copy.
+
+## Determinism class
+
+- Same-build deterministic replay from identical accepted geometry, material/gas cards, and ordered impact/actuator inputs; no cross-ISA bit-identity claim.
+
+## Cancellation behavior
+
+- Bounded synchronous per-block streaming owned by the browser AudioWorklet/host or native caller; no internal unbounded loops.
+
+## Unsafe boundary
+
+- `[lints.rust] unsafe_code = "forbid"` in `Cargo.toml`; zero `unsafe` code in this crate.
+
+## Feature flags
+
+- None (`Cargo.toml` defines no optional Cargo features; `wasm32` dependencies are target-gated).
+
+## Conformance tests
+
+- Crate tests covering G0 and G3 (force reversal on a clamped cover, stationary inputs, independent overlapping probes, gas and material admission, and source loss).
+
+## No-claim boundaries
+
+- Live grids are coarser than native references; original monitoring mix and some preset mechanical parameters were fitted to recordings; no claim of physical specimen accuracy, headroom under arbitrary simultaneous inputs, or error bounds outside the spatial and temporal bandwidth of the grid.

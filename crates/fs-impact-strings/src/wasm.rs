@@ -185,6 +185,25 @@ fn prepared_engine(sample_rate: u32, board: &[u8], board_coordinates: usize,
         atmosphere: Some(Arc::new(atmosphere)) })
 }
 
+impl PianoEngine {
+    fn press(&mut self, midi: u8, digit: u8, intent: crate::touch::Intent, kind: u8) -> Vec<f64> {
+        use crate::touch::Approach;
+        let approach = match kind {
+            0 => Approach::Natural,
+            1 => Approach::Pressed,
+            2 => Approach::Struck,
+            _ => return Vec::new(),
+        };
+        let solved = match &mut self.piano {
+            Playback::Single(p) => p.articulate(midi, digit.into(), intent, approach),
+            Playback::Multirate(a) => a.articulate(midi, digit.into(), intent, approach),
+        };
+        let Ok(t) = solved else { return Vec::new(); };
+        vec![t.hammer_m_s, t.elapsed_s, t.motor_m_s, t.peak_normal_n,
+            t.peak_flexor_n, t.peak_extensor_n, t.peak_compression_m, t.depth_m, t.approach_m_s]
+    }
+}
+
 #[wasm_bindgen]
 impl PianoEngine {
     /// Older bindings ignore extra JavaScript arguments. The shared browser
@@ -209,6 +228,11 @@ impl PianoEngine {
     /// older bindings otherwise ignore the extra argument silently.
     #[wasm_bindgen(js_name = supportsDamperSpecification)]
     pub fn supports_damper_specification() -> bool { true }
+
+    /// The same for the last two arguments of the paired constructor: the
+    /// measured felt of voiced concert hammers, and per-key damper pads.
+    #[wasm_bindgen(js_name = supportsVoicedFelt)]
+    pub fn supports_voiced_felt() -> bool { true }
 
     /// Original single-rate constructor: embedded board or its exact low prefix.
     /// Pass 0 for a numeric quality argument to take the live default.
@@ -256,8 +280,18 @@ impl PianoEngine {
     #[allow(clippy::too_many_arguments)]
     pub fn spaced(sample_rate: u32, board: &[u8], board_coordinates: usize,
         course_mode_budget: usize, max_dynamic_modes: usize, full_scale_pa: f64,
-        bank_hz: f64, positions: &[f64], published_felt: bool, scale_csv: &str)
+        bank_hz: f64, positions: &[f64], published_felt: bool, scale_csv: &str,
+        voiced_felt: Option<bool>, damper_specification: Option<String>)
         -> Result<PianoEngine, JsError> {
+        let voiced_felt = voiced_felt.unwrap_or(false);
+        if voiced_felt && published_felt {
+            return Err(JsError::new("select one felt law"));
+        }
+        if let Some(text) = &damper_specification
+            && (text.trim().is_empty() || text.len() > 1024 * 1024)
+        {
+            return Err(JsError::new("damperSpecification must be nonempty reference specification text of at most 1 MiB"));
+        }
         if !(0.0..=BANK_HZ).contains(&bank_hz) || positions.len() != 6 ||
             !positions.iter().all(|v| v.is_finite()) {
             return Err(JsError::new("need two finite receiver positions and a 0–600 Hz silent bank"));
@@ -270,9 +304,10 @@ impl PianoEngine {
         if board_coordinates > 0 && board_coordinates < desc.board.len() {
             desc = desc.truncated(board_coordinates).map_err(|e| JsError::new(&e))?;
         }
-        // A concert tuning can replace the CSV to set tension, unison
-        // offsets and duplex lengths on the very same speaking wires.
-        // Their published per-key loss must survive that preparation.
+        // A concert scale can replace the CSV to set tension, the number of
+        // strings and their offsets, strike points, hammers and duplex
+        // lengths on the very same speaking wires. The published per-key
+        // loss is that of one wire, so it survives all of these.
         let original = desc.courses.clone();
         let preparation = if scale_csv.is_empty() { None } else {
             Some(preparation::prepare(&mut desc, Some(scale_csv), None).map_err(|e| JsError::new(&e))?)
@@ -282,9 +317,11 @@ impl PianoEngine {
         cfg.silent_bank_hz = bank_hz;
         cfg.rt0425_hammer_stiffness = published_felt;
         cfg.rt0425_hammer_dissipation = published_felt;
+        cfg.compression_series = voiced_felt.then(crate::voiced_felt);
+        cfg.damper_specification = damper_specification;
         cfg.rt0425_string_damping = original.len() == desc.courses.len()
             && original.iter().zip(&desc.courses).all(|(a, b)| {
-                a.midi == b.midi && a.unison == b.unison && a.length_m == b.length_m
+                a.midi == b.midi && a.length_m == b.length_m
                     && a.linear_density_kg_m == b.linear_density_kg_m
                     && a.flexural_rigidity_nm2 == b.flexural_rigidity_nm2
             });
@@ -482,20 +519,14 @@ impl PianoEngine {
     /// 0 natural, 1 pressed, 2 struck. Adds the fingertip arrival speed
     /// to the original eight observations supplied by pressKey.
     pub fn articulate(&mut self, midi: u8, digit: u8, effort: f64, kind: u8) -> Vec<f64> {
-        use crate::touch::Approach;
-        let approach = match kind {
-            0 => Approach::Natural,
-            1 => Approach::Pressed,
-            2 => Approach::Struck,
-            _ => return Vec::new(),
-        };
-        let solved = match &mut self.piano {
-            Playback::Single(p) => p.articulate(midi, digit.into(), effort, approach),
-            Playback::Multirate(a) => a.articulate(midi, digit.into(), effort, approach),
-        };
-        let Ok(t) = solved else { return Vec::new(); };
-        vec![t.hammer_m_s, t.elapsed_s, t.motor_m_s, t.peak_normal_n,
-            t.peak_flexor_n, t.peak_extensor_n, t.peak_compression_m, t.depth_m, t.approach_m_s]
+        self.press(midi, digit, crate::touch::Intent::Effort(effort), kind)
+    }
+    /// The same press by a player who has practised it: the contraction is
+    /// the one that throws the hammer at this speed [m/s]. MIDI velocity
+    /// and a score state the blow, not the effort behind it.
+    #[wasm_bindgen(js_name = strikeKey)]
+    pub fn strike_key(&mut self, midi: u8, digit: u8, hammer_velocity_m_s: f64, kind: u8) -> Vec<f64> {
+        self.press(midi, digit, crate::touch::Intent::Hammer(hammer_velocity_m_s), kind)
     }
     /// Hold a key down without striking it: its dampers lift and its strings, attached
     /// from rest, ring along with what the board drives into them. False when refused.

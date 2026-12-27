@@ -10,7 +10,7 @@
 //! before / mechanical step / after is a symmetric second-order composition,
 //! not an exact full-system propagator. Momentum drag remains the caller's
 //! explicit causal loss, including its corresponding frequency-domain numerator.
-use super::{CavityCoupling, ImpactError, invalid};
+use super::{CavityCoupling, ImpactError, invalid, lining::PreparedWallLining};
 use crate::modal_acoustic_time::{ModalAcousticMode, ModalAcousticState,
     ModalAcousticTimeBudget, ModalAcousticTimeModel};
 use fs_math::c64::C64;
@@ -45,6 +45,7 @@ pub struct PreparedCavityExchange {
     trial_v: Vec<f64>,
     free: Vec<Free>,
     exchange: PreparedPortExchange,
+    lining: Option<PreparedWallLining>,
 }
 
 impl CavityCoupling {
@@ -131,12 +132,17 @@ impl CavityCoupling {
                 return Err(invalid("cavity free-air transition is unrepresentable"));
             }
         }
+        let lining = self
+            .lining
+            .as_ref()
+            .map(|l| PreparedWallLining::new(l, &root_a, 0.5 / f64::from(sample_rate_hz)))
+            .transpose()?;
         let count = self.cavity_modes(); let positive = free.len();
         Ok(PreparedCavityExchange {
             root_a, y:vec![0.0;count], p:vec![0.0;positive],
             saved_y:vec![0.0;count], saved_p:vec![0.0;positive],
             trial_y:vec![0.0;count], trial_p:vec![0.0;positive],
-            trial_v:vec![0.0;self.structural], free, exchange,
+            trial_v:vec![0.0;self.structural], free, exchange, lining,
         })
     }
 
@@ -148,6 +154,9 @@ impl CavityCoupling {
     /// This is the continuous constitutive response, not a discrete-step fit.
     /// Exact undamped poles and nonrepresentable responses refuse.
     pub fn impedance(&self, omega_rad_s: f64) -> Result<Vec<C64>, ImpactError> {
+        if self.lining.is_some() {
+            return Err(invalid("cavity wall lining uses time-domain prepare_exchange or VibroacousticModel::with_cavity_boundary_admittance"));
+        }
         if !omega_rad_s.is_finite() || omega_rad_s <= 0.0 {
             return Err(invalid("cavity impedance requires positive finite frequency"));
         }
@@ -182,6 +191,9 @@ impl CavityCoupling {
     /// joint bordered solve instead of division by that acoustic pole.
     pub fn dynamic_stiffness(&self, omega_rad_s: f64) -> Result<Vec<C64>, ImpactError> {
         self.validate_exchange_basis()?;
+        if self.lining.is_some() {
+            return Err(invalid("cavity wall lining uses time-domain prepare_exchange or VibroacousticModel::with_cavity_boundary_admittance"));
+        }
         if !omega_rad_s.is_finite() || omega_rad_s <= 0.0 {
             return Err(invalid("cavity dynamic stiffness requires positive finite frequency"));
         }
@@ -209,17 +221,27 @@ fn energy(y: &[f64], p: &[f64]) -> f64 {
 }
 
 impl PreparedCavityExchange {
-    /// Actual compression and acoustic kinetic energy [J], including uniform air.
+    /// Actual compression, acoustic kinetic and porous-lining energy [J], including uniform air.
     #[must_use]
-    pub fn energy(&self) -> f64 { energy(&self.y, &self.p) }
+    pub fn energy(&self) -> f64 {
+        energy(&self.y, &self.p) + self.lining.as_ref().map_or(0.0, PreparedWallLining::energy)
+    }
+
+    /// Energy currently stored inside the porous wall lining [J], or 0 when unlined.
+    #[must_use]
+    pub fn lining_energy(&self) -> f64 {
+        self.lining.as_ref().map_or(0.0, PreparedWallLining::energy)
+    }
 
     /// Save acoustic history before an enclosing complete-frame transaction.
     pub fn checkpoint(&mut self) {
         self.saved_y.copy_from_slice(&self.y); self.saved_p.copy_from_slice(&self.p);
+        if let Some(lining) = &mut self.lining { lining.checkpoint(); }
     }
     /// Restore exactly the last checkpoint; the host restores its own mechanics.
     pub fn restore(&mut self) {
         self.y.copy_from_slice(&self.saved_y); self.p.copy_from_slice(&self.saved_p);
+        if let Some(lining) = &mut self.lining { lining.restore(); }
     }
 
     /// Pressure coefficients [Pa] in the originally supplied cavity basis.
@@ -242,8 +264,12 @@ impl PreparedCavityExchange {
         }
         self.trial_y.copy_from_slice(&self.y); self.trial_p.copy_from_slice(&self.p);
         self.trial_v.copy_from_slice(board);
-        if exchange_first { self.exchange_half()?; }
         let mut loss = 0.0;
+        if exchange_first {
+            self.exchange_half()?;
+        } else if let Some(lining) = &mut self.lining {
+            loss += lining.step_trial(&mut self.trial_y)?;
+        }
         for (p,t) in self.trial_p.iter_mut().zip(&self.free) {
             let y = self.trial_y[t.cavity]; let momentum = *p;
             let before = 0.5*y*y + 0.5*momentum*momentum;
@@ -259,11 +285,19 @@ impl PreparedCavityExchange {
             }
             loss += before-after;
         }
-        if !exchange_first { self.exchange_half()?; }
-        if !(energy(&self.trial_y,&self.trial_p) + energy(&self.trial_v,&[])).is_finite() {
+        if exchange_first {
+            if let Some(lining) = &mut self.lining {
+                loss += lining.step_trial(&mut self.trial_y)?;
+            }
+        } else {
+            self.exchange_half()?;
+        }
+        let lining_e = self.lining.as_ref().map_or(0.0, PreparedWallLining::trial_energy);
+        if !(energy(&self.trial_y,&self.trial_p) + lining_e + energy(&self.trial_v,&[])).is_finite() {
             return Err(invalid("cavity/structure combined energy overflow"));
         }
         self.y.copy_from_slice(&self.trial_y); self.p.copy_from_slice(&self.trial_p);
+        if let Some(lining) = &mut self.lining { lining.commit_trial(); }
         board.copy_from_slice(&self.trial_v); Ok(loss)
     }
 

@@ -88,15 +88,21 @@ pub(crate) struct Stretch {
     maximum_strain: f64,
     /// Only the `waves` model has an axial bridge port.
     axial_port: bool,
-    /// Amplitude-gated dormancy (`Config::stretch_dormancy_ratio`). When true,
-    /// nonlinear forces and stored extension energy are zero until strain rises
-    /// back to the wake threshold; sleep and wake transitions book exact energy.
+    /// Amplitude-gated dormancy (`Config::stretch_dormancy_ratio`). A dormant
+    /// segment is a straight rod: it keeps its lengthwise stiffness, inertia and
+    /// loss, all linear in the support's motion, and leaves out only the strain
+    /// that is quadratic in its slope, until that strain returns to the wake
+    /// threshold. Sleep and wake transitions book exact energy.
     pub(crate) dormant: bool,
+    /// Axial support displacement of the last dormant subflow [m]; zero without a port.
+    held_support: f64,
     /// Cached `(slopes, cached_mean, harmonics)` from the preceding half-step
     /// at identical transverse and bridge coordinates (0-ULP reuse across
     /// adjacent post/pre half-flows when no linear step or rebuild intervened).
     geometry_valid: bool,
     cached_mean: f64,
+    /// Sum of the filled slopes' magnitudes: no point of the segment is steeper.
+    cached_bound: f64,
     /// Slope coefficient per unit relative coordinate of each retained mode.
     scales: Vec<f64>,
     /// Axial coordinate per unit axial bridge displacement (static correction).
@@ -106,6 +112,8 @@ pub(crate) struct Stretch {
     flow: Vec<LinearForceTransition>,
     /// Exact displacement means lowered from the SAME owner's held/ramp maps.
     mean_flow: Vec<AxialMean>,
+    /// Those two maps for a straight segment, whose force does not vary.
+    straight: Vec<HeldMode>,
     /// One extension subflow spans half the original mechanical step.
     step_s: f64,
     pub(crate) u: Vec<f64>,
@@ -123,6 +131,27 @@ pub(crate) struct Stretch {
     weights: Vec<f64>,
 }
 
+/// One lengthwise mode over a subflow, about the position at which the held
+/// support keeps it at rest: position and velocity at the end and the mean
+/// position, each per unit position and velocity at the start.
+#[derive(Clone, Copy)]
+struct HeldMode {
+    position: [f64; 2],
+    velocity: [f64; 2],
+    mean: [f64; 2],
+}
+
+/// Integrated effects of one subflow of a straight, dormant segment.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Hold {
+    /// Mean d(potential)/d(axial termination displacement) [N].
+    pub axial_reaction: f64,
+    /// Numerical work of the method: the energy the support's jump supplied [J].
+    pub work: f64,
+    /// Axial modal loss of the subflow [J].
+    pub loss: f64,
+}
+
 /// Integrated effects of one frozen-geometry extension subflow.
 pub(crate) struct Kick {
     /// Mean d(potential)/d(bridge displacement) [N]: the board takes minus this.
@@ -134,8 +163,9 @@ pub(crate) struct Kick {
     pub work: f64,
     /// Axial modal loss of the subflow [J].
     pub loss: f64,
-    /// Extension + axial energy retired when amplitude-gating puts this segment
-    /// to sleep at the end of the subflow [J]; zero while active.
+    /// Energy of the geometric strain left out when amplitude-gating puts this
+    /// segment to sleep at the end of the subflow [J]; zero while active. Its
+    /// product with a contracting support's strain can make it negative.
     pub retired: f64,
     /// The strain left the supplied slope or strain domain, or tension went nonpositive.
     pub out_of_domain: bool,
@@ -195,6 +225,17 @@ impl Stretch {
             AxialMean::try_new(held, ramp, dt)
                 .ok_or_else(|| "longitudinal half-flow mean is not representable".to_string())
         }).collect::<Result<Vec<_>, _>>()?;
+        let straight = flow.iter().zip(&mean_flow).zip(&omega2).map(|((map, mean), &w2)| {
+            let unit = |q, v| map.advance(ModalAcousticState {
+                displacement_m_sqrt_kg: q, velocity_m_sqrt_kg_per_s: v,
+            }, 0.0, 0.0).map_err(|e| e.to_string());
+            let (q, v) = (unit(1.0, 0.0)?, unit(0.0, 1.0)?);
+            Ok(HeldMode {
+                position: [q.displacement_m_sqrt_kg, v.displacement_m_sqrt_kg],
+                velocity: [q.velocity_m_sqrt_kg_per_s, v.velocity_m_sqrt_kg_per_s],
+                mean: [mean.displacement(1.0, 0.0, 0.0, w2), mean.displacement(0.0, 1.0, 0.0, w2)],
+            })
+        }).collect::<Result<Vec<_>, String>>()?;
         let betas = model.axial_modes().iter().zip(model.axial_slope_scales())
             .map(|(&mode, &scale)| 2.0 * if mode % 2 == 0 { -1.0 } else { 1.0 } / (length * scale)).collect();
         let axial = indices.len();
@@ -205,26 +246,94 @@ impl Stretch {
             next_u: vec![0.0; axial], next_w: vec![0.0; axial],
             model, length, ea: material.axial_rigidity_n, rest_tension: tension,
             ea_over_t: material.axial_rigidity_n / tension, inv_length: 1.0 / length,
-            material, maximum_strain, axial_port, dormant: false, geometry_valid: false,
-            cached_mean: 0.0, scales, betas, omega2, flow, mean_flow, step_s: dt, potential: 0.0,
+            material, maximum_strain, axial_port, dormant: false, held_support: 0.0, geometry_valid: false,
+            cached_mean: 0.0, cached_bound: 0.0, scales, betas, omega2, flow, mean_flow, straight, step_s: dt, potential: 0.0,
         })
     }
 
-    /// True when the amplitude gate holds this segment dormant (zero nonlinear
-    /// subflow work and zero retained extension energy).
+    /// True when the amplitude gate treats this segment as straight (no
+    /// geometric strain; its axial oscillators go on).
     #[inline]
     pub fn is_dormant(&self) -> bool {
         self.dormant
     }
 
-    /// Put a freshly constructed zero-energy segment into dormancy before its
-    /// first subflow.
-    pub fn set_dormant_from_rest(&mut self) {
-        self.u.fill(0.0);
+    /// Put the segment to sleep at rest: straight, and strained evenly by the
+    /// axial support displacement `axial_bridge`.
+    pub fn set_dormant(&mut self, axial_bridge: f64) {
+        let support = if self.axial_port { axial_bridge } else { 0.0 };
+        for (slot, &bj) in self.u.iter_mut().zip(&self.betas) {
+            *slot = bj * support;
+        }
         self.w.fill(0.0);
-        self.potential = 0.0;
+        self.straighten(axial_bridge);
+    }
+
+    /// Leave out the geometric strain from here on. The axial coordinates keep
+    /// their motion.
+    fn straighten(&mut self, axial_bridge: f64) {
+        self.held_support = if self.axial_port { axial_bridge } else { 0.0 };
+        self.potential = self.straight_energy(self.held_support) - self.axial_own();
         self.dormant = true;
         self.geometry_valid = false;
+    }
+
+    /// Strain energy [J] of the straight segment at its axial coordinates with
+    /// its support displaced axially by `support`.
+    fn straight_energy(&self, support: f64) -> f64 {
+        self.u.iter().zip(&self.betas).zip(&self.omega2).fold(
+            0.5 * self.ea * support * support * self.inv_length,
+            |sum, ((&u, &bj), &w2)| {
+                let x = u - bj * support;
+                sum + 0.5 * w2 * x * x
+            })
+    }
+
+    /// Potential of the axial oscillators themselves [J].
+    fn axial_own(&self) -> f64 {
+        self.u.iter().zip(&self.omega2).map(|(u, w2)| 0.5 * w2 * u * u).sum()
+    }
+
+    /// Axial support displacement of the last dormant subflow [m].
+    #[inline]
+    pub fn held_support(&self) -> f64 {
+        self.held_support
+    }
+
+    /// One subflow of a dormant segment with the support frozen at
+    /// `axial_bridge`. The same exact flow as [`Self::step_gated`] without slope.
+    #[inline]
+    pub fn hold(&mut self, axial_bridge: f64) -> Hold {
+        debug_assert!(self.dormant);
+        let support = if self.axial_port { axial_bridge } else { 0.0 };
+        // Twice the oscillators' energies: before the support jumped, after it
+        // jumped, after the flow, and the potential about their own rest.
+        let (mut was, mut start, mut end, mut own) = (0.0, 0.0, 0.0, 0.0);
+        let mut pull = 0.0;
+        for ((((u, w), &bj), &w2), map) in self.u.iter_mut().zip(&mut self.w)
+            .zip(&self.betas).zip(&self.omega2).zip(&self.straight)
+        {
+            let rest = bj * support;
+            let (x, v) = (*u - rest, *w);
+            let x1 = map.position[0] * x + map.position[1] * v;
+            let v1 = map.velocity[0] * x + map.velocity[1] * v;
+            pull += bj * w2 * (map.mean[0] * x + map.mean[1] * v);
+            was += w2 * *u * *u + v * v;
+            start += w2 * x * x + v * v;
+            end += w2 * x1 * x1 + v1 * v1;
+            *u = rest + x1;
+            *w = v1;
+            own += w2 * (*u * *u - x1 * x1);
+        }
+        let even = 0.5 * self.ea * support * support * self.inv_length;
+        let work = even + 0.5 * (start - was) - self.potential;
+        self.potential = even - 0.5 * own;
+        self.held_support = support;
+        Hold {
+            axial_reaction: self.ea * support * self.inv_length - pull,
+            work,
+            loss: 0.5 * (start - end),
+        }
     }
 
     /// Dimensionless geometric tension-shift ratio `EA * mean_geom / T_0`
@@ -243,16 +352,14 @@ impl Stretch {
         self.ea_over_t * mean_geom
     }
 
-    /// Wake a dormant segment at the current coordinates, initializing its
-    /// extension potential baseline and returning that exact stored energy [J]
-    /// for the caller to book into `Ledger::coupling_j`.
+    /// Wake a dormant segment at the current coordinates. Its axial coordinates
+    /// go on from where they are, so the support force is continuous. Returns the
+    /// change of stored energy since the last dormant subflow [J] for the caller
+    /// to book into `Ledger::coupling_j`.
     pub fn wake(&mut self, q: &[f64], beta: &[f64], b: f64, axial_bridge: f64) -> Result<f64, String> {
-        self.dormant = false;
-        self.geometry_valid = false;
-        self.u.fill(0.0);
-        self.w.fill(0.0);
+        let held = self.potential;
         self.reproject_from(None, q, beta, b, axial_bridge)?;
-        Ok(self.potential)
+        Ok(self.potential - held)
     }
 
     /// Retained axial coordinates.
@@ -290,12 +397,12 @@ impl Stretch {
                 || self.betas != old.betas || self.model.axial_modes() != old.model.axial_modes() {
                 return Err("string extension projection cannot change its physical axial coordinates".into());
             }
-            if old.dormant {
-                self.set_dormant_from_rest();
-                return Ok(());
-            }
             self.u.copy_from_slice(&old.u);
             self.w.copy_from_slice(&old.w);
+            if old.dormant {
+                self.straighten(axial_bridge);
+                return Ok(());
+            }
         }
         self.dormant = false;
         let axial_bridge = if self.axial_port { axial_bridge } else { 0.0 };
@@ -304,8 +411,7 @@ impl Stretch {
             .map_err(|e| e.to_string())?;
         self.fill_relative(axial_bridge);
         let total = self.storage(mean, axial_bridge).0;
-        let axial_own: f64 = self.u.iter().zip(&self.omega2).map(|(u, w2)| 0.5 * w2 * u * u).sum();
-        let potential = total - axial_own;
+        let potential = total - self.axial_own();
         if !total.is_finite() || !potential.is_finite()
             || self.u.iter().chain(&self.w).any(|x| !x.is_finite()) {
             return Err("string extension projection is not representable".into());
@@ -341,10 +447,10 @@ impl Stretch {
     /// modes), mode constants `beta`, transverse bridge displacement `b` and
     /// axial termination displacement `axial_bridge` [J]. Cold path.
     pub fn stored(&self, q: &[f64], beta: &[f64], b: f64, axial_bridge: f64) -> f64 {
-        if self.dormant {
-            return 0.0;
-        }
         let axial_bridge = if self.axial_port { axial_bridge } else { 0.0 };
+        if self.dormant {
+            return self.straight_energy(axial_bridge) + 0.5 * self.w.iter().map(|x| x * x).sum::<f64>();
+        }
         let mut copy = self.clone();
         copy.fill_slopes(q, beta, b);
         copy.fill_relative(axial_bridge);
@@ -377,7 +483,7 @@ impl Stretch {
         }
         if q.len() != self.scales.len() || beta.len() != q.len() || v.len() != q.len()
             || !b.is_finite() || !axial_bridge.is_finite()
-            || q.iter().chain(beta).chain(v.iter()).any(|x| !x.is_finite()) {
+            || !(all_finite(q) & all_finite(beta) & all_finite(v)) {
             return Err("string extension subflow needs its complete finite transverse state".into());
         }
         let axial_bridge = if self.axial_port { axial_bridge } else { 0.0 };
@@ -388,6 +494,7 @@ impl Stretch {
             let m = self.model.geometric_strain(&self.slopes, &mut self.harmonics)
                 .map_err(|e| e.to_string())?;
             self.cached_mean = m;
+            self.cached_bound = sum_of_magnitudes(&self.slopes);
             self.geometry_valid = true;
             m
         };
@@ -428,16 +535,10 @@ impl Stretch {
             .map_err(|e| e.to_string())?;
         let mut reaction = sg[0] / self.length;
         let mut axial_reaction = self.ea * (mean + eps);
-        let mut kinetic = 0.0;
-        for (((&old, &g), &scale), &bk) in v.iter().zip(&sg[1..]).zip(&self.scales).zip(beta) {
-            let force = g * scale;
-            reaction -= bk * force;
-            let next = old - dt * force;
-            if !next.is_finite() {
-                return Err("string extension impulse is not representable".into());
-            }
-            kinetic += 0.5 * (next - old) * (next + old);
-        }
+        let Some((pull, kinetic)) = impulse(v, &sg[1..], &self.scales, beta, dt) else {
+            return Err("string extension impulse is not representable".into());
+        };
+        reaction -= pull;
         for ((&weight, &d), &bj) in self.weights.iter().zip(self.model.axial_slope_scales()).zip(&self.betas) {
             axial_reaction -= bj * weight * d;
         }
@@ -454,8 +555,7 @@ impl Stretch {
             .iter().any(|x| !x.is_finite()) {
             return Err("string extension subflow is not representable".into());
         }
-        let slope_bound = self.slopes[0].abs() + self.slopes[1..].iter().map(|a| a.abs()).sum::<f64>();
-        let out_of_domain = !(slope_bound <= self.material.maximum_slope)
+        let out_of_domain = !(self.cached_bound <= self.material.maximum_slope)
             || !(mean_total.abs() + spread <= self.maximum_strain)
             || self.rest_tension + self.ea * (mean_total - spread) <= 0.0;
         for ((vk, &g), &scale) in v.iter_mut().zip(&self.slope_gradient[1..]).zip(&self.scales) {
@@ -475,20 +575,62 @@ impl Stretch {
             let ratio = self.ea_over_t * mean;
             if ratio < sleep_ratio && ratio + 0.5 * self.ea_over_t
                 * v.iter().map(|x| x * x).sum::<f64>() / (self.rest_tension * self.length) < sleep_ratio {
-                let axial_kin: f64 = 0.5 * self.w.iter().map(|x| x * x).sum::<f64>();
-                let axial_energy = axial_kin + axial_own;
-                let sleep_energy = 0.5 * (self.rest_tension * self.rest_tension * self.length / self.ea)
-                    * sleep_ratio * sleep_ratio;
-                // Keep the support's elastic load, including when there
-                // are no in-band axial modes and axial_energy is zero.
-                if axial_energy <= sleep_energy && total + axial_kin <= sleep_energy {
-                    retired = total + axial_kin;
-                    self.set_dormant_from_rest();
-                }
+                // Lengthwise motion and the support's load are no reason to
+                // stay awake: a straight segment carries both.
+                self.straighten(axial_bridge);
+                retired = potential - self.potential;
             }
         }
         Ok(Kick { reaction, axial_reaction: if self.axial_port { axial_reaction } else { 0.0 }, work, loss, retired, out_of_domain })
     }
+}
+
+// The sums over a segment's transverse coordinates run at every sample for every
+// string, so they are taken in four lanes: one running sum would wait for each of
+// its own additions.
+
+fn all_finite(x: &[f64]) -> bool {
+    x.iter().fold(true, |all, v| all & v.is_finite())
+}
+
+fn sum_of_magnitudes(x: &[f64]) -> f64 {
+    let mut sums = [0.0_f64; 4];
+    let (body, tail) = x.as_chunks::<4>();
+    for lanes in body {
+        for l in 0..4 {
+            sums[l] += lanes[l].abs();
+        }
+    }
+    tail.iter().fold((sums[0] + sums[1]) + (sums[2] + sums[3]), |sum, v| sum + v.abs())
+}
+
+/// Forces `gradient * scale` held for `dt` on unit modal masses moving at `v`:
+/// their sum weighted by `beta` and the change of kinetic energy, or nothing
+/// if a new velocity is not finite. `v` itself is left alone.
+fn impulse(v: &[f64], gradient: &[f64], scale: &[f64], beta: &[f64], dt: f64) -> Option<(f64, f64)> {
+    let (mut pulls, mut energies, mut finite) = ([0.0_f64; 4], [0.0_f64; 4], true);
+    let mut one = |v: f64, g: f64, s: f64, b: f64| {
+        let force = g * s;
+        let next = v - dt * force;
+        finite &= next.is_finite();
+        (b * force, 0.5 * (next - v) * (next + v))
+    };
+    let ((vs, v_tail), (gs, g_tail)) = (v.as_chunks::<4>(), gradient.as_chunks::<4>());
+    let ((ss, s_tail), (bs, b_tail)) = (scale.as_chunks::<4>(), beta.as_chunks::<4>());
+    for (((v, g), s), b) in vs.iter().zip(gs).zip(ss).zip(bs) {
+        for l in 0..4 {
+            let (pull, energy) = one(v[l], g[l], s[l], b[l]);
+            pulls[l] += pull;
+            energies[l] += energy;
+        }
+    }
+    let mut sums = ((pulls[0] + pulls[1]) + (pulls[2] + pulls[3]), (energies[0] + energies[1]) + (energies[2] + energies[3]));
+    for (((v, g), s), b) in v_tail.iter().zip(g_tail).zip(s_tail).zip(b_tail) {
+        let (pull, energy) = one(*v, *g, *s, *b);
+        sums.0 += pull;
+        sums.1 += energy;
+    }
+    finite.then_some(sums)
 }
 
 #[cfg(test)]
@@ -670,6 +812,117 @@ mod axial_transition_tests {
         }
         assert!(errors[0] / errors[1] > 3.9 && errors[1] / errors[2] > 3.9, "{errors:?}");
         assert!(errors[2] < 0.001, "{errors:?}");
+    }
+
+    /// G1: the end of a straight rod shaken lengthwise far below its first
+    /// resonance, as a pump's sucker rod or a hoist's cable is. The wave
+    /// equation gives its end force, `EA (w/c) cot(w L/c) a`: at a third of the
+    /// first resonance the rod's own inertia already takes 40 % off its static
+    /// stiffness, whatever the amplitude. A gate on sideways motion must
+    /// therefore not leave that inertia out. Beyond the resonances above the
+    /// band, which act through their static share only, the error is the
+    /// held support's and falls with the square of the step.
+    #[test]
+    fn a_dormant_rod_shaken_at_its_end_keeps_its_inertia() {
+        let (first, modes, pi) = (1250.0, 16, std::f64::consts::PI);
+        let omega = 2.0 * pi * first / 3.0;
+        let phase = pi / 3.0; // omega L / c
+        let exact = phase / phase.tan();
+        assert!(exact < 0.61);
+        let omitted: f64 = (modes + 1..200_000)
+            .map(|j| 2.0 * phase * phase / ((j as f64 * pi).powi(2) - phase * phase)).sum();
+        for amplitude in [1e-6, 1e-12] {
+            let errors = [48_000_u32, 96_000, 192_000].map(|rate| {
+                let mut rod = fixture(first, 0.0, rate, modes);
+                assert_eq!(rod.axial_modes(), modes);
+                // Start on the steady motion, at the support's turning point.
+                rod.set_dormant(amplitude);
+                for (u, w2) in rod.u.iter_mut().zip(&rod.omega2) {
+                    *u *= w2 / (w2 - omega * omega);
+                }
+                rod.straighten(amplitude);
+                let stiffness = rod.ea / rod.length;
+                let (mut worst, mut lost) = (0.0_f64, 0.0);
+                for i in 0..rate / 24 {
+                    let support = (omega * (f64::from(i) + 0.5) * rod.step_s).cos();
+                    let held = rod.hold(amplitude * support);
+                    let force = held.axial_reaction / (stiffness * amplitude);
+                    worst = worst.max((force - exact * support).abs());
+                    lost += held.loss;
+                }
+                assert!(lost.abs() < 1e-12 * stiffness * amplitude * amplitude);
+                worst - omitted
+            });
+            assert!(errors[0] < 2.5e-3 && errors[0] / errors[1] > 3.9 && errors[1] / errors[2] > 3.9,
+                "{errors:?}, omitted resonances {omitted:e}");
+        }
+    }
+
+    /// G0/G1: a tie rod between a wall and a carriage. Asleep it must pull,
+    /// store and lose what the awake rod does as long as it stays straight.
+    /// Once its waves have died away, Hooke's law alone gives its force,
+    /// `EA a / L`, and what the carriage has stored in it, `EA a^2 / (2 L)`.
+    /// Waking may add only the tension of the sideways motion that wakes it.
+    #[test]
+    fn a_dormant_tie_keeps_its_support_force_and_wakes_without_a_jump() {
+        let (ea, tension, length) = (120_000.0, 500.0, 0.8);
+        for (band, port) in [(Some(12_000.0), 1.0), (Some(100.0), 1.0), (None, 0.0)] {
+            let mut tie = Stretch::new(
+                Material { axial_rigidity_n: ea, maximum_slope: 0.2 },
+                band.map(|bandwidth_hz| WaveMaterial { bandwidth_hz, mode_cap: 16,
+                    damping_ratio: 0.01, maximum_strain: 0.01 }),
+                length, 0.006, tension, 2, 48_000,
+            ).unwrap();
+            let beta = [0.0; 2];
+            let mut awake = tie.clone();
+            awake.reproject_from(None, &[0.0; 2], &beta, 0.0, 0.0).unwrap();
+            tie.set_dormant(0.0);
+            let (mut work, mut loss, mut force, mut pull, mut travel) = (0.0, 0.0, 0.0, 0.0, 0.0);
+            for i in 1..=50 {
+                travel = 2e-7 * f64::from(i);
+                pull = port * ea * travel / length;
+                let held = tie.hold(travel);
+                let kick = awake.step(&[0.0; 2], &beta, 0.0, travel, awake.step_s, &mut [0.0; 2]).unwrap();
+                let scale = ea * travel / length;
+                assert!((held.axial_reaction - kick.axial_reaction).abs() <= 1e-12 * scale);
+                assert!((held.work - kick.work).abs() <= 1e-12 * scale * travel);
+                assert!((held.loss - kick.loss).abs() <= 1e-12 * scale * travel);
+                assert!(tie.axial_modes() > 0 || (held.axial_reaction - pull).abs() <= 1e-14 * pull);
+                loss += held.loss;
+                work += held.work;
+            }
+            // Then it stands still until the rod's own waves have died away.
+            for _ in 0..50_000 {
+                let held = tie.hold(travel);
+                loss += held.loss;
+                work += held.work;
+                force = held.axial_reaction;
+            }
+            let hooke = port * 0.5 * ea * travel * travel / length;
+            assert!((force - pull).abs() <= 1e-12 * pull);
+            assert!(loss >= 0.0 && (loss > 1e-3 * hooke) == (tie.axial_modes() > 0));
+            assert!((work - loss - hooke).abs() <= 1e-10 * hooke);
+            assert!((tie.stored(&[0.0; 2], &beta, 0.0, travel) - hooke).abs() <= 1e-12 * hooke);
+
+            // Sideways motion whose own tension is a millionth of the installed one.
+            let gate = 1e-6;
+            let trial = tie.strain_ratio(&[1e-6, 0.0], &beta, 0.0);
+            let q = [1e-6 * det::sqrt(gate / trial), 0.0];
+            let shift = gate * tension;
+            let mean = shift / ea;
+            let own = ea * length * mean * mean;
+            let against_support = port * shift * travel;
+            let slack = 1e-12 * hooke + 1e-9 * own;
+            let woken = tie.wake(&q, &beta, 0.0, travel).unwrap();
+            assert!(!tie.is_dormant());
+            // One sine strains the rod by its mean and by one equal harmonic.
+            assert!(woken >= 0.5 * own + against_support - slack
+                && woken <= own + against_support + slack, "energy booked at waking: {woken:e} J");
+            let kick = tie.step(&q, &beta, 0.0, travel, tie.step_s, &mut [0.0; 2]).unwrap();
+            assert!(kick.axial_reaction >= pull * (1.0 - 1e-12)
+                && kick.axial_reaction <= pull + 2.0 * port * shift * (1.0 + 1e-6),
+                "support force {} N awake, {pull} N asleep", kick.axial_reaction);
+        }
     }
 
     /// G0/G4: a later axial refusal cannot consume earlier coordinates or the

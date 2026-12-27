@@ -1,3 +1,4 @@
+import "./recitalRenderer.css"; // Keep the lazy stage free of stylesheet round trips.
 import type {start} from "./violinStage";
 import type {Layer} from "./celloHands";
 import type {Gesture} from "./celloPlayer";

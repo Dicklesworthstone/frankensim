@@ -207,8 +207,7 @@ impl Prepared {
             let c=courses.get(s.course).ok_or("missing original string course")?;
             let Some(material)=spec.courses[&c.midi] else {continue;};
             let length=if s.duplex{c.duplex_length_m}else{c.length_m};
-            let cents=(s.member as f64-0.5*(c.unison-1) as f64)*c.detune_cents;
-            let tension=c.tension_at_cents(cents)?;
+            let tension=c.string(s.member)?.tension_n;
             let second=bank.strings.iter().position(|p|p.course==s.course && p.member==s.member
                 && p.duplex==s.duplex && p.polarization==1);
             if let Some(j)=second {

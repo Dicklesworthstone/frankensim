@@ -67,13 +67,14 @@ if (input === "--play") {
       assetsInlineLimit: 2000000,
       cssCodeSplit: false,
       modulePreload: false,
-      rollupOptions: { input: join(root, "harpsichord.html"), output: { codeSplitting: false } },
+      rollupOptions: { input: join(root, "harpsichord.html"), output: { codeSplitting: site } },
     },
   });
   const files = product.output;
   const js = files.filter((f) => f.type === "chunk");
-  if (js.length !== 1 || !Object.keys(js[0].modules).some((m) => m.endsWith("/three_renderer.mjs")))
-    throw Error("Expected one bundle including FrankenThreeD");
+  if (!site && js.length !== 1) throw Error("The local player needs a single script");
+  if (!js.some((chunk) => Object.keys(chunk.modules).some((m) => m.endsWith("/three_renderer.mjs"))))
+    throw Error("Missing FrankenThreeD renderer");
   const manifest = await readFile(join(source, "catalog.json"));
   const catalog = JSON.parse(manifest);
   if (site) {

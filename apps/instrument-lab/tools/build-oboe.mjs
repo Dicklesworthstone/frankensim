@@ -311,9 +311,11 @@ function lessonCues(notes, take) {
     if (tongue > 0) onset ??= at;
     else if (onset !== undefined) {
       // The reed needs a moment to speak, so the tongue leaves it before the
-      // note begins: by up to 65 ms on the slowest key (slow_ms in the card).
-      const stroke = at - onset, starts = (time) => at <= time && time - at <= 70 * ms;
-      if (high && open === 6 && onset <= high[0] && (at > high[0] || starts(high[0]))) release = at;
+      // note begins: by up to 65 ms on the slowest key (slow_ms in the card). The octave
+      // of a low key speaks first, and there it may leave up to 11 ms after the beat (lead_ms).
+      const stroke = at - onset, starts = (time) => at - time <= 12 * ms && time - at <= 70 * ms;
+      // The last high A speaks slowest of all and is tongued up to 161 ms before its beat.
+      if (high && open === 6 && onset <= high[0] && high[0] - at <= 170 * ms) release = at;
       // The muscular player starts moving the tongue before contact. Its
       // command can straddle a field sample even if the contact misses it.
       if (starts(sharp) && stroke <= 80 * ms && (take.contacts || at < Math.ceil(onset / tick) * tick)) {

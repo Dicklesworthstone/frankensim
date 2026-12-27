@@ -3,7 +3,12 @@
 import type { Take, Probes } from "./harpsichord";
 import { contactAt } from "./harpsichordHands";
 import { hann, realSpectrum } from "./pressureSpectrum.ts";
-import { boardY, cavityY, type CrossSection, type View, type Layer } from "./harpsichordStage";
+import type { CrossSection, View, Layer } from "./harpsichordStage";
+
+export const diagram = (v: View) =>
+  ["jack", "release", "sound", "wire", "spectrum", "touch", "pair", "cycle", "modes"].includes(v);
+export const boardY = 0.255,
+  cavityY = -0.21;
 
 const gold = "#ffc475",
   mint = "#63e4cf",

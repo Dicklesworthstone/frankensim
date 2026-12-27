@@ -431,7 +431,7 @@ fn precursor_fold_len(n_fft: usize) -> usize {
     (n_fft / 16).min(192)
 }
 
-fn fold_precursor_in_place(ir: &mut [f64]) {
+pub(crate) fn fold_precursor_in_place(ir: &mut [f64]) {
     let n_fft = ir.len();
     // Fold the localized precursor skirt (from tapering η on [0.50, 0.95])
     // at the end of the circular buffer back into its causal mirror.
@@ -467,27 +467,11 @@ pub(crate) fn realize_reflectance_ir_with_rolloff(
     n_fft: usize,
     fold_precursor: bool,
 ) -> Vec<f64> {
-    let half = n_fft / 2;
-    debug_assert_eq!(r_pos.len(), half + 1);
-    debug_assert_eq!(rolloff.len(), half + 1);
-    let fft = Fft::new(n_fft);
-    let mut scratch = vec![FftC64::new(0.0, 0.0); n_fft];
-    let mut buf = vec![FftC64::new(0.0, 0.0); n_fft];
-    buf[0] = FftC64::new(r_pos[0].re, 0.0);
-    for k in 1..=half {
-        let rac = r_pos[k];
-        // Acoustic e^{-iωt} → DFT e^{+iωt} so the IR is causal (DEF-01).
-        let r_dft = C64::new(rac.re, -rac.im);
-        let rw = r_dft * rolloff[k];
-        buf[k] = FftC64::new(rw.re, rw.im);
-        if k != half {
-            buf[n_fft - k] = FftC64::new(rw.re, -rw.im);
-        } else {
-            buf[half] = FftC64::new(rw.re, 0.0);
-        }
-    }
-    fft.inverse(&mut buf, &mut scratch);
-    let mut ir: Vec<f64> = buf.iter().map(|c| c.re).collect();
+    debug_assert_eq!(rolloff.len(), n_fft / 2 + 1);
+    let mut ir = fs_duct::reflectance::ReflectionPlan::new(rolloff)
+        .expect("admitted line grid")
+        .impulse_response(r_pos)
+        .expect("one response per frequency on the line grid");
     if fold_precursor {
         fold_precursor_in_place(&mut ir);
     }
@@ -698,9 +682,9 @@ fn passivity_gain_rung(
     }
     let half = n_fft / 2;
     let rolloff = reflectance_rolloff(n_fft);
-    let unfolded = realize_reflectance_ir_with_rolloff(r_pos, &rolloff, n_fft, false);
-    let fold_bound = 2.0 * unfolded[n_fft - precursor_fold_len(n_fft)..].iter().map(|h| h.abs()).sum::<f64>();
-    let mut ir = realize_reflectance_ir_with_rolloff(r_pos, &rolloff, n_fft, true);
+    let mut ir = realize_reflectance_ir_with_rolloff(r_pos, &rolloff, n_fft, false);
+    let fold_bound = 2.0 * ir[n_fft - precursor_fold_len(n_fft)..].iter().map(|h| h.abs()).sum::<f64>();
+    fold_precursor_in_place(&mut ir);
     let first = oversampled_peak(&ir);
     if !(first.0 - 1.0 <= fold_bound) {
         return None;

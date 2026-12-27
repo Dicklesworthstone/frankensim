@@ -1,11 +1,12 @@
 import * as T from "three";
+import {recitalRenderer} from "../recitalRenderer";
 import {buildCase} from "./joinery";
 import {chapel} from "./chapel";
-import {microscope,leader,pitch,stops,type Lens,type Display} from "./study";
+import {microscope,leader} from "./study";
+import {colours,pitch,soundingRanks,stops,type Lens,type Display} from "./controls";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import {keyPipe,type Instrument,type Take} from "./take";
 
-export const colours = ["#c2acff", "#73dfca", "#ffc677"];
 type Renderer = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "render" | "dispose" | "shadowMap" | "toneMapping" | "toneMappingExposure">;
 type GPU = Renderer & {
   backend:{device:GPUDevice};
@@ -91,25 +92,17 @@ function gallery() {
   return tex;
 }
 
-export const stopIds=["stop0","stop1","stop2","stop3","stop4","flute","larigot"];
-const auditions:Record<string,number[]>={
-  right:[0,3,6],left:[1,4],pedal:[2,5],octaves:[3,4],foundation:[0,1,2],trio:[0,1,2,3,4]
-};
-export function soundingRanks(mic:string){
-  const single=stopIds.indexOf(mic);
-  return single>=0?[single]:auditions[mic];
-}
 type Assembly=Instrument & Partial<Pick<Take,"stock"|"events">>;
 export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLElement,
                             onPick:(i:number)=>void,onStop:(i:number)=>void,wake:()=>void) {
-  const device=gpu && load && Promise.all([gpu.requestAdapter(),load(),import("three/webgpu")]);
-  device?.catch(()=>{}); // report the actual fallback once the scene is ready
+  const studioLabel="FrankenThreeD · WebGPU";
+  const choice=recitalRenderer(canvas,label,!!(gpu&&load),studioLabel);
   const scene = new T.Scene();
   scene.background=new T.Color(0x101415);
   scene.environment=gallery();
   scene.environmentIntensity=.43;
   const camera=new T.PerspectiveCamera(36,1,.04,48);
-  scene.add(new T.HemisphereLight(0xd1e3ff,0x784025,.12));
+  scene.add(new T.HemisphereLight(0xc2daff,0xb07045,.26));
   const keyLight=new T.DirectionalLight(0xffe6c4,2.25);
   keyLight.position.set(-5,8,4);
   keyLight.target.position.set(0,2.4,0);
@@ -122,7 +115,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
   shadow.bias=-.00028;
   shadow.radius=2;
   scene.add(keyLight,keyLight.target);
-  for(const [x,y,z,p,c] of [[5,1,3,.44,0xb4dcff],[0,4,-4,1.65,0xffbc75],[-4,-1,-3,1.1,0x90c7ff]] as const) {
+  for(const [x,y,z,p,c] of [[5,1,3,.37,0xb4dcff],[0,4,-4,1.82,0xffbc75],[-4,-1,-3,.84,0x90c7ff]] as const) {
     const light=new T.DirectionalLight(c,p);
     light.position.set(x,y,z);scene.add(light);
   }
@@ -292,7 +285,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
     control.addEventListener("change",()=>{down=undefined;dirty=true;wake();});
     return control;
   };
-  let orbit=controlsFor();
+  const orbit=controlsFor();
   let renderer:Renderer;
   let resolve:(()=>void)|undefined;
   let busy=false, dirty=true, view=0, missed=false;
@@ -304,8 +297,8 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
     const density=Math.min(T.MathUtils.clamp(devicePixelRatio,1,3),ceiling);
     const ratio=Math.min(Math.max(2,density),ceiling);
     if(resolve){
-      canvas.width=Math.round(w*density);
-      canvas.height=Math.round(h*density);
+      choice.film.width=Math.round(w*density);
+      choice.film.height=Math.round(h*density);
     }
     const scale=resolve?Math.min(Math.max(2.5,1.5*density),ceiling):ratio;
     renderer.setDrawingBufferSize(w,h,scale);
@@ -352,28 +345,32 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
     camera.position.sub(orbit.target).multiplyScalar(k).add(orbit.target);
     orbit.update();dirty=true;wake();
   }
+  const studioShadow=shadow.clone();
+  let fast:T.WebGLRenderer|undefined,native:GPU|undefined,film:(()=>void)|undefined;
+  let submitting:Promise<void>|undefined,previousFrame:Promise<void>|undefined;
   function configure(r:Renderer){
     renderer=r;
+    resolve=r===fast?undefined:film;
+    keyLight.shadow=r===fast?shadow:studioShadow;
+    camera.coordinateSystem=keyLight.shadow.camera.coordinateSystem=
+      r===fast?T.WebGLCoordinateSystem:T.WebGPUCoordinateSystem;
+    keyLight.shadow.camera.updateProjectionMatrix();
     renderer.shadowMap.enabled=true;
     renderer.shadowMap.type=T.PCFShadowMap;
-    resize();home(view);
+    resize();
   }
   function fallback(reason:unknown) {
     console.warn("Organ WebGPU unavailable",reason);
-    resolve=undefined;
-    orbit.dispose();
-    contacts.clear();down=undefined;
-    const next=canvas.cloneNode(false) as HTMLCanvasElement;
-    canvas.replaceWith(next);canvas=next;
-    orbit=controlsFor();
-    const gl=new T.WebGLRenderer({canvas,antialias:true});
-    gl.toneMapping=T.ACESFilmicToneMapping;
-    configure(gl);
-    label.textContent="WebGL 2 fallback";
+    choice.unavailable();
+    const old=native;
+    native=film=previousFrame=undefined;
+    old?.dispose();
+    if(fast)configure(fast);
+    else label.textContent="3D unavailable";
   }
-  try {
-    if(!device)throw Error("No WebGPU");
-    const [adapter,factory,three]=await device;
+  async function studio(){
+    if(!gpu||!load)throw Error("No WebGPU");
+    const [adapter,factory,three]=await Promise.all([gpu.requestAdapter(),load(),import("three/webgpu")]);
     if (!adapter) throw Error("No WebGPU adapter");
     const Render=factory.createWebGPURendererClass(three,{
       // Forward Studio keeps 4x coverage, adds reversed floating-point
@@ -382,25 +379,36 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
       visualStaging:"none",autoIbl:"none",maxDraws:192,
     });
     const source=document.createElement("canvas");
-    const r = new Render({canvas:source,antialias:true});
+    const r = native = new Render({canvas:source,antialias:true});
     r.toneMapping=T.ACESFilmicToneMapping;
     // Non-unit exposure locks the Studio meter even while a pipe lights up.
     r.toneMappingExposure=.94;
     await r.init();
-    resolve=resolveFrame(r.backend.device,source,canvas);
-    configure(r);
-    await r.renderAsync(scene,camera);
-    resolve();
-    label.textContent="FrankenThreeD · WebGPU";
-    r.onDeviceLost=info=>{if(renderer===r)fallback(info.message);};
-  } catch(e) { fallback(e); }
+    film=resolveFrame(r.backend.device,source,choice.film);
+    r.onDeviceLost=info=>{if(native===r)fallback(info.message);};
+    return r;
+  }
+  try{
+    fast=new T.WebGLRenderer({canvas,antialias:true,powerPreference:"high-performance"});
+    fast.toneMapping=T.ACESFilmicToneMapping;fast.toneMappingExposure=.94;
+  }catch(e){if(!gpu||!load)throw e;}
+  if(fast){
+    configure(fast);
+    choice.bind(async useStudio=>{
+      try{
+        if(!useStudio)await submitting;
+        configure(useStudio?native??await studio():fast!);
+      }catch(e){fallback(e);}
+    });
+    canvas.addEventListener("webglcontextrestored",()=>{if(renderer===fast)configure(fast);});
+  }else configure(await studio());
+  home(view);
   const monitor = new ResizeObserver(()=>{resize();home(view);});
   monitor.observe(canvas.parentElement!);
-  let previousFrame:Promise<void>|undefined;
   function submit(present?:()=>void){
     const gpu=renderer as GPU;
     busy=true;
-    gpu.renderAsync(scene,camera).then(()=>{
+    submitting=gpu.renderAsync(scene,camera).then(()=>{
       if(renderer!==gpu)return;
       resolve?.();
       present?.();
@@ -450,7 +458,8 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
       pen.scale(overlay.width/w,overlay.height/h);
       study(moment)(moment,pen,camera);
     } else {
-      setPolish(active.stock==="gold",canvas.height/(2*distance*Math.tan(camera.fov*Math.PI/360)));
+      const pixels=resolve?choice.film.height:canvas.height;
+      setPolish(active.stock==="gold",pixels/(2*distance*Math.tan(camera.fov*Math.PI/360)));
       keyboard.clear();
       const pulled=liveRanks??soundingRanks(mic);
       knobs.forEach((knob,i)=>{
@@ -562,6 +571,9 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
         delete canvas.dataset.tick;
         delete canvas.dataset.pipe;
       }
+      choice.show(renderer!==fast);
+      const title=renderer===fast?"WebGL 2 · Fast":studioLabel;
+      if(label.textContent!==title)label.textContent=title;
       if(canvas.getAttribute("aria-busy")!=="false")canvas.setAttribute("aria-busy","false");
     };
     if ("renderAsync" in renderer) {

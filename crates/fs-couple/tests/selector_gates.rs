@@ -5,8 +5,8 @@
 //! (`data/claims/wind-hop-policy.tsv`) — never fixture stand-ins for those
 //! two inputs:
 //!
-//! 1. a two-image wind voice (char-line <-> vfit-hold) switches under a
-//!    gesture schedule with receipts at every boundary;
+//! 1. a declared two-image wind experiment (char-line <-> vfit-hold)
+//!    switches under a gesture schedule, while defaults need live evidence;
 //! 2. a forced budget squeeze drops to the cheapest admitted image, and a
 //!    POISONED registry (ungated fallback / live-default-without-budget)
 //!    is refused, proving the selector can never select off-menu or
@@ -116,19 +116,39 @@ fn two_image_wind_voice_switches_under_measured_schedule() {
             .count() as u32;
         let phase = policy.classify(*drift, streak, block_idx);
         let boundary = current.is_none();
-        let receipt = Selector::select(
-            &reg,
-            &menu,
-            &SelectionRequest {
-                serving: Serving::Play,
-                phase,
-                budget_headroom_tier: 9,
-                current_image: current,
-                at_phrase_boundary: boundary || block_idx == 0,
-                posture: SessionPosture::LiveDefault,
-            },
-        )
-        .unwrap_or_else(|e| panic!("block {block}: {e}"));
+        let mut request = SelectionRequest {
+            serving: Serving::Play,
+            phase,
+            budget_headroom_tier: 9,
+            current_image: current,
+            at_phrase_boundary: boundary || block_idx == 0,
+            posture: SessionPosture::LiveDefault,
+        };
+        // No measurements supplied. Even a later genuine promotion must
+        // resolve its budget before it can pass this same request.
+        let err = Selector::select(&reg, &menu, &request).expect_err("no measured playback rows");
+        let SelectorError::NoAdmittedImage(detail) = err else {
+            panic!("{block}: {err}")
+        };
+        for entry in &menu.entries[1..] {
+            let row = reg
+                .row(menu.filling, entry.image, entry.qoi)
+                .expect("tracked row");
+            let reason = if !row.live_default {
+                "not-assigned-live-default"
+            } else if row.budget_row.is_none() {
+                "live-default-without-budget-row"
+            } else {
+                "unresolved-budget-row"
+            };
+            assert!(
+                detail.contains(&format!("{}={reason}", entry.image)),
+                "block={block} {request:?} {row:?} {detail}"
+            );
+        }
+        request.posture = SessionPosture::NonDefaultDeclared;
+        let receipt = Selector::select(&reg, &menu, &request)
+            .unwrap_or_else(|e| panic!("block {block}: {request:?} {e}"));
         assert!(receipt.render_audio);
         if let Some((image, _)) = &receipt.chosen {
             current = Some(
@@ -178,7 +198,7 @@ fn two_image_wind_voice_switches_under_measured_schedule() {
                 budget_headroom_tier: 9,
                 current_image: current2,
                 at_phrase_boundary: boundary,
-                posture: SessionPosture::LiveDefault,
+                posture: SessionPosture::NonDefaultDeclared,
             },
         )
         .expect("second pass");
@@ -199,10 +219,7 @@ fn two_image_wind_voice_switches_under_measured_schedule() {
 
 #[test]
 fn d25_live_default_requires_green_and_budget_row_together() {
-    // Focused unit fixture for D25's conjunction on a green row CLAIMING the
-    // live-default slot: no budget row -> refused; budget row added ->
-    // admitted. Non-default posture admits regardless (it never claims the
-    // slot).
+    // Neither an absent budget nor a dangling path can support playback.
     let without_budget = r#"{
   "schema": "frankensim-instrument-claims-v1",
   "rows": [
@@ -257,9 +274,9 @@ fn d25_live_default_requires_green_and_budget_row_together() {
         "\"budget_row\": null",
         "\"budget_row\": \"data/budget-rows/probe.budgetrow\"",
     );
-    let reg_ok = RegistrySnapshot::parse(&with_budget).expect("fixture parses");
-    let receipt = Selector::select(
-        &reg_ok,
+    let dangling = RegistrySnapshot::parse(&with_budget).expect("fixture parses");
+    let err = Selector::select(
+        &dangling,
         &menu,
         &SelectionRequest {
             serving: Serving::Play,
@@ -270,10 +287,9 @@ fn d25_live_default_requires_green_and_budget_row_together() {
             posture: SessionPosture::LiveDefault,
         },
     )
-    .expect("budget row completes the conjunction");
-    assert_eq!(
-        receipt.chosen.as_ref().map(|c| c.0.as_str()),
-        Some("probe-image")
+    .expect_err("a path alone supplies no measurement");
+    assert!(
+        matches!(err, SelectorError::NoAdmittedImage(d) if d.contains("unresolved-budget-row"))
     );
 }
 
@@ -281,7 +297,7 @@ fn d25_live_default_requires_green_and_budget_row_together() {
 fn budget_squeeze_drops_to_cheapest_admitted_and_never_off_menu() {
     let reg = RegistrySnapshot::parse(&tracked_registry()).expect("registry");
     let menu = wind_menu();
-    // Headroom only covers the oracle tier: play candidates over budget.
+    // Headroom covers the cheaper hold in this declared experiment.
     let receipt = Selector::select(
         &reg,
         &menu,
@@ -291,7 +307,7 @@ fn budget_squeeze_drops_to_cheapest_admitted_and_never_off_menu() {
             budget_headroom_tier: 2,
             current_image: None,
             at_phrase_boundary: false,
-            posture: SessionPosture::LiveDefault,
+            posture: SessionPosture::NonDefaultDeclared,
         },
     )
     .expect("squeeze still admits something");

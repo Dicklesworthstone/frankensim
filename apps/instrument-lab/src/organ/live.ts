@@ -1,4 +1,7 @@
 import "./live.css";
+// Include the control styles in the console sheet so loading the optional
+// stage needs just its script, with no blocking stylesheet request.
+import "../recitalRenderer.css";
 import processor from "./live-worklet.js?url&no-inline";
 import type {Instrument} from "./take";
 import type {stage} from "./stage";

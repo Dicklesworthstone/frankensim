@@ -55,3 +55,48 @@ meshes, high modes, near-field diffraction or real specimens. The lumped
 cavity omits internal acoustic modes. The pressure probe applies no radiation
 reaction. Default dimensions and loss assumptions are estimates. The
 optional native `kernel` graph refuses contact dissipation.
+
+## Purpose and layer
+
+Layer L6 standalone browser/native live-binding crate (`[workspace]`, `cdylib` + `rlib`). Composes `fs-plate`, `fs-dcontact`, `fs-modal`, `fs-material`, `fs-exec`, and `fs-couple` for gas-coupled impacted circular diaphragms and baffled acoustic pressure observation, exposing `LiveDrum` (browser/WASM) and `LiveDiaphragms` (native).
+
+## Public types and semantics
+
+- `LiveDrum` (WASM/browser entry point) and `LiveDiaphragms::from_params` (native entry point).
+- `surface::nodal_areas`, `surface::sphere_contact`, `radiation_samples`, and `BaffledPressure` for planar triangle surface quadrature, Hertz striker contact, and acoustic pressure observation.
+
+## Invariants
+
+- Both diaphragms share identical counter-clockwise planar triangle meshes; mechanical owner retains at most 63 film coordinates and 256 contact coordinates; browser striker profile accepts 2..=32 `(station, radius)` pairs in metres.
+- Clocks are integer multiples of 48 kHz; both receivers preview an output interval atomically before committing pressure history.
+- Refused rebuilds preserve the previous accepted description, mechanical state, and receiver history; unequal raw channel lengths emit silence without advancing time.
+
+## Error model
+
+- Nonpositive/unresolved modal spectra, nonfinite reciprocal full-scale pressure, mismatched strike rows, invalid geometry/profile declarations, or contact dissipation under the optional `kernel` feature fail closed with explicit errors without replacing previously accepted state.
+- Scaled audio samples exceeding finite `f32` range halt the voice with silence from that frame until reset; representable overs remain unclamped and counted.
+
+## Determinism class
+
+- Deterministic block replay within the same build and feature set (G5); `hardware-fma` requires host-proven fused multiply-add for bit-identical browser parity (`engine_fma.*`). No cross-ISA bit-identity claim.
+
+## Cancellation behavior
+
+- Synchronous bounded-block stepping owned by the host audio/native caller; no internal unbounded loops or background tasks.
+
+## Unsafe boundary
+
+- `[lints.rust] unsafe_code = "forbid"` in `Cargo.toml`; zero `unsafe` code in this crate.
+
+## Feature flags
+
+- `hardware-fma`: optional `dep:fs-live-fma` shim routing scalar FMA through WebAssembly `relaxed-simd`.
+- `kernel`: native-only `fs-couple/kernel` graph backend (`"mechanics":"kernel"`, tested by `tests/kernel_engine.rs`); refuses contact dissipation.
+
+## Conformance tests
+
+- Integration tests `tests/live_drum.rs` and `tests/kernel_engine.rs` (requires `--features kernel`), covering G0/G3 (virtual-work map, probe inertia, mass scaling, invalid declarations, signed pressure, deterministic replay) and G1 (rectangular duct discrete quadrature).
+
+## No-claim boundaries
+
+- No error bound for coarse meshes, high modes, near-field diffraction, or physical specimen matching; lumped cavity omits internal acoustic modes; pressure probe applies no radiation reaction; default dimensions and loss values are estimates.

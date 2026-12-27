@@ -1,7 +1,8 @@
 import './flute.css';
 import './fluteLive.css';
 import type { Exposure, FluteGeometry } from './fluteTrace';
-import { handView, stage } from './fluteStage';
+import { handView } from './fluteControls';
+import type { stage } from './fluteStage';
 import { gallery } from './fluteRoom';
 import { fluteBreath, fluteExpression, tongueRelease } from './fluteMidi';
 import { monophonicMidi, type Held } from './live/monophonicMidi';
@@ -637,7 +638,7 @@ keys.forEach((k,i)=>{
 });
 display();
 connect().catch(e=>problem(e.message));
-stage(bench,geo,frame).then(scene=>{draw=scene;repaint(true);}).catch(()=>{
+import('./fluteStage').then(({stage})=>stage(bench,geo,frame)).then(scene=>{draw=scene;repaint(true);}).catch(()=>{
   el('renderer').textContent='';
   el('scene-error').textContent='3D unavailable here. The keyboard still works.';
 });

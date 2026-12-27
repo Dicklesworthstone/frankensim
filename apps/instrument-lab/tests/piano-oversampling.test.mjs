@@ -55,10 +55,67 @@ test('the note limit is what the measured cost leaves room for', () => {
     assert.ok(limit.modes >= 200 * notes && limit.modes < 200 * (notes + 1));
     assert.ok(Math.abs(limit.idle - idle) < 1e-12 && Math.abs(limit.perNote - perNote) < 1e-12);
     assert.deepEqual([log.open, log.base], [0, 0], 'the copies are freed and the engine that plays is untouched');
-    assert.deepEqual(log.struck, PROBE_KEYS.map((k) => [k, 3.5]));
+    assert.deepEqual(log.struck, [...PROBE_KEYS, ...PROBE_KEYS.slice(0, 2)].map((k) => [k, 3.5]));
   }
   // an engine that allows fewer modes than the computer holds keeps its own limit
   assert.equal(liveLimit(keyboard(FULL, { most: 900 }).base, 48000, { measure: costs(0.1, 0.01) }).modes, 900);
+});
+
+test('never-struck rest cannot stand in for the board and sympathetic strings after a strike', () => {
+  const { base } = keyboard(FULL);
+  const limit = liveLimit(base, 48000, { measure: e => {
+    const voices = e.stats()[1];
+    return voices ? 0.71 + 0.04 * voices : 0.02;
+  } });
+  assert.equal(limit.notes, 2);
+  assert.equal(limit.short, false);
+  assert.ok(Math.abs(limit.idle - 0.71) < 1e-12);
+  for (const keys of [[60], PROBE_KEYS, FULL.slice(0, 14)]) {
+    assert.equal(liveLimit(keyboard(keys).base, 48000, { measure: costs(0.1, 0.01) }).notes, keys.length);
+  }
+});
+
+test('a noisy small chord cannot extrapolate free voices beyond the measured chord', () => {
+  for (const small of [0.70, 0.74]) {
+    const limit = liveLimit(keyboard(FULL).base, 48000, {
+      measure: e => e.stats()[1] === 2 ? small : 0.70,
+    });
+    assert.deepEqual(limit.probe, { notes: 2, load: small });
+    assert.equal(limit.modes, 200 * PROBE_KEYS.length);
+    assert.equal(limit.notes, PROBE_KEYS.length);
+    assert.equal(limit.short, false);
+  }
+});
+
+test('the actual probe distinguishes low headroom from missing real time', () => {
+  for (const load of [0.85, 1.2]) {
+    const limit = liveLimit(keyboard(FULL).base, 48000, { measure: () => load });
+    assert.equal(limit.short, true);
+    assert.equal(limit.modes, 400);
+    assert.deepEqual(limit.probe, { notes: 2, load });
+  }
+  const single = liveLimit(keyboard([63]).base, 48000, { measure: () => 0.55 });
+  assert.deepEqual(single.probe, { notes: 1, load: 0.55 });
+  assert.equal(single.short, false);
+  assert.equal(single.notes, 1);
+});
+
+test('the reserve can exceed the measured chord without meeting the requested headroom', () => {
+  const limit = liveLimit(keyboard(FULL).base, 48000, { least: 2800, share: 0.68, measure: costs(0.15, 0.04) });
+  assert.equal(limit.notes, 14);
+  assert.equal(limit.short, true);
+  assert.equal(liveLimit(keyboard(FULL).base, 48000, { measure: () => 0.8 }).short, false);
+});
+
+test('the measured chord uses the same receiver pair as the player, including on a short scale', () => {
+  const { base, log } = keyboard([60, 62]);
+  base.info = () => JSON.stringify({ maxDynamicModes: 2000, maxSoundingKeys: 1, outputChannels: 2 });
+  const copy = base.copy;
+  let frames = 0;
+  base.copy = () => ({ ...copy(), render() { assert.fail('measured one microphone'); }, renderPair(n) { frames += n; } });
+  assert.equal(liveLimit(base, 48000).notes, 1);
+  assert.equal(frames, 512 + 5 * 4 * 128);
+  assert.equal(log.open, 0);
 });
 
 function probed(keys, report) {
@@ -66,7 +123,10 @@ function probed(keys, report) {
   liveLimit(base, 48000, { measure: costs(0.2, 0.05) });
   assert.deepEqual(log.absent, [], 'every strike must name a key of this instrument');
   assert.equal(log.open, 0);
-  return log.struck.map(([k]) => k);
+  const strikes = log.struck.map(([k]) => k);
+  const count = Math.min(keys.length, PROBE_KEYS.length);
+  assert.deepEqual(strikes.slice(count), count > 2 ? strikes.slice(0, 2) : []);
+  return strikes.slice(0, count);
 }
 test('the note limit is measured on the keys the instrument has', () => {
   assert.deepEqual(probed(FULL, false), PROBE_KEYS, 'an engine that does not report its keys has the built-in scale');

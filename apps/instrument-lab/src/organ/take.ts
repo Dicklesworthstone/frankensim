@@ -18,8 +18,10 @@ export type Instrument=Pick<Take,"keys"|"bank"|"positions"|"capped"|"rate">;
 // the stopped 8′ closes while the pedalboard still has one note to play.
 export const keyPipe=(k:string)=>+k>=256&&+k<384?String(+k+384):k;
 declare const __ORGAN__:Record<string,{meta:string;overview:string;audio:Record<string,string>;rms:Record<string,number>}>;
+// The live keyboard shares keyPipe but has no recording manifest.
+const recordings:typeof __ORGAN__=typeof __ORGAN__==="undefined"?{}:__ORGAN__;
 export function compare(room:string){
-  const baseline=__ORGAN__.tin!.rms[room]!,gold=__ORGAN__.gold!.rms[room]!;
+  const baseline=recordings.tin!.rms[room]!,gold=recordings.gold!.rms[room]!;
   return {baseline,gold,db:20*Math.log10(gold/baseline)};
 }
 
@@ -40,7 +42,7 @@ async function verified(url:string, digest:string, signal?:AbortSignal) {
 }
 
 export async function listen(id:string,ctx:AudioContext,room:string,signal:AbortSignal) {
-  const bytes=await verified("./"+id+"/"+room+".flac",__ORGAN__[id]!.audio[room]!,signal);
+  const bytes=await verified("./"+id+"/"+room+".flac",recordings[id]!.audio[room]!,signal);
   signal.throwIfAborted();
   const buffer=await ctx.decodeAudioData(bytes);
   const channels=["chamber","direct"].includes(room)?1:2;
@@ -73,7 +75,7 @@ async function inspect(id:string,take:Take,i:number):Promise<Episode>{
 // Never switch the playing buffer or the primary scene to get it.
 export async function compareWall(ep:Episode){
   const id=ep.take.stock==="gold"?"tin":"gold";
-  const meta=await verified("./"+id+"/take.json",__ORGAN__[id]!.meta);
+  const meta=await verified("./"+id+"/take.json",recordings[id]!.meta);
   const other:Take=JSON.parse(new TextDecoder().decode(meta));
   const [a,b]=other.episodes[ep.key]!;
   if(other.stock!==id||other.keys[ep.i]!==ep.key||a!==ep.a||b!==ep.b||other.rate!==ep.take.rate)
@@ -84,7 +86,7 @@ export async function compareWall(ep:Episode){
 
 export async function performanceData(id:string,init:(t:Take)=>void,signal:AbortSignal) {
   const root="./"+id+"/";
-  const index=__ORGAN__[id]!;
+  const index=recordings[id]!;
   const [take,decoded]=await Promise.all([
     verified(root+"take.json",index.meta,signal).then(meta=>{
       const t:Take=JSON.parse(new TextDecoder().decode(meta));

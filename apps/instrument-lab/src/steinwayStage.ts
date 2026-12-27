@@ -1,10 +1,13 @@
 // All views read one performance clock. Replacing a lens, the renderer
 // or even the complete soundbox must not reach the audio scheduler.
 import * as T from "three";
+import {recitalRenderer} from "./recitalRenderer";
 import {finishes,group,studio,v} from "./steinwayCraft";
-import {baseY,cabinet,hall} from "./steinwayCabinet";
+import {baseY,cabinet,hall,near} from "./steinwayCabinet";
 import {layout,soundbox} from "./steinwayHarp";
-import {action,hammerTip} from "./steinwayAction";
+import {action,actionPoints,hammerTip} from "./steinwayAction";
+import {tendonPoints} from "./steinwaySkin";
+import {initial} from "./steinwayPlots";
 import {pianist,type Layer} from "./steinwayAnatomy";
 import {pedalFoot} from "./steinwayPedal";
 import {clamp,slide,softPedal,type Frame,type Model} from "./steinwayTrace";
@@ -28,9 +31,6 @@ export type Display={
   lens:Lens; layer:Layer; barefoot?:boolean; mode:number; mesh:boolean; open:boolean; zoom:boolean; jack?:boolean;
   gain:number; wire:number; pin?:number; finger?:number; probe:"force"|"felt"|"bridge"; labels?:boolean;
 };
-export function initial():Display{
-  return {lens:"grand",layer:"skin",mode:-1,mesh:false,open:false,zoom:false,gain:3500,wire:18,probe:"force"};
-}
 
 // Live cameras share the recital geometry, but have no access to a
 // paused recital's selected note, foot pose or fingertip measurements.
@@ -103,9 +103,10 @@ function release(root:T.Object3D){
 
 export type Stage=Awaited<ReturnType<typeof stage>>;
 export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:string)=>void) {
-  let canvas=host.querySelector("canvas")!;
+  const canvas=host.querySelector("canvas")!,label=document.getElementById("renderer")!;
   const gpu=(navigator as Navigator&{gpu?:{requestAdapter():Promise<unknown>}}).gpu;
-  const adapter=loadRenderer&&gpu?.requestAdapter?.().catch(()=>null);
+  const studioLabel="FrankenThreeD · WebGPU · Studio";
+  const choice=recitalRenderer(canvas,label,!!(loadRenderer&&gpu?.requestAdapter),studioLabel);
   const scene=new T.Scene(),world=group(scene),salon=group(scene);
   const camera=new T.PerspectiveCamera(32,1,.003,22);
   const env=studio();
@@ -136,6 +137,8 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
   let moving=0,quality=1,slow=0,lastTime=0;
   const reducedMotion=window.matchMedia("(prefers-reduced-motion: reduce)");
   let renderer:Renderer;
+  let fast:T.WebGLRenderer|undefined,native:Device|undefined;
+  const fastShadow=sun.shadow,studioShadow=sun.shadow.clone();
   let done:(d:Display,f:Frame)=>void=()=>{};
   function layout(){
     w=Math.max(1,canvas.clientWidth);h=Math.max(1,canvas.clientHeight);
@@ -282,6 +285,9 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
     shadow.updateProjectionMatrix();
   }
   function configure(){
+    sun.shadow=renderer===fast?fastShadow:studioShadow;
+    camera.coordinateSystem=sun.shadow.camera.coordinateSystem=
+      renderer===fast?T.WebGLCoordinateSystem:T.WebGPUCoordinateSystem;
     lastWidth=lastHeight=0;
     renderer.shadowMap.enabled=true;
     renderer.shadowMap.type=T.PCFShadowMap;
@@ -289,19 +295,26 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
   }
   const events=new AbortController();
   const signal=events.signal;
-  function fallback(){
+  function webgl(){
     const gl=new T.WebGLRenderer({canvas,alpha:false,antialias:true,powerPreference:"high-performance"});
     gl.toneMapping=T.AgXToneMapping;gl.toneMappingExposure=1.14;
-    renderer=gl;
     canvas.addEventListener("webglcontextlost",e=>{
-      e.preventDefault();lost=true;delete canvas.dataset.ready;
+      e.preventDefault();
+      if(renderer!==gl)return;
+      lost=true;delete canvas.dataset.ready;
       status("Restoring the picture…");
     },{signal});
     canvas.addEventListener("webglcontextrestored",()=>{
+      if(renderer!==gl)return;
       lost=false;status("");configure();draw();
     },{signal});
-    canvas.dataset.renderer="WebGL 2";
+    return gl;
+  }
+  function activate(next:Renderer){
+    renderer=next;
+    busy=queued=lost=false;slow=0;revision++;
     configure();
+    draw();
   }
 
   function report(err:unknown) {
@@ -331,7 +344,11 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
       layout();pose();
       piano.animate(d,f,playing,selected.meta.kind==="dry",camera.position);
       function finish(){
+        if(returnToFast){returnToFast();returnToFast=undefined;return;}
         if(destroyed||lost)return;
+        choice.show(renderer!==fast);
+        const name=renderer===fast?"WebGL 2 · Fast":studioLabel;
+        if(canvas.dataset.renderer!==name)canvas.dataset.renderer=label.textContent=name;
         if(stamp===revision){
           canvas.dataset.ready=view.lens;
           canvas.dataset.sample=String(frame.sample);
@@ -353,16 +370,31 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
           const t=performance.now()-start;
           if(live&&slow<=5)slow=t>36?slow+1:Math.max(0,slow-1);
           finish();
-        },e=>{if(!lost&&device===renderer)report(e);});
+        },e=>{if(!lost&&device===renderer)unavailable(e);});
       }else{
         renderer.render(scene,camera);finish();
       }
     }catch(error){report(error);}
   }
-  piano.animate(d,f,false,false);
-  const firstAdapter=await adapter;
-  if(loadRenderer&&firstAdapter){
+  function unavailable(error:unknown){
+    returnToFast?.();returnToFast=undefined;
+    console.warn("Piano Studio unavailable",error);
+    choice.unavailable();
+    const failed=native;native=undefined;
+    if(fast)activate(fast);else report(error);
+    failed?.dispose();
+  }
+  async function select(studio:boolean){
+    if(!studio&&fast){
+      // The native draw owns the scene until its promise settles.
+      if(busy)await new Promise<void>(resolve=>{returnToFast=resolve;});
+      if(!destroyed&&renderer!==fast)activate(fast);
+      return;
+    }
+    if(native){activate(native);return;}
     try{
+      const firstAdapter=await gpu?.requestAdapter();
+      if(!firstAdapter||!loadRenderer)throw Error("No WebGPU adapter");
       const [{createWebGPURendererClass},three]=await Promise.all([loadRenderer(),import("three/webgpu")]);
       // Forward studio keeps the studio reflections in the lacquer.
       // The screen-space pass otherwise reflects the fine moving wire
@@ -371,34 +403,26 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
         visualPreset:"studio",forwardStudio:true,visualStaging:"none",autoIbl:"none",
         maxDraws:512,firstAdapter:{gpu,adapter:firstAdapter}
       });
-      async function init(){
-        const device=new WebGPU({canvas,antialias:true,alpha:false});
-        device.toneMapping=T.AgXToneMapping;device.toneMappingExposure=1.17;
-        renderer=device;await device.init();
-        configure();
-        await device.renderAsync(scene,camera);
-        canvas.dataset.renderer="FrankenThreeD · WebGPU · Studio";
-        device.onDeviceLost=async info=>{
-          if(renderer!==device||destroyed||lost)return;
-          lost=true;busy=queued=false;revision++;
-          delete canvas.dataset.ready;
-          status("Restoring the picture…");
-          console.warn("Lost piano graphics device",info.message);
-          try{
-            device.dispose();await init();lost=false;
-            status("");draw();
-          }catch(e){report(e);}
-        };
-      }
-      await init();
+      const device=native=new WebGPU({canvas:choice.film,antialias:true,alpha:false});
+      device.toneMapping=T.AgXToneMapping;device.toneMappingExposure=1.17;
+      await device.init();
+      if(destroyed){device.dispose();return;}
+      device.onDeviceLost=info=>{if(!destroyed&&native===device)unavailable(info.message);};
+      activate(device);
     }catch(e){
-      console.warn("Studio renderer unavailable",e);
-      renderer!?.dispose();
-      const fresh=canvas.cloneNode(false) as HTMLCanvasElement;
-      canvas.replaceWith(fresh);canvas=fresh;
-      fallback();
+      if(!fast)throw e;
+      unavailable(e);
     }
-  }else fallback();
+  }
+  let returnToFast:(()=>void)|undefined;
+  try{fast=webgl();}
+  catch(error){if(!loadRenderer||!gpu)throw error;}
+  if(fast){
+    renderer=fast;
+    configure();
+    canvas.dataset.renderer="WebGL 2 · Fast";
+    choice.bind(select);
+  }else await select(true);
   const fingers=new Map<number,{x:number;y:number}>();
   function reset(){azimuth=elevation=lastTime=0;scale=1;pan.setScalar(0);draw();}
   function zoom(factor:number){scale=clamp(scale*factor,.157,3);draw();}
@@ -449,11 +473,14 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
     return {x:(t.x+1)*w/2,y:(1-t.y)*h/2,z:t.z};
   }
   function dispose(){
-    destroyed=true;events.abort();resize.disconnect();
-    release(world);release(salon);sun.shadow.dispose();env.dispose();renderer.dispose();
+    destroyed=true;events.abort();resize.disconnect();returnToFast?.();
+    choice.bind(undefined);choice.show(false);
+    release(world);release(salon);fastShadow.dispose();studioShadow.dispose();env.dispose();
+    fast?.dispose();native?.dispose();
   }
   draw();
   return {canvas,update,project,reset,zoom,dispose,get keys(){return piano.keys;},
+    landmarks:{near,v,tendonPoints,actionPoints,hammerTip},
     digit:(which:number)=>piano.player.digit(which),foot:()=>piano.foot.landmarks(),
     get field(){return piano.sound.board.field;},onPaint(fn:typeof done){done=fn;}};
 }

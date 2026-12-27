@@ -1,4 +1,4 @@
-import {note} from "./study";
+import {note} from "./controls";
 import {pressureLines} from "../pressureSpectrum.ts";
 
 // Same 85.33 ms centred Hann analysis as the cello, here on the actual

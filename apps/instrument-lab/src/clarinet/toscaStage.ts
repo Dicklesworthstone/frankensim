@@ -1,11 +1,12 @@
 import * as T from "three";
+import { film, recitalRenderer } from "../recitalRenderer";
 import { instrument, MOVING_SLICES } from "./instrument";
 import { performer } from "./toscaGrip";
 import { closedCrest, indexBanks, indexRoll, primaryHoles, radii, registerTouch, ringFace,
   sideFace, wireOffset, wireRadius } from "./toscaHand";
 import { lungPose, reedBack } from "./airwayAnatomy";
 import { oral as bite } from "./toscaLive.worklet.js";
-import { film, polish, engraving, turnedMetal } from "./toscaOptics";
+import { polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
 import { vectors } from "./toscaVectors";
 import { theatre } from "./toscaHouse";
@@ -209,11 +210,13 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   // panorama selects native node materials, bypassing the cascades and
   // deferred indirect lighting. Use the hand-lit panorama on WebGL.
   scene.add(pivot,new T.HemisphereLight(0xd3e6ff,0x854431,.13));
+  let keyLight!:T.DirectionalLight;
   for(const [x,y,z,c,p] of [[-2,4.6,2.65,0xffead6,3.7],[1,3,-3,0xffb66d,2.8],
     [1,-1,2,0x97c5ff,.54],[-3,-1,-3,0x9dcaff,2.3],[.35,-3.5,-1.3,0x80bbff,1.1]] as const){
     const light=new T.DirectionalLight(c,p);
     light.position.set(x,y,z).multiplyScalar(.17);scene.add(light);
     if(x===-2){
+      keyLight=light;
       light.castShadow=true;
       light.shadow.mapSize.set(2048,2048);
       Object.assign(light.shadow.camera,{left:-.4,right:.4,top:.4,bottom:-.4,near:.001,far:1.7});
@@ -221,7 +224,10 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       light.shadow.bias=-.00008;light.shadow.normalBias=.00024;light.shadow.radius=4;
     }
   }
-  let target:Cinematic|T.WebGLRenderer, canvas:HTMLCanvasElement;
+  const canvas=document.createElement("canvas");
+  canvas.setAttribute("aria-label","Clarinet in three dimensions");
+  viewport.replaceChildren(canvas);
+  let target:Cinematic|T.WebGLRenderer;
   let present:ReturnType<typeof film>|undefined, density=0, rasterWidth=0;
   const container=document.querySelector<HTMLElement>(".stage")!;
   let view="body", yaw=0, roll=0, zoom=1, pan=0, rise=0, w=0,h=0, dirty=true;
@@ -260,6 +266,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   };
   function select(next:string,index:number,tap:number,position:string,labels:boolean,angle:number,showSource:boolean,showArrows:boolean,mode:number){
     const enter=!!mode!==!!handMode;
+    if(enter)density=0;
     handMode=mode;
     const changed=view!==next || focusKey!==index || detail!==position || enter;
     if(changed){
@@ -344,57 +351,79 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   };
   viewport.onlostpointercapture=()=>{ viewport.onpointermove=null; };
   new ResizeObserver(()=>{ dirty=true;wake(); }).observe(viewport);
-  function fresh() {
-    canvas=document.createElement("canvas");
-    canvas.setAttribute("aria-label","Clarinet in three dimensions");
-    viewport.replaceChildren(canvas);
-    w=h=0;dirty=true;wake();
-    return {canvas,antialias:true,alpha:true};
+  const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
+  const studio="FrankenThreeD · WebGPU",fast="WebGL 2 · Fast";
+  const choice=recitalRenderer(canvas,label,!!(gpu&&renderer),studio);
+  const shadow=keyLight.shadow,studioShadow=shadow.clone();
+  let web:T.WebGLRenderer|undefined,native:Cinematic|undefined;
+  let panorama:ReturnType<typeof lights>|undefined,resolve:ReturnType<typeof film>|undefined;
+  let submitting:Promise<void>|undefined;
+  function activate(next:T.WebGLRenderer|Cinematic) {
+    const cinematic=next!==web;
+    target=next;
+    present=cinematic?resolve:undefined;
+    keyLight.shadow=cinematic?studioShadow:shadow;
+    camera.coordinateSystem=keyLight.shadow.camera.coordinateSystem=
+      cinematic?T.WebGPUCoordinateSystem:T.WebGLCoordinateSystem;
+    keyLight.shadow.camera.updateProjectionMatrix();
+    scene.environment=cinematic?null:(panorama??=lights());
+    scene.environmentIntensity=cinematic?1:.44;
+    scene.environmentRotation.y=cinematic?0:.62;
+    revision++;density=0;dirty=true;wake();
   }
   function fallback(reason:unknown) {
     console.warn("Clarinet WebGPU unavailable",reason);
-    present=undefined;
-    target?.dispose();
-    label.title="";
+    choice.unavailable();
+    const failed=native;
+    native=undefined;resolve=undefined;
     label.dataset.fallback="true";
-    label.textContent="WebGPU unavailable · WebGL 2";
-    try {
-      const web=new T.WebGLRenderer(fresh());
-      scene.environment=lights();
-      scene.environmentIntensity=.44;
-      scene.environmentRotation.y=.62;
-      web.toneMapping=T.AgXToneMapping;
-      web.toneMappingExposure=1.15;
-      canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();label.textContent="Waiting for graphics…";});
-      canvas.addEventListener("webglcontextrestored",()=>{
-        label.textContent="WebGPU unavailable · WebGL 2";dirty=true;wake();
-      });
-      web.shadowMap.enabled=true; web.shadowMap.type=T.PCFShadowMap; target=web;
-    } catch(e) {
-      label.textContent="3D unavailable · audio and probes only";
-      throw e;
-    }
+    if(web)activate(web);
+    else label.textContent="3D unavailable · audio and probes only";
+    failed?.dispose();
   }
-  try {
-    const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
-    const adapter=await gpu?.requestAdapter();
-    if(!adapter || !renderer) throw Error("No WebGPU adapter");
-    const GPU=(await renderer()).createWebGPURendererClass(await import("three/webgpu"),{
+  async function install() {
+    if(!gpu || !renderer)throw Error("No WebGPU");
+    const [adapter,factory,three]=await Promise.all([gpu.requestAdapter(),renderer(),import("three/webgpu")]);
+    if(!adapter)throw Error("No WebGPU adapter");
+    const GPU=factory.createWebGPURendererClass(three,{
       firstAdapter:{gpu,adapter},visualPreset:"cinematic",visualStaging:"none",
       dof:{focusDistance:1.2,fStop:14,focalLengthMm:40,maxCocPx:2},
       renderScale:1,
       agxLook:"punchy",autoIbl:"studio-softbox",maxDraws:512,idleRefine:true,idleMaxSamples:16,
     });
-    const options=fresh();
     const source=document.createElement("canvas");
-    const device=new GPU({...options,canvas:source});
+    const device=native=new GPU({canvas:source,antialias:true,alpha:true});
     (device as Cinematic & {toneMappingExposure:number}).toneMappingExposure=.57;
-    target=device; await device.init();
-    present=film(device.backend.device,source,options.canvas);
+    await device.init();
+    resolve=film(device.backend.device,source,choice.film);
     if(device.shadowMap){device.shadowMap.enabled=true;device.shadowMap.type=T.PCFShadowMap;}
-    device.onDeviceLost=e=>{if(target===device)fallback(e);};
-    label.textContent="Lighting the stage…";
-  } catch(e) { fallback(e); }
+    device.onDeviceLost=e=>{if(native===device)fallback(e);};
+    return device;
+  }
+  try {
+    web=new T.WebGLRenderer({canvas,antialias:true,alpha:true});
+    // Keep the pressure sheet dark enough to read the jet and contact
+    // traces over it. The silverwork still has room for specular highlights.
+    web.toneMapping=T.ACESFilmicToneMapping;
+    web.toneMappingExposure=.72;
+    web.shadowMap.enabled=true;web.shadowMap.type=T.PCFShadowMap;
+    canvas.addEventListener("webglcontextlost",e=>{
+      e.preventDefault();
+      if(target===web)label.textContent="Waiting for graphics…";
+    });
+    canvas.addEventListener("webglcontextrestored",()=>{dirty=true;wake();});
+  } catch(e) { if(!gpu||!renderer)throw e; }
+  if(web){
+    activate(web);
+    choice.bind(async cinematic=>{
+      try {
+        if(!cinematic)await submitting;
+        activate(cinematic?native??await install():web!);
+      } catch(e) { fallback(e); }
+    });
+  }else{
+    try{activate(await install());}catch(e){fallback(e);throw e;}
+  }
   const map=document.getElementById("map") as HTMLCanvasElement, g=map.getContext("2d")!;
   const points=[...model.centers,new T.Vector3(model.bell,0,0)];
   const drawVectors=vectors(model.group,profile,model.tip,points);
@@ -638,7 +667,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       p.continuousLaw?.mode,p.specularAA==="kaplanyan-hill"?"specular AA":"",
       d.bentNormalActive?"bent normals":"",
       d.dofActive?"lens blur":"",p.gi?"GI "+p.gi.state:"",idle?.reason].filter(Boolean).join(" · ");
-    if(label.title!==raw)label.title=raw;
+    const title=web?"Switch to "+fast+" · "+raw:raw;
+    if(label.title!==title)label.title=title;
   }
   function settle(device:Cinematic,budget=active?3:16,delay=active?70:120){
     window.clearTimeout(timer);
@@ -648,7 +678,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       if(busy||dirty||device!==target||token!==revision||document.hidden||viewport.hidden)return;
       busy=true;
       try{
-        await device.renderAsync(scene,camera);
+        await (submitting=device.renderAsync(scene,camera));
         if(device===target && token===revision && !dirty)present?.("refine");
         await device.waitForGPU();
         if(device===target && token===revision){
@@ -660,6 +690,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     },delay);
   }
   const draw=async (row:Float32Array,playing=false,next?:Surface)=>{
+    if(!web&&!native)return;
     if(busy){retry=true;return;}
     const stopped=active&&!playing;
     active=playing;
@@ -680,12 +711,12 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
         // Coverage stays the same throughout playback. Bound the complete
         // Cinematic HDR stack by area and by its longest texture dimension.
         const screen=clamp(density,1,4);
-        const budget=handMode?850000:w<610?3200000:5200000;
-        const ratio=Math.min(handMode?screen:present?Math.max(3,2.25*screen):2*screen,
+        const budget=handMode?850000:!present?2300000:w<610?3200000:5200000;
+        const ratio=Math.min(handMode?screen:present?Math.max(3,2.25*screen):Math.max(1.5,screen),
           Math.sqrt(budget/(w*h)),4096/Math.max(w,h));
         const output=Math.min(screen,ratio);
         if(present){
-          canvas.width=Math.round(w*output);canvas.height=Math.round(h*output);
+          choice.film.width=Math.round(w*output);choice.film.height=Math.round(h*output);
         }
         target.setDrawingBufferSize(w,h,ratio);
         rasterWidth=w*ratio;
@@ -723,6 +754,15 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       camera.far=camera.position.z+reach;
       camera.zoom=2*distance*Math.tan(29*Math.PI/360)*camera.aspect/span;
       camera.updateProjectionMatrix();
+      // Look at the same part as the camera. A whole-bore shadow texel
+      // spans most of the reed opening when it is inspected at full scale.
+      if(target===web){
+        const radius=view==="tip"?.095:view==="keys"?.16:.4;
+        if(shadow.camera.right!==radius){
+          Object.assign(shadow.camera,{left:-radius,right:radius,bottom:-radius,top:radius});
+          shadow.camera.updateProjectionMatrix();
+        }
+      }
       inlay.visible=extra.visible=view!=="section";
       pixels=rasterWidth/span;
       // Broaden reflections on subpixel wires, restoring polish in macro.
@@ -757,18 +797,23 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
         // reuse colour for a fraction of a pixel on a rigid instrument.
         const orbit=pose && pose.generation===generation && pose.span===span &&
           pan===pose.pan && rise===pose.rise && !motion(row) &&
-          (Math.abs(roll-pose.roll)*40+Math.abs(yaw-pose.yaw)*720)*canvas.width/span<.54;
+          (Math.abs(roll-pose.roll)*40+Math.abs(yaw-pose.yaw)*720)*choice.film.width/span<.54;
         const drawn={yaw,roll,span,pan,rise,generation};
         const device=target;
-        await device.renderAsync(scene,camera);
+        await (submitting=device.renderAsync(scene,camera));
         if(device===target && generation===revision){
           present?.(orbit?"orbit":"fresh");
           pose=drawn;
-          label.textContent="FrankenThreeD · WebGPU";
+          choice.show(true);
+          if(label.textContent!==studio)label.textContent=studio;
           report(device);
           settle(device);
         }
-      }else target.render(scene,camera);
+      }else{
+        target.render(scene,camera);
+        choice.show(false);
+        if(label.textContent!==fast)label.textContent=fast;
+      }
       if(revision===generation){
         rendered=row;
         flows(row);

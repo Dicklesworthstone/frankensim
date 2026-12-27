@@ -141,6 +141,28 @@ test("drills, both rims and cut edges face their specified material normals",()=
   }
 });
 
+test("the drilled strips meet the long rails, returns, end rings and section without open edges",()=>{
+  for(const stock of [g,player(specimen(template,1,true)).geometry])for(const section of [false,true]){
+    const mesh=tube(stock,section),{position:p}=mesh.attributes;
+    // Coincident positions can have different UVs, normals or materials.
+    // Round only for matching (10 nm in the millimetre drawing).
+    const ids=new Map(),open=new Set();
+    const id=Array.from({length:p.count},(_,i)=>{
+      const key=[p.getX(i),p.getY(i),p.getZ(i)].map(v=>Math.round(v*1e5)).join(",");
+      if(!ids.has(key))ids.set(key,ids.size);
+      return ids.get(key);
+    });
+    const {array}=mesh.index;
+    assert.equal(array.BYTES_PER_ELEMENT,2);
+    for(let i=0;i<array.length;i+=3)for(let j=0;j<3;j++){
+      const a=id[array[i+j]],b=id[array[i+(j+1)%3]];
+      if(!open.delete(b*p.count+a))open.add(a*p.count+b);
+    }
+    assert.equal(open.size,0);
+    mesh.dispose();
+  }
+});
+
 test("the socket owns the buried wall and stop while the bore and section stay full length",()=>{
   for(const stock of [g,player(specimen(template,1,true)).geometry])for(const section of [false,true]){
     const stop=1000*stock[27],shoulder=stop+1000*stock[13],foot=1000*stock[8];

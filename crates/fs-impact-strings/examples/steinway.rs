@@ -4,11 +4,18 @@
 //!
 //! steinway BOARD.bin PERFORMANCE.csv SECONDS NEW_DIRECTORY [options]
 //!     --felt-pack | --rt-contact | --voiced | --elastic-impact
+//!     --compression FILE  another facing in place of these: rows of station,
+//!       force [N] at 1 mm of whole-face compression, exponent. It unloads by
+//!       the law of the card behind --voiced. Say where the numbers come from.
 //!     --tune, --axial, --una-corda, --dry
 //!     --seat FILE.csv  optional rows of key, gap for each member [m], no header
 //!     --bank HZ, --modes N, --scale FILE.csv, --sound-only, --wire-packs DIR
-//!       The wire pack permits retuning and afterlengths on the same
-//!       RT-0425 speaking scale. It supplies its own line mass and EI.
+//!       The wire pack permits retuning, afterlengths and other string counts
+//!       on the RT-0425 speaking lengths. It supplies its own line mass and EI,
+//!       and with --string-stretching each key's EA (`section` in that file).
+//!     --string-loss-factor X  loss factor 1/Q of a wire's own motion, the same
+//!       at every frequency, beside the wire pack's bending loss and gas drag.
+//!       An identified number: say where it comes from.
 //!     --lateral HZ, --band HZ, --axial [--longitudinal HZ] | --string-stretching FILE
 //!     --wake RATIO  optional dormancy bound for either extension model
 //!     --checkpoint finishes at the next complete, impact-free receiver block
@@ -16,14 +23,26 @@
 //!       starts a new directory there. SECONDS is always the absolute end.
 //!     --guided uses the concert guide and accepts sampled support events
 //!       (fraction of full stroke) and rail travel after lost motion.
+//!     The event una_corda moves the hammers aside: strokes that start at a
+//!       value of .5 or more miss each key's last string. --una-corda is the
+//!       same for a whole performance, until its first such event.
+//!     --dampers FILE with every key's pad: `frankensim-piano-dampers-v1`, then
+//!       pad,key,start_m,end_m,drag_ns_m or free,key. Without it the pads are
+//!       the estimates of `dampers::Specification::estimated`.
+//!     --velocity PIPE sends the rows of velocity.f32 to an existing pipe. The
+//!       board's motion takes 98 MB for each second of sound at 512
+//!       coordinates, more than some solving hosts can hold.
 //!     --shank FILE with area, second moment, density, Young and shear
 //!       moduli, shear factor and damping ratio, space separated in SI.
 //!       Optionally append length, head offset and drive station in metres.
 //!
 //! See tools/steinway_player.py for event units. Each observation follows step
 //! n, including for n = 0. Never seek the solver to the middle of a phrase.
-use fs_impact_strings::kernel::continuation::Recording;
-use fs_impact_strings::{Config, Description, LivePiano, preparation, refmods::geometry, stretch};
+use fs_impact_strings::kernel::{Observed, continuation::Recording};
+use fs_impact_strings::{
+    Config, Description, LivePiano, compression::CompressionSeries, preparation, refmods::geometry,
+    stretch,
+};
 use std::{
     env, fs,
     io::{BufWriter, Read, Write},
@@ -33,6 +52,8 @@ use std::{
 
 const HZ: u32 = 48_000;
 const INTERVAL: u32 = HZ / 120;
+/// Steps between two visits to the observers. Divides a continuation's frames.
+const BLOCK: usize = 64;
 type Failure = Box<dyn std::error::Error>;
 
 fn stream(dir: &Path, name: &str) -> std::io::Result<BufWriter<fs::File>> {
@@ -46,18 +67,51 @@ fn fields(w: &mut impl Write, row: &[f64]) -> std::io::Result<()> {
     Ok(())
 }
 
+/// A measured facing. `CompressionSeries::material` checks order and range.
+/// The rows are leaked: one table lives as long as the process.
+fn compression_table(text: &str) -> Result<CompressionSeries, Failure> {
+    let rows = text
+        .lines()
+        .filter(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .map(|l| -> Result<(u8, f64, f64), Failure> {
+            let [station, force, exponent] = l.split(',').map(str::trim).collect::<Vec<_>>()[..]
+            else {
+                return Err(format!("compression row wants station,force,exponent: {l}").into());
+            };
+            Ok((station.parse()?, force.parse()?, exponent.parse()?))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(CompressionSeries {
+        samples: rows.leak(),
+        ..fs_impact_strings::voiced_felt()
+    })
+}
+
+/// An existing pipe or device. A regular file is refused, never overwritten.
+fn pipe(path: &str) -> Result<BufWriter<fs::File>, Failure> {
+    let file = fs::File::options().write(true).open(path)?;
+    if file.metadata()?.is_file() {
+        return Err("--velocity expects a pipe, not a file".into());
+    }
+    Ok(BufWriter::with_capacity(1 << 20, file))
+}
+
 struct Observation {
     board: BufWriter<fs::File>,
     contacts: BufWriter<fs::File>,
     frames: BufWriter<fs::File>,
     guides: Option<BufWriter<fs::File>>,
-    velocity: Vec<f64>,
     snapshot: Vec<f32>,
     flight: Vec<u8>,
 }
 
 impl Observation {
-    fn open(dir: &Path, desc: &Description, guided: bool) -> Result<Self, Failure> {
+    fn open(
+        dir: &Path,
+        desc: &Description,
+        guided: bool,
+        velocity: Option<&str>,
+    ) -> Result<Self, Failure> {
         // Quadrature rows of x,y,z,area, followed by the mode shapes. The
         // velocity file is in precisely THIS basis, including Ritz modes.
         let mut surface = stream(dir, "surface.f32")?;
@@ -74,19 +128,19 @@ impl Observation {
         }
         modes.flush()?;
         Ok(Self {
-            board: stream(dir, "velocity.f32")?,
+            board: match velocity {
+                Some(path) => pipe(path)?,
+                None => stream(dir, "velocity.f32")?,
+            },
             contacts: stream(dir, "strikes.raw")?,
             frames: stream(dir, "strings.f32")?,
             guides: guided.then(|| stream(dir, "guides.f32")).transpose()?,
-            velocity: vec![0.; desc.board.len()],
             snapshot: Vec::new(),
             flight: Vec::new(),
         })
     }
 
     fn record(&mut self, n: u32, piano: &mut LivePiano) -> Result<(), Failure> {
-        piano.board_velocities(&mut self.velocity)?;
-        fields(&mut self.board, &self.velocity)?;
         if n.is_multiple_of(INTERVAL) {
             if let Some(out) = &mut self.guides {
                 for key in 21..=108 {
@@ -134,6 +188,26 @@ impl Observation {
     }
 }
 
+/// The readings of finished blocks, in the order of the steps.
+fn deliver(
+    heard: &Observed,
+    mic: &mut impl Write,
+    obs: Option<&mut Observation>,
+) -> Result<(), Failure> {
+    for &[p, _] in &heard.pressure_pa {
+        if !p.is_finite() {
+            return Err("non-finite pressure".into());
+        }
+        mic.write_all(&(p as f32).to_le_bytes())?;
+    }
+    if let Some(o) = obs {
+        for v in &heard.velocity {
+            o.board.write_all(&v.to_le_bytes())?;
+        }
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Failure> {
     let args: Vec<_> = env::args().skip(1).collect();
     if args.len() < 4 {
@@ -161,6 +235,7 @@ fn main() -> Result<(), Failure> {
     let mut resume = None;
     let mut scale = None;
     let mut seat = None;
+    let mut velocity = None;
     let mut wire = None;
     let mut flags = args[4..].iter();
     while let Some(flag) = flags.next() {
@@ -170,7 +245,14 @@ fn main() -> Result<(), Failure> {
                 resume = Some(flags.next().ok_or("missing motion file")?)
             }
             "--seat" if seat.is_none() => seat = Some(flags.next().ok_or("missing seat file")?),
+            "--velocity" if velocity.is_none() => {
+                velocity = Some(flags.next().ok_or("missing pipe")?.as_str())
+            }
             "--guided" => cfg.damper_guide = Some(fs_impact_strings::concert_guide()),
+            "--dampers" if cfg.damper_specification.is_none() => {
+                let file = flags.next().ok_or("missing damper table")?;
+                cfg.damper_specification = Some(fs::read_to_string(file)?);
+            }
             "--voiced" | "--elastic-impact" => {
                 if cfg.compression_series.is_some() {
                     return Err("select one felt law".into());
@@ -180,6 +262,13 @@ fn main() -> Result<(), Failure> {
                 } else {
                     include!("../../../data/instruments/descriptions/piano/elastic-impact.rs")
                 });
+            }
+            "--compression" => {
+                if cfg.compression_series.is_some() {
+                    return Err("select one felt law".into());
+                }
+                let file = flags.next().ok_or("missing compression table")?;
+                cfg.compression_series = Some(compression_table(&fs::read_to_string(file)?)?);
             }
             "--felt-pack" => cfg.felt_pack_hammers = true,
             "--rt-contact" => {
@@ -195,6 +284,9 @@ fn main() -> Result<(), Failure> {
             }
             "--longitudinal" => {
                 longitudinal = Some(flags.next().ok_or("missing longitudinal frequency")?.parse()?)
+            }
+            "--string-loss-factor" => {
+                cfg.string_loss_factor = flags.next().ok_or("missing string loss factor")?.parse()?
             }
             "--wake" => wake = Some(flags.next().ok_or("missing wake ratio")?.parse()?),
             "--band" => cfg.partial_band_hz = flags.next().ok_or("missing partial band")?.parse()?,
@@ -275,6 +367,9 @@ fn main() -> Result<(), Failure> {
             _ => return Err(format!("unknown option {flag}").into()),
         }
     }
+    if velocity.is_some() && !observe {
+        return Err("--sound-only records no velocity".into());
+    }
     if cfg.rt0425_hammer_stiffness && cfg.felt_pack_hammers {
         return Err("select one felt law".into());
     }
@@ -292,8 +387,10 @@ fn main() -> Result<(), Failure> {
     if !extension && wake.is_some() {
         return Err("--wake requires --axial or --string-stretching".into());
     }
-    if wire.is_some() && extension {
-        return Err("this wire construction requires the transverse formulation".into());
+    // A stretching file takes a bound string's EA from its own section; the
+    // plain-steel estimate would put a second modulus beside it.
+    if wire.is_some() && axial {
+        return Err("a wire construction stretches by --string-stretching with `section`".into());
     }
     if wire.is_some()
         && let Some(text) = &scale
@@ -301,8 +398,8 @@ fn main() -> Result<(), Failure> {
         let edited = geometry::read_scale(text)?;
         if edited.len() != desc.courses.len()
             || edited.iter().zip(&desc.courses).any(|(a, b)| {
+                // The section belongs to one string: how many a key has is free.
                 a.midi != b.midi
-                    || a.unison != b.unison
                     || a.length_m != b.length_m
                     || a.linear_density_kg_m != b.linear_density_kg_m
                     || a.flexural_rigidity_nm2 != b.flexural_rigidity_nm2
@@ -422,8 +519,10 @@ fn main() -> Result<(), Failure> {
     let mut mic = stream(dir, "mic.f32")?;
     let guide = piano.config().damper_guide;
     let mut obs = observe
-        .then(|| Observation::open(dir, &desc, guide.is_some()))
+        .then(|| Observation::open(dir, &desc, guide.is_some(), velocity))
         .transpose()?;
+    piano.observe_in_blocks(BLOCK);
+    let mut heard = Observed::default();
     let mut events = events.into_iter().skip_while(|e| e.0 < first).peekable();
     let mut maximum = 0;
     let start = Instant::now();
@@ -456,23 +555,23 @@ fn main() -> Result<(), Failure> {
                 "note_off" => piano.note_off(key),
                 "sustain" if dry => (),
                 "sustain" => piano.set_sustain(value)?,
+                // Half travel is where a hammer clears its last string.
+                "una_corda" => piano.set_una_corda(value >= 0.5),
                 _ => return Err(format!("unknown event {kind}").into()),
             }
         }
-        let p = piano.step();
+        piano.step();
         if let Some(e) = piano.take_error() {
             return Err(format!("sample {n}: {e}").into());
         }
-        if !p.is_finite() {
-            return Err(format!("non-finite pressure at {n}").into());
-        }
-        mic.write_all(&(p as f32).to_le_bytes())?;
         if let Some(o) = &mut obs {
             o.record(n, &mut piano)?;
         }
+        piano.take_observed(&mut heard);
+        deliver(&heard, &mut mic, obs.as_mut())?;
         maximum = maximum.max(piano.dynamic_modes());
         if let Some(rec) = &mut recording
-            && rec.observe(&piano)?
+            && rec.observe_block(&piano, &heard.motion)?
             && checkpoint
             && n + 1 >= count
         {
@@ -489,6 +588,13 @@ fn main() -> Result<(), Failure> {
             );
         }
     }
+    // The end can fall inside a block.
+    piano.observe_in_blocks(1);
+    if let Some(e) = piano.take_error() {
+        return Err(e.into());
+    }
+    piano.take_observed(&mut heard);
+    deliver(&heard, &mut mic, obs.as_mut())?;
     mic.flush()?;
     if let Some(o) = obs {
         o.finish()?;

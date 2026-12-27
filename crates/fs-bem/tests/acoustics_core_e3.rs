@@ -661,3 +661,120 @@ fn e3_acoustics_core_end_to_end_gate() {
         run1.digest[3],
     );
 }
+
+/// NAFEMS R0083 case CA2 (G2): the sound of a cylinder whose side wall moves
+/// while its ends stay still. The published values are read from
+/// `data/validation/published`, and `docs/PUBLISHED_BENCHMARKS.md` shows the
+/// numbers computed here.
+mod published_cylinder {
+    use super::{C64, Formulation, Medium, SpherePanels, solve_radiation};
+    use fs_bem::closed_cylinder::{Region, panels};
+    use fs_bem::helmholtz::exterior_pressure_at_points_integrated;
+    use std::time::Instant;
+
+    const FILE: &str = include_str!("../../../data/validation/published/nafems-r0083-ca2.tsv");
+    const PAGE: &str = include_str!("../../../docs/PUBLISHED_BENCHMARKS.md");
+
+    /// The published pressure ratios at 0, 10, .. 90 degrees for one wave number.
+    fn published(file: &str, k: usize) -> Vec<f64> {
+        file.lines()
+            .filter_map(|line| line.strip_prefix("value\t"))
+            .map(|row| row.split('\t').nth(k).unwrap().parse().unwrap())
+            .collect()
+    }
+
+    /// Pressure at 100 m over its mid-plane value, at the same ten angles.
+    fn directivity(sectors: usize, rings: usize, k: usize) -> (usize, Vec<f64>) {
+        let mesh = panels(1.0, 4.0, sectors, rings, 1.0).unwrap();
+        let velocity: Vec<C64> = mesh
+            .iter()
+            .map(|p| C64::new(f64::from(u8::from(p.region == Region::Wall)), 0.0))
+            .collect();
+        let centred = |q: [f64; 3]| [q[0], q[1], q[2] + 2.0];
+        let triangles = mesh.iter().map(|p| p.vertices.map(centred)).collect();
+        let surface = SpherePanels::from_triangles(triangles).unwrap();
+        let air = Medium {
+            density: 1.225,
+            sound_speed: 340.0,
+        };
+        let solution = solve_radiation(
+            &surface,
+            k as f64,
+            air,
+            &velocity,
+            Formulation::BurtonMiller,
+        )
+        .unwrap();
+        let points: Vec<[f64; 3]> = (0..10)
+            .map(|i| {
+                let angle = f64::from(10 * i).to_radians();
+                [100.0 * angle.cos(), 0.0, 100.0 * angle.sin()]
+            })
+            .collect();
+        let p = exterior_pressure_at_points_integrated(&surface, &solution, air, &points).unwrap();
+        let middle = p[0].abs();
+        (mesh.len(), p.iter().map(|p| p.abs() / middle).collect())
+    }
+
+    /// The angle [tens of degrees] and size of the largest difference.
+    fn worst(ours: &[f64], published: &[f64]) -> (usize, f64) {
+        assert_eq!(ours.len(), published.len());
+        ours.iter()
+            .zip(published)
+            .map(|(a, b)| a - b)
+            .enumerate()
+            .fold(
+                (0, 0.0),
+                |w: (usize, f64), (i, d)| {
+                    if d.abs() > w.1.abs() { (i, d) } else { w }
+                },
+            )
+    }
+
+    fn compare(sectors: usize, rings: usize, k: usize) -> Vec<f64> {
+        let clock = Instant::now();
+        let (count, ours) = directivity(sectors, rings, k);
+        let reference = published(FILE, k);
+        let (i, difference) = worst(&ours, &reference);
+        println!(
+            "NAFEMS R0083 CA2 (2003), k = {k} per m: {count} panels, {ours:.4?}, published {reference:?}, {:.1} s",
+            clock.elapsed().as_secs_f64()
+        );
+        let row = format!(
+            "| Sound of a vibrating cylinder (NAFEMS R0083 CA2), k = {k} /m, pressure ratio at {}°, the worst of ten angles | {:.3} | {:.2} | {difference:+.3} | {count} panels |",
+            10 * i,
+            ours[i],
+            reference[i],
+        );
+        println!("{row}");
+        assert!(PAGE.contains(&row), "the benchmark page lacks:\n{row}");
+        assert!(difference.abs() < 0.02, "{ours:?} against {reference:?}");
+        // A different published number has to change the answer.
+        let altered = published(
+            &FILE.replace("value\t50\t0.88\t0.16", "value\t50\t0.92\t0.20"),
+            k,
+        );
+        assert!(worst(&ours, &altered).1.abs() > 0.02);
+        ours
+    }
+
+    #[test]
+    fn nafems_ca2_cylinder_radiates_as_published() {
+        for k in [1, 2] {
+            compare(24, 4, k);
+        }
+    }
+
+    #[test]
+    #[ignore = "release only: 2088 and 3744 panels, minutes and about 1 GB"]
+    fn nafems_ca2_cylinder_converges_with_finer_panels() {
+        for k in [1, 2] {
+            let coarse = compare(24, 4, k);
+            let fine = compare(36, 6, k);
+            let (_, finest) = directivity(48, 8, k);
+            let (first, second) = (worst(&coarse, &fine).1.abs(), worst(&fine, &finest).1.abs());
+            println!("k = {k} per m: largest change {first:.2e}, then {second:.2e}");
+            assert!(second < 0.6 * first && second < 1e-3);
+        }
+    }
+}

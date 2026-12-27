@@ -973,7 +973,7 @@ export function platform(root: T.Scene, width: number) {
   // catch the eye before the sconces do, especially at playing distance.
   const surround = new T.Mesh(
     new T.CylinderGeometry(2.78, 2.78, 3.35, 96, 1, true),
-    new T.MeshBasicMaterial({ map: finishPainting(b, 8), color: 0x645348, side: T.BackSide }),
+    new T.MeshBasicMaterial({ map: finishPainting(b, 8), color: 0xe1c2a9, toneMapped: false, side: T.BackSide }),
   );
   surround.position.set(0.43, floorY + 1.673, -0.51);
   const stage = new T.Group();
@@ -983,7 +983,7 @@ export function platform(root: T.Scene, width: number) {
     new T.PlaneGeometry(6, 6),
     new T.MeshPhysicalMaterial({
       map: finishPainting(c, 16),
-      color: 0xb5a19c,
+      color: 0xd4b9ac,
       roughness: 0.76,
       specularIntensity: 0.12,
     }),

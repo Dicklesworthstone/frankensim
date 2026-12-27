@@ -50,8 +50,7 @@ pub fn settle(board_text:&str,scale_text:&str,points_text:&str)->Result<SettledB
         let member:usize=f[2].parse().map_err(|_|"invalid bearing member")?;
         let course=courses.iter().find(|c|c.midi==key).ok_or("bearing key absent from scale")?;
         let site=board.sites.iter().find(|s|s.key==key).ok_or("bearing key absent from board")?;
-        let cents=(member as f64-0.5*(course.unison-1) as f64)*course.detune_cents;
-        let tension=course.tension_at_cents(cents)?;
+        let tension=course.string(member)?.tension_n;
         for (side,start) in [3,6].into_iter().enumerate() {
             connections.insert((key,member,side),ShellTether {
                 nodes:board.mesh.tris[site.tri],weights:site.weights,arm_m:site.arm,

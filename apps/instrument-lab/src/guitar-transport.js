@@ -1,4 +1,4 @@
-import {Guitar,RATE,STRIDE,SECTION,INTERVAL,PA_FULL_SCALE,STUDIO,HALL,baseName,liveAssembly} from "./guitar-engine.js";
+import {Guitar,RATE,STRIDE,SECTION,INTERVAL,PA_FULL_SCALE,STUDIO,HALL,baseName,liveAssembly,replayAssembly} from "./guitar-engine.js";
 import {at,moment,PACKET,ROW_AT,SECTION_AT,width,traceAt} from "./guitar-pages.js";
 import liveURL from "./guitar-live.js?worker&url";
 
@@ -13,6 +13,24 @@ async function get(name){
 }
 export const read=async name=>(await get(name)).arrayBuffer();
 export const readInstruments=()=>read(packaged?"instruments.json":"assembly.json");
+
+async function readJSON(file){
+  const res=await get(file);
+  try{return await res.json();}
+  catch{throw Error("Could not read "+file);}
+}
+async function soundbox(bank,vertices){
+  if(!bank.response){
+    // Older published assemblies split out the room paths alone.
+    return typeof bank.arrivals==="string"?{arrivals:await readJSON(bank.arrivals)}:null;
+  }
+  const {modes,shapes,air,arrivals}=await readJSON(bank.response)??{};
+  // The plate and air views project the first sixteen modes on this mesh.
+  const field=rows=>Array.isArray(rows)&&rows.length>=16&&rows.every(r=>r?.length===vertices);
+  if(!field(shapes)||!field(air)||!Array.isArray(modes)||!arrivals)
+    throw Error("Incomplete soundbox data in "+bank.response);
+  return {modes,shapes,air,arrivals};
+}
 
 // One page = one second of solved acoustic and mechanical samples.
 // Page seeks start from the exact physical state, including wall travel,
@@ -37,16 +55,26 @@ class Pages {
       return new Response(res.body.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
     };
     const at=Math.floor(clock.current()/INTERVAL);
-    const [opening,commands,room]=await Promise.all([
+    const file=assembly.scores?.[version]??version+".json";
+    // Holding just the active score also avoids a second JSON parse
+    // when switching finishes. Do not retain a bank of old gestures.
+    const [opening,commands,response]=await Promise.all([
       fetchGroup(group(at)),
-      packaged?get(version+".json").then(r=>r.json()):null,
-      typeof bank.arrivals==="string"?get(bank.arrivals).then(r=>r.json()):null
+      !packaged?null:file===this.scoreFile?this.a.commands:readJSON(file),
+      soundbox(bank,assembly.vertices.length)
     ]);
-    // Normal and near-bridge share this body. Cache only after a
-    // complete read so a failed switch remains retryable.
-    if(room)bank.arrivals=room;
-    if(packaged)assembly={...assembly,commands};
-    const replay=new Guitar(this.module,assembly,name);
+    // Validate on a private copy. A failed switch must leave both the
+    // playing body and the next attempt's download intact.
+    if(response){
+      const body=name==="gold"?"gold":"wood";
+      assembly={...assembly,[body]:{...bank,...response}};
+    }
+    if(packaged){
+      if(!Array.isArray(commands)||!commands.length)throw Error("Missing performance in "+file);
+      assembly={...assembly,commands};
+    }
+    const score=replayAssembly(assembly,name);
+    const replay=new Guitar(this.module,score,name);
     const size=replay.state.byteLength;
     const checked=(first,buffer)=>{
       if(buffer.byteLength!==size*Math.min(pack,count-first))
@@ -65,6 +93,8 @@ class Pages {
       await Promise.all([...missing].map(async k=>primed.set(k,checked(k,await fetchGroup(k)))));
     }
     const worker=new Worker(new URL("./guitar-worker.js",import.meta.url),{type:"module"});
+    if(response)Object.assign(bank,response,{response:undefined});
+    this.scoreFile=file;
     const generation=++this.version;
     this.worker?.terminate();
     this.worker=worker;
@@ -89,7 +119,9 @@ class Pages {
       this.pending.delete(d.index);
       this.notify(d.index);
     };
-    worker.postMessage({module:this.module,assembly:this.a,name,generation});
+    // The replay instance has copied its card to WASM. Transfer the
+    // original buffer to the solver instead of packing a second copy.
+    worker.postMessage({module:this.module,assembly:score,name,generation},[score.wood.packed.buffer]);
     const sent=new Set();
     const send=(first,piece)=>{
       if(this.version===generation)worker.postMessage({generation,first,piece},[piece.buffer]);
@@ -193,6 +225,9 @@ export class Transport {
       param.setValueAtTime(from,now);
       param.linearRampToValueAtTime(to,now+.008);
     }
+  }
+  get buffering(){
+    return this.playing&&!this.slow&&!this.segments.length;
   }
   current(){
     if(!this.playing)return this.t;
@@ -319,6 +354,9 @@ export class Transport {
             } else fill().catch(this.fail);
           };
           node.start(when,(sample%INTERVAL)/RATE,(end-sample)/RATE);
+          // The display sleeps while the worker prepares the first
+          // playable page, including after a seek or an underrun.
+          if(this.segments.length===1)this.redraw();
           when+=(end-sample)/(RATE*this.rate);
           sample=next;
         }

@@ -1,5 +1,6 @@
 import './flute.css';
 import { openPerformance, saveTransfer } from './openPerformance';
+import { handView } from './fluteControls';
 import { performanceFor, listen, editionFor, compatible, count, rate, exposureAt, studySlot, type Take, type Lens, type Gas } from './fluteTrace';
 import { el, note, staff, staffIndex, scope, work, waveform, ladder, radiation, spectrum, feedback, position, walls } from './flutePlots';
 import { hasHands, handTrace } from './fluteTrace';
@@ -35,10 +36,13 @@ async function start(){
   }
   const initial=params.has('gold')?'gold':'warm';
   const graphics=import('./fluteStage');
-  const scene=Promise.all([graphics,performanceFor(initial)]).then(([{stage},t])=>stage(el('stage'),t.meta,t.frame(1.36)));
-  scene.catch(err);
+  const scene=Promise.all([graphics,performanceFor(initial)])
+    .then(([{stage},t])=>stage(el('stage'),t.meta,t.frame(1.36)))
+    .catch(e=>{
+      console.warn('Flute view',e);
+      err('3D unavailable. You can still play the recording and inspect the graphs.');
+    });
   let {take,sound}=await listen(initial,0);
-  const {handView}=await graphics;
   const warm=take.meta;
   let mic=0;
   const material=button('material'),large=button('strongest');
@@ -790,8 +794,8 @@ async function start(){
   describe();refresh();
   play.disabled=false;
   button('experiment').disabled=false;
-  draw=await scene;
   button('concert').disabled=material.disabled=button('compare').disabled=false;
+  draw=await scene;
   refresh(true);
   if(!saveTransfer)
     requestAnimationFrame(()=>void companion(true).catch(()=>{}));

@@ -403,8 +403,8 @@ async function publishLocal(warmDir,dryDir,outDir) {
   const result=await build({
     root,configFile:false,publicDir:false,base:"./",logLevel:"error",
     define:{__TOSCA__:JSON.stringify(config)},
-    build:{emptyOutDir:false,write:false,assetsInlineLimit:1_000_000,target:"es2022",
-      rollupOptions:{input:resolve(root,"tosca.html"),output:{codeSplitting:false}}}
+    build:{emptyOutDir:false,write:false,target:"es2022",
+      rollupOptions:{input:resolve(root,"tosca.html")}}
   });
   if(!result.output.some(item=>item.type==="chunk" &&
     Object.keys(item.modules).some(p=>p.endsWith("/franken_threed/tools/ingest/three_renderer.mjs"))))

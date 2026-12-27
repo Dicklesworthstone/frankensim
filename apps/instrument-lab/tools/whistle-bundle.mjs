@@ -264,14 +264,15 @@ if(mode==="pack"){
     build:{outDir:dest,write:false,emptyOutDir:false,
       assetsInlineLimit:100000,
       target:"es2022",modulePreload:false,rolldownOptions:{input:resolve(root,"air-study.html"),
-        output:{codeSplitting:false,format:"iife"}}}});
+        output:transport==="web"?undefined:{codeSplitting:false,format:"iife"}}}});
   if(!result.output.some(item=>item.type==="chunk" && Object.keys(item.modules)
       .some(f=>f.endsWith("/franken_threed/tools/ingest/three_renderer.mjs"))))
     throw Error("Renderer not included");
   for(const item of result.output){
     if(item.fileName==="air-study.html"){
-      const html=String(item.source).replace('type="module"','defer').replaceAll(' crossorigin','');
-      emit("index.html",transport==="web"?sharePage(html,emit):html);
+      const html=String(item.source);
+      emit("index.html",transport==="web"?sharePage(html,emit):
+        html.replace('type="module"','defer').replaceAll(' crossorigin',''));
     }else emit(item.fileName,item.type==="chunk"?item.code:item.source);
   }
   emit("franken_threed-LICENSE.txt",readFileSync(resolve(root,"../../../franken_threed/LICENSE")));

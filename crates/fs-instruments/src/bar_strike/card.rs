@@ -3,6 +3,7 @@
 //! Format `frankensim.bar-card.v1`: a header line, then tab-separated `key value...` rows. `#` starts a
 //! comment. Every physical value is expected to carry its source in a `source` row of the card; the
 //! parser does not interpret `source`/`note` rows. Paths in the card are relative to the repository root.
+use fs_mesh::solid_parts::{DepthProfile, HermiteKnot, ProfileBarSpec, ReferenceState, ThroughHole};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -12,6 +13,8 @@ const HEADER: &str = "frankensim.bar-card.v1";
 #[derive(Clone, Debug, PartialEq)]
 pub enum Profile {
     Uniform,
+    /// Thickness measurements in metres, with shape-preserving cubic interpolation.
+    Stations(DepthProfile),
     /// A straight section of `straight_length_m` centred on the bar, flanked by circular arcs of the
     /// grindstone `stone_radius_m` that rise from `middle_thickness_m` to the full thickness.
     Arc {
@@ -123,6 +126,7 @@ impl Profile {
     pub fn thickness(&self, length: f64, full: f64, x: f64) -> f64 {
         match *self {
             Profile::Uniform => full,
+            Profile::Stations(ref stations) => stations.depth(x),
             Profile::Arc {
                 stone_radius_m: r,
                 middle_thickness_m: h_m,
@@ -245,23 +249,8 @@ fn scalar_from_text(path: &Path, text: &str, property: &str) -> Result<f64, Stri
     Err(format!("{}: no scalar `{property}`", path.display()))
 }
 
-impl Card {
-    /// Read and validate a card; `root` resolves the card's relative paths.
-    pub fn load(path: &Path, root: &Path) -> Result<Card, String> {
-        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Card::parse(&text, root)
-    }
-
-    pub fn parse(text: &str, root: &Path) -> Result<Card, String> {
-        Self::parse_recorded(text, root, &mut super::Inputs::new())
-    }
-
-    pub(super) fn parse_recorded(
-        text: &str,
-        root: &Path,
-        inputs: &mut super::Inputs,
-    ) -> Result<Card, String> {
-        inputs.insert("card", fs_blake3::hash_bytes(text.as_bytes()).to_hex());
+impl Rows {
+    fn parse(text: &str) -> Result<Self, String> {
         let mut lines = text
             .lines()
             .filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
@@ -279,13 +268,109 @@ impl Card {
                 return Err(format!("row `{key}` appears twice"));
             }
         }
-        let rows = Rows(rows);
+        Ok(Self(rows))
+    }
+
+    fn stations(&self) -> Result<ProfileBarSpec, String> {
+        if self.text("profile")? != "stations" || self.0.contains_key("profile_arc") {
+            return Err("station geometry requires `profile stations` without `profile_arc`".into());
+        }
+        if self.text("reference_state")? != "unloaded" {
+            return Err("a free bar requires `reference_state unloaded`".into());
+        }
+        let length_m = self.number("length_m")?;
+        let width_m = self.number("width_m")?;
+        let full = self.number("thickness_m")?;
+        let cells = self.get("profile_stations_m")?;
+        if cells.len() < 4 || cells.len() % 2 != 0 {
+            return Err("profile_stations_m needs at least two (x, thickness) pairs".into());
+        }
+        let mut knots = Vec::with_capacity(cells.len() / 2);
+        for pair in cells.chunks_exact(2) {
+            let x_m = parse_f64("profile_stations_m", &pair[0])?;
+            let depth_m = parse_f64("profile_stations_m", &pair[1])?;
+            if !(depth_m > 0.0 && depth_m <= full) {
+                return Err("profile_stations_m thickness must lie in (0, thickness_m]".into());
+            }
+            knots.push(HermiteKnot { x_m, depth_m, slope: 0.0 });
+        }
+        if knots[0].x_m != 0.0 || knots[knots.len() - 1].x_m != length_m
+            || knots.windows(2).any(|p| p[0].x_m >= p[1].x_m)
+        {
+            return Err("profile_stations_m must increase strictly from 0 to length_m".into());
+        }
+        // Flat end tangents. At an interior point the harmonic mean is at most
+        // twice either adjacent secant in magnitude. Never overshoot a measured cut.
+        let secant = |a: HermiteKnot, b: HermiteKnot| (b.depth_m - a.depth_m) / (b.x_m - a.x_m);
+        for i in 1..knots.len() - 1 {
+            let a = secant(knots[i - 1], knots[i]);
+            let b = secant(knots[i], knots[i + 1]);
+            if a.is_sign_positive() == b.is_sign_positive() && a != 0.0 && b != 0.0 {
+                knots[i].slope = 2.0 / (a.recip() + b.recip());
+            }
+        }
+        let holes = self.get("through_holes_m")?;
+        let mut through_holes = Vec::new();
+        if holes != ["none"] {
+            if holes.is_empty() || holes.len() % 3 != 0 {
+                return Err("through_holes_m needs (x, z, radius) triples or `none`".into());
+            }
+            for triple in holes.chunks_exact(3) {
+                through_holes.push(ThroughHole {
+                    x_m: parse_f64("through_holes_m", &triple[0])?,
+                    z_m: parse_f64("through_holes_m", &triple[1])?,
+                    radius_m: parse_f64("through_holes_m", &triple[2])?,
+                });
+            }
+        }
+        Ok(ProfileBarSpec {
+            length_m, width_m, depth_profile: DepthProfile { knots }, through_holes,
+            reference_state: Some(ReferenceState::Unloaded),
+        })
+    }
+}
+
+/// Read just the measured geometry of a bar. The flat striking face is z = 0.
+/// Pass to `fs_mesh::solid_parts::profile_bar` for bore clearance and mesh checks.
+pub fn station_geometry(text: &str) -> Result<ProfileBarSpec, String> {
+    Rows::parse(text)?.stations()
+}
+
+impl Card {
+    /// Read and validate a card; `root` resolves the card's relative paths.
+    pub fn load(path: &Path, root: &Path) -> Result<Card, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Card::parse(&text, root)
+    }
+
+    pub fn parse(text: &str, root: &Path) -> Result<Card, String> {
+        Self::parse_recorded(text, root, &mut super::Inputs::new())
+    }
+
+    pub(super) fn parse_recorded(
+        text: &str,
+        root: &Path,
+        inputs: &mut super::Inputs,
+    ) -> Result<Card, String> {
+        inputs.insert("card", fs_blake3::hash_bytes(text.as_bytes()).to_hex());
+        let rows = Rows::parse(text)?;
         let length_m = rows.number("length_m")?;
         let width_m = rows.number("width_m")?;
         let thickness_m = rows.number("thickness_m")?;
-        let profile = match rows.get("profile")?.first().map(String::as_str) {
-            Some("uniform") => Profile::Uniform,
-            Some("arc") => {
+        let kind = rows.text("profile")?;
+        if kind != "stations" && (rows.0.contains_key("profile_stations_m") || rows.0.contains_key("through_holes_m")) {
+            return Err("profile_stations_m and through_holes_m require `profile stations`".into());
+        }
+        let profile = match kind {
+            "uniform" => Profile::Uniform,
+            "stations" => {
+                let spec = rows.stations()?;
+                if !spec.through_holes.is_empty() {
+                    return Err("through_holes_m requires --solid: the structured strike mesh cannot represent holes".into());
+                }
+                Profile::Stations(spec.depth_profile)
+            }
+            "arc" => {
                 let p = rows.numbers::<3>("profile_arc")?;
                 Profile::Arc {
                     stone_radius_m: p[0],
@@ -293,7 +378,7 @@ impl Card {
                     straight_length_m: p[2],
                 }
             }
-            other => return Err(format!("profile must be `uniform` or `arc`, got {other:?}")),
+            other => return Err(format!("profile must be `uniform`, `arc` or `stations`, got {other:?}")),
         };
         // The wood is three cited packs, never numbers typed into the card: the density's pack, the
         // longitudinal modulus' pack and the pack whose Handbook ratios stand in for the unmeasured ones.

@@ -2,6 +2,7 @@
 // web, creases and tendon paths are an anatomical illustration on that rig.
 import * as T from 'three'
 import {jointChain} from './anatomy/ventGrip.ts'
+import {layer,wristEnd} from './windContacts.ts'
 import type {Geometry} from './dudukStage'
 const V=T.Vector3, pi=Math.PI
 const {cos,sin}=Math
@@ -206,16 +207,6 @@ function webbing(shell:Loft,a:Rig,b:Rig){
   }
 }
 
-// fs_biomech::pulp::FINGERTIP in mm and kPa, from the surface inward.
-// Share the shortening in proportion to the series compliances, as in
-// the wind player's reduced pressure law.
-const thickness=[.2,.32,.85,5.1]
-const compliance=thickness.map((t,i)=>t/[1000,140,80,34][i]!)
-const series=compliance.reduce((a,b)=>a+b,0)
-function layer(i:number,depth:number){
-  return thickness[i]!-depth*compliance[i]!/series
-}
-
 // Section through the volar pulp. Keep the far half in the dissection so
 // the four exposed bands meet the same cylinder as the uncut surface.
 // The 16 and 12 mm curvature radii and the compliance fractions come from
@@ -299,22 +290,6 @@ function skeleton(x:Loft,r:Rig,scale:number,palm:Point,flex:number,ext:number,ra
   }
 }
 
-// Metacarpals run from the distal row of carpals to the solved knuckles.
-// Only the thumb's first link is itself a moving metacarpal.
-function wristEnd(g:number[],base:number){
-  const thumb=g[5]!<0,sign=Math.sign(g[1]!)
-  return new V(base+.57*(1000*g[0]!-base),sign*(thumb?84:106),thumb?-21:-31)
-}
-export function jointAngles(grip:number[][],i:number,pose:Float32Array){
-  const g=grip[i]!,start=i>=5?5:grip[0]![5]!<0?1:0
-  const palm=wristEnd(g,grip[start]![0]!*1000+30)
-  const rig=articulate(g,pose[i*8]!,pose[98+i*2]!)
-  const axis=rig.joints[0]!.clone().sub(palm)
-  // Projection of the fixed metacarpal into the finger's flexion plane.
-  const datum=rig.side<0?0:Math.atan2(-axis.z,axis.x*rig.dx+axis.y*rig.dy)
-  return rig.angles.map((a,j)=>Math.round((a-(rig.angles[j-1]??datum))*180/pi))
-}
-
 function palm(shell:Loft,skeleton:Loft,cuff:Loft,base:number,roots:Point[],thumb:Point,sign:number){
   // Vary the distal edge with the real arc of metacarpal heads. The
   // spread at the index and little finger is different on the two grips.
@@ -374,11 +349,6 @@ function palm(shell:Loft,skeleton:Loft,cuff:Loft,base:number,roots:Point[],thumb
   }
 }
 
-export function digitName(i:number,grip:number[][]){
-  const index=grip[i]![5]!<0?0:i<5?Math.max(1,i):i-4
-  return (i<5?'Left ':'Right ')+['thumb','index','middle','ring','little'][index]
-}
-
 // A plain cylindrical grip has neither a lever nor a knee stop.
 export function hands(grip:number[][],shape:Geometry|undefined,radius=11,vents:Map<number,Vent>=new Map()){
   const group=new T.Group(),outside=new T.Group(),inside=new T.Group()
@@ -397,7 +367,7 @@ export function hands(grip:number[][],shape:Geometry|undefined,radius=11,vents:M
     const roots=grip.slice(i,i+5).flatMap(g=>g[5]!<0?[]:[articulate(g,0).joints[0]!])
     palm(palms,bones,wrist,base,roots,articulate(grip[thumb]!,0).joints[0]!,sign)
     for(let k=i;k<i+5;k++){
-      anchors.push(wristEnd(grip[k]!,base))
+      anchors.push(new V(...wristEnd(grip[k]!,base)))
     }
   }
   palms.finish();wrist.finish();bones.finish()
@@ -467,51 +437,4 @@ export function hands(grip:number[][],shape:Geometry|undefined,radius=11,vents:M
       }
       return changed
     }}
-}
-
-// Section normal to the most compressed site. Share the measured total
-// depth by the layer compliances used in player.rs. Lateral bulging is
-// illustrative. Each arc corresponds to one sector in the rim solve.
-export function contactDiagram(canvas:HTMLCanvasElement,depth:number,coverage:number,force:number,solid:boolean,mask:number){
-  const w=canvas.clientWidth,h=canvas.clientHeight,k=Math.min(2,devicePixelRatio)
-  if(canvas.width!==Math.round(w*k)||canvas.height!==Math.round(h*k)){
-    canvas.width=Math.round(w*k);canvas.height=Math.round(h*k)
-  }
-  const c=canvas.getContext('2d')!
-  c.setTransform(k,0,0,k,0,0);c.clearRect(0,0,w,h)
-  const a=w*.305,r=Math.min(w*.285,h*.58)
-  c.font='10px "JetBrains Mono", monospace';c.textAlign='center'
-  // Hold the rim still. The bone advances as the pad shortens and
-  // widens. All four bands use the same depth scale.
-  const unit=h*.079,rim=h*.779,base=rim-(force>0?0:6)
-  const top=base-unit*(6.47-depth)
-  let y0=base
-  for(let i=0;i<thickness.length;i++){
-    const y=y0
-    const bulge=Math.min(1,depth*.5)
-    c.fillStyle=['#fed5ab','#c36b51','#eea77f','#e2a542'][i]!
-    c.beginPath()
-    c.moveTo(a-r,top);c.bezierCurveTo(a-r,(top+y)*.5,a-r*(.61+bulge*.28),y,a-r*bulge*.35,y)
-    c.lineTo(a+r*bulge*.35,y);c.bezierCurveTo(a+r*(.61+bulge*.28),y,a+r,(top+y)*.5,a+r,top)
-    c.closePath();c.fill();y0-=layer(i,depth)*unit
-    if(!i){
-      c.fillStyle=force>0?'#ff9355':'#78c9be'
-      if(solid)c.fillRect(a-r*.61,rim,r*1.22,3)
-      else for(const sign of [-1,1])c.fillRect(a+sign*r*.32,rim,sign*r*.33,3)
-    }
-  }
-  c.fillStyle='#f7e2bf';c.beginPath();c.ellipse(a,top-h*.04,r*.62,h*.101,0,0,pi*2);c.fill()
-  c.fillStyle='#5e3a27';c.fillText('Bone',a,top-h*.04+3.5)
-  if(base-top>h*.105+16)c.fillText('Fat',a,(top+base)*.5+3.5)
-  c.fillStyle='#eebda3';c.fillText('Skin over '+(solid?'support':'rim'),a,h-4)
-  const b=w*.806,y=h*.42,rad=Math.min(w*.132,h*.29)
-  c.lineWidth=Math.min(6,w*.023)
-  const n=solid?1:12
-  for(let j=0;j<n;j++){
-    const seated=solid?coverage>0:(mask&(1<<j))!==0
-    c.strokeStyle=seated?'#87ddce':'#2f484d'
-    c.beginPath();c.arc(b,y,rad,2*pi*(j-.5)/n+.041,2*pi*(j+.5)/n-.041);c.stroke()
-  }
-  c.fillStyle='#bfe4df';c.fillText(Math.round(coverage*100)+'%',b,y+3.5)
-  c.fillText(solid?'Touch':'Sealed',b,h-4)
 }

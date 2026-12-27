@@ -53,7 +53,7 @@
           <p class="lede">A concert grand and a drum kit, computed from geometry, materials and contact. Strings get their partials from tension, stiffness and mass; the soundboard gets its modes from finite elements; drum heads and cymbals are vibrating plates on a fine grid. A felt hammer, a stick or a beater collides with them, and the air carries the result to a microphone placed at a point in space.</p>
           <p class="lede">Two ways to hear it: <em class="b">offline reference renders</em> that took up to 41 minutes per clip, and a <em class="v">live engine</em> compiled to WebAssembly that you can play in this tab. The only recordings on this page are the real instruments we <a href="#real">grade ourselves against</a>, and they are clearly marked.</p>
           <div class="btn-row">
-            <button class="btn primary" id="hero-play" type="button" aria-describedby="hero-play-note">
+            <button class="btn primary" id="hero-play" type="button" disabled aria-describedby="hero-play-note">
               <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 2.5v11l9-5.5z" fill="currentColor" /></svg>
               <span>Hear the offline grand</span>
             </button>
@@ -64,12 +64,18 @@
           <dl class="stats hero-facts" id="hero-facts"></dl>
         </div>
         <div class="hero-stage">
-          <div class="stage aspect-4x3" id="hero-stage" aria-label="The simulated Model D soundboard with its ribs, bridges and 88 string courses">
-            <div class="stage-top"><span class="tag offline">Offline reference</span><span class="tag plain" id="hero-clock">0.00 s</span></div>
-            <div class="stage-hud"><span>Soundboard geometry: <b>FE mesh, 17 ribs, 2 bridges</b></span><span id="hero-hud-right">lit points: the 88 bridge stations where each key drives the board</span></div>
+          <div class="stage aspect-4x3" id="hero-stage" aria-label="Model D soundboard mesh with 17 ribs, two bridges and 88 string attachment points">
+            <div class="stage-top"><span class="tag offline">Model D · Soundboard</span><button id="hero-flip" type="button" hidden>Show ribs</button></div>
+            <div class="stage-hud"><span id="hero-hud-right">88 bridge stations · Drag to rotate</span><span id="hero-clock">0.00 s</span></div>
           </div>
           <div class="kbd" id="hero-kbd" aria-hidden="true"></div>
-          <div class="chart" style="margin-top: 10px"><canvas id="hero-scope" width="1200" height="150" aria-label="Pressure at the left microphone, in pascals"></canvas></div>
+          <div class="hero-transport">
+            <button id="hero-toggle" type="button" disabled aria-label="Play the offline grand">▶</button>
+            <div class="chart">
+              <canvas id="hero-scope" aria-label="Pressure at the left microphone, in pascals"></canvas>
+              <input id="hero-seek" type="range" min="0" step="0.01" value="0" disabled aria-label="Seek in Gymnopédie No. 1">
+            </div>
+          </div>
         </div>
       </div>
     </section>
@@ -134,6 +140,50 @@
           <p class="lede">Kick, snare, toms, hi-hat, crash and ride are one object here: a thin plate on a fine grid. A drum head is a film under tension, clamped at its rim; a cymbal is a bronze shell with a free edge that bends, stretches and trades energy between its vibrations (von Kármán coupling), which is what turns a strike into a wash. Stick, beater, snare wires and hi-hat rims meet the surfaces through contact laws; the air inside a drum couples its two heads. The sizes copy a real kit recorded with overhead microphones, and each piece is played next to its recording below.</p>
         </header>
         <div id="kit-root" class="live-root" style="min-height: 520px"></div>
+        <details id="percussion-motion" class="evidence">
+          <summary>Slow motion · Watch the two drumheads answer each other, or follow a ripple through bronze</summary>
+          <div class="motion-study panel">
+            <div class="seg" role="group" aria-label="Archived strike" data-viz-pick>
+              <button data-viz-file="drum-slowmo" aria-pressed="true">Drum attack<small>30 ms</small></button>
+              <button data-viz-file="drum-hard" aria-pressed="false">Hard strike<small>1 s</small></button>
+              <button data-viz-file="snare" aria-pressed="false">Snare<small>1 s</small></button>
+              <button data-viz-file="cymbal-slowmo" aria-pressed="false">Splash attack<small>60 ms</small></button>
+              <button data-viz-file="cymbal-ring" aria-pressed="false">Splash ring<small>1 s</small></button>
+            </div>
+            <div class="motion-field">
+              <div class="stage" data-viz="drum-slowmo">
+                <div class="stage-top"><b data-viz-clock></b><span data-viz-scale></span></div>
+                <div class="stage-hud"><span>Drag to turn · Scroll to zoom</span><span><b>↓ Down</b> · <b>↑ Up</b></span></div>
+                <div class="stage-note" role="status" data-viz-status>Loading the archived strike…</div>
+              </div>
+              <div class="motion-transport">
+                <div class="motion-steps">
+                  <button class="btn sm" data-viz-prev aria-label="Previous saved frame" disabled>−1</button>
+                  <button class="btn primary" data-viz-play disabled>Play strike</button>
+                  <button class="btn sm" data-viz-next aria-label="Next saved frame" disabled>+1</button>
+                </div>
+                <input type="range" min="0" max="1" step="1" value="0" data-viz-scrub aria-label="Saved frame of the strike" disabled>
+                <div class="btn-row">
+                  <button class="btn sm" data-viz-true aria-pressed="false" disabled>True travel</button>
+                  <button class="btn sm" data-viz-reset disabled>Reset view</button>
+                </div>
+              </div>
+              <div class="motion-data">
+                <h3 data-viz-label>Two heads, one strike</h3>
+                <div class="seg" role="group" aria-label="Measurement point" data-viz-probe>
+                  <button aria-pressed="true" disabled>Near stick</button>
+                  <button aria-pressed="false" disabled>Centre</button>
+                  <button aria-pressed="false" disabled>Near rim</button>
+                </div>
+                <label hidden data-viz-flex><input type="checkbox" disabled> Bending only · omit rigid motion</label>
+                <p class="note" data-viz-location></p>
+                <div data-viz-traces></div>
+                <p class="note">Choose a peak to see that frame. Time starts at the first saved frame. The dots and traces show vertical travel from rest.</p>
+              </div>
+            </div>
+            <p class="note">These silent replays use an earlier modal model, separate from the kit above. The two drumheads are 165.1 mm apart. The splash includes 30 shell coordinates. Magnification changes only the picture.</p>
+          </div>
+        </details>
       </div>
     </section>
 
@@ -291,9 +341,9 @@
         <div class="grid two">
           <div class="panel">
             <h3>The instrument is a description</h3>
-            <p class="muted small" style="margin: 8px 0 12px">The kit's snare, verbatim from <code>crates/fs-vkplate/src/kit.rs</code>. Edit a number and the solver builds a different drum.</p>
+            <p class="muted small" style="margin: 8px 0 12px">The 14 × 6 inch snare in <code>salamander-kit.preset.tsv</code>. The head tensions and strike position were fitted to a Salamander Drumkit recording.</p>
             <pre class="spec" id="spec-drum"></pre>
-            <p class="muted small" style="margin: 14px 0 12px">The crash: radius, bow and bell thickness, rise and grid. Thickness and height become functions of radius; the solver lays them on the grid.</p>
+            <p class="muted small" style="margin: 14px 0 12px">The same preset describes an 18-inch bronze crash. These dimensions are estimates. The solver uses them to vary thickness and height across the shell.</p>
             <pre class="spec" id="spec-cymbal"></pre>
             <p class="muted small" style="margin: 14px 0 12px">Six of the grand piano's 88 string courses, as the solver read them. Frequencies follow from these numbers; none is typed in.</p>
             <div class="table-scroll" tabindex="0" aria-label="Piano string scale excerpt"><table id="scale-table"></table></div>
@@ -351,6 +401,5 @@
     </div>
   </footer>
   <script type="module" src="/src/main.ts"></script>
-  <script type="module" src="/src/instruments.ts"></script>
 </body>
 </html>

@@ -447,7 +447,7 @@ for (const engine of ["chromium", "webkit"]) {
           const acquire = GPUCanvasContext.prototype.getCurrentTexture;
           GPUCanvasContext.prototype.getCurrentTexture = function () {
             const texture = acquire.call(this);
-            if (!this.canvas.isConnected) {
+            if (!this.canvas.isConnected && !this.canvas.classList?.contains("recital-film")) {
               window.sceneSize = [texture.width, texture.height];
               window.sceneContext = this;
             }
@@ -515,13 +515,22 @@ for (const engine of ["chromium", "webkit"]) {
         ].sort(),
       );
       assert.equal(await page.locator("#bar option").count(), 50);
+      // Exercise both renderers on one take. The visible WebGL surface
+      // remains the pointer target when Cinematic presents its own film.
+      assert.match(await page.locator("#renderer").innerText(), /WebGL 2.*Fast/);
+      assert.equal(await page.locator(".recital-film").count(), 0);
+      const paused = await page.locator("#seek").inputValue();
+      await page.locator("#renderer").press("Enter");
+      await page.waitForSelector(".recital-film");
+      await onFrame(a.id, "case");
+      assert.equal(await page.locator("#seek").inputValue(), paused);
       const renderer = await page.locator("#renderer").innerText();
       console.log(engine, renderer);
       assert.match(renderer, /WebGPU.*Cinematic/i);
       assert.equal(await page.locator("#model").getAttribute("data-preset"), "cinematic");
       const checkDensity = async () => {
         const sizes = await page.evaluate(() => {
-          const canvases = ["model", "score"].map((id) => document.getElementById(id));
+          const canvases = [document.querySelector(".recital-film"), document.getElementById("score")];
           const output = (context) => {
             const c = context.getConfiguration?.();
             return c && [c.format, c.colorSpace, c.toneMapping?.mode];
@@ -598,7 +607,7 @@ for (const engine of ["chromium", "webkit"]) {
       const waitChart = async (t) =>
         page.waitForFunction((id) => document.querySelector("#chart").dataset.take === id, t.id);
       // Space on a disclosure belongs to the study notes.
-      const study = page.locator("#lessons details").first();
+      const study = page.locator("#lessons details:visible").first();
       await study.locator("summary").press("Space");
       assert.ok(await study.evaluate((d) => d.open));
       assert.equal(await player.getAttribute("aria-label"), "Play");

@@ -1104,7 +1104,8 @@ try {
           for (const [note, ms, midi] of [
             [turn - 1, 17, 69], [turn - 1, 88, 71], [turn - 1, 157, 69],
             [turn, 180, 68], [turn, 360, 68],
-            [turn, 600, 69], [turn, 660, 68], [turn + 1, 120, 69],
+            // In the middle of the turn's two strokes, which move a little with the lead into the last A.
+            [turn, 560, 69], [turn, 620, 68], [turn + 1, 120, 69],
           ]) {
             const hz = frequency(windowAt(note, ms, 1920, false));
             assert(hz && Math.abs(1200 * Math.log2(hz / tone(midi))) < 50,

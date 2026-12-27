@@ -41,17 +41,29 @@ impl Recording {
     /// Record each completed step. A boundary can have sounding, stretched
     /// and partially damped spans. Wait until all impactors are back at rest.
     pub fn observe(&mut self, p: &ImpactAssembly) -> Result<bool> {
+        self.observe_block(p, &p.st_v)
+    }
+
+    /// The same for an assembly observed in blocks: `Observed::motion` after
+    /// every step, empty while a block is filling. Only a block that divides
+    /// the 2,048 frames of the history can be complete at a boundary.
+    pub fn observe_block(&mut self, p: &ImpactAssembly, motion: &[f64]) -> Result<bool> {
         if p.field.is_some() {
             return Err("continuation cannot carry an enclosed field".into());
         }
-        if self.frame.checked_add(1) != Some(p.counters.samples)
+        let steps = (motion.len() / p.r) as u64;
+        let waiting = (p.unobserved.len() / p.r) as u64;
+        if self.frame.checked_add(steps + waiting) != Some(p.counters.samples)
+            || !motion.len().is_multiple_of(p.r)
             || self.history.len() != HISTORY * p.r
         {
             return Err("nonconsecutive receiver trace".into());
         }
-        let i = self.frame as usize % HISTORY * p.r;
-        self.history[i..i + p.r].copy_from_slice(&p.st_v);
-        self.frame += 1;
+        for row in motion.chunks_exact(p.r) {
+            let i = self.frame as usize % HISTORY * p.r;
+            self.history[i..i + p.r].copy_from_slice(row);
+            self.frame += 1;
+        }
         Ok(self.ready(p))
     }
 

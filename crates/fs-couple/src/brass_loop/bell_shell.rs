@@ -47,6 +47,7 @@
 //! stiffness is proportional to the stiffness). Modes that are not axisymmetric are dropped. Not carried: braces, the rim bead, the player's hand, radiation loss into the outside air, a non-uniform
 //! thickness. The mount is one assumed case: the throat ring clamped, the rest free.
 
+pub use super::bore_wall::ShellMaterial;
 use super::bore_wall::{BELL_MAX_AZIMUTHS, BELL_MIN_AZIMUTHS, BellShellRecord as BellShellSpec};
 use fs_duct::nonlinear::NonlinearDuctError;
 use fs_duct::nonlinear::bore::{WallDriver, WallStepInput};
@@ -55,7 +56,7 @@ use fs_math::det;
 use fs_modal::SliceOptions;
 use fs_phs::linear_exact::exponential;
 use fs_plate::shell::mitc::{
-    ConstraintFrame, MitcBudget, NodalDirectors, ShearShellSection, ShellConstraint, ShellMass, assemble_mitc3p,
+    ConstraintFrame, MitcBudget, NodalDirectors, ShellConstraint, ShellMass, assemble_mitc3p,
 };
 use fs_plate::shell::pressure::{OrientedShellFacet, ShellFace, ShellPressurePort};
 use fs_plate::shell::profile::{ProfileBudget, ProfileStation, revolve};
@@ -65,8 +66,6 @@ use fs_plate::shell::{ShellMesh, modes_shell};
 /// entries that are exactly zero on one side of the diagonal and at roundoff on the other, and the sparse direct factor of the
 /// modal solve refuses a structurally asymmetric pattern. The turn changes no physics (the bell is axisymmetric).
 pub const AZIMUTH_OFFSET_RAD: f64 = 0.1;
-/// Transverse-shear correction of the MITC3+ section.
-const SHEAR_CORRECTION: f64 = 5.0 / 6.0;
 /// A mode participates when its largest cell row is above this fraction of the largest row of any mode.
 const PARTICIPATION: f64 = 1.0e-8;
 /// The most modes a cut-off may admit: the slice returns all of them, and each is held as six numbers per mesh node.
@@ -75,17 +74,6 @@ const MAX_WINDOW_MODES: usize = 2048;
 /// an isotropic material the torsion decouples from the meridional motion and sweeps no volume (the hoop modes measured 0.000 to
 /// 0.001, the torsion mode 1.000).
 const SWIRL_SHARE: f64 = 0.5;
-
-/// Brass constants of the bell shell: density, Young's modulus and Poisson ratio.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ShellMaterial {
-    /// Density [kg/m^3].
-    pub density_kg_m3: f64,
-    /// Young's modulus [Pa].
-    pub young_pa: f64,
-    /// Poisson ratio.
-    pub poisson: f64,
-}
 
 /// The modal wall: a [`WallDriver`] for a bore whose cells it covers.
 pub struct ModalBellWall {
@@ -280,20 +268,7 @@ impl ModalBellWall {
                 "the bell shell needs a positive thickness, a nonnegative loss factor, a cut-off above 1 Hz and a positive step",
             ));
         }
-        let g = material.young_pa / (2.0 * (1.0 + material.poisson));
-        let section = ShearShellSection::from_orthotropic_solid(
-            material.young_pa,
-            material.young_pa,
-            material.poisson,
-            g,
-            g,
-            g,
-            spec.thickness_m,
-            material.density_kg_m3,
-            0.0,
-            SHEAR_CORRECTION,
-        )
-        .map_err(|e| refuse(format!("bell section refused: {e}")))?;
+        let section = material.section(spec.thickness_m).map_err(|e| refuse(format!("bell section refused: {e}")))?;
         let sections = vec![section; mesh.tris.len()];
         let assembly = MitcBudget {
             max_nodes: mesh.nodes.len(),
@@ -738,20 +713,7 @@ mod tests {
         let material = cylinder_material();
         let scale = ring_frequency();
         let (mesh, directors, constraints, bands) = cylinder(r, l, az, nz);
-        let g = material.young_pa / (2.0 * (1.0 + material.poisson));
-        let section = ShearShellSection::from_orthotropic_solid(
-            material.young_pa,
-            material.young_pa,
-            material.poisson,
-            g,
-            g,
-            g,
-            h,
-            material.density_kg_m3,
-            0.0,
-            SHEAR_CORRECTION,
-        )
-        .unwrap();
+        let section = material.section(h).unwrap();
         let sections = vec![section; mesh.tris.len()];
         let model = assemble_mitc3p(
             &mesh,
