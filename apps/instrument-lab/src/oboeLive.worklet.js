@@ -47,7 +47,7 @@ const fingers = [
   [7602176, 6400, [6000, 6800, 7400, 8600, 9800], [341.5, 359.5, 389.5, 443.4, 497.3], [0, 0, 0, 0, 0]],
   [7733248, 7200, [4200, 5200, 6400, 7800, 9200], [220, 272.4, 335.2, 408.6, 481.9], [0.08, 0.08, 0.08, 0.08, 0.08]],
   [7667712, 8000, [5600, 6400, 7500, 9300], [271.7, 311.4, 360.5, 444.1], [0.1, 0.1, 0.1, 0.1]],
-  [7634944, 7280, [6600, 6900, 7800, 8800, 9800], [348, 359.6, 400.2, 446.6, 496.5], [0, 0, 0, 0, 0]],
+  [7634944, 7280, [6000, 6900, 7800, 8800, 9800], [285, 327.8, 370.5, 418, 465.5], [0.2, 0.2, 0.2, 0.2, 0.2]],
   [7708672, 7320, [6600, 7800, 8800, 9800], [312, 358.8, 400.4, 445.1], [0.28, 0.28, 0.28, 0.28]],
   [7696384, 6200, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [117.4, 146.2, 182.3, 226.6, 280.6, 349.5, 447.9, 541.4], [0, 0, 0, 0, 0, 0, 0, 0]],
   [7698432, 5900, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [117.4, 146.2, 182.3, 225.5, 275.8, 335.6, 412, 508.9], [0, 0, 0, 0, 0, 0, 0, 0]],
@@ -123,6 +123,12 @@ const START = [-0.25, -0.1, -0.05, -0.15, -0.1];
 // take to come back. Rehearsed from four keys at two breaths, in 37 ways; C and E flat
 // again from eight keys, in ten.
 const FALL = [[-0.05, 0.15, 90], [0.1, 0.2, 60], [0.2, 0.35, 90], [0.3, 0.4, 90], [0.2, 0.35, 45]];
+
+// A tongued F 4 spoke 70 cents flat for 170 ms, as long as a quick note lasts. It now has the recital's rehearsed slit and
+// lips, and a start of its own, let go over 80 ms: from silence a closer slit and firmer lips, within a phrase a wider slit
+// and more breath. The one of 33 tried that came soonest to the held note's pitch without its octave; chosen on this model
+// alone. Slurred to from C 5 and higher it takes the row it had, on which it leaves the octave sooner.
+const F_FROM_ABOVE = [7634944, 7280, [6600, 6900, 7800, 8800, 9800], [348, 359.6, 400.2, 446.6, 496.5], [0, 0, 0, 0, 0]];
 
 function ease(x) {
   const u = Math.max(0, Math.min(1, x));
@@ -334,15 +340,15 @@ export function instrument(api) {
     return [p, G[i - 1] + u * (G[i] - G[i - 1]), U[i - 1] + u * (U[i] - U[i - 1])];
   }
   // Breath, slit and lips of one key at an effort, along the range computed for it.
-  function reach(k, effort) {
+  function reach(k, effort, row = fingers[k]) {
     // Below the softest breath computed for the key the note would stop: the player goes there only to end it.
-    const [, middle, P, G, U] = fingers[k];
+    const [, middle, P, G, U] = row;
     return between(Math.max(middle * effort, P[0] * Math.min(1, effort / 0.35)), P, G, U);
   }
   // The same, ms into the note. From D to F sharp 4 the breath is let down once the tube sounds. A slur
   // from a low key, on a tube that sounds already, needs no more than the held note's breath.
-  function hold(k, effort, ms, sounding) {
-    const start = reach(k, effort);
+  function hold(k, effort, ms, sounding, above) {
+    const start = above && k === 5 ? reach(k, effort, F_FROM_ABOVE) : reach(k, effort);
     if (!STAY[k]) return start;
     const [least, swung, P, G, U] = STAY[k], w = sounding ? 1 : ease((ms - 80) / 160);
     return between(Math.max(HOLD * effort, (least + (swung - least) * vibrato) * Math.min(1, effort / 0.35)), P, G, U)
@@ -361,7 +367,7 @@ export function instrument(api) {
       if (score === phrase.length) phraseAir *= 1 - 0.13 * ease((age - 135) / 180);
     }
     const effort = breath * phraseAir, [jaw, lips, chest] = SWING[key].map((x) => 1.7 * x * pulse * Math.min(1, 4 * breath));
-    let [p, opening, lip] = hold(key, effort, ms, slur && from >= 0 && from < 12);
+    let [p, opening, lip] = hold(key, effort, ms, slur && from >= 0 && from < 12, slur && from >= 12);
     if (held && from >= 0 && from !== key) {
       // The chest and lips take over from the note before. Down to a low note the jaw goes first.
       const old = hold(from, effort, stayed, false), low = key < from && key <= 6;
@@ -387,6 +393,16 @@ export function instrument(api) {
     p *= 1 + chest;
     // The reed is held a little closer behind the tongue, except on low notes.
     if (!slur) opening *= 1 - 0.11 * Math.min(1, Math.max(0, (key - 6) / 6)) * (touch > 0 ? 1 : fade(-(beat - contactSpan) * block / rate / 0.06));
+    if (key === 5 && !slur) {
+      const w = 1 - ease((beat - contactSpan) / 30);
+      if (from < 0) {
+        opening *= 1 - 0.15 * w;
+        lip += 0.15 * w;
+      } else {
+        opening *= 1 + 0.25 * w;
+        p = Math.min(11900, p * (1 + 0.25 * w));
+      }
+    }
     // The long tube starts in its second mode unless the lips set the reed for it first.
     if (key <= 4 && (from !== key || key === 0)) {
       const settle = 1 - ease((beat - (slur ? 0 : contactSpan)) / 30);

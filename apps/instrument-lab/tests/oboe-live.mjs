@@ -637,6 +637,22 @@ try {
     assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (to - 9)) < 60,
       `MIDI ${from + 60} slurred down to ${to + 60} at breath ${breath} sounded at ${hz} Hz`);
   }
+  // G3. Tongued, F4 used to stand 70 cents under its pitch for 170 ms, all of a quick note. Read 101 to 165 ms in.
+  for (const from of [null, 5, 9, 14]) {
+    const p = instrument(api);
+    if (from !== null) p.play({ key: from, breath: 0.8, vibrato: 0 });
+    for (let i = 0; i < 60; i++) p.next();
+    p.play({ key: 5, breath: 0.8, vibrato: 0, tongue: true });
+    const early = new Float32Array(24 * 128);
+    for (let i = 0; i < 62; i++) {
+      const frame = p.next();
+      if (i >= 38) early.set(frame.subarray(0, 128), (i - 38) * 128);
+    }
+    // Held, this F4 stands 20 cents over A 440's. The flat start read 43 under it here.
+    const hz = frequency(early, { liveMic: true }), cents = 1200 * Math.log2(hz / 440) + 400;
+    assert(hz && cents > -15 && cents < 50,
+      `A quick F4 tongued ${from === null ? "from silence" : "after MIDI " + (from + 60)} sounded at ${hz} Hz`);
+  }
   for (const key of [0, 3, 4, 5, 7, 9]) for (const hard of [true, false]) {
     const player = instrument(api);
     player.play(oboeGesture(key, controls, {
