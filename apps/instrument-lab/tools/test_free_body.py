@@ -49,6 +49,20 @@ class TwoEndsInFreeSpace(unittest.TestCase):
             exact = np.exp(1j*k*body.sphere)/(1+1j*k*body.sphere)
             self.assertLess(np.abs(both/exact-1).max(), 1e-9)
 
+    def test_near_the_sphere_the_cap_alone_moves(self):
+        """The near pressure's slope at the surface is the motion it was made from: the same everywhere on the cap, none
+        off it. Away from the rim, where forty terms cannot follow the step."""
+        body = TwoEnds(.0876, .152, [0, 0, 1], 343.23)
+        for k in (2., 6., 20.):
+            field = lambda c, r: body.cap(c, np.array([k]), r)[0]*np.exp(-1j*k*r)/r
+            step = 1e-6
+            slope = lambda c: (field(c, body.sphere*(1+step))-field(c, body.sphere))/(body.sphere*step)
+            on, off = [slope(c) for c in np.linspace(.9, 1, 9)], [slope(c) for c in np.linspace(-1, .2, 25)]
+            self.assertLess(np.std(on)/abs(np.mean(on)), .05)
+            self.assertLess(abs(np.mean(off))/abs(np.mean(on)), .01)
+        far = body.cap(.6, np.array([3., 9.]), 400.)
+        np.testing.assert_allclose(far, body.cap(.6, np.array([3., 9.])), rtol=5e-3)
+
     def test_opposed_ends_make_the_dipole_a_boundary_solve_finds(self):
         # A ventilator housing whose covers move the same way. Lengths of the dipole from the axisymmetric boundary
         # solve of the closed cylinder that crates/fs-vkplate/src/closed_body_tests.rs is held against.
@@ -116,7 +130,8 @@ class TwoEndsInFreeSpace(unittest.TestCase):
         wall, together = self.corrected((1., 1.), place)
         _, opposed = self.corrected((1., -1.), place)
         level = lambda y: np.sqrt((y**2).mean())
-        self.assertAlmostEqual(level(together)/level(wall), 1, delta=.05)   # twice a half
+        spread = np.linalg.norm(place)/np.linalg.norm(place+.1*UP)   # the body's middle lies a little farther off than its end
+        self.assertAlmostEqual(level(together)/level(wall), spread, delta=.05)   # twice a half
         self.assertLess(level(opposed)/level(wall), .25)
 
     def test_a_bad_request_is_refused(self):

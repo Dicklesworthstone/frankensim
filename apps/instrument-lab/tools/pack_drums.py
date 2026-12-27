@@ -135,7 +135,10 @@ def pack(piece, folder, strokes, out):
     for n, start in enumerate(starts):
         part = trace[start:start + TOUCH, :2]
         touch[n, :len(part)] = part
-        force = part[:, 0]
+        # A contact that is still unbroken where the table ends is followed to its own end, so that its length and impulse are whole.
+        force = trace[start:start + RATE // 5, 0].astype(np.float64)
+        lifted = np.flatnonzero(force[TOUCH - 1:] <= 0.005 * max(force[:TOUCH].max(), 1e-9))
+        force = force[:TOUCH - 1 + lifted[0]] if len(lifted) else force
         strokes[n]["peak_n"] = round(float(force.max()), 2)
         on = np.flatnonzero(force > 0.005 * max(force.max(), 1e-9))
         strokes[n]["contact_ms"] = round((on[-1] - on[0] + 1) / 48, 3) if len(on) else 0

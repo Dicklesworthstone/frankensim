@@ -20,6 +20,22 @@ place	bongo-hembra	1.535,0.93,0.02	0,1,0.06
 player	kit	-0.10,1.16,0.46
 player	timpani	-1.705,1.43,0.70
 player	bongos	1.42,1.43,0.50
+# limb	who	name	one end	other end	half its width: the seated player as the page draws the figure at rest (player.ts: an adult
+# of 1.77 m), for the sound that passes. Widths are round numbers for a clothed adult.
+limb	kit	trunk	-0.04,0.632,0.403	-0.04,1.157,0.329	0.15
+limb	kit	head	-0.04,1.32,0.31	-0.04,1.50,0.29	0.08
+limb	kit	left thigh	-0.115,0.632,0.403	-0.342,0.468,0.103	0.08
+limb	kit	right thigh	0.035,0.632,0.403	0.124,0.556,0.009	0.08
+limb	kit	left shin	-0.342,0.468,0.103	-0.555,0.110,0.235	0.055
+limb	kit	right shin	0.124,0.556,0.009	0.100,0.120,-0.020	0.055
+limb	timpani	trunk	-1.705,0.899,0.716	-1.705,1.388,0.508	0.15
+limb	timpani	head	-1.705,1.55,0.48	-1.705,1.73,0.45	0.08
+limb	timpani	left leg	-1.780,0.899,0.716	-1.825,0.07,0.65	0.07
+limb	timpani	right leg	-1.630,0.899,0.716	-1.585,0.07,0.72	0.07
+limb	bongos	trunk	1.42,0.899,0.516	1.42,1.412,0.379	0.15
+limb	bongos	head	1.42,1.57,0.36	1.42,1.75,0.34	0.08
+limb	bongos	left leg	1.345,0.899,0.516	1.30,0.07,0.45	0.07
+limb	bongos	right leg	1.495,0.899,0.516	1.54,0.07,0.52	0.07
 # room	middle of the floor	width along x, height, depth along z. The bays of slats, the planks and the rug are the ones the page draws.
 room	-0.28,0,-0.2	8.4,3.5,6.6
 rug	0.06,0,-0.06	2.5,0,1.95

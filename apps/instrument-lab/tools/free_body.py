@@ -16,8 +16,10 @@ uniform piston in a wall. V tends to 1/2 at low frequency in every direction; no
 which two opposed ends act as a dipole follows from the sphere and lies within 8 % of boundary-element solves of
 four closed cylinders (test_free_body.py, which also measures the pressures against such solves).
 
-Far pressures only. Each end's pattern is sampled in the directions the solver was asked for and interpolated by a
-polynomial in the direction's components along the end. No claim: the load on the moving surface, which belongs to
+Distances are counted from the body's centre for the free pressures and from each end for the wall's, and the sphere's
+waves are taken as they are at that distance, so a listener may stand close: two radii from an end. Each end's own
+pattern is its distant one, sampled in the directions the solver was asked for and interpolated by a polynomial in the
+direction's components along the end. No claim: the load on the moving surface, which belongs to
 the solver; scattering by anything but the body; a body whose ends are not parallel; a depth far from its radius.
 """
 import numpy as np
@@ -42,34 +44,44 @@ class TwoEnds:
         self.sphere = np.sqrt(radius*(radius+depth)/2)
         self.rim = 1-radius**2/(2*self.sphere**2)        # cosine of the cap's half angle
 
-    def cap(self, cosine, k):
-        """Far pressure of a uniformly moving cap per volume flow, over that of the same small source in free space; about the body's centre."""
+    def cap(self, cosine, k, away=np.inf):
+        """Pressure of a uniformly moving cap per volume flow, over that of the same small source in free space, in the
+        direction `cosine` from the cap's axis and `away` metres from the body's centre."""
         z = np.maximum(np.asarray(k, float)*self.sphere, 1e-6)
+        out = z*(away/self.sphere)
         total = np.zeros(z.shape, complex)
         for m in range(ORDER):
             below = eval_legendre(m-1, self.rim) if m else 1.
             share = (below-eval_legendre(m+1, self.rim))/(1-self.rim)
             with np.errstate(all="ignore"):
                 slope = spherical_jn(m, z, True)-1j*spherical_yn(m, z, True)
-                term = share*eval_legendre(m, cosine)*1j**(m+1)/slope/z**2
+                if np.isfinite(away):  # each spherical wave as it is at this distance, without the common spreading and delay
+                    wave = (spherical_jn(m, out)-1j*spherical_yn(m, out))*out*np.exp(1j*out)
+                else:
+                    wave = 1j**(m+1)
+                term = share*eval_legendre(m, cosine)*wave/slope/z**2
             total -= np.where(np.isfinite(term), term, 0)
         return total
 
     def wrap(self, cosine, frequency):
-        """V: free pressure over the wall's, for an end whose normal makes an angle of this cosine with the listener's
-        direction. The free one is referred to the body's centre, the wall's to the end's plane."""
+        """V: a distant listener's free pressure over the wall's, for an end whose normal makes an angle of this cosine with
+        the listener's direction. The free one is referred to the body's centre, the wall's to the end's plane."""
+        low, holds = self.round(cosine, frequency)
         k = 2*np.pi*np.asarray(frequency, float)/self.speed
-        ka = k*self.radius
+        return low*holds+(np.exp(.5j*k*self.depth*cosine) if cosine > 0 else 0.)*(1-holds)
+
+    def round(self, cosine, frequency, away=np.inf):
+        """What passes round the body: the free pressure over the wall's far one, both without spreading and delay, `away`
+        metres from the body's centre; and the share of it that holds. The rest keeps to the wall's law."""
+        k = 2*np.pi*np.asarray(frequency, float)/self.speed
         # The series is smooth: a few hundred values carry it.
         grid = np.linspace(0, FADE[1]/self.radius, 400)
         x = np.minimum(grid*self.radius*np.sqrt(max(0., 1-cosine**2)), WIDEST)
         piston = np.where(x > 1e-6, 2*j1(x)/np.maximum(x, 1e-9), 1)
-        low = self.cap(cosine, grid)/(2*piston)
+        low = self.cap(cosine, grid, away)/(2*piston)
         low = np.interp(k, grid, low.real)+1j*np.interp(k, grid, low.imag)
-        high = np.exp(.5j*k*self.depth*cosine) if cosine > 0 else 0.
-        share = np.clip((ka-FADE[0])/(FADE[1]-FADE[0]), 0, 1)
-        share = share*share*(3-2*share)
-        return low*(1-share)+high*share
+        share = np.clip((k*self.radius-FADE[0])/(FADE[1]-FADE[0]), 0, 1)
+        return low, 1-share*share*(3-2*share)
 
     def _pattern(self, directions):
         u, v = directions @ self.along, directions @ self.over
@@ -103,18 +115,22 @@ class TwoEnds:
             ends.append((sign, plane, fit))
 
         def change_at(place):
-            r = np.linalg.norm(place)
-            if not r >= 2*self.radius:
+            place = np.asarray(place, float)
+            centre = place+self.axis*self.depth/2
+            away = np.linalg.norm(centre)
+            if not (np.linalg.norm(place) >= 2*self.radius and away >= 2*self.sphere):
                 raise ValueError("a listener inside the body's near field")
-            d = np.asarray(place, float)/r
+            d = centre/away
+            heard = lambda r: np.exp(1j*k*(distance-r))*distance/r
             change = np.zeros(kept, complex)
             for sign, plane, fit in ends:
-                q = (self._pattern(d[None]) @ fit)[0]
-                cosine = float(d @ self.axis)*sign
-                change += q*self.wrap(cosine, frequency)*np.exp(-.5j*k*self.depth*(d @ self.axis))
-                if cosine > 0:
-                    change -= q*np.exp(1j*k*plane*(d @ self.axis))
-            change *= np.exp(1j*k*(distance-r))*distance/r
+                low, holds = self.round(float(d @ self.axis)*sign, frequency, away)
+                part = (self._pattern(d[None]) @ fit)[0]*low*heard(away)
+                own = place-self.axis*plane
+                if own @ self.axis*sign > 0:
+                    r = np.linalg.norm(own)
+                    part -= (self._pattern(own[None]/r) @ fit)[0]*heard(r)
+                change += part*holds
             whole = np.zeros(n//2+1, complex)
             whole[:kept] = change
             return fft.irfft(whole, n)[:len(pressures)]

@@ -147,7 +147,7 @@ export function graph(id:string,count:number,series:Series[],unitName:string,at:
 }
 /** The force of one stroke, sample by sample: the event every drum sound begins with. */
 export function strikePlot(m:Motion,s:Stroke,sample:number){
-  const from=-24,count=Math.round(Math.max(3,Math.min(13,s.contact_ms*1.5+1))*48),start=m.starts[s.n]!;
+  const from=-24,count=Math.round(Math.max(3,Math.min(15.4,s.contact_ms*1.5+1))*48),start=m.starts[s.n]!;
   graph("plot",count,[{value:i=>m.contact(s.n,i+from)?.force??0,color:honey,label:"force"}],"N",(sample-start-from)/(count-1),[(from/48).toFixed(1)+" ms",((count+from)/48).toFixed(1)+" ms"]);
   return{from:start+from,count};
 }

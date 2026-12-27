@@ -18,7 +18,7 @@ import {compareHeads,compareLoads,drawTone,matchedBands,mismatch,toneOf,type Ton
 type View="set"|"player"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
 type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
 const works:Feature[]=[
-  {id:"half-time-shuffle",who:"Drum kit",title:"The half-time shuffle",about:"Kick, snare, hi-hat and rack tom, after Bernard Purdie",link:["https://www.youtube.com/watch?v=TW39i3ux28I&t=273s","Listen to Purdie play it ↗"],first:"snare",framing:"seat"},
+  {id:"half-time-shuffle",who:"Drum kit",title:"The half-time shuffle",about:"Kick, snare, hi-hat and toms, after Bernard Purdie",link:["https://www.youtube.com/watch?v=TW39i3ux28I&t=273s","Listen to Purdie play it ↗"],first:"snare",framing:"seat"},
   {id:"bach-timpani",who:"Two kettledrums",title:"Bach’s Christmas Oratorio, the opening",about:"The timpani alone, bars 1 to 33",link:["https://www.youtube.com/watch?v=7dtiCWAkaQA&t=36s","Hear the full orchestra ↗"],first:"kettle-high",framing:"timpani"},
   {id:"martillo",who:"Bongos",title:"The martillo",about:"The traditional pattern, slow and then in double time",link:["https://www.youtube.com/watch?v=ciUPB6K5mfI&t=169s","Hear the martillo ↗"],first:"bongo-macho",framing:"bongos"},
 ];
@@ -32,7 +32,7 @@ const query=new URLSearchParams(location.search),requested=query.get("live");
 const practice=playable&&(!features.length||requested!==null);
 const initial:Station=requested==="bongos"||requested==="timpani"?requested:"kit";
 const views:Record<View,[string,string,string,string]>={
-  set:["Set","The whole set","One player","Enlarge the motion of the drumheads to see the waves. The hi-hat stays at actual scale so its rims meet as the pedal closes. Orange moves towards the player, blue away. Silence a drum above to hear the rest. The snare is solved last, with the sound of the bass drum and the toms falling on it, so its wires buzz along with them."],
+  set:["Set","The whole set","One player","Enlarge the motion of the drumheads to see the waves. The hi-hat stays at actual scale so its rims meet as the pedal closes. Orange moves towards the player, blue away. Silence a drum above to hear the rest. The bass drum, the snare and the toms hear one another: the sound of each shakes the others, so the snare’s wires buzz along and the silent tom hums."],
   player:["Player","The approach","Hands at work","Follow a hand from its lift to the instant the surface takes the load. Change layers to see how the tendons turn the bones. The graph covers the last part of the approach."],
   head:["Head","Stick to surface","How it moves","Choose one pattern to see which parts of the surface rise together. The numbered shapes are the building blocks used to store this performance."],
   strike:["Strike","The first milliseconds","Inside one stroke","The stick is on the surface for a few thousandths of a second. The wave it starts runs to the rim and back, and it is the returning wave that throws the stick off. Step one sample at a time."],
@@ -66,7 +66,7 @@ function lessonFor(v:View,p:Piece,gold=false,rim=false){
     if(/^bongo/.test(p))return "The shell is open below. As the skin sinks it pushes air out of the lower mouth, so the two ends sound against each other and partly cancel. That is why a small open drum can sing on its lowest note.";
     if(/^kettle/.test(p))return "The bowl is closed. A shape that pushes the whole skin down has to squeeze the air, and it dies quickly. A shape that sinks on one side while the other rises only moves the air across, and it carries the note.";
   }
-  if(v==="energy"&&/^(hihat|crash|ride|splash)$/.test(p))return "Bronze loses little inside itself, so a free cymbal rings on. How fast it fades by itself is an estimate put into the solve, heat and sound together. What empties a hi-hat at once is the foot: the pressed edges rub and knock the motion out of each other.";
+  if(v==="energy"&&/^(hihat|crash|ride|splash)$/.test(p))return "Bronze loses little inside itself, so a free cymbal rings on. What the metal itself takes is an estimate put into the solve; the sound that its fast, short waves send into the air is computed. What empties a hi-hat at once is the foot: the pressed edges rub and knock the motion out of each other.";
   if(v==="spectrum"&&/^bongo/.test(p))return "Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. The open note of the large drum is almost a pure tone: one peak near 300 Hz, with all others far below it. The small drum often sounds its octave just as loudly, near 730 Hz.";
   if(v==="spectrum"&&!/^kettle/.test(p))return "Each peak is one frequency in a third of a second of sound, in decibels relative to 1 Pa. The kick holds the bottom and the tom sings one note above it. The snare’s wires and the cymbals have no note: they spread each stroke over thousands of weak partials, far up to the right.";
   return views[v][3].replace(/\bstick\b/g,tool(p));

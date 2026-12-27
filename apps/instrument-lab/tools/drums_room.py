@@ -12,14 +12,20 @@ room: every wall image receives the pressure the piece sent in that image's own 
 - Every other image, up to the time the room has fallen by 60 dB, takes the nearest of the distant
   points, its own flight time, spreading, air loss and the reflections it met.
 
-Walls react locally and reflect like mirrors: no scattering, no diffraction round the other pieces.
+- The straight path and the echoes of the first 60 ms pass the other pieces, the piece's own body on its way back
+  up from the floor, and the seated player. What each leaves of the wave is passed_bodies.py's. Later echoes come
+  from all sides after many reflections; rigid bodies turn that sound round and do not take it away.
+
+Walls react locally and reflect like mirrors: no scattering by them, and what a body throws back is not followed.
 """
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+from scipy import fft
 
 from free_body import TwoEnds
+from passed_bodies import past_bodies
 from room_boundary import (PathTable, air_propagation, panel_coverage, patched_floor_paths, pressure_trains,
                            receive_pressure, receiver_images, tabulated_wall)
 
@@ -35,6 +41,7 @@ RAYS = 32
 STEPS = 1200        # whole samples between the reference distance of 1 m and the distant points
 FAR = 1+STEPS*C/RATE
 FLOOR = (0, 0, -1)  # the image cell of one floor contact
+EARLY = .060*C      # how much longer than the straight path an echo may be and still be followed past the bodies [m]
 
 # Slats of 52 mm every 105 mm in two bays of three, 2.75 m of the 3.5 m high.
 SLATS = .052/.105*2/3*2.75/3.5
@@ -107,9 +114,28 @@ def reverberation(room):
     whole = 2*(x*y+y*z+z*x)
     return 24*np.log(10)/C*x*y*z/(-whole*np.log(1-lost/whole))
 
+LEAD = 32           # samples that everything runs late while bodies are in the way, taken off again at the end: an edge's
+#                     wave that arrives between two samples begins some samples ahead of its time
+
+
+@lru_cache
+def limbs(who):
+    """The player's trunk, head and legs as bars and one ball, in room coordinates: rows `limb` of the stage's table."""
+    point = lambda cell: tuple(float(v) for v in cell.split(","))
+    rows = [c for c in (line.split("\t") for line in STAGE.read_text().splitlines()) if c[0] == "limb" and c[1] == who]
+    return tuple(("bar", point(c[3]), point(c[4]), float(c[5])) for c in rows)
+
+
+def past(source, delta, size, bodies, own):
+    """`past_bodies` on the window's frequencies. From 18 kHz, above what is heard, to the top of the band the bodies'
+    effect fades out: an edge's wave that arrives between two samples would otherwise ring through the whole window."""
+    f = np.fft.rfftfreq(WAVE, 1/RATE)
+    fade = np.cos(np.pi/2*np.clip((f-18000)/(RATE/2-18000), 0, 1))**2
+    return 1+(past_bodies(2*np.pi*f/C, source, delta, size, bodies, own)-1)*fade
+
 
 @lru_cache(maxsize=256)
-def network(room, at, ear):
+def network(room, at, ear, bodies=(), own=None):
     """The floor echo's own filter for one ear and, in a room, the impulse response from each distant point's direction."""
     size = box()[1][[0, 2, 1]]
     walls, ceiling = ROOMS[room or "felt"]   # the one echo of open air meets the floor alone
@@ -120,37 +146,68 @@ def network(room, at, ear):
     carpet = finish("heavy carpet on concrete")
     late = PathTable(size, source, surfaces, air, rug(), carpet)
 
+    straight = np.linalg.norm(place-source)
+
+    def behind(paths):
+        """The same paths, less what the bodies take out of the early ones."""
+        def left(cells, delta):
+            trains = paths(cells, delta)
+            for i in np.flatnonzero(np.linalg.norm(delta, axis=1) < straight+EARLY) if bodies else ():
+                part = past(source, delta[i], size, bodies, own)
+                trains[i] = np.fft.irfft(np.fft.rfft(trains[i])*part, WAVE)
+            return np.roll(trains, LEAD, axis=1) if bodies else trains
+        return left
+
     def exact(cells, delta):
         return patched_floor_paths(cells, source, delta, size, surfaces, air, rug(), carpet)
     reach = C*reverberation(room).max() if room else 0
     cells, delta = receiver_images(size, source, place, max(1, int(np.ceil(reach/size.min()))), direct=False)
     first = np.all(cells == FLOOR, axis=1)
     echo = pressure_trains(cells[first], delta[first], np.zeros(1, int), 1, surfaces, air, RATE, C,
-                           radius=None, tail_limit=TAIL, paths_of=exact)
+                           radius=None, tail_limit=TAIL, paths_of=behind(exact))
     if room is None:
         return echo, None
     near = ~first & (np.linalg.norm(delta, axis=1) < reach)
     out = rays()[:, [0, 2, 1]]
     ray = np.argmax(delta[near]/np.linalg.norm(delta[near], axis=1)[:, None] @ out.T, axis=1)
     images = pressure_trains(cells[near], delta[near], ray, RAYS, surfaces, air, RATE, C, tail_limit=TAIL,
-                             interleaved=True, paths_of=late)
+                             interleaved=True, paths_of=behind(late))
     return echo, images
 
 
-def observe(solved, at, ears, rooms, body=None):
+def in_lattice(bodies):
+    """Bodies on the stage, (`plate`, middle, axis, radius, depth) or (`bar`, one end, other end, radius), in the
+    lattice's order of axes and as something that can be remembered."""
+    turn = lambda v: (float(v[0]), float(v[2]), float(v[1]))
+    put = lambda p: tuple(float(v) for v in cavity(p))
+    return tuple(("plate", put(b[1]), turn(b[2]), float(b[3]), float(b[4])) if b[0] == "plate" else
+                 ("bar", put(b[1]), put(b[2]), float(b[3])) for b in bodies)
+
+
+def observe(solved, at, ears, rooms, body=None, bodies=(), own=None):
     """Pressure at every ear [Pa] from the pressures solved at `points(at, ears)`. A room of None is open air.
-    `body` is the radius, the depth and the first end's outward normal of a drum."""
+    `body` is the radius, the depth and the first end's outward normal of a drum. `bodies` stand on the stage;
+    `own` is the number of the one that sounds."""
     count = len(ears)
     if solved.shape[1] != 2*count+RAYS:
         raise ValueError("the piece was solved at other points")
+    lead = LEAD if bodies else 0
+    solved = np.concatenate([solved, np.zeros((lead, solved.shape[1]), solved.dtype)])
     # One point at a time: a minute of a piece at every point is a gigabyte.
     where = points(at, ears)-np.asarray(at, float)
     change = TwoEnds(*body, C).correction(solved[:, 2*count:], RATE, rays(), FAR) if body else lambda place: 0
     point = lambda k: np.array(solved[:, k], float)+change(where[k])
     heard = np.zeros((len(solved), count), np.float32)
+    bodies = in_lattice(bodies)
+    size = box()[1][[0, 2, 1]]
     for k, (ear, room) in enumerate(zip(ears, rooms, strict=True)):
-        echo, images = network(room, tuple(at), tuple(ear))
-        direct = point(k)+receive_pressure(point(count+k)[None], echo)
+        echo, images = network(room, tuple(at), tuple(ear), bodies, own)
+        direct = point(k)
+        if bodies:
+            n = fft.next_fast_len(len(direct)+WAVE, real=True)
+            part = past(cavity(at), cavity(ear)-cavity(at), size, bodies, own)
+            direct = fft.irfft(fft.rfft(direct, n)*fft.rfft(np.roll(np.fft.irfft(part, WAVE), LEAD), n), n)[:len(solved)]
+        direct = direct+receive_pressure(point(count+k)[None], echo)
         if room is not None:
             total = np.zeros(len(solved))
             for ray, train in enumerate(images):
@@ -160,7 +217,7 @@ def observe(solved, at, ears, rooms, body=None):
                 total += receive_pressure(sent[None], train[None])
             direct += total
         heard[:, k] = direct
-    return heard
+    return heard[lead:]
 
 
 if __name__ == "__main__":

@@ -9,7 +9,7 @@ given an envelope after the solve.
 
 | Piece | Reading | Drums solved |
 | --- | --- | --- |
-| The half-time shuffle | [half-time-shuffle.tsv](drums/half-time-shuffle.tsv) | kick, snare with its wires, hi-hat, rack tom |
+| The half-time shuffle | [half-time-shuffle.tsv](drums/half-time-shuffle.tsv) | kick, snare with its wires, hi-hat, rack tom, floor tom |
 | Bach, Christmas Oratorio BWV 248, opening chorus, bars 1–33 | [bach-timpani.tsv](drums/bach-timpani.tsv) | two kettledrums, in A and in D |
 | The martillo | [martillo.tsv](drums/martillo.tsv) | macho and hembra |
 
@@ -31,9 +31,25 @@ is no published score behind the reading. It was made from measured onsets
 and two separate hearings. One cycle holds 18 partials of about 0.138 s.
 The backbeat falls on partial 9. Ghost strokes on the snare fall on 1, 4, 7,
 13 and 16, and the kick on 17, 0, 2 and 8. The hi-hat opens on 2 and the
-foot closes it on 3. One hearing reported a soft second snare after each
-backbeat. The other did not, no onset was found there, and it is left out.
-The fill has four strokes on a rack tom and seven on the snare.
+foot closes it on 3. A soft second stroke follows four of the five backbeats
+by 155 to 160 ms. There the sound between 270 and 1000 Hz steps up by 10 dB
+within 12 ms. No such step follows the second backbeat or the last accent of
+the fill, and no stroke is played there.
+The fill has twelve strokes about 60 ms apart, five on a rack tom and seven on
+the snare. The count on the tom comes from the rise of the sound in 24 bands:
+an even run of five stands on the rises, one of four falls between them. The
+same test on a solved fill of four gave four. Two hearings of the recording,
+slowed four times, did not settle it, on the recording or on the solved fill.
+The four accents on the snare have the spectrum and the loudness of the
+backbeats, so they are read as rimshots. The strokes between them are 9 to
+12 dB softer.
+
+The foot does not play with the hand: below 700 Hz, where the hi-hat has
+nothing, the kick on partial 0 and 2 begins within 6 ms of the cymbal, but
+the one on 17 comes 10 to 18 ms before it and the one on 8 up to 33 ms
+before it. Each kick has its own time and its own loudness, that of its
+first 80 ms between 40 and 110 Hz. The same detector run on the solved kick
+gave its delay, 3 ms.
 
 **The Bach** follows the [recording of the J. S.
 Bach-Stiftung](https://www.youtube.com/watch?v=7dtiCWAkaQA), with every bar
@@ -74,38 +90,61 @@ every number it uses with a label.
   2011](https://vbn.aau.dk/ws/files/65339564/Dahl_J_AST_review_submi.pdf)).
   The top speeds of the timpani stick (4 m/s) and the finger (4 m/s) are
   estimates.
-- **The kit's speeds.** The shuffle was solved once as a rehearsal, and the
-  level of each gesture was measured against its speed. It grows as the speed
-  to the power 1.24 for the backbeat, 1.0 for the ghost strokes, 1.25 for the
-  pedal beater and 0.9 for the closed hi-hat. The speeds come from those
-  curves, so that the reading's differences in loudness are heard as such. The
-  accents arrive at 1.8 to 5.2 m/s, the ghost strokes at 0.25 to 4.1, the four
-  strokes on the tom at 2.9 to 4.0, the stick on the closed hi-hat at 1.4 to
-  4.7, on the open one at up to 9.9, and the beater at 1.1 to 2.1. No stick is
-  asked for more than the 10 m/s measured for *forte*; the unevenness of 4 %
-  comes on top.
-- **Why the hi-hat is played gently.** Two cymbals held together by 120 N
-  part under a stroke above about 6 m/s and ring on. So the closed hi-hat's
-  speeds were set by whole strokes, 110 ms of each, and not by their first
-  instant.
+- **The kit's speeds.** Each kind of stroke was solved at several speeds, and its
+  level measured against a rimshot of 7 m/s, the median backbeat. The rimshot's
+  pressure grows as the speed to the power 1.24, the tom's 1.2 and the pedal
+  beater's 1.47. The ghost strokes follow no single power: over nearly slack
+  wires a stroke twice as fast is 4 dB louder at half a metre a second and 8 dB
+  at two, so the player reads their speed off the solved line itself. In a whole
+  shuffle, among the other strokes, a ghost stands 1.4 dB higher than alone,
+  which is counted in. The speeds come from those lines, so that the reading's
+  differences in loudness are heard as such: the rimshots arrive at 5.5 to
+  7.2 m/s, the ghosts at 0.38 to 3.6, the five strokes on the tom at 2.4 to
+  6.2, the soft strokes between the fill's accents at 1.9 to 2.2, and the
+  beater at 2.0 to 3.2.
+- **The hi-hat's speeds** are read off solved lines too, one for each way the
+  foot holds the pair, on the grid of the performance and inside a short
+  passage. On the closed pair twice the speed is 7 to 8 dB more, on the
+  half-open and the open one 6. The stick arrives at 1.6 to
+  6.8 m/s on the closed pair, at 2.1 to 2.3 on the half-open and at 3.7 to 8.9
+  on the open one.
+- **The hi-hat's places.** The tip lands 13 cm from the middle on the closed
+  pair and 15 cm on the open one, of 17.8 cm to the edge (estimates). On the
+  open pair the place decides the level: strokes solved at 15 and 16 cm are
+  strong and those from 16.5 cm outward weak. Drummers also play the open
+  hi-hat with the [shoulder of the stick on its
+  edge](https://drummagazine.com/lesson-how-to-get-that-tasty-16th-note-hi-hat-feel/).
+  On the recording the open strokes have the colour of the tip.
 - **Quiet strokes.** The loudness of every ghost stroke and of every stroke
   on the hi-hat is measured on the recording: the sound of the first 45 ms,
   less what rang before it, against the median backbeat. The ghosts are read
   between 150 Hz and 5 kHz and the hi-hat between 3 and 12 kHz, where each
-  stands clear of the others. The ghosts lie 3 to 26 dB under the backbeat.
-- **The backbeat is a plain stroke.** On the recording it is a rimshot: the
-  stick lies across the drum, and one blow meets the head with the tip and
-  the steel hoop with the shaft. The solver has that stroke. Its stick is a
-  tapered hickory rod that flies free and bends: 43 g, with bending lines at
-  417, 913 and 1606 Hz. But its hoop stands still, and a real one rings.
-  Beside the recording the solved rimshot was heard as a hollow knock, so the
-  backbeat here lands on the head alone, 3 cm from the middle.
-- **What the drummer sets.** The wires are nearly slack, at 0.09 N for each
-  metre of strand. Between 0.06 and 0.25 N the solved rattle lasts from 250
-  down to 100 ms. The bass drum's beater has a felt as hard as that of a
-  piano hammer in the middle of the keyboard ([Chaigne and Askenfelt
-  1994](https://doi.org/10.1121/1.408549)). Both are choices; no measurement
-  of a drum beater's felt was found.
+  stands clear of the others. The ghosts lie 3 to 23 dB under the backbeat.
+- **The backbeat is a rimshot.** The stick lies across the drum, and one blow
+  meets the head with the tip and the steel hoop with the shaft. The tip lands
+  3 cm from the middle. The shaft then still stands about a millimetre above
+  the hoop, half a millimetre more or less from stroke to stroke. No
+  measurement was found of how a player joins the two, so both numbers are
+  estimates. A stick that always kept its slope would leave the shaft 1.2 mm
+  higher for every centimetre that the tip lands farther from the hoop. Solved
+  that way, one backbeat of five came out 12 dB weaker than the others, which
+  no drummer plays. So the hand is taken to bring tip and shaft down together
+  wherever the tip lands. The stick is a tapered hickory rod that flies free
+  and bends: 43 g, with bending lines at 417, 913 and 1606 Hz. The drum
+  gives way under the blow. Shell, hoops and rods are one stiff body of 4.5 kg
+  that rocks on its stand, and the struck head tightens where it slopes, first
+  under the stick and then outward.
+- **What the drummer sets** before playing stands in one file,
+  [session-kit.tsv](../descriptions/drums/session-kit.tsv), which this player
+  and the playable kit both read. The heads' tensions give the pitches at the
+  rods that Rodrigo Recabarren [publishes](https://tune-bot.com/artists/) for a
+  kit of these sizes. Each strand of the snare's wires is pulled with 5 N and
+  so presses on the head with 0.225 N for each metre of its length. That pull
+  is fitted, on a recording of another drum (VCSL, CC0). The pillow in the bass
+  drum is fitted too, on four strokes of the Salamander kit's. The beater has a
+  felt as hard as that of a piano hammer in the middle of the keyboard
+  ([Chaigne and Askenfelt 1994](https://doi.org/10.1121/1.408549)), a choice:
+  no measurement of a drum beater's felt was found.
 - **The beater.** The axle of a pedal stands about 20 cm above the floor and
   its beater is about as long. On a bass drum of 18 inches it therefore lands
   above the middle of the head: 7 cm, an estimate.
@@ -113,7 +152,9 @@ every number it uses with a label.
   from it. The timpanist's hands are planned ahead over the whole piece: the
   plan avoids repeating a hand quickly, crossing the hands and moving more
   than needed. The weights of the three are choices. In the shuffle's fill
-  the hands alternate. No hand has to repeat a stroke within 120 ms.
+  the hands alternate, and the right one leads, a choice: every accent on the
+  snare then falls to the left hand, which plays the backbeats too. No hand
+  has to repeat a stroke within 120 ms.
 - **Two hands on the bongos.** Flesh stiffens as it is pressed, so a slow blow
   is also a long and dull one, and loudness does not follow speed by one rule.
   Each of the five gestures was therefore played on the solved drums alone, at
@@ -157,15 +198,37 @@ every number it uses with a label.
   the first 20 ms the part above 6 kHz lies 52 to 62 dB under the whole. In
   loud strokes on recorded kettledrums it lies 30 to 50 dB under it, so these
   strokes have rather too little edge.
-- **Scatter.** No two strokes land on one spot at one speed. The spread,
-  4 mm and 4 %, is an assumption. In a roll nobody aims single strokes. Ten
+- **Scatter.** No two strokes land on one spot at one speed. A stick
+  strays by 12 mm, read off a printed picture of [one professional's captured
+  roll](https://arxiv.org/html/2608.19055v1) on a 14-inch snare drum, whose hits
+  cover 118 mm of the head with both sticks together. A hand, a timpani stick
+  and the beater stray by 4 mm and every speed by 4 %, which are assumptions. In a roll nobody aims single strokes. Ten
   recorded rolls on five kettledrums of the
   [VCSL library](https://github.com/sgossner/VCSL) were followed stroke by
   stroke. The time from one to the next strays by 6.2 ms and the level by
   2.6 dB. Five milliseconds on every stroke give the first. The level is
   shared between 15 % in speed and 8 mm in place, an estimate.
-- **The foot.** The hi-hat pedal is pulled with 120 N for a tight stroke,
-  25 N for a loose one and not at all for an open one. These are estimates.
+- **The open hi-hat.** With the foot up the upper cymbal stands 8 mm above the
+  lower one. The [manual of an electronic
+  hi-hat](https://www.manualslib.com/manual/141913/Roland-Vh-12.html?page=9)
+  names about 10 mm, and drummers write of up to half an inch.
+- **The foot.** No measurement of the force on a closed hi-hat was found. It was
+  chosen by how long a closed stroke rings. The recording's 45 tight strokes
+  have fallen by 20, 18, 22 and 26 dB after 96 ms in the bands 2 to 4, 4 to 7,
+  7 to 10 and 10 to 15 kHz. A room lengthens such a fall, so the foot was
+  chosen on strokes heard at the listener's place in the drums' own room. The
+  player presses with 60 N. A stroke of 3 m/s then falls by 17, 13, 17 and
+  11 dB: still too slowly, most of all in the top band, and more force was no
+  cure. The value holds for this grid only: on one of 5.5 mm in place of 7.7 the
+  same force damps far more. Half-open strokes are held with 20 N, and with
+  80 N the foot claps the pair together by itself. That clap lies 22 dB under a
+  rimshot, where the recording has 12 to 18.
+- **When the foot moves.** In the [Groove MIDI
+  Dataset](https://magenta.tensorflow.org/datasets/groove) (CC BY 4.0) ten
+  drummers' pedals were recorded with every stroke. In the middle one of 3,587
+  openings the pedal is moving 80 ms before the open stroke. Here the foot
+  begins to lift 80 ms before an open stroke and to press 70 ms before the
+  next closed one.
 - **Fingers.** The right hand lands with three fingers side by side, 18 mm
   apart. Each pad is a cylinder of 8 mm radius that touches along 24 mm. Its
   stiffness is computed from the layers of a
@@ -219,6 +282,22 @@ cymbals close on each other, their rims lose part of the blow. No measurement
 of bronze on bronze was found. The loss is borrowed from glass spheres falling
 on brass (Sandeep 2020), which rebound at 0.80 of 1.74 m/s and at 0.76 of
 2.43 m/s.
+
+The cymbals of the hi-hat rest on felt: the lower one on a cup, the upper one
+between the two felts of the clutch. Neither a stiffness nor a loss was found
+for a hi-hat's own felts. Wool felt loses the same share of every cycle from 50
+to 160 Hz, with a loss tangent of 0.1 in small motions and 0.4 in large ones
+([Dunlop 1990](https://doi.org/10.1121/1.399742)). The hi-hat takes 0.25, the
+middle, and keeps it from 5 Hz to 5 kHz, which is an assumption. The stiffness,
+101 kN/m under the lower cymbal and 202 kN/m about the upper one, is an
+estimate. On felts without a loss the closed pair bobbed 27 times a second
+after the foot came down, and the rims parted and met again. With it they stay
+together, and the stroke of the foot is short.
+
+A cymbal loses most of its high sound to the air: waves that run through the
+bronze faster than sound send it out. In the performance every wave the grid
+can carry pays that loss, by the formula for an endless sheet. In the upper
+cymbal the waves outrun sound from 15 kHz up, in the lower one from 12.
 
 The kettledrums use Fleischer's measurements of a 73 cm orchestral drum
 (Heft 1/08, 2008): head radius, volume, the 0.2 mm film and its tension at
@@ -335,13 +414,24 @@ studio falls by 60 dB in 0.27 to 0.40 seconds between 125 Hz and 4 kHz. The
 lining is a choice: five were declared, and this one was picked by listening
 beside the recording.
 
+The straight sound and the echoes of the first 60 milliseconds have to pass
+whatever stands in their way: the other drums and cymbals, the seated player
+and, on the way back up from the floor, the drum they came from. Long waves
+close behind a drum or a leg. Short ones lose most of their strength there.
+[How much](../../../apps/instrument-lab/tools/passed_bodies.py) follows from
+the outline of each body by the law of Fresnel and Kirchhoff. The snare's echo
+from the floor, for one, reaches the left overhead 14 dB weaker between 2.4
+and 9.6 kHz than it would across an empty stage. What a body throws back is
+not followed.
+
 No finished sound enters the room, and no reverberation is added: every
 reflection starts from the pressure a drum was solved to send that way. The
 place "Overheads, no room" plays the same strokes over the bare floor.
 
-Drums shake one another. The bass drum and the tom are solved first, and
-their sound at the snare drum, straight and by way of the floor, then
-presses on both of its heads while the snare is solved. The wires answer it.
+Drums shake one another. The bass drum, the snare and the tom are solved
+alone first. Their sound at every other drum, straight and by way of the
+floor, then presses on both of its heads while that drum is solved again. The
+snare's wires answer it, and the floor tom, which nobody strikes here, hums.
 
 ## Playing them live
 
@@ -360,28 +450,14 @@ does not share memory gets the same samples as messages. The page counts
 every sample that comes too late and then lets the drums work further ahead,
 up to 43 milliseconds.
 
-The playable kit is set up from one file,
+The playable kit is set up from the same file as the performance,
 [session-kit.tsv](../descriptions/drums/session-kit.tsv), and its gold twin
-from [another](../descriptions/drums/session-kit.gold-14k.tsv); the recorded
-shuffle is older and was solved with the settings named above. The heads'
-tensions give the pitches at the rods that Rodrigo Recabarren
-[publishes](https://tune-bot.com/artists/) for a kit of these sizes, and they
-differ from rod to rod by 6 %, an estimate. Each strand of the snare's wires is
-pulled with 5 N and so presses on the head with 0.225 N for each metre of its
-length. That pull is fitted, on a recording of another drum (VCSL, CC0). The
-pillow in the bass drum is fitted too, on four strokes of the Salamander kit's.
-The slider "Pull on each wire" changes the wires' pull from 3 to 8 N.
+from [another](../descriptions/drums/session-kit.gold-14k.tsv). The slider
+"Pull on each wire" changes the pull on the snare's strands from 3 to 8 N.
 
-The cymbals of the playable hi-hat rest on felt: the lower one on a cup, the
-upper one between the two felts of the clutch. Neither a stiffness nor a loss
-was found for a hi-hat's own felts. Wool felt loses the same share of every
-cycle from 50 to 160 Hz, with a loss tangent of 0.1 in small motions and 0.4 in
-large ones ([Dunlop 1990](https://doi.org/10.1121/1.399742)). The hi-hat takes
-0.25 and keeps it from 5 Hz to 5 kHz, which is an assumption. The stiffness,
-101 kN/m under the lower cymbal and 202 kN/m about the upper one, is an
-estimate. A coarse grid also slows short bending waves down, by 9 % where six
-points share a wavelength. The bending energy of the hi-hat and the splash has one more term
-of its series, which leaves 1.5 %.
+A coarse grid slows short bending waves down, by 9 % where six points share a
+wavelength. The bending energy of the hi-hat and the splash has one more term
+of its series, which leaves 1.5 %. The hi-hat of the performance has it too.
 
 The playable splash is the model that the notes of the recorded kit name, an
 8-inch Paiste PST 5. A test [weighed one](https://www.bonedo.de/artikel/einzelansicht/paiste-pst5-medium-becken-2014er-version-test.html)
@@ -396,13 +472,9 @@ given more inertia, so that 48,000 steps a second hold them. Crash analysis
 calls this [selective mass scaling](https://doi.org/10.1002/nme.1293). The
 other shapes move as before.
 
-No two strokes of one key are alike. A stick lands about 12 mm from where it is
-aimed, a hand or a timpani stick 4 mm, and every speed varies by 4 % (standard
-deviations). The stick's figure is read off a printed picture of [one
-professional's captured roll](https://arxiv.org/html/2608.19055v1) on a
-14-inch snare drum, whose hits cover 118 mm of the head with both sticks
-together. The others are assumptions. A drum struck with the mouse or a finger
-is struck exactly where it is touched.
+No two strokes of one key are alike: place and speed stray as the player's do
+in the performance. A drum struck with the mouse or a finger is struck exactly
+where it is touched.
 
 One stroke on each piece, half a second, measured with that panel on 26
 December 2026. The level is the finer solution's against the live one, at the
@@ -451,32 +523,39 @@ shows what a coarse grid does:
 
 ## Limits
 
-- Only the snare drum hears its neighbours, the bass drum and the toms. The
-  sound arrives as a plane wave and passes through the drum's body as if it
-  were not there. The snare does not shake the others in return, and the
-  kettledrums and the bongos do not hear each other.
+- The kick, the snare and the toms hear one another. Each drum is first solved
+  alone; its sound at every other drum is that of a free body with two ends,
+  at the drum's true place, straight and off the floor. It arrives there as a
+  plane wave that passes through the drum as if it were not there. For the
+  mean push on a head that is right within about 1.5 dB up to 160 Hz; higher
+  up a head that faces the wave would feel up to 6 dB more, and one turned
+  away less. What a drum sounds back in answer is not passed on again. The
+  cymbals, the kettledrums and the bongos do not hear their neighbours.
 - The room's walls absorb by published values for diffuse sound, and its
-  reflections are mirror-like. The drums and the player in it cast no shadow.
+  reflections are mirror-like. Echoes later than 60 milliseconds cross the
+  stage as if it were empty.
+- **Two heads, one loss.** What the two heads of a kit drum push out together
+  leaves the drum as sound. The solve charges that loss at one frequency, the
+  struck head's own, and it grows with the frequency. Set beside a
+  boundary-element solution of a closed cylinder, the loss is 2.3 times too
+  small at the kick's second note, 152 Hz, and 2.4 times at the floor tom's,
+  195 Hz. Both ring too long. In the kick that second note stands as strong
+  as the first, at 77 Hz; a real bass drum has one note on top. With the
+  right loss in its place the same solved kick has one too.
 - The sound of each head is solved as if a wide rigid wall surrounded its rim.
   For all three features it is then turned into that of one free body with two
-  ends
-  ([free_body.py](../../../apps/instrument-lab/tools/free_body.py)): low notes
-  pass round the shell, and the two heads add or cancel. A kettledrum's bowl is
-  an end that stands still, a bongo's open mouth one that moves with its air.
-  The body is replaced by a rigid sphere of the same surface. Against a
-  boundary-element solution of three closed cylinders the lowest shapes come
-  out within 4 dB, 1.3 dB in the middle case. In the kettledrums and the bongos
-  the film's motion feels the air of a free body, that of a cylinder in place
-  of the bowl; in every kit drum it still feels the air of the wall's law.
-- Shells and bowls do not bend. In the recorded shuffle the hoops hold a
-  uniform tension. A head is held at its edge without a bending moment, so the
-  strip that bends over the shell's edge adds no loss.
-- Three things are in the drums played live and not yet in the recorded
-  shuffle. Their shells take a little sound out of the enclosed air, by a
-  published table for wood on a hard floor that names no method of measurement.
-  How a drum's edge bends the sound comes from a boundary-element table of a
-  rigid cylinder with closed ends, in place of the sphere. And their heads and
-  bass drum lose sound as the next two points say.
+  ends ([free_body.py](../../../apps/instrument-lab/tools/free_body.py)): low
+  notes pass round the shell, and the two heads add or cancel. How the edge
+  bends the sound comes from a boundary-element table of a rigid cylinder with
+  closed ends, for every depth and direction that the drums need. A
+  kettledrum's bowl is an end that stands still, a bongo's open mouth one that
+  moves with its air. In the kettledrums and the bongos the film's motion feels
+  the air of a free body, that of a cylinder in place of the bowl; in every kit
+  drum it still feels the air of the wall's law.
+- Shells and bowls do not bend. The kit's shells take a little sound out of the
+  enclosed air, by a published table for wood on a hard floor that names no
+  method of measurement. A head is held at its edge without a bending moment,
+  so the strip that bends over the shell's edge adds no loss.
 - **The coated heads** of the toms and the snare lose more than the bare film
   they are made of. Their
   loss tangent, 0.07 at every frequency, is fitted on one stroke on each tom of
@@ -487,6 +566,7 @@ shows what a coarse grid does:
 - **The pillow in the kick** takes sound out of the drum's air as a layer of
   fleece as deep as the pillow does, spread level. For a drum one fifth full
   that is right within a factor of 0.6 to 1.25 in each wave's rate of loss.
+- Hoops hold a tension that differs from rod to rod by 6 %, an estimate.
 - Outside the rimshots a stick is one mass with a contact law, and so is a
   finger. In a rimshot the stick bends, but the hoop stands still, the hand
   exerts no force during the blow and the stick's own sound is left out. By an

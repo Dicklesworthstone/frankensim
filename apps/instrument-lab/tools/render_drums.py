@@ -8,7 +8,8 @@ Runs from the repository root. Every piece is one continuous solve from rest in 
 at most four at a time. The files hold pressure in Pa. OUT_DIR/PIECE.field.wav is what the solver
 returns, at the listener, at the listener's image under the floor and at distant points around the piece.
 drums_room.py carries it through the room to OUT_DIR/PIECE.wav, and OUT_DIR/take.wav is the plain sum of
-the pieces. A drum with strands is solved after the drums beside it (HEARS): their sound falls on its heads as it plays. No gain, filter or envelope is applied anywhere. Those files have two channels, left and right,
+the pieces. Drums that stand together hear one another (TOGETHER): the sound of each falls on the heads of the others as they
+play, and a drum nobody strikes still rings along. No gain, filter or envelope is applied anywhere. Those files have two channels, left and right,
 for each place the score is heard from, in the score's order.
 --scale coarsens each piece's own grid; a piece may have its own number ("3,hihat=2").
 --split solves a piece N times over, each time heard at other points: the same solve, in less time.
@@ -33,12 +34,15 @@ from scipy.io import wavfile
 
 import drums_player
 import drums_room
+from free_body import TwoEnds
 
-# The drums whose sound falls on a piece while it plays, straight and off the floor. Only the drum with strands
-# listens: they rattle at a fraction of the motion a head needs to be heard. Its own answer never reaches the others.
-HEARS = {"snare": ("kick", "tom-12", "tom-14")}
+# The drums of one set. The sound of each falls on the heads of the others while they play, straight and off the floor,
+# in three turns. First every drum but the last is solved alone. Then the last, with the strands, which rattle at a
+# fraction of the motion a head needs to be heard: it hears the others so. Then the others again: they hear the last
+# as it is, and one another as they were alone. What a drum answers to an answer is left out.
+TOGETHER = "kick", "tom-12", "tom-14", "snare"
 PLAYER = Path(__file__).with_name("drums_player.py")
-CYMBALS = "hihat", "splash", "crash", "ride"
+CYMBALS = {"hihat": .1778, "splash": .1016, "crash": .2286, "ride": .254}   # the radii of the preset's cards [m]
 
 
 def body(piece, kind, source):
@@ -57,6 +61,23 @@ def body(piece, kind, source):
     return *size, drums_player.stage()[0][drums_player.PLACED.get(piece, piece)][1]
 
 
+def standing(rows, piece):
+    """What the sound of a piece has to pass, for `drums_room.observe`: every piece of its set, as the stage has it, and
+    their player; and the number of the piece itself among them. `rows` are the score's."""
+    of_set = lambda name: {"kettle": "timpani", "bongo": "bongos", "conga": "congas"}.get(name.split("-")[0], "kit")
+    sizes = {drums_player.PLACED.get(r[1], r[1]): body(*r[1:4]) for r in rows if r[0] == "piece"}
+    own, bodies, number = drums_player.PLACED.get(piece, piece), [], None
+    for name, (at, axis) in drums_player.stage()[0].items():
+        if of_set(name) != of_set(own) or not (sizes.get(name) or name in CYMBALS):
+            continue
+        radius, depth = sizes[name][:2] if sizes.get(name) else (CYMBALS[name], .02)
+        axis = np.asarray(axis, float)/np.linalg.norm(axis)
+        if name == own:
+            number = len(bodies)
+        bodies.append(("plate", np.asarray(at, float)-axis*depth/2, axis, radius, depth))
+    return (*bodies, *drums_room.limbs(of_set(own))), number
+
+
 def hear(job):
     """One solved piece at every place of the score, two channels each."""
     out, piece, room = job
@@ -69,16 +90,20 @@ def hear(job):
     assert rate == drums_room.RATE and solved.dtype == np.float32
     solved = solved[:, :2 * sum(len(pair) for pair, _ in places) + drums_room.RAYS]  # further points were for other drums
     heard = drums_room.observe(solved, at, [ear for pair, _ in places for ear in pair],
-                               [None if around == "open" else room for pair, around in places for _ in pair], shell)
+                               [None if around == "open" else room for pair, around in places for _ in pair], shell,
+                               *standing(rows, piece))
     wavfile.write(out / f"{piece}.wav", rate, heard)
 
 
 def neighbours(played):
-    """Who hears whom in this score, and for each score the solver gets, what is added to the player's rows."""
+    """Who hears whom in this score, where each drum is heard for the others, and the waves each of them gets.
+    What the solver gives at those places becomes the drum's own sound there in `beside`."""
     rows = [line.split("\t") for line in played.splitlines()]
     playing = [r[1] for r in rows if r[0] == "piece"]
     places = drums_player.stage()[0]
-    hears = {p: [s for s in HEARS[p] if s in playing] for p in playing if p in HEARS}
+    struck = {r[2] for r in rows if r[0] in ("strike", "rim")}
+    hears = {p: [s for s in TOGETHER if s in struck and s != p] for p in TOGETHER if p in playing}
+    hears = {p: sources for p, sources in hears.items() if sources}
     cell = lambda p: ",".join(f"{c:.5f}" for c in p)
     points, waves = {p: [] for p in playing}, {p: [] for p in playing}
     for hearer, sources in hears.items():
@@ -87,10 +112,34 @@ def neighbours(played):
             (x, y, z), towards = places[source]
             for image in (1, -1):  # the drum itself, then its image under the floor
                 name = f"{source}-at-{hearer}-{'straight' if image > 0 else 'floor'}.f32"
-                points[source].append((name, cell(drums_player.own_frame(towards)([hx - x, image * hy - y, hz - z]))))
+                at = drums_player.own_frame(towards)([hx - x, image * hy - y, hz - z])
+                points[source].append((name, cell(at)))
                 way = drums_player.own_frame(facing)([hx - x, hy - image * y, hz - z])
                 waves[hearer].append((name, cell(way)))
     return hears, points, waves
+
+
+def beside(source, played, solved):
+    """The pressure of a drum at each of its neighbours [Pa], in the order of `neighbours`, from what the solver gives
+    there and then in the distant directions. The solver hears each head as if it sat in a wide wall. The drum stands
+    free, and a neighbour is as likely beside it or under it as before its head: the sound of both heads passes round."""
+    rows = [line.split("\t") for line in played.splitlines()]
+    hears = neighbours(played)[0]
+    places = drums_player.stage()[0]
+    shell = next(body(*r[1:4]) for r in rows if r[0] == "piece" and r[1] == source)
+    (x, y, z), _ = places[source]
+    there = [(hx - x, image * hy - y, hz - z) for hearer, sources in hears.items() if source in sources
+             for (hx, hy, hz) in [places[hearer][0]] for image in (1, -1)]
+    if solved.shape[1] != len(there) + drums_room.RAYS:
+        raise ValueError(f"{source} was solved at other points")
+    change = TwoEnds(*shell, drums_room.C).correction(solved[:, len(there):], drums_room.RATE, drums_room.rays(), drums_room.FAR)
+    return np.column_stack([solved[:, k] + change(place) for k, place in enumerate(there)]).astype("<f4")
+
+
+def distant(played, source):
+    """The cells of a drum's row of receivers that lie in the distant directions."""
+    row = next(line for line in played.splitlines() if line.startswith(f"receiver\t{source}\t"))
+    return row.split("\t")[2].split(";")[-drums_room.RAYS:]
 
 
 def main():
@@ -128,10 +177,32 @@ def main():
     hears, points, waves = neighbours(played)
     sounds = args.out / "neighbours"
 
+    def alone(piece):
+        """A drum by itself, heard only where the others stand."""
+        row = next(line for line in played.splitlines() if line.startswith(f"receiver\t{piece}\t"))
+        rows, sound = args.out / f"{piece}.alone.score.tsv", args.out / f"{piece}.alone.wav"
+        text, key = played.replace(row, f"receiver\t{piece}\t{';'.join([*(at for _, at in points[piece]), *distant(played, piece)])}"), args.out / f"{piece}.alone.key"
+        made = hashlib.sha256((args.program or args.solver).read_bytes() + args.solver.read_bytes() + f"{scales.get(piece, float(common))}\n{text}".encode()).hexdigest()
+        if key.exists() and key.read_text() == made and all((sounds / name).exists() for name, _ in points[piece]):
+            print(f"{piece} alone: kept", flush=True)
+            return 0
+        rows.write_text(text)
+        done = subprocess.run([args.solver, rows, piece, sound, "--scale", str(scales.get(piece, float(common)))], text=True, capture_output=True, timeout=7200)
+        (args.out / f"{piece}.alone.log").write_text(done.stderr)
+        print(f"{piece} alone: exit {done.returncode}: {done.stderr.strip().splitlines()[-1]}", flush=True)
+        if done.returncode == 0:
+            sounds.mkdir(exist_ok=True)
+            solved = wavfile.read(sound)[1].reshape(-1, len(points[piece]) + drums_room.RAYS)
+            for (name, _), column in zip(points[piece], beside(piece, played, solved).T, strict=True):
+                np.ascontiguousarray(column).tofile(sounds / name)
+            key.write_text(made)
+        return done.returncode
+
     def solve(piece):
         extra = ["--probes", args.out / "probes"] if args.probes else []
         row = next(line for line in played.splitlines() if line.startswith(f"receiver\t{piece}\t"))
-        heard = row.split("\t")[2].split(";") + [at for _, at in points[piece]]
+        own = points[piece] if piece == TOGETHER[-1] else []  # the others were heard alone
+        heard = row.split("\t")[2].split(";") + [at for _, at in own]
         waiting = ""
         for name, way in waves[piece]:
             if not (sounds / name).exists():
@@ -155,21 +226,25 @@ def main():
             parts = list(crew.map(part, range(n)))
         if any(code for code, _ in parts):
             return 1
-        if n > 1 or points[piece]:
+        if n > 1 or own:
             found = [wavfile.read(path)[1] for _, path in parts]
             solved = np.empty((len(found[0]), len(heard)), np.float32)
             for k, columns in enumerate(found):
                 solved[:, k::n] = columns
             sounds.mkdir(exist_ok=True)
-            for (name, _), column in zip(points[piece], solved.T[len(heard) - len(points[piece]):], strict=True):
-                column.astype("<f4").tofile(sounds / name)
+            if own:
+                wide = len(heard) - len(own)
+                told = beside(piece, played, np.column_stack([solved[:, wide:], solved[:, wide - drums_room.RAYS:wide]]))
+                for (name, _), column in zip(own, told.T, strict=True):
+                    np.ascontiguousarray(column).tofile(sounds / name)
             wavfile.write(args.out / f"{piece}.field.wav", 48000, solved)
         return 0
 
     began = time.monotonic()
     with ThreadPoolExecutor(4) as pool:
-        for turn in ([p for p in pieces if p not in hears], [p for p in pieces if p in hears]):
-            if not args.join and any(pool.map(solve, turn)):
+        last = [p for p in pieces if p == TOGETHER[-1] and p in hears]
+        for work, turn in ((alone, [p for p in pieces if points[p] and p not in last]), (solve, last), (solve, [p for p in pieces if p not in last])):
+            if not args.join and any(pool.map(work, turn)):
                 raise SystemExit("a piece was refused; no take was written")
     if args.field:
         return
