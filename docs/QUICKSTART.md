@@ -1,5 +1,8 @@
 # FrankenSim Quickstart
 
+To get an answer first, start with [`START_HERE.md`](START_HERE.md): a heatsink in a dozen lines, and what the
+answer means. This page is for a closer look: what the program checks, refuses and seals.
+
 Bootstrap to a first validated project in about 15 minutes on a warm
 machine (measured: Apple M4 Pro, pinned nightly toolchain, siblings already
 materialized; the first cold build takes longer because it compiles the

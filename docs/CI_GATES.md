@@ -722,12 +722,12 @@ cargo run --locked -p xtask -- check-vv-scorecard
 
 `check-vv-scorecard` regenerates both artifacts in memory and requires byte
 identity with the tracked files; it is composed into `xtask check-all`, so
-the configured DSR quality gate checks it. No retained ledgered run-result or
-executed adversarial-assessment store exists yet, so the committed artifact
-honestly renders every prediction-error, interval-coverage, and
-false-acceptance cell as `NO-DATA`; a populated cell requires a future
-persisting lane (e05/e07 scope), never a hand edit. The scorecard is a
-diagnostic projection: nothing it shows upgrades any corpus claim cap.
+the configured DSR quality gate checks it. Its predictions come from solver
+runs that `frankensim vv-harvest` makes and stores in `data/vv-corpus`, never
+from a hand edit. A cell without a run reads `NO-DATA`, and so does interval
+coverage while fewer than ten runs are compared with a measurement. The
+scorecard is a diagnostic projection: nothing it shows upgrades any corpus
+claim cap.
 
 ## Program metrics dashboard
 

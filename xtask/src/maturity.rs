@@ -793,7 +793,42 @@ struct ReceiptRun {
     binary_sha256: Option<String>,
     dataset_id: Option<String>,
     plan_or_run_hash: Option<String>,
+    pires_runs: Option<PiresRuns>,
     producer_merkle_root: Option<String>,
+}
+
+// The spine carries the small public part of each Level-C link. Compare by
+// Reynolds number so reordering the array cannot change the association.
+type PiresRuns = BTreeMap<u32, (String, String, String)>;
+
+fn pires_runs(row: &BTreeMap<String, JsonValue>) -> Result<Option<PiresRuns>, String> {
+    if !row.contains_key("ledger_runs") && !row.contains_key("package_root") {
+        return Ok(None); // Historical measurement only.
+    }
+    let runs = field(row, "ledger_runs")
+        .and_then(arr)
+        .filter(|runs| runs.len() == PIRES_FONSECA_REQUIRED_RE.len())
+        .ok_or_else(|| "expected four Pires-Fonseca ledger runs".to_string())?;
+    let mut links = BTreeMap::new();
+    for re in PIRES_FONSECA_REQUIRED_RE {
+        let run = runs
+            .iter()
+            .filter_map(obj)
+            .find(|r| field(r, "re").and_then(number) == Some(f64::from(re)))
+            .ok_or_else(|| format!("missing Pires-Fonseca ledger run for Re={re}"))?;
+        let get = |name| {
+            field(run, name)
+                .and_then(text)
+                .map(str::to_owned)
+                .ok_or_else(|| format!("Re={re} missing {name}"))
+        };
+        let root = get("package_root")?;
+        if re == 2000 && field(row, "package_root").and_then(text) != Some(root.as_str()) {
+            return Err("Pires-Fonseca summary root differs from Re=2000".into());
+        }
+        links.insert(re, (get("run_id")?, get("result_artifact")?, root));
+    }
+    Ok(Some(links))
 }
 
 fn validate_optional_binary_provenance(
@@ -927,6 +962,11 @@ fn receipt_stage_run(source: &str, capability: &str, stage: &str) -> Result<Rece
                 head: head.to_string(),
                 script: script.to_string(),
                 binary_sha256,
+                pires_runs: if dataset_id.as_deref() == Some(PIRES_FONSECA_DATASET_ID) {
+                    pires_runs(stage_entry)?
+                } else {
+                    None
+                },
                 dataset_id,
                 plan_or_run_hash,
                 producer_merkle_root,
@@ -1037,6 +1077,7 @@ struct CorpusReceiptSummary {
     rungs: usize,
     binary_sha256: String,
     plan_or_run_hash: String,
+    pires_runs: Option<PiresRuns>,
     lane_script: Option<String>,
 }
 
@@ -1465,6 +1506,7 @@ fn validate_pires_fonseca_fin_row(
 fn validate_corpus_receipt_row(
     root: &Path,
     row: &BTreeMap<String, JsonValue>,
+    source_line: &str,
     capability_id: &str,
     dataset_id: &str,
 ) -> Result<CorpusReceiptSummary, String> {
@@ -1599,7 +1641,7 @@ fn validate_corpus_receipt_row(
     }
 
     // Domain-specific Pires-Fonseca validation applies ONLY to the flat-strip-fins dataset row.
-    if dataset_id == PIRES_FONSECA_DATASET_ID {
+    let links = if dataset_id == PIRES_FONSECA_DATASET_ID {
         validate_pires_fonseca_fin_row(
             root,
             row,
@@ -1609,7 +1651,14 @@ fn validate_corpus_receipt_row(
             max_allowed_rel,
             run_hash,
         )?;
-    }
+        // In addition to the on-disk TSV checks, verify the run identities
+        // and solve the heat balance directly against the retained results.
+        fs_vvreg::level_c_receipts::parse_level_c_receipts(source_line)
+            .map_err(|e| e.to_string())?;
+        pires_runs(row)?
+    } else {
+        None
+    };
 
     let lane_script = field(row, "lane_script").and_then(text).map(str::to_string);
     Ok(CorpusReceiptSummary {
@@ -1618,6 +1667,7 @@ fn validate_corpus_receipt_row(
         rungs: ladder.len(),
         binary_sha256: binary_sha.to_string(),
         plan_or_run_hash: run_hash.to_string(),
+        pires_runs: links,
         lane_script,
     })
 }
@@ -1629,7 +1679,7 @@ fn check_corpus_receipt(
 ) -> Result<CorpusReceiptSummary, String> {
     let source = std::fs::read_to_string(root.join(LEVEL_C_RECEIPTS_FILE))
         .map_err(|error| format!("cannot read {LEVEL_C_RECEIPTS_FILE}: {error}"))?;
-    let mut matched: Vec<BTreeMap<String, JsonValue>> = Vec::new();
+    let mut matched = Vec::new();
     for (idx, line) in source.lines().enumerate() {
         let trimmed = line.trim();
         if trimmed.is_empty() {
@@ -1648,11 +1698,11 @@ fn check_corpus_receipt(
             ));
         };
         if field(&row, "dataset_id").and_then(text) == Some(dataset_id) {
-            matched.push(row);
+            matched.push((row, trimmed));
         }
     }
     match matched.as_slice() {
-        [only] => validate_corpus_receipt_row(root, only, capability_id, dataset_id),
+        [(only, line)] => validate_corpus_receipt_row(root, only, line, capability_id, dataset_id),
         [] => Err(format!(
             "{LEVEL_C_RECEIPTS_FILE} has no validation receipt for dataset {dataset_id:?}"
         )),
@@ -1789,7 +1839,7 @@ fn check_l4_corpus_bars(
                         .lane_script
                         .as_deref()
                         .is_none_or(|ls| !entry.lanes.iter().any(|l| l == ls) || ls == run.script);
-                    bin_ok && ds_ok && hash_ok && script_ok
+                    bin_ok && ds_ok && hash_ok && script_ok && run.pires_runs == summary.pires_runs
                 });
                 if !bound {
                     violations.push(violation(
@@ -1797,7 +1847,7 @@ fn check_l4_corpus_bars(
                         format!(
                             "capability {:?} L4 corpus receipt {:?} (binary_sha256={}, plan_or_run_hash={}) \
                              is not matched by any admitted non-stale spine receipt binding the same stage, \
-                             dataset_id, binary_sha256, lane script, and plan_or_run_hash",
+                             dataset_id, binary_sha256, lane script, plan_or_run_hash and ledger runs",
                             entry.id, dataset_id, summary.binary_sha256, summary.plan_or_run_hash
                         ),
                     ));
@@ -2813,6 +2863,111 @@ mod tests {
         );
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Run against the actual --pires-only solver output. This is separate
+    /// from the pinned corpus so it can never grant a producer promotion.
+    #[test]
+    #[ignore = "requires FRANKENSIM_PIRES_RECEIPT from level_c_validation.py --pires-only"]
+    fn pires_solver_receipt_reopens_and_rejects_crossed_runs() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+        let path = std::env::var_os("FRANKENSIM_PIRES_RECEIPT").expect("fresh solver receipt");
+        let source = std::fs::read_to_string(path).unwrap();
+        let read = |s: &str| {
+            let parsed = JsonParser::new(s).finish().unwrap();
+            validate_corpus_receipt_row(
+                root,
+                obj(&parsed).unwrap(),
+                s,
+                "cli.cooling-cht",
+                PIRES_FONSECA_DATASET_ID,
+            )
+        };
+        let check = |s: &str| fs_vvreg::level_c_receipts::parse_level_c_receipts(s);
+        assert!(
+            check(&source)
+                .unwrap()
+                .passing_for_dataset(PIRES_FONSECA_DATASET_ID)
+                .is_some()
+        );
+        let accepted = read(&source).unwrap();
+        let links = accepted.pires_runs.unwrap();
+        assert_eq!(links.len(), 4);
+        let reject = |case: &str, text: String, reason: &str| {
+            let a = check(&text)
+                .err()
+                .expect("fs-vvreg accepted altered evidence")
+                .to_string();
+            let b = read(&text)
+                .err()
+                .expect("maturity accepted altered evidence");
+            println!("{case}  fs-vvreg {a}  maturity {b}");
+            assert!(
+                a.contains(reason) && b.contains(reason),
+                "{case}: {a} / {b}"
+            );
+        };
+        let (run, artifact, root) = &links[&820];
+        let (other, other_artifact, other_root) = &links[&1200];
+        reject(
+            "swapped runs",
+            source
+                .replace(run, "swap")
+                .replace(other, run)
+                .replace("swap", other),
+            "run_id",
+        );
+        reject(
+            "unrelated result",
+            source.replacen(artifact, other_artifact, 1),
+            "result artifact",
+        );
+        reject(
+            "unrelated package",
+            source.replacen(root, other_root, 1),
+            "package root",
+        );
+        reject(
+            "duplicate link",
+            source.replacen(r#""re": 1200,"#, r#""re": 820,"#, 1),
+            "duplicate ledger",
+        );
+
+        // Recompute the ordinary six-field digest after each change.
+        let points = source
+            .split_once(r#""points": "#)
+            .unwrap()
+            .1
+            .split_once(']')
+            .unwrap()
+            .0;
+        let points = format!("{points}]");
+        let alter = |changed: String| {
+            let digest = sha256_hex(changed.as_bytes()).unwrap();
+            source
+                .replace(&points, &changed)
+                .replace(&accepted.plan_or_run_hash, &digest)
+        };
+        let (_, rest) = points.split_once("}, ").unwrap();
+        reject("missing point", alter(format!("[{rest}")), "point");
+        reject(
+            "duplicate point",
+            alter(points.replacen(r#""re": 1200.0,"#, r#""re": 820.0,"#, 1)),
+            "duplicate",
+        );
+        let value = points
+            .split_once(r#""nu_computed": "#)
+            .unwrap()
+            .1
+            .split_once(',')
+            .unwrap()
+            .0;
+        let shifted = format_py_decimal_6(value.parse::<f64>().unwrap() + 0.000001);
+        reject(
+            "changed Nu",
+            alter(points.replacen(value, &shifted, 1)),
+            "retained outflow",
+        );
     }
 
     #[test]

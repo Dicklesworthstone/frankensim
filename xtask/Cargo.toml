@@ -8,14 +8,18 @@ description = "FrankenSim repository policy checks: layer discipline, dependency
 [package.metadata.frankensim]
 layer = "TOOL"
 
+[features]
+material-optics = ["dep:fs-render"]
+
 [dependencies]
 frankensim-constellation-writers = { path = "../tools/constellation-writers" }
 fs-blake3 = { path = "../crates/fs-blake3" }
 fs-evidence = { path = "../crates/fs-evidence" }
 fs-govern = { path = "../crates/fs-govern" }
-fs-matdb = { path = "../crates/fs-matdb" }
+fs-matdb = { path = "../crates/fs-matdb", features = ["source-compiler"] }
 fs-obs = { path = "../crates/fs-obs" }
 fs-qty = { path = "../crates/fs-qty" }
+fs-render = { path = "../crates/fs-render", optional = true, features = ["material-state"] }
 fs-tropical = { path = "../crates/fs-tropical" }
 fs-vvreg = { path = "../crates/fs-vvreg" }
 
@@ -24,6 +28,7 @@ fs-bem = { path = "../crates/fs-bem" }
 fs-alloc = { path = "../crates/fs-alloc" }
 fs-cli = { path = "../crates/fs-cli" }
 fs-conduction = { path = "../crates/fs-conduction" }
+fs-contact = { path = "../crates/fs-contact" }
 fs-couple = { path = "../crates/fs-couple" }
 fs-duct = { path = "../crates/fs-duct" }
 fs-exec = { path = "../crates/fs-exec" }

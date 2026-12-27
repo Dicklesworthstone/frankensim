@@ -19,6 +19,7 @@
 //! actual sources, so this check is a statement about the tree rather than about
 //! the registry's self-description.
 
+use crate::claims::marked_block;
 use crate::depgraph::{JsonParser, JsonValue};
 use crate::{PolicyNote, Violation};
 use std::collections::{BTreeMap, BTreeSet};
@@ -67,6 +68,10 @@ const VERSION_KINDS: [&str; 2] = [INTEGER_KIND, STRING_KIND];
 const AUTO_MIGRATION: &str = "auto-migration-receipt";
 const REFUSE_UNMIGRATABLE: &str = "refuse-unmigratable";
 const NO_PREDECESSOR: &str = "no-predecessor";
+/// The table of frozen schemas in the document is written from the registry.
+const TABLE_BEGIN: &str = "<!-- BEGIN GENERATED: frozen-schemas -->";
+const TABLE_END: &str = "<!-- END GENERATED: frozen-schemas -->";
+
 const OBLIGATIONS: [&str; 3] = [AUTO_MIGRATION, REFUSE_UNMIGRATABLE, NO_PREDECESSOR];
 
 const REASON_CLASSES: [&str; 5] = [
@@ -689,7 +694,50 @@ fn audit_accretion(
     scanned
 }
 
-fn check_doctrine(sources: &BTreeMap<String, String>, violations: &mut Vec<Violation>) {
+/// The table of `docs/SCHEMA_POLICY.md`, markers included: one row per frozen
+/// schema, in registry order.
+fn frozen_table(frozen: &[JsonValue]) -> String {
+    let mut table = format!(
+        "{TABLE_BEGIN}\n\
+         | Id | Owner | Version constant | Current | An older document | Constants that move with it |\n\
+         |----|-------|------------------|---------|-------------------|----------------------------|\n"
+    );
+    for record in frozen.iter().filter_map(obj) {
+        let field = |key: &str| record.get(key).and_then(text).unwrap_or("?");
+        let lockstep: Vec<String> = record
+            .get("lockstep")
+            .and_then(arr)
+            .unwrap_or(&[])
+            .iter()
+            .filter_map(obj)
+            .map(|row| {
+                let part = |key: &str| row.get(key).and_then(text).unwrap_or("?");
+                format!("`{}` = `{}`", part("constant"), part("value"))
+            })
+            .collect();
+        let lockstep = if lockstep.is_empty() {
+            "none".to_string()
+        } else {
+            lockstep.join(", ")
+        };
+        table.push_str(&format!(
+            "| `{}` | `{}` | `{}` | `{}` | `{}` | {lockstep} |\n",
+            field("id"),
+            field("owner"),
+            field("version_constant"),
+            field("current_version"),
+            field("migration_obligation"),
+        ));
+    }
+    table.push_str(TABLE_END);
+    table
+}
+
+fn check_doctrine(
+    frozen: &[JsonValue],
+    sources: &BTreeMap<String, String>,
+    violations: &mut Vec<Violation>,
+) {
     let Some(source) = sources.get(DOCTRINE_FILE) else {
         violations.push(violation(DOCTRINE_FILE, "document is unreadable"));
         return;
@@ -701,6 +749,20 @@ fn check_doctrine(sources: &BTreeMap<String, String>, violations: &mut Vec<Viola
                 format!("schema-freeze doctrine is missing {required:?}"),
             ));
         }
+    }
+    let expected = frozen_table(frozen);
+    match marked_block(source, TABLE_BEGIN, TABLE_END) {
+        Ok(actual) if actual == expected => {}
+        Ok(_) => violations.push(violation(
+            DOCTRINE_FILE,
+            format!(
+                "the table of frozen schemas does not match {POLICY_FILE}; replace it with:\n{expected}"
+            ),
+        )),
+        Err(error) => violations.push(violation(
+            DOCTRINE_FILE,
+            format!("the table of frozen schemas is malformed: {error}"),
+        )),
     }
 }
 
@@ -812,7 +874,7 @@ pub fn check_sources(policy: &str, sources: &BTreeMap<String, String>) -> Schema
     audit_not_promised(not_promised, sources, &mut classified, &mut violations);
 
     let scanned = audit_accretion(&scope, sources, &classified, &mut violations);
-    check_doctrine(sources, &mut violations);
+    check_doctrine(frozen, sources, &mut violations);
 
     decisions.push(note(
         "repository",
@@ -935,15 +997,24 @@ mod tests {
             .iter()
             .map(|(path, body)| (path.to_string(), body.to_string()))
             .collect();
-        map.entry(DOCTRINE_FILE.to_string()).or_insert_with(|| {
-            let mut built = String::new();
-            for term in REQUIRED_DOCTRINE {
-                built.push_str(term);
-                built.push('\n');
-            }
-            built
-        });
+        map.entry(DOCTRINE_FILE.to_string())
+            .or_insert_with(|| doctrine(DEMO_FROZEN));
         map
+    }
+
+    /// A policy document for a registry with these frozen records.
+    fn doctrine(frozen: &str) -> String {
+        let parsed = JsonParser::with_string_limit(&format!("[{frozen}]"), MAX_POLICY_BYTES)
+            .finish()
+            .expect("fixture records parse");
+        let mut built = String::new();
+        for term in REQUIRED_DOCTRINE {
+            built.push_str(term);
+            built.push('\n');
+        }
+        built.push_str(&frozen_table(arr(&parsed).expect("an array of records")));
+        built.push('\n');
+        built
     }
 
     fn policy(frozen: &str, not_promised: &str) -> String {
@@ -1003,6 +1074,25 @@ mod tests {
                 .decisions
                 .iter()
                 .any(|note| note.verdict == "inventory")
+        );
+    }
+
+    #[test]
+    fn a_document_that_lists_other_schemas_than_the_registry_is_caught() {
+        let mut stale = clean_sources();
+        let document = stale.get_mut(DOCTRINE_FILE).expect("fixture document");
+        *document = document.replace(
+            "| `3` | `auto-migration-receipt` |",
+            "| `2` | `no-predecessor` |",
+        );
+        let report = check_sources(&policy(DEMO_FROZEN, ""), &stale);
+        assert!(
+            report.violations.iter().any(|item| {
+                item.crate_name == DOCTRINE_FILE
+                    && item.detail.contains("| `demo.format` | `fs-demo` |")
+            }),
+            "the refusal prints the table to paste: {:?}",
+            report.violations
         );
     }
 
@@ -1190,14 +1280,7 @@ mod tests {
         };
         write("crates/fs-demo/src/lib.rs", DEMO_SRC);
         write("crates/fs-demo/tests/demo.rs", DEMO_TEST);
-        write(DOCTRINE_FILE, &{
-            let mut built = String::new();
-            for term in REQUIRED_DOCTRINE {
-                built.push_str(term);
-                built.push('\n');
-            }
-            built
-        });
+        write(DOCTRINE_FILE, &doctrine(DEMO_FROZEN));
         write(POLICY_FILE, &policy(DEMO_FROZEN, ""));
 
         let clean = check_schema_policy(&base);

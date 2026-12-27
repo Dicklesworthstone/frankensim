@@ -673,7 +673,7 @@ impl DocFacts {
     }
 }
 
-fn marked_block<'a>(source: &'a str, begin: &str, end: &str) -> Result<&'a str, String> {
+pub(crate) fn marked_block<'a>(source: &'a str, begin: &str, end: &str) -> Result<&'a str, String> {
     let starts: Vec<usize> = source
         .match_indices(begin)
         .map(|(index, _)| index)
@@ -1782,7 +1782,7 @@ fn check_authoring_guides(root: &Path, readme: &str) -> (Vec<Violation>, Vec<Pol
     ];
     const BEGIN: &str = "<!-- BEGIN GENERATED: lowering-registry -->";
     const END: &str = "<!-- END GENERATED: lowering-registry -->";
-    const REGEN_HINT: &str = "regenerate with `FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices,machine-slices assembly_reference_generated_tables_match_live_registry`";
+    const REGEN_HINT: &str = "regenerate with `FRANKENSIM_UPDATE_ASSEMBLY_REFERENCE=1 cargo ltest --offline -p fs-system --lib --features slices,plate-slices,conduction-slices,cht-slices,nuclear-slices,aero-slices,machine-slices,solid-slices assembly_reference_generated_tables_match_live_registry`";
 
     let mut violations = Vec::new();
     let mut decisions = Vec::new();

@@ -196,7 +196,7 @@ impl Layer {
 /// besides `std` (Decalogue P1). The libraries are workspaces whose member
 /// crates use these prefixes (probed from the actual sibling repos):
 /// asupersync (single crate), fsqlite* (FrankenSQLite), fnx-* (FrankenNetworkx),
-/// fnp-* (FrankenNumpy), ft-* (FrankenTorch), fsci-* (FrankenScipy),
+/// fnp-* (FrankenNumpy), ft-* / frankentorch-* (FrankenTorch), fsci-* (FrankenScipy),
 /// fp-* (FrankenPandas).
 const CONSTELLATION_PREFIXES: &[&str] = &[
     "asupersync",
@@ -204,6 +204,7 @@ const CONSTELLATION_PREFIXES: &[&str] = &[
     "fnx-",
     "fnp-",
     "ft-",
+    "frankentorch-",
     "fsci-",
     "fp-",
 ];
@@ -295,6 +296,28 @@ fn parse_manifest(path: &Path, text: &str) -> Result<Manifest, String> {
         delta
     }
 
+    /// Extract the real package name of a dependency entry, resolving Cargo's
+    /// inline-table `package = "..."` rename syntax so renamed workspace deps
+    /// (e.g. `random = { package = "fs-rand", path = "../fs-rand" }`) resolve
+    /// to their real package identity AND spoofed renames (e.g. `fs-math = { package = "evil" }`)
+    /// are caught by the dependency policy.
+    fn resolve_dep_package_name(key: String, value: &str) -> String {
+        let trimmed = value.trim();
+        if let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+            for part in inner.split(',') {
+                if let Some((k, v)) = part.split_once('=')
+                    && k.trim() == "package"
+                {
+                    let pkg = v.trim().trim_matches('"').trim_matches('\'');
+                    if !pkg.is_empty() {
+                        return pkg.to_string();
+                    }
+                }
+            }
+        }
+        key
+    }
+
     let mut section = String::new();
     let mut name = None;
     let mut layer = None;
@@ -348,8 +371,8 @@ fn parse_manifest(path: &Path, text: &str) -> Result<Manifest, String> {
                         .ok_or_else(|| format!("{}: unknown layer {v:?}", path.display()))?,
                 );
             }
-            "[dependencies]" => runtime_deps.push(key),
-            "[dev-dependencies]" => dev_deps.push(key),
+            "[dependencies]" => runtime_deps.push(resolve_dep_package_name(key, value)),
+            "[dev-dependencies]" => dev_deps.push(resolve_dep_package_name(key, value)),
             _ => {}
         }
     }
@@ -12111,6 +12134,45 @@ path = "src/h\u0069dden.rs"
             ],
         )];
         assert!(check_deps(&ms).is_empty(), "{:?}", check_deps(&ms));
+    }
+
+    #[test]
+    fn renamed_workspace_dependency_resolves_package_name_and_catches_spoof() {
+        let valid_toml = "\
+[package]\n\
+name = \"fs-jet-column-live\"\n\
+[package.metadata.frankensim]\n\
+layer = \"L3\"\n\
+[dependencies]\n\
+random = { package = \"fs-rand\", path = \"../fs-rand\" }\n";
+        let valid = parse_manifest(Path::new("crates/fs-jet-column-live/Cargo.toml"), valid_toml)
+            .expect("parse valid renamed dep");
+        assert_eq!(valid.runtime_deps, vec!["fs-rand".to_string()]);
+        assert!(check_deps(&[valid, manifest("fs-rand", "L1", &[])]).is_empty());
+
+        let torch_toml = "\
+[package]\n\
+name = \"fs-ad\"\n\
+[package.metadata.frankensim]\n\
+layer = \"L1\"\n\
+[dependencies]\n\
+ft-autograd = { path = \"../../../frankentorch/crates/ft-autograd\", package = \"frankentorch-autograd\", optional = true }\n";
+        let torch = parse_manifest(Path::new("crates/fs-ad/Cargo.toml"), torch_toml)
+            .expect("parse renamed frankentorch dep");
+        assert_eq!(torch.runtime_deps, vec!["frankentorch-autograd".to_string()]);
+        assert!(check_deps(&[torch]).is_empty());
+
+        let spoof_toml = "\
+[package]\n\
+name = \"fs-spoof\"\n\
+[package.metadata.frankensim]\n\
+layer = \"L3\"\n\
+[dependencies]\n\
+fs-math = { package = \"ndarray\", version = \"0.16\" }\n";
+        let spoof = parse_manifest(Path::new("crates/fs-spoof/Cargo.toml"), spoof_toml)
+            .expect("parse spoof renamed dep");
+        assert_eq!(spoof.runtime_deps, vec!["ndarray".to_string()]);
+        assert_eq!(check_deps(&[spoof]).len(), 1);
     }
 
     #[test]

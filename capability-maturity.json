@@ -351,7 +351,7 @@
           "ref": "xtask/src/maturity.rs::a_well_formed_entry_passes_structural_checks"
         }
       ],
-      "notes": "L2 structural maturity evidence is live in xtask. L3+ now requires a cited lane plus a retained receipt that records the capability stage as executed at a HEAD no older than that lane. No capability currently meets that bar."
+      "notes": "L2 structural maturity evidence is live in xtask. L3+ requires a cited lane plus a retained receipt that records the capability stage as executed at a HEAD no older than that lane and matches the M5 non-test producer-AST Merkle root. Three capabilities are currently registered at L3 (thermal.conduction-solve, ledger.design-ledger, coupled.declarative-assembly) and one at L4 (cli.cooling-cht); run xtask check-maturity to verify whether retained receipts still cover current HEAD."
     },
     {
       "id": "thermal.conduction-solve",
@@ -503,7 +503,7 @@
           "ref": "examples/assemblies/summary-receipt.json"
         }
       ],
-      "notes": "L3 integrated workflow on the shared Component v1 composition kernel (`frankensim run`, `frankensim study`, `frankensim explain --explain-level 0..3`): verified end to end across all 35 `.fsim` gallery assemblies (scripts/e2e/assemblies.sh -> examples/assemblies/summary-receipt.json), certified fs-ivl enclosures (.28.6), LDFI/HDD and Galois/Symmetry study modules (.28.32), and M5 non-test producer-AST Merkle root in data/validation/assembly-e2e-receipt.json. Keeps Estimate-only authority whenever model-form/boundary-condition terms remain unmeasured; legacy fs-couple pairings remain tracked separately at L1 under coupled.multiphysics."
+      "notes": "L3 integrated workflow on the shared Component v1 composition kernel (`frankensim run`, `frankensim study`, `frankensim explain --explain-level 0..3`): verified end to end across the 35 `.fsim` gallery assemblies exercised by scripts/e2e/assemblies.sh (40 `.fsim` files now live under examples/assemblies/; receipt at examples/assemblies/summary-receipt.json), certified fs-ivl enclosures (.28.6), LDFI/HDD and Galois/Symmetry study modules (.28.32), and M5 non-test producer-AST Merkle root in data/validation/assembly-e2e-receipt.json. Keeps Estimate-only authority whenever model-form/boundary-condition terms remain unmeasured; legacy fs-couple pairings remain tracked separately at L1 under coupled.multiphysics."
     },
     {
       "id": "coupled.multiphysics",
@@ -603,7 +603,7 @@
           "ref": "crates/fs-couple/tests/bar_s1_linear3_bar.rs::bar_s1_material_strike_radiated_render_replays_and_time_axis_is_live"
         }
       ],
-      "notes": "L2 from 3-D undercut bar modal/BEM strike tests and committed instrgrade-2 before/after grades in data/instruments/grades/bars/bar-s1-after.json (Db5 mf tuned -1 cent, 43.0 dB vs 30.6 dB before). Not L3 or L4: wood and mallet material loss remain declared scenarios pending measured coupons."
+      "notes": "L2 from 3-D undercut bar modal/BEM strike tests and committed instrgrade-2 before/after grades in data/instruments/grades/bars/bar-s1-after.json (Db5 mf tuned -1 cent vs ET; spectral distance from reference recording 43.0 dB after vs 30.6 dB before, ratio_to_neighbour_ruler 3.70x vs 2.63x before — lower distance is closer). Not L3 or L4: wood and mallet material loss remain declared scenarios pending measured coupons."
     },
     {
       "id": "instruments.ungraded-families",
@@ -739,7 +739,7 @@
           "ref": "apps/wright-flyer/README.md"
         }
       ],
-      "notes": "L1 (origin class: compiled Rust/WASM `FlyerFlightSystem` in fs-flyer-wasm, three `fs-ports` Components in one `fs-system::System`: the fs-mbd 6-DOF body, the fs-wing Weissinger lattice and fs-airscrew blade-element propellers, and rail and skid contact that exerts force; the lateral, low-speed and assist terms are disclosed scripted closures in the app README's origin table). No attract mode: nothing moves before the first step. Ground effect (exact `fs-wing` vortex images, on by default) and opt-in seeded `fs-atmo` Ornstein-Uhlenbeck gusts (an estimated preset) are modelled: in the kernel test `sourced_december_17_launch_with_ground_effect_and_gusts_is_recorded` (1/30 s step, declared pitch damper), the sourced 17 December launch leaves the rail at 3.37 s with ground effect and at 9.65 s in free air. Live at frankensim.org/wright-flyer. Full assembly-driven lowering remains tracked under bead frankensim-rc-1109-root-3gc12.13.3."
+      "notes": "L1 (origin class: compiled Rust/WASM `FlyerFlightSystem` in fs-flyer-wasm, three `fs-ports` Components in one `fs-system::System`: the fs-mbd 6-DOF body, the fs-wing Weissinger lattice and fs-airscrew blade-element propellers, and rail and skid contact that exerts force; the pitch assist is scripted, as the app README's origin table says). No attract mode: nothing moves before the first step. Ground effect (exact `fs-wing` vortex images, on by default) and opt-in seeded `fs-atmo` Ornstein-Uhlenbeck gusts (an estimated preset) are modelled in the engine source: in the kernel test `sourced_december_17_launch_with_ground_effect_and_gusts_is_recorded` (1/30 s step, declared pitch damper), the sourced 17 December launch leaves the rail at 3.37 s with ground effect and at 9.65 s in free air. The page live at frankensim.org/wright-flyer is the build of 2026-11-27, which has neither ground effect nor gusts. Full assembly-driven lowering remains tracked under bead frankensim-rc-1109-root-3gc12.13.3."
     },
     {
       "id": "demos.observatory",
@@ -754,7 +754,7 @@
           "ref": "apps/observatory/README.md"
         }
       ],
-      "notes": "L1 (origin class: mixed browser/WASM showcase pairing reduced fs-wasm flagship kernels with client-side visualisers, disclosed in its per-module origin table). Not a certified continuum solve or L2/L3 verified workflow."
+      "notes": "L1 (origin class: mixed local-CLI + browser/WASM workspace running fs-cli, fs-couple heated_section_sound, and optional fs-runtime-wasm AssemblyRuntime gallery transients, disclosed in apps/observatory/README.md). Not a certified continuum solve or L2/L3 verified workflow."
     },
     {
       "id": "demos.instrument-lab",
@@ -863,7 +863,22 @@
           "ref": "apps/kitchen-web/README.md"
         }
       ],
-      "notes": "L1 (origin class: in-app model — deterministic TypeScript models in `src/sim/*.ts` running in browser and Web Workers; loads NO Rust/WASM physics crate at runtime, parity-checked against apps/kitchen-lab standalone Rust engines with fitted Gordon-Taylor/fat constants explicitly marked fitted in apps/kitchen-web/README.md). Pre-operational design screen only, not regulatory HACCP certification."
+      "notes": "L1 (origin class: mixed core-solve + in-app model — loads compiled 21-crate Rust/WASM KitchenTwinSim and StudioKitchenKernel from public/wasm/kitchen-engine/ for Stove, Oven, Cold Chain, and the 5-kitchen fleet matrix with deterministic TypeScript fallback in src/sim/physicsKernels.ts, while remaining chapters run deterministic TypeScript models in browser and Web Workers; fitted Gordon-Taylor/fat constants explicitly marked fitted in apps/kitchen-web/README.md). Pre-operational design screen only, not regulatory HACCP certification."
+    },
+    {
+      "id": "demos.landfill",
+      "title": "Landfill machinery and environment engine (apps/landfill)",
+      "level": "L1",
+      "owner": "jemanuel",
+      "last_review": "2026-12-23",
+      "crates": ["fs-runtime", "fs-system", "fs-mbd", "fs-modal", "fs-wing", "fs-atmo", "fs-thermochem", "fs-convection", "fs-machine"],
+      "evidence": [
+        {
+          "kind": "doc",
+          "ref": "apps/landfill/README.md"
+        }
+      ],
+      "notes": "L1 (origin class: core solve). The FrankenWaste page supplies the job and elapsed time to fs-runtime. The compactor and flare controls run in fs-system. The fresh lift and its initial raise are scripted. Waste compaction estimates lack field validation."
     },
     {
       "id": "demos.steam-turbine",

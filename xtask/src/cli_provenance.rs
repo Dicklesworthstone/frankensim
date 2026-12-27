@@ -27,6 +27,8 @@ pub const CHECK: &str = "cli-provenance";
 
 const NATIVE_LEDGER_VARIANTS: &[&str] = &[
     "CoolingCht",
+    // Native ledger-branching fork & selective recomputation (`recompute_fork::fork_run_path`).
+    "Fork",
     "Import",
     "KitchenRun",
     "Program",
@@ -41,10 +43,20 @@ const NATIVE_LEDGER_VARIANTS: &[&str] = &[
 const NON_SOLVER_META_VARIANTS: &[&str] = &[
     "Compare",
     "Explain",
+    "ForkHelp",
     "Help",
+    "HelpAll",
+    "HelpOf",
+    "HelpRun",
     "HelpSchema",
     "Lineage",
+    // Material authoring emits a source-bound card with a content hash and runs no solver.
+    "Material",
+    // Intentional refusal explaining why `merge` does not exist (`recompute_fork::merge_omitted_refusal`).
+    "MergeOmitted",
     "MeshExport",
+    // Starter short-form file template generator (`short_form::new_file`); executes no physics solver.
+    "New",
     "Package",
     "PlanProgram",
     // Read-only RULE 1.1 resource/admission preflight (`run_preflight_command`).
