@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-ss304-ground-polished
+redistribution	permitted	Published Rohsenow pool-boiling and IR emissivity parameters for ground and polished 304 stainless steel cookware; attribution retained
+citation	Ground and polished stainless steel cookware boiling (Rohsenow C_sf = 0.0080 for water), wettability, clean vs oxidized IR emissivity, and pan-to-food contact conductance [provenance:measured/empirical]: Rohsenow (1952) Trans ASME 74:969-976 (ground and polished stainless steel-water C_sf = 0.0080); Incropera & DeWitt Table A.11; Pan et al. (2000) J Food Eng 46:139-145
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

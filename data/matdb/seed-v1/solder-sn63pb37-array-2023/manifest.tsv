@@ -1,0 +1,18 @@
+frankensim.matdb-manifest.v3
+pack_id	solder-sn63pb37-array-2023
+redistribution	permitted	Attributed numerical facts and original modeling notes only. No source PDF, text, images or table layout.
+citation	Array Solders, 63Sn/37Pb solder alloy, June 2023, p. 1, eutectic temperature, electrical and thermal conductivity, expansion over 25 to 150 degC. https://arraysolders.com/wp-content/uploads/2023/06/TDS-63sn37pb.pdf
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	array-tds	properties.tsv	material-tsv-v1
+property	mean_expansion	mean-linear-thermal-expansion-coefficient	dimensional
+property	solidus	solidus-temperature	absolute-temperature
+property	thermal	thermal-conductivity	thermal-conductivity
+property	electrical	electrical-conductivity	dimensional
+property	resistivity	electrical-resistivity	dimensional
+axis	known	source-test-temperature-known	dimensional
+axis	reference	engineering-reference-model	dimensional
+axis	matched	source-specimens-matched	dimensional
+axis	method	source-test-method-known	dimensional
+axis	alloy	source-alloy-sn63pb37	dimensional
+axis	start	source-reference-temperature	absolute-temperature
+axis	end	source-range-end-temperature	absolute-temperature

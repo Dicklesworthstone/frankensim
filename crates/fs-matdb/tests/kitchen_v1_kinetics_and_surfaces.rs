@@ -1279,3 +1279,89 @@ validity\tm\tT\t253.15\t533.15\tK\n";
     );
     assert_eq!(find_oem_token("Heavy Lodge cast iron"), Some("lodge"));
 }
+
+#[test]
+fn kitchen_v1_sixteen_cookware_surfaces_expanded_coverage_and_ceilings() {
+    let all_cookware_slugs = [
+        "cookware-ss304",
+        "cookware-ss304-ground-polished",
+        "cookware-ss316-etched",
+        "cookware-carbon-steel",
+        "cookware-cast-iron-bare",
+        "cookware-cast-iron-seasoned",
+        "cookware-copper",
+        "cookware-tin-lined-copper",
+        "cookware-brass",
+        "cookware-aluminum-anodized",
+        "cookware-aluminum-bare",
+        "cookware-chrome-griddle",
+        "cookware-enamel-porcelain",
+        "cookware-borosilicate-glass",
+        "cookware-cordierite-hearth",
+        "cookware-ptfe-nonstick",
+    ];
+    assert!(
+        all_cookware_slugs.len() >= 15,
+        "KDT/29.40 requires at least 15 cookware surface cards"
+    );
+
+    let mut clean_eps = BTreeMap::new();
+    let mut csf_water = BTreeMap::new();
+    for slug in all_cookware_slugs {
+        let (_, pack) = load_named_pack("surfaces", slug);
+        let card = find_model(&pack, "surface");
+        assert_eq!(card.law.0, "kitchen-cookware-surface-v1");
+        let csf = param_value(card, "rohsenow_csf_water", Dims::NONE);
+        assert!(csf > 0.002 && csf < 0.03, "{slug} csf_water={csf}");
+        assert!((param_value(card, "rohsenow_n_water", Dims::NONE) - 1.0).abs() <= 1e-9);
+        assert!(param_value(card, "rohsenow_csf_ethanol", Dims::NONE) > 0.001);
+        assert!((param_value(card, "rohsenow_n_ethanol", Dims::NONE) - 1.7).abs() <= 1e-9);
+        let theta_rad = param_value(card, "contact_angle_water", Dims::NONE);
+        assert!(theta_rad > 0.5 && theta_rad < PI, "{slug} theta_rad={theta_rad}");
+        let eps_c = param_value(card, "emissivity_clean", Dims::NONE);
+        let eps_s = param_value(card, "emissivity_seasoned_oxidized", Dims::NONE);
+        assert!(eps_c > 0.0 && eps_c <= eps_s && eps_s < 1.0, "{slug}");
+        let h_dry = param_value(card, "contact_conductance_dry", DIMS_HTC);
+        let h_oil = param_value(card, "contact_conductance_oiled", DIMS_HTC);
+        let r_dry = param_value(card, "contact_resistance_dry", DIMS_CONTACT_RESISTANCE);
+        let r_oil = param_value(card, "contact_resistance_oiled", DIMS_CONTACT_RESISTANCE);
+        assert!((h_dry * r_dry - 1.0).abs() <= 1e-4, "{slug} dry reciprocity");
+        assert!((h_oil * r_oil - 1.0).abs() <= 1e-4, "{slug} oiled reciprocity");
+        assert!(h_oil >= 3.0 * h_dry, "{slug} oil film conductance gain");
+        assert!(param_value(card, "protein_adhesion_release_energy", DIMS_SURFACE_ENERGY) > 0.0);
+        assert!(param_value(card, "surface_roughness_ra", DIMS_LENGTH) > 0.0);
+        let t_max = param_value(card, "max_safe_temp_k", DIMS_TEMP);
+        let (_, t_bound_hi) = card.validity.bound("T").expect("T bound");
+        assert!((t_max - t_bound_hi).abs() <= 1e-6, "{slug} ceiling mismatch");
+        clean_eps.insert(slug, eps_c);
+        csf_water.insert(slug, csf);
+    }
+
+    // Exact Rohsenow (1952) stainless-steel finish and brass water-boiling constants.
+    assert!((csf_water["cookware-ss304-ground-polished"] - 0.0080).abs() <= 1e-12);
+    assert!((csf_water["cookware-ss316-etched"] - 0.0133).abs() <= 1e-12);
+    assert!((csf_water["cookware-brass"] - 0.0060).abs() <= 1e-12);
+
+    // Hard-chrome griddle cuts clean radiant emissivity >5x relative to bare cast iron.
+    assert!(
+        clean_eps["cookware-cast-iron-bare"] / clean_eps["cookware-chrome-griddle"] > 5.0,
+        "chrome griddle must carry >5x lower clean IR emissivity than bare cast iron"
+    );
+    // Non-metallic vitreous/ceramic/glass surfaces carry high IR emissivity >= 0.85.
+    assert!(clean_eps["cookware-enamel-porcelain"] >= 0.85);
+    assert!(clean_eps["cookware-borosilicate-glass"] >= 0.90);
+    assert!(clean_eps["cookware-cordierite-hearth"] >= 0.85);
+
+    // Tin-lined copper hard physical melting ceiling at ITS-90 pure Sn melting point (505.08 K = 231.93 C).
+    let (_, tin_pack) = load_named_pack("surfaces", "cookware-tin-lined-copper");
+    let tin = find_model(&tin_pack, "surface");
+    assert!((param_value(tin, "max_safe_temp_k", DIMS_TEMP) - 505.08).abs() <= 1e-9);
+    assert!(tin.validity.contains(&BTreeMap::from([
+        ("T".to_string(), 505.08),
+        ("P_contact".to_string(), 1_000.0),
+    ])));
+    assert!(!tin.validity.contains(&BTreeMap::from([
+        ("T".to_string(), 505.09),
+        ("P_contact".to_string(), 1_000.0),
+    ])));
+}

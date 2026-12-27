@@ -1,0 +1,91 @@
+frankensim.matdb-source.v1
+observation	wall	B flute with 125, 120 and 125 g/m2 constituent papers	Table 1 nominal 415 g/m2, 2.97 mm. Table A1 mass and caliper after 20 °C conditioning	Chamber exposure 5–8 h with final hourly mass increase at most 0.25%. Relative humidity describes the air. Water fraction, adhesive formulation, exact flute geometry and pressure are unavailable. Density divides each conditioned mass per area by its companion mean caliper. The conditioned means replace the nominal dimensions for these two states.
+observation	bend	Four-point bending of 250 × 50 mm board strips immediately after conditioning	Table 3 BNT. Five samples per state, 37.5 mm/min. Direction 1 is the authors’ MD (along flute), 2 their CD (across flute)	The 23 °C, 50% RH references are 3.39 N m for MD and 1.54 N m for CD. At 20 °C the reported MD factors for 50% and 90% RH are 102% and 67%, the CD factors 108% and 55%. Products of rounded values are estimates, with no guaranteed error or interpolation. This is board bending stiffness per width, not strip EI, paper modulus or a failure criterion.
+scalar	area-rh50	wall	areal_density	0.414	kg/m2	constant
+uncertainty	area-rh50	unstated	-	-	-	-
+validity	area-rh50	source_b_flute_125_120_125	1	1	1
+validity	area-rh50	conditioning_temperature	293.15	293.15	K
+validity	area-rh50	source_moisture_known	0	0	1
+validity	area-rh50	source_adhesive_known	0	0	1
+validity	area-rh50	source_pressure_known	0	0	1
+validity	area-rh50	conditioning_relative_humidity	0.5	0.5	1
+scalar	caliper-rh50	wall	thickness	0.00296	m	constant
+uncertainty	caliper-rh50	unstated	-	-	-	-
+validity	caliper-rh50	source_b_flute_125_120_125	1	1	1
+validity	caliper-rh50	conditioning_temperature	293.15	293.15	K
+validity	caliper-rh50	source_moisture_known	0	0	1
+validity	caliper-rh50	source_adhesive_known	0	0	1
+validity	caliper-rh50	source_pressure_known	0	0	1
+validity	caliper-rh50	conditioning_relative_humidity	0.5	0.5	1
+scalar	apparent-rh50	wall	density	139.86486486486487	kg/m3	constant
+uncertainty	apparent-rh50	unstated	-	-	-	-
+validity	apparent-rh50	source_b_flute_125_120_125	1	1	1
+validity	apparent-rh50	conditioning_temperature	293.15	293.15	K
+validity	apparent-rh50	source_moisture_known	0	0	1
+validity	apparent-rh50	source_adhesive_known	0	0	1
+validity	apparent-rh50	source_pressure_known	0	0	1
+validity	apparent-rh50	conditioning_relative_humidity	0.5	0.5	1
+scalar	md-rh50	wall,bend	bending_stiffness_per_width	3.4578	N*m	constant
+uncertainty	md-rh50	unstated	-	-	-	-
+validity	md-rh50	source_b_flute_125_120_125	1	1	1
+validity	md-rh50	conditioning_temperature	293.15	293.15	K
+validity	md-rh50	source_moisture_known	0	0	1
+validity	md-rh50	source_adhesive_known	0	0	1
+validity	md-rh50	source_pressure_known	0	0	1
+validity	md-rh50	conditioning_relative_humidity	0.5	0.5	1
+validity	md-rh50	test_direction	1	1	1
+validity	md-rh50	test_speed	0.000625	0.000625	m/s
+scalar	cd-rh50	wall,bend	bending_stiffness_per_width	1.6632	N*m	constant
+uncertainty	cd-rh50	unstated	-	-	-	-
+validity	cd-rh50	source_b_flute_125_120_125	1	1	1
+validity	cd-rh50	conditioning_temperature	293.15	293.15	K
+validity	cd-rh50	source_moisture_known	0	0	1
+validity	cd-rh50	source_adhesive_known	0	0	1
+validity	cd-rh50	source_pressure_known	0	0	1
+validity	cd-rh50	conditioning_relative_humidity	0.5	0.5	1
+validity	cd-rh50	test_direction	2	2	1
+validity	cd-rh50	test_speed	0.000625	0.000625	m/s
+scalar	area-rh90	wall	areal_density	0.440	kg/m2	constant
+uncertainty	area-rh90	unstated	-	-	-	-
+validity	area-rh90	source_b_flute_125_120_125	1	1	1
+validity	area-rh90	conditioning_temperature	293.15	293.15	K
+validity	area-rh90	source_moisture_known	0	0	1
+validity	area-rh90	source_adhesive_known	0	0	1
+validity	area-rh90	source_pressure_known	0	0	1
+validity	area-rh90	conditioning_relative_humidity	0.9	0.9	1
+scalar	caliper-rh90	wall	thickness	0.00298	m	constant
+uncertainty	caliper-rh90	unstated	-	-	-	-
+validity	caliper-rh90	source_b_flute_125_120_125	1	1	1
+validity	caliper-rh90	conditioning_temperature	293.15	293.15	K
+validity	caliper-rh90	source_moisture_known	0	0	1
+validity	caliper-rh90	source_adhesive_known	0	0	1
+validity	caliper-rh90	source_pressure_known	0	0	1
+validity	caliper-rh90	conditioning_relative_humidity	0.9	0.9	1
+scalar	apparent-rh90	wall	density	147.6510067114094	kg/m3	constant
+uncertainty	apparent-rh90	unstated	-	-	-	-
+validity	apparent-rh90	source_b_flute_125_120_125	1	1	1
+validity	apparent-rh90	conditioning_temperature	293.15	293.15	K
+validity	apparent-rh90	source_moisture_known	0	0	1
+validity	apparent-rh90	source_adhesive_known	0	0	1
+validity	apparent-rh90	source_pressure_known	0	0	1
+validity	apparent-rh90	conditioning_relative_humidity	0.9	0.9	1
+scalar	md-rh90	wall,bend	bending_stiffness_per_width	2.2713	N*m	constant
+uncertainty	md-rh90	unstated	-	-	-	-
+validity	md-rh90	source_b_flute_125_120_125	1	1	1
+validity	md-rh90	conditioning_temperature	293.15	293.15	K
+validity	md-rh90	source_moisture_known	0	0	1
+validity	md-rh90	source_adhesive_known	0	0	1
+validity	md-rh90	source_pressure_known	0	0	1
+validity	md-rh90	conditioning_relative_humidity	0.9	0.9	1
+validity	md-rh90	test_direction	1	1	1
+validity	md-rh90	test_speed	0.000625	0.000625	m/s
+scalar	cd-rh90	wall,bend	bending_stiffness_per_width	0.847	N*m	constant
+uncertainty	cd-rh90	unstated	-	-	-	-
+validity	cd-rh90	source_b_flute_125_120_125	1	1	1
+validity	cd-rh90	conditioning_temperature	293.15	293.15	K
+validity	cd-rh90	source_moisture_known	0	0	1
+validity	cd-rh90	source_adhesive_known	0	0	1
+validity	cd-rh90	source_pressure_known	0	0	1
+validity	cd-rh90	conditioning_relative_humidity	0.9	0.9	1
+validity	cd-rh90	test_direction	2	2	1
+validity	cd-rh90	test_speed	0.000625	0.000625	m/s

@@ -1,0 +1,13 @@
+frankensim.matdb-manifest.v3
+pack_id	steel-a36-plate-9p5mm-cte-arbogast2020
+redistribution	permitted	Selected numerical values adapted from Sections 2, 3.1, 3.3 and Tables 2 and 4 under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+citation	Alexander Arbogast, Sougata Roy, Andrzej Nycz, Mark W. Noakes, Christopher Masuo, and Sudarsanam Suresh Babu, Investigating the Linear Thermal Expansion of Additively Manufactured Multi-Material Joining between Invar and Steel, Materials 13(24) (2020) 5683, Sections 2, 3.1, 3.3, Tables 2 and 4 (unwelded A36 baseplate). https://doi.org/10.3390/ma13245683
+license	CC-BY-4.0
+source	arbogast2020	properties.tsv	material-tsv-v1
+property	cte	linear-thermal-expansion-coefficient	dimensional
+property	cte_sd	linear-thermal-expansion-coefficient-sd	dimensional
+property	strain_40_160	thermal-strain-40c-to-160c	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	thickness	plate-thickness	dimensional
+axis	method	source-measurement-method	dimensional
+axis	direction	measurement-direction	dimensional

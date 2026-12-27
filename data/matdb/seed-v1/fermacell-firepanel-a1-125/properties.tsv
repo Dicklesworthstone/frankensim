@@ -1,0 +1,15 @@
+frankensim.matdb-source.v1
+observation	board	Firepanel A1, 12.5 mm nominal board	European product specifications, James Hardie Europe	Manufacturer tolerance on bulk density only. Areal mass is approximate. No statistical population, measurement uncertainty, test temperature, moisture conditioning or thickness tolerance supplied for these figures.
+scalar	density	board	density	1200	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+variation	density	tolerance	50	kg/m3	-	-
+validity	density	nominal_thickness	0.0125	0.0125	m
+validity	density	source_firepanel_a1	1	1	1
+validity	density	source_temperature_known	0	0	1
+validity	density	source_moisture_state_known	0	0	1
+scalar	areal	board	areal	15	kg/m2	constant
+uncertainty	areal	unstated	-	-	-	-
+validity	areal	nominal_thickness	0.0125	0.0125	m
+validity	areal	source_firepanel_a1	1	1	1
+validity	areal	source_temperature_known	0	0	1
+validity	areal	source_moisture_state_known	0	0	1

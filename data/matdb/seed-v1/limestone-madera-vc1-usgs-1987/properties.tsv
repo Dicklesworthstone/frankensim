@@ -1,0 +1,87 @@
+frankensim.matdb-source.v1
+observation	madera	Madera Limestone, borehole VC-1, Valles Caldera, New Mexico	Cores wrapped in foil and wax at the drill site. Four competent rock disks measured by divided bar. Conductivity is vertical. Reported formation dip 25 degrees southeast.	Preserved condition only. No water content, saturation, effective stress, pore fluid pressure, bedding-parallel conductivity or anisotropy tensor.
+observation	table	USGS OFR 87-184, Table 1 p. 10, divided-bar entries marked 1	Room-temperature readings in the reported 19 to 28 degree Celsius test band. Keep each specimen separate. Convert density from g/cm3 to kg/m3 and porosity from percent to fraction.	Depth intervals identify core specimens. No interpolation in depth or porosity. Exact measurement temperature and uncertainty per disk are unreported. No temperature law, in-situ geothermal correction or heat capacity.
+observation	vc-704-0	VC-1 core 704.0 to 704.2 m	Measured density 2.56 g/cm3, porosity 6.7%, vertical conductivity 3.27 W/(m K).	These values belong to the same reported depth interval.
+observation	vc-732-8	VC-1 core 732.8 to 733.0 m	Measured density 2.64 g/cm3, porosity 1.2%, vertical conductivity 3.57 W/(m K).	These values belong to the same reported depth interval.
+observation	vc-749-4	VC-1 core 749.4 to 749.7 m	Measured density 2.65 g/cm3, porosity 2.2%, vertical conductivity 3.07 W/(m K).	These values belong to the same reported depth interval.
+observation	vc-777-8	VC-1 core 777.8 to 778.0 m	Measured density 2.55 g/cm3, porosity 8.6%, vertical conductivity 4.31 W/(m K).	These values belong to the same reported depth interval.
+scalar	conductivity-704-0	madera,table,vc-704-0	conductivity	3.27	W/m/K	constant
+uncertainty	conductivity-704-0	unstated	-	-	-	-
+validity	conductivity-704-0	core_top_depth	704	704	m
+validity	conductivity-704-0	core_bottom_depth	704.2	704.2	m
+validity	conductivity-704-0	source_porosity_fraction	0.067	0.067	1
+validity	conductivity-704-0	vertical_heat_flow	1	1	1
+validity	conductivity-704-0	formation_dip_se_degrees	25	25	1
+validity	conductivity-704-0	source_preserved_core	1	1	1
+validity	conductivity-704-0	saturation_known	0	0	1
+validity	conductivity-704-0	test_temperature_known	0	0	1
+scalar	density-704-0	madera,table,vc-704-0	density	2560	kg/m3	constant
+uncertainty	density-704-0	unstated	-	-	-	-
+validity	density-704-0	core_top_depth	704	704	m
+validity	density-704-0	core_bottom_depth	704.2	704.2	m
+validity	density-704-0	source_porosity_fraction	0.067	0.067	1
+validity	density-704-0	vertical_heat_flow	1	1	1
+validity	density-704-0	formation_dip_se_degrees	25	25	1
+validity	density-704-0	source_preserved_core	1	1	1
+validity	density-704-0	saturation_known	0	0	1
+validity	density-704-0	test_temperature_known	0	0	1
+scalar	conductivity-732-8	madera,table,vc-732-8	conductivity	3.57	W/m/K	constant
+uncertainty	conductivity-732-8	unstated	-	-	-	-
+validity	conductivity-732-8	core_top_depth	732.8	732.8	m
+validity	conductivity-732-8	core_bottom_depth	733	733	m
+validity	conductivity-732-8	source_porosity_fraction	0.012	0.012	1
+validity	conductivity-732-8	vertical_heat_flow	1	1	1
+validity	conductivity-732-8	formation_dip_se_degrees	25	25	1
+validity	conductivity-732-8	source_preserved_core	1	1	1
+validity	conductivity-732-8	saturation_known	0	0	1
+validity	conductivity-732-8	test_temperature_known	0	0	1
+scalar	density-732-8	madera,table,vc-732-8	density	2640	kg/m3	constant
+uncertainty	density-732-8	unstated	-	-	-	-
+validity	density-732-8	core_top_depth	732.8	732.8	m
+validity	density-732-8	core_bottom_depth	733	733	m
+validity	density-732-8	source_porosity_fraction	0.012	0.012	1
+validity	density-732-8	vertical_heat_flow	1	1	1
+validity	density-732-8	formation_dip_se_degrees	25	25	1
+validity	density-732-8	source_preserved_core	1	1	1
+validity	density-732-8	saturation_known	0	0	1
+validity	density-732-8	test_temperature_known	0	0	1
+scalar	conductivity-749-4	madera,table,vc-749-4	conductivity	3.07	W/m/K	constant
+uncertainty	conductivity-749-4	unstated	-	-	-	-
+validity	conductivity-749-4	core_top_depth	749.4	749.4	m
+validity	conductivity-749-4	core_bottom_depth	749.7	749.7	m
+validity	conductivity-749-4	source_porosity_fraction	0.022	0.022	1
+validity	conductivity-749-4	vertical_heat_flow	1	1	1
+validity	conductivity-749-4	formation_dip_se_degrees	25	25	1
+validity	conductivity-749-4	source_preserved_core	1	1	1
+validity	conductivity-749-4	saturation_known	0	0	1
+validity	conductivity-749-4	test_temperature_known	0	0	1
+scalar	density-749-4	madera,table,vc-749-4	density	2650	kg/m3	constant
+uncertainty	density-749-4	unstated	-	-	-	-
+validity	density-749-4	core_top_depth	749.4	749.4	m
+validity	density-749-4	core_bottom_depth	749.7	749.7	m
+validity	density-749-4	source_porosity_fraction	0.022	0.022	1
+validity	density-749-4	vertical_heat_flow	1	1	1
+validity	density-749-4	formation_dip_se_degrees	25	25	1
+validity	density-749-4	source_preserved_core	1	1	1
+validity	density-749-4	saturation_known	0	0	1
+validity	density-749-4	test_temperature_known	0	0	1
+scalar	conductivity-777-8	madera,table,vc-777-8	conductivity	4.31	W/m/K	constant
+uncertainty	conductivity-777-8	unstated	-	-	-	-
+validity	conductivity-777-8	core_top_depth	777.8	777.8	m
+validity	conductivity-777-8	core_bottom_depth	778	778	m
+validity	conductivity-777-8	source_porosity_fraction	0.086	0.086	1
+validity	conductivity-777-8	vertical_heat_flow	1	1	1
+validity	conductivity-777-8	formation_dip_se_degrees	25	25	1
+validity	conductivity-777-8	source_preserved_core	1	1	1
+validity	conductivity-777-8	saturation_known	0	0	1
+validity	conductivity-777-8	test_temperature_known	0	0	1
+scalar	density-777-8	madera,table,vc-777-8	density	2550	kg/m3	constant
+uncertainty	density-777-8	unstated	-	-	-	-
+validity	density-777-8	core_top_depth	777.8	777.8	m
+validity	density-777-8	core_bottom_depth	778	778	m
+validity	density-777-8	source_porosity_fraction	0.086	0.086	1
+validity	density-777-8	vertical_heat_flow	1	1	1
+validity	density-777-8	formation_dip_se_degrees	25	25	1
+validity	density-777-8	source_preserved_core	1	1	1
+validity	density-777-8	saturation_known	0	0	1
+validity	density-777-8	test_temperature_known	0	0	1

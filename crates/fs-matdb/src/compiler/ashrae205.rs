@@ -10,8 +10,8 @@
 //! git blob 2f678c85599c6dab9a2eb6d36f727312eff69738, Apache-2.0.
 //! Parsing and licensing stay at this offline boundary; L1 loads typed cards.
 
+use super::json::{JsonParser, JsonValue};
 use super::*;
-use crate::depgraph::{JsonParser, JsonValue};
 use fs_matdb::performance::{CurveAxis, CurveCard, CurveNormalization};
 
 pub(super) const PROFILE: &str = "ashrae205-rs0001-v1";
@@ -100,9 +100,14 @@ pub(super) fn compile(
         ));
     }
     let source = &sources[0];
-    let parsed = JsonParser::new(&source.text)
+    let parsed = JsonParser::with_string_limit(&source.text, 32 * 1024)
         .finish()
-        .map_err(|detail| error(&source.spec.id, detail))?;
+        .map_err(|detail| {
+            error(
+                &source.spec.id,
+                detail.replace("Cargo metadata", "ASHRAE 205"),
+            )
+        })?;
     let root = object(Some(&parsed), "representation")?;
     let metadata = object(root.get("metadata"), "metadata")?;
     expect_text(metadata, "data_model", "ASHRAE_205")?;

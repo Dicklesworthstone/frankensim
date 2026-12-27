@@ -1,0 +1,33 @@
+frankensim.matdb-manifest.v3
+pack_id	chloroprene-cr45-grzadziela2026
+redistribution	permitted	CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) numerical parameters and measured mount responses from Grządziela & Kluczyk (2026). No article text or figures included.
+citation	Andrzej Grządziela and Marcin Kluczyk (2026), Cycle-Dependent Softening of Rubber-Metal Vibration Isolators Under Harmonic Compression, Materials 19(22), 4903, Tables 1-5 and Section 2. https://doi.org/10.3390/ma19224903
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	prony_branch_count	prony-branch-count	dimensional
+property	prony_equilibrium_modulus	prony-equilibrium-modulus	dimensional
+property	prony_modulus_1	prony-modulus-1	dimensional
+property	prony_relaxation_time_1	prony-relaxation-time-1	dimensional
+property	prony_modulus_2	prony-modulus-2	dimensional
+property	prony_relaxation_time_2	prony-relaxation-time-2	dimensional
+property	mount_prony_stiffness_eq	mount-prony-stiffness-eq	dimensional
+property	mount_prony_stiffness_1	mount-prony-stiffness-1	dimensional
+property	mount_prony_stiffness_2	mount-prony-stiffness-2	dimensional
+property	prony_fit_rms_error	prony-fit-rms-error	dimensional
+property	mount_storage_stiffness	mount-storage-stiffness	dimensional
+property	mount_loss_factor	mount-loss-factor	dimensional
+property	mount_secant_stiffness	mount-secant-stiffness	dimensional
+property	mount_secant_stiffness_sd	mount-secant-stiffness-sd	dimensional
+property	cycle_softening_a_inf	cycle-softening-a-inf	dimensional
+property	cycle_softening_a_b	cycle-softening-a-b	dimensional
+property	cycle_softening_exponent_p	cycle-softening-exponent-p	dimensional
+axis	source_compound_cr_45sha	source-compound-cr-45sha	dimensional
+axis	source_hardness_shore_a	source-hardness-shore-a	dimensional
+axis	source_effective_mount_modulus	source-effective-mount-modulus	dimensional
+axis	source_geometric_factor	source-geometric-factor	dimensional
+axis	source_fitted_spectrum_reference	source-fitted-spectrum-reference	dimensional
+axis	source_internal_temperature_known	source-internal-temperature-known	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	cyclic_frequency	cyclic-frequency	cyclic-frequency
+axis	cycle_count	cycle-count	dimensional
+axis	test_speed	test-speed	dimensional

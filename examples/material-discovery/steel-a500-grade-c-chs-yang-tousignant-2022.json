@@ -1,0 +1,24 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "young-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-proof-stress-0p2-percent-offset", "unit": "Pa", "kind": "dimensional"},
+    {"name": "density", "unit": "kg/m3", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "tube-outside-diameter", "value": "0.1276m", "kind": "dimensional"},
+      {"name": "wall-thickness", "value": "0.0089m", "kind": "dimensional"},
+      {"name": "source-a500-grade-c", "value": "1", "kind": "dimensional"},
+      {"name": "source-cold-formed", "value": "1", "kind": "dimensional"},
+      {"name": "source-yang-t324-127-1f", "value": "1", "kind": "dimensional"},
+      {"name": "source-specimens-matched", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-rate-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

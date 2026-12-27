@@ -115,6 +115,49 @@ fn binding(source: &Source) -> SpeciesPackRef<'_> {
     }
 }
 
+#[test]
+fn all_eight_species_and_their_nasa9_models_share_one_catalog() {
+    use fs_matdb_store::{CatalogPack, MaterialStore};
+
+    let mut packs = Vec::new();
+    for slug in [
+        "argon",
+        "carbon-dioxide",
+        "helium",
+        "neon",
+        "nitrogen",
+        "oxygen",
+        "sulfur-hexafluoride",
+        "water-vapor",
+    ] {
+        let gas = source(slug, None);
+        packs.push(CatalogPack::Species(gas.species));
+        packs.push(CatalogPack::Model(gas.nasa9));
+    }
+    let store = MaterialStore::open(":memory:").unwrap();
+    store.ingest_bundle(&packs).unwrap();
+    store.seal_corpus().unwrap();
+    let mut previous = None;
+    for pair in packs.chunks_exact(2) {
+        let id = pair[0].pack_id();
+        let species = store.load_catalog_pack(id).unwrap();
+        let model = store.load_catalog_pack(&format!("nasa9:{id}")).unwrap();
+        let species =
+            NormalizedSpeciesPack::from_bytes_verified(pair[0].content_hash(), &species.to_bytes())
+                .unwrap();
+        let model =
+            NormalizedModelPack::from_bytes_verified(pair[1].content_hash(), &model.to_bytes())
+                .unwrap();
+        let gas = standard_state_from_packs(&species, &model).unwrap();
+        let state = gas.evaluate(Temperature::new(298.15)).unwrap();
+        assert!(state.properties().cp().value() > 0.0, "{id}");
+        if let Some(wrong) = previous.as_ref() {
+            assert!(standard_state_from_packs(&species, wrong).is_err());
+        }
+        previous = Some(model);
+    }
+}
+
 /// Appendix B prints cp, H(298.15) and S(298.15) at 1 bar to three decimals.
 /// The band is half the printed unit plus 1e-5 relative: NASA's
 /// R = 8.314510 J/(mol K) (TP p. 4) differs from fs-thermochem's CODATA value

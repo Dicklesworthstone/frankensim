@@ -1,0 +1,13 @@
+frankensim.matdb-manifest.v3
+pack_id	steel-1018-cold-drawn-12mm-expansion-badaruddin2020
+redistribution	permitted	Three derived interval averages from attributed numerical facts only. No source text, figures, table or publisher licence.
+citation	M. Badaruddin et al., Construction and Building Materials 232 (2020) 117193, Sections 2 and 3.1, Table 3. https://doi.org/10.1016/j.conbuildmat.2019.117193
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	cds1018	properties.tsv	material-tsv-v1
+property	secant	mean-axial-expansion-coefficient	dimensional
+axis	t	temperature	absolute-temperature
+axis	ref	reference-temperature	absolute-temperature
+axis	bar	source-bar-diameter	dimensional
+axis	drawn	source-cold-drawn	dimensional
+axis	rate	source-heating-rate	dimensional
+axis	load	source-axial-force	dimensional

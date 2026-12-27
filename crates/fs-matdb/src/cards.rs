@@ -615,7 +615,7 @@ impl MaterialCard {
         if let Some((key, value)) = last_replacement {
             claims.insert_claim(replacement_claim(key, *value, validity))?;
         }
-        for (_, claim) in self.claims.claims_ordered() {
+        for (id, claim) in self.claims.claims_ordered() {
             if replacements
                 .get(claim.key.name())
                 .is_some_and(|(key, _)| **key == claim.key)
@@ -630,7 +630,7 @@ impl MaterialCard {
                 )?;
                 claims.register_observation(dataset.clone())?;
             }
-            claims.insert_claim(claim.clone())?;
+            claims.insert_product_claim(claim.clone(), self.claims.product_variation(id))?;
         }
         Self::supersede(self, claims, Vec::new())
     }

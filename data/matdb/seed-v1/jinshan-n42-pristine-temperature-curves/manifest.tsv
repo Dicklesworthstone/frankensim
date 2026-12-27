@@ -1,0 +1,15 @@
+frankensim.matdb-manifest.v3
+pack_id	jinshan-n42-pristine-temperature-curves
+redistribution	permitted	Chang et al., Elsevier B.V., CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ . FrankenSim digitized a subset of Figure 10a, converted to SI, rounded and derived normal flux density from magnetic polarization.
+citation	Chang, R., Bai, G., Li, Y., Yan, Z., Qin, X., Guo, J., Wang, F., and Xu, X. (2025). Synergistic regulation and optimization of microstructure, coercivity, and thermal stability in sintered NdFeB magnets through grain boundary diffusion of Dy and Al elements. Journal of Materials Research and Technology 34, 2183–2192. Section 2 and Figure 10a. https://doi.org/10.1016/j.jmrt.2024.12.235
+license	CC-BY-4.0
+source	fig10a	properties.tsv	material-tsv-v1
+property	j	demagnetization-polarization	dimensional
+property	b	derived-demagnetization-flux-density	dimensional
+axis	h	magnetic-field-strength	dimensional
+axis	t	temperature	absolute-temperature
+axis	grade	source-jinshan-n42	dimensional
+axis	treatment	source-authors-heat-treatment-applied	dimensional
+axis	method	source-instrument-nim-6500c	dimensional
+axis	sweep	source-digitized-demagnetization-branch	dimensional
+axis	recoil	source-recoil-path-known	dimensional

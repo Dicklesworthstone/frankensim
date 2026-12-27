@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-cordierite-hearth
+redistribution	permitted	Published emissivity, porous roughness, and high-temperature operating parameters for cordierite and refractory fireclay baking stones; attribution retained
+citation	Cordierite and refractory fireclay deck-oven and pizza baking hearth IR emissivity (~0.85-0.91), porous roughness, and high-temperature hearth envelope [provenance:measured/empirical]: Incropera & DeWitt Table A.11 (refractory fireclay brick eps ~ 0.75-0.94); Lienhard & Lienhard A Heat Transfer Textbook
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

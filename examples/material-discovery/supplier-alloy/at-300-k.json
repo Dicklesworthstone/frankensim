@@ -1,0 +1,13 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "materials",
+  "properties": [
+    {"name": "thermal_conductivity", "unit": "W/m/K", "kind": "dimensional"}
+  ],
+  "models": [],
+  "domain": {
+    "mode": "local-state",
+    "axes": [{"name": "T", "kind": "legacy", "value": "300 K"}]
+  },
+  "selection": "single-claim-only"
+}

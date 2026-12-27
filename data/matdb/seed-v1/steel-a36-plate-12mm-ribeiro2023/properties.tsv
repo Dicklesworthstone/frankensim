@@ -1,0 +1,74 @@
+frankensim.matdb-source.v1
+observation	plate_lot	ASTM A36 structural steel plate, 12 mm thick, supplied by Valis / BAMESA lot 24474172FG (mill test certificate 86.DO.01.22.A2), used to fabricate bolted web cover plate prototypes.	Three strictly separate strength bases are retained without pooling: basis=1 ASTM A36 code specification minima; basis=2 supplier mill certificate; basis=3 independent lab tensile coupons (n=4).	No density, Poisson ratio, thermal conductivity, or specific heat was measured on this lot. Rolling direction relative to coupon axis is unstated.
+observation	astm_min	Ribeiro et al. (2023) Sec. 2.3 and Table 1, ASTM A36 standard specification minima for structural plate.	Lower-bound code specification minimum yield (250 MPa) and ultimate strength (400 MPa).	Code minimum only, never a measured coupon property.
+observation	mill_cert	Ribeiro et al. (2023) Sec. 2.3 and Table 1, BAMESA lot 24474172FG mill certificate 86.DO.01.22.A2.	Supplier-certified batch yield strength (321 MPa), ultimate strength (434 MPa), and elongation (0.340 mm/mm).	Mill batch certification distinct from both ASTM minima and independent laboratory tensile tests.
+observation	lab_coupons	Ribeiro et al. (2023) Sec. 3.2, Sec. 4.1, Table 2: four rectangular dog-bone coupons (#124-#127), 12 mm x 6 mm reduced section, 50 mm parallel length, 25 mm MTS 634.12F-24 extensometer.	Monotonic displacement-controlled tension on MTS 810 (250 kN) at 0.05 mm/min (8.333333333333334e-7 m/s), ambient temperature. Individual coupons (fy/fu MPa): #124 404.0/453.6, #125 404.0/410.1, #126 397.1/454.1, #127 386.7/445.9.	Mean fy=397.9 MPa (CoV 2.05%) and fu=440.9 MPa (CoV 4.73%) retained separately with CoV claims; no invented confidence interval.
+observation	trilinear_model	Ribeiro et al. (2023) Sec. 2.3 and Sec. 4.1 updated trilinear elastoplastic hardening calibration (Figure 15).	Reference elastic modulus E0=199.9 GPa (literature baseline held constant), updated plastic-stage slope E0/642=311.3707 MPa, hardening-stage cap E0/10000=19.99 MPa.	Calibrated trilinear model inputs flagged engineering-reference-model=1; E0 was adopted from literature rather than directly regressed from the extensometer.
+scalar	ys-spec-min	plate_lot,astm_min	ys	250	MPa	constant
+uncertainty	ys-spec-min	unstated	-	-	-	-
+validity	ys-spec-min	thickness	0.012	0.012	m
+validity	ys-spec-min	basis	1	1	1
+validity	ys-spec-min	model	0	0	1
+scalar	uts-spec-min	plate_lot,astm_min	uts	400	MPa	constant
+uncertainty	uts-spec-min	unstated	-	-	-	-
+validity	uts-spec-min	thickness	0.012	0.012	m
+validity	uts-spec-min	basis	1	1	1
+validity	uts-spec-min	model	0	0	1
+scalar	ys-mill-cert	plate_lot,mill_cert	ys	321	MPa	constant
+uncertainty	ys-mill-cert	unstated	-	-	-	-
+validity	ys-mill-cert	thickness	0.012	0.012	m
+validity	ys-mill-cert	basis	2	2	1
+validity	ys-mill-cert	model	0	0	1
+scalar	uts-mill-cert	plate_lot,mill_cert	uts	434	MPa	constant
+uncertainty	uts-mill-cert	unstated	-	-	-	-
+validity	uts-mill-cert	thickness	0.012	0.012	m
+validity	uts-mill-cert	basis	2	2	1
+validity	uts-mill-cert	model	0	0	1
+scalar	elong-mill-cert	plate_lot,mill_cert	elong	0.340	1	constant
+uncertainty	elong-mill-cert	unstated	-	-	-	-
+validity	elong-mill-cert	thickness	0.012	0.012	m
+validity	elong-mill-cert	basis	2	2	1
+validity	elong-mill-cert	model	0	0	1
+scalar	ys-coupon-mean	plate_lot,lab_coupons	ys	397.9	MPa	constant
+uncertainty	ys-coupon-mean	unstated	-	-	-	-
+validity	ys-coupon-mean	thickness	0.012	0.012	m
+validity	ys-coupon-mean	basis	3	3	1
+validity	ys-coupon-mean	model	0	0	1
+validity	ys-coupon-mean	gauge	0.05	0.05	m
+validity	ys-coupon-mean	speed	8.333333333333333e-7	8.333333333333333e-7	m/s
+scalar	ys-coupon-cov	plate_lot,lab_coupons	ys_cov	0.0205	1	constant
+uncertainty	ys-coupon-cov	unstated	-	-	-	-
+validity	ys-coupon-cov	thickness	0.012	0.012	m
+validity	ys-coupon-cov	basis	3	3	1
+validity	ys-coupon-cov	model	0	0	1
+validity	ys-coupon-cov	gauge	0.05	0.05	m
+validity	ys-coupon-cov	speed	8.333333333333333e-7	8.333333333333333e-7	m/s
+scalar	uts-coupon-mean	plate_lot,lab_coupons	uts	440.9	MPa	constant
+uncertainty	uts-coupon-mean	unstated	-	-	-	-
+validity	uts-coupon-mean	thickness	0.012	0.012	m
+validity	uts-coupon-mean	basis	3	3	1
+validity	uts-coupon-mean	model	0	0	1
+validity	uts-coupon-mean	gauge	0.05	0.05	m
+validity	uts-coupon-mean	speed	8.333333333333333e-7	8.333333333333333e-7	m/s
+scalar	uts-coupon-cov	plate_lot,lab_coupons	uts_cov	0.0473	1	constant
+uncertainty	uts-coupon-cov	unstated	-	-	-	-
+validity	uts-coupon-cov	thickness	0.012	0.012	m
+validity	uts-coupon-cov	basis	3	3	1
+validity	uts-coupon-cov	model	0	0	1
+validity	uts-coupon-cov	gauge	0.05	0.05	m
+validity	uts-coupon-cov	speed	8.333333333333333e-7	8.333333333333333e-7	m/s
+scalar	e0-trilinear	plate_lot,trilinear_model	e0	199.9	GPa	constant
+uncertainty	e0-trilinear	unstated	-	-	-	-
+validity	e0-trilinear	thickness	0.012	0.012	m
+validity	e0-trilinear	basis	3	3	1
+validity	e0-trilinear	model	1	1	1
+scalar	ep-trilinear	plate_lot,trilinear_model	ep	311.3707165109034	MPa	constant
+uncertainty	ep-trilinear	unstated	-	-	-	-
+validity	ep-trilinear	thickness	0.012	0.012	m
+validity	ep-trilinear	basis	3	3	1
+validity	ep-trilinear	model	1	1	1
+scalar	eh-trilinear	plate_lot,trilinear_model	eh	19.99	MPa	constant
+uncertainty	eh-trilinear	unstated	-	-	-	-
+validity	eh-trilinear	thickness	0.012	0.012	m
+validity	eh-trilinear	basis	3	3	1
+validity	eh-trilinear	model	1	1	1

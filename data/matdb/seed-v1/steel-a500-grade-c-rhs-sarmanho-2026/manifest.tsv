@@ -1,0 +1,19 @@
+frankensim.matdb-manifest.v3
+pack_id	steel-a500-grade-c-rhs-sarmanho-2026
+redistribution	permitted	Section 3.1 and Table 2 adapted to SI dimensions. Shared P1 and P2 coupon values entered once. CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+citation	Arlene Maria Cunha Sarmanho, Matheus Miranda de Oliveira, Vinicius Nicchio Alves and Sylvia Letizia Ferrarezi Reis, Experimental investigation of welded I-beam to RHS column connections, REM International Engineering Journal 79(1), e250031 (2026), section 3.1 and Table 2. https://doi.org/10.1590/0370-44672025790031
+license	CC-BY-4.0
+source	sarmanho	properties.tsv	material-tsv-v1
+property	fy	tensile-yield-strength-mean	dimensional
+property	fu	tensile-strength-mean	dimensional
+property	n	source-test-count	dimensional
+property	e	young-modulus	dimensional
+axis	width	rhs-face-width	dimensional
+axis	height	rhs-section-height	dimensional
+axis	wall	wall-thickness	dimensional
+axis	steel	source-a500-grade-c	dimensional
+axis	cold	source-cold-formed	dimensional
+axis	study	source-sarmanho-rhs	dimensional
+axis	adopted	elastic-modulus-assumed	dimensional
+axis	known	source-test-temperature-known	dimensional
+axis	rate	source-test-rate-known	dimensional

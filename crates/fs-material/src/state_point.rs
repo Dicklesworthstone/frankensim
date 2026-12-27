@@ -14,6 +14,7 @@ use fs_blake3::{ContentHash, DomainHasher};
 use fs_matdb::{
     ClaimId, ClaimSet, InterfaceSystemCard, MatDbError, MaterialAnswer, MaterialCard,
     MaterialStateId, PropertyKey, PropertyUsageReceiptError, QueryPoint, SelectionPolicy,
+    canonical_property_name,
 };
 use fs_qty::semantic::{AttenuationConvention, QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Density, Dims, Pressure, QuantitySpec};
@@ -513,8 +514,8 @@ impl ResolvedScalarProperty {
 
     /// [`Self::has_only_fixed_external_conditions`], and with `held_flags`
     /// also admitting every validity coordinate that [`Self::is_held_flag`]
-    /// names. The crate's conductor response and Ohmic node ask for that;
-    /// every other caller keeps the strict rule.
+    /// names. Finite-band optical tables and static electrical consumers
+    /// opt in. The public fixed-condition predicates keep the strict rule.
     pub(crate) fn fixed_external_support(
         &self,
         temperature_axis: Option<&str>,
@@ -1147,14 +1148,12 @@ fn unique_named_property<'a>(
     properties: &'a [ResolvedScalarProperty],
     name: &str,
 ) -> Option<&'a ResolvedScalarProperty> {
-    let index = properties.partition_point(|p| p.requirement.name.as_str() < name);
-    let property = properties
-        .get(index)
-        .filter(|p| p.requirement.name == name)?;
-    if properties
-        .get(index + 1)
-        .is_some_and(|p| p.requirement.name == name)
-    {
+    let name = canonical_property_name(name);
+    let mut named = properties
+        .iter()
+        .filter(|p| canonical_property_name(&p.requirement.name) == name);
+    let property = named.next()?;
+    if named.next().is_some() {
         None
     } else {
         Some(property)

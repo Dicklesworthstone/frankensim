@@ -1,0 +1,48 @@
+frankensim.matdb-source.v1
+observation	stock	Gray one-component moisture-cured silicone paste, RTV167 column only	Seven days at 25 C and 50 percent relative humidity, footnote 1. No post-cure aging schedule given.	Typical cured bulk values. The paste specific gravity 1.12 precedes cure and cannot supply cured density. No peel, adhesion or joint claim.
+observation	thermal	RTV167 reference thermal data	Non-routine producer values, footnote 3. With the thermochemical calorie, 0.0005 cal/(s cm K) is 0.2092 W/(m K). Expansion is 27e-5 per kelvin.	Calorie convention assumed. Test temperature, direction, uncertainty and pressure unstated. Use as a nominal value only.
+observation	mechanical	RTV167 cured mechanical data	Tensile stress 56 kgf/cm2 converted at 98066.5 Pa per kgf/cm2. The 600 percent tensile elongation is expressed as a ratio.	Rate, geometry, protocol and uncertainty unstated. Shore A and ultimate properties do not determine a modulus.
+scalar	thermal-conductivity	stock,thermal	k	0.2092	W/m/K	constant
+uncertainty	thermal-conductivity	unstated	-	-	-	-
+validity	thermal-conductivity	grade	1	1	1
+validity	thermal-conductivity	single	1	1	1
+validity	thermal-conductivity	age	604800	604800	s
+validity	thermal-conductivity	cure	298.15	298.15	K
+validity	thermal-conductivity	rh	0.5	0.5	1
+validity	thermal-conductivity	known	0	0	1
+validity	thermal-conductivity	routine	0	0	1
+validity	thermal-conductivity	direction	0	0	1
+scalar	linear-thermal-expansion-coefficient	stock,thermal	cte	0.00027	K^-1	constant
+uncertainty	linear-thermal-expansion-coefficient	unstated	-	-	-	-
+validity	linear-thermal-expansion-coefficient	grade	1	1	1
+validity	linear-thermal-expansion-coefficient	single	1	1	1
+validity	linear-thermal-expansion-coefficient	age	604800	604800	s
+validity	linear-thermal-expansion-coefficient	cure	298.15	298.15	K
+validity	linear-thermal-expansion-coefficient	rh	0.5	0.5	1
+validity	linear-thermal-expansion-coefficient	known	0	0	1
+validity	linear-thermal-expansion-coefficient	routine	0	0	1
+validity	linear-thermal-expansion-coefficient	direction	0	0	1
+scalar	hardness-shore-a	stock,mechanical	hardness	37	1	constant
+uncertainty	hardness-shore-a	unstated	-	-	-	-
+validity	hardness-shore-a	grade	1	1	1
+validity	hardness-shore-a	single	1	1	1
+validity	hardness-shore-a	age	604800	604800	s
+validity	hardness-shore-a	cure	298.15	298.15	K
+validity	hardness-shore-a	rh	0.5	0.5	1
+validity	hardness-shore-a	known	0	0	1
+scalar	tensile-strength	stock,mechanical	tensile	5491724	Pa	constant
+uncertainty	tensile-strength	unstated	-	-	-	-
+validity	tensile-strength	grade	1	1	1
+validity	tensile-strength	single	1	1	1
+validity	tensile-strength	age	604800	604800	s
+validity	tensile-strength	cure	298.15	298.15	K
+validity	tensile-strength	rh	0.5	0.5	1
+validity	tensile-strength	known	0	0	1
+scalar	tensile-elongation	stock,mechanical	elongation	6	1	constant
+uncertainty	tensile-elongation	unstated	-	-	-	-
+validity	tensile-elongation	grade	1	1	1
+validity	tensile-elongation	single	1	1	1
+validity	tensile-elongation	age	604800	604800	s
+validity	tensile-elongation	cure	298.15	298.15	K
+validity	tensile-elongation	rh	0.5	0.5	1
+validity	tensile-elongation	known	0	0	1

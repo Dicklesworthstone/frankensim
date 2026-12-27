@@ -1,0 +1,39 @@
+frankensim.matdb-source.v1
+observation	reference	63 percent Sn and 37 percent Pb by mass	Manufacturer bulk reference	No batch, measurement method, matches to calorimetry specimens, joint history or uncertainty specified. Excludes paste and assemblies.
+observation	eutectic	Nominal Sn63Pb37 phase endpoints	Both endpoints at 183 degC	Convert to absolute temperature by adding 273.15 K. These endpoints supply no transition energy, cooling kinetics or melt duration.
+observation	bulk	Density and thermal properties	Convert 8.40 Mg/m3 to kg/m3, retain specific heat and conductivity in SI	Test temperatures and phases are unstated. Using one specific heat across the solid range is a modeling choice. No liquid heat capacity or continuous temperature dependence follows.
+scalar	solidus	reference,eutectic	solidus	456.15	K	constant
+uncertainty	solidus	unstated	-	-	-	-
+validity	solidus	reference	1	1	1
+validity	solidus	matched	0	0	1
+validity	solidus	temp	0	0	1
+validity	solidus	method	0	0	1
+validity	solidus	alloy	1	1	1
+scalar	liquidus	reference,eutectic	liquidus	456.15	K	constant
+uncertainty	liquidus	unstated	-	-	-	-
+validity	liquidus	reference	1	1	1
+validity	liquidus	matched	0	0	1
+validity	liquidus	temp	0	0	1
+validity	liquidus	method	0	0	1
+validity	liquidus	alloy	1	1	1
+scalar	rho	reference,bulk	rho	8400	kg/m3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	reference	1	1	1
+validity	rho	matched	0	0	1
+validity	rho	temp	0	0	1
+validity	rho	method	0	0	1
+validity	rho	alloy	1	1	1
+scalar	cp	reference,bulk	cp	150	J/kg/K	constant
+uncertainty	cp	unstated	-	-	-	-
+validity	cp	reference	1	1	1
+validity	cp	matched	0	0	1
+validity	cp	temp	0	0	1
+validity	cp	method	0	0	1
+validity	cp	alloy	1	1	1
+scalar	k	reference,bulk	k	50	W/m/K	constant
+uncertainty	k	unstated	-	-	-	-
+validity	k	reference	1	1	1
+validity	k	matched	0	0	1
+validity	k	temp	0	0	1
+validity	k	method	0	0	1
+validity	k	alloy	1	1	1

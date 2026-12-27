@@ -1,0 +1,22 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "latent-heat-solidification", "unit": "J/kg", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-specimen-mass", "value": "14mg", "kind": "dimensional"},
+      {"name": "temperature-ramp-rate", "value": "-0.05K/s", "kind": "dimensional"},
+      {"name": "source-maximum-program-temperature", "value": "523.15K", "kind": "absolute-temperature"},
+      {"name": "source-dsc-131", "value": "1", "kind": "dimensional"},
+      {"name": "source-nitrogen-atmosphere", "value": "1", "kind": "dimensional"},
+      {"name": "source-alloy-sn63pb37", "value": "1", "kind": "dimensional"},
+      {"name": "source-aging-history-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-pressure-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

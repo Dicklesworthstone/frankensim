@@ -1,0 +1,667 @@
+frankensim.matdb-source.v1
+observation	ac16-smm-volumetrics	AC-16 SBS-modified asphalt mixture (SMM) with 4 wt% linear SBS copolymer binder. Dense-graded AC-16 pavement mixture (16 mm NMAS mineral aggregate, Marshall design, OAC=5.30 wt%, air voids=4.10%, VMA=14.00%, VFA=70.7%, bulk density=2432 kg/m^3, dry laboratory state).	Zhang et al. (2025) Table 1 (JTG E20-2011 Marshall mix design and volumetric characterization).	Distinct pavement composite state; never interchangeable with pure asphalt binder or differently modified mixtures. Thermal conductivity and heat capacity were not measured in this paper and are intentionally omitted.
+observation	ac16-smm-visco	The same AC-16 SBS-modified asphalt mixture (SMM) with 4 wt% linear SBS copolymer binder (Phi 100 mm x H 150 mm dynamic modulus cylinders).	Zhang et al. (2025) Section 2.2, Tables 2-4 and 6: uniaxial dynamic modulus sweeps across 11 temperatures (-20, -10, 5, 10, 20, 25, 35, 45, 50, 55, 60 C) and 6 frequencies (0.1, 0.5, 1, 5, 10, 25 Hz); WLF shift at T_ref=25 C (298.15 K); Generalized Sigmoidal master curve (Table 2, ef1=3.21%); 15-term discrete Prony relaxation spectrum (Table 3, angular frequency convention w=2*pi*f_r, ef2=3.5%); glassy compliance Dg (Table 6).	WLF validity strictly bounded to [253.15, 333.15] K (-20 to 60 C) and [0.1, 25] Hz; extrapolation outside this band is unqualified. Table 3 relaxation times use angular frequency w=2*pi*f_r in Eqs. (8)-(9).
+scalar	bulk-density	ac16-smm-volumetrics	density	2432.0	kg/m^3	constant
+uncertainty	bulk-density	unstated	-	-	-	-
+validity	bulk-density	mixture_ac16_sbs_smm	1	1	1
+validity	bulk-density	pavement_mixture_with_aggregate	1	1	1
+validity	bulk-density	nmas	0.016	0.016	m
+validity	bulk-density	optimum_asphalt_content	0.0530	0.0530	1
+validity	bulk-density	air_void_fraction	0.0410	0.0410	1
+validity	bulk-density	vma_fraction	0.1400	0.1400	1
+validity	bulk-density	vfa_fraction	0.7070	0.7070	1
+validity	bulk-density	compaction_marshall_design	1	1	1
+validity	bulk-density	moisture_conditioned	0	0	1
+validity	bulk-density	temperature	253.15	333.15	K
+scalar	theoretical-max-density	ac16-smm-volumetrics	theoretical_maximum_density	2536.0	kg/m^3	constant
+uncertainty	theoretical-max-density	unstated	-	-	-	-
+validity	theoretical-max-density	mixture_ac16_sbs_smm	1	1	1
+validity	theoretical-max-density	pavement_mixture_with_aggregate	1	1	1
+validity	theoretical-max-density	nmas	0.016	0.016	m
+validity	theoretical-max-density	optimum_asphalt_content	0.0530	0.0530	1
+validity	theoretical-max-density	air_void_fraction	0.0410	0.0410	1
+validity	theoretical-max-density	vma_fraction	0.1400	0.1400	1
+validity	theoretical-max-density	vfa_fraction	0.7070	0.7070	1
+validity	theoretical-max-density	compaction_marshall_design	1	1	1
+validity	theoretical-max-density	moisture_conditioned	0	0	1
+validity	theoretical-max-density	temperature	253.15	333.15	K
+scalar	marshall-stability	ac16-smm-volumetrics	marshall_stability	11450.0	N	constant
+uncertainty	marshall-stability	unstated	-	-	-	-
+validity	marshall-stability	mixture_ac16_sbs_smm	1	1	1
+validity	marshall-stability	pavement_mixture_with_aggregate	1	1	1
+validity	marshall-stability	nmas	0.016	0.016	m
+validity	marshall-stability	optimum_asphalt_content	0.0530	0.0530	1
+validity	marshall-stability	air_void_fraction	0.0410	0.0410	1
+validity	marshall-stability	vma_fraction	0.1400	0.1400	1
+validity	marshall-stability	vfa_fraction	0.7070	0.7070	1
+validity	marshall-stability	compaction_marshall_design	1	1	1
+validity	marshall-stability	moisture_conditioned	0	0	1
+validity	marshall-stability	temperature	333.15	333.15	K
+scalar	marshall-flow	ac16-smm-volumetrics	marshall_flow	0.003440	m	constant
+uncertainty	marshall-flow	unstated	-	-	-	-
+validity	marshall-flow	mixture_ac16_sbs_smm	1	1	1
+validity	marshall-flow	pavement_mixture_with_aggregate	1	1	1
+validity	marshall-flow	nmas	0.016	0.016	m
+validity	marshall-flow	optimum_asphalt_content	0.0530	0.0530	1
+validity	marshall-flow	air_void_fraction	0.0410	0.0410	1
+validity	marshall-flow	vma_fraction	0.1400	0.1400	1
+validity	marshall-flow	vfa_fraction	0.7070	0.7070	1
+validity	marshall-flow	compaction_marshall_design	1	1	1
+validity	marshall-flow	moisture_conditioned	0	0	1
+validity	marshall-flow	temperature	333.15	333.15	K
+scalar	wlf-c1	ac16-smm-visco	wlf_c1	18.6	1	constant
+uncertainty	wlf-c1	unstated	-	-	-	-
+validity	wlf-c1	mixture_ac16_sbs_smm	1	1	1
+validity	wlf-c1	pavement_mixture_with_aggregate	1	1	1
+validity	wlf-c1	nmas	0.016	0.016	m
+validity	wlf-c1	optimum_asphalt_content	0.0530	0.0530	1
+validity	wlf-c1	air_void_fraction	0.0410	0.0410	1
+validity	wlf-c1	vma_fraction	0.1400	0.1400	1
+validity	wlf-c1	vfa_fraction	0.7070	0.7070	1
+validity	wlf-c1	compaction_marshall_design	1	1	1
+validity	wlf-c1	moisture_conditioned	0	0	1
+validity	wlf-c1	source_fitted_spectrum_reference	1	1	1
+validity	wlf-c1	temperature	253.15	333.15	K
+validity	wlf-c1	cyclic_frequency	0.1	25	Hz
+scalar	wlf-c2	ac16-smm-visco	wlf_c2	189.3	K	constant
+uncertainty	wlf-c2	unstated	-	-	-	-
+validity	wlf-c2	mixture_ac16_sbs_smm	1	1	1
+validity	wlf-c2	pavement_mixture_with_aggregate	1	1	1
+validity	wlf-c2	nmas	0.016	0.016	m
+validity	wlf-c2	optimum_asphalt_content	0.0530	0.0530	1
+validity	wlf-c2	air_void_fraction	0.0410	0.0410	1
+validity	wlf-c2	vma_fraction	0.1400	0.1400	1
+validity	wlf-c2	vfa_fraction	0.7070	0.7070	1
+validity	wlf-c2	compaction_marshall_design	1	1	1
+validity	wlf-c2	moisture_conditioned	0	0	1
+validity	wlf-c2	source_fitted_spectrum_reference	1	1	1
+validity	wlf-c2	temperature	253.15	333.15	K
+validity	wlf-c2	cyclic_frequency	0.1	25	Hz
+scalar	wlf-tref	ac16-smm-visco	wlf_reference_temperature	298.15	K	constant
+uncertainty	wlf-tref	unstated	-	-	-	-
+validity	wlf-tref	mixture_ac16_sbs_smm	1	1	1
+validity	wlf-tref	pavement_mixture_with_aggregate	1	1	1
+validity	wlf-tref	nmas	0.016	0.016	m
+validity	wlf-tref	optimum_asphalt_content	0.0530	0.0530	1
+validity	wlf-tref	air_void_fraction	0.0410	0.0410	1
+validity	wlf-tref	vma_fraction	0.1400	0.1400	1
+validity	wlf-tref	vfa_fraction	0.7070	0.7070	1
+validity	wlf-tref	compaction_marshall_design	1	1	1
+validity	wlf-tref	moisture_conditioned	0	0	1
+validity	wlf-tref	source_fitted_spectrum_reference	1	1	1
+validity	wlf-tref	temperature	253.15	333.15	K
+validity	wlf-tref	cyclic_frequency	0.1	25	Hz
+scalar	gsm-delta	ac16-smm-visco	gsm_delta	1.74	1	constant
+uncertainty	gsm-delta	unstated	-	-	-	-
+validity	gsm-delta	mixture_ac16_sbs_smm	1	1	1
+validity	gsm-delta	pavement_mixture_with_aggregate	1	1	1
+validity	gsm-delta	nmas	0.016	0.016	m
+validity	gsm-delta	optimum_asphalt_content	0.0530	0.0530	1
+validity	gsm-delta	air_void_fraction	0.0410	0.0410	1
+validity	gsm-delta	vma_fraction	0.1400	0.1400	1
+validity	gsm-delta	vfa_fraction	0.7070	0.7070	1
+validity	gsm-delta	compaction_marshall_design	1	1	1
+validity	gsm-delta	moisture_conditioned	0	0	1
+validity	gsm-delta	source_fitted_spectrum_reference	1	1	1
+validity	gsm-delta	temperature	253.15	333.15	K
+validity	gsm-delta	cyclic_frequency	0.1	25	Hz
+scalar	gsm-alpha	ac16-smm-visco	gsm_alpha	2.82	1	constant
+uncertainty	gsm-alpha	unstated	-	-	-	-
+validity	gsm-alpha	mixture_ac16_sbs_smm	1	1	1
+validity	gsm-alpha	pavement_mixture_with_aggregate	1	1	1
+validity	gsm-alpha	nmas	0.016	0.016	m
+validity	gsm-alpha	optimum_asphalt_content	0.0530	0.0530	1
+validity	gsm-alpha	air_void_fraction	0.0410	0.0410	1
+validity	gsm-alpha	vma_fraction	0.1400	0.1400	1
+validity	gsm-alpha	vfa_fraction	0.7070	0.7070	1
+validity	gsm-alpha	compaction_marshall_design	1	1	1
+validity	gsm-alpha	moisture_conditioned	0	0	1
+validity	gsm-alpha	source_fitted_spectrum_reference	1	1	1
+validity	gsm-alpha	temperature	253.15	333.15	K
+validity	gsm-alpha	cyclic_frequency	0.1	25	Hz
+scalar	gsm-beta	ac16-smm-visco	gsm_beta	-0.19	1	constant
+uncertainty	gsm-beta	unstated	-	-	-	-
+validity	gsm-beta	mixture_ac16_sbs_smm	1	1	1
+validity	gsm-beta	pavement_mixture_with_aggregate	1	1	1
+validity	gsm-beta	nmas	0.016	0.016	m
+validity	gsm-beta	optimum_asphalt_content	0.0530	0.0530	1
+validity	gsm-beta	air_void_fraction	0.0410	0.0410	1
+validity	gsm-beta	vma_fraction	0.1400	0.1400	1
+validity	gsm-beta	vfa_fraction	0.7070	0.7070	1
+validity	gsm-beta	compaction_marshall_design	1	1	1
+validity	gsm-beta	moisture_conditioned	0	0	1
+validity	gsm-beta	source_fitted_spectrum_reference	1	1	1
+validity	gsm-beta	temperature	253.15	333.15	K
+validity	gsm-beta	cyclic_frequency	0.1	25	Hz
+scalar	gsm-gamma	ac16-smm-visco	gsm_gamma	-0.57	1	constant
+uncertainty	gsm-gamma	unstated	-	-	-	-
+validity	gsm-gamma	mixture_ac16_sbs_smm	1	1	1
+validity	gsm-gamma	pavement_mixture_with_aggregate	1	1	1
+validity	gsm-gamma	nmas	0.016	0.016	m
+validity	gsm-gamma	optimum_asphalt_content	0.0530	0.0530	1
+validity	gsm-gamma	air_void_fraction	0.0410	0.0410	1
+validity	gsm-gamma	vma_fraction	0.1400	0.1400	1
+validity	gsm-gamma	vfa_fraction	0.7070	0.7070	1
+validity	gsm-gamma	compaction_marshall_design	1	1	1
+validity	gsm-gamma	moisture_conditioned	0	0	1
+validity	gsm-gamma	source_fitted_spectrum_reference	1	1	1
+validity	gsm-gamma	temperature	253.15	333.15	K
+validity	gsm-gamma	cyclic_frequency	0.1	25	Hz
+scalar	gsm-lambda	ac16-smm-visco	gsm_lambda	1.03	1	constant
+uncertainty	gsm-lambda	unstated	-	-	-	-
+validity	gsm-lambda	mixture_ac16_sbs_smm	1	1	1
+validity	gsm-lambda	pavement_mixture_with_aggregate	1	1	1
+validity	gsm-lambda	nmas	0.016	0.016	m
+validity	gsm-lambda	optimum_asphalt_content	0.0530	0.0530	1
+validity	gsm-lambda	air_void_fraction	0.0410	0.0410	1
+validity	gsm-lambda	vma_fraction	0.1400	0.1400	1
+validity	gsm-lambda	vfa_fraction	0.7070	0.7070	1
+validity	gsm-lambda	compaction_marshall_design	1	1	1
+validity	gsm-lambda	moisture_conditioned	0	0	1
+validity	gsm-lambda	source_fitted_spectrum_reference	1	1	1
+validity	gsm-lambda	temperature	253.15	333.15	K
+validity	gsm-lambda	cyclic_frequency	0.1	25	Hz
+scalar	gsm-k	ac16-smm-visco	gsm_k	0.9	1	constant
+uncertainty	gsm-k	unstated	-	-	-	-
+validity	gsm-k	mixture_ac16_sbs_smm	1	1	1
+validity	gsm-k	pavement_mixture_with_aggregate	1	1	1
+validity	gsm-k	nmas	0.016	0.016	m
+validity	gsm-k	optimum_asphalt_content	0.0530	0.0530	1
+validity	gsm-k	air_void_fraction	0.0410	0.0410	1
+validity	gsm-k	vma_fraction	0.1400	0.1400	1
+validity	gsm-k	vfa_fraction	0.7070	0.7070	1
+validity	gsm-k	compaction_marshall_design	1	1	1
+validity	gsm-k	moisture_conditioned	0	0	1
+validity	gsm-k	source_fitted_spectrum_reference	1	1	1
+validity	gsm-k	temperature	253.15	333.15	K
+validity	gsm-k	cyclic_frequency	0.1	25	Hz
+scalar	gsm-ef1	ac16-smm-visco	gsm_error_ef1	0.0321	1	constant
+uncertainty	gsm-ef1	unstated	-	-	-	-
+validity	gsm-ef1	mixture_ac16_sbs_smm	1	1	1
+validity	gsm-ef1	pavement_mixture_with_aggregate	1	1	1
+validity	gsm-ef1	nmas	0.016	0.016	m
+validity	gsm-ef1	optimum_asphalt_content	0.0530	0.0530	1
+validity	gsm-ef1	air_void_fraction	0.0410	0.0410	1
+validity	gsm-ef1	vma_fraction	0.1400	0.1400	1
+validity	gsm-ef1	vfa_fraction	0.7070	0.7070	1
+validity	gsm-ef1	compaction_marshall_design	1	1	1
+validity	gsm-ef1	moisture_conditioned	0	0	1
+validity	gsm-ef1	source_fitted_spectrum_reference	1	1	1
+validity	gsm-ef1	temperature	253.15	333.15	K
+validity	gsm-ef1	cyclic_frequency	0.1	25	Hz
+scalar	prony-ef2	ac16-smm-visco	prony_error_ef2	0.035	1	constant
+uncertainty	prony-ef2	unstated	-	-	-	-
+validity	prony-ef2	mixture_ac16_sbs_smm	1	1	1
+validity	prony-ef2	pavement_mixture_with_aggregate	1	1	1
+validity	prony-ef2	nmas	0.016	0.016	m
+validity	prony-ef2	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-ef2	air_void_fraction	0.0410	0.0410	1
+validity	prony-ef2	vma_fraction	0.1400	0.1400	1
+validity	prony-ef2	vfa_fraction	0.7070	0.7070	1
+validity	prony-ef2	compaction_marshall_design	1	1	1
+validity	prony-ef2	moisture_conditioned	0	0	1
+validity	prony-ef2	source_fitted_spectrum_reference	1	1	1
+validity	prony-ef2	temperature	253.15	333.15	K
+validity	prony-ef2	cyclic_frequency	0.1	25	Hz
+scalar	glassy-compliance	ac16-smm-visco	glassy_creep_compliance	3.070000e-11	Pa^-1	constant
+uncertainty	glassy-compliance	unstated	-	-	-	-
+validity	glassy-compliance	mixture_ac16_sbs_smm	1	1	1
+validity	glassy-compliance	pavement_mixture_with_aggregate	1	1	1
+validity	glassy-compliance	nmas	0.016	0.016	m
+validity	glassy-compliance	optimum_asphalt_content	0.0530	0.0530	1
+validity	glassy-compliance	air_void_fraction	0.0410	0.0410	1
+validity	glassy-compliance	vma_fraction	0.1400	0.1400	1
+validity	glassy-compliance	vfa_fraction	0.7070	0.7070	1
+validity	glassy-compliance	compaction_marshall_design	1	1	1
+validity	glassy-compliance	moisture_conditioned	0	0	1
+validity	glassy-compliance	source_fitted_spectrum_reference	1	1	1
+validity	glassy-compliance	temperature	253.15	333.15	K
+validity	glassy-compliance	cyclic_frequency	0.1	25	Hz
+scalar	prony-branch-count	ac16-smm-visco	prony_branch_count	15	1	constant
+uncertainty	prony-branch-count	unstated	-	-	-	-
+validity	prony-branch-count	mixture_ac16_sbs_smm	1	1	1
+validity	prony-branch-count	pavement_mixture_with_aggregate	1	1	1
+validity	prony-branch-count	nmas	0.016	0.016	m
+validity	prony-branch-count	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-branch-count	air_void_fraction	0.0410	0.0410	1
+validity	prony-branch-count	vma_fraction	0.1400	0.1400	1
+validity	prony-branch-count	vfa_fraction	0.7070	0.7070	1
+validity	prony-branch-count	compaction_marshall_design	1	1	1
+validity	prony-branch-count	moisture_conditioned	0	0	1
+validity	prony-branch-count	source_fitted_spectrum_reference	1	1	1
+validity	prony-branch-count	temperature	298.15	298.15	K
+validity	prony-branch-count	cyclic_frequency	0.1	25	Hz
+scalar	prony-equilibrium-modulus	ac16-smm-visco	prony_equilibrium_modulus	98.4	MPa	constant
+uncertainty	prony-equilibrium-modulus	unstated	-	-	-	-
+validity	prony-equilibrium-modulus	mixture_ac16_sbs_smm	1	1	1
+validity	prony-equilibrium-modulus	pavement_mixture_with_aggregate	1	1	1
+validity	prony-equilibrium-modulus	nmas	0.016	0.016	m
+validity	prony-equilibrium-modulus	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-equilibrium-modulus	air_void_fraction	0.0410	0.0410	1
+validity	prony-equilibrium-modulus	vma_fraction	0.1400	0.1400	1
+validity	prony-equilibrium-modulus	vfa_fraction	0.7070	0.7070	1
+validity	prony-equilibrium-modulus	compaction_marshall_design	1	1	1
+validity	prony-equilibrium-modulus	moisture_conditioned	0	0	1
+validity	prony-equilibrium-modulus	source_fitted_spectrum_reference	1	1	1
+validity	prony-equilibrium-modulus	temperature	298.15	298.15	K
+validity	prony-equilibrium-modulus	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-1	ac16-smm-visco	prony_modulus_1	3467.7	MPa	constant
+uncertainty	prony-modulus-1	unstated	-	-	-	-
+validity	prony-modulus-1	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-1	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-1	nmas	0.016	0.016	m
+validity	prony-modulus-1	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-1	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-1	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-1	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-1	compaction_marshall_design	1	1	1
+validity	prony-modulus-1	moisture_conditioned	0	0	1
+validity	prony-modulus-1	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-1	temperature	298.15	298.15	K
+validity	prony-modulus-1	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-1	ac16-smm-visco	prony_relaxation_time_1	2.000000e-07	s	constant
+uncertainty	prony-relaxation-time-1	unstated	-	-	-	-
+validity	prony-relaxation-time-1	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-1	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-1	nmas	0.016	0.016	m
+validity	prony-relaxation-time-1	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-1	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-1	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-1	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-1	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-1	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-1	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-1	temperature	298.15	298.15	K
+validity	prony-relaxation-time-1	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-2	ac16-smm-visco	prony_modulus_2	4813.4	MPa	constant
+uncertainty	prony-modulus-2	unstated	-	-	-	-
+validity	prony-modulus-2	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-2	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-2	nmas	0.016	0.016	m
+validity	prony-modulus-2	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-2	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-2	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-2	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-2	compaction_marshall_design	1	1	1
+validity	prony-modulus-2	moisture_conditioned	0	0	1
+validity	prony-modulus-2	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-2	temperature	298.15	298.15	K
+validity	prony-modulus-2	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-2	ac16-smm-visco	prony_relaxation_time_2	2.000000e-06	s	constant
+uncertainty	prony-relaxation-time-2	unstated	-	-	-	-
+validity	prony-relaxation-time-2	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-2	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-2	nmas	0.016	0.016	m
+validity	prony-relaxation-time-2	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-2	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-2	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-2	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-2	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-2	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-2	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-2	temperature	298.15	298.15	K
+validity	prony-relaxation-time-2	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-3	ac16-smm-visco	prony_modulus_3	6333.8	MPa	constant
+uncertainty	prony-modulus-3	unstated	-	-	-	-
+validity	prony-modulus-3	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-3	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-3	nmas	0.016	0.016	m
+validity	prony-modulus-3	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-3	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-3	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-3	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-3	compaction_marshall_design	1	1	1
+validity	prony-modulus-3	moisture_conditioned	0	0	1
+validity	prony-modulus-3	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-3	temperature	298.15	298.15	K
+validity	prony-modulus-3	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-3	ac16-smm-visco	prony_relaxation_time_3	2.000000e-05	s	constant
+uncertainty	prony-relaxation-time-3	unstated	-	-	-	-
+validity	prony-relaxation-time-3	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-3	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-3	nmas	0.016	0.016	m
+validity	prony-relaxation-time-3	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-3	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-3	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-3	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-3	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-3	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-3	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-3	temperature	298.15	298.15	K
+validity	prony-relaxation-time-3	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-4	ac16-smm-visco	prony_modulus_4	6515.9	MPa	constant
+uncertainty	prony-modulus-4	unstated	-	-	-	-
+validity	prony-modulus-4	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-4	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-4	nmas	0.016	0.016	m
+validity	prony-modulus-4	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-4	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-4	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-4	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-4	compaction_marshall_design	1	1	1
+validity	prony-modulus-4	moisture_conditioned	0	0	1
+validity	prony-modulus-4	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-4	temperature	298.15	298.15	K
+validity	prony-modulus-4	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-4	ac16-smm-visco	prony_relaxation_time_4	2.000000e-04	s	constant
+uncertainty	prony-relaxation-time-4	unstated	-	-	-	-
+validity	prony-relaxation-time-4	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-4	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-4	nmas	0.016	0.016	m
+validity	prony-relaxation-time-4	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-4	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-4	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-4	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-4	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-4	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-4	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-4	temperature	298.15	298.15	K
+validity	prony-relaxation-time-4	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-5	ac16-smm-visco	prony_modulus_5	5567	MPa	constant
+uncertainty	prony-modulus-5	unstated	-	-	-	-
+validity	prony-modulus-5	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-5	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-5	nmas	0.016	0.016	m
+validity	prony-modulus-5	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-5	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-5	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-5	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-5	compaction_marshall_design	1	1	1
+validity	prony-modulus-5	moisture_conditioned	0	0	1
+validity	prony-modulus-5	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-5	temperature	298.15	298.15	K
+validity	prony-modulus-5	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-5	ac16-smm-visco	prony_relaxation_time_5	2.000000e-03	s	constant
+uncertainty	prony-relaxation-time-5	unstated	-	-	-	-
+validity	prony-relaxation-time-5	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-5	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-5	nmas	0.016	0.016	m
+validity	prony-relaxation-time-5	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-5	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-5	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-5	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-5	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-5	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-5	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-5	temperature	298.15	298.15	K
+validity	prony-relaxation-time-5	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-6	ac16-smm-visco	prony_modulus_6	3317.1	MPa	constant
+uncertainty	prony-modulus-6	unstated	-	-	-	-
+validity	prony-modulus-6	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-6	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-6	nmas	0.016	0.016	m
+validity	prony-modulus-6	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-6	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-6	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-6	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-6	compaction_marshall_design	1	1	1
+validity	prony-modulus-6	moisture_conditioned	0	0	1
+validity	prony-modulus-6	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-6	temperature	298.15	298.15	K
+validity	prony-modulus-6	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-6	ac16-smm-visco	prony_relaxation_time_6	2.000000e-02	s	constant
+uncertainty	prony-relaxation-time-6	unstated	-	-	-	-
+validity	prony-relaxation-time-6	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-6	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-6	nmas	0.016	0.016	m
+validity	prony-relaxation-time-6	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-6	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-6	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-6	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-6	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-6	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-6	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-6	temperature	298.15	298.15	K
+validity	prony-relaxation-time-6	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-7	ac16-smm-visco	prony_modulus_7	1461	MPa	constant
+uncertainty	prony-modulus-7	unstated	-	-	-	-
+validity	prony-modulus-7	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-7	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-7	nmas	0.016	0.016	m
+validity	prony-modulus-7	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-7	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-7	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-7	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-7	compaction_marshall_design	1	1	1
+validity	prony-modulus-7	moisture_conditioned	0	0	1
+validity	prony-modulus-7	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-7	temperature	298.15	298.15	K
+validity	prony-modulus-7	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-7	ac16-smm-visco	prony_relaxation_time_7	2.000000e-01	s	constant
+uncertainty	prony-relaxation-time-7	unstated	-	-	-	-
+validity	prony-relaxation-time-7	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-7	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-7	nmas	0.016	0.016	m
+validity	prony-relaxation-time-7	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-7	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-7	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-7	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-7	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-7	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-7	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-7	temperature	298.15	298.15	K
+validity	prony-relaxation-time-7	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-8	ac16-smm-visco	prony_modulus_8	521.7	MPa	constant
+uncertainty	prony-modulus-8	unstated	-	-	-	-
+validity	prony-modulus-8	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-8	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-8	nmas	0.016	0.016	m
+validity	prony-modulus-8	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-8	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-8	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-8	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-8	compaction_marshall_design	1	1	1
+validity	prony-modulus-8	moisture_conditioned	0	0	1
+validity	prony-modulus-8	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-8	temperature	298.15	298.15	K
+validity	prony-modulus-8	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-8	ac16-smm-visco	prony_relaxation_time_8	2.000000e+00	s	constant
+uncertainty	prony-relaxation-time-8	unstated	-	-	-	-
+validity	prony-relaxation-time-8	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-8	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-8	nmas	0.016	0.016	m
+validity	prony-relaxation-time-8	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-8	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-8	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-8	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-8	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-8	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-8	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-8	temperature	298.15	298.15	K
+validity	prony-relaxation-time-8	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-9	ac16-smm-visco	prony_modulus_9	201.7	MPa	constant
+uncertainty	prony-modulus-9	unstated	-	-	-	-
+validity	prony-modulus-9	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-9	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-9	nmas	0.016	0.016	m
+validity	prony-modulus-9	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-9	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-9	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-9	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-9	compaction_marshall_design	1	1	1
+validity	prony-modulus-9	moisture_conditioned	0	0	1
+validity	prony-modulus-9	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-9	temperature	298.15	298.15	K
+validity	prony-modulus-9	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-9	ac16-smm-visco	prony_relaxation_time_9	2.000000e+01	s	constant
+uncertainty	prony-relaxation-time-9	unstated	-	-	-	-
+validity	prony-relaxation-time-9	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-9	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-9	nmas	0.016	0.016	m
+validity	prony-relaxation-time-9	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-9	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-9	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-9	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-9	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-9	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-9	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-9	temperature	298.15	298.15	K
+validity	prony-relaxation-time-9	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-10	ac16-smm-visco	prony_modulus_10	82.6	MPa	constant
+uncertainty	prony-modulus-10	unstated	-	-	-	-
+validity	prony-modulus-10	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-10	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-10	nmas	0.016	0.016	m
+validity	prony-modulus-10	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-10	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-10	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-10	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-10	compaction_marshall_design	1	1	1
+validity	prony-modulus-10	moisture_conditioned	0	0	1
+validity	prony-modulus-10	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-10	temperature	298.15	298.15	K
+validity	prony-modulus-10	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-10	ac16-smm-visco	prony_relaxation_time_10	2.000000e+02	s	constant
+uncertainty	prony-relaxation-time-10	unstated	-	-	-	-
+validity	prony-relaxation-time-10	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-10	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-10	nmas	0.016	0.016	m
+validity	prony-relaxation-time-10	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-10	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-10	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-10	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-10	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-10	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-10	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-10	temperature	298.15	298.15	K
+validity	prony-relaxation-time-10	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-11	ac16-smm-visco	prony_modulus_11	8.8	MPa	constant
+uncertainty	prony-modulus-11	unstated	-	-	-	-
+validity	prony-modulus-11	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-11	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-11	nmas	0.016	0.016	m
+validity	prony-modulus-11	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-11	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-11	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-11	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-11	compaction_marshall_design	1	1	1
+validity	prony-modulus-11	moisture_conditioned	0	0	1
+validity	prony-modulus-11	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-11	temperature	298.15	298.15	K
+validity	prony-modulus-11	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-11	ac16-smm-visco	prony_relaxation_time_11	2.000000e+03	s	constant
+uncertainty	prony-relaxation-time-11	unstated	-	-	-	-
+validity	prony-relaxation-time-11	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-11	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-11	nmas	0.016	0.016	m
+validity	prony-relaxation-time-11	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-11	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-11	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-11	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-11	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-11	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-11	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-11	temperature	298.15	298.15	K
+validity	prony-relaxation-time-11	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-12	ac16-smm-visco	prony_modulus_12	4.01	MPa	constant
+uncertainty	prony-modulus-12	unstated	-	-	-	-
+validity	prony-modulus-12	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-12	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-12	nmas	0.016	0.016	m
+validity	prony-modulus-12	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-12	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-12	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-12	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-12	compaction_marshall_design	1	1	1
+validity	prony-modulus-12	moisture_conditioned	0	0	1
+validity	prony-modulus-12	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-12	temperature	298.15	298.15	K
+validity	prony-modulus-12	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-12	ac16-smm-visco	prony_relaxation_time_12	2.000000e+04	s	constant
+uncertainty	prony-relaxation-time-12	unstated	-	-	-	-
+validity	prony-relaxation-time-12	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-12	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-12	nmas	0.016	0.016	m
+validity	prony-relaxation-time-12	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-12	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-12	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-12	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-12	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-12	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-12	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-12	temperature	298.15	298.15	K
+validity	prony-relaxation-time-12	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-13	ac16-smm-visco	prony_modulus_13	1.25	MPa	constant
+uncertainty	prony-modulus-13	unstated	-	-	-	-
+validity	prony-modulus-13	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-13	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-13	nmas	0.016	0.016	m
+validity	prony-modulus-13	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-13	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-13	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-13	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-13	compaction_marshall_design	1	1	1
+validity	prony-modulus-13	moisture_conditioned	0	0	1
+validity	prony-modulus-13	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-13	temperature	298.15	298.15	K
+validity	prony-modulus-13	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-13	ac16-smm-visco	prony_relaxation_time_13	2.000000e+05	s	constant
+uncertainty	prony-relaxation-time-13	unstated	-	-	-	-
+validity	prony-relaxation-time-13	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-13	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-13	nmas	0.016	0.016	m
+validity	prony-relaxation-time-13	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-13	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-13	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-13	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-13	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-13	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-13	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-13	temperature	298.15	298.15	K
+validity	prony-relaxation-time-13	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-14	ac16-smm-visco	prony_modulus_14	0.1	MPa	constant
+uncertainty	prony-modulus-14	unstated	-	-	-	-
+validity	prony-modulus-14	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-14	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-14	nmas	0.016	0.016	m
+validity	prony-modulus-14	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-14	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-14	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-14	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-14	compaction_marshall_design	1	1	1
+validity	prony-modulus-14	moisture_conditioned	0	0	1
+validity	prony-modulus-14	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-14	temperature	298.15	298.15	K
+validity	prony-modulus-14	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-14	ac16-smm-visco	prony_relaxation_time_14	2.000000e+06	s	constant
+uncertainty	prony-relaxation-time-14	unstated	-	-	-	-
+validity	prony-relaxation-time-14	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-14	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-14	nmas	0.016	0.016	m
+validity	prony-relaxation-time-14	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-14	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-14	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-14	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-14	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-14	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-14	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-14	temperature	298.15	298.15	K
+validity	prony-relaxation-time-14	cyclic_frequency	0.1	25	Hz
+scalar	prony-modulus-15	ac16-smm-visco	prony_modulus_15	0.0008	MPa	constant
+uncertainty	prony-modulus-15	unstated	-	-	-	-
+validity	prony-modulus-15	mixture_ac16_sbs_smm	1	1	1
+validity	prony-modulus-15	pavement_mixture_with_aggregate	1	1	1
+validity	prony-modulus-15	nmas	0.016	0.016	m
+validity	prony-modulus-15	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-modulus-15	air_void_fraction	0.0410	0.0410	1
+validity	prony-modulus-15	vma_fraction	0.1400	0.1400	1
+validity	prony-modulus-15	vfa_fraction	0.7070	0.7070	1
+validity	prony-modulus-15	compaction_marshall_design	1	1	1
+validity	prony-modulus-15	moisture_conditioned	0	0	1
+validity	prony-modulus-15	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-15	temperature	298.15	298.15	K
+validity	prony-modulus-15	cyclic_frequency	0.1	25	Hz
+scalar	prony-relaxation-time-15	ac16-smm-visco	prony_relaxation_time_15	2.000000e+07	s	constant
+uncertainty	prony-relaxation-time-15	unstated	-	-	-	-
+validity	prony-relaxation-time-15	mixture_ac16_sbs_smm	1	1	1
+validity	prony-relaxation-time-15	pavement_mixture_with_aggregate	1	1	1
+validity	prony-relaxation-time-15	nmas	0.016	0.016	m
+validity	prony-relaxation-time-15	optimum_asphalt_content	0.0530	0.0530	1
+validity	prony-relaxation-time-15	air_void_fraction	0.0410	0.0410	1
+validity	prony-relaxation-time-15	vma_fraction	0.1400	0.1400	1
+validity	prony-relaxation-time-15	vfa_fraction	0.7070	0.7070	1
+validity	prony-relaxation-time-15	compaction_marshall_design	1	1	1
+validity	prony-relaxation-time-15	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-15	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-15	temperature	298.15	298.15	K
+validity	prony-relaxation-time-15	cyclic_frequency	0.1	25	Hz

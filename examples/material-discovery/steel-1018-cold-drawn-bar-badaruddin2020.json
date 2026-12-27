@@ -1,0 +1,22 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "young-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-proof-stress-0p2-percent-offset", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-strength", "unit": "Pa", "kind": "dimensional"},
+    {"name": "elongation-at-break", "unit": "1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "bar-diameter", "kind": "dimensional", "value": "0.010m"},
+      {"name": "gauge-diameter", "kind": "dimensional", "value": "0.005m"},
+      {"name": "source-test-mode", "kind": "dimensional", "value": "1"},
+      {"name": "source-fitted-model", "kind": "dimensional", "value": "0"},
+      {"name": "test-speed", "kind": "dimensional", "value": "3.3333333333333335e-6m/s"}
+    ]
+  }
+}

@@ -1,0 +1,66 @@
+frankensim.matdb-source.v1
+observation	sample	Gravel PNS-4, dense class	Cumulative mass percentages above 2, 0.5 and 0.25 mm are 86.11, 95.08 and 95.81 respectively.	Cylinder preparation by the tapping fork method. No numerical water content or degree of saturation for the natural specimen. No reported effective stress, consolidation history, porosity or test temperature for these rows. No stress response, strength, heat capacity, moisture transport or interpolation across states.
+observation	method	Table 1 effective thermal conductivity and bulk density	KD2 Pro transient needle. Arithmetic mean of three readings per condition in W/(m K). Bulk density in g/cm3 multiplied by 1000.	Probe id conflicts for PNS-4. Methods specify RK-1 and the Table 1 footnote specifies TR-1. Repeats record instrument scatter, not variation between populations. No confidence interval or temperature law.
+observation	dry	PNS-4 Dry	Conductivity readings 0.229, 0.232, 0.234 W/(m K). Bulk density 1.68 g/cm3.	Applies only to the reported specimen and preparation.
+observation	natural	PNS-4 Natural water content	Conductivity readings 1.878, 1.826, 1.827 W/(m K). Bulk density 1.73 g/cm3.	Applies only to the reported specimen and preparation.
+observation	saturated	PNS-4 Fully saturated	Conductivity readings 2.831, 2.866, 2.878 W/(m K). Bulk density 2.12 g/cm3.	Applies only to the reported specimen and preparation.
+scalar	conductivity-dry	sample,method,dry	conductivity	0.231666666667	W/m/K	constant
+uncertainty	conductivity-dry	unstated	-	-	-	-
+validity	conductivity-dry	source_dry	1	1	1
+validity	conductivity-dry	source_fully_saturated	0	0	1
+validity	conductivity-dry	source_natural_water	0	0	1
+validity	conductivity-dry	source_dense_class	1	1	1
+validity	conductivity-dry	effective_stress_known	0	0	1
+validity	conductivity-dry	consolidation_history_known	0	0	1
+validity	conductivity-dry	porosity_known	0	0	1
+validity	conductivity-dry	test_temperature_known	0	0	1
+scalar	density-dry	sample,method,dry	density	1680	kg/m3	constant
+uncertainty	density-dry	unstated	-	-	-	-
+validity	density-dry	source_dry	1	1	1
+validity	density-dry	source_fully_saturated	0	0	1
+validity	density-dry	source_natural_water	0	0	1
+validity	density-dry	source_dense_class	1	1	1
+validity	density-dry	effective_stress_known	0	0	1
+validity	density-dry	consolidation_history_known	0	0	1
+validity	density-dry	porosity_known	0	0	1
+validity	density-dry	test_temperature_known	0	0	1
+scalar	conductivity-natural	sample,method,natural	conductivity	1.843666666667	W/m/K	constant
+uncertainty	conductivity-natural	unstated	-	-	-	-
+validity	conductivity-natural	source_dry	0	0	1
+validity	conductivity-natural	source_fully_saturated	0	0	1
+validity	conductivity-natural	source_natural_water	1	1	1
+validity	conductivity-natural	source_dense_class	1	1	1
+validity	conductivity-natural	effective_stress_known	0	0	1
+validity	conductivity-natural	consolidation_history_known	0	0	1
+validity	conductivity-natural	porosity_known	0	0	1
+validity	conductivity-natural	test_temperature_known	0	0	1
+scalar	density-natural	sample,method,natural	density	1730	kg/m3	constant
+uncertainty	density-natural	unstated	-	-	-	-
+validity	density-natural	source_dry	0	0	1
+validity	density-natural	source_fully_saturated	0	0	1
+validity	density-natural	source_natural_water	1	1	1
+validity	density-natural	source_dense_class	1	1	1
+validity	density-natural	effective_stress_known	0	0	1
+validity	density-natural	consolidation_history_known	0	0	1
+validity	density-natural	porosity_known	0	0	1
+validity	density-natural	test_temperature_known	0	0	1
+scalar	conductivity-saturated	sample,method,saturated	conductivity	2.858333333333	W/m/K	constant
+uncertainty	conductivity-saturated	unstated	-	-	-	-
+validity	conductivity-saturated	source_dry	0	0	1
+validity	conductivity-saturated	source_fully_saturated	1	1	1
+validity	conductivity-saturated	source_natural_water	0	0	1
+validity	conductivity-saturated	source_dense_class	1	1	1
+validity	conductivity-saturated	effective_stress_known	0	0	1
+validity	conductivity-saturated	consolidation_history_known	0	0	1
+validity	conductivity-saturated	porosity_known	0	0	1
+validity	conductivity-saturated	test_temperature_known	0	0	1
+scalar	density-saturated	sample,method,saturated	density	2120	kg/m3	constant
+uncertainty	density-saturated	unstated	-	-	-	-
+validity	density-saturated	source_dry	0	0	1
+validity	density-saturated	source_fully_saturated	1	1	1
+validity	density-saturated	source_natural_water	0	0	1
+validity	density-saturated	source_dense_class	1	1	1
+validity	density-saturated	effective_stress_known	0	0	1
+validity	density-saturated	consolidation_history_known	0	0	1
+validity	density-saturated	porosity_known	0	0	1
+validity	density-saturated	test_temperature_known	0	0	1

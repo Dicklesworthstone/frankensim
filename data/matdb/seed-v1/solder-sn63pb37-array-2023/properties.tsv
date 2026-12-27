@@ -1,0 +1,39 @@
+frankensim.matdb-source.v1
+observation	interval	Array Solders nominal 63 percent Sn and 37 percent Pb, solid alloy	Producer's interval coefficient interpreted as mean linear expansion from 25 to 150 degC	Engineering reference for endpoint length change only. The sheet does not identify a test specimen, processing history, direction, lot, aging, heating rate, pressure or method. No local slope, other interval, liquid, joint constraint or match to another manufacturer's specimen.
+scalar	mean-expansion	interval	mean_expansion	23.5e-6	K^-1	constant
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	reference	1	1	1
+validity	mean-expansion	matched	0	0	1
+validity	mean-expansion	method	0	0	1
+validity	mean-expansion	alloy	1	1	1
+validity	mean-expansion	start	298.15	298.15	K
+validity	mean-expansion	end	423.15	423.15	K
+observation	bulk	Array Solders 63Sn37Pb eutectic solder	Use the approximate melting point of 183 degC as a nominal solidus and take the reciprocal of 9.6 MS/m for resistivity. The conversion adds no precision.	Solid bulk engineering estimates. No stated test temperature, process, matching lot or uncertainty. The expansion interval does not apply to conductivity. No molten-state, fatigue, joint reliability or other producer claim.
+scalar	solidus	bulk	solidus	456.15	K	constant
+uncertainty	solidus	unstated	-	-	-	-
+validity	solidus	reference	1	1	1
+validity	solidus	matched	0	0	1
+validity	solidus	method	0	0	1
+validity	solidus	known	0	0	1
+validity	solidus	alloy	1	1	1
+scalar	thermal	bulk	thermal	47	W/m/K	constant
+uncertainty	thermal	unstated	-	-	-	-
+validity	thermal	reference	1	1	1
+validity	thermal	matched	0	0	1
+validity	thermal	method	0	0	1
+validity	thermal	known	0	0	1
+validity	thermal	alloy	1	1	1
+scalar	electrical	bulk	electrical	9600000	S/m	constant
+uncertainty	electrical	unstated	-	-	-	-
+validity	electrical	reference	1	1	1
+validity	electrical	matched	0	0	1
+validity	electrical	method	0	0	1
+validity	electrical	known	0	0	1
+validity	electrical	alloy	1	1	1
+scalar	resistivity	bulk	resistivity	1.0416666666666667e-7	Ohm*m	constant
+uncertainty	resistivity	unstated	-	-	-	-
+validity	resistivity	reference	1	1	1
+validity	resistivity	matched	0	0	1
+validity	resistivity	method	0	0	1
+validity	resistivity	known	0	0	1
+validity	resistivity	alloy	1	1	1

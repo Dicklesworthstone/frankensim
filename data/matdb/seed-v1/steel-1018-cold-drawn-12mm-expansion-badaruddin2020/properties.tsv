@@ -1,0 +1,27 @@
+frankensim.matdb-source.v1
+observation	bar12	AISI 1018 cold-drawn round bar, 12 mm stock	Axial free expansion under zero force	Commercial bar tested lengthwise on heating at 10 K/min with a 12 mm extensometer. No transfer to the 10 mm fatigue stock, supplier handbook, loaded tests or transverse directions.
+observation	interval	Table 3 mean engineering strain, three specimens per temperature	Secant from 25 degrees C	Subtract the initial 17 microstrain from each endpoint mean and divide by the temperature rise. The increases were 1649, 4299 and 12503 microstrain for rises of 375, 625 and 775 K. These are path averages. No tangent law, interpolation, cooling or reversibility claim. Scatter unstated.
+scalar	to-400c	bar12,interval	secant	4.397333333333333e-6	K^-1	constant
+uncertainty	to-400c	unstated	-	-	-	-
+validity	to-400c	t	673.15	673.15	K
+validity	to-400c	ref	298.15	298.15	K
+validity	to-400c	bar	0.012	0.012	m
+validity	to-400c	drawn	1	1	1
+validity	to-400c	rate	0.16666666666666666	0.16666666666666666	K/s
+validity	to-400c	load	0	0	N
+scalar	to-650c	bar12,interval	secant	6.8784e-6	K^-1	constant
+uncertainty	to-650c	unstated	-	-	-	-
+validity	to-650c	t	923.15	923.15	K
+validity	to-650c	ref	298.15	298.15	K
+validity	to-650c	bar	0.012	0.012	m
+validity	to-650c	drawn	1	1	1
+validity	to-650c	rate	0.16666666666666666	0.16666666666666666	K/s
+validity	to-650c	load	0	0	N
+scalar	to-800c	bar12,interval	secant	1.6132903225806452e-5	K^-1	constant
+uncertainty	to-800c	unstated	-	-	-	-
+validity	to-800c	t	1073.15	1073.15	K
+validity	to-800c	ref	298.15	298.15	K
+validity	to-800c	bar	0.012	0.012	m
+validity	to-800c	drawn	1	1	1
+validity	to-800c	rate	0.16666666666666666	0.16666666666666666	K/s
+validity	to-800c	load	0	0	N

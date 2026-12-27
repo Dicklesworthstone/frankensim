@@ -1,0 +1,70 @@
+frankensim.matdb-source.v1
+observation	dki-i5-cuzn40-physical	CuZn40 Muntz metal, EN CW509L (2.0360), UNS C28000 (59.5-61.5 wt% Cu, bal. Zn; two-phase alpha+beta wrought brass)	DKI Informationsdruck i.5 Ausklapptabelle pp. 26-27 (DIN EN 1652 sheet / DIN EN 12163 rod)	Printed physical and elastic values at 20 C (293.15 K): density 8.4 g/cm3 (8400 kg/m3), melting range 895-900 C (1168.15-1173.15 K), electrical conductivity 15.0 MS/m (1.50e7 S/m), thermal conductivity 117 W/(m K), mean linear thermal expansion 20.3e-6/K over 20-200 C (293.15-473.15 K), Young's modulus E = 102 GPa, shear modulus G = 37 GPa. E and G are retained independently without inferring a separate Poisson ratio. Section 2.1.3 (p. 8) reports alpha-brass specific heat 0.377-0.390 J/(g K) and states Cp rises with Zn in the (alpha+beta) region without printing a CuZn40 scalar, so no specific_heat_capacity scalar is fabricated here; transient thermal solves must explicitly refuse missing Cp on this pack. Requires engineering-reference-model=1; no statistical uncertainty or damping is stated.
+observation	dki-i5-cuzn40-sheet	CuZn40 CW509L sheet/strip (DIN EN 1652), temper span across standard tempers	DKI Informationsdruck i.5 Ausklapptabelle p. 28 row CuZn40 (product-form=1)	Printed strength ranges across DIN EN 1652 sheet tempers: Rm 340..480 MPa, Rp0.2 240..390 MPa, elongation A 6..43%, Brinell hardness 85..140 HB. Endpoints are kept as explicit min/max range scalars, never averaged.
+observation	dki-i5-cuzn40-rod	CuZn40 CW509L rod (DIN EN 12163)	DKI Informationsdruck i.5 Ausklapptabelle p. 28 row CuZn40 (product-form=2)	Printed rod minimum values: Rm 340 MPa, Rp0.2 260 MPa, elongation A 25% (0.25), Brinell hardness 80 HB.
+scalar	density	dki-i5-cuzn40-physical	density	8400	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293.15	293.15	K
+validity	density	engineering_reference_model	1	1	1
+scalar	solidus	dki-i5-cuzn40-physical	melting_point_solidus	1168.15	K	constant
+uncertainty	solidus	unstated	-	-	-	-
+validity	solidus	engineering_reference_model	1	1	1
+scalar	liquidus	dki-i5-cuzn40-physical	melting_point_liquidus	1173.15	K	constant
+uncertainty	liquidus	unstated	-	-	-	-
+validity	liquidus	engineering_reference_model	1	1	1
+scalar	conductivity	dki-i5-cuzn40-physical	thermal_conductivity	117	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293.15	293.15	K
+validity	conductivity	engineering_reference_model	1	1	1
+scalar	electrical-conductivity	dki-i5-cuzn40-physical	electrical_conductivity	1.50e7	S/m	constant
+uncertainty	electrical-conductivity	unstated	-	-	-	-
+validity	electrical-conductivity	temperature	293.15	293.15	K
+validity	electrical-conductivity	engineering_reference_model	1	1	1
+scalar	cte-mean-20-200c	dki-i5-cuzn40-physical	mean_linear_thermal_expansion	2.03e-5	K^-1	constant
+uncertainty	cte-mean-20-200c	unstated	-	-	-	-
+validity	cte-mean-20-200c	source_reference_temperature	293.15	293.15	K
+validity	cte-mean-20-200c	source_range_end_temperature	473.15	473.15	K
+validity	cte-mean-20-200c	engineering_reference_model	1	1	1
+scalar	young-modulus	dki-i5-cuzn40-physical	young_modulus	102	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	293.15	293.15	K
+validity	young-modulus	engineering_reference_model	1	1	1
+scalar	shear-modulus	dki-i5-cuzn40-physical	shear_modulus	37	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293.15	293.15	K
+validity	shear-modulus	engineering_reference_model	1	1	1
+scalar	rm-sheet-min	dki-i5-cuzn40-sheet	tensile_strength_min	340	MPa	constant
+uncertainty	rm-sheet-min	unstated	-	-	-	-
+validity	rm-sheet-min	temperature	293.15	293.15	K
+validity	rm-sheet-min	product_form	1	1	1
+validity	rm-sheet-min	engineering_reference_model	1	1	1
+scalar	rm-sheet-max	dki-i5-cuzn40-sheet	tensile_strength_max	480	MPa	constant
+uncertainty	rm-sheet-max	unstated	-	-	-	-
+validity	rm-sheet-max	temperature	293.15	293.15	K
+validity	rm-sheet-max	product_form	1	1	1
+validity	rm-sheet-max	engineering_reference_model	1	1	1
+scalar	rp02-sheet-min	dki-i5-cuzn40-sheet	yield_strength_0p2_min	240	MPa	constant
+uncertainty	rp02-sheet-min	unstated	-	-	-	-
+validity	rp02-sheet-min	temperature	293.15	293.15	K
+validity	rp02-sheet-min	product_form	1	1	1
+validity	rp02-sheet-min	engineering_reference_model	1	1	1
+scalar	rp02-sheet-max	dki-i5-cuzn40-sheet	yield_strength_0p2_max	390	MPa	constant
+uncertainty	rp02-sheet-max	unstated	-	-	-	-
+validity	rp02-sheet-max	temperature	293.15	293.15	K
+validity	rp02-sheet-max	product_form	1	1	1
+validity	rp02-sheet-max	engineering_reference_model	1	1	1
+scalar	rm-rod-min	dki-i5-cuzn40-rod	tensile_strength_min	340	MPa	constant
+uncertainty	rm-rod-min	unstated	-	-	-	-
+validity	rm-rod-min	temperature	293.15	293.15	K
+validity	rm-rod-min	product_form	2	2	1
+validity	rm-rod-min	engineering_reference_model	1	1	1
+scalar	rp02-rod-min	dki-i5-cuzn40-rod	yield_strength_0p2_min	260	MPa	constant
+uncertainty	rp02-rod-min	unstated	-	-	-	-
+validity	rp02-rod-min	temperature	293.15	293.15	K
+validity	rp02-rod-min	product_form	2	2	1
+validity	rp02-rod-min	engineering_reference_model	1	1	1
+scalar	elong-rod-min	dki-i5-cuzn40-rod	elongation_min	0.25	1	constant
+uncertainty	elong-rod-min	unstated	-	-	-	-
+validity	elong-rod-min	temperature	293.15	293.15	K
+validity	elong-rod-min	product_form	2	2	1
+validity	elong-rod-min	engineering_reference_model	1	1	1

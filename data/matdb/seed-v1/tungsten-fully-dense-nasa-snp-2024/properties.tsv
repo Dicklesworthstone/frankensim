@@ -1,0 +1,59 @@
+frankensim.matdb-source.v1
+observation	ref	Elemental W reference at full theoretical density, no porosity, isotropic approximation	NASA SNP-HDBK-0008 section 3.2.1 pp. 139 and 156, tabulated 300 and 500 K rows. Specific heat converted from J/(g K). Use the summary moduli, distinct from the high and minimum fits.	Handbook estimates from multiple sources. No single measured lot, purity assay, grain direction, manufacturing history, strength, oxidation or creep behavior. Mean CTE is distinct from the local expansion rate. No interpolation or confidence bounds.
+observation	slope	Elemental W at full theoretical density	Local coefficient from the NASA p. 143 fitted relative length change for T above 294 K. For x = T/1000 K, strain e = (-0.1400 + 0.4869 x - 0.03056 x^2 + 0.02234 x^3)/100. Compute (de/dT)/(1+e).	Derived from the reported fit coefficients, not a direct measurement. Frozen at each operating point for small oscillations. Numerical digits preserve the derivative, not experimental accuracy.
+scalar	density-300	ref	density	19248	kg/m3	constant
+uncertainty	density-300	unstated	-	-	-	-
+validity	density-300	temperature	300	300	K
+validity	density-300	fraction	1	1	1
+scalar	density-500	ref	density	19193	kg/m3	constant
+uncertainty	density-500	unstated	-	-	-	-
+validity	density-500	temperature	500	500	K
+validity	density-500	fraction	1	1	1
+scalar	young-modulus-300	ref	young_modulus	399.54	GPa	constant
+uncertainty	young-modulus-300	unstated	-	-	-	-
+validity	young-modulus-300	temperature	300	300	K
+validity	young-modulus-300	fraction	1	1	1
+scalar	young-modulus-500	ref	young_modulus	394.66	GPa	constant
+uncertainty	young-modulus-500	unstated	-	-	-	-
+validity	young-modulus-500	temperature	500	500	K
+validity	young-modulus-500	fraction	1	1	1
+scalar	poisson-ratio-300	ref	poisson_ratio	0.25	1	constant
+uncertainty	poisson-ratio-300	unstated	-	-	-	-
+validity	poisson-ratio-300	temperature	300	300	K
+validity	poisson-ratio-300	fraction	1	1	1
+scalar	poisson-ratio-500	ref	poisson_ratio	0.259	1	constant
+uncertainty	poisson-ratio-500	unstated	-	-	-	-
+validity	poisson-ratio-500	temperature	500	500	K
+validity	poisson-ratio-500	fraction	1	1	1
+scalar	specific-heat-capacity-300	ref	specific_heat_capacity	133	J/kg/K	constant
+uncertainty	specific-heat-capacity-300	unstated	-	-	-	-
+validity	specific-heat-capacity-300	temperature	300	300	K
+validity	specific-heat-capacity-300	fraction	1	1	1
+scalar	specific-heat-capacity-500	ref	specific_heat_capacity	139	J/kg/K	constant
+uncertainty	specific-heat-capacity-500	unstated	-	-	-	-
+validity	specific-heat-capacity-500	temperature	500	500	K
+validity	specific-heat-capacity-500	fraction	1	1	1
+scalar	thermal-conductivity-300	ref	thermal_conductivity	175.33	W/m/K	constant
+uncertainty	thermal-conductivity-300	unstated	-	-	-	-
+validity	thermal-conductivity-300	temperature	300	300	K
+validity	thermal-conductivity-300	fraction	1	1	1
+scalar	thermal-conductivity-500	ref	thermal_conductivity	150.96	W/m/K	constant
+uncertainty	thermal-conductivity-500	unstated	-	-	-	-
+validity	thermal-conductivity-500	temperature	500	500	K
+validity	thermal-conductivity-500	fraction	1	1	1
+scalar	mean-linear-thermal-expansion-coefficient-300	ref	mean_linear_thermal_expansion_coefficient	0.00000458	K^-1	constant
+uncertainty	mean-linear-thermal-expansion-coefficient-300	unstated	-	-	-	-
+validity	mean-linear-thermal-expansion-coefficient-300	temperature	300	300	K
+validity	mean-linear-thermal-expansion-coefficient-300	fraction	1	1	1
+scalar	mean-linear-thermal-expansion-coefficient-500	ref	mean_linear_thermal_expansion_coefficient	0.00000475	K^-1	constant
+uncertainty	mean-linear-thermal-expansion-coefficient-500	unstated	-	-	-	-
+validity	mean-linear-thermal-expansion-coefficient-500	temperature	500	500	K
+validity	mean-linear-thermal-expansion-coefficient-500	fraction	1	1	1
+scalar	linear-thermal-expansion-coefficient-300	slope	linear_thermal_expansion_coefficient	0.000004745771834	K^-1	constant
+uncertainty	linear-thermal-expansion-coefficient-300	unstated	-	-	-	-
+validity	linear-thermal-expansion-coefficient-300	temperature	300	300	K
+validity	linear-thermal-expansion-coefficient-300	fraction	1	1	1
+scalar	linear-thermal-expansion-coefficient-500	slope	linear_thermal_expansion_coefficient	0.000004726289760	K^-1	constant
+uncertainty	linear-thermal-expansion-coefficient-500	unstated	-	-	-	-
+validity	linear-thermal-expansion-coefficient-500	temperature	500	500	K
+validity	linear-thermal-expansion-coefficient-500	fraction	1	1	1

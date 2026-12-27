@@ -1,0 +1,14 @@
+frankensim.matdb-manifest.v3
+pack_id	cotton-woven-fast-rudolf2021
+redistribution	permitted	Selected numerical values adapted from Table 4 and Section 3.3 under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+citation	Andreja Rudolf, Zoran Stjepanovič, and Andrej Cupar, Study Regarding the Kinematic 3D Human-Body Model Intended for Simulation of Personalized Clothes for a Sitting Posture, Materials 14(18) (2021) 5124, Section 3.3 and Table 4 (100% cotton woven trouser fabric, FAST system). https://doi.org/10.3390/ma14185124
+license	CC-BY-4.0
+source	rudolf2021	properties.tsv	material-tsv-v1
+property	areal_density	areal-density	dimensional
+property	st	fast-surface-thickness	dimensional
+property	bend	bending-rigidity	dimensional
+property	e100	tensile-extensibility-e100	dimensional
+property	shear	in-plane-shear-rigidity	dimensional
+axis	direction	fabric-direction	dimensional
+axis	preload	tensile-line-load	dimensional
+axis	rh_known	source-moisture-known	dimensional

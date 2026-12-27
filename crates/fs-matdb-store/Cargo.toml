@@ -17,8 +17,13 @@ fs-material = { path = "../fs-material" }
 fsqlite = { path = "../../../frankensqlite/crates/fsqlite", features = ["async-api"] }
 
 [dev-dependencies]
+fs-alloc = { path = "../fs-alloc" }
+fs-contact = { path = "../fs-contact" }
 fs-evidence = { path = "../fs-evidence" }
+fs-exec = { path = "../fs-exec" }
+fs-plate = { path = "../fs-plate" }
 fs-qty = { path = "../fs-qty" }
+fs-thermal = { path = "../fs-thermal" }
 fsqlite = { path = "../../../frankensqlite/crates/fsqlite", features = ["async-api"] }
 
 [lints]

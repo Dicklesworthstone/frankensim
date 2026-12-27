@@ -1,0 +1,89 @@
+frankensim.matdb-source.v1
+observation	dki-c93200-bulk	CuSn7Zn4Pb7-C (CC493K; DIN EN 1982; USA ASTM UNS C93200 high-leaded tin bearing bronze, 81-85% Cu, 6-8% Sn, 5-8% Pb, 2-5% Zn)	Deutsches Kupferinstitut Werkstoff-Datenblatt CuSn7Zn4Pb7-C (Stand 2005), sections 2, 3.1-3.9, 4.1.2, and 6	Bulk physical and elastic properties: density 8.83 g/cm3 (8830 kg/m3) at 20 C, solidus 860 C (1133.15 K), liquidus 1020 C (1293.15 K), thermal conductivity 64/72/82/92 W/(m K) at 20/100/200/300 C, specific heat 0.38/0.39/0.40 J/(g K) at 20/100/200 C, mean linear thermal expansion 18.0/18.3/18.7/19.1/19.5e-6/K over 20-100..20-500 C, Young's modulus 107/101/94/88/85 GPa at -50/20/100/200/300 C, electrical resistivity 0.133/0.143/0.154/0.161 Ohm*mm2/m at 20/100/200/250 C, shear strength min 180 MPa. Requires engineering-reference-model=1; no Poisson ratio, shear modulus, friction coefficient, wear rate, or bearing life is inferred from bulk alloy identity.
+observation	dki-c93200-sand-cast	CuSn7Zn4Pb7-C - GS sand-cast (Sandguss), DIN EN 1982	DKI CuSn7Zn4Pb7-C section 4.1.1 (cast-process=1)	Specification minima: Rm >= 230 MPa, Rp0.2 >= 120 MPa, elongation A >= 15% (0.15), Brinell hardness >= 60 HB.
+observation	dki-c93200-cont-centrifugal	CuSn7Zn4Pb7-C - GC/GZ continuous or centrifugal cast (Strangguss / Schleuderguss), DIN EN 1982	DKI CuSn7Zn4Pb7-C section 4.1.1 (cast-process=2)	Specification minima: Rm >= 260 MPa, Rp0.2 >= 120 MPa, elongation A >= 12% (0.12), Brinell hardness >= 70 HB.
+scalar	density	dki-c93200-bulk	density	8830	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293.15	293.15	K
+validity	density	engineering_reference_model	1	1	1
+scalar	solidus	dki-c93200-bulk	melting_point_solidus	1133.15	K	constant
+uncertainty	solidus	unstated	-	-	-	-
+validity	solidus	engineering_reference_model	1	1	1
+scalar	liquidus	dki-c93200-bulk	melting_point_liquidus	1293.15	K	constant
+uncertainty	liquidus	unstated	-	-	-	-
+validity	liquidus	engineering_reference_model	1	1	1
+curve	conductivity	dki-c93200-bulk	thermal_conductivity	temperature	K	W/m/K	293.15:64,373.15:72,473.15:82,573.15:92	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293.15	573.15	K
+validity	conductivity	engineering_reference_model	1	1	1
+curve	cp	dki-c93200-bulk	specific_heat_capacity	temperature	K	J/kg/K	293.15:380,373.15:390,473.15:400	linear
+uncertainty	cp	unstated	-	-	-	-
+validity	cp	temperature	293.15	473.15	K
+validity	cp	engineering_reference_model	1	1	1
+scalar	cte-mean-20-100c	dki-c93200-bulk	mean_linear_thermal_expansion	1.80e-5	K^-1	constant
+uncertainty	cte-mean-20-100c	unstated	-	-	-	-
+validity	cte-mean-20-100c	source_reference_temperature	293.15	293.15	K
+validity	cte-mean-20-100c	source_range_end_temperature	373.15	373.15	K
+validity	cte-mean-20-100c	engineering_reference_model	1	1	1
+scalar	cte-mean-20-200c	dki-c93200-bulk	mean_linear_thermal_expansion	1.83e-5	K^-1	constant
+uncertainty	cte-mean-20-200c	unstated	-	-	-	-
+validity	cte-mean-20-200c	source_reference_temperature	293.15	293.15	K
+validity	cte-mean-20-200c	source_range_end_temperature	473.15	473.15	K
+validity	cte-mean-20-200c	engineering_reference_model	1	1	1
+scalar	cte-mean-20-300c	dki-c93200-bulk	mean_linear_thermal_expansion	1.87e-5	K^-1	constant
+uncertainty	cte-mean-20-300c	unstated	-	-	-	-
+validity	cte-mean-20-300c	source_reference_temperature	293.15	293.15	K
+validity	cte-mean-20-300c	source_range_end_temperature	573.15	573.15	K
+validity	cte-mean-20-300c	engineering_reference_model	1	1	1
+scalar	cte-mean-20-400c	dki-c93200-bulk	mean_linear_thermal_expansion	1.91e-5	K^-1	constant
+uncertainty	cte-mean-20-400c	unstated	-	-	-	-
+validity	cte-mean-20-400c	source_reference_temperature	293.15	293.15	K
+validity	cte-mean-20-400c	source_range_end_temperature	673.15	673.15	K
+validity	cte-mean-20-400c	engineering_reference_model	1	1	1
+scalar	cte-mean-20-500c	dki-c93200-bulk	mean_linear_thermal_expansion	1.95e-5	K^-1	constant
+uncertainty	cte-mean-20-500c	unstated	-	-	-	-
+validity	cte-mean-20-500c	source_reference_temperature	293.15	293.15	K
+validity	cte-mean-20-500c	source_range_end_temperature	773.15	773.15	K
+validity	cte-mean-20-500c	engineering_reference_model	1	1	1
+curve	young-modulus	dki-c93200-bulk	young_modulus	temperature	K	GPa	223.15:107,293.15:101,373.15:94,473.15:88,573.15:85	linear
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	223.15	573.15	K
+validity	young-modulus	engineering_reference_model	1	1	1
+curve	resistivity	dki-c93200-bulk	electrical_resistivity	temperature	K	Ohm*m	293.15:1.33e-7,373.15:1.43e-7,473.15:1.54e-7,523.15:1.61e-7	linear
+uncertainty	resistivity	unstated	-	-	-	-
+validity	resistivity	temperature	293.15	523.15	K
+validity	resistivity	engineering_reference_model	1	1	1
+scalar	rm-min-gs	dki-c93200-sand-cast	tensile_strength_min	230	MPa	constant
+uncertainty	rm-min-gs	unstated	-	-	-	-
+validity	rm-min-gs	temperature	293.15	293.15	K
+validity	rm-min-gs	cast_process	1	1	1
+validity	rm-min-gs	engineering_reference_model	1	1	1
+scalar	rp02-min-gs	dki-c93200-sand-cast	yield_strength_0p2_min	120	MPa	constant
+uncertainty	rp02-min-gs	unstated	-	-	-	-
+validity	rp02-min-gs	temperature	293.15	293.15	K
+validity	rp02-min-gs	cast_process	1	1	1
+validity	rp02-min-gs	engineering_reference_model	1	1	1
+scalar	elong-min-gs	dki-c93200-sand-cast	elongation_min	0.15	1	constant
+uncertainty	elong-min-gs	unstated	-	-	-	-
+validity	elong-min-gs	temperature	293.15	293.15	K
+validity	elong-min-gs	cast_process	1	1	1
+validity	elong-min-gs	engineering_reference_model	1	1	1
+scalar	rm-min-gc-gz	dki-c93200-cont-centrifugal	tensile_strength_min	260	MPa	constant
+uncertainty	rm-min-gc-gz	unstated	-	-	-	-
+validity	rm-min-gc-gz	temperature	293.15	293.15	K
+validity	rm-min-gc-gz	cast_process	2	2	1
+validity	rm-min-gc-gz	engineering_reference_model	1	1	1
+scalar	rp02-min-gc-gz	dki-c93200-cont-centrifugal	yield_strength_0p2_min	120	MPa	constant
+uncertainty	rp02-min-gc-gz	unstated	-	-	-	-
+validity	rp02-min-gc-gz	temperature	293.15	293.15	K
+validity	rp02-min-gc-gz	cast_process	2	2	1
+validity	rp02-min-gc-gz	engineering_reference_model	1	1	1
+scalar	elong-min-gc-gz	dki-c93200-cont-centrifugal	elongation_min	0.12	1	constant
+uncertainty	elong-min-gc-gz	unstated	-	-	-	-
+validity	elong-min-gc-gz	temperature	293.15	293.15	K
+validity	elong-min-gc-gz	cast_process	2	2	1
+validity	elong-min-gc-gz	engineering_reference_model	1	1	1
+scalar	shear-strength-min	dki-c93200-bulk	shear_strength_min	180	MPa	constant
+uncertainty	shear-strength-min	unstated	-	-	-	-
+validity	shear-strength-min	temperature	293.15	293.15	K
+validity	shear-strength-min	engineering_reference_model	1	1	1

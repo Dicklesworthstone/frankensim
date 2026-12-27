@@ -51,7 +51,9 @@ plus a canonical-bytes vault.
 - Discovery: `packs(optional_kind)` returns family/name/content identities;
   `properties_of(pack_id)`, `materials_with(property,
   value_range)`, `valid_at(property, axis, value)` (missing axis =
-  unconstrained, matching `ValidityDomain` semantics). Every `PropertyRow`
+  unconstrained, matching `ValidityDomain` semantics). These three read the
+  index, so they take and return names as published; `evaluate` and `discover`
+  accept every spelling `fs_matdb::canonical_property_name` does. Every `PropertyRow`
   includes `pack_kind`, so an interface claim is not mislabeled as a bulk
   property. Equal-property rows use claim hash as a deterministic tie-break.
   Value-range discovery inspects canonical claims and uses the pinned evaluator
@@ -85,9 +87,22 @@ plus a canonical-bytes vault.
   medium, environment and history matching when bound to a simulation.
   Results include every requested property and its evaluated evidence or named
   gap; all globally unknown property names are retained together. Known names
-  with no matching target remain distinguishable from unknown names.
-  `Complete`/`Partial`/`Unavailable` describe requested property support and
-  model admission, without promoting evidence strength or solver qualification.
+  with no matching target remain distinguishable from unknown names. Beside each
+  unknown name, `possible_names` lists the published names with the same
+  dimensions that contain every word of it: `latent-heat` lists
+  `latent-heat-fusion`. No value is taken from them.
+  `Complete`/`UnprovenConditions`/`Partial`/`Unavailable` describe requested
+  property support and model admission, without promoting evidence strength or
+  solver qualification. Against each selected claim a requested axis is inside
+  the declared range, outside it (a named gap), or not declared at all.
+  `Complete` needs every axis declared by every selected claim and model card.
+  When everything has a value but some axis is undeclared, the status is
+  `UnprovenConditions` and `undeclared_axes` names the silent axes beside each
+  value: the source may be a different grade or even a different material. A
+  curve or surface declares the axes it is tabulated over. Candidates are
+  listed best status first, then fewest undeclared axes, then pack id. Asking
+  for one more condition can turn a refusal into support only when a claim
+  declares that condition; it can never raise a source that does not.
   The report retains the request: `LocalState` success is conditional on that
   one state, while `Envelope` requires finite ordered corners with identical
   axes and quantity descriptors. The selected claim must remain the same over

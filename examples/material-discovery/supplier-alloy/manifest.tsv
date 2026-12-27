@@ -1,0 +1,7 @@
+frankensim.matdb-manifest.v1
+pack_id	acme-alloy-7
+material	acme-alloy-7	solid	as supplied
+redistribution	private	our own use
+citation	Supplier sheet, ACME alloy 7, revision C
+license	private
+source	primary	properties.tsv	material-tsv-v1

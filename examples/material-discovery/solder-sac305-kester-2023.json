@@ -1,0 +1,20 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "mean-linear-thermal-expansion-coefficient", "unit": "K^-1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "engineering-reference-model", "value": "1", "kind": "dimensional"},
+      {"name": "source-specimens-matched", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-method-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-alloy-sac305", "value": "1", "kind": "dimensional"},
+      {"name": "source-reference-temperature", "value": "293.15K", "kind": "absolute-temperature"},
+      {"name": "source-range-end-temperature", "value": "373.15K", "kind": "absolute-temperature"}
+    ]
+  }
+}

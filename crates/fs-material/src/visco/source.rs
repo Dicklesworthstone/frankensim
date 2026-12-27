@@ -109,6 +109,101 @@ fn parameter(
     properties.push((name.to_owned(), answer));
     Ok(value)
 }
+fn spectrum(
+    card: &MaterialCard,
+    point: &QueryPoint,
+    selection: SelectionPolicy,
+    properties: &mut Vec<(String, MaterialAnswer)>,
+) -> Result<GeneralizedMaxwell> {
+    let count = parameter(
+        card,
+        point,
+        "prony-branch-count",
+        Dims::NONE,
+        selection,
+        properties,
+    )?;
+    require(
+        (0.0..=64.0).contains(&count) && count.fract() == 0.0,
+        "Prony branch count must be an integer in 0..64",
+    )?;
+    let e_inf = positive(
+        parameter(
+            card,
+            point,
+            "prony-equilibrium-modulus",
+            Pressure::DIMS,
+            selection,
+            properties,
+        )?,
+        "positive finite equilibrium modulus required",
+    )?;
+    let mut terms = Vec::with_capacity(count as usize);
+    for branch in 1..=count as usize {
+        let e = positive(
+            parameter(
+                card,
+                point,
+                &format!("prony-modulus-{branch}"),
+                Pressure::DIMS,
+                selection,
+                properties,
+            )?,
+            "positive finite branch modulus required",
+        )?;
+        let tau = positive(
+            parameter(
+                card,
+                point,
+                &format!("prony-relaxation-time-{branch}"),
+                TIME,
+                selection,
+                properties,
+            )?,
+            "positive finite relaxation time required",
+        )?;
+        terms.push((e, tau));
+    }
+    Ok(GeneralizedMaxwell::new(e_inf, terms)?)
+}
+
+/// Remaining fraction of initial stress under an ideal strain step.
+/// The amplitude cancels for the linear law. This is the normalized kernel,
+/// distinct from a finite ramp followed by a hold or a finite-strain force.
+///
+/// # Errors
+/// The elapsed time and every source condition must apply to every coefficient.
+pub fn relaxation_ratio(
+    card: &MaterialCard,
+    point: &QueryPoint,
+    selection: SelectionPolicy,
+) -> Result<f64> {
+    let time = "relaxation-time";
+    require(
+        point.axis_quantities().get(time) == Some(&QuantitySpec::dimensional(TIME)),
+        "a typed relaxation time is required",
+    )?;
+    let elapsed = point.axes()[time];
+    require(elapsed >= 0.0, "negative relaxation time")?;
+    let mut properties = Vec::new();
+    let law = spectrum(card, point, selection, &mut properties)?;
+    for (_, answer) in properties {
+        let domain = &answer.evidence.model.validity;
+        require(
+            point.axes().keys().all(|axis| domain.bound(axis).is_some()),
+            "relaxation conditions must apply to every Prony coefficient",
+        )?;
+    }
+    let mut state = law.state();
+    let initial = positive(law.step(&mut state, 1.0, 0.0), "initial modulus")?;
+    let remaining = law.step(&mut state, 1.0, elapsed) / initial;
+    require(
+        (0.0..=1.0).contains(&remaining),
+        "unrepresentable stress retention",
+    )?;
+    Ok(remaining)
+}
+
 fn hash_number(h: &mut DomainHasher, x: f64) {
     h.update(&x.to_bits().to_le_bytes());
 }
@@ -139,6 +234,71 @@ pub struct ResolvedPronyReference {
     identity: ContentHash,
 }
 impl ResolvedPronyReference {
+    /// Replay a source tensile ramp and subsequent hold in stress and energy density.
+    /// The gauge length, crosshead speed, tensile strain and hold time are typed
+    /// coordinates of the fitted spectrum. The hold clock starts after the ramp.
+    /// As in [`Self::coupon`], tension has negative strain and stress. No cross
+    /// section, preload force or absolute stored energy is inferred.
+    ///
+    /// # Errors
+    /// Refuses missing or unsupported conditions and nonphysical or unrepresentable steps.
+    pub fn tensile_hold(
+        card: &MaterialCard,
+        point: &QueryPoint,
+        selection: SelectionPolicy,
+    ) -> Result<(Self, PronyState)> {
+        let coordinate = |name: &'static str, dims| {
+            require(
+                point.axis_quantities().get(name) == Some(&QuantitySpec::dimensional(dims)),
+                name,
+            )?;
+            positive(point.axes()[name], name)
+        };
+        let length = coordinate("source-original-length", LENGTH)?;
+        let speed = coordinate("test-speed", fs_qty::Velocity::DIMS)?;
+        let strain = coordinate("source-tensile-strain", Dims::NONE)?;
+        let hold = coordinate("hold-time", TIME)?;
+        let rate = positive(speed / length, "invalid tensile strain rate")?;
+        let ramp = positive(strain / rate, "invalid tensile ramp duration")?;
+        let request = PronyReferenceRequest {
+            limits: PronyReferenceLimits {
+                minimum_incremental_strain: -strain,
+                maximum_incremental_strain: 0.0,
+                maximum_absolute_strain_rate_s: rate,
+                maximum_elapsed_s: ramp + hold,
+            },
+            original_length_axis: Some("source-original-length".into()),
+            original_area_axis: None,
+        };
+        let reference = Self::resolve(card, point, &request, selection)?;
+        // A density claim or a different arm cannot supply applicability
+        // missing from the selected spectrum.
+        for (name, answer) in reference.properties() {
+            if name != "density" {
+                let domain = &answer.evidence.model.validity;
+                require(
+                    point.axes().keys().all(|axis| domain.bound(axis).is_some()),
+                    "tensile protocol must apply to every Prony coefficient",
+                )?;
+            }
+        }
+        let law = reference.stress_law.law();
+        let mut state = law.state();
+        for dt in [ramp, hold] {
+            let previous_heat = state.dissipated;
+            law.step(&mut state, -strain, dt);
+            require(
+                state.stress.is_finite()
+                    && state.work.is_finite()
+                    && state.dissipated.is_finite()
+                    && state.dissipated >= previous_heat
+                    && state.q.iter().all(|q| q.is_finite()),
+                "unrepresentable tensile stress or dissipation",
+            )?;
+        }
+        Ok((reference, state))
+    }
+
     /// Resolve `prony-branch-count`, `prony-equilibrium-modulus`, and indexed
     /// `prony-modulus-N`/`prony-relaxation-time-N` claims in Pa and seconds.
     /// Density is optional for this quasistatic reference; absence is retained.
@@ -167,69 +327,22 @@ impl ResolvedPronyReference {
             "positive finite maximum elapsed time required",
         )?;
         let mut properties = Vec::new();
-        let count = parameter(
-            card,
-            point,
-            "prony-branch-count",
-            Dims::NONE,
-            selection,
-            &mut properties,
-        )?;
-        require(
-            (0.0..=64.0).contains(&count) && count.fract() == 0.0,
-            "Prony branch count must be an integer in 0..64",
-        )?;
-        let e_inf = positive(
-            parameter(
-                card,
-                point,
-                "prony-equilibrium-modulus",
-                Pressure::DIMS,
-                selection,
-                &mut properties,
-            )?,
-            "positive finite equilibrium modulus required",
-        )?;
-        let mut terms = Vec::with_capacity(count as usize);
-        for branch in 1..=count as usize {
-            let e = positive(
-                parameter(
-                    card,
-                    point,
-                    &format!("prony-modulus-{branch}"),
-                    Pressure::DIMS,
-                    selection,
-                    &mut properties,
-                )?,
-                "positive finite branch modulus required",
-            )?;
-            let tau = positive(
-                parameter(
-                    card,
-                    point,
-                    &format!("prony-relaxation-time-{branch}"),
-                    TIME,
-                    selection,
-                    &mut properties,
-                )?,
-                "positive finite relaxation time required",
-            )?;
-            terms.push((e, tau));
-        }
+        let law = spectrum(card, point, selection, &mut properties)?;
         let density_kg_m3 = if card.claims().claims_for("density").is_empty() {
             None
         } else {
-            Some(positive(
-                parameter(
-                    card,
-                    point,
-                    "density",
-                    Density::DIMS,
-                    selection,
-                    &mut properties,
-                )?,
-                "positive finite source density required",
-            )?)
+            match parameter(
+                card,
+                point,
+                "density",
+                Density::DIMS,
+                selection,
+                &mut properties,
+            ) {
+                Ok(rho) => Some(positive(rho, "positive finite source density required")?),
+                Err(PronyReferenceError::Source(MatDbError::NoClaimInDomain { .. })) => None,
+                Err(err) => return Err(err),
+            }
         };
         // Unused coordinates must not masquerade as constraints on this model.
         for (axis, _) in point.axes() {
@@ -262,7 +375,7 @@ impl ResolvedPronyReference {
         };
         let original_length_m = geometry(&request.original_length_axis, LENGTH)?;
         let original_area_m2 = geometry(&request.original_area_axis, AREA)?;
-        let stress_law = StressControlledMaxwell::new(&GeneralizedMaxwell::new(e_inf, terms)?)?;
+        let stress_law = StressControlledMaxwell::new(&law)?;
         let mut h = DomainHasher::new("org.frankensim.fs-material.prony-reference.v1");
         h.update(card.content_hash().as_bytes());
         for (_, answer) in &properties {

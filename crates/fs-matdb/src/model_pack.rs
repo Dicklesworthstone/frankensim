@@ -281,6 +281,15 @@ impl NormalizedModelPack {
         &self.pack_id
     }
 
+    /// Check the NASA-9 manifest name only. The species pack owns the bare id.
+    /// Its model can share a catalog under `nasa9:<id>` because a SpeciesId
+    /// cannot contain a colon. Earlier models use the bare id. The gas reader
+    /// still checks the model cards and standard-state convention.
+    #[must_use]
+    pub fn nasa9_id_matches(pack_id: &str, species: &fs_qty::chemistry::SpeciesId) -> bool {
+        pack_id.strip_prefix("nasa9:").unwrap_or(pack_id) == species.as_str()
+    }
+
     /// Compiler/version identity that made the admission decisions.
     #[must_use]
     pub fn compiler(&self) -> &str {

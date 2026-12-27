@@ -1,0 +1,17 @@
+frankensim.matdb-manifest.v3
+pack_id	asphalt-mixture-hma-neat-doruk2026
+redistribution	permitted	CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) primary neat-control HMA thermal conductivity and Marshall volumetric measurements. No article text or figures included.
+citation	Semahat Doruk, Başak Varlı Bingöl, Mehmet Emin Özdemir, and Murat Yaylacı (2026), Marshall Properties and Thermal Conductivity of Asphalt Mixtures Modified with Polyurea-Shelled n-Nonadecane Phase-Change Nanocapsules, Polymers 18(21), 2635, Tables 1-3, Sections 2.4-2.5 and 3.3. https://doi.org/10.3390/polym18212635
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	thermal_conductivity_repeatability_sd	thermal-conductivity-repeatability-sd	thermal-conductivity
+axis	mixture_hma_neat_doruk2026	mixture-hma-neat-doruk2026	dimensional
+axis	pavement_mixture_with_aggregate	pavement-mixture-with-aggregate	dimensional
+axis	binder_content_mass_fraction	binder-content-mass-fraction	dimensional
+axis	air_void_fraction	air-void-fraction	dimensional
+axis	vma_fraction	vma-fraction	dimensional
+axis	vfa_fraction	vfa-fraction	dimensional
+axis	compaction_marshall_design	compaction-marshall-design	dimensional
+axis	moisture_conditioned	moisture-conditioned	dimensional
+axis	temperature	temperature	absolute-temperature

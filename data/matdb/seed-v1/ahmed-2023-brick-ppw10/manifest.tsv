@@ -1,0 +1,13 @@
+frankensim.matdb-manifest.v3
+pack_id	ahmed-2023-brick-ppw10
+redistribution	permitted	Selected measurements, original condition summaries and SI conversions under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. No figures or article text included.
+citation	Sama Ahmed, Mohamed Esmat El Attar, Nasser Zouli, Ahmed Abutaleb, Ibrahim M. Maafa, M. M. Ahmed, Ayman Yousef and Ayman Ragab (2023), Materials 16(7), 2893, sections 2.2, 2.3.3 and 3.3, Tables 3 and 4. https://doi.org/10.3390/ma16072893
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	form	source-fired-clay	dimensional
+axis	peel	pomegranate-peel-mass-fraction	dimensional
+axis	temperature	firing-temperature	absolute-temperature
+axis	duration	firing-duration	dimensional
+axis	ambient	room-temperature-test	dimensional
+axis	moisture_known	source-moisture-content-known	dimensional

@@ -1,0 +1,18 @@
+frankensim.matdb-source.v1
+observation	fig13	Kim and Baek Y30 ferrite model input in the second quadrant, applied field H in A/m and normal flux density B in T	Figure 13, 2662 x 1445 PNG. In zero-based pixels map H from -250000 at x = 227.5 to 0 at 2249. Read the vertical stroke midpoint at the nearest column. Convert y = 1095.5 to 77.5 linearly to 0 to 0.5 T. Black at 20 degC and blue at -40 degC. Omit axes and the overlap around -155 kA/m.	Graph estimates only. Half the vertical stroke spans roughly 3 mT on the shallow branches and up to 15 mT near the knees. Source precision and experimental uncertainty unstated. No supplier, lot, orientation, magnetization history or return path. No interpolation, inferred remanence, recoil slope, intrinsic coercivity, thermal law or loss. The motor demagnetization fractions are separate simulation outputs.
+curve	warm	fig13	b	h	A/m	T	-190000:0.054,-185000:0.105,-180000:0.131,-175000:0.143,-170000:0.151,-165000:0.159,-160000:0.167,-157500:0.171,-152500:0.179,-150000:0.183,-145000:0.192,-140000:0.199,-135000:0.207,-130000:0.215,-125000:0.222,-120000:0.230,-110000:0.244,-100000:0.259,-90000:0.273,-80000:0.288,-70000:0.302,-60000:0.317,-50000:0.331,-40000:0.346,-30000:0.360,-20000:0.374,-10000:0.389,-5000:0.396	tabulated
+uncertainty	warm	unstated	-	-	-	-
+validity	warm	h	-190000	-5000	A/m
+validity	warm	t	293.15	293.15	K
+validity	warm	grade	1	1	1
+validity	warm	fig	1	1	1
+validity	warm	product	0	0	1
+validity	warm	recoil	0	0	1
+curve	cold	fig13	b	h	A/m	T	-162500:0.041,-160000:0.092,-157500:0.138,-152500:0.207,-150000:0.220,-145000:0.233,-140000:0.244,-135000:0.251,-130000:0.258,-125000:0.264,-120000:0.270,-110000:0.286,-100000:0.300,-90000:0.314,-80000:0.328,-70000:0.341,-60000:0.354,-50000:0.367,-40000:0.381,-30000:0.393,-20000:0.406,-10000:0.419,-5000:0.426	tabulated
+uncertainty	cold	unstated	-	-	-	-
+validity	cold	h	-162500	-5000	A/m
+validity	cold	t	233.15	233.15	K
+validity	cold	grade	1	1	1
+validity	cold	fig	1	1	1
+validity	cold	product	0	0	1
+validity	cold	recoil	0	0	1

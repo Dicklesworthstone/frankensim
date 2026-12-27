@@ -3558,6 +3558,13 @@ mod common_material_acquisition {
                 "{axis}"
             );
         }
+        check_liquid_water_discovery(&path);
+    }
+
+    // All eleven values are available. Only specific enthalpy declares the
+    // reference state that the request asks about for the whole bundle.
+    #[track_caller]
+    fn check_liquid_water_discovery(path: &Path) {
         let discovery = fs_cli::run(vec![
             "--json".into(),
             "discover".into(),
@@ -3573,11 +3580,29 @@ mod common_material_acquisition {
             "{}",
             discovery.stderr
         );
+        let report = discovery.stdout;
         assert!(
-            discovery.stdout.contains("\"status\":\"complete\""),
-            "{}",
-            discovery.stdout
+            report.contains("unbound to a named material state"),
+            "{report}"
         );
+        assert!(
+            report.contains(r#""status":"unproven-conditions""#),
+            "{report}"
+        );
+        assert!(!report.contains(r#""status":"complete""#), "{report}");
+        assert_eq!(
+            report.matches(r#""status":"supported""#).count(),
+            11,
+            "{report}"
+        );
+        let missing = r#""undeclared_axes":["enthalpy-reference-iapws-sr6-08-eq1"]"#;
+        assert_eq!(report.matches(missing).count(), 10, "{report}");
+        let enthalpy = report
+            .split_once(r#""name":"specific_enthalpy""#)
+            .and_then(|(_, row)| row.split_once('}'))
+            .expect("specific enthalpy in the water report")
+            .0;
+        assert!(enthalpy.contains(r#""undeclared_axes":[]"#), "{report}");
     }
 
     #[test]
@@ -4188,31 +4213,7 @@ mod common_material_acquisition {
             assert!((dh - dt * 0.5 * (cp0 + cp1)).abs() <= 1.100);
             assert!((dh / dt - cp0).abs().max((dh / dt - cp1).abs()) <= 3.519);
         }
-        let request = workspace_path("examples/material-discovery/liquid-water.json");
-        let run = fs_cli::run(vec![
-            "--json".into(),
-            "discover".into(),
-            request.to_str().unwrap().into(),
-            path.to_str().unwrap().into(),
-        ]);
-        assert_eq!(run.exit_code, fs_cli::exit::SUCCESS, "{}", run.stderr);
-        assert_eq!(
-            run.stdout.matches("\"status\":\"complete\"").count(),
-            1,
-            "{}",
-            run.stdout
-        );
-        assert_eq!(
-            run.stdout.matches("\"status\":\"supported\"").count(),
-            11,
-            "{}",
-            run.stdout
-        );
-        assert!(
-            run.stdout.contains("unbound to a named material state"),
-            "{}",
-            run.stdout
-        );
+        check_liquid_water_discovery(&path);
     }
 
     #[test]
@@ -6584,10 +6585,11 @@ mod common_material_acquisition {
     /// resistance without inventing heat capacity or a temperature law.
     #[test]
     fn g1_g3_source_card_slab_proteus_pp() {
-        use fs_conduction::interface::{
-            ResistanceOrigin, ResistanceUncertainty, SeriesThermalResistance, ThermalResistanceTerm,
-        };
-        use fs_matdb::{MaterialStateId, NormalizedMaterialCardPack, QueryPoint};
+        close(proteus_pp_slab_w_per_k(), 0.44);
+    }
+
+    fn proteus_pp_slab_w_per_k() -> f64 {
+        use fs_matdb::{MaterialStateId, NormalizedMaterialCardPack};
         use fs_matdb_store::{CatalogPack, MaterialStore};
         use fs_material::state_point::{
             MaterialPropertySelection, ScalarAdmissibility, ScalarPropertyRequirement,
@@ -6688,65 +6690,18 @@ mod common_material_acquisition {
             MaterialPropertySelection::SingleClaimOnly,
         )
         .unwrap();
-        let slab = |name, length, at: &QueryPoint| {
-            ThermalResistanceTerm::slab_from_card(
-                name,
-                length,
-                0.01,
-                card,
-                &claim.key,
-                at,
-                SelectionPolicy::SingleClaimOnly,
-            )
-        };
-        let a = slab("layer-a", 0.002, &at).unwrap();
-        let b = slab("layer-b", 0.003, &at).unwrap();
-        for (term, length) in [(&a, 0.002), (&b, 0.003)] {
-            assert_eq!(term.uncertainty(), &ResistanceUncertainty::Unstated);
-            let ResistanceOrigin::BulkMaterialCard {
-                card_identity,
-                receipt,
-                length_m,
-                area_m2,
-                ..
-            } = term.origin()
-            else {
-                panic!("lost bulk source provenance");
-            };
-            assert_eq!(*card_identity, card.content_hash());
-            assert_eq!(*length_m, length);
-            assert_eq!(*area_m2, 0.01);
-            assert_eq!(
-                receipt,
-                &state
-                    .property("thermal-conductivity")
-                    .unwrap()
-                    .answer()
-                    .receipt
-            );
-            card.claims().verify_receipt(receipt).unwrap();
-        }
-        let network = SeriesThermalResistance::new(vec![a.clone(), b.clone()]).unwrap();
-        let replay = SeriesThermalResistance::new(vec![b, a]).unwrap();
-        assert_eq!(network, replay);
-        // Independent Fourier-law conductance for 5 mm total thickness,
-        // 100 cm² cross-section and the source conductivity at exactly 23 C.
-        close(network.budget().value_k_per_w, 25.0 / 11.0);
-        close(1.0 / network.budget().value_k_per_w, 0.44);
-        assert_eq!(network.budget().complete_half_width_k_per_w(), None);
-        assert_eq!(network.budget().unbounded_terms.len(), 2);
-        for (axis, wrong) in [
-            ("temperature", 296.14),
-            ("temperature", 296.16),
-            ("source-grade-proteus-pp-natural-2023", 0.0),
-            ("dry-material", 0.0),
-        ] {
-            assert!(
-                slab("invalid", 0.002, &point(claim, &[(axis, wrong)])).is_err(),
-                "{axis}"
-            );
-        }
-        assert!(slab("missing-context", 0.002, &QueryPoint::new()).is_err());
+        let conductance = polymer_slab_w_per_k(
+            card,
+            &at,
+            &state,
+            &[
+                ("temperature", 296.14),
+                ("temperature", 296.16),
+                ("source-grade-proteus-pp-natural-2023", 0.0),
+                ("dry-material", 0.0),
+            ],
+        );
+        close(1.0 / conductance, 25.0 / 11.0);
         assert!(
             card.claims()
                 .claims_for("specific-heat-capacity")
@@ -6778,9 +6733,77 @@ mod common_material_acquisition {
             discovery.stdout
         );
         eprintln!(
-            "PP={slug} reference_temperature=296.15K k=0.22W/m/K lengths=0.002,0.003m area=0.01m2 resistance={}K/W expected=2.272727272727273K/W conductance=0.44W/K unknown_uncertainty_terms=2 replay=identical no_transient_or_temperature_range_claim=1",
-            network.budget().value_k_per_w
+            "PP={slug} reference_temperature=296.15K k=0.22W/m/K lengths=0.002,0.003m area=0.01m2 resistance={}K/W expected=2.272727272727273K/W conductance={conductance}W/K unknown_uncertainty_terms=2 replay=identical no_transient_or_temperature_range_claim=1",
+            1.0 / conductance
         );
+        conductance
+    }
+
+    // Identical 100 cm² faces, 2 + 3 mm through the material, adiabatic sides.
+    // Compare heat flow per kelvin at each declared reference state. The PP point has no
+    // heat capacity or temperature interval from which to run a transient.
+    fn polymer_slab_w_per_k(
+        card: &fs_matdb::MaterialCard,
+        at: &QueryPoint,
+        state: &fs_material::state_point::ResolvedMaterialStatePoint,
+        invalid_axes: &[(&str, f64)],
+    ) -> f64 {
+        use fs_conduction::interface::{
+            ResistanceOrigin, ResistanceUncertainty, SeriesThermalResistance, ThermalResistanceTerm,
+        };
+
+        let claim = card.claims().claims_for("thermal-conductivity")[0].1;
+        let slab = |name, length, at: &QueryPoint| {
+            ThermalResistanceTerm::slab_from_card(
+                name,
+                length,
+                0.01,
+                card,
+                &claim.key,
+                at,
+                SelectionPolicy::SingleClaimOnly,
+            )
+        };
+        let a = slab("layer-a", 0.002, at).unwrap();
+        let b = slab("layer-b", 0.003, at).unwrap();
+        for (term, length) in [(&a, 0.002), (&b, 0.003)] {
+            assert_eq!(term.uncertainty(), &ResistanceUncertainty::Unstated);
+            let ResistanceOrigin::BulkMaterialCard {
+                card_identity,
+                receipt,
+                length_m,
+                area_m2,
+                ..
+            } = term.origin()
+            else {
+                panic!("lost bulk source provenance");
+            };
+            assert_eq!(*card_identity, card.content_hash());
+            assert_eq!(*length_m, length);
+            assert_eq!(*area_m2, 0.01);
+            assert_eq!(
+                receipt,
+                &state
+                    .property("thermal-conductivity")
+                    .unwrap()
+                    .answer()
+                    .receipt
+            );
+            card.claims().verify_receipt(receipt).unwrap();
+        }
+        let network = SeriesThermalResistance::new(vec![a.clone(), b.clone()]).unwrap();
+        let replay = SeriesThermalResistance::new(vec![b, a]).unwrap();
+        assert_eq!(network, replay);
+        assert_eq!(network.budget().complete_half_width_k_per_w(), None);
+        assert_eq!(network.budget().unbounded_terms.len(), 2);
+        for &(axis, wrong) in invalid_axes {
+            assert!(
+                slab("invalid", 0.002, &point(claim, &[(axis, wrong)])).is_err(),
+                "{axis}"
+            );
+        }
+        assert!(slab("missing-context", 0.002, &QueryPoint::new()).is_err());
+        1.0 / network.budget().value_k_per_w
     }
 
     /// G1/G3: exact housing grades survive storage and supply room-state
@@ -6972,12 +6995,8 @@ mod common_material_acquisition {
                     ("source-typical-uncolored", 0.0),
                 ]);
             }
-            for (axis, wrong) in refusals {
-                assert!(
-                    slab(0.002, &point(claim, &[(axis, wrong)])).is_err(),
-                    "{axis}"
-                );
-            }
+            let slope = polymer_slab_w_per_k(card, &at, &state, &refusals);
+            close(slope, conductivity * 0.01 / 0.005);
             eprintln!(
                 "polymer={slug} T=296.15K k={conductivity}W/m/K wall=0.002m area=0.01m2 resistance={}K/W expected={expected}K/W thickness_scaling=2 no_transient_or_temperature_range_claim=1 store_replay=identical",
                 network.budget().value_k_per_w
@@ -7094,9 +7113,9 @@ mod common_material_acquisition {
         );
     }
 
-    /// G1/G3: frozen HDPE/PVC engineering references drive the same geometry
-    /// and thermal boundary. The author-declared 25–26 C model range is not
-    /// measured property coverage, a creep model, or product qualification.
+    /// G1/G3: conductance of the same slab at each card's reference state.
+    /// Only the two frozen HDPE/PVC models support the additional 25–26 C
+    /// transient. Neither declares measured coverage of that interval.
     #[test]
     fn g1_g3_polymer_reference_comparison_reaches_heat() {
         use fs_conduction::lumped::{BiotGate, LumpedNetwork, LumpedNode, solve_gated};
@@ -7109,6 +7128,8 @@ mod common_material_acquisition {
         use fs_qty::QuantitySpec;
         use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 
+        let pp = proteus_pp_slab_w_per_k();
+        let mut slopes = Vec::new();
         let mut deltas = Vec::new();
         for (slug, identity_flag, process, names, expected, discovery_file) in [
             (
@@ -7234,13 +7255,15 @@ mod common_material_acquisition {
                 resolve(&QueryPoint::new()).is_err(),
                 "opt-in axes are mandatory"
             );
-            for (axis, wrong) in [
+            let refusals = [
                 ("engineering-reference-model", 0.0),
                 ("source-temperatures-matched", 1.0),
                 (identity_flag, 0.0),
                 ("temperature", 298.14),
                 ("temperature", 299.16),
-            ] {
+            ];
+            slopes.push(polymer_slab_w_per_k(card, &lower, &state, &refusals));
+            for (axis, wrong) in refusals {
                 assert!(
                     resolve(&point(anchor, &[(axis, wrong)])).is_err(),
                     "must refuse {axis}={wrong}"
@@ -7274,6 +7297,22 @@ mod common_material_acquisition {
                 )
                 .is_err(),
                 "thermal inputs must not manufacture an unsupported expansion law"
+            );
+            let creep = ScalarPropertyRequirement::try_new(
+                "creep-compliance",
+                Dims([1, -1, 2, 0, 0, 0]),
+                ScalarAdmissibility::StrictlyPositive,
+            )
+            .unwrap();
+            assert!(
+                resolve_material_state_point(
+                    card,
+                    &lower,
+                    &[creep],
+                    MaterialPropertySelection::SingleClaimOnly,
+                )
+                .is_err(),
+                "{slug}: neither tensile modulus nor conductivity supplies creep compliance"
             );
 
             let rho = state.property("density").unwrap().value_si();
@@ -7350,6 +7389,16 @@ mod common_material_acquisition {
             deltas[1] > deltas[0],
             "source-driven HDPE reference warms faster than PVC under identical geometry and boundary"
         );
+        // Independent Fourier reference k A / L from the three producer sheets.
+        // No common test temperature or finite-span PP response is implied.
+        let (pvc, hdpe) = (slopes[0], slopes[1]);
+        eprintln!(
+            "slab_m=0.005 area_m2=0.01 adiabatic_sides=1 W/K PVC-U@298.15K={pvc} PP@296.15K={pp} HDPE@298.15K={hdpe} expected=0.276,0.44,0.80 abs_tol=1e-10"
+        );
+        close(pvc, 0.276);
+        close(pp, 0.44);
+        close(hdpe, 0.80);
+        assert!(pvc < pp && pp < hdpe);
     }
 }
 
@@ -7634,9 +7683,768 @@ fn fixture_dir() -> PathBuf {
     }
 }
 
+fn reopen_material(
+    id: &str,
+    chemistry: &str,
+    phase: &str,
+) -> (
+    fs_matdb_store::MaterialStore,
+    fs_matdb::NormalizedMaterialCardPack,
+    String,
+) {
+    use fs_matdb::{MaterialStateId, NormalizedMaterialCardPack};
+    use fs_matdb_store::{CatalogPack, MaterialStore};
+
+    let (source, path) = common_material_acquisition::compile(id);
+    let state = MaterialStateId {
+        chemistry: chemistry.into(),
+        phase: phase.into(),
+        process: id.into(),
+        revision: 0,
+    };
+    let pack = NormalizedMaterialCardPack::new(state, source).unwrap();
+    let database = path.with_extension("sqlite").to_str().unwrap().to_owned();
+    {
+        let store = MaterialStore::open(&database).unwrap();
+        store
+            .ingest_bundle(&[CatalogPack::MaterialCard(pack)])
+            .unwrap();
+        store.seal_corpus().unwrap();
+    }
+    let store = MaterialStore::open(&database).unwrap();
+    let CatalogPack::MaterialCard(pack) = store.load_catalog_pack(id).unwrap() else {
+        panic!("expected material observations for {id}");
+    };
+    (store, pack, database)
+}
+
+/// The measured n and k belong to the freshly exposed side of each film.
+#[cfg(feature = "material-optics")]
+#[test]
+fn g1_g3_template_stripped_gold_and_silver_reach_conductor_fresnel() {
+    use common_material_acquisition::point;
+    use fs_material::state_point::{
+        MaterialPropertySelection, resolve_visible_conductor_state_point,
+    };
+    use fs_render::material_state::{MaterialOpticalBinding, OpticalAppearance};
+
+    for (id, metal, green) in [
+        ("gold-template-stripped-mcpeak-2015", "Au", 0.76112090),
+        ("silver-template-stripped-mcpeak-2015", "Ag", 0.98688595),
+    ] {
+        let (_store, pack, _db) = reopen_material(id, metal, "solid");
+        let card = pack.card();
+        let first = card.claims().claims_for("optical_eta_380nm")[0].1;
+        let resolve = |overrides: &[(&str, f64)]| {
+            resolve_visible_conductor_state_point(
+                card,
+                &point(first, overrides),
+                MaterialPropertySelection::SingleClaimOnly,
+            )
+        };
+        assert!(resolve(&[("source-fresh-surface", 0.)]).is_err());
+        assert!(resolve(&[("source-template-stripped", 0.)]).is_err());
+        let state = resolve(&[]).unwrap();
+        // Smooth-interface limit. The reported rms height is not a GGX slope.
+        let binding = MaterialOpticalBinding::try_conductor(
+            state.resolved(),
+            &state,
+            0.,
+            pack.content_hash(),
+        )
+        .unwrap();
+        let OpticalAppearance::Conductor { optics, .. } = binding.appearance() else {
+            panic!("expected a conductor for {id}");
+        };
+        for sample in state.samples() {
+            let (n, k) = (sample.eta, sample.k);
+            let expected = ((n - 1.).powi(2) + k * k) / ((n + 1.).powi(2) + k * k);
+            let r = optics.fresnel(sample.wavelength_nm, 1., 1.).unwrap();
+            assert!((r - expected).abs() < 1e-12, "{id} {sample:?}");
+        }
+        assert!((optics.fresnel(530., 1., 1.).unwrap() - green).abs() < 1e-8);
+        assert!(optics.fresnel(379., 1., 1.).is_err());
+        assert!(optics.fresnel(781., 1., 1.).is_err());
+    }
+}
+
+/// Direct spectral ratios at each reported finish. No bulk n/k inversion.
+#[cfg(feature = "material-optics")]
+#[test]
+fn g1_g3_measured_metal_finishes_reach_spectral_observation() {
+    use common_material_acquisition::{close, point};
+    use fs_matdb::SelectionPolicy::SingleClaimOnly;
+    use fs_matdb_store::{DiscoveryDomain, DiscoveryRequest, DiscoveryStatus, DiscoveryTarget};
+    use fs_material::{
+        graph::LawRegistry,
+        state_point::{
+            MaterialPropertySelection, ScalarAdmissibility, ScalarPropertyRequirement,
+            resolve_material_state_point,
+        },
+    };
+    use fs_render::spectral::{SpectralReflectance, xyz_of_spectrum};
+
+    let aluminum = "aluminum-2024-t3-anodized-elowitz2022";
+    let steel = "stainless-316-oxidized-nasa-tn-d3234";
+    let observe =
+        |id: &str, chemistry: &str, finish: &str, value: f64, wrong: f64| {
+            let (store, pack, db) = reopen_material(id, chemistry, "solid");
+            let card = pack.card();
+            let line = card.claims().claims_for("spectral_reflectance")[0].1;
+            let at = point(line, &[(finish, value)]);
+            let request = DiscoveryRequest {
+                target: DiscoveryTarget::Materials,
+                properties: vec![line.key.clone()],
+                models: vec![],
+                domain: DiscoveryDomain::LocalState(at.clone()),
+                selection: SingleClaimOnly,
+            };
+            let found = store.discover(&request, &LawRegistry::new()).unwrap();
+            assert_eq!(found.candidates[0].status, DiscoveryStatus::Complete);
+            let require = [ScalarPropertyRequirement::try_with_key(
+                &line.key,
+                ScalarAdmissibility::NonNegative,
+            )
+            .unwrap()];
+            let resolve = |p| {
+                resolve_material_state_point(
+                    card,
+                    &p,
+                    &require,
+                    MaterialPropertySelection::SingleClaimOnly,
+                )
+            };
+            assert!(resolve(point(line, &[(finish, wrong)])).is_err());
+            let state = resolve(at.clone()).unwrap();
+            let ratio = SpectralReflectance::from_material_state(card, &state).unwrap();
+            let (lo, hi) = ratio.wavelength_bounds_nm();
+            assert!(ratio.at(lo.next_down()).is_err() && ratio.at(hi.next_up()).is_err());
+            // The reports did not measure sample temperature.
+            let extra = at
+                .with_quantity(
+                    "T",
+                    fs_qty::QuantitySpec::dimensional(fs_qty::Temperature::DIMS),
+                    300.,
+                )
+                .unwrap();
+            assert!(
+                resolve(extra)
+                    .and_then(|s| SpectralReflectance::from_material_state(card, &s))
+                    .is_err()
+            );
+            eprintln!(
+                "{id} {finish}={value} range_nm={lo}..{hi} state={:?} store={db}",
+                state.identity()
+            );
+            ratio
+        };
+
+    let clear = observe(aluminum, "al-2024-t3", "clear_anodized", 1., 0.);
+    // Separate blue-curve readings from Elowitz Fig. 8, within plot precision.
+    for (nm, r) in [
+        (425., 0.344),
+        (475., 0.453),
+        (575., 0.576),
+        (675., 0.643),
+        (750., 0.675),
+    ] {
+        assert!((clear.at(nm).unwrap() - r).abs() < 0.015);
+    }
+    let [_, y, z] = xyz_of_spectrum(|nm| clear.at(nm).unwrap());
+    assert!(0.5 < y && y < 0.6 && z < y);
+    // NASA Table III, 1400 F, one hour. Integral of each printed
+    // percentage column by trapezoids, compared to 5 nm midpoint bins.
+    let fine = observe(steel, "aisi-316", "sandblast_grit", 325., 40.);
+    let coarse = observe(steel, "aisi-316", "sandblast_grit", 80., 40.);
+    for (law, percent_um) in [(fine, 648.5), (coarse, 501.5)] {
+        let integral = (0..2600)
+            .map(|i| law.at(2002.5 + 5. * f64::from(i)).unwrap())
+            .sum::<f64>();
+        close(0.005 * integral, percent_um / 100.);
+    }
+    close(clear.at(2000.).unwrap(), 0.828);
+    close(fine.at(2000.).unwrap(), 0.27);
+    close(coarse.at(2000.).unwrap(), 0.24);
+    assert!(fine.at(780.).is_err() && clear.at(3000.).is_err());
+}
+
+#[test]
+fn g1_g3_hongda_foam_reproduces_the_measured_compression_path() {
+    use common_material_acquisition::{close, point};
+    use fs_matdb::{ClaimSelection, SelectionPolicy::SingleClaimOnly};
+    use fs_matdb_store::{DiscoveryDomain, DiscoveryRequest, DiscoveryStatus, DiscoveryTarget};
+    use fs_material::compression_reference::{
+        CompressionReferenceInterpolation, CompressionReferenceRequest,
+        ResolvedCompressionReference,
+    };
+    use fs_material::graph::LawRegistry;
+
+    let id = "hongda-pu65-deng2025-compression";
+    let (store, pack, database) = reopen_material(id, "polyether-polyurethane", "open-cell-foam");
+    let card = pack.card();
+    let claims = card.claims();
+    let stress = claims.claims_for("compressive-stress")[0].1;
+    let at = point(stress, &[]);
+    let req = CompressionReferenceRequest {
+        density: claims.claims_for("density")[0].1.key.clone(),
+        stress: stress.key.clone(),
+        strain_axis: "compressive-strain".into(),
+        crosshead_speed_axis: Some("test-speed".into()),
+        interpolation: CompressionReferenceInterpolation::PiecewiseLinearBetweenObservations,
+    };
+    // Reference density describes the original cube. No measurement of
+    // current density at a compressed strain is available.
+    let original = point(claims.claims_for("density")[0].1, &[]);
+    for (key, p, expected) in [
+        (&req.density, &original, DiscoveryStatus::Complete),
+        (&req.stress, &at, DiscoveryStatus::Complete),
+        (&req.density, &at, DiscoveryStatus::UnprovenConditions),
+    ] {
+        let request = DiscoveryRequest {
+            target: DiscoveryTarget::Materials,
+            properties: vec![key.clone()],
+            domain: DiscoveryDomain::LocalState(p.clone()),
+            models: vec![],
+            selection: SingleClaimOnly,
+        };
+        let report = store.discover(&request, &LawRegistry::new()).unwrap();
+        assert_eq!(report.candidates[0].status, expected);
+    }
+    let select = ClaimSelection::Policy(SingleClaimOnly);
+    let resolve = |p: &fs_matdb::QueryPoint| {
+        ResolvedCompressionReference::resolve(card, p, &req, select, select)
+    };
+    let material = resolve(&at).unwrap();
+    assert_eq!(material.identity(), resolve(&at).unwrap().identity());
+    assert_eq!(material.strain_domain(), [0.025, 0.725]);
+    assert_eq!(material.observations().len(), 38);
+    let area = at.axes()["source-original-area"];
+    let height = at.axes()["source-original-height"];
+    let mut coupon = material.coupon(height, area).unwrap();
+    close(coupon.mass_kg(), 65.0 * 0.08_f64.powi(3));
+    close(coupon.initial_shortening_m(), 0.002);
+    // Separate columns on the loading trace in Deng Fig. 2, omitted from
+    // the 38 source knots. Only the explicitly authored model interpolates.
+    for (strain, duration, expected_pa) in [
+        (0.125, 4.0, 5116.0),
+        (0.250, 5.0, 6899.0),
+        (0.375, 5.0, 8760.0),
+        (0.625, 10.0, 17003.0),
+        (0.715, 3.6, 26951.0),
+    ] {
+        let p = at.clone().with("compressive-strain", strain).unwrap();
+        assert!(
+            claims
+                .query_typed(&req.stress, &p, SingleClaimOnly)
+                .is_err()
+        );
+        let r = coupon
+            .advance_shortening(strain * height, duration)
+            .unwrap();
+        eprintln!(
+            "{id} {database} 65 kg/m³ 2 mm/s strain={strain} force={} N stress={} Pa expected={expected_pa} ±500 Pa",
+            r.force_n, r.nominal_stress_pa
+        );
+        assert!((r.force_n - expected_pa * area).abs() < 500.0 * area);
+    }
+    let end = coupon.advance_shortening(0.058, 0.4).unwrap();
+    close(coupon.mass_kg(), 65.0 * 0.08_f64.powi(3));
+    close(end.elapsed_s, 28.);
+    close(end.force_n, 183.872);
+    // Independent full raster integral over the shared strain interval.
+    // The return trace is a separate observation after the two-second pause.
+    let PropertyValue::Curve { knots, .. } =
+        &claims.claims_for("return-compressive-stress")[0].1.value
+    else {
+        panic!("missing return stress");
+    };
+    let returned = knots
+        .windows(2)
+        .map(|w| (w[1].0 - w[0].0) * (w[0].1 + w[1].1) * 0.5)
+        .sum::<f64>()
+        * area
+        * height;
+    eprintln!(
+        "loading/return work={}/{} J expected 3.729/3.075 ±0.01 J",
+        end.model_loading_work_j, returned
+    );
+    assert!((end.model_loading_work_j - 3.729).abs() < 0.01);
+    assert!((returned - 3.075).abs() < 0.01);
+    assert!(coupon.advance_shortening(0.060, 1.).is_err());
+    assert!(coupon.advance_shortening(0.058, 2.).is_err());
+    assert!(coupon.advance_shortening(0.056, 1.).is_err());
+    assert_eq!(coupon.last_response(), Some(&end));
+    let mut wrong_speed = material.coupon(height, area).unwrap();
+    assert!(wrong_speed.advance_shortening(0.010, 2.).is_err());
+    assert!(wrong_speed.last_response().is_none());
+    for (axis, value) in [
+        ("source-density", 45.),
+        ("test-speed", 0.001),
+        ("source-open-cell", 0.),
+        ("source-preconditioning-section2-2", 0.),
+        ("source-original-height", 0.06),
+        ("source-test-temperature-known", 1.),
+    ] {
+        assert!(
+            resolve(&at.clone().with(axis, value).unwrap()).is_err(),
+            "{axis}"
+        );
+    }
+}
+
+#[test]
+fn g1_g3_water_transfers_thawed_liquid_to_steam_and_back() {
+    use common_material_acquisition::point;
+    use fs_matdb::SelectionPolicy::SingleClaimOnly;
+    use fs_matdb_store::{DiscoveryDomain, DiscoveryRequest, DiscoveryStatus, DiscoveryTarget};
+    use fs_material::graph::LawRegistry;
+    use fs_material::phase::water::freezing::{FreezingWater, FreezingWaterControls};
+    use fs_material::phase::water::{IsobaricWater, WaterChartControls};
+    use fs_qty::Pressure;
+    use fs_thermochem::water::ice::IceMeltingSolve;
+    use fs_thermochem::water::if97::bounds::If97HeatCapacityBoundSolve;
+
+    let id = "water-coexistence-iapws";
+    let (store, pack, database) = reopen_material(id, "H2O", "phase-boundaries");
+    let claims = pack.card().claims();
+    let reference = |key: &str, p| {
+        let c = claims.claims_for(key)[0].1;
+        let at = point(c, &[("pressure", p)]);
+        let request = DiscoveryRequest {
+            target: DiscoveryTarget::Materials,
+            properties: vec![c.key.clone()],
+            domain: DiscoveryDomain::LocalState(at.clone()),
+            models: vec![],
+            selection: SingleClaimOnly,
+        };
+        let report = store.discover(&request, &LawRegistry::new()).unwrap();
+        assert_eq!(report.candidates[0].status, DiscoveryStatus::Complete);
+        claims
+            .query_typed(&c.key, &at, SingleClaimOnly)
+            .unwrap()
+            .evidence
+            .value
+            .value
+    };
+    let cold = |p| {
+        FreezingWater::new(
+            Pressure::new(p),
+            FreezingWaterControls {
+                minimum_temperature_k: 253.15,
+                maximum_temperature_k: 313.15,
+                enthalpy_tolerance_j_kg: 1e-7,
+                maximum_iterations: 96,
+                maximum_entropy_seam_j_kg_k: 0.1,
+                maximum_gibbs_mismatch_j_kg: 30.,
+                melting: IceMeltingSolve {
+                    pressure_tolerance_pa: 1e-5,
+                    temperature_tolerance_k: 1e-10,
+                    maximum_iterations: 96,
+                },
+            },
+            || false,
+        )
+    };
+    // Normal-pressure ice data belong only to the printed 101325 Pa isobar.
+    let normal = cold(101325.).unwrap();
+    let ice = normal.state_at_liquid_fraction(0., || false).unwrap();
+    for (key, actual, tolerance) in [
+        ("melting_temperature", ice.temperature_k(), 2e-6),
+        ("ice_density", ice.bulk_density_kg_m3(), 1e-6),
+        ("ice_specific_enthalpy", ice.specific_enthalpy_j_kg(), 0.005),
+        (
+            "ice_specific_internal_energy",
+            ice.specific_internal_energy_j_kg(),
+            0.005,
+        ),
+    ] {
+        assert!(
+            (actual - reference(key, 101325.)).abs() < tolerance,
+            "{key}"
+        );
+    }
+    let check = claims.claims_for("boiling_temperature")[0].1;
+    assert!(
+        claims
+            .query_typed(
+                &check.key,
+                &point(check, &[("pressure", 101325.)]),
+                SingleClaimOnly
+            )
+            .is_err()
+    );
+    let p = 100000.;
+    let freezer = cold(p).unwrap();
+    let boiler = IsobaricWater::new(
+        Pressure::new(p),
+        WaterChartControls {
+            minimum_temperature_k: 273.16,
+            maximum_temperature_k: 473.15,
+            enthalpy_tolerance_j_kg: 1e-7,
+            maximum_iterations: 96,
+            maximum_entropy_seam_j_kg_k: 0.1,
+            heat_capacity: If97HeatCapacityBoundSolve {
+                maximum_intervals: 8191,
+            },
+        },
+        || false,
+    )
+    .unwrap();
+    let ts = reference("boiling_temperature", p);
+    assert!((boiler.saturation().temperature().value() - ts).abs() < 5e-7);
+    // NISTIR 5078 Table 2 at 0.10 MPa, independent IAPWS-95 values.
+    // Compare h on an absolute scale since its zero is conventional. IAPWS
+    // AN1-03, Figs. 5 and 8 give the IF97 scales here in kJ/kg (0.15 for
+    // liquid, 1 for vapor, 0.5 for the difference). Keep the density and
+    // independent mass-fraction comparisons at 0.01%.
+    let sat = boiler.saturation();
+    for (actual, expected, scale) in [
+        (sat.liquid().specific_enthalpy().value(), 417500., 150.),
+        (sat.vapor().specific_enthalpy().value(), 2674900., 1000.),
+        (sat.latent_enthalpy().value(), 2257400., 500.),
+    ] {
+        assert!(
+            (actual - expected).abs() < scale,
+            "{actual} vs {expected} J/kg"
+        );
+    }
+    for (actual, expected) in [
+        (sat.liquid().density().value(), 958.63),
+        (sat.vapor().density().value(), 0.59034),
+    ] {
+        assert!(
+            (actual / expected - 1.).abs() < 1e-4,
+            "{actual} vs {expected}"
+        );
+    }
+    let mass = 0.05;
+    let tol = 2e-6;
+    let initial = freezer.state_at_liquid_fraction(0., || false).unwrap();
+    let thaw = freezer
+        .advance_heat(initial, mass, 20000., tol, || false)
+        .unwrap();
+    let liquid = thaw.state.liquid_source().unwrap();
+    let inlet = boiler.state_from_liquid(liquid, || false).unwrap();
+    assert_eq!(inlet.liquid_source(), Some(liquid));
+    let hot = boiler
+        .advance_heat(inlet, mass, 74000., tol, || false)
+        .unwrap();
+    let x = hot.state.vapor_mass_fraction();
+    let expected = (initial.specific_enthalpy_j_kg() + 94000. / mass - 417500.) / 2257400.;
+    assert!((x - expected).abs() < 0.0001);
+    assert!(hot.state.liquid_source().is_none());
+    let du = mass
+        * (hot.state.specific_internal_energy_j_kg() - initial.specific_internal_energy_j_kg());
+    let work = p * mass * (hot.state.specific_volume_m3_kg() - initial.specific_volume_m3_kg());
+    let residual = 94000. - du - work;
+    eprintln!(
+        "{id} {database} p={p} Pa T_sat={ts} K vapor fraction={x} vs {expected} heat=94000 J ΔU={du} J pΔV={work} J residual={residual} J tolerance={tol} J"
+    );
+    assert!(residual.abs() < tol);
+    let condensed = boiler
+        .advance_heat(hot.state, mass, -74000., tol, || false)
+        .unwrap();
+    let back = freezer
+        .state_from_liquid(condensed.state.liquid_source().unwrap(), || false)
+        .unwrap();
+    let slush = freezer
+        .advance_heat(back, mass, -15000., tol, || false)
+        .unwrap();
+    assert!(slush.state.ice_mass_fraction() > 0. && slush.state.liquid_mass_fraction() > 0.);
+    let net = mass * (slush.state.specific_enthalpy_j_kg() - initial.specific_enthalpy_j_kg());
+    assert!((net - 5000.).abs() < tol);
+    assert!(slush.state.liquid_source().is_none());
+    assert!(normal.state_from_liquid(liquid, || false).is_err());
+    assert!(cold(1e6).is_err());
+    assert!(boiler.state_from_liquid(liquid, || true).is_err());
+    assert!(freezer.state_from_liquid(liquid, || true).is_err());
+    assert!(freezer.state_from_liquid(*sat.vapor(), || false).is_err());
+    assert!(boiler.state_from_liquid(*sat.liquid(), || false).is_err());
+}
+
 mod glass_reference {
     use super::common_material_acquisition::{close, compile, point};
     use super::*;
+
+    #[test]
+    fn g1_g3_veer_glass_failure_ranks_retain_protocol_and_reading_bounds() {
+        use fs_matdb::{QueryPoint, SelectionPolicy::SingleClaimOnly};
+        use fs_matdb_store::{DiscoveryDomain, DiscoveryRequest, DiscoveryStatus, DiscoveryTarget};
+        use fs_material::brittle::source::flexure::{FAILURE_STRESS, FlexuralFailureSample};
+        use fs_material::graph::LawRegistry;
+        use fs_qty::{Dims, Length, QuantitySpec, Velocity};
+
+        let id = "glass-float-flexure-veer2008";
+        let (store, pack, database) = reopen_material(id, "float-glass", "solid");
+        let claims = pack.card().claims();
+        let scalar = QuantitySpec::dimensional(Dims::NONE);
+        let mut base = QueryPoint::new();
+        for (axis, dims, value) in [
+            ("beam_length", Length::DIMS, 1.0),
+            ("beam_width", Length::DIMS, 0.1),
+            ("beam_thickness", Length::DIMS, 0.01),
+            ("crosshead_speed", Velocity::DIMS, 1.0 / 60_000.0),
+            ("ground_polished", Dims::NONE, 1.0),
+            ("damage_history_known", Dims::NONE, 0.0),
+            ("load_duration_known", Dims::NONE, 0.0),
+            ("specimen_prestress_known", Dims::NONE, 0.0),
+            ("censored_count", Dims::NONE, 0.0),
+        ] {
+            base = base
+                .with_quantity(axis, QuantitySpec::dimensional(dims), value)
+                .unwrap();
+        }
+        let protocol = |treatment, standing| {
+            base.clone()
+                .with_quantity("thermal_treatment", scalar, treatment)
+                .unwrap()
+                .with_quantity("beam_standing", scalar, standing)
+                .unwrap()
+        };
+        // Table 1 and the separate photographed failures in Figs. 3, 5 and 7
+        // did not enter the digitization of the six rank plots.
+        for (treatment, standing, n, mean, caption, expected_at_80) in [
+            (0., 0., 24, 42.0, Some(55.8), (24, 24)),
+            (0., 1., 30, 27.5, None, (30, 30)),
+            (1., 0., 23, 104.0, Some(111.7), (4, 4)),
+            (1., 1., 29, 71.3, None, (21, 24)),
+            (2., 0., 25, 154.4, Some(107.7), (0, 0)),
+            (2., 1., 32, 98.0, None, (3, 4)),
+        ] {
+            let at = protocol(treatment, standing);
+            let request = DiscoveryRequest {
+                target: DiscoveryTarget::Materials,
+                properties: vec![claims.claims_for(FAILURE_STRESS)[0].1.key.clone()],
+                models: vec![],
+                domain: DiscoveryDomain::LocalState(
+                    at.clone()
+                        .with_quantity("failure_rank", scalar, 1.)
+                        .unwrap(),
+                ),
+                selection: SingleClaimOnly,
+            };
+            let report = store.discover(&request, &LawRegistry::new()).unwrap();
+            assert_eq!(report.candidates[0].status, DiscoveryStatus::Complete);
+            let sample = FlexuralFailureSample::resolve(claims, &at).unwrap();
+            assert_eq!(sample, FlexuralFailureSample::resolve(claims, &at).unwrap());
+            let rows = sample.observations();
+            assert_eq!(rows.len(), n);
+            let measured = rows.iter().map(|r| r.1).sum::<f64>() / n as f64 / 1e6;
+            let bounds = sample.failed_by(80e6).unwrap();
+            eprintln!(
+                "{id} {database} 1 mm/min treatment={treatment} standing={standing} n={n} plot/table={measured:.3}/{mean} MPa reading ±1.5% failed at 80 MPa={bounds:?} expected={expected_at_80:?} caption={caption:?} MPa"
+            );
+            assert_eq!(bounds, expected_at_80);
+            if treatment == 2. && standing == 0. {
+                assert!(
+                    measured * 0.985 > mean,
+                    "preserve Fig. 6 / Table 1 conflict"
+                );
+            } else {
+                assert!((measured - mean).abs() <= measured * 0.015);
+            }
+            if let Some(mpa) = caption {
+                let (lo, hi) = sample.failed_by(mpa * 1e6).unwrap();
+                assert_eq!(hi - lo, 1, "one photographed failure at {mpa} MPa");
+            }
+            assert_eq!(sample.failed_by(rows[0].1 * 0.985).unwrap().1, 1);
+            assert_eq!(sample.failed_by(rows[n - 1].1 * 1.015).unwrap(), (n, n));
+            assert!(sample.failed_by(f64::NAN).is_err());
+            assert!(sample.failed_by(-1.).is_err());
+        }
+        let at = protocol(0., 0.);
+        for (axis, value) in [
+            ("thermal_treatment", 0.5),
+            ("beam_standing", 2.),
+            ("beam_thickness", 0.006),
+            ("load_duration_known", 1.),
+            ("damage_history_known", 1.),
+            ("ground_polished", 0.),
+            ("specimen_prestress_known", 1.),
+            ("censored_count", 1.),
+            ("crosshead_speed", 0.001),
+            ("duration", 30.),
+        ] {
+            let changed = at.clone().with(axis, value).unwrap();
+            assert!(
+                FlexuralFailureSample::resolve(claims, &changed).is_err(),
+                "{axis}"
+            );
+        }
+        assert!(FlexuralFailureSample::resolve(claims, &base).is_err());
+        let mut conflicting = claims.clone();
+        let mut duplicate = conflicting.claims_for(FAILURE_STRESS)[0].1.clone();
+        let point = protocol(
+            duplicate.validity.bound("thermal_treatment").unwrap().0,
+            duplicate.validity.bound("beam_standing").unwrap().0,
+        );
+        duplicate.uncertainty = fs_matdb::UncertaintyModel::Unstated;
+        conflicting.insert_claim(duplicate).unwrap();
+        assert!(FlexuralFailureSample::resolve(&conflicting, &point).is_err());
+    }
+
+    /// The 3.3 mm plate supplies the absorption inversion. The 1.1 and
+    /// 11 mm plots are comparisons only and never enter the optical state.
+    #[cfg(feature = "material-optics")]
+    #[test]
+    fn g1_g3_borofloat_spectrum_reaches_the_slab_and_cie_observer() {
+        use fs_matdb::{
+            MaterialStateId, NormalizedMaterialCardPack, SelectionPolicy::SingleClaimOnly,
+        };
+        use fs_matdb_store::{
+            CatalogPack, DiscoveryDomain, DiscoveryRequest, DiscoveryStatus, DiscoveryTarget,
+            MaterialStore,
+        };
+        use fs_material::{
+            graph::LawRegistry,
+            state_point::{
+                MaterialPropertySelection, resolve_spectral_tabulated_dielectric_state_point,
+            },
+        };
+        use fs_render::{
+            material_state::{MaterialOpticalBinding, OpticalAppearance},
+            spectral::xyz_of_spectrum,
+        };
+
+        let id = "schott-borofloat33-optics-2021";
+        let (source, path) = compile(id);
+        let state = MaterialStateId {
+            chemistry: "borofloat33".into(),
+            phase: "solid".into(),
+            process: id.into(),
+            revision: 0,
+        };
+        let original = NormalizedMaterialCardPack::new(state, source).unwrap();
+        let db = path.with_extension("sqlite");
+        let database = db.to_str().unwrap();
+        {
+            let store = MaterialStore::open(database).unwrap();
+            store
+                .ingest_bundle(&[CatalogPack::MaterialCard(original)])
+                .unwrap();
+            store.seal_corpus().unwrap();
+        }
+        let store = MaterialStore::open(database).unwrap();
+        let CatalogPack::MaterialCard(loaded) = store.load_catalog_pack(id).unwrap() else {
+            panic!("expected optical plate");
+        };
+        let card = loaded.card();
+        let claims = card.claims();
+        let line = claims.claims_for("optical_spectral_wavelength_0_m")[0].1;
+        let at = point(line, &[]);
+        let request = DiscoveryRequest {
+            target: DiscoveryTarget::Materials,
+            properties: claims
+                .claims_ordered()
+                .filter(|(_, c)| c.key.name().starts_with("optical_spectral_"))
+                .map(|(_, c)| c.key.clone())
+                .collect(),
+            models: vec![],
+            domain: DiscoveryDomain::LocalState(at.clone()),
+            selection: SingleClaimOnly,
+        };
+        assert_eq!(request.properties.len(), 27);
+        let report = store.discover(&request, &LawRegistry::new()).unwrap();
+        assert_eq!(report.candidates[0].status, DiscoveryStatus::Complete);
+        let resolve = |source: &fs_matdb::MaterialCard, p: &fs_matdb::QueryPoint| {
+            resolve_spectral_tabulated_dielectric_state_point(
+                source,
+                p,
+                MaterialPropertySelection::SingleClaimOnly,
+            )
+        };
+        for wrong in [("model_smooth_uncoated", 0.), ("heat_treatment_known", 1.)] {
+            assert!(resolve(card, &point(line, &[wrong])).is_err(), "{wrong:?}");
+        }
+        // Only singleton, dimensionless applicability flags can be held.
+        for untyped in [false, true] {
+            let mut set = fs_matdb::ClaimSet::new();
+            for key in claims.observation_ids() {
+                set.register_observation(claims.observation(key).unwrap().clone())
+                    .unwrap();
+            }
+            for (_, c) in claims.claims_ordered() {
+                let mut c = c.clone();
+                if c.key == line.key {
+                    c.validity = if untyped {
+                        c.validity.with("unknown", 1., 1.)
+                    } else {
+                        c.validity.with("model_smooth_uncoated", 0., 1.)
+                    };
+                }
+                set.insert_claim(c).unwrap();
+            }
+            let altered = fs_matdb::MaterialCard::assemble(card.id().clone(), set, vec![]).unwrap();
+            let p = if untyped {
+                at.clone().with("unknown", 1.).unwrap()
+            } else {
+                at.clone()
+            };
+            assert!(resolve(&altered, &p).is_err());
+        }
+        let optical = resolve(card, &at).unwrap();
+        let thickness_mm = 1e3
+            * claims
+                .query("optical_inversion_thickness", &at, SingleClaimOnly)
+                .unwrap()
+                .evidence
+                .value
+                .value;
+        close(thickness_mm, 3.3);
+        let bind = |gap| {
+            MaterialOpticalBinding::try_spectral_tabulated_dielectric(
+                optical.resolved(),
+                &optical,
+                gap,
+                None,
+                optical.resolved().card_identity(),
+            )
+        };
+        assert!(bind(200.).is_err()); // 643.8 to 852.1 nm
+        let binding = bind(209.).unwrap();
+        let OpticalAppearance::Dielectric { glass, .. } = binding.appearance() else {
+            panic!("expected a dielectric slab");
+        };
+        let response = |nm, mm| glass.incoherent_slab_response(nm, mm * 1e-3, 1., 1.);
+        for nm in [296., 853.] {
+            assert!(response(nm, 3.3).is_err());
+        }
+        let mut readings = 0;
+        for (_, curve) in claims.claims_for("normal_external_transmittance") {
+            let PropertyValue::Curve { knots, .. } = &curve.value else {
+                panic!("expected spectrum")
+            };
+            let mm = curve.validity.bounds()["reference_thickness"].0 * 1000.;
+            for &(m, measured) in knots {
+                let nm = m * 1e9;
+                let power = response(nm, mm).unwrap().unpolarized();
+                let total = power.reflectance + power.transmittance + power.absorptance;
+                assert!((total - 1.).abs() < 2e-14);
+                let delta = power.transmittance - measured;
+                eprintln!(
+                    "{id} {mm} mm {nm:.2} nm RTA={power:?} source T={measured} delta={delta} balance={total}"
+                );
+                if (mm - thickness_mm).abs() < 1e-9 {
+                    assert!(delta.abs() < 2e-10);
+                } else if nm > 300. {
+                    assert!(delta.abs() < 0.005); // within combined stroke widths
+                } else {
+                    // The 296.7 nm cutoff does not transfer across thicknesses.
+                    let band = if mm > 10. { 0.06..0.09 } else { 0.01..0.03 };
+                    assert!(band.contains(&delta));
+                }
+                readings += 1;
+            }
+        }
+        assert_eq!(readings, 20);
+        // Equal-energy illumination, independent of the EN 410 weighting.
+        let xyz = |mm| xyz_of_spectrum(|nm| response(nm, mm).unwrap().unpolarized().transmittance);
+        let [thin, nominal, thick] = [1.1, 3.3, 11.].map(xyz);
+        eprintln!("{id} {database} illuminant E, 1.1/3.3/11 mm XYZ={thin:?} {nominal:?} {thick:?}");
+        assert!((0.92..0.94).contains(&nominal[1]));
+        assert!(thin[1] > nominal[1] && nominal[1] > thick[1]);
+        assert_eq!(nominal, xyz(3.3));
+    }
 
     /// G1/G3: source-reference glass bundles drive a frozen-coefficient heat
     /// operator. The source temperatures differ, so this is not a common-T
@@ -14818,6 +15626,564 @@ fn g3_tonewood_unit_swap_mutation_is_caught_by_the_sound_speed_gate() {
     );
 }
 
+#[test]
+fn g2_cli_compiles_irp_brass_alloy_temper_tranche_with_derived_gates() {
+    use common_material_acquisition::{close, compile};
+    use fs_matdb::{MaterialStateId, NormalizedMaterialCardPack, QueryPoint};
+    use fs_material::state_point::{
+        MaterialPropertySelection::SingleClaimOnly, ScalarAdmissibility, ScalarPropertyRequirement,
+        resolve_isotropic_elastic_state_point, resolve_material_state_point,
+    };
+    use fs_qty::{
+        Density, Pressure, QuantitySpec,
+        semantic::{QuantityKind, SemanticType, ValueForm},
+    };
+    let temperature = QuantitySpec::semantic(SemanticType::new(
+        QuantityKind::AbsoluteTemperature,
+        ValueForm::Static,
+    ));
+    let point = |kelvin| {
+        QueryPoint::new()
+            .with_quantity("T", temperature, kelvin)
+            .unwrap()
+    };
+    let at_room = point(293.15);
+    let packs = ["brass-cuzn30-annealed-dki", "brass-cuzn30-cold-formed-dki"].map(|id| {
+        let state = MaterialStateId {
+            chemistry: "brass-cuzn30".into(),
+            phase: "solid".into(),
+            process: id.into(),
+            revision: 0,
+        };
+        let pack = NormalizedMaterialCardPack::new(state, compile(id).0).unwrap();
+        // The DKI grade sheet supplies no Poisson ratio for either temper.
+        assert!(
+            resolve_isotropic_elastic_state_point(pack.card(), &at_room, SingleClaimOnly).is_err()
+        );
+        pack
+    });
+    let [annealed, cold] = &packs;
+    let resolve = |pack: &NormalizedMaterialCardPack, name: &str, p: &QueryPoint| {
+        let dims = if name == "density" {
+            Density::DIMS
+        } else {
+            Pressure::DIMS
+        };
+        let req =
+            ScalarPropertyRequirement::try_new(name, dims, ScalarAdmissibility::StrictlyPositive)
+                .unwrap();
+        resolve_material_state_point(pack.card(), p, &[req], SingleClaimOnly)
+            .map(|s| s.property(name).unwrap().value_si())
+    };
+    // DKI §3.9. Only the annealed curve joins 20 °C to 100 °C.
+    let e = "young_modulus";
+    close(resolve(annealed, e, &at_room).unwrap(), 115e9);
+    close(resolve(annealed, e, &point(308.15)).unwrap(), 114.4375e9);
+    close(resolve(annealed, e, &point(373.15)).unwrap(), 112e9);
+    assert!(resolve(annealed, e, &point(373.15_f64.next_up())).is_err());
+    assert!(resolve(annealed, e, &point(293.15_f64.next_down())).is_err());
+    assert!(resolve(annealed, "density", &point(308.15)).is_err());
+    assert!(resolve(cold, e, &at_room).is_err());
+    // Grade density, §3.1. The two printed cold-forming limits give two
+    // thin-rod speeds. They do not select a speed for a spun bell.
+    let rho = resolve(cold, "density", &at_room).unwrap();
+    close(rho, 8550.0);
+    close(resolve(annealed, "density", &at_room).unwrap(), rho);
+    for (k, speed) in [
+        ("young_modulus_printed_range_low", 3402.8),
+        ("young_modulus_printed_range_high", 3667.5),
+    ] {
+        let limit = resolve(cold, k, &at_room).unwrap();
+        assert!(((limit / rho).sqrt() - speed).abs() < 0.05);
+        assert!(resolve(cold, k, &point(293.15_f64.next_up())).is_err());
+        assert!(resolve(annealed, k, &at_room).is_err());
+    }
+}
+
+#[test]
+fn g2_braided_cord_extension_is_one_catalogue_point() {
+    use common_material_acquisition::{close, compile, point, sample};
+    use fs_matdb::SelectionPolicy;
+    let (pack, _) = compile("cord-polyamide-geoaccess-4mm");
+    let at = |fraction| [("linear_break_load_fraction", fraction)];
+    let row = at(0.10);
+    close(sample(&pack, "nominal_diameter", &row), 0.004);
+    close(sample(&pack, "linear_density", &row), 0.01);
+    let tension = sample(&pack, "linear_break_load", &row) * 0.10;
+    let strain = sample(&pack, "axial_strain", &row);
+    close(tension, 400.);
+    close(strain, 0.076);
+    // Tension / engineering strain in N, independent of gauge length.
+    // This secant gives no local slope for a vibrating support.
+    close(tension / strain, 5263.157894737);
+    let claims = pack.claims();
+    let (_, reference) = claims.claims_for("axial_strain")[0];
+    let query = |key: &str, fraction| {
+        claims.query(
+            key,
+            &point(reference, &at(fraction)),
+            SelectionPolicy::SingleClaimOnly,
+        )
+    };
+    assert!(query("axial_strain", 0.1).is_ok());
+    for f in [0.1_f64.next_down(), 0.1_f64.next_up()] {
+        assert!(query("axial_strain", f).is_err());
+    }
+    for name in ["pretension", "young_modulus", "loss_factor"] {
+        assert!(query(name, 0.1).is_err());
+    }
+}
+
+#[test]
+fn g2_plated_brass_coupon_carries_load_in_two_separate_layers() {
+    use common_material_acquisition::{close, compile};
+    use fs_matdb::{
+        ClaimSet, MaterialCard, MaterialStateId, NormalizedMaterialCardPack, QueryPoint,
+    };
+    use fs_material::{
+        IsotropicElastic, SmallStrainLaw,
+        state_point::{
+            MaterialPropertySelection::SingleClaimOnly,
+            ScalarAdmissibility::{OpenInterval, StrictlyPositive},
+            ScalarPropertyRequirement, resolve_isotropic_elastic_state_point,
+            resolve_material_state_point,
+        },
+    };
+    use fs_qty::{Dimensionless, Length, Pressure, QuantitySpec};
+    let specs = [
+        ("young_modulus", Pressure::DIMS, StrictlyPositive),
+        (
+            "poisson_ratio",
+            Dimensionless::DIMS,
+            OpenInterval {
+                lower: -1.,
+                upper: 0.5,
+            },
+        ),
+        ("yield_strength", Pressure::DIMS, StrictlyPositive),
+        ("ply_thickness", Length::DIMS, StrictlyPositive),
+    ]
+    .map(|(name, dims, domain)| ScalarPropertyRequirement::try_new(name, dims, domain).unwrap());
+    let point = |known| {
+        QueryPoint::new()
+            .with_quantity(
+                "test_temperature_known",
+                QuantitySpec::dimensional(Dimensionless::DIMS),
+                known,
+            )
+            .unwrap()
+    };
+    let at = point(0.);
+    let read = |card: &MaterialCard, p: &QueryPoint| {
+        resolve_material_state_point(card, p, &specs, SingleClaimOnly)
+    };
+    // Prescribe a flat coupon at 100 microstrain, with one plated face.
+    // Both layers have the same lateral contraction. Suppress curvature.
+    let strain = [1e-4, -3.6e-5, -3.6e-5, 0., 0., 0.];
+    let resultants = [
+        ("CuZn36", "brass-cuzn36-substrate-cherneva2010"),
+        ("Ag", "silver-electroplate-cherneva2010"),
+    ]
+    .map(|(metal, id)| {
+        let state = MaterialStateId {
+            chemistry: metal.into(),
+            phase: "solid".into(),
+            process: id.into(),
+            revision: 0,
+        };
+        let pack = NormalizedMaterialCardPack::new(state, compile(id).0).unwrap();
+        let card = pack.card();
+        let resolved = read(card, &at).unwrap();
+        let v = |k: &str| resolved.property(k).unwrap().value_si();
+        // The yield-to-modulus ratio bounds this uniaxial probe only.
+        let e = v("young_modulus");
+        let law = IsotropicElastic::new(e, v("poisson_ratio"), v("yield_strength") / e).unwrap();
+        assert!(law.admits_strain(&strain));
+        let sigma = law.stress(&strain, &());
+        assert!(sigma[0] < v("yield_strength"));
+        assert!(sigma[1..].iter().all(|s| s.abs() < 1e-12 * sigma[0]));
+        // No test temperature or mass density. Bath temperature is a process input.
+        assert!(read(card, &point(0.0_f64.next_up())).is_err());
+        assert!(read(card, &point(1.)).is_err());
+        assert!(resolve_isotropic_elastic_state_point(card, &at, SingleClaimOnly).is_err());
+        let src = card.claims();
+        for required in &specs {
+            let mut partial = ClaimSet::new();
+            for oid in src.observation_ids() {
+                partial
+                    .register_observation(src.observation(oid).unwrap().clone())
+                    .unwrap();
+            }
+            for (_, c) in src.claims_ordered() {
+                if c.key.name() != required.name() {
+                    partial.insert_claim(c.clone()).unwrap();
+                }
+            }
+            let missing = MaterialCard::assemble(card.id().clone(), partial, vec![]).unwrap();
+            assert!(read(&missing, &at).is_err(), "{}", required.name());
+        }
+        sigma[0] * v("ply_thickness")
+    });
+    // Axial force per unit width in N/m.
+    close(resultants[0], 6100.);
+    close(resultants[1], 160.);
+    close(resultants.iter().sum(), 6260.);
+}
+
+/// Kob & Lim, DAGA 2026, Table 1. Use the published simulation inputs
+/// without treating the separate lacquer as another thickness of brass.
+#[test]
+fn g2_horn_treatment_drives_the_modal_bell_section() {
+    use common_material_acquisition::{close, compile, sample};
+    use fs_couple::brass_loop::bore_wall::BellShellRecord;
+    use fs_matdb::{MaterialStateId, NormalizedMaterialCardPack, QueryPoint};
+    use fs_qty::{Dims, QuantitySpec};
+
+    let id = "brass-yellow-horn-kob-lim2026";
+    let state = MaterialStateId {
+        chemistry: "brass-yellow".into(),
+        phase: "solid".into(),
+        process: id.into(),
+        revision: 0,
+    };
+    let pack = NormalizedMaterialCardPack::new(state, compile(id).0).unwrap();
+    let point = |treatment| {
+        let flag = QuantitySpec::dimensional(Dims::NONE);
+        QueryPoint::new()
+            .with_quantity("bell_treatment", flag, treatment)
+            .unwrap()
+            .with_quantity("test_temperature_known", flag, 0.0)
+            .unwrap()
+    };
+    // A common comparison thickness within the three uncoated ranges.
+    let h: f64 = 460e-6;
+    let read = |at: &QueryPoint| BellShellRecord::from_card(pack.card(), at, h, 4000., 32);
+    for (treatment, eta) in [(1., 0.0008), (2., 0.003), (3., 0.0005), (4., 0.0015)] {
+        let (record, material) = read(&point(treatment)).unwrap();
+        close(record.loss_factor, eta);
+        close(record.max_frequency_hz, 4000.);
+        assert_eq!(record.azimuths, 32);
+        let section = material.section(record.thickness_m).unwrap();
+        close(section.areal_mass_kg_m2(), 3.91);
+        close(section.rotary_inertia_kg() / h.powi(3), 8500. / 12.);
+        let [a, b, c] = section.principal_transverse_shear_n_m();
+        close(a, 5. * 100e9 * h / (12. * 1.34));
+        close(b, 0.);
+        close(c, a);
+    }
+    assert!(read(&point(1.0_f64.next_up())).is_err());
+    assert!(read(&point(1.).with("T", 293.15).unwrap()).is_err());
+    assert!(read(&point(1.).with("omega", 1000.).unwrap()).is_err());
+    // No coating thickness was given. Its mass per unit area is unknown.
+    let (film, _) = compile("lacquer-polyurethane-horn-kob-lim2026");
+    close(sample(&film, "density", &[]), 1200.);
+    close(sample(&film, "young_modulus", &[]), 2e9);
+    close(sample(&film, "loss_factor", &[]), 0.04);
+    assert!(film.claims().claims_for("thickness").is_empty());
+}
+
+/// Nomura (2020), Fig. 3. Recover the relative bending frequency and the
+/// small-loss amplitude e-folding time in periods, without an absolute E.
+#[test]
+fn g2_c2600_h_keeps_the_heating_resonances_and_decay_paired() {
+    use common_material_acquisition::{compile, point, sample};
+    use fs_matdb::SelectionPolicy;
+    use fs_material::visco::ModalLossFactor;
+
+    let (pack, _) = compile("brass-c2600-h-nomura2020");
+    let change = "relative_squared_frequency_change";
+    let loss = "internal_friction";
+    for (kelvin, ratio, periods) in [
+        (305., 1.00031, 155.36),
+        (315., 0.99845, 131.99),
+        (325., 0.99685, 127.76),
+        (335., 0.99525, 131.99),
+        (345., 0.99365, 138.61),
+        (354., 0.99232, 127.76),
+        (365., 0.99017, 131.99),
+        (376., 0.98829, 117.76),
+    ] {
+        let at = [("T", kelvin)];
+        let frequency = (1. + sample(&pack, change, &at)).sqrt();
+        let mode = ModalLossFactor::from_energy_share(sample(&pack, loss, &at), 1.).unwrap();
+        let per_period = mode.damping_per_s(core::f64::consts::TAU) / 2.;
+        // Rounding from the plotted centers to the stored scalars only.
+        assert!((frequency - ratio).abs() < 0.00004);
+        assert!((1. / per_period - periods).abs() < 0.4);
+    }
+    for name in [change, loss] {
+        let claim = pack.claims().claims_for(name)[0].1;
+        for t in [293.15, 308.15, 376.0_f64.next_up()] {
+            let at = point(claim, &[("T", t)]);
+            assert!(
+                pack.claims()
+                    .query(name, &at, SelectionPolicy::SingleClaimOnly)
+                    .is_err()
+            );
+        }
+    }
+    assert!(pack.claims().claims_for("young_modulus").is_empty());
+}
+
+/// Same-batch fits. The silicone reports stress / initial stress while
+/// Buchen's solid EPDM reports stress / equilibrium stress.
+#[test]
+fn g1_g3_rubber_relaxation_retains_the_source_normalization() {
+    use common_material_acquisition::{close, point};
+    use fs_matdb::{PropertyValue, SelectionPolicy::SingleClaimOnly};
+    use fs_matdb_store::{DiscoveryDomain, DiscoveryRequest, DiscoveryStatus, DiscoveryTarget};
+    use fs_material::graph::LawRegistry;
+    use fs_material::visco::source::{
+        PronyReferenceLimits, PronyReferenceRequest, ResolvedPronyReference, relaxation_ratio,
+    };
+    for (id, chemistry, observed, duration, factor, instantaneous) in [
+        (
+            "smooth-sil-950-malatsi2025",
+            "silicone",
+            "measured-stress-retention",
+            3600.,
+            1.,
+            6. * (0.3757 + 0.0139) * 1e6,
+        ),
+        (
+            "epdm-keltan2450-buchen2021",
+            "epdm",
+            "measured-stress-over-equilibrium",
+            600.,
+            1.24,
+            1.24 * 1e6 / 0.1,
+        ),
+    ] {
+        let (store, pack, _) = reopen_material(id, chemistry, "solid");
+        let card = pack.card();
+        let claims = card.claims();
+        let base = claims.claims_for("prony-equilibrium-modulus")[0].1;
+        let at = |t| point(base, &[("relaxation-time", t)]);
+        let request = DiscoveryRequest {
+            target: DiscoveryTarget::Materials,
+            properties: claims
+                .claims_ordered()
+                .filter(|(_, c)| c.key.name().starts_with("prony-"))
+                .map(|(_, c)| c.key.clone())
+                .collect(),
+            models: vec![],
+            domain: DiscoveryDomain::LocalState(at(0.)),
+            selection: SingleClaimOnly,
+        };
+        let found = store.discover(&request, &LawRegistry::new()).unwrap();
+        assert_eq!(found.candidates[0].status, DiscoveryStatus::Complete);
+        let ratio = |t| relaxation_ratio(card, &at(t), SingleClaimOnly);
+        close(ratio(0.).unwrap(), 1.);
+        assert!(ratio(duration + 1.).is_err());
+        let wrong = point(base, &[("temperature-known", 1.)]);
+        assert!(relaxation_ratio(card, &wrong, SingleClaimOnly).is_err());
+        let mut maximum = 0_f64;
+        let mut count = 0;
+        for (_, curve) in claims.claims_for(observed) {
+            let PropertyValue::Curve { knots, .. } = &curve.value else {
+                panic!("{observed}")
+            };
+            for &(time, measured) in knots {
+                let expected = if chemistry == "epdm" {
+                    1. + [(0.08, 2.09), (0.08, 13.03), (0.06, 117.8), (0.02, 349.87)]
+                        .into_iter()
+                        .map(|(g, tau)| g * (-time / tau).exp())
+                        .sum::<f64>()
+                } else {
+                    1. - 0.131 * (1. - (-time / 89.271).exp())
+                        - 0.0852 * (1. - (-time / 1365.).exp())
+                };
+                let value = factor * ratio(time).unwrap();
+                close(value, expected);
+                maximum = maximum.max((value - measured).abs());
+                count += 1;
+            }
+        }
+        assert_eq!(count, 15);
+        // Retain the visible discrepancies from the published curves.
+        if chemistry == "epdm" {
+            assert!((0.004..0.006).contains(&maximum));
+        } else {
+            assert!((0.013..0.016).contains(&maximum));
+        }
+        let req = PronyReferenceRequest {
+            limits: PronyReferenceLimits {
+                minimum_incremental_strain: -0.001,
+                maximum_incremental_strain: 0.001,
+                maximum_absolute_strain_rate_s: 0.001,
+                maximum_elapsed_s: duration,
+            },
+            original_length_axis: None,
+            original_area_axis: None,
+        };
+        let law = ResolvedPronyReference::resolve(card, &at(0.), &req, SingleClaimOnly).unwrap();
+        close(
+            law.equilibrium_modulus_pa() + law.branches().iter().map(|(e, _)| *e).sum::<f64>(),
+            instantaneous,
+        );
+        // An authored small increment, independent of the fitting strain.
+        let mut specimen = law.coupon(0.02, 1e-5).unwrap();
+        if chemistry == "epdm" {
+            assert!(specimen.mass_kg().is_none());
+        } else {
+            close(specimen.mass_kg().unwrap(), 0.00025);
+        }
+        let load = specimen
+            .advance_strain(-0.001, 1.)
+            .unwrap()
+            .incremental_force_n;
+        let hold = specimen
+            .advance_strain(-0.001, duration - 2.)
+            .unwrap()
+            .incremental_force_n;
+        assert!(load < hold && hold < 0.);
+        let release = specimen.advance_strain(0., 1.).unwrap();
+        assert!(release.dissipated_energy_j > 0.);
+        assert!(release.energy_balance_residual_j.abs() < 1e-12 * release.model_work_j.abs());
+        eprintln!("{id} readings={count} max_ratio_difference={maximum} force_N={load}/{hold}");
+    }
+}
+
+/// Milašienė et al. (2003), S5 only. Compare the published coefficients
+/// against the separately plotted points without fitting to those points.
+#[test]
+fn g1_g3_permair_s5_reproduces_the_tensile_hold_from_a_reopened_card() {
+    use common_material_acquisition::{close, compile, point};
+    use fs_matdb::{
+        ClaimSet, MaterialCard, MaterialStateId, NormalizedMaterialCardPack,
+        SelectionPolicy::SingleClaimOnly,
+    };
+    use fs_matdb_store::{
+        CatalogPack, DiscoveryDomain, DiscoveryRequest, DiscoveryStatus, DiscoveryTarget,
+        MaterialStore,
+    };
+    use fs_material::{graph::LawRegistry, visco::source::ResolvedPronyReference};
+
+    let id = "leather-permair-s5-milasiene2003";
+    let (source, path) = compile(id);
+    let state = MaterialStateId {
+        chemistry: "split-leather-polyurethane".into(),
+        phase: "solid".into(),
+        process: id.into(),
+        revision: 0,
+    };
+    let card = NormalizedMaterialCardPack::new(state, source).unwrap();
+    let db = path.with_extension("sqlite");
+    let database = db.to_str().unwrap();
+    {
+        let store = MaterialStore::open(database).unwrap();
+        store
+            .ingest_bundle(&[CatalogPack::MaterialCard(card)])
+            .unwrap();
+        store.seal_corpus().unwrap();
+    }
+    let store = MaterialStore::open(database).unwrap();
+    let CatalogPack::MaterialCard(loaded) = store.load_catalog_pack(id).unwrap() else {
+        panic!("expected the laminated leather card");
+    };
+    let card = loaded.card();
+    let claims = card.claims();
+    let count = claims.claims_for("prony-branch-count")[0].1;
+    let at = |t| point(count, &[("hold-time", t)]);
+    let request = DiscoveryRequest {
+        target: DiscoveryTarget::Materials,
+        properties: claims
+            .claims_ordered()
+            .map(|(_, c)| c.key.clone())
+            .collect(),
+        models: vec![],
+        domain: DiscoveryDomain::LocalState(at(100.)),
+        selection: SingleClaimOnly,
+    };
+    let report = store.discover(&request, &LawRegistry::new()).unwrap();
+    assert_eq!(report.candidates[0].status, DiscoveryStatus::Complete);
+    // Hold the entire experimental curve out of the solver's card.
+    let mut fit = ClaimSet::new();
+    for id in claims.observation_ids() {
+        fit.register_observation(claims.observation(id).unwrap().clone())
+            .unwrap();
+    }
+    for (_, c) in claims.claims_ordered() {
+        if c.key.name().starts_with("prony-") && c.key.name() != "prony-modulus-3" {
+            fit.insert_claim(c.clone()).unwrap();
+        }
+    }
+    let assemble = |set| MaterialCard::assemble(card.id().clone(), set, vec![]).unwrap();
+    let missing = assemble(fit.clone());
+    assert!(ResolvedPronyReference::tensile_hold(&missing, &at(1.), SingleClaimOnly).is_err());
+    let mut third = claims.claims_for("prony-modulus-3")[0].1.clone();
+    fit.insert_claim(third.clone()).unwrap();
+    let coefficients = assemble(fit.clone());
+    third.provenance.source.push_str(" (competing source)");
+    fit.insert_claim(third).unwrap();
+    assert!(
+        ResolvedPronyReference::tensile_hold(&assemble(fit), &at(1.), SingleClaimOnly).is_err()
+    );
+    let run = |at: &fs_matdb::QueryPoint| {
+        ResolvedPronyReference::tensile_hold(&coefficients, at, SingleClaimOnly)
+    };
+    let mut last_heat = 0.;
+    for t in [
+        1., 2., 5., 10., 20., 50., 100., 200., 500., 1000., 2000., 5000.,
+    ] {
+        let p = at(t);
+        let (model, s) = run(&p).unwrap();
+        assert_eq!(model.properties().len(), 12);
+        // Eq. 1 integrates the 6 s ramp before starting the hold clock.
+        let mut predicted = 25.63e6 * 0.2;
+        for (e, tau) in [
+            (91.16, 0.2_f64),
+            (15.86, 2.),
+            (6.09, 20.),
+            (3.52, 200.),
+            (3.85, 2000.),
+        ] {
+            predicted += e * 1e6 * tau / 30. * -(-6. / tau).exp_m1() * (-t / tau).exp();
+        }
+        close(-s.stress, predicted);
+        let measured = claims
+            .query("measured_tensile_stress", &p, SingleClaimOnly)
+            .unwrap()
+            .evidence
+            .value
+            .value;
+        assert!((-s.stress - measured).abs() < 0.10e6);
+        let stored = 0.5 * model.equilibrium_modulus_pa() * s.strain.powi(2)
+            + model
+                .branches()
+                .iter()
+                .zip(&s.q)
+                .map(|((e, _), q)| 0.5 * e * q * q)
+                .sum::<f64>();
+        close(s.work, stored + s.dissipated);
+        assert!(s.dissipated > last_heat);
+        last_heat = s.dissipated;
+        println!(
+            "{id} {t} s: expected {measured} Pa ±100000, got {} Pa, dissipated {} J/m³, residual {} J/m³",
+            -s.stress,
+            s.dissipated,
+            s.work - stored - s.dissipated
+        );
+    }
+    let (baseline, initial) = run(&at(1.)).unwrap();
+    for (axis, value) in [
+        ("T", 300.),
+        ("relative-humidity", 0.4),
+        ("test-speed", 0.002),
+        ("source-tensile-strain", 0.18),
+        ("source-original-length", 0.051),
+        ("hold-time", 1_f64.next_down()),
+        ("hold-time", 5000_f64.next_up()),
+    ] {
+        assert!(run(&point(count, &[(axis, value)])).is_err(), "{axis}");
+    }
+    assert!(run(&at(1.).with("moisture", 0.2).unwrap()).is_err());
+    let (again, repeated) = run(&at(1.)).unwrap();
+    assert_eq!(baseline.identity(), again.identity());
+    assert_eq!(initial.q, repeated.q);
+    assert_eq!(initial.stress.to_bits(), repeated.stress.to_bits());
+}
+
 /// The instrument loss-factor and string/metal tranche
 /// (bead frankensim-fsim-instrument-matdb-zwzey, second tranche): every
 /// pack compiles through the fail-closed compiler and its values sit
@@ -15221,34 +16587,49 @@ const BREADTH_TRANCHE_PACKS: [&str; 15] = [
     "teak-fpl-gtr190",
 ];
 
-/// G0 actual source compiler -> canonical pack -> user-facing discovery.
+/// G0 actual source compiler -> canonical pack -> user-facing discovery, over
+/// every lead source. The one property that was called unknown while a source
+/// held it, the heat of fusion, has its value; each real gap keeps its reason.
 /// This verifies declared source coverage, not the physical measurements.
 #[test]
 fn g0_cli_lead_heating_discovery_explains_actual_missing_inputs() {
     let dir = fixture_dir();
-    let manifest = workspace_path("data/matdb/seed-v1/lead-pure-nbs-c447/manifest.tsv");
-    let pack = dir.join("lead.fsmatpk");
-    let compiled = run_compiler(&manifest, &pack);
-    assert!(
-        compiled.status.success(),
-        "{}",
-        String::from_utf8_lossy(&compiled.stderr)
-    );
+    let mut sources: Vec<String> = fs::read_dir(workspace_path("data/matdb/seed-v1"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|slug| slug.starts_with("lead-"))
+        .collect();
+    sources.sort();
+    let packs: Vec<PathBuf> = sources
+        .iter()
+        .map(|slug| {
+            let manifest = workspace_path(&format!("data/matdb/seed-v1/{slug}/manifest.tsv"));
+            let pack = dir.join(format!("{slug}.fsmatpk"));
+            let compiled = run_compiler(&manifest, &pack);
+            assert!(
+                compiled.status.success(),
+                "{slug}: {}",
+                String::from_utf8_lossy(&compiled.stderr)
+            );
+            pack
+        })
+        .collect();
     let request = dir.join("lead-heating.json");
     fs::write(
         &request,
         include_str!("../../examples/material-discovery/lead-heating.json"),
     )
     .unwrap();
-    let invoke = || {
-        fs_cli::run(vec![
-            "--json".into(),
-            "discover".into(),
-            request.to_str().unwrap().into(),
-            pack.to_str().unwrap().into(),
-        ])
+    let invoke = |packs: &[PathBuf]| {
+        let mut args = vec![
+            "--json".to_owned(),
+            "discover".to_owned(),
+            request.to_str().unwrap().to_owned(),
+        ];
+        args.extend(packs.iter().map(|pack| pack.to_str().unwrap().to_owned()));
+        fs_cli::run(args)
     };
-    let heating = invoke();
+    let heating = invoke(&packs);
     assert_eq!(
         heating.exit_code,
         fs_cli::exit::SUCCESS,
@@ -15258,7 +16639,9 @@ fn g0_cli_lead_heating_discovery_explains_actual_missing_inputs() {
     assert!(heating.stdout.contains("\"pack\":\"lead-pure-nbs-c447\""));
     assert!(heating.stdout.contains("\"kind\":\"properties\""));
     assert!(heating.stdout.contains("\"status\":\"unavailable\""));
-    assert!(heating.stdout.contains("\"unknown_properties\":[\"thermal-conductivity\",\"specific-heat-capacity\",\"latent-heat\"]"));
+    assert!(heating.stdout.contains("\"unknown_properties\":[]"));
+    assert!(heating.stdout.contains("\"lower_si\":23223.938223938225"));
+    assert!(!heating.stdout.contains("\"status\":\"complete\""));
     assert!(
         heating
             .stdout
@@ -15269,7 +16652,7 @@ fn g0_cli_lead_heating_discovery_explains_actual_missing_inputs() {
     assert!(
         heating
             .stdout
-            .contains(r#"point: QueryPoint { axes: {\"temperature\": 650.0}"#)
+            .contains(r#"axes: {\"pressure\": 100000.0, \"temperature\": 650.0}"#)
     );
     // Positive existing data stays usable at its actual declared point. The
     // mixed-condition source is still explicitly an unbound property pack.
@@ -15285,12 +16668,105 @@ fn g0_cli_lead_heating_discovery_explains_actual_missing_inputs() {
     }"#,
     )
     .unwrap();
-    let local = invoke();
+    let bulk = sources
+        .iter()
+        .position(|slug| slug == "lead-pure-nbs-c447")
+        .unwrap();
+    let local = invoke(&packs[bulk..=bulk]);
     assert_eq!(local.exit_code, fs_cli::exit::SUCCESS, "{}", local.stderr);
     assert!(local.stdout.contains("\"status\":\"complete\""));
     assert!(local.stdout.contains("\"lower_si\":11340"));
     assert!(local.stdout.contains("\"claim\":"));
     println!("{}{}", heating.stdout, local.stdout);
+}
+
+/// G0: two shipped requests against every catalogue source that carries a
+/// conductivity. On 2026-12-21 the rigid-PVC request also returned magnesium,
+/// fused silica and Macor as complete, and the Makrolon request Inconel and two
+/// stainless steels, because none of those sources mentions the grade.
+#[test]
+fn g0_cli_discovery_completes_only_the_requested_grade_across_the_catalogue() {
+    let dir = fixture_dir();
+    let mut sources: Vec<PathBuf> = fs::read_dir(workspace_path("data/matdb/seed-v1"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|source| source.join("manifest.tsv").is_file())
+        .filter(|source| {
+            fs::read_dir(source).unwrap().any(|file| {
+                let path = file.unwrap().path();
+                path.extension().is_some_and(|e| e == "tsv")
+                    && String::from_utf8_lossy(&fs::read(&path).unwrap())
+                        .contains("thermal-conductivity")
+            })
+        })
+        .collect();
+    sources.sort();
+    assert!(sources.len() > 300, "{} sources", sources.len());
+    let packs: Vec<String> = std::thread::scope(|scope| {
+        let workers: Vec<_> = sources
+            .chunks(sources.len().div_ceil(4))
+            .map(|chunk| {
+                let dir = &dir;
+                scope.spawn(move || {
+                    chunk
+                        .iter()
+                        .map(|source| {
+                            let slug = source.file_name().unwrap().to_str().unwrap();
+                            let pack = dir.join(format!("{slug}.fsmatpk"));
+                            let run = run_compiler(&source.join("manifest.tsv"), &pack);
+                            assert!(
+                                run.status.success(),
+                                "{slug}: {}",
+                                String::from_utf8_lossy(&run.stderr)
+                            );
+                            pack.to_str().unwrap().to_owned()
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| worker.join().unwrap())
+            .collect()
+    });
+    for (request, grade, others) in [
+        (
+            "iplex-pvc-reference",
+            "iplex-pvc-u-pipe-engineering-reference",
+            ["magnesium-espi-reference", "macor-corning-2012"],
+        ),
+        (
+            "makrolon-2405-conductivity",
+            "covestro-makrolon-2405",
+            ["inconel-x750-nasa-cr-71699", "stainless-304-nist-cryogenic"],
+        ),
+    ] {
+        let request = workspace_path(&format!("examples/material-discovery/{request}.json"));
+        let mut listed = std::collections::BTreeMap::new();
+        // The command admits 32 packs at a time.
+        for batch in packs.chunks(32) {
+            let mut args = vec!["discover".to_owned(), request.to_str().unwrap().to_owned()];
+            args.extend(batch.iter().cloned());
+            let found = fs_cli::run(args);
+            assert_eq!(found.exit_code, fs_cli::exit::SUCCESS, "{}", found.stderr);
+            for line in found.stdout.lines().filter(|l| l.starts_with("pack=")) {
+                let (pack, status) = line["pack=".len()..].split_once(" kind=").unwrap();
+                let status = status.rsplit_once("status=").unwrap().1;
+                listed.insert(pack.to_owned(), status.to_owned());
+            }
+        }
+        assert_eq!(listed.len(), packs.len());
+        let complete: Vec<_> = listed
+            .iter()
+            .filter(|(_, status)| *status == "complete")
+            .map(|(pack, _)| pack.as_str())
+            .collect();
+        assert_eq!(complete, [grade], "{}", request.display());
+        for other in others {
+            assert_eq!(listed[other], "unproven-conditions", "{other}");
+        }
+    }
 }
 
 /// G2: the common-materials breadth tranches (bead frankensim-0er85) —

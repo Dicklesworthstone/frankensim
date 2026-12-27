@@ -216,6 +216,16 @@ fn g0_original_receipts_uncertainty_geometry_and_missing_density_are_preserved()
             .unwrap(),
         0.0013,
     );
+    // Multi-state card: density declared only at another state stays absent (None)
+    // rather than borrowing across states or blocking quasistatic Prony resolution.
+    let mut other_state_density = rows();
+    let mut rho_other = claim("density", Density::DIMS, 65.0);
+    rho_other.validity = ValidityDomain::unconstrained()
+        .with_quantity("sample", QuantitySpec::dimensional(Dims::NONE), 99.0, 99.0);
+    other_state_density.push(rho_other);
+    let resolved_no_rho = resolve(&card(other_state_density));
+    assert!(resolved_no_rho.properties().iter().all(|(k, _)| k != "density"));
+    assert_eq!(resolved_no_rho.coupon(0.02, 0.001).unwrap().mass_kg(), None);
     let extra = point().with("invented-rate", 100.0).unwrap();
     assert!(ResolvedPronyReference::resolve(&source, &extra, &request(), SINGLE).is_err());
     let mut bad = request();

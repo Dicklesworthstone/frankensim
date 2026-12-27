@@ -1,0 +1,19 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "value": "303.15K", "kind": "absolute-temperature"},
+      {"name": "pure-binder-no-aggregate", "value": "1", "kind": "dimensional"},
+      {"name": "mineral-matter-mass-fraction", "value": "0", "kind": "dimensional"},
+      {"name": "moisture-conditioned", "value": "0", "kind": "dimensional"},
+      {"name": "source-jacob1926-bitumen", "value": "1", "kind": "dimensional"}
+    ]
+  }
+}

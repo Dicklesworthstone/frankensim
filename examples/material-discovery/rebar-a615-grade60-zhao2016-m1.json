@@ -1,0 +1,24 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "tensile-yield-strength-mean", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-strength-mean", "unit": "Pa", "kind": "dimensional"},
+    {"name": "uniform-elongation-mean", "unit": "1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-us-bar-number", "value": "8", "kind": "dimensional"},
+      {"name": "source-manufacturer-code", "value": "1", "kind": "dimensional"},
+      {"name": "source-zhao2016-a615-grade60-cohort", "value": "1", "kind": "dimensional"},
+      {"name": "source-straight-unbent-bar", "value": "1", "kind": "dimensional"},
+      {"name": "source-experimental-strain-aging", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-rate-known", "value": "0", "kind": "dimensional"},
+      {"name": "gauge-length", "value": "0.2032m", "kind": "dimensional"}
+    ]
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "optical_eta_380nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_k_380nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_eta_430nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_k_430nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_eta_480nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_k_480nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_eta_530nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_k_530nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_eta_580nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_k_580nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_eta_630nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_k_630nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_eta_680nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_k_680nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_eta_730nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_k_730nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_eta_780nm", "unit": "1", "kind": "dimensional"},
+    {"name": "optical_k_780nm", "unit": "1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-template-stripped", "value": "1", "kind": "dimensional"},
+      {"name": "source-film-thickness", "value": "0.000000300m", "kind": "dimensional"},
+      {"name": "source-evaporation-rate", "value": "0.000000005m/s", "kind": "dimensional"},
+      {"name": "source-rms-roughness", "value": "0.00000000037m", "kind": "dimensional"},
+      {"name": "source-fresh-surface", "value": "1", "kind": "dimensional"}
+    ]
+  }
+}

@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-chrome-griddle
+redistribution	permitted	Published low-emissivity surface and contact parameters for hard-chrome-plated commercial flat-top griddle plates; attribution retained
+citation	Hard-chrome-plated commercial flat-top griddle plate low IR emissivity (~0.08), smooth release, and boiling/contact conductance [provenance:measured/empirical]: Incropera & DeWitt Table A.11 (polished chromium eps_n ~ 0.08-0.10); ASTM F1275 / FSTC commercial griddle surface radiation standby comparison; Lienhard & Lienhard A Heat Transfer Textbook
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

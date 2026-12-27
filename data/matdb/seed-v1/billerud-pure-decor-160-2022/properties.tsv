@@ -1,0 +1,43 @@
+frankensim.matdb-source.v1
+observation	typical	Pure Decor lightly coated virgin kraftliner, nominal 160 g/m2	Supplier typicals at 23 °C and 50% RH. ISO 536, 534 and 287	Use the metric designation rather than the rounded 33 lb/1000 ft2. Caliper is 7.7 thousandths of an inch times 0.0254 m/in. Apparent density is the ratio of nominal mass per area to caliper. The moisture figure is the listed percentage divided by 100. No statistical spread, pressure or moisture law is supplied.
+observation	tension	Extensional stiffness per unit width	ISO 1924 tensile stiffness. Direction 1 is machine, 2 cross-machine	The typicals are 7420 and 3990 lbf/in respectively, multiplied by 4.4482216152605 N/lbf and divided by 0.0254 m/in. The supplier specifies no test speed. Use as directional sheet force per width per strain, not strength, fibre modulus or bending rigidity.
+scalar	area	typical	areal_density	0.160	kg/m2	constant
+uncertainty	area	unstated	-	-	-	-
+validity	area	source_grade_pure_decor_160	1	1	1
+validity	area	temperature	296.15	296.15	K
+validity	area	relative_humidity	0.5	0.5	1
+validity	area	source_pressure_known	0	0	1
+scalar	sheet	typical	nominal_thickness	0.00019558	m	constant
+uncertainty	sheet	unstated	-	-	-	-
+validity	sheet	source_grade_pure_decor_160	1	1	1
+validity	sheet	temperature	296.15	296.15	K
+validity	sheet	relative_humidity	0.5	0.5	1
+validity	sheet	source_pressure_known	0	0	1
+scalar	apparent	typical	density	818.0795582370384	kg/m3	constant
+uncertainty	apparent	unstated	-	-	-	-
+validity	apparent	source_grade_pure_decor_160	1	1	1
+validity	apparent	temperature	296.15	296.15	K
+validity	apparent	relative_humidity	0.5	0.5	1
+validity	apparent	source_pressure_known	0	0	1
+scalar	water	typical	reported_moisture_fraction	0.070	1	constant
+uncertainty	water	unstated	-	-	-	-
+validity	water	source_grade_pure_decor_160	1	1	1
+validity	water	temperature	296.15	296.15	K
+validity	water	relative_humidity	0.5	0.5	1
+validity	water	source_pressure_known	0	0	1
+scalar	md	typical,tension	tensile_stiffness_per_width	1299441.1175288546	N/m	constant
+uncertainty	md	unstated	-	-	-	-
+validity	md	source_grade_pure_decor_160	1	1	1
+validity	md	temperature	296.15	296.15	K
+validity	md	relative_humidity	0.5	0.5	1
+validity	md	source_pressure_known	0	0	1
+validity	md	test_direction	1	1	1
+validity	md	source_test_speed_known	0	0	1
+scalar	cd	typical,tension	tensile_stiffness_per_width	698756.0726334407	N/m	constant
+uncertainty	cd	unstated	-	-	-	-
+validity	cd	source_grade_pure_decor_160	1	1	1
+validity	cd	temperature	296.15	296.15	K
+validity	cd	relative_humidity	0.5	0.5	1
+validity	cd	source_pressure_known	0	0	1
+validity	cd	test_direction	2	2	1
+validity	cd	source_test_speed_known	0	0	1

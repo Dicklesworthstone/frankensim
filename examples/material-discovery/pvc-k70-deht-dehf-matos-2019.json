@@ -1,0 +1,28 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "young-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-strength", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-elongation", "unit": "1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "dehf-phr", "value": "10", "kind": "dimensional"},
+      {"name": "source-vicir-s1200-k70", "value": "1", "kind": "dimensional"},
+      {"name": "deht-phr", "value": "45", "kind": "dimensional"},
+      {"name": "film-thickness", "value": "0.002m", "kind": "dimensional"},
+      {"name": "compression-molded", "value": "1", "kind": "dimensional"},
+      {"name": "conditioning-duration", "value": "259200s", "kind": "dimensional"},
+      {"name": "temperature", "value": "298.15K", "kind": "absolute-temperature"},
+      {"name": "crosshead-speed", "value": "0.00016666666666666666m/s", "kind": "dimensional"},
+      {"name": "source-cut-direction-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-crystallinity-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-conditioning-humidity-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-gauge-length-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

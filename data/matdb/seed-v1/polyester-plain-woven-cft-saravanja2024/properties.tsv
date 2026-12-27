@@ -1,0 +1,35 @@
+frankensim.matdb-source.v1
+observation	cft_pes	Standard bleached 100% polyester plain-woven fabric from Center for Test Materials (CFT, Vlaardingen, Netherlands): mass per unit area 156.0 g/m2, thickness 0.35 mm, thread density 27.7 warp x 20.0 weft threads/cm, linear density 30.4 tex warp / 31.9 tex weft, ultrasonically cut edges.	Warp-direction tension on Mesdan Tensolab Strength Tester with 200 +/- 1 mm gauge length and 5-7 N preload (Section 2.4.1).	Warp direction only (fabric-direction=1); weft tension, bending rigidity, and conditioning RH were not reported.
+observation	aging_wash	Table 3 breaking stress (MPa) and elongation at break (%) for unwashed (wash-cycles=0: PES_N through PES_130H) and 10x washed at 60 C per HRN EN ISO 6330:2012 (wash-cycles=10: PES_N_W through PES_130H_W) after ISO 4892-2 Xenotest 440 sun/rain UV aging (60 W/m2, 300-400 nm, 38 C chamber, 50% RH) for 0, 26, 52, 78, 104, and 130 h (0 to 468000 s).	Tabulated exposure knots only; unwashed and 10x-washed states remain strictly separate without pooling.	Replicate scatter was not tabulated.
+scalar	areal-mass	cft_pes	areal_density	0.156	kg/m2	constant
+uncertainty	areal-mass	unstated	-	-	-	-
+scalar	thick	cft_pes	thickness	0.35	mm	constant
+uncertainty	thick	unstated	-	-	-	-
+curve	uts-unwashed	cft_pes,aging_wash	uts	aging_time	s	MPa	0:58.4571,93600:51.6111,187200:50.2778,280800:47.4595,374400:42.7568,468000:40.5946	tabulated
+uncertainty	uts-unwashed	unstated	-	-	-	-
+validity	uts-unwashed	direction	1	1	1
+validity	uts-unwashed	gauge	0.199	0.201	m
+validity	uts-unwashed	preload_n	5	7	N
+validity	uts-unwashed	wash_cycles	0	0	1
+validity	uts-unwashed	aging_time	0	468000	s
+curve	uts-washed10	cft_pes,aging_wash	uts	aging_time	s	MPa	0:58.6111,93600:54.9189,187200:54.0541,280800:49.0000,374400:46.8947,468000:42.5789	tabulated
+uncertainty	uts-washed10	unstated	-	-	-	-
+validity	uts-washed10	direction	1	1	1
+validity	uts-washed10	gauge	0.199	0.201	m
+validity	uts-washed10	preload_n	5	7	N
+validity	uts-washed10	wash_cycles	10	10	1
+validity	uts-washed10	aging_time	0	468000	s
+curve	elong-unwashed	cft_pes,aging_wash	elong	aging_time	s	1	0:0.1933,93600:0.2039,187200:0.2049,280800:0.2132,374400:0.1935,468000:0.1927	tabulated
+uncertainty	elong-unwashed	unstated	-	-	-	-
+validity	elong-unwashed	direction	1	1	1
+validity	elong-unwashed	gauge	0.199	0.201	m
+validity	elong-unwashed	preload_n	5	7	N
+validity	elong-unwashed	wash_cycles	0	0	1
+validity	elong-unwashed	aging_time	0	468000	s
+curve	elong-washed10	cft_pes,aging_wash	elong	aging_time	s	1	0:0.2295,93600:0.2275,187200:0.2110,280800:0.2179,374400:0.2075,468000:0.2105	tabulated
+uncertainty	elong-washed10	unstated	-	-	-	-
+validity	elong-washed10	direction	1	1	1
+validity	elong-washed10	gauge	0.199	0.201	m
+validity	elong-washed10	preload_n	5	7	N
+validity	elong-washed10	wash_cycles	10	10	1
+validity	elong-washed10	aging_time	0	468000	s

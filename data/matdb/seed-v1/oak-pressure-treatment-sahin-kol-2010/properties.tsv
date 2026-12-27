@@ -1,0 +1,86 @@
+frankensim.matdb-source.v1
+observation	stock	Oak sapwood selected for freedom from defects, timber suppliers in Ankara, unfinished	Methods, pp. 546-548. Samples 20 by 50 by 100 mm. Conditioned at 20 +/- 2 C and 65 +/- 3 percent relative humidity. Moisture before treatment about 12 percent.	No structural grade or reported incision schedule. Incising unspecified is distinct from a known pattern. Material groups are separate from copper-treated pine.
+observation	treated	Single aqueous borate, vacuum then reported 3 bar for one hour then final vacuum	Table 1 for concentration. After 15 days in circulating air the specimens returned to constant dry weight at 103 +/- 2 C. Equation 2 gives dry mass increase divided by original dry mass. Table 3 gives group retention.	The paper gives no absolute versus gauge pressure basis. Two weeks of subsequent conditioning to constant weight. Do not apply to a finished surface, dipped stock or a borate mixture.
+observation	density	Mean air-dry density from Table 2	Mass and volume on the same air-dry basis. Convert g/cm3 to kg/m3 by multiplying by 1000.	No oven-dry or individual matched density claim.
+observation	transport	Hot-wire conductivity on uncoated samples	Table 5, control finish within each treatment. QTM 500 and PD-11 probe. Assume the International Table kilocalorie, so multiply kcal/(m h K) by 4186.8/3600 to obtain W/(m K).	The source does not define the calorie convention, heat-flow direction or final test moisture. Scalar effective estimate only. No specific heat, transient storage, swelling, strength or durability model.
+observation	untreated	Untreated control. Zero pressure, concentration and retention selectors denote the control.	Table 2 mean 0.628 g/cm3. Table 5 mean and sample standard deviation 0.1465 and 0.0015 kcal/(m h K).	The reported spread describes specimens. Uncertainty on the mean is unstated.
+scalar	rho-untreated	stock,untreated,density	rho	628	kg/m3	constant
+uncertainty	rho-untreated	unstated	-	-	-	-
+validity	rho-untreated	oak	1	1	1
+validity	rho-untreated	finish	0	0	1
+validity	rho-untreated	ba	0	0	1
+validity	rho-untreated	bx	0	0	1
+validity	rho-untreated	p	0	0	1
+validity	rho-untreated	gain	0	0	1
+validity	rho-untreated	inc	0	0	1
+validity	rho-untreated	rh	65	65	1
+validity	rho-untreated	temp	293.15	293.15	K
+validity	rho-untreated	dir	0	0	1
+validity	rho-untreated	mc	0	0	1
+scalar	k-untreated	stock,untreated,transport	k	0.1703795	W/m/K	constant
+uncertainty	k-untreated	unstated	-	-	-	-
+validity	k-untreated	oak	1	1	1
+validity	k-untreated	finish	0	0	1
+validity	k-untreated	ba	0	0	1
+validity	k-untreated	bx	0	0	1
+validity	k-untreated	p	0	0	1
+validity	k-untreated	gain	0	0	1
+validity	k-untreated	inc	0	0	1
+validity	k-untreated	rh	65	65	1
+validity	k-untreated	temp	293.15	293.15	K
+validity	k-untreated	dir	0	0	1
+validity	k-untreated	mc	0	0	1
+observation	borax	Borax, retained 1.06 percent by dry mass	Table 2 mean 0.635 g/cm3. Table 5 mean and sample standard deviation 0.1495 and 0.0015 kcal/(m h K).	The reported spread describes specimens. Uncertainty on the mean is unstated.
+scalar	rho-borax	stock,treated,borax,density	rho	635	kg/m3	constant
+uncertainty	rho-borax	unstated	-	-	-	-
+validity	rho-borax	oak	1	1	1
+validity	rho-borax	finish	0	0	1
+validity	rho-borax	ba	0	0	1
+validity	rho-borax	bx	2.5	2.5	1
+validity	rho-borax	p	3	3	1
+validity	rho-borax	gain	1.06	1.06	1
+validity	rho-borax	inc	0	0	1
+validity	rho-borax	rh	65	65	1
+validity	rho-borax	temp	293.15	293.15	K
+validity	rho-borax	dir	0	0	1
+validity	rho-borax	mc	0	0	1
+scalar	k-borax	stock,treated,borax,transport	k	0.1738685	W/m/K	constant
+uncertainty	k-borax	unstated	-	-	-	-
+validity	k-borax	oak	1	1	1
+validity	k-borax	finish	0	0	1
+validity	k-borax	ba	0	0	1
+validity	k-borax	bx	2.5	2.5	1
+validity	k-borax	p	3	3	1
+validity	k-borax	gain	1.06	1.06	1
+validity	k-borax	inc	0	0	1
+validity	k-borax	rh	65	65	1
+validity	k-borax	temp	293.15	293.15	K
+validity	k-borax	dir	0	0	1
+validity	k-borax	mc	0	0	1
+observation	boric_acid	Boric acid, retained 3.65 percent by dry mass	Table 2 mean 0.652 g/cm3. Table 5 mean and sample standard deviation 0.1570 and 0.0020 kcal/(m h K).	The reported spread describes specimens. Uncertainty on the mean is unstated.
+scalar	rho-boric_acid	stock,treated,boric_acid,density	rho	652	kg/m3	constant
+uncertainty	rho-boric_acid	unstated	-	-	-	-
+validity	rho-boric_acid	oak	1	1	1
+validity	rho-boric_acid	finish	0	0	1
+validity	rho-boric_acid	ba	5	5	1
+validity	rho-boric_acid	bx	0	0	1
+validity	rho-boric_acid	p	3	3	1
+validity	rho-boric_acid	gain	3.65	3.65	1
+validity	rho-boric_acid	inc	0	0	1
+validity	rho-boric_acid	rh	65	65	1
+validity	rho-boric_acid	temp	293.15	293.15	K
+validity	rho-boric_acid	dir	0	0	1
+validity	rho-boric_acid	mc	0	0	1
+scalar	k-boric_acid	stock,treated,boric_acid,transport	k	0.182591	W/m/K	constant
+uncertainty	k-boric_acid	unstated	-	-	-	-
+validity	k-boric_acid	oak	1	1	1
+validity	k-boric_acid	finish	0	0	1
+validity	k-boric_acid	ba	5	5	1
+validity	k-boric_acid	bx	0	0	1
+validity	k-boric_acid	p	3	3	1
+validity	k-boric_acid	gain	3.65	3.65	1
+validity	k-boric_acid	inc	0	0	1
+validity	k-boric_acid	rh	65	65	1
+validity	k-boric_acid	temp	293.15	293.15	K
+validity	k-boric_acid	dir	0	0	1
+validity	k-boric_acid	mc	0	0	1

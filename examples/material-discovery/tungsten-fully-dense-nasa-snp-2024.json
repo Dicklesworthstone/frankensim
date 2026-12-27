@@ -1,0 +1,22 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "density", "unit": "kg/m3", "kind": "dimensional"},
+    {"name": "young-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "poisson-ratio", "unit": "1", "kind": "dimensional"},
+    {"name": "specific-heat-capacity", "unit": "J/kg/K", "kind": "dimensional"},
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"},
+    {"name": "mean-linear-thermal-expansion-coefficient", "unit": "K^-1", "kind": "dimensional"},
+    {"name": "linear-thermal-expansion-coefficient", "unit": "K^-1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "value": "300K", "kind": "absolute-temperature"},
+      {"name": "source-theoretical-density-fraction", "value": "1", "kind": "dimensional"}
+    ]
+  }
+}

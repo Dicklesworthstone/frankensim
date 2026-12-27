@@ -1,0 +1,46 @@
+frankensim.matdb-source.v1
+observation	a36_baseplate	Unwelded pure-steel region of a 9.5 mm thick ASTM A36 steel baseplate (labeled A36 in Arbogast et al. 2020, Oak Ridge National Laboratory).	Two independent thermal-expansion measurement methods retained separately without pooling: method=1 TA Instruments Q400 TMA (40-150 C, 5 C/min) across X/Y/Z cuts; method=2 Vishay WK-00-125AD-350 half-bridge strain gauges SG5/SG6 (40-160 C, 20 C steps).	Mean secant CTE over the stated test interval only; not an instantaneous tangent CTE and not valid outside the measured temperature bounds. No elastic, strength, density, or thermal conductivity data were measured on this plate.
+observation	tma_q400	TA Instruments Q400 TMA on six machined A36 baseplate coupons (X1=11.92, X2=12.21, Y1=12.96, Y2=12.67, Z1=11.34, Z2=12.53 um/(m K)) after 5 min isothermal hold at 40 C, ramp 40 to 150 C at 5 C/min, 2 Hz sampling.	Direction axis: 0=six-specimen isotropic mean (12.27 +/- 0.58 um/(m K)), 1=X mean (12.065), 2=Y mean (12.815), 3=Z mean (11.935).	Excludes WA36 weld-HAZ and Invar M93 specimens. Standard deviation retained as a separate claim without invented coverage factor.
+observation	strain_gauge	Vishay WK-00-125AD-350 K-alloy half-bridge strain gauges (SG5, SG6) bonded with M-Bond 610 on the A36 baseplate, oven-ramped from 40 to 160 C in 20 C steps relative to ASTM F1684 Invar reference.	Table 4: SG5 delta-strain 1227.21 um/m (CTE 11.44 um/(m K)), SG6 delta-strain 1213.55 um/m (CTE 11.33 um/(m K)); pair mean 11.385 um/(m K), mean delta-strain 1220.38e-6.	Gauge-derived surface expansion on the 9.5 mm A36 baseplate; kept separate from Q400 TMA bulk coupons.
+scalar	cte-tma-mean	a36_baseplate,tma_q400	cte	1.227e-5	K^-1	constant
+uncertainty	cte-tma-mean	unstated	-	-	-	-
+validity	cte-tma-mean	temperature	313.15	423.15	K
+validity	cte-tma-mean	thickness	0.0095	0.0095	m
+validity	cte-tma-mean	method	1	1	1
+validity	cte-tma-mean	direction	0	0	1
+scalar	cte-tma-sd	a36_baseplate,tma_q400	cte_sd	5.8e-7	K^-1	constant
+uncertainty	cte-tma-sd	unstated	-	-	-	-
+validity	cte-tma-sd	temperature	313.15	423.15	K
+validity	cte-tma-sd	thickness	0.0095	0.0095	m
+validity	cte-tma-sd	method	1	1	1
+validity	cte-tma-sd	direction	0	0	1
+scalar	cte-tma-x	a36_baseplate,tma_q400	cte	1.2065e-5	K^-1	constant
+uncertainty	cte-tma-x	unstated	-	-	-	-
+validity	cte-tma-x	temperature	313.15	423.15	K
+validity	cte-tma-x	thickness	0.0095	0.0095	m
+validity	cte-tma-x	method	1	1	1
+validity	cte-tma-x	direction	1	1	1
+scalar	cte-tma-y	a36_baseplate,tma_q400	cte	1.2815e-5	K^-1	constant
+uncertainty	cte-tma-y	unstated	-	-	-	-
+validity	cte-tma-y	temperature	313.15	423.15	K
+validity	cte-tma-y	thickness	0.0095	0.0095	m
+validity	cte-tma-y	method	1	1	1
+validity	cte-tma-y	direction	2	2	1
+scalar	cte-tma-z	a36_baseplate,tma_q400	cte	1.1935e-5	K^-1	constant
+uncertainty	cte-tma-z	unstated	-	-	-	-
+validity	cte-tma-z	temperature	313.15	423.15	K
+validity	cte-tma-z	thickness	0.0095	0.0095	m
+validity	cte-tma-z	method	1	1	1
+validity	cte-tma-z	direction	3	3	1
+scalar	cte-sg-mean	a36_baseplate,strain_gauge	cte	1.1385e-5	K^-1	constant
+uncertainty	cte-sg-mean	unstated	-	-	-	-
+validity	cte-sg-mean	temperature	313.15	433.15	K
+validity	cte-sg-mean	thickness	0.0095	0.0095	m
+validity	cte-sg-mean	method	2	2	1
+validity	cte-sg-mean	direction	0	0	1
+scalar	strain-sg-mean	a36_baseplate,strain_gauge	strain_40_160	1.22038e-3	1	constant
+uncertainty	strain-sg-mean	unstated	-	-	-	-
+validity	strain-sg-mean	temperature	313.15	433.15	K
+validity	strain-sg-mean	thickness	0.0095	0.0095	m
+validity	strain-sg-mean	method	2	2	1
+validity	strain-sg-mean	direction	0	0	1

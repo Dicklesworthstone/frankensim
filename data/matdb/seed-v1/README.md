@@ -1192,8 +1192,12 @@ count, canonical property names, manifest path, compilation status, diagnostic a
 the basis on which the numbers may be published. That last column comes from
 [`../SOURCES.tsv`](../SOURCES.tsv), which names the licence where there is one;
 `--basis` keeps the sources with a given basis.
-`--pack` selects the exact **source directory name**: internal pack IDs can be
-shared by independent sources, including argon species and thermochemical packs.
+`--pack` selects the exact **source directory name**. Gas species use their
+chemical IDs. Their heat-capacity models use `nasa9:<species>`, so both can
+load into one catalog. For example, `argon` supplies `Ar` and
+`argon-nasa9-mcbride2002` supplies `nasa9:Ar`. The gas reader also accepts
+earlier models with a bare species ID. Recompile those models before loading
+them alongside their species packs.
 Material/interface inspection includes coherent-SI values, curve knots, surface
 samples and triangles, typed validity axes, interpolation, uncertainty, source
 citations, observation methods and caveats. Species/model inspection is explicitly
@@ -5498,4 +5502,27 @@ one can conduct more, because heat also passes by radiation. For the stiff board
 
 ```bash
 cargo run -p xtask -- matdb-catalog --search glass-wool --property thermal-conductivity --at temperature=297 --at bulk-density=12 --at source-lot-srm1451=1
+```
+
+## Cast aluminum
+
+Four casting alloys that Oak Ridge National Laboratory measured for cylinder heads,
+each with `thermal-conductivity`, `specific-heat-capacity` and `density`.
+
+| Bundle | Alloy | Range | Conductivity, W/(m K) |
+| --- | --- | ---: | ---: |
+| [`aluminum-206-t6-cast-ornl-2017`](aluminum-206-t6-cast-ornl-2017/manifest.tsv) | 206-T6 | 25 to 175 C | 151 to 174 |
+| [`aluminum-319-t7-cast-ornl-2017`](aluminum-319-t7-cast-ornl-2017/manifest.tsv) | 319-T7 | 25 to 225 C | 141 to 158 |
+| [`aluminum-356-t6-cast-ornl-2017`](aluminum-356-t6-cast-ornl-2017/manifest.tsv) | 356-T6 | 25 to 200 C | 159 to 173 |
+| [`aluminum-a356-t6-cast-ornl-2017`](aluminum-a356-t6-cast-ornl-2017/manifest.tsv) | A356-T6 | 25 to 150 C | 163 to 179 |
+
+They come from Table 5 of [Roy et al. 2017](https://www.osti.gov/servlets/purl/1360031).
+The authors put the conductivity's uncertainty at about 7 percent, and the cards state
+it. The paper measured up to 450 C; each card stops below the temperature at which its
+alloy was aged, because heating beyond that changes the metal for good. The
+measurements start at 25 C, so a run with colder air is refused. MIL-HDBK-5J has one
+value for A356.0-T6, 152 W/(m K) at 25 C, 7 percent below this one.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search cast-ornl-2017 --property thermal-conductivity --at temperature=323.15
 ```

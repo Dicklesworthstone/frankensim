@@ -1,0 +1,31 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "application_model_maximum_demagnetization_fraction", "unit": "1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "value": "20degC", "kind": "legacy"},
+      {"name": "rotational_frequency", "value": "100Hz", "kind": "legacy"},
+      {"name": "source_motor_output_power", "value": "750W", "kind": "legacy"},
+      {"name": "source_optimal_model_magnet_volume", "value": "0.00006016m^3", "kind": "legacy"},
+      {"name": "source_maximum_stator_magnetic_field_strength", "value": "256490A/m", "kind": "legacy"},
+      {"name": "source_current_multiplier_relative_to_rated", "value": "5", "kind": "legacy"},
+      {"name": "source_grade_label_y30", "value": "1", "kind": "legacy"},
+      {"name": "source_result_is_3d_fea", "value": "1", "kind": "legacy"},
+      {"name": "source_coefficient_is_spatial_maximum", "value": "1", "kind": "legacy"},
+      {"name": "source_equation_uses_post_field_recoil_flux_density", "value": "1", "kind": "legacy"},
+      {"name": "source_magnet_supplier_process_composition_lot_known", "value": "0", "kind": "legacy"},
+      {"name": "source_fea_software_mesh_convergence_known", "value": "0", "kind": "legacy"},
+      {"name": "source_bh_curve_points_tabulated", "value": "0", "kind": "legacy"},
+      {"name": "source_recoil_relative_permeability_known", "value": "0", "kind": "legacy"},
+      {"name": "source_experimental_prototype_validation_performed", "value": "0", "kind": "legacy"},
+      {"name": "source_intrinsic_material_limit_claimed", "value": "0", "kind": "legacy"},
+      {"name": "source_uncertainty_dispersion_known", "value": "0", "kind": "legacy"}
+    ]
+  }
+}

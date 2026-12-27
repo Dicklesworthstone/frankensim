@@ -1,0 +1,146 @@
+frankensim.matdb-source.v1
+observation	prony-new-mount	Commercial Propolimer TA2030-14M6X18 waisted cylindrical rubber-metal mount made of chloroprene rubber (CR / neoprene), certified 45 Shore A hardness; filler and cure recipe undisclosed by manufacturer; rubber height H0=30 mm, active height Ha=26 mm, waist diameter 14 mm, strength-of-materials geometric factor g=6.32 mm.	Grządziela & Kluczyk (2026) Section 2.1-2.2 and Table 2: regularized two-branch generalized Maxwell Prony fit (tau1=0.04 s, tau2=0.4 s fixed a priori) identified via NNLS from first-harmonic storage and loss stiffnesses of new mounts at 0.5 Hz (amp 3.86 mm, cycles 5-9) and 4 Hz (amp 3.49 mm, extrapolated to N0=10), ambient lab temperature ~21 C (294.15 K); internal rubber temperature not measured.	Effective uniaxial moduli E=k/g (E_inf=4.93, E1=1.51, E2=0.47 MPa) and mount stiffnesses (k_inf=31.2, k1=9.5, k2=3.0 N/mm = 31200, 9500, 3000 N/m; fit RMS error 2.2%) include bonded end-disc constraint and large-compression operating-point stiffening (mean 6.75 mm, 2.9-10.6 mm). Not intrinsic small-strain material constants, not uniquely identified relaxation times, and no density, thermal conductivity, or failure law is supplied.
+observation	harmonic-0p5hz-new	Same Propolimer TA2030-14M6X18 CR 45 ShA mount, new uncycled specimen (Stage 1, Table 1 & Table 5).	MTS 810.12 displacement-controlled sinusoidal compression at 0.5 Hz, 2.9-10.6 mm (amp 3.86 mm), cycles 5-9 sampled at 100 Hz; Fmin=78 N, Fmax=339 N vs catalogue static limit Fcat=59 N; monotonic secant compression stiffness Ks between 3 and 10.5 mm at 0.167 mm/s on 3 specimens (MTS Criterion Model 45).	Measured first-harmonic storage stiffness K'=32.5 N/mm (32500 N/m), loss factor eta=0.081 (1 mount); monotonic secant compression stiffness Ks=30.8 +/- 2.6 N/mm (30800 N/m, SD 2600 N/m kept as separate scatter property).
+observation	harmonic-4hz-cycled	Same Propolimer TA2030-14M6X18 CR 45 ShA mounts, continuing pair after ~1e5 cycles at 4 Hz (Stage 2 Run 2, Table 3 & Table 4).	MTS 810.12 parallel mount fatigue platform at 4 Hz, amp 3.49 mm about 6.75 mm mean, sampled at 10 Hz (loss factor semi-quantitative due to aliasing); ambient ~21 C, rubber self-heating unmeasured; Table 3 cycle-softening parameters identified over N0=10..Nend=1e4.	In-service measured 4 Hz storage stiffness K'=31.5 N/mm (31500 N/m) and loss factor eta=0.103 at N~1e5 (held outside calibration window of Run 1 on continuing specimens); cycle-softening parameters a_inf=0.064, a_b=0.338, p=0.71.
+scalar	prony-branch-count	prony-new-mount	prony_branch_count	2	1	constant
+uncertainty	prony-branch-count	unstated	-	-	-	-
+validity	prony-branch-count	source_compound_cr_45sha	1	1	1
+validity	prony-branch-count	source_hardness_shore_a	45	45	1
+validity	prony-branch-count	source_effective_mount_modulus	1	1	1
+validity	prony-branch-count	source_geometric_factor	0.00632	0.00632	m
+validity	prony-branch-count	source_fitted_spectrum_reference	1	1	1
+validity	prony-branch-count	source_internal_temperature_known	0	0	1
+validity	prony-branch-count	temperature	294.15	294.15	K
+scalar	prony-equilibrium-modulus	prony-new-mount	prony_equilibrium_modulus	4.93	MPa	constant
+uncertainty	prony-equilibrium-modulus	unstated	-	-	-	-
+validity	prony-equilibrium-modulus	source_compound_cr_45sha	1	1	1
+validity	prony-equilibrium-modulus	source_hardness_shore_a	45	45	1
+validity	prony-equilibrium-modulus	source_effective_mount_modulus	1	1	1
+validity	prony-equilibrium-modulus	source_geometric_factor	0.00632	0.00632	m
+validity	prony-equilibrium-modulus	source_fitted_spectrum_reference	1	1	1
+validity	prony-equilibrium-modulus	source_internal_temperature_known	0	0	1
+validity	prony-equilibrium-modulus	temperature	294.15	294.15	K
+scalar	prony-modulus-1	prony-new-mount	prony_modulus_1	1.51	MPa	constant
+uncertainty	prony-modulus-1	unstated	-	-	-	-
+validity	prony-modulus-1	source_compound_cr_45sha	1	1	1
+validity	prony-modulus-1	source_hardness_shore_a	45	45	1
+validity	prony-modulus-1	source_effective_mount_modulus	1	1	1
+validity	prony-modulus-1	source_geometric_factor	0.00632	0.00632	m
+validity	prony-modulus-1	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-1	source_internal_temperature_known	0	0	1
+validity	prony-modulus-1	temperature	294.15	294.15	K
+scalar	prony-relaxation-time-1	prony-new-mount	prony_relaxation_time_1	0.04	s	constant
+uncertainty	prony-relaxation-time-1	unstated	-	-	-	-
+validity	prony-relaxation-time-1	source_compound_cr_45sha	1	1	1
+validity	prony-relaxation-time-1	source_hardness_shore_a	45	45	1
+validity	prony-relaxation-time-1	source_effective_mount_modulus	1	1	1
+validity	prony-relaxation-time-1	source_geometric_factor	0.00632	0.00632	m
+validity	prony-relaxation-time-1	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-1	source_internal_temperature_known	0	0	1
+validity	prony-relaxation-time-1	temperature	294.15	294.15	K
+scalar	prony-modulus-2	prony-new-mount	prony_modulus_2	0.47	MPa	constant
+uncertainty	prony-modulus-2	unstated	-	-	-	-
+validity	prony-modulus-2	source_compound_cr_45sha	1	1	1
+validity	prony-modulus-2	source_hardness_shore_a	45	45	1
+validity	prony-modulus-2	source_effective_mount_modulus	1	1	1
+validity	prony-modulus-2	source_geometric_factor	0.00632	0.00632	m
+validity	prony-modulus-2	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-2	source_internal_temperature_known	0	0	1
+validity	prony-modulus-2	temperature	294.15	294.15	K
+scalar	prony-relaxation-time-2	prony-new-mount	prony_relaxation_time_2	0.4	s	constant
+uncertainty	prony-relaxation-time-2	unstated	-	-	-	-
+validity	prony-relaxation-time-2	source_compound_cr_45sha	1	1	1
+validity	prony-relaxation-time-2	source_hardness_shore_a	45	45	1
+validity	prony-relaxation-time-2	source_effective_mount_modulus	1	1	1
+validity	prony-relaxation-time-2	source_geometric_factor	0.00632	0.00632	m
+validity	prony-relaxation-time-2	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-2	source_internal_temperature_known	0	0	1
+validity	prony-relaxation-time-2	temperature	294.15	294.15	K
+scalar	mount-k-eq	prony-new-mount	mount_prony_stiffness_eq	31200	N/m	constant
+uncertainty	mount-k-eq	unstated	-	-	-	-
+validity	mount-k-eq	source_compound_cr_45sha	1	1	1
+validity	mount-k-eq	source_hardness_shore_a	45	45	1
+validity	mount-k-eq	source_geometric_factor	0.00632	0.00632	m
+validity	mount-k-eq	source_fitted_spectrum_reference	1	1	1
+validity	mount-k-eq	temperature	294.15	294.15	K
+scalar	mount-k-1	prony-new-mount	mount_prony_stiffness_1	9500	N/m	constant
+uncertainty	mount-k-1	unstated	-	-	-	-
+validity	mount-k-1	source_compound_cr_45sha	1	1	1
+validity	mount-k-1	source_hardness_shore_a	45	45	1
+validity	mount-k-1	source_geometric_factor	0.00632	0.00632	m
+validity	mount-k-1	source_fitted_spectrum_reference	1	1	1
+validity	mount-k-1	temperature	294.15	294.15	K
+scalar	mount-k-2	prony-new-mount	mount_prony_stiffness_2	3000	N/m	constant
+uncertainty	mount-k-2	unstated	-	-	-	-
+validity	mount-k-2	source_compound_cr_45sha	1	1	1
+validity	mount-k-2	source_hardness_shore_a	45	45	1
+validity	mount-k-2	source_geometric_factor	0.00632	0.00632	m
+validity	mount-k-2	source_fitted_spectrum_reference	1	1	1
+validity	mount-k-2	temperature	294.15	294.15	K
+scalar	prony-fit-rms	prony-new-mount	prony_fit_rms_error	0.022	1	constant
+uncertainty	prony-fit-rms	unstated	-	-	-	-
+validity	prony-fit-rms	source_compound_cr_45sha	1	1	1
+validity	prony-fit-rms	source_hardness_shore_a	45	45	1
+validity	prony-fit-rms	source_fitted_spectrum_reference	1	1	1
+validity	prony-fit-rms	temperature	294.15	294.15	K
+scalar	k-prime-0p5hz-new	harmonic-0p5hz-new	mount_storage_stiffness	32500	N/m	constant
+uncertainty	k-prime-0p5hz-new	unstated	-	-	-	-
+validity	k-prime-0p5hz-new	source_compound_cr_45sha	1	1	1
+validity	k-prime-0p5hz-new	source_hardness_shore_a	45	45	1
+validity	k-prime-0p5hz-new	cyclic_frequency	0.5	0.5	Hz
+validity	k-prime-0p5hz-new	cycle_count	5	9	1
+validity	k-prime-0p5hz-new	temperature	294.15	294.15	K
+scalar	eta-0p5hz-new	harmonic-0p5hz-new	mount_loss_factor	0.081	1	constant
+uncertainty	eta-0p5hz-new	unstated	-	-	-	-
+validity	eta-0p5hz-new	source_compound_cr_45sha	1	1	1
+validity	eta-0p5hz-new	source_hardness_shore_a	45	45	1
+validity	eta-0p5hz-new	cyclic_frequency	0.5	0.5	Hz
+validity	eta-0p5hz-new	cycle_count	5	9	1
+validity	eta-0p5hz-new	temperature	294.15	294.15	K
+scalar	ks-new	harmonic-0p5hz-new	mount_secant_stiffness	30800	N/m	constant
+uncertainty	ks-new	unstated	-	-	-	-
+validity	ks-new	source_compound_cr_45sha	1	1	1
+validity	ks-new	source_hardness_shore_a	45	45	1
+validity	ks-new	test_speed	0.000167	0.000167	m/s
+validity	ks-new	temperature	294.15	294.15	K
+scalar	ks-new-sd	harmonic-0p5hz-new	mount_secant_stiffness_sd	2600	N/m	constant
+uncertainty	ks-new-sd	unstated	-	-	-	-
+validity	ks-new-sd	source_compound_cr_45sha	1	1	1
+validity	ks-new-sd	source_hardness_shore_a	45	45	1
+validity	ks-new-sd	test_speed	0.000167	0.000167	m/s
+validity	ks-new-sd	temperature	294.15	294.15	K
+scalar	k-prime-4hz-1e5	harmonic-4hz-cycled	mount_storage_stiffness	31500	N/m	constant
+uncertainty	k-prime-4hz-1e5	unstated	-	-	-	-
+validity	k-prime-4hz-1e5	source_compound_cr_45sha	1	1	1
+validity	k-prime-4hz-1e5	source_hardness_shore_a	45	45	1
+validity	k-prime-4hz-1e5	cyclic_frequency	4	4	Hz
+validity	k-prime-4hz-1e5	cycle_count	100000	100000	1
+validity	k-prime-4hz-1e5	temperature	294.15	294.15	K
+scalar	eta-4hz-1e5	harmonic-4hz-cycled	mount_loss_factor	0.103	1	constant
+uncertainty	eta-4hz-1e5	unstated	-	-	-	-
+validity	eta-4hz-1e5	source_compound_cr_45sha	1	1	1
+validity	eta-4hz-1e5	source_hardness_shore_a	45	45	1
+validity	eta-4hz-1e5	cyclic_frequency	4	4	Hz
+validity	eta-4hz-1e5	cycle_count	100000	100000	1
+validity	eta-4hz-1e5	temperature	294.15	294.15	K
+scalar	softening-a-inf	harmonic-4hz-cycled	cycle_softening_a_inf	0.064	1	constant
+uncertainty	softening-a-inf	unstated	-	-	-	-
+validity	softening-a-inf	source_compound_cr_45sha	1	1	1
+validity	softening-a-inf	source_hardness_shore_a	45	45	1
+validity	softening-a-inf	cyclic_frequency	4	4	Hz
+validity	softening-a-inf	cycle_count	10	10000	1
+validity	softening-a-inf	temperature	294.15	294.15	K
+scalar	softening-a-b	harmonic-4hz-cycled	cycle_softening_a_b	0.338	1	constant
+uncertainty	softening-a-b	unstated	-	-	-	-
+validity	softening-a-b	source_compound_cr_45sha	1	1	1
+validity	softening-a-b	source_hardness_shore_a	45	45	1
+validity	softening-a-b	cyclic_frequency	4	4	Hz
+validity	softening-a-b	cycle_count	10	10000	1
+validity	softening-a-b	temperature	294.15	294.15	K
+scalar	softening-p	harmonic-4hz-cycled	cycle_softening_exponent_p	0.71	1	constant
+uncertainty	softening-p	unstated	-	-	-	-
+validity	softening-p	source_compound_cr_45sha	1	1	1
+validity	softening-p	source_hardness_shore_a	45	45	1
+validity	softening-p	cyclic_frequency	4	4	Hz
+validity	softening-p	cycle_count	10	10000	1
+validity	softening-p	temperature	294.15	294.15	K

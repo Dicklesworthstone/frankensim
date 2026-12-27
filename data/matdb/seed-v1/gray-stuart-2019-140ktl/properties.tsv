@@ -1,0 +1,48 @@
+frankensim.matdb-source.v1
+observation	sheet	140 KTL kraft top liner	Table 1, sheet geometry	The basis mass and caliper describe the liner before corrugation. Apparent density is 0.140 kg/m2 divided by 0.000174 m. It is not a fibre density. TAPPI T402 conditioning is specified. The water fraction, a property reference temperature and the test pressure are unreported.
+observation	wire	140 KTL stack, three replicates	Modified transient hot wire, temperature traces fitted by finite elements	heat-flow-axis 1 is machine, 2 cross-machine, 3 through the sheet. Reported replicate standard deviations in that order are 0.06, 0.06 and 0.01 W/(m K). They are not error bounds. Each value describes one axis, not an isotropic conductivity or a temperature law.
+scalar	basis	sheet	areal_density	0.140	kg/m2	constant
+uncertainty	basis	unstated	-	-	-	-
+validity	basis	source_grade_140ktl	1	1	1
+validity	basis	tappi_t402_conditioned	1	1	1
+validity	basis	source_moisture_known	0	0	1
+validity	basis	source_temperature_known	0	0	1
+validity	basis	source_pressure_known	0	0	1
+scalar	caliper	sheet	nominal_thickness	0.000174	m	constant
+uncertainty	caliper	unstated	-	-	-	-
+validity	caliper	source_grade_140ktl	1	1	1
+validity	caliper	tappi_t402_conditioned	1	1	1
+validity	caliper	source_moisture_known	0	0	1
+validity	caliper	source_temperature_known	0	0	1
+validity	caliper	source_pressure_known	0	0	1
+scalar	bulk	sheet	density	804.5977011494253	kg/m3	constant
+uncertainty	bulk	unstated	-	-	-	-
+validity	bulk	source_grade_140ktl	1	1	1
+validity	bulk	tappi_t402_conditioned	1	1	1
+validity	bulk	source_moisture_known	0	0	1
+validity	bulk	source_temperature_known	0	0	1
+validity	bulk	source_pressure_known	0	0	1
+scalar	machine	sheet,wire	thermal_conductivity	0.56	W/m/K	constant
+uncertainty	machine	unstated	-	-	-	-
+validity	machine	source_grade_140ktl	1	1	1
+validity	machine	tappi_t402_conditioned	1	1	1
+validity	machine	source_moisture_known	0	0	1
+validity	machine	source_temperature_known	0	0	1
+validity	machine	source_pressure_known	0	0	1
+validity	machine	heat_flow_axis	1	1	1
+scalar	cross	sheet,wire	thermal_conductivity	0.58	W/m/K	constant
+uncertainty	cross	unstated	-	-	-	-
+validity	cross	source_grade_140ktl	1	1	1
+validity	cross	tappi_t402_conditioned	1	1	1
+validity	cross	source_moisture_known	0	0	1
+validity	cross	source_temperature_known	0	0	1
+validity	cross	source_pressure_known	0	0	1
+validity	cross	heat_flow_axis	2	2	1
+scalar	normal	sheet,wire	thermal_conductivity	0.09	W/m/K	constant
+uncertainty	normal	unstated	-	-	-	-
+validity	normal	source_grade_140ktl	1	1	1
+validity	normal	tappi_t402_conditioned	1	1	1
+validity	normal	source_moisture_known	0	0	1
+validity	normal	source_temperature_known	0	0	1
+validity	normal	source_pressure_known	0	0	1
+validity	normal	heat_flow_axis	3	3	1

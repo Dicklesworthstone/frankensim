@@ -1,0 +1,19 @@
+frankensim.matdb-manifest.v3
+pack_id	nr50-sbr50-compound-mujalrosas2026
+redistribution	permitted	CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) numerical mechanical and physical measurements from Mujal-Rosas et al. (2026). No article text or figures included.
+citation	Ramon Mujal-Rosas, Miguel Mudarra-Lopez, Marc Marín-Genescà, Manuel Lis Arias, and Xavier Colom (2026), Integrating Structural, Dielectric and Mechanical Properties to Evaluate the Performance of NR/SBR/GTR/SiO2 Compounds, Polymers 18(12), 1448, Tables 1 and 2 (0GTRNRSBR). https://doi.org/10.3390/polym18121448
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	youngs_modulus	youngs-modulus	dimensional
+property	youngs_modulus_sd	youngs-modulus-sd	dimensional
+property	tensile_strength	tensile-strength	dimensional
+property	tensile_strength_sd	tensile-strength-sd	dimensional
+property	tensile_elongation_at_break	tensile-elongation-at-break	dimensional
+property	tensile_elongation_at_break_sd	tensile-elongation-at-break-sd	dimensional
+property	hardness_shore_a	hardness-shore-a	dimensional
+property	hardness_shore_a_sd	hardness-shore-a-sd	dimensional
+property	density	density	dimensional
+property	density_sd	density-sd	dimensional
+axis	source_compound_0gtr_nr50_sbr50	source-compound-0gtr-nr50-sbr50	dimensional
+axis	gtr_phr	gtr-phr	dimensional
+axis	source_test_temperature_known	source-test-temperature-known	dimensional

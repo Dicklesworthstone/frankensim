@@ -1,0 +1,20 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "tensile-yield-strength-specified-minimum", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-strength-specified-minimum", "unit": "Pa", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-astm-revision-year", "value": "2021", "kind": "dimensional"},
+      {"name": "source-specification-minimum", "value": "1", "kind": "dimensional"},
+      {"name": "source-a500-grade-c", "value": "1", "kind": "dimensional"},
+      {"name": "source-cold-formed-hss", "value": "1", "kind": "dimensional"},
+      {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

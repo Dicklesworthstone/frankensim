@@ -1,0 +1,17 @@
+frankensim.matdb-manifest.v3
+pack_id	steel-a500-grade-c-chs-yang-tousignant-2022
+redistribution	permitted	Only attributed numerical facts in SI with original notes. No rights to either document, figures, text or table layout are asserted.
+citation	Zhiyuan Yang and Kyle Tousignant, Journal of Constructional Steel Research 196 (2022) 107405, sections 2.1 and 3.1, Table 2, T324-127-1F. https://doi.org/10.1016/j.jcsr.2022.107405 and Dalhousie manuscript https://dalspaceb.library.dal.ca/server/api/core/bitstreams/9ee272b6-5f8e-4529-b92a-14d2eeb76b82/content (Table 2). Density reference only from Atlas Tube EPD 113.1, Kansas City MO, section 2.1, Table 2. https://www.atlastube.com/wp-content/uploads/2025/07/Hollow-Structural-Sections-HSS-Kansas-City-MO-EAF-Steel-Supply-EPD-113.1.pdf#page=6
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	chs	properties.tsv	material-tsv-v1
+property	modulus	young-modulus	dimensional
+property	proof	tensile-proof-stress-0p2-percent-offset	dimensional
+property	mass	density	dimensional
+axis	diam	tube-outside-diameter	dimensional
+axis	wall	wall-thickness	dimensional
+axis	grade	source-a500-grade-c	dimensional
+axis	cold	source-cold-formed	dimensional
+axis	group	source-yang-t324-127-1f	dimensional
+axis	matched	source-specimens-matched	dimensional
+axis	known	source-test-temperature-known	dimensional
+axis	rate	source-test-rate-known	dimensional

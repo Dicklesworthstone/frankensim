@@ -1,0 +1,149 @@
+frankensim.matdb-source.v1
+observation	stock	Stora Enso CLT 100 L5s in mm, L20 C20 L20 C20 L20	Technical brochure pp. 4 and 7. L follows the cover grain and C runs across it. Spruce, PUR face and finger joints, EPI edge bonding where used.	BSL02EUCLT p. 1. Dry graded, C24/T14 at least 90 percent and at most 10 percent C16/T11. PUR type 1. Exclude REX, other schedules and unbonded interfaces.
+observation	elastic	Lamella means for loads normal to the panel	BSL02EUCLT p. 2, section 7 item 1. E0 and E90 use lamella grain axes. G is the parallel modulus and R is rolling shear.	These are input moduli for a construction. The angle restricts the reduced modulus. The other inputs are angle independent in this strip model. No tensor, strength, creep or design resistance.
+observation	thermal	Panel declarations for the product family	BSL02EUCLT p. 1. Conductivity and specific heat are constants. Water vapour resistance factors are endpoints of the declared range.	No measured temperature series, diffusion law, moisture history or assignment to a single ply.
+observation	mass	Family mass for a 1 m3 functional unit	Stora Enso EPD S-P-09949 pp. 3, 5 and 9. 470 kg at 12 percent moisture, representative of several mills, including Bad St. Leonhard.	Use only as reference inertia. Delivery moisture is 12 plus or minus 2 percent. No strip-specific mass or modulus test moisture is asserted.
+observation	strip	Reduced flatwise flexural modulus of a perfectly bonded slender strip	For midplane coordinate z take sum(E_i times (z_top^3 - z_base^3)) divided by (h^3/4). The cross plies contribute 0.6^3 - 0.2^3 of gross inertia. Swap E0 and E90 for the perpendicular strip.	No shear flexibility, adhesive compliance, gaps, plate action or transverse contraction restraint. Use only with gross strip inertia. Invalid for axial tests, layer stress, strength or dynamic qualification.
+scalar	E0	stock,elastic	E0	12000	MPa	constant
+uncertainty	E0	unstated	-	-	-	-
+validity	E0	product	1	1	1
+validity	E0	pur	1	1	1
+validity	E0	rex	0	0	1
+validity	E0	depth	0.1	0.1	m
+validity	E0	count	5	5	1
+validity	E0	face	0.02	0.02	m
+validity	E0	cross	0.02	0.02	m
+validity	E0	mc	12	12	1
+validity	E0	bond	1	1	1
+validity	E0	angle	0	90	1
+validity	E0	epd	1	1	1
+scalar	E90	stock,elastic	E90	370	MPa	constant
+uncertainty	E90	unstated	-	-	-	-
+validity	E90	product	1	1	1
+validity	E90	pur	1	1	1
+validity	E90	rex	0	0	1
+validity	E90	depth	0.1	0.1	m
+validity	E90	count	5	5	1
+validity	E90	face	0.02	0.02	m
+validity	E90	cross	0.02	0.02	m
+validity	E90	mc	12	12	1
+validity	E90	bond	1	1	1
+validity	E90	angle	0	90	1
+validity	E90	epd	1	1	1
+scalar	G	stock,elastic	G	690	MPa	constant
+uncertainty	G	unstated	-	-	-	-
+validity	G	product	1	1	1
+validity	G	pur	1	1	1
+validity	G	rex	0	0	1
+validity	G	depth	0.1	0.1	m
+validity	G	count	5	5	1
+validity	G	face	0.02	0.02	m
+validity	G	cross	0.02	0.02	m
+validity	G	mc	12	12	1
+validity	G	bond	1	1	1
+validity	G	angle	0	90	1
+validity	G	epd	1	1	1
+scalar	R	stock,elastic	R	50	MPa	constant
+uncertainty	R	unstated	-	-	-	-
+validity	R	product	1	1	1
+validity	R	pur	1	1	1
+validity	R	rex	0	0	1
+validity	R	depth	0.1	0.1	m
+validity	R	count	5	5	1
+validity	R	face	0.02	0.02	m
+validity	R	cross	0.02	0.02	m
+validity	R	mc	12	12	1
+validity	R	bond	1	1	1
+validity	R	angle	0	90	1
+validity	R	epd	1	1	1
+scalar	k	stock,thermal	k	0.12	W/m/K	constant
+uncertainty	k	unstated	-	-	-	-
+validity	k	product	1	1	1
+validity	k	pur	1	1	1
+validity	k	rex	0	0	1
+validity	k	depth	0.1	0.1	m
+validity	k	count	5	5	1
+validity	k	face	0.02	0.02	m
+validity	k	cross	0.02	0.02	m
+validity	k	mc	12	12	1
+validity	k	bond	1	1	1
+validity	k	angle	0	90	1
+validity	k	epd	1	1	1
+scalar	cp	stock,thermal	cp	1600	J/kg/K	constant
+uncertainty	cp	unstated	-	-	-	-
+validity	cp	product	1	1	1
+validity	cp	pur	1	1	1
+validity	cp	rex	0	0	1
+validity	cp	depth	0.1	0.1	m
+validity	cp	count	5	5	1
+validity	cp	face	0.02	0.02	m
+validity	cp	cross	0.02	0.02	m
+validity	cp	mc	12	12	1
+validity	cp	bond	1	1	1
+validity	cp	angle	0	90	1
+validity	cp	epd	1	1	1
+scalar	low	stock,thermal	low	20	1	constant
+uncertainty	low	unstated	-	-	-	-
+validity	low	product	1	1	1
+validity	low	pur	1	1	1
+validity	low	rex	0	0	1
+validity	low	depth	0.1	0.1	m
+validity	low	count	5	5	1
+validity	low	face	0.02	0.02	m
+validity	low	cross	0.02	0.02	m
+validity	low	mc	12	12	1
+validity	low	bond	1	1	1
+validity	low	angle	0	90	1
+validity	low	epd	1	1	1
+scalar	high	stock,thermal	high	50	1	constant
+uncertainty	high	unstated	-	-	-	-
+validity	high	product	1	1	1
+validity	high	pur	1	1	1
+validity	high	rex	0	0	1
+validity	high	depth	0.1	0.1	m
+validity	high	count	5	5	1
+validity	high	face	0.02	0.02	m
+validity	high	cross	0.02	0.02	m
+validity	high	mc	12	12	1
+validity	high	bond	1	1	1
+validity	high	angle	0	90	1
+validity	high	epd	1	1	1
+scalar	rho	stock,mass	rho	470	kg/m3	constant
+uncertainty	rho	unstated	-	-	-	-
+validity	rho	product	1	1	1
+validity	rho	pur	1	1	1
+validity	rho	rex	0	0	1
+validity	rho	depth	0.1	0.1	m
+validity	rho	count	5	5	1
+validity	rho	face	0.02	0.02	m
+validity	rho	cross	0.02	0.02	m
+validity	rho	mc	12	12	1
+validity	rho	bond	1	1	1
+validity	rho	angle	0	90	1
+validity	rho	epd	1	1	1
+scalar	flex-0	stock,elastic,strip	bend	9580.96	MPa	constant
+uncertainty	flex-0	unstated	-	-	-	-
+validity	flex-0	product	1	1	1
+validity	flex-0	pur	1	1	1
+validity	flex-0	rex	0	0	1
+validity	flex-0	depth	0.1	0.1	m
+validity	flex-0	count	5	5	1
+validity	flex-0	face	0.02	0.02	m
+validity	flex-0	cross	0.02	0.02	m
+validity	flex-0	mc	12	12	1
+validity	flex-0	bond	1	1	1
+validity	flex-0	angle	0	0	1
+validity	flex-0	epd	1	1	1
+scalar	flex-90	stock,elastic,strip	bend	2789.04	MPa	constant
+uncertainty	flex-90	unstated	-	-	-	-
+validity	flex-90	product	1	1	1
+validity	flex-90	pur	1	1	1
+validity	flex-90	rex	0	0	1
+validity	flex-90	depth	0.1	0.1	m
+validity	flex-90	count	5	5	1
+validity	flex-90	face	0.02	0.02	m
+validity	flex-90	cross	0.02	0.02	m
+validity	flex-90	mc	12	12	1
+validity	flex-90	bond	1	1	1
+validity	flex-90	angle	90	90	1
+validity	flex-90	epd	1	1	1

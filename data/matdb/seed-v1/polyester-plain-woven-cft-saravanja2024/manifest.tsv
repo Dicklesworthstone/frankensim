@@ -1,0 +1,15 @@
+frankensim.matdb-manifest.v3
+pack_id	polyester-plain-woven-cft-saravanja2024
+redistribution	permitted	Selected numerical values adapted from Sections 2.1-2.4 and Table 3 under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+citation	Ana Šaravanja, Tanja Pušić, Julija Volmajer Valh, and Tihana Dekanić, Aging and Modified Washing Process for Polyester Fabrics—Environmental Impact, Polymers 16(23) (2024) 3238, Sections 2.1-2.4 and Table 3 (100% polyester CFT plain-woven fabric). https://doi.org/10.3390/polym16233238
+license	CC-BY-4.0
+source	saravanja2024	properties.tsv	material-tsv-v1
+property	areal_density	areal-density	dimensional
+property	thickness	nominal-thickness	dimensional
+property	uts	tensile-strength	dimensional
+property	elong	elongation-at-break	dimensional
+axis	direction	fabric-direction	dimensional
+axis	gauge	gauge-length	dimensional
+axis	preload_n	tensile-preload-force	dimensional
+axis	wash_cycles	wash-cycles	dimensional
+axis	aging_time	uv-aging-duration	dimensional

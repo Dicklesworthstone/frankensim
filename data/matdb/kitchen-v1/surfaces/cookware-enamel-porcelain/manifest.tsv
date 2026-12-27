@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-enamel-porcelain
+redistribution	permitted	Published emissivity, surface wetting, and contact parameters for vitreous porcelain-enameled cast iron cookware; attribution retained
+citation	Vitreous porcelain-enameled cast iron Dutch oven and braiser IR emissivity (~0.90-0.92), hydrophilic silicate glaze wetting, and contact conductance [provenance:measured/empirical]: Incropera & DeWitt Table A.11 (glazed porcelain eps ~ 0.92); Lienhard & Lienhard A Heat Transfer Textbook
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

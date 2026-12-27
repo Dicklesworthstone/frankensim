@@ -1,9 +1,7 @@
 //! Search the shipped source catalog and inspect the actual compiled claims.
 //! Property presence is a discovery aid, not admission of a compatible model.
 
-use super::{
-    CompiledPack, MAX_MANIFEST_BYTES, compile_manifest, parse_manifest, read_bounded_regular,
-};
+use fs_matdb::compiler::{CompiledPack, compile_manifest, read_manifest};
 use fs_matdb::{
     ClaimSelection, ClaimSet, MaterialAnswer, PropertyValue, QueryPoint, SelectionPolicy,
 };
@@ -11,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::Path;
 
-const USAGE: &str = "usage: cargo run -p xtask -- matdb-catalog [--search TEXT]... [--property NAME]... [--pack ID] [--at AXIS=VALUE]... [--range AXIS=LOW:HIGH]...\n\
+const USAGE: &str = "usage: cargo run -p xtask -- matdb-catalog [--search TEXT]... [--property NAME]... [--basis BASIS]... [--pack ID] [--at AXIS=VALUE]... [--range AXIS=LOW:HIGH]...\n\
 Search is case-insensitive across source/pack IDs, citations, specimens and properties.\n\
 All terms and required properties must match. --pack selects an exact source\n\
 directory name (internal pack IDs may repeat across sources) and prints source\n\
@@ -19,6 +17,9 @@ conditions, SI values, quantity types and observation caveats for one exact ID.\
 Species/model inspection is metadata-only. Refused sources remain visible in\n\
 unfiltered listings with their error; property filters select compiled claims.\n\
 Property presence alone does not establish a common valid state or model.\n\
+--basis keeps the sources whose numbers may be published on that basis: licensed,\n\
+public-domain, permission, own-work, facts-with-citation or not-established. The\n\
+last two are no licence. data/matdb/SOURCES.tsv explains them and is their source.\n\
 --at requires --property and evaluates every requested property at one explicit\n\
 state, using canonical SI coordinates (temperature in kelvin) and each source's\n\
 declared axis quantities. Every supplied axis must be declared by every selected\n\
@@ -32,10 +33,88 @@ Range output gives lower/upper corner values, not property extrema or error boun
 State-filtered listings add evaluated-si and query-point columns. Values remain\n\
 Estimate-level source evaluations, not a qualified coupled material model.";
 
+/// On what basis each source's numbers may be published, one row per folder.
+const SOURCES: &str = "data/matdb/SOURCES.tsv";
+const SOURCE_COLUMNS: &str = "source_id\tkind\tbasis\tlicence\tlink\tdecided_by\tdate\tnote";
+/// What can stand behind a manifest's `redistribution permitted`.
+const BASES: [&str; 6] = [
+    "licensed",
+    "public-domain",
+    "permission",
+    "own-work",
+    "facts-with-citation",
+    "not-established",
+];
+/// The basis of a source without a row in [`SOURCES`].
+const NOT_LISTED: &str = "not-listed";
+
+/// One row of [`SOURCES`].
+struct Reuse {
+    kind: String,
+    basis: String,
+    licence: String,
+    link: String,
+    decided_by: String,
+    date: String,
+    note: String,
+}
+
+/// Every row of [`SOURCES`] by source folder. A tree without the file has none.
+///
+/// # Errors
+/// A row that is repeated, names no known basis, or says `licensed` without
+/// naming the licence and where to read it.
+fn reuse(root: &Path) -> Result<BTreeMap<String, Reuse>, String> {
+    let path = root.join(SOURCES);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(format!("{}: {error}", path.display())),
+    };
+    let mut lines = text.lines().filter(|line| !line.starts_with('#'));
+    if lines.next() != Some(SOURCE_COLUMNS) {
+        return Err(format!("{SOURCES}: the columns must be {SOURCE_COLUMNS:?}"));
+    }
+    let mut rows = BTreeMap::new();
+    for line in lines {
+        let cells: Vec<&str> = line.split('\t').collect();
+        let [id, kind, basis, licence, link, decided_by, date, note] = cells[..] else {
+            return Err(format!("{SOURCES}: {line:?} does not have eight cells"));
+        };
+        if cells.iter().any(|cell| cell.trim().is_empty()) {
+            return Err(format!(
+                "{SOURCES}: {id} has an empty cell; write - for none"
+            ));
+        }
+        if !BASES.contains(&basis) {
+            return Err(format!("{SOURCES}: {id} names no known basis: {basis:?}"));
+        }
+        if basis == "licensed" && (licence == "-" || link == "-") {
+            return Err(format!(
+                "{SOURCES}: {id} says licensed without the licence's name and link"
+            ));
+        }
+        let row = Reuse {
+            kind: kind.to_owned(),
+            basis: basis.to_owned(),
+            licence: licence.to_owned(),
+            link: link.to_owned(),
+            decided_by: decided_by.to_owned(),
+            date: date.to_owned(),
+            note: note.to_owned(),
+        };
+        if rows.insert(id.to_owned(), row).is_some() {
+            return Err(format!("{SOURCES}: {id} has two rows"));
+        }
+    }
+    Ok(rows)
+}
+
 #[derive(Default)]
 struct Options {
     search: Vec<String>,
     properties: BTreeSet<String>,
+    bases: BTreeSet<String>,
     pack: Option<String>,
     at: BTreeMap<String, f64>,
     ranges: BTreeMap<String, (f64, f64)>,
@@ -53,7 +132,7 @@ fn options(args: &[String]) -> Result<Options, String> {
     while let Some(flag) = args.next() {
         if !matches!(
             flag.as_str(),
-            "--search" | "--property" | "--pack" | "--at" | "--range"
+            "--search" | "--property" | "--basis" | "--pack" | "--at" | "--range"
         ) {
             return Err(format!("unknown catalog option {flag:?}\n{USAGE}"));
         }
@@ -65,6 +144,15 @@ fn options(args: &[String]) -> Result<Options, String> {
             "--search" => result.search.push(value.to_lowercase()),
             "--property" => {
                 result.properties.insert(value.clone());
+            }
+            "--basis" => {
+                if !BASES.contains(&value.as_str()) {
+                    return Err(format!(
+                        "unknown basis {value:?}; one of {}",
+                        BASES.join(", ")
+                    ));
+                }
+                result.bases.insert(value.clone());
             }
             "--pack" => {
                 if result.pack.replace(value.clone()).is_some() {
@@ -376,6 +464,7 @@ fn catalog(root: &Path, options: &Options) -> Result<(String, Vec<String>), Stri
         }
     }
     paths.sort();
+    let reuse = reuse(root)?;
     let mut output = String::new();
     let mut warnings = Vec::new();
     let mut found = false;
@@ -388,7 +477,7 @@ fn catalog(root: &Path, options: &Options) -> Result<(String, Vec<String>), Stri
         } else if options.evaluates_state() {
             output.push_str("\tevaluated-si\tquery-point");
         }
-        output.push('\n');
+        output.push_str("\treuse-basis\n");
     }
     for path in paths {
         let source_id = path
@@ -399,10 +488,13 @@ fn catalog(root: &Path, options: &Options) -> Result<(String, Vec<String>), Stri
         if options.pack.as_ref().is_some_and(|id| id != source_id) {
             continue;
         }
-        let bytes = read_bounded_regular(&path, MAX_MANIFEST_BYTES, "catalog manifest")
-            .map_err(|e| format!("{}: {e}", path.display()))?;
-        let text = std::str::from_utf8(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
-        let manifest = parse_manifest(text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let rights = reuse.get(source_id);
+        let basis = rights.map_or(NOT_LISTED, |row| row.basis.as_str());
+        if !options.bases.is_empty() && !options.bases.contains(basis) {
+            continue;
+        }
+        let (manifest, text) =
+            read_manifest(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let relative = path.strip_prefix(root).unwrap_or(&path).to_string_lossy();
         let compiled = match compile_manifest(&path) {
             Ok(compiled) => compiled,
@@ -419,7 +511,7 @@ fn catalog(root: &Path, options: &Options) -> Result<(String, Vec<String>), Stri
                 {
                     writeln!(
                         output,
-                        "{}\t{}\tunavailable\t-\t\t{}\trefused\t{}",
+                        "{}\t{}\tunavailable\t-\t\t{}\trefused\t{}\t{basis}",
                         cell(source_id),
                         cell(&manifest.pack_id),
                         cell(&relative),
@@ -494,6 +586,20 @@ fn catalog(root: &Path, options: &Options) -> Result<(String, Vec<String>), Stri
                 cell(&manifest.license)
             )
             .unwrap();
+            writeln!(output, "reuse-basis\t{basis}").unwrap();
+            if let Some(row) = rights {
+                writeln!(
+                    output,
+                    "reuse-licence\t{}\t{}\nreuse-source-kind\t{}\nreuse-decided-by\t{}\t{}\nreuse-note\t{}",
+                    cell(&row.licence),
+                    cell(&row.link),
+                    cell(&row.kind),
+                    cell(&row.decided_by),
+                    cell(&row.date),
+                    cell(&row.note)
+                )
+                .unwrap();
+            }
             if claim_set.is_some() {
                 output.push_str("inspection-scope\tcompiled material claims and observations\n");
                 output.push_str(
@@ -578,7 +684,7 @@ fn catalog(root: &Path, options: &Options) -> Result<(String, Vec<String>), Stri
                     .unwrap();
                 }
             }
-            output.push('\n');
+            writeln!(output, "\t{basis}").unwrap();
         }
     }
     if !found && options.pack.is_some() {
@@ -637,7 +743,7 @@ mod tests {
         assert!(
             listing
                 .lines()
-                .any(|row| row.starts_with("usable\t") && row.ends_with("\tcompiled\t"))
+                .any(|row| row.starts_with("usable\t") && row.ends_with("\tcompiled\t\tnot-listed"))
         );
         assert_eq!(warnings.len(), 1);
         let filtered = Options {
@@ -652,6 +758,36 @@ mod tests {
             ..Options::default()
         };
         assert!(catalog(&scratch, &exact).is_err());
+    }
+
+    #[test]
+    fn a_source_table_that_overstates_a_right_is_refused() {
+        let nonce = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let scratch =
+            std::env::temp_dir().join(format!("matdb-sources-{}-{nonce}", std::process::id()));
+        std::fs::create_dir_all(scratch.join("data/matdb")).unwrap();
+        let read = |rows: &str| {
+            let table = format!("# a note\n{SOURCE_COLUMNS}\n{rows}");
+            std::fs::write(scratch.join(SOURCES), table).unwrap();
+            reuse(&scratch)
+        };
+        let good = "a\tjournal\tlicensed\tCC BY 4.0\thttps://x\tthe publisher\t2026-12-22\tok\n";
+        assert_eq!(read(good).unwrap()["a"].licence, "CC BY 4.0");
+        let unnamed = "without the licence's name and link";
+        for (rows, why) in [
+            (good.replace("https://x", "-"), unnamed),
+            (good.replace("CC BY 4.0", "-"), unnamed),
+            (good.replace("licensed", "permitted"), "no known basis"),
+            (good.replace("\tok", ""), "eight cells"),
+            (good.replace("ok", " "), "empty cell"),
+            (format!("{good}{good}"), "two rows"),
+        ] {
+            let refusal = read(&rows).map(|_| ()).unwrap_err();
+            assert!(refusal.contains(why), "{refusal}");
+        }
     }
 
     #[test]
@@ -670,6 +806,7 @@ mod tests {
             vec!["--search", "--pack"],
             vec!["--pack", "a", "--pack", "b"],
             vec!["--unknown", "x"],
+            vec!["--basis", "permitted"],
             vec!["--at", "temperature=293.15"],
             vec!["--property", "density", "--at", "=1"],
             vec!["--property", "density", "--at", "temperature=NaN"],

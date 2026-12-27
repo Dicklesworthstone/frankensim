@@ -1,0 +1,52 @@
+frankensim.matdb-source.v1
+observation	nr50-sbr50-base	Virgin 50/50 NR/SBR vulcanizate reinforced with 30 phr SiO2 and 30 phr carbon black, 0 phr ground tire rubber (0GTRNRSBR: 50 NR, 50 SBR, 0 GTR, 30 SiO2, 30 CB, 2 S, 5 ZnO, 3 HSt, 1 TBBS, 0.25 TMTD; Table 1).	Mujal-Rosas et al. (2026) Table 2: tensile Young modulus, tensile strength, elongation at break, Shore A hardness, and bulk density (mean +/- SD) measured on the same compound formulation at laboratory ambient conditions (exact temperature/humidity unstated).	Co-measured bulk elastic modulus E=2.01 +/- 0.26 MPa, tensile strength 18.7 +/- 1.65 MPa, elongation at break 1051 +/- 113% (10.51 +/- 1.13), Shore A hardness 49.2 +/- 0.6, density 1.047 +/- 0.02 g/cm3 (1047 +/- 20 kg/m3); SDs retained as separate scatter properties. Strictly a 50/50 NR/SBR blend (not neat NR or neat SBR); no Poisson ratio, viscoelastic Prony spectrum, or thermal transport is supplied.
+scalar	youngs-modulus	nr50-sbr50-base	youngs_modulus	2.01	MPa	constant
+uncertainty	youngs-modulus	unstated	-	-	-	-
+validity	youngs-modulus	source_compound_0gtr_nr50_sbr50	1	1	1
+validity	youngs-modulus	gtr_phr	0	0	1
+validity	youngs-modulus	source_test_temperature_known	0	0	1
+scalar	youngs-modulus-sd	nr50-sbr50-base	youngs_modulus_sd	0.26	MPa	constant
+uncertainty	youngs-modulus-sd	unstated	-	-	-	-
+validity	youngs-modulus-sd	source_compound_0gtr_nr50_sbr50	1	1	1
+validity	youngs-modulus-sd	gtr_phr	0	0	1
+validity	youngs-modulus-sd	source_test_temperature_known	0	0	1
+scalar	tensile-strength	nr50-sbr50-base	tensile_strength	18.7	MPa	constant
+uncertainty	tensile-strength	unstated	-	-	-	-
+validity	tensile-strength	source_compound_0gtr_nr50_sbr50	1	1	1
+validity	tensile-strength	gtr_phr	0	0	1
+validity	tensile-strength	source_test_temperature_known	0	0	1
+scalar	tensile-strength-sd	nr50-sbr50-base	tensile_strength_sd	1.65	MPa	constant
+uncertainty	tensile-strength-sd	unstated	-	-	-	-
+validity	tensile-strength-sd	source_compound_0gtr_nr50_sbr50	1	1	1
+validity	tensile-strength-sd	gtr_phr	0	0	1
+validity	tensile-strength-sd	source_test_temperature_known	0	0	1
+scalar	elongation-break	nr50-sbr50-base	tensile_elongation_at_break	10.51	1	constant
+uncertainty	elongation-break	unstated	-	-	-	-
+validity	elongation-break	source_compound_0gtr_nr50_sbr50	1	1	1
+validity	elongation-break	gtr_phr	0	0	1
+validity	elongation-break	source_test_temperature_known	0	0	1
+scalar	elongation-break-sd	nr50-sbr50-base	tensile_elongation_at_break_sd	1.13	1	constant
+uncertainty	elongation-break-sd	unstated	-	-	-	-
+validity	elongation-break-sd	source_compound_0gtr_nr50_sbr50	1	1	1
+validity	elongation-break-sd	gtr_phr	0	0	1
+validity	elongation-break-sd	source_test_temperature_known	0	0	1
+scalar	shore-a	nr50-sbr50-base	hardness_shore_a	49.2	1	constant
+uncertainty	shore-a	unstated	-	-	-	-
+validity	shore-a	source_compound_0gtr_nr50_sbr50	1	1	1
+validity	shore-a	gtr_phr	0	0	1
+validity	shore-a	source_test_temperature_known	0	0	1
+scalar	shore-a-sd	nr50-sbr50-base	hardness_shore_a_sd	0.6	1	constant
+uncertainty	shore-a-sd	unstated	-	-	-	-
+validity	shore-a-sd	source_compound_0gtr_nr50_sbr50	1	1	1
+validity	shore-a-sd	gtr_phr	0	0	1
+validity	shore-a-sd	source_test_temperature_known	0	0	1
+scalar	density	nr50-sbr50-base	density	1047	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	source_compound_0gtr_nr50_sbr50	1	1	1
+validity	density	gtr_phr	0	0	1
+validity	density	source_test_temperature_known	0	0	1
+scalar	density-sd	nr50-sbr50-base	density_sd	20	kg/m3	constant
+uncertainty	density-sd	unstated	-	-	-	-
+validity	density-sd	source_compound_0gtr_nr50_sbr50	1	1	1
+validity	density-sd	gtr_phr	0	0	1
+validity	density-sd	source_test_temperature_known	0	0	1

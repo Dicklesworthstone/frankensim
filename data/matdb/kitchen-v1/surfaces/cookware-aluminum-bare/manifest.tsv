@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-aluminum-bare
+redistribution	permitted	Published heat-transfer, emissivity, and boiling surface parameters for bare rolled commercial aluminum cookware and sheet pans; attribution retained
+citation	Bare rolled 3003/1100 aluminum commercial cookware and sheet-pan boiling (Rohsenow C_sf), wettability, clean vs oxidized IR emissivity, and pan-to-food contact conductance [provenance:measured/empirical]: Incropera & DeWitt Table A.11 (commercial aluminum sheet eps_n ~ 0.09, heavily oxidized 0.20-0.31); Vachon et al. (1968) J Heat Transfer 90:231-238; Lienhard & Lienhard A Heat Transfer Textbook
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

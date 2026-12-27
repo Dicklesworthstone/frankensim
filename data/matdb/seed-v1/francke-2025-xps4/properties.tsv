@@ -1,0 +1,27 @@
+frankensim.matdb-source.v1
+observation	product	Francke XPS 4 extruded polystyrene board	Tables 1 and 2, nominal 100 mm	Air-dry density 33.0 kg/m3 identifies the starting series in both queries. It is not the density of the wet board. The specified density minimum of 30 kg/m3 is a different quantity. Manufacturer, initial age, blowing gas, exact void volume and pressure are unspecified.
+observation	meter	XPS 4 series	EN 12667 steady heat flux plate	300 by 300 mm samples, mean thickness 98.99 mm in both tables, upward flux with 20 K between faces and a mean of 10 C. The scalars are the published means, not guaranteed maxima. No pressure, temperature or moisture curve.
+observation	before	XPS 4 before exposure	Table 2 air-dry reference	Dried to constant weight. Zero immersion and cycle count denote this group only. The additional conductivity entry after the slash is 0.0240. No confidence interval or absolute tolerance inferred.
+observation	after	XPS 4 at the end of the combined exposure	Table 3 damp group	28 days of full water immersion, then 300 cycles of freezing at -20 C and thawing in water at +20 C. Mean water absorption 13.02 percent by volume. Table 3 identifies this endpoint, not the state directly after immersion alone. Reported conductivity coefficient of variation 0.0460 does not give a confidence interval. No service life conversion.
+scalar	dry	product,meter,before	thermal_conductivity	0.0330	W/m/K	constant
+uncertainty	dry	unstated	-	-	-	-
+validity	dry	product	1	1	1
+validity	dry	dry_density	33	33	kg/m3
+validity	dry	thickness	0.09899	0.09899	m
+validity	dry	mean_temperature	283.15	283.15	K
+validity	dry	difference	20	20	K
+validity	dry	flow	1	1	1
+validity	dry	immersion	0	0	s
+validity	dry	cycles	0	0	1
+validity	dry	gas_known	0	0	1
+scalar	exposed	product,meter,after	thermal_conductivity	0.0410	W/m/K	constant
+uncertainty	exposed	unstated	-	-	-	-
+validity	exposed	product	1	1	1
+validity	exposed	dry_density	33	33	kg/m3
+validity	exposed	thickness	0.09899	0.09899	m
+validity	exposed	mean_temperature	283.15	283.15	K
+validity	exposed	difference	20	20	K
+validity	exposed	flow	1	1	1
+validity	exposed	immersion	2419200	2419200	s
+validity	exposed	cycles	300	300	1
+validity	exposed	gas_known	0	0	1

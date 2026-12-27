@@ -1,0 +1,22 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "secondary-shear-creep-strain-rate", "unit": "s^-1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "value": "65degC", "kind": "absolute-temperature"},
+      {"name": "average-shear-stress", "value": "5.39MPa", "kind": "dimensional"},
+      {"name": "source-cohort-sn63pb37-mei1996-shear", "value": "1", "kind": "dimensional"},
+      {"name": "secondary-creep-stage", "value": "1", "kind": "dimensional"},
+      {"name": "source-plot-coordinates", "value": "1", "kind": "dimensional"},
+      {"name": "source-aging-history-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-cooling-history-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-joint-height-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

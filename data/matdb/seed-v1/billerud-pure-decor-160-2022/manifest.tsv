@@ -1,0 +1,17 @@
+frankensim.matdb-manifest.v3
+pack_id	billerud-pure-decor-160-2022
+redistribution	permitted	Selected numerical facts and original SI conversions with attribution. No licence to the supplier's document is claimed. No page, wording, illustrations or layout included.
+citation	BillerudKorsnäs, Pure Decor liner, technical data sheet dated 2022-02-02, revision 202201, middle column (160 g/m2). https://www.billerud.com/globalassets/billerud/our-offer/packaging-materials/containerboard/tech-data-sheet-pure-decor-2022-02-imperial-units.pdf . Accessed 2026-12-25.
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	packaging	properties.tsv	material-tsv-v1
+property	areal_density	areal-density	dimensional
+property	nominal_thickness	nominal-thickness	dimensional
+property	density	density	dimensional
+property	reported_moisture_fraction	reported-moisture-fraction	dimensional
+property	tensile_stiffness_per_width	tensile-stiffness-per-width	dimensional
+axis	source_grade_pure_decor_160	source-grade-pure-decor-160	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	relative_humidity	relative-humidity	dimensional
+axis	source_pressure_known	source-pressure-known	dimensional
+axis	test_direction	test-direction	dimensional
+axis	source_test_speed_known	source-test-speed-known	dimensional

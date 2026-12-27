@@ -27,7 +27,7 @@ use fs_thermochem::water::ice::{
     melting_temperature,
 };
 use fs_thermochem::water::if97::increments::isobaric_difference as liquid_difference;
-use fs_thermochem::water::if97::{If97Error, If97Region, If97State};
+use fs_thermochem::water::if97::{If97Error, If97Phase, If97Region, If97State};
 
 /// Explicit source matching and bounded caloric/melting work.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -501,6 +501,31 @@ impl FreezingWater {
         } else {
             self.wrap(Point::Liquid(self.maximum))
         }
+    }
+    /// Retain the original IF97 liquid state without an enthalpy inversion
+    /// or datum shift. The pressure-local thermal entropy correction belongs
+    /// to this chart alone.
+    ///
+    /// # Errors
+    /// Refuses cancellation, a pressure change, saturation, vapor or a
+    /// temperature outside this chart's single-phase liquid branch.
+    pub fn state_from_liquid(
+        &self,
+        liquid: If97State,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<FreezingWaterState, FreezingWaterError> {
+        poll(&mut cancelled)?;
+        if liquid.pressure().value() != self.pressure_pa() {
+            return Err(FreezingWaterError::ChartMismatch);
+        }
+        let t = liquid.temperature().value();
+        if liquid.phase() != If97Phase::Liquid
+            || t <= self.melting.temperature().value()
+            || t > self.controls.maximum_temperature_k
+        {
+            return Err(FreezingWaterError::OutsideDomain);
+        }
+        Ok(self.wrap(Point::Liquid(liquid)))
     }
     pub fn state_at_temperature(
         &self,

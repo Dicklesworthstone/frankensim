@@ -1,0 +1,128 @@
+frankensim.matdb-source.v1
+observation	film	Au film, 300 nm thick, thermally evaporated onto native oxide on silicon at 10 angstrom/s and 3e-8 Torr base pressure	McPeak et al. (2015), optical performance and recipes, spectroscopic ellipsometry under flowing nitrogen immediately after template stripping	Reported surface RMS roughness 0.30 nm. This is not a GGX slope. The optical constants describe the exposed interface. No aging, oxide growth, tarnish, temperature law, bulk mechanical properties or coating-stack inversion. The nine visible wavelengths are exact records of the tabulated n and k, at 380 to 780 nm in 50 nm increments. Experimental uncertainty unstated.
+scalar	eta-380	film	eta_380	1.678059067	1	constant
+uncertainty	eta-380	unstated	-	-	-	-
+validity	eta-380	stripped	1	1	1
+validity	eta-380	thickness	0.000000300	0.000000300	m
+validity	eta-380	deposition	0.000000001	0.000000001	m/s
+validity	eta-380	roughness	0.00000000030	0.00000000030	m
+validity	eta-380	fresh	1	1	1
+scalar	k-380	film	k_380	1.948381952	1	constant
+uncertainty	k-380	unstated	-	-	-	-
+validity	k-380	stripped	1	1	1
+validity	k-380	thickness	0.000000300	0.000000300	m
+validity	k-380	deposition	0.000000001	0.000000001	m/s
+validity	k-380	roughness	0.00000000030	0.00000000030	m
+validity	k-380	fresh	1	1	1
+scalar	eta-430	film	eta_430	1.612343317	1	constant
+uncertainty	eta-430	unstated	-	-	-	-
+validity	eta-430	stripped	1	1	1
+validity	eta-430	thickness	0.000000300	0.000000300	m
+validity	eta-430	deposition	0.000000001	0.000000001	m/s
+validity	eta-430	roughness	0.00000000030	0.00000000030	m
+validity	eta-430	fresh	1	1	1
+scalar	k-430	film	k_430	1.959477219	1	constant
+uncertainty	k-430	unstated	-	-	-	-
+validity	k-430	stripped	1	1	1
+validity	k-430	thickness	0.000000300	0.000000300	m
+validity	k-430	deposition	0.000000001	0.000000001	m/s
+validity	k-430	roughness	0.00000000030	0.00000000030	m
+validity	k-430	fresh	1	1	1
+scalar	eta-480	film	eta_480	1.252905499	1	constant
+uncertainty	eta-480	unstated	-	-	-	-
+validity	eta-480	stripped	1	1	1
+validity	eta-480	thickness	0.000000300	0.000000300	m
+validity	eta-480	deposition	0.000000001	0.000000001	m/s
+validity	eta-480	roughness	0.00000000030	0.00000000030	m
+validity	eta-480	fresh	1	1	1
+scalar	k-480	film	k_480	1.782097694	1	constant
+uncertainty	k-480	unstated	-	-	-	-
+validity	k-480	stripped	1	1	1
+validity	k-480	thickness	0.000000300	0.000000300	m
+validity	k-480	deposition	0.000000001	0.000000001	m/s
+validity	k-480	roughness	0.00000000030	0.00000000030	m
+validity	k-480	fresh	1	1	1
+scalar	eta-530	film	eta_530	0.438041087	1	constant
+uncertainty	eta-530	unstated	-	-	-	-
+validity	eta-530	stripped	1	1	1
+validity	eta-530	thickness	0.000000300	0.000000300	m
+validity	eta-530	deposition	0.000000001	0.000000001	m/s
+validity	eta-530	roughness	0.00000000030	0.00000000030	m
+validity	eta-530	fresh	1	1	1
+scalar	k-530	film	k_530	2.294990195	1	constant
+uncertainty	k-530	unstated	-	-	-	-
+validity	k-530	stripped	1	1	1
+validity	k-530	thickness	0.000000300	0.000000300	m
+validity	k-530	deposition	0.000000001	0.000000001	m/s
+validity	k-530	roughness	0.00000000030	0.00000000030	m
+validity	k-530	fresh	1	1	1
+scalar	eta-580	film	eta_580	0.228936734	1	constant
+uncertainty	eta-580	unstated	-	-	-	-
+validity	eta-580	stripped	1	1	1
+validity	eta-580	thickness	0.000000300	0.000000300	m
+validity	eta-580	deposition	0.000000001	0.000000001	m/s
+validity	eta-580	roughness	0.00000000030	0.00000000030	m
+validity	eta-580	fresh	1	1	1
+scalar	k-580	film	k_580	2.999518633	1	constant
+uncertainty	k-580	unstated	-	-	-	-
+validity	k-580	stripped	1	1	1
+validity	k-580	thickness	0.000000300	0.000000300	m
+validity	k-580	deposition	0.000000001	0.000000001	m/s
+validity	k-580	roughness	0.00000000030	0.00000000030	m
+validity	k-580	fresh	1	1	1
+scalar	eta-630	film	eta_630	0.14636792	1	constant
+uncertainty	eta-630	unstated	-	-	-	-
+validity	eta-630	stripped	1	1	1
+validity	eta-630	thickness	0.000000300	0.000000300	m
+validity	eta-630	deposition	0.000000001	0.000000001	m/s
+validity	eta-630	roughness	0.00000000030	0.00000000030	m
+validity	eta-630	fresh	1	1	1
+scalar	k-630	film	k_630	3.577628204	1	constant
+uncertainty	k-630	unstated	-	-	-	-
+validity	k-630	stripped	1	1	1
+validity	k-630	thickness	0.000000300	0.000000300	m
+validity	k-630	deposition	0.000000001	0.000000001	m/s
+validity	k-630	roughness	0.00000000030	0.00000000030	m
+validity	k-630	fresh	1	1	1
+scalar	eta-680	film	eta_680	0.105744888	1	constant
+uncertainty	eta-680	unstated	-	-	-	-
+validity	eta-680	stripped	1	1	1
+validity	eta-680	thickness	0.000000300	0.000000300	m
+validity	eta-680	deposition	0.000000001	0.000000001	m/s
+validity	eta-680	roughness	0.00000000030	0.00000000030	m
+validity	eta-680	fresh	1	1	1
+scalar	k-680	film	k_680	4.102704228	1	constant
+uncertainty	k-680	unstated	-	-	-	-
+validity	k-680	stripped	1	1	1
+validity	k-680	thickness	0.000000300	0.000000300	m
+validity	k-680	deposition	0.000000001	0.000000001	m/s
+validity	k-680	roughness	0.00000000030	0.00000000030	m
+validity	k-680	fresh	1	1	1
+scalar	eta-730	film	eta_730	0.096903666	1	constant
+uncertainty	eta-730	unstated	-	-	-	-
+validity	eta-730	stripped	1	1	1
+validity	eta-730	thickness	0.000000300	0.000000300	m
+validity	eta-730	deposition	0.000000001	0.000000001	m/s
+validity	eta-730	roughness	0.00000000030	0.00000000030	m
+validity	eta-730	fresh	1	1	1
+scalar	k-730	film	k_730	4.59580138	1	constant
+uncertainty	k-730	unstated	-	-	-	-
+validity	k-730	stripped	1	1	1
+validity	k-730	thickness	0.000000300	0.000000300	m
+validity	k-730	deposition	0.000000001	0.000000001	m/s
+validity	k-730	roughness	0.00000000030	0.00000000030	m
+validity	k-730	fresh	1	1	1
+scalar	eta-780	film	eta_780	0.101315225	1	constant
+uncertainty	eta-780	unstated	-	-	-	-
+validity	eta-780	stripped	1	1	1
+validity	eta-780	thickness	0.000000300	0.000000300	m
+validity	eta-780	deposition	0.000000001	0.000000001	m/s
+validity	eta-780	roughness	0.00000000030	0.00000000030	m
+validity	eta-780	fresh	1	1	1
+scalar	k-780	film	k_780	5.051560628	1	constant
+uncertainty	k-780	unstated	-	-	-	-
+validity	k-780	stripped	1	1	1
+validity	k-780	thickness	0.000000300	0.000000300	m
+validity	k-780	deposition	0.000000001	0.000000001	m/s
+validity	k-780	roughness	0.00000000030	0.00000000030	m
+validity	k-780	fresh	1	1	1

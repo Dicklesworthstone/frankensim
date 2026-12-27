@@ -1,0 +1,12 @@
+frankensim.matdb-source.v1
+surface_a	EN-GJL-250 gray cast iron	density 6.8-7.3 g/cm3, UTS ~250 MPa, YS ~140 MPa, hardness ~260 HB; heat lot unstated by source	rotating ring counter-sample in block-on-ring friction rig; ring roughness unstated	1	kowalski-2025-engjl250-ring
+surface_b	GBZ12 (CuSn12) tin bearing bronze	11.0-13.0 wt% Sn, max 0.70% Pb, max 0.60% P, min 90 HB, min 300 MPa UTS (Table 1)	ground and polished block sample, measured Ra ~0.18 um	1	kowalski-2025-gbz12-block
+context	dry-unlubricated-contact	-	laboratory-air-temperature-and-humidity-unstated	block-on-ring-120n-0p5ms-20min-dry
+observation	gbz12-dry-replicates	EN-GJL-250 gray cast iron ring against GBZ12 (CuSn12) tin bearing bronze block, 0 mg lubricant, 120 N normal load, 0.5 m/s sliding speed, 1200 s (20 min) duration	Kowalski et al. (2025) Table 4 & Table 5 (PMC12299352), n=3 independent runs	Individual run kinetic friction coefficients in stabilized final phase: 0.173, 0.184, 0.201; exact mean = 0.186, sample standard deviation s = 0.014106735979665885 (df=2, confidence not-given). Ambient laboratory temperature and relative humidity are unstated by the source. Static friction, wear-rate law, bearing life, and transfer to other loads, speeds, or counterfaces (including C93200) are not inferred.
+scalar	cof-dry	gbz12-dry-replicates	kinetic-friction-coefficient	0.186	1	constant
+uncertainty	cof-dry	absolute	0.014106735979665885	1	not-given	-
+validity	cof-dry	normal_force	120	120	N
+validity	cof-dry	sliding_speed	0.5	0.5	m/s
+validity	cof-dry	test_duration	1200	1200	s
+validity	cof-dry	lubricant_mass	0	0	kg
+validity	cof-dry	source_ambient_temperature_known	0	0	1

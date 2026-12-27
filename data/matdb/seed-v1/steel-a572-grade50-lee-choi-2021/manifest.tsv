@@ -1,0 +1,17 @@
+frankensim.matdb-manifest.v3
+pack_id	steel-a572-grade50-lee-choi-2021
+redistribution	permitted	Selected numbers adapted from Table 5. Temperature axis converted to kelvins. CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+citation	Su-Hyeon Lee and Byong-Jeong Choi, Mechanical Properties of ASTM A572 Grades 50 and 60 Steels at High Temperatures, Applied Sciences 11 (2021) 11833, sections 2 and 3, Table 5 (Grade 50). https://doi.org/10.3390/app112411833
+license	CC-BY-4.0
+source	lee-choi	properties.tsv	material-tsv-v1
+property	elastic	young-modulus	dimensional
+property	proof	tensile-proof-stress-0p2-percent-offset	dimensional
+property	one	tensile-stress-at-1-percent-strain	dimensional
+property	two	tensile-stress-at-2-percent-strain	dimensional
+property	peak	tensile-strength	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	grade	source-astm-a572-grade	dimensional
+axis	plate	plate-thickness	dimensional
+axis	gauge	gauge-length	dimensional
+axis	steady	source-lee-choi-steady-tension	dimensional
+axis	rate	source-test-rate-known	dimensional

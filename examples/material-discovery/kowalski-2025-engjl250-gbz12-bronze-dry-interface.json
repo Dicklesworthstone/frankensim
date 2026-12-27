@@ -1,0 +1,56 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": {
+    "surface_a": {
+      "chemistry": "EN-GJL-250 gray cast iron",
+      "phase": "density 6.8-7.3 g/cm3, UTS ~250 MPa, YS ~140 MPa, hardness ~260 HB; heat lot unstated by source",
+      "process": "rotating ring counter-sample in block-on-ring friction rig; ring roughness unstated",
+      "revision": 1
+    },
+    "surface_b": {
+      "chemistry": "GBZ12 (CuSn12) tin bearing bronze",
+      "phase": "11.0-13.0 wt% Sn, max 0.70% Pb, max 0.60% P, min 90 HB, min 300 MPa UTS (Table 1)",
+      "process": "ground and polished block sample, measured Ra ~0.18 um",
+      "revision": 1
+    }
+  },
+  "properties": [
+    {
+      "name": "kinetic-friction-coefficient",
+      "unit": "1",
+      "kind": "dimensional"
+    }
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {
+        "name": "normal_force",
+        "value": "120 N",
+        "kind": "legacy"
+      },
+      {
+        "name": "sliding_speed",
+        "value": "0.5 m/s",
+        "kind": "legacy"
+      },
+      {
+        "name": "test_duration",
+        "value": "1200 s",
+        "kind": "legacy"
+      },
+      {
+        "name": "lubricant_mass",
+        "value": "0 kg",
+        "kind": "legacy"
+      },
+      {
+        "name": "source_ambient_temperature_known",
+        "value": "0",
+        "kind": "legacy"
+      }
+    ]
+  }
+}

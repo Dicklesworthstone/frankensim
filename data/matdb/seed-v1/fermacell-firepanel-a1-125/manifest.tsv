@@ -1,0 +1,13 @@
+frankensim.matdb-manifest.v10
+pack_id	fermacell-firepanel-a1-125
+material	fermacell-firepanel-a1-125	solid	gypsum fibre board, nominal 12.5 mm
+redistribution	permitted	Only isolated numerical facts with attribution and our own descriptions. No source text, chart or layout.
+citation	James Hardie Europe GmbH, fermacell Firepanel A1, European technical specifications, https://www.fermacell.com/eu-en/products/wall-solutions/firepanel-a1-fire-protection-board (accessed 2026-12-25). Thickness, bulk density and approximate mass per unit area.
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	panel	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	areal	nominal-areal-mass	dimensional
+axis	nominal_thickness	nominal-thickness	dimensional
+axis	source_firepanel_a1	source-firepanel-a1	dimensional
+axis	source_temperature_known	source-temperature-known	dimensional
+axis	source_moisture_state_known	source-moisture-state-known	dimensional

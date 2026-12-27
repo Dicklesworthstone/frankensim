@@ -1,0 +1,20 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "mean-axial-expansion-coefficient", "unit": "K^-1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "kind": "absolute-temperature", "value": "673.15K"},
+      {"name": "reference-temperature", "kind": "absolute-temperature", "value": "298.15K"},
+      {"name": "source-bar-diameter", "kind": "dimensional", "value": "0.012m"},
+      {"name": "source-cold-drawn", "kind": "dimensional", "value": "1"},
+      {"name": "source-heating-rate", "kind": "dimensional", "value": "0.16666666666666666K/s"},
+      {"name": "source-axial-force", "kind": "dimensional", "value": "0N"}
+    ]
+  }
+}

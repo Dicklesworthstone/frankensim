@@ -1,0 +1,27 @@
+frankensim.matdb-manifest.v3
+pack_id	stora-enso-clt-100-l3s-bsl02-2026
+redistribution	permitted	Selected numerical facts with attribution and original strip calculations only. No tables, text, logos or illustrations redistributed.
+citation	Stora Enso CLT. BSL02EUCLT, 20 May 2026, pp. 1 and 2, section 7 item 1, https://www.storaenso.com/-/media/documents/download-center/certificates/wood-products-approvals-and-certificates/dop/bsl/dop_clt/dop-clt-bsl-en.pdf . Technical brochure (2017), pp. 4 and 7, https://www.storaenso.com/-/media/documents/download-center/documents/product-brochures/wood-products/clt-by-stora-enso-technical-brochure-en.pdf . Mass from EPD S-P-09949 (2023), pp. 3, 5 and 9, https://www.massivholzsystem.at/wp-content/uploads/2025/11/Stora-Enso-EPD-CLT-May-2024.pdf
+license	Attributed-Numerical-Facts-Only-No-Document-License
+source	clt	properties.tsv	material-tsv-v1
+property	E0	lamella-normal-action-e0	dimensional
+property	E90	lamella-normal-action-e90	dimensional
+property	G	lamella-normal-action-shear-modulus	dimensional
+property	R	lamella-rolling-shear-modulus	dimensional
+property	k	thermal-conductivity	thermal-conductivity
+property	cp	specific-heat-capacity	dimensional
+property	low	vapour-resistance-factor-min	dimensional
+property	high	vapour-resistance-factor-max	dimensional
+property	rho	density	dimensional
+property	bend	young-modulus	dimensional
+axis	product	source-bsl02-spruce-c24	dimensional
+axis	pur	adhesive-pur-type1	dimensional
+axis	rex	cross-layers-rex	dimensional
+axis	depth	nominal-thickness	dimensional
+axis	count	ply-count	dimensional
+axis	face	face-ply-thickness	dimensional
+axis	cross	cross-ply-thickness	dimensional
+axis	mc	reference-moisture-percent	dimensional
+axis	bond	perfect-bond-strip	dimensional
+axis	angle	strip-angle-deg-from-face-grain	dimensional
+axis	epd	mass-from-epd-unit	dimensional

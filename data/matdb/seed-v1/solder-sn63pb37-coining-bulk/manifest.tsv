@@ -1,0 +1,16 @@
+frankensim.matdb-manifest.v3
+pack_id	solder-sn63pb37-coining-bulk
+redistribution	permitted	Selected numerical facts and original notes only. No source document, prose or table layout.
+citation	Coining, AMETEK, 63 Tin-37 Lead data sheet, p. 1, physical properties of bulk solder. https://www.ametekinterconnect.com/-/media/ametek-ecp/v2/files/cw_datasheets_sds_cfsi/datasheets/sn63pb37%20data%20sheet.pdf?la=en
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	coining	properties.tsv	material-tsv-v1
+property	solidus	solidus-temperature	absolute-temperature
+property	liquidus	liquidus-temperature	absolute-temperature
+property	rho	density	dimensional
+property	cp	specific-heat-capacity	dimensional
+property	k	thermal-conductivity	thermal-conductivity
+axis	reference	engineering-reference-model	dimensional
+axis	matched	source-specimens-matched	dimensional
+axis	temp	source-test-temperature-known	dimensional
+axis	method	source-test-method-known	dimensional
+axis	alloy	source-alloy-sn63pb37	dimensional

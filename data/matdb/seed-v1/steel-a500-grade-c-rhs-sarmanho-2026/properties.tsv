@@ -1,0 +1,91 @@
+frankensim.matdb-source.v1
+observation	rhs	ASTM A500 Grade C hot-rolled steel cold formed into rectangular hollow columns at two nominal sizes. Seven coupons from 200 by 150 by 6.4 mm profiles and five from 250 by 150 by 6.4 mm profiles.	Sarmanho et al., section 3.1 and Table 2. Coupon geometry per ABNT NBR ISO 6892 (2002). Servo-hydraulic tensile tests at UFOP.	Mean coupon strengths. P1 and P2 share one size. Coupon position, residual stress field, test rate, temperature and scatter are unresolved. No interpolation across sizes or joint capacity inference.
+observation	model	The same section groups in the paper's analysis	Section 3.1 adopts 200 GPa. The tests did not measure elastic modulus.	The combined profile explicitly requires elastic-modulus-assumed=1. Only the strengths and sample counts are experimental. No Poisson ratio, mass or transport assumption.
+scalar	fy-200	rhs	fy	468	MPa	constant
+uncertainty	fy-200	unstated	-	-	-	-
+validity	fy-200	width	0.2	0.2	m
+validity	fy-200	height	0.15	0.15	m
+validity	fy-200	wall	0.0064	0.0064	m
+validity	fy-200	steel	1	1	1
+validity	fy-200	cold	1	1	1
+validity	fy-200	study	1	1	1
+validity	fy-200	adopted	1	1	1
+validity	fy-200	known	0	0	1
+validity	fy-200	rate	0	0	1
+scalar	fu-200	rhs	fu	620.7	MPa	constant
+uncertainty	fu-200	unstated	-	-	-	-
+validity	fu-200	width	0.2	0.2	m
+validity	fu-200	height	0.15	0.15	m
+validity	fu-200	wall	0.0064	0.0064	m
+validity	fu-200	steel	1	1	1
+validity	fu-200	cold	1	1	1
+validity	fu-200	study	1	1	1
+validity	fu-200	adopted	1	1	1
+validity	fu-200	known	0	0	1
+validity	fu-200	rate	0	0	1
+scalar	n-200	rhs	n	7	1	constant
+uncertainty	n-200	unstated	-	-	-	-
+validity	n-200	width	0.2	0.2	m
+validity	n-200	height	0.15	0.15	m
+validity	n-200	wall	0.0064	0.0064	m
+validity	n-200	steel	1	1	1
+validity	n-200	cold	1	1	1
+validity	n-200	study	1	1	1
+validity	n-200	adopted	1	1	1
+validity	n-200	known	0	0	1
+validity	n-200	rate	0	0	1
+scalar	e-200	rhs,model	e	200	GPa	constant
+uncertainty	e-200	unstated	-	-	-	-
+validity	e-200	width	0.2	0.2	m
+validity	e-200	height	0.15	0.15	m
+validity	e-200	wall	0.0064	0.0064	m
+validity	e-200	steel	1	1	1
+validity	e-200	cold	1	1	1
+validity	e-200	study	1	1	1
+validity	e-200	adopted	1	1	1
+validity	e-200	known	0	0	1
+validity	e-200	rate	0	0	1
+scalar	fy-250	rhs	fy	444.8	MPa	constant
+uncertainty	fy-250	unstated	-	-	-	-
+validity	fy-250	width	0.25	0.25	m
+validity	fy-250	height	0.15	0.15	m
+validity	fy-250	wall	0.0064	0.0064	m
+validity	fy-250	steel	1	1	1
+validity	fy-250	cold	1	1	1
+validity	fy-250	study	1	1	1
+validity	fy-250	adopted	1	1	1
+validity	fy-250	known	0	0	1
+validity	fy-250	rate	0	0	1
+scalar	fu-250	rhs	fu	596.5	MPa	constant
+uncertainty	fu-250	unstated	-	-	-	-
+validity	fu-250	width	0.25	0.25	m
+validity	fu-250	height	0.15	0.15	m
+validity	fu-250	wall	0.0064	0.0064	m
+validity	fu-250	steel	1	1	1
+validity	fu-250	cold	1	1	1
+validity	fu-250	study	1	1	1
+validity	fu-250	adopted	1	1	1
+validity	fu-250	known	0	0	1
+validity	fu-250	rate	0	0	1
+scalar	n-250	rhs	n	5	1	constant
+uncertainty	n-250	unstated	-	-	-	-
+validity	n-250	width	0.25	0.25	m
+validity	n-250	height	0.15	0.15	m
+validity	n-250	wall	0.0064	0.0064	m
+validity	n-250	steel	1	1	1
+validity	n-250	cold	1	1	1
+validity	n-250	study	1	1	1
+validity	n-250	adopted	1	1	1
+validity	n-250	known	0	0	1
+validity	n-250	rate	0	0	1
+scalar	e-250	rhs,model	e	200	GPa	constant
+uncertainty	e-250	unstated	-	-	-	-
+validity	e-250	width	0.25	0.25	m
+validity	e-250	height	0.15	0.15	m
+validity	e-250	wall	0.0064	0.0064	m
+validity	e-250	steel	1	1	1
+validity	e-250	cold	1	1	1
+validity	e-250	study	1	1	1
+validity	e-250	adopted	1	1	1
+validity	e-250	known	0	0	1
+validity	e-250	rate	0	0	1

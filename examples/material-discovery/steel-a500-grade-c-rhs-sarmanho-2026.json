@@ -1,0 +1,26 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "tensile-yield-strength-mean", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-strength-mean", "unit": "Pa", "kind": "dimensional"},
+    {"name": "source-test-count", "unit": "1", "kind": "dimensional"},
+    {"name": "young-modulus", "unit": "Pa", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "rhs-face-width", "value": "0.2m", "kind": "dimensional"},
+      {"name": "rhs-section-height", "value": "0.15m", "kind": "dimensional"},
+      {"name": "wall-thickness", "value": "0.0064m", "kind": "dimensional"},
+      {"name": "source-a500-grade-c", "value": "1", "kind": "dimensional"},
+      {"name": "source-cold-formed", "value": "1", "kind": "dimensional"},
+      {"name": "source-sarmanho-rhs", "value": "1", "kind": "dimensional"},
+      {"name": "elastic-modulus-assumed", "value": "1", "kind": "dimensional"},
+      {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-rate-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

@@ -477,11 +477,13 @@ fn source_value(
     if !property
         .requirement()
         .matches_key(&PropertyKey::with_quantity(name, quantity))
-        || !property.is_static_at_fixed_external_conditions()
+        // A fixed finish or treatment selector can qualify the whole table.
+        // No such flag may be a value axis or vary over an interval.
+        || !property.fixed_external_support(None, false, true)
     {
         return Err(MaterialStatePointError::InvalidRequirement {
             property: name.to_owned(),
-            reason: "finite-band optics require canonical scalar quantities at fixed external conditions",
+            reason: "finite-band optics require canonical scalars at fixed conditions or held applicability flags",
         });
     }
     let value = property.value_si();

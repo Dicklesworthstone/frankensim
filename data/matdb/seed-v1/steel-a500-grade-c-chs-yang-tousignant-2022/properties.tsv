@@ -1,0 +1,65 @@
+frankensim.matdb-source.v1
+observation	coupons	Cold-formed ASTM A500 Grade C circular hollow sections, Atlas Tube, T324-127-1F only	Mean of three ASTM A370 curved tensile coupons per member, 90, 180 and 270 degrees from the seam. Yield uses 0.2 percent offset.	Section-specific tensile response. Strain rate, test temperature, pressure and scatter not stated. No correction for forming or residual stress. No inference for a weld, joint, flat strip or another member.
+observation	branch	Branch tube, measured 127.6 mm outside diameter and 8.9 mm wall	Selected mean elastic modulus and proof stress from Yang and Tousignant, section 3.1.	The selection uses this specimen ID even where other tubes share its dimensions.
+observation	chord	Chord tube, measured 325.0 mm outside diameter and 9.3 mm wall	Selected mean elastic modulus and proof stress from Yang and Tousignant, section 3.1.	Elastic stiffness for an ideal section. No ultimate resistance or design allowable.
+observation	reference	Atlas Tube 2025 HSS environmental product declaration, average electric arc furnace supply for Kansas City MO	The declared-unit density is an engineering mass reference for both sections.	Different source and date. Not a coupon measurement or a claim of shared steel heat, plant, coating or treatment. Requires unmatched specimens.
+scalar	modulus-branch	coupons,branch	modulus	196	GPa	constant
+uncertainty	modulus-branch	unstated	-	-	-	-
+validity	modulus-branch	diam	0.1276	0.1276	m
+validity	modulus-branch	wall	0.0089	0.0089	m
+validity	modulus-branch	grade	1	1	1
+validity	modulus-branch	cold	1	1	1
+validity	modulus-branch	group	1	1	1
+validity	modulus-branch	matched	0	0	1
+validity	modulus-branch	known	0	0	1
+validity	modulus-branch	rate	0	0	1
+scalar	proof-branch	coupons,branch	proof	382	MPa	constant
+uncertainty	proof-branch	unstated	-	-	-	-
+validity	proof-branch	diam	0.1276	0.1276	m
+validity	proof-branch	wall	0.0089	0.0089	m
+validity	proof-branch	grade	1	1	1
+validity	proof-branch	cold	1	1	1
+validity	proof-branch	group	1	1	1
+validity	proof-branch	matched	0	0	1
+validity	proof-branch	known	0	0	1
+validity	proof-branch	rate	0	0	1
+scalar	mass-branch	reference	mass	7850	kg/m3	constant
+uncertainty	mass-branch	unstated	-	-	-	-
+validity	mass-branch	diam	0.1276	0.1276	m
+validity	mass-branch	wall	0.0089	0.0089	m
+validity	mass-branch	grade	1	1	1
+validity	mass-branch	cold	1	1	1
+validity	mass-branch	group	1	1	1
+validity	mass-branch	matched	0	0	1
+validity	mass-branch	known	0	0	1
+validity	mass-branch	rate	0	0	1
+scalar	modulus-chord	coupons,chord	modulus	170	GPa	constant
+uncertainty	modulus-chord	unstated	-	-	-	-
+validity	modulus-chord	diam	0.325	0.325	m
+validity	modulus-chord	wall	0.0093	0.0093	m
+validity	modulus-chord	grade	1	1	1
+validity	modulus-chord	cold	1	1	1
+validity	modulus-chord	group	1	1	1
+validity	modulus-chord	matched	0	0	1
+validity	modulus-chord	known	0	0	1
+validity	modulus-chord	rate	0	0	1
+scalar	proof-chord	coupons,chord	proof	417	MPa	constant
+uncertainty	proof-chord	unstated	-	-	-	-
+validity	proof-chord	diam	0.325	0.325	m
+validity	proof-chord	wall	0.0093	0.0093	m
+validity	proof-chord	grade	1	1	1
+validity	proof-chord	cold	1	1	1
+validity	proof-chord	group	1	1	1
+validity	proof-chord	matched	0	0	1
+validity	proof-chord	known	0	0	1
+validity	proof-chord	rate	0	0	1
+scalar	mass-chord	reference	mass	7850	kg/m3	constant
+uncertainty	mass-chord	unstated	-	-	-	-
+validity	mass-chord	diam	0.325	0.325	m
+validity	mass-chord	wall	0.0093	0.0093	m
+validity	mass-chord	grade	1	1	1
+validity	mass-chord	cold	1	1	1
+validity	mass-chord	group	1	1	1
+validity	mass-chord	matched	0	0	1
+validity	mass-chord	known	0	0	1
+validity	mass-chord	rate	0	0	1

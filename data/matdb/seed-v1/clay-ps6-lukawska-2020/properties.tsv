@@ -1,0 +1,87 @@
+frankensim.matdb-source.v1
+observation	sample	Clay PS-6	Reported size percentages in the printed columns >2, 2–0.5, 0.05–0.002 and <0.002 mm are 1.65, 18.43, 33.56 and 46.36. The headings omit 0.5–0.05 mm. Do not redistribute the fractions.	No measured degree of saturation. The dry water content is an upper limit. No reported effective stress, consolidation history, porosity or test temperature for these rows. No stress response, strength, heat capacity, moisture transport or interpolation across states.
+observation	method	Table 2 effective thermal conductivity and bulk density	KD2 Pro transient needle. Arithmetic mean of three readings per condition in W/(m K). Bulk density in g/cm3 multiplied by 1000.	Repeats record instrument scatter, not variation between populations. No confidence interval or temperature law.
+observation	dry	PS-6 Very stiff, molded dry, water content below 2%	Conductivity readings 0.744, 0.749, 0.746 W/(m K). Bulk density 1.71 g/cm3.	Applies only to the reported specimen and preparation.
+observation	natural	PS-6 Stiff, molded at natural water content 22.86%	Conductivity readings 1.861, 1.875, 1.880 W/(m K). Bulk density 2.10 g/cm3.	Applies only to the reported specimen and preparation.
+observation	soft	PS-6 Soft, remolded with distilled water to 37.98%	Conductivity readings 1.359, 1.367, 1.382 W/(m K). Bulk density 1.90 g/cm3.	Applies only to the reported specimen and preparation.
+observation	very-soft	PS-6 Very soft, remolded with distilled water to 51.21%	Conductivity readings 1.061, 1.089, 1.061 W/(m K). Bulk density 1.72 g/cm3.	Applies only to the reported specimen and preparation.
+scalar	conductivity-dry	sample,method,dry	conductivity	0.746333333333	W/m/K	constant
+uncertainty	conductivity-dry	unstated	-	-	-	-
+validity	conductivity-dry	source_water_percent_or_limit	2	2	1
+validity	conductivity-dry	water_upper_bound_exclusive	1	1	1
+validity	conductivity-dry	remolded_water_added	0	0	1
+validity	conductivity-dry	saturation_known	0	0	1
+validity	conductivity-dry	effective_stress_known	0	0	1
+validity	conductivity-dry	consolidation_history_known	0	0	1
+validity	conductivity-dry	porosity_known	0	0	1
+validity	conductivity-dry	test_temperature_known	0	0	1
+scalar	density-dry	sample,method,dry	density	1710	kg/m3	constant
+uncertainty	density-dry	unstated	-	-	-	-
+validity	density-dry	source_water_percent_or_limit	2	2	1
+validity	density-dry	water_upper_bound_exclusive	1	1	1
+validity	density-dry	remolded_water_added	0	0	1
+validity	density-dry	saturation_known	0	0	1
+validity	density-dry	effective_stress_known	0	0	1
+validity	density-dry	consolidation_history_known	0	0	1
+validity	density-dry	porosity_known	0	0	1
+validity	density-dry	test_temperature_known	0	0	1
+scalar	conductivity-natural	sample,method,natural	conductivity	1.872	W/m/K	constant
+uncertainty	conductivity-natural	unstated	-	-	-	-
+validity	conductivity-natural	source_water_percent_or_limit	22.86	22.86	1
+validity	conductivity-natural	water_upper_bound_exclusive	0	0	1
+validity	conductivity-natural	remolded_water_added	0	0	1
+validity	conductivity-natural	saturation_known	0	0	1
+validity	conductivity-natural	effective_stress_known	0	0	1
+validity	conductivity-natural	consolidation_history_known	0	0	1
+validity	conductivity-natural	porosity_known	0	0	1
+validity	conductivity-natural	test_temperature_known	0	0	1
+scalar	density-natural	sample,method,natural	density	2100	kg/m3	constant
+uncertainty	density-natural	unstated	-	-	-	-
+validity	density-natural	source_water_percent_or_limit	22.86	22.86	1
+validity	density-natural	water_upper_bound_exclusive	0	0	1
+validity	density-natural	remolded_water_added	0	0	1
+validity	density-natural	saturation_known	0	0	1
+validity	density-natural	effective_stress_known	0	0	1
+validity	density-natural	consolidation_history_known	0	0	1
+validity	density-natural	porosity_known	0	0	1
+validity	density-natural	test_temperature_known	0	0	1
+scalar	conductivity-soft	sample,method,soft	conductivity	1.369333333333	W/m/K	constant
+uncertainty	conductivity-soft	unstated	-	-	-	-
+validity	conductivity-soft	source_water_percent_or_limit	37.98	37.98	1
+validity	conductivity-soft	water_upper_bound_exclusive	0	0	1
+validity	conductivity-soft	remolded_water_added	1	1	1
+validity	conductivity-soft	saturation_known	0	0	1
+validity	conductivity-soft	effective_stress_known	0	0	1
+validity	conductivity-soft	consolidation_history_known	0	0	1
+validity	conductivity-soft	porosity_known	0	0	1
+validity	conductivity-soft	test_temperature_known	0	0	1
+scalar	density-soft	sample,method,soft	density	1900	kg/m3	constant
+uncertainty	density-soft	unstated	-	-	-	-
+validity	density-soft	source_water_percent_or_limit	37.98	37.98	1
+validity	density-soft	water_upper_bound_exclusive	0	0	1
+validity	density-soft	remolded_water_added	1	1	1
+validity	density-soft	saturation_known	0	0	1
+validity	density-soft	effective_stress_known	0	0	1
+validity	density-soft	consolidation_history_known	0	0	1
+validity	density-soft	porosity_known	0	0	1
+validity	density-soft	test_temperature_known	0	0	1
+scalar	conductivity-very-soft	sample,method,very-soft	conductivity	1.070333333333	W/m/K	constant
+uncertainty	conductivity-very-soft	unstated	-	-	-	-
+validity	conductivity-very-soft	source_water_percent_or_limit	51.21	51.21	1
+validity	conductivity-very-soft	water_upper_bound_exclusive	0	0	1
+validity	conductivity-very-soft	remolded_water_added	1	1	1
+validity	conductivity-very-soft	saturation_known	0	0	1
+validity	conductivity-very-soft	effective_stress_known	0	0	1
+validity	conductivity-very-soft	consolidation_history_known	0	0	1
+validity	conductivity-very-soft	porosity_known	0	0	1
+validity	conductivity-very-soft	test_temperature_known	0	0	1
+scalar	density-very-soft	sample,method,very-soft	density	1720	kg/m3	constant
+uncertainty	density-very-soft	unstated	-	-	-	-
+validity	density-very-soft	source_water_percent_or_limit	51.21	51.21	1
+validity	density-very-soft	water_upper_bound_exclusive	0	0	1
+validity	density-very-soft	remolded_water_added	1	1	1
+validity	density-very-soft	saturation_known	0	0	1
+validity	density-very-soft	effective_stress_known	0	0	1
+validity	density-very-soft	consolidation_history_known	0	0	1
+validity	density-very-soft	porosity_known	0	0	1
+validity	density-very-soft	test_temperature_known	0	0	1

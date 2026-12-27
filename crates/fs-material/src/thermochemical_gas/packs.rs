@@ -20,7 +20,7 @@ use crate::state_point::MaterialPropertySelection;
 pub struct SpeciesPackRef<'a> {
     /// Molar mass and explicit standard-state convention.
     pub species: &'a NormalizedSpeciesPack,
-    /// NASA-9 regions whose canonical pack id must equal that species id.
+    /// NASA-9 regions whose pack id names exactly this species.
     pub nasa9: Option<&'a NormalizedModelPack>,
     /// Pure-species transport and its explicit claim-selection policy.
     pub transport: Option<(&'a NormalizedMaterialCardPack, MaterialPropertySelection)>,
@@ -46,7 +46,7 @@ pub fn standard_state_from_packs(
     nasa9: &NormalizedModelPack,
 ) -> Result<Nasa9StandardStateModelV1, MaterialError> {
     let association = species.association();
-    if nasa9.pack_id() != association.species().as_str() {
+    if !NormalizedModelPack::nasa9_id_matches(nasa9.pack_id(), association.species()) {
         return Err(invalid(
             "NASA-9 pack id differs from the explicit species association",
         ));

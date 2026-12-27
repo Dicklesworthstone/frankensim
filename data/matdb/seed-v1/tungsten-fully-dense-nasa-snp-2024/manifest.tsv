@@ -1,0 +1,15 @@
+frankensim.matdb-manifest.v3
+pack_id	tungsten-fully-dense-nasa-snp-2024
+redistribution	permitted	NASA NTRS 20240004217 lists public use permitted. Selected numerical values and local slope derived here, with attribution.
+citation	NASA, SNP-HDBK-0008, Space Nuclear Propulsion Material Property Handbook, revision 3.1 (2024), section 3.2.1, pp. 139, 143, 156. https://ntrs.nasa.gov/citations/20240004217
+license	NASA-Public-Use-Permitted
+source	snp-w	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	mean_linear_thermal_expansion_coefficient	mean-linear-thermal-expansion-coefficient	dimensional
+property	linear_thermal_expansion_coefficient	linear-thermal-expansion-coefficient	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	fraction	source-theoretical-density-fraction	dimensional

@@ -1,0 +1,23 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"},
+    {"name": "linear-thermal-expansion-coefficient", "unit": "K^-1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "cure-relative-humidity", "value": "0.5", "kind": "dimensional"},
+      {"name": "source-grade-momentive-rtv167", "value": "1", "kind": "dimensional"},
+      {"name": "one-component", "value": "1", "kind": "dimensional"},
+      {"name": "cure-time", "value": "604800s", "kind": "dimensional"},
+      {"name": "cure-temperature", "value": "298.15K", "kind": "absolute-temperature"},
+      {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"},
+      {"name": "routine-thermal-test", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-direction-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

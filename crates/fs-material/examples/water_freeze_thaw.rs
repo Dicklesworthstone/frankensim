@@ -1,6 +1,8 @@
 //! Freeze and thaw water with the existing enthalpy timeline and original IAPWS sources.
 //!
 //! Run: `cargo run -p fs-material --example water_freeze_thaw`.
+//! Append `-- --steam-heat-j 75000` to heat the thawed sample and remove
+//! the same heat again on the IF97 liquid/steam chart at unchanged pressure.
 //! An assumed internally equilibrated 50 g sample exchanges heat with a cold
 //! reservoir for 300 s, then a warm reservoir. Conductance and reference contact
 //! area are explicit illustrative inputs. The external pressure load permits
@@ -15,6 +17,7 @@ use fs_material::phase::water::freezing::thermal::{
 use fs_material::phase::water::freezing::{
     FreezingWater, FreezingWaterControls, FreezingWaterState,
 };
+use fs_material::phase::water::{IsobaricWater, WaterChartControls};
 use fs_qty::{Pressure, Temperature};
 use fs_thermal::enthalpy::{
     Boundary, CellGeometry, CellId, DepositedCell, DepositionBudget, DepositionSimulation, Event,
@@ -58,6 +61,18 @@ fn phase(state: FreezingWaterState) -> &'static str {
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let args = std::env::args().skip(1).collect::<Vec<_>>();
+    let steam_heat = match args.as_slice() {
+        [] => None,
+        [flag, value] if flag == "--steam-heat-j" => {
+            let heat = value.parse::<f64>()?;
+            if !heat.is_finite() || heat <= 0.0 {
+                return Err("steam heat must be finite and positive in joules".into());
+            }
+            Some(heat)
+        }
+        _ => return Err("usage: water_freeze_thaw [--steam-heat-j J]".into()),
+    };
     let chart = FreezingWater::new(
         Pressure::new(PRESSURE_PA),
         FreezingWaterControls {
@@ -239,6 +254,56 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "# Final liquid approaches its warm reservoir in finite time; this is not an exact closed thermodynamic cycle."
+    );
+    if let Some(heat_j) = steam_heat {
+        steam_excursion(final_state, heat_j)?;
+    }
+    Ok(())
+}
+
+fn steam_excursion(
+    thawed: FreezingWaterState,
+    heat_j: f64,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let liquid = thawed.liquid_source().ok_or("incomplete thaw")?;
+    let boiler = IsobaricWater::new(
+        liquid.pressure(),
+        WaterChartControls {
+            minimum_temperature_k: 273.16,
+            maximum_temperature_k: 473.15,
+            enthalpy_tolerance_j_kg: 1e-7,
+            maximum_iterations: 96,
+            maximum_entropy_seam_j_kg_k: 0.1,
+            heat_capacity: If97HeatCapacityBoundSolve {
+                maximum_intervals: 8191,
+            },
+        },
+        || false,
+    )?;
+    let start = boiler.state_from_liquid(liquid, || false)?;
+    let hot = boiler.advance_heat(start, MASS_KG, heat_j, ENERGY_TOLERANCE_J, || false)?;
+    let cold = boiler.advance_heat(hot.state, MASS_KG, -heat_j, ENERGY_TOLERANCE_J, || false)?;
+    let returned = thawed.law().state_from_liquid(
+        cold.state
+            .liquid_source()
+            .ok_or("incomplete condensation")?,
+        || false,
+    )?;
+    let residual = MASS_KG * (returned.specific_enthalpy_j_kg() - thawed.specific_enthalpy_j_kg());
+    if residual.abs() > ENERGY_TOLERANCE_J {
+        return Err("heating and cooling exceeded the round-trip energy budget".into());
+    }
+    println!(
+        "# added_heat_J={heat_j} temperature_K={:.8} liquid_kg={:.9} vapor_kg={:.9} delta_u_J={:.9} pressure_work_J={:.9}",
+        hot.state.temperature_k(),
+        hot.phase_masses_kg[0],
+        hot.phase_masses_kg[1],
+        hot.internal_energy_change_j,
+        hot.boundary_work_j,
+    );
+    println!(
+        "# removed_heat_J={heat_j} returned_liquid_K={:.9} round_trip_residual_J={residual:.9e}",
+        returned.temperature_k(),
     );
     Ok(())
 }

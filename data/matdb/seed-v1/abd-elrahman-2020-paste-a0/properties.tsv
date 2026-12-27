@@ -1,0 +1,12 @@
+frankensim.matdb-source.v1
+observation	mix	A0 reference paste, Table 2	Water-cured CEM I 42.5 N and EFA-Füller HP fly ash	600 g cement and 1800 g fly ash at water/binder mass ratio 0.5. No air entraining agent, aluminum powder, microspheres or aggregate. Cast in 40 by 40 by 160 mm molds, covered at 21 +/- 1 C and 99 percent RH for 24 h, then demolded and cured under water at 20 +/- 1 C. The 28-day water-accessible porosity of about 38 vol% and the 14.5 vol% image pore fraction use different methods.
+observation	test	A0 dry reference, section 4.1.5	Hot Disk transient plane source, ISO 22007-2	Polished pairs oven dried to constant mass at 105 +/- 5 C. Three locations per sample. The paper reports the mean as approximately 0.347 W/(m K). The precise conductivity test age, temperature, pressure, direction and uncertainty are unspecified. The age of a porosity test does not set the age for conductivity.
+scalar	reference	mix,test	thermal_conductivity	0.347	W/m/K	constant
+uncertainty	reference	unstated	-	-	-	-
+validity	reference	mix	1	1	1
+validity	reference	fly_ash	0.75	0.75	1
+validity	reference	water	0.5	0.5	1
+validity	reference	cure	293.15	293.15	K
+validity	reference	age_known	0	0	1
+validity	reference	dried	1	1	1
+validity	reference	temperature_known	0	0	1

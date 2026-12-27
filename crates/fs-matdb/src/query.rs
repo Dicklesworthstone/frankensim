@@ -501,6 +501,8 @@ pub struct PropertySample {
     pub quantity: QuantitySpec,
     /// The stated uncertainty model it inherits from its claim.
     pub uncertainty: UncertaintyModel,
+    /// Variation in delivered pieces, separate from uncertainty of the source.
+    pub product_variation: crate::ProductVariation,
 }
 
 /// The receipt every answer carries: what was asked, what was
@@ -1914,7 +1916,7 @@ impl ClaimSet {
             source_hashes,
         };
 
-        material_answer(claim, value, receipt)
+        material_answer(claim, self.product_variation(*selected_id), value, receipt)
     }
 }
 
@@ -1972,6 +1974,7 @@ fn require_query_context(
 
 fn material_answer(
     claim: &PropertyClaim,
+    product_variation: crate::ProductVariation,
     value: f64,
     receipt: PropertyUsageReceipt,
 ) -> Result<MaterialAnswer, MatDbError> {
@@ -1998,6 +2001,7 @@ fn material_answer(
             dims: claim.value.dims(),
             quantity: claim.key.quantity(),
             uncertainty: claim.uncertainty.clone(),
+            product_variation,
         },
         qoi: value,
         numerical,

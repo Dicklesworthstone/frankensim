@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-tin-lined-copper
+redistribution	permitted	Published emissivity, surface properties, and ITS-90 pure tin melting ceiling (231.93 C / 505.08 K) for hand-wiped tin-lined copper cookware; attribution retained
+citation	Hand-wiped pure tin-lined copper cookware IR emissivity, semi-nonstick release, and ITS-90 pure tin melting ceiling (505.08 K = 231.93 C) [provenance:measured/empirical]: Preston-Thomas (1990) Metrologia 27:3-10 (ITS-90 tin freezing point 505.078 K); Incropera & DeWitt Table A.11 (bright commercial tin eps ~ 0.05-0.07); Lienhard & Lienhard A Heat Transfer Textbook
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

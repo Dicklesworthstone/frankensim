@@ -1,0 +1,23 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "materials",
+  "properties": [
+    {"name": "edgewise-static-bending-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "flatwise-vibration-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "longitudinal-stress-wave-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "group-mean-thickness", "unit": "m", "kind": "dimensional"},
+    {"name": "group-mean-width", "unit": "m", "kind": "dimensional"},
+    {"name": "oven-dry-specific-gravity", "unit": "1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-southern-pine-msr-mix", "value": "1", "kind": "dimensional"},
+      {"name": "clear-specimen", "value": "0", "kind": "dimensional"},
+      {"name": "conditioning-rh-percent", "value": "65", "kind": "dimensional"},
+      {"name": "moisture-percent-dry-basis", "value": "10.9", "kind": "dimensional"}
+    ]
+  }
+}

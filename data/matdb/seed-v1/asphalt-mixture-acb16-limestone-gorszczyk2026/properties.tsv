@@ -1,0 +1,120 @@
+frankensim.matdb-source.v1
+observation	acb16-central	Dense-graded AC_B 16 mm limestone asphalt concrete binding course (50/70 pen bitumen 4.81 wt%, crushed limestone aggregate and filler, Marshall 2x50 blows at 145 +/- 5 C, bulk density 2397 kg/m^3 EN 12697-6, max density 2498 kg/m^3 EN 12697-5, VV=4.0%, VMA=15.5%, VFB=73.9% EN 12697-8). Conditioned 72 h at 21 +/- 1 C and 37 +/- 5% RH; capacitive specimen moisture content 1.4 +/- 0.2%.	Górszczyk and Malicki (2026) Tables 1-3: ISOMET 2114 MTPS surface probe IPS 1105 (Delta T=9.9 C), central slab location Point 0 (T_mean=27.4 C = 300.55 K): lambda=2.001 +/- 0.004 W/(m K), cv=1.801 +/- 0.003 MJ/(m^3 K), a=1.110e-6 +/- 0.003e-6 m^2/s (SEM). Specific heat cp=cv/rho=751.356 J/(kg K) derived from Table 3 cv and Table 2 rho (within Table 4 reported 691-807 J/(kg K)).	Central-zone bulk thermal state (slab-zone-central=1), valid across the measured laboratory band 299.45..300.75 K (26.3..27.6 C) with Point 0 SEM retained without inventing a confidence interval. Viscoelastic mechanical moduli were not measured on this mixture.
+observation	acb16-edge	The same AC_B 16 mm limestone slab measured at corner edge-zone Point 9+ (T_mean=27.2 C = 300.35 K).	Górszczyk and Malicki (2026) Table 3 Point 9+: lambda=1.661 +/- 0.002 W/(m K), cv=1.670 +/- 0.001 MJ/(m^3 K), a=0.995e-6 +/- 0.001e-6 m^2/s (SEM).	Edge-zone state (slab-zone-central=0) retained separately to prevent the paper's 17% edge-zone lateral-heat-loss bias from contaminating central bulk pavement properties.
+scalar	k-central-pt0	acb16-central	thermal_conductivity	2.001	W/m/K	constant
+uncertainty	k-central-pt0	absolute	0.004	W/m/K	not-given	-
+validity	k-central-pt0	mixture_acb16_limestone	1	1	1
+validity	k-central-pt0	pavement_mixture_with_aggregate	1	1	1
+validity	k-central-pt0	nmas	0.016	0.016	m
+validity	k-central-pt0	binder_content_mass_fraction	0.0481	0.0481	1
+validity	k-central-pt0	air_void_fraction	0.040	0.040	1
+validity	k-central-pt0	vma_fraction	0.155	0.155	1
+validity	k-central-pt0	vfb_fraction	0.739	0.739	1
+validity	k-central-pt0	compaction_marshall_2x50	1	1	1
+validity	k-central-pt0	moisture_content	0.014	0.014	1
+validity	k-central-pt0	slab_zone_central	1	1	1
+validity	k-central-pt0	temperature	299.45	300.75	K
+scalar	cv-central-pt0	acb16-central	volumetric_capacity	1801000	J/m^3/K	constant
+uncertainty	cv-central-pt0	absolute	3000	J/m^3/K	not-given	-
+validity	cv-central-pt0	mixture_acb16_limestone	1	1	1
+validity	cv-central-pt0	pavement_mixture_with_aggregate	1	1	1
+validity	cv-central-pt0	nmas	0.016	0.016	m
+validity	cv-central-pt0	binder_content_mass_fraction	0.0481	0.0481	1
+validity	cv-central-pt0	air_void_fraction	0.040	0.040	1
+validity	cv-central-pt0	vma_fraction	0.155	0.155	1
+validity	cv-central-pt0	vfb_fraction	0.739	0.739	1
+validity	cv-central-pt0	compaction_marshall_2x50	1	1	1
+validity	cv-central-pt0	moisture_content	0.014	0.014	1
+validity	cv-central-pt0	slab_zone_central	1	1	1
+validity	cv-central-pt0	temperature	299.45	300.75	K
+scalar	cp-central-pt0	acb16-central	specific_heat_capacity	751.356	J/kg/K	constant
+uncertainty	cp-central-pt0	unstated	-	-	-	-
+validity	cp-central-pt0	mixture_acb16_limestone	1	1	1
+validity	cp-central-pt0	pavement_mixture_with_aggregate	1	1	1
+validity	cp-central-pt0	nmas	0.016	0.016	m
+validity	cp-central-pt0	binder_content_mass_fraction	0.0481	0.0481	1
+validity	cp-central-pt0	air_void_fraction	0.040	0.040	1
+validity	cp-central-pt0	vma_fraction	0.155	0.155	1
+validity	cp-central-pt0	vfb_fraction	0.739	0.739	1
+validity	cp-central-pt0	compaction_marshall_2x50	1	1	1
+validity	cp-central-pt0	moisture_content	0.014	0.014	1
+validity	cp-central-pt0	slab_zone_central	1	1	1
+validity	cp-central-pt0	temperature	299.45	300.75	K
+scalar	diffusivity-central-pt0	acb16-central	thermal_diffusivity	1.110e-6	m^2/s	constant
+uncertainty	diffusivity-central-pt0	absolute	3.0e-9	m^2/s	not-given	-
+validity	diffusivity-central-pt0	mixture_acb16_limestone	1	1	1
+validity	diffusivity-central-pt0	pavement_mixture_with_aggregate	1	1	1
+validity	diffusivity-central-pt0	nmas	0.016	0.016	m
+validity	diffusivity-central-pt0	binder_content_mass_fraction	0.0481	0.0481	1
+validity	diffusivity-central-pt0	air_void_fraction	0.040	0.040	1
+validity	diffusivity-central-pt0	vma_fraction	0.155	0.155	1
+validity	diffusivity-central-pt0	vfb_fraction	0.739	0.739	1
+validity	diffusivity-central-pt0	compaction_marshall_2x50	1	1	1
+validity	diffusivity-central-pt0	moisture_content	0.014	0.014	1
+validity	diffusivity-central-pt0	slab_zone_central	1	1	1
+validity	diffusivity-central-pt0	temperature	299.45	300.75	K
+scalar	rho-bulk	acb16-central	density	2397	kg/m^3	constant
+uncertainty	rho-bulk	unstated	-	-	-	-
+validity	rho-bulk	mixture_acb16_limestone	1	1	1
+validity	rho-bulk	pavement_mixture_with_aggregate	1	1	1
+validity	rho-bulk	nmas	0.016	0.016	m
+validity	rho-bulk	binder_content_mass_fraction	0.0481	0.0481	1
+validity	rho-bulk	air_void_fraction	0.040	0.040	1
+validity	rho-bulk	vma_fraction	0.155	0.155	1
+validity	rho-bulk	vfb_fraction	0.739	0.739	1
+validity	rho-bulk	compaction_marshall_2x50	1	1	1
+validity	rho-bulk	moisture_content	0.014	0.014	1
+validity	rho-bulk	slab_zone_central	0	1	1
+validity	rho-bulk	temperature	299.45	300.75	K
+scalar	rho-max	acb16-central	theoretical_maximum_density	2498	kg/m^3	constant
+uncertainty	rho-max	unstated	-	-	-	-
+validity	rho-max	mixture_acb16_limestone	1	1	1
+validity	rho-max	pavement_mixture_with_aggregate	1	1	1
+validity	rho-max	nmas	0.016	0.016	m
+validity	rho-max	binder_content_mass_fraction	0.0481	0.0481	1
+validity	rho-max	air_void_fraction	0.040	0.040	1
+validity	rho-max	vma_fraction	0.155	0.155	1
+validity	rho-max	vfb_fraction	0.739	0.739	1
+validity	rho-max	compaction_marshall_2x50	1	1	1
+validity	rho-max	moisture_content	0.014	0.014	1
+validity	rho-max	slab_zone_central	0	1	1
+validity	rho-max	temperature	299.45	300.75	K
+scalar	k-edge-pt9p	acb16-edge	thermal_conductivity	1.661	W/m/K	constant
+uncertainty	k-edge-pt9p	absolute	0.002	W/m/K	not-given	-
+validity	k-edge-pt9p	mixture_acb16_limestone	1	1	1
+validity	k-edge-pt9p	pavement_mixture_with_aggregate	1	1	1
+validity	k-edge-pt9p	nmas	0.016	0.016	m
+validity	k-edge-pt9p	binder_content_mass_fraction	0.0481	0.0481	1
+validity	k-edge-pt9p	air_void_fraction	0.040	0.040	1
+validity	k-edge-pt9p	vma_fraction	0.155	0.155	1
+validity	k-edge-pt9p	vfb_fraction	0.739	0.739	1
+validity	k-edge-pt9p	compaction_marshall_2x50	1	1	1
+validity	k-edge-pt9p	moisture_content	0.014	0.014	1
+validity	k-edge-pt9p	slab_zone_central	0	0	1
+validity	k-edge-pt9p	temperature	300.35	300.35	K
+scalar	cv-edge-pt9p	acb16-edge	volumetric_capacity	1670000	J/m^3/K	constant
+uncertainty	cv-edge-pt9p	absolute	1000	J/m^3/K	not-given	-
+validity	cv-edge-pt9p	mixture_acb16_limestone	1	1	1
+validity	cv-edge-pt9p	pavement_mixture_with_aggregate	1	1	1
+validity	cv-edge-pt9p	nmas	0.016	0.016	m
+validity	cv-edge-pt9p	binder_content_mass_fraction	0.0481	0.0481	1
+validity	cv-edge-pt9p	air_void_fraction	0.040	0.040	1
+validity	cv-edge-pt9p	vma_fraction	0.155	0.155	1
+validity	cv-edge-pt9p	vfb_fraction	0.739	0.739	1
+validity	cv-edge-pt9p	compaction_marshall_2x50	1	1	1
+validity	cv-edge-pt9p	moisture_content	0.014	0.014	1
+validity	cv-edge-pt9p	slab_zone_central	0	0	1
+validity	cv-edge-pt9p	temperature	300.35	300.35	K
+scalar	diffusivity-edge-pt9p	acb16-edge	thermal_diffusivity	0.995e-6	m^2/s	constant
+uncertainty	diffusivity-edge-pt9p	absolute	1.0e-9	m^2/s	not-given	-
+validity	diffusivity-edge-pt9p	mixture_acb16_limestone	1	1	1
+validity	diffusivity-edge-pt9p	pavement_mixture_with_aggregate	1	1	1
+validity	diffusivity-edge-pt9p	nmas	0.016	0.016	m
+validity	diffusivity-edge-pt9p	binder_content_mass_fraction	0.0481	0.0481	1
+validity	diffusivity-edge-pt9p	air_void_fraction	0.040	0.040	1
+validity	diffusivity-edge-pt9p	vma_fraction	0.155	0.155	1
+validity	diffusivity-edge-pt9p	vfb_fraction	0.739	0.739	1
+validity	diffusivity-edge-pt9p	compaction_marshall_2x50	1	1	1
+validity	diffusivity-edge-pt9p	moisture_content	0.014	0.014	1
+validity	diffusivity-edge-pt9p	slab_zone_central	0	0	1
+validity	diffusivity-edge-pt9p	temperature	300.35	300.35	K

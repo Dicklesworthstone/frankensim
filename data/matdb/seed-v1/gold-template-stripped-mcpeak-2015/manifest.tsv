@@ -1,0 +1,29 @@
+frankensim.matdb-manifest.v3
+pack_id	gold-template-stripped-mcpeak-2015
+redistribution	permitted	Selected optical constants from the refractiveindex.info CC0 1.0 database, with original preparation notes. The article is cited separately.
+citation	K. M. McPeak et al. (2015), Plasmonic Films Can Easily Be Better: Rules and Recipes, ACS Photonics 2, 326-333, https://doi.org/10.1021/ph5004237 . Visible samples from M. N. Polyanskiy, refractiveindex.info database (https://doi.org/10.1038/s41597-023-02898-2), https://refractiveindex.info/database/data/main/Au/nk/McPeak.yml
+license	CC0-1.0
+source	mcpeak2015-au	properties.tsv	material-tsv-v1
+property	eta_380	optical_eta_380nm	dimensional
+property	k_380	optical_k_380nm	dimensional
+property	eta_430	optical_eta_430nm	dimensional
+property	k_430	optical_k_430nm	dimensional
+property	eta_480	optical_eta_480nm	dimensional
+property	k_480	optical_k_480nm	dimensional
+property	eta_530	optical_eta_530nm	dimensional
+property	k_530	optical_k_530nm	dimensional
+property	eta_580	optical_eta_580nm	dimensional
+property	k_580	optical_k_580nm	dimensional
+property	eta_630	optical_eta_630nm	dimensional
+property	k_630	optical_k_630nm	dimensional
+property	eta_680	optical_eta_680nm	dimensional
+property	k_680	optical_k_680nm	dimensional
+property	eta_730	optical_eta_730nm	dimensional
+property	k_730	optical_k_730nm	dimensional
+property	eta_780	optical_eta_780nm	dimensional
+property	k_780	optical_k_780nm	dimensional
+axis	stripped	source-template-stripped	dimensional
+axis	thickness	source-film-thickness	dimensional
+axis	deposition	source-evaporation-rate	dimensional
+axis	roughness	source-rms-roughness	dimensional
+axis	fresh	source-fresh-surface	dimensional

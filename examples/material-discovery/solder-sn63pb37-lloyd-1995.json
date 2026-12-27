@@ -1,0 +1,21 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"},
+    {"name": "volumetric-heat-capacity", "unit": "J/m3/K", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "value": "306.95K", "kind": "absolute-temperature"},
+      {"name": "source-molten", "value": "0", "kind": "dimensional"},
+      {"name": "source-alloy-sn63pb37", "value": "1", "kind": "dimensional"},
+      {"name": "source-mirror-image-method", "value": "1", "kind": "dimensional"},
+      {"name": "source-aging-history-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-pressure-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

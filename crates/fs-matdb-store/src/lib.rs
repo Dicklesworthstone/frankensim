@@ -32,6 +32,8 @@
 //! Determinism: canonical ingest order, deterministic DDL, and a
 //! bitwise-identical rebuild (G5) are asserted in the tests.
 
+use std::collections::BTreeSet;
+
 use fs_blake3::{ContentHash, DomainHasher};
 use fs_matdb::{
     ClaimId, ClaimSelection, ClaimSet, ConstitutiveModelCard, InterpolationPolicy, LawId,
@@ -274,6 +276,17 @@ impl DiscoveryDomain {
         };
         std::iter::once(lower).chain(upper)
     }
+
+    /// Requested axis names a source does not declare. Both envelope corners
+    /// carry the same names, so the first point lists them all.
+    fn axes_outside(&self, declared: impl Fn(&str) -> bool) -> Vec<String> {
+        self.points()
+            .take(1)
+            .flat_map(|point| point.axes().keys())
+            .filter(|axis| !declared(axis))
+            .cloned()
+            .collect()
+    }
 }
 
 /// The physical identity being searched. Interface order is significant.
@@ -376,16 +389,25 @@ pub struct DiscoveredModel {
     /// retains parameters, provenance and initial-state requirements. Consumers
     /// must instantiate again when binding; this is not a serialized executable.
     pub support: Result<ConstitutiveModelCard, ModelDiscoveryGap>,
+    /// Requested axes the supporting card never mentions, in axis order. Empty
+    /// for a gap, whose error already names what is missing.
+    pub undeclared_axes: Vec<String>,
 }
 
 /// Coverage of the requested property/model bundle, independent of evidence strength.
 /// `Complete` is relative to the report's local-state or envelope domain. It
 /// includes registry admission for requested models, not an initialized solver,
-/// connected constitutive graph, or physical qualification.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// connected constitutive graph, or physical qualification. Variants are ordered
+/// best first, the order a report lists its candidates in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum DiscoveryStatus {
-    /// Every requested property/model has support and requested models admit.
+    /// Every requested property/model has support, every requested axis is
+    /// declared by each of them, and requested models admit.
     Complete,
+    /// Every requested property/model has a value, but a source behind at least
+    /// one never mentions a requested axis. A grade or test condition a source
+    /// does not state is unknown there, so this can be another material.
+    UnprovenConditions,
     /// Some requirements have support and others have named gaps.
     Partial,
     /// No requested requirement has support over the requested domain.
@@ -401,6 +423,9 @@ pub struct DiscoverySupport {
     pub lower: MaterialAnswer,
     /// `None` identifies a conditional local-state result.
     pub upper: Option<MaterialAnswer>,
+    /// Requested axes the selected claim never mentions, in axis order. The
+    /// value is the source's own; nothing says it holds under these conditions.
+    pub undeclared_axes: Vec<String>,
 }
 
 /// One requested property, in caller order. All gaps are retained, even when
@@ -434,11 +459,17 @@ pub struct DiscoveryReport {
     /// Names absent from every claims-bearing pack, distinct from known names
     /// that have no candidate for this target, quantity or state envelope.
     pub unknown_properties: Vec<PropertyKey>,
+    /// For each unknown property, in the same order, the published names it
+    /// may be short for: same dimensions, and every word of the requested name.
+    /// `latent-heat` does not say whether fusion or vaporization is meant, so
+    /// the caller chooses; discovery never picks one.
+    pub possible_names: Vec<BTreeSet<String>>,
     /// Requested law/version identities absent from all model-bearing packs.
     /// A standalone model pack makes an identity known, but never associates it
     /// with a material. Pins are checked only against exact candidate members.
     pub unknown_models: Vec<ModelRequirement>,
-    /// Canonical pack-id order, including partial and unavailable candidates.
+    /// Best status first, then fewest undeclared axes, then canonical pack-id
+    /// order; partial and unavailable candidates are included.
     pub candidates: Vec<DiscoveryCandidate>,
 }
 
@@ -787,21 +818,24 @@ fn claim_attains_range(
     }
 }
 
+/// Whether a longer published name contains each word of the requested one.
+fn says_every_word(published: &str, requested: &str) -> bool {
+    let words = |name| str::split(name, ['-', '_']);
+    words(requested).all(|word| words(published).any(|said| said == word))
+}
+
 fn discover_property(
     claims: &ClaimSet,
     key: &PropertyKey,
     domain: &DiscoveryDomain,
     policy: SelectionPolicy,
 ) -> Result<DiscoverySupport, DiscoveryGap> {
-    match domain {
+    let (lower, upper) = match domain {
         DiscoveryDomain::LocalState(point) => claims
             .query_typed(key, point, policy)
             .and_then(|answer| {
                 claims.verify_receipt(&answer.receipt)?;
-                Ok(DiscoverySupport {
-                    lower: answer,
-                    upper: None,
-                })
+                Ok((answer, None))
             })
             .map_err(|error| DiscoveryGap::Evaluation {
                 point: point.clone(),
@@ -809,11 +843,19 @@ fn discover_property(
             }),
         DiscoveryDomain::Envelope { lower, upper } => claims
             .query_envelope_typed(key, lower, upper, ClaimSelection::Policy(policy))
-            .map(|answer| DiscoverySupport {
-                lower: answer.lower,
-                upper: Some(answer.upper),
-            }),
-    }
+            .map(|answer| (answer.lower, Some(answer.upper))),
+    }?;
+    // Selection refused every point outside a declared range, so the axes the
+    // claim never mentions are all it leaves open. One claim covers the whole
+    // envelope: the lower corner's receipt names it.
+    let selected = claims.claim(lower.receipt.selected);
+    let undeclared_axes =
+        domain.axes_outside(|axis| selected.is_some_and(|claim| claim.declares_axis(axis)));
+    Ok(DiscoverySupport {
+        lower,
+        upper,
+        undeclared_axes,
+    })
 }
 
 fn discover_model(
@@ -1636,6 +1678,7 @@ impl MaterialStore {
             });
         }
         let mut known = vec![false; request.properties.len()];
+        let mut possible_names = vec![BTreeSet::new(); request.properties.len()];
         let mut known_models = vec![false; request.models.len()];
         let mut candidates = Vec::new();
         // packs() enforces the seal before any canonical bytes are evaluated.
@@ -1651,6 +1694,18 @@ impl MaterialStore {
             };
             for (i, key) in request.properties.iter().enumerate() {
                 known[i] |= !claims.claims_for(key.name()).is_empty();
+                if !known[i] {
+                    possible_names[i].extend(
+                        claims
+                            .claims_ordered()
+                            .map(|(_, claim)| &claim.key)
+                            .filter(|published| {
+                                published.dims() == key.dims()
+                                    && says_every_word(published.name(), key.name())
+                            })
+                            .map(|published| published.name().to_owned()),
+                    );
+                }
             }
             let matches_target = match (&request.target, &pack) {
                 (DiscoveryTarget::Materials, CatalogPack::MaterialCard(_))
@@ -1681,35 +1736,69 @@ impl MaterialStore {
             let models: Vec<_> = request
                 .models
                 .iter()
-                .map(|requirement| DiscoveredModel {
-                    requirement: requirement.clone(),
-                    support: discover_model(
+                .map(|requirement| {
+                    let support = discover_model(
                         pack.models(),
                         requirement,
                         &request.domain,
                         registry,
                         &row.pack_id,
-                    ),
+                    );
+                    let undeclared_axes = support.as_ref().map_or_else(
+                        |_| Vec::new(),
+                        |card| {
+                            let bounds = card.validity.bounds();
+                            request
+                                .domain
+                                .axes_outside(|axis| bounds.contains_key(axis))
+                        },
+                    );
+                    DiscoveredModel {
+                        requirement: requirement.clone(),
+                        support,
+                        undeclared_axes,
+                    }
                 })
                 .collect();
             let supported = properties.iter().filter(|p| p.support.is_ok()).count()
                 + models.iter().filter(|m| m.support.is_ok()).count();
+            let undeclared = properties
+                .iter()
+                .filter_map(|p| p.support.as_ref().ok())
+                .map(|support| support.undeclared_axes.len())
+                .chain(models.iter().map(|m| m.undeclared_axes.len()))
+                .sum::<usize>();
             let status = if supported == properties.len() + models.len() {
-                DiscoveryStatus::Complete
+                if undeclared == 0 {
+                    DiscoveryStatus::Complete
+                } else {
+                    DiscoveryStatus::UnprovenConditions
+                }
             } else if supported == 0 {
                 DiscoveryStatus::Unavailable
             } else {
                 DiscoveryStatus::Partial
             };
-            candidates.push(DiscoveryCandidate {
-                pack: row,
-                status,
-                properties,
-                models,
-            });
+            candidates.push((
+                undeclared,
+                DiscoveryCandidate {
+                    pack: row,
+                    status,
+                    properties,
+                    models,
+                },
+            ));
         }
+        // Stable, so equals keep the canonical pack-id order of packs().
+        candidates.sort_by_key(|(undeclared, candidate)| (candidate.status, *undeclared));
         Ok(DiscoveryReport {
             request: request.clone(),
+            possible_names: possible_names
+                .into_iter()
+                .zip(&known)
+                .filter(|(_, found)| !**found)
+                .map(|(names, _)| names)
+                .collect(),
             unknown_properties: request
                 .properties
                 .iter()
@@ -1724,7 +1813,7 @@ impl MaterialStore {
                 .filter(|(_, found)| !found)
                 .map(|(model, _)| model.clone())
                 .collect(),
-            candidates,
+            candidates: candidates.into_iter().map(|(_, c)| c).collect(),
         })
     }
 

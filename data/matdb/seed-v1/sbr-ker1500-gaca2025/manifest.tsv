@@ -1,0 +1,27 @@
+frankensim.matdb-manifest.v3
+pack_id	sbr-ker1500-gaca2025
+redistribution	permitted	CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) numerical viscoelastic, Payne-effect, shear-relaxation and glass-transition measurements from Gaca & Lipińska (2025). No article text or figures included.
+citation	Magdalena Gaca and Magdalena Lipińska (2025), Elastic Composites Containing Carbonous Fillers Functionalized by Ionic Liquid: Viscoelastic Properties, Polymers 17(24), 3271, Tables 1, 7, 10, 12, and 14 and Section 3. https://doi.org/10.3390/polym17243271
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	shear_storage_modulus	shear-storage-modulus	dimensional
+property	shear_storage_modulus_sd	shear-storage-modulus-sd	dimensional
+property	shear_loss_modulus	shear-loss-modulus	dimensional
+property	shear_loss_modulus_sd	shear-loss-modulus-sd	dimensional
+property	complex_shear_modulus	complex-shear-modulus	dimensional
+property	complex_shear_modulus_sd	complex-shear-modulus-sd	dimensional
+property	payne_complex_modulus_drop	payne-complex-modulus-drop	dimensional
+property	payne_cycle_lvr_drop	payne-cycle-lvr-drop	dimensional
+property	shear_relaxation_residual_stress	shear-relaxation-residual-stress	dimensional
+property	glass_transition_temperature	glass-transition-temperature	absolute-temperature
+property	loss_factor_at_tg	loss-factor-at-tg	dimensional
+property	filler_activity_se300_se100	filler-activity-se300-se100	dimensional
+axis	source_grade_sbr_ker1500	source-grade-sbr-ker1500	dimensional
+axis	filler_cb_phr	filler-cb-phr	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	angular_frequency	angular-frequency	angular-frequency
+axis	cyclic_frequency	cyclic-frequency	cyclic-frequency
+axis	oscillation_strain	oscillation-strain	dimensional
+axis	shear_strain	shear-strain	dimensional
+axis	relaxation_time	relaxation-time	dimensional
+axis	test_speed	test-speed	dimensional

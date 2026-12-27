@@ -1,0 +1,5 @@
+frankensim.matdb-source.v1
+observation	sheet	ACME alloy 7 plate	supplier sheet	one value, no temperature dependence given
+scalar	k	sheet	thermal_conductivity	167	W/m/K	constant
+uncertainty	k	absolute	5	W/m/K	not-given	-
+validity	k	T	230	400	K

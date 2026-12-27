@@ -1,0 +1,16 @@
+frankensim.matdb-manifest.v3
+pack_id	clay-ps6-lukawska-2020
+redistribution	permitted	Selected numerical observations adapted from Table 2. Converted bulk densities to SI and averaged each triplet of conductivities. CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+citation	Aleksandra Łukawska, Grzegorz Ryżyński and Mateusz Żeruń (2020), Serial Laboratory Effective Thermal Conductivity Measurements of Cohesive and Non-cohesive Soils for the Purpose of Shallow Geothermal Potential Mapping and Databases—Methodology and Testing Procedure Recommendations, Energies 13, 914, Table 2 specimen PS-6. https://doi.org/10.3390/en13040914
+license	CC-BY-4.0
+source	lukawska	properties.tsv	material-tsv-v1
+property	conductivity	thermal-conductivity	thermal-conductivity
+property	density	density	dimensional
+axis	source_water_percent_or_limit	source-water-percent-or-limit	dimensional
+axis	water_upper_bound_exclusive	water-upper-bound-exclusive	dimensional
+axis	remolded_water_added	remolded-water-added	dimensional
+axis	saturation_known	saturation-known	dimensional
+axis	effective_stress_known	effective-stress-known	dimensional
+axis	consolidation_history_known	consolidation-history-known	dimensional
+axis	porosity_known	porosity-known	dimensional
+axis	test_temperature_known	test-temperature-known	dimensional

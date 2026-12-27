@@ -5,12 +5,15 @@
     { "name": "density", "unit": "kg/m3", "kind": "dimensional" },
     { "name": "thermal-conductivity", "unit": "W/m/K", "kind": "dimensional" },
     { "name": "specific-heat-capacity", "unit": "J/kg/K", "kind": "dimensional" },
-    { "name": "latent-heat", "unit": "J/kg", "kind": "dimensional" }
+    { "name": "latent-heat-fusion", "unit": "J/kg", "kind": "dimensional" }
   ],
   "models": [],
   "selection": "single-claim-only",
   "domain": {
     "mode": "envelope",
-    "axes": [{ "name": "temperature", "kind": "legacy", "lower": "293 K", "upper": "650 K" }]
+    "axes": [
+      { "name": "temperature", "kind": "legacy", "lower": "293 K", "upper": "650 K" },
+      { "name": "pressure", "kind": "pressure", "lower": "100 kPa", "upper": "100 kPa" }
+    ]
   }
 }

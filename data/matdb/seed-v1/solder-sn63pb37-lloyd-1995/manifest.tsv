@@ -1,0 +1,14 @@
+frankensim.matdb-manifest.v3
+pack_id	solder-sn63pb37-lloyd-1995
+redistribution	permitted	Selected measured numerical facts with attribution and original scope notes. The article, figures, table arrangement and text are excluded.
+citation	J. R. Lloyd, C. Zhang, H. L. Tan, D. Shangguan and A. Achari (1995), Measurements of thermal conductivity and specific heat of lead free solder, IEEE IEMT, pp. 252-262, Tables 1 and 2 on p. 261. https://doi.org/10.1109/IEMT.1995.526123
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	lloyd-sn63	properties.tsv	material-tsv-v1
+property	k	thermal-conductivity	thermal-conductivity
+property	capacity	volumetric-heat-capacity	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	molten	source-molten	dimensional
+axis	alloy	source-alloy-sn63pb37	dimensional
+axis	method	source-mirror-image-method	dimensional
+axis	aging	source-aging-history-known	dimensional
+axis	pressure	source-pressure-known	dimensional

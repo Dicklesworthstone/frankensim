@@ -1,0 +1,26 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "magnetic_flux_density", "unit": "T", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "magnetic_field_strength", "value": "826.771653543307A/m", "kind": "legacy"},
+      {"name": "source_material_grade_m19", "value": "1", "kind": "legacy"},
+      {"name": "source_curve_points_printed_not_digitized", "value": "1", "kind": "legacy"},
+      {"name": "source_manufacturer_known", "value": "0", "kind": "legacy"},
+      {"name": "source_processing_anneal_state_known", "value": "0", "kind": "legacy"},
+      {"name": "source_lamination_thickness_known", "value": "0", "kind": "legacy"},
+      {"name": "source_magnetic_test_method_known", "value": "0", "kind": "legacy"},
+      {"name": "source_test_frequency_known", "value": "0", "kind": "legacy"},
+      {"name": "source_test_temperature_known", "value": "0", "kind": "legacy"},
+      {"name": "source_chemistry_known", "value": "0", "kind": "legacy"},
+      {"name": "source_waveform_known", "value": "0", "kind": "legacy"},
+      {"name": "source_direction_known", "value": "0", "kind": "legacy"}
+    ]
+  }
+}

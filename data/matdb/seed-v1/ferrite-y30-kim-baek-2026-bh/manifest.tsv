@@ -1,0 +1,13 @@
+frankensim.matdb-manifest.v3
+pack_id	ferrite-y30-kim-baek-2026-bh
+redistribution	permitted	© 2026 by the authors. Licensee MDPI, Basel, Switzerland. CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ . FrankenSim digitized selected points from Figure 13, rounded B to 1 mT and converted temperatures to kelvin.
+citation	Kim, H.-J. and Baek, S.-W. (2026). Multi-Physics Based Optimal Design of an Axial-Flux Ferrite Consequent-Pole Motor for Permanent Magnet Reduction Using 3D Finite Element Analysis. Applied Sciences 16, 1094. Section 3, Figure 13. https://doi.org/10.3390/app16021094
+license	CC-BY-4.0
+source	fig13	properties.tsv	material-tsv-v1
+property	b	model-demagnetization-flux-density	dimensional
+axis	h	magnetic-field-strength	dimensional
+axis	t	temperature	absolute-temperature
+axis	grade	source-grade-y30	dimensional
+axis	fig	source-digitized-model-input	dimensional
+axis	product	source-supplier-and-process-known	dimensional
+axis	recoil	source-recoil-path-known	dimensional

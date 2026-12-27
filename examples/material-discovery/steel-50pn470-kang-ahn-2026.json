@@ -1,0 +1,31 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "flux-density-amplitude", "unit": "T", "kind": "dimensional"},
+    {"name": "reported-field-amplitude", "unit": "A/m", "kind": "dimensional"},
+    {"name": "cycle-field-maximum", "unit": "A/m", "kind": "dimensional"},
+    {"name": "dynamic-coercive-field", "unit": "A/m", "kind": "dimensional"},
+    {"name": "specific-core-loss", "unit": "W/kg", "kind": "dimensional"},
+    {"name": "volumetric-core-loss", "unit": "W/m^3", "kind": "dimensional"},
+    {"name": "sample-core-loss", "unit": "W", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "frequency", "value": "60Hz", "kind": "dimensional"},
+      {"name": "flux-density-setpoint", "value": "0.6T", "kind": "dimensional"},
+      {"name": "prior-plastic-strain", "value": "0", "kind": "dimensional"},
+      {"name": "source-50pn470", "value": "1", "kind": "dimensional"},
+      {"name": "source-sy8219-single-sheet", "value": "1", "kind": "dimensional"},
+      {"name": "source-norm-cycle", "value": "1", "kind": "dimensional"},
+      {"name": "source-direction-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-coating-and-anneal-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-measured-gauge-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-temperature-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-sample-zero", "value": "1", "kind": "dimensional"}
+    ]
+  }
+}

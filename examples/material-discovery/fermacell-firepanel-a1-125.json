@@ -1,0 +1,19 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "materials",
+  "properties": [
+    {"name": "density", "unit": "kg/m3", "kind": "dimensional"},
+    {"name": "nominal-areal-mass", "unit": "kg/m2", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "nominal-thickness", "kind": "dimensional", "value": "0.0125m"},
+      {"name": "source-firepanel-a1", "kind": "dimensional", "value": "1"},
+      {"name": "source-temperature-known", "kind": "dimensional", "value": "0"},
+      {"name": "source-moisture-state-known", "kind": "dimensional", "value": "0"}
+    ]
+  }
+}

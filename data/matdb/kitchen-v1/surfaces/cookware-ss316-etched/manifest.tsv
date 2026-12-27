@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-ss316-etched
+redistribution	permitted	Published Rohsenow pool-boiling and IR emissivity parameters for chemically etched 316L stainless steel steam-kettle liners; attribution retained
+citation	Chemically etched 316L stainless steel steam-jacketed kettle and stockpot liner boiling (Rohsenow C_sf = 0.0133 for water), wettability, IR emissivity, and pan-to-food contact conductance [provenance:measured/empirical]: Rohsenow (1952) Trans ASME 74:969-976 (chemically etched stainless steel-water C_sf = 0.0133); Incropera & DeWitt Table A.11; Pan et al. (2000) J Food Eng 46:139-145
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

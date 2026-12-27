@@ -1,0 +1,17 @@
+frankensim.matdb-manifest.v3
+pack_id	asphalt-binder-petroleum-nbs-mp97-thermal
+redistribution	permitted	Work of the United States Government (U.S. Department of Commerce, Bureau of Standards, 1929); public domain in the United States.
+citation	C. S. Cragoe (1929), Thermal Properties of Petroleum Products, U.S. Department of Commerce, Bureau of Standards Miscellaneous Publication No. 97, November 9, 1929, Sections II, III.1 (Table 1), VI (Table 10), VII.4 (Table 12), and IX.3 (Table 18). https://doi.org/10.6028/NBS.MP.97
+license	US-Public-Domain
+source	primary	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	density	density	dimensional
+property	specific_enthalpy	specific-enthalpy	dimensional
+property	volume_ratio_60f	volume-ratio-60f	dimensional
+axis	pure_binder_no_aggregate	pure-binder-no-aggregate	dimensional
+axis	mineral_matter_mass_fraction	mineral-matter-mass-fraction	dimensional
+axis	moisture_conditioned	moisture-conditioned	dimensional
+axis	source_nbs_mp97_specimen	source-nbs-mp97-specimen	dimensional
+axis	source_jacob1926_bitumen	source-jacob1926-bitumen	dimensional
+axis	temperature	temperature	absolute-temperature

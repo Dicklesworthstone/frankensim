@@ -1,0 +1,61 @@
+frankensim.matdb-source.v1
+observation	wall	B flute, 140 KTL kraft / 150 RFM recycled medium / 140 KTL kraft	TAPPI T402 conditioned. Table 2 geometry and Table 1 basis masses	Take-up is medium length per liner length in the machine direction. Paper per projected area is 2 × 0.140 + 1.26 × 0.150 kg/m2. It excludes glue. Neither the adhesive formulation nor its mass is stated. No total board density, moisture fraction, pressure or reference temperature is inferred.
+observation	tylose	Intact single wall, four replicates	Weighted board between steel near 40 °C and Tylose initially at 5 °C. Resistance from the temperature response	Table 2 gives an area-specific resistance with sample spread reported as a standard deviation of 0.003 m2 K/W. Conductivity is the 0.00290 m caliper divided by the mean resistance, not a separate measurement. It includes the effect of the voids and bonds. Only heat-flow-axis 3 through the faces is admitted. No in-plane transport, transient storage, moisture curve or temperature range is established.
+scalar	caliper	wall	nominal_thickness	0.00290	m	constant
+uncertainty	caliper	unstated	-	-	-	-
+validity	caliper	source_b_flute_140ktl_150rfm_140ktl	1	1	1
+validity	caliper	tappi_t402_conditioned	1	1	1
+validity	caliper	source_moisture_known	0	0	1
+validity	caliper	source_temperature_known	0	0	1
+validity	caliper	source_pressure_known	0	0	1
+validity	caliper	source_adhesive_known	0	0	1
+scalar	pitch	wall	flute_pitch	0.00650	m	constant
+uncertainty	pitch	unstated	-	-	-	-
+validity	pitch	source_b_flute_140ktl_150rfm_140ktl	1	1	1
+validity	pitch	tappi_t402_conditioned	1	1	1
+validity	pitch	source_moisture_known	0	0	1
+validity	pitch	source_temperature_known	0	0	1
+validity	pitch	source_pressure_known	0	0	1
+validity	pitch	source_adhesive_known	0	0	1
+scalar	radius	wall	flute_radius	0.00100	m	constant
+uncertainty	radius	unstated	-	-	-	-
+validity	radius	source_b_flute_140ktl_150rfm_140ktl	1	1	1
+validity	radius	tappi_t402_conditioned	1	1	1
+validity	radius	source_moisture_known	0	0	1
+validity	radius	source_temperature_known	0	0	1
+validity	radius	source_pressure_known	0	0	1
+validity	radius	source_adhesive_known	0	0	1
+scalar	takeup	wall	flute_take_up_factor	1.26	1	constant
+uncertainty	takeup	unstated	-	-	-	-
+validity	takeup	source_b_flute_140ktl_150rfm_140ktl	1	1	1
+validity	takeup	tappi_t402_conditioned	1	1	1
+validity	takeup	source_moisture_known	0	0	1
+validity	takeup	source_temperature_known	0	0	1
+validity	takeup	source_pressure_known	0	0	1
+validity	takeup	source_adhesive_known	0	0	1
+scalar	paper	wall	paper_mass_per_projected_area	0.469	kg/m2	constant
+uncertainty	paper	unstated	-	-	-	-
+validity	paper	source_b_flute_140ktl_150rfm_140ktl	1	1	1
+validity	paper	tappi_t402_conditioned	1	1	1
+validity	paper	source_moisture_known	0	0	1
+validity	paper	source_temperature_known	0	0	1
+validity	paper	source_pressure_known	0	0	1
+validity	paper	source_adhesive_known	0	0	1
+scalar	resistance	wall,tylose	area_specific_thermal_resistance	0.061	m2*K/W	constant
+uncertainty	resistance	unstated	-	-	-	-
+validity	resistance	source_b_flute_140ktl_150rfm_140ktl	1	1	1
+validity	resistance	tappi_t402_conditioned	1	1	1
+validity	resistance	source_moisture_known	0	0	1
+validity	resistance	source_temperature_known	0	0	1
+validity	resistance	source_pressure_known	0	0	1
+validity	resistance	source_adhesive_known	0	0	1
+validity	resistance	heat_flow_axis	3	3	1
+scalar	normal	wall,tylose	thermal_conductivity	0.047540983606557376	W/m/K	constant
+uncertainty	normal	unstated	-	-	-	-
+validity	normal	source_b_flute_140ktl_150rfm_140ktl	1	1	1
+validity	normal	tappi_t402_conditioned	1	1	1
+validity	normal	source_moisture_known	0	0	1
+validity	normal	source_temperature_known	0	0	1
+validity	normal	source_pressure_known	0	0	1
+validity	normal	source_adhesive_known	0	0	1
+validity	normal	heat_flow_axis	3	3	1

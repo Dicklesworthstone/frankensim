@@ -1,0 +1,29 @@
+frankensim.matdb-source.v2
+observation	protocol	Sn63Pb37 solder between copper plates	Mei et al. (1996), Figs. 4 and 6(a), steady shear creep	Nine joints, each nominally 0.050 by 0.080 inches in plan. The text on p. 4 specifies a height of 0.010 inch but Fig. 4 labels 0.007 inch. No height selected. Aging and cooling history unstated. The caption and legend label the room-temperature data 20 degC while the text says 25 degC. Only the consistent 65 and 90 degC series are used.
+observation	plot	Approximate shear stress in MPa and steady shear strain rate per second	Read from the vector markers in Fig. 6(a), p. 6, in PDF points from the bottom left	Triangles at 65 degC, squares at 90 degC. For each marker bounding-box midpoint (x,y), log10(stress/MPa) = -1 + 3(x-93.996)/(284.090-93.996) and log10(rate*s) = -8 + 6(y-570.898)/(715.859-570.898). Exclude the upper triangle above the last labeled tick. Rounded to three significant figures for stress and two for rate. One point of reading displacement changes stress by about 4 percent and rate by about 10 percent. Experimental uncertainty unstated. Exact lookups only. No interpolation, primary creep, rupture time or fit to other alloys.
+sample	shear-65c-1	protocol,plot	creep_rate	1.3e-7	s^-1	temperature	338.15	K	stress	1.61	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-65c-1	unstated	-	-	-	-
+sample	shear-65c-2	protocol,plot	creep_rate	5.6e-7	s^-1	temperature	338.15	K	stress	2.41	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-65c-2	unstated	-	-	-	-
+sample	shear-65c-3	protocol,plot	creep_rate	2.3e-6	s^-1	temperature	338.15	K	stress	3.68	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-65c-3	unstated	-	-	-	-
+sample	shear-65c-4	protocol,plot	creep_rate	1.0e-5	s^-1	temperature	338.15	K	stress	5.39	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-65c-4	unstated	-	-	-	-
+sample	shear-65c-5	protocol,plot	creep_rate	6.1e-5	s^-1	temperature	338.15	K	stress	8.43	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-65c-5	unstated	-	-	-	-
+sample	shear-65c-6	protocol,plot	creep_rate	5.4e-4	s^-1	temperature	338.15	K	stress	12.5	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-65c-6	unstated	-	-	-	-
+sample	shear-90c-7	protocol,plot	creep_rate	6.9e-8	s^-1	temperature	363.15	K	stress	0.772	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-90c-7	unstated	-	-	-	-
+sample	shear-90c-8	protocol,plot	creep_rate	2.8e-7	s^-1	temperature	363.15	K	stress	1.17	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-90c-8	unstated	-	-	-	-
+sample	shear-90c-9	protocol,plot	creep_rate	1.1e-6	s^-1	temperature	363.15	K	stress	1.71	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-90c-9	unstated	-	-	-	-
+sample	shear-90c-10	protocol,plot	creep_rate	4.7e-6	s^-1	temperature	363.15	K	stress	2.63	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-90c-10	unstated	-	-	-	-
+sample	shear-90c-11	protocol,plot	creep_rate	2.1e-5	s^-1	temperature	363.15	K	stress	3.97	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-90c-11	unstated	-	-	-	-
+sample	shear-90c-12	protocol,plot	creep_rate	1.1e-4	s^-1	temperature	363.15	K	stress	5.85	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-90c-12	unstated	-	-	-	-
+sample	shear-90c-13	protocol,plot	creep_rate	9.0e-4	s^-1	temperature	363.15	K	stress	8.78	MPa	cohort	1	1	secondary_stage	1	1	from_plot	1	1	aging_known	0	1	cooling_known	0	1	height_known	0	1
+uncertainty	shear-90c-13	unstated	-	-	-	-

@@ -1,0 +1,19 @@
+frankensim.matdb-manifest.v3
+pack_id	cotton-plain-woven-kes-dong2019
+redistribution	permitted	Selected numerical values adapted from Sections 2.1, 2.5.5 and Tables 3-4 (untreated control CF) under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+citation	Xue Dong, Tieling Xing, and Guoqiang Chen, Durable Antipilling Modification of Cotton Fabric with Chloropyrimidine Compounds, Polymers 11(10) (2019) 1697, Sections 2.1, 2.5.5, Tables 3-4 (untreated bleached 100% cotton control CF only). https://doi.org/10.3390/polym11101697
+license	CC-BY-4.0
+source	dong2019	properties.tsv	material-tsv-v1
+property	areal_density	areal-density	dimensional
+property	bend	bending-rigidity	dimensional
+property	hyst	bending-hysteresis-2hb	dimensional
+property	miu	surface-friction-coefficient-miu	dimensional
+property	smd	surface-roughness-smd	dimensional
+property	f_break	breaking-force	dimensional
+property	elong	elongation-at-break	dimensional
+property	air_perm	air-permeability	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	rh	relative-humidity	dimensional
+axis	direction	fabric-direction	dimensional
+axis	gauge	gauge-length	dimensional
+axis	speed	test-speed	dimensional

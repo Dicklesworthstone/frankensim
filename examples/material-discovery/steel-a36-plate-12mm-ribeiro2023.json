@@ -1,0 +1,20 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "tensile-yield-strength", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-strength", "unit": "Pa", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-strength-basis", "kind": "dimensional", "value": "3"},
+      {"name": "plate-thickness", "kind": "dimensional", "value": "0.012m"},
+      {"name": "engineering-reference-model", "kind": "dimensional", "value": "0"},
+      {"name": "gauge-length", "kind": "dimensional", "value": "0.05m"},
+      {"name": "test-speed", "kind": "dimensional", "value": "8.333333333333333e-7m/s"}
+    ]
+  }
+}

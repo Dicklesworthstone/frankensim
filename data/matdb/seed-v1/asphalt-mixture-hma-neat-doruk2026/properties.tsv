@@ -1,0 +1,24 @@
+frankensim.matdb-source.v1
+observation	doruk-neat-hma	Neat control dense-graded hot-mix asphalt (0 wt% PCM, pen-52 bitumen SG=1.032 at fixed 6.0 wt% binder content, oven-dried aggregate bulk SG=2.663, Marshall compacted, Va=4.44 +/- 0.236%, VMA=15.40 +/- 0.243%, VFA=71.20 +/- 0.248%, n=3 Marshall replicates).	Doruk et al. (2026) Table 2 KD2 Pro / KS-1 transient-probe effective thermal conductivity across 20..40 C (293.15..313.15 K): 1.798, 1.789, 1.772, 1.772, 1.760 W/(m K) with within-specimen repeatability SDs 0.005, 0.006, 0.007, 0.002, 0.005 W/(m K).	Specific heat capacity and mixture bulk density are NOT reported in Table 2; this pack supports steady-state conduction over [293.15, 313.15] K and must refuse transient thermal calculations that require heat capacity.
+curve	k-neat-hma	doruk-neat-hma	thermal_conductivity	temperature	K	W/m/K	293.15:1.798,298.15:1.789,303.15:1.772,308.15:1.772,313.15:1.760	linear
+uncertainty	k-neat-hma	unstated	-	-	-	-
+validity	k-neat-hma	mixture_hma_neat_doruk2026	1	1	1
+validity	k-neat-hma	pavement_mixture_with_aggregate	1	1	1
+validity	k-neat-hma	binder_content_mass_fraction	0.060	0.060	1
+validity	k-neat-hma	air_void_fraction	0.0444	0.0444	1
+validity	k-neat-hma	vma_fraction	0.1540	0.1540	1
+validity	k-neat-hma	vfa_fraction	0.7120	0.7120	1
+validity	k-neat-hma	compaction_marshall_design	1	1	1
+validity	k-neat-hma	moisture_conditioned	0	0	1
+validity	k-neat-hma	temperature	293.15	313.15	K
+curve	k-sd-neat-hma	doruk-neat-hma	thermal_conductivity_repeatability_sd	temperature	K	W/m/K	293.15:0.005,298.15:0.006,303.15:0.007,308.15:0.002,313.15:0.005	tabulated
+uncertainty	k-sd-neat-hma	unstated	-	-	-	-
+validity	k-sd-neat-hma	mixture_hma_neat_doruk2026	1	1	1
+validity	k-sd-neat-hma	pavement_mixture_with_aggregate	1	1	1
+validity	k-sd-neat-hma	binder_content_mass_fraction	0.060	0.060	1
+validity	k-sd-neat-hma	air_void_fraction	0.0444	0.0444	1
+validity	k-sd-neat-hma	vma_fraction	0.1540	0.1540	1
+validity	k-sd-neat-hma	vfa_fraction	0.7120	0.7120	1
+validity	k-sd-neat-hma	compaction_marshall_design	1	1	1
+validity	k-sd-neat-hma	moisture_conditioned	0	0	1
+validity	k-sd-neat-hma	temperature	293.15	313.15	K

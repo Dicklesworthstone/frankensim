@@ -45,7 +45,7 @@ use fs_thermochem::water::if97::bounds::{
     isobaric_heat_capacity_bound,
 };
 use fs_thermochem::water::if97::increments::isobaric_difference;
-use fs_thermochem::water::if97::{If97Error, If97Region, If97SaturationPair, If97State};
+use fs_thermochem::water::if97::{If97Error, If97Phase, If97Region, If97SaturationPair, If97State};
 
 /// Numerical work and explicit source-junction admission for one pressure chart.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -195,6 +195,14 @@ pub struct WaterState {
 impl WaterState {
     pub const fn law(&self) -> &IsobaricWater {
         &self.chart
+    }
+    /// The original single-phase liquid state for transfer between charts
+    /// at identical pressure. A saturation endpoint remains on its plateau.
+    pub fn liquid_source(self) -> Option<If97State> {
+        match self.point {
+            Point::Single(s) if s.phase() == If97Phase::Liquid => Some(s),
+            _ => None,
+        }
     }
     pub fn pressure_pa(self) -> f64 {
         self.chart.saturation.pressure().value()
@@ -567,6 +575,31 @@ impl IsobaricWater {
                 point: Point::Single(state),
             }
         }
+    }
+    /// Continue a single-phase IF97 liquid on this pressure chart. The original
+    /// h, u, v and s are retained exactly. Entropy corrections for integration
+    /// of dh/T are local to each chart and do not travel with the liquid.
+    ///
+    /// # Errors
+    /// Refuses cancellation, a pressure change, saturation, vapor or a liquid
+    /// outside this chart's sensible branch.
+    pub fn state_from_liquid(
+        &self,
+        liquid: If97State,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<WaterState, WaterError> {
+        poll(&mut cancelled)?;
+        if liquid.pressure().value() != self.pressure_pa() {
+            return Err(WaterError::ChartMismatch);
+        }
+        let t = liquid.temperature().value();
+        if liquid.phase() != If97Phase::Liquid
+            || t < self.controls.minimum_temperature_k
+            || t >= self.saturation.temperature().value()
+        {
+            return Err(WaterError::OutsideDomain);
+        }
+        Ok(self.sourced(liquid))
     }
     /// Resolve an authored single-phase temperature; Ts requires a quality or h/s.
     pub fn state_at_temperature(

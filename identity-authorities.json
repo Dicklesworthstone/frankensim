@@ -367,13 +367,13 @@
       "covered_by": "ci:x86-cross-verdict"
     },
     {
-      "path": "xtask/src/matdb_pack.rs",
+      "path": "crates/fs-matdb/src/compiler/mod.rs",
       "symbol": "compile_manifest",
       "reason": "identity-consumer-not-producer",
       "covered_by": "none"
     },
     {
-      "path": "xtask/src/matdb_pack.rs",
+      "path": "crates/fs-matdb/src/compiler/mod.rs",
       "symbol": "write_new_verified",
       "reason": "identity-consumer-not-producer",
       "covered_by": "none"

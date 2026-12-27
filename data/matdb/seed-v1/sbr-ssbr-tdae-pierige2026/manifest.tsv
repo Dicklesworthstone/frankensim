@@ -1,0 +1,18 @@
+frankensim.matdb-manifest.v3
+pack_id	sbr-ssbr-tdae-pierige2026
+redistribution	permitted	CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) numerical uniaxial tensile stress-strain and glass-transition measurements from Pierigé et al. (2026). No article text or figures included.
+citation	Michele Pierigé, Francesca Nardelli, Mattia Cettolin, Andrea Causa, Luca Giannini, Francesca Martini, Lucia Calucci, and Marco Geppi (2026), Toward Greener Rubber: Impact of Resin Type and Amount on Curing, Network Structure, and Viscoelastic Properties in SBR Compounds, ACS Polymers Au 6(3), 891-905, Tables 1, 3, and 6. https://doi.org/10.1021/acspolymersau.6c00018
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	tensile_nominal_stress	tensile-nominal-stress	dimensional
+property	tensile_strength	tensile-strength	dimensional
+property	tensile_elongation_at_break	tensile-elongation-at-break	dimensional
+property	glass_transition_dsc	glass-transition-dsc	absolute-temperature
+property	glass_transition_dma	glass-transition-dma	absolute-temperature
+axis	source_grade_ssbr_tdae	source-grade-ssbr-tdae	dimensional
+axis	filler_cb_phr	filler-cb-phr	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	test_speed	test-speed	dimensional
+axis	tensile_strain	tensile-strain	dimensional
+axis	cyclic_frequency	cyclic-frequency	cyclic-frequency
+axis	oscillation_strain	oscillation-strain	dimensional

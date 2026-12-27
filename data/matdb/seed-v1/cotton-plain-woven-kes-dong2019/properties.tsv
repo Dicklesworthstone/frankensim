@@ -1,0 +1,64 @@
+frankensim.matdb-source.v1
+observation	cotton_cf	Untreated plain-woven bleached 100% cotton fabric (control CF, 106 g/m2, Suzhou Yunzhi Textile Co., soap-boiled 60 min at 100 C, no chloropyrimidine antipilling finish).	All specimens conditioned 24 h at 20 +/- 1 C (293.15 K) and 65 +/- 5% RH (0.65) prior to testing (Section 2.5.5).	Chemically modified variants (TLPCF, DMPCF, ADPCF) are excluded. Fabric thickness and yarn count were not reported.
+observation	kes_fb	Kawabata Evaluation System for Fabrics (Kato Tech, 200 mm x 200 mm specimens, Table 4): KES-FB2 pure bending rigidity B and cyclic bending hysteresis width 2HB; KES-FB4 surface friction MIU and geometrical roughness SMD.	Exact SI conversions using standard gravity g0=9.80665 m/s2: 1 gf cm2/cm = 9.80665e-5 N m (B warp 0.0627 -> 6.14876955e-6 N m, weft 0.0348 -> 3.4127142e-6 N m); 1 gf cm/cm = 9.80665e-3 N (2HB warp 0.0741 -> 7.26672765e-4 N, weft 0.0405 -> 3.97169325e-4 N).	Direction axis: 1=warp, 2=weft. 2HB is the cyclic bending moment hysteresis width per unit width; energy dissipated per unit area over curvature amplitude K is 2*2HB*K.
+observation	instron	Instron 3365 universal testing machine (200 mm effective gauge length, 100 mm/min = 0.0016666666666666668 m/s extension speed, n=5 average, Table 3): breaking force 590.13 N, elongation at break 10.24%, air permeability 235.8 mm/s.	Specimen strip width and test direction (warp vs weft) for Table 3 tensile force were not explicitly stated, so breaking force is retained in N without converting to stress (MPa) or pooling with directional claims.	Standard atmospheric conditioning 293.15 K and 65% RH.
+scalar	areal-mass	cotton_cf	areal_density	0.106	kg/m2	constant
+uncertainty	areal-mass	unstated	-	-	-	-
+validity	areal-mass	temperature	292.15	294.15	K
+validity	areal-mass	rh	0.60	0.70	1
+scalar	bend-warp	cotton_cf,kes_fb	bend	6.14876955e-6	N*m	constant
+uncertainty	bend-warp	unstated	-	-	-	-
+validity	bend-warp	temperature	292.15	294.15	K
+validity	bend-warp	rh	0.60	0.70	1
+validity	bend-warp	direction	1	1	1
+scalar	bend-weft	cotton_cf,kes_fb	bend	3.4127142e-6	N*m	constant
+uncertainty	bend-weft	unstated	-	-	-	-
+validity	bend-weft	temperature	292.15	294.15	K
+validity	bend-weft	rh	0.60	0.70	1
+validity	bend-weft	direction	2	2	1
+scalar	hyst-warp	cotton_cf,kes_fb	hyst	7.26672765e-4	N	constant
+uncertainty	hyst-warp	unstated	-	-	-	-
+validity	hyst-warp	temperature	292.15	294.15	K
+validity	hyst-warp	rh	0.60	0.70	1
+validity	hyst-warp	direction	1	1	1
+scalar	hyst-weft	cotton_cf,kes_fb	hyst	3.97169325e-4	N	constant
+uncertainty	hyst-weft	unstated	-	-	-	-
+validity	hyst-weft	temperature	292.15	294.15	K
+validity	hyst-weft	rh	0.60	0.70	1
+validity	hyst-weft	direction	2	2	1
+scalar	miu-warp	cotton_cf,kes_fb	miu	0.159	1	constant
+uncertainty	miu-warp	unstated	-	-	-	-
+validity	miu-warp	temperature	292.15	294.15	K
+validity	miu-warp	rh	0.60	0.70	1
+validity	miu-warp	direction	1	1	1
+scalar	miu-weft	cotton_cf,kes_fb	miu	0.157	1	constant
+uncertainty	miu-weft	unstated	-	-	-	-
+validity	miu-weft	temperature	292.15	294.15	K
+validity	miu-weft	rh	0.60	0.70	1
+validity	miu-weft	direction	2	2	1
+scalar	smd-warp	cotton_cf,kes_fb	smd	4.508e-6	m	constant
+uncertainty	smd-warp	unstated	-	-	-	-
+validity	smd-warp	temperature	292.15	294.15	K
+validity	smd-warp	rh	0.60	0.70	1
+validity	smd-warp	direction	1	1	1
+scalar	smd-weft	cotton_cf,kes_fb	smd	2.990e-6	m	constant
+uncertainty	smd-weft	unstated	-	-	-	-
+validity	smd-weft	temperature	292.15	294.15	K
+validity	smd-weft	rh	0.60	0.70	1
+validity	smd-weft	direction	2	2	1
+scalar	breaking-force	cotton_cf,instron	f_break	590.13	N	constant
+uncertainty	breaking-force	unstated	-	-	-	-
+validity	breaking-force	temperature	292.15	294.15	K
+validity	breaking-force	rh	0.60	0.70	1
+validity	breaking-force	gauge	0.200	0.200	m
+validity	breaking-force	speed	0.0016666666666666668	0.0016666666666666668	m/s
+scalar	elong-break	cotton_cf,instron	elong	0.1024	1	constant
+uncertainty	elong-break	unstated	-	-	-	-
+validity	elong-break	temperature	292.15	294.15	K
+validity	elong-break	rh	0.60	0.70	1
+validity	elong-break	gauge	0.200	0.200	m
+validity	elong-break	speed	0.0016666666666666668	0.0016666666666666668	m/s
+scalar	air-perm	cotton_cf,instron	air_perm	0.2358	m/s	constant
+uncertainty	air-perm	unstated	-	-	-	-
+validity	air-perm	temperature	292.15	294.15	K
+validity	air-perm	rh	0.60	0.70	1

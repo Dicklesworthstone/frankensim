@@ -5,7 +5,14 @@
 //!   --time-domain-reference [--axis NAME VALUE_SI]...
 //!   [--source-length-axis NAME] [--source-area-axis NAME]
 //!   [--strain VALUE DURATION_S | --force VALUE_N DURATION_S]...
+//! material_viscoelastic_reference PACK --tensile-hold --time-domain-reference
+//!   --axis source-original-length M --axis test-speed M_PER_S
+//!   --axis source-tensile-strain FRACTION --axis hold-time S [--axis NAME VALUE_SI]...
+//! material_viscoelastic_reference PACK --relaxation-ratio --time-domain-reference
+//!   --axis relaxation-time S [--axis NAME VALUE_SI]...
 //! ```
+//! The tensile protocol needs no cross section. It reports tensile stress
+//! and work and dissipation per original volume at the end of the hold.
 //! Endpoints are deviations from a fixed source operating state. They are not
 //! additions to the previous endpoint. The initially relaxed incremental state
 //! retains its branch history across positive-duration ramps, holds and control
@@ -22,13 +29,15 @@ use fs_matdb::{
     SelectionPolicy,
 };
 use fs_material::visco::source::{
-    PronyReferenceLimits, PronyReferenceRequest, ResolvedPronyReference,
+    PronyReferenceLimits, PronyReferenceRequest, ResolvedPronyReference, relaxation_ratio,
 };
 use fs_qty::QuantitySpec;
 use std::{collections::BTreeMap, error::Error, io::Read};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
-const USAGE: &str = "material_viscoelastic_reference PACK LENGTH_M AREA_M2 MIN_INCREMENTAL_STRAIN MAX_INCREMENTAL_STRAIN MAX_ABS_STRAIN_RATE_S MAX_ELAPSED_S --time-domain-reference [--axis NAME VALUE_SI]... [--source-length-axis NAME] [--source-area-axis NAME] [--strain VALUE DURATION_S | --force VALUE_N DURATION_S]...";
+const USAGE: &str = "material_viscoelastic_reference PACK LENGTH_M AREA_M2 MIN_INCREMENTAL_STRAIN MAX_INCREMENTAL_STRAIN MAX_ABS_STRAIN_RATE_S MAX_ELAPSED_S --time-domain-reference [--axis NAME VALUE_SI]... [--source-length-axis NAME] [--source-area-axis NAME] [--strain VALUE DURATION_S | --force VALUE_N DURATION_S]...
+material_viscoelastic_reference PACK --tensile-hold --time-domain-reference --axis source-original-length M --axis test-speed M_PER_S --axis source-tensile-strain FRACTION --axis hold-time S [--axis NAME VALUE_SI]...
+material_viscoelastic_reference PACK --relaxation-ratio --time-domain-reference --axis relaxation-time S [--axis NAME VALUE_SI]...";
 
 fn invalid(message: impl Into<String>) -> Box<dyn Error> {
     std::io::Error::new(std::io::ErrorKind::InvalidInput, message.into()).into()
@@ -91,24 +100,22 @@ fn main() -> Result<()> {
         println!("{USAGE}");
         return Ok(());
     }
-    if args.len() < 7 || args.len() > 1024 || args.iter().any(|s| s.len() > 4096) {
+    let protocol = matches!(
+        args.get(1).map(String::as_str),
+        Some("--tensile-hold" | "--relaxation-ratio")
+    );
+    if args.len() < (if protocol { 6 } else { 7 })
+        || args.len() > 1024
+        || args.iter().any(|s| s.len() > 4096)
+    {
         return Err(invalid(USAGE));
     }
-    let (length, area) = (number(&args[1])?, number(&args[2])?);
-    let mut request = PronyReferenceRequest {
-        limits: PronyReferenceLimits {
-            minimum_incremental_strain: number(&args[3])?,
-            maximum_incremental_strain: number(&args[4])?,
-            maximum_absolute_strain_rate_s: number(&args[5])?,
-            maximum_elapsed_s: number(&args[6])?,
-        },
-        original_length_axis: None,
-        original_area_axis: None,
-    };
+    let mut original_length_axis = None;
+    let mut original_area_axis = None;
     let mut axes = BTreeMap::new();
     let mut time_domain_reference = false;
     let mut steps = Vec::new();
-    let mut i = 7;
+    let mut i = if protocol { 2 } else { 7 };
     while i < args.len() {
         match args[i].as_str() {
             "--axis" if i + 2 < args.len() => {
@@ -120,11 +127,11 @@ fn main() -> Result<()> {
                 }
                 i += 3;
             }
-            "--source-length-axis" | "--source-area-axis" if i + 1 < args.len() => {
+            "--source-length-axis" | "--source-area-axis" if !protocol && i + 1 < args.len() => {
                 let axis = if args[i] == "--source-length-axis" {
-                    &mut request.original_length_axis
+                    &mut original_length_axis
                 } else {
-                    &mut request.original_area_axis
+                    &mut original_area_axis
                 };
                 if axis.replace(args[i + 1].clone()).is_some() {
                     return Err(invalid("duplicate source-geometry axis"));
@@ -138,7 +145,7 @@ fn main() -> Result<()> {
                 time_domain_reference = true;
                 i += 1;
             }
-            "--strain" | "--force" if i + 2 < args.len() => {
+            "--strain" | "--force" if !protocol && i + 2 < args.len() => {
                 let duration = number(&args[i + 2])?;
                 if duration <= 0.0 {
                     return Err(invalid(
@@ -170,7 +177,7 @@ fn main() -> Result<()> {
             "--time-domain-reference is required; fitted spectra do not establish independent transient validation",
         ));
     }
-    if steps.is_empty() {
+    if !protocol && steps.is_empty() {
         return Err(invalid(
             "at least one --strain or --force history step is required",
         ));
@@ -195,6 +202,48 @@ fn main() -> Result<()> {
         pack,
     )?;
     let point = source_point(pack.card(), &axes)?;
+    if args[1] == "--relaxation-ratio" {
+        let ratio = relaxation_ratio(pack.card(), &point, SelectionPolicy::SingleClaimOnly)?;
+        println!("frankensim.relaxation-ratio.v1");
+        println!("scope\tstress relative to the instant after an ideal strain step");
+        println!("pack\t{pack_id}");
+        println!("pack-identity\t{pack_identity}");
+        for (axis, value) in axes {
+            println!("axis-si\t{axis}\t{value:.17e}");
+        }
+        println!("stress-retained-fraction\t{ratio:.17e}");
+        return Ok(());
+    }
+    if args[1] == "--tensile-hold" {
+        let (material, state) = ResolvedPronyReference::tensile_hold(
+            pack.card(),
+            &point,
+            SelectionPolicy::SingleClaimOnly,
+        )?;
+        println!("frankensim.tensile-hold.v1");
+        println!("scope\tsource-fitted stress relaxation at the stated protocol");
+        println!("pack\t{pack_id}");
+        println!("pack-identity\t{pack_identity}");
+        println!("reference-law-identity\t{}", material.identity());
+        for (axis, value) in axes {
+            println!("axis-si\t{axis}\t{value:.17e}");
+        }
+        println!("tensile-stress-pa\t{:.17e}", -state.stress);
+        println!("work-density-j-m3\t{:.17e}", state.work);
+        println!("dissipated-density-j-m3\t{:.17e}", state.dissipated);
+        return Ok(());
+    }
+    let (length, area) = (number(&args[1])?, number(&args[2])?);
+    let request = PronyReferenceRequest {
+        limits: PronyReferenceLimits {
+            minimum_incremental_strain: number(&args[3])?,
+            maximum_incremental_strain: number(&args[4])?,
+            maximum_absolute_strain_rate_s: number(&args[5])?,
+            maximum_elapsed_s: number(&args[6])?,
+        },
+        original_length_axis,
+        original_area_axis,
+    };
     let material = ResolvedPronyReference::resolve(
         pack.card(),
         &point,

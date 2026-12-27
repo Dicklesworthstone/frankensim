@@ -1,0 +1,27 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"},
+    {"name": "volumetric-capacity", "unit": "J/m^3/K", "kind": "dimensional"},
+    {"name": "thermal-diffusivity", "unit": "m^2/s", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "slab-zone-central", "value": "1", "kind": "dimensional"},
+      {"name": "temperature", "value": "300.35K", "kind": "absolute-temperature"},
+      {"name": "mixture-acb16-limestone", "value": "1", "kind": "dimensional"},
+      {"name": "pavement-mixture-with-aggregate", "value": "1", "kind": "dimensional"},
+      {"name": "nmas", "value": "0.016m", "kind": "dimensional"},
+      {"name": "binder-content-mass-fraction", "value": "0.0481", "kind": "dimensional"},
+      {"name": "air-void-fraction", "value": "0.04", "kind": "dimensional"},
+      {"name": "vma-fraction", "value": "0.155", "kind": "dimensional"},
+      {"name": "vfb-fraction", "value": "0.739", "kind": "dimensional"},
+      {"name": "compaction-marshall-2x50", "value": "1", "kind": "dimensional"},
+      {"name": "moisture-content", "value": "0.014", "kind": "moisture-wet-mass"}
+    ]
+  }
+}

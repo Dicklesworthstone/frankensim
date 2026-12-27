@@ -1,0 +1,23 @@
+frankensim.matdb-manifest.v3
+pack_id	asphalt-mixture-acb16-limestone-gorszczyk2026
+redistribution	permitted	CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) primary MTPS thermal measurements and EN 12697 volumetric characterization with original specimen moisture and zone metadata. No article text or figures included.
+citation	Jarosław Górszczyk and Konrad Malicki (2026), Edge Zone Effect in Measurements of Asphalt Mixture Thermal Properties Using Transient Method, Materials 19(5), 894, Tables 1-4, Sections 2.2-3. https://doi.org/10.3390/ma19050894
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	volumetric_capacity	volumetric-capacity	dimensional
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	thermal_diffusivity	thermal-diffusivity	dimensional
+property	density	density	dimensional
+property	theoretical_maximum_density	theoretical-maximum-density	dimensional
+axis	mixture_acb16_limestone	mixture-acb16-limestone	dimensional
+axis	pavement_mixture_with_aggregate	pavement-mixture-with-aggregate	dimensional
+axis	nmas	nmas	dimensional
+axis	binder_content_mass_fraction	binder-content-mass-fraction	dimensional
+axis	air_void_fraction	air-void-fraction	dimensional
+axis	vma_fraction	vma-fraction	dimensional
+axis	vfb_fraction	vfb-fraction	dimensional
+axis	compaction_marshall_2x50	compaction-marshall-2x50	dimensional
+axis	moisture_content	moisture-content	moisture-wet-mass
+axis	slab_zone_central	slab-zone-central	dimensional
+axis	temperature	temperature	absolute-temperature

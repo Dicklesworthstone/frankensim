@@ -1,0 +1,15 @@
+frankensim.matdb-manifest.v5
+pack_id	solder-sn63pb37-shear-creep-mei1996
+redistribution	permitted	Selected attributed numerical data and original extraction notes only. No figure, article text or document licence included.
+citation	Zequn Mei, Helen A. Holder and Hubert A. Vander Plas (1996), Low-Temperature Solders, Hewlett-Packard Journal, August, article 10, pp. 4-6, Figs. 4 and 6(a). https://shiftleft.com/mirrors/www.hpl.hp.com/hpjournal/96aug/aug96a10.pdf
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	mei1996-sn63-shear	properties.tsv	material-tsv-v1
+property	creep_rate	secondary-shear-creep-strain-rate	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	stress	average-shear-stress	dimensional
+axis	cohort	source-cohort-sn63pb37-mei1996-shear	dimensional
+axis	secondary_stage	secondary-creep-stage	dimensional
+axis	from_plot	source-plot-coordinates	dimensional
+axis	aging_known	source-aging-history-known	dimensional
+axis	cooling_known	source-cooling-history-known	dimensional
+axis	height_known	source-joint-height-known	dimensional

@@ -1,0 +1,14 @@
+frankensim.matdb-manifest.v3
+pack_id	polyester-woven-high-tenacity-elfeky2024
+redistribution	permitted	Selected numerical values adapted from Tables 1, 2, and 5 (dry uncoated woven polyester fabrics BS1 and BS2) under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+citation	M. S. El-Feky, Amr H. Badawy, Khaled Mohamed Seddik, and Sarah Yahia, Evaluation of polyester high-tenacity fabric and carbon nanotube reinforcements for improving flexural response in concrete beams, Scientific Reports 14 (2024) 29723, Tables 1, 2, and 5 (neat woven polyester fabrics prior to concrete layup). https://doi.org/10.1038/s41598-024-76729-8
+license	CC-BY-4.0
+source	elfeky2024	properties.tsv	material-tsv-v1
+property	thickness	nominal-thickness	dimensional
+property	areal_density	areal-density	dimensional
+property	air_perm	air-permeability	dimensional
+property	uts	tensile-strength	dimensional
+property	elong	elongation-at-break	dimensional
+axis	weave	weave-structure	dimensional
+axis	direction	fabric-direction	dimensional
+axis	rh_known	source-moisture-known	dimensional

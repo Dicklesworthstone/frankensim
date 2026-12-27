@@ -1,0 +1,123 @@
+frankensim.matdb-source.v1
+observation	ohm-m1-m2-its	Dense-graded 12.5 mm NMAS unmodified control asphalt mixture (pen-64 base binder SG=1.03, 5.4 wt% binder, crushed mineral aggregate, short-term aged 2 h at 135 C, Superpave gyratory compacted at 600 kPa / 1.25 deg / 30 rpm to target air voids 7.0 +/- 0.5%, Phi 100 x 63.5 mm).	Ohm et al. (2026) Section 3.1.2, Tables 7, 10, 11: ASTM D6931 dry ITS (moisture-conditioned=0) versus AASHTO T 283 wet moisture-conditioned ITS (moisture-conditioned=1) and TSR at 25 C for standard gradation M1 C-Gstd (dry 0.76 MPa, wet 0.61 MPa, TSR=80.3%) and poor gradation M2 C-Gpoor (dry 0.68 MPa, wet 0.47 MPa, TSR=69.1%).	Explicitly separates dry versus moisture-conditioned states and standard versus poor aggregate gradations; viscoelastic Prony spectra and thermal properties were not measured in this study.
+observation	ohm-field-cores	Field core volumetric compaction comparison (n=3 cores each, 12.5 mm NMAS): conventional pavement core (OAC=5.32 +/- 0.08%, Va=4.2 +/- 0.4%, Gmb=2421 +/- 12 kg/m^3, Gmm=2527 +/- 9 kg/m^3) versus maintenance overlay core with poor aggregate (OAC=5.38 +/- 0.11%, Va=7.1 +/- 0.6%, Gmb=2356 +/- 18 kg/m^3, Gmm=2536 +/- 10 kg/m^3).	Ohm et al. (2026) Table 5 field core volumetric measurements.	Demonstrates distinct compacted air-void states (4.2% vs 7.1% Va) and bulk densities.
+scalar	its-dry-m1-gstd	ohm-m1-m2-its	indirect_tensile_strength	0.76	MPa	constant
+uncertainty	its-dry-m1-gstd	unstated	-	-	-	-
+validity	its-dry-m1-gstd	mixture_wma12p5_control	1	1	1
+validity	its-dry-m1-gstd	pavement_mixture_with_aggregate	1	1	1
+validity	its-dry-m1-gstd	nmas	0.0125	0.0125	m
+validity	its-dry-m1-gstd	aggregate_gradation_standard	1	1	1
+validity	its-dry-m1-gstd	binder_content_mass_fraction	0.054	0.054	1
+validity	its-dry-m1-gstd	air_void_fraction	0.070	0.070	1
+validity	its-dry-m1-gstd	compaction_gyratory_600kpa	1	1	1
+validity	its-dry-m1-gstd	short_term_aged_135c_2h	1	1	1
+validity	its-dry-m1-gstd	temperature	298.15	298.15	K
+validity	its-dry-m1-gstd	moisture_conditioned	0	0	1
+scalar	its-wet-m1-gstd	ohm-m1-m2-its	indirect_tensile_strength	0.61	MPa	constant
+uncertainty	its-wet-m1-gstd	unstated	-	-	-	-
+validity	its-wet-m1-gstd	mixture_wma12p5_control	1	1	1
+validity	its-wet-m1-gstd	pavement_mixture_with_aggregate	1	1	1
+validity	its-wet-m1-gstd	nmas	0.0125	0.0125	m
+validity	its-wet-m1-gstd	aggregate_gradation_standard	1	1	1
+validity	its-wet-m1-gstd	binder_content_mass_fraction	0.054	0.054	1
+validity	its-wet-m1-gstd	air_void_fraction	0.070	0.070	1
+validity	its-wet-m1-gstd	compaction_gyratory_600kpa	1	1	1
+validity	its-wet-m1-gstd	short_term_aged_135c_2h	1	1	1
+validity	its-wet-m1-gstd	temperature	298.15	298.15	K
+validity	its-wet-m1-gstd	moisture_conditioned	1	1	1
+scalar	tsr-m1-gstd	ohm-m1-m2-its	tensile_strength_ratio	0.803	1	constant
+uncertainty	tsr-m1-gstd	unstated	-	-	-	-
+validity	tsr-m1-gstd	mixture_wma12p5_control	1	1	1
+validity	tsr-m1-gstd	pavement_mixture_with_aggregate	1	1	1
+validity	tsr-m1-gstd	nmas	0.0125	0.0125	m
+validity	tsr-m1-gstd	aggregate_gradation_standard	1	1	1
+validity	tsr-m1-gstd	binder_content_mass_fraction	0.054	0.054	1
+validity	tsr-m1-gstd	air_void_fraction	0.070	0.070	1
+validity	tsr-m1-gstd	compaction_gyratory_600kpa	1	1	1
+validity	tsr-m1-gstd	short_term_aged_135c_2h	1	1	1
+validity	tsr-m1-gstd	temperature	298.15	298.15	K
+validity	tsr-m1-gstd	moisture_conditioned	1	1	1
+scalar	its-dry-m2-gpoor	ohm-m1-m2-its	indirect_tensile_strength	0.68	MPa	constant
+uncertainty	its-dry-m2-gpoor	unstated	-	-	-	-
+validity	its-dry-m2-gpoor	mixture_wma12p5_control	1	1	1
+validity	its-dry-m2-gpoor	pavement_mixture_with_aggregate	1	1	1
+validity	its-dry-m2-gpoor	nmas	0.0125	0.0125	m
+validity	its-dry-m2-gpoor	aggregate_gradation_standard	0	0	1
+validity	its-dry-m2-gpoor	binder_content_mass_fraction	0.054	0.054	1
+validity	its-dry-m2-gpoor	air_void_fraction	0.070	0.070	1
+validity	its-dry-m2-gpoor	compaction_gyratory_600kpa	1	1	1
+validity	its-dry-m2-gpoor	short_term_aged_135c_2h	1	1	1
+validity	its-dry-m2-gpoor	temperature	298.15	298.15	K
+validity	its-dry-m2-gpoor	moisture_conditioned	0	0	1
+scalar	its-wet-m2-gpoor	ohm-m1-m2-its	indirect_tensile_strength	0.47	MPa	constant
+uncertainty	its-wet-m2-gpoor	unstated	-	-	-	-
+validity	its-wet-m2-gpoor	mixture_wma12p5_control	1	1	1
+validity	its-wet-m2-gpoor	pavement_mixture_with_aggregate	1	1	1
+validity	its-wet-m2-gpoor	nmas	0.0125	0.0125	m
+validity	its-wet-m2-gpoor	aggregate_gradation_standard	0	0	1
+validity	its-wet-m2-gpoor	binder_content_mass_fraction	0.054	0.054	1
+validity	its-wet-m2-gpoor	air_void_fraction	0.070	0.070	1
+validity	its-wet-m2-gpoor	compaction_gyratory_600kpa	1	1	1
+validity	its-wet-m2-gpoor	short_term_aged_135c_2h	1	1	1
+validity	its-wet-m2-gpoor	temperature	298.15	298.15	K
+validity	its-wet-m2-gpoor	moisture_conditioned	1	1	1
+scalar	tsr-m2-gpoor	ohm-m1-m2-its	tensile_strength_ratio	0.691	1	constant
+uncertainty	tsr-m2-gpoor	unstated	-	-	-	-
+validity	tsr-m2-gpoor	mixture_wma12p5_control	1	1	1
+validity	tsr-m2-gpoor	pavement_mixture_with_aggregate	1	1	1
+validity	tsr-m2-gpoor	nmas	0.0125	0.0125	m
+validity	tsr-m2-gpoor	aggregate_gradation_standard	0	0	1
+validity	tsr-m2-gpoor	binder_content_mass_fraction	0.054	0.054	1
+validity	tsr-m2-gpoor	air_void_fraction	0.070	0.070	1
+validity	tsr-m2-gpoor	compaction_gyratory_600kpa	1	1	1
+validity	tsr-m2-gpoor	short_term_aged_135c_2h	1	1	1
+validity	tsr-m2-gpoor	temperature	298.15	298.15	K
+validity	tsr-m2-gpoor	moisture_conditioned	1	1	1
+scalar	rho-bulk-core-conv	ohm-field-cores	density	2421	kg/m^3	constant
+uncertainty	rho-bulk-core-conv	absolute	12	kg/m^3	not-given	-
+validity	rho-bulk-core-conv	mixture_wma12p5_control	1	1	1
+validity	rho-bulk-core-conv	pavement_mixture_with_aggregate	1	1	1
+validity	rho-bulk-core-conv	nmas	0.0125	0.0125	m
+validity	rho-bulk-core-conv	aggregate_gradation_standard	1	1	1
+validity	rho-bulk-core-conv	binder_content_mass_fraction	0.0532	0.0532	1
+validity	rho-bulk-core-conv	air_void_fraction	0.042	0.042	1
+validity	rho-bulk-core-conv	compaction_gyratory_600kpa	0	0	1
+validity	rho-bulk-core-conv	short_term_aged_135c_2h	0	0	1
+validity	rho-bulk-core-conv	moisture_conditioned	0	0	1
+validity	rho-bulk-core-conv	temperature	298.15	298.15	K
+scalar	rho-max-core-conv	ohm-field-cores	theoretical_maximum_density	2527	kg/m^3	constant
+uncertainty	rho-max-core-conv	absolute	9	kg/m^3	not-given	-
+validity	rho-max-core-conv	mixture_wma12p5_control	1	1	1
+validity	rho-max-core-conv	pavement_mixture_with_aggregate	1	1	1
+validity	rho-max-core-conv	nmas	0.0125	0.0125	m
+validity	rho-max-core-conv	aggregate_gradation_standard	1	1	1
+validity	rho-max-core-conv	binder_content_mass_fraction	0.0532	0.0532	1
+validity	rho-max-core-conv	air_void_fraction	0.042	0.042	1
+validity	rho-max-core-conv	compaction_gyratory_600kpa	0	0	1
+validity	rho-max-core-conv	short_term_aged_135c_2h	0	0	1
+validity	rho-max-core-conv	moisture_conditioned	0	0	1
+validity	rho-max-core-conv	temperature	298.15	298.15	K
+scalar	rho-bulk-core-poor	ohm-field-cores	density	2356	kg/m^3	constant
+uncertainty	rho-bulk-core-poor	absolute	18	kg/m^3	not-given	-
+validity	rho-bulk-core-poor	mixture_wma12p5_control	1	1	1
+validity	rho-bulk-core-poor	pavement_mixture_with_aggregate	1	1	1
+validity	rho-bulk-core-poor	nmas	0.0125	0.0125	m
+validity	rho-bulk-core-poor	aggregate_gradation_standard	0	0	1
+validity	rho-bulk-core-poor	binder_content_mass_fraction	0.0538	0.0538	1
+validity	rho-bulk-core-poor	air_void_fraction	0.071	0.071	1
+validity	rho-bulk-core-poor	compaction_gyratory_600kpa	0	0	1
+validity	rho-bulk-core-poor	short_term_aged_135c_2h	0	0	1
+validity	rho-bulk-core-poor	moisture_conditioned	0	0	1
+validity	rho-bulk-core-poor	temperature	298.15	298.15	K
+scalar	rho-max-core-poor	ohm-field-cores	theoretical_maximum_density	2536	kg/m^3	constant
+uncertainty	rho-max-core-poor	absolute	10	kg/m^3	not-given	-
+validity	rho-max-core-poor	mixture_wma12p5_control	1	1	1
+validity	rho-max-core-poor	pavement_mixture_with_aggregate	1	1	1
+validity	rho-max-core-poor	nmas	0.0125	0.0125	m
+validity	rho-max-core-poor	aggregate_gradation_standard	0	0	1
+validity	rho-max-core-poor	binder_content_mass_fraction	0.0538	0.0538	1
+validity	rho-max-core-poor	air_void_fraction	0.071	0.071	1
+validity	rho-max-core-poor	compaction_gyratory_600kpa	0	0	1
+validity	rho-max-core-poor	short_term_aged_135c_2h	0	0	1
+validity	rho-max-core-poor	moisture_conditioned	0	0	1
+validity	rho-max-core-poor	temperature	298.15	298.15	K

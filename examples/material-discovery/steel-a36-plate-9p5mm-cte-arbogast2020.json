@@ -1,0 +1,18 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "linear-thermal-expansion-coefficient", "unit": "K^-1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "kind": "absolute-temperature", "value": "373.15K"},
+      {"name": "measurement-direction", "kind": "dimensional", "value": "0"},
+      {"name": "plate-thickness", "kind": "dimensional", "value": "0.0095m"},
+      {"name": "source-measurement-method", "kind": "dimensional", "value": "1"}
+    ]
+  }
+}

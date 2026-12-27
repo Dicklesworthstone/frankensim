@@ -1,0 +1,23 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"},
+    {"name": "density", "unit": "kg/m3", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "core-top-depth", "value": "704m", "kind": "dimensional"},
+      {"name": "core-bottom-depth", "value": "704.2m", "kind": "dimensional"},
+      {"name": "source-porosity-fraction", "value": "0.067", "kind": "dimensional"},
+      {"name": "vertical-heat-flow", "value": "1", "kind": "dimensional"},
+      {"name": "formation-dip-se-degrees", "value": "25", "kind": "dimensional"},
+      {"name": "source-preserved-core", "value": "1", "kind": "dimensional"},
+      {"name": "saturation-known", "value": "0", "kind": "dimensional"},
+      {"name": "test-temperature-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

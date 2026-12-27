@@ -15,8 +15,11 @@
 source_id	kind	basis	licence	link	decided_by	date	note
 3m-2216-gray-cured-2024	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 3m-dp420-black-cured	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+abd-elrahman-2020-paste-a0	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	dry A0 paste from Table 2 and section 4.1.5
 accoya-radiata-pine-datasheet-2025	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 acrylic-pmma-npl-mat7	government	facts-with-citation	-	https://eprintspublications.npl.co.uk/4116/1/MAT7.pdf	the importer, in the manifest	2026-12-24	numbers with their citation; from a report of the National Physical Laboratory under Crown copyright
+ahmed-2023-brick-ppw0	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	conventional fired clay control from Tables 3 and 4
+ahmed-2023-brick-ppw10	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	PPW-10% fired clay from Tables 3 and 4
 air-dry-ussa1976	government	public-domain	-	https://ntrs.nasa.gov/citations/19770009539	NASA, in the report's NTRS record	-	work of the United States government
 airex-c70-130-2022	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 airex-c70-55-2022	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -38,7 +41,10 @@ aluminum-2024-t3-mil-hdbk-5j-thermal	government	public-domain	-	-	the importer, 
 aluminum-2024-t3-nasa-tn-d6448	government	public-domain	-	https://ntrs.nasa.gov/citations/19720003309	NASA, in the report's NTRS record	-	work of the United States government
 aluminum-2024-t3-sheet-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 aluminum-2024-t4-damping-nasa-tn-d2893	government	public-domain	-	https://ntrs.nasa.gov/citations/19650021096	NASA, in the report's NTRS record	-	work of the United States government
+aluminum-206-t6-cast-ornl-2017	government	facts-with-citation	-	https://www.osti.gov/servlets/purl/1360031	the importer, in the manifest	2026-12-24	numbers with their citation; no text, table layout or picture; an Oak Ridge paper paid for by the US Department of Energy
 aluminum-3003-f-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+aluminum-319-t7-cast-ornl-2017	government	facts-with-citation	-	https://www.osti.gov/servlets/purl/1360031	the importer, in the manifest	2026-12-24	numbers with their citation; no text, table layout or picture; an Oak Ridge paper paid for by the US Department of Energy
+aluminum-356-t6-cast-ornl-2017	government	facts-with-citation	-	https://www.osti.gov/servlets/purl/1360031	the importer, in the manifest	2026-12-24	numbers with their citation; no text, table layout or picture; an Oak Ridge paper paid for by the US Department of Energy
 aluminum-5005-austral-wright-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 aluminum-5052-austral-wright-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 aluminum-5083-o-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
@@ -49,6 +55,7 @@ aluminum-6063-t6-hydro-2026	manufacturer or trade body	not-established	-	-	the o
 aluminum-6082-t6-hydro-2019	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 aluminum-7075-t6-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 aluminum-7075-t6-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citations/19660014513	NASA, in the report's NTRS record	-	work of the United States government
+aluminum-a356-t6-cast-ornl-2017	government	facts-with-citation	-	https://www.osti.gov/servlets/purl/1360031	the importer, in the manifest	2026-12-24	numbers with their citation; no text, table layout or picture; an Oak Ridge paper paid for by the US Department of Energy
 aluminum-buffed-normal-emittance-nasa-rp1121	government	public-domain	-	https://ntrs.nasa.gov/citations/19840015630	NASA, in the report's NTRS record	-	work of the United States government
 aluminum-ec-h19-conductor-hb109-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
 aluminum-ec-h19-nbs-hb109	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -79,6 +86,13 @@ arsenic-acid-aqueous-nmk2014	journal or thesis	not-established	-	-	the owner let
 arsenopyrite-handbook-mineralogy	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 arsenous-acid-aqueous-nbs1989	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
 ash-white-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+asphalt-binder-petroleum-nbs-mp97-thermal	government	public-domain	-	https://doi.org/10.6028/NBS.MP.97	U.S. Bureau of Standards	2026-12-25	work of the United States government; Cragoe (1929) NBS MP 97 Tables 1, 10, 12, 18
+asphalt-binder-pg58s28-orozco2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	unmodified PG 58S-28 binder Tables 1, 3, 4 plus bounded repository Prony lowerings with explicit fit-vs-heldout split
+asphalt-mixture-ac16-base-zhang2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	AC-16 base asphalt mixture (BM) Tables 1-4 and 6
+asphalt-mixture-ac16-sbs-zhang2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	AC-16 SBS-modified asphalt mixture (SMM) Tables 1-4 and 6
+asphalt-mixture-acb16-limestone-gorszczyk2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	AC_B 16 mm limestone binding course Tables 1-4 (central bulk and corner edge zones)
+asphalt-mixture-hma-neat-doruk2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	neat control dense-graded HMA Tables 1-3 (k(T) 20-40 C without Cp)
+asphalt-mixture-wma12p5-moisture-ohm2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	12.5 mm dense control mixture dry vs AASHTO T 283 wet ITS/TSR and Table 5 field cores
 aspen-pyrogel-xte-rev42	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 atkins-1964-al6061t6-lathe-0p30um-vacuum-interface	government	public-domain	-	https://ntrs.nasa.gov/citations/19660028516	NASA, in the report's NTRS record	-	work of the United States government
 atkins-1964-al6061t6-lathe-1p4um-vacuum-interface	government	public-domain	-	https://ntrs.nasa.gov/citations/19660028516	NASA, in the report's NTRS record	-	work of the United States government
@@ -116,6 +130,7 @@ beryllium-copper-nist-thermal-reference	government	permission	NIST public inform
 beryllium-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 bicarbonate-ion-aqueous-nbs1989	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
 bicarbonate-ion-aqueous-usgs-b2131	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
+billerud-pure-decor-160-2022	manufacturer or trade body	facts-with-citation	-	https://www.billerud.com/globalassets/billerud/our-offer/packaging-materials/containerboard/tech-data-sheet-pure-decor-2022-02-imperial-units.pdf	the importer, in the manifest	2026-12-25	selected typical values from the 160 g/m2 column and SI conversions, no licence to the sheet
 birch-yellow-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 bismuth-fine-metals-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 bornite-handbook-mineralogy	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -126,7 +141,9 @@ bow-hair-horse-pitteroff-woodhouse-acustica1998	journal or thesis	facts-with-cit
 brass-70-30-c26000-ho-1978	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.555583.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; the conductivity comes from a reference table whose copyright the US Secretary of Commerce assigned to the American Institute of Physics and the American Chemical Society, density and moduli from a United States military handbook
 brass-70-30-nbs-c447-hardness	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 brass-85-15-c23000-ho-1978	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.555583.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; the conductivity comes from a reference table whose copyright the US Secretary of Commerce assigned to the American Institute of Physics and the American Chemical Society, density and moduli from a United States military handbook
+brass-c26000-cuzn30-dki-reference	manufacturer or trade body	facts-with-citation	-	https://kupfer.de/wp-content/uploads/2019/11/CuZn30-1.pdf	the importer, in the manifest	2026-12-25	numerical entries from Deutsches Kupferinstitut Werkstoff-Datenblatt CuZn30 (CW505L, Stand 2005)
 brass-c26000-nist-cryogenic	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+brass-c28000-cuzn40-dki-i5-reference	manufacturer or trade body	facts-with-citation	-	https://kupfer.de/wp-content/uploads/2019/09/i5.pdf	the importer, in the manifest	2026-12-25	numerical entries from Deutsches Kupferinstitut Informationsdruck i.5 Ausklapptabelle CuZn40 (CW509L / UNS C28000)
 brass-c36000-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 brass-c46400-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 brass-cartridge-c26000-mil-hdbk-698a	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -142,6 +159,7 @@ bronze-bell-cusn22-corroded-q-bentahar2023	journal or thesis	licensed	CC BY 4.0	
 bronze-bell-eijsbouts-vacuum-loss-vanhouten1997	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 bronze-c65500-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 bronze-c93200-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+bronze-c93200-cusn7zn4pb7-dki-reference	manufacturer or trade body	facts-with-citation	-	https://kupfer.de/wp-content/uploads/2019/11/CuSn7Zn4Pb7-C.pdf	the importer, in the manifest	2026-12-25	numerical entries from Deutsches Kupferinstitut Werkstoff-Datenblatt CuSn7Zn4Pb7-C (CC493K / UNS C93200, Stand 2005)
 bronze-c95400-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 bronze-gunmetal-damping-rsic508	government	public-domain	-	https://ntrs.nasa.gov/citations/19670002730	NASA, in the report's NTRS record	-	work of the United States government
 bueno-jkdwt-2021	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
@@ -199,8 +217,12 @@ chang-2026-ss304-krytox-lvp-ambient-interface	government	permission	NASA: public
 chang-2026-ss304-krytox-lvp-vacuum-interface	government	permission	NASA: public use permitted	https://ntrs.nasa.gov	NASA	-	a contractor's report; as its NTRS record states
 chen-2022-tp316h-316h-steel-dry-impact-interface	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 cherry-black-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+chloroprene-cr45-grzadziela2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-25	Grządziela & Kluczyk (2026), Materials 19(22):4903 (DOI 10.3390/ma19224903), Tables 1-5, CR 45 ShA Propolimer TA2030-14M6X18 mount Prony, harmonic and compression stiffness data
+chloroprene-cr60-grzadziela2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-25	Grządziela & Kluczyk (2026), Materials 19(22):4903 (DOI 10.3390/ma19224903), Tables 1-5, CR 60 ShA Propolimer TA2030-14M6X18 mount Prony, harmonic and compression stiffness data
 chromium-espi-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 chromium-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
+clay-ps6-lukawska-2020	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Łukawska et al., DOI 10.3390/en13040914, Table 2, PS-6. Converted density and averaged conductivity triplets.
+coarse-sand-pns3-lukawska-2020	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Łukawska et al., DOI 10.3390/en13040914, Table 1, PNS-3. Converted density and averaged conductivity triplets.
 cobalt-goodfellow-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 concrete-argex-wc045-moreno2019	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 concrete-ca25-wc045-moreno2019	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
@@ -243,6 +265,8 @@ copper-sulfate-pentahydrate-ixom-reference	manufacturer or trade body	not-establ
 cord-polyamide-geoaccess-4mm	manufacturer or trade body	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	Gleistein GeoAccess metric technical data for the 4 mm polyamide braid
 corkboard-nist-srd81	government	facts-with-citation	-	https://srdata.nist.gov/insulation/	the importer, in the manifest	2026-12-23	numbers with their citation; a NIST database whose pages carry a US government copyright line; the straight line through the rows is this repository's
 cotronics-resbond940-zircon-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+cotton-plain-woven-kes-dong2019	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Dong et al. (2019) Polymers 11(10):1697 (DOI 10.3390/polym11101697, PMC6836099), untreated bleached 100% cotton plain-woven control CF KES-FB bending/hysteresis/friction and Instron tension at 20 C / 65% RH
+cotton-woven-fast-rudolf2021	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Rudolf et al. (2021) Materials 14(18):5124 (DOI 10.3390/ma14185124, PMC8464815), 100% cotton woven fabric FAST warp/weft bending rigidity, extensibility E100, shear rigidity, surface thickness, and areal mass
 cottonwood-eastern-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 covellite-solid-usgs-b2131-thermochemistry	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 covestro-makrolon-2405	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -268,6 +292,7 @@ dolomite-handbook-mineralogy-reference	handbook	not-established	-	-	the owner le
 dolomite-solid-usgs-b2131-thermochemistry	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 douglas-fir-12-percent-water-fpl-gtr282	government	public-domain	-	https://research.fs.usda.gov/download/treesearch/62243.pdf	the importer, in the manifest	2026-12-24	work of the United States government
 douglas-fir-coast-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+douglas-fir-msr-1800f-green-evans-2003	journal or thesis	facts-with-citation	-	https://research.fs.usda.gov/download/treesearch/8560.pdf	the importer, in the manifest	2026-12-25	Attributed group data from Green and Evans (2003). Thermal estimates from FPL-GTR-282 Chapter 4, no article redistribution.
 dowfrost-pg50-40-60c	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 dowsil-732-seven-day-cure	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 dowtherm-sr1-eg50-40-60c	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -307,8 +332,10 @@ evonik-rohacell-51-igf-2022	manufacturer or trade body	not-established	-	-	the o
 evonik-rohacell-71-igf-2022	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 face-g-cdtrf-g-2023-v1	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 felt-wool-chokla-shakyawar2007	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	selected numbers from two publications. NIScPR reserves rights to the articles
+fermacell-firepanel-a1-125	manufacturer or trade body	facts-with-citation	-	-	importer	2026-12-25	James Hardie Europe Firepanel A1, isolated thickness, bulk density with tolerance and approximate areal mass. No source text or layout.
 fermacell-gypsum-fibreboard-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 fermacell-powerpanel-h2o-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+ferrite-y30-kim-baek-2026-bh	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors via MDPI	2026-12-25	https://doi.org/10.3390/app16021094, digitized and rounded selected points of Figure 13
 finsa-fibrapan-bio-18mm-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 finsa-fibrapan-model-30mm-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 finsa-fimapan-af-38mm-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -317,6 +344,7 @@ fluorite-caf2-crystran-reference	manufacturer or trade body	not-established	-	-	
 foamglas-one-astm-2022	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 foamglas-t4-plus-100mm-2025	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 formfutura-petg-a1-plate	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-24	publisher's Crossref record for 10.3390/ma19132793
+francke-2025-xps4	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	XPS 4 data for the tested exposure histories from Tables 2 and 3
 franklinite-solid-usgs-b2131-thermochemistry	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 fredebeul-beverungen-2024-ss316l-magcr-freudenberg-h14-electrical-contact-interface	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 fsri-acrylic-countertop-dried-2021	laboratory	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -390,9 +418,13 @@ gold-14k-px0314	manufacturer or trade body	facts-with-citation	-	-	the importer,
 gold-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 gold-pure-nbs-c447	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 gold-solid-nbs1989-thermochemistry	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
+gold-template-stripped-mcpeak-2015	journal or thesis	licensed	CC0 1.0	https://refractiveindex.info/database/data/main/Au/nk/McPeak.yml	refractiveindex.info	2026-12-25	n and k at nine tabulated vacuum wavelengths from the CC0 dataset. Preparation from McPeak et al., DOI 10.1021/ph5004237.
 granite-jining-chen-yin-2024	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record
 graphite-solid-usgs-b2131	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
+gravel-pns4-lukawska-2020	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Łukawska et al., DOI 10.3390/en13040914, Table 1, PNS-4. Converted density and averaged conductivity triplets.
 gray-cast-iron-s2-s	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
+gray-stuart-2019-140ktl	journal or thesis	facts-with-citation	-	https://doi.org/10.1007/s10570-019-02462-5	the importer, in the manifest	2026-12-25	selected 140 KTL measurements and calculations, no licence to the article
+gray-stuart-2019-b-flute-140ktl-150rfm-140ktl	journal or thesis	facts-with-citation	-	https://doi.org/10.1007/s10570-019-02462-5	the importer, in the manifest	2026-12-25	selected B-flute measurements and calculations from Tables 1 and 2, no licence to the article
 guitar-cedar-western-red-fpl-gtr282-shell	government	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 guitar-cherry-wild-3ply-fpl-gtr282-shell	government	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 guitar-mahogany-african-fpl-gtr282-laudares2023-shell	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record
@@ -472,13 +504,17 @@ iron-pure-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citatio
 iso1996-method-c-spur-20t-40t	journal or thesis	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 isola-fr408hr-core-dielectric-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 jinshan-n42-pristine-temperature	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
+jinshan-n42-pristine-temperature-curves	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors via Elsevier	2026-12-25	https://doi.org/10.1016/j.jmrt.2024.12.235, digitized pristine magnet polarization from Figure 10a and derived normal flux density
 joanna-hosco-sgs-bond-2011	laboratory	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+kairyte-2020-pur40-2p1-20	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	initial and aged spray foam measurements from Table 6
 kaolinite-handbook-mineralogy	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 kaolinite-solid-nbs1989-thermochemistry	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
 katsivardi-2025-pla-metal-dry-air-interface	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 kevlar49-composite-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 kevlar49-fiber-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 kim-baek-2026-y30-afcp-demagnetization	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
+kowalski-2025-engjl250-gbz12-bronze-dry-interface	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-25	Kowalski et al. (2025), Materials 18(14), 3283, PMC12299352 Table 4-5 dry n=3 COF replicates
+kowalski-2025-engjl250-gbz12-bronze-gl5-oil-interface	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-25	Kowalski et al. (2025), Materials 18(14), 3283, PMC12299352 Table 4 & 6 starved GL-5 oil n=3 COF replicates
 kronobuild-betonyp-thermal-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 kronobuild-dfp-thermal-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 kronobuild-osb-superfinish-eco-dry	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -493,6 +529,7 @@ lead-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdrep
 lead-pure-nbs-c447	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 lead-solid-conductivity-nbs-rp668	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 lead-solid-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
+limestone-madera-vc1-usgs-1987	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-25	Munroe and Sass, USGS OFR 87-184 Table 1, p. 10. USGS staff measurements on VC-1 cores.
 lineira-del-rio-2025-100cr6-atf-cvt-oil-interface	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 lineira-del-rio-2025-100cr6-atf-dct-oil-interface	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 lineira-del-rio-2025-100cr6-giii3-oil-interface	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
@@ -557,6 +594,7 @@ methane	government	public-domain	-	https://ntrs.nasa.gov/citations/20020085330	N
 metsa-kerto-qp-39mm-2023	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 metsa-kerto-qp-75mm-2023	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 metsa-kerto-s-lvl-2023	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+mg-chemicals-8329tcf-cured-2018	manufacturer or trade body	facts-with-citation	-	https://mgchemicals.com/downloads/tds/tds-8329tcf-2parts.pdf	the importer, in the manifest	2026-12-25	selected cured bulk results and SI conversions only, no reproduced TDS
 mg-chemicals-832c-cured-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 mg-chemicals-832fx-cured-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 mg-chemicals-832tc-cured-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -571,12 +609,14 @@ molybdenum-attl-reference	manufacturer or trade body	not-established	-	-	the own
 molybdenum-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 molybdenum-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 molycop-sag-charge-packing-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+momentive-rtv167-seven-day-cure-2021	manufacturer or trade body	facts-with-citation	-	https://www.momentive.com/content/dam/momentive/en-us/products/tds/snapsil/snapsil-rtv160-and-rtv167-adhesive-sealants-tds.pdf	the importer, in the manifest	2026-12-25	selected cured properties of RTV167 only, no reproduced TDS
 momentive-rtv615-100c-cure-2021	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 momentive-rtv655-100c-cure-2021	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 monel-400-special-metals-2005	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 morgan-superwool-plus-128-2025	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 morgan-superwool-plus-160-2025	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 morgan-superwool-plus-96-2025	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+mrowczynski-2024-b-flute-125-120-125	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	B-flute facts and derived values from Tables 1, 3 and A1
 music-wire-nbs-c447	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 music-wire-spring-moduli-fuchs-1968	government	permission	NASA: public use permitted	https://ntrs.nasa.gov	NASA	-	a contractor's report; as its NTRS record states
 mylar-1000a-dupont-conductivity	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -598,6 +638,7 @@ nasa-uam-nomex-410-slot-liner	government	permission	NASA: public use permitted	h
 natural-rubber-gum-nist-srd81	government	facts-with-citation	-	https://srdata.nist.gov/insulation/	the importer, in the manifest	2026-12-23	numbers with their citation; a NIST database whose pages carry a US government copyright line; the straight line through the rows is this repository's
 natural-rubber-nr50-compression-kayaci2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	adapted fourth-cycle compression and one-hour hold readings, Polymers 17 (2025) 3091
 natural-rubber-nr60-compression-kayaci2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	adapted fourth-cycle compression and one-hour hold readings, Polymers 17 (2025) 3091
+nbr-45sha-grzadziela2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-25	Grządziela & Kluczyk (2026), Materials 19(22):4903 (DOI 10.3390/ma19224903), Tables 1-5, NBR 45 ShA Propolimer TA2030-14M6X18 mount Prony, harmonic and compression stiffness data
 neon	government	public-domain	-	https://ntrs.nasa.gov/citations/20020085330	NASA, in the report's NTRS record	-	work of the United States government
 neon-nasa9-mcbride2002	government	public-domain	-	https://ntrs.nasa.gov/citations/20020085330	NASA, in the report's NTRS record	-	work of the United States government
 neon-transport-kestin1984	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
@@ -620,9 +661,11 @@ nitrogen-transport-lemmon2004	journal or thesis	facts-with-citation	-	-	the impo
 nitrogen-transport-svehla1995	government	public-domain	-	https://ntrs.nasa.gov/citations/19950021761	NASA, in the report's NTRS record	-	work of the United States government
 norplex-np509-melamine-glass-coupons-2022	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 norplex-np510a-fr4-coupons-2022	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+nr50-sbr50-compound-mujalrosas2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-25	Mujal-Rosas et al. (2026), Polymers 18(12):1448 (DOI 10.3390/polym18121448), Tables 1-2, 0GTRNRSBR NR50/SBR50/30SiO2/30CB co-measured modulus, tensile, hardness and density
 nylon-6-hattori-1962	journal or thesis	facts-with-citation	-	https://archive.org/details/nasa_techdoc_19710064722	the importer, in the manifest	2026-12-24	numbers with their citation; read by this repository from a figure of a book chapter that NASA distributes
 oak-northern-red-12-percent-water-fpl-gtr282	government	public-domain	-	https://research.fs.usda.gov/download/treesearch/62243.pdf	the importer, in the manifest	2026-12-24	work of the United States government
 oak-northern-red-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+oak-pressure-treatment-sahin-kol-2010	journal or thesis	facts-with-citation	-	https://bioresources.cnr.ncsu.edu/BioRes_05/BioRes_05_2_0545_SahinKol_UKO_Thermal_Cond_Oak_Impreg_Chem_Finished_750.pdf	the importer, in the manifest	2026-12-25	Selected facts and original SI conversions from Şahin Kol et al. (2010), Tables 1, 2, 3 and 5. Unfinished coupons only.
 oak-white-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 ofhc-copper-rrr100	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 osb-aspen-pu-1992-mill7-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -653,9 +696,11 @@ perspex-smith-woodhouse-jmps2000	journal or thesis	facts-with-citation	-	-	the i
 pet-amorphous-eiermann-hellwege-1962	journal or thesis	facts-with-citation	-	https://archive.org/details/nasa_techdoc_19710064722	the importer, in the manifest	2026-12-24	numbers with their citation; read by this repository from a figure of a book chapter that NASA distributes
 pet-crystalline-eiermann-hellwege-1962	journal or thesis	facts-with-citation	-	https://archive.org/details/nasa_techdoc_19710064722	the importer, in the manifest	2026-12-24	numbers with their citation; read by this repository from a figure of a book chapter that NASA distributes
 pet-mylar-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+petcu-2023-cellulose-p4	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	P4 cellulose density and fitted conductivity values from Table 5
 phosphor-bronze-5a-mil-hdbk-698a	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 phosphor-bronze-c51000-mil-hdbk-698a	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 phosphor-bronze-c51000-nist-mono177	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+phosphor-bronze-c51000-nist-mono177-thermal-elastic	government	public-domain	-	https://nvlpubs.nist.gov/nistpubs/Legacy/MONO/nistmonograph177.pdf	NIST / US Government Printing Office	2026-12-25	work of the United States government (NIST Monograph 177 Ch. 20-21 C51000 CTE, k, G, Cv)
 phosphor-bronze-c52100-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 pilkington-float-glass-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 pine-eastern-white-12-percent-water-fpl-gtr282	government	public-domain	-	https://research.fs.usda.gov/download/treesearch/62243.pdf	the importer, in the manifest	2026-12-24	work of the United States government
@@ -676,6 +721,8 @@ plywood-dry-nist-srd81	government	facts-with-citation	-	https://srdata.nist.gov/
 plywood-southern-pine-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 point-reactor-spert3-ecore-u235-thermal	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 polyamide-nylon-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+polyester-plain-woven-cft-saravanja2024	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Saravanja et al. (2024) Polymers 16(23):3238 (DOI 10.3390/polym16233238, PMC11644763), CFT standard bleached 100% polyester plain-woven fabric warp tension across unwashed/10x-washed and ISO 4892-2 UV aging states
+polyester-woven-high-tenacity-elfeky2024	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	El-Feky et al. (2024) Scientific Reports 14:29723 (DOI 10.1038/s41598-024-76729-8, PMC11541560), uncoated 100% high-tenacity polyester Plain 1/1 (BS1) and Twill 2/2 (BS2) woven fabrics thickness, areal mass, air permeability, and warp/weft tension
 polyethylene-low-density-eiermann-1962	journal or thesis	facts-with-citation	-	https://archive.org/details/nasa_techdoc_19710064722	the importer, in the manifest	2026-12-24	numbers with their citation; read by this repository from a figure of a book chapter that NASA distributes
 polyimide-kapton-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 polyoxymethylene-acetal-eiermann-1965	journal or thesis	facts-with-citation	-	https://archive.org/details/nasa_techdoc_19710064722	the importer, in the manifest	2026-12-24	numbers with their citation; read by this repository from a figure of a book chapter that NASA distributes
@@ -705,6 +752,7 @@ ptfe-teflon-nist-cryogenic	government	permission	NIST public information	https:/
 ptfe-teflon-nist-srd81	government	facts-with-citation	-	https://srdata.nist.gov/insulation/	the importer, in the manifest	2026-12-24	numbers with their citation; a NIST database whose pages carry a US government copyright line
 pvc-cable-insulation-nist-sp1013-1	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 pvc-cryogenic-nist	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+pvc-k70-deht-dehf-matos-2019	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Tables 1 and 2, PVC1 to PVC5 only, see https://doi.org/10.3390/ma12142336 for source, reorganized and converted to SI
 pvc-rigid-sheldon-lane-1965	journal or thesis	facts-with-citation	-	https://archive.org/details/nasa_techdoc_19710064722	the importer, in the manifest	2026-12-24	numbers with their citation; read by this repository from a figure of a book chapter that NASA distributes
 pwr-uo2-pin-to-coolant-vera-dittus-boelter-interface	government	facts-with-citation	-	-	the importer, in the manifest	-	numbers from an IAEA technical document
 pyrite-handbook-mineralogy-reference	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -717,9 +765,11 @@ quartz-alpha-nist-shomate-caloric	government	not-established	-	-	the owner let i
 quartz-assiros-petrakis-2017-austin	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the importer, in the manifest	-	as the manifest states it; the publisher registered no licence with Crossref
 quartz-crystal-crystran-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 quikrete-5000-concrete-1007-2022	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+rebar-a615-grade60-gerdau-jenkins-2015	journal or thesis	facts-with-citation	-	https://engineering.purdue.edu/~frosch/SlenderColumns/Slender%20Column%20Report.pdf#page=41	the importer, in the manifest	2026-12-25	four numerical observations from Jenkins and Frosch section 3.3.2, converted from ksi. No licence to the report.
 rebar-a615-grade60-zhao2016-m1	journal or thesis	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 rebar-a615-grade60-zhao2016-m4	journal or thesis	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 rec-tpu-easyflex-golovkin2026-creep-reference	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the importer, in the manifest	-	as the manifest states it; the publisher registered no licence with Crossref
+red-pine-ethanolamine-copper-lebow-2010	journal or thesis	facts-with-citation	-	https://research.fs.usda.gov/download/treesearch/37750.pdf	the importer, in the manifest	2026-12-25	Red pine small clears, pressure groups and untreated controls from Lebow et al. (2010). Original reference inertia estimate. No article redistribution.
 redwood-old-growth-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 rheolube-2000-pennzane-grease	government	permission	NASA: public use permitted	https://ntrs.nasa.gov	NASA	-	a contractor's report; as its NTRS record states
 rockwool-prorox-sl960-en-2020	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -752,6 +802,8 @@ sandeep-2020-glass-rubber-air-impact-interface	journal or thesis	licensed	CC BY 
 sapele-fpl-gtr190	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 sapphire-al2o3-crystran-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 sapphire-nist-thermal-expansion-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
+sbr-ker1500-gaca2025	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-25	Gaca & Lipińska (2025), Polymers 17(24):3271 (DOI 10.3390/polym17243271), Tables 7, 10, 12, 14 and Section 3, KER 1500 SBR unfilled vs 5 phr N550 CB LVR shear moduli, Payne effect, 1800 s shear relaxation and Tg
+sbr-ssbr-tdae-pierige2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-25	Pierigé et al. (2026), ACS Polymers Au 6(3):891-905 (DOI 10.1021/acspolymersau.6c00018), Tables 1, 3, 6, TDAE-extended S-SBR 45 phr CB (vREF) vs CB-free (vREF_CF) ISO 37 tensile stress-strain and DSC/DMA Tg
 schott-borofloat33-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 scorodite-solid-nmk2014	journal or thesis	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 shell-heat-transfer-oil-s2-2011	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -765,6 +817,7 @@ silicon-high-purity-thermal-reference	government	facts-with-citation	-	https://s
 silicon-nist-thermal-expansion-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 silicon-nitride-sn240o-kyocera-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 silicon-nitride-sn241o-kyocera-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+silicon-p41-jaakkola-2014	journal or thesis	facts-with-citation	-	https://doi.org/10.1109/TUFFC.2014.3007	the importer, in the manifest	2026-12-25	P4.1 numerical facts and calculated stiffness only, no article licence. NASA CR-174869 density from public-use record 19860021558.
 silicone-rubber-silastic-nist-srd81	government	facts-with-citation	-	https://srdata.nist.gov/insulation/	the importer, in the manifest	2026-12-24	numbers with their citation; a NIST database whose pages carry a US government copyright line
 silicone-rubber-strip-dma-liu2023	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-23	Liu et al. (2023), vector marker readings of the unshifted sweeps in Figures 5a, 6a and 7a
 silver-drawn-hard-uts-nbs-c101	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -775,6 +828,7 @@ silver-pure-smith-fickett-nist1995	government	public-domain	-	-	the importer, in
 silver-pure-wrap-nist1995	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 silver-solid-nbs1989-thermochemistry	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
 silver-sulfide-alpha-solid-nbs1989	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
+silver-template-stripped-mcpeak-2015	journal or thesis	licensed	CC0 1.0	https://refractiveindex.info/database/data/main/Ag/nk/McPeak.yml	refractiveindex.info	2026-12-25	n and k at nine tabulated vacuum wavelengths from the CC0 dataset. Preparation from McPeak et al., DOI 10.1021/ph5004237.
 sjolund-2020-y30-catalog-model-inputs	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 smartply-strongdeck-osb4-30mm-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 smooth-on-dragon-skin20-seven-day-2025	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -805,9 +859,14 @@ solder-sac305-kester-2023	manufacturer or trade body	not-established	-	-	the own
 solder-sac305-shear-creep-hsu2013	journal or thesis	licensed	CC BY 3.0	https://creativecommons.org/licenses/by/3.0/	the publisher	2026-12-22	the publisher's Crossref record
 solder-sac305-tensile-creep-hsu2013	journal or thesis	licensed	CC BY 3.0	https://creativecommons.org/licenses/by/3.0/	the publisher	2026-12-22	the publisher's Crossref record
 solder-sn42bi58-indium-ribbon-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+solder-sn63pb37-array-2023	manufacturer or trade body	facts-with-citation	-	https://arraysolders.com/wp-content/uploads/2023/06/TDS-63sn37pb.pdf	the importer	2026-12-26	Expansion interval, nominal eutectic temperature, electrical and thermal conductivity and derived resistivity. No source text or table layout.
+solder-sn63pb37-coining-bulk	manufacturer or trade body	facts-with-citation	-	https://www.ametekinterconnect.com/-/media/ametek-ecp/v2/files/cw_datasheets_sds_cfsi/datasheets/sn63pb37%20data%20sheet.pdf?la=en	the importer	2026-12-25	Five bulk reference values. No source document, images or table layout.
 solder-sn63pb37-fros-dsc-2022	journal or thesis	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture; the article is CC BY-NC-ND 4.0: no commercial use, no changed copies
 solder-sn63pb37-indium-ribbon-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+solder-sn63pb37-lloyd-1995	journal or thesis	facts-with-citation	-	https://doi.org/10.1109/IEMT.1995.526123	the importer	2026-12-25	Six measured values at three temperatures from Tables 1 and 2. No article, images or table layout.
+solder-sn63pb37-shear-creep-mei1996	journal or thesis	facts-with-citation	-	https://shiftleft.com/mirrors/www.hpl.hp.com/hpjournal/96aug/aug96a10.pdf	the importer	2026-12-25	Approximate coordinates of 13 markers in Fig. 6(a), 65 and 90 degC. The article and figures are excluded.
 solder-sn96-5ag3-5-indium-ribbon-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+southern-pine-msr-mix-green-evans-2003	journal or thesis	facts-with-citation	-	https://research.fs.usda.gov/download/treesearch/8560.pdf	the importer, in the manifest	2026-12-25	Attributed group data from Green and Evans (2003). Thermal estimates from FPL-GTR-282 Chapter 4, no article redistribution.
 sphalerite-handbook-mineralogy	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 sphalerite-solid-usgs-b2131-thermochemistry	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 spruce-engelmann-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -861,10 +920,18 @@ stainless-347-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/cit
 stainless-410-ho-chu-1977	laboratory	facts-with-citation	-	https://archive.org/details/DTIC_ADA129160	the importer, in the manifest	2026-12-23	numbers with their citation; from a report of Purdue University for the American Iron and Steel Institute, distribution unlimited
 stainless-430-ho-chu-1977	laboratory	facts-with-citation	-	https://archive.org/details/DTIC_ADA129160	the importer, in the manifest	2026-12-23	numbers with their citation; from a report of Purdue University for the American Iron and Steel Institute, distribution unlimited
 stannite-handbook-mineralogy	handbook	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+steel-1018-cold-drawn-12mm-expansion-badaruddin2020	journal or thesis	facts-with-citation	-	https://doi.org/10.1016/j.conbuildmat.2019.117193	the importer, in the manifest	2026-12-26	Three mean axial expansion coefficients derived from Table 3 of Badaruddin et al. for 12 mm stock. No licence to the article.
+steel-1018-cold-drawn-bar-badaruddin2020	journal or thesis	licensed	CC BY 3.0	https://creativecommons.org/licenses/by/3.0/	the authors via IOP Publishing	2026-12-25	Badaruddin et al. (2020) IOP Conf. Ser. MSE 807 012019 (DOI 10.1088/1757-899X/807/1/012019), uncoated cold-drawn AISI 1018 round bar ASTM E8M tension and ASTM E606 LCF
 steel-1018-onlinemetals-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 steel-4130-sheet-normalized-mil-hdbk-5j	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+steel-50pn470-kang-ahn-2026	laboratory	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors on Zenodo	2026-12-25	https://doi.org/10.5281/zenodo.24519237, sample 0. SI conversion and two thinned cycles.
 steel-a36-onlinemetals-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+steel-a36-plate-12mm-ribeiro2023	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Ribeiro et al. (2023) Materials 16(22):7077 (DOI 10.3390/ma16227077, PMC10672298), 12 mm BAMESA lot 24474172FG A36 plate separating ASTM minima, mill certificate, lab coupons, and trilinear model
+steel-a36-plate-9p5mm-cte-arbogast2020	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Arbogast et al. (2020) Materials 13(24):5683 (DOI 10.3390/ma13245683, PMC7764307), ORNL 9.5 mm ASTM A36 baseplate Q400 TMA (X/Y/Z) and WK-00 strain-gauge CTE
+steel-a500-grade-c-chs-yang-tousignant-2022	journal or thesis	facts-with-citation	-	https://doi.org/10.1016/j.jcsr.2022.107405	the importer, in the manifest	2026-12-25	Selected mean moduli and proof stresses for two T324-127-1F members, plus an independent Atlas Tube HSS density reference. No document licence.
 steel-a500-grade-c-hss-sti-2021	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+steel-a500-grade-c-rhs-sarmanho-2026	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Sarmanho et al. section 3.1 and Table 2, measured RHS strengths and adopted modulus
+steel-a572-grade50-lee-choi-2021	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Lee and Choi Table 5, Grade 50 tension at ten temperatures converted to kelvins
 steel-a572-grade50-millplate-ssab-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 steel-a572-grade50-rate-murray2020	journal or thesis	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 steel-a992-web-rate-murray2020	journal or thesis	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
@@ -877,6 +944,8 @@ steico-lvl-r-39mm-design-guide-2026	manufacturer or trade body	not-established	-
 steico-lvl-x-39mm-design-guide-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 steico-therm-dry-v2-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 stick-hickory-shagbark-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+stora-enso-clt-100-l3s-bsl02-2026	manufacturer or trade body	facts-with-citation	-	https://www.storaenso.com/-/media/documents/download-center/certificates/wood-products-approvals-and-certificates/dop/bsl/dop_clt/dop-clt-bsl-en.pdf	the importer, in the manifest	2026-12-25	Stora Enso CLT 100 L3s. BSL02EUCLT lamella and panel data, technical brochure layup, EPD S-P-09949 reference mass and original strip calculation.
+stora-enso-clt-100-l5s-bsl02-2026	manufacturer or trade body	facts-with-citation	-	https://www.storaenso.com/-/media/documents/download-center/certificates/wood-products-approvals-and-certificates/dop/bsl/dop_clt/dop-clt-bsl-en.pdf	the importer, in the manifest	2026-12-25	Stora Enso CLT 100 L5s. BSL02EUCLT lamella and panel data, technical brochure layup, EPD S-P-09949 reference mass and original strip calculation.
 string-core-multifilament-patents-behringer-kureha	patent	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 string-fluorocarbon-woodhouse-lynch-aird-2019	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the importer, in the manifest	-	as the manifest states it; the publisher registered no licence with Crossref
 string-gut-harp-twist-lynch-aird-woodhouse-2023	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
@@ -927,6 +996,7 @@ toray-t700s-carbon-fiber-2025	manufacturer or trade body	not-established	-	-	the
 toray-t700s-epoxy-vf60-reference-2025	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 torrent-2018-m19-steinmetz-inputs	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 tricyanocuprate-i-ion-aqueous-nbs1989	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
+tungsten-fully-dense-nasa-snp-2024	government	permission	Public use permitted	https://ntrs.nasa.gov/citations/20240004217	NASA NTRS	2026-12-25	SNP-HDBK-0008 section 3.2.1, selected reference values and a derivative of the length fit
 tungsten-polished-nbs-1971	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 tungsten-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcrdreprint/1.3253100.pdf	the importer, in the manifest	2026-12-23	numbers with their citation; from a reference table under US government copyright
 tungsten-rod-nasa-tnd6794-1972	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government

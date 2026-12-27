@@ -627,6 +627,37 @@ fn g0_a_property_answers_under_every_accepted_spelling() {
 }
 
 #[test]
+fn g0_moisture_queries_require_a_factor_and_an_explicit_content_basis() {
+    let factor = "water_vapor_diffusion_resistance_factor";
+    let mut membrane = ClaimSet::new();
+    // Resistance is the reciprocal of permeance, in m² s Pa/kg.
+    membrane
+        .insert_claim(published(
+            "vapor_resistance",
+            Dims([1, 0, -1, 0, 0, 0]),
+            2e9,
+        ))
+        .unwrap();
+    assert!(matches!(
+        membrane.query(factor, &room(), SelectionPolicy::SingleClaimOnly),
+        Err(MatDbError::UnknownProperty { .. })
+    ));
+
+    let mut board = ClaimSet::new();
+    for (name, dims, value) in [
+        ("water-vapour-diffusion-resistance-factor", Dims::NONE, 13.0),
+        ("moisture_content_by_dry_mass", Dims::NONE, 0.12),
+        ("moisture_content_by_volume", DENSITY_DIMS, 72.0),
+    ] {
+        board.insert_claim(published(name, dims, value)).unwrap();
+    }
+    assert_eq!(board.claims_for(factor).len(), 1);
+    for ambiguous in ["vapor_resistance", "vapour-resistance", "moisture_content"] {
+        assert!(board.claims_for(ambiguous).is_empty(), "{ambiguous}");
+    }
+}
+
+#[test]
 fn g0_different_quantities_never_answer_for_each_other() {
     const W_M_K: Dims = Dims([1, 1, -3, -1, 0, 0]);
     for (card, asked) in [

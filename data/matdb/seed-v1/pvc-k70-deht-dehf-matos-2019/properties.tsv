@@ -1,0 +1,218 @@
+frankensim.matdb-source.v1
+observation	stock	VICIR S1200 PVC K70, Eastman DOTP-168 DEHT and study DEHF	All additions by mass per 100 resin. Stearic acid 0.3, zinc stearate 1, total plasticizer 55. Mill 5 min at 140 C. Compression mold at 140 C and rapidly cool.	Matos et al. (2019), Tables 1 and 2. No extrapolation to extruded cable, rate laws, other stabilizers or neat PVC.
+observation	test	50 by 10 by 2 mm rectangular strips, at least five tests per recipe	Conditioned for 72 h at 25 C and tested at 25 C. Crosshead speed 10 mm/min. Gauge length and true strain rate unstated.	The paper does not identify a cut direction or conditioning humidity. Plus/minus values in each recipe retain their reported units. Their statistical meaning for Table 2 is unstated.
+observation	pvc1	PVC1 with 55 phr DEHT and 0 phr DEHF	Table 2. Modulus and tensile strength in MPa converted to Pa. Elongation at break converted from percent to ratio.	Reported spreads are 0.26 MPa for modulus, 0.55 MPa for strength and 9.38 percentage points for break strain.
+scalar	pvc1-e	stock,test,pvc1	e	8960000	Pa	constant
+uncertainty	pvc1-e	unstated	-	-	-	-
+validity	pvc1-e	resin	1	1	1
+validity	pvc1-e	deht	55	55	1
+validity	pvc1-e	dehf	0	0	1
+validity	pvc1-e	thick	0.002	0.002	m
+validity	pvc1-e	prep	1	1	1
+validity	pvc1-e	age	259200	259200	s
+validity	pvc1-e	temp	298.15	298.15	K
+validity	pvc1-e	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc1-e	direction	0	0	1
+validity	pvc1-e	crystal	0	0	1
+validity	pvc1-e	rh	0	0	1
+validity	pvc1-e	gauge	0	0	1
+scalar	pvc1-strength	stock,test,pvc1	strength	13190000	Pa	constant
+uncertainty	pvc1-strength	unstated	-	-	-	-
+validity	pvc1-strength	resin	1	1	1
+validity	pvc1-strength	deht	55	55	1
+validity	pvc1-strength	dehf	0	0	1
+validity	pvc1-strength	thick	0.002	0.002	m
+validity	pvc1-strength	prep	1	1	1
+validity	pvc1-strength	age	259200	259200	s
+validity	pvc1-strength	temp	298.15	298.15	K
+validity	pvc1-strength	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc1-strength	direction	0	0	1
+validity	pvc1-strength	crystal	0	0	1
+validity	pvc1-strength	rh	0	0	1
+validity	pvc1-strength	gauge	0	0	1
+scalar	pvc1-break	stock,test,pvc1	break_ratio	2.4664	1	constant
+uncertainty	pvc1-break	unstated	-	-	-	-
+validity	pvc1-break	resin	1	1	1
+validity	pvc1-break	deht	55	55	1
+validity	pvc1-break	dehf	0	0	1
+validity	pvc1-break	thick	0.002	0.002	m
+validity	pvc1-break	prep	1	1	1
+validity	pvc1-break	age	259200	259200	s
+validity	pvc1-break	temp	298.15	298.15	K
+validity	pvc1-break	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc1-break	direction	0	0	1
+validity	pvc1-break	crystal	0	0	1
+validity	pvc1-break	rh	0	0	1
+validity	pvc1-break	gauge	0	0	1
+observation	pvc2	PVC2 with 50 phr DEHT and 5 phr DEHF	Table 2. Modulus and tensile strength in MPa converted to Pa. Elongation at break converted from percent to ratio.	Reported spreads are 0.14 MPa for modulus, 0.51 MPa for strength and 9.65 percentage points for break strain.
+scalar	pvc2-e	stock,test,pvc2	e	8200000	Pa	constant
+uncertainty	pvc2-e	unstated	-	-	-	-
+validity	pvc2-e	resin	1	1	1
+validity	pvc2-e	deht	50	50	1
+validity	pvc2-e	dehf	5	5	1
+validity	pvc2-e	thick	0.002	0.002	m
+validity	pvc2-e	prep	1	1	1
+validity	pvc2-e	age	259200	259200	s
+validity	pvc2-e	temp	298.15	298.15	K
+validity	pvc2-e	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc2-e	direction	0	0	1
+validity	pvc2-e	crystal	0	0	1
+validity	pvc2-e	rh	0	0	1
+validity	pvc2-e	gauge	0	0	1
+scalar	pvc2-strength	stock,test,pvc2	strength	16370000	Pa	constant
+uncertainty	pvc2-strength	unstated	-	-	-	-
+validity	pvc2-strength	resin	1	1	1
+validity	pvc2-strength	deht	50	50	1
+validity	pvc2-strength	dehf	5	5	1
+validity	pvc2-strength	thick	0.002	0.002	m
+validity	pvc2-strength	prep	1	1	1
+validity	pvc2-strength	age	259200	259200	s
+validity	pvc2-strength	temp	298.15	298.15	K
+validity	pvc2-strength	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc2-strength	direction	0	0	1
+validity	pvc2-strength	crystal	0	0	1
+validity	pvc2-strength	rh	0	0	1
+validity	pvc2-strength	gauge	0	0	1
+scalar	pvc2-break	stock,test,pvc2	break_ratio	3.1626	1	constant
+uncertainty	pvc2-break	unstated	-	-	-	-
+validity	pvc2-break	resin	1	1	1
+validity	pvc2-break	deht	50	50	1
+validity	pvc2-break	dehf	5	5	1
+validity	pvc2-break	thick	0.002	0.002	m
+validity	pvc2-break	prep	1	1	1
+validity	pvc2-break	age	259200	259200	s
+validity	pvc2-break	temp	298.15	298.15	K
+validity	pvc2-break	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc2-break	direction	0	0	1
+validity	pvc2-break	crystal	0	0	1
+validity	pvc2-break	rh	0	0	1
+validity	pvc2-break	gauge	0	0	1
+observation	pvc3	PVC3 with 45 phr DEHT and 10 phr DEHF	Table 2. Modulus and tensile strength in MPa converted to Pa. Elongation at break converted from percent to ratio.	Reported spreads are 0.29 MPa for modulus, 0.54 MPa for strength and 11.66 percentage points for break strain.
+scalar	pvc3-e	stock,test,pvc3	e	7580000	Pa	constant
+uncertainty	pvc3-e	unstated	-	-	-	-
+validity	pvc3-e	resin	1	1	1
+validity	pvc3-e	deht	45	45	1
+validity	pvc3-e	dehf	10	10	1
+validity	pvc3-e	thick	0.002	0.002	m
+validity	pvc3-e	prep	1	1	1
+validity	pvc3-e	age	259200	259200	s
+validity	pvc3-e	temp	298.15	298.15	K
+validity	pvc3-e	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc3-e	direction	0	0	1
+validity	pvc3-e	crystal	0	0	1
+validity	pvc3-e	rh	0	0	1
+validity	pvc3-e	gauge	0	0	1
+scalar	pvc3-strength	stock,test,pvc3	strength	17460000	Pa	constant
+uncertainty	pvc3-strength	unstated	-	-	-	-
+validity	pvc3-strength	resin	1	1	1
+validity	pvc3-strength	deht	45	45	1
+validity	pvc3-strength	dehf	10	10	1
+validity	pvc3-strength	thick	0.002	0.002	m
+validity	pvc3-strength	prep	1	1	1
+validity	pvc3-strength	age	259200	259200	s
+validity	pvc3-strength	temp	298.15	298.15	K
+validity	pvc3-strength	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc3-strength	direction	0	0	1
+validity	pvc3-strength	crystal	0	0	1
+validity	pvc3-strength	rh	0	0	1
+validity	pvc3-strength	gauge	0	0	1
+scalar	pvc3-break	stock,test,pvc3	break_ratio	3.3034	1	constant
+uncertainty	pvc3-break	unstated	-	-	-	-
+validity	pvc3-break	resin	1	1	1
+validity	pvc3-break	deht	45	45	1
+validity	pvc3-break	dehf	10	10	1
+validity	pvc3-break	thick	0.002	0.002	m
+validity	pvc3-break	prep	1	1	1
+validity	pvc3-break	age	259200	259200	s
+validity	pvc3-break	temp	298.15	298.15	K
+validity	pvc3-break	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc3-break	direction	0	0	1
+validity	pvc3-break	crystal	0	0	1
+validity	pvc3-break	rh	0	0	1
+validity	pvc3-break	gauge	0	0	1
+observation	pvc4	PVC4 with 40 phr DEHT and 15 phr DEHF	Table 2. Modulus and tensile strength in MPa converted to Pa. Elongation at break converted from percent to ratio.	Reported spreads are 0.45 MPa for modulus, 0.24 MPa for strength and 4.26 percentage points for break strain.
+scalar	pvc4-e	stock,test,pvc4	e	7720000	Pa	constant
+uncertainty	pvc4-e	unstated	-	-	-	-
+validity	pvc4-e	resin	1	1	1
+validity	pvc4-e	deht	40	40	1
+validity	pvc4-e	dehf	15	15	1
+validity	pvc4-e	thick	0.002	0.002	m
+validity	pvc4-e	prep	1	1	1
+validity	pvc4-e	age	259200	259200	s
+validity	pvc4-e	temp	298.15	298.15	K
+validity	pvc4-e	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc4-e	direction	0	0	1
+validity	pvc4-e	crystal	0	0	1
+validity	pvc4-e	rh	0	0	1
+validity	pvc4-e	gauge	0	0	1
+scalar	pvc4-strength	stock,test,pvc4	strength	13350000	Pa	constant
+uncertainty	pvc4-strength	unstated	-	-	-	-
+validity	pvc4-strength	resin	1	1	1
+validity	pvc4-strength	deht	40	40	1
+validity	pvc4-strength	dehf	15	15	1
+validity	pvc4-strength	thick	0.002	0.002	m
+validity	pvc4-strength	prep	1	1	1
+validity	pvc4-strength	age	259200	259200	s
+validity	pvc4-strength	temp	298.15	298.15	K
+validity	pvc4-strength	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc4-strength	direction	0	0	1
+validity	pvc4-strength	crystal	0	0	1
+validity	pvc4-strength	rh	0	0	1
+validity	pvc4-strength	gauge	0	0	1
+scalar	pvc4-break	stock,test,pvc4	break_ratio	2.3863	1	constant
+uncertainty	pvc4-break	unstated	-	-	-	-
+validity	pvc4-break	resin	1	1	1
+validity	pvc4-break	deht	40	40	1
+validity	pvc4-break	dehf	15	15	1
+validity	pvc4-break	thick	0.002	0.002	m
+validity	pvc4-break	prep	1	1	1
+validity	pvc4-break	age	259200	259200	s
+validity	pvc4-break	temp	298.15	298.15	K
+validity	pvc4-break	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc4-break	direction	0	0	1
+validity	pvc4-break	crystal	0	0	1
+validity	pvc4-break	rh	0	0	1
+validity	pvc4-break	gauge	0	0	1
+observation	pvc5	PVC5 with 35 phr DEHT and 20 phr DEHF	Table 2. Modulus and tensile strength in MPa converted to Pa. Elongation at break converted from percent to ratio.	Reported spreads are 0.31 MPa for modulus, 0.37 MPa for strength and 7.49 percentage points for break strain.
+scalar	pvc5-e	stock,test,pvc5	e	8690000	Pa	constant
+uncertainty	pvc5-e	unstated	-	-	-	-
+validity	pvc5-e	resin	1	1	1
+validity	pvc5-e	deht	35	35	1
+validity	pvc5-e	dehf	20	20	1
+validity	pvc5-e	thick	0.002	0.002	m
+validity	pvc5-e	prep	1	1	1
+validity	pvc5-e	age	259200	259200	s
+validity	pvc5-e	temp	298.15	298.15	K
+validity	pvc5-e	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc5-e	direction	0	0	1
+validity	pvc5-e	crystal	0	0	1
+validity	pvc5-e	rh	0	0	1
+validity	pvc5-e	gauge	0	0	1
+scalar	pvc5-strength	stock,test,pvc5	strength	14570000	Pa	constant
+uncertainty	pvc5-strength	unstated	-	-	-	-
+validity	pvc5-strength	resin	1	1	1
+validity	pvc5-strength	deht	35	35	1
+validity	pvc5-strength	dehf	20	20	1
+validity	pvc5-strength	thick	0.002	0.002	m
+validity	pvc5-strength	prep	1	1	1
+validity	pvc5-strength	age	259200	259200	s
+validity	pvc5-strength	temp	298.15	298.15	K
+validity	pvc5-strength	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc5-strength	direction	0	0	1
+validity	pvc5-strength	crystal	0	0	1
+validity	pvc5-strength	rh	0	0	1
+validity	pvc5-strength	gauge	0	0	1
+scalar	pvc5-break	stock,test,pvc5	break_ratio	2.2576	1	constant
+uncertainty	pvc5-break	unstated	-	-	-	-
+validity	pvc5-break	resin	1	1	1
+validity	pvc5-break	deht	35	35	1
+validity	pvc5-break	dehf	20	20	1
+validity	pvc5-break	thick	0.002	0.002	m
+validity	pvc5-break	prep	1	1	1
+validity	pvc5-break	age	259200	259200	s
+validity	pvc5-break	temp	298.15	298.15	K
+validity	pvc5-break	speed	0.00016666666666666666	0.00016666666666666666	m/s
+validity	pvc5-break	direction	0	0	1
+validity	pvc5-break	crystal	0	0	1
+validity	pvc5-break	rh	0	0	1
+validity	pvc5-break	gauge	0	0	1

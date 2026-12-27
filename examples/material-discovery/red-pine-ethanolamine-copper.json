@@ -1,0 +1,31 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "materials",
+  "properties": [
+    {"name": "reported-specific-gravity", "unit": "1", "kind": "dimensional"},
+    {"name": "young-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "modulus-of-rupture", "unit": "Pa", "kind": "dimensional"},
+    {"name": "work-to-maximum-load", "unit": "J/m3", "kind": "dimensional"},
+    {"name": "density", "unit": "kg/m3", "kind": "dimensional"},
+    {"name": "solution-uptake", "unit": "kg/m3", "kind": "dimensional"},
+    {"name": "cuo-retention-from-uptake", "unit": "kg/m3", "kind": "dimensional"},
+    {"name": "sapwood-penetrated-percent", "unit": "1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "red-pine-no2-parent", "value": "1", "kind": "dimensional"},
+      {"name": "small-clear-sapwood", "value": "1", "kind": "dimensional"},
+      {"name": "ethanolamine-copper", "value": "1", "kind": "dimensional"},
+      {"name": "treatment-pressure", "value": "1379kPa", "kind": "dimensional"},
+      {"name": "group-cuo-retention", "value": "3.98kg/m3", "kind": "dimensional"},
+      {"name": "incising-specified", "value": "0", "kind": "dimensional"},
+      {"name": "conditioning-rh-percent", "value": "65", "kind": "dimensional"},
+      {"name": "moisture-percent-dry-basis", "value": "14.5", "kind": "dimensional"},
+      {"name": "bending-span", "value": "0.356m", "kind": "dimensional"},
+      {"name": "sg-test-volume-assumed", "value": "1", "kind": "dimensional"}
+    ]
+  }
+}

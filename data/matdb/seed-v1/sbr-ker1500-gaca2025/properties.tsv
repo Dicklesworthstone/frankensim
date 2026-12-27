@@ -1,0 +1,159 @@
+frankensim.matdb-source.v1
+observation	lvr-unfilled	Synthos KER 1500 styrene-butadiene rubber (SBR) unfilled vulcanizate (reference: 100 phr SBR, 2 phr sulfur, 0.5 phr MBTS, 0.5 phr DPG; two-roll milled at 40 C, press-cured at 160 C under 15 MPa).	Gaca & Lipińska (2025) Section 2.3 and Table 10/12: TA Instruments ARES-G2 rotational oscillation rheometer, 25 mm parallel plates, 25 C (298.15 K), angular frequency 10 rad/s; linear viscoelastic region (LVR) averaged over 0.01-0.1% oscillation strain; two-cycle Payne amplitude sweep over 0.01-150% strain.	Unfilled SBR LVR shear moduli: G'=116.99 +/- 0.53 kPa, G''=13.14 +/- 0.07 kPa, G*=117.73 +/- 0.52 kPa (SDs retained as separate scatter properties); Payne drop Delta G*(5%, 20%, 50%)=[25.95, 47.85, 52.54] kPa and first-to-second-cycle LVR drop Delta G*_LVR=6.10 kPa. No density, thermal conductivity, or multi-frequency Prony spectrum is supplied in the main article.
+observation	lvr-cb5	Same Synthos KER 1500 SBR vulcanizate reinforced with 5 phr FEF N-550 carbon black (CB 5: 100 phr SBR, 5 phr N-550 CB, 2 phr sulfur, 0.5 phr MBTS, 0.5 phr DPG; press-cured 160 C / 15 MPa).	Gaca & Lipińska (2025) Section 2.3 and Tables 7, 10, 12: ARES-G2 parallel-plate oscillation at 25 C (298.15 K), 10 rad/s (LVR 0.01-0.1% strain, Payne sweep 0.01-150% strain); ISO 37:2017 dumbbell tension at 500 mm/min (Zwick 1435) for SE300/SE100 filler activity index.	5 phr CB-filled SBR LVR shear moduli: G'=372.86 +/- 1.80 kPa, G''=47.54 +/- 0.38 kPa, G*=375.87 +/- 1.78 kPa; Payne drop Delta G*(5%, 20%, 50%)=[95.8, 205.07, 262.26] kPa, cycle LVR drop Delta G*_LVR=283.15 kPa, tensile SE300/SE100=2.30. Strictly separated from unfilled reference via filler_cb_phr=5.
+observation	relax-tg-unfilled	Same unfilled KER 1500 SBR vulcanizate (reference, 0 phr CB).	Gaca & Lipińska (2025) Section 2.3, Section 3 text, and Table 14: constant 5% shear-strain relaxation over 1800 s on ARES-G2 at room temperature (298.15 K); oscillation temperature sweep at 1 Hz, 0.1% strain, 20 to -80 C at 5 C/min for Tg (tan delta peak).	Residual shear stress at 1800 s under 5% shear strain sigma_1800=49 Pa (no stress equilibrium reached within 1800 s); glass transition Tg=-39.8 C (233.35 K) with peak tan delta=1.77.
+observation	relax-tg-cb5	Same 5 phr N-550 CB-filled KER 1500 SBR vulcanizate (CB 5, 5 phr CB).	Gaca & Lipińska (2025) Section 2.3, Section 3 text, and Table 14: constant 5% shear-strain relaxation over 1800 s on ARES-G2 at room temperature (298.15 K); oscillation temperature sweep at 1 Hz, 0.1% strain, 20 to -80 C at 5 C/min for Tg (tan delta peak).	Residual shear stress at 1800 s under 5% shear strain sigma_1800=2269 Pa (no stress equilibrium reached within 1800 s); glass transition Tg=-38.9 C (234.25 K) with peak tan delta=1.64.
+scalar	g-prime-unfilled	lvr-unfilled	shear_storage_modulus	116.99	kPa	constant
+uncertainty	g-prime-unfilled	unstated	-	-	-	-
+validity	g-prime-unfilled	source_grade_sbr_ker1500	1	1	1
+validity	g-prime-unfilled	filler_cb_phr	0	0	1
+validity	g-prime-unfilled	temperature	298.15	298.15	K
+validity	g-prime-unfilled	angular_frequency	10	10	rad/s
+validity	g-prime-unfilled	oscillation_strain	0.0001	0.001	1
+scalar	g-prime-unfilled-sd	lvr-unfilled	shear_storage_modulus_sd	0.53	kPa	constant
+uncertainty	g-prime-unfilled-sd	unstated	-	-	-	-
+validity	g-prime-unfilled-sd	source_grade_sbr_ker1500	1	1	1
+validity	g-prime-unfilled-sd	filler_cb_phr	0	0	1
+validity	g-prime-unfilled-sd	temperature	298.15	298.15	K
+validity	g-prime-unfilled-sd	angular_frequency	10	10	rad/s
+validity	g-prime-unfilled-sd	oscillation_strain	0.0001	0.001	1
+scalar	g-double-prime-unfilled	lvr-unfilled	shear_loss_modulus	13.14	kPa	constant
+uncertainty	g-double-prime-unfilled	unstated	-	-	-	-
+validity	g-double-prime-unfilled	source_grade_sbr_ker1500	1	1	1
+validity	g-double-prime-unfilled	filler_cb_phr	0	0	1
+validity	g-double-prime-unfilled	temperature	298.15	298.15	K
+validity	g-double-prime-unfilled	angular_frequency	10	10	rad/s
+validity	g-double-prime-unfilled	oscillation_strain	0.0001	0.001	1
+scalar	g-double-prime-unfilled-sd	lvr-unfilled	shear_loss_modulus_sd	0.07	kPa	constant
+uncertainty	g-double-prime-unfilled-sd	unstated	-	-	-	-
+validity	g-double-prime-unfilled-sd	source_grade_sbr_ker1500	1	1	1
+validity	g-double-prime-unfilled-sd	filler_cb_phr	0	0	1
+validity	g-double-prime-unfilled-sd	temperature	298.15	298.15	K
+validity	g-double-prime-unfilled-sd	angular_frequency	10	10	rad/s
+validity	g-double-prime-unfilled-sd	oscillation_strain	0.0001	0.001	1
+scalar	g-star-unfilled	lvr-unfilled	complex_shear_modulus	117.73	kPa	constant
+uncertainty	g-star-unfilled	unstated	-	-	-	-
+validity	g-star-unfilled	source_grade_sbr_ker1500	1	1	1
+validity	g-star-unfilled	filler_cb_phr	0	0	1
+validity	g-star-unfilled	temperature	298.15	298.15	K
+validity	g-star-unfilled	angular_frequency	10	10	rad/s
+validity	g-star-unfilled	oscillation_strain	0.0001	0.001	1
+scalar	g-star-unfilled-sd	lvr-unfilled	complex_shear_modulus_sd	0.52	kPa	constant
+uncertainty	g-star-unfilled-sd	unstated	-	-	-	-
+validity	g-star-unfilled-sd	source_grade_sbr_ker1500	1	1	1
+validity	g-star-unfilled-sd	filler_cb_phr	0	0	1
+validity	g-star-unfilled-sd	temperature	298.15	298.15	K
+validity	g-star-unfilled-sd	angular_frequency	10	10	rad/s
+validity	g-star-unfilled-sd	oscillation_strain	0.0001	0.001	1
+curve	payne-drop-unfilled	lvr-unfilled	payne_complex_modulus_drop	oscillation_strain	1	kPa	0.05:25.95,0.2:47.85,0.5:52.54	tabulated
+uncertainty	payne-drop-unfilled	unstated	-	-	-	-
+validity	payne-drop-unfilled	source_grade_sbr_ker1500	1	1	1
+validity	payne-drop-unfilled	filler_cb_phr	0	0	1
+validity	payne-drop-unfilled	temperature	298.15	298.15	K
+validity	payne-drop-unfilled	angular_frequency	10	10	rad/s
+validity	payne-drop-unfilled	oscillation_strain	0.05	0.5	1
+scalar	payne-lvr-drop-unfilled	lvr-unfilled	payne_cycle_lvr_drop	6.10	kPa	constant
+uncertainty	payne-lvr-drop-unfilled	unstated	-	-	-	-
+validity	payne-lvr-drop-unfilled	source_grade_sbr_ker1500	1	1	1
+validity	payne-lvr-drop-unfilled	filler_cb_phr	0	0	1
+validity	payne-lvr-drop-unfilled	temperature	298.15	298.15	K
+validity	payne-lvr-drop-unfilled	angular_frequency	10	10	rad/s
+scalar	sigma-1800-unfilled	relax-tg-unfilled	shear_relaxation_residual_stress	49	Pa	constant
+uncertainty	sigma-1800-unfilled	unstated	-	-	-	-
+validity	sigma-1800-unfilled	source_grade_sbr_ker1500	1	1	1
+validity	sigma-1800-unfilled	filler_cb_phr	0	0	1
+validity	sigma-1800-unfilled	temperature	298.15	298.15	K
+validity	sigma-1800-unfilled	shear_strain	0.05	0.05	1
+validity	sigma-1800-unfilled	relaxation_time	1800	1800	s
+scalar	tg-unfilled	relax-tg-unfilled	glass_transition_temperature	233.35	K	constant
+uncertainty	tg-unfilled	unstated	-	-	-	-
+validity	tg-unfilled	source_grade_sbr_ker1500	1	1	1
+validity	tg-unfilled	filler_cb_phr	0	0	1
+validity	tg-unfilled	cyclic_frequency	1	1	Hz
+validity	tg-unfilled	oscillation_strain	0.001	0.001	1
+scalar	tand-tg-unfilled	relax-tg-unfilled	loss_factor_at_tg	1.77	1	constant
+uncertainty	tand-tg-unfilled	unstated	-	-	-	-
+validity	tand-tg-unfilled	source_grade_sbr_ker1500	1	1	1
+validity	tand-tg-unfilled	filler_cb_phr	0	0	1
+validity	tand-tg-unfilled	cyclic_frequency	1	1	Hz
+validity	tand-tg-unfilled	oscillation_strain	0.001	0.001	1
+scalar	g-prime-cb5	lvr-cb5	shear_storage_modulus	372.86	kPa	constant
+uncertainty	g-prime-cb5	unstated	-	-	-	-
+validity	g-prime-cb5	source_grade_sbr_ker1500	1	1	1
+validity	g-prime-cb5	filler_cb_phr	5	5	1
+validity	g-prime-cb5	temperature	298.15	298.15	K
+validity	g-prime-cb5	angular_frequency	10	10	rad/s
+validity	g-prime-cb5	oscillation_strain	0.0001	0.001	1
+scalar	g-prime-cb5-sd	lvr-cb5	shear_storage_modulus_sd	1.80	kPa	constant
+uncertainty	g-prime-cb5-sd	unstated	-	-	-	-
+validity	g-prime-cb5-sd	source_grade_sbr_ker1500	1	1	1
+validity	g-prime-cb5-sd	filler_cb_phr	5	5	1
+validity	g-prime-cb5-sd	temperature	298.15	298.15	K
+validity	g-prime-cb5-sd	angular_frequency	10	10	rad/s
+validity	g-prime-cb5-sd	oscillation_strain	0.0001	0.001	1
+scalar	g-double-prime-cb5	lvr-cb5	shear_loss_modulus	47.54	kPa	constant
+uncertainty	g-double-prime-cb5	unstated	-	-	-	-
+validity	g-double-prime-cb5	source_grade_sbr_ker1500	1	1	1
+validity	g-double-prime-cb5	filler_cb_phr	5	5	1
+validity	g-double-prime-cb5	temperature	298.15	298.15	K
+validity	g-double-prime-cb5	angular_frequency	10	10	rad/s
+validity	g-double-prime-cb5	oscillation_strain	0.0001	0.001	1
+scalar	g-double-prime-cb5-sd	lvr-cb5	shear_loss_modulus_sd	0.38	kPa	constant
+uncertainty	g-double-prime-cb5-sd	unstated	-	-	-	-
+validity	g-double-prime-cb5-sd	source_grade_sbr_ker1500	1	1	1
+validity	g-double-prime-cb5-sd	filler_cb_phr	5	5	1
+validity	g-double-prime-cb5-sd	temperature	298.15	298.15	K
+validity	g-double-prime-cb5-sd	angular_frequency	10	10	rad/s
+validity	g-double-prime-cb5-sd	oscillation_strain	0.0001	0.001	1
+scalar	g-star-cb5	lvr-cb5	complex_shear_modulus	375.87	kPa	constant
+uncertainty	g-star-cb5	unstated	-	-	-	-
+validity	g-star-cb5	source_grade_sbr_ker1500	1	1	1
+validity	g-star-cb5	filler_cb_phr	5	5	1
+validity	g-star-cb5	temperature	298.15	298.15	K
+validity	g-star-cb5	angular_frequency	10	10	rad/s
+validity	g-star-cb5	oscillation_strain	0.0001	0.001	1
+scalar	g-star-cb5-sd	lvr-cb5	complex_shear_modulus_sd	1.78	kPa	constant
+uncertainty	g-star-cb5-sd	unstated	-	-	-	-
+validity	g-star-cb5-sd	source_grade_sbr_ker1500	1	1	1
+validity	g-star-cb5-sd	filler_cb_phr	5	5	1
+validity	g-star-cb5-sd	temperature	298.15	298.15	K
+validity	g-star-cb5-sd	angular_frequency	10	10	rad/s
+validity	g-star-cb5-sd	oscillation_strain	0.0001	0.001	1
+curve	payne-drop-cb5	lvr-cb5	payne_complex_modulus_drop	oscillation_strain	1	kPa	0.05:95.8,0.2:205.07,0.5:262.26	tabulated
+uncertainty	payne-drop-cb5	unstated	-	-	-	-
+validity	payne-drop-cb5	source_grade_sbr_ker1500	1	1	1
+validity	payne-drop-cb5	filler_cb_phr	5	5	1
+validity	payne-drop-cb5	temperature	298.15	298.15	K
+validity	payne-drop-cb5	angular_frequency	10	10	rad/s
+validity	payne-drop-cb5	oscillation_strain	0.05	0.5	1
+scalar	payne-lvr-drop-cb5	lvr-cb5	payne_cycle_lvr_drop	283.15	kPa	constant
+uncertainty	payne-lvr-drop-cb5	unstated	-	-	-	-
+validity	payne-lvr-drop-cb5	source_grade_sbr_ker1500	1	1	1
+validity	payne-lvr-drop-cb5	filler_cb_phr	5	5	1
+validity	payne-lvr-drop-cb5	temperature	298.15	298.15	K
+validity	payne-lvr-drop-cb5	angular_frequency	10	10	rad/s
+scalar	se300-se100-cb5	lvr-cb5	filler_activity_se300_se100	2.30	1	constant
+uncertainty	se300-se100-cb5	unstated	-	-	-	-
+validity	se300-se100-cb5	source_grade_sbr_ker1500	1	1	1
+validity	se300-se100-cb5	filler_cb_phr	5	5	1
+validity	se300-se100-cb5	temperature	298.15	298.15	K
+validity	se300-se100-cb5	test_speed	0.008333333333333333	0.008333333333333333	m/s
+scalar	sigma-1800-cb5	relax-tg-cb5	shear_relaxation_residual_stress	2269	Pa	constant
+uncertainty	sigma-1800-cb5	unstated	-	-	-	-
+validity	sigma-1800-cb5	source_grade_sbr_ker1500	1	1	1
+validity	sigma-1800-cb5	filler_cb_phr	5	5	1
+validity	sigma-1800-cb5	temperature	298.15	298.15	K
+validity	sigma-1800-cb5	shear_strain	0.05	0.05	1
+validity	sigma-1800-cb5	relaxation_time	1800	1800	s
+scalar	tg-cb5	relax-tg-cb5	glass_transition_temperature	234.25	K	constant
+uncertainty	tg-cb5	unstated	-	-	-	-
+validity	tg-cb5	source_grade_sbr_ker1500	1	1	1
+validity	tg-cb5	filler_cb_phr	5	5	1
+validity	tg-cb5	cyclic_frequency	1	1	Hz
+validity	tg-cb5	oscillation_strain	0.001	0.001	1
+scalar	tand-tg-cb5	relax-tg-cb5	loss_factor_at_tg	1.64	1	constant
+uncertainty	tand-tg-cb5	unstated	-	-	-	-
+validity	tand-tg-cb5	source_grade_sbr_ker1500	1	1	1
+validity	tand-tg-cb5	filler_cb_phr	5	5	1
+validity	tand-tg-cb5	cyclic_frequency	1	1	Hz
+validity	tand-tg-cb5	oscillation_strain	0.001	0.001	1

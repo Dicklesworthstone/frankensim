@@ -1,0 +1,19 @@
+frankensim.matdb-manifest.v3
+pack_id	steel-a36-plate-12mm-ribeiro2023
+redistribution	permitted	Selected numerical values adapted from Sections 2.3, 2.4.1, 3.2, 4.1 and Tables 1-2 under CC BY 4.0 https://creativecommons.org/licenses/by/4.0/
+citation	Tiago Ribeiro, Luís Bernardo, Miguel C. S. Nepomuceno, Natale Antonio Maugeri, Paolo Longo, and Dario De Domenico, Shear Testing of Topologically Optimised Web Cover Plates in Splice Connections—Experiment Design and Results, Materials 16(22) (2023) 7077, Sections 2.3, 2.4.1, 3.2, 4.1, Tables 1-2. https://doi.org/10.3390/ma16227077
+license	CC-BY-4.0
+source	ribeiro2023	properties.tsv	material-tsv-v1
+property	ys	tensile-yield-strength	dimensional
+property	ys_cov	tensile-yield-strength-cov	dimensional
+property	uts	tensile-strength	dimensional
+property	uts_cov	tensile-strength-cov	dimensional
+property	elong	elongation-at-break	dimensional
+property	e0	young-modulus	dimensional
+property	ep	plastic-tangent-modulus	dimensional
+property	eh	hardening-tangent-modulus	dimensional
+axis	thickness	plate-thickness	dimensional
+axis	basis	source-strength-basis	dimensional
+axis	model	engineering-reference-model	dimensional
+axis	gauge	gauge-length	dimensional
+axis	speed	test-speed	dimensional

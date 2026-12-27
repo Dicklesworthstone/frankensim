@@ -1,0 +1,26 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "materials",
+  "properties": [
+    {"name": "density", "unit": "kg/m3", "kind": "dimensional"},
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-ankara-oak-sapwood", "value": "1", "kind": "dimensional"},
+      {"name": "surface-finished", "value": "0", "kind": "dimensional"},
+      {"name": "boric-acid-solution-percent", "value": "5", "kind": "dimensional"},
+      {"name": "borax-solution-percent", "value": "0", "kind": "dimensional"},
+      {"name": "reported-pressure-bar", "value": "3", "kind": "dimensional"},
+      {"name": "oven-dry-mass-gain-percent", "value": "3.65", "kind": "dimensional"},
+      {"name": "incising-specified", "value": "0", "kind": "dimensional"},
+      {"name": "conditioning-rh-percent", "value": "65", "kind": "dimensional"},
+      {"name": "conditioning-temperature", "value": "293.15K", "kind": "absolute-temperature"},
+      {"name": "source-conductivity-direction-known", "value": "0", "kind": "dimensional"},
+      {"name": "conductivity-test-moisture-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

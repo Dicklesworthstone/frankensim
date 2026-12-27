@@ -1,0 +1,11 @@
+frankensim.matdb-source.v1
+observation	mix	Conventional brick, no peel waste	Tables 3 and 4, firing at 900 C	Kaolin-rich clay, control mixture. Mix water 20 wt% of solids. Pressed in a 50 mm cube mold, air dried 24 h and oven dried at 120 C for 6 h before firing at 900 C for 4 h with 10 C/min ramp. The mold is not a finished brick dimension.
+observation	test	Conventional brick, no peel waste	KD2 Pro transient probe, ASTM D5334	Table 4 conductivity at room temperature. Neither an exact test temperature nor an equilibrium moisture content is given. Mixing water and absorption are not the in-test moisture fraction. The source does not establish a pressure, directional law, scatter or confidence bound. Use the selected specimen group as a fixed scalar reference only.
+scalar	reference	mix,test	thermal_conductivity	0.72	W/m/K	constant
+uncertainty	reference	unstated	-	-	-	-
+validity	reference	form	1	1	1
+validity	reference	peel	0	0	1
+validity	reference	temperature	1173.15	1173.15	K
+validity	reference	duration	14400	14400	s
+validity	reference	ambient	1	1	1
+validity	reference	moisture_known	0	0	1

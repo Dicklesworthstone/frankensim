@@ -14,8 +14,9 @@ use fs_matdb::{
     SystemContext, UncertaintyModel, ValidityBoundSide,
 };
 use fs_matdb_store::{
-    CatalogPack, DiscoveryDomain, DiscoveryGap, DiscoveryRequest, DiscoveryStatus, DiscoveryTarget,
-    MaterialStore, ModelDiscoveryGap, ModelRequirement, PackKind, STORE_SCHEMA_VERSION, StoreError,
+    CatalogPack, DiscoveryCandidate, DiscoveryDomain, DiscoveryGap, DiscoveryReport,
+    DiscoveryRequest, DiscoveryStatus, DiscoveryTarget, MaterialStore, ModelDiscoveryGap,
+    ModelRequirement, PackKind, STORE_SCHEMA_VERSION, StoreError,
 };
 use fs_material::graph::{
     Differentiability, EnergyBehavior, GraphError, LawNode, LawRegistry, NodeDeclaration,
@@ -183,6 +184,52 @@ fn discovery_pack(id: &str, claims: ClaimSet) -> NormalizedPack {
     .unwrap()
 }
 
+fn candidate<'r>(report: &'r DiscoveryReport, pack_id: &str) -> &'r DiscoveryCandidate {
+    report
+        .candidates
+        .iter()
+        .find(|candidate| candidate.pack.pack_id == pack_id)
+        .unwrap_or_else(|| panic!("{pack_id} is not a candidate"))
+}
+
+/// `latent-heat` does not say which change of phase it means. Discovery offers
+/// the published names it could stand for and never takes a value from one.
+#[test]
+fn g0_an_incomplete_property_name_lists_what_it_could_mean() {
+    let store = MaterialStore::open(":memory:").unwrap();
+    for (id, name) in [
+        ("melts", "latent-heat-fusion"),
+        ("boils", "latent_heat_of_vaporization"),
+        ("warms", "specific-heat-capacity"),
+    ] {
+        let pack = test_pack(id, &[(name, 1.0)]);
+        store
+            .ingest_bundle(&[CatalogPack::Properties(pack)])
+            .unwrap();
+    }
+    store.seal_corpus().unwrap();
+    let mut request = discovery_request(&["latent-heat", "opacity"], 300.0, 350.0);
+    request.target = DiscoveryTarget::Properties;
+    let report = store.discover(&request, &LawRegistry::new()).unwrap();
+    assert_eq!(report.unknown_properties, request.properties);
+    assert_eq!(
+        report.possible_names[0].iter().collect::<Vec<_>>(),
+        ["latent-heat-fusion", "latent_heat_of_vaporization"]
+    );
+    assert!(report.possible_names[1].is_empty());
+    assert!(
+        report
+            .candidates
+            .iter()
+            .all(|c| c.status == DiscoveryStatus::Unavailable)
+    );
+    // The same words with other units are another quantity.
+    request.properties = vec![PropertyKey::new("latent-heat", Dims([2, 0, -2, 0, 0, 0]))];
+    let report = store.discover(&request, &LawRegistry::new()).unwrap();
+    assert_eq!(report.possible_names.len(), 1);
+    assert!(report.possible_names[0].is_empty());
+}
+
 #[test]
 fn g0_compound_discovery_reports_all_heating_gaps_and_distinguishes_local_support() {
     let store = MaterialStore::open(":memory:").unwrap();
@@ -209,15 +256,15 @@ fn g0_compound_discovery_reports_all_heating_gaps_and_distinguishes_local_suppor
         report
             .candidates
             .iter()
-            .map(|c| c.status)
+            .map(|c| (c.pack.pack_id.as_str(), c.status))
             .collect::<Vec<_>>(),
         vec![
-            DiscoveryStatus::Partial,
-            DiscoveryStatus::Complete,
-            DiscoveryStatus::Unavailable,
+            ("lead-room-synth", DiscoveryStatus::Complete),
+            ("lead-incomplete-synth", DiscoveryStatus::Partial),
+            ("unrelated-synth", DiscoveryStatus::Unavailable),
         ]
     );
-    let complete = &report.candidates[1];
+    let complete = &report.candidates[0];
     for result in &complete.properties {
         let support = result.support.as_ref().unwrap();
         let direct = store
@@ -245,7 +292,7 @@ fn g0_compound_discovery_reports_all_heating_gaps_and_distinguishes_local_suppor
             .collect::<Vec<_>>(),
         vec!["specific-heat", "latent-heat"]
     );
-    let lead = &heating.candidates[1];
+    let lead = candidate(&heating, "lead-room-synth");
     assert_eq!(lead.status, DiscoveryStatus::Unavailable);
     assert_eq!(lead.properties.len(), 4);
     for p in &lead.properties[..2] {
@@ -264,10 +311,10 @@ fn g0_compound_discovery_reports_all_heating_gaps_and_distinguishes_local_suppor
     request.domain =
         DiscoveryDomain::LocalState(QueryPoint::new().with("temperature", 300.0).unwrap());
     let local = store.discover(&request, &LawRegistry::new()).unwrap();
-    assert_eq!(local.candidates[1].status, DiscoveryStatus::Complete);
+    let lead = candidate(&local, "lead-room-synth");
+    assert_eq!(lead.status, DiscoveryStatus::Complete);
     assert!(
-        local.candidates[1]
-            .properties
+        lead.properties
             .iter()
             .all(|p| p.support.as_ref().unwrap().upper.is_none())
     );
@@ -342,53 +389,42 @@ fn g0_envelope_discovery_refuses_sparse_holes_and_interior_selection_changes() {
     let mut request = discovery_request(&["conductivity"], 300.0, 400.0);
     request.target = DiscoveryTarget::Properties;
     let report = store.discover(&request, &LawRegistry::new()).unwrap();
-    assert_eq!(report.candidates[1].status, DiscoveryStatus::Complete);
+    let linear = candidate(&report, "linear");
+    let weak_extra = candidate(&report, "z-weak-extra");
+    assert_eq!(linear.status, DiscoveryStatus::Complete);
     // G3: adding unrelated weak evidence changes neither queried receipts nor
     // support. The catalog artifact identity changes, as it must.
-    assert_eq!(
-        report.candidates[1].properties,
-        report.candidates[3].properties
-    );
-    assert_eq!(report.candidates[3].status, DiscoveryStatus::Complete);
-    assert!(matches!(&report.candidates[2].properties[0].support,
+    assert_eq!(linear.properties, weak_extra.properties);
+    assert_eq!(weak_extra.status, DiscoveryStatus::Complete);
+    assert!(matches!(&candidate(&report, "samples").properties[0].support,
         Err(DiscoveryGap::DiscreteSupport { axis, lower: 300.0, upper: 400.0, .. }) if axis == "temperature"));
     // A single supported knot is a degenerate envelope, not a filled gap.
     request.domain = discovery_request(&["unused"], 350.0, 350.0).domain;
+    let report = store.discover(&request, &LawRegistry::new()).unwrap();
     assert_eq!(
-        store
-            .discover(&request, &LawRegistry::new())
-            .unwrap()
-            .candidates[2]
-            .status,
+        candidate(&report, "samples").status,
         DiscoveryStatus::Complete
     );
     request.domain = discovery_request(&["unused"], 250.0, 400.0).domain;
+    let report = store.discover(&request, &LawRegistry::new()).unwrap();
     assert!(matches!(
-        &store
-            .discover(&request, &LawRegistry::new())
-            .unwrap()
-            .candidates[1]
-            .properties[0]
-            .support,
+        &candidate(&report, "linear").properties[0].support,
         Err(DiscoveryGap::Evaluation { error, .. })
             if matches!(**error, MatDbError::OutsideKnotSpan { .. })
     ));
     request.properties = vec![PropertyKey::new("density", Dims::NONE)];
     request.domain = discovery_request(&["unused"], 300.0, 400.0).domain;
-    let conflict = store.discover(&request, &LawRegistry::new()).unwrap();
-    assert!(matches!(&conflict.candidates[0].properties[0].support,
+    let report = store.discover(&request, &LawRegistry::new()).unwrap();
+    assert!(matches!(&candidate(&report, "conflict").properties[0].support,
         Err(DiscoveryGap::Evaluation { point, error })
         if matches!(**error, MatDbError::AmbiguousSelection { .. })
             && point.axes()["temperature"] == 325.0));
     // Existing observation precedence still decides; a weaker competing claim
     // does not demote this supported bundle under the declared policy (G3).
     request.selection = SelectionPolicy::PreferObservationBacked;
+    let report = store.discover(&request, &LawRegistry::new()).unwrap();
     assert_eq!(
-        store
-            .discover(&request, &LawRegistry::new())
-            .unwrap()
-            .candidates[0]
-            .status,
+        candidate(&report, "conflict").status,
         DiscoveryStatus::Complete
     );
 }
@@ -526,6 +562,171 @@ fn g0_compound_discovery_preserves_typed_axes_ordered_interfaces_and_request_err
         store.discover(&request, &LawRegistry::new()),
         Err(StoreError::InvalidDiscoveryRequest { .. })
     ));
+}
+
+/// One density claim whose source states exactly these conditions, each as the
+/// closed range given.
+fn stated_material(id: &str, conditions: &[(&str, f64, f64)]) -> CatalogPack {
+    let mut claims = ClaimSet::new();
+    let observation = claims
+        .register_observation(ObservationDataset {
+            specimen: format!("{id} synthetic specimen"),
+            method: "authored".into(),
+            artifact: fs_blake3_hash(id.as_bytes()),
+            caveats: "software fixture, not a measured material".into(),
+            provenance: provenance(),
+        })
+        .unwrap();
+    claims
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new("density", Dims::NONE),
+            value: PropertyValue::Scalar {
+                value: 1.0,
+                dims: Dims::NONE,
+            },
+            validity: conditions
+                .iter()
+                .fold(ValidityDomain::unconstrained(), |v, &(axis, lo, hi)| {
+                    v.with(axis, lo, hi)
+                }),
+            uncertainty: UncertaintyModel::Unstated,
+            interpolation: InterpolationPolicy::ConstantWithinValidity,
+            observations: vec![observation],
+            provenance: provenance(),
+        })
+        .unwrap();
+    CatalogPack::MaterialCard(
+        NormalizedMaterialCardPack::new(named_state(id), discovery_pack(id, claims)).unwrap(),
+    )
+}
+
+/// Adds one more condition, held at `value`, to both corners of a request.
+fn also_at(mut request: DiscoveryRequest, axis: &str, value: f64) -> DiscoveryRequest {
+    let DiscoveryDomain::Envelope { lower, upper } = request.domain else {
+        panic!("envelope request");
+    };
+    request.domain = DiscoveryDomain::Envelope {
+        lower: lower.with(axis, value).unwrap(),
+        upper: upper.with(axis, value).unwrap(),
+    };
+    request
+}
+
+/// A request for one grade must not call a source complete that never says what
+/// grade it is: on 2026-12-21 a rigid-PVC request returned magnesium that way.
+#[test]
+fn g0_discovery_never_completes_a_source_silent_about_a_requested_condition() {
+    let store = MaterialStore::open(":memory:").unwrap();
+    let temperature = ("temperature", 200.0, 400.0);
+    store
+        .ingest_bundle(&[
+            stated_material("a-silent", &[temperature]),
+            stated_material("b-other-grade", &[temperature, ("grade-pvc", 0.0, 0.0)]),
+            stated_material("c-pvc", &[temperature, ("grade-pvc", 1.0, 1.0)]),
+            stated_material(
+                "d-pvc-needs-humidity",
+                &[temperature, ("grade-pvc", 1.0, 1.0), ("humidity", 0.0, 0.5)],
+            ),
+        ])
+        .unwrap();
+    store.seal_corpus().unwrap();
+    let request = also_at(
+        discovery_request(&["density"], 300.0, 350.0),
+        "grade-pvc",
+        1.0,
+    );
+    let summary = |request: &DiscoveryRequest| {
+        store
+            .discover(request, &LawRegistry::new())
+            .unwrap()
+            .candidates
+            .iter()
+            .map(|c| {
+                let undeclared = c.properties[0]
+                    .support
+                    .as_ref()
+                    .map_or(Vec::new(), |s| s.undeclared_axes.clone());
+                (c.pack.pack_id.clone(), c.status, undeclared.join(","))
+            })
+            .collect::<Vec<_>>()
+    };
+    let row = |id: &str, status, undeclared: &str| (id.to_owned(), status, undeclared.to_owned());
+    assert_eq!(
+        summary(&request),
+        vec![
+            row("c-pvc", DiscoveryStatus::Complete, ""),
+            row("a-silent", DiscoveryStatus::UnprovenConditions, "grade-pvc"),
+            row("b-other-grade", DiscoveryStatus::Unavailable, ""),
+            row("d-pvc-needs-humidity", DiscoveryStatus::Unavailable, ""),
+        ]
+    );
+    // Two silent conditions rank behind one, whatever the pack is called.
+    assert_eq!(
+        summary(&also_at(request, "humidity", 0.25)),
+        vec![
+            row("d-pvc-needs-humidity", DiscoveryStatus::Complete, ""),
+            row("c-pvc", DiscoveryStatus::UnprovenConditions, "humidity"),
+            row(
+                "a-silent",
+                DiscoveryStatus::UnprovenConditions,
+                "grade-pvc,humidity"
+            ),
+            row("b-other-grade", DiscoveryStatus::Unavailable, ""),
+        ]
+    );
+}
+
+/// Asking for one more condition can only help a source that states it. Every
+/// source over three axes meets every request over them.
+#[test]
+fn g3_a_condition_a_source_never_states_cannot_raise_its_status() {
+    const AXES: [&str; 3] = ["grade", "humidity", "temperature"];
+    let subset = |mask: usize| (0..AXES.len()).filter(move |i| mask >> i & 1 == 1);
+    let store = MaterialStore::open(":memory:").unwrap();
+    let packs: Vec<_> = (1..8)
+        .map(|mask| {
+            let conditions: Vec<_> = subset(mask).map(|i| (AXES[i], 1.0, 2.0)).collect();
+            stated_material(&format!("states-{mask}"), &conditions)
+        })
+        .collect();
+    store.ingest_bundle(&packs).unwrap();
+    store.seal_corpus().unwrap();
+    let status = |request_mask: usize, pack_mask: usize| {
+        let mut request = discovery_request(&["density"], 1.0, 1.0);
+        request.domain = DiscoveryDomain::LocalState(
+            subset(request_mask).fold(QueryPoint::new(), |p, i| p.with(AXES[i], 1.5).unwrap()),
+        );
+        store
+            .discover(&request, &LawRegistry::new())
+            .unwrap()
+            .candidates
+            .into_iter()
+            .find(|c| c.pack.pack_id == format!("states-{pack_mask}"))
+            .unwrap()
+            .status
+    };
+    for pack in 1..8 {
+        for request in 1..8 {
+            let expected = if pack & !request != 0 {
+                DiscoveryStatus::Unavailable
+            } else if request & !pack != 0 {
+                DiscoveryStatus::UnprovenConditions
+            } else {
+                DiscoveryStatus::Complete
+            };
+            assert_eq!(status(request, pack), expected, "{request:03b} {pack:03b}");
+            for extra in (0..3)
+                .map(|i| 1 << i)
+                .filter(|bit| (pack | request) & bit == 0)
+            {
+                // Variants are ordered best first.
+                assert!(
+                    status(request | extra, pack) >= expected,
+                    "axis {extra:03b} raised {request:03b} against {pack:03b}"
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -1422,6 +1623,15 @@ fn g0_model_discovery_reports_membership_versions_and_actual_implementation_gaps
     let report = store.discover(&request, &registry).unwrap();
     assert_eq!(report.candidates[0].status, DiscoveryStatus::Complete);
     assert_eq!(report.candidates[1].status, DiscoveryStatus::Unavailable);
+    // The model card says nothing about the grade either.
+    let report = store
+        .discover(&also_at(request, "grade", 1.0), &registry)
+        .unwrap();
+    assert_eq!(
+        report.candidates[0].status,
+        DiscoveryStatus::UnprovenConditions
+    );
+    assert_eq!(report.candidates[0].models[0].undeclared_axes, ["grade"]);
 }
 
 #[test]

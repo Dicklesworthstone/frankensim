@@ -1,0 +1,12 @@
+frankensim.matdb-source.v1
+surface_a	EN-GJL-250 gray cast iron	density 6.8-7.3 g/cm3, UTS ~250 MPa, YS ~140 MPa, hardness ~260 HB; heat lot unstated by source	rotating ring counter-sample in block-on-ring friction rig; ring roughness unstated	1	kowalski-2025-engjl250-ring
+surface_b	GBZ12 (CuSn12) tin bearing bronze	11.0-13.0 wt% Sn, max 0.70% Pb, max 0.60% P, min 90 HB, min 300 MPa UTS (Table 1)	ground and polished block sample, measured Ra ~0.18 um	1	kowalski-2025-gbz12-block
+context	starved-lubrication-hipospec-gl5-75a90-oil	-	laboratory-air-temperature-and-humidity-unstated	block-on-ring-120n-0p5ms-60min-30mg-gl5-oil
+observation	gbz12-gl5-ref-oil-replicates	EN-GJL-250 gray cast iron ring against GBZ12 (CuSn12) tin bearing bronze block with 30 mg Hipospec GL-5 75A/90 semi-synthetic gear oil (REF), 120 N normal load, 0.5 m/s sliding speed, 3600 s (60 min) duration, averaged over final 600 s	Kowalski et al. (2025) Table 4 & Table 6 (PMC12299352), n=3 independent runs	Individual run kinetic friction coefficients in final 600 s stabilized phase: 0.067, 0.063, 0.063; exact mean = 0.06433333333333334 (printed rounded 0.064), sample standard deviation s = 0.002309401076758503 (df=2, confidence not-given). Starved-lubrication boundary/mixed regime only; oil bath temperature and ambient RH are unstated. Static friction, full-film hydrodynamic Reynolds viscosity law, wear-rate law, and bearing life are not inferred.
+scalar	cof-gl5-oil	gbz12-gl5-ref-oil-replicates	kinetic-friction-coefficient	0.06433333333333334	1	constant
+uncertainty	cof-gl5-oil	absolute	0.002309401076758503	1	not-given	-
+validity	cof-gl5-oil	normal_force	120	120	N
+validity	cof-gl5-oil	sliding_speed	0.5	0.5	m/s
+validity	cof-gl5-oil	test_duration	3600	3600	s
+validity	cof-gl5-oil	lubricant_mass	3.0e-5	3.0e-5	kg
+validity	cof-gl5-oil	source_ambient_temperature_known	0	0	1

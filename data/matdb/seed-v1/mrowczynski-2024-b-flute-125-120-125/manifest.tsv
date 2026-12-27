@@ -1,0 +1,18 @@
+frankensim.matdb-manifest.v3
+pack_id	mrowczynski-2024-b-flute-125-120-125
+redistribution	permitted	© 2024 the authors, https://creativecommons.org/licenses/by/4.0/ . Selected measurements converted to SI. Stiffness reconstructed from rounded percentages and reference values, and densities calculated from specimen means.
+citation	D. Mrówczyński, T. Gajewski, A. Cornaggia and T. Garbowski, Applied Sciences 14 (2024) 12012, https://doi.org/10.3390/app142412012 . Sections 2–3, Tables 1, 3 and A1, B flute only. Accessed 2026-12-25.
+license	CC-BY-4.0
+source	packaging	properties.tsv	material-tsv-v1
+property	areal_density	areal-density	dimensional
+property	thickness	thickness	dimensional
+property	density	density	dimensional
+property	bending_stiffness_per_width	bending-stiffness-per-width	dimensional
+axis	source_b_flute_125_120_125	source-b-flute-125-120-125	dimensional
+axis	conditioning_temperature	conditioning-temperature	absolute-temperature
+axis	source_moisture_known	source-moisture-known	dimensional
+axis	source_adhesive_known	source-adhesive-known	dimensional
+axis	source_pressure_known	source-pressure-known	dimensional
+axis	conditioning_relative_humidity	conditioning-relative-humidity	dimensional
+axis	test_direction	test-direction	dimensional
+axis	test_speed	test-speed	dimensional

@@ -1,0 +1,45 @@
+frankensim.matdb-source.v1
+observation	nbs-asphalt-calorimetry	Petroleum asphalt practically free of mineral matter (0.1 wt% ash, 99.6 wt% CS2 soluble, SG at 77 F = 1.044, penetration 67 at 77 F, ball-and-ring softening point 125 F, anhydrous).	Cragoe (1929) NBS MP 97 Section VII.4, Table 12 (10 deg API / d=1.0000 column), Table 18 (0% mineral matter enthalpy above 32 F), and Section III.1 Table 1 (thermal expansion of 25 Bureau of Standards petroleum asphalt samples). Heat unit defined on p. 4 as 1 cal = 4.183 J, 1 Btu/lb = (4183/1.8) J/kg.	Bureau of Standards method-of-mixtures calorimetry (-100 to +300 F) agrees with Table 12 within 2%; general Table 12 accuracy stated as 5% at 1 atm (no confidence interval given). Excludes water, wax, or mineral aggregate; mechanical viscoelastic moduli are not supplied by this thermal reference.
+observation	jacob-bitumen-k	Pure bitumen practically free from mineral matter (SG = 1.05, anhydrous).	Cragoe (1929) NBS MP 97 Section VI Table 10 ('Experimental data on bituminous substances', citing Max Jacob, Z. Tech. Phys. 7, p. 475, 1926): 0.000400 cal/(s cm C) at 68 F (293.15 K) and 0.000411 cal/(s cm C) at 176 F (353.15 K), converted using NBS MP 97 p. 4 calorie (4.183 J) to 0.167320 and 0.171921 W/(m K).	Estimated accuracy 10% at atmospheric pressure (no confidence interval given). Kept explicitly distinct from mineral-filled road asphalt (Poensgen SG=2.12 in the same Table 10) and from aggregate pavement mixtures.
+curve	k-bitumen-jacob	jacob-bitumen-k	thermal_conductivity	temperature	K	W/m/K	293.15:0.167320,353.15:0.171921	linear
+uncertainty	k-bitumen-jacob	relative	0.10	1	not-given	-
+validity	k-bitumen-jacob	pure_binder_no_aggregate	1	1	1
+validity	k-bitumen-jacob	mineral_matter_mass_fraction	0	0	1
+validity	k-bitumen-jacob	moisture_conditioned	0	0	1
+validity	k-bitumen-jacob	source_jacob1926_bitumen	1	1	1
+validity	k-bitumen-jacob	temperature	293.15	353.15	K
+scalar	rho-bitumen-jacob	jacob-bitumen-k	density	1050	kg/m^3	constant
+uncertainty	rho-bitumen-jacob	unstated	-	-	-	-
+validity	rho-bitumen-jacob	pure_binder_no_aggregate	1	1	1
+validity	rho-bitumen-jacob	mineral_matter_mass_fraction	0	0	1
+validity	rho-bitumen-jacob	moisture_conditioned	0	0	1
+validity	rho-bitumen-jacob	source_jacob1926_bitumen	1	1	1
+validity	rho-bitumen-jacob	temperature	293.15	353.15	K
+curve	cp-nbs-asphalt	nbs-asphalt-calorimetry	specific_heat_capacity	temperature	K	J/kg/K	255.372:1623.004,266.483:1660.651,277.594:1698.298,288.706:1735.945,299.817:1773.592,310.928:1811.239,333.150:1886.533,355.372:1961.827,366.483:1999.474,399.817:2112.415,422.039:2187.709	linear
+uncertainty	cp-nbs-asphalt	relative	0.05	1	not-given	-
+validity	cp-nbs-asphalt	pure_binder_no_aggregate	1	1	1
+validity	cp-nbs-asphalt	mineral_matter_mass_fraction	0	0	1
+validity	cp-nbs-asphalt	moisture_conditioned	0	0	1
+validity	cp-nbs-asphalt	source_nbs_mp97_specimen	1	1	1
+validity	cp-nbs-asphalt	temperature	255.372	422.039	K
+scalar	rho-nbs-asphalt	nbs-asphalt-calorimetry	density	1041.2	kg/m^3	constant
+uncertainty	rho-nbs-asphalt	unstated	-	-	-	-
+validity	rho-nbs-asphalt	pure_binder_no_aggregate	1	1	1
+validity	rho-nbs-asphalt	mineral_matter_mass_fraction	0	0	1
+validity	rho-nbs-asphalt	moisture_conditioned	0	0	1
+validity	rho-nbs-asphalt	source_nbs_mp97_specimen	1	1	1
+validity	rho-nbs-asphalt	temperature	298.15	298.15	K
+curve	enthalpy-nbs-asphalt	nbs-asphalt-calorimetry	specific_enthalpy	temperature	K	J/kg	273.150:0.00,288.706:25562.78,310.928:65068.89,338.706:118518.33,366.483:171967.78,394.261:227741.11,422.039:288162.22	tabulated
+uncertainty	enthalpy-nbs-asphalt	relative	0.05	1	not-given	-
+validity	enthalpy-nbs-asphalt	pure_binder_no_aggregate	1	1	1
+validity	enthalpy-nbs-asphalt	mineral_matter_mass_fraction	0	0	1
+validity	enthalpy-nbs-asphalt	moisture_conditioned	0	0	1
+validity	enthalpy-nbs-asphalt	source_nbs_mp97_specimen	1	1	1
+validity	enthalpy-nbs-asphalt	temperature	273.150	422.039	K
+curve	vratio-nbs-asphalt	nbs-asphalt-calorimetry	volume_ratio_60f	temperature	K	1	255.372:1.0205,273.150:1.0095,288.706:1.0000,310.928:0.9864,338.706:0.9695,366.483:0.9527,422.039:0.9195	linear
+uncertainty	vratio-nbs-asphalt	unstated	-	-	-	-
+validity	vratio-nbs-asphalt	pure_binder_no_aggregate	1	1	1
+validity	vratio-nbs-asphalt	mineral_matter_mass_fraction	0	0	1
+validity	vratio-nbs-asphalt	moisture_conditioned	0	0	1
+validity	vratio-nbs-asphalt	source_nbs_mp97_specimen	1	1	1
+validity	vratio-nbs-asphalt	temperature	255.372	422.039	K

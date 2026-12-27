@@ -1,0 +1,24 @@
+frankensim.matdb-manifest.v3
+pack_id	brass-c26000-cuzn30-dki-reference
+redistribution	permitted	Selected attributed numerical facts and original SI-conversion notes only; no source document, prose, figure or table layout is redistributed
+citation	Deutsches Kupferinstitut, Werkstoff-Datenblatt CuZn30, CW505L (2.0265), Stand 2005, sections 2, 3.1-3.9 and 4.1.1, pp. 2-5; https://kupfer.de/wp-content/uploads/2019/11/CuZn30-1.pdf
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	melting_point_solidus	melting-point-solidus	absolute-temperature
+property	melting_point_liquidus	melting-point-liquidus	absolute-temperature
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	mean_specific_heat_capacity	mean-specific-heat-capacity	dimensional
+property	linear_thermal_expansion_coefficient	linear-thermal-expansion-coefficient	dimensional
+property	mean_linear_thermal_expansion	mean-linear-thermal-expansion-coefficient	dimensional
+property	young_modulus	young-modulus	dimensional
+property	electrical_resistivity	electrical-resistivity	dimensional
+property	tensile_strength_min	tensile-strength-min	dimensional
+property	tensile_strength_max	tensile-strength-max	dimensional
+property	elongation_a50_min	elongation-a50-min	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	temper_state	temper-state	dimensional
+axis	source_reference_temperature	source-reference-temperature	absolute-temperature
+axis	source_range_end_temperature	source-range-end-temperature	absolute-temperature
+axis	engineering_reference_model	engineering-reference-model	dimensional

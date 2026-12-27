@@ -1,0 +1,20 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "young-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-proof-stress-0p2-percent-offset", "unit": "Pa", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-us-bar-number", "value": "5", "kind": "dimensional"},
+      {"name": "source-astm-a615-grade", "value": "60", "kind": "dimensional"},
+      {"name": "source-gerdau-muncie-jenkins-heat", "value": "1", "kind": "dimensional"},
+      {"name": "source-test-rate-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

@@ -23,8 +23,8 @@ use fs_blake3::{ContentHash, hash_domain};
 use fs_qty::Dims;
 
 use crate::{
-    MatDbError, MaterialAnswer, MaterialCard, MaterialStateId, PropertyUsageReceipt, Provenance,
-    QueryPoint, SelectionPolicy, UncertaintyModel,
+    MatDbError, MaterialAnswer, MaterialCard, MaterialStateId, PropertyKey, PropertyUsageReceipt,
+    Provenance, QueryPoint, SelectionPolicy, UncertaintyModel,
 };
 
 /// Thermal-conductivity dimensions, W/(m K), in `[m, kg, s, K, A, mol]`.
@@ -130,6 +130,24 @@ impl PcbConductivityDatum {
         policy: SelectionPolicy,
     ) -> Result<Self, PcbHomogenizationError> {
         let answer = card.claims().query(property, point, policy)?;
+        Self::from_answer(card, answer)
+    }
+
+    /// Query a material card with a typed [`PropertyKey`] (supporting semantic
+    /// thermal-conductivity keys emitted by `manifest.v3` packs) and retain the
+    /// complete answer as one PCB constituent datum.
+    ///
+    /// # Errors
+    ///
+    /// Returns the upstream material-query refusal, a dimensions refusal, or a
+    /// non-positive/overflowed conductivity-band refusal.
+    pub fn from_card_typed(
+        card: &MaterialCard,
+        key: &PropertyKey,
+        point: &QueryPoint,
+        policy: SelectionPolicy,
+    ) -> Result<Self, PcbHomogenizationError> {
+        let answer = card.claims().query_typed(key, point, policy)?;
         Self::from_answer(card, answer)
     }
 

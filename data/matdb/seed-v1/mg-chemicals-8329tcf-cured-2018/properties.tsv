@@ -1,0 +1,60 @@
+frankensim.matdb-source.v1
+observation	stock	Two-part filled epoxy 8329TCF, equal volumes of A and B	Cured property tables specify 24 hours at 22 C and ambient conditioning. Actual conditioning temperature, humidity, pressure and elapsed time unspecified.	No alternative service cure, aging trajectory, bondline or substrate data. Typical producer values with no quantified uncertainty.
+observation	thermal	Fully cured bulk specimen, 25 C only	ASTM D1475 gives 1.75 g/mL. ASTM E1461 thermal data. Convert heat capacity from J/(g K) by 1000 and diffusivity from mm2/s by 1e-6.	Reported diffusivity retains its own rounding. The liquid mixture density is excluded. The conflicting temperature and expansion unit pairs elsewhere in the sheet are excluded.
+observation	mechanical	Cured epoxy tensile specimen	ASTM D638. Young modulus 1700 N/mm2 and ultimate tensile stress 13 N/mm2.	Test temperature, crosshead speed and orientation unstated. No elastic-limit or adhesion inference.
+scalar	density	stock,thermal	rho	1750	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	grade	1	1	1
+validity	density	ratio	1	1	1
+validity	density	age	86400	86400	s
+validity	density	cure	295.15	295.15	K
+validity	density	ambient	1	1	1
+validity	density	rh	0	0	1
+validity	density	temp	298.15	298.15	K
+scalar	thermal-conductivity	stock,thermal	k	1	W/m/K	constant
+uncertainty	thermal-conductivity	unstated	-	-	-	-
+validity	thermal-conductivity	grade	1	1	1
+validity	thermal-conductivity	ratio	1	1	1
+validity	thermal-conductivity	age	86400	86400	s
+validity	thermal-conductivity	cure	295.15	295.15	K
+validity	thermal-conductivity	ambient	1	1	1
+validity	thermal-conductivity	rh	0	0	1
+validity	thermal-conductivity	temp	298.15	298.15	K
+scalar	specific-heat-capacity	stock,thermal	cp	1300	J/kg/K	constant
+uncertainty	specific-heat-capacity	unstated	-	-	-	-
+validity	specific-heat-capacity	grade	1	1	1
+validity	specific-heat-capacity	ratio	1	1	1
+validity	specific-heat-capacity	age	86400	86400	s
+validity	specific-heat-capacity	cure	295.15	295.15	K
+validity	specific-heat-capacity	ambient	1	1	1
+validity	specific-heat-capacity	rh	0	0	1
+validity	specific-heat-capacity	temp	298.15	298.15	K
+scalar	thermal-diffusivity	stock,thermal	alpha	4e-7	m2/s	constant
+uncertainty	thermal-diffusivity	unstated	-	-	-	-
+validity	thermal-diffusivity	grade	1	1	1
+validity	thermal-diffusivity	ratio	1	1	1
+validity	thermal-diffusivity	age	86400	86400	s
+validity	thermal-diffusivity	cure	295.15	295.15	K
+validity	thermal-diffusivity	ambient	1	1	1
+validity	thermal-diffusivity	rh	0	0	1
+validity	thermal-diffusivity	temp	298.15	298.15	K
+scalar	young-modulus	stock,mechanical	e	1700000000	Pa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	grade	1	1	1
+validity	young-modulus	ratio	1	1	1
+validity	young-modulus	age	86400	86400	s
+validity	young-modulus	cure	295.15	295.15	K
+validity	young-modulus	ambient	1	1	1
+validity	young-modulus	rh	0	0	1
+validity	young-modulus	known	0	0	1
+validity	young-modulus	rate	0	0	1
+scalar	tensile-strength	stock,mechanical	tensile	13000000	Pa	constant
+uncertainty	tensile-strength	unstated	-	-	-	-
+validity	tensile-strength	grade	1	1	1
+validity	tensile-strength	ratio	1	1	1
+validity	tensile-strength	age	86400	86400	s
+validity	tensile-strength	cure	295.15	295.15	K
+validity	tensile-strength	ambient	1	1	1
+validity	tensile-strength	rh	0	0	1
+validity	tensile-strength	known	0	0	1
+validity	tensile-strength	rate	0	0	1

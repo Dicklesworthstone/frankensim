@@ -20,6 +20,23 @@ properties or names, in its `JointUsageReceipt`, exactly why the correlation
 is unknown — assuming independence silently is not an output the API can
 produce.
 
+## Compiling source folders
+
+The optional `source-compiler` feature supplies the offline compiler for
+`xtask matdb-pack` and `frankensim material`. The default library and pack
+readers need no source files or database. The public catalog requires
+redistribution permission. A personal folder may instead declare
+`redistribution<TAB>private<TAB>terms` and name its chemistry, phase and
+condition in a `material` row. Its revision-zero card retains those terms,
+the citation and the hash of the original inputs. Named materials check
+known property dimensions and reject repeated values at identical SI
+conditions. See the [supplier example](../../examples/material-discovery/).
+
+Checking does not publish a file. Publication compares two compilations,
+verifies the staged bytes with the runtime decoder and refuses to replace a
+path. The artifact attests to the inputs and their normalization. It cannot
+establish the truth of a measurement or the right to share it.
+
 ## Analytical derivatives on original source surfaces
 
 `PropertyValue::prepare_surface_response` prepares analytical cell gradients
@@ -178,6 +195,29 @@ condenser capacities, oil cooler heat and auxiliary heat in watts as tabulated.
 It applies no balance correction, extrapolation, standby or cycling model.
 
 ### Material claims
+
+- A `frankensim.matdb-manifest.v10` material or interface can describe
+  delivered pieces separately from the source's `uncertainty`. The following
+  illustrative tab-separated rows belong to the same density claim `rho`.
+
+  ```tsv
+  variation	rho	tolerance	50	kg/m3	-	-
+  variation	rho	minimum	1100	kg/m3	-	-
+  variation	rho	maximum	1200	kg/m3	-	-
+  variation	rho	standard-deviation	12	kg/m3	50	several-batches
+  ```
+
+  Each kind is optional and may occur once. Tolerance means an absolute
+  half-width about the published value. Each limit applies to every piece.
+  The standard deviation requires at least two specimens and `one-batch` or
+  `several-batches`. Widths must be finite and nonnegative. All four quantities
+  have the value's dimensions. A standard deviation alone supplies no bound.
+  `ClaimSet::product_variation` and `PropertySample::product_variation` return
+  the selected statement in SI. An absent field is unknown, including on
+  older cards. Only claims with delivery data gain a new identity. Only a
+  pack containing such a claim uses schema 9. Earlier source versions retain
+  their original encoding. A v10 moisture axis must distinguish
+  `moisture_content_by_dry_mass` from `moisture_content_by_volume`.
 
 - `PropertyKey` — (name, `fs_qty::Dims`) pair. The dims are registered
   on first insertion; reusing a name with different dims is a refusal,

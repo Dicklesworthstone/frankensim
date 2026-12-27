@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-brass
+redistribution	permitted	Published Rohsenow pool-boiling and IR emissivity parameters for drawn brass kettles and confectionery pans; attribution retained
+citation	Drawn yellow brass kettle and sugar-boiling pan Rohsenow pool boiling (C_sf = 0.0060 for water), wettability, polished vs oxidized IR emissivity, and pan-to-food contact conductance [provenance:measured/empirical]: Rohsenow (1952) Trans ASME 74:969-976 (brass-water C_sf = 0.0060); Incropera & DeWitt Table A.11 (rolled brass 0.06, dull/oxidized 0.22-0.60); Lienhard & Lienhard Table 9.2
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

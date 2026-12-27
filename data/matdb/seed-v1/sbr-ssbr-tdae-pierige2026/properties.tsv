@@ -1,0 +1,51 @@
+frankensim.matdb-source.v1
+observation	tensile-vref	Pirelli solution SBR (S-SBR, Mn=530000 g/mol, Mw=750000 g/mol, 39.5 wt% styrene, 38.5 wt% vinyl) extended with 37.5 phr TDAE oil, reinforced with 45 phr carbon black, cured with 3.5 phr ZnO, 2 phr stearic acid, 4 phr CBS, 2 phr sulfur (vREF, Table 1 & Table 6).	Pierigé et al. (2026) Experimental Section and Tables 3 & 6: ISO 37:2017 dumbbell tension on Instron 5800 at 298 K and 500 mm/min (0.008333... m/s), triplicate mean; DSC (Mettler Toledo 823e+, 10 K/min) and tensile DMA (Metravib DMA+1000, 1 Hz, 0.1% strain, 2 K/min) for Tg.	CB-filled S-SBR (45 phr CB, vREF) nominal stress at 10-300% engineering strain [0.41, 0.59, 1.00, 1.79, 5.10, 10.27] MPa, tensile strength TS_b=19.87 MPa, elongation at break E_b=445% (4.45), DSC Tg=250.9 K, DMA Tg=259.7 K. Uniaxial tension alone does not uniquely separate biaxial/shear hyperelastic invariants (C10 vs C01); no density, thermal conductivity, or biaxial/compression response is supplied.
+observation	tensile-vref-cf	Same Pirelli TDAE-extended solution SBR formulation cured identically without carbon black (vREF_CF, filler_cb_phr=0, Table 6).	Pierigé et al. (2026) Experimental Section and Table 6: ISO 37:2017 dumbbell tension on Instron 5800 at 298 K and 500 mm/min (0.008333... m/s), triplicate mean.	Carbon-black-free S-SBR (vREF_CF) nominal stress at 10-200% engineering strain [0.19, 0.27, 0.43, 0.63, 1.09] MPa, TS_b=1.56 MPa, E_b=263% (2.63); breaks before 300% strain (M300 absent). Strictly separated from 45 phr CB vREF via filler_cb_phr=0.
+curve	stress-strain-vref	tensile-vref	tensile_nominal_stress	tensile_strain	1	MPa	0.1:0.41,0.2:0.59,0.5:1,1:1.79,2:5.1,3:10.27	tabulated
+uncertainty	stress-strain-vref	unstated	-	-	-	-
+validity	stress-strain-vref	source_grade_ssbr_tdae	1	1	1
+validity	stress-strain-vref	filler_cb_phr	45	45	1
+validity	stress-strain-vref	temperature	298	298	K
+validity	stress-strain-vref	test_speed	0.008333333333333333	0.008333333333333333	m/s
+validity	stress-strain-vref	tensile_strain	0.1	3	1
+scalar	ts-vref	tensile-vref	tensile_strength	19.87	MPa	constant
+uncertainty	ts-vref	unstated	-	-	-	-
+validity	ts-vref	source_grade_ssbr_tdae	1	1	1
+validity	ts-vref	filler_cb_phr	45	45	1
+validity	ts-vref	temperature	298	298	K
+validity	ts-vref	test_speed	0.008333333333333333	0.008333333333333333	m/s
+scalar	eb-vref	tensile-vref	tensile_elongation_at_break	4.45	1	constant
+uncertainty	eb-vref	unstated	-	-	-	-
+validity	eb-vref	source_grade_ssbr_tdae	1	1	1
+validity	eb-vref	filler_cb_phr	45	45	1
+validity	eb-vref	temperature	298	298	K
+validity	eb-vref	test_speed	0.008333333333333333	0.008333333333333333	m/s
+scalar	tg-dsc-vref	tensile-vref	glass_transition_dsc	250.9	K	constant
+uncertainty	tg-dsc-vref	unstated	-	-	-	-
+validity	tg-dsc-vref	source_grade_ssbr_tdae	1	1	1
+validity	tg-dsc-vref	filler_cb_phr	45	45	1
+scalar	tg-dma-vref	tensile-vref	glass_transition_dma	259.7	K	constant
+uncertainty	tg-dma-vref	unstated	-	-	-	-
+validity	tg-dma-vref	source_grade_ssbr_tdae	1	1	1
+validity	tg-dma-vref	filler_cb_phr	45	45	1
+validity	tg-dma-vref	cyclic_frequency	1	1	Hz
+validity	tg-dma-vref	oscillation_strain	0.001	0.001	1
+curve	stress-strain-vref-cf	tensile-vref-cf	tensile_nominal_stress	tensile_strain	1	MPa	0.1:0.19,0.2:0.27,0.5:0.43,1:0.63,2:1.09	tabulated
+uncertainty	stress-strain-vref-cf	unstated	-	-	-	-
+validity	stress-strain-vref-cf	source_grade_ssbr_tdae	1	1	1
+validity	stress-strain-vref-cf	filler_cb_phr	0	0	1
+validity	stress-strain-vref-cf	temperature	298	298	K
+validity	stress-strain-vref-cf	test_speed	0.008333333333333333	0.008333333333333333	m/s
+validity	stress-strain-vref-cf	tensile_strain	0.1	2	1
+scalar	ts-vref-cf	tensile-vref-cf	tensile_strength	1.56	MPa	constant
+uncertainty	ts-vref-cf	unstated	-	-	-	-
+validity	ts-vref-cf	source_grade_ssbr_tdae	1	1	1
+validity	ts-vref-cf	filler_cb_phr	0	0	1
+validity	ts-vref-cf	temperature	298	298	K
+validity	ts-vref-cf	test_speed	0.008333333333333333	0.008333333333333333	m/s
+scalar	eb-vref-cf	tensile-vref-cf	tensile_elongation_at_break	2.63	1	constant
+uncertainty	eb-vref-cf	unstated	-	-	-	-
+validity	eb-vref-cf	source_grade_ssbr_tdae	1	1	1
+validity	eb-vref-cf	filler_cb_phr	0	0	1
+validity	eb-vref-cf	temperature	298	298	K
+validity	eb-vref-cf	test_speed	0.008333333333333333	0.008333333333333333	m/s

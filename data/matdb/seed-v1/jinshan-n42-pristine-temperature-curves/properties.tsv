@@ -1,0 +1,57 @@
+frankensim.matdb-source.v1
+observation	fig10a	Jinshan Magnetic Materials commercial sintered N42, pristine 10 x 10 x 6 mm wire-cut sample, no experimental anneal or diffusion	Chang et al. NIM 6500C, Figure 10a. Blue 25 degC, green 80 degC, red 120 degC. On 2369 x 1946 JPEG use zero-based pixels. Map -14 to 0 kOe to x = 32 to 1018.5 and 0 to 14 kGs to y = 816.5 to 20.5. Use 1 kOe = 1e6/(4 pi) A/m. At the nearest column read the stroke midpoint. Convert the ordinate 4 pi M to polarization J at 0.1 T per kGs. Round to 1 mT.	Vertical half-width up to about 20 mT, excluding the near-vertical knees. Source uncertainty, lot, initial sinter schedule, orientation, coating, field sweep protocol and magnetic history unspecified. No interpolation, non-axial use, return path, intrinsic coercivity, loss or irreversible transition. Separate from N42-HT, N42-Dy and N42-DyAl.
+observation	normal	Same pristine specimen and fields as Figure 10a	Derive B in T from the rounded J plus 4 pi 1e-7 times the signed H in A/m, then round to 1 mT. This is the conventional Gaussian conversion B = H + 4 pi M, with H in Oe, B in G.	Derived normal flux density. It is not an independently measured channel. Resolution and field-history limits follow Figure 10a. No maximum energy product claimed from these samples.
+curve	j-25c	fig10a	j	h	A/m	T	-920000:1.227,-900000:1.239,-850000:1.247,-800000:1.251,-750000:1.254,-700000:1.256,-650000:1.258,-600000:1.260,-550000:1.260,-500000:1.262,-450000:1.263,-400000:1.265,-390000:1.265,-375000:1.265,-350000:1.266,-300000:1.266,-250000:1.267,-200000:1.269,-150000:1.272,-100000:1.273,-50000:1.273,-10000:1.274	tabulated
+uncertainty	j-25c	unstated	-	-	-	-
+validity	j-25c	h	-920000	-10000	A/m
+validity	j-25c	t	298.15	298.15	K
+validity	j-25c	grade	1	1	1
+validity	j-25c	treatment	0	0	1
+validity	j-25c	method	1	1	1
+validity	j-25c	sweep	1	1	1
+validity	j-25c	recoil	0	0	1
+curve	j-80c	fig10a	j	h	A/m	T	-630000:1.136,-600000:1.151,-550000:1.156,-500000:1.159,-450000:1.162,-400000:1.164,-390000:1.165,-375000:1.165,-350000:1.167,-300000:1.169,-250000:1.170,-200000:1.173,-150000:1.174,-100000:1.178,-50000:1.183,-10000:1.185	tabulated
+uncertainty	j-80c	unstated	-	-	-	-
+validity	j-80c	h	-630000	-10000	A/m
+validity	j-80c	t	353.15	353.15	K
+validity	j-80c	grade	1	1	1
+validity	j-80c	treatment	0	0	1
+validity	j-80c	method	1	1	1
+validity	j-80c	sweep	1	1	1
+validity	j-80c	recoil	0	0	1
+curve	j-120c	fig10a	j	h	A/m	T	-390000:1.083,-380000:1.092,-375000:1.092,-350000:1.097,-300000:1.101,-250000:1.104,-200000:1.105,-150000:1.111,-100000:1.111,-50000:1.116,-10000:1.122	tabulated
+uncertainty	j-120c	unstated	-	-	-	-
+validity	j-120c	h	-390000	-10000	A/m
+validity	j-120c	t	393.15	393.15	K
+validity	j-120c	grade	1	1	1
+validity	j-120c	treatment	0	0	1
+validity	j-120c	method	1	1	1
+validity	j-120c	sweep	1	1	1
+validity	j-120c	recoil	0	0	1
+curve	b-25c	fig10a,normal	b	h	A/m	T	-920000:0.071,-900000:0.108,-850000:0.179,-800000:0.246,-750000:0.312,-700000:0.376,-650000:0.441,-600000:0.506,-550000:0.569,-500000:0.634,-450000:0.698,-400000:0.762,-390000:0.775,-375000:0.794,-350000:0.826,-300000:0.889,-250000:0.953,-200000:1.018,-150000:1.084,-100000:1.147,-50000:1.210,-10000:1.261	tabulated
+uncertainty	b-25c	unstated	-	-	-	-
+validity	b-25c	h	-920000	-10000	A/m
+validity	b-25c	t	298.15	298.15	K
+validity	b-25c	grade	1	1	1
+validity	b-25c	treatment	0	0	1
+validity	b-25c	method	1	1	1
+validity	b-25c	sweep	1	1	1
+validity	b-25c	recoil	0	0	1
+curve	b-80c	fig10a,normal	b	h	A/m	T	-630000:0.344,-600000:0.397,-550000:0.465,-500000:0.531,-450000:0.597,-400000:0.661,-390000:0.675,-375000:0.694,-350000:0.727,-300000:0.792,-250000:0.856,-200000:0.922,-150000:0.986,-100000:1.052,-50000:1.120,-10000:1.172	tabulated
+uncertainty	b-80c	unstated	-	-	-	-
+validity	b-80c	h	-630000	-10000	A/m
+validity	b-80c	t	353.15	353.15	K
+validity	b-80c	grade	1	1	1
+validity	b-80c	treatment	0	0	1
+validity	b-80c	method	1	1	1
+validity	b-80c	sweep	1	1	1
+validity	b-80c	recoil	0	0	1
+curve	b-120c	fig10a,normal	b	h	A/m	T	-390000:0.593,-380000:0.614,-375000:0.621,-350000:0.657,-300000:0.724,-250000:0.790,-200000:0.854,-150000:0.923,-100000:0.985,-50000:1.053,-10000:1.109	tabulated
+uncertainty	b-120c	unstated	-	-	-	-
+validity	b-120c	h	-390000	-10000	A/m
+validity	b-120c	t	393.15	393.15	K
+validity	b-120c	grade	1	1	1
+validity	b-120c	treatment	0	0	1
+validity	b-120c	method	1	1	1
+validity	b-120c	sweep	1	1	1
+validity	b-120c	recoil	0	0	1

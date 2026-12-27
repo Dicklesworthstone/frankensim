@@ -1,0 +1,24 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "secondary-tensile-creep-strain-rate", "unit": "s^-1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "value": "393K", "kind": "absolute-temperature"},
+      {"name": "average-tensile-stress", "value": "0.669MPa", "kind": "dimensional"},
+      {"name": "applied-load", "value": "7.35N", "kind": "dimensional"},
+      {"name": "source-specimen-number", "value": "1", "kind": "dimensional"},
+      {"name": "source-cohort-sac305-hsu2013-tensile", "value": "1", "kind": "dimensional"},
+      {"name": "secondary-creep-stage", "value": "1", "kind": "dimensional"},
+      {"name": "source-table-coordinates", "value": "1", "kind": "dimensional"},
+      {"name": "source-aging-history-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-cooling-history-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-pressure-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

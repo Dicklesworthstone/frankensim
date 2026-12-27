@@ -1,0 +1,24 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"},
+    {"name": "thermal-conductivity-repeatability-sd", "unit": "W/m/K", "kind": "thermal-conductivity"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "value": "303.15K", "kind": "absolute-temperature"},
+      {"name": "mixture-hma-neat-doruk2026", "value": "1", "kind": "dimensional"},
+      {"name": "pavement-mixture-with-aggregate", "value": "1", "kind": "dimensional"},
+      {"name": "binder-content-mass-fraction", "value": "0.06", "kind": "dimensional"},
+      {"name": "air-void-fraction", "value": "0.0444", "kind": "dimensional"},
+      {"name": "vma-fraction", "value": "0.154", "kind": "dimensional"},
+      {"name": "vfa-fraction", "value": "0.712", "kind": "dimensional"},
+      {"name": "compaction-marshall-design", "value": "1", "kind": "dimensional"},
+      {"name": "moisture-conditioned", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

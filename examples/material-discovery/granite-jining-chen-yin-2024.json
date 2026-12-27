@@ -1,0 +1,25 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "density", "unit": "kg/m3", "kind": "dimensional"},
+    {"name": "p-wave-speed", "unit": "m/s", "kind": "dimensional"},
+    {"name": "elastic-modulus-method-unspecified", "unit": "Pa", "kind": "dimensional"},
+    {"name": "poisson-ratio-method-unspecified", "unit": "1", "kind": "dimensional"},
+    {"name": "compressive-strength-method-unspecified", "unit": "Pa", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-before-thermal-disturbance", "value": "1", "kind": "dimensional"},
+      {"name": "source-granite-jining", "value": "1", "kind": "dimensional"},
+      {"name": "engineering-reference-model", "value": "1", "kind": "dimensional"},
+      {"name": "source-specimens-matched", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-method-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-moisture-content-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

@@ -1,0 +1,21 @@
+frankensim.matdb-manifest.v3
+pack_id	pvc-k70-deht-dehf-matos-2019
+redistribution	permitted	CC BY 4.0. Selected formulation and tensile data reorganized by recipe. SI conversions and notes by FrankenSim.
+citation	M. Matos, R. A. Cordeiro, H. Faneca, J. F. J. Coelho, A. J. D. Silvestre and A. F. Sousa (2019). Materials 12, 2336. Sections 2.3 and 2.4, Tables 1-2. https://doi.org/10.3390/ma12142336 . https://creativecommons.org/licenses/by/4.0/
+license	CC-BY-4.0
+source	matos-pvc	properties.tsv	material-tsv-v1
+property	e	young-modulus	dimensional
+property	strength	tensile-strength	dimensional
+property	break_ratio	tensile-elongation	dimensional
+axis	resin	source-vicir-s1200-k70	dimensional
+axis	deht	deht-phr	dimensional
+axis	dehf	dehf-phr	dimensional
+axis	thick	film-thickness	dimensional
+axis	prep	compression-molded	dimensional
+axis	age	conditioning-duration	dimensional
+axis	temp	temperature	absolute-temperature
+axis	speed	crosshead-speed	dimensional
+axis	direction	source-cut-direction-known	dimensional
+axis	crystal	source-crystallinity-known	dimensional
+axis	rh	source-conditioning-humidity-known	dimensional
+axis	gauge	source-gauge-length-known	dimensional

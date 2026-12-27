@@ -1,0 +1,34 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "materials",
+  "properties": [
+    {"name": "lamella-normal-action-e0", "unit": "Pa", "kind": "dimensional"},
+    {"name": "lamella-normal-action-e90", "unit": "Pa", "kind": "dimensional"},
+    {"name": "lamella-normal-action-shear-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "lamella-rolling-shear-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"},
+    {"name": "specific-heat-capacity", "unit": "J/kg/K", "kind": "dimensional"},
+    {"name": "vapour-resistance-factor-min", "unit": "1", "kind": "dimensional"},
+    {"name": "vapour-resistance-factor-max", "unit": "1", "kind": "dimensional"},
+    {"name": "density", "unit": "kg/m3", "kind": "dimensional"},
+    {"name": "young-modulus", "unit": "Pa", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-bsl02-spruce-c24", "value": "1", "kind": "dimensional"},
+      {"name": "adhesive-pur-type1", "value": "1", "kind": "dimensional"},
+      {"name": "cross-layers-rex", "value": "0", "kind": "dimensional"},
+      {"name": "nominal-thickness", "value": "0.1m", "kind": "dimensional"},
+      {"name": "ply-count", "value": "5", "kind": "dimensional"},
+      {"name": "face-ply-thickness", "value": "0.02m", "kind": "dimensional"},
+      {"name": "cross-ply-thickness", "value": "0.02m", "kind": "dimensional"},
+      {"name": "reference-moisture-percent", "value": "12", "kind": "dimensional"},
+      {"name": "perfect-bond-strip", "value": "1", "kind": "dimensional"},
+      {"name": "strip-angle-deg-from-face-grain", "value": "0", "kind": "dimensional"},
+      {"name": "mass-from-epd-unit", "value": "1", "kind": "dimensional"}
+    ]
+  }
+}

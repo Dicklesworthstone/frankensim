@@ -1,0 +1,29 @@
+frankensim.matdb-source.v1
+observation	cotton_fast	100% cotton woven fabric characterized on the CSIRO FAST (Fabric Assurance by Simple Testing) system for 3D garment simulation (Rudolf et al. 2021, Section 3.3 and Table 4).	Direction axis: 1=warp, 2=weft; directional bending rigidity B (19.08 vs 7.46 uN m), FAST-3 extensibility E100 at 100 gf/cm (98.0665 N/m line load: 0.93% warp vs 5.60% weft), in-plane shear rigidity G (189.23 N/m), FAST surface thickness ST (0.151 mm), and areal mass W (154.94 g/m2).	FAST surface thickness ST is the difference in thickness between 2 gf/cm2 and 100 gf/cm2 pressure (surface compressibility), NOT total fabric thickness; must never be used to divide areal mass into bulk density or to invert bending rigidity into bulk Young modulus. Conditioning RH/T, weave repeat, yarn count, and replicate scatter are unstated (source-moisture-known=0).
+scalar	areal-mass	cotton_fast	areal_density	0.15494	kg/m2	constant
+uncertainty	areal-mass	unstated	-	-	-	-
+validity	areal-mass	rh_known	0	0	1
+scalar	surface-thickness	cotton_fast	st	0.151	mm	constant
+uncertainty	surface-thickness	unstated	-	-	-	-
+validity	surface-thickness	rh_known	0	0	1
+scalar	bend-warp	cotton_fast	bend	1.908e-5	N*m	constant
+uncertainty	bend-warp	unstated	-	-	-	-
+validity	bend-warp	direction	1	1	1
+validity	bend-warp	rh_known	0	0	1
+scalar	bend-weft	cotton_fast	bend	7.46e-6	N*m	constant
+uncertainty	bend-weft	unstated	-	-	-	-
+validity	bend-weft	direction	2	2	1
+validity	bend-weft	rh_known	0	0	1
+scalar	e100-warp	cotton_fast	e100	0.0093	1	constant
+uncertainty	e100-warp	unstated	-	-	-	-
+validity	e100-warp	direction	1	1	1
+validity	e100-warp	preload	98.0665	98.0665	N/m
+validity	e100-warp	rh_known	0	0	1
+scalar	e100-weft	cotton_fast	e100	0.0560	1	constant
+uncertainty	e100-weft	unstated	-	-	-	-
+validity	e100-weft	direction	2	2	1
+validity	e100-weft	preload	98.0665	98.0665	N/m
+validity	e100-weft	rh_known	0	0	1
+scalar	shear-rigidity	cotton_fast	shear	189.23	N/m	constant
+uncertainty	shear-rigidity	unstated	-	-	-	-
+validity	shear-rigidity	rh_known	0	0	1

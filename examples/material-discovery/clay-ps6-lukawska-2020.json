@@ -1,0 +1,23 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"},
+    {"name": "density", "unit": "kg/m3", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-water-percent-or-limit", "value": "22.86", "kind": "dimensional"},
+      {"name": "water-upper-bound-exclusive", "value": "0", "kind": "dimensional"},
+      {"name": "remolded-water-added", "value": "0", "kind": "dimensional"},
+      {"name": "saturation-known", "value": "0", "kind": "dimensional"},
+      {"name": "effective-stress-known", "value": "0", "kind": "dimensional"},
+      {"name": "consolidation-history-known", "value": "0", "kind": "dimensional"},
+      {"name": "porosity-known", "value": "0", "kind": "dimensional"},
+      {"name": "test-temperature-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

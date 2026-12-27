@@ -1,0 +1,22 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "materials",
+  "properties": [
+    {"name": "solidus-temperature", "unit": "K", "kind": "absolute-temperature"},
+    {"name": "thermal-conductivity", "unit": "W/m/K", "kind": "thermal-conductivity"},
+    {"name": "electrical-conductivity", "unit": "S/m", "kind": "dimensional"},
+    {"name": "electrical-resistivity", "unit": "Ohm*m", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "engineering-reference-model", "value": "1", "kind": "dimensional"},
+      {"name": "source-specimens-matched", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-test-method-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-alloy-sn63pb37", "value": "1", "kind": "dimensional"}
+    ]
+  }
+}

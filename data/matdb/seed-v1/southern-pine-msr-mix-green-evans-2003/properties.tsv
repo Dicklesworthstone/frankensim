@@ -1,0 +1,139 @@
+frankensim.matdb-source.v1
+observation	stock	Southern Pine, mixed MSR grades from FPL stock, assigned MOE classes 1.6E to 2.0E	Green and Evans (2003), Tables 3 and 4, nominal 38 x 89 mm solid-sawn commercial kiln-dried stock	MSR means machine stress rated. The two relative humidity groups are independently allocated. Moisture is percent of oven-dry mass. Reported specific gravity uses oven-dry mass and oven-dry volume. The groups are not paired specimens.
+observation	bending	Conditioned bending groups, separate methods	Green and Evans (2003), Table 6, metric means and standard deviations. Edgewise static tests used quarter-point loading over a 21:1 span/depth ratio.	The three apparent moduli retain their test direction and method. None is a grade allowable, clear-wood tensor or substitute for an unmeasured transverse modulus.
+observation	model	Fixed moisture, heat across grain only, engineering estimate	FPL-GTR-282 ch. 4, Eqs. 4-9 and 4-14 to 4-20. Use oven-dry specific gravity G0, saturation at 30 percent by assumption, water density 1000 kg/m3 and dry-basis moisture x in percent.	With estimated total shrinkage S0=26.5 G0/(1+0.265 G0) percent, Gx=G0/(1+0.265 G0 x/30) and rho=1000 Gx (1+x/100). SG variation between groups is sampling variation. No moisture transport or mass exchange.
+observation	conduct	Local conductivity model through the thickness	k24=0.01864+Gx (0.1941+0.004064 x) W/(m K) at 24 C. Use 2.5 percent per 10 K, midway in the handbook range, and restrict to 15 to 35 C.	The 20 percent relative spread is the handbook warning for typical values, without a confidence level. No measured thermal values for these groups.
+observation	caloric	Specific heat per kg of conditioned stock	At T in K use cp=1000 ((0.1031+0.003867 T+4.18 x/100)/(1+x/100)+x(-0.06191+0.000236 T-0.000133 x)) J/(kg K).	Bound-water adjustment included. Density held constant over the thermal interval.
+observation	dimensions	Equilibrium dimensional change across humidity groups	Table 5, ratios of the group means at 15 percent RH to those at 65 percent RH. Thickness and width are board directions.	No radial or tangential orientation inferred. Table 4 prints both 38.56 mm and 1.514 in at 65 percent RH. The metric group means imply 0.98081, whereas the inch ratio is 0.98349. Preserve the printed metric geometry and independent Table 5 ratio.
+scalar	thickness-ratio	stock,dimensions	thickness-ratio	0.983	1	constant
+uncertainty	thickness-ratio	unstated	-	-	-	-
+validity	thickness-ratio	stock	1	1	1
+validity	thickness-ratio	clear	0	0	1
+scalar	width-ratio	stock,dimensions	width-ratio	0.98	1	constant
+uncertainty	width-ratio	unstated	-	-	-	-
+validity	width-ratio	stock	1	1	1
+validity	width-ratio	clear	0	0	1
+observation	rh15	Southern Pine, mixed MSR grades from FPL stock, assigned MOE classes 1.6E to 2.0E, 15 percent RH. Bending group n=52, mean moisture 4.2 percent.	Table 4 mean dimensions 37.82 x 87.45 mm and oven-dry specific gravity 0.65. Table 6 reports EI 13.89 million lbf in^2.	Group standard deviations in GPa are 4.4 for static edgewise, 3.7 for flatwise transverse vibration, 1.9 for longitudinal stress wave. These describe scatter, not uncertainty on the mean.
+scalar	g-rh15	stock,rh15	g	0.65	1	constant
+uncertainty	g-rh15	unstated	-	-	-	-
+validity	g-rh15	stock	1	1	1
+validity	g-rh15	clear	0	0	1
+validity	g-rh15	rh	15	15	1
+validity	g-rh15	mc	4.2	4.2	1
+scalar	t-rh15	stock,rh15	t	0.03782	m	constant
+uncertainty	t-rh15	unstated	-	-	-	-
+validity	t-rh15	stock	1	1	1
+validity	t-rh15	clear	0	0	1
+validity	t-rh15	rh	15	15	1
+validity	t-rh15	mc	4.2	4.2	1
+scalar	b-rh15	stock,rh15	b	0.08745	m	constant
+uncertainty	b-rh15	unstated	-	-	-	-
+validity	b-rh15	stock	1	1	1
+validity	b-rh15	clear	0	0	1
+validity	b-rh15	rh	15	15	1
+validity	b-rh15	mc	4.2	4.2	1
+scalar	moe-rh15	stock,rh15,bending	moe	18.9	GPa	constant
+uncertainty	moe-rh15	unstated	-	-	-	-
+validity	moe-rh15	stock	1	1	1
+validity	moe-rh15	clear	0	0	1
+validity	moe-rh15	rh	15	15	1
+validity	moe-rh15	mc	4.2	4.2	1
+scalar	etv-rh15	stock,rh15,bending	etv	17.3	GPa	constant
+uncertainty	etv-rh15	unstated	-	-	-	-
+validity	etv-rh15	stock	1	1	1
+validity	etv-rh15	clear	0	0	1
+validity	etv-rh15	rh	15	15	1
+validity	etv-rh15	mc	4.2	4.2	1
+scalar	esw-rh15	stock,rh15,bending	esw	18.3	GPa	constant
+uncertainty	esw-rh15	unstated	-	-	-	-
+validity	esw-rh15	stock	1	1	1
+validity	esw-rh15	clear	0	0	1
+validity	esw-rh15	rh	15	15	1
+validity	esw-rh15	mc	4.2	4.2	1
+scalar	density-rh15	stock,rh15,model	density	661.3515083755	kg/m3	constant
+uncertainty	density-rh15	unstated	-	-	-	-
+validity	density-rh15	T	288.15	308.15	K
+validity	density-rh15	stock	1	1	1
+validity	density-rh15	clear	0	0	1
+validity	density-rh15	rh	15	15	1
+validity	density-rh15	mc	4.2	4.2	1
+validity	density-rh15	reference	1	1	1
+curve	k-rh15	stock,rh15,model,conduct	k	T	K	W/m/K	288.15:0.1492326214038,308.15:0.1568660035728	linear
+uncertainty	k-rh15	relative	0.2	1	not-given	-
+validity	k-rh15	T	288.15	308.15	K
+validity	k-rh15	stock	1	1	1
+validity	k-rh15	clear	0	0	1
+validity	k-rh15	rh	15	15	1
+validity	k-rh15	mc	4.2	4.2	1
+validity	k-rh15	reference	1	1	1
+validity	k-rh15	cross	1	1	1
+curve	cp-rh15	stock,rh15,model,caloric	cp	T	K	J/kg/K	288.15:1360.036994933,308.15:1454.083643685	linear
+uncertainty	cp-rh15	unstated	-	-	-	-
+validity	cp-rh15	T	288.15	308.15	K
+validity	cp-rh15	stock	1	1	1
+validity	cp-rh15	clear	0	0	1
+validity	cp-rh15	rh	15	15	1
+validity	cp-rh15	mc	4.2	4.2	1
+validity	cp-rh15	reference	1	1	1
+observation	rh65	Southern Pine, mixed MSR grades from FPL stock, assigned MOE classes 1.6E to 2.0E, 65 percent RH. Bending group n=52, mean moisture 10.9 percent.	Table 4 mean dimensions 38.56 x 89.23 mm and oven-dry specific gravity 0.64. Table 6 reports EI 15.02 million lbf in^2.	Group standard deviations in GPa are 3.8 for static edgewise, 3.4 for flatwise transverse vibration, 3.4 for longitudinal stress wave. These describe scatter, not uncertainty on the mean.
+scalar	g-rh65	stock,rh65	g	0.64	1	constant
+uncertainty	g-rh65	unstated	-	-	-	-
+validity	g-rh65	stock	1	1	1
+validity	g-rh65	clear	0	0	1
+validity	g-rh65	rh	65	65	1
+validity	g-rh65	mc	10.9	10.9	1
+scalar	t-rh65	stock,rh65	t	0.03856	m	constant
+uncertainty	t-rh65	unstated	-	-	-	-
+validity	t-rh65	stock	1	1	1
+validity	t-rh65	clear	0	0	1
+validity	t-rh65	rh	65	65	1
+validity	t-rh65	mc	10.9	10.9	1
+scalar	b-rh65	stock,rh65	b	0.08923	m	constant
+uncertainty	b-rh65	unstated	-	-	-	-
+validity	b-rh65	stock	1	1	1
+validity	b-rh65	clear	0	0	1
+validity	b-rh65	rh	65	65	1
+validity	b-rh65	mc	10.9	10.9	1
+scalar	moe-rh65	stock,rh65,bending	moe	19	GPa	constant
+uncertainty	moe-rh65	unstated	-	-	-	-
+validity	moe-rh65	stock	1	1	1
+validity	moe-rh65	clear	0	0	1
+validity	moe-rh65	rh	65	65	1
+validity	moe-rh65	mc	10.9	10.9	1
+scalar	etv-rh65	stock,rh65,bending	etv	16.8	GPa	constant
+uncertainty	etv-rh65	unstated	-	-	-	-
+validity	etv-rh65	stock	1	1	1
+validity	etv-rh65	clear	0	0	1
+validity	etv-rh65	rh	65	65	1
+validity	etv-rh65	mc	10.9	10.9	1
+scalar	esw-rh65	stock,rh65,bending	esw	17.2	GPa	constant
+uncertainty	esw-rh65	unstated	-	-	-	-
+validity	esw-rh65	stock	1	1	1
+validity	esw-rh65	clear	0	0	1
+validity	esw-rh65	rh	65	65	1
+validity	esw-rh65	mc	10.9	10.9	1
+scalar	density-rh65	stock,rh65,model	density	668.5622996775	kg/m3	constant
+uncertainty	density-rh65	unstated	-	-	-	-
+validity	density-rh65	T	288.15	308.15	K
+validity	density-rh65	stock	1	1	1
+validity	density-rh65	clear	0	0	1
+validity	density-rh65	rh	65	65	1
+validity	density-rh65	mc	10.9	10.9	1
+validity	density-rh65	reference	1	1	1
+curve	k-rh65	stock,rh65,model,conduct	k	T	K	W/m/K	288.15:0.1587052849599,308.15:0.1668232023491	linear
+uncertainty	k-rh65	relative	0.2	1	not-given	-
+validity	k-rh65	T	288.15	308.15	K
+validity	k-rh65	stock	1	1	1
+validity	k-rh65	clear	0	0	1
+validity	k-rh65	rh	65	65	1
+validity	k-rh65	mc	10.9	10.9	1
+validity	k-rh65	reference	1	1	1
+validity	k-rh65	cross	1	1	1
+curve	cp-rh65	stock,rh65,model,caloric	cp	T	K	J/kg/K	288.15:1559.179044157,308.15:1680.365547313	linear
+uncertainty	cp-rh65	unstated	-	-	-	-
+validity	cp-rh65	T	288.15	308.15	K
+validity	cp-rh65	stock	1	1	1
+validity	cp-rh65	clear	0	0	1
+validity	cp-rh65	rh	65	65	1
+validity	cp-rh65	mc	10.9	10.9	1
+validity	cp-rh65	reference	1	1	1

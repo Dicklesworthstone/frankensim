@@ -1,0 +1,50 @@
+frankensim.matdb-manifest.v6
+pack_id	silicon-p41-jaakkola-2014
+redistribution	permitted	Selected numerical facts with attribution and original calculations only. IEEE retains rights in the paper. No article material or figures included. The NTRS record permits public use of the density reference.
+citation	A. Jaakkola, M. Prunnila, T. Pensala, J. Dekker and P. Pekko (2014), IEEE TUFFC 61(7), 1063-1074. Equation 8 and Tables I and III, wafer P4.1. https://doi.org/10.1109/TUFFC.2014.3007 and https://arxiv.org/abs/1401.1363v2 . Density only from NASA CR-174869 (1986), p. 35, https://ntrs.nasa.gov/citations/19860021558
+license	Attributed-Numerical-Facts-Only-No-Article-License
+source	p41	properties.tsv	material-tsv-v1
+property	young_modulus	young-modulus	dimensional
+property	density	density	dimensional
+axis	T	temperature	absolute-temperature
+axis	wafer	source-phosphorus-p41	dimensional
+axis	carrier	carriers-per-1e19-cm3	dimensional
+axis	normal	wafer-normal-100	dimensional
+axis	angle	beam-angle-deg-from-010	dimensional
+axis	matched	source-specimens-matched	dimensional
+elastic-component	c00	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	0	0
+elastic-component	c01	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	0	1
+elastic-component	c02	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	0	2
+elastic-component	c03	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	0	3
+elastic-component	c04	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	0	4
+elastic-component	c05	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	0	5
+elastic-component	c10	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	1	0
+elastic-component	c11	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	1	1
+elastic-component	c12	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	1	2
+elastic-component	c13	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	1	3
+elastic-component	c14	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	1	4
+elastic-component	c15	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	1	5
+elastic-component	c20	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	2	0
+elastic-component	c21	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	2	1
+elastic-component	c22	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	2	2
+elastic-component	c23	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	2	3
+elastic-component	c24	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	2	4
+elastic-component	c25	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	2	5
+elastic-component	c30	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	3	0
+elastic-component	c31	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	3	1
+elastic-component	c32	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	3	2
+elastic-component	c33	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	3	3
+elastic-component	c34	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	3	4
+elastic-component	c35	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	3	5
+elastic-component	c40	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	4	0
+elastic-component	c41	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	4	1
+elastic-component	c42	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	4	2
+elastic-component	c43	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	4	3
+elastic-component	c44	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	4	4
+elastic-component	c45	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	4	5
+elastic-component	c50	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	5	0
+elastic-component	c51	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	5	1
+elastic-component	c52	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	5	2
+elastic-component	c53	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	5	3
+elastic-component	c54	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	5	4
+elastic-component	c55	engineering	xx-yy-zz-yz-zx-xy	major-minor	05f596ede0ae8abb9b0a83f140940d3123d3461ee938e697b0631f0d934dac86	7b7114d3e69c23776d8872b6e7ff959300a072e644080643dd4824f8efb66633	5	5

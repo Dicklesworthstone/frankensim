@@ -1,0 +1,107 @@
+frankensim.matdb-source.v1
+observation	cds1018_bar	Commercial cold-drawn AISI 1018 carbon steel round bar (10 mm grip diameter, machined to 5 mm gauge diameter, surface roughness Ra 0.2 um), uncoated baseline (CDS 1018) only.	Hot-dip aluminized (HDA) specimens are excluded because the 700 C aluminizing cycle stress-relieves the steel and forms a brittle Fe2Al5 coating layer.	Cold-drawn work-hardened bar condition (YS=545 MPa, UTS=608 MPa, elongation 8.64%); must never be pooled with hot-rolled 1018 or supplier typical cold-finished guides. No density, Poisson ratio, or thermal properties measured.
+observation	astm_e8m	ASTM E8M monotonic room-temperature tension on MTS Landmark servo-hydraulic frame (50 mm MTS 632.25F-24 axial extensometer, 53.42 mm reduced length, 0.2 mm/min = 3.3333333333333335e-6 m/s, n=3 mean, Table 1).	Elastic modulus 210.70 GPa, 0.2% offset proof stress 545 MPa, UTS 608 MPa, elongation 8.64% (UTS:YS = 1.12).	Room-temperature quasi-static axial tension only (mode=1, fitted=0); scatter across the three specimens was not tabulated.
+observation	astm_e606_data	ASTM E606 strain-controlled fully reversed (R=-1) low-cycle fatigue at constant strain rate 0.005 s^-1 (16.64 mm parallel length, MTS 623.12F-20 extensometer, frequencies 0.417/0.250/0.179 Hz, Table 2).	Half-life (0.5 Nf) cyclic elastic modulus, elastic/plastic strain amplitudes, and cycles to failure (50% load drop) at total strain amplitudes 0.003, 0.005, and 0.007.	Tabulated points only (mode=2, fitted=0); no interpolation beyond 0.003..0.007 strain amplitude.
+observation	astm_e606_fit	Basquin and Coffin-Manson regression parameters (Section 3.4, Equations 1, 4, and 5) fitted to the three CDS 1018 LCF specimens.	sigma_f'=819.8 MPa, b=-0.0996, eps_f'=15.4795, c=-1.0495, cyclic reference E=191.1 GPa, transition reversals 2Nt=5406. Note: Eq. 5 predicts Delta_eps_p/2 equal to half of Table 2 eps_ap (0.00060/0.001525/0.002475 vs 0.00062/0.00125/0.00267), reflecting Badaruddin's printed half-range vs full-range convention.	Fitted regression model parameters flagged fitted=1; valid only within the tested R=-1, 0.005 s^-1 LCF regime.
+scalar	e-monotonic	cds1018_bar,astm_e8m	e	210.70	GPa	constant
+uncertainty	e-monotonic	unstated	-	-	-	-
+validity	e-monotonic	bar_diam	0.010	0.010	m
+validity	e-monotonic	gauge_diam	0.005	0.005	m
+validity	e-monotonic	mode	1	1	1
+validity	e-monotonic	fitted	0	0	1
+validity	e-monotonic	speed	3.3333333333333335e-6	3.3333333333333335e-6	m/s
+scalar	ys02-monotonic	cds1018_bar,astm_e8m	ys02	545	MPa	constant
+uncertainty	ys02-monotonic	unstated	-	-	-	-
+validity	ys02-monotonic	bar_diam	0.010	0.010	m
+validity	ys02-monotonic	gauge_diam	0.005	0.005	m
+validity	ys02-monotonic	mode	1	1	1
+validity	ys02-monotonic	fitted	0	0	1
+validity	ys02-monotonic	speed	3.3333333333333335e-6	3.3333333333333335e-6	m/s
+scalar	uts-monotonic	cds1018_bar,astm_e8m	uts	608	MPa	constant
+uncertainty	uts-monotonic	unstated	-	-	-	-
+validity	uts-monotonic	bar_diam	0.010	0.010	m
+validity	uts-monotonic	gauge_diam	0.005	0.005	m
+validity	uts-monotonic	mode	1	1	1
+validity	uts-monotonic	fitted	0	0	1
+validity	uts-monotonic	speed	3.3333333333333335e-6	3.3333333333333335e-6	m/s
+scalar	elong-monotonic	cds1018_bar,astm_e8m	elong	0.0864	1	constant
+uncertainty	elong-monotonic	unstated	-	-	-	-
+validity	elong-monotonic	bar_diam	0.010	0.010	m
+validity	elong-monotonic	gauge_diam	0.005	0.005	m
+validity	elong-monotonic	mode	1	1	1
+validity	elong-monotonic	fitted	0	0	1
+validity	elong-monotonic	speed	3.3333333333333335e-6	3.3333333333333335e-6	m/s
+curve	e-cyclic	cds1018_bar,astm_e606_data	e_cyc	strain_amp	1	GPa	0.003:192.98,0.005:188.90,0.007:191.32	tabulated
+uncertainty	e-cyclic	unstated	-	-	-	-
+validity	e-cyclic	bar_diam	0.010	0.010	m
+validity	e-cyclic	gauge_diam	0.005	0.005	m
+validity	e-cyclic	mode	2	2	1
+validity	e-cyclic	fitted	0	0	1
+validity	e-cyclic	strain_amp	0.003	0.007	1
+validity	e-cyclic	strain_rate	0.005	0.005	s^-1
+curve	eps-ap-cyclic	cds1018_bar,astm_e606_data	eps_ap	strain_amp	1	1	0.003:0.00120,0.005:0.00305,0.007:0.00495	tabulated
+uncertainty	eps-ap-cyclic	unstated	-	-	-	-
+validity	eps-ap-cyclic	bar_diam	0.010	0.010	m
+validity	eps-ap-cyclic	gauge_diam	0.005	0.005	m
+validity	eps-ap-cyclic	mode	2	2	1
+validity	eps-ap-cyclic	fitted	0	0	1
+validity	eps-ap-cyclic	strain_amp	0.003	0.007	1
+validity	eps-ap-cyclic	strain_rate	0.005	0.005	s^-1
+curve	eps-ae-cyclic	cds1018_bar,astm_e606_data	eps_ae	strain_amp	1	1	0.003:0.00180,0.005:0.00195,0.007:0.00205	tabulated
+uncertainty	eps-ae-cyclic	unstated	-	-	-	-
+validity	eps-ae-cyclic	bar_diam	0.010	0.010	m
+validity	eps-ae-cyclic	gauge_diam	0.005	0.005	m
+validity	eps-ae-cyclic	mode	2	2	1
+validity	eps-ae-cyclic	fitted	0	0	1
+validity	eps-ae-cyclic	strain_amp	0.003	0.007	1
+validity	eps-ae-cyclic	strain_rate	0.005	0.005	s^-1
+curve	nf-cyclic	cds1018_bar,astm_e606_data	nf	strain_amp	1	1	0.003:7795,0.005:3980,0.007:1927	tabulated
+uncertainty	nf-cyclic	unstated	-	-	-	-
+validity	nf-cyclic	bar_diam	0.010	0.010	m
+validity	nf-cyclic	gauge_diam	0.005	0.005	m
+validity	nf-cyclic	mode	2	2	1
+validity	nf-cyclic	fitted	0	0	1
+validity	nf-cyclic	strain_amp	0.003	0.007	1
+validity	nf-cyclic	strain_rate	0.005	0.005	s^-1
+scalar	sigma-f-prime	cds1018_bar,astm_e606_fit	sigma_f	819.8	MPa	constant
+uncertainty	sigma-f-prime	unstated	-	-	-	-
+validity	sigma-f-prime	bar_diam	0.010	0.010	m
+validity	sigma-f-prime	gauge_diam	0.005	0.005	m
+validity	sigma-f-prime	mode	2	2	1
+validity	sigma-f-prime	fitted	1	1	1
+validity	sigma-f-prime	strain_rate	0.005	0.005	s^-1
+scalar	basquin-b	cds1018_bar,astm_e606_fit	b_exp	-0.0996	1	constant
+uncertainty	basquin-b	unstated	-	-	-	-
+validity	basquin-b	bar_diam	0.010	0.010	m
+validity	basquin-b	gauge_diam	0.005	0.005	m
+validity	basquin-b	mode	2	2	1
+validity	basquin-b	fitted	1	1	1
+validity	basquin-b	strain_rate	0.005	0.005	s^-1
+scalar	eps-f-prime	cds1018_bar,astm_e606_fit	eps_f	15.4795	1	constant
+uncertainty	eps-f-prime	unstated	-	-	-	-
+validity	eps-f-prime	bar_diam	0.010	0.010	m
+validity	eps-f-prime	gauge_diam	0.005	0.005	m
+validity	eps-f-prime	mode	2	2	1
+validity	eps-f-prime	fitted	1	1	1
+validity	eps-f-prime	strain_rate	0.005	0.005	s^-1
+scalar	coffin-manson-c	cds1018_bar,astm_e606_fit	c_exp	-1.0495	1	constant
+uncertainty	coffin-manson-c	unstated	-	-	-	-
+validity	coffin-manson-c	bar_diam	0.010	0.010	m
+validity	coffin-manson-c	gauge_diam	0.005	0.005	m
+validity	coffin-manson-c	mode	2	2	1
+validity	coffin-manson-c	fitted	1	1	1
+validity	coffin-manson-c	strain_rate	0.005	0.005	s^-1
+scalar	e-lcf-ref	cds1018_bar,astm_e606_fit	e_lcf	191.1	GPa	constant
+uncertainty	e-lcf-ref	unstated	-	-	-	-
+validity	e-lcf-ref	bar_diam	0.010	0.010	m
+validity	e-lcf-ref	gauge_diam	0.005	0.005	m
+validity	e-lcf-ref	mode	2	2	1
+validity	e-lcf-ref	fitted	1	1	1
+validity	e-lcf-ref	strain_rate	0.005	0.005	s^-1
+scalar	two-nt-reversals	cds1018_bar,astm_e606_fit	two_nt	5406	1	constant
+uncertainty	two-nt-reversals	unstated	-	-	-	-
+validity	two-nt-reversals	bar_diam	0.010	0.010	m
+validity	two-nt-reversals	gauge_diam	0.005	0.005	m
+validity	two-nt-reversals	mode	2	2	1
+validity	two-nt-reversals	fitted	1	1	1
+validity	two-nt-reversals	strain_rate	0.005	0.005	s^-1

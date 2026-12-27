@@ -1,0 +1,21 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "tensile-yield-strength-specified-minimum", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-strength-specified-minimum", "unit": "Pa", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "plate-thickness", "value": "0.0127m", "kind": "dimensional"},
+      {"name": "plate-width", "value": "2m", "kind": "dimensional"},
+      {"name": "source-specification-minimum", "value": "1", "kind": "dimensional"},
+      {"name": "source-mill-plate", "value": "1", "kind": "dimensional"},
+      {"name": "source-transverse-tension", "value": "1", "kind": "dimensional"},
+      {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

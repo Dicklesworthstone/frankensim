@@ -1,0 +1,43 @@
+frankensim.matdb-source.v1
+observation	plate	Laser-cut ASTM A572 Grade 50 plate coupons. Reduced section 20 by 6 mm and 50 mm gauge length.	Steady strain-controlled tension at target temperature. The elevated-temperature specimens were heated at 10 degrees C per minute.	Reported values at the imposed temperatures only. The loading rate, rolling direction and residual stresses are not resolved here. No post-fire, creep or thermal transport properties.
+observation	strength	Lee and Choi, Table 5, Grade 50 only	Elastic modulus, 0.2 percent offset proof stress, stresses at 1 and 2 percent total strain, and maximum tensile stress.	No interpolation, smoothing or regression. The reported modulus rises between 100 and 200 degrees C. Proof stress is distinct from stress at a prescribed total strain. Scatter is unstated.
+curve	elastic-hot	plate,strength	elastic	temperature	K	MPa	298.15:206666,373.15:184000,473.15:225000,573.15:166667,673.15:170000,773.15:105000,873.15:81666,973.15:55000,1073.15:25000,1173.15:21667	tabulated
+uncertainty	elastic-hot	unstated	-	-	-	-
+validity	elastic-hot	temperature	298.15	1173.15	K
+validity	elastic-hot	grade	50	50	1
+validity	elastic-hot	plate	0.006	0.006	m
+validity	elastic-hot	gauge	0.05	0.05	m
+validity	elastic-hot	steady	1	1	1
+validity	elastic-hot	rate	0	0	1
+curve	proof-hot	plate,strength	proof	temperature	K	MPa	298.15:369,373.15:353.33,473.15:321.5,573.15:314,673.15:278.7,773.15:217.3,873.15:136,973.15:89.4,1073.15:50,1173.15:36	tabulated
+uncertainty	proof-hot	unstated	-	-	-	-
+validity	proof-hot	temperature	298.15	1173.15	K
+validity	proof-hot	grade	50	50	1
+validity	proof-hot	plate	0.006	0.006	m
+validity	proof-hot	gauge	0.05	0.05	m
+validity	proof-hot	steady	1	1	1
+validity	proof-hot	rate	0	0	1
+curve	one-hot	plate,strength	one	temperature	K	MPa	298.15:385,373.15:368,473.15:341.24,573.15:352,673.15:305.3,773.15:237.3,873.15:150.7,973.15:90.7,1073.15:52,1173.15:41.3	tabulated
+uncertainty	one-hot	unstated	-	-	-	-
+validity	one-hot	temperature	298.15	1173.15	K
+validity	one-hot	grade	50	50	1
+validity	one-hot	plate	0.006	0.006	m
+validity	one-hot	gauge	0.05	0.05	m
+validity	one-hot	steady	1	1	1
+validity	one-hot	rate	0	0	1
+curve	two-hot	plate,strength	two	temperature	K	MPa	298.15:406,373.15:402.7,473.15:366.7,573.15:384,673.15:329.3,773.15:248,873.15:154.7,973.15:92,1073.15:54.6,1173.15:42.7	tabulated
+uncertainty	two-hot	unstated	-	-	-	-
+validity	two-hot	temperature	298.15	1173.15	K
+validity	two-hot	grade	50	50	1
+validity	two-hot	plate	0.006	0.006	m
+validity	two-hot	gauge	0.05	0.05	m
+validity	two-hot	steady	1	1	1
+validity	two-hot	rate	0	0	1
+curve	peak-hot	plate,strength	peak	temperature	K	MPa	298.15:508,373.15:484,473.15:481.71,573.15:477.3,673.15:368,773.15:257.3,873.15:154.7,973.15:92,1073.15:56,1173.15:48	tabulated
+uncertainty	peak-hot	unstated	-	-	-	-
+validity	peak-hot	temperature	298.15	1173.15	K
+validity	peak-hot	grade	50	50	1
+validity	peak-hot	plate	0.006	0.006	m
+validity	peak-hot	gauge	0.05	0.05	m
+validity	peak-hot	steady	1	1	1
+validity	peak-hot	rate	0	0	1

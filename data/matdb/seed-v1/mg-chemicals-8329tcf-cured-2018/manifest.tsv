@@ -1,0 +1,21 @@
+frankensim.matdb-manifest.v3
+pack_id	mg-chemicals-8329tcf-cured-2018
+redistribution	permitted	Selected numerical facts with attribution and original conversion notes. No reproduction of producer tables, artwork or text.
+citation	MG Chemicals, 8329TCF Fast Cure Thermally Conductive Adhesive, Ver. 2.03, 29 August 2018, pp. 3-5. https://mgchemicals.com/downloads/tds/tds-8329tcf-2parts.pdf
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	tcf	properties.tsv	material-tsv-v1
+property	rho	density	dimensional
+property	k	thermal-conductivity	thermal-conductivity
+property	cp	specific-heat-capacity	dimensional
+property	alpha	thermal-diffusivity	dimensional
+property	e	young-modulus	dimensional
+property	tensile	tensile-strength	dimensional
+axis	grade	source-grade-mg-8329tcf	dimensional
+axis	ratio	mix-a-to-b-volume-ratio	dimensional
+axis	age	cure-time	dimensional
+axis	cure	cure-temperature	absolute-temperature
+axis	ambient	ambient-conditioned	dimensional
+axis	rh	source-conditioning-humidity-known	dimensional
+axis	temp	temperature	absolute-temperature
+axis	known	source-test-temperature-known	dimensional
+axis	rate	source-loading-rate-known	dimensional

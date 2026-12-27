@@ -1,0 +1,16 @@
+frankensim.matdb-manifest.v3
+pack_id	francke-2025-xps4
+redistribution	permitted	Selected facts, SI conversions and new descriptions from Tables 1 to 3 under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. No figure or table layout included.
+citation	Barbara Francke, Dorota Kula and Eugeniusz Koda (2025), Buildings 15(19), 3579, laboratory methods and Tables 1 to 3 for XPS 4. https://doi.org/10.3390/buildings15193579
+license	CC-BY-4.0
+source	xps	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	product	source-francke-xps4	dimensional
+axis	dry_density	air-dry-density	dimensional
+axis	thickness	test-thickness	dimensional
+axis	mean_temperature	mean-temperature	absolute-temperature
+axis	difference	temperature-difference	dimensional
+axis	flow	heat-flow-upward	dimensional
+axis	immersion	immersion-duration	dimensional
+axis	cycles	freeze-thaw-cycles	dimensional
+axis	gas_known	source-cell-gas-known	dimensional

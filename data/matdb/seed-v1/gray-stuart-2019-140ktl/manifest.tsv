@@ -1,0 +1,16 @@
+frankensim.matdb-manifest.v3
+pack_id	gray-stuart-2019-140ktl
+redistribution	permitted	Selected attributed numerical facts and our own calculations only. Springer Nature B.V. holds copyright in the 2019 article. No text, table layout or artwork from the article is distributed.
+citation	E. M. Gray-Stuart, J. E. Bronlund, N. Navaranjan and G. P. Redding, Cellulose 26 (2019), 5695–5705, https://doi.org/10.1007/s10570-019-02462-5, Table 1, 140 KTL and the paper hot-wire method. Accessed 2026-12-25.
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	packaging	properties.tsv	material-tsv-v1
+property	areal_density	areal-density	dimensional
+property	nominal_thickness	nominal-thickness	dimensional
+property	density	density	dimensional
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	source_grade_140ktl	source-grade-140ktl	dimensional
+axis	tappi_t402_conditioned	tappi-t402-conditioned	dimensional
+axis	source_moisture_known	source-moisture-known	dimensional
+axis	source_temperature_known	source-temperature-known	dimensional
+axis	source_pressure_known	source-pressure-known	dimensional
+axis	heat_flow_axis	heat-flow-axis	dimensional

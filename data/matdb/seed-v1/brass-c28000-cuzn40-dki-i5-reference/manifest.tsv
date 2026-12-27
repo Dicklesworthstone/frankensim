@@ -1,0 +1,24 @@
+frankensim.matdb-manifest.v3
+pack_id	brass-c28000-cuzn40-dki-i5-reference
+redistribution	permitted	Selected attributed numerical facts and original SI-conversion notes only; no source document, prose, figure or table layout is redistributed
+citation	Deutsches Kupferinstitut, Informationsdruck i.5: Kupfer-Zink-Legierungen (Messing und Sondermessing), section 2.1.3 (p. 8) and Ausklapptabelle CuZn40 / CW509L / UNS C28000 (pp. 26-28); https://kupfer.de/wp-content/uploads/2019/09/i5.pdf
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	melting_point_solidus	melting-point-solidus	absolute-temperature
+property	melting_point_liquidus	melting-point-liquidus	absolute-temperature
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	electrical_conductivity	electrical-conductivity	dimensional
+property	mean_linear_thermal_expansion	mean-linear-thermal-expansion-coefficient	dimensional
+property	young_modulus	young-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	tensile_strength_min	tensile-strength-min	dimensional
+property	tensile_strength_max	tensile-strength-max	dimensional
+property	yield_strength_0p2_min	yield-strength-0p2-min	dimensional
+property	yield_strength_0p2_max	yield-strength-0p2-max	dimensional
+property	elongation_min	elongation-min	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	product_form	product-form	dimensional
+axis	source_reference_temperature	source-reference-temperature	absolute-temperature
+axis	source_range_end_temperature	source-range-end-temperature	absolute-temperature
+axis	engineering_reference_model	engineering-reference-model	dimensional

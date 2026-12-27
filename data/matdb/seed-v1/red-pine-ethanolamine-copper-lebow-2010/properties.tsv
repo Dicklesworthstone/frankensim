@@ -1,0 +1,357 @@
+frankensim.matdb-source.v1
+observation	stock	Pinus resinosa, No. 2 stock from one upper Midwest mill	Lebow et al. (2010), p. 448. The authors selected 60 kiln-dried boards below 19 percent moisture. Each supplied four 914 mm sections of 38 by 140 mm stock randomly allocated to treatment groups.	Only small clear sapwood cut from these sections is represented in bending. Incising is unspecified. The indicator 0 cannot establish a known incision pattern or the absence of incisions.
+observation	treatment	Ethanolamine copper, 1.1 percent expressed as CuO	Methods p. 448 and Table 1. Indoor ambient, modified full cell, 40 min pressure interval, one week stickered under forced air. Uptake and penetration refer to the treated parent sections. CuO per volume is calculated from uptake.	Pressure settings, mean retention and percentage penetration do not identify the amount in any particular coupon. No retention class or durability rating.
+observation	bending	Small clears, 25 by 25 by 406 mm, conditioned at 23 C and 65 percent RH to stable weight	Methods and Table 2. Central loading, 356 mm span, crosshead 2.5 mm/min. No controlled annual ring orientation. Arithmetic means for bending modulus, rupture stress and work per volume.	Use apparent MOE only as an effective linear bending modulus for this section and span. Table 3 found no significant differences in MOE. Neither rupture stress nor work is a design allowable or a failure model.
+observation	mass	Reference inertia from reported specific gravity and coupon moisture	Table 2 has mean SG 0.39 in all groups. Assume oven-dry mass divided by the mass of water occupying the at-test volume. Estimate rho in kg/m3 as 1000 times SG times (1 + moisture percent / 100).	The paper does not identify the SG volume basis or a treatment mass correction. The estimate uses the product of group means. No measured density, CuO correction or calibrated vibration response.
+observation	control	Untreated group. Zero pressure and CuO tags identify the control. No assay.	Table 2. Mean moisture 13.2 percent. n=60.	Sample deviations for moisture (percentage points), MOR (kPa), MOE (MPa) and work (kJ/m3) are 0.49, 6831, 1521, 14 respectively. The SG standard deviation is 0.03. These describe specimen scatter.
+scalar	g-control	stock,control,bending	g	0.39	1	constant
+uncertainty	g-control	unstated	-	-	-	-
+validity	g-control	stock	1	1	1
+validity	g-control	small	1	1	1
+validity	g-control	chem	0	0	1
+validity	g-control	p	0	0	kPa
+validity	g-control	cu	0	0	kg/m3
+validity	g-control	inc	0	0	1
+validity	g-control	rh	65	65	1
+validity	g-control	mc	13.2	13.2	1
+validity	g-control	span	0.356	0.356	m
+validity	g-control	vol	1	1	1
+scalar	E-control	stock,control,bending	E	8940	MPa	constant
+uncertainty	E-control	unstated	-	-	-	-
+validity	E-control	stock	1	1	1
+validity	E-control	small	1	1	1
+validity	E-control	chem	0	0	1
+validity	E-control	p	0	0	kPa
+validity	E-control	cu	0	0	kg/m3
+validity	E-control	inc	0	0	1
+validity	E-control	rh	65	65	1
+validity	E-control	mc	13.2	13.2	1
+validity	E-control	span	0.356	0.356	m
+validity	E-control	vol	1	1	1
+scalar	mor-control	stock,control,bending	mor	59467	kPa	constant
+uncertainty	mor-control	unstated	-	-	-	-
+validity	mor-control	stock	1	1	1
+validity	mor-control	small	1	1	1
+validity	mor-control	chem	0	0	1
+validity	mor-control	p	0	0	kPa
+validity	mor-control	cu	0	0	kg/m3
+validity	mor-control	inc	0	0	1
+validity	mor-control	rh	65	65	1
+validity	mor-control	mc	13.2	13.2	1
+validity	mor-control	span	0.356	0.356	m
+validity	mor-control	vol	1	1	1
+scalar	w-control	stock,control,bending	w	63	kJ/m3	constant
+uncertainty	w-control	unstated	-	-	-	-
+validity	w-control	stock	1	1	1
+validity	w-control	small	1	1	1
+validity	w-control	chem	0	0	1
+validity	w-control	p	0	0	kPa
+validity	w-control	cu	0	0	kg/m3
+validity	w-control	inc	0	0	1
+validity	w-control	rh	65	65	1
+validity	w-control	mc	13.2	13.2	1
+validity	w-control	span	0.356	0.356	m
+validity	w-control	vol	1	1	1
+scalar	rho-control	stock,control,bending,mass	rho	441.48	kg/m3	constant
+uncertainty	rho-control	unstated	-	-	-	-
+validity	rho-control	stock	1	1	1
+validity	rho-control	small	1	1	1
+validity	rho-control	chem	0	0	1
+validity	rho-control	p	0	0	kPa
+validity	rho-control	cu	0	0	kg/m3
+validity	rho-control	inc	0	0	1
+validity	rho-control	rh	65	65	1
+validity	rho-control	mc	13.2	13.2	1
+validity	rho-control	span	0.356	0.356	m
+validity	rho-control	vol	1	1	1
+observation	p1207	Pressure group 1207 kPa, 3.51 kg/m3 CuO from uptake	Table 2. Mean moisture 14.5 percent. n=60 mechanical, 59 moisture and specific gravity.	Sample deviations for moisture (percentage points), MOR (kPa), MOE (MPa) and work (kJ/m3) are 0.32, 6981, 1687, 12 respectively. The SG standard deviation is 0.03. These describe specimen scatter.
+scalar	g-p1207	stock,p1207,treatment,bending	g	0.39	1	constant
+uncertainty	g-p1207	unstated	-	-	-	-
+validity	g-p1207	stock	1	1	1
+validity	g-p1207	small	1	1	1
+validity	g-p1207	chem	1	1	1
+validity	g-p1207	p	1207	1207	kPa
+validity	g-p1207	cu	3.51	3.51	kg/m3
+validity	g-p1207	inc	0	0	1
+validity	g-p1207	rh	65	65	1
+validity	g-p1207	mc	14.5	14.5	1
+validity	g-p1207	span	0.356	0.356	m
+validity	g-p1207	vol	1	1	1
+scalar	E-p1207	stock,p1207,treatment,bending	E	9179	MPa	constant
+uncertainty	E-p1207	unstated	-	-	-	-
+validity	E-p1207	stock	1	1	1
+validity	E-p1207	small	1	1	1
+validity	E-p1207	chem	1	1	1
+validity	E-p1207	p	1207	1207	kPa
+validity	E-p1207	cu	3.51	3.51	kg/m3
+validity	E-p1207	inc	0	0	1
+validity	E-p1207	rh	65	65	1
+validity	E-p1207	mc	14.5	14.5	1
+validity	E-p1207	span	0.356	0.356	m
+validity	E-p1207	vol	1	1	1
+scalar	mor-p1207	stock,p1207,treatment,bending	mor	56974	kPa	constant
+uncertainty	mor-p1207	unstated	-	-	-	-
+validity	mor-p1207	stock	1	1	1
+validity	mor-p1207	small	1	1	1
+validity	mor-p1207	chem	1	1	1
+validity	mor-p1207	p	1207	1207	kPa
+validity	mor-p1207	cu	3.51	3.51	kg/m3
+validity	mor-p1207	inc	0	0	1
+validity	mor-p1207	rh	65	65	1
+validity	mor-p1207	mc	14.5	14.5	1
+validity	mor-p1207	span	0.356	0.356	m
+validity	mor-p1207	vol	1	1	1
+scalar	w-p1207	stock,p1207,treatment,bending	w	47	kJ/m3	constant
+uncertainty	w-p1207	unstated	-	-	-	-
+validity	w-p1207	stock	1	1	1
+validity	w-p1207	small	1	1	1
+validity	w-p1207	chem	1	1	1
+validity	w-p1207	p	1207	1207	kPa
+validity	w-p1207	cu	3.51	3.51	kg/m3
+validity	w-p1207	inc	0	0	1
+validity	w-p1207	rh	65	65	1
+validity	w-p1207	mc	14.5	14.5	1
+validity	w-p1207	span	0.356	0.356	m
+validity	w-p1207	vol	1	1	1
+scalar	rho-p1207	stock,p1207,treatment,bending,mass	rho	446.55	kg/m3	constant
+uncertainty	rho-p1207	unstated	-	-	-	-
+validity	rho-p1207	stock	1	1	1
+validity	rho-p1207	small	1	1	1
+validity	rho-p1207	chem	1	1	1
+validity	rho-p1207	p	1207	1207	kPa
+validity	rho-p1207	cu	3.51	3.51	kg/m3
+validity	rho-p1207	inc	0	0	1
+validity	rho-p1207	rh	65	65	1
+validity	rho-p1207	mc	14.5	14.5	1
+validity	rho-p1207	span	0.356	0.356	m
+validity	rho-p1207	vol	1	1	1
+scalar	uptake-p1207	stock,p1207,treatment	uptake	319	kg/m3	constant
+uncertainty	uptake-p1207	unstated	-	-	-	-
+validity	uptake-p1207	stock	1	1	1
+validity	uptake-p1207	small	1	1	1
+validity	uptake-p1207	chem	1	1	1
+validity	uptake-p1207	p	1207	1207	kPa
+validity	uptake-p1207	cu	3.51	3.51	kg/m3
+validity	uptake-p1207	inc	0	0	1
+validity	uptake-p1207	rh	65	65	1
+validity	uptake-p1207	mc	14.5	14.5	1
+validity	uptake-p1207	span	0.356	0.356	m
+validity	uptake-p1207	vol	1	1	1
+scalar	ret-p1207	stock,p1207,treatment	ret	3.51	kg/m3	constant
+uncertainty	ret-p1207	unstated	-	-	-	-
+validity	ret-p1207	stock	1	1	1
+validity	ret-p1207	small	1	1	1
+validity	ret-p1207	chem	1	1	1
+validity	ret-p1207	p	1207	1207	kPa
+validity	ret-p1207	cu	3.51	3.51	kg/m3
+validity	ret-p1207	inc	0	0	1
+validity	ret-p1207	rh	65	65	1
+validity	ret-p1207	mc	14.5	14.5	1
+validity	ret-p1207	span	0.356	0.356	m
+validity	ret-p1207	vol	1	1	1
+scalar	depth-p1207	stock,p1207,treatment	depth	63	1	constant
+uncertainty	depth-p1207	unstated	-	-	-	-
+validity	depth-p1207	stock	1	1	1
+validity	depth-p1207	small	1	1	1
+validity	depth-p1207	chem	1	1	1
+validity	depth-p1207	p	1207	1207	kPa
+validity	depth-p1207	cu	3.51	3.51	kg/m3
+validity	depth-p1207	inc	0	0	1
+validity	depth-p1207	rh	65	65	1
+validity	depth-p1207	mc	14.5	14.5	1
+validity	depth-p1207	span	0.356	0.356	m
+validity	depth-p1207	vol	1	1	1
+observation	p1379	Pressure group 1379 kPa, 3.98 kg/m3 CuO from uptake	Table 2. Mean moisture 14.5 percent. n=60.	Sample deviations for moisture (percentage points), MOR (kPa), MOE (MPa) and work (kJ/m3) are 0.33, 6704, 1431, 12 respectively. The SG standard deviation is 0.03. These describe specimen scatter.
+scalar	g-p1379	stock,p1379,treatment,bending	g	0.39	1	constant
+uncertainty	g-p1379	unstated	-	-	-	-
+validity	g-p1379	stock	1	1	1
+validity	g-p1379	small	1	1	1
+validity	g-p1379	chem	1	1	1
+validity	g-p1379	p	1379	1379	kPa
+validity	g-p1379	cu	3.98	3.98	kg/m3
+validity	g-p1379	inc	0	0	1
+validity	g-p1379	rh	65	65	1
+validity	g-p1379	mc	14.5	14.5	1
+validity	g-p1379	span	0.356	0.356	m
+validity	g-p1379	vol	1	1	1
+scalar	E-p1379	stock,p1379,treatment,bending	E	9000	MPa	constant
+uncertainty	E-p1379	unstated	-	-	-	-
+validity	E-p1379	stock	1	1	1
+validity	E-p1379	small	1	1	1
+validity	E-p1379	chem	1	1	1
+validity	E-p1379	p	1379	1379	kPa
+validity	E-p1379	cu	3.98	3.98	kg/m3
+validity	E-p1379	inc	0	0	1
+validity	E-p1379	rh	65	65	1
+validity	E-p1379	mc	14.5	14.5	1
+validity	E-p1379	span	0.356	0.356	m
+validity	E-p1379	vol	1	1	1
+scalar	mor-p1379	stock,p1379,treatment,bending	mor	57462	kPa	constant
+uncertainty	mor-p1379	unstated	-	-	-	-
+validity	mor-p1379	stock	1	1	1
+validity	mor-p1379	small	1	1	1
+validity	mor-p1379	chem	1	1	1
+validity	mor-p1379	p	1379	1379	kPa
+validity	mor-p1379	cu	3.98	3.98	kg/m3
+validity	mor-p1379	inc	0	0	1
+validity	mor-p1379	rh	65	65	1
+validity	mor-p1379	mc	14.5	14.5	1
+validity	mor-p1379	span	0.356	0.356	m
+validity	mor-p1379	vol	1	1	1
+scalar	w-p1379	stock,p1379,treatment,bending	w	50	kJ/m3	constant
+uncertainty	w-p1379	unstated	-	-	-	-
+validity	w-p1379	stock	1	1	1
+validity	w-p1379	small	1	1	1
+validity	w-p1379	chem	1	1	1
+validity	w-p1379	p	1379	1379	kPa
+validity	w-p1379	cu	3.98	3.98	kg/m3
+validity	w-p1379	inc	0	0	1
+validity	w-p1379	rh	65	65	1
+validity	w-p1379	mc	14.5	14.5	1
+validity	w-p1379	span	0.356	0.356	m
+validity	w-p1379	vol	1	1	1
+scalar	rho-p1379	stock,p1379,treatment,bending,mass	rho	446.55	kg/m3	constant
+uncertainty	rho-p1379	unstated	-	-	-	-
+validity	rho-p1379	stock	1	1	1
+validity	rho-p1379	small	1	1	1
+validity	rho-p1379	chem	1	1	1
+validity	rho-p1379	p	1379	1379	kPa
+validity	rho-p1379	cu	3.98	3.98	kg/m3
+validity	rho-p1379	inc	0	0	1
+validity	rho-p1379	rh	65	65	1
+validity	rho-p1379	mc	14.5	14.5	1
+validity	rho-p1379	span	0.356	0.356	m
+validity	rho-p1379	vol	1	1	1
+scalar	uptake-p1379	stock,p1379,treatment	uptake	361.8	kg/m3	constant
+uncertainty	uptake-p1379	unstated	-	-	-	-
+validity	uptake-p1379	stock	1	1	1
+validity	uptake-p1379	small	1	1	1
+validity	uptake-p1379	chem	1	1	1
+validity	uptake-p1379	p	1379	1379	kPa
+validity	uptake-p1379	cu	3.98	3.98	kg/m3
+validity	uptake-p1379	inc	0	0	1
+validity	uptake-p1379	rh	65	65	1
+validity	uptake-p1379	mc	14.5	14.5	1
+validity	uptake-p1379	span	0.356	0.356	m
+validity	uptake-p1379	vol	1	1	1
+scalar	ret-p1379	stock,p1379,treatment	ret	3.98	kg/m3	constant
+uncertainty	ret-p1379	unstated	-	-	-	-
+validity	ret-p1379	stock	1	1	1
+validity	ret-p1379	small	1	1	1
+validity	ret-p1379	chem	1	1	1
+validity	ret-p1379	p	1379	1379	kPa
+validity	ret-p1379	cu	3.98	3.98	kg/m3
+validity	ret-p1379	inc	0	0	1
+validity	ret-p1379	rh	65	65	1
+validity	ret-p1379	mc	14.5	14.5	1
+validity	ret-p1379	span	0.356	0.356	m
+validity	ret-p1379	vol	1	1	1
+scalar	depth-p1379	stock,p1379,treatment	depth	68	1	constant
+uncertainty	depth-p1379	unstated	-	-	-	-
+validity	depth-p1379	stock	1	1	1
+validity	depth-p1379	small	1	1	1
+validity	depth-p1379	chem	1	1	1
+validity	depth-p1379	p	1379	1379	kPa
+validity	depth-p1379	cu	3.98	3.98	kg/m3
+validity	depth-p1379	inc	0	0	1
+validity	depth-p1379	rh	65	65	1
+validity	depth-p1379	mc	14.5	14.5	1
+validity	depth-p1379	span	0.356	0.356	m
+validity	depth-p1379	vol	1	1	1
+observation	p1551	Pressure group 1551 kPa, 3.96 kg/m3 CuO from uptake	Table 2. Mean moisture 14.3 percent. n=59.	Sample deviations for moisture (percentage points), MOR (kPa), MOE (MPa) and work (kJ/m3) are 0.33, 7076, 1705, 13 respectively. The SG standard deviation is 0.03. These describe specimen scatter.
+scalar	g-p1551	stock,p1551,treatment,bending	g	0.39	1	constant
+uncertainty	g-p1551	unstated	-	-	-	-
+validity	g-p1551	stock	1	1	1
+validity	g-p1551	small	1	1	1
+validity	g-p1551	chem	1	1	1
+validity	g-p1551	p	1551	1551	kPa
+validity	g-p1551	cu	3.96	3.96	kg/m3
+validity	g-p1551	inc	0	0	1
+validity	g-p1551	rh	65	65	1
+validity	g-p1551	mc	14.3	14.3	1
+validity	g-p1551	span	0.356	0.356	m
+validity	g-p1551	vol	1	1	1
+scalar	E-p1551	stock,p1551,treatment,bending	E	9084	MPa	constant
+uncertainty	E-p1551	unstated	-	-	-	-
+validity	E-p1551	stock	1	1	1
+validity	E-p1551	small	1	1	1
+validity	E-p1551	chem	1	1	1
+validity	E-p1551	p	1551	1551	kPa
+validity	E-p1551	cu	3.96	3.96	kg/m3
+validity	E-p1551	inc	0	0	1
+validity	E-p1551	rh	65	65	1
+validity	E-p1551	mc	14.3	14.3	1
+validity	E-p1551	span	0.356	0.356	m
+validity	E-p1551	vol	1	1	1
+scalar	mor-p1551	stock,p1551,treatment,bending	mor	57151	kPa	constant
+uncertainty	mor-p1551	unstated	-	-	-	-
+validity	mor-p1551	stock	1	1	1
+validity	mor-p1551	small	1	1	1
+validity	mor-p1551	chem	1	1	1
+validity	mor-p1551	p	1551	1551	kPa
+validity	mor-p1551	cu	3.96	3.96	kg/m3
+validity	mor-p1551	inc	0	0	1
+validity	mor-p1551	rh	65	65	1
+validity	mor-p1551	mc	14.3	14.3	1
+validity	mor-p1551	span	0.356	0.356	m
+validity	mor-p1551	vol	1	1	1
+scalar	w-p1551	stock,p1551,treatment,bending	w	51	kJ/m3	constant
+uncertainty	w-p1551	unstated	-	-	-	-
+validity	w-p1551	stock	1	1	1
+validity	w-p1551	small	1	1	1
+validity	w-p1551	chem	1	1	1
+validity	w-p1551	p	1551	1551	kPa
+validity	w-p1551	cu	3.96	3.96	kg/m3
+validity	w-p1551	inc	0	0	1
+validity	w-p1551	rh	65	65	1
+validity	w-p1551	mc	14.3	14.3	1
+validity	w-p1551	span	0.356	0.356	m
+validity	w-p1551	vol	1	1	1
+scalar	rho-p1551	stock,p1551,treatment,bending,mass	rho	445.77	kg/m3	constant
+uncertainty	rho-p1551	unstated	-	-	-	-
+validity	rho-p1551	stock	1	1	1
+validity	rho-p1551	small	1	1	1
+validity	rho-p1551	chem	1	1	1
+validity	rho-p1551	p	1551	1551	kPa
+validity	rho-p1551	cu	3.96	3.96	kg/m3
+validity	rho-p1551	inc	0	0	1
+validity	rho-p1551	rh	65	65	1
+validity	rho-p1551	mc	14.3	14.3	1
+validity	rho-p1551	span	0.356	0.356	m
+validity	rho-p1551	vol	1	1	1
+scalar	uptake-p1551	stock,p1551,treatment	uptake	360.4	kg/m3	constant
+uncertainty	uptake-p1551	unstated	-	-	-	-
+validity	uptake-p1551	stock	1	1	1
+validity	uptake-p1551	small	1	1	1
+validity	uptake-p1551	chem	1	1	1
+validity	uptake-p1551	p	1551	1551	kPa
+validity	uptake-p1551	cu	3.96	3.96	kg/m3
+validity	uptake-p1551	inc	0	0	1
+validity	uptake-p1551	rh	65	65	1
+validity	uptake-p1551	mc	14.3	14.3	1
+validity	uptake-p1551	span	0.356	0.356	m
+validity	uptake-p1551	vol	1	1	1
+scalar	ret-p1551	stock,p1551,treatment	ret	3.96	kg/m3	constant
+uncertainty	ret-p1551	unstated	-	-	-	-
+validity	ret-p1551	stock	1	1	1
+validity	ret-p1551	small	1	1	1
+validity	ret-p1551	chem	1	1	1
+validity	ret-p1551	p	1551	1551	kPa
+validity	ret-p1551	cu	3.96	3.96	kg/m3
+validity	ret-p1551	inc	0	0	1
+validity	ret-p1551	rh	65	65	1
+validity	ret-p1551	mc	14.3	14.3	1
+validity	ret-p1551	span	0.356	0.356	m
+validity	ret-p1551	vol	1	1	1
+scalar	depth-p1551	stock,p1551,treatment	depth	75	1	constant
+uncertainty	depth-p1551	unstated	-	-	-	-
+validity	depth-p1551	stock	1	1	1
+validity	depth-p1551	small	1	1	1
+validity	depth-p1551	chem	1	1	1
+validity	depth-p1551	p	1551	1551	kPa
+validity	depth-p1551	cu	3.96	3.96	kg/m3
+validity	depth-p1551	inc	0	0	1
+validity	depth-p1551	rh	65	65	1
+validity	depth-p1551	mc	14.3	14.3	1
+validity	depth-p1551	span	0.356	0.356	m
+validity	depth-p1551	vol	1	1	1

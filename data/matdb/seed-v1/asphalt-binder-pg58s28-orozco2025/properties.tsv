@@ -1,0 +1,1294 @@
+frankensim.matdb-source.v1
+observation	pg58s28-base	Unmodified Superpave PG 58S-28 straight-run petroleum asphalt binder (0 wt% lignin control, ring-and-ball 42.5 C, flash point 305 C, ash 0.06 wt%). Pure binder only, zero mineral aggregate.	Orozco et al. (2025) Table 1 manufacturer datasheet (ASTM D70 density at 25 C) and Section 2.5 thermo-oxidative aging (unaged; RTFO 163 C 85 min + PAV 100 C 2.11 MPa for 20 h or 40 h).	Dry thermo-oxidative aging only; moisture conditioning is absent (moisture-conditioned=0). Thermal conductivity and specific heat were not measured on this binder and are intentionally omitted.
+observation	pg58s28-std-rheo	The same unmodified PG 58S-28 binder at three thermo-oxidative aging states (unaged, RTFO+20 h PAV, RTFO+40 h PAV).	Orozco et al. (2025) Table 3 standard rheological tests: Brookfield rotational viscosity (AASHTO T 316, n=2, 135-165 C), DSR rutting parameter |G*|/sin(phi) (AASHTO T 315, n=2, 25 mm PP, 1.59 Hz), and BBR creep stiffness S(60s) and m(60s) (AASHTO T 313, n=3, -18 and -24 C).	Primary independent laboratory measurements kept separate from the LVE master-curve fit so they serve as held-out physical validation targets.
+observation	pg58s28-wlf-2s2p1d	The same unmodified PG 58S-28 binder at unaged, RTFO+20 h PAV, and RTFO+40 h PAV states.	Orozco et al. (2025) Table 4 WLF (T_ref=22 C) and 2S2P1D continuous LVE model calibrated on Kinexus DSR 4/8/25 mm parallel-plate frequency sweeps (0.01-10 Hz, -30 to 82 C, shear strain <=500 um/m at low T). Reported fit metrics: unaged MNE(|G*|)=5.5%, MAE(phi)=1.0 deg; RTFO+20h MNE=3.4%, MAE=1.0 deg; RTFO+40h MNE=4.4%, MAE=1.4 deg.	Section 3.3 explicitly reports WLF deviation at -30 C due to cooling probe lag; WLF validity is strictly bounded to [248.15, 355.15] K (-25 to 82 C). Extrapolation above 82 C (e.g. 88 C) or below -25 C is unqualified.
+observation	pg58s28-prony-fit	Bounded 12-branch positive Prony lowering of the Orozco et al. (2025) PG 58S-28 2S2P1D master curve at T_ref=22 C (295.15 K) for service temperatures [0, 82] C and [0.1, 10] Hz.	Repository-authored NNLS fit on 13 even log-spaced reduced angular frequencies per aging state (validation_split_held_out=0), verified against 12 held-out interleaved reduced angular frequencies (validation_split_held_out=1) and independent Table 3 DSR measurements.	Physical binder has zero static shear modulus (G00=0 in 2S2P1D); prony-equilibrium-modulus stores a tiny positive solid-floor regularization (1e-6 * |G*(w_lo)|) solely to satisfy positive-definite GeneralizedMaxwell/TensorProny admission on the declared finite frequency band. Invalid at DC or outside declared reduced-frequency and temperature bounds.
+scalar	density-unaged	pg58s28-base	density	1026.3	kg/m^3	constant
+uncertainty	density-unaged	unstated	-	-	-	-
+validity	density-unaged	binder_grade_pg58s28	1	1	1
+validity	density-unaged	pure_binder_no_aggregate	1	1	1
+validity	density-unaged	rtfo_aged	0	0	1
+validity	density-unaged	pav_aging_hours	0	0	1
+validity	density-unaged	moisture_conditioned	0	0	1
+validity	density-unaged	temperature	298.15	298.15	K
+curve	brv-unaged	pg58s28-std-rheo	dynamic_viscosity	temperature	K	Pa*s	408.15:0.342,423.15:0.17,438.15:0.091	tabulated
+uncertainty	brv-unaged	unstated	-	-	-	-
+validity	brv-unaged	binder_grade_pg58s28	1	1	1
+validity	brv-unaged	pure_binder_no_aggregate	1	1	1
+validity	brv-unaged	rtfo_aged	0	0	1
+validity	brv-unaged	pav_aging_hours	0	0	1
+validity	brv-unaged	moisture_conditioned	0	0	1
+validity	brv-unaged	temperature	408.15	438.15	K
+curve	dsr-unaged	pg58s28-std-rheo	dsr_rutting_stiffness	temperature	K	kPa	331.15:1.48,337.15:0.66	tabulated
+uncertainty	dsr-unaged	unstated	-	-	-	-
+validity	dsr-unaged	binder_grade_pg58s28	1	1	1
+validity	dsr-unaged	pure_binder_no_aggregate	1	1	1
+validity	dsr-unaged	rtfo_aged	0	0	1
+validity	dsr-unaged	pav_aging_hours	0	0	1
+validity	dsr-unaged	moisture_conditioned	0	0	1
+validity	dsr-unaged	temperature	331.15	337.15	K
+validity	dsr-unaged	cyclic_frequency	1.59	1.59	Hz
+curve	bbr-s60-unaged	pg58s28-std-rheo	bbr_creep_stiffness_60s	temperature	K	MPa	249.15:400,255.15:110	tabulated
+uncertainty	bbr-s60-unaged	unstated	-	-	-	-
+validity	bbr-s60-unaged	binder_grade_pg58s28	1	1	1
+validity	bbr-s60-unaged	pure_binder_no_aggregate	1	1	1
+validity	bbr-s60-unaged	rtfo_aged	0	0	1
+validity	bbr-s60-unaged	pav_aging_hours	0	0	1
+validity	bbr-s60-unaged	moisture_conditioned	0	0	1
+validity	bbr-s60-unaged	temperature	249.15	255.15	K
+scalar	bbr-m60-unaged-255	pg58s28-std-rheo	bbr_m_value_60s	0.471	1	constant
+uncertainty	bbr-m60-unaged-255	unstated	-	-	-	-
+validity	bbr-m60-unaged-255	binder_grade_pg58s28	1	1	1
+validity	bbr-m60-unaged-255	pure_binder_no_aggregate	1	1	1
+validity	bbr-m60-unaged-255	rtfo_aged	0	0	1
+validity	bbr-m60-unaged-255	pav_aging_hours	0	0	1
+validity	bbr-m60-unaged-255	moisture_conditioned	0	0	1
+validity	bbr-m60-unaged-255	temperature	255.15	255.15	K
+scalar	wlf-c1-unaged	pg58s28-wlf-2s2p1d	wlf_c1	13.44	1	constant
+uncertainty	wlf-c1-unaged	unstated	-	-	-	-
+validity	wlf-c1-unaged	binder_grade_pg58s28	1	1	1
+validity	wlf-c1-unaged	pure_binder_no_aggregate	1	1	1
+validity	wlf-c1-unaged	rtfo_aged	0	0	1
+validity	wlf-c1-unaged	pav_aging_hours	0	0	1
+validity	wlf-c1-unaged	moisture_conditioned	0	0	1
+validity	wlf-c1-unaged	source_fitted_spectrum_reference	1	1	1
+validity	wlf-c1-unaged	temperature	248.15	355.15	K
+validity	wlf-c1-unaged	cyclic_frequency	0.01	10	Hz
+scalar	wlf-c2-unaged	pg58s28-wlf-2s2p1d	wlf_c2	134.3	K	constant
+uncertainty	wlf-c2-unaged	unstated	-	-	-	-
+validity	wlf-c2-unaged	binder_grade_pg58s28	1	1	1
+validity	wlf-c2-unaged	pure_binder_no_aggregate	1	1	1
+validity	wlf-c2-unaged	rtfo_aged	0	0	1
+validity	wlf-c2-unaged	pav_aging_hours	0	0	1
+validity	wlf-c2-unaged	moisture_conditioned	0	0	1
+validity	wlf-c2-unaged	source_fitted_spectrum_reference	1	1	1
+validity	wlf-c2-unaged	temperature	248.15	355.15	K
+validity	wlf-c2-unaged	cyclic_frequency	0.01	10	Hz
+scalar	wlf-reference-temperature-unaged	pg58s28-wlf-2s2p1d	wlf_reference_temperature	295.15	K	constant
+uncertainty	wlf-reference-temperature-unaged	unstated	-	-	-	-
+validity	wlf-reference-temperature-unaged	binder_grade_pg58s28	1	1	1
+validity	wlf-reference-temperature-unaged	pure_binder_no_aggregate	1	1	1
+validity	wlf-reference-temperature-unaged	rtfo_aged	0	0	1
+validity	wlf-reference-temperature-unaged	pav_aging_hours	0	0	1
+validity	wlf-reference-temperature-unaged	moisture_conditioned	0	0	1
+validity	wlf-reference-temperature-unaged	source_fitted_spectrum_reference	1	1	1
+validity	wlf-reference-temperature-unaged	temperature	248.15	355.15	K
+validity	wlf-reference-temperature-unaged	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-g0-unaged	pg58s28-wlf-2s2p1d	model_2s2p1d_g0	750	MPa	constant
+uncertainty	model-2s2p1d-g0-unaged	unstated	-	-	-	-
+validity	model-2s2p1d-g0-unaged	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-g0-unaged	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-g0-unaged	rtfo_aged	0	0	1
+validity	model-2s2p1d-g0-unaged	pav_aging_hours	0	0	1
+validity	model-2s2p1d-g0-unaged	moisture_conditioned	0	0	1
+validity	model-2s2p1d-g0-unaged	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-g0-unaged	temperature	248.15	355.15	K
+validity	model-2s2p1d-g0-unaged	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-k-unaged	pg58s28-wlf-2s2p1d	model_2s2p1d_k	0.27	1	constant
+uncertainty	model-2s2p1d-k-unaged	unstated	-	-	-	-
+validity	model-2s2p1d-k-unaged	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-k-unaged	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-k-unaged	rtfo_aged	0	0	1
+validity	model-2s2p1d-k-unaged	pav_aging_hours	0	0	1
+validity	model-2s2p1d-k-unaged	moisture_conditioned	0	0	1
+validity	model-2s2p1d-k-unaged	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-k-unaged	temperature	248.15	355.15	K
+validity	model-2s2p1d-k-unaged	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-h-unaged	pg58s28-wlf-2s2p1d	model_2s2p1d_h	0.62	1	constant
+uncertainty	model-2s2p1d-h-unaged	unstated	-	-	-	-
+validity	model-2s2p1d-h-unaged	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-h-unaged	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-h-unaged	rtfo_aged	0	0	1
+validity	model-2s2p1d-h-unaged	pav_aging_hours	0	0	1
+validity	model-2s2p1d-h-unaged	moisture_conditioned	0	0	1
+validity	model-2s2p1d-h-unaged	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-h-unaged	temperature	248.15	355.15	K
+validity	model-2s2p1d-h-unaged	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-delta-unaged	pg58s28-wlf-2s2p1d	model_2s2p1d_delta	2.7	1	constant
+uncertainty	model-2s2p1d-delta-unaged	unstated	-	-	-	-
+validity	model-2s2p1d-delta-unaged	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-delta-unaged	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-delta-unaged	rtfo_aged	0	0	1
+validity	model-2s2p1d-delta-unaged	pav_aging_hours	0	0	1
+validity	model-2s2p1d-delta-unaged	moisture_conditioned	0	0	1
+validity	model-2s2p1d-delta-unaged	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-delta-unaged	temperature	248.15	355.15	K
+validity	model-2s2p1d-delta-unaged	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-tau-ref-unaged	pg58s28-wlf-2s2p1d	model_2s2p1d_tau_ref	2.700000e-06	s	constant
+uncertainty	model-2s2p1d-tau-ref-unaged	unstated	-	-	-	-
+validity	model-2s2p1d-tau-ref-unaged	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-tau-ref-unaged	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-tau-ref-unaged	rtfo_aged	0	0	1
+validity	model-2s2p1d-tau-ref-unaged	pav_aging_hours	0	0	1
+validity	model-2s2p1d-tau-ref-unaged	moisture_conditioned	0	0	1
+validity	model-2s2p1d-tau-ref-unaged	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-tau-ref-unaged	temperature	248.15	355.15	K
+validity	model-2s2p1d-tau-ref-unaged	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-beta-unaged	pg58s28-wlf-2s2p1d	model_2s2p1d_beta	68	1	constant
+uncertainty	model-2s2p1d-beta-unaged	unstated	-	-	-	-
+validity	model-2s2p1d-beta-unaged	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-beta-unaged	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-beta-unaged	rtfo_aged	0	0	1
+validity	model-2s2p1d-beta-unaged	pav_aging_hours	0	0	1
+validity	model-2s2p1d-beta-unaged	moisture_conditioned	0	0	1
+validity	model-2s2p1d-beta-unaged	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-beta-unaged	temperature	248.15	355.15	K
+validity	model-2s2p1d-beta-unaged	cyclic_frequency	0.01	10	Hz
+scalar	prony-branch-count-unaged	pg58s28-prony-fit	prony_branch_count	12	1	constant
+uncertainty	prony-branch-count-unaged	unstated	-	-	-	-
+validity	prony-branch-count-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-branch-count-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-branch-count-unaged	rtfo_aged	0	0	1
+validity	prony-branch-count-unaged	pav_aging_hours	0	0	1
+validity	prony-branch-count-unaged	moisture_conditioned	0	0	1
+validity	prony-branch-count-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-branch-count-unaged	temperature	295.15	295.15	K
+validity	prony-branch-count-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-equilibrium-modulus-unaged	pg58s28-prony-fit	prony_equilibrium_modulus	6.063000e-12	MPa	constant
+uncertainty	prony-equilibrium-modulus-unaged	unstated	-	-	-	-
+validity	prony-equilibrium-modulus-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-equilibrium-modulus-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-equilibrium-modulus-unaged	rtfo_aged	0	0	1
+validity	prony-equilibrium-modulus-unaged	pav_aging_hours	0	0	1
+validity	prony-equilibrium-modulus-unaged	moisture_conditioned	0	0	1
+validity	prony-equilibrium-modulus-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-equilibrium-modulus-unaged	temperature	295.15	295.15	K
+validity	prony-equilibrium-modulus-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-1-unaged	pg58s28-prony-fit	prony_modulus_1	1.03731970e+02	MPa	constant
+uncertainty	prony-modulus-1-unaged	unstated	-	-	-	-
+validity	prony-modulus-1-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-1-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-1-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-1-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-1-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-1-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-1-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-1-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-1-unaged	pg58s28-prony-fit	prony_relaxation_time_1	1.00000000e-05	s	constant
+uncertainty	prony-relaxation-time-1-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-1-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-1-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-1-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-1-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-1-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-1-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-1-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-1-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-2-unaged	pg58s28-prony-fit	prony_modulus_2	3.64405704e+01	MPa	constant
+uncertainty	prony-modulus-2-unaged	unstated	-	-	-	-
+validity	prony-modulus-2-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-2-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-2-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-2-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-2-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-2-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-2-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-2-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-2-unaged	pg58s28-prony-fit	prony_relaxation_time_2	8.11130831e-05	s	constant
+uncertainty	prony-relaxation-time-2-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-2-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-2-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-2-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-2-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-2-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-2-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-2-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-2-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-3-unaged	pg58s28-prony-fit	prony_modulus_3	1.33861584e+01	MPa	constant
+uncertainty	prony-modulus-3-unaged	unstated	-	-	-	-
+validity	prony-modulus-3-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-3-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-3-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-3-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-3-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-3-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-3-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-3-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-3-unaged	pg58s28-prony-fit	prony_relaxation_time_3	6.57933225e-04	s	constant
+uncertainty	prony-relaxation-time-3-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-3-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-3-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-3-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-3-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-3-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-3-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-3-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-3-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-4-unaged	pg58s28-prony-fit	prony_modulus_4	3.43443347e+00	MPa	constant
+uncertainty	prony-modulus-4-unaged	unstated	-	-	-	-
+validity	prony-modulus-4-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-4-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-4-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-4-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-4-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-4-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-4-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-4-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-4-unaged	pg58s28-prony-fit	prony_relaxation_time_4	5.33669923e-03	s	constant
+uncertainty	prony-relaxation-time-4-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-4-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-4-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-4-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-4-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-4-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-4-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-4-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-4-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-5-unaged	pg58s28-prony-fit	prony_modulus_5	6.94701692e-01	MPa	constant
+uncertainty	prony-modulus-5-unaged	unstated	-	-	-	-
+validity	prony-modulus-5-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-5-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-5-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-5-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-5-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-5-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-5-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-5-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-5-unaged	pg58s28-prony-fit	prony_relaxation_time_5	4.32876128e-02	s	constant
+uncertainty	prony-relaxation-time-5-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-5-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-5-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-5-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-5-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-5-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-5-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-5-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-5-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-6-unaged	pg58s28-prony-fit	prony_modulus_6	9.06032294e-02	MPa	constant
+uncertainty	prony-modulus-6-unaged	unstated	-	-	-	-
+validity	prony-modulus-6-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-6-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-6-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-6-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-6-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-6-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-6-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-6-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-6-unaged	pg58s28-prony-fit	prony_relaxation_time_6	3.51119173e-01	s	constant
+uncertainty	prony-relaxation-time-6-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-6-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-6-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-6-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-6-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-6-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-6-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-6-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-6-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-7-unaged	pg58s28-prony-fit	prony_modulus_7	7.72944671e-03	MPa	constant
+uncertainty	prony-modulus-7-unaged	unstated	-	-	-	-
+validity	prony-modulus-7-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-7-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-7-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-7-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-7-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-7-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-7-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-7-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-7-unaged	pg58s28-prony-fit	prony_relaxation_time_7	2.84803587e+00	s	constant
+uncertainty	prony-relaxation-time-7-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-7-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-7-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-7-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-7-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-7-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-7-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-7-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-7-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-8-unaged	pg58s28-prony-fit	prony_modulus_8	5.17922158e-04	MPa	constant
+uncertainty	prony-modulus-8-unaged	unstated	-	-	-	-
+validity	prony-modulus-8-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-8-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-8-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-8-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-8-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-8-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-8-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-8-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-8-unaged	pg58s28-prony-fit	prony_relaxation_time_8	2.31012970e+01	s	constant
+uncertainty	prony-relaxation-time-8-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-8-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-8-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-8-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-8-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-8-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-8-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-8-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-8-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-9-unaged	pg58s28-prony-fit	prony_modulus_9	3.09254904e-05	MPa	constant
+uncertainty	prony-modulus-9-unaged	unstated	-	-	-	-
+validity	prony-modulus-9-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-9-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-9-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-9-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-9-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-9-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-9-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-9-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-9-unaged	pg58s28-prony-fit	prony_relaxation_time_9	1.87381742e+02	s	constant
+uncertainty	prony-relaxation-time-9-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-9-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-9-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-9-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-9-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-9-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-9-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-9-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-9-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-10-unaged	pg58s28-prony-fit	prony_modulus_10	1.76044857e-06	MPa	constant
+uncertainty	prony-modulus-10-unaged	unstated	-	-	-	-
+validity	prony-modulus-10-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-10-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-10-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-10-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-10-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-10-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-10-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-10-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-10-unaged	pg58s28-prony-fit	prony_relaxation_time_10	1.51991108e+03	s	constant
+uncertainty	prony-relaxation-time-10-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-10-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-10-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-10-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-10-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-10-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-10-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-10-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-10-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-11-unaged	pg58s28-prony-fit	prony_modulus_11	9.74955768e-08	MPa	constant
+uncertainty	prony-modulus-11-unaged	unstated	-	-	-	-
+validity	prony-modulus-11-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-11-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-11-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-11-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-11-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-11-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-11-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-11-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-11-unaged	pg58s28-prony-fit	prony_relaxation_time_11	1.23284674e+04	s	constant
+uncertainty	prony-relaxation-time-11-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-11-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-11-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-11-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-11-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-11-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-11-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-11-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-11-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-modulus-12-unaged	pg58s28-prony-fit	prony_modulus_12	6.32043210e-09	MPa	constant
+uncertainty	prony-modulus-12-unaged	unstated	-	-	-	-
+validity	prony-modulus-12-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-12-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-12-unaged	rtfo_aged	0	0	1
+validity	prony-modulus-12-unaged	pav_aging_hours	0	0	1
+validity	prony-modulus-12-unaged	moisture_conditioned	0	0	1
+validity	prony-modulus-12-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-12-unaged	temperature	295.15	295.15	K
+validity	prony-modulus-12-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+scalar	prony-relaxation-time-12-unaged	pg58s28-prony-fit	prony_relaxation_time_12	1.00000000e+05	s	constant
+uncertainty	prony-relaxation-time-12-unaged	unstated	-	-	-	-
+validity	prony-relaxation-time-12-unaged	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-12-unaged	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-12-unaged	rtfo_aged	0	0	1
+validity	prony-relaxation-time-12-unaged	pav_aging_hours	0	0	1
+validity	prony-relaxation-time-12-unaged	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-12-unaged	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-12-unaged	temperature	295.15	295.15	K
+validity	prony-relaxation-time-12-unaged	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+curve	complex-shear-modulus-reference-unaged-fit	pg58s28-wlf-2s2p1d	complex_shear_modulus_reference	angular_frequency	rad/s	MPa	4.445256e-05:6.063040e-06,2.397909e-04:3.242848e-05,1.293506e-03:1.721411e-04,6.977574e-03:9.010183e-04,3.763919e-02:4.596270e-03,2.030375e-01:2.240674e-02,1.095247e+00:1.014163e-01,5.908101e+00:4.125278e-01,3.187013e+01:1.475887e+00,1.719173e+02:4.636975e+00,9.273754e+02:1.288384e+01,5.002550e+03:3.161750e+01,2.698530e+04:6.778298e+01	tabulated
+uncertainty	complex-shear-modulus-reference-unaged-fit	unstated	-	-	-	-
+validity	complex-shear-modulus-reference-unaged-fit	binder_grade_pg58s28	1	1	1
+validity	complex-shear-modulus-reference-unaged-fit	pure_binder_no_aggregate	1	1	1
+validity	complex-shear-modulus-reference-unaged-fit	rtfo_aged	0	0	1
+validity	complex-shear-modulus-reference-unaged-fit	pav_aging_hours	0	0	1
+validity	complex-shear-modulus-reference-unaged-fit	moisture_conditioned	0	0	1
+validity	complex-shear-modulus-reference-unaged-fit	source_fitted_spectrum_reference	1	1	1
+validity	complex-shear-modulus-reference-unaged-fit	validation_split_held_out	0	0	1
+validity	complex-shear-modulus-reference-unaged-fit	temperature	295.15	295.15	K
+validity	complex-shear-modulus-reference-unaged-fit	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+curve	phase-angle-reference-unaged-fit	pg58s28-wlf-2s2p1d	phase_angle_reference	angular_frequency	rad/s	1	4.445256e-05:89.6310,2.397909e-04:89.3050,1.293506e-03:88.6995,6.977574e-03:87.5960,3.763919e-02:85.6538,2.030375e-01:82.4399,1.095247e+00:77.6346,5.908101e+00:71.4196,3.187013e+01:64.5803,1.719173e+02:57.8461,9.273754e+02:51.2331,5.002550e+03:44.3096,2.698530e+04:36.9495	tabulated
+uncertainty	phase-angle-reference-unaged-fit	unstated	-	-	-	-
+validity	phase-angle-reference-unaged-fit	binder_grade_pg58s28	1	1	1
+validity	phase-angle-reference-unaged-fit	pure_binder_no_aggregate	1	1	1
+validity	phase-angle-reference-unaged-fit	rtfo_aged	0	0	1
+validity	phase-angle-reference-unaged-fit	pav_aging_hours	0	0	1
+validity	phase-angle-reference-unaged-fit	moisture_conditioned	0	0	1
+validity	phase-angle-reference-unaged-fit	source_fitted_spectrum_reference	1	1	1
+validity	phase-angle-reference-unaged-fit	validation_split_held_out	0	0	1
+validity	phase-angle-reference-unaged-fit	temperature	295.15	295.15	K
+validity	phase-angle-reference-unaged-fit	angular_frequency	4.445256e-05	2.698530e+04	rad/s
+curve	complex-shear-modulus-reference-unaged-heldout	pg58s28-wlf-2s2p1d	complex_shear_modulus_reference	angular_frequency	rad/s	MPa	1.032440e-04:1.403138e-05,5.569300e-04:7.480882e-05,3.004253e-03:3.947510e-04,1.620587e-02:2.043640e-03,8.741949e-02:1.022235e-02,4.715678e-01:4.821490e-02,2.543783e+00:2.076634e-01,1.372195e+01:7.933236e-01,7.402046e+01:2.657593e+00,3.992893e+02:7.847139e+00,2.153890e+03:2.051059e+01,1.161875e+04:4.711660e+01	tabulated
+uncertainty	complex-shear-modulus-reference-unaged-heldout	unstated	-	-	-	-
+validity	complex-shear-modulus-reference-unaged-heldout	binder_grade_pg58s28	1	1	1
+validity	complex-shear-modulus-reference-unaged-heldout	pure_binder_no_aggregate	1	1	1
+validity	complex-shear-modulus-reference-unaged-heldout	rtfo_aged	0	0	1
+validity	complex-shear-modulus-reference-unaged-heldout	pav_aging_hours	0	0	1
+validity	complex-shear-modulus-reference-unaged-heldout	moisture_conditioned	0	0	1
+validity	complex-shear-modulus-reference-unaged-heldout	source_fitted_spectrum_reference	1	1	1
+validity	complex-shear-modulus-reference-unaged-heldout	validation_split_held_out	1	1	1
+validity	complex-shear-modulus-reference-unaged-heldout	temperature	295.15	295.15	K
+validity	complex-shear-modulus-reference-unaged-heldout	angular_frequency	1.032440e-04	1.161875e+04	rad/s
+curve	phase-angle-reference-unaged-heldout	pg58s28-wlf-2s2p1d	phase_angle_reference	angular_frequency	rad/s	1	1.032440e-04:89.4933,5.569300e-04:89.0482,3.004253e-03:88.2282,1.620587e-02:86.7559,8.741949e-02:84.2326,4.715678e-01:80.2411,2.543783e+00:74.6641,1.372195e+01:68.0198,7.402046e+01:61.1807,3.992893e+02:54.5498,2.153890e+03:47.8329,1.161875e+04:40.6653	tabulated
+uncertainty	phase-angle-reference-unaged-heldout	unstated	-	-	-	-
+validity	phase-angle-reference-unaged-heldout	binder_grade_pg58s28	1	1	1
+validity	phase-angle-reference-unaged-heldout	pure_binder_no_aggregate	1	1	1
+validity	phase-angle-reference-unaged-heldout	rtfo_aged	0	0	1
+validity	phase-angle-reference-unaged-heldout	pav_aging_hours	0	0	1
+validity	phase-angle-reference-unaged-heldout	moisture_conditioned	0	0	1
+validity	phase-angle-reference-unaged-heldout	source_fitted_spectrum_reference	1	1	1
+validity	phase-angle-reference-unaged-heldout	validation_split_held_out	1	1	1
+validity	phase-angle-reference-unaged-heldout	temperature	295.15	295.15	K
+validity	phase-angle-reference-unaged-heldout	angular_frequency	1.032440e-04	1.161875e+04	rad/s
+curve	brv-rtfo-pav-20h	pg58s28-std-rheo	dynamic_viscosity	temperature	K	Pa*s	408.15:0.784,423.15:0.352,438.15:0.18	tabulated
+uncertainty	brv-rtfo-pav-20h	unstated	-	-	-	-
+validity	brv-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	brv-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	brv-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	brv-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	brv-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	brv-rtfo-pav-20h	temperature	408.15	438.15	K
+curve	dsr-rtfo-pav-20h	pg58s28-std-rheo	dsr_rutting_stiffness	temperature	K	kPa	331.15:12.46,337.15:5.4,343.15:2.41,349.15:1.12,355.15:0.56	tabulated
+uncertainty	dsr-rtfo-pav-20h	unstated	-	-	-	-
+validity	dsr-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	dsr-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	dsr-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	dsr-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	dsr-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	dsr-rtfo-pav-20h	temperature	331.15	355.15	K
+validity	dsr-rtfo-pav-20h	cyclic_frequency	1.59	1.59	Hz
+curve	bbr-s60-rtfo-pav-20h	pg58s28-std-rheo	bbr_creep_stiffness_60s	temperature	K	MPa	249.15:473,255.15:225	tabulated
+uncertainty	bbr-s60-rtfo-pav-20h	unstated	-	-	-	-
+validity	bbr-s60-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	bbr-s60-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	bbr-s60-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	bbr-s60-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	bbr-s60-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	bbr-s60-rtfo-pav-20h	temperature	249.15	255.15	K
+scalar	bbr-m60-rtfo-pav-20h-255	pg58s28-std-rheo	bbr_m_value_60s	0.339	1	constant
+uncertainty	bbr-m60-rtfo-pav-20h-255	unstated	-	-	-	-
+validity	bbr-m60-rtfo-pav-20h-255	binder_grade_pg58s28	1	1	1
+validity	bbr-m60-rtfo-pav-20h-255	pure_binder_no_aggregate	1	1	1
+validity	bbr-m60-rtfo-pav-20h-255	rtfo_aged	1	1	1
+validity	bbr-m60-rtfo-pav-20h-255	pav_aging_hours	20	20	1
+validity	bbr-m60-rtfo-pav-20h-255	moisture_conditioned	0	0	1
+validity	bbr-m60-rtfo-pav-20h-255	temperature	255.15	255.15	K
+scalar	wlf-c1-rtfo-pav-20h	pg58s28-wlf-2s2p1d	wlf_c1	15.94	1	constant
+uncertainty	wlf-c1-rtfo-pav-20h	unstated	-	-	-	-
+validity	wlf-c1-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	wlf-c1-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	wlf-c1-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	wlf-c1-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	wlf-c1-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	wlf-c1-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	wlf-c1-rtfo-pav-20h	temperature	248.15	355.15	K
+validity	wlf-c1-rtfo-pav-20h	cyclic_frequency	0.01	10	Hz
+scalar	wlf-c2-rtfo-pav-20h	pg58s28-wlf-2s2p1d	wlf_c2	143.27	K	constant
+uncertainty	wlf-c2-rtfo-pav-20h	unstated	-	-	-	-
+validity	wlf-c2-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	wlf-c2-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	wlf-c2-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	wlf-c2-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	wlf-c2-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	wlf-c2-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	wlf-c2-rtfo-pav-20h	temperature	248.15	355.15	K
+validity	wlf-c2-rtfo-pav-20h	cyclic_frequency	0.01	10	Hz
+scalar	wlf-reference-temperature-rtfo-pav-20h	pg58s28-wlf-2s2p1d	wlf_reference_temperature	295.15	K	constant
+uncertainty	wlf-reference-temperature-rtfo-pav-20h	unstated	-	-	-	-
+validity	wlf-reference-temperature-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	wlf-reference-temperature-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	wlf-reference-temperature-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	wlf-reference-temperature-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	wlf-reference-temperature-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	wlf-reference-temperature-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	wlf-reference-temperature-rtfo-pav-20h	temperature	248.15	355.15	K
+validity	wlf-reference-temperature-rtfo-pav-20h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-g0-rtfo-pav-20h	pg58s28-wlf-2s2p1d	model_2s2p1d_g0	980	MPa	constant
+uncertainty	model-2s2p1d-g0-rtfo-pav-20h	unstated	-	-	-	-
+validity	model-2s2p1d-g0-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-g0-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-g0-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	model-2s2p1d-g0-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	model-2s2p1d-g0-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-g0-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-g0-rtfo-pav-20h	temperature	248.15	355.15	K
+validity	model-2s2p1d-g0-rtfo-pav-20h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-k-rtfo-pav-20h	pg58s28-wlf-2s2p1d	model_2s2p1d_k	0.255	1	constant
+uncertainty	model-2s2p1d-k-rtfo-pav-20h	unstated	-	-	-	-
+validity	model-2s2p1d-k-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-k-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-k-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	model-2s2p1d-k-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	model-2s2p1d-k-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-k-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-k-rtfo-pav-20h	temperature	248.15	355.15	K
+validity	model-2s2p1d-k-rtfo-pav-20h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-h-rtfo-pav-20h	pg58s28-wlf-2s2p1d	model_2s2p1d_h	0.6	1	constant
+uncertainty	model-2s2p1d-h-rtfo-pav-20h	unstated	-	-	-	-
+validity	model-2s2p1d-h-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-h-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-h-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	model-2s2p1d-h-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	model-2s2p1d-h-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-h-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-h-rtfo-pav-20h	temperature	248.15	355.15	K
+validity	model-2s2p1d-h-rtfo-pav-20h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-delta-rtfo-pav-20h	pg58s28-wlf-2s2p1d	model_2s2p1d_delta	5	1	constant
+uncertainty	model-2s2p1d-delta-rtfo-pav-20h	unstated	-	-	-	-
+validity	model-2s2p1d-delta-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-delta-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-delta-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	model-2s2p1d-delta-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	model-2s2p1d-delta-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-delta-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-delta-rtfo-pav-20h	temperature	248.15	355.15	K
+validity	model-2s2p1d-delta-rtfo-pav-20h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-tau-ref-rtfo-pav-20h	pg58s28-wlf-2s2p1d	model_2s2p1d_tau_ref	8.000000e-06	s	constant
+uncertainty	model-2s2p1d-tau-ref-rtfo-pav-20h	unstated	-	-	-	-
+validity	model-2s2p1d-tau-ref-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-20h	temperature	248.15	355.15	K
+validity	model-2s2p1d-tau-ref-rtfo-pav-20h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-beta-rtfo-pav-20h	pg58s28-wlf-2s2p1d	model_2s2p1d_beta	400	1	constant
+uncertainty	model-2s2p1d-beta-rtfo-pav-20h	unstated	-	-	-	-
+validity	model-2s2p1d-beta-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-beta-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-beta-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	model-2s2p1d-beta-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	model-2s2p1d-beta-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-beta-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-beta-rtfo-pav-20h	temperature	248.15	355.15	K
+validity	model-2s2p1d-beta-rtfo-pav-20h	cyclic_frequency	0.01	10	Hz
+scalar	prony-branch-count-rtfo-pav-20h	pg58s28-prony-fit	prony_branch_count	12	1	constant
+uncertainty	prony-branch-count-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-branch-count-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-branch-count-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-branch-count-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-branch-count-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-branch-count-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-branch-count-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-branch-count-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-branch-count-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-equilibrium-modulus-rtfo-pav-20h	pg58s28-prony-fit	prony_equilibrium_modulus	3.763400e-11	MPa	constant
+uncertainty	prony-equilibrium-modulus-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-equilibrium-modulus-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-equilibrium-modulus-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-equilibrium-modulus-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-equilibrium-modulus-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-equilibrium-modulus-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-equilibrium-modulus-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-equilibrium-modulus-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-equilibrium-modulus-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-1-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_1	9.48706175e+01	MPa	constant
+uncertainty	prony-modulus-1-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-1-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-1-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-1-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-1-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-1-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-1-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-1-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-1-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-1-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_1	1.00000000e-05	s	constant
+uncertainty	prony-relaxation-time-1-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-1-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-1-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-1-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-1-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-1-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-1-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-1-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-1-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-2-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_2	4.54941880e+01	MPa	constant
+uncertainty	prony-modulus-2-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-2-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-2-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-2-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-2-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-2-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-2-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-2-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-2-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-2-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_2	8.11130831e-05	s	constant
+uncertainty	prony-relaxation-time-2-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-2-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-2-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-2-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-2-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-2-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-2-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-2-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-2-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-3-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_3	2.47803126e+01	MPa	constant
+uncertainty	prony-modulus-3-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-3-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-3-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-3-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-3-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-3-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-3-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-3-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-3-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-3-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_3	6.57933225e-04	s	constant
+uncertainty	prony-relaxation-time-3-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-3-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-3-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-3-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-3-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-3-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-3-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-3-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-3-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-4-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_4	9.76161650e+00	MPa	constant
+uncertainty	prony-modulus-4-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-4-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-4-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-4-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-4-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-4-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-4-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-4-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-4-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-4-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_4	5.33669923e-03	s	constant
+uncertainty	prony-relaxation-time-4-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-4-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-4-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-4-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-4-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-4-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-4-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-4-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-4-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-5-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_5	3.20306099e+00	MPa	constant
+uncertainty	prony-modulus-5-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-5-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-5-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-5-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-5-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-5-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-5-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-5-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-5-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-5-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_5	4.32876128e-02	s	constant
+uncertainty	prony-relaxation-time-5-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-5-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-5-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-5-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-5-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-5-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-5-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-5-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-5-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-6-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_6	9.02146173e-01	MPa	constant
+uncertainty	prony-modulus-6-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-6-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-6-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-6-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-6-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-6-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-6-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-6-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-6-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-6-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_6	3.51119173e-01	s	constant
+uncertainty	prony-relaxation-time-6-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-6-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-6-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-6-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-6-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-6-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-6-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-6-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-6-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-7-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_7	2.09852968e-01	MPa	constant
+uncertainty	prony-modulus-7-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-7-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-7-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-7-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-7-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-7-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-7-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-7-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-7-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-7-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_7	2.84803587e+00	s	constant
+uncertainty	prony-relaxation-time-7-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-7-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-7-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-7-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-7-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-7-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-7-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-7-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-7-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-8-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_8	3.34896505e-02	MPa	constant
+uncertainty	prony-modulus-8-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-8-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-8-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-8-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-8-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-8-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-8-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-8-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-8-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-8-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_8	2.31012970e+01	s	constant
+uncertainty	prony-relaxation-time-8-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-8-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-8-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-8-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-8-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-8-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-8-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-8-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-8-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-9-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_9	3.25953511e-03	MPa	constant
+uncertainty	prony-modulus-9-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-9-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-9-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-9-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-9-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-9-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-9-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-9-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-9-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-9-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_9	1.87381742e+02	s	constant
+uncertainty	prony-relaxation-time-9-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-9-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-9-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-9-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-9-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-9-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-9-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-9-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-9-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-10-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_10	2.22449961e-04	MPa	constant
+uncertainty	prony-modulus-10-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-10-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-10-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-10-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-10-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-10-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-10-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-10-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-10-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-10-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_10	1.51991108e+03	s	constant
+uncertainty	prony-relaxation-time-10-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-10-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-10-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-10-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-10-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-10-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-10-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-10-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-10-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-11-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_11	1.29421377e-05	MPa	constant
+uncertainty	prony-modulus-11-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-11-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-11-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-11-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-11-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-11-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-11-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-11-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-11-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-11-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_11	1.23284674e+04	s	constant
+uncertainty	prony-relaxation-time-11-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-11-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-11-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-11-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-11-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-11-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-11-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-11-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-11-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-modulus-12-rtfo-pav-20h	pg58s28-prony-fit	prony_modulus_12	7.62862025e-07	MPa	constant
+uncertainty	prony-modulus-12-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-modulus-12-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-12-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-12-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-modulus-12-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-modulus-12-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-modulus-12-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-12-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-modulus-12-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+scalar	prony-relaxation-time-12-rtfo-pav-20h	pg58s28-prony-fit	prony_relaxation_time_12	1.00000000e+05	s	constant
+uncertainty	prony-relaxation-time-12-rtfo-pav-20h	unstated	-	-	-	-
+validity	prony-relaxation-time-12-rtfo-pav-20h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-12-rtfo-pav-20h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-12-rtfo-pav-20h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-12-rtfo-pav-20h	pav_aging_hours	20	20	1
+validity	prony-relaxation-time-12-rtfo-pav-20h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-12-rtfo-pav-20h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-12-rtfo-pav-20h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-12-rtfo-pav-20h	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+curve	complex-shear-modulus-reference-rtfo-pav-20h-fit	pg58s28-wlf-2s2p1d	complex_shear_modulus_reference	angular_frequency	rad/s	MPa	1.239104e-05:3.763362e-05,7.813421e-05:2.292991e-04,4.926911e-04:1.348491e-03,3.106763e-03:7.416305e-03,1.959032e-02:3.645995e-02,1.235307e-01:1.541390e-01,7.789479e-01:5.588520e-01,4.911814e+00:1.785291e+00,3.097243e+01:5.137024e+00,1.953029e+02:1.331245e+01,1.231522e+03:3.062413e+01,7.765611e+03:6.198642e+01,4.896763e+04:1.114677e+02	tabulated
+uncertainty	complex-shear-modulus-reference-rtfo-pav-20h-fit	unstated	-	-	-	-
+validity	complex-shear-modulus-reference-rtfo-pav-20h-fit	binder_grade_pg58s28	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-fit	pure_binder_no_aggregate	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-fit	rtfo_aged	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-fit	pav_aging_hours	20	20	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-fit	moisture_conditioned	0	0	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-fit	source_fitted_spectrum_reference	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-fit	validation_split_held_out	0	0	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-fit	temperature	295.15	295.15	K
+validity	complex-shear-modulus-reference-rtfo-pav-20h-fit	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+curve	phase-angle-reference-rtfo-pav-20h-fit	pg58s28-wlf-2s2p1d	phase_angle_reference	angular_frequency	rad/s	1	1.239104e-05:88.6962,7.813421e-05:87.3614,4.926911e-04:84.8308,3.106763e-03:80.4697,1.959032e-02:74.0956,1.235307e-01:66.7067,7.789479e-01:59.8980,4.911814e+00:54.2421,3.097243e+01:49.0970,1.953029e+02:43.6182,1.231522e+03:37.5968,7.765611e+03:31.6056,4.896763e+04:26.3473	tabulated
+uncertainty	phase-angle-reference-rtfo-pav-20h-fit	unstated	-	-	-	-
+validity	phase-angle-reference-rtfo-pav-20h-fit	binder_grade_pg58s28	1	1	1
+validity	phase-angle-reference-rtfo-pav-20h-fit	pure_binder_no_aggregate	1	1	1
+validity	phase-angle-reference-rtfo-pav-20h-fit	rtfo_aged	1	1	1
+validity	phase-angle-reference-rtfo-pav-20h-fit	pav_aging_hours	20	20	1
+validity	phase-angle-reference-rtfo-pav-20h-fit	moisture_conditioned	0	0	1
+validity	phase-angle-reference-rtfo-pav-20h-fit	source_fitted_spectrum_reference	1	1	1
+validity	phase-angle-reference-rtfo-pav-20h-fit	validation_split_held_out	0	0	1
+validity	phase-angle-reference-rtfo-pav-20h-fit	temperature	295.15	295.15	K
+validity	phase-angle-reference-rtfo-pav-20h-fit	angular_frequency	1.239104e-05	4.896763e+04	rad/s
+curve	complex-shear-modulus-reference-rtfo-pav-20h-heldout	pg58s28-wlf-2s2p1d	complex_shear_modulus_reference	angular_frequency	rad/s	MPa	3.111534e-05:9.317851e-05,1.962040e-04:5.594235e-04,1.237204e-03:3.197345e-03,7.801441e-03:1.672566e-02,4.919356e-02:7.648546e-02,3.101999e-01:2.987685e-01,1.956028e+00:1.012919e+00,1.233413e+01:3.066640e+00,7.777536e+01:8.385047e+00,4.904282e+02:2.051309e+01,3.092494e+03:4.426443e+01,1.950035e+04:8.425829e+01	tabulated
+uncertainty	complex-shear-modulus-reference-rtfo-pav-20h-heldout	unstated	-	-	-	-
+validity	complex-shear-modulus-reference-rtfo-pav-20h-heldout	binder_grade_pg58s28	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-heldout	pure_binder_no_aggregate	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-heldout	rtfo_aged	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-heldout	pav_aging_hours	20	20	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-heldout	moisture_conditioned	0	0	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-heldout	source_fitted_spectrum_reference	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-heldout	validation_split_held_out	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-20h-heldout	temperature	295.15	295.15	K
+validity	complex-shear-modulus-reference-rtfo-pav-20h-heldout	angular_frequency	3.111534e-05	1.950035e+04	rad/s
+curve	phase-angle-reference-rtfo-pav-20h-heldout	pg58s28-wlf-2s2p1d	phase_angle_reference	angular_frequency	rad/s	1	3.111534e-05:88.1400,1.962040e-04:86.2864,1.237204e-03:82.9115,7.801441e-03:77.5031,4.919356e-02:70.4215,3.101999e-01:63.1574,1.956028e+00:56.9482,1.233413e+01:51.6661,7.777536e+01:46.4333,4.904282e+02:40.6533,3.092494e+03:34.5459,1.950035e+04:28.8587	tabulated
+uncertainty	phase-angle-reference-rtfo-pav-20h-heldout	unstated	-	-	-	-
+validity	phase-angle-reference-rtfo-pav-20h-heldout	binder_grade_pg58s28	1	1	1
+validity	phase-angle-reference-rtfo-pav-20h-heldout	pure_binder_no_aggregate	1	1	1
+validity	phase-angle-reference-rtfo-pav-20h-heldout	rtfo_aged	1	1	1
+validity	phase-angle-reference-rtfo-pav-20h-heldout	pav_aging_hours	20	20	1
+validity	phase-angle-reference-rtfo-pav-20h-heldout	moisture_conditioned	0	0	1
+validity	phase-angle-reference-rtfo-pav-20h-heldout	source_fitted_spectrum_reference	1	1	1
+validity	phase-angle-reference-rtfo-pav-20h-heldout	validation_split_held_out	1	1	1
+validity	phase-angle-reference-rtfo-pav-20h-heldout	temperature	295.15	295.15	K
+validity	phase-angle-reference-rtfo-pav-20h-heldout	angular_frequency	3.111534e-05	1.950035e+04	rad/s
+curve	brv-rtfo-pav-40h	pg58s28-std-rheo	dynamic_viscosity	temperature	K	Pa*s	408.15:1.46,423.15:0.629,438.15:0.307	tabulated
+uncertainty	brv-rtfo-pav-40h	unstated	-	-	-	-
+validity	brv-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	brv-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	brv-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	brv-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	brv-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	brv-rtfo-pav-40h	temperature	408.15	438.15	K
+curve	dsr-rtfo-pav-40h	pg58s28-std-rheo	dsr_rutting_stiffness	temperature	K	kPa	331.15:31.46,337.15:14.04,343.15:6.31,349.15:2.91,355.15:1.4,361.15:0.7	tabulated
+uncertainty	dsr-rtfo-pav-40h	unstated	-	-	-	-
+validity	dsr-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	dsr-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	dsr-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	dsr-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	dsr-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	dsr-rtfo-pav-40h	temperature	331.15	361.15	K
+validity	dsr-rtfo-pav-40h	cyclic_frequency	1.59	1.59	Hz
+curve	bbr-s60-rtfo-pav-40h	pg58s28-std-rheo	bbr_creep_stiffness_60s	temperature	K	MPa	249.15:511,255.15:250	tabulated
+uncertainty	bbr-s60-rtfo-pav-40h	unstated	-	-	-	-
+validity	bbr-s60-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	bbr-s60-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	bbr-s60-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	bbr-s60-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	bbr-s60-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	bbr-s60-rtfo-pav-40h	temperature	249.15	255.15	K
+scalar	bbr-m60-rtfo-pav-40h-255	pg58s28-std-rheo	bbr_m_value_60s	0.312	1	constant
+uncertainty	bbr-m60-rtfo-pav-40h-255	unstated	-	-	-	-
+validity	bbr-m60-rtfo-pav-40h-255	binder_grade_pg58s28	1	1	1
+validity	bbr-m60-rtfo-pav-40h-255	pure_binder_no_aggregate	1	1	1
+validity	bbr-m60-rtfo-pav-40h-255	rtfo_aged	1	1	1
+validity	bbr-m60-rtfo-pav-40h-255	pav_aging_hours	40	40	1
+validity	bbr-m60-rtfo-pav-40h-255	moisture_conditioned	0	0	1
+validity	bbr-m60-rtfo-pav-40h-255	temperature	255.15	255.15	K
+scalar	wlf-c1-rtfo-pav-40h	pg58s28-wlf-2s2p1d	wlf_c1	20.49	1	constant
+uncertainty	wlf-c1-rtfo-pav-40h	unstated	-	-	-	-
+validity	wlf-c1-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	wlf-c1-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	wlf-c1-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	wlf-c1-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	wlf-c1-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	wlf-c1-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	wlf-c1-rtfo-pav-40h	temperature	248.15	355.15	K
+validity	wlf-c1-rtfo-pav-40h	cyclic_frequency	0.01	10	Hz
+scalar	wlf-c2-rtfo-pav-40h	pg58s28-wlf-2s2p1d	wlf_c2	172.68	K	constant
+uncertainty	wlf-c2-rtfo-pav-40h	unstated	-	-	-	-
+validity	wlf-c2-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	wlf-c2-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	wlf-c2-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	wlf-c2-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	wlf-c2-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	wlf-c2-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	wlf-c2-rtfo-pav-40h	temperature	248.15	355.15	K
+validity	wlf-c2-rtfo-pav-40h	cyclic_frequency	0.01	10	Hz
+scalar	wlf-reference-temperature-rtfo-pav-40h	pg58s28-wlf-2s2p1d	wlf_reference_temperature	295.15	K	constant
+uncertainty	wlf-reference-temperature-rtfo-pav-40h	unstated	-	-	-	-
+validity	wlf-reference-temperature-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	wlf-reference-temperature-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	wlf-reference-temperature-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	wlf-reference-temperature-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	wlf-reference-temperature-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	wlf-reference-temperature-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	wlf-reference-temperature-rtfo-pav-40h	temperature	248.15	355.15	K
+validity	wlf-reference-temperature-rtfo-pav-40h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-g0-rtfo-pav-40h	pg58s28-wlf-2s2p1d	model_2s2p1d_g0	950	MPa	constant
+uncertainty	model-2s2p1d-g0-rtfo-pav-40h	unstated	-	-	-	-
+validity	model-2s2p1d-g0-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-g0-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-g0-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	model-2s2p1d-g0-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	model-2s2p1d-g0-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-g0-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-g0-rtfo-pav-40h	temperature	248.15	355.15	K
+validity	model-2s2p1d-g0-rtfo-pav-40h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-k-rtfo-pav-40h	pg58s28-wlf-2s2p1d	model_2s2p1d_k	0.25	1	constant
+uncertainty	model-2s2p1d-k-rtfo-pav-40h	unstated	-	-	-	-
+validity	model-2s2p1d-k-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-k-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-k-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	model-2s2p1d-k-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	model-2s2p1d-k-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-k-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-k-rtfo-pav-40h	temperature	248.15	355.15	K
+validity	model-2s2p1d-k-rtfo-pav-40h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-h-rtfo-pav-40h	pg58s28-wlf-2s2p1d	model_2s2p1d_h	0.58	1	constant
+uncertainty	model-2s2p1d-h-rtfo-pav-40h	unstated	-	-	-	-
+validity	model-2s2p1d-h-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-h-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-h-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	model-2s2p1d-h-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	model-2s2p1d-h-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-h-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-h-rtfo-pav-40h	temperature	248.15	355.15	K
+validity	model-2s2p1d-h-rtfo-pav-40h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-delta-rtfo-pav-40h	pg58s28-wlf-2s2p1d	model_2s2p1d_delta	6	1	constant
+uncertainty	model-2s2p1d-delta-rtfo-pav-40h	unstated	-	-	-	-
+validity	model-2s2p1d-delta-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-delta-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-delta-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	model-2s2p1d-delta-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	model-2s2p1d-delta-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-delta-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-delta-rtfo-pav-40h	temperature	248.15	355.15	K
+validity	model-2s2p1d-delta-rtfo-pav-40h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-tau-ref-rtfo-pav-40h	pg58s28-wlf-2s2p1d	model_2s2p1d_tau_ref	2.400000e-05	s	constant
+uncertainty	model-2s2p1d-tau-ref-rtfo-pav-40h	unstated	-	-	-	-
+validity	model-2s2p1d-tau-ref-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-tau-ref-rtfo-pav-40h	temperature	248.15	355.15	K
+validity	model-2s2p1d-tau-ref-rtfo-pav-40h	cyclic_frequency	0.01	10	Hz
+scalar	model-2s2p1d-beta-rtfo-pav-40h	pg58s28-wlf-2s2p1d	model_2s2p1d_beta	1100	1	constant
+uncertainty	model-2s2p1d-beta-rtfo-pav-40h	unstated	-	-	-	-
+validity	model-2s2p1d-beta-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	model-2s2p1d-beta-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	model-2s2p1d-beta-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	model-2s2p1d-beta-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	model-2s2p1d-beta-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	model-2s2p1d-beta-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	model-2s2p1d-beta-rtfo-pav-40h	temperature	248.15	355.15	K
+validity	model-2s2p1d-beta-rtfo-pav-40h	cyclic_frequency	0.01	10	Hz
+scalar	prony-branch-count-rtfo-pav-40h	pg58s28-prony-fit	prony_branch_count	12	1	constant
+uncertainty	prony-branch-count-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-branch-count-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-branch-count-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-branch-count-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-branch-count-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-branch-count-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-branch-count-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-branch-count-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-branch-count-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-equilibrium-modulus-rtfo-pav-40h	pg58s28-prony-fit	prony_equilibrium_modulus	7.808000e-11	MPa	constant
+uncertainty	prony-equilibrium-modulus-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-equilibrium-modulus-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-equilibrium-modulus-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-equilibrium-modulus-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-equilibrium-modulus-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-equilibrium-modulus-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-equilibrium-modulus-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-equilibrium-modulus-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-equilibrium-modulus-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-1-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_1	9.64208098e+01	MPa	constant
+uncertainty	prony-modulus-1-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-1-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-1-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-1-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-1-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-1-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-1-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-1-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-1-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-1-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_1	1.00000000e-05	s	constant
+uncertainty	prony-relaxation-time-1-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-1-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-1-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-1-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-1-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-1-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-1-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-1-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-1-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-2-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_2	5.04225691e+01	MPa	constant
+uncertainty	prony-modulus-2-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-2-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-2-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-2-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-2-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-2-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-2-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-2-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-2-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-2-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_2	1.00000000e-04	s	constant
+uncertainty	prony-relaxation-time-2-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-2-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-2-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-2-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-2-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-2-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-2-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-2-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-2-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-3-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_3	2.88331433e+01	MPa	constant
+uncertainty	prony-modulus-3-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-3-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-3-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-3-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-3-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-3-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-3-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-3-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-3-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-3-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_3	1.00000000e-03	s	constant
+uncertainty	prony-relaxation-time-3-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-3-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-3-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-3-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-3-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-3-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-3-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-3-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-3-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-4-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_4	1.28287484e+01	MPa	constant
+uncertainty	prony-modulus-4-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-4-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-4-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-4-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-4-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-4-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-4-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-4-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-4-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-4-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_4	1.00000000e-02	s	constant
+uncertainty	prony-relaxation-time-4-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-4-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-4-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-4-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-4-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-4-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-4-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-4-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-4-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-5-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_5	4.52165112e+00	MPa	constant
+uncertainty	prony-modulus-5-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-5-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-5-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-5-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-5-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-5-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-5-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-5-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-5-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-5-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_5	1.00000000e-01	s	constant
+uncertainty	prony-relaxation-time-5-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-5-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-5-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-5-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-5-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-5-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-5-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-5-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-5-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-6-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_6	1.29608751e+00	MPa	constant
+uncertainty	prony-modulus-6-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-6-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-6-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-6-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-6-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-6-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-6-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-6-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-6-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-6-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_6	1.00000000e+00	s	constant
+uncertainty	prony-relaxation-time-6-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-6-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-6-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-6-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-6-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-6-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-6-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-6-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-6-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-7-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_7	3.21412696e-01	MPa	constant
+uncertainty	prony-modulus-7-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-7-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-7-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-7-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-7-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-7-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-7-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-7-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-7-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-7-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_7	1.00000000e+01	s	constant
+uncertainty	prony-relaxation-time-7-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-7-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-7-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-7-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-7-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-7-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-7-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-7-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-7-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-8-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_8	6.27017761e-02	MPa	constant
+uncertainty	prony-modulus-8-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-8-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-8-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-8-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-8-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-8-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-8-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-8-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-8-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-8-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_8	1.00000000e+02	s	constant
+uncertainty	prony-relaxation-time-8-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-8-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-8-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-8-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-8-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-8-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-8-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-8-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-8-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-9-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_9	6.97683293e-03	MPa	constant
+uncertainty	prony-modulus-9-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-9-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-9-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-9-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-9-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-9-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-9-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-9-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-9-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-9-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_9	1.00000000e+03	s	constant
+uncertainty	prony-relaxation-time-9-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-9-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-9-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-9-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-9-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-9-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-9-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-9-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-9-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-10-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_10	3.97779627e-04	MPa	constant
+uncertainty	prony-modulus-10-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-10-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-10-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-10-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-10-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-10-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-10-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-10-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-10-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-10-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_10	1.00000000e+04	s	constant
+uncertainty	prony-relaxation-time-10-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-10-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-10-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-10-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-10-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-10-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-10-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-10-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-10-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-11-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_11	1.63461654e-05	MPa	constant
+uncertainty	prony-modulus-11-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-11-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-11-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-11-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-11-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-11-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-11-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-11-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-11-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-11-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_11	1.00000000e+05	s	constant
+uncertainty	prony-relaxation-time-11-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-11-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-11-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-11-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-11-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-11-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-11-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-11-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-11-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-modulus-12-rtfo-pav-40h	pg58s28-prony-fit	prony_modulus_12	8.69411765e-07	MPa	constant
+uncertainty	prony-modulus-12-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-modulus-12-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-modulus-12-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-modulus-12-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-modulus-12-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-modulus-12-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-modulus-12-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-modulus-12-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-modulus-12-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+scalar	prony-relaxation-time-12-rtfo-pav-40h	pg58s28-prony-fit	prony_relaxation_time_12	1.00000000e+06	s	constant
+uncertainty	prony-relaxation-time-12-rtfo-pav-40h	unstated	-	-	-	-
+validity	prony-relaxation-time-12-rtfo-pav-40h	binder_grade_pg58s28	1	1	1
+validity	prony-relaxation-time-12-rtfo-pav-40h	pure_binder_no_aggregate	1	1	1
+validity	prony-relaxation-time-12-rtfo-pav-40h	rtfo_aged	1	1	1
+validity	prony-relaxation-time-12-rtfo-pav-40h	pav_aging_hours	40	40	1
+validity	prony-relaxation-time-12-rtfo-pav-40h	moisture_conditioned	0	0	1
+validity	prony-relaxation-time-12-rtfo-pav-40h	source_fitted_spectrum_reference	1	1	1
+validity	prony-relaxation-time-12-rtfo-pav-40h	temperature	295.15	295.15	K
+validity	prony-relaxation-time-12-rtfo-pav-40h	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+curve	complex-shear-modulus-reference-rtfo-pav-40h-fit	pg58s28-wlf-2s2p1d	complex_shear_modulus_reference	angular_frequency	rad/s	MPa	3.269855e-06:7.807987e-05,2.348565e-05:5.272319e-04,1.686851e-04:3.312263e-03,1.211576e-03:1.821175e-02,8.702117e-03:8.292275e-02,6.250274e-02:3.136431e-01,4.489243e-01:1.033778e+00,3.224388e+00:3.075181e+00,2.315908e+01:8.281376e+00,1.663395e+02:1.987256e+01,1.194729e+03:4.201645e+01,8.581114e+03:7.893672e+01,6.163363e+04:1.346206e+02	tabulated
+uncertainty	complex-shear-modulus-reference-rtfo-pav-40h-fit	unstated	-	-	-	-
+validity	complex-shear-modulus-reference-rtfo-pav-40h-fit	binder_grade_pg58s28	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-fit	pure_binder_no_aggregate	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-fit	rtfo_aged	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-fit	pav_aging_hours	40	40	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-fit	moisture_conditioned	0	0	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-fit	source_fitted_spectrum_reference	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-fit	validation_split_held_out	0	0	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-fit	temperature	295.15	295.15	K
+validity	complex-shear-modulus-reference-rtfo-pav-40h-fit	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+curve	phase-angle-reference-rtfo-pav-40h-fit	pg58s28-wlf-2s2p1d	phase_angle_reference	angular_frequency	rad/s	1	3.269855e-06:87.8948,2.348565e-05:85.4487,1.686851e-04:80.7913,1.211576e-03:73.4821,8.702117e-03:64.9480,6.250274e-02:57.6126,4.489243e-01:52.1400,3.224388e+00:47.5051,2.315908e+01:42.5910,1.663395e+02:37.0705,1.194729e+03:31.4925,8.581114e+03:26.5991,6.163363e+04:22.6031	tabulated
+uncertainty	phase-angle-reference-rtfo-pav-40h-fit	unstated	-	-	-	-
+validity	phase-angle-reference-rtfo-pav-40h-fit	binder_grade_pg58s28	1	1	1
+validity	phase-angle-reference-rtfo-pav-40h-fit	pure_binder_no_aggregate	1	1	1
+validity	phase-angle-reference-rtfo-pav-40h-fit	rtfo_aged	1	1	1
+validity	phase-angle-reference-rtfo-pav-40h-fit	pav_aging_hours	40	40	1
+validity	phase-angle-reference-rtfo-pav-40h-fit	moisture_conditioned	0	0	1
+validity	phase-angle-reference-rtfo-pav-40h-fit	source_fitted_spectrum_reference	1	1	1
+validity	phase-angle-reference-rtfo-pav-40h-fit	validation_split_held_out	0	0	1
+validity	phase-angle-reference-rtfo-pav-40h-fit	temperature	295.15	295.15	K
+validity	phase-angle-reference-rtfo-pav-40h-fit	angular_frequency	3.269855e-06	6.163363e+04	rad/s
+curve	complex-shear-modulus-reference-rtfo-pav-40h-heldout	pg58s28-wlf-2s2p1d	complex_shear_modulus_reference	angular_frequency	rad/s	MPa	8.763257e-06:2.041321e-04,6.294187e-05:1.337962e-03,4.520784e-04:7.931173e-03,3.247042e-03:3.984818e-02,2.332180e-02:1.646071e-01,1.675082e-01:5.775921e-01,1.203123e+00:1.804421e+00,8.641404e+00:5.113729e+00,6.206666e+01:1.302898e+01,4.457922e+02:2.935566e+01,3.201892e+03:5.837478e+01,2.299751e+04:1.041974e+02	tabulated
+uncertainty	complex-shear-modulus-reference-rtfo-pav-40h-heldout	unstated	-	-	-	-
+validity	complex-shear-modulus-reference-rtfo-pav-40h-heldout	binder_grade_pg58s28	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-heldout	pure_binder_no_aggregate	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-heldout	rtfo_aged	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-heldout	pav_aging_hours	40	40	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-heldout	moisture_conditioned	0	0	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-heldout	source_fitted_spectrum_reference	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-heldout	validation_split_held_out	1	1	1
+validity	complex-shear-modulus-reference-rtfo-pav-40h-heldout	temperature	295.15	295.15	K
+validity	complex-shear-modulus-reference-rtfo-pav-40h-heldout	angular_frequency	8.763257e-06	2.299751e+04	rad/s
+curve	phase-angle-reference-rtfo-pav-40h-heldout	pg58s28-wlf-2s2p1d	phase_angle_reference	angular_frequency	rad/s	1	8.763257e-06:86.8871,6.294187e-05:83.4525,4.520784e-04:77.4329,3.247042e-03:69.2024,2.332180e-02:61.0308,1.675082e-01:54.6887,1.203123e+00:49.8000,8.641404e+00:45.1269,6.206666e+01:39.8880,4.457922e+02:34.2354,3.201892e+03:28.9310,2.299751e+04:24.5002	tabulated
+uncertainty	phase-angle-reference-rtfo-pav-40h-heldout	unstated	-	-	-	-
+validity	phase-angle-reference-rtfo-pav-40h-heldout	binder_grade_pg58s28	1	1	1
+validity	phase-angle-reference-rtfo-pav-40h-heldout	pure_binder_no_aggregate	1	1	1
+validity	phase-angle-reference-rtfo-pav-40h-heldout	rtfo_aged	1	1	1
+validity	phase-angle-reference-rtfo-pav-40h-heldout	pav_aging_hours	40	40	1
+validity	phase-angle-reference-rtfo-pav-40h-heldout	moisture_conditioned	0	0	1
+validity	phase-angle-reference-rtfo-pav-40h-heldout	source_fitted_spectrum_reference	1	1	1
+validity	phase-angle-reference-rtfo-pav-40h-heldout	validation_split_held_out	1	1	1
+validity	phase-angle-reference-rtfo-pav-40h-heldout	temperature	295.15	295.15	K
+validity	phase-angle-reference-rtfo-pav-40h-heldout	angular_frequency	8.763257e-06	2.299751e+04	rad/s

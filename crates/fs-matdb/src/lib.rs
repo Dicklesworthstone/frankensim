@@ -32,6 +32,8 @@ use fs_qty::{Dims, QuantitySpec};
 
 pub mod airfoil;
 mod cards;
+#[cfg(feature = "source-compiler")]
+pub mod compiler;
 mod contact_pack;
 mod grades;
 mod hardness;
@@ -87,9 +89,9 @@ pub use pack::{
     JointUsageReceipt, MATDB_HARDNESS_PACK_SCHEMA_VERSION, MATDB_PACK_SCHEMA_VERSION,
     MATDB_PACK_TARGET_BASIS, MATDB_STRAIN_PACK_SCHEMA_VERSION, MATDB_STRESS_PACK_SCHEMA_VERSION,
     MATDB_SURFACE_PACK_SCHEMA_VERSION, MATDB_TENSOR_PACK_SCHEMA_VERSION,
-    MATDB_TYPED_AXIS_PACK_SCHEMA_VERSION, MATDB_TYPED_PACK_SCHEMA_VERSION, NormalizationReceipt,
-    NormalizationTarget, NormalizedPack, PackError, StatisticComponent, StatisticMember,
-    ValidityBoundSide,
+    MATDB_TYPED_AXIS_PACK_SCHEMA_VERSION, MATDB_TYPED_PACK_SCHEMA_VERSION,
+    MATDB_VARIATION_PACK_SCHEMA_VERSION, NormalizationReceipt, NormalizationTarget, NormalizedPack,
+    PackError, ProductField, StatisticComponent, StatisticMember, ValidityBoundSide,
 };
 pub use pcb::{
     CopperCoverage, PCB_HOMOGENIZATION_IDENTITY_DOMAIN, PCB_HOMOGENIZATION_SCHEMA_VERSION,
@@ -772,7 +774,7 @@ impl Provenance {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ObservationId(pub ContentHash);
 
-/// Identifier of an inserted [`PropertyClaim`] (its content hash).
+/// Content identity of the inserted claim, including any product variation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ClaimId(pub ContentHash);
 
@@ -1057,6 +1059,59 @@ fn validate_confidence(confidence: f64) -> Result<(), MatDbError> {
     }
 }
 
+/// Observed scatter in the supplied product, in the property's SI units.
+/// A sample standard deviation is neither a guarantee nor a confidence level.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ProductDeviation {
+    /// Sample standard deviation.
+    pub standard_deviation: f64,
+    /// Number of tested specimens.
+    pub specimens: u32,
+    /// True for observations from several batches, false for one batch.
+    pub multiple_batches: bool,
+}
+
+/// Optional statements about delivered pieces. Each absent field means
+/// unstated, including on every legacy claim. No automatic combination with
+/// the source's [`UncertaintyModel`] or conversion of scatter into bounds.
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct ProductVariation {
+    /// Symmetric absolute tolerance around the published value, in SI.
+    pub tolerance: Option<f64>,
+    /// Measured scatter, with its sampling scope.
+    pub deviation: Option<ProductDeviation>,
+    /// Guaranteed lower limit on every delivered piece, in SI.
+    pub minimum: Option<f64>,
+    /// Guaranteed upper limit on every delivered piece, in SI.
+    pub maximum: Option<f64>,
+}
+
+impl ProductVariation {
+    fn validate(self) -> Result<(), MatDbError> {
+        let invalid = |reason| MatDbError::InvalidUncertainty { reason };
+        let bad_width = |v: f64| !v.is_finite() || v.is_sign_negative();
+        if self.tolerance.is_some_and(bad_width) {
+            return Err(invalid("product tolerance must be finite and nonnegative"));
+        }
+        if let Some(sd) = self.deviation
+            && (sd.specimens < 2 || bad_width(sd.standard_deviation))
+        {
+            return Err(invalid(
+                "product deviation needs at least two specimens and finite nonnegative scatter",
+            ));
+        }
+        if [self.minimum, self.maximum]
+            .into_iter()
+            .flatten()
+            .any(|v| !v.is_finite() || v.to_bits() == (-0.0_f64).to_bits())
+            || matches!((self.minimum, self.maximum), (Some(lo), Some(hi)) if lo > hi)
+        {
+            return Err(invalid("invalid product delivery limits"));
+        }
+        Ok(())
+    }
+}
+
 /// How a consumer may evaluate the claim BETWEEN its knots or ACROSS its
 /// validity box. Extrapolation is never implicit: the PR-4 query path
 /// turns an out-of-domain evaluation into a typed refusal or an
@@ -1268,6 +1323,9 @@ pub(crate) fn dims_bytes(dims: Dims) -> Vec<u8> {
 pub struct ClaimSet {
     observations: BTreeMap<ObservationId, ObservationDataset>,
     claims: BTreeMap<ClaimId, PropertyClaim>,
+    // Sparse, keyed by the full identity so two products with the same
+    // nominal number and different tolerances can never overwrite one another.
+    variation: BTreeMap<ClaimId, ProductVariation>,
     /// By published spelling.
     key_specs: BTreeMap<String, QuantitySpec>,
     /// By [`canonical_property_name`], so no spelling hides a claim.
@@ -1281,7 +1339,8 @@ impl ClaimSet {
     /// this is a reproducible payload charge, not an RSS or allocation bound.
     #[must_use]
     pub fn estimated_retained_payload_bytes(&self) -> usize {
-        let mut bytes = core::mem::size_of::<Self>();
+        let mut bytes = core::mem::size_of::<Self>()
+            + self.variation.len() * core::mem::size_of::<(ClaimId, ProductVariation)>();
         for (id, observation) in &self.observations {
             bytes += core::mem::size_of_val(id)
                 + core::mem::size_of_val(observation)
@@ -1361,9 +1420,22 @@ impl ClaimSet {
     /// invalid uncertainty, NaN validity axes, dangling observation
     /// references.
     pub fn insert_claim(&mut self, claim: PropertyClaim) -> Result<ClaimId, MatDbError> {
+        self.insert_product_claim(claim, ProductVariation::default())
+    }
+
+    /// Insert a nominal claim and its independently stated delivery data.
+    ///
+    /// # Errors
+    /// Refuses invalid variation and all ordinary claim admission errors.
+    pub fn insert_product_claim(
+        &mut self,
+        claim: PropertyClaim,
+        variation: ProductVariation,
+    ) -> Result<ClaimId, MatDbError> {
         claim.provenance.validate()?;
         claim.value.validate()?;
         claim.uncertainty.validate()?;
+        variation.validate()?;
         for (axis, &(lo, hi)) in claim.validity.bounds() {
             if lo.is_nan() || hi.is_nan() {
                 return Err(MatDbError::UnusableValidity { axis: axis.clone() });
@@ -1473,12 +1545,15 @@ impl ClaimSet {
                 });
             }
         }
-        let id = ClaimId(claim.content_hash());
+        let id = variation.claim_id(claim.content_hash());
         self.key_specs
             .insert(claim.key.name().to_string(), claim.key.quantity());
         let name = canonical_property_name(claim.key.name()).into_owned();
         if let std::collections::btree_map::Entry::Vacant(slot) = self.claims.entry(id) {
             slot.insert(claim);
+            if variation != ProductVariation::default() {
+                self.variation.insert(id, variation);
+            }
             self.by_property.entry(name).or_default().push(id);
         }
         Ok(id)
@@ -1494,6 +1569,12 @@ impl ClaimSet {
     #[must_use]
     pub fn claim(&self, id: ClaimId) -> Option<&PropertyClaim> {
         self.claims.get(&id)
+    }
+
+    /// Delivery data for the selected claim. A missing statement has no width.
+    #[must_use]
+    pub fn product_variation(&self, id: ClaimId) -> ProductVariation {
+        self.variation.get(&id).copied().unwrap_or_default()
     }
 
     /// EVERY claim for a property, in insertion order, whichever accepted

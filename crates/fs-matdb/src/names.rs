@@ -10,18 +10,21 @@ use std::sync::OnceLock;
 /// definition and the other spellings that mean the same quantity.
 const TABLE: &str = include_str!("../../../data/matdb/PROPERTY_NAMES.tsv");
 
+/// The columns of every row of the list.
+pub(super) fn rows() -> impl Iterator<Item = Vec<&'static str>> {
+    TABLE
+        .lines()
+        .filter(|line| !line.starts_with('#'))
+        .skip(1)
+        .map(|line| line.split('\t').collect())
+}
+
 /// Every listed synonym, to the property it names.
 fn synonyms() -> &'static BTreeMap<&'static str, &'static str> {
     static SYNONYMS: OnceLock<BTreeMap<&'static str, &'static str>> = OnceLock::new();
     SYNONYMS.get_or_init(|| {
-        TABLE
-            .lines()
-            .filter(|line| !line.starts_with('#'))
-            .skip(1)
-            .filter_map(|line| {
-                let columns: Vec<&str> = line.split('\t').collect();
-                Some((*columns.first()?, *columns.get(3)?))
-            })
+        rows()
+            .filter_map(|columns| Some((*columns.first()?, *columns.get(3)?)))
             .flat_map(|(name, synonyms)| {
                 synonyms
                     .split(',')

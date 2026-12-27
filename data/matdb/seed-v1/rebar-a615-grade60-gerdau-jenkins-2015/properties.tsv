@@ -1,0 +1,18 @@
+frankensim.matdb-source.v1
+observation	muncie	Gerdau Muncie deformed ASTM A615 Grade 60 bars, longitudinal reinforcement, common heat for US sizes 3 and 5	Three coupons per size in ASTM A370 tension. Jenkins and Frosch section 3.3.2 and Table 3.6.	Means for this heat alone. Temperature and strain rate unreported. No inference for bent bars, corrosion, bond, residual stress, cyclic loads or thermal properties.
+observation	stiffness	Mean fitted Young modulus in axial tension	Linear regression over 6 to 60 ksi with extensometer strain. Size 3 measured 28400 ksi and size 5 measured 28300 ksi.	Converted to MPa using 0.45359237 kg per lb, 9.80665 m/s2 and 0.0254 m per inch. Conversion digits carry no extra precision.
+observation	proof	Mean tensile proof stress at 0.2 percent offset	Size 3 measured 72.9 ksi and size 5 measured 83.7 ksi.	Offset proof stress alone does not locate first plastic strain. The separate criterion at 0.35 percent total strain is outside this selection.
+curve	stiff	muncie,stiffness	modulus	bar	1	MPa	3:195811.10712598145,5:195121.6313966646	tabulated
+uncertainty	stiff	unstated	-	-	-	-
+validity	stiff	bar	3	5	1
+validity	stiff	grade	60	60	1
+validity	stiff	heat	1	1	1
+validity	stiff	rate	0	0	1
+validity	stiff	temperature	0	0	1
+curve	offset	muncie,proof	yield02	bar	1	MPa	3:502.62780667197353,5:577.0911854381917	tabulated
+uncertainty	offset	unstated	-	-	-	-
+validity	offset	bar	3	5	1
+validity	offset	grade	60	60	1
+validity	offset	heat	1	1	1
+validity	offset	rate	0	0	1
+validity	offset	temperature	0	0	1

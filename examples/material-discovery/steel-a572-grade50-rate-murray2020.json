@@ -1,0 +1,21 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "tensile-upper-yield-strength-mean", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-strength-mean", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-upper-yield-strength-reported-standard-deviation", "unit": "Pa", "kind": "dimensional"},
+    {"name": "source-test-count", "unit": "1", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "source-target-strain-rate", "value": "0.00002s^-1", "kind": "dimensional"},
+      {"name": "source-murray2020-a572-cohort", "value": "1", "kind": "dimensional"},
+      {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"},
+      {"name": "source-room-temperature", "value": "1", "kind": "dimensional"}
+    ]
+  }
+}

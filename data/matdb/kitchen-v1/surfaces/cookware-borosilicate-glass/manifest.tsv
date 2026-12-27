@@ -1,0 +1,6 @@
+frankensim.matdb-manifest.v1
+pack_id	kitchen-surface-cookware-borosilicate-glass
+redistribution	permitted	Published emissivity, wetting, and thermal-shock ceiling parameters for borosilicate glass bakeware; attribution retained
+citation	Borosilicate 3.3 low-expansion oven and bakeware glass IR emissivity (~0.92), air-equilibrated wetting, smooth roughness, and 300 C safe thermal-shock envelope [provenance:measured/empirical]: Incropera & DeWitt Table A.11 (smooth borosilicate glass eps ~ 0.90-0.95); Lienhard & Lienhard A Heat Transfer Textbook
+license	CC-BY-4.0-Literature-Derived-Parameters
+source	primary	constitutive.tsv	constitutive-v1

@@ -17,6 +17,9 @@
 /// Original-source tensile onset and elastic-to-crack-band handoff.
 pub mod initiation;
 
+/// Empirical bending failures at fixed test conditions, separate from crack initiation.
+pub mod flexure;
+
 /// Original density and fracture coefficients for reference-mass dynamics.
 pub mod dynamics;
 

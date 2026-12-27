@@ -1,0 +1,23 @@
+frankensim.matdb-manifest.v3
+pack_id	bronze-c93200-cusn7zn4pb7-dki-reference
+redistribution	permitted	Selected attributed numerical facts and original SI-conversion notes only; no source document, prose, figure or table layout is redistributed
+citation	Deutsches Kupferinstitut, Werkstoff-Datenblatt CuSn7Zn4Pb7-C, CC493K (DIN EN 1982; USA ASTM UNS C93200, p. 6), Stand 2005, sections 2, 3.1-3.9, 4.1.1-4.1.2, pp. 2-6; https://kupfer.de/wp-content/uploads/2019/11/CuSn7Zn4Pb7-C.pdf
+license	Published-Scientific-Facts-Attribution-Retained
+source	primary	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	melting_point_solidus	melting-point-solidus	absolute-temperature
+property	melting_point_liquidus	melting-point-liquidus	absolute-temperature
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	mean_linear_thermal_expansion	mean-linear-thermal-expansion-coefficient	dimensional
+property	young_modulus	young-modulus	dimensional
+property	electrical_resistivity	electrical-resistivity	dimensional
+property	tensile_strength_min	tensile-strength-min	dimensional
+property	yield_strength_0p2_min	yield-strength-0p2-min	dimensional
+property	elongation_min	elongation-min	dimensional
+property	shear_strength_min	shear-strength-min	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	cast_process	cast-process	dimensional
+axis	source_reference_temperature	source-reference-temperature	absolute-temperature
+axis	source_range_end_temperature	source-range-end-temperature	absolute-temperature
+axis	engineering_reference_model	engineering-reference-model	dimensional

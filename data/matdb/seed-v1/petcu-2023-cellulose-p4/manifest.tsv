@@ -1,0 +1,14 @@
+frankensim.matdb-manifest.v3
+pack_id	petcu-2023-cellulose-p4
+redistribution	permitted	Selected Table 5 pairs, SI conversions and new descriptions under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. No graphs, full tables or article text included.
+citation	Cristian Petcu, Andreea Hegyi, Vlad Stoian, Claudiu Sorin Dragomir, Adrian Alexandru Ciobanu, Adrian-Victor Lăzărescu and Carmen Florean (2023), Materials 16(15), 5458, section 2.2 and Tables 1, 3, 4 and 5. https://doi.org/10.3390/ma16155458
+license	CC-BY-4.0
+source	cellulose	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	product	source-petcu-p4	dimensional
+axis	minimum	source-fit-minimum	dimensional
+axis	density	bulk-density	dimensional
+axis	temperature	test-temperature	absolute-temperature
+axis	protocol	source-moisture-protocol	dimensional
+axis	thickness	test-thickness	dimensional
+axis	moisture_known	source-moisture-content-known	dimensional

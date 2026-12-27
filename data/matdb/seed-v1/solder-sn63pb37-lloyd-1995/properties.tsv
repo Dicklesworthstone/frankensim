@@ -1,0 +1,53 @@
+frankensim.matdb-source.v1
+observation	method	63Sn/37Pb, mirror image method	Paired thermal properties inferred from temperature histories with specimens on both sides of a plane heater.	The paper identifies the alloy and test method. Lot, pressure, aging and cooling history are unspecified. The 33.8 degC DSC comparison is a different method and is excluded.
+observation	solid	Solid specimen, 33.8 degC	Table 1, mirror image measurement only	Conductivity divided by volume heat capacity gives about 2.96e-5 m2/s, as reported. Use the measured point. Equation 11 as printed disagrees with this conductivity.
+observation	melt	Molten alloy in a crucible at 194.7 and 203.4 degC	Table 2, two independent temperatures	The authors give no melt fit. Keep the two temperatures distinct. Do not infer a transition path, fluid motion or a common specimen across tests.
+observation	units	Volume heat capacity in J/(m3 K)	Multiply the reported capacity by one million and add 273.15 to the Celsius temperatures.	No conversion to mass specific heat without an independently justified density. Method comparisons and rounded digits do not supply pointwise uncertainty.
+scalar	k-306-95	method,solid,units	k	54.7	W/m/K	constant
+uncertainty	k-306-95	unstated	-	-	-	-
+validity	k-306-95	temperature	306.95	306.95	K
+validity	k-306-95	molten	0	0	1
+validity	k-306-95	alloy	1	1	1
+validity	k-306-95	method	1	1	1
+validity	k-306-95	aging	0	0	1
+validity	k-306-95	pressure	0	0	1
+scalar	capacity-306-95	method,solid,units	capacity	1850000	J/m3/K	constant
+uncertainty	capacity-306-95	unstated	-	-	-	-
+validity	capacity-306-95	temperature	306.95	306.95	K
+validity	capacity-306-95	molten	0	0	1
+validity	capacity-306-95	alloy	1	1	1
+validity	capacity-306-95	method	1	1	1
+validity	capacity-306-95	aging	0	0	1
+validity	capacity-306-95	pressure	0	0	1
+scalar	k-467-85	method,melt,units	k	26.4	W/m/K	constant
+uncertainty	k-467-85	unstated	-	-	-	-
+validity	k-467-85	temperature	467.85	467.85	K
+validity	k-467-85	molten	1	1	1
+validity	k-467-85	alloy	1	1	1
+validity	k-467-85	method	1	1	1
+validity	k-467-85	aging	0	0	1
+validity	k-467-85	pressure	0	0	1
+scalar	capacity-467-85	method,melt,units	capacity	2300000	J/m3/K	constant
+uncertainty	capacity-467-85	unstated	-	-	-	-
+validity	capacity-467-85	temperature	467.85	467.85	K
+validity	capacity-467-85	molten	1	1	1
+validity	capacity-467-85	alloy	1	1	1
+validity	capacity-467-85	method	1	1	1
+validity	capacity-467-85	aging	0	0	1
+validity	capacity-467-85	pressure	0	0	1
+scalar	k-476-55	method,melt,units	k	25.8	W/m/K	constant
+uncertainty	k-476-55	unstated	-	-	-	-
+validity	k-476-55	temperature	476.55	476.55	K
+validity	k-476-55	molten	1	1	1
+validity	k-476-55	alloy	1	1	1
+validity	k-476-55	method	1	1	1
+validity	k-476-55	aging	0	0	1
+validity	k-476-55	pressure	0	0	1
+scalar	capacity-476-55	method,melt,units	capacity	2320000	J/m3/K	constant
+uncertainty	capacity-476-55	unstated	-	-	-	-
+validity	capacity-476-55	temperature	476.55	476.55	K
+validity	capacity-476-55	molten	1	1	1
+validity	capacity-476-55	alloy	1	1	1
+validity	capacity-476-55	method	1	1	1
+validity	capacity-476-55	aging	0	0	1
+validity	capacity-476-55	pressure	0	0	1

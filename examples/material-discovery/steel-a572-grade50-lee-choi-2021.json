@@ -1,0 +1,24 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "young-modulus", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-proof-stress-0p2-percent-offset", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-stress-at-1-percent-strain", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-stress-at-2-percent-strain", "unit": "Pa", "kind": "dimensional"},
+    {"name": "tensile-strength", "unit": "Pa", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "value": "298.15K", "kind": "absolute-temperature"},
+      {"name": "source-astm-a572-grade", "value": "50", "kind": "dimensional"},
+      {"name": "plate-thickness", "value": "0.006m", "kind": "dimensional"},
+      {"name": "gauge-length", "value": "0.05m", "kind": "dimensional"},
+      {"name": "source-lee-choi-steady-tension", "value": "1", "kind": "dimensional"},
+      {"name": "source-test-rate-known", "value": "0", "kind": "dimensional"}
+    ]
+  }
+}

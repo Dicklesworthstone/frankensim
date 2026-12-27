@@ -1,0 +1,22 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    { "name": "bending-stiffness-per-width", "unit": "N*m", "kind": "dimensional" }
+  ],
+  "models": [],
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      { "name": "source-b-flute-125-120-125", "kind": "dimensional", "value": "1" },
+      { "name": "conditioning-temperature", "kind": "absolute-temperature", "value": "293.15 K" },
+      { "name": "source-moisture-known", "kind": "dimensional", "value": "0" },
+      { "name": "source-adhesive-known", "kind": "dimensional", "value": "0" },
+      { "name": "source-pressure-known", "kind": "dimensional", "value": "0" },
+      { "name": "conditioning-relative-humidity", "kind": "dimensional", "value": "0.5" },
+      { "name": "test-direction", "kind": "dimensional", "value": "1" },
+      { "name": "test-speed", "kind": "dimensional", "value": "0.000625 m/s" }
+    ]
+  },
+  "selection": "single-claim-only"
+}

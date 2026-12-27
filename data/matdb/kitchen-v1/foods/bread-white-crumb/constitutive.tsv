@@ -8,8 +8,8 @@ parameter	proximate	fiber	0.027	1
 parameter	proximate	ash	0.019	1
 parameter	proximate	x_b	0.0356	1
 parameter	proximate	t_f_k	270.65	K
-parameter	proximate	porosity_gas	0.65	1
-parameter	proximate	rho_ref_20c	442.86	kg/m^3
+parameter	proximate	porosity_gas	0.80	1
+parameter	proximate	rho_ref_20c	252.88	kg/m^3
 parameter	proximate	rho_solid	1493.54	kg/m^3
 parameter	proximate	permeability_k	4e-12	m^2
 parameter	proximate	s_wr	0.05	1

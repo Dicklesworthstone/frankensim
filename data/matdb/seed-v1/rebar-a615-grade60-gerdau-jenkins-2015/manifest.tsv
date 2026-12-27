@@ -1,0 +1,13 @@
+frankensim.matdb-manifest.v3
+pack_id	rebar-a615-grade60-gerdau-jenkins-2015
+redistribution	permitted	Selected attributed numerical facts converted to SI, with original notes. No licence to the report, figures, prose or table layout is asserted.
+citation	Ryan W. Jenkins and Robert J. Frosch, Improving the Design of Slender Concrete Columns, Purdue University, August 2015, section 3.3.2, Table 3.6, p. 27. https://engineering.purdue.edu/~frosch/SlenderColumns/Slender%20Column%20Report.pdf#page=41
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	jenkins	properties.tsv	material-tsv-v1
+property	modulus	young-modulus	dimensional
+property	yield02	tensile-proof-stress-0p2-percent-offset	dimensional
+axis	bar	source-us-bar-number	dimensional
+axis	grade	source-astm-a615-grade	dimensional
+axis	heat	source-gerdau-muncie-jenkins-heat	dimensional
+axis	rate	source-test-rate-known	dimensional
+axis	temperature	source-test-temperature-known	dimensional

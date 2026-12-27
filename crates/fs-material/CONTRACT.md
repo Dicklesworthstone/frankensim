@@ -17,6 +17,79 @@
 
 ## New sections (newest first)
 
+## Continuing an isobaric liquid across phase charts
+
+`FreezingWater` and `IsobaricWater` both use the original IF97 Region 1
+liquid. Their `state_from_liquid` functions require a single-phase source
+at exactly the receiving pressure, inside its liquid temperature interval.
+`liquid_source` excludes all plateau states, including endpoints. This
+keeps small ice or vapor fractions from disappearing through rounding.
+Successful transfers retain the source enthalpy, internal energy, volume
+and raw entropy. Sum the thermal entropy changes within each leg. The
+pressure-local corrections to the integral of dh/T have different origins.
+
+The optional steam excursion in `water_freeze_thaw` uses the same 50 g
+sample after it has thawed. It permits expansion against 101325 Pa and
+checks the returned enthalpy after equal heating and cooling. There is no
+pressure jump, coexistence of all three phases, wet air or interface model.
+
+## Observed four-point bending failures
+
+`brittle::source::flexure::FlexuralFailureSample` selects an observation-backed
+series of ordered failure stresses for one beam geometry, orientation, finish,
+thermal treatment and crosshead speed. Every rank must resolve to the same
+claim. It rejects incomplete ranks, censoring, mixed conditions, extra
+coordinates and unstated reading ranges. Equal readings count separately.
+At applied stress s, the lower count includes samples whose upper reading
+bound is at most s. The upper count uses their lower reading bounds. These
+are empirical counts. The reading range provides no population confidence,
+fatigue law, tensile onset, fracture energy or fragmentation prediction.
+
+## Tensile relaxation from a fitted spectrum
+
+`visco::source::ResolvedPronyReference::tensile_hold` replays a constant-speed
+pull followed by a fixed-strain hold. Every coefficient must cover the same
+typed protocol. The Prony state uses negative stress and strain in tension.
+The example prints tensile stress as a positive magnitude, and work and
+heat per original volume. It needs no assumed cross section.
+
+For the `leather-permair-s5-milasiene2003` pack, compile its manifest with
+`xtask matdb-pack` and pass the resulting file as `$PACK`. This reads the
+stress 100 seconds after a six-second pull.
+
+```sh
+cargo run -p fs-material --example material_viscoelastic_reference -- \
+  "$PACK" --tensile-hold --time-domain-reference \
+  --axis T 293.15 --axis relative-humidity 0.65 --axis source-original-length 0.05 \
+  --axis test-speed 0.0016666666666666668 --axis source-tensile-strain 0.2 --axis hold-time 100
+```
+
+The S5 fit describes this laminate, conditioning and loading path at 1–5000 s
+of hold. The 12 plotted means check reproduction of the published fit.
+They provide no independent validation, finished thickness, absolute preload,
+or support for a different rate, strain, conditioning or material.
+
+`visco::source::relaxation_ratio` gives the fraction of initial stress left
+at a typed `relaxation-time` after an ideal strain step. It uses the original
+Maxwell branches. Every coefficient must cover all query coordinates. For
+the `smooth-sil-950-malatsi2025` pack the following command evaluates the
+100 s point of the normalized fit.
+
+```sh
+cargo run -p fs-material --example material_viscoelastic_reference -- \
+  "$PACK" --relaxation-ratio --time-domain-reference \
+  --axis temperature-known 0 --axis preconditioned 1 \
+  --axis test-speed 0.0008333333333333334 --axis source-tensile-strain 0.5 \
+  --axis relaxation-time 100
+```
+
+The selected strain and speed identify the source experiment. The step
+kernel does not integrate a loading ramp. Malatsi and Venter's two weights
+refer to the initial modulus. Buchen et al.'s four weights for solid EPDM
+refer to the equilibrium modulus, so their Fig. 10 ordinate is 1.24 times
+the returned fraction. Both comparisons reuse the fit experiments. Neither
+validates large-strain forces, contact friction or extrapolation in time.
+
 ## Modal strain energy and structural loss
 
 `visco::ModalLossFactor` weights a measured loss tangent by the fraction
@@ -496,9 +569,13 @@ dimensionless range, such as a phase fraction over [0, 1], and every value
 axis that is not owned or a typed fixed external condition. The rule is
 `ResolvedScalarProperty::is_held_flag`, private to the crate, and the
 crate-private variants `fixed_external_support` and
-`owned_coordinate_support` take it as a switch; the public predicates and
-every other caller keep the strict rule, and so does the phase-fraction
-path. The added test in `tests/ohmic_component.rs` holds a dimensionless flag
+`owned_coordinate_support` take it as a switch. The public predicates and
+phase-fraction path keep the strict rule. Finite-band optical tables also
+admit held flags, so a source can require a particular finish and treatment
+at every spectral knot. The wavelength and calibration thickness remain
+physical quantities. Plate thickness belongs to the transmission measurement
+and the slab calculation, outside the applicability flags for bulk indices
+and attenuation. The test in `tests/ohmic_component.rs` holds a dimensionless flag
 with the unflagged card's values to the bit, and refuses an untyped flag and
 a dimensionless range.
 

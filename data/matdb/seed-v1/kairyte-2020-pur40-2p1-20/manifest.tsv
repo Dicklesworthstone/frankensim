@@ -1,0 +1,16 @@
+frankensim.matdb-manifest.v3
+pack_id	kairyte-2020-pur40-2p1-20
+redistribution	permitted	Selected Table 6 data and new summaries with SI conversions under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. No figure or article text included.
+citation	Agnė Kairytė, Arūnas Kremensas, Giedrius Balčiūnas, Sylwia Członka and Anna Strąkowska (2020), Materials 13(6), 1438, sections 2.3 and 2.4, Table 6 and discussion of aging. https://doi.org/10.3390/ma13061438
+license	CC-BY-4.0
+source	pur	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	formulation	source-pur40-water2p1-solkane20	dimensional
+axis	density_class	source-density-class	dimensional
+axis	thickness	test-thickness	dimensional
+axis	mean_temperature	mean-temperature	absolute-temperature
+axis	difference	temperature-difference	dimensional
+axis	flow	heat-flow-upward	dimensional
+axis	aging	aging-duration-at-70c	dimensional
+axis	gas_known	source-gas-fractions-known	dimensional
+axis	moisture_known	source-moisture-content-known	dimensional

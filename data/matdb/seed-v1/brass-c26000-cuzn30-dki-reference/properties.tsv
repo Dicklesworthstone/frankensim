@@ -1,0 +1,96 @@
+frankensim.matdb-source.v1
+observation	dki-cuzn30-grade	CuZn30 cartridge brass, EN CW505L (UNS C26000 class, 69-71 wt% Cu, bal. Zn)	Deutsches Kupferinstitut Werkstoff-Datenblatt CuZn30 (Stand 2005), sections 2, 3.1-3.5	Grade-level physical properties: density 8.55 g/cm3 at 20 C (8550 kg/m3), solidus 910 C (1183.15 K), liquidus 965 C (1238.15 K), thermal conductivity 50/121/147 W/(m K) at -200/20/200 C, specific heat 0.377 J/(g K) at 20 C and mean 0.398/0.405/0.412 J/(g K) over 20-300/400/500 C, instantaneous linear thermal expansion 18.6/19.2/19.7/20.4/21.2e-6/K at 50/100/150/200/250 C and interval mean 9.0/19.0/20.0e-6/K over -128..20/20..100/20..300 C. Requires engineering-reference-model=1; no statistical uncertainty, shear modulus, Poisson ratio, or damping is stated.
+observation	dki-cuzn30-annealed	Annealed (geglueht) CuZn30 CW505L strip/sheet, DIN EN 1652 R270	DKI CuZn30 sections 3.7, 3.9, and 4.1.1	Annealed Young's modulus 115/112/107/103/96/88 GPa at 20/100/200/300/400/500 C (1 kN/mm2 = 1 GPa); annealed volume electrical resistivity 0.042/0.062/0.077/0.108 Ohm*mm2/m (= x1e-6 Ohm*m) at -196/20/200/500 C; DIN EN 1652 R270 soft strip (0.2-5 mm) specification Rm 270..350 MPa and A50 >= 40%. Temper axis temper-state=1 denotes annealed/soft R270.
+observation	dki-cuzn30-cold-formed	Cold-formed (kaltumgeformt) CuZn30 CW505L strip/sheet, DIN EN 1652 R350 half-hard	DKI CuZn30 sections 3.7 and 4.1.1	Cold-formed electrical resistivity 0.077 Ohm*mm2/m (7.7e-8 Ohm*m) at 20 C; DIN EN 1652 R350 half-hard strip (0.2-5 mm) specification Rm 350..430 MPa and A50 >= 21%. Temper axis temper-state=2 denotes cold-formed / half-hard R350. Cold-formed Young's modulus is printed only as a 99..115 GPa range in sibling pack brass-cuzn30-cold-formed-dki and is not collapsed to a scalar here.
+scalar	density	dki-cuzn30-grade	density	8550	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293.15	293.15	K
+validity	density	engineering_reference_model	1	1	1
+scalar	solidus	dki-cuzn30-grade	melting_point_solidus	1183.15	K	constant
+uncertainty	solidus	unstated	-	-	-	-
+validity	solidus	engineering_reference_model	1	1	1
+scalar	liquidus	dki-cuzn30-grade	melting_point_liquidus	1238.15	K	constant
+uncertainty	liquidus	unstated	-	-	-	-
+validity	liquidus	engineering_reference_model	1	1	1
+curve	conductivity	dki-cuzn30-grade	thermal_conductivity	temperature	K	W/m/K	73.15:50,293.15:121,473.15:147	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	73.15	473.15	K
+validity	conductivity	engineering_reference_model	1	1	1
+scalar	cp-20c	dki-cuzn30-grade	specific_heat_capacity	377	J/kg/K	constant
+uncertainty	cp-20c	unstated	-	-	-	-
+validity	cp-20c	temperature	293.15	293.15	K
+validity	cp-20c	engineering_reference_model	1	1	1
+scalar	cp-mean-20-300c	dki-cuzn30-grade	mean_specific_heat_capacity	398	J/kg/K	constant
+uncertainty	cp-mean-20-300c	unstated	-	-	-	-
+validity	cp-mean-20-300c	source_reference_temperature	293.15	293.15	K
+validity	cp-mean-20-300c	source_range_end_temperature	573.15	573.15	K
+validity	cp-mean-20-300c	engineering_reference_model	1	1	1
+scalar	cp-mean-20-400c	dki-cuzn30-grade	mean_specific_heat_capacity	405	J/kg/K	constant
+uncertainty	cp-mean-20-400c	unstated	-	-	-	-
+validity	cp-mean-20-400c	source_reference_temperature	293.15	293.15	K
+validity	cp-mean-20-400c	source_range_end_temperature	673.15	673.15	K
+validity	cp-mean-20-400c	engineering_reference_model	1	1	1
+scalar	cp-mean-20-500c	dki-cuzn30-grade	mean_specific_heat_capacity	412	J/kg/K	constant
+uncertainty	cp-mean-20-500c	unstated	-	-	-	-
+validity	cp-mean-20-500c	source_reference_temperature	293.15	293.15	K
+validity	cp-mean-20-500c	source_range_end_temperature	773.15	773.15	K
+validity	cp-mean-20-500c	engineering_reference_model	1	1	1
+curve	cte-inst	dki-cuzn30-grade	linear_thermal_expansion_coefficient	temperature	K	K^-1	323.15:1.86e-5,373.15:1.92e-5,423.15:1.97e-5,473.15:2.04e-5,523.15:2.12e-5	linear
+uncertainty	cte-inst	unstated	-	-	-	-
+validity	cte-inst	temperature	323.15	523.15	K
+validity	cte-inst	engineering_reference_model	1	1	1
+scalar	cte-mean-20-100c	dki-cuzn30-grade	mean_linear_thermal_expansion	1.90e-5	K^-1	constant
+uncertainty	cte-mean-20-100c	unstated	-	-	-	-
+validity	cte-mean-20-100c	source_reference_temperature	293.15	293.15	K
+validity	cte-mean-20-100c	source_range_end_temperature	373.15	373.15	K
+validity	cte-mean-20-100c	engineering_reference_model	1	1	1
+scalar	cte-mean-20-300c	dki-cuzn30-grade	mean_linear_thermal_expansion	2.00e-5	K^-1	constant
+uncertainty	cte-mean-20-300c	unstated	-	-	-	-
+validity	cte-mean-20-300c	source_reference_temperature	293.15	293.15	K
+validity	cte-mean-20-300c	source_range_end_temperature	573.15	573.15	K
+validity	cte-mean-20-300c	engineering_reference_model	1	1	1
+curve	young-modulus-annealed	dki-cuzn30-annealed	young_modulus	temperature	K	GPa	293.15:115,373.15:112,473.15:107,573.15:103,673.15:96,773.15:88	linear
+uncertainty	young-modulus-annealed	unstated	-	-	-	-
+validity	young-modulus-annealed	temperature	293.15	773.15	K
+validity	young-modulus-annealed	temper_state	1	1	1
+validity	young-modulus-annealed	engineering_reference_model	1	1	1
+curve	resistivity-annealed	dki-cuzn30-annealed	electrical_resistivity	temperature	K	Ohm*m	77.15:4.2e-8,293.15:6.2e-8,473.15:7.7e-8,773.15:1.08e-7	linear
+uncertainty	resistivity-annealed	unstated	-	-	-	-
+validity	resistivity-annealed	temperature	77.15	773.15	K
+validity	resistivity-annealed	temper_state	1	1	1
+validity	resistivity-annealed	engineering_reference_model	1	1	1
+scalar	resistivity-cold-formed	dki-cuzn30-cold-formed	electrical_resistivity	7.7e-8	Ohm*m	constant
+uncertainty	resistivity-cold-formed	unstated	-	-	-	-
+validity	resistivity-cold-formed	temperature	293.15	293.15	K
+validity	resistivity-cold-formed	temper_state	2	2	1
+validity	resistivity-cold-formed	engineering_reference_model	1	1	1
+scalar	rm-min-r270	dki-cuzn30-annealed	tensile_strength_min	270	MPa	constant
+uncertainty	rm-min-r270	unstated	-	-	-	-
+validity	rm-min-r270	temperature	293.15	293.15	K
+validity	rm-min-r270	temper_state	1	1	1
+validity	rm-min-r270	engineering_reference_model	1	1	1
+scalar	rm-max-r270	dki-cuzn30-annealed	tensile_strength_max	350	MPa	constant
+uncertainty	rm-max-r270	unstated	-	-	-	-
+validity	rm-max-r270	temperature	293.15	293.15	K
+validity	rm-max-r270	temper_state	1	1	1
+validity	rm-max-r270	engineering_reference_model	1	1	1
+scalar	a50-min-r270	dki-cuzn30-annealed	elongation_a50_min	0.40	1	constant
+uncertainty	a50-min-r270	unstated	-	-	-	-
+validity	a50-min-r270	temperature	293.15	293.15	K
+validity	a50-min-r270	temper_state	1	1	1
+validity	a50-min-r270	engineering_reference_model	1	1	1
+scalar	rm-min-r350	dki-cuzn30-cold-formed	tensile_strength_min	350	MPa	constant
+uncertainty	rm-min-r350	unstated	-	-	-	-
+validity	rm-min-r350	temperature	293.15	293.15	K
+validity	rm-min-r350	temper_state	2	2	1
+validity	rm-min-r350	engineering_reference_model	1	1	1
+scalar	rm-max-r350	dki-cuzn30-cold-formed	tensile_strength_max	430	MPa	constant
+uncertainty	rm-max-r350	unstated	-	-	-	-
+validity	rm-max-r350	temperature	293.15	293.15	K
+validity	rm-max-r350	temper_state	2	2	1
+validity	rm-max-r350	engineering_reference_model	1	1	1
+scalar	a50-min-r350	dki-cuzn30-cold-formed	elongation_a50_min	0.21	1	constant
+uncertainty	a50-min-r350	unstated	-	-	-	-
+validity	a50-min-r350	temperature	293.15	293.15	K
+validity	a50-min-r350	temper_state	2	2	1
+validity	a50-min-r350	engineering_reference_model	1	1	1

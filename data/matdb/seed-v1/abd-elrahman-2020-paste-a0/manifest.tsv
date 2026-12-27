@@ -1,0 +1,14 @@
+frankensim.matdb-manifest.v3
+pack_id	abd-elrahman-2020-paste-a0
+redistribution	permitted	Selected measurements, original condition summaries and SI conversions under CC BY 4.0, https://creativecommons.org/licenses/by/4.0/. No figures or article text included.
+citation	Mohamed Abd Elrahman, Mohamed E. El Madawy, Sang-Yeop Chung, Stanisław Majer, Osama Youssf and Pawel Sikora (2020), Crystals 10(1), 23, Table 2, sections 4.1.3, 4.1.5 and 4.2. https://doi.org/10.3390/cryst10010023
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	mix	source-paste-a0	dimensional
+axis	fly_ash	fly-ash-binder-mass-fraction	dimensional
+axis	water	water-binder-mass-ratio	dimensional
+axis	cure	water-cure-temperature	absolute-temperature
+axis	age_known	source-conductivity-age-known	dimensional
+axis	dried	oven-dried-to-constant-mass	dimensional
+axis	temperature_known	source-test-temperature-known	dimensional

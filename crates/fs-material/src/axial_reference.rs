@@ -445,7 +445,6 @@ mod tests {
             ("density", 1000.0, Density::DIMS),
             ("tensile-modulus", 2.0e9, Pressure::DIMS),
             ("young-modulus", 2.0e9, Pressure::DIMS),
-            ("young_modulus", 2.0e9, Pressure::DIMS),
             ("compression-modulus", 1.0e9, Pressure::DIMS),
             ("flexural-modulus", 3.0e9, Pressure::DIMS),
             ("dynamic-young-modulus", 4.0e9, Pressure::DIMS),
@@ -458,7 +457,7 @@ mod tests {
                 1.0,
                 1.0,
             );
-            if !matches!(name, "density" | "young-modulus" | "young_modulus") {
+            if !matches!(name, "density" | "young-modulus") {
                 validity = validity.with_quantity(
                     "test-speed",
                     QuantitySpec::dimensional(SPEED),

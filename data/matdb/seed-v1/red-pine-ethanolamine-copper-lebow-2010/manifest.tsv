@@ -1,0 +1,24 @@
+frankensim.matdb-manifest.v3
+pack_id	red-pine-ethanolamine-copper-lebow-2010
+redistribution	permitted	Selected numerical facts with attribution and original estimates only. No tables, illustrations or text redistributed.
+citation	P. Lebow, S. Lebow and W. Nelson (2010), Effect of Treatment Pressure on Treatment Quality and Bending Properties of Red Pine Lumber, Forest Products Journal 60(5), 447-452. Methods p. 448, Tables 1 to 3 pp. 449-450. https://research.fs.usda.gov/download/treesearch/37750.pdf
+license	Attributed-Numerical-Facts-Only-No-Article-License
+source	redpine	properties.tsv	material-tsv-v1
+property	g	reported-specific-gravity	dimensional
+property	E	young-modulus	dimensional
+property	mor	modulus-of-rupture	dimensional
+property	w	work-to-maximum-load	dimensional
+property	rho	density	dimensional
+property	uptake	solution-uptake	dimensional
+property	ret	cuo-retention-from-uptake	dimensional
+property	depth	sapwood-penetrated-percent	dimensional
+axis	stock	red-pine-no2-parent	dimensional
+axis	small	small-clear-sapwood	dimensional
+axis	chem	ethanolamine-copper	dimensional
+axis	p	treatment-pressure	dimensional
+axis	cu	group-cuo-retention	dimensional
+axis	inc	incising-specified	dimensional
+axis	rh	conditioning-rh-percent	dimensional
+axis	mc	moisture-percent-dry-basis	dimensional
+axis	span	bending-span	dimensional
+axis	vol	sg-test-volume-assumed	dimensional

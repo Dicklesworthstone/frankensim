@@ -1,0 +1,22 @@
+{
+  "schema": "frankensim.discovery.v1",
+  "target": "properties",
+  "properties": [
+    {"name": "remanent_flux_density", "unit": "T", "kind": "dimensional"},
+    {"name": "intrinsic_coercive_field_strength", "unit": "A/m", "kind": "dimensional"},
+    {"name": "maximum_magnetic_energy_product", "unit": "J/m3", "kind": "dimensional"}
+  ],
+  "models": [],
+  "selection": "single-claim-only",
+  "domain": {
+    "mode": "local-state",
+    "axes": [
+      {"name": "temperature", "value": "25degC", "kind": "legacy"},
+      {"name": "source_instrument_nim_6500c", "value": "1", "kind": "legacy"},
+      {"name": "source_authors_heat_treatment_applied", "value": "0", "kind": "legacy"},
+      {"name": "source_supplier_production_lot_known", "value": "0", "kind": "legacy"},
+      {"name": "source_composition_known", "value": "0", "kind": "legacy"},
+      {"name": "source_temperature_control_method_known", "value": "0", "kind": "legacy"}
+    ]
+  }
+}

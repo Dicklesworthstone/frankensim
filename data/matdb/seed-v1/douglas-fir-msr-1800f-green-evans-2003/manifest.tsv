@@ -1,0 +1,24 @@
+frankensim.matdb-manifest.v3
+pack_id	douglas-fir-msr-1800f-green-evans-2003
+redistribution	permitted	Attributed numerical facts from the US Forest Service authors, original estimates, and no reproduction of article tables or graphics.
+citation	Green, D. W. and Evans, J. W. (2003), Effect of low relative humidity on properties of structural lumber products, Wood and Fiber Science 35(2), 247-265, Tables 3 to 6 and pp. 252-254. https://research.fs.usda.gov/download/treesearch/8560.pdf . Engineering estimates use Wood Handbook (2021), FPL-GTR-282 ch. 4, pp. 4-11 to 4-14. https://research.fs.usda.gov/treesearch/62243
+license	Attributed-Numerical-Facts-Only-No-Article-License
+source	fir	properties.tsv	material-tsv-v1
+property	g	oven-dry-specific-gravity	dimensional
+property	t	group-mean-thickness	dimensional
+property	b	group-mean-width	dimensional
+property	moe	edgewise-static-bending-modulus	dimensional
+property	etv	flatwise-vibration-modulus	dimensional
+property	esw	longitudinal-stress-wave-modulus	dimensional
+property	density	density	dimensional
+property	k	thermal-conductivity	thermal-conductivity
+property	cp	specific-heat-capacity	dimensional
+axis	stock	source-douglas-fir-1800f-18e	dimensional
+axis	clear	clear-specimen	dimensional
+axis	rh	conditioning-rh-percent	dimensional
+axis	mc	moisture-percent-dry-basis	dimensional
+axis	reference	engineering-reference-model	dimensional
+axis	cross	heat-across-grain	dimensional
+axis	T	temperature	absolute-temperature
+property	thickness-ratio	thickness-ratio-rh15-over-rh65	dimensional
+property	width-ratio	width-ratio-rh15-over-rh65	dimensional

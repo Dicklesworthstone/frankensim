@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	aluminum-319-t7-cast-ornl-2017
+redistribution	permitted	Numerical facts with their citation; no text, table layout or picture of the paper
+citation	Roy, S., Allard, L. F., Rodriguez, A., Porter, W. D. and Shyam, A. (2017), Comparative evaluation of cast aluminum alloys for automotive cylinder heads: Part II, mechanical and thermal properties, Metallurgical and Materials Transactions A 48, 2543-2562, https://doi.org/10.1007/s11661-017-3986-0; accepted manuscript, Oak Ridge National Laboratory, https://www.osti.gov/servlets/purl/1360031
+license	Attributed-Numerical-Facts-Only-No-Source-Document-License
+source	roy-2017-part-2	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	density	density	dimensional
+axis	temperature	temperature	absolute-temperature

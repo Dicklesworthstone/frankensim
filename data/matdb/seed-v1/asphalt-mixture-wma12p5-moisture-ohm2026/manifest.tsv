@@ -1,0 +1,20 @@
+frankensim.matdb-manifest.v3
+pack_id	asphalt-mixture-wma12p5-moisture-ohm2026
+redistribution	permitted	CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) primary dry versus AASHTO T 283 moisture-conditioned indirect tensile strength (ITS), tensile strength ratio (TSR), and field-core compaction volumetric measurements. No article text or figures included.
+citation	Byung-Sik Ohm, Carlo Elipse, and Tri Ho Minh Le (2026), Development of Debonding-Resistant SBS-Silane Warm Mix Asphalt for Hot and Humid Pavement Conditions with Poor Aggregate Gradation, Polymers 18(12), 1443, Tables 1, 4, 5, 7, 10, 11 and Section 3.1.2. https://doi.org/10.3390/polym18121443
+license	CC-BY-4.0
+source	primary	properties.tsv	material-tsv-v1
+property	indirect_tensile_strength	indirect-tensile-strength	dimensional
+property	tensile_strength_ratio	tensile-strength-ratio	dimensional
+property	density	density	dimensional
+property	theoretical_maximum_density	theoretical-maximum-density	dimensional
+axis	mixture_wma12p5_control	mixture-wma12p5-control	dimensional
+axis	pavement_mixture_with_aggregate	pavement-mixture-with-aggregate	dimensional
+axis	nmas	nmas	dimensional
+axis	aggregate_gradation_standard	aggregate-gradation-standard	dimensional
+axis	binder_content_mass_fraction	binder-content-mass-fraction	dimensional
+axis	air_void_fraction	air-void-fraction	dimensional
+axis	compaction_gyratory_600kpa	compaction-gyratory-600kpa	dimensional
+axis	short_term_aged_135c_2h	short-term-aged-135c-2h	dimensional
+axis	moisture_conditioned	moisture-conditioned	dimensional
+axis	temperature	temperature	absolute-temperature

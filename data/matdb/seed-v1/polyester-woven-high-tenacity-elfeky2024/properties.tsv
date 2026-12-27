@@ -1,0 +1,67 @@
+frankensim.matdb-source.v1
+observation	pet_woven	Uncoated 100% high-tenacity multifilament polyester woven fabrics woven on a Picanol rapier loom (STAUBLI dobby), tested dry prior to concrete reinforcement (El-Feky et al. 2024, Tables 2 and 5).	Two weave constructions kept strictly distinct via weave-structure axis: 1=Plain 1/1 (BS1: 500 tex warp x 250 tex weft, 6 warp/cm x 4 weft/cm, cover factor 19.73); 2=Twill 2/2 (BS2: 250 tex warp x 250 tex weft, 9 warp/cm x 9 weft/cm, cover factor 28.46).	Single-yarn tenacities (Table 1: BS1 250 tex 0.3669 N/tex 9.863% strain; BS2 500 tex 0.380167 N/tex 6.003% strain) are NOT pooled into woven fabric sheet claims. Conditioning RH/T and strain rate unstated (source-moisture-known=0).
+observation	astm_tests	ASTM D1777 fabric thickness, ASTM D3776 areal density, ASTM D737 air permeability (1 cm3/(cm2 s) = 0.01 m/s), and warp/weft strip tensile strength and elongation (1 kgf/cm2 = 98066.5 Pa using g0=9.80665 m/s2; warp 400 kgf/cm2 = 39.2266 MPa, weft 360 kgf/cm2 = 35.30394 MPa).	Direction axis: 1=warp, 2=weft. Plain 1/1 has higher crimp and elongation (15% warp, 11% weft) than Twill 2/2 (13% warp, 10% weft) at matched tensile strength.	No bending rigidity, shear rigidity, or thermal conductivity was measured on these fabrics.
+scalar	thick-plain	pet_woven,astm_tests	thickness	0.70	mm	constant
+uncertainty	thick-plain	unstated	-	-	-	-
+validity	thick-plain	weave	1	1	1
+validity	thick-plain	rh_known	0	0	1
+scalar	thick-twill	pet_woven,astm_tests	thickness	0.46	mm	constant
+uncertainty	thick-twill	unstated	-	-	-	-
+validity	thick-twill	weave	2	2	1
+validity	thick-twill	rh_known	0	0	1
+scalar	mass-plain	pet_woven,astm_tests	areal_density	0.455	kg/m2	constant
+uncertainty	mass-plain	unstated	-	-	-	-
+validity	mass-plain	weave	1	1	1
+validity	mass-plain	rh_known	0	0	1
+scalar	mass-twill	pet_woven,astm_tests	areal_density	0.354	kg/m2	constant
+uncertainty	mass-twill	unstated	-	-	-	-
+validity	mass-twill	weave	2	2	1
+validity	mass-twill	rh_known	0	0	1
+scalar	air-plain	pet_woven,astm_tests	air_perm	0.1273	m/s	constant
+uncertainty	air-plain	unstated	-	-	-	-
+validity	air-plain	weave	1	1	1
+validity	air-plain	rh_known	0	0	1
+scalar	air-twill	pet_woven,astm_tests	air_perm	0.2056	m/s	constant
+uncertainty	air-twill	unstated	-	-	-	-
+validity	air-twill	weave	2	2	1
+validity	air-twill	rh_known	0	0	1
+scalar	uts-plain-warp	pet_woven,astm_tests	uts	39.2266	MPa	constant
+uncertainty	uts-plain-warp	unstated	-	-	-	-
+validity	uts-plain-warp	weave	1	1	1
+validity	uts-plain-warp	direction	1	1	1
+validity	uts-plain-warp	rh_known	0	0	1
+scalar	uts-plain-weft	pet_woven,astm_tests	uts	35.30394	MPa	constant
+uncertainty	uts-plain-weft	unstated	-	-	-	-
+validity	uts-plain-weft	weave	1	1	1
+validity	uts-plain-weft	direction	2	2	1
+validity	uts-plain-weft	rh_known	0	0	1
+scalar	uts-twill-warp	pet_woven,astm_tests	uts	39.2266	MPa	constant
+uncertainty	uts-twill-warp	unstated	-	-	-	-
+validity	uts-twill-warp	weave	2	2	1
+validity	uts-twill-warp	direction	1	1	1
+validity	uts-twill-warp	rh_known	0	0	1
+scalar	uts-twill-weft	pet_woven,astm_tests	uts	35.30394	MPa	constant
+uncertainty	uts-twill-weft	unstated	-	-	-	-
+validity	uts-twill-weft	weave	2	2	1
+validity	uts-twill-weft	direction	2	2	1
+validity	uts-twill-weft	rh_known	0	0	1
+scalar	elong-plain-warp	pet_woven,astm_tests	elong	0.15	1	constant
+uncertainty	elong-plain-warp	unstated	-	-	-	-
+validity	elong-plain-warp	weave	1	1	1
+validity	elong-plain-warp	direction	1	1	1
+validity	elong-plain-warp	rh_known	0	0	1
+scalar	elong-plain-weft	pet_woven,astm_tests	elong	0.11	1	constant
+uncertainty	elong-plain-weft	unstated	-	-	-	-
+validity	elong-plain-weft	weave	1	1	1
+validity	elong-plain-weft	direction	2	2	1
+validity	elong-plain-weft	rh_known	0	0	1
+scalar	elong-twill-warp	pet_woven,astm_tests	elong	0.13	1	constant
+uncertainty	elong-twill-warp	unstated	-	-	-	-
+validity	elong-twill-warp	weave	2	2	1
+validity	elong-twill-warp	direction	1	1	1
+validity	elong-twill-warp	rh_known	0	0	1
+scalar	elong-twill-weft	pet_woven,astm_tests	elong	0.10	1	constant
+uncertainty	elong-twill-weft	unstated	-	-	-	-
+validity	elong-twill-weft	weave	2	2	1
+validity	elong-twill-weft	direction	2	2	1
+validity	elong-twill-weft	rh_known	0	0	1

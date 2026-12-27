@@ -13336,14 +13336,14 @@
       "implementation_fingerprint": "v1-02bbe80c84599e2f94f8f6beef17d146b81a38fb4b48aa7881754f2386a0f555"
     },
     {
-      "path": "xtask/src/matdb_pack.rs",
+      "path": "crates/fs-matdb/src/compiler/mod.rs",
       "symbol": "compile_manifest",
       "reason": "identity-consumer-not-producer",
       "covered_by": "none",
       "implementation_fingerprint": "v1-e0d8caf04eb705a498eeedb0606faab293003ef910ba357c2c8368a4ef691972"
     },
     {
-      "path": "xtask/src/matdb_pack.rs",
+      "path": "crates/fs-matdb/src/compiler/mod.rs",
       "symbol": "write_new_verified",
       "reason": "identity-consumer-not-producer",
       "covered_by": "none",

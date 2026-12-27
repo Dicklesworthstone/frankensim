@@ -1,0 +1,19 @@
+frankensim.matdb-manifest.v3
+pack_id	oak-pressure-treatment-sahin-kol-2010
+redistribution	permitted	Selected numerical facts with attribution and original unit conversions only. Authors retain rights to their work. No publication text, tables or figures redistributed.
+citation	H. Şahin Kol, B. Uysal, Ş. Kurt and C. Ozcan (2010), Thermal Conductivity of Oak Impregnated with Some Chemicals and Finished, BioResources 5(2), 545-555. Methods pp. 546-548 and Tables 1, 2, 3, 5. https://bioresources.cnr.ncsu.edu/BioRes_05/BioRes_05_2_0545_SahinKol_UKO_Thermal_Cond_Oak_Impreg_Chem_Finished_750.pdf . International Table calorie from NIST SP 811 Appendix B.8, https://www.nist.gov/pml/special-publication-811/nist-guide-si-appendix-b-conversion-factors/nist-guide-si-appendix-b8
+license	Attributed-Numerical-Facts-Only-No-Article-License
+source	oak	properties.tsv	material-tsv-v1
+property	rho	density	dimensional
+property	k	thermal-conductivity	thermal-conductivity
+axis	oak	source-ankara-oak-sapwood	dimensional
+axis	finish	surface-finished	dimensional
+axis	ba	boric-acid-solution-percent	dimensional
+axis	bx	borax-solution-percent	dimensional
+axis	p	reported-pressure-bar	dimensional
+axis	gain	oven-dry-mass-gain-percent	dimensional
+axis	inc	incising-specified	dimensional
+axis	rh	conditioning-rh-percent	dimensional
+axis	temp	conditioning-temperature	absolute-temperature
+axis	dir	source-conductivity-direction-known	dimensional
+axis	mc	conductivity-test-moisture-known	dimensional

@@ -1,0 +1,41 @@
+frankensim.matdb-source.v1
+observation	material	Petcu P4 bulk waste-paper cellulose, producer 1	Table 1 and section 2.2	Loose fill in a 200 by 200 by 50 mm cavity. Natural state 35.1 kg/m3 is not a fitted minimum. Material was added in layers to change packing density. Grade, additive fractions, porosity, pressure, age and material direction were not resolved.
+observation	fit	P4 dry and conditioned minima	EP500e guarded hot plate, EN 12667, Table 5	These are reported calculated minima from the authors' density fits, not individually measured constants or recomputed extrema of rounded polynomial coefficients. Test temperature, treatment and density travel together. No independent humidity correction, interpolation or uncertainty from regression fit quality. The middle temperature differs between the methods and table so only 10 C and 40 C are included.
+observation	dry	P4 protocol 0	Dry series	Oven at 70 +/- 2 C to constant mass. No zero water fraction inferred. The paper does not specify a face difference for these points.
+observation	conditioned	P4 protocol 1	After dry testing	Chamber at 23 C and 50 +/- 1 percent relative humidity to constant mass, at most 0.1 percent difference between successive weighings. Relative humidity of the air is not the water mass fraction.
+scalar	dry10	material,fit,dry	thermal_conductivity	0.0398	W/m/K	constant
+uncertainty	dry10	unstated	-	-	-	-
+validity	dry10	product	1	1	1
+validity	dry10	minimum	1	1	1
+validity	dry10	density	49.7	49.7	kg/m3
+validity	dry10	temperature	283.15	283.15	K
+validity	dry10	protocol	0	0	1
+validity	dry10	thickness	0.05	0.05	m
+validity	dry10	moisture_known	0	0	1
+scalar	conditioned10	material,fit,conditioned	thermal_conductivity	0.0374	W/m/K	constant
+uncertainty	conditioned10	unstated	-	-	-	-
+validity	conditioned10	product	1	1	1
+validity	conditioned10	minimum	1	1	1
+validity	conditioned10	density	62	62	kg/m3
+validity	conditioned10	temperature	283.15	283.15	K
+validity	conditioned10	protocol	1	1	1
+validity	conditioned10	thickness	0.05	0.05	m
+validity	conditioned10	moisture_known	0	0	1
+scalar	dry40	material,fit,dry	thermal_conductivity	0.0436	W/m/K	constant
+uncertainty	dry40	unstated	-	-	-	-
+validity	dry40	product	1	1	1
+validity	dry40	minimum	1	1	1
+validity	dry40	density	59	59	kg/m3
+validity	dry40	temperature	313.15	313.15	K
+validity	dry40	protocol	0	0	1
+validity	dry40	thickness	0.05	0.05	m
+validity	dry40	moisture_known	0	0	1
+scalar	conditioned40	material,fit,conditioned	thermal_conductivity	0.0449	W/m/K	constant
+uncertainty	conditioned40	unstated	-	-	-	-
+validity	conditioned40	product	1	1	1
+validity	conditioned40	minimum	1	1	1
+validity	conditioned40	density	57.2	57.2	kg/m3
+validity	conditioned40	temperature	313.15	313.15	K
+validity	conditioned40	protocol	1	1	1
+validity	conditioned40	thickness	0.05	0.05	m
+validity	conditioned40	moisture_known	0	0	1

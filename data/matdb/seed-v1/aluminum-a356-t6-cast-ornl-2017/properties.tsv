@@ -1,0 +1,12 @@
+frankensim.matdb-source.v1
+observation	conductivity-table	cast A356-T6, wt %: 7.32 Si, 0.4 Mg, 0.18 Fe, 0.16 Ti, 0.06 Mn, 0.01 Cu, rest Al; solution treated at 530 C for 5 h, aged at 160 C for 5 h (Tables 1 and 2)	Table 5, conductivity as the product of laser-flash diffusivity (ASTM E1461), heat capacity and density	The authors put the overall uncertainty of the conductivity at about 7 percent and name no confidence level. They left the change of size with temperature out of diffusivity and density and call that error small beside it. The paper goes on to 723 K. This card stops at 423 K, the last row below the ageing temperature, because the authors report that heating beyond it changes the alloy for good and raises its conductivity. MIL-HDBK-5J gives 88 Btu/(h ft F), 152 W/(m K), at 77 F for A356.0-T6, 7 percent less.
+observation	heat-capacity-table	cast A356-T6, wt %: 7.32 Si, 0.4 Mg, 0.18 Fe, 0.16 Ti, 0.06 Mn, 0.01 Cu, rest Al; solution treated at 530 C for 5 h, aged at 160 C for 5 h (Tables 1 and 2)	Table 5, differential scanning calorimetry against sapphire (ASTM E1269), 20 K/min in argon	Printed to 0.01 J/(g K). The paper states no uncertainty for it. The paper goes on to 723 K. This card stops at 423 K, the last row below the ageing temperature, because the authors report that heating beyond it changes the alloy for good and raises its conductivity.
+observation	density-table	cast A356-T6, wt %: 7.32 Si, 0.4 Mg, 0.18 Fe, 0.16 Ti, 0.06 Mn, 0.01 Cu, rest Al; solution treated at 530 C for 5 h, aged at 160 C for 5 h (Tables 1 and 2)	Table 5, from the mass and size of the diffusivity discs at 25 C	Printed to 0.01 g/cm3, without an uncertainty. A warmer casting is lighter by its thermal expansion, which this card leaves out.
+curve	conductivity	conductivity-table	thermal_conductivity	temperature	K	W/m/K	298:163,323:168,348:171,373:175,398:177,423:179	linear
+uncertainty	conductivity	relative	0.07	1	not-given	-
+validity	conductivity	temperature	298	423	K
+curve	heat-capacity	heat-capacity-table	specific_heat_capacity	temperature	K	J/kg/K	298:900,323:920,348:940,373:950,398:960,423:970	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	298	423	K
+scalar	density	density-table	density	2660	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-

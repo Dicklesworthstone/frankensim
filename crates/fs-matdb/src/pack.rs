@@ -13,7 +13,8 @@ use fs_qty::{Dims, QUANTITY_SPEC_ENCODED_LEN, QuantitySpec};
 
 use crate::{
     ClaimId, ClaimSet, InterpolationPolicy, MatDbError, ObservationDataset, ObservationId,
-    PropertyClaim, PropertyKey, PropertyValue, Provenance, UncertaintyModel,
+    ProductDeviation, ProductVariation, PropertyClaim, PropertyKey, PropertyValue, Provenance,
+    UncertaintyModel,
 };
 
 /// Frozen dimension-only normalized material-pack wire schema.
@@ -32,6 +33,8 @@ pub const MATDB_STRAIN_PACK_SCHEMA_VERSION: u32 = 6;
 pub const MATDB_STRESS_PACK_SCHEMA_VERSION: u32 = 7;
 /// Explicit two-coordinate scalar responses and source sample components.
 pub const MATDB_SURFACE_PACK_SCHEMA_VERSION: u32 = 8;
+/// Product tolerance, sample scatter and delivery limits, distinct from measurement.
+pub const MATDB_VARIATION_PACK_SCHEMA_VERSION: u32 = 9;
 /// Canonical coherent-SI target basis and its explicit six-base order.
 pub const MATDB_PACK_TARGET_BASIS: &str = "SI-six-base[m,kg,s,K,A,mol]";
 
@@ -160,6 +163,20 @@ pub enum ValidityBoundSide {
     Upper,
 }
 
+/// Numeric delivery statement governed by a product normalization receipt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[repr(u8)]
+pub enum ProductField {
+    /// Absolute half-width.
+    Tolerance = 0,
+    /// Sample standard deviation.
+    Deviation = 1,
+    /// Guaranteed lower limit.
+    Minimum = 2,
+    /// Guaranteed upper limit.
+    Maximum = 3,
+}
+
 /// Exact normalized numeric field addressed by a transform receipt.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum NormalizationTarget {
@@ -169,6 +186,13 @@ pub enum NormalizationTarget {
     ClaimUncertainty {
         /// Owning claim.
         claim: ClaimId,
+    },
+    /// A statement about delivered pieces, independent of the measurement.
+    Product {
+        /// Owning claim.
+        claim: ClaimId,
+        /// Source quantity normalized by this receipt.
+        field: ProductField,
     },
     /// One endpoint of a named validity axis.
     ValidityBound {
@@ -576,6 +600,9 @@ impl NormalizedPack {
     /// silently reinterpreted as having quantity kinds.
     #[must_use]
     pub fn schema_version(&self) -> u32 {
+        if !self.claims.variation.is_empty() {
+            return MATDB_VARIATION_PACK_SCHEMA_VERSION;
+        }
         if self
             .claims
             .claims_ordered()
@@ -669,6 +696,9 @@ impl NormalizedPack {
         for (id, claim) in claims {
             writer.hash(id.0);
             encode_claim(&mut writer, claim, version);
+            if version >= MATDB_VARIATION_PACK_SCHEMA_VERSION {
+                self.claims.product_variation(id).encode(&mut writer);
+            }
         }
 
         writer.count(self.joint_statistics.len());
@@ -743,9 +773,9 @@ impl NormalizedPack {
         let mut reader = Reader::new(bytes);
         reader.expect(MAGIC, "normalized pack magic")?;
         let version = reader.u32()?;
-        if !(MATDB_PACK_SCHEMA_VERSION..=MATDB_SURFACE_PACK_SCHEMA_VERSION).contains(&version) {
+        if !(MATDB_PACK_SCHEMA_VERSION..=MATDB_VARIATION_PACK_SCHEMA_VERSION).contains(&version) {
             return Err(reader.malformed(format!(
-                "unsupported schema version {version}; expected schema 1..=8"
+                "unsupported schema version {version}; expected schema 1..=9"
             )));
         }
         let pack_id = reader.string()?;
@@ -772,7 +802,12 @@ impl NormalizedPack {
         for _ in 0..claim_count {
             let expected = reader.hash()?;
             let claim = decode_claim(&mut reader, version)?;
-            let actual = claims.insert_claim(claim)?.0;
+            let variation = if version >= MATDB_VARIATION_PACK_SCHEMA_VERSION {
+                ProductVariation::decode(&mut reader)?
+            } else {
+                ProductVariation::default()
+            };
+            let actual = claims.insert_product_claim(claim, variation)?.0;
             if actual != expected {
                 return Err(PackError::IdentityMismatch {
                     kind: "claim",
@@ -861,7 +896,9 @@ impl NormalizedPack {
 }
 
 fn pack_hash_domain(version: u32) -> &'static str {
-    if version == MATDB_SURFACE_PACK_SCHEMA_VERSION {
+    if version == MATDB_VARIATION_PACK_SCHEMA_VERSION {
+        "org.frankensim.fs-matdb.normalized-pack.v9"
+    } else if version == MATDB_SURFACE_PACK_SCHEMA_VERSION {
         "org.frankensim.fs-matdb.normalized-pack.v8"
     } else if version == MATDB_STRESS_PACK_SCHEMA_VERSION {
         "org.frankensim.fs-matdb.normalized-pack.v7"
@@ -945,7 +982,8 @@ fn canonical_claim_set(source: &ClaimSet) -> Result<ClaimSet, PackError> {
         }
     }
     for (expected, claim) in source.claims_ordered() {
-        let actual = canonical.insert_claim(claim.clone())?;
+        let actual =
+            canonical.insert_product_claim(claim.clone(), source.product_variation(expected))?;
         if actual != expected {
             return Err(PackError::IdentityMismatch {
                 kind: "claim",
@@ -1683,7 +1721,12 @@ fn validate_normalization(
     }
     if matches!(
         &receipt.target,
-        NormalizationTarget::ClaimUncertainty { .. } | NormalizationTarget::JointCovariance { .. }
+        NormalizationTarget::ClaimUncertainty { .. }
+            | NormalizationTarget::JointCovariance { .. }
+            | NormalizationTarget::Product {
+                field: ProductField::Tolerance | ProductField::Deviation,
+                ..
+            }
     ) && receipt.offset.to_bits() != 0.0f64.to_bits()
     {
         return Err(invalid(
@@ -1692,7 +1735,7 @@ fn validate_normalization(
         ));
     }
     let positive_scale_required = match &receipt.target {
-        NormalizationTarget::ClaimUncertainty { .. } => true,
+        NormalizationTarget::ClaimUncertainty { .. } | NormalizationTarget::Product { .. } => true,
         NormalizationTarget::JointCovariance { row, column, .. } => row == column,
         _ => false,
     };
@@ -1747,6 +1790,19 @@ fn normalization_target_dims(
     match target {
         NormalizationTarget::ClaimValue(member) => {
             statistic_member_dims_at(claims, *member, "normalization.target").map(Some)
+        }
+        NormalizationTarget::Product { claim, field } => {
+            let v = claims.product_variation(*claim);
+            let present = match field {
+                ProductField::Tolerance => v.tolerance.is_some(),
+                ProductField::Deviation => v.deviation.is_some(),
+                ProductField::Minimum => v.minimum.is_some(),
+                ProductField::Maximum => v.maximum.is_some(),
+            };
+            let owner = claims.claim(*claim).filter(|_| present).ok_or_else(|| {
+                invalid("normalization.target", "missing product variation field")
+            })?;
+            Ok(Some(owner.value.dims()))
         }
         NormalizationTarget::ClaimUncertainty { claim } => {
             let claim = claims.claim(*claim).ok_or_else(|| {
@@ -2112,6 +2168,11 @@ fn encode_normalization_target(writer: &mut Writer, target: &NormalizationTarget
             writer.u8(1);
             writer.hash(claim.0);
         }
+        NormalizationTarget::Product { claim, field } => {
+            writer.u8(4);
+            writer.hash(claim.0);
+            writer.u8(*field as u8);
+        }
         NormalizationTarget::ValidityBound { claim, axis, side } => {
             writer.u8(2);
             writer.hash(claim.0);
@@ -2164,6 +2225,16 @@ fn decode_normalization_target(
             block_id: reader.string()?,
             row: reader.u32()?,
             column: reader.u32()?,
+        }),
+        4 if version >= MATDB_VARIATION_PACK_SCHEMA_VERSION => Ok(NormalizationTarget::Product {
+            claim: ClaimId(reader.hash()?),
+            field: match reader.u8()? {
+                0 => ProductField::Tolerance,
+                1 => ProductField::Deviation,
+                2 => ProductField::Minimum,
+                3 => ProductField::Maximum,
+                _ => return Err(reader.malformed("unknown product variation target")),
+            },
         }),
         tag => Err(reader.malformed(format!("unknown normalization-target tag {tag}"))),
     }
@@ -2264,6 +2335,71 @@ fn encode_claim_key(writer: &mut Writer, key: &PropertyKey, version: u32) {
                 writer.bytes.extend_from_slice(&component.canonical_bytes());
             }
         }
+    }
+}
+
+impl ProductVariation {
+    // The same encoding binds the selected claim in a usage receipt and on
+    // disk. A statement-free claim keeps its original ID even in a mixed pack.
+    pub(super) fn claim_id(self, nominal: ContentHash) -> ClaimId {
+        if self == Self::default() {
+            return ClaimId(nominal);
+        }
+        let mut writer = Writer::default();
+        writer.hash(nominal);
+        self.encode(&mut writer);
+        ClaimId(hash_domain(
+            "org.frankensim.fs-matdb.product-claim.v1",
+            &writer.bytes,
+        ))
+    }
+
+    fn encode(self, w: &mut Writer) {
+        let flags = u8::from(self.tolerance.is_some())
+            | (u8::from(self.minimum.is_some()) << 1)
+            | (u8::from(self.maximum.is_some()) << 2)
+            | (u8::from(self.deviation.is_some()) << 3);
+        w.u8(flags);
+        for value in [self.tolerance, self.minimum, self.maximum]
+            .into_iter()
+            .flatten()
+        {
+            w.f64(value);
+        }
+        if let Some(sd) = self.deviation {
+            w.f64(sd.standard_deviation);
+            w.u32(sd.specimens);
+            w.u8(u8::from(sd.multiple_batches));
+        }
+    }
+
+    fn decode(r: &mut Reader<'_>) -> Result<Self, PackError> {
+        let flags = r.u8()?;
+        if flags > 15 {
+            return Err(r.malformed("unknown product variation field"));
+        }
+        let tolerance = (flags & 1 != 0).then(|| r.f64()).transpose()?;
+        let minimum = (flags & 2 != 0).then(|| r.f64()).transpose()?;
+        let maximum = (flags & 4 != 0).then(|| r.f64()).transpose()?;
+        let deviation = if flags & 8 != 0 {
+            Some(ProductDeviation {
+                standard_deviation: r.f64()?,
+                specimens: r.u32()?,
+                multiple_batches: match r.u8()? {
+                    0 => false,
+                    1 => true,
+                    _ => return Err(r.malformed("unknown product sample batch scope")),
+                },
+            })
+        } else {
+            None
+        };
+        Ok(Self {
+            tolerance,
+            minimum,
+            maximum,
+            deviation,
+        })
     }
 }
 

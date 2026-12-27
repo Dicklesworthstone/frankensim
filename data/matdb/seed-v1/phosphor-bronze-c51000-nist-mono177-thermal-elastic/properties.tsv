@@ -1,0 +1,59 @@
+frankensim.matdb-source.v1
+observation	mono177-ref21-17-cte	Cold-drawn 85% C51000 phosphor bronze bar (4.85 wt% Sn, 0.18 wt% P, 100 um grain size, HRB 91, 0.64x0.64x20.32 cm)	NIST Monograph 177 Table 21.6 & Table 21.8 Ref. 21.17 (Clark, Cryogenics 8, 282-289, 1968)	Instantaneous linear thermal expansion coefficient alpha(T) measured 20..293 K (20 knots from 0.46e-6 to 16.99e-6 K^-1). The 10 K value (0.06e-6/K) is explicitly flagged by NIST as extrapolated and is omitted from the measured curve. Uncertainty is unstated by the source.
+observation	mono177-table21-3-k-smith1931	Annealed C51000-class Cu-Sn-P bar (4.92 wt% Sn, 0.06 wt% P, annealed 923 K 0.5 h, 2.22 cm dia.)	NIST Monograph 177 Table 21.3 & Table 21.8 Ref. 21.12 (Smith, Trans. AIME 93, 176-184, 1931)	Measured thermal conductivity at 295 K: 81.6 W/(m K). Composition falls within UNS C51000 (4.2-5.8 wt% Sn, 0.03-0.35 wt% P).
+observation	mono177-table21-3-k-cook1941	Annealed C51000-class Cu-Sn-P (5.27 wt% Sn, 0.09 wt% P)	NIST Monograph 177 Table 21.3 Ref. 21.10 (Cook & Tallis, J. Inst. Metals 67, 49-65, 1941)	Measured thermal conductivity at 295 K: 75.3 W/(m K).
+observation	mono177-eq21-10-k-fit	Annealed C51000 nominal composition evaluation (5.0 wt% Sn, 0.20 wt% P)	NIST Monograph 177 Eq. (21-10): k = 549.2 + 109.9[Sn] - 2.447[Sn]^2 - 425.6[Sn]^(1/2) - 99.72[P], residual SD 6.9 W/(m K)	Evaluated at 5.0 wt% Sn, 0.20 wt% P: k = 65.9104687760895 W/(m K). Requires engineering-reference-model=1; residual SD 6.9 W/(m K) carried as absolute uncertainty with confidence not-given.
+observation	mono177-eq20-2-g-fit	Annealed C51000 nominal dynamic shear modulus (5.0 wt% Sn)	NIST Monograph 177 Eq. (20-2) & Table 20.3: G(GPa) = 47.34 - 0.8950[Sn], residual SD 2.78 GPa at 295 K	Evaluated at 5.0 wt% Sn: G = 42.865 GPa (printed 42.9 GPa in Table 20.3). Dynamic/adiabatic fit; requires engineering-reference-model=1. Distinct from wrought static G=41.369 GPa in phosphor-bronze-5a-mil-hdbk-698a.
+observation	mono177-table20-3-g-meas	Annealed Cu-4.26wt%Sn dynamic shear modulus	NIST Monograph 177 Table 20.3 Ref. 20.4 at 295 K	Measured dynamic shear modulus 45.3 GPa at 4.26 wt% Sn (inside C51000 4.2-5.8 wt% Sn window).
+observation	mono177-eq21-8-cv-debye	Debye + electronic isochoric heat capacity Cv model for Cu-5.0wt%Sn	NIST Monograph 177 Ch. 21 p. 21-2 Eqs. (21-6)..(21-9)	Evaluated by NIST for [Sn]=5 wt% at 4 K (0.09614 J/(kg K)), 77 K (175.3 J/(kg K)), and 295 K (356.71 J/(kg K)). Explicitly retained as isochoric_specific_heat_capacity (Cv) with engineering-reference-model=1, never falsely relabeled as measured isobaric Cp (NIST p. 21-2 notes Cp and Cv differ by a few percent near 295 K and Debye approximation adds model uncertainty).
+curve	cte-c51000-cw85	mono177-ref21-17-cte	linear_thermal_expansion_coefficient	temperature	K	K^-1	20:4.6e-7,30:1.35e-6,40:2.67e-6,50:4.22e-6,60:5.81e-6,70:7.29e-6,80:8.59e-6,90:9.71e-6,100:1.066e-5,120:1.215e-5,140:1.325e-5,160:1.409e-5,180:1.476e-5,200:1.531e-5,220:1.578e-5,240:1.617e-5,260:1.651e-5,273:1.671e-5,280:1.681e-5,293:1.699e-5	linear
+uncertainty	cte-c51000-cw85	unstated	-	-	-	-
+validity	cte-c51000-cw85	temperature	20	293	K
+validity	cte-c51000-cw85	tin_mass_fraction	0.0485	0.0485	1
+validity	cte-c51000-cw85	phosphorus_mass_fraction	0.0018	0.0018	1
+validity	cte-c51000-cw85	cold_work_percent	85	85	1
+scalar	k-295k-smith1931	mono177-table21-3-k-smith1931	thermal_conductivity	81.6	W/m/K	constant
+uncertainty	k-295k-smith1931	unstated	-	-	-	-
+validity	k-295k-smith1931	temperature	295	295	K
+validity	k-295k-smith1931	tin_mass_fraction	0.0492	0.0492	1
+validity	k-295k-smith1931	phosphorus_mass_fraction	0.0006	0.0006	1
+validity	k-295k-smith1931	cold_work_percent	0	0	1
+scalar	k-295k-cook1941	mono177-table21-3-k-cook1941	thermal_conductivity	75.3	W/m/K	constant
+uncertainty	k-295k-cook1941	unstated	-	-	-	-
+validity	k-295k-cook1941	temperature	295	295	K
+validity	k-295k-cook1941	tin_mass_fraction	0.0527	0.0527	1
+validity	k-295k-cook1941	phosphorus_mass_fraction	0.0009	0.0009	1
+validity	k-295k-cook1941	cold_work_percent	0	0	1
+scalar	k-295k-eq21-10-nominal	mono177-eq21-10-k-fit	thermal_conductivity	65.9104687760895	W/m/K	constant
+uncertainty	k-295k-eq21-10-nominal	absolute	6.9	W/m/K	not-given	-
+validity	k-295k-eq21-10-nominal	temperature	295	295	K
+validity	k-295k-eq21-10-nominal	tin_mass_fraction	0.05	0.05	1
+validity	k-295k-eq21-10-nominal	phosphorus_mass_fraction	0.002	0.002	1
+validity	k-295k-eq21-10-nominal	cold_work_percent	0	0	1
+validity	k-295k-eq21-10-nominal	engineering_reference_model	1	1	1
+scalar	g-295k-eq20-2-nominal	mono177-eq20-2-g-fit	shear_modulus	42.865	GPa	constant
+uncertainty	g-295k-eq20-2-nominal	absolute	2.78	GPa	not-given	-
+validity	g-295k-eq20-2-nominal	temperature	295	295	K
+validity	g-295k-eq20-2-nominal	tin_mass_fraction	0.05	0.05	1
+validity	g-295k-eq20-2-nominal	cold_work_percent	0	0	1
+validity	g-295k-eq20-2-nominal	engineering_reference_model	1	1	1
+scalar	g-295k-meas-4p26sn	mono177-table20-3-g-meas	shear_modulus	45.3	GPa	constant
+uncertainty	g-295k-meas-4p26sn	unstated	-	-	-	-
+validity	g-295k-meas-4p26sn	temperature	295	295	K
+validity	g-295k-meas-4p26sn	tin_mass_fraction	0.0426	0.0426	1
+validity	g-295k-meas-4p26sn	cold_work_percent	0	0	1
+scalar	cv-4k-debye	mono177-eq21-8-cv-debye	isochoric_specific_heat_capacity	0.09614	J/kg/K	constant
+uncertainty	cv-4k-debye	unstated	-	-	-	-
+validity	cv-4k-debye	temperature	4	4	K
+validity	cv-4k-debye	tin_mass_fraction	0.05	0.05	1
+validity	cv-4k-debye	engineering_reference_model	1	1	1
+scalar	cv-77k-debye	mono177-eq21-8-cv-debye	isochoric_specific_heat_capacity	175.3	J/kg/K	constant
+uncertainty	cv-77k-debye	unstated	-	-	-	-
+validity	cv-77k-debye	temperature	77	77	K
+validity	cv-77k-debye	tin_mass_fraction	0.05	0.05	1
+validity	cv-77k-debye	engineering_reference_model	1	1	1
+scalar	cv-295k-debye	mono177-eq21-8-cv-debye	isochoric_specific_heat_capacity	356.71	J/kg/K	constant
+uncertainty	cv-295k-debye	unstated	-	-	-	-
+validity	cv-295k-debye	temperature	295	295	K
+validity	cv-295k-debye	tin_mass_fraction	0.05	0.05	1
+validity	cv-295k-debye	engineering_reference_model	1	1	1

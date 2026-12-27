@@ -55,7 +55,14 @@ impl YoungDupreLaw {
         }
         // Half-angle form retains small angles near W=2 sigma and avoids
         // rounding W/sigma-1 to an endpoint before inverse trigonometry.
-        let angle_radians = 2.0 * det::atan2((2.0 - ratio).sqrt(), ratio.sqrt());
+        // At exact neutral adhesion W == sigma (cos(theta) = 0), return exact
+        // FRAC_PI_2 so downstream neutral-angle checks and zero-width pinning
+        // brackets do not drift by 1 ULP from det::atan2(1.0, 1.0).
+        let angle_radians = if work_j_m2 == tension_n_m {
+            core::f64::consts::FRAC_PI_2
+        } else {
+            2.0 * det::atan2((2.0 - ratio).sqrt(), ratio.sqrt())
+        };
         if !angle_radians.is_finite() || !(angle_radians > 0.0 && angle_radians < PI) {
             return Err(YoungDupreError::Unrepresentable);
         }

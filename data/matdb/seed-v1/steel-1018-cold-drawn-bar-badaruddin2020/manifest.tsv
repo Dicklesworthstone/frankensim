@@ -1,0 +1,27 @@
+frankensim.matdb-manifest.v3
+pack_id	steel-1018-cold-drawn-bar-badaruddin2020
+redistribution	permitted	Selected numerical values adapted from Sections 2-3, Figure 1, Tables 1-2, and Equations 1-5 under CC BY 3.0 https://creativecommons.org/licenses/by/3.0/
+citation	M. Badaruddin, R. D. Kurniawan, Sugiyanto, and A. Pambudi, Low Cycle Fatigue Properties of Aluminizing Coating on Cold-Drawn AISI 1018 Steel, IOP Conf. Ser.: Mater. Sci. Eng. 807 (2020) 012019, Sections 2-3, Figure 1, Tables 1-2, Equations 1-5 (uncoated CDS 1018 baseline only). https://doi.org/10.1088/1757-899X/807/1/012019
+license	CC-BY-3.0
+source	badaruddin2020	properties.tsv	material-tsv-v1
+property	e	young-modulus	dimensional
+property	ys02	tensile-proof-stress-0p2-percent-offset	dimensional
+property	uts	tensile-strength	dimensional
+property	elong	elongation-at-break	dimensional
+property	e_cyc	cyclic-elastic-modulus	dimensional
+property	eps_ap	cyclic-plastic-strain-amplitude	dimensional
+property	eps_ae	cyclic-elastic-strain-amplitude	dimensional
+property	nf	fatigue-cycles-to-failure	dimensional
+property	sigma_f	basquin-fatigue-strength-coefficient	dimensional
+property	b_exp	basquin-fatigue-strength-exponent	dimensional
+property	eps_f	coffin-manson-fatigue-ductility-coefficient	dimensional
+property	c_exp	coffin-manson-fatigue-ductility-exponent	dimensional
+property	e_lcf	cyclic-reference-elastic-modulus	dimensional
+property	two_nt	fatigue-transition-reversals	dimensional
+axis	bar_diam	bar-diameter	dimensional
+axis	gauge_diam	gauge-diameter	dimensional
+axis	mode	source-test-mode	dimensional
+axis	fitted	source-fitted-model	dimensional
+axis	speed	test-speed	dimensional
+axis	strain_amp	total-strain-amplitude	dimensional
+axis	strain_rate	strain-rate	dimensional

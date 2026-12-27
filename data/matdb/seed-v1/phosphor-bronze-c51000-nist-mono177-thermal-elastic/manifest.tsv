@@ -1,0 +1,15 @@
+frankensim.matdb-manifest.v3
+pack_id	phosphor-bronze-c51000-nist-mono177-thermal-elastic
+redistribution	permitted	Work of the US Government (NIST Monograph 177, US Government Printing Office, no copyright notice); public domain; retain monograph number, authors, and chapter/table/equation citations
+citation	Simon, N. J., Drexler, E. S., and Reed, R. P. (1992), Properties of Copper and Copper Alloys at Cryogenic Temperatures, NIST Monograph 177, Ch. 20 (Eq. 20-2, Table 20.3) and Ch. 21 (Eqs. 21-6..21-10, 21-12; Tables 21.3, 21.5, 21.6, 21.8); https://nvlpubs.nist.gov/nistpubs/Legacy/MONO/nistmonograph177.pdf
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	primary	properties.tsv	material-tsv-v1
+property	linear_thermal_expansion_coefficient	linear-thermal-expansion-coefficient	dimensional
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	shear_modulus	shear-modulus	dimensional
+property	isochoric_specific_heat_capacity	isochoric-specific-heat-capacity	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	tin_mass_fraction	tin-mass-fraction	dimensional
+axis	phosphorus_mass_fraction	phosphorus-mass-fraction	dimensional
+axis	cold_work_percent	cold-work-percent	dimensional
+axis	engineering_reference_model	engineering-reference-model	dimensional

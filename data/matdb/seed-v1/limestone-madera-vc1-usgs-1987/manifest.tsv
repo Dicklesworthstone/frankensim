@@ -1,0 +1,16 @@
+frankensim.matdb-manifest.v3
+pack_id	limestone-madera-vc1-usgs-1987
+redistribution	permitted	Measurements by US Geological Survey staff in USGS Open-File Report 87-184. Public domain in the United States. https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits
+citation	Robert J. Munroe and J. H. Sass (1987), Thermal conductivity of samples from borehole VC-1, Valles Caldera, New Mexico. USGS Open-File Report 87-184, pp. 5, 10 (Table 1), 11. https://pubs.usgs.gov/of/1987/0184/report.pdf#page=10
+license	US-Public-Domain
+source	vc1	properties.tsv	material-tsv-v1
+property	conductivity	thermal-conductivity	thermal-conductivity
+property	density	density	dimensional
+axis	core_top_depth	core-top-depth	dimensional
+axis	core_bottom_depth	core-bottom-depth	dimensional
+axis	source_porosity_fraction	source-porosity-fraction	dimensional
+axis	vertical_heat_flow	vertical-heat-flow	dimensional
+axis	formation_dip_se_degrees	formation-dip-se-degrees	dimensional
+axis	source_preserved_core	source-preserved-core	dimensional
+axis	saturation_known	saturation-known	dimensional
+axis	test_temperature_known	test-temperature-known	dimensional

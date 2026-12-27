@@ -1,0 +1,32 @@
+frankensim.matdb-manifest.v3
+pack_id	steel-50pn470-kang-ahn-2026
+redistribution	permitted	CC BY 4.0, https://creativecommons.org/licenses/by/4.0/ . Selected runs 1 through 20, converted to SI. Thinned two full cycles to every 32nd pair plus the last pair. Added maxima and an effective fit, independent of reported loss. Original notes.
+citation	Sung June Kang and Jonghyeok Ahn (2026). Dynamic B–H Curves of Plastically Deformed Non-Oriented Electrical Steel (50PN-470, 0–38% Strain, 60–400 Hz). Zenodo. https://doi.org/10.5281/zenodo.24519237 . NGO.zip, directory 0%, 0.csv and 0-{1..20}_Norm..csv. Measured cycles 6 and 10. Effective play fit to run 6 by FrankenSim, no transfer. Sample 0, SY-8219 Single Sheet, Norm. Unreported temperature, rolling direction, coating, anneal and actual thickness.
+license	CC-BY-4.0
+source	ss	properties.tsv	material-tsv-v1
+property	peak	flux-density-amplitude	dimensional
+property	field	reported-field-amplitude	dimensional
+property	coercive	dynamic-coercive-field	dimensional
+property	mass	specific-core-loss	dimensional
+property	volume	volumetric-core-loss	dimensional
+property	power	sample-core-loss	dimensional
+property	h	cycle-field-strength	dimensional
+property	b	cycle-flux-density	dimensional
+axis	freq	frequency	dimensional
+axis	set	flux-density-setpoint	dimensional
+axis	strain	prior-plastic-strain	dimensional
+axis	grade	source-50pn470	dimensional
+axis	sheet	source-sy8219-single-sheet	dimensional
+axis	norm	source-norm-cycle	dimensional
+axis	td	source-direction-known	dimensional
+axis	proc	source-coating-and-anneal-known	dimensional
+axis	gauge	source-measured-gauge-known	dimensional
+axis	temp	source-temperature-known	dimensional
+axis	specimen	source-sample-zero	dimensional
+axis	idx	magnetic-cycle-index	dimensional
+property	maxh	cycle-field-maximum	dimensional
+property	fit0	fitted-background-permeability	dimensional
+property	fit1	fitted-quarter-field-susceptibility	dimensional
+property	fit2	fitted-half-field-susceptibility	dimensional
+property	fit3	fitted-three-quarter-field-susceptibility	dimensional
+axis	fit	source-three-branch-fit	dimensional

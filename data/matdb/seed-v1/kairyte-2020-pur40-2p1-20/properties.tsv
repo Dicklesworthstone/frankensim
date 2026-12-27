@@ -1,0 +1,26 @@
+frankensim.matdb-source.v1
+observation	formulation	Rigid spray polyurethane, 40 kg/m3 class, Table 6 first row	Free-rise spray foam on plywood	Neopolyol 240 to Petol PZ 400-4G ratio 30/70. Water to Solkane 365 mfc blowing-agent ratio 2.1/20. These identify the formulation, not residual cell gas fractions. Mean closed cell content 91.3 vol% and cell size 0.373 mm do not establish total porosity. Class density is not a measured density for a particular panel.
+observation	meter	Initial and accelerated aging groups	FOX 304 heat flow meter, upward through a 300 by 300 by 50 mm specimen	Ten specimens per composition. Mean test temperature 10 C, 20 K plate difference. Initial conditioning for 24 h to 8 days at 23 +/- 5 C and 50 +/- 5 percent RH. Aging duration zero denotes that initial group. The other endpoint is after 21 days at 70 C, not a service age. Moisture content, pressure and gas concentrations are unspecified. No time, direction, moisture or temperature interpolation.
+observation	means	Conductivity before and after heating	Table 6 group means	The reported +/- values are 0.0001 initially and 0.0004 after aging in W/(m K). No confidence level is inferred. The quoted 1 percent instrument accuracy is not a specimen error bound.
+scalar	initial	formulation,meter,means	thermal_conductivity	0.0203	W/m/K	constant
+uncertainty	initial	unstated	-	-	-	-
+validity	initial	formulation	1	1	1
+validity	initial	density_class	40	40	kg/m3
+validity	initial	thickness	0.05	0.05	m
+validity	initial	mean_temperature	283.15	283.15	K
+validity	initial	difference	20	20	K
+validity	initial	flow	1	1	1
+validity	initial	aging	0	0	s
+validity	initial	gas_known	0	0	1
+validity	initial	moisture_known	0	0	1
+scalar	aged	formulation,meter,means	thermal_conductivity	0.0259	W/m/K	constant
+uncertainty	aged	unstated	-	-	-	-
+validity	aged	formulation	1	1	1
+validity	aged	density_class	40	40	kg/m3
+validity	aged	thickness	0.05	0.05	m
+validity	aged	mean_temperature	283.15	283.15	K
+validity	aged	difference	20	20	K
+validity	aged	flow	1	1	1
+validity	aged	aging	1814400	1814400	s
+validity	aged	gas_known	0	0	1
+validity	aged	moisture_known	0	0	1
