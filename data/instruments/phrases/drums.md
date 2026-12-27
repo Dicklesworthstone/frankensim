@@ -14,7 +14,7 @@ given an envelope after the solve.
 | The martillo | [martillo.tsv](drums/martillo.tsv) | macho and hembra |
 
 The page opened on 22 December 2026 with the martillo. Bach followed on the 23rd,
-both pieces in 14-karat gold, and then the shuffle.
+both pieces in 14-karat gold, and then the shuffle, which came in gold on the 27th.
 
 ## The readings
 
@@ -298,6 +298,20 @@ A cymbal loses most of its high sound to the air: waves that run through the
 bronze faster than sound send it out. In the performance every wave the grid
 can carry pays that loss, by the formula for an endless sheet. In the upper
 cymbal the waves outrun sound from 15 kHz up, in the lower one from 12.
+
+The shuffle is solved in 14-karat gold as well. The heads, the snare's wires
+and both cymbals of the hi-hat keep their size and thickness, and the shells
+no longer take sound out of the air inside. A gold head is 9.8 times as heavy
+as the plastic one. The player tunes each head again by its note near the
+lugs, which takes about seven times the pull, and leaves the note of the whole
+drum to come out. The reading and the strokes stay as they were.
+
+The snare changes most. Its strokes are 5 dB quieter, and 1 % of their power
+lies above 1 kHz, where the plastic drum has 24 %. In place of a crack there is
+a knock with one note, at 201 Hz. The kick goes on sounding: 150 milliseconds
+after its peak it has fallen by 7 dB, the plastic one by 21. The hi-hat is 8 dB
+quieter. These are means over the strong strokes that have a quarter of a
+second to themselves, at the left overhead.
 
 The kettledrums use Fleischer's measurements of a 73 cm orchestral drum
 (Heft 1/08, 2008): head radius, volume, the 0.2 mm film and its tension at
