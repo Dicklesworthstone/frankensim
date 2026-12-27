@@ -334,8 +334,8 @@ church. The bell is 1.5 m above the boards and 8 m from the wall behind the plat
 towards the floor. Its beam is the field of the solved bell in open air. A trumpet sends its high harmonics straight ahead, so a listener
 to the side hears a darker trumpet and less of each tongue stroke.
 
-The page opens beside the player: two microphones 1.5 m from the bell and 1.2 m above the boards, on the side of the nave and behind the
-bell, 117 degrees off its axis. A second pair stands 1.8 m from the bell and 38 degrees off its axis. A third stands 4.2 m
+The page opens beside the player: two microphones 1.5 m from the bell and 1.2 m above the boards, on the side of the wall behind the
+platform and behind the bell, 117 degrees off its axis. A second pair stands 1.8 m from the bell and 38 degrees off its axis. A third stands 4.2 m
 straight ahead and 2.0 m high, a little above the beam. The fourth lies 10 m down the nave, also to the side.
 
 The size of the church, the place of the listener and the strength of the breath are choices. AI models that can hear made them, by
@@ -379,12 +379,14 @@ In the tune the angles sound much alike. The height matters more. The boards mir
 note twice, once straight and once off the floor. On some harmonics the two add up, on others they cancel, and which ones depends on the
 height. In the trills the bell sends out the first harmonics of C5 and D5 within 1 dB of each other. At 1.7 m above the boards and 106
 degrees the church makes the C5's 7 dB stronger than the D5's, at 1.2 m and 117 degrees 1 dB stronger. A trill goes to and fro between
-these two notes, so at the one height every lower note sticks out, and at the other hardly. In neither channel of the recording is the
-C5's the stronger one.
+these two notes, so at the one height every lower note sticks out, and at the other hardly. Most of this is the floor: the straight sound
+and its one echo off the boards alone put the C5 7 dB above the D5 at 1.7 m and 2 dB below it at 1.2 m. In neither channel of the
+recording is the C5's the stronger one.
 
-So other heights were heard as well, each against the place 1.7 m high at 106 degrees. Each count of the tune and of the call holds both
-microphones, eight passages of the tune with the recording's organ under them and three stretches of the call without it. In the trills
-only the left microphone was heard.
+So other heights were heard as well, each against the place 1.7 m high at 106 degrees. That place and the one 1.9 m high lay on the side
+of the nave, the others on the side of the wall behind the platform, so most of these counts compare the two sides as well as the
+heights. Each count of the tune and of the call holds both microphones, eight passages of the tune with the recording's organ under them
+and three stretches of the call without it. In the trills only the left microphone was heard.
 
 | Place at 1.5 m | Trills | Tune | Call |
 |---|---|---|---|
