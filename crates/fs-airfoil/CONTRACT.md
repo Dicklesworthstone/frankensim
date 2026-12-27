@@ -27,6 +27,10 @@ domains, and indicial kernels.
   representation; explicit moment reference station.
 - `thin_airfoil(α, f/c, log10 Re)` — classical exact parabolic-camber results:
   cl = 2π(α + 2f), cm_c/4 = −πf, cd = 0 (inviscid baseline).
+- `polar::zero_lift_angle_rad(line)` and `polar::smooth_entry_angle_rad(line)`
+  — for any `MeanLine`, the angle without lift and the angle at which the
+  stream meets the leading edge smoothly (Theodorsen's ideal angle, A₀ = 0);
+  the second is zero for a symmetric or parabolic line.
 - `flat_plate_separated(α, log10 Re)` — cn = CD90·sin α with CD90 = 1.98,
   ca = 0, cp walking c/4 → c/2; the low envelope of post-stall.
 - `wind_to_body` / `body_to_wind` — exact rotation pair; `transfer_moment` —
@@ -218,7 +222,8 @@ pinned Wagner-trace golden 7897e5d7.
 
 `tests/analytic_battery.rs`: thin-airfoil exact classical results (zero-lift
 angle, 4πf at α = 0, 2π slope by central difference, α-independent cm_c/4,
-bit-exact odd symmetry); flat-plate shape (CD90 anchor at ±90°, cp at
+bit-exact odd symmetry); smooth-entry angle against the mean slope of the
+line integrated over the circle; flat-plate shape (CD90 anchor at ±90°, cp at
 mid-chord, odd symmetry, separated-below-attached check); decomposition
 round-trips + moment-transfer inversion + cm-about-cp vanishing; refusals at
 cap and cap+1 with domain-stating messages; provenance-gate falsifier; pinned

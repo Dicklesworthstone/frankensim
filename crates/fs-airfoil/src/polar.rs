@@ -332,6 +332,31 @@ pub fn zero_lift_angle_rad(mean_line: MeanLine) -> Result<f64, Refusal> {
     Ok(-at_zero.cl / (2.0 * PI))
 }
 
+/// The angle of attack [rad] at which the stream meets the leading edge of a thin section smoothly, so that
+/// `A_0 = 0` and nothing has to flow round the edge (Theodorsen's ideal angle). Zero for a symmetric or
+/// parabolic line; positive when the deepest camber lies ahead of mid-chord.
+///
+/// # Errors
+/// Propagates mean-line validation errors from [`thin_airfoil_mean_line`].
+pub fn smooth_entry_angle_rad(mean_line: MeanLine) -> Result<f64, Refusal> {
+    thin_airfoil_mean_line(0.0, mean_line, 6.0)?;
+    let MeanLine::NacaFourDigit {
+        max_camber: m,
+        max_camber_pos: p,
+    } = mean_line
+    else {
+        return Ok(0.0);
+    };
+    if m == 0.0 || p == 0.5 {
+        return Ok(0.0);
+    }
+    let cos_tp = 1.0 - 2.0 * p;
+    let sin_tp = 2.0 * det::sqrt(p * (1.0 - p));
+    let ahead = sin_tp - det::atan2(sin_tp, cos_tp) * cos_tp;
+    let behind = -PI * cos_tp - ahead;
+    Ok((m / (p * p) * ahead + m / ((1.0 - p) * (1.0 - p)) * behind) / PI)
+}
+
 impl SectionPolar {
     /// Decode a canonical `.fsmcdpk` material card pack from bytes and build a
     /// [`SectionPolar`].

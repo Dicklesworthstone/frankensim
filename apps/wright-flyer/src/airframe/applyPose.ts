@@ -8,15 +8,11 @@ import type { ControlState, FlyerPose } from "./pose.ts";
 import { computePose } from "./pose.ts";
 
 export function applyPose(a: FlyerAirframe, p: FlyerPose): void {
-  // Canard pitches about its hinge axis (+y in the airframe's frame).
-  a.canardGroup.rotation.x = p.canardRad;
+  // Positive raises the elevator's leading edge, and the nose; about the airframe's +x, its left, that is a negative turn.
+  a.canardGroup.rotation.x = -p.canardRad;
   // Twin rudders yaw together.
   a.rudderGroup.rotation.y = p.rudderRad;
-  // Warp: tip-section twist (the airframe's 0.6 mode-shape factor is
-  // applied inside its own update helper; here we drive the groups the
-  // interface exposes — upper/lower wing tip rotations mirror L/R).
-  a.upperWing.rotation.z = p.warpTipRad * 0.05;
-  a.lowerWing.rotation.z = p.warpTipRad * 0.05;
+  a.setWarp(p.warpTipRad);
   // Hip cradle slides with the warp command, from where it rests. The pilot moves his hips the way he
   // wants to go: a right wing down (+warp) is hips to the right, which is -x in the airframe's frame.
   a.cradleGroup.position.x = CRADLE_REST_X_M - p.cradleOffsetM;

@@ -17,8 +17,9 @@
 //! they are never obtained by solving a steady BEMT problem and delaying
 //! its answer. Uniform disk momentum replaces the steady annular Prandtl
 //! closure, so their steady radial distributions are different. No blade
-//! unsteadiness, azimuthal harmonics, skew wake, swirl, reverse throughflow,
-//! moving-wake geometry or historical validation is supplied.
+//! unsteadiness, azimuthal harmonics, skew wake, swirl, moving-wake geometry
+//! or historical validation is supplied. Reverse throughflow needs
+//! [`AxialFlow::Any`]; the default law refuses it.
 
 use fs_math::det;
 
@@ -31,6 +32,36 @@ const MAX_BRACKET_EXPANSIONS: usize = 24;
 /// Mean and first spatial harmonics with physical modal air inertia.
 pub mod first_harmonic;
 
+/// The axial flows over which the disk's momentum law is stated.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AxialFlow {
+    /// A normal slipstream: head flow, with braking induction up to `0.4 V`. Any other flow is refused.
+    #[default]
+    Normal,
+    /// Every head and tail flow, with the blades turning either way. With `a = -v_i / V`, the share of
+    /// the oncoming flow that the disk takes out, momentum theory `T = 2 rho A v_i |V + v_i|` holds on
+    /// both sides of `0.348 < a < 1.333`. Inside that range the wake is not carried away from the disk
+    /// and momentum theory fails; there the induced velocity is Johnson's baseline curve through measured
+    /// rotors in axial descent, `v_i/v_h = b x + c x^2 + d x^3` in `x = V/v_h` from -1.5 to -2.1, with
+    /// `v_h^2 = T / (2 rho A)` (NASA/TP-2005-213477, table 3 step 2.2 and table 4 points A and B, at zero
+    /// edgewise speed).
+    /// A braking head flow is the same flow seen from the other side.
+    ///
+    /// That curve is a mean: the flow it stands for is unsteady. It leaves out the report's added
+    /// vortex-ring increment, whose falling branch gives several inductions for one thrust.
+    Any,
+}
+
+/// `b`, `c`, `d` of the measured curve: momentum theory's value and slope at A (`x = -1.5`), its value
+/// at B (`x = -2.1`).
+const DESCENT_CUBIC: [f64; 3] = [
+    2.961_179_201_998_940_2,
+    6.081_572_269_331_921,
+    2.145_709_274_962_492_4,
+];
+/// `a = -v_i / V` at A, on momentum theory's descent branch, and at B, on its windmill branch.
+const DESCENT_SHARES: [f64; 2] = [4.0 / 3.0, 0.347_544_661_013_503_56];
+
 /// Constant-density uniform disk, with SI geometry and physical air inertia.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct UniformAxialInflow {
@@ -38,6 +69,8 @@ pub struct UniformAxialInflow {
     density_kg_m3: f64,
     area_m2: f64,
     apparent_mass_kg: f64,
+    flow: AxialFlow,
+    finite_blades: bool,
 }
 
 /// Continuous axial momentum balance at one stored induced velocity.
@@ -141,7 +174,27 @@ impl UniformAxialInflow {
             density_kg_m3,
             area_m2,
             apparent_mass_kg,
+            flow: AxialFlow::Normal,
+            finite_blades: false,
         })
+    }
+
+    /// The same disk with its momentum law stated over `flow`.
+    #[must_use]
+    pub const fn over(self, flow: AxialFlow) -> Self {
+        Self { flow, ..self }
+    }
+
+    /// The same disk driven by as many blades as the rotor has. Without this every section meets the disk's mean
+    /// induced velocity, as if the blades were innumerable, and the tips carry full load. With it a section meets that
+    /// velocity divided by Prandtl's tip and root factor, the one `bemt_solve` uses. The blades' extra work goes
+    /// into their tip vortices: it is part of the shaft's work and never of the wake's.
+    #[must_use]
+    pub const fn finite_blades(self) -> Self {
+        Self {
+            finite_blades: true,
+            ..self
+        }
     }
 
     /// Fixed density [kg/m³]. It must not change while this wake is advanced.
@@ -162,6 +215,39 @@ impl UniformAxialInflow {
         self.apparent_mass_kg
     }
 
+    pub(crate) const fn flow(self) -> AxialFlow {
+        self.flow
+    }
+
+    /// The disk's axial momentum flux [N] at one induced velocity: the thrust it holds in steady flow.
+    fn momentum_flux_n(self, axial_mps: f64, induced_mps: f64) -> f64 {
+        let normal =
+            2.0 * self.density_kg_m3 * self.area_m2 * induced_mps * (axial_mps + induced_mps);
+        if self.flow == AxialFlow::Normal {
+            return normal;
+        }
+        let share = -induced_mps / axial_mps;
+        let [share_a, share_b] = DESCENT_SHARES;
+        if share > share_b && share < share_a {
+            // `v_i / V = b + c x + d x^2`, solved for the root between A and B; then `T = 2 rho A (V/x)^2`.
+            let [b, c, d] = DESCENT_CUBIC;
+            let x = (-c - det::sqrt(c * c - 4.0 * d * (b + share))) / (2.0 * d);
+            let hover = axial_mps / x;
+            return (2.0 * self.density_kg_m3 * self.area_m2 * hover * hover).copysign(induced_mps);
+        }
+        normal.abs().copysign(induced_mps)
+    }
+
+    /// Whether the disk's own law covers this flow.
+    pub(crate) fn admit(self, axial_mps: f64, induced_mps: f64) -> Result<(), Refusal> {
+        match self.flow {
+            AxialFlow::Normal => self.admit_flow(axial_mps, induced_mps),
+            AxialFlow::Any if axial_mps.is_finite() && induced_mps.is_finite() => Ok(()),
+            AxialFlow::Any => Err(invalid("nonfinite flow")),
+        }
+    }
+
+    /// Whether the disk has a normal slipstream, whatever flow its law covers.
     pub(crate) fn admit_flow(self, axial_mps: f64, induced_mps: f64) -> Result<(), Refusal> {
         if !axial_mps.is_finite() || !induced_mps.is_finite() || axial_mps < 0.0 {
             return Err(invalid(
@@ -189,9 +275,8 @@ impl UniformAxialInflow {
         induced_mps: f64,
         thrust_n: f64,
     ) -> Result<InflowRate, Refusal> {
-        self.admit_flow(axial_mps, induced_mps)?;
-        let momentum_flux_n =
-            2.0 * self.density_kg_m3 * self.area_m2 * induced_mps * (axial_mps + induced_mps);
+        self.admit(axial_mps, induced_mps)?;
+        let momentum_flux_n = self.momentum_flux_n(axial_mps, induced_mps);
         let acceleration_mps2 = (thrust_n - momentum_flux_n) / self.apparent_mass_kg;
         if ![thrust_n, momentum_flux_n, acceleration_mps2]
             .into_iter()
@@ -206,7 +291,8 @@ impl UniformAxialInflow {
     }
 
     /// Integrate the SAME blade section force law used by `bemt_solve` at a
-    /// stored, spatially uniform induction. No annular equilibrium is imposed.
+    /// stored, spatially uniform induction. No annular equilibrium is imposed. With [`Self::finite_blades`] each
+    /// section meets that induction over Prandtl's factor.
     /// Prepared source tables use the actual induced section speed for Reynolds
     /// number, together with this wake's fixed density. A stopped blade retains
     /// the section law's drag and signed torque under axial throughflow; only
@@ -224,8 +310,11 @@ impl UniformAxialInflow {
     ) -> Result<RotorEvaluation, Refusal> {
         let rotor = input.geometry();
         rotor.admit()?;
-        self.admit_flow(axial_mps, induced_mps)?;
-        if rotor.radius_m != self.radius_m || !omega_rad_s.is_finite() || omega_rad_s < 0.0 {
+        self.admit(axial_mps, induced_mps)?;
+        if rotor.radius_m != self.radius_m
+            || !omega_rad_s.is_finite()
+            || (omega_rad_s < 0.0 && self.flow == AxialFlow::Normal)
+        {
             return Err(invalid(
                 "rotor radius mismatch or negative/nonfinite blade speed",
             ));
@@ -243,7 +332,7 @@ impl UniformAxialInflow {
         let mut torque_nm = 0.0;
         for (index, station) in rotor.stations.iter().enumerate() {
             let radius = station.r_over_r * rotor.radius_m;
-            let loads = StationProblem {
+            let problem = StationProblem {
                 rotor: input,
                 station,
                 index,
@@ -252,8 +341,12 @@ impl UniformAxialInflow {
                 tangential: omega_rad_s * radius,
                 radius,
                 root_radius,
-            }
-            .blade_loads(induced_mps)?;
+            };
+            let loads = if self.finite_blades {
+                problem.finite_blade_loads(induced_mps)?
+            } else {
+                problem.section_loads(induced_mps)?
+            };
             let width = if index == 0 {
                 let high = if rotor.stations.len() == 1 {
                     1.0
@@ -395,7 +488,7 @@ impl UniformAxialInflow {
         if !wake_load_n.is_finite() {
             return Err(invalid("external wake force must be finite").into());
         }
-        self.admit_flow(axial_mps, induced_mps)?;
+        self.admit(axial_mps, induced_mps)?;
         let (after, midpoint, thrust_n, torque_nm) = self.solve_rotor_midpoint(
             input,
             induced_mps,
@@ -462,7 +555,6 @@ impl UniformAxialInflow {
         checkpoint()?;
         let (g_old, t_old, q_old) =
             self.midpoint_residual(input, v_old, v_rel, omega, wake_load_n, dt_s, v_old)?;
-        let k_mom = 2.0 * self.density_kg_m3 * self.area_m2;
         let inv_inertia = 2.0 * self.apparent_mass_kg / dt_s;
         let scale0 = (t_old.abs() + inv_inertia * (v_old.abs() + 1.0))
             .max(1.0)
@@ -475,7 +567,7 @@ impl UniformAxialInflow {
         // local thrust/momentum flux/inertia when a step leaves a small `t_old` toward
         // large equilibrium loads (prevents false nonconvergence at 1-ULP resolution).
         let tol_at = |v_mid: f64, t_mid: f64| -> f64 {
-            let flux_abs = (k_mom * v_mid * (v_rel + v_mid)).abs();
+            let flux_abs = self.momentum_flux_n(v_rel, v_mid).abs();
             let inertia_abs = (inv_inertia * (v_mid - v_old)).abs();
             MIDPOINT_REL_TOL * scale0.max(t_mid.abs()).max(flux_abs).max(inertia_abs)
         };
@@ -486,7 +578,11 @@ impl UniformAxialInflow {
         // Use the exact held-total-force midpoint as the same O(dt^2) seed. A
         // rejected seed falls back to v_old without constructing a Refusal:
         // the coupled blade law may still have an admissible normal-flow root.
-        let v_min = -MAX_BRAKING_INDUCTION * v_rel;
+        let v_normal = -MAX_BRAKING_INDUCTION * v_rel;
+        let v_min = match self.flow {
+            AxialFlow::Normal => v_normal,
+            AxialFlow::Any => f64::NEG_INFINITY,
+        };
         let held_force = if wake_load_n == 0.0 {
             t_old
         } else {
@@ -496,7 +592,11 @@ impl UniformAxialInflow {
             .held_midpoint(v_old, v_rel, held_force, dt_s)
             .and_then(|midpoint| {
                 let after = midpoint + (midpoint - v_old);
-                if !after.is_finite() || !midpoint.is_finite() || after < v_min || midpoint < v_min
+                if !after.is_finite()
+                    || !midpoint.is_finite()
+                    || v_rel < 0.0
+                    || after < v_normal
+                    || midpoint < v_normal
                 {
                     return None;
                 }
@@ -533,7 +633,7 @@ impl UniformAxialInflow {
             let dir = if prev_g < 0.0 { 1.0 } else { -1.0 };
             let mut step_len = (prev_v - v_old)
                 .abs()
-                .max(0.05 * (v_old.abs() + v_rel + 1.0));
+                .max(0.05 * (v_old.abs() + v_rel.abs() + 1.0));
             let mut found = None;
             for _ in 0..MAX_BRACKET_EXPANSIONS {
                 checkpoint()?;
@@ -641,7 +741,8 @@ impl UniformAxialInflow {
     /// Its rationalized normal root retains arbitrarily weak loading.
     /// Momentum and the quadratic storage/work balance close to roundoff.
     /// This is second order for held inputs, not a global coupled passivity
-    /// claim. A step that leaves normal throughflow refuses instead of clipping.
+    /// claim. A step that leaves normal throughflow refuses instead of clipping,
+    /// whatever flow the disk's law covers: the quadratic is the normal law's.
     ///
     /// # Errors
     /// `dynamic-inflow-invalid`, `dynamic-inflow-wake-domain`, or
@@ -667,6 +768,9 @@ impl UniformAxialInflow {
                 )
             })?;
         let after = midpoint + (midpoint - induced_mps);
+        for flow in [induced_mps, after, midpoint] {
+            self.admit_flow(axial_mps, flow)?;
+        }
         self.step_receipt(induced_mps, axial_mps, thrust_n, 0.0, dt_s, midpoint, after)
     }
 
@@ -699,8 +803,8 @@ impl UniformAxialInflow {
         midpoint: f64,
         after: f64,
     ) -> Result<InflowStep, Refusal> {
-        self.admit_flow(axial_mps, after)?;
-        self.admit_flow(axial_mps, midpoint)?;
+        self.admit(axial_mps, after)?;
+        self.admit(axial_mps, midpoint)?;
         self.step_values(
             induced_mps,
             axial_mps,
@@ -726,7 +830,7 @@ impl UniformAxialInflow {
         midpoint: f64,
         after: f64,
     ) -> Option<InflowStep> {
-        let flux = 2.0 * self.density_kg_m3 * self.area_m2 * midpoint * (axial_mps + midpoint);
+        let flux = self.momentum_flux_n(axial_mps, midpoint);
         let total_force = if wake_load_n == 0.0 {
             thrust_n
         } else {

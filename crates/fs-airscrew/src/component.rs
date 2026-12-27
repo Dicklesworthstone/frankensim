@@ -38,7 +38,8 @@
 //! `Q*Omega - T*V_rel + F_wake*v_i_mid - dE/dt
 //!  = P_profile + 2*rho*A*v_i_mid^2*(V_rel + v_i_mid) >= 0`.
 //!
-//! `F_wake = 0` when the optional wake port is absent.
+//! `F_wake = 0` when the optional wake port is absent. With [`RotorComponent::finite_blades`] the right side also has
+//! `sum dT (w - v_i_mid) >= 0`, the energy of the tip vortices, with `w` the induced velocity a section meets.
 //!
 //! In [`RotorInflowMode::QuasiSteady`], no wake energy is stored (`E = 0`) and each radial
 //! station reuses `StationProblem::solve` (scalar Picard-plus-secant) without heap
@@ -69,7 +70,7 @@ use fs_ports::component::{
 };
 use fs_ports::{PortKind, StableId};
 
-use crate::dynamic_inflow::UniformAxialInflow;
+use crate::dynamic_inflow::{AxialFlow, UniformAxialInflow};
 use crate::{Refusal, Rotor, RotorInput, StationProblem};
 
 const ROTOR_STATE_TAG: u64 = 0x4653_4153_5254_5231; // "FSASRTR1"
@@ -276,6 +277,22 @@ impl<R: RotorInput> RotorComponent<R> {
         Self::new(input, density_kg_m3, RotorInflowMode::QuasiSteady)
     }
 
+    /// The same rotor with its uniform wake's momentum law stated over `flow`. The quasi-steady mode
+    /// solves each annulus on its own and keeps the normal slipstream.
+    #[must_use]
+    pub fn over(mut self, flow: AxialFlow) -> Self {
+        self.inflow = self.inflow.over(flow);
+        self
+    }
+
+    /// The same rotor with the tip and root loss of finitely many blades in its dynamic inflow
+    /// ([`UniformAxialInflow::finite_blades`]). The quasi-steady mode always has it.
+    #[must_use]
+    pub fn finite_blades(mut self) -> Self {
+        self.inflow = self.inflow.finite_blades();
+        self
+    }
+
     /// Fixed underlying geometry and section law.
     #[must_use]
     pub const fn input(&self) -> &R {
@@ -464,12 +481,14 @@ impl<R: RotorInput> Component for RotorComponent<R> {
             0.0
         };
 
-        if omega < 0.0 {
+        let any_flow =
+            self.mode == RotorInflowMode::DynamicInflow && self.inflow.flow() == AxialFlow::Any;
+        if omega < 0.0 && !any_flow {
             return Err(RotorComponentError::Invalid(
                 "reversed blade angular velocity (Omega < 0) is outside normal rotor domain",
             ));
         }
-        if !v_rel.is_finite() || v_rel < 0.0 {
+        if !v_rel.is_finite() || (v_rel < 0.0 && !any_flow) {
             return Err(RotorComponentError::Invalid(
                 "reversed incident relative axial velocity (v_axial + v_wind < 0) refused",
             ));
@@ -480,7 +499,7 @@ impl<R: RotorInput> Component for RotorComponent<R> {
 
         let (v_new, v_report, v_mid, thrust_n, torque_nm, stored_change_j) = match self.mode {
             RotorInflowMode::DynamicInflow => {
-                self.inflow.admit_flow(v_rel, old.induced_mps)?;
+                self.inflow.admit(v_rel, old.induced_mps)?;
                 let step = self
                     .inflow
                     .step_rotor_with_load_checkpointed::<RotorComponentError>(

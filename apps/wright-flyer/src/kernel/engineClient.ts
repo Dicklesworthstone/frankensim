@@ -2,8 +2,11 @@
 // and keeps the facts of the run so far, all of them read off engine snapshots;
 // it computes nothing physical itself.
 
-import { type FlightSnapshot, type EngineMessage, type EngineRequest, decodeSnapshot, type Outcome, SNAPSHOT_F64S } from "./protocol.ts";
+import type { FlightRecord } from "../flightRecord.ts";
+import { deepestPart, type Outline, outlineOf } from "../flightView.ts";
+import { type FlightSnapshot, type EngineMessage, type EngineRequest, decodeSnapshot, type Launch, type Outcome, type PilotInput, SNAPSHOT_F64S, type StepInput } from "./protocol.ts";
 import { type ScenarioKey, SCENARIO } from "./protocol.ts";
+import { parseWasmPreference, type WasmVariant } from "./wasmVariant.ts";
 
 /** What the run has shown so far, read off the engine's snapshots. */
 export interface RunFacts {
@@ -26,12 +29,18 @@ export interface RunFacts {
   peakLiftAirborneN: number;
   /** Largest angle of attack, either way, while off the rail and off the sand [rad]. */
   peakAlphaAirborneRad: number;
+  /** Largest speed through the air [m/s]. */
+  peakAirspeedMps: number;
   last: FlightSnapshot | null;
+  /** The engine's sentence on the first part other than the skids to touch the sand, when the launch counts such strikes. */
+  strike: string | null;
   /** How the run ended, when it has. */
   ended:
     | { outcome: Outcome; timeS: number }
     | { refusal: string; timeS: number }
     | { outOfSite: true; timeS: number }
+    | { blownBack: true; timeS: number }
+    | { struck: string; timeS: number }
     | null;
 }
 
@@ -48,7 +57,9 @@ export function emptyFacts(): RunFacts {
     sustainedFlight: false,
     peakLiftAirborneN: 0,
     peakAlphaAirborneRad: 0,
+    peakAirspeedMps: 0,
     last: null,
+    strike: null,
     ended: null,
   };
 }
@@ -67,6 +78,8 @@ export interface CardInfo {
   groundEffect: boolean | null;
   /** Angle of attack where the wing sections' attached flow begins to give way [rad]. Null when an older engine card omits it. */
   stallStartRad: number | null;
+  /** The pitch assist: elevator it adds per radian the nose is off and per radian a second it turns, and the most it adds [rad]. Null when an older engine card omits it. */
+  assist: { perRad: number; perRadS: number; mostRad: number } | null;
 }
 
 export interface ReadyInfo {
@@ -75,13 +88,26 @@ export interface ReadyInfo {
   card: CardInfo;
   trimCanardRad: number;
   first: FlightSnapshot;
+  wasmVariant?: WasmVariant;
+}
+
+export interface LinkageProbes {
+  canardHingeNm?: number;
+  canardPilotN?: number;
+  leverReleased?: boolean;
+  impactSummary?: string;
+  impactBladeStruck?: boolean;
 }
 
 export interface EngineEvents {
   onReady(info: ReadyInfo): void;
-  onSnapshot(snapshot: FlightSnapshot, facts: RunFacts, stepMs: number): void;
-  onRefusal(message: string, facts: RunFacts): void;
+  /** One accepted step, with the input it was taken on. */
+  onSnapshot(snapshot: FlightSnapshot, facts: RunFacts, stepMs: number, input: StepInput, linkage?: LinkageProbes): void;
+  /** The flight is over: at rest, refused by the engine, in the sand, or past the ground the page covers (`record.facts.ended`). */
+  onEnd(record: FlightRecord): void;
   onFatal(message: string): void;
+  /** The engine will not fly this launch's aircraft, and says why. Another one can still be started. */
+  onUnflyable(message: string): void;
 }
 
 const SCENARIO_KEYS = Object.keys(SCENARIO) as ScenarioKey[];
@@ -102,11 +128,36 @@ export function outOfSite(s: FlightSnapshot): boolean {
     -s.posNed[2] > OUT_OF_SITE_M.up
   );
 }
+
+/**
+ * How far back from its starting place the machine may roll on its truck before the page ends the run [m]. A limit of
+ * the page: the engine's rail has no beginning. A gust can push a launch at full throttle back and let it fly after
+ * all, by up to 12.5 m in 200 launches hands off (21 to 35 mph, 40 gust seeds).
+ */
+export const RAIL_BACK_M = 20;
+
+/** True once the wind has pushed the machine, still on its truck, that far back. */
+export function blownBack(s: FlightSnapshot): boolean {
+  return s.onRail && s.posNed[0] < -RAIL_BACK_M;
+}
+
+/**
+ * How deep a part other than the skids may be in the sand before the page ends the run [m]. The engine pushes back on
+ * the skids only, so past a graze the rest of the motion would be wrong.
+ */
+export const STRUCK_DEPTH_M = 0.5;
+
+/** The part of the aircraft that has gone into the sand, or null. */
+export function struckPart(s: FlightSnapshot, outline: Outline): string | null {
+  const deepest = deepestPart(s, outline);
+  return deepest !== null && deepest.depthM > STRUCK_DEPTH_M ? deepest.part : null;
+}
+
 /** Parse the engine's card JSON; unknown numbers fail loudly. */
 export function parseCard(json: string): CardInfo {
   const raw = JSON.parse(json) as Record<string, unknown>;
-  const num = (key: string): number => {
-    const value = raw[key];
+  const num = (key: string, from: Record<string, unknown> = raw): number => {
+    const value = from[key];
     if (typeof value !== "number" || !Number.isFinite(value)) {
       throw new RangeError(`card field ${key} is not a finite number: ${String(value)}`);
     }
@@ -131,7 +182,10 @@ export function parseCard(json: string): CardInfo {
     throw new RangeError("card field ground_effect is not a boolean");
   }
   const stallStartRad = raw.stall_start_rad === undefined ? null : num("stall_start_rad");
-  return { ...numeric, catapult, groundEffect: groundEffect ?? null, stallStartRad };
+  const gains = raw.assist as Record<string, unknown> | undefined;
+  const assist =
+    gains === undefined ? null : { perRad: num("per_rad", gains), perRadS: num("per_rad_s", gains), mostRad: num("most_rad", gains) };
+  return { ...numeric, catapult, groundEffect: groundEffect ?? null, stallStartRad, assist };
 }
 
 /**
@@ -180,6 +234,7 @@ export function accumulate(facts: RunFacts, s: FlightSnapshot): RunFacts {
       s.outcome === "airborne" ? Math.max(facts.peakLiftAirborneN, s.lift) : facts.peakLiftAirborneN,
     peakAlphaAirborneRad:
       s.outcome === "airborne" ? Math.max(facts.peakAlphaAirborneRad, Math.abs(s.alpha)) : facts.peakAlphaAirborneRad,
+    peakAirspeedMps: Math.max(facts.peakAirspeedMps, s.airspeed),
     sustainedFlight: facts.sustainedFlight || (s.outcome === "airborne" && s.lift >= s.weight),
     ended: null,
   };
@@ -215,6 +270,10 @@ export class EngineClient {
   private phase: "idle" | "starting" | "running" = "idle";
   /** The flight's receipt so far, from the first snapshot on. */
   private digest = new SnapshotDigest();
+  private launch: Launch | null = null;
+  private outline: Outline = {};
+  /** The flight so far, from `ready` on. */
+  private record: FlightRecord | null = null;
 
   constructor(events: EngineEvents) {
     this.events = events;
@@ -242,6 +301,16 @@ export class EngineClient {
     this.events.onFatal(message);
   }
 
+  /** Close the flight's record and hand it over. Frames still on their way belong to no flight. */
+  private end(): void {
+    this.phase = "idle";
+    const record = this.record;
+    if (record !== null) {
+      this.worker.postMessage({ type: "pause", on: true } satisfies EngineRequest);
+      this.events.onEnd({ ...record, facts: this.facts, digest: this.digest.hex });
+    }
+  }
+
   private receive(msg: EngineMessage): void {
     if (this.dead || msg.runId !== this.runId || this.phase === "idle") {
       return;
@@ -253,24 +322,28 @@ export class EngineClient {
         this.phase = "idle";
         this.events.onFatal(msg.message);
         return;
+      case "unflyable":
+        this.phase = "idle";
+        this.events.onUnflyable(msg.message);
+        return;
       case "refusal":
         if (this.phase !== "running") {
           return;
         }
-        this.phase = "idle";
+        this.record?.inputs.push(msg.input);
         this.facts = { ...this.facts, ended: { refusal: msg.message, timeS: this.facts.last?.timeS ?? 0 } };
-        this.events.onRefusal(msg.message, this.facts);
+        this.end();
         return;
       case "ready": {
         if (this.phase !== "starting") {
           return;
         }
-        if (msg.words === undefined) {
+        if (msg.words === undefined || msg.air === undefined) {
           this.fail("The engine sent a ready message without a first frame.");
           return;
         }
         const scenario = SCENARIO_KEYS[msg.scenario];
-        if (scenario === undefined) {
+        if (scenario === undefined || this.launch === null) {
           this.fail(`The engine reported an unknown scenario ${msg.scenario}.`);
           return;
         }
@@ -280,21 +353,72 @@ export class EngineClient {
         this.digest.add(msg.words);
         this.facts = accumulate(emptyFacts(), first);
         this.phase = "running";
-        this.events.onReady({ scenario, stepS: msg.stepS, card, trimCanardRad: msg.trimCanardRad, first });
+        this.record = {
+          launch: this.launch,
+          engine: msg.engine,
+          stepS: msg.stepS,
+          card,
+          trimCanardRad: msg.trimCanardRad,
+          snapshots: [first],
+          air: [msg.air],
+          inputs: [],
+          facts: this.facts,
+          digest: this.digest.hex,
+        };
+        this.events.onReady({
+          scenario,
+          stepS: msg.stepS,
+          card,
+          trimCanardRad: msg.trimCanardRad,
+          first,
+          wasmVariant: msg.wasmVariant,
+        });
         return;
       }
       case "frame": {
         if (this.phase !== "running") {
           return;
         }
-        if (msg.words === undefined) {
+        if (msg.words === undefined || msg.air === undefined) {
           this.fail("The engine sent a frame without its snapshot.");
           return;
         }
         const snapshot = decodeSnapshot(msg.words);
         this.digest.add(msg.words);
         this.facts = accumulate(this.facts, snapshot);
-        this.events.onSnapshot(snapshot, this.facts, msg.stepMs);
+        if (msg.impactSummary?.startsWith("First strike")) {
+          this.facts = { ...this.facts, strike: msg.impactSummary.replaceAll("N*m", "N·m") };
+        }
+        if (this.facts.ended === null) {
+          if (this.launch?.airframeStrikes) {
+            if (msg.impactBladeStruck) {
+              this.facts = { ...this.facts, ended: { struck: "propeller", timeS: snapshot.timeS } };
+            }
+          } else {
+            const struck = struckPart(snapshot, this.outline);
+            if (struck !== null) {
+              this.facts = { ...this.facts, ended: { struck, timeS: snapshot.timeS } };
+            }
+          }
+          if (this.facts.ended === null && blownBack(snapshot)) {
+            this.facts = { ...this.facts, ended: { blownBack: true, timeS: snapshot.timeS } };
+          } else if (this.facts.ended === null && outOfSite(snapshot)) {
+            this.facts = { ...this.facts, ended: { outOfSite: true, timeS: snapshot.timeS } };
+          }
+        }
+        this.record?.snapshots.push(snapshot);
+        this.record?.air.push(msg.air);
+        this.record?.inputs.push(msg.input);
+        this.events.onSnapshot(snapshot, this.facts, msg.stepMs, msg.input, {
+          canardHingeNm: msg.canardHingeNm,
+          canardPilotN: msg.canardPilotN,
+          leverReleased: msg.leverReleased,
+          impactSummary: msg.impactSummary,
+          impactBladeStruck: msg.impactBladeStruck,
+        });
+        if (this.facts.ended !== null) {
+          this.end();
+        }
         return;
       }
       default:
@@ -302,17 +426,61 @@ export class EngineClient {
     }
   }
 
-  /** Build the aircraft and start stepping. Any run in progress is dropped, with its frames still in flight. */
-  start(scenario: ScenarioKey, headwindMps: number, assist: boolean, gustSeed: bigint | null = null): void {
+  /**
+   * Build the aircraft and start stepping. Any run in progress is dropped, with its frames still in flight.
+   * With a `script` the engine takes those recorded inputs and not the pilot's.
+   */
+  start(launch: Launch, script: StepInput[] | null = null): void {
     if (this.dead) {
       this.events.onFatal("The engine stopped earlier on this page. Reload the page to fly again.");
       return;
     }
     this.facts = emptyFacts();
     this.digest = new SnapshotDigest();
+    this.launch = launch;
+    this.outline = outlineOf(launch.design);
+    this.record = null;
     this.runId += 1;
     this.phase = "starting";
-    this.worker.postMessage({ type: "start", runId: this.runId, scenario: SCENARIO[scenario], headwindMps, assist, gustSeed } satisfies EngineRequest);
+    const {
+      scenario,
+      headwindMps,
+      assist,
+      gustSeed,
+      design,
+      slipstream,
+      throttle,
+      mechanicalCanard,
+      boundaryLayerWind,
+      airframeStrikes,
+      realisticEngine,
+      addedMass,
+    } = launch;
+    const wasmPreference =
+      typeof window !== "undefined" ? parseWasmPreference(window.location.search) : "auto";
+    this.worker.postMessage({
+      type: "start",
+      runId: this.runId,
+      scenario: SCENARIO[scenario],
+      headwindMps,
+      assist,
+      gustSeed,
+      design,
+      slipstream,
+      throttle,
+      mechanicalCanard,
+      boundaryLayerWind,
+      airframeStrikes,
+      realisticEngine,
+      addedMass,
+      wasmPreference,
+      script,
+    } satisfies EngineRequest);
+  }
+
+  /** The flight so far, or null before its first state. Its lists grow with every step; its facts and its receipt are whole only at its end. */
+  flight(): FlightRecord | null {
+    return this.record;
   }
 
   /** The receipt of every snapshot so far this flight (see `SnapshotDigest`). */
@@ -326,12 +494,24 @@ export class EngineClient {
   }
 
   /** The pilot's controls, applied from the next engine step. */
-  input(canardOffsetRad: number, warpRad: number): void {
-    this.worker.postMessage({ type: "input", canardOffsetRad, warpRad });
+  input({ canard, warp }: PilotInput): void {
+    this.worker.postMessage({ type: "input", canard, warp } satisfies EngineRequest);
   }
 
   setAssist(on: boolean): void {
     this.worker.postMessage({ type: "assist", on });
+  }
+
+  setThrottle(value: number): void {
+    this.worker.postMessage({ type: "throttle", value } satisfies EngineRequest);
+  }
+
+  setLeverReleased(released: boolean): void {
+    this.worker.postMessage({ type: "leverReleased", released } satisfies EngineRequest);
+  }
+
+  setEngineCutout(cut: boolean): void {
+    this.worker.postMessage({ type: "engineCutout", cut } satisfies EngineRequest);
   }
 
   setPaused(on: boolean): void {

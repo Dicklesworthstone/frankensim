@@ -4,7 +4,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { K, SCENARIO, SCENARIO_INFO, SNAPSHOT_F64S, STEP_S, configureGusts, decodeSnapshot, launchFromParams } from "../src/kernel/protocol.ts";
+import { GUST_PRESET_WIND_MPS, K, SCENARIO, SCENARIO_INFO, SNAPSHOT_F64S, STEP_S, configureGusts, decodeSnapshot, engineFault, launchFromParams, pilotThrottle } from "../src/kernel/protocol.ts";
 
 /**
  * The engine's word order (`FlyerFlightSystem::snapshot_into`), written out by
@@ -128,7 +128,7 @@ test("scenario numbering matches the engine and the recorded winds are restated"
   assert.equal(SCENARIO.kittyHawkDec17, 0);
   assert.equal(SCENARIO.huffman1904Catapult, 1);
   assert.equal(SCENARIO.airborneTrim, 2);
-  assert.equal(SCENARIO_INFO.kittyHawkDec17.headwindMps, 12.07);
+  assert.equal(SCENARIO_INFO.kittyHawkDec17.headwindMps, 21 * 0.44704, "the wind read at the camp");
   assert.equal(SCENARIO_INFO.kittyHawkDec17.railLengthM, 18.288);
   assert.equal(SCENARIO_INFO.huffman1904Catapult.railLengthM, 30);
   assert.equal(SCENARIO_INFO.airborneTrim.headwindMps, 0);
@@ -138,16 +138,82 @@ test("the page steps at 1/30 s", () => {
   assert.equal(STEP_S, 1 / 30);
 });
 
+test("the start-up check passes a working engine and names what a broken one did", () => {
+  const engine = (change: (words: Float64Array) => void) =>
+    class {
+      advance(dtS: number, steps: number): number {
+        assert.equal(dtS * steps, 1);
+        return steps;
+      }
+      snapshot_into(words: Float64Array): void {
+        words[K.timeS] = 1;
+        words[K.posX] = 0.46;
+        words[K.onRail] = 1;
+        change(words);
+      }
+      free(): void {}
+    };
+  assert.equal(engineFault(engine(() => {})), null);
+  assert.match(engineFault(engine((w) => (w[K.ledgerResidual] = 2))) ?? "", /energy account is off by 2 J/);
+  assert.match(engineFault(engine((w) => (w[K.posX] = -4))) ?? "", /it is at -4 m/);
+  assert.match(engineFault(engine((w) => (w[K.timeS] = 0.5))) ?? "", /lasted 0.5 s/);
+  assert.throws(() => engineFault(engine((w) => (w[K.posZ] = Number.NaN))), RangeError);
+});
+
+test("the pilot shuts the engine off once the machine has been down for a second, and not for a skip", () => {
+  const next = pilotThrottle();
+  const at = (timeS: number, outcome: number): number => {
+    const words = new Float64Array(SNAPSHOT_F64S);
+    words[K.timeS] = timeS;
+    words[K.outcome] = outcome;
+    return next(words);
+  };
+  assert.deepEqual([at(4, 1), at(5, 2), at(5.9, 2), at(6, 1), at(6.1, 2), at(7.05, 2)], [1, 1, 1, 1, 1, 1], "a skip");
+  assert.equal(at(7.2, 2), 0);
+  assert.equal(at(7.3, 1), 0, "it is not started again in the air");
+});
+
 test("a shared launch passes the full seed and the coastal preset to the WASM gust setter", () => {
   const calls: [bigint, ...number[]][] = [];
   const aircraft = { set_gusts: (seed: bigint, ...params: number[]) => calls.push([seed, ...params]) };
   for (const seed of [0n, 19031217n, 18446744073709551615n]) {
     const launch = launchFromParams(new URLSearchParams({ gust: String(seed) }));
-    configureGusts(aircraft, launch.gustSeed);
+    configureGusts(aircraft, launch.gustSeed, GUST_PRESET_WIND_MPS);
     assert.deepEqual(calls.at(-1), [seed, 1.8, 1.2, 0.4, 2.5, 2.0, 1.0]);
   }
+  configureGusts(aircraft, 5n, GUST_PRESET_WIND_MPS / 2);
+  assert.deepEqual(calls.at(-1), [5n, 0.9, 0.6, 0.2, 2.5, 2.0, 1.0], "half the wind has half the gusts");
   for (const query of ["", "gust=", "gust=-1", "gust=1.2", "gust=18446744073709551616"]) {
-    configureGusts(aircraft, launchFromParams(new URLSearchParams(query)).gustSeed);
+    configureGusts(aircraft, launchFromParams(new URLSearchParams(query)).gustSeed, 12);
   }
-  assert.equal(calls.length, 3, "steady launches leave the fresh engine's wind alone");
+  configureGusts(aircraft, 5n, 0);
+  assert.equal(calls.length, 4, "steady launches and calm air leave the fresh engine's wind alone");
+});
+
+test("launchFromParams round-trips wash mode, throttle, mechanical canard, and boundary-layer wind without altering defaults", () => {
+  const plain = launchFromParams(new URLSearchParams(""));
+  assert.equal("slipstream" in plain, false);
+  assert.equal("throttle" in plain, false);
+  assert.equal("mechanicalCanard" in plain, false);
+  assert.equal("boundaryLayerWind" in plain, false);
+
+  const custom = launchFromParams(new URLSearchParams("?wash=prescribed&throttle=75&canardMech=1&blWind=1"));
+  assert.equal(custom.slipstream, "prescribed");
+  assert.equal(custom.throttle, 0.75);
+  assert.equal(custom.mechanicalCanard, true);
+  assert.equal(custom.boundaryLayerWind, true);
+
+  const off = launchFromParams(new URLSearchParams("?wash=disabled&throttle=100&canardMech=0&blWind=0"));
+  assert.equal(off.slipstream, "disabled");
+  assert.equal("throttle" in off, false, "100% throttle stays default");
+  assert.equal("mechanicalCanard" in off, false);
+  assert.equal("boundaryLayerWind" in off, false);
+
+  assert.equal("airframeStrikes" in plain, false);
+  assert.equal("realisticEngine" in plain, false);
+  assert.equal("addedMass" in plain, false);
+  const ext = launchFromParams(new URLSearchParams("?strikes=1&realEng=1&addedMass=1"));
+  assert.equal(ext.airframeStrikes, true);
+  assert.equal(ext.realisticEngine, true);
+  assert.equal(ext.addedMass, true);
 });

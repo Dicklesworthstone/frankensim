@@ -50,6 +50,15 @@ body {
   inset: 0;
 }
 
+/* A new scene links its shaders first: a second or two, more on a slow machine. */
+#app[aria-busy="true"]::before {
+  content: "Preparing the scene…";
+  position: absolute;
+  inset: auto 0 calc(var(--safe-bottom) + 25%);
+  text-align: center;
+  color: var(--muted);
+}
+
 #app canvas {
   display: block;
   touch-action: none;
@@ -219,6 +228,11 @@ button {
   cursor: pointer;
   white-space: nowrap;
   touch-action: manipulation;
+}
+
+/* A button is a flex box, which would otherwise out-rank the hidden attribute. */
+button[hidden] {
+  display: none;
 }
 
 button:hover {
@@ -483,9 +497,10 @@ kbd {
 
 /* The panel's confirming button stays in reach while the panel scrolls. */
 .panel .primary {
+  width: 100%;
   position: sticky;
   bottom: 0;
-  box-shadow: 0 -12px 12px -6px var(--panel-solid);
+  box-shadow: 0 -12px 12px -6px var(--panel-solid), 0 14px 0 rgb(26 22 17);
 }
 
 .panel input[type="range"] {
@@ -494,10 +509,90 @@ kbd {
   touch-action: pan-x;
 }
 
+.the-four summary {
+  cursor: pointer;
+  font-size: 13px;
+  padding: 4px 0;
+}
+
+.the-four p {
+  margin: 10px 0 5px;
+}
+
+.the-four button {
+  width: 100%;
+  border: 1px solid var(--line-strong);
+}
+
+.comparisons td,
+.comparisons th {
+  vertical-align: top;
+}
+
+.comparisons td:nth-child(n + 2) {
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.comparisons small {
+  display: block;
+  color: var(--muted);
+}
+
+.comparisons tbody th {
+  text-align: left;
+  padding-top: 12px;
+}
+
+.comparisons ol {
+  padding-left: 18px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
 .fieldset {
   border: 0;
   margin: 0;
   padding: 0;
+}
+
+.aircraft {
+  margin-top: 14px;
+}
+
+.aircraft select {
+  width: 100%;
+  min-height: 34px;
+  margin-bottom: 9px;
+  padding: 7px 10px;
+  font: inherit;
+  font-size: 13px;
+  color: var(--ink);
+  background: var(--panel-solid);
+  border: 1px solid var(--line-strong);
+  border-radius: 9px;
+}
+
+#ui[data-pointer="coarse"] .aircraft select {
+  min-height: 44px;
+}
+
+.aircraft .why-slider {
+  margin: 0 0 6px;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.aircraft .stability {
+  margin: 14px 0 9px;
+  padding-left: 10px;
+  border-left: 2px solid var(--accent);
+  min-height: 4.5em;
+}
+
+.aircraft button {
+  margin-bottom: 9px;
 }
 
 .fieldset legend {
@@ -982,4 +1077,280 @@ kbd {
   .hint {
     transition: none;
   }
+}
+
+/* ---- after a flight: the link's note, the assist's share, the replay bar and the plot ---- */
+.card .shared {
+  padding: 8px 12px;
+  border-left: 3px solid var(--accent);
+  background: rgb(255 246 224 / 0.05);
+  font-size: 13.5px;
+}
+
+.card .stats {
+  flex-wrap: wrap;
+  gap: 10px 22px;
+}
+
+.stats dd small {
+  display: block;
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--muted);
+}
+
+.replay {
+  position: absolute;
+  left: 50%;
+  bottom: var(--safe-bottom);
+  transform: translateX(-50%);
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: min(640px, calc(100vw - 24px));
+  z-index: 2;
+}
+
+.replay[hidden] {
+  display: none;
+}
+
+.replay input[type="range"] {
+  flex: 1 1 120px;
+  min-width: 80px;
+  accent-color: var(--accent);
+}
+
+.replay-clock {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  font-size: 13px;
+}
+
+.panel.why {
+  width: min(560px, calc(100vw - 24px));
+}
+
+/* Beside the slider it belongs to: held at the bottom edge it would cover the plot. */
+.why .primary {
+  position: static;
+  box-shadow: none;
+}
+
+.why .key[hidden] {
+  display: none;
+}
+
+.why .lead {
+  font-size: 15px;
+}
+
+.why .stats {
+  flex-wrap: wrap;
+  gap: 10px 22px;
+}
+
+.why svg {
+  display: block;
+  cursor: crosshair;
+}
+
+/* Holds its line while empty, so the panel does not jump under the pointer. */
+.why-readout {
+  min-height: 3em;
+  font-variant-numeric: tabular-nums;
+}
+
+.why .legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+  color: var(--muted);
+}
+
+.why .legend[hidden] {
+  display: none;
+}
+
+.why .key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.why .key i {
+  width: 14px;
+  height: 8px;
+  border-radius: 2px;
+}
+
+.why table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.why th,
+.why td {
+  padding: 2px 6px;
+  text-align: right;
+}
+
+/* The replay bar takes the row the pads would: on a narrow screen they go up a row. */
+@media (max-width: 1100px) {
+  .replay {
+    flex-wrap: wrap;
+  }
+
+  .pads[inert] {
+    bottom: calc(var(--safe-bottom) + 104px);
+  }
+}
+
+/* ---- the air ---- */
+.air-view {
+  border-top: 1px solid var(--line);
+  padding: 4px 0;
+}
+
+.panel .air-switch {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin: 0;
+  min-height: 34px;
+  font-size: 14px;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.air-switch input {
+  width: 17px;
+  height: 17px;
+  accent-color: var(--accent);
+}
+
+.air-part {
+  padding: 0 0 8px;
+}
+
+.air-keys {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 4px 12px;
+  margin: 2px 0 8px;
+  font-size: 13px;
+}
+
+.air-keys dt {
+  color: var(--muted);
+}
+
+.air-keys dt i {
+  display: inline-block;
+  width: 14px;
+  height: 8px;
+  margin-right: 7px;
+  border-radius: 2px;
+}
+
+.air-keys dd {
+  margin: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+
+.air-bar {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 3px 8px;
+  margin: 2px 0 8px;
+  font-size: 12px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.air-bar i {
+  grid-column: 1 / -1;
+  height: 9px;
+  border-radius: 3px;
+}
+
+.air-bar span:last-child {
+  text-align: right;
+}
+
+.air-group {
+  color: var(--muted);
+}
+
+.air-slider {
+  display: grid;
+  grid-template-columns: 6.6em 1fr 4.2em;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.air-slider output {
+  text-align: right;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.air-reading {
+  width: 100%;
+  margin: 6px 0;
+  border-collapse: collapse;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.air-reading caption {
+  text-align: left;
+  color: var(--muted);
+}
+
+.air-reading th,
+.air-reading td {
+  padding: 2px 4px;
+  text-align: right;
+  font-weight: 400;
+}
+
+.air-reading th {
+  color: var(--muted);
+}
+
+.air-reading th:first-child {
+  text-align: left;
+}
+
+.air-plots svg {
+  display: block;
+  cursor: crosshair;
+}
+
+/* Holds its line while empty, so the panel does not jump under the pointer. */
+.panel .air-readout {
+  min-height: 1.5em;
+  font-variant-numeric: tabular-nums;
+}
+
+.panel .air-fault {
+  color: var(--danger);
+}
+
+.panel.air .sub,
+.panel .air-check {
+  font-size: 12px;
+  color: var(--muted);
+}
+
+#ui[data-pointer="coarse"] .air-switch,
+#ui[data-pointer="coarse"] .air-slider {
+  min-height: 44px;
 }

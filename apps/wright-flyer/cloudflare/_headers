@@ -1,3 +1,9 @@
+/wright-flyer
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
+/wright-flyer/*
+  Cross-Origin-Opener-Policy: same-origin
+  Cross-Origin-Embedder-Policy: require-corp
 /wright-flyer/assets/*
   Cache-Control: public, max-age=31536000, immutable
 /wright-flyer/staff/*

@@ -233,6 +233,7 @@ impl SnapshotRing {
         s.header.tick = tick;
         s.header.run_epoch = self.run_epoch;
         s.header.run_anchor_digest_prefix = self.run_anchor_digest_prefix;
+        s.header.model_id_prefix = self.model_id_prefix;
         s.header.sequence += 1; // even = stable
         self.read_flags[i] = false;
         self.newest = Some(i as u32);

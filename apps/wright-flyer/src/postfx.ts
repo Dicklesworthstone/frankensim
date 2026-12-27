@@ -41,8 +41,24 @@
 // 5. Frame-time probe at tier 2 vs tier 0 confirms the Critical tier is
 //    materially cheaper (composer disabled, one straight draw).
 
-import type { Camera, Scene } from "three";
-import { Vector2, type WebGLRenderer } from "three";
+import type { Camera, Material, MeshStandardMaterial, WebGLRenderer } from "three";
+import {
+  BackSide,
+  BufferGeometry,
+  DoubleSide,
+  Float32BufferAttribute,
+  FrontSide,
+  Group,
+  Light,
+  Mesh,
+  MeshDepthMaterial,
+  MeshDistanceMaterial,
+  PointLight,
+  RawShaderMaterial,
+  Scene,
+  ShaderMaterial,
+  Vector2,
+} from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
@@ -72,6 +88,12 @@ export interface PostChain {
   /** Forwarded to the composer; it multiplies into all target sizes. Must
    * match the caller's `renderer.setPixelRatio` cap of 2. */
   setPixelRatio(pr: number): void;
+  /**
+   * Link every shader a picture needs before it is drawn: through the composer and with shadows, or `direct`ly to the
+   * screen without them (tier 2). When a picture asks for them, each is linked while the page stands still; asked for
+   * ahead of it, the browser links them side by side and the page stays alive.
+   */
+  prepare(direct: boolean): Promise<void>;
   /** Advance one presentation frame; `dtS` is wall-clock seconds. Passing
    * it explicitly keeps the composer off its internal delta clock. */
   render(dtS: number): void;
@@ -119,6 +141,40 @@ type SMAAPassCtor = new (width: number, height: number) => SMAAPass;
 const BLOOM_STRENGTH = 0.32;
 const BLOOM_RADIUS = 0.55;
 const BLOOM_THRESHOLD = 0.85;
+
+const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+const SHADOW_SIDE = { [FrontSide]: BackSide, [BackSide]: FrontSide, [DoubleSide]: DoubleSide } as const;
+
+/**
+ * The shadow pass draws with materials three keeps to itself, so `compile` never meets them. A twin with the same
+ * features asks for the same program, and three shares programs: the shadow pass then finds its own linked.
+ */
+function compileShadows(renderer: WebGLRenderer, scene: Scene, camera: Camera): void {
+  const casters: Mesh[] = [];
+  const kinds = new Set<typeof MeshDepthMaterial | typeof MeshDistanceMaterial>();
+  scene.traverse((o) => {
+    if (o instanceof Mesh && o.castShadow) casters.push(o);
+    if (o instanceof Light && o.castShadow) kinds.add(o instanceof PointLight ? MeshDistanceMaterial : MeshDepthMaterial);
+  });
+  const twins = new Group();
+  for (const Kind of kinds) {
+    for (const caster of casters) {
+      for (const m of [caster.material].flat()) {
+        const { map = null, alphaMap = null, alphaTest, side, shadowSide } = m as MeshStandardMaterial;
+        // A copy of its own kind, without its children: skinned and instanced meshes ask for other programs.
+        const twin = caster.clone(false);
+        twin.material = new Kind({ map, alphaMap, alphaTest, side: shadowSide ?? SHADOW_SIDE[side] });
+        twins.add(twin);
+      }
+    }
+  }
+  // Shadows know no fog.
+  const fog = scene.fog;
+  scene.fog = null;
+  renderer.compile(twins, camera, scene);
+  scene.fog = fog;
+}
 
 export function createPostChain(renderer: WebGLRenderer, scene: Scene, camera: Camera): PostChain {
   const composer = new EffectComposer(renderer);
@@ -177,6 +233,43 @@ export function createPostChain(renderer: WebGLRenderer, scene: Scene, camera: C
       // Composer.setPixelRatio internally re-runs setSize, so targets and
       // pass resolutions track the caller's cap in one call.
       composer.setPixelRatio(pr);
+    },
+
+    async prepare(direct: boolean): Promise<void> {
+      if (disposed) return;
+      // The composer's HDR targets and the screen have shader variants of their own, and so has a scene with shadows.
+      const shadows = renderer.shadowMap.enabled;
+      renderer.shadowMap.enabled = !direct;
+      renderer.setRenderTarget(direct ? null : composer.readBuffer);
+      renderer.compile(scene, camera);
+      if (!direct) {
+        // Glow, vignette and edge smoothing each draw one triangle without normals or lights.
+        const triangle = new BufferGeometry().setAttribute("position", new Float32BufferAttribute(9, 3));
+        const passes = new Scene();
+        for (const pass of composer.passes) {
+          for (const m of Object.values(pass).flat()) {
+            // OutputPass writes its raw shader's defines when it first draws, so that one has to wait.
+            if (m instanceof ShaderMaterial && !(m instanceof RawShaderMaterial)) passes.add(new Mesh(triangle, m));
+          }
+        }
+        renderer.compile(passes, camera);
+        compileShadows(renderer, scene, camera);
+      }
+      renderer.setRenderTarget(null);
+      renderer.shadowMap.enabled = shadows;
+      // One at a time, so that the page can draw and answer in between. A lost context never reports them ready.
+      const giveUp = performance.now() + 20_000;
+      const programs = renderer.info.programs ?? [];
+      for (const program of [...programs]) {
+        const { isReady } = program as unknown as { isReady(): boolean };
+        // A program whose last material was disposed meanwhile is gone, and would never report itself ready.
+        while (programs.includes(program) && !isReady() && !disposed && performance.now() < giveUp) await pause(10);
+        if (disposed || performance.now() >= giveUp) return;
+        if (!programs.includes(program)) continue;
+        // Reads the finished link, which the first draw would otherwise do for all of them in a row.
+        program.getUniforms();
+        await pause(0);
+      }
     },
 
     render(dtS: number): void {

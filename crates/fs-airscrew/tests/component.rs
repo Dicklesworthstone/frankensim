@@ -12,6 +12,7 @@ use std::cell::Cell;
 use fs_airscrew::component::{
     RotorComponent, RotorComponentError, RotorInflowMode, RotorInflowState,
 };
+use fs_airscrew::dynamic_inflow::AxialFlow;
 use fs_airscrew::{BladeStation, Rotor, RotorInput, bemt_solve};
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -424,6 +425,144 @@ fn actual_blade_equilibrium_matches_uniform_disk_balance_and_galilean_invariance
         assert!((out_b[1] - out_a[1]).abs() < 1.0e-12);
         assert!((out_b[0] - out_a[0]).abs() < 1.0e-12);
         assert!((out_b[3] - out_a[3]).abs() < 1.0e-11);
+    });
+}
+
+/// Wind from behind a turning propeller, from a breath to a gale: the wake settles where the measured rotors in
+/// axial descent put it, on momentum theory before and after that range. The wind builds up and the propeller keeps
+/// its wake from one speed to the next: near 8 m/s these stalled blades have two steady wakes, and a propeller that
+/// starts there from rest goes past the measured range to the other one. The normal wake, and the mode without a
+/// stored wake, refuse a wind from behind.
+#[test]
+fn a_propeller_in_wind_from_behind_keeps_the_measured_induced_velocity() {
+    let normal = RotorComponent::dynamic_inflow(sample_rotor(), RHO).unwrap();
+    let comp = normal.clone().over(AxialFlow::Any);
+    let steady = RotorComponent::quasi_steady(sample_rotor(), RHO)
+        .unwrap()
+        .over(AxialFlow::Any);
+    let area = PI * RADIUS * RADIUS;
+    with_cx(|cx| {
+        let (mut descent, mut measured, mut windmill) = (0, 0, 0);
+        let mut state = RotorInflowState::new(1.0);
+        for step in 0..=300 {
+            let tail = 0.1 * f64::from(step);
+            let mut out = [0.0; 7];
+            let mut next = state;
+            for _ in 0..2000 {
+                comp.propose(
+                    &state,
+                    0.01,
+                    &[-45.0, 0.0, -tail, T_AMB_K],
+                    &mut next,
+                    &mut out,
+                    cx,
+                )
+                .unwrap();
+                state = next;
+            }
+            let thrust = out[1];
+            assert!(
+                thrust > 0.0,
+                "a wind from behind pushes: {thrust} N at {tail} m/s"
+            );
+            let v_h = (thrust / (2.0 * RHO * area)).sqrt();
+            let x = -tail / v_h;
+            let expected = if x >= -1.5 {
+                descent += 1;
+                -0.5 * x + (0.25 * x * x + 1.0).sqrt()
+            } else if x > -2.1 {
+                measured += 1;
+                johnson_baseline(x)
+            } else {
+                windmill += 1;
+                -0.5 * x - (0.25 * x * x - 1.0).sqrt()
+            };
+            let actual = state.induced_mps / v_h;
+            assert!(
+                (actual - expected).abs() < 1.0e-6,
+                "at V/v_h = {x}: v_i/v_h = {actual}, not {expected}"
+            );
+        }
+        assert!(
+            descent > 3 && measured > 3 && windmill > 3,
+            "all three ranges: {descent}, {measured}, {windmill}"
+        );
+        let still = RotorInflowState::default();
+        for refusing in [&normal, &steady] {
+            let (mut next, mut out) = (still, [0.0; 7]);
+            let inputs = [-45.0, 0.0, -0.5, T_AMB_K];
+            assert!(matches!(
+                refusing.propose(&still, 0.01, &inputs, &mut next, &mut out, cx),
+                Err(RotorComponentError::Invalid(_))
+            ));
+        }
+    });
+}
+
+/// Johnson's cubic between `x = -1.5` and `-2.1`, solved here from the conditions the report states: momentum
+/// theory's value and slope at the first, its windmill value at the second.
+fn johnson_baseline(x: f64) -> f64 {
+    let (p, q) = (-1.5_f64, -2.1_f64);
+    let root = (0.25 * p * p + 1.0).sqrt();
+    let (value, slope) = (-0.5 * p + root, -0.5 + 0.25 * p / root);
+    let far = -0.5 * q - (0.25 * q * q - 1.0).sqrt();
+    // v = value + slope (x - p) + (x - p)^2 (m + n x), with v(0) = 0 and v(q) = far.
+    let m = -(value - slope * p) / (p * p);
+    let n = ((far - value - slope * (q - p)) / ((q - p) * (q - p)) - m) / q;
+    value + slope * (x - p) + (x - p) * (x - p) * (m + n * x)
+}
+
+/// A stopped propeller, its blades stalled, feels wind from behind as it feels wind from ahead, turned round. Let go,
+/// it turns the other way, and the wind loses the work that the blades' drag takes.
+#[test]
+fn wind_from_behind_turns_a_free_propeller_the_other_way() {
+    let comp = RotorComponent::dynamic_inflow(sample_rotor(), RHO)
+        .unwrap()
+        .over(AxialFlow::Any);
+    with_cx(|cx| {
+        let loads = |wind: f64, omega: f64| {
+            let state = RotorInflowState::default();
+            let (mut next, mut out) = (state, [0.0; 7]);
+            comp.propose(
+                &state,
+                1.0e-6,
+                &[-omega, 0.0, wind, T_AMB_K],
+                &mut next,
+                &mut out,
+                cx,
+            )
+            .unwrap();
+            (out[4], out[5])
+        };
+        let ((ahead_n, ahead_nm), (behind_n, behind_nm)) = (loads(8.0, 0.0), loads(-8.0, 0.0));
+        assert!(
+            ahead_n < 0.0 && ahead_nm < 0.0,
+            "{ahead_n} N, {ahead_nm} N m"
+        );
+        assert!((ahead_n + behind_n).abs() < 1.0e-9 * behind_n);
+        assert!((ahead_nm + behind_nm).abs() < 1.0e-9 * behind_nm);
+
+        let (mut state, mut omega) = (RotorInflowState::default(), 0.0_f64);
+        for _ in 0..4000 {
+            let (mut next, mut out) = (state, [0.0; 7]);
+            comp.propose(
+                &state,
+                0.005,
+                &[-omega, 0.0, -8.0, T_AMB_K],
+                &mut next,
+                &mut out,
+                cx,
+            )
+            .unwrap();
+            state = next;
+            omega -= 0.005 * out[5] / 2.0;
+        }
+        assert!(
+            omega < -1.0,
+            "a free propeller turns backwards: {omega} rad/s"
+        );
+        let (_, torque_nm) = loads(-8.0, omega);
+        assert!(torque_nm.is_finite());
     });
 }
 

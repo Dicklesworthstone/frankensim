@@ -561,6 +561,61 @@ strip without heap allocation:
   sea-level air) rather than introducing a fitted crossover threshold, and uses
   strip chord `c` for oblique/spanwise tangential skin friction.
 
+### Through the stall (`3gc12.29.49`)
+
+- **Finding the circulation.** The damped Newton solve accepts a falling
+  residual only. Past stall the solution it follows can cease to exist, and it
+  then stops at a point that solves nothing. From the last accepted state the
+  solve then lets the circulation relax, `dGamma/dtau = -R(Gamma)`, by
+  implicit steps, and tries Newton again: at most 32 rounds of 16 steps. The
+  tolerance is the same, and a solve that Newton closes alone keeps its bits.
+  With several solutions it returns the one the relaxation reaches from the
+  stored circulation. No claim is made about the rate at which a real stall
+  spreads.
+- **Induced angle.** `LiftingSurfaceConfig::induced_angle` is
+  `InducedAngle::Small` by default, `atan2(u_n, u_c) + w / V`.
+  `InducedAngle::Exact` uses `atan2(u_n + w, u_c)`, the angle of the summed
+  velocity, which a slow strip beside a washed one needs. The two differ at
+  second order in `w / V`. The choice appends the tag `0x4558_414E_474C_0001`
+  to `identity_words`.
+- **Moment and spin.** A section moment `M` on a strip that turns at `s`
+  about its span comes with a force `F` along the strip's motion with
+  `F . v = -M s`: the Kutta-Joukowski force on the chordwise vorticity that
+  makes the moment, moved by the rotation. Without it a cambered wing pitching
+  nose down gains energy from still air. It is zero without rotation.
+
+Both derivatives include all three.
+
+- **Section law.** `ThinAirfoilSection` takes its camber line as `ThinCamber`:
+  angle of zero lift, angle of smooth entry and moment, from any `MeanLine` of
+  `fs-airfoil`. With `stall_turn_rad = Some(t)` the part
+  `1 - exp(-((alpha - smooth_entry) / t)^2)` of the load goes over from thin
+  airfoil flow to a separated plate (Rayleigh and Kirchhoff, scaled to the
+  measured 1.98 broadside). The lift reaches a plateau and does not drop
+  steeply, because a lifting line has no single solution on a steep fall. `t`
+  is the caller's, fitted or measured; `None` never stalls.
+- **Flow a section meets.** Its own surface counts with its trailing legs at
+  the bound vortex. Another surface, and every ground image, counts with its
+  whole horseshoe at the three-quarter chord (Pistolesi). Without the other
+  plane's bound vortex a biplane with a gap of one chord gained lift about a
+  fifth too steeply. This holds for `LiftingSurfaceComponent`, in free air and
+  with images. `nonlinear::solve_nonlinear` and its relatives keep the earlier
+  rule, trailing legs only, and with it that error for close surfaces.
+
+### The air around a surface (`3gc12.29.51`)
+
+`LiftingSurfaceComponent::air` copies the horseshoe vortices into a
+`LatticeAir`, which outlives the component's place in a system. With an
+accepted state's pose and strip circulations, `LatticeAir::at` gives the flow
+at that instant and `AirAtPose::velocity_world` its velocity at a world point:
+bound segments, trailing legs and their images in a `WorldGroundPlane`, by the
+formula the loads use. Tests: the bound segments in this flow give the
+component's own force to 1e-6; the divergence is below 1e-5 1/s away from the
+lines; nothing passes through the ground. A prepared `GroundPlane` is refused.
+The legs are straight: the wake shape is prescribed, not computed. `core_m`
+softens the swirl near a line for tracing paths, and zero is the loads' flow.
+It is not a pressure, a boundary layer or a turbulent wake.
+
 Incident effort and incident work are included in the exact JVP and discrete
 adjoint. Per-strip force buffers and thread-local derivative workspaces are
 retained so warmed `propose`, `jvp`, and `vjp` calls do not allocate.
@@ -581,3 +636,21 @@ The incident identity word distinguishes disabled (0), prescribed-signal (1),
 and reciprocal-power (2) modes, preserving existing identities for modes 0/1.
 `tests/lifting_surface_identity.rs` checks these distinctions against changed
 ground-effect loads and opposite rolling moments from the same flap channel.
+
+## Flapping flight in cruise
+
+`flapping::Bird` describes each wing with 4 to 64 equal-width strips. A
+`Cruise` specifies airspeed, air density, load factor, climb and beat rate.
+`Bird::beat` trims a repeating stroke for a given twist. `Bird::cruise`
+searches twists and returns the feasible beat with the lowest muscle power
+it found. Both return stroke angle, incidence, body motion and the split of
+power between body drag, wing drag, wake and climb. `Bird::glide` gives
+sink speed and lift coefficient with wings spread and still.
+
+The model assumes quasi-steady flow with uniform downwash. It excludes
+hovering and takeoff. Invalid inputs, stall and failure to trim return
+typed refusals. The search gives no guarantee of a global minimum.
+
+`tests/flapping.rs` checks the power balance and glide polar (G0) and
+compares the predicted stroke of two gulls with the published span relation
+to within 35% (G2). Beat rate and the span kept on the upstroke are inputs.

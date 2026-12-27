@@ -1,0 +1,119 @@
+# Wind-tunnel measurements of the 1903 Wright Flyer, read off published plots on 2026-12-22. Numbers only, no plots.
+#
+# full-scale   NASA Ames 40 by 80 foot tunnel, March 1999, the AIAA replica, propellers off.
+#              Read from Figure 22 of A. Papachristodoulou and F. E. C. Culick, Flight Mechanics of the Wright Aircraft
+#              1903-1912, AIAA 2003-0097, https://authors.library.caltech.edu/records/0vz83-2z634 , which plots the
+#              data of H. Jex, R. Grimm, J. Latz and C. Hange, AIAA 2000-0512. The canard setting is not stated there; 0 is
+#              assumed because the steel model's points in the same figure are its canard-0 points.
+# steel-1/8    T. Heglund and others, 1/8-scale stainless steel model, Northrop tunnel, chord Reynolds number 0.9 million.
+# covered-1/6  W. H. Bettes and F. E. C. Culick, 1982, wood, wire and fabric, GALCIT tunnel, 0.43 million. Its authors say
+#              its wings had deformed.
+#              Both read from Figures 12 and 13 of F. E. C. Culick and H. R. Jex, Aerodynamics, Stability and Control of
+#              the 1903 Wright Flyer, 1984, https://authors.library.caltech.edu/records/vea6k-35x13 .
+#
+# x is the angle of the skid rail to the stream [deg] in a lift row, the drag coefficient in a drag row and the pitching
+# moment coefficient, nose up positive, in a moment row. The moment is taken 30 % of the chord behind the leading edge and
+# 30 % above the lower wing. Coefficients are on the area of both wings, 510 ft^2, and the wing chord. canard_deg is
+# measured from the skid rail, nose up positive. The wing chord stands 4.07 deg to the skid rail on the aircraft, 4.60 deg
+# on the steel model and 3.5 deg on the covered model (Culick and Jex, Figure 11).
+#
+# Reading errors: angle 0.1 deg, cl 0.01, cd 0.002, moment 0.002. The steel model's lift read twice from two plots agrees
+# within 0.012, the full-scale lift read from three plots within 0.005.
+model	plot	canard_deg	x	cl
+full-scale	lift	0	-3.73	0.319
+full-scale	lift	0	-1.46	0.469
+full-scale	lift	0	0.75	0.639
+full-scale	lift	0	2.92	0.773
+full-scale	lift	0	5.26	0.929
+full-scale	lift	0	7.29	1.041
+full-scale	drag	0	0.1028	0.319
+full-scale	drag	0	0.1073	0.469
+full-scale	drag	0	0.1189	0.639
+full-scale	drag	0	0.1369	0.773
+full-scale	drag	0	0.1632	0.929
+full-scale	drag	0	0.1909	1.041
+full-scale	moment	0	-0.1147	0.319
+full-scale	moment	0	-0.0859	0.469
+full-scale	moment	0	-0.043	0.639
+full-scale	moment	0	0.0024	0.773
+full-scale	moment	0	0.0328	0.929
+full-scale	moment	0	0.0508	1.041
+steel-1/8	lift	0	-9.81	-0.087
+steel-1/8	lift	0	-7.64	0.033
+steel-1/8	lift	0	-5.48	0.175
+steel-1/8	lift	0	-3.29	0.33
+steel-1/8	lift	0	-1.14	0.478
+steel-1/8	lift	0	1.02	0.621
+steel-1/8	lift	0	3.52	0.761
+steel-1/8	lift	0	5.4	0.87
+steel-1/8	lift	0	7.5	0.985
+steel-1/8	lift	0	9.6	1.077
+steel-1/8	lift	0	11.74	1.122
+steel-1/8	lift	0	13.64	1.104
+steel-1/8	drag	0	0.1434	-0.093
+steel-1/8	drag	0	0.1256	0.034
+steel-1/8	drag	0	0.1132	0.171
+steel-1/8	drag	0	0.1088	0.326
+steel-1/8	drag	0	0.1112	0.476
+steel-1/8	drag	0	0.1165	0.621
+steel-1/8	drag	0	0.1299	0.762
+steel-1/8	drag	0	0.1455	0.868
+steel-1/8	drag	0	0.1695	0.98
+steel-1/8	drag	0	0.1997	1.075
+steel-1/8	drag	0	0.2443	1.121
+steel-1/8	drag	0	0.3052	1.092
+steel-1/8	moment	0	-0.1303	-0.089
+steel-1/8	moment	0	-0.1208	0.037
+steel-1/8	moment	0	-0.1054	0.173
+steel-1/8	moment	0	-0.0869	0.329
+steel-1/8	moment	0	-0.0616	0.477
+steel-1/8	moment	0	-0.0315	0.619
+steel-1/8	moment	0	0.0024	0.764
+steel-1/8	moment	0	0.0299	0.875
+steel-1/8	moment	0	0.0507	0.98
+steel-1/8	moment	0	0.0687	1.077
+steel-1/8	moment	0	0.0794	1.124
+steel-1/8	moment	10	-0.0576	-0.047
+steel-1/8	moment	10	-0.0455	0.085
+steel-1/8	moment	10	-0.0299	0.234
+steel-1/8	moment	10	-0.0126	0.359
+steel-1/8	moment	10	0.0047	0.507
+steel-1/8	moment	10	0.0213	0.636
+steel-1/8	moment	10	0.0348	0.764
+steel-1/8	moment	10	0.0493	0.871
+steel-1/8	moment	10	0.067	0.993
+steel-1/8	moment	10	0.081	1.06
+steel-1/8	moment	10	0.0919	1.113
+steel-1/8	moment	-10	-0.1421	-0.096
+steel-1/8	moment	-10	-0.14	0.031
+steel-1/8	moment	-10	-0.1395	0.163
+steel-1/8	moment	-10	-0.1407	0.316
+steel-1/8	moment	-10	-0.1232	0.456
+steel-1/8	moment	-10	-0.095	0.597
+steel-1/8	moment	-10	-0.0652	0.731
+steel-1/8	moment	-10	-0.036	0.848
+steel-1/8	moment	-10	-0.0047	0.967
+steel-1/8	moment	-10	0.0197	1.044
+steel-1/8	moment	-10	0.0253	1.066
+covered-1/6	lift	0	-6.17	-0.218
+covered-1/6	lift	0	-2.0	0.102
+covered-1/6	lift	0	0.14	0.259
+covered-1/6	lift	0	2.12	0.43
+covered-1/6	lift	0	4.29	0.578
+covered-1/6	lift	0	6.38	0.728
+covered-1/6	lift	0	8.36	0.836
+covered-1/6	lift	0	9.52	0.911
+covered-1/6	lift	0	10.6	0.971
+covered-1/6	lift	0	11.33	0.993
+covered-1/6	lift	0	12.07	1.006
+covered-1/6	lift	0	12.83	1.019
+covered-1/6	lift	0	13.83	1.026
+covered-1/6	drag	0	0.1168	-0.221
+covered-1/6	drag	0	0.0954	-0.051
+covered-1/6	drag	0	0.0837	0.111
+covered-1/6	drag	0	0.0786	0.261
+covered-1/6	drag	0	0.0849	0.426
+covered-1/6	drag	0	0.1019	0.579
+covered-1/6	drag	0	0.1268	0.726
+covered-1/6	drag	0	0.1594	0.836
+covered-1/6	drag	0	0.1832	0.901

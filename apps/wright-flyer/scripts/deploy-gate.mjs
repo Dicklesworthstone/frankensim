@@ -183,12 +183,12 @@ export function changed(before, after) {
 /** @param {string} dir */
 const readManifest = (dir) => readFileSync(join(REPO, dir, "Cargo.toml"), "utf8");
 
-/** The wasm the bundle loads: the newest engine file, which some script chunk must name. */
-function shippedWasm() {
+/** The wasm the bundle loads: the newest engine file matching `pattern`, which some script chunk must name. */
+function shippedWasm(pattern = /^fs_flyer_wasm_bg-.*\.wasm$/) {
   const assetsDir = join(SITE, "assets");
   const assets = readdirSync(assetsDir);
   const engines = assets
-    .filter((name) => /^fs_flyer_wasm_bg-.*\.wasm$/.test(name))
+    .filter((name) => pattern.test(name))
     .map((name) => ({ name, at: statSync(join(assetsDir, name)).mtimeMs }))
     .sort((a, b) => b.at - a.at);
   const engine = engines[0];
@@ -240,6 +240,7 @@ function main() {
     console.error("deploy gate: no engine wasm in dist-cf/wright-flyer/assets is named by a script chunk");
     return 1;
   }
+  const wasmSimd = shippedWasm(/^fs_flyer_wasm_simd_bg-.*\.wasm$/);
   const entry = [
     ...new Set(
       [...readFileSync(join(SITE, "index.html"), "utf8").matchAll(/assets\/(index-[A-Za-z0-9_-]+\.(?:js|css))/g)].map(
@@ -254,6 +255,9 @@ function main() {
     kernelFiles: Object.keys(after).length,
     lockSha256: after[`${FLYER}/Cargo.lock`],
     wasm: { path: `assets/${wasm}`, sha256: sha256(readFileSync(join(SITE, "assets", wasm))) },
+    ...(wasmSimd === null
+      ? {}
+      : { wasmSimd: { path: `assets/${wasmSimd}`, sha256: sha256(readFileSync(join(SITE, "assets", wasmSimd))) } }),
     entry,
   };
   writeFileSync(join(SITE, "build.json"), `${JSON.stringify(info, null, 2)}\n`);

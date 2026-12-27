@@ -153,16 +153,16 @@ test("origin table labels core, in-app, scripted and display-only parts, and nam
   for (const required of ["core solve", "in-app model", "scripted", "display only"] as const) {
     assert.ok(classes.has(required), `origin table covers ${required}`);
   }
-  assert.match(NOT_MODELLED_NOTE, /added mass/i);
-  assert.match(NOT_MODELLED_NOTE, /structural impact/i);
-  assert.match(NOT_MODELLED_NOTE, /zero-airspeed/i);
+  assert.match(NOT_MODELLED_NOTE, /damage to the aircraft/i);
+  assert.match(NOT_MODELLED_NOTE, /only when switched on under Conditions: added mass, and the sand's push on wing tips/i);
+  assert.match(NOT_MODELLED_NOTE, /a propeller that meets the air from behind/i);
   const scenery = ORIGIN_ROWS.find((r) => /^Flag, sand/.test(r.part));
   assert.equal(scenery?.origin, "display only", "scenery that follows the engine's wind is still not a solve");
   assert.match(scenery?.detail ?? "", /illustration/);
   // What each row offers the pilot is checked against the built page's own controls in e2e/page.mjs.
   assert.deepEqual(
     ORIGIN_ROWS.flatMap((r) => (r.control === undefined ? [] : [r.control])),
-    ["Lab", "Conditions", "Assist", "Canard", "Sound"],
+    ["Lab", "Conditions", "Air", "Assist", "Canard", "Sound"],
   );
   jlog("origin-table", `"rows":${ORIGIN_ROWS.length}`);
 });

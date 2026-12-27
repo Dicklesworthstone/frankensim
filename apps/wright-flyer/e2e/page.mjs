@@ -8,8 +8,11 @@
 // Rows:
 //   welcome      the page opens on its invitation, the engine not yet started
 //   recorded     the launch as recorded is flown to its result, with a receipt of every snapshot
+//   winds        the same launch in calm air and with two sets of gusts, each from loading the page to the flight's end
 //   determinism  two fresh boots of one launch give the same receipt, and another wind does not
 //   restart      a restart from the pilot's seat rewinds the clock and the page keeps drawing
+//   replay       a flown flight plays back, explains itself, and flies again from its link in a fresh browser
+//   air          each picture of the air in a pause, in flight and in a replay, and the probe against the engine
 //   conditions   the catapult launch is chosen on the panel and flown
 //   keyboard     the keys move the controls, Space recentres them, a focused slider keeps its arrows
 //   mobile       a phone's bar, menu and panel work by touch, upright and on its side
@@ -19,13 +22,15 @@
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
+import { asBuilt, designValues } from "../src/design.ts";
+import { pilotThrottle, SCENARIO, SNAPSHOT_F64S, STEP_S, windFromMph } from "../src/kernel/protocol.ts";
 import { ORIGIN_ROWS } from "../src/menu.ts";
 import { makeArtifactDir, startVitePreview } from "./serve.mjs";
 
 const SUITE = "wf-page-e2e";
 const argv = process.argv.slice(2);
 const rowArg = argv.find((a) => a.startsWith("--row="))?.slice(6) ?? "all";
-const ROWS = ["welcome", "recorded", "determinism", "restart", "conditions", "keyboard", "mobile", "instruments"];
+const ROWS = ["welcome", "recorded", "winds", "determinism", "restart", "replay", "air", "conditions", "keyboard", "mobile", "instruments"];
 if (rowArg !== "all" && !ROWS.includes(rowArg)) {
   console.error(JSON.stringify({ suite: SUITE, verdict: "REFUSED", code: "BAD_ROW", row: rowArg, rows: ROWS }));
   process.exit(5);
@@ -105,6 +110,24 @@ class Boot {
     const boot = new Boot(browser);
     const page = await browser.newPage();
     boot.page = page;
+    // A shader first used while a picture is drawn holds the page still until it is linked: half a minute for all of them in Safari.
+    await page.evaluateOnNewDocument(() => {
+      let drawing = false;
+      window.__linkedWhileDrawing = 0;
+      const frame = window.requestAnimationFrame.bind(window);
+      window.requestAnimationFrame = (draw) =>
+        frame((now) => {
+          drawing = true;
+          draw(now);
+          drawing = false;
+        });
+      const gl = WebGL2RenderingContext.prototype;
+      const read = gl.getProgramInfoLog;
+      gl.getProgramInfoLog = function (program) {
+        if (drawing) window.__linkedWhileDrawing += 1;
+        return read.call(this, program);
+      };
+    });
     page.on("console", (msg) => {
       const raw = msg.text();
       if (msg.type() === "error" || msg.type() === "warning") boot.problems.push(`${msg.type()}: ${raw}`);
@@ -206,7 +229,7 @@ class Boot {
 
 const DESKTOP = { width: 1280, height: 800 };
 const RECORDED = "assist=0";
-const RESULT_TITLES = ["No launch", "Flying", "Back on the sand", "Down on the sand", "Flew on", "The engine stopped"];
+const RESULT_TITLES = ["No launch", "Flying", "Back on the sand", "Down on the sand", "Into the sand", "Blown back", "Flew on", "The engine stopped"];
 const DIGEST = /^[0-9a-f]{16}$/;
 
 /** Fly the launch as recorded, with the assist off, to its result: what several rows start from. */
@@ -227,7 +250,11 @@ async function flyRecorded(boot, row) {
 async function rowWelcome(baseUrl, chromeBin) {
   const boot = await Boot.open(baseUrl, RECORDED, DESKTOP, chromeBin);
   try {
+    await boot.page.waitForSelector("#app:not([aria-busy]) canvas", { timeout: 60000 });
     await boot.settle(4000);
+    // The last pass writes its shader when it first draws; every other one is linked before the first picture.
+    const late = await boot.page.evaluate(() => window.__linkedWhileDrawing);
+    check("welcome: the first pictures link no shader but the last pass's", late <= 1, { late });
     const s = await boot.state();
     check("welcome: the page opens on its invitation", s.canvas && s.welcome && !s.result && !s.fatal, { fatal: s.fatalText });
     check("welcome: the invitation's button holds the focus", s.active === "Take the controls", { active: s.active });
@@ -251,23 +278,22 @@ async function rowRecorded(baseUrl, chromeBin) {
     await boot.shot("recorded-01-invitation");
     const end = await flyRecorded(boot, "recorded");
     const receipt = end.ended ?? {};
-    check("recorded: the result is the one the model's numbers give", end.state.resultTitle === "Down on the sand", {
+    check("recorded: the result is the one the model's numbers give", end.state.resultTitle === "No launch", {
       title: end.state.resultTitle,
       titles: RESULT_TITLES,
     });
     check(
-      "recorded: the result reports the ground-effect liftoff and touchdown after leaving the rail",
-      (end.state.resultText ?? "").includes("Off the rail at") &&
-        (end.state.resultText ?? "").includes("after leaving the rail") &&
-        (end.state.resultText ?? "").includes("hard arrival"),
+      "recorded: the result says how far it was short of flying, and what to do about it",
+      /ran the full 60 ft of rail and left its end at \d+ mph through the air, \d+ N short of its 3336 N weight/.test(end.state.resultText ?? "") &&
+        (end.state.resultText ?? "").includes("pull the canard about a third of the way"),
       { text: end.state.resultText },
     );
     check(
       "recorded: the end carries a receipt of every snapshot",
-      DIGEST.test(receipt.digest ?? "") && receipt.outcome === "stopped" && receipt.snapshots > 300 && Math.abs((receipt.timeS ?? 0) - 14.2) < 1.5,
+      DIGEST.test(receipt.digest ?? "") && receipt.outcome === "stopped" && receipt.snapshots > 300 && Math.abs((receipt.timeS ?? 0) - 12.2) < 0.5,
       { receipt },
     );
-    check("recorded: the state reads at rest, with no rate left over", end.state.status === "At rest on the sand", { status: end.state.status });
+    check("recorded: the state line says so too, with no rate left over", end.state.status === "At rest on the sand", { status: end.state.status });
     check("recorded: the result's button holds the focus", end.state.active === "Fly again", { active: end.state.active });
     check("recorded: nothing went wrong", boot.problems.length === 0, { problems: boot.problems });
     await boot.settle(2000);
@@ -285,6 +311,17 @@ async function flyOnce(baseUrl, chromeBin, query, name) {
     return { receipt: end.ended ?? {}, title: end.state.resultTitle, problems: boot.problems };
   } finally {
     await boot.close(name);
+  }
+}
+
+async function rowWinds(baseUrl, chromeBin) {
+  for (const [name, query] of [["calm", "wind=0"], ["gusts-1", "gust=1"], ["gusts-2", "gust=2"]]) {
+    const { receipt, title, problems } = await flyOnce(baseUrl, chromeBin, `assist=0&${query}`, `winds-${name}`);
+    check(`winds: ${name} is flown to its end, and the engine refuses no step`, ["stopped", "struck"].includes(receipt.outcome) && RESULT_TITLES.slice(0, -1).includes(title) && problems.length === 0, {
+      title,
+      receipt,
+      problems,
+    });
   }
 }
 
@@ -359,6 +396,259 @@ async function rowRestart(baseUrl, chromeBin) {
   }
 }
 
+async function rowReplay(baseUrl, chromeBin) {
+  const boot = await Boot.open(baseUrl, LONG_FLIGHT.query, DESKTOP, chromeBin);
+  const press = (label) =>
+    boot.page.evaluate((text) => {
+      const button = [...document.querySelectorAll(".card[aria-label='Flight over'] button")].find((b) => b.textContent === text);
+      button?.click();
+      return button !== undefined;
+    }, label);
+  const distance = (page) => page.evaluate(() => document.querySelector(".card[aria-label='Flight over'] .stats dd")?.firstChild?.textContent ?? null);
+  try {
+    await boot.settle(1500);
+    const invitation = await boot.page.evaluate(() => document.querySelector(".card[aria-label='Welcome'] .sub")?.textContent ?? "");
+    check("replay: the invitation names the launch of the address", invitation.startsWith("Huffman Prairie"), { invitation });
+    await boot.fly();
+    await boot.untilStage("engine-ready", 20000);
+    // The pilot pulls, lets go and pushes: inputs no hands-off launch has.
+    await boot.settle(3000);
+    for (const [key, ms] of [["s", 500], ["w", 700], ["s", 400]]) {
+      await boot.page.keyboard.down(key);
+      await boot.settle(ms);
+      await boot.page.keyboard.up(key);
+      await boot.settle(300);
+    }
+    const end = await boot.waitResult();
+    check("replay: the flight ends in a result", end.ok && end.state.result, { title: end.state.resultTitle, receipt: end.ended });
+    const labels = await boot.page.evaluate(() => [...document.querySelectorAll(".card[aria-label='Flight over'] .stats dd")].map((dd) => dd.querySelector("small")?.textContent));
+    check("replay: every figure on the card says it is estimated", labels.length >= 4 && labels.every((text) => text === "estimated"), { labels });
+    const flown = await distance(boot.page);
+    await boot.shot("replay-01-result");
+
+    check("replay: the card offers the replay", await press("Watch it again"));
+    const half = await boot.page.evaluate(() => {
+      const at = document.querySelector(".replay input[type='range']");
+      at.value = String(Number(at.max) / 2);
+      at.dispatchEvent(new Event("input"));
+      [...document.querySelectorAll(".replay .seg button")].find((b) => b.textContent === "¼×")?.click();
+      return Number(at.max) / 2;
+    });
+    await boot.settle(1000);
+    const slow = await boot.state();
+    check("replay: it jumps to the middle and runs on at a quarter of the speed", !slow.result && slow.timeS >= half - 0.1 && slow.timeS < half + 0.8, { half, shown: slow.timeS });
+    await boot.shot("replay-02-slow");
+    await boot.page.keyboard.press("p");
+    const held = (await boot.state()).timeS;
+    await boot.settle(600);
+    check("replay: P holds it", (await boot.state()).timeS === held, { held });
+    await boot.page.keyboard.press("Escape");
+    check("replay: Escape goes back to the result", (await boot.until((s) => s.result)).ok);
+
+    check("replay: the card explains the pitching", (await press("Why it porpoised")) || (await press("How the nose moved")));
+    const why = await boot.page.evaluate(() => {
+      const panel = document.querySelector(".panel.why");
+      return { open: !panel.hidden, sentence: panel.querySelector(".lead").textContent, lines: panel.querySelectorAll("svg path").length, rows: panel.querySelectorAll("tbody tr").length };
+    });
+    // This launch has the assist on: the nose, the elevator as the pilot asked and as the engine applied it.
+    check("replay: with a sentence, three lines and a table of the same numbers", why.open && why.sentence.length > 20 && why.lines === 3 && why.rows > 5, why);
+    await boot.shot("replay-03-why");
+    await boot.page.keyboard.press("Escape");
+    await boot.until((s) => s.result);
+
+    check("replay: the card gives a link", await press("Copy a link to this flight"));
+    await boot.settle(500);
+    const link = new URL(await boot.page.evaluate(() => window.location.href));
+    check("replay: the address holds the flight", link.hash.startsWith("#flight=1~"), { characters: link.hash.length });
+    check("replay: nothing went wrong", boot.problems.length === 0, { problems: boot.problems });
+
+    const fresh = await Boot.open(baseUrl, link.search.slice(1) + link.hash, DESKTOP, chromeBin);
+    try {
+      await fresh.settle(1500);
+      await fresh.shot("replay-04-link");
+      await fresh.fly();
+      const again = await fresh.waitResult();
+      const repeated = await distance(fresh.page);
+      check("replay: the link flies the same flight in a fresh browser", DIGEST.test(end.ended?.digest ?? "") && again.ended?.digest === end.ended?.digest && repeated === flown, {
+        first: { ...end.ended, distance: flown },
+        again: { ...again.ended, distance: repeated },
+      });
+      check("replay: and the card says so", (again.state.resultText ?? "").includes("every number came out the same"));
+      check("replay: nothing went wrong there", fresh.problems.length === 0, { problems: fresh.problems });
+      await fresh.shot("replay-05-same");
+    } finally {
+      await fresh.close("replay-link");
+    }
+  } finally {
+    await boot.close("replay");
+  }
+}
+
+/** Off the derrick into 16 mph with the assist on: the launch that stays in the air for long with nobody at the lever. */
+const LONG_FLIGHT = { query: "launch=huffman1904Catapult&wind=16&assist=1", scenario: SCENARIO.huffman1904Catapult, headwindMps: windFromMph(16) };
+
+/**
+ * The air at the page's own moment and place, worked out apart from the page: the long flight flown here by the same
+ * engine package to the same step.
+ */
+async function airApart(timeS, at) {
+  const { scenario, headwindMps } = LONG_FLIGHT;
+  const pkg = await import("../src/wasm-pkg/fs_flyer_wasm.js");
+  await pkg.default({ module_or_path: readFileSync(path.resolve(import.meta.dirname, "../src/wasm-pkg/fs_flyer_wasm_bg.wasm")) });
+  const sim = new pkg.FlyerDynamicAircraft(scenario, headwindMps);
+  sim.set_assist(true);
+  const words = new Float64Array(SNAPSHOT_F64S);
+  const throttle = pilotThrottle();
+  let power = 1;
+  for (let step = 0; step < 3000 && words[0] < timeS; step += 1) {
+    sim.set_controls(0, 0, power, -headwindMps, 0, 0);
+    sim.advance(STEP_S, 1);
+    sim.snapshot_into(words);
+    power = throttle(words);
+  }
+  const record = new Float64Array(sim.air_len);
+  sim.air_into(record);
+  const air = new pkg.FlyerAirView(scenario, Float64Array.from(designValues(asBuilt(1903))));
+  air.show(record);
+  const probe = Array.from(air.probe(...at));
+  sim.free();
+  air.free();
+  return { timeS: words[0], wind: probe.slice(0, 3), wings: probe.slice(3, 6), propellers: probe.slice(6, 9) };
+}
+
+async function rowAir(baseUrl, chromeBin) {
+  const boot = await Boot.open(baseUrl, LONG_FLIGHT.query, DESKTOP, chromeBin);
+  const views = ["Forces", "Streamlines past the wings", "Smoke", "Vortex lines", "Wind arrows", "Probe"];
+  const flip = (label) =>
+    boot.page.evaluate((text) => {
+      [...document.querySelectorAll(".air-switch")].find((l) => l.textContent === text)?.querySelector("input").click();
+    }, label);
+  const status = () => boot.page.evaluate(() => Number(/^At ([\d.]+) s/.exec(document.querySelector(".air-status")?.textContent ?? "")?.[1] ?? "NaN"));
+  /** What the page logs about the views after `act` has changed them. */
+  const logged = async (act) => {
+    const before = boot.stage("air-view").length;
+    await act();
+    const deadline = Date.now() + 15000;
+    while (Date.now() < deadline && boot.stage("air-view").length === before) await boot.settle(50);
+    return boot.stage("air-view").length > before ? boot.stage("air-view").at(-1) : null;
+  };
+  /** The time between frames [ms]: the middle one, and the one that 19 of 20 stay under. */
+  const frames = () =>
+    boot.page.evaluate(
+      () =>
+        new Promise((resolve) => {
+          const times = [];
+          let last = performance.now();
+          const tick = () => {
+            const now = performance.now();
+            times.push(now - last);
+            last = now;
+            if (times.length < 61) requestAnimationFrame(tick);
+            else {
+              const sorted = times.slice(1).sort((a, b) => a - b);
+              resolve({ medianMs: Number(sorted[30].toFixed(1)), p95Ms: Number(sorted[57].toFixed(1)) });
+            }
+          };
+          requestAnimationFrame(tick);
+        }),
+    );
+  try {
+    await boot.settle(1500);
+    await boot.fly();
+    const flying = await boot.until((s) => s.timeS >= 7, 40000);
+    check("air: the Flyer is in the air", flying.ok, { timeS: flying.state.timeS, status: flying.state.status });
+    await boot.page.keyboard.press("p");
+    await boot.settle(300);
+    const gl = await boot.page.evaluate(() => {
+      const probe = document.createElement("canvas").getContext("webgl2");
+      const info = probe?.getExtension("WEBGL_debug_renderer_info");
+      return info ? probe.getParameter(info.UNMASKED_RENDERER_WEBGL) : null;
+    });
+    check("air: the page draws on without any view", await boot.drawing(), { ...(await frames()), gl });
+
+    // Each picture by itself, in the pause.
+    const first = await logged(() => boot.page.click('button[aria-label="Air"]'));
+    check("air: opening the panel shows the streamlines", first?.views.join() === "streamlines" && first.points > 400, first ?? {});
+    await flip(views[1]);
+    let probed = null;
+    for (const [i, label] of views.entries()) {
+      const log = await logged(() => flip(label));
+      check(`air: ${label.toLowerCase()} in a pause`, log !== null && log.views.length === 1 && Math.abs(log.circulationError) < 0.02, { ...log, ...(await frames()) });
+      await boot.shot(`air-0${i + 1}-${label.split(" ")[0].toLowerCase()}`);
+      if (label === "Probe") probed = log;
+      else await flip(label);
+    }
+
+    // The number at the probe is the engine's own, to the last bit.
+    const apart = await airApart(probed.timeS, probed.probe.at);
+    check(
+      "air: the probe shows what the engine flown apart from the page has there",
+      apart.timeS === probed.timeS && ["wind", "wings", "propellers"].every((part) => apart[part].every((v, k) => v === probed.probe[part][k])),
+      { page: probed.probe, apart },
+    );
+    const together = await boot.page.evaluate(() => [...document.querySelectorAll(".air-reading tbody tr")].find((tr) => tr.firstChild.textContent === "Together")?.textContent ?? "");
+    const all = [0, 1, 2].map((k) => probed.probe.wind[k] + probed.probe.wings[k] + probed.probe.propellers[k]);
+    check("air: and the panel prints it", together === `Together${[all[0], all[1], -all[2]].map((v) => v.toFixed(2).replace("-", "−")).join("")}`, { together, all });
+
+    // The ball can be dragged: look for where the pointer turns into a hand.
+    const hold = await (async () => {
+      for (let y = 180; y < 700; y += 22) {
+        for (let x = 100; x < 860; x += 22) {
+          await boot.page.mouse.move(x, y);
+          if ((await boot.page.evaluate(() => document.querySelector("#app canvas").style.cursor)) === "grab") return { x, y };
+        }
+      }
+      return null;
+    })();
+    check("air: the probe can be taken hold of", hold !== null, { hold });
+    if (hold !== null) {
+      const moved = await logged(async () => {
+        await boot.page.mouse.down();
+        await boot.page.mouse.move(hold.x + 70, hold.y - 50, { steps: 4 });
+        await boot.page.mouse.up();
+      });
+      const shift = moved === null ? 0 : Math.hypot(...moved.probe.at.map((v, k) => v - probed.probe.at[k]));
+      check("air: and dragged to another place, whose air is then shown", shift > 0.3 && moved.probe.wings.some((v, k) => v !== probed.probe.wings[k]), { shift, moved });
+    }
+
+    // All of them, in flight.
+    for (const label of views.slice(0, -1)) await flip(label);
+    await boot.page.keyboard.press("p");
+    const from = await status();
+    const inFlight = await frames();
+    await boot.settle(1000);
+    const to = await status();
+    check("air: all six follow the flight", to - from > 0.8 && (await boot.drawing()), { from, to, ...inFlight });
+    await boot.shot("air-07-all");
+    await boot.page.click('button[aria-label="Air"]');
+    check("air: they stay on with the panel closed", (await boot.state()).panels.length === 0);
+    await boot.shot("air-08-closed");
+
+    // And in the replay, where one Escape closes the panel and not the replay.
+    const end = await boot.waitResult();
+    check("air: the flight ends in a result", end.ok && end.state.result, { title: end.state.resultTitle });
+    await boot.page.evaluate(() => [...document.querySelectorAll(".card[aria-label='Flight over'] button")].find((b) => b.textContent === "Watch it again")?.click());
+    await boot.page.keyboard.press("p");
+    await boot.page.click('button[aria-label="Air"]');
+    const clock = await boot.page.evaluate(() => {
+      const at = document.querySelector(".replay input[type='range']");
+      at.value = String(Number(at.max) / 2);
+      at.dispatchEvent(new Event("input"));
+      return Number(at.max) / 2;
+    });
+    const deadline = Date.now() + 10000;
+    while (Date.now() < deadline && !(Math.abs((await status()) - clock) <= 0.1)) await boot.settle(100);
+    check("air: a jump in the replay shows the air of that moment", Math.abs((await status()) - clock) <= 0.1, { clock, shown: await status() });
+    await boot.shot("air-09-replay");
+    await boot.page.keyboard.press("Escape");
+    const under = await boot.page.evaluate(() => ({ panel: !document.querySelector(".panel.air").hidden, replay: !document.querySelector(".replay").hidden }));
+    check("air: Escape closes the panel and leaves the replay", !under.panel && under.replay, under);
+    check("air: nothing went wrong", boot.problems.length === 0, { problems: boot.problems });
+  } finally {
+    await boot.close("air");
+  }
+}
+
 async function rowConditions(baseUrl, chromeBin) {
   const boot = await Boot.open(baseUrl, RECORDED, DESKTOP, chromeBin);
   try {
@@ -366,6 +656,12 @@ async function rowConditions(baseUrl, chromeBin) {
     await boot.page.click(".card[aria-label='Welcome'] .row button:not(.primary)");
     const opened = await boot.until((s) => s.panels.includes("Conditions"));
     check("conditions: the panel opens over the invitation", opened.ok && !opened.state.welcome, { panels: opened.state.panels });
+    /** The buttons for the lever and the engine that the Conditions panel shows. */
+    const inFlight = () =>
+      boot.page.evaluate(() =>
+        [...document.querySelectorAll(".panel[aria-label='Conditions'] button")].filter((b) => /canard lever|engine/.test(b.textContent) && b.getClientRects().length > 0).map((b) => b.textContent),
+      );
+    check("conditions: no button for a lever or an engine that this flight does not have", (await inFlight()).length === 0, { shown: await inFlight() });
     await boot.page.evaluate(() => document.querySelector(".panel input[value='huffman1904Catapult']")?.click());
     await boot.shot("conditions-01-panel");
     await boot.page.click(".panel .primary");
@@ -381,8 +677,72 @@ async function rowConditions(baseUrl, chromeBin) {
       title: end.state.resultTitle,
       receipt: end.ended,
     });
-    check("conditions: nothing went wrong", boot.problems.length === 0, { problems: boot.problems });
     await boot.shot("conditions-02-result");
+    // The wind of a recorded flight, beside what happened that day.
+    await boot.page.click('button[aria-label="Conditions"]');
+    await boot.until((st) => st.panels.includes("Conditions"));
+    await boot.page.click(".the-four summary");
+    await boot.shot("conditions-03-the-four");
+    const offered = await boot.page.evaluate(() => [...document.querySelectorAll(".the-four button")].map((b) => b.previousElementSibling?.textContent ?? ""));
+    check("conditions: the four flights of 1903 are offered with both distances", offered.length === 4 && offered.every((t) => /that day\. Simulated: /.test(t)), { offered });
+    await boot.page.evaluate(() => document.querySelectorAll(".the-four button")[3]?.click());
+    const windy = await boot.until((st) => st.search.includes("launch=kittyHawkDec17"));
+    check("conditions: the fourth flight's wind and gusts are in the address", windy.ok && /wind=21&/.test(windy.state.search) && /gust=\d+/.test(windy.state.search), {
+      search: windy.state.search,
+    });
+    // Another aircraft: the weight forward and the wings level. The panel says what that does before it flies.
+    await boot.page.click('button[aria-label="Conditions"]');
+    await boot.until((st) => st.panels.includes("Conditions"));
+    const says = () => boot.page.evaluate(() => document.querySelector(".aircraft .stability").textContent);
+    const answered = async (before) => {
+      for (let i = 0; i < 240; i += 1) {
+        const text = await says();
+        if (text !== before && text.includes("Hands off")) return text;
+        await boot.settle(250);
+      }
+      return says();
+    };
+    const doubling = (text) => Number(/doubles? every ([\d.]+) s/.exec(text)?.[1]);
+    const as1903 = await answered("");
+    await boot.page.evaluate(() => {
+      for (const [name, value] of [["Centre of gravity", "12"], ["Wing tips", "0"]]) {
+        const slider = document.querySelector(`.aircraft input[aria-label^="${name}"]`);
+        slider.value = value;
+        slider.dispatchEvent(new Event("input"));
+      }
+    });
+    const changed = await answered(as1903);
+    check("conditions: with the weight forward the nose runs away more slowly, and the panel says so", doubling(changed) > doubling(as1903), { as1903, changed });
+    await boot.shot("conditions-04-aircraft");
+    await boot.page.click(".panel .primary");
+    const other = await boot.until((st) => st.search.includes("cg=12") && st.search.includes("droop=0") && st.timeS > 0.5);
+    check("conditions: the changed aircraft flies, and the address holds it", other.ok && (await boot.drawing()), { search: other.state.search, timeS: other.state.timeS });
+    await boot.shot("conditions-05-level-wings");
+    // The brothers' second machine, with a stabilizer of today.
+    await boot.page.click('button[aria-label="Conditions"]');
+    await boot.until((st) => st.panels.includes("Conditions"));
+    const before1905 = await says();
+    await boot.page.evaluate(() => {
+      const machine = document.querySelector(".aircraft select");
+      machine.value = "1905";
+      machine.dispatchEvent(new Event("change"));
+      document.querySelector('.aircraft input[type="checkbox"]').click();
+    });
+    const of1905 = await answered(before1905);
+    check("conditions: the engine says how the machine of 1905 holds its nose", Number.isFinite(doubling(of1905)) && doubling(of1905) !== doubling(changed), { of1905 });
+    const sliders = await boot.page.evaluate(() => [...document.querySelectorAll('.aircraft input[type="range"]')].map((s) => s.value));
+    check("conditions: the sliders rest where the brothers had that machine", sliders.join() === "0,7.5,0,21,8.5", { sliders });
+    await boot.shot("conditions-06-1905-panel");
+    await boot.page.evaluate(() => [...document.querySelectorAll(".panel label.radio")].find((l) => /canard on its real hinge/.test(l.textContent)).querySelector("input").click());
+    await boot.page.click(".panel .primary");
+    const second = await boot.until((st) => st.search.includes("aircraft=1905") && st.search.includes("stabilizer=1") && !st.search.includes("cg=") && st.timeS > 0.5);
+    check("conditions: the machine of 1905 flies, and the address holds it", second.ok && (await boot.drawing()), { search: second.state.search, timeS: second.state.timeS });
+    const help = await boot.page.evaluate(() => [...document.querySelectorAll("button[aria-label]")].map((b) => b.getAttribute("aria-label")).filter((l) => /^(Assist|Stabilizer) /.test(l)));
+    check("conditions: the toolbar says that the assist is a stabilizer now", help.join() === "Stabilizer on", { help });
+    await boot.page.click('button[aria-label="Conditions"]');
+    check("conditions: with the canard on its hinge its lever can be let go", (await inFlight()).join() === "Let go of the canard lever", { shown: await inFlight() });
+    await boot.shot("conditions-07-1905");
+    check("conditions: nothing went wrong", boot.problems.length === 0, { problems: boot.problems });
   } finally {
     await boot.close("conditions");
   }
@@ -445,7 +805,7 @@ async function rowMobile(baseUrl, chromeBin) {
     await boot.shot("mobile-01-invitation");
     await boot.page.click('button[aria-label="Menu"]');
     const menu = await boot.until((st) => st.menuItems.length > 0);
-    check("mobile: the menu holds the four lesser controls, named", menu.state.menuItems.join("|") === "Sound on|Lab|Conditions|About", {
+    check("mobile: the menu holds the five lesser controls, named", menu.state.menuItems.join("|") === "Sound on|Air|Lab|Conditions|About", {
       items: menu.state.menuItems,
     });
     await boot.shot("mobile-02-menu");
@@ -572,7 +932,7 @@ const rows = rowArg === "all" ? ROWS : [rowArg];
 try {
   for (const row of rows) {
     console.log(JSON.stringify({ suite: SUITE, step: `row ${row}: start`, ms: Date.now() - startedAt }));
-    await { welcome: rowWelcome, recorded: rowRecorded, determinism: rowDeterminism, restart: rowRestart, conditions: rowConditions, keyboard: rowKeyboard, mobile: rowMobile, instruments: rowInstruments }[
+    await { welcome: rowWelcome, recorded: rowRecorded, winds: rowWinds, determinism: rowDeterminism, restart: rowRestart, replay: rowReplay, air: rowAir, conditions: rowConditions, keyboard: rowKeyboard, mobile: rowMobile, instruments: rowInstruments }[
       row
     ](serve.baseUrl, chromeBin);
   }

@@ -3,18 +3,17 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DESIGN_1903, DESIGN_1905 } from "../src/design.ts";
 import {
-  MODEL_ORIGIN_BELOW_CG_M,
-  PARKED_ORIGIN_HEIGHT_M,
-  TRUCK_SKID_HEIGHT_M,
   bodyToWorldRad,
   bodyVectorToScene,
+  modelOrigin,
   quaternionFromMatrix,
   smoothView,
   viewFromSnapshot,
   type FlightView,
 } from "../src/flightView.ts";
-import { K, SNAPSHOT_F64S, decodeSnapshot } from "../src/kernel/protocol.ts";
+import { K, SNAPSHOT_F64S, decodeSnapshot, type FlightSnapshot } from "../src/kernel/protocol.ts";
 
 const LAUNCH: [number, number, number] = [3, 4.1, -7];
 
@@ -29,6 +28,8 @@ function snapshot(words: Record<number, number> = {}): ReturnType<typeof decodeS
   }
   return decodeSnapshot(w);
 }
+
+const view1903 = (s: FlightSnapshot): FlightView => viewFromSnapshot(s, LAUNCH, DESIGN_1903);
 
 const near = (a: number, b: number, tol = 1e-12): void =>
   assert.ok(Math.abs(a - b) <= tol, `${a} vs ${b} within ${tol}`);
@@ -94,7 +95,7 @@ test("the view's orientation puts the model's nose, up and left where the attitu
     [3.1, 0.01, -3.1],
     [-2.2, 1.5, 0.2],
   ] as const) {
-    const view = viewFromSnapshot(snapshot({ [K.roll]: roll, [K.pitch]: pitch, [K.yaw]: yaw }), LAUNCH);
+    const view = view1903(snapshot({ [K.roll]: roll, [K.pitch]: pitch, [K.yaw]: yaw }));
     const world = bodyToWorldRad(roll, pitch, yaw);
     const toScene = (ned: readonly [number, number, number]): [number, number, number] => [ned[0], -ned[2], ned[1]];
     const column = (a: number): [number, number, number] => [world[0][a]!, world[1][a]!, world[2][a]!];
@@ -111,28 +112,26 @@ test("the view's orientation puts the model's nose, up and left where the attitu
   }
 });
 
-test("the view places the model origin under the CG along the body's down axis", () => {
-  const level = viewFromSnapshot(snapshot({ [K.timeS]: 2, [K.posX]: 10, [K.posY]: 2, [K.posZ]: -5 }), LAUNCH);
-  assert.deepEqual(level.position, [LAUNCH[0] + 10, LAUNCH[1] + 5 - MODEL_ORIGIN_BELOW_CG_M, LAUNCH[2] + 2]);
-  // Nose-up 90 degrees: the belly faces forward, so the origin sits forward of the CG, not under it.
-  const vertical = viewFromSnapshot(snapshot({ [K.posZ]: -5, [K.pitch]: Math.PI / 2 }), LAUNCH);
-  near(vertical.position[0], LAUNCH[0] + MODEL_ORIGIN_BELOW_CG_M, 1e-9);
-  near(vertical.position[1], LAUNCH[1] + 5, 1e-9);
-});
-
-test("the parked Flyer stands where the engine's first frame puts it on the rail", () => {
-  // The engine's card settles the CG into the launch truck before the first step: 2.4 m up, less its static sag.
-  const sag = (340.2 * 9.80665) / (4 * 60_000);
-  const first = viewFromSnapshot(snapshot({ [K.onRail]: 1, [K.posZ]: -(2.4 - sag) }), LAUNCH);
-  near(first.position[1] - LAUNCH[1], PARKED_ORIGIN_HEIGHT_M, 1e-9);
-  // The skids stand 1.2 m under the model's origin: that is where the truck's planks must reach.
-  near(first.position[1] - LAUNCH[1] - 1.2, TRUCK_SKID_HEIGHT_M, 1e-9);
+test("the view hangs the drawn aircraft from the centre of gravity the engine flies", () => {
+  // The middle of the wing cell lies behind the pilot's weight and above it.
+  const [forward, , down] = modelOrigin(DESIGN_1903);
+  near(forward, 0.594 - 1.981 / 2);
+  near(down, 0.6 - 1.89 / 2);
+  const level = view1903(snapshot({ [K.timeS]: 2, [K.posX]: 10, [K.posY]: 2, [K.posZ]: -5 }));
+  near(level.position[0], LAUNCH[0] + 10 + forward);
+  near(level.position[1], LAUNCH[1] + 5 - down);
+  near(level.position[2], LAUNCH[2] + 2);
+  // Nose-up 90 degrees: what was behind the centre of gravity is under it, and what was above is behind it.
+  const vertical = view1903(snapshot({ [K.posZ]: -5, [K.pitch]: Math.PI / 2 }));
+  near(vertical.position[0], LAUNCH[0] + down, 1e-9);
+  near(vertical.position[1], LAUNCH[1] + 5 + forward, 1e-9);
+  // Weight moved forward leaves the aircraft behind it.
+  near(modelOrigin({ ...DESIGN_1905, cgForwardM: 0.1 })[0], modelOrigin(DESIGN_1905)[0] - 0.1);
 });
 
 test("the view copies the engine's control and state readings", () => {
-  const v = viewFromSnapshot(
+  const v = view1903(
     snapshot({ [K.timeS]: 7.5, [K.canardApplied]: 0.21, [K.warpCommanded]: -0.05, [K.omegaProp]: 38, [K.airspeed]: 14, [K.velX]: 13, [K.velZ]: -1, [K.onRail]: 1, [K.skidInContact]: 0 }),
-    LAUNCH,
   );
   assert.equal(v.timeS, 7.5);
   assert.equal(v.canardRad, 0.21);
@@ -144,10 +143,10 @@ test("the view copies the engine's control and state readings", () => {
 });
 
 test("the view carries the engine's wind, and a gust reaches it over about a step", () => {
-  const steady = viewFromSnapshot(snapshot({ [K.windX]: -12, [K.alpha]: 0.1 }), LAUNCH);
+  const steady = view1903(snapshot({ [K.windX]: -12, [K.alpha]: 0.1 }));
   assert.deepEqual(steady.windMps, [-12, 0]);
   assert.equal(steady.alphaRad, 0.1);
-  const gust = viewFromSnapshot(snapshot({ [K.windX]: -15, [K.windY]: 2, [K.windZ]: 9 }), LAUNCH);
+  const gust = view1903(snapshot({ [K.windX]: -15, [K.windY]: 2, [K.windZ]: 9 }));
   assert.deepEqual(gust.windMps, [-15, 2], "along the flight line and toward the right; the vertical part is not scenery");
   const mid = smoothView(steady, gust, 1 / 60, 0.05);
   assert.ok(mid.windMps[0] < -12 && mid.windMps[0] > -15 && mid.windMps[1] > 0 && mid.windMps[1] < 2);
@@ -157,8 +156,8 @@ test("the view carries the engine's wind, and a gust reaches it over about a ste
 });
 
 test("smoothing moves the view toward the engine without overshooting and takes the flags", () => {
-  const from = viewFromSnapshot(snapshot({ [K.timeS]: 0, [K.posX]: 0, [K.canardApplied]: 0 }), LAUNCH);
-  const to = viewFromSnapshot(snapshot({ [K.timeS]: 1, [K.posX]: 3, [K.canardApplied]: 0.3, [K.onRail]: 0, [K.skidInContact]: 1 }), LAUNCH);
+  const from = view1903(snapshot({ [K.timeS]: 0, [K.posX]: 0, [K.canardApplied]: 0 }));
+  const to = view1903(snapshot({ [K.timeS]: 1, [K.posX]: 3, [K.canardApplied]: 0.3, [K.onRail]: 0, [K.skidInContact]: 1 }));
   const mid = smoothView(from, to, 1 / 60, 0.05);
   assert.ok(mid.position[0] > from.position[0] && mid.position[0] < to.position[0]);
   near(Math.hypot(...mid.orientation), 1);

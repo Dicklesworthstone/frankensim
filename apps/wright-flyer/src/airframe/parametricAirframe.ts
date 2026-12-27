@@ -1,35 +1,19 @@
 // Imported from the owner's classic-patents.com project (2026-08-18) as the
-// E2.2 articulated-airframe base: parametric build at dossier dimensions
-// (FLYER_DIM matches flyer-reference.json values), canard/rudder groups
-// articulated. Physics NEVER reads this mesh (role boundary,
-// flyer-model-provenance-v1).
+// E2.2 articulated-airframe base: a parametric build of either machine of
+// machines.ts, canard/rudder groups articulated. Physics NEVER reads this
+// mesh (role boundary, flyer-model-provenance-v1).
+// The model's axes: nose +z along the wing chord, up +y, the pilot's left +x,
+// from half-way between the wings at mid-chord. 1 unit = 1 metre.
 import * as THREE from "three";
+import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { type Design, elevatorScale } from "../design.ts";
+import { MACHINES, onChord, type Place } from "./machines.ts";
 
-/**
- * 1903 Wright Flyer Historical Engineering Specifications (US Patent 821,393)
- * Reference: Smithsonian National Air and Space Museum & 1903 Wright Drawings
- * 1 world unit = 1 metre.
- */
-export const FLYER_DIM = {
-  span: 12.29, // Smithsonian NASM A19610048000 — 40 ft 4 in
-  chord: 1.981, // 6 ft 6 in rib chord
-  gap: 1.89, // 6.2 ft sourced interplane gap (wright-brothers.org Flyer I)
-  camberRatio: 0.05, // 1 in 20 as flown 1903
-  thicknessRatio: 0.045, // 0.089m max wing thickness at 30% chord
-  anhedralDeg: 2.37, // atan(10 in droop / half-span)
-  length: 6.43, // 21 ft 1 in
-  canardSpan: 3.66, // 12 ft 0 in
-  canardChord: 0.76, // 2 ft 6 in
-  canardGap: 0.55, // 1 ft 9.5 in
-  canardArm: 2.23, // wing-to-canard, AIAA 2004-0211 / Culick
-  rudderHeight: 1.35, // 4 ft 5 in
-  rudderChord: 0.72, // 2 ft 4.5 in
-  rudderSep: 0.72, // Distance between twin rudder fins
-  rudderArm: 2.05, // Aft distance from rear wing spar
-  propDiameter: 2.59, // 8 ft 6 in diameter laminated spruce propellers
-  propX: 2.15, // Propeller shaft offset from centerline (port & starboard)
-  ribSpacing: 0.381, // 15-inch rib pitch along span
-} as const;
+/** The section's camber and thickness over its chord, as the page draws both machines: 1 in 20, and 0.089 m. */
+const CAMBER_RATIO = 0.05;
+const THICKNESS_RATIO = 0.045;
+/** Between the ribs [m]. */
+const RIB_SPACING_M = 0.381;
 
 export interface FlyerAirframe {
   group: THREE.Group;
@@ -40,11 +24,10 @@ export interface FlyerAirframe {
   cradleGroup: THREE.Group;
   leftPropBlades: THREE.Group;
   rightPropBlades: THREE.Group;
-  leftBayWireMat: THREE.MeshStandardMaterial;
-  rightBayWireMat: THREE.MeshStandardMaterial;
-  muslinMat: THREE.MeshStandardMaterial;
-  spruceMat: THREE.MeshStandardMaterial;
-  textures: THREE.Texture[];
+  /** Warp the wings: twist them by `warpRad` at the tips, the pilot's left one to more lift for a positive angle, and less towards the middle, as the engine does. */
+  setWarp(warpRad: number): void;
+  /** Hang a part on that is already placed in the airframe's axes; it warps with the wings from then on. */
+  addWarped(part: THREE.Object3D): void;
   /** Tilt the elevator lever for a canard deflection the engine applied [rad]: the post turns on its foot, where the pilot's hand holds it (`leverGrip`). */
   setLeverTilt(canardRad: number): void;
 }
@@ -214,6 +197,13 @@ function wrightAirfoilPoint(
   };
 }
 
+/** Height of a wing's middle surface in the airframe's axes [m], `asideM` to the pilot's left and `aheadM` of mid-chord. */
+export function wingMidM(design: Design, upper: boolean, asideM: number, aheadM: number): number {
+  const { spanM, chordM, gapM } = MACHINES[design.year];
+  const s = Math.min(1, Math.max(0, 0.5 - aheadM / chordM));
+  return (upper ? gapM / 2 : -gapM / 2) + 4 * CAMBER_RATIO * s * (1 - s) * chordM - (design.wingDroopM * Math.abs(asideM)) / (spanM / 2);
+}
+
 /**
  * Lofts a realistic 3D fabric wing panel with subtle rib-ridge scalloping
  */
@@ -359,10 +349,11 @@ function addRiggingWire(
 }
 
 /**
- * Creates an authentic Wright 1903 laminated spruce 8ft 6in propeller
+ * Creates a Wright laminated spruce propeller, its driven sprocket `sprocketAheadM` ahead of the hub on the shaft
  */
 function createWrightPropeller(
   diameter: number,
+  sprocketAheadM: number,
   woodMat: THREE.Material,
   ironMat: THREE.Material,
   brassMat: THREE.Material,
@@ -387,7 +378,7 @@ function createWrightPropeller(
   // Driven roller sprocket on shaft
   const sprocket = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.105, 0.024, 20), ironMat);
   sprocket.rotation.x = Math.PI / 2;
-  sprocket.position.z = 0.075;
+  sprocket.position.z = sprocketAheadM;
   propGroup.add(sprocket);
 
   // 2 Laminated spruce scimitar blades
@@ -451,6 +442,10 @@ function createWrightPropeller(
  */
 export const CRADLE_REST_X_M = 0.35;
 
+/** The engine's middle: to the pilot's right, and above the lower wing [m]. */
+const ENGINE_X_M = -0.48;
+const ENGINE_ABOVE_WING_M = 0.24;
+
 /**
  * The elevator lever: a post rising from the cradle at the pilot's left hand (+x is his left), where the 1903
  * machine had it. It leans out from the cradle and tilts fore and aft with the canard. The post and the pilot's
@@ -494,25 +489,87 @@ export function leverGrip(canardRad: number, out: THREE.Vector3): THREE.Vector3 
 }
 
 /**
- * Builds the museum-grade 1903 Wright Flyer 3D Airframe
+ * Join what hangs on `root`, per material and shadow, into single meshes: every mesh costs a draw call per frame, and
+ * another one for its shadow. `apart` are the children that move, or that someone looks for by themselves.
  */
-export function buildWrightFlyerAirframe(): FlyerAirframe {
-  const d = FLYER_DIM;
-  const textures: THREE.Texture[] = [];
+function joinParts(root: THREE.Object3D, apart: readonly THREE.Object3D[] = []): void {
+  root.updateWorldMatrix(true, true);
+  const toRoot = root.matrixWorld.clone().invert();
+  const alike = new Map<string, { like: THREE.Mesh; geometries: THREE.BufferGeometry[] }>();
+  const rigid = root.children.filter((child) => !apart.includes(child));
+  for (const part of rigid) {
+    part.traverse((object) => {
+      const mesh = object as THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
+      if (!mesh.isMesh) return;
+      const key = `${mesh.material.uuid} ${mesh.castShadow} ${mesh.receiveShadow}`;
+      if (!alike.has(key)) alike.set(key, { like: mesh, geometries: [] });
+      alike.get(key)!.geometries.push(mesh.geometry.clone().applyMatrix4(toRoot.clone().multiply(mesh.matrixWorld)));
+    });
+  }
+  root.remove(...rigid);
+  for (const { like, geometries } of alike.values()) {
+    const joined = new THREE.Mesh(mergeGeometries(geometries), like.material);
+    joined.castShadow = like.castShadow;
+    joined.receiveShadow = like.receiveShadow;
+    root.add(joined);
+  }
+}
+
+/**
+ * Let everything in `parts` follow the warping, and return its control. The wings twist about their front spar, which
+ * was trussed and stayed straight: a point goes down behind it by the angle there, which grows evenly from none in
+ * the middle to the whole warp at the tips.
+ */
+function warpable(airframe: THREE.Object3D, parts: readonly THREE.Object3D[], halfSpanM: number, zFront: number): (warpRad: number) => void {
+  airframe.updateMatrixWorld(true);
+  const meshes: THREE.Mesh[] = [];
+  // Materials of their own: a shared one would change its shader program between parts that warp and parts that do not.
+  const own = new Map<THREE.Material, THREE.Material>();
+  const at = new THREE.Vector3();
+  const back = new THREE.Matrix3();
+  for (const part of parts) {
+    part.traverse((object) => {
+      const mesh = object as THREE.Mesh<THREE.BufferGeometry, THREE.Material>;
+      if (!mesh.isMesh) return;
+      const position = mesh.geometry.getAttribute("position");
+      const shift = new Float32Array(3 * position.count);
+      back.setFromMatrix4(mesh.matrixWorld).invert();
+      for (let i = 0; i < position.count; i += 1) {
+        at.fromBufferAttribute(position, i).applyMatrix4(mesh.matrixWorld);
+        at.set(0, ((at.z - zFront) * at.x) / halfSpanM, 0).applyMatrix3(back).toArray(shift, 3 * i);
+      }
+      mesh.geometry.morphAttributes["position"] = [new THREE.BufferAttribute(shift, 3)];
+      mesh.geometry.morphTargetsRelative = true;
+      mesh.updateMorphTargets();
+      const shared = mesh.material;
+      if (!own.has(shared)) own.set(shared, shared.clone());
+      mesh.material = own.get(shared)!;
+      meshes.push(mesh);
+    });
+  }
+  return (warpRad) => {
+    for (const mesh of meshes) mesh.morphTargetInfluences![0] = warpRad;
+  };
+}
+
+/**
+ * Builds the airframe of `design`: its machine, with the wing droop and the elevator size asked for
+ */
+export function buildWrightFlyerAirframe(design: Design): FlyerAirframe {
+  const m = MACHINES[design.year];
+  const { spanM, chordM, gapM } = m;
 
   const spruceMap = spruceTexture();
   const muslinMap = muslinTexture();
   const walnutMap = walnutTexture();
-  textures.push(spruceMap, muslinMap, walnutMap);
 
   // Materials with authentic 1903 archival rendering properties
-  const muslinMat = new THREE.MeshPhysicalMaterial({
+  // (No light through the cloth: three.js then draws the whole scene twice, and Safari's engine drew the cloth black on a phone.)
+  const muslinMat = new THREE.MeshStandardMaterial({
     map: muslinMap,
     color: 0xf3ead5,
     roughness: 0.84,
     metalness: 0.0,
-    transmission: 0.08,
-    thickness: 0.025,
     transparent: true,
     opacity: 0.96,
     side: THREE.DoubleSide,
@@ -544,9 +601,6 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
     metalness: 0.95,
     roughness: 0.18,
   });
-  const leftBayWireMat = steelMat.clone();
-  const rightBayWireMat = steelMat.clone();
-
   const brassMat = new THREE.MeshStandardMaterial({
     color: 0xd4af37,
     metalness: 0.88,
@@ -572,13 +626,30 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
   });
 
   const group = new THREE.Group();
-  const anhedralRad = (d.anhedralDeg * Math.PI) / 180;
-  const yUpper = d.gap / 2;
-  const yLower = -d.gap / 2;
-  const zFront = d.chord * 0.42;
-  const zRear = -d.chord * 0.38;
-  const centerHalf = d.span * 0.22;
+  const anhedralRad = Math.atan(design.wingDroopM / (spanM / 2));
+  /** How high a place `x` along the span lies over the middle of its wing. */
+  const hang = (x: number): number => -Math.tan(anhedralRad) * Math.abs(x);
+  const yUpper = gapM / 2;
+  const yLower = -gapM / 2;
+  // The front spar is the leading edge.
+  const zFront = chordM / 2 - 0.02;
+  const zRear = chordM * (0.5 - m.rearSparAt);
+  const centerHalf = spanM * 0.22;
   const tipInboard = centerHalf;
+  /** A place on the side view, `asideM` to the pilot's left. */
+  const at = (place: Place, asideM: number): THREE.Vector3 => {
+    const [forwardM, belowM] = onChord(m, place);
+    return new THREE.Vector3(asideM, yLower - belowM, chordM / 2 + forwardM);
+  };
+  /** A round bar between two places. */
+  const addBar = (from: THREE.Vector3, to: THREE.Vector3, radiusM: number, mat: THREE.Material): void => {
+    const along = to.clone().sub(from);
+    const bar = new THREE.Mesh(new THREE.CylinderGeometry(radiusM, radiusM, along.length(), 8), mat);
+    bar.position.copy(from).add(to).multiplyScalar(0.5);
+    bar.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), along.normalize());
+    bar.castShadow = true;
+    group.add(bar);
+  };
 
   // --- 1. UPPER & LOWER BIPLANE WINGS ---
   const makeWingAssembly = (yPos: number) => {
@@ -589,9 +660,9 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
     const centerGeo = loftWrightWingPanel({
       x0: -centerHalf,
       x1: centerHalf,
-      chord: d.chord,
-      camberRatio: d.camberRatio,
-      thicknessRatio: d.thicknessRatio,
+      chord: chordM,
+      camberRatio: CAMBER_RATIO,
+      thicknessRatio: THICKNESS_RATIO,
       anhedralRad: anhedralRad,
       stations: 24,
       airfoilPts: 20,
@@ -604,17 +675,17 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
     // Add Internal Spars & Cambered Rib Trusses
     const addRibsAndSpars = (parent: THREE.Group, x0: number, x1: number, worldX0: number) => {
       const spanLen = Math.abs(x1 - x0);
-      const ribCount = Math.max(4, Math.round(spanLen / d.ribSpacing));
+      const ribCount = Math.max(4, Math.round(spanLen / RIB_SPACING_M));
 
       for (let i = 0; i <= ribCount; i++) {
         const localX = x0 + (i / ribCount) * (x1 - x0);
-        const droop = -Math.tan(anhedralRad) * Math.abs(worldX0 + localX);
+        const droop = hang(worldX0 + localX);
 
         // Cambered Rib Truss Capstrip
         const ribCurvePts: THREE.Vector3[] = [];
         for (let r = 0; r <= 16; r++) {
           const s = r / 16;
-          const pt = wrightAirfoilPoint(s, d.chord, d.camberRatio, 0.015, true);
+          const pt = wrightAirfoilPoint(s, chordM, CAMBER_RATIO, 0.015, true);
           ribCurvePts.push(new THREE.Vector3(localX, pt.y + droop, pt.z));
         }
         const ribCurve = new THREE.CatmullRomCurve3(ribCurvePts);
@@ -626,12 +697,16 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
 
       // Front Spar (Spruce Beam: 1.25" x 1.75")
       const sparMidX = (x0 + x1) / 2;
+      // Both spars hang with the wing around them.
+      const rise = hang(worldX0 + x1) - hang(worldX0 + x0);
+      const sparTurn = Math.PI / 2 + Math.atan2(rise, x1 - x0);
+      const sparY = hang(worldX0 + sparMidX);
       const frontSpar = new THREE.Mesh(
         new THREE.CylinderGeometry(0.022, 0.022, spanLen, 8),
         spruceMat,
       );
-      frontSpar.rotation.z = Math.PI / 2;
-      frontSpar.position.set(sparMidX, 0.016, zFront);
+      frontSpar.rotation.z = sparTurn;
+      frontSpar.position.set(sparMidX, sparY + 0.016, zFront);
       parent.add(frontSpar);
 
       // Rear Spar (Spruce Beam: 1" x 1.5")
@@ -639,25 +714,26 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
         new THREE.CylinderGeometry(0.019, 0.019, spanLen, 8),
         spruceMat,
       );
-      rearSpar.rotation.z = Math.PI / 2;
-      rearSpar.position.set(sparMidX, 0.012, zRear);
+      rearSpar.rotation.z = sparTurn;
+      rearSpar.position.set(sparMidX, sparY + 0.012, zRear);
       parent.add(rearSpar);
     };
 
-    addRibsAndSpars(wingGroup, -centerHalf, centerHalf, 0);
+    addRibsAndSpars(wingGroup, 0, -centerHalf, 0);
+    addRibsAndSpars(wingGroup, 0, centerHalf, 0);
 
-    // Flexible Wing Tips (Hinged for Wing Warping Deflection)
+    // Outer panels
     const addFlexibleTip = (sign: -1 | 1) => {
       const tipGroup = new THREE.Group();
       tipGroup.position.x = sign * tipInboard;
-      const tipSpan = sign * (d.span / 2 - tipInboard);
+      const tipSpan = sign * (spanM / 2 - tipInboard);
 
       const tipGeo = loftWrightWingPanel({
         x0: 0,
         x1: tipSpan,
-        chord: d.chord,
-        camberRatio: d.camberRatio,
-        thicknessRatio: d.thicknessRatio,
+        chord: chordM,
+        camberRatio: CAMBER_RATIO,
+        thicknessRatio: THICKNESS_RATIO,
         anhedralRad: anhedralRad,
         worldX0: sign * tipInboard,
         stations: 20,
@@ -671,16 +747,15 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
       addRibsAndSpars(tipGroup, 0, tipSpan, sign * tipInboard);
 
       // Bent Wooden Wingtip Bow
-      const bow = new THREE.Mesh(
-        new THREE.TorusGeometry(d.chord * 0.46, 0.018, 8, 20, Math.PI),
-        ashMat,
-      );
-      bow.rotation.x = Math.PI / 2;
-      bow.rotation.z = sign > 0 ? -Math.PI / 2 : Math.PI / 2;
-      bow.position.set(tipSpan, -Math.tan(anhedralRad) * (d.span / 2), 0);
+      // It ends the panel, so its outermost point is the stated half span.
+      const bowPts = Array.from({ length: 13 }, (_, i) => {
+        const a = -Math.PI / 2 + (Math.PI * i) / 12;
+        return new THREE.Vector3(sign * 0.12 * (Math.cos(a) - 1), 0, chordM * 0.46 * Math.sin(a));
+      });
+      const bow = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(bowPts), 24, 0.018, 8, false), ashMat);
+      bow.position.set(tipSpan, hang(spanM / 2), 0);
       tipGroup.add(bow);
 
-      tipGroup.name = sign < 0 ? "leftTip" : "rightTip";
       wingGroup.add(tipGroup);
     };
 
@@ -695,13 +770,15 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
 
   // --- 2. INTERPLANE STRUTS & TRUSS BRACING RIGGING ---
   const strutBayFractions = [-0.48, -0.3, -0.12, 0.12, 0.3, 0.48];
-  const strutXs = strutBayFractions.map((f) => f * d.span);
+  const strutXs = strutBayFractions.map((f) => f * spanM);
+  const truss = new THREE.Group();
+  group.add(truss);
 
   for (const x of strutXs) {
     for (const z of [zFront, zRear]) {
-      const strut = createStreamlineStrut(d.gap, spruceMat, brassMat);
-      strut.position.set(x, 0, z);
-      group.add(strut);
+      const strut = createStreamlineStrut(gapM, spruceMat, brassMat);
+      strut.position.set(x, hang(x), z);
+      truss.add(strut);
     }
   }
 
@@ -709,149 +786,90 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
   for (let i = 0; i < strutXs.length - 1; i++) {
     const xA = strutXs[i]!;
     const xB = strutXs[i + 1]!;
+    const [upperA, upperB, lowerA, lowerB] = [yUpper + hang(xA), yUpper + hang(xB), yLower + hang(xA), yLower + hang(xB)];
 
-    const bayMat = (xA + xB) / 2 < 0 ? leftBayWireMat : rightBayWireMat;
     // Front bay X-wires, but not across the centre bay: the pilot's head lies there, just behind the
     // front spar, and the front of that bay is his window.
     if (!(xA < 0 && xB > 0)) {
-      addRiggingWire(group, [xA, yUpper, zFront], [xB, yLower, zFront], bayMat, brassMat);
-      addRiggingWire(group, [xA, yLower, zFront], [xB, yUpper, zFront], bayMat, brassMat);
+      addRiggingWire(truss, [xA, upperA, zFront], [xB, lowerB, zFront], steelMat, brassMat);
+      addRiggingWire(truss, [xA, lowerA, zFront], [xB, upperB, zFront], steelMat, brassMat);
     }
 
     // Rear bay X-wires
-    addRiggingWire(group, [xA, yUpper, zRear], [xB, yLower, zRear], bayMat, brassMat);
-    addRiggingWire(group, [xA, yLower, zRear], [xB, yUpper, zRear], bayMat, brassMat);
+    addRiggingWire(truss, [xA, upperA, zRear], [xB, lowerB, zRear], steelMat, brassMat);
+    addRiggingWire(truss, [xA, lowerA, zRear], [xB, upperB, zRear], steelMat, brassMat);
 
     // Fore-and-aft bay cross-wires
-    addRiggingWire(group, [xA, yUpper, zFront], [xA, yLower, zRear], steelMat, brassMat);
-    addRiggingWire(group, [xA, yLower, zFront], [xA, yUpper, zRear], steelMat, brassMat);
+    addRiggingWire(truss, [xA, upperA, zFront], [xA, lowerA, zRear], steelMat, brassMat);
+    addRiggingWire(truss, [xA, lowerA, zFront], [xA, upperA, zRear], steelMat, brassMat);
   }
 
-  // --- 3. LANDING SKIDS & ASH RUNNERS ---
-  const createLandingSkid = (xPos: number) => {
-    const skidGroup = new THREE.Group();
-    // Curved ash runner extending forward from under the wings to support the canard
-    const runnerCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(xPos, yLower - 0.06, zFront + 1.45),
-      new THREE.Vector3(xPos, yLower - 0.38, zFront + 0.45),
-      new THREE.Vector3(xPos, yLower - 0.48, 0),
-      new THREE.Vector3(xPos, yLower - 0.46, zRear - 0.25),
-      new THREE.Vector3(xPos, yLower - 0.35, zRear - 0.65),
-    ]);
-    const runner = new THREE.Mesh(
-      new THREE.TubeGeometry(runnerCurve, 32, 0.032, 10, false),
-      ashMat,
-    );
+  // --- 3. RUNNERS, POSTS AND BOOMS, where the side view has them ---
+  const runners: THREE.Mesh[] = [];
+  for (const side of [-1, 1]) {
+    const line = new THREE.CatmullRomCurve3(m.runner.map((place) => at(place, side * m.skidAsideM)), false, "centripetal");
+    const runner = new THREE.Mesh(new THREE.TubeGeometry(line, 64, 0.02, 8, false), ashMat);
     runner.castShadow = true;
-    skidGroup.add(runner);
-
-    // Vertical skid uprights from lower wing front and rear spars
-    for (const z of [zFront, zRear]) {
-      const post = new THREE.Mesh(new THREE.CylinderGeometry(0.022, 0.022, 0.48, 8), spruceMat);
-      post.position.set(xPos, yLower - 0.24, z);
-      skidGroup.add(post);
+    runners.push(runner);
+    group.add(runner);
+    for (const [from, to, fromAsideM, toAsideM] of m.timbers) {
+      const inTheMiddle = fromAsideM === 0 && toAsideM === 0;
+      if (side > 0 || !inTheMiddle) addBar(at(from, side * fromAsideM), at(to, side * toAsideM), 0.018, spruceMat);
     }
-
-    // Skid tip forward diagonal stay wire
-    addRiggingWire(
-      skidGroup,
-      [xPos, yLower, zFront],
-      [xPos, yLower - 0.06, zFront + 1.45],
-      steelMat,
-      brassMat,
-    );
-    return skidGroup;
-  };
-  group.add(createLandingSkid(-0.95), createLandingSkid(0.95));
+  }
 
   // --- 4. FORWARD BIPLANE CANARD ELEVATOR (PITCH CONTROL) ---
+  // It turns about its quarter chord, which stays where it is whatever its size.
+  const { elevator } = m;
   const canardGroup = new THREE.Group();
-  canardGroup.position.set(0, -0.05, d.chord / 2 + d.canardArm);
-
-  const createCanardPlane = (yOffset: number) => {
+  canardGroup.position.copy(at(elevator.at, 0));
+  const canardSize = elevatorScale(design);
+  const canardSpan = elevator.spanM * canardSize;
+  const canardChord = elevator.chordM * canardSize;
+  for (const up of [-0.5, 0.5]) {
     const geo = loftWrightWingPanel({
-      x0: -d.canardSpan / 2,
-      x1: d.canardSpan / 2,
-      chord: d.canardChord,
+      x0: -canardSpan / 2,
+      x1: canardSpan / 2,
+      chord: canardChord,
       camberRatio: 0.045,
       thicknessRatio: 0.05,
       anhedralRad: 0,
       stations: 16,
       airfoilPts: 16,
     });
-    const mesh = new THREE.Mesh(geo, muslinMat);
-    mesh.position.y = yOffset;
-    mesh.castShadow = true;
-    return mesh;
-  };
-
-  canardGroup.add(createCanardPlane(d.canardGap / 2), createCanardPlane(-d.canardGap / 2));
-
-  // Canard vertical struts
-  for (const x of [-d.canardSpan * 0.4, 0, d.canardSpan * 0.4]) {
-    const s = createStreamlineStrut(d.canardGap, spruceMat, brassMat);
+    const plane = new THREE.Mesh(geo, muslinMat);
+    plane.position.set(0, up * elevator.gapM, -canardChord / 4);
+    plane.castShadow = true;
+    canardGroup.add(plane);
+  }
+  for (const x of [-canardSpan * 0.4, 0, canardSpan * 0.4]) {
+    const s = createStreamlineStrut(elevator.gapM, spruceMat, brassMat);
     s.position.set(x, 0, 0);
     canardGroup.add(s);
-  }
-
-  // Forward canard outrigger boom framework
-  for (const x of [-0.95, 0.95]) {
-    for (const y of [yLower + 0.08, 0.16]) {
-      const boom = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.02, 0.02, d.canardArm + 0.4, 8),
-        spruceMat,
-      );
-      boom.rotation.x = Math.PI / 2;
-      boom.position.set(x, y, d.chord / 2 + d.canardArm * 0.48);
-      group.add(boom);
-    }
   }
   group.add(canardGroup);
 
   // --- 5. AFT TWIN VERTICAL RUDDERS (YAW CONTROL & CLAIM 1 COUPLING) ---
+  const { rudder } = m;
   const rudderGroup = new THREE.Group();
-  rudderGroup.position.set(0, 0.05, -d.chord / 2 - d.rudderArm);
-
-  const createRudderFin = (xOffset: number) => {
-    const finGroup = new THREE.Group();
-    finGroup.position.x = xOffset;
-
-    // Muslin covered double fin
-    const fabric = new THREE.Mesh(
-      new THREE.PlaneGeometry(d.rudderChord, d.rudderHeight),
-      muslinMat,
-    );
+  rudderGroup.position.copy(at(rudder.at, 0));
+  // Upright when the skids are level.
+  rudderGroup.rotation.x = m.chordToSkidsRad;
+  for (const side of [-0.5, 0.5]) {
+    const fin = new THREE.Group();
+    fin.position.x = side * rudder.spacingM;
+    const fabric = new THREE.Mesh(new THREE.PlaneGeometry(rudder.chordM, rudder.heightM), muslinMat);
     fabric.rotation.y = Math.PI / 2;
     fabric.castShadow = true;
-    finGroup.add(fabric);
-
-    // Spruce framing around rudder edges
-    const frame = new THREE.Mesh(
-      new THREE.BoxGeometry(0.026, d.rudderHeight + 0.02, d.rudderChord + 0.02),
-      spruceMat,
-    );
-    finGroup.add(frame);
-
-    // Brass hinge pintles
-    for (const hY of [-0.4, 0.4]) {
-      const hinge = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.04, 6), brassMat);
-      hinge.position.set(0, hY, -d.rudderChord / 2);
-      finGroup.add(hinge);
-    }
-    return finGroup;
-  };
-
-  rudderGroup.add(createRudderFin(-d.rudderSep / 2), createRudderFin(d.rudderSep / 2));
-
-  // Aft rudder outrigger booms
-  for (const x of [-d.rudderSep / 2, d.rudderSep / 2]) {
-    const boom = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.02, 0.02, d.rudderArm + 0.35, 8),
-      spruceMat,
-    );
-    boom.rotation.x = Math.PI / 2;
-    boom.position.set(x, 0, -d.chord / 2 - d.rudderArm * 0.48);
-    group.add(boom);
+    fin.add(fabric);
+    const frame = (height: number, chord: number, y: number, z: number): void => {
+      const stick = new THREE.Mesh(new THREE.BoxGeometry(0.024, height, chord), spruceMat);
+      stick.position.set(0, y, z);
+      fin.add(stick);
+    };
+    for (const z of [-0.5, 0, 0.5]) frame(rudder.heightM, 0.024, 0, z * rudder.chordM);
+    for (const y of [-0.5, -0.17, 0.17, 0.5]) frame(0.024, rudder.chordM, y * rudder.heightM, 0);
+    rudderGroup.add(fin);
   }
   group.add(rudderGroup);
 
@@ -859,7 +877,7 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
   const engine = new THREE.Group();
   // Right of the centreline (-x), the pilot to its left. Everything in this group is placed as it was
   // on the machine, cylinders outboard.
-  engine.position.set(-0.48, yLower + 0.24, 0.06);
+  engine.position.set(ENGINE_X_M, yLower + ENGINE_ABOVE_WING_M, 0.06);
 
   // Cast 8%-copper aluminum alloy crankcase
   const crankcase = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.26, 0.94), alumMat);
@@ -894,7 +912,7 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
   engine.add(flywheel);
 
   // Vertical 66-tube copper radiator mounted on front strut
-  const radiatorHeight = d.gap * 0.62;
+  const radiatorHeight = gapM * 0.62;
   const radiatorLocalY = yUpper - (yLower + 0.24) - radiatorHeight * 0.2;
   for (let i = 0; i < 10; i++) {
     const tube = new THREE.Mesh(
@@ -993,52 +1011,63 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
 
   group.add(instCluster);
 
-  // --- 9. TWIN COUNTER-ROTATING PUSHER PROPELLERS & CHAIN CASINGS ---
-  const makePropAssembly = (xPos: number, isPortCrossed: boolean) => {
-    const propMount = new THREE.Group();
-    propMount.position.set(xPos, 0.02, zRear - 0.22);
-
-    const prop = createWrightPropeller(d.propDiameter, walnutMat, ironMat, brassMat);
-    propMount.add(prop);
-
-    // Tubular steel chain drive casing running from engine to propeller shaft
-    const driveDist = Math.abs(xPos - 0.48);
-    const chainCasing = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.014, 0.014, driveDist, 8),
-      steelMat,
-    );
-    chainCasing.rotation.z = Math.PI / 2;
-    chainCasing.position.set(-(xPos - 0.48) / 2, -0.1, 0.07);
-    if (isPortCrossed) {
-      chainCasing.rotation.y = 0.045; // Port chain crossed in figure-8 guide tube
+  // --- 9. TWIN COUNTER-ROTATING PUSHER PROPELLERS, THEIR SHAFTS AND CHAINS ---
+  const { propeller } = m;
+  // The chains run across the machine in this plane, behind the engine.
+  const zChain = -0.44;
+  const engineY = yLower + ENGINE_ABOVE_WING_M;
+  const makePropAssembly = (side: -1 | 1): THREE.Group => {
+    const hub = at(propeller.at, side * propeller.asideM);
+    const prop = createWrightPropeller(propeller.diameterM, zChain - hub.z, walnutMat, ironMat, brassMat);
+    prop.position.copy(hub);
+    group.add(prop);
+    addBar(hub, hub.clone().setZ(0.05), 0.016, steelMat);
+    // Four steel tubes hold the shaft's rear bearing from the rear spars.
+    const bearing = hub.clone().setZ(hub.z + 0.14);
+    for (const x of [hub.x - 0.5, hub.x + 0.5]) {
+      for (const wing of [yUpper, yLower]) addBar(bearing, new THREE.Vector3(x, wing + hang(x), zRear), 0.011, steelMat);
     }
-    propMount.add(chainCasing);
-
-    group.add(propMount);
+    // A tube guides each run of the chain. The left chain crosses, so that the two propellers turn against each other.
+    const across = new THREE.Vector3(engineY - hub.y, hub.x - ENGINE_X_M, 0).normalize();
+    for (const run of [-1, 1]) {
+      const crossed = side > 0 ? -run : run;
+      addBar(
+        new THREE.Vector3(ENGINE_X_M, engineY, zChain).addScaledVector(across, run * 0.05),
+        new THREE.Vector3(hub.x, hub.y, zChain).addScaledVector(across, crossed * 0.1),
+        0.011,
+        steelMat,
+      );
+    }
     return prop;
   };
 
-  const leftPropBlades = makePropAssembly(-d.propX, true);
-  const rightPropBlades = makePropAssembly(d.propX, false);
+  const leftPropBlades = makePropAssembly(-1);
+  const rightPropBlades = makePropAssembly(1);
 
   // --- 10. CLAIM 1 WING-WARPING TO RUDDER CROSS-CABLES ---
-  const outerLeftX = strutXs[0]!;
-  const outerRightX = strutXs[strutXs.length - 1]!;
+  for (const side of [-1, 1]) {
+    const x = side * strutXs[strutXs.length - 1]!;
+    const { y, z } = rudderGroup.position;
+    addRiggingWire(truss, [x, yLower + hang(x), zRear], [(side * rudder.spacingM) / 2, y, z], steelMat, brassMat);
+  }
 
-  addRiggingWire(
-    group,
-    [outerLeftX, yLower, zRear],
-    [-d.rudderSep / 2, 0.05, -d.chord / 2 - d.rudderArm],
-    steelMat,
-    brassMat,
-  );
-  addRiggingWire(
-    group,
-    [outerRightX, yLower, zRear],
-    [d.rudderSep / 2, 0.05, -d.chord / 2 - d.rudderArm],
-    steelMat,
-    brassMat,
-  );
+  for (const part of [upperWing, lowerWing, truss, canardGroup, rudderGroup, leftPropBlades, rightPropBlades]) joinParts(part);
+  joinParts(cradleGroup, [elevatorLever]);
+  joinParts(group, [upperWing, lowerWing, truss, canardGroup, rudderGroup, cradleGroup, leftPropBlades, rightPropBlades, ...runners]);
+
+  const warps = [warpable(group, [upperWing, lowerWing, truss], spanM / 2, zFront)];
+  let warpedRad = 0;
+  const setWarp = (warpRad: number): void => {
+    warpedRad = warpRad;
+    for (const warp of warps) warp(warpRad);
+  };
+  const addWarped = (part: THREE.Object3D): void => {
+    // Before it hangs on the airframe, whose place in the world has changed since it was built.
+    const warp = warpable(part, [part], spanM / 2, zFront);
+    warp(warpedRad);
+    warps.push(warp);
+    group.add(part);
+  };
 
   return {
     group,
@@ -1049,67 +1078,8 @@ export function buildWrightFlyerAirframe(): FlyerAirframe {
     cradleGroup,
     leftPropBlades,
     rightPropBlades,
-    leftBayWireMat,
-    rightBayWireMat,
-    muslinMat,
-    spruceMat,
-    textures,
+    setWarp,
+    addWarped,
     setLeverTilt,
   };
-}
-/**
- * Updates Wright Flyer propeller rotation, wing warp deflection, elevator canard pitch, rudder yaw, wire tension colors, and fabric cutaway.
- */
-export function updateWrightFlyerKinematics(
-  airframe: FlyerAirframe,
-  delta: number,
-  wingWarpDeg: number,
-  rudderYawDeg: number,
-  elevatorPitchDeg: number,
-  propDisplayOmegaRadPerS: number,
-  cradleStudioX: number,
-  leftBayTension: number,
-  rightBayTension: number,
-  isCutaway = false,
-): void {
-  // Propellers Rotation (Counter-Rotating to eliminate gyroscopic torque)
-  airframe.leftPropBlades.rotation.z += propDisplayOmegaRadPerS * delta;
-  airframe.rightPropBlades.rotation.z -= propDisplayOmegaRadPerS * delta;
-
-  // Animate Wing Warping Deflection on Mesh Tips
-  const warpRad = (wingWarpDeg * Math.PI) / 180;
-  const leftTipUpper = airframe.upperWing.getObjectByName("leftTip");
-  const rightTipUpper = airframe.upperWing.getObjectByName("rightTip");
-  const leftTipLower = airframe.lowerWing.getObjectByName("leftTip");
-  const rightTipLower = airframe.lowerWing.getObjectByName("rightTip");
-
-  if (leftTipUpper && rightTipUpper && leftTipLower && rightTipLower) {
-    leftTipUpper.rotation.x = warpRad * 0.6;
-    leftTipLower.rotation.x = warpRad * 0.6;
-    rightTipUpper.rotation.x = -warpRad * 0.6;
-    rightTipLower.rotation.x = -warpRad * 0.6;
-  }
-
-  // Pilot hip cradle sliding sideways during wing warping
-  airframe.cradleGroup.position.x = cradleStudioX;
-
-  // Animate Elevator & Rudder
-  airframe.canardGroup.rotation.x = (-elevatorPitchDeg * Math.PI) / 180;
-  airframe.rudderGroup.rotation.y = (-rudderYawDeg * Math.PI) / 180;
-
-  // Interplane X-wires: the high-AoA tip carries extra lift, so that bay's
-  // piano wire goes amber, then red. Slack bay stays steel-grey.
-  const leftTension = leftBayTension;
-  const rightTension = rightBayTension;
-  const paintBay = (mat: THREE.MeshStandardMaterial, tension: number) => {
-    if (tension > 1.15) mat.color.setHex(0xef4444);
-    else if (tension > 0.55) mat.color.setHex(0xf59e0b);
-    else mat.color.setHex(0x94a3b8);
-  };
-  paintBay(airframe.leftBayWireMat, leftTension);
-  paintBay(airframe.rightBayWireMat, rightTension);
-
-  // Cutaway muslin transparency for inspecting internal rib truss and control cables
-  airframe.muslinMat.opacity = isCutaway ? 0.35 : 1.0;
-  airframe.muslinMat.transparent = isCutaway;
 }

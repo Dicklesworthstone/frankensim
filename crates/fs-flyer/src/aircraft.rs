@@ -65,11 +65,12 @@ pub fn wright_openloop_v1() -> OpenLoopDesign {
         canard_span_m: 3.66,
         canard_chord_m: 0.61,
         canard_x_le_m: 2.9, // canard qc ~2.23 m ahead of the wing qc
-        // Canard planes sit BELOW the lower wing (mounted off the skids;
-        // period photos/drawings) — FRD +z down. This is also numerically
-        // load-bearing: a canard near-coplanar with a wing plane runs its
-        // discrete trailing legs within ~0.1 m of the wing's bound line
-        // and the multisurface Picard iteration diverges (measured).
+        // FRD, +z down: both planes BELOW the lower wing, which is not where
+        // the drawings have them (0.26 and 0.89 m ABOVE its leading edge,
+        // `CANARD_ABOVE_M` in fs-flyer-wasm, which flies them there). Kept
+        // for this open-loop screen because its Picard iteration diverges
+        // (measured) when the canard's trailing legs pass within ~0.1 m of a
+        // wing's bound line. Do not read a real geometry off these values.
         canard_z_m: [1.05, 0.35],
         camber_ratio: 0.05,
         cd0_wing: 0.015,

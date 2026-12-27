@@ -151,6 +151,13 @@ export const ORIGIN_ROWS: readonly {
     control: "Conditions",
   },
   {
+    part: "The air around the Flyer: forces, streamlines, smoke, vortex lines, wind arrows and the probe",
+    origin: "core solve",
+    detail:
+      "fs-flyer-wasm FlyerAirView adds up the wind, the fs-wing lattice's own vortices with their images in the sand, and the fs-airscrew propeller streams, from the circulation the flight solved at that step; the wake goes straight back, as the solve assumes",
+    control: "Air",
+  },
+  {
     part: "Launch monorail truck, ash-skid sand contact & parasite drag",
     origin: "in-app model",
     detail:
@@ -189,4 +196,4 @@ export const ORIGIN_ROWS: readonly {
 ];
 
 export const NOT_MODELLED_NOTE =
-  "Not modelled: air-density lapse with altitude, two-way wing-to-disk downwash feedback, added mass, structural impact or wingtip/canard strike. Known fault: a zero-airspeed start (a launch in calm air) stops partway because the engine's step no longer converges.";
+  "Not modelled: air-density lapse with altitude, the wing's downwash at the propellers, damage to the aircraft. Only when switched on under Conditions: added mass, and the sand's push on wing tips, canard and propellers. Rough estimates only: a stalled wing, and a propeller that meets the air from behind.";

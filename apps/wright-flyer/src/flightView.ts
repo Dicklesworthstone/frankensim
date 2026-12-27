@@ -3,6 +3,8 @@
 // (NED to scene axes) and smooths between engine steps. It never adds motion of
 // its own. No three.js, no DOM: every function runs headless in the tests.
 
+import { MACHINES, onChord, parked, type Place } from "./airframe/machines.ts";
+import { type Design, elevatorScale } from "./design.ts";
 import type { FlightSnapshot } from "./kernel/protocol.ts";
 
 /** The scene's drawing of the aircraft at one instant. */
@@ -49,27 +51,11 @@ const MODEL_TO_BODY: Mat3 = [
   [0, -1, 0],
 ];
 
-/**
- * The airframe model's origin sits this far below the CG [m]: its skid feet are
- * 1.2 m under its origin, and the engine's card puts the CG 1.35 m above the skids.
- */
-export const MODEL_ORIGIN_BELOW_CG_M = 0.15;
-
-/**
- * Where the engine's card parks the aircraft on its launch rail, restated for the scene as `SCENARIO_INFO`
- * restates the launches (`FlyerDynamicCard`): the CG 2.4 m above the sand (`rail_cg_height_m`), the skids 1.35 m
- * below it (`skid_drop_m`), and the launch truck's static sag under the aircraft's weight, `m g / 4k` for 340.2 kg
- * on four 60 kN/m supports.
- */
-const RAIL_CG_HEIGHT_M = 2.4;
-const SKID_DROP_M = 1.35;
-const TRUCK_SAG_M = (340.2 * 9.80665) / (4 * 60_000);
-
-/** Height of the airframe model's origin above the sand while the aircraft waits on its launch rail [m]: where the engine's first frame puts it, so that frame does not lift it. */
-export const PARKED_ORIGIN_HEIGHT_M = RAIL_CG_HEIGHT_M - MODEL_ORIGIN_BELOW_CG_M - TRUCK_SAG_M;
-
-/** Height of the skids above the sand on the launch truck [m]: the truck is drawn up to them. */
-export const TRUCK_SKID_HEIGHT_M = RAIL_CG_HEIGHT_M - SKID_DROP_M - TRUCK_SAG_M;
+/** The airframe model's origin, half-way between the wings at the middle of their chord, from the CG in body axes [m]: forward, right, down. */
+export function modelOrigin(design: Design): Vec3 {
+  const { chordM, gapM, cgBehindM, cgAboveM } = MACHINES[design.year];
+  return [cgBehindM - design.cgForwardM - chordM / 2, 0, cgAboveM - gapM / 2];
+}
 
 function mul3(a: Mat3, b: Mat3): Mat3 {
   const row = (r: Vec3): Vec3 => [
@@ -132,19 +118,73 @@ export function bodyVectorToScene(v: Vec3, roll: number, pitch: number, yaw: num
   return mulVec(NED_TO_SCENE, mulVec(bodyToWorldRad(roll, pitch, yaw), v));
 }
 
-/** The scene view of one engine snapshot. `launch` is the rail head in scene axes. */
-export function viewFromSnapshot(s: FlightSnapshot, launch: Vec3): FlightView {
-  const [roll, pitch, yaw] = s.eulerRad;
-  const world = bodyToWorldRad(roll, pitch, yaw);
-  // The model origin hangs below the CG along the body's down axis.
-  const originDrop = mulVec(NED_TO_SCENE, mulVec(world, [0, 0, MODEL_ORIGIN_BELOW_CG_M]));
+/** The outermost points of each part of a drawn airframe, from the CG in body axes [m]: forward, right, down. */
+export type Outline = Readonly<Record<string, readonly Vec3[]>>;
+
+/** The outline of an aircraft. The skids are left out: the engine gives them their force. The propellers are too: the skids reach the sand before them. */
+export function outlineOf(design: Design): Outline {
+  const machine = MACHINES[design.year];
+  const { chordM, gapM, elevator, rudder } = machine;
+  const from = (forwardM: number, asideM: number, belowM: number): Vec3 => [
+    forwardM + machine.cgBehindM - design.cgForwardM,
+    asideM,
+    belowM + machine.cgAboveM,
+  ];
+  const place = (at: Place, asideM: number): Vec3 => {
+    const [forwardM, belowM] = onChord(machine, at);
+    return from(forwardM, asideM, belowM);
+  };
+  /** The leading and the trailing edge of a wing, somewhere along its span. */
+  const edges = (asideM: number, belowM: number): Vec3[] => [from(0, asideM, belowM), from(-chordM, asideM, belowM)];
+  const tip = machine.spanM / 2;
+  const size = elevatorScale(design);
+  const half = (elevator.spanM * size) / 2;
+  const front = elevator.at[0] + (elevator.chordM * size) / 4;
   return {
-    position: [
-      launch[0] + s.posNed[0] + originDrop[0],
-      launch[1] - s.posNed[2] + originDrop[1],
-      launch[2] + s.posNed[1] + originDrop[2],
-    ],
+    "left wing": edges(-tip, design.wingDroopM),
+    "right wing": edges(tip, design.wingDroopM),
+    "lower wing": edges(0, 0),
+    "upper wing": [...edges(-tip, design.wingDroopM - gapM), ...edges(tip, design.wingDroopM - gapM), ...edges(0, -gapM)],
+    elevator: [-1, 1].flatMap((up) => [-half, half].map((aside) => place([front, elevator.at[1] + (up * elevator.gapM) / 2], aside))),
+    rudder: [-1, 1].flatMap((up) => [-1, 1].map((side) => place([rudder.at[0] - rudder.chordM / 2, rudder.at[1] + (up * rudder.heightM) / 2], (side * rudder.spacingM) / 2))),
+  };
+}
+
+/** The part of the airframe that is deepest below the sand, the skids left out, and its depth [m]. Null while every part is above it. */
+export function deepestPart(s: FlightSnapshot, outline: Outline): { part: string; depthM: number } | null {
+  const down = bodyToWorldRad(...s.eulerRad)[2];
+  let deepest: { part: string; depthM: number } | null = null;
+  for (const [part, points] of Object.entries(outline)) {
+    for (const [forward, right, below] of points) {
+      const depthM = s.posNed[2] + down[0] * forward + down[1] * right + down[2] * below;
+      if (depthM > (deepest?.depthM ?? 0)) {
+        deepest = { part, depthM };
+      }
+    }
+  }
+  return deepest;
+}
+
+/** The drawn aircraft's place and attitude with its CG at `cgNed` from the rail head. `launch` is the rail head in scene axes. */
+function placeModel(cgNed: Vec3, eulerRad: Vec3, launch: Vec3, design: Design): Pick<FlightView, "position" | "orientation"> {
+  const world = bodyToWorldRad(...eulerRad);
+  const [x, y, z] = mulVec(NED_TO_SCENE, mulVec(world, modelOrigin(design)));
+  return {
+    position: [launch[0] + cgNed[0] + x, launch[1] - cgNed[2] + y, launch[2] + cgNed[1] + z],
     orientation: quaternionFromMatrix(mul3(NED_TO_SCENE, mul3(world, MODEL_TO_BODY))),
+  };
+}
+
+/** The drawn aircraft waiting on its truck at the rail head: where the engine's first frame has it, so that frame does not move it. */
+export function parkedModel(launch: Vec3, design: Design): Pick<FlightView, "position" | "orientation"> {
+  const { heightM, pitchRad } = parked(MACHINES[design.year], design.cgForwardM);
+  return placeModel([0, 0, -heightM], [0, pitchRad, 0], launch, design);
+}
+
+/** The scene view of one engine snapshot of that design. `launch` is the rail head in scene axes. */
+export function viewFromSnapshot(s: FlightSnapshot, launch: Vec3, design: Design): FlightView {
+  return {
+    ...placeModel(s.posNed, s.eulerRad, launch, design),
     canardRad: s.canardApplied,
     warpRad: s.warpCommanded,
     omegaPropRadS: s.omegaProp,
@@ -167,7 +207,11 @@ export function viewFromSnapshot(s: FlightSnapshot, launch: Vec3): FlightView {
  */
 export function smoothView(prev: FlightView, target: FlightView, dtS: number, tauS: number): FlightView {
   const dt = Number.isFinite(dtS) ? Math.min(Math.max(dtS, 0), 1) : 1;
-  const t = 1 - Math.exp(-dt / Math.max(tauS, 1e-3));
+  return blendView(prev, target, 1 - Math.exp(-dt / Math.max(tauS, 1e-3)));
+}
+
+/** The view a share `t` of the way from one state to another; its clock and its contacts are the later one's. */
+export function blendView(prev: FlightView, target: FlightView, t: number): FlightView {
   const p = prev.orientation;
   const q = target.orientation;
   // q and -q are the same rotation: blend along the shorter arc.

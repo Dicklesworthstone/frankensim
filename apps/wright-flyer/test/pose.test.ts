@@ -44,6 +44,14 @@ test("stops clamp AND report at the cap and beyond (never silent)", () => {
   assert.ok(warpOver.warpTipRad <= (WARP_LIMIT_DEG * Math.PI) / 180 + 1e-12);
 });
 
+test("a machine's own stops and rudder ratio apply", () => {
+  const rig = { warpStopDeg: 12, rudderPerWarp: 1.5 };
+  const p = computePose({ ...base, warpDeg: 11 }, REFERENCE_DIMS, rig);
+  assert.equal(p.clamped, false);
+  assert.ok(Math.abs(p.rudderRad - (16.5 * Math.PI) / 180) < 1e-12);
+  assert.equal(computePose({ ...base, warpDeg: 12.5 }, REFERENCE_DIMS, rig).clamped, true);
+});
+
 test("props counter-rotate (crossed chain) and cradle tracks warp", () => {
   const p = computePose({ ...base, propAngleRad: 1.25, warpDeg: WARP_LIMIT_DEG });
   assert.equal(p.leftPropRad, 1.25);

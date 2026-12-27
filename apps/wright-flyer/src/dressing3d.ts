@@ -29,7 +29,6 @@ import {
   streamerPoint,
 } from "./dressing.ts";
 import { DANIELS, DANIELS_HANDS, DOUGH, ETHERIDGE, GroundMan, ORVILLE, Stander } from "./people.ts";
-import { PARKED_ORIGIN_HEIGHT_M, TRUCK_SKID_HEIGHT_M } from "./flightView.ts";
 import {
   groundHazeColor,
   horizonColor,
@@ -48,10 +47,12 @@ import {
 export const SUN_DIRECTION: readonly [number, number, number] = [0.438, 0.468, 0.767];
 /** Warm low-winter-sun tint for lights and glints. */
 export const SUN_COLOR = 0xffe3bd;
-/** The lower wing's rear spar above the airframe model's origin [m]: 1.33 m above the sand with the machine standing on its skids, whose feet are 1.2 m under the origin. */
-const SPAR_ABOVE_ORIGIN_M = 0.13;
-/** As high as Orville's left hand reaches a spar as he runs beside the machine [m]. */
+/** Where Orville holds the strut at the wing tip, under the airframe model's origin [m]: a metre above the sand while the machine is on its truck. */
+const HOLD_BELOW_ORIGIN_M = 0.5;
+/** As high as his left hand reaches as he runs beside the machine [m]. */
 const ORVILLE_REACH_M = 2.0;
+/** The rail's iron strip above the sand, where the truck's rollers run [m]. */
+const RAIL_TOP_M = 0.086;
 
 /* ---------- procedural textures (canvas, deterministic) ---------- */
 
@@ -688,22 +689,18 @@ export function sandTileMaterial(): THREE.MeshStandardMaterial {
 }
 /* --------------------------- the rail ---------------------------- */
 
-/** The 60 ft monorail: 2x4 on edge, half-buried ties, and the small
- * starting trestle. Positions are launch-relative; caller places. */
+/** The 60 ft monorail: 2x4s on edge under a thin strip of metal, on
+ * half-buried ties (National Park Service, Historical Handbook 34, 1961).
+ * Positions are launch-relative; caller places. */
 export function buildRail(railLengthM: number): THREE.Group {
   const group = new THREE.Group();
-  const rail = box(railLengthM, 0.09, 0.04, WOOD_DARK, railLengthM / 2, 0.16, 0);
+  const rail = box(railLengthM, 0.1, 0.05, WOOD_DARK, railLengthM / 2, RAIL_TOP_M - 0.056, 0);
   group.add(rail);
-  const cap = box(railLengthM, 0.015, 0.09, IRON, railLengthM / 2, 0.21, 0);
+  const cap = box(railLengthM, 0.006, 0.05, IRON, railLengthM / 2, RAIL_TOP_M - 0.003, 0);
   group.add(cap);
   for (const x of railTies(railLengthM)) {
-    group.add(box(0.35, 0.06, 1.15, WOOD, x, 0.05, 0));
+    group.add(box(0.12, 0.06, 0.7, WOOD, x, 0, 0));
   }
-  // Starting trestle: two A-frames + a cross bench at the tail.
-  for (const dz of [-0.45, 0.45]) {
-    group.add(box(0.07, 0.5, 0.07, WOOD, -0.6, 0.25, dz));
-  }
-  group.add(box(0.09, 0.07, 1.15, WOOD, -0.6, 0.52, 0));
   return group;
 }
 
@@ -1061,50 +1058,24 @@ function buildGullMesh(): GullMesh {
   return { group, leftWing, rightWing };
 }
 
-/** The 1903 takeoff dolly (T2.1): two wheeled axles with a plank
- * platform the skids rested on. The machine rides it on the rail and
- * it STAYS BEHIND at liftoff (the scene latches the drop). Its planks
- * reach the skids where the engine's card carries them
- * (`TRUCK_SKID_HEIGHT_M`): drawn lower, it left the machine hanging in
- * the air above it. */
-export function buildTakeoffDolly(): THREE.Group {
+/** The takeoff truck: "a crossbeam plank about 6 feet long laid across a
+ * smaller piece of wood" that ran on the rail on two rollers, bicycle hubs
+ * (National Park Service, Historical Handbook 34, 1961). The machine rides it
+ * and it STAYS BEHIND at liftoff (the scene latches the drop). `skidsM` is
+ * how high it holds the skids above the sand. */
+export function buildTakeoffDolly(skidsM: number): THREE.Group {
   const group = new THREE.Group();
   const plankT = 0.04;
-  const plankUnderside = TRUCK_SKID_HEIGHT_M - plankT;
-  for (const ax of [-0.95, 0.95]) {
-    const axle = new THREE.Mesh(new THREE.CylinderGeometry(0.028, 0.028, 1.86, 8), IRON);
-    axle.rotation.x = Math.PI / 2;
-    axle.position.set(ax, 0.3, 0);
-    group.add(axle);
-    for (const side of [-0.9, 0.9]) {
-      const wheel = new THREE.Mesh(new THREE.TorusGeometry(0.27, 0.03, 8, 20), WOOD_DARK);
-      wheel.position.set(ax, 0.3, side);
-      group.add(wheel);
-      const hub = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.05, 10), IRON);
+  group.add(box(0.2, plankT, 1.83, WOOD, 0, skidsM - plankT / 2, 0));
+  const beamT = 0.045;
+  group.add(box(0.95, beamT, 0.08, WOOD_DARK, 0, skidsM - plankT - beamT / 2, 0));
+  for (const x of [-0.38, 0.38]) {
+    for (const [radius, width, z] of [[0.022, 0.06, 0], [0.034, 0.006, -0.033], [0.034, 0.006, 0.033]] as const) {
+      const hub = new THREE.Mesh(new THREE.CylinderGeometry(radius, radius, width, 14), IRON);
       hub.rotation.x = Math.PI / 2;
-      hub.position.set(ax, 0.3, side);
+      hub.position.set(x, RAIL_TOP_M + 0.022, z);
       group.add(hub);
-      for (let s = 0; s < 4; s += 1) {
-        const spoke = new THREE.Mesh(new THREE.CylinderGeometry(0.008, 0.008, 0.5, 4), IRON);
-        // Wheel disc is the x-y plane (axle along z): rotating about z
-        // fans the spokes radially; the old x+y Euler left all four
-        // superimposed along the axle.
-        spoke.rotation.z = (s / 4) * Math.PI;
-        spoke.position.set(ax, 0.3, side);
-        group.add(spoke);
-      }
     }
-    // Strut rising from the axle to the skid plate.
-    const strutBottom = 0.36;
-    const strut = new THREE.Mesh(new THREE.BoxGeometry(0.07, plankUnderside - strutBottom, 1.8), WOOD);
-    strut.position.set(ax, (plankUnderside + strutBottom) / 2, 0);
-    group.add(strut);
-  }
-  // Cross planks the skid runners rest on.
-  for (const px of [-0.95, 0, 0.95]) {
-    const plank = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.04, 1.9), WOOD);
-    plank.position.set(px, TRUCK_SKID_HEIGHT_M - plankT / 2, 0);
-    group.add(plank);
   }
   group.traverse((o) => {
     const mesh = o as THREE.Mesh;
@@ -1453,8 +1424,8 @@ export interface Dressing {
     orville: {
       onRail: boolean;
       aircraftX: number;
-      /** The airframe model's origin above the launch ground [m]; where the aircraft waits when omitted. */
-      aircraftY?: number;
+      /** The airframe model's origin above the launch ground [m]. */
+      aircraftY: number;
       releaseX: number | null;
       releaseT: number | null;
       /** Set once the machine is DOWN (ground contact): he runs to it. */
@@ -1482,6 +1453,8 @@ export interface Dressing {
       landedT?: number | null;
     },
   ): [number, number, number];
+  /** Resolves once the people's detailed bodies stand there, or could not be loaded. */
+  ready: Promise<unknown>;
   /** Free the people's bodies and clothes. */
   dispose(): void;
 }
@@ -1826,11 +1799,10 @@ export function buildDressing(
         gaitRad: pose.gaitRad,
         cadenceHz: orville.landedX ? 1.45 : 1.3,
         travelledM: lastAt === null ? 0 : Math.hypot(pose.x - lastAt[0], pose.z - lastAt[1]),
-        // His left hand on the lower wing's rear spar, 0.6 m to his left. The spar rides up with the machine on its
-        // launch truck; as high as a man's hand reaches is `ORVILLE_REACH_M`, and a spar beyond it is his to run under.
+        // His left hand on the strut at the wing tip, 0.6 m to his left, until the machine lifts it out of his reach.
         aim:
           orville.onRail && chaseGap < 2.2
-            ? [chaseGap, Math.min((orville.aircraftY ?? PARKED_ORIGIN_HEIGHT_M) + SPAR_ABOVE_ORIGIN_M, ORVILLE_REACH_M), 6.15 - pose.z]
+            ? [chaseGap, Math.min(orville.aircraftY - HOLD_BELOW_ORIGIN_M, ORVILLE_REACH_M), 6.15 - pose.z]
             : null,
         glassesUp: pose.glassesUp,
         gaze: pose.glassesUp ? [orville.aircraftX - pose.x, 5, -pose.z] : null,
@@ -2033,6 +2005,7 @@ export function buildDressing(
       }
       farFlock.visible = !none;
     },
+    ready: Promise.all([orvilleFig, daniels.man, ...watchers.map(({ man }) => man)].map((figure) => figure.ready)),
     dispose(): void {
       orvilleFig.dispose();
       daniels.man.dispose();

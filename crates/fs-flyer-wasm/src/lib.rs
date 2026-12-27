@@ -27,12 +27,17 @@ use fs_ga::{Quat, So3, Vec3};
 use fs_math::dd::Dd;
 use fs_time::lie::{compensated::rigid_body_momentum_step, rigid_body_torque_step};
 
+pub mod air;
 pub mod archive;
+pub mod comparison;
 pub mod engine;
 pub mod fieldlease;
+pub mod flight_effects;
+pub mod flight_physics_2980;
 pub mod legacy;
 pub mod ring;
 pub mod system;
+pub mod tunnel;
 
 /// Compile-time cryptographic build attestation for browser/Node schema and
 /// freshness verification (`frankensim.wasm-build-attestation.v1`, Artifact M6).
@@ -870,6 +875,15 @@ mod js {
         super::fieldlease::field_selftest_json()
     }
 
+    /// The flying engine beside published measurements ([`super::comparison`]): a JSON array of rows, or a refusal
+    /// as text. Takes some seconds.
+    #[wasm_bindgen]
+    pub fn flyer_comparisons() -> Result<String, JsValue> {
+        super::comparison::comparisons()
+            .map(|rows| super::comparison::to_json(&rows))
+            .map_err(|e| JsValue::from_str(&e.to_string()))
+    }
+
     /// Deterministic free rigid-body spin; returns the typed JSON envelope.
     #[wasm_bindgen]
     #[must_use]
@@ -954,6 +968,36 @@ mod js {
         AirborneTrim = 2,
     }
 
+    /// Propeller-wash to wing coupling mode exported to the browser page.
+    #[wasm_bindgen]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum FlyerSlipstreamCoupling {
+        /// No propeller wash enters the lifting surfaces.
+        Disabled = 0,
+        /// One-way prescribed wash from rotor endpoint induction onto the wings.
+        Prescribed = 1,
+        /// Two-way reciprocal lossless power map between rotor wakes and lifting surfaces.
+        Reciprocal = 2,
+    }
+
+    impl FlyerSlipstreamCoupling {
+        fn into_system(self) -> super::system::SlipstreamCoupling {
+            match self {
+                Self::Disabled => super::system::SlipstreamCoupling::Disabled,
+                Self::Prescribed => super::system::SlipstreamCoupling::Prescribed,
+                Self::Reciprocal => super::system::SlipstreamCoupling::Reciprocal,
+            }
+        }
+
+        fn from_system(c: super::system::SlipstreamCoupling) -> Self {
+            match c {
+                super::system::SlipstreamCoupling::Disabled => Self::Disabled,
+                super::system::SlipstreamCoupling::Prescribed => Self::Prescribed,
+                super::system::SlipstreamCoupling::Reciprocal => Self::Reciprocal,
+            }
+        }
+    }
+
     /// Stateful browser handle for the 6-DOF convergence-architecture Wright Flyer
     /// (`fs_mbd::component::RigidBody` + real Weissinger VLM/BEMT + 6-DOF rail/skid contact
     /// on `fs_system::System`, Bead `frankensim-rc-1109-root-3gc12.13.3`).
@@ -973,14 +1017,91 @@ mod js {
         /// first step, so its first snapshot already carries it.
         #[wasm_bindgen(constructor)]
         pub fn new(scenario: FlyerScenario, headwind_mps: f64) -> Result<Self, JsValue> {
-            let (card, starts_in_air) = match scenario {
-                FlyerScenario::KittyHawkDec17 => (super::system::FlyerDynamicCard::kitty_hawk_dec17_1903(), false),
-                FlyerScenario::Huffman1904Catapult => (super::system::FlyerDynamicCard::huffman_1904_catapult(), false),
-                FlyerScenario::AirborneTrim => (super::system::FlyerDynamicCard::airborne_trim_cruise(true), true),
-            };
-            let inner = super::system::FlyerFlightSystem::launched(card, headwind_mps, starts_in_air)
-                .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            let [cg, elevator, droop, power, warp] = super::system::FlyerDesign::of_1903().values();
+            Self::with_design(
+                scenario,
+                headwind_mps,
+                &[1903.0, cg, elevator, droop, power, warp],
+            )
+        }
+
+        /// [`Self::new`] with the aircraft changed to `design`: the year of one of the Wrights' aircraft, 1903 or 1905,
+        /// and the values of [`flyer_design_ranges`] in its order. It is trimmed for them. Its mass and inertia stay
+        /// those of that year.
+        pub fn with_design(
+            scenario: FlyerScenario,
+            headwind_mps: f64,
+            design: &[f64],
+        ) -> Result<Self, JsValue> {
+            Self::with_options(
+                scenario,
+                headwind_mps,
+                design,
+                FlyerSlipstreamCoupling::Reciprocal,
+            )
+        }
+
+        /// [`Self::with_design`] with an explicit propeller-wash coupling mode
+        /// (`Disabled`, `Prescribed` one-way, or `Reciprocal` two-way).
+        pub fn with_options(
+            scenario: FlyerScenario,
+            headwind_mps: f64,
+            design: &[f64],
+            coupling: FlyerSlipstreamCoupling,
+        ) -> Result<Self, JsValue> {
+            let starts_in_air = matches!(scenario, FlyerScenario::AirborneTrim);
+            let card = card_of(scenario, design)?;
+            let inner = super::system::FlyerFlightSystem::launched(
+                card,
+                headwind_mps,
+                starts_in_air,
+                coupling.into_system(),
+            )
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
             Ok(Self { inner })
+        }
+
+        /// [`Self::with_options`] plus opt-in Bead `.29.80` flight physics extensions:
+        /// physical wingtip/canard/propeller sand strikes, realistic engine torque curve,
+        /// prelaunch rail settling, joint added mass, and unsteady wake memory.
+        #[allow(clippy::too_many_arguments, clippy::fn_params_excessive_bools)]
+        pub fn with_physics_options(
+            scenario: FlyerScenario,
+            headwind_mps: f64,
+            design: &[f64],
+            coupling: FlyerSlipstreamCoupling,
+            airframe_strikes: bool,
+            realistic_engine: bool,
+            prelaunch_settle: bool,
+            added_mass: bool,
+            unsteady_wake: bool,
+        ) -> Result<Self, JsValue> {
+            let starts_in_air = matches!(scenario, FlyerScenario::AirborneTrim);
+            let card = card_of(scenario, design)?;
+            let options = super::flight_physics_2980::FlyerPhysicsOptions {
+                airframe_strikes,
+                engine_curve: realistic_engine.then(
+                    super::flight_physics_2980::EngineCurveSpec::wright_1903_realistic,
+                ),
+                prelaunch_settle,
+                added_mass,
+                unsteady_wake,
+            };
+            let inner = super::system::FlyerFlightSystem::launched_with_options(
+                card,
+                headwind_mps,
+                starts_in_air,
+                coupling.into_system(),
+                options,
+            )
+            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            Ok(Self { inner })
+        }
+
+        /// Active propeller-wash coupling mode.
+        #[wasm_bindgen(getter)]
+        pub fn slipstream_coupling(&self) -> FlyerSlipstreamCoupling {
+            FlyerSlipstreamCoupling::from_system(self.inner.slipstream_coupling())
         }
 
         /// The canard deflection the aircraft trims at [rad]; player input is relative to it.
@@ -993,10 +1114,13 @@ mod js {
         #[must_use]
         pub fn card_json(&self) -> String {
             let c = self.inner.card();
+            let assist = super::system::PitchDamper::emergence_test(c);
             format!(
                 "{{\"mass_kg\":{:.3},\"ixx_kg_m2\":{:.3},\"iyy_kg_m2\":{:.3},\"izz_kg_m2\":{:.3},\
                  \"rho_kg_m3\":{:.4},\"rail_length_m\":{:.4},\"rail_cg_height_m\":{:.3},\
-                 \"canard_stop_rad\":{:.6},\"catapult\":{},\"ground_effect\":{}}}",
+                 \"canard_stop_rad\":{:.6},\"catapult\":{},\"ground_effect\":{},\"stall_start_rad\":{:.6},\
+                 \"cg_forward_m\":{:.6},\"elevator_area_m2\":{:.6},\"wing_droop_m\":{:.6},\"engine_power_w\":{:.3},\
+                 \"warp_stop_rad\":{:.6},\"assist\":{{\"per_rad\":{:.3},\"per_rad_s\":{:.3},\"most_rad\":{:.6}}}}}",
                 c.mass_kg,
                 c.ixx_kg_m2,
                 c.iyy_kg_m2,
@@ -1007,6 +1131,15 @@ mod js {
                 c.canard_stop_rad,
                 c.catapult.is_some(),
                 c.ground_effect,
+                super::system::FLYER_SECTION.stall_turn_rad,
+                c.cg_forward_m,
+                c.elevator_area_m2,
+                c.wing_droop_m,
+                c.engine_power_w,
+                c.warp_stop_rad,
+                assist.k_theta,
+                assist.k_q,
+                assist.authority_rad,
             )
         }
 
@@ -1030,9 +1163,10 @@ mod js {
             Self::check_wind(wind_x_mps, wind_y_mps, wind_z_mps)?;
             let stop = self.inner.card().canard_stop_rad;
             let trim = self.inner.card().initial_canard_rad;
+            let warp_stop_rad = self.inner.card().warp_stop_rad;
             self.inner.set_controls(super::system::FlyerControls {
                 delta_canard_rad: (trim + canard_offset_rad).clamp(-stop, stop),
-                warp_cmd_rad: warp_cmd_rad.clamp(-0.148, 0.148),
+                warp_cmd_rad: warp_cmd_rad.clamp(-warp_stop_rad, warp_stop_rad),
                 throttle: throttle.clamp(0.0, 1.0),
                 wind_world_mps: [wind_x_mps, wind_y_mps, wind_z_mps],
                 assist: self.inner.controls().assist,
@@ -1077,6 +1211,191 @@ mod js {
             let _ = self.inner.set_gusts(None);
         }
 
+        /// Enable or disable the 1-DOF overbalanced mechanical canard linkage
+        /// (`fs-wing` hinge load + `CanardMechanism` cable stretch, friction, and stops).
+        pub fn set_canard_linkage(
+            &mut self,
+            enabled: bool,
+            hinge_axis_pct_chord: f64,
+            cable_stiffness_nm_per_rad: f64,
+            coulomb_nm: f64,
+            lever_released: bool,
+        ) -> Result<(), JsValue> {
+            if !enabled {
+                self.inner
+                    .set_canard_linkage(None)
+                    .map_err(refuse)?;
+                return Ok(());
+            }
+            let mut spec = super::flight_effects::CanardLinkageSpec::wright_1903_default();
+            spec.mechanism.hinge_axis_pct_chord = hinge_axis_pct_chord;
+            spec.mechanism.coulomb_nm = coulomb_nm;
+            spec.cable_stiffness_nm_per_rad = cable_stiffness_nm_per_rad;
+            spec.lever_released = lever_released;
+            self.inner.set_canard_linkage(Some(spec)).map_err(refuse)
+        }
+
+        /// Release (`true`) or hold (`false`) the mechanical canard lever mid-flight.
+        pub fn set_lever_released(&mut self, released: bool) {
+            self.inner.set_lever_released(released);
+        }
+
+        /// Whether the mechanical canard linkage is enabled.
+        #[wasm_bindgen(getter)]
+        pub fn canard_linkage_enabled(&self) -> bool {
+            self.inner.canard_linkage().is_some()
+        }
+
+        /// Whether the mechanical canard lever is currently released (stick-free).
+        #[wasm_bindgen(getter)]
+        pub fn lever_released(&self) -> bool {
+            self.inner
+                .canard_linkage()
+                .is_some_and(|s| s.lever_released)
+        }
+
+        /// Last coupled aerodynamic canard hinge moment [N*m] (+ = nose-up).
+        #[wasm_bindgen(getter)]
+        pub fn canard_hinge_moment_nm(&self) -> f64 {
+            self.inner.canard_hinge_moment_nm()
+        }
+
+        /// Last pilot lever force on the mechanical canard linkage [N].
+        #[wasm_bindgen(getter)]
+        pub fn canard_pilot_force_n(&self) -> f64 {
+            self.inner.canard_pilot_force_n()
+        }
+
+        /// Cumulative discrete energy balance residual of the 1-DOF canard linkage [J].
+        #[wasm_bindgen(getter)]
+        pub fn canard_energy_residual_j(&self) -> f64 {
+            self.inner.canard_energy_residual_j()
+        }
+
+        /// Enable height-dependent log-law wind shear (`fs-atmo::FlatSiteLogLaw`) with
+        /// optional wall-blocked Mann turbulence (`fs-atmo::mann_field`).
+        pub fn set_boundary_layer_wind(
+            &mut self,
+            headwind_mps: f64,
+            z0_m: f64,
+            ref_height_m: f64,
+            has_mann_seed: bool,
+            mann_seed: u64,
+            mann_length_m: f64,
+        ) -> Result<(), JsValue> {
+            let mut spec = super::flight_effects::BoundaryLayerWindSpec::kitty_hawk_dec17(
+                headwind_mps,
+                has_mann_seed.then_some(mann_seed),
+                mann_length_m,
+            )
+            .map_err(refuse)?;
+            spec.profile.scenario_effective_z0_m = z0_m;
+            spec.profile.reference_height_m = ref_height_m;
+            spec.admit().map_err(refuse)?;
+            self.inner
+                .set_boundary_layer_wind(Some(spec))
+                .map_err(refuse)
+        }
+
+        /// Disable boundary-layer wind shear and return to uniform wind (+ optional OU gusts).
+        pub fn clear_boundary_layer_wind(&mut self) {
+            let _ = self.inner.set_boundary_layer_wind(None);
+        }
+
+        /// Configure an in-flight engine failure / power-loss event:
+        /// `mode`: `0` = nominal, `1` = partial power (`power_fraction` at `at_time_s`),
+        /// `2` = complete cutout at `at_time_s` (bearing drag remains).
+        pub fn set_engine_failure(
+            &mut self,
+            mode: u8,
+            power_fraction: f64,
+            at_time_s: f64,
+        ) -> Result<(), JsValue> {
+            let failure = match mode {
+                0 => super::flight_physics_2980::EngineFailureMode::Nominal,
+                1 => super::flight_physics_2980::EngineFailureMode::PartialPower {
+                    power_fraction,
+                    at_time_s,
+                },
+                2 => super::flight_physics_2980::EngineFailureMode::Cutout { at_time_s },
+                _ => return Err(JsValue::from_str("engine failure mode must be 0, 1, or 2")),
+            };
+            self.inner.set_engine_failure(failure).map_err(refuse)
+        }
+
+        /// Whether any wingtip, canard, or propeller struck Kitty Hawk sand.
+        #[wasm_bindgen(getter)]
+        pub fn impact_any_strike(&self) -> bool {
+            self.inner
+                .impact_report()
+                .is_some_and(|r| r.any_strike)
+        }
+
+        /// First non-skid part that struck the sand (`StrikePart` discriminant `0..=8`).
+        #[wasm_bindgen(getter)]
+        pub fn impact_first_part(&self) -> u8 {
+            self.inner
+                .impact_report()
+                .map_or(0, |r| r.first_part as u8)
+        }
+
+        /// Localized time of the first non-skid strike [s] (`NaN` when clear).
+        #[wasm_bindgen(getter)]
+        pub fn impact_first_time_s(&self) -> f64 {
+            self.inner
+                .impact_report()
+                .and_then(|r| r.first_strike_time_s)
+                .unwrap_or(f64::NAN)
+        }
+
+        /// Peak wingtip sand normal force [N].
+        #[wasm_bindgen(getter)]
+        pub fn impact_wingtip_normal_n(&self) -> f64 {
+            self.inner
+                .impact_report()
+                .map_or(0.0, |r| r.peak_wingtip_normal_n)
+        }
+
+        /// Peak wingtip sand friction drag [N].
+        #[wasm_bindgen(getter)]
+        pub fn impact_wingtip_friction_n(&self) -> f64 {
+            self.inner
+                .impact_report()
+                .map_or(0.0, |r| r.peak_wingtip_friction_n)
+        }
+
+        /// Peak yawing moment from asymmetric wingtip/canard sand contact [N*m].
+        #[wasm_bindgen(getter)]
+        pub fn impact_strike_yaw_moment_nm(&self) -> f64 {
+            self.inner
+                .impact_report()
+                .map_or(0.0, |r| r.peak_strike_yaw_moment_nm)
+        }
+
+        /// True if a phase-resolved propeller blade or hub struck the sand.
+        #[wasm_bindgen(getter)]
+        pub fn impact_blade_struck(&self) -> bool {
+            self.inner
+                .impact_report()
+                .is_some_and(|r| r.propeller_blade_struck || r.propeller_hub_struck)
+        }
+
+        /// Minimum propeller disk-envelope clearance observed over the flight [m].
+        #[wasm_bindgen(getter)]
+        pub fn impact_min_prop_clearance_m(&self) -> f64 {
+            self.inner
+                .impact_report()
+                .map_or(f64::INFINITY, |r| r.min_prop_disk_clearance_m)
+        }
+
+        /// Plain-English summary of the physical airframe/propeller impact report.
+        #[must_use]
+        pub fn impact_summary(&self) -> String {
+            self.inner
+                .impact_report()
+                .map_or_else(String::new, |r| r.summary_sentence())
+        }
+
         /// The wind an entry point takes: finite, and no faster than [`super::system::MAX_WIND_MPS`]. A NaN in
         /// one component makes the speed NaN, which fails the same test.
         fn check_wind(x: f64, y: f64, z: f64) -> Result<(), JsValue> {
@@ -1096,6 +1415,13 @@ mod js {
         pub fn set_assist(&mut self, on: bool) {
             self.inner
                 .set_assist(on.then(|| super::system::PitchDamper::emergence_test(self.inner.card())));
+        }
+
+        /// Hold the wings level as well ([`super::system::WingLeveler::TUNED`]), or leave them to the cradle. With
+        /// the pitch damper this makes a modern stabilizer, which the brothers did not have.
+        pub fn set_wing_leveler(&mut self, on: bool) {
+            self.inner
+                .set_wing_leveler(on.then_some(super::system::WingLeveler::TUNED));
         }
 
         /// Whether the pitch damper is on.
@@ -1138,6 +1464,231 @@ mod js {
         /// same array back for the next frame, so no snapshot allocates.
         pub fn snapshot_into(&mut self, out: &mut [f64]) -> Result<(), JsValue> {
             self.inner.snapshot_into(out).map_err(|e| JsValue::from_str(&e.to_string()))
+        }
+
+        /// Words of the record [`Self::air_into`] writes.
+        #[wasm_bindgen(getter)]
+        pub fn air_len(&self) -> usize {
+            self.inner.air_len()
+        }
+
+        /// Write what the last step says about the air into `out`, a record for [`FlyerAirView::show`] (the
+        /// layout is documented on `air::AIR_HEAD`).
+        pub fn air_into(&self, out: &mut [f64]) -> Result<(), JsValue> {
+            self.inner.air_into(out).map_err(refuse)
+        }
+    }
+
+    fn refuse(e: super::system::FlyerSystemError) -> JsValue {
+        JsValue::from_str(&e.to_string())
+    }
+
+    /// What a visitor may change about the aircraft of `year`, as a JSON list: each value's `name`, `unit`,
+    /// `registered` value, `low` and `high` limits, and the `source` of the registered value.
+    #[wasm_bindgen]
+    pub fn flyer_design_ranges(year: f64) -> Result<String, JsValue> {
+        let rows: Vec<String> = super::system::FlyerDesign::ranges(flyer_of(year)?)
+            .iter()
+            .map(|r| {
+                format!(
+                    "{{\"name\":\"{}\",\"unit\":\"{}\",\"registered\":{},\"low\":{},\"high\":{},\"source\":\"{}\"}}",
+                    r.name,
+                    r.unit,
+                    r.registered,
+                    r.limits[0],
+                    r.limits[1],
+                    super::json_escape(r.source)
+                )
+            })
+            .collect();
+        Ok(format!("[{}]", rows.join(",")))
+    }
+
+    fn flyer_of(year: f64) -> Result<super::system::Flyer, JsValue> {
+        super::system::Flyer::of_year(year)
+            .ok_or_else(|| JsValue::from_str("the engine flies the aircraft of 1903 and of 1905"))
+    }
+
+    /// How an aircraft of `design` moves in pitch from its level flight with nobody at the controls, as JSON: the
+    /// airspeed of that flight, the static margin over the wing chord, and how fast the fastest motion grows and
+    /// swings. Nothing is flown.
+    #[wasm_bindgen]
+    pub fn flyer_pitch_stability(design: &[f64]) -> Result<String, JsValue> {
+        let card = card_of(FlyerScenario::KittyHawkDec17, design)?;
+        let s = card.pitch_stability().map_err(refuse)?;
+        Ok(format!(
+            "{{\"level_speed_mps\":{},\"static_margin\":{},\"growth_per_s\":{},\"swing_rad_s\":{}}}",
+            card.level_speed_mps, s.static_margin, s.growth_per_s, s.swing_rad_s
+        ))
+    }
+
+    /// The aircraft a scenario flies, changed to `design`: its year and its five values.
+    fn card_of(
+        scenario: FlyerScenario,
+        design: &[f64],
+    ) -> Result<super::system::FlyerDynamicCard, JsValue> {
+        let &[year, cg, elevator, droop, power, warp] = design else {
+            return Err(JsValue::from_str("a design is a year and five numbers"));
+        };
+        let flyer = flyer_of(year)?;
+        match scenario {
+            FlyerScenario::KittyHawkDec17 => {
+                super::system::FlyerDynamicCard::kitty_hawk_dec17(flyer)
+            }
+            FlyerScenario::Huffman1904Catapult => {
+                super::system::FlyerDynamicCard::huffman_catapult(flyer)
+            }
+            FlyerScenario::AirborneTrim => super::system::FlyerDynamicCard::airborne_level(flyer),
+        }
+        .with_design(super::system::FlyerDesign::from_values([
+            cg, elevator, droop, power, warp,
+        ]))
+        .map_err(|e| match e {
+            // The page shows this sentence to whoever moved the sliders.
+            super::system::FlyerSystemError::InvalidCard(why) => JsValue::from_str(&why),
+            other => refuse(other),
+        })
+    }
+
+    /// Triples of numbers as points.
+    fn points(flat: &[f64]) -> Result<Vec<[f64; 3]>, JsValue> {
+        if flat.len() % 3 != 0 {
+            return Err(JsValue::from_str("points come as three numbers each"));
+        }
+        Ok(flat.chunks_exact(3).map(|p| [p[0], p[1], p[2]]).collect())
+    }
+
+    /// The air around a flying or a recorded aircraft ([`super::air::FlyerAir`]). It flies nothing: it is shown
+    /// the records [`FlyerDynamicAircraft::air_into`] writes, and may live in another worker. Points are in
+    /// world axes, north-east-down [m].
+    #[wasm_bindgen]
+    pub struct FlyerAirView {
+        inner: super::air::FlyerAir,
+    }
+
+    #[wasm_bindgen]
+    impl FlyerAirView {
+        /// The air around the aircraft [`FlyerDynamicAircraft::with_design`] builds for the same scenario and
+        /// design.
+        #[wasm_bindgen(constructor)]
+        pub fn new(scenario: FlyerScenario, design: &[f64]) -> Result<Self, JsValue> {
+            let inner = super::air::FlyerAir::new(&card_of(scenario, design)?).map_err(refuse)?;
+            Ok(Self { inner })
+        }
+
+        /// Words of one record.
+        #[wasm_bindgen(getter)]
+        pub fn record_len(&self) -> usize {
+            self.inner.record_len()
+        }
+
+        /// Show the next record.
+        pub fn show(&mut self, record: &[f64]) -> Result<(), JsValue> {
+            self.inner.show(record).map_err(refuse)
+        }
+
+        /// Places given from the centre of gravity in body axes (forward, right, down), in the world.
+        pub fn to_world(&self, arms: &[f64]) -> Result<Vec<f64>, JsValue> {
+            let mut out = Vec::with_capacity(arms.len());
+            for arm in points(arms)? {
+                out.extend(self.inner.to_world(arm).map_err(refuse)?);
+            }
+            Ok(out)
+        }
+
+        /// At one point: what the wind, the wings and the propellers each give the air (three numbers each)
+        /// [m/s], then how fast the wings' flow spreads apart there [1/s], which is zero but for round-off.
+        pub fn probe(&self, x: f64, y: f64, z: f64) -> Result<Vec<f64>, JsValue> {
+            let v = self.inner.velocity([x, y, z]).map_err(refuse)?;
+            let mut out = Vec::with_capacity(10);
+            for part in [v.wind, v.wings, v.propellers] {
+                out.extend(part);
+            }
+            out.push(self.inner.spreading([x, y, z]).map_err(refuse)?);
+            Ok(out)
+        }
+
+        /// The velocity of the air at each point [m/s], as `seen`: 0 from the ground, 1 from aboard, 2 only what
+        /// the aircraft adds to the wind.
+        pub fn velocities(&self, at: &[f64], seen: u32) -> Result<Vec<f64>, JsValue> {
+            let seen = match seen {
+                0 => super::air::Seen::FromTheGround,
+                1 => super::air::Seen::FromAboard,
+                2 => super::air::Seen::Added,
+                _ => {
+                    return Err(JsValue::from_str(
+                        "the air is seen from the ground (0), from aboard (1) or as added (2)",
+                    ));
+                }
+            };
+            let mut out = Vec::with_capacity(at.len());
+            for p in points(at)? {
+                out.extend(self.inner.seen(p, seen).map_err(refuse)?);
+            }
+            Ok(out)
+        }
+
+        /// What the drawn vortices of the two wings carry in the drawn air, and what the solver put on the wings
+        /// along the same directions [N].
+        pub fn wing_check(&self) -> Result<Vec<f64>, JsValue> {
+            Ok(self.inner.wing_check().map_err(refuse)?.to_vec())
+        }
+
+        /// The path past the aircraft from each seed, `count` steps of `step_m` metres: `count + 1` points a seed.
+        pub fn streamlines(
+            &self,
+            seeds: &[f64],
+            step_m: f64,
+            count: usize,
+        ) -> Result<Vec<f64>, JsValue> {
+            if !(step_m > 0.0 && step_m <= 1.0) || count > 2_000 {
+                return Err(JsValue::from_str(
+                    "a streamline takes up to 2000 steps of up to 1 m",
+                ));
+            }
+            let mut out = Vec::new();
+            for seed in points(seeds)? {
+                self.inner
+                    .streamline(seed, step_m, count, &mut out)
+                    .map_err(refuse)?;
+            }
+            Ok(out.into_iter().flatten().collect())
+        }
+
+        /// Carry smoke with the air from the record before to this one, in place. False, and nothing moved,
+        /// when the two records do not follow each other.
+        pub fn carry(&self, smoke: &mut [f64]) -> Result<bool, JsValue> {
+            let mut puffs = points(smoke)?;
+            let moved = self.inner.carry(&mut puffs).map_err(refuse)?;
+            for (word, x) in smoke.iter_mut().zip(puffs.into_iter().flatten()) {
+                *word = x;
+            }
+            Ok(moved)
+        }
+
+        /// The solver's vortex lines, eight numbers each: 1 for a leg of the wake or 0 for a bound segment, its
+        /// two ends, and its circulation, right-handed from the first end to the second [m^2/s].
+        pub fn vortex_lines(&self, leg_m: f64) -> Result<Vec<f64>, JsValue> {
+            let mut out = Vec::new();
+            for (leg, from, to, circulation) in self.inner.vortex_lines(leg_m).map_err(refuse)? {
+                out.push(f64::from(u8::from(leg)));
+                out.extend(from);
+                out.extend(to);
+                out.push(circulation);
+            }
+            Ok(out)
+        }
+
+        /// The forces of the step, seven numbers each: what it is (`air::Arrow`), where it acts, and the vector
+        /// [N; N m for the moment].
+        pub fn forces(&self) -> Result<Vec<f64>, JsValue> {
+            let mut out = Vec::new();
+            for (what, at, force) in self.inner.forces().map_err(refuse)? {
+                out.push(f64::from(what as u32));
+                out.extend(at);
+                out.extend(force);
+            }
+            Ok(out)
         }
     }
 }

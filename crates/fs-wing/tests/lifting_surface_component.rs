@@ -16,10 +16,10 @@ use fs_ports::component::conformance::{
 };
 use fs_ports::component::{Component, PortTangent, Proposal};
 use fs_wing::component::{
-    ControlSurfaceMap, GroundFrame, LOAD_ALPHA_RAD, LOAD_BETA_RAD, LOAD_DRAG_N, LOAD_LIFT_N,
-    LiftingSurfaceComponent, LiftingSurfaceConfig, LiftingSurfaceError, LiftingSurfaceState,
-    LowSpeedClosure, SectionModel, SectionSample, ThinAirfoilSection, WorldGroundPlane,
-    quat_right_cayley_canonical, quat_right_exp,
+    ControlSurfaceMap, GroundFrame, InducedAngle, LOAD_ALPHA_RAD, LOAD_BETA_RAD, LOAD_DRAG_N,
+    LOAD_LIFT_N, LiftingSurfaceComponent, LiftingSurfaceConfig, LiftingSurfaceError,
+    LiftingSurfaceState, LowSpeedClosure, SectionModel, SectionSample, ThinAirfoilSection,
+    ThinCamber, WorldGroundPlane, quat_right_cayley_canonical, quat_right_exp, quat_rotate_b2w,
 };
 use fs_wing::images::GroundPlane;
 use fs_wing::nonlinear::StripSpec;
@@ -315,12 +315,12 @@ fn conformance_port_tangent_and_zero_alloc_propose() {
 
     // Also verify smooth C^2 stall-blended ThinAirfoilSection right inside the stall window!
     let stalled_section = ThinAirfoilSection {
-        camber_ratio: 0.03,
+        camber: ThinCamber::parabolic(0.03),
         cd0: 0.014,
         cd_alpha2: 0.35,
         alpha_cd_min_rad: 0.0,
         include_cm: true,
-        stall_window_rad: Some((0.20, 0.42)),
+        stall_turn_rad: Some(0.20),
         max_abs_alpha_rad: 1.4,
         re_domain: (1.0e4, 1.0e8),
     };
@@ -441,17 +441,109 @@ fn elliptic_wing_ar16_span_efficiency_and_self_convergence_oracle() {
     );
 }
 
+/// A second wing takes the same share of the lift slope from a biplane as in the lattice of `solve_weissinger_linear`,
+/// which has several rows of vortices along the chord and no section rule. Gap one chord, as on the Flyer.
+#[test]
+fn a_biplane_loses_the_lift_slope_a_fine_lattice_says() {
+    let section = ThinAirfoilSection {
+        camber: ThinCamber::parabolic(0.0),
+        cd0: 0.0,
+        cd_alpha2: 0.0,
+        alpha_cd_min_rad: 0.0,
+        include_cm: false,
+        stall_turn_rad: None,
+        max_abs_alpha_rad: 1.2,
+        re_domain: (1.0e3, 1.0e9),
+    };
+    let (rho, v, alpha) = (1.225, 18.0_f64, 0.02_f64);
+    let flight = [v * alpha.cos(), 0.0, v * alpha.sin()];
+    let stack = |planes: usize, along_span: usize, rows: usize| {
+        let (mut panels, mut strips) = (Vec::new(), Vec::new());
+        for plane in 0..planes {
+            build_rectangular_surface(
+                plane,
+                0.0,
+                -(plane as f64),
+                6.4,
+                1.0,
+                along_span,
+                rows,
+                0.0,
+                &mut panels,
+                &mut strips,
+            );
+        }
+        (panels, strips)
+    };
+    let of_component = |planes: usize| {
+        let (panels, strips) = stack(planes, 24, 1);
+        let wing = LiftingSurfaceComponent::new(
+            (0..planes)
+                .map(|k| GenericSurface::new(k, format!("plane {k}")))
+                .collect(),
+            panels,
+            &strips,
+            section,
+            LiftingSurfaceConfig::new(rho, 1.789e-5),
+        )
+        .unwrap();
+        let mut inputs = [0.0; 10];
+        inputs[..3].copy_from_slice(&flight.map(|u| -u));
+        inputs[9] = 288.15;
+        let state = wing
+            .initial_state([0.0; 3], [1.0, 0.0, 0.0, 0.0], None)
+            .unwrap();
+        let mut out = [0.0; 14];
+        with_cx(|cx| {
+            wing.propose(&state, 0.01, &inputs, &mut state.clone(), &mut out, cx)
+                .unwrap()
+        });
+        out[10 + LOAD_LIFT_N]
+    };
+    let of_lattice = |planes: usize| {
+        let panels: Vec<fs_wing::Panel> = stack(planes, 24, 8)
+            .0
+            .iter()
+            .map(|p| fs_wing::Panel {
+                surface: if p.surface_index == 0 {
+                    fs_wing::SurfaceId::WingLower
+                } else {
+                    fs_wing::SurfaceId::WingUpper
+                },
+                a: p.a,
+                b: p.b,
+                ctrl: p.ctrl,
+                normal: p.normal,
+                width_m: p.width_m,
+            })
+            .collect();
+        fs_wing::solve_weissinger_linear(&panels, flight, rho)
+            .unwrap()
+            .total_lift_n
+    };
+    let ours = of_component(2) / (2.0 * of_component(1));
+    let lattice = of_lattice(2) / (2.0 * of_lattice(1));
+    println!(
+        "lift slope of a biplane as a share of two single wings: {ours:.4}, fine lattice {lattice:.4}"
+    );
+    assert!(
+        (ours / lattice - 1.0).abs() < 0.04,
+        "{ours} against {lattice}"
+    );
+    assert!(lattice < 0.85, "the second wing matters: {lattice}");
+}
+
 #[test]
 fn biplane_interference_and_pitch_damping_sign_and_control_authority() {
     let rho = 1.225_f64;
     let mu = 1.789e-5_f64;
     let sec = ThinAirfoilSection {
-        camber_ratio: 0.0,
+        camber: ThinCamber::parabolic(0.0),
         cd0: 0.010,
         cd_alpha2: 0.2,
         alpha_cd_min_rad: 0.0,
         include_cm: false,
-        stall_window_rad: None,
+        stall_turn_rad: None,
         max_abs_alpha_rad: 1.2,
         re_domain: (1.0e3, 1.0e9),
     };
@@ -1124,12 +1216,12 @@ fn world_ground_plane_matches_static_image_tangent_and_zero_alloc() {
     let mut strips = Vec::new();
     build_rectangular_surface(0, 0.0, 0.0, 10.0, 1.5, 8, 1, 0.08, &mut panels, &mut strips);
     let sec = ThinAirfoilSection {
-        camber_ratio: 0.04,
+        camber: ThinCamber::parabolic(0.04),
         cd0: 0.02,
         cd_alpha2: 0.0,
         alpha_cd_min_rad: 0.0,
         include_cm: true,
-        stall_window_rad: Some((0.30, 0.45)),
+        stall_turn_rad: Some(0.20),
         max_abs_alpha_rad: 1.4,
         re_domain: (1.0e2, 1.0e9),
     };
@@ -1305,12 +1397,12 @@ fn low_speed_closure_kitty_hawk_calm_wind_rail_launch_and_slipstream_wash() {
     build_rectangular_surface(1, 3.0, 0.2, 3.66, 0.76, 2, 1, 0.0, &mut panels, &mut strips);
     let surfaces = vec![GenericSurface::new(0, "wing"), GenericSurface::new(1, "canard")];
     let sec = ThinAirfoilSection {
-        camber_ratio: 0.05,
+        camber: ThinCamber::parabolic(0.05),
         cd0: 0.02,
         cd_alpha2: 0.15,
         alpha_cd_min_rad: 0.02,
         include_cm: true,
-        stall_window_rad: Some((0.28, 0.45)),
+        stall_turn_rad: Some(0.20),
         max_abs_alpha_rad: 1.4,
         re_domain: (100.0, 5.0e7),
     };
@@ -1581,12 +1673,12 @@ fn low_speed_closure_bit_parity_identity_and_preserves_high_re_and_alpha_refusal
     build_rectangular_surface(0, 0.0, 0.0, 10.0, 1.5, 6, 1, 0.05, &mut panels, &mut strips);
     let surfaces = vec![GenericSurface::new(0, "w")];
     let sec = ThinAirfoilSection {
-        camber_ratio: 0.03,
+        camber: ThinCamber::parabolic(0.03),
         cd0: 0.015,
         cd_alpha2: 0.1,
         alpha_cd_min_rad: 0.0,
         include_cm: true,
-        stall_window_rad: None,
+        stall_turn_rad: None,
         max_abs_alpha_rad: 0.35,
         re_domain: (1.0e4, 5.0e6),
     };
@@ -1657,12 +1749,12 @@ fn low_speed_closure_port_tangent_jvp_fd_and_vjp_adjoint_identities() {
     build_rectangular_surface(0, 0.0, 0.0, 8.0, 1.5, 4, 1, 0.04, &mut panels, &mut strips);
     let surfaces = vec![GenericSurface::new(0, "w")];
     let sec = ThinAirfoilSection {
-        camber_ratio: 0.03,
+        camber: ThinCamber::parabolic(0.03),
         cd0: 0.02,
         cd_alpha2: 0.12,
         alpha_cd_min_rad: 0.0,
         include_cm: true,
-        stall_window_rad: None,
+        stall_turn_rad: None,
         max_abs_alpha_rad: 1.4,
         re_domain: (1.0e4, 1.0e8),
     };
@@ -1939,6 +2031,268 @@ fn low_speed_closure_port_tangent_jvp_fd_and_vjp_adjoint_identities() {
     });
 }
 
+/// Force, moment, power and loads, then the reaction on the wash at each of the 8 strips.
+const STALLING_WING_OUTPUTS: usize = 14 + 3 * 8;
+
+/// A 12 m wing of 8 strips with a cambered, stalling section, as the Flyer's planes use.
+fn stalling_wing(
+    angle: InducedAngle,
+    include_cm: bool,
+) -> LiftingSurfaceComponent<ThinAirfoilSection> {
+    let (mut panels, mut strips) = (Vec::new(), Vec::new());
+    build_rectangular_surface(
+        0,
+        0.3,
+        0.0,
+        12.0,
+        1.98,
+        8,
+        1,
+        0.03,
+        &mut panels,
+        &mut strips,
+    );
+    let sec = ThinAirfoilSection {
+        camber: ThinCamber::parabolic(0.05),
+        cd0: 0.02,
+        cd_alpha2: 0.0,
+        alpha_cd_min_rad: 0.0,
+        include_cm,
+        stall_turn_rad: Some(0.20),
+        max_abs_alpha_rad: 3.0,
+        re_domain: (1.0e4, 5.0e7),
+    };
+    let mut cfg = LiftingSurfaceConfig::new(1.294, 1.72e-5);
+    cfg.low_speed_closure = LowSpeedClosure::SeparatedFlatPlate;
+    cfg.induced_angle = angle;
+    // The wash does work on the wing, so the wing reports what it takes from each strip's wash.
+    cfg.enable_incident_power_port = true;
+    cfg.controls = vec![ControlSurfaceMap {
+        name: "warp".to_string(),
+        strip_gains: vec![(0, 1.0), (7, -1.0)],
+    }];
+    LiftingSurfaceComponent::new(
+        vec![GenericSurface::new(0, "wing")],
+        panels,
+        &strips,
+        sec,
+        cfg,
+    )
+    .unwrap()
+}
+
+/// Inputs for a wing moving at `velocity` and turning at `omega` in still air, with one control and no wash.
+fn flight(velocity: [f64; 3], omega: [f64; 3], warp: f64) -> Vec<f64> {
+    let mut inputs = vec![0.0; 10 + 1 + 3 * 8];
+    for i in 0..3 {
+        inputs[i] = -velocity[i];
+        inputs[3 + i] = -omega[i];
+    }
+    inputs[9] = 288.15;
+    inputs[10] = warp;
+    inputs
+}
+
+/// Through the stall and out again, level and with full warp, each solve starting from the last one: the lift
+/// is found at every angle, stops growing at the stall, and ends as the pressure on a flat plate.
+#[test]
+fn a_wing_has_a_lift_at_every_angle_through_the_stall() {
+    let comp = stalling_wing(InducedAngle::Exact, true);
+    let speed = 13.0;
+    let q_s = 0.5 * 1.294 * speed * speed * 12.0 * 1.98;
+    with_cx(|cx| {
+        for warp in [0.0, 0.2] {
+            let mut state = comp
+                .initial_state([0.0, 0.0, -50.0], [1.0, 0.0, 0.0, 0.0], None)
+                .unwrap();
+            let mut most_after_stall = 0.0_f64;
+            for step in (0..=140).chain((0..140).rev()) {
+                let alpha = 0.01 * f64::from(step);
+                let velocity = [speed * alpha.cos(), 0.0, speed * alpha.sin()];
+                let inputs = flight(velocity, [0.0; 3], warp);
+                let mut next = state.clone();
+                let mut out = vec![0.0; STALLING_WING_OUTPUTS];
+                comp.propose(&state, 1.0e-6, &inputs, &mut next, &mut out, cx)
+                    .unwrap_or_else(|e| panic!("warp {warp}, angle {alpha:.2} rad: {e:?}"));
+                state = next;
+                let lift = out[10 + LOAD_LIFT_N];
+                assert!(lift.is_finite());
+                if (60..=70).contains(&step) {
+                    most_after_stall = most_after_stall.max(lift);
+                }
+                if step == 120 && warp == 0.0 {
+                    // Fully separated: a plate's pressure force 1.98 q S sin(alpha), seen along the lift axis.
+                    let plate = 1.98 * q_s * alpha.sin() * alpha.cos();
+                    assert!(
+                        (lift - plate).abs() < 0.5 * plate,
+                        "lift {lift:.0} N, flat plate {plate:.0} N"
+                    );
+                }
+            }
+            // Prandtl's wing of this aspect ratio, never stalling, at the least of these angles.
+            let attached = q_s * core::f64::consts::TAU * (0.6 + 0.1) / (1.0 + 2.0 * 1.98 / 12.0);
+            assert!(
+                most_after_stall < 0.4 * attached,
+                "warp {warp}: lift {most_after_stall:.0} N after the stall, {attached:.0} N without one"
+            );
+        }
+    });
+}
+
+/// The section's stall joins thin-airfoil lift to a plate's pressure without a cliff: near smooth entry it is the
+/// one, broadside the other, and in between the lift never falls as steeply as neighbouring strips could zigzag on.
+#[test]
+fn the_lift_of_a_stalling_section_reaches_a_plateau() {
+    let turn = 8.0_f64.to_radians();
+    let sec = ThinAirfoilSection {
+        camber: ThinCamber::parabolic(0.05),
+        stall_turn_rad: Some(turn),
+        max_abs_alpha_rad: 3.0,
+        ..ThinAirfoilSection::inviscid_symmetric(1.0e4, 5.0e7)
+    };
+    let at = |alpha: f64| sec.eval(0, alpha, 1.0e6).unwrap();
+    let entry = at(sec.camber.smooth_entry_rad);
+    let thin = core::f64::consts::TAU * (sec.camber.smooth_entry_rad - sec.camber.zero_lift_rad);
+    assert!((entry.cl - thin).abs() < 1.0e-12, "{} {thin}", entry.cl);
+    let broadside = at(core::f64::consts::FRAC_PI_2);
+    assert!(
+        broadside.cl.abs() < 1.0e-12 && (broadside.cd - 1.98).abs() < 1.0e-12,
+        "{broadside:?}"
+    );
+    let mut steepest = 0.0_f64;
+    for k in -600..=600 {
+        let alpha = 0.1 * f64::from(k) * core::f64::consts::PI / 180.0;
+        let here = at(alpha);
+        steepest = steepest.min(here.dcl_dalpha);
+        let h = 1.0e-5;
+        let (up, down) = (at(alpha + h), at(alpha - h));
+        for (slope, high, low) in [
+            (here.dcl_dalpha, up.cl, down.cl),
+            (here.dcd_dalpha, up.cd, down.cd),
+            (here.dcm_dalpha, up.cm, down.cm),
+        ] {
+            let difference = (high - low) / (2.0 * h);
+            // The plate's moment has a kink where it lies along the stream.
+            assert!(
+                (slope - difference).abs() < 1.0e-6 || alpha.abs() < 2.0 * h,
+                "at {alpha}: {slope} {difference}"
+            );
+        }
+    }
+    println!("steepest fall of the lift {steepest:.2} per radian");
+    assert!((-2.0..-0.5).contains(&steepest), "{steepest}");
+}
+
+/// A wing almost at rest whose middle strips stand in a propeller's wash. The strips beside the wash meet their
+/// neighbours' downwash with almost no speed of their own.
+#[test]
+fn a_wing_at_rest_partly_in_wash_has_a_lift() {
+    let mut inputs = flight([0.3, 0.0, 0.0], [0.0; 3], 0.2);
+    for strip in 2..6 {
+        inputs[11 + 3 * strip] = 9.0;
+    }
+    let comp = stalling_wing(InducedAngle::Exact, true);
+    let state = comp
+        .initial_state([0.0, 0.0, -50.0], [1.0, 0.0, 0.0, 0.0], None)
+        .unwrap();
+    let (mut next, mut out) = (state.clone(), vec![0.0; STALLING_WING_OUTPUTS]);
+    with_cx(|cx| {
+        comp.propose(&state, 1.0e-3, &inputs, &mut next, &mut out, cx)
+            .expect("the summed velocity always has an angle");
+    });
+    // The washed 6 m x 1.98 m at 9.3 m/s carries q S = 665 N times a lift coefficient below 2 pi * 0.2.
+    let upward = -out[2];
+    println!("lift of the wing at rest partly in wash {upward} N");
+    assert!((50.0..850.0).contains(&upward), "{upward} N");
+}
+
+/// The two forms of the induced angle differ only at second order in `w / V`.
+#[test]
+fn both_induced_angles_agree_where_the_downwash_is_small() {
+    with_cx(|cx| {
+        let lift = |angle, above_zero_lift: f64| {
+            let comp = stalling_wing(angle, false);
+            let state = comp
+                .initial_state([0.0, 0.0, -50.0], [1.0, 0.0, 0.0, 0.0], None)
+                .unwrap();
+            // Zero lift lies at -2 f/c - twist = -0.13 rad.
+            let pitch = above_zero_lift - 0.13;
+            let velocity = [15.0 * pitch.cos(), 0.0, 15.0 * pitch.sin()];
+            let inputs = flight(velocity, [0.0; 3], 0.0);
+            let (mut next, mut out) = (state.clone(), vec![0.0; STALLING_WING_OUTPUTS]);
+            comp.propose(&state, 1.0e-6, &inputs, &mut next, &mut out, cx)
+                .unwrap();
+            out[10 + LOAD_LIFT_N]
+        };
+        let gap = |alpha| {
+            let small = lift(InducedAngle::Small, alpha);
+            ((lift(InducedAngle::Exact, alpha) - small) / small).abs()
+        };
+        assert!(gap(0.08) < 5.0e-3, "{:e}", gap(0.08));
+        assert!(gap(0.02) < 5.0e-3, "{:e}", gap(0.02));
+    });
+}
+
+/// The section's pitching moment turns the wing, but the wing takes no work from still air through it.
+#[test]
+fn the_pitching_moment_of_a_turning_section_does_no_net_work() {
+    let velocity = [12.0, 0.7, 1.1];
+    let omega = [0.4, -0.9, 0.3];
+    with_cx(|cx| {
+        let mount = |include_cm| {
+            let comp = stalling_wing(InducedAngle::Exact, include_cm);
+            let state = comp
+                .initial_state([0.0, 0.0, -50.0], [1.0, 0.0, 0.0, 0.0], None)
+                .unwrap();
+            let inputs = flight(velocity, omega, 0.1);
+            let (mut next, mut out) = (state.clone(), vec![0.0; STALLING_WING_OUTPUTS]);
+            comp.propose(&state, 1.0e-6, &inputs, &mut next, &mut out, cx)
+                .unwrap();
+            out
+        };
+        let (with, without) = (mount(true), mount(false));
+        let change: Vec<f64> = (0..6).map(|i| with[i] - without[i]).collect();
+        let couple = change[4] * omega[1];
+        let net: f64 = (0..3)
+            .map(|i| change[i] * velocity[i] + change[3 + i] * omega[i])
+            .sum();
+        assert!(couple.abs() > 100.0, "the couple alone does {couple} W");
+        assert!(
+            net.abs() < 1.0e-3 * couple.abs(),
+            "net {net} W, the couple alone {couple} W"
+        );
+    });
+}
+
+/// Forward and reverse derivatives with the exact angle on a turning, partly washed wing: before, in and after
+/// the stall.
+#[test]
+fn exact_induced_angle_port_tangent_matches_differences() {
+    let comp = stalling_wing(InducedAngle::Exact, true);
+    let half = 0.05_f64;
+    let state = comp
+        .initial_state([0.0, 0.0, -30.0], [half.cos(), 0.0, half.sin(), 0.0], None)
+        .unwrap();
+    let stale = comp
+        .initial_state([1.0, 2.0, -4.0], [1.0, 0.0, 0.0, 0.0], Some(vec![1.5; 8]))
+        .unwrap();
+    with_cx(|cx| {
+        for alpha in [0.05_f64, 0.36, 0.9] {
+            let velocity = [13.0 * alpha.cos(), 0.4, 13.0 * alpha.sin()];
+            let mut inputs = flight(velocity, [0.12, -0.08, 0.05], 0.04);
+            inputs[11 + 3 * 3] = -4.0;
+            let case = Case {
+                state: &state,
+                stale: &stale,
+                dt_s: 0.02,
+                inputs: &inputs,
+            };
+            check_port_tangent(&comp, &case, 1.0e-6, 1.0e-5, cx)
+                .unwrap_or_else(|e| panic!("angle {alpha}: {e:?}"));
+        }
+    });
+}
+
 #[test]
 fn pure_lateral_crosswind_jvp_and_vjp_avoid_polar_singularity_nan() {
     let mut panels = Vec::new();
@@ -1946,12 +2300,12 @@ fn pure_lateral_crosswind_jvp_and_vjp_avoid_polar_singularity_nan() {
     build_rectangular_surface(0, 0.0, 0.0, 6.0, 1.2, 4, 1, 0.03, &mut panels, &mut strips);
     let surfaces = vec![GenericSurface::new(0, "w")];
     let sec = ThinAirfoilSection {
-        camber_ratio: 0.02,
+        camber: ThinCamber::parabolic(0.02),
         cd0: 0.015,
         cd_alpha2: 0.1,
         alpha_cd_min_rad: 0.0,
         include_cm: false,
-        stall_window_rad: None,
+        stall_turn_rad: None,
         max_abs_alpha_rad: 1.4,
         re_domain: (1.0e4, 1.0e8),
     };
@@ -2001,4 +2355,219 @@ fn pure_lateral_crosswind_jvp_and_vjp_avoid_polar_singularity_nan() {
         assert_eq!(d_out_sep[10 + LOAD_BETA_RAD], 0.0);
         assert_jvp_vjp_adjoint_identity(&comp_sep, &s_sep, 0.02, &in_sep, cx);
     });
+}
+
+/// A 10 m biplane without profile drag, two rows to a plane, over the ground.
+fn biplane_near_ground() -> LiftingSurfaceComponent<ThinAirfoilSection> {
+    let (mut panels, mut strips) = (Vec::new(), Vec::new());
+    for (surface, z) in [(0, 0.0), (1, -1.8)] {
+        build_rectangular_surface(
+            surface,
+            0.0,
+            z,
+            10.0,
+            2.0,
+            8,
+            2,
+            0.05,
+            &mut panels,
+            &mut strips,
+        );
+    }
+    let mut config = LiftingSurfaceConfig::new(1.25, 1.789e-5);
+    config.cg_m = [-0.5, 0.0, -0.9];
+    config.induced_angle = InducedAngle::Exact;
+    config.world_ground = Some(WorldGroundPlane {
+        normal_world: [0.0, 0.0, 1.0],
+        offset_world_m: 0.0,
+        certificate_slope: 0.0,
+        certificate_rms_m: 0.0,
+        clearance_floor_m: 0.0,
+        clearance_band_m: 0.0,
+    });
+    LiftingSurfaceComponent::new(
+        vec![
+            GenericSurface::new(0, "lower"),
+            GenericSurface::new(1, "upper"),
+        ],
+        panels,
+        &strips,
+        ThinAirfoilSection::inviscid_symmetric(1.0e3, 1.0e9),
+        config,
+    )
+    .unwrap()
+}
+
+/// The air a wing reports is the air its loads come from: density times the circulation of each bound
+/// segment, crossed with the wind that segment meets, adds up to the force the component returns. The speed
+/// of flight alone does not give that force: each plane flies in the other's wash and in the ground's.
+#[test]
+fn the_air_of_a_biplane_near_the_ground_carries_its_loads() {
+    let wing = biplane_near_ground();
+    let (position, pitch) = ([3.0, -2.0, -2.6], 0.04_f64);
+    let orientation = [(0.5 * pitch).cos(), 0.0, (0.5 * pitch).sin(), 0.0];
+    let (velocity, omega, wind) = ([13.0, 0.6, -0.3], [0.2, 0.1, -0.05], [-2.0, 0.0, 0.1]);
+    let state = wing.initial_state(position, orientation, None).unwrap();
+    let mut inputs = vec![0.0; 10];
+    for i in 0..3 {
+        inputs[i] = -velocity[i];
+        inputs[3 + i] = -omega[i];
+        inputs[6 + i] = wind[i];
+    }
+    inputs[9] = 288.15;
+    let (mut next, mut out) = (state.clone(), vec![0.0; 14]);
+    with_cx(|cx| wing.propose(&state, 1.0e-9, &inputs, &mut next, &mut out, cx)).unwrap();
+
+    let air = wing
+        .air()
+        .unwrap()
+        .at(position, orientation, &next.gamma_anchor)
+        .unwrap();
+    let cross = |a: [f64; 3], b: [f64; 3]| {
+        [
+            a[1] * b[2] - a[2] * b[1],
+            a[2] * b[0] - a[0] * b[2],
+            a[0] * b[1] - a[1] * b[0],
+        ]
+    };
+    let force = |with_vortices: bool| {
+        let mut sum = [0.0; 3];
+        for &(a, b, circulation) in air.bound() {
+            let middle: [f64; 3] = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+            let arm: [f64; 3] = std::array::from_fn(|i| middle[i] - [-0.5, 0.0, -0.9][i]);
+            let at = air.to_world(middle);
+            let turning = quat_rotate_b2w(orientation, cross(omega, arm));
+            let own = if with_vortices {
+                air.velocity_world(at, 0.0)
+            } else {
+                [0.0; 3]
+            };
+            let met: [f64; 3] =
+                std::array::from_fn(|i| wind[i] + own[i] - velocity[i] - turning[i]);
+            let (a, b) = (air.to_world(a), air.to_world(b));
+            let part = cross(met, std::array::from_fn(|i| b[i] - a[i]));
+            for i in 0..3 {
+                sum[i] += 1.25 * circulation * part[i];
+            }
+        }
+        sum
+    };
+    let apart = |f: [f64; 3]| (0..3).map(|i| (f[i] - out[i]).powi(2)).sum::<f64>().sqrt();
+    let size = (0..3).map(|i| out[i].powi(2)).sum::<f64>().sqrt();
+    println!(
+        "reported {:?} N, from the air {:?} N, from the flight speed {:?} N",
+        &out[..3],
+        force(true),
+        force(false)
+    );
+    assert!(out[2] < -500.0, "it lifts: {} N", out[2]);
+    assert!(
+        apart(force(true)) < 1.0e-6 * size,
+        "{} of {size} N",
+        apart(force(true))
+    );
+    assert!(
+        apart(force(false)) > 0.02 * size,
+        "{} of {size} N",
+        apart(force(false))
+    );
+
+    // A point goes to the panels and back.
+    let there = air.to_world(air.to_panels([1.0, 2.0, -3.0]));
+    assert!(
+        (there[2] + 3.0).abs() + (there[0] - 1.0).abs() < 1.0e-12,
+        "{there:?}"
+    );
+}
+
+/// Air is neither made nor lost away from the vortex lines, none of it goes through the ground, and behind a
+/// lifting wing it sinks while beyond the tips it rises. A core changes the flow near a line only.
+#[test]
+fn the_air_of_a_biplane_keeps_its_volume_and_stays_above_the_ground() {
+    let wing = biplane_near_ground();
+    let position = [0.0, 0.0, -4.0];
+    let level = [1.0, 0.0, 0.0, 0.0];
+    let state = wing.initial_state(position, level, None).unwrap();
+    let mut inputs = vec![0.0; 10];
+    inputs[0] = -13.0;
+    inputs[9] = 288.15;
+    let (mut next, mut out) = (state.clone(), vec![0.0; 14]);
+    with_cx(|cx| wing.propose(&state, 1.0e-9, &inputs, &mut next, &mut out, cx)).unwrap();
+    let air = wing
+        .air()
+        .unwrap()
+        .at(position, level, &next.gamma_anchor)
+        .unwrap();
+    for at in [
+        [-6.0, 0.4, -4.2],
+        [2.0, 3.0, -5.0],
+        [-3.0, 6.5, -3.0],
+        [-1.0, -2.0, -1.0],
+    ] {
+        let h = 1.0e-3;
+        let (mut sources, mut size) = (0.0, 0.0_f64);
+        for i in 0..3 {
+            let (mut above, mut below) = (at, at);
+            above[i] += h;
+            below[i] -= h;
+            let (up, down) = (
+                air.velocity_world(above, 0.0),
+                air.velocity_world(below, 0.0),
+            );
+            sources += (up[i] - down[i]) / (2.0 * h);
+            size = size.max(((up[i] - down[i]) / (2.0 * h)).abs());
+        }
+        assert!(size > 1.0e-3, "the flow varies at {at:?}: {size} 1/s");
+        assert!(sources.abs() < 1.0e-5, "{sources:e} 1/s at {at:?}");
+        let (sharp, soft) = (air.velocity_world(at, 0.0), air.velocity_world(at, 0.1));
+        for i in 0..3 {
+            assert!(
+                (sharp[i] - soft[i]).abs() < 0.1,
+                "{sharp:?} {soft:?} at {at:?}"
+            );
+        }
+    }
+    for (x, y) in [(-8.0, 0.0), (0.0, 4.0), (1.0, -7.0)] {
+        let through = air.velocity_world([x, y, 0.0], 0.0);
+        assert!(through[2].abs() < 1.0e-12, "{through:?} through the ground");
+        assert!(
+            through[0].abs() + through[1].abs() > 1.0e-3,
+            "{through:?} along it"
+        );
+    }
+    let (behind, beside) = (
+        air.velocity_world([-8.0, 0.6, -4.9], 0.0)[2],
+        air.velocity_world([-8.0, 7.0, -4.9], 0.0)[2],
+    );
+    assert!(
+        behind > 0.1,
+        "the air behind the wings sinks at {behind} m/s"
+    );
+    assert!(
+        beside < -0.02,
+        "beyond the tips it rises at {} m/s",
+        -beside
+    );
+
+    let field = wing.air().unwrap();
+    assert!(field.at(position, level, &[0.0; 3]).is_err());
+    assert!(
+        field
+            .at(position, [2.0, 0.0, 0.0, 0.0], &next.gamma_anchor)
+            .is_err()
+    );
+    assert!(
+        field
+            .at([f64::NAN, 0.0, 0.0], level, &next.gamma_anchor)
+            .is_err()
+    );
+    let fixed = ground_wing(
+        GroundFrame::World,
+        GroundPlane::horizontal(0.0, 0.0, 0.0),
+        [0.0; 3],
+    );
+    assert!(
+        fixed.air().is_err(),
+        "a prepared ground plane is refused, not left out"
+    );
 }

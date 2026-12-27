@@ -8,7 +8,9 @@ import huffmanGrid from "../../../data/wright-flyer/terrain/huffman-prairie-17x1
 import kdhGrid from "../../../data/wright-flyer/terrain/kill-devil-hills-17x17-v1.json";
 import { applyPose } from "./airframe/applyPose.ts";
 import { buildWrightFlyerAirframe } from "./airframe/parametricAirframe.ts";
-import { computePose } from "./airframe/pose.ts";
+import { asBuilt, type Design, DESIGN_1903, looksAlike } from "./design.ts";
+import { MACHINES, skidsOnTruckM } from "./airframe/machines.ts";
+import { computePose, REFERENCE_DIMS } from "./airframe/pose.ts";
 import { FlightAudio } from "./audio.ts";
 import {
   BASE_FOV_DEG,
@@ -28,8 +30,9 @@ import {
   sandTileMaterial,
 } from "./dressing3d.ts";
 import { PronePilot, WILBUR } from "./people.ts";
-import { PARKED_ORIGIN_HEIGHT_M, type FlightView } from "./flightView.ts";
+import { type FlightView, parkedModel } from "./flightView.ts";
 import { type HeroModel, loadHeroAirframe } from "./heroModel.ts";
+import type { Launch } from "./kernel/protocol.ts";
 import { type PresentationProfile } from "./qos.ts";
 import { createPostChain } from "./postfx.ts";
 import { horizonHex } from "./sky/atmosphere.ts";
@@ -49,14 +52,20 @@ export type CameraMode = "arrival" | "chase" | "pilot" | "ground";
 export interface FlyerScene {
   /** Rail head in scene axes [m]. */
   readonly launch: readonly [number, number, number];
-  /** Draw one frame. `view` is null until the engine's first state arrives; the scenery then takes the launch's mean headwind [m/s], and afterwards the wind the engine reports. */
-  render(dtS: number, view: FlightView | null, headwindMps: number): void;
+  /** The diorama itself, for what the page draws into it. Whoever adds to it takes it out again before `dispose`. */
+  readonly stage: { readonly scene: THREE.Scene; readonly camera: THREE.PerspectiveCamera; readonly canvas: HTMLCanvasElement; readonly launch: readonly [number, number, number] };
+  /** Draw one frame. `view` is null until the engine's first state arrives: the aircraft of the launch then waits at the rail head, and the scenery takes the launch's mean headwind; afterwards, the wind the engine reports. */
+  render(dtS: number, view: FlightView | null, next: Pick<Launch, "design" | "headwindMps">): void;
+  /** Resolves once the shaders of the first picture are linked. Drawn earlier, that picture would hold the page still for seconds. */
+  prepare(): Promise<void>;
   /** Start over, as a new run does: the dolly is back under the machine, and nothing has been released, landed or flashed. */
   reset(): void;
   /** The flight is over (true) or about to start again (false). Over, the camera settles into a slow look round the machine where it stopped, until the pilot picks a camera. */
   setEnded(ended: boolean): void;
   /** Less motion, for a pilot whose system asks for it: the camera keeps still, and nothing shakes or flashes. */
   setReducedMotion(on: boolean): void;
+  /** Toggle the optional Smithsonian 3-D wing scan skin (presentation-only; 1903 Flyer only). */
+  setHeroWings(enabled: boolean): void;
   setCamera(mode: CameraMode): void;
   camera(): CameraMode;
   resize(width: number, height: number): void;
@@ -89,11 +98,26 @@ export function toggleSound(): boolean {
   return !AUDIO.toggleMute();
 }
 
-export function createFlyerScene(container: HTMLElement, site: SceneSite): FlyerScene {
+export interface FlyerSceneOptions {
+  /** Enable the Smithsonian NASM 3-D wing scan on the 1903 Flyer (default: true unless `?hero=0`). */
+  heroWings?: boolean;
+}
+
+export function createFlyerScene(
+  container: HTMLElement,
+  site: SceneSite,
+  design: Design,
+  options: FlyerSceneOptions = {},
+): FlyerScene {
+  // Presentation-only mobile/compact sizing (zero physics impact):
+  // keeps ordinary phones responsive without waiting 45+ slow frames for QoS demotion.
+  const compactDevice =
+    (typeof window.matchMedia === "function" && window.matchMedia("(pointer: coarse)").matches) ||
+    Math.min(window.innerWidth, window.innerHeight) <= 500;
   // Logarithmic depth: the diorama spans 0.1 m (cockpit) to 2.6 km (sky dome).
   const renderer = new THREE.WebGLRenderer({ antialias: true, logarithmicDepthBuffer: true });
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-  renderer.shadowMap.enabled = true;
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio, compactDevice ? 1 : 2));
+  renderer.shadowMap.enabled = !compactDevice;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.12;
@@ -111,6 +135,10 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   camera.lookAt(0, 1.2, 0);
   let camState: CameraState = { pos: [9, 3.2, 11], look: [0, 1.2, 0], fovDeg: BASE_FOV_DEG };
   const post = createPostChain(renderer, scene, camera);
+  if (compactDevice) {
+    post.setPixelRatio(Math.min(window.devicePixelRatio, 1));
+    post.setTier(2);
+  }
 
   AUDIO.setSurfEnabled(!site.huffman);
   // The REAL site tile (3DEP grids): heightfield + splat, with a
@@ -120,7 +148,7 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
       ? duneDetail(xRel, zRel, { amplitudeM: 2.2 })
       : duneDetail(xRel, zRel) + bigHillDetail(xRel, zRel);
   const grid = site.huffman ? huffmanGrid : kdhGrid;
-  const terrain = buildTerrainArrays(grid, 256, siteRelief);
+  const terrain = buildTerrainArrays(grid, compactDevice ? 128 : 256, siteRelief);
   const tGeo = new THREE.BufferGeometry();
   tGeo.setAttribute("position", new THREE.BufferAttribute(terrain.positions, 3));
   tGeo.setAttribute("color", new THREE.BufferAttribute(terrain.colors, 3));
@@ -149,7 +177,8 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   sun.target.position.set(launch[0] + 15, launch[1], launch[2]);
   scene.add(sun.target);
   sun.castShadow = true;
-  sun.shadow.mapSize.set(2048, 2048);
+  const shadowSize = compactDevice ? 1024 : 2048;
+  sun.shadow.mapSize.set(shadowSize, shadowSize);
   sun.shadow.camera.left = -80;
   sun.shadow.camera.right = 110;
   sun.shadow.camera.top = 70;
@@ -160,16 +189,34 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   sun.shadow.normalBias = 0.02;
   scene.add(sun, new THREE.HemisphereLight(0xbcd0e8, 0x8a7d64, 0.85));
 
-  const airframe = buildWrightFlyerAirframe();
-  // Where the engine's card parks it on the launch rail, so the engine's first frame does not lift it.
-  airframe.group.position.set(launch[0], launch[1] + PARKED_ORIGIN_HEIGHT_M, launch[2]);
+  const airframe = buildWrightFlyerAirframe(design);
   scene.add(airframe.group);
-  // Optional Smithsonian scan skin (?hero=1). The dossier-sourced parametric rig
-  // stays authoritative; the scan replaces ONLY the two wing surfaces.
+  const machine = MACHINES[design.year];
+  // The truck stands where the brothers had the centre of gravity, whatever a visitor makes of it.
+  const truckAheadM = launch[0] - parkedModel(launch, asBuilt(design.year)).position[0];
+  // Smithsonian NASM 3-D scan skin (615 KB Draco glTF, loads in < 1.4 s).
+  // Enabled by default on the 1903 Flyer unless `?hero=0` or toggled off in Conditions.
+  // The dossier-sourced parametric rig stays authoritative; the scan replaces ONLY the two wing surfaces.
+  const canUseHeroScan = looksAlike(design, DESIGN_1903);
+  const heroParam = new URLSearchParams(window.location.search).get("hero");
+  let heroWanted = options.heroWings ?? (heroParam !== null ? heroParam !== "0" : !compactDevice);
   let mountedHero: HeroModel | null = null;
+  let heroRequested = false;
   let disposed = false;
-  if (new URLSearchParams(window.location.search).get("hero") === "1") {
-    void loadHeroAirframe().then((hero) => {
+  const applyHeroVisibility = (): void => {
+    const show = heroWanted && mountedHero !== null && canUseHeroScan;
+    airframe.upperWing.visible = !show;
+    airframe.lowerWing.visible = !show;
+    if (mountedHero !== null) {
+      mountedHero.group.visible = show;
+    }
+  };
+  const ensureHeroLoaded = (): void => {
+    if (!canUseHeroScan || !heroWanted || mountedHero !== null || heroRequested) {
+      return;
+    }
+    heroRequested = true;
+    void loadHeroAirframe().then(async (hero) => {
       if (hero === null) {
         return;
       }
@@ -178,13 +225,18 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
         hero.dispose();
         return;
       }
+      hero.group.visible = false;
+      airframe.addWarped(hero.group);
+      await post.prepare(!renderer.shadowMap.enabled);
+      if (disposed) {
+        hero.dispose();
+        return;
+      }
       mountedHero = hero;
-      airframe.upperWing.visible = false;
-      airframe.lowerWing.visible = false;
-      hero.group.visible = true;
-      airframe.group.add(hero.group);
+      applyHeroVisibility();
     });
-  }
+  };
+  ensureHeroLoaded();
   // The pilot: the prone Wilbur, hands coupled to the canard deflection the engine applied. His frame is the
   // cradle's: +z towards the nose, +x to his left, the wing's top at y = 0.
   const wilburFig = new PronePilot(WILBUR);
@@ -207,7 +259,7 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
   scene.add(dressing.group);
   // The takeoff dolly rides the rail under the machine until the engine lifts it off,
   // then stays where it was left.
-  const dolly = buildTakeoffDolly();
+  const dolly = buildTakeoffDolly(skidsOnTruckM(machine));
   dolly.position.set(launch[0], launch[1], launch[2]);
   scene.add(dolly);
   let dollyDropped = false;
@@ -316,8 +368,44 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
     return len > 1e-6 ? Math.max(0, dx / len) : 0;
   };
 
+  let drawn = false;
+  /** Pictures wait while shaders they need are linked: drawn at once, they would hold the whole page still for as long. */
+  let linking = 0;
+  const link = async (): Promise<void> => {
+    linking += 1;
+    await post.prepare(!renderer.shadowMap.enabled);
+    linking -= 1;
+  };
+  // The men's detailed bodies take the place of simple ones when their files have come, and bring shaders of their own.
+  const bodiesLinked = Promise.all([wilburFig.ready, dressing.ready]).then(link);
+  /** The profile last asked for: one that was overtaken while its shaders were linked is not applied. */
+  let quality: PresentationProfile | null = null;
+  const setQuality = (profile: PresentationProfile): void => {
+    // Presentation only: pixel ratio, particle budget and the shadow map; the
+    // physics is the engine's and never changes with it.
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.pixelRatioCap));
+    post.setPixelRatio(Math.min(window.devicePixelRatio, profile.pixelRatioCap));
+    post.setTier(profile.fieldThrottle);
+    const shadows = profile.fieldThrottle < 2;
+    if (renderer.shadowMap.enabled !== shadows) {
+      renderer.shadowMap.enabled = shadows;
+      scene.traverse((obj) => {
+        const mesh = obj as THREE.Mesh;
+        if (mesh.isMesh && Array.isArray(mesh.material)) {
+          mesh.material.forEach((m) => {
+            m.needsUpdate = true;
+          });
+        } else if (mesh.isMesh) {
+          (mesh.material as THREE.Material).needsUpdate = true;
+        }
+      });
+    }
+    dressing.setParticleLevel(profile.fieldThrottle);
+  };
+
   return {
     launch,
+    stage: { scene, camera, canvas: renderer.domElement, launch },
     setCamera,
     camera: (): CameraMode => preset,
     reset,
@@ -333,7 +421,15 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
     setReducedMotion(on: boolean): void {
       reducedMotion = on;
     },
-    render(dtS: number, view: FlightView | null, headwindMps: number): void {
+    setHeroWings(enabled: boolean): void {
+      heroWanted = enabled;
+      if (enabled) {
+        ensureHeroLoaded();
+      }
+      applyHeroVisibility();
+    },
+    render(dtS: number, view: FlightView | null, { design: now, headwindMps }): void {
+      drawn = true;
       elapsedS += dtS;
       if (view !== null && !ended && lastEngineT !== null && view.timeS >= lastEngineT) {
         // In flight: both clocks follow the engine.
@@ -365,13 +461,17 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
           view.orientation[2],
           view.orientation[3],
         );
-        const pose = computePose({
-          canardDeg: view.canardRad * RAD_TO_DEG,
-          warpDeg: view.warpRad * RAD_TO_DEG,
-          rudderDeg: 0,
-          coupled: true,
-          propAngleRad,
-        });
+        const pose = computePose(
+          {
+            canardDeg: view.canardRad * RAD_TO_DEG,
+            warpDeg: view.warpRad * RAD_TO_DEG,
+            rudderDeg: 0,
+            coupled: true,
+            propAngleRad,
+          },
+          REFERENCE_DIMS,
+          { warpStopDeg: now.warpStopRad * RAD_TO_DEG, rudderPerWarp: machine.rudder.perWarp },
+        );
         applyPose(airframe, pose);
         // Cockpit feel: the pilot's lever mirrors the applied canard.
         airframe.setLeverTilt(pose.canardRad);
@@ -511,14 +611,16 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
           camera.updateProjectionMatrix();
         }
         // Where it waits between flights, on its truck at the rail head, whatever the last flight's last frame drew.
-        airframe.group.position.set(launch[0], launch[1] + PARKED_ORIGIN_HEIGHT_M, launch[2]);
-        airframe.group.quaternion.identity();
+        const waiting = parkedModel(launch, now);
+        airframe.group.position.set(...waiting.position);
+        airframe.group.quaternion.set(...waiting.orientation);
+        aircraftX = waiting.position[0] - launch[0];
         airframe.setLeverTilt(0);
         applyPose(
           airframe,
           computePose({ canardDeg: 0, warpDeg: 0, rudderDeg: 0, coupled: true, propAngleRad: 0 }),
         );
-        dressing.animate(storyT, worldT, sceneWind(-headwindMps, 0), { onRail: true, aircraftX: 0, releaseX: null, releaseT: null });
+        dressing.animate(storyT, worldT, sceneWind(-headwindMps, 0), { onRail: true, aircraftX, aircraftY: waiting.position[1] - launch[1], releaseX: null, releaseT: null });
         AUDIO.update({
           propOmegaRadS: 0,
           airspeedMps: 0,
@@ -534,34 +636,30 @@ export function createFlyerScene(container: HTMLElement, site: SceneSite): Flyer
         dollyDropped = true;
       }
       if (!dollyDropped) {
-        dolly.position.x = view === null ? launch[0] : view.position[0];
+        dolly.position.x = launch[0] + aircraftX + truckAheadM;
       }
       flashcard.style.opacity = String(
         preset === "pilot" && !ended && !reducedMotion && lastFlashT !== null ? flashPulse(elapsedS - lastFlashT) : 0,
       );
-      post.render(dtS);
-    },
-    applyQuality(profile: PresentationProfile): void {
-      // Presentation only: pixel ratio, particle budget and the shadow map; the
-      // physics is the engine's and never changes with it.
-      renderer.setPixelRatio(Math.min(window.devicePixelRatio, profile.pixelRatioCap));
-      post.setPixelRatio(Math.min(window.devicePixelRatio, profile.pixelRatioCap));
-      post.setTier(profile.fieldThrottle);
-      const shadows = profile.fieldThrottle < 2;
-      if (renderer.shadowMap.enabled !== shadows) {
-        renderer.shadowMap.enabled = shadows;
-        scene.traverse((obj) => {
-          const mesh = obj as THREE.Mesh;
-          if (mesh.isMesh && Array.isArray(mesh.material)) {
-            mesh.material.forEach((m) => {
-              m.needsUpdate = true;
-            });
-          } else if (mesh.isMesh) {
-            (mesh.material as THREE.Material).needsUpdate = true;
-          }
-        });
+      if (linking === 0) {
+        post.render(dtS);
       }
-      dressing.setParticleLevel(profile.fieldThrottle);
+    },
+    // A slow network gets the first picture with the simple bodies.
+    prepare: () => Promise.race([bodiesLinked, new Promise((resolve) => setTimeout(resolve, 3000)).then(link)]),
+    applyQuality(profile: PresentationProfile): void {
+      quality = profile;
+      const direct = profile.fieldThrottle === 2;
+      if (!drawn || direct === !renderer.shadowMap.enabled) {
+        setQuality(profile);
+        return;
+      }
+      // Shadows and passes come or go with other shaders: the picture stays as it is until those are linked.
+      void post.prepare(direct).then(() => {
+        if (!disposed && quality === profile) {
+          setQuality(profile);
+        }
+      });
     },
     resize(width: number, height: number): void {
       renderer.setSize(width, height);

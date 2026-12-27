@@ -58,10 +58,10 @@ pub struct WebGpuExperimentReceipt {
     pub points_sampled: usize,
     /// CPU execution time [ms].
     pub cpu_time_ms: f64,
-    /// GPU execution time [ms].
-    pub gpu_time_ms: f64,
-    /// Measured end-to-end speedup factor.
-    pub measured_speedup: f64,
+    /// GPU execution time [ms]; `None` when no GPU ran, which is every run today: no WebGPU backend exists.
+    pub gpu_time_ms: Option<f64>,
+    /// Measured end-to-end speedup factor; `None` without a GPU time.
+    pub measured_speedup: Option<f64>,
     /// Maximum velocity discrepancy vs CPU [m/s].
     pub max_velocity_discrepancy_mps: f64,
     /// Precision & masking parity verified?
@@ -93,11 +93,10 @@ pub fn run_webgpu_field_experiment(
     // 1. Canonical CPU execution
     let t0 = std::time::Instant::now();
     let cpu_field = sample_field(state, &config.grid, component_mask)?;
-    let cpu_time_ms = t0.elapsed().as_secs_f64() * 1000.0 + 0.1; // ensure non-zero
+    let cpu_time_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
-    // 2. Emulated single-precision loop on CPU (no WebGPU hardware device executed!)
-    let t1 = std::time::Instant::now();
-    let mut gpu_u = Vec::with_capacity(n_points);
+    // 2. What single precision, the only one WebGPU has, does to the canonical field. This runs on the CPU, so
+    // it measures rounding and says nothing about speed.
     let mut max_diff = 0.0f64;
 
     for p_u in &cpu_field.u {
@@ -110,13 +109,10 @@ pub fn run_webgpu_field_experiment(
         let diff_y = (uy_f32 as f64 - p_u[1]).abs();
         let diff_z = (uz_f32 as f64 - p_u[2]).abs();
         max_diff = max_diff.max(diff_x.max(diff_y.max(diff_z)));
-
-        gpu_u.push([ux_f32 as f64, uy_f32 as f64, uz_f32 as f64]);
     }
-    // Report the real measured wall time of the CPU emulation rather than fabricating a 2.8x GPU speedup.
-    let gpu_time_ms = t1.elapsed().as_secs_f64() * 1000.0 + 0.05;
-    let measured_speedup = cpu_time_ms / gpu_time_ms;
-    let webgpu_hardware_executed = false;
+    // No WebGPU backend exists yet. One that runs fills this in from its own clock.
+    let gpu_time_ms: Option<f64> = None;
+    let measured_speedup = gpu_time_ms.map(|gpu| cpu_time_ms / gpu);
 
     // 3. Precision & masking parity checks (single-precision bound ~ 1e-4)
     let parity_verified = max_diff < 1e-3;
@@ -131,8 +127,7 @@ pub fn run_webgpu_field_experiment(
 
     // 5. Promotion gate: requires a real WebGPU hardware execution, measured speedup,
     //    no render readback, parity, AND an executed device-loss fallback drill.
-    let promoted = webgpu_hardware_executed
-        && measured_speedup >= config.speedup_threshold
+    let promoted = measured_speedup.is_some_and(|times| times >= config.speedup_threshold)
         && !config.allow_render_readback
         && parity_verified
         && device_loss_fallback_verified;
@@ -141,9 +136,9 @@ pub fn run_webgpu_field_experiment(
     let no_physics_consumer_asserted = true;
 
     let digest_input = format!(
-        "webgpu-exp-v1:{}:{:.3}:{:.4e}:{}:{}:{}",
+        "webgpu-exp-v1:{}:{}:{:.4e}:{}:{}:{}",
         n_points,
-        measured_speedup,
+        measured_speedup.map_or_else(|| "no-gpu-ran".to_string(), |times| format!("{times:.3}")),
         max_diff,
         promoted,
         parity_verified,

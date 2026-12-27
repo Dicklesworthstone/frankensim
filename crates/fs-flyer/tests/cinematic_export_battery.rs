@@ -32,9 +32,11 @@ fn hero_clip_export_binds_run_id_and_manifest() {
     let receipt = export_hero_clip(run_id, &trace, 120).expect("hero clip export succeeds");
 
     assert_eq!(receipt.run_id, run_id);
-    assert_eq!(receipt.frames_rendered, 120);
+    assert_eq!(receipt.frames_planned, 120);
+    assert_eq!(receipt.frames_rendered, 0);
+    assert!(!receipt.render_executed);
+    assert!(!receipt.mux_executed);
     assert_eq!(receipt.quarantined_adapter, QUARANTINED_MUX_ADAPTER);
-    assert!(receipt.tamper_detection_verified);
     assert!(!receipt.manifest_digest.is_empty());
     assert!(!receipt.mux_receipt_id.is_empty());
 }

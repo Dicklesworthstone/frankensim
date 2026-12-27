@@ -87,7 +87,9 @@ use crate::images::GroundPlane;
 use crate::nonlinear::StripSpec;
 use crate::prepared::{GenericPanel, GenericSurface, PreparedLattice};
 
+mod air;
 mod ground;
+pub use air::{AirAtPose, LatticeAir, LatticeVortex};
 pub use ground::GroundFrame;
 use ground::{GroundGeometry, GroundWorkspace};
 
@@ -95,6 +97,11 @@ const WING_STATE_TAG: u64 = 0x4653_574E_4743_4D31; // "FSWNGCM1"
 const DEFAULT_NEWTON_TOL: f64 = 1.0e-12;
 const DEFAULT_MAX_NEWTON_ITERS: usize = 32;
 const DEFAULT_NEG_POWER_TOL_W: f64 = 1.0e-9;
+/// Relaxation steps between two Newton attempts, and the most rounds of them (see `evaluate_into`).
+const SETTLING_STEPS: usize = 16;
+const SETTLING_ROUNDS: usize = 32;
+/// Identity tag emitted only when `InducedAngle::Exact` is active.
+const EXACT_INDUCED_ANGLE_TAG: u64 = 0x4558_414E_474C_0001;
 /// Exact double-sided laminar Blasius (1908) flat-plate friction factor
 /// `4 * f''(0)`, where `f''(0) = 0.33205733621519630` solves `f''' + (1/2) f f'' = 0`,
 /// `f(0) = f'(0) = 0`, `f'(inf) = 1`. Two-sided viscous drag on planform area `A`
@@ -180,26 +187,79 @@ pub trait SectionModel: Send + Sync {
     fn append_identity_words(&self, words: &mut Vec<u64>);
 }
 
-/// Exact parabolic-camber thin-airfoil section with declared quadratic profile drag
-/// `cd(alpha) = cd0 + cd_alpha2 * (alpha - alpha_cd_min)^2`, and optional smooth
-/// `C^2` quintic stall blend into flat-plate separated flow (`cd90 * sin(alpha)`).
+pub use fs_airfoil::polar::MeanLine;
+
+/// What thin-airfoil theory needs to know of a section's camber line.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThinCamber {
+    /// Angle of zero lift [rad].
+    pub zero_lift_rad: f64,
+    /// Angle at which the stream meets the leading edge smoothly [rad]. The stall is measured from it: a
+    /// thin section stalls when the flow has to turn too sharply round its edge, on either side.
+    pub smooth_entry_rad: f64,
+    /// Pitching moment coefficient about the quarter chord.
+    pub cm_quarter: f64,
+}
+
+impl ThinCamber {
+    /// A parabola of depth `camber_ratio` chords: `cl = 2π(α + 2 f/c)`, `cm = -π f/c`.
+    #[must_use]
+    pub const fn parabolic(camber_ratio: f64) -> Self {
+        Self {
+            zero_lift_rad: -2.0 * camber_ratio,
+            smooth_entry_rad: 0.0,
+            cm_quarter: -core::f64::consts::PI * camber_ratio,
+        }
+    }
+
+    /// Any camber line `fs-airfoil` knows.
+    ///
+    /// # Errors
+    /// The camber line's own refusal.
+    pub fn from_mean_line(line: MeanLine) -> Result<Self, Refusal> {
+        let map_err = |e: fs_airfoil::Refusal| Refusal {
+            code: e.code,
+            message: e.message,
+            ranked_repairs: e.ranked_repairs,
+        };
+        Ok(Self {
+            zero_lift_rad: fs_airfoil::polar::zero_lift_angle_rad(line).map_err(map_err)?,
+            smooth_entry_rad: fs_airfoil::polar::smooth_entry_angle_rad(line).map_err(map_err)?,
+            cm_quarter: fs_airfoil::polar::thin_airfoil_mean_line(0.0, line, 6.0)
+                .map_err(map_err)?
+                .cm_quarter,
+        })
+    }
+}
+
+/// Exact thin-airfoil section with declared quadratic profile drag
+/// `cd(alpha) = cd0 + cd_alpha2 * (alpha - alpha_cd_min)^2`, and an optional stall.
 ///
-/// All parameters are caller-supplied (no hidden constants).
+/// The stall is that of a thin section: as the flow turns ever more sharply round the leading edge, by
+/// `x = alpha - smooth_entry`, the part `1 - exp(-(x / stall_turn)^2)` of the load goes over from thin-airfoil flow to
+/// a separated plate. The plate is Rayleigh's and Kirchhoff's, `cn = cd90 (4 + pi) sin / (4 + pi |sin|)`, with its
+/// centre of pressure `1/2 - 3/4 cos / (4 + pi |sin|)` chords behind the edge. They computed 0.88 broadside, with
+/// still air behind the plate; `cd90 = 1.98` is the measured value, wake suction included (Hoerner 1965).
+///
+/// The lift so reaches a plateau and does not drop off a cliff. A lifting line needs that: where the lift of a
+/// section falls faster with angle than about `2 / (chord * downwash of a unit zigzag)`, some 2 per radian for
+/// strips of a chord's width, neighbouring strips can settle at angles tens of degrees apart. With a camber of 1/20
+/// it holds for `stall_turn` of 8 degrees and more.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ThinAirfoilSection {
-    /// Parabolic camber ratio `f / c` (`cl = 2π(α + 2 f/c)`, `cm = -π f/c`).
-    pub camber_ratio: f64,
+    /// The camber line: `cl = 2π(α - zero_lift)`.
+    pub camber: ThinCamber,
     /// Zero-lift / minimum profile drag coefficient `cd0 >= 0` (0 for pure induced-drag oracles).
     pub cd0: f64,
     /// Quadratic profile-drag coefficient `cd_alpha2 >= 0` [1/rad^2].
     pub cd_alpha2: f64,
     /// Incidence of minimum profile drag [rad].
     pub alpha_cd_min_rad: f64,
-    /// Include quarter-chord pitching moment `cm = -π f/c` (zero for symmetric section).
+    /// Include the camber line's pitching moment about the quarter chord.
     pub include_cm: bool,
-    /// Optional smooth quintic stall transition `(alpha_start_rad, alpha_full_rad)` into
-    /// flat-plate separated lift `1.98 * sin(alpha) * cos(alpha)` and drag `1.98 * sin^2(alpha)`.
-    pub stall_window_rad: Option<(f64, f64)>,
+    /// Turning at the leading edge [rad], either way from [`ThinCamber::smooth_entry_rad`], at which `1 - 1/e` of the
+    /// load has gone over to separated flow. `None` never stalls.
+    pub stall_turn_rad: Option<f64>,
     /// Minimum/maximum admitted angle of attack magnitude [rad] (must be in `(0, pi)`).
     pub max_abs_alpha_rad: f64,
     /// Admitted chord Reynolds number range `[re_min, re_max]` (`0 < re_min <= re_max`).
@@ -212,12 +272,12 @@ impl ThinAirfoilSection {
     #[must_use]
     pub const fn inviscid_symmetric(re_min: f64, re_max: f64) -> Self {
         Self {
-            camber_ratio: 0.0,
+            camber: ThinCamber::parabolic(0.0),
             cd0: 0.0,
             cd_alpha2: 0.0,
             alpha_cd_min_rad: 0.0,
             include_cm: false,
-            stall_window_rad: None,
+            stall_turn_rad: None,
             max_abs_alpha_rad: 1.4,
             re_domain: (re_min, re_max),
         }
@@ -225,8 +285,11 @@ impl ThinAirfoilSection {
 
     /// Validate section parameters.
     pub fn validate(&self) -> Result<(), Refusal> {
-        if !self.camber_ratio.is_finite()
-            || self.camber_ratio.abs() > 0.25
+        if !self.camber.zero_lift_rad.is_finite()
+            || self.camber.zero_lift_rad.abs() > 0.5
+            || !self.camber.smooth_entry_rad.is_finite()
+            || self.camber.smooth_entry_rad.abs() > 0.5
+            || !self.camber.cm_quarter.is_finite()
             || !self.cd0.is_finite()
             || self.cd0 < 0.0
             || !self.cd_alpha2.is_finite()
@@ -246,27 +309,17 @@ impl ThinAirfoilSection {
                 "supply finite non-negative drag parameters and valid Re/alpha ranges",
             ));
         }
-        if let Some((a0, a1)) = self.stall_window_rad
-            && (!a0.is_finite() || !a1.is_finite() || a0 <= 0.0 || a1 <= a0)
+        if let Some(turn) = self.stall_turn_rad
+            && !(turn.is_finite() && turn > 0.0)
         {
             return Err(refuse(
                 "section-params-invalid",
-                "stall_window_rad must satisfy 0 < a0 < a1".into(),
-                "supply a strictly increasing positive stall blend window",
+                "stall_turn_rad must be positive and finite".into(),
+                "supply the turning at the leading edge that separates the flow, in radians",
             ));
         }
         Ok(())
     }
-}
-
-/// Quintic smootherstep `6 t^5 - 15 t^4 + 10 t^3` and derivative `30 t^2 (1 - t)^2` (`C^2`).
-fn smootherstep(t: f64) -> (f64, f64) {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    let val = t3 * (10.0 + t * (-15.0 + 6.0 * t));
-    let omt = 1.0 - t;
-    let dval = 30.0 * t2 * omt * omt;
-    (val, dval)
 }
 
 impl SectionModel for ThinAirfoilSection {
@@ -304,18 +357,18 @@ impl SectionModel for ThinAirfoilSection {
             ));
         }
         let two_pi = 2.0 * core::f64::consts::PI;
-        let cl_att = two_pi * (alpha_rad + 2.0 * self.camber_ratio);
+        let cl_att = two_pi * (alpha_rad - self.camber.zero_lift_rad);
         let dcl_att = two_pi;
         let da = alpha_rad - self.alpha_cd_min_rad;
         let cd_att = self.cd0 + self.cd_alpha2 * da * da;
         let dcd_att = 2.0 * self.cd_alpha2 * da;
         let cm_att = if self.include_cm {
-            -core::f64::consts::PI * self.camber_ratio
+            self.camber.cm_quarter
         } else {
             0.0
         };
 
-        let Some((a0, a1)) = self.stall_window_rad else {
+        let Some(stall_turn) = self.stall_turn_rad else {
             return Ok(SectionSample {
                 cl: cl_att,
                 cd: cd_att,
@@ -329,83 +382,54 @@ impl SectionModel for ThinAirfoilSection {
             });
         };
 
-        let abs_a = alpha_rad.abs();
-        if abs_a <= a0 {
-            return Ok(SectionSample {
-                cl: cl_att,
-                cd: cd_att,
-                cm: cm_att,
-                dcl_dalpha: dcl_att,
-                dcl_dre: 0.0,
-                dcd_dalpha: dcd_att,
-                dcd_dre: 0.0,
-                dcm_dalpha: 0.0,
-                dcm_dre: 0.0,
-            });
-        }
-        let s = det::sin(alpha_rad);
-        let c = det::cos(alpha_rad);
-        let cd90 = 1.98_f64;
-        let cl_sep = cd90 * s * c;
-        let dcl_sep = cd90 * (c * c - s * s);
-        let cd_sep = self.cd0 + cd90 * s * s;
-        let dcd_sep = 2.0 * cd90 * s * c;
-        let cm_sep = if self.include_cm {
-            -0.25 * cd90 * s * (1.0 - c)
+        // The separated plate.
+        let pi = core::f64::consts::PI;
+        let (s, c) = (det::sin(alpha_rad), det::cos(alpha_rad));
+        let depth = 4.0 + pi * s.abs();
+        let broad = 1.98 * (4.0 + pi);
+        let cn = broad * s / depth;
+        let dcn = broad * 4.0 * c / (depth * depth);
+        let (cl_sep, dcl_sep) = (cn * c, dcn * c - cn * s);
+        let (cd_sep, dcd_sep) = (self.cd0 + cn * s, dcn * s + cn * c);
+        let (cm_sep, dcm_sep) = if self.include_cm {
+            let arm = 0.25 - 0.75 * c / depth;
+            let darm = 0.75 * (s / depth + pi * c * c * s.signum() / (depth * depth));
+            (-cn * arm, -dcn * arm - cn * darm)
         } else {
-            0.0
-        };
-        let dcm_sep = if self.include_cm {
-            -0.25 * cd90 * (c * (1.0 - c) + s * s)
-        } else {
-            0.0
+            (0.0, 0.0)
         };
 
-        if abs_a >= a1 {
-            return Ok(SectionSample {
-                cl: cl_sep,
-                cd: cd_sep,
-                cm: cm_sep,
-                dcl_dalpha: dcl_sep,
-                dcl_dre: 0.0,
-                dcd_dalpha: dcd_sep,
-                dcd_dre: 0.0,
-                dcm_dalpha: dcm_sep,
-                dcm_dre: 0.0,
-            });
-        }
-
-        let inv_w = 1.0 / (a1 - a0);
-        let t = (abs_a - a0) * inv_w;
-        let (w, dw_dt) = smootherstep(t);
-        let dw_da = dw_dt * inv_w * alpha_rad.signum();
-        let omw = 1.0 - w;
+        let x = (alpha_rad - self.camber.smooth_entry_rad) / stall_turn;
+        let attached = det::exp(-x * x);
+        let w = 1.0 - attached;
+        let dw = 2.0 * x * attached / stall_turn;
         Ok(SectionSample {
-            cl: omw * cl_att + w * cl_sep,
-            cd: omw * cd_att + w * cd_sep,
-            cm: omw * cm_att + w * cm_sep,
-            dcl_dalpha: omw * dcl_att + w * dcl_sep + dw_da * (cl_sep - cl_att),
+            cl: attached * cl_att + w * cl_sep,
+            cd: attached * cd_att + w * cd_sep,
+            cm: attached * cm_att + w * cm_sep,
+            dcl_dalpha: attached * dcl_att + w * dcl_sep + dw * (cl_sep - cl_att),
             dcl_dre: 0.0,
-            dcd_dalpha: omw * dcd_att + w * dcd_sep + dw_da * (cd_sep - cd_att),
+            dcd_dalpha: attached * dcd_att + w * dcd_sep + dw * (cd_sep - cd_att),
             dcd_dre: 0.0,
-            dcm_dalpha: w * dcm_sep + dw_da * (cm_sep - cm_att),
+            dcm_dalpha: w * dcm_sep + dw * (cm_sep - cm_att),
             dcm_dre: 0.0,
         })
     }
 
     fn append_identity_words(&self, words: &mut Vec<u64>) {
-        words.push(0x5448_494E_4149_5231); // "THINAIR1"
-        words.push(canon_zero(self.camber_ratio).to_bits());
+        words.push(0x5448_494E_4149_5232); // "THINAIR2"
+        words.push(canon_zero(self.camber.zero_lift_rad).to_bits());
+        words.push(canon_zero(self.camber.smooth_entry_rad).to_bits());
+        words.push(canon_zero(self.camber.cm_quarter).to_bits());
         words.push(canon_zero(self.cd0).to_bits());
         words.push(canon_zero(self.cd_alpha2).to_bits());
         words.push(canon_zero(self.alpha_cd_min_rad).to_bits());
         words.push(u64::from(self.include_cm));
-        match self.stall_window_rad {
+        match self.stall_turn_rad {
             None => words.push(0),
-            Some((a0, a1)) => {
+            Some(turn) => {
                 words.push(1);
-                words.push(canon_zero(a0).to_bits());
-                words.push(canon_zero(a1).to_bits());
+                words.push(canon_zero(turn).to_bits());
             }
         }
         words.push(canon_zero(self.max_abs_alpha_rad).to_bits());
@@ -705,6 +729,18 @@ pub enum LowSpeedClosure {
     SeparatedFlatPlate,
 }
 
+/// How the downwash `w` of the wake turns the flow that a strip meets.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InducedAngle {
+    /// `atan2(u_n, u_c) + w / V`: the lifting line's small-angle form, for `|w| << V`.
+    #[default]
+    Small,
+    /// `atan2(u_n + w, u_c)`: the angle of the summed velocity. It stays within a right angle of the chord
+    /// however slow a strip is next to its neighbours, as on a wing at rest partly in a propeller's wash,
+    /// where `w / V` can pass any limit.
+    Exact,
+}
+
 /// Construction parameters for [`LiftingSurfaceComponent`].
 ///
 /// Air density `rho_kg_m3` and dynamic viscosity `mu_pa_s` are **always** explicit
@@ -739,6 +775,8 @@ pub struct LiftingSurfaceConfig {
     pub enable_incident_power_port: bool,
     /// Low-speed / calm-wind / reversed-flow per-strip closure (defaults to [`LowSpeedClosure::Refuse`]).
     pub low_speed_closure: LowSpeedClosure,
+    /// How downwash turns the flow at a strip (defaults to [`InducedAngle::Small`]).
+    pub induced_angle: InducedAngle,
     /// Newton strip-circulation residual tolerance (`max_s |R_s| <= newton_tol * (1 + |Gamma_s|)`).
     pub newton_tol: f64,
     /// Maximum exact Newton iterations per `propose` / tangent solve (`1..=128`).
@@ -764,6 +802,7 @@ impl LiftingSurfaceConfig {
             enable_incident_port: false,
             enable_incident_power_port: false,
             low_speed_closure: LowSpeedClosure::Refuse,
+            induced_angle: InducedAngle::Small,
             newton_tol: DEFAULT_NEWTON_TOL,
             max_newton_iters: DEFAULT_MAX_NEWTON_ITERS,
             negative_power_tolerance_w: DEFAULT_NEG_POWER_TOL_W,
@@ -878,6 +917,10 @@ struct LiftingSurfaceWorkspace {
     gamma_try: Vec<f64>,
     w_s: Vec<f64>,
     alpha_eff: Vec<f64>,
+    /// `V * d(alpha_eff)/dw` at the last evaluated circulation: 1 for [`InducedAngle::Small`].
+    turn: Vec<f64>,
+    /// Circulation at the end of the last relaxation round.
+    settled: Vec<f64>,
     samples: Vec<SectionSample>,
     res: Vec<f64>,
     res_try: Vec<f64>,
@@ -925,6 +968,8 @@ impl LiftingSurfaceWorkspace {
             gamma_try: vec![0.0; n_strips],
             w_s: vec![0.0; n_strips],
             alpha_eff: vec![0.0; n_strips],
+            turn: vec![0.0; n_strips],
+            settled: vec![0.0; n_strips],
             samples: vec![ZERO_SAMPLE; n_strips],
             res: vec![0.0; n_strips],
             res_try: vec![0.0; n_strips],
@@ -1037,6 +1082,7 @@ pub struct LiftingSurfaceComponent<S: SectionModel> {
     enable_incident_port: bool,
     enable_incident_power_port: bool,
     low_speed_closure: LowSpeedClosure,
+    induced_angle: InducedAngle,
     incident_input_offset: usize,
     input_mask: u64,
     geometry_digest: [u8; 32],
@@ -1055,7 +1101,7 @@ pub struct LiftingSurfaceComponent<S: SectionModel> {
     ctrl_entries: Vec<(usize, f64)>,
     strips: Vec<StripGeom>,
     panels: Vec<PanelGeom>,
-    /// Collapsed `n_strips x n_strips` normal trailing-sheet downwash operator `W_{sk}`.
+    /// Collapsed `n_strips x n_strips` downwash operator `W_{sk}` ([`PreparedLattice::section_wash`]).
     strip_downwash: Vec<f64>,
     /// Full `n_panels x n_panels` bound-midpoint Biot–Savart matrix (including optional static ground image).
     midpoint_vel: Vec<[f64; 3]>,
@@ -1065,8 +1111,8 @@ pub struct LiftingSurfaceComponent<S: SectionModel> {
     panel_pts: Vec<([f64; 3], [f64; 3], [f64; 3])>,
     /// Cached panel bound midpoints `0.5 * (a + b)` (empty when unused).
     panel_mids: Vec<[f64; 3]>,
-    /// Cached strip front-row bound midpoints (empty when unused).
-    strip_front_mids: Vec<[f64; 3]>,
+    /// Cached three-quarter-chord points of the strips, where the images' wash is taken (empty when unused).
+    strip_aft_points: Vec<[f64; 3]>,
     section: S,
 }
 
@@ -1232,18 +1278,16 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             }
         }
 
-        // Collapse trailing-sheet induced velocity onto strip normal axis `up_dir = -normal`.
-        let trail = lattice.trailing_vel();
+        // Collapse the velocity each section meets onto its normal axis `up_dir = -normal`.
         let mut strip_downwash = vec![0.0_f64; n_strips * n_strips];
         for (s, sg) in strips.iter().enumerate() {
-            let row = &trail[s * n_panels..(s + 1) * n_panels];
             for k in 0..n_strips {
                 let start = offsets[k];
                 let end = offsets[k + 1];
                 let mut acc = 0.0_f64;
                 for slot in start..end {
                     let p_idx = sp[slot];
-                    let wn = dot(row[p_idx], sg.up_dir);
+                    let wn = dot(lattice.section_wash(s, p_idx), sg.up_dir);
                     acc += wn * row_ratios_slot[slot];
                 }
                 strip_downwash[s * n_strips + k] = acc;
@@ -1333,7 +1377,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             input_mask |= 1u64 << port_idx;
         }
 
-        let (panel_pts, panel_mids, strip_front_mids) = if config.world_ground.is_some() {
+        let (panel_pts, panel_mids, strip_aft_points) = if config.world_ground.is_some() {
             let pts: Vec<([f64; 3], [f64; 3], [f64; 3])> =
                 lat_panels.iter().map(|p| (p.a, p.b, p.ctrl)).collect();
             let mids: Vec<[f64; 3]> = lat_panels
@@ -1346,8 +1390,8 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                     ]
                 })
                 .collect();
-            let smids: Vec<[f64; 3]> = (0..n_strips).map(|s| mids[sp[offsets[s]]]).collect();
-            (pts, mids, smids)
+            let aft: Vec<[f64; 3]> = (0..n_strips).map(|s| lattice.strip_aft_point(s)).collect();
+            (pts, mids, aft)
         } else {
             (Vec::new(), Vec::new(), Vec::new())
         };
@@ -1364,6 +1408,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             enable_incident_port,
             enable_incident_power_port: config.enable_incident_power_port,
             low_speed_closure: config.low_speed_closure,
+            induced_angle: config.induced_angle,
             incident_input_offset,
             input_mask,
             geometry_digest,
@@ -1386,7 +1431,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             world_ground: config.world_ground,
             panel_pts,
             panel_mids,
-            strip_front_mids,
+            strip_aft_points,
             section,
         })
     }
@@ -1711,112 +1756,162 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         if has_lifting_strip {
             // Exact damped Newton solve on R_s(Gamma) = Gamma_s + 0.5 * v_eff_s * c_s * cl(alpha_eff_s, Re_s) = 0
             // for lifting strips, coupled with R_s(Gamma) = Gamma_s = 0 for non-lifting strips.
+            let flow = StripFlow {
+                downwash: active_downwash,
+                regime: &ws.strip_regime,
+                u_c: &ws.u_c,
+                u_n: &ws.u_n,
+                v_eff: &ws.v_eff,
+                alpha_inc: &ws.alpha_inc,
+                delta_ctrl: &ws.delta_ctrl,
+                reynolds: &ws.reynolds,
+            };
             let mut res_norm2 = self.eval_residual_and_samples(
-                active_downwash,
-                &ws.strip_regime,
+                &flow,
                 &ws.gamma_s,
-                &ws.alpha_inc,
-                &ws.delta_ctrl,
-                &ws.v_eff,
-                &ws.reynolds,
                 &mut ws.w_s,
                 &mut ws.alpha_eff,
+                &mut ws.turn,
                 &mut ws.samples,
                 &mut ws.res,
             )?;
 
             let mut converged = self.residual_converged(&ws.gamma_s, &ws.res);
-            for _iter in 0..self.max_newton_iters {
+            ws.settled.copy_from_slice(&ws.gamma_s);
+            let mut rounds = 0_usize;
+            while !converged {
+                let mut stuck = "exceeded max_newton_iters without reaching newton_tol";
+                for _iter in 0..self.max_newton_iters {
+                    cx.checkpoint()
+                        .map_err(|_| LiftingSurfaceError::Cancelled)?;
+                    self.circulation_jacobian(active_downwash, &ws.samples, &ws.turn, &mut ws.jac);
+                    for (neg, &r) in ws.neg_res.iter_mut().zip(&ws.res) {
+                        *neg = -r;
+                    }
+                    if ws.lu_strip.factor(&ws.jac).is_err() {
+                        stuck = "singular strip Jacobian";
+                        break;
+                    }
+                    ws.lu_strip
+                        .solve_factored_into(&ws.neg_res, &mut ws.step)
+                        .map_err(|_| {
+                            LiftingSurfaceError::NewtonFailed("strip LU back-substitution failed")
+                        })?;
+
+                    // Backtracking line search enforcing Euclidean residual norm decrease.
+                    let mut alpha_ls = 1.0_f64;
+                    let mut accepted = false;
+                    for _ls in 0..16 {
+                        for s in 0..n_s {
+                            ws.gamma_try[s] = ws.gamma_s[s] + alpha_ls * ws.step[s];
+                        }
+                        if !self.trial_in_domain(&flow, &ws.gamma_try) {
+                            alpha_ls *= 0.5;
+                            continue;
+                        }
+                        if let Ok(try_norm2) = self.eval_residual_and_samples(
+                            &flow,
+                            &ws.gamma_try,
+                            &mut ws.w_s,
+                            &mut ws.alpha_eff,
+                            &mut ws.turn,
+                            &mut ws.samples,
+                            &mut ws.res_try,
+                        ) && (try_norm2 <= (1.0 - 1.0e-4 * alpha_ls) * res_norm2
+                            || self.residual_converged(&ws.gamma_try, &ws.res_try))
+                        {
+                            ws.gamma_s.copy_from_slice(&ws.gamma_try);
+                            ws.res.copy_from_slice(&ws.res_try);
+                            res_norm2 = try_norm2;
+                            accepted = true;
+                            break;
+                        }
+                        alpha_ls *= 0.5;
+                    }
+                    if !accepted {
+                        stuck = "line search failed to decrease residual";
+                        break;
+                    }
+                    converged = self.residual_converged(&ws.gamma_s, &ws.res);
+                    if converged {
+                        break;
+                    }
+                }
                 if converged {
                     break;
                 }
-                cx.checkpoint()
-                    .map_err(|_| LiftingSurfaceError::Cancelled)?;
-                for s in 0..n_s {
-                    let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
-                    let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
-                    let j_row = &mut ws.jac[s * n_s..(s + 1) * n_s];
-                    for k in 0..n_s {
-                        let diag = if s == k { 1.0 } else { 0.0 };
-                        j_row[k] = diag + c_half_dcl * w_row[k];
-                    }
-                    ws.neg_res[s] = -ws.res[s];
+                if rounds == SETTLING_ROUNDS {
+                    return Err(LiftingSurfaceError::NewtonFailed(stuck));
                 }
-                ws.lu_strip
-                    .factor(&ws.jac)
-                    .map_err(|_| LiftingSurfaceError::NewtonFailed("singular strip Jacobian"))?;
-                ws.lu_strip
-                    .solve_factored_into(&ws.neg_res, &mut ws.step)
-                    .map_err(|_| {
-                        LiftingSurfaceError::NewtonFailed("strip LU back-substitution failed")
-                    })?;
+                rounds += 1;
 
-                // Backtracking line search enforcing Euclidean residual norm decrease.
-                let mut alpha_ls = 1.0_f64;
-                let mut accepted = false;
-                for _ls in 0..16 {
+                // Past stall a strip loses lift as its angle grows. The solution followed so far can then
+                // cease to exist, and an iteration that only accepts a falling residual stops at a point
+                // that solves nothing. So let the circulation settle as shed vorticity would let it,
+                // dGamma/dtau = -R(Gamma), from the last accepted state, and try Newton again from there
+                // (pseudo-transient continuation: Kelley and Keyes, SIAM J. Numer. Anal. 35, 1998). The
+                // tolerance is the same. Implicit steps of the inverse row-sum norm of dR/dGamma - 1
+                // follow the relaxation and cannot jump to a solution that it would leave.
+                ws.gamma_s.copy_from_slice(&ws.settled);
+                res_norm2 = self.eval_residual_and_samples(
+                    &flow,
+                    &ws.gamma_s,
+                    &mut ws.w_s,
+                    &mut ws.alpha_eff,
+                    &mut ws.turn,
+                    &mut ws.samples,
+                    &mut ws.res,
+                )?;
+                for _step in 0..SETTLING_STEPS {
+                    cx.checkpoint()
+                        .map_err(|_| LiftingSurfaceError::Cancelled)?;
+                    self.circulation_jacobian(active_downwash, &ws.samples, &ws.turn, &mut ws.jac);
+                    let mut rate = 0.0_f64;
                     for s in 0..n_s {
-                        ws.gamma_try[s] = ws.gamma_s[s] + alpha_ls * ws.step[s];
+                        ws.jac[s * n_s + s] -= 1.0;
+                        let row = &ws.jac[s * n_s..(s + 1) * n_s];
+                        rate = rate.max(row.iter().map(|v| v.abs()).sum());
+                        ws.neg_res[s] = -ws.res[s];
                     }
-                    if !self.trial_in_domain(
-                        active_downwash,
-                        &ws.strip_regime,
-                        &ws.gamma_try,
-                        &ws.alpha_inc,
-                        &ws.delta_ctrl,
-                        &ws.v_eff,
-                        &ws.reynolds,
-                    ) {
-                        alpha_ls *= 0.5;
-                        continue;
+                    for s in 0..n_s {
+                        ws.jac[s * n_s + s] += 1.0 + rate;
                     }
-                    if let Ok(try_norm2) = self.eval_residual_and_samples(
-                        active_downwash,
-                        &ws.strip_regime,
-                        &ws.gamma_try,
-                        &ws.alpha_inc,
-                        &ws.delta_ctrl,
-                        &ws.v_eff,
-                        &ws.reynolds,
+                    if ws.lu_strip.factor(&ws.jac).is_err()
+                        || ws
+                            .lu_strip
+                            .solve_factored_into(&ws.neg_res, &mut ws.step)
+                            .is_err()
+                    {
+                        return Err(LiftingSurfaceError::NewtonFailed(stuck));
+                    }
+                    for s in 0..n_s {
+                        ws.gamma_try[s] = ws.gamma_s[s] + ws.step[s];
+                    }
+                    if !self.trial_in_domain(&flow, &ws.gamma_try) {
+                        return Err(LiftingSurfaceError::NewtonFailed(stuck));
+                    }
+                    ws.gamma_s.copy_from_slice(&ws.gamma_try);
+                    res_norm2 = self.eval_residual_and_samples(
+                        &flow,
+                        &ws.gamma_s,
                         &mut ws.w_s,
                         &mut ws.alpha_eff,
+                        &mut ws.turn,
                         &mut ws.samples,
-                        &mut ws.res_try,
-                    ) && (try_norm2 <= (1.0 - 1.0e-4 * alpha_ls) * res_norm2
-                        || self.residual_converged(&ws.gamma_try, &ws.res_try))
-                    {
-                        ws.gamma_s.copy_from_slice(&ws.gamma_try);
-                        ws.res.copy_from_slice(&ws.res_try);
-                        res_norm2 = try_norm2;
-                        accepted = true;
-                        break;
-                    }
-                    alpha_ls *= 0.5;
+                        &mut ws.res,
+                    )?;
                 }
-                if !accepted {
-                    return Err(LiftingSurfaceError::NewtonFailed(
-                        "line search failed to decrease residual",
-                    ));
-                }
+                ws.settled.copy_from_slice(&ws.gamma_s);
                 converged = self.residual_converged(&ws.gamma_s, &ws.res);
-            }
-            if !converged {
-                return Err(LiftingSurfaceError::NewtonFailed(
-                    "exceeded max_newton_iters without reaching newton_tol",
-                ));
             }
 
             // Refresh w_s, alpha_eff, samples at the accepted root.
             let _ = self.eval_residual_and_samples(
-                active_downwash,
-                &ws.strip_regime,
+                &flow,
                 &ws.gamma_s,
-                &ws.alpha_inc,
-                &ws.delta_ctrl,
-                &ws.v_eff,
-                &ws.reynolds,
                 &mut ws.w_s,
                 &mut ws.alpha_eff,
+                &mut ws.turn,
                 &mut ws.samples,
                 &mut ws.res,
             )?;
@@ -1887,6 +1982,15 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                             * sg.chord_m
                             * samp.cm;
                         tau_body = add(tau_body, scale(sg.span_dir, m_mag));
+                        let f_spin = self.spin_force(
+                            sg,
+                            ws.u_c[s],
+                            ws.u_n[s],
+                            samp.cm * dot(omega_b, sg.span_dir),
+                        );
+                        f_body = add(f_body, f_spin);
+                        tau_body = add(tau_body, cross(sg.arm_m, f_spin));
+                        ws.f_strip[s] = add(ws.f_strip[s], f_spin);
                     }
                 }
             }
@@ -1979,7 +2083,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         let n_p = self.panels.len();
         dyn_downwash.copy_from_slice(&self.strip_downwash);
         for s in 0..n_s {
-            let mid_s = self.strip_front_mids[s];
+            let mid_s = self.strip_aft_points[s];
             let up = self.strips[s].up_dir;
             let row = &mut dyn_downwash[s * n_s..(s + 1) * n_s];
             for (j, pg) in self.panels.iter().enumerate() {
@@ -2000,27 +2104,69 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn eval_residual_and_samples(
+    /// The angle at which strip `s` meets the flow under downwash `w`, and `V * d(angle)/dw`.
+    fn effective_angle(&self, flow: &StripFlow<'_>, s: usize, w: f64) -> (f64, f64) {
+        let twist = self.strips[s].twist_rad;
+        match self.induced_angle {
+            InducedAngle::Small => (
+                flow.alpha_inc[s] + twist + flow.delta_ctrl[s] + w / flow.v_eff[s],
+                1.0,
+            ),
+            InducedAngle::Exact => {
+                let (u_c, u_n) = (flow.u_c[s], flow.u_n[s] + w);
+                (
+                    det::atan2(u_n, u_c) + twist + flow.delta_ctrl[s],
+                    flow.v_eff[s] * u_c / (u_c * u_c + u_n * u_n),
+                )
+            }
+        }
+    }
+
+    /// `dR_s/dGamma_k`, row by row.
+    fn circulation_jacobian(
         &self,
         downwash: &[f64],
-        strip_regime: &[StripRegime],
+        samples: &[SectionSample],
+        turn: &[f64],
+        jac: &mut [f64],
+    ) {
+        let n_s = self.strips.len();
+        for s in 0..n_s {
+            let c_half_dcl = 0.5 * self.strips[s].chord_m * samples[s].dcl_dalpha * turn[s];
+            let w_row = &downwash[s * n_s..(s + 1) * n_s];
+            for (k, j) in jac[s * n_s..(s + 1) * n_s].iter_mut().enumerate() {
+                *j = (if s == k { 1.0 } else { 0.0 }) + c_half_dcl * w_row[k];
+            }
+        }
+    }
+
+    /// The force that goes with a section's pitching moment `M` when the section turns at `spin` about its
+    /// span. The moment is the first moment of the bound vorticity along the chord; the rotation carries each
+    /// part of that vorticity at its own velocity, and the Kutta-Joukowski force on it sums to a force along
+    /// the strip's motion with `F . v = -M * spin`. Without it a cambered section that pitches nose down
+    /// gains energy from still air. `cm_spin` is `cm * spin`.
+    fn spin_force(&self, sg: &StripGeom, u_c: f64, u_n: f64, cm_spin: f64) -> [f64; 3] {
+        let k = -0.5 * self.rho_kg_m3 * sg.area_m2 * sg.chord_m * cm_spin;
+        add(scale(sg.chord_dir, k * u_c), scale(sg.up_dir, k * u_n))
+    }
+
+    fn eval_residual_and_samples(
+        &self,
+        flow: &StripFlow<'_>,
         gamma_s: &[f64],
-        alpha_inc: &[f64],
-        delta_ctrl: &[f64],
-        v_eff: &[f64],
-        reynolds: &[f64],
         w_s: &mut [f64],
         alpha_eff: &mut [f64],
+        turn: &mut [f64],
         samples: &mut [SectionSample],
         res: &mut [f64],
     ) -> Result<f64, LiftingSurfaceError> {
         let n_s = self.strips.len();
         let mut norm2 = 0.0_f64;
         for s in 0..n_s {
-            if strip_regime[s] != StripRegime::Lifting {
+            if flow.regime[s] != StripRegime::Lifting {
                 w_s[s] = 0.0;
                 alpha_eff[s] = 0.0;
+                turn[s] = 0.0;
                 samples[s] = ZERO_SAMPLE;
                 let r = gamma_s[s];
                 if !r.is_finite() {
@@ -2030,22 +2176,23 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                 norm2 += r * r;
                 continue;
             }
-            let row = &downwash[s * n_s..(s + 1) * n_s];
+            let row = &flow.downwash[s * n_s..(s + 1) * n_s];
             let mut w = 0.0_f64;
             for k in 0..n_s {
                 w += row[k] * gamma_s[k];
             }
-            let ae = alpha_inc[s] + self.strips[s].twist_rad + delta_ctrl[s] + w / v_eff[s];
-            let samp = self.section.eval(s, ae, reynolds[s])?;
+            let (ae, turn_s) = self.effective_angle(flow, s, w);
+            let samp = self.section.eval(s, ae, flow.reynolds[s])?;
             if !samp.is_valid() {
                 return Err(LiftingSurfaceError::NonFinite);
             }
-            let r = gamma_s[s] + 0.5 * v_eff[s] * self.strips[s].chord_m * samp.cl;
+            let r = gamma_s[s] + 0.5 * flow.v_eff[s] * self.strips[s].chord_m * samp.cl;
             if !r.is_finite() {
                 return Err(LiftingSurfaceError::NonFinite);
             }
             w_s[s] = w;
             alpha_eff[s] = ae;
+            turn[s] = turn_s;
             samples[s] = samp;
             res[s] = r;
             norm2 += r * r;
@@ -2056,32 +2203,22 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         Ok(norm2)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn trial_in_domain(
-        &self,
-        downwash: &[f64],
-        strip_regime: &[StripRegime],
-        gamma_s: &[f64],
-        alpha_inc: &[f64],
-        delta_ctrl: &[f64],
-        v_eff: &[f64],
-        reynolds: &[f64],
-    ) -> bool {
+    fn trial_in_domain(&self, flow: &StripFlow<'_>, gamma_s: &[f64]) -> bool {
         let n_s = self.strips.len();
         for s in 0..n_s {
             if !gamma_s[s].is_finite() {
                 return false;
             }
-            if strip_regime[s] != StripRegime::Lifting {
+            if flow.regime[s] != StripRegime::Lifting {
                 continue;
             }
-            let row = &downwash[s * n_s..(s + 1) * n_s];
+            let row = &flow.downwash[s * n_s..(s + 1) * n_s];
             let mut w = 0.0_f64;
             for k in 0..n_s {
                 w += row[k] * gamma_s[k];
             }
-            let ae = alpha_inc[s] + self.strips[s].twist_rad + delta_ctrl[s] + w / v_eff[s];
-            if !self.section.in_domain(s, ae, reynolds[s]) {
+            let (ae, _) = self.effective_angle(flow, s, w);
+            if !self.section.in_domain(s, ae, flow.reynolds[s]) {
                 return false;
             }
         }
@@ -2093,6 +2230,19 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             .zip(gamma_s)
             .all(|(&r, &g)| r.abs() <= self.newton_tol * (1.0 + g.abs()))
     }
+}
+
+/// What the circulation solve holds fixed: the wake's downwash operator, and at each strip its regime and
+/// the flow it meets without downwash.
+struct StripFlow<'a> {
+    downwash: &'a [f64],
+    regime: &'a [StripRegime],
+    u_c: &'a [f64],
+    u_n: &'a [f64],
+    v_eff: &'a [f64],
+    alpha_inc: &'a [f64],
+    delta_ctrl: &'a [f64],
+    reynolds: &'a [f64],
 }
 
 #[derive(Clone, Copy)]
@@ -2186,6 +2336,9 @@ impl<S: SectionModel> Component for LiftingSurfaceComponent<S> {
         }
         if self.low_speed_closure == LowSpeedClosure::SeparatedFlatPlate {
             words.push(LOW_SPEED_SEPARATED_TAG);
+        }
+        if self.induced_angle == InducedAngle::Exact {
+            words.push(EXACT_INDUCED_ANGLE_TAG);
         }
         self.section.append_identity_words(words);
     }
@@ -2654,14 +2807,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             } else {
                 wg_ws.map_or(self.strip_downwash.as_slice(), |g| g.downwash.as_slice())
             };
-            for s in 0..n_s {
-                let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
-                let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
-                let j_row = &mut ws.jac[s * n_s..(s + 1) * n_s];
-                for k in 0..n_s {
-                    j_row[k] = (if s == k { 1.0 } else { 0.0 }) + c_half_dcl * w_row[k];
-                }
-            }
+            self.circulation_jacobian(active_downwash, &ws.samples, &ws.turn, &mut ws.jac);
             ws.lu_strip
                 .factor(&ws.jac)
                 .map_err(|_| LiftingSurfaceError::NewtonFailed("singular IFT Jacobian in jvp"))?;
@@ -2760,7 +2906,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                 ddc += gain * d_inputs[self.control_input_offset + c_idx];
             }
             let dw_g = if has_ground_diff {
-                let mid_s = self.strip_front_mids[s];
+                let mid_s = self.strip_aft_points[s];
                 let mut total = 0.0_f64;
                 for (gp, gm, weight) in ground_axes.iter().flatten() {
                     let mut acc = 0.0_f64;
@@ -2776,7 +2922,13 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
             } else {
                 0.0
             };
-            let da_fixed = da_inc + ddc + (dw_g * ve - ws.w_s[s] * dve) / ve2;
+            let da_fixed = match self.induced_angle {
+                InducedAngle::Small => da_inc + ddc + (dw_g * ve - ws.w_s[s] * dve) / ve2,
+                InducedAngle::Exact => {
+                    let (u_c, u_n) = (ws.u_c[s], ws.u_n[s] + ws.w_s[s]);
+                    ddc + (u_c * (du_n + dw_g) - u_n * du_c) / (u_c * u_c + u_n * u_n)
+                }
+            };
             let dre_s = self.rho_kg_m3 * sg.chord_m * inv_mu * dve;
             let samp = ws.samples[s];
             let dr_fixed = 0.5
@@ -2869,7 +3021,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                     for k in 0..n_s {
                         dw += w_row[k] * dgamma_s[k];
                     }
-                    let da_eff = da_eff_fixed[s] + dw / ws.v_eff[s];
+                    let da_eff = da_eff_fixed[s] + ws.turn[s] * dw / ws.v_eff[s];
                     let samp = ws.samples[s];
                     let dcd = samp.dcd_dalpha * da_eff + samp.dcd_dre * dre[s];
                     let c_area = -0.5 * self.rho_kg_m3 * sg.area_m2;
@@ -2893,6 +3045,20 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                             * sg.chord_m
                             * (2.0 * ve * dv_eff[s] * samp.cm + ve * ve * dcm);
                         dtau_body = add(dtau_body, scale(sg.span_dir, dm));
+                        let spin = dot(summary.omega_b, sg.span_dir);
+                        let dspin = dot(domega_b, sg.span_dir);
+                        let df_spin = add(
+                            self.spin_force(sg, ws.u_c[s], ws.u_n[s], dcm * spin + samp.cm * dspin),
+                            self.spin_force(
+                                sg,
+                                dot(dv_loc_s[s], sg.chord_dir),
+                                dot(dv_loc_s[s], sg.up_dir),
+                                samp.cm * spin,
+                            ),
+                        );
+                        df_body = add(df_body, df_spin);
+                        dtau_body = add(dtau_body, cross(sg.arm_m, df_spin));
+                        df_strip[s] = add(df_strip[s], df_spin);
                     }
                 }
             }
@@ -3275,13 +3441,26 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                     let bar_m_mag = dot(bar_tau_body, sg.span_dir);
                     let m_scale = 0.5 * self.rho_kg_m3 * sg.area_m2 * sg.chord_m;
                     let ve = ws.v_eff[s];
-                    let bar_cm = bar_m_mag * m_scale * ve * ve;
+                    // The spin force is linear in the strip's velocity, in cm and in the rate of turn.
+                    let spin = dot(summary.omega_b, sg.span_dir);
+                    let along = dot(bar_f_prof, self.spin_force(sg, ws.u_c[s], ws.u_n[s], 1.0));
+                    let bar_cm = bar_m_mag * m_scale * ve * ve + along * spin;
                     bar_v_eff[s] += bar_m_mag * m_scale * 2.0 * ve * samp.cm;
+                    bar_omega_b = add(bar_omega_b, scale(sg.span_dir, along * samp.cm));
+                    bar_v_loc_s[s] = add(
+                        bar_v_loc_s[s],
+                        self.spin_force(
+                            sg,
+                            dot(bar_f_prof, sg.chord_dir),
+                            dot(bar_f_prof, sg.up_dir),
+                            samp.cm * spin,
+                        ),
+                    );
 
                     let bar_ae = bar_cd * samp.dcd_dalpha + bar_cm * samp.dcm_dalpha;
                     bar_re[s] += bar_cd * samp.dcd_dre + bar_cm * samp.dcm_dre;
                     bar_a_eff_fixed[s] += bar_ae;
-                    let bar_w = bar_ae / ve;
+                    let bar_w = bar_ae * ws.turn[s] / ve;
                     let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
                     for k in 0..n_s {
                         bar_gamma_s[k] += bar_w * w_row[k];
@@ -3329,7 +3508,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
         // 3^T: adjoint IFT solve J^T * lambda = bar_gamma_s.
         let jac_t = &mut scratch.jac_t[..n_s * n_s];
         for s in 0..n_s {
-            let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha;
+            let c_half_dcl = 0.5 * self.strips[s].chord_m * ws.samples[s].dcl_dalpha * ws.turn[s];
             let w_row = &active_downwash[s * n_s..(s + 1) * n_s];
             for k in 0..n_s {
                 jac_t[k * n_s + s] = (if s == k { 1.0 } else { 0.0 }) + c_half_dcl * w_row[k];
@@ -3355,21 +3534,30 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                 let half_c = 0.5 * sg.chord_m;
                 let b_ae = bar_a_eff_fixed[s] + bar_r_fixed * half_c * ve * samp.dcl_dalpha;
                 if !bar_dw_s.is_empty() {
-                    bar_dw_s[s] = b_ae / ve;
+                    bar_dw_s[s] = b_ae * ws.turn[s] / ve;
                 }
                 let b_re = bar_re[s] + bar_r_fixed * half_c * ve * samp.dcl_dre;
+                // d(alpha_eff) = a_v * d(v_eff) + a_c * d(u_c) + a_n * d(u_n) at fixed downwash.
+                let (a_v, a_c, a_n) = match self.induced_angle {
+                    InducedAngle::Small => (-ws.w_s[s] / ve2, -ws.u_n[s] / ve2, ws.u_c[s] / ve2),
+                    InducedAngle::Exact => {
+                        let (u_c, u_n) = (ws.u_c[s], ws.u_n[s] + ws.w_s[s]);
+                        let v2 = u_c * u_c + u_n * u_n;
+                        (0.0, -u_n / v2, u_c / v2)
+                    }
+                };
                 let b_ve = bar_v_eff[s]
                     + bar_r_fixed * half_c * samp.cl
                     + b_re * (self.rho_kg_m3 * sg.chord_m * inv_mu)
-                    + b_ae * (-ws.w_s[s] / ve2);
+                    + b_ae * a_v;
 
                 for &(c_idx, gain) in
                     &self.ctrl_entries[self.ctrl_offsets[s]..self.ctrl_offsets[s + 1]]
                 {
                     bar_inputs[self.control_input_offset + c_idx] += b_ae * gain;
                 }
-                let b_uc = b_ve * (ws.u_c[s] / ve) + b_ae * (-ws.u_n[s] / ve2);
-                let b_un = b_ve * (ws.u_n[s] / ve) + b_ae * (ws.u_c[s] / ve2);
+                let b_uc = b_ve * (ws.u_c[s] / ve) + b_ae * a_c;
+                let b_un = b_ve * (ws.u_n[s] / ve) + b_ae * a_n;
                 add(
                     bar_v_loc_s[s],
                     add(scale(sg.chord_dir, b_uc), scale(sg.up_dir, b_un)),
@@ -3436,7 +3624,7 @@ impl<S: SectionModel> LiftingSurfaceComponent<S> {
                     if bw == 0.0 {
                         continue;
                     }
-                    let mid_s = self.strip_front_mids[s];
+                    let mid_s = self.strip_aft_points[s];
                     let up = self.strips[s].up_dir;
                     let mut dw = 0.0_f64;
                     for j in 0..n_p {

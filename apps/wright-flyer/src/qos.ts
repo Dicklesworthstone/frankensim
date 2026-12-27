@@ -114,7 +114,7 @@ export class QosGovernor {
   private criticalStreak = 0;
   private refused = false;
 
-  constructor(spec: QosSpec = QOS_V1) {
+  constructor(spec: QosSpec = QOS_V1, initialState: QosState = "normal") {
     if (
       !(spec.exitConstrainedMs < spec.enterConstrainedMs) ||
       !(spec.exitCriticalMs < spec.enterCriticalMs) ||
@@ -124,6 +124,7 @@ export class QosGovernor {
       throw new RangeError("QoS spec: exit thresholds must sit below enter thresholds");
     }
     this.spec = spec;
+    this.state = initialState;
   }
 
   current(): QosState {

@@ -585,7 +585,7 @@ warm-step heap allocations on the success path):
   receives `-Omega`, returns `-Q` so power entering the rotor is `+Q*Omega`),
   `mount` (`MechanicalForceVelocity`, `FlowIn`, width 1: receives `-v_axial`,
   returns `+T`), `wind` (`MechanicalForceVelocity`, `FlowIn`, width 1: receives
-  `+v_wind`, returns `-T`, with `V_rel = v_axial + v_wind >= 0`), `heat`
+  `+v_wind`, returns `-T`, with `V_rel = v_axial + v_wind >= 0` unless `AxialFlow::Any`, below), `heat`
   (`Heat`, `EffortIn`, width 1: receives `T_amb > 0`, returns `-P_diss`), and
   `loads` (`SignalOut`, width 3: `[T, Q, v_i]`). `output_input_mask` returns
   `0b0111` for every output port (`heat` temperature enters entropy accounting
@@ -615,6 +615,22 @@ warm-step heap allocations on the success path):
   stationary blades in still ambient air. Reversed blade spin (`Omega < 0`),
   reversed incident relative flow (`V_rel < 0`), excessive braking induction
   (`a > 0.4`), and non-positive ambient temperature return typed refusals.
+- **Wind from behind (`AxialFlow::Any`, `3gc12.29.49`).** The refusals of `V_rel < 0`, `Omega < 0` and
+  `a > 0.4` belong to the default `AxialFlow::Normal`. `UniformAxialInflow::over(AxialFlow::Any)`, and
+  `RotorComponent::over` in dynamic-inflow mode, admit every finite axial flow and either spin. With
+  `a = -v_i / V`, momentum theory `T = 2 rho A v_i |V + v_i|` holds below `a = 0.348` and above `a = 1.333`;
+  between them `v_i` is the mean curve through measured rotors in axial descent, Johnson's baseline cubic
+  between `V/v_h = -1.5` and `-2.1` (NASA/TP-2005-213477, tables 3 and 4). The flux is continuous and rises
+  with `v_i`, so a thrust has one steady induction, and in the normal range it is the default law bit for bit.
+  `step_held`, the quasi-steady mode and the first-harmonic models keep the normal slipstream.
+  No claim: the flow in that range is unsteady and only its mean is given; the report's vortex-ring increment
+  (its falling branch), edgewise flow and the disk's effect on air it blows forward are left out.
+- **Blades that end (`finite_blades`, `3gc12.29.54`).** `UniformAxialInflow::finite_blades` and
+  `RotorComponent::finite_blades` give each station the Prandtl factor `F` of the annular solver, for tip and root:
+  the blade meets `v_i / F`, the disk's momentum keeps the mean `v_i`. Without it (the default, unchanged bit for
+  bit) the blade counts as one of infinitely many. Checked on the 1911 Wright propeller of NTRS 20020080869 by
+  `fs-flyer-wasm`'s `comparison`: efficiency within 2.5 % from advance ratio 0.6 to 1.1.
+  No claim: the power that propeller takes is 3 to 20 % above the measured one, most at the lowest advance ratio.
 - **Public stationary-flow evaluation:** `UniformAxialInflow::evaluate` admits
   `Omega == 0` through the identical section-force owner and retains the
   signed wake momentum, storage, shaft-work, and heat balance. No spin floor

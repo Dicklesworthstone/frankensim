@@ -269,6 +269,8 @@ export interface GroundDrive {
  */
 export class GroundMan {
   readonly holder = new THREE.Group();
+  /** Resolves once his detailed body stands in for the simple one, or could not be loaded. */
+  readonly ready: Promise<void>;
   private readonly st: Staff;
   private readonly p = newPose();
   private readonly body: StrideBody;
@@ -280,6 +282,7 @@ export class GroundMan {
 
   constructor(g: Gentleman, seed: number) {
     this.st = man(g, seed);
+    this.ready = this.st.ready;
     this.st.place(0, 0, 0);
     this.holder.add(this.st.group);
     dress(this.st, g);
@@ -413,6 +416,8 @@ const TRUNK_RISE_RAD = 0.42;
  */
 export class PronePilot {
   readonly group = new THREE.Group();
+  /** Resolves once his detailed body stands in for the simple one, or could not be loaded. */
+  readonly ready: Promise<void>;
   private readonly st: Staff;
   private readonly p = newPose();
   /**
@@ -428,6 +433,7 @@ export class PronePilot {
 
   constructor(g: Gentleman) {
     this.st = man(g, 7);
+    this.ready = this.st.ready;
     const tilt = Math.PI / 2 - TRUNK_RISE_RAD;
     this.cos = Math.cos(tilt);
     this.sin = Math.sin(tilt);
@@ -534,6 +540,8 @@ export class PronePilot {
 /** A man standing at ease, his hands where he holds something in front of him. The scene places his `holder`. */
 export class Stander {
   readonly holder = new THREE.Group();
+  /** Resolves once his detailed body stands in for the simple one, or could not be loaded. */
+  readonly ready: Promise<void>;
   private readonly st: Staff;
   private readonly p = newPose();
   private readonly idleS: number;
@@ -548,6 +556,7 @@ export class Stander {
     this.holds = holds;
     this.looksAt = looksAt;
     this.st = man(g, seed);
+    this.ready = this.st.ready;
     this.st.place(0, 0, 0);
     this.holder.add(this.st.group);
     dress(this.st, g);

@@ -1,0 +1,371 @@
+{
+  "engine": "8054f179",
+  "days": 32,
+  "limitS": 120,
+  "flights": {
+    "registered": [
+      {
+        "id": 1,
+        "recordedDistanceM": 36.6,
+        "recordedDurationS": 12,
+        "windMps": [
+          9,
+          12.07
+        ],
+        "days": 32,
+        "distanceM": [
+          0.7,
+          4.8,
+          24.1
+        ],
+        "durationS": [
+          3.3,
+          7.9,
+          23.3
+        ],
+        "longestS": 41.4,
+        "shorter": 0.938,
+        "sooner": 0.75,
+        "ends": {
+          "touched the sand": 32,
+          "never left the sand": 0,
+          "still flying": 0,
+          "engine refused": 0
+        },
+        "score": 0.612,
+        "standardError": 0.064
+      },
+      {
+        "id": 2,
+        "recordedDistanceM": 53.3,
+        "recordedDurationS": 12,
+        "windMps": [
+          8.47,
+          11.36
+        ],
+        "days": 32,
+        "distanceM": [
+          0.7,
+          4.8,
+          28.5
+        ],
+        "durationS": [
+          3.8,
+          6.3,
+          24.3
+        ],
+        "longestS": 29.7,
+        "shorter": 0.969,
+        "sooner": 0.75,
+        "ends": {
+          "touched the sand": 32,
+          "never left the sand": 0,
+          "still flying": 0,
+          "engine refused": 0
+        },
+        "score": 0.662,
+        "standardError": 0.072
+      },
+      {
+        "id": 3,
+        "recordedDistanceM": 61,
+        "recordedDurationS": 15,
+        "windMps": [
+          8.24,
+          11.05
+        ],
+        "days": 32,
+        "distanceM": [
+          0.6,
+          9.6,
+          41.4
+        ],
+        "durationS": [
+          0.6,
+          7.6,
+          24.5
+        ],
+        "longestS": 33.5,
+        "shorter": 1,
+        "sooner": 0.719,
+        "ends": {
+          "touched the sand": 32,
+          "never left the sand": 0,
+          "still flying": 0,
+          "engine refused": 0
+        },
+        "score": 0.613,
+        "standardError": 0.072
+      },
+      {
+        "id": 4,
+        "recordedDistanceM": 259.7,
+        "recordedDurationS": 59,
+        "windMps": [
+          8,
+          10.73
+        ],
+        "days": 32,
+        "distanceM": [
+          0,
+          11.5,
+          46.1
+        ],
+        "durationS": [
+          0,
+          7.3,
+          29.3
+        ],
+        "longestS": 37.7,
+        "shorter": 1,
+        "sooner": 1,
+        "ends": {
+          "touched the sand": 32,
+          "never left the sand": 0,
+          "still flying": 0,
+          "engine refused": 0
+        },
+        "score": 1.121,
+        "standardError": 0.051
+      }
+    ],
+    "practised": [
+      {
+        "id": 1,
+        "recordedDistanceM": 36.6,
+        "recordedDurationS": 12,
+        "windMps": [
+          9,
+          12.07
+        ],
+        "days": 32,
+        "distanceM": [
+          0.9,
+          5.4,
+          17.8
+        ],
+        "durationS": [
+          3.7,
+          9.9,
+          24.5
+        ],
+        "longestS": 119.4,
+        "shorter": 0.938,
+        "sooner": 0.75,
+        "ends": {
+          "touched the sand": 31,
+          "never left the sand": 0,
+          "still flying": 1,
+          "engine refused": 0
+        },
+        "score": 0.597,
+        "standardError": 0.044
+      },
+      {
+        "id": 2,
+        "recordedDistanceM": 53.3,
+        "recordedDurationS": 12,
+        "windMps": [
+          8.47,
+          11.36
+        ],
+        "days": 32,
+        "distanceM": [
+          0.8,
+          5.1,
+          39
+        ],
+        "durationS": [
+          3.7,
+          6.3,
+          28.4
+        ],
+        "longestS": 101,
+        "shorter": 0.906,
+        "sooner": 0.75,
+        "ends": {
+          "touched the sand": 32,
+          "never left the sand": 0,
+          "still flying": 0,
+          "engine refused": 0
+        },
+        "score": 0.676,
+        "standardError": 0.064
+      },
+      {
+        "id": 3,
+        "recordedDistanceM": 61,
+        "recordedDurationS": 15,
+        "windMps": [
+          8.24,
+          11.05
+        ],
+        "days": 32,
+        "distanceM": [
+          0.6,
+          10.6,
+          57
+        ],
+        "durationS": [
+          0.2,
+          8.1,
+          33.5
+        ],
+        "longestS": 117.9,
+        "shorter": 0.906,
+        "sooner": 0.719,
+        "ends": {
+          "touched the sand": 31,
+          "never left the sand": 0,
+          "still flying": 1,
+          "engine refused": 0
+        },
+        "score": 0.6,
+        "standardError": 0.062
+      },
+      {
+        "id": 4,
+        "recordedDistanceM": 259.7,
+        "recordedDurationS": 59,
+        "windMps": [
+          8,
+          10.73
+        ],
+        "days": 32,
+        "distanceM": [
+          0.1,
+          12.5,
+          205.9
+        ],
+        "durationS": [
+          0.3,
+          9.5,
+          85.8
+        ],
+        "longestS": 112.6,
+        "shorter": 0.906,
+        "sooner": 0.875,
+        "ends": {
+          "touched the sand": 29,
+          "never left the sand": 0,
+          "still flying": 3,
+          "engine refused": 0
+        },
+        "score": 0.911,
+        "standardError": 0.114
+      }
+    ]
+  },
+  "byPitch": [
+    {
+      "aimDeg": [
+        -2,
+        -0.67
+      ],
+      "days": 45,
+      "stillFlying": 0
+    },
+    {
+      "aimDeg": [
+        -0.67,
+        0.67
+      ],
+      "days": 43,
+      "stillFlying": 4
+    },
+    {
+      "aimDeg": [
+        0.67,
+        2
+      ],
+      "days": 40,
+      "stillFlying": 1
+    }
+  ],
+  "pilots": {
+    "registered": [
+      {
+        "kTheta": 1.6,
+        "kQ": 1.2,
+        "reactionS": 0.1
+      },
+      {
+        "kTheta": 2.4,
+        "kQ": 1.8,
+        "reactionS": 0.1
+      },
+      {
+        "kTheta": 1,
+        "kQ": 0.8,
+        "reactionS": 0.15
+      }
+    ],
+    "practised": [
+      {
+        "kTheta": 1.6,
+        "kQ": 0.8,
+        "reactionS": 0.1
+      },
+      {
+        "kTheta": 1.6,
+        "kQ": 0.8,
+        "reactionS": 0.1
+      },
+      {
+        "kTheta": 1.6,
+        "kQ": 0.8,
+        "reactionS": 0.15
+      }
+    ]
+  },
+  "ranges": {
+    "windOffTrackDeg": {
+      "range": [
+        -5,
+        5
+      ],
+      "basis": "estimate"
+    },
+    "gustShare": {
+      "range": [
+        0.1,
+        0.16
+      ],
+      "basis": "neutral wind 3 m over flat sand of 0.2 to 5 mm roughness, 1 / ln(z / z0) (Davenport-Wieringa classes)"
+    },
+    "gustLengthM": {
+      "range": [
+        20,
+        60
+      ],
+      "basis": "estimate for the lowest metres over open ground"
+    },
+    "power": {
+      "range": [
+        0.79,
+        1
+      ],
+      "basis": "12 hp warm (Orville Wright, 1913) and propellers at 330 to 357 rpm (data/wright-flyer/flyer-reference.json)"
+    },
+    "pilot": {
+      "range": [
+        0,
+        3
+      ],
+      "basis": "fs-mbd pilot_family_v1, members 0 to 2, registered before any comparison with a flight"
+    },
+    "aimDeg": {
+      "range": [
+        -2,
+        2
+      ],
+      "basis": "estimate"
+    }
+  },
+  "fixed": [
+    "Air density: the record (33 to 37 F, 30.1 inHg) moves it by 0.6 %, less than a tenth of a metre a second of wind.",
+    "Mass and balance: the 750 lb and the centre of gravity of the engine's card.",
+    "The gust is the same over the whole aircraft.",
+    "The pilot holds the nose and the wings and does not watch his height."
+  ]
+}

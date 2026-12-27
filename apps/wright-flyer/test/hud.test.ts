@@ -3,13 +3,14 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DESIGN_1903 } from "../src/design.ts";
+import { outlineOf } from "../src/flightView.ts";
 import { NOT_MODELLED_NOTE, ORIGIN_ROWS } from "../src/menu.ts";
 import {
   ABOUT_HTML,
-  CANARD_OFFSET_FULL_RAD,
   ESTIMATED_NOTE,
   NEUTRAL_CONTROLS,
-  WARP_FULL_RAD,
+  assistText,
   describeRun,
   engineInput,
   outcomeLabel,
@@ -18,8 +19,8 @@ import {
   stepControls,
   valueTexts,
 } from "../src/hud.ts";
-import { accumulate, emptyFacts, outOfSite, parseCard, type CardInfo } from "../src/kernel/engineClient.ts";
-import { K, SNAPSHOT_F64S, decodeSnapshot, launchFromParams, type FlightSnapshot } from "../src/kernel/protocol.ts";
+import { accumulate, blownBack, emptyFacts, outOfSite, parseCard, struckPart, type CardInfo } from "../src/kernel/engineClient.ts";
+import { CANARD_OFFSET_FULL_RAD, K, SNAPSHOT_F64S, controlAngles, decodeSnapshot, launchFromParams, type FlightSnapshot } from "../src/kernel/protocol.ts";
 
 const NO_KEYS = { canardUp: false, canardDown: false, warpLeft: false, warpRight: false, recenter: false };
 const DT = 1 / 60;
@@ -42,11 +43,12 @@ const CARD: CardInfo = {
   izzKgM2: 1040,
   rhoKgM3: 1.294,
   railLengthM: 18.288,
-  railCgHeightM: 2.4,
+  railCgHeightM: 1.24,
   canardStopRad: Math.PI / 6,
   catapult: false,
   groundEffect: true,
   stallStartRad: 0.3,
+  assist: null,
 };
 
 test("a touched pad owns its axis and clamps to its travel", () => {
@@ -104,10 +106,11 @@ test("a deflected gamepad stick gives both axes", () => {
 });
 
 test("the controls reach the engine as a canard offset about trim and a warp angle", () => {
-  const full = engineInput({ canard: 1, warp: -1, canardSpringing: false, warpSpringing: false });
+  const input = engineInput({ canard: 1, warp: -1, canardSpringing: false, warpSpringing: false });
+  const full = controlAngles(input, DESIGN_1903.warpStopRad);
   assert.equal(full.canardOffsetRad, CANARD_OFFSET_FULL_RAD);
-  assert.equal(full.warpRad, -WARP_FULL_RAD);
-  assert.equal(WARP_FULL_RAD, 0.148, "the dossier's 8.5 deg warp limit, the engine's own clamp");
+  assert.equal(full.warpRad, -0.148, "the dossier's 8.5 deg warp limit, the engine's own clamp");
+  assert.equal(controlAngles(input, 0.2).warpRad, -0.2, "the cradle's full travel reaches a farther stop too");
 });
 
 test("the readouts are the engine's numbers in miles per hour and feet", () => {
@@ -126,6 +129,8 @@ test("outcome and rate are named, and a rate behind real time says so", () => {
   assert.equal(rateLabel(1), "");
   assert.match(rateLabel(0.96), /Running at 0\.96× real time on this device/);
   assert.match(rateLabel(0.62), /Running at 0\.62× real time/);
+  assert.equal(rateLabel(0.4, true), "Running at 0.40× real time: the engine needs shorter steps here");
+  assert.equal(rateLabel(1, true), "");
 });
 
 test("run facts are read off the snapshots: rail exit, flight, touchdown, rest", () => {
@@ -144,7 +149,7 @@ test("run facts are read off the snapshots: rail exit, flight, touchdown, rest",
   assert.equal(f.sustainedFlight, true, "lift carried the weight while airborne");
   // The engine cuts its step at the first touch: the last airborne frame still carries the arrival's sink rate.
   f = accumulate(f, snapshot({ [K.timeS]: 3.1, [K.onRail]: 0, [K.railReleased]: 1, [K.posZ]: -0.2, [K.velZ]: 2.1, [K.lift]: 3400, [K.outcome]: 1 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 3.2, [K.posX]: 19.6, [K.posZ]: -1.35, [K.velZ]: 0.4, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 3.2, [K.posX]: 19.6, [K.posZ]: -1.04, [K.velZ]: 0.4, [K.skidInContact]: 1, [K.outcome]: 2 }));
   assert.deepEqual(f.touchdown, { timeS: 3.2, sinkRateMps: 2.1, xM: 19.6 }, "the sink rate it arrived with, not the one the sand left");
   assert.equal(f.peakAltitudeM, 2.4);
   f = accumulate(f, snapshot({ [K.timeS]: 5, [K.posX]: 20.5, [K.skidInContact]: 1, [K.slidingDistance]: 0.95, [K.outcome]: 3 }));
@@ -183,8 +188,8 @@ test("a run that never leaves the ground says so with the measured shortfall", (
   let f = emptyFacts();
   f = accumulate(f, snapshot({ [K.onRail]: 1, [K.lift]: 3180, [K.airspeed]: 15, [K.outcome]: 0 }));
   f = accumulate(f, snapshot({ [K.timeS]: 10.7, [K.posX]: 18.3, [K.onRail]: 0, [K.railReleased]: 1, [K.airspeed]: 15, [K.lift]: 3180, [K.velZ]: 2.1, [K.outcome]: 1 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 11.3, [K.posX]: 19.3, [K.posZ]: -1.35, [K.skidInContact]: 1, [K.outcome]: 2 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 14, [K.posX]: 20.3, [K.posZ]: -1.35, [K.skidInContact]: 1, [K.slidingDistance]: 1, [K.outcome]: 3, [K.steps]: 420, [K.ledgerResidual]: -2e-12 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 11.3, [K.posX]: 19.3, [K.posZ]: -1.04, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 14, [K.posX]: 20.3, [K.posZ]: -1.04, [K.skidInContact]: 1, [K.slidingDistance]: 1, [K.outcome]: 3, [K.steps]: 420, [K.ledgerResidual]: -2e-12 }));
   const described = describeRun(f, CARD, "kittyHawkDec17");
   assert.equal(described.title, "No launch");
   assert.equal(described.tone, "warn");
@@ -192,7 +197,7 @@ test("a run that never leaves the ground says so with the measured shortfall", (
   assert.match(text, /full 60 ft of rail/);
   assert.match(text, /34 mph through the air, 156 N short of its 3336 N weight/);
   assert.match(text, /sinking at 2\.1 m\/s, and slid 3 ft to rest/);
-  assert.match(text, /repeatable gust sequence under Conditions/);
+  assert.match(text, /pull the canard about a third of the way\. In less than about 15 mph of wind the rail is too short even so/);
   assert.match(text, /120, 175, 200 and 852 ft/);
 });
 
@@ -201,8 +206,8 @@ test("a flight that lands reads its distance, height and touchdown from the fact
   f = accumulate(f, snapshot({ [K.onRail]: 1, [K.lift]: 3900, [K.airspeed]: 14, [K.outcome]: 0 }));
   f = accumulate(f, snapshot({ [K.timeS]: 9.9, [K.posX]: 18.2, [K.onRail]: 0, [K.railReleased]: 1, [K.airspeed]: 14, [K.lift]: 3900, [K.outcome]: 1 }));
   f = accumulate(f, snapshot({ [K.timeS]: 21.8, [K.posX]: 36.5, [K.posZ]: -3.2, [K.velZ]: 0.8, [K.outcome]: 1 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 21.9, [K.posX]: 36.6, [K.posZ]: -1.35, [K.velZ]: 0.1, [K.skidInContact]: 1, [K.outcome]: 2 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 24, [K.posX]: 40, [K.posZ]: -1.35, [K.skidInContact]: 1, [K.outcome]: 3, [K.steps]: 720, [K.ledgerResidual]: 1e-12 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 21.9, [K.posX]: 36.6, [K.posZ]: -1.04, [K.velZ]: 0.1, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 24, [K.posX]: 40, [K.posZ]: -1.04, [K.skidInContact]: 1, [K.outcome]: 3, [K.steps]: 720, [K.ledgerResidual]: 1e-12 }));
   const described = describeRun(f, CARD, "kittyHawkDec17");
   assert.equal(described.title, "Back on the sand");
   assert.equal(described.tone, "ok");
@@ -215,7 +220,15 @@ test("a flight that lands reads its distance, height and touchdown from the fact
     ["Distance", "131 ft"],
     ["Highest", "10 ft"],
     ["Air time", "12.0 s"],
+    ["Top airspeed", "31 mph"],
   ]);
+  assert.match(text, /The flight ended 24\.0 s in, at rest on the sand/);
+});
+
+test("the assist states its strength on the engine's own gains, and none without them", () => {
+  const text = assistText({ perRad: 1.4, perRadS: 0.55, mostRad: 0.35 });
+  assert.match(text, /For each degree the nose is off it adds 1\.4° of elevator, and for each degree a second it turns 0\.55°, up to 20° on top of yours/);
+  assert.doesNotMatch(assistText(null), /\d/);
 });
 
 test("a refused step is reported as the engine stopping, not as a landing", () => {
@@ -240,7 +253,7 @@ test("a refusal on the launch rail does not count the rail run as air time", () 
 test("a launch that starts in the air and comes to nothing does not speak of a rail", () => {
   let f = emptyFacts();
   f = accumulate(f, snapshot({ [K.timeS]: 1, [K.posZ]: -15, [K.velZ]: 1.1, [K.onRail]: 0, [K.railReleased]: 1, [K.outcome]: 1, [K.lift]: 1000 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 4.3, [K.posX]: 9, [K.posZ]: -1.35, [K.velZ]: 1.1, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 4.3, [K.posX]: 9, [K.posZ]: -1.04, [K.velZ]: 1.1, [K.skidInContact]: 1, [K.outcome]: 2 }));
   f = accumulate(f, snapshot({ [K.timeS]: 5.2, [K.posX]: 9.4, [K.skidInContact]: 1, [K.outcome]: 3 }));
   const described = describeRun(f, CARD, "airborneTrim");
   assert.equal(described.title, "No launch");
@@ -254,16 +267,19 @@ test("a launch that starts in the air and comes to nothing does not speak of a r
 test("a launch can be shared through the address", () => {
   assert.deepEqual(launchFromParams(new URLSearchParams("")), {
     scenario: "kittyHawkDec17",
-    headwindMps: 12.07,
+    headwindMps: 9.387_84,
     assist: true,
     gustSeed: null,
+    design: DESIGN_1903,
   });
   const shared = launchFromParams(new URLSearchParams("?launch=huffman1904Catapult&wind=24.6&assist=0"));
   assert.equal(shared.scenario, "huffman1904Catapult");
   assert.ok(Math.abs(shared.headwindMps - 11) < 0.01);
   assert.equal(shared.assist, false);
+  assert.equal(launchFromParams(new URLSearchParams("?cg=12")).design.cgForwardM, 0.12);
+  assert.equal(launchFromParams(new URLSearchParams("?cg=25")).design.cgForwardM, 0, "the elevator could not hold the nose up");
   assert.equal(launchFromParams(new URLSearchParams("?launch=nonsense&wind=-5")).scenario, "kittyHawkDec17");
-  assert.equal(launchFromParams(new URLSearchParams("?wind=999")).headwindMps, 12.07);
+  assert.equal(launchFromParams(new URLSearchParams("?wind=999")).headwindMps, 9.387_84);
 });
 
 test("a run ends when the aircraft leaves the ground the page covers", () => {
@@ -282,13 +298,55 @@ test("a run ends when the aircraft leaves the ground the page covers", () => {
   assert.equal(described.lines.some((line) => /sand/.test(line)), false, "nothing was touched");
 });
 
+test("a machine the wind pushes back along its rail did not fly on", () => {
+  assert.equal(blownBack(snapshot({ [K.posX]: -12.5, [K.onRail]: 1 })), false, "a gust can do this to a launch that still flies");
+  assert.equal(blownBack(snapshot({ [K.posX]: -20.1, [K.onRail]: 1 })), true);
+  assert.equal(blownBack(snapshot({ [K.posX]: -20.1, [K.onRail]: 0 })), false, "blown backwards through the air is a flight");
+  let f = emptyFacts();
+  f = accumulate(f, snapshot({ [K.timeS]: 15.7, [K.posX]: -20.02, [K.onRail]: 1, [K.airspeed]: 9.4, [K.steps]: 471, [K.ledgerResidual]: 1e-12 }));
+  const described = describeRun({ ...f, ended: { blownBack: true, timeS: 15.7 } }, CARD, "kittyHawkDec17");
+  assert.equal(described.title, "Blown back");
+  assert.match(described.lines[0]!, /^15\.7 s after the start the wind had pushed it 66 ft back from where it started\./);
+  assert.equal(described.lines.some((line) => /still flying|Highest/.test(line)), false);
+});
+
+test("the result names the strike the engine counted", () => {
+  const strike = "First strike: right wingtip at 13.47 s (wingtip peak normal 631 N).";
+  const facts = { ...emptyFacts(), last: snapshot({ [K.timeS]: 16.7, [K.weight]: 3336 }) };
+  for (const sustainedFlight of [true, false]) {
+    const lines = (told: string | null): string[] => describeRun({ ...facts, sustainedFlight, strike: told }, CARD, "kittyHawkDec17").lines;
+    assert.ok(lines(strike).includes(strike));
+    assert.equal(lines(null).some((line) => line.includes("strike")), false);
+  }
+});
+
+test("a run ends when a part other than the skids goes into the sand", () => {
+  const struck = (words: Record<number, number>): string | null => struckPart(snapshot(words), outlineOf(DESIGN_1903));
+  const standing = { [K.posZ]: -1.04, [K.outcome]: 2, [K.skidInContact]: 1 };
+  assert.equal(struck(standing), null, "on its skids");
+  assert.equal(struck({ ...standing, [K.roll]: 0.03 }), null, "a wing tip brushes the sand");
+  assert.equal(struck({ ...standing, [K.roll]: 0.2 }), "right wing");
+  assert.equal(struck({ ...standing, [K.roll]: -0.2 }), "left wing");
+  assert.equal(struck({ [K.posZ]: -2.5, [K.pitch]: -1.2 }), "elevator", "nose down");
+  assert.equal(struck({ [K.posZ]: -2.5, [K.pitch]: 1.2 }), "rudder", "on its tail");
+  assert.equal(struck({ [K.posZ]: -0.2, [K.roll]: Math.PI, [K.pitch]: -0.07 }), "upper wing", "on its back");
+  assert.equal(struck({ [K.posZ]: -12, [K.pitch]: -1.2 }), null, "nose down with air below it");
+  let f = emptyFacts();
+  f = accumulate(f, snapshot({ [K.timeS]: 6.2, [K.posX]: 45, [K.posZ]: -2.4, [K.airspeed]: 13, [K.outcome]: 1, [K.lift]: 3900 }));
+  f = { ...f, ended: { struck: "left wing", timeS: 6.2 } };
+  const described = describeRun(f, CARD, "kittyHawkDec17");
+  assert.equal(described.title, "Into the sand");
+  assert.equal(described.tone, "warn");
+  assert.match(described.lines[1]!, /At 6\.2 s, at 29 mph, its left wing went into the sand/);
+});
+
 test("a hard arrival is called one, with its sink rate and the limit", () => {
   let f = emptyFacts();
   f = accumulate(f, snapshot({ [K.timeS]: 1, [K.onRail]: 0, [K.railReleased]: 1, [K.outcome]: 1, [K.lift]: 3900 }));
   // A launch that starts in the air was never on the rail.
   assert.equal(f.railExitTimeS, null, "no rail exit is recorded");
   f = accumulate(f, snapshot({ [K.timeS]: 4.2, [K.posX]: 8.9, [K.posZ]: -1.4, [K.velZ]: 7.5, [K.outcome]: 1 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 4.3, [K.posX]: 9, [K.posZ]: -1.35, [K.velZ]: 2.4, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 4.3, [K.posX]: 9, [K.posZ]: -1.04, [K.velZ]: 2.4, [K.skidInContact]: 1, [K.outcome]: 2 }));
   f = accumulate(f, snapshot({ [K.timeS]: 5.2, [K.posX]: 9.4, [K.skidInContact]: 1, [K.outcome]: 3, [K.steps]: 156 }));
   const described = describeRun(f, CARD, "airborneTrim");
   assert.equal(described.title, "Down on the sand");
@@ -334,8 +392,8 @@ test("smooth liftoff before launch-truck release still records railExitTimeS and
   f = accumulate(f, snapshot({ [K.timeS]: 5.37, [K.onRail]: 0, [K.railReleased]: 1, [K.lift]: 3400, [K.airspeed]: 13.9, [K.outcome]: 1 }));
   assert.equal(f.railExitTimeS, 5.37);
   f = accumulate(f, snapshot({ [K.timeS]: 10.77, [K.posX]: 8.5, [K.posZ]: -1.4, [K.velZ]: 12.5, [K.railReleased]: 1, [K.outcome]: 1 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 10.8, [K.posX]: 8.5, [K.posZ]: -1.35, [K.velZ]: 0.5, [K.railReleased]: 1, [K.skidInContact]: 1, [K.outcome]: 2 }));
-  f = accumulate(f, snapshot({ [K.timeS]: 14.2, [K.posX]: -24.9, [K.posZ]: -1.35, [K.railReleased]: 1, [K.skidInContact]: 1, [K.outcome]: 3, [K.steps]: 441 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 10.8, [K.posX]: 8.5, [K.posZ]: -1.04, [K.velZ]: 0.5, [K.railReleased]: 1, [K.skidInContact]: 1, [K.outcome]: 2 }));
+  f = accumulate(f, snapshot({ [K.timeS]: 14.2, [K.posX]: -24.9, [K.posZ]: -1.04, [K.railReleased]: 1, [K.skidInContact]: 1, [K.outcome]: 3, [K.steps]: 441 }));
   const described = describeRun(f, CARD, "kittyHawkDec17");
   assert.equal(described.title, "Down on the sand");
   assert.deepEqual(described.stats[2], ["Air time", "5.4 s"]);

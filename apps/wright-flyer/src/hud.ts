@@ -1,23 +1,38 @@
 // First Flight's interface: the readouts, the two flight controls and the cards.
 // Every number arrives as an engine snapshot (`FlightSnapshot`) or as a fact read
 // off snapshots (`RunFacts`); the HUD formats them and computes no physics.
+import type { Design } from "./design.ts";
+import type { DesignControls } from "./designPanel.ts";
 import type { CameraMode } from "./flyerScene.ts";
-import { type CardInfo, type RunFacts } from "./kernel/engineClient.ts";
-import { type FlightSnapshot, type Launch, type ScenarioKey, parseGustSeed, SCENARIO_INFO } from "./kernel/protocol.ts";
+import type { FlightRecord } from "./flightRecord.ts";
+import { type CardInfo, type LinkageProbes, type RunFacts } from "./kernel/engineClient.ts";
+import {
+  CANARD_OFFSET_FULL_RAD,
+  CONTROL_STEPS,
+  type FlightSnapshot,
+  type Launch,
+  type PilotInput,
+  type ScenarioKey,
+  type SlipstreamMode,
+  parseGustSeed,
+  SCENARIO_INFO,
+  STEP_S,
+} from "./kernel/protocol.ts";
 import { type KeyState, type PilotCommand, keysFrom, sampleGamepad, stepCommand } from "./input.ts";
 import { NOT_MODELLED_NOTE, ORIGIN_ROWS } from "./menu.ts";
+import december17 from "./missions/december17.json" with { type: "json" };
+import { RECORDED, visitorLaunch } from "./missions/december17.ts";
+import comparisons from "./missions/comparisons.json" with { type: "json" };
+import { byPart, type Comparison, difference, inShort, kindNote } from "./missions/comparisons.ts";
+import { porpoised, type PorpoiseReport } from "./porpoise.ts";
 
 const MPS_TO_MPH = 2.2369362920544;
 const M_TO_FT = 3.28083989501312;
 const RAD_TO_DEG = 180 / Math.PI;
 /** The engine's 23 teeth drive the propeller's 8: engine rpm = propeller speed x 23/8. */
 const ENGINE_PER_PROP = 23 / 8;
-/** The pilot's lever at full travel moves the canard this far about its trim setting [rad]. A control mapping, not physics. */
-export const CANARD_OFFSET_FULL_RAD = 0.2;
 /** Above this sink rate at touchdown the arrival is called hard: a free fall from 20 cm [m/s]. A wording threshold, not a law. */
 export const HARD_ARRIVAL_SINK_MPS = 2;
-/** The hip cradle at full travel warps the wing this far [rad]: the dossier's 8.5 deg. */
-export const WARP_FULL_RAD = 0.148;
 /** A released pad springs back at this rate [1/s], the same as `input.ts`'s recenter spring. */
 const PAD_SPRING_PER_S = 3;
 const PAD_REST = 0.005;
@@ -27,7 +42,7 @@ export const feet = (m: number): number => m * M_TO_FT;
 export const engineRpm = (propOmega: number): number => (propOmega * 60 * ENGINE_PER_PROP) / (2 * Math.PI);
 export const degrees = (rad: number): number => rad * RAD_TO_DEG;
 
-function h<K extends keyof HTMLElementTagNameMap>(
+export function h<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   attrs: Record<string, string | boolean> = {},
   ...children: (Node | string | null | undefined)[]
@@ -61,6 +76,7 @@ const ICONS = {
   sound: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="M15.5 9a4.2 4.2 0 0 1 0 6M18 6.5a7.8 7.8 0 0 1 0 11"/>',
   muted: '<path d="M4 9.5h3.5L12 5.5v13l-4.5-4H4z"/><path d="m16 9.5 5 5M21 9.5l-5 5"/>',
   lab: '<path d="M2.5 12h4l2.5-6 4 12 2.5-6h6"/>',
+  air: '<path d="M3 8.5h10.5a2.6 2.6 0 1 0-2.5-3.3M3 12.5h15.5a2.6 2.6 0 1 1-2.5 3.3M3 16.5h7.5a2.3 2.3 0 1 1-2.2 2.9"/>',
   conditions: '<path d="M4 7h7M17 7h3M4 12h3M13 12h7M4 17h11M19 17h1"/><circle cx="14" cy="7" r="2"/><circle cx="10" cy="12" r="2"/><circle cx="16" cy="17" r="2"/>',
   about: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5.5"/><path d="M12 7.6v.2" stroke-width="2.6"/>',
 } as const;
@@ -75,7 +91,7 @@ function setTool(button: HTMLButtonElement, name: IconName, label: string): void
   button.setAttribute("aria-label", label);
 }
 
-function toolButton(name: IconName, label: string, attrs: Record<string, string | boolean> = {}): HTMLButtonElement {
+export function toolButton(name: IconName, label: string, attrs: Record<string, string | boolean> = {}): HTMLButtonElement {
   const button = h("button", { type: "button", ...attrs });
   setTool(button, name, label);
   return button;
@@ -157,9 +173,9 @@ export function stepControls(prev: ControlState, d: DeviceInputs, dtS: number): 
   return { canard, warp, canardSpringing, warpSpringing };
 }
 
-/** The controls as the engine takes them: canard offset about trim [rad], warp command [rad]. */
-export function engineInput(c: ControlState): { canardOffsetRad: number; warpRad: number } {
-  return { canardOffsetRad: c.canard * CANARD_OFFSET_FULL_RAD, warpRad: c.warp * WARP_FULL_RAD };
+/** The controls as the page sends them to the engine: whole steps of their travel. */
+export function engineInput(c: ControlState): PilotInput {
+  return { canard: Math.round(c.canard * CONTROL_STEPS), warp: Math.round(c.warp * CONTROL_STEPS) };
 }
 
 const OUTCOME_LABEL: Record<FlightSnapshot["outcome"], string> = {
@@ -171,13 +187,34 @@ const OUTCOME_LABEL: Record<FlightSnapshot["outcome"], string> = {
 
 export const outcomeLabel = (outcome: FlightSnapshot["outcome"]): string => OUTCOME_LABEL[outcome];
 
-/** The engine's speed relative to real time, said only when it is behind. */
-export function rateLabel(rate: number): string {
-  return rate < 0.97 ? `Running at ${rate.toFixed(2)}× real time on this device` : "";
+/** The engine's speed relative to real time, said only when it is behind, with the reason: this device, or steps that
+ * the engine had to take shorter than it was asked to. */
+export function rateLabel(rate: number, shortSteps = false): string {
+  const [before, value, after] = rateParts(rate, shortSteps);
+  return before + value + after;
+}
+
+function rateParts(rate: number, shortSteps: boolean): [string, string, string] {
+  return rate < 0.97
+    ? [
+        "Running at ",
+        `${rate.toFixed(2)}× real time`,
+        shortSteps ? ": the engine needs shorter steps here" : " on this device",
+      ]
+    : ["", "", ""];
 }
 
 /** The evidence level of every number on the page, as `demo.yaml` declares it. */
-export const ESTIMATED_NOTE = "Estimated: a computed flight, not a measurement of the 1903 machine.";
+export const ESTIMATED_NOTE = "Estimated: a computed flight, not a measurement of the brothers' aircraft.";
+
+/** What the assist does and how strong it is, on the engine's own gains. */
+export function assistText(assist: CardInfo["assist"]): string {
+  const strength =
+    assist === null
+      ? ""
+      : ` For each degree the nose is off it adds ${assist.perRad.toFixed(1)}° of elevator, and for each degree a second it turns ${assist.perRadS.toFixed(2)}°, up to ${degrees(assist.mostRad).toFixed(0)}° on top of yours.`;
+  return `The assist is a pitch damper, tuned by hand for this model: once off the launch rail it moves the elevator against the nose.${strength} It is not a historical pilot.`;
+}
 
 /** Said while the aircraft flies past the angle of attack where the engine's own wing sections begin to stall; empty inside it, off the air, and for an engine that does not report the angle. */
 export function rangeWarning(s: FlightSnapshot, card: CardInfo | null): string {
@@ -196,6 +233,10 @@ export interface RunDescription {
   stats: [string, string][];
 }
 
+/** What opens the plot of the nose and the elevator: after a flight that swung there and back, and after one that did not. */
+export const WHY_LABEL = "Why it porpoised";
+export const PITCH_LABEL = "How the nose moved";
+
 export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioKey): RunDescription {
   const last = facts.last;
   const end = facts.ended;
@@ -211,6 +252,7 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
     ["Distance", ft(facts.farthestM)],
     ["Highest", ft(facts.peakAltitudeM)],
     ["Air time", `${airS.toFixed(1)} s`],
+    ["Top airspeed", `${mph(facts.peakAirspeedMps).toFixed(0)} mph`],
   ];
   const onRail = facts.railExitTimeS !== null;
   const range =
@@ -229,10 +271,22 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
       tone: "warn",
       stats,
       lines: [
-        `At ${end.timeS.toFixed(1)} s, ${ft(last.posNed[0])} out and ${ft(-last.posNed[2])} up at ${mph(last.airspeed).toFixed(0)} mph, the coupled step stopped closing:`,
+        `At ${end.timeS.toFixed(1)} s, ${last.posNed[0] < -0.2 ? `${ft(-last.posNed[0])} back from the rail head` : `${ft(last.posNed[0])} out`} and ${ft(-last.posNed[2])} up at ${mph(last.airspeed).toFixed(0)} mph, the coupled step stopped closing:`,
         end.refusal.replace(/^after \d+ steps: /, ""),
         "The model left the range where its step converges. Fly again, or change the wind under Conditions.",
         ...range,
+      ],
+    };
+  }
+  if (end !== null && "blownBack" in end) {
+    return {
+      title: "Blown back",
+      tone: "warn",
+      stats,
+      lines: [
+        `${end.timeS.toFixed(1)} s after the start the wind had pushed it ${ft(-last.posNed[0])} back from where it started. The wind pushed harder than the propellers pulled.`,
+        "Open the throttle, or choose less wind, under Conditions.",
+        `Energy ledger residual after ${last.steps} steps: ${last.ledgerResidual.toExponential(1)} J.`,
       ],
     };
   }
@@ -246,6 +300,19 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
         ...range,
         `Energy ledger residual after ${last.steps} steps: ${last.ledgerResidual.toExponential(1)} J.`,
       ],
+    };
+  }
+  if (end !== null && "struck" in end) {
+    return {
+      title: "Into the sand",
+      tone: "warn",
+      stats,
+      lines: [
+        `${ft(facts.farthestM)} from the rail head and ${ft(facts.peakAltitudeM)} at the highest.`,
+        `At ${end.timeS.toFixed(1)} s, at ${mph(last.airspeed).toFixed(0)} mph, its ${end.struck} went into the sand. The engine pushes back on the skids and on no other part, so the run ends here.`,
+        ...range,
+        context,
+      ].filter((line) => line !== ""),
     };
   }
   const shortfallN = Math.max(0, last.weight - facts.peakLiftOnRailN);
@@ -267,10 +334,13 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
         touchdown === null
           ? "It has not reached the sand."
           : onRail
-            ? `Its skids came down ${ft(Math.max(0, touchdown.xM - card.railLengthM))} past the rail, sinking at ${touchdown.sinkRateMps.toFixed(1)} m/s, and slid ${ft(last.slidingDistance)} to rest.`
+            ? `Its skids came down ${touchdown.xM - card.railLengthM < 0.3 ? "right at the end of" : `${ft(touchdown.xM - card.railLengthM)} past`} the rail, sinking at ${touchdown.sinkRateMps.toFixed(1)} m/s, and slid ${ft(last.slidingDistance)} to rest.`
             : `Its skids came down ${ft(touchdown.xM)} out, sinking at ${touchdown.sinkRateMps.toFixed(1)} m/s, and slid ${ft(last.slidingDistance)} to rest.`,
+        facts.strike ?? "",
         ...range,
-        "Change the mean headwind or try a repeatable gust sequence under Conditions to compare launches.",
+        scenario === "kittyHawkDec17"
+          ? "On the rail its nose points lower than in level flight: pull the canard about a third of the way. In less than about 15 mph of wind the rail is too short even so; the wind is set under Conditions."
+          : "Change the mean headwind or try a repeatable gust sequence under Conditions to compare launches.",
         context,
       ].filter((line) => line !== ""),
     };
@@ -286,6 +356,7 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
     stats,
     lines: [
       `${ft(facts.farthestM)} from the rail head and ${ft(facts.peakAltitudeM)} at the highest.`,
+      landed ? `The flight ended ${end.timeS.toFixed(1)} s in, at rest on the sand.` : "",
       facts.railExitAirspeedMps > 0
         ? `Off the rail at ${mph(facts.railExitAirspeedMps).toFixed(0)} mph through the air with ${facts.peakLiftOnRailN.toFixed(0)} N of lift against ${last.weight.toFixed(0)} N of weight.`
         : "",
@@ -293,8 +364,9 @@ export function describeRun(facts: RunFacts, card: CardInfo, scenario: ScenarioK
         ? "Still in the air."
         : `Touched the sand ${airS.toFixed(1)} s ${onRail ? "after leaving the rail" : "after the start"}, sinking at ${sink.toFixed(1)} m/s.`,
       hard
-        ? "That is a hard arrival. The 1903 skids had no shock travel beyond the wing's give, and this model does not check the structure."
+        ? "That is a hard arrival. The skids had no shock travel beyond the wing's give, and this model does not check the structure."
         : "",
+      facts.strike ?? "",
       ...range,
       `Energy ledger residual after ${last.steps} steps: ${last.ledgerResidual.toExponential(1)} J.`,
       context,
@@ -314,13 +386,23 @@ export function valueTexts(s: FlightSnapshot): { airspeed: string; height: strin
 }
 
 export interface HudHandlers {
-  onInput(canardOffsetRad: number, warpRad: number): void;
+  onInput(input: PilotInput): void;
   onFly(): void;
   onAssist(on: boolean): void;
   onCamera(mode: CameraMode): void;
   onPause(on: boolean): void;
   onRestart(): void;
+  /** Play the last flight back; show why it porpoised; fly its inputs again with the assist off. */
+  onWatch(): void;
+  onWhy(): void;
+  onWithoutAssist(): void;
+  /** Copy a link that repeats the last flight; false when the browser would not. */
+  onCopyLink(): Promise<boolean>;
   onConditions(change: Omit<Launch, "assist">): void;
+  onThrottle?(value: number): void;
+  onLeverReleased?(released: boolean): void;
+  onEngineCutout?(cut: boolean): void;
+  onHeroWings?(enabled: boolean): void;
   onToggleSound(): boolean;
 }
 
@@ -346,9 +428,9 @@ const LAUNCH_LABEL: Record<ScenarioKey, [string, string]> = {
 /** What to tell a first-time pilot to expect from each launch, on the model's own numbers. */
 const EXPECT: Record<ScenarioKey, string> = {
   kittyHawkDec17:
-    "The Flyer starts on the 60 ft launch rail. The wind and your canard input affect where it lifts off and touches down.",
+    "The Flyer starts on the 60 ft launch rail and needs nearly all of it. Raise the nose a little as it gathers speed and it lifts off sooner; pull too far and its tail hits the sand.",
   huffman1904Catapult:
-    "The catapult hands the Flyer about 36 mph at the end of a 30 m rail, in the near-calm air the Wrights had at Huffman Prairie. Left alone it flies a few seconds; held, further.",
+    "The catapult hands the Flyer about 33 mph at the end of a 30 m rail, in the near-calm air the Wrights had at Huffman Prairie. Left alone it flies for about half a minute with the assist, and for less than a second without.",
   airborneTrim: "You start already flying, at the speed the design trims to. Keeping it there is the exercise.",
 };
 
@@ -356,34 +438,103 @@ function escapeHtml(s: string): string {
   return s.replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;");
 }
 
+/** One recorded flight beside what the engine makes of days like it. */
+export function recordedBesideSimulated(id: number): string {
+  const flight = december17.flights.practised.find((f) => f.id === id)!;
+  const ft = (m: number): string => Math.round(feet(m)).toLocaleString("en-US");
+  const [low, middle, high] = flight.distanceM as [number, number, number];
+  return `${ft(flight.recordedDistanceM)} ft in ${flight.recordedDurationS} s that day. Simulated: ${ft(middle)} ft in the middle, eight in ten between ${ft(low)} and ${ft(high)} ft.`;
+}
+
+/** What a reader has to know about the simulated distances. */
+export const SIMULATED_NOTE = ((): string => {
+  const { practised, registered } = december17.flights;
+  const shorter = practised.reduce((sum, f) => sum + Math.round(f.shorter * december17.days), 0);
+  const longest = Math.max(...registered.map((f) => f.longestS));
+  return (
+    `Simulated: ${december17.days} flights each, without the assist, stopped after ${december17.limitS} s. Wind, gusts, engine power and pilot vary within what the records allow. ` +
+    `${shorter} of the ${practised.length * december17.days} are shorter than the real one: against that wind the simulated aircraft gets forward more slowly than the Flyer did. ` +
+    `These pilots have practised on this model. With textbook reactions none stayed up longer than ${longest.toFixed(0)} s.`
+  );
+})();
+
 const ORIGIN_TABLE_HTML = `<details><summary><b>Subsystem origin table</b></summary><table><thead><tr><th>Part</th><th>Origin</th><th>Detail</th></tr></thead><tbody>${ORIGIN_ROWS.map(
   (r) =>
     `<tr><td>${escapeHtml(r.part)}</td><td>${escapeHtml(r.origin)}</td><td>${escapeHtml(r.detail)}</td></tr>`,
 ).join("")}</tbody></table><p>${escapeHtml(NOT_MODELLED_NOTE)}</p></details>`;
 
+/** What the engine makes of quantities that others published, with the sources underneath. */
+export const COMPARISONS_HTML = ((): string => {
+  const rows = comparisons.rows as Comparison[];
+  const sources = [...new Set(rows.map((r) => r.source))];
+  const cell = (r: Comparison): string => {
+    const notes = [kindNote(r), r.remark].filter((t) => t !== "").join(" ");
+    return `${escapeHtml(r.quantity)}<sup>${sources.indexOf(r.source) + 1}</sup>${notes === "" ? "" : `<small>${escapeHtml(notes)}</small>`}`;
+  };
+  const value = (v: number | null, unit: string): string => (v === null ? "none" : escapeHtml(`${inShort(v)}${unit === "" ? "" : ` ${unit}`}`));
+  const line = (r: Comparison): string =>
+    `<tr><td>${cell(r)}</td><td>${value(r.reference, r.unit)}</td><td>${value(r.ours, r.unit)}</td><td>${difference(r)}</td></tr>`;
+  const body = byPart(rows)
+    .map(([part, of]) => `<tr><th colspan="4" scope="rowgroup">${escapeHtml(part)}</th></tr>${of.map(line).join("")}`)
+    .join("");
+  return (
+    `<details class="comparisons"><summary><b>The engine beside published measurements</b></summary><table><thead><tr><th>Quantity</th><th>Published</th><th>Engine</th><th>Difference</th></tr></thead>` +
+    `<tbody>${body}</tbody></table><ol>${sources.map((s) => `<li>${escapeHtml(s)}</li>`).join("")}</ol></details>`
+  );
+})();
+
 export const ABOUT_HTML = `
 <p><b>How to fly.</b> <kbd>S</kbd> or <kbd>↓</kbd> pull the canard and raise the nose; <kbd>W</kbd> or <kbd>↑</kbd> push. <kbd>A</kbd> <kbd>D</kbd> or <kbd>←</kbd> <kbd>→</kbd> warp the wing, which banks and turns. The controls stay where you leave them; <kbd>Space</kbd> brings both back to the middle. The pads can be dragged with a finger or a mouse. <kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> switch the camera, <kbd>P</kbd> pauses, <kbd>R</kbd> restarts, <kbd>M</kbd> mutes.</p>
-<p><b>Solved every step</b> by FrankenSim's engine in your browser: a six-degree-of-freedom rigid body (fs-mbd), lifting surfaces with aeroelastic warp, linked twin-rudder and 3-D Kutta–Joukowski induced drag &amp; adverse yaw (fs-wing), two dynamic-inflow propellers (fs-airscrew) with one-way slipstream wash onto the wings, thermodynamic moist-air density and viscosity (fs-material), plus launch-rail/sand contact and airframe parasite drag composed into one coupled system (fs-system). The Lab shows its probes and its energy ledger.</p>
+<p><b>Solved every step</b> by FrankenSim's engine in your browser: a six-degree-of-freedom rigid body (fs-mbd), lifting surfaces with aeroelastic warp, linked twin-rudder and 3-D Kutta–Joukowski induced drag &amp; adverse yaw (fs-wing), two dynamic-inflow propellers (fs-airscrew) whose slipstream blows over the wings and is slowed by them, thermodynamic moist-air density and viscosity (fs-material), plus launch-rail/sand contact and airframe parasite drag composed into one coupled system (fs-system). The Lab shows its probes and its energy ledger.</p>
 <p><b>Declared in the card, not computed:</b> ambient temperature, barometric pressure and humidity, the inertia tensor, rail and sand stiffness and friction, the mean wind, and the propeller-shaft inertia.</p>
-<p><b>Every number here is Estimated:</b> it comes from this model of the 1903 machine, not from a measurement of it.</p>
-<p><b>Where the engine stops.</b> Launches in calm air, and some gust seeds, stop partway because the engine's step no longer converges. The propeller model also stops near rest when the flow through the disk would reverse (induction above 0.4). The page then says that the engine stopped, and draws nothing past that point.</p>
+<p><b>Every number here is Estimated:</b> it comes from this model of the brothers' aircraft, not from a measurement of one. What the model makes of quantities that were measured is in the table below.</p>
+${COMPARISONS_HTML}
+<p><b>Where the numbers are rougher.</b> Past the stall the wing is a separated flat plate, and a propeller that meets the air from behind, on a machine blown backwards or tumbling, works by the average of measured rotors in descent: both flows are unsteady, and only their mean is here. Where a step does not close at its full length the engine takes shorter ones, and the page says that the flight runs slowly. If no step closed, the page would say that the engine stopped and draw nothing past that point.</p>
 <p><b>Near the sand</b> the vortex lattice includes dynamic world-frame ground effect when enabled by the engine card (increasing lift and reducing induced drag). Conditions can add repeatable gusts using an estimated coastal wind model (fs-atmo). The Lab shows the applied wind in all three directions, and the flag, sand, grass, smoke and sea are drawn from it.</p>
-<p><b>Model limits.</b> Added mass, altitude density lapse, two-way wing-to-disk downwash feedback, and structural impact are omitted. An arrival on the canard or a wingtip is not caught.</p>
-<p><b>The assist</b> is a pitch damper whose gains were tuned by hand for this model. It holds the nose once the machine is off the launch rail; it does not fly the launch for you, and it is not a historical pilot.</p>
+<p><b>Model limits.</b> The thinning of the air with height and the wing's downwash at the propellers are omitted, and nothing on the aircraft ever breaks. Two more things are left out unless Conditions switches them on: the air that moves with the wings (added mass), and the sand's push on wing tips, canard and propellers. Without that push the sand holds up the skids and nothing else, and the run ends when another part reaches it.</p>
+<p class="about-assist">${assistText(null)}</p>
 ${ORIGIN_TABLE_HTML}`;
 
 export interface Hud {
   /** Mix the devices for one frame, send a changed command to the engine, and draw the controls. */
   frame(dtS: number, appliedCanardRad: number | null, trimCanardRad: number): void;
   setCard(card: CardInfo, scenario: ScenarioKey): void;
-  /** Show the launch's headwind in the Conditions panel [m/s]. */
-  setWind(headwindMps: number, gustSeed: bigint | null): void;
-  update(snapshot: FlightSnapshot, stepMs: number): void;
-  showWelcome(): void;
-  showRun(scenario: ScenarioKey): void;
-  showResult(facts: RunFacts, scenario: ScenarioKey): void;
+  /** Show the launch's headwind and physics switches in the Conditions panel. */
+  setWind(
+    headwindMps: number,
+    gustSeed: bigint | null,
+    opts?: Pick<
+      Launch,
+      "slipstream" | "throttle" | "mechanicalCanard" | "boundaryLayerWind" | "airframeStrikes" | "realisticEngine" | "addedMass"
+    >,
+  ): void;
+  /** Show the launch's aircraft in the Conditions panel. */
+  setDesign(design: Design): void;
+  /** Reflect whether the Smithsonian 3-D wing scan skin is enabled. */
+  setHeroWings?(enabled: boolean): void;
+  /** The engine would not build this aircraft: open the Conditions panel at it, with the reason. */
+  showUnflyable(design: Design, reason: string): void;
+  update(snapshot: FlightSnapshot, stepMs: number, linkage?: LinkageProbes): void;
+  /** The invitation. `shared` says what the address held: a flight to repeat, or one that could not be read. */
+  showWelcome(scenario: ScenarioKey, shared: "flight" | "unreadable" | null): void;
+  /** A flight begins, flown by the pilot or, `recorded`, by the inputs of an earlier one. */
+  showRun(scenario: ScenarioKey, recorded: boolean): void;
+  /** The flight is over. `report` is what its nose and elevator did, null for one too short to read; `note` says how a repeat compares. */
+  showResult(record: FlightRecord, report: PorpoiseReport | null, note: string | null): void;
+  /** Leave the result for the replay, whose controls the pads then show. */
+  showReplay(): void;
+  /** Bring the last result back. */
+  returnToResult(): void;
+  /** The input a recorded flight or a replay stands at. */
+  setRecordedInput(input: PilotInput): void;
+  /**
+   * A panel of the page's own, closed like the others. The result's button opens it, or with `tool` a button of
+   * its own in the toolbar, which says when it opens.
+   */
+  addPanel(panel: HTMLElement, tool?: { icon: IconName; label: string; onOpen(): void }): { open(): void };
   showFatal(message: string): void;
-  setAssist(on: boolean): void;
+  /** `stabilizer`: what the assist is on this aircraft. */
+  setAssist(on: boolean, stabilizer: boolean): void;
   setCamera(mode: CameraMode): void;
   setPaused(on: boolean): void;
   resetControls(): void;
@@ -397,7 +548,7 @@ interface PadParts {
   horizontal: boolean;
 }
 
-export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
+export function createHud(root: HTMLElement, handlers: HudHandlers, aircraft: DesignControls): Hud {
   let card: CardInfo | null = null;
   let scenario: ScenarioKey = "kittyHawkDec17";
   let trimCanardRad = 0;
@@ -406,13 +557,17 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   let warpPad: number | null = null;
   let paused = false;
   /** Welcome card, a flight in progress, or after one: the flight keys act only in a flight. */
-  let phase: "welcome" | "run" | "over" = "welcome";
+  let phase: "welcome" | "run" | "over" | "replay" = "welcome";
+  /** The controls of a recorded flight, shown in place of the pilot's; null while the pilot flies. */
+  let recordedInput: PilotInput | null = null;
   let welcomed = false;
   let lastSent = { canard: NaN, warp: NaN };
   let lastOutcome = "";
   let lastRateText = "";
   /** The engine's rate against real time, smoothed over about a fifth of a second. */
   let rateEma = Number.NaN;
+  /** How much of the asked step the engine takes, smoothed the same way. */
+  let shareEma = 1;
   const heldKeys = new Set<string>();
   const lastText = new Map<HTMLElement, string>();
   /** Where each knob and marker was last placed, so an unchanged control writes no style. */
@@ -550,6 +705,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
   });
   const welcomeConditions = h("button", { type: "button" }, "Conditions");
   const welcomeSub = h("p", { class: "sub" }, "");
+  const welcomeShared = h("p", { class: "shared", hidden: true }, "");
   const kbd = (key: string): HTMLElement => h("kbd", {}, key);
   const welcome = h(
     "section",
@@ -560,6 +716,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
       { class: "card-body" },
       h("h1", {}, "First Flight"),
       welcomeSub,
+      welcomeShared,
       h(
         "p",
         {},
@@ -596,11 +753,33 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
     handlers.onRestart();
   });
   const resultConditions = h("button", { type: "button" }, "Change conditions");
+  const resultWatch = h("button", { type: "button" }, "Watch it again");
+  resultWatch.addEventListener("click", () => {
+    handlers.onWatch();
+  });
+  const resultWhy = h("button", { type: "button" }, WHY_LABEL);
+  resultWhy.addEventListener("click", () => {
+    handlers.onWhy();
+  });
+  const LINK_LABEL = "Copy a link to this flight";
+  const resultLink = h("button", { type: "button" }, LINK_LABEL);
+  resultLink.addEventListener("click", () => {
+    void handlers.onCopyLink().then((copied) => {
+      resultLink.textContent = copied ? "Link copied" : "Copy it from the address bar";
+    });
+  });
+  const resultWithout = h("button", { type: "button" }, "Fly the same inputs without it");
+  resultWithout.addEventListener("click", () => {
+    handlers.onWithoutAssist();
+  });
+  const assistShareText = h("span", {}, "");
+  const resultAssist = h("p", { class: "assist-share", hidden: true }, assistShareText, " ", resultWithout);
+  const resultNote = h("p", { class: "shared", hidden: true }, "");
   const result = h(
     "section",
     { class: "card", "aria-label": "Flight over" },
-    h("div", { class: "card-body" }, resultTitle, resultStats, h("p", { class: "sub" }, ESTIMATED_NOTE), resultLines),
-    h("div", { class: "row" }, resultAgain, resultConditions),
+    h("div", { class: "card-body" }, resultTitle, resultNote, resultStats, h("p", { class: "sub" }, ESTIMATED_NOTE), resultAssist, resultLines),
+    h("div", { class: "row" }, resultAgain, resultWatch, resultWhy, resultLink, resultConditions),
   );
   result.hidden = true;
   root.append(result);
@@ -662,6 +841,7 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
     hideHint();
     panel.hidden = false;
     toggles.get(panel)?.setAttribute("aria-expanded", "true");
+    if (panel === conditionsPanel) aircraft.opened();
   };
   /** A start or a restart opens clean: no panel, and no card waiting to come back. */
   const dismissPanels = (): void => {
@@ -696,11 +876,14 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
     ["alpha", "Angle of attack"],
     ["beta", "Sideslip"],
     ["canard", "Canard deflection"],
+    ["canardHinge", "Canard hinge moment"],
+    ["canardForce", "Pilot lever force"],
     ["warp", "Wing warp"],
     ["railNormal", "Launch-rail force"],
     ["skidNormal", "Sand force on the skids"],
     ["skidFriction", "Sand friction"],
     ["slide", "Skid slide"],
+    ["impact", "Airframe / propeller impact"],
     ["newton", "Newton iterations, shortenings"],
     ["ledger", "Energy ledger residual"],
     ["entropy", "Entropy generated"],
@@ -724,10 +907,10 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
     min: "0",
     max: "35",
     step: "0.5",
-    value: "27",
+    value: "21",
     "aria-label": "Headwind in miles per hour",
   }) as HTMLInputElement;
-  const windValue = h("span", {}, "27 mph");
+  const windValue = h("span", {}, "21 mph");
   windInput.addEventListener("input", () => {
     windValue.textContent = `${windInput.value} mph`;
   });
@@ -735,6 +918,62 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
     type: "text", inputmode: "numeric", maxlength: "20", placeholder: "Steady wind",
   });
   gustInput.addEventListener("input", () => gustInput.setCustomValidity(""));
+
+  const throttleInput = h("input", {
+    type: "range",
+    min: "0",
+    max: "100",
+    step: "5",
+    value: "100",
+    "aria-label": "Engine throttle percent",
+  }) as HTMLInputElement;
+  const throttleValue = h("span", {}, "100%");
+  throttleInput.addEventListener("input", () => {
+    throttleValue.textContent = `${throttleInput.value}%`;
+    handlers.onThrottle?.(Number(throttleInput.value) / 100);
+  });
+
+  const washSelect = h(
+    "select",
+    { "aria-label": "Air from the propellers" },
+    h("option", { value: "reciprocal" }, "Acts on the wings, and the wings on the propellers"),
+    h("option", { value: "prescribed" }, "Acts on the wings only"),
+    h("option", { value: "disabled" }, "Left out"),
+  ) as HTMLSelectElement;
+
+  const mechCanardCheck = h("input", { type: "checkbox" }) as HTMLInputElement;
+  const blWindCheck = h("input", { type: "checkbox" }) as HTMLInputElement;
+  const strikesCheck = h("input", { type: "checkbox" }) as HTMLInputElement;
+  const realisticEngineCheck = h("input", { type: "checkbox" }) as HTMLInputElement;
+  const addedMassCheck = h("input", { type: "checkbox" }) as HTMLInputElement;
+  const heroWingsCheck = h("input", { type: "checkbox" }) as HTMLInputElement;
+  heroWingsCheck.checked = true;
+  heroWingsCheck.addEventListener("change", () => {
+    handlers.onHeroWings?.(heroWingsCheck.checked);
+  });
+  const releaseLeverBtn = h("button", { type: "button", hidden: true }, "Let go of the canard lever");
+  const cutEngineBtn = h("button", { type: "button", hidden: true }, "Stop the engine in flight");
+  let engineCutState = false;
+  const syncEngineCutBtn = (): void => {
+    cutEngineBtn.setAttribute("aria-pressed", String(engineCutState));
+    cutEngineBtn.textContent = engineCutState ? "Start the engine again" : "Stop the engine in flight";
+  };
+  cutEngineBtn.addEventListener("click", () => {
+    engineCutState = !engineCutState;
+    syncEngineCutBtn();
+    handlers.onEngineCutout?.(engineCutState);
+  });
+  let leverReleasedState = false;
+  const syncReleaseBtn = (): void => {
+    releaseLeverBtn.setAttribute("aria-pressed", String(leverReleasedState));
+    releaseLeverBtn.textContent = leverReleasedState ? "Take the canard lever again" : "Let go of the canard lever";
+  };
+  releaseLeverBtn.addEventListener("click", () => {
+    leverReleasedState = !leverReleasedState;
+    syncReleaseBtn();
+    handlers.onLeverReleased?.(leverReleasedState);
+  });
+
   const launchRadios = new Map<ScenarioKey, HTMLInputElement>();
   const launchSet = h("fieldset", { class: "fieldset" }, h("legend", {}, "Launch"));
   for (const key of Object.keys(LAUNCH_LABEL) as ScenarioKey[]) {
@@ -749,24 +988,73 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
     const seedText = gustInput.value.trim();
     const gustSeed = parseGustSeed(seedText);
     if (seedText !== "" && gustSeed === null) {
-      gustInput.setCustomValidity("Enter a whole number from 0 to 18446744073709551615, or leave the seed empty.");
+      gustInput.setCustomValidity("Enter a whole number from 0 to 18446744073709551615, or leave it empty.");
       gustInput.reportValidity();
+      return;
+    }
+    if (aircraft.refusal() !== null) {
+      // The reason stands below the sliders.
+      aircraft.element.scrollIntoView({ block: "end" });
       return;
     }
     const chosen = [...launchRadios.entries()].find(([, input]) => input.checked)?.[0] ?? "kittyHawkDec17";
     const headwindMps = Number(windInput.value) / MPS_TO_MPH;
+    const slipstream = washSelect.value as SlipstreamMode;
+    const throttle = Number(throttleInput.value) / 100;
+    const nextConditions: Omit<Launch, "assist"> = {
+      scenario: chosen,
+      headwindMps,
+      gustSeed,
+      design: aircraft.design(),
+    };
+    if (slipstream !== "reciprocal") nextConditions.slipstream = slipstream;
+    if (throttle !== 1) nextConditions.throttle = throttle;
+    if (mechCanardCheck.checked) nextConditions.mechanicalCanard = true;
+    if (blWindCheck.checked) nextConditions.boundaryLayerWind = true;
+    if (strikesCheck.checked) nextConditions.airframeStrikes = true;
+    if (realisticEngineCheck.checked) nextConditions.realisticEngine = true;
+    if (addedMassCheck.checked) nextConditions.addedMass = true;
+    leverReleasedState = false;
+    syncReleaseBtn();
+    releaseLeverBtn.hidden = !mechCanardCheck.checked;
+    engineCutState = false;
+    syncEngineCutBtn();
+    cutEngineBtn.hidden = !realisticEngineCheck.checked;
     dismissPanels();
-    handlers.onConditions({ scenario: chosen, headwindMps, gustSeed });
+    handlers.onConditions(nextConditions);
   });
+  const theFour = h("details", { class: "the-four" }, h("summary", {}, "The four flights of 17 December 1903"));
+  for (const flight of RECORDED) {
+    const button = h("button", { type: "button" }, `Fly in the wind of flight ${flight.id}`);
+    button.addEventListener("click", () => {
+      dismissPanels();
+      handlers.onConditions(visitorLaunch(flight));
+    });
+    theFour.append(h("p", {}, h("b", {}, `${flight.pilot}, ${flight.left}. `), recordedBesideSimulated(flight.id)), button);
+  }
+  theFour.append(h("p", {}, SIMULATED_NOTE));
   const conditionsPanel = h(
     "aside",
     { class: "panel", hidden: true, "aria-label": "Conditions" },
     h("h3", {}, "Conditions"),
+    theFour,
     h("label", {}, "Mean headwind: ", windValue),
     windInput,
-    h("label", {}, "Coastal gust seed (optional)", gustInput),
-    h("p", {}, "Enter a seed such as 19031217 for repeatable gusts from the estimated Kitty Hawk wind model. Leave it empty for steady wind."),
+    h("label", {}, "Engine throttle: ", throttleValue),
+    throttleInput,
+    h("label", {}, "Air from the propellers", washSelect),
+    h("label", { class: "radio" }, blWindCheck, h("span", {}, "Less wind near the sand, with turbulence")),
+    h("label", { class: "radio" }, mechCanardCheck, h("span", {}, "The canard on its real hinge, moved by a cable that stretches and rubs")),
+    releaseLeverBtn,
+    h("label", { class: "radio" }, strikesCheck, h("span", {}, "The sand pushes back on wing tips, canard and propellers")),
+    h("label", { class: "radio" }, realisticEngineCheck, h("span", {}, "The 1903 engine's own torque, and what the chains lose")),
+    cutEngineBtn,
+    h("label", { class: "radio" }, addedMassCheck, h("span", {}, "The air that has to move with the aircraft adds to its inertia")),
+    h("label", { class: "radio" }, heroWingsCheck, h("span", {}, "Wings drawn from the Smithsonian's scan of the 1903 Flyer (the picture only)")),
+    h("label", {}, "Gusts, by number (optional)", gustInput),
+    h("p", {}, "A number such as 19031217 brings the same gusts every time, from an estimate of the wind at Kitty Hawk. Leave it empty for steady wind."),
     launchSet,
+    aircraft.element,
     h("p", {}, "Applying builds a new aircraft and starts it at once."),
     applyButton,
   );
@@ -896,6 +1184,8 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
     } else if (e.code === "KeyM") {
       setSound(handlers.onToggleSound());
     } else if (e.code === "Escape") {
+      // One Escape closes one thing: with a panel open, a replay under it goes on.
+      if (panels.some((p) => !p.hidden)) e.stopImmediatePropagation();
       closePanels();
     } else if (e.code in CAMERA_KEYS && phase !== "welcome") {
       handlers.onCamera(CAMERA_KEYS[e.code] as CameraMode);
@@ -959,22 +1249,43 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
       if (phase === "welcome") {
         return;
       }
+      if (recordedInput !== null) {
+        const offset = appliedCanard === null ? 0 : (appliedCanard - trimCanardRad) / CANARD_OFFSET_FULL_RAD;
+        drawKnobs(recordedInput.canard / CONTROL_STEPS, recordedInput.warp / CONTROL_STEPS, offset);
+        return;
+      }
       if (controls.canard !== lastSent.canard || controls.warp !== lastSent.warp) {
         lastSent = { canard: controls.canard, warp: controls.warp };
-        const input = engineInput(controls);
-        handlers.onInput(input.canardOffsetRad, input.warpRad);
+        handlers.onInput(engineInput(controls));
       }
       const appliedNorm = appliedCanard === null ? 0 : (appliedCanard - trimCanardRad) / CANARD_OFFSET_FULL_RAD;
       drawKnobs(controls.canard, controls.warp, appliedNorm);
       setSliderValue(elevator, controls.canard);
       setSliderValue(warp, controls.warp);
     },
+    setDesign(design) {
+      aircraft.set(design);
+    },
+    setHeroWings(enabled) {
+      heroWingsCheck.checked = enabled;
+    },
+    showUnflyable(design, reason) {
+      aircraft.set(design);
+      aircraft.refused(design, reason);
+      openPanel(conditionsPanel, toggles.get(conditionsPanel) ?? conditionsPanel);
+      aircraft.element.scrollIntoView({ block: "end" });
+    },
     setCard(info, key) {
       card = info;
+      assistButton.title = assistText(info.assist);
+      const aboutAssist = about.querySelector(".about-assist");
+      if (aboutAssist !== null) {
+        aboutAssist.textContent = assistText(info.assist);
+      }
       scenario = key;
       put(brandPlace, SCENARIO_INFO[key].title);
     },
-    setWind(headwindMps, gustSeed) {
+    setWind(headwindMps, gustSeed, opts) {
       gustInput.value = gustSeed?.toString() ?? "";
       const mphText = (headwindMps * MPS_TO_MPH).toFixed(1).replace(/\.0$/, "");
       windInput.value = mphText;
@@ -982,8 +1293,25 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
       // label says where the slider stands, which is also what Apply and fly will build.
       const shown = windInput.value;
       windValue.textContent = `${shown} mph`;
+      if (opts !== undefined) {
+        const pct = Math.round((opts.throttle ?? 1) * 100);
+        throttleInput.value = String(pct);
+        throttleValue.textContent = `${pct}%`;
+        washSelect.value = opts.slipstream ?? "reciprocal";
+        mechCanardCheck.checked = Boolean(opts.mechanicalCanard);
+        blWindCheck.checked = Boolean(opts.boundaryLayerWind);
+        strikesCheck.checked = Boolean(opts.airframeStrikes);
+        realisticEngineCheck.checked = Boolean(opts.realisticEngine);
+        addedMassCheck.checked = Boolean(opts.addedMass);
+        leverReleasedState = false;
+        syncReleaseBtn();
+        releaseLeverBtn.hidden = !mechCanardCheck.checked;
+        engineCutState = false;
+        syncEngineCutBtn();
+        cutEngineBtn.hidden = !realisticEngineCheck.checked;
+      }
     },
-    update(s, stepMs) {
+    update(s, stepMs, linkage) {
       const v = valueTexts(s);
       put(airspeed.num, v.airspeed);
       put(height.num, v.height);
@@ -1002,17 +1330,20 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
         // to a twentieth, so one shortened step does not flash a slower device.
         const rate = stepMs > 0 ? s.dtAccepted / (stepMs / 1000) : 1;
         rateEma = Number.isNaN(rateEma) ? rate : 0.85 * rateEma + 0.15 * rate;
+        shareEma = 0.85 * shareEma + 0.15 * (s.dtAccepted / STEP_S);
         const shownRate = Math.round(rateEma * 20) / 20;
-        if (rateLabel(shownRate) !== lastRateText) {
-          lastRateText = rateLabel(shownRate);
+        const shortSteps = shareEma < 0.9;
+        if (rateLabel(shownRate, shortSteps) !== lastRateText) {
+          lastRateText = rateLabel(shownRate, shortSteps);
+          const [before, value, after] = rateParts(shownRate, shortSteps);
           // The long wording is trimmed to "0.80× real time" where the bar is a phone's width.
           rateText.replaceChildren(
             ...(lastRateText === ""
               ? []
               : [
-                  h("span", { class: "rate-long" }, "Running at "),
-                  `${shownRate.toFixed(2)}× real time`,
-                  h("span", { class: "rate-long" }, " on this device"),
+                  h("span", { class: "rate-long" }, before),
+                  value,
+                  h("span", { class: "rate-long" }, after),
                 ]),
           );
         }
@@ -1032,18 +1363,36 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
       f("alpha", `${degrees(s.alpha).toFixed(1)}°`);
       f("beta", `${degrees(s.beta).toFixed(1)}°`);
       f("canard", `${degrees(s.canardApplied).toFixed(1)}°${s.assistActive ? " (damper correcting)" : ""}`);
+      f("canardHinge", linkage?.canardHingeNm !== undefined ? `${linkage.canardHingeNm.toFixed(1)} N·m` : "—");
+      f(
+        "canardForce",
+        linkage?.canardPilotN !== undefined
+          ? linkage.leverReleased
+            ? "0.0 N (lever released)"
+            : `${linkage.canardPilotN.toFixed(1)} N`
+          : "—",
+      );
       f("warp", `${degrees(s.warpCommanded).toFixed(1)}°`);
       f("railNormal", `${s.railNormal.toFixed(0)} N`);
       f("skidNormal", `${s.skidNormal.toFixed(0)} N`);
       f("skidFriction", `${s.skidFriction.toFixed(0)} N`);
       f("slide", `${s.slidingDistance.toFixed(2)} m`);
+      f("impact", linkage?.impactSummary ?? "—");
       f("newton", `${s.newtonIterations}, ${s.shortenings}`);
       f("ledger", `${s.ledgerResidual.toExponential(1)} J`);
       f("entropy", `${s.entropy.toFixed(3)} J/K`);
       f("airframe", `${s.airframeEnergy.toFixed(0)} J`);
     },
-    showWelcome() {
+    showWelcome(key, shared) {
       phase = "welcome";
+      scenario = key;
+      put(brandPlace, SCENARIO_INFO[key].title);
+      welcomeShared.hidden = shared === null;
+      welcomeShared.textContent =
+        shared === "flight"
+          ? "This link holds a flight someone flew. The engine will fly its recorded inputs again, in the same wind."
+          : "This link's flight could not be read, so this is a fresh launch.";
+      welcomeFly.textContent = shared === "flight" ? "Watch the flight" : "Take the controls";
       put(welcomeSub, `${SCENARIO_INFO[scenario].title} · ${SCENARIO_INFO[scenario].blurb}`);
       put(welcome.querySelector(".expect") as HTMLElement, EXPECT[scenario]);
       // The Conditions panel opens on the launch it would rebuild.
@@ -1063,8 +1412,11 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
         welcomeFly.focus({ preventScroll: true });
       }
     },
-    showRun(key) {
+    showRun(key, recorded) {
       phase = "run";
+      recordedInput = recorded ? { canard: 0, warp: 0 } : null;
+      pads.inert = recorded;
+      hint.textContent = recorded ? "Flying the recorded inputs. The controls show what they were." : HINT;
       scenario = key;
       put(brandPlace, SCENARIO_INFO[key].title);
       dismissPanels();
@@ -1077,21 +1429,32 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
       lastSent = { canard: NaN, warp: NaN };
       lastOutcome = "";
       rateEma = Number.NaN;
+      shareEma = 1;
     },
-    showResult(facts, key) {
-      if (card === null) {
-        return;
-      }
+    showResult(record, report, note) {
       // The flight's result is what the pilot reads now: no panel stays over it.
       dismissPanels();
-      const described = describeRun(facts, card, key);
+      const described = describeRun(record.facts, record.card, record.launch.scenario);
+      resultNote.hidden = note === null;
+      put(resultNote, note ?? "");
+      resultLink.textContent = LINK_LABEL;
+      resultWhy.textContent = porpoised(report) ? WHY_LABEL : PITCH_LABEL;
+      const assistShare = report?.assistShare ?? 0;
+      resultAssist.hidden = !(assistShare > 0);
+      put(assistShareText, `The assist made ${Math.round(100 * assistShare)}% of the elevator's movement.`);
       put(resultTitle, described.title);
       resultTitle.style.color = described.tone === "warn" ? "var(--danger)" : described.tone === "ok" ? "var(--ok)" : "";
       resultStats.replaceChildren(
-        ...described.stats.map(([label, value]) => h("div", {}, h("dt", {}, label), h("dd", {}, value))),
+        ...described.stats.map(([label, value]) =>
+          h("div", {}, h("dt", {}, label), h("dd", {}, value, h("small", { title: ESTIMATED_NOTE }, "estimated"))),
+        ),
       );
       resultLines.replaceChildren(...described.lines.map((line) => h("p", {}, line)));
       result.hidden = false;
+      if (record.facts.ended !== null && "struck" in record.facts.ended) {
+        // The engine still calls this flying: it knows the skids only.
+        put(statusText, "In the sand");
+      }
       phase = "over";
       pads.hidden = true;
       tools.hidden = true;
@@ -1114,9 +1477,46 @@ export function createHud(root: HTMLElement, handlers: HudHandlers): Hud {
       tools.hidden = true;
       hideHint();
     },
-    setAssist(on) {
+    showReplay() {
+      dismissPanels();
+      result.hidden = true;
+      phase = "replay";
+      recordedInput = { canard: 0, warp: 0 };
+      pads.inert = true;
+      pads.hidden = false;
+      // The replay's first frame sets the state line again.
+      lastOutcome = "";
+    },
+    returnToResult() {
+      dismissPanels();
+      phase = "over";
+      pads.hidden = true;
+      result.hidden = false;
+      put(rangeText, "");
+      resultWatch.focus({ preventScroll: true });
+    },
+    setRecordedInput(input) {
+      recordedInput = input;
+    },
+    addPanel(panel, tool) {
+      panels.push(panel);
+      root.append(panel);
+      if (tool !== undefined) {
+        const button = panelButton(tool.icon, tool.label, panel);
+        button.addEventListener("click", () => {
+          if (!panel.hidden) tool.onOpen();
+        });
+        more.insertBefore(button, soundButton.nextSibling);
+      }
+      return {
+        open(): void {
+          openPanel(panel, resultWhy);
+        },
+      };
+    },
+    setAssist(on, stabilizer) {
       assistButton.setAttribute("aria-pressed", String(on));
-      setTool(assistButton, "assist", on ? "Assist on" : "Assist off");
+      setTool(assistButton, "assist", `${stabilizer ? "Stabilizer" : "Assist"} ${on ? "on" : "off"}`);
     },
     setCamera(mode) {
       for (const [key, button] of cameraButtons) {

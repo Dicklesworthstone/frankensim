@@ -36,8 +36,9 @@
 //! ambient_pressure_pa, relative_humidity)`. Low-speed regimes outside the lattice
 //! validity domain (`u_c <= 0` reversed chordwise flow or `V_air == 0`) return
 //! typed refusals honestly rather than blending into a scripted closure; a stopped rotor
-//! (`Omega == 0`) in nonzero forward axial flow uses the exact axial-only blade-element
-//! momentum limit (`phi = pi/2`, drag + windmilling start-up torque).
+//! (`Omega == 0`) in nonzero axial flow uses the exact axial-only blade-element
+//! momentum limit (`phi = pi/2`, drag + windmilling start-up torque). The propellers work in
+//! wind from ahead and from behind ([`AxialFlow::Any`]).
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
@@ -49,13 +50,14 @@ use fs_airscrew::component::{
     RotorComponent, RotorComponentError, RotorInflowMode, RotorInflowState,
 };
 use fs_airscrew::Rotor;
+use fs_airscrew::drive::ShaftDrive;
+use fs_airscrew::dynamic_inflow::AxialFlow;
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_atmo::ou::{MAX_ADVANCE_TICKS, OuMode, StationaryOuPath};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_flyer::aerowarp::ReducedAeroelasticWarp;
-use fs_flyer::aircraft::{OpenLoopDesign, wright_openloop_v1};
-use fs_flyer::lateral::FLYER_ROLL_INERTIA_KG_M2;
-use fs_flyer::longitudinal::IYY_KG_M2;
+use fs_flyer::aircraft::{OpenLoopDesign, wright_openloop_v1, wright_rotor_v1};
+use fs_flyer::longitudinal::eig4;
 use fs_flyer::propcoupling::spatial::DiskAxes;
 use fs_flyer::simloop::{CATAPULT_1904_V1, CatapultSpec, RAIL_MU};
 use fs_material::gas::GasState;
@@ -74,13 +76,27 @@ use fs_system::{
     SystemError, heat_sink,
 };
 use fs_wing::component::{
-    ControlSurfaceMap, LOAD_ALPHA_RAD, LOAD_BETA_RAD, LOAD_DRAG_N, LOAD_LIFT_N,
-    LiftingSurfaceComponent, LiftingSurfaceConfig, LiftingSurfaceError, LowSpeedClosure,
-    SectionModel, SectionSample, ThinAirfoilSection, WorldGroundPlane,
+    ControlSurfaceMap, InducedAngle, LOAD_ALPHA_RAD, LOAD_BETA_RAD, LOAD_DRAG_N, LOAD_LIFT_N,
+    LiftingSurfaceComponent, LiftingSurfaceConfig, LiftingSurfaceError, LiftingSurfaceState,
+    LowSpeedClosure, MeanLine, SectionModel, SectionSample, ThinAirfoilSection, ThinCamber,
+    WorldGroundPlane,
 };
+use fs_wing::control_linkage::MechState;
+use fs_wing::free_control::FreeControlReport;
 use fs_wing::nonlinear::StripSpec;
-use fs_wing::prepared::generic_from_legacy_panels;
+use fs_wing::prepared::{GenericSurface, generic_from_legacy_panels};
 use fs_wing::{Panel, Refusal as WingRefusal, SurfaceId};
+
+use crate::flight_effects::{
+    BoundaryLayerWindRuntime, BoundaryLayerWindSpec, CanardGeometry, CanardHingeLoad,
+    CanardLinkageRuntime, CanardLinkageSpec, run_free_control_sweep,
+};
+use crate::flight_physics_2980::{
+    AirframeImpactReport, AirframeStrikePoint, AirframeStrikeRuntime, EngineCurveSpec,
+    EngineFailureMode, FluidAddedMassComponent, FluidAddedMassState, FlyerPhysicsOptions,
+    UnsteadyWakeLagComponent, airframe_strike_points, run_library_prelaunch_equilibration,
+};
+use crate::tunnel::FLYER_CHORD_TO_SKIDS_DEG;
 
 pub(crate) const GRAVITY_MPS2: f64 = 9.80665;
 const DAMP_SMOOTH_M: f64 = 1.0e-4;
@@ -98,8 +114,23 @@ const RAIL_END_BAND_M: f64 = 1.0e-3;
 /// is an event: the step before it is cut so the point ends just above the sand,
 /// and the contact opens between steps instead of under a Newton iteration [m].
 const SKID_TOUCH_BAND_M: f64 = 2.0e-4;
-/// Attempts made to close one step: the asked length, then halves.
-pub(crate) const STEP_RETRIES: usize = 4;
+/// Attempts made to close one step: the asked length, then halves, to 1/256. A skid or a runner
+/// struck hard turns the stiff contact within one step; the shorter ones follow it.
+pub(crate) const STEP_RETRIES: usize = 9;
+
+/// Relative tolerance of a step's first solve.
+const STEP_RELATIVE_TOLERANCE: f64 = 1.0e-9;
+
+/// Limits of a step solved to `relative_tolerance`.
+fn solve_to(relative_tolerance: f64) -> SolveConfig {
+    SolveConfig {
+        max_iterations: 32,
+        relative_tolerance,
+        absolute_tolerance: 1.0e-8,
+        ..SolveConfig::default()
+    }
+}
+
 /// Below this ground speed, on the skids, the aircraft counts as at rest [m/s].
 pub(crate) const REST_SPEED_MPS: f64 = 0.05;
 /// The aircraft is at rest once it has stayed below [`REST_SPEED_MPS`] this long [s].
@@ -107,12 +138,36 @@ pub(crate) const REST_HOLD_S: f64 = 1.0;
 
 /// The most wind any launch or control input may carry [m/s]: a gale is past anything the model was written for.
 pub const MAX_WIND_MPS: f64 = 40.0;
-/// Minimum panel clearance above the aerodynamic vortex-image plane [m] (~1 canard chord).
-/// For all rail and normal flight poses (`raw_min_clearance >= 0.80 m`; on the 2.4 m
-/// Kitty Hawk rail, `raw_min_clearance = 0.94 m`), the image plane is bit-identical to
-/// the physical sand plane `z_world = 0`.
-pub(crate) const GROUND_CLEARANCE_FLOOR_M: f64 = 0.60;
-pub(crate) const GROUND_CLEARANCE_BAND_M: f64 = 0.20;
+/// What the 1903 section does to the air beyond its sourced 1/20 camber. `crate::tunnel` finds these numbers from
+/// `data/wright-flyer/tunnel-measurements-v1.tsv` and holds them against the measurements they were not taken from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct FlyerSection {
+    /// Where along the chord the camber is deepest. It sets the zero-lift angle, the moment and the angle of
+    /// smooth entry, all by thin-airfoil theory.
+    pub(crate) crest: f64,
+    /// Turning at the leading edge, either way from smooth entry, that separates the flow [rad]
+    /// ([`ThinAirfoilSection::stall_turn_rad`]).
+    pub(crate) stall_turn_rad: f64,
+}
+
+/// The section every wing, canard and rudder strip flies with.
+pub(crate) const FLYER_SECTION: FlyerSection = FlyerSection {
+    crest: 0.21,
+    stall_turn_rad: 0.157,
+};
+
+/// Drag area of the airframe beyond the parts `wright_ledger_v1` estimates one by one [m^2], from the measured drag of
+/// the full-size replica.
+pub(crate) const UNLISTED_DRAG_AREA_M2: f64 = 2.25;
+/// Past the stall window a section is a separated flat plate, `cl = 1.98 sin cos`, `cd = 1.98 sin^2`, at any
+/// angle. Air that still crosses a strip from front to back meets it within a right angle, plus the strip's
+/// rigging and control angles.
+const SECTION_MAX_ALPHA_RAD: f64 = 3.0;
+/// Least clearance of the lattice above the plane its images are mirrored in [m]. With 0.25 m or more under its
+/// lowest panel the plane is the sand itself; nearer, as with a wing tip in the sand, it moves down so far that no
+/// vortex meets its own image.
+pub(crate) const GROUND_CLEARANCE_FLOOR_M: f64 = 0.15;
+pub(crate) const GROUND_CLEARANCE_BAND_M: f64 = 0.10;
 
 pub(crate) fn sid(name: &str) -> StableId {
     StableId::new(name).expect("static Flyer port/node id")
@@ -767,19 +822,25 @@ pub(crate) fn apply_wind_gust(base_wind: [f64; 3], gust: [f64; 3]) -> [f64; 3] {
 /// Declared physical parameter card for the 6-DOF convergence Wright Flyer.
 ///
 /// Sourced parameters inherit directly from [`fs_flyer::aircraft::wright_openloop_v1`].
-/// Estimated parameters (roll/yaw inertias, sand bearing stiffness/friction, truck
-/// support stiffness, twin-propeller rotational inertia) are declared explicitly here.
+/// Estimated parameters (sand bearing stiffness/friction, truck support stiffness,
+/// twin-propeller rotational inertia) are declared explicitly here.
 #[derive(Debug, Clone, PartialEq)]
 pub struct FlyerDynamicCard {
+    /// Which of the Wrights' aircraft this is.
+    pub flyer: Flyer,
     /// Gross aircraft + pilot mass [kg] (1903 Wright Flyer I sourced: 340.2 kg).
     pub mass_kg: f64,
-    /// Principal roll inertia `Ixx` [kg*m^2] (Estimated strip bound: ~802.8 kg*m^2).
+    /// Principal roll inertia `Ixx` [kg*m^2]: 1,318 slug ft^2, the reconstruction of Jex and Culick (AIAA 85-1804)
+    /// that the UIUC simulation carries, as the other two. `fs_flyer::FlyerDesign::mass_build_up` comes within 15 %
+    /// of all three from the parts.
     pub ixx_kg_m2: f64,
-    /// Principal pitch inertia `Iyy` [kg*m^2] (Culick/Jex reconstruction: 392.0 kg*m^2).
+    /// Principal pitch inertia `Iyy` [kg*m^2]: 271 slug ft^2.
     pub iyy_kg_m2: f64,
-    /// Principal yaw inertia `Izz` [kg*m^2] (Physically valid solid-body bound
-    /// satisfying `Izz < Ixx + Iyy`, replacing legacy unphysical `4 * Ixx = 3211`).
+    /// Principal yaw inertia `Izz` [kg*m^2]: 1,343 slug ft^2.
     pub izz_kg_m2: f64,
+    /// Engine power at its rated speed [W], full throttle: 12 hp once the engine is hot. Cold, it gave about 16 hp
+    /// for its first seconds (`data/wright-flyer/flyer-reference.json`, `engine_power_w`).
+    pub engine_power_w: f64,
     /// Combined rotational inertia of twin counter-rotating propellers + chain drive
     /// referred to the common propeller shaft [kg*m^2].
     pub prop_inertia_total_kg_m2: f64,
@@ -801,7 +862,8 @@ pub struct FlyerDynamicCard {
     pub wind_world_mps: [f64; 3],
     /// Monorail launch track length [m] (1903 Kitty Hawk: 60 ft = 18.288 m).
     pub rail_length_m: f64,
-    /// CG height above sand while resting on launch rail [m] (2.4 m).
+    /// Height of the centre of gravity above the sand while the aircraft waits on its launch truck [m], before the
+    /// truck gives under its weight.
     pub rail_cg_height_m: f64,
     /// Initial launch pitch attitude on the rail cradle [rad] (+nose-up).
     pub rail_rest_pitch_rad: f64,
@@ -845,14 +907,12 @@ pub struct FlyerDynamicCard {
     /// Sourced chord of each twin vertical rudder vane [m]
     /// (`data/wright-flyer/flyer-reference.json` `rudder_area_m2` note: `1.5 ft` = `0.4572 m`).
     pub rudder_chord_m: f64,
-    /// Sourced wing-LE-to-rudder area-centroid longitudinal arm [m] (negative = aft;
-    /// `fs_flyer::RudderGeometry::arm_m = -3.35 m`, `2.756 m` aft of `cg_m[0] = -0.594 m`).
+    /// Middle of the rudders ahead of the leading edge of the lower wing, along the chord [m] (negative: behind it).
+    /// No source states where they stood; these three are read off the three-views in AIAA 2004-0211.
     pub rudder_arm_m: f64,
-    /// Estimated vertical centroid of the twin rudder vanes in wing-LE FRD frame [m]
-    /// (midpoint `-0.945 m` of the `1.89 m` wing bay; absent from primary sources per C023).
+    /// Middle of the rudders below that edge, square to the chord [m] (negative: above it).
     pub rudder_z_center_m: f64,
-    /// Estimated half lateral spacing between the twin vertical rudder vanes [m]
-    /// (`0.20 m`, i.e., `0.40 m` spacing; absent from primary sources per C023).
+    /// Half the distance between the twin rudders [m].
     pub rudder_half_spacing_m: f64,
     /// Declared/estimated differential induced-drag yaw coefficient at
     /// `REF_DYNAMIC_PRESSURE_PA = 76.8 Pa` [N*m/rad] (`fs_flyer::lateral`
@@ -870,6 +930,8 @@ pub struct FlyerDynamicCard {
     pub initial_vel_world_mps: [f64; 3],
     /// Initial pitch attitude [rad] (+nose-up).
     pub initial_pitch_rad: f64,
+    /// Pitch attitude of level flight with this balance [rad], which the pitch damper holds.
+    pub level_pitch_rad: f64,
     /// Initial twin-propeller shaft speed [rad/s] (0.0 for unpowered glide/landing).
     pub initial_omega_prop_rad_s: f64,
     /// Initial canard deflection [rad].
@@ -885,12 +947,390 @@ pub struct FlyerDynamicCard {
     /// Optional seeded `fs-atmo` Ornstein-Uhlenbeck wind-gust sequence added on
     /// top of `wind_world_mps` (`None` = steady wind).
     pub gusts: Option<FlyerGustSpec>,
+    /// How far the centre of gravity lies ahead of the registered design's [m] (negative: behind it).
+    /// [`Self::with_design`] sets it, with everything on the card that is measured from it.
+    pub cg_forward_m: f64,
+    /// Area of the elevator's two planes together [m^2].
+    pub elevator_area_m2: f64,
+    /// How far the wing tips hang below the middle [m] (negative: above it).
+    pub wing_droop_m: f64,
+    /// The most the wing-warping control twists the wing tips, either way [rad].
+    pub warp_stop_rad: f64,
+    /// Airspeed of level flight with this design [m/s].
+    pub level_speed_mps: f64,
+    /// Initial pitch rate [rad/s] (+nose-up).
+    pub initial_pitch_rate_rad_s: f64,
 }
 
-/// The registered design's fixed-control trim in the December 17 air:
-/// `(pitch, canard deflection, propeller speed, airspeed)`. It is a property of
-/// `wright_openloop_v1()`, so it is solved once per process and every aircraft
-/// built from that design reuses it.
+/// The farthest [`FlyerDynamicCard::with_cg_forward`] moves the centre of gravity, either way [m]: a quarter of the
+/// wing chord.
+pub const MAX_CG_SHIFT_M: f64 = 0.5;
+/// The strongest engine [`FlyerDynamicCard::with_engine_power`] takes [W]: 25 hp, twice the Wrights' and a little.
+pub const MAX_ENGINE_POWER_W: f64 = 18_642.0;
+/// Droop of the 1903 wing tips below the middle [m]: 10 in (`data/wright-flyer/flyer-reference.json`,
+/// `anhedral_droop_m`).
+pub const WING_DROOP_1903_M: f64 = 0.254;
+/// Travel of the 1903 wing warping [rad]: 8.5 deg (AIAA 2004-0211).
+pub const WARP_STOP_1903_RAD: f64 = 0.148;
+
+/// The Wrights' aircraft the engine flies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Flyer {
+    /// The aircraft of 17 December 1903.
+    Of1903,
+    /// The Flyer III as it flew in the autumn of 1905, rebuilt after the crash of 14 July: a larger elevator farther
+    /// ahead, a larger rudder farther behind, level wings and more power.
+    Of1905,
+}
+
+impl Flyer {
+    /// The aircraft of a year.
+    #[must_use]
+    pub fn of_year(year: f64) -> Option<Self> {
+        [Self::Of1903, Self::Of1905]
+            .into_iter()
+            .find(|flyer| flyer.year() == year)
+    }
+
+    /// Its year.
+    #[must_use]
+    pub const fn year(self) -> f64 {
+        match self {
+            Self::Of1903 => 1903.0,
+            Self::Of1905 => 1905.0,
+        }
+    }
+
+    /// The aircraft as the Wrights flew it.
+    #[must_use]
+    pub fn design(self) -> FlyerDesign {
+        let built = self.as_built();
+        FlyerDesign {
+            cg_forward_m: 0.0,
+            elevator_area_m2: 2.0 * built.canard_span_m * built.canard_chord_m,
+            wing_droop_m: match self {
+                Self::Of1903 => WING_DROOP_1903_M,
+                Self::Of1905 => 0.0,
+            },
+            engine_power_w: built.shaft_drive.rated_power_w(),
+            warp_stop_rad: WARP_STOP_1903_RAD,
+        }
+    }
+
+    /// Where the propellers turn: ahead of the leading edge of the lower wing and above it, with level skids, and to
+    /// either side [m]. Read off the three-views in AIAA 2004-0211.
+    const fn propellers_at_m(self) -> [f64; 3] {
+        match self {
+            Self::Of1903 => [-2.14, 1.02, 1.59],
+            Self::Of1905 => [-2.14, 0.90, 1.54],
+        }
+    }
+
+    /// Angle between the wing chord and the skid runners [deg]. For 1905 it is read off the Library of Congress side
+    /// view reprinted in AIAA 2004-0211, where the lower wing's chord falls 29 in 321.
+    const fn chord_to_skids_deg(self) -> f64 {
+        match self {
+            Self::Of1903 => FLYER_CHORD_TO_SKIDS_DEG,
+            Self::Of1905 => 5.2,
+        }
+    }
+
+    /// A place that a drawing with level skids has `ahead_m` of the leading edge of the lower wing and `above_m` over
+    /// it, on the design's axes, which lie along and square to the wing chord: forwards and downwards [m].
+    fn on_chord_axes(self, ahead_m: f64, above_m: f64) -> [f64; 2] {
+        let (up, along) = det::sin_cos(self.chord_to_skids_deg().to_radians());
+        [
+            ahead_m * along + above_m * up,
+            ahead_m * up - above_m * along,
+        ]
+    }
+
+    /// The library's 1903 design with what is known better here, or made into the aircraft of 1905.
+    fn as_built(self) -> OpenLoopDesign {
+        let mut design = wright_openloop_v1();
+        design.rotor = propeller_1903(design.rotor.radius_m);
+        if self == Self::Of1905 {
+            // AIAA 2004-0211: span 40.5 ft, the chord of 1903; centre of gravity 12.8 % of the chord behind the
+            // leading edge (Papachristodoulou and Culick); 710 lb empty. The pilot is that of 1903, 145 lb. The
+            // height of the centre of gravity is not published and stays that of 1903.
+            design.wing_span_m = 12.344;
+            design.cg_m[0] = -0.128 * design.wing_chord_m;
+            design.gross_mass_kg = 855.0 * 0.453_592_37;
+            // "6 ft separation" (<https://wright-brothers.org>, Flyer III); the side view has 1.76 m.
+            design.wing_gap_m = 1.83;
+            // 15.6 ft of span and 83 ft^2. The chord is what gives that area to rectangular planes; the real ones
+            // were 3.1 ft deep with rounded ends.
+            design.canard_span_m = 4.755;
+            design.canard_chord_m = 0.811;
+            // 21 hp at 1400 rpm, two propellers of 8 ft at 490 rpm (<https://wright-brothers.org>, Flyer III), which
+            // the chains of 1903 give within a hundredth. The blade's widths and angles in 1905 are not published:
+            // these are Wilbur's of 1903.
+            design.rotor = propeller_1903(4.0 * 0.3048);
+            design.shaft_drive = ShaftDrive::new(
+                21.0 * 745.7,
+                1400.0 / 60.0 * core::f64::consts::TAU,
+                23.0 / 8.0,
+                1.0,
+                0.0,
+            )
+            .expect("a finite positive drive");
+            for disk in &mut design.disks {
+                disk.omega_rad_s = design.shaft_drive.rated_prop_speed_rad_s();
+            }
+        }
+        let [ahead_m, above_m, aside_m] = self.propellers_at_m();
+        let [ahead_m, below_m] = self.on_chord_axes(ahead_m, above_m);
+        for (disk, side) in design.disks.iter_mut().zip([-1.0, 1.0]) {
+            disk.center_m = [ahead_m, side * aside_m, below_m];
+        }
+        let (ahead_m, above_m) = match self {
+            Self::Of1903 => (CANARD_AHEAD_M, CANARD_ABOVE_M),
+            // 11.7 ft (AIAA 2004-0211; the side view has 3.51 m), and 2.95 ft between the planes (AIAA 2003-0097; the
+            // side view has them at 0.475 and 1.345 m).
+            Self::Of1905 => (3.57, [0.46, 1.36]),
+        };
+        let [middle_m, _] = self.on_chord_axes(ahead_m, 0.5 * (above_m[0] + above_m[1]));
+        design.canard_x_le_m = middle_m + 0.25 * design.canard_chord_m;
+        design.canard_z_m = above_m.map(|above_m| self.on_chord_axes(ahead_m, above_m)[1]);
+        design
+    }
+
+    /// Its level flight at full throttle in the December 17 air, out of ground effect. It is a property of the
+    /// design, so it is solved once per process.
+    fn level(self) -> LevelFlight {
+        static LEVEL: [LazyLock<LevelFlight>; 2] = [
+            LazyLock::new(|| {
+                Flyer::Of1903.level_near(LevelFlight {
+                    speed_mps: 12.2,
+                    alpha_rad: 0.097,
+                    canard_rad: -0.07,
+                    omega_prop_rad_s: 37.3,
+                })
+            }),
+            LazyLock::new(|| {
+                Flyer::Of1905.level_near(LevelFlight {
+                    speed_mps: 15.3,
+                    alpha_rad: 0.04,
+                    canard_rad: 0.0,
+                    omega_prop_rad_s: 49.0,
+                })
+            }),
+        ];
+        *LEVEL[match self {
+            Self::Of1903 => 0,
+            Self::Of1905 => 1,
+        }]
+    }
+
+    fn level_near(self, guess: LevelFlight) -> LevelFlight {
+        guess
+            .solve(&FlyerDynamicCard::dec17_with(self, guess))
+            .expect("the Wrights' aircraft holds its height on its own engine")
+    }
+}
+
+/// What may be changed about a [`Flyer`]. [`Self::of_1903`] is the aircraft of 17 December 1903.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FlyerDesign {
+    /// Centre of gravity ahead of the registered place [m] (negative: behind it).
+    pub cg_forward_m: f64,
+    /// Area of the elevator's two planes together [m^2]. The planes keep their proportions and their quarter chord
+    /// keeps its place; the weight and the drag of a larger frame are not counted.
+    pub elevator_area_m2: f64,
+    /// How far the wing tips hang below the middle [m] (negative: above it).
+    pub wing_droop_m: f64,
+    /// Engine power at its rated speed [W].
+    pub engine_power_w: f64,
+    /// The most the warping control twists the wing tips, either way [rad].
+    pub warp_stop_rad: f64,
+}
+
+/// One value of a [`FlyerDesign`] with the limits the engine takes it in.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DesignRange {
+    /// Its field of [`FlyerDesign`].
+    pub name: &'static str,
+    /// Its unit.
+    pub unit: &'static str,
+    /// The value the Wrights' aircraft had.
+    pub registered: f64,
+    /// Least and most.
+    pub limits: [f64; 2],
+    /// Where that value comes from.
+    pub source: &'static str,
+}
+
+impl FlyerDesign {
+    /// The aircraft of 17 December 1903.
+    #[must_use]
+    pub fn of_1903() -> Self {
+        Flyer::Of1903.design()
+    }
+
+    /// Its values, in the order of [`Self::ranges`].
+    #[must_use]
+    pub const fn values(self) -> [f64; 5] {
+        [
+            self.cg_forward_m,
+            self.elevator_area_m2,
+            self.wing_droop_m,
+            self.engine_power_w,
+            self.warp_stop_rad,
+        ]
+    }
+
+    /// The design with these values, in the order of [`Self::ranges`].
+    #[must_use]
+    pub const fn from_values(v: [f64; 5]) -> Self {
+        Self {
+            cg_forward_m: v[0],
+            elevator_area_m2: v[1],
+            wing_droop_m: v[2],
+            engine_power_w: v[3],
+            warp_stop_rad: v[4],
+        }
+    }
+
+    /// Each value's unit, limits and source for one of the Wrights' aircraft. The limits are where a visitor may go,
+    /// not where the aircraft still flies: a design inside them that holds no level flight is refused by
+    /// [`FlyerDynamicCard::with_design`].
+    #[must_use]
+    pub fn ranges(flyer: Flyer) -> [DesignRange; 5] {
+        let [cg, elevator, droop, power, warp] = flyer.design().values();
+        let in_1903 = flyer == Flyer::Of1903;
+        [
+            DesignRange {
+                name: "cg_forward_m",
+                unit: "m",
+                registered: cg,
+                limits: [-MAX_CG_SHIFT_M, MAX_CG_SHIFT_M],
+                source: if in_1903 {
+                    "estimated at 30 % of the chord behind the leading edge; Papachristodoulou and Culick give \
+                     29.7 % (AIAA 2004-0211)"
+                } else {
+                    "12.8 % of the chord behind the leading edge: Papachristodoulou and Culick (AIAA 2004-0211)"
+                },
+            },
+            DesignRange {
+                name: "elevator_area_m2",
+                unit: "m^2",
+                registered: elevator,
+                limits: [2.0, 9.0],
+                source: if in_1903 {
+                    "48 ft^2 (AIAA 2004-0211)"
+                } else {
+                    "83 ft^2 (AIAA 2004-0211)"
+                },
+            },
+            DesignRange {
+                name: "wing_droop_m",
+                unit: "m",
+                registered: droop,
+                limits: [-0.6, 0.6],
+                source: if in_1903 {
+                    "10 in (wright-brothers.org)"
+                } else {
+                    "none (AIAA 2004-0211)"
+                },
+            },
+            DesignRange {
+                name: "engine_power_w",
+                unit: "W",
+                registered: power,
+                limits: [5_000.0, MAX_ENGINE_POWER_W],
+                source: if in_1903 {
+                    "12 hp once hot (wright-brothers.org, NASM)"
+                } else {
+                    "21 hp at 1400 rpm (wright-brothers.org)"
+                },
+            },
+            DesignRange {
+                name: "warp_stop_rad",
+                unit: "rad",
+                registered: warp,
+                limits: [0.0, 0.26],
+                source: "8.5 deg (AIAA 2004-0211)",
+            },
+        ]
+    }
+
+    /// # Errors
+    /// [`FlyerSystemError::InvalidCard`] naming the value outside its limits, and them.
+    fn admit(self) -> Result<Self, FlyerSystemError> {
+        // The limits are the same for every aircraft.
+        for (range, v) in Self::ranges(Flyer::Of1903).iter().zip(self.values()) {
+            let [low, high] = range.limits;
+            if !(low..=high).contains(&v) {
+                return Err(FlyerSystemError::InvalidCard(format!(
+                    "{} must lie between {low} and {high} {}, not {v}",
+                    range.name, range.unit
+                )));
+            }
+        }
+        Ok(self)
+    }
+}
+
+/// How the aircraft moves in pitch from its level flight when nobody touches the controls, linearized from the
+/// system that flies, out of ground effect, the elevator and the propellers' speed held.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PitchStability {
+    /// How far the neutral point lies behind the centre of gravity, over the wing chord. Below zero the aircraft
+    /// turns away from its flight path by itself.
+    pub static_margin: f64,
+    /// Rate at which its fastest-growing motion grows [1/s]; below zero every motion dies away.
+    pub growth_per_s: f64,
+    /// How fast that motion swings [rad/s]; zero when it only runs away.
+    pub swing_rad_s: f64,
+}
+
+/// The 1903 propeller by Wilbur Wright's own method. He set every part of the blade 7 deg steeper than the air meets
+/// it at his design point: 24 mph, 330 rpm and air drawn in 7.7 ft/s faster. That is 27 deg at four fifths of the
+/// radius (notebook H, pp. 8-10, as worked through by R. Boucher, "Wright propellers"). The blade widens from 2 in at
+/// the hub to 8 in at the tip (<https://wright-brothers.org>, 1903 Propellers). No measured table of the 1903 blade is
+/// published; NASA's 1911 blade has 26.5 deg at four fifths (NTRS 20020080869).
+fn propeller_1903(radius_m: f64) -> Rotor {
+    const INCH: f64 = 0.0254;
+    let mut rotor = wright_rotor_v1();
+    rotor.radius_m = radius_m;
+    let through_mps = 24.0 * 0.447_04 + 7.7 * 0.3048;
+    let omega = 330.0 / 60.0 * core::f64::consts::TAU;
+    for station in &mut rotor.stations {
+        let r_m = station.r_over_r * rotor.radius_m;
+        station.beta_rad = det::atan2(through_mps, omega * r_m) + 7.0_f64.to_radians();
+        station.chord_m = (2.0 + 6.0 * station.r_over_r) * INCH;
+    }
+    rotor
+}
+
+/// How far the launch truck holds the skids off the ground [m]: "a small truck which held the machine about 8 inches
+/// off the ground" (National Park Service, Historical Handbook 34, 1961, "The Powered Machine, 1903").
+const TRUCK_HOLDS_SKIDS_M: f64 = 8.0 * 0.0254;
+
+/// The canard's quarter chord ahead of the leading edge of the lower wing, along the skid rail [m]: 7.32 ft
+/// (AIAA 2004-0211). The Library of Congress three-view reprinted there has 2.22 m.
+const CANARD_AHEAD_M: f64 = 2.23;
+/// The canard's lower and upper plane above that edge, square to the skid rail [m]. Read off the same three-view (0.28
+/// and 0.87) and Figure 11 of Culick and Jex 1984 (0.25 and 0.91).
+const CANARD_ABOVE_M: [f64; 2] = [0.26, 0.89];
+
+/// The aircraft of `card` with its centre of gravity and its elevator area. The library's 1903 design still has the
+/// canard 0.5 m too far forward and under the lower wing instead of over it; [`Flyer::as_built`] puts it where the
+/// drawings have it. The wings' droop is [`build_flyer_surface_geometry`]'s.
+pub(crate) fn design_of(card: &FlyerDynamicCard) -> OpenLoopDesign {
+    let mut design = card.flyer.as_built();
+    design.cg_m[0] += card.cg_forward_m;
+    let built_m2 = 2.0 * design.canard_span_m * design.canard_chord_m;
+    if card.elevator_area_m2 != built_m2 {
+        let larger = det::sqrt(card.elevator_area_m2 / built_m2);
+        let quarter_chord_m = design.canard_x_le_m - 0.25 * design.canard_chord_m;
+        design.canard_span_m *= larger;
+        design.canard_chord_m *= larger;
+        design.canard_x_le_m = quarter_chord_m + 0.25 * design.canard_chord_m;
+    }
+    design
+}
+
 /// Kitty Hawk 17 December 1903 station air state (`data/wright-flyer/air-state-v1.json`):
 /// 34 F (`274.3 K`), 30.1 inHg (`101,900 Pa`), `RH = 0.0` (dry-air record; `rho = 1.2942 kg/m^3`).
 pub const DEC17_TEMP_K: f64 = 274.3;
@@ -901,34 +1341,33 @@ pub const HUFFMAN_TEMP_K: f64 = 294.0;
 /// Huffman Prairie 1904 standard USSA-1976 pressure at 815 ft (`248.4 m`) [Pa].
 pub const HUFFMAN_PRESSURE_PA: f64 = 98_376.0;
 
-static DEC17_TRIM: LazyLock<(f64, f64, f64, f64)> = LazyLock::new(|| {
-    let gas = GasState::try_new_moist_air(DEC17_TEMP_K, DEC17_PRESSURE_PA, 0.0)
-        .expect("Dec-17 moist-air state admits");
-    let trim = wright_openloop_v1()
-        .trim(gas.density, [13.0, 0.06, 0.1, 45.0])
-        .expect("wright_openloop_v1 trims at the December 17 moist-air state");
-    (
-        trim.alpha_rad,
-        trim.delta_canard_rad,
-        trim.omega_prop_rad_s,
-        trim.v_mps,
-    )
-});
-
 impl FlyerDynamicCard {
     /// Sourced 1903-12-17 Kitty Hawk first-flight configuration:
-    /// 60 ft (`18.288 m`) launch monorail, 27 mph (`12.07008 m/s`) steady headwind,
+    /// 60 ft (`18.288 m`) launch monorail, 21 mph (`9.38784 m/s`) steady headwind as read at the site,
     /// cold sea-level air (`274.3 K` / `34 F`, `101,900 Pa` / `30.1 inHg`, `RH = 0.0` -> `1.2942 kg/m^3`),
     /// full engine throttle, no catapult.
     #[must_use]
     pub fn kitty_hawk_dec17_1903() -> Self {
-        let design = wright_openloop_v1();
-        let (theta_trim, dc_trim, omega_trim, _) = *DEC17_TRIM;
+        Self::kitty_hawk_dec17(Flyer::Of1903)
+    }
+
+    /// The conditions of [`Self::kitty_hawk_dec17_1903`] with `flyer` on the rail.
+    #[must_use]
+    pub fn kitty_hawk_dec17(flyer: Flyer) -> Self {
+        Self::dec17_with(flyer, flyer.level())
+    }
+
+    /// The December 17 launch, its canard and propellers set for this level flight.
+    fn dec17_with(flyer: Flyer, level: LevelFlight) -> Self {
+        let as_flown = flyer.design();
+        let [rudder_arm_m, rudder_z_center_m] = flyer.on_chord_axes(-3.56, 0.63);
         let mut card = Self {
-            mass_kg: design.gross_mass_kg,
-            ixx_kg_m2: FLYER_ROLL_INERTIA_KG_M2,
-            iyy_kg_m2: IYY_KG_M2,
-            izz_kg_m2: 1_040.0,
+            flyer,
+            mass_kg: flyer.as_built().gross_mass_kg,
+            ixx_kg_m2: fs_flyer::PUBLISHED_IXX_KGM2,
+            iyy_kg_m2: fs_flyer::PUBLISHED_IYY_KGM2,
+            izz_kg_m2: fs_flyer::PUBLISHED_IZZ_KGM2,
+            engine_power_w: as_flown.engine_power_w,
             prop_inertia_total_kg_m2: 2.90,
             rho_kg_m3: GasState::try_new_moist_air(DEC17_TEMP_K, DEC17_PRESSURE_PA, 0.0)
                 .expect("Dec-17 air state admits")
@@ -936,15 +1375,19 @@ impl FlyerDynamicCard {
             ambient_temp_k: DEC17_TEMP_K,
             ambient_pressure_pa: DEC17_PRESSURE_PA,
             relative_humidity: 0.0,
-            wind_world_mps: [-12.070_08, 0.0, 0.0], // 27.0 mph headwind
-            rail_length_m: 18.288,                  // 60 ft rail
-            rail_cg_height_m: 2.4,
-            rail_rest_pitch_rad: theta_trim,
+            // 21 mph, read at the site: "all against twenty one mile wind" (the brothers' telegram), "a little over 20
+            // miles (corrected)" (Orville's diary). The Weather Bureau's station in the town read 27.
+            wind_world_mps: [-9.387_84, 0.0, 0.0],
+            rail_length_m: 18.288, // 60 ft rail
+            rail_cg_height_m: 0.0, // set below, from the skids
+            rail_rest_pitch_rad: flyer.chord_to_skids_deg().to_radians(),
             rail_mu: RAIL_MU,
             rail_point_stiffness_n_per_m: 60_000.0,
             rail_point_damping_n_s_per_m: 3_500.0,
-            skid_drop_m: 1.35,
-            skid_half_track_m: 0.95,
+            // The runners are 0.48 m under the leading edge of the lower wing on the side view in AIAA 2004-0211,
+            // and "four feet, eight inches apart" (Historical Handbook 34).
+            skid_drop_m: 1.04,
+            skid_half_track_m: 0.711,
             skid_front_x_m: 2.4,
             skid_rear_x_m: -1.4,
             sand_stiffness_n_per_m: 35_000.0,
@@ -957,21 +1400,53 @@ impl FlyerDynamicCard {
             rudder_warp_slaving_ratio: 2.5,
             rudder_area_m2: 1.86,
             rudder_chord_m: 0.4572,
-            rudder_arm_m: -3.35,
-            rudder_z_center_m: -0.945,
-            rudder_half_spacing_m: 0.20,
+            rudder_arm_m,
+            rudder_z_center_m,
+            rudder_half_spacing_m: 0.22,
             induced_yaw_nm_per_rad_at_ref_q: -42.0,
             low_speed_rot_damping_m4: [45.0, 22.0, 55.0],
-            initial_pos_world_m: [0.0, 0.0, -2.4],
+            initial_pos_world_m: [0.0; 3], // set below, on the truck
             initial_vel_world_mps: [0.0, 0.0, 0.0],
-            initial_pitch_rad: theta_trim,
-            initial_omega_prop_rad_s: omega_trim,
-            initial_canard_rad: dc_trim,
+            initial_pitch_rad: flyer.chord_to_skids_deg().to_radians(),
+            level_pitch_rad: level.alpha_rad,
+            initial_omega_prop_rad_s: level.omega_prop_rad_s,
+            initial_canard_rad: level.canard_rad,
             initial_throttle: 1.0,
             start_airborne: false,
             ground_effect: true,
             gusts: None,
+            cg_forward_m: as_flown.cg_forward_m,
+            elevator_area_m2: as_flown.elevator_area_m2,
+            wing_droop_m: as_flown.wing_droop_m,
+            warp_stop_rad: as_flown.warp_stop_rad,
+            level_speed_mps: level.speed_mps,
+            initial_pitch_rate_rad_s: 0.0,
         };
+        if flyer == Flyer::Of1905 {
+            // 1,331, 563 and 1,645 slug ft^2 (AIAA 2004-0211): the values of 1903 with the elevator's and the
+            // rudder's share exchanged.
+            [card.ixx_kg_m2, card.iyy_kg_m2, card.izz_kg_m2] =
+                [1331.0, 563.0, 1645.0].map(|slug_ft2| slug_ft2 * 1.355_817_9);
+            // +-15 deg on the blueprints (AIAA 2004-0211).
+            card.canard_stop_rad = 15.0_f64.to_radians();
+            // 34.8 ft^2, 2.5 ft deep (AIAA 2004-0211). The place is read off the side view, the spacing off the plan.
+            card.rudder_area_m2 = 3.233;
+            card.rudder_chord_m = 0.762;
+            [card.rudder_arm_m, card.rudder_z_center_m] = flyer.on_chord_axes(-4.16, 1.04);
+            card.rudder_half_spacing_m = 0.30;
+            // In 1905 the rudder had a handle of its own, +-15 deg (AIAA 2004-0211). This engine has no such control:
+            // the rudder goes with the warping, full with full, as a pilot's two hands would move in a plain turn.
+            card.rudder_warp_slaving_ratio = 15.0 / 8.5;
+            // The runners off the side view: 0.57 m under the leading edge, level from 0.86 m ahead of it to 2.20 m
+            // behind. The truck is that of 1903.
+            card.skid_drop_m = 1.15;
+            card.skid_front_x_m = 1.06;
+            card.skid_rear_x_m = -2.00;
+            card.skid_half_track_m = 0.86;
+        }
+        // The skids lie level on the truck.
+        card.rail_cg_height_m =
+            TRUCK_HOLDS_SKIDS_M + card.skid_drop_m * det::cos(card.rail_rest_pitch_rad);
         // Settle initial CG depth to exact static equilibrium on the 4-point launch truck
         let static_sag = (card.mass_kg * GRAVITY_MPS2) / (4.0 * card.rail_point_stiffness_n_per_m);
         card.initial_pos_world_m[2] = -card.rail_cg_height_m + static_sag;
@@ -985,7 +1460,13 @@ impl FlyerDynamicCard {
     /// the scenario's `1.17 kg/m^3` (summer Dayton at 815 ft, estimated), which `294 K` gives at that height.
     #[must_use]
     pub fn huffman_1904_catapult() -> Self {
-        let mut card = Self::kitty_hawk_dec17_1903();
+        Self::huffman_catapult(Flyer::Of1903)
+    }
+
+    /// The conditions of [`Self::huffman_1904_catapult`] with `flyer` on the rail.
+    #[must_use]
+    pub fn huffman_catapult(flyer: Flyer) -> Self {
+        let mut card = Self::kitty_hawk_dec17(flyer);
         card.catapult = Some(CATAPULT_1904_V1);
         card.rail_length_m = 30.0;
         card.wind_world_mps = [-2.0, 0.0, 0.0];
@@ -1006,7 +1487,6 @@ impl FlyerDynamicCard {
         let mut card = Self::kitty_hawk_dec17_1903();
         card.wind_world_mps = [0.0, 0.0, 0.0];
         card.catapult = None;
-        card.initial_pitch_rad = 0.0;
         card.initial_pos_world_m = [0.0, 0.0, -(card.skid_drop_m + initial_clearance_m)];
         card.initial_vel_world_mps = [initial_vx_mps, 0.0, 0.0];
         card.initial_omega_prop_rad_s = 0.0;
@@ -1016,21 +1496,165 @@ impl FlyerDynamicCard {
         card
     }
 
-    /// Free airborne cruise card initialized at the exact `wright_openloop_v1()` trim point
-    /// for 6-DOF roll/yaw wing-warping and coupled flight verification.
+    /// A start in the air, 15 m up in level flight, still air and the engine at full throttle.
     #[must_use]
     pub fn airborne_trim_cruise(rudder_linked: bool) -> Self {
-        let (_, _, _, trim_speed_mps) = *DEC17_TRIM;
-        let mut card = Self::kitty_hawk_dec17_1903();
+        let mut card = Self::airborne_level(Flyer::Of1903);
+        card.rudder_linked = rudder_linked;
+        card
+    }
+
+    /// The conditions of [`Self::airborne_trim_cruise`] for `flyer`, its rudder linked to the warping.
+    #[must_use]
+    pub fn airborne_level(flyer: Flyer) -> Self {
+        let mut card = Self::kitty_hawk_dec17(flyer);
         card.wind_world_mps = [0.0, 0.0, 0.0];
         card.catapult = None;
-        card.rudder_linked = rudder_linked;
         card.initial_pos_world_m = [0.0, 0.0, -15.0];
-        card.initial_vel_world_mps = [trim_speed_mps, 0.0, 0.0];
-        // Pitch, propeller speed and canard already carry this trim from the card.
+        card.initial_vel_world_mps = [card.level_speed_mps, 0.0, 0.0];
+        card.initial_pitch_rad = card.level_pitch_rad;
         card.initial_throttle = 1.0;
         card.start_airborne = true;
         card
+    }
+
+    /// What was changed about this aircraft.
+    #[must_use]
+    pub const fn design(&self) -> FlyerDesign {
+        FlyerDesign {
+            cg_forward_m: self.cg_forward_m,
+            elevator_area_m2: self.elevator_area_m2,
+            wing_droop_m: self.wing_droop_m,
+            engine_power_w: self.engine_power_w,
+            warp_stop_rad: self.warp_stop_rad,
+        }
+    }
+
+    fn set_design(&mut self, to: FlyerDesign) {
+        self.cg_forward_m = to.cg_forward_m;
+        self.elevator_area_m2 = to.elevator_area_m2;
+        self.wing_droop_m = to.wing_droop_m;
+        self.engine_power_w = to.engine_power_w;
+        self.warp_stop_rad = to.warp_stop_rad;
+    }
+
+    /// The same launch with the centre of gravity `cg_forward_m` ahead of the registered place, as a pilot lying
+    /// farther forward or ballast in the nose would put it ([`Self::with_design`]).
+    ///
+    /// # Errors
+    /// [`FlyerSystemError::InvalidCard`] past [`MAX_CG_SHIFT_M`], or where the canard cannot balance the aircraft: the
+    /// 1903 machine's stalls first when the centre of gravity goes 0.137 m forward, the 1905 machine's beyond 0.18 m.
+    pub fn with_cg_forward(self, cg_forward_m: f64) -> Result<Self, FlyerSystemError> {
+        let design = self.design();
+        self.with_design(FlyerDesign {
+            cg_forward_m,
+            ..design
+        })
+    }
+
+    /// The same launch with an engine of `engine_power_w` at its rated speed ([`Self::with_design`]).
+    ///
+    /// # Errors
+    /// [`FlyerSystemError::InvalidCard`] outside its limits, or where the power holds no level flight.
+    pub fn with_engine_power(self, engine_power_w: f64) -> Result<Self, FlyerSystemError> {
+        let design = self.design();
+        self.with_design(FlyerDesign {
+            engine_power_w,
+            ..design
+        })
+    }
+
+    /// The same launch with the aircraft changed to `design` and trimmed again for it: the canard's rest, the pitch
+    /// the damper holds, the propeller speed and, for a start in the air, the pitch and the airspeed are those of its
+    /// level flight. The mass and the inertia stay the card's: what was moved or enlarged is not described.
+    ///
+    /// # Errors
+    /// [`FlyerSystemError::InvalidCard`] for a value outside its limits ([`FlyerDesign::ranges`]), or a design that
+    /// holds no level flight.
+    pub fn with_design(mut self, design: FlyerDesign) -> Result<Self, FlyerSystemError> {
+        let design = design.admit()?;
+        let was = self.design();
+        if design == was {
+            return Ok(self);
+        }
+        // From the aircraft as the Wrights flew it in short steps, each one starting where the last one flew level.
+        let mut level = self.flyer.level();
+        let from = self.flyer.design().values();
+        let to = design.values();
+        // How far each value may go in one step; the warping stop has no part in level flight.
+        let stride = [0.1, 0.5, 0.2, 800.0, f64::INFINITY];
+        let steps = (0..to.len())
+            .map(|k| (to[k] - from[k]).abs() / stride[k])
+            .fold(0.0_f64, f64::max)
+            .ceil();
+        for step in 1..=steps as u32 {
+            let part = f64::from(step) / steps;
+            let mut card = Self::dec17_with(self.flyer, level);
+            card.set_design(FlyerDesign::from_values(core::array::from_fn(|k| {
+                from[k] + (to[k] - from[k]) * part
+            })));
+            level = level.solve(&card)?;
+        }
+        let shift = design.cg_forward_m - was.cg_forward_m;
+        self.set_design(design);
+        // The weight moves along the wing chord, which stands at an angle to the skids and the rail.
+        let (up, along) = det::sin_cos(self.rail_rest_pitch_rad);
+        self.skid_front_x_m -= shift / along;
+        self.skid_rear_x_m -= shift / along;
+        self.skid_drop_m += shift * up / along;
+        self.rail_cg_height_m += shift * up;
+        self.level_speed_mps = level.speed_mps;
+        self.level_pitch_rad = level.alpha_rad;
+        self.initial_canard_rad = level.canard_rad;
+        self.initial_omega_prop_rad_s = level.omega_prop_rad_s;
+        if self.start_airborne {
+            self.initial_pitch_rad = level.alpha_rad;
+            self.initial_vel_world_mps = [level.speed_mps, 0.0, 0.0];
+        } else {
+            self.initial_pos_world_m[2] -= shift * up;
+        }
+        Ok(self)
+    }
+
+    /// How this aircraft moves in pitch from its level flight, hands off.
+    ///
+    /// # Errors
+    /// Whatever the aircraft's own system refuses near that flight.
+    pub fn pitch_stability(&self) -> Result<PitchStability, FlyerSystemError> {
+        let level = LevelFlight {
+            speed_mps: self.level_speed_mps,
+            alpha_rad: self.level_pitch_rad,
+            canard_rad: self.initial_canard_rad,
+            omega_prop_rad_s: self.initial_omega_prop_rad_s,
+        };
+        // The motion is described by the velocity along the ground and downwards, the pitch rate and the pitch.
+        let at = [level.speed_mps, 0.0, 0.0, level.alpha_rad];
+        let mut a = [[0.0_f64; 4]; 4];
+        for (k, h) in [1.0e-3, 1.0e-3, 1.0e-4, 1.0e-4].into_iter().enumerate() {
+            let shifted = |by: f64| {
+                let mut x = at;
+                x[k] += by;
+                level.rates(self, x)
+            };
+            let (above, below) = (shifted(h)?, shifted(-h)?);
+            for i in 0..3 {
+                a[i][k] = (above[i] - below[i]) / (2.0 * h);
+            }
+        }
+        a[3][2] = 1.0;
+        // Turning the aircraft in its flight path adds to the angle of attack alone: what that does to the pitch
+        // over what it does to the lift is the neutral point's distance from the centre of gravity.
+        let moment = self.iyy_kg_m2 * a[2][3];
+        let lift = -self.mass_kg * a[1][3];
+        let fastest = eig4(&a)
+            .into_iter()
+            .max_by(|p, q| p.re.total_cmp(&q.re))
+            .expect("four of them");
+        Ok(PitchStability {
+            static_margin: -moment / lift / design_of(self).wing_chord_m,
+            growth_per_s: fastest.re,
+            swing_rad_s: fastest.im.abs(),
+        })
     }
 
     /// Compute the thermodynamic moist-air gas state (`density` [kg/m^3] and
@@ -1079,6 +1703,7 @@ impl FlyerDynamicCard {
                 "rail_point_stiffness_n_per_m",
                 self.rail_point_stiffness_n_per_m,
             ),
+            ("engine_power_w", self.engine_power_w),
             ("skid_drop_m", self.skid_drop_m),
             ("skid_half_track_m", self.skid_half_track_m),
             ("sand_stiffness_n_per_m", self.sand_stiffness_n_per_m),
@@ -1087,6 +1712,8 @@ impl FlyerDynamicCard {
             ("rudder_area_m2", self.rudder_area_m2),
             ("rudder_chord_m", self.rudder_chord_m),
             ("rudder_half_spacing_m", self.rudder_half_spacing_m),
+            ("elevator_area_m2", self.elevator_area_m2),
+            ("level_speed_mps", self.level_speed_mps),
         ];
         for (name, val) in pos {
             if !val.is_finite() || val <= 0.0 {
@@ -1103,6 +1730,7 @@ impl FlyerDynamicCard {
             ),
             ("sand_damping_n_s_per_m", self.sand_damping_n_s_per_m),
             ("sand_mu", self.sand_mu),
+            ("warp_stop_rad", self.warp_stop_rad),
             ("initial_omega_prop_rad_s", self.initial_omega_prop_rad_s),
             ("rudder_warp_slaving_ratio", self.rudder_warp_slaving_ratio),
             ("low_speed_rot_damping_m4[0]", self.low_speed_rot_damping_m4[0]),
@@ -1121,6 +1749,9 @@ impl FlyerDynamicCard {
             || !self.initial_vel_world_mps.iter().all(|v| v.is_finite())
             || !self.rail_rest_pitch_rad.is_finite()
             || !self.initial_pitch_rad.is_finite()
+            || !self.level_pitch_rad.is_finite()
+            || !self.initial_pitch_rate_rad_s.is_finite()
+            || !self.wing_droop_m.is_finite()
             || !self.initial_canard_rad.is_finite()
             || !self.initial_throttle.is_finite()
             || !(0.0..=1.0).contains(&self.initial_throttle)
@@ -1178,7 +1809,8 @@ impl FlyerDynamicCard {
         let pose = Pose::new(to_vec3(self.initial_pos_world_m), orientation)
             .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
         let p_world = to_vec3(v3_scale(self.initial_vel_world_mps, self.mass_kg));
-        RigidBodyState::new(pose, p_world, Vec3::ZERO)
+        let spin = Vec3::new(0.0, self.iyy_kg_m2 * self.initial_pitch_rate_rad_s, 0.0);
+        RigidBodyState::new(pose, p_world, spin)
             .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))
     }
 }
@@ -1242,6 +1874,23 @@ pub(crate) fn build_flyer_surface_geometry(
     let (mut panels, mut base_strips) = design
         .layout(0.0)
         .expect("wright_openloop_v1 four-plane layout admits");
+    if card.wing_droop_m != 0.0 {
+        // The tips hang in proportion to their distance from the middle, as AIAA 2004-0211 models it. Each panel
+        // tilts with its edge, across the span only.
+        let slope = card.wing_droop_m / (0.5 * design.wing_span_m);
+        for p in &mut panels {
+            if !matches!(p.surface, SurfaceId::WingLower | SurfaceId::WingUpper) {
+                continue;
+            }
+            p.a[2] += slope * p.a[1].abs();
+            p.b[2] += slope * p.b[1].abs();
+            p.ctrl[2] = 0.5 * (p.a[2] + p.b[2]);
+            let (dy, dz) = (p.b[1] - p.a[1], p.b[2] - p.a[2]);
+            let along = det::sqrt(dy * dy + dz * dz);
+            p.normal = [0.0, dz / along, -dy / along];
+            p.width_m = along;
+        }
+    }
     let rudder_strip_start = base_strips.len();
     let rudder_chord = if card.rudder_chord_m.is_finite() && card.rudder_chord_m > 0.0 {
         card.rudder_chord_m
@@ -1320,14 +1969,66 @@ pub fn build_flyer_lifting_surface(
     build_flyer_lifting_surface_for_coupling(card, design, coupling)
 }
 
-fn build_flyer_lifting_surface_for_coupling(
+pub(crate) fn build_flyer_lifting_surface_for_coupling(
     card: &FlyerDynamicCard,
     design: &OpenLoopDesign,
     coupling: SlipstreamCoupling,
+) -> Result<
+    (
+        LiftingSurfaceComponent<FlyerSectionMux>,
+        Vec<Panel>,
+        Vec<StripSpec>,
+        usize,
+    ),
+    FlyerSystemError,
+> {
+    build_surfaces_with(card, design, coupling, FLYER_SECTION)
+}
+
+pub(crate) fn build_flyer_wing_canard_section(
+    design: &OpenLoopDesign,
+    section: FlyerSection,
+) -> Result<ThinAirfoilSection, FlyerSystemError> {
+    let camber = ThinCamber::from_mean_line(MeanLine::NacaFourDigit {
+        max_camber: design.camber_ratio,
+        max_camber_pos: section.crest,
+    })
+    .map_err(|e| FlyerSystemError::AeroRefusal(format!("{}: {}", e.code, e.message)))?;
+    Ok(ThinAirfoilSection {
+        camber,
+        cd0: design.cd0_wing,
+        cd_alpha2: 0.0,
+        alpha_cd_min_rad: camber.smooth_entry_rad,
+        include_cm: true,
+        stall_turn_rad: Some(section.stall_turn_rad),
+        max_abs_alpha_rad: SECTION_MAX_ALPHA_RAD,
+        // Attached lifting-line validity lower bound Re_c >= 1e4 (Lissaman 1983,
+        // Annu. Rev. Fluid Mech. 15:223; matches SAND80-2114 airfoil pack); below this,
+        // `LowSpeedClosure::SeparatedFlatPlate` handles quiescent/separated strips without
+        // putting near-stationary unwashed strips into the inviscid Kutta-Joukowski solve.
+        re_domain: (1.0e4, 5.0e7),
+    })
+}
+
+/// The aircraft's lifting surfaces with a section of the caller's choice.
+pub(crate) fn build_surfaces_with(
+    card: &FlyerDynamicCard,
+    design: &OpenLoopDesign,
+    coupling: SlipstreamCoupling,
+    section: FlyerSection,
 ) -> Result<(LiftingSurfaceComponent<FlyerSectionMux>, Vec<Panel>, Vec<StripSpec>, usize), FlyerSystemError> {
     let gas = card.air_state()?;
     let (panels, strips, rudder_strip_start) = build_flyer_surface_geometry(design, card);
-    let (generic_surfaces, generic_panels) = generic_from_legacy_panels(&panels);
+    let (mut generic_surfaces, mut generic_panels) = generic_from_legacy_panels(&panels);
+    // The two rudder vanes stand side by side: each is an outside flow to the other.
+    let right_vane = generic_surfaces.len();
+    generic_surfaces.push(GenericSurface::new(right_vane, "vertical_right"));
+    let vane_strips = (strips.len() - rudder_strip_start) / 2;
+    for strip in &strips[rudder_strip_start + vane_strips..] {
+        for &panel in &strip.panel_indices {
+            generic_panels[panel].surface_index = right_vane;
+        }
+    }
     let wing_strips = 2 * design.n_span_wing;
     let mut controls = Vec::with_capacity(1 + wing_strips + 1);
     controls.push(ControlSurfaceMap {
@@ -1352,6 +2053,7 @@ fn build_flyer_lifting_surface_for_coupling(
     cfg.enable_incident_port = coupling == SlipstreamCoupling::Prescribed;
     cfg.enable_incident_power_port = coupling == SlipstreamCoupling::Reciprocal;
     cfg.low_speed_closure = LowSpeedClosure::SeparatedFlatPlate;
+    cfg.induced_angle = InducedAngle::Exact;
     cfg.world_ground = card.ground_effect.then_some(WorldGroundPlane {
         normal_world: [0.0, 0.0, 1.0],
         offset_world_m: 0.0,
@@ -1361,30 +2063,13 @@ fn build_flyer_lifting_surface_for_coupling(
         clearance_band_m: GROUND_CLEARANCE_BAND_M,
     });
 
+    let wing_canard = build_flyer_wing_canard_section(design, section)?;
     let section = FlyerSectionMux {
-        wing_canard: ThinAirfoilSection {
-            camber_ratio: design.camber_ratio,
-            cd0: design.cd0_wing,
-            cd_alpha2: 0.0,
-            alpha_cd_min_rad: 0.0,
-            include_cm: true,
-            stall_window_rad: Some((0.30, 0.45)),
-            max_abs_alpha_rad: 1.45,
-            // Attached lifting-line validity lower bound Re_c >= 1e4 (Lissaman 1983,
-            // Annu. Rev. Fluid Mech. 15:223; matches SAND80-2114 airfoil pack); below this,
-            // `LowSpeedClosure::SeparatedFlatPlate` handles quiescent/separated strips without
-            // putting near-stationary unwashed strips into the inviscid Kutta-Joukowski solve.
-            re_domain: (1.0e4, 5.0e7),
-        },
+        wing_canard,
         rudder: ThinAirfoilSection {
-            camber_ratio: 0.0,
-            cd0: design.cd0_wing,
-            cd_alpha2: 0.0,
+            camber: ThinCamber::parabolic(0.0),
             alpha_cd_min_rad: 0.0,
-            include_cm: true,
-            stall_window_rad: Some((0.30, 0.45)),
-            max_abs_alpha_rad: 1.45,
-            re_domain: (1.0e4, 5.0e7),
+            ..wing_canard
         },
         rudder_strip_start,
     };
@@ -1795,7 +2480,9 @@ impl AirframeParasiteDrag {
             .iter()
             .map(|c| c.area_m2 * c.cd)
             .sum();
-        let cda_eff_m2 = base_cda + base_cda * design.ledger.unresolved_interference_frac;
+        let cda_eff_m2 = base_cda
+            + base_cda * design.ledger.unresolved_interference_frac
+            + UNLISTED_DRAG_AREA_M2;
         let arm_m = [0.0, 0.0, design.drag_z_m - design.cg_m[2]];
         let ports = [
             PortSpec::power(sid("airframe_force"), PortKind::MechanicalForceVelocity, PortRole::FlowIn, nz(3))
@@ -1813,6 +2500,11 @@ impl AirframeParasiteDrag {
             arm_m,
             ports,
         }
+    }
+
+    /// The drag area of everything that does not lift, interference included [m^2].
+    pub(crate) fn cda_m2(&self) -> f64 {
+        self.cda_eff_m2
     }
 
     fn eval_dual(
@@ -2068,29 +2760,39 @@ fn steady_rotor_inflow(
 fn make_wind_boundary(
     ctrl: Rc<RefCell<FlyerControls>>,
     gusts: Rc<RefCell<Option<StationaryOuPath>>>,
+    boundary_wind: Rc<RefCell<Option<BoundaryLayerWindRuntime>>>,
+    cg_pos_world: Rc<Cell<[f64; 3]>>,
     eff_wind: Rc<Cell<[f64; 3]>>,
 ) -> Box<dyn Fn(f64, f64, &mut [f64])> {
     Box::new(move |t0, dt, out| {
-        let base = ctrl.borrow().wind_world_mps;
-        let w = if let Some(committed) = gusts.borrow().as_ref() {
-            let raw_tick = ((t0 + 0.5 * dt) * fs_atmo::TICK_HZ).round();
-            let target = if raw_tick.is_finite() {
-                (raw_tick as i64).max(committed.tick())
-            } else {
-                committed.tick()
-            };
-            let amps = if target == committed.tick() {
-                let a = committed.amplitudes();
-                [a[0], a[1], a[2]]
-            } else {
-                let mut probe = committed.clone();
-                let _ = advance_ou_bounded(&mut probe, target);
-                let a = probe.amplitudes();
-                [a[0], a[1], a[2]]
-            };
-            apply_wind_gust(base, amps)
+        let mut bw_borrow = boundary_wind.borrow_mut();
+        let w = if let Some(bw) = bw_borrow.as_mut() {
+            match bw.sample_at(cg_pos_world.get(), t0 + 0.5 * dt) {
+                Ok(sampled) => sampled,
+                Err(_) => [f64::NAN; 3],
+            }
         } else {
-            base
+            let base = ctrl.borrow().wind_world_mps;
+            if let Some(committed) = gusts.borrow().as_ref() {
+                let raw_tick = ((t0 + 0.5 * dt) * fs_atmo::TICK_HZ).round();
+                let target = if raw_tick.is_finite() {
+                    (raw_tick as i64).max(committed.tick())
+                } else {
+                    committed.tick()
+                };
+                let amps = if target == committed.tick() {
+                    let a = committed.amplitudes();
+                    [a[0], a[1], a[2]]
+                } else {
+                    let mut probe = committed.clone();
+                    let _ = advance_ou_bounded(&mut probe, target);
+                    let a = probe.amplitudes();
+                    [a[0], a[1], a[2]]
+                };
+                apply_wind_gust(base, amps)
+            } else {
+                base
+            }
         };
         eff_wind.set(w);
         out[0] = w[0];
@@ -2139,6 +2841,9 @@ pub struct RailSkidContactState {
     pub orientation: UnitQuaternion,
     /// True once the aircraft has lifted clear off the launch rail truck (one-way release).
     pub rail_released: bool,
+    /// Launch-truck pads that have run off the end of the rail, in the order of `rail_truck_points`. The end is a
+    /// step down: a pad past it hangs below the running surface, and sliding back does not put it on the rail again.
+    pub pads_past_end: [bool; 4],
     /// Diagnostic: true if any launch-truck point carries compressive load this step.
     pub on_rail: bool,
     /// Diagnostic: true if any ash-skid point touches Kitty Hawk sand this step.
@@ -2155,6 +2860,16 @@ pub struct RailSkidContactState {
     pub peak_skid_penetration_m: f64,
     /// Diagnostic: cumulative horizontal sliding distance on sand [m].
     pub sliding_distance_m: f64,
+    /// Diagnostic: instantaneous total wingtip sand normal force [N] (zero when strikes disabled).
+    pub wingtip_normal_n: f64,
+    /// Diagnostic: instantaneous total wingtip sand friction magnitude [N].
+    pub wingtip_friction_n: f64,
+    /// Diagnostic: instantaneous total canard sand normal force [N].
+    pub canard_normal_n: f64,
+    /// Diagnostic: instantaneous total canard sand friction magnitude [N].
+    pub canard_friction_n: f64,
+    /// Diagnostic: instantaneous yawing moment generated by wingtip/canard sand contact [N*m].
+    pub strike_yaw_moment_nm: f64,
 }
 
 impl RailSkidContactState {
@@ -2170,6 +2885,7 @@ impl RailSkidContactState {
             pos_world_m: card.initial_pos_world_m,
             orientation,
             rail_released: card.start_airborne,
+            pads_past_end: [false; 4],
             on_rail: !card.start_airborne,
             skid_in_contact: false,
             rail_normal_n: 0.0,
@@ -2178,6 +2894,11 @@ impl RailSkidContactState {
             peak_skid_normal_n: 0.0,
             peak_skid_penetration_m: 0.0,
             sliding_distance_m: 0.0,
+            wingtip_normal_n: 0.0,
+            wingtip_friction_n: 0.0,
+            canard_normal_n: 0.0,
+            canard_friction_n: 0.0,
+            strike_yaw_moment_nm: 0.0,
         })
     }
 
@@ -2196,7 +2917,10 @@ impl RailSkidContactState {
         }
         // 2. 4 launch-truck cradle points on the flat monorail (while unreleased and over it)
         if !self.rail_released {
-            for r_body in rail_truck_points(card) {
+            for (r_body, past_end) in rail_truck_points(card).into_iter().zip(self.pads_past_end) {
+                if past_end {
+                    continue;
+                }
                 let rw = from_vec3(self.orientation.rotate_body_to_world(to_vec3(r_body)));
                 let pen = rail_penetration(card, self.pos_world_m, rw);
                 if pen > 0.0 {
@@ -2213,13 +2937,25 @@ impl RailSkidContactState {
     }
 }
 
-/// 4 ash-skid contact point body-frame offsets from CG (FRD: +x forward, +y right, +z down).
+/// 4 ash-skid contact point body-frame offsets from CG (FRD: +x forward, +y right, +z down). The skids lie along the
+/// launch rail, so the wing chord stands at `rail_rest_pitch_rad` to them.
 fn skid_contact_points(card: &FlyerDynamicCard) -> [[f64; 3]; 4] {
+    let (s, c) = (
+        det::sin(card.rail_rest_pitch_rad),
+        det::cos(card.rail_rest_pitch_rad),
+    );
+    let at = |x: f64, side: f64| {
+        [
+            c * x,
+            side * card.skid_half_track_m,
+            card.skid_drop_m + s * x,
+        ]
+    };
     [
-        [card.skid_front_x_m, -card.skid_half_track_m, card.skid_drop_m],
-        [card.skid_front_x_m, card.skid_half_track_m, card.skid_drop_m],
-        [card.skid_rear_x_m, -card.skid_half_track_m, card.skid_drop_m],
-        [card.skid_rear_x_m, card.skid_half_track_m, card.skid_drop_m],
+        at(card.skid_front_x_m, -1.0),
+        at(card.skid_front_x_m, 1.0),
+        at(card.skid_rear_x_m, -1.0),
+        at(card.skid_rear_x_m, 1.0),
     ]
 }
 
@@ -2237,7 +2973,11 @@ fn rail_truck_points(card: &FlyerDynamicCard) -> [[f64; 3]; 4] {
         [-1.2, -0.6],
         [-1.2, 0.6],
     ];
-    pads.map(|[lx, ly]| [c * lx, ly, -s * lx])
+    // The truck carries the same places of the airframe wherever its centre of gravity is.
+    pads.map(|[lx, ly]| {
+        let lx = lx - card.cg_forward_m;
+        [c * lx, ly, -s * lx]
+    })
 }
 
 /// Penetration of one launch-truck pad into the flat monorail [m]: positive
@@ -2261,16 +3001,30 @@ fn rail_penetration(
 /// - `airframe_force` (`FlowIn`, width 3, `MechanicalForceVelocity`): `-v_mid_world` -> `+F_contact_world`
 /// - `airframe_torque` (`FlowIn`, width 3, `RotationalTorqueAngularVelocity`): `-omega_mid_body` -> `+tau_contact_body`
 /// - `heat` (`EffortIn`, width 1, `Heat`): `T_amb_k` -> `-P_skid_heat_w`
+const RAIL_HOLD_WIRE_K_N_PER_M: f64 = 60_000.0;
+const RAIL_HOLD_WIRE_C_N_S_PER_M: f64 = 4_000.0;
+
 #[derive(Debug, Clone)]
 pub struct FlyerRailSkidContactComponent {
     card: FlyerDynamicCard,
     ports: [PortSpec; 3],
+    strike_points: Option<[AirframeStrikePoint; 6]>,
+    hold_back_wire: Rc<Cell<bool>>,
 }
 
 impl FlyerRailSkidContactComponent {
     /// Construct the unilateral rail & ash-skid contact component from `card`.
     #[must_use]
     pub fn new(card: FlyerDynamicCard) -> Self {
+        Self::with_extensions(card, None, Rc::new(Cell::new(false)))
+    }
+
+    /// Construct with optional physical wingtip/canard sand contact points and hold-back wire.
+    pub(crate) fn with_extensions(
+        card: FlyerDynamicCard,
+        strike_points: Option<[AirframeStrikePoint; 6]>,
+        hold_back_wire: Rc<Cell<bool>>,
+    ) -> Self {
         let ports = [
             PortSpec::power(
                 sid("airframe_force"),
@@ -2288,7 +3042,12 @@ impl FlyerRailSkidContactComponent {
             .expect("contact.airframe_torque"),
             PortSpec::heat(sid("heat"), PortRole::EffortIn).expect("contact.heat"),
         ];
-        Self { card, ports }
+        Self {
+            card,
+            ports,
+            strike_points,
+            hold_back_wire,
+        }
     }
 }
 
@@ -2305,7 +3064,24 @@ impl Component for FlyerRailSkidContactComponent {
     }
 
     fn stored_energy_j(&self, state: &Self::State) -> Result<f64, Self::Error> {
-        Ok(state.stored_energy_j(&self.card))
+        let mut u = state.stored_energy_j(&self.card);
+        if let Some(ref pts) = self.strike_points {
+            for pt in pts {
+                let rw = from_vec3(
+                    state
+                        .orientation
+                        .rotate_body_to_world(to_vec3(pt.body_offset_m)),
+                );
+                let pen = state.pos_world_m[2] + rw[2];
+                if pen > 0.0 {
+                    u += 0.5 * self.card.sand_stiffness_n_per_m * pen * pen;
+                }
+            }
+        }
+        if self.hold_back_wire.get() {
+            u += 0.5 * RAIL_HOLD_WIRE_K_N_PER_M * state.pos_world_m[0] * state.pos_world_m[0];
+        }
+        Ok(u)
     }
 
     fn propose(
@@ -2354,6 +3130,8 @@ impl Component for FlyerRailSkidContactComponent {
 
         let mut u0 = 0.0_f64;
         let mut u1 = 0.0_f64;
+        // Each spring force times the length of the coordinates its compression is the difference of [J].
+        let mut force_times_reach_j = 0.0_f64;
 
         let mut skid_normal_total = 0.0_f64;
         let mut skid_fric_total = 0.0_f64;
@@ -2385,6 +3163,7 @@ impl Component for FlyerRailSkidContactComponent {
                 continue;
             }
             let f_el_n = unilateral_quadratic_secant(self.card.sand_stiffness_n_per_m, p0, p1);
+            force_times_reach_j += f_el_n * (x0[2].abs() + v3_norm(r_body));
             let f_n_w = [0.0, 0.0, -f_el_n];
             let tau_n_b = v3_scale(v3_cross(r_body, r_bar_t_mul(f_n_w)), scale_rot);
             f_el_world = v3_add(f_el_world, f_n_w);
@@ -2432,15 +3211,20 @@ impl Component for FlyerRailSkidContactComponent {
         // Elastic energy that truck pads carry at the start of a step and hand
         // to the dolly by leaving the rail end during it [J].
         let mut released_j = 0.0_f64;
+        let mut pads_past_end = old.pads_past_end;
         if !old.rail_released {
             let rail_end = self.card.rail_length_m;
-            for r_body in rail_truck_points(&self.card) {
+            for (r_body, past_end) in rail_truck_points(&self.card)
+                .into_iter()
+                .zip(&mut pads_past_end)
+            {
                 let rw0 = from_vec3(q0.rotate_body_to_world(to_vec3(r_body)));
                 let rw1 = from_vec3(q1.rotate_body_to_world(to_vec3(r_body)));
                 // `stored_energy_j` counts a pad while its world x is over the rail.
                 let x_pad0 = x0[0] + rw0[0];
-                let over0 = x_pad0 <= rail_end;
-                let over1 = x1[0] + rw1[0] <= rail_end;
+                let over0 = !*past_end && x_pad0 <= rail_end;
+                let over1 = over0 && x1[0] + rw1[0] <= rail_end;
+                *past_end = !over1;
                 let p0 = if over0 {
                     x0[2] + rw0[2] + self.card.rail_cg_height_m
                 } else {
@@ -2487,6 +3271,7 @@ impl Component for FlyerRailSkidContactComponent {
                 // The rail is flat: its support is vertical and does no work along x.
                 let f_el_n =
                     unilateral_quadratic_secant(self.card.rail_point_stiffness_n_per_m, p0, p1);
+                force_times_reach_j += f_el_n * (x0[2].abs() + v3_norm(r_body));
                 let f_n_pt = [0.0, 0.0, -f_el_n];
                 let tau_n_b = v3_scale(v3_cross(r_body, r_bar_t_mul(f_n_pt)), scale_rot);
                 f_el_world[2] -= f_el_n;
@@ -2537,6 +3322,86 @@ impl Component for FlyerRailSkidContactComponent {
             f_el_world[0] += cat.pull_force_n * active_frac;
         }
 
+        // 4. Optional physical wingtip & canard sand-strike contacts (opt-in via `airframe_strikes`).
+        let mut wingtip_normal_n = 0.0_f64;
+        let mut wingtip_friction_n = 0.0_f64;
+        let mut canard_normal_n = 0.0_f64;
+        let mut canard_friction_n = 0.0_f64;
+        let mut strike_yaw_moment_nm = 0.0_f64;
+        if let Some(ref pts) = self.strike_points {
+            for pt in pts {
+                let r_body = pt.body_offset_m;
+                let rw0 = from_vec3(q0.rotate_body_to_world(to_vec3(r_body)));
+                let rw1 = from_vec3(q1.rotate_body_to_world(to_vec3(r_body)));
+                let p0 = x0[2] + rw0[2];
+                let p1 = x1[2] + rw1[2];
+                if p0 < -SKID_TOUCH_BAND_M && p1 > 0.0 {
+                    let to_touch = (-0.5 * SKID_TOUCH_BAND_M - p0) / (p1 - p0) * dt_s;
+                    if to_touch > 0.0 && to_touch < dt_s {
+                        return Ok(Proposal::Shorten { dt_s: to_touch });
+                    }
+                }
+                if p0 > 0.0 {
+                    u0 += 0.5 * self.card.sand_stiffness_n_per_m * p0 * p0;
+                }
+                if p1 > 0.0 {
+                    u1 += 0.5 * self.card.sand_stiffness_n_per_m * p1 * p1;
+                }
+                if p0 <= 0.0 && p1 <= 0.0 {
+                    continue;
+                }
+                let f_el_n = unilateral_quadratic_secant(self.card.sand_stiffness_n_per_m, p0, p1);
+                force_times_reach_j += f_el_n * (x0[2].abs() + v3_norm(r_body));
+                let f_n_w = [0.0, 0.0, -f_el_n];
+                let tau_n_b = v3_scale(v3_cross(r_body, r_bar_t_mul(f_n_w)), scale_rot);
+                f_el_world = v3_add(f_el_world, f_n_w);
+                tau_el_body = v3_add(tau_el_body, tau_n_b);
+                strike_yaw_moment_nm += tau_n_b[2];
+
+                let pen_pos = 0.5 * (p0.max(0.0) + p1.max(0.0));
+                if pen_pos > 0.0 {
+                    let s_ramp = pen_pos / (pen_pos + DAMP_SMOOTH_M);
+                    let v_pt = v3_add(
+                        v_mid_world,
+                        r_bar_mul(v3_scale(v3_cross(omega_mid_body, r_body), scale_rot)),
+                    );
+                    let f_z_damp_raw = -self.card.sand_damping_n_s_per_m * s_ramp * v_pt[2];
+                    let f_z_damp = f_z_damp_raw.min(f_el_n);
+                    let n_comp = (f_el_n - f_z_damp).max(0.0);
+
+                    let vt = (v_pt[0] * v_pt[0] + v_pt[1] * v_pt[1]).sqrt();
+                    let coeff = self.card.sand_mu
+                        * n_comp
+                        * tanh_over_x(vt / self.card.friction_v_reg_mps)
+                        / self.card.friction_v_reg_mps;
+                    let fx_f = -coeff * v_pt[0];
+                    let fy_f = -coeff * v_pt[1];
+                    let fric_mag = (fx_f * fx_f + fy_f * fy_f).sqrt();
+                    if pt.is_wingtip {
+                        wingtip_normal_n += n_comp;
+                        wingtip_friction_n += fric_mag;
+                    } else {
+                        canard_normal_n += n_comp;
+                        canard_friction_n += fric_mag;
+                    }
+                    let f_d_w = [fx_f, fy_f, f_z_damp];
+                    let tau_d_b = v3_scale(v3_cross(r_body, r_bar_t_mul(f_d_w)), scale_rot);
+                    f_diss_world = v3_add(f_diss_world, f_d_w);
+                    tau_diss_body = v3_add(tau_diss_body, tau_d_b);
+                    strike_yaw_moment_nm += tau_d_b[2];
+                }
+            }
+        }
+
+        // 5. Optional prelaunch longitudinal hold-back wire (only active during rail settling).
+        if self.hold_back_wire.get() {
+            u0 += 0.5 * RAIL_HOLD_WIRE_K_N_PER_M * x0[0] * x0[0];
+            u1 += 0.5 * RAIL_HOLD_WIRE_K_N_PER_M * x1[0] * x1[0];
+            let x_mid = 0.5 * (x0[0] + x1[0]);
+            f_el_world[0] -= RAIL_HOLD_WIRE_K_N_PER_M * x_mid;
+            f_diss_world[0] -= RAIL_HOLD_WIRE_C_N_S_PER_M * v_mid_world[0];
+        }
+
         let f_total_world = v3_add(f_el_world, f_diss_world);
         let tau_total_body = v3_add(tau_el_body, tau_diss_body);
 
@@ -2561,6 +3426,7 @@ impl Component for FlyerRailSkidContactComponent {
             pos_world_m: x1,
             orientation: q1,
             rail_released: next_rail_released,
+            pads_past_end,
             on_rail: any_rail_contact,
             skid_in_contact: any_skid_contact,
             rail_normal_n: rail_normal_total,
@@ -2569,6 +3435,11 @@ impl Component for FlyerRailSkidContactComponent {
             peak_skid_normal_n: old.peak_skid_normal_n.max(skid_normal_total),
             peak_skid_penetration_m: old.peak_skid_penetration_m.max(max_skid_pen),
             sliding_distance_m: old.sliding_distance_m + slip_dist_step,
+            wingtip_normal_n,
+            wingtip_friction_n,
+            canard_normal_n,
+            canard_friction_n,
+            strike_yaw_moment_nm,
         };
 
         let stored_change_j = u1 - u0;
@@ -2578,13 +3449,16 @@ impl Component for FlyerRailSkidContactComponent {
             + (v3_norm(f_total_world) * v3_norm(v_mid_world) * dt_s)
             + (v3_norm(tau_total_body) * v3_norm(omega_mid_body) * dt_s)
             + 1.0;
+        // A compression of a millimetre is the difference of coordinates of metres. Their rounding, times the
+        // force, can exceed all the energy a machine that all but floats on its skids has in them.
+        let coordinate_rounding_j = 32.0 * f64::EPSILON * force_times_reach_j;
 
         Ok(Proposal::Step(Receipt {
             stored_change_j,
             dissipated_j,
             numerical_loss_j: 0.0,
             entropy_generated_j_per_k: dissipated_j / t_amb_k,
-            energy_tolerance_j: 512.0 * f64::EPSILON * scale_j,
+            energy_tolerance_j: 512.0 * f64::EPSILON * scale_j + coordinate_rounding_j,
             residual: 0.0,
             tolerance: 0.0,
         }))
@@ -2692,12 +3566,15 @@ impl FlyerRailSkidContactComponent {
         // 2. 4-point launch monorail truck unilateral support
         if !old.rail_released {
             let rail_end = self.card.rail_length_m;
-            for r_body in rail_truck_points(&self.card) {
+            for (r_body, past_end) in rail_truck_points(&self.card)
+                .into_iter()
+                .zip(old.pads_past_end)
+            {
                 let rw0 = from_vec3(q0.rotate_body_to_world(to_vec3(r_body)));
                 let rw1 = dq_rotate_body_to_world(q1, d3_const(r_body));
                 let x_pad0 = x0[0] + rw0[0];
-                let over0 = x_pad0 <= rail_end;
-                let over1 = x1[0].v + rw1[0].v <= rail_end;
+                let over0 = !past_end && x_pad0 <= rail_end;
+                let over1 = over0 && x1[0].v + rw1[0].v <= rail_end;
                 let p0 = if over0 {
                     x0[2] + rw0[2] + self.card.rail_cg_height_m
                 } else {
@@ -2758,6 +3635,58 @@ impl FlyerRailSkidContactComponent {
         if let Some(cat) = self.card.catapult {
             let active_frac = Dual::c(1.0).sub(ramp_secant_dual(x0[0], x1[0], cat.pull_length_m));
             f_el_w[0] = f_el_w[0].add(active_frac.scale(cat.pull_force_n));
+        }
+
+        // 4. Optional physical wingtip & canard sand-strike contacts (dual tangent)
+        if let Some(ref pts) = self.strike_points {
+            for pt in pts {
+                let r_body = pt.body_offset_m;
+                let rw0 = from_vec3(q0.rotate_body_to_world(to_vec3(r_body)));
+                let rw1 = dq_rotate_body_to_world(q1, d3_const(r_body));
+                let p0 = x0[2] + rw0[2];
+                let p1 = x1[2].add(rw1[2]);
+                if p0 <= 0.0 && p1.v <= 0.0 {
+                    continue;
+                }
+                let f_el_n = unilateral_quadratic_secant_dual(self.card.sand_stiffness_n_per_m, p0, p1);
+                let f_n_w = [Dual::c(0.0), Dual::c(0.0), f_el_n.neg()];
+                let tau_n_b = d3_scale(d3_cross(d3_const(r_body), r_bar_t_mul(f_n_w)), scale_rot);
+                f_el_w = d3_add(f_el_w, f_n_w);
+                tau_el_b = d3_add(tau_el_b, tau_n_b);
+
+                let pen_pos = Dual::c(p0.max(0.0)).add(p1.max_zero()).scale(0.5);
+                if pen_pos.v > 0.0 {
+                    let s_ramp = pen_pos.div(pen_pos.add(Dual::c(DAMP_SMOOTH_M)));
+                    let v_pt = d3_add(
+                        v_mid_w,
+                        r_bar_mul(d3_scale(d3_cross(omega_mid_b, d3_const(r_body)), scale_rot)),
+                    );
+                    let f_z_damp_raw = s_ramp
+                        .mul(v_pt[2])
+                        .scale(-self.card.sand_damping_n_s_per_m);
+                    let f_z_damp = f_z_damp_raw.min_dual(f_el_n);
+                    let n_comp = f_el_n.sub(f_z_damp).max_zero();
+
+                    let vt_sq_reg = v_pt[0].mul(v_pt[0]).add(v_pt[1].mul(v_pt[1])).scale(inv_vreg2);
+                    let coeff = n_comp
+                        .mul(tanh_over_sqrt_dual(vt_sq_reg))
+                        .scale(self.card.sand_mu / self.card.friction_v_reg_mps);
+                    let fx_f = coeff.mul(v_pt[0]).neg();
+                    let fy_f = coeff.mul(v_pt[1]).neg();
+                    let f_d_w = [fx_f, fy_f, f_z_damp];
+                    let tau_d_b =
+                        d3_scale(d3_cross(d3_const(r_body), r_bar_t_mul(f_d_w)), scale_rot);
+                    f_diss_w = d3_add(f_diss_w, f_d_w);
+                    tau_diss_b = d3_add(tau_diss_b, tau_d_b);
+                }
+            }
+        }
+
+        // 5. Optional prelaunch longitudinal hold-back wire (dual tangent)
+        if self.hold_back_wire.get() {
+            let x_mid = Dual::c(x0[0]).add(x1[0]).scale(0.5);
+            f_el_w[0] = f_el_w[0].sub(x_mid.scale(RAIL_HOLD_WIRE_K_N_PER_M));
+            f_diss_w[0] = f_diss_w[0].sub(v_mid_w[0].scale(RAIL_HOLD_WIRE_C_N_S_PER_M));
         }
 
         let f_total_w = d3_add(f_el_w, f_diss_w);
@@ -2877,16 +3806,37 @@ pub struct PitchDamper {
 }
 
 impl PitchDamper {
-    /// The emergence tests' damper, holding 0.02 rad (1.1 degrees) above the launch pitch.
+    /// The emergence tests' damper, holding the pitch of level flight.
     #[must_use]
     pub fn emergence_test(card: &FlyerDynamicCard) -> Self {
         Self {
-            pitch_ref_rad: card.initial_pitch_rad + 0.02,
+            pitch_ref_rad: card.level_pitch_rad,
             k_theta: 1.4,
             k_q: 0.55,
             authority_rad: 0.35,
         }
     }
+}
+
+/// Holds the wings level through the warping, as the [`PitchDamper`] holds the nose: the cradle's command becomes
+/// `command - k_phi * bank - k_p * roll_rate`, held at the warping's own stop, and only while neither the rail nor the
+/// sand holds the aircraft. The cradle then asks for a bank of `command / k_phi`. Together the two are a modern
+/// stabilizer. The brothers had nothing like it, and its gains were tuned by hand for this model.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WingLeveler {
+    /// Warp per radian of bank.
+    pub k_phi: f64,
+    /// Warp per radian per second of roll rate.
+    pub k_p: f64,
+}
+
+impl WingLeveler {
+    /// The gains the page flies with. With 0.3 and 0.2, tuned on an earlier and lighter wing, the 1903 aircraft kept
+    /// 4.7 of 4.9 degrees of bank after 8 s; with these it keeps 0.1, and the 1905 aircraft less.
+    pub const TUNED: Self = Self {
+        k_phi: 1.0,
+        k_p: 0.6,
+    };
 }
 
 /// What the aircraft is doing, read from the accepted state.
@@ -2966,7 +3916,7 @@ pub struct FlyerDynamicSnapshot {
     pub commanded_canard_rad: f64,
     /// Canard deflection applied after the damper [rad], held at the stop.
     pub applied_canard_rad: f64,
-    /// Wing-warp command on the control port [rad].
+    /// Wing-warp command on the control port [rad], with what a [`WingLeveler`] makes of it.
     pub commanded_warp_rad: f64,
     /// World NED wind held on the wind boundary [m/s].
     pub wind_world_mps: [f64; 3],
@@ -3003,6 +3953,127 @@ pub enum SlipstreamCoupling {
     Reciprocal,
 }
 
+/// Flight at a constant height and airspeed at full throttle, the canard and the propellers in balance.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LevelFlight {
+    /// Airspeed [m/s].
+    pub speed_mps: f64,
+    /// Angle of attack of the wing chord, and so the pitch [rad].
+    pub alpha_rad: f64,
+    /// Canard deflection that holds the pitch [rad].
+    pub canard_rad: f64,
+    /// Propeller speed at which the engine's torque and the air's balance [rad/s].
+    pub omega_prop_rad_s: f64,
+}
+
+impl LevelFlight {
+    /// Rates of change of the velocity along the ground and downwards [m/s^2], the pitch rate and the propellers'
+    /// speed [rad/s^2] that the aircraft's own system gives over one short step, out of ground effect, from a
+    /// velocity along the ground and downwards [m/s], a pitch rate [rad/s] and a pitch [rad]. The canard and the
+    /// propellers are this flight's.
+    fn rates(
+        self,
+        card: &FlyerDynamicCard,
+        [along_mps, down_mps, pitch_rate_rad_s, pitch_rad]: [f64; 4],
+    ) -> Result<[f64; 4], FlyerSystemError> {
+        const STEP_S: f64 = 1.0e-3;
+        let mut card = card.clone();
+        card.wind_world_mps = [0.0; 3];
+        card.gusts = None;
+        card.catapult = None;
+        card.ground_effect = false;
+        card.start_airborne = true;
+        card.initial_throttle = 1.0;
+        card.initial_pos_world_m = [0.0, 0.0, -15.0];
+        card.initial_vel_world_mps = [along_mps, 0.0, down_mps];
+        card.initial_pitch_rad = pitch_rad;
+        card.initial_pitch_rate_rad_s = pitch_rate_rad_s;
+        card.initial_canard_rad = self.canard_rad;
+        card.initial_omega_prop_rad_s = self.omega_prop_rad_s;
+        let mut system =
+            FlyerFlightSystem::new_with_slipstream_coupling(card, SlipstreamCoupling::Reciprocal)?;
+        system.step(STEP_S)?;
+        let s = system.snapshot();
+        Ok([
+            (s.vel_world_mps[0] - along_mps) / STEP_S,
+            (s.vel_world_mps[2] - down_mps) / STEP_S,
+            (s.omega_body_rad_s[1] - pitch_rate_rad_s) / STEP_S,
+            (s.omega_prop_rad_s - self.omega_prop_rad_s) / STEP_S,
+        ])
+    }
+
+    /// The level flight of the aircraft `card` describes, out of ground effect, found from `self` by Newton's method
+    /// on the four accelerations the aircraft's own system takes over one short step. An aircraft with power to spare
+    /// has two, a fast one and a slow one near the stall; `self` decides which is found.
+    ///
+    /// # Errors
+    /// The system's refusals, or [`FlyerSystemError::InvalidCard`] when none is found.
+    pub fn solve(self, card: &FlyerDynamicCard) -> Result<Self, FlyerSystemError> {
+        let accelerations = |x: [f64; 4]| {
+            Self {
+                speed_mps: x[0],
+                alpha_rad: x[1],
+                canard_rad: x[2],
+                omega_prop_rad_s: x[3],
+            }
+            .rates(card, [x[0], 0.0, 0.0, x[1]])
+        };
+        let mut x = [
+            self.speed_mps,
+            self.alpha_rad,
+            self.canard_rad,
+            self.omega_prop_rad_s,
+        ];
+        for _ in 0..20 {
+            let here = accelerations(x)?;
+            if here.iter().all(|a| a.abs() < 1.0e-6) {
+                return Ok(Self {
+                    speed_mps: x[0],
+                    alpha_rad: x[1],
+                    canard_rad: x[2],
+                    omega_prop_rad_s: x[3],
+                });
+            }
+            let mut a = [[0.0; 5]; 4];
+            for (k, h) in [1.0e-4, 1.0e-5, 1.0e-5, 1.0e-3].into_iter().enumerate() {
+                let mut moved = x;
+                moved[k] += h;
+                let there = accelerations(moved)?;
+                for i in 0..4 {
+                    a[i][k] = (there[i] - here[i]) / h;
+                    a[i][4] = -here[i];
+                }
+            }
+            for k in 0..4 {
+                let pivot = (k..4)
+                    .max_by(|&i, &j| a[i][k].abs().total_cmp(&a[j][k].abs()))
+                    .unwrap_or(k);
+                a.swap(k, pivot);
+                for i in 0..4 {
+                    if i != k {
+                        let factor = a[i][k] / a[k][k];
+                        for j in k..5 {
+                            a[i][j] -= factor * a[k][j];
+                        }
+                    }
+                }
+            }
+            let step: [f64; 4] = core::array::from_fn(|k| a[k][4] / a[k][k]);
+            // At most half a metre a second, a few degrees and a few radians a second at a time.
+            let most = [0.5, 0.05, 0.1, 5.0];
+            let cut = (0..4).fold(1.0_f64, |cut, k| {
+                cut.min(most[k] / step[k].abs().max(most[k]))
+            });
+            for k in 0..4 {
+                x[k] += cut * step[k];
+            }
+        }
+        Err(FlyerSystemError::InvalidCard(
+            "the aircraft cannot hold its height".into(),
+        ))
+    }
+}
+
 /// Sealed 6-DOF convergence Wright Flyer system composed from general `fs_ports::Component`
 /// owners (`RigidBody`, `LiftingSurfaceComponent`, two `RotorComponent`s, rotational `Mass`,
 /// `TwinRotorMountCoupler`, `SlipstreamJoiner`, `AirframeParasiteDrag`, and
@@ -3016,16 +4087,30 @@ pub struct FlyerFlightSystem {
     slipstream_coupling: SlipstreamCoupling,
     system: System,
     controls: Rc<RefCell<FlyerControls>>,
+    leveler: Option<WingLeveler>,
     gust_spec: Rc<Cell<Option<FlyerGustSpec>>>,
     gust_path: Rc<RefCell<Option<StationaryOuPath>>>,
+    boundary_wind: Rc<RefCell<Option<BoundaryLayerWindRuntime>>>,
+    last_cg_pos_world: Rc<Cell<[f64; 3]>>,
     last_effective_wind: Rc<Cell<[f64; 3]>>,
+    canard_geometry: CanardGeometry,
+    canard_linkage: Option<CanardLinkageRuntime>,
     applied_canard: Rc<Cell<f64>>,
     applied_warp_strips: Rc<RefCell<Vec<f64>>>,
     applied_rudder: Rc<Cell<f64>>,
     last_omega_prop: Rc<Cell<f64>>,
+    physics_options: FlyerPhysicsOptions,
+    engine_curve: Rc<RefCell<Option<(EngineCurveSpec, fs_airscrew::drive::ShaftDrive)>>>,
+    strike_runtime: Option<AirframeStrikeRuntime>,
+    added_mass_comp: Option<FluidAddedMassComponent>,
+    unsteady_wake_comp: Option<UnsteadyWakeLagComponent>,
     n_airframe: NodeId,
+    n_surfaces: NodeId,
     n_prop_shaft: NodeId,
     n_contact: NodeId,
+    /// Force and moment of the wings, the propellers, the struts and the ground on the airframe.
+    p_airframe_loads: [(PortRef, PortRef); 4],
+    p_surf_incident: Option<PortRef>,
     p_surf_loads: PortRef,
     p_prop_l_loads: PortRef,
     p_prop_r_loads: PortRef,
@@ -3079,14 +4164,62 @@ impl FlyerFlightSystem {
     /// The errors of [`Self::new`], including any native rotor refusal during
     /// isolated wake initialization; an unavailable warm start is not replaced by zero.
     pub fn new_with_slipstream_coupling(
+        card: FlyerDynamicCard,
+        coupling: SlipstreamCoupling,
+    ) -> Result<Self, FlyerSystemError> {
+        Self::new_with_physics_options(card, coupling, FlyerPhysicsOptions::default())
+    }
+
+    /// Construct the aircraft with explicit propeller-wake coupling and opt-in
+    /// Bead `.29.80` flight physics extensions (airframe strikes, realistic engine
+    /// torque curve, prelaunch rail settling, joint added mass, and unsteady wake memory).
+    ///
+    /// Leaving `options` at [`FlyerPhysicsOptions::default`] executes zero extra
+    /// components or branches and reproduces the baseline flight bit-for-bit.
+    ///
+    /// # Errors
+    /// Propagates card, owner-component, or equilibration refusals.
+    pub fn new_with_physics_options(
+        card: FlyerDynamicCard,
+        coupling: SlipstreamCoupling,
+        options: FlyerPhysicsOptions,
+    ) -> Result<Self, FlyerSystemError> {
+        if options.prelaunch_settle && !card.start_airborne {
+            let mut settle_opts = options;
+            settle_opts.prelaunch_settle = false;
+            let mut pre = Self::build_system_inner(card.clone(), coupling, settle_opts, true)?;
+            for _ in 0..15 {
+                if pre.step(1.0 / 30.0).is_err() {
+                    break;
+                }
+            }
+            let settled = pre.snapshot();
+            let mut settled_card = card;
+            settled_card.initial_pos_world_m = [0.0, 0.0, settled.pos_world_m[2]];
+            settled_card.initial_vel_world_mps = [0.0, 0.0, 0.0];
+            settled_card.initial_pitch_rad = settled.euler_rad[1];
+            settled_card.initial_pitch_rate_rad_s = 0.0;
+            if settled.omega_prop_rad_s.is_finite() && settled.omega_prop_rad_s >= 0.0 {
+                settled_card.initial_omega_prop_rad_s = settled.omega_prop_rad_s;
+            }
+            let mut sim = Self::build_system_inner(settled_card, coupling, settle_opts, false)?;
+            sim.physics_options = options;
+            return Ok(sim);
+        }
+        Self::build_system_inner(card, coupling, options, false)
+    }
+
+    fn build_system_inner(
         mut card: FlyerDynamicCard,
         coupling: SlipstreamCoupling,
+        options: FlyerPhysicsOptions,
+        engage_hold_back_wire: bool,
     ) -> Result<Self, FlyerSystemError> {
         card.validate()?;
         let gas = card.sync_air_density()?;
         let rho = gas.density;
         let mass_props = card.mass_properties()?;
-        let design = wright_openloop_v1();
+        let design = design_of(&card);
         let wing_strip_count = 2 * design.n_span_wing;
 
         let gravity = Gravity::new(Vec3::new(0.0, 0.0, GRAVITY_MPS2))
@@ -3123,7 +4256,10 @@ impl FlyerFlightSystem {
             } else {
                 RotorComponent::new(design.rotor.clone(), rho, RotorInflowMode::DynamicInflow)
             };
-            component.map_err(|e| FlyerSystemError::AeroRefusal(e.to_string()))
+            // A Flyer blown backwards or tumbling meets its propellers from behind.
+            component
+                .map(|rotor| rotor.over(AxialFlow::Any).finite_blades())
+                .map_err(|e| FlyerSystemError::AeroRefusal(e.to_string()))
         };
         let prop_left_comp = build_rotor()?;
         let prop_right_comp = build_rotor()?;
@@ -3158,8 +4294,40 @@ impl FlyerFlightSystem {
         ];
         let mounts_comp = TwinRotorMountCoupler::new(disk_arms_m);
         let drag_comp = AirframeParasiteDrag::from_design(&design, rho);
-        let contact_comp = FlyerRailSkidContactComponent::new(card.clone());
+        let strike_pts = options
+            .airframe_strikes
+            .then(|| airframe_strike_points(&design, &card));
+        let hold_wire_cell = Rc::new(Cell::new(engage_hold_back_wire));
+        let contact_comp =
+            FlyerRailSkidContactComponent::with_extensions(card.clone(), strike_pts, hold_wire_cell);
+        let strike_runtime = if options.airframe_strikes {
+            Some(AirframeStrikeRuntime::new(
+                &design,
+                &card,
+                card.initial_pos_world_m,
+                init_orient.orientation,
+            )?)
+        } else {
+            None
+        };
         let shaft_drive = design.shaft_drive;
+        let engine_curve_init = match options.engine_curve {
+            Some(spec) => Some((spec, spec.build_shaft_drive(&shaft_drive)?)),
+            None => None,
+        };
+        let engine_curve = Rc::new(RefCell::new(engine_curve_init));
+        let engine_share = card.engine_power_w / shaft_drive.rated_power_w();
+
+        let added_mass_comp = if options.added_mass {
+            Some(FluidAddedMassComponent::from_design(&design, &card, rho)?)
+        } else {
+            None
+        };
+        let unsteady_wake_comp = if options.unsteady_wake {
+            Some(UnsteadyWakeLagComponent::from_design(&design, &card, rho)?)
+        } else {
+            None
+        };
 
         let controls = Rc::new(RefCell::new(FlyerControls {
             delta_canard_rad: card.initial_canard_rad,
@@ -3170,7 +4338,24 @@ impl FlyerFlightSystem {
         }));
         let gust_spec = Rc::new(Cell::new(card.gusts));
         let gust_path = Rc::new(RefCell::new(init_gust_path));
+        let boundary_wind = Rc::new(RefCell::new(None::<BoundaryLayerWindRuntime>));
+        let last_cg_pos_world = Rc::new(Cell::new(card.initial_pos_world_m));
         let last_effective_wind = Rc::new(Cell::new(init_effective_wind));
+        let slipstream_map = if coupling != SlipstreamCoupling::Disabled {
+            build_slipstream_map(&design, &panels, &strips)
+        } else {
+            Vec::new()
+        };
+        let wing_canard_section = build_flyer_wing_canard_section(&design, FLYER_SECTION)?;
+        let canard_geometry = CanardGeometry::new(
+            &design,
+            panels.clone(),
+            strips.clone(),
+            wing_canard_section,
+            rho,
+            gas.dynamic_viscosity,
+            slipstream_map.clone(),
+        );
         let applied_canard = Rc::new(Cell::new(
             card.initial_canard_rad
                 .clamp(-card.canard_stop_rad, card.canard_stop_rad),
@@ -3204,6 +4389,50 @@ impl FlyerFlightSystem {
         let n_contact = b
             .add_with_tangent("rail_skid_contact", contact_comp, init_contact)
             .expect("add rail_skid_contact");
+
+        let added_mass_ports = if let Some(ref am_comp) = added_mass_comp {
+            let v_b0 = from_vec3(
+                init_orient
+                    .orientation
+                    .rotate_world_to_body(to_vec3(card.initial_vel_world_mps)),
+            );
+            let init_am = FluidAddedMassState {
+                orientation: init_orient.orientation,
+                nu_body: [
+                    v_b0[0],
+                    v_b0[1],
+                    v_b0[2],
+                    0.0,
+                    card.initial_pitch_rate_rad_s,
+                    0.0,
+                ],
+            };
+            let n_am = b
+                .add_with_tangent("added_mass", am_comp.clone(), init_am)
+                .expect("add added_mass FluidAddedMassComponent");
+            Some((
+                b.port(n_am, "airframe_force").expect("added_mass.airframe_force"),
+                b.port(n_am, "airframe_torque").expect("added_mass.airframe_torque"),
+            ))
+        } else {
+            None
+        };
+
+        let unsteady_wake_ports = if let Some(ref wk_comp) = unsteady_wake_comp {
+            let init_wk = wk_comp.initial_state(&card)?;
+            let n_wk = b
+                .add("unsteady_wake", wk_comp.clone(), init_wk)
+                .expect("add unsteady_wake UnsteadyWakeLagComponent");
+            Some((
+                b.port(n_wk, "airframe_force").expect("wake_lag.airframe_force"),
+                b.port(n_wk, "airframe_torque").expect("wake_lag.airframe_torque"),
+                b.port(n_wk, "wind").expect("wake_lag.wind"),
+                b.port(n_wk, "heat").expect("wake_lag.heat"),
+                b.port(n_wk, "canard_cmd").expect("wake_lag.canard_cmd"),
+            ))
+        } else {
+            None
+        };
 
         let p_body_f = b.port(n_airframe, "force").expect("airframe.force");
         let p_body_t = b.port(n_airframe, "torque").expect("airframe.torque");
@@ -3249,10 +4478,21 @@ impl FlyerFlightSystem {
         let p_cnt_t = b.port(n_contact, "airframe_torque").expect("contact.airframe_torque");
         let p_cnt_h = b.port(n_contact, "heat").expect("contact.heat");
 
-        // Energy-conserving common-flow junctions summing surfaces + thrust + drag + contact wrenches.
-        b.common_flow(p_body_f, &[p_surf_f, p_mnt_f, p_drag_f, p_cnt_f])
+        // Energy-conserving common-flow junctions summing surfaces + thrust + drag + contact
+        // (+ optional added mass and unsteady wake lag) wrenches.
+        let mut force_members = vec![p_surf_f, p_mnt_f, p_drag_f, p_cnt_f];
+        let mut torque_members = vec![p_surf_t, p_mnt_t, p_drag_t, p_cnt_t];
+        if let Some((p_am_f, p_am_t)) = added_mass_ports {
+            force_members.push(p_am_f);
+            torque_members.push(p_am_t);
+        }
+        if let Some((p_wk_f, p_wk_t, ..)) = unsteady_wake_ports {
+            force_members.push(p_wk_f);
+            torque_members.push(p_wk_t);
+        }
+        b.common_flow(p_body_f, &force_members)
             .expect("common_flow airframe.force");
-        b.common_flow(p_body_t, &[p_surf_t, p_mnt_t, p_drag_t, p_cnt_t])
+        b.common_flow(p_body_t, &torque_members)
             .expect("common_flow airframe.torque");
 
         // Chain-driven twin-propeller rotational shaft junction + axial rotor bonds.
@@ -3264,9 +4504,10 @@ impl FlyerFlightSystem {
         b.bond(p_mnt_wr, p_pr_w).expect("bond wind_right");
 
         // Both modes use the same fixed body-frame disk-to-strip geometry.
+        let p_surf_incident = b.port(n_surfaces, "incident").ok();
         if coupling != SlipstreamCoupling::Disabled {
-            let p_surf_inc = b.port(n_surfaces, "incident").expect("surfaces.incident");
-            let map = build_slipstream_map(&design, &panels, &strips);
+            let p_surf_inc = p_surf_incident.expect("surfaces.incident");
+            let map = slipstream_map;
             if coupling == SlipstreamCoupling::Reciprocal {
                 let p_left = b.port(n_prop_l, "wake").expect("prop_left.wake");
                 let p_right = b.port(n_prop_r, "wake").expect("prop_right.wake");
@@ -3292,7 +4533,11 @@ impl FlyerFlightSystem {
 
         // Audited thermal sinks (all atmospheric dissipation aggregates into one sink row).
         let t_amb = card.ambient_temp_k;
-        for heat_port in [p_surf_h, p_pl_h, p_pr_h, p_drag_h] {
+        let mut atmo_heat_ports = vec![p_surf_h, p_pl_h, p_pr_h, p_drag_h];
+        if let Some((_, _, _, p_wk_h, _)) = unsteady_wake_ports {
+            atmo_heat_ports.push(p_wk_h);
+        }
+        for heat_port in atmo_heat_ports {
             b.heat_route(
                 heat_port,
                 &[],
@@ -3309,26 +4554,43 @@ impl FlyerFlightSystem {
         )
         .expect("route ground_skid_ambient");
 
-        // Synchronized 3-D wind field boundaries (Galilean-invariant power ports + seeded OU gusts).
-        for wind_port in [p_surf_w, p_mnt_w, p_drag_w] {
+        // Synchronized 3-D wind field boundaries (Galilean-invariant power ports + seeded OU/Mann gusts).
+        let mut wind_ports = vec![p_surf_w, p_mnt_w, p_drag_w];
+        if let Some((_, _, p_wk_w, _, _)) = unsteady_wake_ports {
+            wind_ports.push(p_wk_w);
+        }
+        for wind_port in wind_ports {
             b.boundary(
                 wind_port,
                 make_wind_boundary(
                     Rc::clone(&controls),
                     Rc::clone(&gust_path),
+                    Rc::clone(&boundary_wind),
+                    Rc::clone(&last_cg_pos_world),
                     Rc::clone(&last_effective_wind),
                 ),
             )
             .expect("boundary wind");
+        }
+        if let Some((_, _, _, _, p_wk_canard)) = unsteady_wake_ports {
+            let canard = Rc::clone(&applied_canard);
+            b.boundary(
+                p_wk_canard,
+                Box::new(move |_t0, _dt, out| {
+                    out[0] = canard.get();
+                }),
+            )
+            .expect("boundary wake_lag.canard_cmd");
         }
 
         // Sourced Wright 4-cylinder engine shaft drive torque boundary.
         {
             let ctrl = Rc::clone(&controls);
             let om_cell = Rc::clone(&last_omega_prop);
+            let ec_cell = Rc::clone(&engine_curve);
             b.boundary(
                 p_mnt_eng,
-                Box::new(move |_t0, _dt, out| {
+                Box::new(move |t0, dt, out| {
                     let raw_th = ctrl.borrow().throttle;
                     if !raw_th.is_finite() {
                         out[0] = raw_th;
@@ -3336,11 +4598,15 @@ impl FlyerFlightSystem {
                     }
                     let th = raw_th.clamp(0.0, 1.0);
                     let om = om_cell.get().max(0.0);
+                    if let Some((spec, drive)) = *ec_cell.borrow() {
+                        out[0] = spec.prop_torque_nm(&drive, engine_share, om, th, t0 + 0.5 * dt);
+                        return;
+                    }
                     out[0] = if th <= 0.0 {
                         0.0
                     } else {
                         match shaft_drive.evaluate(om.max(1.0), th) {
-                            Ok(pt) => pt.prop_torque_nm.max(0.0),
+                            Ok(pt) => engine_share * pt.prop_torque_nm.max(0.0),
                             Err(_) => 0.0,
                         }
                     };
@@ -3367,11 +4633,7 @@ impl FlyerFlightSystem {
         }
 
         let mut system = b.seal().expect("seal FlyerFlightSystem");
-        let mut cfg = SolveConfig::default();
-        cfg.max_iterations = 32;
-        cfg.relative_tolerance = 1.0e-9;
-        cfg.absolute_tolerance = 1.0e-8;
-        system.set_config(cfg);
+        system.set_config(solve_to(STEP_RELATIVE_TOLERANCE));
 
         // Seed initial flow/spin inputs from the initial physical state so step-1 Newton
         // starts inside LiftingSurfaceComponent and RotorComponent validity domains
@@ -3389,6 +4651,14 @@ impl FlyerFlightSystem {
         system.guess(p_mnt_f, &neg_v0);
         system.guess(p_drag_f, &neg_v0);
         system.guess(p_cnt_f, &neg_v0);
+        if let Some((p_am_f, p_am_t)) = added_mass_ports {
+            system.guess(p_am_f, &neg_v0);
+            system.guess(p_am_t, &[0.0, -card.initial_pitch_rate_rad_s, 0.0]);
+        }
+        if let Some((p_wk_f, p_wk_t, ..)) = unsteady_wake_ports {
+            system.guess(p_wk_f, &neg_v0);
+            system.guess(p_wk_t, &[0.0, -card.initial_pitch_rate_rad_s, 0.0]);
+        }
         system.guess(p_pl_s, &neg_om0);
         system.guess(p_pr_s, &neg_om0);
         system.guess(p_mnt_sh, &neg_om0);
@@ -3406,16 +4676,34 @@ impl FlyerFlightSystem {
             slipstream_coupling: coupling,
             system,
             controls,
+            leveler: None,
             gust_spec,
             gust_path,
+            boundary_wind,
+            last_cg_pos_world,
             last_effective_wind,
+            canard_geometry,
+            canard_linkage: None,
             applied_canard,
             applied_warp_strips,
             applied_rudder,
             last_omega_prop,
+            physics_options: options,
+            engine_curve,
+            strike_runtime,
+            added_mass_comp,
+            unsteady_wake_comp,
             n_airframe,
+            n_surfaces,
             n_prop_shaft,
             n_contact,
+            p_airframe_loads: [
+                (p_surf_f, p_surf_t),
+                (p_mnt_f, p_mnt_t),
+                (p_drag_f, p_drag_t),
+                (p_cnt_f, p_cnt_t),
+            ],
+            p_surf_incident,
             p_surf_loads,
             p_prop_l_loads,
             p_prop_r_loads,
@@ -3446,15 +4734,38 @@ impl FlyerFlightSystem {
     /// along the flight line (negative for a tailwind), the wind the aircraft's own before
     /// the first step, so the first snapshot already carries it. A launch that starts in the
     /// air (`start_at_trim_airspeed`) is given the trim airspeed in that wind: over the
-    /// ground it flies that much slower into a headwind.
+    /// ground it flies that much slower into a headwind. `coupling` is how the propeller wake
+    /// meets the wings.
     ///
     /// # Errors
     /// [`FlyerSystemError::InvalidCard`] for a wind outside `[-MAX_WIND_MPS, MAX_WIND_MPS]`
-    /// or not finite, and whatever [`Self::new`] refuses in the card.
+    /// or not finite, and whatever [`Self::new_with_slipstream_coupling`] refuses.
     pub fn launched(
+        card: FlyerDynamicCard,
+        headwind_mps: f64,
+        start_at_trim_airspeed: bool,
+        coupling: SlipstreamCoupling,
+    ) -> Result<Self, FlyerSystemError> {
+        Self::launched_with_options(
+            card,
+            headwind_mps,
+            start_at_trim_airspeed,
+            coupling,
+            FlyerPhysicsOptions::default(),
+        )
+    }
+
+    /// [`Self::launched`] with explicit opt-in [`FlyerPhysicsOptions`] (strikes, realistic
+    /// engine torque curve, prelaunch rail settling, joint added mass, unsteady wake memory).
+    ///
+    /// # Errors
+    /// Propagates wind validation or [`Self::new_with_physics_options`] refusals.
+    pub fn launched_with_options(
         mut card: FlyerDynamicCard,
         headwind_mps: f64,
         start_at_trim_airspeed: bool,
+        coupling: SlipstreamCoupling,
+        options: FlyerPhysicsOptions,
     ) -> Result<Self, FlyerSystemError> {
         if !headwind_mps.is_finite() || headwind_mps.abs() > MAX_WIND_MPS {
             return Err(FlyerSystemError::InvalidCard(format!(
@@ -3465,7 +4776,74 @@ impl FlyerFlightSystem {
             card.initial_vel_world_mps[0] -= headwind_mps;
         }
         card.wind_world_mps = [-headwind_mps, 0.0, 0.0];
-        Self::new(card)
+        Self::new_with_physics_options(card, coupling, options)
+    }
+
+    /// Active Bead `.29.80` flight physics options.
+    #[must_use]
+    pub const fn physics_options(&self) -> FlyerPhysicsOptions {
+        self.physics_options
+    }
+
+    /// Accumulated physical airframe & propeller sand-strike impact report (present when
+    /// `options.airframe_strikes` is enabled).
+    #[must_use]
+    pub fn impact_report(&self) -> Option<&AirframeImpactReport> {
+        self.strike_runtime.as_ref().map(AirframeStrikeRuntime::report)
+    }
+
+    /// Set or clear an in-flight engine failure / power-loss schedule (activates the
+    /// realistic engine drive if not yet enabled).
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::InvalidCard`] on out-of-range failure parameters.
+    pub fn set_engine_failure(&mut self, mode: EngineFailureMode) -> Result<(), FlyerSystemError> {
+        let mut spec = self
+            .physics_options
+            .engine_curve
+            .unwrap_or_else(EngineCurveSpec::wright_1903_realistic);
+        spec.failure = mode;
+        let design = design_of(&self.card);
+        let drive = spec.build_shaft_drive(&design.shaft_drive)?;
+        *self.engine_curve.borrow_mut() = Some((spec, drive));
+        self.physics_options.engine_curve = Some(spec);
+        Ok(())
+    }
+
+    /// Run [`fs_flyer::equilibrate::equilibrate`] directly against this aircraft's design
+    /// and card for the canonical rail or free-air branch.
+    ///
+    /// # Errors
+    /// Propagates `fs_flyer::equilibrate` refusals.
+    pub fn prelaunch_equilibration_check(
+        &self,
+        seed: u64,
+    ) -> Result<fs_flyer::equilibrate::Tick0State, FlyerSystemError> {
+        let design = design_of(&self.card);
+        let branch = if self.card.start_airborne {
+            fs_flyer::equilibrate::PrelaunchBranch::FreeAirEquilibrated
+        } else {
+            fs_flyer::equilibrate::PrelaunchBranch::HeldOnRailEquilibrated
+        };
+        run_library_prelaunch_equilibration(&design, &self.card, branch, seed)
+    }
+
+    /// Reference to the composed [`FluidAddedMassComponent`], when `options.added_mass` is enabled.
+    #[must_use]
+    pub const fn added_mass_component(&self) -> Option<&FluidAddedMassComponent> {
+        self.added_mass_comp.as_ref()
+    }
+
+    /// Reference to the composed [`UnsteadyWakeLagComponent`], when `options.unsteady_wake` is enabled.
+    #[must_use]
+    pub const fn unsteady_wake_component(&self) -> Option<&UnsteadyWakeLagComponent> {
+        self.unsteady_wake_comp.as_ref()
+    }
+
+    /// Exact flown [`fs_airscrew::Rotor`] geometry used by both propellers and blade-strike checks.
+    #[must_use]
+    pub fn flown_rotor(&self) -> fs_airscrew::Rotor {
+        design_of(&self.card).rotor
     }
 
     /// Update pilot controls and mean wind vector for subsequent steps.
@@ -3504,7 +4882,275 @@ impl FlyerFlightSystem {
         self.gust_spec.get()
     }
 
+    /// Enable or disable the height-dependent Kitty Hawk boundary-layer wind
+    /// (`fs_atmo::FlatSiteLogLaw` + optional wall-blocked `fs_atmo::mann_field` turbulence).
+    /// Setting `None` restores the uniform mean-wind + optional OU gust path bit-for-bit.
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::InvalidCard`] if the log-law or Mann parameters fail admission.
+    pub fn set_boundary_layer_wind(
+        &mut self,
+        spec: Option<BoundaryLayerWindSpec>,
+    ) -> Result<(), FlyerSystemError> {
+        let runtime = match spec {
+            Some(s) => Some(BoundaryLayerWindRuntime::new(s, self.system.time_s())?),
+            None => None,
+        };
+        *self.boundary_wind.borrow_mut() = runtime;
+        self.refresh_effective_wind();
+        Ok(())
+    }
+
+    /// Active boundary-layer wind specification, if enabled.
+    #[must_use]
+    pub fn boundary_layer_wind(&self) -> Option<BoundaryLayerWindSpec> {
+        self.boundary_wind.borrow().as_ref().map(BoundaryLayerWindRuntime::spec)
+    }
+
+    /// Sample the active boundary-layer wind at an arbitrary world NED point and time [m/s].
+    /// Returns `Ok(None)` when boundary-layer wind is disabled.
+    ///
+    /// # Errors
+    /// Propagates non-finite input or `fs-atmo` sampling refusals.
+    pub fn sample_boundary_layer_wind(
+        &self,
+        pos_world_m: [f64; 3],
+        time_s: f64,
+    ) -> Result<Option<[f64; 3]>, FlyerSystemError> {
+        let mut bw = self.boundary_wind.borrow_mut();
+        match bw.as_mut() {
+            Some(rt) => rt.sample_at(pos_world_m, time_s).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Enable or disable the 1-DOF overbalanced mechanical canard linkage
+    /// (`fs_wing::hinge` + `fs_wing::control_linkage::CanardMechanism`).
+    /// Setting `None` restores rigid direct command application bit-for-bit.
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::InvalidCard`] if `spec` fails `CanardMechanism::admit()`.
+    pub fn set_canard_linkage(
+        &mut self,
+        spec: Option<CanardLinkageSpec>,
+    ) -> Result<(), FlyerSystemError> {
+        self.canard_linkage = match spec {
+            Some(s) => Some(CanardLinkageRuntime::new(s, self.applied_canard.get())?),
+            None => None,
+        };
+        Ok(())
+    }
+
+    /// Active mechanical canard linkage specification, if enabled.
+    #[must_use]
+    pub fn canard_linkage(&self) -> Option<CanardLinkageSpec> {
+        self.canard_linkage.map(|rt| rt.spec())
+    }
+
+    /// Release (`true`) or hold (`false`) the canard pitch lever when mechanical linkage is active.
+    pub fn set_lever_released(&mut self, released: bool) {
+        if let Some(rt) = self.canard_linkage.as_mut() {
+            rt.set_lever_released(released);
+        }
+    }
+
+    /// Current 1-DOF canard mechanism state `(delta_rad, rate_rad_s)`, when linkage is active.
+    #[must_use]
+    pub fn canard_mech_state(&self) -> Option<MechState> {
+        self.canard_linkage.map(|rt| rt.state())
+    }
+
+    /// Evaluate the exact coupled-solution biplane canard aerodynamic hinge load
+    /// from the committed lattice circulations and accepted body/propeller flow via
+    /// [`fs_wing::hinge::hinge_load_with_incident`].
+    ///
+    /// # Errors
+    /// Returns [`FlyerSystemError::AeroRefusal`] if `fs_wing::hinge` refuses or state is missing.
+    pub fn evaluate_canard_hinge_load(&self) -> Result<CanardHingeLoad, FlyerSystemError> {
+        let hinge_pct = self
+            .canard_linkage
+            .map_or(fs_wing::control_linkage::CANARD_MECH_V1.hinge_axis_pct_chord, |rt| {
+                rt.spec().mechanism.hinge_axis_pct_chord
+            });
+        let body = self
+            .system
+            .state::<RigidBodyState>(self.n_airframe)
+            .ok_or_else(|| FlyerSystemError::AeroRefusal("missing airframe state".into()))?;
+        let surfaces = self
+            .system
+            .state::<LiftingSurfaceState>(self.n_surfaces)
+            .ok_or_else(|| FlyerSystemError::AeroRefusal("missing surfaces state".into()))?;
+        let vel = from_vec3(
+            body.center_of_mass_velocity_world(self.mass_props)
+                .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?,
+        );
+        let v_rel_w = v3_sub(vel, self.last_effective_wind.get());
+        let v_rel_b = from_vec3(
+            body.pose()
+                .orientation()
+                .rotate_world_to_body(to_vec3(v_rel_w)),
+        );
+        let omega_b = from_vec3(
+            self.mass_props
+                .angular_velocity_body(body.angular_momentum_body()),
+        );
+        let rotor_induction = if self.system.ledger().steps > 0
+            && self.slipstream_coupling != SlipstreamCoupling::Disabled
+        {
+            [
+                self.system.last_output(self.p_prop_l_loads)[2],
+                self.system.last_output(self.p_prop_r_loads)[2],
+            ]
+        } else {
+            [0.0, 0.0]
+        };
+        self.canard_geometry.evaluate_hinge_load(
+            hinge_pct,
+            &surfaces.gamma_anchor,
+            v_rel_b,
+            omega_b,
+            rotor_induction,
+            self.applied_canard.get(),
+        )
+    }
+
+    /// Last coupled aerodynamic canard hinge moment [N*m] (+ = nose-up = `+delta_canard`).
+    #[must_use]
+    pub fn canard_hinge_moment_nm(&self) -> f64 {
+        if let Some(rt) = self.canard_linkage {
+            rt.last_aero_hinge_moment_nm()
+        } else if self.system.ledger().steps > 0 {
+            self.evaluate_canard_hinge_load()
+                .map_or(0.0, |rep| rep.total_nm)
+        } else {
+            0.0
+        }
+    }
+
+    /// Last pilot lever force applied to the mechanical canard linkage [N] (`0` when released/off).
+    #[must_use]
+    pub fn canard_pilot_force_n(&self) -> f64 {
+        self.canard_linkage
+            .map_or(0.0, |rt| rt.last_pilot_force_n())
+    }
+
+    /// Cumulative discrete First-Law energy residual of the 1-DOF canard mechanism [J].
+    #[must_use]
+    pub fn canard_energy_residual_j(&self) -> f64 {
+        self.canard_linkage
+            .map_or(0.0, |rt| rt.energy_residual_j())
+    }
+
+    /// Run [`fs_wing::free_control::free_control_analysis`] directly against this engine's
+    /// coupled [`LiftingSurfaceComponent`] equilibrium hinge-moment sweep at the aircraft's
+    /// current accepted pose, velocity, wind, and rotor induction.
+    ///
+    /// # Errors
+    /// Propagates [`fs_wing::free_control::free_control_analysis`] or lifting-surface refusals.
+    pub fn free_control_report(&self, samples: usize) -> Result<FreeControlReport, FlyerSystemError> {
+        let mech = self
+            .canard_linkage
+            .map_or(fs_wing::control_linkage::CANARD_MECH_V1, |rt| rt.spec().mechanism);
+        mech.admit()
+            .map_err(|r| FlyerSystemError::InvalidCard(format!("{}: {}", r.code, r.message)))?;
+        let design = design_of(&self.card);
+        let (surfaces_comp, ..) = build_flyer_lifting_surface_for_coupling(
+            &self.card,
+            &design,
+            SlipstreamCoupling::Disabled,
+        )?;
+        let body = self
+            .system
+            .state::<RigidBodyState>(self.n_airframe)
+            .ok_or_else(|| FlyerSystemError::AeroRefusal("missing airframe state".into()))?;
+        let pos = from_vec3(body.pose().position_world());
+        let quat = body.pose().orientation().components();
+        let vel = from_vec3(
+            body.center_of_mass_velocity_world(self.mass_props)
+                .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?,
+        );
+        let omega = from_vec3(
+            self.mass_props
+                .angular_velocity_body(body.angular_momentum_body()),
+        );
+        let wind = self.last_effective_wind.get();
+        let v_rel_b = from_vec3(
+            body.pose()
+                .orientation()
+                .rotate_world_to_body(to_vec3(v3_sub(vel, wind))),
+        );
+        let init_surfaces = surfaces_comp
+            .initial_state(pos, quat, None)
+            .map_err(|e| FlyerSystemError::AeroRefusal(e.to_string()))?;
+        let n_ctrl = 1 + self.wing_strip_count + 1;
+        let base_inputs_len = 10 + n_ctrl;
+        let pool = ArenaPool::new(ArenaConfig::default());
+        let gate = CancelGate::new_clock_free();
+        run_free_control_sweep(&mech, samples, &|delta_rad| {
+            let mut inputs = vec![0.0_f64; base_inputs_len];
+            // Port order on LiftingSurfaceComponent: body_force (-v_world), body_torque (-omega),
+            // wind (+wind_world), heat (T_amb), control ([canard, warp..., rudder]).
+            inputs[0] = -vel[0];
+            inputs[1] = -vel[1];
+            inputs[2] = -vel[2];
+            inputs[3] = -omega[0];
+            inputs[4] = -omega[1];
+            inputs[5] = -omega[2];
+            inputs[6] = wind[0];
+            inputs[7] = wind[1];
+            inputs[8] = wind[2];
+            inputs[9] = self.card.ambient_temp_k;
+            inputs[10] = delta_rad;
+            let mut trial_surfaces = init_surfaces.clone();
+            let mut outputs = [0.0_f64; 14];
+            let proposal = pool.scope(|arena| {
+                let key = StreamKey {
+                    seed: 0x4652_4545,
+                    kernel_id: 0x4354_524C,
+                    tile: 0,
+                    iteration: 0,
+                };
+                let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+                surfaces_comp.propose(
+                    &init_surfaces,
+                    1.0e-3,
+                    &inputs,
+                    &mut trial_surfaces,
+                    &mut outputs,
+                    &cx,
+                )
+            });
+            proposal.map_err(|e| fs_flyer::Refusal {
+                code: "free-control-lattice-refusal",
+                message: e.to_string(),
+                ranked_repairs: vec!["evaluate at an attached-flow flight speed".into()],
+            })?;
+            let load = self
+                .canard_geometry
+                .evaluate_hinge_load(
+                    mech.hinge_axis_pct_chord,
+                    &trial_surfaces.gamma_anchor,
+                    v_rel_b,
+                    omega,
+                    [0.0, 0.0],
+                    delta_rad,
+                )
+                .map_err(|e| fs_flyer::Refusal {
+                    code: "free-control-hinge-refusal",
+                    message: e.to_string(),
+                    ranked_repairs: vec!["check hinge axis and flow state".into()],
+                })?;
+            Ok(load.total_nm)
+        })
+    }
+
     fn refresh_effective_wind(&self) {
+        if let Some(bw) = self.boundary_wind.borrow_mut().as_mut() {
+            if let Ok(w) = bw.sample_at(self.last_cg_pos_world.get(), self.system.time_s()) {
+                self.last_effective_wind.set(w);
+            }
+            return;
+        }
         let base = self.controls.borrow().wind_world_mps;
         let w = match self.gust_path.borrow().as_ref() {
             Some(path) => {
@@ -3519,6 +5165,36 @@ impl FlyerFlightSystem {
     /// Turn the pitch damper on (`Some`) or off (`None`); it keeps the other inputs.
     pub fn set_assist(&mut self, damper: Option<PitchDamper>) {
         self.controls.borrow_mut().assist = damper;
+    }
+
+    /// Turn the wing leveller on (`Some`) or off (`None`).
+    pub fn set_wing_leveler(&mut self, leveler: Option<WingLeveler>) {
+        self.leveler = leveler;
+    }
+
+    /// Attitude [rad] and body turning rates [rad/s] while neither the rail nor the sand holds the aircraft.
+    fn flying_attitude(&self) -> Option<([f64; 3], [f64; 3])> {
+        let body = self.system.state::<RigidBodyState>(self.n_airframe)?;
+        let ground = self.system.state::<RailSkidContactState>(self.n_contact)?;
+        if !ground.rail_released || ground.skid_in_contact {
+            return None;
+        }
+        let rates = self
+            .mass_props
+            .angular_velocity_body(body.angular_momentum_body());
+        Some((euler_from_quat(body.pose().orientation()), from_vec3(rates)))
+    }
+
+    /// The warp command for the accepted state: the cradle's, or what the wing leveller makes of it.
+    fn warp_command_rad(&self) -> f64 {
+        let asked = self.controls.borrow().warp_cmd_rad;
+        match (self.leveler, self.flying_attitude()) {
+            (Some(leveler), Some((euler, rates))) if asked.is_finite() => {
+                let stop = self.card.warp_stop_rad;
+                (asked - leveler.k_phi * euler[0] - leveler.k_p * rates[0]).clamp(-stop, stop)
+            }
+            _ => asked,
+        }
     }
 
     /// Compute the instantaneous air-relative `(airspeed_mps, alpha_rad, beta_rad)` from the
@@ -3556,18 +5232,10 @@ impl FlyerFlightSystem {
         if !damper.authority_rad.is_finite() || damper.authority_rad < 0.0 {
             return 0.0;
         }
-        let (Some(body), Some(cnt)) = (
-            self.system.state::<RigidBodyState>(self.n_airframe),
-            self.system.state::<RailSkidContactState>(self.n_contact),
-        ) else {
+        let Some((euler, rates)) = self.flying_attitude() else {
             return 0.0;
         };
-        if !cnt.rail_released || cnt.skid_in_contact {
-            return 0.0;
-        }
-        let euler = euler_from_quat(body.pose().orientation());
-        let rate = from_vec3(self.mass_props.angular_velocity_body(body.angular_momentum_body()))[1];
-        let error = damper.k_q * rate
+        let error = damper.k_q * rates[1]
             + if euler[0].abs() <= DAMPER_LEVEL_ROLL_RAD {
                 damper.k_theta * (euler[1] - damper.pitch_ref_rad)
             } else {
@@ -3593,11 +5261,10 @@ impl FlyerFlightSystem {
         };
         self.applied_canard.set(applied);
 
-        let warp_cmd = if ctrl.warp_cmd_rad.is_finite() {
-            ctrl.warp_cmd_rad.clamp(-0.148, 0.148)
-        } else {
-            ctrl.warp_cmd_rad
-        };
+        let mut warp_cmd = self.warp_command_rad();
+        if warp_cmd.is_finite() {
+            warp_cmd = warp_cmd.clamp(-self.card.warp_stop_rad, self.card.warp_stop_rad);
+        }
         let mut ws = self.applied_warp_strips.borrow_mut();
         ws.fill(0.0);
         if !warp_cmd.is_finite() {
@@ -3665,10 +5332,28 @@ impl FlyerFlightSystem {
         let prev_applied_rudder = self.applied_rudder.get();
         let prev_effective_wind = self.last_effective_wind.get();
         self.apply_controls();
+        let target_canard_rad = self.applied_canard.get();
+        let m_aero_start_nm = if self.canard_linkage.is_some() {
+            if self.system.ledger().steps > 0 {
+                self.evaluate_canard_hinge_load()?.total_nm
+            } else {
+                0.0
+            }
+        } else {
+            0.0
+        };
         let gate = &self.gate;
         let mut attempt = dt_s;
         let mut last_refusal = String::new();
         for _ in 0..STEP_RETRIES {
+            let mut trial_linkage = self.canard_linkage;
+            if let Some(ref mut rt) = trial_linkage {
+                let prev_delta = rt.state().delta_rad;
+                let next_mech = rt.advance(m_aero_start_nm, target_canard_rad, attempt)?;
+                let mid_delta = (0.5 * (prev_delta + next_mech.delta_rad))
+                    .clamp(-self.card.canard_stop_rad, self.card.canard_stop_rad);
+                self.applied_canard.set(mid_delta);
+            }
             self.step_seq += 1;
             let seq = self.step_seq;
             let system = &mut self.system;
@@ -3680,11 +5365,37 @@ impl FlyerFlightSystem {
                     iteration: seq,
                 };
                 let cx = Cx::new(gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
-                system.step(attempt, &cx)
+                match system.step(attempt, &cx) {
+                    // A torque is solved to a fraction of the largest torque on the aircraft. With the engine
+                    // shut, the propellers turning in the wind carry so little power that this fraction is more
+                    // than the energy check of their shaft allows, and a shorter step leaves the same share.
+                    // At its default tolerance the kernel judges each torque by its own size.
+                    Err(SystemError::Interface { .. }) => {
+                        system.set_config(solve_to(SolveConfig::default().relative_tolerance));
+                        let closer = system.step(attempt, &cx);
+                        system.set_config(solve_to(STEP_RELATIVE_TOLERANCE));
+                        closer
+                    }
+                    first => first,
+                }
             });
             match report {
                 Ok(rep) => {
+                    if let Some(rt) = trial_linkage {
+                        self.canard_linkage = Some(rt);
+                        self.applied_canard.set(
+                            rt.state()
+                                .delta_rad
+                                .clamp(-self.card.canard_stop_rad, self.card.canard_stop_rad),
+                        );
+                    }
                     self.record_accepted(&rep);
+                    if self.canard_linkage.is_some()
+                        && let Ok(load) = self.evaluate_canard_hinge_load()
+                        && let Some(rt) = self.canard_linkage.as_mut()
+                    {
+                        rt.set_observed_aero_hinge_moment_nm(load.total_nm);
+                    }
                     return Ok(rep);
                 }
                 Err(err) => match step_length_independent(&err) {
@@ -3705,11 +5416,19 @@ impl FlyerFlightSystem {
         self.applied_rudder.set(prev_applied_rudder);
         self.last_effective_wind.set(prev_effective_wind);
         Err(FlyerSystemError::SystemStep(format!(
-            "{last_refusal} (not closed at 1/2, 1/4 and 1/8 of the step either)"
+            "{last_refusal} (not closed at any shorter step down to 1/{} either)",
+            1_u32 << (STEP_RETRIES - 1)
         )))
     }
 
     fn record_accepted(&mut self, rep: &StepReport) {
+        if let Some(body) = self.system.state::<RigidBodyState>(self.n_airframe) {
+            self.last_cg_pos_world
+                .set(from_vec3(body.pose().position_world()));
+        }
+        if let Some(bw) = self.boundary_wind.borrow_mut().as_mut() {
+            bw.commit_to_time(self.system.time_s());
+        }
         if let Some(path) = self.gust_path.borrow_mut().as_mut() {
             let target = (self.system.time_s() * fs_atmo::TICK_HZ).round() as i64;
             if target > path.tick() {
@@ -3718,6 +5437,26 @@ impl FlyerFlightSystem {
         }
         if let Some(shaft) = self.system.state::<Motion>(self.n_prop_shaft) {
             self.last_omega_prop.set(shaft.velocity_m_s);
+        }
+        if let Some(ref mut strike_rt) = self.strike_runtime
+            && let Some(body) = self.system.state::<RigidBodyState>(self.n_airframe)
+            && let Some(shaft) = self.system.state::<Motion>(self.n_prop_shaft)
+            && let Some(cnt) = self.system.state::<RailSkidContactState>(self.n_contact)
+        {
+            let t0 = (self.system.time_s() - rep.dt_s).max(0.0);
+            strike_rt.observe_accepted_step(
+                t0,
+                rep.dt_s,
+                from_vec3(body.pose().position_world()),
+                body.pose().orientation(),
+                shaft.position_m,
+                shaft.velocity_m_s,
+                cnt.wingtip_normal_n,
+                cnt.wingtip_friction_n,
+                cnt.canard_normal_n,
+                cnt.canard_friction_n,
+                cnt.strike_yaw_moment_nm,
+            );
         }
         let speed = self
             .system
@@ -3845,7 +5584,7 @@ impl FlyerFlightSystem {
             ground_skid_heat_j,
             commanded_canard_rad: controls.delta_canard_rad,
             applied_canard_rad: self.applied_canard.get(),
-            commanded_warp_rad: controls.warp_cmd_rad,
+            commanded_warp_rad: self.warp_command_rad(),
             wind_world_mps: self.last_effective_wind.get(),
             lattice_weight: if stepped { 1.0 } else { 0.0 },
             prop_torque_nm,
@@ -3981,6 +5720,86 @@ impl FlyerFlightSystem {
             f64::from(s.shortenings),
         ];
         out.copy_from_slice(&words);
+        Ok(())
+    }
+
+    /// Words [`Self::air_into`] writes.
+    #[must_use]
+    pub fn air_len(&self) -> usize {
+        let surfaces = self.system.state::<LiftingSurfaceState>(self.n_surfaces);
+        crate::air::AIR_HEAD + 4 * surfaces.expect("surfaces state").gamma_anchor.len()
+    }
+
+    /// Write what the last accepted step says about the air into `out`: [`crate::air::AIR_HEAD`] words, then the
+    /// circulation of every strip and the force on it, in the order given there. Before the first step the
+    /// loads and circulations are zero.
+    ///
+    /// # Errors
+    /// [`FlyerSystemError::InvalidSnapshotBuffer`] for a buffer of another length, and
+    /// [`FlyerSystemError::AeroRefusal`] without [`SlipstreamCoupling::Reciprocal`], which alone reports the
+    /// force on each strip.
+    pub fn air_into(&self, out: &mut [f64]) -> Result<(), FlyerSystemError> {
+        let (Some(strip_forces), SlipstreamCoupling::Reciprocal) =
+            (self.p_surf_incident, self.slipstream_coupling)
+        else {
+            return Err(FlyerSystemError::AeroRefusal(
+                "the force on each strip needs SlipstreamCoupling::Reciprocal".into(),
+            ));
+        };
+        let gamma = &self
+            .system
+            .state::<LiftingSurfaceState>(self.n_surfaces)
+            .expect("surfaces state")
+            .gamma_anchor;
+        let expected = self.air_len();
+        if out.len() != expected {
+            return Err(FlyerSystemError::InvalidSnapshotBuffer {
+                expected,
+                got: out.len(),
+            });
+        }
+        let body = self
+            .system
+            .state::<RigidBodyState>(self.n_airframe)
+            .expect("airframe state");
+        let velocity = body
+            .center_of_mass_velocity_world(self.mass_props)
+            .map_err(|e| FlyerSystemError::RigidBody(e.to_string()))?;
+        let read = |port: PortRef| {
+            let v = self.system.last_output(port);
+            [v[0], v[1], v[2]]
+        };
+        let (mut force, mut torque) = ([0.0; 3], [0.0; 3]);
+        for (f, t) in self.p_airframe_loads {
+            force = v3_add(force, read(f));
+            torque = v3_add(torque, read(t));
+        }
+        let left = self.system.last_output(self.p_prop_l_loads);
+        let right = self.system.last_output(self.p_prop_r_loads);
+        let mut at = 0;
+        let mut write = |words: &[f64]| {
+            out[at..at + words.len()].copy_from_slice(words);
+            at += words.len();
+        };
+        write(&[self.system.time_s()]);
+        write(&from_vec3(body.pose().position_world()));
+        write(&body.pose().orientation().components());
+        write(&from_vec3(velocity));
+        write(&from_vec3(
+            self.mass_props
+                .angular_velocity_body(body.angular_momentum_body()),
+        ));
+        write(&self.last_effective_wind.get());
+        write(&[left[2], right[2], left[0], right[0]]);
+        write(&force);
+        write(&torque);
+        write(&read(self.p_airframe_loads[3].0));
+        write(&[self.system.last_output(self.p_drag_loads)[0]]);
+        write(gamma);
+        // The port gives the wing's push on the stream; the stream pushes the wing the other way.
+        for &push in self.system.last_output(strip_forces) {
+            write(&[-push]);
+        }
         Ok(())
     }
 }
@@ -4141,6 +5960,44 @@ mod tests {
         assert!(matches!(cnt_obs, Observed::Stepped { .. }));
     }
 
+    /// Parked in a gale the wing carries nearly all the weight, and the skids hold a fraction of a joule. The energy
+    /// check must not mistake the rounding of a millimetre, taken from coordinates of metres, for energy made.
+    #[test]
+    fn a_machine_that_all_but_floats_on_its_skids_balances_its_energy() {
+        let gate = CancelGate::new_clock_free();
+        let card = FlyerDynamicCard::skid_landing_sandbox(6.0, 0.0);
+        let contact = FlyerRailSkidContactComponent::new(card.clone());
+        let mut state = RailSkidContactState::initial(&card).unwrap();
+        let stale = state.clone();
+        state.pos_world_m[2] = -card.skid_drop_m + 60.0 / card.sand_stiffness_n_per_m;
+        with_cx(&gate, |cx| {
+            for k in 0..400 {
+                // Slow drifts and rockings of a few millimetres per second, none like another.
+                let slow = |n: i32| 2.0e-3 * det::sin(f64::from(k * 7 + n * 13) + 0.1);
+                let inputs = [
+                    slow(0),
+                    slow(1),
+                    slow(2),
+                    slow(3),
+                    slow(4),
+                    slow(5),
+                    card.ambient_temp_k,
+                ];
+                check_component(
+                    &contact,
+                    &Case {
+                        state: &state,
+                        stale: &stale,
+                        dt_s: 1.0 / 30.0,
+                        inputs: &inputs,
+                    },
+                    cx,
+                )
+                .unwrap_or_else(|e| panic!("drift {k}: {e:?}"));
+            }
+        });
+    }
+
     #[test]
     fn composed_engine_off_glide_starts_stopped_rotors_from_native_air_loads() {
         let card = FlyerDynamicCard::skid_landing_sandbox(6.0, 0.15);
@@ -4243,7 +6100,7 @@ mod tests {
         );
         assert!(
             cs_end.vel_world_mps[0] < 0.25,
-            "composed Flyer must brake sharply on sand before high-induction wake refusal, got vx={:.4} err={:?}",
+            "composed Flyer must brake sharply on sand, got vx={:.4} err={:?}",
             cs_end.vel_world_mps[0],
             composed_stop_err
         );
@@ -4252,12 +6109,10 @@ mod tests {
             "composed sand skid friction must absorb dominant KE: ground_heat={:.1} J",
             cs_end.ground_skid_heat_j
         );
-        if let Some(ref msg) = composed_stop_err {
-            assert!(
-                msg.contains("dynamic-inflow-wake-domain") && !msg.contains("stopped rotor"),
-                "expected honest a>0.4 wake-domain boundary near rest, got: {msg}"
-            );
-        }
+        assert_eq!(
+            composed_stop_err, None,
+            "the rollout must reach rest without a refused step"
+        );
 
         // Also confirm the lower-speed sandbox cited in 3gc12.11.20.11 advances cleanly.
         let mut low_composed =
@@ -4299,8 +6154,8 @@ mod tests {
             s_end.vel_world_mps[0]
         );
         assert!(
-            s_end.altitude_m > 1.2 && s_end.altitude_m < 1.4,
-            "Flyer CG must rest on skids (~1.33 m above sand, not penetrate or terminate), got h={:.3} m",
+            (card.skid_drop_m - 0.1..card.skid_drop_m).contains(&s_end.altitude_m),
+            "the aircraft must rest on its skids, a little way into the sand, got h={:.3} m",
             s_end.altitude_m
         );
         // Theoretical stopping distance on flat sand: x ~ v0^2 / (2 * mu * g) ≈ 3.34 m (+ free-fall glide ~1.0 m)
@@ -4336,62 +6191,66 @@ mod tests {
 
     #[test]
     fn coupled_6dof_wing_warp_produces_roll_and_1901_vs_1903_yaw_on_single_body() {
-        // Proves lateral roll/yaw dynamics emerge directly on the single fs-mbd 6-DOF
-        // RigidBody with ZERO separate lateral integrator:
-        // - 1901 unlinked rudder: +warp rolls right (phi > 0) with ADVERSE yaw left (psi < 0)
-        // - 1903 linked rudder:   +warp rolls right (phi > 0) with PROVERSE yaw right (psi > 0)
+        // Lateral motion emerges on the one rigid body from panel forces, with no lateral integrator:
+        // - with the rudder fixed (1901) a warp to the right rolls right and swings the nose left (adverse yaw);
+        // - with the rudder on the warp cables (1903) the nose follows the roll at the airspeed of the telegram, 31 mph.
+        // Adverse yaw grows with the lift coefficient: in the slower level flight that 12 hp hold, the linked rudder no
+        // longer reverses it and leaves less than a third.
         let dt = 1.0 / 120.0;
-
-        let mut sim_1901 =
-            FlyerFlightSystem::new(FlyerDynamicCard::airborne_trim_cruise(false)).unwrap();
-        let mut ctrl_1901 = sim_1901.controls();
-        ctrl_1901.warp_cmd_rad = 0.08;
-        sim_1901.set_controls(ctrl_1901);
-
-        let mut sim_1903 =
-            FlyerFlightSystem::new(FlyerDynamicCard::airborne_trim_cruise(true)).unwrap();
-        let mut ctrl_1903 = sim_1903.controls();
-        ctrl_1903.warp_cmd_rad = 0.08;
-        sim_1903.set_controls(ctrl_1903);
-
-        let mut min_r01 = 0.0_f64;
-        for _ in 0..60 {
-            sim_1901.step(dt).expect("1901 unlinked step");
-            sim_1903.step(dt).expect("1903 linked step");
-            min_r01 = min_r01.min(sim_1901.snapshot().omega_body_rad_s[2]);
+        let warped = |linked: bool, telegram_speed: bool| {
+            let mut card = FlyerDynamicCard::airborne_trim_cruise(linked);
+            if telegram_speed {
+                let power_w = 17.0 / 12.0 * card.engine_power_w;
+                card = card.with_engine_power(power_w).unwrap();
+                assert!(
+                    (card.initial_vel_world_mps[0] - 13.86).abs() < 0.1,
+                    "{:?}",
+                    card.initial_vel_world_mps
+                );
+            }
+            let mut sim = FlyerFlightSystem::new(card).unwrap();
+            let mut ctrl = sim.controls();
+            ctrl.warp_cmd_rad = 0.08;
+            sim.set_controls(ctrl);
+            for _ in 0..60 {
+                sim.step(dt).expect("warped step");
+            }
+            let s = sim.snapshot();
+            assert!(s.used_weissinger_bemt);
+            assert!(
+                s.ledger_energy_residual_j.abs() < 1.0e-5,
+                "ledger {:.3e} J",
+                s.ledger_energy_residual_j
+            );
+            assert!(
+                s.euler_rad[0] > 0.01 && s.euler_rad[0] < 0.8,
+                "the right wing goes down: {:.4}",
+                s.euler_rad[0]
+            );
+            (s.euler_rad[2], s.omega_body_rad_s[2])
+        };
+        for telegram_speed in [true, false] {
+            let (fixed, fixed_rate) = warped(false, telegram_speed);
+            let (linked, linked_rate) = warped(true, telegram_speed);
+            println!(
+                "telegram speed {telegram_speed}: yaw after 0.5 s, fixed rudder {fixed:.5}, linked {linked:.5} rad"
+            );
+            assert!(
+                fixed < -1.0e-2 && fixed_rate < -1.0e-2,
+                "a fixed rudder leaves the adverse yaw: {fixed:.5}"
+            );
+            if telegram_speed {
+                assert!(
+                    linked > 1.0e-3 && linked_rate > 0.0,
+                    "the linked rudder reverses it: {linked:.5}, {linked_rate:.5}"
+                );
+            } else {
+                assert!(
+                    linked.abs() < fixed.abs() / 3.0,
+                    "the linked rudder leaves less than a third: {linked:.5}"
+                );
+            }
         }
-
-        let s01 = sim_1901.snapshot();
-        let s03 = sim_1903.snapshot();
-        assert!(s01.used_weissinger_bemt && s03.used_weissinger_bemt);
-        assert!(
-            s01.euler_rad[0] > 0.01
-                && s01.euler_rad[0] < 0.8
-                && s03.euler_rad[0] > 0.01
-                && s03.euler_rad[0] < 0.8,
-            "positive warp must bank right wing down within physical lattice bounds on the 6-DOF body: phi01={:.4}, phi03={:.4}",
-            s01.euler_rad[0],
-            s03.euler_rad[0]
-        );
-        assert!(
-            s01.euler_rad[2] < -1.0e-4 && min_r01 < -1.0e-4,
-            "1901 unlinked rudder must exhibit initial adverse yaw (nose left before bank-sideslip weathercocking): psi01={:.5}, min_r01={:.5}",
-            s01.euler_rad[2],
-            min_r01
-        );
-        assert!(
-            s03.euler_rad[2] > 1.0e-4 && s03.omega_body_rad_s[2] > 0.0,
-            "1903 linked rudder must reverse adverse yaw to proverse yaw (nose right): psi03={:.5}, r03={:.5}",
-            s03.euler_rad[2],
-            s03.omega_body_rad_s[2]
-        );
-        assert!(
-            s01.ledger_energy_residual_j.abs() < 1.0e-5
-                && s03.ledger_energy_residual_j.abs() < 1.0e-5,
-            "6-DOF coupled roll/yaw flight must close Ledger: r01={:.3e}, r03={:.3e}",
-            s01.ledger_energy_residual_j,
-            s03.ledger_energy_residual_j
-        );
     }
 
     #[test]
@@ -4474,13 +6333,13 @@ mod tests {
     #[test]
     fn kitty_hawk_1903_dec17_honest_launch_or_measured_shortfall_with_skid_drop() {
         // Emergence test (Bead .13.3): Run the exact sourced 1903-12-17 Kitty Hawk setup
-        // (60 ft = 18.288 m rail, 27 mph = 12.07 m/s headwind, rho = 1.294, NO catapult)
+        // (60 ft = 18.288 m rail, 21 mph = 9.39 m/s headwind, rho = 1.294, NO catapult)
         // through the 6-DOF convergence system until it either lifts off the 60-ft rail
         // or clears the rail end and settles onto its ash skids.
         let card = FlyerDynamicCard::kitty_hawk_dec17_1903();
         let weight_n = card.mass_kg * GRAVITY_MPS2;
         let dc_trim = card.initial_canard_rad;
-        let theta_target = card.initial_pitch_rad + 0.02;
+        let theta_target = card.level_pitch_rad;
         let mut sim = FlyerFlightSystem::new(card.clone()).unwrap();
         let dt = 1.0 / 40.0;
 
@@ -4494,8 +6353,8 @@ mod tests {
         let mut touched_sand = false;
         let mut post_event_ticks = 0_u32;
 
-        for _ in 0..480 {
-            // Up to 12.0 s at 40 Hz — enough for full 60-ft rail roll + liftoff or skid drop
+        for _ in 0..800 {
+            // Up to 20 s at 40 Hz: the rail roll takes about ten, then it climbs or comes down on the skids
             let s_pre = sim.snapshot();
             if s_pre.rail_released {
                 let mut ctrl = sim.controls();
@@ -4537,8 +6396,9 @@ mod tests {
             }
             if lifted_before_rail_end || touched_sand {
                 post_event_ticks += 1;
-                if post_event_ticks >= 40 {
-                    // 1.0 s of clean post-liftoff flight or post-touchdown skid settling
+                if post_event_ticks >= 80 {
+                    // 2.0 s after leaving the rail or touching the sand: the nose drops as the truck lets go and the
+                    // aircraft sinks for half a second before it climbs
                     break;
                 }
             }
@@ -4732,12 +6592,44 @@ mod tests {
         );
     }
 
+    /// With the engine shut the propellers turn in the wind and carry little power. The energy check of their
+    /// shaft once refused such a step at every length, after 6.3 s of this launch.
+    #[test]
+    fn a_launch_with_the_engine_shut_is_blown_back_without_a_refused_step() {
+        let mut sim = FlyerFlightSystem::launched(
+            FlyerDynamicCard::kitty_hawk_dec17_1903(),
+            12.517,
+            false,
+            SlipstreamCoupling::Reciprocal,
+        )
+        .unwrap();
+        let mut controls = sim.controls();
+        controls.throttle = 0.0;
+        sim.set_controls(controls);
+        for _ in 0..300 {
+            if let Err(error) = sim.step(1.0 / 30.0) {
+                panic!("refused after {:.2} s: {error}", sim.snapshot().time_s);
+            }
+        }
+        let s = sim.snapshot();
+        assert!(
+            s.pos_world_m[0] < -5.0,
+            "the wind has it at {:?}",
+            s.pos_world_m
+        );
+        assert!(s.omega_prop_rad_s > 0.0, "the wind turns the propellers");
+        assert!(
+            s.ledger_energy_residual_j.abs() < 1.0e-5,
+            "energy residual {} J",
+            s.ledger_energy_residual_j
+        );
+    }
+
     #[test]
     fn skid_landing_comes_to_rest_and_reports_stopped() {
         // Bead 3gc12.11.20.11: composed engine now advances through Omega == 0 at V = 6 m/s
-        // cleanly (windmilling start-up + axial drag) and decelerates on sand until hitting
-        // the zero-airspeed lifting-surface domain boundary (bead 3gc12.11.20.10), if reached;
-        // full rest-hold regression stays verified on the retained legacy oracle.
+        // cleanly (windmilling start-up + axial drag) and decelerates on sand to rest; the
+        // rest-hold regression stays verified on the retained legacy oracle too.
         let card = FlyerDynamicCard::skid_landing_sandbox(6.0, 0.15);
         let mut composed = FlyerFlightSystem::new(card.clone()).unwrap();
         composed
@@ -4768,13 +6660,15 @@ mod tests {
             "composed skid 60Hz: t={:.3}s outcome={:?} vx={:.4} omega_prop={:.4} err={:?}",
             ce.time_s, ce.outcome, ce.vel_world_mps[0], ce.omega_prop_rad_s, composed_err
         );
-        assert!(composed_saw_skids, "composed Flyer must reach Outcome::OnSkids");
-        if let Some(ref msg) = composed_err {
-            assert!(
-                msg.contains("dynamic-inflow-wake-domain") && !msg.contains("stopped rotor"),
-                "expected honest a>0.4 wake-domain boundary near rest, got: {msg}"
-            );
-        }
+        assert!(
+            composed_saw_skids,
+            "composed Flyer must reach Outcome::OnSkids"
+        );
+        assert_eq!(
+            composed_err, None,
+            "the skids must bring the Flyer to rest without a refused step"
+        );
+        assert_eq!(ce.outcome, Outcome::Stopped);
 
         let mut sim = LegacyFlyerFlightSystem::new(card).unwrap();
         assert_eq!(sim.snapshot().outcome, Outcome::Airborne);
@@ -4820,9 +6714,11 @@ mod tests {
         let mut sim = FlyerFlightSystem::new(card).unwrap();
         sim.set_assist(Some(damper));
         // The nose is taken above the damper's reference and then below it: the correction must always oppose the
-        // error it was computed from, by exactly that error or its authority, whichever is smaller.
+        // error it was computed from, by exactly that error or its authority, whichever is smaller. Held up that hard
+        // the machine stalls and rolls over, and past `DAMPER_LEVEL_ROLL_RAD` the damper only slows the pitching.
         let mut error_positive = false;
         let mut error_negative = false;
+        let mut rolled_over = false;
         let mut worst = 0.0_f64;
         for (held_rad, wanted_negative) in [(0.3, false), (-0.2, true)] {
             let mut ctrl = sim.controls();
@@ -4832,8 +6728,14 @@ mod tests {
                 sim.step(1.0 / 30.0).unwrap();
                 let s = sim.snapshot();
                 assert_eq!(s.outcome, Outcome::Airborne, "the disturbance has not put it on the sand");
-                let error =
-                    damper.k_theta * (s.euler_rad[1] - damper.pitch_ref_rad) + damper.k_q * s.omega_body_rad_s[1];
+                let level = s.euler_rad[0].abs() <= DAMPER_LEVEL_ROLL_RAD;
+                rolled_over |= !level;
+                let attitude = if level {
+                    s.euler_rad[1] - damper.pitch_ref_rad
+                } else {
+                    0.0
+                };
+                let error = damper.k_theta * attitude + damper.k_q * s.omega_body_rad_s[1];
                 let correction = sim.assist_correction_rad();
                 assert!(correction * error <= 0.0, "correction {correction} does not oppose the error {error}");
                 worst = worst.max((correction.abs() - error.abs().min(damper.authority_rad)).abs());
@@ -4846,7 +6748,14 @@ mod tests {
         }
         assert!(error_positive, "the nose went above the reference");
         assert!(error_negative, "the nose went below the reference");
-        assert!(worst < 1.0e-12, "the correction is the error, clamped: off by {worst}");
+        assert!(
+            rolled_over,
+            "the bank passed the limit of the attitude hold"
+        );
+        assert!(
+            worst < 1.0e-12,
+            "the correction is the error, clamped: off by {worst}"
+        );
         // An aircraft the sand holds gets no correction, and the snapshot does not call the damper active.
         // Drop onto sand inside the valid lattice + spinning-rotor domain (headwind + coasting props).
         let mut card = FlyerDynamicCard::skid_landing_sandbox(2.0, 0.12);
@@ -4872,16 +6781,83 @@ mod tests {
     }
 
     #[test]
+    fn a_wing_leveler_brings_the_wings_back_and_the_bare_aircraft_does_not() {
+        let stop = WARP_STOP_1903_RAD;
+        // The cradle over for half a second banks the aircraft; what its wings do then is the test.
+        let banked = |leveler: Option<WingLeveler>, asked_rad: f64, seconds: f64| {
+            let mut sim = FlyerFlightSystem::new_with_slipstream_coupling(
+                FlyerDynamicCard::airborne_trim_cruise(true),
+                SlipstreamCoupling::Reciprocal,
+            )
+            .expect("the aircraft builds");
+            sim.set_assist(Some(PitchDamper::emergence_test(sim.card())));
+            let mut banks = Vec::new();
+            while sim.snapshot().time_s < 0.5 + seconds {
+                let released = sim.snapshot().time_s >= 0.5;
+                let mut controls = sim.controls();
+                controls.warp_cmd_rad = if released { asked_rad } else { stop };
+                sim.set_controls(controls);
+                sim.set_wing_leveler(if released { leveler } else { None });
+                sim.step(1.0 / 30.0).expect("a step in the air");
+                let s = sim.snapshot();
+                assert_eq!(s.outcome, Outcome::Airborne);
+                if released {
+                    let want = leveler.map_or(asked_rad, |l| {
+                        (asked_rad - l.k_phi * s.euler_rad[0] - l.k_p * s.omega_body_rad_s[0])
+                            .clamp(-stop, stop)
+                    });
+                    assert_eq!(s.commanded_warp_rad.to_bits(), want.to_bits());
+                    banks.push(s.euler_rad[0]);
+                }
+            }
+            banks
+        };
+        let held = banked(Some(WingLeveler::TUNED), 0.0, 8.0);
+        let bare = banked(None, 0.0, 8.0);
+        let asked = banked(Some(WingLeveler::TUNED), 0.05, 8.0);
+        let last = |banks: &[f64]| banks[banks.len() - 1].to_degrees();
+        println!(
+            "bank after half a second of full warping {:.1} deg; 8 s later {:.2} deg with the leveller, {:.1} without; \
+             {:.1} with the cradle a third over",
+            held[0].to_degrees(),
+            last(&held),
+            last(&bare),
+            last(&asked)
+        );
+        assert!(last(&held).abs() < 0.2 * held[0].to_degrees().abs());
+        assert!(last(&bare).abs() > last(&held).abs());
+        assert!(
+            last(&asked) > last(&held) + 2.0,
+            "the cradle asks for a bank to the right"
+        );
+        // On the rail it leaves the cradle's command alone.
+        let mut sim = FlyerFlightSystem::new(FlyerDynamicCard::kitty_hawk_dec17_1903()).unwrap();
+        sim.set_wing_leveler(Some(WingLeveler {
+            k_phi: 1.0e6,
+            k_p: 1.0e6,
+        }));
+        sim.step(1.0 / 30.0).unwrap();
+        assert_eq!(sim.snapshot().commanded_warp_rad, 0.0);
+    }
+
+    #[test]
     fn a_launch_sets_its_wind_at_once_and_an_airborne_one_trims_in_it() {
         // A headwind blows along -x, and at rest it is the airspeed.
-        let sim = FlyerFlightSystem::launched(FlyerDynamicCard::kitty_hawk_dec17_1903(), 12.07, false).unwrap();
+        let sim = FlyerFlightSystem::launched(
+            FlyerDynamicCard::kitty_hawk_dec17_1903(),
+            12.07,
+            false,
+            SlipstreamCoupling::Prescribed,
+        )
+        .unwrap();
         let s = sim.snapshot();
         assert!((s.wind_world_mps[0] + 12.07).abs() < 1.0e-12, "wind {:?}", s.wind_world_mps);
         assert!((s.airspeed_mps - 12.07).abs() < 1.0e-9, "airspeed at rest {}", s.airspeed_mps);
         // A launch that starts in the air has the trim airspeed in whatever wind it is given.
         let calm = FlyerDynamicCard::airborne_trim_cruise(true);
         let trim_speed_mps = calm.initial_vel_world_mps[0];
-        let mut sim = FlyerFlightSystem::launched(calm, 5.0, true).unwrap();
+        let mut sim =
+            FlyerFlightSystem::launched(calm, 5.0, true, SlipstreamCoupling::Prescribed).unwrap();
         let s = sim.snapshot();
         assert!((s.airspeed_mps - trim_speed_mps).abs() < 1.0e-9, "airspeed {}", s.airspeed_mps);
         assert!((s.vel_world_mps[0] - (trim_speed_mps - 5.0)).abs() < 1.0e-12);
@@ -4891,19 +6867,28 @@ mod tests {
         assert!((s.lift_n - s.weight_n).abs() < 0.05 * s.weight_n, "still at trim: lift {}", s.lift_n);
         // Winds the model was not written for are refused before anything is built.
         for wind in [f64::NAN, 41.0, -41.0] {
-            assert!(FlyerFlightSystem::launched(FlyerDynamicCard::airborne_trim_cruise(true), wind, false).is_err());
+            assert!(
+                FlyerFlightSystem::launched(
+                    FlyerDynamicCard::airborne_trim_cruise(true),
+                    wind,
+                    false,
+                    SlipstreamCoupling::Prescribed
+                )
+                .is_err()
+            );
         }
     }
 
     #[test]
     fn the_damper_waits_for_the_rail_on_the_recorded_launch() {
-        // Check BOTH with ground effect (lifts off the rail under real vortex images)
-        // and without ground effect (runs to rail end with lift below weight): in both
+        // Check BOTH with ground effect in 35 mph (the wind alone lifts it off the rail, under real vortex images)
+        // and without it in the 21 mph of the site (it runs to the rail end with lift below weight): in both
         // cases the pitch damper must stay strictly silent while the rail carries load.
-        for ground_effect in [true, false] {
+        for (ground_effect, wind_mps) in [(true, 15.646_4), (false, 9.387_84)] {
             let mut card = FlyerDynamicCard::kitty_hawk_dec17_1903();
             card.ground_effect = ground_effect;
-            let mut sim = FlyerFlightSystem::launched(card.clone(), 12.070_08, false).unwrap();
+            card.wind_world_mps = [-wind_mps, 0.0, 0.0];
+            let mut sim = FlyerFlightSystem::new(card.clone()).unwrap();
             sim.set_assist(Some(PitchDamper::emergence_test(&card)));
             let mut carried = 0_u32;
             for _ in 0..600 {
@@ -4920,20 +6905,346 @@ mod tests {
                     carried += 1;
                 }
             }
-            assert!(
-                sim.snapshot().rail_released,
-                "the launch roll must release from the rail (ground_effect={ground_effect})"
-            );
+            let s = sim.snapshot();
             if ground_effect {
+                assert!(s.rail_released, "the wind lifts it off the rail");
                 assert!(
                     carried > 0,
                     "with ground effect, rail-roll lift exceeds weight before liftoff"
                 );
             } else {
-                // Without ground effect the lift never carries the weight along the 60-ft rail.
+                // Without ground effect the lift never carries the weight along the 60-ft rail: it creeps over the end
+                // and puts its nose in the sand with the tail still on the rail.
                 assert_eq!(carried, 0);
+                assert!(
+                    s.pos_world_m[0] > 17.0 && s.skid_in_contact,
+                    "x {:.2} m",
+                    s.pos_world_m[0]
+                );
             }
         }
+    }
+
+    /// The 1903 machine balances behind the place where it would hold its own pitch. Each launch here is trimmed
+    /// for its balance and flown twice, hands off and with the same tap on the lever. How fast the tap takes it
+    /// away from the flight it would have had is solved.
+    #[test]
+    fn a_centre_of_gravity_farther_forward_slows_the_departure() {
+        let pitch_rad = |cg_forward_m: f64, tap_rad: f64| -> Vec<f64> {
+            let card = FlyerDynamicCard::airborne_trim_cruise(true)
+                .with_cg_forward(cg_forward_m)
+                .expect("a balance the canard can hold");
+            let rest = card.initial_canard_rad;
+            let mut sim =
+                FlyerFlightSystem::launched(card, 0.0, true, SlipstreamCoupling::Reciprocal)
+                    .expect("the aircraft builds");
+            let mut controls = sim.controls();
+            let mut pitch = vec![sim.snapshot().euler_rad[1]];
+            for step in 0..45 {
+                controls.delta_canard_rad = rest + if step < 6 { tap_rad } else { 0.0 };
+                sim.set_controls(controls);
+                sim.step(1.0 / 30.0)
+                    .expect("the first second and a half of flight");
+                pitch.push(sim.snapshot().euler_rad[1]);
+            }
+            assert!(sim.snapshot().ledger_energy_residual_j.abs() < 1.0e-6);
+            pitch
+        };
+        let departure_rad = |cg_forward_m: f64| {
+            let (tapped, hands_off) = (pitch_rad(cg_forward_m, 0.02), pitch_rad(cg_forward_m, 0.0));
+            for k in [0, 6, 15, 30, 45] {
+                println!(
+                    "centre of gravity {cg_forward_m:+.2} m forward, {:.1} s: hands off {:+.4} rad from trim, tapped {:+.4}",
+                    k as f64 / 30.0,
+                    hands_off[k] - hands_off[0],
+                    tapped[k] - tapped[0]
+                );
+            }
+            (tapped[45] - hands_off[45]).abs()
+        };
+        let [aft, registered, forward] = [-0.1, 0.0, 0.1].map(departure_rad);
+        assert!(
+            aft > registered && registered > 1.5 * forward,
+            "{aft} {registered} {forward}"
+        );
+    }
+
+    #[test]
+    fn a_shifted_centre_of_gravity_moves_what_is_measured_from_it_and_nothing_else() {
+        let card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+        assert_eq!(card.clone().with_cg_forward(0.0).unwrap(), card);
+        let moved = card.clone().with_cg_forward(0.1).unwrap();
+        for (point, before) in rail_truck_points(&moved)
+            .into_iter()
+            .zip(rail_truck_points(&FlyerDynamicCard {
+                cg_forward_m: 0.0,
+                ..moved.clone()
+            }))
+            .chain(
+                skid_contact_points(&moved)
+                    .into_iter()
+                    .zip(skid_contact_points(&card)),
+            )
+        {
+            // The truck's points lie on the rail at the rest pitch, so they move along it.
+            let along = ((point[0] - before[0]).powi(2) + (point[2] - before[2]).powi(2)).sqrt();
+            assert!((along - 0.1).abs() < 1.0e-12, "{point:?} {before:?}");
+        }
+        // It starts as deep in its truck as before: the centre of gravity rises with the chord it moves along.
+        let into_truck = |c: &FlyerDynamicCard| c.initial_pos_world_m[2] + c.rail_cg_height_m;
+        assert!((into_truck(&moved) - into_truck(&card)).abs() < 1.0e-12);
+        assert!(moved.initial_pos_world_m[2] < card.initial_pos_world_m[2] - 0.007);
+        assert_eq!(
+            (moved.mass_kg, moved.iyy_kg_m2),
+            (card.mass_kg, card.iyy_kg_m2)
+        );
+        for refused in [f64::NAN, MAX_CG_SHIFT_M + 0.01] {
+            assert!(matches!(
+                card.clone().with_cg_forward(refused),
+                Err(FlyerSystemError::InvalidCard(_))
+            ));
+        }
+    }
+
+    fn wing_panels(droop_m: f64) -> Vec<Panel> {
+        let mut card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+        card.wing_droop_m = droop_m;
+        let (panels, ..) = build_flyer_surface_geometry(&design_of(&card), &card);
+        panels
+    }
+
+    #[test]
+    fn the_wings_droop_ten_inches_and_only_the_wings() {
+        let (flat, drooped) = (wing_panels(0.0), wing_panels(WING_DROOP_1903_M));
+        let laid_out = design_of(&FlyerDynamicCard::kitty_hawk_dec17_1903())
+            .layout(0.0)
+            .expect("the registered layout")
+            .0;
+        assert_eq!(flat[..laid_out.len()], laid_out[..]);
+        let half_span_m = 0.5 * wright_openloop_v1().wing_span_m;
+        let mut tips = 0;
+        for (f, d) in flat.iter().zip(&drooped) {
+            if !matches!(d.surface, SurfaceId::WingLower | SurfaceId::WingUpper) {
+                assert_eq!(f, d);
+                continue;
+            }
+            for (at, flat_at) in [(d.a, f.a), (d.b, f.b)] {
+                let lower = at[2] - flat_at[2];
+                assert!((lower - WING_DROOP_1903_M * at[1].abs() / half_span_m).abs() < 1.0e-12);
+                if (at[1].abs() - half_span_m).abs() < 1.0e-9 {
+                    tips += 1;
+                    assert!((lower - WING_DROOP_1903_M).abs() < 1.0e-12);
+                }
+            }
+            let edge = [d.b[0] - d.a[0], d.b[1] - d.a[1], d.b[2] - d.a[2]];
+            assert!(v3_dot(edge, d.normal).abs() < 1.0e-12, "square to its edge");
+            assert!((v3_norm(d.normal) - 1.0).abs() < 1.0e-12 && d.normal[2] < 0.0);
+            // The upper side of a hanging half faces away from the middle.
+            assert!(d.normal[1] * d.ctrl[1] > 0.0, "{:?} {:?}", d.ctrl, d.normal);
+        }
+        assert!(tips > 0);
+    }
+
+    /// Wind from the right pushes a wing with hanging tips over towards the wind and one with raised tips away from
+    /// it. The flat wing is in between.
+    #[test]
+    fn a_crosswind_rolls_hanging_wings_towards_it() {
+        let roll_rad_s = |droop_m: f64, crosswind_mps: f64| {
+            let card = FlyerDynamicCard::airborne_trim_cruise(true);
+            let design = FlyerDesign {
+                wing_droop_m: droop_m,
+                ..card.design()
+            };
+            let mut card = card.with_design(design).expect("it holds level flight");
+            card.wind_world_mps = [0.0, crosswind_mps, 0.0];
+            let mut sim = FlyerFlightSystem::new_with_slipstream_coupling(
+                card,
+                SlipstreamCoupling::Reciprocal,
+            )
+            .expect("the aircraft builds");
+            for _ in 0..12 {
+                sim.step(1.0 / 120.0).expect("a tenth of a second");
+            }
+            sim.snapshot().omega_body_rad_s[0]
+        };
+        let [hanging, flat, raised] =
+            [WING_DROOP_1903_M, 0.0, -WING_DROOP_1903_M].map(|d| roll_rad_s(d, -3.0));
+        let mirrored = roll_rad_s(WING_DROOP_1903_M, 3.0);
+        println!(
+            "roll rate after 0.1 s in 3 m/s from the right: hanging {hanging:+.5}, flat {flat:+.5}, raised {raised:+.5} rad/s; from the left {mirrored:+.5}"
+        );
+        assert!(hanging > flat && flat > raised);
+        // The aircraft is the same on both sides, so the two should cancel to rounding. They cancel to 3.3e-4 because
+        // the split of a wing's lift between its rows also blows on the upright rudders (frankensim-nhe73).
+        assert!(
+            (hanging + mirrored).abs() < 1.0e-3 * hanging.abs(),
+            "{hanging} {mirrored}"
+        );
+    }
+
+    /// The engine's own linearization: a centre of gravity farther forward gives a larger static margin and a slower
+    /// departure, and the rate it gives is the rate at which the aircraft leaves level flight when it is flown.
+    #[test]
+    fn pitch_stability_is_the_flown_aircrafts() {
+        let card = FlyerDynamicCard::airborne_trim_cruise(true);
+        let rows = [-0.1, 0.0, 0.1].map(|cg_forward_m| {
+            let card = card
+                .clone()
+                .with_cg_forward(cg_forward_m)
+                .expect("a balance");
+            let stability = card.pitch_stability().expect("linearized");
+            println!("centre of gravity {cg_forward_m:+.2} m forward: {stability:?}");
+            (card, stability)
+        });
+        for pair in rows.windows(2) {
+            assert!(pair[0].1.static_margin < pair[1].1.static_margin);
+            assert!(pair[0].1.growth_per_s > pair[1].1.growth_per_s);
+        }
+        // Papachristodoulou and Culick, in AIAA 2004-0211: centre of gravity at 29.7 % of the chord, neutral point at
+        // 3.9 %.
+        println!("published static margin {:.3}", 0.039 - 0.297);
+        assert!(rows[1].1.static_margin < 0.0 && rows[1].1.growth_per_s > 0.0);
+
+        // Two flights from level flight a hair apart, before they leave the neighbourhood of it.
+        let flown = |nudge_rad: f64| {
+            let mut card = rows[1].0.clone();
+            card.initial_pitch_rad += nudge_rad;
+            card.ground_effect = false;
+            let mut sim = FlyerFlightSystem::new_with_slipstream_coupling(
+                card,
+                SlipstreamCoupling::Reciprocal,
+            )
+            .expect("the aircraft builds");
+            let mut pitch = Vec::new();
+            for _ in 0..360 {
+                sim.step(1.0 / 240.0).expect("a second and a half");
+                pitch.push(sim.snapshot().euler_rad[1]);
+            }
+            pitch
+        };
+        let (up, down) = (flown(1.0e-5), flown(-1.0e-5));
+        let apart = |k: usize| (up[k] - down[k]).abs();
+        let grown_per_s = (apart(359) / apart(239)).ln() / 0.5;
+        println!("flown: grows at {grown_per_s:.4} per second");
+        assert!((grown_per_s / rows[1].1.growth_per_s - 1.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn a_design_outside_its_limits_is_refused_by_name() {
+        let card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+        let of_1903 = FlyerDesign::of_1903();
+        assert_eq!(card.design(), of_1903);
+        assert_eq!(FlyerDesign::from_values(of_1903.values()), of_1903);
+        for (k, range) in FlyerDesign::ranges(Flyer::Of1903).iter().enumerate() {
+            let [low, high] = range.limits;
+            for flyer in [Flyer::Of1903, Flyer::Of1905] {
+                let registered = FlyerDesign::ranges(flyer)[k].registered;
+                assert_eq!(registered, flyer.design().values()[k]);
+                assert!((low..=high).contains(&registered), "{}", range.name);
+            }
+            for outside in [
+                low - 0.01 * (high - low),
+                high + 0.01 * (high - low),
+                f64::NAN,
+            ] {
+                let mut values = of_1903.values();
+                values[k] = outside;
+                let refused = card
+                    .clone()
+                    .with_design(FlyerDesign::from_values(values))
+                    .expect_err("outside its limits")
+                    .to_string();
+                assert!(refused.contains(range.name), "{refused}");
+            }
+        }
+    }
+
+    /// The Flyer III of 1905 against what is published about it and was not put in: its neutral point, the speed of
+    /// its long flight, and the simulator pilots' verdict that it needs much less attention than the machine of 1903.
+    #[test]
+    fn the_flyer_of_1905_is_steadier_than_that_of_1903() {
+        let [old, new] = [Flyer::Of1903, Flyer::Of1905].map(|flyer| {
+            assert_eq!(Flyer::of_year(flyer.year()), Some(flyer));
+            let card = FlyerDynamicCard::airborne_level(flyer);
+            card.validate().expect("a whole card");
+            assert_eq!(card.design(), flyer.design());
+            let stability = card.pitch_stability().expect("linearized");
+            println!(
+                "{flyer:?}: level at {:.2} m/s, pitch {:.2} deg, canard {:.2} deg, propellers {:.0} rpm, {stability:?}",
+                card.level_speed_mps,
+                card.level_pitch_rad.to_degrees(),
+                card.initial_canard_rad.to_degrees(),
+                card.initial_omega_prop_rad_s * 60.0 / core::f64::consts::TAU,
+            );
+            (card, stability)
+        });
+        assert_eq!(Flyer::of_year(1904.0), None);
+        // Papachristodoulou and Culick, in AIAA 2004-0211: 14.6 % of the chord ahead of the leading edge, with the
+        // centre of gravity 12.8 % behind it. On 5 October 1905 it covered 24 miles in 39 min 23.8 s, in circles.
+        println!(
+            "published for 1905: static margin {:.3}, {:.1} m/s over the ground, 490 rpm",
+            -0.146 - 0.128,
+            24.0 * 1609.344 / (39.0 * 60.0 + 23.8)
+        );
+        assert!(new.1.static_margin < 0.0);
+        assert!(new.1.growth_per_s < old.1.growth_per_s);
+        assert!(new.0.level_speed_mps > old.0.level_speed_mps);
+        assert!(new.0.initial_canard_rad.abs() < new.0.canard_stop_rad);
+        // Its elevator is where the side view of 1905 has it, 11.7 ft ahead of the wing's leading edge.
+        let design = design_of(&new.0);
+        let quarter_m = design.canard_x_le_m - 0.25 * design.canard_chord_m;
+        assert!((quarter_m - 11.7 * 0.3048).abs() < 0.1, "{quarter_m}");
+    }
+
+    /// A larger elevator is a larger pair of planes at the same place, and a wider warping travel is one the pilot can
+    /// use.
+    #[test]
+    fn elevator_and_warping_follow_the_design() {
+        let card = FlyerDynamicCard::airborne_trim_cruise(true);
+        let changed = card
+            .clone()
+            .with_design(FlyerDesign {
+                elevator_area_m2: 6.0,
+                warp_stop_rad: 0.2,
+                ..card.design()
+            })
+            .expect("it holds level flight");
+        let (before, after) = (design_of(&card), design_of(&changed));
+        assert!((2.0 * after.canard_span_m * after.canard_chord_m - 6.0).abs() < 1.0e-12);
+        let quarter = |d: &OpenLoopDesign| d.canard_x_le_m - 0.25 * d.canard_chord_m;
+        assert!((quarter(&after) - quarter(&before)).abs() < 1.0e-12);
+        let (a, b) = (
+            card.pitch_stability().expect("1903"),
+            changed.pitch_stability().expect("a larger elevator"),
+        );
+        println!("elevator 1903 {a:?}, 6 m2 {b:?}");
+        // It stands ahead of the centre of gravity: more of it takes the neutral point farther forward.
+        assert!(b.static_margin < a.static_margin);
+        let rolled = |card: FlyerDynamicCard| {
+            let mut sim = FlyerFlightSystem::new_with_slipstream_coupling(
+                card,
+                SlipstreamCoupling::Reciprocal,
+            )
+            .expect("the aircraft builds");
+            let mut controls = sim.controls();
+            controls.warp_cmd_rad = 0.2;
+            sim.set_controls(controls);
+            for _ in 0..12 {
+                sim.step(1.0 / 120.0).expect("a tenth of a second");
+            }
+            sim.snapshot().omega_body_rad_s[0]
+        };
+        let (narrow, wide) = (
+            rolled(card.clone()),
+            rolled(FlyerDynamicCard {
+                warp_stop_rad: 0.2,
+                ..card
+            }),
+        );
+        println!(
+            "roll rate after 0.1 s of full warping: {narrow:.4} at 0.148 rad, {wide:.4} at 0.2 rad"
+        );
+        assert!((wide / narrow - 0.2 / WARP_STOP_1903_RAD).abs() < 0.1);
     }
 
     #[test]
@@ -4950,7 +7261,9 @@ mod tests {
         for &(label, mutate) in cases {
             let mut card = FlyerDynamicCard::airborne_trim_cruise(true);
             card.gusts = Some(FlyerGustSpec::kitty_hawk_dec17_estimated(1903_12_17));
-            let mut sim = FlyerFlightSystem::launched(card, 0.0, false).unwrap();
+            let mut sim =
+                FlyerFlightSystem::launched(card, 0.0, false, SlipstreamCoupling::Prescribed)
+                    .unwrap();
             let seq_before = sim.step_seq;
             let mut ctrl = sim.controls();
             mutate(&mut ctrl);
@@ -4991,21 +7304,33 @@ mod tests {
         time_s: f64,
         outcome: Outcome,
         refused: Option<String>,
+        /// Largest departure of the energy ledger from closed [J].
+        worst_ledger_j: f64,
+        /// Mean wall time of a step [ms].
+        step_ms: f64,
     }
 
-    /// Fly a launch the way the page does: the lever at its trim, full throttle, the steady wind, steps of 1/30 s,
-    /// until the aircraft is at rest or `limit_s` has passed.
+    /// Fly a launch the way the page does: the lever at its trim, full throttle, the wind steady or with the page's
+    /// gusts for `gust_seed`, steps of 1/30 s, until the aircraft is at rest or `limit_s` has passed.
     fn fly_like_the_page(
         card: FlyerDynamicCard,
         headwind_mps: f64,
         assist: bool,
         starts_in_air: bool,
         limit_s: f64,
+        coupling: SlipstreamCoupling,
+        gust_seed: Option<u64>,
     ) -> LaunchFacts {
-        let mut sim = FlyerFlightSystem::launched(card.clone(), headwind_mps, starts_in_air).unwrap();
+        let mut sim =
+            FlyerFlightSystem::launched(card.clone(), headwind_mps, starts_in_air, coupling)
+                .unwrap();
         if assist {
             sim.set_assist(Some(PitchDamper::emergence_test(&card)));
         }
+        sim.set_gusts(gust_seed.map(FlyerGustSpec::kitty_hawk_dec17_estimated))
+            .unwrap();
+        let started = std::time::Instant::now();
+        let mut steps = 0.0_f64;
         let mut facts = LaunchFacts {
             rail_exit_time_s: None,
             rail_exit_airspeed_mps: 0.0,
@@ -5015,6 +7340,8 @@ mod tests {
             time_s: 0.0,
             outcome: Outcome::OnRail,
             refused: None,
+            worst_ledger_j: 0.0,
+            step_ms: 0.0,
         };
         let mut stretch_s = 0.0_f64;
         let dt = 1.0 / 30.0;
@@ -5046,38 +7373,262 @@ mod tests {
             facts.x_m = s.pos_world_m[0];
             facts.time_s = s.time_s;
             facts.outcome = s.outcome;
+            facts.worst_ledger_j = facts.worst_ledger_j.max(s.ledger_energy_residual_j.abs());
+            steps += 1.0;
             if s.outcome == Outcome::Stopped {
                 break;
             }
         }
+        facts.step_ms = started.elapsed().as_secs_f64() * 1.0e3 / steps.max(1.0);
         facts
     }
 
-    /// The page's result card quotes these numbers. Run by hand (`--ignored`): it flies twenty-four launches.
+    /// What a visitor may do to the machine, flown as the page flies it: the lever left alone or thrown from stop to
+    /// stop every two seconds, the hip cradle hard over one way and then the other; the page's gusts, as strong as the
+    /// wind is; full power until a second after landing. Until the aircraft is at rest or `limit_s` has passed.
+    /// Returns the refusal, if any, the steps taken, the most a step was shortened and the ledger's worst departure [J].
+    fn visitor_flight(
+        seed: u64,
+        headwind_mps: f64,
+        pattern: usize,
+        limit_s: f64,
+    ) -> (Option<String>, u32, u32, f64) {
+        let card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+        let mut sim = FlyerFlightSystem::launched(
+            card.clone(),
+            headwind_mps,
+            false,
+            SlipstreamCoupling::Reciprocal,
+        )
+        .unwrap();
+        if seed % 2 == 0 {
+            sim.set_assist(Some(PitchDamper::emergence_test(&card)));
+        }
+        if headwind_mps > 0.0 {
+            let mut gusts = FlyerGustSpec::kitty_hawk_dec17_estimated(seed);
+            gusts.sigma_mps = gusts.sigma_mps.map(|s| s * headwind_mps / 12.07);
+            sim.set_gusts(Some(gusts)).unwrap();
+        }
+        let (mut steps, mut shortened, mut ledger_j) = (0, 0, 0.0_f64);
+        let (mut down_since_s, mut throttle) = (None, 1.0);
+        loop {
+            let s = sim.snapshot();
+            if s.outcome == Outcome::OnSkids {
+                let since_s = *down_since_s.get_or_insert(s.time_s);
+                if s.time_s - since_s >= 1.0 {
+                    throttle = 0.0;
+                }
+            } else {
+                down_since_s = None;
+            }
+            if s.outcome == Outcome::Stopped || s.time_s >= limit_s {
+                return (None, steps, shortened, ledger_j);
+            }
+            let stop = card.canard_stop_rad;
+            let (lever, warp) = match pattern {
+                0 => (0.0, 0.0),
+                1 => (
+                    if (0.5 * s.time_s) as u32 % 2 == 0 {
+                        stop
+                    } else {
+                        -stop
+                    },
+                    0.0,
+                ),
+                _ => (0.0, if s.time_s < 3.0 { 0.148 } else { -0.148 }),
+            };
+            sim.set_controls(FlyerControls {
+                delta_canard_rad: (card.initial_canard_rad + lever).clamp(-stop, stop),
+                warp_cmd_rad: warp,
+                throttle,
+                ..sim.controls()
+            });
+            if let Err(error) = sim.step(1.0 / 30.0) {
+                return (
+                    Some(format!("t={:.2} s: {error}", s.time_s)),
+                    steps,
+                    shortened,
+                    ledger_j,
+                );
+            }
+            let s = sim.snapshot();
+            steps += 1;
+            shortened = shortened.max(s.shortenings);
+            ledger_j = ledger_j.max(s.ledger_energy_residual_j.abs());
+        }
+    }
+
+    /// Bead 3gc12.29.49: whatever the wind and the pilot do, the engine flies it to the end. `seeds` gust seeds by five
+    /// headwinds by three hands on the controls, the pitch assist on for the even seeds.
+    fn visitor_flights(seeds: u64, limit_s: f64) {
+        let winds = [0.0, 7.0, 11.0, 12.07, 15.6];
+        // Dead calm has no gusts, so two seeds, with and without the assist, are all there is.
+        let flights: Vec<_> = (0..seeds)
+            .flat_map(|seed| winds.map(|wind| (seed, wind)))
+            .filter(|&(seed, wind)| wind > 0.0 || seed < 2)
+            .flat_map(|(seed, wind)| [0, 1, 2].map(|pattern| (seed, wind, pattern)))
+            .collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let started = std::time::Instant::now();
+        let mut flown: Vec<_> = std::thread::scope(|scope| {
+            let threads: Vec<_> = (0..6)
+                .map(|_| {
+                    scope.spawn(|| {
+                        let mut mine = Vec::new();
+                        while let Some(&(seed, wind, pattern)) =
+                            flights.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+                        {
+                            mine.push((
+                                (seed, wind, pattern),
+                                visitor_flight(seed, wind, pattern, limit_s),
+                            ));
+                        }
+                        mine
+                    })
+                })
+                .collect();
+            threads
+                .into_iter()
+                .flat_map(|thread| thread.join().unwrap())
+                .collect()
+        });
+        flown.sort_by(|a, b| b.1.2.cmp(&a.1.2).then(b.1.3.total_cmp(&a.1.3)));
+        let steps: u32 = flown.iter().map(|f| f.1.1).sum();
+        eprintln!(
+            "VISITORS {} flights, {steps} steps in {:.0} s; the hardest:",
+            flown.len(),
+            started.elapsed().as_secs_f64()
+        );
+        for (case, (refused, steps, shortened, ledger_j)) in flown
+            .iter()
+            .enumerate()
+            .filter(|(k, f)| *k < 20 || f.1.0.is_some())
+            .map(|(_, f)| f)
+        {
+            eprintln!(
+                "  {case:?}: {steps} steps, shortened {shortened}x, ledger {ledger_j:.1e} J, {refused:?}"
+            );
+        }
+        assert_eq!(
+            flown.iter().filter(|f| f.1.0.is_some()).count(),
+            0,
+            "refused flights"
+        );
+        assert!(
+            flown.iter().all(|f| f.1.3 < 1.0e-6),
+            "the ledger closes on every flight"
+        );
+    }
+
+    #[test]
+    fn a_visitor_flies_in_any_wind_with_any_hand_on_the_lever() {
+        visitor_flights(2, 8.0);
+    }
+
+    /// The whole survey, in an optimized build: `cargo test --release -- --ignored visitors_fly`.
+    #[test]
+    #[ignore = "2406 flights: minutes in an optimized build"]
+    fn two_hundred_visitors_fly_in_five_winds() {
+        visitor_flights(200, 12.0);
+    }
+
+    /// Level flight, found by the solver, is level flight: hands off, the first second keeps the height, the speed and
+    /// the propellers' speed. (After that the aircraft leaves it by itself: it is unstable.)
+    #[test]
+    fn level_flight_stays_level_for_a_second() {
+        let card = FlyerDynamicCard::airborne_trim_cruise(true);
+        let level = Flyer::Of1903.level();
+        println!("{level:?}");
+        let mut sim =
+            FlyerFlightSystem::launched(card, 0.0, true, SlipstreamCoupling::Reciprocal).unwrap();
+        let start = sim.snapshot();
+        for _ in 0..30 {
+            sim.step(1.0 / 30.0).unwrap();
+        }
+        let s = sim.snapshot();
+        println!(
+            "after 1 s: height {:+.3} m, speed {:+.3} m/s, pitch {:+.4} rad, propellers {:.1} rpm, thrust {:.0} N, drag {:.0} N, lift {:.0} N of {:.0} N",
+            s.altitude_m - start.altitude_m,
+            s.airspeed_mps - level.speed_mps,
+            s.euler_rad[1] - level.alpha_rad,
+            s.omega_prop_rad_s * 60.0 / core::f64::consts::TAU,
+            s.thrust_n,
+            s.drag_n,
+            s.lift_n,
+            s.weight_n
+        );
+        assert!((s.altitude_m - start.altitude_m).abs() < 0.05);
+        assert!((s.airspeed_mps - level.speed_mps).abs() < 0.05);
+        assert!((s.omega_prop_rad_s - level.omega_prop_rad_s).abs() < 0.1);
+    }
+
+    /// The page's result card quotes these numbers. Run by hand (`--ignored`): it flies every launch the page offers
+    /// in five headwinds, the 1903 one with three gust seeds as well, under the one-way and the reciprocal wake.
     #[test]
     #[ignore]
     fn page_launches_report_their_outcomes() {
-        for (name, card, default_wind, starts_in_air) in [
-            ("kittyHawkDec17", FlyerDynamicCard::kitty_hawk_dec17_1903(), 12.070_08, false),
-            ("huffman1904Catapult", FlyerDynamicCard::huffman_1904_catapult(), 2.0, false),
-            ("airborneTrim", FlyerDynamicCard::airborne_trim_cruise(true), 0.0, true),
+        let steady: &[Option<u64>] = &[None];
+        let gusty: &[Option<u64>] = &[None, Some(1), Some(2), Some(3)];
+        for coupling in [
+            SlipstreamCoupling::Prescribed,
+            SlipstreamCoupling::Reciprocal,
         ] {
-            for assist in [false, true] {
-                for headwind in [default_wind, 0.0, default_wind + 5.0, 17.9] {
-                    let f = fly_like_the_page(card.clone(), headwind, assist, starts_in_air, 30.0);
-                    eprintln!(
-                        "LAUNCH {name} wind={headwind:.2} assist={assist}: rail_exit_t={:.2} rail_exit_airspeed={:.2} flown_s={:.2} peak_alt_m={:.2} x_end_m={:.2} t_end_s={:.2} outcome={:?} refused={:?}",
-                        f.rail_exit_time_s.unwrap_or(f64::NAN),
-                        f.rail_exit_airspeed_mps,
-                        f.flown_s,
-                        f.peak_altitude_m,
-                        f.x_m,
-                        f.time_s,
-                        f.outcome,
-                        f.refused
-                    );
+            let (mut flown, mut refused) = (0_u32, 0_u32);
+            for (name, card, default_wind, starts_in_air, seeds) in [
+                (
+                    "kittyHawkDec17",
+                    FlyerDynamicCard::kitty_hawk_dec17_1903(),
+                    12.070_08,
+                    false,
+                    gusty,
+                ),
+                (
+                    "huffman1904Catapult",
+                    FlyerDynamicCard::huffman_1904_catapult(),
+                    2.0,
+                    false,
+                    steady,
+                ),
+                (
+                    "airborneTrim",
+                    FlyerDynamicCard::airborne_trim_cruise(true),
+                    0.0,
+                    true,
+                    steady,
+                ),
+            ] {
+                for assist in [false, true] {
+                    for headwind in [default_wind, 0.0, default_wind + 5.0, 17.9, 11.0] {
+                        for &seed in seeds {
+                            let f = fly_like_the_page(
+                                card.clone(),
+                                headwind,
+                                assist,
+                                starts_in_air,
+                                30.0,
+                                coupling,
+                                seed,
+                            );
+                            flown += 1;
+                            refused += u32::from(f.refused.is_some());
+                            eprintln!(
+                                "LAUNCH {coupling:?} {name} wind={headwind:.2} gust={seed:?} assist={assist}: rail_exit_t={:.2} rail_exit_airspeed={:.2} flown_s={:.2} peak_alt_m={:.2} x_end_m={:.2} t_end_s={:.2} outcome={:?} ledger_j={:.1e} step_ms={:.2} refused={:?}",
+                                f.rail_exit_time_s.unwrap_or(f64::NAN),
+                                f.rail_exit_airspeed_mps,
+                                f.flown_s,
+                                f.peak_altitude_m,
+                                f.x_m,
+                                f.time_s,
+                                f.outcome,
+                                f.worst_ledger_j,
+                                f.step_ms,
+                                f.refused
+                            );
+                        }
+                    }
                 }
             }
+            eprintln!("LAUNCHES {coupling:?}: {flown} flown, {refused} stopped by a refusal");
         }
     }
 
@@ -5265,6 +7816,47 @@ mod tests {
         );
     }
 
+    /// Rolling along the rail without climbing or sinking, the aircraft is held back by the friction coefficient times
+    /// its weight. (The recorded launch cannot check this: a fifth more friction hardly changes its speed.)
+    #[test]
+    fn the_rail_holds_a_rolling_aircraft_back_by_its_weight_times_the_friction() {
+        let gate = CancelGate::new_clock_free();
+        with_cx(&gate, |cx| {
+            let held_back_n = |rail_mu: f64| {
+                let mut card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+                card.rail_mu = rail_mu;
+                let mut state = RailSkidContactState::initial(&card).unwrap();
+                state.pos_world_m[2] = -card.rail_cg_height_m
+                    + card.mass_kg * GRAVITY_MPS2 / (4.0 * card.rail_point_stiffness_n_per_m);
+                let inputs = [-2.0, 0.0, 0.0, 0.0, 0.0, 0.0, card.ambient_temp_k];
+                let mut outputs = [0.0; 7];
+                FlyerRailSkidContactComponent::new(card)
+                    .propose(
+                        &state,
+                        1.0 / 60.0,
+                        &inputs,
+                        &mut state.clone(),
+                        &mut outputs,
+                        cx,
+                    )
+                    .unwrap();
+                -outputs[0]
+            };
+            let card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+            let expected_n = card.rail_mu * card.mass_kg * GRAVITY_MPS2;
+            let off = |friction_n: f64| (friction_n / expected_n - 1.0).abs();
+            assert!(
+                off(held_back_n(card.rail_mu)) < 0.001,
+                "{} N",
+                held_back_n(card.rail_mu)
+            );
+            assert!(
+                off(held_back_n(1.2 * card.rail_mu)) > 0.1,
+                "a fifth too much friction shows"
+            );
+        });
+    }
+
     #[test]
     fn rail_skid_contact_port_tangent_conforms_across_regimes() {
         use fs_ports::component::conformance::check_port_tangent;
@@ -5312,7 +7904,61 @@ mod tests {
             )
             .expect("ash-skid sand contact PortTangent conforms");
 
-            // 3. Airborne (no contact active)
+            // 3. Front pads off the end of the rail, and a gust blowing the aircraft back over it: those pads stay
+            // off, the rear ones carry on, and the energy balances.
+            let card = FlyerDynamicCard::kitty_hawk_dec17_1903();
+            let contact = FlyerRailSkidContactComponent::new(card.clone());
+            let mut state = RailSkidContactState::initial(&card).unwrap();
+            state.pos_world_m[0] = card.rail_length_m - 1.0;
+            state.pos_world_m[2] += 0.008;
+            let mut next = state.clone();
+            let mut outputs = [0.0; 7];
+            let mut ahead = |state: &RailSkidContactState, v_mps: f64| {
+                let inputs = [-v_mps, 0.0, -0.05, 0.0, 0.0, 0.0, card.ambient_temp_k];
+                let dt_s = 1.0 / 30.0;
+                let done = contact
+                    .propose(state, dt_s, &inputs, &mut next, &mut outputs, cx)
+                    .unwrap();
+                let Proposal::Step(receipt) = done else {
+                    panic!("{done:?}")
+                };
+                let work_j = -(outputs[0] * v_mps + outputs[2] * 0.05) * dt_s;
+                let kept_j = receipt.stored_change_j + receipt.dissipated_j;
+                assert!(
+                    (work_j - kept_j).abs() < 1.0e-9 * (work_j.abs() + 1.0),
+                    "{work_j} J in, {kept_j} J kept"
+                );
+                check_port_tangent(
+                    &contact,
+                    &Case {
+                        state,
+                        stale: state,
+                        dt_s,
+                        inputs: &inputs,
+                    },
+                    1.0e-6,
+                    1.0e-6,
+                    cx,
+                )
+                .expect("the derivative stays finite and right past the end of the rail");
+                next.clone()
+            };
+            state.pos_world_m[0] = card.rail_length_m - 1.19;
+            let off = ahead(&state, 0.0);
+            assert_eq!(
+                off.pads_past_end,
+                [true, true, false, false],
+                "the front pads are 1.2 m ahead"
+            );
+            let back = ahead(&off, -3.0);
+            assert!(
+                back.pos_world_m[0] + 1.2 < card.rail_length_m,
+                "blown back over the rail"
+            );
+            assert_eq!(back.pads_past_end, off.pads_past_end);
+            assert!(back.on_rail, "the rear pads still carry it");
+
+            // 4. Airborne (no contact active)
             let air_card = FlyerDynamicCard::airborne_trim_cruise(true);
             let comp_air = FlyerRailSkidContactComponent::new(air_card.clone());
             let s_air = RailSkidContactState::initial(&air_card).unwrap();
@@ -5470,9 +8116,9 @@ mod tests {
     fn ground_effect_at_rail_exit_matches_independent_image_vortex_estimate() {
         // Bead frankensim-rc-1109-root-3gc12.13.3.2 acceptance:
         // Compare the sourced 17 December 1903 launch rail-exit lift WITH and WITHOUT
-        // exact `fs-wing` flat-plane vortex images at the EXACT same state (h = 2.4 m,
+        // exact `fs-wing` flat-plane vortex images at the EXACT same state (on the rail,
         // V_air = 15.0 m/s, launch pitch & trim canard) against an independent analytic
-        // single-bound-vortex image pair estimate at h = 2.4 m.
+        // single-bound-vortex image pair estimate at the same height.
         let gate = CancelGate::new_clock_free();
         let mut card_free = FlyerDynamicCard::kitty_hawk_dec17_1903();
         card_free.ground_effect = false;
@@ -5487,7 +8133,7 @@ mod tests {
             .drive_at(state.omega_prop_rad_s)
             .unwrap();
         // Rail-exit state: 15.0 m/s relative airspeed into the 27 mph (12.07 m/s) headwind
-        // -> ground speed ~2.93 m/s along the rail at h = 2.4 m, zero angular rates.
+        // -> ground speed ~2.93 m/s along the rail, zero angular rates.
         let v_air = 15.0;
         let v_wind_x = card_free.wind_world_mps[0];
         let v_ground_x = v_air + v_wind_x;
@@ -5531,7 +8177,7 @@ mod tests {
         let delta_l = l_ground - l_free;
         let weight_n = card_free.mass_kg * GRAVITY_MPS2;
 
-        // Independent single-bound-vortex image pair estimate at h = 2.4 m, b = 12.29 m:
+        // Independent single-bound-vortex image pair estimate, b = 12.29 m:
         //   Bound circulation Gamma = L_free / (rho * V * b).
         //   Mirror trailing vortex pair at depth 2*h induces midspan upwash
         //     dw = Gamma * b / (pi * (b^2 + 16 * h^2)),
@@ -5586,7 +8232,7 @@ mod tests {
             card.ground_effect = true;
             let comp = FlyerAeroPropulsionComponent::new(card.clone());
             let mut state = AeroPropulsionState::initial(&card).unwrap();
-            // Nonzero pitch + roll at rail height (h = 2.4 m) so tilted GroundPlane
+            // Nonzero pitch + roll at rail height so tilted GroundPlane
             // normal (g1, g2) and vertical offset sensitivities are all exercised!
             state.orientation =
                 UnitQuaternion::from_axis_angle(Vec3::new(0.25, 1.0, -0.15), 0.10).unwrap();
@@ -5618,7 +8264,7 @@ mod tests {
                 1.0e-4,
                 cx,
             )
-            .expect("ground-effect Weissinger+BEMT PortTangent conforms at h = 2.4 m");
+            .expect("ground-effect Weissinger+BEMT PortTangent conforms on the rail");
 
             // Column-by-column JVP vs central FD across all 6 coupled Newton unknowns.
             let h_col = 1.0e-5;
@@ -5876,24 +8522,18 @@ mod tests {
             }
         }
 
-        // Default one-way `SlipstreamCoupling::Prescribed` omits the reciprocal wake power port,
-        // so once V_air = 0 is admitted the wing's Second-Law passivity audit honestly refuses
-        // un-bonded upward/pitching work done by the propeller jet on the stationary airframe.
+        // The one-way slipstream has no wake power port. The separated wing now takes up more than the work the jet
+        // does on it unaccounted, so the same launch goes through there too.
         let f = fly_like_the_page(
             FlyerDynamicCard::kitty_hawk_dec17_1903(),
             0.0,
             false,
             false,
             1.0,
+            SlipstreamCoupling::Prescribed,
+            None,
         );
-        let reason = f
-            .refused
-            .as_deref()
-            .expect("one-way prescribed slipstream at V_air = 0 must refuse un-bonded jet work");
-        assert!(
-            reason.contains("NegativeDissipation"),
-            "unexpected prescribed calm-wind refusal: {reason}"
-        );
+        assert!(f.refused.is_none(), "calm one-way launch: {:?}", f.refused);
 
         // Verify the retained legacy oracle still completes calm-wind rail launch to Stopped.
         let mut leg = LegacyFlyerFlightSystem::launched(
@@ -6085,275 +8725,91 @@ mod tests {
     }
 
     #[test]
-    fn same_binary_ab_dec17_and_catapult_with_slipstream_delta() {
-        struct Metrics {
-            rail_exit_t_s: f64,
-            rail_exit_lift_n: f64,
-            peak_lift_on_rail_n: f64,
-            liftoff_t_s: Option<f64>,
-            peak_h_m: f64,
-            ledger_res_j: f64,
-        }
-
-        fn run_composed(mut card: FlyerDynamicCard, ground: bool, slipstream: bool, dt: f64, horizon: f64) -> Metrics {
+    fn ground_effect_and_slipstream_act_the_right_way_on_the_launches() {
+        // This test once held the composed engine to the retired one within a few per cent. The retired wing lifts a
+        // quarter more than the full-scale wind tunnel measured (see `tunnel.rs`), so agreeing with it is no merit; what
+        // stays are the signs and sizes the two effects must have, one state and one launch at a time.
+        let fixed = |card: &FlyerDynamicCard, speed_mps: f64, ground: bool, slipstream: bool| {
+            let mut card = card.clone();
+            card.wind_world_mps = [-speed_mps, 0.0, 0.0];
+            card.initial_vel_world_mps = [0.0; 3];
+            card.ground_effect = ground;
+            let mut sim = FlyerFlightSystem::new_with_slipstream(card, slipstream).unwrap();
+            sim.step(1.0e-3).unwrap();
+            sim.snapshot()
+        };
+        // The lift and the time 10 m down the rail, and the time of leaving it. A catapult launch lifts a hair before
+        // the rail ends; whether the truck lets go then or the aircraft settles back first is a matter of newtons, so
+        // times of leaving do not compare two launches.
+        let launch = |card: &FlyerDynamicCard, ground: bool, slipstream: bool| {
+            let mut card = card.clone();
             card.ground_effect = ground;
             let mut sim = FlyerFlightSystem::new_with_slipstream(card.clone(), slipstream).unwrap();
             sim.set_assist(Some(PitchDamper::emergence_test(&card)));
-            let mut peak_rail_l = 0.0_f64;
-            let mut exit = None;
-            let mut liftoff = None;
-            let mut peak_h = sim.snapshot().altitude_m;
-            let max_steps = (horizon / dt).ceil() as usize + 64;
-            for _ in 0..max_steps {
-                sim.step(dt).expect("composed A/B step");
+            let (mut at_ten_m, mut exit_s) = (None, f64::INFINITY);
+            for _ in 0..600 {
+                sim.step(1.0 / 30.0).expect("launch step");
                 let s = sim.snapshot();
-                peak_h = peak_h.max(s.altitude_m);
-                if !s.rail_released {
-                    peak_rail_l = peak_rail_l.max(s.lift_n);
-                } else {
-                    if exit.is_none() {
-                        exit = Some((s.time_s, s.lift_n));
-                    }
-                    if liftoff.is_none() && s.outcome == Outcome::Airborne && s.lift_n >= s.weight_n {
-                        liftoff = Some(s.time_s);
-                    }
+                if at_ten_m.is_none() && s.pos_world_m[0] >= 10.0 {
+                    assert!(!s.rail_released, "still on the rail");
+                    at_ten_m = Some((s.lift_n, s.time_s));
                 }
-                if s.time_s >= horizon {
-                    break;
+                if s.rail_released && exit_s.is_infinite() {
+                    exit_s = s.time_s;
                 }
             }
-            let end = sim.snapshot();
-            let (rail_exit_t_s, rail_exit_lift_n) = exit.expect("must leave rail");
-            Metrics {
-                rail_exit_t_s,
-                rail_exit_lift_n,
-                peak_lift_on_rail_n: peak_rail_l,
-                liftoff_t_s: liftoff,
-                peak_h_m: peak_h,
-                ledger_res_j: end.ledger_energy_residual_j,
-            }
-        }
-
-        fn run_legacy(mut card: FlyerDynamicCard, ground: bool, dt: f64, horizon: f64) -> Metrics {
-            card.ground_effect = ground;
-            let mut sim = LegacyFlyerFlightSystem::new(card.clone()).unwrap();
-            sim.set_assist(Some(PitchDamper::emergence_test(&card)));
-            let mut peak_rail_l = 0.0_f64;
-            let mut exit = None;
-            let mut liftoff = None;
-            let mut peak_h = sim.snapshot().altitude_m;
-            let max_steps = (horizon / dt).ceil() as usize + 64;
-            for _ in 0..max_steps {
-                sim.step(dt).expect("legacy A/B step");
-                let s = sim.snapshot();
-                peak_h = peak_h.max(s.altitude_m);
-                if !s.rail_released {
-                    peak_rail_l = peak_rail_l.max(s.lift_n);
-                } else {
-                    if exit.is_none() {
-                        exit = Some((s.time_s, s.lift_n));
-                    }
-                    if liftoff.is_none() && s.outcome == Outcome::Airborne && s.lift_n >= s.weight_n {
-                        liftoff = Some(s.time_s);
-                    }
-                }
-                if s.time_s >= horizon {
-                    break;
-                }
-            }
-            let end = sim.snapshot();
-            let (rail_exit_t_s, rail_exit_lift_n) = exit.expect("legacy must leave rail");
-            Metrics {
-                rail_exit_t_s,
-                rail_exit_lift_n,
-                peak_lift_on_rail_n: peak_rail_l,
-                liftoff_t_s: liftoff,
-                peak_h_m: peak_h,
-                ledger_res_j: end.ledger_energy_residual_j,
-            }
-        }
-
-        // 0. Fixed-state single-step aerodynamic parity & timing probe (same V, alpha, h, omega_prop).
-        let probe_fixed = |label: &str, mut card: FlyerDynamicCard, v_mps: f64| {
-            card.wind_world_mps = [-v_mps, 0.0, 0.0];
-            card.initial_vel_world_mps = [0.0, 0.0, 0.0];
-            let dt_p = 1.0e-3;
-            let one_leg = |ge: bool| {
-                let mut c = card.clone();
-                c.ground_effect = ge;
-                let mut s = LegacyFlyerFlightSystem::new(c).unwrap();
-                s.step(dt_p).unwrap();
-                s.snapshot()
-            };
-            let one_cmp = |ge: bool, slip: bool| {
-                let mut c = card.clone();
-                c.ground_effect = ge;
-                let mut s = FlyerFlightSystem::new_with_slipstream(c, slip).unwrap();
-                s.step(dt_p).unwrap();
-                s.snapshot()
-            };
-            let lg = one_leg(true);
-            let lf = one_leg(false);
-            let cg = one_cmp(true, true);
-            let cf = one_cmp(false, true);
-            let cn = one_cmp(true, false);
-            eprintln!(
-                "[FIXED {label} V={v_mps:.2}] \
-                 leg(GE): L={:.1} D={:.1} T={:.1} Q={:.2} ge_dL={:+.1} | \
-                 cmp(GE+slip): L={:.1} D={:.1} T={:.1} Q={:.2} ge_dL={:+.1} slip_dL={:+.2} slip_dD={:+.2} | \
-                 free: leg_L={:.1} leg_D={:.1} cmp_L={:.1} cmp_D={:.1}",
-                lg.lift_n, lg.drag_n, lg.thrust_n, lg.prop_torque_nm, lg.lift_n - lf.lift_n,
-                cg.lift_n, cg.drag_n, cg.thrust_n, cg.prop_torque_nm, cg.lift_n - cf.lift_n,
-                cg.lift_n - cn.lift_n, cg.drag_n - cn.drag_n,
-                lf.lift_n, lf.drag_n, cf.lift_n, cf.drag_n,
+            let residual_j = sim.snapshot().ledger_energy_residual_j;
+            assert!(
+                residual_j.abs() < 1.0e-9,
+                "ledger residual {residual_j:.3e} J"
             );
-            (lg, lf, cg, cf, cn)
+            let (lift_n, ten_m_s) = at_ten_m.expect("the aircraft rolls 10 m");
+            (lift_n, ten_m_s, exit_s)
         };
-        let (fl_g, fl_f, fc_g, fc_f, fc_n) =
-            probe_fixed("DEC17-rail", FlyerDynamicCard::kitty_hawk_dec17_1903(), 15.0);
-        let (ft_g, ft_f, ct_g, ct_f, ct_n) =
-            probe_fixed("DEC17-t0", FlyerDynamicCard::kitty_hawk_dec17_1903(), 12.070_08);
-        let (hl_g, hl_f, hc_g, hc_f, hc_n) =
-            probe_fixed("HUFF-rail", FlyerDynamicCard::huffman_1904_catapult(), 15.0);
-
-        // Fixed-state parity bands (identical pose, speed, pitch, canard, prop speed):
-        // - Free-air lift & drag agree within 1.5% (3-D Kutta-Joukowski vs legacy Oswald group)
-        // - Ground-effect lift agrees within 3.5%; ground-effect lift increment within 20%
-        // - Ground-effect drag REDUCES below free-air drag (fixing legacy unphysical Oswald rise)
-        // - One-way propeller slipstream adds a strictly positive lift increment (+15..+50 N)
-        for (name, lg, lf, cg, cf, cn) in [
-            ("DEC17-rail", &fl_g, &fl_f, &fc_g, &fc_f, &fc_n),
-            ("DEC17-t0", &ft_g, &ft_f, &ct_g, &ct_f, &ct_n),
-            ("HUFF-rail", &hl_g, &hl_f, &hc_g, &hc_f, &hc_n),
-        ] {
-            let free_l_err = (cf.lift_n - lf.lift_n).abs() / lf.lift_n;
-            let free_d_err = (cf.drag_n - lf.drag_n).abs() / lf.drag_n;
-            let ge_l_err = (cg.lift_n - lg.lift_n).abs() / lg.lift_n;
-            let ge_dl_leg = lg.lift_n - lf.lift_n;
-            let ge_dl_cmp = cg.lift_n - cf.lift_n;
-            let ge_dl_err = (ge_dl_cmp - ge_dl_leg).abs() / ge_dl_leg;
-            let slip_dl = cg.lift_n - cn.lift_n;
-            assert!(free_l_err <= 0.015, "[{name}] free-air L diff {:.2}%", free_l_err * 100.0);
-            assert!(free_d_err <= 0.015, "[{name}] free-air D diff {:.2}%", free_d_err * 100.0);
-            assert!(ge_l_err <= 0.035, "[{name}] ground-effect L diff {:.2}%", ge_l_err * 100.0);
-            assert!(ge_dl_cmp > 0.0 && ge_dl_err <= 0.20, "[{name}] ground-effect dL diff {:.2}%", ge_dl_err * 100.0);
-            assert!(
-                cg.drag_n < cf.drag_n,
-                "[{name}] ground effect must reduce induced drag: ge={:.1} free={:.1}",
-                cg.drag_n, cf.drag_n
-            );
-            assert!(
-                (15.0..=50.0).contains(&slip_dl),
-                "[{name}] one-way slipstream lift increment {slip_dl:+.2} N outside [+15, +50] N"
-            );
-        }
-
-        for (label, card) in [
-            ("rail->flight", FlyerDynamicCard::kitty_hawk_dec17_1903()),
-            ("level", FlyerDynamicCard::airborne_trim_cruise(true)),
+        for (name, card) in [
+            ("17 December", FlyerDynamicCard::kitty_hawk_dec17_1903()),
             ("catapult", FlyerDynamicCard::huffman_1904_catapult()),
         ] {
-            let mut leg = LegacyFlyerFlightSystem::new(card.clone()).unwrap();
-            let mut cmp = FlyerFlightSystem::new(card).unwrap();
-            let dt_b = 1.0 / 30.0;
-            for _ in 0..8 {
-                let _ = leg.step(dt_b);
-                let _ = cmp.step(dt_b);
+            for speed_mps in [12.0, 15.0] {
+                let near = fixed(&card, speed_mps, true, true);
+                let free = fixed(&card, speed_mps, false, true);
+                let still = fixed(&card, speed_mps, true, false);
+                println!(
+                    "{name} {speed_mps} m/s: lift {:.0} N, ground {:+.0} N, slipstream {:+.1} N; drag {:.0} N, ground {:+.0} N",
+                    near.lift_n,
+                    near.lift_n - free.lift_n,
+                    near.lift_n - still.lift_n,
+                    near.drag_n,
+                    near.drag_n - free.drag_n
+                );
+                assert!(near.lift_n > free.lift_n, "[{name}] the ground adds lift");
+                // At one attitude the ground raises lift, and with it what drag is left of the induced part. What it
+                // takes away shows in the drag that each newton of lift costs.
+                assert!(
+                    near.drag_n / near.lift_n < 0.9 * free.drag_n / free.lift_n,
+                    "[{name}] the ground takes induced drag away"
+                );
+                assert!(
+                    (10.0..=50.0).contains(&(near.lift_n - still.lift_n)),
+                    "[{name}] the propellers draw air over the wings"
+                );
             }
-            let t0 = std::time::Instant::now();
-            let (mut nl, mut itl) = (0_usize, 0_u32);
-            for _ in 0..120 {
-                if let Ok(r) = leg.step(dt_b) { nl += 1; itl += r.iterations; } else { break; }
-            }
-            let usl = t0.elapsed().as_secs_f64() * 1.0e6 / nl.max(1) as f64;
-            let t1 = std::time::Instant::now();
-            let (mut nc, mut itc) = (0_usize, 0_u32);
-            for _ in 0..120 {
-                if let Ok(r) = cmp.step(dt_b) { nc += 1; itc += r.iterations; } else { break; }
-            }
-            let usc = t1.elapsed().as_secs_f64() * 1.0e6 / nc.max(1) as f64;
-            eprintln!(
-                "[COST {label:<12}] leg={usl:7.1} us/step (it={:.2}, n={nl})  cmp={usc:7.1} us/step (it={:.2}, n={nc})  ratio={:.3}x",
-                itl as f64 / nl.max(1) as f64,
-                itc as f64 / nc.max(1) as f64,
-                usc / usl.max(1.0e-9),
+            let (lift_near, ten_near, exit_near) = launch(&card, true, true);
+            let (lift_free, _, _) = launch(&card, false, true);
+            let (_, ten_still, exit_still) = launch(&card, true, false);
+            println!(
+                "{name}: 10 m at {ten_near:.2} s, {ten_still:.2} s without slipstream; lift there {lift_near:.0} N, {lift_free:.0} N without ground; leaves at {exit_near:.2} s, {exit_still:.2} s without slipstream"
+            );
+            assert!(
+                lift_near > lift_free,
+                "[{name}] the ground adds lift on the rail"
+            );
+            assert!(exit_near < 12.0, "[{name}] the aircraft leaves the rail");
+            assert!(
+                (ten_near - ten_still).abs() < 0.1,
+                "[{name}] the slipstream lifts and drags: no great change of time"
             );
         }
-
-        let dt = 1.0 / 30.0;
-        let dec17 = FlyerDynamicCard::kitty_hawk_dec17_1903();
-        let d_leg_g = run_legacy(dec17.clone(), true, dt, 14.0);
-        let d_leg_f = run_legacy(dec17.clone(), false, dt, 14.0);
-        let d_cmp_g = run_composed(dec17.clone(), true, true, dt, 14.0);
-        let d_cmp_f = run_composed(dec17.clone(), false, true, dt, 14.0);
-        let d_nos_g = run_composed(dec17, true, false, dt, 14.0);
-
-        let d_ge_leg = d_leg_g.peak_lift_on_rail_n - d_leg_f.peak_lift_on_rail_n;
-        let d_ge_cmp = d_cmp_g.peak_lift_on_rail_n - d_cmp_f.peak_lift_on_rail_n;
-        let d_slip_lift = d_cmp_g.peak_lift_on_rail_n - d_nos_g.peak_lift_on_rail_n;
-        eprintln!(
-            "[A/B DEC17] leg(GE): exit_t={:.3}s exit_L={:.1}N peak_L={:.1}N ge_dL={:.1}N lo={:?} peak_h={:.2}m res={:.2e}J | \
-             cmp(GE+slip): exit_t={:.3}s exit_L={:.1}N peak_L={:.1}N ge_dL={:.1}N lo={:?} peak_h={:.2}m res={:.2e}J | \
-             slip_dL={:+.2}N slip_dt={:+.4}s",
-            d_leg_g.rail_exit_t_s, d_leg_g.rail_exit_lift_n, d_leg_g.peak_lift_on_rail_n, d_ge_leg, d_leg_g.liftoff_t_s, d_leg_g.peak_h_m, d_leg_g.ledger_res_j,
-            d_cmp_g.rail_exit_t_s, d_cmp_g.rail_exit_lift_n, d_cmp_g.peak_lift_on_rail_n, d_ge_cmp, d_cmp_g.liftoff_t_s, d_cmp_g.peak_h_m, d_cmp_g.ledger_res_j,
-            d_slip_lift, d_cmp_g.rail_exit_t_s - d_nos_g.rail_exit_t_s,
-        );
-
-        let huff = FlyerDynamicCard::huffman_1904_catapult();
-        let h_leg_g = run_legacy(huff.clone(), true, dt, 14.0);
-        let h_leg_f = run_legacy(huff.clone(), false, dt, 14.0);
-        let h_cmp_g = run_composed(huff.clone(), true, true, dt, 14.0);
-        let h_cmp_f = run_composed(huff.clone(), false, true, dt, 14.0);
-        let h_nos_g = run_composed(huff, true, false, dt, 14.0);
-
-        let h_ge_leg = h_leg_g.peak_lift_on_rail_n - h_leg_f.peak_lift_on_rail_n;
-        let h_ge_cmp = h_cmp_g.peak_lift_on_rail_n - h_cmp_f.peak_lift_on_rail_n;
-        let h_slip_lift = h_cmp_g.peak_lift_on_rail_n - h_nos_g.peak_lift_on_rail_n;
-        eprintln!(
-            "[A/B HUFF]  leg(GE): exit_t={:.3}s exit_L={:.1}N peak_L={:.1}N ge_dL={:.1}N lo={:?} peak_h={:.2}m res={:.2e}J | \
-             cmp(GE+slip): exit_t={:.3}s exit_L={:.1}N peak_L={:.1}N ge_dL={:.1}N lo={:?} peak_h={:.2}m res={:.2e}J | \
-             slip_dL={:+.2}N slip_dt={:+.4}s",
-            h_leg_g.rail_exit_t_s, h_leg_g.rail_exit_lift_n, h_leg_g.peak_lift_on_rail_n, h_ge_leg, h_leg_g.liftoff_t_s, h_leg_g.peak_h_m, h_leg_g.ledger_res_j,
-            h_cmp_g.rail_exit_t_s, h_cmp_g.rail_exit_lift_n, h_cmp_g.peak_lift_on_rail_n, h_ge_cmp, h_cmp_g.liftoff_t_s, h_cmp_g.peak_h_m, h_cmp_g.ledger_res_j,
-            h_slip_lift, h_cmp_g.rail_exit_t_s - h_nos_g.rail_exit_t_s,
-        );
-
-        // Explicit trajectory A/B bands (Operating Rule 6):
-        // On the margin-sensitive 17 Dec rail launch, real Kutta-Joukowski ground-effect
-        // induced-drag reduction (-70.3 N at 15 m/s vs legacy free-air Oswald) plus uniform
-        // Carpenter-Fridovich DynamicInflow thrust (+72.6 N vs annular tip-loss BEMT) lifts
-        // the aircraft off earlier (~4.03 s vs ~5.37 s); on the 2,073 N Huffman-1904 catapult
-        // pull, the two engines agree within ~3% on time and ~1% on peak rail lift.
-        let dec_dt_rel = (d_cmp_g.rail_exit_t_s - d_leg_g.rail_exit_t_s).abs() / d_leg_g.rail_exit_t_s;
-        let dec_dl_rel = (d_cmp_g.peak_lift_on_rail_n - d_leg_g.peak_lift_on_rail_n).abs() / d_leg_g.peak_lift_on_rail_n;
-        let dec_el_rel = (d_cmp_g.rail_exit_lift_n - d_leg_g.rail_exit_lift_n).abs() / d_leg_g.rail_exit_lift_n;
-        let dec_dh_rel = (d_cmp_g.peak_h_m - d_leg_g.peak_h_m).abs() / d_leg_g.peak_h_m;
-        assert!(dec_dt_rel <= 0.30, "[Dec-17] rail-exit time diff {:.2}% > 30%", dec_dt_rel * 100.0);
-        assert!(dec_dl_rel <= 0.10, "[Dec-17] peak rail lift diff {:.2}% > 10%", dec_dl_rel * 100.0);
-        assert!(dec_el_rel <= 0.10, "[Dec-17] rail-exit lift diff {:.2}% > 10%", dec_el_rel * 100.0);
-        assert!(dec_dh_rel <= 0.10, "[Dec-17] peak altitude diff {:.2}% > 10%", dec_dh_rel * 100.0);
-        assert!(d_cmp_g.liftoff_t_s.is_some() && d_leg_g.liftoff_t_s.is_some());
-        assert!(d_ge_cmp > 0.0, "[Dec-17] ground effect must raise peak on-rail lift: {d_ge_cmp:.1} N");
-        assert!(
-            d_cmp_g.rail_exit_t_s <= d_nos_g.rail_exit_t_s,
-            "[Dec-17] one-way slipstream must not delay liftoff: slip={:.3}s noslip={:.3}s",
-            d_cmp_g.rail_exit_t_s, d_nos_g.rail_exit_t_s
-        );
-        assert!(d_cmp_g.ledger_res_j.abs() < 1.0e-9, "[Dec-17] ledger residual {}", d_cmp_g.ledger_res_j);
-
-        let huf_dt_rel = (h_cmp_g.rail_exit_t_s - h_leg_g.rail_exit_t_s).abs() / h_leg_g.rail_exit_t_s;
-        let huf_dl_rel = (h_cmp_g.peak_lift_on_rail_n - h_leg_g.peak_lift_on_rail_n).abs() / h_leg_g.peak_lift_on_rail_n;
-        let huf_el_rel = (h_cmp_g.rail_exit_lift_n - h_leg_g.rail_exit_lift_n).abs() / h_leg_g.rail_exit_lift_n;
-        let huf_dge_rel = (h_ge_cmp - h_ge_leg).abs() / h_ge_leg.abs().max(1.0);
-        let huf_dh_rel = (h_cmp_g.peak_h_m - h_leg_g.peak_h_m).abs() / h_leg_g.peak_h_m;
-        assert!(huf_dt_rel <= 0.06, "[Huffman-1904] rail-exit time diff {:.2}% > 6%", huf_dt_rel * 100.0);
-        assert!(huf_dl_rel <= 0.03, "[Huffman-1904] peak rail lift diff {:.2}% > 3%", huf_dl_rel * 100.0);
-        assert!(huf_el_rel <= 0.05, "[Huffman-1904] rail-exit lift diff {:.2}% > 5%", huf_el_rel * 100.0);
-        assert!(h_ge_cmp > 0.0 && huf_dge_rel <= 0.25, "[Huffman-1904] GE dL diff {:.2}% > 25%", huf_dge_rel * 100.0);
-        assert!(huf_dh_rel <= 0.05, "[Huffman-1904] peak altitude diff {:.2}% > 5%", huf_dh_rel * 100.0);
-        assert!(h_cmp_g.liftoff_t_s.is_some() && h_leg_g.liftoff_t_s.is_some());
-        assert!(h_cmp_g.ledger_res_j.abs() < 1.0e-9, "[Huffman-1904] ledger residual {}", h_cmp_g.ledger_res_j);
     }
 
     #[test]

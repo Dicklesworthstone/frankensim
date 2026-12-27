@@ -1,5 +1,5 @@
 //! G0/G1 physical wake inertia, independent blade forces and analytic transients.
-use fs_airscrew::dynamic_inflow::UniformAxialInflow;
+use fs_airscrew::dynamic_inflow::{AxialFlow, UniformAxialInflow};
 use fs_airscrew::{BladeStation, Rotor};
 
 const RADIUS: f64 = 1.1;
@@ -167,6 +167,39 @@ fn actual_blade_equilibrium_matches_independent_uniform_disk_balance() {
     assert!((after.induced_mps - induction).abs() < 1e-14);
 }
 
+/// Over every flow the momentum flux has no jump and rises with the induction, so one thrust has one steady
+/// induction. A tail flow is the head flow turned round. In the normal range it is the normal law, bit for bit.
+#[test]
+fn the_law_for_every_flow_is_one_curve() {
+    let normal = model();
+    let any = normal.over(AxialFlow::Any);
+    let flux = |axial: f64, induced: f64| any.rate(axial, induced, 0.0).unwrap().momentum_flux_n;
+    for axial in [-9.0, -0.5, 0.0, 0.5, 9.0] {
+        let mut last = f64::NEG_INFINITY;
+        for k in -3000..=3000 {
+            let induced = f64::from(k) * 0.01;
+            let now = flux(axial, induced);
+            assert!(
+                now >= last,
+                "V {axial}, v {induced}: {now} N after {last} N"
+            );
+            // The steepest it gets is momentum theory's slope at the far end.
+            let steepest = coefficient() * 0.01 * (2.0 * induced.abs() + 2.0 * axial.abs() + 0.02);
+            assert!(
+                last.is_infinite() || now - last <= steepest,
+                "a jump at V {axial}, v {induced}"
+            );
+            assert!((now + flux(-axial, -induced)).abs() <= 1.0e-12 * now.abs());
+            if let Ok(expected) = normal.rate(axial, induced, 0.0)
+                && induced >= -0.34 * axial
+            {
+                assert_eq!(now.to_bits(), expected.momentum_flux_n.to_bits());
+            }
+            last = now;
+        }
+    }
+}
+
 #[test]
 fn invalid_or_excessive_braking_steps_refuse_instead_of_clipping() {
     let model = model();
@@ -181,4 +214,117 @@ fn invalid_or_excessive_braking_steps_refuse_instead_of_clipping() {
     assert!(model.step_held(0.0, 0.0, -1.0, 0.001).is_err());
     assert!(model.evaluate(&rotor(), 6.0, 1.0, -1.0).is_err());
     assert!(model.step_held(1.0, 6.0, 50.0, f64::NAN).is_err());
+}
+
+/// The Wright brothers' propeller of 1911, as measured at NASA Langley: r/R, chord [in] and angle to the plane of
+/// rotation [deg] (Wang, Ash and Bobbitt, NTRS 20020080869; the same table is in
+/// `data/wright-flyer/prop-geometry-v1.json`). Its sections are published as drawings only; 4 % camber is assumed.
+fn propeller_1911() -> Rotor {
+    Rotor {
+        radius_m: 51.0 * 0.0254,
+        n_blades: 2,
+        camber_ratio: 0.04,
+        stations: [
+            (0.2, 5.7546, 61.578),
+            (0.3, 6.3967, 52.827),
+            (0.4, 7.4621, 44.821),
+            (0.5, 8.697, 38.567),
+            (0.6, 10.0083, 33.92),
+            (0.7, 11.2063, 29.64),
+            (0.8, 10.967, 26.509),
+            (0.9, 10.7179, 23.298),
+        ]
+        .map(
+            |(r_over_r, chord_in, beta_deg): (f64, f64, f64)| BladeStation {
+                r_over_r,
+                chord_m: chord_in * 0.0254,
+                beta_rad: beta_deg.to_radians(),
+            },
+        )
+        .to_vec(),
+    }
+}
+
+/// Efficiency in steady flight at the advance ratio `j`, where the disk's wake carries the blades' thrust.
+fn steady_efficiency(disk: UniformAxialInflow, rotor: &Rotor, j: f64) -> f64 {
+    let turns = 350.0 / 60.0;
+    let (omega, axial) = (
+        std::f64::consts::TAU * turns,
+        j * turns * 2.0 * rotor.radius_m,
+    );
+    let (mut low, mut high) = (0.0, 20.0);
+    for _ in 0..60 {
+        let middle = 0.5 * (low + high);
+        let here = disk.evaluate(rotor, axial, middle, omega).unwrap();
+        if here.inflow.acceleration_mps2 > 0.0 {
+            low = middle;
+        } else {
+            high = middle;
+        }
+    }
+    let there = disk.evaluate(rotor, axial, low, omega).unwrap();
+    axial * there.thrust_n / (omega * there.torque_nm)
+}
+
+/// G2: the measured efficiency of the 1911 propeller, up to its best point (tables 3.01 to 3.03 of the same report).
+/// The disk whose blades meet its mean wash misses every one of these by more than the limit.
+#[test]
+fn finite_blades_give_the_1911_propeller_its_measured_efficiency() {
+    let rotor = propeller_1911();
+    let disk = UniformAxialInflow::new(rotor.radius_m, RHO).unwrap();
+    for (j, measured) in [
+        (0.6, 0.63),
+        (0.8, 0.752),
+        (1.0, 0.83),
+        (1.1, 0.859),
+        (1.15, 0.87),
+    ] {
+        let finite = steady_efficiency(disk.finite_blades(), &rotor, j);
+        let innumerable = steady_efficiency(disk, &rotor, j);
+        println!(
+            "J {j}: measured {measured}, finite blades {finite:.3}, innumerable {innumerable:.3}"
+        );
+        assert!((finite / measured - 1.0).abs() < 0.035);
+        assert!(innumerable / measured - 1.0 > 0.035);
+    }
+}
+
+/// G0: the tip vortices take energy and never give any, whichever way the air, the wake and the blades move, and the
+/// loads stay continuous where a section's thrust changes sign.
+#[test]
+fn tip_vortices_only_ever_take_energy() {
+    let rotor = propeller_1911();
+    let disk = UniformAxialInflow::new(rotor.radius_m, RHO)
+        .unwrap()
+        .over(AxialFlow::Any);
+    let (mut least, mut steepest, mut states) = (f64::INFINITY, 0.0_f64, 0);
+    for omega in [-20.0, 0.0, 12.0, 37.0, 60.0] {
+        for axial in [-18.0, -4.0, 0.0, 6.0, 13.0, 22.0, 35.0] {
+            let mut before: Option<(f64, f64)> = None;
+            for step in -120..=120 {
+                let induced = 0.05 * f64::from(step);
+                let here = disk
+                    .finite_blades()
+                    .evaluate(&rotor, axial, induced, omega)
+                    .unwrap();
+                let shaft = here.torque_nm * omega;
+                let left = shaft - here.thrust_n * (axial + induced);
+                least = least.min(
+                    left / (shaft.abs() + here.thrust_n.abs() * (axial + induced).abs()).max(1.0),
+                );
+                if let Some((thrust, torque)) = before {
+                    steepest = steepest
+                        .max((here.thrust_n - thrust).abs() / 0.05)
+                        .max((here.torque_nm - torque).abs() / 0.05);
+                }
+                before = Some((here.thrust_n, here.torque_nm));
+                states += 1;
+            }
+        }
+    }
+    println!(
+        "{states} states: least loss {least:.3e} of the power, steepest load {steepest:.0} per m/s"
+    );
+    assert!(least > -1.0e-12);
+    assert!(steepest < 300.0);
 }

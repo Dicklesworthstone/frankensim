@@ -872,9 +872,50 @@ impl PreparedLattice {
         &self.strip_twists_rad
     }
 
+    /// The three-quarter-chord point of strip `s`, for rows spaced evenly along the chord as
+    /// [`crate::flat_surface`] lays them.
     #[cfg(feature = "component")]
-    pub(crate) fn trailing_vel(&self) -> &[[f64; 3]] {
-        &self.trailing_vel
+    pub(crate) fn strip_aft_point(&self, s: usize) -> [f64; 3] {
+        let (start, end) = (self.strip_offsets[s], self.strip_offsets[s + 1]);
+        let front = &self.panels[self.strip_panels[start]];
+        // Bound vortex and control point of the front row are half a row apart.
+        let half_rows = 1.5 * (end - start) as f64 - 0.5;
+        core::array::from_fn(|i| {
+            let bound = 0.5 * (front.a[i] + front.b[i]);
+            bound + (front.ctrl[i] - bound) * half_rows
+        })
+    }
+
+    /// The velocity unit circulation on panel `j` adds to the stream that the section of strip `s` meets.
+    ///
+    /// The section's own polar already holds the flow its own bound vortex makes, so the strip's own surface
+    /// counts with its trailing legs, at the bound vortex: the classical lifting line. Every other surface, and
+    /// every image in the ground, is an outside flow that varies along the chord. A thin section answers to such
+    /// a flow through its value at the three-quarter chord (Pistolesi), where the whole horseshoe counts, bound
+    /// vortex included. Without that vortex the lift of a biplane of gap one chord rises about a fifth too
+    /// steeply with angle.
+    #[cfg(feature = "component")]
+    pub(crate) fn section_wash(&self, s: usize, j: usize) -> [f64; 3] {
+        let front = &self.panels[self.strip_panels[self.strip_offsets[s]]];
+        let panel = &self.panels[j];
+        let own = front.surface_index == panel.surface_index;
+        if own && self.ground.is_none() {
+            return self.trailing_vel[s * self.panels.len() + j];
+        }
+        let aft = self.strip_aft_point(s);
+        let real = if own {
+            let bound = core::array::from_fn(|i| 0.5 * (front.a[i] + front.b[i]));
+            crate::trailing_velocity_pub(bound, panel.a, panel.b, self.wake_dir)
+        } else {
+            crate::horseshoe_velocity(aft, panel.a, panel.b, self.wake_dir)
+        };
+        match self.ground {
+            Some(g) => add(
+                real,
+                g.image_horseshoe_velocity(aft, panel.a, panel.b, self.wake_dir),
+            ),
+            None => real,
+        }
     }
 
     #[cfg(feature = "component")]

@@ -111,8 +111,6 @@ impl GroundWorkspace {
             .unit_normal_row_ratios_into(&mut self.row_slots)?;
         let offsets = self.lattice.strip_offsets();
         let panels = self.lattice.strip_panels();
-        let trailing = self.lattice.trailing_vel();
-        let n_p = self.lattice.panel_count();
         let n_s = strips.len();
         for (slot, &panel) in panels.iter().enumerate() {
             self.panel_ratios[panel] = self.row_slots[slot];
@@ -120,11 +118,11 @@ impl GroundWorkspace {
         for (s, strip) in strips.iter().enumerate() {
             cx.checkpoint()
                 .map_err(|_| LiftingSurfaceError::Cancelled)?;
-            let row = &trailing[s * n_p..(s + 1) * n_p];
             for k in 0..n_s {
                 let mut sum = 0.0;
                 for slot in offsets[k]..offsets[k + 1] {
-                    sum += dot(row[panels[slot]], strip.up_dir) * self.row_slots[slot];
+                    let wash = self.lattice.section_wash(s, panels[slot]);
+                    sum += dot(wash, strip.up_dir) * self.row_slots[slot];
                 }
                 if !sum.is_finite() {
                     return Err(LiftingSurfaceError::NonFinite);

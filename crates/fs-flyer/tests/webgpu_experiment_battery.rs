@@ -62,6 +62,11 @@ fn webgpu_experiment_runs_and_evaluates_promotion_criteria() {
     );
     assert!(receipt.no_physics_consumer_asserted);
     assert!(!receipt.receipt_digest.is_empty());
+    // No GPU ran, so there is no GPU time to report, and a receipt without a clock reading repeats.
+    assert_eq!(receipt.gpu_time_ms, None);
+    assert_eq!(receipt.measured_speedup, None);
+    let again = run_webgpu_field_experiment(&config, &state).expect("experiment runs again");
+    assert_eq!(receipt.receipt_digest, again.receipt_digest);
 }
 
 #[test]

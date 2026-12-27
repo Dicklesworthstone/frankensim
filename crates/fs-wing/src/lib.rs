@@ -34,6 +34,8 @@ pub mod control_linkage;
 pub mod drag_ledger;
 /// Aerodynamic effect-ownership registry preventing added-mass/circulatory double-counting.
 pub mod effect_owners;
+/// A bird's wings in cruising flight, as quasi-steady strips.
+pub mod flapping;
 /// Set-valued equilibrium, stiction, and sliding branch semantics for released control surfaces.
 pub mod free_control;
 /// Independent closed-form aerodynamic referee fixtures and discrepancy receipt format.

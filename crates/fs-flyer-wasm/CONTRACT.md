@@ -197,10 +197,10 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
 `fs_system::Ledger`):
 
 - **`airframe`** (`fs_mbd::component::RigidBody`, reused verbatim): full 6-DOF
-  energy-momentum midpoint rigid body under world NED gravity, with physically
-  consistent principal inertias (`Ixx ≈ 802.8`, `Iyy = 392.0`, `Izz = 1040.0`
-  kg·m², satisfying the 3-D triangle inequality rejected by the legacy `4 * Ixx`
-  reduced lateral constant). Roll, pitch, and yaw dynamics evolve directly on
+  energy-momentum midpoint rigid body under world NED gravity, with the published
+  principal inertias (`Ixx = 1787`, `Iyy = 367`, `Izz = 1821` kg·m²: 1318, 271 and
+  1343 slug·ft², Jex and Culick, AIAA 85-1804; until 2026-12-23 the engine flew with
+  a rule of thumb, 803, and an unsourced 1040). Roll, pitch, and yaw dynamics evolve directly on
   this single body with no separate lateral integrator.
 - **`aero_propulsion`** (`FlyerAeroPropulsionComponent`): six-degree-of-freedom
   wing, canard, twin vertical rudder, parasite and propeller loads come from the
@@ -213,9 +213,9 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   twist); roll moment, roll damping, side force, weathercock yaw, yaw damping
   and linked twin-rudder yaw (`SurfaceId::Vertical` panels at `arm_m = -3.35 m`,
   area `1.86 m^2`, chord `0.4572 m`, slaved twist `2.5 * delta_w` when
-  `rudder_linked`) are solved by the lattice and parasite ledger. Two
-  twin-rudder layout parameters absent from primary sources (`rudder_z_center_m`
-  and `rudder_half_spacing_m`), one differential induced-drag yaw bundle not
+  `rudder_linked`) are solved by the lattice and parasite ledger. No source
+  states where the rudders and the propellers stood; both are read off the
+  three-views in AIAA 2004-0211. One differential induced-drag yaw bundle not
   resolved by CG-lumped `InducedDragGroup`
   (`induced_yaw_nm_per_rad_at_ref_q = -42.0` from `fs_flyer::lateral`), and the
   low-speed / post-stall rotational damping triple (`low_speed_rot_damping_m4 =
@@ -229,14 +229,15 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
     `GearedPropulsion::with_ground_plane`, activating exact mirror-horseshoe
     images in `fs_wing::nonlinear::InfluenceOperator::build_with_ground` and
     propeller disk inflow (`fs_wing::images::induced_velocity_with_ground_plane`)
-    — no scalar ground-effect multiplier anywhere. For all rail and flight poses
-    with `raw_min_panel_clearance >= 0.80 m` (on the 2.4 m Kitty Hawk rail,
-    `0.94 m`), the plane is bit-identical to `z_world = 0`; when the legacy
-    `wright_openloop_v1` lower canard (`z_panel - cg_z = 1.65 m > skid_drop_m =
-    1.35 m`) or a banked wingtip nears or crosses `z_world = 0` on the skids, a
-    C^1 quadratic clearance floor (`0.60 m`, ~1 canard chord, blended over
-    `[0.40, 0.80] m`) keeps discrete horseshoes outside singular near-wall
-    stall-snap and prevents false skid-landing refusals.
+    — no scalar ground-effect multiplier anywhere. With `0.25 m` or more under
+    the lowest panel the plane is bit-identical to `z_world = 0`; when a wing
+    tip comes nearer, as it does with the skids in the sand, a C^1 clearance
+    floor (`0.15 m`, blended over `[0.05, 0.25] m`) keeps the vortices clear of
+    their own images. The launch truck holds the skids 8 in off the ground
+    (National Park Service, Historical Handbook 34), so the lower wing starts
+    `0.68 m` above the sand, a third of its chord. No claim is made for the
+    pressure under a wing that near: one bound vortex per strip does not
+    resolve it.
   - **Wind and seeded gusts (`frankensim-rc-1109-root-3gc12.13.3.2`):** a
     declared 3-D NED wind enters on `wind_inflow`. When `FlyerDynamicCard::gusts`
     (or `FlyerFlightSystem::set_gusts` / `FlyerDynamicAircraft::set_gusts`) is
@@ -287,10 +288,14 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   the rail's end ends the step inside `RAIL_END_BAND_M` of it and leaves with
   the next step, its start-of-step elastic energy booked as heat in the dolly; a
   skid point's first touch ends the step just above the sand
-  (`SKID_TOUCH_BAND_M`). A truck pad past the rail's end has no support.
-- **Step retries.** A step the kernel cannot close at the asked length is retried
-  at half, quarter and eighth length (`STEP_RETRIES`): the same model and the
-  same tolerances on a shorter step. The report carries the length taken, and a
+  (`SKID_TOUCH_BAND_M`). A truck pad past the rail's end has no support, and gets none again when the wind blows
+  the aircraft back over the rail: the end is a step down (`RailSkidContactState::pads_past_end`).
+- **Step retries.** A step that an interface's energy check refuses is solved again at the
+  kernel's default relative tolerance of 1e-12 in place of 1e-9 (`solve_to`); the check stays the same. With
+  the engine shut the power through the propeller shaft is small, and the share of the largest torque that the
+  first solve may leave is more than that check allows, at any step length. A step the kernel cannot close at
+  the asked length is retried at half its length, and so on down to 1/256 (`STEP_RETRIES`): the same model
+  and the same tolerances on a shorter step. The report carries the length taken, and a
   step cut at an event is shorter than asked: `n` steps advance no more than
   `n * dt_s`, and `dt_accepted_s` says how much they did. A refusal that does not
   depend on the step's length (a non-finite port input, a non-physical
@@ -303,12 +308,20 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   the kernel emergence tests'. They were tuned by hand for this model and are
   not a historical pilot, and the damper does not fly the launch: with the
   lever left alone the recorded launch ends the same way with it on or off.
+- **Wing leveller** (`WingLeveler`, optional, off by default): `command - k_phi *
+  bank - k_p * roll_rate` on the warping, held at its stop, silent on the rail
+  and the sand as the damper is. The cradle then asks for a bank. Its gains are
+  tuned by hand for this model. With the damper it is a modern stabilizer; the
+  brothers had nothing like it, and the page says so.
 - **Page surface** (`wasm32`): `FlyerDynamicAircraft::new(scenario, headwind_mps)`
   with `FlyerScenario::{KittyHawkDec17, Huffman1904Catapult, AirborneTrim}`. The
   aircraft is the scenario's card in that steady headwind, which is its own
   before the first step (a headwind blows along `-x`), so the first snapshot
   already carries it; `AirborneTrim` starts at the trim airspeed in whatever
-  wind it is given. `Huffman1904Catapult` is the registered `huffman_scenario`'s
+  wind it is given. The aircraft flies with `SlipstreamCoupling::Reciprocal`
+  (below), so a launch can start in still air. Its card JSON carries
+  `stall_start_rad`, the angle of attack where the sections begin to separate;
+  past it the loads are a rougher estimate and the page says so. `Huffman1904Catapult` is the registered `huffman_scenario`'s
   conditions: a 30 m rail, a near-calm 2 m/s wind and summer air at 1.17 kg/m^3
   (294 K), each a declared choice where no source publishes it.
   `set_controls(canard_offset_rad, warp_cmd_rad, throttle, wind)`, the canard as
@@ -316,7 +329,7 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   (`CANARD_STOP_RAD`); `set_wind`; both refuse a non-finite wind or one faster
   than `MAX_WIND_MPS` (40 m/s); `set_gusts(seed, sigma_x, sigma_y, sigma_z,
   tau_x, tau_y, tau_z)` and `clear_gusts()` for seeded reproducible `fs-atmo`
-  OU wind gusts; `set_assist`; `advance(dt_s, steps)`, which
+  OU wind gusts; `set_assist`; `set_wing_leveler`; `advance(dt_s, steps)`, which
   returns the steps accepted and ends with the kernel's typed message on a
   refusal; `snapshot_json`; `snapshot_into(out)`, `SNAPSHOT_F64S` words in the
   layout documented on `FlyerFlightSystem::snapshot_into`, refusing a buffer of
@@ -327,6 +340,104 @@ composition kernel (`fs_ports::component::Component` + `fs_system::System` +
   command, the wind, the propeller load torque, mass and weight, the Newton
   iterations, the accepted step length and its shortenings. The page shows
   these and computes no physics of its own.
+
+### Two aircraft and what may be changed about them (`Flyer`, `FlyerDesign`)
+
+`Flyer::Of1903` is the aircraft of 17 December 1903 and `Flyer::Of1905` the
+Flyer III of October 1905. `FlyerDynamicCard::with_design` changes five values of
+either; over wasm a design is six numbers, the year and those five.
+
+- **The five values** (`FlyerDesign::ranges` gives each one's unit, limits, the
+  Wrights' own value and its source): the centre of gravity (0.5 m either way
+  along the chord), the elevator's area (2 to 9 m²), the droop of the wing tips
+  (0.6 m either way), the engine's power (5,000 to 18,642 W) and the stop of the
+  warping (0 to 0.26 rad). A design equal to the card's returns the card
+  unchanged, to the last bit.
+- **Refusals.** A value outside its limits is refused by name with the limits. A
+  design inside them that holds no level flight is refused by the level-flight
+  solve. The solve walks from the Wrights' aircraft in short steps, so a design's
+  trim does not depend on the design tried before it.
+- **What follows a change:** the canard's rest, the pitch the damper holds, the
+  propeller speed and a start in the air are trimmed again. The weight moves
+  along the chord, and the skids and the height on the rail move with it.
+- **What does not:** mass and inertia stay the card's. The weight of a larger
+  engine or elevator and the ballast that would move the centre of gravity are
+  not counted.
+- **Droop.** The lattice hangs with the tips, 10 in on the aircraft of 1903 and
+  none on that of 1905.
+- **Pitch stability** (`pitch_stability`, `flyer_pitch_stability`): central
+  differences of the rates of the system that flies, about its own level flight,
+  with the elevator and the propeller speed held and out of ground effect. It
+  gives the static margin, the growth rate of the fastest-growing motion and how
+  fast that swings. It speaks for small motions about level flight only.
+- **What is not known of 1905.** The height of its centre of gravity and its
+  blades' widths and angles are not published; those of 1903 stand in. Its rudder
+  had a control of its own by then and is linked to the warping here.
+
+### The air around the aircraft (`air::FlyerAir`, `FlyerAirView`)
+
+`FlyerFlightSystem::air_into(out)` (`air_len` words, layout on `air::AIR_HEAD`)
+writes what the last accepted step left behind: pose, wind, propeller induction
+and thrust, the circulation of every strip and the force on it. `air::FlyerAir`
+turns such a record into the velocity of the air at any point. It flies nothing,
+so it runs in another worker than the engine and on a recorded step.
+
+- **One definition.** The velocity is the wind, plus the lattice's bound and
+  trailing vortices with their images in the ground
+  (`fs_wing::component::LatticeAir`, the influence the solve itself sums), plus
+  the two propeller streams (`DiskAxes::wash_factors`, the wash the wing strips
+  meet). `probe` returns the three apart.
+- **Closed against the loads.** `wing_check` sums air density times drawn
+  circulation times the drawn air at every bound vortex of the two wings, and
+  returns it beside the lift and induced drag the solve put there. The test
+  `the_drawn_vortices_carry_the_wings` holds them to 2 %. Section (profile) drag
+  is no circulation and is left out of both.
+- **Volume.** `probe` also returns the divergence of the wings' part, by central
+  differences. A Biot–Savart field has none away from its lines.
+- `streamlines` are lines of the air past the aircraft at one moment; `carry`
+  moves smoke from the record shown before to the one shown now and returns
+  `false`, moving nothing, when they are not consecutive steps. Both weaken the
+  swirl within `TRACE_CORE_M` of a vortex line, so that a path does not wind
+  round it for ever; `probe`, `velocities`, `wing_check` and `forces` do not.
+- `forces` gives each strip's force split into lift and drag about the wind at
+  that strip, the thrusts, struts, weight, ground reaction, their sum and the
+  moment about the centre of gravity.
+- A record of another length, or one that holds a non-finite number, is refused.
+
+It claims no more than the solve: the wake is **prescribed**, straight legs
+trailing aft of the wings, so it does not roll up, sink or remember earlier
+steps. A propeller's stream ends two radii from its disk and does not narrow, so
+it does not by itself keep the air's volume, and the divergence above leaves it
+out. There is no pressure, turbulence, boundary layer or separated flow in the
+picture.
+
+### Effects a flight may switch on (`flight_effects`, `flight_physics_2980`)
+
+All are off unless asked for. With all of them off a flight is bit for bit the
+flight without them; `switched_off_2980_options_reproduce_baseline_bit_for_bit`
+holds that. The physics belongs to `fs-wing`, `fs-atmo`, `fs-airscrew`,
+`fs-flyer` and `fs-mbd`; this crate connects it.
+
+- **The elevator on its hinge** (`CanardLinkageSpec`): the lever holds the canard
+  through a springy cable against the air's moment about the hinge, and can be
+  let go. Cable stiffness (350 N m/rad) and damping are estimates.
+- **Wind that grows with height** (`BoundaryLayerWindSpec`): the logarithmic law
+  over sand (roughness 3 mm, reference height 3 m) and, if asked for, Mann
+  turbulence that does not blow through the ground. The whole aircraft meets the
+  wind at its centre of gravity.
+- **Wing tips, canard and propellers on the sand** (`airframe_strikes`): tips and
+  canard push and drag as the skids do. A propeller that reaches the sand is
+  reported (`AirframeImpactReport`); what then breaks is not modelled, and
+  nothing ever breaks off.
+- **The engine's torque over its speed** (`EngineCurveSpec`), with losses in
+  chains and bearings (95 percent and 0.08 N m s/rad, both estimates), and an
+  engine that loses power or stops at a chosen time.
+- **Settling on the rail** (`prelaunch_settle`), **the air a wing carries along**
+  (`added_mass`) and **the wake's memory** (`unsteady_wake`).
+
+None of them is tuned to the flights of 17 December 1903, and the page's table
+of those flights is flown without them.
+
 ### Augmented-engine poles for the eigenmode tile
 
 `modes_json` and its export `flyer_modes_json` trim `wright_openloop_v1` at
@@ -359,41 +470,44 @@ open-loop pitch instability (a pole with positive real part) persists.
   ceiling. Transporting them to the scene does not promote them to calibrated
   historical or structural authority.
 - The 6-DOF surface makes **no claim of reproducing the 17 December 1903
-  flights** as a calibrated historical reconstruction. On its own numbers, the
-  free-air model (`ground_effect = false`) fell short of weight on the 60 ft
-  rail (`3,160.4 N` peak lift vs `3,336.2 N` weight, `175.8 N` short; `3,244.4 N`
-  at the `15.0 m/s` rail-exit state). Adding exact `fs-wing` vortex-image ground
-  effect across the flat sand plane (`ground_effect = true`, zero multipliers)
-  raises the `15.0 m/s`, `h = 2.4 m` rail-exit lift by `+613.1 N` (`+18.9%`, to
-  `3,857.5 N`, matching linear `solve_weissinger_ground`'s `+18.3%` and within
-  the stated band of an independent single-vortex image pair estimate at `2.4 m`).
-  Under steady 27 mph headwind (`rho = 1.294`, `dt = 1/30 s`) and the declared
-  pitch damper, the sourced launch now lifts off the rail at `4.97 s` (`x ≈ 6.3 m`,
-  `13.95 m/s`, peak on-rail lift `3,412.6 N`, `+76.4 N` above weight) and climbs
-  airborne to `5.14 m` (`x = 22.85 m`) at `14.0 s`; hands-off (`assist = false`)
-  it lifts off at `5.33 s` and flies `3.13 s` (`12.1 m` peak) before pitching up
-  unstabilized and settling onto the sand at `14.1 s`. Adding estimated Kitty
-  Hawk OU gusts (`FlyerGustSpec::kitty_hawk_dec17_estimated`) alters liftoff
-  time (`1.4–7.0 s`) and peak on-rail lift (`3,628–3,947 N`) across seeds while
-  replaying bit-for-bit at any fixed seed (`sourced_december_17_launch_with_ground_effect_and_gusts_is_recorded`).
+  flights** as a calibrated historical reconstruction. `comparison::comparisons` returns what it makes of 29
+  published quantities (wind tunnel, propeller test, the day's log, two calculations by others), with the limit
+  each is held to by the tests; the page's README prints the table. Three numbers in the card are fitted to the
+  tunnel measurements and named so: the crest of the mean line and the turn past the stall (`FLYER_SECTION`) and
+  the drag area of the parts nobody lists (`UNLISTED_DRAG_AREA_M2`). In a steady wind the launch needs the whole
+  rail where the record says about 40 ft, and on 12 hp level flight is 17 % slower than the brothers reckoned.
+- Hands off, the 17 December launch does not fly. In the steady 21 mph the brothers read at the camp the aircraft
+  runs the whole rail, leaves its end after `10.3 s` at `12.3 m/s` through the air with `3,121 N` of lift for
+  `3,336 N` of weight, and settles on the sand, with the pitch damper or without it
+  (`sourced_december_17_launch_with_ground_effect_and_gusts_is_recorded`). It flies when somebody raises its nose:
+  on the rail it sits `2.7°` below the pitch of level flight. Gusts of three seeds lift it off after `1.7` to
+  `12.1 s` for half a second, and a fixed seed repeats bit for bit.
+- The vortex images of the sand add `631 N` (`11.5 %`) to the lift at `15.0 m/s` and `h = 2.4 m`; an independent
+  estimate with one image pair gives `622 N`
+  (`ground_effect_at_rail_exit_matches_independent_image_vortex_estimate`). Without them (`ground_effect = false`)
+  the steady launch reaches `2,736 N` on the rail.
 - Where each launch ends with the lever left alone, on a 1/30 s step, is printed
   by `page_launches_report_their_outcomes` (run by hand: `--ignored
-  --nocapture`). Past about 17 m/s of headwind the coupled step can refuse on
-  extreme catapult attitudes (`huffman1904Catapult` at `17.9 m/s`, `assist = false`);
-  the model makes no claim there.
+  --nocapture`). Winds up to 35 mph (15.6 m/s), the page's largest, with gusts and
+  the controls alone or at full travel, are flown by
+  `two_hundred_visitors_fly_in_five_winds` (by hand as well). On 22 December 2026
+  878 of its 2,406 flights of 12 s were flown, gust seeds 0 to 79 in four winds and
+  six flights in calm air: no step was refused, and the largest energy defect was
+  `3.0e-11 J`. The rest was left out for its length. Stronger winds are barely tried.
 - Side force, roll from warp and rudder yaw are solved by the framed 3-D spatial
   lattice and parasite ledger; the two unmeasured rudder offsets, the
   differential induced-drag yaw coefficient (`-42.0 N*m/rad` at `76.8 Pa`), and
   the low-speed rotational damping triple are `Estimated`. Classical CG-lumped
   `InducedDragGroup` does not yet apply the ground-effect induced-drag reduction
   factor (`D_i` scales with free-air `|F_perp|^2`).
-- The fixed low-speed closure carries no canard or warp term, and the blend into
-  it is switched smoothly by airspeed (`1.6–2.4 m/s`), propeller advance ratio
-  `v_xz / omega_guess` (`0.075–0.090`, clearing `fs-airscrew`'s pinned
-  root-stall refusal slit near `0.068`), angle of attack (`26–31 deg`), and
-  propeller speed (`10.8–12.5 rad/s`): below those bands control authority and
-  lateral loads vanish and lift depends on engine state. An engine-off glide is
-  outside the model.
+- A stalled strip and a propeller blown from behind follow mean laws for flows
+  that are unsteady: a separated flat plate, and the curve through measured
+  rotors in axial descent (`AxialFlow::Any`). Neither gives the shaking, and
+  neither was compared with a Wright propeller or wing in that state. The older
+  blend by airspeed and advance ratio lives only in `legacy.rs`.
+- The energy check of the skids and the launch truck allows the rounding of the
+  coordinates a compression is taken from (32 machine precisions times force
+  times length), besides that of the energies themselves.
 - The regularized sand friction (0.05 m/s slip scale) has no static regime: a
   parked aircraft creeps downwind at a few centimetres per second.
 - One kernel step with exact `PortTangent` and vortex-image ground effect costs

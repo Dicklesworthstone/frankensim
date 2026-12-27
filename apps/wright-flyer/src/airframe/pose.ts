@@ -12,7 +12,13 @@
 export const CANARD_TRAVEL_DEG = 30; // photo-inferred (flyer-reference)
 export const WARP_LIMIT_DEG = 8.5; // AIAA 2004-0211 (verified)
 export const RUDDER_SLAVING = 2.5; // flown configuration (verified)
-export const RUDDER_LIMIT_DEG = WARP_LIMIT_DEG * RUDDER_SLAVING;
+
+/** How far the wings warp, and how far the rudder turns with them. */
+export interface WarpRig {
+  warpStopDeg: number;
+  rudderPerWarp: number;
+}
+const RIG_1903: WarpRig = { warpStopDeg: WARP_LIMIT_DEG, rudderPerWarp: RUDDER_SLAVING };
 export const SCHEMATIC_PREVIEW_FRACTION = 0.25;
 
 /** Reference dims the preview flag measures against (flyer-reference). */
@@ -39,8 +45,7 @@ export interface ControlState {
 export interface FlyerPose {
   canardRad: number;
   rudderRad: number;
-  /** Tip-section warp rotation [rad] (the 0.6 mode-shape factor is the
-   * airframe's; this is the commanded tip twist). */
+  /** The twist at the wing tips [rad]. */
   warpTipRad: number;
   /** Cradle lateral offset [m] (hip drive, ±0.12 m at full warp). */
   cradleOffsetM: number;
@@ -71,6 +76,7 @@ export function computePose(
     canard_area_m2: number;
     rudder_area_m2: number;
   } = REFERENCE_DIMS,
+  rig: WarpRig = RIG_1903,
 ): FlyerPose {
   for (const [k, v] of Object.entries(c)) {
     if (typeof v === "number" && !Number.isFinite(v)) {
@@ -78,9 +84,9 @@ export function computePose(
     }
   }
   const [canard, c1] = clampReport(c.canardDeg, CANARD_TRAVEL_DEG);
-  const [warp, c2] = clampReport(c.warpDeg, WARP_LIMIT_DEG);
-  const rudderCmd = c.coupled ? RUDDER_SLAVING * warp : c.rudderDeg;
-  const [rudder, c3] = clampReport(rudderCmd, RUDDER_LIMIT_DEG);
+  const [warp, c2] = clampReport(c.warpDeg, rig.warpStopDeg);
+  const rudderCmd = c.coupled ? rig.rudderPerWarp * warp : c.rudderDeg;
+  const [rudder, c3] = clampReport(rudderCmd, rig.warpStopDeg * rig.rudderPerWarp);
   let schematicPreview = false;
   for (const key of Object.keys(REFERENCE_DIMS) as (keyof typeof REFERENCE_DIMS)[]) {
     const rel = Math.abs(dims[key] - REFERENCE_DIMS[key]) / REFERENCE_DIMS[key];
@@ -90,7 +96,7 @@ export function computePose(
     canardRad: canard * DEG,
     rudderRad: rudder * DEG,
     warpTipRad: warp * DEG,
-    cradleOffsetM: (warp / WARP_LIMIT_DEG) * 0.12,
+    cradleOffsetM: (warp / rig.warpStopDeg) * 0.12,
     leftPropRad: c.propAngleRad,
     rightPropRad: -c.propAngleRad, // crossed chain: counter-rotation
     clamped: c1 || c2 || c3,

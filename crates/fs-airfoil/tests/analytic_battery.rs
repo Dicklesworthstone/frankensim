@@ -8,6 +8,7 @@ use fs_airfoil::{
     SectionGeometry, admit_query, body_to_wind, flat_plate_separated, thin_airfoil,
     transfer_moment, wind_to_body,
 };
+use fs_airfoil::polar::{MeanLine, smooth_entry_angle_rad};
 use std::f64::consts::PI;
 
 fn jlog(case: &str, payload: &str) {
@@ -15,6 +16,32 @@ fn jlog(case: &str, payload: &str) {
 }
 
 const RE: f64 = 6.0; // log10(Re) = 1e6, mid-envelope
+
+/// Theodorsen's ideal angle of attack is the mean of the mean line's slope over the circle that maps to the chord. The
+/// closed form agrees with that mean summed directly, for a camber ahead of the middle, behind it and at it.
+#[test]
+fn the_smooth_entry_angle_is_the_mean_slope_over_the_circle() {
+    for (m, p) in [(0.05, 0.26), (0.05, 0.4), (0.02, 0.7), (0.06, 0.5)] {
+        let steps = 200_000;
+        let mean: f64 = (0..steps)
+            .map(|k| {
+                let x = 0.5 * (1.0 - (PI * (f64::from(k) + 0.5) / f64::from(steps)).cos());
+                let share = if x < p { p } else { 1.0 - p };
+                2.0 * m * (p - x) / (share * share)
+            })
+            .sum::<f64>()
+            / f64::from(steps);
+        let line = MeanLine::NacaFourDigit {
+            max_camber: m,
+            max_camber_pos: p,
+        };
+        let ours = smooth_entry_angle_rad(line).unwrap();
+        assert!(
+            (ours - mean).abs() < 1.0e-8,
+            "camber {m} at {p}: {ours} against {mean}"
+        );
+    }
+}
 
 #[test]
 fn thin_airfoil_exact_classical_results() {

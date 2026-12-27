@@ -452,6 +452,16 @@ impl StationProblem<'_> {
     }
 
     fn blade_loads(&self, w: f64) -> Result<BladeLoads, Refusal> {
+        if w < -0.5 * self.axial {
+            return Err(self.refusal("station-wake-domain", "trial induction reverses the normal far wake",
+                "supply a normal axial-throughflow state; the annular solve has no reversed-flow wake closure"));
+        }
+        self.section_loads(w)
+    }
+
+    /// The section law at one axial flow through the disk, from ahead or from behind. Whether a wake can
+    /// hold that flow is the question of the wake's owner.
+    fn section_loads(&self, w: f64) -> Result<BladeLoads, Refusal> {
         let u_ax = self.axial + w;
         if !w.is_finite() || !u_ax.is_finite() || !self.tangential.is_finite() {
             return Err(self.refusal(
@@ -459,10 +469,6 @@ impl StationProblem<'_> {
                 "unrepresentable station velocity",
                 "supply a representable finite rotor operating point",
             ));
-        }
-        if w < -0.5 * self.axial {
-            return Err(self.refusal("station-wake-domain", "trial induction reverses the normal far wake",
-                "supply a normal axial-throughflow state; reversed-flow wake closures are not implemented"));
         }
         // At exact local rest dynamic pressure is zero and incidence is undefined.
         // Do not ask a Reynolds-dependent section law to evaluate Re = 0. Stored
@@ -476,16 +482,23 @@ impl StationProblem<'_> {
                 profile_drag: 0.0,
             });
         }
-        let (phi, sin_phi, cos_phi) = if self.tangential == 0.0 && u_ax > 0.0 {
-            // Exact axial-only limit (stopped rotor, Omega == 0, U_ax > 0): avoids the
+        let (phi, sin_phi, cos_phi) = if self.tangential == 0.0 {
+            // Exact axial-only limit (stopped rotor, Omega == 0): avoids the
             // ~6.1e-17 IEEE truncation residual in cos(FRAC_PI_2) so zero-drag blades
             // give exact zero axial force and symmetric zero-pitch blades exact zero torque.
-            (core::f64::consts::FRAC_PI_2, 1.0, 0.0)
+            let side = 1.0_f64.copysign(u_ax);
+            (side * core::f64::consts::FRAC_PI_2, side, 0.0)
         } else {
             let phi = det::atan2(u_ax, self.tangential);
             (phi, det::sin(phi), det::cos(phi))
         };
         let alpha = self.station.beta_rad - phi;
+        // Blades turning backwards meet the air from past their trailing edge: the same angle, less a turn.
+        let alpha = if alpha > core::f64::consts::PI {
+            alpha - core::f64::consts::TAU
+        } else {
+            alpha
+        };
         let ua2 = u_ax * u_ax;
         let ut2 = self.tangential * self.tangential;
         let u2 = ua2 + ut2;
@@ -530,14 +543,9 @@ impl StationProblem<'_> {
         })
     }
 
-    fn evaluate(&self, w: f64) -> Result<StationSample, Refusal> {
-        let BladeLoads {
-            alpha,
-            sin_phi,
-            thrust,
-            torque,
-            profile_drag,
-        } = self.blade_loads(w)?;
+    /// Prandtl's factor for the tip and the root: the mean induced velocity round the annulus over the one at the
+    /// blade, for helical vortex sheets met at an angle whose sine is `sin_phi`.
+    fn prandtl_factor(&self, sin_phi: f64) -> f64 {
         let b = f64::from(self.rotor.geometry().n_blades);
         let f_tip = if sin_phi.abs() > 1e-9 {
             let ft = b / 2.0 * (self.rotor.geometry().radius_m - self.radius)
@@ -552,7 +560,51 @@ impl StationProblem<'_> {
         } else {
             1.0
         };
-        let prandtl = (f_tip * f_root).clamp(1.0e-3, 1.0);
+        (f_tip * f_root).clamp(1.0e-3, 1.0)
+    }
+
+    /// The section of one of finitely many blades in a wake that moves at `mean` on average round the annulus. The
+    /// blade meets that air moving `1/F` times as fast ([`Self::prandtl_factor`] at the mean flow's angle). What it
+    /// works against beyond the mean is the energy its tip vortices take away, so it only ever unloads a blade: a
+    /// section that would push the other way at `mean / F` stops at the wash where it carries nothing.
+    fn finite_blade_loads(&self, mean: f64) -> Result<BladeLoads, Refusal> {
+        let through = self.axial + mean;
+        let speed = det::sqrt(through * through + self.tangential * self.tangential);
+        let sin_phi = if speed > 0.0 { through / speed } else { 0.0 };
+        let at_blade = mean / self.prandtl_factor(sin_phi);
+        let loaded = self.section_loads(at_blade)?;
+        if loaded.thrust * mean >= 0.0 {
+            return Ok(loaded);
+        }
+        let mut kept = self.section_loads(mean)?;
+        if kept.thrust * mean <= 0.0 {
+            return Ok(kept);
+        }
+        let (mut low, mut high) = (mean, at_blade);
+        for _ in 0..60 {
+            let middle = 0.5 * (low + high);
+            if middle == low || middle == high {
+                break;
+            }
+            let here = self.section_loads(middle)?;
+            if here.thrust * mean >= 0.0 {
+                (low, kept) = (middle, here);
+            } else {
+                high = middle;
+            }
+        }
+        Ok(kept)
+    }
+
+    fn evaluate(&self, w: f64) -> Result<StationSample, Refusal> {
+        let BladeLoads {
+            alpha,
+            sin_phi,
+            thrust,
+            torque,
+            profile_drag,
+        } = self.blade_loads(w)?;
+        let prandtl = self.prandtl_factor(sin_phi);
         let denominator = 4.0 * core::f64::consts::PI * self.radius * self.rho * prandtl;
         let target_product = thrust / denominator;
         let momentum_product = (self.axial + w) * w;
