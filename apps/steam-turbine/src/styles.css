@@ -118,6 +118,7 @@ body,
   display: flex;
   flex-direction: column;
   line-height: 1.15;
+  white-space: nowrap;
 }
 
 .kpi-label {

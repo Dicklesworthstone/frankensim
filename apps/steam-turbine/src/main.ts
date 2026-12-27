@@ -1418,6 +1418,8 @@ async function boot(): Promise<void> {
     showEngineError(message);
   });
 
+  await scene.prepare();
+  lastWallMs = performance.now();
   bootOverlay.classList.add("fade-out");
   setTimeout(() => bootOverlay.remove(), 340);
 

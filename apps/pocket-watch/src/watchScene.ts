@@ -3594,9 +3594,11 @@ if (cMask > 0.005) {
     plasmaTip.position.set(0, -4.4, 0);
     torchFlameCore.add(plasmaTip);
 
+    // The number of lamps is part of every lit shader. This one is therefore always in the scene, dark while the torch
+    // is hidden; inside the group, picking the torch rebuilt them all.
     const torchPointLight = new THREE.PointLight(0xff9638, 0.0, 48, 1.25);
-    torchPointLight.position.set(0, -2.0, 7.5);
-    this.torchGroup.add(torchFlameCore, torchFlamePlume, torchPointLight);
+    this.scene.add(torchPointLight);
+    this.torchGroup.add(torchFlameCore, torchFlamePlume);
     this.torchGroup.visible = false;
     this.scene.add(this.torchGroup);
 
@@ -4123,6 +4125,31 @@ if (cMask > 0.005) {
     this.arcPointLight.color.setHex(pAtm < 0.3 ? 0xb47cff : 0x70d8ff);
   }
 
+  /**
+   * Link the scene's shaders before the first picture. When a picture asks for them, each is linked while the page
+   * stands still; asked for ahead of it, the browser links them side by side and the page stays alive.
+   */
+  public async prepare(): Promise<void> {
+    // Glow and edge smoothing each draw one triangle without normals or lights.
+    const triangle = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(9, 3));
+    const passes = new THREE.Scene();
+    for (const pass of this.composer.passes) {
+      for (const m of Object.values(pass).flat()) {
+        // OutputPass writes its raw shader's defines when it first draws, so that one has to wait.
+        if (m instanceof THREE.ShaderMaterial && !(m instanceof THREE.RawShaderMaterial)) passes.add(new THREE.Mesh(triangle, m));
+      }
+    }
+    // Everything is drawn into the composer's HDR target, which has shader variants of its own.
+    this.renderer.setRenderTarget(this.composer.readBuffer);
+    const linked = Promise.all([
+      this.renderer.compileAsync(this.scene, this.camera),
+      this.renderer.compileAsync(passes, this.camera),
+    ]);
+    this.renderer.setRenderTarget(null);
+    // A lost context never reports them ready.
+    await Promise.race([linked, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+  }
+
   public renderFrame(snap: WatchSnapshot, tools: ToolRenderParams): void {
     const nowMs = performance.now();
     // 1. Upload emergent continuum fields (only on frames where the caller polled them)
@@ -4238,7 +4265,8 @@ if (cMask > 0.005) {
       flameScale * (0.94 + Math.cos(nowMs * 0.062) * 0.07),
       flameScale,
     );
-    this.torchPointLight.intensity = tools.torchPower * 2.2 + incandescenceFactor * 0.45;
+    this.torchPointLight.position.set(tools.torchPosMm[0], tools.torchPosMm[1] - 2.0, tools.torchPosMm[2] + 7.5);
+    this.torchPointLight.intensity = this.torchGroup.visible ? tools.torchPower * 2.2 + incandescenceFactor * 0.45 : 0;
 
     this.ln2Group.visible = tools.ln2Rate > 0.01 || this.activeTool === "ln2";
     this.ln2Group.position.set(tools.ln2PosMm[0], tools.ln2PosMm[1], tools.ln2PosMm[2]);

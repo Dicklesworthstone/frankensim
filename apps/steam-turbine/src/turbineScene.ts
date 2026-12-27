@@ -2105,6 +2105,31 @@ export class TurbineScene {
 
   // ---------- Per-Frame Live Multiphysics GPU Sync & HDR Render ----------
 
+  /**
+   * Link the scene's shaders before the first picture. When a picture asks for them, each is linked while the page
+   * stands still; asked for ahead of it, the browser links them side by side and the page stays alive.
+   */
+  public async prepare(): Promise<void> {
+    // Glow and edge smoothing each draw one triangle without normals or lights.
+    const triangle = new THREE.BufferGeometry().setAttribute("position", new THREE.Float32BufferAttribute(9, 3));
+    const passes = new THREE.Scene();
+    for (const pass of this.composer.passes) {
+      for (const m of Object.values(pass).flat()) {
+        // OutputPass writes its raw shader's defines when it first draws, so that one has to wait.
+        if (m instanceof THREE.ShaderMaterial && !(m instanceof THREE.RawShaderMaterial)) passes.add(new THREE.Mesh(triangle, m));
+      }
+    }
+    // Everything is drawn into the composer's HDR target, which has shader variants of its own.
+    this.renderer.setRenderTarget(this.composer.readBuffer);
+    const linked = Promise.all([
+      this.renderer.compileAsync(this.scene, this.camera),
+      this.renderer.compileAsync(passes, this.camera),
+    ]);
+    this.renderer.setRenderTarget(null);
+    // A lost context never reports them ready.
+    await Promise.race([linked, new Promise((resolve) => setTimeout(resolve, 10_000))]);
+  }
+
   public updateAndRender(
     snap: TurbineSnapshot,
     stages: StageTelemetry[],

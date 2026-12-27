@@ -1962,17 +1962,8 @@ td[data-state="muted"] {
     padding: 0;
     justify-content: center;
   }
-}
-
-@media (max-width: 1279px) {
-  :root {
-    --inspector-w: 340px;
-  }
   .hud-item {
     padding: 0 10px;
-  }
-  .hud-lab {
-    display: none;
   }
   .status-detail {
     display: none;
@@ -1981,6 +1972,15 @@ td[data-state="muted"] {
     display: inline;
   }
   .brand-sub {
+    display: none;
+  }
+}
+
+@media (max-width: 1279px) {
+  :root {
+    --inspector-w: 340px;
+  }
+  .hud-lab {
     display: none;
   }
 }

@@ -1770,9 +1770,8 @@ async function boot(): Promise<void> {
   let lastDamageArc: Float64Array | null = null;
   let frameCounter = 0;
 
-  // One word for the compact pill, so certified and perturbed differ in text, not colour alone.
+  // One word for the compact pill, so the states differ in text, not colour alone.
   const STATUS_SHORT: Readonly<Record<string, string>> = {
-    "CHRONOMETER CERTIFIED": "Certified",
     "MULTIPHYSICS PERTURBED": "Perturbed",
     "MAINSPRING UNWOUND": "Unwound",
     "FOULED BY LIQUID MOLTEN GOLD": "Molten gold",
@@ -1857,6 +1856,18 @@ async function boot(): Promise<void> {
       detail = "Lever overbanked · reset to recover";
       short = "Overbanked";
       title = `${label}. The field is gone, but it dragged the lever across its banking; the guard pin now rides the safety roller and holds it there. A watchmaker would have to open the case: press Reset.`;
+    }
+    // The engine gives this label while it has no rate yet, and then for a rate read from a few beats. A chronometer
+    // certificate takes days of tests, so the page says what is known.
+    if (!simPaused && label === "RUNNING — CHRONOMETER CERTIFIED") {
+      [detail, short, title] =
+        rate === null
+          ? ["Measuring the rate", "Measuring", "Running. The rate shows after the first dozen beats."]
+          : [
+              "Within chronometer limits",
+              "In limits",
+              "Running with a rate between −4 and +6 s/day, the limits for a chronometer's mean daily rate, and at least 180° of amplitude. This is a reading of a few beats, not a certificate.",
+            ];
     }
     setText(statusHead, head);
     setText(statusDetail, detail);
@@ -2165,7 +2176,9 @@ async function boot(): Promise<void> {
   syncVectorFieldButtons();
   syncAudioButtons();
   updatePerturbationBannerAndBadges();
-  rafId = window.requestAnimationFrame(tick);
+  await scene.prepare();
+  lastFrameMs = performance.now();
+  if (!rafId && !document.hidden) rafId = window.requestAnimationFrame(tick);
 }
 
 void boot();
