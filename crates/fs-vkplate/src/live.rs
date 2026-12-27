@@ -184,6 +184,8 @@ pub struct Live {
     /// its pressure [Pa] at the last frame. They change nothing that is heard
     /// at the first and never wake or keep awake the piece.
     pub(crate) others: Vec<(OutputFilter, f64)>,
+    /// The first receiver stands before a body that stands free ([`Live::heard_round`]): the others are its own.
+    pub(crate) round: Option<crate::end_shadow::RoundTheRims>,
     /// Striker face radius (a felt beater) or 0 for a stick tip.
     foot: f64,
     clearance_m: f64,
@@ -523,6 +525,7 @@ impl Live {
         let others = (1..ins.mics.len()).map(|_| (OutputFilter::new(oversample, frames_per_step), 0.0)).collect();
         Ok(Live {
             others,
+            round: None,
             ins, name, target, radius, strikers: vec![(stick, contact)], kinds: Vec::new(), foot, clearance_m,
             oversample, frames_per_step, phase: 0, heard: OutputFilter::new(oversample, frames_per_step),
             suspend_when_quiet: false, dimple: None, short: None, asleep: false, quiet_samples: 0, ke_peak: 0.0,
@@ -531,6 +534,22 @@ impl Live {
             pedal,
             atmosphere_source: None,
         })
+    }
+
+    /// Heard as `body` stands free, not as its ends would be heard in the wall that each of them is solved in: sound
+    /// goes round the rims, and what an end sends away from the listener still comes ([`crate::end_shadow`]). The one
+    /// receiver and its floor become a receiver before each end, and before each end's image in the floor.
+    ///
+    /// # Errors
+    /// Refuses a piece that has begun, one with several receivers or a receiver that is not heard as in a wall, and
+    /// what [`crate::end_shadow::FreeCylinder::paths`] refuses.
+    pub fn heard_round(mut self, body: crate::end_shadow::FreeCylinder) -> Result<Live, String> {
+        if self.round.is_some() { return Err("a body is stood free once".into()); }
+        let round = crate::end_shadow::stand_free(&mut self.ins, body)?;
+        self.others = (1..self.ins.mics.len())
+            .map(|_| (OutputFilter::new(self.oversample, self.frames_per_step), 0.0)).collect();
+        self.round = Some(round);
+        Ok(self)
     }
 
     /// With its shape passes on a quarter of the grid where the piece allows it: the same physics in other last
@@ -783,7 +802,9 @@ impl Live {
     }
 
     /// Output-filter latency, separate from acoustic travel and device/FIFO latency.
-    pub fn filter_latency_frames(&self) -> usize { self.heard.delay_frames() }
+    pub fn filter_latency_frames(&self) -> usize {
+        self.heard.delay_frames() + if self.round.is_some() { crate::end_shadow::LEAD } else { 0 }
+    }
 
     /// Fill `out` with the next samples at 48 kHz: microphone pressure [Pa] times `gain`.
     /// While asleep nothing is stepped and the block is exact silence.
@@ -797,9 +818,10 @@ impl Live {
         self.try_render(out, 1.0)
     }
 
-    /// Pressures [Pa] at the receivers after the first, at the last frame read.
+    /// Pressures [Pa] at the receivers after the first, at the last frame read. None for a body that stands free:
+    /// its further receivers are parts of the first ([`Live::heard_round`]).
     pub fn other_pressures(&self) -> impl Iterator<Item = f64> + '_ {
-        self.others.iter().map(|other| other.1)
+        self.others.iter().filter(|_| self.round.is_none()).map(|other| other.1)
     }
 
     /// Render pressure times the receiver sensitivity, propagating mechanical
@@ -835,8 +857,11 @@ impl Live {
                     self.heard.push(buf[0], sub == 0);
                     for (other, &pressure) in self.others.iter_mut().zip(&buf[1..]) { other.0.push(pressure, sub == 0); }
                 }
-                let sample = self.heard.frame(self.phase);
+                let mut sample = self.heard.frame(self.phase);
                 for other in &mut self.others { other.1 = other.0.frame(self.phase); }
+                if let Some(round) = &mut self.round {
+                    sample = round.sum(std::iter::once(sample).chain(self.others.iter().map(|other| other.1)));
+                }
                 self.phase = (self.phase + 1) % self.frames_per_step;
                 *o = (sample * gain) as f32;
                 peak = peak.max(sample.abs());
@@ -857,6 +882,7 @@ impl Live {
                         self.phase = 0;
                         self.heard.clear();
                         for other in &mut self.others { other.0.clear(); other.1 = 0.0; }
+                        if let Some(round) = &mut self.round { round.clear(); }
                     }
                 } else { self.quiet_samples = 0; }
                 self.sleep_frames = 0;

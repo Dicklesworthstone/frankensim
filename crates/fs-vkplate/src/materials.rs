@@ -150,6 +150,8 @@ pub struct KitMaterials {
     film_curve: Option<FilmCurve>,
     /// Another solid for both surfaces and the wires than the cards' (`all_thin_parts_of`).
     thin: Option<ThinSolid>,
+    /// Loss tangents that stand in for the head cards' curves (`heads_lose`).
+    sheet_loss: [Option<f64>; 2],
     /// Snare-wire steel and its shear modulus (`with_snare_wire`).
     snare_wire: Option<crate::coil::CoilSteel>,
 }
@@ -240,6 +242,7 @@ impl KitMaterials {
             tip_anisotropy: None,
             film_curve: None,
             thin: None,
+            sheet_loss: [None, None],
             snare_wire: None,
         };
         // Refuse a nonrepresentable contact before building any operators.
@@ -536,6 +539,20 @@ impl KitMaterials {
         Ok(self)
     }
 
+    /// Each sheet's own loss tangent in bending, the same at every frequency, in place of its film card's curve and
+    /// over the same band; None keeps the curve. A coated or a two-ply sheet is no bare film: its coat lies where it
+    /// bends most. Stiffness and mass stay the card's. A curve must have been chosen.
+    pub fn heads_lose(mut self, tangents: [Option<f64>; 2]) -> Result<Self, String> {
+        if self.film_curve.is_none() {
+            return Err("a sheet's own loss tangent takes the place of a film loss curve, and none is chosen".into());
+        }
+        if let Some(wrong) = tangents.iter().flatten().find(|t| !(**t > 0.0 && **t < 1.0)) {
+            return Err(format!("a sheet's loss tangent lies between 0 and 1, not {wrong}"));
+        }
+        self.sheet_loss = tangents;
+        Ok(self)
+    }
+
     /// The other solid the thin parts are drawn from, if any.
     pub const fn thin_solid(&self) -> Option<&ThinSolid> {
         self.thin.as_ref()
@@ -575,6 +592,9 @@ impl KitMaterials {
         }
         if let Some(solid) = &self.thin {
             return Ok(Some(solid.loss_tangent));
+        }
+        if let Some(tangent) = self.sheet_loss[head.min(1)] {
+            return Ok(Some(tangent));
         }
         film_curve_tan_delta(&self.packs[head.min(1)], curve, head.min(1), frequency_hz).map(Some)
     }

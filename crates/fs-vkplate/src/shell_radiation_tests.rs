@@ -1,6 +1,6 @@
 //! A free shell's radiation loss on its own rest modes (`Body::attach_shell_radiation`, MB 14574 (d)).
 use super::*;
-use crate::shell_radiation::{CLUSTER_OVERLAP, RayleighGrid, gated_block, radiation_load, rest_modes};
+use crate::shell_radiation::{CLUSTER_OVERLAP, RayleighGrid, ShortWaveLoss, gated_block, radiation_load, rest_modes};
 use std::f64::consts::PI;
 
 fn flat(name: &str, radius: f64, grid: f64, thickness: f64, young: f64, density: f64) -> Body {
@@ -413,4 +413,170 @@ fn exported_stepper_refuses_shell_radiation() {
     let mut instrument = Instrument::new(96_000.0);
     instrument.add(disc);
     let _ = instrument.image();
+}
+
+/// An aluminium panel, 3 mm thick and 1.2 m across, on a grid of 28 mm. Its bending waves outrun sound from about 4 kHz
+/// on, c^2 / (2 pi) sqrt(m / D); on the grid most waves of that length ring below 4 kHz and are slower than sound. From
+/// 1.1 to 1.6 times the coincidence, where the loss is the double sum over the grid and not the closed form, the median
+/// mode loses what an endless panel does, 2 rho c / (m sqrt(1 - fc / f)). An independent replay (`numpy`, the same plate
+/// energy, its own eigensolver and transform) puts it at 1.03 of that here, and at 0.99 on a grid of 20 mm. Taken at the
+/// frequency that the grid gives them, the same shapes would lose next to nothing.
+#[test]
+fn a_panel_too_coarse_for_its_coincidence_loses_what_an_endless_panel_loses_above_it() {
+    let (radius, h, thickness, young, density) = (0.6, 0.028, 3.0e-3, 7.0e10, 2700.0);
+    let gas = standard_gas();
+    let (rho, c) = (gas.density, gas.sound_speed);
+    let mut panel = flat("panel", radius, h, thickness, young, density);
+    let areal = density * thickness;
+    let kappa = (young * f64::powi(thickness, 3) / (12.0 * (1.0 - 0.33 * 0.33)) / areal).sqrt();
+    let coincidence = c * c / (2.0 * PI * kappa);
+    assert!((3900.0..4100.0).contains(&coincidence), "coincidence at {coincidence} Hz");
+    let grid = RayleighGrid::new(&panel.xy, h).unwrap();
+    let waves = panel.short_wave_losses(&gas, radius, 1000.0).unwrap();
+    let above: Vec<&ShortWaveLoss> = waves.iter()
+        .filter(|w| w.summed && (1.1..1.6).contains(&(w.sheet_omega / (2.0 * PI * coincidence))))
+        .collect();
+    let middle = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let on_the_grid = middle(above.iter().map(|w| w.omega / (2.0 * PI * coincidence)).collect());
+    assert!(above.len() > 60 && on_the_grid < 1.0, "{} modes, their median at {on_the_grid} of the coincidence on the grid", above.len());
+    let endless = |w: &ShortWaveLoss| 2.0 * rho * c / areal / (1.0 - 2.0 * PI * coincidence / w.sheet_omega).sqrt();
+    let share = middle(above.iter().map(|w| w.two_sigma / endless(w)).collect());
+    assert!((share - 1.0).abs() < 0.05, "the median mode loses {share} of the endless panel's rate");
+    let as_the_grid_rings = middle(above.iter().map(|w| {
+        let r = w.omega * rho / (2.0 * PI) * h.powi(4) * dot(&w.phi, &grid.convolve(&w.phi, w.omega / c));
+        2.0 * r / endless(w)
+    }).collect());
+    assert!(as_the_grid_rings < 0.1, "at the grid's own frequencies the median mode would lose {as_the_grid_rings} of it");
+    // Past the grid's reach the closed form stands in, and every mode there lies far above the coincidence.
+    let beyond: Vec<&ShortWaveLoss> = waves.iter().filter(|w| !w.summed).collect();
+    assert!(!beyond.is_empty() && beyond.iter().all(|w| (w.two_sigma / endless(w) - 1.0).abs() < 0.1), "{} modes by the closed form", beyond.len());
+}
+
+/// The passes over a quarter of the grid are the plain ones to rounding, for a field with no symmetry; a disc left to
+/// itself in that field loses exactly what its account says; and it falls faster than with the resolved waves' loss alone.
+#[test]
+fn every_wave_of_the_grid_pays_for_its_sound_and_the_energy_closes() {
+    let (r, h) = (0.15, 0.01);
+    let mut resolved = flat("light disc", r, h, 1.0e-3, 7.0e10, 300.0);
+    let gas = standard_gas();
+    assert!(resolved.clone().extend_shell_radiation(&gas, r, 4000.0).is_err(), "nothing to extend yet");
+    let omega_max = rest_modes(&mut resolved.clone(), 0.0).unwrap().omega_max;
+    resolved.attach_shell_radiation(&gas, r, 4000.0, 8000.0, CLUSTER_OVERLAP).unwrap();
+    let mut every = resolved.clone();
+    let line = every.extend_shell_radiation(&gas, r, 4000.0).unwrap();
+    assert!(line.starts_with("shell radiation past that limit"), "{line}");
+    assert!(every.extend_shell_radiation(&gas, r, 4000.0).is_err(), "a second time");
+    let n = every.n;
+    let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+    let field: Vec<f64> = (0..n).map(|_| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) as f64 / (1u64 << 53) as f64 - 0.5
+    }).collect();
+    let damping = every.shape_damping.as_mut().unwrap();
+    assert!(damping.mphi.len() > n / 2 && damping.mphi.len() <= n, "{} shapes on {n} nodes", damping.mphi.len());
+    let plain: Vec<f64> = (0..n)
+        .map(|i| damping.mphi.iter().zip(&damping.two_sigma).map(|(p, s)| s * p[i] * dot(p, &field)).sum::<f64>())
+        .collect();
+    let mut folded = vec![0.0; n];
+    damping.mul_add(&field, 1.0, &mut folded);
+    let largest = plain.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    assert!(plain.iter().zip(&folded).all(|(a, b)| (a - b).abs() < 1e-11 * largest));
+    // Over two steps from rest to `field`, by way of a place that has nothing to do with it.
+    let (rest, between, mut motion) = (vec![0.0; n], field.iter().rev().map(|x| 0.7 * x).collect::<Vec<f64>>(), vec![0.0; n]);
+    let (whole, step) = (damping.quad(&field), damping.quad_over(&field, &between, &rest, &mut motion));
+    assert!((whole - step).abs() < 1e-11 * whole);
+    // The next step's force takes the last motion's products as they are: the bits of a fresh pass.
+    let mut fresh = damping.clone();
+    fresh.folded.as_mut().unwrap().moved.fill(0.0);
+    let (mut kept, mut anew) = (vec![0.0; n], vec![0.0; n]);
+    assert!(damping.folded.as_ref().unwrap().moved == motion && motion.iter().zip(&field).zip(&between).all(|((m, a), b)| *m == a - b));
+    damping.mul_add(&motion, -1.0, &mut kept);
+    fresh.mul_add(&motion, -1.0, &mut anew);
+    assert!(kept.iter().zip(&anew).all(|(a, b)| a.to_bits() == b.to_bits()));
+    let dt = 1.0 / omega_max;
+    let mut left = Vec::new();
+    for body in [&mut resolved, &mut every] {
+        for i in 0..n {
+            body.w[i] = 1e-6 * field[i];
+            body.wp[i] = body.w[i];
+        }
+        body.sync();
+        let initial = body.discrete_energy(dt);
+        for _ in 0..4000 {
+            body.linear_forces();
+            body.predict(dt);
+            body.finish(dt);
+            body.rotate();
+        }
+        let energy = body.discrete_energy(dt);
+        assert!((energy + body.shape_damping_dissipated_j() - initial).abs() < 1e-9 * initial,
+            "E {energy:e} + D {:e} vs E0 {initial:e}", body.shape_damping_dissipated_j());
+        left.push(energy / initial);
+    }
+    assert!(left[1] < 0.5 * left[0], "left of the start energy: {left:?}");
+}
+
+/// A light hatch cover knocked out of all symmetry rings down in the air: with the loss of its shapes taken over a
+/// quarter of the grid it moves as with the plain passes, to rounding, and its account closes. One shape a millionth
+/// off its parity, and the plain passes stay.
+#[test]
+fn a_light_cover_rings_down_the_same_with_its_loss_folded_over_a_quarter_of_the_grid() {
+    let (r, h, rate) = (0.15, 0.01, 192_000.0);
+    let mut cover = flat("light cover", r, h, 1.0e-3, 7.0e10, 300.0);
+    cover.attach_shell_radiation(&standard_gas(), r, 4000.0, 8000.0, CLUSTER_OVERLAP).unwrap();
+    for (i, p) in cover.xy.iter().enumerate() {
+        let near = ((p[0] - 0.06).powi(2) + (p[1] + 0.045).powi(2)) / (0.03 * 0.03);
+        cover.w[i] = 1e-5 * (-near).exp();
+        cover.wp[i] = cover.w[i];
+    }
+    cover.sync();
+    let mut skew = cover.clone();
+    let shape = &mut skew.shape_damping.as_mut().unwrap().mphi[2];
+    // Off both axes: a node on one is its own image, and the middle one can hold any value of an even shape.
+    let largest = (0..shape.len()).filter(|&i| cover.xy[i].iter().all(|x| x.abs() > 0.5 * h))
+        .max_by(|&a, &b| shape[a].abs().total_cmp(&shape[b].abs())).unwrap();
+    shape[largest] *= 1.0 + 1e-6;
+    assert!(!skew.shape_damping.as_mut().unwrap().fold_mirrors(&skew.xy, h) && skew.shape_damping.as_ref().unwrap().folded.is_none());
+    let start = cover.discrete_energy(1.0 / rate);
+    let run = |fold: bool| {
+        let mut instrument = Instrument::new(rate);
+        let c = instrument.add(cover.clone());
+        assert_eq!(if fold { instrument.fold_mirror_images() } else { 0 }, usize::from(fold), "one set of shapes to fold");
+        for _ in 0..6000 { instrument.step(&mut []); }
+        let body = &instrument.bodies[c];
+        assert_eq!(body.shape_damping.as_ref().unwrap().folded.is_some(), fold);
+        (body.w.clone(), body.shape_damping_dissipated_j(), body.discrete_energy(1.0 / rate))
+    };
+    let ((plain, lost, left), (folded, lost_folded, left_folded)) = (run(false), run(true));
+    let largest = plain.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    let apart = plain.iter().zip(&folded).fold(0.0_f64, |m, (a, b)| m.max((a - b).abs()));
+    assert!(largest > 1e-8 && apart < 1e-9 * largest, "{apart:e} m apart at {largest:e} m");
+    assert!(lost > 0.2 * start && (lost - lost_folded).abs() < 1e-10 * lost, "{lost:e} J and {lost_folded:e} J of {start:e} J");
+    for (lost, left) in [(lost, left), (lost_folded, left_folded)] {
+        assert!(lost + left <= start * (1.0 + 1e-9), "{lost:e} J lost and {left:e} J left of {start:e} J");
+    }
+}
+
+/// Through the kit: the crash on its felt with the loss of all its grid's waves keeps its clock, says so, and loses more.
+#[test]
+fn a_struck_cymbal_loses_more_when_every_wave_of_its_grid_pays_for_its_sound() {
+    let c = kit::CymbalSpec { grid: 0.02, ..kit::card_crash() };
+    let lost = |every: bool| {
+        let mut p = kit::cymbal_with_interface(&c, &[(0.0005, 2.0, 0.95, 0.008)], &kit::DECLARED_CYMBAL_INTERFACE).unwrap();
+        assert!(kit::extend_shell_radiation(&mut p, &c).is_err(), "the resolved waves come first");
+        kit::attach_shell_radiation(&mut p, &c).unwrap();
+        if every {
+            assert!(kit::extend_shell_radiation(&mut p, &c).unwrap().contains("more rest modes"));
+        }
+        let out = kit::render(&mut p, 0.02, |_| {});
+        assert!(out[0].iter().all(|v| v.is_finite()));
+        p.instrument.bodies.iter().find(|b| b.name == c.name).unwrap().shape_damping_dissipated_j()
+    };
+    let (some, all) = (lost(false), lost(true));
+    assert!(all > some && some > 0.0, "{some:e} J with the resolved waves' loss, {all:e} J with every wave's");
 }

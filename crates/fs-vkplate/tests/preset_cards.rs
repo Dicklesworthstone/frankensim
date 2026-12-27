@@ -144,6 +144,8 @@ fn kit_preset_card_reproduces_every_drum_and_cymbal_spec_bit_for_bit() {
     assert_bits(ct14.reso.tension, 478.0 * 175.0 / 330.0, "card_tom14.reso.tension");
 
     assert_bits(kit::splash().bow_thickness, 0.68e-3, "splash.bow_t");
+    assert_bits(kit::card_splash().bow_thickness, 4.06e-4, "card_splash.bow_t");
+    assert_bits(kit::card_splash().bell_thickness, 8.96e-4, "card_splash.bell_t");
     assert_bits(kit::crash().bow_thickness, 0.95e-3, "crash.bow_t");
     assert_bits(kit::card_crash().bow_thickness, 0.892e-3, "card_crash.bow_t");
     assert_bits(kit::ride().bow_thickness, 1.65e-3, "ride.bow_t");

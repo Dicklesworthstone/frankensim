@@ -122,6 +122,43 @@ fn lagrange(nodes: &[f64], x: f64) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// `L^-1 K L^-T` of a symmetric `K`, made exactly symmetric at the end. Whole
+/// rows are eliminated along memory, once for each side with a transposition
+/// between. Every entry meets the same subtractions in the same order as it
+/// would alone, so the way through memory does not show in the bits.
+fn reduced(mut c: Vec<f64>, lower: &[f64], n: usize) -> Vec<f64> {
+    for side in 0..2 {
+        if side == 1 {
+            for i in 0..n {
+                for j in 0..i {
+                    c.swap(i * n + j, j * n + i);
+                }
+            }
+        }
+        for row in 0..n {
+            let (above, rest) = c.split_at_mut(row * n);
+            let line = &mut rest[..n];
+            for (l, done) in lower[row * n..row * n + row].iter().zip(above.chunks_exact(n)) {
+                for (v, a) in line.iter_mut().zip(done) {
+                    *v -= l * a;
+                }
+            }
+            let pivot = lower[row * n + row];
+            for v in line {
+                *v /= pivot;
+            }
+        }
+    }
+    for i in 0..n {
+        for j in 0..i {
+            let v = 0.5 * (c[i * n + j] + c[j * n + i]);
+            c[i * n + j] = v;
+            c[j * n + i] = v;
+        }
+    }
+    c
+}
+
 impl RevolvedWall {
     /// # Errors
     /// Refuses fewer than two stations, a first station off the near plane,
@@ -391,32 +428,7 @@ impl RevolvedWall {
         if chol_factor_dense_f64(&mass, n, floor, &mut lower) != Ok(n) {
             return Err(format!("revolved wall: order {m}'s mass matrix does not factor"));
         }
-        let mut c = stiff;
-        for col in 0..n {
-            for row in 0..n {
-                let mut v = c[row * n + col];
-                for k in 0..row {
-                    v -= lower[row * n + k] * c[k * n + col];
-                }
-                c[row * n + col] = v / lower[row * n + row];
-            }
-        }
-        for row in 0..n {
-            for col in 0..n {
-                let mut v = c[row * n + col];
-                for k in 0..col {
-                    v -= lower[col * n + k] * c[row * n + k];
-                }
-                c[row * n + col] = v / lower[col * n + col];
-            }
-        }
-        for i in 0..n {
-            for j in 0..i {
-                let v = 0.5 * (c[i * n + j] + c[j * n + i]);
-                c[i * n + j] = v;
-                c[j * n + i] = v;
-            }
-        }
+        let c = reduced(stiff, &lower, n);
         let (values, vectors) = householder_eigh(&c, n);
         let theta = if m == 0 { 2.0 * PI } else { PI };
         let mut found = vec![];
@@ -658,6 +670,49 @@ mod tests {
         }
         // Every wave but the plane ones moves exactly one shape.
         assert_eq!(met, modes.iter().filter(|md| md.end_mean.abs() < 1e-3).count());
+    }
+
+    /// The rows' way through memory against each entry solved alone, on the
+    /// matrices of a bottle: the same bits. A wrong order of the subtractions
+    /// must show.
+    #[test]
+    fn the_reduced_matrix_does_not_depend_on_the_way_through_memory() {
+        let wall = RevolvedWall::new(vec![(0.0, 0.05), (0.06, 0.05), (0.10, 0.01), (0.15, 0.01)]).unwrap();
+        let top = 6000.0;
+        let (radial, segments, axial) = wall.mesh(2.0 * PI * top / C, top).unwrap();
+        for m in 0..3 {
+            let (_, n, stiff, mass) = wall.matrices(m, (&radial, &segments, axial));
+            let mut lower = vec![0.0; n * n];
+            assert_eq!(chol_factor_dense_f64(&mass, n, f64::MIN_POSITIVE, &mut lower), Ok(n));
+            let alone = |backwards: bool| -> Vec<f64> {
+                let mut c = stiff.clone();
+                let steps = |to: usize| -> Vec<usize> { if backwards { (0..to).rev().collect() } else { (0..to).collect() } };
+                for col in 0..n {
+                    for row in 0..n {
+                        let mut v = c[row * n + col];
+                        for k in steps(row) {
+                            v -= lower[row * n + k] * c[k * n + col];
+                        }
+                        c[row * n + col] = v / lower[row * n + row];
+                    }
+                }
+                for row in 0..n {
+                    for col in 0..n {
+                        let mut v = c[row * n + col];
+                        for k in steps(col) {
+                            v -= lower[col * n + k] * c[row * n + k];
+                        }
+                        c[row * n + col] = v / lower[col * n + col];
+                    }
+                }
+                let half = |i: usize, j: usize| 0.5 * (c[i * n + j] + c[j * n + i]);
+                (0..n * n).map(|at| if at % (n + 1) == 0 { c[at] } else { half(at / n, at % n) }).collect()
+            };
+            let bits = |c: Vec<f64>| -> Vec<u64> { c.into_iter().map(f64::to_bits).collect() };
+            let rows = bits(reduced(stiff.clone(), &lower, n));
+            assert_eq!(rows, bits(alone(false)), "order {m}, {n} unknowns");
+            assert_ne!(rows, bits(alone(true)), "order {m}: the comparison cannot see an order of subtraction");
+        }
     }
 
     /// Oracle: the straight wall's waves are Bessel functions times cosines.

@@ -15,6 +15,7 @@ use crate::materials::{KitMaterials, ThinSolid, temperature_frequency_point, tem
 use crate::shaft::{SHOULDER_STATION_M, ShaftStrike};
 use crate::carried_frame::StiffFrame;
 use crate::cylinder::{Cylinder, CylinderAirMode};
+use crate::end_shadow::{FreeCylinder, stand_free};
 use crate::live::{ImpactInterface, Live, SurfaceImpact};
 use crate::pillow::{Backing, Pillow, PillowCard};
 use crate::{Body, Floor, Law};
@@ -129,12 +130,17 @@ pub fn drum(
         Some(solid) => cards.all_thin_parts_of(solid)?,
         None => cards,
     };
+    let cards = if spec.head_losses == [None, None] { cards } else { cards.heads_lose(spec.head_losses)? };
     let mut piece = if kick {
         kit::kick_with_materials(spec, hits, gas, &cards)
     } else {
         kit::drum_with_materials(spec, hits, gas, &cards)
     }?;
     if spec.thin_parts.is_none() { piece.notes.push(FILM_LOSS_SOURCE_NOTE.into()); }
+    // A solid of its own brings its own loss, and no coat.
+    for (head, tangent) in ["struck", "other"].into_iter().zip(spec.head_losses) {
+        if let (Some(t), None) = (tangent, spec.thin_parts) { piece.notes.push(format!("the {head} head loses as a sheet of the loss tangent {t} at every frequency, not as its bare film")); }
+    }
     Ok(piece)
 }
 
@@ -306,7 +312,8 @@ pub const STICK_PATCH_M: f64 = 0.004;
 #[derive(Clone, Debug, Default)]
 pub struct Setup {
     /// Where the pressure is wanted, in the piece's own frame (origin at the centre of the struck surface,
-    /// z out of it). None keeps the receiver the piece brings.
+    /// z out of it). None keeps the receiver the piece brings. A drum someone plays ([`playable`]) sends its sound
+    /// round its shell to one place, so more than one is refused there unless `drums_in_wall` is set.
     pub receivers: Vec<[f64; 3]>,
     pub floor: Option<Floor>,
     /// Another loss compliance of a drum's hoops than [`HOOP_LOSS_COMPLIANCE`] [m^2/N]; 0 for none.
@@ -315,6 +322,9 @@ pub struct Setup {
     pub strand_load_per_m: Option<f64>,
     /// How hard the strainer pulls each strand of a drum's wires [N].
     pub strand_tension_n: Option<f64>,
+    /// Each strand's pull as a multiple of the mean, from one side of the drum to the other
+    /// ([`crate::kit::DrumSpec::strand_pulls`]). None pulls all alike.
+    pub strand_pulls: Option<[f64; crate::kit::STRANDS]>,
     /// Strands whose pull stays the same however far they bow, for a comparison.
     pub strands_slack: bool,
     /// A drum whose heads load on the gas as if a wide wall surrounded each, for a comparison.
@@ -335,14 +345,29 @@ pub struct Setup {
     pub striker: Option<[f64; 5]>,
     /// A plate without the loss of the sound its own shapes send out.
     pub plates_silent: bool,
+    /// A plate that loses the sound of all the waves its grid holds, not only of those it resolves
+    /// ([`crate::Body::extend_shell_radiation`]).
+    pub plates_lose_every_wave: bool,
+    /// A plate whose short waves run at the sheet's speed on the grid it has ([`crate::wave_speed`]), not at the slower
+    /// one of a plain lattice.
+    pub waves_matched: bool,
     /// The slowest clock the solver may choose [Hz]: a half, a third or a quarter of the output's. None is the output's own.
     pub slowest_clock_hz: Option<f64>,
+    /// The clock a single plate is stepped at [Hz] whatever its fastest shapes ask: the few that are too fast are slowed
+    /// ([`crate::slowed_shapes`]). It stands before `slowest_clock_hz`.
+    pub held_clock_hz: Option<f64>,
     /// Another end for a drum's standing air waves than [`AIR_MODES_ACROSS`].
     pub air_modes_across: Option<f64>,
     /// Another loss than [`RIM_CLOSING_LOSS_S_M`] of two plates' rims closing on each other, `F = K d^alpha (1 + mu d')` [s/m].
     pub rim_loss_s_m: Option<f64>,
     /// Another dry friction between two plates' rims than the card's.
     pub rim_friction: Option<f64>,
+    /// Places at equal steps round two plates' rims at which the edges themselves meet
+    /// ([`crate::Instrument::attach_line_contacts`]). None lets them meet only at the grid's nodes.
+    pub rim_places: Option<usize>,
+    /// Two plates on one rod held by felt that loses energy by an angle ([`crate::lossy_mount`]): the stiffness under the
+    /// lower plate and that of the two felts about the upper one [N/m], and the loss tangent.
+    pub felts: Option<[f64; 3]>,
     /// The waves a coarse grid cannot carry on a single plate: from the plate's own grid coarsened this much, up to
     /// this frequency [Hz] ([`crate::short_waves`]).
     pub short_waves: Option<(f64, f64)>,
@@ -352,8 +377,119 @@ pub struct Setup {
     /// Another porous layer against a bass drum's heads than this file's [`PILLOW`]: the radius of the patch it covers on
     /// each and its thickness [m]. A radius of 0 leaves the drum empty, without the dashpot its card has in place of a pillow.
     pub pillow_m: Option<[f64; 2]>,
+    /// The height up to which a drum lying on its side holds the pillow's porous stuff, in the heads' frame [m]. Its
+    /// flat top faces the enclosed air and takes sound out of it ([`crate::absorbing_face`]). None leaves the air's
+    /// waves to the shell's and the heads' skin friction.
+    pub filled_to_m: Option<f64>,
+    /// The loss tangents of the struck head and the other one as whole sheets, coat and all
+    /// ([`crate::materials::KitMaterials::heads_lose`]). None keeps the bare film's.
+    pub head_losses: [Option<f64>; 2],
+    /// The share of a diffuse field's energy that a drum's round wall keeps at one reflection, in the six octaves from
+    /// 125 Hz to 4 kHz ([`crate::absorbing_face::MeasuredWall`]). None leaves it the skins of a smooth rigid wall.
+    pub wall_shares: Option<[f64; 6]>,
     /// Solve touching rims by sweeps, to this accuracy ([`crate::Instrument::contact_sweeps`]).
     pub sweeps: Option<crate::ContactSweeps>,
+    /// Another relative accuracy than ten digits for contacts that are solved jointly
+    /// ([`crate::ContactSolveControls::at_accuracy`]).
+    pub contact_accuracy: Option<f64>,
+}
+
+impl Setup {
+    /// One setting in the words of a description: its name and its value, several numbers parted by commas. These are
+    /// the rows `set PIECE NAME VALUE` of a strike score and the rows a playable engine is given, so that both routes
+    /// understand a described kit alike. `Ok(false)` is a name no setup has.
+    pub fn read(&mut self, name: &str, value: &str) -> Result<bool, String> {
+        let list = |text: &str| -> Result<Vec<f64>, String> {
+            text.split(',')
+                .map(|c| c.trim().parse::<f64>().ok().filter(|v| v.is_finite()).ok_or_else(|| format!("{name}: {c:?} is not a number")))
+                .collect()
+        };
+        let sizes = || -> Result<Vec<f64>, String> {
+            let values = list(value)?;
+            if values.iter().any(|v| *v < 0.0) { return Err(format!("the numbers of {name} are not negative: {value:?}")); }
+            Ok(values)
+        };
+        let one = || -> Result<f64, String> {
+            match list(value)?.as_slice() {
+                &[v] => Ok(v),
+                _ => Err(format!("{name} is one number, not {value:?}")),
+            }
+        };
+        let either = |yes: &str, no: &str| -> Result<bool, String> {
+            if value == yes { return Ok(true); }
+            if value == no { return Ok(false); }
+            Err(format!("{name} is {yes} or {no}, not {value:?}"))
+        };
+        match name {
+            "strand-load" => self.strand_load_per_m = Some(one()?),
+            "strand-tension" => {
+                let (pull, slack) = value.split_once(',').map_or((value, false), |(pull, how)| (pull, how.trim() == "constant"));
+                if value.contains(',') && !slack { return Err(format!("a strand's pull may be followed by \"constant\", not {value:?}")); }
+                self.strand_tension_n = Some(list(pull)?[0]);
+                self.strands_slack = slack;
+            }
+            "strand-pulls" => {
+                self.strand_pulls = Some(sizes()?.try_into()
+                    .map_err(|_| format!("strand-pulls are {} numbers, one for every strand, not {value:?}", crate::kit::STRANDS))?);
+            }
+            "stands" => self.drums_in_wall = either("in-wall", "free")?,
+            "heads" => self.head_tensions = Some(sizes()?.try_into().map_err(|_| format!("heads are two tensions, not {value:?}"))?),
+            "lugs" => {
+                let heads: Vec<Vec<f64>> = value.split(';').map(&list).collect::<Result<_, _>>()?;
+                self.head_pulls = heads.try_into().map_err(|_| format!("lugs are two lists of pulls, not {value:?}"))?;
+            }
+            "stretch" => self.heads_stretch_locally = either("local", "mean")?,
+            "frame" => {
+                let [mass_kg, gyration_m, support_hz, support_damping]: [f64; 4] = sizes()?.try_into()
+                    .map_err(|_| "a frame is a mass, a radius of gyration, a frequency and a damping".to_string())?;
+                self.frame = Some(StiffFrame { mass_kg, gyration_m, support_hz, support_damping });
+            }
+            "solid" => self.solid = Some(ThinSolid::from_numbers(&list(value)?)?),
+            "striker" => self.striker = Some(sizes()?.try_into().map_err(|_| format!("a striker is five numbers, not {value:?}"))?),
+            "air-loss" if value == "off" => self.plates_silent = true,
+            "air-loss" if value == "all" => self.plates_lose_every_wave = true,
+            "wave-speed" if value == "sheet" => self.waves_matched = true,
+            "clock" => self.slowest_clock_hz = Some(one()?),
+            "clock-held" => self.held_clock_hz = Some(one()?),
+            "air-reach" => self.air_modes_across = Some(one()?),
+            "rim-relief" => self.rim_relief_m = list(value)?,
+            "filled-to" => self.filled_to_m = Some(one()?),
+            "head-loss" => self.head_losses = match sizes()?.as_slice() {
+                &[struck] => [Some(struck), None],
+                &[struck, other] => [Some(struck), Some(other)],
+                _ => return Err(format!("head-loss is the struck head's loss tangent, and the other's after a comma, not {value:?}")),
+            },
+            "wall-absorbs" => {
+                self.wall_shares = Some(sizes()?.try_into().map_err(|_| format!("a wall absorbs six shares, from 125 Hz to 4 kHz, not {value:?}"))?);
+            }
+            "pillow" => {
+                self.pillow_m = Some(sizes()?.try_into().map_err(|_| format!("a pillow is the radius of its patch and its thickness, not {value:?}"))?);
+            }
+            "rim-loss" => self.rim_loss_s_m = Some(one()?),
+            "rim-friction" => self.rim_friction = Some(one()?),
+            "felts" => {
+                self.felts = Some(sizes()?.try_into().map_err(|_| format!("felts are two stiffnesses and a loss tangent, not {value:?}"))?);
+            }
+            "rim-places" => {
+                self.rim_places = Some(value.parse().ok().filter(|n| *n > 0).ok_or_else(|| format!("rim-places is a count, not {value:?}"))?);
+            }
+            "short-waves" => match sizes()?.as_slice() {
+                &[scale, hz] if scale > 0.0 && hz > 0.0 => self.short_waves = Some((scale, hz)),
+                _ => return Err(format!("short waves are the scale of the grid they come from and the highest frequency, not {value:?}")),
+            },
+            "contact-accuracy" => match one()? {
+                relative if (1e-10..=1e-3).contains(&relative) => self.contact_accuracy = Some(relative),
+                other => return Err(format!("contact-accuracy lies between 1e-10 and 1e-3, not {other:e}")),
+            },
+            "sweeps" => {
+                let (most, tolerance) = value.split_once(',').and_then(|(a, b)| Some((a.trim().parse().ok()?, b.trim().parse().ok()?)))
+                    .ok_or_else(|| format!("sweeps are a count and a tolerance, not {value:?}"))?;
+                self.sweeps = Some(crate::ContactSweeps { most, tolerance });
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
 }
 
 /// A piece of the kit ready for [`crate::live::Live::from_assembly`].
@@ -372,9 +508,18 @@ pub struct Assembly {
 
 /// A piece on its cards for someone to play: under its own name, asleep while nothing moves.
 pub fn playable(name: &str, scale: f64, setup: &Setup) -> Result<Live, String> {
-    let Assembly { piece, impact, pull, patch_m, short, .. } = assemble(name, scale, setup)?;
+    let Assembly { mut piece, impact, pull, patch_m, short, air } = assemble(name, scale, setup)?;
+    // A drum has no wall round either head: its sound passes round the shell to whoever plays it.
+    let round = match &air {
+        Some((shell, _)) if !setup.drums_in_wall => {
+            let body = FreeCylinder { top: [0.0; 3], radius: shell.radius, depth: shell.depth };
+            Some(stand_free(&mut piece.instrument, body).map_err(|e| format!("{name}: {e}"))?)
+        }
+        _ => None,
+    };
     let mut live = Live::from_assembly(piece.instrument, impact, pull, piece.settle)
         .map_err(|e| format!("{name} at scale {scale}: {e}"))?;
+    live.round = round;
     if let Some(patch) = patch_m { live = live.giving_under_patch(patch)?; }
     if let Some(short) = short { live = live.with_short_waves(short)?; }
     live.name = name.into();
@@ -396,16 +541,29 @@ pub fn assemble(name: &str, scale: f64, setup: &Setup) -> Result<Assembly, Strin
     // The builder's one stroke only creates the stick's contact; it is taken out again below.
     let one = [(0.0, 1.0)];
     let hoop = setup.hoop_loss.unwrap_or(HOOP_LOSS_COMPLIANCE);
+    if ["hihat", "splash", "crash", "ride"].contains(&name) {
+        // What only a drum has would do nothing here, without a word.
+        let drums = [("filled-to", setup.filled_to_m.is_some()), ("wall-absorbs", setup.wall_shares.is_some()),
+            ("head-loss", setup.head_losses != [None, None]), ("strand-pulls", setup.strand_pulls.is_some())];
+        if let Some((row, _)) = drums.iter().find(|(_, set)| *set) { return Err(format!("{name}: {row} is a drum's, and this is none")); }
+    }
+    if setup.plates_lose_every_wave && (setup.plates_silent || !["hihat", "splash", "crash", "ride"].contains(&name)) {
+        return Err(format!("{name}: air-loss all is for a cymbal, and not beside air-loss off"));
+    }
+    if setup.rim_places.is_some() && name != "hihat" { return Err(format!("{name}: rim-places are where two rims meet, and it has no second one")); }
+    if setup.felts.is_some() && name != "hihat" { return Err(format!("{name}: felts are those of two plates on one rod, and it has no such pair")); }
     type Built = (Piece, f64, f64, Option<(Cylinder, Vec<CylinderAirMode>)>);
     let drum_of = |mut spec: DrumSpec, kick: bool, table: &str| -> Result<Built, String> {
         spec.grid *= scale;
         spec.strand_load_per_m = setup.strand_load_per_m;
         spec.strand_tension_n = setup.strand_tension_n;
+        spec.strand_pulls = setup.strand_pulls;
         spec.strands_stretch = !setup.strands_slack;
         spec.head_tensions = setup.head_tensions;
         spec.free_standing = !setup.drums_in_wall;
         spec.local_stretch = setup.heads_stretch_locally;
         spec.thin_parts = setup.solid;
+        spec.head_losses = setup.head_losses;
         let air_modes_hz = setup.air_modes_across.unwrap_or(AIR_MODES_ACROSS) * 343.0 / (2.0 * std::f64::consts::PI * spec.radius);
         spec.head_dipole = Some(kit::head_dipole_from_table(table, Some(air_modes_hz))?);
         spec.pillow = match (kick, setup.pillow_m) {
@@ -426,6 +584,32 @@ pub fn assemble(name: &str, scale: f64, setup: &Setup) -> Result<Assembly, Strin
         piece.notes.push(air);
         let shape = Cylinder { radius: spec.radius, depth: spec.depth };
         let waves = shape.modes(piece.instrument.gas().sound_speed, air_modes_hz)?;
+        if let Some(level) = setup.filled_to_m {
+            let layer = crate::absorbing_face::Layer { card: PILLOW.card.card(), thickness_m: shape.mean_depth_below(level)? };
+            let full = shape.share_below(level)?;
+            if full > 0.25 {
+                return Err(format!("{}: filled to {level} m it would be {:.0} % full, and past a quarter the waves' loss comes out several times too low (absorbing_face.rs)", spec.name, 100.0 * full));
+            }
+            let (from, to) = layer.measured_hz();
+            let past = waves.iter().filter(|md| !(from..=to).contains(&(md.omega / (2.0 * std::f64::consts::PI)))).count();
+            let faces = waves.iter().map(|md| shape.flat_face_sq(md, level)).collect::<Result<Vec<f64>, String>>()?;
+            let air = piece.instrument.air_modes.len() - 1;
+            let rates = piece.instrument.attach_absorbing_face(air, &layer, &faces)?;
+            let (least, most) = rates.iter().fold((f64::INFINITY, 0.0f64), |(l, m), &r| (l.min(r), m.max(r)));
+            piece.notes.push(format!("{}: filled with {} up to {level} m, {:.0} mm deep in the mean; its top takes sound from the {} waves of the air, which fall by {least:.0} to {most:.0} 1/s for it ({past} of them outside the {from} to {to} Hz the layer was measured at; first order, each wave at its own frequency)",
+                spec.name, layer.card.name, 1e3 * layer.thickness_m, rates.len()));
+        }
+        if let Some(shares) = setup.wall_shares {
+            let wall = crate::absorbing_face::MeasuredWall::new(shares.iter().enumerate().map(|(i, a)| (125.0 * f64::from(1u32 << i), *a)).collect())?;
+            // Stuffing covers the wall below its top.
+            let bare = setup.filled_to_m.unwrap_or(-spec.radius);
+            let faces = waves.iter().map(|md| shape.round_wall_sq(md, bare)).collect::<Result<Vec<f64>, String>>()?;
+            let air = piece.instrument.air_modes.len() - 1;
+            let rates = piece.instrument.attach_absorbing_face(air, &wall, &faces)?;
+            let (least, most) = rates.iter().fold((f64::INFINITY, 0.0f64), |(l, m), &r| (l.min(r), m.max(r)));
+            piece.notes.push(format!("{}: its round wall keeps {shares:?} of a diffuse field at one reflection from 125 Hz to 4 kHz, its skins included; the {} waves of the air fall by {least:.0} to {most:.0} 1/s for it",
+                spec.name, rates.len()));
+        }
         for (head, pulls) in ["batter", "resonant"].into_iter().zip(&setup.head_pulls) {
             let head = format!("{} {head}", spec.name);
             let body = piece.instrument.bodies.iter_mut().find(|b| b.name == head).ok_or_else(|| format!("no body named {head:?}"))?;
@@ -438,9 +622,18 @@ pub fn assemble(name: &str, scale: f64, setup: &Setup) -> Result<Assembly, Strin
     if setup.short_waves.is_some() && !["splash", "crash", "ride"].contains(&name) {
         return Err(format!("{name}: short waves are kept beside the grid of a single plate only"));
     }
-    let cast = |spec: CymbalSpec| match &setup.solid {
-        Some(solid) => CymbalSpec { elastic: solid.elastic(), t60: spec.t60.map(|(hz, _)| (hz, solid.t60_s(hz))), ..spec },
-        None => spec,
+    if setup.held_clock_hz.is_some() && !["splash", "crash", "ride"].contains(&name) {
+        return Err(format!("{name}: a clock is held for a single plate only"));
+    }
+    if setup.waves_matched && !["splash", "crash", "ride", "hihat"].contains(&name) {
+        return Err(format!("{name}: wave-speed sheet is for a cymbal"));
+    }
+    let cast = |spec: CymbalSpec| {
+        let spec = CymbalSpec { waves_matched: setup.waves_matched, ..spec };
+        match &setup.solid {
+            Some(solid) => CymbalSpec { elastic: solid.elastic(), t60: spec.t60.map(|(hz, _)| (hz, solid.t60_s(hz))), ..spec },
+            None => spec,
+        }
     };
     let mut plate = |spec: CymbalSpec, tip: f64| -> Result<Built, String> {
         let mut spec = cast(spec);
@@ -448,7 +641,11 @@ pub fn assemble(name: &str, scale: f64, setup: &Setup) -> Result<Assembly, Strin
         spec.grid *= scale;
         let radius = spec.radius;
         let mut piece = cymbal(&spec, &[(0.0, 1.0, 0.6, tip)], false)?;
-        if let Some(hz) = setup.slowest_clock_hz { kit::slow_clock(&mut piece, hz)?; }
+        match (setup.held_clock_hz, setup.slowest_clock_hz) {
+            (Some(hz), _) => kit::hold_clock(&mut piece, hz)?,
+            (None, Some(hz)) => kit::slow_clock(&mut piece, hz)?,
+            (None, None) => {}
+        }
         if let Some((fine, to_hz)) = setup.short_waves {
             if setup.plates_silent { return Err(format!("{name}: its short waves come with the sound they lose, so they cannot be kept on a plate that loses none")); }
             if !(fine < scale) { return Err(format!("{name}: short waves come from a finer grid than the plate's own, not from scale {fine} beside {scale}")); }
@@ -461,6 +658,7 @@ pub fn assemble(name: &str, scale: f64, setup: &Setup) -> Result<Assembly, Strin
             }
         }
         if !setup.plates_silent { summary(kit::attach_shell_radiation(&mut piece, &spec)?, &mut piece.notes); }
+        if setup.plates_lose_every_wave { let line = kit::extend_shell_radiation(&mut piece, &spec)?; piece.notes.push(line); }
         Ok((piece, radius, 0.0, None))
     };
     let (mut piece, radius_m, mut footprint_m, air) = match name {
@@ -483,6 +681,8 @@ pub fn assemble(name: &str, scale: f64, setup: &Setup) -> Result<Assembly, Strin
             let loss = *mu;
             let mut faces = *kit::DECLARED_CYMBAL_INTERFACE;
             if let Some(friction) = setup.rim_friction { faces.hat_rim_friction = friction; }
+            if let Some(places) = setup.rim_places { faces.hat_rim_places = places; }
+            faces.hat_felts = setup.felts.map(|[cup_n_m, clutch_n_m, loss_tangent]| kit::HatFelts { cup_n_m, clutch_n_m, loss_tangent });
             let mut piece = kit::hihat_with_interface_and_specs(0.002, 0.0, &one, rims, &faces, (own(&top), own(&bottom)))?;
             piece.notes.push(format!("in this piece, unlike the shared interface's note, the rims also lose energy as they close, mu {loss} s/m, beside their friction {}", faces.hat_rim_friction));
             if !setup.rim_relief_m.is_empty() {
@@ -494,19 +694,29 @@ pub fn assemble(name: &str, scale: f64, setup: &Setup) -> Result<Assembly, Strin
             if !setup.plates_silent {
                 for shell in [&top, &bottom] { summary(kit::attach_shell_radiation(&mut piece, shell)?, &mut piece.notes); }
             }
+            if setup.plates_lose_every_wave {
+                for shell in [&top, &bottom] { let line = kit::extend_shell_radiation(&mut piece, shell)?; piece.notes.push(line); }
+            }
             (piece, radius, 0.0, None)
         }
-        "splash" => plate(kit::splash(), 0.005)?,
+        "splash" => plate(kit::card_splash(), 0.005)?,
         "crash" => plate(crash(false), 0.008)?,
         "ride" => plate(ride(false), 0.004)?,
         other => return Err(format!("unknown kit piece {other}")),
     };
+    if setup.solid.is_some() && setup.head_losses != [None, None] {
+        piece.notes.push("the heads are of another solid, whose own loss stands in place of head-loss".into());
+    }
+    if setup.waves_matched {
+        piece.notes.push("its short waves run at the sheet's speed on this grid, their error of the fourth order in the pitch (wave_speed)".into());
+    }
     if let Some(s) = &setup.solid {
         piece.notes.push(format!("its thin parts are of another solid: E {:.3e} Pa, nu {}, {} kg/m^3, loss tangent {}", s.young_pa, s.poisson, s.density_kg_m3, s.loss_tangent));
     }
     let patch_m = (air.is_some() && footprint_m == 0.0 && setup.striker.is_none()).then_some(STICK_PATCH_M);
     let ins = &mut piece.instrument;
     ins.contact_sweeps = setup.sweeps;
+    if let Some(relative) = setup.contact_accuracy { ins.contact_solver_controls = ins.contact_solver_controls.at_accuracy(relative); }
     ins.strikes.clear();
     if !setup.receivers.is_empty() {
         let own = ins.mics.first().ok_or("the piece brings no receiver")?.clone();

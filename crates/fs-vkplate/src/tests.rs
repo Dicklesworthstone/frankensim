@@ -1158,9 +1158,11 @@ fn stencil_runs_sum_every_row_exactly_as_its_csr_row() {
     // the grid interior is computed as stencils; every row must come out bit for bit as the CSR row
     // (same products, same ascending-column order), signed zeros included
     let mut covered = 0;
+    let springs = Body::oscillators("springs", &(0..40).map(|i| 1e6 * (1.0 + 0.37 * i as f64)).collect::<Vec<_>>(), &[0.0; 40]);
+    assert_eq!(springs.stiff.runs.iter().map(|r| (r.r0, r.len)).collect::<Vec<_>>(), [(0, 40)], "a spring for each node is one run");
     for (name, scale) in [("kick", 2.5), ("snare", 7.0), ("hihat-closed", 5.0), ("crash", 4.0), ("ride", 3.0)] {
         let p = live::Live::new(name, scale).unwrap();
-        for b in &p.ins.bodies {
+        for b in p.ins.bodies.iter().chain([&springs]) {
             for m in [&b.lap, &b.stiff] {
                 covered += m.runs.iter().map(|r| r.len).sum::<usize>();
                 let val = |i: usize, salt: usize| match (i * 7919 + salt) % 13 {

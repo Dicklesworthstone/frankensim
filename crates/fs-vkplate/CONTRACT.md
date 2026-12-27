@@ -43,6 +43,46 @@ remains a separate surface law.
   The G3 diaphragm-stop test checks equal and opposite impulses and loss of
   contact after increasing clearance. The method makes no interpolation
   claim for offset grids or finite sliding.
+- `Instrument::attach_line_contacts(lower, upper, line, patch, ...)` lets two
+  sheets meet along a line: a cover on its seat, two lids pressed rim to rim,
+  a flange on a pipe's end. The line's places need no node of either grid.
+  Height and force go through the plane that fits the nodes around a place
+  best, so a load keeps its force and both its moments. Faces that touch at
+  shared nodes meet along a line only where the lattice runs through it.
+  `add_face_relief` lays a measured unevenness on contacts that exist, and
+  `round_the_rim` reads one from heights taken round a circle. G2: a plate
+  pressed on a ring bends as a plate on a simple support in the limit of a
+  fine grid. The free rim of a sheet is too soft on a coarse one: 13 % too
+  much deflection with 11 cells to the radius, 7 % with 15, 1.6 % with 43.
+- `Instrument::attach_absorbing_face(air, face, face_sq)` lets a face take
+  energy from the standing waves of an enclosed gas (`absorbing_face`). The
+  face is a porous layer on a rigid back (`Layer`, from its measured card
+  `fs_material::porous::PorousCard`: the lining of a hood, a carpet, foam in
+  an ear muff) or a hard wall known by the share of a diffuse field it keeps
+  in a reverberation room (`MeasuredWall`: plaster in a stairwell, planks, a
+  tiled duct). The loss is the real part of the admittance at each wave's own
+  frequency. Where the gas already loses its viscous and thermal skins, their
+  diffuse share is taken out of the measured one. It is solved with the
+  pressure at the middle of the step, takes energy only and puts no limit on
+  the step. `absorbed_by_faces_j()` is its ledger. G2: the ring-down of a
+  closed tube with the layer at one end and of a duct with four hard walls,
+  each against its exact dispersion relation; the waves of a round room
+  against Sabine's rate.
+- `KitMaterials::heads_lose([struck, other])` gives a whole sheet, coat and
+  all, one loss tangent in bending in place of its bare film's curve.
+- `DrumSpec::strand_pulls` (`strand-pulls F1,...,F20` in a piece's settings):
+  strands stretched between two common plates each pull with their own share
+  of the mean, and press on the sheet in the same proportion. Strands on one
+  row of the grid still share one motion, under the sum of their pulls. G0:
+  every row's pull and load against the strands counted by hand; shares of
+  one change no bit. Shares whose mean is not one are refused.
+- `kit_cards::Setup::read(name, value)` is the one reader of a piece's
+  settings in words. The offline score (`set PIECE NAME VALUE`) and the
+  playable engine (`KitPiece.fromSettings`) both call it, so one file
+  describes both. `assemble` refuses a drum's setting on a cymbal and rim
+  places on a piece with one rim, where they would do nothing. A head of
+  another solid keeps that solid's loss, and a note says that `head-loss`
+  then has no effect.
 - `Instrument::attach_projected_face_contacts` accepts parallel sheets of
   different pitches or xy origins. The upper nodes sample the interface.
   Each selected node needs a lower trace supported by all corners with
@@ -125,6 +165,68 @@ remains a separate surface law.
   or too far apart for one compact pair. `paired_radiated_j` returns the
   energy sent to the far field. G2 compares the power of prescribed flows
   with the exact pair; G0 balances the energy of a vented loudspeaker.
+- `Body::extend_shell_radiation(gas, dipole_radius, loaded_hz)`, once and
+  after `attach_shell_radiation` with the same limit, gives every rest mode
+  past that limit the loss of its own sound too: a window pane or a panel
+  above its coincidence, a saw blade, a cymbal. On a square grid short
+  bending waves run too slowly, and most of them slower than sound, so at the
+  grid's frequencies they would keep their energy. Each mode therefore takes
+  the resistance of its shape at the frequency the sheet itself gives waves
+  of that length; where half a sound wave is shorter than one spacing, the
+  endless sheet's `2 rho c / (m sqrt(1 - fc / f))`. It takes energy only, is
+  part of `shape_damping_dissipated_j()`, and leaves the grid's frequencies
+  alone. The products over all modes are folded into a quarter of the grid.
+  `air-loss all` of a kit description asks for it on a cymbal. G2: an
+  aluminium panel above its coincidence against the endless one.
+- `Body::match_sheet_wave_speed(rigidity)` lets the short bending waves of a
+  sheet on a coarse square grid run at the sheet's own speed. It adds the
+  energy `D/2 h^2 / 6` times the squared changes of `w_xx` and `w_yy` between
+  neighbouring nodes, which is the leading error of the squared second
+  differences, so the speed's error falls with the fourth power of the pitch
+  instead of the second: at six nodes to a wavelength 1.5 % instead of 9 %. It
+  is never negative; rigid motion and uniform bending store what they stored;
+  an edge keeps its conditions. The grid's fastest motion turns up to 1.29
+  times as fast, which the clock must follow. It comes right after the sheet
+  is built and is refused once a law was made from its bending. A window
+  pane, a door panel, a saw blade, a cymbal (`wave-speed sheet` of a kit
+  description). G1: plane waves on window glass against Kirchhoff's sheet.
+- `Body::slow_shapes_past(limit_hz, ring_to_hz)` lets a body be stepped at a
+  clock that only a few of its shapes are too fast for: the boss on a machine
+  cover, a hub on a thin disc, the bell of a cymbal (`clock-held` of a kit
+  description). Each of those shapes is given inertia of its own until it
+  turns at the limit. The shapes are orthogonal through the mass, so all others
+  keep frequency, loss and form, rigid motion included, and the answer to a
+  steady force is unchanged. Shapes from above `ring_to_hz` are damped
+  critically and follow their force; those between the bounds ring at the
+  limit and fall as fast as before. More than one shape in sixteen is refused.
+  Inertia and resistance are taken implicitly; the energy they take is in
+  `head_radiated_j()`, though none of it is sound. G1: a steel cover with a
+  boss, every checked shape against the leapfrog's exact motion, and a push on
+  the boss against a clock eight times as fine.
+- `Instrument::lose_by_an_angle(links, LossAngle)` makes a mount lose the same
+  share of its work in every cycle whatever the frequency: felt under a
+  machine, a rubber bushing, cork under a floor, the felts of a hi-hat
+  (`felts` of a kit description). The law is a power of the frequency, held
+  as a ladder of springs in series with dashpots, two rungs to a decade;
+  nothing in it is fitted, and the call returns the ladder's largest distance
+  from the power law inside the stated band. The links keep their signed
+  terms as one form. G1: the ring-down of a machine on its mounts against the
+  law's own complex root.
+- `end_shadow::FreeCylinder::paths(place, speed, rate)` tells how a place
+  hears the two flat ends of a rigid cylinder that stands free, from what a
+  receiver would hear if each end lay in an infinite wall: for each end the
+  place to listen at (its mirror image in the plane of an end that faces
+  away) and an impulse response of 136 samples, 8 of them lead. The
+  responses come from `data/end-shadow-closed-cylinders.tsv`, the surface
+  equation of the closed cylinder solved for all sizes, 0.6 to 2.1 radii
+  deep and up to `k a` = 30; above that the wave from the rim goes on with
+  its phase and falls as one over the root of `k a`. Another depth and a
+  place within two radii of an end are refused. `Live::heard_round(body)`
+  puts it between a cold piece and its one listener, floor included;
+  `Vessel::outside()` is a vessel's own body, and a kit's playable drums use
+  their shells. G0: long waves pass every side at half the wall's pressure,
+  short ones keep to the side an end faces. G1: two covers that move alike
+  carry the added mass of a cylinder moving along its axis.
 - `Instrument::attach_opening_waves(air, mouth, grips)` lets the gas sway
   sideways through an opening as wide as its vessel. A wave of the enclosed
   gas that moves no net volume does not feel a vent, and without this block
@@ -284,6 +386,23 @@ remains a separate surface law.
 - `Live` carries one to `live::MAX_RECEIVERS` (48) pressure receivers of one
   solve. The first is rendered; `other_pressures` reads the others at the
   last frame. They never wake the solve or keep it awake.
+- `ContactSolveControls::at_accuracy(relative)` keeps the work limits of the
+  joint contact solve and moves its three tolerances together. The default is
+  ten digits. `contact-accuracy` of a kit description asks for another, from
+  1e-10 to 1e-3: a live engine then takes fewer Newton steps. Contacts that
+  open and close many times magnify small differences, so two accuracies agree
+  force by force in one step and drift apart in a long chatter.
+- Before its first joint step the contact solve lets the contacts settle one
+  after another, each against the others' forces as they stand, twice through,
+  to three digits. This moves only where Newton starts: which step it accepts,
+  and to how many digits, is decided as before. A stiff law with a power above
+  one takes off only a fixed share of the overlap per Newton step, so contacts
+  that begin at their free overlap need many joint steps, and settling each by
+  itself costs a few evaluations of its law. It is done where the response
+  gives single rows of the compliance (the direct condensed one); a response
+  known only by its products starts from the previous forces' pose, as it did.
+  The answer agrees with the former start's to the solve's tolerance, not bit
+  for bit.
 - `Instrument::contact_sweeps` (`ContactSweeps { most, tolerance }`, off
   unless set) solves contacts and their Coulomb friction one after another in
   sweeps, in place of the joint Newton solve. The pose always obeys the forces
@@ -301,7 +420,8 @@ remains a separate surface law.
   `mirror_fold` and `mirror_solve` (a grid that is its own mirror image in x
   and y, in quarters), `strain_grid` (the stretch of a bent sheet as passes
   over the grid), `uneven_flux` (a loss that varies over the sheet) and
-  `delayed_sums` (arrivals sorted by delay). Each has a test against the plain
+  `delayed_sums` (arrivals sorted by delay; neighbours that arrive together
+  with one weight each are one dot product). Each has a test against the plain
   form and refuses a grid, a matrix or a sheet without the symmetry it needs.
 - `examples/strike_score.rs` plays one structure of a
   `frankensim.strike-score.v1` file through one continuous solve and writes
@@ -330,7 +450,19 @@ remains a separate surface law.
   Newton step (`contact_condensed`). It is the same compliance operator, with
   nothing dropped, and the accepted forces pass the same audit at the full
   bodies. Forces agree with the iterated solve to its tolerance, not bit for
-  bit.
+  bit. The shapes are read in the basis in which their own coupling is the
+  identity (`Prepared::white`, made once per clock beside the factor), so a
+  contact costs products and no triangular solve, and a step solves the
+  smaller of two systems: one unknown for each contact that presses, or one
+  for each shape. Both give the same step to rounding. The oracles are a full
+  solve through the factor and the bodies' own inverse, contact by contact.
+  The force audit of a Newton step runs where it can decide something: when
+  the displacement residual is met, on the last step allowed, and when the
+  line search finds no better point.
+- Contacts that are all open at both ends of a step ask their bodies for
+  nothing: only their approaches are worked out, and `compliance_applications`
+  is zero for that step. The motion is the same bit for bit. A step with a
+  closed contact, or a reduced Newton budget, takes the checked solve.
 - Paired radiation is passive: both loads have a positive real part at every
   frequency, and `Instrument::stability` counts their stiffness.
 - Causal vent radiation, narrowband mutual radiation, and Mindlin shear histories allocate no heap memory during steady stepping after preparation and account nonnegative physical dissipation separately from backward-velocity numerical storage corrections (`-dt/4 * v_half^T C v_half`).
@@ -349,6 +481,10 @@ remains a separate surface law.
   `uneven_flux`, `delayed_sums`) are as repeatable as the plain ones but
   differ from them in the last bits, so renders are compared only between
   runs of the same binary.
+- A shape damping folded into a quarter of the grid projects each motion once
+  and keeps the result for the step after. The forces are the same bits; the
+  account of what was lost, and through it the stored nonlinear energy, moves
+  at rounding level.
 - Cross-ISA bit identity is not claimed; floating-point rounding order follows the native CPU implementation.
 
 ## Cancellation behavior
@@ -375,6 +511,15 @@ Unit and verification test modules under `crates/fs-vkplate/src/`:
 - `air_loss_tests.rs`, `film_tests.rs`, `flux_tests.rs`, `material_tests.rs`, `material_gas_tests.rs`, `membrane_compliance_tests.rs`, `shape_damping_tests.rs`: material-bound viscosity, film Maxwell loss, gas-state laws, and energy/dissipation accounting.
 - `contact_sweeps.rs`, `mirror_fold.rs`, `mirror_solve.rs`, `strain_grid.rs`, `uneven_flux.rs`, `delayed_sums.rs` (test modules inside each): a crate that slides to rest, a floor on elastic ground, a roof pushed into a saddle, a graded wall that passes the same heat through every layer, a line of buoys heard at its steering angle, and refusals of what lacks the symmetry.
 - `data/head-radiation-closed-cylinder-1.2.tsv` is made by `crates/fs-bem/examples/revolved_head_radiation.rs`; its header states the reciprocity and power balances and the change between two outlines.
+- `end_shadow_tests.rs`: a loudspeaker's housing heard from every side, the
+  added mass of a cylinder in potential flow, the sum against its plain
+  convolution. `data/end-shadow-closed-cylinders.tsv` is made by
+  `crates/fs-bem/examples/revolved_end_shadow.rs`; its rows state the change
+  between two outlines and the largest error between the table's own values.
+- `shell_radiation_tests.rs`, for the waves past the limit: a panel too coarse for its coincidence against the endless panel's loss, the folded sums against the plain ones with the energy account of a disc left to itself, and a cymbal on its felt.
+- `absorbing_face.rs`, `face_contact.rs` (test modules inside each): a closed tube with a porous layer at one end and a duct with four hard walls against their exact dispersion relations, the waves of a round room against Sabine's rate, and a plate pressed on a ring against one on a simple support.
+- `slowed_shapes.rs` (test module inside): a machine cover with a boss against the exact motion of the leapfrog's lone shape, against a finer clock and against its own losses before, the energy account, and the refusals.
+- `wave_speed.rs`, `lossy_mount.rs` (test modules inside each): plane waves on a pane of window glass at two pitches against Kirchhoff's sheet, the forms that must store nothing new, the radiation loss reading the lattice it is given, and a machine on felt against the complex root of its law.
 - `vessel.rs`, `revolved_air.rs`, `opening_waves.rs`, `edge_loss.rs`, `uneven_stretch.rs`, `held_stretch.rs`, `blunt_entry.rs`, `passing_wave.rs`, `swung_rod.rs`, `paired_radiation.rs`, `contact_condensed.rs`, `carried_frame.rs`, `unresolved_dimple.rs`, `short_waves.rs`, `suspended.rs` (test modules inside each): the gauge diaphragm, the open pipe, the vented loudspeaker, the exact pair of point sources, floats that move the same water against a dense inverse, and a landing solved directly against the iterated one.
 
 `fs-vkplate` does not yet implement the `fs-ports::component::Component` trait; it is consumed as a standalone solver rather than through `fs-system`.
@@ -386,15 +531,65 @@ Unit and verification test modules under `crates/fs-vkplate/src/`:
 - **Loss models:** Preset two-point `(f, T60)` damping parameters are phenomenological fits, not measured material viscosity; CuSn8 anelastic loss (`cusn8-eta`) borrows B20 cast-bell data; Mindlin shear holds normal preload and temperature fixed along one proportional tangent axis without wear or thermal state.
 - **Acoustics:** Lumped cavity / truncated rigid-cylinder cavity modes omit membrane cutout flow and vortex/jet noise; baffled Rayleigh and narrowband mutual radiation omit shell edge diffraction (the closed-cylinder head table includes it for one head of one depth, without the floor or the far head), broadband causal exterior scattering, and `Im(Z)` reactive loading beyond the explicit added-mass terms.
 - **Uneven stretch:** The pull runs through the given ones as the smoothest curve; no ripple of a flexible rim between its bolts, no friction that lets the sheet slip, no change of the pulls while the sheet moves. How uneven a given sheet is, is the description's to say.
-- **Radiation beyond the table:** Shapes there radiate one by one, as if in an infinite wall also when the vessel stands free, and exchange no power through the gas with other shapes. Shapes shorter than four nodes of the grid radiate nothing. The pressure at the listening points is still that of a head in a wall, also when the loss is that of a free-standing one.
+- **Radiation beyond the table:** Shapes there radiate one by one, as if in an infinite wall also when the vessel stands free, and exchange no power through the gas with other shapes. Shapes shorter than four nodes of the grid radiate nothing. The pressure at the listening points is still that of a head in a wall, unless `Live::heard_round` stands between them.
 - **Dents:** The dent is static and round, of one radius at every force; its own inertia, an edge nearer than two cells and a sheet without tension are left out.
 - **Short waves:** The fine modes are linear: stretching neither feeds them nor takes from them. Forces other than the contacts built with them still reach the coarse grid's own flat modes. The harder the blow, the further off they are: on a bronze plate of 0.1 m radius a stick at 0.3 m/s agrees with a fine grid within 3 dB in every octave from 125 Hz to 8 kHz, and at 4 m/s it comes out 5 dB low from 500 Hz to 1 kHz.
 - **Relief:** Relief is fixed clearance; the faces neither wear nor bed in.
 - **Yielding edges:** One loss compliance for the whole band and the whole rim, on the small transverse motion alone; no claim that a given hoop's loss is flat in frequency, uniform around the rim or independent of its tension.
 - **Held stretch:** The sheet's inertia in its own plane, a loss of the stretching itself, a rim that gives and a sheet that goes slack are left out. On a grid the energy is low by some 5 % at 10 to 20 cells to the radius and 2.4 % at 45. It costs one banded solve a step.
-- **Paired openings and vessels:** Both openings must be small against the wavelength and see each other through free gas: no scattering by the vessel between them, no flange, no floor. Above `k d` = 2 the loads fall below the exact resistance. A vessel's wall is rigid and its section circular, and its receivers use the baffled path, which overstates a free-standing closed vessel's lowest partials.
+- **Paired openings and vessels:** Both openings must be small against the wavelength and see each other through free gas: no scattering by the vessel between them, no flange, no floor. Above `k d` = 2 the loads fall below the exact resistance. A vessel's wall is rigid and its section circular, and without `Live::heard_round` its receivers use the baffled path, which overstates a free-standing closed vessel's lowest partials.
 - **Swaying openings:** No flange, floor or second opening near it, no flow through it, and no pressure of one shape on another through the outside gas. The load is that of a can 1.6 radii deep, fitted to 6 to 12 % of its impedance for the slowest shapes and up to 36 % for the last ones in the table. It does not reach a moving frame that carries the vessel.
 - **Passing waves and swung rods:** A passing wave is not scattered by the surface or by what carries it, and a near source's spreading over the surface is left out. A swung rod has no shear, no rotary inertia and no sound of its own, moves in one plane, and whatever held it before the blow exerts no force during it.
+- **Free ends:** One response for the whole end: where on it the sound leaves
+  is left out, so shapes that sound from one side of an end pass the rim as
+  the end's mean does. The body is a cylinder, whatever its wall does inside.
+  The place is taken as distant: the same equation under a point source finds
+  the table off by up to 0.07 of the wall's pressure at five radii, 0.13 at
+  three and 0.22 at two.
+  Nothing else scatters: no second body, no stand, no player. The floor
+  mirrors the body's sound but does not load it.
+- **Loss of the short waves (`extend_shell_radiation`):** each shape by
+  itself. What two shapes of nearly one frequency take from each other is
+  left out past the limit, and the sheet is taken as flat, thin and of its
+  middle's thickness when the length of its waves is read. The grid still
+  gives these waves too low a pitch, and heard through a `Mic` their sound
+  has the grid's pitch and strength, not the sheet's.
+- **Matched wave speed (`match_sheet_wave_speed`):** the grid's edge, which
+  cuts across the squares, stays first-order rough; a membrane's tension and
+  a curved sheet's stress in its own plane are not corrected. At 3.6 nodes to
+  a wavelength a wave along an axis is still 9 % slow.
+- **Slowed shapes (`slow_shapes_past`):** the shapes between the two bounds ring
+  at the limit instead of at their own pitch. What a blow or a large bend puts
+  into the shapes above them is lost at once and never comes back, and a push
+  shorter than the limit's period meets too much inertia for its first moment.
+  The shapes are those at rest: a body bent far out of it has others.
+- **Mounts that lose by an angle:** neither loss nor stiffness depends on the
+  amplitude, though felt's does (tan delta 0.1 at small to 0.4 at large
+  amplitudes: J. I. Dunlop, J. Acoust. Soc. Am. 88 (1990) 911, 50 to 160 Hz).
+  Outside the measured band the constant angle is an assumption. A mount
+  never lifts off and has no mass.
+- **Line contact:** the line is described, not found: sheets that touch
+  elsewhere first need face contacts as well. The places stand for arcs of
+  the line; waves in the sheets shorter than two of them see separate points.
+- **Absorbing face:** first order in the admittance. Against the exact
+  ring-down of a 1 m tube it is within 3 % while `|rho c Y|` stays below 0.17
+  and up to 1.8 times too fast at the worst thickness. The layer's
+  springiness, waves mixed by the face, sound along the layer and a moving
+  frame are left out. `fs_couple`'s `CavityWallLining` has the first three.
+  The even pressure of a `Cavity` loses nothing to a face. A layer's card is
+  carried on past the frequencies it was measured at (`Layer::measured_hz`).
+- **Filled drum (`filled-to`):** the waves keep the whole volume, the filling
+  included, so their loss comes out too low by about the ratio of the whole
+  to the part left free. Against a column of gas of the same mean height over
+  the same fleece: 0.6 to 1.25 of the exact rate one fifth full, 0.3 to 0.4
+  half full. More than a quarter full is refused.
+- **Measured wall:** a wall answers at each place alone and only with a
+  resistance. A panel that resonates, a hole, and a share above 0.95 are not
+  described. A table's share holds the mounting of its own sample.
+- **A sheet's own loss tangent** is one number at every frequency; where the
+  coat lies thicker, and what it adds in stiffness, are left out.
+- **Uneven strands:** on a grid coarser than their spacing, strands that lie
+  on one row do not drift apart. Their shares are not measured on any drum.
 - **Composition kernel:** `fs-vkplate` is outside the workspace root member list and does not yet expose an `fs-ports::Component` adapter or ledgered `fs-cli` workflow.
 
 ## Opt-in H-matrix Airy stress solver adapter (`airy_hmatrix`, `frankensim-alien-w2-root-wbmsu.11`)

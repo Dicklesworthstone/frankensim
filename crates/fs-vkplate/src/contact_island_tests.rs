@@ -691,6 +691,60 @@ fn independent_scalar_candidates_match_coupled_physics_and_keep_sparse_publicati
     }
 }
 
+/// A loaded body that answers every push as a whole, with something hovering over it: while the contact is open at both
+/// ends of the step no answer is asked for, and the state is the coupled solver's to the bit. One that has only just
+/// opened may still carry a force, so its give is asked for.
+#[test]
+fn a_contact_that_stays_open_asks_a_loaded_body_for_nothing() {
+    let k = 0.002;
+    let mut initial = loaded_body(k);
+    initial.wp = vec![0.0002, 0.0003, 0.0001, -0.0001];
+    initial.wn = vec![0.0004, 0.0002, 0.0003, -0.0002];
+    let law = Law::Power {
+        k: 1e8,
+        alpha: 1.5,
+        mu: 0.0,
+    };
+    for (gap, asked) in [(0.001, 0), (0.0003, 2)] {
+        // Before the step the node stood at 0.0003, after it at 0.0002.
+        let contact = Contact::new(
+            vec![(0, 1, 1.0)],
+            vec![],
+            if asked == 0 { gap } else { gap - 0.00005 },
+            law,
+        );
+        let mut results = Vec::new();
+        for limit in [32, 31] {
+            let (mut body, mut contacts) = (initial.clone(), vec![contact.clone()]);
+            let report = solve_contacts_checked(
+                std::slice::from_mut(&mut body),
+                &mut contacts,
+                &mut ContactQueue::default(),
+                &mut Workspace::default(),
+                k,
+                Controls {
+                    max_newton_iterations: limit,
+                    ..Controls::default()
+                },
+            )
+            .unwrap();
+            check_final_laws(std::slice::from_ref(&body), &contacts, k);
+            if limit == 32 {
+                assert_eq!(report.compliance_applications, asked, "gap {gap}");
+            }
+            results.push((body.wn, contacts[0].force, contacts[0].d_now));
+        }
+        if asked == 0 {
+            assert_eq!(results[0], results[1]);
+            assert_eq!(
+                (&results[0].0, results[0].1),
+                (&initial.wn, 0.0),
+                "nothing pushes, nothing moves"
+            );
+        }
+    }
+}
+
 #[test]
 fn loaded_scalar_path_requires_true_contact_independence() {
     let k = 0.002;

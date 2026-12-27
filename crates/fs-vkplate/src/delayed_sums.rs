@@ -7,6 +7,10 @@
 //! Written source by source, each addition reads and writes the ring at another place and waits for the one before.
 //! Sorted by delay, the sources of one delay add up in four running sums that meet the ring once. The result is the
 //! same sum in another order, so its last bits are others.
+//!
+//! Sources that all arrive on whole steps after the same time of flight, in a row (the elements of a flat face heard
+//! along its axis, the shapes of one surface that share a place of departure), need one product each for their
+//! acceleration and one for their velocity: those rows are kept apart, and summed as `dot` sums.
 
 use std::collections::BTreeMap;
 
@@ -24,7 +28,24 @@ pub(crate) struct DelayedSums {
     acceleration: Vec<[f64; 4]>,
     /// Empty when no path carries a velocity.
     velocity: Vec<[f64; 4]>,
+    rows: Vec<Row>,
+    /// The bodies that send anything, ascending.
+    heard: Vec<usize>,
 }
+
+/// Neighbouring sources of one body whose accelerations, or whose velocities, meet the ring at one step.
+#[derive(Clone, Debug)]
+struct Row {
+    body: usize,
+    ahead: usize,
+    first: usize,
+    /// 0: accelerations, 1: velocities.
+    kind: usize,
+    weights: Vec<f64>,
+}
+
+/// The fewest sources worth a row of their own.
+const MIN_ROW: usize = 16;
 
 impl DelayedSums {
     /// The sums that `acceleration` and `velocity` paths make; a path two steps after another of the same source joins it.
@@ -50,16 +71,52 @@ impl DelayedSums {
             if !velocity.is_empty() { sums.velocity.push(weights[1]); }
             if let Some(group) = sums.groups.last_mut() { group.2 = sums.sources.len(); }
         }
+        sums.heard = sums.groups.iter().map(|g| g.0).collect();
+        sums.heard.dedup();
+        sums.take_rows();
         sums
+    }
+
+    /// Moves the groups that are rows out of the general list.
+    fn take_rows(&mut self) {
+        let mut rest = DelayedSums::default();
+        let mut from = 0;
+        for &(body, ahead, end) in &self.groups {
+            let part = from..end;
+            from = end;
+            let sources = &self.sources[part.clone()];
+            let kinds = [&self.acceleration[part.clone()], if self.velocity.is_empty() { &[] } else { &self.velocity[part.clone()] }];
+            // The one step of the four that this kind's weights use, if they use only one.
+            let step = |weights: &[[f64; 4]]| {
+                let used = |s: &usize| weights.iter().any(|w| w[*s] != 0.0);
+                let mut steps = (0..4).filter(used);
+                (steps.next(), steps.next().is_none())
+            };
+            let steps = kinds.map(step);
+            let in_a_row = sources.len() >= MIN_ROW && sources.windows(2).all(|s| s[0] + 1 == s[1]);
+            if in_a_row && steps.iter().all(|s| s.1) {
+                for (kind, (weights, (step, _))) in kinds.into_iter().zip(steps).enumerate() {
+                    let Some(step) = step else { continue };
+                    let weights = weights.iter().map(|w| w[step]).collect();
+                    self.rows.push(Row { body, ahead: ahead + step, first: sources[0] as usize, kind, weights });
+                }
+                continue;
+            }
+            rest.sources.extend(sources);
+            rest.acceleration.extend(kinds[0]);
+            rest.velocity.extend(kinds[1]);
+            rest.groups.push((body, ahead, rest.sources.len()));
+        }
+        (self.groups, self.sources, self.acceleration, self.velocity) = (rest.groups, rest.sources, rest.acceleration, rest.velocity);
     }
 
     /// The bodies that send anything, ascending.
     pub(crate) fn bodies(&self) -> impl Iterator<Item = usize> + '_ {
-        self.groups.iter().enumerate().filter(|(k, g)| *k == 0 || self.groups[k - 1].0 != g.0).map(|(_, g)| g.0)
+        self.heard.iter().copied()
     }
 
     /// Whether velocities are read.
-    pub(crate) fn hears_velocity(&self) -> bool { !self.velocity.is_empty() }
+    pub(crate) fn hears_velocity(&self) -> bool { !self.velocity.is_empty() || self.rows.iter().any(|r| r.kind == 1) }
 
     /// Adds what the sources send at step `now` to `ring`, whose length is a power of two and longer than every delay.
     /// `moves(body)` gives that body's accelerations and velocities by place.
@@ -76,9 +133,12 @@ impl DelayedSums {
                 }
             };
             add(&self.acceleration[from..end], accelerations);
-            if self.hears_velocity() { add(&self.velocity[from..end], velocities); }
+            if !self.velocity.is_empty() { add(&self.velocity[from..end], velocities); }
             for (step, sum) in sum.iter().enumerate() { ring[(now + ahead + step) & mask] += sum; }
             from = end;
+        }
+        for row in &self.rows {
+            ring[(now + row.ahead) & mask] += crate::dot(&row.weights, &moves(row.body)[row.kind][row.first..]);
         }
     }
 }
@@ -116,6 +176,34 @@ mod tests {
         };
         assert!((heard(true) - 16.0).abs() < 1e-9, "{}", heard(true));
         assert!(heard(false) < 1e-9, "{}", heard(false));
+    }
+
+    #[test]
+    fn a_flat_face_heard_on_its_axis_is_one_row_and_a_tilted_one_is_none() {
+        // Twenty tiles of a sonar's face: heard on the axis they arrive together, whatever each one's strength; from the side
+        // each has its own time of flight. A few of another body and a face with a gap in it stay in the general list.
+        let strength = |tile: usize| (tile % 7) as f64 - 3.0;
+        let face = |tilt: usize| -> Vec<Path> { (3..23).map(|t| (1, t, 5 + tilt * t, strength(t), 0.0)).collect() };
+        let speed: Vec<Path> = (3..23).map(|t| (1, t, 6, 0.0, 2.0 * strength(t))).collect();
+        let few: Vec<Path> = (0..4).map(|t| (0, t, 9, 1.0, 1.0)).collect();
+        let gap: Vec<Path> = (0..20).map(|t| (2, t + usize::from(t > 9), 4, 3.0, 0.0)).collect();
+        for (tilt, rows) in [(0, 2), (1, 0)] {
+            let mut paths = [face(tilt), few.clone(), gap.clone()].concat();
+            paths.sort_by_key(|p| (p.0, p.1));
+            let sums = DelayedSums::new(&paths, if tilt == 0 { &speed } else { &[] });
+            assert_eq!(sums.rows.iter().filter(|r| r.body == 1).count(), rows);
+            assert_eq!(sums.rows.len(), rows, "four sources, or a face with a gap, are no row");
+            assert_eq!((sums.bodies().collect::<Vec<_>>(), sums.hears_velocity()), (vec![0, 1, 2], tilt == 0));
+            let moves: Vec<Vec<f64>> = (0..3).map(|b| (0..24).map(|i| ((i * 37 + b * 11) % 101) as f64 - 50.0).collect()).collect();
+            let (mut ring, mut plain) = (vec![0.0; 64], vec![0.0; 64]);
+            for now in [0, 7, 63, 1000] {
+                sums.send(|body| [&moves[body], &moves[body]], &mut ring, now);
+                one_by_one(&paths, &moves, &mut plain, now);
+                if tilt == 0 { one_by_one(&speed, &moves, &mut plain, now); }
+            }
+            assert_eq!(ring, plain);
+            assert!(ring.iter().any(|x| *x != 0.0));
+        }
     }
 
     #[test]

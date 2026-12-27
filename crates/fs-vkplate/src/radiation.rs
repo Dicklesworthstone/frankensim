@@ -620,6 +620,9 @@ pub(crate) struct Prepared {
     /// `C^-1 = k^2 G (Ma + k R / 2)^-1 G` for the modal block and
     /// `1 / mu` for the volume column.
     pub(crate) chol: Vec<f64>,
+    /// `L^-1 V'`, one row of columns per node: the columns in the basis in which the matrix above
+    /// is the identity. A contact reads its nodes' rows and solves nothing for them.
+    pub(crate) white: Vec<f64>,
     pub(crate) with_volume: bool,
     /// SAV Schur denominator for the current prediction's frozen gradient.
     /// When present, `ModalAirLoad::b` and `w2` hold `V'D^-1 g` and its
@@ -679,6 +682,14 @@ fn cholesky(a: &mut [f64], n: usize) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Solve `L y = b` in place.
+pub(crate) fn solve_lower(l: &[f64], n: usize, b: &mut [f64]) {
+    for i in 0..n {
+        let row = &l[i * n..][..=i];
+        b[i] = (b[i] - crate::dot(&row[..i], &b[..i])) / row[i];
+    }
 }
 
 pub(crate) fn cholesky_solve(l: &[f64], n: usize, b: &mut [f64]) {
@@ -876,6 +887,46 @@ fn ritz_macs(
 }
 
 impl ModalAirLoad {
+    /// Inertia and resistance that belong to given shapes one by one: the force on the body is
+    /// `-sum_j on_j (inertia_j d2/dt2 + resistance_j d/dt) (on_j' w)`. The inertias are positive, the resistances not
+    /// negative. Nothing here radiates: it is the same implicit part of the step, without the gas.
+    pub(crate) fn on_shapes(on: Vec<Vec<f64>>, inertia: Vec<f64>, resistance: Vec<f64>, loaded_hz: (f64, f64)) -> ModalAirLoad {
+        let (n, nodes) = (on.len(), on.first().map_or(0, Vec::len));
+        let diagonal = |v: &[f64]| {
+            let mut out = vec![0.0; n * n];
+            for (i, x) in v.iter().enumerate() { out[i * n + i] = *x; }
+            out
+        };
+        ModalAirLoad {
+            cols: on,
+            // `prepare` reads `A^-1 = gram diag(1 / air) gram`; here `A` is diagonal in the shapes themselves.
+            gram: diagonal(&vec![1.0; n]),
+            damping: diagonal(&resistance),
+            mass: diagonal(&inertia),
+            air: inertia,
+            resistance,
+            loaded_hz,
+            prepared: None,
+            rhs: vec![0.0; nodes],
+            corr: vec![0.0; nodes],
+            p_wp: vec![0.0; n],
+            y: vec![0.0; n + 1],
+            b: vec![0.0; n + 1],
+            w2: vec![0.0; n + 1],
+            za: vec![0.0; n],
+            zb: vec![0.0; n],
+            ga: Vec::with_capacity(nodes),
+            kept: KeptProjections::default(),
+            zs: Vec::new(),
+            rim: None,
+            par: None,
+            fold: None,
+            receipt: vec![],
+            dropped_loss_share: 0.0,
+            dropped_mass_share: 0.0,
+        }
+    }
+
 
     /// Build the load of a clamped full circular head of `radius` whose nodes
     /// are `xy` (centred) with spacing `h`, nodal `mass` and linear
@@ -1690,9 +1741,17 @@ impl ModalAirLoad {
             }
         }
         cholesky(&mut q, size)?;
+        let mut white = vec![0.0; ia.len() * size];
+        for (node, row) in white.chunks_exact_mut(size.max(1)).enumerate() {
+            for (v, column) in row.iter_mut().zip(&columns) {
+                *v = column[node];
+            }
+            solve_lower(&q, size, row);
+        }
         self.prepared = Some(Prepared {
             k,
             chol: q,
+            white,
             with_volume: volume.is_some(),
             sav_schur: None,
         });
@@ -1704,6 +1763,36 @@ impl ModalAirLoad {
 pub(crate) mod centered_tests {
     use super::*;
     use std::f64::consts::PI;
+
+    /// The columns in the basis where the coupling is the identity: row by row their products are
+    /// `V M^-1 V'` as a full solve gives it, with an enclosed volume and without.
+    #[test]
+    fn whitened_columns_carry_the_inverse_of_the_coupling() {
+        let cols = vec![vec![1.0, 0.2, -0.1, 0.7], vec![0.4, 0.9, 0.3, -0.2]];
+        let ia = [0.8, 1.4, 0.7, 1.1];
+        for volume in [None, Some((0.6, 0.12))] {
+            let mut load = manufactured_load(cols.clone(), vec![0.3, 0.15], vec![120.0, 75.0]);
+            load.prepare(0.002, &ia, volume).unwrap();
+            let ready = load.prepared.as_ref().unwrap();
+            let size = cols.len() + usize::from(volume.is_some());
+            assert_eq!(ready.white.len(), ia.len() * size);
+            let shapes = |node: usize| -> Vec<f64> {
+                let held = volume.map(|(h2, _)| h2);
+                held.into_iter().chain(cols.iter().map(|column| column[node])).collect()
+            };
+            for i in 0..ia.len() {
+                let mut solved = shapes(i);
+                cholesky_solve(&ready.chol, size, &mut solved);
+                for j in 0..ia.len() {
+                    let direct = crate::dot(&solved, &shapes(j));
+                    let white = |node: usize| &ready.white[node * size..][..size];
+                    let got = crate::dot(white(i), white(j));
+                    let scale = (crate::dot(white(i), white(i)) * crate::dot(white(j), white(j))).sqrt();
+                    assert!((got - direct).abs() < 1e-13 * scale, "{volume:?} {i} {j}: {got} against {direct}");
+                }
+            }
+        }
+    }
 
     /// Manufactured passive modal coefficients on a nonorthogonal port basis.
     /// All stepping and response operations below are the production owners.

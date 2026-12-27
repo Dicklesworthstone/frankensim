@@ -24,3 +24,6 @@ receiver	-0.2,0.4,1.0	m	choice	the same listener as for the A2 drum, which stand
 floor	-0.85	m	estimate	playing height of the head
 numerics.grid	0.012	m	numerical	thirty cells across the radius
 numerics.cavity_cutoff	1400	Hz	numerical	as the measured-bowl card of descriptions/timpani
+vessel.stands	free	-	choice	the drum stands in open air: outside sound passes round it
+film.edge_loss	1.5e-8	m^2/N	fitted	the film's give at its edge, chosen so that the partials above the third fall about as fast as those of recorded kettledrums (data/instruments/phrases/drums.md)
+numerics.dent	face	-	numerical	the film's dent under the stick is worked out over the whole face of the stick, not at one node of the grid

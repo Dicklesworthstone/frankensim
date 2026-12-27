@@ -8,6 +8,7 @@ use std::sync::LazyLock;
 use crate::*;
 use crate::coil::{CoilGeometry, CoilWire};
 use crate::hertz::sphere_law;
+use crate::lossy_mount::LossAngle;
 pub use crate::cylinder::{
     CylinderAirMode, bessel_jprime_zeros, cylinder_air_modes,
     cylinder_mode_wall_sigma, cylinder_mode_wall_sigma_parts,
@@ -84,8 +85,7 @@ impl Wires {
     fn rows(&self, h: f64) -> Vec<(i64, usize)> {
         let mut rows: Vec<(i64, usize)> = vec![];
         for strand in 0..self.strands {
-            let y = (strand as f64 - (self.strands as f64 - 1.0) / 2.0) * self.spacing;
-            let row = (y / h).round() as i64;
+            let row = self.row_of(strand, h);
             if let Some((_, count)) = rows.iter_mut().find(|(existing, _)| *existing == row) {
                 *count += 1;
             } else {
@@ -94,7 +94,24 @@ impl Wires {
         }
         rows
     }
+
+    /// The membrane row that `strand` lies on.
+    fn row_of(&self, strand: i32, h: f64) -> i64 {
+        let y = (strand as f64 - (self.strands as f64 - 1.0) / 2.0) * self.spacing;
+        (y / h).round() as i64
+    }
+
+    /// What the strands of one row pull and press together, in strands of the mean pull: the sum of
+    /// their `shares`, or simply their number when all pull alike.
+    fn pull_of(&self, row: i64, count: usize, h: f64, shares: Option<&[f64; STRANDS]>) -> f64 {
+        shares.map_or(count as f64, |shares| {
+            (0..self.strands).zip(shares).filter(|&(strand, _)| self.row_of(strand, h) == row).map(|(_, share)| share).sum()
+        })
+    }
 }
+
+/// How many strands the card route's wires have.
+pub const STRANDS: usize = crate::coil::CANOPUS_VINTAGE_STRANDS as usize;
 
 /// Carried by every drum whose snare wires are the fitted strings.
 pub const FITTED_WIRES_RECEIPT: &str = "snare wires: fitted to a recording (96ccf8f1b), not physics: plain strings with a declared mass per length and one T60, no coil bending and no material or air loss law";
@@ -136,6 +153,11 @@ pub struct DrumSpec {
     pub strand_load_per_m: Option<f64>,
     /// Card route only: the tension the strainer holds each strand at [N]. None keeps the card's declared estimate.
     pub strand_tension_n: Option<f64>,
+    /// Each strand's pull as a multiple of the tension, from -y to +y. Strands soldered to
+    /// two common plates are never quite equally long, and the shorter ones pull harder. Such a strand also
+    /// presses harder on the head, by the same factor: the strainer turns every strand by the same angle.
+    /// Strands on one membrane row still share one motion, under the sum of their pulls.
+    pub strand_pulls: Option<[f64; STRANDS]>,
     /// Whether a strand thrown off the head pulls back harder the further it bows, as a spring between two
     /// ends that stay where they are ([`crate::coil::CoilWire::stretch_n`]).
     pub strands_stretch: bool,
@@ -143,6 +165,9 @@ pub struct DrumSpec {
     pub head_tensions: Option<[f64; 2]>,
     /// Card route only: another solid its heads and wires are drawn from, at the cards' thickness.
     pub thin_parts: Option<crate::materials::ThinSolid>,
+    /// Card route only: the loss tangent in bending of the struck sheet and of the other one, coat and all, in place
+    /// of their film cards' curves ([`crate::materials::KitMaterials::heads_lose`]).
+    pub head_losses: [Option<f64>; 2],
     /// Whether the heads load on the gas as on a body that stands free ([`crate::radiation::FREE_STANDING_TABLE`]),
     /// where sound passes round the rim; otherwise as in a wide wall.
     pub free_standing: bool,
@@ -563,21 +588,24 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
         let rows = wr.rows(h);
         for &(row, count) in &rows {
             let copies = count as f64;
+            let pull = wr.pull_of(row, count, h, s.strand_pulls.as_ref());
             let y = row as f64 * h;
             let name = format!("wire {row}");
             // Equal strands on the same membrane port have identical motion. Summing M, T,
             // B and the contact law preserves their total force and energy, while T/M, B/M,
             // the bending-energy share and every per-strand decay rate remain unchanged.
+            // With unequal pulls the row moves as its strands would if bound together: the
+            // total pull and load are kept, the spread among its own strands is not.
             let mut wb = match &coil {
-                Some(c) => Body::coil(&name, n, h, copies * c.mass_per_m(), copies * tension, copies * c.bending_n_m2(), &|omega, share| c.decay_rate(omega, share), x0, y)?,
-                None => Body::string(&name, n, h, copies * mass_per_m, copies * tension, wr.t60, x0, y),
+                Some(c) => Body::coil(&name, n, h, copies * c.mass_per_m(), pull * tension, copies * c.bending_n_m2(), &|omega, share| c.decay_rate(omega, share), x0, y)?,
+                None => Body::string(&name, n, h, copies * mass_per_m, pull * tension, wr.t60, x0, y),
             };
             if let (true, Some(c)) = (s.strands_stretch, &coil) {
                 wb.resist_stretch(copies * c.stretch_n() / ((n + 1) as f64 * h));
             }
             wb.origin = [0.0, 0.0, -s.depth];
             for k in 0..n {
-                wb.bias[k] = -copies * preload_per_m * h; // toward the head (outward is +, the head is above)
+                wb.bias[k] = -pull * preload_per_m * h; // toward the head (outward is +, the head is above)
             }
             let wi = ins.add(wb);
             let Law::Power { k, alpha, mu } = contact;
@@ -597,6 +625,10 @@ fn build_drum(s: &DrumSpec, hits: &[(f64, f64)], gas: GasState, materials: Optio
             "declared"
         };
         notes.push(format!("snare: {} strands ({count}) in {} resolved rows of {n} nodes, {} contact points; coincident strands share motion with summed mass, stiffness, preload and contact force", wr.strands, rows.len(), ins.contacts.len()));
+        if let Some(shares) = &s.strand_pulls {
+            let (least, most) = shares.iter().fold((f64::INFINITY, 0.0_f64), |(a, b), &v| (a.min(v), b.max(v)));
+            notes.push(format!("its strands pull {least:.3} to {most:.3} times the {tension} N of the mean, and press the head in the same proportion"));
+        }
         settle = 0.25;
     }
     let (m, law, foot) = match materials {
@@ -667,9 +699,11 @@ fn drum_spec_from_card(name: &'static str, wires: Option<Wires>) -> DrumSpec {
         pillow: None,
         strand_load_per_m: None,
         strand_tension_n: None,
+        strand_pulls: None,
         strands_stretch: false,
         head_tensions: None,
         thin_parts: None,
+        head_losses: [None, None],
         free_standing: false,
         local_stretch: false,
     }
@@ -753,6 +787,12 @@ pub fn card_drum(preset: &DrumSpec) -> Result<DrumSpec, String> {
     if [preset.strand_load_per_m, preset.strand_tension_n].into_iter().flatten().any(|v| preset.wires.is_none() || !(v.is_finite() && v > 0.0)) {
         return Err(format!("card_drum: a strand's load and tension must be positive and need strands, on {:?}", preset.name));
     }
+    if preset.strand_pulls.is_some_and(|shares| preset.wires.is_none() || !shares.iter().all(|v| v.is_finite() && *v > 0.0)) {
+        return Err(format!("card_drum: every strand's share of the pull must be positive and needs a strand, on {:?}", preset.name));
+    }
+    if let Some(mean) = preset.strand_pulls.map(|shares| shares.iter().sum::<f64>() / shares.len() as f64).filter(|mean| (mean - 1.0).abs() > 1e-3) {
+        return Err(format!("card_drum: the strands' shares are of their mean pull, so their mean is 1, not {mean}, on {:?}", preset.name));
+    }
     if preset.pillow.is_some() && card_name != "kick 18x18" {
         return Err(format!("card_drum: a pillow is offered on the kick only, not on {:?}", preset.name));
     }
@@ -783,7 +823,27 @@ pub struct CymbalSpec {
     /// The shell's alloy (E Pa, nu, rho kg/m^3) when no material pack is bound: [`BRONZE`] for
     /// every preset, [`CUSN8`] for the card route's crash and ride.
     pub elastic: (f64, f64, f64),
+    /// Whether its short waves run at the sheet's speed on this grid ([`crate::wave_speed`]); no card asks for it.
+    pub waves_matched: bool,
 }
+
+/// What holds the two shells of a hi-hat: felt whose force leads its squeeze by one angle at every frequency
+/// ([`crate::lossy_mount`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HatFelts {
+    /// Of the felt under the lower shell [N/m], at [`FELT_STATED_AT_HZ`].
+    pub cup_n_m: f64,
+    /// Of the clutch's two felts together, above and below the upper shell [N/m], at the same frequency.
+    pub clutch_n_m: f64,
+    pub loss_tangent: f64,
+}
+
+/// The middle of the 50 to 160 Hz over which J. I. Dunlop (J. Acoust. Soc. Am. 88 (1990) 911) found the loss of felt
+/// independent of the frequency [Hz].
+const FELT_STATED_AT_HZ: f64 = 90.0;
+/// Where the angle is held [Hz]: from below the bobbing of a closed pair to where its felts carry next to nothing.
+/// Outside Dunlop's band this is an assumption.
+const FELT_BAND_HZ: (f64, f64) = (5.0, 5000.0);
 
 /// The stick and rim constants a cymbal or hi-hat is played with (ruling 7486).
 #[derive(Clone, Copy, Debug)]
@@ -796,6 +856,12 @@ pub struct CymbalInterface {
     pub hat_rim_waviness_m: f64,
     /// Dry friction coefficient between the hi-hat's rims (`hihat_with_interface`).
     pub hat_rim_friction: f64,
+    /// Places at equal steps round the two rims at which they meet edge on edge
+    /// ([`Instrument::attach_line_contacts`]); 0 lets them meet only at the grid's nodes.
+    pub hat_rim_places: usize,
+    /// The felts the two shells of a hi-hat are held by, where they are to lose energy by an angle; None keeps the
+    /// declared springs and dashpots.
+    pub hat_felts: Option<HatFelts>,
     /// Joins a cymbal's notes when no stick card is bound.
     pub cymbal_receipt: &'static str,
     /// Joins every hi-hat's notes.
@@ -811,6 +877,8 @@ pub static FITTED_CYMBAL_INTERFACE: LazyLock<CymbalInterface> = LazyLock::new(||
         hat_stick_tip_m: card.hihat_fitted_stick_tip_radius_m,
         hat_rim_waviness_m: card.hihat_fitted_rim_waviness_m,
         hat_rim_friction: card.bronze_rim_friction,
+        hat_rim_places: 0,
+        hat_felts: None,
         cymbal_receipt: "cymbal stick: fitted to a recording (96ccf8f1b), not physics: Hunt-Crossley loss 0.05 s/m",
         hat_receipt: "hi-hat: fitted to a recording (96ccf8f1b), not physics: rim loss 0.08 s/m (HIHAT_RIM_LAW), a two-lobe rim waviness of up to 0.15 mm, a 4 mm stick tip and, without a stick card, stick loss 0.05 s/m; rim friction 0.6 (Buckley, Cu-10Sn self-mated; ruling 10862): dry in air, a polished hemispherical pin at 2.5 N and 0.05 m/s (NASA TN D-6912, 1972, fig. 2), a kinetic average only, with no static limit or micro-slip data; the alloy, contact geometry and motion differ from B20 rims",
     }
@@ -825,6 +893,8 @@ pub static DECLARED_CYMBAL_INTERFACE: LazyLock<CymbalInterface> = LazyLock::new(
         hat_stick_tip_m: card.hihat_declared_stick_tip_radius_m,
         hat_rim_waviness_m: card.hihat_declared_rim_waviness_m,
         hat_rim_friction: card.bronze_rim_friction,
+        hat_rim_places: 0,
+        hat_felts: None,
         cymbal_receipt: "cymbal stick (ruling 7486): Hunt-Crossley loss 0.2 s/m, a declared estimate (88cccbb78)",
         hat_receipt: "hi-hat (ruling 7486): flat rims, a 5 mm stick tip and stick loss 0.2 s/m, declared estimates (88cccbb78); no rim contact loss (ruling 7865): 88cccbb78's 3.0 s/m stood in for rim friction and no source gives a separate loss at closure, so rim dissipation is the friction alone; rim friction 0.6 (Buckley, Cu-10Sn self-mated; ruling 7520): dry in air, a polished hemispherical pin at 2.5 N and 0.05 m/s (NASA TN D-6912, 1972, fig. 2), not B20 rims; primary values span 0.2-0.6 across contact geometry (Morin 1834: 0.20, a loaded bronze sled on bronze)",
     }
@@ -845,6 +915,9 @@ pub static DECLARED_HIHAT_RIM_LAW: LazyLock<Law> = LazyLock::new(|| {
         mu: card.hihat_declared_rim_mu_s_m,
     }
 });
+
+/// The pitch of the grid whose cell `hihat_rim_law_k` is stated for [m].
+const RIM_LAW_CELL_M: f64 = 5.5e-3;
 
 const WASHER: AnnularSupport = AnnularSupport { inner_m: 0.0065, outer_m: 0.02 };
 
@@ -947,10 +1020,15 @@ fn cymbal_shell(name: &str, c: &CymbalSpec, felt: bool, elastic: (f64, f64, f64)
         // felt washers: ~1e5 N/m and ~3 N s/m in all, spread over the clamped annulus
         support: if felt { Some((r0, r1, ks, cs)) } else { None }, muffle: None,
     };
-    match viscosity {
+    let mut shell = match viscosity {
         Some((law, angle)) => Body::plate_with_viscosity(name, &spec, law, angle),
         None => Body::plate(name, &spec),
+    }?;
+    if c.waves_matched {
+        let (young, poisson, _) = elastic;
+        shell.match_sheet_wave_speed(|x| young * th(x).powi(3) / (12.0 * (1.0 - poisson * poisson)))?;
     }
+    Ok(shell)
 }
 
 fn cymbal_spec_from_card(card_key: &str, name: &'static str, provenance: Option<&'static str>) -> CymbalSpec {
@@ -968,12 +1046,29 @@ fn cymbal_spec_from_card(card_key: &str, name: &'static str, provenance: Option<
         t60: row.t60,
         provenance,
         elastic: if row.use_cusn8 { card.cusn8 } else { card.bronze },
+        waves_matched: false,
     }
 }
 
 pub fn splash() -> CymbalSpec {
     cymbal_spec_from_card("splash 8", "splash 8", None)
 }
+
+/// The card route's splash, loaded from `salamander-kit.preset.tsv`.
+pub fn card_splash() -> CymbalSpec {
+    cymbal_spec_from_card("card_splash", "splash 8", Some(CARD_SPLASH_RECEIPT))
+}
+
+/// The card splash's receipt: its thicknesses from one weighed specimen, its alloy, and its loss from a recording.
+pub const CARD_SPLASH_RECEIPT: &str = "splash: bow 0.406 mm and bell 0.896 mm, the preset's 0.68 mm and 1.50 mm \
+scaled by 0.597 so that the declared shape weighs 155 g in CuSn8 (kit::shell_mass): the recorded splash is a Paiste 8-inch \
+PST 5 (the Salamander Drumkit's README), and Bonedo's 2014 test weighs that model at 155 g (one source, one specimen, of the \
+later version; the same test finds that the splashes lost no weight against the earlier one); the shape stays declared: a \
+uniform bell 39 mm in radius blended over 2 cm into a bow that thins from 1.15 times the edge thickness to it at the rim, the \
+preset's 8 mm bow and 14 mm bell rises; the T60, 2.4 s at every frequency, is fitted to the recording's two quiet hits \
+between 0.6 and 1.2 s after the stroke, less what the solved shell gives to the air and its felts; shell alloy CuSn8 \
+(Bonedo: B8, 92 % copper and 8 % tin): E 115 GPa and density 8800 kg/m^3 from the Aurubis (PNA 283) and Matthey (CuSn8 v22E) \
+sheets; Poisson's ratio 0.33 declared (printed by neither)";
 
 pub fn crash() -> CymbalSpec {
     cymbal_spec_from_card("crash 18", "crash 18", None)
@@ -1065,6 +1160,35 @@ pub fn slow_clock(piece: &mut Piece, slowest_hz: f64) -> Result<(), String> {
     if piece.settle > 0.0 { ins.load_from_rest(piece.settle); }
     piece.oversample = (ins.rate / OUT_RATE) as usize;
     piece.notes.push(format!("stepped at {} kHz", ins.rate / 1000.0));
+    Ok(())
+}
+
+/// Where [`hold_clock`] puts the fastest shapes, as a share of the explicit scheme's bound: under the 0.6 that every
+/// clock is chosen by, with room for the losses that are attached afterwards.
+const HELD_SHARE: f64 = 0.58;
+
+/// Step a piece that has not started at `clock_hz` even where a few shapes of a curved plate are too fast for that: they
+/// are slowed ([`Body::slow_shapes_past`]), and those above half the clock, which it cannot carry at all, no longer ring.
+pub fn hold_clock(piece: &mut Piece, clock_hz: f64) -> Result<(), String> {
+    let ins = &mut piece.instrument;
+    if ins.step_index != 0 || clock_ratio(clock_hz).is_none() {
+        return Err(format!("a clock held at {clock_hz} Hz is for a piece at rest, and must divide {OUT_RATE} Hz or be a multiple of it"));
+    }
+    let others = ins.admission_at((0.0, String::new()), clock_hz).0;
+    let limit_hz = (HELD_SHARE * 4.0 * clock_hz * clock_hz - others).sqrt() / (2.0 * PI);
+    for body in ins.bodies.iter_mut().filter(|b| b.vk.is_some()) {
+        let slowed = body.slow_shapes_past(limit_hz, 0.5 * clock_hz)?;
+        piece.notes.push(match (slowed.were_hz.first(), slowed.were_hz.last()) {
+            (Some(first), Some(last)) => format!(
+                "{}: {} of its {} shapes, of {first:.0} to {last:.0} Hz, were slowed to {limit_hz:.0} Hz by inertia of their own; the {} above {:.0} Hz follow their force without ringing",
+                body.name, slowed.were_hz.len(), body.n, slowed.following, 0.5 * clock_hz),
+            _ => format!("{}: no shape of it is too fast for {} kHz", body.name, clock_hz / 1000.0),
+        });
+    }
+    slow_clock(piece, clock_hz)?;
+    if piece.instrument.rate != clock_hz {
+        return Err(format!("something else than a curved plate's fastest shapes asks for {} Hz, so the clock cannot be held at {clock_hz}", piece.instrument.rate));
+    }
     Ok(())
 }
 
@@ -1226,25 +1350,49 @@ fn build_cymbal(c: &CymbalSpec, hits: &[(f64, f64, f64, f64)], gas: GasState, ma
 pub fn attach_shell_radiation(p: &mut Piece, c: &CymbalSpec) -> Result<Vec<String>, String> {
     let (e, nu, rho) = c.elastic;
     let t = edge_thickness(c);
-    let d = e * t.powi(3) / (12.0 * (1.0 - nu * nu));
-    let kb = 2.0 * PI / (crate::radiation::NODES_PER_WAVELENGTH * c.grid);
     let listed_hz = OUT_RATE / 2.0;
-    let loaded_hz = (kb * kb * (d / (rho * t)).sqrt() / (2.0 * PI)).min(listed_hz);
+    let loaded_hz = resolved_hz(c);
     let gas = p.instrument.gas.clone();
     let body = p.instrument.bodies.iter_mut().find(|b| b.name == c.name)
         .ok_or_else(|| format!("shell radiation: no body named {:?}", c.name))?;
     let mut lines = body.attach_shell_radiation(&gas, c.radius, loaded_hz, listed_hz, crate::shell_radiation::CLUSTER_OVERLAP)?;
+    let ratio = still_admitted(p)?;
+    lines.insert(1, format!(
+        "shell radiation limits: loaded up to {loaded_hz:.0} Hz, six nodes per bending wavelength on the {:.1} mm grid for a flat plate {:.3} mm thick (the rim) in E {:.0} GPa, nu {nu}, rho {rho:.0} kg/m^3; listed up to the output Nyquist; the {:.0} kHz clock re-admitted with the load at ratio {ratio:.4} <= 0.6",
+        c.grid * 1e3, t * 1e3, e / 1e9, p.instrument.rate / 1000.0
+    ));
+    Ok(lines)
+}
+
+/// The highest frequency at which the cymbal's grid has six nodes to a bending wavelength of its rim [Hz].
+fn resolved_hz(c: &CymbalSpec) -> f64 {
+    let (e, nu, rho) = c.elastic;
+    let t = edge_thickness(c);
+    let d = e * t.powi(3) / (12.0 * (1.0 - nu * nu));
+    let kb = 2.0 * PI / (crate::radiation::NODES_PER_WAVELENGTH * c.grid);
+    (kb * kb * (d / (rho * t)).sqrt() / (2.0 * PI)).min(OUT_RATE / 2.0)
+}
+
+/// How near a piece's clock is to its limit of 1 with the loss it has been given; refused past the margin of 0.6.
+fn still_admitted(p: &Piece) -> Result<f64, String> {
     let (lam, who) = p.instrument.admission_rate2();
     let k = 1.0 / p.instrument.rate;
     let ratio = k * k * lam / 4.0;
     if !(ratio <= 0.6) {
         return Err(format!("shell radiation: the {:.0} kHz clock no longer admits {who} with the load (ratio {ratio:.4} > 0.6)", p.instrument.rate / 1000.0));
     }
-    lines.insert(1, format!(
-        "shell radiation limits: loaded up to {loaded_hz:.0} Hz, six nodes per bending wavelength on the {:.1} mm grid for a flat plate {:.3} mm thick (the rim) in E {:.0} GPa, nu {nu}, rho {rho:.0} kg/m^3; listed up to the output Nyquist; the {:.0} kHz clock re-admitted with the load at ratio {ratio:.4} <= 0.6",
-        c.grid * 1e3, t * 1e3, e / 1e9, p.instrument.rate / 1000.0
-    ));
-    Ok(lines)
+    Ok(ratio)
+}
+
+/// The loss of the sound sent out by all the waves of the cymbal's grid past the limit of [`attach_shell_radiation`],
+/// which must come first ([`Body::extend_shell_radiation`]). Returns a receipt line.
+pub fn extend_shell_radiation(p: &mut Piece, c: &CymbalSpec) -> Result<String, String> {
+    let gas = p.instrument.gas.clone();
+    let body = p.instrument.bodies.iter_mut().find(|b| b.name == c.name)
+        .ok_or_else(|| format!("shell radiation: no body named {:?}", c.name))?;
+    let line = body.extend_shell_radiation(&gas, c.radius, resolved_hz(c))?;
+    still_admitted(p)?;
+    Ok(line)
 }
 
 pub fn hihat_spec() -> (CymbalSpec, CymbalSpec) {
@@ -1393,20 +1541,36 @@ fn build_hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f64,
     // Keep the existing axial clutch grip, but do not let coarse grid lever
     // arms silently turn it into an increasingly rigid rotational clamp.
     let angular_k = 2.0 * WASHER.tilt_stiffness(1.65e5);
+    let felt_area = WASHER.area_m2();
+    let (clutch_axial, cup_axial) = match iface.hat_felts {
+        // The angle is all of a felt's loss: no dashpot beside it.
+        Some(felts) => ([felts.clutch_n_m, 0.0], [felts.cup_n_m, 0.0]),
+        None => ([8.0e6, 80.0], [9.0e7 * felt_area, 2.7e3 * felt_area]),
+    };
+    let first_felt = ins.links.len();
     ins.links.extend(Link::affine_mount(ti,&ins.bodies[ti],&clutch,Some((rod,0)),
-        [8.0e6,80.0],[angular_k,0.0,angular_k],[0.0;3])?);
+        clutch_axial,[angular_k,0.0,angular_k],[0.0;3])?);
     // The lower cup has one effective felt bearing, using the same declared
     // line-stiffness estimate. Integrate its axial foundation over the physical
     // annulus, independent of how many grid nodes represent that annulus.
-    let felt_area = WASHER.area_m2();
     ins.links.extend(Link::affine_mount(bi,&ins.bodies[bi],&cup,None,
-        [9.0e7*felt_area,2.7e3*felt_area],
+        cup_axial,
         [0.5*angular_k,0.0,0.5*angular_k],[0.0;3])?);
+    let felt_note = match iface.hat_felts {
+        None => None,
+        Some(HatFelts { cup_n_m, clutch_n_m, loss_tangent }) => {
+            let loss = LossAngle { tangent: loss_tangent, stated_at_hz: FELT_STATED_AT_HZ, band_hz: FELT_BAND_HZ };
+            let miss = ins.lose_by_an_angle(first_felt..ins.links.len(), loss)?;
+            Some(format!("the hi-hat's felts: {cup_n_m:.3e} N/m under the lower shell and {clutch_n_m:.3e} N/m about the upper one at {FELT_STATED_AT_HZ} Hz, loss tangent {loss_tangent} from {} to {} Hz (kept within {:.1} % of the law)", FELT_BAND_HZ.0, FELT_BAND_HZ.1, 100.0 * miss))
+        }
+    };
     // rim contact between the shells: matching nodes in the outer 20 % of the radius, with the
     // interface's 2-lobe rim waviness (the presets' ~0.15 mm rests the pedal on high spots)
-    let pairs = ins.attach_face_contacts(bi, ti, |[x, y]| {
+    // Where the edges themselves meet, the last pitch of nodes inside them is theirs.
+    let edge = if iface.hat_rim_places == 0 { f64::INFINITY } else { ts.radius - ts.grid };
+    let mut pairs = ins.attach_face_contacts(bi, ti, |[x, y]| {
         let r = (x * x + y * y).sqrt();
-        if r < from * ts.radius {
+        if r < from * ts.radius || r > edge {
             return None;
         }
         let cos2 = if r > 0.0 { (x * x - y * y) / (r * r) } else { 1.0 };
@@ -1418,6 +1582,18 @@ fn build_hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f64,
             friction,
         })
     })?.len();
+    if iface.hat_rim_places > 0 {
+        // The declared stiffness is that of one cell of the reference grid: here each place has its share of the length.
+        let arc = std::f64::consts::TAU * ts.radius / iface.hat_rim_places as f64;
+        let edge_law = Law::Power { k: k * arc / RIM_LAW_CELL_M, alpha, mu };
+        pairs += ins.attach_line_contacts(bi, ti, &crate::places_round(ts.radius, iface.hat_rim_places), |[x, y]| FacePatch {
+            lower_thickness_m: bow_thickness(&bs, bs.radius),
+            upper_thickness_m: bow_thickness(&ts, ts.radius),
+            clearance_offset_m: gap + iface.hat_rim_waviness_m * (1.0 - (x * x - y * y) / (x * x + y * y)),
+            normal: edge_law,
+            friction,
+        })?.len();
+    }
     // the pedal pulls the hanging top shell ~1 cm down onto the bottom; let the suspension settle
     let settle = if pedal_n != 0.0 { 0.5 } else { 0.0 };
     if pedal_n != 0.0 {
@@ -1439,6 +1615,7 @@ fn build_hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f64,
     let os = pick_oversample(&mut ins, 0.6)?;
     let mut notes = vec![format!("hi-hat: {} + {} nodes, {pairs} rim contact pairs (friction {friction}), rim opening {:.2} mm, pedal {pedal_n} N, internal {} kHz", ins.bodies[ti].n, ins.bodies[bi].n, gap * 1e3, OUT_RATE * os as f64 / 1000.0),
                      iface.hat_receipt.into()];
+    notes.extend(felt_note);
     // a shell's receipt joins the notes, once when both shells carry the same one (hihat_spec's carry none)
     for p in [ts.provenance, bs.provenance].into_iter().flatten() {
         if !notes.iter().any(|n| n == p) {
@@ -1943,6 +2120,45 @@ mod wire_alignment_tests {
         let fine = wires.rows(0.0035);
         assert_eq!(fine.len(), 18);
         assert!(fine.iter().all(|&(_, count)| count == 1));
+    }
+
+    /// Twenty strands of which every other pulls a tenth more or less: each row carries the pull and the load of its
+    /// own strands, added up by hand from their places, and mass, bending and contact as before. Shares of exactly
+    /// one are no change at all.
+    #[test]
+    fn strands_of_unequal_pull_load_their_own_rows() {
+        let shares: [f64; STRANDS] = std::array::from_fn(|i| if i % 2 == 0 { 1.1 } else { 0.9 });
+        let build = |strand_pulls| {
+            let mut spec = snare();
+            spec.grid *= 6.0; // 21 mm: strands 4 mm apart lie on rows of 2, 5, 6, 5 and 2
+            let mut wires = spec.wires.unwrap();
+            wires.strands = STRANDS as i32;
+            spec.wires = Some(wires);
+            spec.strand_pulls = strand_pulls;
+            (wires, spec.grid, drum(&spec, &[]).unwrap().instrument)
+        };
+        let ((wires, h, even), (_, _, ones), (_, _, uneven)) = (build(None), build(Some([1.0; STRANDS])), build(Some(shares)));
+        let rows = |ins: &crate::Instrument| -> Vec<(String, f64, f64, f64)> {
+            ins.bodies.iter().filter(|b| b.name.starts_with("wire ")).map(|b| (b.name.clone(), b.tension, b.bias[0], b.mass[0])).collect()
+        };
+        assert_eq!(rows(&even), rows(&ones));
+        let close = |a: f64, b: f64| assert!((a - b).abs() < 1e-12 * b.abs(), "{a} != {b}");
+        let mut pull = 0.0;
+        for (even, uneven) in rows(&even).iter().zip(rows(&uneven)) {
+            let row: i64 = uneven.0["wire ".len()..].parse().unwrap();
+            let own: f64 = (0..STRANDS).filter(|&i| ((i as f64 - 9.5) * wires.spacing / h).round() as i64 == row).map(|i| shares[i]).sum();
+            close(uneven.1, own * wires.tension / h);
+            close(uneven.2, -own * wires.preload_per_m * h);
+            assert_eq!(uneven.3, even.3);
+            pull += own;
+        }
+        close(pull, 20.0);
+        assert!(rows(&even).iter().zip(rows(&uneven)).any(|(a, b)| (a.1 - b.1).abs() > 0.01 * a.1), "no row differs");
+        // Shares are of the mean pull: twenty that all say one and a half name another mean.
+        let (mut spec, wires) = (snare(), snare().wires.unwrap());
+        spec.wires = Some(Wires { strands: STRANDS as i32, ..wires });
+        spec.strand_pulls = Some([1.5; STRANDS]);
+        assert!(card_drum(&spec).is_err_and(|e| e.contains("their mean is 1")));
     }
 
     #[test]

@@ -1680,6 +1680,37 @@ fn g1_thin_parts_of_another_solid_keep_their_size_and_pull_and_take_its_mass_sti
 }
 
 #[test]
+fn g1_a_sheet_with_its_own_loss_keeps_its_card_in_all_else() {
+    let film = pack("declared film", 1390.0, 4e9, Some(0.38));
+    let stick = pack("declared striker", 800.0, 12e9, Some(0.3));
+    // It takes the place of a film loss curve, so there must be one.
+    assert!(binding(&film, &film, &stick).heads_lose([Some(0.1), None]).is_err());
+    let mut spec = kit::snare();
+    spec.grid *= 6.0;
+    let build = |spec: &kit::DrumSpec| crate::kit_cards::drum(spec, 1.0, &[], false, false).unwrap();
+    let (own, coated) = (build(&spec), build(&kit::DrumSpec { head_losses: [Some(0.12), None], ..spec }));
+    let (cards, coat) = (own.instrument.materials.as_ref().unwrap(), coated.instrument.materials.as_ref().unwrap());
+    let (lo, hi) = cards.film_band_hz(0).unwrap();
+    let middle = (lo * hi).sqrt();
+    for hz in [lo, middle, hi] {
+        assert_eq!(coat.film_tan_delta(0, hz).unwrap(), Some(0.12));
+        assert_eq!(coat.film_tan_delta(1, hz).unwrap(), cards.film_tan_delta(1, hz).unwrap());
+    }
+    assert!(cards.film_tan_delta(0, middle).unwrap().unwrap() < 0.04);
+    assert_eq!(coat.film_tan_delta(0, 2.0 * hi).unwrap(), None);
+    assert_eq!(coat.film_band_hz(0).unwrap(), (lo, hi));
+    for (a, b) in own.instrument.bodies.iter().zip(&coated.instrument.bodies) {
+        let bump: Vec<f64> = a.xy.iter().map(|&[x, y]| 1.0 + x - 0.5 * y * y).collect();
+        assert_eq!((&a.name, &a.mass, a.tension, a.stiff.quad(&bump)), (&b.name, &b.mass, b.tension, b.stiff.quad(&bump)));
+    }
+    for wrong in [0.0, -0.1, 1.0, f64::NAN] {
+        assert!(KitMaterials::clone(&cards).heads_lose([None, Some(wrong)]).is_err(), "{wrong}");
+    }
+    assert!(coated.notes.iter().any(|n| n.starts_with("the struck head loses as a sheet of the loss tangent 0.12")));
+    assert!(!coated.notes.iter().any(|n| n.starts_with("the other head loses")));
+}
+
+#[test]
 fn g1_snare_wires_without_a_sourced_steel_stay_the_fitted_strings_and_say_so() {
     let film = pack("declared film", 1390.0, 4e9, Some(0.38));
     let stick = pack("declared striker", 800.0, 12e9, Some(0.3));
@@ -1802,6 +1833,25 @@ fn card_crash_and_ride_weigh_their_printed_weights() {
     assert!(kit::CARD_CRASH_RECEIPT.contains("one source, one specimen") && kit::CARD_CRASH_RECEIPT.contains("1472 g"));
     let ride_receipt = ride.provenance.unwrap();
     assert!(ride_receipt.contains("knapp 2,4 kg") && ride_receipt.contains("2308-2435 g") && ride_receipt.contains("2375 g"));
+}
+
+#[test]
+fn card_splash_weighs_its_printed_weight() {
+    // Bonedo's 2014 test: 155 g for the Paiste 8" PST 5 Splash, the model the recorded kit's README names.
+    let (card, preset) = (kit::card_splash(), kit::splash());
+    let kg = kit::shell_mass(&card);
+    assert!((kg / 0.155 - 1.0).abs() < 1.0e-3, "splash {kg} kg");
+    // the preset's thicknesses weighed 254 g in B20, 1.6 times the real one: one scale brings both down
+    let preset_kg = kit::shell_mass(&preset);
+    assert!((preset_kg / 0.2536 - 1.0).abs() < 1.0e-3, "preset splash {preset_kg} kg");
+    for (thin, thick) in [(card.bow_thickness, preset.bow_thickness), (card.bell_thickness, preset.bell_thickness)] {
+        assert!((thin / thick - 0.597).abs() < 1.0e-3, "{thin} / {thick}");
+    }
+    assert_eq!((card.radius, card.bell_radius, card.bow_rise, card.bell_rise, card.grid),
+               (preset.radius, preset.bell_radius, preset.bow_rise, preset.bell_rise, preset.grid));
+    assert_eq!((card.elastic, card.t60), (*kit::CUSN8, [(500.0, 2.4), (10000.0, 2.4)]));
+    let receipt = card.provenance.unwrap();
+    assert!(receipt.contains("155 g") && receipt.contains("one source, one specimen") && receipt.contains("fitted to the recording"));
 }
 
 #[test]
@@ -2510,4 +2560,104 @@ fn the_head_dipole_takes_its_own_head_share_off_the_baffled_load() {
     ported.head_dipole = spec.head_dipole;
     let error = kit::drum_with_materials(&ported, &[], standard_gas(), &declared).err().expect("a port is not in the law's hybrid");
     assert!(error.contains("port"), "{error}");
+}
+
+/// Two plates on one rod shut by a pull that stays: on springs with the dashpot of a rattle they go on bobbing, on felt
+/// that loses a quarter of a radian they come to rest, and they rest where the felts' slow stiffness puts them.
+#[test]
+fn a_shut_pair_comes_to_rest_on_its_felts() {
+    use crate::kit_cards::{playable, Setup};
+    let swing = |felts: Option<[f64; 3]>| {
+        let mut live = playable("hihat", 5.0, &Setup { felts, ..Setup::default() }).unwrap();
+        live.set_hihat_pedal(80.0, 0.03).unwrap();
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for frame in 0..8_640 {
+            live.read_pressure(&mut [0.0f32]).unwrap();
+            let rod = live.instrument().bodies[2].w[0];
+            assert!(rod.is_finite());
+            if frame >= 4_800 { (low, high) = (low.min(rod), high.max(rod)); }
+        }
+        high - low
+    };
+    let (springs, felts) = (swing(None), swing(Some([1.0e5, 8.0e6, 0.25])));
+    assert!(springs > 5e-4, "the declared springs bob on: {springs}");
+    assert!(felts < 0.5 * springs, "{felts} against {springs}");
+}
+
+#[test]
+fn a_setting_that_would_do_nothing_or_mislead_is_refused() {
+    use crate::kit_cards::{assemble, Setup};
+    let refusal = |name: &str, setup: Setup| match assemble(name, 6.0, &setup) {
+        Err(why) => why,
+        Ok(_) => panic!("{name} took it"),
+    };
+    assert!(refusal("ride", Setup { filled_to_m: Some(-0.1), ..Setup::default() }).contains("filled-to is a drum's"));
+    assert!(refusal("hihat", Setup { wall_shares: Some([0.04; 6]), ..Setup::default() }).contains("wall-absorbs is a drum's"));
+    assert!(refusal("splash", Setup { head_losses: [Some(0.05), None], ..Setup::default() }).contains("head-loss is a drum's"));
+    assert!(refusal("kick", Setup { rim_places: Some(40), ..Setup::default() }).contains("no second one"));
+    assert!(refusal("crash", Setup { felts: Some([1e5, 2e5, 0.25]), ..Setup::default() }).contains("no such pair"));
+    assert!(refusal("hihat", Setup { felts: Some([1e5, 2e5, 0.0]), ..Setup::default() }).contains("loss tangent"));
+    assert!(refusal("kick", Setup { filled_to_m: Some(0.0), ..Setup::default() }).contains("50 % full"));
+    assert!(refusal("tom-12", Setup { plates_lose_every_wave: true, ..Setup::default() }).contains("air-loss all is for a cymbal"));
+    assert!(refusal("ride", Setup { plates_lose_every_wave: true, plates_silent: true, ..Setup::default() }).contains("not beside air-loss off"));
+    assert!(refusal("snare", Setup { waves_matched: true, ..Setup::default() }).contains("wave-speed sheet is for a cymbal"));
+    assert!(refusal("hihat", Setup { held_clock_hz: Some(48_000.0), ..Setup::default() }).contains("a single plate only"));
+}
+
+/// The bell of a small cymbal is steep, and a handful of shapes inside it ask for twice the clock that the rest needs.
+/// Held to the slower one, the cymbal keeps its other shapes and takes a hard blow; held to half of that, it is refused.
+#[test]
+fn a_cymbal_held_to_a_clock_gives_up_only_the_few_shapes_of_its_bell() {
+    use crate::kit_cards::{assemble, Setup};
+    use crate::shell_radiation::rest_modes;
+    let set = |held_clock_hz: Option<f64>| Setup { held_clock_hz, waves_matched: true, plates_silent: true, ..Setup::default() };
+    let (mut plain, mut held) = (assemble("splash", 2.5, &set(None)).unwrap(), assemble("splash", 2.5, &set(Some(48_000.0))).unwrap());
+    assert_eq!((plain.piece.instrument.rate, held.piece.instrument.rate), (96_000.0, 48_000.0));
+    let note = held.piece.notes.iter().find(|n| n.contains("follow their force")).expect("it says so");
+    assert!(held.piece.notes.iter().any(|n| n.contains("stepped at 48 kHz")), "{note}");
+    // Slowing takes nothing from the stiffness or the nodal mass: the shapes at rest are the same bits.
+    let shapes = |a: &mut crate::kit_cards::Assembly| rest_modes(&mut a.piece.instrument.bodies[0], 2.0 * std::f64::consts::PI * 10_000.0).unwrap().modes;
+    let (a, b) = (shapes(&mut plain), shapes(&mut held));
+    assert!(a.len() > 200 && a.iter().zip(&b).all(|(x, y)| x.0.to_bits() == y.0.to_bits() && x.1 == y.1), "{}", a.len());
+    // A blow of the stick on the bow, both ways.
+    let struck = |assembly: crate::kit_cards::Assembly| {
+        let mut ins = assembly.piece.instrument;
+        let every = (ins.rate / 48_000.0) as usize;
+        let node = ins.bodies[0].footprint(0.07, 0.0, 0.0);
+        let force: Vec<(f64, f64)> = vec![(0.0, 0.0), (1.5e-4, 150.0), (3.0e-4, 0.0)];
+        for (n, share) in node {
+            ins.drives.push(crate::Drive { body: 0, node: n, knots: force.iter().map(|(t, f)| (*t, f * share)).collect() });
+        }
+        let mut out = vec![0.0; ins.mics.len()];
+        let mut most = 0.0_f64;
+        for _ in 0..(960 * every) {
+            ins.try_step(&mut out).unwrap();
+            most = most.max(ins.bodies[0].w.iter().fold(0.0_f64, |a, w| a.max(w.abs())));
+        }
+        (most, ins.bodies[0].w.clone())
+    };
+    let ((far, _), (held_far, _)) = (struck(plain), struck(held));
+    assert!(far > 1e-4 && (held_far / far - 1.0).abs() < 0.02, "it bends by {far} m, held to the clock by {held_far}");
+    let refused = assemble("splash", 2.5, &set(Some(24_000.0))).err().expect("too many");
+    assert!(refused.contains("Only a few may be slowed"), "{refused}");
+}
+
+/// A plate whose waves are matched to its sheet's speed turns faster at the top of its lattice, by up to 1.29 times, and at
+/// the bottom as it did. The clock is chosen for the plate that is there.
+#[test]
+fn a_matched_cymbal_keeps_its_lowest_modes_and_gets_the_clock_it_needs() {
+    use crate::kit_cards::{assemble, Setup};
+    use crate::shell_radiation::rest_modes;
+    let build = |waves_matched: bool| assemble("splash", 2.5, &Setup { waves_matched, plates_silent: true, ..Setup::default() }).unwrap().piece;
+    let (mut plain, mut matched) = (build(false), build(true));
+    assert!(matched.notes.iter().any(|n| n.contains("fourth order")) && !plain.notes.iter().any(|n| n.contains("fourth order")));
+    let top = |piece: &mut kit::Piece| piece.instrument.bodies[0].max_rate2_with_shell().sqrt();
+    let (slow, fast) = (top(&mut plain), top(&mut matched));
+    // Where a light cell at the rim is the fastest thing, nothing changes: matching leaves the edge alone.
+    assert!((0.999..1.30).contains(&(fast / slow)), "the fastest motion turns {} times as fast", fast / slow);
+    assert!(fast / matched.instrument.rate < 2.0, "{} steps a second for {fast} rad/s", matched.instrument.rate);
+    let lowest = |piece: &mut kit::Piece| rest_modes(&mut piece.instrument.bodies[0], f64::INFINITY).unwrap().modes[..4].iter().map(|m| m.0).collect::<Vec<f64>>();
+    for (a, b) in lowest(&mut plain).iter().zip(lowest(&mut matched)) {
+        assert!(b / a > 0.999_999 && b / a < 1.06, "{} Hz became {} Hz", a / std::f64::consts::TAU, b / std::f64::consts::TAU);
+    }
 }

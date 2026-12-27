@@ -33,7 +33,7 @@
 //! in the gas, motion along the surface.
 
 use crate::helmholtz::gauss_legendre;
-use fs_la::eigen_complex::lu_complex;
+use fs_la::eigen_complex::{LuComplex, lu_complex};
 use fs_math::{c64::C64, det};
 use std::f64::consts::PI;
 
@@ -47,7 +47,7 @@ const PER_PIECE: usize = 3;
 /// Most unknowns one angular order may have.
 pub const MAX_NODES: usize = 900;
 /// Highest angular order.
-pub const MAX_ORDER: usize = 32;
+pub const MAX_ORDER: usize = 48;
 /// Points inside the body at which the pressure must vanish.
 const INSIDE: usize = 16;
 /// The surface and the far field may disagree by this share of the resistance,
@@ -126,6 +126,29 @@ pub struct Load {
     /// Largest disagreement of the two on the diagonal, relative to the latter,
     /// beyond the floor of the surface integral.
     pub power_defect: f64,
+}
+
+/// One order's equations at the nodes and the points inside, and the factor of
+/// their normal equations.
+struct Equations {
+    matrix: Vec<C64>,
+    factor: LuComplex,
+    nodes: usize,
+}
+
+impl Equations {
+    /// The pressure at the nodes for the right-hand side `drive(row)`.
+    fn solve(&self, drive: impl Fn(usize) -> C64) -> Vec<C64> {
+        let mut p = vec![C64::ZERO; self.nodes];
+        for (row, line) in self.matrix.chunks_exact(self.nodes).enumerate() {
+            let drive = drive(row);
+            for (sum, a) in p.iter_mut().zip(line) {
+                *sum = *sum + a.conj() * drive;
+            }
+        }
+        self.factor.solve(&mut p);
+        p
+    }
 }
 
 /// A closed surface of revolution, cut up for wavenumbers up to a highest one.
@@ -404,13 +427,110 @@ impl RevolvedBody {
         out
     }
 
-    fn load(&self, k: f64, motion: &Motion, kernels: &[[C64; 2]], orders: usize) -> Result<Load, String> {
-        let (n, m) = (self.nodes.len(), motion.order);
+    /// What plane waves of unit pressure do to the body at rest: they come from
+    /// far away, from directions of these cosines to the axis, and are
+    /// `exp(-i k d.x)` without the body. The answer is the pressure on the
+    /// outline, `[order][direction][node]`; at the angle `theta` from the
+    /// direction's own half plane it is the sum over the orders of
+    /// `value cos(order theta)`.
+    ///
+    /// By reciprocity `value` is also how a small source on the surface is heard
+    /// far away in that direction, against the same source in free space.
+    ///
+    /// # Errors
+    /// Refuses a wavenumber above the one the outline was cut for, one that
+    /// needs an order above [`MAX_ORDER`], a cosine beyond one and a singular
+    /// system.
+    pub fn under_plane_waves(&self, k: f64, cosines: &[f64]) -> Result<Vec<Vec<Vec<C64>>>, String> {
+        let refuse = |what: &str| format!("body of revolution at k = {k}: {what}");
+        if !(k.is_finite() && k > 0.0 && k <= self.highest_k) {
+            return Err(refuse("the outline was not cut for this wavenumber"));
+        }
+        if cosines.iter().any(|c| !(c.abs() <= 1.0)) {
+            return Err(refuse("a direction's cosine lies beyond one"));
+        }
+        let sines: Vec<f64> = cosines.iter().map(|c| (1.0 - c * c).sqrt()).collect();
+        let widest = self.nodes.iter().fold(0.0f64, |a, p| a.max(p.radius));
+        // Orders beyond the wave's own argument fall faster than exponentially.
+        let reach = k * widest * sines.iter().fold(0.0f64, |a, &s| a.max(s));
+        let top = (reach + 3.0 * reach.cbrt()).ceil() as usize + 3;
+        if top > MAX_ORDER {
+            return Err(refuse("it needs too high an order"));
+        }
+        let kernels = self.kernels(k, top);
+        let field: Vec<[f64; 2]> =
+            self.nodes.iter().map(|p| [p.radius, p.height]).chain(self.inside.iter().copied()).collect();
+        (0..=top)
+            .map(|m| {
+                let equations = self.equations(&kernels, top + 1, m).map_err(|e| refuse(&e))?;
+                // exp(-i z cos theta) = sum of (2 - [m = 0]) (-i)^m J_m(z) cos(m theta).
+                let turn = [C64::ONE, C64::new(0.0, -1.0), C64::from_re(-1.0), C64::new(0.0, 1.0)][m % 4]
+                    .scale(if m == 0 { 1.0 } else { 2.0 });
+                Ok(cosines
+                    .iter()
+                    .zip(&sines)
+                    .map(|(cos, sin)| {
+                        equations.solve(|row| {
+                            let (s, c) = det::sin_cos(-k * field[row][1] * cos);
+                            (turn * C64::new(c, s)).scale(bessel_j(m, k * field[row][0] * sin))
+                        })
+                    })
+                    .collect())
+            })
+            .collect()
+    }
+
+    /// How the flat upper end is heard far away, against the same end in an
+    /// infinite rigid wall, in directions of these cosines to the axis: the mean
+    /// over the end of the free body's pressure from a small source there over
+    /// the wall's, both referred to that source. Behind the end's plane the
+    /// wall's is that of the mirror image of the direction.
+    ///
+    /// It is one along the axis for short waves, one half everywhere for long
+    /// ones and near one half in the end's own plane for all.
+    ///
+    /// # Errors
+    /// Refuses a body without a flat upper end, and what
+    /// [`Self::under_plane_waves`] refuses.
+    pub fn end_against_wall(&self, k: f64, cosines: &[f64]) -> Result<Vec<C64>, String> {
+        let height = self.pieces[self.pieces.len() - 1].end[1];
+        let end: Vec<(usize, &Node)> = self
+            .nodes
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.normal[1] == 1.0 && (p.height - height).abs() <= 1e-12 * self.size)
+            .collect();
+        let area: f64 = end.iter().map(|(_, p)| p.area).sum();
+        if end.is_empty() {
+            return Err("body of revolution: its upper end is not flat".into());
+        }
+        let lit = self.under_plane_waves(k, cosines)?;
+        Ok(cosines
+            .iter()
+            .enumerate()
+            .map(|(direction, &cos)| {
+                let sin = (1.0 - cos * cos).sqrt();
+                let (s, c) = det::sin_cos(k * height * cos);
+                // The angular integral of cos(m theta) exp(i z cos theta) is 2 pi i^m J_m(z).
+                let turns = [C64::ONE, C64::new(0.0, 1.0), C64::from_re(-1.0), C64::new(0.0, -1.0)];
+                let sum = lit.iter().enumerate().fold(C64::ZERO, |sum, (m, order)| {
+                    let part = end.iter().fold(C64::ZERO, |sum, &(node, p)| {
+                        sum + order[direction][node].scale(p.area * bessel_j(m, k * p.radius * sin))
+                    });
+                    sum + turns[m % 4] * part
+                });
+                (sum * C64::new(c, s)).scale(0.5 / area)
+            })
+            .collect())
+    }
+
+    /// The surface equation of one order and its factor.
+    fn equations(&self, kernels: &[[C64; 2]], orders: usize, m: usize) -> Result<Equations, String> {
+        let n = self.nodes.len();
         let rows = n + self.inside.len();
-        let kernel = |row: usize, node: usize| kernels[(row * n + node) * orders + m];
         let entry = |row: usize, node: usize| {
             let own = if row == node { C64::from_re(0.5) } else { C64::ZERO };
-            own - kernel(row, node)[1]
+            own - kernels[(row * n + node) * orders + m][1]
         };
         // Least squares through the normal equations: the system is of the
         // second kind and well conditioned once the points inside are in.
@@ -425,23 +545,27 @@ impl RevolvedBody {
             }
         }
         let factor = lu_complex(&normal, n).map_err(|_| "singular system".to_string())?;
+        Ok(Equations { matrix, factor, nodes: n })
+    }
+
+    fn load(&self, k: f64, motion: &Motion, kernels: &[[C64; 2]], orders: usize) -> Result<Load, String> {
+        let (n, m) = (self.nodes.len(), motion.order);
+        let kernel = |row: usize, node: usize| kernels[(row * n + node) * orders + m];
+        let equations = self.equations(kernels, orders, m)?;
         let count = motion.shapes.len();
         // The angular integral of cos^2.
         let share = if m == 0 { 1.0 } else { 0.5 };
-        let mut pressures = vec![];
-        for shape in &motion.shapes {
-            let mut p = vec![C64::ZERO; n];
-            for (row, line) in matrix.chunks_exact(n).enumerate() {
-                let drive = shape.iter().enumerate().fold(C64::ZERO, |sum, (node, &v)| {
-                    if v == 0.0 { sum } else { sum - kernel(row, node)[0].scale(v) }
-                }) * C64::new(0.0, k);
-                for (sum, a) in p.iter_mut().zip(line) {
-                    *sum = *sum + a.conj() * drive;
-                }
-            }
-            factor.solve(&mut p);
-            pressures.push(p);
-        }
+        let pressures: Vec<Vec<C64>> = motion
+            .shapes
+            .iter()
+            .map(|shape| {
+                equations.solve(|row| {
+                    shape.iter().enumerate().fold(C64::ZERO, |sum, (node, &v)| {
+                        if v == 0.0 { sum } else { sum - kernel(row, node)[0].scale(v) }
+                    }) * C64::new(0.0, k)
+                })
+            })
+            .collect();
         let mut impedance = Vec::with_capacity(count * count);
         for shape in &motion.shapes {
             for p in &pressures {

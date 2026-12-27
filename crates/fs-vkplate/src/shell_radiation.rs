@@ -32,6 +32,20 @@
 //! own resistance only, and the receipt prints, beside the overlaps, the share sum_n |R_mn| / R_mm of
 //! the cross resistance it drops, over the modes of its sector outside its cluster, at its own
 //! frequency. Modes in different sectors do not couple through the kernel.
+//!
+//! The waves past that limit (`Body::extend_shell_radiation`). A thin sheet's short waves outrun sound above its
+//! coincidence and then lose as much as an endless sheet does, 2 sigma = 2 rho0 c / (m sqrt(1 - fc / f)): why a
+//! window pane lets sound of that pitch through. On a square lattice the same waves are slow: second differences at
+//! spacing h see 4 sin^2(k h / 2) / h^2 where the wave has k^2, so a wave four spacings long already runs a fifth too
+//! slowly and one of two spacings at 0.41 of its speed. A lattice whose fastest wave is slower than sound has no
+//! coincidence at all, and what contacts and large bending push into its shortest waves never leaves. The loss
+//! belongs to the wave's length, which the lattice has right: each mode past the limit therefore takes the resistance
+//! of its shape at the frequency that the sheet itself gives waves of that length, though it goes on ringing at the
+//! lattice's. Its length is read from the power spectrum of the shape, eased to nothing at the rim: the mean of k^2
+//! over the mean of what second differences see is how much faster the sheet's own mode is. Where half a sound wave
+//! is shorter than one spacing the double sum folds over, and the endless sheet's closed form stands in; there every
+//! mode is far above coincidence. These modes take their own resistance only: they overlap strongly, and what one
+//! makes another lose averages to nothing over their beats.
 use super::*;
 use fs_la::eigen::householder_eigh;
 use std::borrow::Cow;
@@ -254,6 +268,31 @@ impl RayleighGrid {
         self.fft2(&mut pr, &mut pi, true);
         let scale = 1.0 / len as f64;
         self.at.iter().map(|&a| pr[a] * scale).collect()
+    }
+
+    /// Mean square wavenumbers of a shape's waves, weighted by their power [1/m^2]: their own, and what a sheet's lattice
+    /// of spacing `h` sees of them, by its second differences alone or `matched` to the sheet's speed (`wave_speed`).
+    fn square_wavenumbers(&self, shape: &[f64], h: f64, matched: bool) -> (f64, f64) {
+        let n = self.size;
+        let (mut re, mut im) = (vec![0.0; n * n], vec![0.0; n * n]);
+        for (&a, &v) in self.at.iter().zip(shape) {
+            re[a] = v;
+        }
+        self.fft2(&mut re, &mut im, false);
+        let axis: Vec<(f64, f64)> = (0..n).map(|i| {
+            let turn = 2.0 * PI * if i <= n / 2 { i as f64 } else { i as f64 - n as f64 } / n as f64;
+            (turn * turn, 4.0 * (0.5 * turn).sin().powi(2))
+        }).collect();
+        let (mut power, mut own, mut seen) = (0.0, 0.0, 0.0);
+        for (p, (a, b)) in re.iter().zip(&im).enumerate() {
+            let e = a * a + b * b;
+            let (x, y) = (axis[p % n], axis[p / n]);
+            power += e;
+            own += e * (x.0 + y.0);
+            let plain = x.1 + y.1;
+            seen += e * if matched { (plain * plain + plain * (x.1 * x.1 + y.1 * y.1) / 6.0).sqrt() } else { plain };
+        }
+        (own / power / (h * h), seen / power / (h * h))
     }
 
     /// In-place radix-2 transform of one row or column (unnormalised; `inverse` conjugates).
@@ -579,7 +618,7 @@ impl Body {
         if !self.radiates {
             return Err(format!("{name}: shell radiation needs a body the microphones hear"));
         }
-        if self.shape_damping.is_some() || self.head_radiation.is_some() {
+        if self.shape_damping.is_some() || (self.head_radiation.is_some() && self.slowed.is_none()) {
             return Err(format!("{name}: shell radiation attaches once, and not beside shape damping or a head radiation load"));
         }
         let (rho, c) = (gas.density, gas.sound_speed);
@@ -599,6 +638,9 @@ impl Body {
         let unloaded = rest.modes.len() - loaded.len();
         if loaded.is_empty() {
             return Err(format!("{name}: no rest mode lies at or below {loaded_hz:.1} Hz"));
+        }
+        if self.slowed.is_some_and(|s| loaded.iter().any(|m| m.0 * m.0 > s.limit2)) {
+            return Err(format!("{name}: some of the shapes up to {loaded_hz:.1} Hz were slowed; their loss belongs to the short waves (extend_shell_radiation)"));
         }
         let load = radiation_load(&loaded, &grid, self.h, rho, c, tau, cluster_overlap)
             .map_err(|e| format!("{name}: shell radiation: {e}"))?;
@@ -681,7 +723,100 @@ impl Body {
                 overlap_text(load.overlap[i]), load.cluster[i].map_or("none".into(), |g| g.to_string())
             ));
         }
-        self.shape_damping = Some(ShapeDamping { mphi, two_sigma, rate_bound: bound, dissipated_j: 0.0 });
+        self.shape_damping = Some(ShapeDamping { mphi, two_sigma, rate_bound: bound, dissipated_j: 0.0, folded: None });
         Ok(lines)
     }
+
+    /// Every rest mode above `loaded_hz` with the loss of the sound it sends out, taken at the frequency that the sheet
+    /// itself gives waves of its length (module docs). In rising order of the lattice's frequency.
+    pub(crate) fn short_wave_losses(&mut self, gas: &GasState, dipole_radius: f64, loaded_hz: f64) -> Result<Vec<ShortWaveLoss>, String> {
+        let (rho, c, h) = (gas.density, gas.sound_speed, self.h);
+        let rest = rest_modes(self, f64::INFINITY)?;
+        let grid = RayleighGrid::new(&self.xy, h)?;
+        let tau = 4.0 * dipole_radius / (3.0 * PI * c);
+        let from_centre = |p: &[f64; 2]| (p[0] * p[0] + p[1] * p[1]).sqrt();
+        let rim = self.xy.iter().map(from_centre).fold(0.0_f64, f64::max) + h;
+        let ease: Vec<f64> = self.xy.iter().map(|p| (0.5 * PI * from_centre(p) / rim).cos().powi(2)).collect();
+        rest.modes.into_iter().filter(|m| m.0 > 2.0 * PI * loaded_hz).map(|(omega, phi, _)| {
+            let eased: Vec<f64> = phi.iter().zip(&ease).map(|(p, e)| p * e).collect();
+            let (own, seen) = grid.square_wavenumbers(&eased, h, self.waves_matched);
+            let sheet_omega = omega * own / seen;
+            let k = sheet_omega / c;
+            let summed = k * h <= PI;
+            let resistance = if summed {
+                sheet_omega * rho / (2.0 * PI) * h.powi(4) * dot(&phi, &grid.convolve(&phi, k))
+            } else if own < k * k {
+                rho * c * h * h * dot(&phi, &phi) / (1.0 - own / (k * k)).sqrt()
+            } else {
+                0.0
+            };
+            let wt = (sheet_omega * tau).powi(2);
+            let two_sigma = 2.0 * wt / (1.0 + wt) * resistance.max(0.0);
+            if !two_sigma.is_finite() {
+                return Err(format!("{}: the loss of the mode at {:.0} Hz is not finite", self.name, omega / (2.0 * PI)));
+            }
+            Ok(ShortWaveLoss { omega, sheet_omega, two_sigma, summed, phi })
+        }).collect()
+    }
+
+    /// The loss of the sound sent out by every wave of the lattice past `loaded_hz`, the limit given to
+    /// [`Body::attach_shell_radiation`], which must come first and whose loads stay as they are. Afterwards the loss has
+    /// about as many shapes as the shell has nodes, and is applied over a quarter of the grid.
+    /// Refused without that first step, a second time, and by every refusal of the rest-mode solve. Returns a receipt line.
+    pub fn extend_shell_radiation(&mut self, gas: &GasState, dipole_radius: f64, loaded_hz: f64) -> Result<String, String> {
+        let name = self.name.clone();
+        if self.tension > 0.0 || self.shape_damping.as_ref().is_none_or(|s| s.folded.is_some()) {
+            return Err(format!("{name}: the short waves' loss extends a free shell's radiation loss once, after attach_shell_radiation"));
+        }
+        if !(gas.density > 0.0 && gas.density.is_finite() && gas.sound_speed > 0.0 && gas.sound_speed.is_finite()
+            && dipole_radius > 0.0 && dipole_radius.is_finite() && loaded_hz > 0.0 && loaded_hz.is_finite()) {
+            return Err(format!("{name}: the short waves' loss needs a positive finite gas density, sound speed, dipole radius and limit"));
+        }
+        let waves = self.short_wave_losses(gas, dipole_radius, loaded_hz)?;
+        let (Some(first), Some(last)) = (waves.first(), waves.last()) else { return Ok(format!("{name}: the grid holds no wave above {loaded_hz:.0} Hz")) };
+        let hz = |omega: f64| omega / (2.0 * PI);
+        let mut bands: BTreeMap<i32, Vec<f64>> = BTreeMap::new();
+        for w in &waves { bands.entry((hz(w.sheet_omega) / 1000.0).log2().floor() as i32).or_default().push(w.two_sigma); }
+        let octaves: Vec<String> = bands.into_iter().map(|(b, rates)| {
+            let low = 1000.0 * 2f64.powi(b);
+            let count = rates.len();
+            let sigma = median(rates) / 2.0;
+            format!("{low:.0}-{:.0} Hz ({count}) {}", 2.0 * low, t60_text(if sigma > 0.0 { 6.907755 / sigma } else { f64::INFINITY }))
+        }).collect();
+        let line = format!(
+            "shell radiation past that limit: {} more rest modes, {:.0} to {:.0} Hz on this grid, each at the frequency the sheet gives waves of its length, up to {:.0} Hz; {} of them, where the grid is too coarse to sum their sound, lose what an endless sheet loses; median T60 by octave of that frequency: {}",
+            waves.len(), hz(first.omega), hz(last.omega), hz(waves.iter().map(|w| w.sheet_omega).fold(0.0_f64, f64::max)),
+            waves.iter().filter(|w| !w.summed).count(), octaves.join("; ")
+        );
+        let mut damping = self.shape_damping.take().ok_or("no loss to extend")?;
+        let before = damping.two_sigma.len();
+        for w in waves.iter().filter(|w| w.two_sigma > 0.0) {
+            damping.mphi.push(w.phi.iter().zip(&self.mass).map(|(p, m)| p * m).collect());
+            damping.two_sigma.push(w.two_sigma);
+        }
+        // The added shapes are other modes of the same shell, M-orthonormal to one another and to those before, so the
+        // largest rate of either set bounds the whole.
+        damping.rate_bound = damping.two_sigma.iter().fold(damping.rate_bound, |a, &b| a.max(b * (1.0 + 1e-9)));
+        if let Some(slowed) = &self.slowed {
+            // The force grows with the inertia of a slowed shape, so its rate, and the bound on all rates, stay.
+            let on = waves.iter().filter(|w| w.two_sigma > 0.0);
+            for (force, w) in damping.two_sigma[before..].iter_mut().zip(on) { *force *= slowed.inertia_of(w.omega); }
+        }
+        let folded = damping.fold_mirrors(&self.xy, self.h);
+        self.shape_damping = Some(damping);
+        if folded { Ok(line) } else { Err(format!("{name}: a rest mode of the shell is neither even nor odd across an axis of its grid")) }
+    }
+}
+
+/// One rest mode of a lattice past the limit of its resolved waves (`Body::short_wave_losses`).
+pub(crate) struct ShortWaveLoss {
+    /// The mode's angular frequency on the lattice, and in the sheet itself [rad/s].
+    pub(crate) omega: f64,
+    pub(crate) sheet_omega: f64,
+    /// The rate at which its energy leaves as sound [1/s].
+    pub(crate) two_sigma: f64,
+    /// Whether that is the double sum over the lattice, or the endless sheet's closed form.
+    pub(crate) summed: bool,
+    /// Its shape, phi' M phi = 1.
+    pub(crate) phi: Vec<f64>,
 }

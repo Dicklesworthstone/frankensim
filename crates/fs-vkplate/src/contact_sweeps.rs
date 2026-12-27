@@ -41,65 +41,140 @@ struct Shared {
     moved: f64,
 }
 
+/// One node of a footprint, with what its body makes of it in this step.
+#[derive(Clone, Copy)]
+struct Term {
+    /// Index into the flat poses.
+    place: usize,
+    /// Index into the stretch energies: slot 0 stands for a body whose nodes answer alone, and nothing moves it.
+    shared: usize,
+    weight: f64,
+    /// The node's way under a unit force on itself, and under one on the footprint.
+    give: f64,
+    way: f64,
+    /// What the node's way adds to the shared number, and the node's way when that number moves by one.
+    pull: f64,
+    lean: f64,
+}
+
+/// One contact in this step.
+#[derive(Clone, Copy)]
+struct Touch {
+    /// Where the terms of its two faces begin and end, and those of its friction's two directions once it has rubbed.
+    faces: [usize; 3],
+    slides: [usize; 3],
+    friction: usize,
+    /// What it gives way pressed and rubbed [m/N]: NaN until the surfaces meet, as most of a rim's never do in a step.
+    give: [f64; 2],
+    /// Where its slip is counted from.
+    behind: [f64; 2],
+    force: [f64; 3],
+}
+
+/// The step's footprints, laid out one after another: the sweeps read each of them several times.
 #[derive(Clone, Default)]
 pub(crate) struct Workspace {
+    /// By body, how many of its nodes a contact may touch here: none where the joint solve is needed.
+    limits: Vec<usize>,
     shared: Vec<Shared>,
-    /// Index into `shared` by body, `usize::MAX` for a body whose nodes answer alone.
-    of: Vec<usize>,
-    /// By contact slot: the friction that rides on it, its three compliances, and its forces [N].
+    /// By body: where its nodes begin among `poses`, `usize::MAX` while untouched, and which of `shared` it moves.
+    of: Vec<(usize, usize)>,
+    /// The next places of the touched bodies' nodes, without what their shared numbers add.
+    poses: Vec<f64>,
+    terms: Vec<Term>,
+    touches: Vec<Touch>,
+    /// By contact, the friction that rides on it.
     friction: Vec<usize>,
-    give: Vec<[f64; 2]>,
-    force: Vec<[f64; 3]>,
-    pose: Vec<f64>,
 }
 
 type Terms = [(usize, usize, f64)];
 
+/// What a footprint gives way under a unit force on itself [m/N].
+fn compliance(terms: &[Term], shared: &[Shared]) -> f64 {
+    let mut own = 0.0;
+    let mut through = [(0, 0.0); 4];
+    for t in terms {
+        own += t.weight * t.weight * t.give;
+        if t.shared != 0 {
+            if let Some(slot) = through.iter_mut().find(|slot| slot.0 == t.shared || slot.0 == 0) {
+                slot.0 = t.shared;
+                slot.1 += t.weight * t.pull * t.give;
+            }
+        }
+    }
+    own - through.iter().take_while(|slot| slot.0 != 0).map(|&(s, sum)| sum * sum * shared[s].inverse).sum::<f64>()
+}
+
 impl Workspace {
+    /// Lay two footprints out for this step, with the bodies they are the first to touch. Returns where they begin and end.
+    fn lay(&mut self, bodies: &[Body], parts: [&Terms; 2], k: f64) -> [usize; 3] {
+        let mut at = [self.terms.len(); 3];
+        for (part, terms) in parts.into_iter().enumerate() {
+            for &(b, i, weight) in terms {
+                let body = &bodies[b];
+                if self.of[b].0 == usize::MAX {
+                    self.of[b] = (self.poses.len(), if body.sav { self.shared.len() } else { 0 });
+                    self.poses.extend_from_slice(&body.wn);
+                    if body.sav {
+                        let own: f64 = body.g.iter().zip(&body.cf).map(|(g, c)| g * g * c[0]).sum();
+                        self.shared.push(Shared { body: b, inverse: 1.0 / (4.0 + own), moved: 0.0 });
+                    }
+                }
+                let ((start, shared), give) = (self.of[b], body.compliance(i, k));
+                let (pull, lean) = if shared == 0 { (0.0, 0.0) } else { (body.g[i], body.g[i] * body.cf[i][0]) };
+                self.terms.push(Term { place: start + i, shared, weight, give, way: give * weight, pull, lean });
+            }
+            at[part + 1] = self.terms.len();
+        }
+        at
+    }
+
     /// The displacement a footprint reads at the forces applied so far.
     #[inline]
-    fn read(&self, bodies: &[Body], terms: &Terms) -> f64 {
+    fn read(&self, at: [usize; 3], part: usize) -> f64 {
         let mut sum = 0.0;
-        for &(b, i, w) in terms {
-            let body = &bodies[b];
-            sum += w * match self.of[b] {
-                usize::MAX => body.wn[i],
-                s => body.wn[i] + body.g[i] * body.cf[i][0] * self.shared[s].moved,
-            };
-        }
+        for t in &self.terms[at[part]..at[part + 1]] { sum += t.weight * (self.poses[t.place] + t.lean * self.shared[t.shared].moved); }
         sum
     }
 
     /// Apply a force against the footprint.
     #[inline]
-    fn push(&mut self, bodies: &mut [Body], terms: &Terms, force: f64, k: f64) {
-        for &(b, i, w) in terms {
-            let body = &mut bodies[b];
-            let moved = body.compliance(i, k) * w * force;
-            body.wn[i] -= moved;
-            if self.of[b] != usize::MAX {
-                let shared = &mut self.shared[self.of[b]];
-                shared.moved += body.g[i] * moved * shared.inverse;
-            }
+    fn push(&mut self, at: [usize; 3], part: usize, force: f64) {
+        for t in &self.terms[at[part]..at[part + 1]] {
+            let moved = t.way * force;
+            self.poses[t.place] -= moved;
+            let shared = &mut self.shared[t.shared];
+            shared.moved += t.pull * moved * shared.inverse;
         }
     }
 
-    /// What a footprint gives way under a unit force on itself [m/N].
-    fn compliance(&self, bodies: &[Body], sides: [&Terms; 2], k: f64) -> f64 {
-        let mut own = 0.0;
-        let mut through = [(usize::MAX, 0.0); 4];
-        for &(b, i, w) in sides.into_iter().flatten() {
-            let give = bodies[b].compliance(i, k);
-            own += w * w * give;
-            let s = self.of[b];
-            if s != usize::MAX {
-                if let Some(slot) = through.iter_mut().find(|t| t.0 == s || t.0 == usize::MAX) {
-                    slot.0 = s;
-                    slot.1 += w * bodies[b].g[i] * give;
-                }
-            }
+    /// How far the contact's faces are into each other.
+    #[inline]
+    fn depth(&self, slot: usize, gap: f64) -> f64 {
+        let faces = self.touches[slot].faces;
+        self.read(faces, 0) - self.read(faces, 1) - gap
+    }
+
+    /// What the contact gives way pressed.
+    fn give(&mut self, slot: usize) -> f64 {
+        let touch = &mut self.touches[slot];
+        if touch.give[0].is_nan() { touch.give[0] = compliance(&self.terms[touch.faces[0]..touch.faces[2]], &self.shared); }
+        touch.give[0]
+    }
+
+    /// Lay out what the contact rubs with, the first time in a step that it does.
+    fn grip(&mut self, slot: usize, fr: &Friction, bodies: &[Body], k: f64) -> Touch {
+        if self.touches[slot].give[1].is_nan() {
+            let slides = self.lay(bodies, [&fr.sx, &fr.sy], k);
+            let touch = &mut self.touches[slot];
+            touch.slides = slides;
+            touch.give[1] = compliance(&self.terms[slides[0]..slides[1]], &self.shared).max(compliance(&self.terms[slides[1]..slides[2]], &self.shared));
+            touch.behind = [&fr.sx, &fr.sy].map(|terms| terms.iter().map(|&(b, i, w)| {
+                let (now, before) = (bodies[b].w[i], bodies[b].wp[i]);
+                w * (now + OLDER * (before - now))
+            }).sum::<f64>());
         }
-        own - through.iter().take_while(|t| t.0 != usize::MAX).map(|&(s, sum)| sum * sum * self.shared[s].inverse).sum::<f64>()
+        self.touches[slot]
     }
 }
 
@@ -134,17 +209,18 @@ pub(crate) fn solve(
     if sweeps.most == 0 || !(sweeps.tolerance > 0.0 && sweeps.tolerance.is_finite()) {
         return Some(Err(SolveError::InvalidInput("contact sweeps need at least one sweep and a positive tolerance")));
     }
-    let of = |one: &Terms, other: &Terms, bodies: &[Body]| one.iter().chain(other).all(|&(b, i, _)| {
-        bodies.get(b).is_some_and(|body| i < body.n
-            && (!body.nonlocal_response() || (body.sav && body.air_mass == 0.0 && body.head_radiation.is_none())))
-    });
-    if contacts.iter().any(|c| c.active && !of(&c.a, &c.b, bodies)) { return None; }
+    work.limits.clear();
+    work.limits.extend(bodies.iter().map(|body| {
+        if !body.nonlocal_response() || (body.sav && body.air_mass == 0.0 && body.head_radiation.is_none()) { body.n } else { 0 }
+    }));
+    let within = |terms: &Terms| terms.iter().all(|&(b, i, _)| work.limits.get(b).is_some_and(|&n| i < n));
+    if contacts.iter().any(|c| c.active && !(within(&c.a) && within(&c.b))) { return None; }
     let rubs = |fr: &Friction| fr.mu > 0.0 && contacts.get(fr.contact).is_some_and(|c| c.active);
-    if frictions.iter().any(|fr| rubs(fr) && !of(&fr.sx, &fr.sy, bodies)) { return None; }
+    if frictions.iter().any(|fr| rubs(fr) && !(within(&fr.sx) && within(&fr.sy))) { return None; }
     if let Err(error) = contact_response::prepare::<false>(bodies, contacts, queue, normal, k) { return Some(Err(error)); }
     let count = normal.indices.len();
     applied.resize(frictions.len(), [0.0; 2]);
-    // The friction that rides on each contact, and the bodies that share a stretch energy.
+    // The friction that rides on each contact.
     work.friction.clear();
     work.friction.resize(contacts.len(), usize::MAX);
     for (index, fr) in frictions.iter_mut().enumerate() {
@@ -153,111 +229,90 @@ pub(crate) fn solve(
         if fr.mu > 0.0 && contacts.get(fr.contact).is_some_and(|c| c.active) { work.friction[fr.contact] = index; }
     }
     work.of.clear();
-    work.of.resize(bodies.len(), usize::MAX);
+    work.of.resize(bodies.len(), (usize::MAX, 0));
     work.shared.clear();
-    for (b, body) in bodies.iter().enumerate().filter(|(_, body)| body.sav) {
-        let own: f64 = body.g.iter().zip(&body.cf).map(|(g, c)| g * g * c[0]).sum();
-        work.of[b] = work.shared.len();
-        work.shared.push(Shared { body: b, inverse: 1.0 / (4.0 + own), moved: 0.0 });
-    }
-    work.give.clear();
-    work.force.clear();
-    for slot in 0..count {
-        let c = &contacts[normal.indices[slot]];
-        let give = work.compliance(bodies, [&c.a, &c.b], k);
-        let (mut shear, mut force) = (0.0, [normal.previous_force[slot], 0.0, 0.0]);
-        if let Some(fr) = frictions.get(work.friction[normal.indices[slot]]) {
-            shear = work.compliance(bodies, [&fr.sx, &[]], k).max(work.compliance(bodies, [&fr.sy, &[]], k));
-            let last = applied[work.friction[normal.indices[slot]]];
-            if force[0] > 0.0 { force = [force[0], -last[0], -last[1]]; }
-        }
-        work.give.push([give, shear]);
-        work.force.push(force);
-    }
-    for slot in 0..count {
-        let [n, x, y] = work.force[slot];
+    work.shared.push(Shared::default());
+    work.poses.clear();
+    work.terms.clear();
+    work.touches.clear();
+    for (slot, &ci) in normal.indices.iter().enumerate() {
+        let c = &contacts[ci];
+        let (faces, friction, n) = (work.lay(bodies, [&c.a, &c.b], k), work.friction[ci], normal.previous_force[slot]);
+        work.touches.push(Touch { faces, slides: [0; 3], friction, give: [f64::NAN; 2], behind: [0.0; 2], force: [n, 0.0, 0.0] });
         if n == 0.0 { continue; }
-        let c = &contacts[normal.indices[slot]];
-        work.push(bodies, &c.a, n, k);
-        work.push(bodies, &c.b, -n, k);
-        if let Some(fr) = frictions.get(work.friction[normal.indices[slot]]) {
-            work.push(bodies, &fr.sx, x, k);
-            work.push(bodies, &fr.sy, y, k);
+        work.push(faces, 0, n);
+        work.push(faces, 1, -n);
+        if let Some(fr) = frictions.get(friction) {
+            let (slides, [x, y]) = (work.grip(slot, fr, bodies, k).slides, applied[friction].map(|last| -last));
+            work.push(slides, 0, x);
+            work.push(slides, 1, y);
+            work.touches[slot].force = [n, x, y];
         }
     }
-    work.pose.clear();
-    work.pose.resize(count, 0.0);
     let (mut spent, mut change) = (0, f64::INFINITY);
     while spent < sweeps.most && change > sweeps.tolerance {
-        let hardest = work.force.iter().map(|f| f[0]).fold(0.0, f64::max);
+        let hardest = work.touches.iter().map(|t| t.force[0]).fold(0.0, f64::max);
         change = 0.0;
         let mut most = hardest;
         for step in 0..count {
             let slot = if spent % 2 == 0 { step } else { count - 1 - step };
-            let ci = normal.indices[slot];
-            let c = &contacts[ci];
-            let [n, x, y] = work.force[slot];
-            let [give, shear] = work.give[slot];
-            let free = work.read(bodies, &c.a) - work.read(bodies, &c.b) - c.gap + give * n;
-            let now = pressed(c, normal.crush[slot].as_ref(), free, give, n, normal.previous[slot], sweeps.tolerance, k);
+            let c = &contacts[normal.indices[slot]];
+            let (depth, Touch { faces, friction, force: [n, x, y], .. }) = (work.depth(slot, c.gap), work.touches[slot]);
+            // Two surfaces that were apart, are apart and carry nothing: all that follows would leave them so.
+            if depth <= 0.0 && normal.previous[slot] <= 0.0 && [n, x, y] == [0.0; 3] { continue; }
+            let give = work.give(slot);
+            let now = pressed(c, normal.crush[slot].as_ref(), depth + give * n, give, n, normal.previous[slot], sweeps.tolerance, k);
             if now != n {
-                work.push(bodies, &c.a, now - n, k);
-                work.push(bodies, &c.b, n - now, k);
+                work.push(faces, 0, now - n);
+                work.push(faces, 1, n - now);
             }
             most = most.max(now);
             let mut moved = (now - n).abs();
             let mut held = [now, 0.0, 0.0];
             if now > 0.0 || x != 0.0 || y != 0.0 {
-                if let Some(fr) = frictions.get_mut(work.friction[ci]) {
-                    let slip = |work: &Workspace, bodies: &[Body], terms: &Terms| {
-                        work.read(bodies, terms) - terms.iter().map(|&(b, i, w)| {
-                            let (now, before) = (bodies[b].w[i], bodies[b].wp[i]);
-                            w * (now + OLDER * (before - now))
-                        }).sum::<f64>()
-                    };
-                    let (sx, sy) = (slip(work, bodies, &fr.sx), slip(work, bodies, &fr.sy));
+                if let Some(fr) = frictions.get_mut(friction) {
+                    let Touch { slides, give: [_, shear], behind, .. } = work.grip(slot, fr, bodies, k);
+                    let (sx, sy) = (work.read(slides, 0) - behind[0], work.read(slides, 1) - behind[1]);
                     let (mut tx, mut ty) = if shear > 0.0 { (x + sx / shear, y + sy / shear) } else { (0.0, 0.0) };
                     let (size, limit) = ((tx * tx + ty * ty).sqrt(), fr.mu * now);
                     fr.stuck = size <= limit;
                     if !fr.stuck { (tx, ty) = (tx * limit / size, ty * limit / size); }
                     fr.force = size.min(limit);
-                    work.push(bodies, &fr.sx, tx - x, k);
-                    work.push(bodies, &fr.sy, ty - y, k);
+                    work.push(slides, 0, tx - x);
+                    work.push(slides, 1, ty - y);
                     moved = moved.max((tx - x).abs()).max((ty - y).abs());
                     held = [now, tx, ty];
                 }
             }
-            work.force[slot] = held;
+            work.touches[slot].force = held;
             change = change.max(moved);
         }
         change = if change == 0.0 { 0.0 } else { change / most.max(1e-9) };
         spent += 1;
     }
-    // A contact solved early in the last sweep has been moved by the later ones: read all of them at the end.
-    for slot in 0..count {
-        let c = &contacts[normal.indices[slot]];
-        let pose = work.read(bodies, &c.a) - work.read(bodies, &c.b) - c.gap;
-        work.pose[slot] = pose;
+    for (body, &(start, _)) in bodies.iter_mut().zip(&work.of).filter(|(_, of)| of.0 != usize::MAX) {
+        let n = body.wn.len();
+        body.wn.copy_from_slice(&work.poses[start..start + n]);
     }
-    for shared in &work.shared {
+    for shared in work.shared[1..].iter().filter(|shared| shared.moved != 0.0) {
         let body = &mut bodies[shared.body];
-        if shared.moved != 0.0 {
-            for ((next, g), c) in body.wn.iter_mut().zip(&body.g).zip(&body.cf) { *next += g * c[0] * shared.moved; }
-        }
+        for ((next, g), c) in body.wn.iter_mut().zip(&body.g).zip(&body.cf) { *next += g * c[0] * shared.moved; }
     }
     applied.fill([0.0; 2]);
     let left = change / sweeps.tolerance;
     let mut report = SolveReport { newton_iterations: spent, normal_residual: left, friction_residual: left, ..Default::default() };
     for (slot, &ci) in normal.indices.iter().enumerate() {
-        let [n, x, y] = work.force[slot];
+        let Touch { friction, force: [n, x, y], .. } = work.touches[slot];
         if !(n.is_finite() && x.is_finite() && y.is_finite()) { return Some(Err(SolveError::InvalidResponse)); }
         let c = &mut contacts[ci];
         c.force = n;
         c.peak_force = c.peak_force.max(n);
-        c.d_now = work.pose[slot];
+        // A contact solved early in the last sweep has been moved by the later ones: its pose is read after all of them.
+        c.d_now = work.depth(slot, c.gap);
         c.crush = normal.crush[slot];
-        if let Some(fr) = frictions.get(work.friction[ci]) {
-            applied[work.friction[ci]] = [-x, -y];
+        if let Some(fr) = frictions.get(friction) {
+            applied[friction] = [-x, -y];
+            if x == 0.0 && y == 0.0 { continue; } // no shear, no work
             let slip = |terms: &Terms| terms.iter().map(|&(b, i, w)| w * (bodies[b].wn[i] - bodies[b].wp[i])).sum::<f64>();
             let heat = 0.5 * (x * slip(&fr.sx) + y * slip(&fr.sy));
             report.friction_work_j -= heat;

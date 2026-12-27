@@ -17,7 +17,7 @@ use crate::live::Live;
 use crate::{Body, Contact, Instrument, OutputFilter, Strike};
 
 /// The first bytes of every record. Another list of numbers gets another word here.
-const WORD: &[u8; 8] = b"fsvkst04";
+const WORD: &[u8; 8] = b"fsvkst06";
 
 /// The numbers on their way out or back in.
 pub struct Carry {
@@ -209,10 +209,17 @@ impl Instrument {
         for pair in &mut self.paired_radiation { pair.pass_on(c)?; }
         c.same("openings", self.opening_waves.len())?;
         for opening in &mut self.opening_waves { opening.pass_on(c)?; }
+        c.same("absorbing faces", self.absorbing_faces.len())?;
+        for face in &mut self.absorbing_faces {
+            c.reals("absorbing faces", &mut face.entered)?;
+            c.real(&mut face.taken_j)?;
+        }
         c.same("frames", self.frames.len())?;
         for frame in &mut self.frames { frame.pass_on(c)?; }
         c.same("passing waves", self.passing_waves.len())?;
         for wave in &self.passing_waves { wave.recognise(c)?; }
+        c.same("lossy mounts", self.lossy_mounts.len())?;
+        for (_, mount) in &mut self.lossy_mounts { mount.pass_on(c)?; }
         c.same("contacts", self.contacts.len())?;
         for contact in &mut self.contacts { contact.pass_on(c)?; }
         c.same("frictions", self.frictions.len())?;
@@ -316,6 +323,8 @@ impl Live {
             filter.pass_on(c)?;
             c.real(last)?;
         }
+        c.same("sums round a free body", usize::from(self.round.is_some()))?;
+        if let Some(round) = &mut self.round { round.pass_on(c)?; }
         c.flag(&mut self.asleep)?;
         c.count(&mut self.quiet_samples)?;
         c.count(&mut self.sleep_frames)?;
@@ -432,6 +441,22 @@ mod tests {
             live.set_hihat_pedal(60.0, 0.05).unwrap();
             live
         });
+    }
+
+    /// Machines on felt feet: what their mounts still hold belongs to the state.
+    #[test]
+    fn two_plates_whose_felts_remember_what_they_were_pressed_by() {
+        let on = |tangent: f64| {
+            let setup = Setup { felts: Some([1.0e5, 2.0e5, tangent]), ..Setup::default() };
+            let mut live = playable("hihat", 4.0, &setup).unwrap();
+            live.set_hihat_pedal(60.0, 0.05).unwrap();
+            live
+        };
+        goes_on_as_if_never_stopped(|| on(0.25));
+        let record = on(0.25).suspend().unwrap();
+        assert!(on(0.25).take_up(record.clone()).is_ok());
+        assert!(on(0.3).take_up(record.clone()).is_err(), "another loss");
+        assert!(playable("hihat", 4.0, &Setup::default()).unwrap().take_up(record).is_err(), "no felts");
     }
 
     /// A window under an aircraft, a drum beside a louder one: put down while the wave is over it.

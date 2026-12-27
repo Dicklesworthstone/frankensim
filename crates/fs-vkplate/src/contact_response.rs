@@ -202,10 +202,90 @@ fn independent_forces(
     }
 }
 
+/// Whether every active contact is open at both ends of the step wherever the bodies go by themselves. No law here
+/// pushes then, and with no push the bodies do stay on that way: `apart` gets each one's approach (below zero). A
+/// number that is not finite or a place that does not exist answers no, and the checked solve refuses it by name.
+fn stay_apart(bodies: &[Body], contacts: &[Contact], apart: &mut Vec<f64>) -> Result<bool, SolveError> {
+    apart.clear();
+    for c in contacts.iter().filter(|c| c.active) {
+        check_law(c)?;
+        let (mut d, mut previous) = (-c.gap, -c.gap);
+        for (terms, sign) in [(&c.a, 1.0), (&c.b, -1.0)] {
+            for &(b, i, w) in terms {
+                let Some((next, last)) = bodies.get(b).and_then(|body| Some((body.wn.get(i)?, body.wp.get(i)?))) else {
+                    return Ok(false);
+                };
+                d += sign * w * next;
+                previous += sign * w * last;
+            }
+        }
+        if !(d <= 0.0 && previous <= 0.0 && d.is_finite() && previous.is_finite()) {
+            return Ok(false);
+        }
+        apart.push(d);
+    }
+    Ok(true)
+}
+
 pub(super) struct Prepared {
     independent: bool,
     nonlocal: bool,
     partitioned: bool,
+}
+
+/// Refuses a contact whose law, gap or carried state no solve could use.
+fn check_law(c: &Contact) -> Result<(), SolveError> {
+    let Law::Power {
+        k: stiffness,
+        alpha,
+        mu,
+    } = c.law;
+    if !stiffness.is_finite()
+        || stiffness < 0.0
+        || !alpha.is_finite()
+        || alpha <= 0.0
+        || !mu.is_finite()
+        || mu < 0.0
+        || !c.gap.is_finite()
+        || !c.force.is_finite()
+        || c.force < 0.0
+    {
+        return Err(SolveError::InvalidInput(
+            "contact law, gap or previous force is invalid",
+        ));
+    }
+    if c.retardation_s
+        .is_some_and(|a| !a.is_finite() || a < 0.0 || alpha != 1.5 || c.crush.is_some())
+    {
+        return Err(SolveError::InvalidInput(
+            "retardation requires a nonnegative Hertz law without crushing",
+        ));
+    }
+    if !(c.series_compliance >= 0.0 && c.series_compliance.is_finite()) || (c.series_compliance > 0.0 && alpha < 1.0) {
+        return Err(SolveError::InvalidInput(
+            "a spring in series needs a finite compliance, not below zero, and a law whose exponent is at least 1",
+        ));
+    }
+    if c.crush.is_some() && c.series_compliance != 0.0 {
+        return Err(SolveError::InvalidInput(
+            "a crushing contact has no spring in series",
+        ));
+    }
+    if c.crush.is_some_and(|a| {
+        alpha != 1.5
+            || stiffness <= 0.0
+            || !a.area.is_finite()
+            || a.area <= 0.0
+            || !a.pressure.is_finite()
+            || a.pressure <= 0.0
+            || !a.deepest.is_finite()
+            || a.deepest < 0.0
+    }) {
+        return Err(SolveError::InvalidInput(
+            "crushing needs positive Hertz stiffness, area and pressure",
+        ));
+    }
+    Ok(())
 }
 
 /// Read and validate the frozen normal-contact frame without advancing any
@@ -249,56 +329,7 @@ pub(super) fn prepare<const PARTITION: bool>(
     let mut nonlocal = false;
     for (ci, c) in contacts.iter().enumerate().filter(|(_, c)| c.active) {
         let slot = work.indices.len();
-        let Law::Power {
-            k: stiffness,
-            alpha,
-            mu,
-        } = c.law;
-        if !stiffness.is_finite()
-            || stiffness < 0.0
-            || !alpha.is_finite()
-            || alpha <= 0.0
-            || !mu.is_finite()
-            || mu < 0.0
-            || !c.gap.is_finite()
-            || !c.force.is_finite()
-            || c.force < 0.0
-        {
-            return Err(SolveError::InvalidInput(
-                "contact law, gap or previous force is invalid",
-            ));
-        }
-        if c.retardation_s
-            .is_some_and(|a| !a.is_finite() || a < 0.0 || alpha != 1.5 || c.crush.is_some())
-        {
-            return Err(SolveError::InvalidInput(
-                "retardation requires a nonnegative Hertz law without crushing",
-            ));
-        }
-        if !(c.series_compliance >= 0.0 && c.series_compliance.is_finite()) || (c.series_compliance > 0.0 && alpha < 1.0) {
-            return Err(SolveError::InvalidInput(
-                "a spring in series needs a finite compliance, not below zero, and a law whose exponent is at least 1",
-            ));
-        }
-        if c.crush.is_some() && c.series_compliance != 0.0 {
-            return Err(SolveError::InvalidInput(
-                "a crushing contact has no spring in series",
-            ));
-        }
-        if c.crush.is_some_and(|a| {
-            alpha != 1.5
-                || stiffness <= 0.0
-                || !a.area.is_finite()
-                || a.area <= 0.0
-                || !a.pressure.is_finite()
-                || a.pressure <= 0.0
-                || !a.deepest.is_finite()
-                || a.deepest < 0.0
-        }) {
-            return Err(SolveError::InvalidInput(
-                "crushing needs positive Hertz stiffness, area and pressure",
-            ));
-        }
+        check_law(c)?;
         let (mut dp, mut previous, mut norm_bound, mut exact_diagonal) = (-c.gap, -c.gap, 0.0, 0.0);
         for (terms, sign) in [(&c.a, 1.0), (&c.b, -1.0)] {
             for &(b, i, w) in terms {
@@ -383,6 +414,16 @@ pub(crate) fn solve_contacts_checked(
     controls: Controls,
 ) -> Result<SolveReport, SolveError> {
     controls.validate()?;
+    // Reduced work budgets retain the checked coupled driver, here as below.
+    if controls.max_newton_iterations >= Controls::default().max_newton_iterations
+        && stay_apart(bodies, contacts, &mut work.predicted)?
+    {
+        for (c, &d) in contacts.iter_mut().filter(|c| c.active).zip(&work.predicted) {
+            c.force = 0.0;
+            c.d_now = d;
+        }
+        return Ok(SolveReport::default());
+    }
     let Prepared {
         independent,
         nonlocal,
@@ -412,7 +453,7 @@ pub(crate) fn solve_contacts_checked(
         independent && controls.max_newton_iterations >= Controls::default().max_newton_iterations;
     let mut report = SolveReport::default();
     if scalar {
-        if nonlocal && count != 0 {
+        if nonlocal {
             // With independence proved, C * 1 is its exact diagonal. Apply
             // each touched body's inverse once for the whole scalar batch.
             scalar_force.fill(1.0);

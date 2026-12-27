@@ -26,3 +26,5 @@ receiver	0.3,0.2,0.8	m	choice	a listener's position in front of the pair
 floor	-0.55	m	estimate	height of the heads before a seated player
 numerics.grid	0.004	m	numerical	twenty-two cells across the radius
 numerics.cavity_cutoff	5000	Hz	numerical	standing waves of the short column
+vessel.stands	free	-	choice	the pair is held between the knees, in open air
+film.pulls	45,1.045,1.021,0.995,0.939	deg,1	estimate	the first lug's angle, then the pull of each of the four over their mean: a head tuned by ear, drawn at random for a split of 1 % between the two turns of its lowest paired shape. One of a tom's six rods a quarter turn off splits it by as much (Toulson and Richardson, Proc. Institute of Acoustics 32 (5), 2010, table 3)

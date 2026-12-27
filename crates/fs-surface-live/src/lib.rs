@@ -100,7 +100,11 @@ fn described_vessel(description: &str, grid_scale: f64, gas: Option<&str>, slowe
         Some(record) => fs_vkplate::live::gas_record(record)?,
         None => fs_vkplate::standard_gas(),
     };
-    Ok(rig.live(gas)?.sleeping_when_quiet().folding_mirrors())
+    // Nobody behind this engine turns what a wall would send out into what a vessel that stands free does.
+    let outside = rig.vessel.free_standing.then(|| rig.vessel.outside());
+    let live = rig.live(gas)?;
+    let live = match outside { Some(body) => live.heard_round(body)?, None => live };
+    Ok(live.sleeping_when_quiet().folding_mirrors())
 }
 
 /// How closely the hi-hat's rims are solved while someone plays. On a closed-hat stroke this keeps every octave's
@@ -111,13 +115,29 @@ const RIM_SWEEPS: fs_vkplate::ContactSweeps = fs_vkplate::ContactSweeps { most: 
 /// A piece of the kit from the same assembly ([fs_vkplate::kit_cards]) an offline performance is solved on.
 #[cfg(any(target_arch = "wasm32", test))]
 fn carded_piece(name: &str, grid_scale: f64, strand_load_per_m: Option<f64>, striker: Option<Vec<f64>>, slowest_clock_hz: Option<f64>,
-    air_modes_across: Option<f64>, head_tensions: Option<Vec<f64>>, solid: Option<Vec<f64>>) -> Result<Live, String> {
+    air_modes_across: Option<f64>, head_tensions: Option<Vec<f64>>, solid: Option<Vec<f64>>, short_waves: Option<Vec<f64>>) -> Result<Live, String> {
     let striker = striker.map(|s| s.try_into().map_err(|_| "a striker is five numbers".to_string())).transpose()?;
     let head_tensions = head_tensions.map(|t| t.try_into().map_err(|_| "a drum's heads have two tensions".to_string())).transpose()?;
     let solid = solid.map(|s| fs_vkplate::materials::ThinSolid::from_numbers(&s)).transpose()?;
+    let short_waves = short_waves.map(|w| match w[..] {
+        [scale, hz] => Ok((scale, hz)),
+        _ => Err("short waves are two numbers: the scale of the grid they come from and the highest frequency".to_string()),
+    }).transpose()?;
     // Two rims pressed together have dozens of small contacts rubbing at once; swept, they keep up with the music.
     let sweeps = (name == "hihat").then_some(RIM_SWEEPS);
-    let setup = fs_vkplate::kit_cards::Setup { strand_load_per_m, striker, slowest_clock_hz, air_modes_across, sweeps, head_tensions, solid, ..Default::default() };
+    let setup = fs_vkplate::kit_cards::Setup { strand_load_per_m, striker, slowest_clock_hz, air_modes_across, sweeps, head_tensions, solid, short_waves, ..Default::default() };
+    fs_vkplate::kit_cards::playable(name, grid_scale, &setup)
+}
+
+/// The same with everything the player has set on it in the words of a performance's score: a line each, the setting's
+/// name, a tab, its value ([fs_vkplate::kit_cards::Setup::read]). A row it does not know is refused, never passed over.
+#[cfg(any(target_arch = "wasm32", test))]
+fn piece_as_set(name: &str, grid_scale: f64, rows: &str) -> Result<Live, String> {
+    let mut setup = fs_vkplate::kit_cards::Setup { sweeps: (name == "hihat").then_some(RIM_SWEEPS), ..Default::default() };
+    for row in rows.lines().filter(|row| !row.trim().is_empty()) {
+        let (setting, value) = row.split_once('\t').ok_or_else(|| format!("{row:?} is not a setting and its value"))?;
+        if !setup.read(setting.trim(), value.trim())? { return Err(format!("no such setting: {row:?}")); }
+    }
     fs_vkplate::kit_cards::playable(name, grid_scale, &setup)
 }
 
@@ -170,13 +190,22 @@ mod wasm {
         /// `head_tensions` are what a drum's struck head and its other head are tuned to [N/m]. `solid` draws
         /// its heads and wires, or a cymbal, from another solid at the same thickness: Young's modulus [Pa],
         /// Poisson's ratio, density [kg/m^3] and loss tangent (`fs_vkplate::materials::ThinSolid`).
+        /// `short_waves` keeps a single cymbal's waves that its grid cannot carry: the scale of the finer
+        /// grid whose modes they are and the highest frequency [Hz] (`fs_vkplate::short_waves`).
         #[wasm_bindgen(js_name = fromCards)]
         pub fn from_cards(piece: &str, grid_scale: f64, strand_load_per_m: Option<f64>, striker: Option<Vec<f64>>,
             slowest_clock_hz: Option<f64>, air_modes_across: Option<f64>, head_tensions: Option<Vec<f64>>,
-            solid: Option<Vec<f64>>) -> Result<KitPiece, JsError> {
-            carded_piece(piece, grid_scale, strand_load_per_m, striker, slowest_clock_hz, air_modes_across, head_tensions, solid)
+            solid: Option<Vec<f64>>, short_waves: Option<Vec<f64>>) -> Result<KitPiece, JsError> {
+            carded_piece(piece, grid_scale, strand_load_per_m, striker, slowest_clock_hz, air_modes_across, head_tensions, solid, short_waves)
                 .map(|live| KitPiece { live, scale: grid_scale })
                 .map_err(|e| JsError::new(&e))
+        }
+        /// The same piece with everything the player has set on it, in the rows of a performance's score: a line each,
+        /// the setting's name, a tab, its value (`heads`, `lugs`, `stretch`, `frame`, `pillow`, `strand-load`, `clock` and
+        /// the rest of `fs_vkplate::kit_cards::Setup::read`).
+        #[wasm_bindgen(js_name = fromSettings)]
+        pub fn from_settings(piece: &str, grid_scale: f64, rows: &str) -> Result<KitPiece, JsError> {
+            piece_as_set(piece, grid_scale, rows).map(|live| KitPiece { live, scale: grid_scale }).map_err(|e| JsError::new(&e))
         }
         /// One shared pair of hi-hat cymbals, settled under the declared downward
         /// initial pedal force [N]. Open, closed and foot events can share its motion.
@@ -539,20 +568,73 @@ mod tests {
     }
 
     #[test]
+    fn settings_in_words_give_the_same_solve_as_settings_in_numbers() {
+        let mut spoken = piece_as_set("tom-12", 4.0, "clock\t12000\nair-reach\t5\nheads\t1886, 1848\n\nstriker\t0.04,1.35e10,2.5,0.3,0.004").unwrap();
+        let mut given = carded_piece("tom-12", 4.0, None, Some(vec![0.04, 1.35e10, 2.5, 0.3, 0.004]), Some(12_000.0), Some(5.0), Some(vec![1886.0, 1848.0]), None, None).unwrap();
+        let (mut a, mut b) = (vec![0.0_f32; 2_048], vec![0.0_f32; 2_048]);
+        for (live, block) in [(&mut spoken, &mut a), (&mut given, &mut b)] {
+            live.strike(0.2 * live.radius, 0.0, 3.0);
+            live.render(block, 1.0);
+        }
+        assert!(a.iter().any(|v| v.abs() > 1e-3));
+        assert_eq!(a, b);
+        // What moves the drum's rims and holds its pillow has to reach the solve: a frame changes the sound.
+        let mut framed = piece_as_set("tom-12", 4.0, "clock\t12000\nair-reach\t5\nheads\t1886,1848\nstriker\t0.04,1.35e10,2.5,0.3,0.004\nframe\t3.4,0.129,12,0.1").unwrap();
+        framed.strike(0.2 * framed.radius, 0.0, 3.0);
+        framed.render(&mut b, 1.0);
+        assert_ne!(a, b);
+        for wrong in ["tightness\t3", "clock 12000", "heads\t1886", "pillow\t0.05", "frame\t1,2,3", "stretch\tsome", "striker\t0.04,-1,2.5,0.3,0.004"] {
+            assert!(piece_as_set("tom-12", 4.0, wrong).is_err(), "{wrong:?}");
+        }
+    }
+
+    #[test]
+    fn a_plate_on_a_coarse_grid_answers_a_blow_with_its_short_waves_too() {
+        // Pressure energy in the first 50 ms: whole, and by second differences, which weigh what lies high.
+        let sent = |scale: f64, short_waves: Option<Vec<f64>>| {
+            let mut live = carded_piece("ride", scale, None, None, Some(48_000.0), None, None, None, short_waves).unwrap();
+            live.strike(0.6 * live.radius, 0.0, 1.0);
+            let mut out = [0.0f32; 2400];
+            live.render(&mut out, 1.0);
+            assert!(out.iter().all(|p| p.is_finite()) && out.iter().any(|p| p.abs() > 0.01));
+            [
+                out.iter().map(|p| f64::from(*p).powi(2)).sum::<f64>(),
+                out.windows(3).map(|p| f64::from(p[0] - 2.0 * p[1] + p[2]).powi(2)).sum::<f64>(),
+            ]
+        };
+        // What a grid more than twice as fine sends, the coarse one misses by much alone and by little with its short waves.
+        let (fine, grid, both) = (sent(2.0, None), sent(4.5, None), sent(4.5, Some(vec![2.0, 9_000.0])));
+        let off = |x: [f64; 2]| [0, 1].map(|k| 10.0 * (x[k] / fine[k]).log10());
+        let (alone, with) = (off(grid), off(both));
+        assert!(alone[0] < -4.0 && with[0].abs() < 1.5, "whole: the grid alone {alone:?} dB, with its short waves {with:?} dB");
+        assert!(alone[1] < -9.0 && with[1].abs() < 0.5 * alone[1].abs(), "high: the grid alone {alone:?} dB, with its short waves {with:?} dB");
+        for wrong in [vec![], vec![2.5], vec![6.0, 14_000.0], vec![2.5, 40_000.0]] {
+            assert!(carded_piece("splash", 5.0, None, None, None, None, None, None, Some(wrong)).is_err());
+        }
+        // Two films with gas between them are not a single plate.
+        assert!(carded_piece("tom-12", 3.0, None, None, None, None, None, None, Some(vec![2.0, 9_000.0])).is_err());
+    }
+
+    #[test]
     fn a_described_vessel_sounds_in_the_gas_it_is_given() {
         let text = include_str!("../../../data/instruments/descriptions/drums/bongo-hembra.tsv");
-        let peak = |gas: Option<&str>| {
+        let sound = |gas: Option<&str>| {
             let mut live = described_vessel(text, 2.0, gas, None, None).unwrap();
             live.strike(0.3 * live.radius, 0.0, 3.0);
             let mut out = [0.0f32; 2400];
             live.render(&mut out, 1.0);
-            out.iter().fold(0.0f32, |m, p| m.max(p.abs()))
+            out
         };
         // The standard atmosphere by its numbers is the same trajectory.
-        let air = peak(None);
-        assert_eq!(air.to_bits(), peak(Some("293.15 101325 0")).to_bits());
-        let thin = peak(Some("293.15 10132.5 0"));
-        assert!(thin < 0.25 * air, "a tenth of the gas carries less sound: {thin} against {air}");
+        let air = sound(None);
+        assert_eq!(air.map(f32::to_bits), sound(Some("293.15 101325 0")).map(f32::to_bits));
+        let thin = sound(Some("293.15 10132.5 0"));
+        // While the hand moves the head, alike in both, a tenth of the gas carries about a tenth of the sound. Then the
+        // head that gives less of its motion to the gas rings on longer.
+        let largest = |out: &[f32], from: usize, to: usize| out[from..to].iter().fold(0.0f32, |m, p| m.max(p.abs()));
+        let [struck, ringing] = [(0, 240), (960, 2400)].map(|(from, to)| largest(&thin, from, to) / largest(&air, from, to));
+        assert!((0.07..0.2).contains(&struck), "of the air's sound the thin gas carries {struck} under the hand");
+        assert!(ringing > 1.5 * struck, "of the air's sound the thin gas carries {struck} under the hand and {ringing} afterwards");
         for record in ["293.15 -1 0", "293.15 101325", "293.15 101325 0 0"] {
             assert!(described_vessel(text, 2.0, Some(record), None, None).is_err());
         }

@@ -19,6 +19,11 @@ pub(crate) const RETRY_TIGHTENING: f64 = 0.125;
 /// How many last places of the largest pose a stalled iteration may leave in a
 /// row. It only decides what is worth auditing, never what is accepted.
 const STALLED_ULPS: f64 = 4.0;
+/// How often the contacts settle one after another before the first joint step, and the digits and
+/// steps each of them takes. This is only where Newton starts.
+const TURNS: usize = 2;
+const TURN_DIGITS: f64 = 1e-3;
+const TURN_STEPS: usize = 5;
 
 /// Which independent check refused a candidate. The core audits the response
 /// it solved; the body adapter repeats that audit at the rounded nodal pose.
@@ -60,6 +65,18 @@ impl Default for Controls {
 }
 
 impl Controls {
+    /// The same work limits at another relative accuracy. The two absolute tolerances move with it, so that small
+    /// contacts keep their place beside large ones.
+    pub fn at_accuracy(self, relative: f64) -> Self {
+        let by = relative / self.relative_tolerance;
+        Self {
+            relative_tolerance: relative,
+            displacement_tolerance: self.displacement_tolerance * by,
+            force_tolerance: self.force_tolerance * by,
+            ..self
+        }
+    }
+
     pub(crate) fn validate(self) -> Result<(), SolveError> {
         if !(self.relative_tolerance.is_finite()
             && self.relative_tolerance > 0.0
@@ -193,6 +210,20 @@ pub(crate) trait Response {
     fn newton_step(&mut self, _slope: &[f64], _residual: &[f64], _step: &mut [f64]) -> bool {
         false
     }
+
+    /// Get ready to change one contact's force at a time, from `force`. False when this response
+    /// has no single rows of `C` at hand.
+    fn begin_turns(&mut self, _force: &[f64]) -> bool {
+        false
+    }
+
+    /// What `contact` gives way to a unit of its own force, and to the others' `force` as it stands.
+    fn turn_of(&self, _contact: usize, _force: &[f64]) -> (f64, f64) {
+        (0.0, 0.0)
+    }
+
+    /// The force of `contact` has changed by `change`.
+    fn end_turn(&mut self, _contact: usize, _change: f64) {}
 }
 
 impl<F: FnMut(&[f64], &mut [f64])> Response for F {
@@ -290,6 +321,66 @@ fn law_value(
     Ok((force, slope))
 }
 
+/// The largest error of the forces against their laws at the poses they lead to, in tolerances.
+fn force_residual(
+    law: &mut impl FnMut(usize, f64) -> (f64, f64),
+    predicted: &[f64],
+    response: &[f64],
+    force: &[f64],
+    controls: &Controls,
+) -> Result<f64, SolveError> {
+    let mut largest = 0.0_f64;
+    for i in 0..predicted.len() {
+        let (actual, _) = law_value(law, i, predicted[i] - response[i])?;
+        let scale = controls.force_tolerance
+            + controls.relative_tolerance * force[i].abs().max(actual.abs());
+        if !scale.is_finite() {
+            return Err(SolveError::InvalidResponse);
+        }
+        largest = largest.max((force[i] - actual).abs() / scale);
+    }
+    Ok(largest)
+}
+
+/// One contact by itself: about where its law meets its own compliance, `d + own F(d) = free`, with
+/// the force and slope there. The law is monotone, so the pose lies at or below `free`. A stiff law
+/// leaves almost nothing of `free`, and Newton steps from there take off only a fixed share each
+/// time; the law's own power at `free`, `slope free / force`, leads near the pose at once. `near` is
+/// the pose of an earlier turn, if there was one.
+fn settle_one(
+    law: &mut impl FnMut(usize, f64) -> (f64, f64),
+    contact: usize,
+    free: f64,
+    own: f64,
+    near: Option<f64>,
+) -> Result<(f64, f64, f64), SolveError> {
+    let mut d = near.map_or(free, |d| d.min(free));
+    let (mut force, mut slope) = law_value(law, contact, d)?;
+    if near.is_none() {
+        let give = own * force;
+        if give <= TURN_DIGITS * free.abs() {
+            return Ok((d, force, slope));
+        }
+        let along = free * (free / give).powf(force / (slope * free));
+        if free > 0.0 && along < free {
+            d = along;
+            (force, slope) = law_value(law, contact, d)?;
+        }
+    }
+    for _ in 0..TURN_STEPS {
+        // Plain products: a browser works out a fused one in software, and these need no more than their digits.
+        let over = own * force + d - free;
+        let next = (d - over / (own * slope + 1.0)).min(free);
+        let close = (next - d).abs() <= TURN_DIGITS * next.abs();
+        d = next;
+        (force, slope) = law_value(law, contact, d)?;
+        if close {
+            break;
+        }
+    }
+    Ok((d, force, slope))
+}
+
 impl Workspace {
     /// Empty after a refusal; valid only following a successful `solve`.
     pub(crate) fn forces(&self) -> &[f64] {
@@ -373,18 +464,38 @@ impl Workspace {
             applications: Cell::new(0),
             failed: Cell::new(false),
         };
-        // Preserve the useful previous force, while including all off-diagonal
-        // displacements in its warm-start pose.
-        compliance.apply(previous_force, &mut self.response)?;
-        for i in 0..n {
-            self.d[i] = predicted[i] - self.response[i];
-            (self.force[i], self.slope[i]) = law_value(&mut evaluate_law, i, self.d[i])?;
+        if compliance.apply.borrow_mut().begin_turns(previous_force) {
+            // From the previous forces, let the contacts settle one after another, each against the
+            // forces the others have by then. Every turn lowers the one convex energy whose minimum
+            // is the joint solution, 1/2 f'Cf - f'd_pred plus the laws' own, so this start is never
+            // further up than the previous forces, however strongly the contacts are coupled.
+            self.force.copy_from_slice(previous_force);
+            for turn in 0..TURNS {
+                for i in 0..n {
+                    let last = self.force[i];
+                    let (own, others) = compliance.apply.borrow().turn_of(i, &self.force);
+                    let near = (turn > 0 && last > 0.0).then_some(self.d[i]);
+                    (self.d[i], self.force[i], self.slope[i]) =
+                        settle_one(&mut evaluate_law, i, predicted[i] - others, own, near)?;
+                    let change = self.force[i] - last;
+                    if change != 0.0 {
+                        compliance.apply.borrow_mut().end_turn(i, change);
+                    }
+                }
+            }
+        } else {
+            // Preserve the useful previous force, while including all off-diagonal
+            // displacements in its warm-start pose.
+            compliance.apply(previous_force, &mut self.response)?;
+            for i in 0..n {
+                self.d[i] = predicted[i] - self.response[i];
+                (self.force[i], self.slope[i]) = law_value(&mut evaluate_law, i, self.d[i])?;
+            }
         }
         compliance.apply(&self.force, &mut self.response)?;
         let mut report = SolveReport::default();
         loop {
             report.displacement_residual = 0.0;
-            report.force_residual = 0.0;
             for i in 0..n {
                 let actual = predicted[i] - self.response[i];
                 self.residual[i] = self.d[i] - actual;
@@ -394,38 +505,41 @@ impl Workspace {
                             .abs()
                             .max(self.d[i].abs())
                             .max(self.response[i].abs());
-                let (actual_force, _) = law_value(&mut evaluate_law, i, actual)?;
-                let force_scale = controls.force_tolerance
-                    + controls.relative_tolerance * self.force[i].abs().max(actual_force.abs());
-                if !self.residual[i].is_finite()
-                    || !self.scale[i].is_finite()
-                    || !force_scale.is_finite()
-                {
+                if !self.residual[i].is_finite() || !self.scale[i].is_finite() {
                     return Err(SolveError::InvalidResponse);
                 }
                 report.displacement_residual = report
                     .displacement_residual
                     .max(self.residual[i].abs() / self.scale[i]);
-                report.force_residual = report
-                    .force_residual
-                    .max((self.force[i] - actual_force).abs() / force_scale);
+            }
+            // Poses still too far off refuse the candidate by themselves: the laws are asked at the
+            // actual ones only where the answer is read, here and where the search ends.
+            let near = report.displacement_residual <= acceptance;
+            if near || report.newton_iterations == controls.max_newton_iterations {
+                report.force_residual = force_residual(
+                    &mut evaluate_law,
+                    predicted,
+                    &self.response,
+                    &self.force,
+                    &controls,
+                )?;
             }
             report.compliance_applications = compliance.applications.get();
-            if report.displacement_residual <= acceptance && report.force_residual <= acceptance {
+            if near && report.force_residual <= acceptance {
                 for i in 0..n {
                     self.response[i] = predicted[i] - self.response[i];
                 }
                 self.accepted = true;
                 return Ok(report);
             }
-            let exhausted = || SolveError::NoConvergence {
+            let exhausted = |report: &SolveReport| SolveError::NoConvergence {
                 site: RefusalSite::CoreAudit,
                 newton_iterations: report.newton_iterations,
                 displacement_residual: report.displacement_residual,
                 force_residual: report.force_residual,
             };
             if report.newton_iterations == controls.max_newton_iterations {
-                return Err(exhausted());
+                return Err(exhausted(&report));
             }
             let direct = compliance.apply.borrow_mut().newton_step(
                 &self.slope,
@@ -488,7 +602,12 @@ impl Workspace {
             let mut improved = false;
             for _ in 0..=controls.max_backtracks {
                 for i in 0..n {
-                    self.trial_d[i] = length.mul_add(self.step[i], self.d[i]);
+                    // A whole step is a plain sum: the same bits, without a fused product where the processor has none.
+                    self.trial_d[i] = if length == 1.0 {
+                        self.step[i] + self.d[i]
+                    } else {
+                        length.mul_add(self.step[i], self.d[i])
+                    };
                     (self.trial_force[i], self.trial_slope[i]) =
                         law_value(&mut evaluate_law, i, self.trial_d[i])?;
                 }
@@ -506,6 +625,15 @@ impl Workspace {
                 length *= 0.5;
             }
             if !improved {
+                if !near {
+                    report.force_residual = force_residual(
+                        &mut evaluate_law,
+                        predicted,
+                        &self.response,
+                        &self.force,
+                        &controls,
+                    )?;
+                }
                 // A shallow overlap beside deep ones has fewer digits than the tolerance
                 // asks for: one coupled solve gives every row its response, so the rounding
                 // of the largest reaches the smallest. No step does better than that. Hand
@@ -518,7 +646,7 @@ impl Workspace {
                 let floor = STALLED_ULPS * f64::EPSILON * largest;
                 let settled = declared || self.residual.iter().all(|r| r.abs() <= floor);
                 if !settled {
-                    return Err(exhausted());
+                    return Err(exhausted(&report));
                 }
                 for i in 0..n {
                     self.response[i] = predicted[i] - self.response[i];
@@ -584,6 +712,42 @@ mod tests {
             );
         }
         assert!(report.force_residual <= 1.0 && report.displacement_residual <= 1.0);
+    }
+
+    /// A buffer pressed `free` into a stop, alone on a mount that gives `own`: a linear stop and a
+    /// round one, soft to very hard. An open stop stays where it is.
+    #[test]
+    fn one_contact_settles_where_its_law_meets_its_own_mount() {
+        let own = 2.5e-8;
+        for hardness in [1e3, 1e7, 1e11, 1e15] {
+            let mut linear = |_: usize, d: f64| {
+                if d > 0.0 {
+                    (hardness * d, hardness)
+                } else {
+                    (0.0, 0.0)
+                }
+            };
+            let exact = 4e-3 / (1.0 + own * hardness);
+            for near in [None, Some(1.7 * exact), Some(0.2 * exact)] {
+                let (d, force, _) = settle_one(&mut linear, 0, 4e-3, own, near).unwrap();
+                assert!((d / exact - 1.0).abs() < 2e-3, "{d} against {exact}");
+                assert_eq!(force, hardness * d);
+            }
+            let mut round = |_: usize, d: f64| {
+                if d > 0.0 {
+                    (hardness * d.powf(1.5), 1.5 * hardness * d.sqrt())
+                } else {
+                    (0.0, 0.0)
+                }
+            };
+            let (d, force, _) = settle_one(&mut round, 0, 4e-3, own, None).unwrap();
+            assert!(
+                ((d + own * force) / 4e-3 - 1.0).abs() < 2e-3,
+                "{d}, {force}"
+            );
+            let open = settle_one(&mut round, 0, -4e-3, own, None).unwrap();
+            assert_eq!(open, (-4e-3, 0.0, 0.0));
+        }
     }
 
     #[test]

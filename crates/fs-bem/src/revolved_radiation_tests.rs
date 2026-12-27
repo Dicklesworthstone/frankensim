@@ -173,3 +173,93 @@ fn g3_a_finer_outline_changes_little_and_a_foreign_one_is_refused() {
     assert!(body.loads(1.5, &motions).is_err(), "above its wavenumber");
     assert!(body.loads(0.5, &[Motion { order: 0, shapes: vec![vec![1.0; 3]] }]).is_err(), "another length");
 }
+
+#[test]
+fn g1_plane_waves_on_a_sphere_leave_the_pressure_of_its_series() {
+    // p = sum (2 l + 1) (-i)^l P_l(cos) i / (x^2 h_l'(x)) on a unit sphere at rest.
+    let body = RevolvedBody::new(&ball(60), 9.0, 1).unwrap();
+    let series = |x: f64, cos: f64| {
+        let (s, c) = det::sin_cos(x);
+        let wave = C64::new(c, s);
+        let (mut below, mut here) = (wave.scale(1.0 / x), wave * C64::new(0.0, -1.0 / x));
+        let (mut p_below, mut p_here) = (0.0, 1.0);
+        let mut turn = C64::ONE;
+        let mut sum = C64::ZERO;
+        for l in 0..30 {
+            let odd = (2 * l + 1) as f64;
+            let slope = below - here.scale((l + 1) as f64 / x);
+            sum = sum + turn * C64::new(0.0, odd * p_here / (x * x)) / slope;
+            (below, here) = (here, here.scale(odd / x) - below);
+            (p_below, p_here) = (p_here, (odd * cos * p_here - l as f64 * p_below) / (l + 1) as f64);
+            turn = turn * C64::new(0.0, -1.0);
+        }
+        sum
+    };
+    for k in [0.2, 4.493_409_457_909_064, 9.0] {
+        let lit = body.under_plane_waves(k, &[1.0, 0.3]).unwrap();
+        for (node, place) in body.nodes().iter().enumerate() {
+            let along = lit[0][0][node];
+            let error = (along - series(k, place.height)).abs();
+            assert!(error < 2e-2, "k {k}, height {}: {error:.1e}", place.height);
+            // The same wave from another side, seen at the azimuth of its own half plane.
+            let aslant = lit.iter().fold(C64::ZERO, |sum, order| sum + order[1][node]);
+            let cos = 0.3 * place.height + (1.0f64 - 0.09).sqrt() * place.radius;
+            let error = (aslant - series(k, cos)).abs();
+            assert!(error < 2e-2, "k {k}, from 0.3, height {}: {error:.1e}", place.height);
+        }
+    }
+}
+
+#[test]
+fn g3_what_a_piston_sends_out_is_what_plane_waves_bring_it() {
+    // Reciprocity: a surface moving as `v` sends F(d) = k / (4 pi) int v P_d dS
+    // far away, P_d the pressure that a plane wave from d leaves on the body at
+    // rest. Its squares over all directions are the resistance, which `loads`
+    // finds from another kernel.
+    let k = 4.0;
+    let (body, motions) = can(1.4, k, 1);
+    let (cosines, weights) = gauss_legendre(24);
+    let lit = body.under_plane_waves(k, &cosines).unwrap();
+    for (load, motion) in body.loads(k, &motions).unwrap().iter().zip(&motions) {
+        let turn = if motion.order == 0 { 2.0 * PI } else { PI };
+        let share = if motion.order == 0 { 1.0 } else { 0.5 };
+        let count = motion.shapes.len();
+        for (i, shape) in motion.shapes.iter().enumerate() {
+            let power: f64 = lit[motion.order]
+                .iter()
+                .zip(&weights)
+                .map(|(pressure, w)| {
+                    let far = body.nodes().iter().zip(shape).zip(pressure).fold(C64::ZERO, |sum, ((node, &v), p)| {
+                        sum + p.scale(share * k / (4.0 * PI) * node.area * v)
+                    });
+                    turn * w * (far.re * far.re + far.im * far.im)
+                })
+                .sum();
+            let resistance = load.resistance[i * count + i];
+            assert!((power / resistance - 1.0).abs() < 1e-2, "order {} shape {i}: {power} against {resistance}", motion.order);
+        }
+    }
+    assert!(body.under_plane_waves(k, &[1.1]).is_err(), "no such direction");
+    assert!(body.under_plane_waves(2.0 * k, &[0.5]).is_err(), "above its wavenumber");
+}
+
+#[test]
+fn g1_an_end_is_heard_as_in_free_space_when_small_and_as_in_a_wall_when_large() {
+    let cosines = [1.0, 0.5, 0.0, -0.5, -1.0];
+    let at = |k: f64| can(1.6, k, 1).0.end_against_wall(k, &cosines).unwrap();
+    // A source small against the wave sends half the wall's pressure to every side.
+    for v in at(0.03) {
+        assert!((v - C64::from_re(0.5)).abs() < 0.03, "{v:?}");
+    }
+    let large = at(16.0);
+    // The wall's own along the axis, half of it level with the end, little behind.
+    assert!((large[0] - C64::ONE).abs() < 0.03, "{:?}", large[0]);
+    assert!((large[2].abs() - 0.53).abs() < 0.04, "{:?}", large[2]);
+    assert!(large[3].abs() < 0.15 && large[4].abs() < 0.05, "{:?} {:?}", large[3], large[4]);
+    // Raising the body moves every sound and its reference alike.
+    let raised = RevolvedBody::new(&[(0.0, 0.7), (1.0, 0.7), (1.0, 2.3), (0.0, 2.3)], 3.0, 1).unwrap();
+    for (a, b) in raised.end_against_wall(3.0, &cosines).unwrap().iter().zip(&can(1.6, 3.0, 1).0.end_against_wall(3.0, &cosines).unwrap()) {
+        assert!((*a - *b).abs() < 2e-3, "{a:?} {b:?}");
+    }
+    assert!(RevolvedBody::new(&ball(48), 1.0, 1).unwrap().end_against_wall(0.5, &cosines).is_err(), "no flat end");
+}

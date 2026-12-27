@@ -181,6 +181,71 @@ impl Cylinder {
     }
 }
 
+impl Cylinder {
+    /// `int psi^2 dS` [m^2] over the flat face at the height `y = level` that spans the tube from wall to wall and
+    /// from end to end: the top of whatever lies in a tube on its side.
+    ///
+    /// # Errors
+    /// Refuses a height outside the tube.
+    pub fn flat_face_sq(self, mode: &CylinderAirMode, level: f64) -> Result<f64, String> {
+        let half = self.half_width(level)?;
+        let (x, w) = fs_math::quadrature::gauss_legendre(48);
+        let across: f64 = x.iter().zip(&w).map(|(x, w)| {
+            let (r, th) = ((half * x).hypot(level), level.atan2(half * x));
+            let turn = mode.m as f64 * th;
+            let ang = if mode.m == 0 { 1.0 } else if mode.sine { turn.sin() } else { turn.cos() };
+            w * (bessel_j(mode.m, mode.alpha * r / self.radius) * ang).powi(2)
+        }).sum();
+        Ok(half * across * if mode.p == 0 { self.depth } else { 0.5 * self.depth })
+    }
+
+    /// `int psi^2 dS` [m^2] over the part of the tube's round wall that lies higher than `y = level`; all of it for a
+    /// level of minus the radius.
+    ///
+    /// # Errors
+    /// Refuses a height outside the tube.
+    pub fn round_wall_sq(self, mode: &CylinderAirMode, level: f64) -> Result<f64, String> {
+        if !(level.abs() <= self.radius) {
+            return Err(format!("a height of {level} m does not lie on a tube of radius {} m", self.radius));
+        }
+        let from = (level / self.radius).asin();
+        let (to, m) = (PI - from, mode.m as f64);
+        let turned = if mode.m == 0 {
+            to - from
+        } else {
+            let swing = ((2.0 * m * to).sin() - (2.0 * m * from).sin()) / (4.0 * m);
+            0.5 * (to - from) + if mode.sine { -swing } else { swing }
+        };
+        let at_wall = bessel_j(mode.m, mode.alpha).powi(2);
+        Ok(at_wall * self.radius * turned.max(0.0) * if mode.p == 0 { self.depth } else { 0.5 * self.depth })
+    }
+
+    /// The share of the tube's volume that lies below the height `y = level`.
+    ///
+    /// # Errors
+    /// Refuses a height outside the tube.
+    pub fn share_below(self, level: f64) -> Result<f64, String> {
+        Ok(self.mean_depth_below(level)? * 2.0 * self.half_width(level)? / (PI * self.radius * self.radius))
+    }
+
+    /// The mean depth [m] of what fills the tube up to the height `y = level`.
+    ///
+    /// # Errors
+    /// Refuses a height outside the tube.
+    pub fn mean_depth_below(self, level: f64) -> Result<f64, String> {
+        let half = self.half_width(level)?;
+        let angle = (-level / self.radius).acos();
+        Ok(self.radius * self.radius * (angle - angle.sin() * angle.cos()) / (2.0 * half))
+    }
+
+    fn half_width(self, level: f64) -> Result<f64, String> {
+        if !(level.abs() < self.radius) {
+            return Err(format!("a flat face at {level} m does not lie inside a tube of radius {} m", self.radius));
+        }
+        Ok((self.radius * self.radius - level * level).sqrt())
+    }
+}
+
 /// Mean pressure coefficient over a circular, uniform-flow aperture
 /// at the negative end. Graf's addition theorem leaves only J_0 on the local
 /// azimuthal average. Integrating r J_0 gives 2 J_1(k_r b)/(k_r b).

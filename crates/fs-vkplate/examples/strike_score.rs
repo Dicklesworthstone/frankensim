@@ -29,8 +29,15 @@
 //!                                                 frequency on the stand and share of the critical damping there
 //! set<TAB>NAME<TAB>solid<TAB>E,NU,RHO,LOSS         another solid for a kit piece's heads and wires, or for its plates, at the same thickness [Pa, 1, kg/m^3, 1]
 //! set<TAB>NAME<TAB>striker<TAB>KG,K,ALPHA,MU,M      another striker on a kit piece: mass, F = K d^ALPHA (1 + MU d'), patch radius
-//! set<TAB>NAME<TAB>air-loss<TAB>off                 a plate without the loss of the sound its own modes send out
+//! set<TAB>NAME<TAB>air-loss<TAB>off|all             a plate without the loss of the sound its own modes send out, or with that of all its grid's waves, resolved or not
 //! set<TAB>NAME<TAB>short-waves<TAB>SCALE,HZ       a plate's waves its grid cannot carry, as the modes of its grid at SCALE, up to HZ
+//! set<TAB>NAME<TAB>felts<TAB>N_PER_M,N_PER_M,TAND  the felts two plates on one rod sit between, below the lower one and about the upper one, and their
+//!                                                 loss tangent, the same at every frequency
+//! set<TAB>NAME<TAB>rim-places<TAB>COUNT        two plates' rims meet edge on edge at so many places round them, not at the grid's nodes
+//! set<TAB>NAME<TAB>head-loss<TAB>STRUCK[,OTHER]    the loss tangents of a drum's heads as whole sheets, coat and all, in place of the bare films'
+//! set<TAB>NAME<TAB>wall-absorbs<TAB>A,A,A,A,A,A    the share of a diffuse field that a drum's round wall keeps, in octaves from 125 Hz to 4 kHz
+//! set<TAB>NAME<TAB>pillow<TAB>M,M                  a soft layer against a bass drum's heads: its radius and thickness, radius 0 for none
+//! set<TAB>NAME<TAB>filled-to<TAB>M                 how high the same stuff lies in a drum on its side, from the middle of its heads
 //! set<TAB>NAME<TAB>dimple<TAB>M                    another radius of the stick's patch, whose dent the grid may be too coarse to hold; 0 for none
 //! set<TAB>NAME<TAB>passes<TAB>whole                 every shape summed over the whole grid, for the bits of the plain sums
 //! set<TAB>NAME<TAB>clock<TAB>HZ                    the slowest clock the solver may choose, as a player on a coarse grid does
@@ -46,7 +53,6 @@
 //! A solve too long for one sitting is made in parts. `--until SECONDS --keep FILE` stops before that time's events and writes down
 //! everything that has happened (`fs_vkplate::suspended`); the same command with `--from FILE` takes it up there, to the end or to
 //! another `--until`. The sounds of the parts, and their pictures, one after the other are those of the whole, bit for bit.
-use fs_vkplate::carried_frame::StiffFrame;
 use fs_vkplate::cylinder::{Cylinder, CylinderAirMode};
 use fs_vkplate::kit::OUT_RATE;
 use fs_vkplate::live::{Live, Striker};
@@ -514,68 +520,12 @@ fn main() {
                 if cells[1] == name {
                     settings.push(cells[2].to_string());
                     match (cells[2], cells[3]) {
-                        ("strand-load", _) => set.setup.strand_load_per_m = Some(number(3)),
-                        ("strand-tension", list) => {
-                            let (pull, slack) = list.split_once(',').map_or((list, false), |(pull, how)| (pull, how.trim() == "constant"));
-                            if list.contains(',') && !slack { refuse(format!("a strand's pull may be followed by \"constant\", not {list:?}")); }
-                            set.setup.strand_tension_n = Some(numbers(pull)[0]);
-                            set.setup.strands_slack = slack;
-                        }
-                        ("stands", how) => {
-                            if !["free", "in-wall"].contains(&how) { refuse(format!("{name} stands free or in-wall, not {how:?}")); }
-                            set.setup.drums_in_wall = how == "in-wall";
-                        }
-                        ("heads", list) => {
-                            set.setup.head_tensions = Some(numbers(list).try_into().unwrap_or_else(|_| refuse(format!("heads are two tensions, not {list:?}"))));
-                        }
-                        ("lugs", list) => {
-                            let heads: Vec<Vec<f64>> = list.split(';').map(numbers).collect();
-                            set.setup.head_pulls = heads.try_into().unwrap_or_else(|_| refuse(format!("lugs are two lists of pulls, not {list:?}")));
-                        }
-                        ("stretch", how) => {
-                            if !["local", "mean"].contains(&how) { refuse(format!("heads stretch local or mean, not {how:?}")); }
-                            set.setup.heads_stretch_locally = how == "local";
-                        }
-                        ("frame", list) => {
-                            let values = numbers(list);
-                            let &[mass_kg, gyration_m, support_hz, support_damping] = values.as_slice() else { refuse("a frame is a mass, a radius of gyration, a frequency and a damping") };
-                            set.setup.frame = Some(StiffFrame { mass_kg, gyration_m, support_hz, support_damping });
-                        }
-                        ("solid", list) => {
-                            set.setup.solid = Some(fs_vkplate::materials::ThinSolid::from_numbers(&numbers(list)).unwrap_or_else(|e| refuse(e)));
-                        }
-                        ("striker", list) => {
-                            let values = numbers(list);
-                            if values.iter().any(|v| *v < 0.0) { refuse(format!("a striker's numbers are not negative: {list:?}")); }
-                            set.setup.striker = Some(values.try_into().unwrap_or_else(|_| refuse(format!("a striker is five numbers, not {list:?}"))));
-                        }
-                        ("air-loss", "off") => set.setup.plates_silent = true,
                         ("passes", "whole") => set.whole_passes = true,
                         ("dimple", _) => set.patch_m = Some(number(3)),
-                        ("clock", _) => set.setup.slowest_clock_hz = Some(number(3)),
-                        ("air-reach", _) => set.setup.air_modes_across = Some(number(3)),
                         ("gas", record) => set.gas = Some(fs_vkplate::live::gas_record(record).unwrap_or_else(|e| refuse(e))),
-                        ("rim-relief", list) => {
-                            set.setup.rim_relief_m = numbers(list);
+                        (setting, value) => {
+                            if !set.setup.read(setting, value).unwrap_or_else(|e| refuse(format!("{e}: {line:?}"))) { refuse(format!("no such setting: {line:?}")); }
                         }
-                        ("pillow", list) => {
-                            let values = numbers(list);
-                            if values.iter().any(|v| *v < 0.0) { refuse(format!("a pillow's sizes are not negative: {list:?}")); }
-                            set.setup.pillow_m = Some(values.try_into().unwrap_or_else(|_| refuse(format!("a pillow is the radius of its patch and its thickness, not {list:?}"))));
-                        }
-                        ("rim-loss", _) => set.setup.rim_loss_s_m = Some(number(3)),
-                        ("rim-friction", _) => set.setup.rim_friction = Some(number(3)),
-                        ("short-waves", list) => {
-                            let (fine, hz) = list.split_once(',').unwrap_or_else(|| refuse("short-waves needs SCALE,HZ"));
-                            let value = |cell: &str| cell.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).unwrap_or_else(|| refuse(format!("short-waves: {cell:?} is not a positive number")));
-                            set.setup.short_waves = Some((value(fine), value(hz)));
-                        }
-                        ("sweeps", list) => {
-                            let (most, tolerance) = list.split_once(',').and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
-                                .unwrap_or_else(|| refuse(format!("sweeps are a count and a tolerance, not {list:?}")));
-                            set.setup.sweeps = Some(fs_vkplate::ContactSweeps { most, tolerance });
-                        }
-                        _ => refuse(format!("no such setting: {line:?}")),
                     }
                 }
             }

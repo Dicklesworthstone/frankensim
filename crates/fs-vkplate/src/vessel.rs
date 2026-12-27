@@ -82,7 +82,8 @@ pub struct Vessel {
     /// film's rim. Otherwise a wide rigid wall lies in the film's plane.
     /// This is the load on the film alone. The receivers hear each end as if
     /// it lay in such a wall either way, and nothing of it behind its plane:
-    /// what passes round the body to them is left to whoever reads them.
+    /// what passes round the body to them is left to whoever reads them, or
+    /// to [`crate::live::Live::heard_round`] with [`Vessel::outside`].
     pub free_standing: bool,
 }
 
@@ -96,6 +97,13 @@ pub struct Assembly {
 }
 
 impl Vessel {
+    /// The vessel as sound passes round it: a cylinder of the film's radius
+    /// with the film as its upper end. No claim: an outside that tapers.
+    #[must_use]
+    pub fn outside(&self) -> crate::end_shadow::FreeCylinder {
+        crate::end_shadow::FreeCylinder { top: [0.0; 3], radius: self.radius, depth: self.depth }
+    }
+
     /// The film's in-vacuo (0,1) frequency [Hz], without bending.
     #[must_use]
     pub fn film_hz(&self) -> f64 {
@@ -1060,6 +1068,41 @@ mod tests {
         let (near, far, both) = (hear(&near), hear(&far), hear(&both));
         assert!(near[0].iter().any(|p| p.abs() > 1e-3) && near[0] != far[0]);
         assert!(both == vec![near[0].clone(), far[0].clone()]);
+    }
+
+    /// An open chamber that stands free is heard as the sum of what receivers in the walls of its two ends hear, each
+    /// on its way round the rims.
+    #[test]
+    fn a_free_chamber_is_heard_round_its_rims() {
+        let open = chamber_rig().replace("vessel.far_end\trigid", "vessel.far_end\topen");
+        // The lower end hears the listener's mirror image in its own plane, z = -0.05.
+        let ends = open.replace("receiver\t0.2,0,0.5", "receiver\t0.2,0,0.5; 0.2,0,-0.6");
+        assert!(open != chamber_rig() && ends != open);
+        let body = Rig::parse(&open).unwrap().vessel.outside();
+        let mut whole = Rig::parse(&open).unwrap().live(standard_gas()).unwrap().heard_round(body).unwrap();
+        let mut ends = Rig::parse(&ends).unwrap().live(standard_gas()).unwrap();
+        whole.strike(0.02, 0.01, 1.0);
+        ends.strike(0.02, 0.01, 1.0);
+        let (mut got, mut upper, mut lower) = (vec![], vec![], vec![]);
+        for _ in 0..2400 {
+            let mut frame = [0.0f32];
+            whole.read_pressure(&mut frame).unwrap();
+            got.push(f64::from(frame[0]));
+            ends.read_pressure(&mut frame).unwrap();
+            upper.push(f64::from(frame[0]));
+            lower.extend(ends.other_pressures());
+        }
+        let paths = body.paths([0.2, 0.0, 0.5], standard_gas().sound_speed, 48_000.0).unwrap();
+        let through = |taps: &[f64], x: &[f64], i: usize| -> f64 { taps.iter().zip(x[..=i].iter().rev()).map(|(h, x)| h * x).sum() };
+        let peak = got.iter().fold(0.0_f64, |most, p| most.max(p.abs()));
+        assert!(peak > 1e-3 && lower.iter().any(|p| p.abs() > 0.01 * peak), "both ends sound");
+        for (i, p) in got.iter().enumerate() {
+            let expected = through(&paths[0].taps, &upper, i) + through(&paths[1].taps, &lower, i);
+            assert!((p - expected).abs() < 1e-5 * peak, "frame {i}: {p} against {expected}");
+        }
+        assert!(whole.other_pressures().next().is_none());
+        assert_eq!(whole.filter_latency_frames(), ends.filter_latency_frames() + crate::end_shadow::LEAD);
+        assert!(whole.heard_round(body).is_err(), "it has begun");
     }
 
     /// A gauge's film and the probe that knocks on it, each read by its place: the film as the struck surface

@@ -59,11 +59,23 @@ frequency at which the two disagree is refused, and so are an outline that
 is open or runs the wrong way round, a wavenumber above the declared one,
 and more unknowns than `MAX_NODES`.
 
+`under_plane_waves(k, cosines)` returns the pressure on the same outline,
+order by order, while the rigid body stands in plane waves from directions of
+these cosines with its axis. By reciprocity that is what the body sends each
+way: `end_against_wall(k, cosines)` gives the far pressure of its flat upper
+end over that of the same end in an infinite rigid wall, as the mean over the
+end; behind the end's plane the wall's is taken at the mirror image.
+
 G1: a sphere meets the exact spherical waves, also at the resonances of its
 inside, and a small can with a moving end is a point source. G3: the two ends
 of a can answer each other alike, the power that leaves arrives far away, and
 a finer outline changes little. A uniform pressure at `k a = pi` satisfies
 the surface equation of a sphere and is refused only by the points inside.
+A sphere under plane waves carries the pressure of its series; what a moving
+end sends out is what plane waves bring it; and the end of a can is heard at
+half the wall's pressure on every side when it is small, as in a wall in
+front of it and hardly at all behind it when it is large.
+`examples/revolved_end_shadow.rs` tabulates the ends of closed cylinders.
 No claim: an open body, a floor or a second body nearby, losses in the gas,
 motion along the surface. `examples/revolved_head_radiation.rs` tabulates the
 shapes of a stretched film over one end of a closed cylinder.

@@ -1171,8 +1171,13 @@ a Paiste 18" Innovations Medium Crash and the recorded ride a Paiste 20" PST 5 M
 Paiste's "2002 bronze": the Salamander README names them, and CuSn8 is that alloy. E 115 GPa and
 density 8800 kg/m³ come from the Aurubis (PNA 283) and Matthey (CuSn8 v22E) sheets. Poisson's ratio
 is printed by neither, so B20's declared 0.33 is kept. The alloy alone raises every crash and ride
-mode 3.5 % above B20 (E/ρ +7.0 %). The hi-hat (a Stagg 14" SH, cast B20), the splash and every preset
+mode 3.5 % above B20 (E/ρ +7.0 %). The hi-hat (a Stagg 14" SH, cast B20) and every preset
 keep `kit::BRONZE`.
+
+The playable kit's splash (`kit::card_splash()`, piece `splash` of `kit_cards`) is CuSn8 too: the Salamander README names a
+Paiste 8" PST 5, and Bonedo's 2014 test weighs that model at 155 g. The preset's 0.68 mm bow and 1.50 mm bell (254 g in
+B20) become 0.406 mm and 0.896 mm, a scale of 0.597. Its T60, 2.4 s at every frequency, is fitted to the recording's two
+quiet hits. The `kit` and `perform` examples keep the preset splash.
 
 Their crash, ride and hi-hat thicknesses come from printed weights (MB 14574, 14839). `kit::shell_mass` integrates
 the declared shape over its curved surface (a uniform bell blended over 2 cm into a bow that thins
