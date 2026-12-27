@@ -165,8 +165,8 @@ pub struct ProjectionReport {
     /// BiCGStab iterations.
     pub iterations: usize,
     /// Recomputed relative residual of the row-scaled potential system. It
-    /// exceeds the tolerance only when the Krylov budget ended with it inside
-    /// the solver's rounding floor (`conjugate::krylov`).
+    /// exceeds the tolerance only when the solve stopped inside its rounding
+    /// floor (`conjugate::krylov`).
     pub relative_residual: f64,
     /// Largest |face flux| after projection, m^3/s.
     pub max_flux_m3_s: f64,

@@ -420,18 +420,38 @@ fn local_coriolis_refreshes_new_wet_cells_and_refuses_independent_source_ownersh
             }
         }
     }
-    surface.rebind_body_acceleration([0.0; 3], &gate).unwrap();
-    let bits = surface.grid().state_bits();
-    let force = surface.force_density_at(5, 5, 5);
-    assert!(source.prepare_free_surface_step(&mut surface, acceleration, &gate).is_err());
-    assert_eq!(surface.grid().state_bits(), bits);
-    assert_eq!(surface.force_density_at(5, 5, 5), force);
+    // Mutual exclusion in both directions: body acceleration refuses to
+    // replace an active Coriolis local-force owner (commit abf4ca3d0d), and
+    // Coriolis refuses to replace an active body-acceleration owner.
+    let coriolis_bits = surface.grid().state_bits();
+    let coriolis_force = surface.force_density_at(5, 5, 5);
+    assert!(surface.rebind_body_acceleration([0.0; 3], &gate).is_err());
+    assert_eq!(surface.grid().state_bits(), coriolis_bits);
+    assert_eq!(surface.force_density_at(5, 5, 5), coriolis_force);
+
+    let mut owned = seed(
+        [12; 3],
+        [0.0; 3],
+        uniform([4; 3], 1.0, [0.04, 0.0, 0.0])
+            .into_iter()
+            .map(|mut cell| {
+                cell.coordinates = cell.coordinates.map(|coordinate| coordinate + 4);
+                cell
+            })
+            .collect(),
+    );
+    owned.rebind_body_acceleration([0.0; 3], &gate).unwrap();
+    let bits = owned.grid().state_bits();
+    let force = owned.force_density_at(5, 5, 5);
+    assert!(source.prepare_free_surface_step(&mut owned, acceleration, &gate).is_err());
+    assert_eq!(owned.grid().state_bits(), bits);
+    assert_eq!(owned.force_density_at(5, 5, 5), force);
     gate.request();
     assert_eq!(
-        source.prepare_free_surface_step(&mut surface, acceleration, &gate),
+        source.prepare_free_surface_step(&mut owned, acceleration, &gate),
         Err(FreeSurfaceError3::Cancelled),
     );
-    assert_eq!(surface.grid().state_bits(), bits);
+    assert_eq!(owned.grid().state_bits(), bits);
 }
 
 #[test]

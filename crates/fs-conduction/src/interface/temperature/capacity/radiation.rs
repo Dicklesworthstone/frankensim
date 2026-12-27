@@ -174,7 +174,7 @@ impl TemperatureContacts<'_, '_> {
         let mut nonlinear_backtracks = 0;
         let mut krylov_iterations = 0;
         let accepted = solve_ambient_radiation_with::<_, ConductionError>(
-            cx, problem, patches, radiation_config,
+            cx, problem, patches, radiation_config, None,
             |combined_problem| {
                 poll(cx, thermal_responses)?;
                 let initial = engine.evaluate_prescribed_endpoint(

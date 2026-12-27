@@ -229,8 +229,14 @@ fn displaced_quadratic_walls_supply_the_same_analytic_shear_to_material_and_sgs(
                 close(report.sgs_dissipation_lu, modeled_power, 3e-15);
                 close(report.maximum_eddy_to_molecular, maximum_ratio, 3e-14);
                 for (actual, expected) in bits(&grid).into_iter().zip(bits(&expected)) {
-                    for (a, b) in actual.into_iter().zip(expected) {
-                        close(f64::from_bits(a), f64::from_bits(b), 3e-15);
+                    match (actual, expected) {
+                        (Some(actual), Some(expected)) => {
+                            for (a, b) in actual.into_iter().zip(expected) {
+                                close(f64::from_bits(a), f64::from_bits(b), 3e-15);
+                            }
+                        }
+                        (None, None) => {}
+                        _ => panic!("solid topology mismatch between material and native grids"),
                     }
                 }
                 for axis in 0..3 {

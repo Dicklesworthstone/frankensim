@@ -10,9 +10,9 @@ use fs_conduction::fixtures::{box_grid, on_box_face};
 use fs_conduction::{
     AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS, AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY,
     AmbientRadiationConfig, AmbientRadiationPatch, AmbientRadiationSolution, ConductionError,
-    ConductionMesh, ConductionProblem, ConductivityModel, EMISSIVITY_DIMS, ElementMaterials,
-    InitialGuess, InterfaceResistance, InterfaceSurface, MaterialId, MaterialTable,
-    STEFAN_BOLTZMANN_W_M2_K4, SURFACE_EMISSIVITY_PROPERTY, ScalarField, SolveConfig,
+    ConductionMesh, ConductionProblem, ConductivityModel, DofMap, EMISSIVITY_DIMS,
+    ElementMaterials, InitialGuess, InterfaceResistance, InterfaceSurface, MaterialId,
+    MaterialTable, STEFAN_BOLTZMANN_W_M2_K4, SURFACE_EMISSIVITY_PROPERTY, ScalarField, SolveConfig,
     SurfaceEmissivity, ThermalBc, ThermalBoundary, ThermalBoundaryBuilder, ThermalInterfaces,
     solve_with_ambient_radiation,
 };
@@ -180,6 +180,13 @@ fn ambient_patch_slab_matches_scalar_balance_and_changes_with_ambient_and_emissi
             (&hot_surroundings, 0.8, 450.0),
         ] {
             check_wall(solution, 20.0, epsilon, ambient);
+            // Newton on the scalar balance needs 4, 4 and 5 solves by hand;
+            // halving the step instead needs 32, 34 and 40.
+            assert!(
+                (2..=6).contains(&solution.radiation.iterations),
+                "{} solid solves for emissivity {epsilon}, ambient {ambient} K",
+                solution.radiation.iterations
+            );
         }
         assert!(
             nominal.radiation.patches[0].mean_surface_temperature_k
@@ -207,6 +214,23 @@ fn ambient_patch_slab_matches_scalar_balance_and_changes_with_ambient_and_emissi
             replay, nominal.conduction,
             "exact final binding reconstructs the same solid field"
         );
+        // A caller that solves again from the answer pays one tangent pass, which
+        // finds the wall where it was, and the secant pass that is accepted.
+        let free = DofMap::new(&boundary, mesh.vertex_count()).unwrap();
+        let resumed = solve_with_ambient_radiation(
+            cx,
+            problem,
+            None,
+            &[patch(0.8, 300.0)],
+            SolveConfig {
+                initial: InitialGuess::Free(free.gather(&nominal.conduction.temperature)),
+                ..controls()
+            },
+            AmbientRadiationConfig::default(),
+        )
+        .unwrap();
+        assert_eq!(resumed.radiation.iterations, 2);
+        check_wall(&resumed, 20.0, 0.8, 300.0);
         let bare = fs_conduction::solve(cx, problem, controls()).unwrap();
         assert!((bare.report.robin_fluxes[0].mean_wall_temperature_k - 380.0).abs() < 1e-8);
         assert!(nominal.radiation.patches[0].mean_surface_temperature_k < 379.0);

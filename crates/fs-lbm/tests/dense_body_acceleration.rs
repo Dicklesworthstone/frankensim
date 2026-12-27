@@ -309,6 +309,23 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
+fn compensated_mass(grid: &BoundaryGrid3) -> f64 {
+    let mut sum = 0.0_f64;
+    let mut comp = 0.0_f64;
+    for cell in cells(grid) {
+        for f in grid.populations(cell[0], cell[1], cell[2]) {
+            let t = sum + f;
+            comp += if sum.abs() >= f.abs() {
+                (sum - t) + f
+            } else {
+                (f - t) + sum
+            };
+            sum = t;
+        }
+    }
+    sum + comp
+}
+
 fn totals(grid: &BoundaryGrid3, origin: [f64; 3]) -> [[f64; 3]; 4] {
     let mut sums = [[0.0; 3]; 4];
     for cell in cells(grid) {
@@ -406,7 +423,7 @@ fn spatial_density_source_and_native_wall_loads_close_linear_and_angular_impulse
         .unwrap();
     let mut pooled = serial.clone();
     let links = serial.boundary_links();
-    let mass = serial.total_mass();
+    let mass = compensated_mass(&serial);
     for acceleration in [
         [0.0003, -0.0002, 0.0001],
         [-0.0005, 0.0004, -0.0006],
@@ -433,7 +450,12 @@ fn spatial_density_source_and_native_wall_loads_close_linear_and_angular_impulse
         let after = totals(&serial, origin);
         assert_eq!(exchange, parallel);
         assert_eq!(snapshot(&serial), snapshot(&pooled));
-        close(serial.total_mass(), mass, 2e-12);
+        // Exact mass conservation holds well under 1e-12 with compensated
+        // summation; `BoundaryGrid3::total_mass()` performs an uncompensated
+        // 9,576-term sum into ~462.5 (retained for frozen golden stability),
+        // whose rounding bias is O(1e-11). Check both explicitly.
+        close(compensated_mass(&serial), mass, 5e-13);
+        close(serial.total_mass(), mass, 2e-11);
         for cell in cells(&serial) {
             let density = moments(&serial, cell).0;
             assert_eq!(

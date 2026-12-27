@@ -16,7 +16,7 @@
 
 use fs_blake3::{ContentHash, DomainHasher};
 use fs_exec::Cx;
-use fs_matdb::{MaterialAnswer, MaterialCard, PropertyKey, QueryPoint};
+use fs_matdb::{MaterialAnswer, MaterialCard, PropertyKey, QueryPoint, canonical_property_name};
 use fs_material::phase::SolidLiquidPhase;
 use fs_material::phase::melting::{MeltingSourceQuery, ResolvedMeltingCurve};
 
@@ -185,8 +185,9 @@ impl MaterialMeltingTransport {
         let conductivity = [table(0)?, table(1)?];
         let axis = source.caloric.solid.temperature_axis;
         let caloric_receipts = caloric.receipts().iter().filter(|receipt| {
-            receipt.property != source.caloric.melting_point.name()
-                && receipt.property != source.caloric.latent_heat_fusion.name()
+            let property = canonical_property_name(&receipt.property);
+            property != canonical_property_name(source.caloric.melting_point.name())
+                && property != canonical_property_name(source.caloric.latent_heat_fusion.name())
         });
         for receipt in
             caloric_receipts.chain(conductivity.iter().flat_map(|table| table.receipts()))

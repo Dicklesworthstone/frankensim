@@ -30,8 +30,10 @@
 //! also exchange with each other: they are grouped into planar tiles of up
 //! to `patch_size x patch_size` faces of one material and orientation
 //! (patches), and every ray now ends where it is absorbed: on an emitting
-//! patch, or in the surroundings. Non-emitting solids (emissivity 0) and
-//! opaque domain faces are perfect diffuse reflectors (re-radiating
+//! patch, or in the surroundings. A symmetry plane
+//! (`RadiationConfig::mirrors`) reflects like a mirror, so half a scene gives
+//! the exchange of the whole one. Non-emitting solids (emissivity 0) and
+//! the other opaque domain faces are perfect diffuse reflectors (re-radiating
 //! surfaces): a ray hitting one is re-emitted cosine-weighted from the hit
 //! point, up to `max_bounces` times (a ray that exhausts the budget counts
 //! as returning to its own patch). The Monte Carlo exchange factors are
@@ -74,6 +76,10 @@ pub const STEFAN_BOLTZMANN: f64 = 5.670_374_419e-8;
 const IRRADIATION_ITERATIONS: usize = 100_000;
 const IRRADIATION_TOLERANCE: f64 = 1e-13;
 
+/// Mirror reflections one ray may take between two scattering events before it
+/// is given up as lost (two facing symmetry planes can hold a ray forever).
+const MAX_MIRROR_REFLECTIONS: usize = 100_000;
+
 /// Radiation controls.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RadiationConfig {
@@ -82,6 +88,9 @@ pub struct RadiationConfig {
     /// Surroundings temperature seen through each domain face, K, in
     /// `Face3::ALL` order; `None` is an opaque, non-exchanging face.
     pub surroundings_k: [Option<f64>; 6],
+    /// Domain faces that are symmetry planes, in `Face3::ALL` order: they
+    /// reflect rays like a mirror. A face with surroundings is never one.
+    pub mirrors: [bool; 6],
     /// Rays per exposed face.
     pub rays_per_face: usize,
     /// Seed of the counter-based ray streams.
@@ -110,6 +119,7 @@ impl RadiationConfig {
         Self {
             emissivity,
             surroundings_k,
+            mirrors: [false; 6],
             rays_per_face: 256,
             seed: 0x5EED_0FA1,
             max_iterations: 50,
@@ -184,58 +194,6 @@ fn unit(x: u64) -> f64 {
 fn exit_time(domain: &VoxelDomain, axis: usize, i: i64, step: i64, origin: f64, dir: f64) -> f64 {
     let face = if step > 0 { i as usize + 1 } else { i as usize };
     (domain.face_coord(axis, face) - origin) / dir
-}
-
-/// March one ray from `origin` (inside fluid cell `start`) along `dir`;
-/// returns the domain-face index if it leaves through a declared
-/// surroundings face before hitting a solid or an opaque face.
-fn march(
-    domain: &VoxelDomain,
-    surroundings: &[Option<f64>; 6],
-    start: [usize; 3],
-    origin: [f64; 3],
-    dir: [f64; 3],
-) -> Option<usize> {
-    let dims = domain.dims();
-    let mut cell = start.map(|v| v as i64);
-    let mut t_max = [f64::INFINITY; 3];
-    let mut step = [0i64; 3];
-    for a in 0..3 {
-        if dir[a] != 0.0 {
-            step[a] = if dir[a] > 0.0 { 1 } else { -1 };
-            t_max[a] = exit_time(domain, a, cell[a], step[a], origin[a], dir[a]);
-        }
-    }
-    let budget = 3 * (dims[0] + dims[1] + dims[2]) + 8;
-    for _ in 0..budget {
-        let axis = if t_max[0] <= t_max[1] && t_max[0] <= t_max[2] {
-            0
-        } else if t_max[1] <= t_max[2] {
-            1
-        } else {
-            2
-        };
-        cell[axis] += step[axis];
-        if cell[axis] >= 0 && cell[axis] < dims[axis] as i64 {
-            t_max[axis] = exit_time(
-                domain,
-                axis,
-                cell[axis],
-                step[axis],
-                origin[axis],
-                dir[axis],
-            );
-        }
-        if cell[axis] < 0 || cell[axis] >= dims[axis] as i64 {
-            let side = 2 * axis + usize::from(step[axis] > 0);
-            return surroundings[side].map(|_| side);
-        }
-        let index = domain.index(cell[0] as usize, cell[1] as usize, cell[2] as usize);
-        if !domain.is_fluid(index) {
-            return None;
-        }
-    }
-    None
 }
 
 /// Admission shared by both radiation geometries.
@@ -344,7 +302,7 @@ pub fn escape_factors(
                 origin[axis] = sign.mul_add(nudge, plane);
                 origin[u] = r3.mul_add(domain.width(u, at[u]), domain.face_coord(u, at[u]));
                 origin[v] = r4.mul_add(domain.width(v, at[v]), domain.face_coord(v, at[v]));
-                if let Some(side) = march(domain, &config.surroundings_k, start, origin, dir) {
+                if let Hit::Surroundings { side, .. } = trace(domain, config, start, origin, dir) {
                     escapes_by_side[side] += 1;
                 }
             }
@@ -421,8 +379,8 @@ pub fn radiated_power(domain: &VoxelDomain, faces: &[ExposedFace], temperature: 
 
 /// Where a traced ray ends.
 enum Hit {
-    /// Left through a surroundings face at this temperature.
-    Surroundings(f64),
+    /// Left through surroundings face `side` at temperature `kelvin`.
+    Surroundings { side: usize, kelvin: f64 },
     /// Entered solid `cell` through its local `face` at `point`, from the
     /// fluid cell `from`.
     Solid {
@@ -441,12 +399,15 @@ enum Hit {
     Lost,
 }
 
+/// Walk one ray from `origin` (inside fluid cell `start`) along `dir` until it
+/// meets a solid, an opaque face or the surroundings, reflecting it at every
+/// symmetry plane on the way.
 fn trace(
     domain: &VoxelDomain,
-    surroundings: &[Option<f64>; 6],
+    config: &RadiationConfig,
     start: [usize; 3],
-    origin: [f64; 3],
-    dir: [f64; 3],
+    mut origin: [f64; 3],
+    mut dir: [f64; 3],
 ) -> Hit {
     let dims = domain.dims();
     let mut cell = start.map(|v| v as i64);
@@ -458,8 +419,10 @@ fn trace(
             t_max[a] = exit_time(domain, a, cell[a], step[a], origin[a], dir[a]);
         }
     }
-    let budget = 3 * (dims[0] + dims[1] + dims[2]) + 8;
-    for _ in 0..budget {
+    let mut budget = 3 * (dims[0] + dims[1] + dims[2]) + 8;
+    let mut reflections = 0;
+    while budget > 0 {
+        budget -= 1;
         let axis = if t_max[0] <= t_max[1] && t_max[0] <= t_max[2] {
             0
         } else if t_max[1] <= t_max[2] {
@@ -483,10 +446,33 @@ fn trace(
         }
         if cell[axis] < 0 || cell[axis] >= dims[axis] as i64 {
             let side = 2 * axis + usize::from(step[axis] > 0);
-            return match surroundings[side] {
-                Some(t) => Hit::Surroundings(t),
-                None => Hit::Opaque { side, point, from },
-            };
+            if let Some(kelvin) = config.surroundings_k[side] {
+                return Hit::Surroundings { side, kelvin };
+            }
+            if !config.mirrors[side] {
+                return Hit::Opaque { side, point, from };
+            }
+            reflections += 1;
+            if reflections > MAX_MIRROR_REFLECTIONS {
+                return Hit::Lost;
+            }
+            // Reflect the ray's origin through the plane: the path length
+            // `t` then stays continuous and the walk goes on unchanged.
+            let wall = if step[axis] > 0 { dims[axis] } else { 0 };
+            origin[axis] = 2.0f64.mul_add(domain.face_coord(axis, wall), -origin[axis]);
+            dir[axis] = -dir[axis];
+            step[axis] = -step[axis];
+            cell[axis] = from[axis] as i64;
+            t_max[axis] = exit_time(
+                domain,
+                axis,
+                cell[axis],
+                step[axis],
+                origin[axis],
+                dir[axis],
+            );
+            budget += dims[axis];
+            continue;
         }
         let index = domain.index(cell[0] as usize, cell[1] as usize, cell[2] as usize);
         if !domain.is_fluid(index) {
@@ -654,11 +640,10 @@ impl SurfaceExchange {
                 let mut start = first;
                 for bounce in 0..config.max_bounces {
                     // A reflector re-emits about its inward normal.
-                    let reflection = match trace(domain, &config.surroundings_k, start, origin, dir)
-                    {
-                        Hit::Surroundings(t) => {
+                    let reflection = match trace(domain, config, start, origin, dir) {
+                        Hit::Surroundings { kelvin, .. } => {
                             escaped[patch].0 += 1;
-                            escaped[patch].1 += STEFAN_BOLTZMANN * t.powi(4);
+                            escaped[patch].1 += STEFAN_BOLTZMANN * kelvin.powi(4);
                             None
                         }
                         Hit::Solid {
@@ -698,18 +683,24 @@ impl SurfaceExchange {
         }
         // Reciprocity AND exact row sums: average the raw exchange A_i F_ij
         // with A_j F_ji into a symmetric S (self-hits on the diagonal), then
-        // balance it symmetrically, G = D S D, so every row sums to the
-        // emitter's absorbed share A_i (1 - F_is) (symmetric Sinkhorn
-        // iteration d <- sqrt(d r / (S d))). Averaging alone breaks the row
-        // sums, and clipping the resulting negative self-views biased a
-        // black-enclosure test by 1 % in T^4.
+        // balance BOTH the patch-to-patch block G_ij = d_i S_ij d_j AND the
+        // surroundings escape G_is = d_i A_i F_is together so every row sums
+        // to A_i: d_i * (S_ii d_i + sum_{j!=i} S_ij d_j + A_i F_is) = A_i.
+        // Fixing F_is independently fails when S is bipartite (e.g. facing
+        // parallel plates in an open domain) because Monte Carlo escape noise
+        // makes the two partitions' absorbed targets unequal, driving Sinkhorn
+        // to d -> inf / 0 -> NaN. Jointly balancing G_is preserves the exact
+        // effective surroundings temperature <sigma T_s^4> (both F_is and
+        // F_is <sigma T_s^4> scale by d_i), reduces identically to closed-cavity
+        // symmetric Sinkhorn when F_is = 0, and minimizes a strictly convex
+        // coercive potential with a unique positive solution.
         let area = patch_area.clone();
         let raw = |i: usize, j: usize| {
             hits[i]
                 .get(&j)
                 .map_or(0.0, |&n| n as f64 / traced[i] as f64)
         };
-        let escape: Vec<(f64, f64)> = (0..patches)
+        let mut escape: Vec<(f64, f64)> = (0..patches)
             .map(|i| {
                 let n = traced[i] as f64;
                 (escaped[i].0 as f64 / n, escaped[i].1 / n)
@@ -744,9 +735,6 @@ impl SurfaceExchange {
         for row in &mut symmetric {
             row.sort_by_key(|&(j, _)| j);
         }
-        let target: Vec<f64> = (0..patches)
-            .map(|i| area[i] * (1.0 - escape[i].0))
-            .collect();
         let mut d = vec![1.0f64; patches];
         for sweep in 0..10_000 {
             if sweep % 64 == 0 {
@@ -754,10 +742,25 @@ impl SurfaceExchange {
             }
             let mut worst = 0.0f64;
             for i in 0..patches {
-                let sum: f64 = symmetric[i].iter().map(|&(j, g)| g * d[j]).sum();
-                if sum > 0.0 && target[i] > 0.0 {
-                    worst = worst.max((d[i] * sum / target[i] - 1.0).abs());
-                    d[i] = (d[i] * target[i] / sum).sqrt();
+                let mut diag = 0.0f64;
+                let mut off = area[i] * escape[i].0;
+                for &(j, g) in &symmetric[i] {
+                    if j == i {
+                        diag += g;
+                    } else {
+                        off = g.mul_add(d[j], off);
+                    }
+                }
+                let total = d[i] * diag.mul_add(d[i], off);
+                if total > 0.0 {
+                    worst = worst.max((total / area[i] - 1.0).abs());
+                    let target_d = if diag > 0.0 {
+                        let disc = (4.0 * diag).mul_add(area[i], off * off);
+                        (2.0 * area[i]) / (off + disc.sqrt())
+                    } else {
+                        area[i] / off
+                    };
+                    d[i] = (d[i] * target_d).sqrt();
                 }
             }
             if worst <= 1e-13 {
@@ -767,6 +770,8 @@ impl SurfaceExchange {
         let mut exchange = vec![Vec::new(); patches];
         let mut self_view = vec![0.0f64; patches];
         for i in 0..patches {
+            escape[i].0 *= d[i];
+            escape[i].1 *= d[i];
             for &(j, g) in &symmetric[i] {
                 let f = d[i] * g * d[j] / area[i];
                 if j == i {

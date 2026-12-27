@@ -80,16 +80,38 @@ fn one_surface_closes_independent_gas_radiant_and_three_store_energy_in_both_dir
             assert_eq!(radiation.surface_temperature_k, boundary.surface_temperature_k);
             near(radiation.emissivity, emissivity(ts), 2e-12);
             near(sample.gas.state().temperature, 0.5 * (ts + tg), 2e-12);
-            near(boundary.solid_power_to_surface_w + sample.heat_into_solid_w
-                + radiation.heat_into_solid_w, boundary.surface_heat_residual_w, 1e-13);
+            let surface_balance = boundary.solid_power_to_surface_w
+                + sample.heat_into_solid_w
+                + radiation.heat_into_solid_w;
+            let surface_scale = boundary.solid_power_to_surface_w.abs()
+                + sample.heat_into_solid_w.abs()
+                + radiation.heat_into_solid_w.abs();
+            assert!(
+                (surface_balance - boundary.surface_heat_residual_w).abs()
+                    <= 1e-13 * surface_scale.max(1e-12),
+                "surface balance mismatch: {surface_balance:e} != {:e}",
+                boundary.surface_heat_residual_w
+            );
             near(exchange.heat_to_solids_j, qg_total, 2e-10);
             near(report.body_radiation.as_ref().unwrap().heat_to_solids_j, qr_total, 2e-10);
             near(report.environment.as_ref().unwrap().heat_to_liquid_j, ql_total, 2e-10);
             near(bodies[0].enthalpy_j() - before_solid, qg_total + qr_total, 2e-10);
             let gas_delta = gas.mass_kg() * (gas.state().specific_internal_energy_j_kg() - before_gas);
-            near(gas_delta + qg_total + ql_total, 0.0, 2e-9);
-            near(thermal.total_enthalpy_j().unwrap() - before_liquid
-                + bodies[0].enthalpy_j() - before_solid + gas_delta, qr_total, 2e-9);
+            assert!(
+                (gas_delta + qg_total + ql_total).abs() < 2e-9,
+                "gas balance defect: {}",
+                gas_delta + qg_total + ql_total
+            );
+            // Subtracting two ~28.8 J liquid totals introduces O(1e-13 J) f64
+            // cancellation noise, which exceeds 2e-9 relative to qr_total
+            // (~2.25e-5 J) while absolute three-store closure stays < 1e-12 J
+            // (measured ~5.9e-14 J).
+            let three_store_defect = thermal.total_enthalpy_j().unwrap() - before_liquid
+                + bodies[0].enthalpy_j() - before_solid + gas_delta - qr_total;
+            assert!(
+                three_store_defect.abs() < 1e-12,
+                "three-store energy closure defect: {three_store_defect:e} (qr_total={qr_total:e})"
+            );
             assert!(report.finite_gas.as_ref().unwrap().combined_thermal_balance_defect_j.abs() < 1e-9);
 
             // Independent elimination of a three-leg passive star. Gas capacity

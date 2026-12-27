@@ -2,8 +2,8 @@
 
 use fs_exec::CancelGate;
 use fs_lbm::conjugate::{
-    ExposedFace, RadiationConfig, SolidMaterial, Voxel, VoxelDomain, escape_factors,
-    radiated_power, radiative_sinks,
+    ExposedFace, RadiationConfig, STEFAN_BOLTZMANN, SolidMaterial, SurfaceExchange, Voxel,
+    VoxelDomain, escape_factors, radiated_power, radiative_sinks,
 };
 
 fn fixture() -> (VoxelDomain, [SolidMaterial; 1]) {
@@ -99,9 +99,7 @@ fn mixed_surroundings_newton_tangent_matches_isolated_openings() {
         for change_k in [-3.0, 0.0, 4.0] {
             let linearized = |rows: &[fs_lbm::conjugate::CellSink]| {
                 rows.iter()
-                    .map(|sink| {
-                        sink.conductance_w_k * (surface_k + change_k - sink.temperature_k)
-                    })
+                    .map(|sink| sink.conductance_w_k * (surface_k + change_k - sink.temperature_k))
                     .sum::<f64>()
             };
             close(linearized(&sinks), linearized(&reference));
@@ -148,5 +146,88 @@ fn fourth_power_mean_preserves_uniform_and_unseen_temperature_limits() {
     assert_eq!(cold.surroundings_k.to_bits(), 0.25_f64.to_bits());
     assert!(faces.iter().all(|face| face.surroundings_k.is_finite()));
     config.surroundings_k = [None; 6];
-    assert!(escape_factors(&domain, &solids, &config, &gate).unwrap().is_empty());
+    assert!(
+        escape_factors(&domain, &solids, &config, &gate)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// Symmetry planes around two facing plates stand for endless plates, whose
+/// exchange has a closed form at any gap.
+#[test]
+fn symmetry_planes_make_two_facing_plates_endless() {
+    // A 4 x 4 cell plate each side of a gap as wide as the plates.
+    let domain = VoxelDomain::from_fn(4, 4, 6, 0.01, |p| {
+        if p[2] < 0.01 || p[2] > 0.05 {
+            Voxel::Solid(0)
+        } else {
+            Voxel::Fluid
+        }
+    })
+    .unwrap();
+    let solids = [SolidMaterial::new("plate", 200.0)];
+    let gate = CancelGate::new();
+    let temperature: Vec<f64> = (0..domain.cell_count())
+        .map(|c| {
+            if domain.coords(c)[2] == 0 {
+                400.0
+            } else {
+                300.0
+            }
+        })
+        .collect();
+    let area = 0.04 * 0.04;
+    for emissivity in [1.0, 0.8, 0.3] {
+        let mut config = RadiationConfig::new(vec![emissivity], [None; 6]);
+        let heat = |config: &RadiationConfig| {
+            let exchange = SurfaceExchange::build(&domain, &solids, config, &gate).unwrap();
+            let irradiation = exchange.irradiation(&temperature);
+            exchange
+                .sinks(&temperature, &irradiation)
+                .iter()
+                .filter(|sink| domain.coords(sink.cell)[2] == 0)
+                .map(|sink| sink.conductance_w_k * (400.0 - sink.temperature_k))
+                .sum::<f64>()
+        };
+        let exact = STEFAN_BOLTZMANN * area * (400.0_f64.powi(4) - 300.0_f64.powi(4))
+            / (2.0 / emissivity - 1.0);
+        let walls = heat(&config);
+        config.mirrors = [true, true, true, true, false, false];
+        let mirrors = heat(&config);
+        assert!(
+            (mirrors / exact - 1.0).abs() < 1e-9,
+            "emissivity {emissivity}: {mirrors} W, exact {exact} W"
+        );
+        // Side walls that scatter the radiation send part of it back.
+        assert!(
+            walls < 0.97 * exact,
+            "emissivity {emissivity}: {walls} W, exact {exact} W"
+        );
+    }
+}
+
+/// With `surface_exchange` off, a plate at the bottom of a mirror-sided shaft
+/// still sees the open top with its whole hemisphere.
+#[test]
+fn a_mirror_sided_shaft_hides_no_sky() {
+    let domain = VoxelDomain::from_fn(2, 3, 9, 0.01, |p| {
+        if p[2] < 0.01 {
+            Voxel::Solid(0)
+        } else {
+            Voxel::Fluid
+        }
+    })
+    .unwrap();
+    let solids = [SolidMaterial::new("plate", 200.0)];
+    let gate = CancelGate::new();
+    let mut config = RadiationConfig::new(vec![0.8], [None, None, None, None, None, Some(290.0)]);
+    config.surface_exchange = false;
+    config.mirrors = [true, true, true, true, false, false];
+    let faces = escape_factors(&domain, &solids, &config, &gate).unwrap();
+    assert_eq!(faces.len(), 6);
+    assert!(faces.iter().all(|face| face.escape == 1.0));
+    config.mirrors = [false; 6];
+    let faces = escape_factors(&domain, &solids, &config, &gate).unwrap();
+    assert!(faces.iter().all(|face| face.escape < 0.2));
 }

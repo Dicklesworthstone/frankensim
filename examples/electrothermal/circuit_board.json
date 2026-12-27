@@ -1,0 +1,75 @@
+{
+  "schema": "frankensim.electrothermal.layers.v1",
+  "current_a": 3.5,
+  "footprint_area_m2": 0.0004,
+  "sink_temperature_k": 293.15,
+  "parts": [
+    {
+      "name": "copper_trace",
+      "pack": "../assemblies/packs/copper-annealed-iacs-conductor-hb100-tp3287.fsmcdpk",
+      "temperature": "local",
+      "state": [
+        {"name": "source-pressure-known", "value": "0", "kind": "dimensional"}
+      ],
+      "conductor": {
+        "length_m": 0.12,
+        "area_m2": 3.5e-8
+      }
+    },
+    {
+      "name": "sac305",
+      "pack": "../assemblies/packs/solder-sac305-indium-2024.fsmcdpk",
+      "temperature": "fixed-state",
+      "state": [
+        {"name": "engineering-reference-model", "value": "1", "kind": "dimensional"},
+        {"name": "source-specimens-matched", "value": "0", "kind": "dimensional"},
+        {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"},
+        {"name": "source-test-method-known", "value": "0", "kind": "dimensional"},
+        {"name": "source-alloy-sac305", "value": "1", "kind": "dimensional"}
+      ],
+      "conductor": {
+        "length_m": 0.003,
+        "area_m2": 0.000001
+      },
+      "layer": {
+        "thickness_m": 0.00015,
+        "cells": 2
+      }
+    },
+    {
+      "name": "cured_8329tcf",
+      "pack": "../assemblies/packs/mg-chemicals-8329tcf-cured-2018.fsmcdpk",
+      "temperature": "fixed-state",
+      "state": [
+        {"name": "cure-time", "value": "86400s", "kind": "dimensional"},
+        {"name": "source-grade-mg-8329tcf", "value": "1", "kind": "dimensional"},
+        {"name": "mix-a-to-b-volume-ratio", "value": "1", "kind": "dimensional"},
+        {"name": "cure-temperature", "value": "295.15K", "kind": "absolute-temperature"},
+        {"name": "ambient-conditioned", "value": "1", "kind": "dimensional"},
+        {"name": "source-conditioning-humidity-known", "value": "0", "kind": "dimensional"},
+        {"name": "temperature", "value": "298.15K", "kind": "absolute-temperature"}
+      ],
+      "layer": {
+        "thickness_m": 0.00025,
+        "cells": 4
+      }
+    },
+    {
+      "name": "through_board",
+      "pack": "../assemblies/packs/printed-wiring-board-graebner-1995.fsmcdpk",
+      "temperature": "local",
+      "state": [
+        {"name": "conductivity-direction", "value": "1", "kind": "dimensional"},
+        {"name": "continuous-copper-planes", "value": "2", "kind": "dimensional"},
+        {"name": "copper-plane-thickness-total", "value": "132um", "kind": "dimensional"},
+        {"name": "board-thickness", "value": "1.66mm", "kind": "dimensional"},
+        {"name": "surface-parts", "value": "0", "kind": "dimensional"},
+        {"name": "source-test-temperature-known", "value": "0", "kind": "dimensional"}
+      ],
+      "layer": {
+        "thickness_m": 0.00166,
+        "cells": 8
+      }
+    }
+  ]
+}

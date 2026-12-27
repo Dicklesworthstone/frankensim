@@ -297,7 +297,8 @@ pub fn fv_natural_convection(
             // This is the flux field a successful call will actually return.
             // Its thermal response must pass the coupling gate; polishing
             // pressure after that gate could otherwise invalidate the pair.
-            solver.project(gate)?;
+            let coupled = solver.project(gate)?;
+            residuals.1 = residuals.1.max(coupled);
         }
         let energy = solve_energy_inner(
             domain,

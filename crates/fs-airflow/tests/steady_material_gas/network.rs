@@ -137,7 +137,17 @@ fn data_only_species_and_pressure_changes_reach_recirculating_heat_and_flow() {
             assert_ne!(a.hydraulic.pressure_drop_pa, b.hydraulic.pressure_drop_pa);
         }
         p.static_pressure_pa *= 2.0;
-        let high = solve_material_gas_network(cx, &p, &laws(), controls(), feedback()).unwrap();
+        // Doubling static pressure doubles the gas mass (and thermal capacitance C = rho V cp)
+        // in the fixed cell volume at unchanged mass flow, doubling the pseudo-transient
+        // relaxation time constant tau = C / (m_dot cp + G); scale maximum_relaxations by 2x
+        // while keeping the exact same steady_power_tolerance_w (1e-7 W) and energy tolerance.
+        let doubled_pressure_controls = SteadyGasSolve {
+            maximum_relaxations: controls().maximum_relaxations * 2,
+            ..controls()
+        };
+        let high =
+            solve_material_gas_network(cx, &p, &laws(), doubled_pressure_controls, feedback())
+                .unwrap();
         for index in 0..2 {
             near(
                 high.cells[index].gas.state().temperature,

@@ -25,6 +25,7 @@ fn g1_g4_heated_molecular_wetting_uses_source_temperature_and_refuses_atomically
         (500.0, 2000.0, 1e12),
         (410.0, 2000.0, 1e12),
         (500.0, 0.0, 1e9),
+        (500.0, 0.0, 1e5),
     ]
     {
         with_cx(&gate, |cx| {
@@ -39,10 +40,10 @@ fn g1_g4_heated_molecular_wetting_uses_source_temperature_and_refuses_atomically
             let controls = MolecularKineticControls {
                 // Synthetic model calibration, deliberately separate from the
                 // material card and the static contact-angle measurements.
-                // At 1 THz, 2*lambda*K_ref = 1000 m/s. With sigma=0.004 N/m
-                // and theta_0=1.2, both signs remain angle-admissible below
-                // 46 m/s throughout 400..500 K, including activated kinetics.
-                // The original 1 GHz calibration remains a refusal case.
+                // At 1 GHz..1 THz, both signs remain angle-admissible for the
+                // resolved O(1e-4 m/s) capillary motion; at 100 kHz
+                // (2*lambda*K_ref = 1e-4 m/s, angle-admissible below ~4.6e-6 m/s)
+                // the physical contact speed genuinely refuses with no finite angle.
                 jump_length_m: 5e-10,
                 equilibrium_jump_frequency_per_s: reference_frequency_per_s,
                 minimum_temperature_k: 300.0,
@@ -80,7 +81,7 @@ fn g1_g4_heated_molecular_wetting_uses_source_temperature_and_refuses_atomically
 
             let expected_refusal = if maximum_temperature_k == 410.0 {
                 Some("temperature")
-            } else if reference_frequency_per_s == 1e9 {
+            } else if reference_frequency_per_s == 1e5 {
                 Some("requested speed has no finite contact angle")
             } else {
                 None
@@ -107,6 +108,7 @@ fn g1_g4_heated_molecular_wetting_uses_source_temperature_and_refuses_atomically
             near(report.external_heat_j, supplied, 2e-12);
             assert_eq!(report.viscous_heat_j, 0.0);
             let mut heated_moving_samples = 0;
+            let mut max_speed_m_s = 0.0_f64;
             for (&position, sample) in thermal.wetting_samples().unwrap() {
                 let prediction = sample.molecular_kinetic.unwrap();
                 assert!(sample.hydrodynamic.is_none());
@@ -134,7 +136,12 @@ fn g1_g4_heated_molecular_wetting_uses_source_temperature_and_refuses_atomically
                     / controls.jump_length_m.powi(2)
                     * (prediction.signed_speed_m_s / velocity_scale).asinh();
                 near(prediction.driving_force_per_length_n_m, expected_force, 2e-12);
-                assert!(prediction.signed_speed_m_s.abs() < 46.0);
+                // Resolved capillary contact-line speed is O(1e-4 m/s), keeping
+                // 1 GHz..1 THz well inside the finite-angle domain (not the old
+                // ~25 m/s corner-stencil artifact).
+                let speed = prediction.signed_speed_m_s.abs();
+                max_speed_m_s = max_speed_m_s.max(speed);
+                assert!(speed < 1e-3, "resolved contact speed {speed:e} m/s exceeded O(1e-4 m/s)");
                 assert_eq!(prediction.applied_angle_radians, sample.applied_angle_radians);
                 assert!(prediction.dissipation_per_length_w_m >= 0.0);
                 if sample.regime == ContactLineRegime2::Pinned {
@@ -143,6 +150,10 @@ fn g1_g4_heated_molecular_wetting_uses_source_temperature_and_refuses_atomically
                 }
             }
             assert!(heated_moving_samples > 0);
+            assert!(
+                max_speed_m_s > 1e-6 && max_speed_m_s < 1e-3,
+                "expected resolved O(1e-4 m/s) contact speed, got {max_speed_m_s:e} m/s"
+            );
         });
     }
 }

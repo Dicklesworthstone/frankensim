@@ -1044,7 +1044,7 @@ impl FreeSurface3 {
             return self
                 .planar_angle_ghost([gx, gy, gz])
                 .unwrap_or_else(|| match self.contact {
-                    ContactModel3::Neutral => self.fill(from.0, from.1),
+                    ContactModel3::Neutral => self.fill_smooth[&from.0][from.1],
                     ContactModel3::Wetting => 1.0,
                 });
         }
@@ -1052,7 +1052,7 @@ impl FreeSurface3 {
             None => self
                 .planar_angle_ghost([gx, gy, gz])
                 .unwrap_or_else(|| match self.contact {
-                    ContactModel3::Neutral => self.fill(from.0, from.1),
+                    ContactModel3::Neutral => self.fill_smooth[&from.0][from.1],
                     ContactModel3::Wetting => 1.0,
                 }),
             Some((slot, lane)) => {
@@ -2873,5 +2873,66 @@ mod capillary_boundary_tests {
             fine < 0.016 && fine < coarse / 3.0,
             "sphere curvature errors coarse={coarse}, fine={fine}"
         );
+    }
+
+    #[test]
+    fn g1_neutral_wall_flat_surface_has_smooth_curvature_without_wall_cliff() {
+        let gate = CancelGate::new_clock_free();
+        let sample_curvatures = |fill_value: f64| {
+            let mut surface = FreeSurface3::new(
+                8,
+                8,
+                8,
+                0.8,
+                [0.0; 3],
+                0.002,
+                ContactModel3::Neutral,
+                |_, _, z| z <= 3,
+            )
+            .unwrap();
+            for (&key, tile) in &mut surface.tiles {
+                let slot = surface.grid.slot_of(key).unwrap();
+                for lane in 0..TILE_CELLS {
+                    let (_, _, z) = FreeSurface3::global_of(key, lane);
+                    if z == 3 {
+                        let rho = surface.grid.populations(slot, lane).iter().sum::<f64>();
+                        tile.mass[lane] = rho * fill_value;
+                        tile.cells[lane] = Cell3::Interface;
+                    }
+                }
+            }
+            surface.refresh_fill(&gate).unwrap();
+            let mut values = Vec::with_capacity(64);
+            for y in 0..8 {
+                for x in 0..8 {
+                    let (slot, lane) = surface.grid.resolve_source(x, y, 3).unwrap();
+                    let key = surface.grid.active_keys()[slot];
+                    values.push(((x, y), surface.curvature(key, lane)));
+                }
+            }
+            values
+        };
+
+        // At fill = 0.5, non-wall averaging is symmetric so kappa is identically 0.
+        for ((x, y), kappa) in sample_curvatures(0.5) {
+            assert!(
+                kappa.abs() < 1e-12,
+                "flat neutral surface fill=0.5 at ({x},{y},3): kappa={kappa}"
+            );
+        }
+        // A 3e-5 perturbation around 0.5 previously triggered a +/-0.5..1.0 cliff
+        // when `phi_or_ghost` returned raw `self.fill` instead of `self.fill_smooth`.
+        let plus = sample_curvatures(0.50003);
+        let minus = sample_curvatures(0.49997);
+        for (((x, y), kp), (_, km)) in plus.iter().zip(minus.iter()) {
+            assert!(
+                kp.abs() < 1e-5,
+                "flat neutral surface fill=0.50003 at ({x},{y},3): kappa={kp}"
+            );
+            assert!(
+                (kp + km).abs() < 1e-12,
+                "flat neutral surface antisymmetry at ({x},{y},3): kp={kp}, km={km}"
+            );
+        }
     }
 }

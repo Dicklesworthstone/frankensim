@@ -65,5 +65,9 @@ name = "kitchen_induction_and_microwave"
 required-features = ["component"]
 
 [[test]]
+name = "magnetic_materials_m12"
+required-features = ["component"]
+
+[[test]]
 name = "cavity_3d_maxwell"
 required-features = ["cavity-3d"]

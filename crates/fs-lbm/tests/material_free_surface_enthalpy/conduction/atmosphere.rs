@@ -176,14 +176,20 @@ fn g3_finite_atmosphere_storage_and_source_data_change_actual_liquid_motion() {
                 )
                 .unwrap()
                 .conduction;
+            let viscosity = thermal
+                .material_at(EXPOSED)
+                .unwrap()
+                .dynamic_viscosity_pa_s();
+            let heat = report.environment.unwrap().heat_to_liquid_j;
+            let gas_t = gas.state().state().temperature;
+            // Stress-free equilibrium init has f_neq = 0 on step 1; step 2
+            // collides the streamed shear gradient with the updated viscosity.
+            thermal.step(gate).unwrap();
             (
                 thermal.flow().lattice().grid().state_bits(),
-                thermal
-                    .material_at(EXPOSED)
-                    .unwrap()
-                    .dynamic_viscosity_pa_s(),
-                report.environment.unwrap().heat_to_liquid_j,
-                gas.state().state().temperature,
+                viscosity,
+                heat,
+                gas_t,
             )
         })
     };

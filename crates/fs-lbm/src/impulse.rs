@@ -323,7 +323,7 @@ impl<const D: usize> ImpulseSum<D> {
         // in both native stencils, so this repairs mass roundoff without a kick.
         populations[0] += rho - populations.iter().sum::<f64>();
         if held_mass.is_some() {
-            preserve_liquid_density(populations, rho).map_err(|()| refuse())?;
+            preserve_liquid_density(populations, directions, rho).map_err(|()| refuse())?;
         }
         let (rho_after, _, after, velocity_after) = observe(populations);
         if !rho_after.is_finite()
@@ -373,12 +373,11 @@ impl<const D: usize> ImpulseSum<D> {
 /// and conversion. Only population-roundoff corrections are admitted. The
 /// final directional correction, when necessary, is included in the subsequent
 /// independent momentum/work observation rather than hidden after its receipt.
-fn preserve_liquid_density<const Q: usize>(f: &mut [f64; Q], rho: f64) -> Result<(), ()> {
-    let rest = f[0];
+fn step_rest_to_density<const Q: usize>(f: &mut [f64; Q], rho: f64) -> bool {
     for _ in 0..8 {
         let sum = f.iter().sum::<f64>();
         if sum == rho {
-            break;
+            return true;
         }
         f[0] = if sum < rho {
             f[0].next_up()
@@ -386,15 +385,50 @@ fn preserve_liquid_density<const Q: usize>(f: &mut [f64; Q], rho: f64) -> Result
             f[0].next_down()
         };
     }
-    if f.iter().sum::<f64>() != rho {
-        f[0] = rest;
-        let last = rho - f[..Q - 1].iter().sum::<f64>();
-        if (last - f[Q - 1]).abs() > 64.0 * f64::EPSILON * rho {
+    f.iter().sum::<f64>() == rho
+}
+
+fn preserve_liquid_density<const D: usize, const Q: usize>(
+    f: &mut [f64; Q],
+    directions: &[[f64; D]; Q],
+    rho: f64,
+) -> Result<(), ()> {
+    let original = *f;
+    if !step_rest_to_density(f, rho) {
+        // Double-rounding in left-to-right summation can skip `rho` by 2 ULP
+        // when stepping only `f[0]`. Never adjust a single unpaired non-rest
+        // direction (which injects spurious momentum); instead shift an
+        // opposite direction pair (e_a + e_b == 0) by identical +-delta so
+        // momentum is preserved identically, then re-align `f[0]`.
+        let mut matched = false;
+        'pairs: for a in 1..Q {
+            let Some(b) = (a + 1..Q).find(|&b| {
+                (0..D).all(|d| directions[a][d] + directions[b][d] == 0.0)
+            }) else {
+                continue;
+            };
+            let step = (original[a].next_up() - original[a])
+                .max(original[b].next_up() - original[b]);
+            for sign in [1.0, -1.0] {
+                let mut trial = original;
+                trial[a] += sign * step;
+                trial[b] += sign * step;
+                if step_rest_to_density(&mut trial, rho)
+                    && trial.iter().all(|x| x.is_finite() && *x > 0.0)
+                {
+                    *f = trial;
+                    matched = true;
+                    break 'pairs;
+                }
+            }
+        }
+        if !matched {
+            *f = original;
             return Err(());
         }
-        f[Q - 1] = last;
     }
     if f.iter().sum::<f64>() != rho || f.iter().any(|x| !x.is_finite() || *x <= 0.0) {
+        *f = original;
         return Err(());
     }
     Ok(())

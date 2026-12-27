@@ -36,17 +36,18 @@ fn interface(
 ) -> InterfaceSystemCard {
     let mut claims = ClaimSet::new();
     for (name, sign) in [(RECEDING_CONTACT_ANGLE_PROPERTY, -1.0), (ADVANCING_CONTACT_ANGLE_PROPERTY, 1.0)] {
+        let make_surface = |t_lo: f64, t_hi: f64| PropertyValue::Surface2D {
+            axes: ["T".into(), DYNAMIC_WETTING_SPEED_AXIS.into()],
+            axis_dims: [Temperature::DIMS, DYNAMIC_WETTING_SPEED_DIMS],
+            samples: [[t_lo, 0.0], [t_hi, 0.0], [t_lo, maximum_speed], [t_hi, maximum_speed]]
+                .into_iter().map(|p| (p, 1.2 + slope * (p[0] - 400.0) + sign * rate_slope * p[1]))
+                .collect(),
+            triangles: vec![[0, 1, 2], [1, 3, 2]],
+            dims: Dims::NONE,
+        };
         let mut claim = PropertyClaim {
             key: PropertyKey::new(name, Dims::NONE),
-            value: PropertyValue::Surface2D {
-                axes: ["T".into(), DYNAMIC_WETTING_SPEED_AXIS.into()],
-                axis_dims: [Temperature::DIMS, DYNAMIC_WETTING_SPEED_DIMS],
-                samples: [[300.0, 0.0], [500.0, 0.0], [300.0, maximum_speed], [500.0, maximum_speed]]
-                    .into_iter().map(|p| (p, 1.2 + slope * (p[0] - 400.0) + sign * rate_slope * p[1]))
-                    .collect(),
-                triangles: vec![[0, 1, 2], [1, 3, 2]],
-                dims: Dims::NONE,
-            },
+            value: make_surface(300.0, upper_temperature),
             validity: ValidityDomain::unconstrained().with("T", 300.0, upper_temperature)
                 .with_quantity(DYNAMIC_WETTING_SPEED_AXIS,
                     QuantitySpec::dimensional(DYNAMIC_WETTING_SPEED_DIMS), 0.0, maximum_speed),
@@ -64,9 +65,13 @@ fn interface(
         }
         claims.insert_claim(claim.clone()).unwrap();
         if upper_temperature < 500.0 {
+            let fallback_lo = upper_temperature + 0.000001;
             let mut fallback = claim;
+            if slope != 0.0 || rate_slope != 0.0 {
+                fallback.value = make_surface(fallback_lo, 500.0);
+            }
             fallback.validity = ValidityDomain::unconstrained()
-                .with("T", upper_temperature + 0.000001, 500.0)
+                .with("T", fallback_lo, 500.0)
                 .with_quantity(DYNAMIC_WETTING_SPEED_AXIS,
                     QuantitySpec::dimensional(DYNAMIC_WETTING_SPEED_DIMS), 0.0, maximum_speed);
             claims.insert_claim(fallback).unwrap();

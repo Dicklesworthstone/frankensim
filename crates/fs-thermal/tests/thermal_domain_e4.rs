@@ -8,7 +8,8 @@
 //!   balance and Second-Law `S_gen >= 0` entropy production
 //! - Nonlinear `T^4` gray-diffuse radiative enclosure matching exact parallel-plate
 //!   closed form + view-factor reciprocity/enclosure refusal tests
-//! - Parker laser-flash diffusivity parameter recovery (`alpha_hat` vs exact `alpha`)
+//! - Parker laser-flash round trip: the diffusivity comes back from the curve it generated
+//!   (no measured flash data)
 //! - PO-2 `LossOwnershipReceipt` thermal source intake + double-count refusal.
 
 use fs_thermal::{
@@ -68,7 +69,7 @@ fn g1_stefan_primary_enthalpy_matches_neumann_and_conserves_total_enthalpy() {
 }
 
 #[test]
-fn g1_port_thermodynamic_rc_network_radiosity_reciprocity_laser_flash_and_po2_loss_intake() {
+fn g1_port_thermodynamic_rc_network_radiosity_reciprocity_flash_round_trip_and_po2_loss_intake() {
     // 1. Motor thermal RC network:
     //    Node 0: stator winding (Storage C=450 J/K)
     //    Node 1: slot liner (LosslessJunction - algebraic Kirchhoff node!)

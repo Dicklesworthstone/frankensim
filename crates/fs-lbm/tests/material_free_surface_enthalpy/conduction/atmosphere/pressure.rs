@@ -155,7 +155,57 @@ fn g1_radiant_surface_heat_pressurizes_the_same_finite_atmosphere_and_liquid() {
 fn g3_finite_pressure_feedback_retains_energy_gauges_and_storage_size_causality() {
     let run = |reference, volume, repeats| {
         let liquid = conducting_card(1.0);
-        with_pressure(&liquid, Some(100000.0), |thermal, gate| {
+        // Use a partial front layer (fill = 0.8 at x = 3) so depressurizing
+        // gas (450 -> 449 K, rho_after < 1.0) accelerates the front into +x
+        // without immediately overflowing [3,3,3] into the gas cell [4,3,3]
+        // across multi-step repeats with the same declared exposed face.
+        let law = LiquidTemperatureLaw::try_new(
+            &liquid,
+            &point(400.0),
+            "T",
+            LiquidViscosityBasis::Dynamic,
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .unwrap();
+        let source = resolve_liquid_surface_state(
+            &liquid,
+            &point(400.0),
+            LiquidViscosityBasis::Dynamic,
+            LiquidCapillarity::Neglected,
+            MaterialPropertySelection::SingleClaimOnly,
+        )
+        .unwrap();
+        let chart = caloric(&liquid);
+        let mut cells = Vec::new();
+        for z in 1..=6 {
+            for y in 1..=6 {
+                for x in 0..=3 {
+                    cells.push(MaterialFreeSurfaceInitialCell3 {
+                        coordinates: [x, y, z],
+                        fill_fraction: if x == 3 { 0.8 } else { 1.0 },
+                        velocity_m_s: [0.0; 3],
+                    });
+                }
+            }
+        }
+        let gate = CancelGate::new_clock_free();
+        with_cx(&gate, |cx| {
+            let scaling = plan_free_surface_from_material(&source, 0.001, 0.001, 0.1)
+                .unwrap()
+                .with_pressure_reference(100000.0)
+                .unwrap();
+            let flow = scaling
+                .free_surface3_from_cells(domain(), &cells, cx)
+                .unwrap();
+            let mut thermal = flow
+                .with_enthalpy(
+                    &law,
+                    &chart,
+                    FreeSurfaceEnthalpyControls::default(),
+                    |_| 200000.0,
+                    &gate,
+                )
+                .unwrap();
             let mut gas = IsochoricGasParcel::new(
                 gas_source::model(reference, 250000.0, 0.001),
                 gas_source::point(450.0, 100000.0),
@@ -165,7 +215,7 @@ fn g3_finite_pressure_feedback_retains_energy_gauges_and_storage_size_causality(
             for _ in 0..repeats {
                 thermal.step_with_pressurized_finite_gas_environment(
                     &[], &[], controls(), &mut [], &[], &[], &mut gas,
-                    &[exposed], gas_controls(), 0.05, false, gate,
+                    &[exposed], gas_controls(), 0.05, false, &gate,
                 ).unwrap();
             }
             (
@@ -173,7 +223,7 @@ fn g3_finite_pressure_feedback_retains_energy_gauges_and_storage_size_causality(
                 thermal.total_enthalpy_j().unwrap(),
                 gas.state().state().temperature,
                 gas.state().state().pressure,
-                front_velocity(thermal),
+                front_velocity(&thermal),
                 thermal.physical_time_s(),
             )
         })

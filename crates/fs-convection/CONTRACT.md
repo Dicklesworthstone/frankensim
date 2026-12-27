@@ -603,7 +603,7 @@ comparison, not a validation pass. No parameter is fitted to the observations.
 
 ## Bare tube-bank crossflow
 
-`tube_bank::evaluate` implements the inline and staggered `Re_max` 1e3--2e5
+`tube_bank::evaluate` implements the inline and staggered `Re_max` 10--2e5
 rows of Zukauskas (1987), reproduced in the official
 [Flownex CS-052](https://support.flownex.com/hc/en-us/articles/28978533677980)
 Tables 1--2 and Eqs. (2), (7)--(9). The physical geometry computes maximum-gap
@@ -612,12 +612,23 @@ the transverse passage with the two diagonal passages and require at least
 two rows; a single row has no longitudinal neighbors to justify the source's
 pitch-ratio dependence. Layout is explicit even at equal pitches.
 
-The Nusselt mean is `F C Re_max^m Pr^0.36 (Pr/Pr_surface)^0.25`, with
-`(C,m)=(0.27,0.63)` inline and `(0.35 (S_T/S_L)^0.2,0.6)` staggered.
+The Nusselt mean is `F C Re_max^m Pr^0.36 (Pr/Pr_surface)^0.25`.
+Table 1 supplies the following pairs of `(C, m)` for card version 1.1.0.
+
+| Gap Reynolds number | Inline | Staggered |
+| --- | --- | --- |
+| [10, 100) | (0.90, 0.40) | (1.04, 0.40) |
+| [100, 500) | (0.52, 0.50) | (1.04, 0.40) |
+| [500, 1000) | (0.52, 0.50) | (0.71, 0.50) |
+| [1000, 200000] | (0.27, 0.63) | (0.35 (S_T/S_L)^0.2, 0.60) |
+
+The implementation starts at 10, chooses the upper range at each interior
+break and leaves the source discontinuities intact. The inline 100--1000
+approximation keeps the bank's gap speed and finite-row correction.
 `F` retains the published finite-row table; missing integer rows use disclosed
 linear interpolation, and 16 or more rows use one. Bulk transport uses the
 mean fluid temperature and wall Pr uses the **same fluid** at wall temperature.
-The admitted Pr/Pr_surface box is [0.7,500]; transverse pitch/D is [1.25,2.5],
+Pr and Pr_surface must each be in [0.7,500]. Transverse pitch/D is [1.25,2.5],
 longitudinal pitch/D is [1,2.5], inline contact refuses and staggered S_T/S_L
 above two refuses. The pitch and wall-Pr boxes are implementation policies,
 not claimed jointly validated source ranges. This API is separate from the

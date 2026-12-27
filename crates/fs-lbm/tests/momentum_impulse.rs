@@ -295,11 +295,15 @@ fn moments3(grid: &BoundaryGrid3, i: usize) -> (f64, [f64; 3], [[f64; 3]; 3], f6
         grid.force_density(x, y, z),
     )
 }
-fn bits3(grid: &BoundaryGrid3) -> Vec<[u64; Q3]> {
+// `BoundaryGrid3::populations` panics on solid cells ("solid cells have no
+// fluid populations") and `voxelize_sdf` locks solid topology immutably.
+// Record each cell's solid flag (`None`) alongside every fluid cell's raw
+// population bits (`Some`) so comparisons cover both topology and fluid bits.
+fn bits3(grid: &BoundaryGrid3) -> Vec<Option<[u64; Q3]>> {
     (0..128)
         .map(|i| {
             let [x, y, z] = coords3(i);
-            grid.populations(x, y, z).map(f64::to_bits)
+            (!grid.is_solid(x, y, z)).then(|| grid.populations(x, y, z).map(f64::to_bits))
         })
         .collect()
 }
@@ -424,10 +428,7 @@ fn tiled_nonuniform_impulses_use_original_cells_and_preserve_full_stress() {
     for i in 0..128 {
         let [x, y, z] = coords3(i);
         if grid.is_solid(x, y, z) {
-            assert_eq!(
-                grid.populations(x, y, z).map(f64::to_bits),
-                original_bits[i]
-            );
+            assert!(original_bits[i].is_none());
             continue;
         }
         let old = before[i].unwrap();

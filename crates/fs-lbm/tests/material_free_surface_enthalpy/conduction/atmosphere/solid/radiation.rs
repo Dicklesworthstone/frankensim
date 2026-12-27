@@ -185,12 +185,16 @@ fn g1_g3_wall_emissivity_closes_radiation_gas_contact_and_native_feedback() {
                     .abs()
                     < 1e-9
             );
+            let viscosity = thermal
+                .material_at(body::contact().liquid)
+                .unwrap()
+                .dynamic_viscosity_pa_s();
+            // Stress-free equilibrium init has f_neq = 0 on step 1; step 2
+            // collides the streamed shear gradient with the updated viscosity.
+            thermal.step(gate).unwrap();
             (
                 thermal.flow().lattice().grid().state_bits(),
-                thermal
-                    .material_at(body::contact().liquid)
-                    .unwrap()
-                    .dynamic_viscosity_pa_s(),
+                viscosity,
                 qr_total,
             )
         })

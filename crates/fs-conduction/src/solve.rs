@@ -39,19 +39,24 @@
 //! conduction block is `V gᵀ K g` with SPD `K`; the Robin block is
 //! `h ∫λλ` with `h > 0`), so the fixed-point path runs preconditioned CG.
 //! The Newton Jacobian carries the `(V/4) gᵀ_a K'(T̄) ∇T_h` term, which is
-//! rank-one per element and NOT symmetric, so the Newton path runs
-//! FGMRES. `fs-solver` reports CG's residual as a
-//! [`ResidualClaim::RecursiveEstimate`]; this crate therefore RECOMPUTES
-//! `‖b − Ax‖₂/‖b‖₂` after every solve and gates on that recomputed
-//! number ([`LinearSolveEvidence::true_relative_residual`]).
+//! rank-one per element and NOT symmetric when conductivity varies with
+//! temperature, so genuinely nonlinear Newton steps run FGMRES (right-
+//! preconditioned by smoothed-aggregation AMG on the SPD Picard operator
+//! once the mesh grows past the restart-stagnation regime, or ILU(0) on
+//! small meshes). When every assigned bulk material and surface coating
+//! has constant conductivity (`K'(T) = 0`), the Newton Jacobian equals
+//! `A(T)` identically and takes the same SPD PCG path. `fs-solver` reports
+//! CG's residual as a [`ResidualClaim::RecursiveEstimate`]; this crate
+//! therefore RECOMPUTES `‖b − Ax‖₂/‖b‖₂` after every solve and gates on
+//! that recomputed number ([`LinearSolveEvidence::true_relative_residual`]).
 
 use fs_exec::Cx;
 use fs_exec::solver::{LegacySnapshotV1Adapter, LegacySolverStateV1, SnapshotError, codec};
-use fs_solver::krylov::{CgState, ResidualClaim, StallDiagnosis};
+use fs_solver::krylov::{CgState, ResidualClaim, SolveReport, StallDiagnosis};
 use fs_solver::nonlinear::FgmresState;
 use fs_solver::{CsrOp, norm2};
 use fs_sparse::Csr;
-use fs_sparse::precond::{Ilu0, Precond, ilu0};
+use fs_sparse::precond::{Ilu0, Precond, SaAmg, ilu0, spectral_radius_upper_bound};
 
 use crate::ConductionError;
 use crate::assemble::{
@@ -536,6 +541,7 @@ impl Precond for Jacobi {
 }
 
 pub(crate) enum ChosenPrecond {
+    Multigrid(Box<SaAmg>),
     Incomplete(Box<Ilu0>),
     Diagonal(Jacobi),
 }
@@ -543,9 +549,68 @@ pub(crate) enum ChosenPrecond {
 impl Precond for ChosenPrecond {
     fn apply(&self, r: &[f64], z: &mut [f64]) {
         match self {
+            ChosenPrecond::Multigrid(p) => p.apply(r, z),
             ChosenPrecond::Incomplete(p) => p.apply(r, z),
             ChosenPrecond::Diagonal(p) => p.apply(r, z),
         }
+    }
+}
+
+/// Minimum unknowns where smoothed-aggregation AMG beats ILU(0) for SPD PCG
+/// and eliminates `O(h^{-1})` iteration growth on refined 3D meshes.
+const SPD_SA_AMG_MIN_DOFS: usize = 4096;
+
+/// Minimum unknowns where restarted FGMRES(60) switches from local ILU(0) to
+/// multilevel SA-AMG on the SPD conduction operator to prevent restart stalls
+/// on thin-fin / low-Biot meshes.
+const FGMRES_SA_AMG_MIN_DOFS: usize = 512;
+
+/// Minimum unknowns that allow at least one SA-AMG coarsening step (`SaAmg`
+/// stops coarsening at `n <= 64`).
+const SA_AMG_COARSEN_FLOOR: usize = 65;
+
+/// Deterministic admissibility guard so `SaAmg::new` is only invoked on
+/// well-scaled symmetric matrices with strictly positive diagonals and
+/// bounded spectral radii (zero panics across the crate boundary).
+fn try_sa_amg(a: &Csr, min_dofs: usize) -> Option<SaAmg> {
+    let n = a.nrows();
+    if n != a.ncols() || n < min_dofs.max(SA_AMG_COARSEN_FLOOR) {
+        return None;
+    }
+    for i in 0..n {
+        let diag = a.get(i, i);
+        if !(diag.is_finite() && diag > 1e-100 && diag < 1e100) {
+            return None;
+        }
+        let (cols, vals) = a.row(i);
+        let mut row_abs = 0.0_f64;
+        for (&j, &v) in cols.iter().zip(vals) {
+            if !v.is_finite() {
+                return None;
+            }
+            row_abs += v.abs();
+            if j != i {
+                let vt = a.get(j, i);
+                let scale = v.abs().max(vt.abs()).max(1e-300);
+                if (v - vt).abs() > 1e-10 * scale {
+                    return None;
+                }
+            }
+        }
+        let scaled_row = row_abs / diag;
+        if !(scaled_row.is_finite() && scaled_row > 0.0 && scaled_row < 1e100) {
+            return None;
+        }
+    }
+    let bound = spectral_radius_upper_bound(a);
+    if !(bound.is_finite() && bound > 0.0 && bound < 1e100 && bound / 30.0 > 0.0) {
+        return None;
+    }
+    let amg = SaAmg::new(a, 0.08, 3);
+    if amg.level_sizes.len() >= 2 && amg.operator_complexity() < 6.0 {
+        Some(amg)
+    } else {
+        None
     }
 }
 
@@ -587,14 +652,58 @@ impl fs_solver::LinearOp for SymmetricCsrRef<'_> {
     }
 }
 
-/// ILU(0) where the factorization exists, Jacobi where it breaks down.
-/// Both are deterministic and the choice is a pure function of the
-/// matrix, so a replayed solve picks the same one.
+/// Deterministic preconditioner selection as a pure function of the matrix:
+/// smoothed-aggregation AMG on large symmetric positive definite systems
+/// (`n >= 4096`), ILU(0) on smaller or nonsymmetric systems, falling back to
+/// SA-AMG (when admissible) and finally Jacobi if ILU(0) breaks down.
 pub(crate) fn spd_preconditioner(a: &Csr) -> ChosenPrecond {
+    if let Some(amg) = try_sa_amg(a, SPD_SA_AMG_MIN_DOFS) {
+        return ChosenPrecond::Multigrid(Box::new(amg));
+    }
     match ilu0(a) {
         Ok(p) => ChosenPrecond::Incomplete(Box::new(p)),
-        Err(_) => ChosenPrecond::Diagonal(Jacobi::new(a)),
+        Err(_) => match try_sa_amg(a, SA_AMG_COARSEN_FLOOR) {
+            Some(amg) => ChosenPrecond::Multigrid(Box::new(amg)),
+            None => ChosenPrecond::Diagonal(Jacobi::new(a)),
+        },
     }
+}
+
+/// Deterministic right preconditioner for restarted FGMRES on a (possibly
+/// nonsymmetric) Newton Jacobian. Uses smoothed-aggregation AMG on the SPD
+/// Picard operator once the mesh is large enough for restarted ILU(0)-FGMRES
+/// to stagnate, and ILU(0) on smaller systems.
+fn general_preconditioner(a: &Csr, spd_reference: Option<&Csr>) -> ChosenPrecond {
+    if a.nrows() >= FGMRES_SA_AMG_MIN_DOFS {
+        if let Some(amg) = try_sa_amg(spd_reference.unwrap_or(a), FGMRES_SA_AMG_MIN_DOFS) {
+            return ChosenPrecond::Multigrid(Box::new(amg));
+        }
+    }
+    spd_preconditioner(a)
+}
+
+/// Preserve `Breakdown` and classify flat residual histories as `Plateau`
+/// when `FgmresState::report` collapses non-breakdown stalls to `BudgetExhausted`.
+fn refine_stall_diagnosis(report: &SolveReport, tol: f64) -> Option<StallDiagnosis> {
+    if report.diagnosis != Some(StallDiagnosis::BudgetExhausted) {
+        return report.diagnosis;
+    }
+    let history = &report.history;
+    let last = *history.last()?;
+    if !last.is_finite() {
+        return Some(StallDiagnosis::Breakdown);
+    }
+    if last < tol {
+        return None;
+    }
+    if history.len() >= 20 {
+        let window = 50.min(history.len());
+        let prev = history[history.len() - window];
+        if prev.is_finite() && last > prev * 0.95 && last < prev * 1.05 {
+            return Some(StallDiagnosis::Plateau);
+        }
+    }
+    Some(StallDiagnosis::BudgetExhausted)
 }
 
 fn true_relative_residual(a: &Csr, b: &[f64], x: &[f64]) -> f64 {
@@ -1042,6 +1151,23 @@ impl<'m> ConductionSolver<'m> {
         })
     }
 
+    /// True when every assigned bulk material and active surface coating is
+    /// temperature-independent, so the Newton Jacobian equals the SPD Picard
+    /// operator `A_ff` identically.
+    fn is_linear_operator(&self) -> bool {
+        let bulk_dependent = match self.element_materials {
+            Some(assigned) => assigned.is_temperature_dependent(),
+            None => self.problem.material.is_temperature_dependent(),
+        };
+        !bulk_dependent
+            && self
+                .problem
+                .boundary
+                .surface_heat_conduction()
+                .iter()
+                .all(|sheet| !sheet.is_temperature_dependent())
+    }
+
     /// The search direction for one iteration: the damped Picard update
     /// or the Newton step, each through its own Krylov method.
     fn direction(&mut self, cx: &Cx<'_>, ev: &Evaluated) -> Result<Vec<f64>, ConductionError> {
@@ -1058,6 +1184,12 @@ impl<'m> ConductionSolver<'m> {
                 Ok(direction)
             }
             Nonlinearity::Newton { .. } => {
+                if self.is_linear_operator() {
+                    // Constant conductivity => K'(T) == 0, so J_ff == A_ff is
+                    // symmetric positive definite. Use un-restarted PCG instead
+                    // of restarted FGMRES(60).
+                    return self.solve_spd(&ev.a_ff, &rhs);
+                }
                 let jacobian = assemble_jacobian_with_optional_interfaces(
                     cx,
                     self.problem.mesh,
@@ -1068,7 +1200,7 @@ impl<'m> ConductionSolver<'m> {
                     self.element_materials,
                 )?;
                 let (j_ff, _) = reduce_matrix_and_lift(&jacobian, &self.dofs);
-                self.solve_general(&j_ff, &rhs)
+                self.solve_general(&j_ff, Some(&ev.a_ff), &rhs)
             }
         }
     }
@@ -1138,37 +1270,83 @@ impl<'m> ConductionSolver<'m> {
         let precond = spd_preconditioner(a);
         let op = CsrOp::symmetric(a.clone());
         let mut cg = CgState::new(&op, &precond, b);
-        let report = cg.run(
+        let mut report = cg.run(
             &op,
             &precond,
             self.config.linear.tolerance,
             self.config.linear.max_iterations,
         );
-        let truth = true_relative_residual(a, b, &cg.x);
+        let mut x = cg.x;
+        let mut total_iters = report.iters;
+        let mut truth = true_relative_residual(a, b, &x);
+        // Up to two defect-correction restarts within the declared iteration
+        // budget if CG's recursive residual drifted below tolerance while the
+        // recomputed Euclidean residual did not.
+        let bnorm = norm2(b);
+        for _ in 0..2 {
+            if truth < self.config.linear.tolerance
+                || !truth.is_finite()
+                || !report.converged
+                || total_iters >= self.config.linear.max_iterations
+            {
+                break;
+            }
+            let mut ax = vec![0.0f64; b.len()];
+            a.spmv(&x, &mut ax);
+            let defect: Vec<f64> = b.iter().zip(&ax).map(|(bi, ai)| bi - ai).collect();
+            let dnorm = norm2(&defect);
+            if !(dnorm.is_finite() && dnorm > 0.0) {
+                break;
+            }
+            let remaining = self.config.linear.max_iterations - total_iters;
+            let local_tol = if bnorm > 0.0 {
+                (self.config.linear.tolerance * bnorm / dnorm)
+                    .min(0.5)
+                    .max(f64::EPSILON)
+            } else {
+                self.config.linear.tolerance
+            };
+            let mut polish = CgState::new(&op, &precond, &defect);
+            report = polish.run(&op, &precond, local_tol, remaining);
+            total_iters += report.iters;
+            for (xi, dxi) in x.iter_mut().zip(&polish.x) {
+                *xi += dxi;
+            }
+            truth = true_relative_residual(a, b, &x);
+        }
         let converged_true = truth < self.config.linear.tolerance;
         self.linear.push(LinearSolveEvidence {
             nonlinear_iteration: self.state.iteration,
             method: "pcg",
-            iterations: report.iters,
+            iterations: total_iters,
             reported: report.residual_claim(),
             true_relative_residual: truth,
             converged_true,
-            stall: report.diagnosis,
+            stall: if converged_true {
+                None
+            } else {
+                report.diagnosis
+            },
         });
         if converged_true {
-            Ok(cg.x)
+            Ok(x)
         } else {
             Err(ConductionError::LinearSolveFailed {
                 iteration: self.state.iteration,
-                krylov_iterations: report.iters,
+                krylov_iterations: total_iters,
                 true_relative_residual: truth,
                 tolerance: self.config.linear.tolerance,
             })
         }
     }
 
-    fn solve_general(&mut self, a: &Csr, b: &[f64]) -> Result<Vec<f64>, ConductionError> {
-        let precond = spd_preconditioner(a);
+    fn solve_general(
+        &mut self,
+        a: &Csr,
+        spd_reference: Option<&Csr>,
+        b: &[f64],
+    ) -> Result<Vec<f64>, ConductionError> {
+        let precond = general_preconditioner(a, spd_reference);
         let op = CsrOp::general(a.clone());
         let mut gm = FgmresState::new(b, self.config.linear.restart);
         let cycles = self
@@ -1185,6 +1363,11 @@ impl<'m> ConductionSolver<'m> {
         );
         let truth = true_relative_residual(a, b, &gm.x);
         let converged_true = truth < self.config.linear.tolerance;
+        let stall = if converged_true {
+            None
+        } else {
+            refine_stall_diagnosis(&report, self.config.linear.tolerance)
+        };
         self.linear.push(LinearSolveEvidence {
             nonlinear_iteration: self.state.iteration,
             method: "fgmres",
@@ -1192,7 +1375,7 @@ impl<'m> ConductionSolver<'m> {
             reported: report.residual_claim(),
             true_relative_residual: truth,
             converged_true,
-            stall: report.diagnosis,
+            stall,
         });
         if converged_true {
             Ok(gm.x)

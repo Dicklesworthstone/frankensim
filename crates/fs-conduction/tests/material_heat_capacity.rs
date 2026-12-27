@@ -315,12 +315,9 @@ fn g1_catalog_source_keys_and_explicit_selectors_drive_actual_transient_fem() {
             )
             .unwrap();
         assert_eq!(storage.value_j_per_m3_k(), rho * cp);
-        assert!(
-            storage
-                .reference()
-                .property("specific_heat_capacity")
-                .is_none()
-        );
+        // Either spelling finds the claim; the state keeps the one the source published.
+        let named = storage.reference().property("specific_heat_capacity").unwrap();
+        assert_eq!(named.answer().receipt.property, "specific-heat-capacity");
         for state in [
             storage.reference(),
             &storage.endpoints()[0],

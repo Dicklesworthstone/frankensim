@@ -179,6 +179,7 @@ pub(crate) fn xr_at(
     z_ohm: C64,
     cx: &Cx<'_>,
 ) -> Result<DrivingPointXr, AcNetError> {
+    crate::motor::refuse_in_fault(spec)?;
     let terminals = at.terminals();
     // R_th = 0 gives an infinite or NaN ratio.
     let ratio = z_ohm.im / z_ohm.re;

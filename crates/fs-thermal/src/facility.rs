@@ -25,11 +25,24 @@ pub mod dynamic;
 pub mod safety;
 /// Electrical breaker, utility demand meter, and fuel-gas manifold components.
 pub mod utilities;
+/// First-law-closed thermal appliance components (dish booster, circulated water
+/// bath, impinging-jet air fryer, dual-sided radiant toaster, and pan-surface
+/// thermal safety gate) plus shared Martin (1977) impinging-jet heat transfer.
+pub mod appliances;
 
+pub use appliances::{
+    AirFryerCavityComponent, AirFryerCavityConfig, AirFryerCavityState,
+    DishBoosterTankComponent, DishBoosterTankConfig, DishBoosterTankState,
+    NSF3_SANITIZING_RINSE_MIN_K, PTFE_MAX_SAFE_TEMP_K, PanSurfaceSafetyGate,
+    PanSurfaceSafetyMode, PanSurfaceSafetyState, RadiantToasterComponent, RadiantToasterConfig,
+    RadiantToasterState, TIN_LINED_COPPER_MAX_SAFE_TEMP_K, WaterBathCirculatorComponent,
+    WaterBathCirculatorConfig, WaterBathCirculatorState, martin_1977_round_nozzle_array_nu,
+    martin_1977_single_round_nozzle_nu, parallel_rectangles_view_factor,
+};
 pub use common::{KitchenElementError as FacilityElementError, KitchenElementError};
 use common::{
-    Sum, check_len, finite, heat_port, inputs_finite, non_negative, positive, roundoff,
-    signal_in_port, signal_out_port, stable_id, temperature, unit_interval,
+    Sum, check_len, electrical_power_port, finite, heat_port, inputs_finite, non_negative,
+    positive, roundoff, signal_in_port, signal_out_port, stable_id, temperature, unit_interval,
 };
 pub use dynamic::{
     EnthalpyDatumAdapter, H2O_IF97_TO_JANAF_298K_J_KG, ModulatedConductance, PourValve,

@@ -638,7 +638,7 @@ pub fn cross_check_spatial_force(
 }
 
 /// Cross-check 3-D Maxwell-stress surface wrench against 3-D eggshell wrench on a nonlinear
-/// spatial field (`SpatialNonlinearField`, e.g., TEAM 20 saturating steel plunger/yoke).
+/// spatial field (`SpatialNonlinearField`, e.g., a saturating steel plunger and yoke).
 #[allow(clippy::too_many_arguments)]
 pub fn cross_check_spatial_nonlinear_force(
     field: &SpatialNonlinearField<'_>,

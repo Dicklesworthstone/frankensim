@@ -1,0 +1,11 @@
+{
+  "schema": "frankensim.layers.v1",
+  "shape": {"kind": "flat", "area_m2": 10, "area_error": 0.02},
+  "inside": {"temperature_k": 293.15, "temperature_error_k": 0.1, "resistance_m2_k_w": 0.13, "resistance_error": 0.31},
+  "layers": [
+    {"name": "plasterboard", "thickness_m": 0.0125, "thickness_error": 0.03, "conductivity_w_m_k": 0.25, "conductivity_error": 0.1},
+    {"name": "foam", "thickness_m": 0.08, "thickness_error": 0.03, "conductivity_w_m_k": [[263.15, 0.032], [303.15, 0.037]], "conductivity_error": 0.1},
+    {"name": "brick", "thickness_m": 0.1, "thickness_error": 0.03, "conductivity_w_m_k": 0.72, "conductivity_error": 0.1}
+  ],
+  "outside": {"temperature_k": 268.15, "temperature_error_k": 0.1, "resistance_m2_k_w": 0.04, "resistance_error": 0.5}
+}

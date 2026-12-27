@@ -1,6 +1,6 @@
 //! Mean convection for bare circular tubes in crossflow, including array effects.
 //!
-//! Implements the `1000 <= Re_max <= 200000` rows of Zukauskas (1987),
+//! Implements the `10 <= Re_max <= 200000` subset of Zukauskas (1987),
 //! as reproduced in Flownex CS-052, Tables 1--2 and Eqs. (2), (7)--(9):
 //! <https://support.flownex.com/hc/en-us/articles/28978533677980>.
 //! Bulk transport belongs at the mean fluid temperature; only the Prandtl
@@ -25,6 +25,7 @@ pub struct TubeBankGeometry {
     rows: u32,
     diameter: Length,
     transverse_pitch: Length,
+    longitudinal_pitch: Length,
     transverse_over_diameter: f64,
     longitudinal_over_diameter: f64,
     gap_velocity_ratio: f64,
@@ -117,6 +118,7 @@ impl TubeBankGeometry {
             rows,
             diameter,
             transverse_pitch,
+            longitudinal_pitch,
             transverse_over_diameter: transverse,
             longitudinal_over_diameter: longitudinal,
             gap_velocity_ratio,
@@ -134,6 +136,17 @@ impl TubeBankGeometry {
     /// Original transverse center spacing, needed to retain frontal flow area.
     pub const fn transverse_pitch(self) -> Length {
         self.transverse_pitch
+    }
+    /// Retain the declared spacing without rounding through the pitch ratio.
+    pub const fn longitudinal_pitch(self) -> Length {
+        self.longitudinal_pitch
+    }
+    /// Stable card identity selected by the physical layout.
+    pub const fn card_name(self) -> &'static str {
+        match self.layout {
+            TubeBankLayout::Inline => "convection.zukauskas-inline-tube-bank",
+            TubeBankLayout::Staggered => "convection.zukauskas-staggered-tube-bank",
+        }
     }
     /// Maximum inter-tube speed divided by upstream unobstructed speed.
     pub const fn gap_velocity_ratio(self) -> f64 {
@@ -240,8 +253,8 @@ impl TubeBankEvaluation {
 /// diameter. The geometry computes Re_max; callers must not supply gap Re here.
 /// Pr and k use the mean bulk temperature, Pr_surface the same fluid at the wall.
 ///
-/// Re_max in [1e3,2e5] and Pr/Pr_surface in [0.7,500] are the admitted subset;
-/// lower/high-Re branches, fins, short-pin end effects, roughness, buoyancy,
+/// Re_max in [10,2e5] and both Pr and Pr_surface in [0.7,500] are admitted.
+/// Outside that range there is no extrapolation. Fins, short-pin end effects, roughness, buoyancy,
 /// bypass and pressure drop are absent. Source row interpolation, the finite
 /// pitch box and the wall-Pr box are explicit implementation policies, not a
 /// jointly validated data envelope. No model error percentage is fabricated.
@@ -270,17 +283,14 @@ pub fn evaluate(
             geometry.transverse_over_diameter / geometry.longitudinal_over_diameter,
         ),
     ]);
-    let name = match geometry.layout {
-        TubeBankLayout::Inline => "convection.zukauskas-inline-tube-bank",
-        TubeBankLayout::Staggered => "convection.zukauskas-staggered-tube-bank",
-    };
+    let name = geometry.card_name();
     let minimum_rows = if geometry.layout == TubeBankLayout::Staggered {
         2.0
     } else {
         1.0
     };
     let mut validity = ValidityDomain::unconstrained()
-        .with("Re_max", 1.0e3, 2.0e5)
+        .with("Re_max", 10.0, 2.0e5)
         .with("Pr", 0.7, 500.0)
         .with("Pr_surface", 0.7, 500.0)
         .with("rows", minimum_rows, f64::from(u32::MAX))
@@ -289,10 +299,11 @@ pub fn evaluate(
     if geometry.layout == TubeBankLayout::Staggered {
         validity = validity.with("S_T_over_S_L", 0.5, 2.0);
     }
-    let card = ModelCard::new(name, "1.0.0", Ambition::Solid, [
+    let card = ModelCard::new(name, "1.1.0", Ambition::Solid, [
         "bare smooth circular isothermal tubes in uniform perpendicular single-phase crossflow without bypass",
         "mean bulk properties except Pr_surface, evaluated for the SAME fluid at the wall temperature",
         "outside diameter and maximum inter-tube speed define Re_max; bank mean, not individual-row transfer",
+        "Table 1 switches at Re_max 100 (inline) or 500 (staggered) and 1000 (both), taking the upper row at equality",
         "finite-row correction linearly interpolates Flownex CS-052 Table 2; it is unity at 16 or more rows",
         "a staggered bank requires at least two rows to give its longitudinal pitch physical meaning",
         "pitch and surface-Pr boxes are implementation admissions, not a jointly validated source envelope",

@@ -16,11 +16,12 @@ use fs_porous::solver1d::{
     saturation_vapor_pressure_water_pa,
 };
 use fs_porous::{
-    AleDeformationSpec, BoundaryCondition1d, CapillaryClosureSpec, EggCoagulationCard,
-    EnthalpyGaugeContract, FaceFluxMode, Geometry1d, GordonTaylorCard, KineticsPack, KineticsState,
-    LuikovCouplingSpec, MicrobialSafetyCard, PROBE_COUNT, PorousBody1d, PorousBody1dConfig,
-    PorousError, PorousMaterialSpec, PorousSolver1d, StepConfig1d, crust_crispness_margin_k,
-    gordon_taylor_tg_k, integrate_kinetics_subcycled, rosso_cardinal_factor,
+    AleDeformationSpec, BoundaryCondition1d, CapillaryClosureSpec, DriedCrustSpec,
+    EggCoagulationCard, EnthalpyGaugeContract, FaceFluxMode, Geometry1d, GordonTaylorCard,
+    KineticsPack, KineticsState, LuikovCouplingSpec, MicrobialSafetyCard, PROBE_COUNT,
+    PorousBody1d, PorousBody1dConfig, PorousError, PorousMaterialSpec, PorousSolver1d,
+    StepConfig1d, crust_crispness_margin_k, gordon_taylor_tg_k, integrate_kinetics_subcycled,
+    rosso_cardinal_factor,
 };
 use fs_ports::component::conformance::{Case, check_component};
 use fs_ports::component::{
@@ -666,6 +667,41 @@ fn g1_luikov_coupled_heat_mass_drying_order2_convergence_with_axis_liveness() {
             p_t >= 1.90 && p_x >= 1.90,
             "Luikov coupled heat-mass must achieve order-2 convergence: p_T={p_t:.3} ({t_errs:?}), p_X={p_x:.3} ({x_errs:?})"
         );
+    });
+}
+
+/// Pagani and others, Foods 2020, 9(8):1035, sections 2.3.3 and 3.5: 315 g of dough (64 g water and
+/// 2 g fresh yeast per 100 g flour) gave 1150, 1398, 1532 and 1659 mL of CO2 in 4.5 h at 30 C. The
+/// preset's rate was taken from their mean, so this holds the preset to its source; it grades no
+/// other dough.
+#[test]
+fn g2_bread_yeast_gives_the_gas_it_was_measured_to_give() {
+    with_cx(|cx| {
+        let solid_kg = 0.315 * 0.53;
+        let sugar_kg = 0.06 * solid_kg;
+        let co2_ml = |t_k: f64| {
+            let out = integrate_kinetics_subcycled(
+                &KineticsPack::bread_dough(),
+                &KineticsState::fresh(),
+                t_k,
+                0.97,
+                0.47 / 0.53,
+                solid_kg,
+                sugar_kg,
+                4.5 * 3_600.0,
+                cx,
+            )
+            .expect("proofing dough");
+            assert!(out.dm_sugar_consumed_kg < sugar_kg);
+            // An ideal gas at 20 C and one atmosphere.
+            let l_per_mol = 8.314_462_6 * 293.15 / STANDARD_ATMOSPHERE_PA * 1_000.0;
+            out.dm_co2_produced_kg / MOLAR_MASS_CO2_KG_MOL * l_per_mol * 1_000.0
+        };
+        let warm = co2_ml(303.15);
+        let cold = co2_ml(277.15);
+        println!("case=yeast-gas co2_ml_30c={warm:.0} co2_ml_4c={cold:.0} measured_30c=1150..1659");
+        assert!((1_150.0..=1_659.0).contains(&warm), "{warm} mL at 30 C");
+        assert!(cold < 0.25 * warm, "{cold} mL at 4 C, {warm} mL at 30 C");
     });
 }
 
@@ -1503,6 +1539,141 @@ fn planted_negative_domain_refusals_and_cancellation() {
             comp.propose(&st0, 1.0, &good_in, &mut st1, &mut out, &cancelled),
             Err(PorousError::Cancelled(_))
         ));
+    });
+}
+
+/// Zuniga and Le-Bail, Food and Bioproducts Processing 87 (2009) 17-22: a line source in proving
+/// dough gave 0.421 - 0.134 e - 0.219 e^(1/2) W/(m K) at gas fraction e. The preset has no number
+/// taken from it.
+#[test]
+fn g2_dough_conducts_as_was_measured_while_it_rises() {
+    let dough = PorousMaterialSpec::bread_dough().expect("dough");
+    let first_gas = dough.initial_gas_volume_fraction;
+    let solver = PorousSolver1d::new(
+        Geometry1d::Sphere { radius_m: 0.05 },
+        4,
+        dough,
+        StepConfig1d::default(),
+    )
+    .expect("solver");
+    let raw = solver
+        .initial_uniform_state(298.15, 0.0)
+        .expect("raw dough");
+    for gas in [0.15_f64, 0.30, 0.45, 0.60] {
+        let mut cell = raw.cells[0];
+        cell.volume_m3 *= (1.0 - first_gas) / (1.0 - gas);
+        let k = solver.cell_thermal_conductivity_w_m_k(&cell, 298.15);
+        let measured = 0.421 - 0.134 * gas - 0.219 * sqrt(gas);
+        println!("case=dough-conductivity gas={gas} k={k:.4} measured={measured:.4}");
+        assert!(
+            (k / measured - 1.0).abs() < 0.15,
+            "{k} against {measured} at {gas}"
+        );
+    }
+}
+
+/// The swelling law against the work a growing bubble does on its shell: with u = c / r^2 the
+/// liquid dissipates 12 s c^2 / r^6 per volume, s its shear viscosity, and the gas overpressure p
+/// works at 4 pi c p. The whole shell, bubble included, swells at 3 c / b^3.
+#[test]
+fn g0_dough_swells_at_the_rate_its_shells_dissipate() {
+    let ale = AleDeformationSpec::bread_oven_spring_default();
+    let shear = ale.dough_matrix_viscosity_pa_s / 3.0;
+    for gas in [0.05_f64, 0.18, 0.5, 0.75] {
+        let a = gas.cbrt();
+        let n = 20_000;
+        let dr = (1.0 - a) / f64::from(n);
+        let work = (0..n)
+            .map(|k| {
+                let r = a + (f64::from(k) + 0.5) * dr;
+                4.0 * PI * r * r * 12.0 * shear / r.powi(6) * dr
+            })
+            .sum::<f64>();
+        let ratio = work / (4.0 * PI) / 3.0;
+        let law = ale.swelling_viscosity_pa_s(gas);
+        assert!(
+            (law / ratio - 1.0).abs() < 1.0e-6,
+            "{law} against {ratio} at {gas}"
+        );
+    }
+}
+
+/// The crust's resistance is in series with the film, grows with the dried thickness, is absent
+/// from raw dough, and keeps water in a loaf; hot wet crumb is not counted as crust.
+#[test]
+fn a_dried_crust_holds_vapour_back_and_wet_crumb_is_not_crust() {
+    let crust = DriedCrustSpec::wheat_bread();
+    let (film, area, t_k) = (3.0e-9, 0.02, 400.0);
+    assert_eq!(
+        crust.behind_film(film, area, 0.0, t_k).to_bits(),
+        film.to_bits()
+    );
+    let skin = |dried_m: f64| {
+        let both = crust.behind_film(film, area, dried_m, t_k);
+        1.0 / (1.0 / both - 1.0 / film)
+    };
+    let whole = skin(crust.thickness_m);
+    assert!((skin(0.5 * crust.thickness_m) / whole - 2.0).abs() < 1.0e-9);
+    // Hirte's four doughs: 2.5e-12 to 3.6e-12 kg/(m s Pa).
+    let permeability = whole * crust.thickness_m / area;
+    assert!((2.5e-12..3.6e-12).contains(&permeability), "{permeability}");
+    let leaky = DriedCrustSpec {
+        vapor_share_of_air: 1.5,
+        ..crust
+    };
+    assert!(leaky.validate().is_err());
+
+    with_cx(|cx| {
+        let bake = |dried_crust| {
+            let mut dough = PorousMaterialSpec::bread_dough().expect("dough");
+            dough.capillary.dried_crust = dried_crust;
+            let solver = PorousSolver1d::new(
+                Geometry1d::Sphere { radius_m: 0.03 },
+                12,
+                dough,
+                StepConfig1d::default(),
+            )
+            .expect("solver");
+            let mut state = solver
+                .initial_uniform_state(303.15, 0.0)
+                .expect("raw dough");
+            let before = state.cells.iter().map(|c| c.m_w).sum::<f64>();
+            let oven = BoundaryCondition1d {
+                inner: FaceFluxMode::Insulated,
+                outer: FaceFluxMode::Convective {
+                    h_conv_w_m2_k: 30.0,
+                    t_ambient_k: 473.15,
+                    h_mass_m_s: 0.03,
+                    p_vapor_ambient_pa: 2_200.0,
+                    p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+                    surface_oil_film: false,
+                    oil_transfer_conductance_m_per_pa_s: 0.0,
+                    luikov_mass_transfer: None,
+                    q_rad_w_m2: 0.0,
+                },
+            };
+            for _ in 0..750 {
+                state = solver
+                    .advance_step(&state, 2.0, oven, None, cx)
+                    .expect("baking")
+                    .0;
+            }
+            let lost = 1.0 - state.cells.iter().map(|c| c.m_w).sum::<f64>() / before;
+            (lost, solver.crust_thickness_mm(&state), state.cells[0])
+        };
+        let (open, _, _) = bake(None);
+        let (held, crust_mm, core) = bake(Some(crust));
+        println!(
+            "case=crust lost_open={open:.4} lost_behind_crust={held:.4} crust_mm={crust_mm:.2} core_k={:.1} core_x={:.3}",
+            core.temperature_k,
+            core.dry_basis_water()
+        );
+        assert!(held < open, "{held} behind a crust, {open} without");
+        assert!(
+            crust_mm > 0.0 && crust_mm < 15.0,
+            "{crust_mm} mm of crust on a 60 mm ball"
+        );
+        assert!(core.dry_basis_water() > 0.5, "the crumb is wet");
     });
 }
 

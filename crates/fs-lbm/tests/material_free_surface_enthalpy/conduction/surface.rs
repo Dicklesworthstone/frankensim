@@ -623,13 +623,18 @@ fn g3_hot_radiant_reservoir_outside_gas_domain_changes_native_heat_and_motion() 
             let exchange = report.surface.unwrap();
             assert!(exchange.thermal_endpoint[0].gas.state().temperature < 450.0);
             assert!(exchange.thermal_endpoint[0].surface_temperature_k < 450.0);
+            let viscosity = thermal
+                .material_at(EXPOSED)
+                .unwrap()
+                .dynamic_viscosity_pa_s();
+            let heat = exchange.heat_from_gas_j + exchange.heat_from_radiation_j;
+            // Stress-free equilibrium init has f_neq = 0 on step 1; step 2
+            // collides the streamed shear gradient with the updated viscosity.
+            thermal.step(gate).unwrap();
             (
                 thermal.flow().lattice().grid().state_bits(),
-                thermal
-                    .material_at(EXPOSED)
-                    .unwrap()
-                    .dynamic_viscosity_pa_s(),
-                exchange.heat_from_gas_j + exchange.heat_from_radiation_j,
+                viscosity,
+                heat,
             )
         })
     };

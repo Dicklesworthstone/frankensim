@@ -417,9 +417,10 @@ impl MaterialMomentum {
             solver.restore_momentum(state)?;
         }
         solver.start_time(dt_s, TimeScheme::BackwardEuler);
-        let (inner_iterations, residuals) = converge_step(&mut solver, &unsteady, 1, gate)?;
+        let (inner_iterations, mut residuals) = converge_step(&mut solver, &unsteady, 1, gate)?;
         if !solver.has_coriolis() {
-            solver.project(gate)?;
+            let coupled = solver.project(gate)?;
+            residuals.1 = residuals.1.max(coupled);
         }
         let mechanical_step = self
             .heating

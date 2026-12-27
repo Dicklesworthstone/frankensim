@@ -93,11 +93,21 @@ fn liquid_replacement_updates_pressure_loading_robin_and_advected_heat_together(
 #[test]
 fn gas_composition_changes_a_real_heat_channel_without_air_defaults() {
     let air_spec = GasSpec::dry_air_ussa1976();
-    let other = GasSpec { molar_mass: 0.004, gamma: 5.0/3.0, sutherland_beta: 1e-6,
-        sutherland_s: 80.0, conductivity: ConductivityModel::Eucken };
+    // Argon-like monatomic species: 50/50 air mixture stays inside CircularDuctLaminarCwt's
+    // Pr in [0.6, 1000] validity box under Wilke + Wassiljewa-Mason-Saxena mixing while
+    // shifting both thermal conductivity and heat capacity rate.
+    let argon_like = GasSpec {
+        molar_mass: 0.039948,
+        gamma: 5.0 / 3.0,
+        sutherland_beta: 1.93e-6,
+        sutherland_s: 144.0,
+        conductivity: ConductivityModel::Eucken,
+    };
     let air = GasState::try_new(&air_spec, 300.0, 101325.0).unwrap();
-    let composition = Composition::new(CompositionBasis::MoleFraction, vec![0.5,0.5]).unwrap();
-    let mixture = GasState::try_new_mixture(&[air_spec,other], &composition, 300.0, 101325.0, None).unwrap();
+    let composition = Composition::new(CompositionBasis::MoleFraction, vec![0.5, 0.5]).unwrap();
+    let mixture =
+        GasState::try_new_mixture(&[air_spec.clone(), argon_like], &composition, 300.0, 101325.0, None)
+            .unwrap();
     let ca = FrozenFlowMedium::DeclaredGas(&air).channel("wall", VolumetricFlowRate::new(1e-4),
         Temperature::new(300.0), geometry(), CorrelationId::CircularDuctLaminarCwt, ThermalDirection::HeatingFluid).unwrap();
     let cm = FrozenFlowMedium::DeclaredGas(&mixture).channel("wall", VolumetricFlowRate::new(1e-4),
@@ -106,6 +116,34 @@ fn gas_composition_changes_a_real_heat_channel_without_air_defaults() {
     assert_ne!(ca.path().capacity_rate_w_per_k(), cm.path().capacity_rate_w_per_k());
     near(cm.path().capacity_rate_w_per_k(), mixture.density * 1e-4 * mixture.specific_heat_cp);
     near(cm.coefficient().value.value(), 3.66 * mixture.thermal_conductivity / 0.01);
+
+    // Light/heavy helium-like 50/50 binary mixture has physical Pr < 0.6 under Wilke/WMS mixing
+    // and must be refused fail-closed by CircularDuctLaminarCwt domain admission.
+    let helium_like = GasSpec {
+        molar_mass: 0.004,
+        gamma: 5.0 / 3.0,
+        sutherland_beta: 1e-6,
+        sutherland_s: 80.0,
+        conductivity: ConductivityModel::Eucken,
+    };
+    let low_pr_mixture =
+        GasState::try_new_mixture(&[air_spec, helium_like], &composition, 300.0, 101325.0, None)
+            .unwrap();
+    assert!(low_pr_mixture.prandtl < 0.6);
+    let refused = FrozenFlowMedium::DeclaredGas(&low_pr_mixture).channel(
+        "wall",
+        VolumetricFlowRate::new(1e-4),
+        Temperature::new(300.0),
+        geometry(),
+        CorrelationId::CircularDuctLaminarCwt,
+        ThermalDirection::HeatingFluid,
+    );
+    assert!(matches!(
+        refused,
+        Err(MediumFlowError::Correlation(
+            fs_convection::CorrelationError::OutOfDomain { .. }
+        ))
+    ));
 }
 
 #[test]
@@ -156,10 +194,11 @@ fn thermochemical_pack_changes_reach_solved_flow_and_series_heat_with_original_s
     use fs_qty::Pressure;
 
     // An authored regulated pressure source, not a measured fan rescaled to
-    // another atmosphere. Its unchanged boundary law supplies 2000 Pa.
+    // another atmosphere. Its unchanged boundary law supplies 2000 Pa across
+    // the flow bracket of both gas mixtures (0.0563 m^3/s total for fraction=0.25).
     let drive = FanBank::new(FanCurve::new("controlled pressure fixture", vec![
         FanPoint::new(VolumetricFlowRate::new(0.0), Pressure::new(2000.0)),
-        FanPoint::new(VolumetricFlowRate::new(0.05), Pressure::new(2000.0)),
+        FanPoint::new(VolumetricFlowRate::new(0.10), Pressure::new(2000.0)),
     ], SourceProvenance::new("manufactured regulated source", "constant-pressure-v1"),
         0.0, ToleranceBasis::Analytic, VolumetricFlowRate::new(0.0), (1.0, 1.0))
         .unwrap(), 1, FanArrangement::Series, 1.0).unwrap();

@@ -833,7 +833,8 @@ pub fn solve_moving_slab_analytic(
     })
 }
 
-/// Parameters for a TEAM-30a-style cylindrical solid/cage induction rotor torque-slip oracle.
+/// Parameters for a cylindrical solid/cage induction rotor torque-slip oracle: a closed form
+/// for a thin conducting shell, not the published TEAM 30a motor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct InductionRotorEnvelopeSpec {
     /// Rotor outer active radius `R` [m] (`> 0`).
@@ -877,7 +878,7 @@ pub struct InductionRotorEnvelopePoint {
     pub authority: MovingConductorAuthority,
 }
 
-/// Evaluate the unwrapped TEAM-30a-style cylindrical induction rotor torque-slip & power envelope.
+/// Evaluate the unwrapped cylindrical induction rotor torque-slip & power envelope.
 pub fn evaluate_induction_rotor_envelope(
     spec: InductionRotorEnvelopeSpec,
 ) -> Result<InductionRotorEnvelopePoint, MovingConductorError> {

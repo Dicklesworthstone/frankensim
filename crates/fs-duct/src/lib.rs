@@ -93,6 +93,8 @@ pub use wall::{WallLaw, WallModel};
 pub mod exterior;
 /// Generic frequency-domain duct graphs, loops and labelled N-port impedances.
 pub mod network;
+/// Reusable inverse transform of a duct's harmonic pressure or flow transfer.
+pub mod reflectance;
 /// Bracketed resonance and half-power bandwidth from original harmonic responses.
 pub mod resonance;
 /// Exact thin-wall unflanged radiation load below the axisymmetric cutoff.

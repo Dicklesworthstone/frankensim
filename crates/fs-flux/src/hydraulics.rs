@@ -629,6 +629,490 @@ pub fn simulate_water_hammer_moc(
     })
 }
 
+/// Physical boundary condition at one end of a 1-D compliant water-hammer pipe
+/// (`frankensim-rc-1109-root-3gc12.29.77`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PipeEndBoundary {
+    /// Open constant-pressure end (reflects pressure waves with inverted sign).
+    Open {
+        /// Static boundary pressure [Pa].
+        pressure_pa: f64,
+    },
+    /// Dead-end impermeable wall (`u = 0`; reflects pressure waves with same sign).
+    Closed,
+    /// Constant-head reservoir / tank (reflects pressure waves with inverted sign).
+    Tank {
+        /// Reservoir static pressure [Pa].
+        pressure_pa: f64,
+    },
+    /// Linearly closing valve ramping axial velocity from `initial_velocity_m_s` to `0`
+    /// over `closing_time_s` (`0.0` for instantaneous slam closure).
+    Valve {
+        /// Valve closing duration `t_close >= 0` [s].
+        closing_time_s: f64,
+        /// Initial axial flow velocity through the valve [m/s] (positive left-to-right).
+        initial_velocity_m_s: f64,
+    },
+}
+
+/// Initial pressure and velocity profile along a 1-D compliant water-hammer pipe.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum PipeInitialProfile {
+    /// Steady hydraulic grade line starting from `left_pressure_pa` at `x = 0`
+    /// with uniform axial velocity `velocity_m_s`.
+    Steady {
+        /// Upstream static pressure at `x = 0` [Pa].
+        left_pressure_pa: f64,
+        /// Uniform axial flow velocity [m/s].
+        velocity_m_s: f64,
+    },
+    /// Two-state diaphragm / pulse step at `diaphragm_x_m` for reflection tests.
+    Step {
+        /// Step position `0 < diaphragm_x_m < length_m` [m].
+        diaphragm_x_m: f64,
+        /// Initial static pressure for `x <= diaphragm_x_m` [Pa].
+        left_pressure_pa: f64,
+        /// Initial axial velocity for `x <= diaphragm_x_m` [m/s].
+        left_velocity_m_s: f64,
+        /// Initial static pressure for `x > diaphragm_x_m` [Pa].
+        right_pressure_pa: f64,
+        /// Initial axial velocity for `x > diaphragm_x_m` [m/s].
+        right_velocity_m_s: f64,
+    },
+}
+
+/// Pressure time-series trace at one requested axial probe position along the pipe.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaterHammerProbeTrace {
+    /// Requested axial position [m].
+    pub requested_position_m: f64,
+    /// Nearest MOC grid node axial position [m].
+    pub actual_position_m: f64,
+    /// MOC node index `0..=reaches`.
+    pub node_index: usize,
+    /// `(time_s, pressure_pa)` samples along the run.
+    pub samples: Vec<(f64, f64)>,
+}
+
+/// Complete receipt for a general two-end 1-D Method-of-Characteristics pipe transient.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaterHammerPipeReport {
+    /// Korteweg-Moens compliant-line pressure wave speed `a` [m/s].
+    pub wave_speed_m_s: f64,
+    /// Grid reach width `dx = L / reaches` [m].
+    pub dx_m: f64,
+    /// Exact Courant-1 timestep `dt = dx / a` [s].
+    pub dt_s: f64,
+    /// Number of MOC steps executed.
+    pub steps_executed: usize,
+    /// Global peak static pressure observed anywhere in the pipe [Pa].
+    pub peak_pressure_pa: f64,
+    /// Axial position of the global peak pressure [m].
+    pub peak_pressure_position_m: f64,
+    /// Timestamp of the global peak pressure [s].
+    pub peak_pressure_time_s: f64,
+    /// Global minimum static pressure observed anywhere in the pipe [Pa].
+    pub min_pressure_pa: f64,
+    /// Closed-form Joukowsky surge `rho * a * |u_0|` [Pa] for the initial velocity.
+    pub joukowsky_reference_pa: f64,
+    /// Whether any node dropped to or below fluid vapor pressure.
+    pub cavitation_detected: bool,
+    /// Initial fluid mass inside the pipe (using linear acoustic compressibility around `p_ref`) [kg].
+    pub initial_mass_kg: f64,
+    /// Final fluid mass inside the pipe [kg].
+    pub final_mass_kg: f64,
+    /// Time-integrated net mass entering through both pipe ends [kg].
+    pub net_boundary_mass_in_kg: f64,
+    /// Mass balance residual `final_mass - initial_mass - net_boundary_mass_in` [kg].
+    pub mass_balance_residual_kg: f64,
+    /// Initial acoustic-elastic plus kinetic wave energy [J].
+    pub initial_energy_j: f64,
+    /// Final acoustic-elastic plus kinetic wave energy [J].
+    pub final_energy_j: f64,
+    /// Time-integrated net acoustic boundary pressure work entering both ends [J].
+    pub boundary_work_in_j: f64,
+    /// Time-integrated Darcy friction dissipation [J].
+    pub friction_dissipation_j: f64,
+    /// Acoustic energy balance residual `final_E - initial_E - work_in + dissipation` [J].
+    pub energy_balance_residual_j: f64,
+    /// Recorded pressure traces at every requested probe position.
+    pub probes: Vec<WaterHammerProbeTrace>,
+}
+
+/// Simulate a general two-end 1-D compliant-pipe water-hammer transient via
+/// exact Courant-1 Method of Characteristics (`dt = dx / a`), supporting open,
+/// closed, tank, and closing-valve boundary conditions at either end, multi-point
+/// pressure probes, and explicit acoustic mass & energy balance audits
+/// (`frankensim-rc-1109-root-3gc12.29.77`).
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn simulate_water_hammer_pipe_moc(
+    fluid: &HydraulicFluidCard,
+    pipe: &CompliantPipeSpec,
+    temperature_k: f64,
+    left: PipeEndBoundary,
+    right: PipeEndBoundary,
+    initial: PipeInitialProfile,
+    reaches: usize,
+    total_time_s: f64,
+    probe_positions_m: &[f64],
+    cavitation_policy: CavitationPolicy,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<WaterHammerPipeReport, HydraulicsError> {
+    if cancelled() {
+        return Err(HydraulicsError::Cancelled);
+    }
+    pipe.validate()?;
+    if !total_time_s.is_finite() || total_time_s <= 0.0 {
+        return Err(HydraulicsError::InvalidInput(
+            "water-hammer total_time_s must be finite and positive",
+        ));
+    }
+    if reaches < 2 || reaches > MAX_HYDRAULIC_REACHES {
+        return Err(HydraulicsError::LimitExceeded {
+            what: "water-hammer pipe reaches",
+            offered: reaches,
+            limit: MAX_HYDRAULIC_REACHES,
+        });
+    }
+    let ref_pressure_pa = match initial {
+        PipeInitialProfile::Steady {
+            left_pressure_pa, ..
+        } => left_pressure_pa,
+        PipeInitialProfile::Step {
+            left_pressure_pa,
+            right_pressure_pa,
+            ..
+        } => 0.5 * (left_pressure_pa + right_pressure_pa),
+    };
+    fluid.check_domain(ref_pressure_pa, temperature_k)?;
+
+    let a = pipe.wave_speed_m_s(fluid, ref_pressure_pa, temperature_k)?;
+    let rho = fluid.density_kg_m3;
+    let area = pipe.area_m2();
+    let dx = pipe.length_m / (reaches as f64);
+    let dt = dx / a;
+    let n_steps = (total_time_s / dt).ceil() as usize;
+    if n_steps == 0 || n_steps > MAX_HYDRAULIC_STEPS {
+        return Err(HydraulicsError::LimitExceeded {
+            what: "water-hammer MOC time steps",
+            offered: n_steps,
+            limit: MAX_HYDRAULIC_STEPS,
+        });
+    }
+
+    let n_nodes = reaches + 1;
+    let mut p = vec![0.0_f64; n_nodes];
+    let mut u = vec![0.0_f64; n_nodes];
+    let init_u_ref = match initial {
+        PipeInitialProfile::Steady {
+            left_pressure_pa,
+            velocity_m_s,
+        } => {
+            if !left_pressure_pa.is_finite() || !velocity_m_s.is_finite() {
+                return Err(HydraulicsError::InvalidInput(
+                    "steady water-hammer initial pressure and velocity must be finite",
+                ));
+            }
+            let dp_dx = pipe.darcy_friction_factor * rho * velocity_m_s * velocity_m_s.abs()
+                / (2.0 * pipe.diameter_m);
+            for i in 0..n_nodes {
+                p[i] = left_pressure_pa - dp_dx * (i as f64) * dx;
+                u[i] = velocity_m_s;
+            }
+            velocity_m_s.abs()
+        }
+        PipeInitialProfile::Step {
+            diaphragm_x_m,
+            left_pressure_pa,
+            left_velocity_m_s,
+            right_pressure_pa,
+            right_velocity_m_s,
+        } => {
+            if ![
+                diaphragm_x_m,
+                left_pressure_pa,
+                left_velocity_m_s,
+                right_pressure_pa,
+                right_velocity_m_s,
+            ]
+            .into_iter()
+            .all(f64::is_finite)
+                || !(0.0 < diaphragm_x_m && diaphragm_x_m < pipe.length_m)
+            {
+                return Err(HydraulicsError::InvalidInput(
+                    "invalid step initial profile for water-hammer pipe",
+                ));
+            }
+            for i in 0..n_nodes {
+                let x = (i as f64) * dx;
+                if x <= diaphragm_x_m {
+                    p[i] = left_pressure_pa;
+                    u[i] = left_velocity_m_s;
+                } else {
+                    p[i] = right_pressure_pa;
+                    u[i] = right_velocity_m_s;
+                }
+            }
+            left_velocity_m_s.abs().max(right_velocity_m_s.abs())
+        }
+    };
+
+    let check_boundary = |b: PipeEndBoundary| -> Result<(), HydraulicsError> {
+        match b {
+            PipeEndBoundary::Open { pressure_pa } | PipeEndBoundary::Tank { pressure_pa } => {
+                if !pressure_pa.is_finite() || pressure_pa <= 0.0 {
+                    return Err(HydraulicsError::InvalidInput(
+                        "open/tank boundary pressure must be positive and finite",
+                    ));
+                }
+            }
+            PipeEndBoundary::Closed => {}
+            PipeEndBoundary::Valve {
+                closing_time_s,
+                initial_velocity_m_s,
+            } => {
+                if !closing_time_s.is_finite()
+                    || closing_time_s < 0.0
+                    || !initial_velocity_m_s.is_finite()
+                {
+                    return Err(HydraulicsError::InvalidInput(
+                        "valve boundary requires finite nonnegative closing_time_s and finite velocity",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    };
+    check_boundary(left)?;
+    check_boundary(right)?;
+
+    let mut probes: Vec<WaterHammerProbeTrace> = Vec::with_capacity(probe_positions_m.len());
+    for &pos in probe_positions_m {
+        if !pos.is_finite() || pos < 0.0 || pos > pipe.length_m * (1.0 + 1e-12) {
+            return Err(HydraulicsError::InvalidInput(
+                "probe position must lie within [0, pipe.length_m]",
+            ));
+        }
+        let idx = ((pos / dx).round() as usize).min(reaches);
+        let mut samples = Vec::with_capacity(n_steps + 1);
+        samples.push((0.0, p[idx]));
+        probes.push(WaterHammerProbeTrace {
+            requested_position_m: pos,
+            actual_position_m: (idx as f64) * dx,
+            node_index: idx,
+            samples,
+        });
+    }
+
+    let z_char = rho * a;
+    let fric_coeff = pipe.darcy_friction_factor * rho * dx / (2.0 * pipe.diameter_m);
+    let inv_rho_a2 = 1.0 / (rho * a * a);
+
+    // Trapezoidal integral along nodes 0..=reaches (weight 0.5 at ends, 1.0 interior).
+    let pipe_mass = |p_arr: &[f64]| -> f64 {
+        let mut sum = 0.0;
+        for (i, &pi) in p_arr.iter().enumerate() {
+            let w = if i == 0 || i == reaches { 0.5 } else { 1.0 };
+            let rho_eff = rho * (1.0 + (pi - ref_pressure_pa) * inv_rho_a2);
+            sum += w * rho_eff * area * dx;
+        }
+        sum
+    };
+    let pipe_energy = |p_arr: &[f64], u_arr: &[f64]| -> f64 {
+        let mut sum = 0.0;
+        for i in 0..n_nodes {
+            let w = if i == 0 || i == reaches { 0.5 } else { 1.0 };
+            let dp = p_arr[i] - ref_pressure_pa;
+            let e_density = 0.5 * rho * u_arr[i] * u_arr[i] + 0.5 * dp * dp * inv_rho_a2;
+            sum += w * e_density * area * dx;
+        }
+        sum
+    };
+
+    let initial_mass_kg = pipe_mass(&p);
+    let initial_energy_j = pipe_energy(&p, &u);
+    let mut net_boundary_mass_in_kg = 0.0_f64;
+    let mut boundary_work_in_j = 0.0_f64;
+    let mut friction_dissipation_j = 0.0_f64;
+
+    let mut cav_detected = false;
+    let mut peak_p = f64::NEG_INFINITY;
+    let mut peak_pos = 0.0_f64;
+    let mut peak_t = 0.0_f64;
+    let mut min_p = f64::INFINITY;
+    for (i, &pi) in p.iter().enumerate() {
+        if pi > peak_p {
+            peak_p = pi;
+            peak_pos = (i as f64) * dx;
+            peak_t = 0.0;
+        }
+        min_p = min_p.min(pi);
+        if pi <= fluid.vapor_pressure_pa {
+            cav_detected = true;
+            if cavitation_policy == CavitationPolicy::RefuseBelowVaporPressure {
+                return Err(HydraulicsError::CavitationRefused {
+                    pressure_pa: pi,
+                    vapor_pressure_pa: fluid.vapor_pressure_pa,
+                });
+            }
+        }
+    }
+
+    let mut p_next = vec![0.0_f64; n_nodes];
+    let mut u_next = vec![0.0_f64; n_nodes];
+
+    for step in 1..=n_steps {
+        if step % 256 == 0 && cancelled() {
+            return Err(HydraulicsError::Cancelled);
+        }
+        let t = (step as f64) * dt;
+
+        // Left boundary node 0 via incoming C- characteristic from node 1.
+        let cm_0 = p[1] - z_char * u[1] + fric_coeff * u[1] * u[1].abs();
+        match left {
+            PipeEndBoundary::Open { pressure_pa } | PipeEndBoundary::Tank { pressure_pa } => {
+                p_next[0] = pressure_pa;
+                u_next[0] = (pressure_pa - cm_0) / z_char;
+            }
+            PipeEndBoundary::Closed => {
+                u_next[0] = 0.0;
+                p_next[0] = cm_0;
+            }
+            PipeEndBoundary::Valve {
+                closing_time_s,
+                initial_velocity_m_s,
+            } => {
+                let u_v = if closing_time_s == 0.0 || t >= closing_time_s {
+                    0.0
+                } else {
+                    initial_velocity_m_s * (1.0 - t / closing_time_s)
+                };
+                u_next[0] = u_v;
+                p_next[0] = cm_0 + z_char * u_v;
+            }
+        }
+
+        // Interior nodes 1..reaches via exact C+ / C- intersection.
+        for i in 1..reaches {
+            let cp = p[i - 1] + z_char * u[i - 1] - fric_coeff * u[i - 1] * u[i - 1].abs();
+            let cm = p[i + 1] - z_char * u[i + 1] + fric_coeff * u[i + 1] * u[i + 1].abs();
+            p_next[i] = 0.5 * (cp + cm);
+            u_next[i] = (cp - cm) / (2.0 * z_char);
+        }
+
+        // Right boundary node `reaches` via incoming C+ characteristic from node `reaches - 1`.
+        let cp_n = p[reaches - 1] + z_char * u[reaches - 1]
+            - fric_coeff * u[reaches - 1] * u[reaches - 1].abs();
+        match right {
+            PipeEndBoundary::Open { pressure_pa } | PipeEndBoundary::Tank { pressure_pa } => {
+                p_next[reaches] = pressure_pa;
+                u_next[reaches] = (cp_n - pressure_pa) / z_char;
+            }
+            PipeEndBoundary::Closed => {
+                u_next[reaches] = 0.0;
+                p_next[reaches] = cp_n;
+            }
+            PipeEndBoundary::Valve {
+                closing_time_s,
+                initial_velocity_m_s,
+            } => {
+                let u_v = if closing_time_s == 0.0 || t >= closing_time_s {
+                    0.0
+                } else {
+                    initial_velocity_m_s * (1.0 - t / closing_time_s)
+                };
+                u_next[reaches] = u_v;
+                p_next[reaches] = cp_n - z_char * u_v;
+            }
+        }
+
+        // Trapezoidal boundary mass & acoustic-energy work flux across step [t-dt, t].
+        let u0_mid = 0.5 * (u[0] + u_next[0]);
+        let un_mid = 0.5 * (u[reaches] + u_next[reaches]);
+        net_boundary_mass_in_kg += rho * area * (u0_mid - un_mid) * dt;
+
+        let work_left = 0.5
+            * ((p[0] - ref_pressure_pa) * u[0] + (p_next[0] - ref_pressure_pa) * u_next[0]);
+        let work_right = 0.5
+            * ((p[reaches] - ref_pressure_pa) * u[reaches]
+                + (p_next[reaches] - ref_pressure_pa) * u_next[reaches]);
+        boundary_work_in_j += area * (work_left - work_right) * dt;
+
+        if pipe.darcy_friction_factor > 0.0 {
+            let mut diss_rate = 0.0;
+            for i in 0..n_nodes {
+                let w = if i == 0 || i == reaches { 0.5 } else { 1.0 };
+                let u_mid = 0.5 * (u[i] + u_next[i]);
+                diss_rate += w
+                    * (pipe.darcy_friction_factor * rho * u_mid.abs() * u_mid * u_mid
+                        / (2.0 * pipe.diameter_m))
+                    * area
+                    * dx;
+            }
+            friction_dissipation_j += diss_rate * dt;
+        }
+
+        for (i, (&pi, &ui)) in p_next.iter().zip(&u_next).enumerate() {
+            if !pi.is_finite() || !ui.is_finite() {
+                return Err(HydraulicsError::InvalidInput(
+                    "water-hammer MOC state overflowed finite range",
+                ));
+            }
+            if pi > peak_p {
+                peak_p = pi;
+                peak_pos = (i as f64) * dx;
+                peak_t = t;
+            }
+            min_p = min_p.min(pi);
+            if pi <= fluid.vapor_pressure_pa {
+                cav_detected = true;
+                if cavitation_policy == CavitationPolicy::RefuseBelowVaporPressure {
+                    return Err(HydraulicsError::CavitationRefused {
+                        pressure_pa: pi,
+                        vapor_pressure_pa: fluid.vapor_pressure_pa,
+                    });
+                }
+            }
+        }
+
+        p.copy_from_slice(&p_next);
+        u.copy_from_slice(&u_next);
+        for probe in &mut probes {
+            probe.samples.push((t, p[probe.node_index]));
+        }
+    }
+
+    let final_mass_kg = pipe_mass(&p);
+    let final_energy_j = pipe_energy(&p, &u);
+    let mass_balance_residual_kg = final_mass_kg - initial_mass_kg - net_boundary_mass_in_kg;
+    let energy_balance_residual_j =
+        final_energy_j - initial_energy_j - boundary_work_in_j + friction_dissipation_j;
+    let joukowsky_reference_pa = rho * a * init_u_ref;
+
+    Ok(WaterHammerPipeReport {
+        wave_speed_m_s: a,
+        dx_m: dx,
+        dt_s: dt,
+        steps_executed: n_steps,
+        peak_pressure_pa: peak_p,
+        peak_pressure_position_m: peak_pos,
+        peak_pressure_time_s: peak_t,
+        min_pressure_pa: min_p,
+        joukowsky_reference_pa,
+        cavitation_detected: cav_detected,
+        initial_mass_kg,
+        final_mass_kg,
+        net_boundary_mass_in_kg,
+        mass_balance_residual_kg,
+        initial_energy_j,
+        final_energy_j,
+        boundary_work_in_j,
+        friction_dissipation_j,
+        energy_balance_residual_j,
+        probes,
+    })
+}
+
 // ---------------------------------------------------------------------------
 // 3. Hydraulic Accumulator, Valves/Orifices/Leakage & Coupled Actuator Step
 // ---------------------------------------------------------------------------

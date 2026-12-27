@@ -75,9 +75,12 @@ fn finite(field: &'static str, value: f64) -> Result<f64, ConductionError> {
 
 /// Normalize RHS units before Krylov norms, measure the TRUE residual, and
 /// never accept NaN, a stalled recurrence or a merely recursive residual.
-pub(super) fn solve(cx: &Cx<'_>, matrix: &fs_sparse::Csr, rhs: &[f64],
+pub(crate) fn solve(
+    cx: &Cx<'_>,
+    matrix: &fs_sparse::Csr,
+    rhs: &[f64],
     config: crate::LinearConfig,
-) -> Result<(Vec<f64>,SensitivitySolve),ConductionError> {
+) -> Result<(Vec<f64>, SensitivitySolve), ConductionError> {
     poll(cx,0)?;
     if !config.tolerance.is_finite() || config.tolerance <= 0.0 || config.tolerance >= 1.0 {
         return Err(ConductionError::Config { parameter: "linear.tolerance",

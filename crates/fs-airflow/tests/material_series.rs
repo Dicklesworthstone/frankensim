@@ -1,6 +1,7 @@
 //! Numerical wiring regressions; these are not calibrated coolant measurements.
 use fs_airflow::graph::thermal::medium::{
     FlowHeatGeometry, FlowHeatSection, FrozenFlowMedium, MAX_MATERIAL_FLOW_SECTIONS,
+    MediumFlowError,
 };
 use fs_convection::{CorrelationId, ThermalDirection};
 use fs_material::fluid_transport::FluidTransport;
@@ -151,10 +152,39 @@ fn malformed_or_late_refused_region_never_publishes_a_partial_path() {
 
 #[test]
 fn stale_derived_gas_fields_do_not_change_the_shared_correlation_inputs() {
-    let mut gas = gas(100000.0);
-    gas.prandtl = 123.0;
-    let medium = FrozenFlowMedium::DeclaredGas(&gas);
-    let series = medium.channel_series(VolumetricFlowRate::new(1e-4), Temperature::new(300.0), &[section("one")]).unwrap();
-    assert_eq!(series.exchanges()[0].correlation().groups()["Pr"], gas.transport_state().unwrap().prandtl());
-    assert_eq!(medium.transport_state().unwrap(), gas.transport_state().unwrap());
+    let valid = gas(100000.0);
+    let valid_medium = FrozenFlowMedium::DeclaredGas(&valid);
+    let series = valid_medium
+        .channel_series(
+            VolumetricFlowRate::new(1e-4),
+            Temperature::new(300.0),
+            &[section("one")],
+        )
+        .unwrap();
+    assert_eq!(
+        series.exchanges()[0].correlation().groups()["Pr"],
+        valid.transport_state().unwrap().prandtl()
+    );
+    assert_eq!(
+        valid_medium.transport_state().unwrap(),
+        valid.transport_state().unwrap()
+    );
+
+    // Mutating a derived GasState field creates an inconsistent snapshot; fs-material's
+    // GasState coherence check must refuse it fail-closed before it enters convection.
+    let mut tampered = valid;
+    tampered.prandtl = 123.0;
+    let tampered_medium = FrozenFlowMedium::DeclaredGas(&tampered);
+    assert!(matches!(
+        tampered_medium.transport_state(),
+        Err(fs_material::MaterialError::Parameters { .. })
+    ));
+    assert!(matches!(
+        tampered_medium.channel_series(
+            VolumetricFlowRate::new(1e-4),
+            Temperature::new(300.0),
+            &[section("one")],
+        ),
+        Err(MediumFlowError::Material(fs_material::MaterialError::Parameters { .. }))
+    ));
 }

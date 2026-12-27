@@ -12239,3 +12239,13 @@ Phase E6 release gate `tests/reacting_moving_domain_e6.rs`
   refuse without partial state mutation; coarse cell counts do not claim
   resolved detonation/flame thickness or experimental validation.
 
+
+
+### General Two-End Compliant-Pipe MOC Water-Hammer Solver (`hydraulics::simulate_water_hammer_pipe_moc`, `frankensim-rc-1109-root-3gc12.29.77`)
+
+- Extends the Courant-1 Method-of-Characteristics water-hammer solver with
+  independent left/right [`PipeEndBoundary`] conditions (`Open`, `Closed`,
+  `Tank`, `Valve`), steady or diaphragm-step [`PipeInitialProfile`], multi-point
+  axial pressure probe traces ([`WaterHammerProbeTrace`]), and explicit linear-
+  acoustic mass and energy balance residuals (`mass_balance_residual_kg`,
+  `energy_balance_residual_j`) in [`WaterHammerPipeReport`].

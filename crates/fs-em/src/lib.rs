@@ -75,6 +75,14 @@ pub mod force;
 /// Regime-bounded core-loss post-processing maps (Steinmetz / Bertotti) and non-double-counting
 /// electromagnetic-to-thermal loss ownership ledgers (`LossOwnershipReceipt`, PO-2).
 pub mod loss;
+/// Rotating electric machines: 2D FEEC switched reluctance, quasi-3D multi-slice
+/// axial-flux permanent magnet, and wound-field synchronous Component adapters.
+pub mod machines;
+/// Source-pack bridges for electrical-steel B-H curves, regime-bounded core-loss
+/// equations, permanent-magnet temperature/recoil admission, and explicit
+/// cross-product non-transfer guards (`frankensim-7sga6.1.12`).
+#[cfg(feature = "component")]
+pub mod magnetic_packs;
 /// Moving-conductor MQS regime monitors (A-002), PO-13 three-way power closure exports,
 /// ALE vs co-moving frame agreement, 2.5-D multislice + skew escalation ladder, and
 /// analytical moving-slab / induction-rotor / Dowell skin-proximity oracles.
@@ -86,6 +94,9 @@ pub mod sliding_interface;
 #[cfg(feature = "component")]
 pub mod induction_component;
 pub mod planar;
+/// Power balance of a microwave oven's mixed cavity: food, walls and feed.
+#[cfg(feature = "component")]
+pub mod reverberant_oven;
 /// Source-bound planar dielectric scattering and coherent vector beam diffraction.
 /// Separate from the mesh magnetoquasistatic field owners.
 #[cfg(feature = "plane-wave")]

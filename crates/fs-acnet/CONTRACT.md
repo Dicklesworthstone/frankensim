@@ -167,6 +167,86 @@ execution contexts).
   refuses an isolated island of the no-load network that a ZIP load joins
   to a node outside it (`Unsupported`), since that island has no state at
   load factor 0.
+- `InductionMotor { lines, stator_ohm, magnetizing_ohm, rotor_ohm, slip }`
+  (FE B-W1-ACNET-04C, plan §6.3.1), stamped by `ElementKind::InductionMotor`:
+  a three-phase motor as its exact per-phase circuit at a stated slip,
+  `Z(s) = Z_stator + Z_m || (R_2 / s + j X_2)`. The negative-sequence field
+  meets the rotor at slip `2 - s`, so `Z_1 = Z(s)` and `Z_2 = Z(2 - s)`, and
+  with no neutral lead there is no zero sequence. Between the lines the
+  admittance is circulant and, unless `s = 1`, not symmetric, so
+  a solve with one reports `Symmetry::Nonsymmetric`, which is not an error.
+  - `lines` are in the motor's own rotation: a supply turning the other way
+    is all negative sequence to it.
+  - `operation(id, report)` gives both sequence impedances and the line
+    currents' components, the rotor loss of each sequence
+    (`3 |I_2|^2 R_2`), and `converted_w`, `(1 - s)` of the positive less the
+    negative sequence's air-gap power.
+  - It is linear, and the network's own solve, Thevenin and nonlinear paths
+    take it. A fault study does not: `prepare_fault`, `FactoredNetwork::fault`
+    and `x_over_r` refuse it, because a running motor feeds a fault and this
+    circuit would not show it.
+- `solve_stall_states(spec, motors, controls)` (FE B-W1-ACNET-04C, plan
+  §6.3.1): the self-consistent stall states of a network whose motors stall
+  below one voltage and run again only at a higher one. A `StallModel` names
+  the ZIP load that is the motor while it runs and gives `stall_below_v`,
+  `reaccelerate_at_v` and the `locked_rotor_ohm` that replaces the load, under
+  its own id, while it is stalled. A stalled set is self-consistent when every
+  stalled motor is below its reacceleration voltage and every running one is
+  at or above its stall voltage, in the nonlinear steady state of the network
+  with that set stalled.
+  - `StallPath::Bracket`: from every motor stalled, releasing those that reach
+    their reacceleration voltage, and from every motor running, stalling those
+    below their stall voltage. Where a stall raises no terminal voltage, every
+    self-consistent set lies between the two ends, and the sets between them
+    are enumerated over the motors on which they differ.
+  - The bracket is used only when the network has no capacitance and no
+    current-limited source, and no stall raised the terminal voltage of a
+    motor or ZIP load along either iteration, or for any motor stalled alone
+    or released alone. The last two are needed: two like motors on opposite
+    legs of a shared neutral stay balanced along both iterations, while one
+    stalled alone raises the other's voltage and holds itself up.
+  - `StallPath::JointEnumeration { because }` otherwise: every set of the
+    motors, up to `enumeration_cap` of them (at most
+    `MAX_STALL_ENUMERATION`, 10), with `because` naming the condition that
+    failed.
+  - `enumeration_closed` is false when the cap was reached or a candidate had
+    no computed steady state; each of those is in `unsolved` with its refusal.
+    `least_stalled` and `most_stalled` index the states whose stalled set lies
+    in, or holds, every other's, where there is one.
+  - `cascade` (the plan's `stall_cascade_indicated`) lists each motor at or
+    above its stall voltage with every motor running, and below it with the
+    others of a returned state stalled and itself still running. A motor whose
+    comparison needs a state that was not solved is in `cascade_not_computed`.
+
+- `island_report(spec, prefault)` (FE B-W1-ACNET-05, plan §6.3.1 "Islanded
+  solves"): what a network's switching leaves behind. An open conductor is
+  an open `Switch` or an absent element; the solve needs nothing more.
+  - `de_energized`: each node set that no source reaches, conductively or
+    through any declared element's coupling (a mutual term, a winding). With
+    the reference held at 0 V the network's equations separate into one
+    block per coupled set, so such a set's voltages and currents are exactly
+    zero. `COUPLING_INCLUDED` and `COUPLING_EXCLUDED` state what that zero
+    covers and does not. A set names its gauge nodes, and the open switches
+    between it and the rest. A set reached only by a mutual term is not
+    de-energized: its induced voltage is solved.
+  - `StoredEnergy` is of a de-energized set's capacitors: an impedance of
+    negative reactance (the net series reactance as one capacitor) and a
+    `Series` element's `shunt_half` susceptance. `prefault` is the caller's
+    solve of the same nodes before the switching; the energy is the largest
+    the set held at one instant of that steady cycle,
+    `(v^H C v + |v^T C v|) / 2` for RMS phasors `v`, since the instant of
+    opening is not stated. Without `prefault` it is
+    `NotComputed { missing_input: "prefault_state" }`, and a ZIP load of
+    negative vars, which states no capacitance, is
+    `NotComputed { missing_input: "element_capacitance" }`. It is never
+    reported as discharged.
+  - `ungrounded`: each energized gauge island (the plan's
+    `ungrounded_subnetwork{island, likely_cause}`), a finding beside the
+    gauge-fixed solve. Its cause is `OpenSwitch` (open switches between it
+    and other nodes) or else `NoBond` (the sources and coupled units that
+    feed it). A declared path to the reference, however high its impedance,
+    is an earth reference: the island is gone, and quantities against the
+    reference are computed.
 - Rank loss (FE B-W1-ACNET-13, plan §6.3.1 step 3): after
   canonicalization and gauge fixing, the nodal matrix (`solve`, `factor`,
   `solve_constraint_stamped`) or a fault's `Z_F + A^T Z_bus A` that is
@@ -879,6 +959,22 @@ factor; low terminals naming one node twice), and `MissingInput {
 input: "half_winding_impedance" }` without half-winding data. The unit's
 own description (pair values, operating taps against test taps,
 magnetizing) is checked where it is stamped.
+
+An induction motor refuses with `BadInductionMotor { element, reason }`:
+two lines that are one node, a value that is not finite, a negative stator
+part or core loss, a magnetizing reactance or rotor resistance that is not
+positive, or a slip outside `(0, 1]`. `operation` refuses with it too when the
+report has no computed currents of its three lines. A fault study of a network
+that holds one refuses with `Unsupported` naming the first by id.
+
+`solve_stall_states` refuses with `BadStallModel { element, reason }`: an id
+that names no ZIP load or is given twice, no motor at all, voltages not finite,
+positive and in order, a stall voltage below the load's `v_min_v`, or a
+locked-rotor impedance that is not finite, is zero or has negative resistance.
+More than `MAX_STALL_MOTORS` (32) is `TooLarge`, and a control out of range is
+`BadNonlinearControls`. A candidate state that does not solve is not an error;
+it is reported in `unsolved`, except that when no state solves the refusal is
+that of the network with every motor running.
 
 `prepare_fault` refuses with `BadFaultPreparation { element, reason }`
 for a declaration naming no element, a load or motor declaration naming
@@ -1722,6 +1818,51 @@ per case, on B.1's phase a feeding a 30 m two-conductor copper segment
 - a presented network with a ZIP load is `NonlinearElement`;
   cancellation; no refusal text holds an L-5 claim word.
 
+`tests/islands.rs` (FE B-W1-ACNET-05), one JSONL verdict per case:
+
+- The lost service neutral (App. B.2, and B.2a at 25 and 1 ohm, nominal and
+  at 1.05 pu), against the closed divider to `1e-12` and the appendix's
+  printed volts and amperes; a delta load with one phase open, whose free
+  terminal is the midpoint of the other two.
+- R07: an isolating unit's ungrounded secondary is an ungrounded subnetwork
+  with no bond, or with the opened bond switch as its cause; Thevenin at its
+  terminal is `IslandCommonMode`. Equal 1 Mohm paths from each line give it
+  an earth reference: the lines stand at plus and minus half the line
+  voltage, and Thevenin there is computed.
+- A dead bus behind an open breaker holds `V^2 / (w X_c)` in its capacitor;
+  without the earlier solve that is a missing input, and an inductor in its
+  place stores nothing. A balanced delta bank holds `1.5 C V_LL^2`, half the
+  sum of its capacitors' own largest values. A branch's shunt admittance
+  counts at both ends.
+- A conductor coupled by a mutual term to an energized one is not dead; with
+  the term removed it is. A unit behind an open primary switch is one dead
+  set that names its floating side.
+- The neutral-current falsifier (App. B.6): zero for three equal loads, and
+  one phase's current for one and for two loaded phases.
+
+`tests/motor.rs` (FE B-W1-ACNET-04C), one JSONL verdict per case:
+
+- A 460 V motor behind a line against its circuit written again in the test:
+  locked rotor, running at 2.2 % slip (18.89 A at -33.68 degrees, computed
+  apart from this code), a supply with 3 % negative sequence and a common
+  part, one line open, and a supply turning backwards.
+- At 3 % negative-sequence voltage it draws 24 % negative-sequence current.
+  Planted: the balanced equivalent, `Z_1` in every phase, shows 3 %.
+- The power absorbed is the stator, core and rotor losses and the converted
+  power, to `1e-9`, with and without core loss.
+- Each malformed motor, and each fault study of a sound one, is refused.
+
+`tests/stall.rs` (FE B-W1-ACNET-04C), one JSONL verdict per case:
+
+- One motor's two states against the closed divider, and six in-band motors
+  on a feeder against all 64 sets, solved one by one in the test.
+- Planted for the bracket: two motors on a shared neutral and a switched
+  capacitor, where the iterations alone would miss states, are enumerated,
+  with the reason.
+- A motor dragged below its stall voltage by its neighbours' stall is a
+  cascade; a state with no equilibrium is named and leaves the enumeration
+  open; each malformed model is refused, and cancellation is honoured.
+
 ## No-claim boundaries
 
 A small residual shows only that the linear algebra closed. Nothing here is
@@ -1733,9 +1874,8 @@ applies the caller's declared representations and the stated `E''`
 formula; it is not evidence that a constant-impedance or subtransient
 representation is right for any real load or machine, and it prepares
 motors for the first cycle only. Decrement data for later regimes,
-frozen or solved controls under the fault, the nonlinear fault solve,
-islanded and open-conductor studies are later landings
-(B-W1-ACNET-13 and after) and are refused, never approximated. A coupled unit is the
+frozen or solved controls under the fault and the nonlinear fault solve are
+later landings (B-W1-ACNET-13 and after) and are refused, never approximated. A coupled unit is the
 declared pairwise `%Z` stamped at one frequency: no saturation, inrush,
 core loss beyond the stated linear shunt, zero-sequence magnetizing path
 or temperature correction of resistance (it is used at its stated
@@ -1750,8 +1890,19 @@ ground-referenced quantity is reported for it. A gauge island is a set
 of nodes with no path to the reference or an ideal source, linked by
 windings or by nothing, not an islanded study (a network section on its
 own sources). An isolated island with no source inside it is reported at
-zero: charge stored in it before (a capacitor's prefault state) and an
-earth reference through a declared measurement path are B-W1-ACNET-05's.
+zero, which discharges nothing: `island_report` gives what its capacitors
+held before the switching, from the caller's solve of that state. When that
+energy leaves is a transient question, not answered here. A de-energized
+set's zero is of the declared network: a voltage induced through a coupling
+nobody declared is not claimed to be zero. A likely cause is read from the
+declared switches and feeders, not a diagnosis of an installation.
+An induction motor is one cage with constant parameters: no deep-bar or
+double-cage effect, saturation, skew, friction or windage. Its slip is the
+caller's, and nothing here solves it for a shaft load, so a current at a
+stated slip is not evidence of how a real motor settles under unbalance. Stall
+states are a static envelope over self-consistent states: not which of them
+occurs, how long one lasts, or whether it is dynamically stable, and the
+voltages and locked-rotor impedance they rest on are the caller's.
 `RankLoss` is a numerical refusal, not a physical diagnosis: its
 condition estimate is a lower bound (never a certified one), its
 terminals are where the computed near-null vector is large, and

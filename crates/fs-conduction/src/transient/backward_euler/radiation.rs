@@ -156,6 +156,7 @@ impl BackwardEuler<'_> {
             problem,
             patches,
             radiation_config,
+            Some(&predictor),
             |combined_problem| {
                 let inner_initial_norm_j = self.evaluate_endpoint(
                     cx, combined_problem, interfaces, old, &predictor, dt_s, &dofs,

@@ -2105,7 +2105,7 @@ fn n2_material_card_pack_matches_seed_v1_records_bit_for_bit_and_builds_cavity()
         }
     }
 
-    // 3. Seed `nitrogen-transport-lemmon2004` (properties.tsv): knots & Unstated uncertainty.
+    // 3. Seed `nitrogen-transport-lemmon2004` (properties.tsv): knots and the paper's 2 %.
     let tr_tsv = std::fs::read_to_string(
         root.join("data/matdb/seed-v1/nitrogen-transport-lemmon2004/properties.tsv"),
     )
@@ -2126,7 +2126,21 @@ fn n2_material_card_pack_matches_seed_v1_records_bit_for_bit_and_builds_cavity()
             .claims_ordered()
             .find(|(_, c)| c.key.name() == prop)
             .expect("transport claim from nitrogen-transport-lemmon2004");
-        assert_eq!(c.uncertainty, UncertaintyModel::Unstated);
+        let row = format!("uncertainty\t{}\t", cols[1]);
+        let row: Vec<&str> = tr_tsv
+            .lines()
+            .find(|l| l.starts_with(&row))
+            .expect("each transport claim has an uncertainty row")
+            .split('\t')
+            .collect();
+        assert_eq!((row[2], row[5]), ("relative", "not-given"));
+        assert_eq!(
+            c.uncertainty,
+            UncertaintyModel::Range {
+                half_width: row[3].parse().unwrap(),
+                relative: true,
+            }
+        );
         assert_eq!(c.validity.bound("temperature"), Some((200.0, 1000.0)));
         assert_eq!(c.validity.bound("pressure"), Some((75_000.0, 101_325.0)));
         let PropertyValue::Curve { knots, .. } = &c.value else {

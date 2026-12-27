@@ -2,7 +2,7 @@
 //!
 //! The recurrence residual only proposes convergence; acceptance requires the
 //! recomputed true residual `||b - A x|| / ||b||` to meet the tolerance, or
-//! its rounding floor once the budget is spent (below). A recurrence/true
+//! its rounding floor once progress has ended (below). A recurrence/true
 //! mismatch restarts the method from the true residual, and the shared
 //! iteration budget bounds the total work. All reductions are sequential in
 //! index order, so the iterate is deterministic.
@@ -10,11 +10,14 @@
 //! A tolerance can lie below what the arithmetic resolves. Evaluating
 //! `b - A x` in floating point is uncertain by about `eps * (|b| + |A| |x|)`
 //! in each row; the 2-norm of that bound, relative to `||b||`, is the rounding
-//! floor. When the budget ends with a true residual that misses the tolerance
-//! but lies within that floor, the solve is accepted instead of refused, and
-//! the outcome reports the attained relative residual, which exceeds the
-//! tolerance. The iteration itself is unchanged, so a solve that meets its
-//! tolerance returns the same iterate, iteration count and residual as before.
+//! floor. A true residual that misses the tolerance but lies within that floor
+//! is accepted instead of refused once the solve has stalled there or its
+//! budget has ended, and the outcome reports the attained relative residual,
+//! which exceeds the tolerance.
+//!
+//! Stalled means that [`FLOOR_STALL_ITERATIONS`] iterations have not halved the
+//! true residual. Touching the floor is not enough: solves that touch it often
+//! meet their tolerance some iterations later.
 
 use fs_exec::CancelGate;
 use fs_sparse::Csr;
@@ -22,9 +25,15 @@ use fs_sparse::precond::{Ilu0, Precond, ilu0};
 
 use super::{ChtError, poll};
 
+/// Iterations without halving the true residual after which a solve inside its
+/// rounding floor stops. The solves measured to meet their tolerance from
+/// inside the floor did so within 164 iterations, with one exception whose
+/// iterate then moved by 9e-16 of its size (`CONTRACT.md`).
+const FLOOR_STALL_ITERATIONS: usize = 200;
+
 /// Outcome of one accepted solve. `relative_residual` is the recomputed true
 /// value; it exceeds the tolerance only for a solve accepted at its rounding
-/// floor when the iteration budget ended.
+/// floor.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct KrylovOutcome {
     pub iterations: usize,
@@ -179,7 +188,16 @@ pub(crate) fn bicgstab_ilu0_with_factor_into(
     residual(a, b, x, r);
     let mut rel = norm(r) / b_norm;
     let mut iterations = 0usize;
+    // The last recomputed residual that halved the one before it, and when.
+    let (mut halved, mut halved_at) = (f64::INFINITY, 0usize);
     'restart: while rel > tolerance && iterations < max_iterations {
+        if rel <= 0.5 * halved {
+            (halved, halved_at) = (rel, iterations);
+        } else if iterations - halved_at >= FLOOR_STALL_ITERATIONS
+            && within_floor(a, b, x, rel, b_norm)
+        {
+            break;
+        }
         r_tilde.copy_from_slice(r);
         let (mut rho, mut alpha, mut omega) = (1.0f64, 1.0f64, 1.0f64);
         p.fill(0.0);
@@ -365,6 +383,35 @@ mod tests {
             .zip(&ordinary)
             .fold(0.0f64, |m, (t, o)| m.max((t - o).abs()));
         assert!(error <= 1e-8 * scale, "{error:e} of {scale:e}");
+    }
+
+    #[test]
+    fn a_solve_stalled_at_the_rounding_floor_does_not_spend_its_budget() {
+        let (a, b) = drift_grid(24);
+        let gate = CancelGate::new_clock_free();
+        let mut ordinary = vec![0.0; b.len()];
+        let met = bicgstab_ilu0("test", &a, &b, &mut ordinary, 1e-10, 50_000, &gate).unwrap();
+        let mut x = vec![0.0; b.len()];
+        let stalled = bicgstab_ilu0("test", &a, &b, &mut x, 1e-30, 50_000, &gate).unwrap();
+        assert!(
+            stalled.iterations < met.iterations + 2 * FLOOR_STALL_ITERATIONS,
+            "{stalled:?} after {met:?}"
+        );
+        assert!(
+            stalled.relative_residual > 1e-30
+                && stalled.relative_residual <= residual_floor(&a, &b, &x, norm(&b)),
+            "{stalled:?}"
+        );
+        // Above the floor the budget still decides, and the solve is refused.
+        let mut x = vec![0.0; b.len()];
+        let refused = bicgstab_ilu0("test", &a, &b, &mut x, 1e-30, 3, &gate);
+        assert!(
+            matches!(
+                refused,
+                Err(ChtError::SolverNotConverged { iterations: 3, .. })
+            ),
+            "{refused:?}"
+        );
     }
 
     #[test]

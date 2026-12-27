@@ -110,6 +110,7 @@ impl EnthalpyBackwardEuler<'_, '_> {
             problem,
             patches,
             radiation_config,
+            None,
             |combined_problem| {
                 let context = StepContext {
                     storage: self,

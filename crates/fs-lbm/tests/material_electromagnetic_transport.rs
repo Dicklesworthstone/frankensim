@@ -84,6 +84,22 @@ fn same_cell_material_drives_actual_current_contact_heat_and_local_transport() {
     assert_eq!(r.step.motion.electric.joule_w,source.motion.electric.joule_w);
     assert_eq!(coupled.lattice.grid.f,reference.lattice.grid.f);
     assert_eq!(coupled.lattice.gpop,reference.lattice.gpop);
+    // `slab3()` initializes `gpop` at exact quiescent equilibrium (g == g_eq, u == 0),
+    // and the first source half-kick is also equilibrium at u == 0, so on step 1
+    // `(g_eq - g) / tau == 0.0` identically for every local thermal relaxation `tau`.
+    // Local thermal diffusivity enters `gpop` once step 1 streaming creates
+    // non-equilibrium gradients, so advance a second step to verify both bit-exact
+    // equivalence with `reference` and divergence from constant-`tau` `source_owner`.
+    let _source2=source_owner.step_magnetothermal(input,&field,&force,&gate,
+        |_,t,_| Ok(Some(1.0+0.01*(t-300.0)))).unwrap();
+    let r2=coupled.step_magnetothermal_with_material_transport(input,&field,&force,&gate,|_,t,_| law(t)).unwrap();
+    let power2:Vec<_>=r2.step.motion.electric.joule_w.iter().map(|w| w/DX.powi(3)).collect();
+    let forces2:Vec<_>=r2.step.motion.lorentz_force_density_n_m3.iter()
+        .zip(force).map(|(a,b)| [a[0]+b[0],a[1]+b[1],a[2]+b[2]]).collect();
+    let separate2=reference.step_with_material_transport(&power2,&forces2,input.limits.thermal,&gate,|_,t,_| Ok(fluid(t))).unwrap();
+    assert_eq!(r2.step.heat,separate2.heat);
+    assert_eq!(coupled.lattice.grid.f,reference.lattice.grid.f);
+    assert_eq!(coupled.lattice.gpop,reference.lattice.gpop);
     assert_ne!(coupled.lattice.gpop,source_owner.lattice.gpop);
     assert!(r.applied.windows(2).any(|p| p[0].thermal_relaxation!=p[1].thermal_relaxation));
     near(r.step.joule_energy_j,r.step.heat.source_j);

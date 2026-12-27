@@ -123,6 +123,7 @@ impl TemperatureContacts<'_, '_> {
             problem,
             patches,
             radiation,
+            None,
             |combined_problem| {
                 let contact =
                     self.solve_steady_newton(cx, combined_problem, &next_initial, solver)?;
@@ -201,7 +202,7 @@ impl TemperatureContacts<'_, '_> {
         let dofs = DofMap::new(problem.boundary, problem.mesh.vertex_count())?;
         let mut next_initial = initial.to_vec();
         let mut thermal_responses = 0usize;
-        let accepted = solve_ambient_radiation_with(cx, problem, patches, radiation,
+        let accepted = solve_ambient_radiation_with(cx, problem, patches, radiation, None,
             |combined_problem| {
                 let contact = self.solve_steady(cx, combined_problem, &next_initial, solver.clone(), coupling)?;
                 thermal_responses = count(thermal_responses, contact.iterations)?;

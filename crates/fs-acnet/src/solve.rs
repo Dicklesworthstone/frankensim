@@ -144,6 +144,8 @@ pub struct AssembledNetwork {
     /// Whether any element is a coupled unit (its resistances hold at their
     /// stated reference temperatures; [`COUPLED_UNIT_PREDICATE`]).
     coupled_units: bool,
+    /// The first induction motor by id: a fault study refuses the network.
+    pub(crate) induction_motor: Option<String>,
     elements: Vec<PreparedElement>,
     y_uu: Vec<C64>,
     rhs: Vec<C64>,
@@ -263,6 +265,35 @@ impl AssembledNetwork {
                 link,
             })
             .collect()
+    }
+
+    /// The node sets the stamped elements couple, by conduction or through
+    /// their mutual terms, with the reference's group left out: each its
+    /// sorted node indices, sorted by first node. The reference is held at
+    /// 0 V, so the network's equations separate into one block per set.
+    pub(crate) fn coupled_sets(&self) -> Vec<Vec<usize>> {
+        let ref_group = self.node_group[self.reference];
+        let mut parent: Vec<usize> = (0..self.known.len()).collect();
+        for e in &self.elements {
+            let Prepared::Stamped(s) = &e.prepared else {
+                continue;
+            };
+            let t = s.groups.len();
+            for (k, &y) in s.y.iter().enumerate() {
+                let (p, q) = (s.groups[k / t], s.groups[k % t]);
+                if p != ref_group && q != ref_group && !is_zero(y) {
+                    union(&mut parent, p, q);
+                }
+            }
+        }
+        // A set's root is its smallest group, whose first node is its first.
+        let mut sets: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for (n, &g) in self.node_group.iter().enumerate() {
+            if g != ref_group {
+                sets.entry(find(&mut parent, g)).or_default().push(n);
+            }
+        }
+        sets.into_values().collect()
     }
 
     /// The `NumericalRankLoss` of a matrix over this network's nodes from
@@ -583,6 +614,16 @@ fn resolve(
                 y,
             }
         }
+        ElementKind::InductionMotor(motor) => Resolved::Series {
+            y: motor.terminal_admittance(id)?,
+            nodes: motor
+                .lines
+                .iter()
+                .map(|line| node(line))
+                .collect::<Result<Vec<_>, _>>()?,
+            grounded: vec![false; 3],
+            galvanic: vec![0; 3],
+        },
         ElementKind::ZipLoad {
             a,
             b,
@@ -768,6 +809,12 @@ fn check_names(spec: &NetworkSpec) -> Result<(Vec<String>, BTreeMap<&str, usize>
 /// [`AcNetError::NonlinearElement`] for a ZIP load.
 pub fn assemble(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
     assemble_network(spec, false)
+}
+
+/// `spec` assembled for its structure alone: a network with a nonlinear
+/// element as its iteration matrix, any other as [`assemble`] does.
+pub(crate) fn structure(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
+    assemble_network(spec, spec.elements.iter().any(|e| e.kind.is_nonlinear()))
 }
 
 /// [`assemble`]; with `nonlinear`, a ZIP load is admitted and stamped as
@@ -973,6 +1020,12 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
             .elements
             .iter()
             .any(|e| matches!(e.kind, ElementKind::CoupledUnit(_))),
+        induction_motor: spec
+            .elements
+            .iter()
+            .filter(|e| matches!(e.kind, ElementKind::InductionMotor(_)))
+            .map(|e| e.id.clone())
+            .min(),
         elements,
         y_uu,
         rhs,

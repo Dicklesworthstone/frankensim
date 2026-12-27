@@ -19,6 +19,9 @@ pub mod hotspot;
 /// Finite material domains admitted by an independent continuum comparison.
 pub mod material_range;
 
+/// A guaranteed range for the hottest point of a part heated through its surface.
+pub mod peak;
+
 /// Independent physical-dual, matrix-analysis and flux-reconstruction limits.
 /// No stability-proposal solves are needed for this continuum majorant.
 #[derive(Debug, Clone, Copy)]

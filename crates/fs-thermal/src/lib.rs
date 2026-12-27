@@ -13,6 +13,13 @@
 /// Resolved dry/wet counterflow heat and mass transfer with caller-owned properties.
 pub mod wet_coil;
 
+/// Multi-layer 1-D building-envelope heat conduction driven directly by
+/// compiled `fs-matdb::NormalizedPack` material cards.
+pub mod building_envelope;
+/// Sourced PCB / conductor / adhesive / solder electrothermal assembly solver (A08).
+pub mod pcb_electrothermal;
+/// Sourced SAC305 / Sn63Pb37 solder phase-change caloric law and bounded creep integrator (A02).
+pub mod solder_phase_creep;
 /// The explicit enthalpy timeline behind the composition-kernel contract.
 pub mod component;
 /// Canonical scalar diffusion operator for heat, moisture, species and charge,

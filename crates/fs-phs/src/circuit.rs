@@ -72,6 +72,8 @@ pub mod induction;
 pub mod motor;
 /// Power-invariant synchronous PM/saliency torque with native nonlinear storage.
 pub mod synchronous;
+/// Six-state wound-field synchronous machine with rotor excitation port.
+pub mod wound_field;
 mod scalar;
 use conductance::ConductanceBlock;
 

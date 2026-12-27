@@ -768,6 +768,13 @@ impl Component for PorousBody1d {
             self.solver.step_config().theta,
         ];
         words.extend(scalars.iter().map(|v| v.to_bits()));
+        if let Some(crust) = mat.capillary.dried_crust {
+            words.push(crust.thickness_m.to_bits());
+            words.push(crust.vapor_share_of_air.to_bits());
+        }
+        if mat.gas_in_bubbles {
+            words.push(1);
+        }
         words.push(u64::from(mat.kinetics.fermentation.yeast_enabled));
         words.push(u64::from(mat.ale.shrinkage_enabled));
         words.push(u64::from(mat.ale.dough_expansion_enabled));

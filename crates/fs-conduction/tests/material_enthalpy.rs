@@ -58,7 +58,8 @@ fn card(k_scale: f64, temperature_support: bool) -> MaterialCard {
         let mut validity =
             ValidityDomain::unconstrained().with_quantity("moisture", moisture(), 0.10, 0.20);
         if temperature_support {
-            validity = validity.with("temperature", 300.0, 400.0);
+            let kelvin = QuantitySpec::dimensional(Temperature::DIMS);
+            validity = validity.with_quantity("temperature", kelvin, 300.0, 400.0);
         }
         claims
             .insert_claim(PropertyClaim {

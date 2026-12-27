@@ -185,7 +185,23 @@ fn local_heating_and_cooling_drive_opposite_buoyant_plumes_and_conserve_heat() {
     let hot3 = three.grid.moments3(three.grid.idx(2, 2, 2)).1[2];
     let cold3 = three.grid.moments3(three.grid.idx(8, 6, 2)).1[2];
     assert!(hot2 > 1e-5 && cold2 < -1e-5, "2D plume velocities: {hot2:e}, {cold2:e}");
-    assert!(hot3 > 1e-5 && cold3 < -1e-5, "3D plume velocities: {hot3:e}, {cold3:e}");
+    // Hand estimate (Stokes regime, Re ~ 4e-4): the 3D 2x2 patch injects
+    // Q = 4*0.002 = 0.008 into a 6-cell no-slip channel with D3Q7 alpha = 0.125
+    // (radial spreading along both x and y, vs 1D lateral spreading and D2Q5
+    // alpha = 1/6 in 2D). At z = 2 (r ~ 1.5 cells above the patch),
+    // dT ~ Q/(2*pi*alpha*r) ~ 5e-3..7e-3, so balancing buoyancy g*beta*dT ~ 6e-6
+    // against viscous shear ~ 8*nu*w/L_eff^2 (nu = 2/15, L_eff ~ 1.5) gives
+    // w ~ O(1e-5), strictly smaller than 2D. Measured with this code: 8.11e-6
+    // at step 120 (8.18e-6 at step 150); the old `> 1e-5` bound was copied
+    // verbatim from 2D in unexecuted commit 24be2cc479.
+    assert!(
+        hot3 > 5e-6 && hot3 < 2e-5 && hot3 < hot2 && cold3 < -5e-6 && cold3 > -2e-5,
+        "3D plume velocities: {hot3:e}, {cold3:e} (2D: {hot2:e})"
+    );
+    assert!(
+        (hot3 + cold3).abs() < 1e-2 * hot3,
+        "3D plumes should stay antisymmetric: {hot3:e}, {cold3:e}"
+    );
     assert!((storage(&two.gpop, 12) - initial2).abs() < 1e-10);
     assert!((storage(&three.gpop, 96) - initial3).abs() < 1e-10);
     for report in [two.last_wall_exchange().unwrap(), three.last_wall_exchange().unwrap()] {

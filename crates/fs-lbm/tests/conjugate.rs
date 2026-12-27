@@ -4353,9 +4353,37 @@ fn temperature_dependent_resistivity_follows_the_cosine_solution() {
             field.delivered_w,
             field.total_joule_w
         );
-        // The heat the solve released is the Joule heat it was given.
+        // The thermal solve must release the lagged Joule heat it was given
+        // (`balance.source_w`), while `field` is re-evaluated at the accepted
+        // `energy.temperature` (commit 6ab1ffeaaf, documented on
+        // `solve_electrothermal` and checked in `electrothermal_tests.rs`).
+        // Because the two copper end cells (k = 1e9 W/(m K), face conductance
+        // G = 2*k*A/dx) store T ~ 300 K in f64 (ulp(300) = 2^-44 K = 5.68e-14 K),
+        // the exact outflow closure floor from f64 rounding of T[0] and T[n+1]
+        // is `2 * G * ulp(300 K)` (~2.3e-7 W at n=10 up to ~9.1e-7 W at n=40).
+        // Check closure against that exact f64 floor, and check the re-evaluated
+        // `field.total_joule_w` against the fixed-point gate
+        // |old - new| <= 1e-12 + 1e-9 * max(|old|, |new|).
         let balance = energy.report.balance;
-        assert!((balance.source_w - field.total_joule_w).abs() < 1e-12);
+        let dx = 1e-3 * 10.0 / n as f64;
+        let electrode_g_w_k = 2.0 * 1e9 * area / dx;
+        let ulp_300_k = 300.0_f64.next_up() - 300.0_f64;
+        let outflow_floor_w = 2.0 * electrode_g_w_k * ulp_300_k;
+        assert_eq!(balance.fixed_cell_injection_w, 0.0);
+        assert_eq!(balance.sink_outflow_w, 0.0);
+        assert!(
+            (balance.boundary_outflow_w - balance.source_w).abs() <= outflow_floor_w
+                && balance.residual_w.abs() <= outflow_floor_w,
+            "thermal solve did not close its lagged Joule source within f64 copper-end floor ({outflow_floor_w:e} W): {balance:?}"
+        );
+        let mismatch = (balance.source_w - field.total_joule_w).abs();
+        let contract_limit = n as f64 * 1e-12 + 1e-9 * field.total_joule_w;
+        assert!(
+            mismatch <= contract_limit && mismatch <= n as f64 * report.joule_source_change_w + 1e-14,
+            "source_w={} total_joule_w={} mismatch={mismatch:e} limit={contract_limit:e} report={report:?}",
+            balance.source_w,
+            field.total_joule_w
+        );
         errors.push((peak - exact).abs());
     }
     let orders: Vec<f64> = errors.windows(2).map(|e| (e[0] / e[1]).log2()).collect();

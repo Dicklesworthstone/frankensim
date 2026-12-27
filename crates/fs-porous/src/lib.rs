@@ -195,9 +195,9 @@ pub use kinetics::{
     integrate_kinetics_subcycled, pasteurization_step_s, rosso_cardinal_factor,
 };
 pub use solver1d::{
-    AleDeformationSpec, BoundaryCondition1d, CapillaryClosureSpec, EnthalpyGaugeContract,
-    FaceFluxMode, Geometry1d, LuikovCouplingSpec, PorousCellState, PorousMaterialSpec,
-    PorousSolver1d, PorousState1d, StepConfig1d, StepReceipt1d,
+    AleDeformationSpec, BoundaryCondition1d, CapillaryClosureSpec, DriedCrustSpec,
+    EnthalpyGaugeContract, FaceFluxMode, Geometry1d, LuikovCouplingSpec, PorousCellState,
+    PorousMaterialSpec, PorousSolver1d, PorousState1d, StepConfig1d, StepReceipt1d,
 };
 #[cfg(feature = "porous-3d")]
 pub use solver3d::{

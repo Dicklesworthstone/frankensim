@@ -470,18 +470,13 @@ impl OwnedLayerLaw {
     }
 }
 
-/// Evaluate exact 1D multilayer microwave scattering and per-layer absorption
-/// using [`PlanarDielectricLayers`] (`DebyeWithOhmic`) or [`AttenuationModel::LambertBeer`].
-///
-/// # Errors
-/// [`DielectricHeatingError`] on invalid inputs or plane-wave solver refusal.
-#[allow(clippy::too_many_lines)]
-pub fn evaluate_1d_dielectric_stack(
+/// Refuse a stack the layered solver cannot take; else each layer's attenuation constant [1/m] and
+/// the thickness-weighted penetration depth `D_p,eff` [m].
+fn admit_stack(
     frequency_hz: f64,
     thicknesses_m: &[f64],
     properties: &[DielectricLayerProperties],
-    model: AttenuationModel,
-) -> Result<DielectricStackSolution, DielectricHeatingError> {
+) -> Result<(Vec<f64>, f64), DielectricHeatingError> {
     if thicknesses_m.is_empty() || thicknesses_m.len() != properties.len() {
         return Err(DielectricHeatingError::InvalidConfig(
             "layer thicknesses and dielectric properties must be non-empty and equal length",
@@ -526,6 +521,311 @@ pub fn evaluate_1d_dielectric_stack(
     } else {
         f64::INFINITY
     };
+    Ok((layer_alpha, effective_penetration_depth_m))
+}
+
+/// Build the exact layered solver for an admitted stack with air on both sides and pass it to
+/// `visit`: every angle and polarization of one stack shares its materials.
+#[allow(clippy::too_many_lines)]
+fn with_coherent_stack<T>(
+    frequency_hz: f64,
+    thicknesses_m: &[f64],
+    properties: &[DielectricLayerProperties],
+    visit: impl FnOnce(&PlanarDielectricLayers<'_>) -> Result<T, DielectricHeatingError>,
+) -> Result<T, DielectricHeatingError> {
+    let n = thicknesses_m.len();
+    let omega = 2.0 * PI * frequency_hz;
+    let air = build_plane_wave_material(&[
+        (
+            ELECTRIC_PERMITTIVITY_PROPERTY,
+            ELECTRIC_PERMITTIVITY_DIMS,
+            EPS_0_F_PER_M,
+        ),
+        (
+            MAGNETIC_PERMEABILITY_PROPERTY,
+            MAGNETIC_PERMEABILITY_DIMS,
+            MU_0_H_PER_M,
+        ),
+    ])?;
+
+    let basis = ElectricalPropertyBasis::Conductivity;
+    let mut owned_laws = Vec::with_capacity(n);
+    for prop in properties {
+        let has_dip = prop.eps_double_prime_dipolar > 0.0;
+        let has_ohm = prop.sigma_ionic_s_m > 0.0;
+        let law = match (has_dip, has_ohm) {
+            (false, false) => {
+                let mat = build_plane_wave_material(&[
+                    (
+                        ELECTRIC_PERMITTIVITY_PROPERTY,
+                        ELECTRIC_PERMITTIVITY_DIMS,
+                        prop.eps_prime * EPS_0_F_PER_M,
+                    ),
+                    (
+                        MAGNETIC_PERMEABILITY_PROPERTY,
+                        MAGNETIC_PERMEABILITY_DIMS,
+                        MU_0_H_PER_M,
+                    ),
+                ])?;
+                OwnedLayerLaw::Lossless(mat)
+            }
+            (false, true) => {
+                let mat = build_plane_wave_material(&[
+                    (
+                        ELECTRIC_PERMITTIVITY_PROPERTY,
+                        ELECTRIC_PERMITTIVITY_DIMS,
+                        prop.eps_prime * EPS_0_F_PER_M,
+                    ),
+                    (
+                        MAGNETIC_PERMEABILITY_PROPERTY,
+                        MAGNETIC_PERMEABILITY_DIMS,
+                        MU_0_H_PER_M,
+                    ),
+                    (
+                        basis.property_name(),
+                        basis.dimensions(),
+                        prop.sigma_ionic_s_m,
+                    ),
+                ])?;
+                let cond = ResolvedConductorState::try_from_material_with_basis(mat, basis)
+                    .map_err(|e| {
+                        DielectricHeatingError::PlaneWave(format!("ohmic layer: {e:?}"))
+                    })?;
+                OwnedLayerLaw::Ohmic(cond)
+            }
+            (true, has_ohmic) => {
+                // Exact single-pole Debye mapping reproducing
+                // eps_prime - i * eps_dipolar at omega with strictly positive eps_inf:
+                // choose omega*tau = max(1.0, 2 * eps_dipolar / eps_prime) so
+                // eps_inf = eps_prime - eps_dipolar / (omega*tau) >= 0.5 * eps_prime > 0.
+                let wt = (2.0 * prop.eps_double_prime_dipolar / prop.eps_prime).max(1.0);
+                let tau = wt / omega;
+                let delta_eps =
+                    prop.eps_double_prime_dipolar * EPS_0_F_PER_M * (1.0 + wt * wt) / wt;
+                let eps_inf = (prop.eps_prime * EPS_0_F_PER_M) - delta_eps / (1.0 + wt * wt);
+
+                let mut props_vec = vec![
+                    (
+                        ELECTRIC_PERMITTIVITY_PROPERTY,
+                        ELECTRIC_PERMITTIVITY_DIMS,
+                        eps_inf,
+                    ),
+                    (
+                        MAGNETIC_PERMEABILITY_PROPERTY,
+                        MAGNETIC_PERMEABILITY_DIMS,
+                        MU_0_H_PER_M,
+                    ),
+                    ("debye_delta_eps", ELECTRIC_PERMITTIVITY_DIMS, delta_eps),
+                    ("debye_tau", Time::DIMS, tau),
+                ];
+                if has_ohmic {
+                    props_vec.push((
+                        basis.property_name(),
+                        basis.dimensions(),
+                        prop.sigma_ionic_s_m,
+                    ));
+                }
+                let shared = build_plane_wave_material(&props_vec)?;
+                let dielectric = ResolvedDebyeCapacitor::try_from_material(
+                    shared.clone(),
+                    ELECTRIC_PERMITTIVITY_PROPERTY,
+                    &[DebyePoleProperties {
+                        permittivity_increment: "debye_delta_eps".into(),
+                        relaxation_time: "debye_tau".into(),
+                    }],
+                    0.01,
+                    0.001,
+                )
+                .map_err(|e| DielectricHeatingError::PlaneWave(format!("debye layer: {e:?}")))?;
+                if has_ohmic {
+                    let conductor =
+                        ResolvedConductorState::try_from_material_with_basis(shared, basis)
+                            .map_err(|e| {
+                                DielectricHeatingError::PlaneWave(format!(
+                                    "debye-ohmic conductor: {e:?}"
+                                ))
+                            })?;
+                    OwnedLayerLaw::DebyeWithOhmic {
+                        dielectric,
+                        conductor,
+                    }
+                } else {
+                    OwnedLayerLaw::Debye(dielectric)
+                }
+            }
+        };
+        owned_laws.push(law);
+    }
+
+    let layers: Vec<DielectricLayer<'_>> = owned_laws
+        .iter()
+        .zip(thicknesses_m)
+        .map(|(law, &thickness_m)| DielectricLayer {
+            response: law.as_response(),
+            thickness_m,
+        })
+        .collect();
+
+    let stack =
+        PlanarDielectricLayers::try_new(&air, DielectricResponse::Lossless(&air), omega, &layers)
+            .map_err(|e| DielectricHeatingError::PlaneWave(format!("stack build: {e:?}")))?;
+    visit(&stack)
+}
+
+/// Fractions of the normal power incoming on a stack's front face.
+struct LitStack {
+    reflected: f64,
+    transmitted: f64,
+    absorbed: f64,
+    layers: Vec<f64>,
+}
+
+/// Light the front face of `stack` with one plane wave.
+fn illuminate(
+    stack: &PlanarDielectricLayers<'_>,
+    incidence_cosine: f64,
+    polarization: Polarization,
+) -> Result<LitStack, DielectricHeatingError> {
+    let n = stack.layer_count();
+
+    let illumination = stack
+        .prepare_illumination(incidence_cosine, polarization)
+        .map_err(|e| DielectricHeatingError::PlaneWave(format!("illumination: {e:?}")))?;
+
+    // Unit incident normal Poynting flux (1.0 W/m^2):
+    // S_inc = 0.5 * Y_0 * |E_inc|^2 => E_inc = sqrt(2 / Y_0).
+    let y0 = illumination.port_admittance_s()[0];
+    let e_inc = det::sqrt(2.0 / y0);
+    let mut layer_heat = vec![0.0_f64; n];
+    let result = illumination
+        .evaluate([C64::from_re(e_inc), C64::ZERO], &mut layer_heat)
+        .map_err(|e| DielectricHeatingError::PlaneWave(format!("evaluate: {e:?}")))?;
+
+    let p_inc = result.power.incoming_w_m2[0];
+    if !(p_inc.is_finite() && p_inc > 0.0) {
+        return Err(DielectricHeatingError::PlaneWave(
+            "unit illumination produced non-positive incident flux".into(),
+        ));
+    }
+    let reflected = result.power.outgoing_w_m2[0] / p_inc;
+    let transmitted = result.power.outgoing_w_m2[1] / p_inc;
+    let absorbed = result.power.absorbed_w_m2 / p_inc;
+    let layer_abs: Vec<f64> = layer_heat.into_iter().map(|q| q / p_inc).collect();
+
+    Ok(LitStack {
+        reflected,
+        transmitted,
+        absorbed,
+        layers: layer_abs,
+    })
+}
+
+/// Nodes and weights of the eight-point Gauss-Legendre rule on `(0, 1)`.
+const GAUSS_8: [(f64, f64); 8] = [
+    (0.019855071751231856, 0.05061426814518809),
+    (0.10166676129318658, 0.11119051722668723),
+    (0.2372337950418355, 0.1568533229389437),
+    (0.4082826787521751, 0.181341891689181),
+    (0.591717321247825, 0.181341891689181),
+    (0.7627662049581645, 0.1568533229389437),
+    (0.8983332387068135, 0.11119051722668723),
+    (0.9801449282487682, 0.05061426814518809),
+];
+
+/// What a stack with air on both sides takes from a diffuse field on its front face: waves from
+/// every direction of the half space before it, of every polarization, all equally strong, as in
+/// a cavity whose modes a turntable or a stirrer keeps mixing. Fractions of the power incoming on
+/// the face.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiffuseStackSolution {
+    /// Absorbed in the layers (`in [0, 1]`).
+    pub absorbed_power_fraction: f64,
+    /// Left through the back face (`in [0, 1]`).
+    pub transmitted_power_fraction: f64,
+    /// Each layer's part of the absorbed power, front first.
+    pub layer_absorbed_fractions: Vec<f64>,
+}
+
+/// Mean over a diffuse field of the coherent layered solution
+/// ([`evaluate_1d_dielectric_stack`] gives it at normal incidence): the cosine-weighted average
+/// over the half space of the mean of both polarizations, by eight Gauss-Legendre points in the
+/// incidence cosine.
+///
+/// # Errors
+/// [`DielectricHeatingError`] on invalid inputs or plane-wave solver refusal.
+pub fn evaluate_diffuse_dielectric_stack(
+    frequency_hz: f64,
+    thicknesses_m: &[f64],
+    properties: &[DielectricLayerProperties],
+) -> Result<DiffuseStackSolution, DielectricHeatingError> {
+    admit_stack(frequency_hz, thicknesses_m, properties)?;
+    with_coherent_stack(frequency_hz, thicknesses_m, properties, |stack| {
+        let mut sum = DiffuseStackSolution {
+            absorbed_power_fraction: 0.0,
+            transmitted_power_fraction: 0.0,
+            layer_absorbed_fractions: vec![0.0; thicknesses_m.len()],
+        };
+        for (cosine, weight) in GAUSS_8 {
+            for polarization in [Polarization::Te, Polarization::Tm] {
+                // 2 mu dmu over the half space, half of it to each polarization.
+                let part = weight * cosine;
+                let lit = illuminate(stack, cosine, polarization)?;
+                sum.absorbed_power_fraction += part * lit.absorbed;
+                sum.transmitted_power_fraction += part * lit.transmitted;
+                for (total, layer) in sum.layer_absorbed_fractions.iter_mut().zip(&lit.layers) {
+                    *total += part * layer;
+                }
+            }
+        }
+        Ok(sum)
+    })
+}
+
+/// Fraction of a diffuse field's incoming power that enters a half space of `properties` from
+/// air: `1 - R` averaged as in [`evaluate_diffuse_dielectric_stack`].
+///
+/// # Errors
+/// [`DielectricHeatingError`] on invalid properties or frequency.
+pub fn diffuse_half_space_transmission(
+    frequency_hz: f64,
+    properties: DielectricLayerProperties,
+) -> Result<f64, DielectricHeatingError> {
+    properties.validate()?;
+    if !(frequency_hz.is_finite() && frequency_hz > 0.0) {
+        return Err(DielectricHeatingError::InvalidInput {
+            quantity: "frequency_hz",
+            value: frequency_hz,
+        });
+    }
+    let eps = C64::new(
+        properties.eps_prime,
+        -properties.total_eps_double_prime(frequency_hz),
+    );
+    let mut entered = 0.0;
+    for (cosine, weight) in GAUSS_8 {
+        let c = C64::from_re(cosine);
+        let q = (eps - C64::from_re(1.0 - cosine * cosine)).sqrt();
+        let te = (c - q) / (c + q);
+        let tm = (eps * c - q) / (eps * c + q);
+        entered += weight * cosine * (2.0 - te.norm_sq() - tm.norm_sq());
+    }
+    Ok(entered)
+}
+
+/// Evaluate exact 1D multilayer microwave scattering and per-layer absorption
+/// using [`PlanarDielectricLayers`] (`DebyeWithOhmic`) or [`AttenuationModel::LambertBeer`].
+///
+/// # Errors
+/// [`DielectricHeatingError`] on invalid inputs or plane-wave solver refusal.
+#[allow(clippy::too_many_lines)]
+pub fn evaluate_1d_dielectric_stack(
+    frequency_hz: f64,
+    thicknesses_m: &[f64],
+    properties: &[DielectricLayerProperties],
+    model: AttenuationModel,
+) -> Result<DielectricStackSolution, DielectricHeatingError> {
+    let (layer_alpha, effective_penetration_depth_m) =
+        admit_stack(frequency_hz, thicknesses_m, properties)?;
 
     match model {
         AttenuationModel::LambertBeer => {
@@ -537,7 +837,7 @@ pub fn evaluate_1d_dielectric_stack(
             let r = (C64::ONE - n_c) / (C64::ONE + n_c);
             let reflected = r.norm_sq().clamp(0.0, 1.0);
             let mut flux = 1.0 - reflected;
-            let mut layer_abs = Vec::with_capacity(n);
+            let mut layer_abs = Vec::with_capacity(layer_alpha.len());
             let mut absorbed_total = 0.0;
             for (&dz, &alpha) in thicknesses_m.iter().zip(&layer_alpha) {
                 let atten = det::exp(-2.0 * alpha * dz);
@@ -556,180 +856,16 @@ pub fn evaluate_1d_dielectric_stack(
             })
         }
         AttenuationModel::CoherentPlaneWave => {
-            let omega = 2.0 * PI * frequency_hz;
-            let air = build_plane_wave_material(&[
-                (
-                    ELECTRIC_PERMITTIVITY_PROPERTY,
-                    ELECTRIC_PERMITTIVITY_DIMS,
-                    EPS_0_F_PER_M,
-                ),
-                (
-                    MAGNETIC_PERMEABILITY_PROPERTY,
-                    MAGNETIC_PERMEABILITY_DIMS,
-                    MU_0_H_PER_M,
-                ),
-            ])?;
-
-            let basis = ElectricalPropertyBasis::Conductivity;
-            let mut owned_laws = Vec::with_capacity(n);
-            for prop in properties {
-                let has_dip = prop.eps_double_prime_dipolar > 0.0;
-                let has_ohm = prop.sigma_ionic_s_m > 0.0;
-                let law = match (has_dip, has_ohm) {
-                    (false, false) => {
-                        let mat = build_plane_wave_material(&[
-                            (
-                                ELECTRIC_PERMITTIVITY_PROPERTY,
-                                ELECTRIC_PERMITTIVITY_DIMS,
-                                prop.eps_prime * EPS_0_F_PER_M,
-                            ),
-                            (
-                                MAGNETIC_PERMEABILITY_PROPERTY,
-                                MAGNETIC_PERMEABILITY_DIMS,
-                                MU_0_H_PER_M,
-                            ),
-                        ])?;
-                        OwnedLayerLaw::Lossless(mat)
-                    }
-                    (false, true) => {
-                        let mat = build_plane_wave_material(&[
-                            (
-                                ELECTRIC_PERMITTIVITY_PROPERTY,
-                                ELECTRIC_PERMITTIVITY_DIMS,
-                                prop.eps_prime * EPS_0_F_PER_M,
-                            ),
-                            (
-                                MAGNETIC_PERMEABILITY_PROPERTY,
-                                MAGNETIC_PERMEABILITY_DIMS,
-                                MU_0_H_PER_M,
-                            ),
-                            (
-                                basis.property_name(),
-                                basis.dimensions(),
-                                prop.sigma_ionic_s_m,
-                            ),
-                        ])?;
-                        let cond = ResolvedConductorState::try_from_material_with_basis(mat, basis)
-                            .map_err(|e| {
-                                DielectricHeatingError::PlaneWave(format!("ohmic layer: {e:?}"))
-                            })?;
-                        OwnedLayerLaw::Ohmic(cond)
-                    }
-                    (true, has_ohmic) => {
-                        // Exact single-pole Debye mapping reproducing
-                        // eps_prime - i * eps_dipolar at omega with strictly positive eps_inf:
-                        // choose omega*tau = max(1.0, 2 * eps_dipolar / eps_prime) so
-                        // eps_inf = eps_prime - eps_dipolar / (omega*tau) >= 0.5 * eps_prime > 0.
-                        let wt = (2.0 * prop.eps_double_prime_dipolar / prop.eps_prime).max(1.0);
-                        let tau = wt / omega;
-                        let delta_eps =
-                            prop.eps_double_prime_dipolar * EPS_0_F_PER_M * (1.0 + wt * wt) / wt;
-                        let eps_inf =
-                            (prop.eps_prime * EPS_0_F_PER_M) - delta_eps / (1.0 + wt * wt);
-
-                        let mut props_vec = vec![
-                            (
-                                ELECTRIC_PERMITTIVITY_PROPERTY,
-                                ELECTRIC_PERMITTIVITY_DIMS,
-                                eps_inf,
-                            ),
-                            (
-                                MAGNETIC_PERMEABILITY_PROPERTY,
-                                MAGNETIC_PERMEABILITY_DIMS,
-                                MU_0_H_PER_M,
-                            ),
-                            ("debye_delta_eps", ELECTRIC_PERMITTIVITY_DIMS, delta_eps),
-                            ("debye_tau", Time::DIMS, tau),
-                        ];
-                        if has_ohmic {
-                            props_vec.push((
-                                basis.property_name(),
-                                basis.dimensions(),
-                                prop.sigma_ionic_s_m,
-                            ));
-                        }
-                        let shared = build_plane_wave_material(&props_vec)?;
-                        let dielectric = ResolvedDebyeCapacitor::try_from_material(
-                            shared.clone(),
-                            ELECTRIC_PERMITTIVITY_PROPERTY,
-                            &[DebyePoleProperties {
-                                permittivity_increment: "debye_delta_eps".into(),
-                                relaxation_time: "debye_tau".into(),
-                            }],
-                            0.01,
-                            0.001,
-                        )
-                        .map_err(|e| {
-                            DielectricHeatingError::PlaneWave(format!("debye layer: {e:?}"))
-                        })?;
-                        if has_ohmic {
-                            let conductor =
-                                ResolvedConductorState::try_from_material_with_basis(shared, basis)
-                                    .map_err(|e| {
-                                        DielectricHeatingError::PlaneWave(format!(
-                                            "debye-ohmic conductor: {e:?}"
-                                        ))
-                                    })?;
-                            OwnedLayerLaw::DebyeWithOhmic {
-                                dielectric,
-                                conductor,
-                            }
-                        } else {
-                            OwnedLayerLaw::Debye(dielectric)
-                        }
-                    }
-                };
-                owned_laws.push(law);
-            }
-
-            let layers: Vec<DielectricLayer<'_>> = owned_laws
-                .iter()
-                .zip(thicknesses_m)
-                .map(|(law, &thickness_m)| DielectricLayer {
-                    response: law.as_response(),
-                    thickness_m,
+            with_coherent_stack(frequency_hz, thicknesses_m, properties, |stack| {
+                let lit = illuminate(stack, 1.0, Polarization::Te)?;
+                Ok(DielectricStackSolution {
+                    reflected_power_fraction: lit.reflected,
+                    transmitted_power_fraction: lit.transmitted,
+                    absorbed_power_fraction: lit.absorbed,
+                    layer_absorbed_fractions: lit.layers,
+                    layer_alpha_per_m: layer_alpha,
+                    effective_penetration_depth_m,
                 })
-                .collect();
-
-            let stack = PlanarDielectricLayers::try_new(
-                &air,
-                DielectricResponse::Lossless(&air),
-                omega,
-                &layers,
-            )
-            .map_err(|e| DielectricHeatingError::PlaneWave(format!("stack build: {e:?}")))?;
-
-            let illumination = stack
-                .prepare_illumination(1.0, Polarization::Te)
-                .map_err(|e| DielectricHeatingError::PlaneWave(format!("illumination: {e:?}")))?;
-
-            // Unit incident normal Poynting flux (1.0 W/m^2):
-            // S_inc = 0.5 * Y_0 * |E_inc|^2 => E_inc = sqrt(2 / Y_0).
-            let y0 = illumination.port_admittance_s()[0];
-            let e_inc = det::sqrt(2.0 / y0);
-            let mut layer_heat = vec![0.0_f64; n];
-            let result = illumination
-                .evaluate([C64::from_re(e_inc), C64::ZERO], &mut layer_heat)
-                .map_err(|e| DielectricHeatingError::PlaneWave(format!("evaluate: {e:?}")))?;
-
-            let p_inc = result.power.incoming_w_m2[0];
-            if !(p_inc.is_finite() && p_inc > 0.0) {
-                return Err(DielectricHeatingError::PlaneWave(
-                    "unit illumination produced non-positive incident flux".into(),
-                ));
-            }
-            let reflected = result.power.outgoing_w_m2[0] / p_inc;
-            let transmitted = result.power.outgoing_w_m2[1] / p_inc;
-            let absorbed = result.power.absorbed_w_m2 / p_inc;
-            let layer_abs: Vec<f64> = layer_heat.into_iter().map(|q| q / p_inc).collect();
-
-            Ok(DielectricStackSolution {
-                reflected_power_fraction: reflected,
-                transmitted_power_fraction: transmitted,
-                absorbed_power_fraction: absorbed,
-                layer_absorbed_fractions: layer_abs,
-                layer_alpha_per_m: layer_alpha,
-                effective_penetration_depth_m,
             })
         }
     }

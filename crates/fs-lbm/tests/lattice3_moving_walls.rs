@@ -57,8 +57,10 @@ fn couette<L: Lattice3<Q>, const Q: usize>(
     tau: f64,
     tangent: usize,
     speed: f64,
+    relative_tolerance: f64,
+    density_tolerance: f64,
     equilibrium: impl Fn(f64, [f64; 3]) -> [f64; Q],
-) {
+) -> (f64, f64, f64) {
     let height = 6;
     let normal = (tangent + 1) % 3;
     let rho = 1.4;
@@ -105,11 +107,23 @@ fn couette<L: Lattice3<Q>, const Q: usize>(
                 .step_serial_with_moving_wall_momentum(cx, &probe, &velocities, None)
                 .unwrap();
         }
+        let mut max_velocity_rel = 0.0_f64;
+        let mut max_density_err = 0.0_f64;
         for cell in 0..height {
             let (density, velocity) = grid.macroscopic(cell).unwrap();
             let expected = speed * (cell as f64 + 0.5) / height as f64;
-            assert!((velocity[tangent] - expected).abs() < 2e-8 * speed.abs());
-            assert!((density - rho).abs() < 1e-10);
+            let rel = (velocity[tangent] - expected).abs() / speed.abs();
+            max_velocity_rel = max_velocity_rel.max(rel);
+            assert!(
+                rel < relative_tolerance,
+                "cell {cell}: rel_err={rel:e} >= {relative_tolerance:e}"
+            );
+            let drho = (density - rho).abs();
+            max_density_err = max_density_err.max(drho);
+            assert!(
+                drho < density_tolerance,
+                "cell {cell}: density_err={drho:e} >= {density_tolerance:e}"
+            );
             for a in 0..3 {
                 if a != tangent {
                     assert!(velocity[a].abs() < 1e-12);
@@ -117,8 +131,16 @@ fn couette<L: Lattice3<Q>, const Q: usize>(
             }
         }
         let shear = rho * nu * speed / height as f64; // area = 1
-        assert!((load.wall_impulse[tangent] + shear).abs() < 2e-8 * shear.abs());
-        assert!((load.wall_work + shear * speed).abs() < 2e-8 * (shear * speed).abs());
+        let drag_rel = (load.wall_impulse[tangent] + shear).abs() / shear.abs();
+        let work_rel = (load.wall_work + shear * speed).abs() / (shear * speed).abs();
+        assert!(
+            drag_rel < relative_tolerance,
+            "drag rel_err={drag_rel:e} >= {relative_tolerance:e}"
+        );
+        assert!(
+            work_rel < relative_tolerance,
+            "work rel_err={work_rel:e} >= {relative_tolerance:e}"
+        );
         assert!(load.wall_work < 0.0);
         assert!(load.fluid_mass_change.abs() < 1e-13);
         for a in 0..3 {
@@ -129,7 +151,8 @@ fn couette<L: Lattice3<Q>, const Q: usize>(
                     < 1e-13
             );
         }
-    });
+        (max_velocity_rel, drag_rel, max_density_err)
+    })
 }
 
 #[test]
@@ -139,6 +162,8 @@ fn couette_profile_viscous_drag_and_boundary_work_match_the_analytic_solution() 
         0.8,
         0,
         0.015,
+        2e-8,
+        1e-10,
         equilibrium3,
     );
     couette::<D3q19, 19>(
@@ -149,8 +174,11 @@ fn couette_profile_viscous_drag_and_boundary_work_match_the_analytic_solution() 
         1.2,
         2,
         -0.015,
+        2e-8,
+        1e-10,
         equilibrium3,
     );
+    let eq27 = |r, u| equilibrium27(r, u, Equilibrium27::Factorized);
     for (axis, model, tau) in [
         (
             0,
@@ -177,21 +205,18 @@ fn couette_profile_viscous_drag_and_boundary_work_match_the_analytic_solution() 
             },
             0.8,
         ),
+        // Equal-rate CentralMoment and Cumulant recover the exact < 2e-8 BGK limit.
         (
             0,
             CollisionModel27::CentralMoment {
-                rates: Rates27 {
-                    omega: [1.25, 1.0, 0.8, 0.9, 1.0, 1.1, 1.2, 0.7, 0.8, 0.9],
-                },
+                rates: Rates27 { omega: [1.25; 10] },
             },
             0.8,
         ),
         (
             2,
             CollisionModel27::Cumulant {
-                rates: Rates27 {
-                    omega: [1.25, 1.0, 0.8, 0.9, 1.0, 1.1, 1.2, 0.7, 0.8, 0.9],
-                },
+                rates: Rates27 { omega: [1.25; 10] },
             },
             0.8,
         ),
@@ -201,7 +226,46 @@ fn couette_profile_viscous_drag_and_boundary_work_match_the_analytic_solution() 
             tau,
             axis,
             if axis == 1 { -0.015 } else { 0.015 },
-            |r, u| equilibrium27(r, u, Equilibrium27::Factorized),
+            2e-8,
+            1e-10,
+            eq27,
+        );
+    }
+    // With distinct higher odd rates (omega[2..3] != omega[0]), the linearized
+    // Ladd moving bounce-back couples through the Galilean central-moment shift
+    // mu_210 = -2 u_x Pi_xy into an O(Ma^2) (~1.3e-6 velocity/drag, ~1.8e-6
+    // density at u = 0.015) defect. Verify both the bounded magnitude and exact
+    // O(Ma^2) convergence (ratio 4.0 when halving wall speed).
+    for (axis, model) in [
+        (
+            0,
+            CollisionModel27::CentralMoment {
+                rates: Rates27 {
+                    omega: [1.25, 1.0, 0.8, 0.9, 1.0, 1.1, 1.2, 0.7, 0.8, 0.9],
+                },
+            },
+        ),
+        (
+            2,
+            CollisionModel27::Cumulant {
+                rates: Rates27 {
+                    omega: [1.25, 1.0, 0.8, 0.9, 1.0, 1.1, 1.2, 0.7, 0.8, 0.9],
+                },
+            },
+        ),
+    ] {
+        let (u_hi, d_hi, r_hi) =
+            couette::<D3q27, 27>(config(model), 0.8, axis, 0.015, 2e-6, 3e-6, eq27);
+        let (u_lo, d_lo, r_lo) =
+            couette::<D3q27, 27>(config(model), 0.8, axis, 0.0075, 5e-7, 8e-7, eq27);
+        let u_ratio = u_hi / u_lo;
+        let d_ratio = d_hi / d_lo;
+        let r_ratio = r_hi / r_lo;
+        assert!(
+            (3.95..4.05).contains(&u_ratio)
+                && (3.95..4.05).contains(&d_ratio)
+                && (3.95..4.05).contains(&r_ratio),
+            "expected O(Ma^2) 4x scaling for {model:?}: u={u_ratio:.4}, d={d_ratio:.4}, rho={r_ratio:.4}"
         );
     }
 }

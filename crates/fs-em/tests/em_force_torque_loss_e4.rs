@@ -1,5 +1,5 @@
 //! E4 electromagnetic forces, torques, demagnetization margins, loss ownership,
-//! guaranteed Prager–Synge force enclosure, TEAM 20 static force envelope, and
+//! guaranteed Prager–Synge force enclosure, the pull of a saturating pole on an armature, and
 //! D8 shape-derivative adjoint verification (`frankensim-ext-em-forces-losses-o9im`,
 //! `e4.em_force_torque_loss`).
 
@@ -955,7 +955,8 @@ fn g1_shape_derivative_adjoint_vs_independent_fd_gate() {
     }
 }
 
-fn team20_steel_curve() -> ReversibleMagneticMaterial {
+/// An invented low-carbon steel.
+fn pole_steel_curve() -> ReversibleMagneticMaterial {
     let knots = vec![
         (0.0, 0.0),
         (0.4, 0.4 / (800.0 * MU0)),
@@ -986,7 +987,7 @@ fn team20_steel_curve() -> ReversibleMagneticMaterial {
             uncertainty: UncertaintyModel::Unstated,
             observations: vec![],
             provenance: Provenance {
-                source: "TEAM-20 nonlinear static-force steel curve envelope".into(),
+                source: "invented saturating steel".into(),
                 license: "test-only".into(),
                 artifact: None,
             },
@@ -994,7 +995,7 @@ fn team20_steel_curve() -> ReversibleMagneticMaterial {
         .unwrap();
     let card = MaterialCard::assemble(
         MaterialStateId {
-            chemistry: "team20-low-carbon-steel".into(),
+            chemistry: "low-carbon-steel-pole".into(),
             phase: "solid".into(),
             process: "pinned-envelope".into(),
             revision: 0,
@@ -1016,10 +1017,10 @@ fn team20_steel_curve() -> ReversibleMagneticMaterial {
     .unwrap()
 }
 
-/// Runs the 3-D TEAM 20 nonlinear static-force pinned envelope (fixed saturating steel pole +
+/// Pull between two steel blocks across an air gap in an 0.12 m box (fixed saturating steel pole +
 /// air gap + movable saturating steel armature, cross-checking 3-D Maxwell surface wrench vs
 /// 3-D eggshell distributed virtual-work wrench at low and saturated drives).
-fn run_team20_static_force_envelope() -> (f64, f64, f64, f64) {
+fn run_pole_and_armature() -> (f64, f64, f64, f64) {
     let (nx, ny, nz) = (6usize, 6, 7);
     let h = 0.02_f64;
     let mut positions = Vec::with_capacity((nx + 1) * (ny + 1) * (nz + 1));
@@ -1032,7 +1033,7 @@ fn run_team20_static_force_envelope() -> (f64, f64, f64, f64) {
     }
     let vid = |i: usize, j: usize, k: usize| ((k * (ny + 1) + j) * (nx + 1) + i) as u32;
     let air = material(MU0);
-    let steel = team20_steel_curve();
+    let steel = pole_steel_curve();
     let mut tets = Vec::new();
     let mut mats = Vec::new();
     let mut enclosed_cells = Vec::new();
@@ -1166,7 +1167,7 @@ fn run_team20_static_force_envelope() -> (f64, f64, f64, f64) {
         let decl = ForceClaimDeclaration {
             held_variable: HeldElectricalVariable::ConstantCurrentCoenergy,
             deformation: DeformationConvention::RigidTargetNonDeformingLinearExterior,
-            frame_name: "team20_global".to_string(),
+            frame_name: "pole_global".to_string(),
             moment_origin_m: [0.06, 0.06, 0.07],
             material_scope: "reversible_steel_air_collar".to_string(),
             gauge_scope: "scalar_potential_z_ends".to_string(),
@@ -1193,22 +1194,22 @@ fn run_team20_static_force_envelope() -> (f64, f64, f64, f64) {
     // Attractive z-force pulls armature downward (-z) toward the fixed steel pole at k=0!
     assert!(
         fz_low_egg < -1.0e-3 && fz_low_mw < -1.0e-3 && fz_high_egg < fz_low_egg,
-        "TEAM 20 armature must experience attractive -z force increasing with MMF: low=({fz_low_egg}, {fz_low_mw}) high=({fz_high_egg}, {fz_high_mw})"
+        "the armature must experience attractive -z force increasing with MMF: low=({fz_low_egg}, {fz_low_mw}) high=({fz_high_egg}, {fz_high_mw})"
     );
     // In a purely linear medium, 10x MMF produces 100x force; steel saturation MUST soften this ratio below 90x!
     let force_ratio = fz_high_egg / fz_low_egg;
     assert!(
         force_ratio > 10.0 && force_ratio < 95.0,
-        "TEAM 20 saturating steel must soften force growth below quadratic 100x: ratio={force_ratio:.2}"
+        "saturating steel must soften force growth below quadratic 100x: ratio={force_ratio:.2}"
     );
     (fz_low_egg, fz_high_egg, force_ratio, rel_high)
 }
 
 #[test]
-fn g2_team20_3d_static_force_pinned_envelope() {
-    let (fz_low, fz_high, ratio, rel) = run_team20_static_force_envelope();
+fn saturating_pole_pulls_the_armature_less_than_quadratically() {
+    let (fz_low, fz_high, ratio, rel) = run_pole_and_armature();
     println!(
-        "TEAM20_STATIC_FORCE fz_low_n={fz_low:.4} fz_high_n={fz_high:.4} sat_ratio={ratio:.3} mw_egg_rel={rel:.4}"
+        "POLE_AND_ARMATURE fz_low_n={fz_low:.4} fz_high_n={fz_high:.4} sat_ratio={ratio:.3} mw_egg_rel={rel:.4}"
     );
 }
 
@@ -1481,11 +1482,11 @@ fn e4_em_force_torque_loss_end_to_end_gate() {
     assert!(h1_refused && h2_refused && h3_refused);
     let loss_audit = ledger.audit().unwrap();
 
-    // 5. TEAM 20 3-D static force envelope.
-    let (_fz_low, fz_high, _ratio, _rel) = run_team20_static_force_envelope();
+    // 5. Pull of the saturating pole.
+    let (_fz_low, fz_high, _ratio, _rel) = run_pole_and_armature();
 
     println!(
-        "E4_EM_FORCE_TORQUE_LOSS_OK case=e4.em_force_torque_loss seed=0 vw_maxwell_rel={:.3e} enclosure_verified={} enclosure_width={:.3e} demag_hot_breached={} adjoint_fd_rel={:.3e} team20_force_n={:.4} loss_ledger_residual_w={:.3e} replay_exact={} hostile_refused=3/3",
+        "E4_EM_FORCE_TORQUE_LOSS_OK case=e4.em_force_torque_loss seed=0 vw_maxwell_rel={:.3e} enclosure_verified={} enclosure_width={:.3e} demag_hot_breached={} adjoint_fd_rel={:.3e} pole_force_n={:.4} loss_ledger_residual_w={:.3e} replay_exact={} hostile_refused=3/3",
         c1.rel_discrepancy,
         enc.authority.is_verified(),
         enc.half_width_j,

@@ -747,8 +747,17 @@ fn audit_endpoint_with_contacts(
             } else {
                 // Match the native fixed-cell ledger: its exterior heat is
                 // served by its thermostat, outside the free-cell heat balance.
-                if data.fixed[c].is_some() { fixed -= q; } else { boundary += q; }
-                scale += q.abs();
+                // An adiabatic boundary exports zero physical heat; keeping any
+                // trace-solver residual `q` out of `boundary` matches `energy.rs`
+                // and surfaces adiabatic-face defect honestly in `residual_w` /
+                // `closure_j` while `heat_residual_ratio` still gates `q - 0`.
+                if data.fixed[c].is_some() {
+                    fixed -= q;
+                    scale += q.abs();
+                } else if !matches!(setup.faces[f], ThermalFace::Adiabatic) {
+                    boundary += q;
+                    scale += q.abs();
+                }
                 let area = domain.face_area(c, f / 2);
                 let (expected, bath_arithmetic) = match setup.faces[f] {
                     ThermalFace::Adiabatic => (0.0, 0.0),

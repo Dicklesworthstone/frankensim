@@ -655,6 +655,7 @@ fn roles<'a>(
         element: element.to_string(),
         reason,
     };
+    crate::motor::refuse_in_fault(spec)?;
     let mut roles: Vec<Option<Role<'a>>> = spec.elements.iter().map(|_| None).collect();
     let declared = preparation
         .loads

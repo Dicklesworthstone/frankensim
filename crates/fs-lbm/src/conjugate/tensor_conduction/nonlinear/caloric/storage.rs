@@ -227,13 +227,31 @@ impl CellCoordinate for CaloricStage<'_, '_> {
 
     fn storage_rate(&self, cell: usize, value: f64) -> Result<StorageRate, ChtError> {
         // Audit the same representable energy returned to the caller. Do not
-        // accept a heat increment hidden by rounding the absolute energy datum.
+        // accept a heat increment hidden by rounding the absolute energy datum:
+        // only when the stored change `energy - previous` is itself well
+        // resolved (>= 512 ULP of `energy`), include the single half-ULP
+        // representation quantum of `energy` (`0.5 * ulp(energy) * coeff`) so
+        // irreducible f64 storage quantization at large datums does not reject
+        // a converged step. Dividing by `64 * f64::EPSILON` yields exactly
+        // `1.0 * half_ulp_w` in `heat_residual_ratio` for cells with no compact
+        // links (and `(1 + compact_links / 8) * half_ulp_w` otherwise).
         let energy = self.specific_energy(cell, value)?;
+        let previous = self.storage.input.previous_specific_energy_j_kg[cell];
         let power_w = self.storage.storage_rate_w(cell, energy);
+        let ulp_j_kg = (energy.next_up() - energy).max(energy - energy.next_down());
+        let half_ulp_w = 0.5 * ulp_j_kg * self.storage.coefficient_kg_s[cell];
+        let datum_scale_w =
+            if energy != previous && power_w.abs() >= 1024.0 * half_ulp_w {
+                half_ulp_w / (64.0 * f64::EPSILON)
+            } else {
+                0.0
+            };
+        let arithmetic_w = power_w.abs() + datum_scale_w;
         finite("tensor.caloric.storage_power_w", power_w)?;
+        finite("tensor.caloric.storage_arithmetic_w", arithmetic_w)?;
         Ok(StorageRate {
             power_w,
-            arithmetic_w: power_w.abs(),
+            arithmetic_w,
         })
     }
 

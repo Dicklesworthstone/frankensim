@@ -3,7 +3,8 @@
 //!   `PminresState` + `HiptmairXuPreconditioner`), HX-regularized SPD/FGMRES, and coexact lanes
 //! - 3-D MMS convergence order fit (`B_exact = [-0.5*mu*J0*y, 0.5*mu*J0*x, 0]`)
 //! - Multiply-connected torus (`beta_1 = 1`) cohomology compatibility refusal + handle circulation
-//! - TEAM 13 nonlinear saturating steel yoke pinned-deck envelope (`SpatialNonlinearVectorMagnetostatics`)
+//! - Saturating steel block in a uniform drive (`SpatialNonlinearVectorMagnetostatics`)
+//! - TEAM problem 13 against its published measurements (`team_13`)
 //! - Release no-mock E4 gate (`e4.em_3d_gauged`) for `frankensim-ext-em-3d-gauged-b547`.
 
 mod common;
@@ -818,9 +819,9 @@ fn g1_disconnected_dirichlet_patches_and_zero_rhs_across_all_lanes() {
     }
 }
 
-fn team13_steel_curve() -> ReversibleMagneticMaterial {
-    // Smooth convex monotonic saturating steel B-H curve matching the TEAM 13 low-carbon steel knee
-    // (mu_r ~ 1000 below 1.2 T, saturating sharply past 1.6-2.0 T toward mu_0 slope).
+/// An invented low-carbon steel: mu_r ~ 1000 below 1.2 T, saturating sharply past
+/// 1.6-2.0 T toward the slope of free space.
+fn block_steel_curve() -> ReversibleMagneticMaterial {
     let mu0 = 4.0 * core::f64::consts::PI * 1.0e-7;
     let knots = vec![
         (0.0, 0.0),
@@ -832,6 +833,21 @@ fn team13_steel_curve() -> ReversibleMagneticMaterial {
         (2.1, 2.1 / (15.0 * mu0)),
         (6.0, 2.1 / (15.0 * mu0) + (6.0 - 2.1) / mu0),
     ];
+    saturating_steel(
+        "low-carbon-steel-block",
+        "invented saturating steel",
+        knots,
+        6.0,
+    )
+}
+
+/// A reversible steel from (flux density [T], field strength [A/m]) knots.
+fn saturating_steel(
+    name: &str,
+    source: &str,
+    knots: Vec<(f64, f64)>,
+    maximum_t: f64,
+) -> ReversibleMagneticMaterial {
     let mut claims = ClaimSet::new();
     claims
         .insert_claim(PropertyClaim {
@@ -846,13 +862,13 @@ fn team13_steel_curve() -> ReversibleMagneticMaterial {
                 "B",
                 QuantitySpec::dimensional(FLUX_DENSITY_DIMS),
                 0.0,
-                6.0,
+                maximum_t,
             ),
             interpolation: InterpolationPolicy::LinearInside,
             uncertainty: UncertaintyModel::Unstated,
             observations: vec![],
             provenance: Provenance {
-                source: "TEAM-13 pinned steel saturation curve envelope".into(),
+                source: source.into(),
                 license: "test-only".into(),
                 artifact: None,
             },
@@ -860,7 +876,7 @@ fn team13_steel_curve() -> ReversibleMagneticMaterial {
         .unwrap();
     let card = MaterialCard::assemble(
         MaterialStateId {
-            chemistry: "low-carbon-steel-team13".into(),
+            chemistry: name.into(),
             phase: "solid".into(),
             process: "pinned-envelope".into(),
             revision: 0,
@@ -876,21 +892,21 @@ fn team13_steel_curve() -> ReversibleMagneticMaterial {
         &card,
         &query,
         "B",
-        6.0,
+        maximum_t,
         MaterialPropertySelection::SingleClaimOnly,
     )
     .unwrap()
 }
 
-/// Runs the coarse-mesh TEAM 13 nonlinear steel-channel + central-plate pinned-deck envelope,
+/// Drives a saturating steel block in a 3 x 3 x 2 box of air at a low and a high flux density,
 /// returning `(b_low_mean_t, b_high_mean_t, saturation_ratio, newton_iters_high)`.
-fn run_team13_nonlinear_envelope() -> (f64, f64, f64, usize) {
+fn run_saturating_block() -> (f64, f64, f64, usize) {
     let mu0 = 4.0 * core::f64::consts::PI * 1.0e-7;
     // 3x3x2 domain (0.06 m x 0.06 m x 0.04 m) with central saturating steel plate in i==1, j==1
     // surrounded by air, driven by uniform tangential flux excitation at two operating points:
     // low (linear steel regime) vs high (deeply saturated past the 1.5 T steel knee).
     let (p, t) = grid(3, 3, 2, 0.02, false);
-    let steel = team13_steel_curve();
+    let steel = block_steel_curve();
     let air = material(mu0);
     let mut is_steel = Vec::with_capacity(t.len());
     let mut mats = Vec::with_capacity(t.len());
@@ -1002,16 +1018,16 @@ fn run_team13_nonlinear_envelope() -> (f64, f64, f64, usize) {
     let sat_ratio = gain_high / gain_low;
     assert!(
         gain_low > 1.3 && b_high > 1.5 && sat_ratio < 0.85,
-        "TEAM 13 pinned steel core must concentrate flux at low drive ({gain_low:.3}x) and saturate strongly at high drive (b_high={b_high:.3} T, sat_ratio={sat_ratio:.3})"
+        "the steel block must concentrate flux at low drive ({gain_low:.3}x) and saturate strongly at high drive (b_high={b_high:.3} T, sat_ratio={sat_ratio:.3})"
     );
     (b_low, b_high, sat_ratio, f_high.report.newton_iterations)
 }
 
 #[test]
-fn g2_team13_nonlinear_magnetostatics_pinned_deck_envelope() {
-    let (b_low, b_high, sat_ratio, newton_iters) = run_team13_nonlinear_envelope();
+fn saturating_steel_block_gathers_less_flux_when_driven_hard() {
+    let (b_low, b_high, sat_ratio, newton_iters) = run_saturating_block();
     println!(
-        "TEAM13_PINNED_ENVELOPE b_low_t={b_low:.4} b_high_t={b_high:.4} sat_ratio={sat_ratio:.4} newton_iters={newton_iters}"
+        "SATURATING_BLOCK b_low_t={b_low:.4} b_high_t={b_high:.4} sat_ratio={sat_ratio:.4} newton_iters={newton_iters}"
     );
 }
 
@@ -1235,10 +1251,383 @@ fn e4_em_3d_gauged_end_to_end_gate() {
     );
     assert!(h1_refused && h2_refused && h3_refused);
 
-    // 3. TEAM 13 nonlinear saturation envelope.
-    let (_b_low, _b_high, sat_ratio, _nl_iters) = run_team13_nonlinear_envelope();
+    // 3. Saturating steel block.
+    let (_b_low, _b_high, sat_ratio, _nl_iters) = run_saturating_block();
 
     println!(
-        "E4_EM_3D_GAUGED_OK case=e4.em_3d_gauged seed=0 mms_order={mms_order:.4} gauge_b_diff={gauge_b_diff:.3e} saddle_iters={saddle_iters} hx_iters={hx_iters} torus_circ_rel={torus_circ_rel:.3e} team13_sat_ratio={sat_ratio:.4} replay_exact={replay_exact} hostile_refused=3/3"
+        "E4_EM_3D_GAUGED_OK case=e4.em_3d_gauged seed=0 mms_order={mms_order:.4} gauge_b_diff={gauge_b_diff:.3e} saddle_iters={saddle_iters} hx_iters={hx_iters} torus_circ_rel={torus_circ_rel:.3e} block_sat_ratio={sat_ratio:.4} replay_exact={replay_exact} hostile_refused=3/3"
     );
+}
+
+/// TEAM problem 13 (G2): the published coil, plate and channels, against the
+/// measured flux densities. The steel curve and the measurements are read from
+/// `data/validation/published`, and `docs/PUBLISHED_BENCHMARKS.md` shows the
+/// numbers computed here.
+mod team_13 {
+    use super::*;
+    use std::time::Instant;
+
+    const FILE: &str = include_str!("../../../data/validation/published/team-13.tsv");
+    const PAGE: &str = include_str!("../../../docs/PUBLISHED_BENCHMARKS.md");
+    const MU0: f64 = 4.0e-7 * core::f64::consts::PI;
+    const AMPERE_TURNS: f64 = 1000.0;
+    type V = [f64; 3];
+
+    fn sub(a: V, b: V) -> V {
+        [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+    }
+    fn rows<'a>(file: &'a str, kind: &str) -> Vec<Vec<&'a str>> {
+        file.lines()
+            .filter_map(|line| line.strip_prefix(kind)?.strip_prefix('\t'))
+            .map(|rest| rest.split('\t').collect())
+            .collect()
+    }
+    fn number(text: &str) -> f64 {
+        text.parse().unwrap()
+    }
+
+    /// The published table, then the published law above 1.8 T:
+    /// B = mu0 H + a H^2 + b H + c up to 2.22 T, and B = mu0 H + 2.16 beyond.
+    fn steel() -> ReversibleMagneticMaterial {
+        let mut knots: Vec<(f64, f64)> = rows(FILE, "bh")
+            .iter()
+            .map(|row| (number(row[0]), number(row[1])))
+            .collect();
+        let law = &rows(FILE, "high-field")[0];
+        let (a, b, c) = (number(law[0]), number(law[1]) + MU0, number(law[2]));
+        for i in 1..21 {
+            let flux = 1.8 + 0.02 * f64::from(i);
+            let root = (b * b - 4.0 * a * (c - flux)).sqrt();
+            knots.push((flux, (root - b) / (2.0 * a)));
+        }
+        for flux in [2.22, 5.0] {
+            knots.push((flux, (flux - 2.16) / MU0));
+        }
+        saturating_steel(
+            "team-13-steel",
+            "TEAM problem 13, Fig. 3 and Eq. (1)",
+            knots,
+            5.0,
+        )
+    }
+
+    /// Grid lines [mm] of the half z >= 0. `x` and `y` are mirrored about zero.
+    struct Grid {
+        name: &'static str,
+        x: &'static [f64],
+        y: &'static [f64],
+        z: &'static [f64],
+    }
+    /// Small enough for an unoptimised test build; it has 12 of the 25 sections.
+    const SMALL: Grid = Grid {
+        name: "small",
+        x: &[1.6, 2.1, 20.0, 75.0, 100.0, 122.1, 125.3, 200.0],
+        y: &[15.0, 25.0, 65.0, 75.0, 100.0, 200.0],
+        z: &[0.0, 30.0, 50.0, 60.0, 63.2, 100.0, 200.0],
+    };
+    /// The lines crowd around the 0.5 mm gap, where plate and channel overlap
+    /// by 10 mm and much of the flux crosses at the edges.
+    const MEDIUM: Grid = Grid {
+        name: "medium",
+        x: &[
+            1.6, 2.1, 4.5, 10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 75.0, 80.0, 100.0, 110.0, 122.1,
+            125.3, 150.0, 200.0, 300.0,
+        ],
+        y: &[
+            12.0, 15.0, 20.0, 25.0, 28.0, 40.0, 65.0, 75.0, 100.0, 150.0, 300.0,
+        ],
+        z: &[
+            0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 57.0, 60.0, 63.2, 66.0, 75.0, 100.0, 150.0, 300.0,
+        ],
+    };
+    const FINE: Grid = Grid {
+        name: "fine",
+        x: &[
+            1.6, 2.1, 3.0, 4.5, 6.5, 10.0, 15.0, 20.0, 30.0, 40.0, 50.0, 60.0, 75.0, 80.0, 100.0,
+            110.0, 122.1, 125.3, 150.0, 200.0, 300.0,
+        ],
+        y: &[
+            5.0, 12.0, 14.0, 15.0, 17.0, 20.0, 23.0, 25.0, 26.0, 28.0, 32.0, 40.0, 60.0, 65.0,
+            68.0, 75.0, 100.0, 150.0, 300.0,
+        ],
+        z: &[
+            0.0, 10.0, 20.0, 30.0, 40.0, 50.0, 55.0, 57.0, 59.0, 60.0, 61.6, 63.2, 64.2, 66.0,
+            70.0, 75.0, 100.0, 150.0, 300.0,
+        ],
+    };
+
+    fn is_steel(c: V) -> bool {
+        // The two channels map onto each other under half a turn about z.
+        let u = if c[0] > 0.0 { c } else { [-c[0], -c[1], c[2]] };
+        let within = |v: f64, lo: f64, hi: f64| v > lo && v < hi;
+        let plate = c[0].abs() < 1.6 && c[1].abs() < 25.0 && c[2] < 63.2;
+        let flat = within(u[0], 2.1, 125.3) && within(u[2], 60.0, 63.2);
+        let upright = within(u[0], 122.1, 125.3) && u[2] < 63.2;
+        plate || (within(u[1], 15.0, 65.0) && (flat || upright))
+    }
+
+    /// The winding as a stream function T = T_z(x, y) z for |z| < 50 mm, with
+    /// current density curl T: full inside the bore, falling to zero across the
+    /// 25 mm winding. Taking edge integrals of T makes the current of every cell
+    /// exactly divergence-free on the mesh. `a` and `b` are the ends of an edge [m].
+    fn stream_integral(a: V, b: V) -> f64 {
+        const GAUSS: [(f64, f64); 3] = [
+            (-0.774_596_669_241_483_4, 5.0 / 18.0),
+            (0.0, 8.0 / 18.0),
+            (0.774_596_669_241_483_4, 5.0 / 18.0),
+        ];
+        let rise = b[2] - a[2];
+        if rise == 0.0 || 0.5 * (a[2] + b[2]) > 0.05 {
+            return 0.0;
+        }
+        let stream = |t: f64| {
+            let beyond = |k: usize| {
+                let v = 0.5 * (a[k] + b[k]) + 0.5 * t * (b[k] - a[k]);
+                (v.abs() - 0.05).max(0.0)
+            };
+            let turn = ((0.05 - beyond(0).hypot(beyond(1))) / 0.025).clamp(0.0, 1.0);
+            AMPERE_TURNS / 0.1 * turn
+        };
+        rise * GAUSS.iter().map(|(t, w)| w * stream(*t)).sum::<f64>()
+    }
+
+    /// Curl of the lowest-order edge field with those edge integrals, in one cell.
+    fn current_density(q: [V; 4]) -> V {
+        let (a, b, c) = (sub(q[1], q[0]), sub(q[2], q[0]), sub(q[3], q[0]));
+        let six_volumes = dot3(a, cross3(b, c));
+        let g = [cross3(b, c), cross3(c, a), cross3(a, b)].map(|g| g.map(|v| v / six_volumes));
+        let g = [
+            core::array::from_fn(|k| -g[0][k] - g[1][k] - g[2][k]),
+            g[0],
+            g[1],
+            g[2],
+        ];
+        let mut j = [0.0; 3];
+        for m in 0..4 {
+            for n in m + 1..4 {
+                let edge = stream_integral(q[m], q[n]);
+                let turn = cross3(g[m], g[n]);
+                for k in 0..3 {
+                    j[k] += 2.0 * edge * turn[k];
+                }
+            }
+        }
+        j
+    }
+
+    /// Average flux density across each published section whose plane is a grid
+    /// plane: the flux through that plane's triangles over their area [T].
+    fn sections(grid: &Grid) -> Vec<Option<f64>> {
+        let mirrored = |half: &[f64]| -> Vec<f64> {
+            half.iter()
+                .rev()
+                .map(|v| -v)
+                .chain(half.iter().copied())
+                .collect()
+        };
+        let lines = [mirrored(grid.x), mirrored(grid.y), grid.z.to_vec()];
+        let [nx, ny, nz] = [0, 1, 2].map(|k| lines[k].len());
+        let mut positions = Vec::new();
+        for z in &lines[2] {
+            for y in &lines[1] {
+                for x in &lines[0] {
+                    positions.push([x, y, z].map(|v| v * 1e-3));
+                }
+            }
+        }
+        // Six tetrahedra around the diagonal of every brick.
+        let mut tets: Vec<[u32; 4]> = Vec::new();
+        for k in 0..nz - 1 {
+            for j in 0..ny - 1 {
+                for i in 0..nx - 1 {
+                    let at = |a: usize, b: usize, c: usize| {
+                        u32::try_from(((k + c) * ny + j + b) * nx + i + a).unwrap()
+                    };
+                    let (near, far) = (at(0, 0, 0), at(1, 1, 1));
+                    let ring = [
+                        at(1, 0, 0),
+                        at(1, 1, 0),
+                        at(0, 1, 0),
+                        at(0, 1, 1),
+                        at(0, 0, 1),
+                        at(1, 0, 1),
+                    ];
+                    tets.extend((0..6).map(|s| [near, ring[s], ring[(s + 1) % 6], far]));
+                }
+            }
+        }
+        let (steel, air) = (steel(), material(MU0));
+        let materials = tets
+            .iter()
+            .map(|t| {
+                let centre: V = core::array::from_fn(|k| {
+                    t.iter().map(|&v| positions[v as usize][k]).sum::<f64>() * 250.0
+                });
+                if is_steel(centre) {
+                    SpatialNonlinearMaterial::Reversible(steel.clone())
+                } else {
+                    SpatialNonlinearMaterial::Linear(air.clone())
+                }
+            })
+            .collect();
+        let budget = WeightedAssemblyLimits {
+            max_cells: 200_000,
+            max_dofs: 400_000,
+            max_triplets: 20_000_000,
+        };
+        let problem = SpatialNonlinearVectorMagnetostatics::new(
+            positions,
+            tets,
+            materials,
+            budget,
+            &mut || false,
+        )
+        .unwrap();
+        let corners = |t: &[u32; 4]| t.map(|v| problem.positions_m()[v as usize]);
+        let current: Vec<V> = problem
+            .mesh()
+            .tets
+            .iter()
+            .map(|t| current_density(corners(t)))
+            .collect();
+        // Flux stays inside the far walls. On z = 0 it crosses at right angles,
+        // which is the natural condition, so that wall carries no value.
+        let far = |face: usize| {
+            let corners = problem.mesh().faces[face].iter();
+            corners
+                .into_iter()
+                .any(|&v| problem.positions_m()[v as usize][2] > 0.0)
+        };
+        let walls = VectorMagneticBoundary {
+            potential: problem
+                .exterior_faces()
+                .into_iter()
+                .filter(|&face| far(face))
+                .map(|face| VectorPotentialFace {
+                    face,
+                    edge_integrals_wb: [0.0; 3],
+                })
+                .collect(),
+        };
+        let krylov = |tolerance| CheckedCgConfig {
+            tolerance,
+            max_iterations: 60_000,
+            max_corrections: 4,
+        };
+        let controls = NonlinearVectorControls {
+            field: VectorMagneticControls {
+                field: krylov(1.0e-8),
+                gauge: krylov(1.0e-10),
+                maximum_gauge_product_terms: 100_000_000,
+                current_tolerance_a: 1.0e-3,
+                flux_tolerance_wb: 1.0e-9,
+                energy_tolerance_j: 1.0e-4,
+            },
+            relative_residual_tolerance: 1.0e-6,
+            maximum_newton_iterations: 60,
+            maximum_backtracks: 30,
+        };
+        let rest = vec![0.0; problem.mesh().edges.len()];
+        let field = problem
+            .solve(&current, &walls, &rest, controls, &mut || false)
+            .unwrap();
+
+        rows(FILE, "value")
+            .iter()
+            .map(|row| {
+                let (axis, at) = (if row[1] == "x" { 0 } else { 2 }, number(row[2]));
+                let on_plane = |v: f64| (v * 1.0e3 - at).abs() < 1.0e-7;
+                if !lines[axis].iter().any(|v| (v - at).abs() < 1.0e-9) {
+                    return None;
+                }
+                // Sections 1-7 cut the plate, 8-18 the flat limb, 19-25 the upright one.
+                let inside = |p: V| match number(row[0]) as usize {
+                    1..=7 => p[0].abs() < 1.6 && p[1].abs() < 25.0,
+                    8..=18 => p[1] > 15.0 && p[1] < 65.0 && p[2] > 60.0 && p[2] < 63.2,
+                    _ => p[0] > 122.1 && p[0] < 125.3 && p[1] > 15.0 && p[1] < 65.0,
+                };
+                let (mut flux, mut area) = (0.0, 0.0);
+                for (cell, t) in problem.mesh().tets.iter().enumerate() {
+                    let q = corners(t);
+                    let face: Vec<V> = q.iter().copied().filter(|p| on_plane(p[axis])).collect();
+                    let above = q.iter().all(|p| p[axis] * 1.0e3 > at - 1.0e-7);
+                    if face.len() != 3 || !above {
+                        continue;
+                    }
+                    let centre = core::array::from_fn(|k| {
+                        (face[0][k] + face[1][k] + face[2][k]) / 3.0 * 1.0e3
+                    });
+                    if inside(centre) {
+                        let normal = cross3(sub(face[1], face[0]), sub(face[2], face[0]));
+                        let size = 0.5 * dot3(normal, normal).sqrt();
+                        flux += size * field.flux_density_t()[cell][axis];
+                        area += size;
+                    }
+                }
+                Some((flux / area).abs())
+            })
+            .collect()
+    }
+
+    /// Mean of |ours / measured - 1| over the sections the grid has.
+    fn mean_difference(file: &str, ours: &[Option<f64>]) -> f64 {
+        let differences: Vec<f64> = rows(file, "value")
+            .iter()
+            .zip(ours)
+            .filter_map(|(row, b)| Some((b.as_ref()? / number(row[3]) - 1.0).abs()))
+            .collect();
+        differences.iter().sum::<f64>() / differences.len() as f64
+    }
+
+    fn run(grid: &Grid) -> (Vec<Option<f64>>, f64) {
+        let clock = Instant::now();
+        let ours = sections(grid);
+        let difference = mean_difference(FILE, &ours);
+        println!(
+            "TEAM 13 (COMPUMAG, 2018 file), 1000 ampere-turns, {} grid: mean difference {:.1} % over {} sections, {ours:.4?} T, {:.1} s",
+            grid.name,
+            100.0 * difference,
+            ours.iter().flatten().count(),
+            clock.elapsed().as_secs_f64()
+        );
+        (ours, difference)
+    }
+
+    #[test]
+    fn small_grid_reproduces_the_measured_magnet_roughly() {
+        let (ours, difference) = run(&SMALL);
+        assert_eq!(ours.iter().flatten().count(), 12);
+        assert!(difference < 0.30, "mean difference {difference}");
+        // The flux a channel carries grows along the limb, away from the gap.
+        assert!(ours[7] < ours[9] && ours[9] < ours[15] && ours[15] < ours[24]);
+        let altered = FILE.replace("\t0.9", "\t1.9");
+        assert!(mean_difference(&altered, &ours) > 0.30);
+    }
+
+    #[test]
+    #[ignore = "release only: 57,330 and 163,836 cells, 4 minutes of one core and 2 GB"]
+    fn finer_grids_approach_the_measured_magnet() {
+        let measured = |section: usize| number(rows(FILE, "value")[section - 1][3]);
+        let mut differences = Vec::new();
+        for (grid, cells) in [(&MEDIUM, "57,330"), (&FINE, "163,836")] {
+            let (ours, difference) = run(grid);
+            let mut lines = Vec::new();
+            for (section, place) in [(1, "plate at mid-height"), (25, "channel at mid-height")] {
+                let (b, m) = (ours[section - 1].unwrap(), measured(section));
+                lines.push(format!(
+                    "| Magnet with thin steel (TEAM 13), flux density in the {place} | {b:.3} T | {m:.3} T | {:+.1} % | {cells} cells |",
+                    100.0 * (b / m - 1.0),
+                ));
+            }
+            for line in lines {
+                println!("{line}");
+                assert!(PAGE.contains(&line), "the benchmark page lacks:\n{line}");
+            }
+            differences.push(difference);
+        }
+        assert!(
+            differences[1] < differences[0] && differences[1] < 0.03,
+            "{differences:?}"
+        );
+    }
 }

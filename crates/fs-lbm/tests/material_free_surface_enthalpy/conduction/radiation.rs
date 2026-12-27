@@ -163,9 +163,13 @@ fn g1_g3_original_emissivity_data_changes_finite_heat_and_native_motion() {
                 original
             );
             assert_eq!(material.material().query().axes()["pressure"], 100000.0);
+            let viscosity = material.dynamic_viscosity_pa_s();
+            // Stress-free equilibrium init has f_neq = 0 on step 1; step 2
+            // collides the streamed shear gradient with the updated viscosity.
+            thermal.step(gate).unwrap();
             (
                 thermal.flow().lattice().grid().state_bits(),
-                material.dynamic_viscosity_pa_s(),
+                viscosity,
                 heat,
             )
         })
@@ -405,13 +409,18 @@ fn g3_emissivity_changes_actual_heat_viscosity_and_native_momentum() {
                 )
                 .unwrap()
                 .conduction;
+            let viscosity = thermal
+                .material_at(EXPOSED)
+                .unwrap()
+                .dynamic_viscosity_pa_s();
+            let heat = report.radiation.unwrap().heat_to_liquid_j;
+            // Stress-free equilibrium init has f_neq = 0 on step 1; step 2
+            // collides the streamed shear gradient with the updated viscosity.
+            thermal.step(gate).unwrap();
             (
                 thermal.flow().lattice().grid().state_bits(),
-                thermal
-                    .material_at(EXPOSED)
-                    .unwrap()
-                    .dynamic_viscosity_pa_s(),
-                report.radiation.unwrap().heat_to_liquid_j,
+                viscosity,
+                heat,
             )
         })
     };

@@ -1,5 +1,41 @@
 # CONTRACT: fs-conduction
 
+## Stationary plane sections per metre of depth
+
+`assemble::plane::Section` takes a complete rectangular tiling with one
+declared positive scalar conductivity per rectangle. All material edges and
+segment ends subdivide the grid before its spacing limit is applied. Each
+cell contributes two P1 triangles. The local Fourier operator uses the three
+active basis gradients, with zero out-of-plane derivative. Touching cells
+share trace nodes unless a positive area-specific resistance in m² K/W is
+declared on their interface. Each such contact integrates the temperature
+jump against the consistent linear trace mass. The two sides carry equal and
+opposite heat. A probe at a jump must identify its region.
+
+Each exterior segment requires insulation, a fixed temperature or a positive
+film coefficient and bath temperature. At least one temperature anchor is
+required. At a shared fixed corner the node takes the mean of the incident
+fixed temperatures and the two segments share its reaction equally. A jump
+in prescribed corner temperatures can give mesh-dependent individual heat
+rates. Use interior temperature comparisons for that case.
+
+`Mesh::solve` solves for differences from an anchor temperature under the
+declared iteration and residual limits. It reports a recomputed relative
+linear residual, Kelvin point samples, and signed W/m per segment. Exterior
+heat rates are positive outward. Contact heat rates are positive toward
+increasing x or y. Only exterior rates enter the signed balance in W/m. The
+mesh budget counts rectangles before the diagonal split, capped at 262144.
+Meshing, assembly and Krylov work poll the caller's cancellation gate.
+Neither residual measures spatial error. This path assumes constant materials,
+no generation, and no heat flow through the depth.
+
+Run `frankensim --json system examples/system/steady/plane_section.json` for the
+composite wall. The case inputs and independent target columns come from
+the published [square column](https://doc.comsol.com/6.4/doc/com.comsol.help.models.heat.thermal_bridge_2d_square_column/thermal_bridge_2d_square_column.html)
+and [composite wall](https://doc.comsol.com/6.4/doc/com.comsol.help.models.heat.thermal_bridge_2d_composite_structure/thermal_bridge_2d_composite_structure.html)
+descriptions. The square test evaluates the analytical series directly.
+These two checks alone confer no building standard classification.
+
 ## Canonical scalar diffusion operator on P1 tetrahedral FEM (`diffusion`)
 
 `fs_conduction::diffusion` implements the P1 tetrahedral finite-element
@@ -586,6 +622,25 @@ controls against fresh nonlinear solves with and without convection, and checks
 stale endpoints, insufficient work and malformed dual refusals. Native runtime
 execution remains required. This is a local discrete steady derivative, without
 a continuum, unique-maximum or gradient-error certificate.
+
+## Passes of the area-mean ambient radiation loop
+
+`solve_with_ambient_radiation` and the transient owners that share its loop
+first make tangent passes. Each solves the unchanged solid with every patch law
+linearized at its last mean temperature, which is a Newton step for all patches
+together. A patch colder than its reservoir keeps the bounded secant until its
+step is at most a tenth of its temperature. The tangent passes end when the
+error a Newton step leaves on a fourth power, `1.5 step^2 / T`, is below a
+quarter of `temperature_tolerance_k`, or when a wall leaves the emissivity
+card's range. The accepted pass is always a secant pass, and its temperature,
+heat, decomposition and caller gates are unchanged. `iterations` and
+`max_iterations` count both kinds; `relaxation` applies to the secant passes
+only. The first pass starts from the patch means of `InitialGuess::Free` where
+the caller gives one and the card admits them, a backward-Euler step from its
+predictor, and anything else from the temperature at which the card was read.
+The start changes the number of passes, never a gate. `tests/ambient_radiation.rs`
+bounds the number of solves on a slab whose
+wall temperature is known from an independent bisection.
 
 ## Prescribed temperatures through live contact laws
 
@@ -2966,6 +3021,36 @@ estimate that drifts in the dangerous direction. This crate therefore RECOMPUTES
 (`LinearSolveEvidence::true_relative_residual` / `converged_true`). The
 producing solver's own typed claim is carried verbatim in
 `LinearSolveEvidence::reported` so the two are never confused.
+
+### A guaranteed range for the hottest point (`rc-1109-root-3gc12.29.11`)
+
+`verification::region::peak::bound_peak_temperature` (feature
+`thermal-verification`) hands the assembled problem, any field with the
+prescribed temperatures, and this crate's own adjoint solves to
+`fs_verify::tet::peak_limit`, and returns `lower <= highest temperature <=
+upper` for the continuum problem, with `coldest <= T` everywhere. Nothing is
+assumed of the field: the range holds for any, and widens once the field is off
+by more than the mesh is (`tests/peak_limit.rs`). Constant conductivities from
+data with a finite temperature range are extended as constants for the proof,
+which counts only if the whole proven range lies inside those data; otherwise
+it is refused. Temperature-dependent conductivity, volume heat, imposed cooling
+flux and the geometric cases listed in the `fs-verify` contract are refused by
+name. No claim about input tolerances, the drawing or the film model.
+
+### Rounding of one nodal temperature
+
+`roundoff::nodal_roundoff_bound` maps `gamma_k (|b| + |A||T|)` of every free row
+through the adjoint of the assembled operator. Where a uniform Robin
+coefficient was computed from the field it cools, that adjoint belongs to
+another system. `roundoff::feedback_roundoff_bound` takes the pullback of the
+goal through the complete system instead (`RobinResponse::pullback_mean_htc`
+and its relatives), and adds the declared relative error of those coefficients,
+`e * h * integral |lambda| (max|T| + 2|T_ref|)` over the uniform Robin faces. A
+coefficient that grows with the wall's temperature gives part of every error
+back, so the complete bound is the smaller one: by `1/(1 + p)` for a nearly
+isothermal body with `h ~ dT^p`. Both track assembled magnitudes, not
+cancellation inside an element, and are Estimated. Neither covers the distance
+to the fixed point or the mesh.
 
 ### Goal-controlled regional maximum solves (`q61wp.73`)
 

@@ -29,7 +29,7 @@ impl FreeSurfaceBodyGasConvection for Film {
         let bulk = query.bulk.state();
         let film = query.film.state();
         assert_eq!(query.body_id, 42);
-        assert_eq!(query.face.wall, [-1, 0, 3]);
+        assert_eq!(query.face.wall, [-1, 7, 3]);
         assert_eq!(query.outward_normal, [1.0, 0.0, 0.0]);
         assert_eq!(bulk.pressure.to_bits(), film.pressure.to_bits());
         near(film.temperature, 0.5 * query.surface_temperature_k + 0.5 * bulk.temperature, 1e-13);
@@ -136,7 +136,11 @@ fn convection_coefficient_changes_native_motion_through_the_shared_gas() {
         thermal.step_with_finite_gas_environment(
             &[], &[], controls(), &mut bodies, &[], &[], &mut gas, &[exposed],
             gas_controls(), false, gate).unwrap();
-        (thermal.flow().lattice().grid().state_bits(), gas.state().state().temperature)
+        let gas_t = gas.state().state().temperature;
+        // Stress-free equilibrium init has f_neq = 0 on step 1; step 2
+        // collides the streamed shear gradient with the updated viscosity.
+        thermal.step(gate).unwrap();
+        (thermal.flow().lattice().grid().state_bits(), gas_t)
     });
     let weak = run(50.0);
     let strong = run(5000.0);

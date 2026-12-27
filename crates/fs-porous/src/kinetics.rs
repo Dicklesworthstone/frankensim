@@ -672,9 +672,13 @@ impl FermentationCard {
     pub const fn bread_yeast_default() -> Self {
         Self {
             yeast_enabled: true,
-            // ~5.5e-5 mol glucose/(kg_solid s) at 35 C -> ~1.1e-4 mol CO2/(kg s)
-            // -> ~2.6 mL CO2/(kg s) -> doubles dough volume in ~45-60 min at 35 C.
-            max_glucose_rate_mol_per_kg_s: 5.5e-5,
+            // 2 g fresh yeast per 100 g flour; the rate goes with the yeast. Measured: 315 g of
+            // such dough (64 g water per 100 g flour, 53 % dry) gave 1150-1659 mL CO2 in 4.5 h
+            // at 30 C, mean of four 1435 mL (rheofermentometer; Foods 2020, 9(8):1035, sections
+            // 2.3.3 and 3.5) = 2.1e-5 mol CO2/(kg_solid s), two per glucose. Over the Rosso
+            // factor at 30 C (0.958) and the sugar factor at the preset's 6 % sugar (0.92):
+            // 1.2e-5 (0.96e-5 to 1.4e-5), which doubles the dough in about an hour at 30 C.
+            max_glucose_rate_mol_per_kg_s: 1.2e-5,
             sugar_km_dry_basis: 0.005,
             yeast_t_min_k: 272.15, // -1 C (nonzero metabolic activity at 4 C cold retard)
             yeast_t_opt_k: 308.15, // 35 C

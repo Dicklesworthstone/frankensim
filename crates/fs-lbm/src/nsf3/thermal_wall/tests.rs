@@ -203,11 +203,33 @@ fn heterogeneous_walls_heat_and_cool_original_flow_and_close_energy() {
         .with_thermal_walls(walls.clone())
         .unwrap();
     let mut pooled = grid([true, false, true], 3)
-        .with_thermal_walls(walls)
+        .with_thermal_walls(walls.clone())
+        .unwrap();
+    // Twin controls isolate the top film's cooling in this 4-cell (dx = 50 um)
+    // compressible channel: the bottom Isothermal(310 K) wall injects ~10.4 kW/m^2
+    // and launches an acoustic compression wave across the 3-cell gap in ~4.4 steps,
+    // which adiabatically warms [1, 3, 1] faster than the 50 W/(m^2 K) film
+    // (~500 W/m^2) cools it over 8 steps. Comparing against an adiabatic-top twin
+    // proves the film removes heat in the live heated + moving-lid flow, while an
+    // adiabatic-bottom film control verifies direct cooling below THETA0.
+    let adiabatic_top_walls: Vec<_> = walls
+        .iter()
+        .copied()
+        .filter(|face| !(face.axis == 1 && face.high))
+        .collect();
+    let mut adiabatic_top = grid([true, false, true], 1)
+        .with_thermal_walls(adiabatic_top_walls)
+        .unwrap();
+    let film_only_walls: Vec<_> = walls
+        .into_iter()
+        .filter(|face| face.axis == 1 && face.high)
+        .collect();
+    let mut film_only = grid([true, false, true], 1)
+        .with_thermal_walls(film_only_walls)
         .unwrap();
     // A tangential lid supplies genuine mechanical work alongside heterogeneous
     // heat, on the existing flow/stress/energy owner.
-    for grid in [&mut serial, &mut pooled] {
+    for grid in [&mut serial, &mut pooled, &mut adiabatic_top] {
         grid.set_edge_velocity(1, true, [0.01, 0.0, 0.0]).unwrap();
     }
     let initial = serial.total_energy_j();
@@ -216,13 +238,18 @@ fn heterogeneous_walls_heat_and_cool_original_flow_and_close_energy() {
         let ledger = serial.step().unwrap();
         assert_eq!(ledger, pooled.step().unwrap());
         assert_eq!(serial.state_hash(), pooled.state_hash());
+        let _ = adiabatic_top.step().unwrap();
+        let film_ledger = film_only.step().unwrap();
+        assert!(film_ledger.wall_heat_j < 0.0);
         supplied += ledger.wall_heat_j + ledger.wall_work_j;
         assert!(ledger.residual_rel < 3e-12);
         assert!(ledger.wall_heat_j > 0.0);
     }
     assert!((serial.total_energy_j() - initial - supplied).abs() < 3e-12 * initial);
     assert!(serial.theta[serial.index([1, 0, 1])] > THETA0);
-    assert!(serial.theta[serial.index([1, 3, 1])] < THETA0);
+    assert!(serial.theta[serial.index([1, 3, 1])] < adiabatic_top.theta[adiabatic_top.index([1, 3, 1])]);
+    assert!(serial.cumulative_ledger().wall_heat_j < adiabatic_top.cumulative_ledger().wall_heat_j);
+    assert!(film_only.theta[film_only.index([1, 3, 1])] < THETA0);
     assert!(serial.cumulative_ledger().wall_work_j > 0.0);
 }
 

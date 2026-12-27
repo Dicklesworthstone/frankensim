@@ -352,8 +352,8 @@ pub struct EnergyReport {
     pub iterations: usize,
     /// Recomputed residual of the row-scaled temperature-increment system.
     /// Linear solves report its relative norm, which exceeds the tolerance
-    /// only when the Krylov budget ended with it inside the solver's rounding
-    /// floor (`conjugate::krylov`). Unchanged endpoint probes
+    /// only when the solve stopped inside its rounding floor
+    /// (`conjugate::krylov`). Unchanged endpoint probes
     /// report the roundoff-adjusted residual: `max(norm - Kelvin_roundoff, 0)`
     /// divided by the load norm (absolute when the load is zero). Authored
     /// k(T) uses the original nonlinear operator. See [`EnergyConfig::tolerance`].
@@ -965,6 +965,19 @@ pub(crate) fn solve_energy_inner(
     };
     let (mut solution, mut endpoint_residual) = evaluate(&seed.temperature)?;
     drop(seed);
+    // Keep a bounded Grippo-Lampariello-Lucidi window of recent residuals.
+    // Strict monotone decrease is always tried first (preserving two-cycle
+    // damping on steep conductivity jumps). When a contractive Picard update
+    // is not a strict descent direction of the row-scaled algebraic norm
+    // (e.g., where dk/dT < 0 across table knots), monotone backtracking either
+    // fails outright or accepts a floating-point-noise micro-step (fraction <
+    // 1e-4). A non-monotone fallback against the window maximum breaks that
+    // false stall without ever relaxing the physical endpoint tolerance.
+    const NONMONOTONE_WINDOW: usize = 10;
+    let mut recent_residuals = [0.0_f64; NONMONOTONE_WINDOW];
+    recent_residuals[0] = endpoint_residual;
+    let mut recent_count = 1usize;
+    let mut recent_cursor = 1usize;
     let mut linear_config = *config;
     let mut trial = Vec::new();
     for _ in 0..200 {
@@ -990,23 +1003,54 @@ pub(crate) fn solve_energy_inner(
         iterations = iterations.saturating_add(next.report.iterations);
         if next.temperature != solution.temperature {
             trial.resize(solution.temperature.len(), 0.0);
-            let accepted = nonlinear::backtrack(endpoint_residual, config.tolerance, |fraction| {
-                super::poll(gate)?;
-                for (c, ((value, old), proposed)) in trial.iter_mut()
-                    .zip(&solution.temperature).zip(&next.temperature).enumerate()
-                {
-                    if c.is_multiple_of(4096) { super::poll(gate)?; }
-                    // Keep the full proposal's bits. Subsequent trials remain
-                    // on its segment from the original accepted iterate.
-                    *value = if fraction == 1.0 { *proposed } else {
-                        fraction.mul_add(proposed - old, *old)
-                    };
+            let mut evaluate_fraction =
+                |fraction: f64| -> Result<((EnergySolution, f64), f64), ChtError> {
+                    super::poll(gate)?;
+                    for (c, ((value, old), proposed)) in trial.iter_mut()
+                        .zip(&solution.temperature).zip(&next.temperature).enumerate()
+                    {
+                        if c.is_multiple_of(4096) { super::poll(gate)?; }
+                        // Keep the full proposal's bits. Subsequent trials remain
+                        // on its segment from the original accepted iterate.
+                        *value = if fraction == 1.0 { *proposed } else {
+                            fraction.mul_add(proposed - old, *old)
+                        };
+                    }
+                    let (candidate, residual) = evaluate(&trial)?;
+                    Ok(((candidate, fraction), residual))
+                };
+            let mono = nonlinear::backtrack(
+                endpoint_residual, config.tolerance, &mut evaluate_fraction,
+            )?;
+            let mono_stalled = match &mono {
+                None => true,
+                Some(((_, fraction), residual)) => *residual > config.tolerance && *fraction < 1e-4,
+            };
+            let accepted = if mono_stalled {
+                let reference = recent_residuals[..recent_count]
+                    .iter()
+                    .copied()
+                    .fold(endpoint_residual, f64::max);
+                if reference > endpoint_residual {
+                    let mono_fraction = mono.as_ref().map_or(0.0, |((_, f), _)| *f);
+                    match nonlinear::backtrack(
+                        reference, config.tolerance, &mut evaluate_fraction,
+                    )? {
+                        Some(gll) if mono.is_none() || gll.0.1 > mono_fraction => Some(gll),
+                        _ => mono,
+                    }
+                } else {
+                    mono
                 }
-                evaluate(&trial)
-            })?;
-            if let Some((accepted, residual)) = accepted {
+            } else {
+                mono
+            };
+            if let Some(((accepted, _), residual)) = accepted {
                 solution = accepted;
                 endpoint_residual = residual;
+                recent_residuals[recent_cursor % NONMONOTONE_WINDOW] = residual;
+                recent_cursor += 1;
+                recent_count = recent_count.max(recent_cursor.min(NONMONOTONE_WINDOW));
                 continue;
             }
         }
@@ -1014,7 +1058,7 @@ pub(crate) fn solve_energy_inner(
         // local heat defect remains. Tighten only its algebraic tolerance;
         // the original physical gate and Krylov budget are never widened.
         // An inner solve above its tolerance was accepted at its rounding
-        // floor when its Krylov budget ended (`krylov`). Stop as a Krylov
+        // floor (`krylov`). Stop as a Krylov
         // refusal would: the next round re-solves this same system from the
         // same start. The iterate is unchanged, so the refusal below reports
         // its endpoint residual.

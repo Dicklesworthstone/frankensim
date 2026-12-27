@@ -1921,13 +1921,27 @@ impl<'a> Solver<'a> {
         let imbalance = self.correct(self.config.pressure_tolerance, gate)?;
         self.guard_finite()?;
         // The fan residual joins the momentum residual: the operating point
-        // is part of the steady state.
-        let largest_flux = (0..3)
+        // is part of the steady state. In a transient step, include the active
+        // time-level velocities so an oscillating flow reversing cleanly
+        // through u^{n+1} = 0 does not divide cancellation noise by ~0.
+        let mut largest_flux = (0..3)
             .flat_map(|a| (0..self.vel[a].len()).map(move |i| (a, i)))
             .fold(0.0f64, |m, (a, i)| {
                 m.max((self.vel[a][i] * self.comp_face_area(a, i)).abs())
-            })
-            .max(f64::MIN_POSITIVE);
+            });
+        if let Some(time) = &self.time {
+            for a in 0..3 {
+                for (i, &u) in time.previous[a].iter().enumerate() {
+                    largest_flux = largest_flux.max((u * self.comp_face_area(a, i)).abs());
+                }
+                if let Some(older) = &time.older {
+                    for (i, &u) in older[a].iter().enumerate() {
+                        largest_flux = largest_flux.max((u * self.comp_face_area(a, i)).abs());
+                    }
+                }
+            }
+        }
+        let largest_flux = largest_flux.max(f64::MIN_POSITIVE);
         let mass = imbalance / (self.rho * largest_flux);
         // Only a prospective convergence result needs the additional frozen
         // coupled residual. Ordinary diagonal paths keep their exact arithmetic.
@@ -2049,10 +2063,11 @@ impl<'a> Solver<'a> {
     /// checks every cell against its local volume flux, including quiet pockets.
     /// The bounded extra corrections retain all fixed faces and pressure data.
     /// An already admitted field is unchanged, preserving its thermal epoch.
-    pub(super) fn project(&mut self, gate: &CancelGate) -> Result<(), ChtError> {
+    /// Returns the coupled Darcy/pressure-work residual admitted by the gate
+    /// (0.0 for ordinary diagonal flows) so callers do not under-report it.
+    pub(super) fn project(&mut self, gate: &CancelGate) -> Result<f64, ChtError> {
         self.project_continuity(gate)?;
-        self.admit_projected_darcy(gate)?;
-        Ok(())
+        self.admit_projected_darcy(gate)
     }
 
     /// Observe the SAME projected endpoint and time levels that a rotating
@@ -2264,6 +2279,7 @@ impl<'a> Solver<'a> {
         let mut a_p_relaxed = vec![0.0f64; rows];
         let mut neighbour_sum = vec![0.0f64; rows];
         let mut areas = vec![0.0f64; rows];
+        let mut inertia_scale_sq = 0.0f64;
         for (row, &index) in comp.unknowns.iter().enumerate() {
             if row % 4096 == 0 {
                 poll(gate)?;
@@ -2555,6 +2571,7 @@ impl<'a> Solver<'a> {
                 a_p += diagonal;
                 rhs -= cross_force;
             }
+            let mut inertia_scale = 0.0;
             if let Some(time) = &self.time {
                 // rho V du/dt over the staggered volume.
                 let c = match &time.face_mass_kg {
@@ -2568,10 +2585,13 @@ impl<'a> Solver<'a> {
                             (-0.5f64).mul_add(older[a][index], 2.0 * time.previous[a][index]),
                             rhs,
                         );
+                        inertia_scale = c * (2.0 * time.previous[a][index].abs()
+                            + 0.5 * older[a][index].abs());
                     }
                     _ => {
                         a_p += c;
                         rhs = c.mul_add(time.previous[a][index], rhs);
+                        inertia_scale = c * time.previous[a][index].abs();
                     }
                 }
             }
@@ -2625,6 +2645,10 @@ impl<'a> Solver<'a> {
             }
             let relaxed = a_p / alpha;
             rhs = ((1.0 - alpha) * relaxed).mul_add(self.vel[a][index], rhs);
+            if inertia_scale > 0.0 && relaxed > 0.0 {
+                let scaled_inertia = inertia_scale / relaxed;
+                inertia_scale_sq += scaled_inertia * scaled_inertia;
+            }
             coo.push(row, row, relaxed);
             b[row] = rhs;
             a_p_relaxed[row] = relaxed;
@@ -2637,8 +2661,12 @@ impl<'a> Solver<'a> {
         // Relative to the flow's momentum scale: the largest RMS right-hand
         // side over the components (a component that vanishes by symmetry
         // has a round-off `b`, and its own ratio would be noise over noise).
+        // For transient steps, retain the row-scaled inertial forcing norm so
+        // an exact velocity zero-crossing (`c * u_prev + A * dp == 0`) does
+        // not collapse `||b||` to floating-point cancellation noise.
         let rows_root = fs_math::det::sqrt(rows as f64);
-        self.momentum_rms[a] = norm(&b) / rows_root;
+        let rhs_scale = norm(&b).max(fs_math::det::sqrt(inertia_scale_sq));
+        self.momentum_rms[a] = rhs_scale / rows_root;
         let scale = rows_root * self.momentum_rms.iter().fold(0.0f64, |m, v| m.max(*v));
         let residual = fs_math::det::sqrt(
             r.iter()
@@ -2722,6 +2750,7 @@ impl<'a> Solver<'a> {
         let mut b = vec![0.0f64; rows];
         let mut imbalance = 0.0f64;
         let mut drains = vec![false; rows];
+        let mut flux_scale = vec![0.0f64; rows];
         for (row, &c) in cells.iter().enumerate() {
             if row % 4096 == 0 {
                 poll(gate)?;
@@ -2729,8 +2758,11 @@ impl<'a> Solver<'a> {
             let at = self.domain.coords(c);
             let mut diag = 0.0;
             let mut net = 0.0;
+            let mut magnitude = 0.0;
             for side in 0..6 {
-                net += self.outward_mass(at, side);
+                let mass_flux = self.outward_mass(at, side);
+                net += mass_flux;
+                magnitude += mass_flux.abs();
                 let axis = side / 2;
                 let plus = side % 2 == 1;
                 let face = self.cell_face(axis, at, plus);
@@ -2756,10 +2788,16 @@ impl<'a> Solver<'a> {
                 }
             }
             imbalance = imbalance.max(net.abs());
+            flux_scale[row] = magnitude;
             coo.push(row, row, diag);
             b[row] = -net;
         }
         // Components that reach no outlet are singular: pin one cell each.
+        // Pick the cell with the largest local flux magnitude (tie-breaking by
+        // lowest row index) so the O(N * eps) global compatibility roundoff
+        // never gets amplified by dividing by a stagnant corner cell's tiny flux.
+        // Note: in a closed cavity, absolute pressure shifts with the chosen
+        // pin cell while all pressure differences remain invariant.
         let mut component = vec![usize::MAX; rows];
         let mut pins = Vec::new();
         for start in 0..rows {
@@ -2769,8 +2807,15 @@ impl<'a> Solver<'a> {
             let mut stack = vec![start];
             component[start] = start;
             let mut drained = false;
+            let mut best_pin = start;
+            let mut best_scale = flux_scale[start];
             while let Some(row) = stack.pop() {
                 drained |= drains[row];
+                let scale = flux_scale[row];
+                if scale > best_scale || (scale == best_scale && row < best_pin) {
+                    best_pin = row;
+                    best_scale = scale;
+                }
                 let at = self.domain.coords(cells[row]);
                 for side in 0..6 {
                     let axis = side / 2;
@@ -2794,7 +2839,7 @@ impl<'a> Solver<'a> {
                 }
             }
             if !drained {
-                pins.push(start);
+                pins.push(best_pin);
             }
         }
         for &row in &pins {

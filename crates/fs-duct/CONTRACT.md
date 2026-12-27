@@ -1,5 +1,18 @@
 # fs-duct — Contract
 
+## Pressure transfer on a uniform frequency grid
+
+`reflectance::ReflectionPlan` converts finite harmonic transfer samples
+(`exp(-iωt)`) to a real circular impulse response. All channels on a grid
+share one FFT plan and window. Each channel overwrites all frequency bins.
+The static response passes unchanged, the remaining bins are conjugated
+before windowing and only the real Nyquist component contributes.
+The plan rejects mismatched grids and requires a power-of-two transform
+of 2 through 1,048,576 samples. It does not infer propagation delay, choose
+a taper or certify convergence, causality or passivity. The reflection
+tests in `dg_scattering_reflection` exercise a delayed pressure impulse
+and compare reused channels to an independent one-shot transform.
+
 ## Reservoir feed and commanded pressure (`live_duct`)
 
 `MatchedRestriction` connects a duct inlet to a restriction of effective

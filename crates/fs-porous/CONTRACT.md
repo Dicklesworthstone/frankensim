@@ -255,7 +255,25 @@ mutating accepted states.
 - `G2`/`KQ2` culinary oracles: USDA FSIS Appendix A beef/poultry `P_{T_ref}^z`
   dwell tables, Datta/Farkas potato deep-frying crust/moisture/post-lift oil
   imbibition, Zhang/Datta bread-baking core-T and oven-spring, and insulated food
-  carrier crust sog-out `Delta_T_crisp = T_g(w_w) - T_crust` collapse.
+  carrier crust sog-out `Delta_T_crisp = T_g(w_w) - T_crust` collapse; and the CO2 a
+  yeasted dough gives in 4.5 h at 30 C against the four doughs its yeast rate was
+  taken from (Foods 2020, 9(8):1035).
+- Baking dough: gas sits as bubbles in a wet matrix (`gas_in_bubbles`, Maxwell-Eucken
+  twice), held within 15 % of the conductivity measured in proving dough from 15 % to
+  60 % gas (Zuniga and Le-Bail 2009). A crust closes over the loaf as its outer 1.3 mm
+  dries (`DriedCrustSpec::wheat_bread`): vapour then crosses that skin in series with the
+  film at 0.0187 of still air's permeability (Hirte, Wageningen University 2011, measured
+  at 25 C and assumed to keep that ratio to air when hot). Steam condensing on the loaf
+  does not meet it. Neither number was taken from a baking loaf. Graded on one measured
+  loaf in `fs-cli` (`tests/kitchen_recipe.rs`): it grows as measured, its middle is about
+  a fifth late and it loses 13.2 % of its weight, not 8.9 % (`frankensim-vnvos`).
+- Dough swells at the rate its gas overpressure drives against `swelling_viscosity_pa_s`:
+  the exact law for bubbles in an incompressible liquid at the cell's own gas fraction,
+  with dense dough's viscosity from creep tests (Matsushita and others 2019). Raw dough at
+  18 % gas is 4.6 times stiffer than dough that is half gas. No claim: warm dough thinning
+  before its starch swells, cell walls breaking, gas lost by a collapsing loaf.
+- `crust_thickness_mm` counts outer cells below the dry threshold, or past 100 C with half
+  their water gone; wet crumb at the boiling point is not crust.
 - `fs-ports` `Component` conformance (`check_component`, multi-basis gas+liquid
   streams, `volumetric_heat` Watt-integrated `heat_field`, reactive
   `carried_production` + `audit_carried_reactions`, `StateIdentityCharterV2`

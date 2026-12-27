@@ -61,24 +61,37 @@ impl FreeSurface3 {
                 self.local_geometric_fill(p).map(|(fill, _)| fill)
             }
         };
+        let tangents: [usize; 2] = match axis {
+            0 => [1, 2],
+            1 => [0, 2],
+            _ => [0, 1],
+        };
         let mut cache = BTreeMap::new();
         let mut sample = |position: [i64; 3]| -> Option<f64> {
             if let Some(&value) = cache.get(&position) {
                 return Some(value);
             }
-            let mut sum = physical(position)?;
+            let center = physical(position)?;
+            let mut sum = center;
             let mut count = 1.0;
-            for tangent in 0..3 {
-                if tangent == axis { continue; }
-                let mut plus = position;
-                let mut minus = position;
-                plus[tangent] += 1;
-                minus[tangent] -= 1;
-                // Complete pairs keep the filter centered even at transverse
-                // walls. Affine physical planes therefore retain their angle.
-                if let (Some(a), Some(b)) = (physical(plus), physical(minus)) {
-                    sum += a + b;
-                    count += 2.0;
+            // Average all in-domain physical neighbors in the 3x3 wall-plane
+            // neighborhood. Away from transverse walls the 9-point stencil is
+            // symmetric and preserves affine planes exactly; at transverse
+            // walls and corners it retains adjacent diagonal wet cells so
+            // newly activated corner cells do not suffer a vanishing tangent
+            // gradient and spurious contact-line speed blowup.
+            for d0 in -1_i64..=1 {
+                for d1 in -1_i64..=1 {
+                    if d0 == 0 && d1 == 0 {
+                        continue;
+                    }
+                    let mut neighbor = position;
+                    neighbor[tangents[0]] += d0;
+                    neighbor[tangents[1]] += d1;
+                    if let Some(v) = physical(neighbor) {
+                        sum += v;
+                        count += 1.0;
+                    }
                 }
             }
             let value = sum / count;

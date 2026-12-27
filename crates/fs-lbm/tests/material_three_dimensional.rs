@@ -112,10 +112,22 @@ fn dimensions_and_budget_are_refused_before_raw_constructor_panics() {
 fn three_dimensional_boundaries_reject_nonphysical_values() {
     let material = FluidTransportState::try_new(1000.0, 4000.0, 0.6, 0.001).unwrap();
     let scale = plan_scaling_from_material(&material, 1e-4, 1e-3, 0.0).unwrap();
-    for value in [0.0, -1.0, f64::NAN, f64::INFINITY, 300.0] {
+    for value in [0.0, -1.0, f64::NAN, f64::INFINITY] {
         let mut b = boundary(); b.bottom_temperature_k = value;
         assert!(scale.thermal_slab3(b).is_err());
     }
+    // Commit e0334719a8 intentionally admitted isothermal 3-D slabs
+    // (bottom == top, matching 2-D material_scaling) with zero thermal
+    // populations (`t_bottom == t_top == t_ref == 0.0`) and a one-kelvin
+    // temperature coordinate scale anchored at `top_temperature_k`.
+    let mut isothermal = boundary();
+    isothermal.bottom_temperature_k = isothermal.top_temperature_k;
+    let slab = scale.thermal_slab3(isothermal).unwrap();
+    close(slab.lattice.t_bottom, 0.0);
+    close(slab.lattice.t_top, 0.0);
+    close(slab.lattice.t_ref, 0.0);
+    close(slab.temperature_si(0.0).unwrap(), isothermal.top_temperature_k);
+    close(slab.temperature_si(1.0).unwrap(), isothermal.top_temperature_k + 1.0);
     for value in [-1.0, f64::NAN, f64::INFINITY] {
         let mut b = boundary(); b.gravity_m_s2 = value;
         assert!(scale.thermal_slab3(b).is_err());

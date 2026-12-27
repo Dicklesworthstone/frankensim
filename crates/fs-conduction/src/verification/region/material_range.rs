@@ -25,7 +25,7 @@ pub struct SlabValidatedRegionMean {
     pub comparison_attempts: usize,
 }
 
-fn constant_extension(model: &ConductivityModel) -> Result<ConductivityModel> {
+pub(super) fn constant_extension(model: &ConductivityModel) -> Result<ConductivityModel> {
     if model.is_temperature_dependent() {
         return Err(unsupported("slab validity cannot freeze a temperature-dependent conductivity"));
     }

@@ -399,6 +399,9 @@ impl FactoredNetwork {
     ///   (polled in every solve and before the report is built).
     pub fn fault(&self, branches: &[FaultBranch], cx: &Cx<'_>) -> Result<FaultReport, AcNetError> {
         let net = self.assembled();
+        if let Some(id) = &net.induction_motor {
+            return Err(crate::motor::fault_refusal(id));
+        }
         let valid = validate(net, branches)?;
         // A branch inside one gauge island leaves no net current there; one
         // across an island's boundary would be returned by the gauge.

@@ -18,6 +18,13 @@ use fs_exec::CancelGate;
 
 const MAX_RECONSTRUCTION_ITERATIONS: usize = 200;
 
+fn span(temperature: &[f64]) -> (f64, f64) {
+    temperature.iter().fold(
+        (f64::INFINITY, f64::NEG_INFINITY),
+        |(lo, hi), &t| (lo.min(t), hi.max(t)),
+    )
+}
+
 /// Native temperature transport needs no inferred material chart: constant Cp
 /// factors out of minmod. Molecular coefficients, old-time storage, sources,
 /// compact components and contact laws retain their original owners.
@@ -55,27 +62,41 @@ pub(super) fn solve(
     let mut iterations = solution.report.iterations;
     let mut linear_config = *config;
     let mut endpoint_residual = f64::INFINITY;
+    // Whether the inner solve still reaches the tolerances it is asked for.
+    let mut resolvable = true;
+    // While the correction still moves, a step is solved only this well: a
+    // hundredth of the last relative change. Solving each one to the caller's
+    // tolerance costs most of the work and is undone by the next correction.
+    let mut step_tolerance = {
+        let (lo, hi) = span(&solution.temperature);
+        1e-4 * (hi - lo) / hi.abs().max(lo.abs())
+    };
 
     for _ in 0..MAX_RECONSTRUCTION_ITERATIONS {
         super::super::poll(gate)?;
+        let step_config = EnergyConfig {
+            tolerance: step_tolerance.max(linear_config.tolerance),
+            ..linear_config
+        };
         let next = solve_energy_field_once(
-            domain, fluid, solids, flow, setup, &linear_config, step,
+            domain, fluid, solids, flow, setup, &step_config, step,
             Some((&solution.temperature, Some(&solution.temperature))), molecular_conductivity,
             None, false, gate,
         )?;
         iterations = iterations.saturating_add(next.report.iterations);
-        let (lo, hi) = next.temperature.iter().fold(
-            (f64::INFINITY, f64::NEG_INFINITY),
-            |(lo, hi), &t| (lo.min(t), hi.max(t)),
-        );
+        let (lo, hi) = span(&next.temperature);
         let change = next.temperature.iter().zip(&solution.temperature)
             .fold(0.0_f64, |maximum, (a, b)| maximum.max((a - b).abs()));
+        // An accepted solve reports a residual above its tolerance only at
+        // its rounding floor.
+        let attained = next.report.relative_residual <= step_config.tolerance;
         solution = next;
         // At a nearly uniform Kelvin field the span can be smaller than an
         // ULP. This allowance only proposes an endpoint check; it does not
         // relax either of the original acceptance residuals below.
         let proposal_roundoff = 32.0 * f64::EPSILON * lo.abs().max(hi.abs());
         if change > 1e-10 * (hi - lo).max(1e-12) + proposal_roundoff {
+            step_tolerance = step_tolerance.min(0.01 * change / hi.abs().max(lo.abs()));
             continue;
         }
         // This rebuilds the same conservative face law at the UNCHANGED new
@@ -97,10 +118,21 @@ pub(super) fn solve(
                 ..
             }) => {
                 endpoint_residual = relative_residual;
+                if step_tolerance > linear_config.tolerance {
+                    step_tolerance = 0.0;
+                    continue;
+                }
                 // Tighten only the inner solve; the physical acceptance
                 // tolerance and the original accounting window stay fixed.
-                let tighter = 0.1 * linear_config.tolerance;
-                if tighter > 0.0 { linear_config.tolerance = tighter; }
+                // Below its rounding floor a tighter inner solve cannot help:
+                // return to the last tolerance it reached and let further
+                // corrections settle.
+                if !attained {
+                    linear_config.tolerance = config.tolerance.min(10.0 * linear_config.tolerance);
+                    resolvable = false;
+                } else if resolvable && 0.1 * linear_config.tolerance > 0.0 {
+                    linear_config.tolerance *= 0.1;
+                }
             }
             Err(error) => return Err(error),
         }

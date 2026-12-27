@@ -49,6 +49,7 @@ use crate::material::{ConductivityModel, ElementConductivity, ElementMaterials};
 use crate::mesh::ConductionMesh;
 
 mod element;
+pub mod plane;
 
 /// Elements (or faces) processed between cancellation polls.
 pub const ASSEMBLY_TILE: usize = 512;
@@ -172,11 +173,14 @@ impl DofMap {
         boundary: &ThermalBoundary,
         vertex_count: usize,
     ) -> Result<DofMap, ConductionError> {
-        if boundary
-            .dirichlet()
-            .iter()
-            .any(|&(vertex, _)| vertex >= vertex_count)
-        {
+        Self::from_ordered_fixed(boundary.dirichlet(), vertex_count)
+    }
+
+    fn from_ordered_fixed(
+        dirichlet: &[(usize, f64)],
+        vertex_count: usize,
+    ) -> Result<DofMap, ConductionError> {
+        if dirichlet.iter().any(|&(vertex, _)| vertex >= vertex_count) {
             return Err(ConductionError::Config {
                 parameter: "prescribed temperature vertex",
                 what: "boundary vertex is outside the requested degree-of-freedom map".into(),
@@ -184,8 +188,8 @@ impl DofMap {
         }
         let mut slot = vec![usize::MAX; vertex_count];
         let mut prescribed = vec![0.0f64; vertex_count];
-        let mut fixed = Vec::with_capacity(boundary.dirichlet().len());
-        for &(v, value) in boundary.dirichlet() {
+        let mut fixed = Vec::with_capacity(dirichlet.len());
+        for &(v, value) in dirichlet {
             slot[v] = usize::MAX;
             prescribed[v] = value;
             fixed.push(v);

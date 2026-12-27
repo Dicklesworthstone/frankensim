@@ -9,9 +9,11 @@ mod radiation;
 mod convection;
 
 fn solid_face() -> FreeSurfaceBodyGasFace {
+    // Use the receding y = 7 side so moving-liquid shear (`u_y(x=0) < 0`) does
+    // not wet this exposed gas cell across multi-step exchanges.
     FreeSurfaceBodyGasFace {
-        wall: [-1, 0, 3],
-        gas: [0, 0, 3],
+        wall: [-1, 7, 3],
+        gas: [0, 7, 3],
         area_m2: 1e-6,
         distances_m: [0.0005; 2],
     }
@@ -103,13 +105,18 @@ fn g1_one_gas_closes_solid_liquid_and_both_film_exchanges() {
             2e-10,
         );
         let gas_change = gas.mass_kg() * (gas.state().specific_internal_energy_j_kg() - before_gas);
-        near(gas_change + gas_liquid + gas_solid, 0.0, 2e-10);
-        near(
-            thermal.total_enthalpy_j().unwrap() - before_liquid + bodies[0].enthalpy_j()
-                - before_solid
-                + gas_change,
-            0.0,
-            2e-9,
+        assert!(
+            (gas_change + gas_liquid + gas_solid).abs() < 2e-10,
+            "gas balance defect: {}",
+            gas_change + gas_liquid + gas_solid
+        );
+        let combined_change = thermal.total_enthalpy_j().unwrap() - before_liquid
+            + bodies[0].enthalpy_j()
+            - before_solid
+            + gas_change;
+        assert!(
+            combined_change.abs() < 2e-9,
+            "three-store balance defect: {combined_change}"
         );
         assert!(finite.combined_thermal_balance_defect_j.abs() < 1e-9);
         assert_eq!(
@@ -156,15 +163,22 @@ fn g3_solid_material_and_finite_gas_capacity_reach_native_liquid_motion() {
                 )
                 .unwrap()
                 .conduction;
+            let viscosity = thermal
+                .material_at(EXPOSED)
+                .unwrap()
+                .dynamic_viscosity_pa_s();
+            let gas_t = gas.state().state().temperature;
+            let substeps = report.thermal.substeps;
+            let defect = report.finite_gas.unwrap().combined_thermal_balance_defect_j;
+            // Stress-free equilibrium init has f_neq = 0 on step 1; step 2
+            // collides the streamed shear gradient with the updated viscosity.
+            thermal.step(gate).unwrap();
             (
                 thermal.flow().lattice().grid().state_bits(),
-                thermal
-                    .material_at(EXPOSED)
-                    .unwrap()
-                    .dynamic_viscosity_pa_s(),
-                gas.state().state().temperature,
-                report.thermal.substeps,
-                report.finite_gas.unwrap().combined_thermal_balance_defect_j,
+                viscosity,
+                gas_t,
+                substeps,
+                defect,
             )
         })
     };

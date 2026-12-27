@@ -50,6 +50,17 @@ pub enum KitchenElementError {
         /// Observed scalar width.
         actual: usize,
     },
+    /// A cookware or heated-equipment surface exceeded its hard material thermal
+    /// safety ceiling (e.g., PTFE fluoropolymer decomposition above 260 C / 533.15 K
+    /// or tin-lined copper melting above 231.93 C / 505.08 K).
+    SurfaceCeilingExceeded {
+        /// Surface identifier or card slug.
+        surface: String,
+        /// Observed surface temperature [K].
+        temp_k: f64,
+        /// Hard admissible upper temperature ceiling [K].
+        max_safe_temp_k: f64,
+    },
     /// Cancellation requested through `Cx`.
     Cancelled,
 }
@@ -96,6 +107,15 @@ impl fmt::Display for KitchenElementError {
             } => write!(
                 f,
                 "{vector} length mismatch: expected {expected}, got {actual}"
+            ),
+            Self::SurfaceCeilingExceeded {
+                surface,
+                temp_k,
+                max_safe_temp_k,
+            } => write!(
+                f,
+                "surface `{surface}` temperature {temp_k:.2} K exceeds hard safe ceiling {max_safe_temp_k:.2} K ({:.2} C)",
+                max_safe_temp_k - 273.15
             ),
             Self::Cancelled => write!(f, "cancelled"),
         }
@@ -185,6 +205,19 @@ pub(super) fn heat_port(
     role: PortRole,
 ) -> Result<PortSpec, KitchenElementError> {
     PortSpec::heat(stable_id(name)?, role).map_err(KitchenElementError::StreamBasis)
+}
+
+pub(super) fn electrical_power_port(
+    name: &'static str,
+    role: PortRole,
+) -> Result<PortSpec, KitchenElementError> {
+    PortSpec::power(
+        stable_id(name)?,
+        fs_ports::PortKind::ElectricalVoltageCurrent,
+        role,
+        NonZeroUsize::MIN,
+    )
+    .map_err(KitchenElementError::StreamBasis)
 }
 
 pub(super) fn signal_in_port(

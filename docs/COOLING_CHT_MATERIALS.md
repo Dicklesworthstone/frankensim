@@ -15,6 +15,11 @@ solid storage, as described in the transient section.
 Neither mode introduces compressibility, models melting, or establishes phase
 stability. Source errors, missing properties and out-of-domain reference states
 refuse before solving; the evolving mode also checks every trial and endpoint.
+A frozen solid or liquid card can still end up hotter or colder than its values
+were measured. The run then completes, and the result lists each such value
+under `outside_card_range` with the range the card covers and the temperatures
+the body ended at, and opens `no_claim` with the same words. A frozen gas record
+states no range, so nothing is listed for it.
 
 ## Choosing convection discretizations
 

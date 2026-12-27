@@ -3,6 +3,7 @@
 use fs_duct::dg::{
     DgBoundary, DgDuct, DgFluidMaterial, DgMesh, DgScatteringResponse, PortId,
 };
+use fs_duct::reflectance::ReflectionPlan;
 use fs_duct::{Duct, DuctError, Segment};
 use fs_material::fluid_acoustics::FluidAcousticState;
 use fs_material::gas::{GasSpec, GasState};
@@ -37,6 +38,63 @@ fn impedance(medium: FluidAcousticState) -> f64 {
 
 fn cis(angle: f64) -> C64 {
     C64::new(det::cos(angle), det::sin(angle))
+}
+
+#[test]
+fn reflection_plan_adds_propagation_and_window_delays_in_pressure() {
+    use std::f64::consts::TAU;
+
+    let phase = |k| TAU * k as f64 / 256.0;
+    let mut window: Vec<_> = (0..=128).map(|k| cis(-2.0 * phase(k))).collect();
+    window[0] = C64::ZERO; // The window must not change the static pressure.
+    let mut plan = ReflectionPlan::new(&window).unwrap();
+    for gain in [0.625, -0.625, 0.0] {
+        let response: Vec<_> = (0..=128)
+            .map(|k| C64::new(gain, 0.0) * cis(3.0 * phase(k)))
+            .collect();
+        let taps = plan.impulse_response(&response).unwrap();
+        assert_eq!(taps.len(), 256);
+        for (i, tap) in taps.iter().enumerate() {
+            let expected_pa = if i == 5 { 80.0 * gain } else { 0.0 };
+            assert!(
+                (80.0 * tap - expected_pa).abs() < 1e-11,
+                "sample {i}: {tap}"
+            );
+        }
+    }
+    assert!(plan.impulse_response(&window[..128]).is_err());
+    for len in [0, 1, 4] {
+        assert!(ReflectionPlan::new(&window[..len]).is_err());
+    }
+}
+
+#[test]
+fn reflection_plan_matches_one_shot_pressure_conversion_bit_for_bit() {
+    use fs_fft::{C64 as Bin, Fft};
+
+    const N: usize = 1024;
+    let response: Vec<_> = (0..=N / 2).map(|k| cis(0.1 + k as f64 * 0.034)).collect();
+    let window: Vec<_> = (0..=N / 2).map(|k| cis(-0.23 - k as f64 * 0.015)).collect();
+    // Scalar driving-point calculation before sharing the plan. The complex
+    // endpoint inputs also exercise the DC and real Nyquist projections.
+    let mut bins = vec![Bin::default(); N];
+    bins[0] = Bin::new(response[0].re, 0.0);
+    for k in 1..=N / 2 {
+        let w = C64::new(response[k].re, -response[k].im) * window[k];
+        bins[k] = Bin::new(w.re, w.im);
+        bins[N - k] = Bin::new(w.re, -w.im);
+    }
+    bins[N / 2].im = 0.0;
+    Fft::new(N).inverse(&mut bins, &mut vec![Bin::default(); N]);
+    let mut plan = ReflectionPlan::new(&window).unwrap();
+    for _ in 0..2 {
+        let taps = plan.impulse_response(&response).unwrap();
+        assert_eq!(taps.len(), N);
+        for (i, (tap, bin)) in taps.iter().zip(&bins).enumerate() {
+            assert_eq!(tap.to_bits(), bin.re.to_bits(), "pressure tap {i}");
+        }
+        plan.impulse_response(&window).unwrap();
+    }
 }
 
 fn power_identity(response: &DgScatteringResponse) {

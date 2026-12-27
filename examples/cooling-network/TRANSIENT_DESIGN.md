@@ -183,4 +183,13 @@ an independent adaptive NumPy reference selects a multiplier near 0.71838045:
 the 20 W pulse becomes approximately 14.367609 W, with a passing peak near
 314.999998 K and about 431.028271 J of input. Its cooled final maximum is
 302.149715 K. These are independent mathematical checks, not Rust execution.
-The added Rust tests for workload scaling and design remain unexecuted.
+
+FrankenSim itself (measured 2026-12-21 with the command above) selects a
+multiplier of 0.7656970: the 20 W pulse becomes 15.313940 W, the sampled peak is
+314.9999990 K at 30 seconds, and the input is 459.418201 J. The final maximum is
+302.3106082 K. That is 6.6% more power than the reference for the same limit,
+and the reason is the heat capacity: since 05db922bf FrankenSim lumps it at the
+mesh vertices, while the reference spreads it over each tetrahedron. On this
+12-tet mesh the lumped rule samples lower peaks (see the fan numbers above), so
+more power passes. The two rules converge as the mesh is refined; on a mesh this
+coarse, read either number as an illustration and not as a rating.

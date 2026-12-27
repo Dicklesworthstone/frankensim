@@ -1,7 +1,7 @@
 //! E4 moving-conductor MQS and 2.5-D multislice ladder verification
 //! (`frankensim-ext-em-moving-conductor-jven`, `e4.em_moving_conductor`):
 //! - A-002 MQS dimensionless regime monitors & escalation refusals (EQS / full-wave / Peclet)
-//! - Exact 1-D moving-slab & TEAM-30a-style cylindrical induction rotor torque-slip oracles
+//! - Exact 1-D moving-slab & unwrapped cylindrical induction rotor torque-slip oracles
 //!   (locked rotor, motoring, synchronous, generator braking) with exact PO-13 three-way power closure
 //! - Lab-frame (`v != 0`) vs co-moving/rotating-frame (`v = 0`, slip frequency) equivalence gate
 //! - Real 2-D `PlanarEddy::step_with_eulerian_velocity_candidate` FE solve + Lorentz loads +
@@ -194,7 +194,7 @@ fn g1_mqs_regime_a002_monitors_and_escalation_refusals() {
 }
 
 #[test]
-fn g1_moving_slab_and_team30a_induction_rotor_three_way_power_and_frame_agreement() {
+fn g1_moving_slab_and_induction_rotor_three_way_power_and_frame_agreement() {
     let base_slab = MovingSlabAnalyticSpec {
         thickness_m: 0.008,
         conductivity_s_m: 2.5e7,
@@ -250,7 +250,7 @@ fn g1_moving_slab_and_team30a_induction_rotor_three_way_power_and_frame_agreemen
     );
     assert!(generator.power_closure_residual_w <= 1.0e-10 * generator.airgap_power_w.abs());
 
-    // Exact ALE/lab-frame vs co-moving/rotating-frame equivalence on TEAM-30a-style rotor:
+    // Exact ALE/lab-frame vs co-moving/rotating-frame equivalence on the unwrapped rotor:
     let omega_e = 2.0 * core::f64::consts::PI * 60.0; // 60 Hz, 2 pole pairs -> 1800 rpm = 188.496 rad/s
     let slip_test = 0.05;
     let omega_r = (1.0 - slip_test) * (omega_e / 2.0);
@@ -568,7 +568,7 @@ fn e4_em_moving_conductor_end_to_end_gate() {
         ThreeWayPowerClosureReceipt::from_planar_moving_step(c1.step(), dt, 1.0e-9).unwrap();
     assert!(replay_exact && closure.closure_residual.abs() <= 1.0e-10);
 
-    // 3. TEAM-30a-style lab vs co-moving rotor frame agreement.
+    // 3. Unwrapped rotor: lab vs co-moving rotor frame agreement.
     let omega_e = 2.0 * core::f64::consts::PI * 60.0;
     let slip = 0.05;
     let r_lab = evaluate_induction_rotor_envelope(InductionRotorEnvelopeSpec {

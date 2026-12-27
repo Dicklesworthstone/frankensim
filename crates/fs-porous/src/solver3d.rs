@@ -1377,7 +1377,8 @@ impl PorousSolver3d {
                         cell.temperature_k,
                         cell.kinetics.starch_gelatinization,
                     );
-                    let eff_visc = ale.dough_matrix_viscosity_pa_s
+                    let gas = cell.porosity(rho_s) * cell.saturations(rho_s).3;
+                    let eff_visc = ale.swelling_viscosity_pa_s(gas)
                         * (1.0 + ale.dough_setting_stiffness_gain * lock);
                     let max_expand_ratio = (p_g / p_atm).min(1.5);
                     let eps_dot = overpressure / eff_visc;
@@ -2421,12 +2422,19 @@ impl PorousSolver3d {
                     * RHO_WATER_KG_M3)
                     .max(0.0);
                 cell_open_g[bf.cell] += gf;
+                // Vapour leaving crosses a dried crust, here read in the face's own cell; steam
+                // condensing on the outside does not.
+                let g_out = self.material().capillary.dried_crust.map_or(gf, |crust| {
+                    let skin_m = (2.0 * bf.half_dx_m).min(crust.thickness_m);
+                    let dried_m = skin_m * self.thermo.share_of_water_lost(&cells[bf.cell]);
+                    crust.behind_film(gf, bf.area_m2, dried_m, t_film)
+                });
                 open_faces.push(OpenFace3d {
                     face_idx: fi,
                     cell: bf.cell,
                     area_m2: bf.area_m2,
                     g_orig: gf,
-                    g_active: gf,
+                    g_active: g_out,
                     p_amb: p_vapor_ambient_pa,
                     t_amb: t_ambient_k,
                     max_cond,
@@ -4307,6 +4315,13 @@ impl Component for PorousBody3d {
             self.solver.step_config().theta,
         ];
         words.extend(scalars.iter().map(|v| v.to_bits()));
+        if let Some(crust) = mat.capillary.dried_crust {
+            words.push(crust.thickness_m.to_bits());
+            words.push(crust.vapor_share_of_air.to_bits());
+        }
+        if mat.gas_in_bubbles {
+            words.push(1);
+        }
         words.push(u64::from(aniso.enabled));
     }
 }

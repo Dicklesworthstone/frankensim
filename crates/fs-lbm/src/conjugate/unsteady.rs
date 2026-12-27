@@ -401,9 +401,10 @@ impl<'a> Marcher<'a> {
     ) -> Result<usize, ChtError> {
         finite("unsteady.inlet_schedule", inflow)?;
         self.solver.scale_inlets(inflow);
-        let (inner, residuals) = converge_step(&mut self.solver, self.unsteady, step, gate)?;
+        let (inner, mut residuals) = converge_step(&mut self.solver, self.unsteady, step, gate)?;
         if !self.solver.has_coriolis() {
-            self.solver.project(gate)?;
+            let coupled = self.solver.project(gate)?;
+            residuals.1 = residuals.1.max(coupled);
             self.solver.update_sgs(gate)?;
         }
         self.sweeps += inner;
@@ -474,18 +475,17 @@ impl<'a> Marcher<'a> {
             ),
             None => self.solver.field(),
         };
-        let flow = if self.solver.has_coriolis() {
-            // The accepted endpoint already passed tight continuity and its
-            // frozen momentum gate. History has since rolled forward for the
-            // next interval; reassembling now would audit an unadvanced step.
-            poll(gate)?;
-            self.solver.guard_finite()?;
-            self.solver
-                .finish_projected(fluid, self.sweeps, self.residuals)
-        } else {
-            self.solver
-                .finish(fluid, self.sweeps, self.residuals, gate)?
-        };
+        // Every accepted time step already passed tight continuity, SGS
+        // refresh, and frozen coupled-momentum admission on its own time
+        // levels inside `Marcher::solve_step` (or `converge_step` for
+        // Coriolis). History has since rolled forward for the next interval
+        // (`advance_time` / `start_time`), so reassembling momentum via
+        // `Solver::finish` here would audit an unadvanced step without inertia.
+        poll(gate)?;
+        self.solver.guard_finite()?;
+        let flow = self
+            .solver
+            .finish_projected(fluid, self.sweeps, self.residuals);
         Ok(UnsteadyFlow {
             flow,
             records,

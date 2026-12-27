@@ -21,6 +21,9 @@ pub mod carreau;
 pub mod evolution;
 /// Original liquid-source coefficients for the same Newtonian film owner.
 pub mod material;
+/// Depth-averaged surface flow, dry land, rainfall and hydraulic outlets.
+#[cfg(feature = "component")]
+pub mod runoff;
 /// Signed surface traction driving the same planar Newtonian base flow.
 pub mod sheared;
 /// Wall-normal viscous diffusion with retained momentum during startup/reversal.

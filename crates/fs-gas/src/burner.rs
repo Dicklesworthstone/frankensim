@@ -112,6 +112,53 @@ const M_N2: f64 = 0.028_014;
 const M_CH4: f64 = 0.016_043;
 const M_C3H8: f64 = 0.044_097;
 const M_CO: f64 = 0.028_010;
+const M_NO2: f64 = 0.046_005;
+
+/// Standard IAPWS-IF97 / NIST molar latent heat of vaporization of water at
+/// `298.15 K` (`2,441.7 kJ/kg * 0.018015 kg/mol = 43,987.2 J/mol`), used to
+/// report rating-sheet `mg/kWh` and `ng/J` on both LHV and HHV fuel bases.
+const H_FG_H2O_298K_J_MOL: f64 = 43_987.2255;
+
+/// Explicit disclosure string for combustion outputs that do not compute
+/// finite-rate pollutant emissions.
+pub const EMISSIONS_NOT_COMPUTED: &str = "not computed";
+
+/// Explicit disclosure string for soot on GRI-Mech 3.0 outputs (GRI-Mech 3.0
+/// covers small hydrocarbon and nitrogen chemistry and is not a soot model).
+pub const SOOT_NOT_COMPUTED: &str = "not computed";
+
+/// Standard appliance/boiler rating-sheet dry reference oxygen mole fraction (`3% O2` dry).
+pub const DEFAULT_REFERENCE_O2_DRY_FRACTION: f64 = 0.03;
+
+/// 19-species `[C, H, N, O]` GRI-Mech 3.0 flame + NOx equilibrium subbank
+/// (alphabetical canonical order, excluding inert `Ar`).
+const NOX_EQ_BANK_SPECIES: [&str; 19] = [
+    "C2H6", "C3H8", "CH4", "CO", "CO2", "H", "H2", "H2O", "H2O2", "HO2", "N", "N2", "N2O", "NH3",
+    "NO", "NO2", "O", "O2", "OH",
+];
+
+/// `[C, H, N, O]` atom counts for [`NOX_EQ_BANK_SPECIES`].
+const NOX_EQ_BANK_ATOMS: [[i128; 19]; 4] = [
+    [2, 3, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0], // C
+    [6, 8, 4, 0, 0, 1, 2, 2, 2, 1, 0, 0, 0, 3, 0, 0, 0, 0, 1], // H
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 2, 2, 1, 1, 1, 0, 0, 0], // N
+    [0, 0, 0, 1, 2, 0, 0, 1, 2, 2, 0, 0, 1, 0, 1, 2, 1, 2, 1], // O
+];
+
+/// 14-species nitrogen-frozen (`N2`-only) GRI-Mech 3.0 flame equilibrium subbank
+/// used to initialize post-flame finite-rate NOx integration at exact reactant
+/// enthalpy `H_in(T_in)` with zero pre-formed `NO`/`NO2`.
+const N_FROZEN_FLAME_SPECIES: [&str; 14] = [
+    "C2H6", "C3H8", "CH4", "CO", "CO2", "H", "H2", "H2O", "H2O2", "HO2", "N2", "O", "O2", "OH",
+];
+
+/// `[C, H, N, O]` atom counts for [`N_FROZEN_FLAME_SPECIES`].
+const N_FROZEN_FLAME_ATOMS: [[i128; 14]; 4] = [
+    [2, 3, 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0], // C
+    [6, 8, 4, 0, 0, 1, 2, 2, 2, 1, 0, 0, 0, 1], // H
+    [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0], // N
+    [0, 0, 0, 1, 2, 0, 0, 1, 2, 2, 0, 1, 2, 1], // O
+];
 
 /// 12-species flame-equilibrium subset of GRI-Mech 3.0 (alphabetical canonical order).
 const FLAME_BANK_SPECIES: [&str; 12] = [
@@ -298,6 +345,13 @@ pub enum BurnerError {
     Thermochemistry(String),
     /// Underlying GRI-Mech 3.0 finite-rate integration refusal.
     KineticsAudit(String),
+    /// Requested fuel lies outside GRI-Mech 3.0's methane / natural-gas emissions domain.
+    UnsupportedEmissionsFuel {
+        /// Fuel name or label that was refused.
+        fuel: String,
+        /// Reason the fuel is outside mechanism coverage.
+        reason: &'static str,
+    },
     /// Cancellation requested before completion.
     Cancelled,
 }
@@ -325,6 +379,10 @@ impl fmt::Display for BurnerError {
             Self::KineticsAudit(msg) => {
                 write!(f, "burner GRI-Mech 3.0 kinetics audit error: {msg}")
             }
+            Self::UnsupportedEmissionsFuel { fuel, reason } => write!(
+                f,
+                "unsupported fuel `{fuel}` for GRI-Mech 3.0 finite-rate emissions: {reason}"
+            ),
             Self::Cancelled => f.write_str("burner evaluation cancelled"),
         }
     }
@@ -1412,6 +1470,634 @@ pub fn run_gri30_kinetics_audit(
         energy_residual_j: integration.energy_residual_j,
         accepted_steps: integration.accepted_steps,
     })
+}
+
+/// Fuel composition admitted for finite-rate GRI-Mech 3.0 burner NOx/CO
+/// emissions calculations.
+///
+/// GRI-Mech 3.0 covers methane and natural gas (`CH4` with minor pipeline
+/// `C2H6`, `C3H8`, `N2`, `CO2`). Other fuels (propane/LPG, butane, diesel,
+/// ethanol, wood, hydrogen) are refused explicitly rather than extrapolated.
+#[derive(Debug, Clone, PartialEq)]
+pub enum BurnerEmissionsFuel {
+    /// Pure methane (`100% CH4`).
+    Methane,
+    /// Pipeline natural gas mole-fraction composition (must sum to `1.0` within
+    /// `1e-9` and contain at least `70%` `CH4` mole fraction).
+    NaturalGas {
+        /// Methane (`CH4`) mole fraction (`>= 0.70`).
+        ch4_mole_fraction: f64,
+        /// Ethane (`C2H6`) mole fraction (`>= 0.0`).
+        c2h6_mole_fraction: f64,
+        /// Propane (`C3H8`) mole fraction (`>= 0.0`).
+        c3h8_mole_fraction: f64,
+        /// Inert nitrogen (`N2`) mole fraction (`>= 0.0`).
+        n2_mole_fraction: f64,
+        /// Inert carbon dioxide (`CO2`) mole fraction (`>= 0.0`).
+        co2_mole_fraction: f64,
+    },
+    /// Named fuel outside methane / natural gas coverage (always refused).
+    Other(String),
+}
+
+impl BurnerEmissionsFuel {
+    /// Typical North American pipeline natural gas composition (`93.5% CH4`,
+    /// `3.5% C2H6`, `0.7% C3H8`, `1.5% N2`, `0.8% CO2` by mole).
+    #[must_use]
+    pub const fn us_pipeline_natural_gas() -> Self {
+        Self::NaturalGas {
+            ch4_mole_fraction: 0.935,
+            c2h6_mole_fraction: 0.035,
+            c3h8_mole_fraction: 0.007,
+            n2_mole_fraction: 0.015,
+            co2_mole_fraction: 0.008,
+        }
+    }
+
+    /// Convert a [`BurnerFuel`] into an admitted [`BurnerEmissionsFuel`],
+    /// refusing propane/LPG and non-natural-gas blends.
+    pub fn from_burner_fuel(fuel: BurnerFuel) -> Result<Self, BurnerError> {
+        match fuel {
+            BurnerFuel::Methane => Ok(Self::Methane),
+            BurnerFuel::Propane => Err(BurnerError::UnsupportedEmissionsFuel {
+                fuel: "propane".to_owned(),
+                reason: "GRI-Mech 3.0 finite-rate NOx chemistry covers methane and natural gas only, not propane/LPG",
+            }),
+            BurnerFuel::MethanePropaneBlend { ch4_mole_fraction } => {
+                if !ch4_mole_fraction.is_finite() || !(0.0..=1.0).contains(&ch4_mole_fraction) {
+                    return Err(BurnerError::InvalidConfig(
+                        "CH4 mole fraction must lie in [0, 1]",
+                    ));
+                }
+                if ch4_mole_fraction < 0.70 {
+                    return Err(BurnerError::UnsupportedEmissionsFuel {
+                        fuel: format!(
+                            "methane-propane-blend(CH4={:.1}%)",
+                            ch4_mole_fraction * 100.0
+                        ),
+                        reason: "GRI-Mech 3.0 finite-rate NOx chemistry requires methane or natural gas (>= 70 mol% CH4)",
+                    });
+                }
+                Ok(Self::NaturalGas {
+                    ch4_mole_fraction,
+                    c2h6_mole_fraction: 0.0,
+                    c3h8_mole_fraction: 1.0 - ch4_mole_fraction,
+                    n2_mole_fraction: 0.0,
+                    co2_mole_fraction: 0.0,
+                })
+            }
+        }
+    }
+
+    /// Human-readable label for reports and diagnostics.
+    #[must_use]
+    pub fn label(&self) -> String {
+        match self {
+            Self::Methane => "methane".to_owned(),
+            Self::NaturalGas { .. } => "natural_gas".to_owned(),
+            Self::Other(name) => name.clone(),
+        }
+    }
+
+    fn validated_mole_fractions(&self) -> Result<[f64; 5], BurnerError> {
+        match self {
+            Self::Methane => Ok([1.0, 0.0, 0.0, 0.0, 0.0]),
+            Self::NaturalGas {
+                ch4_mole_fraction,
+                c2h6_mole_fraction,
+                c3h8_mole_fraction,
+                n2_mole_fraction,
+                co2_mole_fraction,
+            } => {
+                let vals = [
+                    *ch4_mole_fraction,
+                    *c2h6_mole_fraction,
+                    *c3h8_mole_fraction,
+                    *n2_mole_fraction,
+                    *co2_mole_fraction,
+                ];
+                let mut sum = 0.0;
+                for v in vals {
+                    if !v.is_finite() || v < 0.0 || v > 1.0 {
+                        return Err(BurnerError::InvalidInput(
+                            "natural gas mole fractions must be finite and in [0, 1]",
+                        ));
+                    }
+                    sum += v;
+                }
+                if (sum - 1.0).abs() > 1.0e-9 {
+                    return Err(BurnerError::InvalidInput(
+                        "natural gas mole fractions must sum to 1.0 within 1e-9",
+                    ));
+                }
+                if *ch4_mole_fraction < 0.70 {
+                    return Err(BurnerError::UnsupportedEmissionsFuel {
+                        fuel: format!("natural_gas(CH4={:.1}%)", ch4_mole_fraction * 100.0),
+                        reason: "GRI-Mech 3.0 finite-rate NOx chemistry requires methane or natural gas (>= 70 mol% CH4)",
+                    });
+                }
+                Ok(vals)
+            }
+            Self::Other(name) => Err(BurnerError::UnsupportedEmissionsFuel {
+                fuel: name.clone(),
+                reason: "GRI-Mech 3.0 finite-rate NOx chemistry covers methane and natural gas only",
+            }),
+        }
+    }
+}
+
+/// Burner emissions expressed in standard rating-sheet units:
+/// dry `ppm` corrected to a stated oxygen volume fraction (typically `3% O2`
+/// dry), plus fuel-energy-specific `mg/kWh` (LHV and HHV) and `ng/J` (HHV)
+/// with `NOx` mass reported as `NO2` equivalent (`M_NO2 = 46.005 g/mol`) per
+/// EN 15502 / EN 676 / EPA Method 7E / SCAQMD conventions.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RatingSheetEmissions {
+    /// Stated dry reference oxygen mole fraction (e.g. `0.03` = 3% O2 dry,
+    /// `0.0` = air-free dry).
+    pub reference_o2_dry_fraction: f64,
+    /// Exhaust dry oxygen mole fraction `X_O2,dry`.
+    pub exhaust_o2_dry_fraction: f64,
+    /// Exhaust wet oxygen mole fraction `y_O2`.
+    pub exhaust_o2_wet_fraction: f64,
+    /// Exhaust wet water-vapor mole fraction `y_H2O`.
+    pub exhaust_h2o_wet_fraction: f64,
+    /// Wet `NO` concentration [ppm].
+    pub no_ppm_wet: f64,
+    /// Wet `NO2` concentration [ppm].
+    pub no2_ppm_wet: f64,
+    /// Wet `NOx = NO + NO2` concentration [ppm].
+    pub nox_ppm_wet: f64,
+    /// Wet `CO` concentration [ppm].
+    pub co_ppm_wet: f64,
+    /// Dry `NO` corrected to `reference_o2_dry_fraction` [ppm].
+    pub no_ppm_dry_at_ref_o2: f64,
+    /// Dry `NO2` corrected to `reference_o2_dry_fraction` [ppm].
+    pub no2_ppm_dry_at_ref_o2: f64,
+    /// Dry `NOx = NO + NO2` corrected to `reference_o2_dry_fraction` [ppm].
+    pub nox_ppm_dry_at_ref_o2: f64,
+    /// Dry `CO` corrected to `reference_o2_dry_fraction` [ppm].
+    pub co_ppm_dry_at_ref_o2: f64,
+    /// `NOx` (as `NO2` equivalent mass) per fuel lower heating value [mg/kWh].
+    pub nox_mg_per_kwh_lhv: f64,
+    /// `NOx` (as `NO2` equivalent mass) per fuel higher heating value [mg/kWh].
+    pub nox_mg_per_kwh_hhv: f64,
+    /// `NOx` (as `NO2` equivalent mass) per fuel higher heating value [ng/J].
+    pub nox_ng_per_j_hhv: f64,
+    /// `CO` mass per fuel lower heating value [mg/kWh].
+    pub co_mg_per_kwh_lhv: f64,
+    /// `CO` mass per fuel higher heating value [mg/kWh].
+    pub co_mg_per_kwh_hhv: f64,
+    /// `CO` mass per fuel higher heating value [ng/J].
+    pub co_ng_per_j_hhv: f64,
+}
+
+/// Complete finite-rate 53-species / 325-reaction GRI-Mech 3.0 gas-burner
+/// emissions report (`NO`, `NO2`, `NOx`, `CO`), equilibrium `NO` comparison,
+/// rating-sheet unit conversions, nitrogen-atom conservation residual, and
+/// explicit soot disclosure (`"not computed"`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Gri30BurnerEmissionsReport {
+    /// Authority boundary tag ([`BURNER_AUTHORITY_TAG`]).
+    pub authority: &'static str,
+    /// Validation grading status (`"ungraded"` — un-tuned first-principles calculation).
+    pub grade: &'static str,
+    /// Fuel identifier (`"methane"` or `"natural_gas"`).
+    pub fuel: String,
+    /// Pinned kinetic mechanism identity.
+    pub mechanism: &'static str,
+    /// Explicit soot status (always [`SOOT_NOT_COMPUTED`]).
+    pub soot: &'static str,
+    /// Overall equivalence ratio `phi`.
+    pub equivalence_ratio: f64,
+    /// Isobaric pressure [Pa].
+    pub pressure_pa: f64,
+    /// Reactant inlet temperature [K] defining total adiabatic enthalpy `H_in`.
+    pub inlet_temp_k: f64,
+    /// Finite-rate post-flame hot-gas residence duration [s].
+    pub residence_time_s: f64,
+    /// Final post-reaction gas temperature [K].
+    pub final_temp_k: f64,
+    /// GRI-Mech 3.0 adiabatic flame equilibrium temperature [K] at `(H_in, P)`.
+    pub equilibrium_temp_k: f64,
+    /// Finite-rate `NO` wet mole fraction.
+    pub y_no: f64,
+    /// Finite-rate `NO2` wet mole fraction.
+    pub y_no2: f64,
+    /// Finite-rate `N2O` wet mole fraction.
+    pub y_n2o: f64,
+    /// Finite-rate `NOx = NO + NO2` wet mole fraction.
+    pub y_nox: f64,
+    /// Finite-rate `CO` wet mole fraction.
+    pub y_co: f64,
+    /// Finite-rate `CO2` wet mole fraction.
+    pub y_co2: f64,
+    /// Finite-rate `O2` wet mole fraction.
+    pub y_o2: f64,
+    /// Finite-rate `H2O` wet mole fraction.
+    pub y_h2o: f64,
+    /// Adiabatic equilibrium `NO` wet mole fraction at `(H_in, P)`.
+    pub equilibrium_y_no: f64,
+    /// Adiabatic equilibrium `NO2` wet mole fraction at `(H_in, P)`.
+    pub equilibrium_y_no2: f64,
+    /// Adiabatic equilibrium `NO` [ppm wet].
+    pub equilibrium_no_ppm_wet: f64,
+    /// Rating-sheet conversions (`ppm` dry at stated `O2`, `mg/kWh`, `ng/J`).
+    pub rating_sheet: RatingSheetEmissions,
+    /// Relative nitrogen-atom balance residual `|N_final - N_init| / N_init` across all 53 species.
+    pub nitrogen_atom_relative_residual: f64,
+    /// Maximum relative elemental closure residual across `[Ar, C, H, N, O]`.
+    pub max_relative_element_residual: f64,
+    /// Enthalpy-conservation residual `H_final - H_in` [J].
+    pub energy_residual_j: f64,
+    /// Number of accepted adaptive implicit time steps.
+    pub accepted_steps: usize,
+}
+
+/// Predict finite-rate `NO`, `NO2`, `NOx`, and `CO` emissions of a methane or
+/// natural-gas burner using the complete 53-species / 325-reaction GRI-Mech 3.0
+/// mechanism at exact reactant enthalpy `H_in(inlet_temp_k)` and isobaric
+/// pressure `pressure_pa`.
+///
+/// The hot-gas parcel starts from the nitrogen-frozen (`N2`-only) flame
+/// equilibrium state at `(H_in, pressure_pa)`—preserving exact enthalpy and
+/// elemental inventory with zero pre-formed `NO`/`NO2`—and integrates all 53
+/// species and 325 elementary channels for `residence_time_s`, returning
+/// rating-sheet units (`ppm` dry at `reference_o2_dry_fraction`, `mg/kWh` LHV
+/// and HHV as `NO2` equivalent, and `ng/J` HHV) alongside adiabatic equilibrium
+/// `NO` and nitrogen-atom balance verification.
+///
+/// Refuses fuels outside methane and natural gas with
+/// [`BurnerError::UnsupportedEmissionsFuel`].
+#[allow(clippy::too_many_lines)]
+pub fn run_gri30_burner_emissions_audit(
+    fuel: &BurnerEmissionsFuel,
+    equivalence_ratio: f64,
+    pressure_pa: f64,
+    inlet_temp_k: f64,
+    residence_time_s: f64,
+    reference_o2_dry_fraction: f64,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Gri30BurnerEmissionsReport, BurnerError> {
+    if cancelled() {
+        return Err(BurnerError::Cancelled);
+    }
+    let [x_ch4, x_c2h6, x_c3h8, x_n2_fuel, x_co2_fuel] = fuel.validated_mole_fractions()?;
+    if !positive_finite(equivalence_ratio)
+        || !positive_finite(pressure_pa)
+        || !(20_000.0..=500_000.0).contains(&pressure_pa)
+        || !inlet_temp_k.is_finite()
+        || !(250.0..=1_500.0).contains(&inlet_temp_k)
+        || !positive_finite(residence_time_s)
+        || !reference_o2_dry_fraction.is_finite()
+        || !(0.0..0.20).contains(&reference_o2_dry_fraction)
+    {
+        return Err(BurnerError::InvalidInput(
+            "invalid GRI-Mech 3.0 burner emissions parameters",
+        ));
+    }
+    let (lean_limit, rich_limit) = BurnerFuel::Methane.flammability_limits();
+    if equivalence_ratio < lean_limit || equivalence_ratio > rich_limit {
+        return Err(BurnerError::FlameOut {
+            equivalence_ratio,
+            lean_limit,
+            rich_limit,
+        });
+    }
+
+    let mechanism = cantera_gri30(Gri30Calorics::ContinuousAt300K)
+        .map_err(|e| BurnerError::KineticsAudit(e.to_string()))?;
+    let full_models = mechanism.thermodynamics().models();
+    let ns = GRI30_SPECIES.len();
+
+    let o2_stoich = 2.0 * x_ch4 + 3.5 * x_c2h6 + 5.0 * x_c3h8;
+    if !positive_finite(o2_stoich) {
+        return Err(BurnerError::NoCombustibleFuel);
+    }
+    let n_o2_rel = o2_stoich / equivalence_ratio;
+    let n_n2_air_rel = n_o2_rel * AIR_N2_TO_O2_MOL;
+    let n_n2_rel = n_n2_air_rel + x_n2_fuel;
+    let n_rel_tot = x_ch4 + x_c2h6 + x_c3h8 + x_co2_fuel + n_o2_rel + n_n2_rel;
+    let parcel_moles = (pressure_pa * 1.0e-3) / (R_GAS * inlet_temp_k);
+    let unit = parcel_moles / n_rel_tot;
+
+    let gri30_index = |name: &str| -> Result<usize, BurnerError> {
+        GRI30_SPECIES
+            .iter()
+            .position(|&s| s == name)
+            .ok_or_else(|| BurnerError::KineticsAudit(format!("missing GRI-30 species {name}")))
+    };
+
+    // Build exact unburned reactant vector in full 53-species GRI-30 order.
+    let mut n_feed_53 = vec![0.0_f64; ns];
+    let mut feed_pairs: Vec<(SpeciesId, Amount)> = Vec::with_capacity(6);
+    for (name, rel) in [
+        ("CH4", x_ch4),
+        ("C2H6", x_c2h6),
+        ("C3H8", x_c3h8),
+        ("CO2", x_co2_fuel),
+        ("O2", n_o2_rel),
+        ("N2", n_n2_rel),
+    ] {
+        if rel > 0.0 {
+            let amt = rel * unit;
+            n_feed_53[gri30_index(name)?] = amt;
+            feed_pairs.push((species_id(name)?, Amount::new(amt)));
+        }
+    }
+
+    // Exact reactant total enthalpy H_in(inlet_temp_k) on GRI-30 NASA-9 models.
+    let mut h_in_sum = NeumaierSum::default();
+    for (idx, &n) in n_feed_53.iter().enumerate() {
+        if n > 0.0 {
+            h_in_sum.add(n * species_molar_enthalpy(&full_models[idx], inlet_temp_k)?);
+        }
+    }
+    let h_in = h_in_sum.value();
+    if !h_in.is_finite() {
+        return Err(BurnerError::Thermochemistry(
+            "non-finite reactant enthalpy for burner emissions".into(),
+        ));
+    }
+
+    // Exact parcel fuel chemical energy (LHV and HHV) from GRI-30 standard enthalpies at 300 K.
+    let t_ref = Temperature::new(GRI30_MIN_TEMP_K);
+    let h_ch4_ref = eval_h_mol(&full_models[gri30_index("CH4")?], t_ref)?;
+    let h_c2h6_ref = eval_h_mol(&full_models[gri30_index("C2H6")?], t_ref)?;
+    let h_c3h8_ref = eval_h_mol(&full_models[gri30_index("C3H8")?], t_ref)?;
+    let h_co2_ref = eval_h_mol(&full_models[gri30_index("CO2")?], t_ref)?;
+    let h_h2o_ref = eval_h_mol(&full_models[gri30_index("H2O")?], t_ref)?;
+    let h_o2_ref = eval_h_mol(&full_models[gri30_index("O2")?], t_ref)?;
+
+    let lhv_ch4 = h_ch4_ref + 2.0 * h_o2_ref - h_co2_ref - 2.0 * h_h2o_ref;
+    let lhv_c2h6 = h_c2h6_ref + 3.5 * h_o2_ref - 2.0 * h_co2_ref - 3.0 * h_h2o_ref;
+    let lhv_c3h8 = h_c3h8_ref + 5.0 * h_o2_ref - 3.0 * h_co2_ref - 4.0 * h_h2o_ref;
+
+    let n_ch4 = x_ch4 * unit;
+    let n_c2h6 = x_c2h6 * unit;
+    let n_c3h8 = x_c3h8 * unit;
+    let e_fuel_lhv_j = n_ch4 * lhv_ch4 + n_c2h6 * lhv_c2h6 + n_c3h8 * lhv_c3h8;
+    let n_h2o_stoich = 2.0 * n_ch4 + 3.0 * n_c2h6 + 4.0 * n_c3h8;
+    let e_fuel_hhv_j = e_fuel_lhv_j + n_h2o_stoich * H_FG_H2O_298K_J_MOL;
+    if !positive_finite(e_fuel_lhv_j) || !positive_finite(e_fuel_hhv_j) {
+        return Err(BurnerError::NoCombustibleFuel);
+    }
+
+    // 1. Full [C, H, N, O] GRI-30 adiabatic flame equilibrium (for equilibrium NO / NO2).
+    let nox_eq_bank = build_subbank(full_models, &NOX_EQ_BANK_SPECIES, &NOX_EQ_BANK_ATOMS)?;
+    let eq_controls = hp_controls(h_in.abs().max(e_fuel_lhv_j).max(1.0));
+    let eq_sol = nox_eq_bank
+        .equilibrate_hp_enthalpy(
+            Pressure::new(pressure_pa),
+            &feed_pairs,
+            Energy::new(h_in),
+            eq_controls,
+            &mut cancelled,
+        )
+        .map_err(map_eq_error)?;
+    let equilibrium_temp_k = eq_sol.temperature().value();
+    let equilibrium_y_no = mole_fraction_of(&eq_sol, "NO");
+    let equilibrium_y_no2 = mole_fraction_of(&eq_sol, "NO2");
+
+    // 2. Nitrogen-frozen (N2-only) post-flame equilibrium at exact H_in(inlet_temp_k).
+    let n_frozen_bank = build_subbank(full_models, &N_FROZEN_FLAME_SPECIES, &N_FROZEN_FLAME_ATOMS)?;
+    let frozen_sol = n_frozen_bank
+        .equilibrate_hp_enthalpy(
+            Pressure::new(pressure_pa),
+            &feed_pairs,
+            Energy::new(h_in),
+            eq_controls,
+            &mut cancelled,
+        )
+        .map_err(map_eq_error)?;
+    let mut n_post_flame = vec![0.0_f64; ns];
+    for sp in frozen_sol.species() {
+        let pos = gri30_index(sp.species.as_str())?;
+        n_post_flame[pos] = sp.amount.value();
+    }
+    // Lock strictly inert N2 molar amount to reactant inventory to eliminate 1-ULP drift.
+    let n2_pos = gri30_index("N2")?;
+    n_post_flame[n2_pos] = n_feed_53[n2_pos];
+    let h_tol = (1.0e-12 * h_in.abs().max(1.0)).max(1.0e-12);
+    let t_post_flame = resolve_adiabatic_temp(
+        full_models,
+        &n_post_flame,
+        h_in,
+        h_tol,
+        frozen_sol.temperature().value(),
+    )?
+    .unwrap_or_else(|| frozen_sol.temperature().value());
+
+    // 3. Full 53-species / 325-reaction GRI-Mech 3.0 finite-rate integration.
+    let dt_max_cap = (residence_time_s * 0.25).max(2.0e-3).min(residence_time_s);
+    let integration = integrate_gri30_isobaric_adiabatic_with_opts(
+        &mechanism,
+        &n_post_flame,
+        pressure_pa,
+        t_post_flame,
+        residence_time_s,
+        Gri30IntegrationOpts {
+            dt_max_cap_s: dt_max_cap,
+            atol_mol: (1.0e-14 * parcel_moles).max(1.0e-18),
+            max_step_attempts: 4_000,
+            logarithmic_cap: true,
+        },
+        &mut cancelled,
+    )?;
+
+    // Audit elemental and nitrogen-atom closure against original unburned reactants.
+    let n_elem_res = gri30_element_residual(&mechanism, &n_feed_53, &integration.amounts)?;
+    let nitrogen_res = gri30_nitrogen_atom_residual(&mechanism, &n_feed_53, &integration.amounts)?;
+    if !n_elem_res.is_finite() || n_elem_res > 1.0e-9 {
+        return Err(BurnerError::KineticsAudit(format!(
+            "GRI-30 emissions elemental residual {n_elem_res:.3e} exceeded 1e-9"
+        )));
+    }
+    let (h_final, _) = eval_mixture_h_cp(full_models, &integration.amounts, integration.final_temp_k)?;
+    let energy_residual_j = h_final - h_in;
+
+    let mut total_moles = NeumaierSum::default();
+    for &n in &integration.amounts {
+        total_moles.add(n);
+    }
+    let n_tot = total_moles.value();
+    if !positive_finite(n_tot) {
+        return Err(BurnerError::KineticsAudit(
+            "non-positive final moles in burner emissions integration".into(),
+        ));
+    }
+
+    let n_no = integration.amounts[gri30_index("NO")?];
+    let n_no2 = integration.amounts[gri30_index("NO2")?];
+    let n_n2o = integration.amounts[gri30_index("N2O")?];
+    let n_nox = n_no + n_no2;
+    let n_co = integration.amounts[gri30_index("CO")?];
+    let n_co2 = integration.amounts[gri30_index("CO2")?];
+    let n_o2 = integration.amounts[gri30_index("O2")?];
+    let n_h2o = integration.amounts[gri30_index("H2O")?];
+
+    let y_no = n_no / n_tot;
+    let y_no2 = n_no2 / n_tot;
+    let y_n2o = n_n2o / n_tot;
+    let y_nox = n_nox / n_tot;
+    let y_co = n_co / n_tot;
+    let y_co2 = n_co2 / n_tot;
+    let y_o2 = n_o2 / n_tot;
+    let y_h2o = n_h2o / n_tot;
+
+    let n_dry = (n_tot - n_h2o).max(1.0e-30);
+    let x_o2_dry = n_o2 / n_dry;
+    let x_o2_air = 1.0 / (1.0 + AIR_N2_TO_O2_MOL);
+    let o2_denom = (x_o2_air - x_o2_dry).max(1.0e-9);
+    let o2_corr = (x_o2_air - reference_o2_dry_fraction) / o2_denom;
+
+    let no_ppm_dry_at_ref_o2 = (n_no / n_dry) * o2_corr * 1.0e6;
+    let no2_ppm_dry_at_ref_o2 = (n_no2 / n_dry) * o2_corr * 1.0e6;
+    let nox_ppm_dry_at_ref_o2 = (n_nox / n_dry) * o2_corr * 1.0e6;
+    let co_ppm_dry_at_ref_o2 = (n_co / n_dry) * o2_corr * 1.0e6;
+
+    // Mass emissions in mg/kWh (LHV & HHV) and ng/J (HHV); NOx as NO2 equivalent.
+    let nox_mass_kg = n_nox * M_NO2;
+    let co_mass_kg = n_co * M_CO;
+    let e_lhv_kwh = e_fuel_lhv_j / 3.6e6;
+    let e_hhv_kwh = e_fuel_hhv_j / 3.6e6;
+
+    let rating_sheet = RatingSheetEmissions {
+        reference_o2_dry_fraction,
+        exhaust_o2_dry_fraction: x_o2_dry,
+        exhaust_o2_wet_fraction: y_o2,
+        exhaust_h2o_wet_fraction: y_h2o,
+        no_ppm_wet: y_no * 1.0e6,
+        no2_ppm_wet: y_no2 * 1.0e6,
+        nox_ppm_wet: y_nox * 1.0e6,
+        co_ppm_wet: y_co * 1.0e6,
+        no_ppm_dry_at_ref_o2,
+        no2_ppm_dry_at_ref_o2,
+        nox_ppm_dry_at_ref_o2,
+        co_ppm_dry_at_ref_o2,
+        nox_mg_per_kwh_lhv: (nox_mass_kg * 1.0e6) / e_lhv_kwh,
+        nox_mg_per_kwh_hhv: (nox_mass_kg * 1.0e6) / e_hhv_kwh,
+        nox_ng_per_j_hhv: (nox_mass_kg * 1.0e12) / e_fuel_hhv_j,
+        co_mg_per_kwh_lhv: (co_mass_kg * 1.0e6) / e_lhv_kwh,
+        co_mg_per_kwh_hhv: (co_mass_kg * 1.0e6) / e_hhv_kwh,
+        co_ng_per_j_hhv: (co_mass_kg * 1.0e12) / e_fuel_hhv_j,
+    };
+
+    Ok(Gri30BurnerEmissionsReport {
+        authority: BURNER_AUTHORITY_TAG,
+        grade: "ungraded",
+        fuel: fuel.label(),
+        mechanism: "cantera-v3.2.0-gri30-continuous-300k",
+        soot: SOOT_NOT_COMPUTED,
+        equivalence_ratio,
+        pressure_pa,
+        inlet_temp_k,
+        residence_time_s,
+        final_temp_k: integration.final_temp_k,
+        equilibrium_temp_k,
+        y_no,
+        y_no2,
+        y_n2o,
+        y_nox,
+        y_co,
+        y_co2,
+        y_o2,
+        y_h2o,
+        equilibrium_y_no,
+        equilibrium_y_no2,
+        equilibrium_no_ppm_wet: equilibrium_y_no * 1.0e6,
+        rating_sheet,
+        nitrogen_atom_relative_residual: nitrogen_res,
+        max_relative_element_residual: n_elem_res,
+        energy_residual_j,
+        accepted_steps: integration.accepted_steps,
+    })
+}
+
+/// Estimate the physical hot-gas flame-zone residence time `H_gap / u_eff` [s]
+/// of a [`BurnerConfig`] operating at [`BurnerOperatingPoint`] from the same
+/// momentum-and-buoyancy jet kinematics used by the burner heat-transfer solver.
+#[must_use]
+pub fn estimate_burner_flame_residence_time_s(
+    config: &BurnerConfig,
+    op: &BurnerOperatingPoint,
+    ambient_pressure_pa: f64,
+) -> f64 {
+    if !op.flame_lit || op.adiabatic_flame_temp_k <= 300.0 || op.fuel_mass_rate_kg_s <= 0.0 {
+        return 0.0;
+    }
+    let t_amb = 300.0;
+    let m_mix_est = 0.0275;
+    let rho_flame = (ambient_pressure_pa * m_mix_est) / (R_GAS * op.adiabatic_flame_temp_k);
+    let rho_in = (ambient_pressure_pa * 0.0285) / (R_GAS * t_amb);
+    let m_prim = op.fuel_mass_rate_kg_s + config.primary_air_fraction * op.air_mass_rate_kg_s;
+    let u_cold = m_prim / (rho_in * config.port_total_area_m2);
+    let u_jet = if config.style == BurnerStyle::Infrared {
+        u_cold
+    } else {
+        u_cold * sqrt(rho_in / rho_flame)
+    };
+    let u_buoy = sqrt(
+        2.0 * G_GRAV
+            * config.standoff_gap_m
+            * ((op.adiabatic_flame_temp_k - t_amb).max(0.0) / t_amb),
+    );
+    let u_eff = sqrt(u_jet * u_jet + u_buoy * u_buoy).max(0.05);
+    (config.standoff_gap_m / u_eff).clamp(1.0e-4, 0.25)
+}
+
+/// Evaluate finite-rate GRI-Mech 3.0 `NO`, `NO2`, `NOx`, and `CO` emissions
+/// for a configured commercial gas burner at its operating point.
+///
+/// Uses the burner's altitude-adjusted equivalence ratio `phi_eff` and
+/// emergent jet transit residence time `H_gap / u_eff`, refusing fuels outside
+/// methane / natural gas (`Propane`, low-`CH4` blends) with
+/// [`BurnerError::UnsupportedEmissionsFuel`].
+pub fn evaluate_burner_emissions(
+    config: &BurnerConfig,
+    inlet_temp_k: f64,
+    pan_temp_k: f64,
+    turndown_u: f64,
+    ambient_pressure_pa: f64,
+    reference_o2_dry_fraction: f64,
+    mut cancelled: impl FnMut() -> bool,
+) -> Result<Gri30BurnerEmissionsReport, BurnerError> {
+    if cancelled() {
+        return Err(BurnerError::Cancelled);
+    }
+    config.validate()?;
+    let emissions_fuel = BurnerEmissionsFuel::from_burner_fuel(config.fuel)?;
+    if !positive_finite(turndown_u) || turndown_u > 1.0 {
+        return Err(BurnerError::InvalidInput(
+            "turndown_u must lie in (0, 1] to evaluate lit burner emissions",
+        ));
+    }
+    let bank = BurnerThermochemBank::new()?;
+    let fuel_y = config.fuel.mass_fractions();
+    let air_y = dry_air_mass_fractions();
+    let fuel_h = bank.specific_enthalpy_janaf_j_kg(inlet_temp_k, &fuel_y)?;
+    let air_h = bank.specific_enthalpy_janaf_j_kg(inlet_temp_k, &air_y)?;
+    let op = bank.evaluate_operating_point(
+        config,
+        fuel_h,
+        &fuel_y,
+        air_h,
+        &air_y,
+        pan_temp_k,
+        turndown_u,
+        ambient_pressure_pa,
+        &mut cancelled,
+    )?;
+    let residence_time_s = estimate_burner_flame_residence_time_s(config, &op, ambient_pressure_pa);
+    run_gri30_burner_emissions_audit(
+        &emissions_fuel,
+        op.equivalence_ratio,
+        ambient_pressure_pa,
+        inlet_temp_k,
+        residence_time_s,
+        reference_o2_dry_fraction,
+        cancelled,
+    )
 }
 
 /// Canonical standard dry-air `kitchen_gas_v1` mass fractions (`23.2% O2 / 76.8% N2`
@@ -2559,7 +3245,52 @@ fn gri30_element_residual(
     Ok(worst)
 }
 
-#[allow(clippy::too_many_lines, clippy::needless_range_loop)]
+fn gri30_nitrogen_atom_residual(
+    mechanism: &IdealGasKineticsV1,
+    n_init: &[f64],
+    n_final: &[f64],
+) -> Result<f64, BurnerError> {
+    let matrix = mechanism.thermodynamics().elemental_matrix();
+    let n_row = matrix
+        .elements()
+        .iter()
+        .position(|e| e.as_str() == "N")
+        .ok_or_else(|| BurnerError::KineticsAudit("missing N element row in GRI-30".into()))?;
+    let mut b_init = NeumaierSum::default();
+    let mut b_diff = NeumaierSum::default();
+    for (i, (&ni, &nf)) in n_init.iter().zip(n_final).enumerate() {
+        let coeff = matrix
+            .get(n_row, i)
+            .ok_or_else(|| BurnerError::KineticsAudit("missing N stoichiometry entry".into()))?
+            as f64;
+        if coeff == 0.0 {
+            continue;
+        }
+        b_init.add(coeff * ni);
+        b_diff.add(coeff * (nf - ni));
+    }
+    let init_val = b_init.value();
+    let diff_val = b_diff.value().abs();
+    if !init_val.is_finite() || !diff_val.is_finite() {
+        return Ok(f64::INFINITY);
+    }
+    if init_val > 0.0 {
+        Ok(diff_val / init_val)
+    } else if diff_val > 0.0 {
+        Ok(f64::INFINITY)
+    } else {
+        Ok(0.0)
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Gri30IntegrationOpts {
+    dt_max_cap_s: f64,
+    atol_mol: f64,
+    max_step_attempts: usize,
+    logarithmic_cap: bool,
+}
+
 fn integrate_gri30_isobaric_adiabatic(
     mechanism: &IdealGasKineticsV1,
     n_init: &[f64],
@@ -2568,12 +3299,38 @@ fn integrate_gri30_isobaric_adiabatic(
     duration_s: f64,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Gri30IsobaricOutcome, BurnerError> {
+    integrate_gri30_isobaric_adiabatic_with_opts(
+        mechanism,
+        n_init,
+        pressure_pa,
+        initial_temp_k,
+        duration_s,
+        Gri30IntegrationOpts {
+            dt_max_cap_s: 2.0e-3,
+            atol_mol: 1.0e-10,
+            max_step_attempts: 2_000,
+            logarithmic_cap: false,
+        },
+        cancelled,
+    )
+}
+
+#[allow(clippy::too_many_lines, clippy::needless_range_loop)]
+fn integrate_gri30_isobaric_adiabatic_with_opts(
+    mechanism: &IdealGasKineticsV1,
+    n_init: &[f64],
+    pressure_pa: f64,
+    initial_temp_k: f64,
+    duration_s: f64,
+    opts: Gri30IntegrationOpts,
+    cancelled: &mut impl FnMut() -> bool,
+) -> Result<Gri30IsobaricOutcome, BurnerError> {
     const RTOL: f64 = 1.0e-3;
-    const ATOL_MOL: f64 = 1.0e-10;
     const DT_MAX_STEP_K: f64 = 35.0;
-    const MAX_STEP_ATTEMPTS: usize = 2_000;
     const MAX_NEWTON_ITERS: usize = 16;
     const MAX_BACKTRACKS: usize = 14;
+    let atol_mol = opts.atol_mol;
+    let max_step_attempts = opts.max_step_attempts;
 
     let models = mechanism.thermodynamics().models();
     let ns = models.len();
@@ -2628,7 +3385,10 @@ fn integrate_gri30_isobaric_adiabatic(
     let mut rhs = vec![0.0_f64; ns];
     let mut row_scale = vec![0.0_f64; ns];
 
-    let dt_max = (duration_s * 0.25).min(2.0e-3).max(1.0e-12).min(duration_s);
+    let dt_max = (duration_s * 0.25)
+        .min(opts.dt_max_cap_s)
+        .max(1.0e-12)
+        .min(duration_s);
     let mut dt = 1.0e-6_f64.min(duration_s).min(dt_max);
     let mut t_cur = initial_temp_k;
     let mut elapsed = 0.0_f64;
@@ -2639,13 +3399,18 @@ fn integrate_gri30_isobaric_adiabatic(
         if cancelled() {
             return Err(BurnerError::Cancelled);
         }
-        if accepted_steps + rejected_steps >= MAX_STEP_ATTEMPTS {
+        if accepted_steps + rejected_steps >= max_step_attempts {
             return Err(BurnerError::KineticsAudit(format!(
                 "GRI-30 integration hit step budget at t={elapsed:.3e}s/{duration_s:.3e}s"
             )));
         }
         let rem = duration_s - elapsed;
-        dt = dt.min(rem).min(dt_max);
+        let dyn_cap = if opts.logarithmic_cap {
+            (elapsed * 0.5).max(5.0e-5).min(dt_max)
+        } else {
+            dt_max
+        };
+        dt = dt.min(rem).min(dyn_cap);
         if !positive_finite(dt) || (dt < rem && elapsed + dt == elapsed) {
             return Err(BurnerError::KineticsAudit(
                 "GRI-30 adaptive step underflowed representable time".into(),
@@ -2692,7 +3457,7 @@ fn integrate_gri30_isobaric_adiabatic(
                 if r_i != 0.0 {
                     all_zero_res = false;
                 }
-                let sc = ATOL_MOL + RTOL * n_try[i].abs().max(n_cur[i].abs());
+                let sc = atol_mol + RTOL * n_try[i].abs().max(n_cur[i].abs());
                 res_norm = res_norm.max(r_i.abs() / sc);
             }
             if !res_norm.is_finite() {
@@ -2795,7 +3560,7 @@ fn integrate_gri30_isobaric_adiabatic(
             if alpha == 1.0 {
                 let mut delta_norm = 0.0_f64;
                 for i in 0..ns {
-                    let sc = ATOL_MOL + RTOL * n_try[i].abs().max(n_cur[i].abs());
+                    let sc = atol_mol + RTOL * n_try[i].abs().max(n_cur[i].abs());
                     delta_norm = delta_norm.max(rhs[i].abs() / sc);
                 }
                 if delta_norm <= 0.05 {

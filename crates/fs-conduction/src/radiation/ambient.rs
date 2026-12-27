@@ -114,6 +114,33 @@ impl AmbientRadiationPatch {
         }
     }
 
+    /// Coefficient and reference temperature of a linear law that carries the
+    /// exact nonlinear flux at `temperature`. Its slope there is the tangent
+    /// `4 epsilon sigma T^3` where a tangent step is bounded: at or above the
+    /// reservoir, or once the last step was at most a tenth of `temperature`.
+    /// Far below a hot reservoir the tangent is nearly flat and would throw
+    /// the next temperature past it, so there it is the secant.
+    fn linearized_w_m2_k(
+        &self,
+        temperature: f64,
+        last_step_k: f64,
+    ) -> Result<(f64, f64), ConductionError> {
+        let secant = self.secant_coefficient_w_m2_k(temperature)?;
+        let t = temperature;
+        if t < self.ambient_temperature_k && last_step_k > 0.1 * t {
+            return Ok((secant, self.ambient_temperature_k));
+        }
+        let tangent = finite(
+            4.0 * self.emissivity.value() * STEFAN_BOLTZMANN_W_M2_K4 * t * t * t,
+            "radiative tangent",
+        )?;
+        let reference = finite(
+            t - (secant / tangent) * (t - self.ambient_temperature_k),
+            "radiative tangent reference",
+        )?;
+        Ok((tangent, reference))
+    }
+
     /// Nonlinear patch heat-flux density, W/m2; negative heats the solid.
     pub fn heat_flux_w_m2(&self, surface_temperature_k: f64) -> Result<f64, ConductionError> {
         finite(
@@ -127,7 +154,7 @@ impl AmbientRadiationPatch {
 /// Bounded outer iteration, with independent raw temperature and heat gates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct AmbientRadiationConfig {
-    /// Maximum solid solves, including the first radiative secant iterate.
+    /// Maximum solid solves, the tangent passes included.
     pub max_iterations: usize,
     /// Maximum unrelaxed patch-temperature difference, K.
     pub temperature_tolerance_k: f64,
@@ -135,7 +162,8 @@ pub struct AmbientRadiationConfig {
     pub balance_tolerance_w: f64,
     /// Relative allowance against the larger applied/nonlinear patch heat.
     pub balance_relative_tolerance: f64,
-    /// Relaxation of the next driving temperature, in (0, 1].
+    /// Relaxation of the driving temperature between the secant passes, in
+    /// (0, 1]. The tangent passes that come before them are not relaxed.
     pub relaxation: f64,
 }
 
@@ -303,11 +331,19 @@ pub fn solve_with_ambient_radiation(
     config: AmbientRadiationConfig,
 ) -> Result<AmbientRadiationSolution, ConductionError> {
     let mut next_config = conduction_config.clone();
+    let start = match &conduction_config.initial {
+        InitialGuess::Free(values) => {
+            let dofs = DofMap::new(problem.boundary, problem.mesh.vertex_count())?;
+            (values.len() == dofs.n()).then(|| dofs.scatter(values))
+        }
+        _ => None,
+    };
     let result = solve_ambient_radiation_with(
         cx,
         problem,
         patches,
         config,
+        start.as_deref(),
         |combined_problem| {
             let final_solve_config = next_config.clone();
             let conduction = run_conduction(cx, combined_problem, interfaces, next_config.clone())?;
@@ -345,13 +381,18 @@ pub fn solve_with_ambient_radiation(
     })
 }
 
-/// Shared secant iteration. `accept` may impose a stronger coupled residual
+/// Shared iteration: tangent passes to the patch temperatures, then secant
+/// passes until one is accepted. `accept` may impose a stronger coupled residual
 /// or storage balance after the common temperature and patch-watt gates pass.
+/// `start` is a nodal field near the answer. The first pass takes its patch
+/// means where the emissivity card admits them, and otherwise the temperature
+/// at which the card was read.
 pub(crate) fn solve_ambient_radiation_with<S, E: From<ConductionError>>(
     cx: &Cx<'_>,
     problem: ConductionProblem<'_>,
     patches: &[AmbientRadiationPatch],
     config: AmbientRadiationConfig,
+    start: Option<&[f64]>,
     mut solve: impl FnMut(ConductionProblem<'_>) -> Result<AmbientRadiationTrial<S>, E>,
     mut accept: impl FnMut(&mut S, &[AmbientRadiationPatchReport], f64) -> Result<bool, E>,
 ) -> Result<AmbientRadiationOutcome<S>, E> {
@@ -366,6 +407,7 @@ pub(crate) fn solve_ambient_radiation_with<S, E: From<ConductionError>>(
         .into());
     }
     let mut bound = Vec::with_capacity(patches.len());
+    let mut driving = Vec::with_capacity(patches.len());
     let mut names = BTreeSet::new();
     let mut radiation_only = BTreeSet::new();
     for patch in patches {
@@ -409,10 +451,15 @@ pub(crate) fn solve_ambient_radiation_with<S, E: From<ConductionError>>(
             ).into()),
         };
         let mut area = 0.0;
+        let mut started = 0.0;
         for (slot, face) in problem.mesh.boundary().iter().enumerate() {
             poll(cx, slot)?;
             if problem.boundary.region_for(slot) == Some(region) {
                 area = finite(area + face.area, "radiative patch area")?;
+                if let Some(field) = start {
+                    let corners: f64 = face.vertices.iter().map(|&v| field[v as usize]).sum();
+                    started += face.area * corners / face.vertices.len() as f64;
+                }
             }
         }
         if area <= 0.0 {
@@ -429,16 +476,84 @@ pub(crate) fn solve_ambient_radiation_with<S, E: From<ConductionError>>(
             convective_coefficient: h,
             convective_reference: reference,
         });
+        let mean = started / area;
+        driving.push(
+            if start.is_some() && patch.secant_coefficient_w_m2_k(mean).is_ok() {
+                mean
+            } else {
+                patch.emissivity.temperature_k()
+            },
+        );
     }
-    let mut driving: Vec<f64> = patches
-        .iter()
-        .map(|patch| patch.emissivity.temperature_k())
-        .collect();
     let mut solid_iterations = 0_usize;
     let mut krylov_iterations = 0_usize;
     let mut last_change = f64::INFINITY;
     let mut last_mismatch = f64::INFINITY;
-    for iteration in 0..config.max_iterations {
+    // Tangent passes come first. Each one is a Newton step for the patch laws
+    // of all surfaces together, so a handful replaces the many halved steps of
+    // the secant loop below. That loop still makes the accepted pass, and all
+    // its gates apply to that pass unchanged.
+    let mut passes = 0_usize;
+    let mut steps = vec![f64::INFINITY; bound.len()];
+    while passes + 1 < config.max_iterations {
+        poll(cx, passes)?;
+        let mut replacements = Vec::with_capacity(bound.len());
+        for ((patch, &temperature), &step) in bound.iter().zip(&driving).zip(&steps) {
+            let (h_rad, reference) = patch.patch.linearized_w_m2_k(temperature, step)?;
+            let h = finite(patch.convective_coefficient + h_rad, "combined coefficient")?;
+            let combined_reference = finite(
+                (patch.convective_coefficient / h) * patch.convective_reference
+                    + (h_rad / h) * reference,
+                "combined reference",
+            )?;
+            replacements.push((patch.region, h, combined_reference));
+        }
+        let boundary = problem
+            .boundary
+            .with_radiative_robin_replacements(&replacements)?;
+        let trial = solve(ConductionProblem {
+            boundary: &boundary,
+            ..problem
+        })?;
+        passes += 1;
+        solid_iterations = count(solid_iterations, trial.solid_iterations)?;
+        krylov_iterations = count(krylov_iterations, trial.krylov_iterations)?;
+        let mut walls = Vec::with_capacity(bound.len());
+        for patch in &bound {
+            let flux = trial
+                .robin_fluxes
+                .iter()
+                .find(|flux| flux.region == patch.patch.region)
+                .ok_or_else(|| {
+                    radiation_error(
+                        patch.patch.region(),
+                        "solved radiation trace is missing",
+                        "report the boundary binding defect",
+                    )
+                })?;
+            walls.push(flux.mean_wall_temperature_k);
+        }
+        // Outside the emissivity card's range the secant loop decides, from
+        // the last temperatures that the card admits.
+        if bound
+            .iter()
+            .zip(&walls)
+            .any(|(patch, &wall)| patch.patch.secant_coefficient_w_m2_k(wall).is_err())
+        {
+            break;
+        }
+        for ((step, driving), &wall) in steps.iter_mut().zip(&driving).zip(&walls) {
+            *step = (wall - driving).abs();
+        }
+        driving = walls;
+        // Newton on a fourth power leaves at most 1.5 step^2 / T.
+        if steps.iter().zip(&driving).all(|(step, temperature)| {
+            1.5 * step * step <= 0.25 * config.temperature_tolerance_k * temperature
+        }) {
+            break;
+        }
+    }
+    for iteration in passes..config.max_iterations {
         poll(cx, iteration)?;
         let mut applied = Vec::with_capacity(bound.len());
         let mut replacements = Vec::with_capacity(bound.len());

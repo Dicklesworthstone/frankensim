@@ -220,7 +220,17 @@ fn g1_constant_adhesion_and_measured_angle_keep_the_same_native_thermal_trajecto
                 near(thermal.total_enthalpy_j().unwrap(), energy, 2e-11);
                 assert_eq!(report.external_heat_j, 0.0);
                 for sample in thermal.wetting_samples().unwrap().values() {
-                    assert_eq!(sample.material, original);
+                    // Enthalpy advection can perturb a wet cell's T by ~1 ULP
+                    // (~6e-14 K around 400 K), updating the query_point while
+                    // keeping the exact same card, claim, value and angle.
+                    assert_eq!(sample.material.card_identity(), original.card_identity());
+                    assert_eq!(sample.material.properties().len(), original.properties().len());
+                    for (got, want) in sample.material.properties().iter().zip(original.properties()) {
+                        assert_eq!(got.answer().receipt.selected, want.answer().receipt.selected);
+                        assert_eq!(got.value_si(), want.value_si());
+                    }
+                    near(sample.material.state_coordinate("T").unwrap(), 400.0, 2e-12);
+                    assert_eq!(sample.applied_angle_radians, core::f64::consts::FRAC_PI_2);
                 }
                 result.push(thermal.flow().lattice().grid().state_bits());
             }

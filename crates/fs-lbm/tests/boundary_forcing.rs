@@ -304,9 +304,14 @@ fn refused_source_or_late_frame_transform_preserves_force_and_populations_atomic
 fn initial_force_frame_semantics_and_open_face_rebinding_remain_explicit() {
     let mut grid = BoundaryGrid3::new(4, 4, 4, 0.8, [2e-4, 0.0, 0.0], BoundarySpec3::periodic());
     let populations = grid.populations(1, 1, 1).map(f64::to_bits);
+    // D3Q19_BOUNDARY_BIT_SEMANTICS_VERSION >= 2 (commit 1a6a0baeb0) initializes
+    // forced grids at physical rest (`f0 = eq(1, 0) - S(0, F)/2`), so initial
+    // Guo velocity is zero. Adding a spatial y-force via `set_force_field`
+    // without modifying stored populations keeps `u_x = 0` while introducing
+    // the explicit `+0.5 * F_y = 2e-4` half-impulse along y.
     grid.set_force_field(|_| [0.0, 4e-4, 0.0]);
     assert_eq!(grid.populations(1, 1, 1).map(f64::to_bits), populations);
-    close(grid.velocity(1, 1, 1)[0], 1e-4, 1e-16);
+    close(grid.velocity(1, 1, 1)[0], 0.0, 1e-16);
     close(grid.velocity(1, 1, 1)[1], 2e-4, 1e-16);
 
     let mut open = BoundaryGrid3::new(

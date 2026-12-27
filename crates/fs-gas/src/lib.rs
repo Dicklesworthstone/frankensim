@@ -20,6 +20,9 @@ pub mod chemistry;
 /// Conservative 0-D gas control volumes, certified choked-orifice events, and interval p-V lane.
 pub mod control_volume;
 
+/// Multi-zone finite-rate GRI-Mech 3.0 engine-cylinder NOx prediction and three-way catalyst Component.
+pub mod engine_nox;
+
 /// Closed source-backed gas storage with pressure-work and heat ports.
 #[cfg(feature = "component")]
 pub mod component;

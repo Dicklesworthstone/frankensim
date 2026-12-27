@@ -1,0 +1,32 @@
+{
+  "schema": "frankensim.pipe-wave.v1",
+  "name": "water-hammer-steel-pipe",
+  "pipe": {
+    "length_m": 600.0,
+    "bore_m": 0.30,
+    "wall_thickness_m": 0.010,
+    "wall_youngs_modulus_pa": 2.0e11,
+    "darcy_friction_factor": 0.0,
+    "cells": 60,
+    "pressure_limit_pa": 1.6e6
+  },
+  "fluid": {
+    "card": "deaerated-water-20c",
+    "temperature_k": 293.15
+  },
+  "left": {
+    "kind": "tank",
+    "pressure_pa": 500000.0
+  },
+  "right": {
+    "kind": "valve",
+    "closing_time_s": 0.25,
+    "initial_velocity_m_s": 1.2
+  },
+  "initial": {
+    "pressure_pa": 500000.0,
+    "velocity_m_s": 1.2
+  },
+  "duration_s": 2.4,
+  "probes_m": [150.0, 300.0, 600.0]
+}

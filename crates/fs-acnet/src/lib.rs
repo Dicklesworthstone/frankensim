@@ -121,9 +121,16 @@
 //! the near-null vector, and whether that mode is lossless (a suspected
 //! resonance).
 //!
-//! Fault-model preparation (time regimes, source fault representations),
-//! motors and open-conductor solves are later landings; requests that need
-//! them are refused with typed errors, never approximated.
+//! [`island_report`] (B-W1-ACNET-05) says what a network's switching leaves
+//! behind. An open conductor is an open switch or an absent element, and the
+//! solve needs nothing more. The report names each node set no source
+//! reaches ([`DeEnergizedIsland`]), what its zero voltages do and do not
+//! cover, and the energy its capacitors held before the switching
+//! ([`StoredEnergy`]); and each energized island with no path to the
+//! reference, with the likely cause ([`UngroundedSubnetwork`]).
+//!
+//! Motors are a later landing; requests that need them are refused with
+//! typed errors, never approximated.
 
 mod anderson;
 mod bank;
@@ -132,13 +139,16 @@ mod constraint;
 mod continuation;
 mod coupled;
 mod fault;
+mod islands;
 pub mod line;
+mod motor;
 mod nonlinear;
 mod peak;
 mod prepare;
 mod rank;
 mod sequence;
 mod solve;
+mod stall;
 mod thevenin;
 mod xr;
 mod zip;
@@ -163,6 +173,11 @@ pub use coupled::{
 pub use fault::{
     FaultBranch, FaultReport, FaultTerminal, RedundantConstraint, RedundantKind, TerminalCurrent,
 };
+pub use islands::{
+    COUPLING_EXCLUDED, COUPLING_INCLUDED, DeEnergizedIsland, IslandReport, LikelyCause,
+    StoredEnergy, UngroundedSubnetwork, island_report,
+};
+pub use motor::{InductionMotor, MotorOperation};
 pub use nonlinear::{
     BranchId, DynamicStability, MAX_ANDERSON_DEPTH, MAX_FIXED_POINT_ITERATIONS,
     MAX_NEWTON_ITERATIONS, NonConvergenceCause, NonlinearControls, NonlinearReport, NonlinearStage,
@@ -187,6 +202,11 @@ pub use sequence::{
 pub use solve::{
     AssembledNetwork, COUPLED_UNIT_PREDICATE, FLOATING_GAUGE_PREDICATE, FactoredNetwork, assemble,
     factor, solve, solve_constraint_stamped,
+};
+pub use stall::{
+    BracketRefusal, CascadeMotor, MAX_STALL_ENUMERATION, MAX_STALL_MOTORS, MotorState,
+    STALL_NO_CLAIM, StallControls, StallModel, StallPath, StallReport, StallState, UnsolvedState,
+    solve_stall_states,
 };
 pub use thevenin::TheveninAtBus;
 pub use xr::{
@@ -404,6 +424,11 @@ pub enum ElementKind {
     /// form is a configuration of it). Terminals: each winding's
     /// `[pos, neg]`, in winding order. Linear; see [`CoupledUnit`].
     CoupledUnit(CoupledUnit),
+    /// A three-phase induction motor at a stated slip, with its
+    /// negative-sequence impedance at slip `2 - s`. Terminals: its three
+    /// lines, in its own rotation. Linear; a fault study refuses it. See
+    /// [`InductionMotor`].
+    InductionMotor(InductionMotor),
 }
 
 impl ElementKind {
@@ -434,6 +459,7 @@ impl ElementKind {
                 from.iter().chain(to.iter()).map(String::as_str).collect()
             }
             Self::CoupledUnit(unit) => unit.terminals(),
+            Self::InductionMotor(motor) => motor.lines.iter().map(String::as_str).collect(),
         }
     }
 }
@@ -878,6 +904,20 @@ pub enum AcNetError {
         /// Its declared minimum, in volts.
         v_min_v: f64,
     },
+    /// An induction motor ([`InductionMotor`]) whose values are out of range.
+    BadInductionMotor {
+        /// Element id.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// A stall model ([`StallModel`]) that cannot be applied as declared.
+    BadStallModel {
+        /// The element it names.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
     /// A coupled unit whose description is malformed.
     BadCoupledUnit {
         /// Element id.
@@ -1044,6 +1084,9 @@ impl fmt::Display for AcNetError {
                 f,
                 "the steady state puts current-limited source {element:?} at {voltage_v} V, where the angle of its limited current is undefined; nothing is reported (a bolted fault at its terminals needs a fault impedance or its response envelope, B-W2-INV-ENV)"
             ),
+            Self::BadStallModel { element, reason } => {
+                write!(f, "stall model of {element:?}: {reason}")
+            }
             Self::BadNonlinearControls { reason } => {
                 write!(f, "nonlinear steady-state controls: {reason}")
             }
@@ -1066,6 +1109,9 @@ impl fmt::Display for AcNetError {
                 f,
                 "the steady state puts ZIP load {element:?} at {voltage_v} V, below its v_min_v of {v_min_v} V, where its constant-current and constant-power law does not apply; nothing is reported"
             ),
+            Self::BadInductionMotor { element, reason } => {
+                write!(f, "induction motor {element:?}: {reason}")
+            }
             Self::BadCoupledUnit {
                 element,
                 reason,

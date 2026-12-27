@@ -1043,3 +1043,91 @@ fn level_a_analytic_binding_matrix_is_complete_and_gap_preserving() {
         }
     }
 }
+
+// ------------------------------------------------- NAFEMS T4 (G2 benchmark)
+
+/// NAFEMS T4: a plate held at 100 degC along its bottom edge loses heat from two
+/// edges. The published answer is read from `data/validation/published`, and
+/// `docs/PUBLISHED_BENCHMARKS.md` shows the numbers this test computes.
+#[test]
+fn nafems_t4_plate_with_convection_meets_the_published_temperature() {
+    const FILE: &str = include_str!("../../../data/validation/published/nafems-t4.tsv");
+    const PAGE: &str = include_str!("../../../docs/PUBLISHED_BENCHMARKS.md");
+    const ZERO_C: f64 = 273.15;
+    let pinned = |file: &str, kind: &str| -> f64 {
+        let row = file.lines().find(|line| line.starts_with(kind));
+        row.unwrap().split('\t').nth(2).unwrap().parse().unwrap()
+    };
+    let published = pinned(FILE, "value\t");
+    let series = pinned(FILE, "series\t");
+    let mut errors = Vec::new();
+    for n in [4_usize, 8] {
+        let clock = std::time::Instant::now();
+        let (complex, positions) = box_grid([6 * n, 10 * n, 1], [0.6, 1.0, 0.1 / n as f64]);
+        let mesh = ConductionMesh::new(complex, positions).expect("mesh");
+        let material = ConductivityModel::isotropic_declared(52.0).expect("material");
+        let source = ScalarField::Uniform(0.0);
+        let to_air = || ThermalBc::robin(750.0, ZERO_C).expect("bc");
+        let boundary = ThermalBoundaryBuilder::new(&mesh)
+            .region(
+                "bottom",
+                |f| on_box_face(f.centroid[1], 0.0),
+                ThermalBc::dirichlet(100.0 + ZERO_C).expect("bc"),
+            )
+            .expect("bottom")
+            .region("right", |f| on_box_face(f.centroid[0], 0.6), to_air())
+            .expect("right")
+            .region("top", |f| on_box_face(f.centroid[1], 1.0), to_air())
+            .expect("top")
+            .adiabatic_remainder()
+            .finish()
+            .expect("boundary");
+        // Rounding stops the finer mesh just above the 1e-13 the other tests use.
+        let mut settings = config();
+        settings.linear.tolerance = 1e-12;
+        let solution = with_cx(|cx| {
+            solve(
+                cx,
+                ConductionProblem {
+                    element_materials: None,
+                    mesh: &mesh,
+                    boundary: &boundary,
+                    material: &material,
+                    source: &source,
+                },
+                settings,
+            )
+            .expect("solve")
+        });
+        // The plate is one cell thick, so the point is two nodes.
+        let at_e: Vec<f64> = mesh
+            .positions()
+            .iter()
+            .zip(&solution.temperature)
+            .filter(|(p, _)| (p[0] - 0.6).abs() < 1e-9 && (p[1] - 0.2).abs() < 1e-9)
+            .map(|(_, t)| t - ZERO_C)
+            .collect();
+        assert_eq!(at_e.len(), 2);
+        let ours = 0.5 * (at_e[0] + at_e[1]);
+        println!(
+            "NAFEMS T4, FEBSTA Rev. 1 (1986): {} x {} cells, {ours:.5} degC, published {published} degC, series {series} degC, {:.1} s",
+            6 * n,
+            10 * n,
+            clock.elapsed().as_secs_f64()
+        );
+        let row = format!(
+            "| Plate with convection (NAFEMS T4), temperature at the marked point | {ours:.2} °C | {published} °C | {:+.2} °C | {} x {} cells |",
+            ours - published,
+            6 * n,
+            10 * n,
+        );
+        println!("{row}");
+        assert!(PAGE.contains(&row), "the benchmark page lacks:\n{row}");
+        let agrees = |file: &str| (ours - pinned(file, "value\t")).abs() < 0.12;
+        assert!(agrees(FILE), "{ours} degC, published {published} degC");
+        assert!(!agrees(&FILE.replace("\t18.3\t", "\t18.7\t")));
+        errors.push((ours - series).abs());
+    }
+    assert!(errors[1] < 0.02, "{errors:?}");
+    assert!((3.5..4.5).contains(&(errors[0] / errors[1])), "{errors:?}");
+}

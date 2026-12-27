@@ -649,6 +649,62 @@ impl LuikovCouplingSpec {
     }
 }
 
+/// The skin a dough closes over while it bakes: vapour crosses it far more slowly than it crosses
+/// the open crumb below. The resistance sits in the outermost `thickness_m` of the food, in
+/// proportion to the share of its water each part has lost, so raw dough has none.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DriedCrustSpec {
+    /// Thickness of the dense skin [m].
+    pub thickness_m: f64,
+    /// Vapour permeability of the skin over that of still air, in (0, 1].
+    pub vapor_share_of_air: f64,
+}
+
+impl DriedCrustSpec {
+    /// Wheat bread crust: 3.5e-12 kg/(m s Pa) through pieces about 1.3 mm thick at 25 C, against
+    /// 1.87e-10 for still air there (A. Hirte, "Extending crispness", Wageningen University 2011,
+    /// tables 2-1 and 4-1, section 4.2.3; https://edepot.wur.nl/221072). Its crumb let vapour
+    /// through nearly as easily as air. Measured cold and, across four doughs, between 2.5e-12
+    /// and 3.6e-12; that the ratio to air holds at oven temperature is an assumption.
+    #[must_use]
+    pub const fn wheat_bread() -> Self {
+        Self {
+            thickness_m: 1.3e-3,
+            vapor_share_of_air: 0.0187,
+        }
+    }
+
+    /// Validate the two numbers.
+    pub fn validate(&self) -> Result<(), PorousError> {
+        check_pos("capillary.dried_crust.thickness_m", self.thickness_m)?;
+        check_pos(
+            "capillary.dried_crust.vapor_share_of_air",
+            self.vapor_share_of_air,
+        )?;
+        if self.vapor_share_of_air > 1.0 {
+            return Err(PorousError::InvalidConfig {
+                parameter: "capillary.dried_crust.vapor_share_of_air",
+                reason: "a crust passes at most what still air passes",
+            });
+        }
+        Ok(())
+    }
+
+    /// The vapour conductance [kg/(s Pa)] left of an open face's film `g_film` over `area_m2`
+    /// when `dried_m` of the skin has dried out, at film temperature `t_film_k`: the film and the
+    /// skin in series.
+    #[must_use]
+    pub fn behind_film(&self, g_film: f64, area_m2: f64, dried_m: f64, t_film_k: f64) -> f64 {
+        if dried_m <= 0.0 {
+            return g_film;
+        }
+        let g_skin =
+            area_m2 * self.vapor_share_of_air * D_VAPOR_AIR_REF_M2_S * MOLAR_MASS_H2O_KG_MOL
+                / (UNIVERSAL_GAS_CONSTANT_J_MOL_K * t_film_k * dried_m);
+        g_film * g_skin / (g_film + g_skin)
+    }
+}
+
 /// 4-phase van Genuchten capillary pressure and Darcy/Fickian transport closure.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CapillaryClosureSpec {
@@ -685,6 +741,9 @@ pub struct CapillaryClosureSpec {
     /// (muscle), whose water moves through the swollen network at a permeability drying does not
     /// collapse (the Flory-Rehner meat-cooking models).
     pub liquid_relperm_exponent: f64,
+    /// The dense skin a dough forms as it bakes; `None` for a food whose dried layer stays as open
+    /// to vapour as the rest.
+    pub dried_crust: Option<DriedCrustSpec>,
 }
 
 impl CapillaryClosureSpec {
@@ -714,6 +773,7 @@ impl CapillaryClosureSpec {
             bound_water_diffusivity_m2_s: 1.5e-9,
             bound_water_moisture_exponent: 2.0,
             liquid_relperm_exponent: 0.0,
+            dried_crust: None,
         }
     }
 
@@ -735,6 +795,7 @@ impl CapillaryClosureSpec {
             bound_water_diffusivity_m2_s: 2.5e-9,
             bound_water_moisture_exponent: 0.0,
             liquid_relperm_exponent: 3.0,
+            dried_crust: None,
         }
     }
 
@@ -756,6 +817,7 @@ impl CapillaryClosureSpec {
             bound_water_diffusivity_m2_s: 2.0e-9,
             bound_water_moisture_exponent: 0.0,
             liquid_relperm_exponent: 3.0,
+            dried_crust: Some(DriedCrustSpec::wheat_bread()),
         }
     }
 
@@ -776,6 +838,7 @@ impl CapillaryClosureSpec {
             bound_water_diffusivity_m2_s: 0.0,
             bound_water_moisture_exponent: 0.0,
             liquid_relperm_exponent: 3.0,
+            dried_crust: None,
         }
     }
 
@@ -848,6 +911,9 @@ impl CapillaryClosureSpec {
             "capillary.liquid_relperm_exponent",
             self.liquid_relperm_exponent,
         )?;
+        if let Some(crust) = self.dried_crust {
+            crust.validate()?;
+        }
         Ok(())
     }
 
@@ -889,7 +955,8 @@ pub struct AleDeformationSpec {
     pub dough_expansion_enabled: bool,
     /// Enable Ice Ih +9.06% freezing volumetric expansion strain `eps_dot_freeze`.
     pub freezing_expansion_enabled: bool,
-    /// Viscoelastic dough matrix relaxation viscosity `eta_matrix` [Pa s] before setting.
+    /// Viscosity [Pa s] of the dough between its bubbles, before setting, as a slow stretch or
+    /// squeeze of dense dough measures it (three times the shear viscosity).
     pub dough_matrix_viscosity_pa_s: f64,
     /// Stiffness multiplier `gamma_set` when starch/gluten sets (`60-80 C`).
     pub dough_setting_stiffness_gain: f64,
@@ -952,13 +1019,27 @@ impl AleDeformationSpec {
             shrinkage_enabled: false,
             dough_expansion_enabled: true,
             freezing_expansion_enabled: true,
-            dough_matrix_viscosity_pa_s: 1.8e6,
+            // Strong flour, 66 % water, no yeast and no improver, creep under 499 Pa: 9.1e5
+            // (4.8e5 to 12.2e5 with reducers and oxidizers; Matsushita and others, Food Science
+            // and Technology Research 25, 2019, 237-243, table 1, doi 10.3136/fstr.25.237).
+            // That warm dough is thinner until its starch swells is left out.
+            dough_matrix_viscosity_pa_s: 9.1e5,
             dough_setting_stiffness_gain: 800.0,
             dough_setting_temp_k: 343.15, // 70 C crumb setting
             dough_setting_width_k: 5.0,
             max_volume_ratio: 4.5,
             drying_shrinkage_coeff: 0.0,
         }
+    }
+
+    /// Gas overpressure over the rate of volumetric strain [Pa s] for dough that is `gas` parts
+    /// bubbles by volume. A bubble of radius a in its shell of incompressible liquid of shear
+    /// viscosity s needs 4 s (a'/a) (1 - gas), and the whole swells at 3 gas (a'/a), so the ratio
+    /// is (4/3) s (1 - gas) / gas: well-risen dough gives way far more easily than raw dough.
+    #[must_use]
+    pub fn swelling_viscosity_pa_s(&self, gas: f64) -> f64 {
+        let gas = gas.clamp(1.0e-3, 1.0 - 1.0e-3);
+        4.0 / 9.0 * self.dough_matrix_viscosity_pa_s * (1.0 - gas) / gas
     }
 
     /// Validate ALE parameters.
@@ -1050,6 +1131,9 @@ pub struct PorousMaterialSpec {
     pub ambient_pressure_pa: f64,
     /// Dry-basis moisture threshold defining desiccated crust (`crust_mm` probe).
     pub crust_moisture_threshold: f64,
+    /// Whether the gas sits as bubbles in a continuous condensed matrix (a dough, a crumb), so
+    /// heat is conducted round it. A solver given a Krischer fraction uses that instead.
+    pub gas_in_bubbles: bool,
     /// Declared First-Law enthalpy gauge contract.
     pub enthalpy_gauge: EnthalpyGaugeContract,
 }
@@ -1122,6 +1206,7 @@ impl PorousMaterialSpec {
             initial_sugar_fraction_of_solids: 0.0,
             ambient_pressure_pa: STANDARD_ATMOSPHERE_PA,
             crust_moisture_threshold: 0.35,
+            gas_in_bubbles: false,
             enthalpy_gauge: EnthalpyGaugeContract::default(),
         })
     }
@@ -1153,6 +1238,7 @@ impl PorousMaterialSpec {
             initial_sugar_fraction_of_solids: 0.0,
             ambient_pressure_pa: STANDARD_ATMOSPHERE_PA,
             crust_moisture_threshold: 0.30,
+            gas_in_bubbles: false,
             enthalpy_gauge: EnthalpyGaugeContract::default(),
         })
     }
@@ -1209,6 +1295,7 @@ impl PorousMaterialSpec {
             initial_sugar_fraction_of_solids: 0.06,
             ambient_pressure_pa: STANDARD_ATMOSPHERE_PA,
             crust_moisture_threshold: 0.18,
+            gas_in_bubbles: true,
             enthalpy_gauge: EnthalpyGaugeContract::default(),
         })
     }
@@ -2177,6 +2264,36 @@ impl PorousSolver1d {
         })
     }
 
+    /// Share of its first water that a cell has lost, in [0, 1].
+    pub(crate) fn share_of_water_lost(&self, cell: &PorousCellState) -> f64 {
+        let p = &self.material.proximate;
+        let first_x = (p.water() / p.solids().max(1.0e-12)).max(1.0e-12);
+        (1.0 - cell.dry_basis_water() / first_x).clamp(0.0, 1.0)
+    }
+
+    /// Dried thickness [m] within the outermost `skin_m` at the inner or outer face: each cell's
+    /// part of the skin times the share of its first water that it has lost.
+    fn dried_skin_m(
+        &self,
+        cells: &[PorousCellState],
+        faces: &[f64],
+        outer: bool,
+        skin_m: f64,
+    ) -> f64 {
+        let n = cells.len();
+        let (mut dried_m, mut left_m) = (0.0, skin_m);
+        for k in 0..n {
+            let i = if outer { n - 1 - k } else { k };
+            let part_m = (faces[i + 1] - faces[i]).min(left_m);
+            dried_m += part_m * self.share_of_water_lost(&cells[i]);
+            left_m -= part_m;
+            if left_m <= 0.0 {
+                break;
+            }
+        }
+        dried_m
+    }
+
     /// Effective cell thermal conductivity `k_eff(T, S_alpha, phi)` [W/(m K)].
     #[must_use]
     pub fn cell_thermal_conductivity_w_m_k(
@@ -2220,6 +2337,30 @@ impl PorousSolver1d {
             ConductivityMixingModel::Krischer {
                 anisotropy_factor: f,
             } => 1.0 / ((1.0 - f) / k_par + f / k_ser),
+            _ if self.material.gas_in_bubbles => {
+                // Maxwell-Eucken twice: solids and oil dispersed in the water and ice, then the
+                // gas dispersed in that matrix. A dough at 48 % water and 25 C gives 0.356, 0.286,
+                // 0.222 and 0.162 W/(m K) at 15, 30, 45 and 60 % gas. Measured in proving dough:
+                // 0.421 - 0.134 e - 0.219 e^(1/2), so 0.316, 0.261, 0.214 and 0.171 (Zuniga and
+                // Le-Bail, Food and Bioproducts Processing 87, 2009, doi
+                // 10.1016/j.fbp.2008.04.002; the relation as a search index quotes the abstract,
+                // the paper itself not read).
+                let f_wet = f_w + f_ice;
+                let k_wet = if f_wet > 0.0 {
+                    (f_w * k_water + f_ice * k_ice) / f_wet
+                } else {
+                    k_water
+                };
+                let (mut num, mut den) = (0.0, 0.0);
+                for (f, k) in [(f_solid, k_solid), (f_o, k_oil), (f_wet, k_wet)] {
+                    let w = f / (2.0 * k_wet + k);
+                    num += w * k;
+                    den += w;
+                }
+                let k_matrix = num / den.max(1.0e-12);
+                let (base, less) = (2.0 * k_matrix + k_gas, k_matrix - k_gas);
+                k_matrix * (base - 2.0 * f_g * less) / (base + f_g * less)
+            }
             _ => {
                 // Presets without a specified structure retain their gas-dependent blend.
                 let weight_par = (0.65 - 0.35 * f_g).clamp(0.25, 0.70);
@@ -2603,7 +2744,8 @@ impl PorousSolver1d {
                         cell.temperature_k,
                         cell.kinetics.starch_gelatinization,
                     );
-                    let eff_visc = ale.dough_matrix_viscosity_pa_s
+                    let gas = cell.porosity(rho_s) * cell.saturations(rho_s).3;
+                    let eff_visc = ale.swelling_viscosity_pa_s(gas)
                         * (1.0 + ale.dough_setting_stiffness_gain * lock);
                     // Strain rate = (P_g - P_atm) / eta_eff; damped so volume never overshoots P_atm.
                     let max_expand_ratio = (p_g / p_atm).min(1.5);
@@ -3752,7 +3894,12 @@ impl PorousSolver1d {
                         * RHO_WATER_KG_M3)
                         .max(0.0);
                     g_face_orig[slot] = gf;
-                    g_face_active[slot] = gf;
+                    // Vapour leaving crosses the crust; steam condensing on the outside does not.
+                    g_face_active[slot] = self.material.capillary.dried_crust.map_or(gf, |crust| {
+                        let dried_m =
+                            self.dried_skin_m(cells, &scratch.faces, slot == 1, crust.thickness_m);
+                        crust.behind_film(gf, area, dried_m, t_film)
+                    });
                     p_amb_face[slot] = p_vapor_ambient_pa;
                     t_amb_face[slot] = t_ambient_k;
                     area_face[slot] = area;
@@ -5142,8 +5289,9 @@ impl PorousSolver1d {
     }
 
     /// Measure desiccated crust thickness [mm] counting contiguous outer cells
-    /// whose dry-basis moisture dropped below `crust_moisture_threshold` or
-    /// whose temperature exceeded `373.15 K`.
+    /// whose dry-basis moisture dropped below `crust_moisture_threshold`, or that
+    /// passed `373.15 K` and lost half their first water. Heat alone does not make
+    /// crust: the wet crumb of a baked loaf sits at the boiling point too.
     #[must_use]
     pub fn crust_thickness_mm(&self, state: &PorousState1d) -> f64 {
         let n = state.cells.len();
@@ -5151,7 +5299,7 @@ impl PorousSolver1d {
         while crust_start > 0 {
             let c = &state.cells[crust_start - 1];
             if c.dry_basis_water() <= self.material.crust_moisture_threshold
-                || c.temperature_k >= 373.15
+                || (c.temperature_k >= 373.15 && self.share_of_water_lost(c) >= 0.5)
             {
                 crust_start -= 1;
             } else {

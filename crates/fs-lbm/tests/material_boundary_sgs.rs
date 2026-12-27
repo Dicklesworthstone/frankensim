@@ -94,12 +94,18 @@ fn fixture(
     grid
 }
 
-fn bits(grid: &BoundaryGrid3) -> Vec<[u64; Q3]> {
+// `BoundaryGrid3::populations` panics on solid cells ("solid cells have no
+// fluid populations") and `voxelize_sdf` locks solid topology immutably.
+// Record each cell's solid flag (`None`) alongside every fluid cell's raw
+// population bits (`Some`) so bit-for-bit comparisons cover both topology and
+// every fluid population across determinism, refusal rollback, and serial vs
+// pooled parity.
+fn bits(grid: &BoundaryGrid3) -> Vec<Option<[u64; Q3]>> {
     let [nx, ny, nz] = grid.dimensions();
     (0..nx * ny * nz)
         .map(|i| {
-            grid.populations(i % nx, i / nx % ny, i / (nx * ny))
-                .map(f64::to_bits)
+            let (x, y, z) = (i % nx, i / nx % ny, i / (nx * ny));
+            (!grid.is_solid(x, y, z)).then(|| grid.populations(x, y, z).map(f64::to_bits))
         })
         .collect()
 }

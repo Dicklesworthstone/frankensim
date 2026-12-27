@@ -10012,7 +10012,22 @@ by `fs-em`'s native leaf solvers:
   permittivity, inverter continuous vs pulsed magnetron duty-cycle modulation
   (with exact `next_event_s` phase transitions), and mandatory
   `DielectricHeatingError::EdgeFocusRefusal` whenever `L_edge / D_p < 4.0`
-  (requiring escalation to 3D `cavity-3d`).
+  (requiring escalation to 3D `cavity-3d`). `evaluate_diffuse_dielectric_stack`
+  averages the coherent layered solution over a diffuse field: eight
+  Gauss-Legendre points in the incidence cosine, both polarizations. A stack
+  nothing crosses takes what `diffuse_half_space_transmission` gives, within
+  0.1 % (G0).
+- **`ReverberantOven` (`reverberant_oven.rs`, `3gc12.29.41`):** Shares a
+  microwave oven's output between food, walls and feed by their absorption areas
+  in a mixed cavity (Hill and others, NIST TN 1361: `(4 pi / 3) mu_r delta S /
+  lambda` for the walls, `lambda^2 / (8 pi)` for the matched feed). The source is
+  scaled so that a litre of water takes the rated output (IEC 60705). Nothing is
+  fitted. Held against four ovens measured with 0.1 to 0.8 l of water (Housova
+  and Hoke, Czech J. Food Sci. 20, 2002, figure 1): the measured share of the
+  litre's power lies 11 % under to 24 % over, 6 % over on average, most at the
+  smallest loads. It gives a mean power, never where in the oven the field is
+  strong, and food comparable with the wavelength inside it (14 to 20 mm at
+  2.45 GHz) takes more than its area.
 - **No-claim & safety boundaries:** Both components honor cooperative
   `fs_exec::Cx` cancellation, transactional `propose` semantics, canonical
   state word encoding (`-0.0 -> +0.0`), and strict passive/finite input domain
@@ -10090,10 +10105,13 @@ temperature refusal.
   cohomology handle-current incompatibility (`h_k^T j != 0`) with
   `GaugedMagneticError::SourceIncompatible` naming the violated constraint index;
   supports explicit curl-free imposed harmonic circulation weights (`beta_1`).
-- **No-claim boundary:** TEAM 13 nonlinear verification uses a coarse-mesh
-  pinned reversible-steel envelope checking saturation monotonicity, energy/coenergy
-  Legendre closure, and `div(B) = 0`; it does not claim full-resolution benchmark
-  qualification or eddy-current transient losses.
+- **TEAM problem 13** at 1000 ampere-turns runs through
+  `SpatialNonlinearVectorMagnetostatics` and is compared with the measured flux
+  density in 25 steel sections (`em_3d_gauged_e4.rs`, module `team_13`); the results
+  and their misses are in `docs/PUBLISHED_BENCHMARKS.md`. The 3000 ampere-turn case,
+  the field in the air, and eddy-current losses are not compared.
+- A separate small test drives an invented steel block into saturation and checks
+  energy/coenergy Legendre closure and `div(B) = 0`. It is not a benchmark.
 - **Release no-mock E4 gate:** `crates/fs-em/tests/em_3d_gauged_e4.rs` and
   `tests/e2e/new_domains/contributions/b547/e4.toml` (`case_id = e4.em_3d_gauged`).
 
@@ -10154,8 +10172,8 @@ temperature refusal.
   `LorentzMechanicalExport` so `fs-thermal` never ingests Lorentz mechanical work.
 - **Frame equivalence & analytical induction / skin-proximity oracles:**
   `solve_moving_slab_analytic` (locked rotor, motoring, synchronous, generator
-  braking in pure real `f64`), `evaluate_induction_rotor_envelope` (TEAM-30a
-  style torque-slip & airgap-power closure), `verify_frame_agreement` (Eulerian
+  braking in pure real `f64`), `evaluate_induction_rotor_envelope` (unwrapped
+  thin-shell rotor, torque-slip & airgap-power closure), `verify_frame_agreement` (Eulerian
   lab frame vs co-moving/rotating frame metamorphic gate), and
   `dowell_ac_resistance_ratio` (1966 skin + proximity AC/DC winding factor).
 - **2.5-D multislice + skew + calibrated end-correction ladder

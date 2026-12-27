@@ -463,6 +463,8 @@ mod tests {
         assert_eq!(trace.routes.len(), 1);
     }
 
+    const CURVED_SIGMA: f64 = 0.01;
+
     fn curved_surface(sign: f64) -> FreeSurface3 {
         let mut surface = FreeSurface3::new(
             12,
@@ -470,7 +472,7 @@ mod tests {
             12,
             0.8,
             [0.0; 3],
-            0.002,
+            CURVED_SIGMA,
             ContactModel3::Neutral,
             |_, _, z| z < 6,
         )
@@ -528,7 +530,7 @@ mod tests {
             .mass_snapshot()
             .keys()
             .filter_map(|&location| match location {
-                MassLocation3::Cell(key, lane) => Some(((key, lane), 0.002)),
+                MassLocation3::Cell(key, lane) => Some(((key, lane), CURVED_SIGMA)),
                 MassLocation3::Carry => None,
             })
             .collect()
@@ -549,7 +551,11 @@ mod tests {
             let initial_mass = surface.ledger_mass();
             let mut raw_refusals = 0;
             let mut worst_mass_defect = 0.0_f64;
-            for _ in 0..6 {
+            // With smooth neutral-wall ghosts in `phi_or_ghost` (matching 2-D
+            // `phi_at`), the dome's true capillary curvature is ~0.08 rather
+            // than the spurious ~1.0 wall jump, so real capillary motion needs
+            // more than 6 steps to push an interface cell across [0, 1].
+            for _ in 0..16 {
                 let mut sigma = tensions(&surface);
                 surface
                     .height_graph_marangoni_forces(graph, &mut sigma, &gate)

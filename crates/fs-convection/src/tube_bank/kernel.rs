@@ -50,8 +50,14 @@ pub(crate) fn mean_nusselt(
     surface_prandtl: f64,
     transverse_over_longitudinal: f64,
 ) -> f64 {
+    // CS-052 Table 1. The intermediate row begins at a different gap
+    // Reynolds number in each layout. Only the upper staggered row uses pitch.
     let (coefficient, exponent) = match layout {
+        TubeBankLayout::Inline if reynolds < 100.0 => (0.90, 0.40),
+        TubeBankLayout::Inline if reynolds < 1_000.0 => (0.52, 0.50),
         TubeBankLayout::Inline => (0.27, 0.63),
+        TubeBankLayout::Staggered if reynolds < 500.0 => (1.04, 0.40),
+        TubeBankLayout::Staggered if reynolds < 1_000.0 => (0.71, 0.50),
         TubeBankLayout::Staggered => (0.35 * det::pow(transverse_over_longitudinal, 0.2), 0.6),
     };
     row_correction(layout, rows)

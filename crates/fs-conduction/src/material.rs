@@ -1465,6 +1465,16 @@ impl ElementMaterials {
             .collect()
     }
 
+    /// True when any element-assigned conductivity model varies with temperature.
+    #[must_use]
+    pub fn is_temperature_dependent(&self) -> bool {
+        let used: std::collections::BTreeSet<MaterialId> =
+            self.of_element.iter().copied().collect();
+        used.iter()
+            .filter_map(|id| self.table.models.get(id))
+            .any(ConductivityModel::is_temperature_dependent)
+    }
+
     /// [`ProvenanceClass::MatdbReceipts`] only when every assigned model
     /// is receipt-backed.
     #[must_use]

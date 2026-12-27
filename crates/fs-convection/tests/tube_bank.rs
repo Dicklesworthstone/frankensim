@@ -45,6 +45,45 @@ fn g1_source_means_include_gap_reynolds_wall_prandtl_and_actual_layout() {
 }
 
 #[test]
+fn g1_tube_bank_low_flow_uses_gap_reynolds_and_each_layouts_table_breaks() {
+    // Independent 60-digit evaluation of CS-052, Tables 1 and 2. Four rows,
+    // Pr = 0.707, Pr_wall = 0.7. At an interior break use the higher range.
+    use TubeBankLayout::{Inline, Staggered};
+    for (layout, re_max, expected) in [
+        (Inline, 10.0, 1.8003475469163466),
+        (Inline, 99.0, 4.504124942257322),
+        (Inline, 100.0, 4.141113992402379),
+        (Inline, 999.0, 13.088802952513534),
+        (Inline, 1000.0, 16.690817403517897),
+        (Staggered, 10.0, 2.0572860363281116),
+        (Staggered, 100.0, 5.167668880386708),
+        (Staggered, 499.0, 9.829578528532252),
+        (Staggered, 500.0, 12.502725318333749),
+        (Staggered, 999.0, 17.6726807386609),
+        (Staggered, 1000.0, 17.391193347455268),
+    ] {
+        let result = evaluate(geometry(layout, 4), re_max / 2.0, 0.707, 0.7).unwrap();
+        near(result.evidence().value, expected);
+    }
+    // Seven rows at Re_max=900 use F=0.96. Unequal pitches must not
+    // introduce the high-Re staggered pitch power into this range.
+    for (layout, expected) in [(Inline, 13.251564775687612), (Staggered, 18.09348267449655)] {
+        let d = 0.00362;
+        let bank = TubeBankGeometry::try_new(
+            layout,
+            7,
+            Length::new(d),
+            Length::new(2.0 * d),
+            Length::new(1.5 * d),
+        )
+        .unwrap();
+        let result = evaluate(bank, 450.0, 0.707, 0.7).unwrap();
+        near(result.groups()["Re_max"], 900.0);
+        near(result.evidence().value, expected);
+    }
+}
+
+#[test]
 fn g0_g3_gap_continuity_includes_two_staggered_passages_and_geometric_scaling() {
     near(
         geometry(TubeBankLayout::Inline, 4)
@@ -123,7 +162,7 @@ fn g0_actual_gap_regime_geometry_and_source_property_limits_refuse() {
     }
     let bank = geometry(TubeBankLayout::Inline, 4);
     for (re, pr, wall_pr) in [
-        (499.0, 0.71, 0.71),
+        (4.999, 0.71, 0.71),
         (100_001.0, 0.71, 0.71),
         (1000.0, 0.6, 0.71),
         (1000.0, 7.0, 0.6),
@@ -134,7 +173,7 @@ fn g0_actual_gap_regime_geometry_and_source_property_limits_refuse() {
             Err(TubeBankError::OutOfDomain { .. })
         ));
     }
-    for re in [500.0, 100_000.0] {
+    for re in [5.0, 500.0, 100_000.0] {
         assert!(evaluate(bank, re, 0.7, 500.0).is_ok());
     }
     assert!(evaluate(bank, 0.0, 0.71, 0.71).is_err());

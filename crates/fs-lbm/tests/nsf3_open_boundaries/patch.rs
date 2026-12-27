@@ -603,11 +603,25 @@ fn invalid_patch_topology_and_late_attachment_refuse() {
         late.with_characteristic_patch(true, PATCH, AMBIENT)
             .is_err()
     );
-    let duplicate = grid(0, 0.0, false)
+    // Each face (`high = false` and `high = true`) may own at most one
+    // independent aperture (`open_boundary/patch.rs`). A duplicate attachment
+    // on the same face refuses, while attaching one patch on the opposite face
+    // succeeds and a third attachment on that face refuses as well.
+    let duplicate_high = grid(0, 0.0, false)
         .with_characteristic_patch(true, PATCH, AMBIENT)
         .unwrap();
     assert!(
-        duplicate
+        duplicate_high
+            .with_characteristic_patch(true, PATCH, AMBIENT)
+            .is_err()
+    );
+    let both_faces = grid(0, 0.0, false)
+        .with_characteristic_patch(true, PATCH, AMBIENT)
+        .unwrap()
+        .with_characteristic_patch(false, PATCH, AMBIENT)
+        .unwrap();
+    assert!(
+        both_faces
             .with_characteristic_patch(false, PATCH, AMBIENT)
             .is_err()
     );

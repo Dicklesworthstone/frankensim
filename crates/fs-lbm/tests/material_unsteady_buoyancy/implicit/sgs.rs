@@ -1,7 +1,8 @@
 //! Native implicit material/SGS composition: physical heat and work oracles.
 use super::*;
 use fs_lbm::conjugate::{
-    AffineSpecificEnthalpy, ConvectionScheme, FvSgsConfig, TransientConfig, march_energy,
+    AffineSpecificEnthalpy, ConvectionScheme, FvSgsConfig, TransientConfig, TransientRecord,
+    march_energy,
 };
 use fs_lbm::material::conjugate::buoyant::enthalpy::{
     ConvectionCaloricLaw, MaterialEnthalpyConfig, MaterialEnthalpyTransientConfig,
@@ -93,7 +94,80 @@ fn implicit_live_sgs_heat_uses_exactly_the_final_projected_flow_epoch() {
             resolve,
         )
         .unwrap();
-    assert_eq!(zero.solution.march, laminar.solution.march);
+    // Fluid-only marches populate `TransientRecord::max_solid_temperature_k`
+    // with `f64::NAN` ("NaN without solids"), so derived `PartialEq` on the
+    // outer `ConjugateMarch` would evaluate `NaN == NaN` as false even for
+    // bit-identical records. Compare the full Debug representation (so any
+    // field added later to `ConjugateMarch` or `TransientRecord` is covered),
+    // verify `NaN` explicitly, and destructure `TransientRecord` exhaustively
+    // for exact IEEE-754 bit equality.
+    assert_eq!(
+        format!("{:?}", zero.solution.march),
+        format!("{:?}", laminar.solution.march)
+    );
+    assert_eq!(zero.solution.march.flow, laminar.solution.march.flow);
+    assert_eq!(
+        zero.solution.march.temperature,
+        laminar.solution.march.temperature
+    );
+    assert_eq!(
+        zero.solution.march.mean_temperature,
+        laminar.solution.march.mean_temperature
+    );
+    assert_eq!(
+        zero.solution.march.energy_records.len(),
+        laminar.solution.march.energy_records.len()
+    );
+    for (a, b) in zero
+        .solution
+        .march
+        .energy_records
+        .iter()
+        .zip(&laminar.solution.march.energy_records)
+    {
+        let TransientRecord {
+            time_s: a_time_s,
+            max_temperature_k: a_max_temperature_k,
+            max_solid_temperature_k: a_max_solid_temperature_k,
+            stored_energy_change_j: a_stored_energy_change_j,
+            source_j: a_source_j,
+            boundary_outflow_j: a_boundary_outflow_j,
+            closure_j: a_closure_j,
+            radiated_w: a_radiated_w,
+            iterations: a_iterations,
+        } = *a;
+        let TransientRecord {
+            time_s: b_time_s,
+            max_temperature_k: b_max_temperature_k,
+            max_solid_temperature_k: b_max_solid_temperature_k,
+            stored_energy_change_j: b_stored_energy_change_j,
+            source_j: b_source_j,
+            boundary_outflow_j: b_boundary_outflow_j,
+            closure_j: b_closure_j,
+            radiated_w: b_radiated_w,
+            iterations: b_iterations,
+        } = *b;
+        assert!(a_max_solid_temperature_k.is_nan());
+        assert!(b_max_solid_temperature_k.is_nan());
+        assert_eq!(a_time_s.to_bits(), b_time_s.to_bits());
+        assert_eq!(a_max_temperature_k.to_bits(), b_max_temperature_k.to_bits());
+        assert_eq!(
+            a_max_solid_temperature_k.to_bits(),
+            b_max_solid_temperature_k.to_bits()
+        );
+        assert_eq!(
+            a_stored_energy_change_j.to_bits(),
+            b_stored_energy_change_j.to_bits()
+        );
+        assert_eq!(a_source_j.to_bits(), b_source_j.to_bits());
+        assert_eq!(
+            a_boundary_outflow_j.to_bits(),
+            b_boundary_outflow_j.to_bits()
+        );
+        assert_eq!(a_closure_j.to_bits(), b_closure_j.to_bits());
+        assert_eq!(a_radiated_w.to_bits(), b_radiated_w.to_bits());
+        assert_eq!(a_iterations, b_iterations);
+    }
     let march = &result.solution.march;
     assert!(result.records[0].passes > 1);
     assert_eq!(march.flow.records.len(), 1);

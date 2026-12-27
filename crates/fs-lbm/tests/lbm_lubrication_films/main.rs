@@ -12,6 +12,8 @@ mod dry_lubricated_disk;
 mod dry_lubricated_spheres3;
 #[path = "../film_band.rs"]
 mod film_band;
+#[cfg(feature = "component")]
+mod runoff;
 #[path = "../finite_lubricated_planes3.rs"]
 mod finite_lubricated_planes3;
 #[path = "../lubricated_partial_saturation3.rs"]

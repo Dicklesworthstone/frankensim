@@ -89,13 +89,26 @@ fn uniform_throughflow_exchanges_actual_mass_momentum_enthalpy_and_work_on_every
                 let momentum_out =
                     sign * (state.pressure + state.density * speed * speed) * area * dt;
                 assert!((e.mass_out_kg - mass_out).abs() < 2e-11 * mass_out.abs());
-                if side == 0 {
-                    assert!(e.gross_mass_out_kg < 2e-11 * mass_out.abs());
-                    assert!((e.gross_mass_in_kg + mass_out).abs() < 2e-11 * mass_out.abs());
-                } else {
-                    assert!((e.gross_mass_out_kg - mass_out).abs() < 2e-11 * mass_out.abs());
-                    assert!(e.gross_mass_in_kg < 2e-11 * mass_out.abs());
-                }
+                // `gross_mass_out_kg` and `gross_mass_in_kg` record link-level
+                // streamed D3Q27 populations before cancellation (documented on
+                // `NsfBoundaryExchange` and exercised in
+                // `nsf3_characteristic_trial.rs`). For uniform throughflow at
+                // reference temperature (theta = 1/3), the half-space product
+                // equilibrium weights are `1/6 +- u_out/2 + u_out^2/2`, so both
+                // one-way fluxes remain strictly positive in subsonic flow and
+                // their difference equals `mass_out_kg`.
+                let u_out = sign * speed / velocity_unit;
+                let slab_mass = state.density * area * grid.law().dx_m;
+                let expected_gross_out = slab_mass * (1.0 / 6.0 + 0.5 * u_out + 0.5 * u_out * u_out);
+                let expected_gross_in = slab_mass * (1.0 / 6.0 - 0.5 * u_out + 0.5 * u_out * u_out);
+                assert!(
+                    (e.gross_mass_out_kg - expected_gross_out).abs()
+                        < 2e-11 * expected_gross_out
+                );
+                assert!(
+                    (e.gross_mass_in_kg - expected_gross_in).abs()
+                        < 2e-11 * expected_gross_in
+                );
                 assert!(
                     (e.mass_out_kg - (e.gross_mass_out_kg - e.gross_mass_in_kg)).abs()
                         < 2e-11 * mass_out.abs()

@@ -15,6 +15,38 @@
 >   check that `git diff --stat` shows no large deletion here before you commit.
 > - The ten required sections are in the parts named under their headings at the end of this file.
 
+## Surface drainage with dry cells (`film::runoff::Runoff`, feature `component`)
+
+A rectangular grid carries bed elevation and conserves cell-average water
+depth and two components of discharge per unit width through interior faces.
+The first-order finite-volume update uses hydrostatic reconstruction at bed
+steps, HLL fluxes and a two-dimensional Courant limit. A dry cell holds
+zero momentum. There is no minimum water depth. Supply either a positive
+Manning coefficient with its source or the explicit inviscid law. The
+implicit drag step preserves the direction of motion.
+
+Uniform rain and an optional point inflow arrive at rest. Other boundaries
+are slip walls except for an optional free edge and one optional cell with
+a rated outlet. Its increasing table starts at zero depth above the sill
+and zero discharge. Withdrawal is limited to the water above the sill and
+the table cannot be extrapolated. Both exits require zero gauge pressure.
+Water streams carry kg/s and W, positive into the grid. The isothermal
+bath takes up mixing and friction losses. The receipt reports numerical
+transport loss separately and checks the volume change against the four
+flows using independent, compensated inventory sums.
+
+`below_spill` counts the water below the lowest escape elevation along
+four-neighbour paths to an exit. It equals total volume on a sealed grid.
+Only continued stepping tells how much moving water actually remains.
+Signals also give total volume, signed step imbalance, maximum depth and
+maximum speed. Checkpoints preserve the per-cell depth and discharge.
+Trials use fixed traversal order, caller-owned buffers and bounded polling.
+
+The controls in `tests/lbm_lubrication_films/runoff.rs` cover a lake at
+rest, Ritter and Stoker fronts, a Thacker bowl, rainfall on a slope and a
+rated drain. No evaporation, infiltration, capillarity, backpressure,
+subcell geometry or site-specific prediction accuracy is claimed.
+
 ## Single-grid in-place AA-pattern D3Q19 duct (`d3q19::AaDuct`)
 
 `d3q19::AaDuct` provides an opt-in single-buffer AA-pattern D3Q19 BGK + Guo
@@ -5052,14 +5084,14 @@ directly on `crate::conjugate::fv_natural_convection`:
 ## BiCGStab acceptance at the residual rounding floor (`conjugate::krylov`)
 
 `bicgstab_ilu0` and `bicgstab_ilu0_prepared` still accept only a recomputed
-true residual, and the iteration is unchanged. The rounding floor at an
+true residual. The rounding floor at an
 iterate `x` is `eps * || |b| + |A| |x| ||_2 / ||b||_2` with
 `eps = f64::EPSILON`: the size of the rounding uncertainty of evaluating
 `b - A x`, summed row by row in index order with fused multiply-adds and
 `fs_math::det::sqrt`, so the decision is deterministic. If that bound
-overflows there is no allowance. When the iteration budget ends with a finite
-true relative residual that misses the tolerance but lies within the floor,
-the solve now returns Ok instead of `SolverNotConverged`. The outcome reports
+overflows there is no allowance. When a solve stalls (below) or its budget ends
+with a finite true relative residual that misses the tolerance but lies within
+the floor, it returns Ok instead of `SolverNotConverged`. The outcome reports
 the attained relative residual, which then exceeds the tolerance. The
 tolerance comparison is made first, so a solve that meets its tolerance returns
 the same iterate, iteration count and residual as before; a non-finite residual
@@ -5085,17 +5117,33 @@ targets (every one that runs `cooling-cht` or `electrothermal`), fs-em
 `material_flow` and fs-mbd-material; it logged only the 12 `cooling_cht`
 refusals. fs-couple was not run.
 
-There is no early stop at the floor, because a solve can be within the floor
-at a true-residual check and still meet its tolerance later. With the original
-acceptance, an fs-lbm lib momentum solve (36 unknowns, tolerance 1e-15) was
-within the floor at iteration 3 and reached 1.9e-16 at iteration 4, and
-cooling_cht energy solves (192 unknowns, tolerance 1e-12) were first within it
-at iteration 12 and met 1e-12 at iterations 113, 155 and 176. Stopping at the
-first such check would change those results; how many later checks would make a
-stop safe was not measured. A solve accepted at the floor therefore still spends
-its whole budget (50,000 iterations for the energy solve). A stagnation stop
-could save that work, but it must not stop solves like those above, which keep
-improving after they enter the floor; it is left undecided.
+Touching the floor does not stop a solve, because it can still meet its
+tolerance later. With the original acceptance, an fs-lbm lib momentum solve (36
+unknowns, tolerance 1e-15) was within the floor at iteration 3 and reached
+1.9e-16 at iteration 4, and cooling_cht energy solves (192 unknowns, tolerance
+1e-12) were first within it at iteration 12 and met 1e-12 at iterations 113, 155
+and 176. Stopping at the first such check would change those results.
+
+A solve stops at the floor once it has stalled there: `FLOOR_STALL_ITERATIONS`
+(200) iterations have not halved its true residual (2026-12-22, bead
+frankensim-xus95). Until then it spent its whole budget, which is 50,000
+iterations for the energy solve, and any grid fine enough to put the tolerance
+below the floor paid that. On a finned duct of 134,400 voxels (optimized build,
+one thread) the energy solve took 50,000 iterations and 200 s; it now takes 415
+and 1.7 s and returns the same hottest temperature to 1e-5 K.
+
+A shadow build (the budget rule in charge, logging where a stall of 500
+iterations would have stopped) ran fs-lbm's lib tests of `conjugate` and the
+targets `lbm_thermal_tensor`, `lbm_electric_magnetic`, `lbm_material_bulk` and
+`lbm_enthalpy_coupling`. Of the solves that entered the floor and then met their
+tolerance, all but one did so within 13 iterations.
+`conjugate::graded_exposed_plate_radiates_by_its_total_area` met 1e-12 at
+iteration 1842 and would have stopped at 517, with an iterate that differs by
+9e-16 of its size. Another 32 solves spent their budget; stopping them early
+moves their iterates by at most 2.5e-12 of their size. With the stop, the lib
+tests and `lbm_thermal_tensor` pass and fail as before; no solve in the other
+three targets reaches it. A solve that stalls above the floor still spends its
+budget and is refused.
 
 No claim: the floor estimates the evaluation uncertainty; it is smaller than a
 worst-case componentwise bound, which grows with the `m` entries of a row
@@ -5148,13 +5196,22 @@ outside fs-lbm pins its message. For a solve accepted at the floor:
   way turned
   `temperature_convection::g1_g3_oblique_temperature_convection_refines_and_reverses`
   and fs-cli `native_convection_admits_limited_heat_without_a_source_caloric_field`
-  back into refusals. Each of their rounds at the floor still spends the full
-  Krylov budget: g1_g3 now passes in 108 s instead of failing in 2.1 s (one
-  test, debug test profile).
+  back into refusals. Each of their rounds at the floor ends at the stall. When
+  a round still spent the full Krylov budget, g1_g3 took 108 s (one test, debug
+  test profile). Limited convection now solves a correction only to a
+  hundredth of the last relative temperature change (the first to 1e-4 of the
+  relative span), solves to the caller's tolerance before each endpoint check,
+  and after a failed check whose inner solve stopped above its tolerance goes
+  back to the last tolerance it reached instead of dividing by ten again. On
+  the finned-duct comparison case the heat solve took 974 BiCGStab iterations
+  instead of 10,581 at 1 mm cells and 1,881 instead of 26,008 at 0.5 mm, and
+  printed the same temperatures (frankensim-0ex3a).
 
 Tests: `conjugate::krylov::tests` (a 64-unknown nonsymmetric M-matrix). With a
 1e-30 tolerance and a 200-iteration budget, the solve spends the budget and
-returns Ok with a residual above 1e-30 and within the floor. It agrees with
+returns Ok with a residual above 1e-30 and within the floor. With 576 unknowns
+and a budget of 50,000 it stops within 400 iterations of the point where a 1e-10
+solve ends. It agrees with
 the 1e-10 solution to 1e-8 of its largest component. A one-iteration budget
 still refuses an unconverged iterate, and a NaN start still refuses before any
 iteration.
@@ -5187,6 +5244,18 @@ iteration.
   O(1/ppw) donor-lag audit on `OpenBoundaryGrid3::CharacteristicOutlet3` and Poinsot-Lele
   `tan^2(22.5 deg)` oblique disclosure), and Gendre et al. (2017) convected-vortex interface
   crossing (`<= 1.0e-2` of vortex dynamic pressure scale).
+
+## Symmetry planes in surface radiation (`conjugate::radiation`)
+
+`RadiationConfig::mirrors` names the domain faces that are symmetry planes. A
+ray that meets one is reflected as by a mirror and keeps its place in the
+plane; every other opaque domain face still scatters it diffusely. Before
+2026-12-22 `cooling-cht` radiation treated a symmetry plane as a scattering
+wall, which gave two endless facing plates a view factor of 0.991, 0.954 and
+0.842 at gaps of 1, 5 and 20 mm instead of 1. A face with surroundings lets
+the ray out, whatever `mirrors` says. Two facing mirrors can hold a ray that runs parallel to the
+solid faces; after `MAX_MIRROR_REFLECTIONS` reflections between two scattering
+events it is given up as lost. Tests: `tests/radiative_surroundings.rs`.
 
 ## Parts
 

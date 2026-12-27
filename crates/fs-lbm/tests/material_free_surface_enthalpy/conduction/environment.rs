@@ -214,13 +214,20 @@ fn g3_gas_material_data_changes_actual_liquid_viscosity_and_native_populations()
                 )
                 .unwrap()
                 .conduction;
+            let viscosity = thermal
+                .material_at(EXPOSED)
+                .unwrap()
+                .dynamic_viscosity_pa_s();
+            let heat = report.environment.unwrap().heat_to_liquid_j;
+            // Initial populations start at stress-free local equilibrium
+            // (f_neq = 0), so BGK collision on step 1 is independent of tau.
+            // Step 2 collides the streamed shear gradient with the updated
+            // post-heat viscosity so gas-data changes enter native populations.
+            thermal.step(gate).unwrap();
             (
                 thermal.flow().lattice().grid().state_bits(),
-                thermal
-                    .material_at(EXPOSED)
-                    .unwrap()
-                    .dynamic_viscosity_pa_s(),
-                report.environment.unwrap().heat_to_liquid_j,
+                viscosity,
+                heat,
             )
         })
     };

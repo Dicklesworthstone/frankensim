@@ -414,6 +414,7 @@ fn solve_coordinate<C: CellCoordinate>(
             &endpoint,
             &config.linear,
             remaining,
+            false,
             gate,
         )?;
         iterations += direction.iterations;
@@ -421,9 +422,10 @@ fn solve_coordinate<C: CellCoordinate>(
         nonzeros = direction.nonzeros;
         last_linear_residual = direction.relative_residual;
         let mut fraction = 1.0_f64;
+        let mut accepted_step = false;
         loop {
             poll(gate)?;
-            let values = (0..cells)
+            let values: Vec<f64> = (0..cells)
                 .map(|cell| {
                     if data.fixed[cell].is_some() {
                         endpoint.value(cell)
@@ -458,6 +460,7 @@ fn solve_coordinate<C: CellCoordinate>(
                         || candidate.merit < endpoint.merit * (1.0 - 1.0e-4 * fraction) =>
                 {
                     endpoint = candidate;
+                    accepted_step = true;
                     break;
                 }
                 // Source work and constitutive refusals cannot be repaired by
@@ -467,29 +470,105 @@ fn solve_coordinate<C: CellCoordinate>(
                         | "gas.conduction.original_source_refusal",
                     ..
                 }) => return Err(error),
+                // If a caloric coordinate has already quantized to its nearest
+                // representable f64 energy (`candidate.value == endpoint.value`
+                // on every cell), halving `fraction` cannot move cell states,
+                // while face traces can still sit ~0.5 ULP of the datum away
+                // from the snapped cell temperature. Stop backtracking early so
+                // the fixed-cell trace polish below can close face balances.
+                Ok(candidate)
+                    if !C::IS_TEMPERATURE
+                        && (0..cells).all(|c| candidate.value(c) == endpoint.value(c)) =>
+                {
+                    break;
+                }
                 // A trial may leave source support or positive Kelvin. Only
                 // that candidate is rejected; original history is immutable.
                 Ok(_) | Err(ChtError::InvalidInput { .. }) => {}
                 Err(error) => return Err(error),
             }
             if backtracks == config.max_backtracks {
-                return Err(not_converged(
-                    "nonlinear tensor line search",
-                    iterations,
-                    endpoint.solution.report.max_heat_residual,
-                    config.linear.tolerance,
-                ));
+                break;
             }
             backtracks += 1;
             fraction *= 0.5;
             if fraction == 0.0 {
-                return Err(not_converged(
-                    "nonlinear tensor line search",
-                    iterations,
-                    endpoint.solution.report.max_heat_residual,
-                    config.linear.tolerance,
-                ));
+                break;
             }
+        }
+        if !accepted_step {
+            // When cell energies are at their f64 datum quantization floor,
+            // solve the face traces with cell states held fixed so adiabatic
+            // and interface balances close to the quantized cell temperatures.
+            let remaining = config
+                .linear
+                .max_iterations
+                .checked_sub(iterations)
+                .ok_or_else(|| invalid("nonlinear tensor solve exceeded its shared Krylov budget"))?;
+            if !C::IS_TEMPERATURE && corrections < config.max_newton_iterations && remaining > 0 {
+                let polish = linearize(
+                    domain,
+                    setup,
+                    laws,
+                    &geometry,
+                    &data,
+                    coordinate,
+                    &endpoint,
+                    &config.linear,
+                    remaining,
+                    true,
+                    gate,
+                )?;
+                iterations += polish.iterations;
+                corrections += 1;
+                nonzeros = polish.nonzeros;
+                last_linear_residual = polish.relative_residual;
+                let fixed_values = (0..cells).map(|cell| endpoint.value(cell)).collect();
+                let polished_trace = endpoint
+                    .trace
+                    .iter()
+                    .enumerate()
+                    .map(|(id, &t)| data.known[id].unwrap_or_else(|| t + polish.trace[id]))
+                    .collect();
+                match evaluate(
+                    domain,
+                    setup,
+                    laws,
+                    &geometry,
+                    &data,
+                    &sources,
+                    coordinate,
+                    carried_power_w,
+                    fixed_values,
+                    polished_trace,
+                    gate,
+                ) {
+                    Ok(candidate)
+                        if candidate.solution.report.max_heat_residual <= config.linear.tolerance
+                            || candidate.solution.report.max_heat_residual
+                                < 0.5 * endpoint.solution.report.max_heat_residual =>
+                    {
+                        endpoint = candidate;
+                        continue;
+                    }
+                    Err(
+                        error @ ChtError::InvalidInput {
+                            field:
+                                "thermal.tensor_conduction.source_contact_refusal"
+                                | "gas.conduction.original_source_refusal",
+                            ..
+                        },
+                    ) => return Err(error),
+                    Ok(_) | Err(ChtError::InvalidInput { .. }) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            return Err(not_converged(
+                "nonlinear tensor line search",
+                iterations,
+                endpoint.solution.report.max_heat_residual,
+                config.linear.tolerance,
+            ));
         }
     }
 }
@@ -705,6 +784,7 @@ fn linearize<C: CellCoordinate>(
     endpoint: &Endpoint,
     config: &EnergyConfig,
     remaining_iterations: usize,
+    hold_cells_fixed: bool,
     gate: &CancelGate,
 ) -> Result<Direction, ChtError> {
     let unknowns = data.known.len();
@@ -737,7 +817,7 @@ fn linearize<C: CellCoordinate>(
             #[cfg(feature = "enthalpy-coupling")]
             CellLaw::Caloric(response) => {
                 let tensor = response.conductivity().as_array();
-                let tangent = if data.fixed[c].is_some() {
+                let tangent = if hold_cells_fixed || data.fixed[c].is_some() {
                     geometry[c].tangent(tensor, [tensor; 6])
                 } else {
                     geometry[c].caloric_tangent(
@@ -753,7 +833,7 @@ fn linearize<C: CellCoordinate>(
         };
         let tangent = tangent
             .ok_or_else(|| invalid("original tensor endpoint tangent is unrepresentable"))?;
-        let (matrix, load) = if data.fixed[c].is_some() {
+        let (matrix, load) = if hold_cells_fixed || data.fixed[c].is_some() {
             recovery.push(None);
             (tangent.face.map(|row| row.map(|value| -value)), [0.0; 6])
         } else {

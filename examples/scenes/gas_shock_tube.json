@@ -1,0 +1,37 @@
+{
+  "schema": "frankensim.pipe-wave.v1",
+  "name": "sod-gas-shock-tube",
+  "pipe": {
+    "length_m": 1.0,
+    "bore_m": 0.05,
+    "wall_thickness_m": 0.005,
+    "wall_youngs_modulus_pa": 2.0e11,
+    "cells": 200
+  },
+  "fluid": {
+    "card": "air",
+    "gamma": 1.4,
+    "molar_mass_kg_mol": 0.0289652
+  },
+  "left": {
+    "kind": "closed"
+  },
+  "right": {
+    "kind": "closed"
+  },
+  "initial": {
+    "diaphragm_x_m": 0.5,
+    "left": {
+      "pressure_pa": 100000.0,
+      "temperature_k": 348.432,
+      "velocity_m_s": 0.0
+    },
+    "right": {
+      "pressure_pa": 10000.0,
+      "temperature_k": 278.7456,
+      "velocity_m_s": 0.0
+    }
+  },
+  "duration_s": 0.0006,
+  "probes_m": [0.25, 0.5, 0.75]
+}

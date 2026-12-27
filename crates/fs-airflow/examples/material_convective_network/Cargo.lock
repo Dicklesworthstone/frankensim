@@ -1064,8 +1064,10 @@ dependencies = [
 name = "fs-plate"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-exec",
  "fs-fft",
+ "fs-matdb",
  "fs-material",
  "fs-math",
  "fs-modal",
@@ -1312,10 +1314,13 @@ version = "0.0.1"
 name = "fs-thermal"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-exec",
  "fs-la",
+ "fs-matdb",
  "fs-math",
  "fs-ports",
+ "fs-qty",
  "fs-solver",
  "fs-sparse",
  "fs-time",

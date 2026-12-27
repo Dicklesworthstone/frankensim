@@ -10626,3 +10626,65 @@ fidelity ladder over `fs_gas::chemistry::IsochoricReactor` and
 - **No-claim boundary**: homogeneous 0-D kinetics and fitted knock/Wiebe cards
   never claim resolved multi-D flame propagation, spray breakup, or emissions
   certification.
+
+## Finite-Rate Gas Burner NOx & Rating-Sheet Emissions (`frankensim-rc-1109-root-3gc12.29.48`)
+
+`fs_gas::burner` extends its pinned Cantera 3.2.0 GRI-Mech 3.0 (53-species /
+325-reaction) path with finite-rate `NO`, `NO2`, `NOx`, and `CO` prediction:
+
+- **Admitted fuel boundary (`BurnerEmissionsFuel`):** Accepts methane (`CH4`)
+  and pipeline natural gas (`>= 70 mol% CH4` with `C2H6`/`C3H8`/`N2`/`CO2`).
+  Explicitly refuses propane/LPG and all other fuels with
+  `BurnerError::UnsupportedEmissionsFuel`.
+- **Thermodynamic & elemental invariants (`run_gri30_burner_emissions_audit`,
+  `evaluate_burner_emissions`):** Initializes the post-flame parcel from the
+  nitrogen-frozen (`N2`-only) equilibrium state at exact reactant enthalpy
+  `H_in(T_in)` and integrates all 53 species and 325 elementary channels at
+  constant `(H_in, P)`, reporting `nitrogen_atom_relative_residual` (conserved
+  to round-off), `max_relative_element_residual`, and adiabatic equilibrium
+  `NO`/`NO2` on the same GRI-Mech 3.0 thermodynamic bank.
+- **Rating-sheet units (`RatingSheetEmissions`):** Reports `NO`, `NO2`, `NOx`,
+  and `CO` as wet `ppm`, dry `ppm` corrected to a stated dry reference `O2`
+  fraction (default `3% O2`), `mg/kWh` on both LHV and HHV bases (`NOx` as
+  `NO2` equivalent mass), and `ng/J` HHV.
+- **Explicit non-calculation disclosures:** `EMISSIONS_NOT_COMPUTED` and
+  `SOOT_NOT_COMPUTED` (`"not computed"`) mark soot and uncomputed combustion
+  outputs; burner emissions carry `grade: "ungraded"` and
+  `authority: "PreOperationalDesignScreen"`.
+
+## Engine-Cylinder NOx (`engine_nox`, `frankensim-rc-1109-root-3gc12.29.78`)
+
+`fs_gas::engine_nox` runs a closed spark-ignition cylinder (slider crank,
+Wiebe burn, a `WallHeatCard`) with finite-rate GRI-Mech 3.0 `NO` and `NO2`
+in 1 to 12 equal-mass burned zones, read at exhaust-valve opening.
+
+- **Admitted fuels (`EngineNoxFuel`):** methane and natural gas of at least
+  70 mol% `CH4` (with `C2H6`, `C3H8`, `N2`, `CO2`); any other fuel is
+  `EngineNoxError::UnsupportedFuel`.
+- **Heat released (`EngineNoxReport::heat_released_j`):** the fresh charge's
+  fuel at its lower heating value from the mechanism's own NASA-9 enthalpies
+  at 300 K, capped by the oxygen of a rich mixture, times the stated
+  `0.96` spark-ignition combustion efficiency.
+- **Mixture from a heat (`EngineNoxSpec::lean_equivalence_ratio_for_heat`):**
+  inverts that release exactly for `phi <= 1` from the spec's fuel, geometry
+  and state at bottom dead centre, without reading `equivalence_ratio`. More
+  heat than the charge's oxygen can release, or a mixture leaner than the
+  `0.55` the solver admits, is `EngineNoxError::Invalid`; a richer mixture
+  cannot be found from a heat, since its oxygen, not its fuel, sets the heat.
+  Test: `the_lean_mixture_found_from_a_heat_releases_that_heat` (G0).
+- **Invariants:** nitrogen atoms and the `[Ar, C, H, N, O]` elements balance
+  to round-off in every zone (`max_nitrogen_atom_relative_residual`,
+  `max_relative_element_residual`, tested below `1e-12`).
+- **Disclosures:** soot is `ENGINE_SOOT_STATUS` (`"not computed"`), the burn
+  law is `WIEBE_BURN_LAW_LABEL` (fitted), and every report is
+  `grade: "ungraded"`: no measured engine map is compared.
+- The trace keeps the first step after ignition and the exhaust opening.
+  Interior readings use the same crank grid for every spark timing at a
+  given resolution. The CLI records every 6° on its 2° integration grid.
+- **Caller:** `frankensim system`'s `engine_cylinder` with
+  `closed_cycle.emissions` (fs-cli), at the mean speed and charge temperature
+  of the run's last whole cycle.
+- **Catalyst:** `ThreeWayCatalyst` (a Component under `process-component`)
+  converts exhaust `NOx` and `CO` along a cited light-off and air-fuel window
+  curve. A scene can estimate NOx conversion at a supplied fixed monolith
+  temperature after the multi-zone solve. No warm-up is inferred.

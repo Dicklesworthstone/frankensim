@@ -254,17 +254,23 @@ fn g1_graph_wetting_uses_current_work_and_tension_before_the_same_native_impulse
                     .into_iter()
                     .find(|patch| patch.liquid[0] == 0 && patch.liquid[1] == 3)
                     .unwrap();
-                near(
+                // Use an absolute bound on the unit-normal x component: at
+                // exact FRAC_PI_2, outward_normal[0] is 0.0 while
+                // FRAC_PI_2.cos() is 6.12e-17 due to 53-bit pi/2 rounding.
+                assert!(
+                    (patch.outward_normal[0] - sample.applied_angle_radians.cos()).abs() < 2e-13,
+                    "{} != {}",
                     patch.outward_normal[0],
-                    sample.applied_angle_radians.cos(),
-                    2e-13,
+                    sample.applied_angle_radians.cos()
                 );
                 let force = thermal.flow().lattice().force_density_at(0, 3, 3).unwrap();
                 assert!(force.iter().any(|component| component.abs() > 1e-12));
-                near(
-                    (0..3).map(|i| force[i] * patch.outward_normal[i]).sum(),
-                    0.0,
-                    2e-13,
+                assert!(
+                    (0..3)
+                        .map(|i| force[i] * patch.outward_normal[i])
+                        .sum::<f64>()
+                        .abs()
+                        < 2e-13
                 );
                 thermal.flow().lattice().grid().state_bits()
             },
