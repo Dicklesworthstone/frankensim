@@ -139,8 +139,16 @@ class Lips(NamedTuple):
     bend: float            # as in BEND
     follow: float          # as in FOLLOW
     push: float            # part of PUSH
+    gap: float = 1.0       # part of GAP's rule
+    reach: float = 1.0     # part of REACH's rule
 
 
+# The tune's low F is played with lips that rest farther apart, and reach
+# farther into the cup, than the rules of GAP and REACH say. On the solved
+# trumpet that brings its steady tone nearer to a trumpet recorded in a dead room
+# (University of Iowa). Five other notes were tried so and did not gain. That the
+# low F is played so was chosen by listening.
+WIDE = {"F4": (2.0, 1.3)}
 # In the call about a third of that mass moves: .06 g at B flat 4, what a strip 7
 # mm wide, 2 mm tall and 2 mm thick from each lip weighs. The rows were found on
 # the solved trumpet alone, as the tune's were: each note in tune, and about as
@@ -226,7 +234,8 @@ def lips_for(name, on):
     if on < CALL_ENDS:
         return LIGHT[name]
     plain = name.rstrip("'")
-    return Lips(1.0, CHART[name][2], EVEN.get(name, 1.0), STEP[name], BEND[plain], FOLLOW[plain], 1.0)
+    return Lips(1.0, CHART[name][2], EVEN.get(name, 1.0), STEP[name], BEND[plain], FOLLOW[plain], 1.0,
+                *WIDE.get(name, (1.0, 1.0)))
 
 
 def louder(lips, db):
@@ -458,8 +467,8 @@ def lips(t, notes):
     for n in notes:
         f = hz(n["name"])
         ratio = n["lips"].own * n.get("hold", 1.0)
-        place = [f * ratio, GAP * (hz("D5") / f) ** 1.5, LIP * n["lips"].mass * hz("Bb4") / f,
-                 REACH[0] + REACH[1] * 12 * math.log2(f / hz("F4"))]
+        place = [f * ratio, GAP * (hz("D5") / f) ** 1.5 * n["lips"].gap, LIP * n["lips"].mass * hz("Bb4") / f,
+                 (REACH[0] + REACH[1] * 12 * math.log2(f / hz("F4"))) * n["lips"].reach]
         place[2] *= n.get("mass", 1.0)
         place[3] *= n.get("reach", 1.0)
         if n["how"] == "R":

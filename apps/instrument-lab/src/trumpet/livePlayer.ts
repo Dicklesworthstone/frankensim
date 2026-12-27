@@ -49,7 +49,7 @@ export const NOTES = Object.keys(CHART).map(Number)
 export const valvesOf = (note: number) => CHART[note]?.valves ?? ''
 export const hz = (note: number) => 440 * 2 ** ((note - 69) / 12)
 
-// The lips' rest gap, m: closer as the pitch climbs, for all of the recital's notes by one rule.
+// The lips' rest gap, m: closer as the pitch climbs, by the one rule of the recital (whose tune takes twice as much on its low F).
 // Below F4 that rule would leave them too far apart to be drawn shut, and the gap grows more slowly.
 const wide = (note: number) => Math.min(1, Math.max(0, (65 - note) / 2))
 const opening = (note: number) => {

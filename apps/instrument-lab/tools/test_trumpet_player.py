@@ -162,6 +162,23 @@ class Orders(unittest.TestCase):
                 self.assertAlmostEqual(self.at(middle, 4) / usual, 0.35 if light else 1.0, delta=1e-6, msg=n["on"])
             self.assertEqual(n["lips"].mass, 0.35 if light else 1.0, n["on"])
 
+    def test_only_the_low_f_of_the_tune_rests_with_its_lips_wide(self):
+        with mock.patch.object(player, "WIDE", {}):
+            _, alike, strokes = player.play(player.read(LIST), SECONDS)
+        gap, reach = player.WIDE["F4"]
+        away = np.ones(len(self.t), bool)
+        low = [k for k, n in enumerate(self.timed) if n["name"] == "F4" and n["on"] > player.CALL_ENDS]
+        self.assertEqual(len(low), 4)
+        for k in low:
+            n, after = self.timed[k], self.timed[k + 1]
+            held = (self.t > n["on"] + 0.08) & (self.t < n["stop"] - 0.03)
+            self.assertTrue(np.allclose(self.courses[held, 7] / alike[held, 7], gap, atol=1e-9), n["on"])
+            self.assertTrue(np.allclose(self.courses[held, 6] / alike[held, 6], reach, atol=1e-9), n["on"])
+            away &= (self.t < self.timed[k - 1]["stop"] - 0.1) | (self.t > after["on"] + 0.1)
+        np.testing.assert_array_equal(self.courses[away], alike[away])
+        np.testing.assert_array_equal(self.courses[:, :6], alike[:, :6])
+        self.assertEqual(self.strokes, strokes)
+
     def test_the_effort_of_the_call_moves_its_breath_and_nothing_else(self):
         call, tune = player.EFFORT
         self.assertLess(call, tune)             # its lips are lighter
