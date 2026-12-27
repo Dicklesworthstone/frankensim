@@ -31,6 +31,8 @@ Quantity: R = (T_base - T_in) / Q in K/W.
   after the prediction was on main. `shasum -a 256 -c hashes.txt` here checks them and `spec.md`.
 - `score.py`: scores `results/predictions.json` against `sealed/results.tsv` by the rule of `ASSUMPTIONS.md`.
 - `results/`: the run log, the predictions and the score.
+- `after_score.py` and `results/after-score-rf7-ladder.log`: case A's mesh ladder, run after the score; see
+  [After the score](#after-the-score).
 
 ## Run
 
@@ -120,8 +122,8 @@ nominal value is 2.4 % high, within the measurement's uncertainty.
 For scale, the source's own simulation, stated beside the measurements: RF-7 1.043 K/W, PF-7 0.760 K/W at 3.7
 m/s and 0.809 K/W at its measured air speed.
 
-Also open for A, not tested: RF-7's nominal mesh has 1,298 tets, and the failed ladder left its error
-unbounded.
+Also open for A when it was scored: RF-7's nominal mesh has 1,298 tets, and the failed ladder left its error
+unbounded. Answered after the score, below: the mesh explains none of A's error.
 
 By the bead's rules nothing is tuned on this experiment afterwards. If the model changes, this score stays and
 a new experiment is needed.
@@ -130,3 +132,37 @@ Limits: the source tabulates no measured values, so the reader digitized them fr
 per specimen; heat 24.0-24.7 W. The source is a preprint posted on 2026-12-15, after the training data of the
 model that made the prediction. Source: arXiv:2612.24937; `sealed/identity.txt` holds its DOI and
 `sealed/results.tsv` the full reference.
+
+## After the score
+
+Nothing here changes the prediction or its score. It answers the question the score left open for A: how much
+of its error comes from the mesh.
+
+The prediction's own `rf7-ladder` had been refused at rung 2: its Krylov solve stalled at a relative residual of
+0.39. With a conduction solve that retried such a solve once with smoothed-aggregation AMG (frankensim-w6oy9,
+commit 82b2f6371d, 2026-12-23), it runs to the end. That retry never reached main: main's conduction solve now
+takes SA-AMG from the first attempt on meshes this size, and this ladder has not been run again on main. Its
+input is the prediction's own: the same project hash
+(`95363cd0...`), card and STL. Only the binary differs. `results/after-score-rf7-ladder.log` holds the run's
+output, and `python3 after_score.py` prints the numbers below from the two logs, with `analyze.py`'s formula
+for R.
+
+| Rung | Unknowns | Hottest point |
+|---|---|---|
+| 0: the nominal mesh, 1,298 tets | 480 | 332.059 K |
+| 1 | 2,735 | 332.431 K |
+| 2: 83,072 tets | 17,765 | 332.599 K |
+| extrapolated | | 332.738 K |
+
+- A finer mesh raises R: 1.506 K/W on rung 2 against the predicted 1.489, +1.2 %. The extrapolated maximum puts
+  the nominal mesh 0.679 K low, 0.027 K/W or 1.8 % of R. The engine marks the ladder pre-asymptotic (observed
+  order 1.14 against a theoretical 2), so that extrapolation is rough; each rung moves the same way.
+- So the mesh explains none of A's +32 % error: refining moves the prediction away from the measurement, by
+  about a twentieth of the error (+33.8 % on rung 2). What is left is the cause `ASSUMPTIONS.md` named before
+  the run, the plate-gap card's heat-transfer coefficient (item 5).
+- The run also shows a fault in the rule fixed in advance. Item 11 takes the ladder's half-width, 0.174 K
+  (0.0069 K/W), which bounds the error of the ladder's finest rung. R came from the nominal mesh, which sits
+  0.679 K below the extrapolated value, about four times that. A next blind prediction should report R from the
+  rung whose error it bounds, or bound the nominal mesh's own error.
+
+PF-7's ladder has still not run to the end: in this job only 42 s of the hour were left for it.
