@@ -15,6 +15,9 @@ selecting a named preset.
   page mix uses fixed monitor faders. The common-pressure view maps 200 Pa
   to full scale identically across meshes and materials. Neither sensitivity
   enters the mechanical state or its sleep test.
+- `KitPiece.fromSettings(piece, scale, rows)` builds a piece from rows of
+  `setting<TAB>value`, read by `kit_cards::Setup::read`. A row without a tab
+  and an unknown setting are refused.
 - A contact refusal in `KitPiece.render` throws a JavaScript error carrying
   the solver diagnosis. No partial output block is published. Release the
   failed piece and start from a new assembly or an earlier copy.
