@@ -1,6 +1,6 @@
 // Native assembly probe exports have their own axes and scalar quantities.
 // They never acquire a synthetic clock by entering the Observatory.
-import {MAX_BYTES, MAX_POINTS} from './protocol.mjs';
+import {MAX_BYTES, MAX_POINTS, SCHEMA, validateSnapshot} from './protocol.mjs';
 import {readRequirementBudget} from './requirement-data.mjs';
 
 export const ANALYSIS_SCHEMA = 'frankensim.observatory/analysis-v1';
@@ -219,13 +219,21 @@ function metadataFrom(envelope) {
       fail('Completed stage count must be a nonnegative safe integer.');
     metadata.stages_completed = envelope.stages_completed;
   }
+  // "ok" describes the explain command. A run can stop after writing probes.
+  // Use the recorded stage names, since older files only supply a count.
+  if (Array.isArray(envelope.stages) && envelope.stages.some(s => s?.stage === 'probe')
+      && !envelope.stages.some(s => s?.stage === 'report')) metadata.missingReport = true;
   return metadata;
 }
 
 function notesFor(kind, probes) {
   const axes = {
-    transient:'The native export contains no recorded clock. Sample indices preserve source order; elapsed times and probe sampling rates are unavailable.',
-    harmonic:'The native export contains no frequency coordinates or phase. Sample indices preserve source order; no frequency or phase is inferred.',
+    transient:probes.some(p => p.time_s)
+      ? 'Each sampled probe has its own clock in seconds. Timing events and probes without a clock keep their recorded order.'
+      : 'This report has no recorded clock. Sample indices preserve source order.',
+    harmonic:probes.some(p => p.frequency_hz)
+      ? 'The transfer response uses the recorded excitation frequencies in Hz and wrapped phase in radians. Each point keeps its source row.'
+      : 'This report has no frequency coordinates or phase. Sample indices preserve source order.',
     modal:'Rows preserve the reported mode order. Row numbers do not establish physical mode identity across runs. Eigenvectors and mode shapes are not exported.',
     stationary:'Equilibrium quantities retain their reported labels and units. The residual norm unit SI does not specify a physical dimension.',
   };
@@ -288,18 +296,43 @@ export function readAnalysisReport(report, title = 'Imported assembly analysis')
       if (final !== values.at(-1)) fail(label + ' final does not match its last reported value.');
       if (peak !== maximum) fail(label + ' peak does not match the algebraic maximum of its reported values.');
     }
-    return {name, kind, unit, count:probe.count, final, peak, values};
+    const result = {name, kind, unit, count:probe.count, final, peak, values};
+    if (series.analysis === 'transient' && Object.hasOwn(probe, 'time_s')) {
+      const times = probe.time_s;
+      if (kind === 'timing' || !Array.isArray(times) || times.length !== probe.count)
+        fail(label + ' needs one sample time per reading. Timing events already report their times as values.');
+      total += times.length;
+      if (total > MAX_VALUES) fail('Assembly analysis exceeds the 200,000-value working-set budget.');
+      if (times.some((t, i) => number(t, label + ' sample time') <= (times[i - 1] ?? -Infinity)))
+        fail(label + ' sample times must strictly increase.');
+      result.time_s = times;
+    }
+    if (series.analysis === 'harmonic' && name === 'harmonic.transfer_magnitude' && kind === 'harmonic-response'
+      && (Object.hasOwn(probe, 'frequency_hz') || Object.hasOwn(probe, 'phase_rad'))) {
+      const {frequency_hz, phase_rad} = probe;
+      if (![frequency_hz, phase_rad].every(a => Array.isArray(a) && a.length === probe.count))
+        fail('Each transfer magnitude needs one recorded frequency and phase.');
+      total += 2 * probe.count;
+      if (total > MAX_VALUES) fail('Assembly analysis exceeds the 200,000-value working-set budget.');
+      if (frequency_hz.some(f => number(f, 'Frequency') <= 0) || values.some(v => v < 0)
+        || phase_rad.some(v => Math.abs(number(v, 'Phase')) > Math.PI))
+        fail('Harmonic frequencies must be positive, magnitudes nonnegative and phase within ±π radians.');
+      Object.assign(result, {frequency_hz, phase_rad});
+    }
+    return result;
   });
   const snapshot = {
     schema:ANALYSIS_SCHEMA, title, report,
     source:{
-      model:'FrankenSim assembly analysis',
+      model:metadata?.missingReport ? 'FrankenSim assembly analysis · Partial run' : 'FrankenSim assembly analysis',
       material:'See the original assembly and its material cards.',
       notes:notesFor(series.analysis, probes),
     },
     analysis:{kind:series.analysis, probes},
     ...(metadata && Object.keys(metadata).length ? {metadata} : {}),
   };
+  if (metadata?.missingReport) snapshot.source.notes.unshift(
+    'The ledger contains probes but no final report stage. The recorded values are available for inspection.');
   // The optional assessment cannot make otherwise valid recorded probes
   // disappear. Unsupported or malformed budgets remain in the original report
   // and have a visible reason instead of a manufactured pass/fail assessment.
@@ -320,17 +353,128 @@ export function validateAnalysisSnapshot(raw) {
   return readAnalysisReport(raw.report, text(raw.title, 'Analysis title', 200));
 }
 
+// Signals have one common clock. Matching just the endpoints and count
+// would pair different interior samples on adaptive or knot-split grids.
+export async function analysisSignals(snapshot, index, chooseChannels) {
+  const {analysis, source, title} = validateAnalysisSnapshot(snapshot);
+  const selected = analysis.probes[index], t = selected?.time_s;
+  if (!t || t.length < 2 || t[0] < 0) fail('Select at least two readings on a recorded nonnegative clock.');
+  let group = [selected, ...analysis.probes.filter(p => p !== selected && p.time_s?.length === t.length
+    && p.time_s.every((time, i) => time === t[i]))];
+  if (group.length > 12) {
+    const channels = group.map((p, i) => ({name:`${i + 1} · ${p.name}`, unit:p.unit,
+      start_s:t[0], end_s:t.at(-1), sample_count:t.length, constant:p.values.every(v => v === p.values[0])}));
+    const chosen = await chooseChannels(channels);
+    if (!chosen?.length) return null;
+    group = group.filter((_, i) => chosen.includes(channels[i].name));
+  }
+  const series = group.map(p => ({label:p.name, values:p.values,
+    unit:/^(SI|unknown|unspecified)$/i.test(p.unit) ? 'unspecified' : p.unit,
+    ...(p.unit === 'Pa' && p.kind !== 'microphone' && {fieldPressure:true})}));
+  return validateSnapshot({schema:SCHEMA, title:('Signals · ' + title).slice(0, 200),
+    traces:{time_s:t, series}, source:{...source, notes:[
+      `${group.length} of ${analysis.probes.length} probes from ${title} share this exact sample grid. The source report retains all probes and assessments.`,
+      ...source.notes]}});
+}
+
 export function analysisCSV(snapshot) {
   const {analysis} = validateAnalysisSnapshot(snapshot);
   const quoted = value => '"' + (/^[\u0000-\u0020]*[=+@-]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
-  const rows = ['analysis,probe,kind,unit,sample_index,value'];
+  const harmonic = analysis.probes.some(p => p.frequency_hz);
+  const timed = analysis.probes.some(p => p.time_s);
+  const rows = ['analysis,probe,kind,unit,sample_index,value' + (harmonic ? ',frequency_hz,phase_rad' : timed ? ',time_s' : '')];
+  const exact = value => Object.is(value, -0) ? '-0' : String(value);
   for (const probe of analysis.probes) {
     const prefix = [analysis.kind, probe.name, probe.kind, probe.unit].map(quoted).join(',');
     probe.values.forEach((value, index) => {
-      rows.push(prefix + ',' + (index + 1) + ',' + (Object.is(value, -0) ? '-0' : String(value)));
+      const extra = probe.frequency_hz ? ',' + probe.frequency_hz[index] + ',' + exact(probe.phase_rad[index]) : harmonic ? ',,' : '';
+      const time = timed ? ',' + (probe.time_s ? exact(probe.time_s[index]) : '') : '';
+      rows.push(prefix + ',' + (index + 1) + ',' + exact(value) + extra + time);
     });
   }
   return rows.join('\n') + '\n';
+}
+
+// fs-qty stores exponents in m, kg, s, K, A, mol order. Only shorten
+// familiar combinations. Dimensions alone cannot identify a quantity kind.
+const inputUnits = new Map([
+  ['2,1,-3,0,0,0','W'], ['1,1,-3,-1,0,0','W/(m·K)'], ['2,1,-3,-1,0,0','W/K'],
+  ['2,1,-2,-1,0,0','J/K'], ['2,0,-2,-1,0,0','J/(kg·K)'], ['-3,1,0,0,0,0','kg/m³'],
+  ['2,1,-3,0,-1,0','V'], ['0,-1,3,1,0,0','m²·K/W'],
+]);
+function inputUnit(dims) {
+  return inputUnits.get(dims.join()) ?? (['m','kg','s','K','A','mol']
+    .flatMap((u,i) => !dims[i] ? [] : [dims[i] === 1 ? u : u+'^'+dims[i]]).join('·') || '1');
+}
+
+// This optional view reads the retained report, never a saved projection.
+// Missing or unrecognised provenance must not hide otherwise readable probes.
+function recordedInputs(snapshot) {
+  if (!snapshot?.analysis || typeof snapshot.report !== 'string') return null;
+  const receipt = JSON.parse(snapshot.report)?.lowering_receipt;
+  const body = receipt?.body;
+  const named = s => typeof s === 'string' && !!s.trim() && s.length <= 256;
+  if (receipt?.schema !== 'frankensim.lowering_receipt.v1' || !named(body?.assembly_name)) return null;
+  const rows = [], unique = new Map();
+  const groups = [['components','part_name','Part'], ['sources','source_name','Source'],
+    ['interfaces','interface_name','Interface']];
+  for (const [group, key, label] of groups) {
+    if (!Array.isArray(body[group])) continue;
+    for (const owner of body[group]) {
+      if (!named(owner?.[key]) || !Array.isArray(owner.parameter_sources)) continue;
+      const claims = new Map();
+      if (Array.isArray(owner.property_receipts)) for (const claim of owner.property_receipts) {
+        const hash = claim?.receipt_hash;
+        if (named(hash)) claims.set(hash, claims.has(hash) ? null : claim);
+      }
+      for (const item of owner.parameter_sources) {
+        if (!object(item)) continue;
+        const {parameter, value, dims, source} = item;
+        if (!named(parameter) || !Number.isFinite(value) || !named(source?.kind)
+            || !Array.isArray(dims) || dims.length !== 6
+            || !dims.every(d => Number.isInteger(d) && Math.abs(d) <= 127)) continue;
+        const origin = [source.kind === 'matdb_claim' ? 'Material property'
+          : source.kind === 'geometry_derived' ? 'From geometry'
+          : source.kind === 'declared_assembly_field' ? 'Assembly field' : source.kind.replaceAll('_',' ')];
+        let conditions;
+        if (source.kind === 'matdb_claim') {
+          if (named(source.property)) origin.push(source.property);
+          const claim = claims.get(source.receipt_hash);
+          if (claim && named(source.selected_claim) && claim.selected_claim === source.selected_claim
+              && claim.property === source.property && object(claim.query_point)) {
+            conditions = claim.query_point;
+          }
+        } else {
+          const hint = source.formula ?? source.field;
+          if (named(hint)) origin.push(hint);
+        }
+        const family = group === 'components' ? owner.part_kind : owner.kind;
+        const id = JSON.stringify([group,owner[key],named(family) ? family : '',parameter,dims,source.kind]);
+        const row = {id, label:label+' · '+owner[key]+' · '+parameter, value, unit:inputUnit(dims),
+          origin:origin.join(' · '), conditions,
+          card:named(source.card_hash) ? source.card_hash : null,
+          claim:named(source.selected_claim) ? source.selected_claim : null};
+        rows.push(row);
+        unique.set(id,unique.has(id) ? null : row);
+      }
+    }
+  }
+  return {assembly:body.assembly_name, rows, unique};
+}
+
+export function assemblyInputs(snapshot, baseline) {
+  const current = recordedInputs(snapshot);
+  if (!current) return [];
+  if (baseline && baseline !== snapshot && baseline.analysis?.kind === snapshot.analysis.kind &&
+      !snapshot.metadata?.missingReport && !baseline.metadata?.missingReport) {
+    const pinned = recordedInputs(baseline);
+    if (pinned?.assembly === current.assembly) for (const row of current.rows) {
+      const previous = pinned.unique.get(row.id);
+      if (previous && current.unique.get(row.id)) row.previous = previous;
+    }
+  }
+  for (const row of current.rows) row.changed = !!row.previous && row.value !== row.previous.value;
+  return current.rows.sort((a,b) => Number(b.changed) - Number(a.changed));
 }
 
 export function matchAnalysisProbes(snapshot, baseline) {
@@ -355,4 +499,27 @@ export function matchAnalysisProbes(snapshot, baseline) {
       matches.push({currentIndex:currentIndexValue, baselineIndex:baselineIndexValue});
   }
   return matches;
+}
+
+// The observation clocks may differ even when both runs shared a time plan.
+// Keep the first occurrence of an extremum, including an initial peak.
+export function timedReadings(snapshot, baseline) {
+  if (snapshot?.analysis?.kind !== 'transient') return [];
+  const matching = new Map(matchAnalysisProbes(snapshot, baseline).map(p=>[p.currentIndex,p.baselineIndex]));
+  const describe = p => {
+    if (!p?.time_s?.length || !['thermocouple','field-quantity'].includes(p.kind)) return null;
+    let low=0, high=0;
+    for (let i=1;i<p.count;i++) {
+      if (p.values[i] < p.values[low]) low=i;
+      if (p.values[i] > p.values[high]) high=i;
+    }
+    const at=index=>({index,time_s:p.time_s[index],value:p.values[index]});
+    return {count:p.count,first:at(0),minimum:at(low),maximum:at(high),last:at(p.count-1)};
+  };
+  return snapshot.analysis.probes.flatMap((p,index)=>{
+    const current=describe(p);
+    if (!current) return [];
+    const baselineIndex=matching.get(index), pinned=describe(baseline?.analysis?.probes[baselineIndex]);
+    return [{name:p.name,kind:p.kind,unit:p.unit,index,...current,...(pinned?{baselineIndex,pinned}:{})}];
+  });
 }

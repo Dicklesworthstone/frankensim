@@ -1,6 +1,6 @@
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {spectrum, envelopeIndices, nearest, format} from '../visuals.mjs';
+import {spectrum, envelopeIndices, nearest, nearestPair, format, axisTicks} from '../visuals.mjs';
 import {parseCSV, toCSV, validateSnapshot} from '../protocol.mjs';
 test('Hann FFT preserves physical amplitude and frequency; silence stays zero', () => {
   const count = 1024, rate = 16000, amplitude = 0.003, bin = 32;
@@ -30,6 +30,25 @@ test('cursor selection clamps safely to actual sample indices', () => {
   const x=[0,.001,.007,.01];
   assert.equal(nearest(x,-1),0); assert.equal(nearest(x,1),3); assert.equal(nearest(x,.005),2);
   assert.equal(nearest(x,.001),1); assert.equal(format(undefined),'—');
+});
+test('five axis ticks remain distinct for small excursions about a nonzero baseline', () => {
+  for (const [first,last] of [[300.0054,299.9995], [299.93,300.76], [6.7e-5,6.701e-5], [101327,101325]]) {
+    const labels = axisTicks(first,last);
+    assert.equal(new Set(labels).size,5);
+    labels.forEach((s,i) => assert.ok(Math.abs(Number(s)-(first+i*(last-first)/4))<Math.abs(last-first)/20));
+  }
+});
+test('plot picking distinguishes both passes through a loop and stays on the current run and time window', () => {
+  const line = {x:[0,.1,.3,.5,.7], pair:[3,2,1,2,3], y:[0,1,2,-1,0]};
+  const lines = [line, {...line, y:[0,1,2,-1.1,0], dashed:true}];
+  const pick = (a,b,t,range=[0,.7]) => nearestPair(lines, range, t, (x,y) => (x-a)**2+(y-b)**2);
+  assert.equal(pick(2,1,.4),.1);
+  assert.equal(pick(2,-1,.1),.5);
+  assert.equal(pick(3,0,.5),.7);
+  assert.equal(pick(3,0,.1),0);
+  assert.equal(pick(2,-1,.1,[.1,.3]),.1);
+  assert.equal(pick(2,0,.1,[.2,.25]),null);
+  assert.equal(nearestPair(lines.slice(1),[0,.7],0,()=>0),null);
 });
 test('CSV exports disambiguate duplicate display labels without dropping or rounding samples', () => {
   const s=parseCSV('time_s,a_pa,b_pa\n0,1e-8,-2\n1,3,-4');

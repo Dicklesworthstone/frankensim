@@ -1,0 +1,21 @@
+schema: frankensim.demo-manifest.v1
+demo_id: landfill
+title: "Landfill: compactor, walking floor, gulls, trees and gas flare"
+physics_kind: live-wasm-physics
+owner_crates:
+  - fs-runtime
+  - fs-system
+  - fs-mbd
+  - fs-modal
+  - fs-wing
+  - fs-atmo
+  - fs-thermochem
+  - fs-convection
+  - fs-machine
+wasm_module_id: fs-landfill
+claim_id: claim:demo:landfill-v1
+evidence_id: evidence:apps-landfill-engine-tests
+policy_id: policy:fs-app-lint-v1:Estimated
+trace_id: trace:apps-landfill-engine-build
+verify_cmd: "cargo test --release --locked --manifest-path apps/landfill/engine-landfill/Cargo.toml"
+no_claim: "Estimated waste densities, unloading times and bird flight for generic inputs. Not compared with a field compaction trial."

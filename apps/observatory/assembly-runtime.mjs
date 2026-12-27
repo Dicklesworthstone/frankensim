@@ -1,6 +1,6 @@
 // The Rust runtime owns parsing, lowering, integration and probe evaluation.
 // Its step API takes seconds from the caller. Only schedule the gallery's
-// fixed, uniform SI subset here, leaving adaptive or mixed grids to fs-cli.
+// fixed SI steps here. Microphones can emit at a separate, slower rate.
 import {MAX_POINTS, SCHEMA} from './protocol.mjs';
 
 export async function loadRuntime(entry, source) {
@@ -67,12 +67,21 @@ function fixedSchedule(source) {
   const probes = tokens.match(/\(\s*probe\s+(?:[^()]|\([^()]*\))*\)/g) ?? [];
   if (!probes.length || probes.length > 12 || probes.length !== tokens.match(/\(\s*probe\s+/g)?.length)
     throw new Error('Browser traces require 1–12 gallery probe declarations.');
+  const clock = {dt, steps, stride, hz};
   for (const probe of probes) {
-    const rate = probe.match(/:sample-rate\s+([^\s)]+)/)?.[1];
-    if (clockValue(rate, 'Hz') !== hz)
-      throw new Error('Browser traces require all probes to use the time plan sample rate.');
+    const rate = clockValue(probe.match(/:sample-rate\s+([^\s)]+)/)?.[1], 'Hz');
+    if (/:kind\s+microphone(?=\s|\))/.test(probe)) {
+      const block = whole(1 / (dt * rate));
+      if (block > 16 || (clock.micStride && block !== clock.micStride))
+        throw new Error('Use a common microphone clock of 1–16 steps per frame.');
+      if (steps % block || steps / block < 2 || steps / block > MAX_POINTS)
+        throw new Error('End on a microphone frame boundary and record 2–32,768 pressure frames.');
+      clock.micStride = block;
+    } else if (rate !== hz) {
+      throw new Error('Browser traces require all probes except microphones to use the time plan sample rate.');
+    }
   }
-  return {clock:{dt, steps, stride, hz}, dtStart, dtEnd:dtStart + plan.get(':dt').length};
+  return {clock, dtStart, dtEnd:dtStart + plan.get(':dt').length};
 }
 
 export function transientPlan(source) {
@@ -98,17 +107,34 @@ export function refinedSources({assembly, traces}) {
   });
 }
 
-export function recordTransient(rt, {dt, steps, stride}, entry, source, title, progress) {
+export function recordTransient(rt, {dt, steps, stride, micStride}, entry, source, title, progress) {
   const {probes} = JSON.parse(rt.probes());
   if (!probes.length || probes.length > 12 || probes.some(p => p.len !== 1))
     throw new Error('Browser traces require 1–12 scalar probes.');
   const snap = new Float64Array(rt.snapshot_len());
-  // The binding reports SI dimension 1 for turns. Use the same explicit
-  // radian label as the CLI only for angle quantities, without rescaling.
-  const time_s = [], series = probes.map(p => ({label:p.name,
-    unit:p.quantity === 'angle' && p.unit === '1' ? 'rad' : p.unit, values:[]}));
-  // A step reaction or microphone has no sample before its first interval.
-  const endpointsOnly = probes.some(p => p.kind === 'microphone' || p.quantity === 'reaction');
+  const mics = probes.filter(p => p.kind === 'microphone');
+  const fields = probes.filter(p => p.kind !== 'microphone');
+  if (!!micStride !== !!mics.length) throw new Error('Microphone declarations and runtime probes disagree.');
+  for (const mic of mics) {
+    // Early bindings expose only the descriptors. Current ones also expose
+    // the exact decimator used by render_f32.
+    if (!rt.microphone_clock) continue;
+    const clock = JSON.parse(rt.microphone_clock(mic.index) ?? 'null');
+    if (clock?.substeps !== micStride || !(Math.abs(clock.dtS - dt) <= 1e-9 * dt))
+      throw new Error('The receiver clock for ' + mic.name + ' disagrees with the assembly.');
+  }
+  // Read each completed interval once. Between emissions a microphone
+  // holds its previous pressure, which is not a new observation.
+  const groups = [];
+  function group(channels, every, name) {
+    const series = channels.map(p => ({label:p.name, values:[],
+      unit:p.quantity === 'angle' && p.unit === '1' ? 'rad' : p.unit,
+      ...(p.unit === 'Pa' && p.kind !== 'microphone' && {fieldPressure:true})}));
+    groups.push({name, every, channels, traces:{time_s:[], series},
+      endpointsOnly:channels.some(p => p.kind === 'microphone' || p.quantity === 'reaction')});
+  }
+  if (mics.length) group(mics, micStride, 'Microphones');
+  if (fields.length) group(fields, stride, 'Fields');
   let nextProgress = 0;
   for (let i = 0; i <= steps; i++) {
     if (i) rt.step(dt);
@@ -116,10 +142,13 @@ export function recordTransient(rt, {dt, steps, stride}, entry, source, title, p
       progress(i / steps);
       nextProgress = performance.now() + 200;
     }
-    if (i % stride || (!i && endpointsOnly)) continue;
-    rt.read_probes(snap);
-    time_s.push(rt.time_s());
-    for (const p of probes) series[p.index].values.push(snap[p.offset]);
+    let sampled = false;
+    for (const {every, endpointsOnly, channels, traces} of groups) {
+      if (i % every || (!i && endpointsOnly)) continue;
+      if (!sampled) {rt.read_probes(snap); sampled = true;}
+      traces.time_s.push(rt.time_s());
+      for (let j = 0; j < channels.length; j++) traces.series[j].values.push(snap[channels[j].offset]);
+    }
   }
   const ledger_json = rt.ledger();
   const ledger = JSON.parse(ledger_json);
@@ -127,10 +156,12 @@ export function recordTransient(rt, {dt, steps, stride}, entry, source, title, p
   if (rt.is_halted() || ledger.steps !== Number(rt.steps()) || !Number.isFinite(ledger.totals.energy_residual_j))
     throw new Error('Runtime did not return a complete window ledger.');
   const solver = {precision:rt.precision(), rungs:JSON.parse(rt.chosenRungs())};
-  return {schema:SCHEMA, title, traces:{time_s, series},
+  const [primary, companion] = groups.map(({name, every, traces}) => ({
+    schema:SCHEMA, title:groups.length > 1 ? `${title} · ${name}` : title, traces,
     assembly:{id:entry.id, source, solver, steps:ledger.steps, residual_j:ledger.totals.energy_residual_j, ledger_json},
     source:{model:'fs-runtime-wasm · ' + entry.id, material:'Gallery packs for ' + entry.file,
-      notes:['Fixed step ' + dt + ' s. Sampled every ' + stride + ' step(s) at runtime timestamps.',
+      notes:['Fixed step ' + dt + ' s. Sampled every ' + every + ' step(s) at runtime timestamps.',
         'The window energy residual measures accounting closure. It gives no accuracy bound or requirement verdict.',
-        ...entry.materials, ...entry.interfaces]}};
+        ...entry.materials, ...entry.interfaces]}}));
+  return companion ? {...primary, companion} : primary;
 }

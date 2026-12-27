@@ -33,12 +33,12 @@ function list(value, maximum, label) {
   return value;
 }
 
-function termFrom(raw, label, seen) {
+const parameterParts = ['source_uncertainty','product_tolerance'];
+
+function contribution(raw, label, part=false) {
   if (!object(raw)) fail(label + ' must be an object.');
-  const kind = choice(raw.kind, termKinds, label + ' uncertainty kind');
-  if (seen.has(kind)) fail(label + ' repeats an uncertainty kind.');
-  seen.add(kind);
-  const state = choice(raw.state, new Set(['measured', 'negligible', 'no-data']), label + ' uncertainty state');
+  const allowed = part ? ['measured','no-data'] : ['measured','negligible','no-data'];
+  const state = choice(raw.state, new Set(allowed), label + ' uncertainty state');
   let value;
   if (state === 'no-data') {
     if (raw.value !== null) fail(label + ' no-data uncertainty must retain a null value.');
@@ -48,10 +48,20 @@ function termFrom(raw, label, seen) {
     if (state === 'negligible' && value !== 0)
       fail(label + ' negligible uncertainty must retain a zero value.');
   }
-  return {kind, state, value,
-    reason:text(raw.reason, label + ' reason', 6000),
-    owner:text(raw.owner, label + ' owner'),
-  };
+  return {state,value,reason:text(raw.reason, label + ' reason', 6000)};
+}
+
+function termFrom(raw, label, seen) {
+  if (!object(raw)) fail(label + ' must be an object.');
+  const kind = choice(raw.kind, termKinds, label + ' uncertainty kind');
+  if (seen.has(kind)) fail(label + ' repeats an uncertainty kind.');
+  seen.add(kind);
+  const term = {kind,...contribution(raw,label),owner:text(raw.owner, label + ' owner')};
+  if (parameterParts.some(k=>Object.hasOwn(raw,k))) {
+    if (kind!=='parameters') fail(label+' has a breakdown outside the parameters term.');
+    for (const key of parameterParts) term[key] = contribution(raw[key],label+' '+key,true);
+  }
+  return term;
 }
 
 function requirementFrom(raw, index) {
@@ -126,6 +136,8 @@ export function requirementCSV(budget) {
   const quoted = value => '"' + (/^[\u0000-\u0020]*[=+@-]/.test(value) ? "'" + value : value).replaceAll('"', '""') + '"';
   const numeric = value => value === null ? '' : Object.is(value, -0) ? '-0' : String(value);
   const rows = ['requirement,probe,stat,unit,relation,limit,nominal,nominal_margin,outcome,decision_headroom,term,state,term_value,reason,owner'];
+  const split = normalized?.requirements.some(r=>r.terms.some(t=>t.product_tolerance));
+  if (split) rows[0] += parameterParts.map(k=>','+k+'_state,'+k+'_value,'+k+'_reason').join('');
   for (const requirement of normalized?.requirements ?? []) {
     const prefix = [
       quoted(requirement.id), quoted(requirement.probe), quoted(requirement.stat), quoted(requirement.unit),
@@ -133,8 +145,13 @@ export function requirementCSV(budget) {
       numeric(requirement.nominal_margin), quoted(requirement.outcome), numeric(requirement.decision_headroom),
     ];
     for (const term of requirement.terms) {
-      rows.push([...prefix, quoted(term.kind), quoted(term.state), numeric(term.value),
-        quoted(term.reason), quoted(term.owner)].join(','));
+      const row = [...prefix, quoted(term.kind), quoted(term.state), numeric(term.value),
+        quoted(term.reason), quoted(term.owner)];
+      if (split) for (const key of parameterParts) {
+        const part = term[key];
+        row.push(...(part ? [quoted(part.state),numeric(part.value),quoted(part.reason)] : ['','','']));
+      }
+      rows.push(row.join(','));
     }
   }
   return rows.join('\n') + '\n';

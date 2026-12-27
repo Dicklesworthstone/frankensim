@@ -84,6 +84,20 @@ test('absent or empty requirement budgets never fabricate a passing requirement'
   assert.equal(explained.budgetIssue ?? null, null);
 });
 
+test('a known product tolerance survives missing measurement uncertainty and CSV export', () => {
+  const source = budget([requirement('board','indeterminate',true)]);
+  const term = source.requirements[0].terms.find(t=>t.kind==='parameters');
+  term.source_uncertainty = {state:'no-data',value:null,reason:'Unstated'};
+  term.product_tolerance = {state:'measured',value:0.125,reason:'Supplier tolerance'};
+  const parsed = readAnalysisReport(JSON.stringify(envelope(source)),'Board').budget;
+  assert.deepEqual(parsed,source);
+  assert.ok(requirementCSV(parsed).includes('"no-data",,"Unstated","measured",0.125,"Supplier tolerance"'));
+  term.product_tolerance.value = -2;
+  assert.throws(()=>readRequirementBudget(source),/nonnegative/);
+  delete term.product_tolerance;
+  assert.throws(()=>readRequirementBudget(source),/product_tolerance/);
+});
+
 test('successful, refused and budget-exceeded reruns preserve their original diagnostics', () => {
   const extra = [rerun('step_halving', 'ok'), rerun('solver_tight', 'refused'),
     rerun('parameter_corner', 'budget_exceeded')];

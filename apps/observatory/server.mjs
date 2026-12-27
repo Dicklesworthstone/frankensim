@@ -8,18 +8,20 @@ import {tmpdir} from 'node:os';
 import {basename, dirname, join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {MAX_BYTES, parseNative, validateInputs} from './protocol.mjs';
-import {SYSTEM_BUILD, SYSTEM_EXAMPLES, SYSTEM_LIMITS, SYSTEM_V1, readSystemScene, readSystemReport} from './system-scene.mjs';
+import {SECTION, LAYERS, STEADY_EXAMPLES, PIPE_EXAMPLES, SYSTEM_BUILD, SYSTEM_EXAMPLES, SYSTEM_LIMITS, isInterfaceTarget, readSystemScene, readSystemReport, readWallStudy, wallStudyPlan} from './system-scene.mjs';
 import {readAnalysisReport, readPlateSensitivity, readProbabilityStudy, readStartupPair} from './analysis-data.mjs';
 import {chtSnapshot, coolingSnapshot, ductSnapshot, joinFrames, matchesCoolingSample, matchesSizingObservation, MESH_LIMITS,
   FIN_DESIGNS, FIN_LOADS, FIN_STUDY_SCHEMA, finVariant, readFinStudy} from './mesh-data.mjs';
 import {parseVTK} from './import-vtu.mjs';
 import {transientPlan} from './assembly-runtime.mjs';
 import {ASSEMBLY_GALLERY, ASSEMBLY_LIMITS, COOLING_PROJECTS, COOLING_STUDIES, FIN_STUDIES, GEOMETRY_STUDIES, RADIATING_PLATES, SELECTED_SLAB_UQ, UNCERTAINTY_STUDIES, balanceFrequency, coolingProjectName, coolingProjectSource, coveredSlab, galleryCatalog, galleryEntry, galleryStudySource, plateSensitivityStudy, quickHeatsinkStudy, readAssemblyRequest, readGalleryUncertainty, readSourceDesign, selectedGeometry, slabComparison, steadyFanInputs} from './assembly-gallery.mjs';
+import {FAN_STUDY, FAN_SAMPLING, fanControls, fanProblem, fanSampling, fixedFan, missedFanBracket, readFanStudy} from './fan-network.mjs';
 const here = dirname(fileURLToPath(import.meta.url));
 export const BUILD = 'cargo build --release -p fs-couple --example heated_section_sound';
 const assets = {'/': 'index.html', '/index.html': 'index.html', '/styles.css': 'styles.css',
   '/app.mjs': 'app.mjs', '/visuals.mjs': 'visuals.mjs', '/protocol.mjs': 'protocol.mjs',
   '/mesh-data.mjs': 'mesh-data.mjs', '/import-vtu.mjs': 'import-vtu.mjs', '/import-files.mjs': 'import-files.mjs',
+  '/fan-network.mjs': 'fan-network.mjs',
   '/mesh-ui.mjs': 'mesh-ui.mjs', '/mesh-view.mjs': 'mesh-view.mjs', '/mesh.css': 'mesh.css', '/mesh-raster.mjs': 'mesh-raster.mjs',
   '/mesh-section.mjs': 'mesh-section.mjs', '/system-scene.mjs': 'system-scene.mjs',
   '/assembly-gallery.mjs': 'assembly-gallery.mjs', '/otis-view.mjs': 'otis-view.mjs',
@@ -30,7 +32,47 @@ const assets = {'/': 'index.html', '/index.html': 'index.html', '/styles.css': '
 const types = {html: 'text/html', css: 'text/css', mjs: 'text/javascript'};
 async function ready(engine) { try { await access(engine, constants.X_OK); return (await stat(engine)).isFile(); } catch { return false; } }
 async function readableFile(file) { try { await access(file, constants.R_OK); return (await stat(file)).isFile(); } catch { return false; } }
+// Same two-file format as examples/material-discovery/supplier-alloy.
+// Only the compiler sees a folder. The client supplies values and a citation.
+function conductivityCard(row) {
+  const keys = ['id','state','citation','value','uncertainty','tolerance','lower','upper','temperature'];
+  if (!row || typeof row!=='object' || Object.keys(row).some(key=>!keys.includes(key)) ||
+      typeof row.id!=='string' || !/^[a-z][a-z0-9-]{0,62}$/.test(row.id))
+    throw new Error('Give the material a short ID starting with a letter. Use a–z, digits and hyphens.');
+  for (const key of ['state','citation']) {
+    const text = row[key];
+    if (typeof text!=='string' || !text.trim() || text.length>180 || /[\x00-\x1f\x7f\u2028\u2029]/.test(text))
+      throw new Error('Enter the material condition and source on one line each, up to 180 characters.');
+  }
+  if (!['lower','upper','temperature','value'].every(k=>Number.isFinite(row[k]) && row[k]>0) ||
+      row.lower>row.upper || ['uncertainty','tolerance'].some(k=>row[k]!=null && !(Number.isFinite(row[k]) && row[k]>=0)))
+    throw new Error('Use positive conductivity and kelvin values, ordered endpoints and nonnegative spreads.');
+  const {id,state,citation,value,lower,upper,uncertainty,tolerance,temperature} = row;
+  const manifest = [
+    'frankensim.matdb-manifest.v'+(tolerance==null ? 1 : 10),
+    'pack_id\t'+id, `material\t${id}\tsolid\t${state.trim()}`,
+    'redistribution\tprivate\tour own use','citation\t'+citation.trim(),
+    'license\tprivate','source\tprimary\tproperties.tsv\tmaterial-tsv-v1',
+  ].join('\n')+'\n';
+  const properties = [
+    'frankensim.matdb-source.v1',`observation\treading\t${id}\t${state.trim()}\tconstant over stated range`,
+    `scalar\tk\treading\tthermal_conductivity\t${value}\tW/m/K\tconstant`,
+    'uncertainty\tk\t'+(uncertainty==null ? 'unstated\t-\t-\t-\t-' : `absolute\t${uncertainty}\tW/m/K\tnot-given\t-`),
+    `validity\tk\tT\t${lower}\t${upper}\tK`,
+  ];
+  if (tolerance!=null) properties.push(`variation\tk\ttolerance\t${tolerance}\tW/m/K\t-\t-`);
+  const request = JSON.stringify({schema:'frankensim.discovery.v1',target:'materials',
+    properties:[{name:'thermal_conductivity',unit:'W/m/K',kind:'dimensional'}],models:[],
+    domain:{mode:'local-state',axes:[{name:'T',kind:'legacy',value:temperature+' K'}]},
+    selection:'single-claim-only'},null,2);
+  return {id,request,manifest,properties:properties.join('\n')+'\n'};
+}
+
 function coolingProject(raw, root) {
+  if (raw?.id==='fan-network') {
+    fanControls(raw);
+    return {network:join(root,'examples/cooling-network/size-fan-hotspot.json')};
+  }
   if (raw?.id==='compact-board') {
     if (Object.keys(raw).length!==3 || !['upstream','shared','downstream'].includes(raw.load) ||
         !['steady','startup','pulse'].includes(raw.drive))
@@ -249,9 +291,14 @@ function sourceStudy(raw, {entry, source, analysis}, root) {
     (optimizer :method auto :gradient-tol 1e-4 :kkt-tol 1e-6 :max-iters 30))`;
 }
 
-export function createObservatory({engine, cli, packs = null, deadline = 60000, repoRoot} = {}) {
+export function createObservatory({engine, cli, packs = null, deadline = 60000, repoRoot, results} = {}) {
   const root = resolve(repoRoot || join(here, '../..'));
-  const runtime = join(root, 'crates/fs-runtime-wasm/target/observatory-web');
+  const seeds = join(root, 'data/matdb/seed-v1');
+  const materialIds = async () => (await readdir(seeds, {withFileTypes:true}))
+    .filter(d => d.isDirectory() && /^[a-z0-9][a-z0-9-]*$/.test(d.name)).map(d => d.name).sort();
+  const keep = results ? resolve(results) : null;
+  const runtime = process.env.OBSERVATORY_WASM_DIR
+    ? resolve(process.env.OBSERVATORY_WASM_DIR) : join(root, 'crates/fs-runtime-wasm/target/observatory-web');
   const glue = join(runtime, 'fs_runtime_wasm.js'), wasm = join(runtime, 'fs_runtime_wasm_bg.wasm');
   const runtimeFiles = new Map([
     ['/runtime/fs_runtime_wasm.js', [glue, 'text/javascript']],
@@ -271,6 +318,12 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
   ]);
   engine = resolve(engine || join(root, 'target/release/examples/heated_section_sound' + (process.platform === 'win32' ? '.exe' : '')));
   cli = resolve(cli || join(root, 'target/release/frankensim' + (process.platform === 'win32' ? '.exe' : '')));
+  const wallPlan = async () => {
+    const plan = JSON.parse(await readFile(join(root,'examples/system-study/study.json'),'utf8'));
+    if (plan.scene!=='wall.json' || plan.method!=='sobol' || plan.samples*plan.replicates*(2+plan.inputs.length)>2560)
+      throw new Error('The wall study exceeds the local preset.');
+    return {...plan,wall_s:Math.min(50,plan.wall_s)};
+  };
   const token = randomBytes(32).toString('hex'); let active = null; let cancelActive = () => {};
   const liveSizing = new Map(); // Only the latest successful search for each of the three tracked studies.
   const liveSamples = new Map(); // The latest study and any resumable ledger per preset.
@@ -302,11 +355,26 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
       if(reason)finish(reason);
       else if(code!==0){
         const out=Buffer.concat(stdout).toString('utf8'),err=Buffer.concat(stderr).toString('utf8');
+        // Keep the native refusal so the viewer can show both measured endpoints.
+        if (args[1]==='cooling-network' && args[2]==='search.json' && code===4) {
+          try { if (missedFanBracket(JSON.parse(err))) return finish(null); } catch { /* ordinary refusal */ }
+        }
+        if (args[1]==='cooling-network-uq' && code===6) {
+          try {
+            const table=JSON.parse(out);
+            if (table?.schema===FAN_SAMPLING && table.status==='inconclusive') return finish(null);
+          } catch { /* ordinary refusal */ }
+        }
         // fs-cli returns a full receipt on budget exhaustion, even though
         // the process exits nonzero. Do not publish its partial best point.
         if (args[1] === 'study') {
           let study;
           try { study = JSON.parse(out); } catch { /* plain diagnostic below */ }
+          if (study?.receipt?.driver==='system-section-study-v1') {
+            const r = study.receipt;
+            return finish(new Error(study.result?.failure ||
+              `Wall study stopped after ${r.samples_completed} of ${r.samples_planned} solves (${r.termination}).`));
+          }
           // Exit 6 can also mean a deadline. Accept a pause only when
           // this invocation specified a count and the CLI reached it.
           if (allowSampleCap && code === 6 && study?.status === 'budget-exhausted') {
@@ -321,6 +389,20 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
             const reason = study.receipt?.stop_reason || 'evaluation or time limit';
             return finish(new Error('Study budget exhausted (' + reason + '). No completed design. Review the bounds and limit.'));
           }
+        }
+        if (args[1]==='system' || args[1]==='electrothermal' || args[1]==='report') {
+          let diagnostic;
+          // report writes a refusal summary to stdout and its reason to stderr.
+          try { diagnostic = JSON.parse(args[1]==='report' ? err : out || err); } catch { /* preserve plain diagnostics below */ }
+          if (args[1]==='report' && diagnostic?.schema==='frankensim.cli.diagnostic.v1'
+              && diagnostic.command==='report' && typeof diagnostic.message==='string')
+            return finish(new Error(`${diagnostic.message.slice(0,2400)} (${diagnostic.code})`));
+          if (args[3]==='--layers' && diagnostic?.code==='electrothermal-usage')
+            return finish(new Error('This engine does not support electrothermal --layers. Rebuild fs-cli for steady results. The separate copper trace pulse and cooldown example runs with the system engine.'));
+          if ((['frankensim.system.diagnostic.v0','frankensim.electrothermal.diagnostic.v1'].includes(diagnostic?.schema) ||
+               (diagnostic?.status==='refused' && diagnostic.command==='system' && /^pipe-wave-/.test(diagnostic.code))) &&
+              typeof diagnostic.message==='string')
+            return finish(new Error(`Native solver refused the experiment. ${diagnostic.message.slice(0,2800)} (${diagnostic.code})`));
         }
         finish(new Error(`Native solver refused the experiment. ${(err||out).slice(-3000)}`));
       } else finish(null);
@@ -346,14 +428,26 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
         system_ready: await ready(cli), system_build:SYSTEM_BUILD,
         wasm_ready: await readableFile(glue) && await readableFile(wasm),
         busy: !!active, material: packs ? 'packs' : 'synthetic', token, build: BUILD});
+      if (req.method === 'GET' && path === '/api/materials') {
+        const sources = await materialIds(), examples = {};
+        const folder = join(root,'examples/material-discovery');
+        for (const f of await readdir(folder,{withFileTypes:true})) {
+          if (!f.isFile() || !f.name.endsWith('.json')) continue;
+          const id = f.name.slice(0,-5);
+          if (sources.includes(id)) examples[id] = await readFile(join(folder,f.name),'utf8');
+        }
+        return send(200,{sources,examples});
+      }
       if (req.method === 'GET' && path.startsWith('/api/system/examples/')) {
         const id = path.slice('/api/system/examples/'.length);
-        if (!Object.hasOwn(SYSTEM_EXAMPLES,id)) return send(404, {error:'Unknown system example.'});
-        const file = join(root, 'examples/system', id + '.json');
+        const steady = Object.hasOwn(STEADY_EXAMPLES,id);
+        const pipe = Object.hasOwn(PIPE_EXAMPLES,id);
+        if (!steady && !pipe && !Object.hasOwn(SYSTEM_EXAMPLES,id)) return send(404, {error:'Unknown system example.'});
+        const file = join(root, 'examples', steady ? STEADY_EXAMPLES[id].file : (pipe?'scenes/':'system/')+id+'.json');
         if (!await readableFile(file)) return send(503, {error:'Tracked system example unavailable.'});
         const source = await readFile(file, 'utf8');
-        readSystemScene(source);
-        return send(200, {source});
+        readSystemScene(source,{draft:true});
+        return send(200, {source,plan:id==='layered_wall' ? await wallPlan() : undefined});
       }
       if (req.method === 'GET' && path === '/api/assemblies') return send(200, {
         ready: await ready(cli), build: SYSTEM_BUILD, assemblies: galleryCatalog()});
@@ -381,8 +475,10 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
         res.writeHead(200, {'Content-Type': `${types[file.split('.').at(-1)]}; charset=utf-8`}); return res.end(bytes);
       }
       const study = path === '/api/assembly/study';
+      const truss = path === '/api/truss';
       const cooling = path === '/api/cooling/run';
-      if ((!study && !cooling && !['/api/run','/api/system/run','/api/assembly/run'].includes(path)) || req.method !== 'POST') return send(404, {error: 'Not found.'});
+      const material = path === '/api/materials';
+      if ((!truss && !study && !cooling && !material && !['/api/run','/api/system/run','/api/assembly/run'].includes(path)) || req.method !== 'POST') return send(404, {error: 'Not found.'});
       if (req.headers['x-observatory-token'] !== token) return send(403, {error: 'Missing local session token. Reload the page.'});
       if (req.headers['content-type']?.split(';')[0] !== 'application/json') return send(415, {error: 'Use application/json.'});
       // An aborted fetch can enable the next run before the old child exits.
@@ -393,10 +489,46 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
       const system=path==='/api/system/run', assembly=study || path==='/api/assembly/run';
       // A JSON string can take six bytes to encode one control character.
       const bodyLimit=system?SYSTEM_LIMITS.bytes*6+64:assembly?ASSEMBLY_LIMITS.bytes*6+1024:4096;
-      const raw=await body(req,bodyLimit);
-      if(system&&(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(k=>k!=='scene')))
+      const raw=await body(req,material ? 64*1024 : bodyLimit);
+      const includeReport = path === '/api/assembly/run' && raw && Object.hasOwn(raw, 'includeReport')
+        ? raw.includeReport : false;
+      if (typeof includeReport !== 'boolean') throw new Error('includeReport must be true or false.');
+      if (path === '/api/assembly/run' && raw) delete raw.includeReport;
+      const card = material && raw && Object.hasOwn(raw,'conductivity') && Object.keys(raw).length===1
+        ? conductivityCard(raw.conductivity) : null;
+      if (material && !card) {
+        const hold = raw?.observer==='creep', fields = ['height_mm','area_mm2','duration_s'];
+        if (!raw || typeof raw.id !== 'string' || Object.keys(raw).some(k=>k!=='id' && k!=='request' &&
+            !(k==='observer' && (hold || raw.observer==='reflectance' || raw.observer==='cycle') && typeof raw.request==='string') &&
+            !(hold && fields.includes(k)))
+            || !(await materialIds()).includes(raw.id))
+          throw new Error('Choose a material source from the local catalog.');
+        if (hold && fields.some(k=>!Number.isFinite(raw[k]) || raw[k]<=0))
+          throw new Error('Supply a positive joint height, area and duration.');
+        if (Object.hasOwn(raw,'request')) {
+          const q = typeof raw.request==='string' && JSON.parse(raw.request);
+          if (q?.schema!=='frankensim.discovery.v1' || (!['properties','materials'].includes(q.target) &&
+              (raw.observer || !isInterfaceTarget(q.target))))
+            throw new Error('Choose a property pack, a material card or two ordered surface states. Observers require bulk data.');
+        }
+      }
+      const sweep = system && raw?.study==='layered_wall';
+      if(system&&(!raw||typeof raw!=='object'||Array.isArray(raw)||Object.keys(raw).some(k=>k!=='scene' && !(sweep && (k==='study' || k==='ranges')))))
         throw new Error('Expected one system scene; executable paths and process options are not accepted.');
-      const input = cooling ? coolingProject(raw, root) : system ? readSystemScene(raw.scene).scene
+      const systemScene = system ? readSystemScene(raw.scene) : null;
+      const sweepPlan = sweep ? wallStudyPlan(await wallPlan(),raw.ranges) : null;
+      if (sweep) {
+        const s = systemScene.scene;
+        if (s.schema!==SECTION || s.budget.max_cells>128 || s.budget.max_iterations>256 ||
+            typeof s.materials.foam?.source!=='string' || !Number.isFinite(s.materials.foam.conductivity_w_m_k) ||
+            !Number.isFinite(s.segments.cold?.resistance_m2_k_w) || !Number.isFinite(s.probes.sensor?.point_m?.[0]))
+          throw new Error('The study needs the layered wall inputs and at most 128 cells and 256 iterations per solve.');
+      }
+      if (truss && (!Number.isFinite(raw?.loadKn) || raw.loadKn<1 || raw.loadKn>200 ||
+          Object.keys(raw).some(k=>k!=='loadKn' && k!=='pullKn') ||
+          ('pullKn' in raw && (!Number.isFinite(raw.pullKn) || raw.pullKn<0 || raw.pullKn>200))))
+        throw new Error('Supply a 1–200 kN downward load and an optional separate 0–200 kN pull.');
+      const input = truss ? raw : material ? (card ?? raw) : cooling ? coolingProject(raw, root) : system ? systemScene.scene
         : assembly ? readAssemblyRequest(study ? raw?.model : raw) : validateInputs(raw);
       const fin = study && Object.hasOwn(raw, 'objective');
       const geometry = fin || (study && Object.hasOwn(raw, 'target'));
@@ -415,7 +547,7 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
           || !Number.isFinite(quantity.value) || quantity.value <= 0))
         throw new Error('Use a tracked model and a positive target or upper limit in its declared unit.');
       const studySource = study && !tracked ? sourceStudy(raw, input, root) : null;
-      const usesCli = system || assembly || cooling;
+      const usesCli = system || assembly || cooling || material || truss;
       if (!usesCli && packs && input.resistivity !== 1) throw new Error('Pack materials cannot be rescaled. Set resistivity scale to 1.');
       if (!await ready(usesCli ? cli : engine)) return send(503, {error: `Native engine is unavailable. Run: ${usesCli ? SYSTEM_BUILD : BUILD}`});
       let assemblySource = null, materialPaths = null, interfacePaths = null;
@@ -440,12 +572,13 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
       active = {response:res, done};
       let dir, completed, savedStudy;
       try {
-        dir = await mkdtemp(join(tmpdir(), 'frankensim-observatory-'));
+        if (keep) await mkdir(keep, {recursive:true, mode:0o700});
+        dir = await mkdtemp(join(keep || tmpdir(), keep && assembly ? input.entry.id + '-' : 'frankensim-observatory-'));
         dir = await realpath(dir);
         if (res.destroyed) return;
         const budgetEnd = Date.now() + Math.min(deadline, 60000);
         const remaining = () => Math.max(0, budgetEnd - Date.now());
-        const coolingStudy = async (spec,driver,allowSampleCap=false,db='study.db',batch=0) => {
+        const ledgerStudy = async (spec,driver,allowSampleCap=false,db='study.db',batch=0) => {
           const ledger = join(dir,db);
           const args = input.resume ? ['--resume',input.resume,ledger] : [spec,ledger];
           if (batch) args.push('--budget',String(batch));
@@ -453,18 +586,18 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
           if (res.destroyed) throw new Error('Study cancelled.');
           const {command, status, run, receipt} = JSON.parse(start.stdout);
           if (command !== 'study' || typeof run !== 'string' || !/^study-[a-f0-9]{64}$/.test(run) ||
-              receipt?.driver !== driver || receipt.status !== status || receipt.failure !== null ||
+              receipt?.driver !== driver || receipt.status !== status || (truss ? receipt.failure!=null : receipt.failure!==null) ||
               (!allowSampleCap && status !== 'completed'))
-            throw new Error('The native cooling study did not finish.');
+            throw new Error('The native study did not finish.');
           const result = await execute(cli, ['--json','report',run,ledger], dir, res, 256*1024, remaining());
           if (res.destroyed) throw new Error('Study cancelled.');
           const exported = JSON.parse(result.stdout), path = join(dir,run+'.json');
           if (exported.command !== 'report' || exported.status !== 'ok' || exported.run !== run ||
               exported.study_status !== status || exported.verification !== 'sealed-evidence' || (await stat(path)).size > MAX_BYTES)
-            throw new Error('The native cooling study report is missing or inconsistent.');
+            throw new Error('The native study report is missing or inconsistent.');
           const report = await readFile(path,'utf8'), r = JSON.parse(report);
           if (r.driver !== driver || r.study_id !== receipt.study_id || r.status !== status || r.termination !== receipt.termination)
-            throw new Error('Cooling study report and receipt disagree.');
+            throw new Error('Study report and receipt disagree.');
           return {report, r, receipt, exported, run};
         };
         let sampleSource;
@@ -489,7 +622,92 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
           if ((await stat(path)).size > MESH_LIMITS.bytes) throw new Error('Airflow field exceeds the viewer limit.');
           return {stdout,field:await readFile(path,'utf8')};
         };
-        if (cooling && input.board) {
+        if (truss) {
+          const template = await readFile(join(root,'examples/marquee/truss-cantilever-2d.fsim'),'utf8');
+          const load = '(load :at (2.0 0.5) :fx 0.0 :fy -100000.0)';
+          if (template.split(load).length!==2) throw new Error('The tracked truss tip load changed.');
+          let source = input.loadKn===100 ? template : template.replace(load,load.replace('100000.0',String(input.loadKn*1000)));
+          if (input.pullKn) {
+            const end = '    ))\n  (catalog';
+            if (template.split(end).length!==2) throw new Error('The tracked load case list changed.');
+            source = source.replace(end,`      (load-case :name "tip-pull"
+        :loads (
+          (load :at (2.0 0.5) :fx ${input.pullKn*1000} :fy 0.0)
+        ))
+${end}`);
+          }
+          const spec = join(dir,'cantilever.fsim');
+          await writeFile(spec,source,{flag:'wx'});
+          const {report,r,run,exported} = await ledgerStudy(spec,'truss-layout-study-v1');
+          if (!r.members?.length || r.members.length!==r.grid?.selected_bars || !r.cut_list?.length ||
+              !Number.isFinite(r.weights?.elastic_sized_mass_kg) || !r.elastic_check?.all_pass)
+            throw new Error('The study did not produce a complete elastically checked layout.');
+          const artifact = async (key,ext) => {
+            const file = join(dir,run+ext);
+            if (exported[key]!==file || (await stat(file)).size>MAX_BYTES) throw new Error('Missing or oversized truss '+key);
+            return readFile(file,'utf8');
+          };
+          const drawing = await artifact('drawing_svg','.svg'), cuts = await artifact('cut_list_csv','.csv');
+          const assembly = await artifact('assembly_fsim','.fsim');
+          const governing = /^; Governing load case: \x60(tip-down|tip-pull)\x60/m.exec(assembly)?.[1];
+          if (!governing || r.members.some(m=>m.elastic_stresses_pa?.length!==(input.pullKn?2:1)))
+            throw new Error('Truss report and exported frame must identify the load cases.');
+          completed = {report,source,drawing,cuts,assembly,governing};
+          // The elastic check above is internal to sizing. Replay the emitted
+          // frame separately and retain the study if this CLI cannot run it.
+          try {
+            const pack = 'steel-a36-onlinemetals-reference.fsmcdpk', db = join(dir,'frame.db');
+            await copyFile(join(root,'examples/assemblies/packs',pack),join(dir,pack));
+            const {stdout} = await execute(cli,['--json','run',run+'.fsim',db,'--materials',pack],dir,res,256*1024,remaining());
+            const meta = JSON.parse(stdout);
+            if (meta.command!=='run' || meta.status!=='completed' || meta.checker!=='pass' || !/^[0-9a-f]{64}$/.test(meta.run))
+              throw new Error('The frame checker did not confirm a completed run.');
+            const out = await execute(cli,['--json','explain',meta.run,db],dir,res,MAX_BYTES,remaining());
+            const frame = readAnalysisReport(out.stdout,'Sized cantilever');
+            if (frame.metadata?.run!==meta.run || !frame.analysis.probes.some(p=>p.name==='peak-axial-stress' && p.count>0))
+              throw new Error('The frame report lacks the matching axial stress.');
+            completed.replay = out.stdout;
+          } catch (e) {
+            if (res.destroyed) return;
+            completed.frameError = e.message;
+          }
+        } else if (cooling && input.network) {
+          const scene=JSON.parse(await readFile(input.network,'utf8'));
+          fanProblem(scene);
+          const load=scene.solid.component_power;
+          load.total_w=load.components[0].watts=raw.heatW;
+          scene.hydraulics.fan.temperature_k=raw.inletK;
+          scene.hydraulics.fan.speed_ratio=raw.speedRatio;
+          scene.fan_speed_design.temperature_limit_k=raw.limitK;
+          const solve=async(name,model)=>{
+            const source=JSON.stringify(model,null,2)+'\n';
+            await writeFile(join(dir,name+'.json'),source,{flag:'wx'});
+            const {stdout,stderr}=await execute(cli,['--json','cooling-network',name+'.json'],dir,res,128*1024,remaining());
+            const report=stdout||stderr;
+            if (keep) await writeFile(join(dir,name+'.report.json'),report,{flag:'wx'});
+            return {source,report};
+          };
+          const forward=async(name,speed)=>(await solve(name,fixedFan(scene,speed))).report;
+          const current=await forward('current',raw.speedRatio);
+          const search=await solve('search',scene), result=JSON.parse(search.report);
+          const missed=missedFanBracket(result), design=result.fan_speed_design;
+          const checked=await forward('checked',missed ? 2 : design?.selected_speed_ratio);
+          const lowerSpeed=missed ? .5 : design?.failed_lower?.speed_ratio;
+          const lower=lowerSpeed==null ? null : await forward('lower',lowerSpeed);
+          completed={schema:FAN_STUDY,...search,current,checked,lower};
+          if (raw.variation) {
+            const {base,plan,args}=fanSampling(scene,missed?2:design.selected_speed_ratio,raw.variation);
+            for (const [file,value] of [['fan-base.json',base],['fan-ranges.json',plan]]) {
+              await writeFile(join(dir,file),JSON.stringify(value,null,2)+'\n',{flag:'wx'});
+            }
+            const {stdout}=await execute(cli,['--json',...args],dir,res,128*1024,remaining());
+            completed.variation=raw.variation;
+            completed.sampling=stdout;
+            if (keep) await writeFile(join(dir,'fan-sampling.json'),stdout,{flag:'wx'});
+          }
+          readFanStudy(completed,raw);
+          if (keep) await writeFile(join(dir,'fan-comparison.json'),JSON.stringify(completed),{flag:'wx'});
+        } else if (cooling && input.board) {
           const scene=JSON.parse(await readFile(input.board,'utf8'));
           if (scene.voxel_m!==.001 || scene.size_m.join()!=='0.01,0.004,0.002' ||
               scene.components.map(c=>c.name).join()!=='U1,U2' || scene.transient.steps!==100 ||
@@ -610,7 +828,7 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
           const observe = async (name, text) => {
             const spec = join(folder,name+'.fsim');
             await writeFile(spec,text,{flag:'wx'});
-            const study = await coolingStudy(spec,'native-cooling-uncertainty-v1',false,name+'.db');
+            const study = await ledgerStudy(spec,'native-cooling-uncertainty-v1',false,name+'.db');
             if (study.receipt.samples_completed !== 8 || study.receipt.samples_planned !== 8)
               throw new Error('Incomplete startup study receipt.');
             return study;
@@ -649,7 +867,7 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
           // Later draws cost more as the ledger grows. Leave time to export
           // the report inside the same 60 s deadline as the initial solve.
           const batch = input.sensitivity ? 8 : input.full ? (count === 0 ? 8 : count < 16 ? 4 : 2) : 0;
-          const {report,r,receipt,run} = await coolingStudy(spec,'native-cooling-uncertainty-v1',true,'study.db',batch);
+          const {report,r,receipt,run} = await ledgerStudy(spec,'native-cooling-uncertainty-v1',true,'study.db',batch);
           const {paused} = input.sensitivity ? readPlateSensitivity(r) : readProbabilityStudy(r);
           const n = r.samples_evaluated;
           if (receipt.samples_completed !== n || receipt.samples_planned !== r.samples_planned ||
@@ -678,7 +896,7 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
           const trial = input.sample ? sampleTrial(liveSamples.get(raw.id),raw)
             : raw.trialRun ? sizingTrial(liveSizing.get(raw.id), raw) : null;
           if (input.study && !trial) {
-            const {report,r,receipt,exported,run} = await coolingStudy(input.study,input.driver);
+            const {report,r,receipt,exported,run} = await ledgerStudy(input.study,input.driver);
             projectFile = join(dir,run+'.fsim');
             if (exported.selected_project !== projectFile || !receipt.selected_project ||
                 receipt.evaluations_completed !== r.evaluations_completed || (await stat(projectFile)).size > 256*1024)
@@ -830,11 +1048,22 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
           const fsimPath = join(dir, entry.id + '.fsim');
           const ledgerPath = join(dir, 'ledger.db');
           await writeFile(fsimPath, assemblySource, {flag: 'wx'});
+          if (keep && !study) {
+            // Run against the saved bytes so a later card update cannot change this trial.
+            const savePack = async path => {
+              const saved = join(dir, basename(path));
+              await copyFile(path, saved, constants.COPYFILE_EXCL);
+              return saved;
+            };
+            materialPaths = await Promise.all(materialPaths.map(savePack));
+            interfacePaths = await Promise.all(interfacePaths.map(savePack));
+          }
           const runArgs = ['--json', 'run', fsimPath, ledgerPath];
           for (const pack of materialPaths) runArgs.push('--materials', pack);
           for (const pack of interfacePaths) runArgs.push('--interfaces', pack);
           runArgs.push('--analysis', analysis);
           const runOut = await execute(cli, runArgs, dir, res, 256 * 1024, remaining());
+          if (keep) await writeFile(join(dir, 'run.json'), runOut.stdout, {flag:'wx'});
           if (res.destroyed) return;
           let runMeta;
           try { runMeta = JSON.parse(runOut.stdout); }
@@ -875,14 +1104,105 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
             completed.replay = explainOut.stdout;
           } else {
             completed = {report: explainOut.stdout, run: runMeta.run, id: entry.id, analysis, modified: source !== null};
+            if (includeReport) {
+              // An optional export has only the time left in this job. Keep a
+              // completed analysis available even if the export cannot finish.
+              try {
+                const {run, report_content_hash: hash} = runMeta;
+                if (!/^[0-9a-f]{64}$/.test(run) || typeof hash !== 'string' || !/^[0-9a-f]{64}$/.test(hash)
+                    || snapshot.metadata?.run !== run)
+                  throw new Error('The run and explanation do not identify a sealed report.');
+                const result = await execute(cli, ['--json', 'report', run, ledgerPath], dir, res, 256*1024, remaining());
+                if (res.destroyed) return;
+                const receipt = JSON.parse(result.stdout);
+                if (receipt?.schema !== 'frankensim.cli.result.v1' || receipt.command !== 'report'
+                    || receipt.status !== 'ok' || receipt.verification !== 'sealed-evidence'
+                    || receipt.run !== run || receipt.content_hash !== hash)
+                  throw new Error('The engineering report receipt disagrees with the run.');
+                // Never accept a file path from the request or the CLI response.
+                const htmlFile = join(dir, run+'.report.html'), jsonFile = join(dir, run+'.report.json');
+                if ((await stat(htmlFile)).size + (await stat(jsonFile)).size > MAX_BYTES)
+                  throw new Error('The engineering report exceeds 8 MiB.');
+                const html = await readFile(htmlFile, 'utf8'), json = await readFile(jsonFile, 'utf8');
+                const page = JSON.parse(json);
+                if (page?.schema !== 'frankensim.report.engineering.v1' || page.run_id !== run || !html.includes(run))
+                  throw new Error('The exported pages do not match the native run.');
+                completed.engineering = {run, hash, html, json};
+              } catch (error) {
+                if (res.destroyed) return;
+                completed.exportError = error.message || 'Engineering report unavailable.';
+              }
+            }
           }
+        } else if (material) {
+          const folder = card ? join(dir,'material') : join(seeds,input.id), pack = join(dir,'source.fsmcdpk');
+          if (card) {
+            await mkdir(folder,{mode:0o700});
+            await writeFile(join(folder,'manifest.tsv'),card.manifest,{flag:'wx'});
+            await writeFile(join(folder,'properties.tsv'),card.properties,{flag:'wx'});
+          }
+          const args = input.request ? ['compile',folder,pack] : ['check',folder];
+          const check = await execute(cli,['--json','material',...args],dir,res,MAX_BYTES,remaining());
+          if (res.destroyed) return;
+          const source = JSON.parse(check.stdout);
+          if (source.command !== 'material' || source.status !== 'ok' || !Array.isArray(source.properties))
+            throw new Error('No material data in the native response.');
+          if (input.request) {
+            const file = join(dir,'request.json');
+            await writeFile(file,input.request,{flag:'wx'});
+            if (keep) await writeFile(join(dir,'material.json'),check.stdout,{flag:'wx'});
+            const hold = input.observer==='creep';
+            const verb = input.observer ? ['material',input.observer] : ['discover'];
+            const args = hold ? [input.height_mm+'mm',input.area_mm2+'mm^2',input.duration_s+'s'] : [];
+            const {stdout} = await execute(cli,['--json',...verb,file,pack,...args],dir,res,MAX_BYTES,remaining());
+            const result = JSON.parse(stdout);
+            if (hold) {
+              if (result.schema!=='frankensim.material-creep.v1' || result.pack_hash!==source.pack_hash ||
+                  result.pack_id!==source.pack_id || ![result.displacement_m,result.dissipation_j,result.strain].every(Number.isFinite))
+                throw new Error('No creep response for this material in the native report.');
+            } else if (input.observer==='cycle') {
+              if (result.schema!=='frankensim.material-cycle.v1' || result.pack_hash!==source.pack_hash ||
+                  result.pack_id!==source.pack_id || !Array.isArray(result.samples) || result.samples.length<3 ||
+                  !result.samples.every(row=>Array.isArray(row) && row.length===4 && row.every(Number.isFinite)))
+                throw new Error('No paired magnetic cycle for this material in the native report.');
+            } else if (input.observer==='reflectance') {
+              if (result.schema!=='frankensim.material-reflectance.v1' || result.pack_hash!==source.pack_hash ||
+                  result.pack_id!==source.pack_id || !Array.isArray(result.samples) || !result.samples.length)
+                throw new Error('No reflection spectrum for this material in the native response.');
+            } else if (result.schema !== 'frankensim.discovery-result.v1' || !Array.isArray(result.candidates))
+              throw new Error('No discovery results in the native response.');
+            completed = {report:stdout, source};
+            if (card) completed.card = {...card,pack:await readFile(pack,'base64')};
+          } else completed = {report:check.stdout};
+        } else if (sweep) {
+          await writeFile(join(dir,'wall.json'),raw.scene,{flag:'wx'});
+          await writeFile(join(dir,'study.json'),JSON.stringify(sweepPlan,null,2),{flag:'wx'});
+          const {stdout} = await execute(cli,['--json','study','study.json','study.db'],dir,res,MAX_BYTES,remaining());
+          if (res.destroyed) return;
+          readWallStudy(stdout,sweepPlan);
+          completed = {report:stdout};
         } else if(system){
-          const scene=join(dir,'scene.json');
-          // v1 rejects duplicate keys before this point. Retain its exact source
-          // bytes because the native scene digest includes whitespace and order.
+          // Preserve relative paths to the bundled assembly packs inside this run.
+          const sceneDir=systemScene.packs.some(p=>p.startsWith('../assemblies/packs/')) ? join(dir,'system') : dir;
+          if (sceneDir !== dir) await mkdir(sceneDir,{mode:0o700});
+          const scene=join(sceneDir,'scene.json');
+          // fs-cli resolves packs relative to the scene. Copy only the bundled
+          // names returned by the shared reader, once per experiment.
+          if (systemScene.packs.length) {
+            const examples = join(await realpath(root), 'examples/system');
+            for (const file of systemScene.packs) {
+              const from = join(examples, file), to = join(sceneDir, file);
+              if (!await readableFile(from) || await realpath(from) !== from)
+                return send(503, {error: `Bundled system input unavailable: ${file}.`});
+              await mkdir(dirname(to), {recursive:true,mode:0o700});
+              await copyFile(from, to, constants.COPYFILE_EXCL);
+            }
+          }
+          if (res.destroyed) return;
           // Legacy v0 keeps its canonical serialization and duplicate-key policy.
-          await writeFile(scene,input.schema === SYSTEM_V1 ? raw.scene : JSON.stringify(input),{flag:'wx'});
-          const result=await execute(cli,['--json','system',scene],dir,res,MAX_BYTES);
+          await writeFile(scene,input.schema === 'frankensim.system.v0' ? JSON.stringify(input) : raw.scene,{flag:'wx'});
+          const args = input.schema===LAYERS ? ['--json','electrothermal',scene,'--layers'] : ['--json','system',scene];
+          const result=await execute(cli,args,dir,res,MAX_BYTES);
           if(res.destroyed)return;
           readSystemReport(result.stdout, input);
           completed={report:result.stdout};
@@ -897,8 +1217,12 @@ export function createObservatory({engine, cli, packs = null, deadline = 60000, 
           const snapshot = parseNative(await readFile(output + '.csv', 'utf8'), log, input, Boolean(packs));
           completed={snapshot};
         }
+        if (keep && typeof completed?.report === 'string')
+          await writeFile(join(dir, 'observatory-report.json'), completed.report, {flag:'wx'});
+        if (keep && completed?.replay)
+          await writeFile(join(dir, 'observatory-replay.json'), completed.replay, {flag:'wx'});
       } finally {
-        try { if (dir) await rm(dir, {recursive: true, force: true}); } // Only our uniquely created scratch directory.
+        try { if (dir && !keep) await rm(dir, {recursive: true, force: true}); } // Only our uniquely created scratch directory.
         finally { active = null; release(); }
       }
       // Completion means the child has exited and its job slot is available.
@@ -916,18 +1240,19 @@ function cli() {
   const args = process.argv.slice(2); const options = {}; let port = 7070, open = false;
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === '--help') { console.log('node apps/observatory/server.mjs [--port 7070] [--open] [--engine PATH] [--cli PATH] [--core-pack PATH --sleeve-pack PATH]'); return; }
+    if (a === '--help') { console.log('node apps/observatory/server.mjs [--port 7070] [--open] [--engine PATH] [--cli PATH] [--results DIR] [--core-pack PATH --sleeve-pack PATH]'); return; }
     if (a === '--open') {open = true; continue;}
-    if (!['--port', '--engine', '--cli', '--core-pack', '--sleeve-pack'].includes(a) || !args[i + 1]) throw new Error(`Unknown or incomplete option: ${a}`);
+    if (!['--port', '--engine', '--cli', '--results', '--core-pack', '--sleeve-pack'].includes(a) || !args[i + 1]) throw new Error(`Unknown or incomplete option: ${a}`);
     const value = args[++i];
     if (a === '--port') port = Number(value); else options[a.slice(2)] = resolve(value);
   }
   if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('Port must be 1024–65535.');
   if (Boolean(options['core-pack']) !== Boolean(options['sleeve-pack'])) throw new Error('Supply both material packs.');
-  const app = createObservatory({engine: options.engine, cli:options.cli || process.env.OBSERVATORY_CLI,
+  const app = createObservatory({engine: options.engine, cli:options.cli || process.env.OBSERVATORY_CLI, results: options.results,
     packs: options['core-pack'] ? [options['core-pack'], options['sleeve-pack']] : null});
   app.server.on('error', error => { console.error(`Observatory: ${error.message}`); process.exitCode = 1; });
   app.server.listen(port, '127.0.0.1', () => {
+    if (options.results) console.log('Keeping native job folders in', options.results);
     const url = `http://127.0.0.1:${port}`;
     console.log(`\n  FRANKENSIM / OBSERVATORY\n  ${url}\n\n  Local only. Ctrl+C to stop.\n  Native engine build: ${BUILD}\n  System engine build: ${SYSTEM_BUILD}\n`);
     if (open) {

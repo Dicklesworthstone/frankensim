@@ -3,8 +3,8 @@ import assert from 'node:assert/strict';
 import {access, mkdtemp, readdir, readFile, rm, stat, writeFile} from 'node:fs/promises';
 import {constants, existsSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {dirname, isAbsolute, join, resolve} from 'node:path';
-import {fileURLToPath} from 'node:url';
+import {basename, dirname, isAbsolute, join, resolve} from 'node:path';
+import {fileURLToPath, pathToFileURL} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {parseVTK, parseVTU} from '../import-vtu.mjs';
@@ -15,6 +15,7 @@ import {
   GEOMETRY_STUDIES,
   UNCERTAINTY_STUDIES,
   balanceFrequency,
+  conditionInsulation,
   elevatorVariant,
   fixedFaceSlab,
   galleryCatalog,
@@ -25,16 +26,19 @@ import {
   readGalleryUncertainty,
   readSourceDesign,
   selectedGeometry,
+  springTrial,
   sourceInputs,
+  staticTubes,
   trialValues,
   changeInput,
   changePrecision,
 } from '../assembly-gallery.mjs';
 import {readAnalysisReport, readProbabilityStudy, readStartupPair} from '../analysis-data.mjs';
 import {readFinBundle, readFinGrid, readImport} from '../import-files.mjs';
+import {readFanStudy, fanCSV, fixedFan} from '../fan-network.mjs';
 import {compareMeshField, matchesCoolingSample, matchesSizingObservation, validateMeshSnapshot} from '../mesh-data.mjs';
 import {recordTransient, refinedSources, transientPlan} from '../assembly-runtime.mjs';
-import {finalTrials, parseCSV, peakDifferences, stepDifferences, toCSV, validateSnapshot} from '../protocol.mjs';
+import {audioRate, finalTrials, parseCSV, peakDifferences, stepDifferences, toCSV, validateSnapshot} from '../protocol.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '../../..');
@@ -135,7 +139,7 @@ async function cliFixture(t, body) {
   return {path, receipt};
 }
 
-test('tracked assembly gallery covers every examples/assemblies/*.fsim file and every pinned pack exists on disk', async () => {
+test('tracked assembly gallery covers every examples/assemblies/*.fsim file, kitchen description and pinned pack', async () => {
   const ids = new Set();
   for (const entry of ASSEMBLY_GALLERY) {
     assert.ok(!ids.has(entry.id), `duplicate gallery id: ${entry.id}`);
@@ -153,11 +157,14 @@ test('tracked assembly gallery covers every examples/assemblies/*.fsim file and 
       assert.ok((await stat(abs)).isFile(), `expected file: ${rel}`);
     }
   }
-  const onDisk = (await readdir(join(repoRoot, 'examples/assemblies')))
-    .filter(name => name.endsWith('.fsim'))
-    .map(name => name.slice(0, -5))
-    .sort();
-  assert.deepEqual([...ids].sort(), onDisk);
+  const kitchens = 'data/kitchens/descriptions';
+  const files = (await readdir(join(repoRoot, 'examples/assemblies'))).map(name => 'examples/assemblies/' + name);
+  for (const family of await readdir(join(repoRoot, kitchens), {withFileTypes:true})) {
+    if (!family.isDirectory()) continue;
+    const dir = kitchens + '/' + family.name;
+    for (const name of await readdir(join(repoRoot, dir))) files.push(dir + '/' + name);
+  }
+  assert.deepEqual(ASSEMBLY_GALLERY.map(e => e.file).sort(), files.filter(f => f.endsWith('.fsim')).sort());
   const catalog = galleryCatalog();
   assert.equal(catalog.length, ASSEMBLY_GALLERY.length);
   for (const item of catalog) {
@@ -246,6 +253,11 @@ test('browser G0 fixed schedules respect probe rates, comments, controller rates
   assert.deepEqual(transientPlan('; (time-plan :dt 3s)\n' + arm), {dt:0.001, steps:500, stride:5, hz:200});
   assert.equal(transientPlan(await load('servo_mass')).stride, 1);
   assert.equal(transientPlan(await load('drum_strike')).steps, 240);
+  const film = await load('diaphragm_pressure_step');
+  assert.equal(transientPlan(film).micStride, 4);
+  assert.equal(transientPlan(film.replaceAll('48000Hz','48kHz')).micStride, 4);
+  assert.throws(() => transientPlan(film.replace('48000Hz', '24000Hz')), /common microphone/);
+  assert.throws(() => transientPlan(film.replace('0.032s', '0.0000625s').replaceAll('48000Hz', '24000Hz')), /frame boundary/);
   assert.throws(() => transientPlan(arm.replace('0.5s', '0.5001s')), /whole number/);
   assert.throws(() => transientPlan(arm.replace('0.5s', '60s')), /50,000/);
   assert.throws(() => transientPlan(arm.replaceAll('200Hz', '800Hz')), /whole number/);
@@ -314,17 +326,19 @@ test('browser G0 input edits preserve unrelated sources and require a unique mat
     assert.deepEqual(sourceInputs(other, inputs), []);
 });
 
-const webBundle = resolve(repoRoot, 'crates/fs-runtime-wasm/target/observatory-web');
+const bundleOverride = process.env.OBSERVATORY_WASM_DIR;
+const webBundle = bundleOverride ? resolve(bundleOverride) : resolve(repoRoot, 'crates/fs-runtime-wasm/target/observatory-web');
+const webGlue = join(webBundle, 'fs_runtime_wasm.js');
 let binding;
 async function webRuntime() {
   if (binding) return binding;
-  const {initSync, WasmRuntime} = await import('../../../crates/fs-runtime-wasm/target/observatory-web/fs_runtime_wasm.js');
+  const {initSync, WasmRuntime} = await import(pathToFileURL(webGlue).href);
   initSync({module:await readFile(join(webBundle, 'fs_runtime_wasm_bg.wasm'))});
   binding = WasmRuntime;
   return binding;
 }
 
-const wasmOnly = {skip: !existsSync(join(webBundle, 'fs_runtime_wasm.js')) && 'Build the Observatory WASM bundle first'};
+const wasmOnly = {skip: !bundleOverride && !existsSync(webGlue) && 'Build the Observatory WASM bundle first'};
 test('browser G5 saved input step reproduces a live load reversal from a Rust checkpoint', wasmOnly, async () => {
     const Runtime = await webRuntime(), entry = galleryEntry('forced_oscillator');
     const pack = await readFile(resolve(repoRoot, entry.materials[0]));
@@ -528,7 +542,7 @@ test('browser G3 edited force scales the actual WASM trace, preserving the draft
 
 // The minimal binding intentionally omits the optional physics owners.
 const galleryCases = process.env.FS_RUNTIME_WASM_GALLERY === '1'
-  ? ASSEMBLY_GALLERY.filter(entry => entry.analyses.includes('transient')) : [];
+  ? ASSEMBLY_GALLERY.filter(entry => entry.analyses.includes('transient') && !entry.nativeReason) : [];
 for (const entry of galleryCases) {
   test('gallery G0 browser completes the tracked ' + entry.id + ' transient', async () => {
     const WasmRuntime = await webRuntime();
@@ -537,7 +551,8 @@ for (const entry of galleryCases) {
     const rt = WasmRuntime.load(Buffer.from(source), Buffer.concat(packs), Uint32Array.from(packs, p => p.length), undefined);
     try {
       const plan = transientPlan(source);
-      const s = validateSnapshot(recordTransient(rt, plan, entry, source, entry.title, () => {}));
+      const {companion, ...main} = recordTransient(rt, plan, entry, source, entry.title, () => {});
+      const s = validateSnapshot(main);
       assert.equal(s.assembly.ledger_json, rt.ledger());
       assert.equal(s.assembly.steps, Number(rt.steps()));
       if (s.assembly.steps !== plan.steps)
@@ -547,18 +562,83 @@ for (const entry of galleryCases) {
       const controls = sourceInputs(source, inputs);
       assert.deepEqual(controls.map(c => c.name), inputs.map(i => i.name));
       for (const input of controls) {
-        const edit = changeInput(source, input, time_s[1], input.value * 0.95);
+        // The second drive on the paired diaphragms starts at zero.
+        const edit = changeInput(source, input, time_s[1], input.value === 0 ? 0.001 : input.value * 0.95);
         const changed = WasmRuntime.load(Buffer.from(edit), Buffer.concat(packs), Uint32Array.from(packs, p => p.length), undefined);
         try {
           assert.deepEqual(JSON.parse(changed.inputs()).map(i => i.name), controls.filter(c => c !== input).map(c => c.name));
-          for (let i = 0; i < 3 * plan.stride; i++) changed.step(plan.dt);
+          for (let i = 0; i < 3 * (plan.micStride ?? plan.stride); i++) changed.step(plan.dt);
           assert.ok(!changed.is_halted() && changed.time_s() > time_s[1]);
         } finally { changed.free(); }
       }
-      // The drum microphones measure completed intervals only.
-      assert.equal(time_s.length, plan.steps / plan.stride + (entry.id === 'drum_strike' ? 0 : 1));
+      assert.equal(time_s.length, plan.micStride ? plan.steps / plan.micStride : plan.steps / plan.stride + 1);
+      if (plan.micStride) {
+        assert.equal(audioRate(s), 48000);
+        assert.ok(Math.abs(time_s[0] - 1/48000) < 1e-12);
+        assert.ok(series.every(p => p.unit === 'Pa'));
+        if (entry.id !== 'drum_strike') {
+          const first = series[0].values.findIndex(x => x !== 0);
+          assert.ok(first > 0);
+          if (series[1].label === 'far') assert.ok(series[1].values.findIndex(x => x !== 0) > first);
+          // Read the same assembly through the Rust audio API, bypassing the chart recorder.
+          const direct = WasmRuntime.load(Buffer.from(source), Buffer.concat(packs), Uint32Array.from(packs, p => p.length), undefined);
+          try {
+            const out = new Float32Array(1536);
+            assert.equal(direct.render_f32(0, plan.dt, 4, out), out.length);
+            assert.deepEqual(Float32Array.from(series[0].values), out);
+          } finally { direct.free(); }
+        }
+      }
+      if (['diaphragm_gas_spring', 'pneumatic_coupling'].includes(entry.id)) {
+        const fields = validateSnapshot(JSON.parse(JSON.stringify(companion)));
+        assert.equal(fields.assembly.ledger_json, s.assembly.ledger_json);
+        assert.equal(fields.assembly.source, source);
+        assert.equal(fields.traces.time_s.length, 6145);
+        assert.equal(fields.traces.time_s[0], 0);
+        assert.deepEqual(fields.traces.time_s.filter((_,i) => i > 0 && i%4 === 0), time_s);
+        assert.equal(audioRate(fields), null);
+        const reopened = parseCSV(toCSV(fields));
+        assert.equal(audioRate(reopened), null);
+        assert.deepEqual(reopened.traces.series.map(p => p.unit), ['Pa', 'm^3']);
+        assert.deepEqual(reopened.traces.series[0].values, fields.traces.series[0].values);
+        assert.ok(fields.traces.series.every(p => p.values.some(x => x !== p.values[0])));
+      }
       assert.ok(Math.abs(time_s.at(-1) - plan.dt * plan.steps) < 1e-10);
       assert.deepEqual(parseCSV(toCSV(s)).traces.series.map(p => p.unit), series.map(p => p.unit));
+      if (entry.file.startsWith('data/kitchens/') || entry.id === 'fryer_charge') {
+        assert.equal(series.length, 2);
+        assert.ok(series.every(probe => probe.unit === 'K' && probe.values.at(-1) !== probe.values[0]));
+        if (entry.id === 'f1361_electric_fryer_17kw_50lb' || entry.id === 'fryer_charge') {
+          const reduced = source.replace('(constant 17400W)', '(constant 8700W)');
+          const half = WasmRuntime.load(Buffer.from(reduced), Buffer.concat(packs), Uint32Array.from(packs, p => p.length), undefined);
+          try {
+            const temp = traces => traces.series.find(p => p.label === 'oil_temp').values;
+            const lower = recordTransient(half, plan, entry, reduced, entry.title, () => {});
+            const oil = temp(lower.traces);
+            assert.equal(oil[0], temp(s.traces)[0]);
+            assert.ok(oil[0] < oil.at(-1) && oil.at(-1) < temp(s.traces).at(-1));
+            if (entry.id === 'fryer_charge') {
+              // The two physical stores exclude the heater's energy supply.
+              // Check mass, unfolded liner and the time-integrated room loss.
+              const floor = .3556 * .4572, sheet = floor + 2*(.3556+.4572)*.1905;
+              const fluidC = 50 * .45359237 * 2088.5025, shellC = sheet * .002 * 7960.74 * 467.69;
+              for (const [run, watts] of [[s,17400],[lower,8700]]) {
+                const t = run.traces.time_s, fluid = temp(run.traces);
+                const liner = run.traces.series.find(p => p.label === 'shell_temp').values;
+                assert.equal(t.at(-1),400);
+                assert.ok(fluid.at(-1) > liner.at(-1) && liner.at(-1) > liner[0]);
+                let loss = 0;
+                for (let i = 1; i < t.length; i++)
+                  loss += (t[i]-t[i-1]) * floor/.1 * ((fluid[i]+fluid[i-1])/2 - 295.65);
+                const stored = fluidC*(fluid.at(-1)-fluid[0]) + shellC*(liner.at(-1)-liner[0]);
+                const ledger = JSON.parse(run.assembly.ledger_json).totals;
+                assert.ok(Math.abs(loss - ledger.sink_heat_j) < 1e-5);
+                assert.ok(Math.abs(stored + loss - watts*t.at(-1)) < 1e-5);
+              }
+            }
+          } finally { half.free(); }
+        }
+      }
       if (['turek_hron_fsi', 'pires_fonseca_laminar_fin_cht', 'steel316_heated_bar', 'glider_phugoid', 'fuel_pin_fe_centreline'].includes(entry.id))
         assert.ok(series.some(p => p.values.some(x => x !== p.values[0])));
     } finally { rt.free(); }
@@ -607,6 +687,695 @@ test('assembly catalog and source endpoints enforce loopback/origin rules and al
   const missing = await app.runAssembly({id: 'forced_oscillator'});
   assert.equal(missing.status, 503);
   assert.match((await missing.json()).error, /fs-cli|frankensim/i);
+});
+
+async function resultsDirectory(t) {
+  const parent = process.env.OBSERVATORY_TEST_RESULTS;
+  return parent ? mkdtemp(join(parent, 'replay-')) : testDirectory(t);
+}
+
+test('native truss separates the grid floor, tube weights and independent frame replay', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run truss design',
+}, async t => {
+  const app = await start(t,{cli:realCli,results:await resultsDirectory(t)});
+  for (const body of [{loadKn:-1},{loadKn:201},{loadKn:'100'},{loadKn:50,source:'anything'},
+    {loadKn:50,pullKn:-1},{loadKn:50,pullKn:null},{loadKn:100,pullKn:201}])
+    assert.equal((await app.post('/api/truss',body)).status,400);
+  let previous;
+  for (const loadKn of [50,100]) {
+    const response = await app.post('/api/truss',{loadKn});
+    const data = await response.json();
+    assert.equal(response.status,200,data.error);
+    const {weights:w,members,cut_list:cuts,elastic_check:elastic} = JSON.parse(data.report);
+    assert.ok(data.source.includes(':fy -'+loadKn*1000));
+    assert.ok(data.drawing.includes('<svg') && data.cuts.startsWith('section,'));
+    assert.ok(data.assembly.includes(':mode static') && data.assembly.includes('peak-axial-stress'));
+    // A tip load of two units has an optimum of 30 force-cells on this grid.
+    const exact = 15*0.5*loadKn*1000/250e6*7805.73312827728;
+    assert.ok(w.proven_floor_kg>0 && w.proven_floor_kg<=exact);
+    assert.ok(Math.abs(w.ideal_plastic_mass_kg-exact)<1e-4);
+    if ('proven_ceiling_kg' in w) assert.ok(w.proven_ceiling_kg>=exact && w.optimality_gap_pct>0);
+    assert.ok(w.elastic_sized_mass_kg>=w.plastic_sized_mass_kg && elastic.all_pass);
+    assert.equal(members.length,cuts.reduce((s,c)=>s+c.quantity,0));
+    assert.ok(Math.abs(cuts.reduce((s,c)=>s+c.subtotal_mass_kg,0)-w.elastic_sized_mass_kg)<1e-8);
+    if (previous) assert.ok(Math.abs(w.ideal_plastic_mass_kg/previous-2)<1e-4);
+    previous = w.ideal_plastic_mass_kg;
+    if (data.replay) {
+      const {probes} = JSON.parse(data.replay).probe_series;
+      const stress = probes.find(p=>p.name==='peak-axial-stress').values.at(-1);
+      assert.ok(stress>0 && stress<=250e6 && !data.frameError);
+    } else assert.ok(data.frameError?.length,'Missing frame replay must have a diagnostic');
+  }
+  const pair = await (await app.post('/api/truss',{loadKn:50,pullKn:200})).json();
+  assert.ok(pair.report,pair.error);
+  const {members,weights} = JSON.parse(pair.report);
+  assert.ok(members.every(m=>m.elastic_stresses_pa.length===2));
+  const peaks = [0,1].map(i=>Math.max(...members.map(m=>Math.abs(m.elastic_stresses_pa[i]))));
+  assert.equal(pair.governing,peaks[0]>peaks[1]?'tip-down':'tip-pull');
+  assert.ok(pair.assembly.includes('Governing load case: `'+pair.governing+'`'));
+  assert.ok(weights.ideal_plastic_mass_kg>=200e3*2/250e6*7805.73312827728);
+  if ('proven_ceiling_kg' in weights) {
+    assert.equal(weights.proven_ceiling_kg,null);
+    assert.equal(weights.optimality_gap_pct,null);
+  }
+});
+
+test('insulation exposures change only the three conditioned panels', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'insulation_panels', analysis = 'stationary';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  const exposed = conditionInsulation(source);
+  assert.throws(() => conditionInsulation(exposed), /layout changed/);
+  const unpaired = exposed.replace('freeze-thaw-cycles 300', 'freeze-thaw-cycles 0');
+  const refused = await app.runAssembly({id, analysis, source:unpaired});
+  assert.equal(refused.status, 400);
+  assert.match((await refused.json()).error, /matdb refusal for part:xps/);
+  for (const [model, pur, xps, cellulose] of [[source, .0203, .033, .0398], [exposed, .0259, .041, .0374]]) {
+    const response = await app.runAssembly({id, analysis, source:model});
+    assert.equal(response.status, 200, await response.clone().text());
+    const {report} = await response.json();
+    const {probes} = readAnalysisReport(report, id).analysis;
+    const heat = Object.fromEntries(probes.map(p => [p.name,p.final]));
+    const check = (name, k, edge, dT, thickness) =>
+      assert.ok(Math.abs(heat[name+'_heat_rate'] - k * edge**2 * dT / thickness) < 1e-12, name);
+    check('pur', pur, .3, 20, .05);
+    check('xps', xps, .3, 20, .09899);
+    check('cellulose', cellulose, .15, 1, .05);
+    check('glass', -.00197313 + .0000199227*132 + .000107923*300, .3, 25, .025);
+    check('eps', .00111 - .0000424*41 + .000115*297.15, .25, 20, .01343);
+    check('wool', (.03671 + .03913)/2, .3, 10, .05);
+  }
+});
+
+test('Firepanel density tolerance can exhaust a nominal speed margin while source uncertainty stays unknown', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run the native product tolerance comparison',
+}, async t => {
+  const app = await start(t, {cli:realCli,results:await resultsDirectory(t)});
+  const id = 'firepanel_motion';
+  const response = await app.runAssembly({id,analysis:'transient'});
+  assert.equal(response.status,200,await response.clone().text());
+  const snap = readAnalysisReport((await response.json()).report,id);
+  const speed = density=>12*.5/(.0125*density);
+  const [req] = snap.budget.requirements;
+  assert.equal(req.outcome,'indeterminate');
+  assert.equal(req.probe,'speed');
+  assert.ok(Math.abs(req.nominal-speed(1200))<1e-11 && req.nominal_margin>0);
+  const parameters = req.terms.find(term=>term.kind==='parameters');
+  assert.equal(parameters.source_uncertainty.state,'no-data');
+  assert.equal(parameters.product_tolerance.state,'measured');
+  const shift = Math.max(speed(1150)-speed(1200),speed(1200)-speed(1250));
+  assert.ok(Math.abs(parameters.product_tolerance.value-shift)<1e-11);
+  assert.ok(shift>req.nominal_margin);
+});
+
+test('masonry panels distinguish paste, mortar, fired bricks and both CFAST wallboards', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'masonry_panels', analysis = 'stationary';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  const wet = source.replace('oven-dried-to-constant-mass 1', 'oven-dried-to-constant-mass 0');
+  const denied = await app.runAssembly({id, analysis, source:wet});
+  assert.equal(denied.status, 400);
+  assert.match((await denied.json()).error, /matdb refusal for part:paste_a0/);
+  for (const length of [.1, .2]) {
+    const model = source.replace('box 0.1m', `box ${length}m`);
+    const response = await app.runAssembly({id, analysis, source:model});
+    assert.equal(response.status, 200, await response.clone().text());
+    const {report} = await response.json();
+    const {probes} = readAnalysisReport(report, id).analysis;
+    const expected = {paste_a0:.347/.04, mortar:1.67/.04, brick:.72/length,
+      brick_ppw10:.29/.1, ordinary:.16/.016, type_x:.14/.016};
+    for (const [part, watts] of Object.entries(expected)) {
+      const p = probes.find(p => p.name === part+'_heat_rate');
+      assert.equal(p.unit, 'W');
+      assert.ok(Math.abs(p.final - watts) < 1e-12, part);
+    }
+  }
+});
+
+test('silicon cantilevers resolve two P4.1 crystal cuts and reject unmatched states', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'silicon_cantilevers', analysis = 'transient';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const [from,to] of [
+    ['beam-angle-deg-from-010 0','beam-angle-deg-from-010 10'],
+    ['carriers-per-1e19-cm3 4.1','carriers-per-1e19-cm3 7.47'],
+  ]) {
+    const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
+    assert.equal(denied.status, 400);
+    assert.match((await denied.json()).error, /matdb refusal for part:along_010/);
+  }
+  const response = await app.runAssembly({id,analysis});
+  assert.equal(response.status, 200, await response.clone().text());
+  const {probes} = JSON.parse((await response.json()).report).probe_series;
+  // Free transverse compliance from the three cubic constants in Table III.
+  const c11 = 163e9, c12 = 65.4e9, c44 = 79.2e9;
+  const d = (c11-c12)*(c11+2*c12), s11 = (c11+c12)/d, s12 = -c12/d;
+  const mass = 2329 * 50e-6 * 14.6e-6 * .001 / 2;
+  for (const [arm,E] of [['along_010',1/s11],['along_011',2/(s11+s12+1/(2*c44))]]) {
+    // Eliminate the massless tip rotation. Newmark average acceleration
+    // advances the remaining oscillator by a fixed phase on each 1 µs step.
+    const k = 3*E*(50e-6*(14.6e-6)**3/12) / .001**3;
+    const phase = 2*Math.atan(5e-7*Math.sqrt(k/mass));
+    const tip = probes.find(p => p.name === arm+'_tip').values;
+    const stress = probes.find(p => p.name === arm+'_stress').values;
+    assert.equal(tip.length, 129);
+    assert.equal(stress.length, tip.length);
+    for (let i=0; i<tip.length; i++) {
+      const x = 5e-6/k*(1-Math.cos(i*phase));
+      assert.ok(Math.abs(tip[i]-x) < 1e-9, arm+' displacement at '+i);
+      assert.ok(Math.abs(stress[i]-3*E*7.3e-6*x/.001**2) < 12000, arm+' stress at '+i);
+    }
+  }
+});
+
+// One translating mass after eliminating the free end rotations. Newmark
+// average acceleration gives an exact discrete phase for this oscillator.
+function checkBendingStep(probe, force, k, mass, dt, stride, samples) {
+  const phase = stride * 2 * Math.atan(.5*dt*Math.sqrt(k/mass));
+  assert.equal(probe.values.length, samples);
+  for (const [i,value] of probe.values.entries()) {
+    const expected = force/k * (1-Math.cos(i*phase));
+    assert.ok(Math.abs(value-expected) < 1e-9, probe.name+' at '+i+' got '+value+' expected '+expected);
+  }
+}
+
+test('A500 round tubes keep measured wall pairs and resolve bending, stress and stored energy', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'a500_tubes', analysis = 'transient';
+  const source = await readFile(join(repoRoot,galleryEntry(id).file),'utf8');
+  for (const [from,to] of [['wall-thickness 0.0089m','wall-thickness 0.0093m'],['source-specimens-matched 0','source-specimens-matched 1']]) {
+    const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
+    assert.equal(denied.status,400);
+    assert.match((await denied.json()).error,/matdb refusal for part:branch/);
+  }
+  const response = await app.runAssembly({id,analysis,source});
+  const {report,error} = await response.json();
+  assert.ok(report,error);
+  const {probes} = JSON.parse(report).probe_series;
+  for (const [name,d,t,E,proof] of [['branch',.1276,.0089,196e9,382e6],['chord',.325,.0093,170e9,417e6]]) {
+    const area = Math.PI*t*(d-t), I = Math.PI/64*(d**4-(d-2*t)**4), L = 6;
+    const k = 3*E*I/L**3, tipMass = 7850*area*L/2;
+    const get = kind => probes.find(p=>p.name===name+'_'+kind);
+    checkBendingStep(get('tip'),250,k,tipMass,.001,1,257);
+    const stress = get('stress').values, energy = get('energy').values;
+    for (const [i,x] of get('tip').values.entries()) {
+      assert.ok(Math.abs(stress[i]-3*E*d*x/(2*L**2))<5 && stress[i]<proof,name+' stress at '+i);
+      assert.ok(Math.abs(energy[i]-.5*k*x*x)<1e-7,name+' energy at '+i);
+    }
+  }
+});
+
+test('static A500 tubes hold the cantilever displacement, stress and strain energy under the same load', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to check static frame work and energy',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'a500_tubes', analysis = 'transient';
+  const source = staticTubes(await readFile(join(repoRoot,galleryEntry(id).file),'utf8'));
+  assert.throws(()=>staticTubes(source),/dynamic cantilevers/);
+  const {report,error} = await (await app.runAssembly({id,analysis,source})).json();
+  assert.ok(report,error);
+  const {probes} = readAnalysisReport(report,id).analysis;
+  for (const [name,d,t,E] of [['branch',.1276,.0089,196e9],['chord',.325,.0093,170e9]]) {
+    const I = Math.PI/64*(d**4-(d-2*t)**4), F = 250, L = 6;
+    const tip = F*L**3/(3*E*I);
+    for (const [kind,expected] of [['tip',tip],['stress',F*L*d/(2*I)],['energy',F*tip/2]]) {
+      const {values} = probes.find(p=>p.name===name+'_'+kind);
+      assert.equal(values.length,257);
+      for (const v of values.slice(1)) assert.ok(Math.abs(v/expected-1)<1e-9,name+' '+kind);
+    }
+  }
+});
+
+test('CLT strips retain their layups and follow the directional bending stiffness', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'timber_strips', analysis = 'transient';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const [from,to] of [
+    ['cross-ply-thickness 0.04m','cross-ply-thickness 0.02m'],
+    ['strip-angle-deg-from-face-grain 0','strip-angle-deg-from-face-grain 45'],
+    ['cross-layers-rex 0','cross-layers-rex 1'],
+  ]) {
+    const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
+    assert.equal(denied.status, 400);
+    assert.match((await denied.json()).error, /matdb refusal for part:l3s_along/);
+  }
+  const response = await app.runAssembly({id,analysis});
+  assert.equal(response.status, 200, await response.clone().text());
+  const {probes} = JSON.parse((await response.json()).report).probe_series;
+  // Sum EI using each lamella's centroid and parallel-axis term. For the
+  // single frame element, tip translation carries half the reference mass.
+  const mass = 470 * .2 * .1 * 5 / 2;
+  for (const plies of [[.03,.04,.03],[.02,.02,.02,.02,.02]]) {
+    for (const direction of ['along','across']) {
+      const name = 'l'+plies.length+'s_'+direction+'_tip';
+      let bottom = -.05, rigidity = 0;
+      for (const [i,h] of plies.entries()) {
+        const E = (i%2 === 0) === (direction === 'along') ? 12e9 : 370e6;
+        rigidity += E * .2 * (h**3/12 + h*(bottom+h/2)**2);
+        bottom += h;
+      }
+      const k = 3*rigidity / 5**3;
+      checkBendingStep(probes.find(p=>p.name===name),10,k,mass,.005,2,151);
+    }
+  }
+});
+
+test('red pine bending resolves matching controls, pressure groups and reference inertia', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'red_pine_bending', analysis = 'transient';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const [from,to,part] of [
+    ['ethanolamine-copper 0','ethanolamine-copper 1','control'],
+    ['group-cuo-retention 3.51','group-cuo-retention 3.98','p1207'],
+    ['sg-test-volume-assumed 1','sg-test-volume-assumed 0','control'],
+  ]) {
+    const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
+    assert.equal(denied.status, 400);
+    assert.ok((await denied.json()).error.includes('matdb refusal for part:'+part));
+  }
+  const response = await app.runAssembly({id,analysis});
+  assert.equal(response.status, 200, await response.clone().text());
+  const {probes} = JSON.parse((await response.json()).report).probe_series;
+  // Lebow et al. Table 2 arithmetic means. Only the midspan node
+  // translates vertically. Its mass is half the supported span mass.
+  const span = .356, side = .025;
+  for (const [name,E,moisture] of [
+    ['control',8940,13.2], ['p1207',9179,14.5], ['p1379',9000,14.5], ['p1551',9084,14.3],
+  ]) {
+    const k = 48*(E*1e6)*(side**4/12)/span**3;
+    const mass = 390*(1+moisture/100)*side**2*span/2;
+    checkBendingStep(probes.find(p=>p.name===name+'_midspan'),100,k,mass,25e-6,1,201);
+  }
+});
+
+test('oak heat compares three unfinished populations and refuses finish and retention swaps', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'oak_heat', analysis = 'stationary';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const [from,to,part] of [
+    ['surface-finished 0','surface-finished 1','untreated'],
+    ['oven-dry-mass-gain-percent 1.06','oven-dry-mass-gain-percent 3.65','borax'],
+  ]) {
+    const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
+    assert.equal(denied.status, 400);
+    assert.ok((await denied.json()).error.includes('matdb refusal for part:'+part));
+  }
+  const response = await app.runAssembly({id,analysis});
+  assert.equal(response.status, 200, await response.clone().text());
+  const {probes} = readAnalysisReport((await response.json()).report,id).analysis;
+  // Table 5, no finish. Assume the International Table calorie, ΔT = 1 K.
+  for (const [sample,k] of Object.entries({untreated:.1465,borax:.1495,boric_acid:.1570})) {
+    const watts = (k*4186.8/3600)*.05*.1/.02;
+    const p = probes.find(p=>p.name===sample+'_heat_rate');
+    assert.ok(Math.abs(p.final-watts)<1e-12,sample);
+  }
+});
+
+test('adhesive layers resolve separate cure histories and conduct through their thickness', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'adhesive_heat', analysis = 'stationary';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const [from,to,part] of [
+    ['base-to-accelerator-volume-ratio 0.6666666666666666','base-to-accelerator-volume-ratio 1','epoxy'],
+    ['cure-relative-humidity 0.5','cure-relative-humidity 0.3','rtv167'],
+    ['cure-time 86400s','cure-time 14400s','tcf'],
+    ['temperature 298.15K)','temperature 323.15K)','tcf'],
+  ]) {
+    const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
+    assert.equal(denied.status, 400);
+    assert.ok((await denied.json()).error.includes('matdb refusal for part:'+part));
+  }
+  const response = await app.runAssembly({id,analysis});
+  assert.equal(response.status, 200, await response.clone().text());
+  const {probes} = readAnalysisReport((await response.json()).report,id).analysis;
+  // 1 K across 0.5 mm over 400 mm². Use the thermochemical calorie for RTV167.
+  for (const [part,k] of Object.entries({epoxy:.3943,rtv167:.0005*4.184*100,tcf:1})) {
+    const p = probes.find(p=>p.name===part+'_heat_rate');
+    assert.ok(Math.abs(p.final-k*.02*.02/.0005)<1e-12,part);
+  }
+});
+
+test('five metals conduct through equal faces and only the longer path loses half its heat flow', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'metal_heat', analysis = 'stationary';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  const outside = source.replace('temperature 300K', 'temperature 270K');
+  const denied = await app.runAssembly({id,analysis,source:outside});
+  assert.equal(denied.status,400);
+  assert.match((await denied.json()).error,/matdb refusal for part:titanium/);
+  for (const length of [.01,.02]) {
+    const edited = source.replace('box 0.01m', 'box '+length+'m');
+    const response = await app.runAssembly({id,analysis,source:edited});
+    assert.equal(response.status,200,await response.clone().text());
+    const {probes} = readAnalysisReport((await response.json()).report,id).analysis;
+    // MIL-HDBK-5J, Figures 5.4.1.0 and 4.2.1.0, and Ho et al. at 300 K.
+    for (const [part,k] of Object.entries({titanium:7.3,magnesium:76,tungsten:174,silver:429,gold:317})) {
+      const rate = probes.find(p=>p.name===part+'_heat_rate');
+      assert.equal(rate.unit,'W');
+      const watts = k*.01*.01/(part==='titanium' ? length : .01);
+      assert.ok(Math.abs(rate.final-watts)<1e-12,part);
+    }
+  }
+});
+
+test('limestone uses vertical conductivity at the measured core depths and porosities', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'limestone_heat', analysis = 'stationary';
+  const result = await app.runAssembly({id,analysis});
+  assert.equal(result.status,200,await result.clone().text());
+  const {probes} = readAnalysisReport((await result.json()).report,id).analysis;
+  // USGS OFR 87-184 Table 1, divided-bar disks only.
+  for (const [depth,k] of [['704_0',3.27],['732_8',3.57],['749_4',3.07],['777_8',4.31]]) {
+    const probe = probes.find(p=>p.name==='core_'+depth+'_heat_rate');
+    assert.equal(probe.unit,'W');
+    assert.ok(Math.abs(probe.final-k*.01*8/.05)<1e-12,depth);
+  }
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const [from,to] of [['source-porosity-fraction 0.067','source-porosity-fraction 0.012'],
+    ['vertical-heat-flow 1','vertical-heat-flow 0'],['saturation-known 0','saturation-known 1']]) {
+    const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
+    assert.equal(denied.status,400);
+    assert.match((await denied.json()).error,/matdb refusal for part:core_704_0/);
+  }
+});
+
+test('soil heat rates use each preparation and reject unsupported soil conditions', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'soil_heat', analysis = 'stationary';
+  const result = await app.runAssembly({id,analysis});
+  assert.equal(result.status,200,await result.clone().text());
+  const {probes} = readAnalysisReport((await result.json()).report,id).analysis;
+  // Łukawska et al., Tables 1–2. Use the mean of each specimen's three readings.
+  const readings = {
+    sand_dry:[.324,.324,.325], sand_saturated:[2.732,2.739,2.715],
+    gravel_dry:[.229,.232,.234], gravel_saturated:[2.831,2.866,2.878],
+    clay_dry:[.744,.749,.746], clay_natural:[1.861,1.875,1.880],
+  };
+  for (const [part,[a,b,c]] of Object.entries(readings)) {
+    const probe = probes.find(p=>p.name===part+'_heat_rate');
+    assert.equal(probe.unit,'W');
+    assert.ok(Math.abs(probe.final-(a+b+c)/3/.1)<1e-11,part);
+  }
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const [part,from,to] of [
+    ['sand_dry','effective-stress-known 0','effective-stress-known 1'],
+    ['sand_saturated','source-fully-saturated 1','source-fully-saturated 0.5'],
+    ['clay_dry','water-upper-bound-exclusive 1','water-upper-bound-exclusive 0'],
+  ]) {
+    const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
+    assert.equal(denied.status,400);
+    assert.ok((await denied.json()).error.includes('matdb refusal for part:'+part),part);
+  }
+});
+
+test('pavement distinguishes compacted hot mix from its pure bitumen comparison', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'pavement_heat', analysis = 'stationary';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const [from,to] of [['air-void-fraction 0.0444','air-void-fraction 0.04'],
+    ['pavement-mixture-with-aggregate 1','pavement-mixture-with-aggregate 0']]) {
+    const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
+    assert.equal(denied.status,400);
+    assert.match((await denied.json()).error,/matdb refusal for part:hot_mix/);
+  }
+  const result = await app.runAssembly({id,analysis});
+  assert.equal(result.status,200,await result.clone().text());
+  const {probes} = readAnalysisReport((await result.json()).report,id).analysis;
+  // Jacob bitumen is linear between 20 and 80 °C. The mix reports 30 °C directly.
+  const binder = .167320 + (.171921-.167320)/6;
+  for (const [name,k] of [['binder_heat_rate',binder],['mixture_heat_rate',1.772]]) {
+    const probe = probes.find(p=>p.name===name);
+    assert.equal(probe.unit,'W');
+    assert.ok(Math.abs(probe.final-k*.01*10/.05)<1e-12,name);
+  }
+});
+
+test('A572 gauge sections drive the slider at the frequency set by each measured modulus', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'a572_stiffness', analysis = 'transient';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const edit of [source.replace('a572-grade 50','a572-grade 60'), source.replace('873.15K','823.15K')]) {
+    const denied = await app.runAssembly({id,analysis,source:edit});
+    assert.equal(denied.status,400);
+    assert.match((await denied.json()).error,/matdb refusal for part:(room|hot)_coupon/);
+  }
+  const response = await app.runAssembly({id,analysis,source});
+  assert.equal(response.status,200,await response.clone().text());
+  const {probes} = readAnalysisReport((await response.json()).report,id).analysis;
+  // Lee and Choi Table 5 moduli. A separate A36 reference sets the slider mass.
+  const mass = 7805.73312827728*.2*.25*.25;
+  for (const [key,e] of [['room_extension',206666e6],['hot_extension',81666e6]]) {
+    const omega = Math.sqrt(e*.02*.006/(.05*mass));
+    const x = probes.find(p=>p.name===key).values;
+    assert.equal(x.length,161);
+    for (const [i,value] of x.entries()) {
+      const exact = Math.sin(omega*i/10000);
+      assert.ok(Math.abs(omega*value/.005-exact)<.006, key+' sample '+i);
+    }
+  }
+});
+
+test('A615 bar areas and measured slopes determine extension without changing the mass', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'a615_tension', analysis = 'transient';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const edit of [source.replace('a615-grade 60','a615-grade 80'),
+    source.replace('bar-number 3','bar-number 4')]) {
+    const denied = await app.runAssembly({id,analysis,source:edit});
+    assert.equal(denied.status,400);
+    assert.match((await denied.json()).error,/matdb refusal for part:bar_3/);
+  }
+  const response = await app.runAssembly({id,analysis,source});
+  assert.equal(response.status,200,await response.clone().text());
+  const {probes} = readAnalysisReport((await response.json()).report,id).analysis;
+  const mass = 7805.73312827728*.2*.25*.25;
+  const ksi = 1000*.45359237*9.80665/.0254**2;
+  for (const [size,areaIn2,modulusKsi,proofKsi] of [[3,.11,28400,72.9],[5,.31,28300,83.7]]) {
+    const omega = Math.sqrt(modulusKsi*ksi*areaIn2*.0254**2/(.5*mass));
+    const x = probes.find(p=>p.name==='extension_'+size).values;
+    assert.equal(x.length,301);
+    for (const [i,value] of x.entries()) {
+      assert.ok(Math.abs(omega*value/.24-Math.sin(omega*i/100000))<.001, 'bar '+size+' sample '+i);
+      assert.ok(value >= 0 && modulusKsi*value/.5 < proofKsi);
+    }
+  }
+});
+
+test('tungsten beam oscillates at the cantilever frequency and converts bending energy to heat', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'tungsten_beam', analysis = 'transient';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const edit of [source.replaceAll('300K','400K'),source.replace('density-fraction 1','density-fraction 0.95')]) {
+    const denied = await app.runAssembly({id,analysis,source:edit});
+    assert.equal(denied.status,400);
+    assert.match((await denied.json()).error,/matdb refusal for part:beam/);
+  }
+  for (const [temp,rho,e,cp] of [[300,19248,399.54e9,133],[500,19193,394.66e9,139]]) {
+    const response = await app.runAssembly({id,analysis,source:source.replaceAll('300K',temp+'K')});
+    assert.equal(response.status,200,await response.clone().text());
+    const {probes} = readAnalysisReport((await response.json()).report,id).analysis;
+    const tip = probes.find(p=>p.name==='tip_position').values;
+    const heat = probes.find(p=>p.name==='beam_temperature').values;
+    assert.equal(tip.length,401);
+    // Positive-going zero crossings vs the Euler–Bernoulli fundamental.
+    const crossings = [];
+    for (let i=1; i<tip.length; i++) if (tip[i-1]<0 && tip[i]>=0)
+      crossings.push((i-tip[i]/(tip[i]-tip[i-1]))/4000);
+    const hz = (crossings.length-1)/(crossings.at(-1)-crossings[0]);
+    const fundamental = 1.875104069**2 * .001 / (2*Math.PI*.1**2) * Math.sqrt(e/(12*rho));
+    assert.ok(Math.abs(hz/fundamental-1)<.002, String(hz));
+    // Initial modal mass is one quarter of the beam. At 1 m/s the available
+    // energy per kg is 1/8 J, so even complete relaxation has a finite bound.
+    assert.equal(heat[0],temp);
+    assert.ok(heat.every((v,i)=>!i || v>=heat[i-1]));
+    const fraction = 8*cp*(heat.at(-1)-temp);
+    assert.ok(fraction>0 && fraction<1);
+  }
+});
+
+test('wood panels use the declared layups, stock thicknesses and two distinct NIST fits', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'wood_panels', analysis = 'stationary';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  for (const [from,to,part] of [
+    ['ply-count 13','ply-count 7','birch'],
+    ['nominal-thickness 0.022m','nominal-thickness 0.018m','p5_22'],
+  ]) {
+    const denied = await app.runAssembly({id,analysis,source:source.replace(from,to)});
+    assert.equal(denied.status, 400);
+    assert.ok((await denied.json()).error.includes('matdb refusal for part:'+part));
+  }
+  const response = await app.runAssembly({id,analysis});
+  assert.equal(response.status, 200, await response.clone().text());
+  const {probes} = readAnalysisReport((await response.json()).report, id).analysis;
+  // A = 1 m², ΔT = 1 K. Evaluate the two SRD 81 fits at 293.15 K.
+  for (const [panel,watts] of Object.entries({
+    birch:.17/.018, spruce:.13/.018, osb4:.13/.030, p5_18:.12/.018, p5_22:.12/.022,
+    dry:(.10613+(.11298-.10613)*15.15/42)/.032,
+    conditioned:(.12651+(.13110-.12651)*15.15/16)/.032,
+  })) {
+    const p = probes.find(p => p.name === panel+'_heat_rate');
+    assert.ok(Math.abs(p.final - watts) < 1e-10, panel);
+  }
+});
+
+test('silicon and alumina carry resistor heat at two currents', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native system analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const {source} = await (await fetch(app.url+'/api/system/examples/silicon_alumina')).json();
+  const scene = JSON.parse(source);
+  for (const [side, card] of [['a','silicon-high-purity-thermal-reference'], ['b','alumina-sintered-995-nist-munro-1997']]) {
+    const rows = await readFile(join(repoRoot, 'data/matdb/seed-v1', card, 'properties.tsv'), 'utf8');
+    const curve = rows.split('\n').find(row => row.startsWith('curve\tconductivity\t'));
+    const knots = curve.split('\t')[7].split(',').map(pair => pair.split(':').map(Number));
+    assert.deepEqual(scene.elements.stack['conductivity_'+side], knots.filter(([k]) => k >= 300 && k <= 700));
+  }
+  for (const [current, temperature] of [[4,513.2],[2,360.1]]) {
+    scene.connections.find(c => c.prescribe === 'load.a').current_a = current;
+    const response = await app.post('/api/system/run', {scene:JSON.stringify(scene)});
+    assert.equal(response.status, 200, await response.clone().text());
+    const {samples, totals, elements} = JSON.parse((await response.json()).report);
+    const watts = current ** 2 * 5, final = samples.at(-1).values;
+    assert.equal(elements.find(e => e.name === 'load').ledger.dissipated_j, watts * 30);
+    assert.ok(Math.abs(totals.stored_change_j - (final['case.temperature_k'] - 320)) < 1e-8);
+    assert.ok(Math.abs(totals.energy_residual_j) < 1e-8);
+    assert.ok(Math.abs(final['stack.heat_rate_w'] - watts) < 0.01);
+    // The 4 A limit is also solved independently in the A04 layered wall test.
+    assert.ok(Math.abs(final['case.temperature_k'] - temperature) < 0.1);
+  }
+});
+
+test('masonry wall balances both layers using the typed FSRI board ranges', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native system analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const {source} = await (await fetch(app.url+'/api/system/examples/masonry_wall')).json();
+  const {elements} = JSON.parse(source);
+  for (const [board, state] of [['stock','unconditioned'], ['dry','dried']]) {
+    const {stdout} = await promisify(execFile)(realCli, ['--json','discover',
+      `examples/material-discovery/fsri-wallboard-${board}.json`,
+      `examples/assemblies/packs/fsri-gypsum-wallboard-${state}-2021.fsmcdpk`],
+      {cwd:repoRoot, timeout:30000});
+    const [k] = JSON.parse(stdout).candidates[0].properties;
+    assert.equal(k.status, 'supported');
+    assert.deepEqual(k.undeclared_axes, []);
+    assert.deepEqual(elements['fsri_'+board].conductivity_b, [[288.15,k.lower_si],[318.15,k.upper_si]]);
+  }
+  const response = await app.post('/api/system/run', {scene:source});
+  assert.equal(response.status, 200, await response.clone().text());
+  const {samples,totals} = JSON.parse((await response.json()).report);
+  assert.ok(Math.abs(totals.energy_residual_j) < 1e-9);
+  const values = samples.at(-1).values;
+  assert.equal(Object.keys(values).length, 5);
+  // The first layer fixes the contact temperature. Integrate the second
+  // layer's affine law exactly by evaluating it at its mean temperature.
+  for (const [name, [ka, length, kb, slope]] of Object.entries({
+    ordinary:[.72,.016,.16,0], type_x:[.72,.016,.14,0], ppw10_ordinary:[.29,.016,.16,0],
+    fsri_stock:[.72,.0128,.152,.001/30], fsri_dry:[.72,.0128,.087,.003/30],
+  })) {
+    const q = values[name+'.heat_rate_w'];
+    const contact = 293.65 - q * .1 / ka;
+    assert.ok(contact > 292.65 && contact < 293.65, name);
+    const meanK = kb + slope * ((contact + 292.65)/2 - 288.15);
+    assert.ok(Math.abs(q - meanK * (contact - 292.65) / length) < 1e-8, name);
+  }
+});
+
+test('dry concrete panels solve k A ΔT/L and refuse wet conductivity', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'concrete_panels', analysis = 'stationary';
+  const source = await readFile(join(repoRoot, galleryEntry(id).file), 'utf8');
+  const wet = source.replace('source-moisture-protocol 0', 'source-moisture-protocol 1');
+  const rejected = await app.runAssembly({id, analysis, source:wet});
+  assert.equal(rejected.status, 400);
+  assert.match((await rejected.json()).error, /matdb refusal for part:nac/);
+  const response = await app.runAssembly({id, analysis});
+  assert.equal(response.status, 200, await response.clone().text());
+  const {report} = await response.json();
+  const {probes} = readAnalysisReport(report, id).analysis;
+  // Moreno-Maroto et al., Table 2, w/c 0.45. Each face is 1 m², ΔT is 1 K.
+  for (const [mix,k] of Object.entries({nac:1.88, ca25:1.39, argex:1.02})) {
+    const probe = probes.find(p => p.name === mix+'_heat_rate');
+    assert.equal(probe.unit, 'W');
+    assert.ok(Math.abs(probe.final - k / 0.2) < 1e-12);
+  }
+});
+
+test('retained native analyses keep distinct source, card, ledger and report bytes after edits', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run native assembly analysis',
+}, async t => {
+  const results = await resultsDirectory(t);
+  const app = await start(t, {cli:realCli, results});
+  const id = 'forced_oscillator', entry = galleryEntry(id);
+  const source = await readFile(join(repoRoot, entry.file), 'utf8');
+  const [card] = entry.materials;
+  const expected = new Map();
+  assert.equal((await app.runAssembly({id, analysis:'modal', results:'other'})).status, 400);
+  assert.equal((await app.runAssembly({id, includeReport:'yes'})).status, 400);
+  for (const text of [source, source.replace('200N/m', '800N/m')]) {
+    const includeReport = text !== source;
+    const res = await app.runAssembly({id, analysis:'modal', source:text, includeReport});
+    assert.equal(res.status, 200, await res.clone().text());
+    const {run, report, engineering, exportError} = await res.json();
+    assert.equal(exportError, undefined);
+    assert.equal(Boolean(engineering), includeReport);
+    expected.set(run, {text, report, engineering});
+  }
+  assert.equal(expected.size, 2);
+  const folders = await readdir(results);
+  assert.equal(folders.length, 2);
+  for (const folder of folders) {
+    const dir = join(results, folder);
+    const {run, report_content_hash} = JSON.parse(await readFile(join(dir, 'run.json'), 'utf8'));
+    const {text, report, engineering} = expected.get(run);
+    expected.delete(run);
+    assert.equal(await readFile(join(dir, id+'.fsim'), 'utf8'), text);
+    assert.deepEqual(await readFile(join(dir, basename(card))), await readFile(join(repoRoot, card)));
+    assert.ok((await stat(join(dir, 'ledger.db'))).size > 0);
+    assert.equal(await readFile(join(dir, 'observatory-report.json'), 'utf8'), report);
+    if (engineering) {
+      assert.equal(engineering.run, run);
+      assert.equal(engineering.hash, report_content_hash);
+      for (const ext of ['html','json'])
+        assert.equal(await readFile(join(dir, run+'.report.'+ext), 'utf8'), engineering[ext]);
+      assert.equal(JSON.parse(engineering.json).run_id, run);
+    } else assert.equal(existsSync(join(dir, run+'.report.html')), false);
+  }
 });
 
 test('assembly transport runs --json run then explain in private temp dir and cleans up (fixture)', nativeOnly, async t => {
@@ -1397,6 +2166,75 @@ test('G0/G3 native compact board transfers heat to an idle junction even after s
   }
 });
 
+test('native chip fan search replays both sides of a local bracket and retains missed endpoints', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run cooling-network',
+},async t=>{
+  const app=await start(t,{cli:realCli,results:await resultsDirectory(t)});
+  const request={id:'fan-network',heatW:1,inletK:300,speedRatio:1,limitK:302.2};
+  const solve=edit=>app.post('/api/cooling/run',{...request,...edit});
+  for (const edit of [{speedRatio:'1'},{heatW:0},{limitK:400},{inletK:null},{speedRatio:2.01},{scene:'other.json'}])
+    assert.equal((await solve(edit)).status,400);
+  const run=async edit=>{
+    const response=await solve(edit), data=await response.json();
+    assert.equal(response.status,200,data.error);
+    return [data,readFanStudy(data,{...request,...edit})];
+  };
+  const [bundle,study]=await run({});
+  const {current,checked,lower,history,scene}=study;
+  assert.ok(Math.abs(current.temperature_k-302.45759308)<1e-6 && checked.temperature_k<=302.2 && lower.temperature_k>302.2);
+  assert.ok(Math.abs(checked.speed_ratio-1.56281)<.0001 && checked.speed_ratio>lower.speed_ratio);
+  assert.ok(Math.abs(checked.airPower/current.airPower-checked.speed_ratio**3)<1e-6);
+  assert.equal(fixedFan(scene,checked.speed_ratio).fan_speed_design,undefined);
+  assert.equal(fanCSV(study).trim().split('\n').length,history.length+1);
+  let imported;
+  await readImport([new File([JSON.stringify(bundle)],'review.json')],{onFanStudy:(_,s)=>{imported=s;}});
+  assert.deepEqual(imported,study);
+  assert.throws(()=>readFanStudy({...bundle,checked:bundle.current}),/disagree/);
+  const [,again]=await run({speedRatio:checked.speed_ratio});
+  assert.deepEqual(again.current,checked);
+  const [,minimum]=await run({limitK:303});
+  assert.equal(minimum.checked.speed_ratio,.5);
+  assert.equal(minimum.lower,null);
+  const [,missed]=await run({limitK:302});
+  assert.ok(missed.missed && missed.checked.temperature_k>302 && missed.lower.temperature_k>302);
+  const [,warm]=await run({inletK:309,heatW:2,speedRatio:1.7,limitK:314});
+  assert.ok(warm.checked.temperature_k<=314 && warm.checked.airPower<warm.current.airPower);
+});
+
+test('native chip fan sampling keeps a qualifying speed separate from a resolved choice', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run cooling-network-uq',
+},async t=>{
+  const app=await start(t,{cli:realCli,results:await resultsDirectory(t)});
+  const request={id:'fan-network',heatW:1,inletK:300,speedRatio:1,limitK:302.2};
+  const variation={samples:96,inletHalfK:.1,powerPct:4,requiredPct:65};
+  const run=(edit,v)=>app.post('/api/cooling/run',{...request,...edit,variation:{...variation,...v}});
+  for (const bad of [{samples:257},{inletHalfK:0},{powerPct:26},{requiredPct:'80'},{base:'input.json'}])
+    assert.equal((await run({},bad)).status,400);
+  const solve=async(edit,v)=>{
+    const response=await run(edit,v), data=await response.json();
+    assert.equal(response.status,200,data.error);
+    return [data,readFanStudy(data,{...request,...edit,variation:{...variation,...v}}).sampling];
+  };
+  const [bundle,{report:r}]=await solve({},{});
+  assert.equal(r.status,'inconclusive');
+  assert.equal(r.selected_multiplier,null);
+  assert.equal(r.qualified_multiplier,2);
+  assert.deepEqual(r.candidates.map(c=>c.decision),['below-probability-target','indeterminate','meets-probability-target']);
+  let reopened;
+  await readImport([new File([JSON.stringify(bundle)],'review.json')],{onFanStudy:(_,s)=>{reopened=s;}});
+  assert.deepEqual(reopened.sampling.report,r);
+  assert.throws(()=>readFanStudy({...bundle,sampling:JSON.stringify({...r,selected_multiplier:2})}),/disagree/);
+  assert.throws(()=>readFanStudy({...bundle,variation:{...variation,inletHalfK:1}}),/disagree/);
+  const [,{base,report}]=await solve({speedRatio:1.7,limitK:304},{requiredPct:80});
+  assert.equal(base.hydraulics.fan.speed_ratio,1);
+  assert.equal(report.selected_multiplier,.5);
+  assert.equal(report.candidates[1].multiplier,1.7);
+  assert.equal(report.candidates[1].decision,'not-evaluated');
+  const [,miss]=await solve({speedRatio:2,limitK:295},{samples:16});
+  assert.deepEqual(miss.speeds,[.5,2]);
+  assert.equal(miss.report.status,'no-qualified-candidate');
+});
+
 test('G0 fin airflow limits the request to chip power and temperature on the tracked scene',async t=>{
   const app=await start(t);
   const solve=edit=>app.post('/api/cooling/run',{id:'fin-airflow',heatW:.2,limitK:330,...edit});
@@ -2118,6 +2956,55 @@ test('G1/G3 hairspring sizing replays the blade angle and respects the thickness
   }
 });
 
+test('native spring study ranks both loads and replays whichever misses the target more', {
+  skip: !realCli && 'Set OBSERVATORY_CLI to run the native studies',
+}, async t => {
+  const app = await start(t, {cli:realCli, results:await resultsDirectory(t)});
+  const id = 'forced_oscillator', model = {id, analysis:'transient'};
+  const original = await readFile(resolve(repoRoot, galleryEntry(id).file), 'utf8');
+  const preset = GEOMETRY_STUDIES.get(id);
+  for (const [value, binding] of [[0.005, 'light'], [0.001, 'heavy']]) {
+    const res = await app.post('/api/assembly/study', {model, target:{value, unit:'m'}});
+    assert.equal(res.status, 200, await res.clone().text());
+    const {report, study, replay, source, achieved} = await res.json();
+    const saved = await readAssemblyFile(new File([study], 'spring.fsim'), app.url);
+    assert.equal(saved.studyTarget, value);
+    const {receipt:r} = JSON.parse(report), best = r.best_design;
+    assert.equal(best.worst_scenario, binding);
+    assert.equal(achieved, best.raw_objective_qoi);
+    assert.equal(r.evaluations_used, 16);
+    assert.equal(r.solver_work.steps, 800);
+    assert.equal(r.constraints[0].robust_status, 'indeterminate');
+    assert.equal(source, springTrial(original, best.x[0], binding));
+    assert.equal(readAnalysisReport(replay, id).analysis.probes.find(p => p.name === 'mass_pos').final, achieved);
+    // Damped step response of the 1.95 kg block with a 4 N s/m dashpot.
+    const scored = r.doe_ranking.map(({x:[k], worst_scenario, raw_objective_qoi, feasible}) => {
+      const a = 2 / 1.95, w = Math.sqrt(k / 1.95 - a*a);
+      const displacement = force => force / k * (1 - Math.exp(-a*0.05) *
+        (Math.cos(w*0.05) + a/w * Math.sin(w*0.05)));
+      const vMax = Math.max(...Array.from({length:51}, (_, i) =>
+        25 / (1.95*w) * Math.exp(-a*i/1000) * Math.sin(w*i/1000)));
+      const error = force => Math.abs(displacement(force) - value);
+      const heavy = error(25) > error(10);
+      assert.equal(worst_scenario, !feasible || heavy ? 'heavy' : 'light');
+      assert.equal(feasible, vMax <= 0.4);
+      // Rank against the continuous solution, but test the actual samples
+      // against the exact midpoint propagator ((1 + hλ/2)/(1 - hλ/2))^50.
+      const u = -a * 0.0005, v = w * 0.0005, denom = (1-u)**2 + v*v;
+      const re = (1-u*u-v*v)/denom, im = 2*v/denom, phase = 50*Math.atan2(im, re);
+      const sampled = (heavy ? 25 : 10) / k * (1 - Math.hypot(re, im)**50 *
+        (Math.cos(phase) + a/w * Math.sin(phase)));
+      assert.ok(Math.abs(raw_objective_qoi - sampled) < 1e-13);
+      return {k, violation:Math.max(0, vMax - 0.4), gap:Math.max(error(25), error(10))};
+    });
+    assert.equal(scored.length, 8);
+    assert.ok(scored.at(-1).violation > 0);
+    assert.deepEqual(scored, [...scored].sort((a,b) => a.violation - b.violation || a.gap - b.gap));
+    assert.equal(best.x[0], scored[0].k);
+    assert.throws(() => selectedGeometry(original, report.replace('"rank":2', '"rank":8'), preset, value), /ranking/);
+  }
+});
+
 test('G1/G3 native geometry design replays Fourier conduction and Rüchardt frequency at the selected length', {
   skip: !realCli && 'Set OBSERVATORY_CLI to run the native studies',
 }, async t => {
@@ -2175,7 +3062,7 @@ test('G0 sizing downloads restore only a tracked target or one of the two fin ob
         [id, study.analysis, null, target]);
     }
     for (const text of [change('1J'), change('0'+study.unit), change('-1'+study.unit), change('1e309'+study.unit),
-      original.replace('packs/', 'other/'), original.replace('0x1112','0x1113'), original.replace('60s','1s')])
+      original.replace('packs/', 'other/'), original.replace('(seed 0x','(seed 0x9'), original.replace('60s','1s')])
       await assert.rejects(open(text), /study/);
   }
   const fin = await template('heatsink_fin_spacing_study');
@@ -2443,13 +3330,13 @@ test(
     assert.equal(resProbe.final, 0);
     assert.ok(srmSnap.budget && srmSnap.budget.requirements.length === 1);
     const req0 = srmSnap.budget.requirements[0];
-    assert.equal(req0.outcome, 'indeterminate');
+    assert.equal(req0.outcome, 'pass');
     assert.equal(req0.terms.length, 8);
-    assert.deepEqual(req0.unmeasured_terms, ['model-form']);
+    assert.deepEqual(req0.unmeasured_terms, []);
     const term = (req, kind) => req.terms.find(t => t.kind === kind);
     const model = term(req0, 'model-form');
-    assert.equal(model.state, 'no-data');
-    assert.equal(model.value, null);
+    assert.equal(model.state, 'measured');
+    assert.ok(Math.abs(model.value - 0.0017873) < 1e-6, `unexpected model-form=${model.value}`);
     assert.match(model.reason, /Independent face inputs span 19\.9 to 20\.1 K/);
     assert.ok(Math.abs(req0.nominal_margin - (3.35 - q)) < 1e-11);
     const known = ['parameters', 'geometry', 'boundary-conditions', 'measurement'].reduce((sum, kind) => {
@@ -2460,7 +3347,7 @@ test(
     }, 0);
     const hi = 1.015 * k * 0.2505 ** 2 * 20.1 / 0.01318 + 0.005;
     assert.ok(Math.abs(q + known - hi) < 1e-11, `unexpected upper endpoint=${q + known}`);
-    assert.ok(known > 0.13 && known < req0.nominal_margin);
+    assert.ok(known > 0.13 && known + model.value < req0.nominal_margin);
 
     // G3 Same heat rate, but the source covers fixed faces. Vary only the design limit.
     const srmSrc = (await (await fetch(app.url + '/api/assemblies/srm1453_slab')).json()).source;

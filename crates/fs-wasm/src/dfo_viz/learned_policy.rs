@@ -674,8 +674,18 @@ mod trainer_tests {
             assert_eq!(packet[5].to_bits(), direct.objective.to_bits());
             assert_eq!(packet[6].to_bits(), direct.distance_m.to_bits());
             if challenge == G1Challenge::Flat {
-                assert!((direct.objective - -70.755_209_495_841_17).abs() < 1e-6);
-                assert!((direct.distance_m - 0.301_848_654_659_332_14).abs() < 1e-9);
+                assert!(
+                    (direct.objective - -70.755_209_495_841_17).abs() < 1e-6,
+                    "v12 flat objective={} distance_m={}",
+                    direct.objective,
+                    direct.distance_m
+                );
+                assert!(
+                    (direct.distance_m - 0.301_848_654_659_332_14).abs() < 1e-9,
+                    "v12 flat objective={} distance_m={}",
+                    direct.objective,
+                    direct.distance_m
+                );
             }
         }
     }

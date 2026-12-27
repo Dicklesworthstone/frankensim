@@ -67,42 +67,114 @@ export function envelopeIndices(x, y, xmin, xmax, width) {
   }
   flush(); return points;
 }
+// A loop can pass the same point more than once. Pick a recorded pair on
+// the current run, breaking ties towards the time already under inspection.
+export function nearestPair(lines, [start,end], cursor, distance) {
+  let best = Infinity, time = null;
+  for (const {x, y, pair, dashed} of lines) {
+    if (dashed) continue;
+    for (let i = 0; i < x.length; i++) {
+      if (x[i] < start || x[i] > end) continue;
+      const d = distance(pair[i], y[i]);
+      if (d < best || (d === best && Math.abs(x[i] - cursor) < Math.abs(time - cursor))) {
+        best = d; time = x[i];
+      }
+    }
+  }
+  return time;
+}
+
+// Keep two significant digits of the span even on a large absolute offset.
+// Five ticks over 300.000–300.005 K would otherwise all read "300".
+export function axisTicks(from, to, minimum = 3) {
+  const span = to - from, size = Math.max(Math.abs(from), Math.abs(to));
+  const digits = Math.min(17, Math.max(minimum, span ? 2 + Math.ceil(Math.log10(size / Math.abs(span))) : 0));
+  return Array.from({length:5}, (_,i) => {
+    const value = from + span * i / 4;
+    if (value && (Math.abs(value) < .001 || Math.abs(value) >= 1e5)) return value.toExponential(digits-1);
+    return format(value, digits);
+  });
+}
+
 export function drawPlot(canvas, lines, {range = [0, 1], cursor = null, xunit = 's', yunit = '', ydigits, positive = false} = {}) {
   const {ctx: c, width: w, height: h, color} = surface(canvas);
-  const pad = {l: 52, r: 20, t: 16, b: 25}, pw = Math.max(1, w - pad.l - pad.r), ph = Math.max(1, h - pad.t - pad.b);
-  let min = Infinity, max = -Infinity;
+  // The window always follows the original clock, even on a reversing axis.
+  const paired = !!lines[0]?.pair;
+  let min = Infinity, max = -Infinity, left = Infinity, right = -Infinity;
   for (const line of lines) for (let i = 0; i < line.x.length; i++) {
-    if (line.x[i] >= range[0] && line.x[i] <= range[1]) {min = Math.min(min, line.y[i]); max = Math.max(max, line.y[i]);}
+    if (line.x[i] < range[0] || line.x[i] > range[1]) continue;
+    min = Math.min(min, line.y[i]); max = Math.max(max, line.y[i]);
+    if (paired) {left = Math.min(left, line.pair[i]); right = Math.max(right, line.pair[i]);}
+  }
+  if (paired && Number.isFinite(left)) {
+    const inset = (right - left) * .05 || Math.abs(left) * .1 || 1;
+    left -= inset; right += inset;
+  } else {
+    [left, right] = range;
   }
   if (!Number.isFinite(min)) {min = -1; max = 1;}
   if (positive) min = 0;
   if (max === min) {const span = Math.abs(max) * .1 || 1; min -= positive ? 0 : span; max += span;}
   const margin = (max - min) * .1; max += margin; if (!positive) min -= margin;
-  const X = x => pad.l + (x - range[0]) / (range[1] - range[0]) * pw;
+  const factor = !paired && xunit === 'ms' ? 1000 : 1;
+  const ticks = axisTicks(max,min,ydigits), labels = axisTicks(left*factor,right*factor);
+  c.font = '9px ui-monospace, monospace';
+  const pad = {l:Math.max(52, ...ticks.map(text=>Math.ceil(c.measureText(text).width)+9)),
+    r:Math.max(20, Math.ceil(c.measureText(labels.at(-1)).width/2)+1), t:16, b:25};
+  const pw = Math.max(1,w-pad.l-pad.r), ph = Math.max(1,h-pad.t-pad.b);
+  const X = x => pad.l + (x - left) / (right - left) * pw;
   const Y = y => pad.t + ph - (y - min) / (max - min) * ph;
-  c.font = '9px ui-monospace, monospace'; c.lineWidth = 1; c.strokeStyle = color('line-soft');
+  c.lineWidth = 1; c.strokeStyle = color('line-soft');
   c.fillStyle = color('dim');
   for (let i = 0; i <= 4; i++) {
     const x = pad.l + pw * i / 4, y = pad.t + ph * i / 4;
     c.beginPath(); c.moveTo(x, pad.t); c.lineTo(x, pad.t + ph); c.stroke();
     c.beginPath(); c.moveTo(pad.l, y); c.lineTo(pad.l + pw, y); c.stroke();
-    c.textAlign = 'right'; c.fillText(format(max - (max - min) * i / 4, ydigits), pad.l - 8, y + 3);
-    c.textAlign = 'center'; const v = range[0] + (range[1] - range[0]) * i / 4;
-    c.fillText(format(xunit === 'ms' ? v * 1000 : v), x, h - 8);
+    c.textAlign = 'right'; c.fillText(ticks[i], pad.l - 8, y + 3);
+    c.textAlign = 'center'; c.fillText(labels[i], x, h - 8, Math.max(1, pw / 4 - 2));
   }
   c.textAlign = 'left'; c.fillText(yunit, 4, 9); c.textAlign = 'right'; c.fillText(xunit, w - 3, 9);
   c.save(); c.beginPath(); c.rect(pad.l, pad.t, pw, ph); c.clip();
   for (const line of lines) {
     c.strokeStyle = line.color; c.lineWidth = 1.25; c.setLineDash(line.dashed ? [4, 4] : []); c.beginPath();
-    const points = envelopeIndices(line.x, line.y, range[0], range[1], Math.ceil(pw));
-    points.forEach((i, n) => {const x = X(line.x[i]), y = Y(line.y[i]); if (n === 0) c.moveTo(x, y); else c.lineTo(x, y);});
+    if (line.scatter && paired) {
+      // Discrete frequency samples have no defined connecting path across a phase wrap.
+      c.setLineDash([]);
+      c.fillStyle = line.color;
+      for (let i = 0; i < line.x.length; i++) {
+        if (line.x[i] < range[0] || line.x[i] > range[1]) continue;
+        const x = X(line.pair[i]), y = Y(line.y[i]);
+        if (line.dashed) c.strokeRect(x - 4, y - 4, 8, 8);
+        else c.fillRect(x - 2, y - 2, 4, 4);
+      }
+      continue;
+    }
+    if (paired) {
+      // Vertical and reversing segments must retain their source order.
+      for (let i = 0; i < line.x.length; i++) {
+        if (line.x[i] >= range[0] && line.x[i] <= range[1]) c.lineTo(X(line.pair[i]), Y(line.y[i]));
+      }
+    } else {
+      const points = envelopeIndices(line.x, line.y, range[0], range[1], Math.ceil(pw));
+      points.forEach((i, n) => {const x = X(line.x[i]), y = Y(line.y[i]); if (n === 0) c.moveTo(x, y); else c.lineTo(x, y);});
+    }
     c.stroke();
   }
   c.setLineDash([]);
-  if (cursor != null && cursor >= range[0] && cursor <= range[1]) {
+  if (paired) {
+    for (const line of lines) {
+      if (line.dashed) continue;
+      const i = nearest(line.x, cursor);
+      c.beginPath(); c.arc(X(line.pair[i]), Y(line.y[i]), 4, 0, Math.PI * 2);
+      c.lineWidth = 2; c.strokeStyle = color('bg'); c.stroke();
+      c.fillStyle = line.color; c.fill();
+    }
+  } else if (cursor != null && cursor >= range[0] && cursor <= range[1]) {
     c.strokeStyle = color('muted'); c.setLineDash([3, 4]); c.beginPath(); c.moveTo(X(cursor), pad.t); c.lineTo(X(cursor), pad.t + ph); c.stroke();
   }
   c.restore();
+  if (paired) return {pick:(x,y) => nearestPair(lines, range, cursor,
+    (a,b) => (X(a)-x)**2 + (Y(b)-y)**2)};
   return {start: pad.l, width: pw, range};
 }
 const clamp = (x, a, b) => Math.max(a, Math.min(b, x));

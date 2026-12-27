@@ -605,7 +605,9 @@ impl LeanLp {
         for (k, &(a, b)) in gs.members.iter().enumerate() {
             let dx = (gs.nodes[b][0] - gs.nodes[a][0]) / gs.lengths[k];
             let dy = (gs.nodes[b][1] - gs.nodes[a][1]) / gs.lengths[k];
-            let entries = [(2 * a, dx), (2 * a + 1, dy), (2 * b, -dx), (2 * b + 1, -dy)];
+            // Match `fs_truss::lp::member_equilibrium_entries`: a tensile member
+            // pulls inward; the balancing applied loads point outward.
+            let entries = [(2 * a, -dx), (2 * a + 1, -dy), (2 * b, dx), (2 * b + 1, dy)];
             for (dof, v) in entries {
                 if let Some(row) = dof_map[dof] {
                     coo.push(row, k, v);
@@ -781,7 +783,7 @@ pub fn trusspath(nx: usize, ny: usize, gap_tol: f64) -> Vec<f64> {
 
     // Fabrication rules (empty angle set): min/max member length.
     let min_len = 0.1;
-    let max_len = (w * w + h * h).sqrt() / 1.5;
+    let max_len = w.hypot(h) / 1.5;
     let gs = truss_grid(nx, ny, w, h, min_len, max_len);
     let m = gs.members.len();
     let nn = gs.nodes.len();
@@ -2226,23 +2228,50 @@ mod tests {
     #[test]
     fn sensorforge_defaults() {
         let v = sensorforge(0.01, 12, 0.65);
+        let native_cands = fs_oed_e2e::demo_candidates().expect("demo candidates");
+        let native = with_certificate_cx(|cx| {
+            fs_oed_e2e::run_campaign(
+                &native_cands,
+                fs_oed_e2e::ObjectiveValue::dimensionless(0.01).expect("threshold"),
+                12,
+                cx,
+            )
+            .expect("native SensorForge campaign")
+        });
         let s = v[1] as usize;
+        assert_eq!(s, native.placements().len(), "placements count");
         assert_eq!(v[7], 1.0, "decision_robust");
         assert_eq!(v[8], 0.0, "chosen A (idx 0)");
         let initial = v[5];
         let final_evpi = v[6];
-        assert!((initial - 0.163).abs() < 0.02, "initial_evpi {initial}");
+        // Under the full 4-alternative opportunity-loss algebra (bead sj31i.5),
+        // initial EVPI strictly exceeds the retired top-two lower bound (~0.163)
+        // and matches the native campaign bit-for-bit.
+        assert_eq!(initial.to_bits(), native.initial_evpi().value().to_bits());
+        assert_eq!(final_evpi.to_bits(), native.final_evpi().value().to_bits());
         assert!(
-            (final_evpi - 0.0097).abs() < 0.005,
-            "final_evpi {final_evpi}"
+            initial > 0.163 && initial < 0.25,
+            "full opportunity-loss initial_evpi {initial}"
         );
-        // trace[0] = initial, trace[last] = final.
+        assert!(
+            final_evpi <= 0.01 + 1e-9 && final_evpi < initial,
+            "final_evpi {final_evpi} did not drop below threshold from {initial}"
+        );
+        // trace[0] = initial, trace[last] = final, and matches native trace bit-for-bit.
         let t = v[9] as usize;
         assert_eq!(t, s + 1, "trace len");
+        assert_eq!(t, native.evpi_trace().len(), "native trace len");
+        for (idx, expected) in native.evpi_trace().enumerate() {
+            assert_eq!(
+                v[10 + idx].to_bits(),
+                expected.value().to_bits(),
+                "evpi_trace[{idx}]"
+            );
+        }
         let trace0 = v[10];
         let trace_last = v[10 + t - 1];
-        assert!((trace0 - initial).abs() < 1e-12);
-        assert!((trace_last - final_evpi).abs() < 1e-12);
+        assert_eq!(trace0.to_bits(), initial.to_bits());
+        assert_eq!(trace_last.to_bits(), final_evpi.to_bits());
     }
 
     #[test]
@@ -2849,11 +2878,30 @@ mod tests {
         assert_eq!(v[3], 24.0, "capacity");
         assert_eq!(v[11], 108.0, "size_before");
         assert_eq!(v[12], 99.0, "size_after");
-        assert_eq!(v[14].to_bits(), 0.04_f64.to_bits(), "max certificate");
         assert_eq!(v[15], 1.0, "simplification_sound");
         assert_eq!(v[17], 1.0, "headline_verified");
         assert_eq!(v[21].to_bits(), 0.03_f64.to_bits(), "local threshold");
-        assert!(v[14] > v[21], "certificate is not the local threshold");
+        assert!(
+            v[22] <= v[14],
+            "max sampled discrepancy {} exceeded max certificate {}",
+            v[22],
+            v[14]
+        );
+        // Mirror `fs-flagship-e2e/tests/campaign_grammar.rs`: verify the
+        // 0.02-offset -> 0.04-certificate > 0.03-threshold rewrite-class
+        // separation on the deterministic witness rather than the archive's
+        // winning-niche lottery (where exact o=0.0 elites legitimately yield 0.0).
+        let witness = fs_flagship_e2e::campaigns::grammar::build_program(1.0, 1.0, 0.8, 0.02);
+        let witness_assessment = fs_flagship_e2e::campaigns::grammar::assess_simplification(
+            &witness,
+            0.03,
+            &grammar_sample_points(),
+        );
+        let witness_cert = witness_assessment
+            .certified_error()
+            .expect("deterministic witness offset rewrite must produce a certificate");
+        assert_eq!(witness_cert.to_bits(), 0.04_f64.to_bits(), "witness max certificate");
+        assert!(witness_cert > v[21], "certificate is not the local threshold");
         assert_eq!(v[23], 0.0, "certified status code");
         assert_eq!(v[24], v[2], "every elite has one assessment");
         assert_eq!(&v[25..32], &[0.0; 7], "all exceptional counts");

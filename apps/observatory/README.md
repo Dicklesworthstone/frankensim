@@ -1,7 +1,7 @@
 # FrankenSim Observatory
 
 A local browser workspace for physical results. Native experiments run `fs-couple`'s
-existing `heated_section_sound` executable, self-contained `fs-cli` system scenes,
+existing `heated_section_sound` executable, `fs-cli` system scenes with bundled or authored inputs,
 tracked cooling projects or canonical `.fsim` gallery assemblies.
 An optional WebAssembly bundle runs gallery transients in the browser without
 either native executable. JSON/CSV visualization also works without a Rust toolchain.
@@ -17,7 +17,7 @@ either native executable. JSON/CSV visualization also works without a Rust toolc
 | Thermal sizing | `frankensim study` selects a project. The companion solves that project again and opens its temperature field. | `server.mjs`, `mesh-data.mjs`, `mesh-ui.mjs` |
 | Plate sensitivity | `frankensim study` and `report` give the changes in maximum temperature when heat input or ambient air changes. | `server.mjs`, `analysis-data.mjs`, `app.mjs` |
 | Heatsink probability study | `fs-cli study` samples the fan model. `report` exports the retained observations and decision. | `server.mjs`, `analysis-data.mjs`, `import-files.mjs`, `app.mjs` |
-| Canonical `.fsim` gallery runs | core solve: `fs-cli run` + `explain` executed locally on tracked `examples/assemblies/*.fsim` files with server-pinned tracked card packs | `server.mjs`, `assembly-gallery.mjs`, `analysis-data.mjs` |
+| Canonical `.fsim` gallery runs | `fs-cli run` and `explain` execute models from `examples/assemblies` and `data/kitchens/descriptions` locally with server-selected card packs | `server.mjs`, `assembly-gallery.mjs`, `analysis-data.mjs` |
 | Browser transients | core solve via the Rust `AssemblyRuntime` and the same gallery packs, sampled at runtime timestamps | `assembly-worker.mjs`, `assembly-runtime.mjs`, `fs-runtime-wasm` |
 | Source optimization | `frankensim study` selects one constant input. The browser runs that input again through `AssemblyRuntime`. | `server.mjs`, `assembly-gallery.mjs`, `app.mjs` |
 | Geometry optimization | The native CLI selects slab thickness, cavity height, hairspring blade thickness or fin spacing and replays the selected assembly with `run` and `explain`. | `examples/studies`, `server.mjs`, `assembly-gallery.mjs`, `app.mjs` |
@@ -52,6 +52,242 @@ These are canonical packs already accepted by the example, not invented presets.
 Both need expansion data for fixed-end mode. Resistivity scaling is disabled for
 packs; material substitution stays data-only.
 
+## Check a material at a particular temperature or load
+
+Open **Materials**, or choose **Look up a material** in the command palette.
+This uses the local `frankensim` CLI. Point the server at the executable with
+`--cli PATH`. Add `--results DIR` to keep the requests, packs and native reports.
+
+1. Search for `Jinshan N42`. Choose **View source** and expand a property
+   to see the reported conditions. Choose **Check conditions** to query
+   the pristine sintered specimen at `25degC`. Its remanence is 1.275 T.
+2. Change **temperature** to `120degC` and check again for 1.118 T. At
+   `150degC` this source has no value. **Reset** restores the example.
+3. Download the request to repeat it, or the report to keep the result.
+   Try `Zhao M1` for rebar strength, `Hsu shear` for SAC305 solder creep or
+   `Sn63 Mei` for [measured Sn63Pb37 stress and temperature pairs](../../docs/MATERIAL_DATA_INVENTORY.md#steady-shear-creep-in-sn63pb37-joints).
+
+Search **A36 Ribeiro** for a [12 mm plate](../../examples/material-discovery/steel-a36-plate-12mm-ribeiro2023.json).
+**Check conditions** gives the four-coupon mean. Open **View source** to compare
+the mill certificate and specification minimum. Each record has its own
+**Use these conditions** button. **A36 Arbogast** is a separate 9.5 mm
+baseplate tested for thermal expansion.
+
+Search **1018 12mm** for [free expansion](../../examples/material-discovery/steel-1018-cold-drawn-12mm-expansion-badaruddin2020.json).
+After the first check choose 400, 650 or 800 °C. Multiply the displayed
+coefficient by the rise from 25 °C to get the axial length change in µm
+per metre. The [10 mm tensile stock](../../examples/material-discovery/steel-1018-cold-drawn-bar-badaruddin2020.json)
+is a separate test. Search **1018 bar** for that example.
+
+For a private measurement, choose **Use my conductivity**. Give the solid
+a short ID, condition and source. Enter a positive constant in W/(m·K)
+and its temperature interval in kelvin. Leave an unknown uncertainty or
+product tolerance blank. A tolerance needs a CLI with v10 support. The
+companion builds the [two source files](../../examples/material-discovery/README.md)
+locally. Save them, the private `.fsmcdpk`, the request and the report.
+Keep private packs out of public catalogs.
+
+For example, try 0.04 W/(m·K) from 280 to 320 K. At 321 K there is no
+usable value. At 300 K choose **Use in a steady section…**, apply the
+reading to `board` in the insulation slab and run it. **Pin section**,
+then use **Look up conductivity…** to repeat at 0.06 W/(m·K). Cold-side
+heat flow goes from 14.892 to 22.338 W/m at the same 20 K drop. Both
+conductivities are illustrative. The section stores the card and claim
+hashes and holds the value fixed. Check that the entire part stays in
+the stated range. The lookup checks one temperature.
+
+Search **Kowalski bronze**. Check the dry and GL-5 sources separately.
+Expand the pair to see the rotating gray cast iron ring first and the polished
+GBZ12 bronze block second. At 120 N and 0.5 m/s, the mean kinetic friction
+coefficients are 0.186 [dry](../../examples/material-discovery/kowalski-2025-engjl250-gbz12-bronze-dry-interface.json)
+and about 0.06433 [with 30 mg of oil](../../examples/material-discovery/kowalski-2025-engjl250-gbz12-bronze-gl5-oil-interface.json).
+The tests lasted 1,200 and 3,600 seconds respectively. Neither measurement
+predicts bearing life. Try 121 N to see a gap. The legacy coordinates keep
+the reported SI values, including a flag for unknown ambient temperature.
+
+Choose **Use μ** on a supported result, then run **Sliding work**.
+The coefficient, normal force and speed travel together. Plot `slide.work_j`
+and `receiver.temperature_k`. The solver sends all dissipated work to an
+ideal receiver. Over ten seconds the two fixed coefficients give 111.6 J
+and 38.6 J respectively. These are constant-slip estimates. They ignore
+warm-up of the actual test rig, lubricant dynamics and wear. **Choose
+sliding coefficient** returns to the two source tests.
+
+Search **Jinshan curves** to see the [three field sweeps](../../examples/material-discovery/jinshan-n42-pristine-temperature-curves.json)
+separately from those endpoints. At −350000 A/m and 353.15 K, the
+plotted polarization J is about 1.167 T. Choose the derived flux density
+at that temperature to see B ≈ 0.727 T. The signed field lowers B here.
+The energy product uses B. All three temperatures share this field,
+but the 120 °C curve has no entry at −500000 A/m.
+
+For curves, **Change source temperature only…** keeps the field and all
+other inputs unchanged. Check again to see whether that field is available.
+This also avoids an exact-coordinate trap. A typed `-40degC` can convert to
+233.14999999999998 K in binary arithmetic. Selecting the source's 233.15 K
+uses its exact coordinate without expanding the allowed field or temperature.
+
+After viewing a source or checking a request, **Use reported conditions**
+lets you change several inputs together. For `Sn63 Mei`, choose 90 °C and
+1.71 MPa, then **Check conditions** for 1.1 × 10⁻⁶ s⁻¹. The selector only
+appears for examples with multiple exact points covering all requested
+properties. It keeps the original SI coordinates in the request. Editing
+the JSON switches to manual input until you reset or select another source.
+
+For `Sn63 Mei` or `Hsu shear`, check a single rate and select **Calculate
+creep**. The dimensions and hold time are editable assumptions. With the
+Sn63 example at 65 °C and 5.39 MPa, 100 s across a 0.2 mm gap gives
+0.2 µm of slip. Doubling the area from 1 to 2 mm² doubles the dissipated
+work from 1.078 to 2.156 µJ at the same slip. **Download hold** saves the
+native inputs and outputs. The estimate assumes constant stress and rate.
+
+Search for `gold McPeak` or `silver McPeak` and choose **Check conditions**
+to see [optical constants by wavelength](../../docs/MATERIAL_DATA_INVENTORY.md#visible-optical-constants-of-fresh-gold-and-silver-films).
+The table pairs the refractive index `n` and extinction coefficient `k`
+of a 300 nm film. Change **source fresh surface** to `0` to see which
+measurements are available after aging. Both sources cover fresh films only.
+
+When `fs-cli` includes `--features material-optics`, **Compute reflectance
+by angle** calls the native renderer on those nine pairs. At 530 nm and
+normal incidence, 76.11% of the incident power is reflected for gold and
+98.69% for silver. Change the angle or download the spectrum to see all
+81 results for one surface. This treats the metal as smooth and opaque.
+The source gives no coating or scattering model.
+
+Choose **Pin spectrum** for gold. In the same Materials dialog, look up
+silver and compute its reflectance. Change the angle once for both
+surfaces. The table compares matching wavelengths and reports the
+change in percentage points. **Unpin spectrum** restores the power bars.
+
+Try `A572 mill` and `A500 HSS` for specified minimum strengths, then
+`Murray A572` for [coupon tests at different strain rates](../../docs/MATERIAL_DATA_INVENTORY.md#structural-steel-strengths).
+Search for `A572 Lee` and enter `873.15K` in the temperature field for
+the 600 °C reading. Under **Run assembly**, choose **A572 steel · stiffness
+at two temperatures** and run the native comparison. Compare `room_extension`
+with `hot_extension`. The slider on the warmer specimen takes longer to
+complete a cycle. Replace `873.15K` with `473.15K` and check which is faster.
+The [tabulated moduli](../../docs/MATERIAL_DATA_INVENTORY.md#stiffness-and-strength-of-two-structural-steels)
+explain the reversal. Search for `Sarmanho` to compare the two tested A500
+tube widths. The strengths are measurements and the modulus is an assumption.
+
+For [Grade 60 reinforcing bars](../../docs/MATERIAL_DATA_INVENTORY.md#tension-in-two-sizes-of-grade-60-rebar)
+search for `Gerdau`. Size 3 and size 5 came from the same heat. Size 4
+returns no measurement. In **Run assembly**, select **A615 rebar · two
+sizes from one heat**. Compare `extension_3` and `extension_5`, then change
+both speeds to `0.12m/s`. Each peak extension halves in this elastic model.
+
+For [A500 round tubes](../../docs/MATERIAL_DATA_INVENTORY.md#bending-two-a500-grade-c-round-tubes),
+search for `Tousignant`. Try `0.325m` for the outside diameter, then set
+the wall to `0.0093m`. The two dimensions must come from the same tube.
+In **Run assembly**, choose **A500 steel · bending two round tubes**.
+Compare `branch_tip` and `chord_tip`, then change each `250N` to `125N`.
+The peak stress halves and the peak strain energy falls to a quarter.
+
+For a comparison at 250 N, pin the original run. Open the same example,
+choose **Use static equilibrium** and run again. The 6 m tubes now hold
+about 15.624 and 0.921 mm of tip displacement. The sample clock indexes
+load steps. Only the dynamic version predicts vibration.
+
+To size a structure, open **Run assembly → Design a cantilever truss…**.
+The [tracked study](../../examples/marquee/truss-cantilever-2d.fsim)
+uses two pinned supports on the left, a 2 m span, 1 m depth and a half-metre
+grid. Try 50 and 100 kN downward. The ideal estimate doubles. Rounding up
+to available tubes and checking elastic redistribution gives about 28.01
+and 38.94 kg. The ideal grid bounds do not apply to the cut list.
+
+Try 50 kN down **or** 200 kN pull. The solver sizes one layout to carry
+each load separately. The 27 tubes weigh about 44.16 kg. The drawing
+shows the downward arrow and colours each bar by its largest absolute
+force. The generated frame replays the pull case, which governs axial
+stress here. Look for that separate report or its failure message. An
+older companion can finish the study and still fail the frame energy
+check. Save the study and sized frame as separate `.fsim` files. Run the
+frame from the repository root with the A36 pack in the
+[CLI contract](../../crates/fs-cli/CONTRACT.md). Tube lengths run between
+nodes. The frame and buckling calculations use catalogue areas and the
+study’s common inner-to-outer diameter ratio of 0.85. The section names
+are labels. This estimate omits joints, bracing, local buckling and self-weight.
+
+The frame report shows peak axial stress, combined stress and displacement.
+Only axial stress enters the stated requirement. At 100 kN the combined
+stress reaches about 198 MPa and displacement reaches 6.00 mm. The axial
+stress is below the nominal limit, but the requirement remains indeterminate
+because the example leaves six uncertainty terms unmeasured.
+
+The [NASA M19 steel and Y30 motor examples](../../docs/MATERIAL_DATA_INVENTORY.md#electrical-steel-and-magnet-conditions)
+distinguish tabulated magnetic data from a motor simulation.
+For the magnet model inputs, search **ferrite Y30**, open **View source**
+and select −100000 A/m. Switching between 293.15 K and 233.15 K keeps
+that field selected. Read about 0.259 T and 0.300 T respectively. The
+pointwise energy product −BH is in kJ/m³. A point on either descending
+curve gives no return path after the field changes. **Use selected point**
+passes the field, temperature and source conditions to native discovery.
+The comparison below the curve shows each temperature at that exact field.
+**No sample** means the source omits that coordinate. Choose a **Peak** button
+to jump to the largest recorded −BH on one branch. For example, **Jinshan N42**
+at 353.15 K reaches 268.65 kJ/m³ at −450000 A/m among the listed points.
+The graph makes no claim between samples or about safe operating limits.
+
+In **Run system scene**, choose **M19 coil · discharge and resistor heating**.
+Run the [scene](../../examples/system/m19_discharge.json), inspect
+`coil.current_a`, and pin the result. Change `coil · flux_wb` from
+`0.016` to `0.008` and run again. Halving the initial flux linkage reduces
+the initial current by a factor of about 30.5. Inspect `case.temperature_k`
+for the heat dissipated in the load. The coil uses a reversible approximation
+to the 14 NASA points. The load is the only heat source.
+
+For a measured heat input, choose **Electrical steel · heat from measured
+core loss** and **Choose measured loss…**. The [50PN-470 request](../../examples/material-discovery/steel-50pn470-kang-ahn-2026.json)
+starts at 60 Hz and 0.6 T. Check it, choose **Set calorimeter to 0.9876 mW**
+and run the scene. Pin `fixture.temperature_k`. Repeat at 400 Hz to put
+14.603 mW into the same fixture. Over 300 s the two runs warm it by
+0.345 K and 5.102 K. Changing the fixture capacity leaves the measured
+power fixed. Typing your own power removes the measurement label.
+At 150 Hz there is no measured point to apply.
+
+At 60 Hz and a 0.6 T setpoint, choose **Replay fitted magnetic cycle**.
+The 257 recorded field samples drive the three-branch magnetic model.
+Select a point to compare its measured B with the prediction. The
+preparation ramp is excluded from the closed loop. The model dissipates
+about 165 J/m³ per cycle, or 9,895 W/m³ at 60 Hz. Compare this with the
+analyzer's 9,926 W/m³. **Download cycle** saves both traces and the
+energy balance. **Measured and fitted · CSV** keeps the sample index, H
+in A/m and both B readings in tesla in their original order. A field can
+occur more than once on different parts of the loop.
+**View measured loss** returns to the measured heat input.
+
+The [source and fit limits](../../docs/MATERIAL_DATA_INVENTORY.md#electrical-steel-and-magnet-conditions)
+matter here. The heater uses the whole specimen's measured watts. The
+illustrative fixture and bath are independent of the sheet test. Changing
+their temperatures cannot change this constant heat input.
+
+For a source without an example, search for **aluminum 1100 nist** and
+choose **View source**. Open the conductivity at 77 K, select **Use these
+conditions** and **Check conditions**. The NIST fit at this point gives
+290.174 W/(m K). Change the temperature to 100 K. The pack carries only
+the 77 and 293 K evaluations, so the request has no answer.
+
+On a curve, drag the slider or click a point. **Use selected point** puts
+the recorded coordinate into the request. **Download points · CSV** saves
+the coordinates. For **50pn470**, select either B–H cycle to take both
+field and flux from the same sample. On surfaces, the starting coordinates
+come from one recorded pair. Other validity ranges start at their lower
+bounds. Check these conditions before using the value.
+
+Open **Discovery request · JSON** to inspect, edit or paste a
+`frankensim.discovery.v1` request. Use `target` set to `properties` for
+property packs or `materials` for a named material card. Older
+axes marked `legacy` retain the SI number without a quantity type. The
+browser uses the selected source folder only. A complete result means
+that the requested properties are covered at those conditions.
+
+To repeat the initial query from the repository root, choose a fresh output
+path for the pack and run
+
+```sh
+frankensim material compile data/matdb/seed-v1/jinshan-n42-pristine-temperature n42.fsmcdpk
+frankensim --json discover examples/material-discovery/jinshan-n42-pristine-temperature.json n42.fsmcdpk
+```
+
 ## Run system scenes
 
 Build the native system engine with the normal repository setup:
@@ -62,7 +298,8 @@ cargo build --release -p fs-cli --bin frankensim
 
 Choose **Run system scene** above the workspace or in the command palette.
 Pick a tracked model under **System example**, open a file or paste a
-`frankensim.system.v1` or `frankensim.system.v0` scene. Each example keeps
+`frankensim.system.v1`, `frankensim.system.v0`, `frankensim.pipe-wave.v1`,
+`frankensim.system.plane-section.v1` or `frankensim.electrothermal.layers.v1` scene. Each example keeps
 its own edits for the page session. **My scene** returns to your local draft.
 You can browse the examples and **Save draft** without a native executable.
 The dialog shows the build command when the executable is unavailable; refresh its
@@ -70,6 +307,212 @@ status after building. The server normally uses `target/release/frankensim`.
 Set `OBSERVATORY_CLI=/absolute/path/to/frankensim` for both the server and
 the live Node test to use an existing binary. An explicit server `--cli PATH`
 takes precedence. A missing explicit path makes the live test fail.
+
+Choose **Physical input** to edit a scalar without searching the JSON.
+Enter a value in the displayed unit and choose **Apply to draft** or press
+Enter. **Save draft** and **Run scene locally** also apply the current field.
+Other numbers, labels, units and tables keep their original spelling.
+The picker covers recognized SI fields and explicit quantities on elements
+and prescribed boundaries. It can change individual amplitudes in held
+tables with up to 64 entries. Use the JSON editor to edit times and curves.
+
+To compare insulation, open **Insulation specimen** and **Look up
+conductivity**. Search for `eps nist` and **Check conditions**. This
+[SRM 1453 query](../../examples/material-discovery/eps-nist-srm1453-2013.json)
+assumes the specified lot and conditioning at 41 kg/m³, a mean of 297.15 K
+and a 20 K difference. Choose **Use in a steady section**, **Apply to
+material** and **Run scene locally**. The [specimen](../../examples/system/steady/insulation_slab.json)
+passes 12.4884 W/m. Across 0.25 m of depth this gives the same 3.1221 W as
+[the corresponding assembly](../../examples/assemblies/srm1453_slab.fsim).
+Pin the section and try 46 kg/m³, then 47 kg/m³. Only the first lies within
+the density range.
+
+Transfers require a complete single-point result. The solver uses one
+constant in every region assigned that material. The scene records the
+chosen conditions and the pack and claim hashes in **Conductivity sources**.
+The solver does not check whether the region matches the test conditions
+or propagate the source uncertainty. Check the geometry, temperatures,
+material state and direction before interpreting the result. Editing the
+value via **Physical input** marks it as a manual override.
+
+Try **Steady wall** and choose **Run scene locally**. The
+[layered wall](../../examples/system-study/wall.json) loses 13.38 W per metre
+of depth through the cold face. Choose **Pin section**, change
+`foam · conductivity_w_m_k` from 0.04 to 0.08 W/(m K) and run again. The
+loss rises to 22.99 W/m and the interface warms by 2.35 K. Check the
+source notes if you change a conductivity. The values here are assumptions.
+
+Open **What drives heat loss?** and run the [sensitivity study](../../examples/system-study/README.md).
+The native CLI runs 2,560 solves of the current wall in at most 50 seconds.
+The three displayed ranges replace foam conductivity, cold film resistance
+and the sensor's horizontal position. For the original wall, insulation
+has the largest estimated effect on cold-face heat flow. Switch to the
+sensor temperature to see why its position matters for that reading.
+The total includes interactions. The reported standard errors measure
+variation between four independent designs.
+
+Try narrowing the foam range to 0.039–0.041 W/(m K). The same wall should
+now be most sensitive to the cold film. **Reset ranges** restores the
+original intervals. Edits leave the previous results and downloads intact
+until a new study completes. **Samples CSV** exports the numbered trials,
+three sampled inputs and three probe values without display rounding.
+
+Select **Lowest** or **Highest** to jump to the first trial with that
+reading. Those extremes apply only to the sampled cases. **Replay trial**
+runs the selected scene once and compares all three unrounded readings.
+It uses the wall saved with the study and leaves your draft intact.
+Use **Save trial scene** to take that case elsewhere. **All samples**
+downloads the native response. Save **Study** and **Wall** together as
+`study.json` and `wall.json` for a CLI replay. A cancelled, refused or
+incomplete run leaves the last completed result available.
+
+The [thermal bridge](../../examples/system/steady/plane_section.json) uses the
+ISO 10211 case 2 geometry. Select a probe or boundary in the table to
+locate it. Colours identify materials. Probe temperatures, signed exterior
+flows and internal contact flows come directly from `frankensim --json system`.
+**Show true proportions** uses the same scale on both axes. Positive exterior flow leaves the section.
+Positive contact flow points towards increasing x or y, normal to the joint.
+The exterior balance excludes internal transfers.
+
+The pin lasts for the page session. Differences require matching geometry,
+named regions, probes and boundary kinds. **Save solved scene** and
+**Export full native report** keep the exact pair even after a draft edit.
+The runner allows 64 materials, 64 regions, 256 boundaries and contacts
+combined, 256 probes, 32,768 cells, 5,000 iterations and 60 seconds.
+On a slow machine choose **Use 4 mm preview mesh** for the bridge.
+It changes only the spacing in the draft. Outward flow through the outside
+face is 9.5233 W/m in this preview and 9.4965 W/m at the original 1 mm.
+Use **Mesh · maximum spacing** to set other values in metres.
+
+Choose **Circuit board · copper trace pulse and cooldown**. Plot
+`trace.temperature_k` from 0 s. At 3.5 A it reaches 298.445 K by the
+time the current stops at 2.5 s. Change the first `drive` current to
+1.75 or 4.5 A for peaks of 294.453 or 302.023 K. In the interval starting
+at 0.015625 s compare `copper.heat_w`, `joint.heat_w` and `stack.heat_rate_w`.
+The stack keeps carrying heat after switch-off. Only the copper stores heat.
+The [transient scene](../../examples/system/copper_trace.json) uses the
+PC1 board and constant solder, bond and board properties.
+
+For steady operation choose **Circuit board · trace and solder heating**.
+Run the [scene](../../examples/electrothermal/circuit_board.json) at
+3.5 A, choose **Pin board**, then choose **Board construction** under
+**Physical input** and select PC2. Run again to compare trace temperature
+and Joule heat against the pinned solve. The trace runs about 0.431 K
+cooler on PC2 in this example. **Drop** gives the temperature difference
+across each layer. The solidus comparison uses the trace temperature.
+It cannot establish a safe operating current.
+This changes the plane count, total copper thickness, board thickness
+and conduction distance together. Compare the face temperatures and
+voltage drops. Choose **Solder alloy** to switch between Indium SAC305
+and Array Sn63Pb37 at the same joint geometry. The command reads the
+four selected cards. Use
+`frankensim electrothermal <scene.json> --layers` for other cards.
+[Sources and model limits](../../docs/MATERIAL_DATA_INVENTORY.md#current-through-a-copper-trace-and-a-sac305-joint)
+apply to both examples.
+
+Try **Resistor on silicon and alumina**. Run it, choose **K** for the case
+temperature, then reopen the scene and change `load.a · current_a` from
+4 to 2 A. After 30 s the case reaches 513.18 K and 360.08 K respectively.
+In **W**, look for the 5 Ω resistor's 80 W or 20 W and the increasing heat
+flow through the layers. Only the 1 J/K fixture stores heat. See the
+[conductivity ranges and assumptions](../../docs/MATERIAL_DATA_INVENTORY.md#electrical-heating-through-silicon-and-alumina).
+
+To use a material table, try **Nickel 200 wire**. Choose **Use step as
+recording interval**, then run the scene. The interval starting at zero
+includes `body.temperature_k`. The interval starting at 0.5 s includes
+`wire.current_a` and `wire.resistance_ohm`. These are step readings, so
+the first value is available only after the solver advances. At 1 V, the
+1.778 g wire reaches 413.94 K in 60 s. Change `wire.a · voltage_v` to
+0.5 V and it reaches 328.87 K.
+
+**Nitrogen exchange between tanks** starts at 90 and 80 kPa. Supply
+40 W to the second tank for a second and watch the pressure difference
+change sign. Choose both pressure channels in the interval starting at
+zero. The adaptive example takes smaller steps while keeping the same
+recording times.
+
+For steel and hot glass flywheels, try changing the cylinder radius.
+At the same torque and duration a wider disc spins more slowly. The
+glass example applies free thermal expansion at constant mass.
+**Four-layer wall** compares two wallboard conditions on the same
+[10 m² wall](../../docs/MATERIAL_DATA_INVENTORY.md#four-layer-wall).
+
+In **Graded lumber**, compare `fir_rh15.x_min.temperature_k` to
+`fir_rh65.x_min.temperature_k`. Both faces receive 50 W/m². After
+ten minutes the first warms by 4.94 K and the second by 4.38 K.
+The labels identify conditioning humidity. Each board keeps its
+initial moisture during heating. The [lumber cards](../../docs/MATERIAL_DATA_INVENTORY.md#graded-lumber)
+combine measured bending data with estimated thermal properties.
+
+Some examples were written to report only a final state. Open **RLC discharge
+and resistor heating** and choose **Use step as recording interval** to add
+`sample_every_s` to your draft. For v1 this copies the step and its unit into
+`sample_every`. The option appears only when the field is absent and the
+recording fits the limits below. You can enter a longer interval yourself.
+The file on disk stays unchanged. Run the draft, choose **C** and put the
+capacitor's charge on the X axis, then choose **A** to see the current spiral
+inward as the resistor heats the air.
+
+In **Battery discharge and heating under load**, use the step as the recording
+interval. Choose **K** and set **X axis** to `cell.remaining_charge_c`. Watch
+the load and the cell's two internal heat stores warm as charge falls. Choose
+the second recorded interval to see terminal voltage, current and heating
+power. The example uses an illustrative flat 12 V open-circuit curve.
+
+For **Battery and buck converter**, record each step and compare
+`d.motor_current_a` with `d.converter_current_a`. Switch to the interval
+after the first step for the individual heat rates. The two shafts are
+free. Their angular momenta sum to 13.6 N·m·s throughout the run. You can
+change the initial charge fraction in `d.start · soc` before running.
+
+**Synchronous motor · geared startup** opens the original three-second
+drive. Choose **Use first 100 ms** to change only the duration in the
+editor. The 200 µs step gives 500 controller samples and a recording every
+10 ms. Compare the three `phase_*_current_a` traces. Select the interval
+beginning at 10 ms to inspect gear torques and tooth force. The 20-tooth
+driver turns the 40-tooth gear in the opposite direction. The torques
+have a 2:1 magnitude ratio. Run the full scene from the repository root
+with `frankensim --json system examples/system/synchronous_drive_gears.json`.
+Keep its sibling `assemblies/packs` folder in place if moving the file.
+
+In **Transformer and two magnetically coupled loops**, record each step.
+Compare `k.flux2_wb` with `k.flux3_wb`. In the later interval, heat
+appears in both resistors. For **Capacitive fingertip**, compare the
+contact reaction during each current pulse with the open gap between
+pulses. The simulated pad has a return spring and a variable capacitor.
+To change the second pulse from 5 to 4 mA, apply `-4` to
+`film.field · current [5] at 100 ms` and `4` to `[7] at 125 ms`.
+Edit both so the capacitor discharges fully. The menu preserves the
+times and units of each hold.
+
+Pin the run at the original currents, then load **Expanding dielectric
+fingertip**. Plot `load.position_m` and `film.charge_c` on each run.
+The negative of the load position gives travel. At the same charge, the
+expanding film exerts twice the electrical pull at the initial gap.
+To compare at equal initial pull, set **Scale all current holds · film.field**
+to `0.7071067811865476` (1/√2) in the expanding scene. This multiplies the
+currents in the current draft, preserving times and signs for both pulses.
+The multiplier resets to one after each edit. Look for the change in travel
+and compare `film.net_force_n`, which includes the film's own elastic return,
+with `tip.reaction_n` at release. These idealized films have no voltage rating.
+
+For saved files named `observatory-report.json`, the run library shows
+the first selected channel, any additional channel count and the recorded
+time interval. Focus a signal plot and use Home or End to inspect its
+first or last sample. The left and right arrows move by one recorded row.
+
+**Two moving bodies heat a three-cell lining** routes the damper's heat
+into cell 0. At 4 s, cells 0 and 2 have warmed by 0.247 K and 0.038 K.
+Vary `lining.cells[0] · mass_kg` to explore the thermal inertia of this
+illustrative cell. The volume stays fixed. In **Sliding and spinning
+puck**, compare translation, spin and ice temperature. The contact patch
+turns both kinds of kinetic energy into heat.
+
+The capacitor and inductor examples with a moving gap report attraction and
+the gap speed alongside charge or flux linkage. Try **A sliding block heats
+the lining and stops** or **A moving bow catches a vibrating string** to see
+how slip ends. The bow example uses a single mode. **Oil thins as it flows
+through a pipe** uses an illustrative Carreau–Yasuda viscosity law.
 
 Try **Phase change · heated store**. The 1 kg store begins at 290 K. Change
 `power_w` from 10000 to 5000 and choose **Run scene locally**, then
@@ -79,8 +522,136 @@ reported liquid mass fraction should reach 0.5 while the temperature stays
 at 300 K. The curve in the scene is an authored example. It gives no measured
 material properties or phase kinetics.
 
-The authored JSON stays intact when the dialog closes, and
-the viewer never changes scene parameters, solver settings or sample times. Set
+In **Heat flow · 2 mm coupon and solder states**, run the scene and plot
+`coupon.x_min.temperature_k` and `coupon.x_max.temperature_k`. These
+area means begin after the first step. The hot face receives 30 mW and
+the back face is insulated. To change the [measured state](../../docs/MATERIAL_DATA_INVENTORY.md#heat-flow-through-solid-and-liquid-sn63pb37),
+choose **Choose thermal properties…**, check the conditions, select
+**467.85 K · molten**, and check again. Set the coupon properties and run.
+The back face rises about 0.192 K in 3 s, compared with 0.241 K for the
+solid. This compares separate constant-property experiments. The molten
+sample stays still. Use the reflow scene below for a phase transition.
+
+In **Solder · SAC305 and two Sn63Pb37 heat capacities**, plot the three
+`liquid_mass_fraction` channels. Each 14 mg sample starts at 440 K
+and receives 0.25 W. At 2 s SAC305 is 36.57% liquid. Sn63Pb37 is
+77.16% liquid with the assumed solid heat capacity and 78.15% with
+the Coining bulk value. Both are at 456.15 K.
+
+Set `sn63pb37_heater` and `sn63_coining_heater` to 0.325 W, leave
+SAC305 unchanged, run again and select all three temperatures. The
+Sn63Pb37 samples leave the plateau and reach 461.08 K and 463.18 K
+respectively. SAC305 still reaches 491.25 K.
+The [enthalpy inputs](../../docs/MATERIAL_DATA_INVENTORY.md#solder-heating-comparison)
+include assumed heat capacities. This illustrates an energy balance in
+isolated samples. It does not prescribe a soldering process.
+
+In **Solder · three molten samples cooling on one block**, choose
+all three liquid fractions. The two Sn63Pb37 curves coincide during
+freezing. Select their temperatures to see how they separate after
+freezing. Increase **block · capacity_j_k** from 0.1 to 0.5 J/K and
+run again. At 4 s the block reaches 299.57 K instead of 323.69 K.
+Under **Materials**, search for `Fros` to inspect the
+[cooling measurements](../../docs/MATERIAL_DATA_INVENTORY.md#solder-solidification).
+Try `7mg`, `14mg` or `21mg` for the specimen mass.
+The cards refuse intermediate masses.
+
+In **Flexible PVC · pull and release five blends**, choose all five
+`energy_in_j` channels. At 0.6 s, the negative values show work leaving
+each grip. The center blend needs 15.16 µJ. Change `pvc3 · stiffness` from
+3032 to 6064 N/m to represent a second identical strip in parallel. The
+required work doubles. See [the active length assumption and source](../../docs/MATERIAL_DATA_INVENTORY.md#flexible-pvc-and-polyethylene-films).
+
+In **Stick, slip and heating on a moving belt**, plot `friction.stuck`,
+`friction.slip_m_s` and `lining.temperature_k`. The block slips when it can no
+longer follow the belt's acceleration. The lining warms until the block catches
+up. **A stick strikes a vibrating surface** shows another distinction. The
+head's modal velocity is mass-normalized (m·√kg/s). Select
+`head.strike.velocity_m_s` for the physical velocity where the stick hits.
+
+**Stored energy in a relaxing mount** starts with two bodies at rest. Compare
+the opposite x velocities with `mount.connector0.branch0.energy_j` and
+`casing.temperature_k` as the stretched branch unloads. The body networks
+accept explicit masses and principal inertias. Solid cards require the CLI.
+For intervals with over twelve channels, the chooser preselects the changing
+ones if they fit. You can still select any constant, including a fixed orientation.
+
+In **Roof drainage during and after rain**, compare `roof.drain.depth_m` and
+`roof.corner.depth_m` across the three-by-three grid. The inlet shuts at 3 s
+and the rain stops at 5 s. Plot `roof.outlet_m3_s` and `roof.volume_m3` to see
+why the roof still holds water at 10 s. The example supplies 3.75 litres in all.
+
+**Four-stroke engine driving a generator** records cylinder pressure, effective gas
+volume and shaft speed. The open-valve strokes hold the model volume at its
+maximum. Choose the interval starting after the first cycle to inspect cycle
+work, fuel heat and efficiency. The optional closed-cycle calculation in the
+full report is a separate model evaluated at the last cycle's mean speed.
+
+Choose **Engine NOx · fixed speed and specified mixture**. Run the scene,
+choose **View native channels**, then **Final readings → cylinder ·
+4-zone NO by crank angle**. Scrub the expansion to compare the finite-rate
+and equilibrium NO concentrations. The readout gives pressure, burned fraction,
+NO₂ and each zone's temperature. These are ungraded, pre-catalyst estimates.
+The composition calculation uses its own heat release and leaves shaft work
+unchanged. To compare spark timings, pin the run. Reopen the same example
+and change `burn_start` from `-20 deg` to `-5 deg`. Run again. The current
+cylinder's plot overlays the reference NO curve for the same cylinder name.
+Each point uses its own recorded angle relative to compression top dead centre.
+The slider follows the current run and shows the change only at angles
+recorded in both runs. Swap runs to follow the other samples. Compare the
+mixture heat and shaft model fuel heat above the plot, then search for
+`last_cycle_work_j` in the final readings.
+
+**Engine NOx · generator and heat-derived mixture** derives the
+lean mixture from the heat supplied in the last complete cycle. Compare
+the two heat readings, change the zone count and check the change in NO.
+To work offline, save two JSON reports and drop them together. The CLI
+also produces these files with `frankensim --json system` and
+`examples/system/engine_methane_nox.json` or
+`examples/system/engine_methane_emissions.json`.
+
+Set `equivalence_ratio` to `1.05` and compare a cold and hot catalyst
+by changing `pt_rh_temperature` from `350 K` to `750 K`. The card estimates
+conversion at a specified temperature. It does not predict warm-up. The
+chart shows NO during expansion. The outlet reading below it is NO plus
+NO₂ at the model's assumed exhaust opening, after treatment.
+
+In **A compressed-air tank drives a piston**, compare the falling tank pressure
+with chamber pressure and piston travel. The valve's mass and enthalpy rates
+start after the first step. In **Frictional heating between a pad and a disc**,
+the two bodies share a 30 W input. The contact plane has no thermal storage,
+so its temperature first appears after the solver balances the heat flows.
+
+In **Water hammer · closing a valve**, open **Compare valve closing times**.
+Enter `0.5, 1, 1.35, 1.5, 2`. The [600 m pipe](../../examples/scenes/water_hammer_pipe.json)
+already specifies a 0.25 s closure. All six runs use the same 2.4 s window.
+At 1.35 s the peak falls below 1.6 MPa but the solver still flags cavitation.
+At 1.5 s the peak is about 1.458 MPa and there is no flag. This single-phase
+model can report negative pressures. It flags a vapour threshold crossing
+without simulating cavity growth or collapse. These trials give no operating
+approval or continuous threshold.
+
+Select a row to plot its pressure histories. Pin the run and open another
+row for the change in whole-pipe peak. **Download comparison · CSV** keeps
+the extremes and both flags. The chart uses the actual probe positions
+and retained samples. Long runs can omit intermediate times from the chart.
+The peak covers all positions and time steps. The liquid solver completes
+its last characteristic step, which can end just past the requested time.
+
+In **Gas shock tube · pressure across a diaphragm**, run the [air example](../../examples/scenes/gas_shock_tube.json)
+and choose **View native channels**. The 0.25 m request samples the cell
+centred at 0.2525 m. **Final gas profile** shows pressure, density, velocity
+and temperature along the tube at 0.6 ms. Pin this run, change the left
+pressure from 100000 to 120000 Pa, and run again. The dashed profile uses
+the same gas card and final time. The cursor compares matching cell positions.
+Download the profile in SI units or reopen a native report with **Import**.
+
+The pipe examples use `frankensim --json system <scene.json>`. The viewer
+admits 4 to 4096 cells and up to 64 probes. The solver selects the time step.
+One comparison runs its cases sequentially under the dialog's shared timeout.
+
+Closing the dialog preserves the edited draft. For element scenes, the viewer sends the selected
+interval to the native solver and plots its sample times unchanged. Set
 the sample interval to request recorded channels. In v1, use `duration`, `step`
 and `sample_every` with explicit clocks such as `"100 ms"` or
 `{"value": 0.01, "unit": "s"}`. The local runner accepts native time symbols `s`, `min`, `h` and their SI-prefixed forms, including `ms`, `us` and `µs`, to bound the requested work. Physical parameters retain
@@ -92,15 +663,26 @@ the scene before the native kernel checks and solves the physical model. Native
 execution shares the existing single-job slot, cancellation and 60-second limit.
 Errors and cancellation preserve the previous accepted result and the scene draft.
 
-This route supports small self-contained mechanical, electrical, thermal, control
-and scalar hydraulic models. Examples include `examples/system/dc_motor.json`,
-`parallel_rlc.json`, `heated_body.json`, `feedback_position.json` and
-`driven_oscillator.json`. Tracked canonical `.fsim` gallery assemblies run directly
-through **Run assembly** (below); arbitrary external material pack paths and custom
-CLI workflows use the native CLI separately. Admission is bounded to a 1 MiB scene,
+This route supports mechanical, electrical, thermal, control, gas and
+hydraulic models. In v0 the companion can stage the tracked nickel, oil,
+steel, glass, aluminum contact and nitrogen files used by the examples.
+The dialog names the files needed by the current draft. **Save draft**
+downloads JSON. To replay it with the standalone CLI, keep the referenced
+subdirectories of `examples/system` next to the JSON. Launch the server
+with `--results DIR` to keep each run's inputs together with its report.
+Use the standalone CLI for other pack paths and stores. Tracked `.fsim`
+assemblies run through **Run assembly**. Element scenes are bounded to a 1 MiB scene,
 64 elements, 256 connections, 100,000 planned steps, 32,768 samples and a conservative
 200,000 recorded-value forecast. The planned-step budget also accounts for
-controller events between physical steps. The complete native report is limited to 8 MiB.
+controller events between physical steps. Each runoff or conduction cell, rigid body, connector
+and relaxation branch counts as one element for the combined limit of 6.4 million
+planned element steps. A conduction grid accepts up to 64 cells per axis
+and 4,096 total. A runoff grid supports up to 16 named depth and speed
+probes. Circuit branches, matrix dimensions, timeline cells and links,
+and switch substeps also count toward the work or recording limits.
+The companion admits up to 2,000 synchronous drive steps across all
+drives and stages the one bundled spur gear pack in the saved folder.
+The complete native report is limited to 8 MiB.
 
 After execution, choose up to twelve channels sharing the same recorded interval.
 The resulting run is labeled **Local engine**. Channel values and source times are
@@ -110,6 +692,20 @@ whole scene. **Change channels** creates another view of the same report without
 running the solver. **Download scene JSON** saves the input of that local run,
 even after the editor changes. Save it before refreshing the page. Imported and
 restored reports have no associated local scene and are marked unverified.
+
+**Final readings** shows the values at the reported end time, including
+quantities that never appear in the recorded channels. Try `closed_cycle`
+on the four-stroke engine. Pin a system run before opening a second one
+to compare fields with matching element names, kinds and coordinate names.
+The change is current minus reference where both readings have a known unit.
+Check both end times before comparing.
+**Unavailable** means a null reading. **Absent** means the other report
+has no matching coordinate.
+
+Drop two native system JSON reports together to compare them directly.
+The first is the reference. **Swap runs** reverses the comparison. A single
+system report with fewer than two samples opens its final readings directly.
+These views preserve the original reports and leave the current plot alone.
 
 **Export native report** saves the complete original report from a local run or an imported system result, including its ledger,
 final states and channels outside the current plot. Snapshot and CSV exports contain
@@ -126,6 +722,65 @@ native results. Export the full report for durable retention.
 Choose **Run assembly** above the workspace or in the command palette. Pick a
 tracked model and inspect or edit the `.fsim` source. Both execution paths leave
 the gallery files unchanged.
+
+Try **Cross-laminated timber · three or five layers** to see how the same
+100 mm thickness can give very different deflections across the face grain.
+Compare `l3s_across_tip` with `l5s_across_tip`, then try the `along` cuts.
+In **Red pine · pressure treatment and bending**, compare `control_midspan`
+with the three pressure groups. The [material notes](../../docs/MATERIAL_DATA_INVENTORY.md#pressure-treated-red-pine)
+explain why those small differences cannot establish a pressure trend.
+
+For **Tungsten · bending and heating**, run the transient and inspect
+**tip_position**. Select K under **Quantity unit** and press End on
+the plot. The beam warms by 20.39 µK. Change all three `300K` entries
+to `500K` and run again for 32.05 µK. The readout keeps the reported
+temperature and shows the change from the first timestamped reading.
+The [handbook reference](../../docs/MATERIAL_DATA_INVENTORY.md#bending-and-heating-of-fully-dense-tungsten)
+describes fully dense material. In **Materials**, search for `tungsten fully`
+to inspect the two sets of properties.
+
+For **Metals · heat flow through five cubes**, run the stationary analysis
+at 300 K. A 1 K difference across 10 mm gives 0.073 W through Ti-6Al-4V,
+0.76 W through AZ31B, 1.74 W through tungsten, 4.29 W through silver and
+3.17 W through gold. In the titanium part change the first box dimension
+from `0.01m` to `0.02m`. Only its heat flow halves, to 0.0365 W. Each
+conductivity is held at its 300 K value. The [source notes](../../docs/MATERIAL_DATA_INVENTORY.md#heat-through-five-metals)
+distinguish the alloys, pure metals and additional test conditions.
+
+For **Firepanel A1 · density tolerance and travel**, open the speed
+requirement after the transient run. The nominal 15 kg board ends at
+0.400 m/s, below the illustrative 0.410 m/s limit. At the low end of
+the [stated density range](../../docs/MATERIAL_DATA_INVENTORY.md#a-board-with-a-declared-density-tolerance)
+the same 12 N push gives about 0.417 m/s. Inspect **Product tolerance**
+and **Source uncertainty** separately. The measurement uncertainty
+is unknown, so the overall decision stays indeterminate.
+
+For **Soil · moisture and heat flow**, run the stationary analysis and pin
+the result. Double the thickness of `gravel_saturated` from `0.1m` to
+`0.2m`. Its heat flow drops from 28.583 to 14.292 W. The other five
+layers stay unchanged. In **Materials**, search for `PS6 clay` and choose
+**Check conditions**. Switch among the four preparations. The dry sample
+has less than 2% water. Selecting 2 as an exact value is unsupported.
+
+For **Limestone · heat flow at four core depths**, keep the geometry
+fixed to compare vertical heat flow through four samples. In **Materials**
+search for `Madera`, choose **Check conditions**, then change depth using
+the menu of measured intervals and porosities. The [source notes](../../docs/MATERIAL_DATA_INVENTORY.md#soil-moisture-and-rock-cores)
+describe which moisture and bedding conditions the authors reported.
+
+For **Asphalt · binder and compacted hot mix**, run and pin the stationary
+solution. In `hot_mix` change the first box dimension from `0.05m` to
+`0.1m`. Its heat rate falls from 3.544 to 1.772 W. The independent
+bitumen sample still carries 0.336 W. To see how the mix was compacted,
+open **Materials**, search for `Doruk` and choose **Check conditions**.
+The [pavement notes](../../docs/MATERIAL_DATA_INVENTORY.md#heat-through-bitumen-and-compacted-asphalt)
+also explain how the probe position affects a separate limestone mix.
+
+For **Adhesives · epoxy and silicone heat flow**, run the stationary
+comparison and pin it. In the `tcf` part, change the first box dimension
+from `0.0005m` to `0.001m`. Heat flow through the thicker epoxy falls from
+0.8 to 0.4 W. The other rates stay fixed. The [material notes](../../docs/MATERIAL_DATA_INVENTORY.md#adhesive-and-sealant-layers)
+explain the cure conditions and the limits of a bulk heat estimate.
 
 To reopen a download, drop one `.fsim` on the page or choose **Open .fsim…**
 in the assembly editor. The opening assembly ID selects the gallery's pinned
@@ -148,6 +803,99 @@ Imported and restored results are unverified. The residual measures energy
 accounting and gives no bound on the physical error.
 Use **Run native analysis** for requirement verdicts and full reports.
 
+### Compare appliance temperatures
+
+In **Run assembly** choose **Kitchen · Electric fryer** and **Run in browser**.
+Pin the result, choose **Edit this run** and change `(constant 17400W)` to
+`(constant 8700W)`. Run again. At 400 s the predicted oil temperature drops
+from about 423 K to 359 K. Switch to the shell probe to see how much of that
+change reaches the outside. This full-box example contains 25.58 kg of
+heat-transfer oil. It uses aluminum and a large water reservoir as thermal
+stores.
+
+For the nominal fill, choose **Kitchen · Electric fryer · 50 lb charge**.
+The [assembly](../../examples/assemblies/fryer_charge.fsim) uses the
+[reference](../../data/kitchens/references/astm-f1361/f1361-electric-fryer-17kw-50lb.json)
+vat dimensions and measured full power. The 22.68 kg charge occupies
+168.9 mm of the 190.5 mm depth at the card's reference density. The wetted
+area follows from that depth. A 2 mm Type 316 sheet represents the floor
+and sides. The room is a fixed thermal bath. The oil card, steel grade,
+thickness and interface resistances are modeling choices. With the same
+power edit, oil temperature at 400 s moves from 439.32 K to 367.48 K.
+Both examples use constant power with no food or thermostat. Neither
+establishes an ASTM grade.
+
+The oven, gas range and holding cabinet also support browser runs. Use a
+current assembly runtime that reads the water card. For example, if Instrument
+Lab has a compatible build, set `OBSERVATORY_WASM_DIR` to
+`apps/instrument-lab/public/live/assembly` when starting the server from the
+repository root. The induction hob, griddle, idle hot top and two
+walk-in pans use **Run native analysis**. The pans model water during the
+initial cooling window. Neither model predicts freezing or establishes food
+safety. The companion's 60 s deadline can stop a large solve early. You can
+also import `frankensim --json explain` output from the CLI. If the recorded
+stages include probes and lack a final report, the viewer labels the result
+**Partial run**. You can inspect and pin the readings. A successful `explain`
+means the ledger could be read.
+
+For a shorter native run, select a walk-in pan and choose **Open separate
+pan cooling scene**. You can also find both pans in **Run system scene**.
+The [refrigerator](../../examples/system/refrigerated_pan.json) runs for
+3,000 s at 277.05 K. The [freezer](../../examples/system/freezer_pan.json)
+runs for 1,600 s at 255.35 K. Each has its own draft. The shortcut opens
+the system example with any saved edits to that example. It does not copy
+edits from the assembly.
+
+Select the interval starting at 0 s and plot `pan.max_temperature_k`.
+The warmest node starts at 330.35 K and ends near 326.37 K in the refrigerator.
+Change **All 3 prescribed temperatures** to 293.15 K and repeat. The warmest
+node now ends near 327.57 K. To see the face means, choose **Choose recorded
+channels** and the interval starting at 200 s. The mean on the broad face is
+`pan.z_max.temperature_k`. The three heat rates measure heat leaving **one
+eighth** of the pan. Multiply their sum by eight for the whole pan under the
+same symmetry assumptions.
+
+The model uses three insulated symmetry planes and a 4 × 7 × 2 grid.
+Each exposed face exchanges heat with the air at an assumed 10 W/(m² K)
+using its mean temperature. The water card supplies conductivity and heat
+capacity as functions of temperature and fixes density at 300 K. The warmest
+node is distinct from the assembly's centre thermocouple. The coldest node
+is particularly sensitive to the mesh. In the refrigerator, changing the
+grid to 6 × 8 × 4 moves that final reading from 298.84 K to 294.50 K.
+The model omits fluid motion, evaporation and freezing. It cannot determine
+food safety.
+
+For **Cement paste, mortar, brick and wallboard**, pin the original, then
+change the first brick length from `0.1m` to `0.2m`. Only its heat rate
+should halve. For the same brick in a two-layer wall, choose **Run system
+scene** and **Brick and wallboard · five two-layer walls**. Each wall has
+one brick layer and one board. The system scene uses explicit conductivity
+tables. [Materials, conditions and expected rates](../../docs/MATERIAL_DATA_INVENTORY.md#brick-and-wallboard)
+explain which values come from tests and which are CFAST inputs.
+
+For **Insulation before and after conditioning** run and pin the original.
+Reopen **Run assembly**, choose **Apply exposure tests**, then run the
+edited model. Check the **Current − pinned** column. Rigid polyurethane
+and XPS use different aging procedures. Cellulose changes both moisture
+conditioning and packing density. Glass fiber, EPS and mineral wool stay
+fixed. [Test conditions and sources](../../docs/MATERIAL_DATA_INVENTORY.md#insulation-before-and-after-conditioning)
+give the expected rates and limits for each comparison.
+
+For a steady heat flow comparison choose **Nylon and acetal slabs** or
+**PET and cast acrylic slabs**. Run the stationary analysis and compare heat
+rates in watts. Both require the grade-specific packs listed in the
+[material inventory](../../docs/MATERIAL_DATA_INVENTORY.md). That page gives
+the pack commands if they are missing.
+
+Choose **Kraft liner and corrugated board** to compare a single liner with
+the B-flute wall made with that grade on both sides. Run the stationary
+case and pin it. Change both hot faces from `296.65K` to `297.65K` and run
+again. With the material properties fixed, both heat rates double. In
+**Reported quantities**, **Current − pinned** is the change in the row's
+unit. A dash means there is no unique pair of single readings with the
+same name, kind and declared unit. The comparison columns appear only
+when at least one pair qualifies and neither report is flagged as partial.
+
 To measure the effect of arithmetic precision, run the forced oscillator in
 the browser. Expand **Block precision** to see the solver's setting and the
 model selected for each part. Choose `f32` or `mixed`, select **Pin run &
@@ -163,6 +911,31 @@ the effects of any other edits. It gives no bound on physical error. Probe
 names and units must match uniquely, and all sample times must coincide
 exactly. Different time grids still appear as overlays. To change precision
 on a restored or imported snapshot, run its source in the browser first.
+
+### Select a spring for two loads
+
+Choose **Run assembly**, **Forced damped oscillator** and **Transient**.
+In **Spring stiffness · two loads**, enter `0.005` m for the position at
+50 ms. **Size and replay** runs the [spring study](../../examples/studies/spring_two_loads.fsim)
+on the local engine. A Latin hypercube gives eight stiffnesses from 100 to
+12,000 N/m. The study tries each at 10 and 25 N. It ranks designs that
+keep the maximum sampled velocity at or below 0.4 m/s under both loads
+first, then favors the smaller worst position error.
+
+At the 5 mm target, the best sampled spring is about 7,030 N/m. Its two
+positions are 2.757 and 6.894 mm. The 10 N case misses by more and opens
+in **View 10 N replay**. Try `0.001` m to see the binding load change.
+The limit applies only at the 1 ms sampling times.
+Uncertainty is indeterminate. The search cannot establish that any spring
+is optimal over the full range.
+
+To inspect an alternative, choose its rank, then **Open at 10 N** or
+**Open at 25 N**. Run or save that assembly. Reset it to return to the
+ranking. **Download study** saves the plan with its target, while
+**Download design receipt** saves the ranking and the two selected results.
+Use **Import a run** to read that receipt offline.
+
+### Compare load inputs
 
 To compare several loads, run **Forced damped oscillator** in the browser
 and open **Compare input trials**. Try the target and limit from the
@@ -242,7 +1015,20 @@ the engineering verdict indeterminate. **View replay** opens the probes
 and uncertainty terms. **Download selected .fsim** saves a runnable copy
 without changing the editor. Choose modal analysis again when reopening
 the piston. **Download design receipt** saves the solver's original JSON
-for inspection. The receipt includes the stopping reason and search history.
+including the stopping reason and references to the search history.
+
+Drop the JSON back onto Observatory to inspect the selected inputs, their
+bounds, the objective and nominal limits offline. The last trial can differ
+from this selection. The viewer shows the solver's robustness assessment
+separately. For multiple operating scenarios, the table marks the binding
+case. The greatest constraint violation takes priority over the worst
+objective. **Original receipt** returns the imported JSON unchanged.
+
+This also works for **source-study.json** and completed native
+`frankensim --json study` assembly design estimates with a selected point
+(up to 8 MiB and 256 entries each for continuous inputs, cards, constraints
+and scenarios). The view treats claims as unverified, leaves your current
+run in place and never opens a path from the receipt.
 
 **Download study** saves the search that produced that result, even if
 you have since changed the target. Drop the study on the page or use
@@ -317,26 +1103,49 @@ The browser accepts fixed time plans with the keywords in any order.
 Use seconds and hertz, including SI prefixes such as `ms`, `us`, `µs` and
 `kHz`. For example, `(time-plan :dt 1000us :horizon 50ms :sample-rate 1kHz)`
 gives 50 intervals and matches probes declared at `1000Hz`. The original source
-is preserved. Use one common rate for up to 12 scalar probes. The sample interval must span whole
-steps and the horizon must end on a sample. The worker records the initial
-state unless a microphone or step reaction requires completed intervals.
+is preserved. Up to 12 scalar probes can share a solve. Field probes follow
+the time plan. Microphones can use their own common rate with 1–16 steps per
+audio frame. Both sample intervals must span whole steps and the horizon must
+end on a sample of each clock. Microphones and step reactions start at the
+first completed interval. Instantaneous field readings start at time zero.
 Runs are limited to 50,000 steps, 32,768 samples per channel and 60 seconds.
 Cancellation, missing components and solver refusals publish no partial trace.
 Stationary, modal and harmonic analyses require the CLI.
 
+Try **Diaphragm over sealed nitrogen**. One 32 ms run produces two entries
+in the run library. **Microphones** has 1,536 pressure frames at 48 kHz.
+**Fields** has 6,145 chamber readings including the initial state at 192 kHz.
+Both retain the same source and window ledger. Choose chamber volume as the
+X axis to track pressure against volume. The chamber pressure stays out of
+playback and the audio spectrum, including after CSV import (`_field-pa`).
+In **Directional diaphragm pickups**, use **Compare with** to listen to each
+of the four other pickups at the same gain as the front cardioid.
+
 - The server owns a static allow-list (`assembly-gallery.mjs`) mapping each gallery ID
   to its tracked `.fsim` file, allowed analysis modes (`transient`, `modal`, `harmonic`,
-  `stationary`), and server-pinned tracked card packs (`.fsmcdpk`, `.fsintpk`, `.fsmatpk`).
+  `stationary`), and server-pinned card packs (`.fsmcdpk`, `.fsintpk`, `.fsmatpk`).
   The browser never supplies filesystem or pack paths.
 - Browser drafts stay in memory during execution. Native runs use a private
-  temporary directory. Accepted browser snapshots may persist in the run library.
+  temporary directory by default. Accepted browser snapshots may persist in the run library.
+- To keep the files after the server exits, start it with
+  `node apps/observatory/server.mjs --results "$HOME/Observatory runs"`.
+  Each native job gets a fresh folder under that directory. Only the person
+  starting the server chooses the location. Choose a private volume with room
+  for ledgers. Cancelled and failed jobs can leave incomplete files.
+  **Run native analysis** on a gallery assembly saves the `.fsim`, the exact
+  card packs used, `ledger.db`, the CLI receipt in `run.json` and the full
+  explanation in `observatory-report.json`. Drop the explanation into the
+  workspace later or run `frankensim --json explain RUN_ID ledger.db` in that
+  folder using the `run` value from `run.json`. Browser-only solves stay in the browser.
 - Run **NIST SRM 1453 insulation slab** with the CLI and pin the result.
   Each face can vary by ±0.05 K, so the temperature difference can range from
-  19.9 to 20.1 K. The model-form allowance covers only 20 K. The 3.35 W
-  requirement is **indeterminate** even though nominal heat flow is 3.1221 W.
+  19.9 to 20.1 K, while NIST measured the board at 20 K only. The model-form
+  term covers the difference with 0.0018 W, assuming the board never conducts
+  less as it gets warmer. Nominal heat flow is 3.1221 W and the 3.35 W
+  requirement reads **pass**.
   Reopen **Run assembly**, choose **Fix face temperatures** and run again.
   This control varies ambient temperature alone among the boundary inputs.
-  The report shows **pass** at the same nominal margin under that assumption.
+  The model-form term then drops to zero at the same nominal margin.
   **Reset to tracked file** restores both independent face tolerances.
 - For **Otis pawl-and-rack safety catch**, run the tracked assembly first. Choose
   **Remove leaf spring** or **Remove pawl**, run again and compare the peak `fall`
@@ -353,6 +1162,14 @@ Stationary, modal and harmonic analyses require the CLI.
   and 60-second execution budget, validates the returned explanation, and opens it
   directly in the Analysis Workspace (labeled **Local engine**) with full probe charts,
   8-term requirement verdicts, baseline pinning, and raw report export.
+- Check **Include engineering report** before **Run native analysis** to
+  request the HTML page and its JSON twin. Select **Engineering report** beside
+  the probe exports to **View summary** or download them before reloading. With `--results` both files also
+  stay beside the ledger. The optional `includeReport: true` request runs
+  `frankensim --json report` within the same deadline and checks the run
+  and report identities against the solve. The files share an 8 MiB limit.
+  If export fails, Evidence shows why and the probe analysis stays available.
+  Imported and restored snapshots never supply these downloads.
 
 To build the optional browser and replay bundle from the repository root, use a worker with
 the `wasm32-unknown-unknown` target and a local `wasm-bindgen` CLI matching
@@ -377,8 +1194,18 @@ heat transfer, lattice fluid–structure coupling, aerodynamics or nuclear compo
 then refuse during loading.
 
 Exercise the generated gallery bundle with the oscillator load reversal, closed-form
-step refinement, precision comparisons, equivalent time units and every tracked
-transient, including the optional physics owners.
+step refinement, precision comparisons, equivalent time units and each gallery
+transient that offers **Run in browser**, including the optional physics owners.
+If you used a different `wasm-bindgen --out-dir`, set `OBSERVATORY_WASM_DIR`
+to that directory for the local server and the Node tests. They load the
+JavaScript and WASM together from that directory. A missing bundle disables
+browser solves and fails the explicit bundle tests. If Instrument Lab has a
+current web build of the assembly runtime, you can use it for the microphone
+examples from the repository root.
+
+```sh
+OBSERVATORY_WASM_DIR="$PWD/apps/instrument-lab/public/live/assembly" node apps/observatory/server.mjs
+```
 
 ```sh
 timeout 180 env FS_RUNTIME_WASM_GALLERY=1 node --test --test-name-pattern='browser G|gallery G0' apps/observatory/tests/assembly-runner.test.mjs
@@ -407,18 +1234,66 @@ as `SI` remain unspecified in dimension and are never guessed from a name.
 |---|---|
 | Modal | Recorded angular frequencies, frequencies in Hz and damping ratios, together by their original mode order when the canonical arrays agree in length. Mode shapes and physical mode identity are not supplied. |
 | Stationary | Named equilibrium quantities and the reported residual, with the exact declared units. A residual alone does not certify physical accuracy. |
-| Transient | Every probe value by its one-based recorded sample index. The current probe-series schema supplies no timestamps, so time, sampling rate, spectra and audio are not inferred. |
-| Harmonic | Reported transfer magnitudes by their one-based recorded point index. The current probe-series schema supplies no frequencies or phase, so a Bode plot cannot be reconstructed. |
+| Transient | Click a curve to inspect the nearest recorded sample. Each field probe, thermocouple and microphone can have its own `time_s` array. The table shows seconds even when a short plot uses milliseconds. Timing probes report crossing times as values. Older series without timestamps keep their recorded row order. |
+| Harmonic | **Show phase** switches between magnitude and wrapped phase in radians at each recorded excitation frequency in Hz. **Jump to peak** selects the first largest sampled magnitude. A maximum between samples can be higher. Older reports with magnitudes alone use recorded row order. |
+
+For a timed thermocouple or field quantity, **Jump to high** and **Jump to
+low** select the first reading at each extreme. **Time report** downloads
+a printable HTML page with the start, low, high and end on each probe's
+own clock. Each curve keeps all samples. A constant series gets values
+without a curve. The report includes up to 512 recorded inputs when present
+and marks partial runs. Choose **Show full precision** before downloading
+for the original numeric precision. **Highs and lows JSON** records the
+same samples and zero-based indices in `over_time`.
+
+Pin a run to put matching probes side by side. A dashed line uses the
+pinned probe's actual times, even when the new run took smaller steps.
+Only unique names with the same kind and stated unit are paired. A
+sampled maximum can miss an excursion between samples. No clock is
+inferred for untimed data. Microphones and timing events stay available
+in the original report and CSV.
+
+For a timed transient, select a reading and click **Open signals on this clock**.
+The signal view opens at that sample with the selected probe first. It groups
+probes only when every timestamp matches. For more than twelve matching
+probes, choose which channels to view. Try plotting oscillator velocity
+against position using **X axis**, or listen to a uniformly sampled microphone.
+The library keeps the source report beside the signals. Select it to inspect
+requirements or switch clocks. Opening signals runs no solver.
+
+**Model inputs** lists the parameters recorded when the CLI built the
+assembly. Choose a part, source or interface to inspect the reported SI
+value, geometry formula or material card. A matching property receipt adds
+the conditions supplied to the card. These numbers describe inputs to the
+solve. They carry the same verification limits as the imported report.
+
+Pin a run, change an input and run again. The selector puts changed numeric
+values first. It compares unique parameters with matching names, owners,
+origins and dimensions in the same named assembly and analysis type. Partial
+runs keep their own inputs. For example, doubling the control brick length
+in **Cement paste, mortar, brick and wallboard** changes area divided by
+length from 10 m to 5 m. Its conductivity stays fixed. **Show full precision**
+expands the input and stationary summary values. Both CSV and JSON always
+retain the recorded numbers. For large graphs the selector shows up to
+512 parameters. The original report includes the full list.
 
 Pin one analysis and open another to inspect matching probes. Matching requires
 the same analysis type and an exact, unique probe name, kind and declared unit;
 `SI`, unknown and unspecified units do not establish correspondence. Each curve
-keeps its own recorded indices and values. Equal indices do not establish equal
-times, frequencies or physical modes, and the viewer does not compute aligned
-differences from them.
+keeps its own recorded indices and values. Timed curves share an axis in
+physical time while retaining their individual sample grids. The dashed
+baseline can end earlier or later than the current run. When only one curve
+has times, the baseline stays in its own table. Equal row numbers alone do
+not establish equal times, frequencies or modes. When both transfer responses include
+`frequency_hz` and `phase_rad`, open squares show the baseline at its own
+frequencies. If only one has coordinates, the baseline remains in its own
+table. Select a point or use the arrow keys to walk the original rows, including
+repeated frequencies. The viewer never interpolates across phase wraps.
 
 **CSV** exports every value from every probe in a long table with `analysis`,
-`probe`, `kind`, `unit`, `sample_index` and `value` columns. These analysis tables
+`probe`, `kind`, `unit`, `sample_index` and `value` columns. Timed reports add
+`time_s`, left blank on rows without a sample clock. Harmonic sweeps
+with coordinates also include `frequency_hz` and `phase_rad`. These analysis tables
 are distinct from the time-series CSV import format. **Export snapshot** retains
 the title and original report for reopening; parsed probe values are derived again
 when it is imported or restored. **Export source report** saves the original input
@@ -442,6 +1317,12 @@ limit, nominal margin and recorded **pass**, **fail** or **indeterminate** outco
 Select a requirement to inspect its reported decision headroom and all eight
 uncertainty contributions: roundoff, solver algebra, discretization, geometry,
 parameters, boundary conditions, model form and measurement.
+
+When the assembly requests a [product tolerance](../../docs/MATERIAL_DATA_INVENTORY.md#a-board-with-a-declared-density-tolerance),
+the detail view separates its effect from source uncertainty. Both use
+the probe's units. **Requirement terms CSV** adds their states, values
+and reasons on the parameters row. An empty value can mean unknown.
+Use the state column to distinguish it from a measured zero.
 
 Pin an assembly run, then open another to compare their requirement assessments.
 The comparison shows both reported outcomes for each identifier. A change in
@@ -528,14 +1409,30 @@ baseline. Cursor readouts identify the baseline's actual sample time. There is n
 automatic time alignment, resampling, peak normalization or out-of-range baseline
 extrapolation.
 
+For a pressure–volume loop, run **Four-stroke engine driving a generator**.
+Keep the first interval, select **Pa**, then set **X axis** to
+`cylinder.volume_m3 (m³)`. Each point uses both readings at one recorded time.
+The curve follows the order of the samples, including reversals. Tap near the
+peak and choose **⅛ trace** to inspect the surrounding strokes. The dots mark
+the current sample. At a crossing, the closest point in the chart wins, with
+ties going to the time nearest the cursor. Arrow keys still step in time.
+
+Any trace with two or more channels can use this view. A dashed comparison
+uses its own pair of readings and requires a unique match on both axes.
+Return **X axis** to **Time** to see the original traces. CSV always exports
+the complete selected time series.
+
 Uniform audio-rate pressure data also receives a full-record, single-sided Hann
 amplitude spectrum. This is signal analysis, not a second physical model. The two
 listening buttons share one explicit full-scale pressure in Pa; clipping is counted
 and reported, never hidden by per-channel normalization. Playback requires a click.
 
-The run library keeps up to eight runs in memory and as many as fit its 3 MiB browser
-storage budget. Storage denial or quota exhaustion does not lose the open result;
-export JSON for durable retention. Restored and imported results are always labeled
+The run library keeps up to eight runs in memory. On the same local address
+and port, reloading reopens the selected run and its pinned baseline when
+they fit the 3 MiB browser storage budget. The selection gets space first,
+then the pin, then newer runs. Clearing the pin also clears it on reload.
+Export JSON to keep a copy across different ports or if storage is full.
+Restored and imported results are always labeled
 as such, even if their metadata names a native solver. JSON and numeric CSV export
 retain all samples; PNG export captures the current camera and displayed source tag.
 
@@ -613,6 +1510,55 @@ power entering the junction at the final step. The chart tracks the whole
 system and its hottest solid. Only the last step has per-package readings. These are
 estimates for one temperature per package on an illustrative 1 mm grid.
 The model does not resolve internal gradients or predict hardware limits.
+
+## Which fan speed meets a chip temperature limit?
+
+In **Cooling example**, choose **Chip hotspot · choose fan speed**. Set the
+chip power, inlet temperature, current speed and hotspot limit. **Find and
+check fan speed** first solves the current setting, then runs the native
+[fan search](../../examples/cooling-network/FAN_COOLING.md). At 1 W and
+300 K inlet, the default 1× predicts 302.458 K. The 302.2 K target gives
+about 1.563× speed, raising air power from 0.080 to 0.305 W.
+
+The companion re-solves the selected speed and the nearby failing speed
+as ordinary steady problems. **Use checked speed** copies the unrounded
+value into the controls. Try 303 K for a pass at 0.5× or 302 K to see
+both endpoints miss. Two failed endpoints leave the interior unresolved.
+The plot shows evaluated speeds. **Trial CSV** keeps the native search order.
+**Save comparison** preserves the inputs and results for **Import**.
+For a CLI replay, save a single input and run
+`frankensim --json cooling-network fan-checked.json` using its downloaded name.
+
+### Will the nominal speed still pass when operating conditions change?
+
+Choose **Up to 256 draws per speed** under **Check operating variation**.
+Start with inlet air at 300 ± 0.1 K and power at 1 W ± 4%. The native
+[candidate solver](../../examples/cooling-network/UNCERTAINTY_AWARE_DESIGN.md)
+samples both ranges uniformly and independently. It tests the current
+speed, nominal result and 2× in increasing order, once per distinct speed.
+If these all coincide, the comparison also includes 0.5×. Speed factors
+always use the same 1× base. On a missed bracket, 2× is the upper endpoint.
+
+At the 302.2 K limit and 80% pass target, the nominal result near 1.563×
+passes 24 of 45 draws. Its upper bound falls below 80%. At 2×, the
+lower bound clears 80% after 151 passes in 161 draws. Try a cap of 96
+to see why a high observed fraction can leave the choice undecided.
+**Use sampled choice** is available only after a speed qualifies and
+every slower candidate falls below target. A qualifying speed can leave
+slower speeds unresolved. Faster untried settings have no verdict.
+
+Each run uses seed 73, at least eight observations for a decision and
+a shared 36 s sampling budget. The 95% bounds cover these speeds across
+sampling steps for this run. They do not cover repeated changes to the
+inputs or physical errors in the model. **Save comparison** includes the
+native sampling results. Save the **1× base** and **ranges** files and
+use the displayed command to replay the same candidate family.
+
+This experimental example uses 12 tetrahedra, a bypass, fixed air
+properties and an illustrative fan curve. The hotspot is the hottest mesh
+vertex. A small positive numerical margin gives no assurance about
+physical tolerances. Electrical power is unknown. This local search has
+no global minimum guarantee or project ledger.
 
 ## Choose a fin design for a chip temperature limit
 
@@ -702,6 +1648,21 @@ interpolates a missing field. Canceling keeps the previous result.
 **Export history CSV** saves all solver channels, including fluid kinetic
 energy. **Export snapshot** keeps every grid and report for offline
 playback. The separate VTR download is the final grid only.
+
+## Find what would change a cooling decision
+
+Add `--what-would-change` to `frankensim --json solve` or `frankensim --json run`
+for a cooling project. Save standard output as JSON and drop that file into
+Observatory. The search runs in the CLI. You can reopen it offline.
+For the [heated slab](../../crates/fs-cli/tests/what_would_change/slab.fsim)
+add `--free heat-flux:heated` to vary that input alone. A more negative
+outward flux puts more heat into the slab.
+
+Read the two **Tested** values around a crossing. Expand either row for its
+run ID. Use the exact signed value to replay a side of the change. The
+estimated crossing itself can lie between solves. Where uncertainty terms
+remain unmeasured, the whole decision stays open even if the measured
+terms give a yes. **Original receipt** saves the complete CLI output.
 
 ## Compare cooling projects
 
@@ -1056,6 +2017,40 @@ their names and units.
 ## Import results
 
 **Import a run** accepts VTU and VTR spatial fields as well as JSON and CSV.
+Open a single native `RUN.report.json` to read the saved decisions, uncertainty,
+materials and, when available, sampled peaks and times. The summary accepts up
+to 8 MiB and 1,024 rows per section. It treats the file as unverified and
+leaves your current run in place. For full probe charts, open the run explanation.
+
+Open a saved **point fit** or **measured modes** report the same way. Save
+the JSON from the [ball plate](../../examples/as-built/README.md) or
+[hammer test](../../examples/modes/README.md) by using `frankensim --json`
+before the verb. You can also open the `.report.json` from a ledger.
+
+The point fit lists the largest deviations first. The rotation and shift
+place the design in the measured frame. Small metric deviations display in micrometres.
+The shift keeps the design unit. Only the listed points are assessed.
+
+For measured modes, select a frequency to inspect the real and imaginary
+shape components at each measurement point. A supplied reference adds the
+matched frequencies and shape agreement (MAC) where available. The spread
+shows sensitivity to the choice of frequency lines. An early stop
+and any poles left out of the fit appear separately.
+
+To inspect a wall or pipe, open its saved `frankensim.layers-result.v1` JSON.
+From the repository root, try this example with a new output file.
+
+```sh
+(set -C && frankensim --json layers examples/layers/brick-wall.json > wall.report.json)
+```
+
+The table follows the layers from inside to outside. A negative temperature
+difference means the outer face is warmer. Each row keeps its own two face
+temperatures, so a contact can change the temperature between rows. For
+walls with studs, inspect the limits on thermal transmittance. The face
+temperatures are averages. The uncertainty table separates known
+contributions from errors nobody specified.
+
 For a steady or final-time cooling decision, select the original `RUN.report.json` and
 `RUN.field.vtu` together and confirm metres. The explorer opens the hottest
 point and shows the reported decision, margins and missing uncertainty terms.

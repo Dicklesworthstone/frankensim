@@ -421,9 +421,14 @@ def system_gallery(page):
     picker.select_option('phase_change_store')
     source = (ROOT.parents[1] / 'examples/system/phase_change_store.json').read_text()
     expect(editor).to_have_value(source)
-    edited = source.replace('10000.0', '5000.0')
+    edited = source.replace('10000.0', '5000')
     assert edited != source
-    editor.fill(edited)
+    page.locator('#system-field').select_option('heater · power_w')
+    value = page.locator('#system-value')
+    expect(value).to_have_value('10000')
+    value.fill('5000')
+    page.locator('#system-inputs button').click()
+    expect(editor).to_have_value(edited)
     picker.select_option('radiative_exchange')
     expect(editor).to_have_value(re.compile('gray_radiation'))
     picker.select_option('')
@@ -617,7 +622,7 @@ def geometry_design(page):
     size.click()
     expect(result).to_contain_text('Target 3.16 W', timeout=15000)
     expect(result).to_contain_text('Optimality tolerance met')
-    expect(result).to_contain_text('slab_heat_limit · at-most 3.35 W · indeterminate')
+    expect(result).to_contain_text('slab_heat_limit · at-most 3.35 W · pass')
     expect(editor).to_have_value(original)
     target.fill('3.22')
     reopen(result)
@@ -660,7 +665,7 @@ def geometry_design(page):
     assert best['x'][0] == pair['comparison']['thickness_m']
     assert selected.decode() == original.replace('0.01343m', str(best['x'][0]) + 'm')
     result.get_by_text('View replay').click()
-    expect(page.locator('#analysis-requirements [data-part=table] .outcome-indeterminate')).to_be_visible()
+    expect(page.locator('#analysis-requirements [data-part=table] .outcome-pass')).to_be_visible()
     with page.expect_download() as exported:
         page.locator('#export-native-report').click()
     replay = json.loads(exported.value.path().read_bytes())
@@ -775,7 +780,7 @@ def slab_comparison(page):
     page.locator('#assembly-run').click()
     expect(page.locator('#dialog')).not_to_be_visible(timeout=15000)
     requirements = page.locator('#analysis-requirements')
-    expect(requirements.locator('[data-part=table] .outcome-indeterminate')).to_be_visible()
+    expect(requirements.locator('[data-part=table] .outcome-pass')).to_be_visible()
     expect(requirements.locator('[data-part=terms]')).to_contain_text('Independent face inputs span 19.9 to 20.1 K')
     with page.expect_download() as exported:
         page.locator('#export-native-report').click()
@@ -788,13 +793,16 @@ def slab_comparison(page):
     page.locator('#assembly-run').click()
     expect(page.locator('#dialog')).not_to_be_visible(timeout=15000)
     expect(requirements.locator('[data-part=compare-table] tbody td')).to_have_text([
-        'slab_heat_limit', 'Same definition', 'INDETERMINATE', 'PASS', '0 W'])
+        'slab_heat_limit', 'Same definition', 'PASS', 'PASS', '0 W'])
     model = requirements.locator('[data-part=terms] tbody tr').filter(has=page.get_by_text('model-form', exact=True))
     expect(model.locator('td').nth(1)).to_have_text('negligible')
-    expect(model.locator('td').nth(5)).to_have_text('no-data')
-    expect(model.locator('td').nth(6)).to_have_text('No data')
-    # Editing only the verdict must not make the missing allowance disappear.
-    report['qoi_budget']['requirements'][0]['outcome'] = 'pass'
+    expect(model.locator('td').nth(5)).to_have_text('measured')
+    expect(model.locator('td').nth(6)).to_contain_text('0.00178')
+    # A pass that lacks a number for one term must be withheld.
+    edited = report['qoi_budget']['requirements'][0]
+    assert edited['outcome'] == 'pass'
+    edited['unmeasured_terms'] = ['model-form']
+    next(t for t in edited['terms'] if t['kind'] == 'model-form').update(state='no-data', value=None)
     page.locator('#file-input').set_input_files({'name': 'contradiction.json',
         'mimeType': 'application/json', 'buffer': json.dumps(report).encode()})
     expect(requirements.locator('[data-part=summary]')).to_contain_text('unmeasured terms')
@@ -806,7 +814,7 @@ def slab_comparison(page):
     with page.expect_download() as retained:
         page.locator('#export-native-report').click()
     assert json.loads(retained.value.path().read_bytes()) == report
-    print('case=slab-comparison native=2/2 tracked=indeterminate fixed=pass margin-change=0W draft=protected invalid-pass=withheld')
+    print('case=slab-comparison native=2/2 tracked=pass fixed=pass margin-change=0W draft=protected invalid-pass=withheld')
 
 
 with sync_playwright() as playwright:
@@ -874,7 +882,7 @@ with sync_playwright() as playwright:
             expect(target).to_have_value(value)
             expect(target).to_be_focused()
         load(quick.replace('heatsink.stl', 'other.stl'), 'changed.fsim')
-        expect(page.locator('#notification')).to_contain_text('eight-sample heatsink study')
+        expect(page.locator('#notification')).to_contain_text('Open an unedited heatsink study with a 50% or 80% target')
         expect(target).to_have_value('80')
         expect(page.locator('#metric-temperature')).to_have_text('307.3K')
         print('case=heatsink-reopen targets=2/2 changed-mesh=refused current=retained')
@@ -932,7 +940,8 @@ with sync_playwright() as playwright:
     with page.expect_download() as exported:
         page.locator('#snapshot-image').click()
     assert Path(exported.value.path()).read_bytes().startswith(b'\x89PNG')
-    page.locator('#listen-cold').click()
+    # The first click opens the system audio device.
+    page.locator('#listen-cold').click(timeout=15000)
     expect(page.locator('#audio-level')).to_contain_text('0 clipped samples')
     expect(page.locator('#stop-audio')).to_be_disabled()
     for width in [390, 768, 1024, 1440, 1600]:
@@ -970,6 +979,61 @@ with sync_playwright() as playwright:
     def analysis_probe(name, values, unit, kind):
         return {'name': name, 'kind': kind, 'unit': unit, 'count': len(values),
             'final': values[-1], 'peak': max(values), 'values': values}
+
+    stationary = {'schema': 'frankensim.cli.assembly-probe-series.v1', 'analysis': 'stationary',
+        'probes': [analysis_probe('wall', [2], 'W', 'field-quantity'),
+                   analysis_probe('liner', [3], 'W', 'field-quantity')]}
+    load(stationary, 'pinned.json')
+    table = page.locator('#analysis-stationary-table')
+    expect(table).to_be_visible()
+    page.locator('#pin-baseline').click()
+    changed = {**stationary, 'probes': [analysis_probe('liner', [5], 'mW', 'field-quantity'),
+                                      analysis_probe('wall', [0], 'W', 'field-quantity')]}
+    load(changed, 'changed.json')
+    expect(table.locator('tbody td')).to_have_text([
+        'liner', 'field-quantity', 'mW', '—', '—', '5',
+        'wall', 'field-quantity', 'W', '2', '-2', '0'])
+    load({'schema': 'frankensim.cli.result.v1', 'command': 'explain', 'status': 'ok',
+          'stages': [{'stage': 'probe'}], 'probe_series': changed}, 'partial.json')
+    expect(page.locator('#analysis-boundary')).to_contain_text('Partial run')
+    expect(table.locator('thead th')).to_have_count(4)
+    if not options.in_memory:
+        # Select an older run. The latest one is partial and cannot compare.
+        page.locator('.run-card').nth(1).click()
+        page.reload()
+        expect(page.locator('.run-card').nth(1)).to_have_attribute('aria-pressed', 'true')
+        expect(page.locator('.run-card.active')).to_contain_text('RESTORED')
+        expect(table.locator('tbody td')).to_have_text([
+            'liner', 'field-quantity', 'mW', '—', '—', '5',
+            'wall', 'field-quantity', 'W', '2', '-2', '0'])
+    page.locator('#clear-baseline').click()
+    if not options.in_memory:
+        page.reload()
+        expect(table.locator('thead th')).to_have_count(4)
+        expect(page.locator('#clear-baseline')).to_be_hidden()
+
+    def panel_reading(length_ratio, watts):
+        return {'schema': 'frankensim.cli.result.v1', 'command': 'explain', 'status': 'ok',
+            'probe_series': {**stationary, 'probes': [analysis_probe('wall', [watts], 'W', 'field-quantity'),
+                analysis_probe('close', [1 if length_ratio == 10 else 1.000000000000001], 'W', 'field-quantity')]},
+            'lowering_receipt': {'schema': 'frankensim.lowering_receipt.v1',
+                'body': {'assembly_name': 'wall', 'components': [{'part_name': 'brick',
+                    'parameter_sources': [{'parameter': 'area_over_length', 'value': length_ratio,
+                        'dims': [1,0,0,0,0,0], 'source': {'kind': 'geometry_derived', 'formula': 'A/L'}}]}]}}}
+
+    load(panel_reading(10, 7.199999999999999), 'brick.json')
+    page.locator('#pin-baseline').click()
+    load(panel_reading(5, 3.5999999999999996), 'thick.json')
+    expect(page.locator('#analysis-input-value')).to_be_visible()
+    expect(page.locator('#analysis-input-value')).to_contain_text('Current 5 m')
+    expect(page.locator('#analysis-input-origin')).to_contain_text('A/L')
+    expect(table.locator('tbody tr.changed')).to_have_count(2)
+    expect(table.locator('tbody tr').first.locator('td').last).to_have_text('3.6')
+    expect(table.locator('tbody tr').last.locator('td').last).to_have_text('1.000000000000001')
+    page.locator('#analysis-exact').check()
+    expect(table.locator('tbody tr').first.locator('td').last).to_have_text('3.5999999999999996')
+    page.locator('#analysis-exact').uncheck()
+    page.locator('#clear-baseline').click()
 
     modal = {'schema': 'frankensim.cli.assembly-probe-series.v1', 'analysis': 'modal', 'probes': [
         analysis_probe('modal.frequency_hz', [12.345678901234567, 20], 'Hz', 'modal-spectrum'),

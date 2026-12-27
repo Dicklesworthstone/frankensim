@@ -133,6 +133,12 @@ export class RequirementResults {
     const facts = [['Quantity of interest', r.qoi], ['Reported outcome', r.outcome.toUpperCase()],
       ['Nominal margin', `${exact(r.nominal_margin)} ${r.unit}`],
       ['Reported unknown-term decision headroom', r.decision_headroom == null ? 'No data' : `${exact(r.decision_headroom)} ${r.unit}`]];
+    const parameters = r.terms.find(t=>t.kind==='parameters');
+    if (parameters?.product_tolerance) {
+      for (const [label,part] of [['Source uncertainty',parameters.source_uncertainty],['Product tolerance',parameters.product_tolerance]]) {
+        facts.push([label+' effect',part.value==null ? 'No data' : `${exact(part.value)} ${r.unit}`]);
+      }
+    }
     p.facts.replaceChildren(); for (const [label, value] of facts) p.facts.append(node('dt', label), node('dd', value));
     p.missing.textContent = r.unmeasured_terms.length ? `Unmeasured terms reported: ${r.unmeasured_terms.join(', ')}. Missing values remain no data.` : 'No unmeasured terms listed in the report.';
     const pair = this.comparison?.rows.find(row => row.id === r.id && row.status === 'matched');

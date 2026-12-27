@@ -50,7 +50,8 @@ export function validateSnapshot(raw) {
   const list = raw.traces.series;
   if (!Array.isArray(list) || !list.length || list.length > 12) throw new Error('Expected 1–12 signal channels.');
   const series = list.map((s, i) => ({id: `s${i}`, label: text(s.label, 'channel label', 100),
-    unit: text(s.unit, 'channel unit', 24), values: vector(s.values, 'channel', time.length)}));
+    unit: text(s.unit, 'channel unit', 24), values: vector(s.values, 'channel', time.length),
+    ...(s.unit === 'Pa' && s.fieldPressure === true && {fieldPressure:true})}));
   const source = raw.source;
   if (!source || !Array.isArray(source.notes) || source.notes.length > 12) throw new Error('Source notes are required.');
   const result = {schema: SCHEMA, title: text(raw.title, 'title'), source: {
@@ -232,23 +233,24 @@ export function parseCSV(csv, title = 'Imported signal') {
       return finite(Number(v), 'CSV value');
     });
   });
-  const units = {pa: 'Pa', k: 'K', n: 'N', j: 'J', m: 'm', w: 'W', hz: 'Hz',
+  const units = {pa: 'Pa', 'field-pa': 'Pa', k: 'K', n: 'N', j: 'J', m: 'm', w: 'W', hz: 'Hz',
     'm/s': 'm/s', 'm^3': 'm^3', rad: 'rad', 'rad/s': 'rad/s', 'n*m': 'N*m'};
   return validateSnapshot({schema: SCHEMA, title, source: {model: 'Imported time series',
     material: 'Not provided by CSV', notes: ['Imported data; provenance and solver validity are not authenticated.',
       'Units are read from column suffixes; unspecified units remain unspecified. No section geometry is inferred.']},
     traces: {time_s: numbers.map(r => r[0]), series: header.slice(1).map((name, i) => ({
       label: name.replace(/_/g, ' '), unit: units[name.split('_').at(-1).toLowerCase()] || 'unspecified',
+      ...(/_field-pa$/i.test(name) && {fieldPressure:true}),
       values: numbers.map(r => r[i + 1])}))}});
 }
 export function toCSV(snapshot) {
   const escape = s => `"${(/^[=+@-]/.test(s) ? "'" + s : s).replaceAll('"', '""')}"`;
-  return ['time_s,' + snapshot.traces.series.map((s, i) => escape(`channel${i + 1}_${s.label.replace(/ /g, '_').slice(0, 64)}_${s.unit.toLowerCase()}`)).join(','),
+  return ['time_s,' + snapshot.traces.series.map((s, i) => escape(`channel${i + 1}_${s.label.replace(/ /g, '_').slice(0, 64)}_${s.fieldPressure ? 'field-pa' : s.unit.toLowerCase()}`)).join(','),
     ...snapshot.traces.time_s.map((t, i) => [t, ...snapshot.traces.series.map(s => s.values[i])].join(','))].join('\n') + '\n';
 }
 export function audioRate(snapshot, series = snapshot.traces.series[0]) {
   const t = snapshot.traces.time_s, dt = t[1] - t[0], rate = Math.round(1 / dt);
-  if (series.unit !== 'Pa' || rate < 3000 || rate > 192000 || Math.abs(rate * dt - 1) > 1e-6) return null;
+  if (series.fieldPressure || series.unit !== 'Pa' || rate < 3000 || rate > 192000 || Math.abs(rate * dt - 1) > 1e-6) return null;
   return t.every((x, i) => Math.abs(x - t[0] - i / rate) <= Math.max(1e-9, dt * 1e-5)) ? rate : null;
 }
 export function parseNative(csv, log, inputs, packs = false) {

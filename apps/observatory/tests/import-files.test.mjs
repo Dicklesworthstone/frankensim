@@ -17,6 +17,91 @@ const vtr=value=>`<VTKFile type="RectilinearGrid"><RectilinearGrid WholeExtent="
 const collection=rows=>`<?xml version="1.0"?><VTKFile type="Collection" version="0.1"><Collection>${rows}</Collection></VTKFile>`;
 const entry=(time,file,extra='')=>`<DataSet timestep="${time}" file="${file}" ${extra}/>`;
 const file=(name,contents,path='')=>({name,webkitRelativePath:path,size:new TextEncoder().encode(contents).length,text:async()=>contents});
+
+test('final-only systems preserve missing readings, units and dotted element names',async()=>{
+  const a = {schema:'frankensim.system.result.v0',time_s:1,samples:[],elements:[
+    {name:'a.b',kind:'engine_cylinder',state:{work_j:10}},
+    {name:'a',kind:'engine_cylinder',state:{'b.work_j':null}},
+  ]};
+  const b = {...a,schema:'frankensim.system.result.v1',scene_schema:'frankensim.system.v1',
+    scene_digest:'e'.repeat(64),element_ids:['a.b'],elements:[
+      {id:'a.b',name:'a.b',kind:'engine_cylinder',state:{work_j:0,'emissions.no_ppm':2}},
+    ]};
+  const asFile = (r,name) => file(name+'.json',JSON.stringify(r));
+  const open = (...rs) => readImport(rs.map(asFile),{onSystemFinal:(now,ref)=>{
+    const keys = [...now.rows.keys()];
+    assert.equal(keys.length,2);
+    if (ref) {
+      assert.equal(ref.rows.get(keys[0]).value,10);
+      assert.equal(now.rows.get(keys[0]).value,0);
+      assert.equal(now.rows.get(keys[1]).unit,'ppm wet');
+      assert.ok(!ref.rows.has(keys[1]));
+    } else {
+      assert.equal(now.rows.get(keys[1]).value,null);
+      assert.equal(now.rows.get(keys[0]).unit,'J');
+    }
+  }});
+  assert.equal(await open(a),null);
+  assert.equal(await open(a,b),null);
+  await assert.rejects(open({...b,element_ids:['other']}),/matching names/);
+  await assert.rejects(open({...a,elements:[a.elements[0],a.elements[0]]}),/unique/);
+  await assert.rejects(open({...a,elements:[]}),/Missing final/);
+});
+
+test('engine traces preserve absolute crank angles and distinguish inactive zones',async()=>{
+  const sample = {angle_deg:-3,pressure_pa:2e6,burned_fraction:0.28,zone_temps_k:[2100,0,0,0],
+    no_ppm_wet:32,no2_ppm_wet:0.42,equilibrium_no_ppm_wet:540};
+  const last = {...sample,angle_deg:180,zone_temps_k:[1500,1490,1470,1450],burned_fraction:1};
+  const open = (end,outlet) => {
+    const emissions = {fuel:'natural_gas',zones:4,mixture_source:'declared',trace:[sample,end]};
+    const state = {'emissions.spark_deg':-20};
+    if (outlet!=null) {
+      emissions.fixed_pt_rh_source='Fitted curve';
+      Object.assign(state,{'emissions.pt_rh_temperature_k':650,'emissions.nox_ppm':32.42,
+        'emissions.outlet_nox_ppm':outlet,'emissions.nox_conversion':.75});
+    }
+    const r = {schema:'frankensim.system.result.v0',time_s:0.1,samples:[],
+      elements:[{name:'c',kind:'engine_cylinder',emissions,state}]};
+    return readImport([file('trace.json',JSON.stringify(r))],{onSystemFinal:result=>{
+      const [{catalyst,...trace}] = result.cylinders;
+      assert.deepEqual(trace,{name:'c',fuel:emissions.fuel,zones:4,source:'declared',trace:[sample,last]});
+      assert.equal(catalyst?.outlet,outlet);
+      assert.deepEqual([...result.rows.values()].map(r=>r.unit),outlet==null?['°']:['°','K','ppm wet','ppm wet','1']);
+    }});
+  };
+  assert.equal(await open(last),null);
+  assert.equal(await open(last,8.105),null);
+  await assert.rejects(open(last,32.42),/NOx conversion/);
+  for (const invalid of [{angle_deg:-3},{zone_temps_k:[1000]},{burned_fraction:2},{no2_ppm_wet:null}])
+    await assert.rejects(open({...last,...invalid}),/crank samples/);
+});
+
+test('cooling searches retain tested signs, unanswered terms and the exact receipt',async()=>{
+  const run = 'a'.repeat(64);
+  const input = {input:'heat-flux:heated',unit:'W/m^2',declared:-80000,solves:5,
+    finding:'limit',limit:-146812.59,
+    same:{run:'b'.repeat(64),answer:'yes',value:-146144,room:.25},
+    changed:{run:'c'.repeat(64),answer:'no',value:-147481,room:-.25}};
+  const r = {run,answer:'yes',room:25.03,solves:5,unmeasured_terms:['model-form'],inputs:[input],zero_inputs:[],pair:null};
+  const raw = {schema:'frankensim.cli.result.v1',command:'solve',status:'completed',run,what_would_change:r};
+  const open = () => {
+    const text = JSON.stringify(raw,null,2)+'\n';
+    return readImport([file('limits.json',text)],{onCoolingChanges:(source,changes)=>{
+      assert.equal(source,text);
+      assert.deepEqual(changes,r);
+    }});
+  };
+  assert.equal(await open(),null);
+  raw.command='run';
+  input.changed.answer='undecided';
+  assert.equal(await open(),null);
+  input.changed.answer='yes';
+  await assert.rejects(open(),/bracketing/);
+  input.changed.answer='no'; input.limit=146812;
+  await assert.rejects(open(),/bracketing/);
+  raw.run='b'.repeat(64);
+  await assert.rejects(open(),/same run/);
+});
 const options={lengthUnit:'m',timeUnit:'s'};
 
 // G0. Actual --json study output for srm1453_slab_uq.fsim at 3.13 W.
@@ -39,6 +124,51 @@ test('offline slab receipt preserves all bytes and refuses contradictory samplin
   assert.equal(imports.length, 1);
 });
 
+test('saved designs use the selected point and distinguish the binding constraint from the worst objective', async () => {
+  const driver = 'assembly-study-v1', authority = 'Estimated';
+  const point = (x,v) => ({raw_objective_qoi:x, scalar_objective:x, max_violation:v, feasible:v === 0});
+  const source = {command:'study', status:'ok', study_status:'completed', driver, authority, receipt:{
+    driver, authority, schema:'frankensim.cli.study-run-receipt.v1', kind:'design', status:'completed',
+    name:'oscillator', analysis:'transient', solver_used:'fs-uq-lhs-doe', stop_reason:'doe-sweep-complete',
+    evaluations_used:8, objective_sense:'minimize', objective_target:null, terminal_iterate:{x:[135]},
+    variables:[{name:'k',owner:'spring',field:'stiffness',si_dimensions:'[L=0, M=1, T=-2, Theta=0, I=0, N=0]',
+      lower:100,upper:500,selected:477}], card_variables:[],
+    constraints:[{name:'cap',probe:'speed',stat:'max',relation:'at-most',limit:0.5,unit:'m/s',
+      value:0.625,nominal_compliant:false,robust_status:'indeterminate'}],
+    best_design:{...point(0.02,0.125),x:[477],discrete:[],objective_unit:'m',constraint_values:[0.625],
+      constraint_units:['m/s'],worst_scenario:'speed',scenario_results:[
+        {name:'travel',...point(0.02,0)}, {name:'speed',...point(0.01,0.125)}]},
+  }};
+  const opened = [], open = text => readImport([file('study.json',text)], {
+    onDesignStudy:(original,r) => opened.push({original,r}),
+  });
+  const text = JSON.stringify(source, null, 2) + '\n';
+  assert.equal(await open(text), null);
+  assert.equal(opened[0].original, text);
+  assert.deepEqual(opened[0].r.best_design.x, [477]);
+  const ranked = structuredClone(source);
+  ranked.receipt.iterations_completed = 2;
+  ranked.receipt.doe_ranking = [
+    {rank:1, iter:2, x:[477], discrete:[], worst_scenario:'speed', ...point(0.02,0.125)},
+    {rank:2, iter:1, x:[135], discrete:[], worst_scenario:'speed', ...point(0.01,0.25)},
+  ];
+  await open(JSON.stringify(ranked));
+  assert.equal(opened.at(-1).r.doe_ranking[1].x[0], 135);
+  ranked.receipt.doe_ranking[1].max_violation = 0.05;
+  await assert.rejects(open(JSON.stringify(ranked)), /ranking/);
+  for (const edit of [
+    r => { r.status = 'paused'; }, r => { r.authority = 'Verified'; },
+    r => { r.variables[0].selected = 135; }, r => { r.constraints[0].nominal_compliant = true; },
+    r => { r.best_design.worst_scenario = 'travel'; }, r => { r.best_design.scenario_results.pop(); },
+    r => { r.best_design.scenario_results[0].raw_objective_qoi = null; },
+  ]) {
+    const changed = structuredClone(source);
+    edit(changed.receipt);
+    await assert.rejects(open(JSON.stringify(changed)), /design|scenarios/);
+  }
+  assert.equal(opened.length, 2);
+});
+
 // Small, synthetic steady export. The hottest node is not node zero.
 const run='a'.repeat(64);
 const field=vtk(1).replace('Name="temperature" Unit="K"','Name="region_label"')
@@ -55,6 +185,68 @@ function cooling() {
         ?{state:'interval',value:2}:{state:'negligible',value:0})}))};
 }
 const pair=(report=cooling(),xml=field)=>[file(run+'.report.json',JSON.stringify(report)),file(run+'.field.vtu',xml)];
+test('point fits and selected mode shapes use only the unverified report view',async()=>{
+  const seen=[], open=r=>readImport([file('saved.report.json',JSON.stringify(r))],{onEngineering:v=>seen.push(v)});
+  const fit={schema:'frankensim.as-built-result.v1',command:'as-built',status:'ok',unit:'mm',
+    qois:[{name:'largest-deviation',value:0.0009,unit:'mm'}],no_alignment_below:0.00084,least_squares_largest:0.0012,
+    verdict:'fits',tolerance:0.001,uncertainty:0,hint:null,rotation:[[1,0,0],[0,1,0],[0,0,1]],translation:[0,0,0],
+    points:[{point:'A',off_by:0.0009,x:0,y:0,z:-0.0009}],no_claim:'Listed points only.'};
+  const mode={frequency_hz:31,damping_ratio:0.01,damping_spread:null,frequency_spread_hz:null,width_in_lines:0.6,
+    shape:[{point:'edge',re:-1,im:0.15}]};
+  const band={schema:'frankensim.modes-result.v1',command:'modes',status:'ok',points:['edge'],lines:101,
+    from_hz:20,to_hz:60,modes:[mode],doubtful:[],unexplained:0.06,cut_short:null,conjugated:true,
+    expected:{pairs:[{expected_hz:32,measured_hz:31,alike:null}],not_expected_hz:[],not_measured_hz:[],outside_the_band:1},
+    no_claim:'Fitted to one plate.'};
+  for (const r of [fit,band]) assert.equal(await open(r),null);
+  for (const change of [{unit:'inch'},{no_alignment_below:0.001},{uncertainty:0.0005},{tolerance:null}])
+    await assert.rejects(open({...fit,...change}),/alignment/);
+  for (const change of [{points:['wrong']},{modes:[{...mode,shape:[]}]},{expected:null}])
+    await assert.rejects(open({...band,...change}),/measured modes/);
+  assert.deepEqual(seen,[fit,band]);
+});
+
+test('wall and pipe summaries keep face order, stud limits and partly known errors',async()=>{
+  const face=value=>({value,unit:'K'}), layer=(name,a,b)=>({name,inner_face:face(a),outer_face:face(b)});
+  const wall={schema:'frankensim.layers-result.v1',command:'layers',status:'ok',direction:'outward',
+    transmittance:{value:1,least:0.8,most:1.2,unit:'W/(m2 K)'},
+    qois:[{name:'heat',value:20,unit:'W'},{name:'inner-face',...face(300)},{name:'outer-face',...face(280)}],
+    layers:[layer('foam',300,284),layer('brick',283,280)],
+    requirements:[{qoi:'heat',effective_limit:25,left:5,relation:'at-most',outcome:'indeterminate',known_error:4.1}],
+    budget_terms:[{kind:'model-form',qoi:'heat',unit:'W',value:4},
+      {kind:'parameters',qoi:'heat',unit:'W',value:null,stated_part:0.1,unstated:['conductivity of brick']}],
+    effects:[{name:'conductivity of foam',value:0.1,unit:'W'}],no_claim:'Mean faces only.'};
+  const pipe={...wall,transmittance:{value:1,unit:'W/(m K)'},requirements:[],no_claim:'Steady flow.'};
+  const seen=[], open=r=>readImport([file('layers.report.json',JSON.stringify(r))],{onEngineering:v=>seen.push(v)});
+  for (const r of [wall,pipe]) assert.equal(await open(r),null);
+  for (const edit of [
+    {layers:[layer('bad',300,null)]},
+    {transmittance:{...wall.transmittance,least:1.4}},
+    {qois:[...wall.qois.slice(1),wall.qois[1]]},
+    {effects:[{...wall.effects[0],unit:'K'}]},
+    {requirements:[{...wall.requirements[0],outcome:'satisfied'}]},
+    {budget_terms:[{...wall.budget_terms[1],unstated:[]}]},
+  ]) await assert.rejects(open({...wall,...edit}),/wall or pipe report/);
+  assert.deepEqual(seen,[wall,pipe]);
+});
+
+test('standalone engineering JSON opens saved extrema without constructing a mesh or replacing a run',async()=>{
+  const first={index:0,time_s:0,value:297.04}, last={index:240,time_s:1200,value:341.09};
+  const maximum={index:77,time_s:385,value:354.51};
+  const r={...cooling(),project_name:'cabinet',qois:[{name:'cabinet.final',value:last.value,unit:'K',
+    verdict:'UNASSESSED',color:'Estimated'}],requirements:[],
+    over_time:[{name:'cabinet',unit:'K',first,last,minimum:first,maximum,count:241}]};
+  const seen=[], open=report=>readImport([pair(report)[0]],{onEngineering:v=>seen.push(v)});
+  assert.equal(await open(r),null);
+  assert.deepEqual(seen,[r]);
+  await assert.rejects(open({...r,run_id:'wrong'}),/run ID/);
+  await assert.rejects(open({...r,qois:[{...r.qois[0],value:null}]}),/finite/);
+  const probe=r.over_time[0];
+  for (const change of [{maximum:null},{maximum:{...maximum,time_s:1201}},{count:240}]) {
+    await assert.rejects(open({...r,over_time:[{...probe,...change}]}),/samples/);
+  }
+  await assert.rejects(readImport([{...pair(r)[0],size:8*1024*1024+1}],{onEngineering:v=>seen.push(v)}),/8 MiB/);
+  assert.equal(seen.length,1);
+});
 test('cooling report follows the source mesh across either input order and snapshot restoration',async()=>{
   const files=pair();
   const result=await readImport(files,options);

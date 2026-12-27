@@ -1,0 +1,32 @@
+[package]
+name = "fs-landfill"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "A landfill at work: a tipped-wheel compactor packing waste as an articulated machine on compressible ground, trees swaying on their own stiffness in a turbulent wind, an enclosed gas flare holding its temperature on real combustion chemistry, a walking-floor trailer emptying itself, and gulls holding their speed on flapping wings."
+
+[workspace]
+
+[lib]
+name = "fs_landfill"
+crate-type = ["cdylib", "rlib"]
+
+[package.metadata.frankensim]
+layer = "L6"
+
+[dependencies]
+fs-runtime = { path = "../../../crates/fs-runtime", features = ["landfill"] }
+
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+wasm-bindgen = "=0.2.128"
+asupersync = { path = "../../../../asupersync", default-features = false, features = ["wasm-browser-prod"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[lints.rust]
+unsafe_code = "forbid"

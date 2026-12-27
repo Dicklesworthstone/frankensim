@@ -4,6 +4,7 @@
   <meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">
   <meta name="color-scheme" content="dark light"><meta name="description" content="Local, physical-data-first visualization for FrankenSim.">
   <title>Observatory — FrankenSim</title><link rel="stylesheet" href="/styles.css">
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg%20xmlns%3D'http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg'%20viewBox%3D'0%200%2032%2032'%3E%3Ccircle%20cx%3D'16'%20cy%3D'16'%20r%3D'15'%20fill%3D'%23090d14'%20stroke%3D'%23ffa56d'%20stroke-width%3D'2'%2F%3E%3Cpath%20d%3D'M26%2016A10%2010%200%201%201%2019.42%206.6'%20stroke%3D'%23ffa56d'%20stroke-width%3D'2'%20fill%3D'none'%2F%3E%3Ccircle%20cx%3D'16'%20cy%3D'16'%20r%3D'3.5'%20fill%3D'%23ffa56d'%2F%3E%3C%2Fsvg%3E">
   <script type="module" src="/app.mjs"></script>
 </head>
 <body>
@@ -27,13 +28,14 @@
     <main id="workspace" tabindex="-1">
       <section class="page-heading"><div><p class="eyebrow">THE LOCAL PHYSICS WORKSPACE</p><h1>Make the invisible visible<span>.</span></h1>
         <p class="lede">Explore a specimen. Follow the energy. Hear the difference.</p></div>
-        <div class="import-actions"><button id="run-assembly" class="button secondary">▶ Run assembly</button><button id="run-system" class="button secondary">▶ Run system scene</button><button id="import" class="button secondary" aria-label="Import a run or PVD collection">↥ <span>Import a run</span></button><button id="import-folder" class="button secondary" title="Import a results folder with a PVD collection and its frames" aria-label="Import a results folder">▱ <span>Import folder</span></button></div></section>
+        <div class="import-actions"><button id="run-assembly" class="button secondary">▶ Run assembly</button><button id="run-system" class="button secondary">▶ Run system scene</button><button id="materials" class="button secondary">Materials</button><button id="import" class="button secondary" aria-label="Import a run or PVD collection">↥ <span>Import a run</span></button><button id="import-folder" class="button secondary" title="Import a results folder with a PVD collection and its frames" aria-label="Import a results folder">▱ <span>Import folder</span></button></div></section>
       <div class="workspace-grid">
         <aside class="panel inspector" aria-labelledby="experiment-heading">
           <section id="system-inspector" hidden>
             <p id="system-origin" class="eyebrow"></p>
             <h2 id="system-title"></h2>
             <p id="system-steps"></p>
+            <div id="pipe-readings" hidden></div>
             <p class="small muted">Whole-scene energy residual</p>
             <strong id="system-residual"></strong>
             <details id="system-ledger" class="model-details" open>
@@ -42,6 +44,7 @@
             </details>
             <p class="small muted">Accounting covers every element, including channels outside this plot.</p>
             <button id="system-reselect" class="button primary">Change channels</button>
+            <button id="system-finals" class="button secondary">Final readings</button>
             <button id="system-download" class="button secondary">↧ Download scene JSON</button>
             <button id="system-back" class="text-button">New native experiment</button>
           </section>
@@ -178,7 +181,7 @@
               <button id="cht-save" type="button" class="small-button">Export history CSV</button>
               <p class="small muted">Tap the chart or use its arrow keys. Energy changes cover one solver step. <span id="cht-clock-note"></span></p>
             </div>
-            <div class="plot-wrap"><canvas id="trace" tabindex="0" aria-label="Time-domain signal chart. Use left and right arrows to move the cursor."></canvas><p class="empty-chart" id="empty-chart">Your accepted samples will appear here.<br><span>No placeholder waveforms. No invented results.</span></p></div>
+            <div class="plot-wrap"><canvas id="trace" tabindex="0" aria-label="Time-domain signal chart. Use left and right arrows to move the cursor. Home and End select the first and last samples."></canvas><p class="empty-chart" id="empty-chart">Your accepted samples will appear here.<br><span>No placeholder waveforms. No invented results.</span></p></div>
             <div class="trace-controls"><label for="cursor">Inspect <output id="cursor-value">— s</output></label><input id="cursor" type="range" min="0" max="1000" value="0" aria-label="Signal inspection time"><span id="sample-count">0 samples</span></div>
             <div class="channel-legend" id="channels"></div>
           </section>
@@ -205,6 +208,7 @@
                 <option value="cooling-passive-pulse">Pulse · natural convection</option>
               </optgroup>
               <option value="heatsink-fan">Heatsink + fan · steady</option>
+              <option value="fan-network">Chip hotspot · choose fan speed</option>
               <option value="heatsink-duct">3D airflow · finned duct</option>
               <option value="compact-board">3D board · two chip junctions</option>
               <option value="cooling-sensitivity">Plate · power vs ambient</option>
@@ -221,6 +225,32 @@
               <option value="power-design">Find plate power limit</option>
               <option value="heatsink-compliance">Heatsink · probability study</option>
             </select>
+            <div id="network-input" hidden>
+              <label for="network-power">Chip power (W)</label>
+              <input id="network-power" type="number" min="0.05" max="10" step="any" value="1" required>
+              <label for="network-inlet">Inlet air (K)</label>
+              <input id="network-inlet" type="number" min="270" max="340" step="any" value="300" required>
+              <label for="network-speed">Current speed (× base)</label>
+              <input id="network-speed" type="number" min="0.5" max="2" step="any" value="1" required>
+              <label for="network-limit">Hotspot limit (K)</label>
+              <input id="network-limit" type="number" min="270" max="380" step="any" value="302.2" required>
+              <label for="network-test">Check operating variation</label>
+              <select id="network-test">
+                <option value="0">Nominal only</option>
+                <option value="16">Up to 16 draws per speed</option>
+                <option value="96">Up to 96 draws per speed</option>
+                <option value="256">Up to 256 draws per speed</option>
+              </select>
+              <div id="network-ranges" hidden>
+                <label for="network-inlet-range">Inlet variation (± K)</label>
+                <input id="network-inlet-range" type="number" min="0.01" max="5" step="any" value="0.1" required>
+                <label for="network-power-range">Power variation (± %)</label>
+                <input id="network-power-range" type="number" min="0.1" max="25" step="any" value="4" required>
+                <label for="network-required">Required pass rate (%)</label>
+                <input id="network-required" type="number" min="50" max="99" step="any" value="80" required>
+                <p class="small">Independent uniform draws. The solver may stop early or leave speeds undecided.</p>
+              </div>
+            </div>
             <div id="board-input" hidden>
               <label for="board-load">Where to apply 20 mW</label>
               <select id="board-load">
@@ -328,6 +358,7 @@
             <button id="cooling-last-sensitivity" class="text-button" hidden>Review temperature sensitivity</button>
             <button id="cooling-last-startup" class="text-button" hidden>Review last peak comparison</button>
             <button id="cooling-last-fins" class="text-button" hidden>Review 12 fin designs</button>
+            <button id="cooling-last-network" class="text-button" hidden>Review fan comparison</button>
           </div>
           <button id="export-json" class="button secondary" disabled>↧ Export snapshot</button>
           <button id="export-native-report" class="button secondary" disabled>↧ Export native report</button>

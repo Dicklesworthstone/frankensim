@@ -114,7 +114,11 @@ pub const INSTRUMENT_REED_BLOCK_SAMPLES: usize = 480;
 /// The fixed sample rate of the exposed reed image.
 pub const INSTRUMENT_REED_SAMPLE_RATE_HZ: u32 = 48_000;
 const INSTRUMENT_REED_MAX_PRESSURE_PA: f64 = 8_000.0;
-const INSTRUMENT_REED_FULL_SCALE_PA: f64 = 200.0;
+/// A sample is the pressure inside the bore. Under a rigid reed-lay closure
+/// stop, standing-wave reflection against the closed mouthpiece can reach up to
+/// twice the blowing pressure (`2 * p_mouth`), so full scale carries 2× headroom
+/// over `INSTRUMENT_REED_MAX_PRESSURE_PA` to avoid hard-clipping strong notes.
+const INSTRUMENT_REED_FULL_SCALE_PA: f64 = 2.0 * INSTRUMENT_REED_MAX_PRESSURE_PA;
 const INSTRUMENT_REED_LINE_SAMPLES: usize = 4_800;
 
 thread_local! {
@@ -899,6 +903,24 @@ mod tests {
                 .iter()
                 .all(|sample| sample.is_finite() && sample.abs() <= 1.0)
         );
+    }
+
+    #[test]
+    fn the_reeds_sound_is_heard_and_not_cut_off() {
+        for blowing_pa in [2_800.0, 5_000.0, 6_800.0] {
+            let (mut loudest, mut cut_off) = (0.0_f64, 0);
+            for block in 0..100 {
+                for sample in run_instrument_reed(blowing_pa) {
+                    cut_off += usize::from(sample.abs() >= 1.0);
+                    if block >= 50 {
+                        loudest = loudest.max(sample.abs());
+                    }
+                }
+            }
+            println!("blown at {blowing_pa} Pa: loudest sample {loudest:.3}, {cut_off} cut off");
+            assert_eq!(cut_off, 0, "at {blowing_pa} Pa");
+            assert!(loudest > 0.1, "at {blowing_pa} Pa the loudest sample is {loudest}");
+        }
     }
 
     /// Native measurement seam for the actual 480-sample public wrapper.

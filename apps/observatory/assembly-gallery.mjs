@@ -1,5 +1,5 @@
 // Allow-listed catalog and admission validator for tracked canonical `.fsim`
-// assemblies (`examples/assemblies/*.fsim`).
+// assemblies in examples/assemblies and data/kitchens/descriptions.
 //
 // Browser requests select an entry by static `id`, an allowed `analysis` mode,
 // and optional bounded `.fsim` source text for local counterfactual edits.
@@ -18,6 +18,9 @@ const PACKS = Object.freeze({
   srm: 'examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk',
   n2: 'examples/assemblies/packs/nitrogen-n2-mcbride2002-lemmon2004.fsmcdpk',
   a36: 'examples/assemblies/packs/steel-a36-onlinemetals-reference.fsmcdpk',
+  a500: 'examples/assemblies/packs/steel-a500-grade-c-chs-yang-tousignant-2022.fsmcdpk',
+  a572: 'examples/assemblies/packs/steel-a572-grade50-lee-choi-2021.fsmcdpk',
+  a615: 'examples/assemblies/packs/rebar-a615-grade60-gerdau-jenkins-2015.fsmcdpk',
   rope: 'examples/assemblies/packs/wire-rope-6x19m-fc-aisi-us4887422-pfeifer.fsmcdpk',
   oil: 'examples/assemblies/packs/shell-heat-transfer-oil-s2-2011.fsmcdpk',
   steel316: 'examples/system/steel316/stainless-316-nasa.fsmcdpk',
@@ -37,19 +40,77 @@ const PACKS = Object.freeze({
   balsa: 'examples/assemblies/packs/balsa-fpl-gtr282.fsmcdpk',
   naca0012: 'examples/assemblies/packs/airfoil-naca0012-sheldahl-klimas-1981.fsmcdpk',
   gearIso: 'examples/assemblies/packs/iso1996-method-c-spur-20t-40t.fsintpk',
+  film: 'examples/contact-pair/cold-hot.fsintpk',
+  pa6: 'examples/assemblies/packs/basf-ultramid-b3s.fsmcdpk',
+  pa66: 'examples/assemblies/packs/basf-ultramid-a3k.fsmcdpk',
+  pom: 'examples/assemblies/packs/ensinger-tecaform-ah-natural.fsmcdpk',
+  pet: 'examples/assemblies/packs/ensinger-tecapet-white.fsmcdpk',
+  pmma: 'examples/assemblies/packs/plexiglas-gs-clear-reference.fsmcdpk',
+  kraft: 'examples/assemblies/packs/gray-stuart-2019-140ktl.fsmcdpk',
+  bFlute: 'examples/assemblies/packs/gray-stuart-2019-b-flute-140ktl-150rfm-140ktl.fsmcdpk',
+  nac: 'examples/assemblies/packs/concrete-nac-wc045-moreno2019.fsmcdpk',
+  ca25: 'examples/assemblies/packs/concrete-ca25-wc045-moreno2019.fsmcdpk',
+  argex: 'examples/assemblies/packs/concrete-argex-wc045-moreno2019.fsmcdpk',
+  pasteA0: 'examples/assemblies/packs/abd-elrahman-2020-paste-a0.fsmcdpk',
+  brickPpw0: 'examples/assemblies/packs/ahmed-2023-brick-ppw0.fsmcdpk',
+  brickPpw10: 'examples/assemblies/packs/ahmed-2023-brick-ppw10.fsmcdpk',
+  mortar: 'examples/assemblies/packs/cement-mortar-wc045-moreno2019.fsmcdpk',
+  gypsum: 'examples/assemblies/packs/gypsum-board-5-8-cfast.fsmcdpk',
+  gypsumX: 'examples/assemblies/packs/gypsum-board-type-x-5-8-cfast.fsmcdpk',
+  firepanel: 'examples/assemblies/packs/fermacell-firepanel-a1-125.fsmcdpk',
+  siliconP41: 'examples/assemblies/packs/silicon-p41-jaakkola-2014.fsmcdpk',
+  clt3: 'examples/assemblies/packs/stora-enso-clt-100-l3s-bsl02-2026.fsmcdpk',
+  clt5: 'examples/assemblies/packs/stora-enso-clt-100-l5s-bsl02-2026.fsmcdpk',
+  redPine: 'examples/assemblies/packs/red-pine-ethanolamine-copper-lebow-2010.fsmcdpk',
+  oak: 'examples/assemblies/packs/oak-pressure-treatment-sahin-kol-2010.fsmcdpk',
+  epoxy2216: 'examples/assemblies/packs/3m-2216-gray-cured-2024.fsmcdpk',
+  rtv167: 'examples/assemblies/packs/momentive-rtv167-seven-day-cure-2021.fsmcdpk',
+  epoxy8329: 'examples/assemblies/packs/mg-chemicals-8329tcf-cured-2018.fsmcdpk',
+  ti64: 'examples/assemblies/packs/titanium-ti6al4v-mil-hdbk-5j.fsmcdpk',
+  az31b: 'examples/assemblies/packs/magnesium-az31b-mil-hdbk-5j.fsmcdpk',
+  tungsten: 'examples/assemblies/packs/tungsten-pure-ho-1972.fsmcdpk',
+  denseW: 'examples/assemblies/packs/tungsten-fully-dense-nasa-snp-2024.fsmcdpk',
+  limestone: 'examples/assemblies/packs/limestone-madera-vc1-usgs-1987.fsmcdpk',
+  coarseSand: 'examples/assemblies/packs/coarse-sand-pns3-lukawska-2020.fsmcdpk',
+  gravel: 'examples/assemblies/packs/gravel-pns4-lukawska-2020.fsmcdpk',
+  clay: 'examples/assemblies/packs/clay-ps6-lukawska-2020.fsmcdpk',
+  bitumen: 'examples/assemblies/packs/asphalt-binder-petroleum-nbs-mp97-thermal.fsmcdpk',
+  hotMix: 'examples/assemblies/packs/asphalt-mixture-hma-neat-doruk2026.fsmcdpk',
+  silver: 'examples/assemblies/packs/silver-pure-ho-1972.fsmcdpk',
+  gold: 'examples/assemblies/packs/gold-pure-ho-1972.fsmcdpk',
+  wisaBirch: 'examples/assemblies/packs/wisa-birch-plywood-18mm-upm007-2026.fsmcdpk',
+  wisaSpruce: 'examples/assemblies/packs/wisa-spruce-plywood-18mm-upm001-2026.fsmcdpk',
+  smartply: 'examples/assemblies/packs/smartply-strongdeck-osb4-30mm-reference.fsmcdpk',
+  egger18: 'examples/assemblies/packs/egger-p5-particleboard-18mm-2026.fsmcdpk',
+  egger22: 'examples/assemblies/packs/egger-p5-particleboard-22mm-2026.fsmcdpk',
+  dryPly: 'examples/assemblies/packs/plywood-dry-nist-srd81.fsmcdpk',
+  conditionedPly: 'examples/assemblies/packs/plywood-10-percent-water-nist-srd81.fsmcdpk',
+  pur40: 'examples/assemblies/packs/kairyte-2020-pur40-2p1-20.fsmcdpk',
+  xps4: 'examples/assemblies/packs/francke-2025-xps4.fsmcdpk',
+  cellulose: 'examples/assemblies/packs/petcu-2023-cellulose-p4.fsmcdpk',
+  glassBoard: 'examples/assemblies/packs/glass-fiber-board-nist-srm1450e.fsmcdpk',
+  mineralWool: 'examples/assemblies/packs/mineral-wool-nist-srd81.fsmcdpk',
 });
 
-const item = (id, title, {materials = [], interfaces = [], analyses = ['transient'], defaultAnalysis = analyses[0], summary}) =>
+const item = (id, title, {materials = [], interfaces = [], analyses = ['transient'], defaultAnalysis = analyses[0],
+  summary, directory = 'examples/assemblies', nativeReason = ''}) =>
   Object.freeze({
     id,
     title,
-    file: `examples/assemblies/${id}.fsim`,
+    file: `${directory}/${id}.fsim`,
+    nativeReason,
     materials: Object.freeze([...materials]),
     interfaces: Object.freeze([...interfaces]),
     analyses: Object.freeze([...analyses]),
     defaultAnalysis,
     summary,
   });
+
+const coldRoom = 'cold-chain-walkins-blast-chillers-and-ice-machines';
+const plateSolve = 'Use native analysis for the finite-element temperature field.';
+const kitchen = (family, id, title, options) => item(id, 'Kitchen · ' + title, {
+  directory: 'data/kitchens/descriptions/' + family, interfaces: [PACKS.film], ...options,
+});
 
 export const ASSEMBLY_GALLERY = Object.freeze([
   item('forced_oscillator', 'Forced damped oscillator', {
@@ -62,6 +123,86 @@ export const ASSEMBLY_GALLERY = Object.freeze([
     analyses: ['stationary'],
     defaultAnalysis: 'stationary',
     summary: 'Steady heat flow. Independent face tolerances take the temperature difference outside the 20 K condition. Compare with fixed face temperatures.',
+  }),
+  item('insulation_panels', 'Insulation before and after conditioning', {
+    materials: [PACKS.pur40, PACKS.xps4, PACKS.cellulose, PACKS.glassBoard, PACKS.srm, PACKS.mineralWool],
+    analyses: ['stationary'],
+    summary: 'Run and pin the original, then apply the exposure tests. Compare each panel to itself. Sizes and face temperatures differ between panels.',
+  }),
+  item('silicon_cantilevers', 'Silicon cantilevers · two crystal directions', {
+    materials: [PACKS.siliconP41],
+    nativeReason: 'Use native analysis for the planar frame solver.',
+    summary: 'Compare two 1 mm beams under the same 5 µN tip load. The crystal cut changes the axial stiffness. Each beam uses one element, lumped mass and reference density. The measured stiffnesses describe wafer P4.1.',
+  }),
+  item('timber_strips', 'Cross-laminated timber · three or five layers', {
+    materials: [PACKS.clt3, PACKS.clt5],
+    nativeReason: 'Use native analysis for the planar frame solver.',
+    summary: 'Bend four 5 m strips under the same 10 N tip load. Compare cuts along and across the face grain of two 100 mm Stora Enso panels. The one-element model uses bonded layers and reference mass. It omits shear flexibility and cannot predict failure.',
+  }),
+  item('red_pine_bending', 'Red pine · pressure treatment and bending', {
+    materials: [PACKS.redPine],
+    nativeReason: 'Use native analysis for the planar frame solver.',
+    summary: 'Compare a control and three copper treatments at 100 N. Two elements span 356 mm of clear sapwood. The model uses group bending means and estimated inertia. Differences are small relative to sample scatter. The experiment did not establish a stiffness trend with pressure.',
+  }),
+  item('oak_heat', 'Oak · heat flow after pressure treatment', {
+    materials: [PACKS.oak],
+    analyses: ['stationary'],
+    summary: 'Compare uncoated oak with borax or boric acid treatment and an untreated control. Heat crosses 20 mm under a 1 K difference. This estimate uses a scalar hot-wire measurement for each group.',
+  }),
+  item('adhesive_heat', 'Adhesives · epoxy and silicone heat flow', {
+    materials: [PACKS.epoxy2216, PACKS.rtv167, PACKS.epoxy8329],
+    analyses: ['stationary'],
+    summary: 'Compare 2216 Gray epoxy, RTV167 silicone and 8329TCF filled epoxy. A 1 K difference drives heat through each 0.5 mm layer. Double one thickness to see its effect. These are bulk estimates without interface resistance.',
+  }),
+  item('limestone_heat', 'Limestone · heat flow at four core depths', {
+    materials: [PACKS.limestone],
+    analyses: ['stationary'],
+    summary: 'Use the measured vertical conductivity of four preserved Madera Limestone cores in equal 50 mm samples. Compare heat rates under an 8 K drop. Each depth has a measured porosity. Saturation is unknown.',
+  }),
+  item('soil_heat', 'Soil · moisture and heat flow', {
+    materials: [PACKS.coarseSand, PACKS.gravel, PACKS.clay],
+    analyses: ['stationary'],
+    summary: 'Compare dry and saturated sand and gravel, then dry and naturally moist clay. Each 100 mm layer has a 1 m² face and a 1 K drop. Double the saturated gravel thickness. The measured conductivities stay fixed. Water does not move.',
+  }),
+  item('pavement_heat', 'Asphalt · binder and compacted hot mix', {
+    materials: [PACKS.bitumen, PACKS.hotMix],
+    analyses: ['stationary'],
+    summary: 'Compare pure bitumen and a hot mix with 6% binder and 4.44% air voids. Each sample is 50 mm thick with a 10 K drop. Double the hot mix thickness and check the two heat rates. Each uses a separate 30 °C reference.',
+  }),
+  item('metal_heat', 'Metals · heat flow through five cubes', {
+    materials: [PACKS.ti64, PACKS.az31b, PACKS.tungsten, PACKS.silver, PACKS.gold],
+    analyses: ['stationary'],
+    summary: 'Compare Ti-6Al-4V, AZ31B, tungsten, silver and gold at 300 K. Hold opposite faces of each 10 mm cube 1 K apart. Double the length of one heat path to see how much its heat flow changes. The model neglects contact resistance.',
+  }),
+  item('wood_panels', 'Plywood, OSB and particleboard', {
+    materials: [PACKS.wisaBirch, PACKS.wisaSpruce, PACKS.smartply, PACKS.egger18, PACKS.egger22, PACKS.dryPly, PACKS.conditionedPly],
+    analyses: ['stationary'],
+    summary: 'Compare heat flow per square metre at a 1 K difference. Look for the effect of board thickness in the 18 and 22 mm P5 pair. The dry and conditioned plywood fits describe different specimens.',
+  }),
+  item('firepanel_motion', 'Firepanel A1 · density tolerance and travel', {
+    materials:[PACKS.firepanel],
+    summary:'Push a 12.5 mm board for half a second. Compare final speed against 0.41 m/s. Open the parameter term to see how much the stated density tolerance can move the result. Measurement uncertainty is unknown. No fire or structural performance is modeled.',
+  }),
+  item('masonry_panels', 'Cement paste, mortar, brick and wallboard', {
+    materials: [PACKS.pasteA0, PACKS.brickPpw0, PACKS.brickPpw10, PACKS.mortar, PACKS.gypsum, PACKS.gypsumX],
+    analyses: ['stationary'],
+    summary: 'Compare separate 1 m² panels across 1 K. Pin a run, then double the first brick thickness. The wallboards use CFAST model inputs. For two layers in series, open Run system scene and choose Brick and wallboard.',
+  }),
+  item('concrete_panels', 'Normal and lightweight concrete panels', {
+    materials: [PACKS.nac, PACKS.ca25, PACKS.argex], analyses: ['stationary'],
+    summary: 'Compare steady heat flow through 200 mm of three oven-dried mixes at a 1 K difference. Pin a run, then change the first box dimension of one panel to test another thickness.',
+  }),
+  item('nylon_acetal_slabs', 'Nylon and acetal slabs', {
+    materials: [PACKS.pa6, PACKS.pa66, PACKS.pom], analyses: ['stationary'],
+    summary: 'Compare heat flow through 5 mm of PA6, PA66 and POM-C with a 1 K difference across each slab. Moisture conditions are unspecified.',
+  }),
+  item('pet_pmma_slabs', 'PET and cast acrylic slabs', {
+    materials: [PACKS.pet, PACKS.pmma], analyses: ['stationary'],
+    summary: 'Compare heat flow through 5 mm of PET and PMMA at the same 1 K difference. Each conductivity is held at its card value.',
+  }),
+  item('paper_and_b_flute', 'Kraft liner and corrugated board', {
+    materials: [PACKS.kraft, PACKS.bFlute], analyses: ['stationary'],
+    summary: 'Compare heat flow through a 0.174 mm liner and a 2.90 mm B-flute board at the same area and 1 K difference. The board uses its measured through-face resistance.',
   }),
   item('elevator', 'Otis pawl-and-rack safety catch', {
     materials: [PACKS.a36, PACKS.rope],
@@ -186,6 +327,23 @@ export const ASSEMBLY_GALLERY = Object.freeze([
     materials: [PACKS.al2024],
     summary: 'Lifshitz-Roukes Debye-peak Al 2024-T3 cantilever converting bending energy strictly into beam heating.',
   }),
+  item('a500_tubes', 'A500 steel · bending two round tubes', {
+    materials: [PACKS.a500],
+    nativeReason: 'Use native analysis for the planar frame solver.',
+    summary: 'Apply 250 N to the tip of each 6 m cantilever. Compare motion, stress and strain energy in two measured Grade C sections. Each has one elastic element with reference density. The model omits the weld and joint.',
+  }),
+  item('a572_stiffness', 'A572 steel · stiffness at two temperatures', {
+    materials: [PACKS.a572, PACKS.a36],
+    summary: 'Compare Grade 50 steel at 25 and 600 °C. Each 50 mm gauge section acts as an axial spring carrying the same slider. Give both sliders an initial speed of 5 mm/s. Change 873.15K to 473.15K to try the measured modulus at 200 °C. Each temperature stays fixed.',
+  }),
+  item('a615_tension', 'A615 rebar · two sizes from one heat', {
+    materials: [PACKS.a615, PACKS.a36],
+    summary: 'Give two identical sliders the same speed and compare the first 3 ms of extension. The #3 and #5 bars use Gerdau coupon stiffnesses and nominal bar areas. Change both speeds from 0.24m/s to 0.12m/s to halve the displacement. This is an elastic model of the bars alone.',
+  }),
+  item('tungsten_beam', 'Tungsten · bending and heating', {
+    materials: [PACKS.denseW],
+    summary: 'Start a 100 mm cantilever with a tip speed of 1 m/s. Watch it warm as it bends. Change all three temperatures from 300 K to 500 K to compare two states of NASA’s fully dense reference.',
+  }),
   item('pires_fonseca_laminar_fin_cht', 'L4 laminar flat-strip fin conjugate heat transfer', {
     materials: [PACKS.alum],
     summary: 'Pires-Fonseca (2024) Model 2 aluminum fin channel (Re=1200) lowered onto VoxelChtDomain (SIMPLEC + energy).',
@@ -229,6 +387,46 @@ export const ASSEMBLY_GALLERY = Object.freeze([
     materials: [PACKS.steel, PACKS.alum],
     interfaces: [PACKS.gearIso, PACKS.bougoffa],
     summary: 'Grashof crank-rocker four-bar transmission (l1=0.24 m, l2=0.08 m, l3=0.20 m, l4=0.18 m) with fail-closed rotating-machine monitor.',
+  }),
+  kitchen('commercial-deep-fryers', 'f1361_electric_fryer_17kw_50lb', 'Electric fryer', {
+    materials: [PACKS.oil, PACKS.alum, PACKS.water],
+    summary: 'Full vat with 25.58 kg of reference oil, an aluminum block and a large water reservoir. Compare 400 s at 17,400 W with a lower power. For the rated fill, choose the 50 lb charge.',
+  }),
+  item('fryer_charge', 'Kitchen · Electric fryer · 50 lb charge', {
+    materials: [PACKS.oil, PACKS.steel316, PACKS.a36], interfaces: [PACKS.film],
+    summary: 'Heat 22.68 kg of reference oil against a 2 mm stainless liner and a fixed room temperature. Compare 17,400 W with half power. The grade, thickness and contact films are assumptions. No thermostat or food load.',
+  }),
+  kitchen('combi-ovens', 'f1496_convection_oven_15kw_5pan', 'Five-pan convection oven', {
+    materials: [PACKS.alum, PACKS.water],
+    summary: 'Compare the oven cavity and five-pan load temperatures over 2,300 s.',
+  }),
+  kitchen('gas-ranges-and-woks', 'f1521_gas_open_top_28k', 'Gas range and pot', {
+    materials: [PACKS.alum, PACKS.water], interfaces: [PACKS.film, PACKS.atkins],
+    summary: 'Compare the pot and water temperatures with 3,850 W of heat delivered to the pot.',
+  }),
+  kitchen('hot-holding-cabinets-and-cambros', 'f2140_electric_cabinet_1650w_22ft3', 'Holding cabinet', {
+    materials: [PACKS.alum, PACKS.water],
+    summary: 'Compare liner and skin over 20 minutes. Aluminum represents the steel liner’s heat capacity. A large water mass holds the room temperature nearly steady.',
+  }),
+  kitchen('electric-and-induction-ranges', 'f1521_induction_hob_2p6kw', 'Induction hob', {
+    materials: [PACKS.water], interfaces: [], nativeReason: 'The hob supply and vessel inputs require native analysis.',
+    summary: 'Track water temperature under a 2,710 W power command at 25 kHz.',
+  }),
+  kitchen('griddles-charbroilers-and-salamanders', 'f1275_electric_griddle_11kw_36in', 'Griddle', {
+    materials: [PACKS.a36], nativeReason: plateSolve,
+    summary: 'Inspect the centre surface of the steel plate as the element bank heats it from below.',
+  }),
+  kitchen('exhaust-hoods-makeup-air-and-hvac', 'f1704_electric_hot_top_22kw_idle', 'Hot top at idle', {
+    materials: [PACKS.a36], nativeReason: plateSolve,
+    summary: 'Track the hot plate surface as it transfers heat to the canopy air.',
+  }),
+  kitchen(coldRoom, 'fpt2013_tomato_sauce_3in_walkin_freezer', 'Pan in a walk-in freezer', {
+    materials: [PACKS.water], nativeReason: plateSolve,
+    summary: 'Initial 1,600 s of cooling for a 3-inch pan. The centre probe uses a water model. No freezing or food safety prediction.',
+  }),
+  kitchen(coldRoom, 'fpt2013_tomato_sauce_3in_walkin_refrigerator', 'Pan in a walk-in refrigerator', {
+    materials: [PACKS.water], nativeReason: plateSolve,
+    summary: 'Initial 3,000 s of cooling for a 3-inch pan using water. A debug solve can exceed the time budget. No food safety prediction.',
   }),
 ]);
 
@@ -535,6 +733,10 @@ export const FIN_STUDIES = new Map([
 ]);
 
 export const GEOMETRY_STUDIES = new Map([
+  ['forced_oscillator', {name:'spring_two_loads', analysis:'transient', probe:'mass_pos',
+    title:'Spring stiffness', objective:'Position at 50 ms', stat:'final', unit:'m', target:0.005,
+    variable:'joint', owner:'spring_damper', field:'stiffness', lower:100, upper:12000,
+    loads:{light:10, heavy:25}, evaluations:16, solver:'fs-uq-lhs-doe'}],
   ['balance_hairspring', {name:'hairspring_rate_study', analysis:'transient', probe:'turn',
     title:'Blade thickness', objective:'Balance frequency', stat:'beat-frequency', unit:'Hz', target:'4.0',
     owner:'hairspring', field:'blade-thickness', lower:0.00004, upper:0.000065, evaluations:24, solver:'fs-dfo-nelder-mead',
@@ -608,7 +810,58 @@ export function selectedGeometry(original, report, study, target) {
       || r.optimum_budget_target !== 'accepted-incumbent' || r.optimum_budget_design_x?.[0] !== x)
     throw new Error('No matching feasible geometry for this target and assembly.');
   checkObjectiveGradient(r, study.probe);
+  if (study.loads) {
+    const rows = designRanking(r);
+    if (rows.length !== 8 || r.evaluations_used !== 16 || r.stop_reason !== 'doe-sweep-complete'
+        || best.scenario_results?.length !== 2
+        || Object.keys(study.loads).some(name => !best.scenario_results.some(s => s.name === name
+          && s.feasible && Number.isFinite(s.raw_objective_qoi) && s.steps === 50))
+        || !rows.every(row => Object.hasOwn(study.loads, row.worst_scenario))
+        || !best.scenario_results.some(s => s.name === best.worst_scenario && s.raw_objective_qoi === best.raw_objective_qoi)
+        || r.constraints?.length !== 1 || r.constraints[0].probe !== 'mass_vel' || r.constraints[0].unit !== 'm/s'
+        || r.constraints[0].stat !== 'max' || r.constraints[0].relation !== 'at-most' || r.constraints[0].limit !== 0.4)
+      throw new Error('Expected eight springs at both loads with a peak velocity limit.');
+    return springTrial(original, x, best.worst_scenario);
+  }
   return resizedPart(original, study, x);
+}
+
+// Keep the CLI's feasible-first order. Each row reports the worst objective
+// value, which can come from a different case than a violated constraint.
+export function designRanking(r) {
+  const rows = r.doe_ranking, best = r.best_design;
+  if (rows == null) return [];
+  const same = (a,b) => a.length === b.length && a.every((x,i) => x === b[i]);
+  if (r.solver_used !== 'fs-uq-lhs-doe' || !Array.isArray(rows) || !rows.length
+      || rows.length !== r.iterations_completed || new Set(rows.map(p => p?.iter)).size !== rows.length
+      || rows.some((p,i) => {
+        const prev = rows[i - 1];
+        return p?.rank !== i + 1 || !Number.isSafeInteger(p.iter) || p.iter < 1 || p.iter > rows.length
+          || ![p.raw_objective_qoi, p.scalar_objective, p.max_violation].every(Number.isFinite)
+          || p.max_violation < 0 || p.feasible !== (p.max_violation === 0)
+          || !Array.isArray(p.x) || p.x.length !== r.variables.length
+          || p.x.some((v,j) => !Number.isFinite(v) || v < r.variables[j].lower || v > r.variables[j].upper)
+          || !Array.isArray(p.discrete) || p.discrete.length !== r.card_variables.length
+          || p.discrete.some(n => !Number.isSafeInteger(n) || n < 0)
+          || (best.scenario_results ? !best.scenario_results.some(s => s.name === p.worst_scenario) : p.worst_scenario != null)
+          || (prev && (prev.max_violation > p.max_violation
+            || (prev.max_violation === p.max_violation && prev.scalar_objective > p.scalar_objective)));
+      })
+      || !same(rows[0].x, best.x) || !same(rows[0].discrete, best.discrete)
+      || ['raw_objective_qoi','scalar_objective','max_violation','worst_scenario'].some(k => rows[0][k] !== best[k]))
+    throw new Error('The design ranking disagrees with its sampled points or selected design.');
+  return rows;
+}
+
+export function springTrial(original, stiffness, scenario) {
+  const study = GEOMETRY_STUDIES.get('forced_oscillator');
+  const spring = ':stiffness 200N/m', force = ':history (constant 10N)';
+  if (!Object.hasOwn(study.loads, scenario) || !Number.isFinite(stiffness)
+      || stiffness < study.lower || stiffness > study.upper
+      || original.split(spring).length !== 2 || original.split(force).length !== 2)
+    throw new Error('Choose a sampled spring and a load on the original oscillator.');
+  return original.replace(spring, ':stiffness ' + stiffness + 'N/m')
+    .replace(force, ':history (constant ' + study.loads[scenario] + 'N)');
 }
 
 function resizedPart(original, study, x) {
@@ -730,6 +983,27 @@ export function changePrecision(source, mode) {
   if (range) return source.slice(0, range[0]) + mode + source.slice(range[1]);
   if (!versionEnd) throw new Error('Use the editor to add a precision clause to this assembly.');
   return source.slice(0, versionEnd) + ' (precision ' + mode + ')' + source.slice(versionEnd);
+}
+
+// Keep the load, mesh, probes and sampling clock identical for a pinned overlay.
+export function staticTubes(source) {
+  const mode = ':mode (dynamic)';
+  if (!source.includes('(assembly "a500_tubes"') || source.split(mode).length!==3)
+    throw new Error('Expected the two dynamic cantilevers in the A500 example.');
+  return source.replaceAll(mode,':mode (static :load-steps 1)');
+}
+
+// The three literature endpoints are separate experiments. Each replacement
+// keeps the source's joint conditions together, including P4 packing density.
+export function conditionInsulation(source) {
+  const edits = [
+    ['aging-duration-at-70c 0s', 'aging-duration-at-70c 1814400s'],
+    ['immersion-duration 0s freeze-thaw-cycles 0', 'immersion-duration 2419200s freeze-thaw-cycles 300'],
+    ['bulk-density 49.7kg/m^3 source-moisture-protocol 0', 'bulk-density 62kg/m^3 source-moisture-protocol 1'],
+  ];
+  if (!source.startsWith('(assembly "insulation_panels"') || edits.some(([before]) => source.split(before).length !== 2))
+    throw new Error('The tracked insulation layout changed. Check the exposure conditions in the source.');
+  return edits.reduce((draft, [before, after]) => draft.replace(before, after), source);
 }
 
 // Match the fixed-face control in fs-cli/tests/assembly_run.rs. The prescribed
