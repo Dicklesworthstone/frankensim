@@ -116,7 +116,7 @@ apart by 2.0 dB. In the air that cannot steepen the difference is 7.1 dB. The le
 `data/instruments/measured-tones/trumpet-bach37-iowa.json`, and a test of the page repeats the comparison.
 
 These recordings enter the performance in two places only: how loud the notes are against each other (Lung pressure, in the table
-below), and how heavy the lips may be on three held notes of the opening.
+below), and how heavy the lips may be on two held notes of the opening.
 
 ## The player
 
@@ -208,12 +208,14 @@ column, each a part of the usual value). The amounts come from what sets the two
 recording decides how this F differs from the other, and the tone of a low F stays the model's. Of 24 answers about the opening, 21 put the
 call with this F nearer to the recording.
 
-Three held notes of the call have heavier lips than its quick ones. In the B♭s at 0.9 and 1.6 s 1.6 times as much moves, with more
-breath, so that they stay as loud, and in the high F at 3.6 s 1.3 times as much. Without that these three are brighter than a trumpet
-gets. With it the B♭s stand 1 and 2 dB from 3 to 5 kHz, and 1 and 3 dB from 5 to 8 kHz, over the brightest fortissimo that the
-University of Iowa recorded in a dead room, and the high F stands under it. How much heavier these lips are was chosen by listening,
-among 1.3, 1.45 and 1.6 times, when all lips of the call were still as heavy as the tune's. In the church, from 5 to 10 kHz against their
-own middle, the three notes stand 1, 2 and 7 dB under the recorded ones.
+Two held notes of the call have heavier lips than its quick ones. In the B♭s at 0.9 and 1.6 s 1.6 times as much moves, with more
+breath, so that they stay as loud. Without that they are brighter than a trumpet gets. With it they stand 1 and 2 dB from 3 to 5 kHz,
+and 1 and 3 dB from 5 to 8 kHz, over the brightest fortissimo that the University of Iowa recorded in a dead room. How much heavier
+these lips are was chosen by listening, among 1.3, 1.45 and 1.6 times, when all lips of the call were still as heavy as the tune's. The
+held high F at 3.6 s has the call's light lips. It stands 1.5 dB over that fortissimo from 3 to 5 kHz and 0.5 dB from 5 to 8 kHz. With
+lips 1.3 times as heavy it stood under it. The lighter ones were called nearer to the recording in 19 of 24 answers, each of them marked
+as a guess. In the church the three notes' harmonics from 5 to 10 kHz, against those from 0.3 to 3 kHz, stand 1, 1 and 3 dB under the
+recorded ones. With the heavier lips the F stood 8 dB under.
 
 The last column comes from practice. The player starts a note at its own place in the piece, after the notes before it, with other
 settings each time: a stronger or longer push of breath (`puff`, a part of the note's breath, and `back`, seconds), another tension of
@@ -268,7 +270,7 @@ under the trumpet, and these finer readings are left out.
 | What | Value | Kind |
 |---|---|---|
 | Lung pressure | 17.5 Pa for each hertz of the note in the tune, times 1.22 on the low F and 0.92 to 1.02 on the others. In the opening call 11.7 Pa, times 0.98 to 1.17, and 24.4 Pa on its two low Fs. 19.0 kPa at the most | choice, made by listening from the player's side (see The church). N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The factors make the level at the bell climb with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
-| Moving mass of both lips | 0.17 g at B♭4 in the tune and 0.06 g in the opening call, falling as one over frequency. The call's low Fs keep the tune's, and four of its notes have 1.3 to 1.6 times as much as others of their name | choice, the call's made by listening. The rule is Adachi and Sato's, and the tune's mass is close to theirs |
+| Moving mass of both lips | 0.17 g at B♭4 in the tune and 0.06 g in the opening call, falling as one over frequency. The call's low Fs keep the tune's, and three of its notes have 1.45 or 1.6 times as much as others of their name | choice, the call's made by listening. The rule is Adachi and Sato's, and the tune's mass is close to theirs |
 | Lips' own frequency against the note | 0.95 to 1.02 in the tune, 0.99 to 1.05 in the opening call | chosen on the model alone, where a note starts at once over a wide range of breath |
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes | chosen on the model alone |
 | Breath as the tongue lets go | 35 % above the note's own where nothing else is written, gone after 0.04 s. None in the opening call but on its low Fs | chosen on the model alone; without it the high F of the tune speaks 75 ms late, and light lips speak at once. How much stronger or weaker it is on each tongued note is read from the recording |
