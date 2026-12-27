@@ -819,27 +819,16 @@ function chest(showCage=false){
   return {root,front,poseMl,pose:(p:Float32Array)=>poseMl(p[128]!,p[129]!,p[133]!)};
 }
 
-// The tube and wrist frames are held fixed. Solve the elbow circle once
-// for each grasp. The free swivel is chosen down and out from the ribs.
-// This poses the supporting limbs. It makes no shoulder torque estimate.
-function support(base:T.Vector3,rig:number[][]){
-  const root=new T.Group(),frame=new Part();
-  root.position.copy(base);root.rotation.z=lean;
+// Clavicle, scapula, the bones of one arm and the muscles that move it, in
+// the frame of the chest: +X anterior, +Y up, +Z to the player's right [mm].
+// `along` runs from the radius to the ulna at the wrist. A picture of the
+// supporting limb. It makes no shoulder torque estimate.
+export function armStudy(frame:Part,s:number,shoulder:T.Vector3,elbow:T.Vector3,wrist:T.Vector3,along:T.Vector3){
   const line=(a:T.Vector3,b:T.Vector3,r:number,tint:number)=>{
     frame.cord([a.toArray(),b.toArray()],r,tint,3);
   };
   const ball=(a:T.Vector3,r:number,tint:number)=>frame.oval(a.x,a.y,a.z,r,r,r,tint);
-  for(const s of [-1,1]){
-    const shoulder=new V(-32,-56,s*179);
-    const wrist=new V(rig[s<0?1:5]![0]!*1000+30,-56,s*124)
-      .sub(base).applyAxisAngle(new V(0,0,1),-lean);
-    const axis=wrist.clone().sub(shoulder),reach=axis.length();
-    axis.normalize();
-    const distal=255,proximal=300;
-    const u=(proximal**2+reach**2-distal**2)/(2*reach);
-    const gravity=new V(0,-1,s*.48).projectOnPlane(axis).normalize();
-    const elbow=shoulder.clone().addScaledVector(axis,u)
-      .addScaledVector(gravity,sqrt(Math.max(0,proximal**2-u*u)));
+  {
     const up=elbow.clone().sub(shoulder).normalize(),fore=wrist.clone().sub(elbow).normalize();
     const medial=up.clone().cross(fore).normalize().multiplyScalar(-s);
     const front=fore.clone().projectOnPlane(up).normalize();
@@ -862,7 +851,7 @@ function support(base:T.Vector3,rig:number[][]){
     // carpal row. The broad radial end is on the thumb side.
     for(const k of [-1,1]){
       const joint=forearm(.02,k*4,k*11);
-      const end=wrist.clone().add(new V(-13*k,0,0).applyAxisAngle(new V(0,0,1),-lean));
+      const end=wrist.clone().addScaledVector(along,-13*k);
       const curve=forearm(.47,k*9,k*14);
       frame.cord([joint.toArray(),curve.toArray(),end.toArray()],7.4,bone);
       ball(joint,k>0?10:14,bone);ball(end,k>0?12:8.5,cartilage);
@@ -883,6 +872,27 @@ function support(base:T.Vector3,rig:number[][]){
       bundle(humerus(.95,0,k*11),forearm(.06,k*22),forearm(.7,k*19),
         forearm(1,k*15),17,k>0?0xd76a51:0xab463c);
     }
+  }
+}
+
+// The tube and wrist frames are held fixed. Solve the elbow circle once
+// for each grasp. The free swivel is chosen down and out from the ribs.
+function support(base:T.Vector3,rig:number[][]){
+  const root=new T.Group(),frame=new Part();
+  root.position.copy(base);root.rotation.z=lean;
+  const along=new V(1,0,0).applyAxisAngle(new V(0,0,1),-lean);
+  for(const s of [-1,1]){
+    const shoulder=new V(-32,-56,s*179);
+    const wrist=new V(rig[s<0?1:5]![0]!*1000+30,-56,s*124)
+      .sub(base).applyAxisAngle(new V(0,0,1),-lean);
+    const axis=wrist.clone().sub(shoulder),reach=axis.length();
+    axis.normalize();
+    const distal=255,proximal=300;
+    const u=(proximal**2+reach**2-distal**2)/(2*reach);
+    const gravity=new V(0,-1,s*.48).projectOnPlane(axis).normalize();
+    const elbow=shoulder.clone().addScaledVector(axis,u)
+      .addScaledVector(gravity,sqrt(Math.max(0,proximal**2-u*u)));
+    armStudy(frame,s,shoulder,elbow,wrist,along);
   }
   frame.build(root);
   return root;

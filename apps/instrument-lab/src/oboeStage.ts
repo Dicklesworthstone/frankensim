@@ -9,6 +9,9 @@ import { drilled, keywork, portLayout } from "./oboeMechanism";
 import { fingerPorts, thumbRest } from "./oboeContacts";
 import { drawButtons, type ButtonContact, type HandPlacement } from "./anatomy/buttonGrip.js";
 import { handEnvelope } from "./anatomy/handEnvelope";
+import { armPose } from "./anatomy/arm.js";
+import { suitSleeve } from "./anatomy/graspingArm";
+import { Surface } from "./celloHands";
 import turning from "../../../data/instruments/descriptions/oboe/turned.tsv?raw";
 
 export type PickupGeometry = { soundSpeed: number; seats: number[][]; outlets: number[][] };
@@ -643,21 +646,26 @@ const bands = [[64,.8],[282,1],[290,3.4],[294,.9],[298,.7],
 // Assumed supported grip in the shared hand frame, mm. X follows
 // the tube, Z points through the crowns. The right thumb locates the
 // lower hand on its rest. All nine other digits meet moving keys.
+// Shoulders and elbows are those of a standing player whose oboe hangs
+// 45 degrees below the level (stand() in anatomy/standingPlayer.ts).
 const palms: HandPlacement[] = [
-  {wrist:[213,113,-30],shoulder:[-74,182,-218],elbow:[128,249,-164],
+  {wrist:[213,113,-30],shoulder:[76.4,190,-205.8],elbow:[495.8,293,-312.8],
     origins:[[-24,-17,12],[-31,-39,57],[-9,-35,60],[13,-37,57],[34,-35,52]],
     twists:[-2.5,-.1,-.04,.1,.21]},
-  {wrist:[347,-112,-38],shoulder:[-69,-182,-218],elbow:[249,-267,-149],
+  {wrist:[347,-112,-38],shoulder:[76.4,-190,-205.8],elbow:[629.8,-292,-320.8],
     origins:[[-22,18,12],[-34,38,62],[-12,33,65],[10,36,62],[31,33,57]],
     twists:[2.5,-.12,-.12,-.02,.09]},
 ];
 
+const stance={droop:pi/4,bow:.21}; // the oboe below the level, the head bowed to it, rad
 const restAt:XYZ=[362,0,-21.03]; // underside of the curved thumb cushion, mm
 const hover=.0003; // gap under a waiting little finger, m
+const oralAt=45; // nine presses of five readings, then the tongue, the jaw, the lips and the breath
 function keyHands(model:T.Group, keys:ReturnType<typeof keywork>) {
   const player=new T.Group();
   player.rotation.x=-pi/2;
   model.add(player);
+  const cuffs=new T.Group();
   let paint:ReturnType<typeof drawButtons> | undefined;
   const place=(hole:number)=>{
       const key=keys[hole]!, pin=key.button, pivot=pin.parent!;
@@ -688,10 +696,22 @@ function keyHands(model:T.Group, keys:ReturnType<typeof keywork>) {
     return {at:key.at.map((x,k)=>mix(home.at[k]!,x,s)) as XYZ,tilt:mix(home.tilt,key.tilt,s),
       advance:-gap,stroke:0,force:0,tension:0,resistance:0};
   }
-  return (row:Float32Array|undefined, cut:boolean, sample:Float32Array)=>{
+  return (row:Float32Array|undefined, cut:boolean, sample:Float32Array, clothed=false)=>{
     player.visible=!!row;
     if(!row) return;
-    paint??=drawButtons(player,palms,handEnvelope);
+    if(!paint) {
+      paint=drawButtons(player,palms,handEnvelope);
+      // Past the cuff the close view shows a sleeve that fades before the
+      // elbow. The whole player brings the complete ones.
+      for(const own of player.children) if(own instanceof T.Mesh) own.visible=false;
+      player.add(cuffs);
+      for(const palm of palms) {
+        const [wrist,shoulder,guide]=[palm.wrist,palm.shoulder,palm.elbow].map(p=>vector(...p)) as [T.Vector3,T.Vector3,T.Vector3];
+        const {elbow}=armPose(wrist,shoulder,guide), cloth=new Surface(cuffs,.86,true,false,0xffffff,2600);
+        cloth.begin();suitSleeve(cloth,wrist,elbow,shoulder,vector(1,0,0),true);cloth.finish();
+      }
+    }
+    cuffs.visible=!clothed;
     const contacts=fingerPorts.map((hole,i):ButtonContact=>{
       if(i===6 || i===7) return littleFinger(i,row,sample);
       const j=5*i;
@@ -892,6 +912,16 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   assemble(body,parts);
   const keys = keywork(keyGroup,layout,silver,bronze);
   const playKeys=keyHands(model,keys);
+  let dressed:ReturnType<typeof import("./anatomy/standingPlayer").standingPlayer> | undefined;
+  // The head, coat and legs are a separate download, fetched when they are first asked for.
+  async function dress() {
+    if(dressed) return;
+    const {standingPlayer}=await import("./anatomy/standingPlayer");
+    const at=([x,y,z]:readonly number[])=>vector(x!,z!,-y!);
+    dressed??=standingPlayer(model,{mouth:vector(5,0,0),away:vector(1,0,0),top:vector(0,1,0),...stance},
+      [at(palms[0]!.wrist),at(palms[1]!.wrist)],[vector(1,0,0),vector(1,0,0)],
+      (x,z)=>Math.abs(z)<3.6 ? (foil.visible && openFoil ? openFoil : open).surface(Math.max(x+5,.1),z) : 0);
+  }
   const plumes = keys.map(({x,seat,angle}) =>
     arrow(ports,[x,(seat+6)*Math.cos(angle),(seat+6)*Math.sin(angle)],angle,73));
   const register=new T.Group();
@@ -936,7 +966,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   }
   function update(view: string, sample: Float32Array, last: Float32Array, change: boolean, tip=false,
     tap=0, window?:Float32Array, soaked=false, contacts?:Float32Array, anatomy=false) {
-    const mouth = view==="mouth", chest = view==="chest";
+    const mouth = view==="mouth", chest = view==="chest", whole = view==="whole";
     microphones?.(view==="sound" ? tap : -1,sample);
     body.visible = keyGroup.visible = view !== "bore" && view !== "reed" && !mouth && !chest;
     field.visible = view === "bore";
@@ -961,12 +991,17 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
       if (ports.visible) plumes[i]!(sample[flows+i]!);
       if (register.visible && i<3) octaveFlow[i]!(sample[flows+i]!);
     });
-    playKeys(view==="hands" ? contacts : undefined,anatomy,sample);
+    playKeys(view==="hands" || whole && dressed ? contacts : undefined,anatomy,sample,whole);
     showPlayer?.(view,contacts,anatomy);
+    if(dressed) {
+      dressed.root.visible=whole;
+      const air=contacts?.subarray(oralAt);
+      if(whole && air) dressed.pose([air[10]!*1e6,air[11]!*1e6,air[12]!*1000],anatomy);
+    }
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i])))
       paint(sample,tap,window,soaked);
   }
-  return {model,keys,update,exchange,alloy:[finish,polished,satin,leaf],blankVolume,rings};
+  return {model,keys,update,dress,exchange,alloy:[finish,polished,satin,leaf],blankVolume,rings};
 }
 
 /** Reflection cards for WebGL. On WebGPU a panorama here
@@ -1145,6 +1180,26 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
     controls.update();
     return;
   }
+  if (view==="whole") {
+    // From the crown to below the elbows and the bell, a little to the player's right. The body stands upright on the screen.
+    const {droop}=stance,yaw=-.66;
+    stage.getObjectByName("concert")!.visible=true;
+    stage.getObjectByName("backdrop")!.visible=false;
+    stage.quaternion.setFromAxisAngle(vector(0,0,1),-droop)
+      .premultiply(new T.Quaternion().setFromAxisAngle(vector(0,1,0),yaw))
+      .premultiply(new T.Quaternion().setFromAxisAngle(vector(1,0,0),.05));
+    const forward=.13,rise=-.165;
+    stage.position.set(forward*Math.cos(droop)-rise*Math.sin(droop),forward*Math.sin(droop)+rise*Math.cos(droop),0)
+      .negate().applyQuaternion(stage.quaternion);
+    camera.fov=30;
+    const reach=Math.max(.385,.36/aspect);
+    controls.target.set(0,0,0);
+    camera.position.set(0,0,reach/Math.tan(T.MathUtils.degToRad(15)));
+    camera.zoom=1;
+    camera.updateProjectionMatrix();
+    controls.update();
+    return;
+  }
   if (view==="mouth" || view==="chest") {
     const lungs=view==="chest";
     const centre=lungs ? vector(-.01,-.157,0) : inside ? vector(.0003,-.0015,0) : vector(-.001,-.001,0);
@@ -1287,7 +1342,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(35,1,.0005,6);
   const {stage,key,floor,concert,plate} = studio(scene);
-  const {model,keys,update,exchange,alloy,blankVolume,rings} = instrument(stage,geometry,player);
+  const {model,keys,update,dress,exchange,alloy,blankVolume,rings} = instrument(stage,geometry,player);
   // FrankenThreeD keeps prepared draws on the scene. Swapping the skin,
   // ribs and blade section on one scene made WebKit rebuild them on
   // every return and blocked audio delivery. Only the empty roots differ.
@@ -1693,10 +1748,11 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       if (row.length!==count || !row.every(Number.isFinite)) throw new Error("Invalid oboe probe row");
       const pinch=name==="mouth" || name==="lips", zoom=pinch && inside!==anatomy;
       const moved=name==="sound" && station!==tap;
-      if(name==="hands" || pinch || name==="chest") {
-        const hand=name==="hands";
-        const grip=hand ? probe.subarray(119,164) : probe.subarray(164);
-        if((hand ? grip.length!==45 : grip.length!==16 && grip.length!==18 && grip.length!==22) || !grip.every(Number.isFinite))
+      if(name==="hands" || pinch || name==="chest" || name==="whole") {
+        const hand=name==="hands", whole=name==="whole";
+        const grip=hand ? probe.subarray(119,119+oralAt) : probe.subarray(whole ? 119 : 119+oralAt);
+        const oral=grip.length-(whole ? oralAt : 0);
+        if((hand ? grip.length!==oralAt : oral!==16 && oral!==18 && oral!==22) || !grip.every(Number.isFinite))
           throw new Error("Missing contact readings");
         if(inside!==anatomy || !contacts || contacts.length!==grip.length || grip.some((x,i)=>x!==contacts![i])) {
           contacts=grip.slice();
@@ -1718,6 +1774,9 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
         canvas.setAttribute("aria-busy","true");
         canvas.removeAttribute("data-ready");
       }
+      if(name==="whole" && view!==name)
+        dress().then(()=>{if(!disposed && view==="whole"){probeChanged=true;request()}},
+          error=>console.warn("The player could not be loaded.",error));
       // The previous pose may still be a reed close-up while a new
       // page loads. Frame the requested key together with the new view.
       const key = name==="reed" || name==="bore" ? undefined : keys[port];

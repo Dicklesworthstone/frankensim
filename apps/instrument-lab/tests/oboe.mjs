@@ -247,6 +247,13 @@ try {
       await page.click('[data-body="chest"]');
       await page.waitForSelector('#oboe[data-ready="chest"]');
       assert.equal(await page.textContent("#bodyReading"), inflow + "\nLungs " + Math.round(1e6 * (read(55) + read(56))) + " mL");
+      // The whole player reads the same breath, with the load of all nine digits.
+      await page.click('[data-body="whole"]');
+      await page.waitForSelector('#oboe[data-ready="whole"]');
+      const held = [...Array(9).keys()].reduce((sum, i) => sum + read(5 * i + 2), 0);
+      const force = (n) => n > 0 && n < 0.001 ? "<0.001 N" : n.toFixed(n > 0 && n < 0.1 ? 3 : 2) + " N";
+      assert.equal(await page.textContent("#bodyReading"), inflow + " · Tongue " + (read(45) > 0 ? force(read(45)) : "clear")
+        + "\nLips " + force(read(49)) + " / " + force(read(50)) + " · Keys " + force(held));
       await page.click('[data-body="mouth"]');
       // A poised tongue can stay on the blades for more than 20 ms.
       // Verify both edges against actual 12 kHz contact observations,

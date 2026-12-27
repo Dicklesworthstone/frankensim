@@ -100,6 +100,10 @@ const pressed = (button: HTMLElement, yes: boolean) => button.setAttribute("aria
 const names = ["C", "C♯", "D", "E♭", "E", "F", "F♯", "G", "G♯", "A", "B♭", "B"];
 const pitchName = (midi: number) => names[midi % 12] + String(Math.floor(midi / 12) - 1);
 const labels: Record<string, [string, string]> = {
+  whole: [
+    "The player",
+    "One breath feeds the reed, nine fingers and the right thumb hold the oboe. Choose Inside to see the lungs empty and the tendons pull while the piece plays.",
+  ],
   hands: [
     "Finger pressure",
     "Follow a finger from tendon to key. The pad moves against its spring. The left thumb presses up to open the register vent.",
@@ -605,7 +609,7 @@ function toggle() {
 }
 const grip = el<HTMLSelectElement>("grip"), section = el("bodySection");
 const strokeSteps = buttons("stroke-frame");
-const anatomy = (name: string) => name === "hands" || name === "mouth" || name === "lips" || name === "chest";
+const anatomy = (name: string) => name === "whole" || name === "hands" || name === "mouth" || name === "lips" || name === "chest";
 const bodyRow = new Float32Array(119 + bodyWords + 6);
 function showAnatomy(page: Float32Array, field: number, probe: Float32Array) {
   const source = poses.get(page);
@@ -638,7 +642,13 @@ function showAnatomy(page: Float32Array, field: number, probe: Float32Array) {
   const port = fingerPorts[digit] ?? -1;
   const readout = el("bodyReading");
   const mm = (i: number) => (1000 * row[i]!).toFixed(2) + " mm";
-  if ((view === "chest" || view === "lips") && row[61]! > 0) {
+  let load = 0;
+  for (let i = 2; i < 45; i += 5) load += row[i]!;
+  if (view === "whole") {
+    readout.textContent = (row[61]! > 0 ? "Inhale " + (row[61]! * 1000).toFixed(2) + " L/s" : "Lungs "
+      + Math.round(1e6 * (row[55]! + row[56]!)) + " mL") + " · Tongue " + (row[45]! > 0 ? contactForce(row[45]!) : "clear")
+      + "\nLips " + contactForce(row[49]!) + " / " + contactForce(row[50]!) + " · Keys " + contactForce(load);
+  } else if ((view === "chest" || view === "lips") && row[61]! > 0) {
     readout.textContent = "Inhale " + (row[61]! * 1000).toFixed(2) + " L/s"
       + (view === "chest" ? "\nLungs " + Math.round(1e6 * (row[55]! + row[56]!)) + " mL"
         : "\nLip corners " + mm(62));
@@ -664,8 +674,6 @@ function showAnatomy(page: Float32Array, field: number, probe: Float32Array) {
     readout.textContent = "Hole " + (port + 1) + " · Stroke " + mm(j + 1)
       + "\nContact " + contactForce(row[j + 2]!) + " · Flexor " + contactForce(row[j + 3]!);
   } else {
-    let load = 0;
-    for (let i = 2; i < 45; i += 5) load += row[i]!;
     readout.textContent = "Total key load " + contactForce(load);
   }
   stage?.draw(view, bodyRow.subarray(0, 119 + count), variant(), {
@@ -683,10 +691,10 @@ function choose(name: string, port = view === name ? pin : -1) {
   el("bodyInfo").hidden = !body;
   el("keystrip").hidden = body || name === "reed" || name === "waves";
   grip.hidden = view !== "hands";
-  el("findBreath").hidden = !(name === "lips" || name === "chest") || !take().breaths?.length;
+  el("findBreath").hidden = !(name === "lips" || name === "chest" || name === "whole") || !take().breaths?.length;
   el("findStroke").hidden = name !== "mouth" || !take().strokes?.length;
   section.textContent = view === "mouth" ? "Inside" : view === "lips" ? "Seal"
-    : view === "chest" ? "Rib cage" : "Bones";
+    : view === "chest" ? "Rib cage" : view === "whole" ? "Inside" : "Bones";
   pressed(section, false);
   const [topic, caption] = labels[name]!;
   el("topic").textContent = topic;

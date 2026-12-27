@@ -259,6 +259,15 @@ try {
   await page.click("#inside");
   await page.keyboard.up("n");
   await page.waitForFunction(text => document.querySelector("#contact").textContent.startsWith(text), full);
+  // The whole player empties the same two lungs, and fills them again.
+  await page.click('[data-view="whole"]');
+  await page.waitForSelector('#oboe[data-ready="whole"]');
+  await page.waitForFunction(() => /^Lungs 4000 mL\nLips \d\.\d\d · Keys \d+\.\d\d N$/.test(document.querySelector("#contact").textContent));
+  await page.keyboard.down("n");
+  await page.waitForFunction(() => /^Lungs 3\d\d\d mL/.test(document.querySelector("#contact").textContent));
+  await page.keyboard.up("n");
+  await page.waitForFunction(() => /^Inhale /.test(document.querySelector("#contact").textContent));
+  await page.waitForFunction(() => document.querySelector("#contact").textContent.startsWith("Lungs 4000 mL"));
   await page.click('[data-view="hands"]');
   for (const [key, digit, port] of [["z", "4", 15], ["z", "5", 17], ["e", "8", 3]]) {
     await page.selectOption("#digit", digit);

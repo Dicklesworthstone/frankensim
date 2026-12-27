@@ -269,6 +269,15 @@ function draw() {
     if (el("caption").textContent !== message) el("caption").textContent = message;
     return stage?.draw(view, probe, "soaked", { tap });
   }
+  if (view === "whole") {
+    const row = restingPose(), intake = row[oral+16] ?? 0;
+    let load = 0;
+    for (let j = 121; j < oral; j += 5) load += row[j]!;
+    el("contact").textContent = (intake > 1e-8 ? "Inhale " + (1000*intake).toFixed(2) + " L/s"
+      : "Lungs " + Math.round(1e6 * (row[oral+10]! + row[oral+11]!)) + " mL")
+      + "\nLips " + (row[oral+4]! + row[oral+5]!).toFixed(2) + " · Keys " + load.toFixed(2) + " N";
+    return stage?.draw(view, row, "soaked", { inside: inside.getAttribute("aria-pressed") === "true" });
+  }
   if (view === "chest") {
     const row = restingPose();
     const ml = (i: number) => Math.round(row[i]! * 1e6);
@@ -368,18 +377,18 @@ for (const button of document.querySelectorAll<HTMLButtonElement>("[data-view]")
     }
     document.querySelector('[data-view][aria-pressed="true"]')?.setAttribute("aria-pressed", "false");
     view = button.dataset.view!;
-    const moving = view === "hands" || view === "mouth";
+    const moving = view === "hands" || view === "mouth", body = moving || view === "chest" || view === "whole";
     // A tongue stroke and a change of fingering need not be the same
     // event. Carry the exact capture across both cameras while inspecting.
     if (!moving || !slow) livePose();
-    el("grip").hidden = !moving && view !== "chest";
+    el("grip").hidden = !body;
     digit.hidden = view !== "hands";
     lips.hidden = view !== "mouth";
     lips.setAttribute("aria-pressed","false");
     replay.hidden = el("timingStrip").hidden = !moving;
-    inside.hidden = !moving && view !== "chest";
-    inside.textContent = view === "hands" ? "Anatomy" : view === "chest" ? "Rib cage" : "Zoom";
-    inside.title = view === "hands" ? "See bones and tendons" : view === "chest"
+    inside.hidden = !body;
+    inside.textContent = view === "hands" ? "Anatomy" : view === "whole" ? "Inside" : view === "chest" ? "Rib cage" : "Zoom";
+    inside.title = view === "hands" ? "See bones and tendons" : view === "whole" ? "See the lungs, the muscles and the bones" : view === "chest"
       ? "Show the front of the rib cage" : "Look at the contact between tongue and reed";
     inside.setAttribute("aria-pressed","false");
     replay.title = "See the last " + (view === "hands" ? "change of fingering" : "tongue stroke") + " at 1/18 speed";

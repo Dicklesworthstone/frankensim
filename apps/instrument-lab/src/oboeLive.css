@@ -190,7 +190,7 @@ dd{margin:0}
   h1{font-size:clamp(30px,9.6vw,40px)}
   #demo{min-width:0}
   .startup{max-width:43%}
-  nav{display:grid;grid-template-columns:repeat(4,1fr);top:5px;gap:3px;right:47px}
+  nav{display:grid;grid-template-columns:repeat(5,1fr);top:5px;gap:3px;right:47px}
   nav button{padding:3px;min-height:29px}
   .stage{min-height:clamp(274px,38svh,340px)}
   :is(#oboe,.recital-film){top:67px;height:calc(100% - 90px)}
