@@ -1,5 +1,5 @@
 import * as T from "three";
-import {recitalRenderer} from "../recitalRenderer";
+import {frameReader,recitalRenderer} from "../recitalRenderer";
 import {buildCase} from "./joinery";
 import {chapel} from "./chapel";
 import {microscope,leader} from "./study";
@@ -54,10 +54,11 @@ function resolveFrame(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanv
   const pipeline=device.createRenderPipeline({layout:"auto",vertex:{module,entryPoint:"cover"},
     fragment:{module,entryPoint:"integrate",targets:[{format}]}});
   const sampler=device.createSampler({minFilter:"linear",magFilter:"linear"});
+  const reader=frameReader(device,src);
   return ()=>{
-    const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
-      {binding:0,resource:src.getCurrentTexture().createView()},{binding:1,resource:sampler}]});
     const encoder=device.createCommandEncoder();
+    const group=device.createBindGroup({layout:pipeline.getBindGroupLayout(0),entries:[
+      {binding:0,resource:reader.read(encoder).createView()},{binding:1,resource:sampler}]});
     const pass=encoder.beginRenderPass({colorAttachments:[{view:dst.getCurrentTexture().createView(),
       loadOp:"clear",storeOp:"store"}]});
     pass.setPipeline(pipeline);pass.setBindGroup(0,group);pass.draw(3);pass.end();

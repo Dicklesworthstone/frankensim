@@ -91,6 +91,26 @@ export function sample(c:PerspectiveCamera|OrthographicCamera,w:number,h:number,
   c.projectionMatrixInverse.copy(c.projectionMatrix).invert();
 }
 
+// The renderer may lend its canvas for copying only. A shader then reads a
+// copy of the frame, made at the head of the encoder that draws with it.
+export function frameReader(device:GPUDevice,input:GPUCanvasContext){
+  const COPY_DST=2,TEXTURE_BINDING=4;
+  let copy:GPUTexture|undefined;
+  return {
+    read(encoder:GPUCommandEncoder):GPUTexture{
+      const drawn=input.getCurrentTexture(),{width,height,format}=drawn;
+      if(drawn.usage&TEXTURE_BINDING)return drawn;
+      if(!copy||copy.width!==width||copy.height!==height){
+        copy?.destroy();
+        copy=device.createTexture({format,size:[width,height],usage:TEXTURE_BINDING|COPY_DST});
+      }
+      encoder.copyTextureToTexture({texture:drawn},{texture:copy},[width,height]);
+      return copy;
+    },
+    dispose(){copy?.destroy();copy=undefined;},
+  };
+}
+
 // Cinematic uses one coverage sample per pixel, even with antialias:true.
 // Resolve the larger frame on the renderer's own device. The browser's
 // bilinear canvas scaling can miss a whole rail between sample locations.
@@ -157,6 +177,7 @@ export function film(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanva
     fragment:{module,entryPoint:"resolve",targets:[{format}]}});
   const sampler=device.createSampler({minFilter:"linear",magFilter:"linear"});
   const layout=pipeline.getBindGroupLayout(0);
+  const reader=frameReader(device,input);
   let history:GPUTexture|undefined,count=0;
   return (mode:"fresh"|"orbit"|"refine"|"single"="fresh")=>{
     const frame=output.getCurrentTexture();
@@ -171,11 +192,11 @@ export function film(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanva
     }
     const sample=mode==="refine"?count:mode==="orbit"&&count>0?16:0;
     if(mode!=="refine")count=0;
-    const view=input.getCurrentTexture().createView();
+    const encoder=device.createCommandEncoder();
+    const view=reader.read(encoder).createView();
     const bind=device.createBindGroup({layout,entries:[
       {binding:0,resource:view},{binding:1,resource:sampler},
       {binding:2,resource:single?view:history!.createView()}]});
-    const encoder=device.createCommandEncoder();
     const pass=encoder.beginRenderPass({colorAttachments:[{view:frame.createView(),
       loadOp:"clear",storeOp:"store"}]});
     pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.draw(3,1,0,sample);pass.end();

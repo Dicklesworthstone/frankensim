@@ -1,5 +1,5 @@
 import * as T from "three";
-import {recitalRenderer} from "./recitalRenderer";
+import {frameReader,recitalRenderer} from "./recitalRenderer";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 import type { Playing } from "./harpsichordHands";
@@ -193,9 +193,11 @@ function presentation(device: GPUDevice, source: HTMLCanvasElement, display: HTM
     fragment: { module, entryPoint: "resolve", targets: [{ format }] },
   });
   const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
+  const reader = frameReader(device, input);
   let history: GPUTexture | undefined, previousRevision = -1;
   return {
     dispose() {
+      reader.dispose();
       history?.destroy();
       output.unconfigure();
     },
@@ -210,15 +212,15 @@ function presentation(device: GPUDevice, source: HTMLCanvasElement, display: HTM
         });
         previousRevision = -1;
       }
+      const encoder = device.createCommandEncoder();
       const group = device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
         entries: [
-          { binding: 0, resource: input.getCurrentTexture().createView() },
+          { binding: 0, resource: reader.read(encoder).createView() },
           { binding: 1, resource: sampler },
           { binding: 2, resource: history.createView() },
         ],
       });
-      const encoder = device.createCommandEncoder();
       const target = output.getCurrentTexture();
       const pass = encoder.beginRenderPass({
         colorAttachments: [
