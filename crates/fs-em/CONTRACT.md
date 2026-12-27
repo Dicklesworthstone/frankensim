@@ -4111,6 +4111,25 @@ domain energy exchange, material striction, a source/control shape adjoint,
 equilibrated stress or a verified physical error bound. Collar-profile and
 mesh refinement remain necessary.
 
+For a force on a coarse mesh use this functional, not the surface integral. In
+the pole and armature of `em_force_torque_loss_e4.rs` (two steel blocks
+40 mm wide and 40 mm apart in a 120 x 120 x 140 mm box, 40,000 A between the
+ends) the two give, in newtons of pull:
+
+| Cell size | Surface, `maxwell_wrench` | Shell, `eggshell_wrench` |
+|---|---|---|
+| 20 mm, the test's own mesh | 102.6 | 15.2 |
+| 10 mm | 57.2 | 16.0 |
+| 6.7 mm | 42.8 | 16.5 |
+| 5 mm | 36.0 | 16.9 |
+
+The surface integral takes the field of one layer of cells outside the surface,
+and its error here falls only in proportion to the cell size. The numbers come
+from a separate Python solution of the same equations on the same tetrahedra.
+On the test's mesh it repeats the disagreement that the test prints
+(`mw_egg_rel=0.8523`), so that value measures the mesh and no error in either
+formula. Neither column has converged, and no measurement is behind them.
+
 The six added cases in `spatial_maxwell_force/eggshell` check raw cuboid
 force/torque against analytic targets and two collar profiles, independent
 re-solved coenergy translation finite differences, reuse/frame/origin/geometry
