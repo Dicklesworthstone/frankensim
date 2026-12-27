@@ -490,7 +490,7 @@ export function steadyFanInputs({heatW = 3, inletK = 293.15, projectVersion = 9}
   if (!Number.isFinite(heatW) || heatW < 2 || heatW > 3.5 ||
       !Number.isFinite(inletK) || inletK < 293.15 || inletK > 313.15)
     throw new Error('Enter 2–3.5 W of heat and an inlet temperature of 293.15–313.15 K.');
-  if (projectVersion !== 9 && projectVersion !== 18)
+  if (projectVersion !== 9 && projectVersion !== 18 && projectVersion !== 19)
     throw new Error('Expected the tracked cooling project or its native sizing export.');
   return {heatW, inletK, projectVersion};
 }
@@ -526,10 +526,11 @@ export function coolingProjectSource(source, controls) {
       throw new Error('Review the changed steady heatsink project before editing its operating point.');
     source = source.replace(load,load.replace('3.0kg', decimal(heatW)+'kg'))
       .replace(air,':inlet-temperature '+decimal(inletK)+'K');
-    // The native sizing export serializes this same model at schema 18.
-    if (projectVersion === 18)
-      source = source.replace('(fsim-project :version 9 ', '(fsim-project :version 18 ')
-        .replace('(versions :schema 9 ', '(versions :schema 18 ');
+    // The native sizing export serializes this same model at its own schema:
+    // 18 before tube banks entered the project format, 19 since.
+    if (projectVersion !== 9)
+      source = source.replace('(fsim-project :version 9 ', `(fsim-project :version ${projectVersion} `)
+        .replace('(versions :schema 9 ', `(versions :schema ${projectVersion} `);
   }
   if (reservoirK != null) {
     const boundary = ':reservoir-temperature 293.15K';

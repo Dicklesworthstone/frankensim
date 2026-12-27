@@ -1450,6 +1450,12 @@ test('G0 cooling project imports recover only reproducible picker settings, inde
         edited.replace('2.75kg','2.750kg'),edited.replace(':duty 1.0',':duty 0.5'),
         edited.replace(':version 9 ',':version 18 '),edited.replace(':schema 9 ',':schema 18 ')])
         await assert.rejects(open(change),/cooling controls|inlet temperature/);
+      // The native sizing export writes this same model at its own schema (18, then 19 with tube banks).
+      for (const projectVersion of [18, 19]) {
+        const exported = source.replace('(fsim-project :version 9 ',`(fsim-project :version ${projectVersion} `)
+          .replace('(versions :schema 9 ',`(versions :schema ${projectVersion} `);
+        assert.deepEqual(await open(exported),{coolingProject:{...controls,projectVersion}});
+      }
     }
     if (grayPlates.includes(id)) {
       const at = k => open(source.replace(':reservoir-temperature 293.15K',':reservoir-temperature '+k+'K'));
@@ -1522,8 +1528,11 @@ test('cooling accepts only a tracked example and requires the native CLI', async
   assert.equal((await post({id:'heatsink-fan', speedPercent:70})).status, 503);
   const point = {id:'heatsink-fan',speedPercent:70,heatW:2,inletK:313.15};
   assert.equal((await post(point)).status,503);
+  // Both native sizing export schemas are admitted; only the missing CLI refuses them.
+  for (const projectVersion of [18, 19])
+    assert.equal((await post({...point,projectVersion})).status,503);
   for (const edit of [{heatW:null},{heatW:1.99},{heatW:3.51},{heatW:'3'},{inletK:[300]},
-    {inletK:null},{inletK:293},{inletK:313.16},{projectVersion:10},{projectVersion:'18'},
+    {inletK:null},{inletK:293},{inletK:313.16},{projectVersion:10},{projectVersion:'18'},{projectVersion:20},
     {id:'heatsink-fan-pulse'},{id:'heatsink-fan-chip',placement:'edge'}])
     assert.equal((await post({...point,...edit})).status,400);
   assert.equal((await post({id:'heatsink-natural',heatW:3})).status,400);
@@ -1989,7 +1998,7 @@ for (const id of ['fan-case-design','power-design','pulse-design']) {
       assert.equal(design.selected_operating_case,'warm-rated-load');
       const {coolingProject} = await readAssemblyFile(new File([files.project],'chosen.fsim'),app.url);
       assert.deepEqual(coolingProject,
-        {id:'heatsink-fan',speedPercent:60,heatW:3,inletK:303.15,projectVersion:18,fidelity:'auto'});
+        {id:'heatsink-fan',speedPercent:60,heatW:3,inletK:303.15,projectVersion:19,fidelity:'auto'});
       const rerun = await app.post('/api/cooling/run',coolingProject);
       const fresh = await rerun.json();
       assert.equal(rerun.status,200,fresh.error);
