@@ -71,12 +71,14 @@ softest: the recording hardly shows it.
 and eight in double time, with a two-stroke ending. Its times come from a
 [lesson by World Drum Club](https://www.youtube.com/watch?v=ciUPB6K5mfI).
 A metronome ticks there on every beat, 80.0 to the minute. Its ticks carry no
-drum tone and are not in the reading. The loudness of each stroke is measured there too: the sound of its first
-60 ms, less what still rang before it, against the median open stroke on the
-high drum. The fingertips of the left hand lie 5 dB under that stroke, the
-muted edge strokes 5.5 dB and the thumb 8 dB, and they differ from stroke to
-stroke. One thumb stroke is covered by the stroke before it and takes the
-median.
+drum tone and are not in the reading. The loudness of each stroke is measured
+there too: its sound from its arrival to the next stroke, at most 0.3 s,
+weighted over frequency as loudness meters do (the K weighting of ITU-R
+BS.1770), against the median open stroke on the high drum. The muted edge
+strokes lie 2.7 dB under that stroke in the middle, the fingertips of the left
+hand 5.5 dB and the thumb 9.4 dB. The low drum's open strokes lie 0.5 dB above
+it. Within a gesture the strokes differ by up to 14 dB. One thumb stroke is
+covered by the stroke before it and takes the median.
 
 ## The player
 
@@ -157,13 +159,16 @@ every number it uses with a label.
   has to repeat a stroke within 120 ms.
 - **Two hands on the bongos.** Flesh stiffens as it is pressed, so a slow blow
   is also a long and dull one, and loudness does not follow speed by one rule.
-  Each of the five gestures was therefore played on the solved drums alone, at
-  six speeds, and its level was read at the player's ears. The first half of
-  the piece was then solved as a whole, and each gesture's speed was corrected
-  by what its middle stroke was still off. The speed of a stroke is the one
-  that gives the loudness in the reading. The fingertips arrive at 1.6 to
-  3.6 m/s, the thumb at 1.2 to 2.2, the right hand at 2.0 to 3.5 on the high
-  drum and 1.5 to 2.0 on the low one. The timpani stick needs no such curve:
+  The whole piece was therefore solved as a rehearsal, and the level of every
+  stroke in it was read as on the recording. That gives each of the five
+  gestures its own line from speed to level.
+  Three fingers never land quite together, and a hand that lands unevenly
+  speaks softer, because the later blows meet the head as it already swings
+  back. On the solved drums the most uneven stroke, whose fingertips land 1 ms
+  apart, loses 4 dB that way. The loudness in the reading is that of the
+  teacher's whole stroke, so the hand here comes down as much faster as its own
+  landing costs. The fingertips arrive at 1.2 to 2.7 m/s, the thumb at 1.0 to 1.8, the
+  right hand at 1.9 to 3.4 on the high drum and 1.5 to 1.9 on the low one. The timpani stick needs no such curve:
   twice the speed gives 6 dB on the solved drum.
 - **Place.** One school's rule is to strike a kettledrum [about four inches in
   from the rim](https://sites.google.com/salineschools.org/bands/tactical-timpani-3/striking-area)
@@ -556,6 +561,25 @@ shows what a coarse grid does:
   195 Hz. Both ring too long. In the kick that second note stands as strong
   as the first, at 77 Hz; a real bass drum has one note on top. With the
   right loss in its place the same solved kick has one too.
+- **The enclosed air rings too long.** Every shape in which a film moves loses
+  its sound to the open air at one frequency too, that shape's own. The gas
+  shut in under the film moves the same shapes at higher frequencies, where far
+  more is owed. A separate calculation of a kettledrum gives the gas's lowest
+  note of one nodal line, at 575 Hz, a hundredth of its loss that way. In the
+  performance such notes stand out of the drum in A after a strong stroke, as a
+  thin ring.
+- **The closed hi-hat is more hiss than stick.** Beside four recorded closed
+  strokes (Salamander) a lone solved one starts with the same balance. Over the
+  first 45 ms the performance then lacks 6 to 9 dB from 3 to 5 kHz and about
+  5 dB below that. One cause is known. Where the two rims press on each other
+  they also rub, and the solve stops that slip dead. Real metal gives way
+  sideways first, by far less than a hair, and hands the energy back. So the
+  solved pair rubs its waves away: around 2.5 kHz a lone stroke falls by about
+  610 dB a second, and by 375 when the rims are solved as slippery. The finer
+  the lattice, the faster it falls, which is the mark of a law without a limit.
+  Slippery rims do not mend the first 45 ms, though. There 5 to 7 dB are still
+  missing from 1 to 5 kHz, and the reason is open. The open hi-hat does not
+  have this fault.
 - The sound of each head is solved as if a wide rigid wall surrounded its rim.
   For all three features it is then turned into that of one free body with two
   ends ([free_body.py](../../../apps/instrument-lab/tools/free_body.py)): low
