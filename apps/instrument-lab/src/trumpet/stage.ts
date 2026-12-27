@@ -137,10 +137,10 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
       hands:{at:v(238,40,0),r:150,yaw:2.65,pitch:.42},
       whole:{at:v(l.rim/2+6,28,0),r:112,wide:304,yaw:-.36,pitch:.16},
       valves:{at:v(262,46,-4),r:116,yaw:-.62,pitch:.24},
-      bell:{at:v(l.rim-72,55,-17),r:98,yaw:.92,pitch:.12},
+      bell:{at:v(l.rim-72,55,-21),r:98,yaw:.92,pitch:.12},
       cup:{at:v(22,m.y,m.z),r:34,yaw:-2.05,pitch:.26},
       slide:{at:v(l.slideBow-32,24,4),r:74,yaw:2.72,pitch:.18},
-      mark:{at:v(l.rim-76,55,-34),r:62,yaw:.06,pitch:.05},
+      mark:{at:v(l.rim-76,55,-38),r:62,yaw:.06,pitch:.05},
       plate:{at:v(l.slideBow-60,25,8),r:32,wide:46,yaw:2.86,pitch:.12},
       // From the player's right, so that the breath runs to the right as it does in the flat views.
       mouth:{at:v(-17,-3,-8),r:38,wide:50,yaw:PI,pitch:.05},

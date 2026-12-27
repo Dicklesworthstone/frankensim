@@ -85,12 +85,14 @@ function chainOf(pieces:Piece[]):Line{
   }};
 }
 
-// Where the casings stand and how the two long loops lean outwards past them.
+// Where the casings stand and how the two long loops lean outwards past them. The leadpipe passes them 0.7 to 0.9 mm off, the bell
+// 0.9 to 2 mm: where it passes the third valve it is already 20 mm wide.
 export const CASING={x:[235,260,285] as const,radius:9.9,low:-50,high:80};
 const REAR=225,FRONT=REAR+66,RIM=540;
-const LEAD=v(0,49,17),STEM=v(0,55.5,-17);
-/** Height of the lower leg of each valve slide, and how far the two long ones stand to the left. */
-const LOW=-38,ASIDE=-6;
+const LEAD=v(0,49,17),STEM=v(0,55.5,-21);
+/** Height of the lower leg of each valve slide, so low that the collar of the upper one clears the tube above it, and how far the two
+ * long ones stand to the left. */
+const LOW=-40.5,ASIDE=-1;
 export const BUTTON={rest:113,radius:8.4,thickness:3.4};
 
 export type Layout={air:Line;loops:Line[];slideBow:number;bellBow:number;rim:number;inlet:number;outlet:number};
@@ -303,6 +305,10 @@ export function trumpet(bore:Bore,finish:Finish):Trumpet{
   mesh(half,tubes(kept(air)),m.body,"Tubing, cut");
   const flare=(open:0|1|-1)=>[sweep(air,bellStart,bore.total-.6,outer,{open,pitch:2.2,around:64})];
   const bells=[mesh(whole,flare(0),m.body,"Bell"),mesh(half,flare(kept(air)),m.body,"Bell, cut")];
+  // The bell's tube starts where the first casing is nearest. Beside that line the round casing falls away, so the tube runs on into it.
+  const tail=(cutIt:boolean)=>turned([[5,outer(L.outlet)],[CASING.x[0]-REAR,outer(L.outlet)]],v(),v(-1,0,0),64,true,cutIt);
+  mesh(whole,[tail(false).translate(CASING.x[0],0,0)],m.body,"Bell, into the casing");
+  mesh(half,[tail(true).rotateX(Math.atan2(STEM.z,STEM.y)).translate(CASING.x[0],0,0)],m.body,"Bell, into the casing, cut");
   // The bore's own surface, seen from inside: on it the solved pressure is painted.
   const liner=(open:0|1|-1)=>[sweep(air,0,L.inlet,inner,{open,inward:true,pitch:2}),sweep(air,L.outlet,bore.total-.4,inner,{open,inward:true,pitch:2,around:64})];
   const wet=new T.MeshPhysicalMaterial({color:0xffffff,vertexColors:true,roughness:.34,metalness:.25,side:T.DoubleSide});
@@ -388,13 +394,14 @@ export function trumpet(bore:Bore,finish:Finish):Trumpet{
     mesh(g,[turned([[BUTTON.rest-6.2,0],[BUTTON.rest-6.2,5.4],[BUTTON.rest-4.1,5.4],[BUTTON.rest-4.1,0]],v(),v(0,1,0),32)],m.felt,"Felt");
     const barrel=new T.Group();g.add(barrel);barrel.name="Barrel";
     mesh(barrel,[turned([[-32,0],[-32,cr-1.6],[-31.6,cr-1.25],[69.6,cr-1.25],[70,cr-1.6]],v(),v(0,1,0),56)],m.piston,"Piston");
-    const dark=new T.MeshStandardMaterial({color:0x140f0c,roughness:.8});
-    // Straight passage at the height of the tubes when up; the pair to the loop stands one stroke higher.
+    const dark=new T.MeshStandardMaterial({color:0x140f0c,roughness:.8,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2});
+    // Straight passage at the height of the tubes when up; the pair to the loop stands one stroke higher. Each mouth is bent round the
+    // piston in steps of half a millimetre: wider triangles would cut below its surface.
     const mouths:T.BufferGeometry[]=[];
     for(const [y,turn] of [[0,0],[0,PI],[bore.stroke,0],[bore.stroke,PI],[bore.stroke+LOW,-PI/2],[bore.stroke+LOW+26,-PI/2]] as [number,number][]){
-      const disc=new T.CircleGeometry(bore.loops[i]![0]![1],36),p=disc.getAttribute("position"),R=cr-1.2;
-      for(let k=0;k<p.count;k++){const a=p.getX(k)/R;p.setXYZ(k,R*sin(a),p.getY(k),R*cos(a));}
-      disc.rotateY(PI/2-turn);disc.translate(0,y,0);disc.computeVertexNormals();mouths.push(disc);
+      const disc=new T.RingGeometry(0,bore.loops[i]![0]![1],48,12),p=disc.getAttribute("position"),n=disc.getAttribute("normal"),R=cr-1.2;
+      for(let k=0;k<p.count;k++){const a=p.getX(k)/R;p.setXYZ(k,R*sin(a),p.getY(k),R*cos(a));n.setXYZ(k,sin(a),0,cos(a));}
+      disc.rotateY(PI/2-turn);disc.translate(0,y,0);mouths.push(disc);
     }
     mesh(barrel,mouths,dark,"Ports");
     barrel.visible=false;
@@ -416,16 +423,36 @@ export function trumpet(bore:Bore,finish:Finish):Trumpet{
     // Hook for the right little finger, on the leadpipe ahead of the third valve.
     tube([v(cx[2]+17,lead.y+6.6,lead.z),v(cx[2]+20,lead.y+15,lead.z+1),v(cx[2]+30,lead.y+21,lead.z+2),v(cx[2]+41,lead.y+17.5,lead.z+3),v(cx[2]+44,lead.y+9.5,lead.z+3)],1.7),
   ],m.trim,"Finger rests");
-  const brace=(x:number)=>{
-    const a=v(x,lead.y,lead.z-6),b=v(x,STEM.y,STEM.z+outer(bore.total-(RIM-x))),mid=a.clone().lerp(b,.5);
-    const foot=(p:V,to:V)=>{const d=to.clone().sub(p).normalize();return turned([[-.6,5],[0,5],[.5,4.6],[.9,2.6],[2.2,1.75]],p,d,32);};
-    return{a,b,o:mesh(always,[rod(a,b,1.65),foot(a,b),foot(b,a),turned([[-2.4,1.6],[-1.6,2.5],[0,2.9],[1.6,2.5],[2.4,1.6]],mid,b.clone().sub(a),28)],m.trim,"Brace")};
+  // A brace runs from the middle line of one tube towards that of the other, so that it meets both at right angles. Its ends reach
+  // .35 mm into walls of .55 mm: less would leave a gap beside a round rod, and more would show inside the cut tube.
+  type Pipe={at:V;out:(x:number)=>number};
+  const pipe:Pipe={at:lead,out:x=>max(outer(x),6.2)},horn:Pipe={at:STEM,out:x=>outer(bore.total-(RIM-x))};
+  const slide:Pipe={at:v(),out:x=>outer(L.slideBow+PI*lead.length()/2+L.slideBow-x)},back:Pipe={at:v(),out:x=>outer(L.outlet+REAR-x)};
+  const between=(x:number,p:Pipe,q:Pipe,sunk:number)=>{
+    const d=q.at.clone().sub(p.at).normalize();
+    return{a:p.at.clone().addScaledVector(d,p.out(x)-sunk).setX(x),b:q.at.clone().addScaledVector(d,sunk-q.out(x)).setX(x)};
   };
-  const stay={a:v(L.bellBow+42,5.6,-1.5),b:v(L.bellBow+42,STEM.y-outer(L.outlet+210),STEM.z+1.5)};
+  // A round foot bent to the tube it is soldered on: every point goes down with the wall under it, and the surface leans with it.
+  const foot=(p:V,to:V,{out}:Pipe)=>{
+    const d=to.clone().sub(p).normalize(),side=v(1,0,0).cross(d),g=turned([[-.3,4.6],[.1,4.6],[.55,4.2],[.9,2.6],[2.2,1.75]],p,d,48);
+    const P=g.getAttribute("position"),N=g.getAttribute("normal"),q=v(),n=v();
+    for(let i=0;i<P.count;i++){
+      q.fromBufferAttribute(P,i);n.fromBufferAttribute(N,i);
+      const y=q.clone().sub(p).dot(side),r=out(q.x),s=Math.sqrt(r*r-y*y),lean=n.dot(d);
+      n.x-=lean*r*(out(q.x+.5)-out(q.x-.5))/s;n.addScaledVector(side,lean*y/s).normalize();q.addScaledVector(d,s-out(p.x));
+      P.setXYZ(i,q.x,q.y,q.z);N.setXYZ(i,n.x,n.y,n.z);
+    }
+    return g;
+  };
+  const brace=(x:number)=>{
+    const{a,b}=between(x,pipe,horn,0),mid=a.clone().lerp(b,.5);
+    return{a,b,o:mesh(always,[rod(a,b,1.65),foot(a,b,pipe),foot(b,a,horn),turned([[-2.4,1.6],[-1.6,2.5],[0,2.9],[1.6,2.5],[2.4,1.6]],mid,b.clone().sub(a),28)],m.trim,"Brace")};
+  };
+  const stay=between(L.bellBow+42,back,horn,.35);
   const struts=[brace(152),brace(372),{...stay,o:mesh(always,[rod(stay.a,stay.b,1.6)],m.trim,"Brace")}];
   // The tuning slide's brace holds the maker's plate, the same on both faces. Decoration: the solve knows nothing of it.
   {
-    const low=v(L.slideBow-60,6,1.5),high=v(L.slideBow-60,lead.y-5.4,lead.z-1.5),up=high.clone().sub(low).normalize(),ahead=v(1,0,0);
+    const{a:low,b:high}=between(L.slideBow-60,slide,pipe,.35),up=high.clone().sub(low).normalize(),ahead=v(1,0,0);
     const plate=new T.Group(),face=makerPlate(),back=face.clone();back.rotation.y=PI;plate.add(face,back);plate.name="Maker's plate";
     for(const side of plate.children)side.scale.set(58,58,26);
     plate.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(ahead,up,ahead.clone().cross(up)));plate.position.copy(low).lerp(high,.5);

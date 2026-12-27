@@ -428,7 +428,7 @@ function draw(ms:number){
   else if(view==="colour")plot.colourView(c,w,h,v,take,lobes,sounding,compare?.vibration(cursor),NAMES[other()],box("real").checked?sounding?realNote(RATE/v.period):SILENT:undefined);
   else if(view==="wall"){
     const wall=(id:string,q:Source|undefined):plot.Wall|undefined=>{const u=q?.vibration(cursor);return q&&u?{take:q.take,v:u,name:NAMES[id]!,color:metal(id)}:undefined;};
-    plot.wallView(c,w,h,bore,wall(model,p)!,phase,wall(other(),compare));
+    plot.wallView(c,w,h,bore,wall(model,p)!,phase,sounding,wall(other(),compare));
   }
   else if(view==="power"){
     const past=new Float32Array(160);for(let i=0;i<160;i++){const q=cursor-(159-i)*RATE/40;past[i]=q>0?p.controls(q)?.[DRIVE.lungs]??0:0;}

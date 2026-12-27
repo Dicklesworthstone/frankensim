@@ -149,7 +149,9 @@ export function courses(c:C,box:{x:number;y:number;w:number;h:number},rows:Cours
     r.lines.forEach(q=>{
       const now=q.data[here]!;c.beginPath();c.arc(mid,Y(now),3,0,TAU);c.fillStyle=q.color;c.fill();
     });
-    text(c,r.name,box.x,top-10,ink.dim,11);
+    // Its name then says how far it goes.
+    const most=r.lines.reduce((a,q)=>q.data.reduce((p,v)=>max(p,v),a),0);
+    text(c,most>1.02*r.top?`${r.name}, up to ${Number(most.toPrecision(2))}`:r.name,box.x,top-10,ink.dim,11);
     let x=box.x+box.w;
     for(const q of [...r.lines].reverse()){
       const s=(q.label?q.label+" ":"")+fixed(q.data[here]!,r.digits)+(q===r.lines.at(-1)?" "+r.unit:"");
@@ -443,7 +445,7 @@ function fineBell(bore:Bore,bell:Bell){
 }
 const rimAt=(q:Wall,phase:number)=>q.take.bell.modes.reduce((a,_,m)=>a+q.v.bell(phase,m),0);
 /** The solved motion of the bell: its section, the rim in time, and the rim's motion at each harmonic beside the metal's own rings. */
-export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,ghost?:Wall){
+export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,sounding:boolean,ghost?:Wall){
   const narrow=w<700,short=h<SHORT,low=(narrow?.34:short?.42:.3)*h,side=narrow?0:min(330,.3*w),bell=q.take.bell,L=bore.total,reach=bell.from_rim[0]!;
   // Section, to scale, with the motion enlarged.
   const m={l:narrow?20:40,r:narrow?34:54,t:short?44:112},W=w-side-m.l-m.r,H=h-low-m.t-18,k=min(W/(reach+14),H/134),x1=m.l+W,y0=m.t+H/2,big=SWELL/1000*k;
@@ -495,7 +497,7 @@ export function wallView(c:C,w:number,h:number,bore:Bore,q:Wall,phase:number,gho
     const left=e.hz>.75*top||!!ghost?.take.bell.modes.some(o=>o.hz>e.hz&&X(o.hz)-x<90);
     if(g===q){c.fillStyle=g.color;c.fill();if(!narrow||e===g.take.bell.modes[0]&&!left)text(c,`rings at ${e.hz.toFixed(0)} Hz`,x+(left?-11:11),crown-15,ink.text,11,left?"right":"left");}else line(c,g.color,1.5,()=>{c.moveTo(x,crown-8);c.lineTo(x-6,crown-19);c.lineTo(x+6,crown-19);c.closePath();});
   }
-  text(c,`How far the rim moves at the harmonics of ${f0.toFixed(0)} Hz`,narrow?m.l:X(top),h-low-8,ink.dim,11,narrow?"left":"right");
+  text(c,sounding?`How far the rim moves at the harmonics of ${f0.toFixed(0)} Hz`:"No note sounds",narrow?m.l:X(top),h-low-8,ink.dim,11,narrow?"left":"right");
 }
 const hex=(s:string)=>[1,3,5].map(i=>parseInt(s.slice(i,i+2),16));
 
