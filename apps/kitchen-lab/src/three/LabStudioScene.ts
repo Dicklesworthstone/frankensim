@@ -177,7 +177,7 @@ export class LabStudioScene {
     this.renderer.toneMappingExposure = 1.35;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap; // three has no soft type any more
 
     this.scene = new THREE.Scene();
     this.scene.background = new THREE.Color(0x0d1016);

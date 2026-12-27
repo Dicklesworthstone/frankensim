@@ -398,6 +398,8 @@ export class KitchenWorkerClient {
   private readonly onMessageBound: (ev: MessageEvent) => void;
   private readonly onErrorBound: (ev: ErrorEvent) => void;
   private latestSnapshot: LabSnapshot | null;
+  /** Messages the worker has not answered yet; it answers each of them but the audio requests with one snapshot. */
+  private unanswered = 0;
   private readonly onSnapshot: (snap: LabSnapshot) => void;
   private readonly onAudioBlock?: (pcm: Float32Array) => void;
 
@@ -413,6 +415,7 @@ export class KitchenWorkerClient {
         return;
       }
       if (data && typeof data === "object" && "activeLab" in data) {
+        this.unanswered -= 1;
         this.latestSnapshot = data as LabSnapshot;
         this.onSnapshot(data as LabSnapshot);
       }
@@ -422,7 +425,12 @@ export class KitchenWorkerClient {
     };
     this.worker.addEventListener("message", this.onMessageBound);
     this.worker.addEventListener("error", this.onErrorBound);
-    this.worker.postMessage({ type: "init" });
+    this.ask({ type: "init" });
+  }
+
+  private ask(message: Record<string, unknown>): void {
+    this.unanswered += 1;
+    this.worker.postMessage(message);
   }
 
   getLatest(): LabSnapshot | null {
@@ -430,23 +438,23 @@ export class KitchenWorkerClient {
   }
 
   selectLab(lab: LabId): void {
-    this.worker.postMessage({ type: "select_lab", lab });
+    this.ask({ type: "select_lab", lab });
   }
 
   setSurrogate(enabled: boolean): void {
-    this.worker.postMessage({ type: "set_surrogate", enabled });
+    this.ask({ type: "set_surrogate", enabled });
   }
 
   updateConfig(patch: Record<string, unknown>, reset = false): void {
-    this.worker.postMessage({ type: "set_config", ...patch, reset });
+    this.ask({ type: "set_config", ...patch, reset });
   }
 
   triggerDeglaze(ml = 120): void {
-    this.worker.postMessage({ type: "deglaze", ml });
+    this.ask({ type: "deglaze", ml });
   }
 
   triggerKnifeCut(): void {
-    this.worker.postMessage({ type: "knife_cut" });
+    this.ask({ type: "knife_cut" });
   }
 
   requestAudioBlock(frames = 2048): void {
@@ -454,11 +462,12 @@ export class KitchenWorkerClient {
   }
 
   resetSim(): void {
-    this.worker.postMessage({ type: "reset" });
+    this.ask({ type: "reset" });
   }
 
+  /** A machine slower than the clock runs the experiment slower: queued steps would hold up every click behind them. */
   step(dtS: number): void {
-    this.worker.postMessage({ type: "step", dtS });
+    if (this.unanswered < 2) this.ask({ type: "step", dtS });
   }
 
   dispose(): void {

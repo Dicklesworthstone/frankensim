@@ -5,6 +5,8 @@ import {
   DEFAULT_FSIM_SNIPPET,
   findOemBrandLeak,
   hashString32,
+  KitchenWorkerClient,
+  type LabSnapshot,
   LabTickScheduler,
   resolveLabOrigin,
   resolveLiveWorkerUrl,
@@ -95,4 +97,35 @@ test("findOemBrandLeak allows brand names (Law V-L16 lifted by the owner, 2026-1
 
 test("resolveLiveWorkerUrl resolves safely outside Vite build", () => {
   assert.equal(resolveLiveWorkerUrl(), "./live/kitchen-worker.mjs");
+});
+
+test("a slow engine is never asked for more than two answers at once, so a click is not held up", () => {
+  const asked: { type: string }[] = [];
+  let answer = (_lab: string): void => {};
+  const page = globalThis as unknown as { Worker?: unknown };
+  page.Worker = class {
+    addEventListener(kind: string, listener: (ev: { data: unknown }) => void): void {
+      if (kind === "message") answer = (activeLab) => listener({ data: { activeLab } });
+    }
+    postMessage(message: { type: string }): void {
+      asked.push(message);
+    }
+  };
+  const seen: string[] = [];
+  const client = new KitchenWorkerClient((snap: LabSnapshot) => seen.push(snap.activeLab));
+
+  // Ten seconds of a 60 Hz clock while the engine is still on its first answer.
+  for (let i = 0; i < 600; i += 1) client.step(0.35);
+  client.selectLab("prep");
+  assert.deepEqual(asked.map((m) => m.type), ["init", "step", "select_lab"]);
+
+  // Once everything is answered, every step goes out again.
+  for (const lab of ["stove", "stove", "prep"]) answer(lab);
+  for (let i = 0; i < 5; i += 1) {
+    client.step(0.35);
+    answer("prep");
+  }
+  assert.equal(asked.length, 8);
+  assert.equal(seen.at(-1), "prep");
+  delete page.Worker;
 });
