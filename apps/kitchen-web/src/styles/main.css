@@ -2250,6 +2250,7 @@ table.data {
   display: grid;
   grid-template-columns: auto 1fr;
   gap: 0.2rem 1rem;
+  align-content: start;
   padding: 1.15rem 1.2rem 1.25rem;
   border: 1px solid var(--line);
   border-radius: 1.1rem;

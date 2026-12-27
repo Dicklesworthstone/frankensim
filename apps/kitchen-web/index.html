@@ -620,12 +620,12 @@
                 <summary class="how-title">How it's computed</summary>
                 <div class="how-body">
               <div>
-                <p>The steak is eight layers that pass heat to one another. The pan is two thermal masses, and how much burner power reaches it depends on its metal: induction barely heats aluminum. When the wine goes in, the heat it takes to boil comes out of the pan.</p>
+                <p>The steak is ten layers that pass heat and moisture to one another. The pan is two thermal masses, and how much burner power reaches it depends on its metal: under plain aluminum an induction hob shuts off. When the wine goes in, the heat it takes to boil comes out of the pan.</p>
                 <p>The steak on screen is drawn from the model every frame. It shrinks as it cooks, browns with the crust and changes colour inside with its core temperature.</p>
               </div>
               <div>
                 <code class="formula">C_pan · dT_pan/dt = η(source, pan) · P_in − q_steak − ṁ_vap · h_fg − q_loss</code>
-                <p class="model">Model: <code>stepStoveKernel</code>, matching FrankenSim's <code>engine-stove</code> reference to one part in a million. Fitted values: each fat's smoke point and contact factor.</p>
+                <p class="model">Model: FrankenSim's Rust engine (<code>stove_rig</code>), compiled for the browser. Until it has loaded, or if it cannot, a simpler TypeScript model (<code>stepStoveKernel</code>) runs with eight layers and two fitted values for each fat: its smoke point and contact factor.</p>
               </div>
                 </div>
               </details>
@@ -758,7 +758,7 @@
               </div>
               <div>
                 <code class="formula">h_eff = h_conv(fan) + h_rad(T_cavity, T_crust) + h_cond(RH, T_dew − T_crust)</code>
-                <p class="model">Model: <code>stepOvenKernel</code>, matching FrankenSim's <code>engine-oven</code> reference to one part in a million.</p>
+                <p class="model">Model: FrankenSim's Rust engine (<code>oven_rig</code>), compiled for the browser. Until it has loaded, or if it cannot, a simpler TypeScript model (<code>stepOvenKernel</code>) runs.</p>
               </div>
                 </div>
               </details>
@@ -2305,7 +2305,7 @@
             <div>
               <p class="kick"><span class="joint on" aria-hidden="true"></span>Under the hood</p>
               <h2 class="d2" id="arch-title">One model of each kitchen, <em class="g">from drawing to physics</em>.</h2>
-              <p class="kicker">The kitchens on this page are built from the same files the Rust engine reads. The stove, oven, walk-in and delivery-box figures run TypeScript copies of four of its solvers (parity-checked against the Rust reference kernels); the figures after them run models written for this page, each with its sources under How it's computed.</p>
+              <p class="kicker">The kitchens on this page are built from the same files the Rust engine reads. The searing pan, the loaf in the oven, the walk-in cooler, the delivery box, the tomato sauce trial and the comparison of five kitchens run that engine here, compiled for the browser. The other figures run models written for this page, each with its sources under How it's computed.</p>
             </div>
           </div>
 
@@ -2328,7 +2328,7 @@
             <li>
               <span class="ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4.5" width="18" height="15" rx="2.5" /><path d="M3 9h18M6.5 6.8h.01M9 6.8h.01" /></svg></span>
               <h3><span>4</span>Your browser</h3>
-              <p>TypeScript copies of four of the engine's solvers, matching its reference kernels to twelve decimal places, and the page's own models of the morning, the week, the cooling, the cameras and more.</p>
+              <p>The engine runs the searing pan, the loaf, the walk-in, the delivery box, the sauce trial and the kitchen comparison. The page's own models run the morning, the week, the cooling, the cameras and more.</p>
             </li>
           </ol>
 
@@ -2339,9 +2339,9 @@
               <p class="tags"><span>0 overlaps</span><span>Same hashes twice</span><span>BLAKE3</span></p>
             </li>
             <li class="reveal">
-              <h3>In-app browser models &amp; pure-Rust repo</h3>
-              <p>The live widgets on this page run deterministic TypeScript in-app models in <code>src/sim/</code> (ported from and parity-checked against <code>apps/kitchen-lab</code>'s standalone Rust WASM engines; this page does not execute Rust crates directly). Full native solves run in the repository's pure-Rust crates via <code>fs-cli</code>.</p>
-              <p class="tags"><span>In-app TS models</span><span>Zero Math.random</span><span>Parity-checked</span></p>
+              <h3>Two kinds of model</h3>
+              <p>The Rust engine is built from the repository's own crates. If a browser cannot load it, the pan, the loaf, the walk-in, the delivery box and the kitchen comparison fall back to simpler TypeScript models, and the sauce trial says that it is unavailable. The other figures always run TypeScript models, kept in <code>src/sim/</code>.</p>
+              <p class="tags"><span>Rust in the browser</span><span>TypeScript models</span><span>Sources named</span></p>
             </li>
             <li class="reveal">
               <h3>Clear about its limits</h3>
@@ -2361,7 +2361,9 @@
                   </tr>
                 </thead>
                 <tbody>
-                  <tr><td style="padding: 5px 10px 5px 0;">Stove, oven, walk-in &amp; delivery-carrier kernels</td><td style="padding: 5px 10px;">In-app model (TS port; fitted constants marked)</td><td style="padding: 5px 0 5px 10px;"><code>src/sim/physicsKernels.ts</code>, <code>carrierFastEstimate.ts</code></td></tr>
+                  <tr><td style="padding: 5px 10px 5px 0;">Searing pan, loaf, walk-in, delivery box &amp; the comparison of five kitchens</td><td style="padding: 5px 10px;">Rust engine, compiled for the browser</td><td style="padding: 5px 0 5px 10px;"><code>public/wasm/kitchen-engine/</code>, built from <code>apps/kitchen-lab/engine-kitchen</code></td></tr>
+                  <tr><td style="padding: 5px 10px 5px 0;">The same five without the engine, &amp; the fast delivery estimate</td><td style="padding: 5px 10px;">In-app model (TypeScript; fitted constants marked)</td><td style="padding: 5px 0 5px 10px;"><code>src/sim/physicsKernels.ts</code>, <code>carrierFastEstimate.ts</code></td></tr>
+                  <tr><td style="padding: 5px 10px 5px 0;">Tomato sauce trial</td><td style="padding: 5px 10px;">Rust engine (<code>kitchen-run</code>), compiled for the browser</td><td style="padding: 5px 0 5px 10px;"><code>src/sim/panStudy.worker.ts</code>, <code>crates/fs-cli</code></td></tr>
                   <tr><td style="padding: 5px 10px 5px 0;">Shift, rush, week, cooling, holding, boil &amp; hood labs</td><td style="padding: 5px 10px;">In-app model (deterministic TS &amp; Web Workers)</td><td style="padding: 5px 0 5px 10px;"><code>src/sim/*.ts</code>, <code>src/sim/*.worker.ts</code></td></tr>
                   <tr><td style="padding: 5px 10px 5px 0;">3D kitchen rooms, equipment, crew &amp; charts</td><td style="padding: 5px 10px;">Display only (Three.js + DOM)</td><td style="padding: 5px 0 5px 10px;"><code>src/three/*.ts</code>, <code>src/main.ts</code></td></tr>
                   <tr><td style="padding: 5px 10px 5px 0;">Kitchen layouts &amp; preset scenarios</td><td style="padding: 5px 10px;">Scripted inputs</td><td style="padding: 5px 0 5px 10px;"><code>src/sim/exemplars.ts</code></td></tr>

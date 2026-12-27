@@ -1038,11 +1038,12 @@ export function mountStoveLab(root: HTMLElement): void {
     if (outPower) outPower.textContent = `${Math.round(state.net_power_in_w)} W`;
     if (smokeBadge) {
       const fat = FAT_PROPS[cfg.fat];
-      const engineTag = wasmTelemetry
-        ? ` · Rust/WASM (ΔE=${Math.abs(wasmTelemetry.ledgerEnergyResidualJ).toExponential(1)} J)`
+      const engineTag = wasmTelemetry ? " · Rust engine" : "";
+      smokeBadge.title = wasmTelemetry
+        ? `The pan's energy account since the start of this run closes to ${Math.abs(wasmTelemetry.ledgerEnergyResidualJ).toExponential(1)} J`
         : "";
       if (wasmTelemetry && cfg.source === "induction" && wasmTelemetry.inductionStatusCode === 3) {
-        smokeBadge.textContent = `Induction cutout (low impedance, 0 W · δ=${wasmTelemetry.inductionSkinDepthMm.toFixed(2)} mm)${engineTag}`;
+        smokeBadge.textContent = `The hob shuts off: induction can't heat plain aluminum${engineTag}`;
         smokeBadge.dataset.state = "warn";
       } else if (state.smoking) {
         const fatName: Record<string, string> = { butter: "butter", canola: "canola oil", lard: "lard" };
@@ -1064,7 +1065,7 @@ export function mountStoveLab(root: HTMLElement): void {
           minY: 10,
           maxY: 310,
           unit: "°C",
-          threshold: { value: state.smoke_point_c, color: "#fb7185", label: `Smoke ${state.smoke_point_c}°C` },
+          threshold: { value: state.smoke_point_c, color: "#fb7185", label: `Smoke ${state.smoke_point_c.toFixed(0)}°C` },
         },
       );
     }

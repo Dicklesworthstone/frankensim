@@ -251,11 +251,17 @@ async function main() {
       // Take chapter screenshot at Stove Lab (shows 3D skillet/steak/wine + strip chart cleanly)
       if (sid === "stove") {
         // Test "Deglaze 120 mL Wine" real conservation physics!
-        const before = await page.evaluate(() => ({
-          pan: parseFloat(document.querySelector("[data-st-pan]")?.textContent || "0"),
-          vapor: parseFloat(document.querySelector("[data-st-vapor]")?.textContent || "0"),
-        }));
-        await page.click("[data-stove-deglaze]");
+        // Start over and pour in the same instant. The pan gains about 8 °C a second at the page's speed, and on one that
+        // is past 225 °C the wine floats on its own steam and no longer cools it, so a click that a busy machine delivers
+        // late would test something else.
+        const before = await page.evaluate(() => {
+          document.querySelector("[data-stove-reset]").click();
+          document.querySelector("[data-stove-deglaze]").click();
+          return {
+            pan: parseFloat(document.querySelector("[data-st-pan]")?.textContent || "0"),
+            vapor: parseFloat(document.querySelector("[data-st-vapor]")?.textContent || "0"),
+          };
+        });
         // The bottle lifts, tilts and pours; the wine counts only as it lands, so wait for the boil-off to show.
         await page
           .waitForFunction(
@@ -264,7 +270,7 @@ async function main() {
               const vapor = parseFloat(document.querySelector("[data-st-vapor]")?.textContent || "0");
               return vapor > b.vapor && pan < b.pan;
             },
-            { timeout: 20000, polling: 200 },
+            { timeout: 60000, polling: 200 },
             before,
           )
           .catch(() => {});
@@ -284,6 +290,11 @@ async function main() {
       }
 
       if (sid === "oven") {
+        // The page says these run the Rust engine. A quiet drop to the TypeScript stand-ins would make that untrue.
+        await page.waitForFunction(
+          () => ["#stove", "#oven", "[data-fleet-body]"].every((s) => document.querySelector(s)?.dataset.engine === "rust-wasm"),
+          { timeout: 30000 },
+        );
         await page.screenshot({ path: path.join(VERIFY_DIR, "ch3-oven.png"), fullPage: false });
         console.log("[verify-chrome] Saved /tmp/kitchen_web_verify/ch3-oven.png");
       }
