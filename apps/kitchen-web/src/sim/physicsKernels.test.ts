@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import {
+  FAT_PROPS,
   createInitialCarrierState,
   createInitialOvenState,
   createInitialStoveState,
   createInitialWalkinState,
   evaluateCarrierSurrogate,
+  fatFire,
   stepCarrierKernel,
   stepOvenKernel,
   stepStoveKernel,
@@ -39,6 +41,19 @@ describe("conservation physics kernels parity & invariants", () => {
     expect(Math.abs(s.pan_surface_c - sRef.pan_surface_c)).toBeLessThan(1e-12);
     expect(Math.abs(s.vapor_released_g - sRef.vapor_released_g)).toBeLessThan(1e-12);
     expect(Math.abs(s.maillard_progress - sRef.maillard_progress)).toBeLessThan(1e-12);
+  });
+
+  test("each fat smokes, flashes and catches fire by itself at the temperatures on its material card", async () => {
+    const cards = { butter: "butter-unsalted", canola: "oil-canola-refined", lard: "fat-pork-lard-tallow" };
+    for (const [id, card] of Object.entries(cards)) {
+      const tsv = await Bun.file(new URL(`../../../../data/matdb/kitchen-v1/oils/${card}/constitutive.tsv`, import.meta.url)).text();
+      const celsius = (key: string) => Number(new RegExp(`\\t${key}\\t([\\d.]+)\\tK`).exec(tsv)![1]) - 273.15;
+      const fat = FAT_PROPS[id as keyof typeof cards];
+      expect(fat.smokeC).toBeCloseTo(celsius("t_smoke_fresh"), 6);
+      expect(fat.flashC).toBeCloseTo(celsius("t_flash"), 6);
+      expect(fat.igniteC).toBeCloseTo(celsius("t_autoignition"), 6);
+      expect([fat.flashC - 1, fat.flashC, fat.igniteC - 1, fat.igniteC].map((c) => fatFire(fat, c))).toEqual([null, "flash", "flash", "ignites"]);
+    }
   });
 
   test("oven kernel steam injection increases oven spring and matches reference <1e-12", () => {

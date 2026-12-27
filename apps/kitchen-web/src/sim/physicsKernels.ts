@@ -28,6 +28,9 @@ export interface PanSpec {
 
 export interface FatSpec {
   readonly smokeC: number;
+  /** Open-cup flash point and self-ignition temperature, from the fat's card in data/matdb/kitchen-v1/oils. */
+  readonly flashC: number;
+  readonly igniteC: number;
   readonly hMult: number;
   readonly label: string;
   readonly fitted: true;
@@ -41,10 +44,15 @@ export const PAN_PROPS: Record<PanMaterialId, PanSpec> = {
 };
 
 export const FAT_PROPS: Record<FatKindId, FatSpec> = {
-  butter: { smokeC: 177.0, hMult: 1.02, label: "Butter (177 °C smoke)", fitted: true },
-  canola: { smokeC: 204.0, hMult: 1.00, label: "Canola (204 °C smoke)", fitted: true },
-  lard: { smokeC: 190.0, hMult: 1.04, label: "Lard (190 °C smoke)", fitted: true },
+  butter: { smokeC: 177.0, flashC: 305.0, igniteC: 370.0, hMult: 1.02, label: "Butter (177 °C smoke)", fitted: true },
+  canola: { smokeC: 204.0, flashC: 315.0, igniteC: 378.0, hMult: 1.00, label: "Canola (204 °C smoke)", fitted: true },
+  lard: { smokeC: 190.0, flashC: 315.0, igniteC: 380.0, hMult: 1.04, label: "Lard (190 °C smoke)", fitted: true },
 };
+
+/** What fat this hot does in a real pan. Neither stove model burns it, so the page has to say so. */
+export function fatFire(fat: FatSpec, panC: number): "ignites" | "flash" | null {
+  return panC >= fat.igniteC ? "ignites" : panC >= fat.flashC ? "flash" : null;
+}
 
 export function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));

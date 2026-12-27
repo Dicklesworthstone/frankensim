@@ -29,6 +29,7 @@ import * as THREE from "three";
 import {
   FAT_PROPS,
   createInitialStoveState,
+  fatFire,
   stepStoveKernel,
   type FatKindId,
   type PanMaterialId,
@@ -1042,13 +1043,23 @@ export function mountStoveLab(root: HTMLElement): void {
       smokeBadge.title = wasmTelemetry
         ? `The pan's energy account since the start of this run closes to ${Math.abs(wasmTelemetry.ledgerEnergyResidualJ).toExponential(1)} J`
         : "";
+      const fatName = { butter: "butter", canola: "canola oil", lard: "lard" }[cfg.fat];
+      const fire = fatFire(fat, state.pan_surface_c);
       if (wasmTelemetry && cfg.source === "induction" && wasmTelemetry.inductionStatusCode === 3) {
         smokeBadge.textContent = `The hob shuts off: induction can't heat plain aluminum${engineTag}`;
         smokeBadge.dataset.state = "warn";
+      } else if (fire) {
+        smokeBadge.textContent =
+          fire === "ignites"
+            ? `Too hot: past ${fat.igniteC} °C, ${fatName} catches fire by itself. This model does not show the fire`
+            : `Danger: past ${fat.flashC} °C, a flame can set ${fatName} on fire. This model does not show the fire`;
+        smokeBadge.dataset.state = "danger";
       } else if (state.smoking) {
-        const fatName: Record<string, string> = { butter: "butter", canola: "canola oil", lard: "lard" };
-        smokeBadge.textContent = `Smoking: the ${fatName[cfg.fat] ?? fat.label.split(" ")[0]!.toLowerCase()} is past its ${state.smoke_point_c.toFixed(0)} °C smoke point${engineTag}`;
+        smokeBadge.textContent = `Smoking: the ${fatName} is past its ${state.smoke_point_c.toFixed(0)} °C smoke point${engineTag}`;
         smokeBadge.dataset.state = "warn";
+      } else if (state.deglaze_liquid_g >= 1) {
+        smokeBadge.textContent = `The wine is boiling off: ${state.deglaze_liquid_g.toFixed(0)} g left${engineTag}`;
+        smokeBadge.dataset.state = "ok";
       } else {
         smokeBadge.textContent = `Clean sear · smoke point ${state.smoke_point_c.toFixed(0)} °C${engineTag}`;
         smokeBadge.dataset.state = "ok";

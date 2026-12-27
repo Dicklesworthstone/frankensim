@@ -1,10 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { EXEMPLARS } from "./exemplars";
 import {
+  FAT_PROPS,
   createInitialCarrierState,
   createInitialOvenState,
   createInitialStoveState,
   createInitialWalkinState,
+  fatFire,
   type CarrierConfig,
   type OvenConfig,
   type StoveConfig,
@@ -19,6 +21,24 @@ import {
 } from "./wasmLiveDrivers";
 
 describe("apps/kitchen-web live compiled Rust/WASM chapter & fleet drivers", () => {
+  test("a cast-iron pan left on the page's own setting passes the oil's flash point, then self-ignition", async () => {
+    const rt = await loadKitchenWasmRuntime();
+    const cfg: StoveConfig = { source: "induction", pan: "cast_iron", fat: "canola", powerFrac: 0.72, steakMassG: 340, ambientC: 23 };
+    const driver = new WasmStoveDriver(rt, cfg);
+    const state = createInitialStoveState(cfg);
+    const seen: (string | null)[] = [];
+    try {
+      for (let t = 0; t < 600; t += 10) {
+        driver.step(10, cfg, state);
+        const now = fatFire(FAT_PROPS.canola, state.pan_surface_c);
+        if (now !== seen.at(-1)) seen.push(now);
+      }
+    } finally {
+      driver.dispose();
+    }
+    expect(seen).toEqual([null, "flash", "ignites"]);
+  }, 30_000);
+
   test(
     "WasmStoveDriver runs compiled 21-crate stove physics, genuine aluminum induction cutout, wine NRTL quench, and deterministic digests",
     async () => {
