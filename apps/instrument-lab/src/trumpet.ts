@@ -51,7 +51,7 @@ const MOMENTS:Moment[]=[
     instead:{linear:"In this imaginary air about a fortieth of the work of the last note leaves as sound. Real air sends out almost twice as much, because its steep fronts are full of the high harmonics that the bell lets out."}},
 ];
 // Metres from the bell, and radians off the way it points: across the church and 8 degrees towards the floor.
-const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.81,angle:.659},beside:{name:"To the side",r:1.51,angle:1.847},first:{name:"In front",r:4.23,angle:.259},third:{name:"In the nave",r:10.0,angle:1.395}};
+const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.81,angle:.659},beside:{name:"To the side",r:1.53,angle:2.047},first:{name:"In front",r:4.23,angle:.259},third:{name:"In the nave",r:10.0,angle:1.395}};
 const MODELS:Record<string,string>={
   silver:"Silver-plated brass, solved in air that behaves as air does.",
   gold:"The same trumpet in solid 14-karat gold. Bell, pistons and fingers are solved again with the heavier metal.",

@@ -293,8 +293,8 @@ export function radiated(v:Vibration,take:Take,l:Lobes){
 let screen:{w:number;h:number;image:ImageData;canvas:HTMLCanvasElement;r:Uint16Array;t:Float32Array;reach:number}|undefined;
 /** The pressure field in the plane of the bell's axis. The bell's own size is to scale. */
 export function airView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,bore:Bore,phase:number,seats:{name:string;r:number;angle:number;on:boolean}[]){
-  // Wide enough for the seat straight ahead. The field is the same all round the axis, so the bell stands high where that brings the seat beside it into the picture.
-  const reach=4.5,k=w/(reach+.55),deep=1.7,x0=.55*k,y0=max(min(112,h*.4),min(h*.54,h-48-deep*k)),B=2,sw=Math.ceil(w/B),sh=Math.ceil(h/B);
+  // Wide enough for the seat straight ahead and for one behind the bell. The field is the same all round the axis, so the bell stands high where that brings the seat beside it into the picture.
+  const reach=4.5,back=max(.55,...seats.map(z=>.25-z.r*cos(z.angle))),k=w/(reach+back),deep=1.7,x0=back*k,y0=max(min(112,h*.4),min(h*.54,h-48-deep*k)),B=2,sw=Math.ceil(w/B),sh=Math.ceil(h/B);
   const far=hypot(reach,(h-y0)/k)+.1,R=Math.ceil(225*far);
   if(!screen||screen.w!==sw||screen.h!==sh||screen.reach!==k){
     const canvas=document.createElement("canvas");canvas.width=sw;canvas.height=sh;
