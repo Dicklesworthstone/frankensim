@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""Two-sided baffled board radiation into a rectangular room with open lid.
+"""Two-sided board radiation into a rectangular room with open lid.
+
+The board sits in an endless wall, or below the crossover in its open case.
 
 The inputs are the signed FE shape table and generalized velocities, never
 rendered audio. All numbers here use SI. +x goes from the bass hinge to the
@@ -115,6 +117,14 @@ PROFILE = np.array([
 ])
 WAVE = 1024
 CENTRE = np.array([.675, 1., 0.])
+# Under the crossover the piano is an open case (steinway_case.py) and no
+# longer a board in an endless wall. The air in the case resonates 20 Hz wide
+# near 75 and 118 Hz, so the solved frequencies lie close together. With the
+# concert board, the spline between them is off by -36 dB up to 140 Hz and
+# -30 dB from 290 Hz (-18 dB at one narrow line at 707 Hz).
+CROSSOVER = 650., 850.
+SOLVED = np.r_[np.arange(20., 140, 5), np.arange(140., 290, 2.5), np.arange(290., 906, 7.5)]
+PANEL = .05
 
 
 def air(take):
@@ -134,7 +144,14 @@ def boundaries(room, rho, c):
     return [(back, end), (back, back), (diffuse_wall(room.floor), top)]
 
 
-def pair(take, name, room, order, bed=None, *, diffraction=False):
+def pair(take, name, room, order, bed=None, *, diffraction=False, case=False):
+    """Responses of the pair of microphones `name` to the board's coordinates and then the keybed's.
+
+    With `case` the sound under the crossover comes from both faces of the
+    board in the open case with its raised lid. The room does not act back
+    on it: a wave that the platform returns under the case is heard, and
+    does not go round inside again.
+    """
     rho, c = air(take)
     plate = BaffledSurface(take.surface, rho, c, HZ, centre=CENTRE,
                            screen=Screen(HINGE, OPENING, PROFILE))
@@ -151,6 +168,18 @@ def pair(take, name, room, order, bed=None, *, diffraction=False):
         for source in [plate]+([bed.surface] if bed is not None else []):
             late[source] = late_response(source, enclosure.size, enclosure.origin, MICS[name], mixed, gas,
                                          order=order, seconds=enclosure.SECONDS, jobs=6)
+
+    if case and name != "direct":
+        # Every pool of processes must fork before the first large product.
+        from enclosed_band import arrivals, enclosed_band, replace_band
+        from steinway_case import case as walls_of
+        length = 1 << 17
+        paths = arrivals(MICS[name], centre=CENTRE, rate=HZ, c=c, length=length, top=SOLVED[-1],
+                         size=enclosure.size, origin=enclosure.origin, walls=walls, floor=floor, late=mixed,
+                         gas=gas, order=order, seconds=enclosure.SECONDS if hall else 1., jobs=5)
+        body, motion = walls_of(take.surface, PANEL)
+        low = enclosed_band(lambda k, points: body.response(k, points, motion, rho), SOLVED, paths)
+        print(room, name, len(body.area), "panels", len(SOLVED), "frequencies", len(paths.points), "directions", flush=True)
 
     def complete(kernel, source, i):
         if source not in late:
@@ -171,6 +200,10 @@ def pair(take, name, room, order, bed=None, *, diffraction=False):
             kernel, n = plate.response(p, enclosure.size, enclosure.origin, order, walls, gas,
                                        edge_cells={(0, 0, 0), (0, 0, -1)} if diffraction else (), floor=floor)
             kernel = complete(kernel, plate, i)
+            if case:
+                whole = np.zeros((length, kernel.shape[1]), np.float32)
+                whole[:len(kernel)] = kernel
+                kernel = replace_band(whole, low[i], length, HZ, *CROSSOVER)
             if bed is not None:
                 lower, paths = bed.surface.response(p, enclosure.size, enclosure.origin, order, walls, gas, floor=floor)
                 lower = complete(lower, bed.surface, i)
@@ -207,7 +240,7 @@ class _Motion:
         ])
 
 
-def render(root, out, room, positions, order, action=None, *, diffraction=False):
+def render(root, out, room, positions, order, action=None, *, diffraction=False, case=False):
     take = BoardTrace(root)
     out.mkdir(parents=True,exist_ok=False)
     bed, motion = None, take.velocity
@@ -222,7 +255,7 @@ def render(root, out, room, positions, order, action=None, *, diffraction=False)
     # the FFT boundaries of an already recorded pair.
     start = monotonic()
     for name in dict.fromkeys(positions):
-        kernels = pair(take,name,room,order,bed,diffraction=diffraction)
+        kernels = pair(take,name,room,order,bed,diffraction=diffraction,case=case)
         with (out/(name+".npz")).open("xb") as f:
             np.savez(f,*kernels)
         pressure = observe(take.velocity if name == "direct" else motion, kernels, HZ)
@@ -291,14 +324,15 @@ if __name__ == "__main__":
     p.add_argument("--order",type=int,choices=range(0,30),default=10)
     p.add_argument("--action", type=Path, help="concert_action --loads directory for keybed radiation")
     p.add_argument("--diffraction", action="store_true", help="add first-order diffraction around the lid")
+    p.add_argument("--case", action="store_true", help="solve the board in its open case below the crossover")
     p.add_argument("--live-board", type=Path, help="write a paired live field for this board using only the take's air state")
     p.add_argument("--live-frames", type=int, help="end the live field after this many samples, to save time per block")
     a = p.parse_args()
     if a.live_board:
         if a.live_frames is not None and a.live_frames < 64:
             p.error("--live-frames is a count of samples, 64 or more")
-        if a.action or len(a.positions) != 1:
-            p.error("the live field observes the soundboard alone at one --positions pair")
+        if a.action or a.case or len(a.positions) != 1:
+            p.error("the live field observes the soundboard alone, in an endless wall, at one --positions pair")
         live_field(a.take, a.live_board, a.out, a.room, a.order, receiver=a.positions[0], diffraction=a.diffraction, frames=a.live_frames)
     else:
-        render(a.take,a.out,a.room,a.positions,a.order,a.action,diffraction=a.diffraction)
+        render(a.take,a.out,a.room,a.positions,a.order,a.action,diffraction=a.diffraction,case=a.case)

@@ -1,5 +1,8 @@
 """The recital hall as the piano's listener positions use it."""
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
+
 import numpy as np
 import steinway_room as room
 from room_boundary import air_propagation, patched_floor_paths, receiver_images
@@ -40,6 +43,30 @@ class HallMemory(unittest.TestCase):
         bare = 2*(x+y)*(z-hall.panelling)/area
         lath = hall.absorption()+bare*(np.array(room.FINISHES["plaster"])-room.FINISHES["masonry"])
         self.assertGreater(abs(eyring(lath)/published-1).max(), .25)
+
+
+
+class OpenCase(unittest.TestCase):
+    def test_deep_bass_goes_round_the_edges_and_the_treble_keeps_its_wall(self):
+        # Under the first resonance of its air the case is a short tube with
+        # a stiff piston: the two faces push against each other. In an
+        # endless wall they cannot.
+        x, y = (np.ravel(v) for v in np.meshgrid(*((np.arange(24)+.5)/24*n for n in (1.36, 2.04)), indexing="ij"))
+        rows = np.column_stack((x, y, 0*x, np.full(len(x), 1.36*2.04/24**2), 0*x+1))
+        gas = dict(temperatureK=293.15, pressurePa=101325, densityKgM3=1.2, soundSpeedMS=343.)
+        take = SimpleNamespace(model=dict(acousticGas=gas), surface=rows)
+        with patch.multiple(room, PANEL=.17, SOLVED=np.arange(20., 921, 20)):
+            wall, case = (room.pair(take, "row", "studio", 2, case=c)[0] for c in (False, True))
+        length = 1 << 17
+        f = np.arange(length//2+1)*room.HZ/length
+        wall, case = (np.fft.rfft(k[:, 0].astype(float), length) for k in (wall, case))
+
+        def level(lo, hi):
+            m = (f >= lo) & (f < hi)
+            return 10*np.log10((abs(case[m])**2).sum()/(abs(wall[m])**2).sum())
+        self.assertLess(level(20, 50), -6)
+        self.assertGreater(level(80, 120), 3)
+        self.assertLess(abs(case-wall)[f > 900].max(), 1e-6*abs(wall).max())
 
 
 if __name__ == "__main__":
