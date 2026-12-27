@@ -141,7 +141,11 @@ of its error comes from the mesh.
 The prediction's own `rf7-ladder` had been refused at rung 2: its Krylov solve stalled at a relative residual of
 0.39. With a conduction solve that retried such a solve once with smoothed-aggregation AMG (frankensim-w6oy9,
 commit 82b2f6371d, 2026-12-23), it runs to the end. That retry never reached main: main's conduction solve now
-takes SA-AMG from the first attempt on meshes this size, and this ladder has not been run again on main. Its
+takes SA-AMG from the first attempt on meshes this size. Run again with main's binary and scripts (0a2e1b8714,
+2026-12-27), the ladder solves all three rungs on that first attempt and gives the same numbers to within
+2e-6 K: 332.059193, 332.430995 and 332.599242 K, extrapolated to 332.738304 K (the retry: 332.059194,
+332.430995, 332.599242 and 332.738306 K). That run writes its project in format version 19, where the
+prediction's is version 18, so its project hashes to `fd60f214...`. The retry's
 input is the prediction's own: the same project hash
 (`95363cd0...`), card and STL. Only the binary differs. `results/after-score-rf7-ladder.log` holds the run's
 output, and `python3 after_score.py` prints the numbers below from the two logs, with `analyze.py`'s formula
