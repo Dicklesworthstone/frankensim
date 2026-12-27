@@ -45,6 +45,7 @@ targets:
     dependencies:
       - framework: FrankenSimCore.xcframework
         embed: false
+      - sdk: IOKit.framework
     info:
       path: Sources/Info.plist
       properties:

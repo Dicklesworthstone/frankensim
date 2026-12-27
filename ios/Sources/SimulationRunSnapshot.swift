@@ -3,13 +3,15 @@ import Foundation
 import UniformTypeIdentifiers
 
 struct SimulationRunSnapshot: Codable, Equatable, Sendable {
-    static let schema = "frankensim.apple-run-snapshot.v1"
+    static let schema = "frankensim.apple-run-snapshot.v2"
     static let boundary = "Native visualization snapshot; not a Design Ledger certificate."
 
     let schema: String
     let createdAtMilliseconds: Int64
     let experiment: Experiment
     let run: Run
+    /// The order, names and units of the payload's numbers.
+    let layout: [ResultLayout.Part]
     let payload: [Double]
     let noClaim: String
     let authorityBoundary: String
@@ -23,6 +25,7 @@ struct SimulationRunSnapshot: Codable, Equatable, Sendable {
 
     struct Run: Codable, Equatable, Sendable {
         let packetSchema: UInt32
+        let kernelCommit: String
         let shape: String
         let width: Int
         let height: Int
@@ -61,6 +64,7 @@ struct SimulationRunSnapshot: Codable, Equatable, Sendable {
         )
         run = Run(
             packetSchema: 1,
+            kernelCommit: NativeSimulationKernel.commit,
             shape: String(describing: result.shape),
             width: result.width,
             height: result.height,
@@ -72,6 +76,7 @@ struct SimulationRunSnapshot: Codable, Equatable, Sendable {
             finiteMinimum: result.finiteMinimum,
             finiteMaximum: result.finiteMaximum
         )
+        layout = ResultLayout.all[experiment.id]?.parts ?? []
         payload = result.values
         noClaim = experiment.noClaim
         authorityBoundary = Self.boundary

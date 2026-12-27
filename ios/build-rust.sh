@@ -29,6 +29,13 @@ if [[ "${APPLE_REFRESH_LOCKFILE:-0}" == "1" ]]; then
     "$APPLE_CARGO" generate-lockfile --offline --manifest-path "$MANIFEST"
 fi
 
+# The app shows which revision its kernels came from.
+FRANKENSIM_COMMIT="$(git rev-parse --short=12 HEAD)"
+if [[ -n "$(git status --porcelain -- crates ios/rust)" ]]; then
+  FRANKENSIM_COMMIT="$FRANKENSIM_COMMIT with local changes"
+fi
+export FRANKENSIM_COMMIT
+
 for target in \
   aarch64-apple-ios \
   aarch64-apple-ios-sim \
@@ -66,4 +73,4 @@ if [[ -e "$FRAMEWORK" ]]; then
   mv "$FRAMEWORK" "$FRAMEWORK.previous-$(date +%Y%m%d-%H%M%S)"
 fi
 mv "$STAGED" "$FRAMEWORK"
-echo "built $FRAMEWORK"
+echo "built $FRAMEWORK from $FRANKENSIM_COMMIT"

@@ -1,5 +1,8 @@
 //! Native Apple C ABI over FrankenSim's real bounded laboratory kernels.
 
+#[cfg(test)]
+mod layout;
+
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -220,16 +223,96 @@ fn run(id: u32, quality: f64, seed: u32) -> Option<Vec<f64>> {
         27 => signal_packet(id, fs_wasm::cutfem_quadtree(3, 6, 0.31)),
         28 => signal_packet(id, fs_wasm::ffd_deform(14, 4, 0.65, seed % 3)),
         29 => signal_packet(id, fs_wasm::betti_shapes(seed % 3)),
-        30 => campaign_packet(id, fs_wasm::proofrobust(0.95, 0.35, 51)),
-        31 => campaign_packet(id, fs_wasm::metamatcert(10, 8, 0.35)),
-        32 => campaign_packet(id, fs_wasm::fluttercert(0.2, 2.8, 80)),
-        33 => campaign_packet(id, fs_wasm::schedule_campaign(9.0, 0.84, 0.11)),
-        34 => campaign_packet(id, fs_wasm::trusspath(4, 3, 1.0e-4)),
-        35 => campaign_packet(id, fs_wasm::sensorforge(0.08, 8, 0.25)),
-        36 => campaign_packet(id, fs_wasm::neuroshape(7.0, 2.3, 0.4)),
-        37 => campaign_packet(id, fs_wasm::grammarforge(0.12, 0.03)),
-        38 => campaign_packet(id, fs_wasm::anytimebo(30, 0.05, 0.05)),
-        39 => campaign_packet(id, fs_wasm::flowcert(2_500, 0.08)),
+        30 => {
+            let samples = if q < 0.34 {
+                15
+            } else if q < 0.75 {
+                51
+            } else {
+                101
+            };
+            let sigma = [0.35, 0.45, 0.25][(seed % 3) as usize];
+            campaign_packet(id, fs_wasm::proofrobust(0.95, sigma, samples))
+        }
+        31 => {
+            let (n, pts) = if q < 0.34 {
+                (8, 5)
+            } else if q < 0.75 {
+                (10, 8)
+            } else {
+                (12, 11)
+            };
+            campaign_packet(id, fs_wasm::metamatcert(n, pts, 0.35))
+        }
+        32 => {
+            let steps = if q < 0.34 {
+                40
+            } else if q < 0.75 {
+                80
+            } else {
+                140
+            };
+            campaign_packet(id, fs_wasm::fluttercert(0.2, 2.8, steps))
+        }
+        33 => {
+            let wt = [9.0, 12.0, 14.0][(seed % 3) as usize];
+            let b_mean = [0.84, 0.66, 0.74][((seed / 3) % 3) as usize];
+            campaign_packet(id, fs_wasm::schedule_campaign(wt, b_mean, 0.11))
+        }
+        34 => {
+            let (nx, ny, tol) = if q < 0.34 {
+                (3, 2, 1.0e-3)
+            } else if q < 0.75 {
+                (4, 3, 1.0e-4)
+            } else {
+                (5, 3, 1.0e-4)
+            };
+            campaign_packet(id, fs_wasm::trusspath(nx, ny, tol))
+        }
+        35 => {
+            let (thr, max_s) = if q < 0.34 {
+                (0.05, 3)
+            } else if q < 0.75 {
+                (0.03, 8)
+            } else {
+                (0.005, 16)
+            };
+            campaign_packet(id, fs_wasm::sensorforge(thr, max_s, 0.65))
+        }
+        36 => {
+            let lift = [7.0, 5.0, 9.5][(seed % 3) as usize];
+            campaign_packet(id, fs_wasm::neuroshape(lift, 2.3, 0.4))
+        }
+        37 => {
+            let (match_tol, radius_thr) = if q < 0.34 {
+                (0.18, 0.05)
+            } else if q < 0.75 {
+                (0.12, 0.03)
+            } else {
+                (0.08, 0.015)
+            };
+            campaign_packet(id, fs_wasm::grammarforge(match_tol, radius_thr))
+        }
+        38 => {
+            let (iters, delta, alpha) = if q < 0.34 {
+                (14, 0.06, 0.10)
+            } else if q < 0.75 {
+                (30, 0.05, 0.05)
+            } else {
+                (40, 0.02, 0.02)
+            };
+            campaign_packet(id, fs_wasm::anytimebo(iters, delta, alpha))
+        }
+        39 => {
+            let (steps, tol) = if q < 0.34 {
+                (1_500, 0.08)
+            } else if q < 0.75 {
+                (2_500, 0.08)
+            } else {
+                (4_500, 0.05)
+            };
+            campaign_packet(id, fs_wasm::flowcert(steps, tol))
+        }
         40 => campaign_packet(id, fs_wasm::run_ornithoid(seed)),
         41 => campaign_packet(id, fs_wasm::run_vessel(650)),
         42 => campaign_packet(id, fs_wasm::run_frame(seed)),
@@ -284,9 +367,66 @@ pub extern "C" fn frankensim_apple_last_error() -> i32 {
     LAST_ERROR.with(Cell::get)
 }
 
+/// The revision these kernels were built from, one ASCII byte at a time; 0 ends it. `ios/build-rust.sh` states it.
+#[unsafe(no_mangle)]
+pub extern "C" fn frankensim_apple_commit_byte(index: u64) -> u8 {
+    let commit = option_env!("FRANKENSIM_COMMIT").unwrap_or("unknown");
+    usize::try_from(index)
+        .ok()
+        .and_then(|index| commit.as_bytes().get(index).copied())
+        .unwrap_or(0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_result_comes_apart_as_its_layout_says() {
+        assert_eq!(layout::LAYOUTS.len(), 44);
+        for (quality, seed) in [(0.0, 0), (0.55, 0x5EED), (1.0, 2), (0.55, 3)] {
+            for (id, description) in layout::LAYOUTS.iter().enumerate() {
+                let started = std::time::Instant::now();
+                let result = run(id as u32, quality, seed).expect("a catalog entry");
+                let seconds = started.elapsed().as_secs_f64();
+                let payload = &result[HEADER_LEN..];
+                assert_eq!(
+                    layout::takes(description, [result[3], result[4], result[5]], payload),
+                    Ok(payload.len()),
+                    "catalog id {id}, quality {quality}, seed {seed}"
+                );
+                println!(
+                    "kernel {id}, quality {quality}, seed {seed}: {} numbers, {seconds:.3} s",
+                    payload.len()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_layout_that_does_not_fit_says_so() {
+        let result = run(1, 0.0, 0).expect("the growth curve");
+        let payload = &result[HEADER_LEN..];
+        let dimensions = [result[3], result[4], result[5]];
+        assert!(layout::takes(&layout::LAYOUTS[9], dimensions, payload).is_err());
+        assert_ne!(
+            layout::takes(&layout::LAYOUTS[3], dimensions, payload),
+            Ok(payload.len())
+        );
+    }
+
+    #[test]
+    fn the_app_has_the_layouts_of_these_kernels() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../Sources/ResultLayouts.json");
+        if std::env::var_os("FRANKENSIM_WRITE_LAYOUTS").is_some() {
+            std::fs::write(path, layout::json()).expect("write the layouts");
+        }
+        let file = std::fs::read_to_string(path).expect("the app's layouts");
+        assert!(
+            file == layout::json(),
+            "ios/Sources/ResultLayouts.json is not this table: run this test with FRANKENSIM_WRITE_LAYOUTS=1"
+        );
+    }
 
     #[test]
     fn packet_header_is_stable() {
@@ -377,5 +517,28 @@ mod tests {
                 "catalog id {id}"
             );
         }
+    }
+
+    #[test]
+    fn campaigns_respond_to_inputs() {
+        let changed = |id: u32, a: (f64, u32), b: (f64, u32)| {
+            let ra = run(id, a.0, a.1).expect("campaign run a");
+            let rb = run(id, b.0, b.1).expect("campaign run b");
+            assert_ne!(
+                ra[HEADER_LEN..],
+                rb[HEADER_LEN..],
+                "campaign {id} did not change between {a:?} and {b:?}"
+            );
+        };
+        changed(30, (0.12, 0), (0.92, 1));
+        changed(31, (0.12, 1), (0.92, 1));
+        changed(32, (0.12, 1), (0.92, 1));
+        changed(33, (0.55, 0), (0.55, 1));
+        changed(34, (0.12, 1), (0.92, 1));
+        changed(35, (0.12, 1), (0.92, 1));
+        changed(36, (0.55, 0), (0.55, 1));
+        changed(37, (0.12, 1), (0.92, 1));
+        changed(38, (0.12, 1), (0.92, 1));
+        changed(39, (0.12, 1), (0.92, 1));
     }
 }

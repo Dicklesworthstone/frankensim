@@ -704,6 +704,7 @@ dependencies = [
  "fs-ports",
  "fs-qty",
  "fs-query",
+ "fs-rep-mesh",
  "fs-simd",
  "fs-solver",
  "fs-sparse",
@@ -1034,6 +1035,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-kinematics"
+version = "0.0.1"
+dependencies = [
+ "fs-evidence",
+ "fs-exec",
+ "fs-ga",
+ "fs-ivl",
+ "fs-motion",
+ "fs-obs",
+ "fs-qty",
+ "fs-query",
+ "fs-solver",
+ "fs-spectral",
+]
+
+[[package]]
 name = "fs-la"
 version = "0.0.1"
 dependencies = [
@@ -1084,6 +1101,18 @@ dependencies = [
  "fs-sparse",
  "fs-thermal",
  "fs-time",
+]
+
+[[package]]
+name = "fs-machine"
+version = "0.0.1"
+dependencies = [
+ "fs-evidence",
+ "fs-exec",
+ "fs-kinematics",
+ "fs-obs",
+ "fs-qty",
+ "fs-symmetry",
 ]
 
 [[package]]
@@ -1279,8 +1308,10 @@ dependencies = [
 name = "fs-plate"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-exec",
  "fs-fft",
+ "fs-matdb",
  "fs-material",
  "fs-math",
  "fs-modal",
@@ -1518,6 +1549,7 @@ dependencies = [
  "fs-feec",
  "fs-fft",
  "fs-ga",
+ "fs-geom",
  "fs-la",
  "fs-ladder",
  "fs-matdb",
@@ -1529,6 +1561,8 @@ dependencies = [
  "fs-plate",
  "fs-qty",
  "fs-query",
+ "fs-rand",
+ "fs-rep-mesh",
  "fs-scenario",
  "fs-solver",
  "fs-sparse",
@@ -1608,6 +1642,7 @@ dependencies = [
  "fs-ga",
  "fs-geom",
  "fs-la",
+ "fs-machine",
  "fs-matdb",
  "fs-math",
  "fs-mbd",
@@ -1626,10 +1661,13 @@ dependencies = [
 name = "fs-thermal"
 version = "0.0.1"
 dependencies = [
+ "fs-blake3",
  "fs-exec",
  "fs-la",
+ "fs-matdb",
  "fs-math",
  "fs-ports",
+ "fs-qty",
  "fs-solver",
  "fs-sparse",
  "fs-time",

@@ -137,6 +137,60 @@ final class FrankenSimAppearanceUITests: XCTestCase {
         keepScreenshot(of: app, named: "Phone result playback controls")
     }
 
+    func testPhoneShowsEachPictureOfAResultAndItsNumbers() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["FSIM_INITIAL_EXPERIMENT"] = "42"
+        app.launch()
+
+        let run = app.buttons["compact-run-button"]
+        XCTAssertTrue(run.waitForExistence(timeout: 12))
+        run.tap()
+        let canvas = app.otherElements["Rendered native simulation result"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 12))
+        XCTAssertEqual(canvas.value as? String, "Drift of the storey in one earthquake")
+        keepScreenshot(of: app, named: "Phone curve")
+
+        let chooser = app.buttons["result-picture-chooser"]
+        XCTAssertTrue(chooser.exists)
+        chooser.tap()
+        app.buttons["Shear against drift"].tap()
+        XCTAssertEqual(canvas.value as? String, "Shear against drift")
+        keepScreenshot(of: app, named: "Phone second picture")
+
+        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "result-numbers").firstMatch.exists)
+        let table = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Earthquake, '")).firstMatch
+        // The bar with the run button lies over the end of the page.
+        for _ in 0..<12 where !(table.exists && table.frame.maxY < run.frame.minY - 60) { app.swipeUp(velocity: .slow) }
+        table.tap()
+        XCTAssertTrue(app.staticTexts["Ground acceleration (m/s²)"].waitForExistence(timeout: 5))
+        app.swipeUp(velocity: .slow)
+        keepScreenshot(of: app, named: "Phone numbers")
+    }
+
+    func testTappingAResultQuantityOpensItsDefinitionInTheoryAtlas() throws {
+        let app = XCUIApplication()
+        app.launchEnvironment["FSIM_INITIAL_EXPERIMENT"] = "33"
+        app.launch()
+
+        let run = app.buttons["compact-run-button"]
+        XCTAssertTrue(run.waitForExistence(timeout: 12))
+        run.tap()
+
+        let canvas = app.otherElements["Rendered native simulation result"]
+        XCTAssertTrue(canvas.waitForExistence(timeout: 12))
+        keepScreenshot(of: app, named: "Phone campaign schedule tree")
+
+        let makespanRow = app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Length of the campaign:'")).firstMatch
+        for _ in 0..<8 where !(makespanRow.exists && makespanRow.frame.maxY < run.frame.minY - 60) {
+            app.swipeUp(velocity: .slow)
+        }
+        XCTAssertTrue(makespanRow.exists)
+        makespanRow.tap()
+        XCTAssertTrue(app.navigationBars["Theory Atlas"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.otherElements["atlas-highlighted-quantity"].exists || app.staticTexts["FROM YOUR RESULT"].exists)
+        keepScreenshot(of: app, named: "Phone Theory Atlas quantity definition")
+    }
+
     private func keepScreenshot(of app: XCUIApplication, named name: String) {
         let attachment = XCTAttachment(screenshot: app.screenshot())
         attachment.name = name

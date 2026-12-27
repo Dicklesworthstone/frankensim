@@ -28,6 +28,8 @@ struct SimulationResult: Sendable {
     let quality: Double
     let seed: UInt32
     let elapsed: Duration
+    /// The numbers under their names, as the kernel's layout describes them.
+    var decoded: DecodedResult?
 
     var elapsedText: String {
         let components = elapsed.components
@@ -42,8 +44,7 @@ struct SimulationResult: Sendable {
         case .gridFrames: "\(width) × \(height) · \(frames) frames"
         case .xyzPath: "\(values.count / 3) spatial samples"
         case .triangles: "\(max(0, values.count / 18)) triangles"
-        case .signal: "\(values.count) values"
-        case .campaign: "\(values.count) evidence values"
+        case .signal, .campaign: decoded?.summary ?? "\(values.count) values"
         case .pcm: "\(width) mono PCM frames @ \(frames) Hz"
         }
     }
@@ -487,6 +488,12 @@ actor NativeSimulationKernel {
     private static let headerCount = 6
     private static let maximumValues = 2_000_006
 
+    /// The revision that the kernels in this app were built from.
+    static let commit = String(
+        decoding: sequence(first: UInt64(0)) { $0 + 1 }.lazy.map(frankensim_apple_commit_byte).prefix { $0 != 0 },
+        as: UTF8.self
+    )
+
     func run(experiment: SimulationExperiment, quality: Double, seed: UInt32) throws -> SimulationResult {
         try Self.runPacket(experiment: experiment, quality: quality, seed: seed)
     }
@@ -551,6 +558,14 @@ actor NativeSimulationKernel {
                 throw KernelError.malformed("triangle payload does not match its declared count")
             }
         }
+        // A result that does not fit its description is refused: its picture would mean nothing.
+        guard let layout = ResultLayout.all[experiment.id] else { throw KernelError.malformed("no description of this result") }
+        let decoded: DecodedResult
+        do {
+            decoded = try DecodedResult(layout: layout, width: width, height: height, frames: frames, values: values)
+        } catch {
+            throw KernelError.malformed(error.localizedDescription)
+        }
         return SimulationResult(
             experimentID: experiment.id,
             shape: shape,
@@ -562,7 +577,8 @@ actor NativeSimulationKernel {
             finiteMaximum: finite.max() ?? 1,
             quality: quality,
             seed: seed,
-            elapsed: start.duration(to: clock.now)
+            elapsed: start.duration(to: clock.now),
+            decoded: decoded
         )
     }
 

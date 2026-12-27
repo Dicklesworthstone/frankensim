@@ -8,10 +8,12 @@ struct SimulationStudioView: View {
     @State private var search = ""
     @State private var catalogTier: ExperimentTier?
     @State private var showsAtlas = false
+    @State private var atlasTerm: String?
     @State private var showsCatalogAtlas = false
     @State private var showsCatalogSheet = false
     @State private var preferredColumn = NavigationSplitViewColumn.detail
     @State private var resultPlayback = ResultPlaybackState(frameCount: 1, reduceMotion: true)
+    @State private var picture = 0
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -41,8 +43,8 @@ struct SimulationStudioView: View {
         .environment(\.dynamicTypeSize, ForgeTheme.dynamicTypeSize(from: systemDynamicTypeSize, for: textScale))
         .background(ForgeTheme.background.ignoresSafeArea())
         .preferredColorScheme((ForgeAppearance(rawValue: appearance) ?? .dark).colorScheme)
-        .sheet(isPresented: $showsAtlas) {
-            EpistemicAtlasView()
+        .sheet(isPresented: $showsAtlas, onDismiss: { atlasTerm = nil }) {
+            EpistemicAtlasView(highlightedTerm: atlasTerm)
                 .presentationDetents([.large])
         }
         .sheet(isPresented: $showsCatalogSheet) {
@@ -54,6 +56,10 @@ struct SimulationStudioView: View {
             if phase != .active, model.isRunning { model.cancel() }
         }
         .onChange(of: model.result?.presentationID) { _, _ in
+            picture = 0
+            resetResultPlayback()
+        }
+        .onChange(of: picture) { _, _ in
             resetResultPlayback()
         }
         .onChange(of: reduceMotion) { _, enabled in
@@ -453,15 +459,20 @@ struct SimulationStudioView: View {
 
     private var accent: Color { ForgeTheme.accent(model.selection.accent) }
 
-    private var supportsResultPlayback: Bool {
-        model.result?.shape == .gridFrames && (model.result?.frames ?? 0) > 1
+    private var pictures: [ResultLayout.Picture] { model.result?.decoded?.pictures ?? [] }
+
+    /// The image on show, when it has more than one frame.
+    private var film: DecodedResult.Field? {
+        guard pictures.indices.contains(picture), let field = model.result?.decoded?.field(pictures[picture].image),
+              field.frames > 1 else { return nil }
+        return field
     }
 
     private func simulationSurface(canvasHeight: CGFloat?) -> some View {
         TimelineView(
             .animation(
                 minimumInterval: resultPlayback.minimumInterval,
-                paused: !supportsResultPlayback || !resultPlayback.isPlaying || reduceMotion
+                paused: film == nil || !resultPlayback.isPlaying || reduceMotion
             )
         ) { timeline in
             VStack(spacing: 10) {
@@ -469,31 +480,50 @@ struct SimulationStudioView: View {
                     result: model.result,
                     accent: accent,
                     isRunning: model.isRunning,
-                    frameOverride: supportsResultPlayback
-                        ? resultPlayback.displayedFrame(at: timeline.date)
-                        : nil
+                    picture: picture,
+                    frame: film == nil ? 0 : resultPlayback.displayedFrame(at: timeline.date)
                 )
                 .frame(height: canvasHeight)
                 .frame(maxHeight: canvasHeight == nil ? .infinity : nil)
 
-                if let result = model.result,
-                   result.shape == .gridFrames,
-                   result.frames > 1
-                {
-                    resultPlaybackControls(for: result, date: timeline.date)
-                }
+                if pictures.count > 1 { pictureChooser }
+                if let film { resultPlaybackControls(for: film, date: timeline.date) }
             }
             .frame(maxHeight: canvasHeight == nil ? .infinity : nil)
         }
     }
 
-    private func resultPlaybackControls(for result: SimulationResult, date: Date) -> some View {
+    private var pictureChooser: some View {
+        HStack(spacing: 10) {
+            Text("PICTURE \(picture + 1) / \(pictures.count)")
+                .font(.system(size: ForgeTheme.size(9.5), weight: .bold, design: .monospaced))
+                .foregroundStyle(ForgeTheme.secondary)
+            Menu {
+                Picker("Picture", selection: $picture) {
+                    ForEach(pictures.indices, id: \.self) { Text(pictures[$0].title).tag($0) }
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Text(pictures.indices.contains(picture) ? pictures[picture].title : "").lineLimit(1)
+                    Image(systemName: "chevron.up.chevron.down").imageScale(.small)
+                }
+                .font(.system(size: ForgeTheme.size(12.5), weight: .semibold, design: .rounded))
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .tint(accent)
+            .accessibilityIdentifier("result-picture-chooser")
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func resultPlaybackControls(for result: DecodedResult.Field, date: Date) -> some View {
         let frame = resultPlayback.displayedFrame(at: date)
         return VStack(spacing: 9) {
             HStack(spacing: 10) {
                 panelLabel("RESULT PLAYBACK")
                 Spacer(minLength: 6)
-                Text("FRAME \(frame + 1) / \(result.frames)")
+                Text("\(result.frameWord.uppercased()) \(frame + 1) / \(result.frames)")
                     .font(.system(size: ForgeTheme.size(9.5), weight: .bold, design: .monospaced))
                     .foregroundStyle(accent)
                     .contentTransition(.numericText())
@@ -566,8 +596,8 @@ struct SimulationStudioView: View {
                 )
                 .tint(accent)
                 .accessibilityIdentifier("result-playback-slider")
-                .accessibilityLabel("Result frame")
-                .accessibilityValue("Frame \(frame + 1) of \(result.frames)")
+                .accessibilityLabel("Result \(result.frameWord)")
+                .accessibilityValue("\(result.frameWord.capitalized) \(frame + 1) of \(result.frames)")
             }
 
             if reduceMotion {
@@ -594,14 +624,12 @@ struct SimulationStudioView: View {
     }
 
     private func resetResultPlayback() {
-        guard let result = model.result,
-              result.shape == .gridFrames,
-              result.frames > 1 else {
+        guard let film else {
             resultPlayback = ResultPlaybackState(frameCount: 1, reduceMotion: true)
             return
         }
         resultPlayback = ResultPlaybackState(
-            frameCount: result.frames,
+            frameCount: film.frames,
             reduceMotion: reduceMotion
         )
     }
@@ -828,10 +856,44 @@ struct SimulationStudioView: View {
                         }
                         .buttonStyle(SecondaryForgeButtonStyle(tint: ForgeTheme.cyan))
                         .accessibilityHint(
-                            "Exports the complete numeric payload and its evidence boundary as JSON"
+                            "Exports every number with its name and unit and the evidence boundary as JSON"
                         )
                     }
                 }
+            }
+            if let decoded = result.decoded {
+                ForgePanel(accent: accent) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack {
+                            panelLabel("THE NUMBERS")
+                            Spacer()
+                            Text("Tap any term for its definition")
+                                .font(.system(size: ForgeTheme.size(9.5), design: .rounded))
+                                .foregroundStyle(ForgeTheme.secondary)
+                        }
+                        if let guide = CampaignPictureGuide.disclosure(for: model.selection.id) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(guide.subjectSummary)
+                                    .font(.system(size: ForgeTheme.size(11.5), design: .rounded))
+                                    .foregroundStyle(ForgeTheme.text)
+                                if let kernelNote = guide.additionalKernelOutputNote {
+                                    Text(kernelNote)
+                                        .font(.system(size: ForgeTheme.size(10.5), design: .rounded))
+                                        .foregroundStyle(ForgeTheme.secondary)
+                                }
+                            }
+                            .fixedSize(horizontal: false, vertical: true)
+                            Divider().overlay(ForgeTheme.stroke)
+                        }
+                        ResultNumbers(result: decoded) { term in
+                            atlasTerm = term
+                            showsAtlas = true
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityElement(children: .contain)
+                .accessibilityIdentifier("result-numbers")
             }
         }
     }
@@ -865,10 +927,10 @@ struct SimulationStudioView: View {
         return ForgePanel(accent: ForgeTheme.violet) {
             VStack(alignment: .leading, spacing: 10) {
                 panelLabel("FIVE EXPLICITS")
-                detailRow("units", "fixture-defined")
+                detailRow("units", model.result?.decoded?.units ?? "stated with each number")
                 detailRow("seed", "0x\(String(receiptSeed, radix: 16, uppercase: true))")
                 detailRow("budget", receiptQuality < 0.3 ? "quick" : receiptQuality < 0.8 ? "balanced" : "deep")
-                detailRow("version", "native packet v1")
+                detailRow("version", "kernels of \(NativeSimulationKernel.commit)")
                 detailRow("capability", model.selection.kernel)
             }
         }
@@ -971,19 +1033,51 @@ private struct Metric: View {
 }
 
 struct EpistemicAtlasView: View {
+    let highlightedTerm: String?
     @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var selectedCategory: QuantityDefinition.Category?
+
+    init(highlightedTerm: String? = nil) {
+        self.highlightedTerm = highlightedTerm
+    }
+
+    private var highlightedDefinition: QuantityDefinition? {
+        highlightedTerm.flatMap(TheoryAtlasGlossary.definition(for:))
+    }
 
     var body: some View {
         NavigationStack {
             ZStack {
                 ForgeBackground()
                 ScrollView {
-                    LazyVStack(spacing: 14) {
-                        atlasCard("Seven layers", "SUBSTRATE → BEDROCK → MORPH → FLUX → ASCENT → LUMEN → HELM", "From hardware and deterministic numerics through geometry, physics, optimization, rendering, and orchestration.", .cyan)
-                        atlasCard("The Three Colors", "VERIFIED · VALIDATED · ESTIMATED", "Evidence composes conservatively. A weaker required ingredient can never be laundered into a stronger claim.", .emerald)
-                        atlasCard("The Five Explicits", "UNITS · SEEDS · BUDGETS · VERSIONS · CAPABILITIES", "Every operation names the context required to reproduce and interpret it.", .violet)
-                        atlasCard("The Gauntlet", "G0 LAWS → G5 DETERMINISM", "Properties, manufactured solutions, benchmarks, metamorphic checks, cancellation storms, and replay audits.", .amber)
-                        atlasCard("Design Ledger", "CONTENT-ADDRESSED LINEAGE", "A result is useful only when its inputs, operation, budget, machine, and evidence can be reconstructed.", .coral)
+                    LazyVStack(alignment: .leading, spacing: 14) {
+                        if let term = highlightedTerm, let def = highlightedDefinition {
+                            highlightedCard(term: term, definition: def)
+                        }
+
+                        if query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedCategory == nil {
+                            sectionHeader("ARCHITECTURE & EVIDENCE")
+                            atlasCard("Seven layers", "SUBSTRATE → BEDROCK → MORPH → FLUX → ASCENT → LUMEN → HELM", "From hardware and deterministic numerics through geometry, physics, optimization, rendering, and orchestration.", .cyan)
+                            atlasCard("The Three Colors", "VERIFIED · VALIDATED · ESTIMATED", "Evidence composes conservatively. A weaker required ingredient can never be laundered into a stronger claim.", .emerald)
+                            atlasCard("The Five Explicits", "UNITS · SEEDS · BUDGETS · VERSIONS · CAPABILITIES", "Every operation names the context required to reproduce and interpret it.", .violet)
+                            atlasCard("The Gauntlet", "G0 LAWS → G5 DETERMINISM", "Properties, manufactured solutions, benchmarks, metamorphic checks, cancellation storms, and replay audits.", .amber)
+                            atlasCard("Design Ledger", "CONTENT-ADDRESSED LINEAGE", "A result is useful only when its inputs, operation, budget, machine, and evidence can be reconstructed.", .coral)
+                        }
+
+                        sectionHeader("QUANTITY GLOSSARY · \(TheoryAtlasGlossary.definitions.count) TOPICS")
+                        categoryScopes
+                        let matches = TheoryAtlasGlossary.filtered(query: query, category: selectedCategory)
+                        if matches.isEmpty {
+                            Text("No glossary definition matches \"\(query)\".")
+                                .font(.system(size: ForgeTheme.size(13), design: .rounded))
+                                .foregroundStyle(ForgeTheme.secondary)
+                                .padding(.vertical, 12)
+                        } else {
+                            ForEach(matches) { def in
+                                glossaryCard(def, emphasized: def.id == highlightedDefinition?.id)
+                            }
+                        }
                     }
                     .padding(16)
                     .frame(maxWidth: 820)
@@ -991,9 +1085,108 @@ struct EpistemicAtlasView: View {
                 }
             }
             .navigationTitle("Theory Atlas")
+            .searchable(text: $query, prompt: "Look up any result quantity")
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
+        }
+    }
+
+    private func sectionHeader(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: ForgeTheme.size(10.5), weight: .bold, design: .monospaced))
+            .kerning(1.3)
+            .foregroundStyle(ForgeTheme.secondary)
+            .padding(.top, 4)
+    }
+
+    private var categoryScopes: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                scopeChip(title: "All", selected: selectedCategory == nil) { selectedCategory = nil }
+                ForEach(QuantityDefinition.Category.allCases) { category in
+                    scopeChip(title: category.rawValue, selected: selectedCategory == category) {
+                        selectedCategory = category
+                    }
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+    }
+
+    private func scopeChip(title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: ForgeTheme.size(11.5), weight: .semibold, design: .rounded))
+                .foregroundStyle(selected ? Color.black : ForgeTheme.text)
+                .padding(.horizontal, 12)
+                .frame(minHeight: 34)
+                .background(selected ? ForgeTheme.emerald : ForgeTheme.panel, in: Capsule())
+                .overlay(Capsule().stroke(selected ? ForgeTheme.emerald : ForgeTheme.stroke, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func highlightedCard(term: String, definition: QuantityDefinition) -> some View {
+        ForgePanel(accent: ForgeTheme.emerald) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("FROM YOUR RESULT")
+                        .font(.system(size: ForgeTheme.size(9.5), weight: .bold, design: .monospaced))
+                        .kerning(1.2)
+                        .foregroundStyle(ForgeTheme.emerald)
+                    Spacer()
+                    Text(definition.category.rawValue.uppercased())
+                        .font(.system(size: ForgeTheme.size(9.5), weight: .semibold, design: .monospaced))
+                        .foregroundStyle(ForgeTheme.secondary)
+                }
+                Text(term)
+                    .font(.system(size: ForgeTheme.size(20), weight: .bold, design: .rounded))
+                    .foregroundStyle(ForgeTheme.text)
+                if term.caseInsensitiveCompare(definition.term) != .orderedSame {
+                    Text("Topic: \(definition.term)")
+                        .font(.system(size: ForgeTheme.size(11), weight: .semibold, design: .monospaced))
+                        .foregroundStyle(ForgeTheme.cyan)
+                }
+                Text(definition.summary)
+                    .font(.system(size: ForgeTheme.size(14), design: .rounded))
+                    .foregroundStyle(ForgeTheme.text)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .accessibilityIdentifier("atlas-highlighted-quantity")
+    }
+
+    private func glossaryCard(_ def: QuantityDefinition, emphasized: Bool) -> some View {
+        ForgePanel(accent: emphasized ? ForgeTheme.emerald : ForgeTheme.cyan) {
+            VStack(alignment: .leading, spacing: 7) {
+                HStack(alignment: .firstTextBaseline) {
+                    Text(def.term)
+                        .font(.system(size: ForgeTheme.size(16), weight: .bold, design: .rounded))
+                        .foregroundStyle(ForgeTheme.text)
+                    if let unit = def.unitHint, !unit.isEmpty {
+                        Text("(\(unit))")
+                            .font(.system(size: ForgeTheme.size(11), weight: .semibold, design: .monospaced))
+                            .foregroundStyle(ForgeTheme.cyan)
+                    }
+                    Spacer()
+                    Text(def.category.rawValue)
+                        .font(.system(size: ForgeTheme.size(9.5), weight: .semibold, design: .monospaced))
+                        .foregroundStyle(ForgeTheme.secondary)
+                }
+                Text(def.summary)
+                    .font(.system(size: ForgeTheme.size(13.5), design: .rounded))
+                    .foregroundStyle(ForgeTheme.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                if !def.aliases.isEmpty {
+                    Text("Also appears as: \(def.aliases.prefix(6).joined(separator: ", "))\(def.aliases.count > 6 ? " (+\(def.aliases.count - 6) more)" : "")")
+                        .font(.system(size: ForgeTheme.size(10.5), design: .rounded))
+                        .foregroundStyle(ForgeTheme.secondary.opacity(0.8))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 

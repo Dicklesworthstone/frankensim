@@ -1,0 +1,804 @@
+{
+  "schema": "frankensim.apple-result-layouts.v1",
+  "results": [
+    {
+      "id": 0,
+      "parts": [
+        {"kind": "image", "key": "t", "name": "Temperature", "unit": "", "width": "width", "height": "height", "frames": "frames", "frame": "frame", "up": false, "hole": null}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "Temperature", "image": "t"}
+      ]
+    },
+    {
+      "id": 1,
+      "parts": [
+        {"kind": "rows", "key": "growth", "name": "Growth", "rows": "rest", "sets": 1, "along": {"key": "re", "name": "Reynolds number", "unit": "", "first": 4000, "last": 8000}, "columns": [{"key": "rate", "name": "Largest growth rate", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Growth rate of the least stable wave: it grows above zero", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "growth.re", "y": "growth.rate", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 2,
+      "parts": [
+        {"kind": "rows", "key": "fit", "name": "Fit", "rows": "rest", "sets": 1, "along": {"key": "x", "name": "x", "unit": "", "first": -1, "last": 1}, "columns": [{"key": "f", "name": "Function", "unit": ""}, {"key": "p", "name": "Chebyshev fit", "unit": ""}, {"key": "dp", "name": "Derivative of the fit", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "The function and its fit", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "fit.x", "y": "fit.f", "marks": "line"}, {"x": "fit.x", "y": "fit.p", "marks": "dots"}]},
+        {"kind": "curve", "title": "The derivative of the fit", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "fit.x", "y": "fit.dp", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 3,
+      "parts": [
+        {"kind": "rows", "key": "bound", "name": "Width of the proven remainder", "rows": 12, "sets": 1, "along": {"key": "n", "name": "Order", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "width", "name": "Proven remainder width", "unit": ""}]},
+        {"kind": "value", "key": "lower", "name": "The function is never below", "unit": ""},
+        {"kind": "value", "key": "upper", "name": "The function is never above", "unit": ""}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "The proven error shrinks with the order", "logX": false, "logY": true, "variance": null, "low": null, "high": null, "series": [{"x": "bound.n", "y": "bound.width", "marks": "dots"}]}
+      ]
+    },
+    {
+      "id": 4,
+      "parts": [
+        {"kind": "rows", "key": "d", "name": "Function and derivatives", "rows": "rest", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "f", "name": "f = sin 3x exp(-x²/4)", "unit": ""}, {"key": "f1", "name": "f′", "unit": ""}, {"key": "f2", "name": "f″", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "A function with its first two derivatives", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "d.x", "y": "d.f", "marks": "line"}, {"x": "d.x", "y": "d.f1", "marks": "line"}, {"x": "d.x", "y": "d.f2", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 5,
+      "parts": [
+        {"kind": "columns", "key": "s", "name": "Singular values", "rows": 8, "sets": 1, "along": {"key": "n", "name": "Number", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "full", "name": "Full solve", "unit": ""}, {"key": "sketch", "name": "Randomized", "unit": ""}]},
+        {"kind": "value", "key": "error", "name": "Relative error of the rank-8 matrix", "unit": ""}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Singular values, largest first", "logX": false, "logY": true, "variance": null, "low": null, "high": null, "series": [{"x": "s.n", "y": "s.full", "marks": "line"}, {"x": "s.n", "y": "s.sketch", "marks": "dots"}]}
+      ]
+    },
+    {
+      "id": 6,
+      "parts": [
+        {"kind": "rows", "key": "s", "name": "Spectrum", "rows": "rest", "sets": 1, "along": {"key": "k", "name": "Cycles in the window", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "power", "name": "Power", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Three tones above the noise", "logX": false, "logY": true, "variance": null, "low": null, "high": null, "series": [{"x": "s.k", "y": "s.power", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 7,
+      "parts": [
+        {"kind": "rows", "key": "e", "name": "Eigenvalues", "rows": 5, "sets": 1, "along": {"key": "n", "name": "Mode", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "value", "name": "Eigenvalue", "unit": ""}]},
+        {"kind": "columns", "key": "m", "name": "Modes", "rows": 36, "sets": 5, "along": {"key": "n", "name": "Node", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "shape", "name": "Mode", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "The five lowest standing waves", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "m.n", "y": "m.shape*", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 8,
+      "parts": [
+        {"kind": "rows", "key": "e", "name": "Error of an estimate of π", "rows": "rest", "sets": 1, "along": null, "columns": [{"key": "n", "name": "Samples", "unit": ""}, {"key": "mc", "name": "Monte Carlo", "unit": ""}, {"key": "qmc", "name": "Scrambled Sobol", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Error of an estimate of π", "logX": true, "logY": true, "variance": null, "low": null, "high": null, "series": [{"x": "e.n", "y": "e.mc", "marks": "line"}, {"x": "e.n", "y": "e.qmc", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 9,
+      "parts": [
+        {"kind": "value", "key": "points", "name": "Points", "unit": ""},
+        {"kind": "rows", "key": "p", "name": "Points", "rows": "points", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "y", "unit": ""}]},
+        {"kind": "value", "key": "corners", "name": "Corners of the hull", "unit": ""},
+        {"kind": "rows", "key": "h", "name": "Hull", "rows": "corners", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "y", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "plane", "title": "The hull of a lattice, with exact turns", "layers": [{"kind": "dots", "x": "p.x", "y": "p.y", "colour": null}, {"kind": "path", "x": "h.x", "y": "h.y", "closed": true}]}
+      ]
+    },
+    {
+      "id": 10,
+      "parts": [
+        {"kind": "image", "key": "density", "name": "Material density", "unit": "", "width": "width", "height": "height", "frames": "frames", "frame": "frame", "up": false, "hole": null}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "Material density: clamped left, loaded right", "image": "density"}
+      ]
+    },
+    {
+      "id": 11,
+      "parts": [
+        {"kind": "image", "key": "d", "name": "Signed distance", "unit": "", "width": "width", "height": "height", "frames": "frames", "frame": "slice", "up": true, "hole": null}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "Distance to the surface, negative inside", "image": "d"}
+      ]
+    },
+    {
+      "id": 12,
+      "parts": [
+        {"kind": "value", "key": "triangles", "name": "Triangles", "unit": ""},
+        {"kind": "rows", "key": "t", "name": "Triangles", "rows": "triangles", "sets": 1, "along": null, "columns": [{"key": "x0", "name": "x of corner 1", "unit": ""}, {"key": "y0", "name": "y of corner 1", "unit": ""}, {"key": "z0", "name": "z of corner 1", "unit": ""}, {"key": "x1", "name": "x of corner 2", "unit": ""}, {"key": "y1", "name": "y of corner 2", "unit": ""}, {"key": "z1", "name": "z of corner 2", "unit": ""}, {"key": "x2", "name": "x of corner 3", "unit": ""}, {"key": "y2", "name": "y of corner 3", "unit": ""}, {"key": "z2", "name": "z of corner 3", "unit": ""}, {"key": "nx0", "name": "x of normal 1", "unit": ""}, {"key": "ny0", "name": "y of normal 1", "unit": ""}, {"key": "nz0", "name": "z of normal 1", "unit": ""}, {"key": "nx1", "name": "x of normal 2", "unit": ""}, {"key": "ny1", "name": "y of normal 2", "unit": ""}, {"key": "nz1", "name": "z of normal 2", "unit": ""}, {"key": "nx2", "name": "x of normal 3", "unit": ""}, {"key": "ny2", "name": "y of normal 3", "unit": ""}, {"key": "nz2", "name": "z of normal 3", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "surface", "title": "The surface where the field is zero"}
+      ]
+    },
+    {
+      "id": 13,
+      "parts": [
+        {"kind": "rows", "key": "p", "name": "Path", "rows": "rest", "sets": 1, "along": {"key": "t", "name": "Time", "unit": "", "first": 0, "step": 0.006}, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "y", "unit": ""}, {"key": "z", "name": "z", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "plane", "title": "The path seen along y", "layers": [{"kind": "path", "x": "p.x", "y": "p.z", "closed": false}]},
+        {"kind": "curve", "title": "x over time", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "p.t", "y": "p.x", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 14,
+      "parts": [
+        {"kind": "image", "key": "h", "name": "Height", "unit": "", "width": "width", "height": "height", "frames": "frames", "frame": "frame", "up": false, "hole": null}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "Height of the wave", "image": "h"}
+      ]
+    },
+    {
+      "id": 15,
+      "parts": [
+        {"kind": "image", "key": "s", "name": "Smoke density", "unit": "", "width": "width", "height": "height", "frames": "frames", "frame": "frame", "up": true, "hole": null}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "Smoke density", "image": "s"}
+      ]
+    },
+    {
+      "id": 16,
+      "parts": [
+        {"kind": "image", "key": "v", "name": "Concentration of v", "unit": "", "width": "width", "height": "height", "frames": "frames", "frame": "frame", "up": false, "hole": null}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "Concentration of the second chemical", "image": "v"}
+      ]
+    },
+    {
+      "id": 17,
+      "parts": [
+        {"kind": "image", "key": "e", "name": "Escape iteration", "unit": "", "width": "width", "height": "height", "frames": 1, "frame": "frame", "up": false, "hole": {"value": 0, "name": "not proven outside"}}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "Iterations until escape is proven", "image": "e"}
+      ]
+    },
+    {
+      "id": 18,
+      "parts": [
+        {"kind": "rows", "key": "p", "name": "Points", "rows": "rest", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "y", "unit": ""}, {"key": "z", "name": "z", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "plane", "title": "80 positions of a ring, seen along y", "layers": [{"kind": "dots", "x": "p.x", "y": "p.z", "colour": "p.y"}]}
+      ]
+    },
+    {
+      "id": 19,
+      "parts": [
+        {"kind": "value", "key": "steps", "name": "Steps", "unit": ""},
+        {"kind": "rows", "key": "v", "name": "Orbit, Verlet", "rows": "steps", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "y", "unit": ""}]},
+        {"kind": "rows", "key": "e", "name": "Orbit, Euler", "rows": "steps", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "y", "unit": ""}]},
+        {"kind": "columns", "key": "h", "name": "Energy", "rows": "steps", "sets": 1, "along": {"key": "t", "name": "Time", "unit": "", "first": 0, "step": 0.015}, "columns": [{"key": "v", "name": "Verlet", "unit": ""}, {"key": "e", "name": "Euler", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Energy of the same orbit under two integrators", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "h.t", "y": "h.v", "marks": "line"}, {"x": "h.t", "y": "h.e", "marks": "line"}]},
+        {"kind": "plane", "title": "The two orbits: Verlet closes, Euler spirals out", "layers": [{"kind": "path", "x": "v.x", "y": "v.y", "closed": false}, {"kind": "path", "x": "e.x", "y": "e.y", "closed": false}]}
+      ]
+    },
+    {
+      "id": 20,
+      "parts": [
+        {"kind": "value", "key": "shape", "name": "Shape (0 disk, 1 ring, 2 two holes)", "unit": ""},
+        {"kind": "value", "key": "b0", "name": "Pieces", "unit": ""},
+        {"kind": "value", "key": "b1", "name": "Holes", "unit": ""},
+        {"kind": "value", "key": "b2", "name": "Cavities", "unit": ""},
+        {"kind": "value", "key": "b3", "name": "Fourth Betti number", "unit": ""},
+        {"kind": "value", "key": "r01", "name": "Overlap of gradient and curl parts", "unit": ""},
+        {"kind": "value", "key": "r02", "name": "Overlap of gradient and harmonic parts", "unit": ""},
+        {"kind": "value", "key": "r12", "name": "Overlap of curl and harmonic parts", "unit": ""},
+        {"kind": "value", "key": "e0", "name": "Energy of the gradient part", "unit": ""},
+        {"kind": "value", "key": "e1", "name": "Energy of the curl part", "unit": ""},
+        {"kind": "value", "key": "e2", "name": "Energy of the harmonic part", "unit": ""},
+        {"kind": "value", "key": "edges", "name": "Edges", "unit": ""},
+        {"kind": "rows", "key": "e", "name": "Edges", "rows": "edges", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x of the middle", "unit": ""}, {"key": "y", "name": "y of the middle", "unit": ""}, {"key": "z", "name": "z of the middle", "unit": ""}, {"key": "exact", "name": "Gradient part", "unit": ""}, {"key": "coexact", "name": "Curl part", "unit": ""}, {"key": "harmonic", "name": "Harmonic part", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "plane", "title": "Circulation along each edge: harmonic part", "layers": [{"kind": "dots", "x": "e.x", "y": "e.y", "colour": "e.harmonic"}]},
+        {"kind": "plane", "title": "Circulation along each edge: gradient part", "layers": [{"kind": "dots", "x": "e.x", "y": "e.y", "colour": "e.exact"}]},
+        {"kind": "plane", "title": "Circulation along each edge: curl part", "layers": [{"kind": "dots", "x": "e.x", "y": "e.y", "colour": "e.coexact"}]}
+      ]
+    },
+    {
+      "id": 21,
+      "parts": [
+        {"kind": "image", "key": "u", "name": "Speed over the lid's", "unit": "", "width": "width", "height": "height", "frames": "frames", "frame": "frame", "up": true, "hole": null}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "Speed under a moving lid", "image": "u"}
+      ]
+    },
+    {
+      "id": 22,
+      "parts": [
+        {"kind": "value", "key": "train", "name": "Known points", "unit": ""},
+        {"kind": "rows", "key": "k", "name": "Known points", "rows": "train", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "Known point", "unit": ""}]},
+        {"kind": "value", "key": "dense", "name": "Points of the curve", "unit": ""},
+        {"kind": "rows", "key": "g", "name": "Prediction", "rows": "dense", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "mean", "name": "Mean", "unit": ""}, {"key": "var", "name": "Variance", "unit": ""}, {"key": "ei", "name": "Expected improvement", "unit": ""}]},
+        {"kind": "value", "key": "next", "name": "Where to look next", "unit": ""},
+        {"kind": "value", "key": "gain", "name": "Expected improvement there", "unit": ""}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "The prediction, two standard deviations either side", "logX": false, "logY": false, "variance": "g.var", "low": null, "high": null, "series": [{"x": "g.x", "y": "g.mean", "marks": "line"}, {"x": "k.x", "y": "k.y", "marks": "dots"}]},
+        {"kind": "curve", "title": "What another point would be worth", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "g.x", "y": "g.ei", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 23,
+      "parts": [
+        {"kind": "value", "key": "generations", "name": "Generations", "unit": ""},
+        {"kind": "rows", "key": "g", "name": "Search", "rows": "generations", "sets": 1, "along": null, "columns": [{"key": "n", "name": "Generation", "unit": ""}, {"key": "best", "name": "Best value", "unit": ""}, {"key": "x", "name": "x of the best", "unit": ""}, {"key": "y", "name": "y of the best", "unit": ""}, {"key": "sigma", "name": "Step size", "unit": ""}]},
+        {"kind": "rows", "key": "m", "name": "The four minima", "rows": 4, "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "y", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "plane", "title": "The best point so far, and the four minima", "layers": [{"kind": "path", "x": "g.x", "y": "g.y", "closed": false}, {"kind": "dots", "x": "m.x", "y": "m.y", "colour": null}]},
+        {"kind": "curve", "title": "Best value and step size", "logX": false, "logY": true, "variance": null, "low": null, "high": null, "series": [{"x": "g.n", "y": "g.best", "marks": "line"}, {"x": "g.n", "y": "g.sigma", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 24,
+      "parts": [
+        {"kind": "value", "key": "bins", "name": "Bins", "unit": ""},
+        {"kind": "value", "key": "residual", "name": "Largest error of the marginals", "unit": ""},
+        {"kind": "columns", "key": "m", "name": "Marginals", "rows": "bins", "sets": 1, "along": null, "columns": [{"key": "x", "name": "Place", "unit": ""}, {"key": "a", "name": "Mass at the start", "unit": ""}, {"key": "b", "name": "Mass at the end", "unit": ""}]},
+        {"kind": "image", "key": "plan", "name": "Mass moved (start up, end across)", "unit": "", "width": "bins", "height": "bins", "frames": 1, "frame": "frame", "up": true, "hole": null},
+        {"kind": "value", "key": "cost", "name": "Cost of the transport", "unit": ""}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "How much goes from where to where", "image": "plan"},
+        {"kind": "curve", "title": "Mass before and after", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "m.x", "y": "m.a", "marks": "line"}, {"x": "m.x", "y": "m.b", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 25,
+      "parts": [
+        {"kind": "value", "key": "sectors", "name": "Sectors", "unit": ""},
+        {"kind": "columns", "key": "s", "name": "Around the ring", "rows": "sectors", "sets": 1, "along": {"key": "n", "name": "Sector", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "row", "name": "First row of the stiffness", "unit": ""}, {"key": "load", "name": "Load", "unit": ""}, {"key": "x", "name": "Displacement", "unit": ""}]},
+        {"kind": "columns", "key": "h", "name": "Harmonics", "rows": "sectors", "sets": 1, "along": {"key": "n", "name": "Harmonic", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "size", "name": "Size", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Displacement around the ring", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "s.n", "y": "s.x", "marks": "bars"}]},
+        {"kind": "curve", "title": "The same response by harmonic", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "h.n", "y": "h.size", "marks": "bars"}]}
+      ]
+    },
+    {
+      "id": 26,
+      "parts": [
+        {"kind": "value", "key": "size", "name": "Unknowns", "unit": ""},
+        {"kind": "value", "key": "n1", "name": "Steps of CG", "unit": ""},
+        {"kind": "rows", "key": "cg", "name": "CG", "rows": "n1", "sets": 1, "along": {"key": "n", "name": "Step", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "r", "name": "CG", "unit": ""}]},
+        {"kind": "value", "key": "n2", "name": "Steps of MINRES", "unit": ""},
+        {"kind": "rows", "key": "minres", "name": "MINRES", "rows": "n2", "sets": 1, "along": {"key": "n", "name": "Step", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "r", "name": "MINRES", "unit": ""}]},
+        {"kind": "value", "key": "n3", "name": "Restarts of GMRES", "unit": ""},
+        {"kind": "rows", "key": "gmres", "name": "GMRES", "rows": "n3", "sets": 1, "along": {"key": "n", "name": "Restart", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "r", "name": "GMRES", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Residual over the load", "logX": false, "logY": true, "variance": null, "low": null, "high": null, "series": [{"x": "cg.n", "y": "cg.r", "marks": "line"}, {"x": "minres.n", "y": "minres.r", "marks": "line"}]},
+        {"kind": "curve", "title": "Residual over the load at each restart of 30 steps", "logX": false, "logY": true, "variance": null, "low": null, "high": null, "series": [{"x": "gmres.n", "y": "gmres.r", "marks": "dots"}]}
+      ]
+    },
+    {
+      "id": 27,
+      "parts": [
+        {"kind": "value", "key": "leaves", "name": "Cells", "unit": ""},
+        {"kind": "rows", "key": "c", "name": "Cells", "rows": "leaves", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x of the centre", "unit": ""}, {"key": "y", "name": "y of the centre", "unit": ""}, {"key": "side", "name": "Side", "unit": ""}, {"key": "class", "name": "Class (0 outside, 1 inside, 2 cut)", "unit": ""}]},
+        {"kind": "value", "key": "edge", "name": "Points on the boundary", "unit": ""},
+        {"kind": "rows", "key": "b", "name": "Boundary", "rows": "edge", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "y", "unit": ""}, {"key": "nx", "name": "x of the normal", "unit": ""}, {"key": "ny", "name": "y of the normal", "unit": ""}]},
+        {"kind": "value", "key": "bulk", "name": "Points inside", "unit": ""},
+        {"kind": "rows", "key": "q", "name": "Integration points", "rows": "bulk", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "y", "unit": ""}, {"key": "w", "name": "Weight", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "plane", "title": "Cells refined toward a circle", "layers": [{"kind": "squares", "x": "c.x", "y": "c.y", "side": "c.side", "class": "c.class", "classes": ["outside", "inside", "cut"]}, {"kind": "dots", "x": "b.x", "y": "b.y", "colour": null}]}
+      ]
+    },
+    {
+      "id": 28,
+      "parts": [
+        {"kind": "value", "key": "samples", "name": "Points", "unit": ""},
+        {"kind": "rows", "key": "p", "name": "Points", "rows": "samples", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x before", "unit": ""}, {"key": "y", "name": "y before", "unit": ""}, {"key": "u", "name": "x after", "unit": ""}, {"key": "w", "name": "y after", "unit": ""}]},
+        {"kind": "value", "key": "nodes", "name": "Control points", "unit": ""},
+        {"kind": "rows", "key": "c", "name": "Control points", "rows": "nodes", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x before", "unit": ""}, {"key": "y", "name": "y before", "unit": ""}, {"key": "u", "name": "x after", "unit": ""}, {"key": "w", "name": "y after", "unit": ""}]},
+        {"kind": "value", "key": "folded", "name": "The map folds over", "unit": "yes/no"},
+        {"kind": "value", "key": "jacobian", "name": "Smallest local change of area", "unit": ""}
+      ],
+      "pictures": [
+        {"kind": "plane", "title": "Where each point goes", "layers": [{"kind": "arrows", "x": "p.x", "y": "p.y", "toX": "p.u", "toY": "p.w"}, {"kind": "dots", "x": "c.u", "y": "c.w", "colour": null}]}
+      ]
+    },
+    {
+      "id": 29,
+      "parts": [
+        {"kind": "value", "key": "b0", "name": "Pieces", "unit": ""},
+        {"kind": "value", "key": "b1", "name": "Holes", "unit": ""},
+        {"kind": "value", "key": "b2", "name": "Cavities", "unit": ""},
+        {"kind": "value", "key": "b3", "name": "Fourth Betti number", "unit": ""},
+        {"kind": "value", "key": "edges", "name": "Edges", "unit": ""},
+        {"kind": "rows", "key": "e", "name": "Edges", "rows": "edges", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x of the middle", "unit": ""}, {"key": "y", "name": "y of the middle", "unit": ""}, {"key": "z", "name": "z of the middle", "unit": ""}]},
+        {"kind": "value", "key": "loops", "name": "Independent loops", "unit": ""},
+        {"kind": "columns", "key": "h", "name": "Loops", "rows": "edges", "sets": "loops", "along": null, "columns": [{"key": "flow", "name": "Loop", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "plane", "title": "A flow that only a hole allows, first loop", "layers": [{"kind": "dots", "x": "e.x", "y": "e.y", "colour": "h.flow"}]}
+      ]
+    },
+    {
+      "id": 30,
+      "parts": [
+        {"kind": "value", "key": "families", "name": "Designs", "unit": ""},
+        {"kind": "value", "key": "proven", "name": "Optima proven", "unit": ""},
+        {"kind": "value", "key": "reorders", "name": "Tolerances change the winner", "unit": "yes/no"},
+        {"kind": "value", "key": "rank", "name": "Evidence for the winner", "unit": "evidence"},
+        {"kind": "value", "key": "nominal", "name": "Winner without tolerances", "unit": ""},
+        {"kind": "value", "key": "robust", "name": "Winner with tolerances", "unit": ""},
+        {"kind": "rows", "key": "d", "name": "Designs", "rows": "families", "sets": 1, "along": {"key": "n", "name": "Design", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "x", "name": "Best setting", "unit": ""}, {"key": "cost", "name": "Cost without tolerances", "unit": ""}, {"key": "tail", "name": "Cost in the worst cases", "unit": ""}, {"key": "ok", "name": "Optimum proven", "unit": "yes/no"}, {"key": "lo", "name": "Optimum at least", "unit": ""}, {"key": "hi", "name": "Optimum at most", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Nominal cost (with proven optimum bounds) vs worst-case cost", "logX": false, "logY": false, "variance": null, "low": "d.lo", "high": "d.hi", "series": [{"x": "d.n", "y": "d.cost", "marks": "bars"}, {"x": "d.n", "y": "d.tail", "marks": "bars"}]},
+        {"kind": "curve", "title": "Nominal cost against worst-case cost", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "d.cost", "y": "d.tail", "marks": "dots"}]}
+      ]
+    },
+    {
+      "id": 31,
+      "parts": [
+        {"kind": "value", "key": "points", "name": "Porosities", "unit": ""},
+        {"kind": "value", "key": "solid", "name": "Stiffness of the solid", "unit": ""},
+        {"kind": "value", "key": "stable", "name": "Every point stable", "unit": "yes/no"},
+        {"kind": "value", "key": "admissible", "name": "Every point within the Voigt bound", "unit": "yes/no"},
+        {"kind": "value", "key": "monotone", "name": "Stiffness falls with porosity", "unit": "yes/no"},
+        {"kind": "value", "key": "best", "name": "The solid is stiffest for its weight", "unit": "yes/no"},
+        {"kind": "value", "key": "verified", "name": "Verified", "unit": "yes/no"},
+        {"kind": "rows", "key": "p", "name": "Porosities", "rows": "points", "sets": 1, "along": null, "columns": [{"key": "r", "name": "Radius of the hole", "unit": ""}, {"key": "rho", "name": "Density", "unit": ""}, {"key": "c", "name": "Stiffness", "unit": ""}, {"key": "s", "name": "Stiffness over density", "unit": ""}, {"key": "ok", "name": "Stable", "unit": "yes/no"}, {"key": "in", "name": "Within the bound", "unit": "yes/no"}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Stiffness–density frontier", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "p.rho", "y": "p.c", "marks": "line"}, {"x": "p.rho", "y": "p.c", "marks": "dots"}]},
+        {"kind": "curve", "title": "Specific stiffness against hole radius", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "p.r", "y": "p.s", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 32,
+      "parts": [
+        {"kind": "value", "key": "samples", "name": "Samples", "unit": ""},
+        {"kind": "value", "key": "lyapunov", "name": "Proven stable up to μ", "unit": ""},
+        {"kind": "value", "key": "eigen", "name": "Stable by its eigenvalues up to μ", "unit": ""},
+        {"kind": "value", "key": "agree", "name": "The two agree", "unit": "yes/no"},
+        {"kind": "value", "key": "naive", "name": "Plain staggering converges up to μ", "unit": ""},
+        {"kind": "value", "key": "aitken", "name": "Aitken staggering converges up to μ", "unit": ""},
+        {"kind": "value", "key": "beats", "name": "Aitken reaches further", "unit": "yes/no"},
+        {"kind": "value", "key": "witness", "name": "μ where only Aitken works", "unit": ""},
+        {"kind": "value", "key": "rate", "name": "Decay rate enclosed there", "unit": "yes/no"},
+        {"kind": "rows", "key": "s", "name": "Samples", "rows": "samples", "sets": 1, "along": null, "columns": [{"key": "mu", "name": "Added mass μ", "unit": ""}, {"key": "ok", "name": "Proven stable", "unit": "yes/no"}, {"key": "rate", "name": "Growth rate", "unit": ""}, {"key": "naive", "name": "Plain staggering converges", "unit": "yes/no"}, {"key": "aitken", "name": "Aitken converges", "unit": "yes/no"}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Growth rate across added mass μ: it flutters above zero", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "s.mu", "y": "s.rate", "marks": "line"}]},
+        {"kind": "curve", "title": "Stability proof and solver convergence across μ", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "s.mu", "y": "s.ok", "marks": "line"}, {"x": "s.mu", "y": "s.naive", "marks": "dots"}, {"x": "s.mu", "y": "s.aitken", "marks": "dots"}]}
+      ]
+    },
+    {
+      "id": 33,
+      "parts": [
+        {"kind": "value", "key": "makespan", "name": "Length of the campaign", "unit": ""},
+        {"kind": "value", "key": "lo", "name": "At least", "unit": ""},
+        {"kind": "value", "key": "hi", "name": "At most", "unit": ""},
+        {"kind": "value", "key": "studies", "name": "Studies", "unit": ""},
+        {"kind": "value", "key": "steps", "name": "Studies on the critical path", "unit": ""},
+        {"kind": "value", "key": "bottleneck", "name": "Bottleneck", "unit": ""},
+        {"kind": "value", "key": "evpi", "name": "Worth of perfect information", "unit": ""},
+        {"kind": "value", "key": "flip", "name": "Chance that the ranking flips", "unit": ""},
+        {"kind": "value", "key": "stop", "name": "Stop now", "unit": "yes/no"},
+        {"kind": "value", "key": "leader", "name": "Leading design", "unit": ""},
+        {"kind": "value", "key": "code", "name": "Advice (0 act, 1 stop, 2 widen the menu)", "unit": ""},
+        {"kind": "value", "key": "value", "name": "Worth over cost of the advised study", "unit": ""},
+        {"kind": "columns", "key": "s", "name": "Studies", "rows": "studies", "sets": 1, "along": {"key": "n", "name": "Study", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "latency", "name": "Length", "unit": ""}, {"key": "slack", "name": "Slack", "unit": ""}]},
+        {"kind": "rows", "key": "p", "name": "Critical path", "rows": "steps", "sets": 1, "along": {"key": "n", "name": "Step", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "study", "name": "Study", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "schedule", "title": "Campaign schedule, critical path, and EVPI decision"},
+        {"kind": "curve", "title": "Length of each study, and how much it may slip", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "s.n", "y": "s.latency", "marks": "bars"}, {"x": "s.n", "y": "s.slack", "marks": "bars"}]}
+      ]
+    },
+    {
+      "id": 34,
+      "parts": [
+        {"kind": "value", "key": "members", "name": "Possible bars", "unit": ""},
+        {"kind": "value", "key": "active", "name": "Bars used", "unit": ""},
+        {"kind": "value", "key": "volume", "name": "Volume", "unit": ""},
+        {"kind": "value", "key": "gap", "name": "Relative gap", "unit": ""},
+        {"kind": "value", "key": "balance", "name": "Error of equilibrium", "unit": ""},
+        {"kind": "value", "key": "iterations", "name": "Iterations", "unit": ""},
+        {"kind": "value", "key": "converged", "name": "Converged", "unit": "yes/no"},
+        {"kind": "value", "key": "steps", "name": "Bars on the critical path", "unit": ""},
+        {"kind": "value", "key": "path_volume", "name": "Volume of the critical path", "unit": ""},
+        {"kind": "value", "key": "bottleneck", "name": "Bottleneck bar", "unit": ""},
+        {"kind": "value", "key": "nodes", "name": "Nodes", "unit": ""},
+        {"kind": "value", "key": "load", "name": "Loaded node", "unit": ""},
+        {"kind": "rows", "key": "n", "name": "Nodes", "rows": "nodes", "sets": 1, "along": {"key": "n", "name": "Node", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "y", "unit": ""}]},
+        {"kind": "rows", "key": "b", "name": "Bars", "rows": "members", "sets": 1, "along": {"key": "n", "name": "Bar", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "from", "name": "From node", "unit": ""}, {"key": "to", "name": "To node", "unit": ""}, {"key": "force", "name": "Force", "unit": ""}, {"key": "volume", "name": "Volume", "unit": ""}, {"key": "on", "name": "Used", "unit": "yes/no"}]},
+        {"kind": "rows", "key": "p", "name": "Critical path", "rows": "steps", "sets": 1, "along": {"key": "n", "name": "Step", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "bar", "name": "Bar", "unit": ""}]},
+        {"kind": "value", "key": "path_rank", "name": "Evidence for the path", "unit": "evidence"},
+        {"kind": "value", "key": "path_ok", "name": "Path verified", "unit": "yes/no"},
+        {"kind": "value", "key": "path_lo", "name": "Path at least", "unit": ""},
+        {"kind": "value", "key": "path_hi", "name": "Path at most", "unit": ""},
+        {"kind": "value", "key": "golden_lo", "name": "Drift check, low word", "unit": ""},
+        {"kind": "value", "key": "golden_hi", "name": "Drift check, high word", "unit": ""},
+        {"kind": "value", "key": "rank", "name": "Evidence for the optimum", "unit": "evidence"},
+        {"kind": "value", "key": "ok", "name": "Optimum verified", "unit": "yes/no"},
+        {"kind": "value", "key": "lo", "name": "Optimum at least", "unit": ""},
+        {"kind": "value", "key": "hi", "name": "Optimum at most", "unit": ""}
+      ],
+      "pictures": [
+        {"kind": "plane", "title": "Bars by member force, critical load path highlighted", "layers": [{"kind": "links", "from": "b.from", "to": "b.to", "size": "b.force", "x": "n.x", "y": "n.y", "highlight": "p.bar"}]},
+        {"kind": "plane", "title": "Material volume along the structure", "layers": [{"kind": "links", "from": "b.from", "to": "b.to", "size": "b.volume", "x": "n.x", "y": "n.y", "highlight": "p.bar"}]}
+      ]
+    },
+    {
+      "id": 35,
+      "parts": [
+        {"kind": "value", "key": "candidates", "name": "Designs", "unit": ""},
+        {"kind": "value", "key": "sensors", "name": "Sensors placed", "unit": ""},
+        {"kind": "value", "key": "before", "name": "Variance before", "unit": ""},
+        {"kind": "value", "key": "after", "name": "Variance after", "unit": ""},
+        {"kind": "value", "key": "less", "name": "Variance removed", "unit": ""},
+        {"kind": "value", "key": "evpi0", "name": "Worth of perfect information before", "unit": ""},
+        {"kind": "value", "key": "evpi1", "name": "Worth of perfect information after", "unit": ""},
+        {"kind": "value", "key": "robust", "name": "The decision is settled", "unit": "yes/no"},
+        {"kind": "value", "key": "chosen", "name": "Chosen design", "unit": ""},
+        {"kind": "value", "key": "trace", "name": "Steps", "unit": ""},
+        {"kind": "rows", "key": "e", "name": "Worth of perfect information", "rows": "trace", "sets": 1, "along": {"key": "n", "name": "Sensors placed", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "evpi", "name": "Worth of perfect information", "unit": ""}]},
+        {"kind": "rows", "key": "s", "name": "Placed", "rows": "sensors", "sets": 1, "along": {"key": "n", "name": "Sensor", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "on", "name": "On design", "unit": ""}]},
+        {"kind": "rows", "key": "c", "name": "Designs", "rows": "candidates", "sets": 1, "along": {"key": "n", "name": "Design", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "mean", "name": "Mean", "unit": ""}, {"key": "var", "name": "Variance", "unit": ""}]},
+        {"kind": "rows", "key": "t", "name": "Tolerances", "rows": "candidates", "sets": 1, "along": {"key": "n", "name": "Design", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "tol", "name": "Tolerance", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Candidate designs: posterior mean with 2σ uncertainty", "logX": false, "logY": false, "variance": "c.var", "low": null, "high": null, "series": [{"x": "c.n", "y": "c.mean", "marks": "dots"}]},
+        {"kind": "curve", "title": "What more knowledge would be worth", "logX": false, "logY": true, "variance": null, "low": null, "high": null, "series": [{"x": "e.n", "y": "e.evpi", "marks": "dots"}]},
+        {"kind": "curve", "title": "Which design each sensor measured", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "s.n", "y": "s.on", "marks": "bars"}]}
+      ]
+    },
+    {
+      "id": 36,
+      "parts": [
+        {"kind": "value", "key": "grid", "name": "Grid", "unit": ""},
+        {"kind": "value", "key": "lo", "name": "Window from", "unit": ""},
+        {"kind": "value", "key": "hi", "name": "Window to", "unit": ""},
+        {"kind": "value", "key": "lipschitz", "name": "Lipschitz bound", "unit": ""},
+        {"kind": "value", "key": "origin", "name": "Value at the middle", "unit": ""},
+        {"kind": "value", "key": "step", "name": "Proven safe step", "unit": ""},
+        {"kind": "value", "key": "near", "name": "Nearest surface", "unit": ""},
+        {"kind": "value", "key": "far", "name": "Farthest surface", "unit": ""},
+        {"kind": "value", "key": "in_lo", "name": "Middle box at least", "unit": ""},
+        {"kind": "value", "key": "in_hi", "name": "Middle box at most", "unit": ""},
+        {"kind": "value", "key": "inside", "name": "Middle box proven inside", "unit": "yes/no"},
+        {"kind": "value", "key": "strips", "name": "Boundary strips proven outside", "unit": ""},
+        {"kind": "value", "key": "of", "name": "Boundary strips", "unit": ""},
+        {"kind": "value", "key": "frame", "name": "Whole frame proven outside", "unit": "yes/no"},
+        {"kind": "value", "key": "hessian", "name": "Curves up at the middle", "unit": "yes/no"},
+        {"kind": "value", "key": "crossings", "name": "Surface crossings", "unit": ""},
+        {"kind": "value", "key": "component", "name": "An enclosed piece is proven", "unit": "yes/no"},
+        {"kind": "value", "key": "count", "name": "Pieces (-1 unknown)", "unit": ""},
+        {"kind": "value", "key": "ring", "name": "Half-width of the frame", "unit": ""},
+        {"kind": "value", "key": "inner", "name": "Half-width of the middle box", "unit": ""},
+        {"kind": "value", "key": "status", "name": "Evidence of a piece (1 proven)", "unit": ""},
+        {"kind": "value", "key": "least", "name": "Pieces at least", "unit": ""},
+        {"kind": "value", "key": "schema", "name": "Layout version", "unit": ""},
+        {"kind": "value", "key": "margin", "name": "Proven margin at the middle", "unit": ""},
+        {"kind": "value", "key": "step_status", "name": "Safe step (1 proven)", "unit": ""},
+        {"kind": "value", "key": "schema2", "name": "Evidence version", "unit": ""},
+        {"kind": "value", "key": "local", "name": "Surface search (1 done)", "unit": ""},
+        {"kind": "value", "key": "stage", "name": "Stage that failed", "unit": ""},
+        {"kind": "value", "key": "schema3", "name": "Search version", "unit": ""},
+        {"kind": "rows", "key": "diagnostic", "name": "Diagnostic words of the surface search", "rows": 23, "sets": 1, "along": null, "columns": [{"key": "word", "name": "Word", "unit": ""}]},
+        {"kind": "image", "key": "d", "name": "Field, negative inside", "unit": "", "width": "grid", "height": "grid", "frames": 1, "frame": "frame", "up": true, "hole": null}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "The neural field, negative inside", "image": "d"}
+      ]
+    },
+    {
+      "id": 37,
+      "parts": [
+        {"kind": "value", "key": "r_bins", "name": "Bins of material", "unit": ""},
+        {"kind": "value", "key": "d_bins", "name": "Bins of separation", "unit": ""},
+        {"kind": "value", "key": "elites", "name": "Shapes kept", "unit": ""},
+        {"kind": "value", "key": "capacity", "name": "Places", "unit": ""},
+        {"kind": "value", "key": "coverage", "name": "Share of places filled", "unit": ""},
+        {"kind": "value", "key": "qd", "name": "Total quality", "unit": ""},
+        {"kind": "value", "key": "best", "name": "Smallest mismatch", "unit": ""},
+        {"kind": "value", "key": "r1", "name": "Best shape, first radius", "unit": ""},
+        {"kind": "value", "key": "r2", "name": "Best shape, second radius", "unit": ""},
+        {"kind": "value", "key": "sep", "name": "Best shape, separation", "unit": ""},
+        {"kind": "value", "key": "off", "name": "Best shape, offset", "unit": ""},
+        {"kind": "value", "key": "before", "name": "Program size before", "unit": ""},
+        {"kind": "value", "key": "after", "name": "Program size after", "unit": ""},
+        {"kind": "value", "key": "simplified", "name": "Programs simplified", "unit": ""},
+        {"kind": "value", "key": "error", "name": "Largest proven error", "unit": ""},
+        {"kind": "value", "key": "sound", "name": "Every simplification holds", "unit": "yes/no"},
+        {"kind": "value", "key": "fab", "name": "Can be made", "unit": ""},
+        {"kind": "value", "key": "verified", "name": "Verified", "unit": "yes/no"},
+        {"kind": "value", "key": "grid", "name": "Grid of the picture", "unit": ""},
+        {"kind": "value", "key": "lo", "name": "Picture from", "unit": ""},
+        {"kind": "value", "key": "hi", "name": "Picture to", "unit": ""},
+        {"kind": "value", "key": "threshold", "name": "Radius dropped below", "unit": ""},
+        {"kind": "value", "key": "checked", "name": "Largest checked error", "unit": ""},
+        {"kind": "value", "key": "status", "name": "Check status", "unit": ""},
+        {"kind": "value", "key": "n1", "name": "Checks", "unit": ""},
+        {"kind": "value", "key": "n2", "name": "Refused simplifications", "unit": ""},
+        {"kind": "value", "key": "n3", "name": "Certificates not finite", "unit": ""},
+        {"kind": "value", "key": "n4", "name": "Certificates negative", "unit": ""},
+        {"kind": "value", "key": "n5", "name": "Refused comparisons", "unit": ""},
+        {"kind": "value", "key": "n6", "name": "Empty shapes agreed", "unit": ""},
+        {"kind": "value", "key": "n7", "name": "Checks over their bound", "unit": ""},
+        {"kind": "value", "key": "n8", "name": "Threshold mismatches", "unit": ""},
+        {"kind": "image", "key": "niches", "name": "Quality (material up, separation across)", "unit": "", "width": "d_bins", "height": "r_bins", "frames": 1, "frame": "frame", "up": true, "hole": {"value": -1, "name": "empty"}},
+        {"kind": "image", "key": "d", "name": "Distance to the best shape, negative inside", "unit": "", "width": "grid", "height": "grid", "frames": 1, "frame": "frame", "up": true, "hole": null}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "The best shape", "image": "d"},
+        {"kind": "image", "title": "Quality by material and separation", "image": "niches"}
+      ]
+    },
+    {
+      "id": 38,
+      "parts": [
+        {"kind": "value", "key": "run", "name": "Iterations run", "unit": ""},
+        {"kind": "value", "key": "ville", "name": "Evidence needed to stop", "unit": ""},
+        {"kind": "value", "key": "early", "name": "Stopped early", "unit": "yes/no"},
+        {"kind": "value", "key": "best_x", "name": "Best x", "unit": ""},
+        {"kind": "value", "key": "best", "name": "Best value", "unit": ""},
+        {"kind": "value", "key": "evaluations", "name": "Evaluations", "unit": ""},
+        {"kind": "value", "key": "centre", "name": "Best value, centre of the interval", "unit": ""},
+        {"kind": "value", "key": "radius", "name": "Best value, half-width of the interval", "unit": ""},
+        {"kind": "value", "key": "first", "name": "Starting points", "unit": ""},
+        {"kind": "rows", "key": "i", "name": "Starting points", "rows": "first", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "Start", "unit": ""}]},
+        {"kind": "value", "key": "count", "name": "Iterations", "unit": ""},
+        {"kind": "rows", "key": "s", "name": "Search", "rows": "count", "sets": 1, "along": {"key": "n", "name": "Iteration", "unit": "", "first": 1, "step": 1}, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "Tried", "unit": ""}, {"key": "best", "name": "Best so far", "unit": ""}, {"key": "e", "name": "Evidence of a stall", "unit": ""}]},
+        {"kind": "value", "key": "grid", "name": "Points of the curve", "unit": ""},
+        {"kind": "rows", "key": "g", "name": "Objective", "rows": "grid", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x", "unit": ""}, {"key": "y", "name": "Objective", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "The objective and the points tried", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "g.x", "y": "g.y", "marks": "line"}, {"x": "i.x", "y": "i.y", "marks": "dots"}, {"x": "s.x", "y": "s.y", "marks": "dots"}]},
+        {"kind": "curve", "title": "Best objective value found by iteration", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "s.n", "y": "s.best", "marks": "line"}]},
+        {"kind": "curve", "title": "Evidence that the search has stalled", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "s.n", "y": "s.e", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 39,
+      "parts": [
+        {"kind": "value", "key": "points", "name": "Operating points", "unit": ""},
+        {"kind": "value", "key": "coverage", "name": "Share of the map filled", "unit": ""},
+        {"kind": "value", "key": "qd", "name": "Total quality", "unit": ""},
+        {"kind": "value", "key": "niches", "name": "Places filled", "unit": ""},
+        {"kind": "value", "key": "best", "name": "Smallest error", "unit": ""},
+        {"kind": "value", "key": "stable", "name": "Share in the stable range", "unit": ""},
+        {"kind": "value", "key": "accurate", "name": "All accurate", "unit": "yes/no"},
+        {"kind": "value", "key": "rank", "name": "Evidence", "unit": "evidence"},
+        {"kind": "value", "key": "schema", "name": "Layout version", "unit": ""},
+        {"kind": "value", "key": "converged", "name": "All steady", "unit": "yes/no"},
+        {"kind": "rows", "key": "p", "name": "Operating points", "rows": "points", "sets": 1, "along": null, "columns": [{"key": "re", "name": "Reynolds number", "unit": ""}, {"key": "ny", "name": "Cells across", "unit": ""}, {"key": "error", "name": "Largest error", "unit": ""}, {"key": "accurate", "name": "Accurate", "unit": "yes/no"}, {"key": "stable", "name": "Stable range", "unit": "yes/no"}, {"key": "credible", "name": "Credible", "unit": "yes/no"}, {"key": "tau", "name": "Relaxation time", "unit": ""}, {"key": "nu", "name": "Viscosity", "unit": ""}, {"key": "steady", "name": "Steady", "unit": "yes/no"}, {"key": "steps", "name": "Steps", "unit": ""}]},
+        {"kind": "value", "key": "spotlights", "name": "Profiles", "unit": ""},
+        {"kind": "value", "key": "re1", "name": "First profile, Reynolds number", "unit": ""},
+        {"kind": "value", "key": "ny1", "name": "First profile, cells across", "unit": ""},
+        {"kind": "rows", "key": "a", "name": "First profile", "rows": "ny1", "sets": 1, "along": {"key": "n", "name": "Cell", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "u", "name": "Computed", "unit": ""}, {"key": "exact", "name": "Exact", "unit": ""}]},
+        {"kind": "value", "key": "re2", "name": "Second profile, Reynolds number", "unit": ""},
+        {"kind": "value", "key": "ny2", "name": "Second profile, cells across", "unit": ""},
+        {"kind": "rows", "key": "b", "name": "Second profile", "rows": "ny2", "sets": 1, "along": {"key": "n", "name": "Cell", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "u", "name": "Computed", "unit": ""}, {"key": "exact", "name": "Exact", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "map", "title": "CFD credibility map across Reynolds number and resolution"},
+        {"kind": "curve", "title": "Velocity across the channel at the lower Reynolds number", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "a.n", "y": "a.u", "marks": "dots"}, {"x": "a.n", "y": "a.exact", "marks": "line"}]},
+        {"kind": "curve", "title": "Velocity across the channel at the higher Reynolds number", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "b.n", "y": "b.u", "marks": "dots"}, {"x": "b.n", "y": "b.exact", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 40,
+      "parts": [
+        {"kind": "value", "key": "schema", "name": "Layout version", "unit": ""},
+        {"kind": "value", "key": "candidates", "name": "Wings", "unit": ""},
+        {"kind": "value", "key": "outline", "name": "Points of the outline", "unit": ""},
+        {"kind": "value", "key": "events", "name": "Wings dropped", "unit": ""},
+        {"kind": "value", "key": "nx", "name": "Cells along", "unit": ""},
+        {"kind": "value", "key": "ny", "name": "Cells across", "unit": ""},
+        {"kind": "value", "key": "front", "name": "Wings on the front", "unit": ""},
+        {"kind": "value", "key": "population", "name": "Population", "unit": ""},
+        {"kind": "value", "key": "generations", "name": "Generations", "unit": ""},
+        {"kind": "value", "key": "adjoint_error", "name": "Error of the gradient", "unit": ""},
+        {"kind": "value", "key": "slope", "name": "Lift slope at the hero", "unit": "1/rad"},
+        {"kind": "value", "key": "winner", "name": "Winner", "unit": ""},
+        {"kind": "value", "key": "used", "name": "Evaluations used", "unit": ""},
+        {"kind": "value", "key": "fixed", "name": "Evaluations without racing", "unit": ""},
+        {"kind": "value", "key": "dropped", "name": "Dropped", "unit": ""},
+        {"kind": "value", "key": "lift", "name": "Lift, lattice units", "unit": ""},
+        {"kind": "value", "key": "drag", "name": "Drag, lattice units", "unit": ""},
+        {"kind": "value", "key": "cl", "name": "Lift coefficient of the winner", "unit": ""},
+        {"kind": "value", "key": "steady", "name": "Change of the flow near the end", "unit": ""},
+        {"kind": "value", "key": "roa", "name": "Stable region of the hero", "unit": ""},
+        {"kind": "value", "key": "coverage", "name": "Coverage of the surrogate's band", "unit": ""},
+        {"kind": "value", "key": "band", "name": "Half-width of the band", "unit": ""},
+        {"kind": "value", "key": "volume", "name": "Hypervolume of the front", "unit": ""},
+        {"kind": "value", "key": "knee", "name": "Knee of the front", "unit": ""},
+        {"kind": "value", "key": "ld0", "name": "Lift over drag at the knee, before", "unit": ""},
+        {"kind": "value", "key": "ld1", "name": "Lift over drag at the knee, after", "unit": ""},
+        {"kind": "rows", "key": "o", "name": "Outline of the hero", "rows": "outline", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x over chord", "unit": ""}, {"key": "y", "name": "y over chord", "unit": ""}]},
+        {"kind": "value", "key": "inlet", "name": "Inlet", "unit": ""},
+        {"kind": "value", "key": "slope2", "name": "Lift slope", "unit": "1/rad"},
+        {"kind": "value", "key": "thick", "name": "Lift against thickness", "unit": ""},
+        {"kind": "rows", "key": "c", "name": "Wings", "rows": "candidates", "sets": 1, "along": {"key": "n", "name": "Wing", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "ld", "name": "Lift over drag", "unit": ""}, {"key": "cl", "name": "Lift coefficient", "unit": ""}, {"key": "t", "name": "Thickness", "unit": ""}, {"key": "a", "name": "Angle of attack", "unit": ""}]},
+        {"kind": "rows", "key": "x", "name": "Dropped", "rows": "events", "sets": 1, "along": null, "columns": [{"key": "round", "name": "Round", "unit": ""}, {"key": "wing", "name": "Wing", "unit": ""}]},
+        {"kind": "value", "key": "particles", "name": "Wake particles", "unit": ""},
+        {"kind": "rows", "key": "w", "name": "Wake", "rows": "particles", "sets": 1, "along": null, "columns": [{"key": "x", "name": "x over chord", "unit": ""}, {"key": "y", "name": "y over chord", "unit": ""}, {"key": "g", "name": "Circulation", "unit": ""}]},
+        {"kind": "image", "key": "u", "name": "Speed, lattice units", "unit": "", "width": "nx", "height": "ny", "frames": 1, "frame": "frame", "up": true, "hole": {"value": -1, "name": "solid"}},
+        {"kind": "value", "key": "x0", "name": "Force box from x", "unit": ""},
+        {"kind": "value", "key": "y0", "name": "Force box from y", "unit": ""},
+        {"kind": "value", "key": "x1", "name": "Force box to x", "unit": ""},
+        {"kind": "value", "key": "y1", "name": "Force box to y", "unit": ""},
+        {"kind": "value", "key": "k", "name": "Stiffness", "unit": ""},
+        {"kind": "value", "key": "d", "name": "Damping", "unit": ""},
+        {"kind": "value", "key": "p11", "name": "Lyapunov matrix 11", "unit": ""},
+        {"kind": "value", "key": "p12", "name": "Lyapunov matrix 12", "unit": ""},
+        {"kind": "value", "key": "p22", "name": "Lyapunov matrix 22", "unit": ""},
+        {"kind": "value", "key": "level", "name": "Level of the stable region", "unit": ""},
+        {"kind": "value", "key": "region", "name": "Stable region", "unit": ""},
+        {"kind": "value", "key": "agility", "name": "Manoeuvrability", "unit": ""},
+        {"kind": "value", "key": "certified", "name": "Certified", "unit": "yes/no"},
+        {"kind": "rows", "key": "r", "name": "Edge of the stable region", "rows": 64, "sets": 1, "along": null, "columns": [{"key": "x", "name": "Angle", "unit": ""}, {"key": "y", "name": "Rate", "unit": ""}]},
+        {"kind": "value", "key": "guess", "name": "Lift over drag by the surrogate", "unit": ""},
+        {"kind": "value", "key": "band2", "name": "Half-width of its band", "unit": ""},
+        {"kind": "rows", "key": "f", "name": "Front", "rows": "front", "sets": 1, "along": null, "columns": [{"key": "ld", "name": "Lift over drag", "unit": ""}, {"key": "roa", "name": "Stable region", "unit": ""}, {"key": "agility", "name": "Manoeuvrability", "unit": ""}, {"key": "inlet", "name": "Inlet violation", "unit": ""}, {"key": "ok", "name": "Certified", "unit": "yes/no"}, {"key": "guess", "name": "Lift over drag by the surrogate", "unit": ""}, {"key": "g0", "name": "Gene 1", "unit": ""}, {"key": "g1", "name": "Gene 2", "unit": ""}, {"key": "g2", "name": "Gene 3", "unit": ""}, {"key": "g3", "name": "Gene 4", "unit": ""}, {"key": "g4", "name": "Gene 5", "unit": ""}]},
+        {"kind": "value", "key": "before", "name": "Polish, lift over drag before", "unit": ""},
+        {"kind": "value", "key": "after", "name": "Polish, lift over drag after", "unit": ""},
+        {"kind": "value", "key": "h0", "name": "Polished gene 1", "unit": ""},
+        {"kind": "value", "key": "h1", "name": "Polished gene 2", "unit": ""},
+        {"kind": "value", "key": "h2", "name": "Polished gene 3", "unit": ""},
+        {"kind": "value", "key": "h3", "name": "Polished gene 4", "unit": ""},
+        {"kind": "value", "key": "h4", "name": "Polished gene 5", "unit": ""}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "Speed of the air past the wing", "image": "u"},
+        {"kind": "plane", "title": "Outline of the wing", "layers": [{"kind": "path", "x": "o.x", "y": "o.y", "closed": true}]},
+        {"kind": "curve", "title": "The best trade-offs", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "f.ld", "y": "f.roa", "marks": "dots"}]},
+        {"kind": "plane", "title": "The wake, coloured by circulation", "layers": [{"kind": "dots", "x": "w.x", "y": "w.y", "colour": "w.g"}]}
+      ]
+    },
+    {
+      "id": 41,
+      "parts": [
+        {"kind": "value", "key": "schema", "name": "Layout version", "unit": ""},
+        {"kind": "value", "key": "samples", "name": "Points of the profile", "unit": ""},
+        {"kind": "value", "key": "stations", "name": "Stations", "unit": ""},
+        {"kind": "value", "key": "modes", "name": "Modes", "unit": ""},
+        {"kind": "value", "key": "nx", "name": "Cells across", "unit": ""},
+        {"kind": "value", "key": "ny", "name": "Cells up", "unit": ""},
+        {"kind": "value", "key": "frames", "name": "Frames", "unit": ""},
+        {"kind": "value", "key": "view", "name": "Pixels of the view", "unit": ""},
+        {"kind": "value", "key": "lips", "name": "Lips tried", "unit": ""},
+        {"kind": "value", "key": "corners", "name": "Corners of the fluid band", "unit": ""},
+        {"kind": "value", "key": "growth", "name": "Largest sampled growth at this lip", "unit": ""},
+        {"kind": "value", "key": "growth_off", "name": "The same off its nominal fluid", "unit": ""},
+        {"kind": "value", "key": "mass_error", "name": "Largest drift of the poured mass", "unit": ""},
+        {"kind": "value", "key": "poured", "name": "Mass past the lip", "unit": ""},
+        {"kind": "value", "key": "contact", "name": "Change of that mass with wetting", "unit": ""},
+        {"kind": "value", "key": "dribble", "name": "Change of the dribble with wetting", "unit": ""},
+        {"kind": "value", "key": "fragments", "name": "Pieces of liquid", "unit": ""},
+        {"kind": "value", "key": "robust_worst", "name": "Worst growth off the band, robust lip", "unit": ""},
+        {"kind": "value", "key": "nominal_worst", "name": "Worst growth off the band, nominal lip", "unit": ""},
+        {"kind": "value", "key": "reserved", "name": "Unused", "unit": ""},
+        {"kind": "rows", "key": "p", "name": "Profile", "rows": "samples", "sets": 1, "along": null, "columns": [{"key": "z", "name": "Height", "unit": ""}, {"key": "r", "name": "Radius", "unit": ""}]},
+        {"kind": "columns", "key": "g", "name": "Growth", "rows": "stations", "sets": 1, "along": {"key": "n", "name": "Station", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "a", "name": "Nominal fluid", "unit": ""}, {"key": "b", "name": "Off nominal", "unit": ""}]},
+        {"kind": "image", "key": "m", "name": "Liquid", "unit": "", "width": "nx", "height": "ny", "frames": "frames", "frame": "frame", "up": true, "hole": null},
+        {"kind": "rows", "key": "c", "name": "Lips", "rows": "lips", "sets": 1, "along": null, "columns": [{"key": "lip", "name": "Width of the lip", "unit": ""}, {"key": "a", "name": "Nominal growth", "unit": ""}, {"key": "b", "name": "Growth in the worst cases", "unit": ""}]},
+        {"kind": "rows", "key": "b", "name": "Corners of the fluid band", "rows": "corners", "sets": 1, "along": {"key": "n", "name": "Corner", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "loss", "name": "Growth at the robust lip", "unit": ""}]},
+        {"kind": "image", "key": "light", "name": "Light let through", "unit": "", "width": "view", "height": "view", "frames": 1, "frame": "frame", "up": true, "hole": null},
+        {"kind": "value", "key": "robust", "name": "Robust lip", "unit": ""},
+        {"kind": "value", "key": "nominal", "name": "Nominal lip", "unit": ""},
+        {"kind": "value", "key": "beta", "name": "Share of cases not in the tail", "unit": ""}
+      ],
+      "pictures": [
+        {"kind": "image", "title": "The pour", "image": "m"},
+        {"kind": "curve", "title": "Growth of the film against the width of the lip", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "c.lip", "y": "c.a", "marks": "line"}, {"x": "c.lip", "y": "c.b", "marks": "line"}]},
+        {"kind": "curve", "title": "Profile of the vessel", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "p.z", "y": "p.r", "marks": "line"}]},
+        {"kind": "image", "title": "Light through the poured liquid", "image": "light"}
+      ]
+    },
+    {
+      "id": 42,
+      "parts": [
+        {"kind": "value", "key": "magic", "name": "Format", "unit": ""},
+        {"kind": "value", "key": "schema", "name": "Layout version", "unit": ""},
+        {"kind": "value", "key": "seed", "name": "Seed", "unit": ""},
+        {"kind": "value", "key": "o1", "name": "Start of the layout", "unit": ""},
+        {"kind": "value", "key": "o2", "name": "Start of the sizing", "unit": ""},
+        {"kind": "value", "key": "o3", "name": "Start of the history", "unit": ""},
+        {"kind": "value", "key": "o4", "name": "Start of the fragility", "unit": ""},
+        {"kind": "value", "key": "o5", "name": "Start of the design", "unit": ""},
+        {"kind": "value", "key": "total", "name": "Numbers", "unit": ""},
+        {"kind": "value", "key": "z1", "name": "Unused", "unit": ""},
+        {"kind": "value", "key": "z2", "name": "Unused", "unit": ""},
+        {"kind": "value", "key": "z3", "name": "Unused", "unit": ""},
+        {"kind": "value", "key": "gap", "name": "Relative gap", "unit": ""},
+        {"kind": "value", "key": "balance", "name": "Error of equilibrium", "unit": ""},
+        {"kind": "value", "key": "volume", "name": "Volume for one newton", "unit": "m³"},
+        {"kind": "value", "key": "iterations", "name": "Iterations", "unit": ""},
+        {"kind": "value", "key": "converged", "name": "Converged", "unit": "yes/no"},
+        {"kind": "value", "key": "nodes", "name": "Nodes", "unit": ""},
+        {"kind": "value", "key": "members", "name": "Possible bars", "unit": ""},
+        {"kind": "value", "key": "load", "name": "Loaded node", "unit": ""},
+        {"kind": "rows", "key": "n", "name": "Nodes", "rows": "nodes", "sets": 1, "along": {"key": "n", "name": "Node", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "x", "name": "x", "unit": "m"}, {"key": "y", "name": "y", "unit": "m"}]},
+        {"kind": "rows", "key": "b", "name": "Bars", "rows": "members", "sets": 1, "along": {"key": "n", "name": "Bar", "unit": "", "first": 0, "step": 1}, "columns": [{"key": "from", "name": "From node", "unit": ""}, {"key": "to", "name": "To node", "unit": ""}, {"key": "force", "name": "Force for one newton", "unit": "N"}, {"key": "on", "name": "Kept", "unit": "yes/no"}]},
+        {"kind": "value", "key": "rank", "name": "Evidence for the optimum", "unit": "evidence"},
+        {"kind": "value", "key": "ok", "name": "Optimum verified", "unit": "yes/no"},
+        {"kind": "value", "key": "lo", "name": "Optimum at least", "unit": "m³"},
+        {"kind": "value", "key": "hi", "name": "Optimum at most", "unit": "m³"},
+        {"kind": "value", "key": "pass", "name": "Every bar passes", "unit": "yes/no"},
+        {"kind": "value", "key": "balance2", "name": "Error of equilibrium after pruning", "unit": ""},
+        {"kind": "value", "key": "pruned", "name": "Bars pruned", "unit": ""},
+        {"kind": "value", "key": "kept", "name": "Bars kept", "unit": ""},
+        {"kind": "rows", "key": "s", "name": "Sizes", "rows": "kept", "sets": 1, "along": null, "columns": [{"key": "bar", "name": "Bar", "unit": ""}, {"key": "from", "name": "From node", "unit": ""}, {"key": "to", "name": "To node", "unit": ""}, {"key": "force", "name": "Force", "unit": "N"}, {"key": "yield", "name": "Area against yield", "unit": "m²"}, {"key": "euler", "name": "Area against buckling", "unit": "m²"}, {"key": "area", "name": "Area from the catalog", "unit": "m²"}]},
+        {"kind": "value", "key": "peak", "name": "Largest drift over height", "unit": ""},
+        {"kind": "value", "key": "dt", "name": "Time step", "unit": "s"},
+        {"kind": "value", "key": "samples", "name": "Samples", "unit": ""},
+        {"kind": "value", "key": "k0", "name": "First stiffness", "unit": "N/m"},
+        {"kind": "value", "key": "vy", "name": "Largest shear", "unit": "N"},
+        {"kind": "columns", "key": "h", "name": "Earthquake", "rows": "samples", "sets": 1, "along": {"key": "t", "name": "Time", "unit": "s", "first": 0, "step": 0.02}, "columns": [{"key": "ag", "name": "Ground acceleration", "unit": "m/s²"}, {"key": "x", "name": "Drift", "unit": "m"}, {"key": "v", "name": "Shear", "unit": "N"}]},
+        {"kind": "value", "key": "p", "name": "Chance of too much drift", "unit": ""},
+        {"kind": "value", "key": "p_radius", "name": "Half-width of its interval", "unit": ""},
+        {"kind": "value", "key": "used", "name": "Earthquakes used", "unit": ""},
+        {"kind": "value", "key": "early", "name": "Stopped early", "unit": "yes/no"},
+        {"kind": "value", "key": "alpha", "name": "Error allowed", "unit": ""},
+        {"kind": "value", "key": "confidence", "name": "Confidence", "unit": ""},
+        {"kind": "value", "key": "over", "name": "Earthquakes over the limit", "unit": ""},
+        {"kind": "value", "key": "limit", "name": "Limit of drift over height", "unit": ""},
+        {"kind": "value", "key": "margin", "name": "Margin", "unit": ""},
+        {"kind": "value", "key": "mlmc", "name": "Chance by the multilevel estimate", "unit": ""},
+        {"kind": "value", "key": "levels", "name": "Its levels", "unit": ""},
+        {"kind": "value", "key": "curve", "name": "Points of the curve", "unit": ""},
+        {"kind": "rows", "key": "f", "name": "The estimate as earthquakes come in", "rows": "curve", "sets": 1, "along": null, "columns": [{"key": "n", "name": "Earthquake", "unit": ""}, {"key": "p", "name": "Estimated chance", "unit": ""}, {"key": "r", "name": "Half-width", "unit": ""}]},
+        {"kind": "value", "key": "scale", "name": "Smallest scale that passes", "unit": ""},
+        {"kind": "value", "key": "snapped", "name": "Scale from the catalog", "unit": ""},
+        {"kind": "value", "key": "tail", "name": "Drift in the worst cases there", "unit": ""},
+        {"kind": "value", "key": "tail2", "name": "The same at the catalog scale", "unit": ""},
+        {"kind": "value", "key": "limit2", "name": "Limit of drift over height", "unit": ""},
+        {"kind": "value", "key": "mass", "name": "Mass", "unit": ""},
+        {"kind": "value", "key": "iterations2", "name": "Iterations", "unit": ""},
+        {"kind": "value", "key": "beta", "name": "Share of cases not in the tail", "unit": ""},
+        {"kind": "value", "key": "scales", "name": "Scales tried", "unit": ""},
+        {"kind": "value", "key": "catalog", "name": "Scales in the catalog", "unit": ""},
+        {"kind": "rows", "key": "k", "name": "Catalog", "rows": "catalog", "sets": 1, "along": null, "columns": [{"key": "scale", "name": "Scale", "unit": ""}]},
+        {"kind": "rows", "key": "c", "name": "Drift against scale", "rows": "scales", "sets": 1, "along": null, "columns": [{"key": "scale", "name": "Scale of the section", "unit": ""}, {"key": "tail", "name": "Drift over height in the worst cases", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "Drift of the storey in one earthquake", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "h.t", "y": "h.x", "marks": "line"}]},
+        {"kind": "curve", "title": "Ground acceleration", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "h.t", "y": "h.ag", "marks": "line"}]},
+        {"kind": "curve", "title": "Shear against drift", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "h.x", "y": "h.v", "marks": "line"}]},
+        {"kind": "plane", "title": "Bars, as thick as their force", "layers": [{"kind": "links", "from": "b.from", "to": "b.to", "size": "b.force", "x": "n.x", "y": "n.y", "highlight": null}]},
+        {"kind": "curve", "title": "Drift in the worst cases against the size of the section", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "c.scale", "y": "c.tail", "marks": "line"}]}
+      ]
+    },
+    {
+      "id": 43,
+      "parts": [
+        {"kind": "rows", "key": "s", "name": "Sound", "rows": "rest", "sets": 1, "along": {"key": "t", "name": "Time", "unit": "s", "first": 0, "step": 0.000020833333333333333}, "columns": [{"key": "p", "name": "Pressure over full scale", "unit": ""}]}
+      ],
+      "pictures": [
+        {"kind": "curve", "title": "10 ms of sound", "logX": false, "logY": false, "variance": null, "low": null, "high": null, "series": [{"x": "s.t", "y": "s.p", "marks": "line"}]}
+      ]
+    }
+  ]
+}
