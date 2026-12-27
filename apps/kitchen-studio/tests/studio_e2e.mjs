@@ -18,9 +18,10 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import puppeteer from "puppeteer-core";
+import { EXEMPLAR_ASSET_DIR_MAP } from "../loaders/kitchenAssetLoader.mjs";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
-const DIST_DIR = path.resolve(HERE, "..", "dist");
+const DIST_DIR = path.resolve(process.env.STUDIO_DIST_DIR ?? path.join(HERE, "..", "dist"));
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -111,8 +112,13 @@ async function run() {
   const { server, baseUrl } = await startDistServer();
   const browser = await puppeteer.launch({
     executablePath: chromeBin,
+    userDataDir: process.env.STUDIO_CHROME_PROFILE,
     headless: true,
     args: [
+      "--disable-background-networking",
+      "--renderer-process-limit=2",
+      "--num-raster-threads=1",
+      "--mute-audio",
       "--disable-dev-shm-usage",
       "--enable-webgl",
       "--ignore-gpu-blocklist",
@@ -223,9 +229,19 @@ async function run() {
         ];
         for (const ex of exemplars) {
           await page.select('[data-testid="exemplar-select"]', ex);
-          await sleep(60);
-          const active = await page.evaluate(() => window.__KITCHEN_STUDIO__.getExemplar());
-          assert.equal(active, ex, `Exemplar switch failed for ${ex}`);
+          const { scene, ids, clearance } = await page.evaluate(async () => {
+            const studio = window.__KITCHEN_STUDIO__;
+            await studio.waitForAssetsReady();
+            const snap = studio.getSnapshot();
+            return { scene: studio.getAssetStatus(), ids: snap.equipment.map(e => e.fixture_id), clearance: snap.clearance };
+          });
+          const dir = EXEMPLAR_ASSET_DIR_MAP[ex];
+          assert.equal(scene.exemplar, ex);
+          assert.ok(scene.canonicalSceneLoaded, `Missing GLB for ${ex}`);
+          assert.equal(scene.assetDir, dir);
+          const manifest = path.join(DIST_DIR, "kitchen-assets", "exemplars", dir, `${dir}.scene3d.v1.json`);
+          assert.deepEqual(ids, JSON.parse(readFileSync(manifest, "utf8")).fixtures.map(f => f.fixture_id));
+          assert.ok(clearance.min_clearance_mm > 0, `${ex}: ${clearance.bottleneck_pair}`);
         }
 
         // Exercise all 4 overlays (verify Thermal IR scale bar toggles on/off)
