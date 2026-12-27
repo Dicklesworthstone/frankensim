@@ -221,6 +221,7 @@ const CAM_FSIM: &str = r#"(assembly "plate_cam_follower"
   (joint "slide" :kind prismatic :parent root :child "follower" :axis (0 0 1))
   (interface "cam_lift" :kind mechanical-contact :a "cam" :b "follower"
     :card "steel pinion"
+    :accept-substitute "the cam law reads nothing from the card"
     :family "cam-follower"
     :query-at (lift_m 0.01m rise_angle_rad 2.4 initial_cam_angle 0 profile_kind 1
                pushrod_stiffness 2000000N/m))

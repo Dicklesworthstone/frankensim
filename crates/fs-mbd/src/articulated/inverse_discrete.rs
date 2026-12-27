@@ -45,7 +45,7 @@ use super::discrete_metric::{
 };
 use fs_contact::primal_proximal::{
     ConeEncoding, ConstraintState, ContactDim, EqualityRow, FrictionLossRow, PrimalContact,
-    evaluate_elliptic_contact,
+    evaluate_elliptic_contact, evaluate_elliptic_contact_non_associated,
 };
 use super::tree_sparse::crba_into;
 use super::workspace::ArticulatedWorkspace;
@@ -482,12 +482,17 @@ pub fn inverse_discrete_from_assembled_into(
 /// across bilateral `equalities`, Huber `friction_loss`, and `condim in {1, 3, 4, 6}`
 /// `contacts` (`Elliptic` or `Pyramidal`, including translated-cone normal `adhesion`),
 /// writing into `qfrc_constraint_out` and returning the active constraint count.
+///
+/// When `non_associated_normal` is `true`, elliptic contacts are evaluated under the
+/// non-associated soft-normal Signorini–Coulomb law matching
+/// [`fs_contact::primal_proximal::PrimalSolverConfig::enable_non_associated_normal`].
 #[allow(clippy::too_many_lines)]
 pub fn eval_primal_constraint_forces_into(
     equalities: &[EqualityRow],
     friction_loss: &[FrictionLossRow],
     contacts: &[PrimalContact],
     qacc_discrete: &[f64],
+    non_associated_normal: bool,
     qfrc_constraint_out: &mut [f64],
 ) -> Result<usize, DiscreteMetricError> {
     let nv = qacc_discrete.len();
@@ -609,8 +614,11 @@ pub fn eval_primal_constraint_forces_into(
                     };
                     jar[k] = ja - aref_k;
                 }
-                let (st, mut f_phys, _) =
-                    evaluate_elliptic_contact(c.dim, mu_reg, c.friction, &da, &jar);
+                let (st, mut f_phys, _) = if non_associated_normal {
+                    evaluate_elliptic_contact_non_associated(c.dim, c.friction, &da, &jar)
+                } else {
+                    evaluate_elliptic_contact(c.dim, mu_reg, c.friction, &da, &jar)
+                };
                 f_phys[0] -= c.adhesion;
                 if st != ConstraintState::Satisfied || c.adhesion > 0.0 {
                     active += 1;
@@ -695,6 +703,10 @@ pub fn eval_primal_constraint_forces_into(
 /// or `Pyramidal` encoding, with translated-cone `adhesion`), matching
 /// [`super::discrete_metric::step_discrete_metric_primal_into`].
 ///
+/// When `non_associated_normal` is `true`, elliptic contacts use the non-associated
+/// soft-normal Signorini–Coulomb law matching
+/// [`fs_contact::primal_proximal::PrimalSolverConfig::enable_non_associated_normal`].
+///
 /// `inputs.qfrc_applied` is intentionally NOT read by this function.
 ///
 /// # Errors
@@ -710,6 +722,7 @@ pub fn inverse_discrete_primal_step_into(
     equalities: &[EqualityRow],
     friction_loss: &[FrictionLossRow],
     contacts: &[PrimalContact],
+    non_associated_normal: bool,
     articulated_ws: &mut ArticulatedWorkspace,
     metric_ws: &mut DiscreteMetricWorkspace,
     inv_ws: &mut InverseDiscreteWorkspace,
@@ -768,6 +781,7 @@ pub fn inverse_discrete_primal_step_into(
         friction_loss,
         contacts,
         qacc_discrete,
+        non_associated_normal,
         &mut inv_ws.qfrc_constraint,
     )?;
 

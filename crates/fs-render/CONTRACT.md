@@ -103,6 +103,12 @@ angular power integrals; native scalar/polarized controls exercise shared use.
   evaluates `rho(lambda)/pi` at every wavelength, including exact black/white,
   without assigning a temperature or an emission source. See the calibrated
   diffuse-material contract below for table admission and accuracy limits.
+- Under `material-state`, `SpectralReflectance::from_material_state` reads
+  the selected dimensionless `spectral_reflectance` curve on a typed
+  `wavelength` axis (m), rechecking the original card, pinned claim and
+  conditions at every knot. Only linear interpolation over the measured band
+  is supported. The ratio retains its source measurement convention. It
+  supplies no scattering distribution, complex index or thermal emission.
 - `rough_diffuse::RoughDiffuseSurface` and `Material::RoughDiffuse` provide
   isotropic, depolarizing energy-preserving Oren--Nayar (EON) reflection.
   The normalized roughness in `[0,1]` is a model parameter, not a measured

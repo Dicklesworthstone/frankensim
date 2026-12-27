@@ -379,6 +379,18 @@ impl ProbeCtx<'_> {
                 .map(|i| ProbeTarget::ObserverRotorLoads(i, 1))),
             ("induced-velocity", VEL_D) => Ok(obs(|o| matches!(o, Observed::RotorLoads { .. }))
                 .map(|i| ProbeTarget::ObserverRotorLoads(i, 2))),
+            ("max_axial_stress", PRS_D) => Ok(obs(|o| matches!(o, Observed::Frame2d { .. }))
+                .map(|i| ProbeTarget::ObserverFrame2d(i, 0))),
+            ("max_combined_stress", PRS_D) => Ok(obs(|o| matches!(o, Observed::Frame2d { .. }))
+                .map(|i| ProbeTarget::ObserverFrame2d(i, 1))),
+            ("max_stress_ratio", NONE_D) => Ok(obs(|o| matches!(o, Observed::Frame2d { .. }))
+                .map(|i| ProbeTarget::ObserverFrame2d(i, 2))),
+            ("max_displacement", LEN_D) => Ok(obs(|o| matches!(o, Observed::Frame2d { .. }))
+                .map(|i| ProbeTarget::ObserverFrame2d(i, 3))),
+            ("max_drift", NONE_D) => Ok(obs(|o| matches!(o, Observed::Frame2d { .. }))
+                .map(|i| ProbeTarget::ObserverFrame2d(i, 4))),
+            ("strain_energy", ENG_D) => Ok(obs(|o| matches!(o, Observed::Frame2d { .. }))
+                .map(|i| ProbeTarget::ObserverFrame2d(i, 5))),
             (other, d) => Ok(motion_axis(other, d)
                 .and_then(|c| obs(|o| matches!(o, Observed::Body { .. })).map(|i| (i, c)))
                 .map(|(i, c)| ProbeTarget::ObserverBody(i, c))),

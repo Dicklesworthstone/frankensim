@@ -23,6 +23,74 @@ pub struct SpectralReflectance {
 }
 
 impl SpectralReflectance {
+    /// Project the selected `spectral_reflectance` curve, keeping the exact
+    /// surface preparation, measurement convention and source claim fixed.
+    /// This is a spectral ratio. Using it as a diffuse albedo would require a
+    /// separate scattering assumption.
+    ///
+    /// # Errors
+    /// Refuses a different card, unverified conditions, non-linear or discrete
+    /// tables, unavailable wavelengths and non-passive reflectance.
+    #[cfg(feature = "material-state")]
+    pub fn from_material_state(
+        card: &fs_matdb::MaterialCard,
+        state: &fs_material::state_point::ResolvedMaterialStatePoint,
+    ) -> Result<Self, fs_material::state_point::MaterialStatePointError> {
+        use fs_matdb::{InterpolationPolicy, PropertyKey, PropertyValue};
+        use fs_material::state_point::MaterialStatePointError::InvalidDerived;
+        use fs_qty::{Dimensionless, Length, QuantitySpec};
+
+        let name = "spectral_reflectance";
+        let key = PropertyKey::with_quantity(name, QuantitySpec::dimensional(Dimensionless::DIMS));
+        let selected = state
+            .property_by_key(&key)
+            .ok_or(InvalidDerived { quantity: name })?;
+        let claim = card
+            .claims()
+            .claim(selected.answer().receipt.selected)
+            .ok_or(InvalidDerived {
+                quantity: "selected surface reflectance claim",
+            })?;
+        let PropertyValue::Curve {
+            abscissa, knots, ..
+        } = &claim.value
+        else {
+            return Err(InvalidDerived {
+                quantity: "spectral reflectance curve",
+            });
+        };
+        let length = QuantitySpec::dimensional(Length::DIMS);
+        if abscissa != "wavelength"
+            || state.axis_quantities().get(abscissa) != Some(&length)
+            || claim.interpolation != InterpolationPolicy::LinearInside
+            || state
+                .query_point()
+                .iter()
+                .any(|(axis, _)| !claim.declares_axis(axis))
+            || !(2..=MAX_KNOTS).contains(&knots.len())
+        {
+            return Err(InvalidDerived {
+                quantity: "supported linear reflectance spectrum",
+            });
+        }
+        let mut samples = [(0., 0.); MAX_KNOTS];
+        for (i, &(metres, rho)) in knots.iter().enumerate() {
+            let query = state
+                .query()
+                .with_quantity(abscissa, length, metres)
+                .map_err(|_| InvalidDerived {
+                    quantity: "optical wavelength",
+                })?;
+            // Refresh pins the original card and claims and checks every
+            // validity bound, even when the raw table is wider than the claim.
+            state.at_query_point(card, &query)?;
+            samples[i] = (metres * 1e9, rho);
+        }
+        Self::table_in_band(&samples[..knots.len()]).map_err(|_| InvalidDerived {
+            quantity: "passive spectral reflectance",
+        })
+    }
+
     /// Declare wavelength-independent reflectance within the visible band.
     pub fn constant(reflectance: f64) -> Result<Self, SpectralReflectanceError> {
         Self::table(&[(LAMBDA_MIN, reflectance), (LAMBDA_MAX, reflectance)])

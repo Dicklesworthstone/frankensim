@@ -29,6 +29,10 @@ pub const SPEED_RACK_LENGTH_M: f64 = 0.660_4;
 /// Default cook horizontal bounding cylinder radius [m] (`240 mm`, `480 mm` diameter).
 pub const DEFAULT_COOK_RADIUS_M: f64 = 0.24;
 
+/// How close the middles of two people come who turn side-on to pass each other [m]: two bodies
+/// 0.30 m deep, front to back, clothes and apron included. An assumption, not a measurement.
+pub const SIDE_ON_M: f64 = 0.30;
+
 /// Default cook standing height [m].
 pub const DEFAULT_COOK_HEIGHT_M: f64 = 1.75;
 

@@ -1644,6 +1644,7 @@ pub struct ArticulatedModel {
     root_id: Vec<usize>,
     tree_count: usize,
     topology: Arc<TreeTopology>,
+    strict_state_velocity_limits: bool,
 }
 
 impl ArticulatedModel {
@@ -1729,7 +1730,34 @@ impl ArticulatedModel {
             root_id,
             tree_count,
             topology,
+            strict_state_velocity_limits: false,
         })
+    }
+
+    /// Control whether [`Self::validate_velocity`] refuses scalar joint speeds above
+    /// `limits.velocity()` even on joints whose [`JointLimitPolicy`] is
+    /// [`JointLimitPolicy::UnilateralConstraint`] (`false` by default).
+    ///
+    /// A rated joint speed is an actuator/drive rating, not a kinematic wall:
+    /// external gravity or contact impacts can legitimately back-drive a unilateral-limit
+    /// joint faster than its actuator rating. Joints with [`JointLimitPolicy::Refuse`]
+    /// always refuse velocity violations regardless of this flag.
+    #[must_use]
+    pub const fn with_strict_state_velocity_limits(mut self, strict: bool) -> Self {
+        self.strict_state_velocity_limits = strict;
+        self
+    }
+
+    /// Whether [`Self::validate_velocity`] refuses velocity violations on
+    /// unilateral-limit joints as well as [`JointLimitPolicy::Refuse`] joints.
+    #[must_use]
+    pub const fn strict_state_velocity_limits(&self) -> bool {
+        self.strict_state_velocity_limits
+    }
+
+    /// Mutate [`Self::strict_state_velocity_limits`] in place.
+    pub fn set_strict_state_velocity_limits(&mut self, strict: bool) {
+        self.strict_state_velocity_limits = strict;
     }
 
     /// Precomputed static `parent_from_child_zero` frame specialization for `link`.
@@ -2047,6 +2075,11 @@ impl ArticulatedModel {
     fn validate_velocity(&self, velocity: &[f64]) -> Result<(), ArticulatedError> {
         self.validate_generalized("joint_velocity", velocity)?;
         for (link_index, link) in self.links.iter().enumerate() {
+            if !self.strict_state_velocity_limits
+                && link.joint.dynamics.limit_policy().is_unilateral()
+            {
+                continue;
+            }
             if link.joint.is_scalar()
                 && let Some(dof) = self.dof_index[link_index]
                 && let Some(limits) = link.joint.limits()

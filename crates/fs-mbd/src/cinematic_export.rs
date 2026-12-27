@@ -1,9 +1,10 @@
-//! Cinematic export path (bead `frankensim-wf-root-guzez.11.8`, E10.4).
+//! Cinematic export manifest and origin-binding path (bead `frankensim-wf-root-guzez.11.8`, E10.4).
 //!
-//! Replay to native trajectory to fs-render scene bridge to quarantined mux adapter:
-//! - Binds the originating RunId cryptographically into the clip manifest.
-//! - Produces hero clip receipts under the quarantined adapter boundary.
-//! - Hostile identity-tamper twin verification.
+//! Prepares a cryptographically origin-bound clip manifest from an admitted
+//! replay trace for downstream rendering and muxing. This module does NOT call
+//! `fs-render` or an external muxer; `frames_rendered` is always `0` and
+//! `render_executed` / `mux_executed` are always `false` until a real render
+//! and mux pipeline executes.
 
 use crate::state_replay::InputTrace;
 use fs_evidence::refusal::{Refusal, refuse};
@@ -130,7 +131,12 @@ impl CinematicClipManifest {
     }
 }
 
-/// Verification receipt for hero clip export.
+/// Verification receipt for hero clip manifest preparation.
+///
+/// Honest no-claim boundary: [`export_hero_clip`] validates the input trace and
+/// signs the origin-bound manifest; it does not render frames or invoke a mux
+/// binary, so `frames_rendered == 0`, `render_executed == false`, and
+/// `mux_executed == false`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeroClipExportReceipt {
     /// Hero clip identifier.
@@ -139,17 +145,21 @@ pub struct HeroClipExportReceipt {
     pub run_id: String,
     /// Signed manifest digest.
     pub manifest_digest: String,
-    /// Frames rendered into intermediate EXR scene bridge.
+    /// Requested/planned frames bound into the manifest.
+    pub frames_planned: usize,
+    /// Frames actually rendered into EXR/video outputs (0: manifest preparation only).
     pub frames_rendered: usize,
-    /// Quarantined mux receipt ID.
+    /// Whether an image renderer actually executed.
+    pub render_executed: bool,
+    /// Whether an external quarantined mux binary actually executed.
+    pub mux_executed: bool,
+    /// Deterministic manifest/adapter plan digest (not a muxed-media receipt).
     pub mux_receipt_id: String,
-    /// Name of the isolated quarantined adapter.
+    /// Name of the target isolated quarantined adapter.
     pub quarantined_adapter: &'static str,
-    /// Tamper check passed.
-    pub tamper_detection_verified: bool,
 }
 
-/// Export a hero cinematic clip from an admitted replay trace.
+/// Prepare an origin-bound hero cinematic clip manifest from an admitted replay trace.
 ///
 /// # Errors
 /// [`Refusal`] if input trace is invalid, frame count exceeds bounds, or manifest validation fails.
@@ -162,16 +172,7 @@ pub fn export_hero_clip(
 
     let trace_id = format!("trace-{}", trace.end_tick_exclusive);
     let manifest = CinematicClipManifest::new(run_id, trace_id, frame_count, 60, [1920, 1080])?;
-
-    // Verify untampered manifest binds run_id, and check that tamper checks actually refuse
-    // mutated run_id and mutated payload metadata before setting `tamper_detection_verified`.
     manifest.verify_origin(run_id)?;
-    let mut tampered_id = manifest.clone();
-    tampered_id.run_id.push_str("-tampered");
-    let mut tampered_payload = manifest.clone();
-    tampered_payload.frame_count = tampered_payload.frame_count.saturating_add(1);
-    let tamper_detection_verified = tampered_id.verify_origin(run_id).is_err()
-        && tampered_payload.verify_origin(run_id).is_err();
 
     let clip_id = format!("wf-hero-clip-{}-{}", run_id, frame_count);
     let mux_receipt_input = format!(
@@ -189,9 +190,11 @@ pub fn export_hero_clip(
         clip_id,
         run_id: run_id.to_string(),
         manifest_digest: manifest.manifest_digest,
-        frames_rendered: frame_count,
+        frames_planned: frame_count,
+        frames_rendered: 0,
+        render_executed: false,
+        mux_executed: false,
         mux_receipt_id,
         quarantined_adapter: QUARANTINED_MUX_ADAPTER,
-        tamper_detection_verified,
     })
 }

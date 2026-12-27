@@ -13,6 +13,9 @@ mod acoustic;
 pub mod batch;
 pub mod descriptor;
 mod draft;
+/// Browser-neutral landfill scene bindings and fixed-step clocks.
+#[cfg(feature = "landfill")]
+pub mod landfill;
 pub mod live_source;
 #[cfg(feature = "performance")]
 mod performance;

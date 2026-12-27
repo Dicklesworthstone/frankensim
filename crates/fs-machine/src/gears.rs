@@ -28,6 +28,9 @@ use core::f64::consts::{PI, TAU};
 
 use fs_symmetry::{cyclic_residual, symmetrized_solve};
 
+pub mod tooth_physics;
+pub use tooth_physics::*;
+
 use crate::{
     FidelityRung, MAX_HARMONICS, MAX_MESH_SAMPLES, MAX_PLANETS, MAX_TEETH, MachineError,
     MachineFrameSpec, MachineReceipt, OrderExcitationComponent, OrderExcitationSpectrum,
@@ -1599,6 +1602,15 @@ pub struct GearStandardRatingReceipt {
     pub zone_factor_zh: f64,
     /// Contact ratio factor `Z_eps = sqrt((4 - eps_alpha) / 3)`.
     pub contact_ratio_factor_zeps: f64,
+    /// AGMA 2101-D04 metric bending geometry factor `Y_J` (`Some` only for AGMA edition).
+    pub agma_bending_geometry_factor_yj: Option<f64>,
+    /// AGMA 2101-D04 metric pitting resistance geometry factor `Z_I` (`Some` only for AGMA edition).
+    pub agma_pitting_geometry_factor_zi: Option<f64>,
+    /// **Binding conformance honesty flag**: ALWAYS `false` until verified against
+    /// a redistributable published worked example of the named standard.
+    pub standard_conformance_claimed: bool,
+    /// Human-readable conformance status stating why no standard conformance is claimed.
+    pub conformance_status: &'static str,
     /// **Binding D6/D9 honesty flag**: ALWAYS `false` — an empirical rating standard name
     /// NEVER certifies physical fatigue/pitting life validation without held-out data.
     pub physically_validated_by_standard: bool,
@@ -1647,25 +1659,48 @@ pub fn evaluate_standard_rating(
         (u + 1.0) / u
     };
 
-    let sigma_f = (spec.tangential_force_n / (b * m))
-        * spec.y_f
-        * spec.y_s
-        * spec.y_beta
-        * spec.k_a
-        * spec.k_v
-        * spec.k_h_beta
-        * spec.k_f_alpha;
-    let sigma_h = z_h
-        * spec.z_e_sqrt_pa
-        * z_eps
-        * det::sqrt(
-            (spec.tangential_force_n / (d1 * b))
-                * u_factor
+    let (sigma_f, sigma_h, agma_yj, agma_zi) = match spec.edition {
+        GearStandardEdition::Iso6336Ed2019MethodB => {
+            // ISO 6336-3:2019 tooth-root stress & ISO 6336-2:2019 flank contact stress (Method B):
+            let sf = (spec.tangential_force_n / (b * m))
+                * spec.y_f
+                * spec.y_s
+                * spec.y_beta
                 * spec.k_a
                 * spec.k_v
                 * spec.k_h_beta
-                * spec.k_h_alpha,
-        );
+                * spec.k_f_alpha;
+            let sh = z_h
+                * spec.z_e_sqrt_pa
+                * z_eps
+                * det::sqrt(
+                    (spec.tangential_force_n / (d1 * b))
+                        * u_factor
+                        * spec.k_a
+                        * spec.k_v
+                        * spec.k_h_beta
+                        * spec.k_h_alpha,
+                );
+            (sf, sh, None, None)
+        }
+        GearStandardEdition::Agma2101D04Metric => {
+            // ANSI/AGMA 2101-D04 metric fundamental bending & pitting formulas:
+            //   Y_J = 1 / (Y_F * Y_S * Y_beta) (bending geometry factor),
+            //   Z_I = (cos(alpha_w) * sin(alpha_w) / (2 * m_N)) * (u / (u +/- 1))
+            //   with spur load-sharing ratio m_N = 1.0 (AGMA 2101-D04 sec. 5.1 / 11).
+            let y_j = 1.0 / (spec.y_f * spec.y_s * spec.y_beta);
+            let m_n = 1.0_f64;
+            let z_i = (det::cos(aw) * det::sin(aw) / (2.0 * m_n)) / u_factor;
+            let sf = (spec.tangential_force_n / (b * m))
+                * (spec.k_a * spec.k_v * spec.k_h_beta * spec.k_f_alpha / y_j);
+            let sh = spec.z_e_sqrt_pa
+                * det::sqrt(
+                    (spec.tangential_force_n / (d1 * b))
+                        * (spec.k_a * spec.k_v * spec.k_h_beta * spec.k_h_alpha / z_i),
+                );
+            (sf, sh, Some(y_j), Some(z_i))
+        }
+    };
 
     let pair_id = format!("{}_x_{}", spec.pair.pinion.id, spec.pair.wheel.id);
     let digest = hex_digest(&sha256_bytes(
@@ -1686,6 +1721,10 @@ pub fn evaluate_standard_rating(
         contact_safety_factor: spec.allowable_contact_stress_pa / sigma_h,
         zone_factor_zh: z_h,
         contact_ratio_factor_zeps: z_eps,
+        agma_bending_geometry_factor_yj: agma_yj,
+        agma_pitting_geometry_factor_zi: agma_zi,
+        standard_conformance_claimed: false,
+        conformance_status: "no standard conformance claimed (no redistributable published worked example verified)",
         physically_validated_by_standard: false,
         receipt: MachineReceipt {
             entity_id: pair_id,

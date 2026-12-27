@@ -7275,6 +7275,7 @@ pub fn inverse_skip(
                 &ws.fric_primal_fls,
                 &ws.fric_primal_contacts,
                 &ws.qacc_cont_scratch,
+                false,
                 &mut ws.primal_ws,
                 &mut ws.qfrc_constraint,
                 &mut ws.primal_inv_forces,

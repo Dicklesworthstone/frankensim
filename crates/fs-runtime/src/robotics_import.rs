@@ -338,6 +338,14 @@ pub struct RoboticsImportOptions {
     /// matching asset or built-in `mujoco.sdf.*` plugin refuse fail-closed.
     /// When `true`, they are skipped and counted in [`RoboticsSceneLoadReceipt::skipped_non_primitive_geoms`].
     pub skip_unsupported_shapes: bool,
+    /// When `true` (default), enable non-associated Signorini–Coulomb normal
+    /// complementarity on `PrimalCoupledCones` (`Newton`/`CG`) elliptic contacts so
+    /// sliding contacts have zero artificial normal dilation.
+    pub non_associated_primal_normal: bool,
+    /// When `true` (default), enforce each scalar joint's rated `limits.velocity()`
+    /// at velocity-commanded actuators and prevent actuators from accelerating a joint
+    /// past its rated speed (while still allowing passive/external back-driving).
+    pub enforce_actuator_velocity_limits: bool,
 }
 
 impl Default for RoboticsImportOptions {
@@ -352,6 +360,8 @@ impl Default for RoboticsImportOptions {
             parametric_sdfs: BTreeMap::new(),
             octree_sdfs: BTreeMap::new(),
             skip_unsupported_shapes: false,
+            non_associated_primal_normal: true,
+            enforce_actuator_velocity_limits: true,
         }
     }
 }
@@ -1523,11 +1533,16 @@ impl LoadedRoboticsScene {
         imported: &ImportedRobotModel,
         opts: &RoboticsImportOptions,
     ) -> Result<Self, RoboticsImportError> {
-        let config = if opts.apply_mjcf_options {
-            apply_mjcf_option_to_config(&imported.option, opts.base_config)?
+        let mut config = if opts.apply_mjcf_options {
+            apply_mjcf_option_to_config(
+                &imported.option,
+                opts.base_config,
+                opts.non_associated_primal_normal,
+            )?
         } else {
             opts.base_config
         };
+        config.enforce_actuator_velocity_limits = opts.enforce_actuator_velocity_limits;
         let default_dt_s = if imported.option.timestep_s.is_finite()
             && imported.option.timestep_s > 0.0
         {
@@ -1599,7 +1614,6 @@ impl LoadedRoboticsScene {
         } else {
             None
         };
-        let mut config = config;
         if let Some(m) = ov_margin {
             config.contact_margin_override_m = Some(m);
         }
@@ -2020,6 +2034,7 @@ impl LoadedRoboticsScene {
             &mut tendon_ws,
             &mut art_ws,
             disable_clampctrl,
+            opts.enforce_actuator_velocity_limits,
             default_dt_s,
         )?;
         let mut last_ctrl = vec![0.0_f64; actuators.len()];
@@ -2685,7 +2700,7 @@ impl LoadedRoboticsScene {
         self.source_mjcf.is_some()
     }
 
-    /// Borrow the retained source [`MjcfDocument`] if this scene was loaded from MJCF / `.mjz`.
+    /// Borrow the retained [`MjcfDocument`], including explicitly saved named keyframes.
     #[must_use]
     pub const fn source_mjcf(&self) -> Option<&MjcfDocument> {
         self.source_mjcf.as_ref()
@@ -2845,35 +2860,8 @@ impl LoadedRoboticsScene {
 
         // 6. Optional live state keyframe (time, qpos, qvel, act, mpos, mquat).
         if include_live_keyframe {
-            let nmocap = self.world.mocap_count();
-            let mut mpos = Vec::with_capacity(nmocap * 3);
-            let mut mquat = Vec::with_capacity(nmocap * 4);
-            for mid in 0..nmocap {
-                let pose = self.world.mocap_pose(mid)?;
-                let t = pose.translation();
-                let q = *pose.rotation().as_quat();
-                mpos.extend_from_slice(&[t.x, t.y, t.z]);
-                mquat.extend_from_slice(&[q.w, q.x, q.y, q.z]);
-            }
-            let live_kf = MjcfKeyframe {
-                name: Some("live_state".to_string()),
-                time_s: self.world.time_s(),
-                qpos: self.world.qpos().to_vec(),
-                qvel: self.world.qvel().to_vec(),
-                act: self.actuator_activations(),
-                ctrl: self.last_ctrl.clone(),
-                mpos,
-                mquat,
-            };
-            if let Some(existing) = doc
-                .keyframes
-                .iter_mut()
-                .find(|k| k.name.as_deref() == Some("live_state"))
-            {
-                *existing = live_kf;
-            } else {
-                doc.keyframes.push(live_kf);
-            }
+            let live = self.live_keyframe("live_state")?.to_mjcf(model)?;
+            Self::store_mjcf_keyframe(&mut doc, live);
         }
 
         Ok(doc)
@@ -3381,15 +3369,7 @@ impl LoadedRoboticsScene {
         }
     }
 
-    /// Snapshot live `(time_s, qpos, qvel, act, ctrl, mpos, mquat)` into [`Self::keyframes`]
-    /// under `name`, replacing any existing keyframe with the same name (`R5`).
-    pub fn save_live_keyframe(&mut self, name: &str) -> Result<(), RoboticsImportError> {
-        if name.trim().is_empty() {
-            return Err(RoboticsImportError::InvalidParameter {
-                field: "keyframe.name",
-                detail: "keyframe name must be non-empty".to_owned(),
-            });
-        }
+    fn live_keyframe(&self, name: &str) -> Result<LoweredKeyframe, RoboticsImportError> {
         let nmocap = self.world.mocap_count();
         let mut mpos = Vec::with_capacity(nmocap * 3);
         let mut mquat = Vec::with_capacity(nmocap * 4);
@@ -3400,7 +3380,7 @@ impl LoadedRoboticsScene {
             mpos.extend_from_slice(&[t.x, t.y, t.z]);
             mquat.extend_from_slice(&[q.w, q.x, q.y, q.z]);
         }
-        let kf = LoweredKeyframe {
+        Ok(LoweredKeyframe {
             name: Some(name.to_owned()),
             time_s: self.world.time_s(),
             qpos: self.world.qpos().to_vec(),
@@ -3409,7 +3389,31 @@ impl LoadedRoboticsScene {
             ctrl: self.last_ctrl.clone(),
             mpos,
             mquat,
-        };
+        })
+    }
+
+    fn store_mjcf_keyframe(doc: &mut MjcfDocument, key: MjcfKeyframe) {
+        if let Some(existing) = doc.keyframes.iter_mut().find(|k| k.name == key.name) {
+            *existing = key;
+        } else {
+            doc.keyframes.push(key);
+        }
+    }
+
+    /// Save a named snapshot for reset and, if present, the retained MJCF document.
+    /// Reset uses solver coordinates. The document stores world poses and linear
+    /// velocities so that saving and reloading does not apply the start pose twice.
+    pub fn save_live_keyframe(&mut self, name: &str) -> Result<(), RoboticsImportError> {
+        if name.trim().is_empty() {
+            return Err(RoboticsImportError::InvalidParameter {
+                field: "keyframe.name",
+                detail: "keyframe name must be non-empty".to_owned(),
+            });
+        }
+        let kf = self.live_keyframe(name)?;
+        if let Some(doc) = &mut self.source_mjcf {
+            Self::store_mjcf_keyframe(doc, kf.to_mjcf(self.world.model())?);
+        }
         if let Some(existing) = self
             .keyframes
             .iter_mut()
@@ -3434,7 +3438,8 @@ impl LoadedRoboticsScene {
             .keyframes
             .iter()
             .find(|k| k.name.as_deref() == Some(name))
-            .ok_or_else(|| RoboticsImportError::UnknownKeyframe(name.to_owned()))?;
+            .ok_or_else(|| RoboticsImportError::UnknownKeyframe(name.to_owned()))?
+            .to_mjcf(self.world.model())?;
         let fmt_num = |v: f64| -> String {
             if full_precision {
                 format!("{v}")
@@ -9616,6 +9621,7 @@ fn compile_scene_actuators(
     tendon_ws: &mut [TendonWorkspace],
     art_ws: &mut ArticulatedWorkspace,
     disable_clampctrl: bool,
+    enforce_actuator_velocity_limits: bool,
     default_dt_s: f64,
 ) -> Result<Vec<CompiledSceneActuator>, RoboticsImportError> {
     let mut out = Vec::with_capacity(actuators.len());
@@ -9755,6 +9761,7 @@ fn compile_scene_actuators(
             reflected_mass,
             acc0,
             disable_clampctrl,
+            enforce_actuator_velocity_limits,
         )?;
         let wants_delay = spec.delay_s.is_some_and(|d| d > 0.0)
             || spec.nsample.is_some_and(|n| n > 0);
@@ -10210,7 +10217,49 @@ fn rebuild_actuator_spec_with_force_law(
     Ok(rebuilt)
 }
 
-#[allow(clippy::too_many_lines)]
+fn rated_velocity_ctrl_range(
+    model: &ArticulatedModel,
+    lowered: &LoweredActuator,
+    existing: Option<[f64; 2]>,
+    enforce: bool,
+    disable_clampctrl: bool,
+) -> Option<[f64; 2]> {
+    if !enforce || disable_clampctrl {
+        return existing;
+    }
+    let (link, gear) = match lowered.transmission {
+        Transmission::Joint {
+            link,
+            gear: JointGear::Scalar(g),
+        }
+        | Transmission::JointInParent {
+            link,
+            gear: JointGear::Scalar(g),
+        } => (link, g.abs()),
+        _ => return existing,
+    };
+    if !(gear.is_finite() && gear > 0.0) {
+        return existing;
+    }
+    let vmax = model.links().get(link)?.joint().limits()?.velocity();
+    if !(vmax.is_finite() && vmax > 0.0) {
+        return existing;
+    }
+    let rated = vmax * gear;
+    if !rated.is_finite() {
+        return existing;
+    }
+    Some(match existing {
+        Some([lo, hi]) => {
+            let c_lo = lo.max(-rated).min(rated);
+            let c_hi = hi.min(rated).max(c_lo);
+            [c_lo, c_hi]
+        }
+        None => [-rated, rated],
+    })
+}
+
+#[allow(clippy::too_many_lines, clippy::too_many_arguments)]
 fn compile_single_actuator(
     model: &ArticulatedModel,
     lowered: &LoweredActuator,
@@ -10219,6 +10268,7 @@ fn compile_single_actuator(
     reflected_mass: Option<f64>,
     acc0: f64,
     disable_clampctrl: bool,
+    enforce_actuator_velocity_limits: bool,
 ) -> Result<CompiledSceneActuator, RoboticsImportError> {
     let resolve_kv = |kp: f64| -> Result<f64, RoboticsImportError> {
         if let Some(kv) = spec.kv {
@@ -10301,9 +10351,16 @@ fn compile_single_actuator(
                     },
                 },
             )?;
+            let ctrl_range = rated_velocity_ctrl_range(
+                model,
+                lowered,
+                lowered.ctrl_range,
+                enforce_actuator_velocity_limits,
+                disable_clampctrl,
+            );
             Ok(CompiledSceneActuator::Control(attach_ranges(
                 act,
-                lowered.ctrl_range,
+                ctrl_range,
                 lowered.force_range,
                 spec.act_early,
             )?))
@@ -10348,9 +10405,16 @@ fn compile_single_actuator(
                     },
                 },
             )?;
+            let ctrl_range = rated_velocity_ctrl_range(
+                model,
+                lowered,
+                lowered.ctrl_range,
+                enforce_actuator_velocity_limits,
+                disable_clampctrl,
+            );
             Ok(CompiledSceneActuator::Control(attach_ranges(
                 act,
-                lowered.ctrl_range,
+                ctrl_range,
                 lowered.force_range,
                 spec.act_early,
             )?))
@@ -10426,7 +10490,24 @@ fn compile_single_actuator(
                 spec.act_early,
             )?))
         }
-        MjcfActuatorKind::DcMotor => compile_dcmotor_actuator(lowered, spec),
+        MjcfActuatorKind::DcMotor => {
+            let mut compiled = compile_dcmotor_actuator(lowered, spec)?;
+            if let CompiledSceneActuator::DcMotor {
+                input_channel: DcMotorInputChannel::Velocity,
+                ref mut ctrl_range,
+                ..
+            } = compiled
+            {
+                *ctrl_range = rated_velocity_ctrl_range(
+                    model,
+                    lowered,
+                    *ctrl_range,
+                    enforce_actuator_velocity_limits,
+                    disable_clampctrl,
+                );
+            }
+            Ok(compiled)
+        }
         MjcfActuatorKind::General => {
             let dyn_law = match spec.dyn_type.as_deref() {
                 None => ActivationDyn::None,
@@ -10675,6 +10756,7 @@ fn admissible_neutral_qpos(model: &fs_mbd::articulated::ArticulatedModel) -> Vec
 fn apply_mjcf_option_to_config(
     opt: &MjcfOption,
     mut cfg: RoboticsWorldConfig,
+    non_associated_primal_normal: bool,
 ) -> Result<RoboticsWorldConfig, RoboticsImportError> {
     cfg.gravity_world = opt.gravity_m_s2;
     cfg.magnetic_world = opt.magnetic_t;
@@ -10878,6 +10960,7 @@ fn apply_mjcf_option_to_config(
             },
             max_iterations: opt.iterations.max(1),
             ls_iterations: opt.ls_iterations.max(2),
+            enable_non_associated_normal: non_associated_primal_normal,
             ..base_solver
         };
         if opt.noslip_iterations > 0 {
@@ -12767,7 +12850,7 @@ mod tests {
     <framepos name="s_box_pos" objtype="site" objname="box_site"/>
   </sensor>
   <keyframe>
-    <key name="settled" time="0.0" qpos="0 0 -0.148 1 0 0 0 0.1 0.1" qvel="0 0 0 0 0 0 0 0"/>
+    <key name="settled" time="0.0" qpos="0 0 0.102 1 0 0 0 0.1 0.1" qvel="0 0 0 0 0 0 0 0"/>
   </keyframe>
 </mujoco>
 "#;
@@ -12798,7 +12881,7 @@ mod tests {
         assert_eq!(scene.load_receipt.lowered_keyframes, 1);
         assert!((scene.default_dt_s - 0.004).abs() < 1.0e-15);
 
-        // Initial keyframe placed free box at qpos_z = -0.148 relative to body pos z = 0.25 -> world z = 0.102.
+        // MJCF world z = 0.102 m yields the same -0.148 m displacement from z = 0.25 m.
         assert!((scene.world.qpos()[2] - (-0.148)).abs() < 1.0e-12);
         assert!((scene.world.qpos()[7] - 0.1).abs() < 1.0e-12);
 
@@ -12931,6 +13014,72 @@ mod tests {
             (q_right + q_left).abs() < 0.005,
             "URDF mimic equality must keep right_slide ({q_right}) == -left_slide ({q_left})"
         );
+    }
+
+    /// G2/G3: check the physical state independently of the inverse used by export.
+    #[test]
+    fn free_joint_keyframes_use_world_pose_and_velocity_through_save_and_reload() {
+        const BODY: &str = r#"<worldbody>
+          <body name="box" pos="0.3 -0.2 0.5" quat="0.8 0 0.6 0">
+            <freejoint/>
+            <geom type="box" size="0.1 0.1 0.05" mass="2"/>
+            <body name="ball" pos="0 0 0.3">
+              <joint type="ball"/>
+              <geom type="sphere" size="0.05" mass="1"/>
+            </body>
+          </body>
+        </worldbody>"#;
+        let xml = format!(
+            r#"<mujoco>{BODY}<keyframe>
+              <key name="start" qvel="0.1 0.2 0.3 0 0 0 0 0 0"/>
+              <key name="stated" time="0.25" qpos="1 2 3 0.5 0.5 0.5 0.5 0.6 0 0 0.8"
+                   qvel="0.1 0.2 0.3 4 5 6 7 8 9"/>
+            </keyframe></mujoco>"#
+        );
+        let load = |xml: &str, name: &str| {
+            let options = RoboticsImportOptions {
+                initial_keyframe: Some(name.to_owned()),
+                ..RoboticsImportOptions::default()
+            };
+            LoadedRoboticsScene::from_mjcf_str(xml, &RobotImportOptions::default(), &options)
+                .expect("load named keyframe")
+        };
+        let near = |actual: &[f64], expected: &[f64]| {
+            assert_eq!(actual.len(), expected.len());
+            for (x, y) in actual.iter().zip(expected) {
+                assert!((x - y).abs() < 1e-12, "{actual:?} vs {expected:?}");
+            }
+        };
+        let check = |scene: &mut LoadedRoboticsScene| {
+            let (pose, v, w) = scene.world.body_pose_and_twist(0).expect("world motion");
+            near(&se3_to_flat7(pose), &[1.0, 2.0, 3.0, 0.5, 0.5, 0.5, 0.5]);
+            near(&[v.x, v.y, v.z], &[0.1, 0.2, 0.3]);
+            // The stated orientation cycles x -> y -> z -> x.
+            near(&[w.x, w.y, w.z], &[6.0, 4.0, 5.0]);
+            near(&scene.world.qpos()[7..], &[0.6, 0.0, 0.0, 0.8]);
+            near(&scene.world.qvel()[3..], &[4.0, 5.0, 6.0, 7.0, 8.0, 9.0]);
+            assert_eq!(scene.world.time_s(), 0.25);
+        };
+        let mut scene = load(&xml, "start");
+        let (pose, v, _) = scene.world.body_pose_and_twist(0).expect("start");
+        near(&se3_to_flat7(pose), &[0.3, -0.2, 0.5, 0.8, 0.0, 0.6, 0.0]);
+        near(&[v.x, v.y, v.z], &[0.1, 0.2, 0.3]);
+        scene.save_live_keyframe("saved").expect("save start");
+        scene.reset_to_keyframe("stated").expect("restore stated");
+        check(&mut scene);
+        scene.save_live_keyframe("saved").expect("replace saved");
+        scene.reset_to_neutral().expect("neutral");
+        scene.reset_to_keyframe("saved").expect("reset saved");
+        check(&mut scene);
+
+        let key = scene.format_keyframe_xml("saved", true).expect("copy");
+        let copied = format!("<mujoco>{BODY}<keyframe>{key}</keyframe></mujoco>");
+        check(&mut load(&copied, "saved"));
+        let exported = scene.export_mjcf_str(true).expect("export live state");
+        check(&mut load(&exported, "live_state"));
+        scene.reset_to_neutral().expect("neutral");
+        let saved = scene.export_mjcf_str(false).expect("export saved state");
+        check(&mut load(&saved, "saved"));
     }
 
     #[test]

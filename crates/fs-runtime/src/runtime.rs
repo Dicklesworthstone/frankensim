@@ -76,6 +76,8 @@ pub(crate) enum ProbeTarget {
     ObserverBody(usize, usize),
     /// Rotor thrust [N], aerodynamic torque [N*m], or induced velocity [m/s].
     ObserverRotorLoads(usize, usize),
+    /// Frame2d peak axial stress, combined stress, stress ratio, displacement, drift, strain energy.
+    ObserverFrame2d(usize, usize),
     AcousticMic(usize),
     Custom(CustomProbeFn),
 }
@@ -800,6 +802,26 @@ impl AssemblyRuntime {
                         torque_nm,
                         induced_velocity_m_s,
                     }) => [thrust_n, torque_nm, induced_velocity_m_s][*field],
+                    _ => f64::NAN,
+                };
+            }
+            ProbeTarget::ObserverFrame2d(i, field) => {
+                dst[0] = match (self.observers[*i])(&self.system) {
+                    Some(Observed::Frame2d {
+                        max_axial_stress_pa,
+                        max_combined_stress_pa,
+                        max_stress_ratio,
+                        max_displacement_m,
+                        max_drift_ratio,
+                        strain_energy_j,
+                    }) => [
+                        max_axial_stress_pa,
+                        max_combined_stress_pa,
+                        max_stress_ratio,
+                        max_displacement_m,
+                        max_drift_ratio,
+                        strain_energy_j,
+                    ][*field],
                     _ => f64::NAN,
                 };
             }

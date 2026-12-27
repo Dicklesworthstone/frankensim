@@ -80,9 +80,32 @@ kinematics reuses `fs-kinematics` and cyclic symmetry reuses `fs-symmetry`.
      false` and `depends_on_tooth_count = false` (with no fabricated
      high-fidelity factor level).
    - Standard rating formulas (`GearStandardEdition`, `GearStandardRatingSpec`,
-     `GearStandardRatingReceipt`, `evaluate_standard_rating`) for ISO 6336:2019
-     and AGMA 2101-D04 without unearned conformance flags and with
-     `physically_validated_by_standard = false` (D6/D9).
+     `GearStandardRatingReceipt`, `evaluate_standard_rating`) distinguish ISO
+     6336:2019 Method B from ANSI/AGMA 2101-D04 (`Y_J`, `Z_I`), explicitly set
+     `standard_conformance_claimed = false` until verified against a
+     redistributable worked example, and set `physically_validated_by_standard
+     = false` (D6/D9).
+   - Tooth-derived contact, 2-D FE stiffness, dynamic TE, and helical flanks
+     (`gears::tooth_physics`, `frankensim-rc-1109-root-3gc12.29.74`):
+     - Real modified tooth flank curves (`FlankProfileModification`,
+       `FlankBump`: tip relief, crowning, smooth bumps, measured profiles) solved
+       with exact 3x3 curve-curve contact + outward-rounded Interval Krawczyk
+       certification (`GearInterval`, `certify_flank_curve_contact`,
+       `FlankMeshCycleReport`) for both external and internal spur pairs.
+     - Tooth-count-dependent involute-outline stiffness (exact involute +
+       trochoidal fillet + Sainsot-Velex rim foundation + Hertzian line contact)
+       compared directly against a 2-D plane-strain Q4 finite-element tooth +
+       rim sector (`evaluate_tooth_outline_and_fe_stiffness`,
+       `ToothOutlineMeshStiffness`) over the same mesh cycle.
+     - Unilateral multi-tooth unloaded & static loaded TE plus true two-inertia
+       RK4 time-domain dynamic TE, driven-wheel speed ripple, dynamic load
+       factor `K_v`, and dynamic NVH gear-whine harmonics
+       (`simulate_tooth_derived_dynamics`, `ToothDynamicTeReport`).
+     - Parallel-axis helical gear pairs (`HelicalGearPairSpec`,
+       `analyze_helical_gear_pair`, `HelicalGearPairReport`) with 3-D
+       helicoidal flank `SE(3)` meshing verification, interval-bounded ratio
+       certification, and axial-sliced 2-D FE tooth stiffness. Other spatial
+       families without flank surfaces continue to report `"no certificate"`.
    - Planetary composition (`PlanetaryGearsetSpec`, `PlanetaryWillisReceipt`,
      `analyze_planetary_gearset`) with exact Willis cross-check, assembly and
      concentricity checks, `fs-symmetry` planet load-sharing perturbation bound,

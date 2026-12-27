@@ -2457,6 +2457,14 @@ pub enum WorldFailure {
         /// Invalid value.
         value: f64,
     },
+    /// Failure lowering or advancing this row through the articulated contact solver.
+    #[cfg(feature = "robotics-world")]
+    Robotics {
+        /// World index.
+        world: usize,
+        /// Reason the model or step was refused.
+        message: String,
+    },
     /// Error returned explicitly by a user closure in `apply_with_cx`.
     UserError {
         /// World index.
@@ -2524,6 +2532,8 @@ impl fmt::Display for WorldFailure {
                 f,
                 "world {world}: invalid model parameter {field}[{index}] = {value}"
             ),
+            #[cfg(feature = "robotics-world")]
+            Self::Robotics { world, message } => write!(f, "world {world} robotics: {message}"),
             Self::UserError { world, message } => write!(f, "world {world}: {message}"),
         }
     }
@@ -2655,7 +2665,7 @@ impl fmt::Display for BatchError {
 
 impl std::error::Error for BatchError {}
 
-fn normalize_free_quat(quat_wxyz: [f64; 4]) -> Result<[f64; 4], BatchError> {
+pub(super) fn normalize_free_quat(quat_wxyz: [f64; 4]) -> Result<[f64; 4], BatchError> {
     if !quat_wxyz.iter().all(|c| c.is_finite()) {
         return Err(BatchError::InvalidModel(
             "free-joint quaternion must be finite".to_owned(),

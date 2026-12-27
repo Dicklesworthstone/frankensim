@@ -35,7 +35,12 @@ use super::PortBuildError;
 const GEAR_MESH_TAG: u64 = 0x4653_4D42_4447_4541; // "FSMBDGEA"
 const BACKLASH_MESH_TAG: u64 = 0x4653_4D42_4442_4B4C; // "FSMBDBKL"
 const DRY_CLUTCH_TAG: u64 = 0x4653_4D42_4443_4C54; // "FSMBDCLT"
+const TOOTH_GEAR_MESH_TAG: u64 = 0x4653_4D42_4454_474D; // "FSMBDTGM"
 const SMALL_DX_RAD: f64 = 1.0e-14;
+const SMALL_DTHETA_RAD: f64 = 1.0e-9;
+
+/// Number of gear-mesh frequency harmonics represented in [`ToothGearMesh`].
+pub const TOOTH_MESH_HARMONICS: usize = 6;
 
 /// Typed refusal from rotational mechanism Component construction or stepping.
 #[derive(Debug, Clone, PartialEq)]
@@ -1045,6 +1050,460 @@ impl PortTangent for DryClutch {
         adj_inputs[1] = -self.ratio * adj_slip;
         adj_inputs[2] = adj_tau * th + adj_q * dq_dcap;
         adj_inputs[3] = 0.0;
+        Ok(())
+    }
+}
+
+// ============================================================================
+// 4. ToothGearMesh — Phase-Varying Tooth-Derived Stiffness & Flank Relief
+// ============================================================================
+
+/// Accepted driver-angle and relative-twist state of [`ToothGearMesh`].
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ToothGearMeshState {
+    /// Driver shaft rotation angle `theta_a` [rad] (sets tooth mesh phase `z_1 * theta_a`).
+    pub driver_angle_rad: f64,
+    /// Relative mesh twist `theta_a - ratio * theta_b` [rad].
+    pub twist_rad: f64,
+}
+
+/// Tooth-derived phase-varying rotational gear mesh (`Component` v1) carrying a
+/// smooth `TOOTH_MESH_HARMONICS`-harmonic Fourier series of the periodic tooth
+/// stiffness `K(theta_a)` [N*m/rad] and effective flank profile offset (tip
+/// relief / crowning) `E(theta_a)` [rad].
+///
+/// Uses the exact symmetric discrete gradient of `U(theta_a, x) = 0.5 * K(theta_a) * (x + E(theta_a))^2`,
+/// closing mechanical energy conservation to machine precision (`numerical_loss_j = 0.0`)
+/// with zero heap allocations per step and exact analytical `PortTangent` (`jvp`/`vjp`).
+#[derive(Debug, Clone)]
+pub struct ToothGearMesh {
+    ratio: f64,
+    teeth_driver: f64,
+    mean_stiffness_nm_per_rad: f64,
+    stiffness_cos_nm_per_rad: [f64; TOOTH_MESH_HARMONICS],
+    stiffness_sin_nm_per_rad: [f64; TOOTH_MESH_HARMONICS],
+    mean_flank_offset_rad: f64,
+    flank_cos_rad: [f64; TOOTH_MESH_HARMONICS],
+    flank_sin_rad: [f64; TOOTH_MESH_HARMONICS],
+    damping_nms_per_rad: f64,
+    ports: [PortSpec; 3],
+}
+
+impl ToothGearMesh {
+    /// Build a [`ToothGearMesh`] from sampled one-pitch-cycle periodic stiffness
+    /// [N*m/rad] and composite flank profile offset [rad] arrays (projected with
+    /// Lanczos sigma smoothing onto `TOOTH_MESH_HARMONICS` harmonics so `K(theta) > 0`
+    /// without Gibbs ringing).
+    pub fn from_cycle_samples(
+        ratio: f64,
+        teeth_driver: f64,
+        damping_nms_per_rad: f64,
+        stiffness_cycle_nm_per_rad: &[f64],
+        flank_offset_cycle_rad: &[f64],
+    ) -> Result<Self, MechanismError> {
+        if !(ratio.is_finite() && ratio != 0.0) {
+            return Err(MechanismError::Invalid("tooth gear ratio must be finite and nonzero"));
+        }
+        if !(teeth_driver.is_finite() && teeth_driver >= 5.0) {
+            return Err(MechanismError::Invalid("tooth gear teeth_driver must be finite >= 5"));
+        }
+        if !(damping_nms_per_rad.is_finite() && damping_nms_per_rad >= 0.0) {
+            return Err(MechanismError::Invalid("tooth gear damping must be finite >= 0"));
+        }
+        let n = stiffness_cycle_nm_per_rad.len();
+        if n < 16 || flank_offset_cycle_rad.len() != n {
+            return Err(MechanismError::Invalid(
+                "tooth gear stiffness and flank cycles must have matching length >= 16",
+            ));
+        }
+        if stiffness_cycle_nm_per_rad.iter().any(|&v| !v.is_finite() || v <= 0.0)
+            || flank_offset_cycle_rad.iter().any(|&v| !v.is_finite())
+        {
+            return Err(MechanismError::Invalid(
+                "tooth gear cycle values must be finite with positive stiffness",
+            ));
+        }
+
+        let nf = n as f64;
+        let mean_k = stiffness_cycle_nm_per_rad.iter().sum::<f64>() / nf;
+        let mean_e = flank_offset_cycle_rad.iter().sum::<f64>() / nf;
+        let mut k_cos = [0.0_f64; TOOTH_MESH_HARMONICS];
+        let mut k_sin = [0.0_f64; TOOTH_MESH_HARMONICS];
+        let mut e_cos = [0.0_f64; TOOTH_MESH_HARMONICS];
+        let mut e_sin = [0.0_f64; TOOTH_MESH_HARMONICS];
+
+        for h in 1..=TOOTH_MESH_HARMONICS {
+            let hf = h as f64;
+            // Lanczos sigma factor sin(pi*h/(H+1)) / (pi*h/(H+1)) suppresses Gibbs overshoot:
+            let sig_arg = core::f64::consts::PI * hf / ((TOOTH_MESH_HARMONICS + 1) as f64);
+            let sigma = det::sin(sig_arg) / sig_arg;
+            let (mut kc, mut ks, mut ec, mut es) = (0.0, 0.0, 0.0, 0.0);
+            for j in 0..n {
+                let ang = core::f64::consts::TAU * hf * ((j as f64) + 0.5) / nf;
+                let c = det::cos(ang);
+                let s = det::sin(ang);
+                kc += stiffness_cycle_nm_per_rad[j] * c;
+                ks += stiffness_cycle_nm_per_rad[j] * s;
+                ec += flank_offset_cycle_rad[j] * c;
+                es += flank_offset_cycle_rad[j] * s;
+            }
+            let scale = (2.0 / nf) * sigma;
+            k_cos[h - 1] = kc * scale;
+            k_sin[h - 1] = ks * scale;
+            e_cos[h - 1] = ec * scale;
+            e_sin[h - 1] = es * scale;
+        }
+
+        let mesh = Self {
+            ratio,
+            teeth_driver,
+            mean_stiffness_nm_per_rad: mean_k,
+            stiffness_cos_nm_per_rad: k_cos,
+            stiffness_sin_nm_per_rad: k_sin,
+            mean_flank_offset_rad: mean_e,
+            flank_cos_rad: e_cos,
+            flank_sin_rad: e_sin,
+            damping_nms_per_rad,
+            ports: [shaft_port("shaft_a")?, shaft_port("shaft_b")?, heat_port("heat")?],
+        };
+        // Verify positive stiffness everywhere across one full tooth pitch:
+        for i in 0..128 {
+            let th = ((i as f64) / 128.0) * core::f64::consts::TAU / teeth_driver;
+            let (k, _, _, _, _, _) = mesh.eval_k_e_derivs(th);
+            if !k.is_finite() || k <= 0.05 * mean_k {
+                return Err(MechanismError::Invalid(
+                    "reconstructed tooth mesh stiffness is not strictly positive across cycle",
+                ));
+            }
+        }
+        Ok(mesh)
+    }
+
+    /// Mean driver-referred torsional stiffness [N*m/rad].
+    #[must_use]
+    pub const fn mean_stiffness_nm_per_rad(&self) -> f64 {
+        self.mean_stiffness_nm_per_rad
+    }
+
+    /// Evaluate `(K, dK/dtheta, d2K/dtheta2, E, dE/dtheta, d2E/dtheta2)` at driver angle `theta`.
+    fn eval_k_e_derivs(&self, theta: f64) -> (f64, f64, f64, f64, f64, f64) {
+        let z = self.teeth_driver;
+        let phi = z * theta;
+        let mut k = self.mean_stiffness_nm_per_rad;
+        let mut dk = 0.0_f64;
+        let mut d2k = 0.0_f64;
+        let mut e = self.mean_flank_offset_rad;
+        let mut de = 0.0_f64;
+        let mut d2e = 0.0_f64;
+        for h in 0..TOOTH_MESH_HARMONICS {
+            let w = ((h + 1) as f64) * z;
+            let ang = ((h + 1) as f64) * phi;
+            let c = det::cos(ang);
+            let s = det::sin(ang);
+            let kc = self.stiffness_cos_nm_per_rad[h];
+            let ks = self.stiffness_sin_nm_per_rad[h];
+            let ec = self.flank_cos_rad[h];
+            let es = self.flank_sin_rad[h];
+            k += kc * c + ks * s;
+            dk += w * (-kc * s + ks * c);
+            d2k += -(w * w) * (kc * c + ks * s);
+            e += ec * c + es * s;
+            de += w * (-ec * s + es * c);
+            d2e += -(w * w) * (ec * c + es * s);
+        }
+        (k, dk, d2k, e, de, d2e)
+    }
+
+    /// Potential energy `U(theta, x) = 0.5 * K(theta) * (x + E(theta))^2` and partial derivatives.
+    fn eval_u_and_partials(&self, theta: f64, x: f64) -> (f64, f64, f64, f64, f64) {
+        let (k, dk, d2k, e, de, d2e) = self.eval_k_e_derivs(theta);
+        let q = x + e;
+        let u = 0.5 * k * q * q;
+        let ux = k * q;
+        let ut = 0.5 * dk * q * q + k * q * de;
+        let uxt = dk * q + k * de;
+        let utt = 0.5 * d2k * q * q + 2.0 * dk * q * de + k * (de * de + q * d2e);
+        (u, ux, ut, uxt, utt)
+    }
+
+    /// Compute `(tau_a, tau_b, q_heat)` and exact derivatives w.r.t. `(omega_a, omega_b)`.
+    fn eval_step_with_jacobian(
+        &self,
+        state: &ToothGearMeshState,
+        dt_s: f64,
+        omega_a: f64,
+        omega_b: f64,
+    ) -> ([f64; 3], [[f64; 2]; 3], f64, f64) {
+        let th0 = state.driver_angle_rad;
+        let x0 = state.twist_rad;
+        let v_rel = omega_a - self.ratio * omega_b;
+        let dth = dt_s * omega_a;
+        let dx = dt_s * v_rel;
+        let th1 = th0 + dth;
+        let x1 = x0 + dx;
+        let x_mid = x0 + 0.5 * dx;
+
+        let (k0, _, _, e0, _, _) = self.eval_k_e_derivs(th0);
+        let (k1, dk1, _, e1, de1, _) = self.eval_k_e_derivs(th1);
+        let tau_x = 0.5 * (k0 * (x_mid + e0) + k1 * (x_mid + e1));
+        let dtau_x_dwa = 0.5 * ((k0 + k1) * 0.5 * dt_s + dt_s * (dk1 * (x_mid + e1) + k1 * de1));
+        let dtau_x_dwb = 0.5 * (k0 + k1) * (-0.5 * self.ratio * dt_s);
+
+        let (u00, _, _, _, _) = self.eval_u_and_partials(th0, x0);
+        let (u10, _, ut10, _, _) = self.eval_u_and_partials(th1, x0);
+        let (u01, ux01, _, _, _) = self.eval_u_and_partials(th0, x1);
+        let (u11, ux11, ut11, _, _) = self.eval_u_and_partials(th1, x1);
+
+        let (tau_th, dtau_th_dwa, dtau_th_dwb) = if dth.abs() > SMALL_DTHETA_RAD {
+            let num = (u10 - u00) + (u11 - u01);
+            let den = 2.0 * dth;
+            let tt = num / den;
+            let dnum_dwa = dt_s * (ut10 + ut11 + (ux11 - ux01));
+            let dnum_dwb = -self.ratio * dt_s * (ux11 - ux01);
+            let dtt_dwa = (dnum_dwa - 2.0 * dt_s * tt) / den;
+            let dtt_dwb = dnum_dwb / den;
+            (tt, dtt_dwa, dtt_dwb)
+        } else {
+            let th_mid = th0 + 0.5 * dth;
+            let (_, _, ut_m0, _, utt_m0) = self.eval_u_and_partials(th_mid, x0);
+            let (_, _, ut_m1, uxt_m1, utt_m1) = self.eval_u_and_partials(th_mid, x1);
+            let tt = 0.5 * (ut_m0 + ut_m1);
+            let dtt_dwa = 0.25 * dt_s * (utt_m0 + utt_m1) + 0.5 * dt_s * uxt_m1;
+            let dtt_dwb = -0.5 * self.ratio * dt_s * uxt_m1;
+            (tt, dtt_dwa, dtt_dwb)
+        };
+
+        let tau_visc = self.damping_nms_per_rad * v_rel;
+        let tau_mesh = tau_x + tau_visc;
+        let tau_a = tau_mesh + tau_th;
+        let tau_b = -self.ratio * tau_mesh;
+        let p_diss = tau_visc * v_rel;
+        let q_heat = if p_diss == 0.0 { 0.0 } else { -p_diss };
+
+        let dtau_mesh_dwa = dtau_x_dwa + self.damping_nms_per_rad;
+        let dtau_mesh_dwb = dtau_x_dwb - self.ratio * self.damping_nms_per_rad;
+        let dq_dwa = -2.0 * self.damping_nms_per_rad * v_rel;
+        let dq_dwb = 2.0 * self.ratio * self.damping_nms_per_rad * v_rel;
+
+        let jac = [
+            [dtau_mesh_dwa + dtau_th_dwa, dtau_mesh_dwb + dtau_th_dwb],
+            [-self.ratio * dtau_mesh_dwa, -self.ratio * dtau_mesh_dwb],
+            [dq_dwa, dq_dwb],
+        ];
+        ([tau_a, tau_b, q_heat], jac, u00, u11)
+    }
+}
+
+impl Component for ToothGearMesh {
+    type State = ToothGearMeshState;
+    type Error = MechanismError;
+
+    const STATE_CHARTER: Option<StateIdentityCharterV2> = Some(StateIdentityCharterV2 {
+        owner: "fs-mbd::component::mechanisms::ToothGearMesh",
+        state_family: "tooth-gear-mesh-v1",
+        schema_grammar: "two finite f64s: driver_angle_rad [rad], twist_rad [rad]",
+        codec_grammar: "3 u64 words: codec tag + driver_angle_rad bits + twist_rad bits",
+        codec_version: 1,
+    });
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        Class::Smooth
+    }
+
+    fn output_input_mask(&self, output_port: usize) -> u64 {
+        match output_port {
+            0 | 1 => 0b011,
+            2 if self.damping_nms_per_rad > 0.0 => 0b011,
+            _ => 0,
+        }
+    }
+
+    fn output_nonlinear_mask(&self, output_port: usize) -> u64 {
+        match output_port {
+            0 | 1 => 0b011,
+            2 if self.damping_nms_per_rad > 0.0 => 0b011,
+            _ => 0,
+        }
+    }
+
+    fn stored_energy_j(&self, state: &Self::State) -> Result<f64, Self::Error> {
+        if !(state.driver_angle_rad.is_finite() && state.twist_rad.is_finite()) {
+            return Err(MechanismError::NonFinite);
+        }
+        let (u, _, _, _, _) = self.eval_u_and_partials(state.driver_angle_rad, state.twist_rad);
+        if !u.is_finite() {
+            return Err(MechanismError::NonFinite);
+        }
+        Ok(u)
+    }
+
+    fn propose(
+        &self,
+        state: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        candidate: &mut Self::State,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, Self::Error> {
+        if cx.checkpoint().is_err() {
+            return Err(MechanismError::Cancelled);
+        }
+        if !(dt_s.is_finite() && dt_s > 0.0) || inputs.len() != 3 || outputs.len() != 3 {
+            return Err(MechanismError::Invalid("invalid ToothGearMesh step shape or dt_s"));
+        }
+        if !(state.driver_angle_rad.is_finite() && state.twist_rad.is_finite())
+            || !inputs.iter().all(|v| v.is_finite())
+        {
+            return Err(MechanismError::NonFinite);
+        }
+        let omega_a = inputs[0];
+        let omega_b = inputs[1];
+        let t_heat = check_heat_temp(inputs[2])?;
+
+        let th1 = state.driver_angle_rad + dt_s * omega_a;
+        let x1 = state.twist_rad + dt_s * (omega_a - self.ratio * omega_b);
+        if !(th1.is_finite() && x1.is_finite()) {
+            return Err(MechanismError::NonFinite);
+        }
+
+        let (out, _, u0, u1) = self.eval_step_with_jacobian(state, dt_s, omega_a, omega_b);
+        candidate.driver_angle_rad = th1;
+        candidate.twist_rad = x1;
+        outputs[0] = out[0];
+        outputs[1] = out[1];
+        outputs[2] = out[2];
+
+        let stored_change_j = u1 - u0;
+        let dissipated_j = (-out[2] * dt_s).max(0.0);
+        let entropy_generated_j_per_k = if dissipated_j > 0.0 {
+            dissipated_j / t_heat
+        } else {
+            0.0
+        };
+        let scale_j = u0.abs()
+            + u1.abs()
+            + dissipated_j
+            + dt_s * (out[0].abs() * omega_a.abs() + out[1].abs() * omega_b.abs());
+        Ok(Proposal::Step(Receipt {
+            stored_change_j,
+            dissipated_j,
+            numerical_loss_j: 0.0,
+            entropy_generated_j_per_k,
+            energy_tolerance_j: 256.0 * f64::EPSILON * scale_j.max(1.0) + f64::MIN_POSITIVE,
+            residual: 0.0,
+            tolerance: 0.0,
+        }))
+    }
+
+    fn encode_state(&self, state: &Self::State, words: &mut Vec<u64>) -> bool {
+        if !(state.driver_angle_rad.is_finite() && state.twist_rad.is_finite()) {
+            return false;
+        }
+        words.push(TOOTH_GEAR_MESH_TAG);
+        words.push(state.driver_angle_rad.to_bits());
+        words.push(state.twist_rad.to_bits());
+        true
+    }
+
+    fn decode_state(&self, words: &[u64]) -> Option<Self::State> {
+        if words.len() != 3 || words[0] != TOOTH_GEAR_MESH_TAG {
+            return None;
+        }
+        let driver_angle_rad = f64::from_bits(words[1]);
+        let twist_rad = f64::from_bits(words[2]);
+        (driver_angle_rad.is_finite() && twist_rad.is_finite()).then_some(ToothGearMeshState {
+            driver_angle_rad,
+            twist_rad,
+        })
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        words.push(TOOTH_GEAR_MESH_TAG);
+        words.push(self.ratio.to_bits());
+        words.push(self.teeth_driver.to_bits());
+        words.push(self.mean_stiffness_nm_per_rad.to_bits());
+        for i in 0..TOOTH_MESH_HARMONICS {
+            words.push(self.stiffness_cos_nm_per_rad[i].to_bits());
+            words.push(self.stiffness_sin_nm_per_rad[i].to_bits());
+            words.push(self.flank_cos_rad[i].to_bits());
+            words.push(self.flank_sin_rad[i].to_bits());
+        }
+        words.push(self.mean_flank_offset_rad.to_bits());
+        words.push(self.damping_nms_per_rad.to_bits());
+    }
+}
+
+impl PortTangent for ToothGearMesh {
+    fn jvp(
+        &self,
+        state: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        d_inputs: &[f64],
+        d_outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        if cx.checkpoint().is_err() {
+            return Err(MechanismError::Cancelled);
+        }
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != 3
+            || d_inputs.len() != 3
+            || d_outputs.len() != 3
+        {
+            return Err(MechanismError::Invalid("invalid ToothGearMesh jvp shape"));
+        }
+        if !(state.driver_angle_rad.is_finite() && state.twist_rad.is_finite())
+            || !inputs.iter().all(|v| v.is_finite())
+            || !d_inputs.iter().all(|v| v.is_finite())
+        {
+            return Err(MechanismError::NonFinite);
+        }
+        let _ = check_heat_temp(inputs[2])?;
+        let (_, jac, _, _) = self.eval_step_with_jacobian(state, dt_s, inputs[0], inputs[1]);
+        for o in 0..3 {
+            d_outputs[o] = jac[o][0] * d_inputs[0] + jac[o][1] * d_inputs[1];
+        }
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        state: &Self::State,
+        dt_s: f64,
+        inputs: &[f64],
+        adj_outputs: &[f64],
+        adj_inputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), Self::Error> {
+        if cx.checkpoint().is_err() {
+            return Err(MechanismError::Cancelled);
+        }
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != 3
+            || adj_outputs.len() != 3
+            || adj_inputs.len() != 3
+        {
+            return Err(MechanismError::Invalid("invalid ToothGearMesh vjp shape"));
+        }
+        if !(state.driver_angle_rad.is_finite() && state.twist_rad.is_finite())
+            || !inputs.iter().all(|v| v.is_finite())
+            || !adj_outputs.iter().all(|v| v.is_finite())
+        {
+            return Err(MechanismError::NonFinite);
+        }
+        let _ = check_heat_temp(inputs[2])?;
+        let (_, jac, _, _) = self.eval_step_with_jacobian(state, dt_s, inputs[0], inputs[1]);
+        adj_inputs[0] =
+            adj_outputs[0] * jac[0][0] + adj_outputs[1] * jac[1][0] + adj_outputs[2] * jac[2][0];
+        adj_inputs[1] =
+            adj_outputs[0] * jac[0][1] + adj_outputs[1] * jac[1][1] + adj_outputs[2] * jac[2][1];
+        adj_inputs[2] = 0.0;
         Ok(())
     }
 }

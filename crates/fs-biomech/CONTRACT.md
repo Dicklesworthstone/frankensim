@@ -297,3 +297,49 @@ G0 checks that skin only takes energy from 1 to 800,000 rad/s, G3 that a
 wider patch moves more tissue. The half-space step is
 an approximation: it ignores surface waves and slip at the edge. Nothing
 here describes muscle tone, preload or a layered skin.
+
+## Purpose and layer
+
+Layer L3 standalone biomechanics crate (`[workspace]` isolated from the main workspace manifest, native + `wasm32` targets). Implements local articulated human digit, limb, oral/airway, and layered/relaxing soft-tissue mechanics in SI units as detailed in the domain sections above.
+
+## Public types and semantics
+
+- `digit::Digit` (`pad`, `support`, `support_motion`) and `rocker::Reach` for 3-link digit contact and pivoted-bar actuation.
+- `flexion::Press`, `flexion::PaddedLever`, `flexion::Opening`, and `normal_press` (`support_loads`) for single-normal constrained finger/lever mechanics.
+- `press::Finger`, `press::Motion`, `press::Flexor`, `press::grasp::Handle`, and `limb::STUDY_ARM` for multi-finger grasp and opposed contact.
+- `airway::Thorax`, `airway::Lip`, `airway::OralSeal`, `airway::BuccalReservoir`, `pinch::Pinch`, `respiration::OpenBreath`, and `respiration::FreeBreath` for coupled respiratory/oral mechanics.
+- `pulp::Layered` (`FINGERTIP`) and `pulp::Relaxing` for finite-strain and viscoelastic pad contact laws.
+
+## Invariants
+
+- All physical inputs and outputs use SI units (m, kg, s, N, Pa, m³/s, rad) and finite floating-point values; zero heap allocation inside step functions.
+- Unilateral tissue contacts never generate tensile pull; shear is bounded by friction coefficient times normal compression; finite-thickness pads refuse compression at or past full thickness (or ≥ 98.5% in `normal_press`).
+- Caller owns state persistence, unloaded pose, contacting objects, and the integration clock (48 kHz, 12 kHz, 4 kHz, or 1 kHz as documented per module above).
+
+## Error model
+
+- Invalid cards, unreachable poses (`press::Finger::pose`), nonfinite/out-of-range inputs, full-thickness pad compression, conflicting respiratory flows, insufficient lung reserve, and lip collisions return explicit structured errors without corrupting caller-owned state.
+
+## Determinism class
+
+- Fixed-order scalar IEEE-754 floating-point arithmetic; bit-reproducible replay on the same target/build given identical inputs and clock. No cross-ISA bit-identity claim.
+
+## Cancellation behavior
+
+- Pure synchronous step kernels with no internal I/O, threads, or blocking loops; cancellation and checkpoint boundaries belong entirely to the caller between steps.
+
+## Unsafe boundary
+
+- `#![deny(unsafe_code)]` at crate root (`src/lib.rs`, `src/digit.rs`, `src/pulp.rs`); zero `unsafe` blocks.
+
+## Feature flags
+
+- None (`Cargo.toml` defines no optional Cargo features).
+
+## Conformance tests
+
+- Inline unit tests across `src/` plus `[[test]]` harness targets `digit` (`../../tools/digit.rs`) and `finger_contact` (`../../tools/finger_contact.rs`), covering G0 (relaxation, unilateral separation, slip, two-layer stack), G1 (equilibrium, closed-form airway redistribution, ballistic/series-spring checks), and G3 (unloading, tone changes, hysteresis dissipation, creep).
+
+## No-claim boundaries
+
+- Local linearizations and assumed/literature tissue parameters only; no claim of whole-limb/whole-hand reach certification, large-rotation kinematics, 3D muscle recruitment, clinical/medical inference, subject-specific validation, tissue injury modeling, or registered native `Component` v1 ownership.

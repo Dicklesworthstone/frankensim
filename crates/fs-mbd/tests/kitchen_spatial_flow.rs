@@ -137,6 +137,7 @@ fn build_tight_aisle_layout(scenario_id: &str, aisle_width_m: f64) -> KitchenLay
             carrying_mass_kg: 6.5,
             work_height_m: 0.72,
             process_duration_s: 18.0,
+            unattended_s: 0.0,
             release_time_s: 0.0,
             predecessors: Vec::new(),
             priority: 1,
@@ -155,6 +156,7 @@ fn build_tight_aisle_layout(scenario_id: &str, aisle_width_m: f64) -> KitchenLay
             carrying_mass_kg: 6.5,
             work_height_m: 0.92,
             process_duration_s: 4.0,
+            unattended_s: 0.0,
             release_time_s: 0.0,
             predecessors: vec![0],
             priority: 2,
@@ -173,6 +175,7 @@ fn build_tight_aisle_layout(scenario_id: &str, aisle_width_m: f64) -> KitchenLay
             carrying_mass_kg: 0.0,
             work_height_m: 0.95,
             process_duration_s: 4.0,
+            unattended_s: 0.0,
             release_time_s: 0.0,
             predecessors: Vec::new(),
             priority: 1,
@@ -431,6 +434,7 @@ fn build_mrkt_catering_hub_layout(scenario_id: &str, hotline_aisle_m: f64) -> Ki
             carrying_mass_kg: 8.0,
             work_height_m: 0.85,
             process_duration_s: 20.0,
+            unattended_s: 0.0,
             release_time_s: base_t,
             predecessors: Vec::new(),
             priority: 1,
@@ -450,6 +454,7 @@ fn build_mrkt_catering_hub_layout(scenario_id: &str, hotline_aisle_m: f64) -> Ki
             carrying_mass_kg: 5.0,
             work_height_m: 0.91,
             process_duration_s: 45.0,
+            unattended_s: 0.0,
             release_time_s: base_t,
             predecessors: vec![t0],
             priority: 0,
@@ -469,6 +474,7 @@ fn build_mrkt_catering_hub_layout(scenario_id: &str, hotline_aisle_m: f64) -> Ki
             carrying_mass_kg: 7.5,
             work_height_m: 0.70,
             process_duration_s: 22.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 30.0,
             predecessors: vec![t0],
             priority: 1,
@@ -488,6 +494,7 @@ fn build_mrkt_catering_hub_layout(scenario_id: &str, hotline_aisle_m: f64) -> Ki
             carrying_mass_kg: 0.0,
             work_height_m: 0.95,
             process_duration_s: 12.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 30.0,
             predecessors: vec![t0],
             priority: 1,
@@ -507,6 +514,7 @@ fn build_mrkt_catering_hub_layout(scenario_id: &str, hotline_aisle_m: f64) -> Ki
             carrying_mass_kg: 6.0,
             work_height_m: 0.75,
             process_duration_s: 18.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 60.0,
             predecessors: vec![t0 + 2],
             priority: 1,
@@ -526,6 +534,7 @@ fn build_mrkt_catering_hub_layout(scenario_id: &str, hotline_aisle_m: f64) -> Ki
             carrying_mass_kg: 6.0,
             work_height_m: 0.92,
             process_duration_s: 15.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 80.0,
             predecessors: vec![t0 + 4],
             priority: 1,
@@ -545,6 +554,7 @@ fn build_mrkt_catering_hub_layout(scenario_id: &str, hotline_aisle_m: f64) -> Ki
             carrying_mass_kg: 4.0,
             work_height_m: 0.90,
             process_duration_s: 12.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 20.0,
             predecessors: Vec::new(),
             priority: 0,
@@ -563,6 +573,7 @@ fn build_mrkt_catering_hub_layout(scenario_id: &str, hotline_aisle_m: f64) -> Ki
             carrying_mass_kg: 5.5,
             work_height_m: 0.92,
             process_duration_s: 40.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 40.0,
             predecessors: vec![t0 + 6],
             priority: 1,
@@ -582,6 +593,7 @@ fn build_mrkt_catering_hub_layout(scenario_id: &str, hotline_aisle_m: f64) -> Ki
             carrying_mass_kg: 0.0,
             work_height_m: 0.95,
             process_duration_s: 25.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 120.0,
             predecessors: vec![t0 + 1, t0 + 3, t0 + 5, t0 + 7],
             priority: 2,
@@ -912,4 +924,147 @@ fn planted_negatives_refuse_collisions_pii_cycles_and_cancellation() {
         .with_edge(0, 1)
         .with_edge(1, 0);
     assert!(dag.critical_path().is_err());
+}
+
+/// Two rows of counters 4 m long with an aisle between them, and the open floor at each end. The place
+/// of `south` is at the west end and that of `north` at the east end.
+fn aisle_between_two_ends(aisle_m: f64) -> KitchenLayout {
+    let middle = 0.9 + 0.5 * aisle_m;
+    let counter = |id: &str, y0: f64, place: Vec2| StaticFixture {
+        fixture_id: id.to_string(),
+        archetype_id: "NSF-WORKTABLE-SS-36X172".to_string(),
+        bounds: Obb2D::from_min_max(1.0, y0, 5.0, y0 + 0.9),
+        station_kind: StationKind::PrepTable,
+        service_point: place,
+        service_facing_rad: 0.0,
+        capacity: 1,
+    };
+    let (west, east) = (Vec2::new(0.5, middle), Vec2::new(5.5, middle));
+    KitchenLayout {
+        scenario_id: "aisle".to_string(),
+        room_width_m: 6.0,
+        room_depth_m: 1.8 + aisle_m,
+        ceiling_height_m: 3.0,
+        ambient_temp_k: 297.15,
+        ambient_rh: 0.50,
+        barometric_pressure_pa: 101_325.0,
+        fixtures: vec![counter("south", 0.0, west), counter("north", 0.9 + aisle_m, east)],
+        doors: Vec::new(),
+        cooks: vec![
+            CookSpec::standard("walks-east", "prep", west, 0.0),
+            CookSpec::standard("walks-west", "prep", east, 0.0),
+        ],
+        racks: Vec::new(),
+        tasks: vec![job("east", 0, "north", 5.0), job("west", 1, "south", 5.0)],
+    }
+}
+
+fn job(id: &str, cook: usize, station: &str, takes_s: f64) -> KitchenTaskNode {
+    KitchenTaskNode {
+        task_id: id.to_string(),
+        dish_id: "dish".to_string(),
+        assigned_cook: cook,
+        station_fixture_id: station.to_string(),
+        door_id: None,
+        door_open_fraction: 0.0,
+        rack_id: None,
+        carrying_mass_kg: 0.0,
+        work_height_m: 0.92,
+        process_duration_s: takes_s,
+        unattended_s: 0.0,
+        release_time_s: 0.0,
+        predecessors: Vec::new(),
+        priority: 1,
+        is_dock_out: false,
+        meals_served: 0,
+    }
+}
+
+fn for_seconds(max_duration_s: f64) -> SpatialSimConfig {
+    SpatialSimConfig {
+        dt_s: 0.25,
+        max_duration_s,
+        replay_sample_interval_s: 1.0,
+        heatmap_cell_size_m: 0.50,
+        nav_grid_cell_m: 0.10,
+    }
+}
+
+/// Two people who meet in an aisle turn side-on and pass where two bodies fit between the counters.
+#[test]
+fn two_people_pass_in_a_narrow_aisle_but_not_in_one_too_narrow() {
+    for (aisle_m, both_arrive) in [(1.2, true), (0.9, true), (0.7, false)] {
+        let out =
+            run_kitchen_spatial_uncancelled(&aisle_between_two_ends(aisle_m), for_seconds(60.0))
+                .unwrap();
+        let report = &out.report;
+        println!(
+            "{aisle_m} m: {} of 2 arrive, {:.2} s in each other's way, {:?}",
+            report.completed_tasks, report.total_aisle_yield_s, report.task_metrics
+        );
+        assert_eq!(report.completed_tasks == 2, both_arrive, "{aisle_m}");
+        assert!(report.max_penetration_mm < 1e-6, "{aisle_m}");
+        if both_arrive {
+            // 5 m at 1.35 m/s are 3.7 s and the work 5 s; what passing costs is on top.
+            for task in &report.task_metrics {
+                assert!((8.5..14.0).contains(&task.finish_s), "{aisle_m} {task:?}");
+            }
+        }
+    }
+}
+
+/// Whoever waits for a door does not stand where it swings: the two would hold each other up for ever.
+#[test]
+fn the_next_in_line_leaves_the_doorway() {
+    let mut layout = build_tight_aisle_layout("doorway", 1.2192);
+    layout.racks.clear();
+    layout.cooks[1].start_pos = Vec2::new(2.80, 1.45);
+    let open = |id: &str, cook: usize| KitchenTaskNode {
+        door_id: Some("combi-1-door".to_string()),
+        door_open_fraction: 1.0,
+        ..job(id, cook, "combi-1", 10.0)
+    };
+    layout.tasks = vec![open("first", 0), open("second", 1)];
+    let out = run_kitchen_spatial_uncancelled(&layout, for_seconds(120.0)).unwrap();
+    println!("{:?}", out.report.task_metrics);
+    assert_eq!(out.report.completed_tasks, 2);
+    assert!(out.report.simulated_duration_s < 40.0);
+}
+
+/// A pot boils on its own: the next job at it waits, and its cook does something else meanwhile.
+#[test]
+fn work_that_goes_on_unattended_frees_the_cook() {
+    let mut layout = aisle_between_two_ends(1.2);
+    layout.cooks.truncate(1);
+    layout.tasks = vec![
+        KitchenTaskNode {
+            unattended_s: 100.0,
+            ..job("put on", 0, "south", 10.0)
+        },
+        job("cut", 0, "north", 20.0),
+        KitchenTaskNode {
+            predecessors: vec![0],
+            ..job("take off", 0, "south", 5.0)
+        },
+    ];
+    let out = run_kitchen_spatial_uncancelled(&layout, for_seconds(300.0)).unwrap();
+    let times = &out.report.task_metrics;
+    println!("{times:?}");
+    assert_eq!(out.report.completed_tasks, 3);
+    assert!((times[1].start_s - times[0].finish_s).abs() < 1.0);
+    assert!(times[1].finish_s < 40.0);
+    assert!((110.0..115.0).contains(&times[2].start_s));
+}
+
+#[test]
+fn a_place_nobody_can_walk_to_is_refused() {
+    let refused =
+        run_kitchen_spatial_uncancelled(&aisle_between_two_ends(0.40), for_seconds(60.0));
+    let Err(KitchenFlowError::InvalidSpec { detail, .. }) = refused else {
+        panic!("a 0.40 m aisle was accepted");
+    };
+    assert!(
+        detail.contains("walks-east cannot walk to north") && detail.contains("0.48 m"),
+        "{detail}"
+    );
 }

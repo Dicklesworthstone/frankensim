@@ -871,6 +871,75 @@ pub struct LoweredKeyframe {
     pub mquat: Vec<f64>,
 }
 
+impl LoweredKeyframe {
+    /// Express a solver snapshot in MJCF coordinates. A free joint stores
+    /// displacement from its initial frame internally, but MJCF stores its
+    /// world pose. Angular velocity stays in body axes in both conventions.
+    pub fn to_mjcf(&self, model: &ArticulatedModel) -> Result<MjcfKeyframe, ImportError> {
+        let mut key = MjcfKeyframe {
+            name: self.name.clone(),
+            time_s: self.time_s,
+            qpos: self.qpos.clone(),
+            qvel: self.qvel.clone(),
+            act: self.act.clone(),
+            ctrl: self.ctrl.clone(),
+            mpos: self.mpos.clone(),
+            mquat: self.mquat.clone(),
+        };
+        map_free_joint_frames(model, Some(&mut key.qpos), &mut key.qvel, Ok)?;
+        Ok(key)
+    }
+}
+
+/// Change only the free-joint components. An omitted MJCF position already
+/// defaults to the solver's neutral position, even if a velocity was given.
+fn map_free_joint_frames(
+    model: &ArticulatedModel,
+    mut qpos: Option<&mut [f64]>,
+    qvel: &mut [f64],
+    frame_map: impl Fn(Se3) -> Result<Se3, GaError>,
+) -> Result<(), ImportError> {
+    if qpos.as_ref().is_some_and(|q| q.len() != model.qpos_count())
+        || qvel.len() != model.dof_count()
+    {
+        return Err(aux_err(
+            "keyframe",
+            "state",
+            "state dimensions do not match model",
+        ));
+    }
+    for (index, link) in model.links().iter().enumerate() {
+        if link.joint().kind() != JointKind::Free {
+            continue;
+        }
+        let frame = frame_map(link.parent_from_child_zero())?;
+        if let Some(positions) = qpos.as_deref_mut() {
+            let q = model.qpos_adr(index).ok_or_else(|| {
+                aux_err("keyframe", "qpos", "missing free-joint position address")
+            })?;
+            let p = &mut positions[q..q + 7];
+            let rotation = So3::try_from_quat(Quat {
+                w: p[3],
+                x: p[4],
+                y: p[5],
+                z: p[6],
+            })?;
+            let pose = Se3::from_parts(rotation, Vec3::new(p[0], p[1], p[2]))?;
+            let mapped = frame.compose(pose)?;
+            let t = mapped.translation();
+            let r = *mapped.rotation().as_quat();
+            p.copy_from_slice(&[t.x, t.y, t.z, r.w, r.x, r.y, r.z]);
+        }
+        let v = model
+            .dof_adr(index)
+            .ok_or_else(|| aux_err("keyframe", "qvel", "missing free-joint velocity address"))?;
+        let linear = &mut qvel[v..v + 3];
+        let u = frame.transform_vector(Vec3::new(linear[0], linear[1], linear[2]))?;
+        linear.copy_from_slice(&[u.x, u.y, u.z]);
+    }
+    Ok(())
+}
+
 /// Default pinhole pixel dimensions used when lowering MJCF cameras that omit resolution.
 const DEFAULT_SENSOR_CAMERA_RESOLUTION: [u32; 2] = [640, 480];
 
@@ -2703,6 +2772,8 @@ impl ImportedRobotModel {
     /// and `mquat` quaternions are peak-scaled normalized to unit length;
     /// non-finite entries, zero quaternions, and mismatched lengths fail closed
     /// with [`ImportError::UnsupportedAuxiliary`].
+    /// Free-joint world poses and linear velocities are expressed relative to
+    /// each body's initial frame. Ball joints and angular velocities are local.
     pub fn lower_keyframes(&self) -> Result<Vec<LoweredKeyframe>, ImportError> {
         let nq = self.model.qpos_count();
         let nv = self.model.dof_count();
@@ -2756,7 +2827,7 @@ impl ImportedRobotModel {
                 }
             }
 
-            let qvel = if kf.qvel.is_empty() {
+            let mut qvel = if kf.qvel.is_empty() {
                 vec![0.0_f64; nv]
             } else if kf.qvel.len() == nv {
                 if !kf.qvel.iter().all(|v| v.is_finite()) {
@@ -2770,6 +2841,13 @@ impl ImportedRobotModel {
                     format!("qvel length {} does not match model dof_count {}", kf.qvel.len(), nv),
                 ));
             };
+
+            map_free_joint_frames(
+                &self.model,
+                (!kf.qpos.is_empty()).then_some(qpos.as_mut_slice()),
+                &mut qvel,
+                |start| start.inverse(),
+            )?;
 
             if !kf.act.iter().all(|v| v.is_finite()) {
                 return Err(aux_err("keyframe", &label, "act entries must be finite"));

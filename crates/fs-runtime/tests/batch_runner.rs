@@ -2120,6 +2120,296 @@ fn g4_cx_cancellation_clean_drain_and_zero_partial_corruption() {
     ));
 }
 
+#[cfg(feature = "robotics-world")]
+mod robotics {
+    use super::*;
+    use fs_runtime::batch::BatchStepReceipt;
+    use fs_runtime::robotics_world::RoboticsWorldConfig;
+
+    fn advance(runner: &mut BatchRunner, ids: Option<&[usize]>, n: usize) -> BatchStepReceipt {
+        advance_at_gate(runner, ids, n, &CancelGate::new_clock_free())
+    }
+
+    fn advance_at_gate(
+        runner: &mut BatchRunner,
+        ids: Option<&[usize]>,
+        n: usize,
+        gate: &CancelGate,
+    ) -> BatchStepReceipt {
+        let key = StreamKey {
+            seed: 0,
+            kernel_id: BATCH_RNG_KERNEL_ID,
+            tile: 0,
+            iteration: 0,
+        };
+        ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+            let cx = Cx::new(gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+            let config = RoboticsWorldConfig {
+                max_constraint_rows: 32,
+                ..Default::default()
+            };
+            runner
+                .step_robotics(ids, n, config, &cx)
+                .expect("step_robotics")
+        })
+    }
+
+    fn free_bodies(xs: &[f64]) -> BatchModelSpec {
+        let template = quadruped_spec(1.0, false, BatchAssets::default());
+        let mut spec = BatchModelSpec {
+            gravity: [0.0; 3],
+            ..Default::default()
+        };
+        for (body, &x) in xs.iter().enumerate() {
+            spec.bodies.push(BodySpec {
+                ipos: [0.0; 3],
+                mass: 2.0,
+                inertia: [0.02, 0.03, 0.04],
+                ..template.bodies[0].clone()
+            });
+            spec.joints.push(JointSpec {
+                body,
+                qpos0: vec![x, 0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+                ..template.joints[0].clone()
+            });
+            spec.geoms.push(GeomSpec {
+                body,
+                radius: 0.1,
+                ..template.geoms[0].clone()
+            });
+        }
+        spec
+    }
+
+    #[test]
+    fn moving_pair_transfers_momentum_above_the_floor_and_respects_contact_cap() {
+        let mut spec = free_bodies(&[-0.099, 0.099]);
+        let model = Arc::new(BatchWorldModel::compile(&spec).unwrap());
+        spec.contact_cap = Some(0);
+        let capped = Arc::new(BatchWorldModel::compile(&spec).unwrap());
+        let mut runner = BatchRunner::with_heterogeneous_models(
+            vec![model.clone(), capped, model],
+            BatchConfig {
+                persistent: true,
+                n_threads: 2,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for w in 0..3 {
+            runner
+                .world_state_component_mut(w, BatchStateMask::QVEL)
+                .unwrap()[3] = 1.0;
+        }
+        let before = runner.world_state(1).unwrap().to_vec();
+        let receipt = advance(&mut runner, Some(&[0, 1]), 1);
+        assert_eq!(receipt.completed_steps, [1, 0], "{:?}", runner.statuses());
+        let v = runner
+            .world_state_component(0, BatchStateMask::QVEL)
+            .unwrap();
+        assert!(v[9] > 0.0 && v[3] < 1.0, "{v:?}");
+        assert!((v[3] + v[9] - 1.0).abs() < 1e-12);
+        assert_eq!(runner.persistent_world_data(0).unwrap().unwrap().ncon, 1);
+        assert!(matches!(
+            runner.statuses()[1],
+            WorldStatus::Failed(WorldFailure::ContactBudgetExceeded {
+                capacity: 0,
+                needed: 1,
+                ..
+            })
+        ));
+        assert_eq!(runner.world_state(1).unwrap(), before);
+        assert_eq!(runner.world_state(2).unwrap(), before);
+    }
+
+    #[test]
+    fn rotated_world_torque_com_force_and_broadcast_mass_give_analytic_accelerations() {
+        let mut spec = free_bodies(&[0.0]);
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        spec.joints[0].qpos0[3..].copy_from_slice(&[s, 0.0, 0.0, s]);
+        let model = Arc::new(BatchWorldModel::compile(&spec).unwrap());
+        let mut rows = Vec::new();
+        for (persistent, n_threads) in [(false, 1), (true, 2)] {
+            let mut runner = BatchRunner::new(
+                model.clone(),
+                2,
+                BatchConfig {
+                    persistent,
+                    n_threads,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            runner
+                .set_periodic_field(ModelField::BodyMass, 2, vec![2.0, 4.0])
+                .unwrap();
+            runner.set_const(None).unwrap();
+            for w in 0..2 {
+                runner
+                    .world_state_component_mut(w, BatchStateMask::TIME)
+                    .unwrap()[0] = 1.0;
+                runner
+                    .world_state_component_mut(w, BatchStateMask::QFRC_APPLIED)
+                    .unwrap()[0] = 0.06;
+                runner
+                    .world_state_component_mut(w, BatchStateMask::XFRC_APPLIED)
+                    .unwrap()[4] = 8.0;
+            }
+            let receipt = advance(&mut runner, None, 2);
+            assert_eq!(receipt.completed_steps, [2, 2], "{:?}", runner.statuses());
+            let t = 2.0 * spec.timestep;
+            for (w, mass) in [2.0, 4.0].into_iter().enumerate() {
+                // A quarter-turn about Z aligns the body Y inertia with world X.
+                let expected = [t * 0.06 / 0.03, 0.0, 0.0, 0.0, t * 8.0 / mass, 0.0];
+                let v = runner
+                    .world_state_component(w, BatchStateMask::QVEL)
+                    .unwrap();
+                assert!(max_abs_diff(v, &expected) < 1e-12, "{v:?}");
+                let time = runner
+                    .world_state_component(w, BatchStateMask::TIME)
+                    .unwrap()[0];
+                assert!((time - 1.0 - t).abs() < 1e-14);
+            }
+            rows.push(runner.state_flat().to_vec());
+        }
+        assert!(f64_slice_bits_eq(&rows[0], &rows[1]));
+    }
+
+    #[test]
+    fn off_centre_mass_load_resumes_without_spurious_torque_or_lost_time() {
+        let mut spec = free_bodies(&[1.0]);
+        spec.bodies[0].ipos = [0.15, 0.0, 0.0];
+        let model = Arc::new(BatchWorldModel::compile(&spec).unwrap());
+        let mut runner = BatchRunner::new(model, 1, BatchConfig::default()).unwrap();
+        // Eight newtons along Y through the offset CoM should translate the
+        // entire 2 kg body without spinning it about the link origin.
+        runner
+            .world_state_component_mut(0, BatchStateMask::XFRC_APPLIED)
+            .unwrap()[4] = 8.0;
+        assert_eq!(advance(&mut runner, None, 1).completed_steps, [1]);
+        let accepted = runner.state_flat().to_vec();
+        let gate = CancelGate::new_clock_free();
+        gate.request();
+        let cancelled = advance_at_gate(&mut runner, None, 1, &gate);
+        assert_eq!(cancelled.cancelled_worlds, 1);
+        assert_eq!(cancelled.completed_steps, [0]);
+        assert!(f64_slice_bits_eq(&accepted, runner.state_flat()));
+        assert_eq!(advance(&mut runner, None, 1).completed_steps, [1]);
+        let time = runner
+            .world_state_component(0, BatchStateMask::TIME)
+            .unwrap()[0];
+        let v = runner
+            .world_state_component(0, BatchStateMask::QVEL)
+            .unwrap();
+        assert_eq!(time, 2.0 * spec.timestep);
+        assert!(
+            max_abs_diff(v, &[0., 0., 0., 0., 4.0 * time, 0.]) < 1e-12,
+            "{v:?}"
+        );
+    }
+
+    #[test]
+    fn energy_guard_checks_the_committed_pose_and_preserves_the_last_safe_row() {
+        let mut spec = two_tree_sleep_spec();
+        spec.sleep.enabled = false;
+        spec.timestep = 0.125;
+        spec.gravity = [0.0, 0.0, -8.0];
+        spec.joints[0].kind = BatchJointKind::Slide;
+        spec.joints[0].axis = [0.0, 0.0, 1.0];
+        spec.joints[0].armature = 0.5;
+        spec.joints[0].stiffness = 0.0;
+        spec.joints[0].damping = 0.0;
+        spec.divergence.max_abs_energy = 1.0;
+        let balanced = Arc::new(BatchWorldModel::compile(&spec).unwrap());
+        spec.bodies[0].pos[2] = 0.0;
+        spec.bodies[0].ipos[2] = 0.0;
+        spec.bodies[0].gravcomp = 0.0;
+        let lifting = Arc::new(BatchWorldModel::compile(&spec).unwrap());
+        let mut runner = BatchRunner::with_heterogeneous_models(
+            vec![balanced.clone(), balanced.clone(), balanced, lifting],
+            BatchConfig::default(),
+        )
+        .unwrap();
+        // With 1.5 kg + 0.5 kg armature, 16 N adds 1 m/s per step. Exactly 1 J is
+        // admissible. World 2 starts over budget but would end its first step at rest.
+        for (w, force) in [16.0, 8.0, -32.0, 28.0].into_iter().enumerate() {
+            runner
+                .world_state_component_mut(w, BatchStateMask::QFRC_APPLIED)
+                .unwrap()[0] = force;
+        }
+        runner
+            .world_state_component_mut(2, BatchStateMask::QVEL)
+            .unwrap()[0] = 2.0;
+        let initial = runner.world_state(2).unwrap().to_vec();
+        let receipt = advance(&mut runner, None, 2);
+        assert_eq!(
+            receipt.completed_steps,
+            [1, 2, 0, 0],
+            "{:?}",
+            runner.statuses()
+        );
+        assert_eq!(runner.world_state(2).unwrap(), initial);
+        let time = runner
+            .world_state_component(0, BatchStateMask::TIME)
+            .unwrap();
+        let v = runner
+            .world_state_component(0, BatchStateMask::QVEL)
+            .unwrap();
+        assert_eq!(time, [0.125]);
+        assert!((v[0] - 1.0).abs() < 1e-12);
+        // World 3 lifts the mass by 0.125 m, adding 1.5 J of potential to 1 J of motion.
+        for (w, expected) in [(0, 4.0), (2, 4.0), (3, 2.5)] {
+            assert!(
+                matches!(
+                    runner.statuses()[w],
+                    WorldStatus::Failed(WorldFailure::Diverged { quantity: "energy", value, .. })
+                        if (value - expected).abs() < 1e-12
+                ),
+                "{:?}",
+                runner.statuses()[w]
+            );
+        }
+    }
+
+    #[test]
+    fn second_step_divergence_keeps_first_accepted_slide_motor_step() {
+        let mut spec = two_tree_sleep_spec();
+        spec.sleep.enabled = false;
+        spec.gravity = [0.0; 3];
+        spec.joints[0].kind = BatchJointKind::Slide;
+        spec.joints[0].armature = 0.0;
+        spec.joints[0].stiffness = 0.0;
+        spec.joints[0].damping = 0.0;
+        spec.actuators[0].gear = 2.0;
+        spec.actuators[0].force_range = [-0.75, 0.75];
+        spec.divergence.max_abs_qvel = 0.015;
+        let model = Arc::new(BatchWorldModel::compile(&spec).unwrap());
+        let mut runner = BatchRunner::new(model, 1, BatchConfig::default()).unwrap();
+        runner
+            .world_state_component_mut(0, BatchStateMask::CTRL)
+            .unwrap()[0] = 5.0;
+        let receipt = advance(&mut runner, None, 3);
+        assert_eq!(receipt.completed_steps, [1], "{:?}", runner.statuses());
+        assert!(matches!(
+            runner.statuses()[0],
+            WorldStatus::Failed(WorldFailure::Diverged {
+                quantity: "qvel",
+                ..
+            })
+        ));
+        let v = runner
+            .world_state_component(0, BatchStateMask::QVEL)
+            .unwrap();
+        assert!((v[0] - spec.timestep * 2.0 * 0.75 / 1.5).abs() < 1e-12);
+        assert_eq!(
+            runner
+                .world_state_component(0, BatchStateMask::TIME)
+                .unwrap()[0],
+            spec.timestep
+        );
+    }
+}
+
 #[test]
 fn throughput_receipt_quadruped_and_humanoid_64_worlds() {
     let nsim = 64usize;

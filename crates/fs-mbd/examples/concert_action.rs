@@ -38,6 +38,29 @@ fn damper_lift(travel: f64) -> f64 {
     x * x * (3. - 2. * x)
 }
 
+/// Commanded displacement and speed of the sole. Each arc is its start and
+/// end, the depth as a share of the throw, and the seconds the foot spends
+/// going down and up. Where one press begins before the last has been let go,
+/// the foot turns round part of the way: the deeper command counts.
+fn ankle(arcs: &[(f64, f64, f64, f64, f64)], t: f64) -> (f64, f64) {
+    let index = arcs.partition_point(|&(_, b, ..)| b < t);
+    arcs[index..]
+        .iter()
+        .take_while(|&&(a, ..)| a <= t)
+        .map(|&(a, b, d, press, release)| {
+            let depth = 0.005 + PEDAL_DIP * d;
+            if t < b - release {
+                ease(0., depth, t - a, press)
+            } else {
+                ease(depth, 0., t - (b - release), release)
+            }
+        })
+        .fold(
+            (0., 0.),
+            |low, high| if high.0 > low.0 { high } else { low },
+        )
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Intent {
     index: usize,
@@ -415,25 +438,28 @@ impl Performance {
             },
         };
         let mut moves = Vec::new();
-        let mut end = 0.;
+        let (mut rising, mut end) = (0., 0.);
         for line in fs::read_to_string(path)?.lines().skip(1) {
             let f = line
                 .split(',')
                 .map(str::parse::<f64>)
                 .collect::<Result<Vec<_>, _>>()?;
-            let [a, b, d] = f[..] else {
+            // Start, end, depth, and the seconds spent going down and up.
+            let [a, b, d, press, release] = f[..] else {
                 return Err("expected a pedal arc".into());
             };
-            if !a.is_finite()
-                || a < end
-                || b < a + 0.11
+            // The next press may catch the foot on its way up.
+            if !(rising..=610.).contains(&a)
+                || !(end..=610.).contains(&b)
                 || !(0.0..=1.).contains(&d)
-                || !b.is_finite()
-                || b > 610.
+                || !(0.03..=1.).contains(&press)
+                || !(0.03..=1.).contains(&release)
+                || b - a < press + release - 1e-9
             {
                 return Err(format!("invalid pedal arc {a}–{b}").into());
             }
-            moves.push((a, b, d));
+            moves.push((a, b, d, press, release));
+            rising = b - release;
             end = b;
         }
         if moves.is_empty() {
@@ -444,18 +470,7 @@ impl Performance {
             rate: OBSERVE,
             data: Vec::new(),
         };
-        let drive = |t: f64| {
-            let index = moves.partition_point(|&(_, b, _)| b < t);
-            let Some(&(a, b, d)) = moves.get(index) else {
-                return (0., 0.);
-            };
-            let depth = 0.005 + PEDAL_DIP * d;
-            if t < b - 0.050 {
-                ease(0., depth, t - a, 0.060)
-            } else {
-                ease(depth, 0., t - (b - 0.050), 0.050)
-            }
-        };
+        let drive = |t: f64| ankle(&moves, t);
         while state.t < end + 0.25 {
             let cut = (state.t + 1.).min(end + 0.25);
             m.advance(&mut state, cut, None, drive, Some(&mut trace))?;
@@ -699,5 +714,27 @@ mod tests {
         assert_eq!(damper_lift(0.002), 0.);
         assert!((damper_lift(0.006) - 0.5).abs() < 1e-12);
         assert_eq!(damper_lift(0.014), 1.);
+    }
+
+    #[test]
+    fn a_foot_caught_on_its_way_up_never_reaches_the_top() {
+        let depth = 0.005 + PEDAL_DIP * 0.9;
+        let alone = [(1., 2., 0.9, 0.2, 0.1)];
+        assert_eq!(ankle(&alone, 0.99), (0., 0.));
+        assert!((ankle(&alone, 1.1).0 - 0.5 * depth).abs() < 1e-12);
+        assert_eq!(ankle(&alone, 1.5), (depth, 0.));
+        assert!((ankle(&alone, 1.95).0 - 0.5 * depth).abs() < 1e-12);
+        assert_eq!(ankle(&alone, 2.01), (0., 0.));
+        // The next press starts as this one is let go.
+        let caught = [alone[0], (1.9, 3., 0.9, 0.2, 0.1)];
+        let lowest = (0..=200)
+            .map(|i| ankle(&caught, 1.9 + 0.001 * f64::from(i)).0)
+            .fold(depth, f64::min);
+        assert!(lowest > 0.1 * depth && lowest < 0.5 * depth, "{lowest}");
+        // Commanded speed is the slope of the commanded displacement.
+        for t in [1.03, 1.17, 1.93, 1.99, 2.07, 2.95] {
+            let slope = (ankle(&caught, t + 1e-6).0 - ankle(&caught, t - 1e-6).0) / 2e-6;
+            assert!((slope - ankle(&caught, t).1).abs() < 1e-5, "{t}");
+        }
     }
 }

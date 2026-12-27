@@ -15,7 +15,7 @@ use fs_exec::CancelGate;
 use fs_math::det;
 
 use crate::kitchen_flow::geometry::{
-    BROAD_PHASE_PADDING_M, DoorGeometry, Obb2D, SPEED_RACK_LENGTH_M, Vec2,
+    BROAD_PHASE_PADDING_M, DoorGeometry, Obb2D, SIDE_ON_M, SPEED_RACK_LENGTH_M, Vec2,
     circle_vs_circle_penetration, circle_vs_obb_penetration, circle_vs_room_walls_penetration,
     make_broad_phase_item, obb_vs_obb_penetration, obb_vs_room_walls_penetration,
     run_kitchen_broad_phase, shortest_angle_delta, swept_circle_vs_circle_penetration,
@@ -42,6 +42,12 @@ const RACK_HANDLE_GAP_M: f64 = 0.06;
 
 /// Arrival tolerance [m] to station service points and intermediate waypoints.
 const WAYPOINT_REACH_M: f64 = 0.14;
+
+/// Walking speed while passing somebody side-on, as a share of the usual one. An assumption.
+const SIDE_ON_PACE: f64 = 0.5;
+
+/// How near somebody is whom a person starts to pass side-on [m].
+const PASSES_WITHIN_M: f64 = 1.2;
 
 /// Maximum navigation grid cells admitted (guards RULE 1.1 memory & latency).
 const MAX_NAV_GRID_CELLS: usize = 50_000;
@@ -229,6 +235,64 @@ impl NavGrid {
             }
         }
         None
+    }
+
+    /// Refuse a task whose cook has no way from where they start to its station.
+    fn check_every_way(&self, layout: &KitchenLayout) -> Result<(), KitchenFlowError> {
+        // The number of the connected floor each cell belongs to; 0 where nobody can stand.
+        let mut floor = vec![0usize; self.nx * self.ny];
+        let mut floors = 0;
+        for first in 0..floor.len() {
+            if floor[first] != 0 || !self.cook_walkable[first] {
+                continue;
+            }
+            floors += 1;
+            floor[first] = floors;
+            let mut open = vec![first];
+            while let Some(cell) = open.pop() {
+                let (x, y) = (cell % self.nx, cell / self.nx);
+                let beside = [
+                    (x > 0).then(|| cell - 1),
+                    (x + 1 < self.nx).then(|| cell + 1),
+                    (y > 0).then(|| cell - self.nx),
+                    (y + 1 < self.ny).then(|| cell + self.nx),
+                ];
+                for next in beside.into_iter().flatten() {
+                    if floor[next] == 0 && self.cook_walkable[next] {
+                        floor[next] = floors;
+                        open.push(next);
+                    }
+                }
+            }
+        }
+        let floor_at = |p: Vec2| {
+            self.nearest_walkable(p, false)
+                .map(|(x, y)| floor[y * self.nx + x])
+        };
+        for task in &layout.tasks {
+            let cook = &layout.cooks[task.assigned_cook];
+            let Some(station) = layout
+                .fixtures
+                .iter()
+                .find(|f| f.fixture_id == task.station_fixture_id)
+            else {
+                continue;
+            };
+            let to = floor_at(station.service_point);
+            if to.is_none() || to != floor_at(cook.start_pos) {
+                return Err(KitchenFlowError::InvalidSpec {
+                    field: "layout.tasks",
+                    detail: format!(
+                        "task {}: {} cannot walk to {}; every way there is narrower than {:.2} m",
+                        task.task_id,
+                        cook.cook_id,
+                        station.fixture_id,
+                        2.0 * cook.radius_m
+                    ),
+                });
+            }
+        }
+        Ok(())
     }
 
     fn plan_waypoints(
@@ -463,6 +527,8 @@ struct CookState {
     stall_ticks: u32,
     retreat_dir: Vec2,
     last_blocker: Option<String>,
+    /// Whom this person passes side-on.
+    passes: Vec<usize>,
     total_distance_m: f64,
     pivot_count: u64,
     total_yield_s: f64,
@@ -952,6 +1018,8 @@ fn validate_layout_and_config(
         }
         if !task.process_duration_s.is_finite()
             || task.process_duration_s < 0.0
+            || !task.unattended_s.is_finite()
+            || task.unattended_s < 0.0
             || !task.release_time_s.is_finite()
             || task.release_time_s < 0.0
             || !task.carrying_mass_kg.is_finite()
@@ -1010,6 +1078,67 @@ fn check_candidate_move(
     .map(|(id, _)| id)
 }
 
+/// How close the middles of two people may come [m]: side-on while one passes the other.
+fn people_reach_m(a: usize, b: usize, layout: &KitchenLayout, cooks: &[CookState]) -> f64 {
+    if cooks[a].passes.contains(&b) || cooks[b].passes.contains(&a) {
+        SIDE_ON_M
+    } else {
+        layout.cooks[a].radius_m + layout.cooks[b].radius_m
+    }
+}
+
+/// The person beside whom somebody walks side-on.
+fn side_on_beside(c_idx: usize, layout: &KitchenLayout, cooks: &[CookState]) -> Option<usize> {
+    cooks[c_idx].passes.iter().copied().find(|&other| {
+        let square_m = layout.cooks[c_idx].radius_m + layout.cooks[other].radius_m;
+        cooks[c_idx].pos.distance_to(cooks[other].pos) < square_m
+    })
+}
+
+/// Let somebody whom a person ahead holds up turn side-on and pass them. Nobody does with a rack.
+fn pass_side_on(
+    c_idx: usize,
+    travel_u: Vec2,
+    final_goal: Vec2,
+    layout: &KitchenLayout,
+    cooks: &mut [CookState],
+    nav: &NavGrid,
+) -> bool {
+    let (me, radius_m) = (&cooks[c_idx], layout.cooks[c_idx].radius_m);
+    if me.attached_rack.is_some() {
+        return false;
+    }
+    let ahead = |other: &CookState| other.pos.sub(me.pos).dot(travel_u) > 0.0;
+    let Some((away_m, other)) = cooks
+        .iter()
+        .enumerate()
+        .filter(|&(j, other)| j != c_idx && !me.passes.contains(&j) && ahead(other))
+        .map(|(j, other)| (other.pos.distance_to(me.pos), j))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+    else {
+        return false;
+    };
+    if away_m > PASSES_WITHIN_M || cooks[other].attached_rack.is_some() {
+        return false;
+    }
+    let clearance_m = radius_m + 0.005;
+    let bodies: Vec<(Vec2, f64)> = me
+        .passes
+        .iter()
+        .chain([&other])
+        .map(|&j| (cooks[j].pos, SIDE_ON_M + 0.02 - clearance_m))
+        .collect();
+    let waypoints = nav.plan_waypoints(me.pos, final_goal, false, clearance_m, layout, &bodies);
+    let me = &mut cooks[c_idx];
+    me.waypoints = waypoints;
+    me.wp_index = 0;
+    me.passes.push(other);
+    me.blocked_ticks = 0;
+    me.stall_ticks = 0;
+    me.best_wp_dist_m = f64::INFINITY;
+    true
+}
+
 #[allow(clippy::too_many_arguments)]
 fn check_candidate_move_detailed(
     cook_idx: usize,
@@ -1059,7 +1188,8 @@ fn check_candidate_move_detailed(
             continue;
         }
         let or = layout.cooks[j].radius_m;
-        if swept_circle_vs_circle_penetration(c0, c1, cook_r, other.pos, or) > 0.0 {
+        let beside = people_reach_m(cook_idx, j, layout, cooks) - or + extra_clearance_m;
+        if swept_circle_vs_circle_penetration(c0, c1, beside, other.pos, or) > 0.0 {
             return Some((layout.cooks[j].cook_id.clone(), Some(other.pos)));
         }
         if let Some((_, r0, r1)) = rack_move {
@@ -1326,8 +1456,10 @@ fn evaluate_pair_penetration(
         }
     };
     match (to_shape(id_a), to_shape(id_b)) {
-        (Shape::Circle(c1, r1), Shape::Circle(c2, r2)) => {
-            circle_vs_circle_penetration(c1, r1, c2, r2)
+        (Shape::Circle(c1, _), Shape::Circle(c2, r2)) => {
+            let person = |id: u64| (id - BP_COOK_BASE) as usize;
+            let reach = people_reach_m(person(id_a), person(id_b), layout, cooks);
+            circle_vs_circle_penetration(c1, reach - r2, c2, r2)
         }
         (Shape::Circle(c, r), Shape::Box(b) | Shape::Fixture(b) | Shape::Door(b))
         | (Shape::Box(b) | Shape::Fixture(b) | Shape::Door(b), Shape::Circle(c, r)) => {
@@ -1368,6 +1500,7 @@ pub fn simulate_kitchen_spatial(
 
     let (fixture_map, door_map) = validate_layout_and_config(layout, config)?;
     let nav = NavGrid::build(layout, config.nav_grid_cell_m)?;
+    nav.check_every_way(layout)?;
 
     let dt = config.dt_s;
     let dt_ms = (dt * 1000.0).round() as u64;
@@ -1395,6 +1528,7 @@ pub fn simulate_kitchen_spatial(
             stall_ticks: 0,
             retreat_dir: Vec2::ZERO,
             last_blocker: None,
+            passes: Vec::new(),
             total_distance_m: 0.0,
             pivot_count: 0,
             total_yield_s: 0.0,
@@ -1500,7 +1634,11 @@ pub fn simulate_kitchen_spatial(
                 !trackers[t_idx].started
                     && task.assigned_cook == c_idx
                     && t_s >= task.release_time_s - 1.0e-9
-                    && task.predecessors.iter().all(|&p| trackers[p].completed)
+                    && task.predecessors.iter().all(|&p| {
+                        let rest_s = layout.tasks[p].unattended_s;
+                        trackers[p].completed
+                            && (rest_s == 0.0 || t_s >= trackers[p].finish_s + rest_s - 1.0e-9)
+                    })
                     && task.rack_id.is_none_or(|r| {
                         racks[r].held_by.is_none() || racks[r].held_by == Some(c_idx)
                     })
@@ -1631,6 +1769,14 @@ pub fn simulate_kitchen_spatial(
             score(b).cmp(&score(a)).then_with(|| a.cmp(&b))
         });
 
+        // Whoever has passed somebody walks on square to the way.
+        for c_idx in 0..cooks.len() {
+            let mut passes = core::mem::take(&mut cooks[c_idx].passes);
+            passes
+                .retain(|&other| cooks[other].pos.distance_to(cooks[c_idx].pos) <= PASSES_WITHIN_M);
+            cooks[c_idx].passes = passes;
+        }
+
         // Count active cooks per station at start of tick.
         let mut station_active = vec![0usize; layout.fixtures.len()];
         for c in &cooks {
@@ -1643,16 +1789,26 @@ pub fn simulate_kitchen_spatial(
             }
         }
 
-        // 3. Advance each cook in strict priority order.
-        for &c_idx in &priority_order {
+        // 3. Advance each cook in strict priority order. Whoever arrives at a station, and whoever is
+        // let in there, goes straight on: up to three phases in one step. A step for each would add
+        // half a second to every task and slow a busy station by that much per portion.
+        let mut goes_on = vec![true; cooks.len()];
+        for c_idx in priority_order.iter().flat_map(|&c_idx| [c_idx; 3]) {
+            if !core::mem::take(&mut goes_on[c_idx]) {
+                continue;
+            }
             cooks[c_idx].yielding = false;
             cooks[c_idx].last_blocker = None;
 
             match cooks[c_idx].phase {
                 CookPhase::Idle => {
-                    step_idle_courtesy_yield(
-                        c_idx, dt, layout, &nav, &mut cooks, &mut racks, &doors,
-                    );
+                    if !step_out_of_doorway(c_idx, dt, layout, &nav, &mut cooks, &mut racks, &doors)
+                        && !make_room(c_idx, dt, layout, &mut cooks, &racks, &doors)
+                    {
+                        step_idle_courtesy_yield(
+                            c_idx, dt, layout, &nav, &mut cooks, &mut racks, &doors,
+                        );
+                    }
                     cooks[c_idx].lumbar_torque_nm = estimate_lumbar_torque_nm(
                         layout.cooks[c_idx].height_m,
                         layout.cooks[c_idx].torso_lever_arm_m,
@@ -1768,18 +1924,12 @@ pub fn simulate_kitchen_spatial(
                     } else {
                         cooks[c_idx].pos
                     };
-                    let reach_tol = if station_active[fix_idx] > 0 {
-                        if cooks[c_idx].attached_rack.is_some() {
-                            1.15
-                        } else {
-                            0.85
-                        }
-                    } else {
-                        WAYPOINT_REACH_M + 0.05
-                    };
-                    if ref_pos.distance_to(fix.service_point) <= reach_tol {
+                    let reach =
+                        arrival_reach_m(station_active[fix_idx], cooks[c_idx].attached_rack);
+                    if ref_pos.distance_to(fix.service_point) <= reach {
                         cooks[c_idx].speed_m_s = 0.0;
                         cooks[c_idx].phase = CookPhase::WaitStation { task_idx };
+                        goes_on[c_idx] = true;
                     } else {
                         step_mobile_cook(
                             c_idx,
@@ -1804,13 +1954,42 @@ pub fn simulate_kitchen_spatial(
                     let door_free = door_idx.is_none_or(|d| {
                         doors[d].owner_cook.is_none() || doors[d].owner_cook == Some(c_idx)
                     });
-                    if station_active[fix_idx] < fix.capacity && door_free {
+                    let (ref_pos, with_rack) = match cooks[c_idx].attached_rack {
+                        Some(r_idx) => (racks[r_idx].pos, true),
+                        None => (cooks[c_idx].pos, false),
+                    };
+                    let reach =
+                        arrival_reach_m(station_active[fix_idx], cooks[c_idx].attached_rack);
+                    let let_in = station_active[fix_idx] < fix.capacity && door_free;
+                    if let_in && ref_pos.distance_to(fix.service_point) > reach {
+                        // Whoever waited a little way off walks up to the station first.
+                        let clear_r = 0.005
+                            + cooks[c_idx]
+                                .attached_rack
+                                .map_or(layout.cooks[c_idx].radius_m, |r_idx| {
+                                    0.5 * layout.racks[r_idx].width_m
+                                });
+                        cooks[c_idx].waypoints = nav.plan_waypoints(
+                            ref_pos,
+                            fix.service_point,
+                            with_rack,
+                            clear_r,
+                            layout,
+                            &[],
+                        );
+                        cooks[c_idx].wp_index = 0;
+                        cooks[c_idx].best_wp_dist_m = f64::INFINITY;
+                        cooks[c_idx].stall_ticks = 0;
+                        cooks[c_idx].phase = CookPhase::TransitToStation { task_idx };
+                        goes_on[c_idx] = true;
+                    } else if let_in {
                         if let Some(prev_st) = last_station_task[fix_idx] {
                             if prev_st != task_idx {
                                 realized_extra_edges.push((prev_st, task_idx));
                             }
                         }
                         station_active[fix_idx] += 1;
+                        goes_on[c_idx] = true;
                         let delta_ang =
                             shortest_angle_delta(cooks[c_idx].theta_rad, fix.service_facing_rad);
                         if delta_ang.abs() >= 0.45 {
@@ -1847,6 +2026,11 @@ pub fn simulate_kitchen_spatial(
                             },
                             cooks[c_idx].pos,
                         ));
+                        if !step_out_of_doorway(
+                            c_idx, dt, layout, &nav, &mut cooks, &mut racks, &doors,
+                        ) {
+                            make_room(c_idx, dt, layout, &mut cooks, &racks, &doors);
+                        }
                     }
                 }
                 CookPhase::OpenDoor { task_idx, door_idx } => {
@@ -2128,7 +2312,15 @@ pub fn simulate_kitchen_spatial(
             (executed_ticks as f64 * dt - tr.start_s).max(task.process_duration_s)
         };
         latencies_s.push(realized_lat);
-        release_times_s.push(task.release_time_s);
+        // A successor of unattended time is released when that time has passed, so the critical
+        // chain starts anew behind it.
+        let rested_s = task
+            .predecessors
+            .iter()
+            .filter(|&&p| layout.tasks[p].unattended_s > 0.0 && trackers[p].completed)
+            .map(|&p| trackers[p].finish_s + layout.tasks[p].unattended_s)
+            .fold(task.release_time_s, f64::max);
+        release_times_s.push(rested_s);
 
         if tr.completed {
             all_finish_ticks.push(tr.finish_tick);
@@ -2151,7 +2343,8 @@ pub fn simulate_kitchen_spatial(
         });
     }
 
-    let mut realized_dag = TropicalTaskDag::with_release_times(latencies_s, release_times_s);
+    let mut realized_dag =
+        TropicalTaskDag::with_release_times(latencies_s, release_times_s.clone());
     for (idx, task) in layout.tasks.iter().enumerate() {
         for &pred in &task.predecessors {
             realized_dag.add_edge(pred, idx);
@@ -2170,7 +2363,7 @@ pub fn simulate_kitchen_spatial(
             // created a zero-tick cycle.
             let mut clean_dag = TropicalTaskDag::with_release_times(
                 task_metrics.iter().map(|m| m.realized_latency_s).collect(),
-                layout.tasks.iter().map(|t| t.release_time_s).collect(),
+                release_times_s,
             );
             for (idx, task) in layout.tasks.iter().enumerate() {
                 for &pred in &task.predecessors {
@@ -2425,7 +2618,12 @@ fn step_mobile_cook(
     } else {
         let carry = layout.tasks[task_idx].carrying_mass_kg;
         let v_carry = cook_spec.max_speed_m_s / (1.0 + 0.015 * carry);
-        (v_carry, 2.4, 0.0)
+        let pace = if side_on_beside(c_idx, layout, cooks).is_some() {
+            SIDE_ON_PACE
+        } else {
+            1.0
+        };
+        (v_carry * pace, 2.4, 0.0)
     };
 
     let target_speed = (cooks[c_idx].speed_m_s + a_cap * dt).min(v_cap);
@@ -2590,7 +2788,9 @@ fn step_mobile_cook(
         cooks[c_idx].stall_ticks = cooks[c_idx].stall_ticks.saturating_add(1);
     }
 
-    if cooks[c_idx].stall_ticks >= 6 {
+    if cooks[c_idx].stall_ticks >= 6
+        && !pass_side_on(c_idx, travel_u, final_goal, layout, cooks, nav)
+    {
         cooks[c_idx].stall_ticks = 0;
         cooks[c_idx].speed_m_s = 0.0;
         cooks[c_idx].yielding = true;
@@ -2812,7 +3012,22 @@ fn step_mobile_cook(
         if let Some(ref b) = first_blocker {
             cooks[c_idx].last_blocker = Some(b.clone());
         }
-        tracker.transit_s += dt;
+        let Some(other) = side_on_beside(c_idx, layout, cooks) else {
+            tracker.transit_s += dt;
+            return;
+        };
+        // Passing side-on takes longer than walking: the two are in each other's way.
+        cooks[c_idx].yielding = true;
+        cooks[c_idx].total_yield_s += dt;
+        tracker.aisle_yield_s += dt;
+        tick_conflicts.push((
+            OpenConflictKey {
+                kind: ConflictEventKind::AisleYield,
+                actor_id: layout.cooks[c_idx].cook_id.clone(),
+                blocker_id: layout.cooks[other].cook_id.clone(),
+            },
+            cooks[c_idx].pos,
+        ));
         return;
     }
 
@@ -2841,6 +3056,10 @@ fn step_mobile_cook(
         },
         cooks[c_idx].pos,
     ));
+
+    if pass_side_on(c_idx, travel_u, final_goal, layout, cooks, nav) {
+        return;
+    }
 
     // After 2 blocked ticks, back up cleanly away from the blockage (e.g. out of a narrow chute
     // or open door extraction zone) so higher-priority cooks & doors can complete without deadlock!
@@ -3029,6 +3248,160 @@ fn propose_pose(
         let c1_pos = cooks[c_idx].pos.add(move_dir.scale(step_len));
         Some((c1_pos, None, new_th))
     }
+}
+
+/// How near its service point somebody has arrived at a station [m]: beside whoever already works
+/// there, else at the point itself.
+fn arrival_reach_m(active_there: usize, attached_rack: Option<usize>) -> f64 {
+    match (active_there, attached_rack) {
+        (0, _) => WAYPOINT_REACH_M + 0.05,
+        (_, Some(_)) => 1.15,
+        (_, None) => 0.85,
+    }
+}
+
+/// Somebody who waits or has nothing to do makes room for a person who passes side-on: one step
+/// across their way, towards the counter on this side, or off the place they are heading for.
+/// Returns whether a step was taken.
+fn make_room(
+    c_idx: usize,
+    dt: f64,
+    layout: &KitchenLayout,
+    cooks: &mut [CookState],
+    racks: &[RackState],
+    doors: &[DoorState],
+) -> bool {
+    let from = cooks[c_idx].pos;
+    let Some(passer) = cooks.iter().find(|other| other.passes.contains(&c_idx)) else {
+        return false;
+    };
+    if cooks[c_idx].attached_rack.is_some() {
+        return false;
+    }
+    let way = passer
+        .waypoints
+        .get(passer.wp_index)
+        .and_then(|point| point.sub(passer.pos).normalized())
+        .unwrap_or_else(|| Vec2::unit_from_angle(passer.theta_rad));
+    let across = way.perp_ccw();
+    let beside_m = from.sub(passer.pos).dot(across);
+    let square_m = 2.0 * layout.cooks[c_idx].radius_m;
+    let on_their_place = passer
+        .waypoints
+        .last()
+        .copied()
+        .filter(|place| place.distance_to(from) < square_m);
+    let ways = if let Some(place) = on_their_place {
+        // Along the aisle, whichever way leads farther off.
+        let mut ways = [way, way.scale(-1.0), across, across.scale(-1.0)];
+        ways.sort_by(|a, b| from.sub(place).dot(*b).total_cmp(&from.sub(place).dot(*a)));
+        ways.to_vec()
+    } else if beside_m.abs() <= SIDE_ON_M + 0.05 {
+        vec![if beside_m < 0.0 {
+            across.scale(-1.0)
+        } else {
+            across
+        }]
+    } else {
+        return false;
+    };
+    let longest_m = SIDE_ON_PACE * layout.cooks[c_idx].max_speed_m_s * dt;
+    for way in ways {
+        for share in [1.0, 0.5, 0.25] {
+            let to = from.add(way.scale(share * longest_m));
+            if check_candidate_move(c_idx, from, to, None, layout, cooks, racks, doors, 0.0)
+                .is_none()
+            {
+                cooks[c_idx].total_distance_m += share * longest_m;
+                cooks[c_idx].speed_m_s = share * longest_m / dt;
+                cooks[c_idx].pos = to;
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Somebody who waits or has nothing to do leaves the doorway another cook uses: one step towards
+/// the nearest free floor outside its swing and its extraction apron. Without this the person at the
+/// open door and the next one in the queue hold each other up for ever.
+///
+/// Returns whether a step was taken.
+fn step_out_of_doorway(
+    c_idx: usize,
+    dt: f64,
+    layout: &KitchenLayout,
+    nav: &NavGrid,
+    cooks: &mut [CookState],
+    racks: &mut [RackState],
+    doors: &[DoorState],
+) -> bool {
+    let radius_m = layout.cooks[c_idx].radius_m;
+    let from = cooks[c_idx].pos;
+    let rack = cooks[c_idx].attached_rack;
+    let rack_moved = |shift: Vec2| {
+        rack.map(|r_idx| {
+            let state = &racks[r_idx];
+            layout.racks[r_idx].obb_at(state.pos.add(shift), state.theta_rad)
+        })
+    };
+    let in_the_way = |shift: Vec2| {
+        let (body, rack) = (from.add(shift), rack_moved(shift));
+        doors.iter().zip(&layout.doors).any(|(state, spec)| {
+            if state.owner_cook.is_none_or(|owner| owner == c_idx) {
+                return false;
+            }
+            let geometry = &spec.geometry;
+            let apron = door_extraction_apron_obb(geometry);
+            circle_vs_obb_penetration(body, radius_m, apron) > 0.0
+                || geometry.circle_vs_swept_arc_penetration(body, radius_m, 0.0, 1.0) > 0.0
+                || rack.is_some_and(|rack| {
+                    obb_vs_obb_penetration(rack, apron) > 0.0
+                        || geometry.obb_vs_swept_arc_penetration(rack, 0.0, 1.0) > 0.0
+                })
+        })
+    };
+    if !in_the_way(Vec2::new(0.0, 0.0)) {
+        return false;
+    }
+    let step_m = (0.75 * layout.cooks[c_idx].max_speed_m_s * dt).min(0.24);
+    for ring in 1..=20_u32 {
+        for way in 0..16_u32 {
+            let away_m = 0.1 * f64::from(ring);
+            let way = Vec2::unit_from_angle(f64::from(way) * core::f64::consts::FRAC_PI_8);
+            let there = way.scale(away_m);
+            let rack_move = |shift: Vec2| {
+                let now = rack_moved(Vec2::new(0.0, 0.0))?;
+                Some((rack?, now, rack_moved(shift)?))
+            };
+            if in_the_way(there)
+                || !nav.is_walkable_pos(from.add(there), false)
+                || check_candidate_move(
+                    c_idx,
+                    from,
+                    from.add(there),
+                    rack_move(there),
+                    layout,
+                    cooks,
+                    racks,
+                    doors,
+                    0.0,
+                )
+                .is_some()
+            {
+                continue;
+            }
+            let step = way.scale(step_m.min(away_m));
+            cooks[c_idx].total_distance_m += step.norm();
+            cooks[c_idx].speed_m_s = step.norm() / dt;
+            cooks[c_idx].pos = from.add(step);
+            if let Some(r_idx) = rack {
+                racks[r_idx].pos = racks[r_idx].pos.add(step);
+            }
+            return true;
+        }
+    }
+    false
 }
 
 /// When an idle cook (optionally holding a parked speed rack) is standing in the

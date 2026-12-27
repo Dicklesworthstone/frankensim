@@ -14,6 +14,27 @@ lug footprints on the grid and keep the axle away from vertical.
 `tests/compressible_ground.rs` checks force, moment, unloading and work.
 There is no lateral soil flow or claim of field calibration.
 
+## A walking floor of reciprocating slats
+
+`slat_floor` models three interleaved groups of slats under one rigid load,
+driven by three cylinders on one pump behind a relief valve. The groups draw
+back one after another and carry the load forward together. `SlatFloor::step`
+solves dry friction (load on slats, slats on bearings, load on walls), the oil
+pressure and the velocities together at the end of the step, by projected
+Gauss-Seidel. Steps up to 0.02 s are admitted. A refused step leaves the state
+unchanged.
+
+Pace, travel per cycle, pressure in each phase and stalling at the relief valve
+are results. `SlatFloor::work` splits the pump's work into bearings, slip, walls
+and relief. The balance omits kinetic energy, energy held in the oil and what
+the implicit step damps.
+`tests/slat_floor.rs` compares the pace with the maker's greatest recommended
+speed and the pressures with hand statics.
+
+The load rests evenly on all slats and leaves whole over the end. One
+coefficient serves for sticking and sliding. Loading (the reverse cycle), load
+that shears within itself and heating of the oil are not modelled.
+
 ## Studio/RL telemetry, branching history, and real-time step pacemaker (`telemetry`)
 
 `telemetry` provides backend- and clock-agnostic `#![forbid(unsafe_code)]`, zero-FMA
@@ -10918,6 +10939,14 @@ formulas and zero aisle-width lookups.
   with FIPS 180-4 SHA-256 (`r2_replay_sha256`) and Pass-P9 structured numeric
   congestion-contour JSON (strictly zero raw SVG/HTML, zero video bytes, zero
   PII, and Law V-L16 OEM denylist enforced).
+- **People who meet (`3gc12.29.39`):** two people who hold each other up turn
+  side-on (`SIDE_ON_M`, 0.30 m from middle to middle) and pass at half pace where
+  two bodies fit between the counters; nobody passes while moving a rack. Somebody
+  who waits or has nothing to do makes room, and leaves a doorway another person
+  uses. `unattended_s` of a task lets time pass that keeps neither the cook nor the
+  station. A task whose cook has no way to its station is refused before the run.
+  The 0.30 m and the half pace are assumptions, not measurements, and the waits
+  have not been compared with a filmed or timed kitchen.
 - **No-claim boundaries:** Upper-body reach/carry lumbar torque proxies are
   explicitly tagged `Color::Estimated` (`PreOperationalDesignScreen/
   NoClinicalOrOshaCertification`); no clinical injury or OSHA compliance claim

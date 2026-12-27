@@ -419,3 +419,34 @@ control layer behind `e4.control_runtime`:
   any operating box where local LTI margins pass yet nonlinear trajectories
   escape (`StabilityRefused`). Verified by `tests/control_runtime_e4.rs` and
   `tests/e2e/new_domains/contributions/0a1k/e4.toml`.
+
+## Predictive (MPC), Robust ($H_\infty$), and Composable Torque-Drive Components (`frankensim-rc-1109-root-3gc12.29.47`)
+
+- `linearize`, `mpc`, and `hinf` (`#![forbid(unsafe_code)]`, `fs_math::det`):
+  operating-point linearization (including `PortTangent::jvp`), exact ZOH/Tustin
+  discretization, DARE/CARE Riccati solvers, constrained finite-horizon MPC with
+  fixed `max_qp_iterations` dual active-set QP solver, certified `optimizer_error_bound`,
+  Farkas infeasibility reporting, exact active-set KKT sensitivity (`jacobian_u0`),
+  and two-Riccati DGKF $H_\infty$ synthesis with independent frequency-domain
+  `||T_zw||_inf < gamma` verification, classical SISO `GM`/`PM`, and plain-English
+  Small-Gain model-error translation.
+- With feature `component`: `SampledMpcController` and `SampledHinfController`
+  implement `Component` v1 and `PortTangent` (JVP + VJP) with zero physical
+  stored energy, double-double sample-phase holding across plant substeps, full
+  state codecs (`StateIdentityCharterV2`), and atomic retry/cancellation semantics.
+- With feature `synchronous-drive`: `SynchronousTorqueDrive` exposes the
+  9-state battery + averaged inverter + PMSM + inner d/q current loop as a
+  torque-commanded `Component` whose published start-of-step signals
+  (`relative_speed`, `electromagnetic_torque`, `winding_current_mag`,
+  `outer_state`) declare `output_input_mask == 0`, allowing any outer speed
+  controller (`SampledSpeedController`, `SampledMpcController`,
+  `SampledHinfController`) to compose directly in `fs_system::System` with zero
+  pairing modules. `SynchronousDriveParameters::linearize_outer_speed_plant`
+  and `torque_constant_nm_per_a` derive the outer linear model from authored
+  motor/load parameters.
+- No-claim boundaries: linear MPC and $H_\infty$ certificates hold for the
+  linearized outer model and declared perturbation box; nonlinear closed-loop
+  performance (saturation, current transients, bus sag) is checked by running
+  against the full nonlinear drive in `tests/predictive_and_robust_control.rs`
+  and `tests/synchronous_drive_controllers.rs` rather than extrapolated from
+  the linear surrogate.

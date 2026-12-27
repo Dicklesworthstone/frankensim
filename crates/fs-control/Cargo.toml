@@ -36,5 +36,9 @@ required-features = ["component"]
 name = "synchronous_battery_drive"
 required-features = ["synchronous-drive"]
 
+[[test]]
+name = "synchronous_drive_controllers"
+required-features = ["synchronous-drive"]
+
 [lints]
 workspace = true

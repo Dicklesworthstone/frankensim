@@ -997,6 +997,10 @@ pub struct RoboticsWorldConfig {
     /// Enable actuator forces, implicit actuator stiffness/damping, and actuator-routed
     /// gravity compensation (default `true`; maps to MuJoCo `<flag actuation="enable|disable"/>`).
     pub enable_actuation: bool,
+    /// Prevent actuators from driving a scalar joint faster than its declared
+    /// `JointLimits::velocity()` rating while still allowing braking and external
+    /// back-driving above rated speed (default `true`).
+    pub enforce_actuator_velocity_limits: bool,
 }
 
 impl Default for RoboticsWorldConfig {
@@ -1052,6 +1056,7 @@ impl Default for RoboticsWorldConfig {
             enable_euler_damp: true,
             enable_passive_fluid: true,
             enable_actuation: true,
+            enforce_actuator_velocity_limits: true,
         }
     }
 }
@@ -1209,6 +1214,7 @@ pub struct PreparedSubstep {
     /// Command cloned for preview/finish purity.
     pub command: WorldCommand,
     detected_meta: Vec<DetectedContactMeta>,
+    failures: ContactFailures,
     ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
 }
 
@@ -1271,6 +1277,12 @@ pub struct WorldStepReport {
     pub contact_count: usize,
     /// Number of redundant/excess contacts culled by per-pair manifold reduction.
     pub contacts_culled: usize,
+    /// Geom pairs refused by the discrete narrow phase in the contact pass
+    /// used by this substep. A nonzero count means contacts may be missing.
+    pub narrowphase_errors: u64,
+    /// Failed speculative collision checks in the same pass. These pairs
+    /// had no discrete contacts and may miss a collision during the substep.
+    pub speculative_ccd_errors: u64,
     /// Number of contacts emitted via rotating-link speculative CCD.
     pub speculative_ccd_contacts: usize,
     /// Number of independent constrained tree islands discovered on this step.
@@ -5555,6 +5567,7 @@ impl RoboticsWorld {
             detected_contacts: batch.contacts,
             broadphase_pairs: batch.broadphase_pairs,
             contacts_culled: batch.contacts_culled,
+            failures: batch.failures,
             speculative_ccd_contacts: batch.speculative_ccd_contacts,
             tree_awake: awake_next,
             command: command.clone(),
@@ -6034,7 +6047,7 @@ impl RoboticsWorld {
                 .map_err(|e| RoboticsWorldError::BroadPhase(format!("{e:?}")))?;
             detected.clear();
             detected_meta.clear();
-            let mut pass_np_errors = 0u64;
+            let mut pass_failures = ContactFailures::default();
             let mut pass_last_np_error: Option<String> = None;
             let mut pass_culled = 0usize;
             let mut pass_speculative_ccd = 0usize;
@@ -6078,7 +6091,7 @@ impl RoboticsWorld {
                                     out_warmstarts: &mut Vec<((usize, usize), CcdWarmStart)>,
                                     out_culled: &mut usize,
                                     out_spec_ccd: &mut usize,
-                                    out_np_errors: &mut u64,
+                                    out_failures: &mut ContactFailures,
                                     out_last_np_error: &mut Option<String>|
              -> Result<(), RoboticsWorldError> {
                 let b1 = pair.hi as usize;
@@ -6427,7 +6440,7 @@ impl RoboticsWorld {
                                         enable_multiccd: self.config.dispatch.convex.enable_multiccd,
                                         ..SpeculativeConfig::default()
                                     };
-                                    if let Ok(srec) = speculative_advance_pair_into(
+                                    let srec = match speculative_advance_pair_into(
                                         &sg_a,
                                         &sg_b,
                                         &[],
@@ -6435,8 +6448,14 @@ impl RoboticsWorld {
                                         &spec_cfg,
                                         spec_scratch,
                                         spec_out,
-                                    ) && srec.emitted_contacts > 0
-                                    {
+                                    ) {
+                                        Ok(receipt) => receipt,
+                                        Err(_) => {
+                                            out_failures.speculative += 1;
+                                            continue;
+                                        }
+                                    };
+                                    if srec.emitted_contacts > 0 {
                                         *out_spec_ccd += srec.emitted_contacts;
                                         let entry = pair_buckets.entry(bucket_key).or_default();
                                         for sc in &spec_out[..srec.emitted_contacts] {
@@ -6452,7 +6471,7 @@ impl RoboticsWorld {
                                 }
                             }
                             Err(err) => {
-                                *out_np_errors += 1;
+                                out_failures.narrowphase += 1;
                                 *out_last_np_error = Some(err.to_string());
                             }
                         }
@@ -6508,7 +6527,7 @@ impl RoboticsWorld {
                         &mut seq_ws,
                         &mut pass_culled,
                         &mut pass_speculative_ccd,
-                        &mut pass_np_errors,
+                        &mut pass_failures,
                         &mut pass_last_np_error,
                     )?;
                     for (k, ws) in seq_ws.drain(..) {
@@ -6523,7 +6542,7 @@ impl RoboticsWorld {
                     warmstarts: Vec<((usize, usize), CcdWarmStart)>,
                     culled: usize,
                     spec_ccd: usize,
-                    np_errors: u64,
+                    failures: ContactFailures,
                     last_np_error: Option<String>,
                 }
                 let n_pairs = body_pairs.len();
@@ -6584,7 +6603,7 @@ impl RoboticsWorld {
                         &mut slot.warmstarts,
                         &mut slot.culled,
                         &mut slot.spec_ccd,
-                        &mut slot.np_errors,
+                        &mut slot.failures,
                         &mut slot.last_np_error,
                     ) {
                         Ok(()) => {
@@ -6622,7 +6641,8 @@ impl RoboticsWorld {
                         }
                         pass_culled += slot.culled;
                         pass_speculative_ccd += slot.spec_ccd;
-                        pass_np_errors += slot.np_errors;
+                        pass_failures.narrowphase += slot.failures.narrowphase;
+                        pass_failures.speculative += slot.failures.speculative;
                         if slot.last_np_error.is_some() {
                             pass_last_np_error = slot.last_np_error;
                         }
@@ -6662,8 +6682,8 @@ impl RoboticsWorld {
             if !self.config.enable_sleep
                 || awake_next.iter().filter(|&&a| a).count() == prev_awake_count
             {
-                if record_np_errors && pass_np_errors > 0 {
-                    self.narrowphase_error_count += pass_np_errors;
+                if record_np_errors && pass_failures.narrowphase > 0 {
+                    self.narrowphase_error_count += pass_failures.narrowphase;
                     self.last_narrowphase_error = pass_last_np_error;
                 }
                 return Ok(DetectedBatch {
@@ -6671,6 +6691,7 @@ impl RoboticsWorld {
                     meta: detected_meta,
                     broadphase_pairs: body_pairs.len(),
                     contacts_culled: pass_culled,
+                    failures: pass_failures,
                     speculative_ccd_contacts: pass_speculative_ccd,
                     ccd_warmstarts: pass_warmstarts,
                 });
@@ -10580,6 +10601,7 @@ impl RoboticsWorld {
             detected_contacts: batch.contacts,
             broadphase_pairs: batch.broadphase_pairs,
             contacts_culled: batch.contacts_culled,
+            failures: batch.failures,
             speculative_ccd_contacts: batch.speculative_ccd_contacts,
             tree_awake: awake_next,
             command: command.clone(),
@@ -10780,6 +10802,7 @@ impl RoboticsWorld {
             detected_contacts: batch.contacts,
             broadphase_pairs: batch.broadphase_pairs,
             contacts_culled: batch.contacts_culled,
+            failures: batch.failures,
             speculative_ccd_contacts: batch.speculative_ccd_contacts,
             tree_awake: awake_next,
             command: command.clone(),
@@ -12665,6 +12688,9 @@ impl RoboticsWorld {
         } else {
             None
         };
+        // Count only the contacts used to solve this substep. A wake-up
+        // can replace the prepared pass, and previews can reuse it.
+        let failures = redetected.as_ref().map_or(prep.failures, |b| b.failures);
         let (
             detected_contacts,
             detected_meta,
@@ -12837,6 +12863,25 @@ impl RoboticsWorld {
                     qfrc_act_other_eff[va] = f_curr.clamp(lo, hi);
                     act_stiff_buf[va] = 0.0;
                     act_damp_buf[va] = 0.0;
+                }
+            }
+            if self.config.enable_actuation
+                && self.config.enforce_actuator_velocity_limits
+                && is_awake
+                && link.joint().is_scalar()
+                && let Some(limits) = link.joint().limits()
+            {
+                let vmax = limits.velocity();
+                let v = self.qvel[va];
+                if vmax.is_finite() && vmax > 0.0 && v.abs() >= vmax {
+                    let f_curr = qfrc_act_other_eff[va]
+                        - act_stiff_buf[va] * act_disp_eff[va]
+                        - act_damp_buf[va] * v;
+                    if (v >= vmax && f_curr > 0.0) || (v <= -vmax && f_curr < 0.0) {
+                        qfrc_act_other_eff[va] = 0.0;
+                        act_stiff_buf[va] = 0.0;
+                        act_damp_buf[va] = 0.0;
+                    }
                 }
             }
             if self.config.enable_passive_springs
@@ -14286,6 +14331,11 @@ impl RoboticsWorld {
                     constraint_tolerance: self.config.constraint_tolerance,
                 };
                 if let SolveOrInvert::Inverse(qacc_discrete) = mode {
+                    let non_associated_normal = matches!(
+                        self.config.solver_lane,
+                        RoboticsSolverLane::PrimalCoupledCones { solver, .. }
+                            if solver.enable_non_associated_normal
+                    );
                     let mut inv_ws = InverseDiscreteWorkspace::for_model(&self.model, 0);
                     let mut qfrc_inverse = vec![0.0_f64; nv];
                     let inv_rec = inverse_discrete_primal_step_into(
@@ -14297,6 +14347,7 @@ impl RoboticsWorld {
                         &eq_rows,
                         &friction_loss_rows,
                         &primal_contacts,
+                        non_associated_normal,
                         &mut self.art_ws,
                         &mut self.metric_ws,
                         &mut inv_ws,
@@ -15345,6 +15396,8 @@ impl RoboticsWorld {
             time_s: self.time_s + h,
             contact_count: total_contacts,
             contacts_culled,
+            narrowphase_errors: failures.narrowphase,
+            speculative_ccd_errors: failures.speculative,
             speculative_ccd_contacts,
             island_count: islands.len(),
             broadphase_pairs,
@@ -15676,11 +15729,18 @@ fn collect_collision_target_leaves(
     }
 }
 
+#[derive(Clone, Copy, Debug, Default)]
+struct ContactFailures {
+    narrowphase: u64,
+    speculative: u64,
+}
+
 struct DetectedBatch {
     contacts: Vec<ExternalContact>,
     meta: Vec<DetectedContactMeta>,
     broadphase_pairs: usize,
     contacts_culled: usize,
+    failures: ContactFailures,
     speculative_ccd_contacts: usize,
     ccd_warmstarts: BTreeMap<(usize, usize), CcdWarmStart>,
 }
@@ -16506,6 +16566,121 @@ mod tests {
             },
         )
         .expect("inertia")
+    }
+
+    /// G2/G5: two independent heightfields each hit the static one. Their
+    /// mutual contact is masked. Heightfield against heightfield is refused.
+    #[test]
+    fn refused_pairs_are_counted_per_step_in_serial_and_parallel() {
+        let field = Arc::new(
+            HeightFieldChart::new(
+                3,
+                3,
+                fs_geom::heightfield::HeightFieldExtent {
+                    size_x_m: 1.0,
+                    size_y_m: 1.0,
+                    elev_scale_m: 0.1,
+                    base_thickness_m: 0.1,
+                },
+                vec![0.5; 9],
+            )
+            .expect("chart"),
+        );
+        let shape = WorldShape::HeightField(field);
+        let link = |name| {
+            Link::new(
+                name,
+                None,
+                Se3::identity(),
+                JointModel::free(),
+                iso_inertia(1.0, 0.1),
+            )
+        };
+        let model = Arc::new(ArticulatedModel::new(vec![link("a"), link("b")]).expect("model"));
+        let cmd = WorldCommand::zero(model.dof_count());
+        for narrowphase_threads in [1, 2] {
+            let cfg = RoboticsWorldConfig {
+                gravity_world: [0.0; 3],
+                narrowphase_threads,
+                enable_sleep: false,
+                ..RoboticsWorldConfig::default()
+            };
+            let mut world = RoboticsWorld::new(
+                Arc::clone(&model),
+                model.neutral_qpos(),
+                vec![0.0; model.dof_count()],
+                cfg,
+            )
+            .expect("world");
+            let ground = world
+                .add_geom(
+                    WorldGeom::new(None, Se3::identity(), shape.clone(), 0.5).with_bitmask(1, 2),
+                )
+                .expect("ground");
+            for i in 0..2 {
+                let geom = WorldGeom::new(Some(i), Se3::identity(), shape.clone(), 0.5);
+                world.add_geom(geom.with_bitmask(2, 1)).expect("link geom");
+            }
+            world.prepare_substep(0.002, &cmd).expect("prepare");
+            let (_, _, preview) = world.preview_substep(&[]).expect("preview");
+            assert_eq!(preview.narrowphase_errors, 2);
+            let first = world.finish_substep(&[]).expect("finish");
+            let second = world.step(0.002, &cmd).expect("second");
+            for report in [first, second] {
+                assert_eq!(report.narrowphase_errors, 2);
+                assert_eq!(report.speculative_ccd_errors, 0);
+                assert_eq!(report.contact_count, 0);
+            }
+            assert_eq!(world.narrowphase_error_count(), 4);
+            assert!(world.last_narrowphase_error().is_some());
+            world.set_geom_enabled(ground, false).expect("disable");
+            let clean = world.step(0.002, &cmd).expect("no ground");
+            assert_eq!(clean.narrowphase_errors, 0);
+            assert_eq!(world.narrowphase_error_count(), 4);
+        }
+    }
+
+    /// G4: a finite hinge speed and timestep can overflow the squared
+    /// rotation in the speculative pose advance. The scalar hinge state
+    /// remains finite, but GJK refuses the resulting invalid rotation.
+    #[test]
+    fn failed_speculative_check_is_distinct_from_a_discrete_refusal() {
+        let joint = JointModel::revolute(Vec3::new(0.0, 0.0, 1.0), None).expect("hinge");
+        let rotor = Link::new("rotor", None, Se3::identity(), joint, iso_inertia(1.0, 0.1));
+        let model = Arc::new(ArticulatedModel::new(vec![rotor]).expect("model"));
+        let cfg = RoboticsWorldConfig {
+            gravity_world: [0.0; 3],
+            margin_max_m: 0.005,
+            enable_speculative_ccd: true,
+            enable_sleep: false,
+            ..RoboticsWorldConfig::default()
+        };
+        let mut world = RoboticsWorld::new(model, vec![0.0], vec![1e80], cfg).expect("world");
+        let cube = WorldShape::Primitive(ColliderShape::Box {
+            half_extents: [0.1; 3],
+        });
+        world
+            .add_geom(WorldGeom::new(Some(0), Se3::identity(), cube, 0.5))
+            .expect("rotor");
+        let pose = Se3::from_parts(So3::identity(), Vec3::new(0.6, 0.0, 0.0)).expect("pose");
+        let sphere = WorldShape::Primitive(ColliderShape::Sphere { radius: 0.1 });
+        world
+            .add_geom(WorldGeom::new(None, pose, sphere, 0.5))
+            .expect("obstacle");
+        // Detection sees the incoming sweep. Implicit damping then brakes the
+        // rotor so evaluating the *next* pose does not overflow independently.
+        let mut brake = WorldCommand::zero(1);
+        brake.act_damping[0] = 1.0;
+        let report = world.step(1e80, &brake).expect("finite scalar state");
+        assert!(world.qpos()[0].powi(2).is_finite());
+        assert_eq!(report.speculative_ccd_errors, 1);
+        assert_eq!(report.speculative_ccd_contacts, 0);
+        assert_eq!(report.narrowphase_errors, 0);
+        assert_eq!(world.narrowphase_error_count(), 0);
+        let next = world
+            .step(0.002, &WorldCommand::zero(1))
+            .expect("ordinary timestep");
+        assert_eq!(next.speculative_ccd_errors, 0);
     }
 
     #[test]

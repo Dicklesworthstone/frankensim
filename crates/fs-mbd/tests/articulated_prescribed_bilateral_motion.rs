@@ -1102,3 +1102,427 @@ fn nonlinear_closed_triangle_on_rotating_accelerating_support_converges_to_full_
     assert!(momentum_defects[0] > 1e-8);
     assert!(momentum_defects[2] < momentum_defects[0] / 12.);
 }
+
+/// G2: two mechanisms from the IFToMM benchmark library, against published
+/// solutions. The numbers they must meet are read from `data/validation/published`,
+/// and the numbers they give are the ones shown in `docs/PUBLISHED_BENCHMARKS.md`.
+mod published {
+    use super::*;
+    use fs_mbd::articulated::Kinematics;
+    use fs_mbd::articulated::motion::spatial_loads::AxialConnection;
+    use std::time::Instant;
+
+    const ANDREWS: &str = include_str!("../../../data/validation/published/andrews-squeezer.tsv");
+    const BRICARD: &str =
+        include_str!("../../../data/validation/published/rectangular-bricard.tsv");
+    const PAGE: &str = include_str!("../../../docs/PUBLISHED_BENCHMARKS.md");
+
+    /// The rows of a reference file that start with `kind`, without that word.
+    fn rows<'a>(file: &'a str, kind: &str) -> Vec<Vec<&'a str>> {
+        file.lines()
+            .filter_map(|line| line.strip_prefix(kind)?.strip_prefix('\t'))
+            .map(|rest| rest.split('\t').collect())
+            .collect()
+    }
+    fn number(text: &str) -> f64 {
+        text.parse().unwrap()
+    }
+    fn shown(row: &str) {
+        println!("{row}");
+        assert!(
+            PAGE.contains(row),
+            "docs/PUBLISHED_BENCHMARKS.md does not show this result:\n{row}"
+        );
+    }
+    fn v(x: f64, y: f64, z: f64) -> Vec3 {
+        Vec3::new(x, y, z)
+    }
+    fn at(origin: Vec3) -> Se3 {
+        Se3::from_parts(So3::identity(), origin).unwrap()
+    }
+    fn body(
+        name: &str,
+        parent: usize,
+        origin: Vec3,
+        axis: Vec3,
+        mass: f64,
+        centre: Vec3,
+        i: [f64; 3],
+    ) -> Link {
+        let spin = Mat3 {
+            m: [i[0], 0., 0., 0., i[1], 0., 0., 0., i[2]],
+        };
+        Link::new(
+            name,
+            Some(parent),
+            at(origin),
+            JointModel::revolute(axis, None).unwrap(),
+            SpatialInertia::new(mass, centre, spin).unwrap(),
+        )
+    }
+    fn ground() -> Link {
+        Link::new(
+            "ground",
+            None,
+            at(Vec3::default()),
+            JointModel::FIXED,
+            inertia(1., 1.),
+        )
+    }
+    fn on(link: usize, point_body: Vec3) -> MaterialPoint {
+        MaterialPoint { link, point_body }
+    }
+    fn distance(a: MaterialPoint, b: MaterialPoint, length_m: f64) -> BilateralLoop {
+        BilateralLoop::Distance(DistanceLoop { a, b, length_m })
+    }
+    fn pose_of(model: &ArticulatedModel, s: &PrescribedBaseMotionState) -> Kinematics {
+        forward_kinematics(model, s.base, &s.joint_position, &s.joint_velocity).unwrap()
+    }
+    fn kinetic(model: &ArticulatedModel, k: &Kinematics) -> f64 {
+        (1..model.link_count())
+            .map(|i| {
+                let inertia = model.links()[i].inertia();
+                inertia.kinetic_energy(k.body_twist[i]).unwrap()
+            })
+            .sum()
+    }
+    fn at_rest(joint_position: Vec<f64>) -> PrescribedBaseMotionState {
+        PrescribedBaseMotionState {
+            time_s: 0.,
+            base: BaseState::stationary(at(Vec3::default())),
+            joint_velocity: vec![0.; joint_position.len()],
+            joint_position,
+        }
+    }
+
+    /// The final state and the largest departure of the energy balance [J].
+    /// `watch` sees every accepted state.
+    #[allow(clippy::too_many_arguments)]
+    fn run(
+        model: &ArticulatedModel,
+        mut state: PrescribedBaseMotionState,
+        held: &[f64],
+        gravity_world: Vec3,
+        connections: &[AxialConnection],
+        loops: &[BilateralLoop],
+        config: BilateralLoopConfig,
+        (end_s, steps): (f64, usize),
+        energy: impl Fn(&PrescribedBaseMotionState) -> f64,
+        mut watch: impl FnMut(usize, &PrescribedBaseMotionState),
+    ) -> (PrescribedBaseMotionState, f64) {
+        let still = state.base;
+        let wrenches = vec![Wrench::default(); model.link_count()];
+        let none: [SpatialBushing; 0] = [];
+        let start = energy(&state);
+        let mut drift = 0.0_f64;
+        for step in 1..=steps {
+            let loads = SpatialMotionLoads {
+                held: FreeFloatingMotionLoads {
+                    generalized_force: held,
+                    external_body_wrench: &wrenches,
+                    gravity_world,
+                },
+                world_points: &[],
+                connections,
+            };
+            let path = PrescribedBasePath {
+                midpoint: still,
+                endpoint: still,
+            };
+            let h = end_s / steps as f64;
+            state = step_with_bushings(
+                model,
+                &state,
+                path,
+                loads,
+                loops,
+                &[],
+                &none,
+                h,
+                config,
+                || false,
+            )
+            .unwrap()
+            .state_after;
+            drift = drift.max((energy(&state) - start).abs());
+            watch(step, &state);
+        }
+        (state, drift)
+    }
+
+    /// Links in tree order: crank OF, then FE, EBD, AG, GE, AH, HE. The three
+    /// loose ends E close on link EBD. The mechanism is planar, so each closure
+    /// is two distances to points off that joint instead of a point coincidence,
+    /// whose out-of-plane row would be empty.
+    fn andrews(beta0: f64, end_s: f64, steps: usize) -> (Vec<f64>, f64) {
+        let z = v(0., 0., 1.);
+        let flat = |i: f64| [i, i, i];
+        let a = v(-0.06934, -0.00227, 0.);
+        let b = v(-0.03635, 0.03273, 0.);
+        let c = v(0.014, 0.072, 0.);
+        let crank = v(0.00092, 0., 0.);
+        let model = ArticulatedModel::new(vec![
+            ground(),
+            body("OF", 0, v(0., 0., 0.), z, 0.04325, crank, flat(2.194e-6)),
+            body(
+                "EF",
+                1,
+                v(0.007, 0., 0.),
+                z,
+                0.00365,
+                v(-0.0115, 0., 0.),
+                flat(4.410e-7),
+            ),
+            body(
+                "EBD",
+                0,
+                b,
+                z,
+                0.02373,
+                v(0.01043, -0.01874, 0.),
+                flat(5.255e-6),
+            ),
+            body(
+                "AG",
+                0,
+                a,
+                z,
+                0.07050,
+                v(0.02308, 0.00916, 0.),
+                flat(1.169e-5),
+            ),
+            body(
+                "GE",
+                4,
+                v(0.04, 0., 0.),
+                z,
+                0.00706,
+                v(0., -0.00579, 0.),
+                flat(5.667e-7),
+            ),
+            body(
+                "AH",
+                0,
+                a,
+                z,
+                0.05498,
+                v(-0.00449, -0.01228, 0.),
+                flat(1.912e-5),
+            ),
+            body(
+                "HE",
+                6,
+                v(0., -0.04, 0.),
+                z,
+                0.00706,
+                v(0.00579, 0., 0.),
+                flat(5.667e-7),
+            ),
+        ])
+        .unwrap();
+        let (e, r) = (v(0., -0.035, 0.), 0.02);
+        let mut loops = Vec::new();
+        for end in [
+            on(2, v(-0.028, 0., 0.)),
+            on(5, v(0., -0.02, 0.)),
+            on(7, v(0.02, 0., 0.)),
+        ] {
+            loops.push(distance(on(3, e + v(r, 0., 0.)), end, r));
+            loops.push(distance(on(3, e + v(0., r, 0.)), end, r));
+        }
+        let d = v(0.02, -0.018, 0.);
+        let spring = [AxialConnection {
+            a: on(3, d),
+            b: on(0, c),
+            rest_length_m: 0.07785,
+            stiffness_n_per_m: 4530.,
+            damping_ns_per_m: 0.,
+        }];
+        let start = |name: &str| {
+            let row = rows(ANDREWS, "start").into_iter().find(|r| r[0] == name);
+            number(row.unwrap()[1])
+        };
+        let [theta, gamma, phi, delta, omega, epsilon] =
+            ["theta", "gamma", "phi", "delta", "omega", "epsilon"].map(start);
+        let torque = 0.033;
+        let energy = |s: &PrescribedBaseMotionState| {
+            let k = pose_of(&model, s);
+            let stretch = (k.world_from_link[3].transform_point(d).unwrap() - c).norm() - 0.07785;
+            kinetic(&model, &k) + 0.5 * 4530. * stretch.powi(2) - torque * s.joint_position[0]
+        };
+        let mut config = BilateralLoopConfig::default();
+        config.nonlinear.angular_velocity_scale = 1000.;
+        config.nonlinear.residual_tolerance = 1e-10;
+        let (state, drift) = run(
+            &model,
+            at_rest(vec![beta0, theta, gamma, delta, phi, epsilon, omega]),
+            &[torque, 0., 0., 0., 0., 0., 0.],
+            Vec3::default(),
+            &spring,
+            &loops,
+            config,
+            (end_s, steps),
+            energy,
+            |_, _| {},
+        );
+        let q = state.joint_position;
+        (vec![q[0], q[1], q[2], q[4], q[3], q[6], q[5]], drift)
+    }
+
+    /// Largest angle error [rad] against a reference file's seven angles.
+    fn worst_angle(file: &str, ours: &[f64]) -> f64 {
+        let published = rows(file, "value");
+        assert_eq!(published.len(), ours.len());
+        published
+            .iter()
+            .zip(ours)
+            .fold(0., |worst, (row, x)| worst.max((x - number(row[1])).abs()))
+    }
+
+    #[test]
+    fn andrews_squeezer_follows_the_published_solution() {
+        let beta0 = number(rows(ANDREWS, "start")[0][1]);
+        let mut errors = Vec::new();
+        for steps in [300, 600] {
+            let clock = Instant::now();
+            let (angles, drift) = andrews(beta0, 0.03, steps);
+            let error = worst_angle(ANDREWS, &angles);
+            println!(
+                "Andrews squeezer, IVP Test Set 2.4: {steps} steps, {angles:?} rad, worst angle error {error:.3e} rad, energy drift {drift:.2e} J, {:.1} s",
+                clock.elapsed().as_secs_f64()
+            );
+            errors.push(error);
+            if steps == 600 {
+                shown(&format!(
+                    "| Andrews' squeezer, crank angle after 0.03 s | {:.5} rad | {:.5} rad | {:+.5} rad | 600 steps |",
+                    angles[0],
+                    number(rows(ANDREWS, "value")[0][1]),
+                    angles[0] - number(rows(ANDREWS, "value")[0][1]),
+                ));
+                // A different published number has to change the answer.
+                let altered = ANDREWS.replace("value\tbeta\t15.8", "value\tbeta\t15.7");
+                assert_ne!(altered, ANDREWS);
+                assert!(worst_angle(&altered, &angles) > 1e-3);
+            }
+        }
+        assert!(errors[1] < 1e-3, "{errors:?}");
+        assert!((3.5..4.5).contains(&(errors[0] / errors[1])), "{errors:?}");
+    }
+
+    #[test]
+    #[ignore = "release only: 8000 steps, about a minute; the library's own energy limit"]
+    fn andrews_squeezer_meets_the_librarys_energy_limit() {
+        // The library's start is rounded to -0.0620 rad; this is the closed pose
+        // next to it from which its published track begins.
+        let (_, drift) = andrews(-0.06201277453901692, 0.05, 8000);
+        let limit = number(rows(ANDREWS, "limit")[0][1]);
+        println!("Andrews squeezer, 0.05 s in 8000 steps: energy drift {drift:.2e} J");
+        assert!(drift < limit, "{drift} J, limit {limit} J");
+    }
+
+    /// Distance of P2 from each published position [m], and the energy drift.
+    fn bricard(steps: usize) -> (Vec<Vec3>, f64) {
+        let (x, y, z) = (v(1., 0., 0.), v(0., 1., 0.), v(0., 0., 1.));
+        let (down, back) = (v(0., -1., 0.), v(-1., 0., 0.));
+        // One bar: 1 kg, 1 m long, 0.1 m square, about its centre.
+        let (thin, wide) = (0.01 / 6., 1.01 / 12.);
+        let bar = |name: &str, parent: usize, origin: Vec3, axis: Vec3, along: Vec3| {
+            let i = [along.x, along.y, along.z].map(|c| if c == 0. { wide } else { thin });
+            let centre = v(0.5 * along.x, 0.5 * along.y, 0.5 * along.z);
+            body(name, parent, origin, axis, 1., centre, i)
+        };
+        let model = ArticulatedModel::new(vec![
+            ground(),
+            bar("P0P1", 0, v(0., 0., 0.), y, x),
+            bar("P1P2", 1, x, z, down),
+            bar("P2P3", 2, down, x, z),
+            bar("P3P4", 3, z, y, back),
+            bar("P4P5", 4, back, z, y),
+        ])
+        .unwrap();
+        // Hinge P5 would add five equations, but the linkage moves with one
+        // freedom, so only four of them are independent: the point itself and
+        // one direction of its axis. The fifth is checked below, not imposed.
+        let half = v(0.5, 0., 0.);
+        let loops = [
+            BilateralLoop::PointCoincidence(PointCoincidenceLoop {
+                a: on(0, z),
+                b: on(5, y),
+            }),
+            distance(on(0, z + half + y), on(5, y + half), 1.),
+        ];
+        let g = 9.81;
+        let energy = |s: &PrescribedBaseMotionState| {
+            let k = pose_of(&model, s);
+            let height = |i: usize| {
+                let centre = model.links()[i].inertia().center_of_mass();
+                k.world_from_link[i].transform_point(centre).unwrap().y
+            };
+            kinetic(&model, &k) + (1..6).map(|i| g * height(i)).sum::<f64>()
+        };
+        let mut config = BilateralLoopConfig::default();
+        config.nonlinear.residual_tolerance = 1e-10;
+        let mut track = Vec::new();
+        let (_, drift) = run(
+            &model,
+            at_rest(vec![0.; 5]),
+            &[0.; 5],
+            v(0., -g, 0.),
+            &[],
+            &loops,
+            config,
+            (10., steps),
+            energy,
+            |step, s| {
+                let k = pose_of(&model, s);
+                let end = k.world_from_link[5].transform_point(y + half).unwrap();
+                vector(end, z + half, 1e-9);
+                if step % (steps / 10) == 0 {
+                    track.push(k.world_from_link[2].transform_point(down).unwrap());
+                }
+            },
+        );
+        (track, drift)
+    }
+
+    /// Largest distance [m] from a reference file's ten positions of P2.
+    fn worst_position(file: &str, ours: &[Vec3]) -> f64 {
+        let published = rows(file, "value");
+        assert_eq!(published.len(), ours.len());
+        published.iter().zip(ours).fold(0., |worst, (row, p)| {
+            let q = v(number(row[1]), number(row[2]), number(row[3]));
+            worst.max((*p - q).norm())
+        })
+    }
+
+    #[test]
+    fn rectangular_bricard_linkage_follows_the_published_track() {
+        let limit = number(rows(BRICARD, "limit")[0][1]);
+        let mut errors = Vec::new();
+        for steps in [500, 1000] {
+            let clock = Instant::now();
+            let (track, drift) = bricard(steps);
+            let error = worst_position(BRICARD, &track);
+            println!(
+                "Rectangular Bricard, IFToMM library: {steps} steps, P2 after 10 s {:?} m, worst distance {error:.3e} m, energy drift {drift:.2e} J, {:.1} s",
+                track[9],
+                clock.elapsed().as_secs_f64()
+            );
+            assert!(drift < limit, "{drift} J, limit {limit} J");
+            errors.push(error);
+            if steps == 1000 {
+                let published = number(rows(BRICARD, "value")[8][3]);
+                shown(&format!(
+                    "| Rectangular Bricard linkage, z of point P2 after 9 s | {:.5} m | {published:.5} m | {:+.5} m | 1000 steps |",
+                    track[8].z,
+                    track[8].z - published,
+                ));
+                let altered = BRICARD.replace("value\t9\t0.29", "value\t9\t0.28");
+                assert_ne!(altered, BRICARD);
+                assert!(worst_position(&altered, &track) > 1e-3);
+            }
+        }
+        assert!(errors[1] < 1e-3, "{errors:?}");
+        assert!((3.5..4.5).contains(&(errors[0] / errors[1])), "{errors:?}");
+    }
+}

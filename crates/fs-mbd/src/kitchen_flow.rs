@@ -43,7 +43,7 @@ use fs_math::det;
 
 pub use geometry::{
     Aabb2D, BROAD_PHASE_PADDING_M, Capsule2D, DEFAULT_COOK_HEIGHT_M, DEFAULT_COOK_RADIUS_M,
-    DoorGeometry, DoorKind, Obb2D, SPEED_RACK_LENGTH_M, SPEED_RACK_WIDTH_M, Vec2,
+    DoorGeometry, DoorKind, Obb2D, SIDE_ON_M, SPEED_RACK_LENGTH_M, SPEED_RACK_WIDTH_M, Vec2,
     circle_vs_circle_penetration, circle_vs_obb_penetration, circle_vs_room_walls_penetration,
     make_broad_phase_item, obb_vs_obb_penetration, obb_vs_room_walls_penetration,
     run_kitchen_broad_phase, shortest_angle_delta, swept_circle_vs_circle_penetration,
@@ -423,6 +423,9 @@ pub struct KitchenTaskNode {
     pub work_height_m: f64,
     /// Intrinsic unobstructed culinary work duration at station [s].
     pub process_duration_s: f64,
+    /// Time that then passes without the cook before a successor may start [s] (`>= 0`): a patty
+    /// on the griddle, a basket in the oil. It keeps neither the cook nor the station.
+    pub unattended_s: f64,
     /// Earliest wall-clock release time [s] (`>= 0`).
     pub release_time_s: f64,
     /// Precedence predecessor task indices in `KitchenLayout::tasks`.

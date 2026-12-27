@@ -34,6 +34,7 @@ use core::num::NonZeroUsize;
 use fs_exec::Cx;
 use fs_exec::solver::snapshot_v2::StateIdentityCharterV2;
 use fs_math::dd::Dd;
+use fs_math::det;
 use fs_phs::circuit::battery::{BatteryOcvCurve, BatterySource};
 use fs_phs::circuit::synchronous::SynchronousMotor;
 use fs_phs::circuit::synchronous::inverter::AveragedSynchronousInverter;
@@ -54,6 +55,7 @@ pub use fs_phs::circuit::synchronous::inverter::battery::BatteryInverterControls
 
 use crate::ControlError;
 use crate::component::{is_sample_phase, phase_after, step_within_sample, until_sample};
+use crate::linearize::{LinearModel, linearize_continuous};
 use crate::speed::{
     ShaftPowerLimits, SpeedCommand, SpeedController, SpeedControllerParameters,
     SpeedControllerState,
@@ -872,5 +874,688 @@ impl Component for SynchronousBatteryDrive {
         ];
         words.extend(devices.map(f64::to_bits));
         words.extend(control.map(f64::to_bits));
+    }
+}
+
+/// Signal input holding the outer electromagnetic torque command \[N m\] on a
+/// [`SynchronousTorqueDrive`].
+pub const TORQUE_COMMAND_PORT: &str = "torque_command";
+/// Published start-of-step relative shaft speed `omega_rotor - omega_stator` \[rad/s\].
+pub const RELATIVE_SPEED_PORT: &str = "relative_speed";
+/// Published start-of-step electromagnetic torque \[N m\].
+pub const ELECTROMAGNETIC_TORQUE_PORT: &str = "electromagnetic_torque";
+/// Published start-of-step power-invariant winding current magnitude `sqrt(id^2 + iq^2)` \[A\].
+pub const WINDING_CURRENT_MAG_PORT: &str = "winding_current_mag";
+/// Published 2-wide start-of-step outer state `[electromagnetic_torque_nm, relative_speed_rad_s]`.
+pub const OUTER_STATE_PORT: &str = "outer_state";
+
+const TORQUE_DRIVE_STATE_WORDS: usize = 33;
+const TORQUE_DRIVE_OUTPUTS: usize = POWER_AND_HEAT + 5;
+
+impl SynchronousDriveParameters {
+    /// Power-invariant q-axis electromagnetic torque constant \[N m / A\] at the
+    /// authored `d_current_a` operating axis (`p * (lambda_pm + (L_d - L_q) * i_d)`).
+    #[must_use]
+    pub fn torque_constant_nm_per_a(&self) -> f64 {
+        let m = self.motor;
+        f64::from(m.pole_pairs)
+            * ((m.d_inductance_h - m.q_inductance_h) * self.d_current_a + m.pm_flux_linkage_wb)
+    }
+
+    /// Continuous-time outer speed-loop linear model `x = [tau_em, omega_rel]`,
+    /// `u = [tau_cmd]`, `y = [omega_rel]` derived directly from the authored
+    /// motor inertia/drag plus optional reflected load inertia and damping.
+    ///
+    /// When `stator_mounted` is true (stator anchored to ground via mount),
+    /// effective inertia is `J_rotor + reflected_load_inertia_kg_m2`; when
+    /// false (free-floating stator), reduced relative inertia
+    /// `(J_r_total * J_s) / (J_r_total + J_s)` is used.
+    ///
+    /// # Errors
+    /// [`ControlError::InvalidParameter`] if any inertia/damping/lag/speed argument
+    /// is outside its physical domain, or propagates [`linearize_continuous`] errors.
+    pub fn linearize_outer_speed_plant(
+        &self,
+        reflected_load_inertia_kg_m2: f64,
+        reflected_load_damping_nm_s_per_rad: f64,
+        stator_mounted: bool,
+        operating_speed_rad_s: f64,
+        inner_loop_lag_s: f64,
+    ) -> Result<LinearModel, ControlError> {
+        if !(reflected_load_inertia_kg_m2.is_finite()
+            && reflected_load_inertia_kg_m2 >= 0.0
+            && reflected_load_damping_nm_s_per_rad.is_finite()
+            && reflected_load_damping_nm_s_per_rad >= 0.0
+            && operating_speed_rad_s.is_finite()
+            && inner_loop_lag_s.is_finite()
+            && inner_loop_lag_s > 0.0)
+        {
+            return Err(ControlError::InvalidParameter {
+                what: "invalid load inertia, damping, operating speed, or inner-loop lag",
+            });
+        }
+        let m = self.motor;
+        let j_r_total = m.rotor_inertia_kg_m2 + reflected_load_inertia_kg_m2;
+        let j_eff = if stator_mounted {
+            j_r_total
+        } else {
+            (j_r_total * m.stator_inertia_kg_m2) / (j_r_total + m.stator_inertia_kg_m2)
+        };
+        if !(j_eff.is_finite() && j_eff > 0.0) {
+            return Err(ControlError::InvalidParameter {
+                what: "effective drive inertia must be positive and finite",
+            });
+        }
+        let b_eff = m.bearing_drag_nm_s_per_rad + reflected_load_damping_nm_s_per_rad;
+        let tau_eq = b_eff * operating_speed_rad_s;
+        linearize_continuous(
+            |x, u| {
+                let tau_em = x[0];
+                let omega = x[1];
+                let tau_cmd = u[0];
+                Ok(vec![
+                    (tau_cmd - tau_em) / inner_loop_lag_s,
+                    (tau_em - b_eff * omega) / j_eff,
+                ])
+            },
+            |x, _u| Ok(vec![x[1]]),
+            &[tau_eq, operating_speed_rad_s],
+            &[tau_eq],
+            1e-6,
+        )
+    }
+}
+
+/// Accepted state of a [`SynchronousTorqueDrive`]: fs-phs's nine coordinates,
+/// the inner d/q current-loop integrator, held duties, torque command, sample
+/// clock, limit counters, and loss/work totals.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SynchronousTorqueDriveState {
+    plant: [f64; 9],
+    current: CurrentControllerState,
+    duty: [f64; 3],
+    torque_command_nm: f64,
+    phase_s: Dd,
+    samples: u64,
+    current_limited: u64,
+    voltage_limited: u64,
+    heat_j: [f64; HEAT_PORTS.len()],
+    shaft_work_j: [f64; SHAFTS],
+}
+
+impl SynchronousTorqueDriveState {
+    /// fs-phs's nine coordinates.
+    #[must_use]
+    pub const fn plant(&self) -> &[f64; 9] {
+        &self.plant
+    }
+
+    /// Inner current-loop samples accepted so far.
+    #[must_use]
+    pub const fn samples(&self) -> u64 {
+        self.samples
+    }
+}
+
+/// Battery, averaged inverter, synchronous motor, and inner d/q current loop
+/// exposed as a torque-commanded [`Component`] so any outer speed controller
+/// (`SampledSpeedController`, `SampledMpcController`, `SampledHinfController`)
+/// can be composed onto the same nonlinear electromechanical plant in
+/// `fs_system::System` with zero pairing modules.
+///
+/// Published signal outputs (`relative_speed`, `electromagnetic_torque`,
+/// `winding_current_mag`, `outer_state`) come purely from the accepted
+/// start-of-step plant state (`output_input_mask == 0`), eliminating spurious
+/// algebraic loops with sampled outer controllers.
+pub struct SynchronousTorqueDrive {
+    parameters: SynchronousDriveParameters,
+    motor: SynchronousMotor,
+    current: SynchronousCurrentController,
+    plant: RefCell<PreparedBatterySynchronousInverter>,
+    ports: Vec<PortSpec>,
+}
+
+impl fmt::Debug for SynchronousTorqueDrive {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SynchronousTorqueDrive")
+            .field("parameters", &self.parameters)
+            .finish_non_exhaustive()
+    }
+}
+
+fn torque_drive_port_specs() -> Result<Vec<PortSpec>, SynchronousDriveError> {
+    let id = |name| StableId::new(name).map_err(SynchronousDriveError::Identifier);
+    let two = NonZeroUsize::new(2).expect("2 is non-zero");
+    let mut ports = Vec::with_capacity(POWER_AND_HEAT + 5);
+    for name in ["rotor", "stator"] {
+        ports.push(
+            PortSpec::power(
+                id(name)?,
+                PortKind::RotationalTorqueAngularVelocity,
+                PortRole::EffortIn,
+                NonZeroUsize::MIN,
+            )
+            .map_err(SynchronousDriveError::Port)?,
+        );
+    }
+    for name in HEAT_PORTS {
+        ports.push(
+            PortSpec::heat(id(name)?, PortRole::EffortIn).map_err(SynchronousDriveError::Port)?,
+        );
+    }
+    ports.push(PortSpec::signal_in(id(TORQUE_COMMAND_PORT)?, NonZeroUsize::MIN));
+    ports.push(PortSpec::signal_out(id(RELATIVE_SPEED_PORT)?, NonZeroUsize::MIN));
+    ports.push(PortSpec::signal_out(
+        id(ELECTROMAGNETIC_TORQUE_PORT)?,
+        NonZeroUsize::MIN,
+    ));
+    ports.push(PortSpec::signal_out(
+        id(WINDING_CURRENT_MAG_PORT)?,
+        NonZeroUsize::MIN,
+    ));
+    ports.push(PortSpec::signal_out(id(OUTER_STATE_PORT)?, two));
+    PortLayout::new(&ports).map_err(SynchronousDriveError::Port)?;
+    Ok(ports)
+}
+
+impl SynchronousTorqueDrive {
+    /// Build a torque-commanded synchronous drive from `parameters`.
+    ///
+    /// # Errors
+    /// Same owner admission refusals as [`SynchronousBatteryDrive::new`].
+    pub fn new(parameters: SynchronousDriveParameters) -> Result<Self, SynchronousDriveError> {
+        let p = &parameters;
+        if p.current.pole_pairs != p.motor.pole_pairs {
+            return Err(invalid(
+                "the current controller and the motor have the same pole pairs",
+            ));
+        }
+        if !p.d_current_a.is_finite() || p.d_current_a.abs() > p.current.current_limit_a {
+            return Err(invalid("the held d current is within the current limit"));
+        }
+        let current = SynchronousCurrentController::new(p.current)?;
+        let curve = BatteryOcvCurve::new(p.capacity_c, &p.soc_voltage)?;
+        let battery = BatterySource::new(curve, p.battery)?;
+        let plant = AveragedSynchronousInverter::new(SynchronousMotor::new(p.motor)?, p.inverter)?
+            .with_battery_source(battery, p.lead_resistance_ohm)?
+            .prepare_controlled(
+                BatteryInverterControls {
+                    solve: p.controls.solve,
+                    backtracking_halvings: p.controls.backtracking_halvings,
+                    absolute_energy_tolerance_j: p.controls.absolute_energy_tolerance_j,
+                    relative_energy_tolerance: p.controls.relative_energy_tolerance,
+                },
+                || false,
+            )?;
+        Ok(Self {
+            motor: SynchronousMotor::new(p.motor)?,
+            current,
+            plant: RefCell::new(plant),
+            ports: torque_drive_port_specs()?,
+            parameters,
+        })
+    }
+
+    /// Authored drive parameters.
+    #[must_use]
+    pub const fn parameters(&self) -> &SynchronousDriveParameters {
+        &self.parameters
+    }
+
+    /// Inner current-loop sample period \[s\].
+    #[must_use]
+    pub const fn sample_period_s(&self) -> f64 {
+        self.parameters.current.sample_period_s
+    }
+
+    /// Build the initial physical state at `start`, at a sample boundary.
+    ///
+    /// # Errors
+    /// fs-phs's refusal of a charge, voltage, current or speed.
+    pub fn start(
+        &self,
+        start: SynchronousDriveStart,
+    ) -> Result<SynchronousTorqueDriveState, SynchronousDriveError> {
+        let p = &self.parameters;
+        let motor = self
+            .motor
+            .state(start.current_dq_a, start.angle_rad, start.shaft_rad_s)?;
+        if !(0.0..=1.0).contains(&start.soc) {
+            return Err(invalid("the battery starts between empty and full"));
+        }
+        let mut plant = [
+            start.soc * p.capacity_c,
+            start.polarization_v * p.battery.polarization_capacitance_f,
+            start.battery_bus_v * p.battery.bus_capacitance_f,
+            start.inverter_bus_v * p.inverter.dc_capacitance_f,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+            0.0,
+        ];
+        plant[4..].copy_from_slice(&motor);
+        let state = SynchronousTorqueDriveState {
+            plant,
+            current: CurrentControllerState::default(),
+            duty: [0.5; 3],
+            torque_command_nm: 0.0,
+            phase_s: Dd::ZERO,
+            samples: 0,
+            current_limited: 0,
+            voltage_limited: 0,
+            heat_j: [0.0; HEAT_PORTS.len()],
+            shaft_work_j: [0.0; SHAFTS],
+        };
+        self.check(&state)?;
+        Ok(state)
+    }
+
+    /// Physical reading of `state` in volts, amperes, speeds and torque.
+    ///
+    /// # Errors
+    /// A state outside its owners' laws.
+    pub fn read(
+        &self,
+        state: &SynchronousTorqueDriveState,
+    ) -> Result<DriveReading, SynchronousDriveError> {
+        self.check(state)?;
+        let p = &self.parameters;
+        let point = self.prepared()?.machine_operating_point(&state.plant)?;
+        let battery_bus_v = state.plant[2] / p.battery.bus_capacitance_f;
+        let inverter_bus_v = state.plant[3] / p.inverter.dc_capacitance_f;
+        Ok(DriveReading {
+            soc: state.plant[0] / p.capacity_c,
+            polarization_v: state.plant[1] / p.battery.polarization_capacitance_f,
+            battery_bus_v,
+            inverter_bus_v,
+            lead_current_a: (battery_bus_v - inverter_bus_v) / p.lead_resistance_ohm,
+            current_dq_a: point.current_dq_a,
+            phase_current_a: point.phase_current_a,
+            shaft_rad_s: point.shaft_speed_rad_s,
+            angle_rad: state.plant[6],
+            electromagnetic_torque_nm: point.electromagnetic_torque_nm,
+            torque_command_nm: state.torque_command_nm,
+            duty: state.duty,
+            samples: state.samples,
+            current_limited_samples: state.current_limited,
+            power_limited_samples: 0,
+            voltage_limited_samples: state.voltage_limited,
+            heat_j: state.heat_j,
+            shaft_work_j: state.shaft_work_j,
+        })
+    }
+
+    fn prepared(
+        &self,
+    ) -> Result<core::cell::Ref<'_, PreparedBatterySynchronousInverter>, SynchronousDriveError>
+    {
+        self.plant
+            .try_borrow()
+            .map_err(|_| invalid("reentrant use of the numerical workspace"))
+    }
+
+    fn energy(&self, state: &SynchronousTorqueDriveState) -> Result<f64, SynchronousDriveError> {
+        let energy = self.prepared()?.system().hamiltonian(&state.plant);
+        if energy.is_finite() {
+            Ok(energy)
+        } else {
+            Err(invalid("the drive's stored energy is not finite"))
+        }
+    }
+
+    fn check(&self, state: &SynchronousTorqueDriveState) -> Result<(), SynchronousDriveError> {
+        self.prepared()?.machine_operating_point(&state.plant)?;
+        let counts = [state.current_limited, state.voltage_limited];
+        let totals = state.heat_j.iter().chain(&state.shaft_work_j);
+        let at_start = state.phase_s == Dd::ZERO
+            && state.torque_command_nm == 0.0
+            && totals.clone().all(|total| *total == 0.0);
+        if !state
+            .current
+            .integral_voltage_dq_v
+            .iter()
+            .all(|v| v.is_finite())
+            || !state.duty.iter().all(|duty| (0.0..=1.0).contains(duty))
+            || !state.torque_command_nm.is_finite()
+            || !is_sample_phase(state.phase_s, self.sample_period_s())
+            || counts.iter().any(|&count| count > state.samples)
+            || !totals.clone().all(|total| total.is_finite())
+            || state.heat_j.iter().any(|&heat| heat < 0.0)
+            || (state.samples == 0 && !at_start)
+        {
+            return Err(invalid("invalid torque-drive controller state or sample clock"));
+        }
+        Ok(())
+    }
+
+    fn sample(
+        &self,
+        plant: &PreparedBatterySynchronousInverter,
+        state: &mut SynchronousTorqueDriveState,
+        requested_torque_nm: f64,
+        cx: &Cx<'_>,
+    ) -> Result<(), SynchronousDriveError> {
+        let cancelled = || cx.is_cancel_requested();
+        let p = &self.parameters;
+        let point = plant.machine_operating_point(&state.plant)?;
+        let allocation = plant.current_reference_for_torque_controlled(
+            requested_torque_nm,
+            p.d_current_a,
+            p.current.current_limit_a,
+            cancelled,
+        )?;
+        let inner = self.current.propose_controlled(
+            &state.current,
+            &SynchronousMeasurement {
+                current_alpha_beta_a: point.current_alpha_beta_a,
+                flux_alpha_beta_wb: [state.plant[4], state.plant[5]],
+                relative_mechanical_angle_rad: state.plant[6],
+                shaft_speed_rad_s: point.shaft_speed_rad_s,
+                dc_bus_voltage_v: state.plant[3] / p.inverter.dc_capacitance_f,
+            },
+            allocation.current_dq_a,
+            cancelled,
+        )?;
+        state.samples = state
+            .samples
+            .checked_add(1)
+            .ok_or_else(|| invalid("the sample count is full"))?;
+        state.current_limited += u64::from(allocation.torque_limited);
+        state.voltage_limited += u64::from(inner.voltage_limited);
+        state.current = inner.next_state;
+        state.duty = inner.duty_high_fraction;
+        state.torque_command_nm = allocation.achievable_torque_nm;
+        Ok(())
+    }
+
+    fn account(
+        &self,
+        step: &BatteryInverterStep,
+        energies_j: [f64; 2],
+        inputs: &[f64],
+        dt_s: f64,
+        outputs: &mut [f64],
+    ) -> Result<Receipt, SynchronousDriveError> {
+        let heats = step.heat_joules();
+        let speeds = step.inverter.shaft_angle_increment_rad.map(|a| a / dt_s);
+        let heat_j = heats.iter().sum::<f64>();
+        let stored_change_j = step.battery.storage_change_j() + step.inverter_storage_change_j;
+        let entropy = heats
+            .iter()
+            .zip(&inputs[SHAFTS..POWER_AND_HEAT])
+            .map(|(heat, kelvin)| heat / kelvin)
+            .sum::<f64>();
+        let magnitude = energies_j[0].abs()
+            + energies_j[1].abs()
+            + heat_j
+            + step.native.delta_h.abs()
+            + step.native.supplied.abs()
+            + step.native.dissipated.abs()
+            + step
+                .inverter
+                .shaft_work_j
+                .iter()
+                .map(|w| w.abs())
+                .sum::<f64>();
+        let receipt = Receipt {
+            stored_change_j,
+            dissipated_j: heat_j,
+            numerical_loss_j: -step.balance_residual_j(),
+            entropy_generated_j_per_k: entropy,
+            energy_tolerance_j: arithmetic_rounding_floor(64, magnitude),
+            residual: step.native.solver_residual,
+            tolerance: step
+                .native
+                .solver_certificate
+                .as_ref()
+                .map_or(step.native.solver_residual, |c| c.effective_budget),
+        };
+        outputs[..SHAFTS].copy_from_slice(&speeds);
+        for (output, heat) in outputs[SHAFTS..POWER_AND_HEAT].iter_mut().zip(heats) {
+            *output = -heat / dt_s;
+        }
+        if heats.iter().any(|heat| *heat < 0.0)
+            || !outputs[..POWER_AND_HEAT].iter().all(|value| value.is_finite())
+            || ![
+                receipt.stored_change_j,
+                receipt.numerical_loss_j,
+                receipt.entropy_generated_j_per_k,
+                receipt.energy_tolerance_j,
+            ]
+            .iter()
+            .all(|value| value.is_finite())
+        {
+            return Err(invalid("the drive's energy account is not finite"));
+        }
+        Ok(receipt)
+    }
+}
+
+impl Component for SynchronousTorqueDrive {
+    type State = SynchronousTorqueDriveState;
+    type Error = SynchronousDriveError;
+
+    const STATE_CHARTER: Option<StateIdentityCharterV2> = Some(StateIdentityCharterV2 {
+        owner: "fs-control::synchronous_drive::SynchronousTorqueDrive",
+        state_family: "battery-synchronous-torque-drive",
+        schema_grammar: "battery chemical, polarization, bus charge C; inverter bus charge C; alpha, beta flux Wb; relative angle rad; rotor, stator momentum Nms; d, q integral V; a, b, c duty; held torque Nm; normalized double-double phase seconds in [0,Ts); samples; current-, voltage-limited samples u64; eleven loss heats J; rotor, stator shaft work J",
+        codec_grammar: "thirty-three u64 words: seventeen f64 bit patterns, three counts, thirteen f64 bit patterns, in schema order",
+        codec_version: 1,
+    });
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        Class::Smooth
+    }
+
+    fn output_input_mask(&self, output_port: usize) -> u64 {
+        if output_port >= POWER_AND_HEAT {
+            // Published measurements (`relative_speed`, `electromagnetic_torque`,
+            // `winding_current_mag`, `outer_state`) depend only on the accepted
+            // start-of-step state `old`, never on current-step inputs.
+            0
+        } else {
+            // Shaft speeds and loss heats depend on shaft torques (ports 0, 1)
+            // and `torque_command` (port `POWER_AND_HEAT`); port temperatures
+            // only enter entropy accounting in the receipt.
+            (1_u64 << 0) | (1_u64 << 1) | (1_u64 << POWER_AND_HEAT)
+        }
+    }
+
+    fn output_nonlinear_mask(&self, output_port: usize) -> u64 {
+        self.output_input_mask(output_port)
+    }
+
+    fn stored_energy_j(
+        &self,
+        state: &SynchronousTorqueDriveState,
+    ) -> Result<f64, SynchronousDriveError> {
+        self.energy(state)
+    }
+
+    fn limit_dt_s(
+        &self,
+        state: &SynchronousTorqueDriveState,
+        proposed_s: f64,
+    ) -> Result<f64, SynchronousDriveError> {
+        self.check(state)?;
+        if !(proposed_s.is_finite() && proposed_s > 0.0) {
+            return Err(invalid("a positive finite proposed step is required"));
+        }
+        Ok(step_within_sample(
+            state.phase_s,
+            self.sample_period_s(),
+            proposed_s,
+        ))
+    }
+
+    fn next_event_s(&self, state: &SynchronousTorqueDriveState) -> Option<f64> {
+        Some(until_sample(state.phase_s, self.sample_period_s()))
+    }
+
+    fn propose(
+        &self,
+        old: &SynchronousTorqueDriveState,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut SynchronousTorqueDriveState,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, SynchronousDriveError> {
+        cx.checkpoint()
+            .map_err(|_| SynchronousDriveError::Cancelled)?;
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != POWER_AND_HEAT + 1
+            || outputs.len() != TORQUE_DRIVE_OUTPUTS
+            || inputs.iter().any(|value| !value.is_finite())
+            || inputs[SHAFTS..POWER_AND_HEAT].iter().any(|&k| k <= 0.0)
+        {
+            return Err(invalid(
+                "positive duration, complete finite ports and positive temperatures required",
+            ));
+        }
+        self.check(old)?;
+        let period_s = self.sample_period_s();
+        let allowed_s = step_within_sample(old.phase_s, period_s, dt_s);
+        if dt_s > allowed_s {
+            return Ok(Proposal::Shorten { dt_s: allowed_s });
+        }
+        let energy_old = self.energy(old)?;
+        let mut next = *old;
+        let (step, published) = {
+            let mut plant = self
+                .plant
+                .try_borrow_mut()
+                .map_err(|_| invalid("reentrant use of the numerical workspace"))?;
+            let old_pt = plant.machine_operating_point(&old.plant)?;
+            let rel_speed = old_pt.shaft_speed_rad_s[0] - old_pt.shaft_speed_rad_s[1];
+            let tau_em = old_pt.electromagnetic_torque_nm;
+            let i_mag = det::hypot(old_pt.current_dq_a[0], old_pt.current_dq_a[1]);
+            if old.phase_s == Dd::ZERO {
+                self.sample(&plant, &mut next, inputs[POWER_AND_HEAT], cx)?;
+            }
+            let step = plant.step_controlled(
+                &old.plant,
+                next.duty,
+                [inputs[0], inputs[1]],
+                dt_s,
+                &mut next.plant,
+                || cx.is_cancel_requested(),
+            )?;
+            (step, [rel_speed, tau_em, i_mag, tau_em, rel_speed])
+        };
+        next.phase_s = phase_after(old.phase_s, period_s, dt_s);
+        for (total, heat) in next.heat_j.iter_mut().zip(step.heat_joules()) {
+            *total += heat;
+        }
+        for (total, work) in next.shaft_work_j.iter_mut().zip(step.inverter.shaft_work_j) {
+            *total += work;
+        }
+        self.check(&next)?;
+        let energies_j = [energy_old, self.energy(&next)?];
+        let mut out_buf = [0.0; TORQUE_DRIVE_OUTPUTS];
+        let receipt = self.account(&step, energies_j, inputs, dt_s, &mut out_buf)?;
+        out_buf[POWER_AND_HEAT..].copy_from_slice(&published);
+        if !out_buf.iter().all(|v| v.is_finite()) {
+            return Err(invalid("the torque drive published a non-finite signal"));
+        }
+        cx.checkpoint()
+            .map_err(|_| SynchronousDriveError::Cancelled)?;
+        outputs.copy_from_slice(&out_buf);
+        *new = next;
+        Ok(Proposal::Step(receipt))
+    }
+
+    fn encode_state(&self, state: &SynchronousTorqueDriveState, words: &mut Vec<u64>) -> bool {
+        if self.check(state).is_err() {
+            return false;
+        }
+        words.extend(state.plant.map(f64::to_bits));
+        words.extend(state.current.integral_voltage_dq_v.map(f64::to_bits));
+        words.extend(state.duty.map(f64::to_bits));
+        words.push(state.torque_command_nm.to_bits());
+        words.extend([state.phase_s.hi.to_bits(), state.phase_s.lo.to_bits()]);
+        words.extend([state.samples, state.current_limited, state.voltage_limited]);
+        words.extend(state.heat_j.map(f64::to_bits));
+        words.extend(state.shaft_work_j.map(f64::to_bits));
+        true
+    }
+
+    fn decode_state(&self, words: &[u64]) -> Option<SynchronousTorqueDriveState> {
+        let words: &[u64; TORQUE_DRIVE_STATE_WORDS] = words.try_into().ok()?;
+        let at = |index: usize| f64::from_bits(words[index]);
+        let state = SynchronousTorqueDriveState {
+            plant: core::array::from_fn(at),
+            current: CurrentControllerState {
+                integral_voltage_dq_v: [at(9), at(10)],
+            },
+            duty: [at(11), at(12), at(13)],
+            torque_command_nm: at(14),
+            phase_s: Dd {
+                hi: at(15),
+                lo: at(16),
+            },
+            samples: words[17],
+            current_limited: words[18],
+            voltage_limited: words[19],
+            heat_j: core::array::from_fn(|index| at(20 + index)),
+            shaft_work_j: [at(31), at(32)],
+        };
+        self.check(&state).is_ok().then_some(state)
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        let p = &self.parameters;
+        words.push(p.soc_voltage.len() as u64);
+        for &(soc, volts) in &p.soc_voltage {
+            words.extend([soc.to_bits(), volts.to_bits()]);
+        }
+        words.extend([
+            u64::from(p.motor.pole_pairs),
+            p.controls.solve.max_iterations as u64,
+            u64::from(p.controls.backtracking_halvings),
+        ]);
+        let (b, i, m, c) = (p.battery, p.inverter, p.motor, p.current);
+        let values = [
+            p.capacity_c,
+            b.series_resistance_ohm,
+            b.polarization_resistance_ohm,
+            b.polarization_capacitance_f,
+            b.bus_capacitance_f,
+            p.lead_resistance_ohm,
+            i.dc_capacitance_f,
+            i.high_on_resistance_ohm[0],
+            i.high_on_resistance_ohm[1],
+            i.high_on_resistance_ohm[2],
+            i.low_on_resistance_ohm[0],
+            i.low_on_resistance_ohm[1],
+            i.low_on_resistance_ohm[2],
+            m.d_inductance_h,
+            m.q_inductance_h,
+            m.winding_resistance_ohm,
+            m.pm_flux_linkage_wb,
+            m.rotor_inertia_kg_m2,
+            m.stator_inertia_kg_m2,
+            m.bearing_drag_nm_s_per_rad,
+            p.controls.solve.relative,
+            p.controls.solve.absolute,
+            p.controls.absolute_energy_tolerance_j,
+            p.controls.relative_energy_tolerance,
+            c.sample_period_s,
+            c.proportional_gain_ohm[0],
+            c.proportional_gain_ohm[1],
+            c.integral_gain_ohm_per_s[0],
+            c.integral_gain_ohm_per_s[1],
+            c.anti_windup_time_s[0],
+            c.anti_windup_time_s[1],
+            c.winding_resistance_ohm,
+            c.current_limit_a,
+            p.d_current_a,
+        ];
+        words.extend(values.map(f64::to_bits));
     }
 }

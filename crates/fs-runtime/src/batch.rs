@@ -13,6 +13,8 @@ pub mod dynamics;
 pub mod model;
 /// Pure-Rust Random123 Philox 4x32-10 per-world RNG streams.
 pub mod rng;
+#[cfg(feature = "robotics-world")]
+mod robotics;
 
 use core::ops::Range;
 use std::collections::BTreeSet;

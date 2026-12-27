@@ -74,6 +74,18 @@ pub mod component;
 #[cfg(feature = "synchronous-drive")]
 pub mod synchronous_drive;
 
+/// Operating-point linearization, exact ZOH/Tustin discretization, dense matrix
+/// eigen/stability primitives, and DARE / indefinite CARE Riccati solvers.
+pub mod linearize;
+
+/// Constrained finite-horizon Model Predictive Control (MPC) with DARE terminal
+/// cost, fixed-budget dual QP solver, and certified optimizer error bound.
+pub mod mpc;
+
+/// Two-Riccati $H_\infty$ robust control synthesis (DGKF), mixed-sensitivity
+/// loop shaping, independent frequency-domain verification, and loop margins.
+pub mod hinf;
+
 /// A refused controller construction or sample. No proposal is published on an
 /// error, and no caller-owned state is modified.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

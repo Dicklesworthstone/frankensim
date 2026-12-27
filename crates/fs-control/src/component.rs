@@ -19,7 +19,10 @@ use fs_ports::StableId;
 use fs_ports::component::{Class, Component, PortSpec, PortTangent, Proposal, Receipt};
 
 use crate::ControlError;
+use crate::hinf::{DiscreteController, HinfSynthesisReport, LoopMargins};
 use crate::history::{HistoryBuffer, HistoryChannelSpec, HistoryPosition, same_instant};
+use crate::linearize::DenseMat;
+use crate::mpc::MpcController;
 use crate::speed::{
     ShaftPowerLimits, SpeedCommand, SpeedController, SpeedControllerParameters,
     SpeedControllerState, SpeedDemand,
@@ -774,6 +777,1102 @@ impl PortTangent for DelayedSignalComponent {
         for (bar, o) in inputs_bar.iter_mut().zip(output) {
             *bar = weight * o;
         }
+        Ok(())
+    }
+}
+
+/// Accepted digital state of a [`SampledMpcController`].
+///
+/// Holds the receding-horizon command between samples, the compensated
+/// double-double sampling phase, and cumulative QP/constraint diagnostics.
+/// None of these fields represent physical stored energy.
+#[derive(Debug, PartialEq)]
+pub struct SampledMpcState {
+    held_control: Vec<f64>,
+    phase_s: Dd,
+    samples: u64,
+    last_qp_iterations: u64,
+    max_qp_iterations: u64,
+    active_constraint_samples: u64,
+    infeasible_samples: u64,
+    last_primal_violation: f64,
+    max_primal_violation: f64,
+    last_optimizer_error_bound: f64,
+    max_optimizer_error_bound: f64,
+}
+
+impl Clone for SampledMpcState {
+    fn clone(&self) -> Self {
+        Self {
+            held_control: self.held_control.clone(),
+            phase_s: self.phase_s,
+            samples: self.samples,
+            last_qp_iterations: self.last_qp_iterations,
+            max_qp_iterations: self.max_qp_iterations,
+            active_constraint_samples: self.active_constraint_samples,
+            infeasible_samples: self.infeasible_samples,
+            last_primal_violation: self.last_primal_violation,
+            max_primal_violation: self.max_primal_violation,
+            last_optimizer_error_bound: self.last_optimizer_error_bound,
+            max_optimizer_error_bound: self.max_optimizer_error_bound,
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.held_control.clone_from(&source.held_control);
+        self.phase_s = source.phase_s;
+        self.samples = source.samples;
+        self.last_qp_iterations = source.last_qp_iterations;
+        self.max_qp_iterations = source.max_qp_iterations;
+        self.active_constraint_samples = source.active_constraint_samples;
+        self.infeasible_samples = source.infeasible_samples;
+        self.last_primal_violation = source.last_primal_violation;
+        self.max_primal_violation = source.max_primal_violation;
+        self.last_optimizer_error_bound = source.last_optimizer_error_bound;
+        self.max_optimizer_error_bound = source.max_optimizer_error_bound;
+    }
+}
+
+impl SampledMpcState {
+    /// Held control move from the most recent accepted sample.
+    #[must_use]
+    pub fn held_control(&self) -> &[f64] {
+        &self.held_control
+    }
+
+    /// Time elapsed since the last sample boundary \[s\].
+    #[must_use]
+    pub fn phase_s(&self) -> f64 {
+        self.phase_s.to_f64()
+    }
+
+    /// Number of accepted MPC samples.
+    #[must_use]
+    pub const fn samples(&self) -> u64 {
+        self.samples
+    }
+
+    /// QP iterations consumed by the most recent sample.
+    #[must_use]
+    pub const fn last_qp_iterations(&self) -> u64 {
+        self.last_qp_iterations
+    }
+
+    /// Worst-case QP iterations consumed across all accepted samples.
+    #[must_use]
+    pub const fn max_qp_iterations(&self) -> u64 {
+        self.max_qp_iterations
+    }
+
+    /// Accepted samples where at least one inequality constraint was active.
+    #[must_use]
+    pub const fn active_constraint_samples(&self) -> u64 {
+        self.active_constraint_samples
+    }
+
+    /// Accepted samples where constraints were reported infeasible.
+    #[must_use]
+    pub const fn infeasible_samples(&self) -> u64 {
+        self.infeasible_samples
+    }
+
+    /// Primal constraint violation at the most recent sample.
+    #[must_use]
+    pub const fn last_primal_violation(&self) -> f64 {
+        self.last_primal_violation
+    }
+
+    /// Worst-case primal constraint violation across all accepted samples.
+    #[must_use]
+    pub const fn max_primal_violation(&self) -> f64 {
+        self.max_primal_violation
+    }
+
+    /// Certified upper bound on `||U - U*||_2` at the most recent sample.
+    #[must_use]
+    pub const fn last_optimizer_error_bound(&self) -> f64 {
+        self.last_optimizer_error_bound
+    }
+
+    /// Worst-case certified optimizer error bound across all accepted samples.
+    #[must_use]
+    pub const fn max_optimizer_error_bound(&self) -> f64 {
+        self.max_optimizer_error_bound
+    }
+}
+
+/// Constrained receding-horizon MPC as a pure signal [`Component`].
+///
+/// Signal inputs in order: `state` (width `n`), `state_ref` (width `n`),
+/// `input_ref` (width `m`). Signal output: `control` (width `m`).
+///
+/// At each sample boundary (`phase_s == 0`) the wrapped [`MpcController`] solves
+/// its condensed strictly convex QP within the declared fixed iteration budget,
+/// holds `u_0` across plant substeps, and retains the exact QP diagnostics in
+/// Component state so checkpoints, rollbacks, and cancellations stay pure.
+/// By default an infeasible QP is recorded explicitly in
+/// [`SampledMpcState::infeasible_samples`] and [`SampledMpcState::max_primal_violation`]
+/// rather than silently ignored; call [`Self::with_refuse_infeasible`] to refuse
+/// infeasible samples as a hard [`ControlError::InvalidSample`].
+#[derive(Debug, Clone)]
+pub struct SampledMpcController {
+    mpc: MpcController,
+    sample_period_s: f64,
+    refuse_infeasible: bool,
+    ports: [PortSpec; 4],
+}
+
+impl SampledMpcController {
+    /// Wrap a pre-factored discrete-time [`MpcController`] as a [`Component`].
+    ///
+    /// # Errors
+    /// [`ControlError::InvalidParameter`] if the discrete model lacks a positive
+    /// finite sample period or positive state/input dimensions.
+    pub fn new(mpc: MpcController) -> Result<Self, ControlError> {
+        let Some(sample_period_s) = mpc.model().dt_s else {
+            return Err(ControlError::InvalidParameter {
+                what: "SampledMpcController requires a discrete-time MpcController",
+            });
+        };
+        if !(sample_period_s.is_finite() && sample_period_s > 0.0) {
+            return Err(ControlError::InvalidParameter {
+                what: "MPC sample period must be positive and finite",
+            });
+        }
+        let n = NonZeroUsize::new(mpc.model().state_dim()).ok_or(
+            ControlError::InvalidParameter {
+                what: "MPC state dimension must be at least 1",
+            },
+        )?;
+        let m = NonZeroUsize::new(mpc.model().input_dim()).ok_or(
+            ControlError::InvalidParameter {
+                what: "MPC input dimension must be at least 1",
+            },
+        )?;
+        Ok(Self {
+            mpc,
+            sample_period_s,
+            refuse_infeasible: false,
+            ports: [
+                PortSpec::signal_in(StableId::new("state").expect("static mpc port"), n),
+                PortSpec::signal_in(StableId::new("state_ref").expect("static mpc port"), n),
+                PortSpec::signal_in(StableId::new("input_ref").expect("static mpc port"), m),
+                PortSpec::signal_out(StableId::new("control").expect("static mpc port"), m),
+            ],
+        })
+    }
+
+    /// Configure whether an infeasible QP refuses the step instead of recording
+    /// the violation in [`SampledMpcState`].
+    #[must_use]
+    pub const fn with_refuse_infeasible(mut self, refuse: bool) -> Self {
+        self.refuse_infeasible = refuse;
+        self
+    }
+
+    /// Underlying constrained MPC solver.
+    #[must_use]
+    pub const fn mpc(&self) -> &MpcController {
+        &self.mpc
+    }
+
+    /// Fixed sample period \[s\].
+    #[must_use]
+    pub const fn sample_period_s(&self) -> f64 {
+        self.sample_period_s
+    }
+
+    /// Initial state at a sample boundary holding the model's equilibrium input.
+    #[must_use]
+    pub fn initial_state(&self) -> SampledMpcState {
+        SampledMpcState {
+            held_control: self.mpc.model().u_eq.clone(),
+            phase_s: Dd::ZERO,
+            samples: 0,
+            last_qp_iterations: 0,
+            max_qp_iterations: 0,
+            active_constraint_samples: 0,
+            infeasible_samples: 0,
+            last_primal_violation: 0.0,
+            max_primal_violation: 0.0,
+            last_optimizer_error_bound: 0.0,
+            max_optimizer_error_bound: 0.0,
+        }
+    }
+
+    fn validate_state(&self, state: &SampledMpcState) -> Result<(), ControlError> {
+        let m = self.mpc.model().input_dim();
+        let valid_counts = state.last_qp_iterations <= state.max_qp_iterations
+            && state.active_constraint_samples <= state.samples
+            && state.infeasible_samples <= state.samples;
+        let valid_violations = state.last_primal_violation.is_finite()
+            && state.max_primal_violation.is_finite()
+            && state.last_primal_violation >= 0.0
+            && state.max_primal_violation >= state.last_primal_violation;
+        let valid_bounds = !state.last_optimizer_error_bound.is_nan()
+            && !state.max_optimizer_error_bound.is_nan()
+            && state.last_optimizer_error_bound >= 0.0
+            && state.max_optimizer_error_bound >= state.last_optimizer_error_bound;
+        let at_start = state.phase_s == Dd::ZERO
+            && state.last_qp_iterations == 0
+            && state.max_qp_iterations == 0
+            && state.active_constraint_samples == 0
+            && state.infeasible_samples == 0
+            && state.last_primal_violation == 0.0
+            && state.max_primal_violation == 0.0
+            && state.last_optimizer_error_bound == 0.0
+            && state.max_optimizer_error_bound == 0.0;
+        if state.held_control.len() != m
+            || !state.held_control.iter().all(|v| v.is_finite())
+            || !is_sample_phase(state.phase_s, self.sample_period_s)
+            || !valid_counts
+            || !valid_violations
+            || !valid_bounds
+            || (state.samples == 0 && !at_start)
+        {
+            return Err(invalid("invalid sampled MPC state or phase"));
+        }
+        Ok(())
+    }
+}
+
+impl Component for SampledMpcController {
+    type State = SampledMpcState;
+    type Error = ControlError;
+
+    const STATE_CHARTER: Option<StateIdentityCharterV2> = Some(StateIdentityCharterV2 {
+        owner: "fs-control::component::SampledMpcController",
+        state_family: "sampled-mpc-control",
+        schema_grammar: "held_control[m] f64; normalized double-double phase seconds in [0,Ts); samples, last/max qp iterations, active/infeasible sample counts u64; last/max primal violation and last/max optimizer error bound f64",
+        codec_grammar: "m + 11 u64 words: held_control bits, phase hi/lo bits, five u64 counts, four f64 diagnostic bit patterns",
+        codec_version: 1,
+    });
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        Class::NonSmooth
+    }
+
+    fn stored_energy_j(&self, state: &SampledMpcState) -> Result<f64, ControlError> {
+        self.validate_state(state)?;
+        Ok(0.0)
+    }
+
+    fn limit_dt_s(&self, state: &SampledMpcState, proposed_s: f64) -> Result<f64, ControlError> {
+        self.validate_state(state)?;
+        if !(proposed_s.is_finite() && proposed_s > 0.0) {
+            return Err(invalid("positive finite proposed MPC interval required"));
+        }
+        Ok(step_within_sample(
+            state.phase_s,
+            self.sample_period_s,
+            proposed_s,
+        ))
+    }
+
+    fn next_event_s(&self, state: &SampledMpcState) -> Option<f64> {
+        Some(until_sample(state.phase_s, self.sample_period_s))
+    }
+
+    fn propose(
+        &self,
+        old: &SampledMpcState,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut SampledMpcState,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, ControlError> {
+        poll(cx)?;
+        self.validate_state(old)?;
+        let n = self.mpc.model().state_dim();
+        let m = self.mpc.model().input_dim();
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != 2 * n + m
+            || outputs.len() != m
+            || inputs.iter().any(|x| !x.is_finite())
+        {
+            return Err(invalid(
+                "positive finite step and finite MPC state/reference signals required",
+            ));
+        }
+        let allowed = step_within_sample(old.phase_s, self.sample_period_s, dt_s);
+        if dt_s > allowed {
+            return Ok(Proposal::Shorten { dt_s: allowed });
+        }
+        let mut next = old.clone();
+        if old.phase_s == Dd::ZERO {
+            let x = &inputs[..n];
+            let x_ref = &inputs[n..2 * n];
+            let u_ref = &inputs[2 * n..2 * n + m];
+            let report = self.mpc.compute(x, x_ref, u_ref)?;
+            if report.infeasible && self.refuse_infeasible {
+                return Err(invalid("MPC QP constraints are infeasible at this state"));
+            }
+            let qp_iters = report.qp_iterations as u64;
+            next.held_control.clone_from(&report.control);
+            next.samples = old
+                .samples
+                .checked_add(1)
+                .ok_or(ControlError::NumericalRange {
+                    what: "accepted MPC sample count",
+                })?;
+            next.last_qp_iterations = qp_iters;
+            next.max_qp_iterations = old.max_qp_iterations.max(qp_iters);
+            if report.active_constraints > 0 {
+                next.active_constraint_samples += 1;
+            }
+            if report.infeasible {
+                next.infeasible_samples += 1;
+            }
+            next.last_primal_violation = report.primal_violation;
+            next.max_primal_violation = old.max_primal_violation.max(report.primal_violation);
+            next.last_optimizer_error_bound = report.optimizer_error_bound;
+            next.max_optimizer_error_bound =
+                old.max_optimizer_error_bound.max(report.optimizer_error_bound);
+        }
+        next.phase_s = phase_after(old.phase_s, self.sample_period_s, dt_s);
+        self.validate_state(&next)?;
+        poll(cx)?;
+        outputs.copy_from_slice(&next.held_control);
+        new.clone_from(&next);
+        Ok(Proposal::Step(Receipt::lossless(0.0, 0.0)))
+    }
+
+    fn encode_state(&self, state: &SampledMpcState, words: &mut Vec<u64>) -> bool {
+        if self.validate_state(state).is_err() {
+            return false;
+        }
+        words.extend(state.held_control.iter().map(|v| v.to_bits()));
+        words.extend([
+            state.phase_s.hi.to_bits(),
+            state.phase_s.lo.to_bits(),
+            state.samples,
+            state.last_qp_iterations,
+            state.max_qp_iterations,
+            state.active_constraint_samples,
+            state.infeasible_samples,
+            state.last_primal_violation.to_bits(),
+            state.max_primal_violation.to_bits(),
+            state.last_optimizer_error_bound.to_bits(),
+            state.max_optimizer_error_bound.to_bits(),
+        ]);
+        true
+    }
+
+    fn decode_state(&self, words: &[u64]) -> Option<SampledMpcState> {
+        let m = self.mpc.model().input_dim();
+        if words.len() != m + 11 {
+            return None;
+        }
+        let held_control: Vec<f64> = words[..m].iter().map(|&w| f64::from_bits(w)).collect();
+        let tail = &words[m..];
+        let state = SampledMpcState {
+            held_control,
+            phase_s: Dd {
+                hi: f64::from_bits(tail[0]),
+                lo: f64::from_bits(tail[1]),
+            },
+            samples: tail[2],
+            last_qp_iterations: tail[3],
+            max_qp_iterations: tail[4],
+            active_constraint_samples: tail[5],
+            infeasible_samples: tail[6],
+            last_primal_violation: f64::from_bits(tail[7]),
+            max_primal_violation: f64::from_bits(tail[8]),
+            last_optimizer_error_bound: f64::from_bits(tail[9]),
+            max_optimizer_error_bound: f64::from_bits(tail[10]),
+        };
+        self.validate_state(&state).ok().map(|()| state)
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        let model = self.mpc.model();
+        words.extend([
+            self.sample_period_s.to_bits(),
+            model.state_dim() as u64,
+            model.input_dim() as u64,
+            self.mpc.horizon() as u64,
+            self.mpc.max_qp_iterations() as u64,
+            self.mpc.qp_tolerance().to_bits(),
+            u64::from(self.refuse_infeasible),
+        ]);
+        words.extend(model.a.as_slice().iter().map(|v| v.to_bits()));
+        words.extend(model.b.as_slice().iter().map(|v| v.to_bits()));
+        words.extend(model.x_eq.iter().map(|v| v.to_bits()));
+        words.extend(model.u_eq.iter().map(|v| v.to_bits()));
+        words.push(self.mpc.input_bounds_delta().len() as u64);
+        for &(lo, hi) in self.mpc.input_bounds_delta() {
+            words.extend([lo.to_bits(), hi.to_bits()]);
+        }
+        words.push(self.mpc.state_constraints().len() as u64);
+        for sc in self.mpc.state_constraints() {
+            words.extend(sc.weights.iter().map(|v| v.to_bits()));
+            words.extend([sc.lower.to_bits(), sc.upper.to_bits()]);
+        }
+    }
+}
+
+impl PortTangent for SampledMpcController {
+    fn jvp(
+        &self,
+        old: &SampledMpcState,
+        dt_s: f64,
+        inputs: &[f64],
+        direction: &[f64],
+        output: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ControlError> {
+        poll(cx)?;
+        self.validate_state(old)?;
+        let n = self.mpc.model().state_dim();
+        let m = self.mpc.model().input_dim();
+        let n_in = 2 * n + m;
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != n_in
+            || direction.len() != n_in
+            || output.len() != m
+            || inputs.iter().chain(direction).any(|x| !x.is_finite())
+        {
+            return Err(invalid(
+                "positive finite step and finite MPC JVP vectors required",
+            ));
+        }
+        if dt_s > step_within_sample(old.phase_s, self.sample_period_s, dt_s) {
+            return Err(invalid("a tangent cannot cross a controller sample"));
+        }
+        if old.phase_s != Dd::ZERO {
+            output.fill(0.0);
+            poll(cx)?;
+            return Ok(());
+        }
+        let jac = self
+            .mpc
+            .jacobian_u0(&inputs[..n], &inputs[n..2 * n], &inputs[2 * n..n_in])?;
+        let vals = jac.mul_vec(direction)?;
+        if vals.iter().any(|v| !v.is_finite()) {
+            return Err(ControlError::NumericalRange {
+                what: "sampled MPC JVP",
+            });
+        }
+        poll(cx)?;
+        output.copy_from_slice(&vals);
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        old: &SampledMpcState,
+        dt_s: f64,
+        inputs: &[f64],
+        output: &[f64],
+        inputs_bar: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ControlError> {
+        poll(cx)?;
+        self.validate_state(old)?;
+        let n = self.mpc.model().state_dim();
+        let m = self.mpc.model().input_dim();
+        let n_in = 2 * n + m;
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != n_in
+            || output.len() != m
+            || inputs_bar.len() != n_in
+            || inputs.iter().chain(output).any(|x| !x.is_finite())
+        {
+            return Err(invalid(
+                "positive finite step and finite MPC VJP vectors required",
+            ));
+        }
+        if dt_s > step_within_sample(old.phase_s, self.sample_period_s, dt_s) {
+            return Err(invalid("a tangent cannot cross a controller sample"));
+        }
+        if old.phase_s != Dd::ZERO {
+            inputs_bar.fill(0.0);
+            poll(cx)?;
+            return Ok(());
+        }
+        let jac = self
+            .mpc
+            .jacobian_u0(&inputs[..n], &inputs[n..2 * n], &inputs[2 * n..n_in])?;
+        let vals = jac.transpose().mul_vec(output)?;
+        if vals.iter().any(|v| !v.is_finite()) {
+            return Err(ControlError::NumericalRange {
+                what: "sampled MPC VJP",
+            });
+        }
+        poll(cx)?;
+        inputs_bar.copy_from_slice(&vals);
+        Ok(())
+    }
+}
+
+/// Robustness certificate retained alongside a [`SampledHinfController`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct SampledHinfCertificate {
+    /// Certified $H_\infty$ upper bound `gamma` (`||T_zw||_inf < gamma`).
+    pub gamma_bound: f64,
+    /// Independently evaluated peak closed-loop singular value `||T_zw||_inf`.
+    pub achieved_hinf_norm: f64,
+    /// Frequency \[rad/s\] where the peak singular value occurred.
+    pub peak_frequency_rad_s: f64,
+    /// Small-Gain unstructured model-error bound `1 / gamma`.
+    pub guaranteed_model_error_bound: f64,
+    /// Plain-language translation of the Small-Gain model-error margin.
+    pub model_error_summary: String,
+    /// Classical SISO open-loop gain and phase margins, when computed.
+    pub margins: Option<LoopMargins>,
+}
+
+/// Accepted digital state of a [`SampledHinfController`].
+///
+/// Carries the discrete dynamic compensator state `x_k`, held output command,
+/// double-double sample phase, and sample/saturation counts inside the
+/// Component state codec so checkpoints and rollbacks replay identically.
+#[derive(Debug, PartialEq)]
+pub struct SampledHinfState {
+    controller_state: Vec<f64>,
+    held_control: Vec<f64>,
+    phase_s: Dd,
+    samples: u64,
+    saturated_samples: u64,
+}
+
+impl Clone for SampledHinfState {
+    fn clone(&self) -> Self {
+        Self {
+            controller_state: self.controller_state.clone(),
+            held_control: self.held_control.clone(),
+            phase_s: self.phase_s,
+            samples: self.samples,
+            saturated_samples: self.saturated_samples,
+        }
+    }
+
+    fn clone_from(&mut self, source: &Self) {
+        self.controller_state.clone_from(&source.controller_state);
+        self.held_control.clone_from(&source.held_control);
+        self.phase_s = source.phase_s;
+        self.samples = source.samples;
+        self.saturated_samples = source.saturated_samples;
+    }
+}
+
+impl SampledHinfState {
+    /// Internal discrete compensator state `x_k`.
+    #[must_use]
+    pub fn controller_state(&self) -> &[f64] {
+        &self.controller_state
+    }
+
+    /// Control output held since the most recent sample.
+    #[must_use]
+    pub fn held_control(&self) -> &[f64] {
+        &self.held_control
+    }
+
+    /// Time elapsed since the last sample boundary \[s\].
+    #[must_use]
+    pub fn phase_s(&self) -> f64 {
+        self.phase_s.to_f64()
+    }
+
+    /// Accepted sample count.
+    #[must_use]
+    pub const fn samples(&self) -> u64 {
+        self.samples
+    }
+
+    /// Accepted samples where at least one output channel hit its clamp.
+    #[must_use]
+    pub const fn saturated_samples(&self) -> u64 {
+        self.saturated_samples
+    }
+}
+
+/// Sampled-data robust $H_\infty$ linear dynamic compensator as a pure signal
+/// [`Component`] with exact [`PortTangent`].
+///
+/// Signal inputs in order: `reference` (width `p`), `measurement` (width `p`),
+/// `feedforward` (width `m`). Signal output: `control` (width `m`).
+///
+/// At each sample boundary (`phase_s == 0`) with error `e_k = reference - measurement`:
+/// `u_k = clamp(C x_k + D e_k + feedforward, output_bounds)` and
+/// `x_{k+1} = A x_k + B e_k`. The output `u_k` is held across plant substeps,
+/// and no step crosses a sample boundary.
+#[derive(Debug, Clone)]
+pub struct SampledHinfController {
+    a: DenseMat,
+    b: DenseMat,
+    c: DenseMat,
+    d: DenseMat,
+    sample_period_s: f64,
+    output_bounds: Vec<(f64, f64)>,
+    certificate: Option<SampledHinfCertificate>,
+    ports: [PortSpec; 4],
+}
+
+impl SampledHinfController {
+    /// Build a [`Component`] from a discretized [`DiscreteController`] and
+    /// per-channel output bounds `(lo, hi)` (use `(f64::NEG_INFINITY, f64::INFINITY)`
+    /// for unbounded channels).
+    ///
+    /// # Errors
+    /// [`ControlError::InvalidParameter`] if dimensions, sample period, or bounds are invalid.
+    pub fn from_discrete(
+        controller: &DiscreteController,
+        output_bounds: Vec<(f64, f64)>,
+    ) -> Result<Self, ControlError> {
+        let nk = controller.a.rows();
+        let p = controller.b.cols();
+        let m = controller.c.rows();
+        if controller.a.cols() != nk
+            || controller.b.rows() != nk
+            || controller.c.cols() != nk
+            || controller.d.rows() != m
+            || controller.d.cols() != p
+            || !(controller.dt_s.is_finite() && controller.dt_s > 0.0)
+        {
+            return Err(ControlError::InvalidParameter {
+                what: "invalid DiscreteController dimensions or sample period",
+            });
+        }
+        let p_nz = NonZeroUsize::new(p).ok_or(ControlError::InvalidParameter {
+            what: "H-infinity measurement dimension must be at least 1",
+        })?;
+        let m_nz = NonZeroUsize::new(m).ok_or(ControlError::InvalidParameter {
+            what: "H-infinity control dimension must be at least 1",
+        })?;
+        if output_bounds.len() != m
+            || output_bounds
+                .iter()
+                .any(|&(lo, hi)| lo.is_nan() || hi.is_nan() || lo > hi)
+        {
+            return Err(ControlError::InvalidParameter {
+                what: "invalid H-infinity output bounds",
+            });
+        }
+        Ok(Self {
+            a: controller.a.clone(),
+            b: controller.b.clone(),
+            c: controller.c.clone(),
+            d: controller.d.clone(),
+            sample_period_s: controller.dt_s,
+            output_bounds,
+            certificate: None,
+            ports: [
+                PortSpec::signal_in(StableId::new("reference").expect("static hinf port"), p_nz),
+                PortSpec::signal_in(
+                    StableId::new("measurement").expect("static hinf port"),
+                    p_nz,
+                ),
+                PortSpec::signal_in(
+                    StableId::new("feedforward").expect("static hinf port"),
+                    m_nz,
+                ),
+                PortSpec::signal_out(StableId::new("control").expect("static hinf port"), m_nz),
+            ],
+        })
+    }
+
+    /// Tustin-discretize a certified [`HinfSynthesisReport`] at `sample_period_s`
+    /// and attach its $H_\infty$ robustness certificate and optional SISO loop margins.
+    ///
+    /// # Errors
+    /// Propagates Tustin discretization and [`Self::from_discrete`] errors.
+    pub fn from_synthesis(
+        report: &HinfSynthesisReport,
+        margins: Option<LoopMargins>,
+        sample_period_s: f64,
+        output_bounds: Vec<(f64, f64)>,
+    ) -> Result<Self, ControlError> {
+        let disc = report.controller.to_discrete_tustin(sample_period_s)?;
+        let mut comp = Self::from_discrete(&disc, output_bounds)?;
+        comp.certificate = Some(SampledHinfCertificate {
+            gamma_bound: report.gamma_bound,
+            achieved_hinf_norm: report.achieved_hinf_norm,
+            peak_frequency_rad_s: report.peak_frequency_rad_s,
+            guaranteed_model_error_bound: report.guaranteed_model_error_bound,
+            model_error_summary: report.model_error_summary.clone(),
+            margins,
+        });
+        Ok(comp)
+    }
+
+    /// Fixed sample period \[s\].
+    #[must_use]
+    pub const fn sample_period_s(&self) -> f64 {
+        self.sample_period_s
+    }
+
+    /// Attached synthesis robustness certificate, if constructed via [`Self::from_synthesis`].
+    #[must_use]
+    pub const fn certificate(&self) -> Option<&SampledHinfCertificate> {
+        self.certificate.as_ref()
+    }
+
+    /// Zero initial state at a sample boundary with held control clamped into bounds.
+    #[must_use]
+    pub fn initial_state(&self) -> SampledHinfState {
+        let held_control = self
+            .output_bounds
+            .iter()
+            .map(|&(lo, hi)| 0.0_f64.clamp(lo, hi))
+            .collect();
+        SampledHinfState {
+            controller_state: vec![0.0; self.a.rows()],
+            held_control,
+            phase_s: Dd::ZERO,
+            samples: 0,
+            saturated_samples: 0,
+        }
+    }
+
+    fn validate_state(&self, state: &SampledHinfState) -> Result<(), ControlError> {
+        let nk = self.a.rows();
+        let m = self.c.rows();
+        if state.controller_state.len() != nk
+            || state.held_control.len() != m
+            || !state.controller_state.iter().all(|v| v.is_finite())
+            || !state.held_control.iter().all(|v| v.is_finite())
+            || state
+                .held_control
+                .iter()
+                .zip(&self.output_bounds)
+                .any(|(&v, &(lo, hi))| v < lo || v > hi)
+            || !is_sample_phase(state.phase_s, self.sample_period_s)
+            || state.saturated_samples > state.samples
+            || (state.samples == 0 && (state.phase_s != Dd::ZERO || state.saturated_samples != 0))
+        {
+            return Err(invalid("invalid sampled H-infinity controller state or phase"));
+        }
+        Ok(())
+    }
+
+    fn eval_sample_raw(
+        &self,
+        old: &SampledHinfState,
+        inputs: &[f64],
+    ) -> Result<(Vec<f64>, Vec<f64>), ControlError> {
+        let p = self.b.cols();
+        let m = self.c.rows();
+        let reference = &inputs[..p];
+        let measurement = &inputs[p..2 * p];
+        let feedforward = &inputs[2 * p..2 * p + m];
+        let err: Vec<f64> = reference
+            .iter()
+            .zip(measurement)
+            .map(|(r, y)| r - y)
+            .collect();
+        let cx = self.c.mul_vec(&old.controller_state)?;
+        let de = self.d.mul_vec(&err)?;
+        let mut u_raw = Vec::with_capacity(m);
+        for j in 0..m {
+            let v = cx[j] + de[j] + feedforward[j];
+            if !v.is_finite() {
+                return Err(ControlError::NumericalRange {
+                    what: "sampled H-infinity output",
+                });
+            }
+            u_raw.push(v);
+        }
+        Ok((err, u_raw))
+    }
+}
+
+impl Component for SampledHinfController {
+    type State = SampledHinfState;
+    type Error = ControlError;
+
+    const STATE_CHARTER: Option<StateIdentityCharterV2> = Some(StateIdentityCharterV2 {
+        owner: "fs-control::component::SampledHinfController",
+        state_family: "sampled-hinf-control",
+        schema_grammar: "controller_state[nk] f64; held_control[m] f64; normalized double-double phase seconds in [0,Ts); samples and saturated_samples u64",
+        codec_grammar: "nk + m + 4 u64 words: controller_state bits, held_control bits, phase hi/lo bits, samples, saturated_samples",
+        codec_version: 1,
+    });
+
+    fn ports(&self) -> &[PortSpec] {
+        &self.ports
+    }
+
+    fn class(&self) -> Class {
+        if self
+            .output_bounds
+            .iter()
+            .all(|&(lo, hi)| lo.is_infinite() && hi.is_infinite())
+        {
+            Class::Smooth
+        } else {
+            Class::NonSmooth
+        }
+    }
+
+    fn stored_energy_j(&self, state: &SampledHinfState) -> Result<f64, ControlError> {
+        self.validate_state(state)?;
+        Ok(0.0)
+    }
+
+    fn limit_dt_s(&self, state: &SampledHinfState, proposed_s: f64) -> Result<f64, ControlError> {
+        self.validate_state(state)?;
+        if !(proposed_s.is_finite() && proposed_s > 0.0) {
+            return Err(invalid(
+                "positive finite proposed H-infinity interval required",
+            ));
+        }
+        Ok(step_within_sample(
+            state.phase_s,
+            self.sample_period_s,
+            proposed_s,
+        ))
+    }
+
+    fn next_event_s(&self, state: &SampledHinfState) -> Option<f64> {
+        Some(until_sample(state.phase_s, self.sample_period_s))
+    }
+
+    fn propose(
+        &self,
+        old: &SampledHinfState,
+        dt_s: f64,
+        inputs: &[f64],
+        new: &mut SampledHinfState,
+        outputs: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<Proposal, ControlError> {
+        poll(cx)?;
+        self.validate_state(old)?;
+        let p = self.b.cols();
+        let m = self.c.rows();
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != 2 * p + m
+            || outputs.len() != m
+            || inputs.iter().any(|x| !x.is_finite())
+        {
+            return Err(invalid(
+                "positive finite step and finite H-infinity signals required",
+            ));
+        }
+        let allowed = step_within_sample(old.phase_s, self.sample_period_s, dt_s);
+        if dt_s > allowed {
+            return Ok(Proposal::Shorten { dt_s: allowed });
+        }
+        let mut next = old.clone();
+        if old.phase_s == Dd::ZERO {
+            let (err, u_raw) = self.eval_sample_raw(old, inputs)?;
+            let mut saturated = false;
+            for (j, (&raw, &(lo, hi))) in u_raw.iter().zip(&self.output_bounds).enumerate() {
+                let clamped = raw.clamp(lo, hi);
+                if clamped != raw {
+                    saturated = true;
+                }
+                next.held_control[j] = clamped;
+            }
+            let ax = self.a.mul_vec(&old.controller_state)?;
+            let be = self.b.mul_vec(&err)?;
+            for (dst, (a_i, b_i)) in next.controller_state.iter_mut().zip(ax.iter().zip(&be)) {
+                let v = a_i + b_i;
+                if !v.is_finite() {
+                    return Err(ControlError::NumericalRange {
+                        what: "sampled H-infinity next state",
+                    });
+                }
+                *dst = v;
+            }
+            next.samples = old
+                .samples
+                .checked_add(1)
+                .ok_or(ControlError::NumericalRange {
+                    what: "accepted H-infinity sample count",
+                })?;
+            if saturated {
+                next.saturated_samples += 1;
+            }
+        }
+        next.phase_s = phase_after(old.phase_s, self.sample_period_s, dt_s);
+        self.validate_state(&next)?;
+        poll(cx)?;
+        outputs.copy_from_slice(&next.held_control);
+        new.clone_from(&next);
+        Ok(Proposal::Step(Receipt::lossless(0.0, 0.0)))
+    }
+
+    fn encode_state(&self, state: &SampledHinfState, words: &mut Vec<u64>) -> bool {
+        if self.validate_state(state).is_err() {
+            return false;
+        }
+        words.extend(state.controller_state.iter().map(|v| v.to_bits()));
+        words.extend(state.held_control.iter().map(|v| v.to_bits()));
+        words.extend([
+            state.phase_s.hi.to_bits(),
+            state.phase_s.lo.to_bits(),
+            state.samples,
+            state.saturated_samples,
+        ]);
+        true
+    }
+
+    fn decode_state(&self, words: &[u64]) -> Option<SampledHinfState> {
+        let nk = self.a.rows();
+        let m = self.c.rows();
+        if words.len() != nk + m + 4 {
+            return None;
+        }
+        let controller_state: Vec<f64> = words[..nk].iter().map(|&w| f64::from_bits(w)).collect();
+        let held_control: Vec<f64> = words[nk..nk + m]
+            .iter()
+            .map(|&w| f64::from_bits(w))
+            .collect();
+        let tail = &words[nk + m..];
+        let state = SampledHinfState {
+            controller_state,
+            held_control,
+            phase_s: Dd {
+                hi: f64::from_bits(tail[0]),
+                lo: f64::from_bits(tail[1]),
+            },
+            samples: tail[2],
+            saturated_samples: tail[3],
+        };
+        self.validate_state(&state).ok().map(|()| state)
+    }
+
+    fn identity_words(&self, words: &mut Vec<u64>) {
+        words.extend([
+            self.sample_period_s.to_bits(),
+            self.a.rows() as u64,
+            self.b.cols() as u64,
+            self.c.rows() as u64,
+        ]);
+        words.extend(self.a.as_slice().iter().map(|v| v.to_bits()));
+        words.extend(self.b.as_slice().iter().map(|v| v.to_bits()));
+        words.extend(self.c.as_slice().iter().map(|v| v.to_bits()));
+        words.extend(self.d.as_slice().iter().map(|v| v.to_bits()));
+        for &(lo, hi) in &self.output_bounds {
+            words.extend([lo.to_bits(), hi.to_bits()]);
+        }
+    }
+}
+
+impl PortTangent for SampledHinfController {
+    fn jvp(
+        &self,
+        old: &SampledHinfState,
+        dt_s: f64,
+        inputs: &[f64],
+        direction: &[f64],
+        output: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ControlError> {
+        poll(cx)?;
+        self.validate_state(old)?;
+        let p = self.b.cols();
+        let m = self.c.rows();
+        let n_in = 2 * p + m;
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != n_in
+            || direction.len() != n_in
+            || output.len() != m
+            || inputs.iter().chain(direction).any(|x| !x.is_finite())
+        {
+            return Err(invalid(
+                "positive finite step and finite H-infinity JVP vectors required",
+            ));
+        }
+        if dt_s > step_within_sample(old.phase_s, self.sample_period_s, dt_s) {
+            return Err(invalid("a tangent cannot cross a controller sample"));
+        }
+        if old.phase_s != Dd::ZERO {
+            output.fill(0.0);
+            poll(cx)?;
+            return Ok(());
+        }
+        let (_, u_raw) = self.eval_sample_raw(old, inputs)?;
+        let d_err: Vec<f64> = direction[..p]
+            .iter()
+            .zip(&direction[p..2 * p])
+            .map(|(dr, dy)| dr - dy)
+            .collect();
+        let d_de = self.d.mul_vec(&d_err)?;
+        let d_ff = &direction[2 * p..n_in];
+        for j in 0..m {
+            let (lo, hi) = self.output_bounds[j];
+            let val = if u_raw[j] <= lo || u_raw[j] >= hi {
+                0.0
+            } else {
+                d_de[j] + d_ff[j]
+            };
+            if !val.is_finite() {
+                return Err(ControlError::NumericalRange {
+                    what: "sampled H-infinity JVP",
+                });
+            }
+            output[j] = val;
+        }
+        poll(cx)?;
+        Ok(())
+    }
+
+    fn vjp(
+        &self,
+        old: &SampledHinfState,
+        dt_s: f64,
+        inputs: &[f64],
+        output: &[f64],
+        inputs_bar: &mut [f64],
+        cx: &Cx<'_>,
+    ) -> Result<(), ControlError> {
+        poll(cx)?;
+        self.validate_state(old)?;
+        let p = self.b.cols();
+        let m = self.c.rows();
+        let n_in = 2 * p + m;
+        if !(dt_s.is_finite() && dt_s > 0.0)
+            || inputs.len() != n_in
+            || output.len() != m
+            || inputs_bar.len() != n_in
+            || inputs.iter().chain(output).any(|x| !x.is_finite())
+        {
+            return Err(invalid(
+                "positive finite step and finite H-infinity VJP vectors required",
+            ));
+        }
+        if dt_s > step_within_sample(old.phase_s, self.sample_period_s, dt_s) {
+            return Err(invalid("a tangent cannot cross a controller sample"));
+        }
+        if old.phase_s != Dd::ZERO {
+            inputs_bar.fill(0.0);
+            poll(cx)?;
+            return Ok(());
+        }
+        let (_, u_raw) = self.eval_sample_raw(old, inputs)?;
+        let mut active_bar = vec![0.0; m];
+        for j in 0..m {
+            let (lo, hi) = self.output_bounds[j];
+            active_bar[j] = if u_raw[j] <= lo || u_raw[j] >= hi {
+                0.0
+            } else {
+                output[j]
+            };
+        }
+        let ref_bar = self.d.transpose().mul_vec(&active_bar)?;
+        for i in 0..p {
+            let v = ref_bar[i];
+            if !v.is_finite() {
+                return Err(ControlError::NumericalRange {
+                    what: "sampled H-infinity VJP",
+                });
+            }
+            inputs_bar[i] = v;
+            inputs_bar[p + i] = -v;
+        }
+        for j in 0..m {
+            inputs_bar[2 * p + j] = active_bar[j];
+        }
+        poll(cx)?;
         Ok(())
     }
 }

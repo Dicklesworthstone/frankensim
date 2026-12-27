@@ -13,6 +13,18 @@ layer = "L6"
 [features]
 # Fixed-support plucked strings and board on the shared sample clock.
 performance = ["dep:fs-pluck-live"]
+# Browser-neutral compactor, walking floor, wind, flight and flare runtime.
+landfill = [
+    "fs-system/mechanism-systems",
+    "dep:fs-atmo",
+    "dep:fs-convection",
+    "dep:fs-machine",
+    "dep:fs-math",
+    "dep:fs-mbd",
+    "dep:fs-modal",
+    "dep:fs-thermochem",
+    "dep:fs-wing",
+]
 # Opt in to spatial FE thermal bodies and nonmatching contact in assembly files.
 conduction-slices = ["fs-system/conduction-slices"]
 # Opt in to voxel CHT and 2-D LBM FSI components in assembly files.
@@ -59,18 +71,22 @@ robotics-flex = [
 
 [dependencies]
 fs-alloc = { path = "../fs-alloc" }
+fs-atmo = { path = "../fs-atmo", optional = true }
 fs-contact = { path = "../fs-contact", optional = true }
 # Probe history channels (delayed, held and multi-rate readouts).
 fs-control = { path = "../fs-control" }
+fs-convection = { path = "../fs-convection", optional = true }
 fs-exec = { path = "../fs-exec" }
 fs-fsim = { path = "../fs-fsim" }
 fs-ga = { path = "../fs-ga", optional = true }
 fs-geom = { path = "../fs-geom", optional = true }
 fs-io = { path = "../fs-io", optional = true }
+fs-machine = { path = "../fs-machine", optional = true }
 fs-matdb = { path = "../fs-matdb" }
 fs-math = { path = "../fs-math", optional = true }
 fs-mbd = { path = "../fs-mbd", optional = true }
 fs-mbd-material = { path = "../fs-mbd-material", optional = true }
+fs-modal = { path = "../fs-modal", optional = true }
 fs-opt = { path = "../fs-opt", optional = true }
 fs-pluck-live = { path = "../fs-pluck-live", features = ["kernel"], optional = true }
 fs-ports = { path = "../fs-ports" }
@@ -80,7 +96,9 @@ fs-rep-sdf = { path = "../fs-rep-sdf", optional = true }
 fs-scenario = { path = "../fs-scenario" }
 fs-solid = { path = "../fs-solid", optional = true }
 fs-system = { path = "../fs-system", features = ["plate-slices"] }
+fs-thermochem = { path = "../fs-thermochem", optional = true }
 fs-viz = { path = "../fs-viz", optional = true }
+fs-wing = { path = "../fs-wing", optional = true }
 
 [lints]
 workspace = true

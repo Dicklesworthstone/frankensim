@@ -94,6 +94,8 @@ pub mod roomba;
 /// Full-mass rotor-bearing spectra, forced response and momentum-aware trajectories.
 pub mod rotordynamics;
 pub mod salisbury;
+/// A floor of reciprocating slats that walks a load off itself.
+pub mod slat_floor;
 /// Deterministic state ring buffer and record/replay ledger.
 pub mod state_replay;
 /// Finite-patch tangential partial-slip and smooth friction contact adapter.

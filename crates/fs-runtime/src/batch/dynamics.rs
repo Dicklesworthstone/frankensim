@@ -1199,8 +1199,23 @@ fn scalar_joint_qpos(model: &BatchWorldModel, qpos: &[f64], dof: usize) -> f64 {
     }
 }
 
+/// Explicit motor or position-PD effort, including both clamps and transmission.
+pub(super) fn actuator_effort(model: &BatchWorldModel, data: &BatchWorldData, a: usize) -> f64 {
+    let u = clamp_range(data.ctrl[a], model.act_ctrl_range[a]);
+    let gear = model.act_gear[a];
+    let kp = model.act_kp[a];
+    let f_raw = if kp > 0.0 {
+        let dof = model.act_dof[a];
+        let q_dof = scalar_joint_qpos(model, &data.qpos, dof);
+        kp * (u - gear * q_dof) - model.dampratio_kv[a] * (gear * data.qvel[dof])
+    } else {
+        u
+    };
+    gear * clamp_range(f_raw, model.act_force_range[a])
+}
+
 #[inline]
-fn reflected_armature(model: &BatchWorldModel, dof: usize) -> f64 {
+pub(super) fn reflected_armature(model: &BatchWorldModel, dof: usize) -> f64 {
     let mut arm = model.dof_armature[dof];
     for a in 0..model.nu {
         if model.act_dof[a] == dof {
@@ -1834,7 +1849,10 @@ fn body_is_in_subtree(parents: &[Option<usize>], body: usize, ancestor: usize) -
 
 // --- Stage validation & forward simulation (`step1` / `step2`) ---
 
-fn check_state_finite(world_id: usize, data: &BatchWorldData) -> Result<(), WorldFailure> {
+pub(super) fn check_state_finite(
+    world_id: usize,
+    data: &BatchWorldData,
+) -> Result<(), WorldFailure> {
     if !data.time.is_finite() {
         return Err(WorldFailure::NonFiniteState {
             world: world_id,
@@ -1872,7 +1890,10 @@ fn check_state_finite(world_id: usize, data: &BatchWorldData) -> Result<(), Worl
     Ok(())
 }
 
-fn check_controls_finite(world_id: usize, data: &BatchWorldData) -> Result<(), WorldFailure> {
+pub(super) fn check_controls_finite(
+    world_id: usize,
+    data: &BatchWorldData,
+) -> Result<(), WorldFailure> {
     for (i, &v) in data.ctrl.iter().enumerate() {
         if !v.is_finite() {
             return Err(WorldFailure::NonFiniteControl {
@@ -2015,20 +2036,7 @@ pub fn fwd_position(
     }
     data.ncon = data.contacts.len();
 
-    // Potential energy: gravity (respecting `gravcomp`) + passive joint springs.
-    let grav = model.gravity;
-    let mut e_pos = 0.0;
-    for b in 0..model.nbody {
-        let g_scale = 1.0 - model.body_gravcomp[b];
-        e_pos -= model.body_mass[b] * g_scale * vdot(grav, data.xipos[b]);
-    }
-    for i in 0..nv {
-        let k = model.dof_stiffness[i];
-        if k > 0.0 {
-            let dq = scalar_joint_qpos(model, &data.qpos, i) - model.dof_spring_ref[i];
-            e_pos += 0.5 * k * dq * dq;
-        }
-    }
+    let e_pos = potential_energy(model, data);
     if !e_pos.is_finite() {
         return Err(WorldFailure::Diverged {
             world: world_id,
@@ -2041,6 +2049,24 @@ pub fn fwd_position(
     data.pos_evals += 1;
     data.computed_stage = BatchStage::Position;
     Ok(())
+}
+
+/// Gravity (respecting `gravcomp`) and passive joint springs at the current CoMs.
+pub(super) fn potential_energy(model: &BatchWorldModel, data: &BatchWorldData) -> f64 {
+    let grav = model.gravity;
+    let mut e_pos = 0.0;
+    for b in 0..model.nbody {
+        let g_scale = 1.0 - model.body_gravcomp[b];
+        e_pos -= model.body_mass[b] * g_scale * vdot(grav, data.xipos[b]);
+    }
+    for i in 0..model.nv {
+        let k = model.dof_stiffness[i];
+        if k > 0.0 {
+            let dq = scalar_joint_qpos(model, &data.qpos, i) - model.dof_spring_ref[i];
+            e_pos += 0.5 * k * dq * dq;
+        }
+    }
+    e_pos
 }
 
 /// Evaluate `Velocity` stage using an explicit committed contact slice (either
@@ -2300,18 +2326,7 @@ pub fn fwd_acceleration(
         if !data.tree_awake[model.dof_tree[dof]] {
             continue;
         }
-        let u = clamp_range(data.ctrl[a], model.act_ctrl_range[a]);
-        let gear = model.act_gear[a];
-        let kp = model.act_kp[a];
-        let f_raw = if kp > 0.0 {
-            let q_dof = scalar_joint_qpos(model, &data.qpos, dof);
-            let v_dof = data.qvel[dof];
-            kp * (u - gear * q_dof) - model.dampratio_kv[a] * (gear * v_dof)
-        } else {
-            u
-        };
-        let f_clamped = clamp_range(f_raw, model.act_force_range[a]);
-        data.qfrc_actuator[dof] += gear * f_clamped;
+        data.qfrc_actuator[dof] += actuator_effort(model, data, a);
     }
 
     // World-frame external body wrenches applied at CoM `xipos[b]`, projected via `J_b^T`.
