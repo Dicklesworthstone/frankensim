@@ -264,7 +264,8 @@ try {
   await page.waitForSelector('#oboe[data-ready="whole"]');
   await page.waitForFunction(() => /^Lungs 4000 mL\nLips \d\.\d\d · Keys \d+\.\d\d N$/.test(document.querySelector("#contact").textContent));
   await page.keyboard.down("n");
-  await page.waitForFunction(() => /^Lungs 3\d\d\d mL/.test(document.querySelector("#contact").textContent));
+  // The refill follows the audio clock. After a short note it is over before a loaded machine draws it.
+  await page.waitForFunction(() => /^Lungs 3[0-5]\d\d mL/.test(document.querySelector("#contact").textContent));
   await page.keyboard.up("n");
   await page.waitForFunction(() => /^Inhale /.test(document.querySelector("#contact").textContent));
   await page.waitForFunction(() => document.querySelector("#contact").textContent.startsWith("Lungs 4000 mL"));

@@ -2,7 +2,7 @@ import * as T from 'three'
 import {recitalRenderer} from './recitalRenderer'
 import {restingTip} from './dudukHands'
 import {ventGrip} from './anatomy/ventGrip'
-import {lowerFace} from './anatomy/embouchure'
+import type {lowerFace} from './anatomy/embouchure'
 import {chest,oralFrame,Part} from './windAnatomy'
 import adult from '../../../data/anatomy/human/airway.json' with {type:'json'}
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
@@ -460,6 +460,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   let thorax:ReturnType<typeof chest>|undefined
   let mouth:ReturnType<typeof embouchure>|undefined
   let cheeks:ReturnType<typeof lowerFace>|undefined
+  let makeFace:typeof lowerFace|undefined,faceAsked=false
   let grip:number[][],geometry:Geometry
   let length=490,focus='whole',roll=-.77,yaw=.43,slope=0,zoom=1,pan=0
   let drag:number|undefined,cutRoll=0,face:1|-1=1
@@ -738,9 +739,15 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
         motion=true
       }
     }
-    if(lips&&mouth&&!cheeks){
+    // The head is a separate download, fetched when it is first asked for.
+    if(lips&&!faceAsked){
+      faceAsked=true
+      import('./anatomy/embouchure').then(m=>{makeFace=m.lowerFace;dirty=true},
+        error=>console.warn('The face could not be loaded.',error))
+    }
+    if(lips&&mouth&&makeFace&&!cheeks){
       const tip=mouth.tip
-      cheeks=lowerFace((x,z,gap)=>bearing(Math.max(0,x-tip),z,gap))
+      cheeks=makeFace((x,z,gap)=>bearing(Math.max(0,x-tip),z,gap))
       pivot.add(cheeks.root)
     }
     if(cheeks){

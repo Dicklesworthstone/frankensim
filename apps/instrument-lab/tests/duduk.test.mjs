@@ -2,32 +2,40 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import worker from "../cloudflare/duduk.mjs";
-import { lowerFace } from "../src/anatomy/embouchure.ts";
 import { orderAt, pressureBands, pressureBars, projectColumn, strongestBand, timeOffset, windowSize } from "../src/dudukSpectrum.ts";
 
-test("G3 · inflating the cheeks leaves the lip seal on both moving blades", () => {
+test("G3 · inflating the cheeks leaves the lip seal on both moving blades", async t => {
+  // The face carries a sculpted head, which the page's bundler reads as text.
+  const { createServer } = await import("vite");
+  const server = await createServer({root: import.meta.dirname + "/..", configFile: false, appType: "custom",
+    server: {middlewareMode: true, hmr: false, ws: false, watch: null}, optimizeDeps: {noDiscovery: true}});
+  t.after(() => server.close());
+  const { lowerFace } = await server.ssrLoadModule("/src/anatomy/embouchure.ts");
   // Two flat plates of known thickness with a variable air gap.
   const seat = (_, z, gap) => Math.abs(z) < 9 ? .22 + gap / 2 : 0;
-  const face = lowerFace(seat);
+  const face = lowerFace(seat), [lips] = face.root.children;
   function sample(gap, cheek) {
     face.pose({upper: [.16, .12], lower: [.29, .14], jaw: .03, cheek}, gap);
-    return face.root.children.map(({geometry}, j) => {
-      const p = geometry.getAttribute("position");
-      let clearance = Infinity, left = 0, right = 0;
-      for (let i = 0; i < p.count; i++) {
-        const y = p.getY(i), z = p.getZ(i);
-        assert.ok(Number.isFinite(p.getX(i) + y + z));
-        if (Math.abs(z) < 9) clearance = Math.min(clearance, (j ? -y : y) - seat(0,z,gap));
-        left = Math.min(left, z);
-        right = Math.max(right, z);
+    const p = lips.geometry.getAttribute("position").array.slice();
+    assert.ok(p.every(Number.isFinite));
+    // Each lip touches its own blade, and no point of it lies inside.
+    for (const [name, side] of [["upper", 1], ["lower", -1]]) {
+      let clearance = Infinity;
+      for (let i = 0; i < p.length; i += 3) {
+        const y = side * p[i+1], z = p[i+2];
+        if (Math.abs(z) < 9 && y > 0) clearance = Math.min(clearance, y - seat(0,z,gap));
       }
-      assert.ok(Math.abs(clearance) < 1e-6);
-      assert.ok(Math.abs(left + right) < 1e-5);
-      return right - left;
-    });
+      assert.ok(Math.abs(clearance) < 1e-6, name + " lip " + clearance + " mm off its blade");
+    }
+    return p;
   }
-  const initial = sample(.1, 0), full = sample(.3, 17);
-  assert.ok(full.every((v,i) => v > initial[i] && v <= initial[i] + 34));
+  const initial = sample(.1, 0), full = sample(.3, 17), most = [0, 0];
+  for (let i = 2; i < full.length; i += 3) {
+    const right = +(initial[i] > 0), out = (right ? 1 : -1) * (full[i] - initial[i]);
+    assert.ok(out >= 0 && out <= 17);
+    most[right] = Math.max(most[right], out);
+  }
+  assert.ok(most[0] > 3 && Math.abs(most[0] - most[1]) < .02 * most[0], "cheeks " + most + " mm out");
   assert.deepEqual(sample(.1, 0), initial);
 });
 

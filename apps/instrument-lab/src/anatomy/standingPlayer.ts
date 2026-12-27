@@ -57,8 +57,10 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
     bearing:{point:metres(from(0,0,2000)),normal:front},hem:-690});
   const pose={left:{shoulder:metres(arms[0].shoulder),elbow:metres(arms[0].elbow)},right:{shoulder:metres(arms[1].shoulder),elbow:metres(arms[1].elbow)}};
   // The lips part round the tube and close again beside it.
+  let portrait!:T.Mesh;
   person.traverse(o=>{
     if(o.name!=="Portrait"||!(o instanceof T.Mesh))return;
+    portrait=o;
     const p=o.geometry.getAttribute("position") as T.BufferAttribute,q=v();
     for(let i=0;i<p.count;i++){
       q.fromBufferAttribute(p,i).multiplyScalar(1000).sub(mouth);
@@ -94,7 +96,7 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
     limbs.spindle(way(.30),way(.86),13,14,0x9fc6c8);
     limbs.build(lungs.root);
   }
-  return{root,arms,
+  return{root,arms,portrait,
     /** `air` holds the two lungs [ml] and the travel of the diaphragm [mm]. `inside` takes the clothes and the skin off. */
     pose(air:readonly[number,number,number],inside:boolean){
       sleeves.visible=!inside;

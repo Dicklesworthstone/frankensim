@@ -3,7 +3,7 @@
 // outside wall. The motion is a reconstruction from contact coordinates.
 import * as T from "three";
 import { Part, chest, dentition } from "../windAnatomy";
-import { lowerFace } from "./embouchure";
+import type { lowerFace } from "./embouchure";
 import adult from "../../../../data/anatomy/human/airway.json" with {type:"json"};
 
 const { smoothstep } = T.MathUtils;
@@ -224,40 +224,45 @@ function oral(root:T.Group, surface:Surface) {
   };
 }
 
+/** The face around the tube, once it is loaded: how it is built, the whole player's head, and the angle between the tube
+ *  and the way that head looks [rad]. */
+export type Face={build:typeof lowerFace;head:T.Mesh;bow:number};
 export function oralValve(parent:T.Group, surface:Surface) {
   const cut = new T.Group();
   parent.add(cut);
   let mouth: ReturnType<typeof oral> | undefined, lungs: ReturnType<typeof chest> | undefined;
   let face: ReturnType<typeof lowerFace> | undefined;
-  return (view:string, row?:Float32Array, cage=false)=>{
+  return (view:string, row?:Float32Array, cage=false, person?:Face)=>{
     cut.visible=view==="mouth";
-    if(view==="lips" && row) {
+    if(view==="lips" && row && person) {
       if(!face) {
         // Place the wet margin over the same contact strip as the section.
         // Project both surfaces onto the moving wall at each lateral point.
         const offset=2;
-        face=lowerFace((x,z,opening)=>{
+        face=person.build((x,z,opening)=>{
           // Keep the central seal on the valve. A rounded opening at
           // either side has the same area as the rectangular flow port.
           const width=1000*adult.corner_width_m;
           const r=Math.abs(z)-15;
           const part=Math.abs(r)<width/2 ? opening*2/Math.PI*Math.sqrt(1-(2*r/width)**2) : 0;
           return Math.max(surface(x+offset,z),part);
-        },.68,.3); // both lips are drawn in over the teeth to cushion the blades
+        },.68,.3,person.bow); // both lips are drawn in over the teeth to cushion the blades
         // Recessed inner cheek seen through either open corner.
         const lining=new T.Mesh(new T.SphereGeometry(1,32,16),
           new T.MeshStandardMaterial({color:0x39161b,roughness:.7}));
         lining.position.set(-9,0,0);
-        lining.scale.set(5,6,24);
+        lining.scale.set(4,3,14);
         face.root.add(lining);
         face.root.position.x=offset;
         parent.add(face.root);
+        face.wear(person.head);
       }
       // Compression is displacement relative to the blade surface, in m.
       // Earlier takes have a fixed cheek wall.
       const top=1000*row[6]!, base=1000*row[7]!;
       face.pose({upper:[top,top],lower:[base,base],jaw:lever*Math.sin(row[3]!),cheek:1000*(row[18]??0)},
         1000*(row[17]??0));
+      person.head.visible=false;
     }
     if (face) face.root.visible=view==="lips" && !!row;
     if(cut.visible && row) {

@@ -803,7 +803,7 @@ function listeningPaths(model: T.Group, geometry: PickupGeometry, end: number,
 }
 
 type PlayerSection = (model:T.Group, surface:(x:number,z?:number)=>number) =>
-  (view:string, sensors?:Float32Array, cage?:boolean)=>void;
+  (view:string, sensors?:Float32Array, cage?:boolean, person?:import("./anatomy/valve").Face)=>void;
 function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   const body = new T.Group(), keyGroup = new T.Group(), field = new T.Group();
   const reed = new T.Group(), ports = new T.Group(), flow = new T.Group();
@@ -913,14 +913,16 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   const keys = keywork(keyGroup,layout,silver,bronze);
   const playKeys=keyHands(model,keys);
   let dressed:ReturnType<typeof import("./anatomy/standingPlayer").standingPlayer> | undefined;
+  let face:import("./anatomy/valve").Face | undefined;
   // The head, coat and legs are a separate download, fetched when they are first asked for.
   async function dress() {
     if(dressed) return;
-    const {standingPlayer}=await import("./anatomy/standingPlayer");
+    const [{standingPlayer},{lowerFace}]=await Promise.all([import("./anatomy/standingPlayer"),import("./anatomy/embouchure")]);
     const at=([x,y,z]:readonly number[])=>vector(x!,z!,-y!);
-    dressed??=standingPlayer(model,{mouth:vector(5,0,0),away:vector(1,0,0),top:vector(0,1,0),...stance},
+    dressed??=standingPlayer(model,{mouth:vector(2,0,0),away:vector(1,0,0),top:vector(0,1,0),...stance},
       [at(palms[0]!.wrist),at(palms[1]!.wrist)],[vector(1,0,0),vector(1,0,0)],
-      (x,z)=>Math.abs(z)<3.6 ? (foil.visible && openFoil ? openFoil : open).surface(Math.max(x+5,.1),z) : 0);
+      (x,z)=>Math.abs(z)<3.6 ? (foil.visible && openFoil ? openFoil : open).surface(Math.max(x+2,.1),z) : 0);
+    face??={build:lowerFace,head:dressed.portrait,bow:stance.droop-stance.bow};
   }
   const plumes = keys.map(({x,seat,angle}) =>
     arrow(ports,[x,(seat+6)*Math.cos(angle),(seat+6)*Math.sin(angle)],angle,73));
@@ -991,13 +993,15 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
       if (ports.visible) plumes[i]!(sample[flows+i]!);
       if (register.visible && i<3) octaveFlow[i]!(sample[flows+i]!);
     });
-    playKeys(view==="hands" || whole && dressed ? contacts : undefined,anatomy,sample,whole);
-    showPlayer?.(view,contacts,anatomy);
+    // The close-up of the lips is the same person: the coat and the hands stay on, and a finer face takes the head's place.
+    const person=whole || view==="lips";
+    playKeys(view==="hands" || person && dressed ? contacts : undefined,anatomy && !(view==="lips"),sample,person);
     if(dressed) {
-      dressed.root.visible=whole;
+      dressed.root.visible=person;
       const air=contacts?.subarray(oralAt);
-      if(whole && air) dressed.pose([air[10]!*1e6,air[11]!*1e6,air[12]!*1000],anatomy);
+      if(person && air) dressed.pose([air[10]!*1e6,air[11]!*1e6,air[12]!*1000],whole && anatomy);
     }
+    showPlayer?.(view,view==="lips" ? contacts?.subarray(oralAt) : contacts,anatomy,face);
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i])))
       paint(sample,tap,window,soaked);
   }
@@ -1166,13 +1170,16 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
     return;
   }
   if (view==="lips") {
-    const centre=vector(.016,0,0);
+    const centre=inside ? vector(.016,0,0) : vector(.008,.004,0);
     stage.getObjectByName("concert")!.visible=true;
     stage.getObjectByName("backdrop")!.visible=false;
-    stage.rotation.set(.13,inside ? -.58 : -.97,-.14);
+    // The head upright on the screen, as in the whole view.
+    stage.quaternion.setFromAxisAngle(vector(0,0,1),-stance.droop)
+      .premultiply(new T.Quaternion().setFromAxisAngle(vector(0,1,0),inside ? -.58 : -.97))
+      .premultiply(new T.Quaternion().setFromAxisAngle(vector(1,0,0),.13));
     stage.position.copy(centre).negate().applyQuaternion(stage.quaternion);
     camera.fov=30;
-    const reach=inside ? Math.max(.014,.027/aspect) : Math.max(.039,.057/aspect);
+    const reach=inside ? Math.max(.014,.027/aspect) : Math.max(.047,.066/aspect);
     controls.target.set(0,0,0);
     camera.position.set(0,0,reach/Math.tan(T.MathUtils.degToRad(15)));
     camera.zoom=1;
@@ -1749,7 +1756,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       const pinch=name==="mouth" || name==="lips", zoom=pinch && inside!==anatomy;
       const moved=name==="sound" && station!==tap;
       if(name==="hands" || pinch || name==="chest" || name==="whole") {
-        const hand=name==="hands", whole=name==="whole";
+        const hand=name==="hands", whole=name==="whole" || name==="lips";
         const grip=hand ? probe.subarray(119,119+oralAt) : probe.subarray(whole ? 119 : 119+oralAt);
         const oral=grip.length-(whole ? oralAt : 0);
         if((hand ? grip.length!==oralAt : oral!==16 && oral!==18 && oral!==22) || !grip.every(Number.isFinite))
@@ -1774,8 +1781,8 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
         canvas.setAttribute("aria-busy","true");
         canvas.removeAttribute("data-ready");
       }
-      if(name==="whole" && view!==name)
-        dress().then(()=>{if(!disposed && view==="whole"){probeChanged=true;request()}},
+      if((name==="whole" || name==="lips") && view!==name)
+        dress().then(()=>{if(!disposed && view===name){probeChanged=true;request()}},
           error=>console.warn("The player could not be loaded.",error));
       // The previous pose may still be a reed close-up while a new
       // page loads. Frame the requested key together with the new view.
