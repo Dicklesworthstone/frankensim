@@ -51,8 +51,16 @@ function tones(rest:number,power:number){
   const mix=(end:number,t:number)=>[16,8,0].map(s=>{const a=rest>>s&255;return(a+((end>>s&255)-a)*t)/255;}) as [number,number,number];
   const strength=(share:number)=>Math.min(1,Math.abs(share))**power,shades=ends.map(end=>
     Array.from({length:LEVELS+1},(_,i)=>new T.Color().setRGB(...mix(end,i/LEVELS),T.SRGBColorSpace)));
+  const from=(shades:T.Color[][])=>(share:number)=>shades[share>0?1:0]![Math.round(LEVELS*strength(share))]!;
   return{
-    of:(share:number)=>shades[share>0?1:0]![Math.round(LEVELS*strength(share))]!,
+    of:from(shades),
+    /** The same for a surface with a colour of its own, as metal has. That colour gives way to the shade within the first
+     *  two fifths of the strengths. Mixed evenly, blue on gold would pass through a green that no legend shows. What is
+     *  painted multiplies the surface's colour, so the shade is divided by it. */
+    over:(own:T.Color)=>from(shades.map(row=>row.map((c,i)=>{
+      const t=Math.min(1,2.5*i/LEVELS),part=(a:number,b:number)=>1-t+t*a/Math.max(b,.001);
+      return new T.Color(part(c.r,own.r),part(c.g,own.g),part(c.b,own.b));
+    }))),
     bar:`linear-gradient(90deg,${Array.from({length:33},(_,i)=>`rgb(${mix(ends[i>16?1:0],strength(i/16-1)).map(q=>Math.round(255*q)).join(" ")})`).join(",")})`,
   };
 }
@@ -72,6 +80,13 @@ export class Lingering{
 }
 /** The enclosed air's pressure hugs the skin. Most of it is a few hundredths of the largest, and still a pattern. */
 export const airTones=tones(0xf4efe4,.35),skinTones=tones(0xffffff,.7);
+const painted=new Map([[0xffffff,skinTones.of]]);
+/** What to paint on a skin or a cymbal of this colour: nothing at rest, the legend's colours in motion. */
+export function tonesOver(surface:T.Color){
+  const own=surface.getHex(),tone=painted.get(own)??skinTones.over(surface);
+  painted.set(own,tone);
+  return tone;
+}
 
 export class Section{
   readonly group:T.Group;

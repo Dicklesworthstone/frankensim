@@ -361,7 +361,7 @@ function bodyTools(parent:HTMLElement,station:Station,playing=false){
 function tools(){
   if(!transport)return;
   for(const [k,b] of viewButtons){b.hidden=!allowed(k);b.disabled=!!live;pressed(b,k===view);}
-  const [,label,title]=views[view],m=transport.take.meta;
+  const m=transport.take.meta,[,label,plain]=views[view],title=m.gold&&view==="wires"?"Twenty gold coils":plain;
   // A bongo is met by a finger, the bass drum by its beater.
   write("section",label.replace("Stick",tool(piece).replace(/^./,a=>a.toUpperCase())));write("probe",view==="head"||view==="strike"||view==="air"||view==="energy"?`${title}: ${said(piece)}`:title);
   write("lesson",hasStroke(piece)||view!=="head"&&view!=="air"&&view!=="energy"?lessonFor(view,piece,m.gold):

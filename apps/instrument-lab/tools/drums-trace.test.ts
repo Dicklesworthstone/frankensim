@@ -1,11 +1,11 @@
 import {test} from "bun:test";
 import assert from "node:assert/strict";
-import {Group,MeshBasicMaterial,Quaternion,Vector3 as V} from "three";
+import {Color,Group,MeshBasicMaterial,Quaternion,Vector3 as V} from "three";
 import {PadPlane,balance,layFingers,leanFor,playingArm} from "../src/anatomy/strikingHand";
 import adult from "../../../data/anatomy/human/arm.json";
 import {Motion,patternPeak,patterns,RATE,type Meta,type Stroke,type Take} from "../src/drums/trace";
 import {RINGS,SPOKES,type DrumSet} from "../src/drums/set";
-import {Lingering,airTones} from "../src/drums/air";
+import {Lingering,airTones,skinTones,tonesOver} from "../src/drums/air";
 import {Sticks} from "../src/drums/sticks";
 import {compareLoads,matchedBands,mismatch,toneOf} from "../src/drums/tone";
 import {between,brightness,peaks,transform} from "../src/drums/plots";
@@ -408,4 +408,22 @@ test("a colour's strength fades while a take plays, and a stopped picture shows 
   const rest=airTones.of(0),far=(x:number)=>{const c=airTones.of(x);return Math.hypot(c.r-rest.r,c.g-rest.g,c.b-rest.b);};
   assert.equal(far(0),0);
   assert.ok(far(.01)>0&&far(.1)>far(.01)&&far(1)>far(.1)&&far(-1)>far(-.1));
+});
+
+test("metal at rest keeps its own colour, and moving metal shows the legend's blue and orange, never a green",()=>{
+  for(const hex of [0xf6b23c,0xffcf62,0xd3a058,0xe9bd72]){
+    const own=new Color(hex),tone=tonesOver(own);
+    assert.deepEqual(tone(0).toArray(),[1,1,1]);
+    // A strength is |share|**.7: from .28 on the metal's colour has given way.
+    for(const share of [-1,-.5,-.3,.3,.5,1]){
+      const seen=tone(share).clone().multiply(own),due=skinTones.of(share);
+      for(const k of ["r","g","b"] as const)assert.ok(Math.abs(seen[k]-due[k])<1e-6,`${hex.toString(16)} at ${share}`);
+    }
+    for(let share=0;share<=1;share+=.01){
+      const {r,g,b}=tone(-share).clone().multiply(own);
+      assert.ok(g<1.2*Math.max(r,b),`${hex.toString(16)} moving away at ${share}: ${r}, ${g}, ${b}`);
+    }
+  }
+  // Film has no colour to give way.
+  assert.equal(tonesOver(new Color(0xffffff)),skinTones.of);
 });

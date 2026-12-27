@@ -8,7 +8,7 @@ import {alongWire,wireRow} from "./surface";
 import {assemble,bar,box,drawing,group,line,material,mesh,peg,section,tau,up,v} from "../steinwayCraft";
 import geometry from "./geometry.json";
 import controller from "../../../../data/instruments/descriptions/drums/controller.json" with {type:"json"};
-import {Lingering,Section,skinTones,type Hollow} from "./air";
+import {Lingering,Section,tonesOver,type Hollow} from "./air";
 import {packedNormals} from "../packedNormals";
 import type {Station} from "./technique";
 
@@ -100,8 +100,9 @@ function surface(parent:T.Object3D,mat:T.MeshStandardMaterial,radius:number,inne
     },
     colour(field,scale,linger=false){
       lingering.begin(linger);
+      const tone=tonesOver((m.material as T.MeshStandardMaterial).color);
       for(let i=0;i<count;i++){
-        const tint=skinTones.of(lingering.share(i,field?(field[i]??0)*scale:0));
+        const tint=tone(lingering.share(i,field?(field[i]??0)*scale:0));
         c.setXYZ(i,tint.r,tint.g,tint.b);
       }
       c.needsUpdate=true;
@@ -528,6 +529,7 @@ function snareWires(g:T.Object3D,m:Finishes,D:number){
   const set=(rows?:KitField["wires"],h=1,scale=1)=>{
     if(!rows&&still)return;
     still=!rows;
+    const tone=tonesOver((strands.material as T.MeshStandardMaterial).color);
     for(let i=0;i<w.strands;i++){
       const row=rows?.[wireRow(offset(i),h)];
       for(let j=0;j<=steps;j++){
@@ -535,7 +537,7 @@ function snareWires(g:T.Object3D,m:Finishes,D:number){
         // The end rings stay on the two bars. Positive travel points down.
         const moving=j>0&&j<steps&&row;
         const drop=moving?alongWire(row.displacement,x,h):0;
-        const tint=skinTones.of(moving?-scale*alongWire(row.v,x,h):0);
+        const tint=tone(moving?-scale*alongWire(row.v,x,h):0);
         for(let k=a;k<=a+sides;k++){
           pos.setY(k,flat.getY(k)-drop);
           color.setXYZ(k,tint.r,tint.g,tint.b);
