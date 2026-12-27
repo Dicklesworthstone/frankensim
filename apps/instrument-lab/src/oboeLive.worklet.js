@@ -41,6 +41,9 @@ const phrase = [
 // tube starts an octave up when it is hurried.
 // G to B of the first octave have the slits at which this reed still closes in every period. Up to 18% wider, as here until
 // 27 December, it only trembles: A flat came out hollow and 14 dB under the G. Their middling breaths make them about equally loud.
+// The first finger of the right hand shades B 4, the middle one C 5: both stood 7 to 19 cents sharp of the page's own A.
+// G 5 has slits 8% closer, against the same scale. Shading A 4, B flat 4 and E flat 5 brought them into tune as well, but it
+// took 3 to 15 dB from their partials above 1.5 kHz, and listeners heard a flute; they stay as sharp as they were.
 const fingers = [
   [7340032, 8800, [8300, 8800, 9944], [414, 430, 473], [0.1, 0.1, 0.1]],
   [6815744, 7700, [7400, 8000, 8500], [410.4, 437, 458.8], [0, 0, 0]],
@@ -53,15 +56,15 @@ const fingers = [
   [7698432, 5900, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [117.4, 146.2, 182.3, 225.5, 275.8, 335.6, 412, 508.9], [0, 0, 0, 0, 0, 0, 0, 0]],
   [7631872, 6250, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [114.9, 144.4, 180.2, 223.9, 275.3, 337, 415.9, 478], [0, 0, 0, 0, 0, 0, 0, 0]],
   [7697664, 6500, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [115.1, 139, 167.2, 205.1, 255.3, 310.8, 379.2, 444], [0.071, 0.074, 0.078, 0.082, 0.068, 0.049, 0.033, 0.036]],
-  [7697536, 5900, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [124, 151.9, 184.4, 226.9, 276.7, 337.2, 413.8, 492.5], [0, 0, 0, 0, 0.01, 0.024, 0.036, 0.036]],
-  [7692480, 5850, [2700, 4000, 5200, 6500, 9600], [129.6, 182, 231.4, 289.2, 427.2], [0.12, 0.15, 0.17, 0.17, 0.17]],
+  [7693440, 5900, [2700, 3246, 3902, 4691, 5640, 6781, 8152, 9800], [124, 151.9, 184.4, 226.9, 276.7, 337.2, 413.8, 492.5], [0, 0, 0, 0, 0.01, 0.024, 0.036, 0.036]],
+  [7667904, 5850, [2700, 4000, 5200, 6500, 9600], [129.6, 182, 231.4, 289.2, 427.2], [0.12, 0.15, 0.17, 0.17, 0.17]],
   [7864352, 6860, [3400, 4200, 5200, 6500, 8100, 10000], [149, 212, 268, 341, 428.5, 441], [0, 0, 0, 0, 0, 0], [5, 0.1]],
   [7602208, 6580, [2700, 4125, 6302, 7789, 11900], [134.2, 191, 304.2, 400.6, 756.1], [0, 0.024, 0.034, 0.029, 0]],
   [7733252, 6580, [3400, 4200, 5200, 6500, 8100, 10000], [142, 177, 225, 296.5, 369.2, 419], [0, 0, 0, 0, 0, 0]],
   [8192004, 6580, [2700, 4125, 6302, 7789, 11900], [117.1, 185.6, 285.7, 350.5, 516.1], [0.06, 0.06, 0.06, 0.06, 0.06]],
   [7700484, 6860, [3400, 4200, 5200, 6500, 8100, 10000], [132.3, 168.4, 216.3, 279, 356.8, 440], [0.12, 0.12, 0.12, 0.12, 0.12, 0.12]],
   [7692292, 6860, [3400, 4200, 5200, 6500, 8100, 10000], [123.7, 156.5, 201.3, 259.8, 329.8, 413.9], [0.32, 0.32, 0.32, 0.32, 0.32, 0.32]],
-  [7696388, 6860, [3000, 4749, 5975, 7517, 11900], [102.6, 169.1, 213.5, 266.6, 402.3], [0.317, 0.334, 0.33, 0.319, 0.274]],
+  [7696388, 6860, [3000, 4749, 5975, 7517, 11900], [94.4, 155.6, 196.4, 245.3, 370.1], [0.317, 0.334, 0.33, 0.319, 0.274]],
   [7698434, 6860, [3000, 4749, 5975, 7517, 11900], [100.5, 165.5, 209, 261, 394.2], [0.412, 0.422, 0.416, 0.404, 0.36]],
   [7697409, 6860, [3000, 4749, 5975, 7517, 11900], [94.1, 157.4, 199.4, 249.1, 372.7], [0.416, 0.448, 0.449, 0.439, 0.388]],
   [7698441, 8610, [5292, 6223, 7318, 10119, 11900], [151.5, 182.5, 215.8, 286.1, 320.7], [0.459, 0.464, 0.465, 0.454, 0.442]],
@@ -78,10 +81,10 @@ const fade = (x) => {
 // which the opening keys follow the closing ones, and the wait of the octave keys.
 const order = {
   15: [-6, 10], 18: [-6, 0], 43: [-6, 18], 63: [-3, 0], 88: [-3, 0], 113: [-3, 0], 134: [6, 0],
-  138: [6, 0], 161: [-3, 0], 163: [-6, 0], 188: [-6, 0], 190: [-3, 10], 192: [0, 10],
+  129: [-6, 0], 138: [6, 0], 161: [-3, 0], 163: [-6, 0], 188: [-6, 0], 190: [-3, 10], 192: [0, 10],
   211: [-6, 0], 213: [-6, 0], 215: [-6, 18], 217: [-6, 18], 227: [-6, 0], 231: [3, 0],
   240: [-6, 18], 241: [3, 10], 242: [-6, 18], 243: [-3, 10], 265: [0, 18], 267: [6, 10],
-  268: [6, 18], 281: [6, 0], 290: [3, 10], 291: [-6, 18], 292: [0, 10], 293: [0, 10],
+  268: [6, 18], 276: [-6, 0], 281: [6, 0], 290: [3, 10], 291: [-6, 18], 292: [0, 10], 293: [0, 10],
   306: [3, 0], 313: [-6, 0], 315: [6, 18], 316: [-6, 18], 317: [0, 18], 318: [0, 10],
   328: [6, 0], 329: [-3, 0], 330: [6, 0], 331: [6, 0], 332: [-6, 0], 334: [-6, 0], 336: [-6, 0],
   346: [3, 10], 347: [6, 10], 348: [3, 10], 349: [6, 18], 359: [6, 0], 361: [-3, 0],
@@ -118,6 +121,13 @@ const STAY = {
 // Slit of the five lowest notes as they start, against that of the held note:
 // closer at first, giving way as the reed answers. E flat asks for firmer lips
 // too. Low E coming from another note needs an open slit and slack lips.
+// Below this breath the seven lowest keys either stay silent or answer an octave up, and once up they stay there. On a breath
+// that swells from nothing, as from a breath controller or the slider, the player waits with the tongue on the reed until there
+// is enough; when it fades below, the note ends. From here to a third of the full effort they get the least breath that holds them.
+const LONG = 7, SPEAKS = 0.2;
+// Slurred from C 5 and higher to D, E flat and E at nearly full breath: slit, breath and control blocks. On these the chest
+// can let the breath down at once, and the note no longer bulges by 8 to 10 dB. Softer, the older FALL lands more surely.
+const FULL = { 2: [0.3, 0.3, 45], 3: [0.35, 0.4, 30], 4: [0.3, 0.3, 45] };
 const START = [-0.25, -0.1, -0.05, -0.15, -0.1];
 // The same five slurred to from C 5 and higher: slit, breath, and the control blocks they
 // take to come back. Rehearsed from four keys at two breaths, in 37 ways; C and E flat
@@ -129,6 +139,12 @@ const FALL = [[-0.05, 0.15, 90], [0.1, 0.2, 60], [0.2, 0.35, 90], [0.3, 0.4, 90]
 // and more breath. The one of 33 tried that came soonest to the held note's pitch without its octave; chosen on this model
 // alone. Slurred to from C 5 and higher it takes the row it had, on which it leaves the octave sooner.
 const F_FROM_ABOVE = [7634944, 7280, [6600, 6900, 7800, 8800, 9800], [348, 359.6, 400.2, 446.6, 496.5], [0, 0, 0, 0, 0]];
+
+// How a player ends a note that the tongue does not stop: the breath runs out, by this share of what it was, ms after the
+// key is let go. Mouth pressure of an expert clarinettist at the end of a normal note, read from Fig. 4b of Almeida, Li, Smith
+// and Wolfe, ISMRA 2016, paper 86, as far as that reed sounds; from there it goes on straight to nothing, by choice. Here too
+// the reed stops on its own when too little is left.
+const ENDS = [[0, 50, 84, 107, 131, 150, 320], [1, 0.92, 0.82, 0.74, 0.65, 0.59, 0]];
 
 function ease(x) {
   const u = Math.max(0, Math.min(1, x));
@@ -186,11 +202,13 @@ export function instrument(api) {
     was = 0,
     tail = 0,
     clock = 0,
+    waiting = -1,
     remaining = 0,
     nextPressure = 0,
     dirty = true,
     packet = new Float32Array(api.memory.buffer, rest, frames);
-  const decay = 84;
+  // Length of the ending in blocks; mouth pressure, slit and lips when the key was let go.
+  let decay = 84, given = 0, slit = 0, grip = 0;
   let score = -1,
     left = 0;
   // Manual and CC92 strokes use the same contact as a key repetition.
@@ -261,15 +279,31 @@ export function instrument(api) {
       nextTouch = held && score < 0 && hz ? clock + rest / hz : Infinity;
     }
     if (event.demo) {
+      waiting = -1;
       nextTouch = Infinity;
       remaining = 0;
       score = 0;
       left = 0;
       return;
     }
-    if (!("key" in event)) return;
+    if (!("key" in event)) {
+      if (score >= 0) return;
+      if (held && key < LONG && breath < SPEAKS) {
+        const k = key;
+        finger({ key: null, release: 22 });
+        nextTouch = Infinity;
+        waiting = k;
+      } else if (waiting >= 0 && breath >= SPEAKS + 0.03) {
+        finger({ key: waiting });
+        waiting = -1;
+        nextTouch = tongueHz ? clock + rate / tongueHz : Infinity;
+      }
+      return;
+    }
     score = -1;
-    finger(event);
+    waiting = event.key !== null && event.key < LONG && breath < SPEAKS ? event.key : -1;
+    if (waiting < 0) finger(event);
+    else if (held) finger({ key: null, release: 22 });
     nextTouch = held && tongueHz ? clock + rate / tongueHz : Infinity;
   }
   function finger(event) {
@@ -277,8 +311,15 @@ export function instrument(api) {
     // An explicit note-off acts on its sample, including a very short tap.
     remaining = 0;
     if (event.key === null) {
-      if (event.stop) stroke = "detached";
+      // The tongue also ends a note that is only tapped: staccato is too short for the breath.
+      if (event.stop || held && beat * block < 0.15 * rate) stroke = "detached";
       release = event.stop ? 8 : (event.release ?? 17);
+      // Detached notes end on the tongue, all others on the breath.
+      if (held || event.stop) {
+        given = pressure;
+        decay = stroke === "detached" || stroke === "portato" ? 84 : Math.ceil((ENDS[0].at(-1) * release / 17 + 60) * rate / 1000 / block);
+        if (tail) tail = decay;
+      }
       held = false;
       return;
     }
@@ -295,7 +336,7 @@ export function instrument(api) {
     // From silence the tongue seals the reed while the breath builds. Within a phrase it is
     // the tip alone, long enough for the fingers to move under it.
     const tap = !held || event.tongue || repeat;
-    touch = stroke === "slur" && !tap ? 0 : !held ? attack + 3
+    touch = stroke === "slur" && !tap ? 0 : !held ? attack + (tail && event.key < 9 ? 7 : 3)
       : stroke === "detached" ? (event.key < 7 ? 17 : 13) : stroke === "portato" ? 6 : 9;
     if (event.key === 0 && touch) touch = Math.max(touch, 9);
     // Up to F sharp 4 the tongue stays longer, and from E flat 4 it presses harder: in fast
@@ -343,7 +384,7 @@ export function instrument(api) {
   function reach(k, effort, row = fingers[k]) {
     // Below the softest breath computed for the key the note would stop: the player goes there only to end it.
     const [, middle, P, G, U] = row;
-    return between(Math.max(middle * effort, P[0] * Math.min(1, effort / 0.35)), P, G, U);
+    return between(Math.max(middle * effort, P[0] * Math.min(1, effort / (k < LONG ? SPEAKS : 0.35))), P, G, U);
   }
   // The same, ms into the note. From D to F sharp 4 the breath is let down once the tube sounds. A slur
   // from a low key, on a tube that sounds already, needs no more than the held note's breath.
@@ -351,7 +392,7 @@ export function instrument(api) {
     const start = above && k === 5 ? reach(k, effort, F_FROM_ABOVE) : reach(k, effort);
     if (!STAY[k]) return start;
     const [least, swung, P, G, U] = STAY[k], w = sounding ? 1 : ease((ms - 80) / 160);
-    return between(Math.max(HOLD * effort, (least + (swung - least) * vibrato) * Math.min(1, effort / 0.35)), P, G, U)
+    return between(Math.max(HOLD * effort, (least + (swung - least) * vibrato) * Math.min(1, effort / SPEAKS)), P, G, U)
       .map((x, i) => start[i] + w * (x - start[i]));
   }
   function command() {
@@ -367,7 +408,8 @@ export function instrument(api) {
       if (score === phrase.length) phraseAir *= 1 - 0.13 * ease((age - 135) / 180);
     }
     const effort = breath * phraseAir, [jaw, lips, chest] = SWING[key].map((x) => 1.7 * x * pulse * Math.min(1, 4 * breath));
-    let [p, opening, lip] = hold(key, effort, ms, slur && from >= 0 && from < 12, slur && from >= 12);
+    const full = slur && from >= 12 && effort >= 0.93 && FULL[key];
+    let [p, opening, lip] = hold(key, effort, ms, slur && from >= 0 && (from < 12 || !!full), slur && from >= 12);
     if (held && from >= 0 && from !== key) {
       // The chest and lips take over from the note before. Down to a low note the jaw goes first.
       const old = hold(from, effort, stayed, false), low = key < from && key <= 6;
@@ -404,7 +446,10 @@ export function instrument(api) {
       }
     }
     // The long tube starts in its second mode unless the lips set the reed for it first.
-    if (key <= 4 && (from !== key || key === 0)) {
+    // Slurred down from G to B on a middling breath the reed is held closer for 80 ms: on the held slit the long tube often
+    // answered an octave up for over 100 ms. At full breath that is not needed, and the note would start with a scoop.
+    if (slur && key > 1 && key < LONG && from >= LONG && from < 12) opening *= 1 - 0.15 * (1 - ease(beat / 30)) * (1 - ease((effort - 0.65) / 0.15));
+    else if (key <= 4 && (from !== key || key === 0)) {
       const settle = 1 - ease((beat - (slur ? 0 : contactSpan)) / 30);
       // A soft low C from the tongue needs the open slit, a full one the closed.
       const set = key || slur ? 1 : Math.min(1, Math.max(0, (effort - 0.7) / 0.15));
@@ -412,7 +457,7 @@ export function instrument(api) {
       if (slur && from >= 12) {
         // Slurred down from the second octave it stays there, for as long as the note is held,
         // unless the chest pushes and the jaw drops with the fingers.
-        const [slit, push, hold] = FALL[key], w = 1 - ease(beat / hold);
+        const [slit, push, hold] = full || FALL[key], w = 1 - ease(beat / hold);
         opening *= 1 + slit * w;
         p = Math.min(11900, p * (1 + push * w));
       } else {
@@ -441,6 +486,19 @@ export function instrument(api) {
       p *= 1 - 0.12 * w;
     }
     const stopping = decay - tail, stop = stroke === "detached" || stroke === "portato";
+    if (held) [slit, grip] = [opening, lip];
+    else if (!stop) {
+      // Slit and lips go down with the breath, along the range computed for the key, so that the pitch stays.
+      const t = stopping * block * 1000 / rate * 17 / release, [T, share] = ENDS;
+      let i = 1;
+      while (i < T.length - 1 && T[i] < t) i++;
+      const left = share[i - 1] + (share[i] - share[i - 1]) * Math.min(1, (t - T[i - 1]) / (T[i] - T[i - 1]));
+      const [P, G, U] = (STAY[key] ?? fingers[key]).slice(2, 5), w = 1 - ease(t / 60);
+      [p, opening, lip] = between(given * left, P, G, U);
+      opening += (slit - opening) * w;
+      lip += (grip - lip) * w;
+      mask = now;
+    }
     const cutoff = stroke === "detached" ? 0 : Math.round(0.55 * (release - 8));
     // From B 4 up the tip leaves the blades in 8 ms, as fast as reeds have been filmed to open, and not in one step: that
     // sent a knock down the bore ahead of the note. Lower notes need the quick release, or they start an octave up.
@@ -451,7 +509,10 @@ export function instrument(api) {
     if (held) {
       // On the first note the tip seats before pressure builds behind it.
       if (wind >= 2) nextPressure += (p - pressure) * remaining / (remaining + block * Math.max(0, 4 - Math.min(wind, age)));
-    } else if (stopping >= (stroke === "detached" ? 3 : 0))
+      // Struck again while the last note still fades, a key starts as from silence, or the long tube answers an octave up.
+      else if (from < 0) nextPressure *= 0.25;
+    } else if (!stop) nextPressure = p;
+    else if (stopping >= (stroke === "detached" ? 3 : 0))
       nextPressure *= Math.max(0, 1 - 1 / Math.max(1, release - stopping));
     const support = Math.max(0, lip + lips + 0.03 * colour);
     const gap = (1 - 0.018 * travel - 0.009 * colour) * (1 - jaw);
@@ -522,14 +583,14 @@ export function instrument(api) {
       const pending = events.slice();
       const state = [key, from, held, breath, vibrato, attack, articulation, stroke, strength, release,
         travel, colour, pressure, age, beat, wind, load, touch, tail, clock, remaining, nextPressure,
-        dirty, score, left, epoch, quiet, started, tongueHz, nextTouch, contactSpan, was];
+        dirty, score, left, epoch, quiet, started, tongueHz, nextTouch, contactSpan, was, waiting, decay, given, slit, grip];
       return () => {
         new Uint8Array(api.memory.buffer).set(memory);
         events.length = 0;
         events.push(...pending);
         [key, from, held, breath, vibrato, attack, articulation, stroke, strength, release,
           travel, colour, pressure, age, beat, wind, load, touch, tail, clock, remaining, nextPressure,
-          dirty, score, left, epoch, quiet, started, tongueHz, nextTouch, contactSpan, was] = state;
+          dirty, score, left, epoch, quiet, started, tongueHz, nextTouch, contactSpan, was, waiting, decay, given, slit, grip] = state;
       };
     },
     get active() {

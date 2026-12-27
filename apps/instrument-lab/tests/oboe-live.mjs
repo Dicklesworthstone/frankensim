@@ -662,6 +662,91 @@ try {
     assert(hz && cents > -15 && cents < 50,
       `A quick F4 tongued ${from === null ? "from silence" : "after MIDI " + (from + 60)} sounded at ${hz} Hz`);
   }
+  // G3. Held notes against the page's own scale, A at 445.6 Hz. Without the shading fingers B 4 and C 5 stood up to 19 cents
+  // over it, and the G 5 up to 14 under.
+  for (const key of [11, 12, 19]) for (const breath of [0.6, 0.9]) {
+    const p = instrument(api), held = new Float32Array(4096);
+    p.play({ key, breath, vibrato: 0 });
+    for (let i = 0; i < 150; i++) {
+      const frame = p.next();
+      if (i >= 118) held.set(frame.subarray(0, 128), (i - 118) * 128);
+    }
+    const hz = frequency(held, { liveMic: true }), cents = 1200 * Math.log2(hz / 445.6) - 100 * (key - 9);
+    assert(hz && Math.abs(cents) < 15, `MIDI ${key + 60} held at breath ${breath} stands ${cents.toFixed(0)} cents off`);
+  }
+  // G3. A breath controller swells a note up from nothing, or lets it fade and come back. These ended an octave up.
+  for (const [key, from, to] of [[2, 0.03, 0.8], [3, 0.03, 0.8], [5, 0.03, 0.8], [6, 0.03, 0.8],
+    [2, 0.8, 0.2], [5, 0.8, 0.2], [6, 0.8, 0.2]]) {
+    const p = instrument(api), last = new Float32Array(4096);
+    p.play({ key, breath: from, vibrato: 0 });
+    for (let i = 0; i < 420; i++) {
+      // Up in 300 ms; or down in 300 ms, 400 ms there, and up again.
+      const u = from < to ? Math.min(1, i / 112) : i < 112 ? i / 112 : Math.max(0, Math.min(1, (375 - i) / 112));
+      if (i % 3 === 0) p.play({ breath: from + (to - from) * u });
+      const frame = p.next();
+      if (i >= 388) last.set(frame.subarray(0, 128), (i - 388) * 128);
+    }
+    const hz = frequency(last, { liveMic: true });
+    assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (key - 9)) < 60,
+      `MIDI ${key + 60} with the breath moving from ${from} to ${to} ended at ${hz} Hz`);
+  }
+  // G3. Slurred down from A flat to B on a middling breath, the long tube stood an octave up for 200 ms and more.
+  for (const [from, to, breath] of [[8, 5, 0.5], [10, 5, 0.5], [11, 5, 0.5], [9, 5, 0.6], [11, 2, 0.7]]) {
+    const p = instrument(api), early = new Float32Array(4096);
+    p.play({ key: from, breath, vibrato: 0 });
+    for (let i = 0; i < 130; i++) p.next();
+    p.play({ key: to, legato: true });
+    for (let i = 0; i < 95; i++) {
+      const frame = p.next();
+      if (i >= 63) early.set(frame.subarray(0, 128), (i - 63) * 128);
+    }
+    const hz = frequency(early, { liveMic: true });
+    assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (to - 9)) < 60,
+      `MIDI ${from + 60} slurred to ${to + 60} at breath ${breath} sounded at ${hz} Hz`);
+  }
+  // G3. A key let go ends the note on the breath: 10 dB down after 80 to 190 ms, silent soon after, and in tune on the way.
+  // It used to stop within 30 ms. A louder note takes longer. In the detached style the tongue still stops it at once.
+  for (const key of [2, 7, 12, 19]) {
+    const fall = (breath, articulation) => {
+      const p = instrument(api), sound = new Float32Array(300 * 128);
+      p.play({ key, breath, vibrato: 0, articulation });
+      for (let i = 0; i < 300; i++) {
+        if (i === 150) p.play({ key: null });
+        sound.set(p.next().subarray(0, 128), i * 128);
+      }
+      const level = (ms) => {
+        const at = 150 * 128 + ms * 48;
+        return 10 * Math.log10(sound.subarray(at, at + 480).reduce((sum, x) => sum + x * x, 1e-12));
+      };
+      const held = level(-10);
+      let down = 0;
+      while (down < 400 && level(down) > held - 10) down += 10;
+      return { down, silent: level(down + 100) - held, hz: frequency(sound.subarray(153 * 128, 153 * 128 + 4096), { liveMic: true }) };
+    };
+    const loud = fall(0.95), soft = fall(0.5), short = fall(0.95, "detached");
+    for (const note of [loud, soft]) {
+      assert(note.down >= 80 && note.down <= 190 && note.silent < -30, `MIDI ${key + 60} let go is 10 dB down after ${note.down} ms`);
+      assert(note.hz && Math.abs(1200 * Math.log2(note.hz / 445.6) - 100 * (key - 9)) < 30, `MIDI ${key + 60} let go sinks to ${note.hz} Hz`);
+    }
+    assert(loud.down > soft.down, "A louder note takes longer to die away");
+    assert(short.down <= 40, "The tongue stops a detached note at once");
+  }
+  // G3. A low key struck again while its note still fades used to answer an octave up for 70 to 140 ms.
+  for (const [key, breath] of [[3, 0.9], [5, 0.9], [7, 0.55], [8, 0.55]]) {
+    const p = instrument(api), early = new Float32Array(15 * 128);
+    p.play({ key, breath, vibrato: 0 });
+    for (let i = 0; i < 100; i++) p.next();
+    p.play({ key: null });
+    for (let i = 0; i < 34; i++) p.next();
+    p.play({ key });
+    for (let i = 0; i < 45; i++) {
+      const frame = p.next();
+      if (i >= 30) early.set(frame.subarray(0, 128), (i - 30) * 128);
+    }
+    const hz = frequency(early, { liveMic: true });
+    assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (key - 9)) < 60,
+      `MIDI ${key + 60} struck again at breath ${breath} sounded at ${hz} Hz`);
+  }
   for (const key of [0, 3, 4, 5, 7, 9]) for (const hard of [true, false]) {
     const player = instrument(api);
     player.play(oboeGesture(key, controls, {
