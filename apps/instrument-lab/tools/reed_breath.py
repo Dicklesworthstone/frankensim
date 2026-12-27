@@ -222,7 +222,7 @@ def finger_turns(start, end, rows, notes):
     return turned, moves
 
 
-def finger_changes(start, rows, notes, slur, practised, end, behind, joined):
+def finger_changes(start, rows, notes, slur, practised, end, behind, joined, closer):
     """When each key moves. A practised slur opens, closes and works the octave key in the order that keeps the
     reed going, as nearly as a hand can."""
     times, keys = [], []
@@ -239,6 +239,11 @@ def finger_changes(start, rows, notes, slur, practised, end, behind, joined):
         if notes[i][2] <= 64 and notes[i - 1][2] > notes[i][2]:
             q = np.flatnonzero((times > touch - 0.03 * FS) & (times < notes[i][0] + 0.01 * FS))
             times[q] = touch + 1 + np.arange(len(q))
+    for i, (old, touch, off) in closer.items():
+        if notes[i][2] > 64 or notes[i - 1][2] <= notes[i][2]:
+            q, just = (times >= old) & (times < off), (times >= old - 0.02 * FS) & (times < old)
+            times[q] = touch + (times[q] - old) * (off - touch) // (off - old)
+            times[just] += touch - old
     # Where the edition has the tongue and the recording slurs, the fingers no longer go ahead behind it.
     for i in np.flatnonzero(joined):
         q = np.flatnonzero((times > notes[i][0] - 0.06 * FS) & (times < notes[i][0] + 0.01 * FS))
@@ -395,6 +400,22 @@ def play(study, embouchure, phrasing, out):
     strokes = [(int(on[i] - marks[i, 7] * FS / 1000), int(on[i])) for i in np.flatnonzero(marks[:, 7] > 0)]
     behind = dict(zip(np.flatnonzero(marks[:, 7] > 0).tolist(), (a for a, _ in strokes)))
     slur[marks[:, 7] > 0] = False
+    # The study rests the tongue some 40 ms at every join. Where the recording says when the old note stops, the tongue
+    # comes no sooner than that, and the fingers that moved behind it move behind the shorter stroke. Up to F sharp 4 it
+    # keeps the study's rest: sooner, the air of a higher note before still rings, and the low one starts on its octave.
+    closer = {}
+    force = np.array([float(r[4]) for r in rows])
+    for i, a in behind.items():
+        r = np.searchsorted(start, on[i] - 1, "right") - 1
+        if midi[i] <= 66 or force[r] < 0.05:
+            continue
+        while r > 0 and force[r - 1] >= 0.05:
+            r -= 1
+        if a - 0.05 * FS < start[r] < a:  # longer, and it waits for a new breath
+            closer[i] = int(start[r]), a, int(on[i])
+            for k in range(r, np.searchsorted(start, a)):
+                rows[k][4] = "0"
+            tongue[int(np.ceil(start[r] / HOP)) : int(np.ceil(a / HOP))] = 0
     for a, b in strokes:
         k = slice(int(np.ceil(a / HOP)), int(np.ceil(b / HOP)))
         tongue[k] = np.maximum(tongue[k], LIGHT)
@@ -552,8 +573,16 @@ def play(study, embouchure, phrasing, out):
     for k in range(steps):
         front[k] = 1.0 if waiting[k] else front[k - 1] * np.exp(-HOP / FS / SETTLES) if k else 0.0
     # Not on the lowest notes, which jump an octave when they are pushed.
-    push = FRONT * np.clip((midi - 65) / 4, 0, 1) / np.array([reed[m]["S"][-1] for m in midi])
-    line = line + (push[note] * front)
+    # How much breath those dB take is read from the key's own loudness where it is blown. At its loudest a reed hardly
+    # answers more breath: by the slope there C sharp 5 began on half as much again.
+    push = np.zeros(steps)
+    for k in np.flatnonzero(front > 0.01):
+        j = note[k]
+        if waiting[k] and j + 1 < count and on[j + 1] - grid[k] < 0.16 * FS:
+            j += 1
+        c = reed[midi[j]]
+        push[k] = FRONT * np.clip((midi[j] - 65) / 4, 0, 1) / np.interp(line[k], np.log(c["P"]), c["S"])
+    line = line + push * front
     breath = np.exp(np.where(blow, line, 0.0))
     q = int(round(AHEAD * FS / HOP))
     still = np.r_[blow[q:], np.zeros(q, bool)]
@@ -577,7 +606,7 @@ def play(study, embouchure, phrasing, out):
             k = int(on[i] // HOP)
             lips[max(0, k - int(round(AHEAD_OF * FS / HOP))) : k] = i
     # A trill or a turn changes the fingering inside a written note. The lips belong to the note that sounds.
-    times, keys = finger_changes(start, rows, notes, slur, card["practised_slurs_ms"], end, behind, joined)
+    times, keys = finger_changes(start, rows, notes, slur, card["practised_slurs_ms"], end, behind, joined, closer)
     which = np.maximum(np.searchsorted(times, grid + HOP // 2, "right") - 1, 0)
     pads_now = np.array([int(k[0]) for k in keys])[which]
     partly = np.array([bool(k[1]) for k in keys])[which]  # a key on its way down, not a fingering of its own
@@ -716,7 +745,10 @@ def play(study, embouchure, phrasing, out):
     # Some notes start slowly on this reed: their octave sounds first and the fundamental comes 20 to 50 ms behind it.
     # For those the player has a wider slit, more breath and firmer lips ready behind the tongue (`starts`, as shares of
     # the note's own slit and breath, and in lip support), and lets go of them once the tongue is off.
-    ready = np.array([(0, 0, 0) if s else card["starts"].get(str(m), (0, 0, 0)) for m, s in zip(midi, slur)])[lips]
+    # Where the tongue is off more than 10 ms before the fingers change, the reed starts on the note before: another
+    # start is right there (`starts_ahead`).
+    ready = np.array([(0, 0, 0) if s else (card.get("starts_ahead", {}) if e > 0.010 else {}).get(
+        str(m), card["starts"].get(str(m), (0, 0, 0))) for m, s, e in zip(midi, slur, early)])[lips]
     held = 0.0
     for k in range(steps):
         held = (1.0 if tongue[k] >= 0.05 else held * np.exp(-HOP / FS / READY)) if blow[k] else 0.0
