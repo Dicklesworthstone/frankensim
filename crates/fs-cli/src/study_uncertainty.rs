@@ -26,6 +26,8 @@ use crate::{CommandOutput, Diagnostic, OutputMode, exit, push_json_string, refus
 mod compliance;
 #[path = "study_uncertainty/execution.rs"]
 mod execution;
+#[path = "study_uncertainty/found.rs"]
+mod found;
 #[path = "study_uncertainty/legacy.rs"]
 mod legacy;
 #[path = "study_uncertainty/lhs.rs"]
@@ -36,7 +38,10 @@ mod model;
 mod qmc;
 #[path = "study_uncertainty/sensitivity.rs"]
 mod sensitivity;
+#[path = "study_uncertainty/system.rs"]
+pub(super) mod system;
 use execution::Execution;
+use found::Found;
 use model::{Model, Sample};
 pub(crate) use model::{PreparedStudy, StudyPins, read_input_snapshot};
 #[path = "study_uncertainty/design.rs"]
@@ -138,7 +143,7 @@ fn output_error(command: &'static str, mode: OutputMode, e: Failure) -> CommandO
             command,
             e.code,
             e.message,
-            "inspect the named native study input or retained run; each sample must complete the ordinary cooling solve",
+            "check the named study input or retained run. Each sample must complete an ordinary solve",
         ),
         None,
     )
@@ -310,7 +315,7 @@ struct Outcome {
     status: String,
     authority: &'static str,
 }
-fn render(out: Outcome, mode: OutputMode) -> CommandOutput {
+fn render((out, found): (Outcome, Option<Found>), mode: OutputMode) -> CommandOutput {
     let exit_code = match out.status.as_str() {
         "completed" | "decision-reached" => exit::SUCCESS,
         "refused" => exit::REFUSED,
@@ -319,15 +324,19 @@ fn render(out: Outcome, mode: OutputMode) -> CommandOutput {
     };
     let stdout = match mode {
         OutputMode::Json => format!(
-            "{{\"command\":\"study\",\"status\":{},\"run_id\":{},\"run\":{},\"receipt\":{}}}\n",
+            "{{\"command\":\"study\",\"status\":{},\"run_id\":{},\"run\":{},\"receipt\":{}{}}}\n",
             quoted(&out.status),
             quoted(&out.pointer),
             quoted(&out.pointer),
-            out.receipt
+            out.receipt,
+            found.as_ref().map_or_else(String::new, Found::json)
         ),
         OutputMode::Text => format!(
-            "command=study\nstatus={}\nrun={}\nauthority={}\n",
-            out.status, out.pointer, out.authority
+            "command=study\nstatus={}\nrun={}\nauthority={}\n{}",
+            out.status,
+            out.pointer,
+            out.authority,
+            found.as_ref().map_or_else(String::new, Found::text)
         ),
     };
     CommandOutput {
@@ -336,9 +345,9 @@ fn render(out: Outcome, mode: OutputMode) -> CommandOutput {
         stderr: String::new(),
     }
 }
-fn op_ir(id: ContentHash, n: usize) -> String {
+fn op_ir(driver: &str, id: ContentHash, n: usize) -> String {
     format!(
-        "{{\"driver\":{DRIVER:?},\"model\":{},\"samples_completed\":{n}}}",
+        "{{\"driver\":{driver:?},\"model\":{},\"samples_completed\":{n}}}",
         quoted(&id.to_hex())
     )
 }
@@ -584,7 +593,7 @@ fn persist(
     );
     ledger.begin()?;
     let result = (|| {
-        let op = ledger.begin_op(Some(id.as_bytes()), &op_ir(id, n), &FiveExplicits {
+        let op = ledger.begin_op(Some(id.as_bytes()), &op_ir(DRIVER, id, n), &FiveExplicits {
             seed: &seed, versions: &versions, budget: &budgets,
             capability: "{\"ops\":[\"native-project-uncertainty\"],\"physical_ops\":\"inherited-from-retained-base-project\"}",
         }, STUDY_OP_START_T)?;
@@ -643,22 +652,31 @@ fn persist(
             model.bound.study().samples(),
             predecessor.map_or_else(|| "null".into(), |h| quoted(&h.to_hex()))
         );
-        let a = ledger.put_artifact(RECEIPT_KIND, receipt.as_bytes(), None)?;
-        ledger.link(op, &a.hash, EdgeRole::Out)?;
-        if ledger.artifact_output_seal(&a.hash)?.is_none() {
+        let hash = hash_bytes(receipt.as_bytes());
+        let held = ledger.artifact_output_seal(&hash)?.is_some();
+        if !held {
+            let a = ledger.put_artifact(RECEIPT_KIND, receipt.as_bytes(), None)?;
+            ledger.link(op, &a.hash, EdgeRole::Out)?;
             ledger.seal_artifact_output(&a.hash, op)?;
+            record_study_wall_s(ledger, op, used_wall)?;
+            ledger.finish_op(op, OpOutcome::Ok, None, STUDY_OP_END_T)?;
         }
-        record_study_wall_s(ledger, op, used_wall)?;
-        ledger.finish_op(op, OpOutcome::Ok, None, STUDY_OP_END_T)?;
-        Ok(Outcome {
-            pointer: format!("study-{}", a.hash.to_hex()),
+        let out = Outcome {
+            pointer: format!("study-{}", hash.to_hex()),
             receipt,
             status: status.into(),
             authority: "estimated-native-model-sampling",
-        })
+        };
+        Ok((out, held))
     })();
     match result {
-        Ok(out) => match ledger.commit() {
+        // An earlier start of this study stored the same step in this ledger.
+        Ok((out, true)) => {
+            ledger.rollback()?;
+            load(ledger, &out.pointer)?;
+            Ok(out)
+        }
+        Ok((out, false)) => match ledger.commit() {
             Ok(()) => Ok(out),
             Err(e) => {
                 ledger.rollback()?;
@@ -670,6 +688,15 @@ fn persist(
             Err(e)
         }
     }
+}
+
+/// Wall time charged to the study up to this step. A step held from an earlier
+/// start keeps the time it took then, so starting again does not reset the
+/// study's budget.
+fn charged_wall_s(ledger: &Ledger, out: &Outcome) -> Result<f64> {
+    let step = load(ledger, &out.pointer)?;
+    resolve_study_wall_s(ledger, &step.hash, &step.value)
+        .map_err(|msg| fail("cli-uncertainty-run", msg))
 }
 
 struct Loaded {
@@ -692,8 +719,9 @@ fn load(ledger: &Ledger, pointer: &str) -> Result<Loaded> {
     if design::is_driver(value.str_field("driver")) {
         return design::validate_loaded(ledger, hash, value, bytes);
     }
+    let is_system = value.str_field("driver") == Some(system::DRIVER);
     if value.str_field("schema") != Some(STUDY_RUN_RECEIPT_SCHEMA)
-        || value.str_field("driver") != Some(DRIVER)
+        || (!is_system && value.str_field("driver") != Some(DRIVER))
     {
         return Err(fail(
             "cli-uncertainty-run",
@@ -708,10 +736,19 @@ fn load(ledger: &Ledger, pointer: &str) -> Result<Loaded> {
     let op = ledger
         .op(op_id)?
         .ok_or_else(|| fail("cli-uncertainty-run", "missing study producer"))?;
+    let (driver, limit, model_kind) = if is_system {
+        (system::DRIVER, system::MAX_CALLS, system::MODEL)
+    } else {
+        (
+            DRIVER,
+            fs_project::uncertainty::MAX_SAMPLES,
+            model::MANIFEST_KIND,
+        )
+    };
     if hash_field(&value, "model")? != id
-        || n > fs_project::uncertainty::MAX_SAMPLES
+        || n > limit
         || op.session.as_deref() != Some(id.as_bytes().as_slice())
-        || op.ir != op_ir(id, n)
+        || op.ir != op_ir(driver, id, n)
         || op.outcome.as_deref() != Some("ok")
         || !ledger.edge_exists(op_id, &hash, EdgeRole::Out)?
     {
@@ -721,7 +758,7 @@ fn load(ledger: &Ledger, pointer: &str) -> Result<Loaded> {
         ));
     }
     for (key, kind, role) in [
-        ("model", model::MANIFEST_KIND, EdgeRole::In),
+        ("model", model_kind, EdgeRole::In),
         (
             "observations",
             "native-uncertainty-observations",
@@ -731,6 +768,10 @@ fn load(ledger: &Ledger, pointer: &str) -> Result<Loaded> {
         ("report_html", "study-report-html", EdgeRole::Out),
         ("package", "study-package", EdgeRole::Out),
     ] {
+        // A system report contains the complete vectors for every accepted row.
+        if is_system && key == "observations" {
+            continue;
+        }
         let h = hash_field(&value, key)?;
         if !ledger.edge_exists(op_id, &h, role)? {
             return Err(fail(
@@ -747,7 +788,7 @@ fn load(ledger: &Ledger, pointer: &str) -> Result<Loaded> {
         }
         artifact(ledger, h, mean_control::KIND, MAX_ARTIFACT_BYTES)?;
     }
-    if value.str_field("status") != Some("refused") {
+    if !is_system && value.str_field("status") != Some("refused") {
         let h = hash_field(&value, "checkpoint")?;
         if !ledger.edge_exists(op_id, &h, EdgeRole::Out)? {
             return Err(fail("cli-uncertainty-run", "missing checkpoint lineage"));
@@ -762,12 +803,13 @@ fn load(ledger: &Ledger, pointer: &str) -> Result<Loaded> {
     Ok(Loaded { hash, value, bytes })
 }
 
-fn find_completed_run(model: &Model, ledger: &Ledger) -> Result<Option<Outcome>> {
-    for hash in retained_study_receipts(ledger, model.identity(), RECEIPT_KIND)? {
+fn find_completed_run(id: ContentHash, driver: &str, ledger: &Ledger) -> Result<Option<Outcome>> {
+    for hash in retained_study_receipts(ledger, id, RECEIPT_KIND)? {
         let pointer = format!("study-{}", hash.to_hex());
         if let Ok(loaded) = load(ledger, &pointer)
             && resolve_study_wall_s(ledger, &loaded.hash, &loaded.value).is_ok()
-            && loaded.value.str_field("driver") == Some(DRIVER)
+            && loaded.value.str_field("driver") == Some(driver)
+            && hash_field(&loaded.value, "study_id")? == id
             && let Some(status @ ("completed" | "decision-reached")) =
                 loaded.value.str_field("status")
         {
@@ -795,14 +837,14 @@ fn drive(
         && cap.is_none()
         && !gate.is_requested()
         && !ledger.in_transaction()
-        && let Some(retained) = find_completed_run(model, ledger)?
+        && let Some(retained) = find_completed_run(model.identity(), DRIVER, ledger)?
     {
         return Ok(retained);
     }
     // Calibration is deterministic and kept out of the sampling stream. On
     // recovery each probe and the original coefficients are verified first.
     let mut calibration = mean_control::Calibration::recover(model, ledger, prior)?;
-    let (mut execution, mut rows, used_before) = if let Some(old) = prior {
+    let (mut execution, mut rows, mut used_before) = if let Some(old) = prior {
         if hash_field(&old.value, "model")? != model.identity() {
             return Err(fail("cli-uncertainty-resume", "retained model changed"));
         }
@@ -942,6 +984,8 @@ fn drive(
             return Ok(out);
         }
         predecessor = ContentHash::from_hex(out.pointer.trim_start_matches("study-"));
+        used_before =
+            used_before.max(charged_wall_s(ledger, &out)? - started.elapsed().as_secs_f64());
         let remaining =
             (model.bound.study().wall_seconds() - used_before - started.elapsed().as_secs_f64())
                 .max(0.0);
@@ -1016,6 +1060,7 @@ pub(crate) fn owns_run(pointer: &str, path: &Path) -> bool {
         .and_then(|bytes| parse(&bytes))
         .is_ok_and(|value| {
             value.str_field("driver") == Some(DRIVER)
+                || value.str_field("driver") == Some(system::DRIVER)
                 || design::is_driver(value.str_field("driver"))
         })
 }
@@ -1025,7 +1070,7 @@ pub(crate) fn study_path(
     override_text: Option<&str>,
     mode: OutputMode,
 ) -> CommandOutput {
-    let result = (|| {
+    let result = (|| -> Result<_> {
         let cap = budget(override_text)?;
         let model = Model::load(path)?;
         // Admit the entire joint law, including numerical PSD, before opening
@@ -1040,11 +1085,13 @@ pub(crate) fn study_path(
         )?;
         let gate = CancelGate::new_clock_free();
         let started = Instant::now();
-        if model.bound.study().design().is_some() {
+        let out = if model.bound.study().design().is_some() {
             design::drive(&model, &ledger, cap, &gate, started, None)
         } else {
             drive(&model, &ledger, cap, &gate, started, None)
-        }
+        }?;
+        let found = Found::read(&ledger, ledger_path, &out.pointer, &out.receipt);
+        Ok((out, found))
     })();
     match result {
         Ok(out) => render(out, mode),
@@ -1060,8 +1107,7 @@ pub(crate) fn resume_path(
     if legacy::owns(pointer) {
         return legacy::resume(mode);
     }
-    let result = (|| {
-        let cap = budget(override_text)?;
+    let result = (|| -> Result<_> {
         if !path.is_file() {
             return Err(fail(
                 "cli-uncertainty-ledger",
@@ -1074,18 +1120,26 @@ pub(crate) fn resume_path(
         )?;
         let started = Instant::now();
         let old = load(&ledger, pointer)?;
+        let is_system = old.value.str_field("driver") == Some(system::DRIVER);
+        let cap = if is_system {
+            Some(system::allowance(override_text)?)
+        } else {
+            budget(override_text)?
+        };
         let status = old
             .value
             .str_field("status")
             .ok_or_else(|| fail("cli-uncertainty-run", "missing status"))?;
         if matches!(status, "completed" | "refused" | "decision-reached")
+            || (is_system
+                && (cap == Some(0) || old.value.str_field("termination") == Some("wall-budget")))
             || (status == "budget-exhausted"
                 && matches!(
                     old.value.str_field("termination"),
                     Some("lifetime-sample-budget" | "lifetime-evaluation-budget")
                 ))
         {
-            return Ok(Outcome {
+            let out = Outcome {
                 pointer: pointer.into(),
                 receipt: String::from_utf8(old.bytes)
                     .map_err(|e| fail("cli-uncertainty-run", e.to_string()))?,
@@ -1095,15 +1149,24 @@ pub(crate) fn resume_path(
                 } else {
                     "estimated-native-model-sampling"
                 },
-            });
+            };
+            let found = Found::read(&ledger, path, &out.pointer, &out.receipt);
+            return Ok((out, found));
+        }
+        if is_system {
+            let out = system::resume(&ledger, &old, cap.unwrap_or(system::MAX_CALLS), started)?;
+            let found = Found::read(&ledger, path, &out.pointer, &out.receipt);
+            return Ok((out, found));
         }
         let model = Model::restore(&ledger, hash_field(&old.value, "model")?)?;
         let gate = CancelGate::new_clock_free();
-        if model.bound.study().design().is_some() {
+        let out = if model.bound.study().design().is_some() {
             design::drive(&model, &ledger, cap, &gate, started, Some(&old))
         } else {
             drive(&model, &ledger, cap, &gate, started, Some(&old))
-        }
+        }?;
+        let found = Found::read(&ledger, path, &out.pointer, &out.receipt);
+        Ok((out, found))
     })();
     match result {
         Ok(out) => render(out, mode),

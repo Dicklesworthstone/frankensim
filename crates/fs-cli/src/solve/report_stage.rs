@@ -25,6 +25,7 @@ use fs_exec::CancelGate;
 use fs_ledger::{EdgeRole, Ledger, OpArtifactEdge};
 use fs_package::{Claim, EvidencePackage, Provenance};
 use fs_project::spec::{DefaultReceipt, ProjectSpec, audit_default_receipts};
+use fs_project::{CONTACT_RESISTANCE_PROPERTY, THERMAL_CONDUCTIVITY_PROPERTY};
 use fs_report::{
     BudgetAttributionItem, BudgetTermItem, ConvergenceResult, ConvergenceStatus,
     DefaultAppliedItem, EngineeringReport, LineageItem, MaterialReportItem, MeshRung,
@@ -37,6 +38,7 @@ use super::{
     ResumeProof, RetainedSideArtifact, SolveDriverState, SolveRefusal, SolveRunId, SolveStage,
     VerifiedResume, invocation_work_refusal, load_latest_state, require_exact_edges,
 };
+use crate::cli_output::figure;
 use crate::import::json_string;
 use crate::json_read::JsonValue;
 
@@ -371,68 +373,100 @@ fn stage_summary(stage: SolveStage, receipt: &JsonValue) -> Vec<(String, String)
     summary
 }
 
+/// Show the readings at both ends of the binding's range, even for a steady solve.
 fn material_rows(receipt: &JsonValue) -> Vec<MaterialReportItem> {
+    // A transient run takes its heat capacity from the project file, so this speaks of the card only.
+    const UNUSED: &str = "not read from this card";
     let Some(bindings) = receipt.get("bindings").and_then(JsonValue::as_array) else {
         return Vec::new();
     };
+    let missing = || "not retained in receipt".to_string();
     let pack = receipt
         .str_field("pack_set_root")
-        .unwrap_or("not retained in receipt")
-        .to_string();
+        .map_or_else(missing, str::to_string);
     bindings
         .iter()
         .map(|binding| {
-            let region = binding
-                .str_field("target")
-                .map(str::to_string)
-                .or_else(|| binding.path(&["target", "name"]).and_then(scalar_text))
-                .unwrap_or_else(|| "not retained in receipt".to_string());
-            let card = binding
-                .str_field("card")
-                .map(str::to_string)
-                .or_else(|| binding.str_field("card_identity").map(str::to_string))
-                .or_else(|| binding.path(&["card", "identity"]).and_then(scalar_text))
-                .unwrap_or_else(|| "not retained in receipt".to_string());
-            let mut conductivity = "not retained in receipt".to_string();
-            let mut specific_heat = "not retained in receipt".to_string();
-            let mut density = "not retained in receipt".to_string();
-            if let Some(properties) = binding
-                .get("material_properties")
+            let card = match (
+                binding.str_field("card_identity").or_else(|| {
+                    binding
+                        .path(&["card", "identity"])
+                        .and_then(JsonValue::as_str)
+                }),
+                binding.str_field("card"),
+            ) {
+                (Some(name), Some(hash)) => format!("{name}; card {hash}"),
+                (Some(one), None) | (None, Some(one)) => one.to_string(),
+                (None, None) => missing(),
+            };
+            let range = binding
+                .f64_field("range_lo")
+                .zip(binding.f64_field("range_hi"));
+            let mut conductivity = UNUSED.to_string();
+            let mut specific_heat = UNUSED.to_string();
+            let mut density = UNUSED.to_string();
+            let mut other_values = Vec::new();
+            let mut sources: Vec<&str> = Vec::new();
+            for property in binding
+                .get("properties")
+                .or_else(|| binding.get("material_properties"))
                 .and_then(JsonValue::as_array)
+                .into_iter()
+                .flatten()
             {
-                for property in properties {
-                    let Some(name) = property.str_field("property") else {
-                        continue;
-                    };
-                    let lo = property.get("value_lo").and_then(scalar_text);
-                    let hi = property.get("value_hi").and_then(scalar_text);
-                    let dims = property.str_field("dims").unwrap_or("");
-                    let text = match (lo, hi) {
-                        (Some(lo), Some(hi)) if lo == hi => {
-                            format!("{lo} {dims}").trim().to_string()
-                        }
-                        (Some(lo), Some(hi)) => format!("{lo}..{hi} {dims}").trim().to_string(),
-                        (Some(one), None) | (None, Some(one)) => {
-                            format!("{one} {dims}").trim().to_string()
-                        }
-                        (None, None) => continue,
-                    };
-                    if name.contains("conductivity") {
-                        conductivity = text;
-                    } else if name.contains("specific_heat") || name.contains("heat_capacity") {
-                        specific_heat = text;
-                    } else if name.contains("density") {
-                        density = text;
+                let Some(name) = property.str_field("property") else {
+                    continue;
+                };
+                let ends = property
+                    .f64_field("value_lo")
+                    .zip(property.f64_field("value_hi"));
+                let reading = |unit: &str| match (ends, range) {
+                    (Some((lo, hi)), _) if lo == hi => format!("{} {unit}", figure(lo)),
+                    (Some((lo, hi)), Some((cold, hot))) => format!(
+                        "{} at {:.1} \u{b0}C to {} at {:.1} \u{b0}C, {unit}",
+                        figure(lo),
+                        cold - 273.15,
+                        figure(hi),
+                        hot - 273.15
+                    ),
+                    (Some((lo, hi)), None) => format!("{} to {} {unit}", figure(lo), figure(hi)),
+                    (None, _) => missing(),
+                };
+                // Areal heat capacity and electrical conductivity have different dimensions.
+                match name {
+                    CONTACT_RESISTANCE_PROPERTY => {
+                        other_values.push(format!("Contact resistance {}", reading("m^2 K/W")));
                     }
+                    THERMAL_CONDUCTIVITY_PROPERTY => conductivity = reading("W/(m K)"),
+                    "specific-heat-capacity" => specific_heat = reading("J/(kg K)"),
+                    "mass-density" => density = reading("kg/m^3"),
+                    _ => continue,
+                }
+                if let Some(source) = property.str_field("provenance_source")
+                    && !sources.contains(&source)
+                {
+                    sources.push(source);
                 }
             }
             MaterialReportItem {
-                region_name: region,
+                region_name: binding
+                    .str_field("target")
+                    .or_else(|| {
+                        binding
+                            .path(&["target", "name"])
+                            .and_then(JsonValue::as_str)
+                    })
+                    .map_or_else(missing, str::to_string),
                 material_card_id: card,
                 thermal_conductivity: conductivity,
                 specific_heat,
                 density,
-                source_pack: pack.clone(),
+                other_values,
+                source_pack: if sources.is_empty() {
+                    pack.clone()
+                } else {
+                    format!("{}; pack {pack}", sources.join("; "))
+                },
             }
         })
         .collect()
@@ -502,6 +536,43 @@ struct MeanBoundProjection {
     scope: String,
 }
 
+/// What the run proved about its hottest point: a sentence for the report's
+/// reader, and the reason of the budget row that the range fills.
+fn hottest_point_words(receipt: &JsonValue) -> Result<(String, String), SolveRefusal> {
+    let stage = SolveStage::Conduction;
+    let Some(range) = receipt.get("hottest_point") else {
+        return Ok((String::new(), String::new()));
+    };
+    if required_str(stage, range, "schema")? != super::peak_limit::SCHEMA {
+        return Err(shape_error(stage, "unsupported hottest-point range"));
+    }
+    if required_str(stage, range, "status")? != "bounded" {
+        let sentence = format!(
+            ". No guaranteed range for the hottest point: {}",
+            required_str(stage, range, "reason")?
+        );
+        return Ok((sentence, String::new()));
+    }
+    let (lower, upper) = (
+        required_f64(stage, range, "lower")?,
+        required_f64(stage, range, "upper")?,
+    );
+    if !(lower.is_finite() && upper.is_finite() && lower <= upper) {
+        return Err(shape_error(stage, "invalid hottest-point range"));
+    }
+    // Shown outward: a bound rounded to nearest could promise too much.
+    let (lower, upper) = (
+        (lower * 100.0).floor() / 100.0,
+        (upper * 100.0).ceil() / 100.0,
+    );
+    let words = format!(
+        "Hottest point guaranteed between {lower:.2} K and {upper:.2} K for the inputs as given"
+    );
+    let sentence = format!(". {words}: {}", required_str(stage, range, "scope")?);
+    let reason = format!("{words}; this half-width covers that range around the reported maximum");
+    Ok((sentence, reason))
+}
+
 fn mean_bound_projection(receipt: &JsonValue) -> Result<Option<MeanBoundProjection>, SolveRefusal> {
     let Some(bound) = receipt.get("volume_mean_bound") else {
         return Ok(None);
@@ -549,6 +620,31 @@ fn mean_bound_projection(receipt: &JsonValue) -> Result<Option<MeanBoundProjecti
         ));
     }
     Ok(Some(result))
+}
+
+/// The ranges used together in the boundary solve. The half-width is for the
+/// combination, so neither input gets an individual share of it.
+fn boundary_inputs(spec: &ProjectSpec) -> String {
+    let Some(envelope) = &spec.envelope else {
+        return String::new();
+    };
+    let (lo, hi) = (envelope.ambient_lo.value, envelope.ambient_hi.value);
+    let mut inputs = Vec::new();
+    if hi > lo {
+        inputs.push(format!(
+            "an ambient range of {} to {} °C",
+            figure(lo - 273.15),
+            figure(hi - 273.15)
+        ));
+    }
+    let tolerance = super::fan_pressure_tolerance(spec);
+    if tolerance > 0.0 {
+        inputs.push(format!(
+            "a fan pressure tolerance of ±{}%",
+            figure(100.0 * tolerance)
+        ));
+    }
+    inputs.join(" and ")
 }
 
 /// Build the report, its JSON twin, and the evidence package from the retained
@@ -607,6 +703,7 @@ pub(super) fn report_receipt(
         .find(|receipt| receipt.stage == SolveStage::MaterialResolve)
         .expect("prefix includes material-resolve");
     let mean_bound = mean_bound_projection(&conduction.value)?;
+    let (hottest_point, hottest_point_reason) = hottest_point_words(&conduction.value)?;
     let transient = conduction.value.get("transient");
     let time_context = if let Some(transient) = transient {
         let stage = SolveStage::Conduction;
@@ -691,7 +788,6 @@ pub(super) fn report_receipt(
         .ok_or_else(|| shape_error(qoi_stage, "missing `budget[0].terms`"))?;
     let mut budget_items = Vec::with_capacity(terms.len());
     let mut measured_terms = 0usize;
-    let mut measured_half_width = 0.0f64;
     let mut unmeasured_terms = Vec::new();
     let mut discretization_half_width: Option<f64> = None;
     let mut parameters_half_width: Option<f64> = None;
@@ -724,6 +820,8 @@ pub(super) fn report_receipt(
                 format!(
                     "half-width in kelvin from goal-oriented adaptive refinement ({rungs} solved meshes): {method}, Richardson at an assumed order >= 1 against a uniform enrichment"
                 )
+            } else if kind == "discretization" && status == super::peak_limit::STATUS {
+                hottest_point_reason.clone()
             } else if kind == "discretization" {
                 format!(
                     "half-width in kelvin from the conduction stage's uniform h-ladder: {method} ({status}) over {rungs} rungs"
@@ -750,9 +848,8 @@ pub(super) fn report_receipt(
                 format!("term `{kind}` is `{term_state}` but carries no magnitude"),
             ));
         }
-        if let Some(value) = value {
+        if value.is_some() {
             measured_terms += 1;
-            measured_half_width += value;
         } else {
             unmeasured_terms.push(kind.to_string());
         }
@@ -857,7 +954,13 @@ pub(super) fn report_receipt(
                                 state: "known".to_string(),
                                 half_width: Some(*conservative_half_width),
                                 share_of_known: *share_of_known,
-                                reason: String::new(),
+                                reason: if entry.group().label() == "source:boundary-conditions"
+                                    && *conservative_half_width > 0.0
+                                {
+                                    boundary_inputs(spec)
+                                } else {
+                                    String::new()
+                                },
                             });
                         }
                         fs_evidence::uncertainty::BudgetContribution::Unknown { reason } => {
@@ -920,7 +1023,7 @@ pub(super) fn report_receipt(
         .with_qoi(QoiReportItem {
             name: qoi_name.to_string(),
             description: format!(
-                "region `{qoi_region}` spatial maximum temperature{time_context} from the request-selective conduction producer"
+                "region `{qoi_region}` spatial maximum temperature{time_context} from the request-selective conduction producer{hottest_point}"
             ),
             nominal_value: qoi_value,
             unit: qoi_unit.to_string(),
@@ -944,8 +1047,14 @@ pub(super) fn report_receipt(
             nominal_margin,
             unit: "kelvin".to_string(),
             outcome: outcome.to_string(),
-            decision_headroom: (outcome == "indeterminate" && !unmeasured_terms.is_empty())
-                .then(|| nominal_margin - required_margin - measured_half_width),
+            decision_headroom: if outcome == "indeterminate" && !unmeasured_terms.is_empty() {
+                fs_evidence::uncertainty::sum_known_half_widths(
+                    budget_items.iter().filter_map(|term| term.value),
+                )
+                .map(|known| nominal_margin - required_margin - known)
+            } else {
+                None
+            },
             unmeasured_terms,
         });
     for (name, value, unit, identity, half_width, source) in &additional {
@@ -1107,8 +1216,14 @@ pub(super) fn report_receipt(
             format!("report failed no-naked-scalar audit before sealing: {detail}"),
         ));
     }
-    let html = report.render_html();
+    report.uses_surrogate = Some(false);
     let json = report.render_json();
+    // Project the retained decision in the same way as `run` and `explain`.
+    // In particular, do not make a second pass/fail decision from rounded cells.
+    report.answers = crate::run_answer::cooling_verdicts(&json)
+        .filter(|lines| lines.len() == report.requirements.len())
+        .ok_or_else(|| shape_error(SolveStage::Report, "missing cooling verdict".to_owned()))?;
+    let html = report.render_html();
     let content_hash = report.content_hash();
 
     // ---- Evidence package: one Estimated claim per retained statement.

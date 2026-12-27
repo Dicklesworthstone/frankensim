@@ -146,6 +146,22 @@ pub(crate) fn lineage_path(
             push_kv(&mut out, "subject", artifact_hex);
             push_kv(&mut out, "artifact", &node.hash_hex);
             push_kv(&mut out, "kind", &node.kind);
+            // A cooling run ID names these exact bytes. Keep the receipt
+            // intact so a consumer can verify the links outside the ledger.
+            if node.kind == "cht-run-receipt" {
+                let receipt = ledger.get_artifact_bounded(&hash, 64 * 1024 * 1024)
+                    .map_err(|err| err.to_string())
+                    .and_then(|bytes| bytes.ok_or_else(|| "missing receipt bytes".to_owned()))
+                    .and_then(|bytes| String::from_utf8(bytes).map_err(|err| err.to_string()));
+                match receipt {
+                    Ok(body) => push_kv(&mut out, "workflow_receipt", &body),
+                    Err(err) => return refuse(
+                        mode, "lineage", exit::REFUSED, "cli-lineage-error", artifact_hex,
+                        format!("cannot read the cooling run receipt: {err}"),
+                        "verify the retained receipt and its ledger",
+                    ),
+                }
+            }
             let _ = writeln!(
                 out,
                 ",\"max_depth\":{max_depth},\"truncated\":{},\"producer_count\":{},\"lineage\":{}}}",

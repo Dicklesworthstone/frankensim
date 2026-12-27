@@ -31,7 +31,7 @@ use fs_blake3::hash_bytes;
 use fs_math::c64::C64;
 use fs_scenario::kitchen::{
     ElectricalCircuitSpec, ElectricalPhase, FixtureInstance, HeatingSourceKind, JsonValue,
-    KitchenAssembly, parse_canonical_json, write_canonical_json,
+    parse_canonical_json, write_canonical_json,
 };
 
 use crate::kitchen_appliance::with_cx;
@@ -719,9 +719,7 @@ pub fn solve_kitchen_service_request(
             "request.schema must be {KITCHEN_RUN_REQUEST_SCHEMA:?}, got {schema:?}"
         ));
     }
-    let assembly_val = req(top, "assembly", "request")?;
-    let assembly = KitchenAssembly::from_json_value(assembly_val)
-        .map_err(|e| format!("request.assembly: {e}"))?;
+    let assembly = crate::kitchen_run::kitchen_of(top)?;
     if assembly.circuits.is_empty() {
         return Err("request.assembly.circuits is empty: nothing to solve".to_owned());
     }

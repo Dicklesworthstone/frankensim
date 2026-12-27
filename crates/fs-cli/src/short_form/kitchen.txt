@@ -1,0 +1,16 @@
+kitchen
+  # Appliances by name: do they fit, what do they connect to, and what does a month of energy cost?
+  # Change a line and run it again: frankensim run <this file>
+  # Whatever no line says is assumed, and listed in the answer with what it is worth.
+
+  room         6 x 5 m, 2.7 m high        # width x depth
+  under hood   50 lb fryer, 36 in heavy flat-top griddle, 6-burner range, 10-pan combi oven
+  elsewhere    two-door stainless reach-in, 72 in makeline, air-cooled ice machine, door-type dishwasher
+  open         11:00 to 22:00, busy 12:00 to 14:00, busy 18:00 to 20:00, 26 days a month
+  price        0.14 $/kWh, 18 $/kW, 1.35 $/therm    # $/kW: for the month's highest quarter of an hour
+  keep         bill below 4000 $
+
+  # Both rows start at the left corner; `under hood` stands along the back wall, `elsewhere` along the front.
+  # You know the nameplate? Write `6-burner range at 45 kW`. Two of a kind: `2 x 50 lb fryer`.
+  # Electric where the table has a flame? Write its power: `electric 50 lb fryer at 14 kW`.
+  # You have a meter? Say how hard they run: runs 25 %, busy 60 %, cold 40 %

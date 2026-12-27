@@ -45,6 +45,7 @@ mod natural_feedback;
 mod nonlinear_solid;
 mod prescribed_controls;
 mod radiative_feedback;
+pub(in crate::solve) mod roundoff;
 mod surface_power;
 mod temperature_contact;
 mod volume_mean;
@@ -87,6 +88,15 @@ fn lower(error: fs_conduction::ConductionError) -> SolveRefusal {
             "nominal adjoint interrupted",
             "resume the accepted pipeline prefix",
         ),
+        // No Krylov step was taken: the temperature field itself is solved too
+        // loosely to differentiate, as a conductivity curve leaves it.
+        fs_conduction::ConductionError::LinearSolveFailed {
+            krylov_iterations: 0,
+            ..
+        } => SolveRefusal {
+            fix: "make `:tolerance-rel` in the project's `(solver …)` a hundred times smaller, for example 1e-8: a sensitivity needs the temperatures solved more closely than their maximum does".into(),
+            ..bad(format!("production nominal adjoint refused: {error}"))
+        },
         error => bad(format!("production nominal adjoint refused: {error}")),
     }
 }

@@ -866,7 +866,8 @@ fn compute_transient_probe_adjoint(
 /// Stationary adjoint for smooth 1-D steady conductance (`dim() == 0`, e.g.,
 /// `srm1453_slab.fsim`) using `System::step_sensitivity_adjoint` (real IFT
 /// transpose solve via `fs_adjoint::ift_gradient_matfree`!) + exact geometric
-/// conductance pullback `dQ/dlx = -Q/lx`, `dQ/dly = Q/ly`, `dQ/dlz = Q/lz`.
+/// conductance pullback `dQ/dlx = -Q/lx`, `dQ/dly = Q/ly`, `dQ/dlz = Q/lz`, which
+/// holds for any conductivity that depends on the two face temperatures alone.
 #[allow(clippy::too_many_lines)]
 fn compute_stationary_probe_adjoint(
     study: &AdmittedStudy,
@@ -1004,8 +1005,23 @@ fn compute_stationary_probe_adjoint(
         };
         grad.push(g);
     }
-    // Exact thermal-conductivity pullback for linear 1-D Box conductance G = k * (ly * lz) / lx:
-    // dQ/dk = Q / k, so (dy/dk)^T bar_y = bar_y * (Q / k).
+    if card_params.is_empty() {
+        return Ok((q_val, grad));
+    }
+    // A card's uncertainty shifts all its values by one amount. Heat changes with that amount by
+    // (ly * lz / lx) * (Ta - Tb), whether the conductivity follows the two faces or is one number.
+    let mut parts = asm.draft.input().parts.iter();
+    let part = parts.find(|p| p.entity == *target);
+    let Some(DraftGeometrySource::Primitive(PrimitiveShape::Box { lx, ly, lz })) =
+        part.map(|p| &p.geometry)
+    else {
+        return Err("stationary card pullback requires Box conductance geometry".into());
+    };
+    let port_b = lowered
+        .system
+        .port(node, "b")
+        .ok_or_else(|| format!("probe `{probe_name}` target node has no conductance port `b`"))?;
+    let across = lowered.system.last_input(port_a)[0] - lowered.system.last_input(port_b)[0];
     for cp in card_params {
         if !(cp.nominal > 0.0 && cp.nominal.is_finite()) {
             return Err(format!(
@@ -1013,7 +1029,7 @@ fn compute_stationary_probe_adjoint(
                 cp.name
             ));
         }
-        grad.push(bar_y * (q_val / cp.nominal));
+        grad.push(bar_y * (ly.value * lz.value / lx.value) * across);
     }
     Ok((q_val, grad))
 }

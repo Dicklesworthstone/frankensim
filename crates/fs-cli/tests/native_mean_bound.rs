@@ -889,3 +889,91 @@ mod finite_contacts {
         fixture.refused(&p, 1, "original contact/material domains");
     }
 }
+
+/// The shipped chip heatsink: 3 W through a declared footprint, one fan path.
+/// One coarse mesh has no refinement to compare against; the guaranteed range
+/// is what lets the 353.15 K requirement be decided at all.
+#[cfg(feature = "thermal-verification")]
+#[test]
+fn the_shipped_chip_heatsink_is_decided_by_the_guaranteed_range_of_its_hottest_point() {
+    let mut shop = Fixture::new(false);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let example = root.join("examples/heatsink-fan");
+    shop.meshes = vec![example.join("heatsink-chip.stl")];
+    std::fs::copy(
+        root.join("examples/packs/aa6061.fsmcdpk"),
+        shop.dir.join("constant.fsmcdpk"),
+    )
+    .unwrap();
+    // As shipped, its 64 MiB of memory included, but for the time: a debug
+    // build on a busy machine needs more than a minute.
+    let text = std::fs::read_to_string(example.join("heatsink-fan-chip.fsim"))
+        .unwrap()
+        .replace(":solve-time 60.0s", ":solve-time 900.0s");
+    let project = fs_project::parse_sexpr_migrating(&text)
+        .unwrap()
+        .decoded
+        .spec;
+    let (result, receipt, _) = shop.solve(&project, 0);
+    let range = receipt
+        .get("hottest_point")
+        .expect("a powered surface gets a range");
+    assert_eq!(range.str_field("status"), Some("bounded"), "{range:?}");
+    let number = |name: &str| range.f64_field(name).unwrap();
+    let computed = receipt
+        .path(&["temperature", "max"])
+        .unwrap()
+        .as_f64()
+        .unwrap();
+    // The same shape refined twice, 66,112 cells, solved outside this crate.
+    let finer = 302.7495;
+    assert!(computed < finer, "{computed}");
+    assert!(
+        number("lower") < finer && finer < number("upper"),
+        "{range:?}"
+    );
+    // The rise over the cooling air is 8.4 K: a range as wide would say nothing.
+    assert!(
+        number("upper") - computed < 3.0 && computed - number("lower") < 2.0,
+        "{range:?}"
+    );
+    // The known heat just under the surface is part of the ceiling, and the
+    // air's balance differs from the solve's by no more than its tolerance.
+    assert!(
+        number("heat_near_the_surface") > 0.0 && number("air_shift").abs() < 1e-3,
+        "{range:?}"
+    );
+
+    // It is the discretization term, and the last one that was missing.
+    let ledger = shop.dir.join("runs.db");
+    let run = artifact(&ledger, result.str_field("run_receipt").unwrap());
+    let stage = |name: &str| {
+        let stages = run.get("stages").unwrap().as_array().unwrap();
+        let row = stages
+            .iter()
+            .find(|s| s.str_field("stage") == Some(name))
+            .unwrap();
+        artifact(&ledger, row.str_field("receipt").unwrap())
+    };
+    let report = stage("report");
+    assert_eq!(
+        report.f64_field("budget_terms_measured"),
+        report.f64_field("budget_terms_total"),
+        "{report:?}"
+    );
+    assert_eq!(report.str_field("verdict"), Some("satisfied"), "{report:?}");
+    let html = fs_blake3::ContentHash::from_hex(report.str_field("report_html").unwrap()).unwrap();
+    let html = fs_ledger::Ledger::open(ledger.to_str().unwrap())
+        .unwrap()
+        .get_artifact(&html)
+        .unwrap()
+        .unwrap();
+    let html = String::from_utf8(html).unwrap();
+    let promise = "Hottest point guaranteed between";
+    assert!(html.contains(promise), "{html}");
+
+    let run = report.str_field("run").unwrap();
+    let explained = fs_cli::run(["explain", run, ledger.to_str().unwrap()].map(String::from));
+    assert_eq!(explained.exit_code, fs_cli::exit::SUCCESS, "{explained:?}");
+    assert!(explained.stdout.contains(promise), "{}", explained.stdout);
+}

@@ -1,0 +1,21 @@
+slab
+  # A flat board with a warm and a cold side. How much heat passes through it?
+  # Change a line and run it again: frankensim run <this file>
+  # Whatever no line says is assumed, and listed in the answer with what it is worth.
+
+  material    expanded polystyrene        # the insulation board NIST sells as a reference, SRM 1453
+  with        bulk-density 41 kg/m3       # what its card leaves open: 37 to 46 kg/m3
+  size        600 x 400 x 20 mm           # width x length x thickness; the heat flows along the thickness
+  warm side   34 C                        # of the board itself, not of the air
+  cold side   14 C
+  keep        heat below 10 W
+
+  # Other materials that come with the program: aluminum 6061-T6, 2024-T3 or 7075-T6, pure aluminum,
+  # pure copper, brass 70/30, red brass 85/15, magnesium AZ31B, titanium Ti-6Al-4V, mild steel,
+  # stainless 303, 304 (also 304L), 316 (also 316L), 321, 347, 410 or 430, dry plywood, damp plywood,
+  # Douglas fir, southern pine, white pine, spruce, western red cedar, red oak, sugar maple (all across the grain),
+  # glass wool (with bulk-density 10 to 16 kg/m3), corkboard, mineral wool, wood fiberboard, natural rubber, acrylic (PMMA), rigid PVC, polypropylene, low density polyethylene,
+  # PTFE, nylon 6, acetal (POM), PET, unfilled epoxy, window glass, borosilicate glass (Pyrex), fused quartz, and the pure metals
+  # silver, gold, tungsten, zinc, tin and lead.
+  # Anything else by its conductivity, with how far off it may be: material brick, 0.72 W/(m K), 10 %
+  # A card file (.fsmcdpk) is found by its name in this folder, in `packs` inside it and in `packs` one folder up.

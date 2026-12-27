@@ -24,7 +24,7 @@ fn source(dir: &Path) -> PathBuf {
     fs::write(&path, FIXTURE.replace(":mesh-level 5", ":mesh-level 2")
         .replace(":max-iterations 32", ":max-iterations 3")
         .replace(":steps 32", ":steps 3")
-        .replace(":move-cells 0.35", ":move-cells 0.05")
+        .replace(":move-cells 0.5", ":move-cells 0.05")
         .replace(":nucleation-period 4", ":nucleation-period 0")).unwrap();
     path
 }
@@ -189,6 +189,70 @@ fn elasticity_objective_twins_respond_to_the_load_and_the_material_budget() {
     println!("{{\"base_j\":{base_j},\"richer_j\":{richer_j}}}");
 }
 
+#[test]
+fn a_finished_study_says_how_good_its_design_is_and_how_sure_that_is() {
+    let dir = scratch("compliance-limit");
+    let source = source(&dir);
+    let database = dir.join("study.db");
+    let stopped = document(&command("study").arg(&source).arg(&database)
+        .args(["--budget", "1"]).output().unwrap(), fs_cli::exit::BUDGET);
+    for part in ["compliance_limit", "design_compliance"] {
+        assert!(stopped.path(&["receipt", part]).is_none(), "an unfinished study claims nothing");
+    }
+    let unfinished = String::from_utf8(retained(&database, &stopped, "package")).unwrap();
+    assert!(!unfinished.contains("design-compliance") && !unfinished.contains("compliance-lower-limit"));
+    let result = document(&command("study").arg("--resume").arg(run_id(&stopped)).arg(&database)
+        .output().unwrap(), fs_cli::exit::BUDGET);
+    let report = J::parse(std::str::from_utf8(&retained(&database, &result, "report_json")).unwrap()).unwrap();
+    let limit = report.get("compliance_limit").expect("the finished study states its limit");
+    assert_eq!(result.path(&["receipt", "compliance_limit"]), Some(limit));
+    let read = |key| limit.f64_field(key).unwrap();
+    assert_eq!(read("material_area_m2"), report.f64_field("final_material_area_m2").unwrap());
+
+    // The same shape on two finer grids, and a margin that names what it covers.
+    let design = report.get("design_compliance").expect("the finished study judges its design");
+    assert_eq!(result.path(&["receipt", "design_compliance"]), Some(design));
+    let grids: Vec<(f64, f64)> = design.get("grids").and_then(J::as_array).unwrap().iter()
+        .map(|grid| (grid.f64_field("cells_per_side").unwrap(), grid.f64_field("compliance_j").unwrap())).collect();
+    assert_eq!(grids.iter().map(|grid| grid.0).collect::<Vec<_>>(), [4.0, 8.0, 16.0]);
+    assert_eq!(grids[0].1, report.f64_field("final_compliance_j").unwrap());
+    let terms = design.get("error_terms").unwrap();
+    let margin = terms.f64_field("discretization_cut_cells_and_quadrature_j").unwrap();
+    let estimate = design.f64_field("estimate_j").unwrap();
+    assert!(margin > 0.0 && (estimate - margin - grids[2].1).abs() < 1e-9 * estimate);
+    for term in ["rounding", "material_data", "load", "two_dimensional_model"] {
+        assert_eq!(terms.get(term).and_then(J::as_str), Some("NO-DATA"), "{term}");
+    }
+    let above = design.get("above_limit_percent").unwrap();
+    let percent = |end, compliance: f64| {
+        let stated = above.f64_field(end).unwrap();
+        assert!((stated - 100.0 * (compliance / read("lower_limit_j") - 1.0)).abs() < 1e-4 * stated.abs());
+        stated
+    };
+    let from = (10.0 * percent("from", estimate - margin)).floor() / 10.0;
+    let to = (10.0 * percent("to", estimate + margin)).ceil() / 10.0;
+    assert!(0.0 < from && from < to);
+    let html = String::from_utf8(retained(&database, &result, "report_html")).unwrap();
+    assert!(html.contains("How good is this design?") && html.contains("4, 8 and 16 cells per side"));
+    assert!(html.contains(&format!("{from:.1} to {to:.1} % above that limit")));
+
+    let text = Command::new(env!("CARGO_BIN_EXE_frankensim")).arg("study").arg("--resume")
+        .arg(run_id(&result)).arg(&database).output().unwrap();
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains(&format!("above_limit_percent={from:.1}..{to:.1}\n")), "{text}");
+
+    // The package proves the limit without this program; a raised one is refused,
+    // and so is a smaller margin.
+    let package = String::from_utf8(retained(&database, &result, "package")).unwrap();
+    assert!(fs_checker::check_json(&package, None, None).passed());
+    let bits = |value: f64| format!("\"lo_bits\":\"{:016x}\"", value.to_bits());
+    let raised = package.replace(&bits(read("lower_limit_j")), &bits(1.0001 * read("lower_limit_j")));
+    assert_ne!(raised, package);
+    assert!(!fs_checker::check_json(&raised, None, None).passed());
+    let surer = package.replace(&format!("{:016x}", margin.to_bits()), &format!("{:016x}", (0.5 * margin).to_bits()));
+    assert_ne!(surer, package);
+    assert!(!fs_checker::check_json(&surer, None, None).passed());
+}
 
 #[test]
 fn final_dwr_assesses_the_retained_design_and_resume_reuses_completed_work() {
@@ -197,7 +261,7 @@ fn final_dwr_assesses_the_retained_design_and_resume_reuses_completed_work() {
     let source = FIXTURE.replace(":mesh-level 5", ":mesh-level 3")
         .replace(":max-iterations 32", ":max-iterations 1")
         .replace(":steps 32", ":steps 1")
-        .replace(":move-cells 0.35", ":move-cells 0.05")
+        .replace(":move-cells 0.5", ":move-cells 0.05")
         .replace(":nucleation-period 4", ":nucleation-period 0");
     fs::write(&path, format!(
         "{}\n  (assessment :type elasticity-dwr :max-solves-per-attempt 2)\n)\n",

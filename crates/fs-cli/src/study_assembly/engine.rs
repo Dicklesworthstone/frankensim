@@ -1,5 +1,5 @@
 //! Design optimization (verified discrete adjoint + projected augmented
-//! Lagrangian; `fs-dfo` `NelderMeadState` fallback) and uncertainty propagation
+//! Lagrangian; derivative-free `SimplexSearch` fallback) and uncertainty propagation
 //! (`fs-uq` LHS / QMC / anytime-valid stopping / tangent) engines (`3gc12.11.12`,
 //! `3gc12.17.2`).
 
@@ -8,13 +8,9 @@ use std::collections::BTreeMap;
 use std::time::Instant;
 
 use fs_adjoint::verify::{GradientVerdict, verify_gradient};
-use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::ContentHash;
-use fs_dfo::neldermead::state::{
-    NelderMeadConfig, NelderMeadRunError, NelderMeadState, NelderMeadStop,
-};
 use fs_evidence::uncertainty::RequirementRelation;
-use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_exec::{CancelGate, StreamKey};
 use fs_fsim::codec::{AdmittedAssembly, AssemblyAnalysisMode};
 use fs_matdb::ClaimId;
 use fs_uq::anytime::{
@@ -35,6 +31,7 @@ use super::eval::{
     evaluate_uq_sample, scalarize_objective,
 };
 use super::goodhart::{GoodhartAssessment, evaluate_design_goodhart};
+use super::simplex::SimplexSearch;
 use super::spec::{AdmittedStudy, Failure, OptimizerMethod, ProbeStatistic, Result, UqMethod};
 use crate::assembly_run::StudyEvalOutcome;
 use crate::assembly_run::budget::BudgetEvalOut;
@@ -416,16 +413,16 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
         }
         let result = self.eval.evaluate_design(study, x, discrete);
         if let Ok((ref pt, ref art)) = result {
-            let st = pt.steps.max(1) as u64;
-            let unk = art.as_ref().map_or(1u64, |(_, o)| o.unknowns.max(1) as u64);
-            let mult = cost as u64;
-            let eval_steps = st.saturating_mul(mult);
-            self.total_steps = self.total_steps.saturating_add(eval_steps);
+            // The evaluation budget counts realizations. The returned
+            // point already sums their steps, including shortened runs.
+            let st = pt.steps as u64;
+            let unk = art.as_ref().map_or(0, |(_, o)| o.unknowns);
+            self.total_steps = self.total_steps.saturating_add(st);
             self.total_unknown_steps = self
                 .total_unknown_steps
-                .saturating_add(eval_steps.saturating_mul(unk));
+                .saturating_add(pt.unknown_steps(unk));
             self.fine_unit_steps = st;
-            self.fine_unit_unknowns = unk;
+            self.fine_unit_unknowns = unk as u64;
         }
         self.finish_eval(result)
     }
@@ -548,12 +545,14 @@ pub(super) struct DesignIterate {
     pub(super) worst_scenario: Option<String>,
 }
 
-/// One paid-for DFO Nelder-Mead evaluation retained for exact zero-re-evaluation
-/// simplex reconstruction across `--resume` boundaries (`3gc12.17.5`).
+/// One paid-for trial of the derivative-free search, kept so `--resume` rebuilds the
+/// simplex without solving it again (`3gc12.17.5`).
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct DfoReplayEntry {
     pub(super) coords: Vec<f64>,
-    pub(super) merit: f64,
+    pub(super) objective: f64,
+    /// How far each limited quantity is over its limit, in its own unit. Negative is inside.
+    pub(super) residuals: Vec<f64>,
 }
 
 /// Resumable state retained across `--budget <N>` / `--resume` invocations.
@@ -1584,12 +1583,14 @@ pub(super) fn validate_design_checkpoint(
                 for (ei, entry) in ckpt.dfo_combo_entries.iter().enumerate() {
                     if entry.coords.len() != n
                         || entry.coords.iter().any(|v| !v.is_finite())
-                        || !entry.merit.is_finite()
+                        || entry.residuals.len() != study.spec.constraints.len()
+                        || !entry.objective.is_finite()
+                        || entry.residuals.iter().any(|v| !v.is_finite())
                     {
                         return Err(Failure::refused(
                             "cli-assembly-study-resume",
                             format!(
-                                "DFO checkpoint replay entry {ei} has invalid coordinates or merit"
+                                "DFO checkpoint replay entry {ei} has invalid coordinates, objective or limits"
                             ),
                         ));
                     }
@@ -1944,14 +1945,14 @@ fn fallback_or_refuse_adjoint(
 
 /// Compute BOTH the Augmented Lagrangian gradient (for inner line-search descent) AND the
 /// true Lagrangian gradient `grad J(x) + sum_i lambda_i * grad g_i(x)` (for exact KKT
-/// stationarity) in one pass with zero duplicate constraint adjoint solves.
+/// stationarity) in one pass with zero duplicate constraint adjoint solves. `active` holds the
+/// multipliers of the first, `lambda` those of the second.
 fn compute_al_and_lagrangian_gradients<E: StudyEvaluator>(
     study: &AdmittedStudy,
     x: &[f64],
     discrete: &[usize],
-    cur_pt: &DesignEvalPoint,
     lambda: &[f64],
-    rho: f64,
+    active: &[f64],
     guard: &mut BudgetGuard<'_, E>,
 ) -> Result<std::result::Result<(Vec<f64>, Vec<f64>), BudgetStop>> {
     let n = x.len();
@@ -1970,8 +1971,7 @@ fn compute_al_and_lagrangian_gradients<E: StudyEvaluator>(
     let mut al_grad: Vec<f64> = dq_dx.into_iter().map(|g| dj_dq * g).collect();
     let mut lag_grad = al_grad.clone();
     for (ci, c) in study.spec.constraints.iter().enumerate() {
-        let g_val = cur_pt.constraint_violations[ci];
-        let active = (lambda[ci] + rho * g_val).max(0.0);
+        let active = active[ci];
         let lam = lambda[ci];
         if active > 0.0 || lam.abs() > 0.0 {
             let (_, cdq_dx) =
@@ -2000,11 +2000,105 @@ fn compute_al_and_lagrangian_gradients<E: StudyEvaluator>(
     Ok(Ok((al_grad, lag_grad)))
 }
 
-/// Evaluate all four KKT optimality residuals strictly bound to `(x, discrete, lambda, rho)`:
-/// 1. Projected Lagrangian stationarity `||(x - P(x - s^2 * grad_x L(x, lambda))) / s||_inf`
-/// 2. Primal feasibility `max_i max(0, g_i(x))`
-/// 3. Dual sign (non-negativity) `max_i max(0, -lambda_i)`
-/// 4. Complementarity `max_i |lambda_i * g_i(x)|`
+/// What the adjoint search measures in: how much the objective and each limited quantity change when
+/// the variables cross their bounds, from the gradients verified at the first design.
+///
+/// A residual of `1e-6` is nothing for an objective in watts and everything for one in square
+/// micrometres. Steps, penalties and optimality residuals in these sizes take the same path in any
+/// units. The checkpoint holds the gradients, so a resumed search measures in the same sizes.
+pub(super) struct StudySizes {
+    objective: f64,
+    limits: Vec<f64>,
+    /// `:kkt-tol`, a fraction of these sizes.
+    tol: f64,
+}
+
+impl StudySizes {
+    /// `first_q` is the raw objective quantity of the first design, `scale` the width of each bound.
+    fn of(
+        study: &AdmittedStudy,
+        checks: &[ProbeGradientVerification],
+        first_q: f64,
+        scale: &[f64],
+    ) -> Self {
+        let change = |check: &ProbeGradientVerification| {
+            check
+                .record
+                .gradient
+                .iter()
+                .zip(scale)
+                .map(|(&g, &width)| (g * width).abs())
+                .fold(0.0_f64, f64::max)
+        };
+        let size = |change: f64| {
+            if change.is_finite() && change > 0.0 {
+                change
+            } else {
+                1.0
+            }
+        };
+        let objective = match (&study.spec.objective, checks.first()) {
+            (Some(obj), Some(check)) => {
+                // The verified gradient is that of the scalar objective, `sign` times the quantity's.
+                let dq = change(check) / check.sign.abs();
+                let at = |q: f64| scalarize_objective(obj, q).0;
+                (at(first_q + dq) - at(first_q))
+                    .abs()
+                    .max((at(first_q - dq) - at(first_q)).abs())
+            }
+            _ => 0.0,
+        };
+        Self {
+            objective: size(objective),
+            limits: (0..study.spec.constraints.len())
+                .map(|ci| size(checks.get(ci + 1).map_or(0.0, change)))
+                .collect(),
+            tol: study.spec.optimizer.kkt_tol,
+        }
+    }
+
+    /// The signed residuals the search brings to zero. Each limit is moved inwards by `tol` of its
+    /// size, so a design that ends on it is on the allowed side of the real one.
+    fn aimed(&self, pt: &DesignEvalPoint) -> impl Iterator<Item = f64> {
+        pt.constraint_violations
+            .iter()
+            .zip(&self.limits)
+            .map(move |(&g, &size)| g + self.tol * size)
+    }
+
+    fn penalties(&self, rho: f64) -> impl Iterator<Item = f64> {
+        self.limits
+            .iter()
+            .map(move |&size| rho * self.objective / (size * size))
+    }
+
+    /// `max(0, lambda + penalty * residual)`: the multipliers in the augmented Lagrangian's gradient,
+    /// and the next `lambda` once its minimum is found.
+    fn multipliers(&self, pt: &DesignEvalPoint, lambda: &[f64], rho: f64) -> Vec<f64> {
+        self.aimed(pt)
+            .zip(self.penalties(rho))
+            .zip(lambda)
+            .map(|((g, penalty), &l)| (l + penalty * g).max(0.0))
+            .collect()
+    }
+
+    /// How far the limits still are from being met with the right multipliers, as a fraction.
+    fn unmet(&self, pt: &DesignEvalPoint, lambda: &[f64], rho: f64) -> f64 {
+        self.aimed(pt)
+            .zip(self.penalties(rho))
+            .zip(lambda.iter().zip(&self.limits))
+            .map(|((g, penalty), (&l, &size))| (g.max(-l / penalty) / size).abs())
+            .fold(0.0_f64, f64::max)
+    }
+}
+
+/// Evaluate all four KKT optimality residuals strictly bound to `(x, discrete, lambda, rho)`, as
+/// fractions of the study's sizes `J` (objective) and `G_i` (limited quantity):
+/// 1. Projected Lagrangian stationarity `||(x - P(x - s^2 * grad_x L(x, lambda) / J)) / s||_inf`
+/// 2. Primal feasibility `max_i max(0, g_i(x)) / G_i`, which has to be zero
+/// 3. Dual sign (non-negativity) `max_i max(0, -lambda_i) * G_i / J`
+/// 4. Complementarity `max_i |lambda_i * g_i(x)| / J` over the limits that are not met: one is met
+///    when the design is inside it by at most `2 tol G_i`
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate_kkt_state(
     x: &[f64],
@@ -2016,20 +2110,27 @@ pub(super) fn evaluate_kkt_state(
     lo: &[f64],
     hi: &[f64],
     scale: &[f64],
-    kkt_tol: f64,
+    sizes: &StudySizes,
 ) -> KktState {
-    let stationarity = projected_kkt_residual(x, lag_grad, lo, hi, scale);
-    let primal_feasibility = pt.max_violation;
-    let dual_sign = lambda
-        .iter()
-        .map(|&l| (-l).max(0.0))
-        .fold(0.0_f64, f64::max);
-    let complementarity = pt
+    let stationarity = projected_kkt_residual(x, lag_grad, lo, hi, scale, sizes.objective);
+    let primal_feasibility = pt
         .constraint_violations
         .iter()
-        .zip(lambda)
-        .map(|(&g, &l)| (l * g).abs())
+        .zip(&sizes.limits)
+        .map(|(&g, &size)| g.max(0.0) / size)
         .fold(0.0_f64, f64::max);
+    let dual_sign = lambda
+        .iter()
+        .zip(&sizes.limits)
+        .map(|(&l, &size)| (-l).max(0.0) * size / sizes.objective)
+        .fold(0.0_f64, f64::max);
+    let mut complementarity = 0.0_f64;
+    for (ci, aimed) in sizes.aimed(pt).enumerate() {
+        if aimed.abs() > sizes.tol * sizes.limits[ci] {
+            let product = (lambda[ci] * pt.constraint_violations[ci]).abs();
+            complementarity = complementarity.max(product / sizes.objective);
+        }
+    }
     let max_residual = stationarity
         .max(primal_feasibility)
         .max(dual_sign)
@@ -2038,10 +2139,10 @@ pub(super) fn evaluate_kkt_state(
         && primal_feasibility.is_finite()
         && dual_sign.is_finite()
         && complementarity.is_finite()
-        && stationarity <= kkt_tol
-        && primal_feasibility <= kkt_tol
-        && dual_sign <= kkt_tol
-        && complementarity <= kkt_tol;
+        && stationarity <= sizes.tol
+        && primal_feasibility <= 0.0
+        && dual_sign <= sizes.tol
+        && complementarity <= sizes.tol;
     KktState {
         design_x: x.to_vec(),
         discrete: discrete.to_vec(),
@@ -2074,11 +2175,10 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
 ) -> Result<(&'static str, String)> {
     let n = lo.len();
     let max_iters = study.spec.optimizer.max_iters;
-    let kkt_tol = study.spec.optimizer.kkt_tol;
     let scale: Vec<f64> = lo
         .iter()
         .zip(hi)
-        .map(|(&a, &b)| (b - a).abs().max(1.0e-6))
+        .map(|(&a, &b)| if b > a { b - a } else { 1.0 })
         .collect();
 
     let mut x = ckpt.x_cur.clone();
@@ -2150,34 +2250,23 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
         }
     };
 
-    // Auto-scale initial AL penalty parameter `rho` to match the objective vs
-    // constraint curvature scale so the first inner subproblem is well-conditioned.
+    let sizes = StudySizes::of(
+        study,
+        &ckpt.probe_gradient_verifications,
+        ckpt.iterates
+            .first()
+            .map_or(cur_pt.raw_objective_qoi, |first| first.raw_objective_qoi),
+        &scale,
+    );
+    // `rho` is a number: the penalty of limit `i` is `rho * J / G_i^2`.
     if rho <= 0.0 {
-        rho = if study.spec.constraints.is_empty() {
-            1.0
-        } else {
-            let j0 = cur_pt.scalar_objective.abs().max(1.0e-12);
-            let g_scale = study
-                .spec
-                .constraints
-                .iter()
-                .map(|c| c.limit.value.abs().max(1.0e-3))
-                .fold(0.0_f64, f64::max);
-            (2.0 * j0 / (g_scale * g_scale)).clamp(1.0e-4, 10.0)
-        };
+        rho = 2.0;
     }
 
     let mut iters_done_now = 0usize;
-    let mut prev_outer_kkt = ckpt.prev_outer_kkt.unwrap_or_else(|| {
-        cur_pt.max_violation.max(
-            cur_pt
-                .constraint_violations
-                .iter()
-                .zip(&lambda)
-                .map(|(&g, &l)| (l * g).abs())
-                .fold(0.0_f64, f64::max),
-        )
-    });
+    let mut prev_outer_kkt = ckpt
+        .prev_outer_kkt
+        .unwrap_or_else(|| sizes.unmet(&cur_pt, &lambda, rho));
 
     loop {
         if guard.wall_exhausted() {
@@ -2201,8 +2290,9 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
         let (al_grad, lag_grad) = if let Some(pair) = cached_grads.take() {
             pair
         } else {
+            let active = sizes.multipliers(&cur_pt, &lambda, rho);
             match compute_al_and_lagrangian_gradients(
-                study, &x, &discrete, &cur_pt, &lambda, rho, guard,
+                study, &x, &discrete, &lambda, &active, guard,
             )? {
                 Ok(pair) => pair,
                 Err(stop) => {
@@ -2225,9 +2315,9 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             }
         };
 
-        let al_stat_res = projected_kkt_residual(&x, &al_grad, lo, hi, &scale);
+        let al_stat_res = projected_kkt_residual(&x, &al_grad, lo, hi, &scale, sizes.objective);
         let kkt_state = evaluate_kkt_state(
-            &x, &discrete, &cur_pt, &lambda, rho, &lag_grad, lo, hi, &scale, kkt_tol,
+            &x, &discrete, &cur_pt, &lambda, rho, &lag_grad, lo, hi, &scale, &sizes,
         );
 
         // Record iterate 0 once if starting fresh, or keep the latest iterate's bound KKT
@@ -2266,24 +2356,24 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
         // Strict four-part KKT convergence check: stationarity + primal feasibility +
         // dual non-negativity + complementarity, bound specifically to the reported design!
         if kkt_state.converged {
+            // An earlier design a little nearer to a limit has a lower objective by `lambda` times
+            // that distance. The Lagrangian does not count that as better.
             let lag_val = |p: &DesignEvalPoint| -> f64 {
-                let pen: f64 = p
+                let at_limits: f64 = p
                     .constraint_violations
                     .iter()
                     .zip(&lambda)
-                    .map(|(&g, &l)| l.max(0.0) * g.max(0.0))
+                    .map(|(&g, &l)| l.max(0.0) * g)
                     .sum();
-                p.scalar_objective + pen
+                p.scalar_objective + at_limits
             };
             let incumbent_already_kkt = ckpt.incumbent_kkt.as_ref().is_some_and(|k| k.converged);
             let promote_kkt = match &ckpt.best_point {
                 None => true,
                 Some(b) if same_design_point(b, &x, &discrete) => true,
-                Some(b) if b.max_violation > kkt_tol => true,
+                Some(b) if !b.feasible => true,
                 Some(b) if !incumbent_already_kkt => {
-                    let lb = lag_val(b);
-                    let lc = lag_val(&cur_pt);
-                    lc <= lb + kkt_tol * (1.0 + lb.abs())
+                    lag_val(&cur_pt) <= lag_val(b) + sizes.tol * sizes.objective
                 }
                 Some(_) => false,
             };
@@ -2329,29 +2419,24 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
         // Outer Augmented Lagrangian multiplier update once the current inner subproblem is
         // stationary (`al_stat_res <= inner_tol`), driving BOTH primal feasibility AND
         // complementarity (clearing positive multipliers on feasible slack constraints!).
-        let cur_feas_comp = kkt_state.primal_feasibility.max(kkt_state.complementarity);
-        let inner_tol = if cur_feas_comp > kkt_tol {
-            (0.05 * cur_feas_comp).max(kkt_tol)
-        } else {
-            kkt_tol
-        };
+        let cur_unmet = sizes.unmet(&cur_pt, &lambda, rho);
+        let inner_tol = (0.05 * cur_unmet).max(sizes.tol);
         if !study.spec.constraints.is_empty()
             && al_stat_res <= inner_tol
             && outer_updates < max_outer_updates
         {
-            let mut changed = false;
-            for (ci, l) in lambda.iter_mut().enumerate() {
-                let next_l = (*l + rho * cur_pt.constraint_violations[ci]).max(0.0);
-                if (next_l - *l).abs() > 1.0e-14 {
-                    changed = true;
-                }
-                *l = next_l;
-            }
-            if cur_feas_comp > 0.25 * prev_outer_kkt.max(kkt_tol) && rho < 1.0e8 {
+            let next = sizes.multipliers(&cur_pt, &lambda, rho);
+            let mut changed = next
+                .iter()
+                .zip(&lambda)
+                .zip(&sizes.limits)
+                .any(|((&n, &l), &size)| (n - l).abs() * size > 1.0e-14 * sizes.objective);
+            lambda = next;
+            if cur_unmet > 0.25 * prev_outer_kkt.max(sizes.tol) && rho < 1.0e8 {
                 rho *= 4.0;
                 changed = true;
             }
-            prev_outer_kkt = cur_feas_comp;
+            prev_outer_kkt = cur_unmet;
             if changed {
                 outer_updates += 1;
                 prev_x = None;
@@ -2415,25 +2500,26 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
         }
 
         // Barzilai-Borwein initial step (scaled coordinates), falling back to normalized Cauchy step.
-        let mut alpha = if let (Some(px), Some(pg)) = (&prev_x, &prev_grad) {
+        let step = if let (Some(px), Some(pg)) = (&prev_x, &prev_grad) {
             let mut ss = 0.0_f64;
             let mut sy = 0.0_f64;
             for j in 0..n {
                 let sj = (x[j] - px[j]) / scale[j];
-                let yj = (al_grad[j] - pg[j]) * scale[j];
+                let yj = (al_grad[j] - pg[j]) * scale[j] / sizes.objective;
                 ss += sj * sj;
                 sy += sj * yj;
             }
             if sy > 1.0e-18 && ss > 0.0 {
                 (ss / sy).clamp(1.0e-6, 1.0e4)
             } else {
-                initial_step_scale(&al_grad, &scale)
+                initial_step_scale(&al_grad, &scale, sizes.objective)
             }
         } else {
-            initial_step_scale(&al_grad, &scale)
+            initial_step_scale(&al_grad, &scale, sizes.objective)
         };
+        let mut alpha = step / sizes.objective;
 
-        let cur_al = aug_lagrangian(&cur_pt, &lambda, rho);
+        let cur_al = aug_lagrangian(&cur_pt, &lambda, rho, &sizes);
         let mut accepted: Option<(
             Vec<f64>,
             DesignEvalPoint,
@@ -2458,7 +2544,7 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             }
             match guard.spend_design(study, &cand, &discrete, false) {
                 Guarded::Ok((cand_pt, art)) => {
-                    let cand_al = aug_lagrangian(&cand_pt, &lambda, rho);
+                    let cand_al = aug_lagrangian(&cand_pt, &lambda, rho, &sizes);
                     if cand_al <= cur_al + 1.0e-4 * dir_dot {
                         accepted = Some((cand, cand_pt, art, step_n));
                         break;
@@ -2537,12 +2623,10 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             }
             // Multiplier update if constraints are still violated or complementary slackness fails.
             if !study.spec.constraints.is_empty()
-                && (cur_pt.max_violation > kkt_tol || kkt_state.complementarity > kkt_tol)
+                && (kkt_state.primal_feasibility > 0.0 || kkt_state.complementarity > sizes.tol)
                 && rho < 1.0e8
             {
-                for (ci, l) in lambda.iter_mut().enumerate() {
-                    *l = (*l + rho * cur_pt.constraint_violations[ci]).max(0.0);
-                }
+                lambda = sizes.multipliers(&cur_pt, &lambda, rho);
                 rho *= 4.0;
                 prev_x = None;
                 prev_grad = None;
@@ -2592,12 +2676,13 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
         // Recompute full 4-part KKT at the newly accepted iterate ONLY within budget,
         // and cache `(next_al_grad, next_lag_grad)` for the next loop iteration (zero redundant solves!).
         let next_kkt_state = if guard.check_eval_budget().is_ok() {
+            let active = sizes.multipliers(&cur_pt, &lambda, rho);
             match compute_al_and_lagrangian_gradients(
-                study, &x, &discrete, &cur_pt, &lambda, rho, guard,
+                study, &x, &discrete, &lambda, &active, guard,
             )? {
                 Ok((n_al, n_lag)) => {
                     let ks = evaluate_kkt_state(
-                        &x, &discrete, &cur_pt, &lambda, rho, &n_lag, lo, hi, &scale, kkt_tol,
+                        &x, &discrete, &cur_pt, &lambda, rho, &n_lag, lo, hi, &scale, &sizes,
                     );
                     cached_grads = Some((n_al, n_lag));
                     Some(ks)
@@ -2712,29 +2797,38 @@ fn sync_adjoint_ckpt<E: StudyEvaluator>(
     ckpt.failed_trial_evals = guard.failed_trial_evals;
 }
 
-fn aug_lagrangian(pt: &DesignEvalPoint, lambda: &[f64], rho: f64) -> f64 {
+fn aug_lagrangian(pt: &DesignEvalPoint, lambda: &[f64], rho: f64, sizes: &StudySizes) -> f64 {
     let mut val = pt.scalar_objective;
-    for (&g, &l) in pt.constraint_violations.iter().zip(lambda) {
-        let pos = (l + rho * g).max(0.0);
-        val += 0.5 * (pos * pos - l * l) / rho;
+    let next = sizes.multipliers(pt, lambda, rho);
+    for ((pos, &l), penalty) in next.into_iter().zip(lambda).zip(sizes.penalties(rho)) {
+        val += 0.5 * (pos * pos - l * l) / penalty;
     }
     val
 }
 
-fn projected_kkt_residual(x: &[f64], grad: &[f64], lo: &[f64], hi: &[f64], scale: &[f64]) -> f64 {
+/// `size` is that of the objective. The residual is the step, as a fraction of the bounds' width,
+/// that a descent by `scale^2 * grad / size` would still make.
+fn projected_kkt_residual(
+    x: &[f64],
+    grad: &[f64],
+    lo: &[f64],
+    hi: &[f64],
+    scale: &[f64],
+    size: f64,
+) -> f64 {
     let mut res = 0.0_f64;
     for j in 0..x.len() {
-        let step_trial = (x[j] - scale[j] * scale[j] * grad[j]).clamp(lo[j], hi[j]);
+        let step_trial = (x[j] - scale[j] * scale[j] * grad[j] / size).clamp(lo[j], hi[j]);
         res = res.max(((x[j] - step_trial) / scale[j]).abs());
     }
     res
 }
 
-fn initial_step_scale(grad: &[f64], scale: &[f64]) -> f64 {
+fn initial_step_scale(grad: &[f64], scale: &[f64], size: f64) -> f64 {
     let gnorm = grad
         .iter()
         .zip(scale)
-        .map(|(&g, &s)| (g * s).abs())
+        .map(|(&g, &s)| (g * s / size).abs())
         .fold(0.0_f64, f64::max);
     if gnorm > 1.0e-12 {
         (0.1 / gnorm).clamp(1.0e-6, 1.0)
@@ -3041,7 +3135,10 @@ fn run_doe_sweep<E: StudyEvaluator>(
     Ok(("completed", "doe-sweep-complete".to_owned()))
 }
 
-#[allow(clippy::too_many_lines)]
+/// Search the continuous variables of each discrete combination in turn, without derivatives.
+///
+/// Every combination starts at the declared `:initial` point and has its own fixed number of solves, so a
+/// study cut into several calls solves the same designs as an uninterrupted one (`3gc12.17.5`).
 fn run_dfo_nelder_mead<E: StudyEvaluator>(
     study: &AdmittedStudy,
     lo: &[f64],
@@ -3050,299 +3147,108 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
     guard: &mut BudgetGuard<'_, E>,
     best_artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
 ) -> Result<(&'static str, String)> {
-    let n = lo.len();
-    if ckpt.dfo_combo_idx >= study.discrete_combos {
-        if let Some(best) = &ckpt.best_point {
-            ckpt.x_cur.clone_from(&best.x);
-            ckpt.discrete_cur.clone_from(&best.discrete);
-        }
-        return Ok(("completed", "dfo-complete".to_owned()));
-    }
     let scenario_cost = study.spec.scenarios.len().max(1);
-    let remaining_total = guard.evals_remaining() / scenario_cost;
-    if remaining_total == 0 {
-        return Ok(("completed", "max-evals".to_owned()));
-    }
-    if guard.remaining_for_this_call() / scenario_cost == 0 {
-        return Ok(("paused", "evaluation-limit-this-invocation".to_owned()));
-    }
-
-    // Start every discrete combination from the declared `:initial` point with a fixed
-    // lifetime per-combo budget so split and uninterrupted runs generate bit-identical
-    // Nelder-Mead simplices and candidate sequences (`3gc12.17.5`).
-    let x_init: Vec<f64> = study
-        .spec
-        .continuous_vars
-        .iter()
-        .map(|v| v.initial.value)
-        .collect();
-    let steps: Vec<f64> = (0..n)
-        .map(|j| {
-            let span = (hi[j] - lo[j]).abs();
-            let mut h = 0.15 * span;
-            if x_init[j] + h > hi[j] {
-                h = -h;
-            }
-            if ((x_init[j] + h).clamp(lo[j], hi[j]) - x_init[j]).abs() <= 1.0e-15 {
-                h = 0.25 * (lo[j] - x_init[j]);
-            }
-            h
-        })
-        .collect();
     let dfo_total_budget =
         study.spec.max_evals.saturating_sub(ckpt.verification_evals) / scenario_cost;
-    let bounds: Vec<[f64; 2]> = lo.iter().zip(hi).map(|(&a, &b)| [a, b]).collect();
-    let x_tol = study.spec.optimizer.kkt_tol.max(1.0e-9);
     let mut last_stop = "dfo-complete";
 
-    while ckpt.dfo_combo_idx < study.discrete_combos {
-        if guard.wall_exhausted() {
-            if let Some(best) = &ckpt.best_point {
-                ckpt.x_cur.clone_from(&best.x);
-                ckpt.discrete_cur.clone_from(&best.discrete);
+    let (status, reason) = 'study: {
+        while ckpt.dfo_combo_idx < study.discrete_combos {
+            let combo_idx = ckpt.dfo_combo_idx;
+            let combo_budget = dfo_combo_budget(dfo_total_budget, study.discrete_combos, combo_idx);
+            if combo_budget == 0 {
+                break 'study ("completed", "max-evals");
             }
-            return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
-        }
-        if guard.evals_used.saturating_add(scenario_cost) > guard.max_evals {
-            if let Some(best) = &ckpt.best_point {
-                ckpt.x_cur.clone_from(&best.x);
-                ckpt.discrete_cur.clone_from(&best.discrete);
-            }
-            return Ok(("completed", "max-evals".to_owned()));
-        }
-        let call_rem = guard.remaining_for_this_call() / scenario_cost;
-        if call_rem == 0 {
-            if let Some(best) = &ckpt.best_point {
-                ckpt.x_cur.clone_from(&best.x);
-                ckpt.discrete_cur.clone_from(&best.discrete);
-            }
-            return Ok(("paused", "evaluation-limit-this-invocation".to_owned()));
-        }
+            let disc = discrete_combo(study, combo_idx);
+            let start = study
+                .spec
+                .continuous_vars
+                .iter()
+                .map(|v| v.initial.value)
+                .collect();
+            let key = StreamKey {
+                seed: study.spec.seed,
+                kernel_id: 1112,
+                tile: 0,
+                iteration: combo_idx as u64,
+            };
+            let mut search = SimplexSearch::new(lo, hi, start, study.spec.optimizer.kkt_tol, key)?;
 
-        let combo_idx = ckpt.dfo_combo_idx;
-        let disc = discrete_combo(study, combo_idx);
-        let combo_budget = dfo_combo_budget(dfo_total_budget, study.discrete_combos, combo_idx);
-        if combo_budget == 0 {
-            if let Some(best) = &ckpt.best_point {
-                ckpt.x_cur.clone_from(&best.x);
-                ckpt.discrete_cur.clone_from(&best.discrete);
-            }
-            return Ok(("completed", "max-evals".to_owned()));
-        }
-
-        let cfg = NelderMeadConfig {
-            max_evaluations: combo_budget,
-            max_simplex_entries: (n + 1) * n + 16,
-            target: None,
-            x_tolerance: x_tol,
-            f_tolerance: x_tol,
-            bounds: Some(bounds.clone()),
-        };
-        let mut nm = NelderMeadState::new(&x_init, &steps, cfg)
-            .map_err(|e| Failure::refused("cli-assembly-study-dfo", e.to_string()))?;
-
-        // Deterministically replay already-paid evaluations for this combo with ZERO live
-        // physics calls, verifying bit-exact candidate coordinates at every step.
-        if !ckpt.dfo_combo_entries.is_empty() {
-            let gate = CancelGate::new_clock_free();
-            let replay_res: Result<()> = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
-                let cx = Cx::new(
-                    &gate,
-                    arena,
-                    StreamKey {
-                        seed: study.spec.seed,
-                        kernel_id: 1112,
-                        tile: 0,
-                        iteration: combo_idx as u64,
-                    },
-                    Budget::INFINITE,
-                    ExecMode::Deterministic,
-                );
-                let total_entries = ckpt.dfo_combo_entries.len();
-                for (ei, entry) in ckpt.dfo_combo_entries.iter().enumerate() {
-                    let mut invoked = false;
-                    let step_out =
-                        nm.advance(&cx, 1, &mut |cand: &[f64]| -> std::result::Result<f64, String> {
-                            if cand.len() != entry.coords.len()
-                                || cand
-                                    .iter()
-                                    .zip(&entry.coords)
-                                    .any(|(&a, &b)| a.to_bits() != b.to_bits())
-                            {
-                                return Err(format!(
-                                    "DFO resume replay coordinate mismatch at combo {combo_idx} entry {ei}"
-                                ));
-                            }
-                            invoked = true;
-                            Ok(entry.merit)
-                        });
-                    let rep = step_out.map_err(|e| {
-                        Failure::refused(
-                            "cli-assembly-study-resume",
-                            format!("DFO simplex replay failed at combo {combo_idx} entry {ei}: {e}"),
-                        )
-                    })?;
-                    if !invoked {
-                        return Err(Failure::refused(
-                            "cli-assembly-study-resume",
-                            format!(
-                                "DFO checkpoint carries excess replay entry {ei}/{total_entries} after terminal stop {:?}",
-                                rep.stop
-                            ),
-                        ));
-                    }
-                    if rep.stop != NelderMeadStop::Paused {
-                        return Err(Failure::refused(
-                            "cli-assembly-study-resume",
-                            format!(
-                                "DFO checkpoint combo {combo_idx} reached terminal stop {:?} during replay at entry {ei}/{total_entries}",
-                                rep.stop
-                            ),
-                        ));
-                    }
-                }
-                Ok(())
-            });
-            replay_res?;
-        }
-
-        let combo_remaining = combo_budget.saturating_sub(nm.evaluations());
-        let allowance = combo_remaining.min(call_rem);
-        if allowance == 0 {
-            if let Some(best) = &ckpt.best_point {
-                ckpt.x_cur.clone_from(&best.x);
-                ckpt.discrete_cur.clone_from(&best.discrete);
-            }
-            return Ok(("paused", "evaluation-limit-this-invocation".to_owned()));
-        }
-
-        let mut nm_stop: Option<BudgetStop> = None;
-        let gate = CancelGate::new_clock_free();
-        let res = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
-            let cx = Cx::new(
-                &gate,
-                arena,
-                StreamKey {
-                    seed: study.spec.seed,
-                    kernel_id: 1112,
-                    tile: 0,
-                    iteration: ckpt.completed_iters as u64,
-                },
-                Budget::INFINITE,
-                ExecMode::Deterministic,
-            );
-            nm.advance(&cx, allowance, &mut |cand: &[f64]| -> std::result::Result<
-                f64,
-                String,
-            > {
-                match guard.spend_design(study, cand, &disc, false) {
-                    Guarded::Ok((pt, mut art)) => {
-                        let merit =
-                            pt.scalar_objective + 1.0e4 * pt.max_violation * pt.max_violation;
-                        if !merit.is_finite() {
-                            return Err("non-finite penalized DFO objective".to_owned());
-                        }
-                        ckpt.completed_iters += 1;
-                        let prev_best_x = ckpt.best_point.as_ref().map(|b| b.x.clone());
-                        let _ = update_best(
-                            &mut ckpt.best_point,
-                            best_artifacts,
-                            &pt,
-                            &mut art,
-                            &mut ckpt.incumbent_kkt,
-                        );
-                        let step_n = prev_best_x.map_or(0.0, |bx| {
-                            bx.iter()
-                                .zip(&pt.x)
-                                .map(|(&a, &b)| (a - b).abs())
-                                .fold(0.0_f64, f64::max)
-                        });
-                        ckpt.iterates.push(DesignIterate {
-                            iter: ckpt.completed_iters,
-                            evals_used: guard.evals_used,
-                            x: pt.x.clone(),
-                            discrete: disc.clone(),
-                            raw_objective_qoi: pt.raw_objective_qoi,
-                            scalar_objective: pt.scalar_objective,
-                            max_violation: pt.max_violation,
-                            feasible: pt.feasible,
-                            kkt_residual: None,
-                            kkt_state: None,
-                            step_norm: step_n,
-                            energy_residual_j: pt.energy_residual_j,
-                            worst_scenario: pt.worst_scenario.clone(),
-                        });
-                        ckpt.dfo_combo_entries.push(DfoReplayEntry {
-                            coords: cand.to_vec(),
-                            merit,
-                        });
-                        Ok(merit)
-                    }
-                    Guarded::Stopped(stop) => {
-                        nm_stop = Some(stop);
-                        Err(stop.status_and_reason().1.to_owned())
-                    }
-                    Guarded::Err(e) => Err(e.message),
-                }
-            })
-        });
-        match res {
-            Ok(rep) => {
-                if let Some(best_nm) = rep.best {
-                    ckpt.x_cur = best_nm.coordinates;
-                    ckpt.discrete_cur.clone_from(&disc);
-                }
-                last_stop = match rep.stop {
-                    NelderMeadStop::TargetReached => "dfo-target-reached",
-                    NelderMeadStop::SimplexSmall => "dfo-simplex-small",
-                    NelderMeadStop::EvaluationLimit => "dfo-evaluation-limit",
-                    NelderMeadStop::Paused => "dfo-paused",
+            last_stop = loop {
+                let Some(x) = search.next(&ckpt.dfo_combo_entries)? else {
+                    break "dfo-simplex-small";
                 };
-                match rep.stop {
-                    NelderMeadStop::TargetReached
-                    | NelderMeadStop::SimplexSmall
-                    | NelderMeadStop::EvaluationLimit => {
-                        ckpt.dfo_combo_idx += 1;
-                        ckpt.dfo_combo_entries.clear();
-                    }
-                    NelderMeadStop::Paused => {
-                        if let Some(best) = &ckpt.best_point {
-                            ckpt.x_cur.clone_from(&best.x);
-                            ckpt.discrete_cur.clone_from(&best.discrete);
-                        }
-                        if guard.wall_exhausted() {
-                            return Ok((
-                                "budget-exhausted",
-                                "wall-time budget exhausted".to_owned(),
-                            ));
-                        }
-                        if guard.evals_used >= guard.max_evals {
-                            return Ok(("completed", "max-evals".to_owned()));
-                        }
-                        return Ok(("paused", "evaluation-limit-this-invocation".to_owned()));
-                    }
+                if ckpt.dfo_combo_entries.len() >= combo_budget {
+                    break "dfo-evaluation-limit";
                 }
-            }
-            Err(NelderMeadRunError::Evaluation(_)) if nm_stop.is_some() => {
-                if let Some(best) = &ckpt.best_point {
-                    ckpt.x_cur.clone_from(&best.x);
-                    ckpt.discrete_cur.clone_from(&best.discrete);
+                let (pt, mut art) = match guard.spend_design(study, &x, &disc, false) {
+                    Guarded::Ok(solved) => solved,
+                    Guarded::Stopped(BudgetStop::MaxEvalsReached) => {
+                        break 'study ("completed", "max-evals");
+                    }
+                    Guarded::Stopped(stop) => break 'study stop.status_and_reason(),
+                    Guarded::Err(e) => {
+                        return Err(Failure::refused("cli-assembly-study-dfo", e.message));
+                    }
+                };
+                let trial = DfoReplayEntry {
+                    coords: x,
+                    objective: pt.scalar_objective,
+                    residuals: pt.constraint_violations.clone(),
+                };
+                if !trial.objective.is_finite() || trial.residuals.iter().any(|r| !r.is_finite()) {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-dfo",
+                        format!(
+                            "the objective or a limited quantity of design {:?} is not finite",
+                            trial.coords
+                        ),
+                    ));
                 }
-                let stop = nm_stop.expect("checked");
-                let (status, reason) = stop.status_and_reason();
-                return Ok((status, reason.to_owned()));
-            }
-            Err(e) => {
-                return Err(Failure::refused("cli-assembly-study-dfo", e.to_string()));
-            }
+
+                ckpt.completed_iters += 1;
+                let step_norm = ckpt.best_point.as_ref().map_or(0.0, |best| {
+                    best.x
+                        .iter()
+                        .zip(&pt.x)
+                        .map(|(&a, &b)| (a - b).abs())
+                        .fold(0.0_f64, f64::max)
+                });
+                let _ = update_best(
+                    &mut ckpt.best_point,
+                    best_artifacts,
+                    &pt,
+                    &mut art,
+                    &mut ckpt.incumbent_kkt,
+                );
+                ckpt.iterates.push(DesignIterate {
+                    iter: ckpt.completed_iters,
+                    evals_used: guard.evals_used,
+                    x: pt.x.clone(),
+                    discrete: disc.clone(),
+                    raw_objective_qoi: pt.raw_objective_qoi,
+                    scalar_objective: pt.scalar_objective,
+                    max_violation: pt.max_violation,
+                    feasible: pt.feasible,
+                    kkt_residual: None,
+                    kkt_state: None,
+                    step_norm,
+                    energy_residual_j: pt.energy_residual_j,
+                    worst_scenario: pt.worst_scenario.clone(),
+                });
+                ckpt.dfo_combo_entries.push(trial);
+            };
+            ckpt.dfo_combo_idx += 1;
+            ckpt.dfo_combo_entries.clear();
         }
-    }
+        ("completed", last_stop)
+    };
 
     if let Some(best) = &ckpt.best_point {
         ckpt.x_cur.clone_from(&best.x);
         ckpt.discrete_cur.clone_from(&best.discrete);
     }
-    Ok(("completed", last_stop.to_owned()))
+    Ok((status, reason.to_owned()))
 }
 
 /// Validate identity, method, dimensions, replicate layout, and cursors on any
@@ -5862,7 +5768,9 @@ mod budget_and_limits_tests {
     #[test]
     #[allow(clippy::too_many_lines)]
     fn all_design_optimizers_obey_counted_caps_clock_expiry_failed_trials_fallback_and_resume() {
-        let adj_base = include_str!("../../../../examples/studies/forced_oscillator_adjoint.fsim");
+        // These counts are for 60 solves.
+        let adj_base = &include_str!("../../../../examples/studies/forced_oscillator_adjoint.fsim")
+            .replace("(max-evals 120)", "(max-evals 60)");
         let steel = include_bytes!(
             "../../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
         )
@@ -6767,6 +6675,72 @@ mod budget_and_limits_tests {
         }
     }
 
+    /// G3: least `0.5 (x - 2u)^2` with `x <= u` or `x >= 3u` ends at the limit in every unit `u`,
+    /// after the same number of solves. With constants in SI units the adjoint search never left the
+    /// first design at `u = 1000`, and called it converged at `u = 0.0001`.
+    #[test]
+    fn a_study_takes_the_same_path_in_any_units() {
+        for (method, stop, relation, limit, initial, inwards) in [
+            ("adjoint", "kkt-converged", "at-most", 1.0, 0.25, -1.0),
+            ("adjoint", "kkt-converged", "at-least", 3.0, 4.25, 1.0),
+            ("dfo", "dfo-simplex-small", "at-most", 1.0, 0.25, -1.0),
+            ("dfo", "dfo-simplex-small", "at-least", 3.0, 4.25, 1.0),
+        ] {
+            let solves = [1.0e-4, 1.0, 1.0e3].map(|u: f64| {
+                let src = format!(
+                    r#"(assembly-study "any_units"
+  (units si)
+  (seed 0x170402)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 120))
+  (capability (allow "fs-system") (allow "fs-adjoint") (allow "fs-dfo"))
+  (model
+    :assembly "../assemblies/forced_oscillator.fsim"
+    :materials ("../assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
+    :interfaces ()
+    :analysis transient)
+  (kind design)
+  (variables
+    (var "x" :target (source "load") :initial {:.7}N :bounds (0N {:.7}N)))
+  (objective :probe "mass_pos" :stat final :sense target :target {:.7}m)
+  (constraint "c_active" :probe "mass_vel" :stat final :relation {relation} :limit {:.7}m/s)
+  (optimizer :method {method} :gradient-tol 1e-4 :kkt-tol 1e-6 :max-iters 40)
+)"#,
+                    initial * u,
+                    5.0 * u,
+                    2.0 * u,
+                    limit * u
+                );
+                let study = admit_oscillator_study(&src, None, Vec::new()).unwrap();
+                let mut exact = QuadConstrainedEval {
+                    constraint_grad_scale: 1.0,
+                    reject_first_line_trial: false,
+                    evals: 0,
+                };
+                let out =
+                    run_design_study_with_evaluator(&study, None, None, 0.0, &|| 0.0, &mut exact)
+                        .unwrap();
+                let best = out.checkpoint.best_point.as_ref().unwrap();
+                assert_eq!(
+                    out.stop_reason, stop,
+                    "{method}, {relation} at {u}: {}",
+                    best.x[0]
+                );
+                // The variable crosses 5 units, and so does the limited quantity.
+                let inside = inwards * (best.x[0] / u - limit);
+                assert!(
+                    best.feasible && (0.0..=1.0e-5).contains(&inside),
+                    "{method}, {relation} at {u}: {inside} inside the limit"
+                );
+                out.budget.evals_used
+            });
+            assert!(
+                solves.iter().all(|&n| n == solves[0]),
+                "{method}, {relation}: {solves:?}"
+            );
+        }
+    }
+
     #[test]
     #[allow(clippy::too_many_lines)]
     fn constraint_gradient_verification_four_part_kkt_and_incumbent_binding() {
@@ -6836,7 +6810,9 @@ mod budget_and_limits_tests {
         );
         let best_ub = out_ub.checkpoint.best_point.as_ref().unwrap();
         let kkt_ub = out_ub.checkpoint.incumbent_kkt.as_ref().unwrap();
-        assert!((best_ub.x[0] - 1.0).abs() < 1.0e-6, "x={}", best_ub.x[0]);
+        // Inside the limit by at most twice the tolerance of what it changes over the bounds, 5.
+        assert!(best_ub.feasible, "x={}", best_ub.x[0]);
+        assert!((best_ub.x[0] - 1.0).abs() <= 1.0e-5, "x={}", best_ub.x[0]);
         assert!(
             (kkt_ub.multipliers[0] - 1.0).abs() < 1.0e-5,
             "lambda={}",
@@ -6891,7 +6867,8 @@ mod budget_and_limits_tests {
         );
         let best_lb = out_lb.checkpoint.best_point.as_ref().unwrap();
         let kkt_lb = out_lb.checkpoint.incumbent_kkt.as_ref().unwrap();
-        assert!((best_lb.x[0] - 3.0).abs() < 1.0e-6, "x={}", best_lb.x[0]);
+        assert!(best_lb.feasible, "x={}", best_lb.x[0]);
+        assert!((best_lb.x[0] - 3.0).abs() <= 1.0e-5, "x={}", best_lb.x[0]);
         assert!(
             (kkt_lb.multipliers[0] - 1.0).abs() < 1.0e-5,
             "lambda={}",
@@ -6973,6 +6950,11 @@ mod budget_and_limits_tests {
             worst_scenario: None,
             scenario_results: Vec::new(),
         };
+        let unit = StudySizes {
+            objective: 1.0,
+            limits: vec![1.0],
+            tol: 1.0e-6,
+        };
         let ks_slack = evaluate_kkt_state(
             &[2.0],
             &[],
@@ -6983,7 +6965,7 @@ mod budget_and_limits_tests {
             &[0.0],
             &[5.0],
             &[5.0],
-            1.0e-6,
+            &unit,
         );
         assert!(
             !ks_slack.converged,
@@ -7006,7 +6988,7 @@ mod budget_and_limits_tests {
             &[0.0],
             &[5.0],
             &[5.0],
-            1.0e-6,
+            &unit,
         );
         assert!(
             !ks_neg_dual.converged,
@@ -7150,7 +7132,7 @@ mod budget_and_limits_tests {
             &[0.0],
             &[5.0],
             &[5.0],
-            1.0e-6,
+            &unit,
         );
         assert!(!earlier_kkt.converged);
         let diff_cur = DesignEvalPoint {
@@ -7243,7 +7225,8 @@ mod budget_and_limits_tests {
         // 1. Constrained adjoint AL: split 1 iter at a time vs uninterrupted must match
         //    bit-for-bit on objective, every iterate, multipliers, rho, KKT, stop_reason,
         //    and spend ZERO extra evaluations!
-        let base_fo = include_str!("../../../../examples/studies/forced_oscillator_adjoint.fsim");
+        let base_fo = &include_str!("../../../../examples/studies/forced_oscillator_adjoint.fsim")
+            .replace("(max-evals 120)", "(max-evals 60)");
         let steel = include_bytes!(
             "../../../../examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk"
         )

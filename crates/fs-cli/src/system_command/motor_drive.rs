@@ -66,7 +66,7 @@ const FIELDS: [&str; 13] = [
     "cycle",
 ];
 /// A drive's battery fields: the battery kind's curve and four constants.
-const CELL: [&str; 6] = [
+pub(super) const CELL: [&str; 6] = [
     "capacity_c",
     "soc_voltage",
     "series_resistance_ohm",
@@ -99,7 +99,7 @@ fn names(eleven: bool) -> Vec<&'static str> {
 }
 
 /// The object at `key`.
-fn object<'j>(value: &'j J, key: &str, what: &str) -> Result<&'j J, String> {
+pub(super) fn object<'j>(value: &'j J, key: &str, what: &str) -> Result<&'j J, String> {
     value
         .get(key)
         .filter(|object| object.as_object().is_some())
@@ -107,7 +107,11 @@ fn object<'j>(value: &'j J, key: &str, what: &str) -> Result<&'j J, String> {
 }
 
 /// `N` numbers at `key`.
-fn numbers<const N: usize>(value: &J, key: &str, what: &str) -> Result<[f64; N], String> {
+pub(super) fn numbers<const N: usize>(
+    value: &J,
+    key: &str,
+    what: &str,
+) -> Result<[f64; N], String> {
     value
         .get(key)
         .and_then(J::as_array)

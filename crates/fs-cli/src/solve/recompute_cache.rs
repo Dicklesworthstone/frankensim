@@ -25,27 +25,26 @@ use fs_qty::{Pressure, VolumetricFlowRate};
 use fs_rep_mesh::TetComplex;
 
 use super::{
-    ConductionStageProduct, EvidenceWork, FlowNetworkHandoff, ImportIrLimits, ImportIrSource,
-    ImportPromotionPolicy, InputPropagation, InvocationWorkLedger, LadderDiscretization,
-    PropagatedTerm, QoiProgressSummary, QoiStageInputs, QoiStageProduct, ResumeProof,
-    SOLVE_DRIVER_VERSION, SolveDriverState, SolveOutcome, SolveRefusal, SolveRunId, SolveStage,
-    StageContext, ThermalSolvePipeline, ThermalStageCommit, VerifiedImport,
-    import_verify_receipt, load_latest_state, radiation, run_solve_inner_with_recompute,
-    temperature_maximum_region,
+    ConductionStageProduct, EvidenceCompareError, EvidenceWork, FlowNetworkHandoff, ImportIrLimits,
+    ImportIrSource, ImportPromotionPolicy, InputPropagation, InvocationWorkLedger,
+    LadderDiscretization, PropagatedTerm, QoiProgressSummary, QoiStageInputs, QoiStageProduct,
+    ResumeProof, SOLVE_DRIVER_VERSION, SolveDriverState, SolveOutcome, SolveRefusal, SolveRunId,
+    SolveStage, StageContext, ThermalSolvePipeline, ThermalStageCommit, VerifiedImport,
+    cancelled_fresh_refusal, import_verify_receipt, invocation_work_refusal, load_latest_state,
+    radiation, run_solve_inner_with_recompute,
 };
+use crate::Diagnostic;
 use crate::cards::CardPackSet;
 use crate::import::{GeometryImportLimits, RawGeometryLibrary, ReusedImportBinding};
 use crate::json_read::JsonValue;
 use crate::recompute_fork::{
-    BinDec, BinEnc, ConductionStageKeys, ExactStageLookup, MeshCacheLookup, RecomputeOptions,
-    SlackCandidateEntry, SlackStageLookup, StageRecomputeDisposition, StageRecomputeRecord,
-    insufficient_slack_refusal, lookup_cached_mesh, lookup_exact_stage, lookup_slack_stage,
+    BinDec, BinEnc, ExactStageLookup, MeshCacheLookup, RecomputeOptions, StageRecomputeDisposition,
+    StageRecomputeRecord, insufficient_slack_refusal, lookup_cached_mesh, lookup_exact_stage,
     restamp_receipt_binding, solve_assign_key, solve_conduction_keys, solve_flow_network_key,
     solve_import_verify_key, solve_material_resolve_key, solve_qoi_key, stage_code_version_hash,
-    store_cached_mesh, store_slack_candidate, store_stage_entry, unwrap_stage_payload,
+    store_cached_mesh, store_stage_entry, unwrap_stage_payload,
 };
 use crate::stage_driver::{RetainedSideArtifact, StageExecution, StageSessionView};
-use crate::Diagnostic;
 
 const IMPORT_PAYLOAD_MAGIC: &[u8; 8] = b"FSIMPC1\0";
 const TEXT_PAYLOAD_MAGIC: &[u8; 8] = b"FSTXTC1\0";
@@ -74,8 +73,7 @@ pub(super) fn volumetricize_with_ledger_cache(
     ledger: &Ledger,
     run: SolveRunId,
     mesh_key: ContentHash,
-    positions: Vec<[f64; 3]>,
-    regions: Vec<fs_mesh::RegionSpec>,
+    body: fs_mesh::UnverifiedPlc,
     policy: fs_mesh::VolumetricPolicy,
     cx: &Cx<'_>,
 ) -> Result<AuditedLabeledTetComplex, fs_mesh::VolumetricError> {
@@ -90,8 +88,7 @@ pub(super) fn volumetricize_with_ledger_cache(
         return Ok(audited);
     }
     let started = std::time::Instant::now();
-    let audited =
-        fs_mesh::volumetricize(fs_mesh::UnverifiedPlc::new(positions, regions), policy, cx)?;
+    let audited = fs_mesh::volumetricize(body, policy, cx)?;
     let elapsed = started.elapsed().as_secs_f64();
     let _ = store_cached_mesh(ledger, &mesh_key, &run.to_hex(), &audited, elapsed);
     Ok(audited)
@@ -283,7 +280,6 @@ struct PendingWrite {
     required_tolerance: f64,
     payload_bytes: Vec<u8>,
     side_artifacts: Vec<(String, ContentHash, Vec<u8>)>,
-    slack_family: Option<(ContentHash, SlackCandidateEntry)>,
 }
 
 #[derive(Default)]
@@ -306,7 +302,7 @@ impl ThermalRecomputeState {
             .iter()
             .map(|(k, h, b)| (k.clone(), *h, b.as_slice()))
             .collect();
-        if let Ok(exact_key) = store_stage_entry(
+        let _ = store_stage_entry(
             ledger,
             "solve",
             p.stage.name(),
@@ -318,11 +314,7 @@ impl ThermalRecomputeState {
             run_hex,
             &p.payload_bytes,
             &side_refs,
-        ) && let Some((family_key, mut cand)) = p.slack_family
-        {
-            cand.exact_key = exact_key;
-            let _ = store_slack_candidate(ledger, "solve", p.stage.name(), &family_key, cand);
-        }
+        );
     }
 }
 
@@ -372,13 +364,13 @@ pub(super) fn execute_or_reuse_stage(
                             &context.verified_imports,
                             pipeline.work,
                         )
-                        .map_err(|_| {
-                            SolveRefusal::staged(
-                                "cli-solve-import-reuse",
-                                stage,
-                                "failed to format reused import-verify receipt",
-                                "re-run import",
-                            )
+                        .map_err(|error| match error {
+                            EvidenceCompareError::Cancelled => {
+                                cancelled_fresh_refusal(pipeline.run, Some(stage))
+                            }
+                            EvidenceCompareError::WorkEnvelope(error) => {
+                                invocation_work_refusal(Some(pipeline.run), Some(stage), error)
+                            }
                         })?;
                         pipeline.recompute_state.records.push(StageRecomputeRecord {
                             stage: stage.name().to_string(),
@@ -455,7 +447,6 @@ pub(super) fn execute_or_reuse_stage(
                     required_tolerance: 0.0,
                     payload_bytes: payload,
                     side_artifacts,
-                    slack_family: None,
                 });
             }
             pipeline.recompute_state.records.push(StageRecomputeRecord {
@@ -537,7 +528,6 @@ pub(super) fn execute_or_reuse_stage(
                 required_tolerance: 0.0,
                 payload_bytes: encode_text_payload(&receipt),
                 side_artifacts: Vec::new(),
-                slack_family: None,
             });
             pipeline.recompute_state.records.push(StageRecomputeRecord {
                 stage: stage.name().to_string(),
@@ -636,7 +626,6 @@ pub(super) fn execute_or_reuse_stage(
                 required_tolerance: 0.0,
                 payload_bytes: encode_text_payload(&receipt),
                 side_artifacts: sides_to_store,
-                slack_family: None,
             });
             pipeline.recompute_state.records.push(StageRecomputeRecord {
                 stage: stage.name().to_string(),
@@ -715,7 +704,6 @@ pub(super) fn execute_or_reuse_stage(
                 required_tolerance: 0.0,
                 payload_bytes: payload,
                 side_artifacts: Vec::new(),
-                slack_family: None,
             });
             pipeline.recompute_state.records.push(StageRecomputeRecord {
                 stage: stage.name().to_string(),
@@ -749,7 +737,7 @@ pub(super) fn execute_or_reuse_stage(
                 solve_conduction_keys(pipeline.spec, pipeline.cards, &ver_hashes, mat_key, flow_key);
 
             let mut miss_reason = "miss".to_string();
-            let mut slack_failure: Option<(f64, f64, String, String)> = None;
+            let mut deficit = f64::INFINITY;
 
             // 1. Exact input match (tolerance checked via fs_recompute::Store::can_skip).
             match lookup_exact_stage(
@@ -795,9 +783,9 @@ pub(super) fn execute_or_reuse_stage(
                     }
                     miss_reason = "corrupted-artifact".to_string();
                 }
-                ExactStageLookup::ToleranceTightened { deficit } => {
+                ExactStageLookup::ToleranceTightened { deficit: gap } => {
                     miss_reason = "tolerance-tightened".to_string();
-                    slack_failure = Some((deficit, 0.0, "rel".to_string(), miss_reason.clone()));
+                    deficit = gap;
                 }
                 ExactStageLookup::Corrupted { .. } => {
                     miss_reason = "corrupted-artifact".to_string();
@@ -805,105 +793,23 @@ pub(super) fn execute_or_reuse_stage(
                 ExactStageLookup::Miss => {}
             }
 
-            // 2. Slack-certified reuse when scalar inputs moved within tolerance slack.
-            if slack_failure.is_none()
-                && miss_reason != "corrupted-artifact"
-                && pipeline.recompute_opts.allow_slack_reuse
-                && cond_keys.is_linear_single_inlet_steady
-                && !cond_keys.scalars.is_empty()
-            {
-                let req_tol_k = conduction_required_tolerance_k(pipeline.spec, &cond_keys, None);
-                match lookup_slack_stage(
-                    pipeline.ledger,
-                    "solve",
-                    stage.name(),
-                    &cond_keys.family_key,
-                    &cond_keys.code_version_hash,
-                    &cond_keys.scalars,
-                    req_tol_k,
-                    Some(cond_keys.solver_tolerance_rel),
-                ) {
-                    SlackStageLookup::Skip {
-                        entry,
-                        payload_bytes,
-                        bound,
-                        slack_left,
-                        unit,
-                        certificate_row,
-                    } => {
-                        if let Ok(inner) = unwrap_stage_payload(&payload_bytes)
-                            && let Ok((cached_receipt, qoi_inputs)) =
-                                decode_conduction_payload(inner)
-                            && let Some(side_artifacts) =
-                                rehydrate_side_artifacts(pipeline.ledger, &entry.side_artifacts)
-                        {
-                            let receipt = restamp_receipt_binding(&cached_receipt, &run_hex, None);
-                            // Key QoI uniquely to this slack-reused run so QoI evaluates fresh.
-                            pipeline.recompute_state.conduction_effective_key =
-                                Some(hash_bytes(format!("slack:{run_hex}").as_bytes()));
-                            pipeline.recompute_state.records.push(StageRecomputeRecord {
-                                stage: stage.name().to_string(),
-                                input_hash: cond_keys.exact_key.to_hex(),
-                                disposition: StageRecomputeDisposition::ReusedSlack {
-                                    source_run: entry.recorded_by_run,
-                                    margin: bound,
-                                    slack_left,
-                                    unit,
-                                    certificate_row,
-                                },
-                                slack: Some(slack_left),
-                                seconds_saved: entry.wall_s,
-                                mesh_reused: true,
-                                mesh_seconds_saved: 0.0,
-                            });
-                            return Ok(StageExecution {
-                                receipt_json: receipt,
-                                side_artifacts,
-                                on_commit: ThermalStageCommit {
-                                    qoi_inputs: Some(qoi_inputs),
-                                    qoi_progress: None,
-                                },
-                            });
-                        }
-                        miss_reason = "corrupted-artifact".to_string();
-                    }
-                    SlackStageLookup::InsufficientSlack {
-                        bound,
-                        available_slack,
-                        unit,
-                        reason,
-                    } => {
-                        miss_reason = reason.clone();
-                        slack_failure = Some((bound, available_slack, unit, reason));
-                    }
-                    SlackStageLookup::Corrupted { .. } => {
-                        miss_reason = "corrupted-artifact".to_string();
-                    }
-                    SlackStageLookup::Miss => {}
-                }
-            }
-
-            // Refuse if caller explicitly demanded reuse with insufficient slack.
+            // A peak sensitivity cannot certify a different field, its
+            // energy balance or its uncertainty vertices. Reuse the mesh,
+            // then solve the edited load and assess its own requirements.
             if pipeline.recompute_opts.stage_reuse_forced(stage.name())
-                || (pipeline.recompute_opts.force_slack_reuse && slack_failure.is_some())
+                || pipeline.recompute_opts.force_slack_reuse
             {
-                let (bound, avail, unit, reason) = slack_failure.unwrap_or((
-                    f64::INFINITY,
-                    0.0,
-                    "K".to_string(),
-                    miss_reason.clone(),
-                ));
                 return Err(insufficient_slack_refusal(
                     stage.name(),
                     Some(run_hex),
-                    bound,
-                    avail,
-                    &unit,
-                    &reason,
+                    deficit,
+                    0.0,
+                    "rel",
+                    &miss_reason,
                 ));
             }
 
-            // 3. Execute conduction freshly (still reusing persistent volumetric mesh cache!).
+            // Execute conduction with the persistent volumetric mesh cache.
             reset_last_mesh_reuse();
             let ConductionStageProduct {
                 receipt,
@@ -918,17 +824,6 @@ pub(super) fn execute_or_reuse_stage(
                 .map(|s| (s.kind.to_string(), s.artifact, s.bytes.clone()))
                 .collect();
 
-            // Compute certified slack metadata & linear sensitivities when exact linearity holds.
-            let slack_family = build_conduction_slack_candidate(
-                pipeline.spec,
-                &cond_keys,
-                &qoi_inputs,
-                &run_hex,
-            );
-            let remaining_slack = slack_family
-                .as_ref()
-                .map(|(_, c)| (c.required_tolerance - c.achieved_error).max(0.0));
-
             pipeline.recompute_state.conduction_effective_key = Some(cond_keys.exact_key);
             pipeline.recompute_state.pending = Some(PendingWrite {
                 stage,
@@ -940,7 +835,6 @@ pub(super) fn execute_or_reuse_stage(
                 required_tolerance: cond_keys.solver_tolerance_rel,
                 payload_bytes: payload,
                 side_artifacts: sides_to_store,
-                slack_family,
             });
             pipeline.recompute_state.records.push(StageRecomputeRecord {
                 stage: stage.name().to_string(),
@@ -948,7 +842,7 @@ pub(super) fn execute_or_reuse_stage(
                 disposition: StageRecomputeDisposition::Ran {
                     reason: miss_reason,
                 },
-                slack: remaining_slack,
+                slack: None,
                 seconds_saved: 0.0,
                 mesh_reused,
                 mesh_seconds_saved,
@@ -1051,7 +945,6 @@ pub(super) fn execute_or_reuse_stage(
                 required_tolerance: 0.0,
                 payload_bytes: encode_qoi_payload(&receipt, progress),
                 side_artifacts: Vec::new(),
-                slack_family: None,
             });
             pipeline.recompute_state.records.push(StageRecomputeRecord {
                 stage: stage.name().to_string(),
@@ -1124,106 +1017,6 @@ fn replace_json_field(src: &str, prefix: &str, new_val: &str) -> String {
     }
     out.push_str(rest);
     out
-}
-
-fn conduction_required_tolerance_k(
-    spec: &fs_project::ProjectSpec,
-    cond_keys: &ConductionStageKeys,
-    observed_t_max_k: Option<f64>,
-) -> f64 {
-    let inlet_k = cond_keys
-        .scalars
-        .iter()
-        .find(|(k, _)| k == "inlet_k")
-        .map_or(293.15, |(_, v)| *v);
-    let delta_t = observed_t_max_k
-        .map_or(10.0, |t| (t - inlet_k).abs().max(1.0));
-    let mut tol = (cond_keys.accuracy_rel * delta_t).max(1e-6);
-    // Cap strictly below half the nominal margin to any declared temperature limit
-    // so a slack skip can never flip a requirement verdict.
-    if let (Some(t_max), Some(reqs)) = (observed_t_max_k, &spec.requirements) {
-        for r in reqs {
-            let eff_limit = r.limit.value - r.margin.value;
-            let headroom = (eff_limit - t_max).abs();
-            if headroom.is_finite() {
-                tol = tol.min(0.5 * headroom);
-            }
-        }
-    }
-    tol.max(0.0)
-}
-
-fn build_conduction_slack_candidate(
-    spec: &fs_project::ProjectSpec,
-    cond_keys: &ConductionStageKeys,
-    qoi_inputs: &QoiStageInputs,
-    run_hex: &str,
-) -> Option<(ContentHash, SlackCandidateEntry)> {
-    if !cond_keys.is_linear_single_inlet_steady || cond_keys.scalars.is_empty() {
-        return None;
-    }
-    let region_name = temperature_maximum_region(spec)?;
-    let region_id = *qoi_inputs.region_ids.get(region_name)?;
-    let mut t_max = f64::NEG_INFINITY;
-    for (tet_idx, &reg) in qoi_inputs.element_regions.iter().enumerate() {
-        if reg == region_id {
-            for &v in &qoi_inputs.mesh.complex().tets[tet_idx] {
-                let tv = qoi_inputs.solution.temperature[v as usize];
-                if tv > t_max {
-                    t_max = tv;
-                }
-            }
-        }
-    }
-    if !t_max.is_finite() {
-        return None;
-    }
-    let power_w = cond_keys
-        .scalars
-        .iter()
-        .find(|(k, _)| k == "power_w")
-        .map(|(_, v)| *v)?;
-    let inlet_k = cond_keys
-        .scalars
-        .iter()
-        .find(|(k, _)| k == "inlet_k")
-        .map(|(_, v)| *v)?;
-    // Exact linear response sensitivity: for single-region linear steady forced
-    // convection without radiation/phase-change, T_max - T_inlet = R_th * P,
-    // so |∂T_max/∂P| = |T_max - T_inlet| / P and |∂T_max/∂T_inlet| = 1.0.
-    // Multiply by 1.05 to absorb any floating-point / coupled-air rounding.
-    let l_power = 1.05 * ((t_max - inlet_k).abs() / power_w.max(1e-12));
-    let l_inlet = 1.05;
-    let achieved_k = qoi_inputs
-        .solver_algebraic
-        .as_ref()
-        .and_then(PropagatedTerm::half_width)
-        .unwrap_or(0.0)
-        + qoi_inputs
-            .roundoff
-            .as_ref()
-            .and_then(PropagatedTerm::half_width)
-            .unwrap_or(0.0);
-    let req_tol_k = conduction_required_tolerance_k(spec, cond_keys, Some(t_max));
-    if !(l_power.is_finite() && achieved_k.is_finite() && req_tol_k.is_finite()) {
-        return None;
-    }
-    Some((
-        cond_keys.family_key,
-        SlackCandidateEntry {
-            exact_key: String::new(),
-            recorded_by_run: run_hex.to_string(),
-            scalar_inputs: cond_keys.scalars.clone(),
-            sensitivities: vec![
-                ("power_w".to_string(), l_power),
-                ("inlet_k".to_string(), l_inlet),
-            ],
-            achieved_error: achieved_k.max(0.0),
-            required_tolerance: req_tol_k,
-            burned_slack: 0.0,
-            unit: "K".to_string(),
-        },
-    ))
 }
 
 fn verified_import_hashes(imports: &[VerifiedImport]) -> Vec<ContentHash> {

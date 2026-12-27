@@ -1,7 +1,7 @@
 //! Bounded CLI adapter for compound material discovery. Selection, support,
 //! and executable admission remain owned by fs-matdb-store/fs-material.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -52,78 +52,163 @@ pub fn discover_paths(
     } else {
         OutputMode::Text
     };
+    let query = match read_request(request) {
+        Ok(query) => query,
+        Err(error) => return failure(mode, error),
+    };
+    if let Err(error) = preflight(packs, false) {
+        return failure(mode, error);
+    }
+    report(&query, packs, mode, registry)
+}
+
+pub(super) fn report(
+    request: &DiscoveryRequest,
+    packs: &[PathBuf],
+    mode: OutputMode,
+    registry: &LawRegistry,
+) -> CommandOutput {
     match execute(request, packs, registry) {
         Ok((report, identities)) => render(&report, &identities, mode),
-        Err((class, code, detail)) => refusal(
-            mode,
-            class,
-            &Diagnostic::new(
-                "discover",
-                code,
-                detail,
-                "use the documented discovery request and admitted canonical pack files; correct the named input or requirement",
-            ),
-            None,
-        ),
+        Err(error) => failure(mode, error),
     }
 }
 
 type Failure = (u8, &'static str, String);
 
-fn execute(
+pub(super) fn failure(mode: OutputMode, (class, code, detail): Failure) -> CommandOutput {
+    refusal(
+        mode,
+        class,
+        &Diagnostic::new(
+            "discover",
+            code,
+            detail,
+            "use the documented discovery request and admitted canonical pack files; correct the named input or requirement",
+        ),
+        None,
+    )
+}
+
+/// Resolve once, before the ledger records the input files. A directory may
+/// contain more than 32 packs, but the limits on bytes still apply.
+pub(super) fn inputs(
     request: &Path,
-    paths: &[PathBuf],
-    registry: &LawRegistry,
-) -> Result<(DiscoveryReport, BTreeMap<String, String>), Failure> {
-    if paths.is_empty() || paths.len() > MAX_PACKS {
+    operands: Vec<PathBuf>,
+) -> Result<(DiscoveryRequest, Vec<PathBuf>), Failure> {
+    // A missing pack must not mask a bad query or trigger a catalog scan for it.
+    let query = read_request(request)?;
+    if operands.is_empty() {
+        let paths = crate::beside::installed_packs();
+        preflight(&paths, true)?;
+        return Ok((query, paths));
+    }
+    if operands.len() > MAX_PACKS {
+        return Err(count_error());
+    }
+    let mut paths = Vec::new();
+    for operand in operands {
+        if operand.is_dir() {
+            let files = crate::beside::catalog_files([operand.clone()]);
+            if files.is_empty() {
+                return Err((
+                    exit::INPUT,
+                    "cli-discover-no-catalog",
+                    format!("no packs in {}", operand.display()),
+                ));
+            }
+            paths.extend(files);
+        } else if let Some((path, _)) = crate::material_command::by_name(&operand, None)? {
+            paths.push(path);
+        } else {
+            paths.push(operand);
+        }
+    }
+    preflight(&paths, true)?;
+    Ok((query, paths))
+}
+
+fn count_error() -> Failure {
+    (
+        exit::INPUT,
+        "cli-discover-pack-count",
+        format!("expected 1..={MAX_PACKS} packs"),
+    )
+}
+
+/// Bound the full input before the ledger collects the operands in memory.
+fn preflight(paths: &[PathBuf], installed: bool) -> Result<(), Failure> {
+    // The argument limit applies to explicit paths. Directory discovery has
+    // the same per-file and total byte limits, even for duplicate packs.
+    if installed && paths.is_empty() {
         return Err((
             exit::INPUT,
-            "cli-discover-pack-count",
-            format!("expected 1..={MAX_PACKS} packs"),
+            "cli-discover-no-catalog",
+            "no packs in materials beside the program or in ./materials. Supply pack paths or put the cards in ./materials".into(),
         ));
     }
+    if !installed && (paths.is_empty() || paths.len() > MAX_PACKS) {
+        return Err(count_error());
+    }
+    let mut left = TOTAL_PACK_BYTES;
+    for path in paths {
+        left -= size(path, PACK_BYTES.min(left))?;
+    }
+    Ok(())
+}
+
+/// Load one named artifact using the same byte cap and codecs as discovery.
+pub(super) fn read_pack(path: &Path) -> Result<CatalogPack, Failure> {
+    size(path, PACK_BYTES)?;
+    decode_pack(path, &read(path, PACK_BYTES)?)
+}
+
+fn decode_pack(path: &Path, bytes: &[u8]) -> Result<CatalogPack, Failure> {
+    let bad = |why: String| {
+        (
+            exit::REFUSED,
+            "cli-discover-pack",
+            format!("{}: {why}", path.display()),
+        )
+    };
+    match bytes.get(..8) {
+        Some(b"FSMATPK\0") => NormalizedPack::from_bytes(bytes).map(CatalogPack::Properties),
+        Some(b"FSMCDPK\0") => {
+            NormalizedMaterialCardPack::from_bytes(bytes).map(CatalogPack::MaterialCard)
+        }
+        Some(b"FSINTPK\0") => {
+            NormalizedInterfacePack::from_bytes(bytes).map(CatalogPack::Interface)
+        }
+        Some(b"FSMODPK\0") => NormalizedModelPack::from_bytes(bytes).map(CatalogPack::Model),
+        Some(b"FSSPCPK\0") => NormalizedSpeciesPack::from_bytes(bytes).map(CatalogPack::Species),
+        _ => return Err(bad("unknown canonical pack family".to_owned())),
+    }
+    .map_err(|error| bad(error.to_string()))
+}
+
+fn read_request(request: &Path) -> Result<DiscoveryRequest, Failure> {
+    size(request, REQUEST_BYTES)?;
     let bytes = read(request, REQUEST_BYTES)?;
     let source = std::str::from_utf8(&bytes)
         .map_err(|e| (exit::INPUT, "cli-discover-encoding", e.to_string()))?;
-    let request = parse_request(source).map_err(|e| (exit::REFUSED, "cli-discover-request", e))?;
+    parse_request(source).map_err(|e| (exit::REFUSED, "cli-discover-request", e))
+}
+
+pub(super) fn execute(
+    request: &DiscoveryRequest,
+    paths: &[PathBuf],
+    registry: &LawRegistry,
+) -> Result<(DiscoveryReport, BTreeMap<String, String>), Failure> {
     let mut packs = Vec::new();
+    let mut seen = BTreeSet::new();
     let mut total = 0_u64;
     for path in paths {
         let bytes = read(path, PACK_BYTES.min(TOTAL_PACK_BYTES - total))?;
         total += bytes.len() as u64;
-        let pack = match bytes.get(..8) {
-            Some(b"FSMATPK\0") => NormalizedPack::from_bytes(&bytes).map(CatalogPack::Properties),
-            Some(b"FSMCDPK\0") => {
-                NormalizedMaterialCardPack::from_bytes(&bytes).map(CatalogPack::MaterialCard)
-            }
-            Some(b"FSINTPK\0") => {
-                NormalizedInterfacePack::from_bytes(&bytes).map(CatalogPack::Interface)
-            }
-            Some(b"FSMODPK\0") => NormalizedModelPack::from_bytes(&bytes).map(CatalogPack::Model),
-            Some(b"FSSPCPK\0") => {
-                NormalizedSpeciesPack::from_bytes(&bytes).map(CatalogPack::Species)
-            }
-            _ => {
-                return Err((
-                    exit::REFUSED,
-                    "cli-discover-pack",
-                    format!("{}: unknown canonical pack family", path.display()),
-                ));
-            }
-        }
-        .map_err(|e| {
-            (
-                exit::REFUSED,
-                "cli-discover-pack",
-                format!("{}: {e}", path.display()),
-            )
-        })?;
+        let pack = decode_pack(path, &bytes)?;
         // Exact duplicates are the same input; conflicting pack names remain
         // the store's transactional refusal, never last-one-wins selection.
-        if !packs
-            .iter()
-            .any(|p: &CatalogPack| p.content_hash() == pack.content_hash())
-        {
+        if seen.insert(pack.content_hash()) {
             packs.push(pack);
         }
     }
@@ -151,22 +236,19 @@ fn execute(
         .seal_corpus()
         .map_err(|e| (exit::REFUSED, "cli-discover-store", e.to_string()))?;
     store
-        .discover(&request, registry)
+        .discover(request, registry)
         .map(|report| (report, identities))
         .map_err(|e| (exit::REFUSED, "cli-discover-request", e.to_string()))
 }
 
-fn read(path: &Path, cap: u64) -> Result<Vec<u8>, Failure> {
-    let file = std::fs::File::open(path).map_err(|e| {
+fn size(path: &Path, cap: u64) -> Result<u64, Failure> {
+    let metadata = std::fs::metadata(path).map_err(|e| {
         (
             exit::INPUT,
             "cli-discover-read",
             format!("{}: {e}", path.display()),
         )
     })?;
-    let metadata = file
-        .metadata()
-        .map_err(|e| (exit::INPUT, "cli-discover-read", e.to_string()))?;
     if !metadata.is_file() || metadata.len() > cap {
         return Err((
             exit::INPUT,
@@ -177,6 +259,17 @@ fn read(path: &Path, cap: u64) -> Result<Vec<u8>, Failure> {
             ),
         ));
     }
+    Ok(metadata.len())
+}
+
+fn read(path: &Path, cap: u64) -> Result<Vec<u8>, Failure> {
+    let file = std::fs::File::open(path).map_err(|e| {
+        (
+            exit::INPUT,
+            "cli-discover-read",
+            format!("{}: {e}", path.display()),
+        )
+    })?;
     let mut bytes = Vec::new();
     file.take(cap + 1)
         .read_to_end(&mut bytes)
@@ -240,22 +333,40 @@ fn state(value: &JsonValue) -> Result<MaterialStateId, String> {
     })
 }
 
+const SCALAR_KINDS: &[(&str, QuantityKind)] = &[
+    ("absolute-temperature", QuantityKind::AbsoluteTemperature),
+    (
+        "temperature-difference",
+        QuantityKind::TemperatureDifference,
+    ),
+    ("energy", QuantityKind::Energy),
+    ("torque", QuantityKind::Torque),
+    ("pressure", QuantityKind::Pressure),
+    ("stress", QuantityKind::Stress),
+    ("heat-capacity", QuantityKind::HeatCapacity),
+    ("entropy", QuantityKind::Entropy),
+];
+
+pub(super) fn quantity_name(spec: QuantitySpec) -> Option<&'static str> {
+    match spec {
+        QuantitySpec::Dimensional(_) => Some("dimensional"),
+        QuantitySpec::Semantic(s) if s.form() == ValueForm::Static => SCALAR_KINDS
+            .iter()
+            .find_map(|&(name, k)| (s.kind() == k).then_some(name))
+            .or_else(|| s.kind().material_convention_name()),
+        _ => None,
+    }
+}
+
 fn quantity(kind: &str, dims: fs_qty::Dims) -> Result<QuantitySpec, String> {
     if kind == "dimensional" {
         return Ok(QuantitySpec::dimensional(dims));
     }
-    let kind = match kind {
-        "absolute-temperature" => QuantityKind::AbsoluteTemperature,
-        "temperature-difference" => QuantityKind::TemperatureDifference,
-        "energy" => QuantityKind::Energy,
-        "torque" => QuantityKind::Torque,
-        "pressure" => QuantityKind::Pressure,
-        "stress" => QuantityKind::Stress,
-        "heat-capacity" => QuantityKind::HeatCapacity,
-        "entropy" => QuantityKind::Entropy,
-        name => QuantityKind::from_material_convention_name(name)
-            .ok_or_else(|| format!("unsupported scalar quantity kind {name:?}"))?,
-    };
+    let kind = SCALAR_KINDS
+        .iter()
+        .find_map(|&(name, k)| (name == kind).then_some(k))
+        .or_else(|| QuantityKind::from_material_convention_name(kind))
+        .ok_or_else(|| format!("unsupported scalar quantity kind {kind:?}"))?;
     if kind.expected_dims() != dims {
         return Err(format!(
             "quantity kind {kind:?} disagrees with unit dimensions {dims:?}"
@@ -396,6 +507,7 @@ fn parse_request(source: &str) -> Result<DiscoveryRequest, String> {
 fn status(value: DiscoveryStatus) -> &'static str {
     match value {
         DiscoveryStatus::Complete => "complete",
+        DiscoveryStatus::UnprovenConditions => "unproven-conditions",
         DiscoveryStatus::Partial => "partial",
         DiscoveryStatus::Unavailable => "unavailable",
     }
@@ -410,6 +522,15 @@ fn strings(out: &mut String, values: impl IntoIterator<Item = String>) {
         push_json_string(out, &value);
     }
     out.push(']');
+}
+
+/// The requested conditions a source never mentions, for the line its value is on.
+fn unstated(axes: &[String]) -> String {
+    if axes.is_empty() {
+        String::new()
+    } else {
+        format!(" conditions-not-stated={}", axes.join(","))
+    }
 }
 
 fn render(
@@ -431,6 +552,14 @@ fn render(
             .iter()
             .map(|p| p.name().to_owned()),
     );
+    out.push_str(",\"possible_names\":[");
+    for (i, names) in report.possible_names.iter().enumerate() {
+        if i != 0 {
+            out.push(',');
+        }
+        strings(&mut out, names.iter().cloned());
+    }
+    out.push(']');
     out.push_str(",\"unknown_models\":");
     strings(
         &mut out,
@@ -480,6 +609,9 @@ fn render(
             push_json_string(&mut out, &format!("{:?}", property.property.quantity()));
             let detail = match &property.support {
                 Ok(support) => {
+                    use crate::material_command::{product_json, product_text, source_uncertainty};
+                    let sample = &support.lower.evidence.value;
+                    let uncertainty = source_uncertainty(&sample.uncertainty);
                     let _ = write!(
                         out,
                         ",\"status\":\"supported\",\"lower_si\":{},\"upper_si\":{},\"claim\":\"{}\"",
@@ -491,7 +623,21 @@ fn render(
                             .to_string()),
                         support.lower.receipt.selected.0.to_hex()
                     );
-                    format!("supported lower_si={}", support.lower.evidence.value.value)
+                    out.push_str(",\"uncertainty\":");
+                    push_json_string(&mut out, &uncertainty);
+                    let _ = write!(
+                        out,
+                        ",\"product_variation\":{}",
+                        product_json(sample.product_variation)
+                    );
+                    out.push_str(",\"undeclared_axes\":");
+                    strings(&mut out, support.undeclared_axes.iter().cloned());
+                    format!(
+                        "supported lower_si={}{} uncertainty={uncertainty} product_variation_si={}",
+                        sample.value,
+                        unstated(&support.undeclared_axes),
+                        product_text(sample.product_variation)
+                    )
                 }
                 Err(gap) => {
                     out.push_str(",\"status\":\"gap\",\"detail\":");
@@ -534,13 +680,16 @@ fn render(
                 Err(gap) => format!("{gap:?}"),
             };
             push_json_string(&mut out, &detail);
+            out.push_str(",\"undeclared_axes\":");
+            strings(&mut out, model.undeclared_axes.iter().cloned());
             out.push('}');
             let _ = writeln!(
                 text,
-                "  model={}@{} {}",
+                "  model={}@{} {}{}",
                 escape_text(&model.requirement.law.0),
                 model.requirement.law_version,
-                escape_text(&detail)
+                escape_text(&detail),
+                escape_text(&unstated(&model.undeclared_axes))
             );
         }
         out.push_str("]}");
@@ -548,8 +697,13 @@ fn render(
     out.push_str("],\"no_claim\":");
     push_json_string(&mut out, NO_CLAIM);
     out.push_str("}\n");
-    for property in &report.unknown_properties {
-        let _ = writeln!(text, "unknown_property={}", escape_text(property.name()));
+    for (property, names) in report.unknown_properties.iter().zip(&report.possible_names) {
+        let _ = write!(text, "unknown_property={}", escape_text(property.name()));
+        if !names.is_empty() {
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let _ = write!(text, " possible-names={}", escape_text(&names.join(",")));
+        }
+        text.push('\n');
     }
     for model in &report.unknown_models {
         let _ = writeln!(

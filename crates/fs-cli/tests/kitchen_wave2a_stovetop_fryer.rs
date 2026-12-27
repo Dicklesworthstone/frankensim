@@ -1119,6 +1119,7 @@ fn oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover() {
     //     Coupled cast-iron skillet energy balance + PorousSolver1d (lean_beef) with KQ0 < 1e-11.
     let run_pan_sear = |n_pieces: usize, p_vap_headspace_pa: f64| -> (f64, f64, f64, f64, f64) {
         let beef = PorousMaterialSpec::lean_beef().expect("lean_beef");
+        assert_eq!(beef.kinetics.maillard.reaction.order, 1.0);
         // Single cutlet: 180 cm^2 x 12 mm (~210 g); 3 crowded cutlets (~630 g, 74% of 12" skillet floor).
         let solver = PorousSolver1d::new(
             Geometry1d::Slab {
@@ -1136,6 +1137,7 @@ fn oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover() {
         let mut st = solver
             .initial_uniform_state(c_to_k(4.0), 0.0)
             .expect("init meat");
+        assert_eq!(st.cells[11].kinetics.maillard, 0.0);
         let c_pan = 3.4 * 460.0; // 12" cast-iron skillet thermal mass [J/K]
         let mut t_pan = c_to_k(225.0);
         let q_hob_w = 950.0; // medium-high stovetop net heat delivered into skillet
@@ -1213,9 +1215,13 @@ fn oracle_3_kx_sear_01_pan_crowding_fats_eggs_carryover() {
         t_surf_un - 273.15,
         t_surf_cr - 273.15
     );
+    // For first-order browning from raw meat, 1 - ξ = exp(-∫k dt). Compare
+    // exposure, since the reacted fraction ξ cannot double once it passes 0.5.
+    // Squaring the remaining fraction avoids log(0) at full conversion.
+    assert!((0.0..=1.0).contains(&mail_un) && (0.0..=1.0).contains(&mail_cr));
     assert!(
-        aw_un < aw_cr && mail_un > mail_cr * 2.0,
-        "uncrowded dehydration must unlock strong Maillard vs crowded steaming: aw={aw_un:.3}/{aw_cr:.3}, mail={mail_un:.4}/{mail_cr:.4}"
+        aw_un < aw_cr && 1.0 - mail_un < (1.0 - mail_cr).powi(2),
+        "uncrowded surface must be drier and have >2x the Maillard exposure: aw={aw_un:.3}/{aw_cr:.3}, reacted={mail_un:.4}/{mail_cr:.4}"
     );
 
     // 3B. Fat comparison: unsalted & salted butter (16-17.5% water flash + beurre noisette browning)

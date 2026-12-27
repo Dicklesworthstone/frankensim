@@ -55,6 +55,48 @@ declared. Coverage is in `tests/assembly_run.rs`
 No-claim: comparing adjacent declared rungs bounds the discrepancy to the next
 registered rung up, not absolute physical continuum error.
 
+## Cooling and assembly decisions (`3gc12.30.1–4`)
+
+`run` on cooling projects and assemblies, and `solve` on cooling projects,
+apply `--within` and `--memory` to the first attempt. With `--until-decided`
+each refinement shares the original deadline. Time estimates include observed
+work outside the stage clocks. They guide admission and can miss. Cancellation
+is cooperative. The memory budget limits the admitted model and work.
+
+Any failed requirement defeats a pass. Otherwise all applicable requirements
+must pass for a positive decision. An incomplete run or a run without a
+requirement cannot establish a pass. The result identifies the deciding
+requirement, which can change after a refinement. A stopped refinement
+preserves the last completed result and records the interruption separately.
+
+For a reported quantity with an incomplete uncertainty budget,
+`known_half_width` gives the subtotal of admitted contributions when available.
+Missing terms remain named and `total_budget` stays null.
+
+`--force-reuse <stage>` requires a valid hit each time the stage is reached.
+`--force-slack-reuse` requires one for the conduction field or assembly
+trajectory. A changed load needs a result for that load. A margin at one
+output does not bound the change throughout the field. Reopen a fork
+with `explain` or `report` using its own run ID.
+
+## Planar truss layout and sizing (`3gc12.29.67`, `kx7ys`)
+
+`frankensim study examples/marquee/truss-cantilever-2d.fsim design.db`
+minimizes ideal plastic mass on a finite grid. `report` exports the weights,
+members, drawing, cut list and sized frame. The numerical mass can lie below
+the proven floor while the force residual is nonzero. The receipt and report
+use `proven_ceiling_kg` for an upper bound from repaired forces. Without it
+`optimality_gap_pct` is null. Multi-load studies share one set of areas
+across separate cases and currently provide at most a floor. Repeating a study
+recomputes older receipts lacking the ceiling field. Their original pointers
+remain available for export.
+
+The ideal bounds exclude discrete tube selection, Euler buckling, elastic
+redistribution and connection mass. The emitted `frame-2d` assembly checks
+the single case of highest elastic stress utilization. Run it with
+`--materials examples/assemblies/packs/steel-a36-onlinemetals-reference.fsmcdpk`
+for this example. The package checker verifies structural integrity.
+
 ## Assembly design and uncertainty studies (`3gc12.11.12`)
 
 `frankensim study <study.fsim> <ledger.db>` (plus `--resume`, `report`,
@@ -153,8 +195,20 @@ before any projected augmented-Lagrangian step runs (recording per-probe
 axis scaling). Convergence label `kkt-converged` requires all four KKT
 conditions on the true Lagrangian `grad J(x) + sum_i lambda_i grad g_i(x)`
 together — projected stationarity, primal feasibility, dual sign (`lambda >= 0`),
-and complementarity (`|lambda_i g_i(x)| <= kkt_tol`) — bound to the reported
-accepted incumbent (`best_design`); if the terminal iterate satisfies KKT at a
+and complementarity (`|lambda_i g_i(x)|`) — bound to the reported
+accepted incumbent (`best_design`). They are fractions of the study's own sizes:
+`J` is how much the objective changes when the variables cross their bounds, and
+`G_i` how much limited quantity `i` does, from the gradients verified at the
+first design. The search and its verdict are therefore the same in any units.
+Stationarity, negative multipliers and complementarity may be at most `:kkt-tol`;
+no limit may be exceeded at all. The search aims `kkt_tol G_i` inside each limit,
+so a design that a limit holds back ends inside it by up to about
+`2 kkt_tol G_i`, and complementarity counts that limit as met. Receipts carry
+`search_revision` 2, as do those of the derivative-free search and of the
+multi-fidelity race. A study finished or paused by an earlier search, whose
+constants were in SI units, is neither reused nor resumed
+(`cli-assembly-study-resume-version`).
+If the terminal iterate satisfies KKT at a
 different point from `best_design`, the stop label narrows to
 `terminal-kkt-nonincumbent` and `incumbent_kkt` / `terminal_kkt` remain bound
 strictly to their respective design and multiplier states. Rejected line-search
@@ -163,7 +217,7 @@ trials are never promoted to `best_design` (`rejected_trials_count`,
 non-smooth probes, discrete card swaps, unbacked geometry parameters, failed
 objective or constraint verification, or omitted `fs-adjoint`/`assembly.adjoint`
 record their refusal reason and route to authorized `fs-dfo` `NelderMeadState`
-(refusing if `fs-dfo` is not granted); `:method adjoint` refuses instead. Every
+(described below; refusing if `fs-dfo` is not granted); `:method adjoint` refuses instead. Every
 forward evaluation, adjoint solve, gradient verification perturbation, retry,
 failed trial, and resumed step is charged explicitly against `max_evals`,
 per-invocation `--budget`, and effective wall time (`exit::BUDGET` on
@@ -212,12 +266,19 @@ are operation metrics keyed by `wall_s_metric`. Their values stay outside
 the content hashes of selected-point budgets, reports and packages.
 
 In revision `assembly-decision-v4`, `feasible` requires all nominal study
-constraints to hold at their declared inclusive limits. KKT convergence
-uses the optimizer's numerical tolerance separately. A converged adjoint
-point with a small positive residual still has `feasible: false` and a
-negative nominal margin for that constraint. Derivative-free
+constraints to hold at their declared inclusive limits. The adjoint search
+calls no other design converged. Derivative-free
 search minimizes the largest constraint violation (zero for a feasible
 point), then the objective, keeping the earliest exact tie.
+It moves a simplex in fractions of the variables' bounds. The merit it lowers
+is the objective divided by its spread over the first simplex, plus ten times
+each violation divided by that limited quantity's spread. When no corner of the
+simplex is farther from its best corner than `:kkt-tol` of the bounds (never less
+than 1e-9) in any variable, the search starts again around the best design with a
+smaller simplex. It
+ends as `dfo-simplex-small` once a new start moves no variable by more than ten
+times that size, and as `dfo-evaluation-limit` when the solves run out. The
+path is the same in any units. A small simplex does not prove an optimum.
 Non-finite objective or constraint arithmetic cannot produce a winner.
 If the feasibility flags in an older checkpoint disagree with the limits,
 start a fresh run. Uncertainty studies outside the v6 and v7 cases retain revision v3.
@@ -283,9 +344,11 @@ ledger-retained source, assembly, and card-pack artifacts (source-free) and
 verifies `admitted.study_id == receipt.study_id == checkpoint.study_id`, receipt
 counters, solver/method identity, and `trace_hash` before consuming any budget.
 Design studies persist `"assembly-study-checkpoint-v2"` (`cur_pt`, multipliers,
-`rho`, `outer_updates`, `prev_outer_kkt`, IEEE-754 bit-exact `prev_x_bits`/
+`rho` — a number; the penalty of limit `i` is `rho J / G_i^2` —
+`outer_updates`, `prev_outer_kkt`, IEEE-754 bit-exact `prev_x_bits`/
 `prev_grad_bits`/`cached_al_grad_bits`/`cached_lag_grad_bits`, discrete cursor,
-and deterministic lifetime-budgeted `dfo_combo_idx` + `dfo_combo_entries`
+and deterministic lifetime-budgeted `dfo_combo_idx` + `dfo_combo_entries`,
+each with its coordinates, objective and signed limit residuals,
 replayed with zero live evaluations and bit-exact coordinate checks), so split
 runs match uninterrupted runs bit-for-bit on objective, accepted trace,
 `evaluations_used`, `evaluations_remaining`, `stop_reason`, and next step
@@ -341,7 +404,12 @@ Fields in the JSON object:
 - `build_hash`: 64-char lowercase hex `fs_blake3::hash_domain("org.frankensim.fs-cli.version-build-hash.v1", preimage)`
   over the `u32_le`-length-framed fields above excluding `source_provenance` (so the same
   tree built from `.git` or forwarded env variables produces the same `build_hash`, with no
-  timestamps, hostnames, or paths).
+  timestamps, hostnames, or paths). It does not cover the two lock fields below.
+- `constellation_lock_blake3`: `blake3:<hex>` of the bytes of the `constellation.lock` the
+  binary was built with
+- `constellation_lock_hash`: that file's own `lock_hash`, which covers only each sibling's
+  name, version and commit, or `null` when the file states none. Neither field says that the
+  sibling checkouts were at those commits; `xtask check-constellation-drift` answers that.
 
 Build-time provenance rules:
 - Setting only one of `FRANKENSIM_BUILD_COMMIT` / `FRANKENSIM_BUILD_DIRTY`, or passing a
@@ -367,6 +435,39 @@ source-provenance enforcement) and `franken_plumbing/scripts/e2e/version_json.sh
 No claim: `build_hash` hashes the declared build metadata, not the ELF/Mach-O executable
 bytes on disk; binary byte hashes and lockfile enforcement live in downstream pinning
 consumers.
+
+## `structure-run`: three-dimensional frames (feature `structure`)
+
+`frankensim [--json] structure-run <request.json> <out_dir>` reads one
+`frankensim.structure-run.request.v0` of at most 16 MiB, runs its analyses on
+`fs_solid::frame3d` and writes `<out_dir>/report.json`
+(`frankensim.structure-run.report.v0`). An existing report is never replaced. The feature
+is off by default; without it the verb exists and says that the binary was built without it.
+
+- **Analyses:** `linear_static` over load cases and factored combinations, reported as
+  `signed_static_state`, and `buckling` about one base case, reported as
+  `linearized_buckling_mode`.
+- **Not shipped:** any other registered analysis kind is listed under `NOT_RUN` with
+  `not_shipped`, and the rest of the request still runs. A model feature without an
+  implementation, such as `constraints` or `masses`, stops every analysis, because ignoring
+  it would answer a different question.
+- **Findings and refusals are different.** A mechanism is a result with its unstable
+  freedoms and no displacements. A malformed request is refused by JSON path, and nothing
+  is written.
+- **Receipts:** each solved case carries its force balance and its energy balance as
+  separate fields. Support movement appears in the energy balance as work.
+- **Numbers:** a result holding a value that is not finite is replaced as a whole by
+  `non_finite` with the place where it appeared. No `null` or zero stands in for it.
+- **Exit codes:** 0 when at least one analysis ran, 2 usage, 3 file input or output, 4
+  request refused, 5 when nothing could run.
+- **Identity:** the report repeats the requested pin beside the running binary's commit,
+  dirty flag, `build_hash` and file digest (`null` when the program file cannot be read).
+  It does not compare them; the caller decides.
+
+No-claim: linear elastic frames only. There are no shells, contact, plasticity, dynamics or
+code checks, and a completed run says nothing about the adequacy of a structure.
+
+Tests: `tests/structure_run_cli.rs`, run with `--features structure`.
 
 ## `acnet` verb: FS-K3 `line` and `remote_return` elements (FE B-W1-LINE-01)
 
@@ -1086,6 +1187,69 @@ Tests (`tests/acnet_cli.rs`):
 - Ten refusals carry their codes and needles, and the help names the kind
   and the block. Every text passes the claim-word scan.
 
+## `acnet` verb: motors (FE B-W1-ACNET-04C)
+
+`induction_motor {id, lines [a, b, c], stator_ohm, magnetizing_ohm, rotor_ohm,
+slip}` is fs-acnet's `InductionMotor` (`src/acnet_command/motor.rs`). Every
+field is required. A receipt whose network holds one adds `motors [{id, slip,
+z_positive_ohm, z_negative_ohm, i_positive_a, i_negative_a,
+rotor_loss_positive_w, rotor_loss_negative_w, converted_w}]`; any other
+receipt is unchanged byte for byte. A value out of range is
+`acnet.bad_induction_motor`, and `faults`, `fault_preparation` or `xr` with one
+is `acnet.unsupported`.
+
+`stall {motors [{element, stall_below_v, reaccelerate_at_v,
+locked_rotor_ohm}], enumeration_cap}` asks for the self-consistent stall
+states (fs-acnet's `solve_stall_states`; `src/acnet_command/stall.rs`) with
+the request's `nonlinear` controls. The network then has no single steady
+state, so the receipt has none at its top level. `stall` holds:
+
+- `path {kind: bracket}` or `{kind: joint_enumeration, because {reason, ...}}`,
+  `enumeration_cap`, `enumeration_closed`, `solves`, and `least_stalled` and
+  `most_stalled` as indices into `states`;
+- `states [{stalled, motors [{element, stalled, voltage_v, in_band}], ...}]`,
+  each with the solve fields and `nonlinear` object of a nonlinear receipt;
+- `unsolved [{stalled, code, message}]`, `stall_cascade_indicated` and
+  `stall_cascade_not_computed`.
+
+It is refused without `nonlinear` (`acnet.input`), beside `continuation`,
+`fault_preparation`, `islands` or `unbalance` (`acnet.unsupported`), and for a
+malformed model (`acnet.bad_stall_model`).
+
+## `acnet` verb: islands left by switching (FE B-W1-ACNET-05)
+
+`islands {before_switching? [{id, closed}]}` adds fs-acnet's `island_report`
+of the solved network (`src/acnet_command/islands.rs`). A request without
+the block keeps its receipt byte for byte, and with it the receipt gains one
+object, `islands`, before `no_claim`:
+
+- `de_energized [{nodes, gauges, open_switches, coupling_scope {included,
+  excluded}, stored_energy}]`, where `stored_energy.status` is
+  `no_capacitance`, `uncharged {elements}`, `present {elements,
+  prefault_energy_j}` or `not_computed {missing_input, elements}`.
+- `ungrounded_subnetworks [{gauge, nodes, likely_cause {cause: open_switch |
+  no_bond, elements}, earth_referenced {status: not_computed, missing_input:
+  earth_reference}}]`.
+
+`before_switching` names each switch that was in the other position before.
+The verb solves that network the same way (linear, or with the request's
+`nonlinear` controls), and the stored energy is of that state. No voltage or
+energy is read from the request.
+
+Refusals:
+- `acnet.input` (exit 3): an empty `before_switching`, an id that names no
+  switch, a position that is not a boolean or is already the request's
+  (naming a switch twice is this too), or an unknown field.
+- `acnet.unsupported` (exit 4): the block beside `continuation` or
+  `fault_preparation`, or `before_switching` beside a `subtransient_source`.
+- A refusal of the earlier network's solve keeps fs-acnet's code and names
+  `islands.before_switching`.
+
+Tests: `tests/acnet_islands_cli.rs` (the object byte for byte, the receipt
+otherwise unchanged, the built binary's bytes, both solve kinds, an opened
+bond, and every refusal). No claim: as in fs-acnet's contract, a zero is of
+the declared network, and nothing says when stored energy leaves.
+
 ## Read-Only Mesh & Tabular Artifact Exporters (bead `frankensim-vm286`)
 
 Exposes finished `fs-io` mesh (`export_glb`, `export_3mf`, `export_vtk`) and
@@ -1204,6 +1368,16 @@ CANCELLED=130}` table):
   `explain_assembly_run` without replaying physics. Omitting `<ledger.db>`
   refuses with `exit::INPUT` (`cli-export-ledger-required`), matching `report`,
   `package`, and `compare`.
+- `explain` also takes the run of a command that keeps one result: a scene
+  (`system-…`), a cooling board (`cht-…`), a kitchen (`kitchen-…`) or another
+  physics command (`verb-…`). It prints the command line where the run kept it,
+  every verdict the result records, its figures, its authority and what it does
+  not claim, all read from the ledger. A result that records no verdict says
+  `verdict=none`. `--explain-level` prints the same run as a decision card. A
+  study is sent to `report`.
+- Several commands may read one input file in one ledger. The file keeps the
+  label of the command that stored it first; its content hash and the ledger
+  edge bind it to each run. A result must carry its own label.
 - FrankenScript adds `"assembly.run"` to `EXECUTABLE_VERBS`:
   `(assembly.run "<path>" [:materials (…)] [:interfaces (…)] [:analysis "transient"|"stationary"|"modal"|"harmonic"] [:hash "<64-hex canonical assembly source_hash>"])`.
   Binding verifies path readability, canonical `:hash` pin
@@ -1222,7 +1396,7 @@ and populating `DraftPartDecl.uncertainty`; at most 4 inputs / 16 corners per
 swept category, disclosing that per-category sweeps omit `O(eps^2)`
 cross-category terms; positive `:half-width` + non-empty `:source` on
 `model-form`), and fixes third-body (`ShearFilm` / TIM) material-card auditing and
-corner remapping (`frankensim-0h46c`) plus `Surface2D` claim perturbation. Stage 2b-1 adds `dim() == 0` stationary solves reporting the port solver's own residual norm (`StepDiagnostic.residual_l2`), lowers `(Solid, [Thermal], (one-d-field 1))` to `Conductance` along box `x` (`G = k*(ly*lz)/lx`) with `Observed::HeatRate` (refusing `cells != 1`, non-box geometry, and non-stationary analyses by name), adds part-level `:query-at` sharing the `:fluid-at` pair parser (refusing `:query-at` with `:query-temp`), evaluates stationary `heat_rate` (`W`) probes, and tracks `examples/assemblies/srm1453_slab.fsim` + `examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk` (verified to `<= 1e-12` relative). Stage 2b-2 enables stationary eight-term QoI budgets (`W` probe dims, stationary port-residual + `8*eps*|Q|` roundoff, exact 1-D steady-conductance negligible discretization, tightened solver, and parameter/geometry/BC corner sweeps), adds strictly domain-gated `(envelope model-form :probe "..." :covered-by-source "<citation>")` (proving stationary analysis, `(one-d-field 1)` conductance on `eps-nist-srm1453-2013`, single-board thickness `lx` in `[12.86, 13.88] mm` per SP 260-175 Table 2, face `dT = 20 K` matching `mean-temperature`, `mean-temperature`/`bulk-density` in bounds, and all three certificate flags = `1`, refusing any miss by name), and checks the support of the full tolerance envelope. On the isolated stationary conductance the joint width charges conductivity first, then geometry scaled by the conductivity factor, then the boundary response scaled by both preceding factors. The independent face temperatures in `srm1453_slab.fsim` span 19.9 to 20.1 K difference. The model-form term is therefore missing and the physical verdict is indeterminate. With fixed faces and only ambient temperature varying, the 3.35, 2.95 and 3.20 W controls respectively pass, fail and straddle the interval. Stage 3 adds optional `:analysis` scoping on `(requirement ...)`, derives built-in `stationary.state.*` and `harmonic.transfer_magnitude` units from component `state_dimensions()` / `PortSpec::input_dimensions()` (refusing requirements on untyped `"SI"` probes by name), extends eight-term QoI budgets to `modal`, `harmonic`, `dim > 0` `stationary`, and owner-group `roundoff` (`mass * specific_heat_capacity`, `inertia_{x,y,z}`), and populates verdict tables on every gallery run (`shear_film_pair`, `fo_modal`, `fo_harmonic`, `fo_stationary`). The CLI lineage/replay-audit verbs landed separately (`frankensim-dhqf7`,
+corner remapping (`frankensim-0h46c`) plus `Surface2D` claim perturbation. Stage 2b-1 adds `dim() == 0` stationary solves reporting the port solver's own residual norm (`StepDiagnostic.residual_l2`), lowers `(Solid, [Thermal], (one-d-field 1))` to `Conductance` along box `x` (`G = k*(ly*lz)/lx`) with `Observed::HeatRate` (refusing `cells != 1`, non-box geometry, and non-stationary analyses by name), adds part-level `:query-at` sharing the `:fluid-at` pair parser (refusing `:query-at` with `:query-temp`), evaluates stationary `heat_rate` (`W`) probes, and tracks `examples/assemblies/srm1453_slab.fsim` + `examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk` (verified to `<= 1e-12` relative). Stage 2b-2 enables stationary eight-term QoI budgets (`W` probe dims, stationary port-residual + `8*eps*|Q|` roundoff, exact 1-D steady-conductance negligible discretization, tightened solver, and parameter/geometry/BC corner sweeps), adds strictly domain-gated `(envelope model-form :probe "..." :covered-by-source "<citation>")` (proving stationary analysis, `(one-d-field 1)` conductance on `eps-nist-srm1453-2013`, single-board thickness `lx` in `[12.86, 13.88] mm` per SP 260-175 Table 2, face `dT = 20 K` matching `mean-temperature`, `mean-temperature`/`bulk-density` in bounds, and all three certificate flags = `1`, refusing any miss by name), and checks the support of the full tolerance envelope. On the isolated stationary conductance the joint width charges conductivity first, then geometry scaled by the conductivity factor, then the boundary response scaled by both preceding factors. The independent face temperatures in `srm1453_slab.fsim` span 19.9 to 20.1 K difference. The model-form term bounds the conductivity in the slivers outside 20 K from the certified averages of the spans on either side (`off_average_conductivity`), under one stated assumption: the board never conducts less as it gets warmer. That is 0.0018 W, and the physical verdict is pass. Without a card uncertainty, or with a face more than one span beyond the measured averages, the term stays missing. With fixed faces and only ambient temperature varying, the 3.35, 2.95 and 3.20 W controls respectively pass, fail and straddle the interval. Stage 3 adds optional `:analysis` scoping on `(requirement ...)`, derives built-in `stationary.state.*` and `harmonic.transfer_magnitude` units from component `state_dimensions()` / `PortSpec::input_dimensions()` (refusing requirements on untyped `"SI"` probes by name), extends eight-term QoI budgets to `modal`, `harmonic`, `dim > 0` `stationary`, and owner-group `roundoff` (`mass * specific_heat_capacity`, `inertia_{x,y,z}`), and populates verdict tables on every gallery run (`shear_film_pair`, `fo_modal`, `fo_harmonic`, `fo_stationary`). The CLI lineage/replay-audit verbs landed separately (`frankensim-dhqf7`,
 ed1876af96; see the section above).
 
 Stage 4 (`frankensim-rc-1109-root-3gc12.11.8`) extends geometry tolerance
@@ -1238,8 +1412,35 @@ repeated/defective eigenvalues or `dim > 64`). Every gallery assembly under
 verdict table asserted in `scripts/e2e/assemblies.sh`, and `assembly_run`
 proves a gas-piston modal frequency requirement with all eight terms populated
 (determinate `pass`/`fail`) plus `NO-DATA` when card uncertainty is unstated.
+The `parameters` term is also `NO-DATA` when the assembly states a condition
+(`:query-at`, `:fluid-at`) that no source on the card it queries mentions; the
+reason names each such condition and the property read under it. `T` and `P`,
+which every lookup carries, and keys a model reads as its own inputs are not
+counted. An interface run with `:accept-substitute` leaves the term `NO-DATA`
+too, naming the measured pair, the pair it joins and the author's reason; the
+report lists the same line whether or not the assembly has a requirement.
+
+Assembly driver 5 and study revision `assembly-decision-v11` follow the
+conductivity and heat capacity of supported thermal parts over their cards'
+temperature ranges. These studies cannot reuse older results or checkpoints.
+A one-cell slab checks all declared conditions against its conductivity
+claim before solving. Its steady rate is the integral of local conductivity
+between the faces multiplied by area over thickness. An effective conductivity
+filed by mean temperature instead uses the live face mean. A constant offset
+in conductivity applies to the whole temperature span including the part
+added by the face tolerances. The joint budget takes the larger of that
+interaction and the relative one. For variable heat capacity the least
+capacity over the supported range bounds the roundoff in temperature.
 
 ## Durable assembly pipeline (`admit -> lower -> plan -> run -> probe -> report`, bead `frankensim-rc-1109-root-3gc12.11.7`, Stage 2)
+
+Driver 4 builds the report from the selected component models and the
+material and interface lookups in the lowering receipt. If the lower stage
+was reused or resumed, the driver first reconstructs the lowered system and
+checks the receipt identity. A declaration's first candidate cannot substitute
+for the model used by the solve. Transient thermocouples and field readings
+use the accepted probe clocks, including partial steps and decimation.
+Timing events and microphone blocks keep their own representations.
 
 Transient gas-cavity field probes additionally expose `pressure` [Pa], `volume`
 [m^3], and `internal-energy` [J] from the shared lowering observer, alongside
@@ -1348,6 +1549,14 @@ three-stage non-thermal implementor (`stage_driver::tests`) proves fresh executi
 kill/resume at every stage boundary, budget stops, durable refusals, and
 competing-checkpoint refusal independently of cooling physics.
 
+Two histories of one run compete when a resumed run could go on from either. Finished histories with the
+same stage receipts do not: a command given twice stores its run twice, and `explain` and `export` read
+the first. Finished histories whose receipts differ are still refused.
+
+Several processes that write one ledger remain outside the ledger's claims (`fs-ledger/CONTRACT.md`). When two
+runs record at the same moment, the later one ends with `cli-solve-ledger` and the advice to give the same
+command again or to name a ledger file for each.
+
 No-claim boundary: Stage 1 factors the durable stage driver only; assembly
 lowering/execution stages (`admit -> lower -> plan -> run -> probe -> report`)
 and CLI/FrankenScript assembly verbs remain subsequent stages of `.11.7`.
@@ -1431,6 +1640,25 @@ energy, and reject malformed, competing and out-of-domain laws. Frozen-flow
 and unsteady transient records report the same energy-balance fields
 (`stored_energy_change_j`, `source_energy_j`, `boundary_outflow_j`,
 `closure_j`), so one check reads either march.
+
+## Bodies with round faces — driver 139
+
+The conduction stage lets the mesher recover a flat face whole (fs-mesh
+CONTRACT item 27) and names every surface an assignment selects as a patch, so
+a chip footprint, a held end or a cooled face keeps its exact area. Pins,
+discs, tubes and drilled plates from an STL file, refused before with
+`cli-solve-conduction-volumetricize`, now solve. For such a body the receipt's
+`recovery` object carries `whole_walls`: the walls joined, the points added,
+and in metres the farthest any corner was moved to take rounding out of a flat
+face. The field is absent for a body meshed by its own triangles. A cylinder
+is solved as the prism its file describes, and the difference from the round
+part is not in the error budget. Driver 139 invalidates earlier cached runs.
+
+Two bodies of a declared interface need not match where they touch. Before
+meshing, the stage cuts the flat faces of each such pair along both outlines
+(fs-mesh CONTRACT item 29). The joint then has exactly the covered area. The
+rest of a larger face keeps its own boundary law, and one face can carry
+several joints. Bodies that match already are solved as before, bit for bit.
 
 ## Transient radiation-off comparison — driver 138
 
@@ -2062,6 +2290,42 @@ laminar/fixed-geometry admission and first-order coupled time accuracy remain;
 omitting the opt-in preserves reference-Cp thermal behavior.
 `docs/COOLING_CHT_MATERIALS.md` specifies the input and reporting fields.
 
+## Names in a cooling scene (`cooling-cht`)
+
+The reader reports the path of an unknown field and the permitted names there.
+A misspelling of `components` can otherwise omit the chips and leave the board
+at the air temperature. The reader checks each variant. A wall needs
+`htc_w_m2_k` to use `ambient_k`, an `inlet_schedule` requires `flow: "unsteady"`
+and an STL solid cannot specify `min_m`. The `materials`, `contacts`, `solids`
+and `sources` fields must be lists. A zoned `grid` still sets the dimensions
+even when the scene also gives `size_m`.
+
+## What a steady cooling solve warns about (`cooling-cht`)
+
+A steady laminar solve converges whether or not the real flow would be steady,
+and a scene whose materials state no `emissivity` is solved without radiation.
+Both answers look finished. After a steady solve `cooling-cht` therefore reads
+the solved fields and reports:
+
+- in a laminar steady solve, a wake (air flowing back behind a solid) where the
+  mean stream passes at a Reynolds number above 150 on the solid's thickness:
+  such wakes usually shed vortices and carry more heat than the steady answer;
+- radiation the scene leaves out, when black surfaces at the solved
+  temperatures would exchange more than a tenth of the heat the air takes. A
+  scene that states an emissivity, 0 included, gets no such warning.
+
+The text output prints them first as `warning=<subject>: <message>`; the JSON
+result has `warnings: [{"about", "message"}]`, present only when there is one.
+The stored claims repeat the messages. A warning changes no number and no exit
+code. Turbulent solves and flows marched in time are not checked for wakes.
+
+In surface radiation a symmetry plane reflects like a mirror, so half a scene
+exchanges what the whole one does; walls scatter all of it back.
+
+No claim: the wake limit is the upper end of the range in which blunt bodies
+start to shed (about 50 for a cylinder, 150 for a blunt plate). No warning does
+not prove that the flow is steady.
+
 ## Native convection selection in cooling scenes
 
 `cooling-cht` admits independent `solver.energy_convection` and
@@ -2163,6 +2427,41 @@ scene, with real-binary dispatch/refusal/zero-control tests under
 `tests/cooling_cht/sgs.rs`. It is exploration at one coarse resolution, not a
 developed-turbulence benchmark, thermal wall-model calibration, turbulent DNS,
 or instrument acceptance render. No SGS dissipation heating is inferred.
+
+## Runs behind the public V&V scorecard (`vv-harvest`)
+
+`frankensim vv-harvest [--out-dir <dir>] [--ledger <path>]` runs the solvers
+whose results the scorecard shows and writes four files, by default into
+`data/vv-corpus`: `ledgered-runs.jsonl`, `adversarial-assessments.jsonl`,
+`calibration-summary.json` and `empirical-coverage.json`.
+`xtask generate-vv-scorecard` builds the scorecard from them. The ledger is a
+file in the system's temporary folder unless `--ledger` names one.
+
+- A prediction can only come from a solver run: its type has no other
+  constructor. No row takes a number computed from its own reference.
+- A row is compared either with an exact formula of the corpus (verification)
+  or with a published measurement (Nusselt numbers of flat fins, digitized from
+  Pires-Fonseca et al. 2024, up to Re = 2000). Only comparisons with a
+  measurement enter the interval and coverage statistics, and a row does not
+  take part in the interval it is judged by. A group with too few measurements
+  gets no interval.
+- Four challenges give a solver a case it should not answer plainly: a body too
+  thick for the one-temperature model, a joint as resistant as the parts it
+  joins, warm plates whose scene forgets radiation, and fins in each other's
+  wake. The record says what the solver did (refused, warned, or answered, with
+  the size of its error) and what it does with its guard off. A silent wrong
+  answer is recorded as one.
+- A row's identity covers the solver's input and output, the comparison and the
+  constellation lock. `--row <name or run identity>` solves one row again and
+  prints it: exit 0 if it is inside its allowed error, 4 if not, 3 if the row
+  cannot be run.
+- `--closed-form-check [--out <path>]` compares the cooling solvers with exact
+  formulas. It is verification only: the result reads `not-assessed` for
+  validation. `--blind-exam`, an earlier name that promised more than this, is
+  refused with that explanation.
+
+No claim: a pass here is not a validation of a user's device. The measured rows
+are one paper's laminar fin channels, read off a figure.
 
 ## Purpose and layer
 
@@ -2533,12 +2832,14 @@ stood behind the sentence.) An element whose owner has no codec is still
 refused by its name, with exit 4 and no file. No example has one now, so no
 test here shows it: the kernel's refusal by a node's name is tested in
 fs-system (a thermal timeline and a port-Hamiltonian owner with no codec).
-Each of the 64 kind names is the kind of an element of some example:
+Each of the 67 kind names is the kind of an element of some example:
 `hydraulic_accumulator.json`, `rlc_loop.json` and `torsion_pendulum.json` use
 the four that had none when this test came (`accumulator` and `flow_source`,
 `capacitor`, `torsion_spring`), and `battery_discharge.json`,
 `transformer_coupled_loops.json` and `motor_drive_buck.json` the three added
-later with none (`battery`, `kirchhoff_circuit`, `motor_drive`); the tests
+later with none (`battery`, `kirchhoff_circuit`, `motor_drive`);
+`engine_one_cylinder.json` came with `engine_cylinder`, and
+`synchronous_drive_gears.json` with `synchronous_drive` and `gear_pair`; the tests
 of those three kinds named in the README run the example files. A unit test of `src/system_command.rs`,
 `every_kind_is_the_kind_of_an_element_of_some_example_scene`, reads the
 directory and fails, naming the kinds, when a name of the table is the kind
@@ -2663,6 +2964,16 @@ resumed by another process, reports byte for byte what one process reports
 that pauses at 0.001 s and goes on; its checkpoint is refused by the same
 scene with another exponent, stiffness, gap or penetration budget of its
 contact.
+
+In `frankensim.system.v1`, specify the elastic `stiffness` by a point
+on the curve, such as `{"force":"5 N","penetration":"0.25 mm"}`. Lowering
+divides force by positive penetration raised to the dimensionless
+`exponent`. Only exponent 1 also accepts a direct N/m quantity. The
+lengths `gap` and `closure`, inverse speed `internal_loss` and the
+`solve` fields `maximum_force`, `maximum_penetration` and
+`force_absolute_tolerance` carry units. See
+`examples/system/electric_fingertip.json` for two pulses driving a pad
+against a separate mass through this contact.
 
 Tests in `tests/system_command/contact.rs`:
 - A 10 g mass at 2 m/s onto a Hertz wall (`K = 4/3 E* sqrt(R)`, E* = 0.8
@@ -3218,7 +3529,10 @@ energy retain the owner's admission.
 
 The `field` port takes `current_a` and returns voltage for a capacitor,
 or takes `voltage_v` and returns current for an inductor. Positive input
-increases the field coordinate. The mechanical `gap` port receives opening
+at the native port increases the field coordinate. A prescribed current
+on the capacitor's `field` has the opposite sign to its `current_a` probe,
+so negative prescribed current adds charge. A prescribed inductor voltage
+keeps its sign. The mechanical `gap` port receives opening
 velocity and returns the field's attractive force. When a mass's positive
 position follows the gap width, join its `p` to `gap` with member
 `{"port":"field.gap","ratio":-1}` as in
@@ -3236,6 +3550,22 @@ there is no clamping or implicit contact model. The coefficients remain
 authored constants. The owner models a uniform dielectric gap or magnetic
 air gap with negligible return-path storage; fringing, saturation and
 temperature-dependent field coefficients are outside this scene kind.
+
+`dielectric_layer` uses the capacitor ports and adds positive
+`reference_gap_m` and `stiffness_n_m`. The reference gap r is the free,
+uncharged thickness. With current thickness g and reference scale
+s = `epsilon_area_f_m`, the capacitance is s r / g². The kernel includes
+the incompressible layer's elastic return. The signed `net_force_n`
+replaces `attraction_n` and can be negative as the layer pushes open.
+Snapshots also bind the reference thickness and axial stiffness.
+The v1 names are `epsilon_area`, `gap_limits`, `gap`, optional `charge`,
+`reference_gap` and `stiffness`. See `examples/system/dielectric_fingertip.json`.
+The layer assumes uniform free expansion and ideal electrodes. Leakage,
+breakdown and viscoelastic losses are outside the model.
+
+For all three moving-gap devices a port reading covers the last accepted
+step only. A waveform knot can split a sample interval. For net work use
+the corresponding `energy_in_j` entry in `boundaries`.
 
 `ideal_diode` and `ideal_switch` lower to the native fs-system load-line
 Components, with no scene-side solve. Each takes only `kind`. Their electrical
@@ -3576,6 +3906,99 @@ step that is not the period, a fractional step count, five switches, three
 gate commands, a start soc of 1.5, `node_v` without switch storage and an
 adaptive run.
 
+`engine_cylinder` lowers to fs-system's `GasCylinderComponent` (feature
+`mechanism-systems`), the cylinder of `OttoFourStrokeSystem`: one fixed mass
+of a perfect gas with constant heat capacities behind a slider-crank. Its
+`crank` joins the scene's own inertia, bearings and load, whose speed then
+follows from the gas torque; several cylinders on one shaft start at different
+`start_crank_angle_rad`. The burn is an input: a Wiebe curve
+(`burn_completeness` 5 and `burn_shape` 2 by default, the usual fits for spark
+ignition, not computed from a fuel) or a `constant_pressure` burn, whose
+length follows from its heat. While the valves are open the gas gives up heat
+in place of being exchanged: by crank angle to `residual_fraction` of its
+excess (default `1/compression_ratio`, what the clearance volume holds), or
+through `exhaust_conductance_w_k`. A fuel that would pass the owner's 3400 K
+flame temperature without losses is refused with the most energy the card
+admits. Reports give the charge, the totals of the last whole cycle (null
+before the first), `ideal_efficiency` (Otto or diesel) and the largest crank
+step taken. `closed_cycle` adds, in final reports only and not in samples,
+fs-gas's `simulate_closed_cylinder_cycle` of the same cylinder at the last
+cycle's mean speed and charge temperature: Woschni's wall heat (3.26 and 2.28,
+without the combustion velocity), a leak past the rings, crevices and
+friction. Fixed steps only. Not modelled: gas flow through valves, pumping
+work, valve timing, pressure waves, heat capacity that rises with temperature,
+knock, species transport or emissions feedback. No measured engine is compared.
+
+The optional `engine_cylinder.closed_cycle.emissions` runs fs-gas's finite-rate
+GRI-Mech 3.0 comparison once at the end of a fuelled Wiebe scene. Specify
+`fuel` (methane or natural gas with mole fractions). Without `equivalence_ratio`,
+the gas owner inverts the last cycle’s delivered heat (including its scale
+signal) on the lean branch at the observed charge temperature. A stated ratio (0.55 to 1.55) requests a separate mixture
+calculation whose heat can differ from the imposed shaft input. The crank
+geometry, last full cycle's mean speed, intake pressure, spark and Wiebe
+parameters carry over. The gas model uses the declared `egr_mass_fraction`
+(default 0), independently of the residual fraction used to heat the charge.
+It omits the second model's leak, crevice and friction and leaves all
+mechanical accounts unchanged. The final `emissions.*` probes report one
+zone and 2 to 12 equal-mass burned zones (default 4) on a 2° crank grid.
+The readout at 140° past combustion TDC assumes an exhaust opening angle.
+NO, NO₂ and NOx are wet ppm before any catalyst. Specific NOx is expressed
+as NO₂ per indicated kWh and is null without positive indicated work.
+An optional `closed_cycle.pt_rh_temperature` (`pt_rh_temperature_k` in v0)
+requests the gas owner's fitted Pt-Rh conversion at that fixed monolith
+temperature. It takes the multi-zone wet NOx and the actual mixture.
+Only NOx is reported. The conversion law has no CO dependence for NOx.
+There is no thermal stepping of the monolith or measured tailpipe claim.
+The trace records 0 K for a zone that has yet to burn. Partial
+runs supply no chemistry. `SystemScene::run` completes the estimate after
+manual stepping or resume. No soot, tailpipe result or emissions grade.
+
+Tested in
+`tests/system_command/engine.rs`: the 1877 card on a scene's flywheel against
+`OttoFourStrokeSystem` (1e-6), a short burn against `1 - r^(1 - gamma)`, a
+constant-pressure burn against the diesel formula, the heat balance and the
+speed of a settled engine at two loads, two cylinders in and out of phase, the
+second model against the first without losses, a compression ratio edited in
+the example file, and refusals.
+
+`synchronous_drive` lowers to fs-control's `SynchronousBatteryDrive` (feature
+`synchronous-drive`): fs-phs's battery, lead, averaged three-phase inverter and
+synchronous motor in one native solve, under fs-control's sampled speed and
+current controllers. The scene gives every device, gain and limit; the torque
+a current makes is the machine's own magnetic law, and nothing is taken from a
+wanted speed trace. `target_speed` is the wanted speed of the rotor against the
+stator. The duties hold between samples, so `step_s` may be shorter than the
+control period, for a stiff gear mesh on the shaft; no step crosses a sample.
+Reports give speeds, currents, duties, torque, battery charge and voltage, each
+of the eleven losses as a rate and as the heat since the start, the work given
+to each shaft, and the control periods in which the current, the shaft power or
+torque, or the bus voltage held the drive back. Its text paragraph says the
+same in sentences. Fixed steps only. Not modelled: resistance that changes with
+temperature (the devices warm, but do not feel it), switching ripple and
+switching heat, dead time, magnetic saturation, iron loss, cogging, sensors.
+No measured motor is compared and no gain is shown to be stable.
+
+`gear_pair` lowers to fs-mbd's `CompliantGearMesh`: two external involute gears
+whose ratio is `teeth_driven / teeth_driver` and which turn opposite ways.
+fs-machine's `analyze_involute_pair` refuses teeth that cannot mesh at the
+centre distance and gives the contact ratio; a gear below the fewest teeth a
+straight cutter leaves whole is reported as such, not refused. The stiffness is
+one mean torsional value at the driver's shaft, from the scene or from an
+interface pack (`pack`, relative to the scene). A pack that states its gears
+supplies them, and refuses a scene that names others: a stiffness for 20 and 40
+teeth is not used for 20 and 80. The report names the card and its claim under
+`mesh_stiffness_card`. Fixed steps only. No backlash, tooth-to-tooth stiffness
+variation, tooth friction or strength check.
+
+`examples/system/synchronous_drive_gears.json` puts both on one shaft line.
+Tested in `tests/system_command/synchronous_drive.rs`: a scene's drive against
+the fs-control drive stepped directly (1e-9), 20/40 and 20/80 teeth (half the
+output speed, torques in the ratio of the teeth to 1e-9), the energy the
+drive's stores give up against its work and heat and the load's (1e-6), a held
+output against the current limit and its torque, the example with units against
+the same scene in SI, each device's warming against the heat that went into it,
+run, explain, edit and run again, a saved and resumed run, and refusals.
+
 A `rigid_network` is the first scene element that is a physics owner behind
 the Component contract and not a lumped law: it lowers to
 `fs_mbd::component::network::ViscousNetwork` (rigid bodies in three
@@ -3611,7 +4034,8 @@ force ports.
 A body of either network may give `solid` in place of `mass_kg` and
 `principal_inertia_kg_m2`; either of those beside it is refused. A solid has:
 - `pack`: a material card pack, relative to the scene;
-- `state`: the card's coordinates as `{name, value, kind}`;
+- `state`: the card's coordinates as `{name, value, kind}`. In every command
+  that reads a `state`, a name no source on the card mentions is refused;
 - an optional `selection`;
 - a `shape`, centred on the body's origin along its axes: `sphere`
   (`radius_m`), `cuboid` (`sides_m`), `ellipsoid` (`semiaxes_m`) or `cylinder`
@@ -4834,13 +5258,112 @@ checks joint transport. The fixtures are synthetic:
 `examples/cooling-network/enthalpy-contact-materials.json`; requests and numerical
 references are documented in `examples/cooling-network/TRANSIENT_COOLING.md`.
 
+### Compile and inspect material cards
+
+`frankensim [--json] material compile <folder> <out>` uses the same
+`fs_matdb::compiler` as `xtask matdb-pack`. It reads the folder twice and
+publishes a new file only when both passes agree. It never replaces an
+existing file. `material check <folder>` checks the source without writing a
+pack. `material check <pack>` decodes a file or an installed name and reports
+its identity, hash and contents. Successful decoding says nothing about the
+accuracy of the supplier's numbers.
+
+In `--json` output for both `material check` and `material compile`, a
+tabulated property row additionally carries `curve.axis`, `curve.axis_unit`,
+`curve.interpolation` (`tabulated`, `linear` or `constant`) and
+`curve.points_si`. Each pair is the original knot in coherent SI, in
+increasing axis order. The row's `unit` applies to the second coordinate.
+Scalars and intervals omit `curve`. Reading the knots does not extend a
+claim's conditions or permit interpolation between discrete observations.
+
+For property, material-card and interface rows that `discover` can query without
+dropping key context, `lookup.kind` names the quantity and `lookup.axes`
+gives the valid SI bounds, name, kind and unit of each axis. A `legacy`
+axis has no type or unit in this map. For a surface, `sample_si` on the
+two independent axes gives a single joint sample. For a curve, use the
+abscissa of the desired knot. The lookup descriptor is an input to
+discovery. Only discovery resolves competing claims at the requested point.
+
+For an interface, copy `interface_target` into the discovery request's
+`target`. It carries both complete material states in contact order.
+Keep the same pack and check its texture frames, medium, optional third
+body, environment and history. Two packs can share the same pair and
+describe different tests. See the [dry ring and block request](../../examples/material-discovery/kowalski-2025-engjl250-gbz12-bronze-dry-interface.json).
+
+For each value, `material` and successful `discover` queries report the
+source's `uncertainty` separately from `product_variation`. JSON records
+absolute `tolerance_si`, `minimum_si`, `maximum_si`, `standard_deviation_si`,
+`specimens` and `batch_scope`. A missing statement is `null`. See the
+[tab-separated variation rows](../fs-matdb/CONTRACT.md#material-claims).
+
+`material creep <request.json> <pack> <height> <area> <duration>` runs one
+constant-stress solder hold through `fs_thermal::solder_phase_creep`.
+Use a local-state discovery request for a single secondary shear or tensile
+strain rate. Include units, for example `0.2mm 1mm^2 100s`. The temperature,
+stress and specimen conditions select the rate. The last three arguments
+describe the modeled joint and loading time, independent of the test fixture.
+`frankensim.material-creep.v1` returns SI inputs, the selected rate, strain,
+displacement and dissipated work, plus the pack, receipt and history hashes.
+This is a steady-rate estimate. It excludes primary creep, rupture, changes
+of stress, intermetallic layers and interfacial slip.
+
+`material cycle <request.json> <pack>` accepts the electrical steel
+local-state request including volumetric loss. A single recording supplies
+paired H and B versus sample index. The explicit three-branch fit uses
+pinning fields one, two and three quarters of the declared field limit.
+Each fitted slope times the remaining field interval gives its saturation.
+`ScalarHysteresis` starts at the positive peak and steps every recorded
+H. The preparation ramp does not count as cycle work. Reported B never
+drives the replay. The RMS error omits the repeated endpoint.
+The `frankensim.material-cycle.v1` result compares the model's irreversible
+heat times the frequency with the analyzer's total loss per volume.
+The fit is specific to one drive. Do not add its heat to measured loss.
+
+With `--features material-optics`, `material check` and `material compile`
+advertise `reflectance` in the JSON `observers` list. The optional
+`material reflectance <request.json> <pack>` reads one `discovery.v1`
+local-state request, using the same pack and store checks as `discover`.
+It requires all nine dimensionless `optical_eta_*nm` and `optical_k_*nm`
+pairs, 380–780 nm in 50 nm steps, without model requirements. Partial,
+unstated or envelope conditions refuse. [F] The spectral tracer remains
+opt-in. This operation calls only `fs_render::conductor::fresnel_conductor`.
+It predicts unpolarized power fractions for a smooth, opaque half-space
+viewed from a medium of index one. It excludes surface scatter, backing,
+oxidation and thin-film interference. The 90 degree entry is the grazing
+limit. In `frankensim.material-reflectance.v1` each wavelength retains the
+two selected claim hashes, n and k. Its `reflectance` array follows
+`angles_deg` from the normal. The report also retains the pack hash.
+
+A requirement budget with a `product-tolerance` envelope reports the
+separate `source_uncertainty` and `product_tolerance` contributions inside
+`parameters` in the retained budget. Both use the probe unit. It adds the
+two estimated widths only on request, at the same authority as the other
+corner sweeps. The sweeps omit nonlinear interactions between the two
+sources. A missing bound leaves the total unknown even when the other
+contribution is measured. A sample deviation or a guaranteed limit alone
+does not supply a symmetric tolerance.
+
+See [the supplier example](../../examples/material-discovery/README.md) for
+a private measurement, a query and a heatsink run. An existing path takes
+precedence over an installed name. A name can identify a file stem, a pack
+ID, a material state or a hash. Different matches list their identities and
+hashes so the caller can choose. The native kitchen bill records the hashes
+of installed food models separately in `food_pack_hashes`.
+
 ### Material discovery
 
-`frankensim [--json] discover <request.json> <pack>...` reads the five existing
+`frankensim [--json] discover <request.json> [<pack>...]` reads the five existing
 canonical material-data pack families and queries the real in-memory
-FrankenSQLite `MaterialStore`. It writes no input file or persistent database.
-Duplicate exact packs collapse; conflicting pack IDs refuse transactionally.
-Candidate order follows the store's canonical order, independent of file paths.
+FrankenSQLite `MaterialStore`. With no paths, it reads `.fsmcdpk`, `.fsmatpk`,
+`.fsintpk`, `.fsmodpk`, `.fsspcpk` and `.pack` files in `materials` beside the
+program and then in `./materials`. Explicit operands select only the named
+packs, files or directories.
+`run <request.json>` also opens a `frankensim.discovery.v1` request this way.
+The search writes no persistent catalog. The workflow ledger receives the
+resolved input paths. Exact copies count once and conflicting pack IDs refuse
+the entire search.
+Candidates are listed best status first, then by fewest unstated conditions,
+then by pack id, independent of file paths.
 
 Request schema `frankensim.discovery.v1` requires these fields:
 
@@ -4883,10 +5406,23 @@ enables a law. Model membership, source selection, card and node
 domains, and factory admission use the existing store implementation. A
 successful report does not initialize state or bind a connected solver graph.
 
-JSON output (`frankensim.discovery-result.v1`) carries complete/partial/
-unavailable candidates, exact pack hashes and named identities, the requested
+A candidate is `complete` only when each selected source states every requested
+condition and the request lies inside it. When every value was found but a
+source never mentions a condition, the candidate is `unproven-conditions`: the
+JSON result lists those names in `undeclared_axes` and the text line ends with
+`conditions-not-stated=...`. Such a value can belong to another grade or
+another material, so read the pack's identity before using it.
+
+JSON output (`frankensim.discovery-result.v1`) carries complete/
+unproven-conditions/partial/unavailable candidates, exact pack hashes and named
+identities, the requested
 state profile, property descriptors, selected claims and SI endpoint values,
-all property/model gaps, and globally unknown requirements. Gap details retain
+all property/model gaps, and globally unknown requirements. A property answers
+under every accepted spelling (`fs_matdb::canonical_property_name`:
+`thermal_conductivity` and `thermal-conductivity` are one property). For each
+unknown property, `possible_names` lists the published names it may be short
+for, such as `latent-heat-fusion` for `latent-heat`; the text line ends with
+`possible-names=...`. No value is taken from them. Gap details retain
 the owner's diagnostic and witness; their Debug rendering is explanatory text,
 not a stable serialized Rust error type. Text output reports the same candidate
 and requirement outcomes. Exit0 means discovery completed, including a report
@@ -4894,8 +5430,10 @@ with gaps or zero candidates. It does not mean the requested simulation is
 admitted. Read/encoding/size failures exit3; request, canonical-pack, and store
 refusals exit4; malformed CLI grammar exits2.
 
-Admission caps:64KiB request,32 packs,16MiB each and64MiB aggregate,64 entries
-per requirement/axis array. Reads enforce actual byte counts as well as file
+The request limit is 64 KiB with 64 entries per requirement or axis array.
+Up to 32 explicit paths are accepted. Both explicit paths and directory searches
+allow 16 MiB per pack and 64 MiB in total, including copies.
+Reads enforce actual byte counts as well as file
 metadata. Processing is synchronous and bounded by these caps; it has no OS
 signal/cancellation integration or peak-memory guarantee. No source TSV parser,
 source acquisition, model evaluator, or new catalog schema lives in the CLI.
@@ -4904,14 +5442,17 @@ The actual lead example uses the existing source compiler:
 
 ```sh
 cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/lead-pure-nbs-c447/manifest.tsv --out /tmp/lead.fsmatpk
-cargo run -p fs-cli -- --json discover examples/material-discovery/lead-heating.json /tmp/lead.fsmatpk
+cargo run -p xtask -- matdb-pack --manifest data/matdb/seed-v1/lead-fusion-nasa-tp3287/manifest.tsv --out /tmp/lead-fusion.fsmatpk
+cargo run -p fs-cli -- --json discover examples/material-discovery/lead-heating.json /tmp/lead.fsmatpk /tmp/lead-fusion.fsmatpk
 ```
 
-That request explicitly searches unbound properties: the source pack combines
+That request explicitly searches unbound properties: the C447 pack combines
 point-specific physical values with distinct processed hardness conditions,
 so naming it lead does not define a coherent specimen. The requested293–650K
-envelope exceeds density's declared293K point; conductivity, specific heat and
-latent heat are absent under the requested names. A local density request at
+envelope exceeds density's declared293K point. The heat of fusion is found in
+the NASA pack, 23223.94J/kg at the requested100kPa; conductivity and specific
+heat are published by other lead sources under conditions the request does not
+state, and each candidate says which. A local density request at
 293K returns the original11340kg/m³ with its selected claim. These checks
 verify source transport and declared coverage, not measurements or an operating
 heating/melting solver. `tests/discover.rs` exercises the actual binary's
@@ -5259,6 +5800,20 @@ stage with the honest `budget-exceeded` terminal (exit 6) carrying the
 completed stages and their durable artifacts. The partial is never presented
 as complete.
 
+The exhausted `:solve-time` diagnostic reports elapsed seconds and the
+project limit. A resume retains spent time. A fresh run can use a new limit.
+On macOS and Linux, a fresh solve stopped after at least five seconds can
+also show process CPU time if the system provides it and it is less than
+half the elapsed time after allowing one second for rounding. This hint
+covers the whole process and does not change the charge or the run record.
+
+Thermal driver 144 presents the same requirement decision on the exported
+page and in the command line. For a satisfied cooling limit the remaining
+margin deducts the required reserve and the known error once each.
+Unmeasured errors stay visible. Only absolute maximum temperatures and
+their limits receive an additional Celsius reading. The material table
+shows bound properties and sources, including contact resistance where used.
+
 Stages execute in pinned order: `import-verify`, `assign`,
 `material-resolve`, `flow-network`, `conduction`, `qoi`. Each completed stage
 is one atomic ledger operation: frozen stage IR, the Five Explicits, the
@@ -5412,11 +5967,17 @@ conduction at base fidelity for each vertex of the declared interval inputs:
 inlet/reference temperature at the envelope bounds crossed with fan-curve
 pressure x (1 -/+ declared tolerance) for the Boundary-conditions term; every
 card-derived coefficient x (1 -/+ the card's discrepancy allowance), inside
-the conjugate fixed point, for the Model-form term; one joint worst corner
+the conjugate fixed point, and every declared coefficient whose clause carries
+`:coefficient-error`, for the Model-form term. The card laws retain their
+shared discrepancy factor. Each stated coefficient moves independently by
+its own relative allowance. These estimates rely on the author's inputs.
+The solver crosses every coefficient choice with the distinct fluid and fan
+inputs. An incomplete design or a design above eight corners leaves a gap.
+The solver retains the worst joint corner,
 whose excess over the summed half-widths is added to the boundary term. Each input half-width is
 the largest deviation of the region maximum from the base-fidelity nominal;
 monotone response per input is assumed and disclosed. A refused vertex, or a
-declared (non-card) coefficient, keeps its term NO-DATA under a specific
+declared (non-card) coefficient without `:coefficient-error`, keeps its term NO-DATA under a specific
 reason. Measurement is always negligible (the pipeline ingests no observation
 data).
 
@@ -5517,7 +6078,13 @@ bound or new correction support for those models.
 The Roundoff term is fs-conduction's componentwise bound
 `γ_k Σ|λ_i|(|b_i| + (|A||T|)_i)` on the published solve. It uses the exact
 operator behind the field (including a radiating solve's combined partition),
-with λ the adjoint at the hottest vertex of the requirement region. It
+with λ the adjoint at the hottest vertex of the requirement region. Where
+natural convection sets a film coefficient, alone or with gray radiation to
+fixed surroundings, λ is the pullback of the complete system, in which the
+coefficient follows the wall, and the coefficient's own rounding is added.
+That pullback admits only a state at the linear tolerance, so such a solve
+stops at half of it instead of at the looser declared nonlinear tolerance;
+beside a coupled air stream the term stays NO-DATA with the reason. The bound
 excludes air-network arithmetic and tracks only assembled magnitudes, not
 element-level cancellation, so it is Estimated. Propagation re-solves skip it.
 The Parameters term moves every material binding's declared relative
@@ -5722,6 +6289,38 @@ work lost after a crash cannot be durably charged; previous checkpoints remain
 intact.
 The structural evidence package grants no continuum, manufacturing, global
 optimality or physical-validation authority.
+
+### Four-bar linkages from target positions
+
+`frankensim study <file.fsim> <ledger.db>` reads a `fsim-study` whose physics is
+`four-bar-linkage` and whose capability is `synthesis.four-bar-linkage` (driver
+`four-bar-linkage-study-v1`, `study_linkage.rs`). `(positions ...)` lists three to
+five `(position :at (x y) :angle a)` of the body to be carried, `(domain :type
+planar-linkage ...)` the limits, `(objective ...)` either `:type size :sense
+minimize` or `:type transmission-angle :sense maximize`. A clause, keyword or
+unit the study does not know is refused by name. `fs_kinematics::synthesis`
+does the search; its contract says what each verdict means.
+
+The run identity covers the study's bytes, the solver's answer and the emitted
+assemblies, so the same file gives the same run in any ledger. `report` writes
+the page with a drawing to scale of every linkage, the same as JSON, and one
+`.linkage_N.fsim` for each. A study with the verdict `impossible`, `none-usable`
+or `none-found` completes too: it writes the answer and no assembly.
+
+The emitted assembly is ordinary `.fsim`: two bodies on revolute joints and one
+`planar-four-bar` interface. The crank is a heavy plate that starts at the crank
+speed of the study; the rocker is a thin bar that starts at the speed the
+linkage gives it. `coupler_stiffness` is chosen so that the coupler's give stays
+near `1e-8` rad at that speed. It is a numerical stiffness, not a property of a
+part. The time step leaves at least 5,000 steps between the first position and
+the last. The run integrates the rocker's angle from its speed, and that is what
+limits how exactly the simulated linkage closes: `tests/linkage_study.rs` holds
+it below a millionth of the shortest link at every position.
+
+No claim: forces, clearance, wear, collisions between the links or with
+anything else, or the mass of the carried body. There is no probe on the coupler
+itself; its position follows from the crank's and the rocker's angle. The search
+is one step, so `--resume` only shows the finished run again.
 
 ### Fixed-grid 3-D robust load-space minimum-material study
 
@@ -6208,6 +6807,33 @@ the actually evaluated governing case at the chosen control. Claims cover only
 the authored finite cases, without probabilities, interval robustness or
 unlisted-condition guarantees.
 
+### Steady system studies
+
+`study <study.json> <ledger> [--budget N]` accepts
+`frankensim.system-study.v1` with a relative `frankensim.system.plane-section.v1`
+scene. The [layered wall example](../../examples/system-study/README.md)
+gives the input grammar, cost formulas and independent resistance check.
+Each of 1–16 independent uniform inputs names an existing numeric scene
+path and declares its SI unit. The caller supplies the unit label. The
+solver interprets values in the units of the selected field. Scene budgets
+are fixed. Select 1–8 named `temperatures_k`, `outward_w_m` or `contact_w_m`
+readings. Missing, repeated or incompatible bindings refuse before a run.
+
+`fs-uq` supplies random draws, replicated Latin hypercubes and Jansen
+first-order and total Sobol indices. Each solve runs the ordinary `system`
+plane-section model once for all readings. Each design uses at least two
+samples per repetition and at most 16,384 total solves. The study file is
+bounded at 64 KiB and the scene at 1 MiB. Standard errors describe sampling
+variability only. No continuum, material uncertainty or safety bounds follow.
+
+The `system-section-study-v1` driver retains both inputs, the solver version
+and ordered sample vectors. Resume checks the input bits against the same
+sampling design and skips completed physical solves. The file's wall time
+is cumulative. A failed solve preserves its ordinal, inputs and the completed
+prefix. Final statistics require the complete design. A constant response
+with zero sampled variance has no defined Sobol indices. The steady driver
+accepts no time series and supplies no implicit time reduction.
+
 ### Native cooling probability study
 
 `:qoi "temperature-peak"` selects the requirement region's maximum over the
@@ -6305,6 +6931,15 @@ remain unchanged. `mean_control.estimate.statistical_unit` explicitly names
 errors acquire physical-QoI, confidence-sequence or compliance authority.
 See `docs/NATIVE_LATIN_HYPERCUBE.md` for the executable study declarations.
 
+A native study started again from the same file in the same ledger reads the
+steps that ledger holds instead of storing them twice. This covers uncertainty
+studies, power and fan designs, and the thermal-radii study. The same command
+returns the same run and adds no operation; a larger `--budget`, or a start
+after a kill, goes on from the held steps, and the finished run is the one an
+uninterrupted start gives. Uncertainty and design studies reuse the held child
+solves and keep the wall time charged for them. The thermal study computes its
+steps again and charges that time to the new start.
+
 For a native transient project, version-3 `nominal-adjoint` mean controls select
 the existing final-time accepted-trajectory adjoint. Calibration binds the sealed
 run's storage law, final temperature, horizon and fine-grid state count before
@@ -6385,12 +7020,42 @@ centers and area equality. The executable reader rejects fields that do not
 survive canonical recognition, including ignored geometry or unit declarations.
 The separate free-boundary elasticity producer executes the real level-set
 optimizer; q61wp.16 remains partial against its broader error-control goals.
+It admits 1..=256 steps and mesh levels 2..=6.
+
+A finished single-load `elasticity-2d` study (plain, projected-volume or
+projected-stress) states two things about its design, in the receipt, the report
+JSON, the HTML report and the text output. Unfinished and multi-load studies
+state neither.
+
+`compliance_limit` is a limit no layout of the same area can beat:
+`lower_limit_j`, `material_area_m2` and `checked_by`. It is proved for the exact
+two-dimensional problem and travels as a claim of the evidence package that
+`fs-checker` recomputes from the displacement it carries. If it cannot be
+computed, the study still ends normally and the object holds only `refused` with
+the reason.
+
+`design_compliance` is the compliance of the design itself, an estimate. The same
+bilinear shape is solved on the study's grid and on grids two and four times as
+fine (`grids`). With `r` the ratio of the last two steps, at least 1/4, the steps
+still to come add up to `r / (1 - r)` times the last one. `estimate_j` is the
+finest value plus that amount, and the amount is also the margin, stated under
+`error_terms` as `discretization_cut_cells_and_quadrature_j`: the three are not
+separated. `solver_relative_residual_at_most` is the gate every solve passed.
+`rounding`, `material_data`, `load` and `two_dimensional_model` are `NO-DATA`. The
+package carries the estimate as an estimated claim with the margin as its
+dispersion; changing either breaks the claim's hash. `above_limit_percent` holds
+both ends of the gap to the limit. Steps that grow or change direction, a refused
+grid (`stopped`) and the end of the study's wall time give `estimate_j` null, the
+margin `NO-DATA` and no claim. The margin is not a bound: in six test cases it reached
+the range of the exact value found by a separate program, covering all of it in
+five and part of it in one.
 
 For the plain or projected-volume single-load `elasticity-2d` producer, append
 `(assessment :type elasticity-dwr :max-solves-per-attempt 2)` after the optimizer
 section to assess the exact final accepted design. This explicit opt-in requires
 at least 256 MiB admitted memory for the coarse/enriched state pair and the
-existing bounded mesh-level envelope 2..=5. It authorizes two assessment solves
+mesh level 2..=5, one below the finest study, because the enriched state is
+solved one level finer; level 6 is refused before the run. It authorizes two assessment solves
 per attempt, each capped at 60,000 CG iterations with a 1e-12 recomputed
 Euclidean relative-residual target. Memory is an admission allowance, not
 measured peak RSS. Single-load projected-stress mode still refuses this
@@ -6754,6 +7419,22 @@ Transient, nonlinear, radiation and natural/forced-convection feedback models
 require their own bounds and are refused by this producer.
 Cell and iteration allowances bound work, and cancellation is cooperative;
 no intra-kernel wall-time guarantee is claimed.
+
+A steady solve with a `temperature-max` requirement and at least one powered
+surface also computes `hottest_point` in the conduction receipt
+(`frankensim.cli.hottest-point-range.v1`): `lower` and `upper` enclose the
+hottest temperature of the conduction problem as posed, on the published mesh,
+from four averaging points and at most 60 surface patches, so a rerun gives the
+same range. When no ladder or adaptive estimate exists it fills the
+discretization term (`equilibrated-flux-point-bound`) with the half-width that
+covers the range around the reported maximum. One air path cooling one surface
+is admitted: the heat balance fixes the air's reference temperature whatever the
+wall field is, and the shift from the solve's value is added. Natural
+convection, radiation, joints, several cooled surfaces, volume heat, meshes over
+16,384 cells or half the declared memory give `status: "no-data"` with the
+reason; the solve itself is unaffected. The range excludes input tolerances,
+the shape's distance from the drawing and the film model, and the verdict stays
+Estimated.
 
 The HTML/JSON report projects the producer's Verified nominal numerical
 interval as a distinct QoI, while all unknown physical uncertainty stays
@@ -7551,14 +8232,17 @@ publication.
   contact. Constant-contact admission checks source curve knots throughout
   the admitted temperature range; equal endpoints cannot hide interior
   resistance variation. Flat supported curves remain usable.
-  Unsupported interface models refuse rather
-  than silently assuming perfect contact. When the project declares a
-  schema-v4 `(airflow-convection ...)` law, the stage performs ONE branch's
-  conjugate airflow exchange (driver v10, receipt v3 `conjugate` object):
-  the coefficient is derived from the named `fs-convection` card at the
-  flow-network branch Reynolds number with dry-air properties frozen at
-  300 K, the reference temperature is the exponential-law marched air
-  temperature over the target's retained exterior area, and the solid/air
+  Unsupported interface models refuse. An `(airflow-convection ...)` law
+  couples one flow-network branch to the solid. The named `fs-convection`
+  card uses dry-air properties frozen at 300 K. Flat plates use channel
+  length. Other catalog correlations use hydraulic diameter.
+  A schema-v19 `(tube-bank ...)` instead uses tube outside diameter and
+  the limiting gap speed. The bank derives that speed once from the
+  branch flow divided by the unobstructed upstream `:flow-area`. The
+  conduction receipt records layout, rows, pitches, both speeds, the card
+  and its unquantified model discrepancy. The bank adds no pressure loss
+  to the network. The reference temperature follows the exponential air
+  temperature law over the target's retained exterior area. The solid/air
   fixed point must pass a kelvin convergence test, a scale-free watt
   balance gate, and an `fs-conduction` decomposition cross-check or the
   stage refuses by name (`cli-solve-conduction-airflow-*`). It does not
@@ -8167,6 +8851,29 @@ both solved/final [kx, ky, kz] fields. Legacy scalar entries are null when the
 three components differ. Source support, all-component nonlinear consistency,
 energy admission and atomic output publication remain mandatory.
 
+## Series current over a layered heat path
+
+`frankensim --json electrothermal examples/electrothermal/circuit_board.json --layers`
+uses `fs_thermal::pcb_electrothermal`. The `frankensim.electrothermal.layers.v1`
+scene specifies a nonnegative DC current in A, a common heat footprint in m²
+and a prescribed sink temperature in K. Each named part has a compiled
+material card, a typed `state` and one or both roles. Conductors in series
+share a trace temperature and specify length and cross-section in SI.
+Layers run from trace to sink in array order, with thickness in m and
+1 to 64 cells each. The current path and thermal footprint are independent.
+
+`local` evaluates the card at the solved temperature. `fixed-state` holds
+the stated properties at their source conditions. Every supplied axis must
+apply to the selected claim. Local conductivity must cover both layer faces
+as well as cell centres. The through-board direction and thickness must
+agree with the selected construction. A card's declared solidus applies
+even to a layer carrying no current.
+
+The result reports voltage, resistance, input power, heat rejected, relative
+imbalance, interface temperatures, source cards and final property receipts.
+This is a steady estimate with ideal interfaces and no lateral spreading.
+It cannot establish a current rating or predict melting or joint lifetime.
+
 ## Held thermal boundary histories in the cooling product
 
 Native .fsim cooling now lowers sourced prescribed temperature, signed heat
@@ -8609,6 +9316,11 @@ them through `system_ledger`:
   `frankensim [--json] compare system-<left> system-<right> <ledger.db>` verify
   the sealed receipt, lineage edges, and package Merkle root from the ledger
   without replaying physics.
+- `run` prints the end state and then the sampled values that went outside the span of
+  their first and last sample by more than a hundredth of their range, each with its
+  lowest and highest sample and their times (at most 16 in text). JSON has the number of
+  samples as `samples` and all rows as `between`. A peak between two samples is not seen; without
+  `sample_every` (`sample_every_s` in v0) only the end is known, and the text says so.
 - No claim: every claim in `system-package` retains `Estimated` authority and
   carries the scene's own `no_claim` scope; structural checker verification
   confirms package integrity only, not physical validation. End-to-end tests
@@ -8727,6 +9439,944 @@ refinement of a nonuniform grid.
 - `--emit-fsim` writes canonical lowered `.fsim` S-expression IR via
   `report::write_retained` (idempotent on identical bytes, refuses differing conflicts).
 
+## How long a kitchen command takes, and `--time-limit` (`3gc12.29.79`)
+
+`kitchen-run` and `kitchen-whatif` spend their time in appliance days: one
+appliance, one day type, stepped through the day. One command computes each
+appliance day once. An option of `kitchen-whatif` runs again only the appliances
+its changes touch, and `demand-shave` shares the fitted appliances between its two
+months. The answers are the same bytes as when every day is computed again.
+
+A command longer than 10 s says on stderr how long it will take in all, then how
+many appliance days are done and how long is left. On a terminal that line is
+rewritten; elsewhere there is a line at most every 10 s and about twenty in all.
+The pace is that of the days already run on this machine. A day of a kind of
+appliance that has not run yet is counted at the average pace of the others, so an
+estimate can move when a new kind starts. Nothing is written about a shorter
+command, and none of it goes to stdout or into a file.
+
+`--time-limit <seconds>` stops before an appliance day that would end past the
+limit. The day that is running is not cut off, so a command can overrun by the
+error of that one prediction. A stopped command exits 6 with `status=partial`:
+
+- `kitchen-run` writes what needs no operating month (layout, circuits, gas, hoods
+  and the rest) as `frankensim.kitchen_run.partial.v1`, with the parts of
+  `operation` it left out in `not_run`.
+- `kitchen-whatif` writes the options it finished against the unchanged kitchen as
+  `frankensim.kitchen_whatif.partial.v1`, with the others in `not_run` and a
+  banner on the page. Stopped before the unchanged kitchen is done, it writes
+  nothing and says how long the whole command needs.
+
+A partial result has its own schema name, so no command that reads a full one takes
+it, and it is never sealed in a ledger.
+
+No claim: the estimate is not a guarantee. The limit covers appliance days alone;
+reading the request, the static screens and writing the files come on top.
+
+Tests: `live::` (the estimate against a clock held by the test, the lines on a
+terminal and elsewhere, the limit), `kitchen_ops::` (twin appliances run once),
+`kitchen_whatif::` (an option runs only what it changes; a limit among the options),
+`tests/kitchen_run.rs` (the program stopped by its limit, and the ignored
+measurement `how_long_three_sizes_of_kitchen_take`).
+
+## Kitchen advice from the operator's own numbers (`kitchen-capex`, `3gc12.29.38`)
+
+`demand-shave` and `capex-audit` read the operator's own files and refuse a
+field that nothing reads. Every number in their answers comes from `kitchen-run`
+on those files; neither has a kitchen, a tariff or a price of its own.
+
+```sh
+frankensim kitchen-capex demand-shave crates/fs-cli/tests/kitchen_capex/quick_service_day.json results
+frankensim kitchen-capex capex-audit crates/fs-cli/tests/kitchen_capex/purchase.json results
+```
+
+`demand-shave <kitchen.json>` takes a `kitchen-run` request with
+`operation.schedule` and `operation.startup` (`day_type`, `staff_arrive_s`, and in
+`ready_by` the time each appliance must be hot). It runs the month twice, with the
+switch-on times in the schedule and with those of the start-up card, and compares
+the two bills (`demand_shaver_report.json`, `frankensim.kitchen_switch_on.v1`).
+`advice` is:
+
+- `change`: the new times cost less and the month's highest 15 minutes do not
+  rise. Only here is `peak_cut_percent` given.
+- `keep`: no such times were found. The savings are 0 and the times are the
+  operator's own.
+- `too-late`: an appliance is not hot when it must be. The change in the bill is
+  given, and it is not called a saving.
+
+Every command that reads `operation.schedule` or `operation.tariff` refuses, by
+name, a field it does not use in the schedule, a day type, an appliance's day,
+the tariff or a price period: a misspelt optional field would otherwise be left
+out of the bill without a word. Day types may total at most 31 days per month.
+
+The shared kitchen reader also checks the request, `operation`, the global
+and per-fixture `burner_emissions` settings and the assembly objects.
+With a schedule, hobs come from `operation.schedule.models`. A standalone
+burner estimate can instead use `operation.models` for its gas hobs.
+Supplying both maps is an error. Misspelt hob or pot fields and non-text
+fuel or burner names are refused before an estimate is produced.
+`si_parameters` remains an open table. A rated gas burner without a
+`gas_header_id` contributes to no line. The report names each such burner
+in `gas_fixtures_without_header` and flags it with `GAS_FIXTURE_WITHOUT_HEADER`.
+The list is absent when every rated burner has a gas line.
+Each fixture declares one rating. The native request reader refuses a
+positive gas burner rating on an electrical circuit or a positive non-gas
+rating on a gas header. A separate auxiliary load needs its own rating.
+
+The assembly rejects duplicate IDs within each list, nonpositive appliance
+dimensions or vessel wall thickness, reversed hood corners, negative exhaust,
+makeup air fractions outside 0–1.2, and invalid cold-room and carrier inputs.
+Walk-in setpoints and initial carrier temperatures must exceed 200 K.
+`kitchen-motion` rejects negative masses, sizes, durations and rates. Numeric
+defaults apply only when the field is absent. The motion, checkup, delivery,
+optimizer, cold-room log and rush menu readers also check their field names.
+
+Without a schedule or a start-up card it refuses. Without a tariff the money is
+`null`. Typed duties stay where the schedule puts them and are listed in
+`left_as_scheduled`. With a tariff the start-up card looks for the times with the
+lowest demand and energy charges for the month, and stops when moving no one
+appliance by 15, 5, 2 or 1 minutes lowers them (moving two at once is not
+tried); a gas demand charge is in both bills but does not steer the
+search.
+
+`capex-audit <purchase.json>` takes a `frankensim.kitchen_purchase.v1` file:
+`kitchen` (a `kitchen-run` request with a schedule and a tariff), `changes` (a
+`kitchen-whatif` change set), optionally `tickets` with `routes` as for
+`kitchen-rush`, `horizon_months`, and `prices`, one entry per option by name:
+`price`, and optionally `extra_cost_per_month` (repairs, lease, supplies; it may be
+negative) and `life_months`. Paths are relative to the file. For each option
+`capex_audit_report.json` (`frankensim.kitchen_purchase_audit.v1`) gives the bill
+after it, the saving a month, `payback_months` (`null` when it never pays back),
+what is left after the shorter of the horizon and its life, the highest price at
+which it would still pay (`worth_at_most`), the covers an hour when tickets are
+given, and the problems it brings. An option that adds an appliance the bill does
+not cover is not judged. Used equipment is judged the same way: its asking price,
+the months it has left, its rated power in the change set and what its condition
+costs a month.
+
+No claim: the comparison is of energy bills. More sales, less wasted food, labour,
+repairs, tax and interest are not in it, except what is typed as
+`extra_cost_per_month`, and the report says so. No answer is a forecast of prices
+or of trade.
+
+Four more commands work on built-in numbers: `kitchen-capex layout-atlas`,
+`kitchen-opt qsr-whatif`, `kitchen-wave4 pilot-t1` and `pilot-t2`. They are not in
+the usage lines, and every output says "Demonstration with built-in numbers, not
+advice for your kitchen." `qsr-whatif` also writes a surrogate pack, whose format
+has no field for the sentence; its files have `.demonstration.` in their names.
+
+Tests: `tests/demand_shaver_and_capex.rs` (two kitchens and two tariffs; the bill
+after the advice is typed in; every operating input changed in turn; late, missing
+and unused inputs; every output of the four demonstrations).
+
+## One command opens any file (`run <file>`, `3gc12.29.63`)
+
+`frankensim run <file> [<ledger.db>]` reads the first clause of a `.fsim` file or
+the `schema` of a JSON file, finds the command that owns it in the table of
+`src/open_file.rs`, and parses that command's own line as if it had been typed.
+It computes nothing, so the answer, the exit code and the run's identity are that
+command's. What was filled in is said in `note:` lines on standard error, or in
+added fields with `--json`.
+
+- Without a ledger it uses `frankensim.db` in the working directory. A material
+  search takes no ledger argument and follows the `discover` command above.
+- `explain study-<hash> [ledger.db]` checks the sealed receipt and the stored
+  report against their producing operation. It reads the wall time, the status
+  and the progress in samples, evaluations or iterations. JSON keeps the receipt
+  and the report under `result`. A paused seismic study has only a checkpoint
+  and its report is null. No file is exported and no solve resumes. An incomplete
+  study stays incomplete even when reading the ledger succeeded.
+- `compare` shows changes in retained figures and stopping conditions for
+  two studies of the same kind. Assembly designs retain the comparison of
+  the winning choice and work saved.
+- Cards an assembly names, and cards and geometry a cooling project pins by hash,
+  are looked for in the file's folder, in `packs` inside it and in `packs` beside
+  it (`src/beside.rs`). Cards are also sought in `materials` beside the program
+  and under the working directory. Assemblies in the checkout can also use
+  the example packs. Only a file the input names is taken, and each is listed.
+- An assembly with a purely thermal part that is one steady conductance
+  (`:fidelity (one-d-field 1)`) is run with `--analysis stationary` when the command
+  line names no analysis: a run admits no other for that part.
+- A file that needs more than itself, or that holds data and not a problem, is
+  refused with what it is and the command it belongs to. An unknown or missing
+  schema is refused with the nearest known kind by its fields. Nothing is written.
+- A command line that is not one file is left as it was.
+- `validate` reads kitchens as well as cooling projects (`3gc12.29.36`). It says that
+  `kitchen-run` accepts the file, what would be assumed, and which circuits or gas
+  supplies are over their limit; it computes nothing, and an operating schedule is
+  read only when it runs. Every field that is left out is named at once, for each
+  appliance, in words a cook knows with the field's own name behind them;
+  `kitchen-run` refuses with the same words. For any other kind of file it names
+  the command that checks it.
+- Every kitchen command has an example on the help page that runs as it stands. The
+  cold room's log is made up (`walk_in_cooler.made_up_log.csv`: the compressor loses
+  40 % of its capacity on the tenth day), and so are the fryer's readings (drawn from
+  the model for 240 V elements on 208 V, to the whole degree).
+
+Tests: `tests/open_any_file.rs` (the owner's answer byte for byte, one file alone
+in a folder solved, kept and explained, cards beside an assembly, a project
+imported first, refusals, the examples on the help page) and
+`every_shipped_example_is_a_known_kind` in the module.
+
+## A part in a dozen lines (`new`, `run <short file>`, `3gc12.29.66`)
+
+`frankensim new heatsink|slab|wall|pipe|bracket|kitchen <file>` writes a commented example.
+`run` and `validate` take it as they take any other file: a file whose first word is a kind in
+`KINDS` of `src/short_form.rs` is a short one.
+
+- **What is solved is the full file.** The short one is turned into a project in its exact
+  spelling, a shape and a card, written into `<name>-full` beside it, and solved there as if
+  that project had been named. `written.b3` in that folder holds the checksum of each file written. A
+  file there that somebody changed since is never written over: the short file is refused (exit 3) with
+  that file's name, and nothing is written. `--show-full` prints the project and solves nothing. The short
+  text is kept in the ledger, and the project names its BLAKE3 hash.
+- **The answer stands last** in text output, after the faces and the assumptions, because a terminal
+  shows the end. Under it stands the `explain` command of that run (for a bracket, `report`). Text
+  leaves out the run's hashes and what it took from earlier runs; `--json` keeps them.
+- **An error that nobody measured never decides the answer.** A built-in card without a stated error gets
+  an assumed one (ten percent for the NASA tables). In a heatsink it is an input of the project; an assembly
+  cannot hold it, so a slab stays `not decided`, and the answer says what it would be if the error is no
+  larger than assumed, or that the limit would still be in doubt.
+- **The shape** comes from sizes (base and straight fins, one closed shell cut along the same
+  lines on every face) or from the reader's own closed STL file. Faces are named by side; a
+  source of a stated size sits in the middle of the bottom. The output gives the area of every
+  named face, and `faces.svg` shows them from above and from below.
+- **Which faces cool.** The air of a fan passes the channels and the tips of the fins; its heat
+  transfer coefficient is not put on the bottom, the sides and the ends, which count as insulated.
+  That is the safe side. `insulated` with some of `bottom, sides, ends` names the insulated faces,
+  and `insulated none` cools every face alike; without that line the assumption comes first in the
+  list, with what cooling every face alike would change. A coefficient given in `W/m2K` and a
+  part read from an STL file cool every face where no heat enters.
+- **A stated coefficient** (`air 20 C, 25 W/m2K, 10 %`, `3gc12.29.97`) may say how far off it is, above 0 and below 100 %.
+  It becomes `:coefficient-error` in the project, the part is solved again at both ends, and the answer can be yes or no.
+  Without it the answer stays `not decided`, and the list of assumptions says so. A share beside `fan` or `still` is
+  refused, because their laws bring their own. No claim: the share is the reader's, and nothing checks it.
+- **Nothing is taken silently.** What no line says is listed with the value taken, its source,
+  the line that would change it, and its worth: a row of the run's own uncertainty budget, or
+  the change in the answer when the project is solved again with half and twice the value. Those
+  solves use one mesh throughout. A Reynolds number from 2300 to 3000, a name that fits several
+  cards and a card that does not cover the run's temperatures are refused with the choices.
+- **Materials.** Fifty cards come with the program: aluminium 6061-T6, 2024-T3 and 7075-T6, pure
+  aluminium, pure copper, brass 70/30 and 85/15, magnesium AZ31B, titanium Ti-6Al-4V, mild steel, stainless 303, 304, 316,
+  321, 347, 410 and 430 and
+  the expanded polystyrene of NIST SRM 1453, the light glass wool of NBS SRM 1451, and dry and damp plywood, corkboard, mineral wool, wood fiberboard and natural
+  rubber, each a line through measurements in NIST SRD 81, Douglas fir, southern pine, white pine, spruce, western red
+  cedar, red oak and sugar maple across the grain at 12 percent moisture content, from the Wood Handbook, acrylic, rigid PVC, polypropylene, low-density
+  polyethylene, PTFE, nylon 6, acetal, PET and unfilled epoxy, each one sample or curve, window glass, the average of
+  eleven float glasses, borosilicate glass and fused
+  quartz, the curves of NSRDS-NBS 8, and pure silver, gold, tungsten, zinc, tin and lead, the curves of Ho,
+  Powell and Liley (1972). The search also includes cards beside the short file and
+  in both `materials` folders. A condition that a card gives only one value of (solid, or no pressure stated) is
+  written into the full file as `:query-at` and listed with the assumptions. A condition with a
+  range is the reader's: `with bulk-density 41 kg/m3`. Without that line the file is refused with
+  the condition's name and range.
+- **A material without a card** is given by its conductivity: `material brick, 0.72 W/(m K), 10 %`, of which
+  only the number is needed. It becomes a card in the `<name>-full` folder that holds the number at every
+  temperature of the run. The card names the line as its source, its claim points at no observation, and it
+  states no uncertainty. The share is the reader's, or 10 % by assumption; as with a built-in card it is an input
+  of a heatsink's project and leaves a slab `not decided`, with what would follow if it holds. No claim: how the
+  conductivity changes with temperature, which the share has to cover.
+- **The joint between a source and the metal** is one line: `joint 75 um, 1.3 W/(m K), 30 %`, `joint 0.7 cm2K/W, 30 %`
+  or, from a data sheet, `joint 0.4 K/W, 10 %`. The heat enters evenly over its face, so the source is hotter than the metal
+  under it by the same step everywhere, watts times resistance over area. The limit of the `keep` line then holds for the
+  source: the project gets that limit less the step and names it, and the answer gives both temperatures. `explain` and
+  `report` speak of the metal. The share is an error of the answer, added to those of the run, and can turn a yes or a no
+  into `not decided`. Without a share the answer stays `not decided` and says what would follow if the joint were twice as
+  bad. A thickness and a conductivity say nothing about the two faces of a layer; the output says what those of five
+  measured greases (NREL/CP-5400-68014) would add. Without the line the answer is for the metal, and the output says what
+  75 um of those greases would add. No claim: heat that enters unevenly, spreading inside the chip, a paste that dries out
+  or is pumped away.
+- **Still air** (`air 20 C, still`) is the project's own `natural-convection` boundary with the law of one upright plate
+  (`convection.churchill-chu-vertical-plate`, 20 % by its card) on every cooled face, over the length of the base: the part
+  stands upright with its fins running up and down. The coefficient follows from the solved mean wall temperature. Fins
+  that stand close together get less than one plate does. Before the solve, the mean temperature follows from the watts and
+  the cooled area, and at that temperature the relation of Tari and Mehrtash for whole finned plates (2013, eqs. 25 and 28)
+  is held against the law. At 80 % of it or more the law stands, and the output states the share. Below that the project
+  gets a coefficient instead, the same on every cooled face, from two published laws, each at the mean rise at which the
+  part loses its heat by it. One is that relation. The other is Elenbaas' law for parallel plates (1942) between the fins,
+  with the law of one upright plate on all faces outside them. What is taken reaches from 20 % below the lower to 20 % above
+  the higher: the project holds the middle and half the width as `:coefficient-error`, so a yes holds at the lower end and a
+  no at the higher. The output names both laws, their numbers and the range. The 20 % is what the card of one upright plate
+  allows, carried over as an allowance: nobody measured either law for the part at hand. The relation was found for fins 5
+  to 25 mm high on plates 250 and 340 mm high; between the fins of 87 ordinary heatsinks 40 to 100 mm high the law of
+  parallel plates gives 0.49 to 1.83 times its coefficient. Measured plates 150 to 375 mm high, read from published plots:
+  at the 16 points of Leung et al. (1985, 1987) where this range is taken (gaps of 3 to 10 mm), neither a yes nor a no
+  would have been wrong. For the plate of Yazicioglu and Yuncu (2007) with gaps of 5.85 mm, heater watts, wall temperature
+  and an estimate of what it radiates give 0.83 to 1.03 of the lower law; the convection they print is lower, and Tari and
+  Mehrtash call it an underestimate. With wider gaps the law of one plate gives less than Leung et al. measured, whose heat
+  is 1.14 to 1.57 times as much and may hold some radiation: a no with a `surface` line can be too strict there. Without a `surface` line radiation is left out and only
+  cools. What it could take off at most, as a black box around the part would radiate, is in the output, and a "no" that it
+  could turn around is "not decided". A shape from an STL file is refused, because its height and gaps are not known. No
+  claim: a part that lies flat, or stands in a case or beside something warm.
+- **Radiation** (`surface black anodized`, `clear anodized` or another colour, `black painted`, `white painted`, or
+  `surface emissivity 0.85, 10 %`) goes with still air or a stated coefficient, and becomes the project's `radiation` clause
+  on every cooled face, to walls as warm as the air. The names stand for the range that NASA RP-1121 (1984) prints for such
+  samples straight off the surface at room temperature, 0.02 wider at both ends as it states, and at its lower end 6 % less
+  over all directions, which is more than a smooth coating loses by Fresnel's equations. Fins see each other: the walls of
+  a channel, and of the corner beside an outer fin, count as one evenly bright gray hollow, `1 / ((1 - e) / (e A) + 1 / B)`,
+  where `B` is what of their light gets out by the view factors of a box. The card in the `<name>-full` folder holds the
+  emissivity that gives all cooled faces together that radiation; it belongs to the one shape. Against rays traced through
+  five finned plates the hollows are 0 to 2 % too bright, so the lower end is taken 2 % lower still. What the range is worth
+  in the answer follows from the balance of the mean temperature, and is an error of the answer beside those of the run; a
+  `room` range adds walls as cold or as warm as the room gets, because the project moves only the air. No claim: bare metal
+  (give its number), metallic paint, sunlight, or a surface whose finish wears off.
+- The yes or no on a heatsink comes from three meshes (`ladder`), because one mesh cannot say what
+  its own error is.
+- **A slab** (width, length, thickness, the temperatures of its two sides, a limit on the heat)
+  becomes an assembly of one `one-d-field` part and is solved at rest (`--analysis stationary`).
+  The answer is the heat through it in watts. It is the area over the thickness times the integral of
+  the conductivity along the card's own straight segments. The short form samples
+  the curve in 128 intervals for its representative conductivity and model
+  allowance, at least 0.1 % where the range is covered. Sizes use ISO 2768-m.
+  The 0.1 K tolerance at each face stays in the full assembly. Boundary
+  uncertainty is unmeasured where a corner leaves the card's range. A
+  user-supplied constant covers both temperatures including those tolerances.
+- **A bracket** (a square plate, a load on the middle of its right side, the share of the plate that
+  may stay, a limit on the bend) becomes the design study of `examples/marquee/bracket-2d.fsim`,
+  which knows one square of 1 m in plane strain. The plate is in plane stress: the study gets
+  `E (1 + 2 v) / (1 + v)^2` and `v / (1 + v)`, and the pressure `p = F / (b L t)` on the share `b` of
+  the side `L`. The answer is the mean displacement under the load, `u = C L / (p b)` with the
+  study's compliance `C` in joules per metre of thickness; it is the limit of ever finer grids where
+  the study found one, otherwise that of the finest grid. The study judges no limit on the bend and nobody
+  measured the error of the stiffness and of the two-dimensional model, so the output says "not
+  decided" and how much is left. A receipt with a `compliance_limit` also gives the bend that no
+  other shape of that much material can go below, rounded down.
+- **A kitchen** (a room, appliances by name under the hood and elsewhere, opening and busy hours,
+  prices, a limit on the bill) becomes a `kitchen-run` request. A name is looked up in
+  `assets/kitchens/specs/equipment_dimensions.tsv`, which gives size, power and connections; a name
+  that fits rows of different size or connections is refused with the list, and `at 24 kW` replaces
+  the table's power. The two rows stand along the back (north) and the front wall from the left corner; a
+  row wider than the room, two rows that meet, and a row no hood of the table covers are refused.
+  Each appliance gets a circuit with the smallest standard breaker (NEC 240.6(A)) it loads to at most
+  80 %. The answer is the month's bill of `kitchen-run`: rated power times a share of it, for the
+  hours of the file, metered in quarters of an hour. Refrigeration runs day and night, on closed days
+  too. The share is the file's (`runs 25 %, busy 60 %, cold 40 %`) or an assumption that is tried at
+  half and twice its value; it is never computed, so the output says "not decided".
+
+Assumed values that are not measurements of the reader's part: the pressure of a fan without one
+(a data sheet of another 40 mm fan), the leak past the channels (one seventh of their opening, as
+in `examples/heatsink-fan`), the straight fan curve, and the perfect contact with the source where no `joint` line stands. The
+conductivity of the built-in 6061-T6 card is read from MIL-HDBK-5J Figure 3.6.2.0, that of pure
+aluminum and pure copper from NASA tables. None of them states an uncertainty; each is
+taken 10 % wide, which for 6061-T6 reaches the 167 W/(m K) of many data sheets. Mild steel is NIST's
+curve for structural steel, taken 20 % wide as NIST says for an unknown composition. Stainless 303,
+304, 321, 347, 410 and 430 are the curves of Ho and Chu (1977). They are taken as wide as the authors say, 5 %
+and for 410 12 %, with two exceptions: 304, which answers to 304L too, is taken 15 % wide to reach the lower values
+that Argonne gives for 304L, and 430, stated to 7 %, is taken 15 % wide to reach a producer's 25 W/(m K). Stainless 316 was
+measured for NASA to 5 % (CR-54151) and is taken 12 % wide, which reaches NIST's curve for 316 up to 300 K, 11 %
+higher, and what NIST measured on 316L from 500 K; the same card answers to 316L. 2024-T3, 7075-T6,
+AZ31B and Ti-6Al-4V are read from the same handbook's figures and taken 10 % wide, AZ31B 30 % wide because
+several suppliers state 96 W/(m K) where the handbook draws 76. The two brasses carry the 10 % that Ho and
+others state (1978); they hold no lead, so free-cutting brass is not among them. The 7075 curve starts at 22.9 C, so a run
+with colder air is refused with the card's range. A condition
+in the `with` line that the chosen card does not have is refused, with the advice to take it out. No claim: radiation with a
+fan or of a shape from a file, pulses, fins that are not straight,
+or a duct's own friction, whose size is stated. For a slab: the air at its sides (the output says
+how much less heat passes if the temperatures are those of the air), heat through its edges,
+several layers, or a slab that is still warming up. For a bracket: strength, buckling, twisting,
+bolts, its own weight, a load elsewhere or in another direction, and a plate that is not square.
+For a kitchen: what the food takes (the appliance models of `kitchen-run` need the food and the full
+file), hood fan, make-up air, hot water, light and air conditioning, prices that change with the
+hour, and clearances of a building or fire code other than the hood's overhang.
+
+Checked: the short form of `examples/heatsink-fan/heatsink-fan.fsim`, which cools every face
+(`insulated none`), has the shipped shape byte for byte and the shipped answer (301.9957 K); that of `heatsink-fan-chip.fsim` has the shipped
+triangles but for 16 without an area; that of `srm1453_slab.fsim` has the shipped heat (3.1221 W).
+The air speed stated in the assumptions is that of the solver's receipt. Tests: `src/short_form/*` and `tests/short_form.rs`.
+A bracket's bend is that of ever finer grids when the study's receipt has them. Otherwise it is that of the study's own
+grid, the mesh is named among the errors that nobody measured, and the line says that a coarse grid makes a shape too
+stiff. A finished run whose report does not hold the number
+that was asked for says so in place of the answer.
+
+## Steady heat through walls and pipes (`3gc12.29.100`, `3gc12.29.105`)
+
+`frankensim new wall house.txt` and `frankensim new pipe line.txt` write editable
+examples. List layers from inside to outside. Put a `studs` line after the layer
+it crosses. Choose a width and spacing or a fraction of the wall. Only one
+flat layer may have studs. Its face temperatures are spatial averages, so a
+limit on that wall can apply only to heat.
+
+`run` expands either file into `frankensim.layers.v1` plus a drawing in the
+adjacent `-full` folder. Expansion, including `--show-full` and short-file
+validation, evaluates the stack to identify which part of each material curve
+is used and how much each assumption matters. It saves a ledger run only when
+asked to run the model. `validate` on full JSON checks the structure and input
+ranges without solving. `frankensim layers examples/layers/brick-wall.json`
+accepts the same JSON directly. Add `--ledger <file>` to keep that run.
+
+The flat shape uses area in m². A pipe uses length and inner diameter in m.
+Each layer specifies thickness in m and conductivity in W/(m K), either a
+constant or ordered temperature and conductivity pairs. Both reservoirs
+specify temperatures in K and film resistances in m² K/W. Zero resistance
+fixes the surface temperature. Contact resistances use the same units and
+default to zero. The full file treats these contacts as exact inputs.
+
+`fs_conduction::layered` computes heat flow and both temperatures of every
+layer. `frankensim.layers-result.v1` gives the direction, heat magnitude and
+transmittance per m² of wall or per m of pipe. `keep` compares `heat` in W or
+`inner-face` or `outer-face` in K with `at_most` or `at_least`. Temperature
+errors are absolute. Other input errors are fractions. Omitted errors keep
+the decision indeterminate. A nominal estimate can hold a material at the
+last value on its card outside the stated range. The short file labels the
+extension and leaves its conductivity error open.
+
+The budget includes the solver residual, individual effects and joint changes
+by kind. For a stud wall it includes half the separation of the parallel path
+and isothermal planes calculations about their midpoint. These are limits
+for constant conductivities and estimates for varying conductivities.
+`joint-variation` adds any remaining width needed by separate resistance bounds
+for pipes, possible heat reversal and studs. This is a steady conduction
+estimate. It excludes moisture, air leakage, corners, thermal mass, framing
+beyond the stated fraction and compliance with any construction standard.
+
+## Natural frequencies from a measurement (`modes <responses.csv> [<expected.csv>]`, `3gc12.29.106`)
+
+`frankensim run <responses.csv> [<expected.csv>]` forwards measured
+frequency responses to `modes`. The optional second CSV supplies a
+comparison. A standalone table of expected frequencies needs measured
+responses before it can be used. `fs_modalid::survey` selects the model
+order from the responses alone.
+
+Start the table with `frequency_hz` followed by `<point>_re,<point>_im`
+for each channel. Use the same units across channels. Lines beginning
+with `#` are comments. The reader skips zero frequency, selects the band
+with `--from` and `--to` and rejects invalid numeric or mismatched channel
+columns. When `FrfData::mean_delay` is negative the command changes the
+sign of each imaginary component and reports the phase convention.
+A signal-to-noise ratio below 10 stops the fit with exit code 4.
+
+The result gives frequency, damping and spread for each accepted mode.
+It identifies rejected poles, sensitivity to removing them, and the
+residual misfit. It flags narrow resonances and early termination.
+`frankensim.modes-result.v1` JSON also includes the mode shapes.
+
+For comparison, put one mode per row with `frequency_hz` and optionally
+a real shape value for every measured point. Extra shape columns are
+ignored. With multiple points and shapes, pairing requires a modal
+assurance criterion of at least 0.7. Without shapes or with one point
+the frequency threshold is 84.5 cents (about 5%). The command counts
+expected modes outside the selected band separately.
+
+Spread is half the difference between the fits to even and odd frequency
+lines. It measures sensitivity to sampling and has no confidence level.
+Calibration errors shared by both subsets can pass unnoticed. Coincident
+modes appear as one. The selection thresholds were fitted to the aluminium
+plate in `examples/modes/`. See `fs-modalid/CONTRACT.md` for the calibration
+limits. Time histories and UFF files are outside this reader's scope.
+
+`src/modes_command.rs` tests both phase conventions on synthetic data
+(G1), comparisons with and without shapes, malformed tables and the
+measured plate against thin-plate theory (G2).
+
+## Whether a finished part fits (`as-built <points.csv>`, `3gc12.29.107`)
+
+`frankensim run <points.csv>` recognizes the design and measurement header
+and forwards the file to `as-built`. Both paths use `fs_asbuilt::minimax`
+to bound the smallest possible maximum point error over all rigid alignments.
+
+Give each known correspondence a unique `point` name, design coordinates
+such as `x_mm,y_mm,z_mm` and measured coordinates such as
+`measured_x_inch,measured_y_inch,measured_z_inch`. All design axes share
+one unit and all measured axes share one unit. Supported units are `um`,
+`mm`, `cm`, `m` and `inch`. A planar pattern may omit both z columns. The
+reader rejects unknown or repeated columns, duplicate names, malformed
+coordinates and lengths that cannot be represented in the design unit.
+
+For a common unit, use a header such as `point,x,y,measured_x,measured_y`
+and give `--unit mm`. An explicit coordinate suffix must agree with that
+unit. Bare distances require `--unit`. Distances with a suffix keep their
+own unit, so `--tolerance 1um` is also valid for a drawing in millimetres.
+
+`--tolerance` gives the maximum allowed distance from the target position.
+For a circular or spherical tolerance zone, use half its diameter.
+`--uncertainty` bounds the position error of each measured point. It
+defaults to zero. Given tolerance T and uncertainty u, the decision is
+
+- **Fits** if a single alignment places every point within T − u.
+- **Does not fit** if the lower bound on the best achievable maximum
+  deviation exceeds T + u.
+- **Not decided** in the remaining cases.
+
+The command also gives the least-squares result, rotation, translation and
+deviations in the design axes. Text lists up to 24 points by severity for
+large inputs. JSON (`frankensim.as-built-result.v1`) includes all points.
+Completing the calculation returns exit code 0 for any verdict. A hint
+about possible unit confusion or mirrored axes never modifies the data.
+
+This checks only the specified correspondences at one common tolerance.
+All drawing datums are free. No surface between samples is assessed.
+`src/as_built_command.rs` tests a known error in two units (G1), PTB's
+twice-measured plate (G2), unit and mirror diagnostics, and invalid inputs.
+The PTB example fits within 0.8505 µm even though the worst least-squares
+deviation is 1.186 µm. The bound tests live in `fs-asbuilt`.
+
+When either measurement command writes a ledger, it keeps the structured
+result even if the terminal shows the shorter text. `report` exports the
+same JSON for either display. A decision on a point tolerance applies only
+to the listed pairs. Without a tolerance the fit is not assessed. A modal
+comparison sets no acceptance limit.
+
+## What a finished run says (`3gc12.29.81`)
+
+`study` and `run` end their own text output with a block `result`, and the JSON record has the same numbers.
+Only advice on the next step may follow it. They are those of the stored report: what is started twice, or resumed, says
+the same, and no verdict is made up while printing.
+
+- The normalized thermal study (`objective` in JSON): the compliance at the start and after the last step,
+  and whether the change is larger than the estimated error of the last value. For
+  `examples/marquee/thermal-2d.fsim` it is not: 8.4e-5 against 3.1e-4.
+- Searches for a flat shape (`free-boundary-elasticity-study-v1`, text): the compliance and the material of the last
+  shape as the report stores them, and how many steps were made. It is called neither the best nor within an error.
+  Test: `run_answer::tests::a_shape_search_says_what_it_found_and_how_to_go_on`.
+- Cooling studies over drawn inputs (`result` in JSON): the mean with its standard error, the share of the
+  solves at or below the limit, the stored decision on a required probability with its confidence interval,
+  or the share of the variance that each input makes. An undecided probability is called undecided.
+- Searches for a power, a fan speed or a schedule: the value found, the temperature it reaches, how far away
+  the next value is that fails, or that the search ended at the end of its allowed range.
+- A study that is not finished says how many solves are done and what can be done: the `--resume` command,
+  or a longer `:wall-time` when the time of its file is used up, because resuming is refused then.
+
+- System scenes (`elements` in JSON): the state of every element at the end, under the names of the report,
+  which carry the units. Text shows 16 elements with 8 values each and counts the rest; `explain` has all.
+  A scene states no requirement, so nothing is called passed or failed.
+- Assemblies (`probes` and `requirements` in JSON): each probe at the end and its range over the run, or the
+  natural frequencies and damping ratios; then each requirement with its value, its limit and the stored
+  outcome. JSON leaves out the samples.
+- Cooling projects (`qois` and `requirements` in JSON): the same line for each requirement, with the margin
+  that the project wants to spare, and the quantities that have no requirement. A changed part in a short
+  form leaves this block out, because its own answer says it.
+  When the boundary term leads the known errors, the answer uses the ambient range and fan
+  pressure tolerance recorded in the report. Their contribution is joint. A report without
+  that detail keeps the general label for boundary conditions.
+- Kitchens (`kitchen-run`, text; the JSON record holds the whole report): the month's bill and its lines when the
+  file has an operating month, the rated electricity, the fullest circuit, each gas line, every finding as a sentence,
+  and the names of what was not computed. "The checks that ran found nothing wrong" lists those checks and is said
+  only of a report without findings. Test: `run_answer::tests::a_kitchen_says_what_it_found_and_what_it_left_out`.
+- An undecided requirement names the errors that nobody measured and how large they may be before the
+  answer changes. It is never printed as a yes.
+- `explain` on an assembly or a cooling project ends with this block, with all values. Under the first
+  requirement on a quantity it lists what each term of the stored error budget may be worth, the largest
+  first, and their sum, and the terms that nobody measured. Text calls the terms by words, such as `the
+  physical model`; JSON keeps their names.
+- `compare` ends with this block in its text: each value that differs, by how much, and whether that is more
+  than the known errors of both runs together; how many values are the same; and what became of each
+  requirement. If a run has an error that nobody measured, it names that error and does not judge the
+  difference. Margins and error widths of `compare` carry their own `unit`, in text and in JSON.
+- Studies over assemblies: the best design with its variables, a variable at the end of its allowed range
+  being called that, and the requirements at that design; or the mean, the range of nine cases in ten, and
+  the share that keeps the limit with its confidence interval rounded outward. Text only: the receipt in the
+  JSON record has these numbers already.
+
+Numbers have four significant digits and absolute temperatures two decimals. The stored ones keep all digits.
+
+The program writes stderr before stdout when a command succeeds, so notes and progress stand above the
+result on a screen. When it fails, stderr comes last. A name that belongs to no file, or to a folder, is
+refused by `run` and `validate` as `cli-input-read` (exit 3), with up to five input files of that folder, the
+most similar names first.
+
+## Your crew in your kitchen (`kitchen-spatial`, `3gc12.29.39`)
+
+`kitchen-spatial run <kitchen.json> <dir>` takes the file `kitchen-run` takes, with the crew in
+`operation.crew`, and walks the people through the kitchen. A request with a `preset` still runs one
+of the two built-in kitchens; each of them written as a kitchen file gives the same numbers.
+
+```sh
+frankensim kitchen-spatial run crates/fs-cli/tests/kitchen_spatial/morning_prep.json results
+```
+
+- `people`: a number for each role (`{"prep": 2, "grill": 1}`) or a list of `{id, role, at_mm, facing,
+  walking_m_s}`. Without it the cooks of `operation.rush`.
+- `work`: a list of jobs `{id, who, at, takes_s}` with, where they apply, `after`, `from_s`, `rests_s`,
+  `carries_kg`, `opens_door`, `rack`, `priority`, `leaves`, `meals`. Or `tickets` and `routes`, the two
+  files of `kitchen-rush`, with `from_s` and `until_s`: then who does what comes from `kitchen-rush`.
+- `stations.<fixture>`: `people` who fit, `stand_mm`, and the `door` that swings into the aisle.
+- `walking_m_s`: one number, or `[slowest, fastest]`, which runs both.
+
+An unknown name of a person, a station, a job or a field is refused with the names the file has, and a
+job whose cook has no way to its station is refused with the width a person needs. The command writes
+`crew_report.json`, `crew_map.svg` (north on top; circles where people wait or get in each other's way,
+by seconds) and the replay, and prints a line for the crew as planned and one for each role with one
+person more: jobs done, seconds in each other's way by place, metres walked, tickets.
+
+People are circles 0.48 m across that walk on the free floor. Two who meet turn sideways, 0.30 m from
+middle to middle, and pass at half pace; somebody who stands about makes room or leaves a doorway that
+is needed. That takes 0.79 m between counters. In a narrower aisle, and past a rack, nobody passes; if
+that leaves jobs undone the line names the place. The 0.30 m, the half pace, the 0.26 m from a station's
+edge and the default 1.35 m/s are assumptions, listed with the answer.
+
+No claim: nobody has compared these waits with a filmed or timed kitchen. The model has no fatigue, no
+talk, no trays wider than a person, and food passes from station to station without being carried when
+the work comes from tickets. It compares layouts and crews; it does not forecast a service.
+
+Tests: `kitchen_spatial::crew::` (the built-in kitchens as files; twenty random kitchens at 0.9, 1.2 and
+1.8 m, where every wider aisle has fewer seconds in each other's way and all jobs get done; an aisle too
+narrow for two; wrong names) and `tests/kitchen_spatial_replay.rs` (one file through both commands).
+
+## Kettles, dish boosters and heat lamps (`kitchen-run`, `3gc12.29.40`)
+
+A kitchen's `operation.schedule.models` takes three more kinds, each on an electric resistance
+fixture, computed from its dimensions and its input:
+
+```sh
+frankensim kitchen-run crates/fs-cli/tests/kitchen_warm/fast_casual_warm_side.json results
+```
+
+- `kettle`: a jacketed boiling kettle. `element_w`, the bowl (`diameter_m`, `depth_m`, `capacity_l`,
+  the cookware card `surface` of its inside), the jacket (`jacket_height_m`, `metal_kg`,
+  `jacket_water_kg`, `jacket_max_k`), `insulation_m`, `insulation_w_m_k`, `skin_emissivity`, `lid`,
+  `thermostat_differential_k`, `setpoint_k`, `room_rh`. Its day lists batches of `water`. The row's
+  `batches` say when each was filled, its heat-up time and energy, how hot it left and the water it
+  lost.
+- `dish_booster`: a rinse-water heater. `element_w`, `tank_kg`, `standing_loss_w_k`,
+  `thermostat_differential_k`, `setpoint_k`. Its day lists draws of `water`. The row's `draws` give the
+  coldest rinse and how many came out below 180 F, the least a hot-water machine may rinse at (FDA Food
+  Code 4-501.112; 165 F for a stationary-rack single-temperature machine).
+- `heat_lamp`: a strip lamp over a pass shelf. `element_w`, `element_diameter_m`, `element_length_m`,
+  `element_emissivity`, `reflector_absorptivity`, `width_m`, `length_m`, `height_m`, `shelf_sheet_m`,
+  `room_rh`. Its day lists food `loads` (one-sided slabs on plates). The row's `held` give each plate's
+  centre temperature and water loss when it is taken.
+
+One use of `water` is `at_s`, `for_s`, `kg`, `in_k`; with `repeat_every_s` and `until_s` it repeats.
+Uses that overlap, a batch over the kettle's rating, water on any other appliance and food in a kettle
+or booster are refused. `kitchen-checkup` has no reading plan for the three and says so.
+
+To compare two limits on the same heater while keeping the installed electrical service
+and the rack schedule fixed, run
+
+```sh
+frankensim kitchen-whatif crates/fs-cli/tests/kitchen_warm/fast_casual_warm_side.json \
+  crates/fs-cli/tests/kitchen_warm/rinse_capacity.changes.json results
+```
+
+The objective `bill.day_types[open].appliances[booster-36kw-fc].draws.below_180f` counts draw
+means below 180 °F. Check `draws.count` and `draws.water_kg` when comparing schedules.
+The count is an estimate and cannot establish sanitation. Each number under `draws`, `batches`,
+`held`, `cooked` and `reheated` describes one unit. Numbered loads such as `batches[1].heat_up_s`
+follow schedule order starting at one. A missing observation stays absent from the metrics.
+Compare like loads at each position.
+
+The kettle's `surface` and the oven's `liner_card` accept all 16 `cookware-*` IDs under
+`data/matdb/kitchen-v1/surfaces`. The thermal owner's `PanSurfaceSafetyGate` checks the kettle's
+jacket rating and computed wall, the oven's initial and scheduled set points and a named
+stockpot's imposed wall temperature. The lining sets the ceiling, including 260 °C for PTFE
+and 231.93 °C for tin on copper. An emissivity alone identifies no coating. This check makes
+no claim about a hob's pot, local hot spots or the suitability of a vessel for food contact.
+
+For boiling, the surface card supplies wetting, radiation and the Rohsenow coefficients.
+The estimate of wall effusivity uses a representative bulk substrate. Chrome uses steel,
+porcelain enamel uses cast iron, tin uses copper and polished 304 uses the same bulk 304.
+The etched 316L values are the 400 K row of `seed-v1/stainless-316-316l-nasa-cr-54151`.
+Brass uses `brass-70-30-c26000-ho-1978` at 300 K, `brass-cuzn30-annealed-dki` density
+and the [C26000 heat capacity](https://alloys.copper.org/alloy/C26000) at 68 °F.
+Glass and hearth use [SCHOTT BOROFLOAT 33](https://www.schott.com/en-us/products/borofloat/technical-details?tab=7215cd74c0b44122bcb4047da28babde)
+and [Kyocera CO220O](https://www.kyocera-fineceramics.de/fileadmin/user_upload/Download/werkstoffdatenblaetter/cordierit/Kyocera_Fineceramics_Europe_CO220O.pdf).
+These are screening properties. The model does not resolve coating thickness or hearth porosity.
+
+How it is computed. A kettle's jacket and steel share one temperature. Its wall heats the water by
+natural convection, or by the boiling curve of its card where that gives more, and an open bowl loses
+heat and vapour from a surface with its own temperature. The thermal owner's
+`DishBoosterTankComponent` mixes incoming and stored water at constant tank mass and uses
+4,184 J/(kg K). It accounts for the rated electrical input, heat delivered to the rinse
+and loss to the room at each step. The reported outlet is a mass-weighted mean for each draw.
+The schedule provides watts, so this model predicts no branch current or voltage sag.
+A lamp's element
+sits at the temperature that gives off its input as radiation through the opening, into the reflector
+and into the air; its own heat capacity is left out.
+
+All three are `ungraded`: no published measurement of one was found that states everything the model
+needs. What they were held against, with nothing tuned:
+
+- Booster: the recovery its maker prints for four sizes at two temperature rises (Hatco Compact, 12 to
+  45 kW) is met at 1.006 to 1.021 times. Those figures look calculated, not measured.
+- Kettle: 68 and 136 kg from 15 to 74 C with 15 kW take 1,470 and 2,580 s; the water, steel and jacket
+  alone need 1,388 and 2,505 s.
+- Lamp: ASHRAE's typical metal-sheath element runs at 1,550 F and radiates 58 % of its input; the model
+  gives 996 K (1,333 F) and 78 %. Food under such a lamp may get less than computed.
+
+No claim: an open kettle's evaporation has not been compared with a measurement; stirring, thick
+sauces, steam-heated and gas kettles and the short waves of a quartz lamp are not modelled. The kettle
+counts its water at 4,200 J/(kg K), 0.3 to 0.4 % more than the steam tables.
+
+Tests: `kitchen_appliance::` (accounts, sizes, boiling dry, refusals), `kitchen_ops::` (an oven with a
+PTFE liner) and `tests/kitchen_warm.rs` (one kitchen file with all three, held against the least energy
+the water needs; a booster too small for its racks; a plate under a dark lamp).
+
+## Water baths, toasters and air fryers (`kitchen-run`, `3gc12.29.76`)
+
+Three more kinds of `operation.schedule.models`, each electric, each cooking the food `loads` of its day:
+
+```sh
+frankensim kitchen-run crates/fs-cli/tests/kitchen_warm/sandwich_counter.json results
+```
+
+- `water_bath`: a sous vide tub with a circulator. `element_w`, `tub_width_m`, `tub_length_m`,
+  `tub_height_m`, `water_kg`, `wall_m`, `wall_w_m_k`, `skin_emissivity`, `tub_j_k` (what warms with the
+  water), `open_share` (0 under a lid, 1 open), `setpoint_k`, `room_rh`.
+- `toaster`: pop-up, or a conveyor with `always_on`. `element_w`, `slices` at once, the plane of
+  elements beside each face (`plane_width_m`, `plane_height_m`, `gap_m`), the elements
+  (`element_diameter_m`, `element_length_m`, `element_emissivity`), `reflector_absorptivity`, the case
+  (`case_kg`, `case_m2`, `case_emissivity`), `room_rh`. It has no thermostat: time decides.
+- `air_fryer`: `element_w`, `cavity_width_m`, `cavity_depth_m`, `cavity_height_m`, `metal_kg`,
+  `insulation_m`, `insulation_w_m_k`, `vent_m3_s`, `food_h_w_m2_k`, `thermostat_differential_k`,
+  `setpoint_k`, `room_rh`.
+
+The row's `cooked` gives each load's `kg`, times in and out and `centre_k`. A bath adds
+`centre_at_bath_after_s`, the time until the middle is within 0.5 K of the bath; the others add
+`water_lost`. `known_gap` says where that machine's food misses a measurement (null: none to compare).
+`kitchen-checkup` has no reading plan for the three and says so.
+
+Refused by name: a tub that would run over, a set point within 2 K of the boil, a bath that loses half
+its water, one-sided food or more slices than places in a toaster, a toaster set point.
+
+How it is computed. A bath's water is mixed. It loses heat through its walls and, over the open share,
+as an open kettle does; food warms by natural convection beside its bag. A toaster's elements, bread,
+reflector and case exchange radiation in a slot that room air rises through. An air fryer is a small
+convection oven whose air also holds the steam its vent has not carried off yet.
+
+All three are `ungraded`. What they were held against, with nothing fitted to it:
+
+- Bath: 8 L at 165 F in a 75 F room drew 176 W under a lid and 194.5 W under floating balls, from the
+  second to the 24th hour (amazingfoodmadeeasy.com); 155 and 179 W compute. The tub's walls and the 9.3 %
+  the balls leave open are assumptions.
+- Fish in a bath: the middle of 27 mm of mahi-mahi at 55 C was measured at 36.4 C after 10 min and 52.0 C
+  after 25 (Baldwin, figure A.1); 29.0 and 48.3 C compute, for a wide slab of cod.
+- Air fryer: potato strips at 180 C (Teruel and others 2015) were at about 91 C inside after 3 min and
+  boiling from 5.5, with 21 % of their water left after 21 min; 68 to 70 C and 3 % compute. This is a
+  fault of the model, not of the inputs (`frankensim-bzueu`): do not read doneness off it.
+- Toaster: slices browned alike lost 12.3 to 16.0 % of their weight in "1-2 minutes" (US 6,267,044, which
+  gives neither input nor weight); 900 W on two slices lose 6.2 % in
+  2 min, 10.8 % in 3 and 14.3 %, the patent's average, after about 3.8.
+
+No claim: browning, the circulator's own losses, heat into the counter, a basket packed so full that air
+no longer passes.
+
+Tests: `kitchen_appliance::` (the four comparisons above, energy accounts, larger loads) and
+`tests/kitchen_warm.rs` (one kitchen file with all three, thicker food, refusals).
+
+## Microwave ovens (`kitchen-run`, `3gc12.29.41`)
+
+`microwave` is one more kind of `operation.schedule.models`. Its `loads` are the food it heats, its
+`settings` power levels between 0 and 1:
+
+- `output_w`: what a litre of water takes in it (IEC 60705), as its data sheet says; `input_w`: its
+  electrical input at full power.
+- `cavity_width_m`, `cavity_height_m`, `cavity_depth_m`: its inside.
+- `underside_share`: waves striking the underside of a dish over those striking its top. 0 is a dish on a
+  shelf close over the metal floor, 1 one hung free.
+- `room_rh`.
+
+The row's `reheated` gives each load's `kg`, times in and out, `mean_k`, `absorbed_kwh`, `water_lost`,
+and, for a one-sided slab at least eight penetration depths wide (about 80 mm in wet food), `coldest_k`,
+`hottest_k`, `coldest_at_165f_after_s` (when the last part passes 165 F, FDA Food Code 3-403.11) and
+`part_boiled_dry_after_s`. Any other load is heated evenly and says so. `known_gap` says where the
+numbers miss a measurement.
+
+How it is computed. The power is shared out between food, walls and feed as in a cavity whose field is
+well mixed (`ReverberantOven`, `fs-em`); the source gives what a litre of water needs to take the rated
+output. Waves enter the food diffusely from above and the sides, and from below by `underside_share`; a
+wide slab is followed in its middle, along its edges and in its corners. Where the power lands in the
+depth is one diffuse wave solution through the food's cells, renewed as it warms and dries. Steam opens
+its own ways out, at an assumed permeability of 1e-10 m2.
+
+Refused by name: a cavity shorter than a wavelength, an output the input cannot give, food wider than the
+floor, more than 64 cells through a slab, a set point (there is no thermostat).
+
+`ungraded`. What it was held against, with nothing fitted to it: 300 g of mashed potato in a 20 mm tray
+from 5 C (Budd, Hill and Hooper, https://people.bath.ac.uk/mascjb/new2d.pdf), at 1,000 W and 650 W.
+
+| after | 1 min | 2 | 3 | 4 | 5 |
+| --- | --- | --- | --- | --- | --- |
+| 1,000 W, water lost, measured [g] | 1.2 | 8.2 | 19.7 | 31.8 | 46.0 |
+| computed, `underside_share` 0 | 1.0 | 12.3 | 25.6 | 41.8 | 58.0 |
+| computed, `underside_share` 1 | 0.2 | 8.5 | 19.3 | 37.4 | 58.4 |
+| 650 W, water lost, measured [g] | 0.4 | 2.9 | 8.1 | 16.9 | 27.1 |
+| computed, `underside_share` 0 | 0.5 | 8.5 | 19.3 | 31.2 | 44.7 |
+| computed, `underside_share` 1 | 0.2 | 5.1 | 14.0 | 24.6 | 41.8 |
+
+After 5 min it has dried the food too much in both ovens at either share, most in the weaker one. Probes 40
+to 60 mm in from the side read 70 to 97 C after 5 min at 1,000 W; the coldest part computes 58 C at a share
+of 0 and 99 C at 1.
+
+No claim: where in the oven the field is strong, so a real cold spot can be colder than `coldest_k`; the
+three-dimensional cavity solver is not used; turntables, lids, bones, packaging and standing time. Probe
+the food.
+
+Tests: `kitchen_appliance::` (the tray above, twice the power, a bowl, refusals) and
+`tests/kitchen_warm.rs` (a tray and a bowl through `kitchen-run`).
+
+## A recipe from prep to plate (`kitchen-run`, `3gc12.29.42`)
+
+A kitchen file already lists its `batches` of food and the `gestures` done to them. With
+`operation.recipe` the food is followed through them, and the report says when it is served, how warm
+it is and what it weighs:
+
+```sh
+frankensim kitchen-run crates/fs-cli/tests/kitchen_recipe/fries.json results
+```
+
+`operation.recipe` holds `step_s` (at most 10, at most 2 with a fryer), `models` (fixture to appliance,
+in the form of `operation.schedule.models`, one unit each) and `batches` (batch to `family`, `shape`:
+stick, cylinder, slab, sphere or loaf, `pieces`, `cells`, and `cut_shape` where a gesture cuts it).
+A `loaf` is a flattened spheroid: `thickness_mm` is its height, its width follows from the volume,
+and anything flatter than one to five is refused.
+
+One food body goes from step to step with its temperature, water and oil. In an appliance it is run by
+that appliance's own model; between appliances and on a table it stands in still room air. Gestures run:
+`CutOrComminute` on raw food, `LoadVessel`, `TransferStation`, `SetCavity` on a fryer or a dry oven, and
+the doors of a holding cabinet. Anything else is refused, naming the gesture and what is missing: a
+flip or a stir, a humid oven, a transfer out of the oil shorter than its 20 s drain, food left in an
+appliance at the end, a second cut, two batches in one vessel, a threshold not reached in time.
+
+The report's `recipe` section gives each batch its `steps` (state before and after, heat, vapour and oil
+that crossed the surface, and what does not add up), the same over the `chain`, and `served`; and each
+appliance its electricity and its own energy balance. `recipe` metrics go into `kitchen-whatif`.
+
+Invariants, tested: mass and energy close within 0.1 % over every step and the chain; a wait written as
+one gesture or two gives the same numbers; smaller cuts reach 95 C inside sooner.
+
+Everything here is `ungraded`: no published chain of steps was found to hold it against. Known to be
+wrong, and printed with the result:
+
+- Bread bakes late and dries too much. An 810 g loaf (Papasidero, Manenti and Pierucci, Journal of Food
+  Engineering 147, 2015) in an oven going to 200 C was measured at 97 to 99 C inside after about 25 min
+  and computes 95 C after 29.2 (27.9 in half the step, 31.0 on twice the cells). After 40 min it had
+  lost 8.9 % of its weight and computes 13.2 % (12.0 to 13.9). Its growth agrees: 51 % measured, 59 %
+  computed (46 to 68). The oven's walls and how much of the loaf lay on its tray are not reported: with
+  a quarter less heat from the oven it computes 32.1 min and 10.9 %. Every baked dough carries
+  `known_gap` and the flag `RECIPE_BREAD_BAKES_LATE_AND_DRIES_OUT` (`frankensim-vnvos`).
+- The frying time of fries does not yet match ASTM F1361 (`frankensim-ndz3w`).
+
+No claim: pieces lie apart, so a heap of fries that keeps its own heat and steam is not modelled; pans
+and baskets take no heat; food does not change the room's air; cutting loses nothing.
+
+Tests: `tests/kitchen_recipe.rs`. The yeast's rate is held to the gas it was measured to give in
+`fs-porous` (`porous_cooking_oracles`).
+
+## From a kitchen's readings to its surrogate and back (`assimilate`, `surrogate`, `3gc12.29.43`)
+
+`surrogate compile` makes a fast stand-in for a walk-in, `surrogate query` asks it, and `assimilate`
+holds the kitchen's readings against the model:
+
+```sh
+frankensim surrogate compile pack.json kitchen.db
+frankensim surrogate query arch-walkin-cooler-stage1-v1.fssurpk hot_pans_count=10 pan_depth_tenths_in=40 \
+    prechill_temp_decidegf=900 door_open_min_per_hr=8 evap_capacity_btu_hr=12000
+frankensim assimilate readings.json kitchen.db
+```
+
+`surrogate compile`, `surrogate govern`, `assimilate`, `assimilate joint` and
+`assimilate drift` report unrecognized names with their location and the
+accepted fields. The compile scenario determines the accepted inputs.
+A reading that names a `metric` takes its prediction from the stored run and
+cannot also specify one. Optional text fields reject values of other types.
+
+**The dates of a calibration.** `calibration_expiry_utc` is the operator's to state. `assimilate` runs
+without one, says so and gives the age; it never fills one in. After a stated expiry it drops the
+maturity to M2. A surrogate needs both dates, is not built after its expiry and does not answer after
+it. `as_of_utc` is the time the result is for (default: now).
+
+**Error bars.** They are computed for the kitchen the pack is compiled for: its pans, door, rated
+capacity and `measured` values. They say how far the pack may be from its model, not how far the model
+may be from the walk-in; the output says that too.
+
+**Measured values in the compile request.** `measured` takes `walkin_ua_w_per_k`,
+`gasket_infiltration_cd`, `evaporator_capacity_fraction` and `condenser_fouling_factor`, each as
+`{"value": x, "std": s}`. A measured capacity already contains the condenser's dirt, so with both
+stated the dirt is not applied again. With only the dirt stated, the capacity it leaves comes from the
+R448A cycle at one stated operating point.
+
+**Predictions from a stored run.** With `"kitchen_run": {"request": …, "report": …}` (paths from the
+readings file's folder) a reading may name the number it measures as `metric`:
+`cold_rooms.rooms[<id>].door_discipline[as_planned].box_peak_k` or `.kwh`. The prediction is the
+report's number. Its slope comes from running that room's day with the parameter 10 % lower and higher.
+The day is first run unchanged, and a report its request does not give is refused; so is a parameter
+the number does not move with, and any other metric.
+
+**A surrogate that no longer fits.** `surrogate compile` keeps its request beside the pack, and
+`assimilate` leaves its receipt in the same folder. When a value the pack was compiled with lies
+further from the readings than `surrogate_recompile_shift_threshold`, `assimilate` writes
+`<archetype>.recompile.json` and prints `recompile_command`. From then on `surrogate query` begins with
+"This surrogate is out of date", names the values and repeats the command, and `surrogate compile` from
+the old values reports `surrogate=out of date…`. Only values count: compiling again from the old ones
+leaves the mark, and compiling from the new ones clears it. `recompile_needs` says what the operator
+still has to state, which is an expiry when none is known.
+
+**A measured room in `kitchen-run`.** A cold room may carry
+`"measured": {"leak_from_kitchen_w_k": x, "capacity_fraction": f}`: the leak replaces the panels'
+computed one, and the fraction scales what the condensing unit delivers at unchanged compressor power.
+A fraction is refused with a frosting evaporator, which computes its own loss. Without the block a
+report is as before.
+
+No claim: a reading is charged to the one parameter it names. A leak and a weak compressor both cost
+kWh and one of them can pass for the other; `kitchen-coldwatch` reads a log of the room's air and tells
+them apart. The warmest air of a day says much about the leak and little about the capacity (in the
+shipped cooler on a rated unit a fifth less capacity moves it by 0.07 K, a doubled leak by 0.75 K), so
+readings of it cannot find a tired compressor.
+
+Tests: `tests/kitchen_calibration.rs` (a doubled leak is planted in a run, four weeks of thermometer
+readings find it, the surrogate is marked, compiling from the old values leaves the mark, the printed
+command clears it), `tests/surrogate_compile.rs`, `tests/assimilate_cli.rs`.
+
+## How sure a checkup is (`kitchen-checkup`, `3gc12.29.36`)
+
+A checkup fits the input an appliance delivers to a few probe readings. The interval of
+the readings alone (`fit.delivered_fraction`) says how well the probe and the clock fix
+that number if the heat-up model were exact. The model is not: on the published
+preheat of a 17 kW fryer it is 1.6 K off. So the card, the text output and the list of
+causes use `fit.delivered_fraction_with_model_error`, which adds that miss, turned into
+a fraction of the input by the reading that tells most. The fit, its covariance and the
+interval of the readings do not see it, because the published test is held out.
+
+- On the laboratory's own two readings the input is 94.2 % of the nameplate, 93.3 to
+  95.0 % from the readings and 91.9 to 96.4 % in all; the laboratory metered 96.2 %.
+- A shortfall that no listed cause explains is put down first to the supply, with the
+  voltage that would explain it alone (`V = Vr sqrt(fraction)`).
+- Where no published test in kelvins grades the heat-up, `not_computed` and the card
+  say that the interval counts the readings only.
+
+No claim: one published test is one sample of the model's error, and an appliance that
+differs from the tested one may be further off.
+
+Tests: `tests/kitchen_checkup.rs` (the laboratory's preheat inside the interval of the
+card) and `epoch_seconds_and_causes` in the module.
+
+## Which input would change the answer (`--what-would-change`, `3gc12.29.65`)
+
+`run` and `solve` of a cooling project take `--what-would-change`. After the
+finished run it moves one declared number at a time from its value, solves the
+whole project again for each step in the same ledger, and reports how far that
+number can move before the answer changes. The answer is `yes` while every
+requirement keeps room after the uncertainties that were measured. If some were
+not measured the run has not decided, the limits are those of the measured part,
+and the output names the missing ones.
+
+- A limit lies between two solves with different answers, each within 1 % of its
+  distance from the declared value; both runs are named. The slope only chooses
+  where to solve next, and at most 16 solves are spent on one limit.
+- When a solve between the two gives no answer (out of time, or outside a card), one
+  nearer to the declared value is tried. If the gap still cannot be closed, no limit
+  is claimed: the output names the two values it lies between, the place a straight
+  line gives, and why the next solve failed (`"finding":"between"`).
+- For a `yes` every declared number is tried; for a `no` only those a designer
+  chooses, not the surroundings. `--free <input>[=<low>..<high>]` (SI units,
+  repeatable) names the inputs instead. Without a range a temperature is searched
+  over 100 K and any other number over a factor of 10, inside what the project
+  itself allows.
+- If no single input is enough, the three that help most are tried two at a time.
+- An input that does nothing, one that changes nothing in its range, and one the
+  solver no longer accepts are three different findings.
+- Assemblies, programs and scenes are refused before they are solved
+  (`cli-change-kind`).
+
+No claim: inputs are moved one or two at a time, so nothing is said about all of
+them together; that is what an uncertainty study is for. A limit is as good as the
+solver and leaves out the terms nobody measured. Only the nearest change in the
+direction searched is reported.
+
+Tests: `tests/what_would_change.rs` (a slab whose limits are exact, a slab that
+fails and passes after the suggestion, a limit out of reach, refusals, a block that
+is too hot) and the search itself on curves in the module.
+
 ## Wasserstein DRO-CVaR Risk Aggregation on Assembly Uncertainty Studies
 
 - `study_assembly::dro_cvar` (`#![deny(unsafe_code)]`) is wired directly into
@@ -8765,9 +10415,16 @@ refinement of a nonuniform grid.
 - `frankensim [--json] run --shrink-counterexample` builds `PackCatalog` from the
   caller's declared `--materials`/`--interfaces` packs and emits `hdd_shrink` in
   both text and JSON stderr diagnostics.
-- `frankensim [--json] study --multifidelity-prune` loads the retained `study-iterations`
-  candidates from `fs-ledger` (fail-closed when no fitted multi-rung campaign is
-  attached) and emits `"galois_multifidelity_prune"` in both text and JSON output.
+- `frankensim [--json] study --multifidelity-prune` solves each design on a coarse grid or
+  time step first and drops it once its error interval lies behind the best design solved in
+  full. The intervals are fitted to the study's own refinements. They are heuristic, not a
+  proof: `--audit-prune` solves every dropped design in full and counts the wrong ones.
+  Dropped designs, their intervals and the order of all solves are kept in the
+  `study-multifidelity-race` artifact, and a paused race replays that order, so it goes on
+  with the bounds of an unbroken one. The race steers by coarse solves and may therefore end
+  at another design than the full search. The two shipped studies: the same fin spacing for
+  1.77 times less work, and 3.99995 Hz against 4.000002 Hz (4 Hz asked for) for 1.35 times
+  less.
 
 ## Operating-Envelope Multi-Scenario Robustness on Assembly Design Studies (`f85xj.6.14.2`, `f85xj.6.14.3`)
 
@@ -8792,15 +10449,17 @@ refinement of a nonuniform grid.
   (`verification = "retained-assembly-receipts"`) without replaying physics.
 - Comparing two assemblies with zero common probe QoIs, or mixing an assembly run with
   a non-assembly run, fails closed with `cli-compare-project-mismatch`.
+- Two runs of one command that keeps a single result (a kitchen, a cooling network, a
+  board or another physics command) are compared from what the ledger kept: the figures,
+  verdicts and findings that differ (JSON `kind` is `result`). Nothing is solved again and
+  the changes are not held against the errors of the runs; `no_claim` says so. Two runs of
+  different commands are refused with `cli-compare-kind-mismatch`.
 
 ## Live Multi-Rung Galois Campaign Calibration & Equivariant Symmetry Quotienting (`study`)
 
-- `frankensim [--json] study <study.fsim> <ledger.db> --multifidelity-prune [--coarse-study <study-hash>]`
-  pairs retained coarse and fine study iterates when `--coarse-study` provides `>= 6`
-  matching coordinates, fits a live `fs-plan::fidelity_campaign::FittedCampaign` +
-  certified `delta_rung` via `calibrate_rung_discrepancy_campaign`, and executes
-  `run_galois_multifidelity_prune` (failing closed with `pruning_enabled = false` when
-  no paired coarse campaign is available).
+- `run_galois_multifidelity_prune` pairs coarse and fine iterates of two studies. It is a
+  library function with tests; no command calls it since the live race above replaced it, and
+  there is no `--coarse-study` option.
 - `frankensim [--json] study <study.fsim> <ledger.db> --symmetry-quotient <k-fold>`
   (`k >= 2`) runs `solve_symmetric_array_quotient` over the retained iterate response
   vector and emits structured `"symmetry_quotient"` telemetry (`admitted`,

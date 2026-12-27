@@ -1,0 +1,18 @@
+wall
+  # Edit any line, then run frankensim run <this file>.
+  # List the layers from the room to the outdoors.
+  size        4 x 2.5 m                   # width and height, excluding windows
+  inside      air 20 C                    # or surface 18 C
+  layer       12.5 mm plasterboard, 0.25 W/(m K), 10 %
+  layer       80 mm corkboard
+  # Uncomment the next line to put studs through the corkboard.
+  # studs     38 mm every 400 mm wood, 0.12 W/(m K), 10 %
+  layer       100 mm brick, 0.72 W/(m K), 10 %
+  outside     air 0 C                     # or air 0 C, 25 W/m2K, 20 %
+  keep        heat below 120 W            # or inside above 12.6 C
+
+  # A known framing fraction can replace the width and spacing.
+  # Place this line just after the layer it crosses.
+  # studs     23 % wood, 0.12 W/(m K), 10 %
+  # See frankensim new slab <file> for more material names.
+  # Supply a missing material condition on its own line, e.g. with bulk-density 12 kg/m3.

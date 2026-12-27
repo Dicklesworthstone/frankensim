@@ -370,9 +370,11 @@ fn project(
     );
     let term = match bound {
         Some(half_width_k) => PropagatedTerm::Measured { half_width_k, method: METHOD,
-            detail: format!("{SCHEMA}; published field: {}; nominal {} K; maximum interval {:?}; full coupled residual upper {}; physical checks {}; {SCOPE}",
+            detail: format!("{SCHEMA}; published field: {}; nominal {} K; maximum interval {}; full coupled residual upper {}; physical checks {}; {SCOPE}",
                 if physical_accepted { "accepted correction" } else { "unchanged original" },
-                analysis.nominal_k(), analysis.interval_k(), analysis.coupled().residual_infinity_upper(),
+                analysis.nominal_k(),
+                analysis.interval_k().map_or_else(|| "none".into(), |[lo, hi]| format!("[{lo}, {hi}] K")),
+                analysis.coupled().residual_infinity_upper(),
                 result.physical_checks), vertices: Vec::new() },
         None => PropagatedTerm::Unmeasured {
             reason: "the published field has no finite coupled maximum enclosure; candidate-only bounds are not applied to an unchanged field".into(),

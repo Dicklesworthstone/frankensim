@@ -15,6 +15,14 @@ impl ProjectedControls {
             Self::Volume(policy) => policy.canonical(out),
         }
     }
+
+    /// Whether the study's compliance belongs to its one declared load.
+    pub(crate) fn one_load(&self) -> bool {
+        match self {
+            Self::Stress(policy) => policy.one_load(),
+            Self::Volume(_) => true,
+        }
+    }
 }
 
 pub(crate) fn parse_controls(fields: &[Node], target: f64) -> Result<Option<ProjectedControls>> {

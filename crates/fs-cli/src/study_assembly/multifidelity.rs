@@ -9,18 +9,15 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
 
-use fs_alloc::{ArenaConfig, ArenaPool};
-use fs_blake3::ContentHash;
-use fs_dfo::neldermead::state::{NelderMeadConfig, NelderMeadState, NelderMeadStop};
 use fs_evidence::uncertainty::RequirementRelation;
-use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_exec::{CancelGate, StreamKey};
 use fs_fsim::codec::{AdmittedAssembly, AssemblyAnalysisMode};
 use fs_ledger::Ledger;
 use fs_scenario::assembly::draft::{ProbeKind, StepPolicy, TimeHistory};
 
 use crate::assembly_run::StudyEvalOutcome;
 use crate::assembly_run::budget::BudgetEvalOut;
-use crate::assembly_run::report::{EntitySample, plan_step_s};
+use crate::assembly_run::report::{EntitySample, fixed_probe_stride, plan_step_s};
 use crate::json_read::JsonValue;
 use crate::report::open_export_ledger;
 use crate::{CommandOutput, OutputMode, RESULT_SCHEMA, escape_text, exit, push_json_string};
@@ -35,11 +32,11 @@ use super::eval::{
     evaluate_optimum_verdict_table, scalarize_objective,
 };
 use super::goodhart::evaluate_design_goodhart;
+use super::simplex::SimplexSearch;
 use super::spec::{
     AdmittedStudy, ConstraintSpec, Failure, ObjectiveSense, ObjectiveSpec, OptimizerMethod,
     ProbeStatistic, Result,
 };
-use super::{DRIVER, MAX_ARTIFACT_BYTES, RECEIPT_KIND};
 
 pub(crate) const MULTIFIDELITY_RACE_SCHEMA: &str = "frankensim.cli.study-multifidelity-race.v1";
 pub(crate) const MULTIFIDELITY_RACE_KIND: &str = "study-multifidelity-race";
@@ -540,6 +537,29 @@ impl RaceCalibration {
             constraints: vec![ScalarRefinementCal::default(); num_constraints],
         }
     }
+
+    /// Learn from one design just solved on `rung`. The largest residuals depend on the order of the
+    /// calls, so a resumed race makes the same calls in the same order.
+    fn record_rung(&mut self, observations: &[RungObservation], rung: usize, fine: usize) {
+        let solved = |r: usize| observations.iter().find(|o| r <= rung && o.rung_index == r);
+        let Some(coarse) = solved(0) else { return };
+        let medium = if fine >= 2 { solved(1) } else { None };
+        let last = if rung == fine { solved(fine) } else { None };
+        if medium.is_none() && last.is_none() {
+            return;
+        }
+        self.objective.record_anchor(
+            coarse.raw_objective,
+            medium.map(|o| o.raw_objective),
+            last.map(|o| o.raw_objective),
+        );
+        for (ci, cal) in self.constraints.iter_mut().enumerate() {
+            let value = |o: &RungObservation| o.constraint_values.get(ci).copied();
+            if let Some(v0) = value(coarse) {
+                cal.record_anchor(v0, medium.and_then(value), last.and_then(value));
+            }
+        }
+    }
 }
 
 /// Lifecycle state of one candidate design in the multifidelity race.
@@ -549,7 +569,7 @@ pub(crate) enum CandidateStatus {
     Active,
     /// Completed the fine resolution rung.
     Finished,
-    /// Cancelled via `Cx` checkpoint (either between rungs or mid-solve).
+    /// Screened between rungs or stopped mid-solve at a cancellation checkpoint.
     Cancelled,
 }
 
@@ -676,6 +696,8 @@ pub(super) struct MultifidelityRaceState {
     pub(crate) constraint_units: Vec<String>,
     pub(crate) candidates: Vec<RaceCandidate>,
     pub(crate) calibration: RaceCalibration,
+    /// Frozen comparison point for all audits, even after a correction.
+    screened_leader_id: Option<usize>,
     pub(crate) leader_id: Option<usize>,
     pub(crate) leader_interval: Option<[f64; 2]>,
     pub(crate) dfo_coarse_combo_idx: usize,
@@ -709,20 +731,52 @@ pub(super) struct MultifidelityRaceReport {
     pub(crate) fine_unit_unknowns: u64,
     pub(crate) exhaustive_equivalent_steps: u64,
     pub(crate) exhaustive_equivalent_unknown_steps: u64,
-    pub(crate) step_savings_ratio: f64,
-    pub(crate) step_savings_pct: f64,
-    pub(crate) work_savings_ratio: f64,
-    pub(crate) work_savings_pct: f64,
+    pub(crate) step_savings_ratio: Option<f64>,
+    pub(crate) step_savings_pct: Option<f64>,
+    pub(crate) work_savings_ratio: Option<f64>,
+    pub(crate) work_savings_pct: Option<f64>,
+    pub(crate) audit_steps: u64,
+    pub(crate) audit_unknown_steps: u64,
     pub(crate) audit_checked: usize,
+    pub(crate) audit_complete: bool,
     pub(crate) wrong_cancellations: usize,
     pub(crate) would_have_won_ids: Vec<usize>,
+    pub(crate) screened_leader_id: Option<usize>,
     pub(crate) winner_id: Option<usize>,
     pub(crate) summary: String,
     pub(crate) candidates: Vec<RaceCandidate>,
     pub(crate) event_log: Vec<RaceLogEntry>,
 }
 
+fn savings(baseline: Option<u64>, actual: Option<u64>) -> (Option<f64>, Option<f64>) {
+    match (baseline, actual) {
+        (Some(before), Some(after)) if before > 0 && after > 0 => {
+            let ratio = before as f64 / after as f64;
+            (Some(ratio), Some(100.0 * (1.0 - after as f64 / before as f64)))
+        }
+        _ => (None, None),
+    }
+}
+
 impl MultifidelityRaceState {
+    // A tie goes to the earlier design in the declared pool, regardless
+    // of promotion order, audit order, or a checkpoint boundary.
+    fn beats(&self, point: &DesignEvalPoint, id: usize, leader: Option<usize>) -> bool {
+        let Some((other_id, best)) = leader.and_then(|i| {
+            self.candidates.get(i.checked_sub(1)?)?.fine_point.as_ref().map(|p| (i, p))
+        }) else {
+            return true;
+        };
+        if point.feasible != best.feasible {
+            return point.feasible;
+        }
+        if !point.feasible && point.max_violation != best.max_violation {
+            return point.max_violation < best.max_violation;
+        }
+        point.scalar_objective < best.scalar_objective
+            || (point.scalar_objective == best.scalar_objective && id < other_id)
+    }
+
     #[must_use]
     pub(crate) fn to_report(&self) -> MultifidelityRaceReport {
         let total_designs = self.candidates.len();
@@ -751,59 +805,50 @@ impl MultifidelityRaceState {
                         .is_some_and(|r| r.contains("constraint"))
             })
             .count();
-        let fine_unit_steps = self
-            .fine_unit_steps
-            .max(self.ladder.rungs.last().map_or(1, |r| r.expected_steps));
-        let fine_unit_unknowns = self.fine_unit_unknowns.max(
-            self.ladder
-                .rungs
-                .last()
-                .map_or(1, |r| r.expected_unknowns),
-        );
+        // Checkpoints retain the two disjoint counters so a resumed audit
+        // never pays twice. Only the public work total includes both.
+        let total_steps = self.total_steps.saturating_add(self.audit_steps);
+        let total_unknown_steps = self.total_unknown_steps.saturating_add(self.audit_unknown_steps);
+        let fine_unit_steps = self.fine_unit_steps;
+        let fine_unit_unknowns = self.fine_unit_unknowns;
         let equiv_steps = (total_designs as u64).saturating_mul(fine_unit_steps);
         let equiv_unk_steps = equiv_steps.saturating_mul(fine_unit_unknowns);
-        let step_ratio = if self.total_steps > 0 {
-            equiv_steps as f64 / self.total_steps as f64
-        } else {
-            1.0
-        };
-        let step_pct = if equiv_steps > 0 {
-            100.0 * (1.0 - self.total_steps as f64 / equiv_steps as f64)
-        } else {
-            0.0
-        };
-        let work_ratio = if self.total_unknown_steps > 0 {
-            equiv_unk_steps as f64 / self.total_unknown_steps as f64
-        } else {
-            1.0
-        };
-        let work_pct = if equiv_unk_steps > 0 {
-            100.0 * (1.0 - self.total_unknown_steps as f64 / equiv_unk_steps as f64)
-        } else {
-            0.0
-        };
+        let complete = self.phase == RacePhase::Complete;
+        let (step_ratio, step_pct) = savings(complete.then_some(equiv_steps), Some(total_steps));
+        let (work_ratio, work_pct) = savings(complete.then_some(equiv_unk_steps), Some(total_unknown_steps));
         let audit_checked = self
             .candidates
             .iter()
-            .filter(|c| c.audit_fine_scalar_objective.is_some())
+            .filter(|c| c.status == CandidateStatus::Cancelled && c.fine_point.is_some())
             .count();
         let would_have_won_ids: Vec<usize> = self
             .candidates
             .iter()
-            .filter(|c| c.audit_would_have_won == Some(true))
+            .filter(|c| c.fine_point.is_some() && c.audit_would_have_won == Some(true))
             .map(|c| c.id)
             .collect();
         let wrong_cancellations = would_have_won_ids.len();
         let audit_note = if self.audit_enabled {
-            format!(
-                "; audit: checked {audit_checked} cancelled, {wrong_cancellations} wrong cancellations"
-            )
+            format!("Audit checked {audit_checked} of {cancelled_designs}, {} unresolved, {wrong_cancellations} wrong among checked. Audit used {} steps and {} unknown-steps.",
+                cancelled_designs - audit_checked, self.audit_steps, self.audit_unknown_steps)
         } else {
-            String::new()
+            "Audit disabled.".to_owned()
         };
+        let projection = match work_pct {
+            Some(pct) => {
+                let change = if pct < 0.0 {
+                    format!("used {:.1}% more unknown-steps", -pct)
+                } else {
+                    format!("saved {pct:.1}% of the unknown-steps")
+                };
+                format!("This run {change} against an all-fine estimate of {equiv_steps} steps and {equiv_unk_steps} unknown-steps.")
+            }
+            None => "Projected savings unavailable.".to_owned(),
+        };
+        let id = |v: Option<usize>| v.map_or_else(|| "none".to_owned(), |n| n.to_string());
         let summary = format!(
-            "Evaluated {total_designs} designs, finished {finished_designs}, cancelled {cancelled_designs}, saved {work_pct:.1} % of solver work ({work_ratio:.2}x; {} steps / {} unknown-steps vs {equiv_steps} / {equiv_unk_steps} exhaustive){audit_note}",
-            self.total_steps, self.total_unknown_steps
+            "Evaluated {total_designs} designs, finished {finished_designs}, cancelled {cancelled_designs}. Screened leader {}, selected {}. {audit_note} Total work including audits {total_steps} steps and {total_unknown_steps} unknown-steps. {projection}",
+            id(self.screened_leader_id), id(self.leader_id)
         );
         MultifidelityRaceReport {
             axis: self.ladder.axis.clone(),
@@ -814,8 +859,10 @@ impl MultifidelityRaceState {
             cancelled_designs,
             mid_solve_cancellations,
             constraint_cancellations,
-            total_steps: self.total_steps,
-            total_unknown_steps: self.total_unknown_steps,
+            total_steps,
+            total_unknown_steps,
+            audit_steps: self.audit_steps,
+            audit_unknown_steps: self.audit_unknown_steps,
             fine_unit_steps,
             fine_unit_unknowns,
             exhaustive_equivalent_steps: equiv_steps,
@@ -825,8 +872,10 @@ impl MultifidelityRaceState {
             work_savings_ratio: work_ratio,
             work_savings_pct: work_pct,
             audit_checked,
+            audit_complete: self.audit_enabled && complete && audit_checked == cancelled_designs,
             wrong_cancellations,
             would_have_won_ids,
+            screened_leader_id: self.screened_leader_id,
             winner_id: self.leader_id,
             summary,
             candidates: self.candidates.clone(),
@@ -839,7 +888,24 @@ impl MultifidelityRaceReport {
     /// Compact summary JSON embedded directly inside study receipts and reports.
     #[must_use]
     pub(crate) fn to_summary_json(&self) -> String {
+        let mut out = self.summary_fields();
+        out.push('}');
+        out
+    }
+
+    fn summary_fields(&self) -> String {
         let mut out = String::from("{");
+        let unresolved = self.cancelled_designs - self.audit_checked;
+        let status = match (self.audit_enabled, self.audit_complete) {
+            (false, _) => "disabled",
+            (true, true) => "complete",
+            _ => "incomplete",
+        };
+        let _ = write!(
+            out,
+            "\"work_basis\":\"search-plus-audit\",\"savings_basis\":\"projected-all-fine\",\"fine_unit_steps\":{},\"fine_unit_unknowns\":{},\"audit_steps\":{},\"audit_unknown_steps\":{},\"audit_status\":\"{status}\",\"audit_unresolved\":{unresolved},",
+            self.fine_unit_steps, self.fine_unit_unknowns, self.audit_steps, self.audit_unknown_steps,
+        );
         let _ = write!(
             out,
             "\"schema\":{MULTIFIDELITY_RACE_SCHEMA:?},\"axis\":{},\"audit_enabled\":{},\"total_designs\":{},\"finished_designs\":{},\"cancelled_designs\":{},\"mid_solve_cancellations\":{},\"constraint_cancellations\":{},\"total_steps\":{},\"total_unknown_steps\":{},\"exhaustive_equivalent_steps\":{},\"exhaustive_equivalent_unknown_steps\":{},\"step_savings_ratio\":{},\"step_savings_pct\":{},\"work_savings_ratio\":{},\"work_savings_pct\":{},\"audit_checked\":{},\"wrong_cancellations\":{},\"would_have_won_ids\":[",
@@ -854,12 +920,16 @@ impl MultifidelityRaceReport {
             self.total_unknown_steps,
             self.exhaustive_equivalent_steps,
             self.exhaustive_equivalent_unknown_steps,
-            fmt_f64_json(self.step_savings_ratio),
-            fmt_f64_json(self.step_savings_pct),
-            fmt_f64_json(self.work_savings_ratio),
-            fmt_f64_json(self.work_savings_pct),
+            optional_number(self.step_savings_ratio),
+            optional_number(self.step_savings_pct),
+            optional_number(self.work_savings_ratio),
+            optional_number(self.work_savings_pct),
             self.audit_checked,
-            self.wrong_cancellations,
+            if self.audit_complete {
+                self.wrong_cancellations.to_string()
+            } else {
+                "null".to_owned()
+            },
         );
         for (i, id) in self.would_have_won_ids.iter().enumerate() {
             if i > 0 {
@@ -869,7 +939,8 @@ impl MultifidelityRaceReport {
         }
         let _ = write!(
             out,
-            "],\"winner_id\":{},\"summary\":{}}}",
+            "],\"screened_leader_id\":{},\"winner_id\":{},\"summary\":{}",
+            self.screened_leader_id.map_or_else(|| "null".to_owned(), |id| id.to_string()),
             self.winner_id
                 .map_or_else(|| "null".to_owned(), |id| id.to_string()),
             quoted(&self.summary),
@@ -880,53 +951,15 @@ impl MultifidelityRaceReport {
     /// Render canonical JSON retained in the ledger under `study-multifidelity-race`.
     #[must_use]
     pub(crate) fn to_json(&self) -> String {
-        let mut out = String::from("{");
-        let _ = write!(
-            out,
-            "\"schema\":{MULTIFIDELITY_RACE_SCHEMA:?},\"axis\":{},\"rungs\":[",
-            quoted(&self.axis)
-        );
+        let mut out = self.summary_fields();
+        out.push_str(",\"rungs\":[");
         for (i, r) in self.rungs.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
             out.push_str(&quoted(r));
         }
-        let _ = write!(
-            out,
-            "],\"audit_enabled\":{},\"total_designs\":{},\"finished_designs\":{},\"cancelled_designs\":{},\"mid_solve_cancellations\":{},\"constraint_cancellations\":{},\"total_steps\":{},\"total_unknown_steps\":{},\"fine_unit_steps\":{},\"fine_unit_unknowns\":{},\"exhaustive_equivalent_steps\":{},\"exhaustive_equivalent_unknown_steps\":{},\"step_savings_ratio\":{},\"step_savings_pct\":{},\"work_savings_ratio\":{},\"work_savings_pct\":{},\"audit_checked\":{},\"wrong_cancellations\":{},\"would_have_won_ids\":[",
-            self.audit_enabled,
-            self.total_designs,
-            self.finished_designs,
-            self.cancelled_designs,
-            self.mid_solve_cancellations,
-            self.constraint_cancellations,
-            self.total_steps,
-            self.total_unknown_steps,
-            self.fine_unit_steps,
-            self.fine_unit_unknowns,
-            self.exhaustive_equivalent_steps,
-            self.exhaustive_equivalent_unknown_steps,
-            fmt_f64_json(self.step_savings_ratio),
-            fmt_f64_json(self.step_savings_pct),
-            fmt_f64_json(self.work_savings_ratio),
-            fmt_f64_json(self.work_savings_pct),
-            self.audit_checked,
-            self.wrong_cancellations,
-        );
-        for (i, id) in self.would_have_won_ids.iter().enumerate() {
-            if i > 0 {
-                out.push(',');
-            }
-            let _ = write!(out, "{id}");
-        }
-        let _ = write!(
-            out,
-            "],\"winner_id\":{},\"summary\":{},\"cancelled_candidates\":[",
-            self.winner_id
-                .map_or_else(|| "null".to_owned(), |id| id.to_string()),
-            quoted(&self.summary),
-        );
+        out.push_str("],\"cancelled_candidates\":[");
         let mut first_c = true;
         for c in &self.candidates {
             if c.status != CandidateStatus::Cancelled {
@@ -974,6 +1007,10 @@ impl MultifidelityRaceReport {
 /// Abstract multifidelity evaluator seam (live `assembly_run` in production;
 /// injectable in tests to plant a misleading coarse candidate cleanly).
 pub(super) trait MultifidelityEvaluator {
+    fn interrupted(&self) -> bool {
+        false
+    }
+
     fn evaluate_at_rung(
         &mut self,
         study: &AdmittedStudy,
@@ -982,7 +1019,7 @@ pub(super) trait MultifidelityEvaluator {
         rung: &ResolutionRung,
         gate: &Arc<CancelGate>,
         leader_hi: Option<f64>,
-        constraint_err_half_widths: &[f64],
+        is_audit: bool,
     ) -> Result<ResolutionEvalOutcome>;
 
     fn evaluate_optimum_budget(
@@ -1014,6 +1051,10 @@ impl LiveMultifidelityEvaluator {
 }
 
 impl MultifidelityEvaluator for LiveMultifidelityEvaluator {
+    fn interrupted(&self) -> bool {
+        self.parent_gate.is_requested()
+    }
+
     fn evaluate_at_rung(
         &mut self,
         study: &AdmittedStudy,
@@ -1022,7 +1063,7 @@ impl MultifidelityEvaluator for LiveMultifidelityEvaluator {
         rung: &ResolutionRung,
         gate: &Arc<CancelGate>,
         leader_hi: Option<f64>,
-        constraint_err_half_widths: &[f64],
+        is_audit: bool,
     ) -> Result<ResolutionEvalOutcome> {
         if self.parent_gate.is_requested() {
             gate.request();
@@ -1031,31 +1072,30 @@ impl MultifidelityEvaluator for LiveMultifidelityEvaluator {
         let horizon = inp.time_plan.horizon.value;
         let obj = study.spec.objective.as_ref();
 
-        // Resolve probe -> target part name + sample extractor once for mid-solve guard.
-        let mut mono_checks: Vec<(String, &'static str, RequirementRelation, f64, f64)> = Vec::new();
-        for (ci, c) in study.spec.constraints.iter().enumerate() {
-            let err_hw = constraint_err_half_widths.get(ci).copied().unwrap_or(0.0);
-            if let Some((entity_key, field_tag)) = resolve_probe_entity_field(inp, &c.probe) {
-                match (c.stat, c.relation) {
+        // A sample bounds the running extremum at this resolution only.
+        // A coarse crossing says nothing certain about the fine solution.
+        let screen_fine = !is_audit && rung.is_fine;
+        let mut mono_checks = Vec::new();
+        if screen_fine {
+            for c in &study.spec.constraints {
+                if matches!(
+                    (c.stat, c.relation),
                     (ProbeStatistic::Max, RequirementRelation::AtMost)
-                    | (ProbeStatistic::Min, RequirementRelation::AtLeast) => {
-                        mono_checks.push((entity_key, field_tag, c.relation, c.limit.value, err_hw));
-                    }
-                    _ => {}
+                        | (ProbeStatistic::Min, RequirementRelation::AtLeast)
+                ) && let Some(field) = resolve_probe_entity_field(inp, &c.probe)
+                {
+                    mono_checks.push((field, c));
                 }
             }
         }
-        let beat_check = obj.and_then(|o| {
-            if o.stat == ProbeStatistic::BeatFrequency && leader_hi.is_some() && rung.is_fine {
-                resolve_probe_entity_field(inp, &o.probe)
-                    .map(|(ek, ft)| (ek, ft, o.clone(), leader_hi.unwrap()))
-            } else {
-                None
-            }
+        let beat_check = obj.zip(leader_hi).and_then(|(o, hi)| {
+            (screen_fine && o.stat == ProbeStatistic::BeatFrequency)
+                .then(|| resolve_probe_entity_field(inp, &o.probe))?
+                .map(|field| (field, o, hi))
         });
 
-        let has_mid_guard = !mono_checks.is_empty() || beat_check.is_some();
         let parent_gate = self.parent_gate.clone();
+        let mut guard_stop = None;
         let mut step_counter = 0usize;
         let mut observer = |times_s: &[f64],
                             entities: &BTreeMap<String, Vec<EntitySample>>,
@@ -1066,34 +1106,33 @@ impl MultifidelityEvaluator for LiveMultifidelityEvaluator {
             }
             step_counter += 1;
             // 1. Monotonic constraint certain-violation early-out via Cx.
-            for (ek, ft, rel, limit, err_hw) in &mono_checks {
-                if let Some(series) = entities.get(ek)
+            for (field, constraint) in &mono_checks {
+                if let Some(series) = field.series(entities)
                     && let Some(last) = series.last()
-                    && let Some(val) = extract_entity_field(last, ft)
+                    && let Some(val) = extract_entity_field(last, field.tag)
                     && val.is_finite()
+                    && constraint_residual(constraint, val) > 0.0
                 {
-                    let certain = match rel {
-                        RequirementRelation::AtMost => val - *err_hw > *limit,
-                        RequirementRelation::AtLeast => val + *err_hw < *limit,
-                    };
-                    if certain {
-                        cand_gate.request();
-                        return;
-                    }
+                    guard_stop = Some(format!(
+                        "fine-constraint-prefix({} {:?} {val} {:?} {}, step {step_counter})",
+                        constraint.name, constraint.stat, constraint.relation, constraint.limit.value
+                    ));
+                    cand_gate.request();
+                    return;
                 }
             }
             // 2. Running beat-frequency dominance early-out during fine solve.
-            if let Some((ref ek, ft, ref obj_spec, l_hi)) = beat_check
+            if let Some((ref field, obj_spec, l_hi)) = beat_check
                 && step_counter >= 450
                 && step_counter.is_multiple_of(50)
                 && let Some(&t_now) = times_s.last()
                 && t_now >= 0.45 * horizon
-                && let Some(series) = entities.get(ek)
+                && let Some(series) = field.series(entities)
                 && series.len() == times_s.len()
             {
                 let vals: Vec<f64> = series
                     .iter()
-                    .filter_map(|s| extract_entity_field(s, ft))
+                    .filter_map(|s| extract_entity_field(s, field.tag))
                     .collect();
                 if vals.len() == times_s.len()
                     && let Ok(f_now) = estimate_zero_crossing_frequency(times_s, &vals)
@@ -1103,20 +1142,25 @@ impl MultifidelityEvaluator for LiveMultifidelityEvaluator {
                     let err_f = (2.0 * dt_est * f_now * f_now).max(0.02 * f_now);
                     let [s_lo, _] = scalar_interval_for_raw(obj_spec, f_now - err_f, f_now + err_f);
                     if s_lo > l_hi {
+                        guard_stop = Some(format!(
+                            "heuristic-frequency-screen(lower={s_lo}, leader_upper={l_hi}, step {step_counter})"
+                        ));
                         cand_gate.request();
                     }
                 }
             }
         };
 
-        let obs_opt: Option<
-            &mut dyn FnMut(&[f64], &BTreeMap<String, Vec<EntitySample>>, &CancelGate),
-        > = if has_mid_guard {
-            Some(&mut observer)
-        } else {
-            None
-        };
-        evaluate_design_at_resolution(study, x, discrete, &rung.override_spec, gate, obs_opt)
+        // Audits still poll the parent at every step, even with no local guards.
+        let mut result = evaluate_design_at_resolution(
+            study, x, discrete, &rung.override_spec, gate, Some(&mut observer),
+        )?;
+        if let ResolutionEvalOutcome::Cancelled { detail, .. } = &mut result
+            && let Some(reason) = guard_stop
+        {
+            *detail = reason;
+        }
+        Ok(result)
     }
 
     fn evaluate_optimum_budget(
@@ -1175,11 +1219,30 @@ impl MultifidelityEvaluator for LiveMultifidelityEvaluator {
     }
 }
 
+struct ObservedField {
+    entity: String,
+    probe_key: Option<String>,
+    tag: &'static str,
+}
+
+impl ObservedField {
+    fn series<'a>(&self, entities: &'a BTreeMap<String, Vec<EntitySample>>) -> Option<&'a [EntitySample]> {
+        self.probe_key.as_ref().and_then(|key| entities.get(key))
+            .or_else(|| entities.get(&self.entity))
+            .map(Vec::as_slice)
+    }
+}
+
 fn resolve_probe_entity_field(
     inp: &fs_scenario::assembly::draft::DraftAssemblyInput,
     probe_name: &str,
-) -> Option<(String, &'static str)> {
+) -> Option<ObservedField> {
     let p = inp.probes.iter().find(|p| p.name == probe_name)?;
+    // Only raw, full-rate samples are guaranteed to contribute to this
+    // statistic. Leave lagged, decimated and adaptive traces to evaluate_probes.
+    if fixed_probe_stride(p, plan_step_s(&inp.time_plan)?).ok()? != 1.0 {
+        return None;
+    }
     let entity_name = |eid: fs_scenario::EntityId| -> Option<String> {
         inp.parts
             .iter()
@@ -1187,13 +1250,17 @@ fn resolve_probe_entity_field(
             .map(|pt| pt.name.clone())
     };
     match &p.kind {
-        ProbeKind::Thermocouple { location, .. } => Some((entity_name(*location)?, "temperature_k")),
+        ProbeKind::Thermocouple { location, time_constant: None, .. } => Some(ObservedField {
+            entity: entity_name(*location)?,
+            probe_key: Some(format!("probe::{}", p.name)),
+            tag: "temperature_k",
+        }),
         ProbeKind::FieldQuantity {
             target, quantity, ..
         } => {
             let ek = entity_name(*target)?;
             let field = match quantity.name.as_str() {
-                "angle" | "turn" => "turn_rad",
+                "angle" => "turn_rad",
                 "angular-velocity" => "angular_velocity_rad_s",
                 "position" | "displacement" => "position_m",
                 "velocity" => "velocity_m_s",
@@ -1201,7 +1268,7 @@ fn resolve_probe_entity_field(
                 "heat_rate" => "heat_rate_w",
                 _ => return None,
             };
-            Some((ek, field))
+            Some(ObservedField { entity: ek, probe_key: None, tag: field })
         }
         _ => None,
     }
@@ -1350,6 +1417,7 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
                     .collect(),
                 candidates: Vec::new(),
                 calibration: RaceCalibration::new(m),
+                screened_leader_id: None,
                 leader_id: None,
                 leader_interval: None,
                 dfo_coarse_combo_idx: 0,
@@ -1414,21 +1482,20 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
         let cand_id = state.candidates[cand_idx].id;
         let cand_gate = Arc::new(CancelGate::new_clock_free());
 
-        // Constraint error half-widths for mid-solve monotonic cancellation.
-        let mut c_errs = vec![0.0_f64; m];
-        if !is_audit && rung_idx > 0 {
-            for (ci, cal) in state.calibration.constraints.iter().enumerate() {
-                let q0 = state.candidates[cand_idx]
-                    .observations
-                    .iter()
-                    .find(|o| o.rung_index == 0)
-                    .and_then(|o| o.constraint_values.get(ci).copied());
-                if let Some(v0) = q0
-                    && let Some((_, hw)) = cal.predict_from_r0(v0)
-                {
-                    c_errs[ci] = hw;
-                }
-            }
+        if evaluator.interrupted() {
+            return Err(Ok(("paused", "evaluation-interrupted".to_owned())));
+        }
+        if state.phase == RacePhase::Tournament {
+            state.event_log.push(RaceLogEntry {
+                candidate_id: cand_id,
+                resolution: rung.label.clone(),
+                interval: state.candidates[cand_idx].objective_interval,
+                action: "promoted".to_owned(),
+                reason: "interval-overlaps-leader".to_owned(),
+                steps: 0,
+                unknowns: 0,
+                unknown_steps: 0,
+            });
         }
         let leader_hi_for_guard = if is_audit {
             None
@@ -1447,7 +1514,7 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
             &rung,
             &cand_gate,
             leader_hi_for_guard,
-            &c_errs,
+            is_audit,
         );
         let outcome = match eval_res {
             Ok(v) => v,
@@ -1458,17 +1525,32 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
             ResolutionEvalOutcome::Cancelled {
                 steps,
                 unknowns,
+                unknown_steps: unk_st,
                 detail,
             } => {
                 let st = steps as u64;
-                let unk = (unknowns.max(1)) as u64;
-                let unk_st = st.saturating_mul(unk);
+                let unk = unknowns as u64;
                 if is_audit {
                     state.audit_steps = state.audit_steps.saturating_add(st);
                     state.audit_unknown_steps = state.audit_unknown_steps.saturating_add(unk_st);
                 } else {
                     state.total_steps = state.total_steps.saturating_add(st);
                     state.total_unknown_steps = state.total_unknown_steps.saturating_add(unk_st);
+                }
+                if is_audit || evaluator.interrupted() {
+                    state.event_log.push(RaceLogEntry {
+                        candidate_id: cand_id,
+                        resolution: rung.label,
+                        interval: None,
+                        action: if is_audit { "audit-interrupted" } else { "interrupted" }.to_owned(),
+                        reason: detail,
+                        steps: st,
+                        unknowns: unk,
+                        unknown_steps: unk_st,
+                    });
+                    return Err(Ok(("paused", "evaluation-interrupted".to_owned())));
+                }
+                {
                     let cand = &mut state.candidates[cand_idx];
                     cand.steps_used = cand.steps_used.saturating_add(st);
                     cand.unknown_steps_used = cand.unknown_steps_used.saturating_add(unk_st);
@@ -1495,9 +1577,9 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
                 artifacts,
                 unknowns,
             } => {
-                let st = point.steps.max(1) as u64;
-                let unk = (unknowns.max(1)) as u64;
-                let unk_st = st.saturating_mul(unk);
+                let st = point.steps as u64;
+                let unk = unknowns as u64;
+                let unk_st = point.unknown_steps(unknowns);
                 if state.objective_unit.is_empty() {
                     state.objective_unit.clone_from(&point.objective_unit);
                 }
@@ -1511,19 +1593,17 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
                 if is_audit {
                     state.audit_steps = state.audit_steps.saturating_add(st);
                     state.audit_unknown_steps = state.audit_unknown_steps.saturating_add(unk_st);
-                    let winner_pt = state
-                        .leader_id
-                        .and_then(|lid| state.candidates.iter().find(|c| c.id == lid))
-                        .and_then(|c| c.fine_point.as_ref());
-                    let would_win = match winner_pt {
-                        None => point.feasible,
-                        Some(wp) => {
-                            (point.feasible && !wp.feasible)
-                                || (point.feasible == wp.feasible
-                                    && point.scalar_objective + 1e-12 < wp.scalar_objective)
-                        }
-                    };
+                    let would_win = point.feasible
+                        && state.beats(&point, cand_id, state.screened_leader_id);
+                    if would_win && state.beats(&point, cand_id, state.leader_id) {
+                        state.leader_id = Some(cand_id);
+                        state.leader_interval = Some([point.scalar_objective; 2]);
+                        *best_artifacts = artifacts;
+                    }
                     let cand = &mut state.candidates[cand_idx];
+                    // Retain the decision and the original screening reason.
+                    // Do not feed an audit back into the search calibration.
+                    cand.fine_point = Some(point.clone());
                     cand.audit_fine_raw_objective = Some(point.raw_objective_qoi);
                     cand.audit_fine_scalar_objective = Some(point.scalar_objective);
                     cand.audit_fine_feasible = Some(point.feasible);
@@ -1573,52 +1653,9 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
                 cand.next_rung = (rung_idx + 1).min(fine_idx + 1);
 
                 // Update online calibration whenever we have multi-rung data on a candidate.
-                let q0_opt = cand
-                    .observations
-                    .iter()
-                    .find(|o| o.rung_index == 0)
-                    .map(|o| o.raw_objective);
-                let q1_opt = if fine_idx >= 2 {
-                    cand.observations
-                        .iter()
-                        .find(|o| o.rung_index == 1)
-                        .map(|o| o.raw_objective)
-                } else {
-                    None
-                };
-                let qf_opt = if rung.is_fine {
-                    Some(point.raw_objective_qoi)
-                } else {
-                    None
-                };
-                if let Some(q0) = q0_opt
-                    && (q1_opt.is_some() || qf_opt.is_some())
-                {
-                    state.calibration.objective.record_anchor(q0, q1_opt, qf_opt);
-                    for ci in 0..m {
-                        let c0 = cand
-                            .observations
-                            .iter()
-                            .find(|o| o.rung_index == 0)
-                            .and_then(|o| o.constraint_values.get(ci).copied());
-                        let c1 = if fine_idx >= 2 {
-                            cand.observations
-                                .iter()
-                                .find(|o| o.rung_index == 1)
-                                .and_then(|o| o.constraint_values.get(ci).copied())
-                        } else {
-                            None
-                        };
-                        let cf = if rung.is_fine {
-                            point.constraint_values.get(ci).copied()
-                        } else {
-                            None
-                        };
-                        if let Some(v0) = c0 {
-                            state.calibration.constraints[ci].record_anchor(v0, c1, cf);
-                        }
-                    }
-                }
+                state
+                    .calibration
+                    .record_rung(&cand.observations, rung_idx, fine_idx);
 
                 if rung.is_fine {
                     let eps = 1e-12 * (1.0 + point.scalar_objective.abs());
@@ -1635,28 +1672,9 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
                         .collect();
                     cand.fine_point = Some(point.clone());
 
-                    let replaces_leader = match state.leader_id {
-                        None => true,
-                        Some(lid) => {
-                            let cur = state
-                                .candidates
-                                .iter()
-                                .find(|c| c.id == lid)
-                                .and_then(|c| c.fine_point.as_ref());
-                            match cur {
-                                None => true,
-                                Some(lp) => {
-                                    (point.feasible && !lp.feasible)
-                                        || (point.feasible == lp.feasible
-                                            && point.scalar_objective < lp.scalar_objective)
-                                        || (!point.feasible
-                                            && !lp.feasible
-                                            && point.max_violation < lp.max_violation)
-                                }
-                            }
-                        }
-                    };
+                    let replaces_leader = state.beats(&point, cand_id, state.leader_id);
                     if replaces_leader {
+                        state.screened_leader_id = Some(cand_id);
                         state.leader_id = Some(cand_id);
                         state.leader_interval = if point.feasible { Some(iv) } else { None };
                         *best_artifacts = artifacts;
@@ -1756,30 +1774,14 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
                 };
             }
         } else {
-            // DFO / Auto: run exact Nelder-Mead over bias-corrected Rung-0 evaluations!
-            // Initial simplex vertices also get Rung 1 (when >= 3 rungs) to build a
+            // DFO / Auto: the derivative-free search runs over bias-corrected Rung-0 evaluations.
+            // Its first designs also get Rung 1 (when >= 3 rungs) to build a
             // Richardson-calibrated Rung-0 bias model with ZERO wasted fine solves.
-            let steps_init: Vec<f64> = (0..n)
-                .map(|j| {
-                    let span = (hi[j] - lo[j]).abs();
-                    let mut h = 0.15 * span;
-                    if x_init[j] + h > hi[j] {
-                        h = -h;
-                    }
-                    if ((x_init[j] + h).clamp(lo[j], hi[j]) - x_init[j]).abs() <= 1.0e-15 {
-                        h = 0.25 * (lo[j] - x_init[j]);
-                    }
-                    h
-                })
-                .collect();
             let scenario_cost = study.spec.scenarios.len().max(1);
             let dfo_total_budget = (study.spec.max_evals / scenario_cost).max(1);
-            let bounds: Vec<[f64; 2]> = lo.iter().zip(&hi).map(|(&a, &b)| [a, b]).collect();
-            let x_tol = study.spec.optimizer.kkt_tol.max(1.0e-9);
             let combos = study.discrete_combos.max(1);
-            let mut stopped_early: Option<Result<(&'static str, String)>> = None;
 
-            while state.dfo_coarse_combo_idx < combos && stopped_early.is_none() {
+            'combos: while state.dfo_coarse_combo_idx < combos {
                 let combo_idx = state.dfo_coarse_combo_idx;
                 let disc = discrete_combo(study, combo_idx);
                 let combo_budget = {
@@ -1790,203 +1792,140 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
                 if combo_budget == 0 {
                     break;
                 }
-                let cfg = NelderMeadConfig {
-                    max_evaluations: combo_budget,
-                    max_simplex_entries: (n + 1) * n + 16,
-                    target: None,
-                    x_tolerance: x_tol,
-                    f_tolerance: x_tol,
-                    bounds: Some(bounds.clone()),
+                let key = StreamKey {
+                    seed: study.spec.seed,
+                    kernel_id: 2913,
+                    tile: 0,
+                    iteration: combo_idx as u64,
                 };
-                let mut nm = NelderMeadState::new(&x_init, &steps_init, cfg)
-                    .map_err(|e| Failure::refused("cli-assembly-study-dfo", e.to_string()))?;
+                let mut search = SimplexSearch::new(
+                    &lo,
+                    &hi,
+                    x_init.clone(),
+                    study.spec.optimizer.kkt_tol,
+                    key,
+                )?;
 
-                // Replay already-completed coarse NM steps deterministically (zero solver work).
-                if !state.dfo_coarse_entries.is_empty() {
-                    let gate = CancelGate::new_clock_free();
-                    let replay_res: Result<()> =
-                        ArenaPool::new(ArenaConfig::default()).scope(|arena| {
-                            let cx = Cx::new(
-                                &gate,
-                                arena,
-                                StreamKey {
-                                    seed: study.spec.seed,
-                                    kernel_id: 2913,
-                                    tile: 0,
-                                    iteration: combo_idx as u64,
-                                },
-                                Budget::INFINITE,
-                                ExecMode::Deterministic,
-                            );
-                            for entry in &state.dfo_coarse_entries {
-                                let _ = nm
-                                    .advance(&cx, 1, &mut |_: &[f64]| {
-                                        Ok::<f64, String>(entry.merit)
-                                    })
-                                    .map_err(|e| {
-                                        Failure::refused(
-                                            "cli-assembly-study-resume",
-                                            format!("multifidelity NM replay failed: {e}"),
-                                        )
-                                    })?;
-                            }
-                            Ok(())
+                while state.dfo_coarse_entries.len() < combo_budget
+                    && let Some(x) = search.next(&state.dfo_coarse_entries)?
+                {
+                    // A pause between two rungs leaves the candidate behind; take it up again.
+                    let existing_idx = state
+                        .candidates
+                        .iter()
+                        .position(|c| c.discrete == disc && same_coords(&c.x, &x));
+                    let idx = if let Some(i) = existing_idx {
+                        i
+                    } else {
+                        let cid = state.candidates.len() + 1;
+                        state.candidates.push(RaceCandidate {
+                            id: cid,
+                            x: x.clone(),
+                            discrete: disc.clone(),
+                            status: CandidateStatus::Active,
+                            next_rung: 0,
+                            observations: Vec::new(),
+                            objective_interval: None,
+                            leader_interval_at_cancel: None,
+                            constraint_intervals: Vec::new(),
+                            cancel_rung: None,
+                            cancel_reason: None,
+                            cancelled_mid_solve: false,
+                            steps_used: 0,
+                            unknown_steps_used: 0,
+                            fine_point: None,
+                            audit_fine_raw_objective: None,
+                            audit_fine_scalar_objective: None,
+                            audit_fine_feasible: None,
+                            audit_would_have_won: None,
                         });
-                    replay_res?;
-                }
-
-                let rem_evals = combo_budget.saturating_sub(nm.evaluations());
-                if rem_evals == 0 {
-                    state.dfo_coarse_combo_idx += 1;
-                    state.dfo_coarse_entries.clear();
-                    continue;
-                }
-
-                let gate = CancelGate::new_clock_free();
-                let adv = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
-                    let cx = Cx::new(
-                        &gate,
-                        arena,
-                        StreamKey {
-                            seed: study.spec.seed,
-                            kernel_id: 2913,
-                            tile: 1,
-                            iteration: state.candidates.len() as u64,
-                        },
-                        Budget::INFINITE,
-                        ExecMode::Deterministic,
-                    );
-                    nm.advance(
-                        &cx,
-                        rem_evals,
-                        &mut |cand_x: &[f64]| -> std::result::Result<f64, String> {
-                            // Deduplicate identical clamped points (zero extra solver work!).
-                            let existing_idx = state
-                                .candidates
-                                .iter()
-                                .position(|c| c.discrete == disc && same_coords(&c.x, cand_x));
-                            let idx = if let Some(i) = existing_idx {
-                                i
-                            } else {
-                                let cid = state.candidates.len() + 1;
-                                state.candidates.push(RaceCandidate {
-                                    id: cid,
-                                    x: cand_x.to_vec(),
-                                    discrete: disc.clone(),
-                                    status: CandidateStatus::Active,
-                                    next_rung: 0,
-                                    observations: Vec::new(),
-                                    objective_interval: None,
-                                    leader_interval_at_cancel: None,
-                                    constraint_intervals: Vec::new(),
-                                    cancel_rung: None,
-                                    cancel_reason: None,
-                                    cancelled_mid_solve: false,
-                                    steps_used: 0,
-                                    unknown_steps_used: 0,
-                                    fine_point: None,
-                                    audit_fine_raw_objective: None,
-                                    audit_fine_scalar_objective: None,
-                                    audit_fine_feasible: None,
-                                    audit_would_have_won: None,
-                                });
-                                let new_i = state.candidates.len() - 1;
-                                if let Err(err_or_stop) = run_candidate_rung(
-                                    &mut state,
-                                    new_i,
-                                    0,
-                                    false,
-                                    &mut evals_this_call,
-                                    &mut best_artifacts,
-                                ) {
-                                    state.candidates.pop();
-                                    stopped_early = Some(err_or_stop);
-                                    return Err("paused-or-failed".to_owned());
-                                }
-                                new_i
-                            };
-                            // On the first 2 initial simplex vertices, also run Rung 1
-                            // (when >= 3 rungs exist) so Richardson `(R0, R1)` calibrates
-                            // the coarse bias before NM takes contraction steps.
-                            // Checked outside the `else` branch so pause/resume between
-                            // R0 and R1 is bit-for-bit idempotent.
-                            if fine_idx >= 2
-                                && idx < (n + 1).min(2)
-                                && !state.candidates[idx]
-                                    .observations
-                                    .iter()
-                                    .any(|o| o.rung_index == 1)
-                                && let Err(err_or_stop) = run_candidate_rung(
-                                    &mut state,
-                                    idx,
-                                    1,
-                                    false,
-                                    &mut evals_this_call,
-                                    &mut best_artifacts,
-                                )
-                            {
-                                stopped_early = Some(err_or_stop);
-                                return Err("paused-or-failed".to_owned());
-                            }
-
-                            // Compute bias-corrected merit at Rung 0 (or Rung 1 if evaluated).
-                            let obs0 = &state.candidates[idx].observations[0];
-                            let q_est = if let Some(obs1) =
-                                state.candidates[idx].observations.iter().find(|o| o.rung_index == 1)
-                            {
-                                let a = state.calibration.objective.alpha_r1_to_fine.unwrap_or(1.0 / 3.0);
-                                obs1.raw_objective + a * (obs1.raw_objective - obs0.raw_objective)
-                            } else if let Some((hat, _)) =
-                                state.calibration.objective.predict_from_r0(obs0.raw_objective)
-                            {
-                                hat
-                            } else {
-                                obs0.raw_objective
-                            };
-                            let (scalar_est, _) = scalarize_objective(obj, q_est);
-                            let mut max_v = 0.0_f64;
-                            for (ci, cspec) in study.spec.constraints.iter().enumerate() {
-                                if let Some(&c0) = obs0.constraint_values.get(ci) {
-                                    let c_est = state.calibration.constraints[ci]
-                                        .predict_from_r0(c0)
-                                        .map_or(c0, |(h, _)| h);
-                                    max_v = max_v.max(constraint_residual(cspec, c_est).max(0.0));
-                                }
-                            }
-                            let merit = scalar_est + 1.0e4 * max_v * max_v;
-                            state.dfo_coarse_entries.push(DfoReplayEntry {
-                                coords: cand_x.to_vec(),
-                                merit,
-                            });
-                            Ok(merit)
-                        },
-                    )
-                });
-
-                if let Some(early) = stopped_early.take() {
-                    match early {
-                        Ok(stop) => {
-                            run_status = stop;
-                            break;
+                        let new_i = state.candidates.len() - 1;
+                        if let Err(err_or_stop) = run_candidate_rung(
+                            &mut state,
+                            new_i,
+                            0,
+                            false,
+                            &mut evals_this_call,
+                            &mut best_artifacts,
+                        ) {
+                            state.candidates.pop();
+                            run_status = err_or_stop?;
+                            break 'combos;
                         }
-                        Err(e) => return Err(e),
+                        new_i
+                    };
+                    // The first 2 designs also run Rung 1 (when >= 3 rungs exist) so Richardson
+                    // `(R0, R1)` calibrates the coarse bias before the simplex contracts.
+                    // Checked outside the `else` branch so pause/resume between
+                    // R0 and R1 is bit-for-bit idempotent.
+                    if fine_idx >= 2
+                        && idx < (n + 1).min(2)
+                        && !state.candidates[idx]
+                            .observations
+                            .iter()
+                            .any(|o| o.rung_index == 1)
+                        && let Err(err_or_stop) = run_candidate_rung(
+                            &mut state,
+                            idx,
+                            1,
+                            false,
+                            &mut evals_this_call,
+                            &mut best_artifacts,
+                        )
+                    {
+                        run_status = err_or_stop?;
+                        break 'combos;
                     }
+
+                    // Bias-corrected objective and limits at Rung 0 (or Rung 1 if evaluated).
+                    let obs0 = &state.candidates[idx].observations[0];
+                    let q_est = if let Some(obs1) = state.candidates[idx]
+                        .observations
+                        .iter()
+                        .find(|o| o.rung_index == 1)
+                    {
+                        let a = state
+                            .calibration
+                            .objective
+                            .alpha_r1_to_fine
+                            .unwrap_or(1.0 / 3.0);
+                        obs1.raw_objective + a * (obs1.raw_objective - obs0.raw_objective)
+                    } else if let Some((hat, _)) = state
+                        .calibration
+                        .objective
+                        .predict_from_r0(obs0.raw_objective)
+                    {
+                        hat
+                    } else {
+                        obs0.raw_objective
+                    };
+                    let (objective, _) = scalarize_objective(obj, q_est);
+                    let residuals = study
+                        .spec
+                        .constraints
+                        .iter()
+                        .enumerate()
+                        .map(|(ci, cspec)| {
+                            obs0.constraint_values.get(ci).map_or(0.0, |&c0| {
+                                let c_est = state.calibration.constraints[ci]
+                                    .predict_from_r0(c0)
+                                    .map_or(c0, |(h, _)| h);
+                                constraint_residual(cspec, c_est)
+                            })
+                        })
+                        .collect();
+                    state.dfo_coarse_entries.push(DfoReplayEntry {
+                        coords: x,
+                        objective,
+                        residuals,
+                    });
                 }
-                match adv {
-                    Ok(rep) => {
-                        if rep.stop != NelderMeadStop::Paused {
-                            state.dfo_coarse_combo_idx += 1;
-                            state.dfo_coarse_entries.clear();
-                        }
-                    }
-                    Err(e) => {
-                        return Err(Failure::refused("cli-assembly-study-dfo", e.to_string()));
-                    }
-                }
+                state.dfo_coarse_combo_idx += 1;
+                state.dfo_coarse_entries.clear();
             }
 
-            // Only top up if NM explored fewer than 3 distinct points (e.g. a
-            // degenerate initial simplex), never inflating normal NM candidate pools.
+            // Only top up if the search solved fewer than 3 distinct designs (a limit of 1 or 2
+            // solves), never inflating a normal candidate pool.
             if run_status.0 == "completed" && n > 0 && state.candidates.len() < 3 {
                 let target_pool = 3usize.min(dfo_total_budget);
                 let extras = build_box_spread_points(&lo, &hi);
@@ -2124,9 +2063,7 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
     // -------------------------------------------------------------------------
     if state.phase == RacePhase::Tournament && run_status.0 == "completed" {
         loop {
-            // Recompute every active candidate's current error intervals from the latest
-            // calibration and cancel any provably losing or constraint-violating candidate
-            // via a real CancelGate/Cx trip!
+            // Use the latest empirical calibration to choose the next solve.
             let mut active_with_priority: Vec<(usize, f64, usize)> = Vec::new();
             for idx in 0..state.candidates.len() {
                 if state.candidates[idx].status != CandidateStatus::Active {
@@ -2137,48 +2074,32 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
                 state.candidates[idx].objective_interval = Some(obj_iv);
                 state.candidates[idx].constraint_intervals = c_ivs.clone();
 
-                // Rule 3: Cancel if ANY constraint violation is certain (`v_lo > 0`).
-                if let Some((ci, v_iv)) = c_ivs
-                    .iter()
-                    .enumerate()
-                    .find(|(_, [v_lo, _])| *v_lo > 0.0)
-                {
-                    let cancel_gate = Arc::new(CancelGate::new_clock_free());
-                    cancel_gate.request();
-                    // Trip the real `Cx` checkpoint before cancelling further rungs.
-                    let cx_cancelled = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
-                        let cx = Cx::new(
-                            &cancel_gate,
-                            arena,
-                            StreamKey {
-                                seed: study.spec.seed,
-                                kernel_id: 2913,
-                                tile: 3,
-                                iteration: state.candidates[idx].id as u64,
-                            },
-                            Budget::INFINITE,
-                            ExecMode::Deterministic,
-                        );
-                        cx.checkpoint().is_err()
+                // There is no solve running between rungs. This is a
+                // heuristic decision to skip work, never a fine-grid proof.
+                let screen = c_ivs.iter().enumerate()
+                    .find(|(_, [lo, _])| *lo > 0.0)
+                    .map(|(ci, iv)| (*iv, format!(
+                        "heuristic-constraint-screen({}: [{:.4e}, {:.4e}])",
+                        study.spec.constraints[ci].name, iv[0], iv[1]
+                    )))
+                    .or_else(|| {
+                        let [lo, hi] = state.leader_interval?;
+                        (obj_iv[0] > hi).then(|| (obj_iv, format!(
+                            "heuristic-dominated-by-leader(cand_lo={:.6e} > leader_hi={hi:.6e}, leader=[{lo:.6e}, {hi:.6e}])",
+                            obj_iv[0]
+                        )))
                     });
-                    debug_assert!(cx_cancelled);
-                    let cur_rung = state.candidates[idx]
-                        .observations
-                        .last()
-                        .map_or(0, |o| o.rung_index);
-                    let cname = study.spec.constraints[ci].name.clone();
-                    let reason = format!(
-                        "constraint-certain-violation({cname}: [{:.4e}, {:.4e}])",
-                        v_iv[0], v_iv[1]
-                    );
-                    state.candidates[idx].status = CandidateStatus::Cancelled;
-                    state.candidates[idx].cancel_rung = Some(cur_rung);
-                    state.candidates[idx].cancel_reason = Some(reason.clone());
-                    state.candidates[idx].leader_interval_at_cancel = state.leader_interval;
+                if let Some((interval, reason)) = screen {
+                    let cand = &mut state.candidates[idx];
+                    let cur_rung = cand.observations.last().map_or(0, |o| o.rung_index);
+                    cand.status = CandidateStatus::Cancelled;
+                    cand.cancel_rung = Some(cur_rung);
+                    cand.cancel_reason = Some(reason.clone());
+                    cand.leader_interval_at_cancel = state.leader_interval;
                     state.event_log.push(RaceLogEntry {
-                        candidate_id: state.candidates[idx].id,
+                        candidate_id: cand.id,
                         resolution: state.ladder.rungs[cur_rung].label.clone(),
-                        interval: Some(*v_iv),
+                        interval: Some(interval),
                         action: "cancelled".to_owned(),
                         reason,
                         steps: 0,
@@ -2187,55 +2108,6 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
                     });
                     continue;
                 }
-
-                // Rule 2: Cancel if best end of candidate interval is strictly worse than
-                // worst end of feasible leader's interval (`obj_lo > leader_hi`).
-                if let Some([l_lo, l_hi]) = state.leader_interval
-                    && obj_iv[0] > l_hi
-                {
-                    let cancel_gate = Arc::new(CancelGate::new_clock_free());
-                    cancel_gate.request();
-                    let cx_cancelled = ArenaPool::new(ArenaConfig::default()).scope(|arena| {
-                        let cx = Cx::new(
-                            &cancel_gate,
-                            arena,
-                            StreamKey {
-                                seed: study.spec.seed,
-                                kernel_id: 2913,
-                                tile: 2,
-                                iteration: state.candidates[idx].id as u64,
-                            },
-                            Budget::INFINITE,
-                            ExecMode::Deterministic,
-                        );
-                        cx.checkpoint().is_err()
-                    });
-                    debug_assert!(cx_cancelled);
-                    let cur_rung = state.candidates[idx]
-                        .observations
-                        .last()
-                        .map_or(0, |o| o.rung_index);
-                    let reason = format!(
-                        "dominated-by-leader(cand_lo={:.6e} > leader_hi={:.6e}; leader=[{:.6e}, {:.6e}])",
-                        obj_iv[0], l_hi, l_lo, l_hi
-                    );
-                    state.candidates[idx].status = CandidateStatus::Cancelled;
-                    state.candidates[idx].cancel_rung = Some(cur_rung);
-                    state.candidates[idx].cancel_reason = Some(reason.clone());
-                    state.candidates[idx].leader_interval_at_cancel = Some([l_lo, l_hi]);
-                    state.event_log.push(RaceLogEntry {
-                        candidate_id: state.candidates[idx].id,
-                        resolution: state.ladder.rungs[cur_rung].label.clone(),
-                        interval: Some(obj_iv),
-                        action: "cancelled".to_owned(),
-                        reason,
-                        steps: 0,
-                        unknowns: 0,
-                        unknown_steps: 0,
-                    });
-                    continue;
-                }
-
                 active_with_priority.push((idx, obj_iv[0], state.candidates[idx].id));
             }
 
@@ -2246,16 +2118,6 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
             active_with_priority.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.2.cmp(&b.2)));
             let pick_idx = active_with_priority[0].0;
             let next_rung = state.candidates[pick_idx].next_rung.min(fine_idx);
-            state.event_log.push(RaceLogEntry {
-                candidate_id: state.candidates[pick_idx].id,
-                resolution: state.ladder.rungs[next_rung].label.clone(),
-                interval: state.candidates[pick_idx].objective_interval,
-                action: "promoted".to_owned(),
-                reason: "interval-overlaps-leader".to_owned(),
-                steps: 0,
-                unknowns: 0,
-                unknown_steps: 0,
-            });
             if let Err(err_or_stop) = run_candidate_rung(
                 &mut state,
                 pick_idx,
@@ -2289,7 +2151,7 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
     if state.phase == RacePhase::Audit && run_status.0 == "completed" {
         for idx in 0..state.candidates.len() {
             if state.candidates[idx].status != CandidateStatus::Cancelled
-                || state.candidates[idx].audit_fine_scalar_objective.is_some()
+                || state.candidates[idx].fine_point.is_some()
             {
                 continue;
             }
@@ -2402,8 +2264,8 @@ pub(super) fn run_multifidelity_design_study_with_evaluator<E: MultifidelityEval
     let wall_consumed_s = wall_total();
     let total_finished = iterates.len();
     let report = state.to_report();
-    let total_steps = state.total_steps;
-    let total_unknown_steps = state.total_unknown_steps;
+    let total_steps = report.total_steps;
+    let total_unknown_steps = report.total_unknown_steps;
     let fine_unit_steps = state.fine_unit_steps;
     let fine_unit_unknowns = state.fine_unit_unknowns;
 
@@ -2625,6 +2487,10 @@ fn quoted(s: &str) -> String {
     out
 }
 
+fn optional_number(v: Option<f64>) -> String {
+    v.map_or_else(|| "null".to_owned(), fmt_f64_json)
+}
+
 fn fmt_f64_json(v: f64) -> String {
     if v.is_finite() {
         format!("{:.17e}", if v == 0.0 { 0.0 } else { v })
@@ -2663,7 +2529,11 @@ fn serialize_race_candidate(c: &RaceCandidate) -> String {
         }
         out.push_str(&fmt_f64_json(v));
     }
-    out.push_str("],\"x_bits\":[");
+    let _ = write!(
+        out,
+        "],\"fine_point\":{},\"x_bits\":[",
+        c.fine_point.as_ref().map_or_else(|| "null".to_owned(), super::serialize_design_point)
+    );
     for (i, &v) in c.x.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -2808,7 +2678,8 @@ pub(super) fn serialize_race_state(s: &MultifidelityRaceState) -> String {
     }
     let _ = write!(
         out,
-        "],\"leader_id\":{},\"leader_interval\":{},\"dfo_coarse_combo_idx\":{},\"dfo_coarse_entries\":[",
+        "],\"screened_leader_id\":{},\"leader_id\":{},\"leader_interval\":{},\"dfo_coarse_combo_idx\":{},\"dfo_coarse_entries\":[",
+        s.screened_leader_id.map_or_else(|| "null".to_owned(), |id| id.to_string()),
         s.leader_id
             .map_or_else(|| "null".to_owned(), |id| id.to_string()),
         serialize_interval(s.leader_interval),
@@ -2818,14 +2689,17 @@ pub(super) fn serialize_race_state(s: &MultifidelityRaceState) -> String {
         if i > 0 {
             out.push(',');
         }
-        out.push_str("{\"coords_bits\":[");
-        for (j, &v) in e.coords.iter().enumerate() {
-            if j > 0 {
-                out.push(',');
-            }
-            out.push_str(&quoted(&f64_bits_hex(v)));
-        }
-        let _ = write!(out, "],\"merit_bits\":{}}}", quoted(&f64_bits_hex(e.merit)));
+        let hex = |values: &[f64]| {
+            let bits: Vec<String> = values.iter().map(|&v| quoted(&f64_bits_hex(v))).collect();
+            bits.join(",")
+        };
+        let _ = write!(
+            out,
+            "{{\"coords_bits\":[{}],\"objective_bits\":{},\"residuals_bits\":[{}]}}",
+            hex(&e.coords),
+            quoted(&f64_bits_hex(e.objective)),
+            hex(&e.residuals),
+        );
     }
     out.push_str("],\"planned_queue\":[");
     for (i, (xs, ds)) in s.planned_queue.iter().enumerate() {
@@ -2899,9 +2773,7 @@ pub(super) fn parse_race_state(v: &JsonValue) -> Result<MultifidelityRaceState> 
         .unwrap_or_default();
 
     let parse_u64 = |obj: &JsonValue, k: &str| -> Result<u64> {
-        obj.f64_field(k)
-            .filter(|n| n.is_finite() && *n >= 0.0)
-            .map(|n| n.round() as u64)
+        count(obj, k)
             .ok_or_else(|| bad(&format!("missing/bad u64 `{k}`")))
     };
     let parse_iv = |val: Option<&JsonValue>| -> Option<[f64; 2]> {
@@ -3017,50 +2889,21 @@ pub(super) fn parse_race_state(v: &JsonValue) -> Result<MultifidelityRaceState> 
                 plan_hash: o.str_field("plan_hash").unwrap_or("").to_owned(),
             });
         }
-        // Reconstruct online calibration deterministically from observed multi-rung anchors.
-        let q0 = observations
-            .iter()
-            .find(|o| o.rung_index == 0)
-            .map(|o| o.raw_objective);
-        let q1 = if fine_idx >= 2 {
-            observations
-                .iter()
-                .find(|o| o.rung_index == 1)
-                .map(|o| o.raw_objective)
-        } else {
-            None
-        };
-        let qf = observations
-            .iter()
-            .find(|o| o.rung_index == fine_idx)
-            .map(|o| o.raw_objective);
-        if let Some(v0) = q0
-            && (q1.is_some() || qf.is_some())
-        {
-            cal.objective.record_anchor(v0, q1, qf);
-            for ci in 0..cal.constraints.len() {
-                let c0 = observations
-                    .iter()
-                    .find(|o| o.rung_index == 0)
-                    .and_then(|o| o.constraint_values.get(ci).copied());
-                let c1 = if fine_idx >= 2 {
-                    observations
-                        .iter()
-                        .find(|o| o.rung_index == 1)
-                        .and_then(|o| o.constraint_values.get(ci).copied())
-                } else {
-                    None
-                };
-                let cf = observations
-                    .iter()
-                    .find(|o| o.rung_index == fine_idx)
-                    .and_then(|o| o.constraint_values.get(ci).copied());
-                if let Some(cv0) = c0 {
-                    cal.constraints[ci].record_anchor(cv0, c1, cf);
+        let fine_point = if let Some(saved) = item.get("fine_point") {
+            match saved {
+                JsonValue::Null => None,
+                value => {
+                    let p = super::parse_design_point(value)?;
+                    if !super::engine::same_design_point(&p, &x, &discrete) {
+                        return Err(Failure::refused("cli-assembly-study-resume", "fine point belongs to another design"));
+                    }
+                    Some(p)
                 }
             }
-        }
-        let fine_point = observations
+        } else {
+            // Older checkpoints recorded full solves as observations only.
+            // A scalar-only legacy audit must be completed again on resume.
+            observations
             .iter()
             .find(|o| o.rung_index == fine_idx)
             .map(|fo| DesignEvalPoint {
@@ -3079,7 +2922,8 @@ pub(super) fn parse_race_state(v: &JsonValue) -> Result<MultifidelityRaceState> 
                 plan_hash: fo.plan_hash.clone(),
                 worst_scenario: None,
                 scenario_results: Vec::new(),
-            });
+            })
+        };
         let constraint_intervals = item
             .get("constraint_intervals")
             .and_then(JsonValue::as_array)
@@ -3125,10 +2969,11 @@ pub(super) fn parse_race_state(v: &JsonValue) -> Result<MultifidelityRaceState> 
             for it in arr {
                 out.push(DfoReplayEntry {
                     coords: parse_bits_vec(it, "coords_bits")?,
-                    merit: parse_f64_bits_hex(
-                        it.str_field("merit_bits")
-                            .ok_or_else(|| bad("missing merit_bits"))?,
+                    objective: parse_f64_bits_hex(
+                        it.str_field("objective_bits")
+                            .ok_or_else(|| bad("missing objective_bits"))?,
                     )?,
+                    residuals: parse_bits_vec(it, "residuals_bits")?,
                 });
             }
             Ok(out)
@@ -3181,6 +3026,26 @@ pub(super) fn parse_race_state(v: &JsonValue) -> Result<MultifidelityRaceState> 
         })
         .transpose()?
         .unwrap_or_default();
+    for e in &event_log {
+        if !matches!(
+            e.action.as_str(),
+            "evaluated-coarse" | "finished" | "finished-new-leader"
+        ) {
+            continue;
+        }
+        let (observations, rung) = candidates
+            .iter()
+            .find(|c| c.id == e.candidate_id)
+            .and_then(|c| {
+                let o = c
+                    .observations
+                    .iter()
+                    .find(|o| o.resolution_label == e.resolution)?;
+                Some((&c.observations, o.rung_index))
+            })
+            .ok_or_else(|| bad("the event log names a solve that no candidate holds"))?;
+        cal.record_rung(observations, rung, fine_idx);
+    }
 
     Ok(MultifidelityRaceState {
         audit_enabled,
@@ -3190,6 +3055,8 @@ pub(super) fn parse_race_state(v: &JsonValue) -> Result<MultifidelityRaceState> 
         constraint_units,
         candidates,
         calibration: cal,
+        screened_leader_id: v.get("screened_leader_id").or_else(|| v.get("leader_id"))
+            .and_then(JsonValue::as_f64).map(|n| n as usize),
         leader_id: v.f64_field("leader_id").map(|n| n.round() as usize),
         leader_interval: parse_iv(v.get("leader_interval")),
         dfo_coarse_combo_idx: parse_u64(v, "dfo_coarse_combo_idx")? as usize,
@@ -3211,6 +3078,17 @@ pub(super) fn parse_race_state(v: &JsonValue) -> Result<MultifidelityRaceState> 
 // `frankensim compare <study-a> <study-b> [<ledger.db>]`
 // ---------------------------------------------------------------------------
 
+// Older studies can be read, but a cached answer that pre-dates the
+// corrected winner and work accounting must not displace a fresh run.
+pub(super) fn current_race(receipt: &JsonValue) -> bool {
+    receipt.get("multifidelity_prune").is_some_and(|p| {
+        p.str_field("schema") == Some(MULTIFIDELITY_RACE_SCHEMA)
+            && p.str_field("work_basis") == Some("search-plus-audit")
+            && p.get("screened_leader_id").is_some()
+    })
+}
+
+#[cfg_attr(test, derive(Default))]
 struct StudySideSummary {
     pointer: String,
     study_id: String,
@@ -3218,78 +3096,46 @@ struct StudySideSummary {
     status: String,
     solver: String,
     pruning_mode: String,
-    winner_x: Vec<f64>,
+    problem: Option<AdmittedStudy>,
+    winner: Option<DesignEvalPoint>,
     raw_objective: Option<f64>,
-    objective_unit: String,
-    total_steps: u64,
-    total_unknown_steps: u64,
+    objective_unit: Option<String>,
+    total_steps: Option<u64>,
+    total_unknown_steps: Option<u64>,
+    audit_steps: Option<u64>,
+    audit_unknown_steps: Option<u64>,
     total_designs: Option<u64>,
     finished_designs: Option<u64>,
     cancelled_designs: Option<u64>,
     wrong_cancellations: Option<u64>,
 }
 
-fn load_study_side(ledger: &Ledger, pointer: &str) -> std::result::Result<StudySideSummary, String> {
-    let hex = pointer
-        .strip_prefix("study-")
-        .ok_or_else(|| format!("`{pointer}` is not a `study-<hash>` run id"))?;
-    let hash = ContentHash::from_hex(hex)
-        .ok_or_else(|| format!("`{pointer}` does not carry a 64-hex receipt hash"))?;
-    let bytes = ledger
-        .get_artifact_bounded(&hash, MAX_ARTIFACT_BYTES)
-        .map_err(|e| format!("ledger read failed for `{pointer}`: {e}"))?
-        .ok_or_else(|| format!("study receipt `{pointer}` not found in ledger"))?;
-    let text =
-        std::str::from_utf8(&bytes).map_err(|_| format!("study receipt `{pointer}` is not UTF-8"))?;
-    let val = JsonValue::parse(text)
-        .map_err(|e| format!("study receipt `{pointer}` JSON parse failed: {e}"))?;
-    if val.str_field("driver") != Some(DRIVER) {
-        return Err(format!(
-            "`{pointer}` is not an assembly study receipt (`driver` mismatch)"
-        ));
-    }
-    let best = val.get("best_design");
-    let winner_x: Vec<f64> = best
-        .and_then(|b| b.get("x"))
-        .and_then(JsonValue::as_array)
-        .map(|a| a.iter().filter_map(JsonValue::as_f64).collect())
-        .unwrap_or_default();
-    let raw_objective = best.and_then(|b| b.f64_field("raw_objective_qoi"));
-    let objective_unit = best
-        .and_then(|b| b.str_field("objective_unit"))
-        .unwrap_or("SI")
-        .to_owned();
-    let evals_used = val.f64_field("evaluations_used").unwrap_or(0.0).round() as u64;
-    let sw = val.get("solver_work");
-    let best_steps = best
-        .and_then(|b| b.f64_field("steps"))
-        .unwrap_or(1.0)
-        .round() as u64;
-    let total_steps = sw
-        .and_then(|s| s.f64_field("steps"))
-        .map(|n| n.round() as u64)
-        .unwrap_or_else(|| evals_used.saturating_mul(best_steps));
-    let total_unknown_steps = sw
-        .and_then(|s| s.f64_field("unknown_steps"))
-        .map(|n| n.round() as u64)
-        .unwrap_or(total_steps);
+fn count(value: &JsonValue, key: &str) -> Option<u64> {
+    value.get(key)?.number_raw()?.parse().ok()
+}
 
-    let (mut total_designs, mut finished_designs, mut cancelled_designs, mut wrong_cancellations) =
-        (None, None, None, None);
-    if let Some(race_hex) = val.str_field("multifidelity_race")
-        && let Some(rh) = ContentHash::from_hex(race_hex)
-        && let Ok(Some(rb)) = ledger.get_artifact_bounded(&rh, MAX_ARTIFACT_BYTES)
-        && let Ok(rt) = std::str::from_utf8(&rb)
-        && let Ok(rv) = JsonValue::parse(rt)
-    {
-        total_designs = rv.f64_field("total_designs").map(|n| n.round() as u64);
-        finished_designs = rv.f64_field("finished_designs").map(|n| n.round() as u64);
-        cancelled_designs = rv.f64_field("cancelled_designs").map(|n| n.round() as u64);
-        wrong_cancellations = rv
-            .f64_field("wrong_cancellations")
-            .map(|n| n.round() as u64);
+fn load_study_side(ledger: &Ledger, pointer: &str) -> std::result::Result<StudySideSummary, String> {
+    let receipt = super::load_receipt(ledger, pointer).map_err(|e| e.message)?;
+    let val = receipt.value;
+    if val.str_field("kind") != Some("design") {
+        return Err(format!("{pointer} is not a design study"));
     }
-    let _ = RECEIPT_KIND;
+    // Reuse the resume reader so the declared assembly, all options and
+    // the exact set of packs come from the ledger, never today's files.
+    let problem = super::reconstruct_admitted_from_ledger(ledger, &val)
+        .ok()
+        .filter(|a| {
+            val.str_field("study_id") == Some(a.study_id.to_hex().as_str())
+                && val.str_field("decision_revision") == Some(super::decision_revision(a))
+        });
+    let best = val.get("best_design");
+    let winner = best.and_then(|b| super::parse_design_point(b).ok());
+    let raw_objective = best.and_then(|b| b.f64_field("raw_objective_qoi"));
+    let objective_unit = best.and_then(|b| b.str_field("objective_unit")).map(str::to_owned);
+    let race = val.get("multifidelity_prune");
+    let counter = |key| race.and_then(|r| count(r, key));
+    let legacy_audit = val.str_field("pruning_mode") == Some("multifidelity-audit") && !current_race(&val);
+    let work = val.get("solver_work").filter(|_| !legacy_audit);
     Ok(StudySideSummary {
         pointer: pointer.to_owned(),
         study_id: val.str_field("study_id").unwrap_or("").to_owned(),
@@ -3300,16 +3146,63 @@ fn load_study_side(ledger: &Ledger, pointer: &str) -> std::result::Result<StudyS
             .str_field("pruning_mode")
             .unwrap_or("exhaustive")
             .to_owned(),
-        winner_x,
+        problem: problem.filter(|_| !legacy_audit),
+        winner,
         raw_objective,
         objective_unit,
-        total_steps,
-        total_unknown_steps,
-        total_designs,
-        finished_designs,
-        cancelled_designs,
-        wrong_cancellations,
+        total_steps: work.and_then(|s| count(s, "steps")),
+        total_unknown_steps: work.and_then(|s| count(s, "unknown_steps")),
+        audit_steps: counter("audit_steps"),
+        audit_unknown_steps: counter("audit_unknown_steps"),
+        total_designs: counter("total_designs"),
+        finished_designs: counter("finished_designs"),
+        cancelled_designs: counter("cancelled_designs"),
+        wrong_cancellations: counter("wrong_cancellations"),
     })
+}
+
+fn valid_winner(side: &StudySideSummary) -> std::result::Result<(&AdmittedStudy, &DesignEvalPoint), &'static str> {
+    if side.status != "completed" {
+        return Err("both studies must have completed");
+    }
+    let study = side.problem.as_ref().ok_or("the retained problem or decision version is unavailable")?;
+    let spec = &study.spec;
+    let point = side.winner.as_ref().ok_or("a study has no complete design")?;
+    if !point.feasible || point.max_violation != 0.0 {
+        return Err("a study has no feasible winner");
+    }
+    if point.x.len() != spec.continuous_vars.len()
+        || point.discrete.len() != spec.discrete_vars.len()
+        || point.x.iter().zip(&spec.continuous_vars).any(|(x, v)| !(v.lower.value..=v.upper.value).contains(x))
+        || point.discrete.iter().zip(&spec.discrete_vars).any(|(&i, v)| i >= v.option_hashes.len())
+    {
+        return Err("the selected coordinates do not match the declared design space");
+    }
+    if side.objective_unit.as_deref().is_none_or(str::is_empty)
+        || spec.objective.as_ref().is_none_or(|o| o.resolved_unit != point.objective_unit)
+    {
+        return Err("the recorded objective unit is missing or inconsistent");
+    }
+    Ok((study, point))
+}
+
+fn compare_winners(left: &StudySideSummary, right: &StudySideSummary) -> std::result::Result<bool, &'static str> {
+    let (a, x) = valid_winner(left)?;
+    let (b, y) = valid_winner(right)?;
+    // An algorithm or budget change alters the source hash. The physical
+    // problem, declared fine model, probe, envelope and choices must agree.
+    if a.assembly_bytes != b.assembly_bytes || a.base_pack_bytes != b.base_pack_bytes
+        || a.spec.analysis != b.spec.analysis
+        || a.spec.objective != b.spec.objective
+        || a.spec.constraints != b.spec.constraints
+        || a.spec.scenarios != b.spec.scenarios
+        || a.spec.continuous_vars != b.spec.continuous_vars
+        || a.spec.discrete_vars != b.spec.discrete_vars
+        || left.objective_unit != right.objective_unit
+    {
+        return Err("the studies differ in model, design space, constraints or objective");
+    }
+    Ok(super::engine::same_design_point(x, &y.x, &y.discrete))
 }
 
 /// Compare two completed `study-<hash>` runs retained in the ledger without
@@ -3360,143 +3253,87 @@ pub(crate) fn compare_study_runs(
         }
     };
 
-    let same_study = left.study_id == right.study_id;
-    let winner_same = left.winner_x.len() == right.winner_x.len()
-        && left
-            .winner_x
-            .iter()
-            .zip(&right.winner_x)
-            .all(|(&a, &b)| (a - b).abs() <= 1e-12 * (1.0 + a.abs().max(b.abs())));
-    let obj_delta = match (left.raw_objective, right.raw_objective) {
-        (Some(a), Some(b)) => Some(b - a),
-        _ => None,
-    };
-    let step_ratio = if right.total_steps > 0 {
-        left.total_steps as f64 / right.total_steps as f64
-    } else {
-        1.0
-    };
-    let step_pct = if left.total_steps > 0 {
-        100.0 * (1.0 - right.total_steps as f64 / left.total_steps as f64)
-    } else {
-        0.0
-    };
-    let work_ratio = if right.total_unknown_steps > 0 {
-        left.total_unknown_steps as f64 / right.total_unknown_steps as f64
-    } else {
-        1.0
-    };
-    let work_pct = if left.total_unknown_steps > 0 {
-        100.0 * (1.0 - right.total_unknown_steps as f64 / left.total_unknown_steps as f64)
-    } else {
-        0.0
-    };
-    let summary = format!(
-        "study {}: {} ({} steps / {} unknown-steps) vs {} ({} steps / {} unknown-steps); winner {}; saved {:.1}% steps ({:.2}x) and {:.1}% solver work ({:.2}x)",
-        left.name,
-        left.pruning_mode,
-        left.total_steps,
-        left.total_unknown_steps,
-        right.pruning_mode,
-        right.total_steps,
+    let same_study = !left.study_id.is_empty() && left.study_id == right.study_id;
+    let comparison = compare_winners(&left, &right);
+    let comparable = comparison.is_ok();
+    let winner_same = comparison.map_or_else(|_| "null".to_owned(), |same| same.to_string());
+    let obj_delta = left.raw_objective.zip(right.raw_objective)
+        .filter(|_| comparable).map(|(a, b)| b - a);
+    let (step_ratio, step_pct) = savings(left.total_steps.filter(|_| comparable), right.total_steps);
+    let (work_ratio, work_pct) = savings(
+        left.total_unknown_steps.filter(|_| comparable),
         right.total_unknown_steps,
-        if winner_same { "identical" } else { "changed" },
-        step_pct,
-        step_ratio,
-        work_pct,
-        work_ratio,
     );
+    let summary = match comparison {
+        Err(why) => format!("Comparison unavailable because {why}."),
+        Ok(same) => {
+            let verdict = if same { "Both selected the same design." } else { "The selected designs differ." };
+            match work_pct {
+                Some(pct) if pct < 0.0 => format!("{verdict} The second run used {:.1}% more unknown-steps.", -pct),
+                Some(pct) => format!("{verdict} The second run saved {pct:.1}% of the unknown-steps."),
+                None => format!("{verdict} Work savings unavailable."),
+            }
+        }
+    };
 
-    let stdout = match mode {
+    // Both representations expose the same observations, including absent
+    // counters. No delta or ratio is defined across incomparable studies.
+    let mut stdout = match mode {
+        OutputMode::Text => format!(
+            "status=ok\ncommand=compare\nkind=study\nsubject={}\nstudy_name={}\nsummary={}\n",
+            escape_text(&subject), escape_text(&left.name), escape_text(&summary),
+        ),
+        OutputMode::Json => format!(
+            "{{\"schema\":{},\"command\":\"compare\",\"status\":\"ok\",\"kind\":\"study\",\"subject\":{},\"study_name\":{},\"summary\":{}",
+            quoted(RESULT_SCHEMA), quoted(&subject), quoted(&left.name), quoted(&summary),
+        ),
+    };
+    let mut append = |key: &str, value: String| match mode {
         OutputMode::Text => {
-            let mut s = String::new();
-            let _ = writeln!(s, "status=ok");
-            let _ = writeln!(s, "command=compare");
-            let _ = writeln!(s, "kind=study");
-            let _ = writeln!(s, "subject={}", escape_text(&subject));
-            let _ = writeln!(s, "study_name={}", escape_text(&left.name));
-            let _ = writeln!(s, "same_study={same_study}");
-            let _ = writeln!(s, "left_run={}", escape_text(&left.pointer));
-            let _ = writeln!(s, "right_run={}", escape_text(&right.pointer));
-            let _ = writeln!(s, "left_mode={}", escape_text(&left.pruning_mode));
-            let _ = writeln!(s, "right_mode={}", escape_text(&right.pruning_mode));
-            let _ = writeln!(s, "winner_same={winner_same}");
-            if let (Some(a), Some(b)) = (left.raw_objective, right.raw_objective) {
-                let _ = writeln!(
-                    s,
-                    "objective={a:.12} -> {b:.12} {} (delta={:.3e})",
-                    left.objective_unit,
-                    b - a
-                );
-            }
-            let _ = writeln!(s, "left_steps={}", left.total_steps);
-            let _ = writeln!(s, "right_steps={}", right.total_steps);
-            let _ = writeln!(s, "step_savings_ratio={step_ratio:.4}");
-            let _ = writeln!(s, "step_savings_pct={step_pct:.2}");
-            let _ = writeln!(s, "left_unknown_steps={}", left.total_unknown_steps);
-            let _ = writeln!(s, "right_unknown_steps={}", right.total_unknown_steps);
-            let _ = writeln!(s, "work_savings_ratio={work_ratio:.4}");
-            let _ = writeln!(s, "work_savings_pct={work_pct:.2}");
-            if let Some(c) = right.cancelled_designs {
-                let _ = writeln!(s, "right_cancelled_designs={c}");
-            }
-            if let Some(f) = right.finished_designs {
-                let _ = writeln!(s, "right_finished_designs={f}");
-            }
-            if let Some(w) = right.wrong_cancellations {
-                let _ = writeln!(s, "right_wrong_cancellations={w}");
-            }
-            let _ = writeln!(s, "summary={}", escape_text(&summary));
-            s
+            let _ = writeln!(stdout, "{key}={value}");
         }
         OutputMode::Json => {
-            let mut s = String::from("{\"schema\":");
-            push_json_string(&mut s, RESULT_SCHEMA);
-            let _ = write!(
-                s,
-                ",\"command\":\"compare\",\"status\":\"ok\",\"kind\":\"study\",\"subject\":{},\"study_name\":{},\"same_study\":{same_study},\"left_run\":{},\"right_run\":{},\"left_mode\":{},\"right_mode\":{},\"left_solver\":{},\"right_solver\":{},\"left_status\":{},\"right_status\":{},\"winner_same\":{winner_same},\"left_raw_objective\":{},\"right_raw_objective\":{},\"objective_delta\":{},\"objective_unit\":{},\"left_steps\":{},\"right_steps\":{},\"step_savings_ratio\":{},\"step_savings_pct\":{},\"left_unknown_steps\":{},\"right_unknown_steps\":{},\"work_savings_ratio\":{},\"work_savings_pct\":{},\"right_total_designs\":{},\"right_finished_designs\":{},\"right_cancelled_designs\":{},\"right_wrong_cancellations\":{},\"summary\":{}}}\n",
-                quoted(&subject),
-                quoted(&left.name),
-                quoted(&left.pointer),
-                quoted(&right.pointer),
-                quoted(&left.pruning_mode),
-                quoted(&right.pruning_mode),
-                quoted(&left.solver),
-                quoted(&right.solver),
-                quoted(&left.status),
-                quoted(&right.status),
-                left.raw_objective
-                    .map_or_else(|| "null".to_owned(), fmt_f64_json),
-                right
-                    .raw_objective
-                    .map_or_else(|| "null".to_owned(), fmt_f64_json),
-                obj_delta.map_or_else(|| "null".to_owned(), fmt_f64_json),
-                quoted(&left.objective_unit),
-                left.total_steps,
-                right.total_steps,
-                fmt_f64_json(step_ratio),
-                fmt_f64_json(step_pct),
-                left.total_unknown_steps,
-                right.total_unknown_steps,
-                fmt_f64_json(work_ratio),
-                fmt_f64_json(work_pct),
-                right
-                    .total_designs
-                    .map_or_else(|| "null".to_owned(), |n| n.to_string()),
-                right
-                    .finished_designs
-                    .map_or_else(|| "null".to_owned(), |n| n.to_string()),
-                right
-                    .cancelled_designs
-                    .map_or_else(|| "null".to_owned(), |n| n.to_string()),
-                right
-                    .wrong_cancellations
-                    .map_or_else(|| "null".to_owned(), |n| n.to_string()),
-                quoted(&summary),
-            );
-            s
+            let _ = write!(stdout, ",\"{key}\":{value}");
         }
     };
+    let string = |s: &str| match mode {
+        OutputMode::Text => escape_text(s),
+        OutputMode::Json => quoted(s),
+    };
+    append("same_study", same_study.to_string());
+    append("comparable", comparable.to_string());
+    append("winner_same", winner_same);
+    append("objective_delta", optional_number(obj_delta));
+    append("objective_unit", left.objective_unit.as_deref().filter(|_| comparable)
+        .map_or_else(|| "null".to_owned(), string));
+    append("step_savings_ratio", optional_number(step_ratio));
+    append("step_savings_pct", optional_number(step_pct));
+    append("work_savings_ratio", optional_number(work_ratio));
+    append("work_savings_pct", optional_number(work_pct));
+    for (prefix, side) in [("left", &left), ("right", &right)] {
+        for (key, value) in [
+            ("run", &side.pointer), ("mode", &side.pruning_mode), ("solver", &side.solver),
+            ("status", &side.status), ("study_id", &side.study_id),
+        ] {
+            append(&format!("{prefix}_{key}"), string(value));
+        }
+        append(&format!("{prefix}_raw_objective"), optional_number(side.raw_objective));
+        append(&format!("{prefix}_objective_unit"), side.objective_unit.as_deref()
+            .map_or_else(|| "null".to_owned(), string));
+        append(&format!("{prefix}_design"), side.winner.as_ref()
+            .map_or_else(|| "null".to_owned(), super::serialize_design_point));
+        for (key, value) in [
+            ("steps", side.total_steps), ("unknown_steps", side.total_unknown_steps),
+            ("audit_steps", side.audit_steps), ("audit_unknown_steps", side.audit_unknown_steps),
+            ("total_designs", side.total_designs), ("finished_designs", side.finished_designs),
+            ("cancelled_designs", side.cancelled_designs), ("wrong_cancellations", side.wrong_cancellations),
+        ] {
+            append(&format!("{prefix}_{key}"), value.map_or_else(|| "null".to_owned(), |n| n.to_string()));
+        }
+    }
+    if mode == OutputMode::Json {
+        stdout.push_str("}\n");
+    }
     CommandOutput {
         exit_code: exit::SUCCESS,
         stdout,
@@ -3509,6 +3346,52 @@ pub(crate) fn compare_study_runs(
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn comparison_requires_compatible_problems_and_complete_card_choices() {
+        let side = || {
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../examples/studies/heatsink_fin_spacing_study.fsim");
+            let mut study = super::super::spec::load_study_from_path(&path, crate::MAX_PROJECT_BYTES).unwrap();
+            study.spec.discrete_vars.push(super::super::spec::DiscreteCardVarSpec {
+                name: "metal".into(), part: "fin_channel".into(), initial_index: 0,
+                option_paths: vec!["a".into(), "b".into()],
+                option_bytes: vec![vec![1], vec![2]],
+                option_hashes: vec![fs_blake3::hash_bytes(&[1]), fs_blake3::hash_bytes(&[2])],
+            });
+            StudySideSummary {
+                status: "completed".into(),
+                problem: Some(study),
+                raw_objective: Some(310.0),
+                objective_unit: Some("K".into()),
+                winner: Some(DesignEvalPoint {
+                    x: vec![0.0009], discrete: vec![0], raw_objective_qoi: 310.0,
+                    objective_unit: "K".into(), scalar_objective: 310.0,
+                    constraint_values: vec![], constraint_units: vec![], constraint_violations: vec![],
+                    max_violation: 0.0, feasible: true, energy_residual_j: None,
+                    steps: 10, plan_hash: "0".repeat(64), worst_scenario: None, scenario_results: vec![],
+                }),
+                ..StudySideSummary::default()
+            }
+        };
+        let (mut a, mut b) = (side(), side());
+        b.solver = "another optimizer".into();
+        assert_eq!(compare_winners(&a, &b), Ok(true));
+        b.winner.as_mut().unwrap().discrete[0] = 1;
+        assert_eq!(compare_winners(&a, &b), Ok(false));
+        for s in [&mut a, &mut b] {
+            s.problem.as_mut().unwrap().spec.continuous_vars.clear();
+            s.winner.as_mut().unwrap().x.clear();
+        }
+        assert_eq!(compare_winners(&a, &b), Ok(false));
+        b.problem.as_mut().unwrap().spec.objective.as_mut().unwrap().sense = ObjectiveSense::Maximize;
+        assert!(compare_winners(&a, &b).is_err());
+        a.winner = None;
+        b.winner = None;
+        assert_eq!(compare_winners(&a, &b), Err("a study has no complete design"));
+        assert_eq!(savings(None, Some(123)), (None, None));
+        assert_eq!(savings(Some(12), Some(24)), (Some(0.5), Some(-100.0)));
+    }
 
     struct PlantedMisleadingEval {
         /// Index of candidate (in LHS order) whose coarse value is severely
@@ -3576,12 +3459,13 @@ mod tests {
             rung: &ResolutionRung,
             gate: &Arc<CancelGate>,
             _leader_hi: Option<f64>,
-            _constraint_err_half_widths: &[f64],
+            _is_audit: bool,
         ) -> Result<ResolutionEvalOutcome> {
             if gate.is_requested() {
                 return Ok(ResolutionEvalOutcome::Cancelled {
                     steps: 0,
                     unknowns: rung.expected_unknowns as usize,
+                    unknown_steps: 0,
                     detail: "pre-cancelled".to_owned(),
                 });
             }
@@ -3736,11 +3620,16 @@ mod tests {
             report.cancelled_designs,
             report.total_designs
         );
-        assert!(
-            report.work_savings_ratio > 1.5,
-            "must save > 1.5x solver work even while rescuing the misleading candidate; got {:.2}x",
-            report.work_savings_ratio
-        );
+        let search_only = report.total_unknown_steps - report.audit_unknown_steps;
+        assert!(report.exhaustive_equivalent_unknown_steps as f64 > 1.5 * search_only as f64);
+        // Replaying every cancelled design pays for its fine solve, too.
+        assert!(report.work_savings_pct.unwrap() < 0.0);
+
+        // A race read back from its ledger must judge the next design as the unbroken one would.
+        let race = out.checkpoint.multifidelity.as_ref().expect("race state");
+        let stored = JsonValue::parse(&serialize_race_state(race)).expect("stored race");
+        let resumed = parse_race_state(&stored).expect("resumed race");
+        assert_eq!(resumed.calibration, race.calibration);
     }
 
     #[test]
@@ -3752,6 +3641,8 @@ mod tests {
         // `wrong_cancellations == 1` rather than hiding it!
         struct HiddenFineSpikeEval {
             spike_x: f64,
+            interrupt: bool,
+            budgeted_x: Option<f64>,
         }
         impl MultifidelityEvaluator for HiddenFineSpikeEval {
             fn evaluate_at_rung(
@@ -3761,13 +3652,26 @@ mod tests {
                 discrete: &[usize],
                 rung: &ResolutionRung,
                 gate: &Arc<CancelGate>,
-                _leader_hi: Option<f64>,
-                _constraint_err_half_widths: &[f64],
+                leader_hi: Option<f64>,
+                is_audit: bool,
             ) -> Result<ResolutionEvalOutcome> {
+                if is_audit {
+                    assert!(rung.is_fine && leader_hi.is_none());
+                    if self.interrupt && (x[0] - self.spike_x).abs() < 1e-6 {
+                        self.interrupt = false;
+                        return Ok(ResolutionEvalOutcome::Cancelled {
+                            steps: 2,
+                            unknowns: 3,
+                            unknown_steps: 6,
+                            detail: "interrupted fine audit".to_owned(),
+                        });
+                    }
+                }
                 if gate.is_requested() {
                     return Ok(ResolutionEvalOutcome::Cancelled {
                         steps: 0,
                         unknowns: 1,
+                        unknown_steps: 0,
                         detail: "pre-cancelled".to_owned(),
                     });
                 }
@@ -3798,17 +3702,18 @@ mod tests {
                     }
                 };
                 let (scalar, _) = scalarize_objective(obj, raw);
+                let residual = constraint_residual(&study.spec.constraints[0], raw);
                 let pt = DesignEvalPoint {
                     x: x.to_vec(),
                     discrete: discrete.to_vec(),
                     raw_objective_qoi: raw,
                     objective_unit: "K".to_owned(),
                     scalar_objective: scalar,
-                    constraint_values: Vec::new(),
-                    constraint_units: Vec::new(),
-                    constraint_violations: Vec::new(),
-                    max_violation: 0.0,
-                    feasible: true,
+                    constraint_values: vec![raw],
+                    constraint_units: vec!["K".to_owned()],
+                    constraint_violations: vec![residual],
+                    max_violation: residual.max(0.0),
+                    feasible: residual <= 0.0,
                     energy_residual_j: Some(0.0),
                     steps: rung.expected_steps as usize,
                     plan_hash: "0".repeat(64),
@@ -3824,10 +3729,11 @@ mod tests {
             fn evaluate_optimum_budget(
                 &mut self,
                 _study: &AdmittedStudy,
-                _best: &DesignEvalPoint,
+                best: &DesignEvalPoint,
                 _best_artifacts: Option<&(AdmittedAssembly, StudyEvalOutcome)>,
                 _consumed_wall_s: f64,
             ) -> Result<Option<BudgetEvalOut>> {
+                self.budgeted_x = Some(best.x[0]);
                 Ok(None)
             }
             fn probe_goodhart(
@@ -3853,6 +3759,9 @@ mod tests {
         )
         .replace("(allow \"fs-dfo\")", "(allow \"fs-uq\")")
         .replace(":method auto", ":method doe")
+        // Every ordinary fine point exceeds the cap. The hidden point is
+        // the only feasible choice, despite its coarse 420 K crossing.
+        .replace("(optimizer ", "(constraint \"cap\" :probe \"fin_peak_temp\" :stat max :relation at-most :limit 300K)\n  (optimizer ")
         .replace("(max-evals 10)", "(max-evals 12)");
         let tmp = std::env::temp_dir().join(format!(
             "fs_29_13_audit_detect_{}.fsim",
@@ -3867,7 +3776,11 @@ mod tests {
         let lo = vec![admitted.spec.continuous_vars[0].lower.value];
         let hi = vec![admitted.spec.continuous_vars[0].upper.value];
         let pts = generate_doe_lhs_points(&admitted, &lo, &hi, 6).expect("lhs points");
-        let mut eval = HiddenFineSpikeEval { spike_x: pts[3][0] };
+        let mut eval = HiddenFineSpikeEval {
+            spike_x: pts[3][0],
+            interrupt: false,
+            budgeted_x: None,
+        };
         let zero_clk = || 0.0_f64;
         let out = run_multifidelity_design_study_with_evaluator(
             &admitted,
@@ -3888,5 +3801,52 @@ mod tests {
             "audit mode must expose an unobservable fine-only spike as wrong_cancellations == 1; got {:?}",
             rep.would_have_won_ids
         );
+        let best = out.checkpoint.best_point.as_ref().unwrap();
+        assert!(best.feasible);
+        assert_eq!(best.x, pts[3]);
+        assert_eq!(best.raw_objective_qoi, 200.0);
+        assert_eq!(eval.budgeted_x, Some(eval.spike_x));
+        assert_ne!(rep.winner_id, rep.screened_leader_id);
+        let first = &rep.candidates[rep.screened_leader_id.unwrap() - 1];
+        assert!(!first.fine_point.as_ref().unwrap().feasible);
+        assert_eq!(rep.winner_id, Some(rep.would_have_won_ids[0]));
+        let corrected = &rep.candidates[rep.winner_id.unwrap() - 1];
+        assert!(corrected.observations.iter().any(|o| !o.feasible && o.constraint_values[0] > 300.0));
+        assert!(corrected.cancel_reason.as_deref().unwrap().starts_with("heuristic-constraint-screen"));
+        assert_eq!(best.constraint_values, [200.0]);
+        assert_eq!(best.constraint_violations, [-100.0]);
+        let state = out.checkpoint.multifidelity.as_ref().unwrap();
+        assert!(state.beats(best, 1, rep.winner_id));
+        assert!(!state.beats(best, 6, rep.winner_id));
+        let retained = JsonValue::parse(&rep.to_json()).unwrap();
+        let selected = &retained.get("candidates").unwrap().as_array().unwrap()[rep.winner_id.unwrap() - 1];
+        assert_eq!(selected.get("fine_point").unwrap().f64_field("raw_objective_qoi"), Some(200.0));
+
+        eval.interrupt = true;
+        eval.budgeted_x = None;
+        let options = PruneOptions { enabled: true, audit: true };
+        let mut paused = run_multifidelity_design_study_with_evaluator(
+            &admitted, options, None, None, 0.0, &zero_clk, &mut eval,
+        ).unwrap();
+        assert_eq!(paused.status, "paused");
+        assert!(eval.budgeted_x.is_none());
+        let progress = paused.multifidelity_report.as_ref().unwrap();
+        let partial = JsonValue::parse(&progress.to_summary_json()).unwrap();
+        assert_eq!(partial.str_field("audit_status"), Some("incomplete"));
+        assert_eq!(partial.get("wrong_cancellations"), Some(&JsonValue::Null));
+        let saved = serialize_race_state(paused.checkpoint.multifidelity.as_ref().unwrap());
+        paused.checkpoint.multifidelity = Some(parse_race_state(&JsonValue::parse(&saved).unwrap()).unwrap());
+        let resumed = run_multifidelity_design_study_with_evaluator(
+            &admitted, options, Some(paused.checkpoint), None, 0.0, &zero_clk, &mut eval,
+        ).unwrap();
+        assert_eq!(resumed.status, "completed");
+        let after = resumed.multifidelity_report.unwrap();
+        assert_eq!(after.winner_id, rep.winner_id);
+        assert_eq!(after.audit_checked, rep.audit_checked);
+        assert_eq!(after.total_steps, rep.total_steps + 2);
+        assert_eq!(after.total_unknown_steps, rep.total_unknown_steps + 6);
+        assert_eq!(resumed.checkpoint.total_steps, after.total_steps);
+        assert_eq!(eval.budgeted_x, Some(eval.spike_x));
+        assert_eq!(after.event_log.iter().map(|e| e.unknown_steps).sum::<u64>(), after.total_unknown_steps);
     }
 }

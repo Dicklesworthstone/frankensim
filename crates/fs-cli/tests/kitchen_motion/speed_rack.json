@@ -1,0 +1,89 @@
+{
+  "archetype_id": "ARCH-KITCHEN-COMMISSARY-3200",
+  "room_width_m": 8.5,
+  "room_depth_m": 4.0,
+  "dt_s": 0.05,
+  "max_duration_s": 10,
+  "fixtures": [
+    {
+      "fixture_id": "combi_bank_south",
+      "archetype_id": "NSF-OVEN-COMBI-20PAN",
+      "station_kind": "combi_oven",
+      "x_min_m": 0.2,
+      "y_min_m": 0.2,
+      "x_max_m": 8.2,
+      "y_max_m": 1.0,
+      "height_m": 1.95
+    },
+    {
+      "fixture_id": "staging_wall_north",
+      "archetype_id": "NSF-PREP-TABLE-SS-60IN",
+      "station_kind": "dock_out",
+      "x_min_m": 0.2,
+      "y_min_m": 2.2192,
+      "x_max_m": 5.2,
+      "y_max_m": 3.8,
+      "height_m": 0.914
+    }
+  ],
+  "racks": [
+    {
+      "rack_id": "speed_rack_1",
+      "initial_center": [
+        1.8,
+        1.6096
+      ],
+      "initial_theta_rad": 0,
+      "min_turn_radius_m": 0.55,
+      "height_m": 1.78,
+      "pan_count": 18
+    },
+    {
+      "rack_id": "speed_rack_2",
+      "initial_center": [
+        6.2,
+        2.7692
+      ],
+      "initial_theta_rad": 0,
+      "min_turn_radius_m": 0.55,
+      "height_m": 1.78,
+      "pan_count": 14
+    },
+    {
+      "rack_id": "speed_rack_3",
+      "initial_center": [
+        7.4,
+        2.7692
+      ],
+      "initial_theta_rad": 0,
+      "min_turn_radius_m": 0.55,
+      "height_m": 1.78,
+      "pan_count": 20
+    }
+  ],
+  "staff": [
+    {
+      "actor_id": "chef_rack_runner",
+      "percentile": "p95",
+      "start_xy": [
+        1.1298,
+        1.6096
+      ],
+      "start_yaw_rad": 0,
+      "max_walk_speed_m_s": 1.0,
+      "actions": [
+        {
+          "kind": "push_steer_speed_rack",
+          "duration_s": 8,
+          "rack_id": "speed_rack_1",
+          "target_xy": [
+            5.6,
+            1.6096
+          ],
+          "target_yaw_rad": 0,
+          "load_mass_kg": 68
+        }
+      ]
+    }
+  ]
+}

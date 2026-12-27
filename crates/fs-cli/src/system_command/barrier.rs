@@ -1,17 +1,10 @@
-//! Live CLI evaluator for offline-certified Putinar SOS polynomial safety
-//! barrier certificates (`fs-system::sos_barrier`, Artifact G6).
+//! `frankensim [--json] system barrier-check`: evaluate a compiled polynomial rule of
+//! `fs-system::sos_barrier` at a state or along a [`super::SystemScene`] run.
 //!
-//! Exposes `frankensim [--json] system barrier-check`:
-//! - `--list` lists all four pre-compiled flagship barriers with their
-//!   certified margins, CBF decay rates, and minimum interval-Cholesky pivots.
-//! - `<barrier> (--state x0[,x1,...] | --temp-c <C> | --stress-mpa <MPa>)`
-//!   evaluates the zero-allocation barrier polynomial `h(x)` and fails closed
-//!   (`exit::REFUSED`) on `Unsafe` (`h(x) < 0`) or `InvalidState` (wrong
-//!   dimension or non-finite coordinate).
-//! - `<barrier> --scene <scene.json> --probe <elem.field[,...]> [...]`
-//!   steps a real [`super::SystemScene`] through `fs-system` and evaluates the
-//!   compiled SOS barrier across the initial state and every accepted step,
-//!   reporting the worst-case (minimum) `sos_barrier_margin` and timestamp.
+//! Every rule is withheld today, so every evaluation is refused with the reasons and
+//! `--list` prints them. A rule opens when it accepts its object at rest, its
+//! coordinates have a physical scale, and `LIMIT_SOURCES` cites its limit. A polynomial
+//! certificate proves a property of the polynomial, not of a pan or a string.
 
 #![forbid(unsafe_code)]
 
@@ -30,22 +23,42 @@ use super::{SystemScene, read, refusal};
 use crate::{CommandOutput, exit, push_json_string};
 
 const BARRIER_CHECK_SCHEMA: &str = "frankensim.system.barrier-check.v1";
-const BARRIER_LIST_SCHEMA: &str = "frankensim.system.barrier-list.v1";
+const BARRIER_LIST_SCHEMA: &str = "frankensim.system.barrier-list.v2";
 const BARRIER_NO_CLAIM: &str = "Putinar SOS barrier check evaluates the offline-certified Layer-L3 polynomial on the supplied or simulated discrete trajectory samples only; inter-sample excursions and unmodeled physics remain outside this certificate.";
 
 const BARRIER_HELP: &str = "Usage: frankensim [--json] system barrier-check --list
-       frankensim [--json] system barrier-check <barrier> --state <x0[,x1,...]>
-       frankensim [--json] system barrier-check kitchen-ptfe-260c --temp-c <degC>
-       frankensim [--json] system barrier-check piano-gold-string-uts --stress-mpa <MPa>
-       frankensim [--json] system barrier-check <barrier> --scene <scene.json> --probe <elem.field[,...]>
-           [--probe-kelvin | [--offset <o0[,...]>] [--scale <s0[,...]>]]
 
-Evaluate an offline-certified Putinar SOS polynomial barrier certificate from
-`fs-system::sos_barrier` against a point state or a live `fs-system` scene
-trajectory. Safe and Warning return exit 0; Unsafe (h(x) < 0) and InvalidState
-(NaN/Inf/dimension mismatch) refuse fail-closed with exit 4. Combine with
-`--explain-level 0..3` to project `sos_barrier_margin` onto a DecisionCard.
+Withheld. The rules describe a neighbourhood of a set point, not a limit of the real
+object. The pan rule rejects a pan at 20 C, the string rule rejects a slack string, and
+no rule cites a source for its limit. Every evaluation is refused with exit 4 until that
+changes. `--list` gives the reasons for each rule.
 ";
+
+/// Published limit of a rule, with the temperature or strain rate it holds for:
+/// `(rule name, source)`. None is recorded yet.
+const LIMIT_SOURCES: &[(&str, &str)] = &[];
+
+/// Why the answer of `barrier` may not be shown; empty when it may.
+fn withheld_reasons(barrier: &CompiledBarrier) -> Vec<String> {
+    let at_rest: Option<(&[f64], &str)> = match barrier.name {
+        "kitchen-ptfe-260c" => Some((&[-3.0], "a pan at 20 C")),
+        "piano-gold-string-uts" => Some((&[-1.5], "a slack string")),
+        _ => None,
+    };
+    let mut reasons = Vec::new();
+    match at_rest {
+        Some((state, object)) => {
+            if let BarrierVerdict::Unsafe { margin } = barrier.check(state) {
+                reasons.push(format!("it rejects {object} (h = {margin:.2}, limit 0)"));
+            }
+        }
+        None => reasons.push("its coordinates have no physical scale".to_string()),
+    }
+    if !LIMIT_SOURCES.iter().any(|(name, _)| *name == barrier.name) {
+        reasons.push("no source is recorded for its limit".to_string());
+    }
+    reasons
+}
 
 fn quote(s: &str) -> String {
     let mut out = String::new();
@@ -55,7 +68,7 @@ fn quote(s: &str) -> String {
 
 fn barrier_coords_note(name: &str) -> &'static str {
     match name {
-        "kitchen-ptfe-260c" => "x0 = (T_C - 200.0) / 60.0 (|x0| <= 0.5 safe, |x0| >= 1.0 unsafe >= 260 C)",
+        "kitchen-ptfe-260c" => "x0 = (T_C - 200.0) / 60.0",
         "wright-flyer-stall-ground" => "(x0, x1) = (alpha_norm, speed_dev)",
         "steam-turbine-overspeed" => "(x0, x1) = (omega_dev, temp_dev)",
         "piano-gold-string-uts" => "x0 = (sigma_mpa - 1500.0) / 1000.0",
@@ -95,7 +108,7 @@ fn verdict_margin(v: BarrierVerdict) -> Option<f64> {
 }
 
 fn render_list(json: bool) -> CommandOutput {
-    if json {
+    let stdout = if json {
         let mut out = format!(
             "{{\"schema\":{},\"command\":\"system-barrier-list\",\"barriers\":[",
             quote(BARRIER_LIST_SCHEMA)
@@ -104,44 +117,36 @@ fn render_list(json: bool) -> CommandOutput {
             if idx > 0 {
                 out.push(',');
             }
+            let reasons: Vec<String> = withheld_reasons(b).iter().map(|r| quote(r)).collect();
             let _ = write!(
                 out,
-                "{{\"name\":{},\"nvars\":{},\"nterms\":{},\"unsafe_margin\":{:.17e},\"cbf_alpha\":{:.17e},\"certified_min_pivot\":{:.17e},\"coordinates\":{}}}",
+                "{{\"name\":{},\"nvars\":{},\"coordinates\":{},\"withheld\":{},\"reasons\":[{}]}}",
                 quote(b.name),
                 b.nvars,
-                b.nterms,
-                b.unsafe_margin,
-                b.cbf_alpha,
-                b.certified_min_pivot,
                 quote(barrier_coords_note(b.name)),
+                !reasons.is_empty(),
+                reasons.join(","),
             );
         }
         out.push_str("]}\n");
-        CommandOutput {
-            exit_code: exit::SUCCESS,
-            stdout: out,
-            stderr: String::new(),
-        }
+        out
     } else {
-        let mut out = String::from("Flagship Putinar SOS barriers (fs-system::sos_barrier):\n");
+        let mut out = String::from("Polynomial rules in fs-system::sos_barrier:\n");
         for b in FLAGSHIP_BARRIERS {
-            let _ = writeln!(
-                out,
-                "  {} (nvars={}, nterms={}, unsafe_margin={}, cbf_alpha={}, min_pivot={}) — {}",
-                b.name,
-                b.nvars,
-                b.nterms,
-                b.unsafe_margin,
-                b.cbf_alpha,
-                b.certified_min_pivot,
-                barrier_coords_note(b.name),
-            );
+            let reasons = withheld_reasons(b);
+            let status = if reasons.is_empty() {
+                "available".to_string()
+            } else {
+                format!("withheld, {}", reasons.join("; "))
+            };
+            let _ = writeln!(out, "  {} - {status}", b.name);
         }
-        CommandOutput {
-            exit_code: exit::SUCCESS,
-            stdout: out,
-            stderr: String::new(),
-        }
+        out
+    };
+    CommandOutput {
+        exit_code: exit::SUCCESS,
+        stdout,
+        stderr: String::new(),
     }
 }
 
@@ -184,7 +189,7 @@ fn render_eval(report: &BarrierEvalReport, json: bool) -> CommandOutput {
 
     if json {
         let mut out = format!(
-            "{{\"schema\":{},\"command\":\"system-barrier-check\",\"barrier\":{},\"nvars\":{},\"verdict\":{},\"sos_barrier_margin\":{margin_json},\"nominal_margin\":{margin_json},\"unsafe_margin\":{:.17e},\"cbf_alpha\":{:.17e},\"certified_min_pivot\":{:.17e},\"evaluated_points\":{},\"state\":[",
+            "{{\"schema\":{},\"command\":\"system-barrier-check\",\"barrier\":{},\"nvars\":{},\"verdict\":{},\"sos_barrier_margin\":{margin_json},\"unsafe_margin\":{:.17e},\"cbf_alpha\":{:.17e},\"certified_min_pivot\":{:.17e},\"evaluated_points\":{},\"state\":[",
             quote(BARRIER_CHECK_SCHEMA),
             quote(report.barrier.name),
             report.barrier.nvars,
@@ -287,6 +292,20 @@ pub(super) fn run_barrier_check(args: &[OsString], json: bool) -> CommandOutput 
             json,
         );
     };
+
+    let reasons = withheld_reasons(barrier);
+    if !reasons.is_empty() {
+        return refusal(
+            exit::REFUSED,
+            "system-barrier-withheld",
+            &format!(
+                "rule `{}` is withheld because {}",
+                barrier.name,
+                reasons.join(", and ")
+            ),
+            json,
+        );
+    }
 
     let mut state_arg: Option<String> = None;
     let mut temp_c_arg: Option<String> = None;

@@ -261,8 +261,14 @@ fn srm1453_slab_stationary_adjoint_verifies_gradient_and_respects_source_limits(
     );
     assert!(
         out.stdout
-            .contains("\"optimum_verdicts\":\"slab_heat_limit:indeterminate\""),
-        "independent face tolerances leave the certificate domain at the optimum: {}",
+            .contains("\"optimum_verdicts\":\"slab_heat_limit:pass\""),
+        "every term of the optimum has a number, and they fit under the limit: {}",
+        out.stdout
+    );
+    assert!(
+        out.stdout
+            .contains("\"decision_revision\":\"assembly-decision-v11\""),
+        "{}",
         out.stdout
     );
 }
@@ -446,7 +452,7 @@ fn lagged_thermocouple_adjoint_follows_each_accepted_step_before_sampling() {
     let receipt = json.get("receipt").unwrap();
     assert_eq!(
         receipt.str_field("decision_revision"),
-        Some("assembly-decision-v8")
+        Some("assembly-decision-v11")
     );
     let checks = receipt
         .get("probe_gradient_verifications")
@@ -762,6 +768,40 @@ fn beat_frequency_uses_the_probe_clock_on_fixed_and_adaptive_traces() {
             "{tag}: {hz} vs {expected} Hz"
         );
     }
+}
+
+#[test]
+fn restarting_the_same_assembly_study_keeps_the_sealed_step_and_allows_more_work() {
+    let study = repo_root().join("examples/studies/hairspring_rate_study.fsim");
+    let dir = scratch_dir("hairspring-restart");
+    let shared = dir.join("shared.db");
+    let run = |db: &Path, budget: &str| {
+        let out = run_cli(&[
+            "--json",
+            "study",
+            study.to_str().unwrap(),
+            db.to_str().unwrap(),
+            "--budget",
+            budget,
+        ]);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{}", out.stderr);
+        extract_str(&out.stdout, "run")
+    };
+    let operations = || {
+        fs_ledger::Ledger::open(shared.to_str().unwrap())
+            .unwrap()
+            .visible_op_ids(fs_ledger::MAIN_BRANCH, None)
+            .unwrap()
+    };
+
+    let first = run(&shared, "1");
+    let before = operations();
+    assert!(!before.is_empty());
+    assert_eq!(run(&shared, "1"), first);
+    assert_eq!(operations(), before);
+    let second = run(&shared, "2");
+    assert_ne!(second, first);
+    assert_eq!(second, run(&dir.join("fresh.db"), "2"));
 }
 
 #[test]
@@ -2835,7 +2875,7 @@ fn binary_cli_proves_unit_admission_budget_refusals_partials_and_resume_accounti
     let p1_rec = p1_val.get("receipt").unwrap();
     let p1_used = p1_rec.f64_field("evaluations_used").unwrap() as usize;
     let p1_rem = p1_rec.f64_field("evaluations_remaining").unwrap() as usize;
-    assert!(p1_used > 0 && p1_used + p1_rem == 60, "used={p1_used} rem={p1_rem}");
+    assert!(p1_used > 0 && p1_used + p1_rem == 120, "used={p1_used} rem={p1_rem}");
     let p1_bs = p1_rec.get("budget_summary").unwrap();
     assert_eq!(p1_bs.f64_field("verification_evals"), Some(4.0));
 
@@ -2858,8 +2898,8 @@ fn binary_cli_proves_unit_admission_budget_refusals_partials_and_resume_accounti
     let p2_used = p2_rec.f64_field("evaluations_used").unwrap() as usize;
     let p2_rem = p2_rec.f64_field("evaluations_remaining").unwrap() as usize;
     assert!(
-        p2_used >= p1_used && p2_used + p2_rem == 60 && p2_used <= 60,
-        "claimed=60 paused_used={p1_used} final_used={p2_used} rem={p2_rem}"
+        p2_used >= p1_used && p2_used + p2_rem == 120 && p2_used <= 120,
+        "claimed=120 paused_used={p1_used} final_used={p2_used} rem={p2_rem}"
     );
     assert_eq!(
         p2_rec.get("budget_summary").unwrap().f64_field("verification_evals"),
@@ -2924,9 +2964,14 @@ fn six_input_slab_tangent_retains_asymmetric_tail_and_exact_central_band() {
         &base[base.find("(uncertainty").unwrap()..]
     )
     .replace(":method anytime-pass-prob", ":method tangent");
-    let q0 = (0.00111 - 0.0000424 * 41.0 + 0.000115 * 297.15) * 0.25 * 0.25 * 20.0 / 0.01343;
+    let conductivity = |mean: f64| 0.00111 - 0.0000424 * 41.0 + 0.000115 * mean;
+    let q0 = conductivity(297.15) * 0.25 * 0.25 * 20.0 / 0.01343;
     let scale = 0.015 * q0;
-    let tail = b.powi(6) / (720.0 * 2.0 * (2.0 * b).powi(5));
+    // One more kelvin on a face passes the conductivity at that face, and the card's line gives
+    // the warm face 3.4 % more than the mean and the cold one as much less.
+    let warm = conductivity(307.15) / conductivity(297.15);
+    let cold = conductivity(287.15) / conductivity(297.15);
+    let tail = b.powi(6) / (720.0 * 2.0 * (2.0 * b).powi(5) * warm * cold);
     for (tag, relation, x, expected) in [
         ("denied", "at-most", 0.9, 0.95),
         ("center", "at-most", 0.9, 0.95),
@@ -2982,9 +3027,9 @@ fn six_input_slab_tangent_retains_asymmetric_tail_and_exact_central_band() {
             k * 0.015,
         ];
         assert_eq!(gradient.len(), widths.len());
-        for (i, (g, hw)) in gradient.iter().zip(widths).enumerate() {
+        let references = [b, b, b, b * warm, b * cold, 1.0];
+        for (i, ((g, hw), reference)) in gradient.iter().zip(widths).zip(references).enumerate() {
             let actual = g.as_f64().unwrap().abs() * hw / scale;
-            let reference = if i == 5 { 1.0 } else { b };
             assert!(
                 (actual - reference).abs() < 1e-10,
                 "input {i}: {actual} vs {reference}"
@@ -3238,17 +3283,38 @@ fn uq_v2_semantics_authority_ceiling_mixed_cards_and_legacy_v1_identification() 
     );
 }
 
-/// Calibrate a real NIST SRM 1453 1-D conduction slab `.fsim` assembly so its steady
-/// conductance `G = k * ly * lz / lx` equals `1.000000000000 W/K` exactly at `297.15 K`,
-/// making the real `fs-system` `slab_heat_rate` probe satisfy `Q(T_hot) = (T_hot - 297.15 K) * 1 W/K`.
+/// Calibrate a real 1-D conduction slab `.fsim` assembly so its steady conductance
+/// `G = k * ly * lz / lx` equals `1.000000000000 W/K` exactly, making the real `fs-system`
+/// `slab_heat_rate` probe satisfy `Q(T_hot) = (T_hot - 297.15 K) * 1 W/K`. Its polyester sheet has
+/// one conductivity without a temperature; a card with a curve would bend that line.
 fn write_unit_conductance_slab_assembly(root: &Path, dir: &Path) -> (PathBuf, PathBuf) {
-    let pack_path = root.join("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+    let sheet = root.join("data/matdb/seed-v1/ensinger-tecapet-white");
+    let pack_path = dir.join("polyester.fsmcdpk");
+    let fs_matdb::compiler::CompiledPack::Material(properties) =
+        fs_matdb::compiler::own::compile_folder(&sheet, None).unwrap()
+    else {
+        panic!("expected the polyester property sheet")
+    };
+    let state = fs_matdb::MaterialStateId {
+        chemistry: "ensinger-tecapet-white".into(),
+        phase: "solid".into(),
+        process: "TECAPET white PET stock shapes".into(),
+        revision: 0,
+    };
+    let pack = fs_matdb::NormalizedMaterialCardPack::new(state, properties).unwrap();
+    std::fs::write(&pack_path, pack.to_bytes()).unwrap();
     let base_asm =
         std::fs::read_to_string(root.join("examples/assemblies/srm1453_slab.fsim")).unwrap();
+    let foam = &base_asm[base_asm.find(":material").unwrap()..base_asm.find(":physics").unwrap()];
+    let base_asm = base_asm.replace(
+        foam,
+        r#":material "ensinger-tecapet-white"
+    :query-at (source-grade-tecapet-white 1 source-temperature-known 0
+               source-moisture-condition-known 0 source-pressure-known 0)
+    "#,
+    );
 
-    // Drop the SRM 1453 20 K certificate `:covered-by-source` line on our synthetic affine
-    // unit-conductance assembly (so we do not claim SP 260-175 20 K model-form coverage on
-    // `dT in [0, 5] K`), while still using the real NIST SRM 1453 material card & `fs-system` physics.
+    // Drop the `:covered-by-source` line: that source measured the foam, not this sheet.
     let base_unclaimed: String = base_asm
         .lines()
         .filter(|l| !l.contains(":covered-by-source"))
@@ -3269,10 +3335,15 @@ fn write_unit_conductance_slab_assembly(root: &Path, dir: &Path) -> (PathBuf, Pa
         dir,
         "calib",
     );
-    assert!(g_base > 0.05 && g_base < 1.0, "unexpected SRM 1453 G_base={g_base}");
+    // The producer's 0.31 W/(m K).
+    let by_hand = 0.31 * 0.25 * 0.25 / 0.01343;
+    assert!(
+        (g_base - by_hand).abs() < 1.0e-11,
+        "G_base={g_base}, by hand {by_hand}"
+    );
 
-    // Scale `ly = lz = 0.25 / sqrt(G_base)` so `G = k * ly * lz / lx = 1.0 W/K` exactly!
-    let side_m = 0.25 / g_base.sqrt();
+    // Choose the area directly from the published value, independently of the solver.
+    let side_m = (0.01343_f64 / 0.31).sqrt();
     let unit_asm = base_unclaimed
         .replace(
             "(box 0.01343m 0.25m 0.25m)",
@@ -3340,7 +3411,8 @@ fn independent_proof_of_affine_and_real_slab_uq_statistics_cards_and_unsupported
 
     let root = repo_root();
     let dir = scratch_dir("proof-17-9-uq");
-    let (unit_asm, srm_pack) = write_unit_conductance_slab_assembly(&root, &dir);
+    let (unit_asm, unit_pack) = write_unit_conductance_slab_assembly(&root, &dir);
+    let srm_pack = root.join("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
 
     // 1. Exact affine unit case via REAL `fs-system` physics + real `study`, `report`, `package`:
     //    `X = T_hot - 297.15K ~ Uniform(0, 2) K`, `Y = slab_heat_rate = X W`.
@@ -3371,7 +3443,7 @@ fn independent_proof_of_affine_and_real_slab_uq_statistics_cards_and_unsupported
     :requirement (requirement "half_cut" :probe "slab_heat_rate" :stat final :relation {relation} :limit {limit}))
 )"#,
             unit_asm.to_str().unwrap(),
-            srm_pack.to_str().unwrap(),
+            unit_pack.to_str().unwrap(),
         )
     };
 
@@ -3517,7 +3589,7 @@ fn independent_proof_of_constrained_optimum_forward_fd_kkt_residuals_and_fallbac
 
     let root = repo_root();
     let dir = scratch_dir("proof-17-9-kkt");
-    let (unit_asm, srm_pack) = write_unit_conductance_slab_assembly(&root, &dir);
+    let (unit_asm, unit_pack) = write_unit_conductance_slab_assembly(&root, &dir);
 
     // 1. REAL physics constrained quadratic optimum through `frankensim study`, `report`, `package`:
     //    `minimize 0.5 * (Q - 2.0)^2` s.t. `Q <= 1.0`, where `Q = (T_hot - 297.15K) * 1.0 W/K`!
@@ -3542,7 +3614,7 @@ fn independent_proof_of_constrained_optimum_forward_fd_kkt_residuals_and_fallbac
   (optimizer :method adjoint :gradient-tol 1e-4 :kkt-tol 1e-6 :max-iters 40)
 )"#,
         unit_asm.to_str().unwrap(),
-        srm_pack.to_str().unwrap(),
+        unit_pack.to_str().unwrap(),
     );
     let quad_sp = dir.join("exact_quad_constrained.fsim");
     let quad_db = dir.join("exact_quad_constrained.db");
@@ -3581,8 +3653,10 @@ fn independent_proof_of_constrained_optimum_forward_fd_kkt_residuals_and_fallbac
     let best = rep_json.get("best_design").unwrap();
     let t_star = best.get("x").unwrap().as_array().unwrap()[0].as_f64().unwrap();
     let delta_t_star = t_star - 297.15;
+    // On the allowed side of the limit, by at most twice the tolerance of the 5 W that the bounds span.
+    assert_eq!(best.get("feasible"), Some(&J::Bool(true)));
     assert!(
-        (delta_t_star - 1.0).abs() < 1.0e-6,
+        (delta_t_star - 1.0).abs() <= 1.0e-5,
         "expected constrained optimum x=1.0, got {delta_t_star}"
     );
 
@@ -3643,11 +3717,17 @@ fn independent_proof_of_constrained_optimum_forward_fd_kkt_residuals_and_fallbac
         ),
     )
     .unwrap();
-    let q_plus =
-        forward_run_probe_final(&p_plus, &srm_pack, "stationary", "slab_heat_rate", &dir, "plus");
+    let q_plus = forward_run_probe_final(
+        &p_plus,
+        &unit_pack,
+        "stationary",
+        "slab_heat_rate",
+        &dir,
+        "plus",
+    );
     let q_minus = forward_run_probe_final(
         &p_minus,
-        &srm_pack,
+        &unit_pack,
         "stationary",
         "slab_heat_rate",
         &dir,
@@ -3765,7 +3845,7 @@ fn independent_proof_of_constrained_optimum_forward_fd_kkt_residuals_and_fallbac
         &auto_fb_sp,
         nonsmooth_base
             .replace(":method adjoint", ":method auto")
-            .replace("(max-evals 60)", "(max-evals 12)"),
+            .replace("(max-evals 120)", "(max-evals 12)"),
     )
     .unwrap();
     let auto_fb = run_cli(&[
@@ -3823,13 +3903,9 @@ fn independent_proof_of_constrained_optimum_forward_fd_kkt_residuals_and_fallbac
     let lb_env = J::parse(&lb_out.stdout).unwrap();
     let lb_rec = lb_env.get("receipt").unwrap();
     assert_eq!(lb_rec.str_field("stop_reason"), Some("kkt-converged"));
-    let lb_t_star = lb_rec
-        .get("best_design")
-        .unwrap()
-        .get("x")
-        .unwrap()
-        .as_array()
-        .unwrap()[0]
+    let lb_best = lb_rec.get("best_design").unwrap();
+    assert_eq!(lb_best.get("feasible"), Some(&J::Bool(true)));
+    let lb_t_star = lb_best.get("x").unwrap().as_array().unwrap()[0]
         .as_f64()
         .unwrap();
     assert!(
@@ -3946,6 +4022,16 @@ fn exact_prefix_cli_resume_parity_source_free_and_tamper_version_refusals() {
     let fo_full_env = J::parse(&fo_full_out.stdout).unwrap();
     let fo_full_rec = fo_full_env.get("receipt").unwrap();
     assert_eq!(fo_full_rec.str_field("stop_reason"), Some("kkt-converged"));
+    // The speed limit is what stops the load: more force brings the mass closer to its target. A
+    // tolerance in SI units once ended this study at 13.34 N, with speed to spare.
+    let best = fo_full_rec.get("best_design").unwrap();
+    let speed = best.get("constraint_values").unwrap().as_array().unwrap()[0]
+        .as_f64()
+        .unwrap();
+    assert!(
+        speed <= 0.32 && speed > 0.32 - 2.0e-6,
+        "ended at {speed} m/s, not at 0.32 m/s"
+    );
 
     let fo_p1 = run_cli(&[
         "frankensim",
@@ -4531,6 +4617,25 @@ fn exact_prefix_cli_resume_parity_source_free_and_tamper_version_refusals() {
     // 5. Real tamper drills: tampered source, tampered card pack, tampered
     //    dimension, tampered cursor, and corrupted native LHS checkpoint bytes!
     // -------------------------------------------------------------------------
+    // 4c. A checkpoint from before a slab's conductivity followed its faces cannot be continued.
+    let held_rec = lhs_p1_rec_raw.replacen("assembly-decision-v11", "assembly-decision-v3", 1);
+    assert_ne!(held_rec, lhs_p1_rec_raw);
+    let held_run = seal_synthetic_receipt(&lhs_db_for_tamper, &lhs_sid, &[], &held_rec);
+    let held = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &held_run,
+        lhs_db_for_tamper.to_str().unwrap(),
+    ]);
+    assert_eq!(held.exit_code, exit::REFUSED);
+    assert!(
+        held.stderr.contains("predates temperature-dependent slab"),
+        "{}",
+        held.stderr
+    );
+
     // 5a. Tampered study source -> `cli-assembly-study-resume-identity`
     let bad_src = fo_src.replace(":target 0.009m", ":target 0.011m");
     let bad_src_hash = fs_blake3::hash_bytes(bad_src.as_bytes()).to_hex();
@@ -5114,7 +5219,7 @@ fn all_six_tracked_resumable_studies_plus_discrete_and_forced_stop_match_unbroke
         false,
     );
 
-    // 5. Transient CHT DFO (`heatsink_fin_spacing_study.fsim`, converges in 6 evals -> 2+2+2 split)
+    // 5. Transient CHT DFO (`heatsink_fin_spacing_study.fsim`, ends on its upper bound after 5 solves: 2+2+1)
     compare_unbroken_vs_split(
         "05_heatsink_cht_dfo",
         &root.join("examples/studies/heatsink_fin_spacing_study.fsim"),
@@ -5261,6 +5366,21 @@ fn assembly_study_multi_scenario_operating_envelope_robustness_for_doe_and_dfo()
     assert!(full.stdout.contains("\"name\":\"surge_load\""), "{}", full.stdout);
     assert!(full.stdout.contains("\"goodhart_guard\":{"), "{}", full.stdout);
     let full_trace = extract_str(&full.stdout, "trace_hash");
+    let check_work = |output: &str, points: usize| {
+        let json = json_read::JsonValue::parse(output).unwrap();
+        let rec = json.get("receipt").unwrap();
+        let runs = rec.get("best_design").unwrap().get("scenario_results").unwrap().as_array().unwrap();
+        assert_eq!(runs.len(), 2);
+        let paid = rec.get("solver_work").unwrap();
+        // Fifty 1 ms steps per load, no second charge for the envelope.
+        assert_eq!(paid.f64_field("steps"), Some((points * 2 * 50) as f64));
+        let expected: f64 = runs.iter().map(|s| {
+            assert_eq!(s.f64_field("steps"), Some(50.0));
+            50.0 * s.f64_field("unknowns").unwrap()
+        }).sum();
+        assert_eq!(paid.f64_field("unknown_steps"), Some(points as f64 * expected));
+    };
+    check_work(&full.stdout, 4);
 
     // Split 2 design points (4 solves) + resume 2 design points (4 solves) -> bit-identical trace_hash!
     let db_split = dir.join("doe_split.db");
@@ -5277,6 +5397,7 @@ fn assembly_study_multi_scenario_operating_envelope_robustness_for_doe_and_dfo()
     assert!(part1.stdout.contains("\"status\":\"paused\""), "{}", part1.stdout);
     assert!(part1.stdout.contains("\"iterations_completed\":2"), "{}", part1.stdout);
     assert!(part1.stdout.contains("\"evaluations_used\":4"), "{}", part1.stdout);
+    check_work(&part1.stdout, 2);
     let run_ptr = extract_str(&part1.stdout, "run");
     let part2 = run_cli(&[
         "frankensim",
@@ -5289,6 +5410,7 @@ fn assembly_study_multi_scenario_operating_envelope_robustness_for_doe_and_dfo()
     assert_eq!(part2.exit_code, exit::SUCCESS, "stderr={}", part2.stderr);
     assert!(part2.stdout.contains("\"status\":\"completed\""), "{}", part2.stdout);
     assert!(part2.stdout.contains("\"evaluations_used\":8"), "{}", part2.stdout);
+    check_work(&part2.stdout, 4);
     assert_eq!(
         extract_str(&part2.stdout, "trace_hash"),
         full_trace,

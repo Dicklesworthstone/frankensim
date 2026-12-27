@@ -209,6 +209,12 @@ fn retained_output(ledger: &Ledger, op: i64, kind: &str) -> ContentHash {
         .unwrap_or_else(|| panic!("missing retained output {kind} for op {op}"))
 }
 
+/// The report page of a finished run, as JSON.
+fn page(ledger: &Ledger, report_op: i64) -> String {
+    let kept = retained_output(ledger, report_op, "assembly-report-json");
+    String::from_utf8(ledger.get_artifact(&kept).unwrap().unwrap()).unwrap()
+}
+
 fn check_retained_package(ledger: &Ledger, report_op: i64, expected_root: &str) {
     let pkg_h = retained_output(ledger, report_op, "assembly-evidence-package");
     let pkg_json = String::from_utf8(ledger.get_artifact(&pkg_h).unwrap().unwrap()).unwrap();
@@ -627,6 +633,16 @@ fn adaptive_oscillator_tolerance_refines_the_analytic_step_response() {
             let exact = 0.05 * (1.0 - (-t).exp() * ((omega * t).cos() + (omega * t).sin() / omega));
             max_error = max_error.max((actual - exact).abs());
         }
+        // The page names the crest, 0.0805 m; the last value is 0.0668 m. Of the nine sample times
+        // the exact response is highest at 0.375 s, by 0.002 m, far more than the tight run's error.
+        if relative_tol < 0.001 {
+            let shown = page(&ledger, out.stages[5].op_id);
+            let course = shown.split("\"over_time\": [").nth(1).unwrap();
+            let crest = course.split("\"maximum\":").nth(1).unwrap();
+            let time = json_number_field(crest, "time_s");
+            assert!((time - 0.375).abs() < 1.0e-9, "{course}");
+            assert_eq!(json_number_field(crest, "value"), values[3], "{course}");
+        }
         let window = exp.window_ledger_json.as_deref().unwrap();
         let intervals = times.len() - 1;
         assert_eq!(json_number_field(window, "steps") as usize, 2 * intervals);
@@ -736,6 +752,22 @@ fn assembly1_thermo_mech_slider_runs_explains_and_resumes_at_every_stage() {
     let plan_hash = json_str_field(&report_json, "plan_hash");
     assert_eq!(plan_hash.len(), 64);
     check_retained_package(&fresh_ledger, fresh.stages[5].op_id, pkg_root);
+    // The page names the card, the numbers taken from it and who gives them. A run resumed
+    // below has to write the same page.
+    let steel = &packs.materials()[0];
+    let shown = page(&fresh_ledger, fresh.stages[5].op_id);
+    for words in [
+        "\"region\": \"slider\"".to_owned(),
+        format!("{}; card {}", steel.identity(), steel.card().to_hex()),
+        "\"thermal_conductivity\": \"not read from this card\"".to_owned(),
+        "\"specific_heat\": \"500 J/(kg K) at 293.15 K\"".to_owned(),
+        "\"density\": \"8000 kg/m^3 at 293.15 K\"".to_owned(),
+        "asm-rho".to_owned(),
+        "asm-cp".to_owned(),
+        format!("pack {}\"", steel.root().to_hex()),
+    ] {
+        assert!(shown.contains(&words), "missing `{words}` in {shown}");
+    }
 
     let run_id = SolveRunId::parse_hex(&fresh.run).unwrap();
     let explained = explain_assembly_run(&fresh_ledger, run_id).expect("explain succeeds");
@@ -848,6 +880,21 @@ fn assembly2_two_body_thermal_with_interface_card_and_timing_probe() {
         series_json.contains("\"name\":\"hot_temp\"")
             && series_json.contains("\"name\":\"hot_cross\"")
     );
+    let shown = page(&ledger, out.stages[5].op_id);
+    // A thermocouple has a course; a timing probe holds one instant and has none.
+    let course = shown.split("\"over_time\": [").nth(1).unwrap();
+    let course = course.split("\n  ],").next().unwrap();
+    assert!(course.contains("\"hot_temp\""), "{course}");
+    assert!(!course.contains("hot_cross"), "{course}");
+    for words in [
+        "\"region\": \"hot\"",
+        "\"region\": \"cold\"",
+        "\"region\": \"interface joint_tim\"",
+        "\"other_values\": [\"thermal conductance 20 W/K at 300.00 K",
+        "contact-g; pack ",
+    ] {
+        assert!(shown.contains(words), "missing `{words}` in {shown}");
+    }
     // 500 W into 500 J/K raises T by ~1 K/s -> crosses 300.05 K well before 0.2 s!
     assert!(
         !series_json
@@ -1384,14 +1431,15 @@ fn shear_film_third_body_qoi_budget_handles_unstated_and_stated_viscosity() {
   (interface "film" :kind shear-film :a "rotor" :b "pad" :fluid "test-oil" :gap 0.001m :fluid-at (T 300K) :area 0.01m^2)
   (probe "rotor_vel" :kind field-quantity :target "rotor" :sample-rate 200Hz :quantity "velocity-x" :dims (1 0 -1 0 0 0))
   (requirement "v_end" :probe "rotor_vel" :stat final :relation at-most :limit 0.95m/s))"#;
-    let run_with = |unc| {
+    let run_source = |source: &str, unc| {
         let p = CardPackSet::admit(vec![
             body.clone(),
             claim_pack("test-oil", "dynamic_viscosity", 2.0, visc, unc),
         ])
         .unwrap();
-        run_budget(&p, src)
+        run_budget(&p, source)
     };
+    let run_with = |unc| run_source(src, unc);
     let u = run_with(UncertaintyModel::Unstated);
     assert!(
         u.contains("\"kind\":\"parameters\",\"state\":\"no-data\"")
@@ -1430,6 +1478,25 @@ fn shear_film_third_body_qoi_budget_handles_unstated_and_stated_viscosity() {
     let (narrow, wide) = (term(0.25), term(0.5));
     assert!(narrow > 0.0 && wide > 1.5 * narrow, "{narrow} {wide}");
     assert_eq!(wide.to_bits(), json_term_val(&s, "parameters").to_bits());
+    // The same cards, but the file says the pad is PVC and the oil is ISO VG 46.
+    // Neither card mentions a grade, so no verdict can rest on their values.
+    let graded = src
+        .replacen(":query-temp 300K", ":query-at (T 300K grade-pvc 1)", 1)
+        .replace("(T 300K) :area", "(T 300K grade-iso-vg-46 1) :area");
+    let g = run_source(
+        &graded,
+        UncertaintyModel::HalfWidth {
+            half_width: 0.5,
+            confidence: 0.95,
+        },
+    );
+    for needle in [
+        "\"kind\":\"parameters\",\"state\":\"no-data\"",
+        "no source on the card mentions: grade-iso-vg-46 (dynamic_viscosity), grade-pvc (density)",
+        "\"outcome\":\"indeterminate\"",
+    ] {
+        assert!(g.contains(needle), "missing `{needle}` in {g}");
+    }
 }
 
 #[test]
@@ -1504,6 +1571,16 @@ fn srm1453_slab_stationary_matches_closed_form_and_refuses_transient() {
         ("cli-assembly-fidelity-analysis", true)
     );
     let (out, _) = r(AssemblyAnalysisMode::Stationary).unwrap();
+    // This surface supplies conductivity at the live mean of the faces.
+    let shown = page(&l, out.stages[5].op_id);
+    let words = "\"0.03354 W/(m K) at 297.15 K (reference value)\"";
+    assert!(shown.contains(words), "{shown}");
+    assert!(!shown.contains("\"over_time\""), "{shown}");
+    let html = retained_output(&l, out.stages[5].op_id, "assembly-report-html");
+    let html = String::from_utf8(l.get_artifact(&html).unwrap().unwrap()).unwrap();
+    assert!(html.contains("<h2>1. Answer</h2>"));
+    assert!(html.contains("slab_heat_limit: slab_heat_rate"), "{html}");
+    assert!(html.contains("remain after allowing for the known errors"));
     let exp = explain_assembly_run(&l, SolveRunId::parse_hex(&out.run).unwrap()).unwrap();
     let ps = exp.probe_series_json.unwrap();
     let t = ps
@@ -1518,10 +1595,10 @@ fn srm1453_slab_stationary_matches_closed_form_and_refuses_transient() {
     assert!((q - qr).abs() / qr <= 1.0e-12 && ps.contains("stationary.residual_norm"));
     let qb = exp.qoi_budget_json.unwrap();
     for k in [
-        "\"outcome\":\"indeterminate\"",
-        "\"unmeasured_terms\":[\"model-form\"]",
+        "\"outcome\":\"pass\"",
+        "\"unmeasured_terms\":[]",
         "\"kind\":\"discretization\",\"state\":\"negligible\"",
-        "\"kind\":\"model-form\",\"state\":\"no-data\"",
+        "\"kind\":\"model-form\",\"state\":\"measured\"",
         "Independent face inputs",
         "covered by source",
     ] {
@@ -1531,13 +1608,14 @@ fn srm1453_slab_stationary_matches_closed_form_and_refuses_transient() {
     let run_src = |src: &str, packs: &CardPackSet, mode| {
         run_assembly(&l, src.as_bytes(), packs, mode, &mut step_clock(0.1), cp)
     };
-    let q_of = |a: &str, b: &str| {
-        let (o, _) = run_src(&s_str.replace(a, b), &p, AssemblyAnalysisMode::Stationary).unwrap();
+    let budget_of = |src: &str| {
+        let (o, _) = run_src(src, &p, AssemblyAnalysisMode::Stationary).unwrap();
         explain_assembly_run(&l, SolveRunId::parse_hex(&o.run).unwrap())
             .unwrap()
             .qoi_budget_json
             .unwrap()
     };
+    let q_of = |a: &str, b: &str| budget_of(&s_str.replace(a, b));
     // Independent endpoint oracle for the known response, including the
     // declared 5 mW observation error. A cross-category sum misses 3.262 W.
     let k = 0.00111 - 0.0000424 * 41.0 + 0.000115 * 297.15;
@@ -1556,11 +1634,24 @@ fn srm1453_slab_stationary_matches_closed_form_and_refuses_transient() {
         (qr + width - hi).abs() < 1e-11 && qr - width <= lo,
         "{lo} {hi} {qb}"
     );
+    // The faces may lie 19.9 to 20.1 K apart while the source measured 20 K. What that can hide
+    // follows from the averages it states on both sides, if conductivity never falls with warmth.
+    // The slab's own average is the card's at the mean of the faces, 0.05 K off at most.
+    let mean_k = |t: f64| 0.00111 - 0.0000424 * 41.0 + 0.000115 * t;
+    let more = (20.0 * mean_k(313.0) * 1.015 - 4.25 * mean_k(293.0) * 0.985) / 15.75
+        - 0.985 * mean_k(297.10);
+    let less = 1.015 * mean_k(297.20)
+        - (20.0 * mean_k(281.0) * 0.985 - 3.95 * mean_k(301.0) * 1.015) / 16.05;
+    let form = more.max(less) * 0.2505_f64.powi(2) / 0.01318 * 0.1;
+    let stated = json_term_val(&qb, "model-form");
+    assert!((stated - form).abs() < 1e-9 && form > 1.7e-3, "{form} {qb}");
     assert!(lo < 3.262 && hi > 3.262);
     let gap = q_of("3.35W", "3.262W");
     assert!(gap.contains("\"outcome\":\"indeterminate\""), "{gap}");
-    assert_eq!(json_number_field(&gap, "decision_headroom"), 0.0, "{gap}");
-    assert!(q_of("3.35W", "2.95W").contains("\"outcome\":\"indeterminate\""));
+    // The known interval straddles the limit. No missing term needs a bound.
+    assert!(gap.contains("\"unmeasured_terms\":[]"), "{gap}");
+    assert!(gap.contains("\"decision_headroom\":null"), "{gap}");
+    assert!(q_of("3.35W", "2.95W").contains("\"outcome\":\"fail\""));
     assert!(q_of("3.35W", "3.20W").contains("\"outcome\":\"indeterminate\""));
     // In this separate model the two prescribed faces are fixed. Only the
     // ambient temperature varies, which does not change either Dirichlet value.
@@ -1572,33 +1663,47 @@ fn srm1453_slab_stationary_matches_closed_form_and_refuses_transient() {
         ("2.95W", "fail"),
         ("3.20W", "indeterminate"),
     ] {
-        let (o, _) = run_src(
-            &fixed.replace("3.35W", limit),
-            &p,
-            AssemblyAnalysisMode::Stationary,
-        )
-        .unwrap();
-        let budget = explain_assembly_run(&l, SolveRunId::parse_hex(&o.run).unwrap())
-            .unwrap()
-            .qoi_budget_json
-            .unwrap();
+        let budget = budget_of(&fixed.replace("3.35W", limit));
         assert_eq!(json_str_field(&budget, "outcome"), verdict, "{budget}");
         assert!(budget.contains("\"unmeasured_terms\":[]"), "{budget}");
         assert!(budget.contains("\"kind\":\"model-form\",\"state\":\"negligible\""));
         assert_eq!(json_term_val(&budget, "boundary-conditions"), 0.0);
     }
-    let drop_m = q_of(
+    let missing = s_str.replace(
         "(envelope measurement :probe \"slab_heat_rate\" :half-width 0.005W :source \"declared apparatus tolerance (not measured)\")",
         "",
     );
+    let drop_m = budget_of(&missing);
     assert!(
         drop_m.contains("\"outcome\":\"indeterminate\"")
-            && drop_m.contains("\"unmeasured_terms\":[\"model-form\",\"measurement\"]")
+            && drop_m.contains("\"unmeasured_terms\":[\"measurement\"]")
+    );
+    assert!(
+        json_number_field(&drop_m, "decision_headroom") > 0.0,
+        "{drop_m}"
+    );
+    // With a missing observation error the permitted magnitude is zero
+    // once even the other terms reach the limit.
+    let overlap = budget_of(&missing.replace("3.35W", "3.20W"));
+    assert_eq!(
+        json_number_field(&overlap, "decision_headroom"),
+        0.0,
+        "{overlap}"
     );
     let assert_ref = |src: &str, packs: &CardPackSet, mode, needle: &str| {
         let w = run_src(src, packs, mode).unwrap_err().what;
         assert!(w.contains(needle), "expected `{needle}` in `{w}`");
     };
+    // All measured axes still match. An additional condition on this
+    // single-property slab must not disappear into the ambient defaults.
+    for (axis, value) in [("effective-stress", "1000Pa"), ("saturation", "1")] {
+        assert_ref(
+            &s_str.replace(":query-at (", &format!(":query-at ({axis} {value} ")),
+            &p,
+            AssemblyAnalysisMode::Stationary,
+            &format!("does not cover condition `{axis}`"),
+        );
+    }
     assert_ref(
         &s_str.replace("0.01343m", "0.0254m"),
         &p,
@@ -1962,7 +2067,10 @@ fn gas_piston_fsim_adiabatic_finite_g_and_transient_oracles() {
     assert!((f_osc - w_ad2.sqrt() / TAU).abs() / (w_ad2.sqrt() / TAU) <= 1e-6);
     assert!(ad_z[2].abs() <= 1e-6);
 
-    let wall = "\n  (part \"frame\" :kind driven-body :geometry (box 0.1m 0.1m 0.1m) :material \"steel-music-wire-ligo-p1400229\" :query-temp 293.15K :physics (mechanics) :fidelity lumped)\n  (interface \"wall\" :kind thermal-contact :a \"gas\" :b \"frame\" :card \"AISI-304\" :family \"thermal-conductance\")";
+    let wall = r#"
+  (part "frame" :kind driven-body :geometry (box 0.1m 0.1m 0.1m) :material "steel-music-wire-ligo-p1400229" :query-temp 293.15K :physics (mechanics) :fidelity lumped)
+  (interface "wall" :kind thermal-contact :a "gas" :b "frame" :card "AISI-304" :family "thermal-conductance"
+    :accept-substitute "the piston oracle prescribes a constant wall conductance independently of the material pair")"#;
     let th_src = gas_fsim(" thermal", wall, f_amb);
     let th_m = run_one(&th_src, AssemblyAnalysisMode::Modal);
     let th_f = pvals(&th_m.probe_series_json, "modal.frequency_hz");
@@ -2114,7 +2222,7 @@ fn dry_friction_fsim_stick_slip_and_refusals() {
   (part "block" :kind rigid-body :geometry (box 1m 1m 1m) :material "unit-mat" :query-temp 300K :physics (mechanics thermal) :fidelity lumped :initial (:position (0m 0m 0m) :orientation (1 0 0 0) :linear-velocity (0.1m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s) :temperature 300K))
   (part "belt" :kind driven-body :geometry (box 1m 1m 1m) :material "unit-mat" :query-temp 300K :physics (mechanics) :fidelity lumped)
   (joint "spring" :kind prismatic :parent root :child "block" :axis (1 0 0) :stiffness 100N/m)
-  (interface "pad" :kind mechanical-contact :a "block" :b "belt" :card "S355-ground" :family "dry-friction" :normal-force 10N :heat-partition-a 0.6 :initial-slip 0m/s :query-at (sliding_speed 0.1m/s))
+  (interface "pad" :kind mechanical-contact :a "block" :b "belt" :card "S355-ground" :family "dry-friction" :normal-force 10N :heat-partition-a 0.6 :initial-slip 0m/s :query-at (sliding_speed 0.1m/s) :accept-substitute "a unit body has no friction card")
   (source "belt_v" :part "belt" :port "mechanics" :history (constant 0.1m/s))
   (probe "block_pos" :kind field-quantity :target "block" :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 500Hz)
   (probe "block_vel" :kind field-quantity :target "block" :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 500Hz)
@@ -2148,6 +2256,25 @@ fn dry_friction_fsim_stick_slip_and_refusals() {
             && rcpt.contains("heat_partition_a")
             && rcpt.contains("heat_partition_ambient")
             && exp.qoi_budget_json.as_deref().unwrap().contains("temp_cap")
+    );
+    // The friction was measured on S355 and the bodies are not S355: the stored verdict says so,
+    // with the author's reason, and leaves the card's part of the error budget open.
+    let budget = exp.qoi_budget_json.as_deref().unwrap();
+    for told in [
+        "a joint card stands in for other materials",
+        "measured between `S355-ground` and `S355-ground`, used between `unit-mat` and `unit-mat`",
+        "a unit body has no friction card",
+    ] {
+        assert!(budget.contains(told), "missing `{told}` in {budget}");
+    }
+    let silent = stick_slip.replace(
+        " :accept-substitute \"a unit body has no friction card\"",
+        "",
+    );
+    let msg = run_dry_fsim(&ledger, &packs, &silent).unwrap_err();
+    assert!(
+        msg.contains("`S355-ground`") && msg.contains("`unit-mat`"),
+        "{msg}"
     );
     let wj = exp.window_ledger_json.as_deref().unwrap();
     let res: f64 = wj
@@ -2221,7 +2348,7 @@ fn dry_friction_fsim_effusivity_heat_partition() {
   (time-plan :horizon 0.6s :dt 0.002s :sample-rate 500Hz)
   (part "a" :kind rigid-body :geometry (box 0.1m 0.1m 0.1m) :material "eff-a" :query-temp 300K :physics (mechanics thermal) :fidelity lumped :initial (:position (0m 0m 0m) :orientation (1 0 0 0) :linear-velocity (1m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s) :temperature 300K))
   (part "b" :kind rigid-body :geometry (box 0.1m 0.1m 0.1m) :material "eff-b" :query-temp 300K :physics (mechanics thermal) :fidelity lumped :initial (:position (0m 0m 0m) :orientation (1 0 0 0) :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s) :temperature 300K))
-  (interface "pad" :kind mechanical-contact :a "a" :b "b" :card "S355-ground" :family "dry-friction" :normal-force 40N :heat-partition-effusivity 1)
+  (interface "pad" :kind mechanical-contact :a "a" :b "b" :card "S355-ground" :family "dry-friction" :normal-force 40N :heat-partition-effusivity 1 :accept-substitute "test bodies")
   (probe "a_temp" :kind field-quantity :target "a" :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 500Hz)
   (probe "b_temp" :kind field-quantity :target "b" :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 500Hz))"#;
     let id = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, src).unwrap()).unwrap();
@@ -2335,7 +2462,7 @@ fn dry_friction_fsim_reversing_table_belt() {
   (time-plan :horizon 0.8s :dt 0.002s :sample-rate 500Hz)
   (part "block" :kind rigid-body :geometry (box 1m 1m 1m) :material "unit-mat" :query-temp 300K :physics (mechanics thermal) :fidelity lumped :initial (:position (0m 0m 0m) :orientation (1 0 0 0) :linear-velocity (0m/s 0m/s 0m/s) :angular-velocity (0rad/s 0rad/s 0rad/s) :temperature 300K))
   (part "belt" :kind driven-body :geometry (box 1m 1m 1m) :material "unit-mat" :query-temp 300K :physics (mechanics) :fidelity lumped)
-  (interface "pad" :kind mechanical-contact :a "block" :b "belt" :card "S355-ground" :family "dry-friction" :normal-force 10N)
+  (interface "pad" :kind mechanical-contact :a "block" :b "belt" :card "S355-ground" :family "dry-friction" :normal-force 10N :accept-substitute "test bodies")
   (source "belt_v" :part "belt" :port "mechanics" :history (table (0s 0m/s) (0.2s 0.6m/s) (0.4s -0.6m/s) (0.8s -0.6m/s)))
   (probe "block_vel" :kind field-quantity :target "block" :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 500Hz)
   (probe "block_temp" :kind field-quantity :target "block" :quantity "temperature" :dims (0 0 0 1 0 0) :sample-rate 500Hz))"#;
@@ -2348,6 +2475,13 @@ fn dry_friction_fsim_reversing_table_belt() {
     );
     assert!((rvel[100] - 0.6).abs() <= 1e-12 && (rtmp[100] - 300.0).abs() <= 1e-12);
     assert!((rvel.last().unwrap() + 0.6).abs() <= 1e-12 && *rtmp.last().unwrap() > 300.003);
+    // No requirement here, so no verdict: the report itself names the stand-in card.
+    let kept = retained_output(&ledger, rexp.stages[5].1, "assembly-report-json");
+    let report = String::from_utf8(ledger.get_artifact(&kept).unwrap().unwrap()).unwrap();
+    assert!(
+        report.contains("interface:pad") && report.contains("used between `unit-mat`"),
+        "{report}"
+    );
     let bad = rev.replace(
         "(table (0s 0m/s) (0.2s 0.6m/s) (0.4s -0.6m/s) (0.8s -0.6m/s))",
         "(table (0s 0m/s))",
@@ -2529,7 +2663,29 @@ fn a_gear_pair_fsim_turns_the_wheel_at_the_tooth_ratio() {
         gear("wheel", 40, "0.006m", 0.0),
     );
     let ledger = Ledger::open(":memory:").unwrap();
-    let id = SolveRunId::parse_hex(&run_dry_fsim(&ledger, &packs, &src).unwrap()).unwrap();
+    // Interrupt immediately before the page is sealed. Reusing the trace
+    // must preserve the gear checks and the mesh stiffness from the card.
+    let mut clock = step_clock(0.1);
+    let stop = AssemblyCancelPlan {
+        cancel_after: Some(AssemblyStage::Probe),
+        cancel_pre_publish: None,
+    };
+    let failed = run_assembly(
+        &ledger,
+        src.as_bytes(),
+        &packs,
+        AssemblyAnalysisMode::Transient,
+        &mut clock,
+        stop,
+    )
+    .unwrap_err();
+    assert_eq!(failed.code, "cli-solve-cancelled");
+    let id = SolveRunId::parse_hex(failed.run.as_deref().unwrap()).unwrap();
+    let (resumed, _) =
+        resume_assembly(&ledger, id, &mut clock, AssemblyCancelPlan::default()).unwrap();
+    let report = page(&ledger, resumed.stages.last().unwrap().op_id);
+    assert!(report.contains("gear-mesh:m"), "{report}");
+    assert!(report.contains("mesh stiffness 500 N m/rad"), "{report}");
     let exp = explain_assembly_run(&ledger, id).unwrap();
     let pj = exp.probe_series_json.as_deref();
     let (a1, a2) = (
@@ -2699,7 +2855,7 @@ fn a_hertz_reaction_loads_a_sleds_dry_friction_from_its_fsim() {
   {} {} {} {}
   (joint "drop" :kind prismatic :parent root :child "ball" :axis (0 0 1))
   (interface "seat" :kind hertz-contact :a "ball" :b "flat" :maximum-force 1000N :maximum-penetration 0.0001m :initial-closure {delta:.24}m)
-  (interface "pad" :kind mechanical-contact :a "sled" :b "base" :card "S355-ground" :family "dry-friction" :reference-normal-force 40N :initial-slip 0.1m/s :query-at (sliding_speed 0.1m/s))
+  (interface "pad" :kind mechanical-contact :a "sled" :b "base" :card "S355-ground" :family "dry-friction" :reference-normal-force 40N :initial-slip 0.1m/s :query-at (sliding_speed 0.1m/s) :accept-substitute "test bodies")
   (interface "press" :kind normal-load :a "sled" :b "ball")
   (probe "sled_v" :kind field-quantity :target "sled" :quantity "velocity" :dims (1 0 -1 0 0 0) :sample-rate 10000Hz)
   (probe "ball_x" :kind field-quantity :target "ball" :quantity "position" :dims (1 0 0 0 0 0) :sample-rate 10000Hz))"#,
@@ -3706,7 +3862,7 @@ fn anchor_escapement_fsim_emerges_amplitude_from_card_and_geometry() {
   (joint "staff" :kind revolute :parent root :child "balance" :axis (0.0 0.0 1.0)
     :spring "hairspring" :damping {c_pivot:?}N*m*s)
   (interface "escapement" :kind mechanical-contact :a "frame" :b "balance"
-    :card "{card}" :family "anchor-escapement"
+    :card "{card}" :family "anchor-escapement" :accept-substitute "the pallets are not modelled"
     :query-at (T {temp_k:?}K normal_force 50N sliding_speed 0.40m/s test_duration 1800s)
     :unlock-start {u0:?}rad :unlock-end {u1:?}rad
     :impulse-start {i0:?}rad :impulse-end {i1:?}rad

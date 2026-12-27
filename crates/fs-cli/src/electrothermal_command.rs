@@ -4,6 +4,7 @@
 #[cfg(test)]
 mod interface_tests;
 mod interfaces;
+mod layers;
 mod radiation;
 #[cfg(test)]
 mod radiation_tests;
@@ -45,8 +46,22 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
     if args.len() == 1 && matches!(args[0].to_str(), Some("--help" | "-h")) {
         return CommandOutput {
             exit_code: exit::SUCCESS,
-            stdout: HELP.into(),
+            stdout: format!(
+                "{HELP}\nFor a series current path over a layered heat sink, run\nfrankensim electrothermal examples/electrothermal/circuit_board.json --layers\n"
+            ),
             stderr: String::new(),
+        };
+    }
+    if let [scene, flag] = args
+        && flag == "--layers"
+    {
+        return match layers::solve(Path::new(scene), json) {
+            Ok(stdout) => CommandOutput {
+                exit_code: exit::SUCCESS,
+                stdout,
+                stderr: String::new(),
+            },
+            Err(error) => refusal(exit::REFUSED, "electrothermal-layers", &error, json),
         };
     }
     let transient = args.len() == 3 && args[1] == "--transient";
@@ -120,6 +135,30 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
         stdout: render(&problem, &result, json),
         stderr: String::new(),
     }
+}
+
+/// A scene-relative path takes precedence over the installed library. Use
+/// the bytes that matched the name, subject to the same input limits.
+fn pack_bytes(
+    scene: &Path,
+    name: &str,
+    kind: fs_matdb_store::PackKind,
+    cap: u64,
+) -> Result<Vec<u8>, String> {
+    let path = scene.parent().unwrap_or(Path::new(".")).join(name);
+    if !matches!(path.symlink_metadata(), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
+        return read(&path, cap);
+    }
+    let (installed, pack) = crate::material_command::installed(name, Some(kind))
+        .map_err(|(_, _, detail)| format!("{}: {detail}", path.display()))?;
+    let bytes = pack.to_bytes();
+    if bytes.len() as u64 > cap {
+        return Err(format!(
+            "{} exceeds the {cap} byte limit",
+            installed.display()
+        ));
+    }
+    Ok(bytes)
 }
 
 fn read(path: &Path, cap: u64) -> Result<Vec<u8>, String> {
@@ -266,12 +305,10 @@ fn load(path: &Path) -> Result<Problem, String> {
                 "thermal_conductivity",
             ],
         )?;
-        let pack_path = path
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join(string(definition, "pack")?);
-        let pack_bytes = read(
-            &pack_path,
+        let pack_bytes = pack_bytes(
+            path,
+            string(definition, "pack")?,
+            fs_matdb_store::PackKind::MaterialCard,
             MAX_PACK_BYTES.min(MAX_TOTAL_PACK_BYTES - total_bytes),
         )?;
         total_bytes += pack_bytes.len() as u64;
@@ -281,7 +318,7 @@ fn load(path: &Path) -> Result<Problem, String> {
             J::Bool(value) => *value,
             _ => return Err("conducting must explicitly be true or false".into()),
         };
-        let point = state_point(definition)?;
+        let point = state_point(definition, pack.card().claims())?;
         materials.push(
             Source::with_conductivity(
                 pack,

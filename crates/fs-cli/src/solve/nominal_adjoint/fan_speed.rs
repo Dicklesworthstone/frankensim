@@ -214,21 +214,24 @@ pub(in crate::solve) fn coupled_gradient(
                 ));
             }
             let re = finite(
-                (mass_flow / law.flow_area_m2) * law.hydraulic_diameter_m
-                    / AIR_DYNAMIC_VISCOSITY_PA_S,
+                (mass_flow / law.flow_area_m2) * law.card_length_m() / AIR_DYNAMIC_VISCOSITY_PA_S,
             )?;
             let inputs = |r| {
                 CorrelationInputs::forced(r, AIR_PRANDTL)
                     .with_length_ratio(law.channel_length_m / law.hydraulic_diameter_m)
             };
-            let Ok(evaluation) = evaluate(law.correlation, inputs(re)) else {
+            let conjugate::AirflowCard::Catalog(card) = law.correlation else {
+                return Ok(unavailable(
+                    "the tube-bank card has no admitted fan-speed differential",
+                ));
+            };
+            let Ok(evaluation) = evaluate(card, inputs(re)) else {
                 return Ok(unavailable(
                     "the retained flow point has no admitted convection-card differential; no extrapolation is supplied",
                 ));
             };
             let expected_h = finite(
-                evaluation.evidence().value * AIR_THERMAL_CONDUCTIVITY_W_M_K
-                    / law.hydraulic_diameter_m,
+                evaluation.evidence().value * AIR_THERMAL_CONDUCTIVITY_W_M_K / law.card_length_m(),
             )?;
             if (expected_h - h).abs() > 512.0 * f64::EPSILON * expected_h.abs().max(h.abs()) {
                 return Err(bad(
@@ -237,9 +240,9 @@ pub(in crate::solve) fn coupled_gradient(
             }
             // The local derivative cannot extend the card domain. Checking
             // neighbouring representable Re is admission, not finite differences.
-            let interior = [re.next_down(), re.next_up()].into_iter().all(|r| {
-                evaluate(law.correlation, inputs(r)).is_ok_and(|v| v.evidence().model.in_domain)
-            });
+            let interior = [re.next_down(), re.next_up()]
+                .into_iter()
+                .all(|r| evaluate(card, inputs(r)).is_ok_and(|v| v.evidence().model.in_domain));
             let Some(slope) = reynolds_elasticity(&evaluation)?.filter(|_| interior) else {
                 return Ok(unavailable(
                     "a convection card has no admitted smooth Reynolds derivative at this operating point; use explicit coordinate-secant calibration",

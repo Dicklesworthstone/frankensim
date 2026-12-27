@@ -37,7 +37,9 @@ use fs_ledger::{EdgeRole, Ledger, LedgerError};
 use fs_ports::PortKind;
 use fs_ports::component::{Carrier, PortSpec};
 use fs_qty::Dims;
-use fs_scenario::assembly::draft::{FidelityRung, PhysicsDomain, ProbeKind, StepPolicy};
+use fs_scenario::assembly::draft::{
+    DraftPartDecl, DraftPartKind, FidelityRung, PhysicsDomain, ProbeKind, StepPolicy,
+};
 use fs_system::acoustic::AcousticMicrophone;
 use fs_system::elements::Motion;
 use fs_system::lowering::Observed;
@@ -68,8 +70,8 @@ fn admit_assembly_source(
 }
 use self::report::{
     AssemblyReportInputs, EntitySample, EvaluatedProbe, PROBE_SERIES_KIND, RunTrace,
-    build_assembly_report, dims_for_unit_label, dims_to_unit, evaluate_probes, plan_step_s,
-    probe_unit_and_dims,
+    build_assembly_report, card_rows, dims_for_unit_label, dims_to_unit, evaluate_probes,
+    plan_step_s, probe_unit_and_dims,
 };
 use crate::cards::{CardPackKind, CardPackSet, RawCardPack};
 use crate::import::json_string;
@@ -86,8 +88,9 @@ use crate::stage_driver::{
     validate_state_shape_for,
 };
 
-/// Wire version of the assembly stage driver.
-pub const ASSEMBLY_DRIVER_VERSION: u32 = 2;
+/// Version 6 integrates the slab conductivity and lumped heat capacity
+/// over the temperatures the run actually reaches.
+pub const ASSEMBLY_DRIVER_VERSION: u32 = 6;
 /// BLAKE3 domain separating assembly run identities from thermal solve runs.
 pub const ASSEMBLY_RUN_IDENTITY_DOMAIN: &str = "org.frankensim.fs-cli.assembly-run-identity.v1";
 
@@ -134,6 +137,41 @@ pub(crate) fn lowering_registry_for(
         .with_fidelity_policy(fidelity_policy);
     fs_system::lowering::owners::register_owner_defaults(&mut registry);
     registry
+}
+
+fn assembly_cost_context(
+    admitted: &AdmittedAssembly,
+    analysis: &str,
+) -> crate::voi_settle::RunCostContext {
+    crate::voi_settle::RunCostContext::Assembly {
+        analysis: analysis.to_owned(),
+        dt_s: if analysis == "transient" {
+            plan_step_s(&admitted.draft.input().time_plan)
+        } else {
+            None
+        },
+        precision: admitted.precision.as_str().to_owned(),
+        file_wall_budget_s: admitted.wall_budget_s,
+        file_memory_bytes: admitted.mem_budget_bytes,
+        has_higher_fidelity_rung: false,
+    }
+}
+
+/// Read and lower an assembly with these card packs. Nothing is run or stored.
+///
+/// # Errors
+/// What stops it.
+pub(crate) fn set_up(source: &[u8], catalog: &PackCatalog) -> Result<(), String> {
+    let admitted = fs_fsim::admit_assembly_source(source, catalog)
+        .map_err(|refusal| format!("{refusal:?}"))?;
+    lowering_registry_for(admitted.precision, FidelitySelectionPolicy::FirstRegistered)
+        .lower_scoped(
+            &admitted.draft,
+            &admitted.card_store,
+            &CancelGate::new_clock_free(),
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn lowering_registry() -> LoweringRegistry {
@@ -238,6 +276,8 @@ pub struct AssemblyExplanation {
     pub probe_series_json: Option<String>,
     /// Canonical eight-term QoI uncertainty budget & verdict JSON, when requirements were declared.
     pub qoi_budget_json: Option<String>,
+    /// The actual analysis, time plan, precision and allowances read during attestation.
+    pub(crate) cost_context: crate::voi_settle::RunCostContext,
     /// Completed stages `(name, op_id, receipt_hash)`.
     pub stages: Vec<(String, i64, String)>,
 }
@@ -422,6 +462,28 @@ enum StageCommit {
         qoi_budget: Option<(ContentHash, EvaluatedQoiBudget)>,
     },
     Report,
+}
+
+/// Steady conduction between two faces: a purely thermal part of one cell.
+pub(crate) fn is_steady_slab(part: &DraftPartDecl) -> bool {
+    part.physics.len() == 1
+        && part.physics.contains(&PhysicsDomain::Thermal)
+        && part
+            .fidelity
+            .rungs
+            .iter()
+            .any(|r| matches!(r, FidelityRung::OneDField { cells: 1 }))
+}
+
+/// The slab and heat store can use a curve even when they start with
+/// the same temperature and property value as an older, constant run.
+pub(crate) fn may_follow_thermal_card(part: &DraftPartDecl) -> bool {
+    let heated_body = matches!(part.kind, DraftPartKind::Solid | DraftPartKind::RigidBody)
+        && part.physics.contains(&PhysicsDomain::Thermal)
+        && !part.physics.contains(&PhysicsDomain::Nuclear)
+        && !part.physics.contains(&PhysicsDomain::Fluid)
+        && part.fidelity.rungs.contains(&FidelityRung::Lumped);
+    heated_body || is_steady_slab(part)
 }
 
 pub(crate) fn has_voxel_flow(asm: &AdmittedAssembly) -> bool {
@@ -610,6 +672,21 @@ impl AssemblyPipeline<'_> {
                         s.torque_nm = Some(torque_nm);
                         s.induced_velocity_m_s = Some(induced_velocity_m_s);
                     }
+                    Some(Observed::Frame2d {
+                        max_axial_stress_pa,
+                        max_combined_stress_pa,
+                        max_stress_ratio,
+                        max_displacement_m,
+                        max_drift_ratio,
+                        strain_energy_j,
+                    }) => {
+                        s.max_axial_stress_pa = Some(max_axial_stress_pa);
+                        s.max_combined_stress_pa = Some(max_combined_stress_pa);
+                        s.max_stress_ratio = Some(max_stress_ratio);
+                        s.max_displacement_m = Some(max_displacement_m);
+                        s.max_drift_ratio = Some(max_drift_ratio);
+                        s.strain_energy_j = Some(strain_energy_j);
+                    }
                     None => {}
                 }
                 for &node in lowered.entity_nodes.get(&part.entity).into_iter().flatten() {
@@ -670,6 +747,21 @@ impl AssemblyPipeline<'_> {
                         s.thrust_n = Some(thrust_n);
                         s.torque_nm = Some(torque_nm);
                         s.induced_velocity_m_s = Some(induced_velocity_m_s);
+                    }
+                    Some(Observed::Frame2d {
+                        max_axial_stress_pa,
+                        max_combined_stress_pa,
+                        max_stress_ratio,
+                        max_displacement_m,
+                        max_drift_ratio,
+                        strain_energy_j,
+                    }) => {
+                        s.max_axial_stress_pa = Some(max_axial_stress_pa);
+                        s.max_combined_stress_pa = Some(max_combined_stress_pa);
+                        s.max_stress_ratio = Some(max_stress_ratio);
+                        s.max_displacement_m = Some(max_displacement_m);
+                        s.max_drift_ratio = Some(max_drift_ratio);
+                        s.strain_energy_j = Some(strain_energy_j);
                     }
                     None => {}
                 }
@@ -1082,9 +1174,12 @@ impl StagePipeline for AssemblyPipeline<'_> {
         }
         // On resume or after a reused Lower stage, reconstruct only when a
         // freshly executing downstream stage needs the live LoweredSystem.
+        // The report names the models and cards it used, so it is one of them.
         if ctx.lowered.is_none()
-            && (matches!(stage, AssemblyStage::Plan | AssemblyStage::Run)
-                || (stage == AssemblyStage::Probe && !self.admitted.requirements.is_empty()))
+            && (matches!(
+                stage,
+                AssemblyStage::Plan | AssemblyStage::Run | AssemblyStage::Report
+            ) || (stage == AssemblyStage::Probe && !self.admitted.requirements.is_empty()))
         {
             let lowered = lowering_registry_for(
                 self.admitted.precision,
@@ -1103,14 +1198,7 @@ impl StagePipeline for AssemblyPipeline<'_> {
                 let artifact = hash_bytes(&bytes);
                 let inp = self.admitted.draft.input();
                 if self.analysis != AssemblyAnalysisMode::Stationary
-                    && let Some(p) = inp.parts.iter().find(|p| {
-                        p.physics.len() == 1
-                            && p.physics.contains(&PhysicsDomain::Thermal)
-                            && p.fidelity
-                                .rungs
-                                .iter()
-                                .any(|r| matches!(r, FidelityRung::OneDField { cells: 1 }))
-                    })
+                    && let Some(p) = inp.parts.iter().find(|p| is_steady_slab(p))
                 {
                     let m = self.analysis.as_str();
                     return Err(staged_refusal(
@@ -1436,50 +1524,55 @@ impl StagePipeline for AssemblyPipeline<'_> {
                         )
                     })
                     .collect();
-                let chosen_rungs: Vec<(String, String)> = match ctx.lowered.as_ref() {
-                    Some(l) => l
-                        .receipt
-                        .components
-                        .iter()
-                        .map(|c| (c.part_name.clone(), format_rung_label(&c.chosen_fidelity)))
-                        .collect(),
-                    None => self
-                        .admitted
-                        .draft
-                        .input()
-                        .parts
-                        .iter()
-                        .filter_map(|p| {
-                            p.fidelity
-                                .rungs
-                                .first()
-                                .map(|r| (p.name.clone(), format_rung_label(r)))
-                        })
-                        .collect(),
-                };
+                let lowering = &ctx
+                    .lowered
+                    .as_ref()
+                    .ok_or_else(|| resume_identity("missing lowered system"))?
+                    .receipt;
+                let chosen_rungs: Vec<(String, String)> = lowering
+                    .components
+                    .iter()
+                    .map(|c| (c.part_name.clone(), format_rung_label(&c.chosen_fidelity)))
+                    .collect();
                 let mut lowering_notes: Vec<(String, String, String)> = Vec::new();
-                if let Some(l) = ctx.lowered.as_ref() {
-                    for gm in &l.receipt.gear_meshes {
+                for gm in &lowering.gear_meshes {
+                    lowering_notes.push((
+                        format!("gear-mesh:{}", gm.mesh_name),
+                        "Checked".to_string(),
+                        format!(
+                            "geometric checks passed=[{}]; card={}",
+                            gm.geometry_checks_passed.join(", "),
+                            gm.card_geometry_status
+                        ),
+                    ));
+                    for w in &gm.warnings {
                         lowering_notes.push((
-                            format!("gear-mesh:{}", gm.mesh_name),
-                            "Checked".to_string(),
-                            format!(
-                                "geometric checks passed=[{}]; card={}",
-                                gm.geometry_checks_passed.join(", "),
-                                gm.card_geometry_status
-                            ),
+                            format!("gear-mesh:{}:warning", gm.mesh_name),
+                            "Warning".to_string(),
+                            w.clone(),
                         ));
-                        for w in &gm.warnings {
-                            lowering_notes.push((
-                                format!("gear-mesh:{}:warning", gm.mesh_name),
-                                "Warning".to_string(),
-                                w.clone(),
-                            ));
-                        }
                     }
                 }
+                // Use the exact budget that explain reads, including the direction
+                // of each limit. The last value of a probe need not be its peak.
+                let answers = if let Some((hash, budget)) = &ctx.qoi_budget {
+                    let ledger = self
+                        .ledger
+                        .ok_or_else(|| resume_identity("missing report ledger"))?;
+                    let raw = read_utf8(ledger, hash)?;
+                    let stored = JsonValue::parse(&raw)
+                        .map_err(|_| resume_identity("invalid stored requirement budget"))?;
+                    let lines = crate::run_answer::requirement_lines(&stored, str::to_owned);
+                    if lines.len() != budget.requirements.len() {
+                        return Err(resume_identity("missing stored requirement decision"));
+                    }
+                    lines
+                } else {
+                    vec!["No limit was evaluated for this analysis.".to_owned()]
+                };
                 let (receipt_json, side_artifacts) =
                     build_assembly_report(&AssemblyReportInputs {
+                        answers: &answers,
                         run: self.run,
                         assembly_name: &self.admitted.name,
                         source_hash: self.admitted.source_hash,
@@ -1490,6 +1583,7 @@ impl StagePipeline for AssemblyPipeline<'_> {
                         mem_budget_bytes: self.admitted.mem_budget_bytes,
                         analysis: self.analysis.as_str(),
                         precision: self.admitted.precision.as_str(),
+                        cost_context: assembly_cost_context(self.admitted, self.analysis.as_str()),
                         chosen_rungs: &chosen_rungs,
                         lowering_notes: &lowering_notes,
                         lowering_hash: ctx
@@ -1508,8 +1602,18 @@ impl StagePipeline for AssemblyPipeline<'_> {
                             .probe_series_artifact
                             .ok_or_else(|| resume_identity("missing probe series"))?,
                         probes: &ctx.probes,
+                        declarations: &self.admitted.draft.input().probes,
+                        times_s: &ctx
+                            .trace
+                            .as_ref()
+                            .ok_or_else(|| resume_identity("missing run trace"))?
+                            .times_s,
+                        plan_dt_s: plan_step_s(&self.admitted.draft.input().time_plan),
+                        requirements: &self.admitted.requirements,
                         qoi_budget: ctx.qoi_budget.as_ref().map(|(h, b)| (*h, b)),
                         stage_receipts: &stage_receipts,
+                        joint_substitutes: &self.admitted.joint_substitutes,
+                        materials: card_rows(lowering, &self.admitted.card_store, self.packs),
                     })?;
                 Ok(StageExecution {
                     receipt_json,
@@ -2032,6 +2136,7 @@ pub fn run_assembly(
         clock,
         cancel_plan,
         crate::recompute_fork::RecomputeOptions::default(),
+        None,
     )
 }
 
@@ -2043,9 +2148,28 @@ pub(crate) fn run_assembly_with_options(
     clock: &mut dyn FnMut() -> f64,
     cancel_plan: AssemblyCancelPlan,
     recompute_opts: crate::recompute_fork::RecomputeOptions,
+    deadline: Option<std::time::Instant>,
 ) -> Result<(SolveOutcome, Vec<String>), SolveRefusal> {
+    recompute_opts.validate_stages(true)?;
+    if let Some(end) = deadline {
+        crate::voi_settle::remaining_seconds(end)?;
+    }
     let admitted = admit_assembly_source(source, packs)?;
-    let _preflight = crate::preflight_budget::check_assembly_preflight(&admitted, analysis)?;
+    let preflight = crate::preflight_budget::check_assembly_preflight(&admitted, analysis)?;
+    if preflight.predicted_peak_ram_bytes > admitted.mem_budget_bytes {
+        return Err(staged_refusal(
+            "cli-solve-budget",
+            "admit",
+            format!(
+                "assembly needs an estimated {} bytes, exceeding {} available bytes",
+                preflight.predicted_peak_ram_bytes, admitted.mem_budget_bytes
+            ),
+            "reduce the model or increase --memory",
+        ));
+    }
+    if let Some(end) = deadline {
+        crate::voi_settle::remaining_seconds(end)?;
+    }
     let run = assembly_run_id(&admitted, packs, analysis);
     let mut sess = open_session(ledger, clock, &admitted, packs, analysis, run)?;
     let state = SolveDriverState {
@@ -2065,15 +2189,20 @@ pub(crate) fn run_assembly_with_options(
         gate: &gate,
         cancel_plan,
         recompute_opts,
-        recompute_state: recompute_cache::AssemblyRecomputeState::new(
-            &admitted.canonical_source,
-            packs,
-            analysis,
-        ),
+        recompute_state: recompute_cache::AssemblyRecomputeState::new(&admitted, packs, analysis),
     };
-    let res = run_before_deadline(&admitted, &gate, admitted.wall_budget_s, || {
-        sess.drive(&mut pipe, state, AssemblyCtx::default(), None)
-    });
+    let drive = || sess.drive(&mut pipe, state, AssemblyCtx::default(), None);
+    let res = if let Some(end) = deadline {
+        let left = crate::voi_settle::remaining_seconds(end)?.min(admitted.wall_budget_s);
+        let outcome = with_wall_limit(&gate, left, drive);
+        if gate.is_requested() && std::time::Instant::now() >= end {
+            outcome.map_err(crate::voi_settle::expired_attempt)
+        } else {
+            outcome
+        }
+    } else {
+        run_before_deadline(&admitted, &gate, admitted.wall_budget_s, drive)
+    };
     let mut progress = Vec::new();
     sess.drain_progress(&mut progress);
     res.map(|outcome| (outcome, progress))
@@ -2108,7 +2237,7 @@ pub fn resume_assembly(
         cancel_plan,
         recompute_opts: crate::recompute_fork::RecomputeOptions::default(),
         recompute_state: recompute_cache::AssemblyRecomputeState::new(
-            &v.admitted.canonical_source,
+            &v.admitted,
             &v.packs,
             v.analysis,
         ),
@@ -2207,6 +2336,7 @@ pub fn explain_assembly_run(
         run: run.to_hex(),
         stages_completed: v.state.completed.len(),
         analysis: v.analysis.as_str().to_string(),
+        cost_context: assembly_cost_context(&v.admitted, v.analysis.as_str()),
         lowering_receipt_hash: v.ctx.lowering_hash.map(|h| h.to_hex()),
         lowering_receipt_json,
         plan_hash: v.ctx.plan_hash,

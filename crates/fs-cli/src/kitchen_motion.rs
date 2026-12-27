@@ -17,6 +17,7 @@
 
 #![forbid(unsafe_code)]
 
+use std::cell::RefCell;
 use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File};
@@ -173,18 +174,99 @@ fn read_bounded_utf8(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|e| format!("`{}` is not valid UTF-8: {e}", path.display()))
 }
 
-fn req_str<'a>(val: &'a JsonValue, key: &str) -> Result<&'a str, String> {
-    val.str_field(key)
+/// One object of the request and the names asked of it so far. A name nobody asks for is refused:
+/// a misspelt optional one would otherwise take its default, or leave a door out, without a word.
+struct Fields<'a> {
+    value: &'a JsonValue,
+    at: String,
+    asked: RefCell<Vec<&'static str>>,
+}
+
+impl<'a> Fields<'a> {
+    fn new(value: &'a JsonValue, at: String) -> Result<Self, String> {
+        if value.as_object().is_none() {
+            return Err(format!("{at} must be an object"));
+        }
+        Ok(Self {
+            value,
+            at,
+            asked: RefCell::new(Vec::new()),
+        })
+    }
+
+    fn get(&self, key: &'static str) -> Option<&'a JsonValue> {
+        self.asked.borrow_mut().push(key);
+        self.value.get(key)
+    }
+
+    /// The objects of the array `key` (absent: none).
+    fn list(&self, key: &'static str) -> Result<Vec<Fields<'a>>, String> {
+        let Some(value) = self.get(key) else {
+            return Ok(Vec::new());
+        };
+        let items = value
+            .as_array()
+            .ok_or_else(|| format!("`{key}` must be an array"))?;
+        let at = |i: usize| match self.at.as_str() {
+            "request" => format!("{key}[{i}]"),
+            inside => format!("{inside}.{key}[{i}]"),
+        };
+        let items = items.iter().enumerate();
+        items.map(|(i, v)| Fields::new(v, at(i))).collect()
+    }
+
+    /// Call after the last read.
+    fn finish(self) -> Result<(), String> {
+        let asked = self.asked.into_inner();
+        let mut names = self.value.as_object().unwrap_or_default().iter();
+        match names.find(|(name, _)| !asked.contains(&name.as_str())) {
+            None => Ok(()),
+            Some((name, _)) => Err(format!(
+                "{} has a field {name:?} that is not used here; the fields are {}",
+                self.at,
+                asked.join(", ")
+            )),
+        }
+    }
+}
+
+fn req_str<'a>(val: &Fields<'a>, key: &'static str) -> Result<&'a str, String> {
+    val.get(key)
+        .and_then(JsonValue::as_str)
         .ok_or_else(|| format!("missing or non-string field `{key}`"))
 }
 
-fn req_f64(val: &JsonValue, key: &str) -> Result<f64, String> {
-    val.f64_field(key)
+fn req_f64(val: &Fields, key: &'static str) -> Result<f64, String> {
+    val.get(key)
+        .and_then(JsonValue::as_f64)
         .filter(|x| x.is_finite())
         .ok_or_else(|| format!("missing or non-finite numeric field `{key}`"))
+        .and_then(|number| signed_right(key, number))
 }
 
-fn opt_bool(val: &JsonValue, key: &str, default: bool) -> Result<bool, String> {
+/// An angle, a turning direction, a cutting ratio or a place in the room may lie below zero; a size, a mass, a time
+/// or a rate may not.
+fn signed_right(key: &str, number: f64) -> Result<f64, String> {
+    let signed = ["_rad", "_sign", "_xi", "_z_m", "_min_m", "_max_m"];
+    if number < 0.0 && !signed.iter().any(|end| key.ends_with(end)) {
+        return Err(format!("`{key}` must not be negative, got {number}"));
+    }
+    Ok(number)
+}
+
+/// The number under `key`, or `default` where the name is absent; a value that is no number is refused.
+fn opt_f64(val: &Fields, key: &'static str, default: f64) -> Result<f64, String> {
+    match val.get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .as_f64()
+            .filter(|x| x.is_finite())
+            .ok_or_else(|| format!("`{key}` must be a finite number"))
+            .and_then(|number| signed_right(key, number)),
+    }
+}
+
+fn opt_bool(val: &Fields, key: &'static str, default: bool) -> Result<bool, String> {
     match val.get(key) {
         None => Ok(default),
         Some(JsonValue::Bool(b)) => Ok(*b),
@@ -192,7 +274,7 @@ fn opt_bool(val: &JsonValue, key: &str, default: bool) -> Result<bool, String> {
     }
 }
 
-fn opt_pan_count(val: &JsonValue) -> Result<u32, String> {
+fn opt_pan_count(val: &Fields) -> Result<u32, String> {
     match val.get("pan_count") {
         None => Ok(12),
         Some(v) => {
@@ -212,7 +294,7 @@ fn opt_pan_count(val: &JsonValue) -> Result<u32, String> {
     }
 }
 
-fn parse_station_kind(val: &JsonValue) -> Result<StationKind, String> {
+fn parse_station_kind(val: &Fields) -> Result<StationKind, String> {
     let Some(raw) = val.get("station_kind") else {
         return Ok(StationKind::PrepTable);
     };
@@ -232,7 +314,7 @@ fn parse_station_kind(val: &JsonValue) -> Result<StationKind, String> {
     }
 }
 
-fn parse_door_kind(val: &JsonValue) -> Result<DoorKind, String> {
+fn parse_door_kind(val: &Fields) -> Result<DoorKind, String> {
     let Some(raw) = val.get("kind") else {
         return Ok(DoorKind::CombiDoor);
     };
@@ -248,7 +330,7 @@ fn parse_door_kind(val: &JsonValue) -> Result<DoorKind, String> {
     }
 }
 
-fn parse_vec2(val: &JsonValue, key: &str) -> Result<Vec2, String> {
+fn parse_vec2(val: &Fields, key: &'static str) -> Result<Vec2, String> {
     let arr = val
         .get(key)
         .and_then(JsonValue::as_array)
@@ -267,7 +349,7 @@ fn parse_vec2(val: &JsonValue, key: &str) -> Result<Vec2, String> {
     Ok(Vec2::new(x, y))
 }
 
-fn parse_vec3(val: &JsonValue, key: &str) -> Result<Vec3, String> {
+fn parse_vec3(val: &Fields, key: &'static str) -> Result<Vec3, String> {
     let arr = val
         .get(key)
         .and_then(JsonValue::as_array)
@@ -290,13 +372,14 @@ fn parse_vec3(val: &JsonValue, key: &str) -> Result<Vec3, String> {
     Ok(Vec3::new(x, y, z))
 }
 
-fn parse_action(val: &JsonValue) -> Result<ScheduledStaffAction, String> {
+fn parse_action(action: Fields) -> Result<ScheduledStaffAction, String> {
+    let val = &action;
     let duration_s = req_f64(val, "duration_s")?;
     let kind = req_str(val, "kind")?;
     let primitive = match kind {
         "walk_to" => StaffActionPrimitive::WalkTo {
             target_xy: parse_vec2(val, "target_xy")?,
-            target_yaw_rad: req_f64(val, "target_yaw_rad").unwrap_or(0.0),
+            target_yaw_rad: opt_f64(val, "target_yaw_rad", 0.0)?,
         },
         "open_close_door" => StaffActionPrimitive::OpenCloseDoor {
             door_id: req_str(val, "door_id")?.to_string(),
@@ -307,17 +390,17 @@ fn parse_action(val: &JsonValue) -> Result<ScheduledStaffAction, String> {
             vessel_id: req_str(val, "vessel_id")?.to_string(),
             pan_center_xyz: parse_vec3(val, "pan_center_xyz")?,
             handle_xyz: parse_vec3(val, "handle_xyz")?,
-            stir_radius_m: req_f64(val, "stir_radius_m").unwrap_or(0.08),
+            stir_radius_m: opt_f64(val, "stir_radius_m", 0.08)?,
             stir_rpm: req_f64(val, "stir_rpm")?,
-            toss_amplitude_m: req_f64(val, "toss_amplitude_m").unwrap_or(0.015),
+            toss_amplitude_m: opt_f64(val, "toss_amplitude_m", 0.015)?,
         },
         "pour_liquid" => StaffActionPrimitive::PourLiquid {
             source_vessel: req_str(val, "source_vessel")?.to_string(),
             target_vessel: req_str(val, "target_vessel")?.to_string(),
             target_pan_xyz: parse_vec3(val, "target_pan_xyz")?,
             steady_handle_xyz: parse_vec3(val, "steady_handle_xyz")?,
-            pour_height_m: req_f64(val, "pour_height_m").unwrap_or(0.18),
-            volume_ml: req_f64(val, "volume_ml").unwrap_or(100.0),
+            pour_height_m: opt_f64(val, "pour_height_m", 0.18)?,
+            volume_ml: opt_f64(val, "volume_ml", 100.0)?,
             pour_u: req_f64(val, "pour_u")?,
         },
         "lower_lift_fry_basket" => StaffActionPrimitive::LowerLiftFryBasket {
@@ -331,36 +414,37 @@ fn parse_action(val: &JsonValue) -> Result<ScheduledStaffAction, String> {
             board_center_xyz: parse_vec3(val, "board_center_xyz")?,
             cut_line_dir_xy: parse_vec2(val, "cut_line_dir_xy")?,
             slice_push_ratio_xi: req_f64(val, "slice_push_ratio_xi")?,
-            stroke_hz: req_f64(val, "stroke_hz").unwrap_or(2.0),
-            food_width_m: req_f64(val, "food_width_m").unwrap_or(0.08),
+            stroke_hz: opt_f64(val, "stroke_hz", 2.0)?,
+            food_width_m: opt_f64(val, "food_width_m", 0.08)?,
         },
         "operate_slicer_grater_processor" => StaffActionPrimitive::OperateSlicerGraterProcessor {
             fixture_id: req_str(val, "fixture_id")?.to_string(),
             carriage_center_xyz: parse_vec3(val, "carriage_center_xyz")?,
-            carriage_stroke_m: req_f64(val, "carriage_stroke_m").unwrap_or(0.20),
-            carriage_speed_m_s: req_f64(val, "carriage_speed_m_s").unwrap_or(0.30),
+            carriage_stroke_m: opt_f64(val, "carriage_stroke_m", 0.20)?,
+            carriage_speed_m_s: opt_f64(val, "carriage_speed_m_s", 0.30)?,
             slice_xi: req_f64(val, "slice_xi")?,
         },
         "heavy_dual_hand_carry" => StaffActionPrimitive::HeavyDualHandCarry {
             vessel_id: req_str(val, "vessel_id")?.to_string(),
             load_mass_kg: req_f64(val, "load_mass_kg")?,
             target_xy: parse_vec2(val, "target_xy")?,
-            target_yaw_rad: req_f64(val, "target_yaw_rad").unwrap_or(0.0),
-            handle_span_m: req_f64(val, "handle_span_m").unwrap_or(0.34),
+            target_yaw_rad: opt_f64(val, "target_yaw_rad", 0.0)?,
+            handle_span_m: opt_f64(val, "handle_span_m", 0.34)?,
         },
         "push_steer_speed_rack" => StaffActionPrimitive::PushSteerSpeedRack {
             rack_id: req_str(val, "rack_id")?.to_string(),
             target_xy: parse_vec2(val, "target_xy")?,
-            target_yaw_rad: req_f64(val, "target_yaw_rad").unwrap_or(0.0),
-            load_mass_kg: req_f64(val, "load_mass_kg").unwrap_or(45.0),
+            target_yaw_rad: opt_f64(val, "target_yaw_rad", 0.0)?,
+            load_mass_kg: opt_f64(val, "load_mass_kg", 45.0)?,
         },
         "lean_work_over_appliance" => StaffActionPrimitive::LeanWorkOverAppliance {
             fixture_id: req_str(val, "fixture_id")?.to_string(),
             target_xyz: parse_vec3(val, "target_xyz")?,
-            utensil_mass_kg: req_f64(val, "utensil_mass_kg").unwrap_or(0.8),
+            utensil_mass_kg: opt_f64(val, "utensil_mass_kg", 0.8)?,
         },
         other => return Err(format!("unknown staff action kind `{other}`")),
     };
+    action.finish()?;
     Ok(ScheduledStaffAction {
         duration_s,
         primitive,
@@ -369,112 +453,116 @@ fn parse_action(val: &JsonValue) -> Result<ScheduledStaffAction, String> {
 
 fn parse_request(raw: &str) -> Result<(HumanSimScene, HumanSimConfig), String> {
     let root = JsonValue::parse(raw).map_err(|e| format!("invalid JSON request: {e}"))?;
+    let root = Fields::new(&root, "request".to_string())?;
     let archetype_id = req_str(&root, "archetype_id")?.to_string();
     let room_width_m = req_f64(&root, "room_width_m")?;
     let room_depth_m = req_f64(&root, "room_depth_m")?;
-    let dt_s = req_f64(&root, "dt_s").unwrap_or(0.05);
-    let max_duration_s = req_f64(&root, "max_duration_s").unwrap_or(20.0);
+    let dt_s = opt_f64(&root, "dt_s", 0.05)?;
+    let max_duration_s = opt_f64(&root, "max_duration_s", 20.0)?;
 
     let mut fixtures = Vec::new();
-    if let Some(arr) = root.get("fixtures").and_then(JsonValue::as_array) {
-        for fx in arr {
-            let fixture_id = req_str(fx, "fixture_id")?.to_string();
-            let x_min = req_f64(fx, "x_min_m")?;
-            let y_min = req_f64(fx, "y_min_m")?;
-            let x_max = req_f64(fx, "x_max_m")?;
-            let y_max = req_f64(fx, "y_max_m")?;
-            if x_max <= x_min || y_max <= y_min {
-                return Err(format!(
-                    "fixture `{fixture_id}` has non-positive footprint bounds"
-                ));
-            }
-            fixtures.push(HumanFixtureHull {
-                fixture_id,
-                archetype_id: req_str(fx, "archetype_id")?.to_string(),
-                station_kind: parse_station_kind(fx)?,
-                footprint: Obb2D::from_min_max(x_min, y_min, x_max, y_max),
-                height_m: req_f64(fx, "height_m").unwrap_or(0.914),
-            });
+    for item in root.list("fixtures")? {
+        let fx = &item;
+        let fixture_id = req_str(fx, "fixture_id")?.to_string();
+        let x_min = req_f64(fx, "x_min_m")?;
+        let y_min = req_f64(fx, "y_min_m")?;
+        let x_max = req_f64(fx, "x_max_m")?;
+        let y_max = req_f64(fx, "y_max_m")?;
+        if x_max <= x_min || y_max <= y_min {
+            return Err(format!(
+                "fixture `{fixture_id}` has non-positive footprint bounds"
+            ));
         }
+        fixtures.push(HumanFixtureHull {
+            fixture_id,
+            archetype_id: req_str(fx, "archetype_id")?.to_string(),
+            station_kind: parse_station_kind(fx)?,
+            footprint: Obb2D::from_min_max(x_min, y_min, x_max, y_max),
+            height_m: opt_f64(fx, "height_m", 0.914)?,
+        });
+        item.finish()?;
     }
 
     let mut doors = Vec::new();
-    if let Some(arr) = root.get("doors").and_then(JsonValue::as_array) {
-        for d in arr {
-            let kind = parse_door_kind(d)?;
-            doors.push(HumanDoorSpec {
-                door_id: req_str(d, "door_id")?.to_string(),
-                kind,
-                geometry: DoorGeometry {
-                    hinge: parse_vec2(d, "hinge_xy")?,
-                    leaf_width_m: req_f64(d, "leaf_width_m")?,
-                    leaf_thickness_m: req_f64(d, "leaf_thickness_m").unwrap_or(0.045),
-                    opening_height_m: req_f64(d, "opening_height_m").unwrap_or(1.0),
-                    closed_angle_rad: req_f64(d, "closed_angle_rad").unwrap_or(0.0),
-                    swing_sign: req_f64(d, "swing_sign").unwrap_or(1.0),
-                    max_swing_rad: req_f64(d, "max_swing_rad").unwrap_or(1.57),
-                    sliding: opt_bool(d, "sliding", false)?,
-                },
-                initial_u: req_f64(d, "initial_u").unwrap_or(0.0),
-                handle_z_m: req_f64(d, "handle_z_m").unwrap_or(1.15),
-                z_min_m: req_f64(d, "z_min_m").unwrap_or(0.25),
-                z_max_m: req_f64(d, "z_max_m").unwrap_or(1.85),
-            });
-        }
+    for item in root.list("doors")? {
+        let d = &item;
+        doors.push(HumanDoorSpec {
+            kind: parse_door_kind(d)?,
+            door_id: req_str(d, "door_id")?.to_string(),
+            geometry: DoorGeometry {
+                hinge: parse_vec2(d, "hinge_xy")?,
+                leaf_width_m: req_f64(d, "leaf_width_m")?,
+                leaf_thickness_m: opt_f64(d, "leaf_thickness_m", 0.045)?,
+                opening_height_m: opt_f64(d, "opening_height_m", 1.0)?,
+                closed_angle_rad: opt_f64(d, "closed_angle_rad", 0.0)?,
+                swing_sign: opt_f64(d, "swing_sign", 1.0)?,
+                max_swing_rad: opt_f64(d, "max_swing_rad", 1.57)?,
+                sliding: opt_bool(d, "sliding", false)?,
+            },
+            initial_u: opt_f64(d, "initial_u", 0.0)?,
+            handle_z_m: opt_f64(d, "handle_z_m", 1.15)?,
+            z_min_m: opt_f64(d, "z_min_m", 0.25)?,
+            z_max_m: opt_f64(d, "z_max_m", 1.85)?,
+        });
+        item.finish()?;
     }
 
     let mut racks = Vec::new();
-    if let Some(arr) = root.get("racks").and_then(JsonValue::as_array) {
-        for r in arr {
-            racks.push(HumanSpeedRackSpec {
-                rack_id: req_str(r, "rack_id")?.to_string(),
-                initial_center: parse_vec2(r, "initial_center")?,
-                initial_theta_rad: req_f64(r, "initial_theta_rad").unwrap_or(0.0),
-                min_turn_radius_m: req_f64(r, "min_turn_radius_m").unwrap_or(0.55),
-                height_m: req_f64(r, "height_m").unwrap_or(1.78),
-                pan_count: opt_pan_count(r)?,
-            });
-        }
+    for item in root.list("racks")? {
+        let r = &item;
+        racks.push(HumanSpeedRackSpec {
+            rack_id: req_str(r, "rack_id")?.to_string(),
+            initial_center: parse_vec2(r, "initial_center")?,
+            initial_theta_rad: opt_f64(r, "initial_theta_rad", 0.0)?,
+            min_turn_radius_m: opt_f64(r, "min_turn_radius_m", 0.55)?,
+            height_m: opt_f64(r, "height_m", 1.78)?,
+            pan_count: opt_pan_count(r)?,
+        });
+        item.finish()?;
     }
 
     let mut thermal_keep_outs = Vec::new();
-    if let Some(arr) = root.get("thermal_keep_outs").and_then(JsonValue::as_array) {
-        for tz in arr {
-            thermal_keep_outs.push(ThermalKeepOutZone {
-                zone_id: req_str(tz, "zone_id")?.to_string(),
-                center: parse_vec2(tz, "center_xy")?,
-                radius_m: req_f64(tz, "radius_m")?,
-                z_min_m: req_f64(tz, "z_min_m")?,
-                z_max_m: req_f64(tz, "z_max_m")?,
-                keep_out_m: req_f64(tz, "keep_out_m").unwrap_or(MIN_FRYER_FOREARM_CLEARANCE_M),
-            });
-        }
+    for item in root.list("thermal_keep_outs")? {
+        let tz = &item;
+        thermal_keep_outs.push(ThermalKeepOutZone {
+            zone_id: req_str(tz, "zone_id")?.to_string(),
+            center: parse_vec2(tz, "center_xy")?,
+            radius_m: req_f64(tz, "radius_m")?,
+            z_min_m: req_f64(tz, "z_min_m")?,
+            z_max_m: req_f64(tz, "z_max_m")?,
+            keep_out_m: opt_f64(tz, "keep_out_m", MIN_FRYER_FOREARM_CLEARANCE_M)?,
+        });
+        item.finish()?;
     }
 
-    let staff_arr = root
-        .get("staff")
-        .and_then(JsonValue::as_array)
-        .ok_or_else(|| "missing `staff` array".to_string())?;
-    let mut staff = Vec::with_capacity(staff_arr.len());
-    for s in staff_arr {
-        let preset_str = req_str(s, "percentile").unwrap_or("p50");
+    if root.value.get("staff").is_none() {
+        return Err("missing `staff` array".to_string());
+    }
+    let mut staff = Vec::new();
+    for item in root.list("staff")? {
+        let s = &item;
+        let preset_str = s
+            .get("percentile")
+            .map_or(Some("p50"), JsonValue::as_str)
+            .ok_or_else(|| "non-string field `percentile`".to_string())?;
         let preset = AnthropometricPreset::from_wire(preset_str)
             .ok_or_else(|| format!("unknown percentile `{preset_str}`"))?;
-        let mut actions = Vec::new();
-        if let Some(a_arr) = s.get("actions").and_then(JsonValue::as_array) {
-            for a in a_arr {
-                actions.push(parse_action(a)?);
-            }
-        }
+        let actions = s
+            .list("actions")?
+            .into_iter()
+            .map(parse_action)
+            .collect::<Result<_, _>>()?;
         staff.push(StaffMemberSpec {
             actor_id: req_str(s, "actor_id")?.to_string(),
             preset,
             start_xy: parse_vec2(s, "start_xy")?,
-            start_yaw_rad: req_f64(s, "start_yaw_rad").unwrap_or(0.0),
-            max_walk_speed_m_s: req_f64(s, "max_walk_speed_m_s").unwrap_or(1.1),
+            start_yaw_rad: opt_f64(s, "start_yaw_rad", 0.0)?,
+            max_walk_speed_m_s: opt_f64(s, "max_walk_speed_m_s", 1.1)?,
             actions,
         });
+        item.finish()?;
     }
+    root.finish()?;
 
     Ok((
         HumanSimScene {
@@ -702,5 +790,67 @@ fn run_from_paths(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         exit_code: exit::SUCCESS,
         stdout,
         stderr: String::new(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RACK: &str = include_str!("../tests/kitchen_motion/speed_rack.json");
+
+    /// The 200 kg rack used to be pushed as one of 45 kg, and a door under another name was not there.
+    #[test]
+    fn a_name_or_a_value_that_cannot_be_read_is_refused() {
+        parse_request(RACK).expect("the shipped request is read");
+        for (right, wrong, said) in [
+            (
+                "\"load_mass_kg\"",
+                "\"load_kg\"",
+                "staff[0].actions[0] has a field \"load_kg\"",
+            ),
+            (
+                "\"load_mass_kg\":",
+                "\"load_mass_kg\": \"200 kg\", \"was\":",
+                "`load_mass_kg` must be a finite number",
+            ),
+            (
+                "\"load_mass_kg\": ",
+                "\"load_mass_kg\": -",
+                "`load_mass_kg` must not be negative, got -68",
+            ),
+            (
+                "\"kind\"",
+                "\"stir_rpm\": 90, \"kind\"",
+                "staff[0].actions[0] has a field \"stir_rpm\"",
+            ),
+            (
+                "\"start_yaw_rad\"",
+                "\"yaw_rad\"",
+                "staff[0] has a field \"yaw_rad\"",
+            ),
+            (
+                "\"percentile\": \"p95\"",
+                "\"percentile\": 95",
+                "`percentile`",
+            ),
+            ("\"pan_count\"", "\"pans\"", "racks[0] has a field \"pans\""),
+            (
+                "\"height_m\"",
+                "\"hight_m\"",
+                "fixtures[0] has a field \"hight_m\"",
+            ),
+            ("\"racks\"", "\"rack\"", "request has a field \"rack\""),
+            (
+                "\"dt_s\"",
+                "\"doors\": {}, \"dt_s\"",
+                "`doors` must be an array",
+            ),
+        ] {
+            let changed = RACK.replacen(right, wrong, 1);
+            assert_ne!(changed, RACK, "{wrong} changed nothing");
+            let refused = parse_request(&changed).expect_err(wrong);
+            assert!(refused.contains(said), "{wrong}: {refused}");
+        }
     }
 }

@@ -132,13 +132,16 @@ assert esummary['iterations_completed']==32 and esummary['final_compliance_j']>0
 # on its 0.45 target; before it, the 32-step endpoint fell inside a swing.
 assert esummary['volume_constraint_satisfied'] is True, esummary
 assert abs(esummary['final_material_area_m2']-0.45) <= 0.001, esummary
-# ...and it must actually optimize at that area: the final design is at least
-# 25% stiffer than the first feasible iterate (measured -31.1% at level 5 with
-# exchange-rate hole nucleation; -21.7% without holes).
-import re
-rows=re.findall(r'<tr><td>(\d+)</td><td>([^<]+)</td><td>([^<]+)</td>',(root/ereport['report_html']).read_text())
-first=next(float(c) for _,c,v in rows if abs(float(v)-0.45)<=0.0045)
-assert esummary['final_compliance_j'] <= 0.75*first, (first, esummary['final_compliance_j'])
+# ...and it must actually optimize at that area: extrapolated from three grids,
+# the design is 20.8 to 31.1 % above the limit that no layout of its area can
+# beat (measured). Two separate bounds put its exact value at 12.83 to 13.19 J.
+limit=esummary['compliance_limit']
+design=esummary['design_compliance']
+assert design['stopped'] is None and [g['cells_per_side'] for g in design['grids']]==[32,64,128], design
+assert limit['lower_limit_j'] < esummary['final_compliance_j'], esummary
+assert design['above_limit_percent']['to'] <= 33, design
+margin=design['error_terms']['discretization_cut_cells_and_quadrature_j']
+assert design['estimate_j']-margin <= 12.834 and design['estimate_j']+margin >= 13.185, design
 assert (root/epackage['package']).stat().st_size>0
 for name,code in [('elastic-units','study-objective-dimension-mismatch'),('elastic-area','study-volume-fraction-out-of-bounds'),('elastic-band','cli-study-elasticity-load')]:
     assert code in (root/(name+'.stderr')).read_text()

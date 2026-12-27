@@ -94,6 +94,9 @@ fn prepared_execution_uses_original_project_geometry_cards_and_sampling_law() {
         );
         let expected = direct.get("receipt").unwrap();
         let receipt = actual.get("receipt").unwrap();
+        let result = actual.get("result").expect("retained study findings");
+        assert_eq!(result.f64_field("samples_evaluated"), Some(4.0));
+        assert_eq!(Some(result), direct.get("result"));
         assert_eq!(
             receipt.str_field("study_id"),
             expected.str_field("study_id")

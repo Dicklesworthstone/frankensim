@@ -188,6 +188,42 @@ fn g1_g3_file_only_material_swap_changes_current_heating_and_temperature() {
     }
 }
 
+/// A catalogue card as published: hyphenated names, a typed conductivity and
+/// typed temperature. Expected heating comes from the Special Metals Nickel 200
+/// table (293.15 K and 373.15 K rows) and the same three-cell reduction.
+#[test]
+fn g1_the_published_nickel_card_heats_as_its_own_table_says() {
+    let bytes = std::fs::read(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../examples/system/nickel200/nickel-200-annealed.fsmcdpk"
+    ))
+    .unwrap();
+    let state = r#""temperature_axis":"temperature", "temperature_kind":"absolute-temperature",
+        "state":[
+          {"name":"engineering-reference-model", "value":"1", "kind":"dimensional"},
+          {"name":"source-specimens-matched", "value":"0", "kind":"dimensional"},
+          {"name":"annealed-material", "value":"1", "kind":"dimensional"}]}],"#;
+    let synthetic = r#""temperature_axis":"T", "temperature_kind":"legacy",
+        "state":[{"name":"pressure", "value":"101325 Pa", "kind":"legacy"}]}],"#;
+    let text = scene()
+        .replace(synthetic, state)
+        .replace(r#""cell_size_m":1.0"#, r#""cell_size_m":0.01"#)
+        .replace(r#""voltage_v":3.0"#, r#""current_a":100.0"#);
+    let (_, result) = execute(&fixture(&bytes, &text));
+    let above_293: f64 = 300.0 - 293.15;
+    let resistivity = 9.6e-8 + (1.30e-7 - 9.6e-8) / 80.0 * above_293;
+    let conductivity = 70.3 + (66.5 - 70.3) / 80.0 * above_293;
+    // One cell carries the drop: P = I^2 rho/dx, middle rise 3P/(4 k dx).
+    let power = 100.0 * 100.0 * resistivity / 0.01;
+    let rise = 0.75 * power / (conductivity * 0.01);
+    assert!((rise - 0.106).abs() < 1e-3, "{rise}");
+    // The table's own slopes over that 0.1 K move either result under 1 in 1000.
+    let solved = component(&result, "temperature_k", 1) - 300.0;
+    assert!((solved / rise - 1.0).abs() < 1e-3, "{solved} vs {rise}");
+    let joule = result.f64_field("total_joule_w").unwrap();
+    assert!((joule / power - 1.0).abs() < 1e-3, "{joule} vs {power}");
+}
+
 #[test]
 fn g1_both_temperature_dependent_properties_close_the_same_spatial_problem() {
     let path = fixture(&material_bytes(2.0, 1.0, 0.02, 0.03, 350.0), &scene());

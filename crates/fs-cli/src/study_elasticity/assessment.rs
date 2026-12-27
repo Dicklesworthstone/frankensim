@@ -104,7 +104,24 @@ pub(super) fn parse(
     Ok((true, adaptive))
 }
 
+/// Finest study grid whose enriched pair fs-topols will solve.
+const FINEST_ASSESSED_LEVEL: u32 = 5;
+
 pub(super) fn validate(spec: &ElasticitySpec) -> Result<()> {
+    let level = spec
+        .base
+        .physics
+        .as_ref()
+        .expect("validated physics")
+        .mesh_level;
+    if spec.final_dwr && level > FINEST_ASSESSED_LEVEL {
+        return Err(fail(
+            "cli-study-elasticity-assessment",
+            format!(
+                "final elasticity DWR admits mesh level 2..={FINEST_ASSESSED_LEVEL}, not {level}: it solves once more on the next finer grid"
+            ),
+        ));
+    }
     if spec.final_dwr && spec.memory_bytes < 256 * 1024 * 1024 {
         return Err(fail(
             "cli-study-elasticity-assessment",
@@ -119,14 +136,7 @@ pub(super) fn validate(spec: &ElasticitySpec) -> Result<()> {
             ));
         }
         policy
-            .validate(
-                spec.base
-                    .physics
-                    .as_ref()
-                    .expect("validated physics")
-                    .mesh_level,
-                solve_limit(spec.projected.as_ref())? / 2,
-            )
+            .validate(level, solve_limit(spec.projected.as_ref())? / 2)
             .map_err(|e| fail("cli-study-adaptive-assessment", e.to_string()))?;
     }
     Ok(())
@@ -321,6 +331,11 @@ mod tests {
             super::super::parse(&source.replace(":memory 536870912 B", ":memory 134217728 B"))
                 .is_err()
         );
+        // A study may use level 6, but not with an assessment one level finer.
+        let finest = |source: &str| source.replace(":mesh-level 5", ":mesh-level 6");
+        super::super::parse(&finest(FIXTURE)).unwrap();
+        let refused = super::super::parse(&finest(&source)).unwrap_err();
+        assert!(format!("{refused:?}").contains("mesh level 2..=5, not 6"));
         let projected = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../examples/marquee/bracket-projected-volume-2d.fsim"

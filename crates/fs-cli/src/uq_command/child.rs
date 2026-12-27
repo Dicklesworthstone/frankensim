@@ -33,6 +33,9 @@ impl Drop for RunningChild {
 fn cooling_command(worker: &Path) -> Command {
     let mut command = Command::new(worker);
     command
+        // The enclosing run owns the ledger. Samples receive a transient
+        // document on stdin and must not race to seal it as a separate run.
+        .env_remove(crate::workflow_ledger::FRANKENSIM_LEDGER_DIR_ENV)
         .arg("--json")
         .arg("cooling-network")
         .arg("/dev/stdin");

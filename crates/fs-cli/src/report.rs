@@ -29,6 +29,7 @@ use crate::{
 pub(crate) struct LoadedExport {
     pub(crate) export: CompletedRunExport,
     pub(crate) receipt: JsonValue,
+    verdict: String,
     pub(crate) dir: PathBuf,
 }
 
@@ -79,15 +80,27 @@ fn stage_receipt<'a>(export: &'a CompletedRunExport, stage: &str) -> Result<&'a 
 
 /// Bind the receipt's self-described identities to the already re-attested
 /// completed run before an export can write any retained byte.
-fn validate_export_receipt(export: &CompletedRunExport, receipt: &JsonValue) -> Result<(), String> {
+fn validate_export_receipt(
+    export: &CompletedRunExport,
+    receipt: &JsonValue,
+) -> Result<String, String> {
+    let assembly = matches!(export.stages.first(), Some(("admit", _, _)));
+    let (schema, source) = if assembly {
+        (
+            crate::assembly_run::report::ASSEMBLY_REPORT_SCHEMA,
+            "source_hash",
+        )
+    } else {
+        (REPORT_RECEIPT_SCHEMA, "project_hash")
+    };
     let html_hash = hash_bytes(&export.report_html).to_hex();
     let json_hash = hash_bytes(&export.report_json).to_hex();
     let package_hash = hash_bytes(&export.package_json).to_hex();
     for (field, expected) in [
-        ("schema", REPORT_RECEIPT_SCHEMA),
+        ("schema", schema),
         ("run", export.run.as_str()),
         ("stage", "report"),
-        ("project_hash", export.project_hash.as_str()),
+        (source, export.project_hash.as_str()),
         ("report_html", html_hash.as_str()),
         ("report_json", json_hash.as_str()),
         ("package", package_hash.as_str()),
@@ -108,22 +121,15 @@ fn validate_export_receipt(export: &CompletedRunExport, receipt: &JsonValue) -> 
         .map_err(|_| "loaded report JSON is not UTF-8".to_string())?;
     let report = JsonValue::parse(report_text)
         .map_err(|error| format!("loaded report JSON does not parse: {error}"))?;
-    let verdict = report
-        .get("requirements")
-        .and_then(JsonValue::as_array)
-        .and_then(<[JsonValue]>::first)
-        .and_then(|requirement| requirement.str_field("outcome"))
-        .ok_or_else(|| "loaded report JSON is missing requirements[0].outcome".to_string())?;
-    if receipt_string(receipt, "verdict")? != verdict {
-        return Err("report receipt `verdict` does not match the loaded report JSON".to_string());
-    }
     let checker = receipt
         .get("checker")
         .ok_or_else(|| "report receipt is missing object field `checker`".to_string())?;
     if !matches!(checker.get("passed"), Some(JsonValue::Bool(true))) {
         return Err("report receipt checker did not record a passing decision".to_string());
     }
-    if checker.f64_field("protocol") != Some(f64::from(fs_checker::CHECKER_PROTOCOL_VERSION)) {
+    if !assembly
+        && checker.f64_field("protocol") != Some(f64::from(fs_checker::CHECKER_PROTOCOL_VERSION))
+    {
         return Err("report receipt checker protocol is not current".to_string());
     }
     let package_text = std::str::from_utf8(&export.package_json)
@@ -137,6 +143,35 @@ fn validate_export_receipt(export: &CompletedRunExport, receipt: &JsonValue) -> 
     if receipt_string(receipt, "package_root")? != package_root {
         return Err("report receipt `package_root` does not match the loaded package".to_string());
     }
+    let requirements = report
+        .get("requirements")
+        .and_then(JsonValue::as_array)
+        .ok_or_else(|| "loaded report JSON is missing requirements".to_string())?;
+    if assembly {
+        // Assembly v1 retains per-requirement decisions and no top-level
+        // verdict or checker protocol. Recheck the package on this reader.
+        if !fs_checker::check(&package).passed() {
+            return Err("current checker refused the assembly evidence package".into());
+        }
+        let outcomes = requirements
+            .iter()
+            .map(|row| {
+                row.str_field("outcome")
+                    .and_then(fs_report::DecisionOutcome::parse_engine_str)
+                    .ok_or_else(|| "assembly report has an invalid requirement outcome".to_string())
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        return Ok(fs_report::DecisionOutcome::compose(outcomes)
+            .as_engine_str()
+            .to_string());
+    }
+    let verdict = requirements
+        .first()
+        .and_then(|requirement| requirement.str_field("outcome"))
+        .ok_or_else(|| "loaded report JSON is missing requirements[0].outcome".to_string())?;
+    if receipt_string(receipt, "verdict")? != verdict {
+        return Err("report receipt `verdict` does not match the loaded report JSON".to_string());
+    }
     for (field, stage) in [
         ("qoi_receipt", "qoi"),
         ("conduction_receipt", "conduction"),
@@ -148,7 +183,7 @@ fn validate_export_receipt(export: &CompletedRunExport, receipt: &JsonValue) -> 
             ));
         }
     }
-    Ok(())
+    Ok(verdict.to_string())
 }
 
 #[cfg(test)]
@@ -457,6 +492,19 @@ pub(crate) fn load_export_from(
     let trace = std::env::var_os("FS_CLI_TRACE_EXPORT").is_some();
     let t_load = std::time::Instant::now();
     let export = load_completed_run(opened, run_id)
+        .or_else(|thermal| {
+            // Both families use bare hex IDs. A known ID from another
+            // pipeline fails thermal discovery at the stage schema check.
+            if thermal.code == "cli-solve-run-incompatible"
+                && let Some(run) = crate::solve::SolveRunId::parse_hex(run_id)
+            {
+                match crate::assembly_run::report::load_completed_export(opened, run) {
+                    Err(other) if other.code == "cli-solve-run-incompatible" => {}
+                    result => return result,
+                }
+            }
+            Err(thermal)
+        })
         .map_err(|solve_refusal| refuse_solve(mode, command, run_id, &solve_refusal))?;
     if trace {
         eprintln!(
@@ -475,7 +523,7 @@ pub(crate) fn load_export_from(
             "regenerate the run; exports never repair a receipt",
         )
     })?;
-    validate_export_receipt(&export, &receipt).map_err(|why| {
+    let verdict = validate_export_receipt(&export, &receipt).map_err(|why| {
         refuse(
             mode,
             command,
@@ -489,6 +537,7 @@ pub(crate) fn load_export_from(
     Ok(LoadedExport {
         export,
         receipt,
+        verdict,
         dir,
     })
 }
@@ -562,19 +611,7 @@ pub(crate) fn export_report(
             )
         })?
         .to_string();
-    let verdict = receipt_string(&loaded.receipt, "verdict")
-        .map_err(|why| {
-            refuse(
-                mode,
-                command,
-                exit::REFUSED,
-                "cli-export-receipt-binding",
-                &run,
-                why,
-                "regenerate the run; exports never write bytes named by an unbound receipt",
-            )
-        })?
-        .to_string();
+    let verdict = loaded.verdict;
     let html_path = loaded.dir.join(format!("{run}.report.html"));
     let json_path = loaded.dir.join(format!("{run}.report.json"));
     let field = loaded

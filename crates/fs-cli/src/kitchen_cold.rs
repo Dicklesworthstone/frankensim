@@ -13,6 +13,11 @@
 //! through a slit of the leak's area over the door's height, open all the time. Infiltration
 //! counts its sensible, latent and frost parts, as the steady walk-in screen does.
 //!
+//! **The room as measured.** A room may carry `measured`: `leak_from_kitchen_w_k` replaces the
+//! conductance of its panels towards the kitchen, and `capacity_fraction` scales what the
+//! refrigeration removes while the compressor draws what it did (an iced coil, a failed fan, a low
+//! charge). `kitchen-coldwatch` finds both in a temperature log and `assimilate` in readings.
+//!
 //! - **Outage** (`outage`): from `outage_start_h` the refrigeration and its fans are off and the
 //!   room warms. Each product class is a load of its food card in the porous food solver
 //!   (`kitchen_food`) starting at the set point: unpackaged it sees the room air by still-air
@@ -72,7 +77,7 @@ use fs_scenario::kitchen::{JsonValue, KitchenAssembly};
 use fs_thermochem::caloric::proximate::{ChoiOkosTable, ICE_POINT_K};
 
 use crate::kitchen_food::{
-    Boundary, FoodBody, FoodCard, FoodGeometry, FoodSpec, Surface, prolate_surface_m2,
+    Boundary, FoodBody, FoodCard, FoodGeometry, FoodSpec, Surface, spheroid_surface_m2,
 };
 use crate::kitchen_ops::{OperatingMonth, Tariff, parse_food, req, str_in};
 use crate::kitchen_run::{field, num, num_in, obj_of, object, round3, text};
@@ -202,8 +207,24 @@ struct Product {
     packaging_r: Option<f64>,
 }
 
+/// What the room's readings say in place of its panels and its cycle ([`parse_measured`]).
+#[derive(Clone, Copy, Debug)]
+struct MeasuredRoom {
+    leak_from_kitchen_w_k: Option<f64>,
+    capacity_fraction: f64,
+}
+
+impl MeasuredRoom {
+    /// A room nobody measured: as its panels and its cycle say.
+    const NONE: Self = Self {
+        leak_from_kitchen_w_k: None,
+        capacity_fraction: 1.0,
+    };
+}
+
 #[derive(Clone, Debug)]
 struct RoomRequest {
+    measured: MeasuredRoom,
     box_spec: Option<BoxSpec>,
     door: Option<Door>,
     structure_j_k: f64,
@@ -263,8 +284,43 @@ struct Duty {
     flow_kg_s: f64,
 }
 
-/// The refrigeration of a room, ready to evaluate.
-enum Plant {
+/// The refrigeration of a room, ready to evaluate, and how much of its capacity it still delivers.
+struct Plant {
+    machine: Machine,
+    delivered: f64,
+}
+
+impl Plant {
+    /// The duty at a condenser ambient. A machine that delivers less than its capacity draws what
+    /// it did, and rejects the heat it no longer takes from the room that much less.
+    fn duty(&self, t_amb_k: f64) -> Result<Duty, String> {
+        let mut d = self.machine.duty(t_amb_k)?;
+        d.rejection_w -= d.capacity_w * (1.0 - self.delivered);
+        d.capacity_w *= self.delivered;
+        d.cop *= self.delivered;
+        Ok(d)
+    }
+
+    /// The duty at each hour's condenser ambient, each distinct ambient solved once.
+    fn duties(&self, ambient: &[f64; 24]) -> Result<[Duty; 24], String> {
+        let mut solved: SmallMap<u64, Duty> = SmallMap::new();
+        let mut out = [Duty::default(); 24];
+        for (slot, &t) in out.iter_mut().zip(ambient) {
+            *slot = match solved.get(&t.to_bits()) {
+                Some(d) => *d,
+                None => {
+                    let d = self.duty(t)?;
+                    solved.insert(t.to_bits(), d);
+                    d
+                }
+            };
+        }
+        Ok(out)
+    }
+}
+
+/// The refrigerating machine as built.
+enum Machine {
     Cycle {
         cycle: Cycle,
         shell_loss_fraction: f64,
@@ -276,7 +332,7 @@ enum Plant {
     },
 }
 
-impl Plant {
+impl Machine {
     fn duty(&self, t_amb_k: f64) -> Result<Duty, String> {
         match self {
             Self::Rated { capacity_w, cop } => Ok(Duty {
@@ -318,23 +374,6 @@ impl Plant {
                 })
             }
         }
-    }
-
-    /// The duty at each hour's condenser ambient, each distinct ambient solved once.
-    fn duties(&self, ambient: &[f64; 24]) -> Result<[Duty; 24], String> {
-        let mut solved: SmallMap<u64, Duty> = SmallMap::new();
-        let mut out = [Duty::default(); 24];
-        for (slot, &t) in out.iter_mut().zip(ambient) {
-            *slot = match solved.get(&t.to_bits()) {
-                Some(d) => *d,
-                None => {
-                    let d = self.duty(t)?;
-                    solved.insert(t.to_bits(), d);
-                    d
-                }
-            };
-        }
-        Ok(out)
     }
 }
 
@@ -527,6 +566,19 @@ fn parse_box(v: &JsonValue, p: &str) -> Result<BoxSpec, String> {
     })
 }
 
+/// The room as `kitchen-coldwatch` or `assimilate` found it: `leak_from_kitchen_w_k`, the heat that
+/// comes in from the kitchen for each kelvin (without the slab's), and `capacity_fraction`, the heat
+/// the refrigeration removes over what its cycle or rating says.
+fn parse_measured(v: &JsonValue, p: &str) -> Result<MeasuredRoom, String> {
+    let m = obj_of(v, p)?;
+    let of =
+        |key: &str, lo: f64, hi: f64| field(m, key).map(|_| num_in(m, key, p, lo, hi)).transpose();
+    Ok(MeasuredRoom {
+        leak_from_kitchen_w_k: of("leak_from_kitchen_w_k", 0.01, 1.0e4)?,
+        capacity_fraction: of("capacity_fraction", 0.01, 2.0)?.unwrap_or(1.0),
+    })
+}
+
 fn parse_product(
     v: &JsonValue,
     p: &str,
@@ -576,7 +628,19 @@ fn parse_room(
         }
         products.push(product);
     }
+    let refrigeration =
+        parse_refrigeration(req(m, "refrigeration", p)?, &format!("{p}.refrigeration"))?;
+    let measured = match field(m, "measured") {
+        None => MeasuredRoom::NONE,
+        Some(v) => parse_measured(v, &format!("{p}.measured"))?,
+    };
+    if refrigeration.frosting && measured.capacity_fraction != 1.0 {
+        return Err(format!(
+            "{p}.measured.capacity_fraction: a frosting_evaporator computes its own loss of capacity"
+        ));
+    }
     Ok(RoomRequest {
+        measured,
         box_spec: field(m, "box")
             .map(|b| parse_box(b, &format!("{p}.box")))
             .transpose()?,
@@ -589,10 +653,7 @@ fn parse_room(
         openings_by_hour,
         strip_curtain_transmission: num_in(m, "strip_curtain_transmission", p, 0.0, 1.0)?,
         gasket_leak_area_m2: num_in(m, "gasket_leak_area_m2", p, 1.0e-6, 0.5)?,
-        refrigeration: parse_refrigeration(
-            req(m, "refrigeration", p)?,
-            &format!("{p}.refrigeration"),
-        )?,
+        refrigeration,
         products,
     })
 }
@@ -750,6 +811,7 @@ fn resolve(
     } else {
         ((walls_ceiling + floor) / spec.wall_r_m2_k_w, 0.0)
     };
+    let ua_kitchen_w_k = rr.measured.leak_from_kitchen_w_k.unwrap_or(ua_kitchen_w_k);
     let air = GasState::try_new(&GasSpec::dry_air_ussa1976(), spec.setpoint_k, p_pa)
         .map_err(|e| format!("{p}: room air at the set point: {e:?}"))?;
     Ok(Room {
@@ -834,7 +896,7 @@ fn piece(g: FoodGeometry) -> (f64, f64) {
         ),
         FoodGeometry::Spheroid { radius_m, aspect } => (
             4.0 / 3.0 * PI * radius_m * radius_m * radius_m,
-            prolate_surface_m2(radius_m, aspect),
+            spheroid_surface_m2(radius_m, aspect),
         ),
     }
 }
@@ -1469,12 +1531,12 @@ fn peak_hour_load_w(room: &Room, kitchen: Kitchen, rr: &RoomRequest) -> Result<f
 
 /// The room's refrigeration, ready to evaluate, and the basis it gives the room's numbers.
 fn plant_of(room: &Room, rr: &RoomRequest) -> Result<(Plant, &'static str), String> {
-    Ok(match rr.refrigeration.plant {
+    let (machine, basis) = match rr.refrigeration.plant {
         PlantSpec::Cycle {
             cycle,
             shell_loss_fraction,
         } => (
-            Plant::Cycle {
+            Machine::Cycle {
                 cycle,
                 shell_loss_fraction,
                 model: Box::new(RefrigerantModelV1::for_species(cycle.species).map_err(|e| {
@@ -1484,13 +1546,15 @@ fn plant_of(room: &Room, rr: &RoomRequest) -> Result<(Plant, &'static str), Stri
             BASIS_CYCLE,
         ),
         PlantSpec::Rated { cop } => (
-            Plant::Rated {
+            Machine::Rated {
                 capacity_w: room.rated_capacity_w,
                 cop,
             },
             BASIS_RATED,
         ),
-    })
+    };
+    let delivered = rr.measured.capacity_fraction;
+    Ok((Plant { machine, delivered }, basis))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1512,7 +1576,7 @@ fn room_json(
         ));
     }
     let (plant, basis) = plant_of(room, rr)?;
-    let rated = matches!(plant, Plant::Rated { .. });
+    let rated = matches!(plant.machine, Machine::Rated { .. });
     let ambient = if rated || !rr.refrigeration.outdoor {
         Some([c.kitchen.t_k; 24])
     } else {
@@ -1547,6 +1611,16 @@ fn room_json(
             None
         }
     };
+    let measured = &rr.measured;
+    if let Some(leak) = measured.leak_from_kitchen_w_k {
+        row.push(("measured_leak_from_kitchen_w_k", num(leak)));
+    }
+    if measured.capacity_fraction != 1.0 {
+        row.push((
+            "measured_capacity_fraction",
+            num(measured.capacity_fraction),
+        ));
+    }
     let mut planned_day = None;
     if let Some(duties) = &duties {
         let mut runs = Vec::new();
@@ -1988,7 +2062,7 @@ impl RoomModel<'_> {
             defrost_starts_h: refr.defrost.starts_h.clone(),
             defrost_minutes: refr.defrost.minutes,
             quiet_hours,
-            outdoor_condenser: refr.outdoor && matches!(self.plant, Plant::Cycle { .. }),
+            outdoor_condenser: refr.outdoor && matches!(self.plant.machine, Machine::Cycle { .. }),
         }
     }
 
@@ -2071,14 +2145,27 @@ impl RoomModel<'_> {
     /// # Errors
     /// An outdoor condenser without a climate file, or the cycle refuses an ambient.
     pub(crate) fn planned_capacity_w(&self) -> Result<[f64; 24], String> {
-        let ambient = if matches!(self.plant, Plant::Rated { .. }) || !self.rr.refrigeration.outdoor
-        {
-            [self.kitchen.t_k; 24]
-        } else {
-            self.climate_average_k()
-                .ok_or("an outdoor condenser needs operation.cold_rooms.climate")?
-        };
+        let ambient = self.planned_ambient_k()?;
         Ok(self.plant.duties(&ambient)?.map(|d| d.capacity_w))
+    }
+
+    /// The air at the condenser each hour of the day a run reports [K].
+    ///
+    /// # Errors
+    /// An outdoor condenser without a climate file.
+    pub(crate) fn planned_ambient_k(&self) -> Result<[f64; 24], String> {
+        if matches!(self.plant.machine, Machine::Rated { .. }) || !self.rr.refrigeration.outdoor {
+            Ok([self.kitchen.t_k; 24])
+        } else {
+            Ok(self
+                .climate_average_k()
+                .ok_or("an outdoor condenser needs operation.cold_rooms.climate")?)
+        }
+    }
+
+    /// The heat the refrigeration delivers over what its cycle or rating says, as the request has it.
+    pub(crate) fn capacity_fraction(&self) -> f64 {
+        self.plant.delivered
     }
 
     /// The room air's relative humidity.
@@ -2206,6 +2293,7 @@ mod tests {
 
     fn request(openings: f64, products: Vec<Product>) -> RoomRequest {
         RoomRequest {
+            measured: MeasuredRoom::NONE,
             box_spec: None,
             door: Some(door()),
             structure_j_k: 200_000.0,

@@ -1,26 +1,40 @@
 //! Probe evaluation, `EngineeringReport` synthesis, and format-9
 //! `EvidencePackage` checking for the assembly pipeline (`.11.7` Stage 2).
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use fs_blake3::{ContentHash, hash_bytes};
 use fs_checker::check as check_package;
 use fs_evidence::Color;
+use fs_evidence::uncertainty::{EngineeringUncertaintyKind, sum_known_half_widths};
+use fs_fsim::ProbeStat;
+use fs_ledger::{EdgeRole, Ledger};
+use fs_matdb::{ClaimId, PropertyUsageReceipt, canonical_property_name};
 use fs_package::{Claim, EvidencePackage, Provenance};
 use fs_qty::Dims;
+use fs_report::engineering_report::TimedReadings;
 use fs_report::{
-    EngineeringReport, LineageItem, NoClaimItem, QoiReportItem, ReportProvenance, StageReceiptItem,
+    EngineeringReport, LineageItem, MaterialReportItem, NoClaimItem, QoiReportItem,
+    ReportProvenance, StageReceiptItem,
 };
 use fs_scenario::assembly::draft::{ProbeDecl, ProbeKind, StepPolicy, TimePlan, TimingEdge};
 use fs_scenario::entity::EntityId;
+use fs_system::{CardStore, LoweringReceipt, ParameterProvenance, ParameterSource};
 
 use super::budget::{EvaluatedQoiBudget, QOI_BUDGET_SCHEMA};
 
+use crate::cards::CardPackSet;
+use crate::cli_output::amount;
 use crate::import::json_string;
 use crate::json_read::JsonValue;
-use crate::solve::{SolveRefusal, SolveRunId};
-use crate::stage_driver::{RetainedSideArtifact, staged_refusal};
+use crate::solve::{
+    CompletedRunExport, EvidenceWork, InvocationWorkLedger, SolveRefusal, SolveRunId,
+};
+use crate::stage_driver::{
+    RetainedSideArtifact, StageDescriptor, discover_and_attest_resume, staged_refusal,
+};
 
 pub(crate) const PROBE_SERIES_KIND: &str = "assembly-probe-series";
 pub(crate) const ASSEMBLY_REPORT_HTML_KIND: &str = "assembly-report-html";
@@ -28,6 +42,103 @@ pub(crate) const ASSEMBLY_REPORT_JSON_KIND: &str = "assembly-report-json";
 pub(crate) const ASSEMBLY_PACKAGE_KIND: &str = "assembly-evidence-package";
 pub(crate) const ASSEMBLY_PROBE_SCHEMA: &str = "frankensim.cli.assembly-probe.v1";
 pub(crate) const ASSEMBLY_REPORT_SCHEMA: &str = "frankensim.cli.assembly-report.v1";
+
+/// Export only the bytes sealed by the completed assembly. The driver owns
+/// checkpoint, source, card, lowering and plan verification, as for `explain`.
+pub(crate) fn load_completed_export(
+    ledger: &Ledger,
+    run: SolveRunId,
+) -> Result<CompletedRunExport, SolveRefusal> {
+    use super::{
+        ASSEMBLY_SCHEMA, AssemblyResumeAttestor, AssemblyStage, read_utf8, resume_identity,
+    };
+
+    let gate = fs_exec::CancelGate::new_clock_free();
+    let work = InvocationWorkLedger::default();
+    let verified = discover_and_attest_resume(
+        ledger,
+        run,
+        EvidenceWork::new(&gate, None, &work),
+        &mut AssemblyResumeAttestor,
+    )?;
+    let stages = &verified.state.completed;
+    let report = stages
+        .last()
+        .filter(|stage| stage.ordinal == AssemblyStage::Report.ordinal())
+        .ok_or_else(|| {
+            SolveRefusal::plain(
+                "cli-report-run-incomplete",
+                format!("assembly run `{}` has no completed report", run.to_hex()),
+                format!(
+                    "resume with `frankensim run --resume {} <ledger>`",
+                    run.to_hex()
+                ),
+            )
+        })?;
+    let source = verified.admitted.source_hash;
+    if verified.state.project != *source.as_bytes()
+        || super::assembly_run_id(&verified.admitted, &verified.packs, verified.analysis) != run
+    {
+        return Err(resume_identity("assembly source or run identity mismatch"));
+    }
+    let edges = ledger
+        .op_artifact_edges_bounded(report.op_id, 64)
+        .map_err(|e| resume_identity(format!("reading assembly report edges: {e}")))?;
+    if edges.truncated {
+        return Err(resume_identity("assembly report edge limit exceeded"));
+    }
+    let mut outputs = BTreeMap::new();
+    for edge in edges.edges.iter().filter(|e| e.role == EdgeRole::Out) {
+        let info = ledger
+            .artifact_info(&edge.artifact)
+            .map_err(|e| resume_identity(format!("assembly report artifact: {e}")))?
+            .ok_or_else(|| resume_identity("missing assembly report artifact"))?;
+        if outputs.insert(info.kind, edge.artifact).is_some() {
+            return Err(resume_identity("duplicate assembly report output kind"));
+        }
+    }
+    let read_output = |kind: &str| {
+        let hash = outputs
+            .get(kind)
+            .ok_or_else(|| resume_identity(format!("missing assembly output `{kind}`")))?;
+        let text = read_utf8(ledger, hash)?;
+        if hash_bytes(text.as_bytes()) != *hash {
+            return Err(resume_identity(format!(
+                "assembly output `{kind}` hash mismatch"
+            )));
+        }
+        Ok(text)
+    };
+    let report_receipt = read_output(ASSEMBLY_SCHEMA.stage_receipt_kind)?;
+    let receipt = JsonValue::parse(&report_receipt)
+        .map_err(|error| resume_identity(format!("invalid assembly report receipt: {error}")))?;
+    let lowering = verified.ctx.lowering_hash.map(|h| h.to_hex());
+    if hash_bytes(report_receipt.as_bytes()) != report.receipt
+        || receipt.str_field("assembly") != Some(verified.admitted.name.as_str())
+        || receipt.str_field("analysis") != Some(verified.analysis.as_str())
+        || receipt.str_field("lowering_receipt") != lowering.as_deref()
+        || receipt.str_field("plan_hash") != verified.ctx.plan_hash.as_deref()
+    {
+        return Err(resume_identity(
+            "assembly report does not match its checkpoint",
+        ));
+    }
+    Ok(CompletedRunExport {
+        run: run.to_hex(),
+        project_hash: source.to_hex(),
+        stages: AssemblyStage::all()
+            .iter()
+            .zip(stages)
+            .map(|(stage, done)| (stage.name(), done.op_id, done.receipt.to_hex()))
+            .collect(),
+        report_receipt,
+        verification: "sealed-evidence",
+        report_html: read_output(ASSEMBLY_REPORT_HTML_KIND)?.into_bytes(),
+        report_json: read_output(ASSEMBLY_REPORT_JSON_KIND)?.into_bytes(),
+        package_json: read_output(ASSEMBLY_PACKAGE_KIND)?.into_bytes(),
+        field_vtu: None,
+    })
+}
 
 const LENGTH: Dims = Dims([1, 0, 0, 0, 0, 0]);
 const TIME: Dims = Dims([0, 0, 1, 0, 0, 0]);
@@ -110,6 +221,12 @@ pub(crate) struct EntitySample {
     pub(crate) thrust_n: Option<f64>,
     pub(crate) torque_nm: Option<f64>,
     pub(crate) induced_velocity_m_s: Option<f64>,
+    pub(crate) max_axial_stress_pa: Option<f64>,
+    pub(crate) max_combined_stress_pa: Option<f64>,
+    pub(crate) max_stress_ratio: Option<f64>,
+    pub(crate) max_displacement_m: Option<f64>,
+    pub(crate) max_drift_ratio: Option<f64>,
+    pub(crate) strain_energy_j: Option<f64>,
 }
 
 #[derive(Debug, Clone)]
@@ -137,9 +254,9 @@ fn motion_field(sample: &JsonValue) -> Option<[f64; 6]> {
     values?.try_into().ok()
 }
 
-fn push_f64_list(out: &mut String, vals: &[f64]) {
+fn push_f64_list<'a>(out: &mut String, vals: impl IntoIterator<Item = &'a f64>) {
     out.push('[');
-    for (i, v) in vals.iter().enumerate() {
+    for (i, v) in vals.into_iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -200,6 +317,12 @@ impl RunTrace {
                     ("thrust_n", s.thrust_n),
                     ("torque_nm", s.torque_nm),
                     ("induced_velocity_m_s", s.induced_velocity_m_s),
+                    ("max_axial_stress_pa", s.max_axial_stress_pa),
+                    ("max_combined_stress_pa", s.max_combined_stress_pa),
+                    ("max_stress_ratio", s.max_stress_ratio),
+                    ("max_displacement_m", s.max_displacement_m),
+                    ("max_drift_ratio", s.max_drift_ratio),
+                    ("strain_energy_j", s.strain_energy_j),
                 ] {
                     if let Some(v) = value {
                         parts.push(format!("\"{key}\":{v:.17e}"));
@@ -314,6 +437,12 @@ impl RunTrace {
                                 thrust_n: o.f64_field("thrust_n"),
                                 torque_nm: o.f64_field("torque_nm"),
                                 induced_velocity_m_s: o.f64_field("induced_velocity_m_s"),
+                                max_axial_stress_pa: o.f64_field("max_axial_stress_pa"),
+                                max_combined_stress_pa: o.f64_field("max_combined_stress_pa"),
+                                max_stress_ratio: o.f64_field("max_stress_ratio"),
+                                max_displacement_m: o.f64_field("max_displacement_m"),
+                                max_drift_ratio: o.f64_field("max_drift_ratio"),
+                                strain_energy_j: o.f64_field("strain_energy_j"),
                             })
                             .collect(),
                     );
@@ -579,6 +708,27 @@ pub(crate) fn at_declared_rate(
     Ok(kept)
 }
 
+/// The probe artifact and report must use the same accepted steps, including
+/// any adaptive knots or partial final step. Never infer times from a count.
+fn probe_clock<'a>(
+    probe: &ProbeDecl,
+    times_s: &'a [f64],
+    plan_dt_s: Option<f64>,
+    count: usize,
+) -> Result<Cow<'a, [f64]>, SolveRefusal> {
+    if count == times_s.len() {
+        return Ok(Cow::Borrowed(times_s));
+    }
+    let selected = at_declared_rate(probe, times_s, plan_dt_s, times_s)?;
+    if selected.len() != count {
+        return Err(rate_refusal(
+            &probe.name,
+            "has a different number of times and readings",
+        ));
+    }
+    Ok(Cow::Owned(selected))
+}
+
 #[allow(clippy::too_many_lines)]
 pub(crate) fn evaluate_probes(
     probes: &[ProbeDecl],
@@ -833,6 +983,78 @@ pub(crate) fn evaluate_probes(
                             "induced_velocity_m_s",
                         )?,
                     ),
+                    ("max_axial_stress", d) if d == PRESSURE => (
+                        "field-quantity",
+                        "Pa",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.max_axial_stress_pa,
+                            "max_axial_stress_pa",
+                        )?,
+                    ),
+                    ("max_combined_stress", d) if d == PRESSURE => (
+                        "field-quantity",
+                        "Pa",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.max_combined_stress_pa,
+                            "max_combined_stress_pa",
+                        )?,
+                    ),
+                    ("max_stress_ratio", d) if d == Dims::NONE => (
+                        "field-quantity",
+                        "1",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.max_stress_ratio,
+                            "max_stress_ratio",
+                        )?,
+                    ),
+                    ("max_displacement", d) if d == LENGTH => (
+                        "field-quantity",
+                        "m",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.max_displacement_m,
+                            "max_displacement_m",
+                        )?,
+                    ),
+                    ("max_drift", d) if d == Dims::NONE => (
+                        "field-quantity",
+                        "1",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.max_drift_ratio,
+                            "max_drift_ratio",
+                        )?,
+                    ),
+                    ("strain_energy", d) if d == ENERGY => (
+                        "field-quantity",
+                        "J",
+                        entity_series(
+                            trace,
+                            names,
+                            *target,
+                            &p.name,
+                            |s| s.strain_energy_j,
+                            "strain_energy_j",
+                        )?,
+                    ),
                     (name, dims) => {
                         let Some((k, unit)) = motion_component(name, dims) else {
                             return Err(probe_refusal(
@@ -942,6 +1164,55 @@ pub(crate) fn evaluate_probes(
             ep.peak_value,
         );
         push_f64_list(&mut json, &ep.values);
+        if trace.analysis == "transient" {
+            // Transient evaluation emits one series per declaration, in order.
+            // Select the same accepted steps as the values, including knots and
+            // partial final steps. Timing probes already contain event times.
+            let p = &probes[i];
+            match p.kind {
+                ProbeKind::Thermocouple { .. } | ProbeKind::FieldQuantity { .. } => {
+                    json.push_str(",\"time_s\":");
+                    let times = probe_clock(p, &trace.times_s, plan_dt_s, ep.values.len())?;
+                    push_f64_list(&mut json, times.iter());
+                }
+                ProbeKind::Microphone { .. } if ep.values.is_empty() => {
+                    json.push_str(",\"time_s\":[]");
+                }
+                ProbeKind::Microphone { .. } => {
+                    // AcousticMicrophone emits at the last step of each complete
+                    // block. The budget's step-halved run uses a finer clock
+                    // than the plan. Only the final step can be shortened.
+                    let mut times = trace.times_s.as_slice();
+                    let [origin, first, ..] = times else {
+                        return Err(rate_refusal(&p.name, "missing microphone clock"));
+                    };
+                    let dt = first - origin;
+                    let ratio = (1.0 / (dt * p.sample_rate.value.round())).round();
+                    let stride = (1_u8..=16)
+                        .find(|&n| f64::from(n) == ratio)
+                        .ok_or_else(|| rate_refusal(&p.name, "invalid microphone stride"))?;
+                    if let [.., previous, end] = times
+                        && (end - previous - dt).abs() > 1.0e-6 * dt
+                    {
+                        times = &times[..times.len() - 1];
+                    }
+                    let ends = times.iter().step_by(usize::from(stride)).skip(1);
+                    if ends.len() != ep.values.len() {
+                        return Err(rate_refusal(&p.name, "misaligned microphone endpoints"));
+                    }
+                    json.push_str(",\"time_s\":");
+                    push_f64_list(&mut json, ends);
+                }
+                ProbeKind::Timing { .. } | ProbeKind::StrainGauge { .. } => {}
+            }
+        } else if ep.kind == "harmonic-response" {
+            // Keep the solver's point order, including repeated frequencies.
+            // These columns describe the response, not additional scalar QoIs.
+            json.push_str(",\"frequency_hz\":");
+            push_f64_list(&mut json, trace.harmonic_points.iter().map(|p| &p.0));
+            json.push_str(",\"phase_rad\":");
+            push_f64_list(&mut json, trace.harmonic_points.iter().map(|p| &p.2));
+        }
         json.push('}');
     }
     json.push_str("]}");
@@ -992,6 +1263,7 @@ fn claim_id(namespace: &str, label: &str) -> String {
 }
 
 pub(crate) struct AssemblyReportInputs<'a> {
+    pub(crate) answers: &'a [String],
     pub(crate) run: SolveRunId,
     pub(crate) assembly_name: &'a str,
     pub(crate) source_hash: ContentHash,
@@ -1002,6 +1274,7 @@ pub(crate) struct AssemblyReportInputs<'a> {
     pub(crate) mem_budget_bytes: u64,
     pub(crate) analysis: &'a str,
     pub(crate) precision: &'a str,
+    pub(crate) cost_context: crate::voi_settle::RunCostContext,
     pub(crate) chosen_rungs: &'a [(String, String)],
     pub(crate) lowering_notes: &'a [(String, String, String)],
     pub(crate) lowering_hash: ContentHash,
@@ -1011,8 +1284,207 @@ pub(crate) struct AssemblyReportInputs<'a> {
     pub(crate) energy_residual_j: Option<f64>,
     pub(crate) probe_series_artifact: ContentHash,
     pub(crate) probes: &'a [EvaluatedProbe],
+    pub(crate) declarations: &'a [ProbeDecl],
+    pub(crate) times_s: &'a [f64],
+    pub(crate) plan_dt_s: Option<f64>,
+    pub(crate) requirements: &'a [fs_fsim::AssemblyRequirement],
     pub(crate) qoi_budget: Option<(ContentHash, &'a EvaluatedQoiBudget)>,
     pub(crate) stage_receipts: &'a [(&'static str, u32, ContentHash, String)],
+    /// Interfaces whose joint card was measured between other materials.
+    pub(crate) joint_substitutes: &'a BTreeMap<String, String>,
+    /// The cards the run took numbers from ([`card_rows`]).
+    pub(crate) materials: Vec<MaterialReportItem>,
+}
+
+/// One row for each card a part, an interface, a gear mesh or an acoustic member took a number from.
+pub(crate) fn card_rows(
+    receipt: &LoweringReceipt,
+    cards: &CardStore,
+    packs: &CardPackSet,
+) -> Vec<MaterialReportItem> {
+    let mut rows = Vec::new();
+    let mut add = |place: String, used: &[ParameterProvenance], reads: &[PropertyUsageReceipt]| {
+        let mut seen: Vec<ContentHash> = Vec::new();
+        for parameter in used {
+            let (ParameterSource::MatDbClaim { card_hash, .. }
+            | ParameterSource::ConstitutiveModelParam { card_hash, .. }) = &parameter.source
+            else {
+                continue;
+            };
+            if !seen.contains(card_hash) {
+                seen.push(*card_hash);
+                rows.push(card_row(&place, *card_hash, used, reads, (cards, packs)));
+            }
+        }
+    };
+    for c in &receipt.components {
+        let place = c.part_name.clone();
+        add(place, &c.parameter_sources, &c.property_receipts);
+    }
+    for i in &receipt.interfaces {
+        let place = format!("interface {}", i.interface_name);
+        add(place, &i.parameter_sources, &i.property_receipts);
+    }
+    for j in &receipt.joints {
+        add(format!("joint {}", j.joint_name), &j.parameter_sources, &[]);
+    }
+    for s in &receipt.sources {
+        add(
+            format!("source {}", s.source_name),
+            &s.parameter_sources,
+            &[],
+        );
+    }
+    for g in &receipt.gear_meshes {
+        let place = format!("gear mesh {}", g.mesh_name);
+        add(place, &g.parameter_sources, &g.property_receipts);
+    }
+    for a in &receipt.acoustic_members {
+        let place = format!("acoustic member {}", a.member_name);
+        add(place, &a.parameter_sources, &a.property_receipts);
+    }
+    rows
+}
+
+/// Units of card properties that no probe reads.
+const CARD_UNITS: [(Dims, &str); 4] = [
+    (Dims([2, 1, -3, -1, 0, 0]), "W/K"),
+    (Dims([0, 1, -3, -1, 0, 0]), "W/(m^2 K)"),
+    (Dims([0, -1, 3, 1, 0, 0]), "m^2 K/W"),
+    (Dims([-1, 1, -1, 0, 0, 0]), "Pa s"),
+];
+
+/// Pair readings with their lookup temperature and the provenance of the selected claim.
+fn card_row(
+    place: &str,
+    card: ContentHash,
+    used: &[ParameterProvenance],
+    reads: &[PropertyUsageReceipt],
+    (cards, packs): (&CardStore, &CardPackSet),
+) -> MaterialReportItem {
+    // The axis the property was looked up on comes before the `T` every lookup carries.
+    const TEMPERATURES: [&str; 4] = ["mean-temperature", "mean_temperature", "temperature", "T"];
+    let held = match (cards.material(&card), cards.interface(&card)) {
+        (Some(material), _) => Some((material.claims(), material.models())),
+        (None, Some(joint)) => Some((joint.card.claims(), joint.card.models())),
+        (None, None) => None,
+    };
+    let (mut conductivity, mut specific_heat, mut density) = (Vec::new(), Vec::new(), Vec::new());
+    let mut other_values: Vec<String> = Vec::new();
+    let units = |dims: Dims| {
+        CARD_UNITS
+            .iter()
+            .find(|(d, _)| *d == dims)
+            .map(|(_, unit)| *unit)
+            .or_else(|| dims_to_unit(dims))
+            .map_or_else(|| dims.unit_string(), str::to_owned)
+    };
+    let mut sources: Vec<&str> = Vec::new();
+    for parameter in used {
+        let provenance = match &parameter.source {
+            ParameterSource::MatDbClaim {
+                card_hash,
+                property,
+                receipt_hash,
+                selected_claim,
+                ..
+            } if *card_hash == card => {
+                let claim = held.and_then(|(claims, _)| claims.claim(ClaimId(*selected_claim)));
+                let name = canonical_property_name(property);
+                let text = |unit: &str| {
+                    let mut text = amount(parameter.value, unit);
+                    let read = reads.iter().find(|r| r.content_hash() == *receipt_hash);
+                    let kelvin = read.and_then(|r| {
+                        let on = |axis: &str| r.query_point.iter().find(|(key, _)| key == axis);
+                        TEMPERATURES.into_iter().find_map(on)
+                    });
+                    if let Some((_, kelvin)) = kelvin {
+                        let _ = write!(text, " at {kelvin:.2} K");
+                    }
+                    // The lowerer tags reference values for temperature-dependent laws.
+                    if parameter.parameter.ends_with(".reference") {
+                        if matches!(
+                            claim.map(|c| &c.value),
+                            Some(fs_matdb::PropertyValue::Curve { .. })
+                        ) {
+                            text.push_str(", then along the card's curve");
+                        } else {
+                            text.push_str(" (reference value)");
+                        }
+                    } else if parameter.parameter.ends_with(".held") {
+                        text.push_str(" (held fixed)");
+                    }
+                    text
+                };
+                let (cell, text) = match &*name {
+                    "thermal_conductivity" => (&mut conductivity, text("W/(m K)")),
+                    "specific_heat_capacity" => (&mut specific_heat, text("J/(kg K)")),
+                    "density" => (&mut density, text("kg/m^3")),
+                    _ => {
+                        let unit = match &*name {
+                            "mesh_stiffness" => "N m/rad".to_owned(),
+                            "mesh_damping" => "N m s/rad".to_owned(),
+                            _ => units(parameter.dims),
+                        };
+                        let text = format!("{} {}", name.replace('_', " "), text(&unit));
+                        (&mut other_values, text)
+                    }
+                };
+                if !cell.contains(&text) {
+                    cell.push(text);
+                }
+                claim.map(|c| &c.provenance)
+            }
+            ParameterSource::ConstitutiveModelParam {
+                card_hash,
+                model_hash,
+                law,
+                law_version,
+                parameter: key,
+            } if *card_hash == card => {
+                let value = amount(parameter.value, &units(parameter.dims));
+                let text = format!("{law} v{law_version} {key} {value}");
+                if !other_values.contains(&text) {
+                    other_values.push(text);
+                }
+                held.and_then(|(_, models)| models.iter().find(|m| m.content_hash() == *model_hash))
+                    .map(|model| &model.provenance)
+            }
+            _ => continue,
+        };
+        if let Some(provenance) = provenance
+            && !sources.contains(&provenance.source.as_str())
+        {
+            sources.push(&provenance.source);
+        }
+    }
+    let pack = packs.iter().find(|pack| pack.card() == card);
+    let cell = |values: Vec<String>| {
+        if values.is_empty() {
+            "not read from this card".to_owned()
+        } else {
+            values.join("; ")
+        }
+    };
+    let hash = card.to_hex();
+    let root = pack.map_or_else(|| "not retained".to_owned(), |pack| pack.root().to_hex());
+    let source_pack = if sources.is_empty() {
+        format!("pack {root}")
+    } else {
+        format!("{}; pack {root}", sources.join("; "))
+    };
+    MaterialReportItem {
+        region_name: place.to_owned(),
+        material_card_id: pack.map_or_else(
+            || format!("card {hash}"),
+            |pack| format!("{}; card {hash}", pack.identity()),
+        ),
+        thermal_conductivity: cell(conductivity),
+        specific_heat: cell(specific_heat),
+        density: cell(density),
+        other_values,
+        source_pack,
+    }
 }
 
 #[allow(clippy::too_many_lines)]
@@ -1035,25 +1507,91 @@ pub(crate) fn build_assembly_report(
             wall_budget_s: inp.wall_budget_s.max(0.0).floor() as u64,
             mem_budget_bytes: inp.mem_budget_bytes,
         });
-    for ep in inp.probes {
-        report = report.with_qoi(QoiReportItem {
-            name: ep.name.clone(),
-            description: format!(
-                "{} ({}) from `{}` [{}]",
-                ep.kind, ep.unit, inp.assembly_name, inp.analysis
-            ),
-            nominal_value: ep.final_value,
-            unit: ep.unit.clone(),
-            color: Color::Estimated {
-                estimator: ASSEMBLY_PROBE_SCHEMA.to_string(),
-                dispersion: f64::NAN,
-            },
-            discretization_error: f64::NAN,
-            parameter_uncertainty: f64::NAN,
-            surrogate_error: f64::NAN,
-            total_uncertainty_budget: f64::NAN,
-            source_root: inp.probe_series_artifact.to_hex(),
-        });
+    report.answers = inp.answers.to_vec();
+    for (index, ep) in inp.probes.iter().enumerate() {
+        if inp.analysis == "transient" {
+            let p = inp
+                .declarations
+                .get(index)
+                .filter(|p| p.name == ep.name)
+                .ok_or_else(|| {
+                    probe_refusal(&ep.name, "report is missing the probe declaration")
+                })?;
+            if matches!(
+                p.kind,
+                ProbeKind::Thermocouple { .. } | ProbeKind::FieldQuantity { .. }
+            ) {
+                let times = probe_clock(p, inp.times_s, inp.plan_dt_s, ep.values.len())?;
+                let series =
+                    TimedReadings::from_samples(&ep.name, &ep.kind, &ep.unit, &times, &ep.values)
+                        .ok_or_else(|| {
+                        probe_refusal(&ep.name, "cannot pair readings with the accepted times")
+                    })?;
+                report.over_time.push(series);
+            }
+        }
+        // A peak requirement is evidence about the peak only. Keep the
+        // unassessed final sample for probes without a final requirement.
+        for stat in [ProbeStat::Final, ProbeStat::Max, ProbeStat::Min] {
+            let quantity = format!("{}.{}", ep.name, stat.as_str());
+            let budget = inp
+                .qoi_budget
+                .filter(|(_, qb)| qb.requirements.iter().any(|r| r.qoi == quantity));
+            if budget.is_none() && stat != ProbeStat::Final {
+                continue;
+            }
+            let nominal_value = super::budget::probe_stat(&ep.values, stat)
+                .ok_or_else(|| probe_refusal(&ep.name, "no finite samples for report"))?;
+            // Assessment is additive for these eight assembly terms. Count
+            // identical rows shared by several limits just once.
+            let width = |kind: EngineeringUncertaintyKind| {
+                let (_, qb) = budget?;
+                let mut rows = qb
+                    .terms
+                    .iter()
+                    .filter(|t| t.qoi == quantity && t.kind == kind.name());
+                let v = rows.next()?.value?;
+                rows.all(|t| t.value == Some(v)).then_some(v)
+            };
+            let total = budget.and_then(|_| {
+                let widths =
+                    EngineeringUncertaintyKind::ALL.map(|kind| width(kind).unwrap_or(f64::NAN));
+                sum_known_half_widths(widths)
+            });
+            report = report.with_qoi(QoiReportItem {
+                description: format!(
+                    "{} {} ({}) from `{}` [{}]",
+                    ep.kind,
+                    stat.as_str(),
+                    ep.unit,
+                    inp.assembly_name,
+                    inp.analysis
+                ),
+                nominal_value,
+                unit: ep.unit.clone(),
+                color: Color::Estimated {
+                    estimator: ASSEMBLY_PROBE_SCHEMA.to_string(),
+                    dispersion: f64::NAN,
+                },
+                discretization_error: width(EngineeringUncertaintyKind::Discretization)
+                    .unwrap_or(f64::NAN),
+                parameter_uncertainty: width(EngineeringUncertaintyKind::Parameters)
+                    .unwrap_or(f64::NAN),
+                surrogate_error: f64::NAN,
+                total_uncertainty_budget: total.unwrap_or(f64::NAN),
+                source_root: budget
+                    .map_or(inp.probe_series_artifact, |(hash, _)| hash)
+                    .to_hex(),
+                name: if budget.is_some() {
+                    quantity
+                } else {
+                    ep.name.clone()
+                },
+            });
+        }
+    }
+    for material in &inp.materials {
+        report = report.with_material(material.clone());
     }
     for (name, ordinal, hash, summary) in inp.stage_receipts {
         report = report.with_stage(StageReceiptItem {
@@ -1091,77 +1629,84 @@ pub(crate) fn build_assembly_report(
         for t in &qb.terms {
             report = report.with_budget_term(t.clone());
         }
-        let asm_ctx = crate::voi_settle::RunCostContext::Assembly {
-            analysis: inp.analysis.to_string(),
-            dt_s: (inp.analysis == "transient").then_some(1.0),
-            precision: inp.precision.to_string(),
-            file_wall_budget_s: inp.wall_budget_s,
-            file_memory_bytes: inp.mem_budget_bytes,
-            has_higher_fidelity_rung: false,
-        };
-        for r in &qb.requirements {
-            if r.outcome == "indeterminate"
-                && let Some(plan) = crate::voi_settle::analyze_requirement_settlement(
-                    r,
-                    &qb.terms,
-                    None,
-                    fs_evidence::uncertainty::RequirementRelation::AtMost,
-                    &[],
-                    &asm_ctx,
-                    None,
-                )
-            {
-                for act in plan.actions {
-                    let item = match act {
-                        crate::voi_settle::SettlementAction::Computer(step) => {
-                            fs_report::NextActionItem {
-                                unknown: step.unknown.name().to_string(),
-                                required_magnitude: step.required_magnitude,
-                                unit: step.unit,
-                                suggested_action: format!(
-                                    "{} ({}; ~{:.1}x base run work)",
-                                    step.kind.action_id(),
-                                    step.kind.setting_hint(),
-                                    step.work_multiplier,
-                                ),
-                                reason: step.gap_description,
-                            }
+        // A failed constraint settles the design even if a different
+        // quantity is unmeasured. Read the actual statistic and direction.
+        if let Some((plan, _, _, _)) = crate::voi_settle::settle_requirements(
+            &run_hex,
+            &qb.requirements,
+            &qb.terms,
+            &inp.cost_context,
+            None,
+            None,
+            |r| {
+                let Some(decl) = inp.requirements.iter().find(|d| d.id == r.id) else {
+                    return (None, fs_evidence::uncertainty::RequirementRelation::AtMost);
+                };
+                let value = inp
+                    .probes
+                    .iter()
+                    .find(|p| p.name == decl.probe)
+                    .and_then(|p| super::budget::probe_stat(&p.values, decl.stat));
+                (value, decl.relation)
+            },
+        ) {
+            for act in plan.actions {
+                let item = match act {
+                    crate::voi_settle::SettlementAction::Computer(step) => {
+                        fs_report::NextActionItem {
+                            unknown: step.unknown.name().to_string(),
+                            required_magnitude: step.required_magnitude,
+                            unit: step.unit,
+                            suggested_action: format!(
+                                "{} ({}; ~{:.1}x base run work)",
+                                step.kind.action_id(),
+                                step.kind.setting_hint(),
+                                step.work_multiplier,
+                            ),
+                            reason: step.gap_description,
                         }
-                        crate::voi_settle::SettlementAction::Physical(step) => {
-                            let suggested_action = format!(
-                                "Physical step (unpriced): measure `{}` to within {:.4} {} via {}",
-                                step.quantity,
-                                step.required_magnitude,
-                                step.unit,
-                                step.test_description
-                            );
-                            fs_report::NextActionItem {
-                                unknown: step.unknown.name().to_string(),
-                                required_magnitude: step.required_magnitude,
-                                unit: step.unit,
-                                suggested_action,
-                                reason: step.original_reason,
-                            }
+                    }
+                    crate::voi_settle::SettlementAction::Physical(step) => {
+                        let suggested_action = format!(
+                            "Physical step (unpriced): measure `{}` to within {:.4} {} via {}",
+                            step.quantity,
+                            step.required_magnitude,
+                            step.unit,
+                            step.test_description
+                        );
+                        fs_report::NextActionItem {
+                            unknown: step.unknown.name().to_string(),
+                            required_magnitude: step.required_magnitude,
+                            unit: step.unit,
+                            suggested_action,
+                            reason: step.original_reason,
                         }
-                        crate::voi_settle::SettlementAction::UnsupportedSolverGap {
-                            unknown,
-                            required_magnitude,
-                            unit,
-                            reason,
-                            ..
-                        } => fs_report::NextActionItem {
-                            unknown: unknown.name().to_string(),
-                            required_magnitude,
-                            unit,
-                            suggested_action: "No automated CLI refinement step available (unpriced)"
-                                .to_string(),
-                            reason,
-                        },
-                    };
-                    report = report.with_next_action(item);
-                }
+                    }
+                    crate::voi_settle::SettlementAction::UnsupportedSolverGap {
+                        unknown,
+                        required_magnitude,
+                        unit,
+                        reason,
+                        ..
+                    } => fs_report::NextActionItem {
+                        unknown: unknown.name().to_string(),
+                        required_magnitude,
+                        unit,
+                        suggested_action: "No automated CLI refinement step available (unpriced)"
+                            .to_string(),
+                        reason,
+                    },
+                };
+                report = report.with_next_action(item);
             }
         }
+    }
+    for (name, why) in inp.joint_substitutes {
+        report = report.with_no_claim(NoClaimItem {
+            component: format!("interface:{name}"),
+            status: "Substitute card".to_string(),
+            statement: why.clone(),
+        });
     }
     let no_claim_stmt = if inp.qoi_budget.is_some() {
         "8-term QoI uncertainty budget evaluated; unmeasured terms remain NO-DATA and authority remains Estimate without external validation"
@@ -1341,9 +1886,91 @@ pub(crate) fn build_assembly_report(
 mod tests {
     use fs_qty::QtyAny;
     use fs_scenario::assembly::ParameterKey;
+    use fs_scenario::assembly::draft::MicrophonePattern;
     use fs_scenario::{EntityCatalog, EntityDeclaration, FrameId};
 
     use super::*;
+
+    fn column(p: &JsonValue, key: &str) -> Vec<f64> {
+        p.get(key)
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect()
+    }
+
+    #[test]
+    fn transient_clocks_follow_each_probe_and_only_completed_audio_blocks() {
+        let trace = RunTrace::from_json(
+            r#"{"analysis":"transient","times_s":[0,0.000025,0.00005,0.000075,0.000085],
+                "microphones":{"mic":[7]},"reactions_n":{"push":[0,1,2,3,4]}}"#,
+        )
+        .unwrap();
+        let mut catalog = EntityCatalog::new();
+        let target = catalog.declare(EntityDeclaration::assembly("a")).unwrap();
+        let position = [QtyAny::new(0.0, LENGTH); 3];
+        let probe = |name: &str, kind| ProbeDecl {
+            name: name.to_owned(),
+            frame: FrameId(0),
+            sample_rate: QtyAny::new(20_000.0, ANGULAR_VELOCITY),
+            kind,
+        };
+        let field = probe(
+            "push",
+            ProbeKind::FieldQuantity {
+                target,
+                position,
+                quantity: ParameterKey::new("reaction", FORCE),
+            },
+        );
+        let mic = probe(
+            "mic",
+            ProbeKind::Microphone {
+                target,
+                position,
+                aim_direction: [0.0, 0.0, 1.0],
+                pattern: MicrophonePattern::Omnidirectional,
+            },
+        );
+        let mut probes = [field, mic];
+        let export = |probes: &[ProbeDecl], dt| {
+            let (_, series, _) = evaluate_probes(probes, &BTreeMap::new(), &trace, dt).unwrap();
+            JsonValue::parse(std::str::from_utf8(&series.bytes).unwrap()).unwrap()
+        };
+        let json = export(&probes, Some(0.000025));
+        let rows = json.get("probes").unwrap().as_array().unwrap();
+        assert_eq!(column(&rows[0], "time_s"), [0.0, 0.00005]);
+        assert_eq!(column(&rows[0], "values"), [0.0, 2.0]);
+        assert_eq!(column(&rows[1], "time_s"), [0.00005]);
+        // A step-halved budget run still receives the original plan step.
+        let json = export(&probes[1..], Some(0.00005));
+        let rows = json.get("probes").unwrap().as_array().unwrap();
+        assert_eq!(column(&rows[0], "time_s"), [0.00005]);
+        probes[0].sample_rate.value = 40_000.0;
+        let json = export(&probes, Some(0.000025));
+        let rows = json.get("probes").unwrap().as_array().unwrap();
+        assert_eq!(column(&rows[0], "time_s"), trace.times_s);
+        let json = export(&probes[..1], None);
+        let rows = json.get("probes").unwrap().as_array().unwrap();
+        assert_eq!(column(&rows[0], "time_s"), trace.times_s[..4]);
+    }
+
+    #[test]
+    fn harmonic_response_keeps_signed_phase_and_frequency_in_solver_order() {
+        let trace = RunTrace::from_json(
+            r#"{"analysis":"harmonic","harmonic_unit":"s","harmonic_points":[[5,2,-3],[1,4,2.5],[5,2,-3]]}"#,
+        )
+        .unwrap();
+        let (_, series, probes) = evaluate_probes(&[], &BTreeMap::new(), &trace, None).unwrap();
+        assert_eq!(probes.len(), 1);
+        let json = JsonValue::parse(std::str::from_utf8(&series.bytes).unwrap()).unwrap();
+        let p = &json.get("probes").unwrap().as_array().unwrap()[0];
+        assert_eq!(column(p, "frequency_hz"), [5.0, 1.0, 5.0]);
+        assert_eq!(column(p, "values"), [2.0, 4.0, 2.0]);
+        assert_eq!(column(p, "phase_rad"), [-3.0, 2.5, -3.0]);
+    }
 
     #[test]
     fn a_body_in_3d_serves_its_motion_components_and_refuses_plain_velocity() {

@@ -157,7 +157,7 @@ pub(super) enum VarTarget {
     Card { part: String },
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct ContinuousVarSpec {
     pub(super) name: String,
     pub(super) target: VarTarget,
@@ -166,7 +166,7 @@ pub(super) struct ContinuousVarSpec {
     pub(super) upper: QtyAny,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct DiscreteCardVarSpec {
     pub(super) name: String,
     pub(super) part: String,
@@ -176,7 +176,7 @@ pub(super) struct DiscreteCardVarSpec {
     pub(super) option_hashes: Vec<ContentHash>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct ObjectiveSpec {
     pub(super) probe: String,
     pub(super) stat: ProbeStatistic,
@@ -187,7 +187,7 @@ pub(super) struct ObjectiveSpec {
     pub(super) resolved_dims: Option<Dims>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct ConstraintSpec {
     pub(super) name: String,
     pub(super) probe: String,
@@ -200,7 +200,7 @@ pub(super) struct ConstraintSpec {
 }
 
 /// One parameter override applied inside an operating-envelope scenario.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct ScenarioOverrideSpec {
     pub(super) target: VarTarget,
     pub(super) value: QtyAny,
@@ -208,7 +208,7 @@ pub(super) struct ScenarioOverrideSpec {
 
 /// One declared operating-envelope scenario evaluated for every candidate
 /// design in a robust design sweep / optimization (`f85xj.6.14.2`).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
 pub(super) struct OperatingScenarioSpec {
     pub(super) name: String,
     pub(super) overrides: Vec<ScenarioOverrideSpec>,

@@ -20,7 +20,10 @@
 //!    fault in both the CLI refusal message and the retained ledger receipt.
 
 use fs_alloc::{ArenaConfig, ArenaPool};
-use fs_cli::{GeometryImportLimits, RawGeometryLibrary, import_project_geometry};
+use fs_cli::{
+    CardPackKind, CardPackSet, GeometryImportLimits, RawCardPack, RawGeometryLibrary,
+    SolveRunId, SolveRunStatus, import_project_geometry, run_solve,
+};
 use fs_conduction::interface::{NonmatchingOptions, NonmatchingSurface};
 use fs_conduction::{
     AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS, AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY,
@@ -32,20 +35,24 @@ use fs_evidence::ValidityDomain;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_io::ReferenceState;
 use fs_io::quarantine::{import_mesh, promote};
-use fs_ledger::{ExtensionTable, Ledger};
+use fs_ledger::{EdgeRole, ExtensionTable, Ledger, MAIN_BRANCH};
 use fs_matdb::{
-    ClaimSet, InterfaceSystemCard, InterpolationPolicy, MaterialStateId, PropertyClaim,
-    PropertyKey, PropertyValue, Provenance, QueryPoint, SelectionPolicy, SurfaceSpec,
-    SystemContext, UncertaintyModel,
+    ClaimSet, InterfaceSystemCard, InterpolationPolicy, MaterialStateId, NormalizedInterfacePack,
+    NormalizedMaterialCardPack, NormalizedPack, ObservationDataset, PropertyClaim, PropertyKey,
+    PropertyValue, Provenance, QueryPoint, SelectionPolicy, SurfaceSpec, SystemContext,
+    UncertaintyModel,
 };
 use fs_mesh::solid_parts::imported_solid;
 use fs_mesh::{RecoveryOptions, RegionId, VolumetricPolicy, volumetricize};
+use fs_project::spec::{
+    ConductionRegion, ConductionSetup, ThermalBoundary, ThermalBoundaryCondition,
+};
 use fs_project::{
-    Budgets, ConsequenceClass, Cooling, DecisionGate, EntityDecl, Envelope, GeometryArtifact,
-    GeometryAssignment, HalfSpaceSide, MeshSelector, Metadata, OutputRequest, PowerDissipation,
-    ProjectSpec, RequirementDirection, RequirementSeverity, RequirementSource,
-    RequirementSourceKind, SafetyFactorPolicy, Seeds, SolverSettings, ThermalLimit, UnitsDoctrine,
-    Versions,
+    Budgets, ConsequenceClass, Cooling, DecisionGate, DecodedProject, EntityDecl, Envelope,
+    GeometryArtifact, GeometryAssignment, HalfSpaceSide, InterfaceCardBinding, InterfaceState,
+    MaterialBinding, MeshSelector, Metadata, OutputRequest, PowerDissipation, ProjectSpec,
+    RequirementDirection, RequirementSeverity, RequirementSource, RequirementSourceKind,
+    SafetyFactorPolicy, Seeds, SolverSettings, ThermalLimit, UnitsDoctrine, Versions, print_sexpr,
 };
 use fs_qty::QtyAny;
 use fs_rep_mesh::{TetComplex, signed_enclosed_volume};
@@ -868,4 +875,547 @@ fn separate_piece_4056_usb_cable_imports_and_solves_separate_or_jointed() {
         0.0,
         2.454_25e-5,
     );
+}
+
+fn push_stl_box(stl: &mut String, x0: f64, x1: f64, y0: f64, y1: f64, z0: f64, z1: f64) {
+    let verts = fs_mesh::box_vertices(x0, x1, y0, y1, z0, z1);
+    for [a, b, c] in fs_mesh::box_triangles(0) {
+        let p = verts[a as usize];
+        let q = verts[b as usize];
+        let r = verts[c as usize];
+        use std::fmt::Write as _;
+        writeln!(
+            stl,
+            "facet normal 0 0 0\nouter loop\nvertex {} {} {}\nvertex {} {} {}\nvertex {} {} {}\nendloop\nendfacet",
+            p[0], p[1], p[2], q[0], q[1], q[2], r[0], r[1], r[2],
+        )
+        .unwrap();
+    }
+}
+
+fn cli_solve_cards(r_double_prime: f64) -> CardPackSet {
+    const DOMAIN: &str = "org.frankensim.fs-cli.tests.multi-shell-solve-cards.v1";
+    const CONDUCTIVITY_DIMS: fs_qty::Dims = fs_qty::Dims([1, 1, -3, -1, 0, 0]);
+    let prov = |src: &str, tag: &[u8]| Provenance {
+        source: src.to_string(),
+        license: "CC-BY-4.0; redistribution permitted with attribution".to_string(),
+        artifact: Some(fs_blake3::hash_domain(DOMAIN, tag)),
+    };
+
+    let mut m_claims = ClaimSet::new();
+    let m_obs = m_claims
+        .register_observation(ObservationDataset {
+            specimen: "AA6061 fixture coupon".to_string(),
+            method: "multi-shell-import E2E".to_string(),
+            artifact: fs_blake3::hash_domain(DOMAIN, b"mat-obs"),
+            caveats: "test fixture".to_string(),
+            provenance: prov("multi-shell-import Al6061 conductivity", b"mat-prov"),
+        })
+        .expect("register material observation");
+    m_claims
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new("thermal-conductivity", CONDUCTIVITY_DIMS),
+            value: PropertyValue::Scalar {
+                value: 167.0,
+                dims: CONDUCTIVITY_DIMS,
+            },
+            validity: ValidityDomain::unconstrained().with("T", 200.0, 500.0),
+            uncertainty: UncertaintyModel::HalfWidth {
+                half_width: 3.0,
+                confidence: 0.95,
+            },
+            interpolation: InterpolationPolicy::ConstantWithinValidity,
+            observations: vec![m_obs],
+            provenance: prov("multi-shell-import Al6061 conductivity", b"mat-prov"),
+        })
+        .expect("insert conductivity claim");
+    let m_pack = NormalizedPack::new(
+        "multi-shell-aa6061-pack",
+        "frankensim-material-card-pack-compiler-v1",
+        fs_blake3::hash_domain(DOMAIN, b"mat-env"),
+        "CC-BY-4.0: redistribution permitted with attribution",
+        m_claims,
+        Vec::new(),
+        Vec::new(),
+    )
+    .expect("material pack");
+    let m_bytes = NormalizedMaterialCardPack::new(
+        MaterialStateId {
+            chemistry: "AA6061".to_string(),
+            phase: "wrought".to_string(),
+            process: "T6".to_string(),
+            revision: 0,
+        },
+        m_pack,
+    )
+    .expect("material card pack")
+    .to_bytes();
+
+    let mut i_claims = ClaimSet::new();
+    let i_obs = i_claims
+        .register_observation(ObservationDataset {
+            specimen: "declared TIM joint coupon".to_string(),
+            method: "multi-shell-import E2E".to_string(),
+            artifact: fs_blake3::hash_domain(DOMAIN, b"int-obs"),
+            caveats: "test fixture".to_string(),
+            provenance: prov("multi-shell-import TIM contact", b"int-prov"),
+        })
+        .expect("register interface observation");
+    i_claims
+        .insert_claim(PropertyClaim {
+            key: PropertyKey::new(
+                AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY,
+                AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS,
+            ),
+            value: PropertyValue::Scalar {
+                value: r_double_prime,
+                dims: AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS,
+            },
+            validity: ValidityDomain::unconstrained().with("T", 200.0, 500.0),
+            uncertainty: UncertaintyModel::HalfWidth {
+                half_width: 1e-5,
+                confidence: 0.95,
+            },
+            interpolation: InterpolationPolicy::ConstantWithinValidity,
+            observations: vec![i_obs],
+            provenance: prov("multi-shell-import TIM contact", b"int-prov"),
+        })
+        .expect("insert contact claim");
+    let i_pack = NormalizedPack::new(
+        "multi-shell-interface-pack",
+        "frankensim-interface-pack-compiler-v1",
+        fs_blake3::hash_domain(DOMAIN, b"int-env"),
+        "CC-BY-4.0: redistribution permitted with attribution",
+        i_claims,
+        Vec::new(),
+        Vec::new(),
+    )
+    .expect("interface pack");
+    let state = |name: &str| MaterialStateId {
+        chemistry: name.to_string(),
+        phase: "solid".to_string(),
+        process: "fixture".to_string(),
+        revision: 0,
+    };
+    let i_bytes = NormalizedInterfacePack::new(
+        SurfaceSpec {
+            material: state("part-1"),
+            texture_frame: "normal-minus-z".to_string(),
+        },
+        SurfaceSpec {
+            material: state("part-0"),
+            texture_frame: "normal-plus-z".to_string(),
+        },
+        SystemContext {
+            medium: "dry-contact".to_string(),
+            third_body: None,
+            environment: "bench-air".to_string(),
+            history: "unaged".to_string(),
+        },
+        i_pack,
+    )
+    .expect("interface card pack")
+    .to_bytes();
+
+    CardPackSet::admit(vec![
+        RawCardPack {
+            kind: CardPackKind::Material,
+            source: "fixtures/aa6061.fsmcdpk".to_string(),
+            bytes: m_bytes,
+            expect: None,
+        },
+        RawCardPack {
+            kind: CardPackKind::Interface,
+            source: "fixtures/joint.fsicdpk".to_string(),
+            bytes: i_bytes,
+            expect: None,
+        },
+    ])
+    .expect("admit cards")
+}
+
+fn decode_spec(spec: &ProjectSpec) -> DecodedProject {
+    let source = print_sexpr(spec).expect("render s-expr");
+    let decoded = fs_project::parse_sexpr(&source).expect("re-parse s-expr");
+    assert!(
+        decoded.findings().is_empty(),
+        "spec findings: {:?}",
+        decoded.findings()
+    );
+    decoded
+}
+
+fn conduction_receipt_for_run(ledger: &Ledger, run_hex: &str) -> String {
+    let run = SolveRunId::parse_hex(run_hex).expect("run hex");
+    let mut ids = ledger.visible_op_ids(MAIN_BRANCH, None).expect("ops");
+    ids.sort_unstable();
+    for id in ids {
+        let Some(row) = ledger.op(id).expect("op") else {
+            continue;
+        };
+        if row.session.as_deref() != Some(run.as_bytes().as_slice())
+            || row.outcome.as_deref() != Some("ok")
+        {
+            continue;
+        }
+        let edges = ledger.op_artifact_edges_bounded(id, 64).expect("edges");
+        for edge in &edges.edges {
+            if edge.role == EdgeRole::Out {
+                if let Some(bytes) = ledger.get_artifact(&edge.artifact).expect("artifact") {
+                    if let Ok(text) = String::from_utf8(bytes) {
+                        if text.contains("\"stage\":\"conduction\"") {
+                            return text;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    panic!("no conduction stage receipt found for run {run_hex}");
+}
+
+fn extract_json_f64(json: &str, key: &str) -> f64 {
+    let needle = format!("\"{key}\":");
+    let start = json
+        .find(&needle)
+        .unwrap_or_else(|| panic!("missing `{needle}` in:\n{json}"))
+        + needle.len();
+    let rest = &json[start..];
+    let end = rest
+        .find(|c: char| !matches!(c, '0'..='9' | '.' | '-' | '+' | 'e' | 'E'))
+        .unwrap_or(rest.len());
+    rest[..end]
+        .parse::<f64>()
+        .unwrap_or_else(|e| panic!("failed to parse `{key}` value `{}`: {e}", &rest[..end]))
+}
+
+#[test]
+fn multi_solid_partial_overlap_stl_solves_end_to_end_through_cli_separate_and_jointed() {
+    // Two-body STL in metres matching 2719-oled topology:
+    //   body:0 (baseplate): [0.00, 0.06] x [0.00, 0.04] x [0.000, 0.002]
+    //   body:1 (die):       [0.01, 0.05] x [0.005, 0.035] x [0.002, 0.005]
+    // Partial-overlap area on z = 0.002 m is 0.04 * 0.03 = 1.2e-3 m² with
+    // non-conforming boundary edges crossing the baseplate's top diagonal.
+    let mut stl = String::from("solid assembly\n");
+    push_stl_box(&mut stl, 0.0, 0.06, 0.0, 0.04, 0.0, 0.002);
+    push_stl_box(&mut stl, 0.01, 0.05, 0.005, 0.035, 0.002, 0.005);
+    stl.push_str("endsolid assembly\n");
+    let bytes = stl.into_bytes();
+
+    let r_double_prime = 1.0e-3;
+    let cards = cli_solve_cards(r_double_prime);
+    let mat_card = cards.materials()[0].card().to_hex();
+    let mat_state = cards.materials()[0].identity().to_string();
+    let int_card = cards.interfaces()[0].card().to_hex();
+    let t_amb = 293.15;
+    let q_w = 1.0;
+    let expected_area_m2 = 0.04 * 0.03;
+
+    let build_project = |with_joint: bool| -> ProjectSpec {
+        let mut spec = multi_body_project(&bytes, 2, "m");
+        spec.capabilities = Some(vec![
+            "geometry.import".to_string(),
+            "physics.conduction".to_string(),
+        ]);
+        spec.materials = Some(
+            ["part-0", "part-1"]
+                .into_iter()
+                .map(|region| MaterialBinding {
+                    region: region.to_string(),
+                    card: mat_card.clone(),
+                    claim: None,
+                    state: mat_state.clone(),
+                    temp_lo: QtyAny::new(233.15, fs_project::spec::dims::TEMPERATURE),
+                    temp_hi: QtyAny::new(450.0, fs_project::spec::dims::TEMPERATURE),
+                    source: "multi-shell-e2e".to_string(),
+                    conductivity_tolerance: None,
+                    query_at: Vec::new(),
+                })
+                .collect(),
+        );
+        spec.power = Some(vec![PowerDissipation {
+            region: "part-1".to_string(),
+            watts: QtyAny::new(q_w, fs_project::spec::dims::POWER),
+            duty: 1.0,
+        }]);
+        spec.requirements.as_mut().unwrap()[0].region = "part-1".to_string();
+        spec.solver.as_mut().unwrap().tolerance_rel = 1e-8;
+        let mut boundaries = vec![ThermalBoundary {
+            target: "part-0".to_string(),
+            condition: ThermalBoundaryCondition::Convection {
+                coefficient: QtyAny::new(25.0, fs_project::spec::dims::HEAT_TRANSFER_COEFFICIENT),
+                reference_temperature: QtyAny::new(t_amb, fs_project::spec::dims::TEMPERATURE),
+            },
+        }];
+        if with_joint {
+            for assignment in spec.assignments.as_mut().unwrap().iter_mut() {
+                assignment.allow_overlap = true;
+            }
+            spec.assembly
+                .as_mut()
+                .unwrap()
+                .push(EntityDecl::Interface {
+                    parent: "assembly".to_string(),
+                    name: "die-base-joint".to_string(),
+                    from: "part-1".to_string(),
+                    to: "part-0".to_string(),
+                    display: "Die to Baseplate Joint".to_string(),
+                    expect_id: None,
+                });
+            spec.assignments
+                .as_mut()
+                .unwrap()
+                .push(GeometryAssignment {
+                    artifact: "device-stl".to_string(),
+                    target: "die-base-joint".to_string(),
+                    length_unit: "m".to_string(),
+                    selector: MeshSelector::Box {
+                        min: [0.0, 0.0, 0.002],
+                        max: [0.06, 0.04, 0.002],
+                        tolerance: 1e-6,
+                    },
+                    allow_overlap: true,
+                });
+            spec.interface_cards = Some(vec![InterfaceCardBinding {
+                interface: "die-base-joint".to_string(),
+                card: int_card.clone(),
+                claim: None,
+                source: "multi-shell-e2e".to_string(),
+                state: InterfaceState::DryContact {
+                    pressure: QtyAny::new(1.0e6, fs_project::spec::dims::PRESSURE),
+                    pressure_half_width: QtyAny::new(1.0e5, fs_project::spec::dims::PRESSURE),
+                    finish: "bench".to_string(),
+                },
+            }]);
+        } else {
+            boundaries.push(ThermalBoundary {
+                target: "part-1".to_string(),
+                condition: ThermalBoundaryCondition::Convection {
+                    coefficient: QtyAny::new(
+                        25.0,
+                        fs_project::spec::dims::HEAT_TRANSFER_COEFFICIENT,
+                    ),
+                    reference_temperature: QtyAny::new(t_amb, fs_project::spec::dims::TEMPERATURE),
+                },
+            });
+        }
+        spec.cooling.as_mut().unwrap().conduction = Some(ConductionSetup {
+            coefficient_errors: Vec::new(),
+            regions: vec![
+                ConductionRegion {
+                    region: "part-0".to_string(),
+                    seed: [0.03, 0.02, 0.001]
+                        .map(|v| QtyAny::new(v, fs_project::spec::dims::LENGTH)),
+                },
+                ConductionRegion {
+                    region: "part-1".to_string(),
+                    seed: [0.03, 0.02, 0.0035]
+                        .map(|v| QtyAny::new(v, fs_project::spec::dims::LENGTH)),
+                },
+            ],
+            boundaries,
+            adiabatic_remainder: true,
+            radiation: None,
+            enclosure_radiation: None,
+            transient: None,
+        });
+        spec
+    };
+
+    let run_case = |with_joint: bool| -> String {
+        let spec = build_project(with_joint);
+        let decoded = decode_spec(&spec);
+        let ledger = Ledger::open(":memory:").expect("ledger");
+        let gate = CancelGate::new_clock_free();
+        let artifact = &spec.geometry.as_ref().unwrap()[0];
+        let mut raw = RawGeometryLibrary::new();
+        raw.insert_mesh(artifact, "partial-overlap.stl", bytes.clone(), "m", 0, Vec::new());
+        with_cx(&gate, |cx| {
+            import_project_geometry(&spec, &raw, &ledger, GeometryImportLimits::DEFAULT, cx)
+                .expect("import multi-solid STL")
+        });
+        let mut ticks = 0u64;
+        let mut clock = || {
+            ticks += 1;
+            ticks as f64 * 0.001
+        };
+        let outcome = run_solve(&ledger, &gate, &mut clock, &decoded, &cards, &mut Vec::new())
+            .unwrap_or_else(|e| {
+                panic!("run_solve (with_joint={with_joint}) failed: {}: {}", e.code, e.what)
+            });
+        assert_eq!(outcome.status, SolveRunStatus::Completed);
+        assert!(ledger.lint().expect("lint").is_clean());
+        conduction_receipt_for_run(&ledger, &outcome.run)
+    };
+
+    // Mode A: Separate parts (no declared joint) — unheated baseplate stays at ambient.
+    let sep_receipt = run_case(false);
+    let sep_min = extract_json_f64(&sep_receipt, "min");
+    let sep_max = extract_json_f64(&sep_receipt, "max");
+    let sep_closure = extract_json_f64(&sep_receipt, "relative_closure");
+    assert!(
+        (sep_min - t_amb).abs() < 1e-6,
+        "separate-parts baseplate drifted from ambient {t_amb}: min={sep_min}\n{sep_receipt}"
+    );
+    assert!(
+        sep_max > t_amb + 5.0,
+        "heated separate die did not warm up: max={sep_max}\n{sep_receipt}"
+    );
+    assert!(sep_closure < 1e-6, "separate closure={sep_closure}\n{sep_receipt}");
+
+    // Mode B: Declared card-backed partial-overlap joint — 100% of 1 W crosses joint.
+    let joint_receipt = run_case(true);
+    let joint_min = extract_json_f64(&joint_receipt, "min");
+    let joint_area = extract_json_f64(&joint_receipt, "area_m2");
+    let joint_heat = extract_json_f64(&joint_receipt, "heat_rate_a_to_b_w");
+    let joint_jump = extract_json_f64(&joint_receipt, "mean_jump_k");
+    let joint_closure = extract_json_f64(&joint_receipt, "relative_closure");
+    let expected_jump_k = q_w * r_double_prime / expected_area_m2;
+    assert!(
+        (joint_area - expected_area_m2).abs() / expected_area_m2 < 1e-6,
+        "overlap area {joint_area:e} != {expected_area_m2:e}\n{joint_receipt}"
+    );
+    assert!(
+        (joint_heat - q_w).abs() < 1e-4,
+        "joint heat rate {joint_heat} W != {q_w} W\n{joint_receipt}"
+    );
+    assert!(
+        (joint_jump - expected_jump_k).abs() / expected_jump_k < 1e-4,
+        "joint jump {joint_jump} K != analytic {expected_jump_k} K\n{joint_receipt}"
+    );
+    assert!(
+        joint_min > t_amb + 1.0,
+        "jointed baseplate did not receive heat: min={joint_min}\n{joint_receipt}"
+    );
+    assert!(joint_closure < 1e-6, "joint closure={joint_closure}\n{joint_receipt}");
+}
+
+#[test]
+fn touching_edge_multi_solid_stl_imports_and_solves_end_to_end_through_cli() {
+    // Two closed cubes touching along the single 4-facet non-manifold edge
+    // x = 0.02, y = 0.02, z in [0.0, 0.02] (same class as vendor STLs 0258,
+    // 3258, 3898, 413).
+    let mut stl = String::from("solid touching_edge\n");
+    push_stl_box(&mut stl, 0.0, 0.02, 0.0, 0.02, 0.0, 0.02);
+    push_stl_box(&mut stl, 0.02, 0.04, 0.02, 0.04, 0.0, 0.02);
+    stl.push_str("endsolid touching_edge\n");
+    let bytes = stl.into_bytes();
+
+    let cards = cli_solve_cards(1.0e-3);
+    let mat_card = cards.materials()[0].card().to_hex();
+    let mat_state = cards.materials()[0].identity().to_string();
+    let t_amb = 293.15;
+
+    let mut spec = multi_body_project(&bytes, 2, "m");
+    spec.capabilities = Some(vec![
+        "geometry.import".to_string(),
+        "physics.conduction".to_string(),
+    ]);
+    spec.materials = Some(
+        ["part-0", "part-1"]
+            .into_iter()
+            .map(|region| MaterialBinding {
+                region: region.to_string(),
+                card: mat_card.clone(),
+                claim: None,
+                state: mat_state.clone(),
+                temp_lo: QtyAny::new(233.15, fs_project::spec::dims::TEMPERATURE),
+                temp_hi: QtyAny::new(450.0, fs_project::spec::dims::TEMPERATURE),
+                source: "touching-edge-e2e".to_string(),
+                conductivity_tolerance: None,
+                query_at: Vec::new(),
+            })
+            .collect(),
+    );
+    spec.power = Some(vec![PowerDissipation {
+        region: "part-1".to_string(),
+        watts: QtyAny::new(1.0, fs_project::spec::dims::POWER),
+        duty: 1.0,
+    }]);
+    spec.requirements.as_mut().unwrap()[0].region = "part-1".to_string();
+    spec.solver.as_mut().unwrap().tolerance_rel = 1e-8;
+    spec.cooling.as_mut().unwrap().conduction = Some(ConductionSetup {
+        coefficient_errors: Vec::new(),
+        regions: vec![
+            ConductionRegion {
+                region: "part-0".to_string(),
+                seed: [0.01, 0.01, 0.01].map(|v| QtyAny::new(v, fs_project::spec::dims::LENGTH)),
+            },
+            ConductionRegion {
+                region: "part-1".to_string(),
+                seed: [0.03, 0.03, 0.01].map(|v| QtyAny::new(v, fs_project::spec::dims::LENGTH)),
+            },
+        ],
+        boundaries: vec![
+            ThermalBoundary {
+                target: "part-0".to_string(),
+                condition: ThermalBoundaryCondition::Convection {
+                    coefficient: QtyAny::new(
+                        25.0,
+                        fs_project::spec::dims::HEAT_TRANSFER_COEFFICIENT,
+                    ),
+                    reference_temperature: QtyAny::new(t_amb, fs_project::spec::dims::TEMPERATURE),
+                },
+            },
+            ThermalBoundary {
+                target: "part-1".to_string(),
+                condition: ThermalBoundaryCondition::Convection {
+                    coefficient: QtyAny::new(
+                        25.0,
+                        fs_project::spec::dims::HEAT_TRANSFER_COEFFICIENT,
+                    ),
+                    reference_temperature: QtyAny::new(t_amb, fs_project::spec::dims::TEMPERATURE),
+                },
+            },
+        ],
+        adiabatic_remainder: false,
+        radiation: None,
+        enclosure_radiation: None,
+        transient: None,
+    });
+
+    let decoded = decode_spec(&spec);
+    let ledger = Ledger::open(":memory:").expect("ledger");
+    let gate = CancelGate::new_clock_free();
+    let artifact = &spec.geometry.as_ref().unwrap()[0];
+    let mut raw = RawGeometryLibrary::new();
+    raw.insert_mesh(artifact, "touching-edge.stl", bytes, "m", 0, Vec::new());
+    let imported = with_cx(&gate, |cx| {
+        import_project_geometry(&spec, &raw, &ledger, GeometryImportLimits::DEFAULT, cx)
+            .expect("import touching-edge STL")
+    });
+    let promo_receipt = String::from_utf8(
+        ledger
+            .get_artifact(&imported.artifacts[0].promotion_receipt)
+            .expect("read receipt")
+            .expect("receipt exists"),
+    )
+    .expect("utf8");
+    assert!(
+        promo_receipt.contains("\"body_count\":2") && promo_receipt.contains("\"split_edges\":1"),
+        "touching-edge promotion must split the 1 shared edge into 2 bodies: {promo_receipt}"
+    );
+
+    let mut ticks = 0u64;
+    let mut clock = || {
+        ticks += 1;
+        ticks as f64 * 0.001
+    };
+    let outcome = run_solve(&ledger, &gate, &mut clock, &decoded, &cards, &mut Vec::new())
+        .unwrap_or_else(|e| panic!("touching-edge run_solve failed: {}: {}", e.code, e.what));
+    assert_eq!(outcome.status, SolveRunStatus::Completed);
+    let receipt = conduction_receipt_for_run(&ledger, &outcome.run);
+    let t_min = extract_json_f64(&receipt, "min");
+    let t_max = extract_json_f64(&receipt, "max");
+    let closure = extract_json_f64(&receipt, "relative_closure");
+    assert!(
+        (t_min - t_amb).abs() < 1e-6,
+        "uncoupled touching-edge body 0 drifted from ambient {t_amb}: min={t_min}\n{receipt}"
+    );
+    assert!(
+        t_max > t_amb + 10.0,
+        "heated touching-edge body 1 did not warm up: max={t_max}\n{receipt}"
+    );
+    assert!(closure < 1e-6, "touching-edge closure={closure}\n{receipt}");
+    assert!(ledger.lint().expect("lint").is_clean());
 }

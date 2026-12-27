@@ -16,8 +16,9 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use fs_blake3::hash_domain;
+use fs_blake3::{hash_bytes, hash_domain};
 
+use crate::json_read::JsonValue;
 use crate::{CommandOutput, exit};
 
 /// JSON schema identifier for `frankensim --version --json`.
@@ -86,6 +87,8 @@ pub struct BuildInputs {
     pub opt_level: String,
     /// Enabled Cargo capability features (canonicalized to sorted unique order).
     pub features: Vec<String>,
+    /// Text of the `constellation.lock` present at build time.
+    pub constellation_lock: String,
 }
 
 /// Resolved, deterministic binary pinning identity.
@@ -119,6 +122,11 @@ pub struct BuildIdentity {
     /// 64-character lowercase hex BLAKE3 build hash over the length-framed
     /// identity fields under [`VERSION_BUILD_HASH_DOMAIN`].
     pub build_hash: String,
+    /// `blake3:<hex>` of the bytes of `constellation.lock`.
+    pub constellation_lock_blake3: String,
+    /// The lock's own `lock_hash`, which covers only each sibling's name,
+    /// version and commit; `None` when the file does not state one.
+    pub constellation_lock_hash: Option<String>,
 }
 
 /// Construct a deterministic [`BuildIdentity`] from explicit [`BuildInputs`].
@@ -180,6 +188,13 @@ pub fn build_identity(inputs: &BuildInputs) -> BuildIdentity {
         opt_level: inputs.opt_level.clone(),
         features,
         build_hash,
+        constellation_lock_blake3: format!(
+            "blake3:{}",
+            hash_bytes(inputs.constellation_lock.as_bytes()).to_hex()
+        ),
+        constellation_lock_hash: JsonValue::parse(&inputs.constellation_lock)
+            .ok()
+            .and_then(|lock| lock.str_field("lock_hash").map(ToOwned::to_owned)),
     }
 }
 
@@ -224,6 +239,7 @@ pub fn current_build_inputs() -> BuildInputs {
         profile: env!("FRANKENSIM_VERSION_PROFILE").to_owned(),
         opt_level: env!("FRANKENSIM_VERSION_OPT_LEVEL").to_owned(),
         features,
+        constellation_lock: include_str!("../../../constellation.lock").to_owned(),
     }
 }
 
@@ -275,6 +291,13 @@ pub fn render_json(identity: &BuildIdentity) -> String {
     }
     out.push_str("],\"build_hash\":");
     push_json_str(&mut out, &identity.build_hash);
+    out.push_str(",\"constellation_lock_blake3\":");
+    push_json_str(&mut out, &identity.constellation_lock_blake3);
+    out.push_str(",\"constellation_lock_hash\":");
+    match &identity.constellation_lock_hash {
+        Some(hash) => push_json_str(&mut out, hash),
+        None => out.push_str("null"),
+    }
     out.push_str("}\n");
     out
 }

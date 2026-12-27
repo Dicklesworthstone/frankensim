@@ -54,7 +54,6 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::Arc;
 
-use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::hash_bytes;
 use fs_conduction::component::{
     ConductionBody, EnthalpyBody, PatchPort, TraceContact, TraceResistanceLaw,
@@ -73,7 +72,6 @@ use fs_conduction::{
     ScalarField, ThermalBc, ThermalBoundary, ThermalBoundaryBuilder,
 };
 use fs_evidence::ValidityDomain;
-use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_matdb::{
     ClaimSet, InterfaceSystemCard, InterpolationPolicy, MaterialStateId, NormalizedInterfacePack,
     PropertyClaim, PropertyKey, PropertyValue, Provenance, QueryPoint, SelectionPolicy,
@@ -90,7 +88,9 @@ use crate::cards::{MAX_CARD_PACK_BYTES, MAX_CARD_PACK_SOURCE_BYTES};
 use crate::material_state_input::state_point;
 
 use super::materials::{Materials, read_pack};
-use super::{Element, J, Refusal, add, fields, num, number, number_or, positive, quote};
+use super::{Element, J, Refusal, add, fields, num, number, number_or, positive, quote, with_cx};
+
+pub(super) mod plane;
 
 /// The kernel holds the nodal field in vertex order: the temperature [K],
 /// or the specific enthalpy [J/kg] of a body whose heat capacity is its
@@ -388,22 +388,6 @@ fn ports(definition: &J, what: &str) -> Result<Vec<(&'static str, usize, bool, b
         .into_iter()
         .map(|(face, axis, far)| (face, axis, far, true));
     Ok(mean.chain(trace).collect())
-}
-
-/// A context of its own for an owner's preparation, which keeps no part of
-/// it.
-fn with_cx<R>(run: impl FnOnce(&Cx<'_>) -> R) -> R {
-    let gate = CancelGate::new_clock_free();
-    ArenaPool::new(ArenaConfig::default()).scope(|arena| {
-        let key = StreamKey {
-            seed: 0,
-            kernel_id: 0x5953,
-            tile: 0,
-            iteration: 0,
-        };
-        let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
-        run(&cx)
-    })
 }
 
 /// The owner behind a body's ports, boxed until the kernel takes it.
@@ -1029,7 +1013,8 @@ fn card(
     let bytes = read_pack(&path, MAX_CARD_PACK_BYTES, &format!("{what}.pack"))?;
     let pack = NormalizedInterfacePack::from_bytes(&bytes)
         .map_err(|error| format!("{what}.pack: {error}"))?;
-    let point = state_point(definition).map_err(|error| format!("{what}.state: {error}"))?;
+    let point = state_point(definition, pack.card().claims())
+        .map_err(|error| format!("{what}.state: {error}"))?;
     let policy = match definition.get("selection") {
         None => SelectionPolicy::SingleClaimOnly,
         Some(tag) => tag

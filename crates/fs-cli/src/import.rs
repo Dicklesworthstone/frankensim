@@ -1532,7 +1532,7 @@ fn transaction_refusal(
         "cli-import-ledger",
         None,
         what,
-        "repair the ledger or contention failure, verify ledger lint/integrity, and retry",
+        crate::stage_driver::ledger_fix(&primary),
     )
 }
 
@@ -1826,7 +1826,7 @@ fn ledger_refusal(error: LedgerError) -> GeometryImportRefusal {
         "cli-import-ledger",
         None,
         format!("ledger refused geometry import: {error}"),
-        "repair the ledger or contention failure, verify ledger lint/integrity, and retry",
+        crate::stage_driver::ledger_fix(&error),
     )
 }
 

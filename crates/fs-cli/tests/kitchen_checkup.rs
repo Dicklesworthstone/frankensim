@@ -29,8 +29,8 @@ use fs_cli::kitchen_appliance::{
 use fs_cli::kitchen_checkup::{
     Appliance, CHECKUP_READINGS_SCHEMA, Conditions, CorrelatedCheckupNoise, KITCHEN_CHECKUP_FILE,
     KITCHEN_CHECKUP_HTML, KITCHEN_CHECKUP_OBSERVATIONS, KITCHEN_CHECKUP_SCHEMA, Noise, Param,
-    Params, Reading, Z95, compare_heatup_plans_at_equal_time, fit, fit_correlated, parse_checkup,
-    protocol_reading_plan, synthetic_readings,
+    Params, Reading, Z95, checkup_in, compare_heatup_plans_at_equal_time, fit, fit_correlated,
+    parse_checkup, protocol_reading_plan, synthetic_readings,
 };
 use fs_cli::kitchen_uq::GradeResidual;
 use fs_multiphase::OilCardV1;
@@ -169,6 +169,42 @@ fn f1361_preheat_readings_give_back_the_measured_input() {
         hi - lo < 0.2 * measured_w,
         "the interval {lo:.0}-{hi:.0} W must be narrower than +/-10 % of {measured_w:.0} W"
     );
+}
+
+/// The shipped 17 kW fryer file with the preheat a laboratory measured on such a fryer: the
+/// interval the card gives holds the input the laboratory metered, because it counts the model's
+/// own miss, and the shortfall is put down first to a supply below the 208 V of the file. The
+/// laboratory's was 205 V.
+#[test]
+fn a_laboratory_preheat_is_inside_the_interval_of_the_card() {
+    let r = read_json(
+        &root().join("data/kitchens/references/astm-f1361/f1361-electric-fryer-17kw-50lb.json"),
+    );
+    let (room, last) = (num(&r, "preheat.ambient_f"), num(&r, "preheat.final_f"));
+    let minutes = num(&r, "preheat.duration_min");
+    let readings = format!(
+        "{{\"schema\":\"{CHECKUP_READINGS_SCHEMA}\",\"test\":\"cold-oil-preheat\",\
+         \"started_utc\":\"2016-10-01T09:00:00Z\",\"unit\":\"F\",\"room\":{room},\
+         \"probe_sigma\":0.5,\"clock_sigma_s\":1,\"readings\":[{{\"min\":0,\"temp\":{room}}},\
+         {{\"min\":{minutes},\"temp\":{last}}}]}}"
+    );
+    let spec = fs::read_to_string(fixtures().join("fryer-208v.spec.json")).expect("spec");
+    let (report, html, _) = checkup_in(&spec, &readings, &fixtures()).expect("a checkup");
+    let measured =
+        num(&r, "preheat.energy_kwh") * 60.0 / minutes / num(&r, "appliance.rated_input_kw");
+    let interval = "fit.delivered_fraction_with_model_error";
+    let (lo, hi) = (
+        num(&report, &format!("{interval}.lo95")),
+        num(&report, &format!("{interval}.hi95")),
+    );
+    let cause = text(&arr(&report, "causes")[0], "cause");
+    eprintln!("case=checkup-laboratory measured={measured:.4} lo95={lo:.4} hi95={hi:.4} {cause}");
+    assert!(
+        (lo..=hi).contains(&measured),
+        "{measured:.4} is outside {lo:.4}-{hi:.4}"
+    );
+    assert!(cause.contains("a supply below 208 V"), "{cause}");
+    assert!(html.contains("own miss on a published test"), "{html}");
 }
 
 fn f1521_runs(id: &str, assert_width: bool) {
@@ -606,6 +642,36 @@ fn checkup_e2e_refusals_name_their_reason() {
         o.status.code(),
         Some(2),
         "a wrong argument count is a usage error"
+    );
+}
+
+/// A misspelt optional name used to leave its line out of the answer without a word.
+#[test]
+fn a_name_that_nobody_reads_is_refused_with_its_place() {
+    let read = |name: &str| fs::read_to_string(fixtures().join(name)).expect("fixture");
+    let spec = read("fryer-240v-elements.spec.json");
+    let readings = read("fryer-240v-elements.readings.json");
+    let refused = |spec: &str, readings: &str| match parse_checkup(spec, readings, &fixtures()) {
+        Ok(_) => String::new(),
+        Err(e) => e,
+    };
+    assert_eq!(refused(&spec, &readings), "");
+    for (name, wrong, place) in [
+        ("elements", "element_count", "spec"),
+        ("operation", "operations", "spec"),
+        ("preheats_per_year", "preheats", "spec.operation"),
+    ] {
+        let changed = spec.replacen(&format!("\"{name}\""), &format!("\"{wrong}\""), 1);
+        assert_ne!(changed, spec, "{name} is in the fixture");
+        let said = refused(&changed, &readings);
+        let want = format!("{place} has a field \"{wrong}\"");
+        assert!(said.contains(&want), "{name}: {said}");
+    }
+    let changed = readings.replacen("\"unit\"", "\"switched_off\": 5, \"unit\"", 1);
+    let said = refused(&spec, &changed);
+    assert!(
+        said.contains("readings has a field \"switched_off\""),
+        "{said}"
     );
 }
 

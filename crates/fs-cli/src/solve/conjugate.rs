@@ -27,9 +27,10 @@ use fs_airflow::conjugate::{
 };
 use fs_airflow::graph::thermal::{ConjugateBranchesSolution, solve_conjugate_branches_iqn};
 use fs_airflow::{AirflowError, OperatingPoint};
+use fs_convection::tube_bank::{self, TubeBankEvaluation, TubeBankGeometry, TubeBankLayout};
 use fs_convection::{CorrelationId, ThermalConductivity, evaluate};
 use fs_exec::Cx;
-use fs_project::{ConductionSetup, ThermalBoundaryCondition};
+use fs_project::{AirflowCorrelation, ConductionSetup, ThermalBoundaryCondition};
 use fs_qty::{Area, Density, DynViscosity, Length};
 
 use super::{SolveRefusal, canonical_f64, conduction_error};
@@ -62,6 +63,24 @@ pub(super) const CONJUGATE_NO_CLAIM: &str = "one branch only; air properties and
 
 const BRANCHES_NO_CLAIM: &str = "independently supplied 1-D air branches coupled through one shared solid; no air mixing, recirculation, buoyancy, flow redistribution, or momentum feedback; air properties and coefficients are frozen; flow and card discrepancy bands are disclosed, not propagated; branch watt gates are separate, while the final conduction decomposition cross-check is aggregate only; no experimental validation, interval certification, or maturity claim";
 
+const TUBE_BANK_NO_CLAIM: &str = "Tube-bank model discrepancy is unquantified. The bank mean excludes bypass, short-pin end effects and pressure loss. Air properties and coefficients are frozen. Each branch is a 1-D stream with no mixing between branches, recirculation, buoyancy or momentum feedback. Flow brackets are disclosed without propagation. Branch watt gates are separate and the solid decomposition check is aggregate. No experimental validation or interval certification is claimed.";
+
+/// Resolve names once, retaining the geometry required by the bank owner.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum AirflowCard {
+    Catalog(CorrelationId),
+    TubeBank(TubeBankGeometry),
+}
+
+impl AirflowCard {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Catalog(id) => id.name(),
+            Self::TubeBank(bank) => bank.card_name(),
+        }
+    }
+}
+
 /// One lowered airflow-convection law.
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct AirflowLaw {
@@ -72,7 +91,20 @@ pub(super) struct AirflowLaw {
     pub hydraulic_diameter_m: f64,
     pub flow_area_m2: f64,
     pub channel_length_m: f64,
-    pub correlation: CorrelationId,
+    pub correlation: AirflowCard,
+}
+
+impl AirflowLaw {
+    /// The characteristic length in the card's Reynolds and Nusselt numbers.
+    pub(super) fn card_length_m(&self) -> f64 {
+        match self.correlation {
+            AirflowCard::TubeBank(bank) => bank.diameter().value(),
+            AirflowCard::Catalog(
+                CorrelationId::FlatPlateLaminarAverage | CorrelationId::FlatPlateTurbulentAverage,
+            ) => self.channel_length_m,
+            _ => self.hydraulic_diameter_m,
+        }
+    }
 }
 
 /// Lower the project laws into canonical branch-major, stream-wise order.
@@ -93,20 +125,19 @@ pub(super) fn airflow_laws(setup: &ConductionSetup) -> Result<Vec<AirflowLaw>, S
         else {
             continue;
         };
-        let card = CorrelationId::ALL
-            .iter()
-            .copied()
-            .find(|id| id.name() == correlation)
-            .ok_or_else(|| {
+        let card = match correlation {
+            AirflowCorrelation::TubeBank(bank) => AirflowCard::TubeBank(*bank),
+            AirflowCorrelation::Catalog(name) => AirflowCard::Catalog(correlation.catalog_id().ok_or_else(|| {
                 conduction_error(
                     "cli-solve-conduction-airflow-correlation",
                     format!(
-                        "airflow convection on `{}` names `{correlation}`, which is not an fs-convection card",
+                        "airflow convection on `{}` names `{name}`, which is not an fs-convection card",
                         boundary.target
                     ),
                     "name one card from the fs-convection catalog by its `convection.*` id",
                 )
-            })?;
+            })?),
+        };
         laws.push(AirflowLaw {
             target: boundary.target.clone(),
             branch: branch.clone(),
@@ -200,7 +231,8 @@ pub(super) struct SegmentDerivation {
     pub length_over_hydraulic_diameter: f64,
     pub nusselt: f64,
     pub htc_w_m2_k: f64,
-    pub card: CorrelationId,
+    pub card: &'static str,
+    bank: Option<Box<TubeBankEvaluation>>,
     pub in_domain: bool,
 }
 
@@ -349,7 +381,7 @@ fn derive_branch(
                 Area::new(law.flow_area_m2),
                 Density::new(air_density_kg_m3),
                 DynViscosity::new(AIR_DYNAMIC_VISCOSITY_PA_S),
-                Length::new(law.hydraulic_diameter_m),
+                Length::new(law.card_length_m()),
                 AIR_PRANDTL,
             )
             .map_err(|error| {
@@ -364,17 +396,62 @@ fn derive_branch(
             })?;
         let ratio = law.channel_length_m / law.hydraulic_diameter_m;
         let inputs = handoff.correlation_inputs.with_length_ratio(ratio);
-        let nusselt = evaluate(law.correlation, inputs).map_err(|error| {
+        let outside_domain = |error: &dyn std::fmt::Display| {
             conduction_error(
                 "cli-solve-conduction-airflow-card-domain",
                 format!(
                     "card `{}` refuses the branch `{}` regime on `{}` (Re {:.4e}, L/Dh {:.4e}): {error}",
-                    law.correlation.name(), law.branch, law.target, handoff.reynolds, ratio
+                    law.correlation.name(),
+                    law.branch,
+                    law.target,
+                    handoff.reynolds,
+                    ratio
                 ),
                 "pick a card whose declared domain covers this operating point, or change the channel declaration",
             )
-        })?;
-        let in_domain = nusselt.evidence().model.in_domain;
+        };
+        let bad_coefficient = |error: &dyn std::fmt::Display| {
+            conduction_error(
+                "cli-solve-conduction-airflow-card",
+                format!(
+                    "card `{}` cannot lower Nu to a coefficient on `{}`: {error}",
+                    law.correlation.name(),
+                    law.target
+                ),
+                "report the card defect",
+            )
+        };
+        let k = ThermalConductivity::new(AIR_THERMAL_CONDUCTIVITY_W_M_K);
+        let (nusselt, in_domain, coefficient, bank) = match law.correlation {
+            AirflowCard::Catalog(id) => {
+                let result = evaluate(id, inputs).map_err(|error| outside_domain(&error))?;
+                let h = result
+                    .heat_transfer_coefficient(k, Length::new(law.card_length_m()))
+                    .map_err(|error| bad_coefficient(&error))?;
+                (
+                    result.evidence().value,
+                    result.evidence().model.in_domain,
+                    h.value,
+                    None,
+                )
+            }
+            AirflowCard::TubeBank(geometry) => {
+                // Q/A is the approach speed. The bank owner forms Re_max
+                // once. Bulk and wall share this driver's frozen air state.
+                let result =
+                    tube_bank::evaluate(geometry, handoff.reynolds, AIR_PRANDTL, AIR_PRANDTL)
+                        .map_err(|error| outside_domain(&error))?;
+                let h = result
+                    .heat_transfer_coefficient(k)
+                    .map_err(|error| bad_coefficient(&error))?;
+                (
+                    result.evidence().value,
+                    result.evidence().model.in_domain,
+                    h.value,
+                    Some(Box::new(result)),
+                )
+            }
+        };
         if !in_domain {
             return Err(conduction_error(
                 "cli-solve-conduction-airflow-card-domain",
@@ -386,25 +463,7 @@ fn derive_branch(
                 "the derivation never extrapolates a card; pick one whose domain covers the point",
             ));
         }
-        let htc = nusselt
-            .heat_transfer_coefficient(
-                ThermalConductivity::new(AIR_THERMAL_CONDUCTIVITY_W_M_K),
-                Length::new(law.hydraulic_diameter_m),
-            )
-            .map_err(|error| {
-                conduction_error(
-                    "cli-solve-conduction-airflow-card",
-                    format!(
-                        "card `{}` cannot lower Nu to a coefficient on `{}`: {error}",
-                        law.correlation.name(),
-                        law.target
-                    ),
-                    "report the card defect",
-                )
-            })?
-            .value
-            .value()
-            * htc_scale;
+        let htc = coefficient.value() * htc_scale;
         let wetted = wetted_area_m2(&law.target).ok_or_else(|| {
             conduction_error(
                 "cli-solve-conduction-airflow-area",
@@ -465,9 +524,10 @@ fn derive_branch(
             velocity_m_s: handoff.velocity.value.value(),
             reynolds: handoff.reynolds,
             length_over_hydraulic_diameter: ratio,
-            nusselt: nusselt.evidence().value,
+            nusselt,
             htc_w_m2_k: htc,
-            card: law.correlation,
+            card: law.correlation.name(),
+            bank,
             in_domain,
         });
     }
@@ -824,13 +884,20 @@ pub(super) fn receipt_fragment(
             "cross-check the final published conduction solve before rendering the receipt",
         )
     })?;
+    let no_claim = if path.segments.iter().any(|segment| segment.bank.is_some()) {
+        TUBE_BANK_NO_CLAIM
+    } else if path.branches.len() == 1 {
+        CONJUGATE_NO_CLAIM
+    } else {
+        BRANCHES_NO_CLAIM
+    };
     if path.branches.len() == 1 {
         return branch_receipt_fragment(
             &path.branches[0],
             &outcome.solution.branches[0],
             outcome.balance_tolerance_w,
             Some(residual),
-            CONJUGATE_NO_CLAIM,
+            no_claim,
         );
     }
     let mut fragments = Vec::with_capacity(path.branches.len());
@@ -840,7 +907,7 @@ pub(super) fn receipt_fragment(
             solution,
             branch_balance_tolerance(solution, &outcome.config),
             None,
-            BRANCHES_NO_CLAIM,
+            no_claim,
         )?);
     }
     let solid_total = finite_total(
@@ -871,7 +938,48 @@ pub(super) fn receipt_fragment(
         num(outcome.balance_tolerance_w, "balance_tolerance_w")?,
         acceleration_receipt_fragment()?,
         json_string(CONJUGATE_AUTHORITY),
-        json_string(BRANCHES_NO_CLAIM),
+        json_string(no_claim),
+    ))
+}
+
+fn bank_receipt_fields(row: &SegmentDerivation) -> Result<String, SolveRefusal> {
+    let Some(bank) = &row.bank else {
+        return Ok(String::new());
+    };
+    let geometry = bank.geometry();
+    let layout = match geometry.layout() {
+        TubeBankLayout::Inline => "inline",
+        TubeBankLayout::Staggered => "staggered",
+    };
+    let groups = bank.groups();
+    Ok(format!(
+        concat!(
+            ",\"tube_bank\":{{\"layout\":{},\"rows\":{},\"diameter_m\":{},",
+            "\"transverse_pitch_m\":{},\"longitudinal_pitch_m\":{},",
+            "\"approach_velocity_m_s\":{},\"maximum_gap_velocity_m_s\":{},",
+            "\"reynolds_max\":{},\"prandtl_surface\":{},\"card_version\":{},",
+            "\"source\":{},\"source_id\":{},\"nusselt_provenance\":\"{:016x}\",",
+            "\"model_discrepancy\":\"unquantified\"}}"
+        ),
+        json_string(layout),
+        geometry.rows(),
+        num(geometry.diameter().value(), "diameter_m")?,
+        num(geometry.transverse_pitch().value(), "transverse_pitch_m")?,
+        num(
+            geometry.longitudinal_pitch().value(),
+            "longitudinal_pitch_m"
+        )?,
+        num(row.velocity_m_s, "approach_velocity_m_s")?,
+        num(
+            row.velocity_m_s * geometry.gap_velocity_ratio(),
+            "maximum_gap_velocity_m_s"
+        )?,
+        num(groups["Re_max"], "reynolds_max")?,
+        num(groups["Pr_surface"], "prandtl_surface")?,
+        json_string(&bank.card().version),
+        json_string(bank.source().citation),
+        json_string(bank.source().identifier),
+        bank.evidence().provenance.0,
     ))
 }
 
@@ -910,9 +1018,9 @@ fn branch_receipt_fragment(
             ));
         }
         segments.push_str(&format!(
-            "{{\"target\":{},\"order\":{},\"card\":{},\"in_domain\":{},\"wetted_area_m2\":{},\"velocity_m_s\":{},\"reynolds\":{},\"length_over_hydraulic_diameter\":{},\"nusselt\":{},\"htc_w_m2_k\":{},\"air_in_k\":{},\"air_out_k\":{},\"reference_k\":{},\"ntu\":{},\"effectiveness\":{},\"solid_heat_rate_w\":{},\"air_heat_rate_w\":{},\"imbalance_w\":{}}}",
+            "{{\"target\":{},\"order\":{},\"card\":{},\"in_domain\":{}{},\"wetted_area_m2\":{},\"velocity_m_s\":{},\"reynolds\":{},\"length_over_hydraulic_diameter\":{},\"nusselt\":{},\"htc_w_m2_k\":{},\"air_in_k\":{},\"air_out_k\":{},\"reference_k\":{},\"ntu\":{},\"effectiveness\":{},\"solid_heat_rate_w\":{},\"air_heat_rate_w\":{},\"imbalance_w\":{}}}",
             json_string(&derivation.target), derivation.order,
-            json_string(derivation.card.name()), derivation.in_domain,
+            json_string(derivation.card), derivation.in_domain, bank_receipt_fields(derivation)?,
             num(derivation.wetted_area_m2, "wetted_area_m2")?,
             num(derivation.velocity_m_s, "velocity_m_s")?,
             num(derivation.reynolds, "reynolds")?,

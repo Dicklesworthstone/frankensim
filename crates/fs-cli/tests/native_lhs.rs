@@ -124,6 +124,11 @@ fn g1_native_lhs_retains_actual_solves_and_uses_the_declared_sampler() {
     let mean = lhs.get("estimate").unwrap();
     let expected_mean = expected.estimate.unwrap();
     assert_eq!(mean.f64_field("mean_k"), Some(expected_mean.mean));
+    // The study's own answer has the stored mean, and not one that was computed for the terminal.
+    let said = result.get("result").unwrap();
+    assert_eq!(said.f64_field("mean_k"), Some(expected_mean.mean));
+    assert_eq!(said.f64_field("probability_of_compliance"),
+        lhs.get("compliance_estimate").unwrap().f64_field("probability_of_compliance"));
     assert_eq!(mean.f64_field("sampling_standard_error_k"), expected_mean.standard_error);
     assert_eq!(lhs.get("compliance_estimate").unwrap().f64_field("probability_of_compliance"),
         expected.compliance.map(|c| c.mean));
@@ -169,6 +174,21 @@ fn g5_partial_hypercubes_resume_from_retained_inputs_without_repeating_paid_work
     assert_eq!(resumed.get("lhs"), complete.get("lhs"));
     let terminal = split.resume(last.str_field("run").unwrap(), None, exit::SUCCESS);
     assert_eq!(terminal, last);
+}
+
+#[test]
+fn g4_g5_a_study_started_again_in_its_ledger_goes_on_from_the_samples_it_holds() {
+    let whole = Fixture::new();
+    let complete = whole.study(None, exit::SUCCESS);
+    let split = Fixture::new();
+    let first = split.study(Some("2"), exit::BUDGET);
+    let ops = || fs_ledger::Ledger::open(split.ledger.to_str().unwrap()).unwrap().table_count("ops").unwrap();
+    let stored = ops();
+    assert_eq!(split.study(Some("2"), exit::BUDGET), first);
+    assert_eq!(ops(), stored, "the same command stores nothing new");
+    let third = split.study(Some("3"), exit::BUDGET);
+    assert_eq!(rows(&split.report(&third)).len(), 3);
+    assert_eq!(split.study(None, exit::SUCCESS), complete);
 }
 
 #[test]

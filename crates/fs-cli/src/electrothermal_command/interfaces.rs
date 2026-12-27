@@ -17,8 +17,8 @@ use fs_qty::{QuantitySpec, Temperature};
 
 use super::source::{Problem, ResultField, Source, invalid, poll};
 use super::{
-    J, MAX_CELLS, MAX_PACK_BYTES, MAX_TOTAL_PACK_BYTES, array, fields, integer, quantity, quote,
-    read, scalar, state_point, string,
+    J, MAX_CELLS, MAX_PACK_BYTES, MAX_TOTAL_PACK_BYTES, array, fields, integer, pack_bytes,
+    quantity, quote, scalar, state_point, string,
 };
 
 enum Response {
@@ -139,14 +139,15 @@ fn load_kind(
             ]
         };
         fields(definition, allowed)?;
-        let path = scene_path
-            .parent()
-            .unwrap_or(Path::new("."))
-            .join(string(definition, "pack")?);
         let remaining = MAX_TOTAL_PACK_BYTES
             .checked_sub(*total_bytes)
             .ok_or("interface packs exceed the aggregate byte budget")?;
-        let bytes = read(&path, MAX_PACK_BYTES.min(remaining))?;
+        let bytes = pack_bytes(
+            scene_path,
+            string(definition, "pack")?,
+            fs_matdb_store::PackKind::Interface,
+            MAX_PACK_BYTES.min(remaining),
+        )?;
         *total_bytes += bytes.len() as u64;
         let pack = NormalizedInterfacePack::from_bytes(&bytes).map_err(|e| e.to_string())?;
         let response = if thermal {
@@ -183,7 +184,7 @@ fn load_kind(
                 .ok_or("temperature axes must be nonempty strings")?
                 .to_owned();
         }
-        let point = state_point(definition)?;
+        let point = state_point(definition, pack.card().claims())?;
         if names[0] == names[1] || names.iter().any(|axis| point.axes().contains_key(axis)) {
             return Err(
                 "two temperature axes must be distinct and absent from the fixed state".into(),

@@ -105,6 +105,45 @@ fn run_report_package_and_compare_work_end_to_end_on_coupled_scenes() {
         json_str_field(&run_qcar.stdout, "package_root")
     );
 
+    // The run says how every element ended up: in text as the last block, in JSON with the
+    // values of the sealed report.
+    let said = cli(&["run", qcar.to_str().unwrap(), ledger_str]).stdout;
+    let (_, answer) = said.split_once("\nresult\n").expect("no result block");
+    assert!(answer.starts_with("  after 3 s\n"), "{answer}");
+    for element in ["body (mass): position_m ", "shock_body (heat_capacity): temperature_k 293.24\n"] {
+        assert!(answer.contains(&format!("\n  {element}")), "{element} in {answer}");
+    }
+    assert!(answer.ends_with(&format!("frankensim explain {qcar_id} {ledger_str}\n")), "{answer}");
+    // The car is at rest again by then; the bump shows only in the samples. Newton's law for the two masses, integrated
+    // apart from this program (RK4, 1e-5 s), gives the same four digits at the same samples.
+    for passed in [
+        "  before that, in 301 samples (a peak between two samples is not seen)\n",
+        "\n  body.position_m from -0.008147 at 1.12 s to 0.01951 at 0.7 s\n",
+        "\n  wheel.position_m from -0.00126 at 0.71 s to 0.0328 at 0.61 s\n",
+    ] {
+        assert!(answer.contains(passed), "{passed} in {answer}");
+    }
+    // It only warmed, so its end is its peak.
+    assert!(
+        !answer.contains("shock_body.temperature_k from"),
+        "{answer}"
+    );
+    let low: f64 = run_qcar
+        .stdout
+        .split("\"samples\":301,\"between\":[{\"name\":\"body.position_m\",\"low\":")
+        .nth(1)
+        .and_then(|rest| rest.split(',').next())
+        .expect("the body's lowest sample")
+        .parse()
+        .unwrap();
+    assert!((low + 0.008147).abs() < 1e-6, "{low}");
+    let sealed = std::fs::read_to_string(&json_path).unwrap();
+    let elements = |text: &str| {
+        let start = text.find("\"elements\":[").expect("no elements");
+        text[start..start + text[start..].find("}}]").unwrap()].to_owned()
+    };
+    assert_eq!(elements(&run_qcar.stdout), elements(&sealed));
+
     // 3. Second distinct coupled scene (electro-mechanical-thermal DC motor).
     let run_motor = cli(&["--json", "run", motor.to_str().unwrap(), ledger_str]);
     assert_eq!(run_motor.exit_code, exit::SUCCESS, "{}", run_motor.stderr);

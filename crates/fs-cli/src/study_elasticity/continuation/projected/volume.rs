@@ -176,7 +176,7 @@ impl Measured {
     }
 }
 
-/// History is bounded by the native 32-update admission. Baseline projection is
+/// History is bounded by the admitted number of steps. Baseline projection is
 /// NOT counted as compliance improvement from the overfilled input geometry.
 pub(crate) struct VolumeEvidence {
     policy: Controls,

@@ -100,11 +100,13 @@ use fs_scenario::kitchen::{
 };
 
 use crate::kitchen_cook_yield::{find_reference_record, rec_num, rec_value};
+use crate::kitchen_ops::{FoodLookup, Session};
 use crate::kitchen_run::{
-    Better, Flag, KITCHEN_RUN_AUTHORITY, Metric, branch_breaker_a, read_bounded_utf8, report_flags,
-    report_metrics, screen_request_in, with_registry,
+    Better, Flag, KITCHEN_RUN_AUTHORITY, Metric, branch_breaker_a, foresee, read_bounded_utf8,
+    report_flags, report_metrics, screen_in_session, with_registry,
 };
 use crate::kitchen_rush::rush_in;
+use crate::live::{Live, time_limit};
 use crate::{
     CommandOutput, Diagnostic, OutputMode, RESULT_SCHEMA, escape_text, exit, push_json_string,
     refusal,
@@ -114,6 +116,9 @@ use crate::{
 pub const KITCHEN_CHANGES_SCHEMA: &str = "frankensim.kitchen_changes.v1";
 /// Schema of `kitchen_whatif.json`.
 pub const KITCHEN_WHATIF_SCHEMA: &str = "frankensim.kitchen_whatif.v1";
+/// Schema of `kitchen_whatif.json` when a time limit left options out (named in `not_run`). It is
+/// not [`KITCHEN_WHATIF_SCHEMA`], so nothing that reads a finished comparison takes it for one.
+pub const KITCHEN_WHATIF_PARTIAL_SCHEMA: &str = "frankensim.kitchen_whatif.partial.v1";
 /// The JSON result inside the output directory.
 pub const KITCHEN_WHATIF_FILE: &str = "kitchen_whatif.json";
 /// The HTML report inside the output directory.
@@ -126,7 +131,8 @@ pub const MAX_OPS: usize = 256;
 const MAX_NAME_CHARS: usize = 120;
 
 const KITCHEN_WHATIF_USAGE: &str = "frankensim [--json] kitchen-whatif [--rush <tickets.csv> \
-                                    <menu_routes.json>] <request.json> <changes.json> <out_dir>";
+                                    <menu_routes.json>] [--time-limit <seconds>] \
+                                    <request.json> <changes.json> <out_dir>";
 
 type Obj = BTreeMap<String, JsonValue>;
 
@@ -1681,8 +1687,10 @@ pub struct WhatIf {
     pub base_report: JsonValue,
     /// The objective, if the change set named one.
     pub objective: Option<Objective>,
-    /// Every option, in the order the change set gave them.
+    /// Every option screened, in the order the change set gave them.
     pub options: Vec<OptionRun>,
+    /// The options a time limit left out.
+    pub not_run: Vec<String>,
     /// `kitchen_whatif.json`.
     pub json: JsonValue,
     /// `report.html`.
@@ -1731,7 +1739,13 @@ pub fn whatif(request_text: &str, changes_text: &str) -> Result<WhatIf, String> 
 /// # Errors
 /// As [`whatif`].
 pub fn whatif_in(request_text: &str, changes_text: &str, dir: &Path) -> Result<WhatIf, String> {
-    whatif_rush(request_text, changes_text, dir, None)
+    whatif_rush(
+        request_text,
+        changes_text,
+        dir,
+        None,
+        &mut Session::default(),
+    )
 }
 
 /// The `--rush` inputs: the POS export and the menu routes every option is replayed on.
@@ -1749,17 +1763,21 @@ pub struct RushInput<'a> {
 /// `rush` section (`frankensim-hzfis.5.3`); `set_routes` ops change the routes per option.
 ///
 /// # Errors
-/// As [`whatif`], plus kitchen-rush's refusal of the base or of an option, and a `set_routes` op
-/// without `rush`.
+/// As [`whatif`], plus kitchen-rush's refusal of the base or of an option, a `set_routes` op
+/// without `rush`, and `session` stopping the base (an option it stops goes to `not_run`).
 pub fn whatif_rush(
     request_text: &str,
     changes_text: &str,
     dir: &Path,
     rush: Option<RushInput<'_>>,
+    session: &mut Session<'_>,
 ) -> Result<WhatIf, String> {
     let base = parse_canonical_json(request_text).map_err(|e| format!("request JSON: {e}"))?;
     let base_request = canonical(&base)?;
-    let mut base_report = screen_request_in(&base_request, dir)
+    if session.is_watched() {
+        foresee(&kitchens_ahead(&base, changes_text, dir), dir, session);
+    }
+    let mut base_report = screen_in_session(&base_request, dir, session)
         .map_err(|e| format!("base request: kitchen-run refused it: {e}"))?;
     let base_routes = match rush {
         None => None,
@@ -1774,6 +1792,7 @@ pub fn whatif_rush(
     let changes = ChangeSet::parse(changes_text)?;
     let mut screened = Vec::with_capacity(changes.options.len());
     let mut refusals = Vec::new();
+    let mut not_run = Vec::new();
     let start = Screened {
         request: &base,
         text: &base_request,
@@ -1781,8 +1800,10 @@ pub fn whatif_rush(
         routes: base_routes.as_ref(),
     };
     for option in &changes.options {
-        match screen_option(&start, option, dir, rush) {
-            Ok(r) => screened.push(r),
+        match screen_option(&start, option, dir, rush, session) {
+            Ok(r) => screened.push((option, r)),
+            // An option that needs no new day is still answered after this one.
+            Err(_) if session.take_stop() => not_run.push(option.name.clone()),
             Err(e) => refusals.push(e),
         }
     }
@@ -1793,7 +1814,7 @@ pub fn whatif_rush(
         None => None,
         Some(spec) => {
             let reports: Vec<&JsonValue> = std::iter::once(&base_report)
-                .chain(screened.iter().map(|(_, report, _, _)| report))
+                .chain(screened.iter().map(|(_, (_, report, _, _))| report))
                 .collect();
             Some(resolve_objective(spec, &reports)?)
         }
@@ -1801,10 +1822,8 @@ pub fn whatif_rush(
     let value_of = |report: &JsonValue| objective.as_ref().and_then(|o| o.value_in(report));
     let base_flags = report_flags(&base_report);
     let base_value = value_of(&base_report);
-    let mut options: Vec<OptionRun> = changes
-        .options
-        .iter()
-        .zip(screened)
+    let mut options: Vec<OptionRun> = screened
+        .into_iter()
         .map(|(option, (request, report, routes, electrified))| {
             let flags = report_flags(&report);
             OptionRun {
@@ -1854,7 +1873,7 @@ pub fn whatif_rush(
         _ => String::new(),
     };
     let base_not_computed: Vec<String> = not_computed(&base_report).into_values().collect();
-    let json = whatif_json(
+    let mut json = whatif_json(
         &assembly_id,
         &base_request,
         &base_flags,
@@ -1863,6 +1882,12 @@ pub fn whatif_rush(
         &options,
         &order,
     );
+    if !not_run.is_empty()
+        && let JsonValue::Object(m) = &mut json
+    {
+        m.insert("schema".to_owned(), js(KITCHEN_WHATIF_PARTIAL_SCHEMA));
+        m.insert("not_run".to_owned(), strings_json(&not_run));
+    }
     let html = render_html(&Page {
         assembly_id: &assembly_id,
         base_digest: &blake3(&base_request),
@@ -1870,6 +1895,7 @@ pub fn whatif_rush(
         base_not_computed: &base_not_computed,
         objective: objective.as_ref(),
         options: &options,
+        not_run: &not_run,
         order: &order,
         bill: match &base_report {
             JsonValue::Object(m) => m.get("bill"),
@@ -1881,9 +1907,32 @@ pub fn whatif_rush(
         base_report,
         objective,
         options,
+        not_run,
         json,
         html,
     })
+}
+
+/// The base and what it becomes after each op of each option: every kitchen a what-if screens.
+/// What cannot be read or applied is left for the what-if itself to refuse.
+fn kitchens_ahead(base: &JsonValue, changes_text: &str, dir: &Path) -> Vec<JsonValue> {
+    let mut kitchens = vec![base.clone()];
+    let Ok(changes) = ChangeSet::parse(changes_text) else {
+        return kitchens;
+    };
+    for option in &changes.options {
+        let mut request = base.clone();
+        for op in &option.ops {
+            if matches!(op, ChangeOp::SetRoutes { .. }) {
+                continue;
+            }
+            if op.apply_in(&mut request, dir).is_err() {
+                break;
+            }
+            kitchens.push(request.clone());
+        }
+    }
+    kitchens
 }
 
 /// The base every option starts from.
@@ -1918,6 +1967,7 @@ fn screen_option(
     option: &ChangeOption,
     dir: &Path,
     rush: Option<RushInput<'_>>,
+    session: &mut Session<'_>,
 ) -> Result<(String, JsonValue, Option<String>, Vec<JsonValue>), String> {
     let mut request = base.request.clone();
     let mut routes = base.routes.cloned();
@@ -1937,7 +1987,7 @@ fn screen_option(
         }
         electrified.extend(op.apply_in(&mut request, dir).map_err(at)?);
         text = canonical(&request).map_err(at)?;
-        report = screen_request_in(&text, dir)
+        report = screen_in_session(&text, dir, session)
             .map_err(|e| at(format!("kitchen-run refused the result: {e}")))?;
         request_changed = true;
     }
@@ -2114,6 +2164,7 @@ struct Page<'a> {
     base_not_computed: &'a [String],
     objective: Option<&'a Objective>,
     options: &'a [OptionRun],
+    not_run: &'a [String],
     order: &'a [usize],
     /// The base report's `bill`, when its request has a schedule.
     bill: Option<&'a JsonValue>,
@@ -2437,6 +2488,13 @@ fn render_html(p: &Page<'_>) -> String {
         p.options.len(),
         if p.options.len() == 1 { "" } else { "s" }
     );
+    if !p.not_run.is_empty() {
+        let _ = writeln!(
+            h,
+            "<p class=\"authority\">Not finished: the time limit was reached. Not compared: {}.</p>",
+            html_escape(&p.not_run.join(", "))
+        );
+    }
     match p.objective {
         Some(o) if !o.terms.is_empty() => {
             let mut sum = String::new();
@@ -2598,6 +2656,16 @@ fn render_html(p: &Page<'_>) -> String {
 /// Run the CLI `frankensim kitchen-whatif ...` subcommand.
 #[must_use]
 pub fn run(args: &[OsString], json: bool) -> CommandOutput {
+    run_beside(args, json, None, Live::on_stderr)
+}
+
+/// The native CLI can supply the same food library to the base and each option.
+pub(crate) fn run_beside(
+    args: &[OsString],
+    json: bool,
+    lookup_food: Option<FoodLookup>,
+    live: impl FnOnce(Option<f64>) -> Live,
+) -> CommandOutput {
     let mode = if json {
         OutputMode::Json
     } else {
@@ -2610,11 +2678,24 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
         return CommandOutput {
             exit_code: exit::SUCCESS,
             stdout: format!(
-                "Usage:\n  {KITCHEN_WHATIF_USAGE}\n\nApplies each option in a {KITCHEN_CHANGES_SCHEMA} change set to a kitchen-run request, screens the base and every option, and writes {KITCHEN_WHATIF_FILE} and {KITCHEN_WHATIF_HTML} with every computed difference.\n"
+                "Usage:\n  {KITCHEN_WHATIF_USAGE}\n\nApplies each option in a {KITCHEN_CHANGES_SCHEMA} change set to a kitchen-run request, screens the base and every option, and writes {KITCHEN_WHATIF_FILE} and {KITCHEN_WHATIF_HTML} with every computed difference.\nWith --time-limit it stops in time, compares the options it finished, names the rest in not_run and exits 6.\n"
             ),
             stderr: String::new(),
         };
     }
+    let (limit, args) = match time_limit(args) {
+        Ok(found) => found,
+        Err(e) => {
+            let diag = Diagnostic::new(
+                "kitchen-whatif",
+                "cli-kitchen-whatif-usage",
+                e,
+                KITCHEN_WHATIF_USAGE,
+            );
+            return refusal(mode, exit::USAGE, &diag, None);
+        }
+    };
+    let args = args.as_slice();
     let (rush_paths, rest) = match args {
         [flag, tickets, routes, rest @ ..] if flag == "--rush" => (Some((tickets, routes)), rest),
         _ => (None, args),
@@ -2663,8 +2744,35 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             routes,
             card_dir,
         });
-    let result = match whatif_rush(&request, &changes, &dir_of(request_path), rush) {
+    let mut live = live(limit);
+    let mut session = Session::watched(&mut live);
+    session.lookup_food = lookup_food;
+    let result = whatif_rush(
+        &request,
+        &changes,
+        &dir_of(request_path),
+        rush,
+        &mut session,
+    );
+    let stopped = session.take_stop();
+    drop(session);
+    live.finish();
+    let result = match result {
         Ok(r) => r,
+        Err(_) if stopped => {
+            let diag = Diagnostic::new(
+                "kitchen-whatif",
+                "kitchen-whatif-time-limit",
+                live.too_short("the unchanged kitchen"),
+                "give a longer `--time-limit`, or none",
+            );
+            return refusal(
+                mode,
+                exit::BUDGET,
+                &diag,
+                Some(("kitchen-whatif", "budget_exceeded", "changes", None, 1)),
+            );
+        }
         Err(e) => {
             let diag = Diagnostic::new(
                 "kitchen-whatif",
@@ -2728,6 +2836,8 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             return refusal(mode, exit::INPUT, &diag, None);
         }
     }
+    let complete = result.not_run.is_empty();
+    let status = if complete { "ok" } else { "partial" };
     let json_path = out_dir.join(KITCHEN_WHATIF_FILE);
     let html_path = out_dir.join(KITCHEN_WHATIF_HTML);
     let digest = blake3(&payload);
@@ -2741,7 +2851,9 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             let mut s = String::with_capacity(payload.len() + 512);
             s.push_str("{\"schema\":");
             push_json_string(&mut s, RESULT_SCHEMA);
-            s.push_str(",\"command\":\"kitchen-whatif\",\"status\":\"ok\",\"authority\":");
+            s.push_str(",\"command\":\"kitchen-whatif\",\"status\":\"");
+            s.push_str(status);
+            s.push_str("\",\"authority\":");
             push_json_string(&mut s, KITCHEN_RUN_AUTHORITY);
             s.push_str(",\"artifact_path\":");
             push_json_string(&mut s, &json_path.to_string_lossy());
@@ -2756,20 +2868,35 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
         }
         OutputMode::Text => {
             let mut s = format!(
-                "status=ok\ncommand=kitchen-whatif\nauthority={KITCHEN_RUN_AUTHORITY}\nartifact={}\nhtml={}\nwhatif_blake3={digest}\n",
+                "status={status}\ncommand=kitchen-whatif\nauthority={KITCHEN_RUN_AUTHORITY}\nartifact={}\nhtml={}\nwhatif_blake3={digest}\n",
                 escape_text(&json_path.to_string_lossy()),
                 escape_text(&html_path.to_string_lossy())
             );
             for (rank, name) in ranking.iter().enumerate() {
                 let _ = writeln!(s, "rank_{}={}", rank + 1, escape_text(name));
             }
+            for name in &result.not_run {
+                let _ = writeln!(s, "not_run={}", escape_text(name));
+            }
             s
         }
     };
     CommandOutput {
-        exit_code: exit::SUCCESS,
+        exit_code: if complete {
+            exit::SUCCESS
+        } else {
+            exit::BUDGET
+        },
         stdout,
-        stderr: String::new(),
+        stderr: if complete {
+            String::new()
+        } else {
+            format!(
+                "Stopped at the time limit: {} of {} options compared.\n",
+                result.options.len(),
+                result.options.len() + result.not_run.len()
+            )
+        },
     }
 }
 
@@ -2799,6 +2926,154 @@ mod tests {
             ("schema", js(KITCHEN_RUN_REQUEST_SCHEMA)),
             ("assembly", assembly),
         ])
+    }
+
+    /// Counts the appliance days a command runs.
+    #[derive(Default)]
+    struct Count {
+        expected: usize,
+        ran: Vec<String>,
+    }
+
+    impl crate::kitchen_ops::Watch for Count {
+        fn expect(
+            &mut self,
+            days: &[(
+                crate::kitchen_appliance::DayAppliance,
+                crate::kitchen_appliance::OperatingDay,
+            )],
+        ) {
+            self.expected += days.len();
+        }
+        fn before(
+            &mut self,
+            _: &crate::kitchen_appliance::DayAppliance,
+            _: &crate::kitchen_appliance::OperatingDay,
+            what: &str,
+        ) -> bool {
+            self.ran.push(what.to_owned());
+            true
+        }
+        fn after(&mut self) {}
+    }
+
+    const OPTIONS: &str = r#"{"schema":"frankensim.kitchen_changes.v1","options":[
+        {"name":"Dearer power","ops":[{"op":"set_operation","patch":{"tariff":{"demand_per_kw_month":25.0}}}]},
+        {"name":"Cooler fryer","ops":[{"op":"set_operation","patch":{"schedule":{"models":{"fryer-twin-1":{"setpoint_k":444.0}}}}}]},
+        {"name":"Smaller range","ops":[{"op":"set_operation","patch":{"schedule":{"models":{"range-6b-1":{"input_w":2400.0}}}}}]}]}"#;
+
+    fn commissary() -> std::path::PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/kitchen_wasm_parity/commissary_induction_3200.request.json")
+    }
+
+    /// A what-if runs the kitchen's two appliances on its two day types, and then only the
+    /// appliance an option changes: 4 + 0 + 2 + 2 days, foreseen exactly, with every number the
+    /// one a kitchen-run of that option alone gives.
+    #[test]
+    fn an_option_runs_only_the_appliance_it_changes() {
+        let path = commissary();
+        let dir = path.parent().expect("folder");
+        let request = fs::read_to_string(&path).expect("request");
+        let mut count = Count::default();
+        let w = whatif_rush(
+            &request,
+            OPTIONS,
+            dir,
+            None,
+            &mut Session::watched(&mut count),
+        )
+        .expect("what-if");
+        println!("expected={} ran={:?}", count.expected, count.ran);
+        assert_eq!(count.ran.len(), 8);
+        assert_eq!(count.expected, 8);
+        assert!(
+            count.ran[4..6]
+                .iter()
+                .all(|r| r.starts_with("fryer-twin-1"))
+        );
+        assert!(count.ran[6..].iter().all(|r| r.starts_with("range-6b-1")));
+        assert!(w.not_run.is_empty());
+        for o in &w.options {
+            let alone = crate::kitchen_run::screen_request_in(&o.request, dir).expect("alone");
+            assert_eq!(canonical(&o.report), canonical(&alone), "{}", o.name);
+        }
+    }
+
+    /// Stopped after the base, the command keeps the option that needed no new day, names the two
+    /// that did, and marks every output as unfinished.
+    #[test]
+    fn a_limit_reached_among_the_options_leaves_a_comparison_marked_partial() {
+        let out =
+            std::env::temp_dir().join(format!("fs-kitchen-whatif-limit-{}", std::process::id()));
+        fs::create_dir_all(&out).expect("folder");
+        let changes = out.join("changes.json");
+        fs::write(&changes, OPTIONS).expect("changes");
+        // Every look at this clock is a second later, and a day takes three looks: the base's
+        // four days end at 12 s.
+        let at = |limit: &str, json: bool| {
+            let args = [
+                commissary().into_os_string(),
+                OsString::from("--time-limit"),
+                OsString::from(limit),
+                changes.clone().into_os_string(),
+                out.join("result").into_os_string(),
+            ];
+            run_beside(&args, json, None, |limit| {
+                let now = std::cell::Cell::new(0.0);
+                Live::new(
+                    Box::new(std::io::sink()),
+                    false,
+                    Box::new(move || {
+                        now.set(now.get() + 1.0);
+                        now.get()
+                    }),
+                    limit,
+                )
+            })
+        };
+        let run = at("12.5", false);
+        assert_eq!(run.exit_code, exit::BUDGET, "{}", run.stderr);
+        assert_eq!(
+            run.stderr,
+            "Stopped at the time limit: 1 of 3 options compared.\n"
+        );
+        assert!(run.stdout.starts_with("status=partial\n"), "{}", run.stdout);
+        assert!(
+            run.stdout
+                .ends_with("rank_1=Dearer power\nnot_run=Cooler fryer\nnot_run=Smaller range\n"),
+            "{}",
+            run.stdout
+        );
+        let read = |name: &str| fs::read_to_string(out.join("result").join(name)).expect("file");
+        let JsonValue::Object(m) = parse_canonical_json(&read(KITCHEN_WHATIF_FILE)).expect("json")
+        else {
+            panic!("an object");
+        };
+        assert_eq!(m["schema"], js(KITCHEN_WHATIF_PARTIAL_SCHEMA));
+        assert_eq!(
+            m["not_run"],
+            JsonValue::Array(vec![js("Cooler fryer"), js("Smaller range")])
+        );
+        assert!(read(KITCHEN_WHATIF_HTML).contains("Not finished: the time limit was reached."));
+
+        // Stopped before the base is known there is nothing to compare with.
+        let run = at("5", true);
+        assert_eq!(run.exit_code, exit::BUDGET);
+        assert!(
+            run.stderr.contains("kitchen-whatif-time-limit")
+                && run.stderr.contains(
+                    "before the unchanged kitchen was computed: 2 appliance days were run; the whole \
+                     command needs about 15 s here"
+                ),
+            "{}",
+            run.stderr
+        );
+
+        let run = at("1000", false);
+        assert_eq!(run.exit_code, exit::SUCCESS, "{}", run.stderr);
+        assert!(run.stdout.starts_with("status=ok\n") && run.stderr.is_empty());
+        assert!(!read(KITCHEN_WHATIF_FILE).contains("not_run"));
     }
 
     fn mall_text() -> String {

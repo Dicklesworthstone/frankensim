@@ -23,12 +23,13 @@ fs-alloc = { path = "../fs-alloc" }
 fs-ascent = { path = "../fs-ascent", optional = true }
 fs-airflow = { path = "../fs-airflow", features = ["component"] }
 fs-archive = { path = "../fs-archive" }
+fs-asbuilt = { path = "../fs-asbuilt" }
 fs-assimilate = { path = "../fs-assimilate" }
 fs-bisect = { path = "../fs-bisect" }
 fs-blake3 = { path = "../fs-blake3" }
 fs-checker = { path = "../fs-checker" }
 fs-conduction = { path = "../fs-conduction", features = ["component"] }
-fs-control = { path = "../fs-control", features = ["component"] }
+fs-control = { path = "../fs-control", features = ["synchronous-drive"] }
 fs-convection = { path = "../fs-convection" }
 fs-couple = { path = "../fs-couple" }
 fs-cutfem = { path = "../fs-cutfem", optional = true }
@@ -39,25 +40,28 @@ fs-em = { path = "../fs-em", features = ["component"] }
 fs-euler-disc-e2e = { path = "../fs-euler-disc-e2e", default-features = false }
 fs-evidence = { path = "../fs-evidence" }
 fs-exec = { path = "../fs-exec" }
+fs-flux = { path = "../fs-flux" }
 fs-fsim = { path = "../fs-fsim" }
 fs-ga = { path = "../fs-ga" }
-fs-gas = { path = "../fs-gas", features = ["component"] }
+fs-gas = { path = "../fs-gas", features = ["component", "experimental-euler"] }
 fs-geom = { path = "../fs-geom" }
 fs-io = { path = "../fs-io" }
 fs-ir = { path = "../fs-ir" }
 fs-ivl = { path = "../fs-ivl" }
+fs-kinematics = { path = "../fs-kinematics" }
 fs-ladder = { path = "../fs-ladder" }
-fs-lbm = { path = "../fs-lbm" }
+fs-lbm = { path = "../fs-lbm", features = ["component"] }
 fs-ledger = { path = "../fs-ledger" }
 fs-machine = { path = "../fs-machine" }
 fs-marquee = { path = "../fs-marquee" }
-fs-matdb = { path = "../fs-matdb" }
+fs-matdb = { path = "../fs-matdb", features = ["source-compiler"] }
 fs-matdb-store = { path = "../fs-matdb-store" }
 fs-material = { path = "../fs-material", features = ["component"] }
 fs-math = { path = "../fs-math" }
 fs-mbd = { path = "../fs-mbd" }
 fs-mbd-material = { path = "../fs-mbd-material" }
 fs-mesh = { path = "../fs-mesh" }
+fs-modalid = { path = "../fs-modalid" }
 fs-multiphase = { path = "../fs-multiphase" }
 fs-nlmodal = { path = "../fs-nlmodal" }
 fs-opt = { path = "../fs-opt" }
@@ -75,10 +79,11 @@ fs-report = { path = "../fs-report" }
 fs-robust = { path = "../fs-robust" }
 fs-scenario = { path = "../fs-scenario" }
 fs-session = { path = "../fs-session" }
+fs-solid = { path = "../fs-solid", features = ["component"] }
 fs-solver = { path = "../fs-solver" }
 fs-surrogate = { path = "../fs-surrogate", features = ["quantized-pack"] }
 fs-symmetry = { path = "../fs-symmetry" }
-fs-system = { path = "../fs-system", features = ["aero-slices", "cht-slices", "conduction-slices", "constitutive", "machine-slices", "nuclear-slices", "phs", "plate-slices"] }
+fs-system = { path = "../fs-system", features = ["aero-slices", "cht-slices", "conduction-slices", "constitutive", "machine-slices", "mechanism-systems", "nuclear-slices", "phs", "plate-slices", "solid-slices"] }
 fs-thermal = { path = "../fs-thermal" }
 # IAPWS-IF97 water and Choi-Okos food properties for the kitchen appliance engine.
 fs-thermochem = { path = "../fs-thermochem" }
@@ -86,6 +91,7 @@ fs-topols = { path = "../fs-topols" }
 fs-topopt = { path = "../fs-topopt", features = ["cutfem-marquee"], optional = true }
 fs-tribo = { path = "../fs-tribo", features = ["component"] }
 fs-tropical = { path = "../fs-tropical" }
+fs-truss = { path = "../fs-truss" }
 fs-uq = { path = "../fs-uq" }
 fs-viz = { path = "../fs-viz" }
 fs-voi = { path = "../fs-voi" }
@@ -106,8 +112,12 @@ default = ["thermal-verification", "cooling-design"]
 cooling-design = ["dep:fs-ascent"]
 # Explicit nominal linear continuum bounds retain the verifier's feature gate.
 thermal-verification = ["fs-conduction/thermal-verification"]
+# Keep the renderer's spectral tracer opt-in for the conductor observer.
+material-optics = ["fs-render/tracer"]
 # The numerical 3-D CutFEM study retains the underlying frontier feature gate.
 sdf3-study = ["dep:fs-ascent", "dep:fs-cutfem", "dep:fs-topopt"]
+# Three-dimensional linear-elastic frame static & buckling analysis (`structure-run`).
+structure = []
 
 [lints]
 workspace = true
@@ -115,6 +125,10 @@ workspace = true
 [[test]]
 name = "study_sdf3_cli"
 required-features = ["sdf3-study"]
+
+[[test]]
+name = "structure_run_cli"
+required-features = ["structure"]
 
 [[bench]]
 name = "coupled_workloads"

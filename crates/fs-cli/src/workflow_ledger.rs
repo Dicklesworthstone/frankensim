@@ -25,10 +25,11 @@ use std::time::Instant;
 use fs_blake3::{ContentHash, hash_bytes, hash_domain};
 use fs_evidence::ColorRank;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
-use fs_ledger::{EdgeRole, FiveExplicits, Ledger, LedgerError, OpOutcome};
+use fs_ledger::{EdgeRole, FiveExplicits, Ledger, LedgerError, OpOutcome, PutReceipt};
 use fs_package::{Claim, EvidencePackage, Provenance};
 
 use crate::json_read::JsonValue;
+use crate::kept_run::{self, KeptRun};
 use crate::package::PackageExport;
 use crate::report::write_retained;
 use crate::stage_driver::DRIVER_CONSUMED_WALL_S_METRIC;
@@ -43,7 +44,8 @@ pub const COOLING_CHT_RUN_RECEIPT_SCHEMA: &str = "frankensim.cli.cooling-cht-run
 pub const KITCHEN_RUN_RECEIPT_SCHEMA: &str = "frankensim.cli.kitchen-run-receipt.v1";
 /// Schema of the sealed ledger receipt for any generalized physics CLI verb run
 /// driven through [`LedgeredSolveDriver`] (Artifact M5 / G1, bead `.28.17`).
-pub const PHYSICS_VERB_RUN_RECEIPT_SCHEMA: &str = "frankensim.cli.physics-verb-run-receipt.v1";
+pub const PHYSICS_VERB_RUN_RECEIPT_SCHEMA: &str = "frankensim.cli.physics-verb-run-receipt.v2";
+const LEGACY_VERB_RECEIPT: &str = "frankensim.cli.physics-verb-run-receipt.v1";
 
 /// Environment variable selecting a default directory for automatic ledgering
 /// of physics CLI verbs when `--ledger` / `--ledger-dir` are not passed.
@@ -53,6 +55,7 @@ pub const FRANKENSIM_LEDGER_DIR_ENV: &str = "FRANKENSIM_LEDGER_DIR";
 /// [`drive_physics_verb`] / [`drive_discover_verb`].
 pub const PHYSICS_VERBS: &[&str] = &[
     "acnet",
+    "as-built",
     "assimilate",
     "chiller-map",
     "cinematic",
@@ -76,7 +79,9 @@ pub const PHYSICS_VERBS: &[&str] = &[
     "kitchen-uq",
     "kitchen-wave4",
     "kitchen-whatif",
+    "layers",
     "machine-bearing",
+    "modes",
     "moist-air",
     "surrogate",
     "system",
@@ -94,23 +99,29 @@ pub(crate) enum WorkflowKind {
 }
 
 impl WorkflowKind {
-    pub(crate) fn from_run_id(run_id: &str) -> Option<Self> {
-        if run_id.starts_with("cht-") {
-            Some(Self::CoolingCht)
-        } else if run_id.starts_with("kitchen-") {
-            Some(Self::KitchenRun)
-        } else if let Some(rest) = run_id.strip_prefix("verb-") {
-            for &verb in PHYSICS_VERBS {
-                if let Some(after) = rest.strip_prefix(verb)
-                    && after.starts_with('-')
-                {
-                    return Some(Self::PhysicsVerb(verb));
-                }
+    fn from_run_id(run_id: &str) -> Result<(Self, ContentHash), WorkflowLedgerError> {
+        let invalid = || {
+            WorkflowLedgerError::new(
+                exit::INPUT,
+                "cli-workflow-run-id",
+                format!("unsupported workflow run id `{run_id}`"),
+                "pass cht-<hash>, kitchen-<hash> or verb-<command>-<hash> with the 64-digit hex receipt hash",
+            )
+        };
+        // Command names can contain hyphens and one can prefix another
+        // (cooling-network and cooling-network-uq). Only the digest cannot.
+        let (name, suffix) = run_id.rsplit_once('-').ok_or_else(invalid)?;
+        let hash = ContentHash::from_hex(suffix).ok_or_else(invalid)?;
+        let kind = match name {
+            "cht" => Self::CoolingCht,
+            "kitchen" => Self::KitchenRun,
+            _ => {
+                let command = name.strip_prefix("verb-").ok_or_else(invalid)?;
+                let verb = PHYSICS_VERBS.iter().copied().find(|&v| v == command).ok_or_else(invalid)?;
+                Self::PhysicsVerb(verb)
             }
-            None
-        } else {
-            None
-        }
+        };
+        Ok((kind, hash))
     }
 
     fn prefix(self) -> Cow<'static, str> {
@@ -208,11 +219,11 @@ impl WorkflowKind {
     }
 }
 
-/// Returns `true` when `run_id` belongs to a `cooling-cht` or `kitchen-run`
-/// sealed workflow run.
+/// Route even malformed IDs in the workflow namespaces to the workflow
+/// reader so it can diagnose them before opening a ledger.
 #[must_use]
 pub(crate) fn is_workflow_run_id(run_id: &str) -> bool {
-    WorkflowKind::from_run_id(run_id).is_some()
+    run_id.starts_with("cht-") || run_id.starts_with("kitchen-") || run_id.starts_with("verb-")
 }
 
 /// Additional content-addressed input artifact linked via `EdgeRole::In`
@@ -312,14 +323,39 @@ fn op_ir(kind: WorkflowKind, closure_hash: ContentHash) -> String {
     )
 }
 
+// A package version can survive many different builds. Keep the version
+// label and the observed executable separate from the numerical result.
+// None on the receipt means legacy. A null digest means the read failed.
+#[derive(Clone, Copy)]
+struct Producer<'a> {
+    version: &'a str,
+    executable: Option<ContentHash>,
+}
+
+impl Producer<'_> {
+    fn current() -> Producer<'static> {
+        Producer {
+            version: env!("CARGO_PKG_VERSION"),
+            executable: crate::frankenscript::executable_identity().ok(),
+        }
+    }
+
+    fn code_version(self, kind: WorkflowKind) -> String {
+        let image = self.executable.map_or_else(|| "unavailable".into(), |h| h.to_hex());
+        format!("fs-cli/{}+{}@blake3:{image}", self.version, kind.driver())
+    }
+
+    fn json(self) -> String {
+        let digest = self.executable.map_or_else(|| "null".into(), |h| quote(&h.to_hex()));
+        format!("{{\"version\":{},\"executable_blake3\":{digest}}}", quote(self.version))
+    }
+}
+
 fn seal_package(
-    kind: WorkflowKind,
+    code_version: String,
     claims: Vec<Claim>,
 ) -> Result<(String, ContentHash), WorkflowLedgerError> {
-    let mut package = EvidencePackage::new(Provenance::new(
-        format!("fs-cli/{}+{}", env!("CARGO_PKG_VERSION"), kind.driver()),
-        constellation_lock_hex(),
-    ));
+    let mut package = EvidencePackage::new(Provenance::new(code_version, constellation_lock_hex()));
     for claim in claims {
         package = package.with_claim(claim);
     }
@@ -364,6 +400,8 @@ fn seal_package(
 #[allow(clippy::too_many_lines)] // one linear atomic seal + export sequence
 pub(crate) fn seal_run(req: SealRequest<'_>) -> Result<SealedWorkflowRun, WorkflowLedgerError> {
     let kind = req.kind;
+    let producer = matches!(kind, WorkflowKind::PhysicsVerb(_)).then(Producer::current);
+    let producer_field = producer.map_or_else(String::new, |p| format!(",\"producer\":{}", p.json()));
     let source_hash = hash_bytes(req.source_bytes);
     let result_hash = hash_bytes(req.deterministic_result_json);
 
@@ -383,7 +421,11 @@ pub(crate) fn seal_run(req: SealRequest<'_>) -> Result<SealedWorkflowRun, Workfl
         extra_entries.iter().map(|(k, h, _)| (*k, *h)).collect();
 
     // Build and verify the format-9 EvidencePackage BEFORE opening the ledger.
-    let (package_json, package_root) = seal_package(kind, req.claims)?;
+    let code_version = producer.map_or_else(
+        || format!("fs-cli/{}+{}", env!("CARGO_PKG_VERSION"), kind.driver()),
+        |p| p.code_version(kind),
+    );
+    let (package_json, package_root) = seal_package(code_version, req.claims)?;
     let package_hash = hash_bytes(package_json.as_bytes());
     let closure_hash = input_closure_hash(kind, source_hash, &extra_hashes);
 
@@ -402,7 +444,7 @@ pub(crate) fn seal_run(req: SealRequest<'_>) -> Result<SealedWorkflowRun, Workfl
     extra_json.push(']');
 
     let receipt = format!(
-        "{{\"schema\":{},\"driver\":{},\"input_closure_hash\":{},\"source\":{},\"extra_inputs\":{extra_json},\"result_json\":{},\"package\":{},\"package_root\":{},\"stages\":{},\"units\":\"SI\",\"authority\":{},\"evidence\":{},\"no_claim\":{}}}",
+        "{{\"schema\":{},\"driver\":{}{producer_field},\"input_closure_hash\":{},\"source\":{},\"extra_inputs\":{extra_json},\"result_json\":{},\"package\":{},\"package_root\":{},\"stages\":{},\"units\":\"SI\",\"authority\":{},\"evidence\":{},\"no_claim\":{}}}",
         quote(kind.receipt_schema()),
         quote(&kind.driver()),
         quote(&closure_hash.to_hex()),
@@ -443,11 +485,11 @@ pub(crate) fn seal_run(req: SealRequest<'_>) -> Result<SealedWorkflowRun, Workfl
     if ledger.artifact_output_seal(&receipt_hash)?.is_some() {
         // Deterministic replay into the same ledger: verify existing sealed run
         // and reuse it without minting a duplicate producer op.
-        let _loaded = load_workflow_run(&ledger, kind, &run_id)?;
+        let _loaded = load_workflow_run(&ledger, kind, receipt_hash)?;
     } else {
         let seed_bytes = req.seed.to_le_bytes();
         let versions = format!(
-            "{{\"driver\":{},\"crate\":{},\"constellation_lock\":{},\"units\":\"SI\"}}",
+            "{{\"driver\":{},\"crate\":{}{producer_field},\"constellation_lock\":{},\"units\":\"SI\"}}",
             quote(&kind.driver()),
             quote(env!("CARGO_PKG_VERSION")),
             quote(&constellation_lock_hex()),
@@ -467,10 +509,10 @@ pub(crate) fn seal_run(req: SealRequest<'_>) -> Result<SealedWorkflowRun, Workfl
                 },
                 0,
             )?;
-            let source_art = ledger.put_artifact(kind.source_kind(), req.source_bytes, None)?;
+            let source_art = put_input(&ledger, kind.source_kind(), req.source_bytes)?;
             ledger.link(op, &source_art.hash, EdgeRole::In)?;
             for (extra_kind, _, extra_bytes) in &extra_entries {
-                let extra_art = ledger.put_artifact(extra_kind, extra_bytes, None)?;
+                let extra_art = put_input(&ledger, extra_kind, extra_bytes)?;
                 ledger.link(op, &extra_art.hash, EdgeRole::In)?;
             }
             let result_art =
@@ -530,16 +572,36 @@ pub(crate) fn seal_run(req: SealRequest<'_>) -> Result<SealedWorkflowRun, Workfl
     })
 }
 
+/// Store a file the user supplied. The ledger gives identical bytes one row and one label, so a file another
+/// command stored first keeps that label: `system scene.json` and `run scene.json` can share a ledger. The
+/// content hash and the ledger edge bind the file to the run; the label does not.
+pub(crate) fn put_input(
+    ledger: &Ledger,
+    kind: &str,
+    bytes: &[u8],
+) -> Result<PutReceipt, LedgerError> {
+    match ledger.artifact_info(&hash_bytes(bytes))? {
+        Some(stored) => ledger.put_artifact(&stored.kind, bytes, None),
+        None => ledger.put_artifact(kind, bytes, None),
+    }
+}
+
 struct LoadedWorkflowRun {
+    receipt: JsonValue,
+    producer_json: String,
+    source: Vec<u8>,
     result_json: Vec<u8>,
     package_json: Vec<u8>,
     package_root: String,
 }
 
+/// Read an artifact of a run. A result must carry its own label; an input may carry the label of the command that
+/// stored it first (see [`put_input`]).
 fn read_kind(
     ledger: &Ledger,
     hash: ContentHash,
     expected_kind: &str,
+    role: EdgeRole,
 ) -> Result<Vec<u8>, WorkflowLedgerError> {
     let info = ledger.artifact_info(&hash)?.ok_or_else(|| {
         WorkflowLedgerError::new(
@@ -549,7 +611,7 @@ fn read_kind(
             "regenerate the run in this ledger",
         )
     })?;
-    if info.kind != expected_kind {
+    if role == EdgeRole::Out && info.kind != expected_kind {
         return Err(WorkflowLedgerError::new(
             exit::REFUSED,
             "cli-workflow-artifact-kind",
@@ -576,21 +638,9 @@ fn read_kind(
 fn load_workflow_run(
     ledger: &Ledger,
     kind: WorkflowKind,
-    run_id: &str,
+    hash: ContentHash,
 ) -> Result<LoadedWorkflowRun, WorkflowLedgerError> {
-    let prefix = kind.prefix();
-    let hash = run_id
-        .strip_prefix(prefix.as_ref())
-        .and_then(ContentHash::from_hex)
-        .ok_or_else(|| {
-            WorkflowLedgerError::new(
-                exit::INPUT,
-                "cli-workflow-run-id",
-                format!("`{run_id}` is not `{prefix}` followed by a 64-digit receipt hash"),
-                "pass the run id printed when executing with `--ledger <ledger.db>`",
-            )
-        })?;
-    let receipt_bytes = read_kind(ledger, hash, kind.receipt_kind())?;
+    let receipt_bytes = read_kind(ledger, hash, kind.receipt_kind(), EdgeRole::Out)?;
     let receipt_text = std::str::from_utf8(&receipt_bytes).map_err(|error| {
         WorkflowLedgerError::new(
             exit::REFUSED,
@@ -607,7 +657,9 @@ fn load_workflow_run(
             "regenerate the run",
         )
     })?;
-    if receipt.str_field("schema") != Some(kind.receipt_schema()) {
+    let schema = receipt.str_field("schema");
+    let legacy = matches!(kind, WorkflowKind::PhysicsVerb(_)) && schema == Some(LEGACY_VERB_RECEIPT);
+    if !legacy && schema != Some(kind.receipt_schema()) {
         return Err(WorkflowLedgerError::new(
             exit::REFUSED,
             "cli-workflow-receipt",
@@ -642,7 +694,8 @@ fn load_workflow_run(
             "regenerate the run",
         )
     })?;
-    if op.session.as_deref() != Some(closure_hash.as_bytes().as_slice())
+    if receipt.str_field("driver") != Some(kind.driver().as_ref())
+        || op.session.as_deref() != Some(closure_hash.as_bytes().as_slice())
         || op.ir != op_ir(kind, closure_hash)
         || op.outcome.as_deref() != Some("ok")
         || !ledger.edge_exists(producer, &hash, EdgeRole::Out)?
@@ -675,9 +728,9 @@ fn load_workflow_run(
                 "regenerate the run",
             ));
         }
-        read_kind(ledger, h, expected_kind)
+        read_kind(ledger, h, expected_kind, role)
     };
-    let _source = load_linked("source", kind.source_kind(), EdgeRole::In)?;
+    let source = load_linked("source", kind.source_kind(), EdgeRole::In)?;
     if let Some(extras) = receipt.get("extra_inputs").and_then(JsonValue::as_array) {
         for item in extras {
             let Some(ekind) = item.str_field("kind") else {
@@ -704,11 +757,37 @@ fn load_workflow_run(
                     "regenerate the run",
                 ));
             }
-            let _ = read_kind(ledger, ehash, ekind)?;
+            let _ = read_kind(ledger, ehash, ekind, EdgeRole::In)?;
         }
     }
     let result_json = load_linked("result_json", kind.result_kind(), EdgeRole::Out)?;
     let package_json = load_linked("package", kind.package_kind(), EdgeRole::Out)?;
+    // Read the original observation even when reopening on another machine.
+    // The label in the checked format-9 package must agree with the receipt.
+    let producer_json = if schema == Some(PHYSICS_VERB_RUN_RECEIPT_SCHEMA) {
+        let invalid = || WorkflowLedgerError::new(
+            exit::REFUSED,
+            "cli-workflow-producer",
+            "missing or inconsistent executable provenance",
+            "check the retained receipt and package for the original run",
+        );
+        let record = receipt.get("producer").ok_or_else(invalid)?;
+        let version = record.str_field("version").filter(|v| !v.is_empty()).ok_or_else(invalid)?;
+        let executable = match record.get("executable_blake3") {
+            Some(JsonValue::Null) => None,
+            Some(JsonValue::Str(hex)) => Some(ContentHash::from_hex(hex).ok_or_else(invalid)?),
+            _ => return Err(invalid()),
+        };
+        let producer = Producer { version, executable };
+        let package = std::str::from_utf8(&package_json).ok().and_then(|json| JsonValue::parse(json).ok());
+        let label = package.as_ref().and_then(|p| p.get("provenance")).and_then(|p| p.str_field("code_version"));
+        if label != Some(producer.code_version(kind).as_str()) {
+            return Err(invalid());
+        }
+        producer.json()
+    } else {
+        "null".to_owned()
+    };
     let package_root = receipt
         .str_field("package_root")
         .ok_or_else(|| {
@@ -722,6 +801,9 @@ fn load_workflow_run(
         .to_owned();
 
     Ok(LoadedWorkflowRun {
+        receipt,
+        producer_json,
+        source,
         result_json,
         package_json,
         package_root,
@@ -733,7 +815,7 @@ fn open_existing_ledger(ledger_path: Option<&Path>) -> Result<(Ledger, PathBuf),
         WorkflowLedgerError::new(
             exit::INPUT,
             "cli-workflow-ledger-missing",
-            "export of a cht-* or kitchen-* run requires an existing ledger file",
+            "reading a retained workflow run requires an existing ledger file",
             "pass the ledger path that `--ledger` wrote into",
         )
     })?;
@@ -767,7 +849,7 @@ fn render_failure(
     }
 }
 
-/// Export the sealed format-9 `EvidencePackage` for a `cht-*` or `kitchen-*` run
+/// Export the sealed format-9 `EvidencePackage` for a retained workflow run
 /// and re-check it with `fs_checker::check`.
 pub(crate) fn export_package(
     command: &'static str,
@@ -776,16 +858,9 @@ pub(crate) fn export_package(
     mode: OutputMode,
 ) -> Result<PackageExport, CommandOutput> {
     let result = (|| -> Result<PackageExport, WorkflowLedgerError> {
-        let Some(kind) = WorkflowKind::from_run_id(run_id) else {
-            return Err(WorkflowLedgerError::new(
-                exit::INPUT,
-                "cli-workflow-run-id",
-                format!("unsupported workflow run id `{run_id}`"),
-                "pass a `cht-<hash>` or `kitchen-<hash>` run id",
-            ));
-        };
+        let (kind, hash) = WorkflowKind::from_run_id(run_id)?;
         let (ledger, dir) = open_existing_ledger(ledger_path)?;
-        let loaded = load_workflow_run(&ledger, kind, run_id)?;
+        let loaded = load_workflow_run(&ledger, kind, hash)?;
         let text = std::str::from_utf8(&loaded.package_json).map_err(|_| {
             WorkflowLedgerError::new(
                 exit::REFUSED,
@@ -843,23 +918,73 @@ pub(crate) fn export_package(
     result.map_err(|err| render_failure(command, run_id, mode, err))
 }
 
-/// Export the deterministic JSON result retained for a `cht-*` or `kitchen-*` run.
+/// A finished run of a command that keeps one result.
+fn kept_run_of(run_id: &str, ledger_path: Option<&Path>) -> Result<KeptRun, WorkflowLedgerError> {
+    let (kind, hash) = WorkflowKind::from_run_id(run_id)?;
+    let (ledger, _) = open_existing_ledger(ledger_path)?;
+    let loaded = load_workflow_run(&ledger, kind, hash)?;
+    // A physics command keeps its command line as its input; the others keep the file they read.
+    let asked = JsonValue::parse(&String::from_utf8_lossy(&loaded.source))
+        .ok()
+        .filter(|_| matches!(kind, WorkflowKind::PhysicsVerb(_)))
+        .and_then(|invocation| {
+            let words = invocation.get("args")?.as_array()?;
+            let words: Vec<&str> = words.iter().filter_map(JsonValue::as_str).collect();
+            Some(format!(
+                "frankensim {} {}",
+                invocation.str_field("verb")?,
+                words.join(" ")
+            ))
+        });
+    let kept = |key: &str| loaded.receipt.str_field(key).unwrap_or_default().to_owned();
+    Ok(KeptRun {
+        verb: kind.driver().trim_start_matches("cli.").to_owned(),
+        asked,
+        input: kept("source"),
+        authority: kept("authority"),
+        no_claim: kept("no_claim"),
+        result: String::from_utf8_lossy(&loaded.result_json).into_owned(),
+    })
+}
+
+/// Compare two such runs from what they kept.
+pub(crate) fn compare(
+    left: &str,
+    right: &str,
+    ledger_path: Option<&Path>,
+    mode: OutputMode,
+) -> CommandOutput {
+    let both = kept_run_of(left, ledger_path)
+        .and_then(|first| Ok([first, kept_run_of(right, ledger_path)?]));
+    match both {
+        Ok(runs) => kept_run::compare([left, right], &runs, mode),
+        Err(err) => render_failure("compare", &format!("{left}..{right}"), mode, err),
+    }
+}
+
+/// Explain a finished run from the result it kept.
+pub(crate) fn explain(
+    run_id: &str,
+    ledger_path: Option<&Path>,
+    level: Option<fs_report::ExplainLevel>,
+    mode: OutputMode,
+) -> CommandOutput {
+    match kept_run_of(run_id, ledger_path) {
+        Ok(run) => kept_run::explain(run_id, &run, ledger_path.unwrap_or(Path::new("")), level, mode),
+        Err(err) => render_failure("explain", run_id, mode, err),
+    }
+}
+
+/// Export the deterministic JSON result retained for a workflow run.
 pub(crate) fn export_report(
     run_id: &str,
     ledger_path: Option<&Path>,
     mode: OutputMode,
 ) -> CommandOutput {
     let result = (|| -> Result<CommandOutput, WorkflowLedgerError> {
-        let Some(kind) = WorkflowKind::from_run_id(run_id) else {
-            return Err(WorkflowLedgerError::new(
-                exit::INPUT,
-                "cli-workflow-run-id",
-                format!("unsupported workflow run id `{run_id}`"),
-                "pass a `cht-<hash>` or `kitchen-<hash>` run id",
-            ));
-        };
+        let (kind, hash) = WorkflowKind::from_run_id(run_id)?;
         let (ledger, dir) = open_existing_ledger(ledger_path)?;
-        let loaded = load_workflow_run(&ledger, kind, run_id)?;
+        let loaded = load_workflow_run(&ledger, kind, hash)?;
         let json_dest = dir.join(format!("{run_id}.report.json"));
         write_retained(&json_dest, &loaded.result_json).map_err(|why| {
             WorkflowLedgerError::new(
@@ -872,16 +997,18 @@ pub(crate) fn export_report(
         let content_hash = hash_bytes(&loaded.result_json).to_hex();
         let stdout = match mode {
             OutputMode::Json => format!(
-                "{{\"schema\":{},\"command\":\"report\",\"status\":\"ok\",\"subject\":{},\"run\":{},\"report_json\":{},\"content_hash\":{},\"authority\":\"projection-of-retained-receipts\",\"verification\":\"sealed-evidence\"}}\n",
+                "{{\"schema\":{},\"command\":\"report\",\"status\":\"ok\",\"subject\":{},\"run\":{},\"report_json\":{},\"content_hash\":{},\"producer\":{},\"authority\":\"projection-of-retained-receipts\",\"verification\":\"sealed-evidence\"}}\n",
                 quote(RESULT_SCHEMA),
                 quote(run_id),
                 quote(run_id),
                 quote(&json_dest.to_string_lossy()),
                 quote(&content_hash),
+                loaded.producer_json,
             ),
             OutputMode::Text => format!(
-                "status=ok\ncommand=report\nsubject={run_id}\nrun={run_id}\nreport_json={}\ncontent_hash={content_hash}\nauthority=projection-of-retained-receipts\nverification=sealed-evidence\n",
+                "status=ok\ncommand=report\nsubject={run_id}\nrun={run_id}\nreport_json={}\ncontent_hash={content_hash}\nproducer={}\nauthority=projection-of-retained-receipts\nverification=sealed-evidence\n",
                 escape_text(&json_dest.to_string_lossy()),
+                loaded.producer_json,
             ),
         };
         Ok(CommandOutput {
@@ -985,8 +1112,8 @@ pub struct MerkleDagRunIdentity {
     pub canonical_input_hash: ContentHash,
     /// Merkle root over referenced card/extra input packs.
     pub card_pack_merkle_root: ContentHash,
-    /// Binary crate + package version digest.
-    pub binary_build_digest: ContentHash,
+    /// Observed BLAKE3 of the executable file, if it was readable.
+    pub binary_build_digest: Option<ContentHash>,
     /// Pinned `constellation.lock` digest.
     pub constellation_snapshot_hash: ContentHash,
     /// Hash of solver verb + mode + budget configuration.
@@ -1004,20 +1131,37 @@ impl MerkleDagRunIdentity {
         solver_config_hash: ContentHash,
         witness_root: ContentHash,
     ) -> Self {
-        let binary_build_digest = hash_domain(
-            "org.frankensim.fs-cli.binary-build.v1",
-            concat!(env!("CARGO_PKG_NAME"), "@", env!("CARGO_PKG_VERSION")).as_bytes(),
-        );
+        Self::for_producer(
+            canonical_input_hash,
+            card_pack_merkle_root,
+            solver_config_hash,
+            witness_root,
+            Producer::current(),
+        )
+    }
+
+    fn for_producer(
+        canonical_input_hash: ContentHash,
+        card_pack_merkle_root: ContentHash,
+        solver_config_hash: ContentHash,
+        witness_root: ContentHash,
+        producer: Producer<'_>,
+    ) -> Self {
+        let binary_build_digest = producer.executable;
         let constellation_snapshot_hash =
             hash_bytes(include_bytes!("../../../constellation.lock"));
-        let mut buf = Vec::with_capacity(6 * 32);
+        let mut buf = Vec::with_capacity(7 * 32 + 1);
         buf.extend_from_slice(canonical_input_hash.as_bytes());
         buf.extend_from_slice(card_pack_merkle_root.as_bytes());
-        buf.extend_from_slice(binary_build_digest.as_bytes());
+        buf.extend_from_slice(hash_bytes(producer.version.as_bytes()).as_bytes());
+        buf.push(u8::from(binary_build_digest.is_some()));
+        if let Some(image) = binary_build_digest {
+            buf.extend_from_slice(image.as_bytes());
+        }
         buf.extend_from_slice(constellation_snapshot_hash.as_bytes());
         buf.extend_from_slice(solver_config_hash.as_bytes());
         buf.extend_from_slice(witness_root.as_bytes());
-        let digest = hash_domain("org.frankensim.fs-cli.merkle-dag-run-identity.v1", &buf);
+        let digest = hash_domain("org.frankensim.fs-cli.merkle-dag-run-identity.v2", &buf);
         Self {
             digest,
             canonical_input_hash,
@@ -1603,9 +1747,11 @@ impl<S: SealedEmission> LedgeredSolveDriver<S> {
         ) && target.origin == LedgerTargetOrigin::ExplicitCli
         {
             let ledger_json = format!(
-                "{{\"run_id\":{},\"merkle_dag_identity\":{},\"package_root\":{},\"package_path\":{},\"artifact_graph\":{}}}",
+                "{{\"run_id\":{},\"merkle_dag_identity\":{},\"producer\":{},\"result_blake3\":{},\"package_root\":{},\"package_path\":{},\"artifact_graph\":{}}}",
                 quote(&sealed.run_id),
                 quote(&merkle.digest.to_hex()),
+                Producer::current().json(),
+                quote(&merkle.witness_root.to_hex()),
                 quote(&sealed.package_root.to_hex()),
                 quote(&sealed.package_path.to_string_lossy()),
                 graph.to_json(),
@@ -1617,10 +1763,12 @@ impl<S: SealedEmission> LedgeredSolveDriver<S> {
             } else {
                 let _ = writeln!(
                     out.stderr,
-                    "ledger_run_id={}\nledger_package_root={}\nledger_merkle_dag_identity={}\nartifact_graph_claim_id={}\nartifact_graph_evidence_id={}\nartifact_graph_policy_id={}\nartifact_graph_trace_id={}",
+                    "ledger_run_id={}\nledger_package_root={}\nledger_merkle_dag_identity={}\nproducer={}\nresult_blake3={}\nartifact_graph_claim_id={}\nartifact_graph_evidence_id={}\nartifact_graph_policy_id={}\nartifact_graph_trace_id={}",
                     sealed.run_id,
                     sealed.package_root.to_hex(),
                     merkle.digest.to_hex(),
+                    Producer::current().json(),
+                    merkle.witness_root.to_hex(),
                     graph.claim_id,
                     graph.evidence_id,
                     graph.policy_id,
@@ -1630,6 +1778,24 @@ impl<S: SealedEmission> LedgeredSolveDriver<S> {
         }
         out
     }
+}
+
+/// Save the measured values even when the terminal shows the shorter answer.
+/// Export and explain read this same JSON. A failed seal must still return its error.
+pub(crate) fn drive_measurement(
+    verb: &'static str,
+    args: &[OsString],
+    mode: OutputMode,
+    solve: fn(&[OsString], OutputMode, &mut Option<String>) -> CommandOutput,
+) -> CommandOutput {
+    let mut display = None;
+    let mut out = drive_physics_verb(verb, args, mode, |files| solve(files, mode, &mut display));
+    if out.exit_code == exit::SUCCESS
+        && let Some(text) = display
+    {
+        out.stdout = text;
+    }
+    out
 }
 
 /// Drive any physics CLI verb through the zero-bypass typestate
@@ -1684,6 +1850,28 @@ pub(crate) fn drive_discover_verb(
 #[cfg(test)]
 mod typestate_driver_tests {
     use super::*;
+
+    #[test]
+    fn every_workflow_id_round_trips_with_an_exact_verb_and_digest() {
+        let hash = hash_bytes(b"retained run");
+        let digest = hash.to_hex();
+        let verbs = PHYSICS_VERBS.iter().copied().map(WorkflowKind::PhysicsVerb);
+        for kind in [WorkflowKind::CoolingCht, WorkflowKind::KitchenRun].into_iter().chain(verbs) {
+            let id = format!("{}{digest}", kind.prefix());
+            assert!(is_workflow_run_id(&id));
+            assert_eq!(WorkflowKind::from_run_id(&id).unwrap(), (kind, hash));
+            for invalid in [
+                format!("{}{}", kind.prefix(), &digest[..63]),
+                format!("{id}0"),
+                format!("{}x{}", kind.prefix(), &digest[1..]),
+                format!("{id}-suffix"),
+                format!("{}unknown-{digest}", kind.prefix()),
+            ] {
+                assert!(is_workflow_run_id(&invalid));
+                assert_eq!(WorkflowKind::from_run_id(&invalid).unwrap_err().code, "cli-workflow-run-id");
+            }
+        }
+    }
 
     fn temp_path(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!(
@@ -1780,6 +1968,35 @@ mod typestate_driver_tests {
             },
         );
         assert_eq!(plain_out.stdout, "{\"status\":\"ok\",\"wet_bulb_k\":292.41}\n");
+    }
+
+    #[test]
+    fn identical_numbers_do_not_imply_an_identical_executable() {
+        let first = Producer {
+            version: "0.0.1",
+            executable: Some(hash_bytes(b"build A")),
+        };
+        let identify = |producer, result: &[u8]| {
+            MerkleDagRunIdentity::for_producer(
+                hash_bytes(b"input"),
+                hash_bytes(b"pack"),
+                hash_bytes(b"config"),
+                hash_bytes(result),
+                producer,
+            )
+        };
+        let original = identify(first, b"42");
+        assert_eq!(original.digest, identify(first, b"42").digest);
+        for executable in [Some(hash_bytes(b"build B")), None] {
+            let other = identify(Producer { executable, ..first }, b"42");
+            assert_ne!(other.digest, original.digest);
+            assert_ne!(other.binary_build_digest, original.binary_build_digest);
+            assert_eq!(other.witness_root, original.witness_root);
+        }
+        let changed = identify(first, b"43");
+        assert_ne!(changed.digest, original.digest);
+        assert_ne!(changed.witness_root, original.witness_root);
+        assert_eq!(changed.binary_build_digest, original.binary_build_digest);
     }
 
     #[test]

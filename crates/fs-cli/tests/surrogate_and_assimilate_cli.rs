@@ -189,6 +189,142 @@ fn cli_surrogate_govern_admits_healthy_demotes_false_safe_and_blocks_taint() {
     );
 }
 
+/// Run `verb` on `right` with one name at a time misspelt: each is refused, with its place.
+fn names_every_unread_field(verb: [&str; 2], right: &str, names: &[(&str, &[&str])]) {
+    let dir = temp_workdir("unread-names");
+    let run = |text: &str| {
+        let path = dir.join("request.json");
+        fs::write(&path, text).expect("write request");
+        fs_cli::run([
+            "--json".to_string(),
+            verb[0].to_string(),
+            verb[1].to_string(),
+            path.to_string_lossy().into_owned(),
+            dir.join("l.ledger.db").to_string_lossy().into_owned(),
+        ])
+    };
+    let out = run(right);
+    assert_eq!(out.exit_code, 0, "{}", out.stderr);
+    for (place, names) in names {
+        for name in *names {
+            let text = right.replacen(&format!("\"{name}\":"), &format!("\"{name}x\":"), 1);
+            assert_ne!(text, right, "{name} is not in the request");
+            let out = run(&text);
+            assert_eq!(out.exit_code, 4, "{name}x: {}", out.stdout);
+            let said = format!("`{name}x` is not read in {place};");
+            assert!(out.stderr.contains(&said), "{said} {}", out.stderr);
+        }
+    }
+}
+
+/// Before, `truthsx` was admitted without any comparison, and `parent_taint_idsx` switched the check
+/// for reused training data off.
+#[test]
+fn cli_surrogate_govern_names_a_field_it_does_not_read() {
+    let card = base_surrogate_card_json("cooling-val-set-v1")
+        .replacen(
+            "\"content_digest\": \"0x1111222233334444\"",
+            "\"content_digest\": \"0x1111222233334444\", \"parent_taint_ids\": [\"seed-v0\"]",
+            1,
+        )
+        .replace("\": ", "\":");
+    let right = format!(
+        r#"{{"component":"thermal-rom","thresholds":{{"max_false_safe_rate":0.05,"ci_alpha":0.05}},"events":[{{"decision_id":"d0","stratum":"nominal","domain_position":"in-domain","decision":"use-surrogate","predicted_value":340.0,"band_half_width":1.5,"surrogate_claimed_safe":true,"surrogate_cost_s":0.01,"baseline_cost_s":2.0}}],"truths":[{{"decision_id":"d0","observed_truth":340.4,"truth_safe":true,"truth_in_domain":true}}],"card":{card}}}"#
+    );
+    names_every_unread_field(
+        ["surrogate", "govern"],
+        &right,
+        &[
+            (
+                "the request",
+                &["component", "thresholds", "events", "truths", "card"],
+            ),
+            ("`thresholds`", &["max_false_safe_rate", "ci_alpha"]),
+            (
+                "`events[0]`",
+                &["decision_id", "predicted_value", "baseline_cost_s"],
+            ),
+            ("`truths[0]`", &["observed_truth"]),
+            ("`card`", &["seed", "validity_axes", "held_out_metrics"]),
+            ("`validity_axes[0]`", &["axis"]),
+            ("`training_datasets[0]`", &["parent_taint_ids"]),
+            ("`calibration_metrics[0]`", &["half_width"]),
+            ("`card.calibration`", &["coverage_target"]),
+            ("`card.physics_residual`", &["invariant"]),
+            ("`card.escalation`", &["ood_action"]),
+        ],
+    );
+}
+
+#[test]
+fn cli_assimilate_joint_names_a_field_it_does_not_read() {
+    let row = |name: &str, i: i32| {
+        let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+        format!(
+            r#"{{"observation_id":"{name}-{i}","stratum":"s1","qoi_name":"t_max","unit":"K","prior_pred":10.0,"observed":{:.6},"obs_sigma":0.05,"h_param":[1.0],"h_state":[],"h_disc":[{sign:.1}]}}"#,
+            10.4 + sign * 0.2
+        )
+    };
+    let rows = |name: &str, n: i32| (0..n).map(|i| row(name, i)).collect::<Vec<_>>().join(",");
+    let right = format!(
+        r#"{{"prior":{{"prior_id":"p","param_names":["k_eff"],"state_names":[],"disc_names":["bias"],"prior_mean":[0.0,0.0],"prior_std":[2.0,2.0],"param_bounds":[[-5.0,5.0]]}},"config":{{"predictive_z":2.5,"nominal_coverage":0.95}},"calibration":[{}],"held_out":[{}]}}"#,
+        rows("cal", 8),
+        rows("held", 4)
+    );
+    names_every_unread_field(
+        ["assimilate", "joint"],
+        &right,
+        &[
+            (
+                "the request",
+                &["prior", "config", "calibration", "held_out"],
+            ),
+            ("`prior`", &["param_bounds"]),
+            ("`config`", &["predictive_z", "nominal_coverage"]),
+            ("`calibration[0]`", &["obs_sigma"]),
+        ],
+    );
+}
+
+/// Before, `observationsx` ended with "insufficient-data", and the misspelt residuals of a healthy lot
+/// were reported as a sensor fault.
+#[test]
+fn cli_assimilate_drift_names_a_field_it_does_not_read() {
+    let reference: Vec<String> = (0..25)
+        .map(|i| format!("{:.4}", -1.2 + 0.1 * f64::from(i)))
+        .collect();
+    let reference = reference.join(",");
+    let observations: Vec<String> = (0..30)
+        .map(|i| {
+            let r = -0.8 + 0.05 * f64::from(i % 16);
+            format!(
+                r#"{{"lot_id":"a","regime_id":"f","timestamp_s":{:.1},"prediction_residual":{r:.4},"input_feature":{r:.4},"interval_covered":true}}"#,
+                10.0 * f64::from(i + 1)
+            )
+        })
+        .collect();
+    let right = format!(
+        r#"{{"suite_id":"lots","config":{{"alpha":0.01,"min_samples":5}},"observations":[{}],"segments":[{{"lot_id":"a","regime_id":"f","reference_residuals":[{reference}],"reference_inputs":[{reference}]}}]}}"#,
+        observations.join(",")
+    );
+    names_every_unread_field(
+        ["assimilate", "drift"],
+        &right,
+        &[
+            (
+                "the request",
+                &["suite_id", "config", "observations", "segments"],
+            ),
+            ("`config`", &["alpha", "min_samples"]),
+            (
+                "`observations[0]`",
+                &["prediction_residual", "input_feature", "interval_covered"],
+            ),
+            ("`segments[0]`", &["reference_residuals"]),
+        ],
+    );
+}
+
 #[test]
 fn cli_assimilate_joint_admits_separable_and_refuses_confounded_and_leakage() {
     let dir = temp_workdir("assimilate-joint");

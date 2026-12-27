@@ -7,8 +7,8 @@
 //!      transitive calibration-taint leakage
 //!    - full close + reopen crash/restart recovery via `PartitionLedger::replay`
 //!    - fail-closed tamper detection when a sealed transition artifact is corrupted
-//! 2. Preregistered Level-D blind honesty exam (`run_cooling_enclosure_blind_honesty_exam`):
-//!    - real 3-D FE conduction & convection solves before unlock
+//! 2. The Level-D ceremony on invented numbers (no blind measurement exists yet):
+//!    - observations without a complete custody record are refused
 //!    - format-9 `EvidencePackage` + `fs-checker::check` + `fs-ledger` sealing
 //!    - `HitWithinEnvelope` vs `HonestWideMiss` vs `OverconfidentMiss` discrimination
 //!    - post-unseal `ModelStateDrift` refusal and permanent `AlreadySpent` enforcement
@@ -23,14 +23,15 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use fs_blake3::{ContentHash, hash_bytes, hash_domain};
 use fs_cli::blind_validation::{
     BlindCeremonyError, BlindQoiHonesty, FrozenModelState, execute_preregistered_blind_ceremony,
-    package_and_check_blind_prediction, run_cooling_enclosure_blind_honesty_exam,
+    package_and_check_blind_prediction,
 };
 use fs_cli::partition_ledger::{
     DurablePartitionError, DurablePartitionStore, PartitionGovernanceAuth,
 };
 use fs_qty::QtyAny;
 use fs_vvreg::blind_protocol::{
-    BlindObservation, BlindPredictionRow, DeclaredBlindQoi, SealedBlindCase, UnlockAuthorization,
+    BlindObservationFile, BlindPredictionRow, BlindProtocolError, DeclaredBlindQoi,
+    SealedBlindCase, UnlockAuthorization,
 };
 use fs_vvreg::corpus::{ContextValue, DatasetPartition, corpus};
 use fs_vvreg::partition::{DatasetPurpose, PartitionRefusal};
@@ -274,22 +275,7 @@ fn durable_partition_store_survives_restart_logs_refusals_and_blocks_tamper() {
 }
 
 #[test]
-fn preregistered_blind_ceremony_honesty_exam_and_drift_refusal() {
-    let ledger_a = unique_ledger("blind-a");
-    let ledger_b = unique_ledger("blind-b");
-
-    let rep_a = run_cooling_enclosure_blind_honesty_exam(&ledger_a).expect("ceremony A");
-    let rep_b = run_cooling_enclosure_blind_honesty_exam(&ledger_b).expect("ceremony B");
-
-    assert!(rep_a.evaluation.all_envelopes_passed);
-    assert!(rep_a.spent_reunseal_refused);
-    assert_eq!(rep_a.access_denials_before_unlock, 2);
-    assert_eq!(rep_a.honesty_summary.total_specimens, 5);
-    assert_eq!(rep_a.honesty_summary.hits_within_envelope, 5);
-    assert_eq!(rep_a.honesty_summary.honest_wide_misses, 0);
-    assert_eq!(rep_a.honesty_summary.overconfident_misses, 0);
-    assert_eq!(rep_a.forensic_json, rep_b.forensic_json);
-
+fn blind_ceremony_needs_a_custody_file_and_refuses_drift() {
     // Honesty discrimination + post-unseal recalibration drift refusal:
     let geometry_digest = hash_bytes(b"l4-honesty-discrim-geom");
     let declared_qois = vec![DeclaredBlindQoi {
@@ -298,32 +284,42 @@ fn preregistered_blind_ceremony_honesty_exam_and_drift_refusal() {
         max_abs_error: 2.0,
         nominal_coverage: 0.90,
     }];
-    let observations = vec![
-        BlindObservation {
-            specimen_id: "s-hit".into(),
-            stratum: "enclosure".into(),
-            qoi_name: "chip.t_max".into(),
-            unit: "K".into(),
-            observed_value: 350.0,
-            measurement_sigma: 0.2,
-        },
-        BlindObservation {
-            specimen_id: "s-honest-wide-miss".into(),
-            stratum: "enclosure".into(),
-            qoi_name: "chip.t_max".into(),
-            unit: "K".into(),
-            observed_value: 356.0,
-            measurement_sigma: 0.2,
-        },
-        BlindObservation {
-            specimen_id: "s-overconfident-miss".into(),
-            stratum: "enclosure".into(),
-            qoi_name: "chip.t_max".into(),
-            unit: "K".into(),
-            observed_value: 360.0,
-            measurement_sigma: 0.2,
-        },
-    ];
+    // Invented values: this test is about custody and about how misses are classified.
+    let complete = "# frankensim blind observations v1
+measured_at: nowhere, invented for a test
+measured_by: nobody
+withheld_by: nobody
+source: this test
+specimen_id,stratum,qoi_name,unit,observed_value,measurement_sigma
+s-hit,enclosure,chip.t_max,K,350.0,0.2
+s-honest-wide-miss,enclosure,chip.t_max,K,356.0,0.2
+s-overconfident-miss,enclosure,chip.t_max,K,360.0,0.2
+";
+    let read = |tag: &str, text: &str| {
+        let path = unique_ledger(tag).with_extension("csv");
+        std::fs::write(&path, text).expect("write observation file");
+        BlindObservationFile::read(&path)
+    };
+    // Bare numbers, or numbers nobody withheld, are not blind observations.
+    for (tag, text) in [
+        (
+            "rows-only",
+            complete.lines().skip(5).collect::<Vec<_>>().join("\n"),
+        ),
+        (
+            "nobody-withheld",
+            complete.replacen("withheld_by: nobody\n", "", 1),
+        ),
+    ] {
+        let refusal = read(tag, &text).expect_err("custody is required");
+        println!("case={tag} refusal={refusal}");
+        assert!(matches!(
+            refusal,
+            BlindProtocolError::ObservationFile { .. }
+        ));
+    }
+    let observations = read("complete", complete).expect("custody is complete");
+    println!("case=complete custody={:?}", observations.custody());
     let sealed = SealedBlindCase::seal(
         "honesty-discrim-e2e",
         geometry_digest,
@@ -391,7 +387,10 @@ fn preregistered_blind_ceremony_honesty_exam_and_drift_refusal() {
         &ledger_c,
     )
     .expect_err("drifted model state must refuse");
-    assert!(matches!(drift_err, BlindCeremonyError::ModelStateDrift { .. }));
+    assert!(matches!(
+        drift_err,
+        BlindCeremonyError::ModelStateDrift { .. }
+    ));
 
     let rep = execute_preregistered_blind_ceremony(
         sealed,
@@ -410,10 +409,7 @@ fn preregistered_blind_ceremony_honesty_exam_and_drift_refusal() {
         .map(|s| (s.grade.specimen_id.as_str(), s.honesty))
         .collect();
     assert_eq!(by_id["s-hit"], BlindQoiHonesty::HitWithinEnvelope);
-    assert_eq!(
-        by_id["s-honest-wide-miss"],
-        BlindQoiHonesty::HonestWideMiss
-    );
+    assert_eq!(by_id["s-honest-wide-miss"], BlindQoiHonesty::HonestWideMiss);
     assert_eq!(
         by_id["s-overconfident-miss"],
         BlindQoiHonesty::OverconfidentMiss
@@ -427,7 +423,12 @@ fn srm1453_live_explain_card_matches_indeterminate_engine_outcome_and_omits_fake
         .and_then(|p| p.parent())
         .expect("workspace root")
         .to_path_buf();
-    let asm_path = root.join("examples/assemblies/srm1453_slab.fsim");
+    // Without its measurement tolerance the slab lacks a number for one term.
+    let whole = std::fs::read_to_string(root.join("examples/assemblies/srm1453_slab.fsim"));
+    let mut lines: Vec<String> = whole.unwrap().lines().map(str::to_owned).collect();
+    lines.retain(|line| !line.contains("(envelope measurement"));
+    let asm_path = unique_ledger("srm1453-gap").with_extension("fsim");
+    std::fs::write(&asm_path, lines.join("\n")).unwrap();
     let pack_path = root.join("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
     let ledger_path = unique_ledger("srm1453-krawczyk");
 

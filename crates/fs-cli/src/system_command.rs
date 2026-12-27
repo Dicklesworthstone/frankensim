@@ -12,19 +12,25 @@ mod barrier;
 mod battery;
 mod circuit;
 mod conduction;
+pub(crate) use conduction::plane::{SCHEMA as SECTION_SCHEMA, study_section};
 mod contact;
 mod dirac;
 mod dissipation;
+mod engine;
 mod friction;
 mod gap_field;
 mod gas;
+mod gear_pair;
 mod hydraulic;
 mod materials;
 mod modal;
 mod motor_drive;
 mod phs;
+mod pipe_wave;
+mod runoff;
 mod snapshot;
 mod solid;
+mod synchronous_drive;
 mod timeline;
 mod v1;
 
@@ -100,7 +106,7 @@ const RESULT_SCHEMA: &str = "frankensim.system.result.v0";
 const RESULT_SCHEMA_V1: &str = "frankensim.system.result.v1";
 const VALIDATION_SCHEMA_V1: &str = "frankensim.system.validation.v1";
 const DIAGNOSTIC_SCHEMA: &str = "frankensim.system.diagnostic.v0";
-const MAX_SCENE_BYTES: u64 = 1024 * 1024;
+pub(crate) const MAX_SCENE_BYTES: u64 = 1024 * 1024;
 // A looped block is solved with a dense matrix over its interface inputs:
 // about 120 MB per step at 2,400 elements, growing with the square.
 const MAX_ELEMENTS: usize = 2_000;
@@ -133,6 +139,18 @@ Run a lumped mechanical, rotational, electrical, hydraulic, gas and thermal
 device described as data on the composition kernel, and report its final state,
 sampled states and the energy, entropy and measured stream-inventory ledger of
 the run.
+
+For steady heat flow per metre, use the frankensim.system.plane-section.v1
+scene in examples/system/steady/plane_section.json. Name rectangular regions and
+constant materials, cover every outside edge with a film, fixed temperature
+or insulation, and add point probes. Interior contacts are optional.
+--validate checks the mesh and probe placement without solving.
+
+For surface water, see examples/system/runoff.json. A runoff element takes
+row-major [bed_m, depth_m, qx_m2_s, qy_m2_s] cells and a named friction law.
+Its rain and inlet streams take total kg/s and W. Multiply rainfall in m/s
+by the plan area and density. The outlet and outfall discharge at zero gauge
+pressure. Name probe cells by zero-based index for depth and speed traces.
 
 --until stops at an absolute simulated time within the scene's duration; zero
 can save the admitted initial state. --checkpoint saves the accepted kernel
@@ -417,6 +435,11 @@ Elements (ports in brackets; physical fields use SI units):
                  force_absolute_tolerance_n 1e-9, force_relative_tolerance
                  1e-12. reads_ends as for friction_interface. Reports
                  closure_m and reaction_n; requires fixed step_s.)
+  In v1, give contact stiffness as a point on the elastic curve, e.g.
+  \"stiffness\": {\"force\": \"5 N\", \"penetration\": \"0.25 mm\"}. A single
+  N/m quantity is valid only for exponent 1. Use gap, closure, internal_loss
+  and solve.{maximum_force, maximum_penetration, force_absolute_tolerance}
+  with units. See examples/system/electric_fingertip.json.
   heat_capacity  capacity_j_k, temperature_k                          [heat]
                  (and a signal output, temperature: its temperature at the
                  start of the step; it may stay unconnected)
@@ -666,16 +689,24 @@ Moving-gap fields couple an electrical circuit to a guided mechanical end:
                  gap_m, charge_c = 0                                 [field, gap]
   gap_inductor  mu_turns_area_h_m, gap_limits_m: [lower, upper],
                  gap_m, flux_linkage_wb = 0                          [field, gap]
-  These are fs-system's uniform gap fields, with constant epsilon A or
-  mu N^2 A. field receives current and returns voltage for the capacitor;
-  it receives voltage and returns current for the inductor. gap receives
-  opening velocity and returns the positive attractive force opposing it.
+  dielectric_layer  gap_capacitor fields plus reference_gap_m and
+                 stiffness_n_m at the uncharged free thickness       [field, gap]
+  field receives current and returns voltage for both capacitive devices.
+  A negative prescribed current increases charge. The current_a probe
+  reports current into the film, opposite to the prescribed current.
+  It receives voltage and returns current for the inductor. gap receives
+  opening velocity and returns the force opposing it. The layer uses
+  epsilon_area_f_m at reference_gap_m and expands at constant volume.
+  It reports signed net_force_n including elastic return in place of
+  attraction_n. Count that return only once.
   In a join on mass.p, give gap the member ratio -1 so positive mass motion
   opens the gap and the field pulls back. Both limits and the initial gap
   are required: 0 <= lower < gap_m < upper. A step outside that open interval
   refuses, never clamps. Reports and samples include the field coordinate,
-  gap_m, and last-step voltage_v, current_a, attraction_n, gap_velocity_m_s
-  (the last-step values are null initially). Adaptive tolerances must name
+  gap_m, and last-step voltage_v, current_a, attraction_n (net_force_n
+  for a layer) and gap_velocity_m_s. These port readings start null and
+  cover only the last accepted step, even if several steps fall between
+  samples. Use boundary energy_in_j for net work. Adaptive tolerances must name
   both state coordinates; supported order is at most 2. The same native
   field energy supplies both electrical effort and mechanical force;
   no fringe field, saturation, temperature dependence or impact is inferred.
@@ -798,6 +829,107 @@ A netlist of fs-phs, stepped by its fs-system owner:
                  the state coordinates; order at most 2. Constant
                  resistances: the owner's resistance laws and operating-point
                  iteration are not exposed.)
+One cylinder of a four-stroke engine, stepped by its fs-system owner:
+  engine_cylinder bore_m, stroke_m, connecting_rod_m, compression_ratio,
+                 gamma (the gas's ratio of heat capacities: 1.4 for cold air,
+                 near 1.3 for a burning charge), fuel_energy_per_cycle_j (0:
+                 turned without fuel), burn = \"wiebe\" (default; with
+                 burn_start_rad, negative before top dead centre,
+                 burn_duration_rad, burn_completeness = 5 and
+                 burn_shape = 2, Wiebe's a and m, usual fits to spark
+                 ignition engines) or
+                 \"constant_pressure\" (the ideal diesel burn, whose heat sets
+                 its length), intake_pressure_pa = 101325,
+                 intake_temperature_k = 293.15, wall_conductance_w_k = 0,
+                 residual_fraction = 1/compression_ratio (the share of the
+                 burnt charge's excess heat that is left when the valves
+                 close, at any speed) or exhaust_conductance_w_k (a
+                 conductance while they are open), start_crank_angle_rad = pi
+                 (0 is the top of the intake stroke, 4 pi one cycle later),
+                 closed_cycle = {wall_temperature_k, woschni_scale = 3.26,
+                 leak_area_m2 = 0, crevice_ratio = 0, friction_pressure_pa =
+                 0, pt_rh_temperature_k (optional fixed catalyst temperature),
+                 emissions = {fuel = \"methane\" or \"natural_gas\" with
+                 composition = {methane, ethane = 0, propane = 0, nitrogen =
+                 0, carbon_dioxide = 0} (mole fractions), zones = 4,
+                 equivalence_ratio (optional), egr_mass_fraction = 0}
+                 (optional)} (optional)
+                           [crank, combustion_heat, exhaust_heat, fuel_scale]
+                 (Join crank with the flywheel (an inertia), its bearings and
+                 its load: the speed follows from the gas torque. Several
+                 cylinders on one shaft start at angles apart. Or prescribe
+                 crank's angular_velocity_rad_s to turn it at a set speed.
+                 Route combustion_heat to a sink at 3400 K, which supplies
+                 the heat of the fuel, and exhaust_heat to one at the intake
+                 temperature. Prescribe fuel_scale's value: 1 burns the
+                 declared fuel, 0 none. Reports the charge now, the totals of
+                 the last whole cycle (null before the first) and the
+                 efficiency of the ideal cycle. closed_cycle adds fs-gas's
+                 cylinder with Woschni's wall heat, a leak past the rings,
+                 gas in crevices and friction, run once at the last cycle's
+                 mean speed. emissions adds fs-gas's finite-rate NO and NO2
+                 at that speed with one burned zone and with 2 to 12, read
+                 140 degrees after top dead centre. Omit equivalence_ratio
+                 to infer a lean mixture from fuel heat, or supply a value
+                 in 0.55..1.55 for a separate mixture at 0 to 0.35 EGR.
+                 Choose step_s so that the crank turns about a degree a step
+                 or less, and halve it to see what moves. Fixed step_s only.
+                 The stepped gas keeps its mass. No valve flow, pumping
+                 work or species transport.)
+A battery, an averaged three-phase inverter and a synchronous motor under
+speed and current control, fs-control's drive of fs-phs devices:
+  synchronous_drive
+                 battery = {capacity_c, soc_voltage = [[soc, V], ...],
+                 series_resistance_ohm, polarization_resistance_ohm,
+                 polarization_capacitance_f, bus_capacitance_f},
+                 lead_resistance_ohm,
+                 inverter = {dc_capacitance_f, high_on_resistance_ohm,
+                 low_on_resistance_ohm (each three, in phase order)},
+                 motor = {d_inductance_h, q_inductance_h,
+                 winding_resistance_ohm, pm_flux_linkage_wb, pole_pairs,
+                 rotor_inertia_kg_m2, stator_inertia_kg_m2,
+                 bearing_drag_nm_s_per_rad},
+                 speed = {the fields of a speed_controller but
+                 integral_torque_nm; its sample_period_s is the period of
+                 both loops},
+                 current = {proportional_gain_ohm, integral_gain_ohm_per_s,
+                 anti_windup_time_s (each [d, q]), current_limit_a,
+                 d_current_a = 0},
+                 start = {soc, battery_bus_v, inverter_bus_v = battery_bus_v,
+                 polarization_v = 0, current_dq_a = [0, 0], angle_rad = 0,
+                 shaft_rad_s = [0, 0]}, solve, backtracking_halvings,
+                 energy_tolerance = {absolute_j, relative} (optional)
+                 [rotor, stator, heat_battery_series,
+                  heat_battery_polarization, heat_lead, heat_winding,
+                  heat_bearing, heat_{a,b,c}_{high,low}, target_speed]
+                 (Prescribe target_speed's relative_speed_rad_s, the wanted
+                 speed of the rotor against the stator, or connect a signal.
+                 Join rotor and stator with loads, inertias or a gear_pair,
+                 and route each heat to a part or a sink. The winding constants
+                 are power invariant: torque = pole_pairs * (flux * i_q +
+                 (L_d - L_q) * i_d * i_q). The controllers sample at
+                 t = k * sample_period_s and hold the duties in between, so
+                 step_s may be the period or shorter. Reports speeds, torque,
+                 currents, duties, battery voltage and charge, each loss as a
+                 rate and as the heat since the start, the work given to the
+                 shafts, and how often a limit held the drive back.
+                 Fixed step_s only.)
+Two external involute gears, fs-mbd's compliant mesh:
+  gear_pair      teeth_driver, teeth_driven, module_m, pressure_angle_rad,
+                 face_width_m, center_distance_m = the standard distance,
+                 mesh_stiffness_n_m_rad (of a twist of the driver's shaft),
+                 mesh_damping_n_m_s_rad = 0
+                 or pack = path of an interface pack with mesh_stiffness (and
+                 mesh_damping), relative to the scene: the gears the card
+                 states are then the pair's, and any the scene gives must
+                 agree
+                                                     [shaft_a, shaft_b, heat]
+                 (shaft_a is the driver's. The ratio is the tooth counts'; the
+                 gears turn opposite ways. Refuses teeth that cannot mesh at
+                 the centre distance. Reports both speeds and torques, the
+                 force between the teeth, the twist and the contact ratio.
+                 heat must be connected. Fixed step_s only. No backlash,
+                 varying tooth stiffness or tooth friction.)
 A battery-fed commutated motor drive of fs-phs, stepped by its fs-system owner:
   motor_drive    battery = {the battery's curve and four constants},
                  lead_resistance_ohm, converter = {inductance_h,
@@ -975,9 +1107,10 @@ Connections, ports written element.port:
                           modulated_transformer's ratio signal; opening for
                           modulated_restriction.opening; value for
                           affine/sampled_controller inputs, signal_limiter.input,
-                          ideal_switch.closed
+                          ideal_switch.closed, engine_cylinder.fuel_scale
                           or controlled-source commands (the latter also accept
-                          their SI field name).
+                          their SI field name); relative_speed_rad_s for
+                          synchronous_drive.target_speed.
   A prescribed value, valve opening and speed_controller input are point
   samples at the step's start, matching signal_source. SI-named controlled-source commands
   and physical prescriptions use interval means.
@@ -1013,6 +1146,15 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
         Ok(text) => text,
         Err(message) => return refusal(exit::INPUT, "system-input", &message, json),
     };
+    if (text.contains("plane-section") || text.contains("\\u"))
+        && let Ok(root) = J::parse(&text)
+        && root.str_field("schema") == Some(conduction::plane::SCHEMA)
+    {
+        return conduction::plane::run(&root, &text, &options, json);
+    }
+    if pipe_wave::looks_like_pipe_wave_scene(&text) {
+        return pipe_wave::run_scene(&text, json);
+    }
     let mut scene = match SystemScene::from_text(&text, path) {
         Ok(scene) => scene,
         Err(error) => return refusal(error.exit_code, error.code, &error.message, json),
@@ -1081,6 +1223,9 @@ fn execute_loaded_scene(
         };
         while !scene.is_finished() && scene.time_s() < until_s {
             scene.advance(ceiling_s - scene.time_s(), &cx)?;
+        }
+        if scene.is_finished() {
+            scene.finish_engines(&cx)?;
         }
         Ok::<(), SystemSceneError>(())
     });
@@ -1398,9 +1543,30 @@ impl SystemScene {
             .map_err(|error| self.run_error(error))
     }
 
-    /// Continue from the accepted state to the declared horizon using the caller's context.
+    /// Continue to the horizon, then compute any requested final engine
+    /// comparisons. Call this after manual stepping to get those reports.
     pub fn run(&mut self, cx: &Cx<'_>) -> Result<(), SystemSceneError> {
         while self.advance(self.device.step_s, cx)? {}
+        self.finish_engines(cx)
+    }
+
+    fn finish_engines(&mut self, cx: &Cx<'_>) -> Result<(), SystemSceneError> {
+        for element in &mut self.device.elements {
+            if let Some(engine) = &mut element.engine {
+                engine
+                    .finish(&self.device.system, element.node, cx)
+                    .map_err(|error| SystemSceneError {
+                        exit_code: if matches!(error, fs_gas::engine_nox::EngineNoxError::Cancelled)
+                        {
+                            exit::CANCELLED
+                        } else {
+                            exit::REFUSED
+                        },
+                        code: "system-engine-nox",
+                        message: format!("{}.closed_cycle.emissions: {error}", element.name),
+                    })?;
+            }
+        }
         Ok(())
     }
 
@@ -1424,7 +1590,7 @@ impl SystemScene {
             };
             if let Some((_, value)) = self
                 .device
-                .values(element)
+                .final_values(element)
                 .into_iter()
                 .find(|(name, _)| name == field)
             {
@@ -1503,6 +1669,11 @@ impl SystemScene {
         self.device.shortenings
     }
 
+    /// The values recorded every `sample_every`, each sample with its time [s].
+    pub(crate) fn samples(&self) -> &[(f64, Vec<(String, f64)>)] {
+        &self.device.samples
+    }
+
     pub(crate) fn no_claim(&self) -> String {
         self.device.no_claim().into_owned()
     }
@@ -1515,7 +1686,7 @@ impl SystemScene {
                 (
                     element.name.clone(),
                     element.kind.name().to_owned(),
-                    self.device.values(element),
+                    self.device.final_values(element),
                 )
             })
             .collect()
@@ -1769,6 +1940,8 @@ enum Kind {
     NonlinearInductor,
     /// The uniform electric field of a capacitor with a moving gap.
     GapCapacitor,
+    /// An incompressible dielectric with compliant electrodes and elastic return.
+    DielectricLayer,
     /// The uniform magnetic field of an inductor with a moving gap.
     GapInductor,
     Gyrator,
@@ -1789,6 +1962,14 @@ enum Kind {
     /// fs-system owner one gate program per step, with its two shafts and
     /// ten heat ports.
     MotorDrive,
+    /// One cylinder of a four-stroke engine, fs-system's gas cylinder, with a
+    /// crank port for the scene's shaft.
+    EngineCylinder,
+    /// A battery-fed synchronous motor under speed and current control,
+    /// fs-control's drive, with its two shafts and eleven heat ports.
+    SynchronousDrive,
+    /// Two external involute gears, fs-mbd's compliant mesh.
+    GearPair,
     /// Rigid bodies and viscous connectors, stepped by their fs-mbd owner.
     RigidNetwork,
     /// The same with Maxwell branches and actuators on the connectors.
@@ -1807,6 +1988,8 @@ enum Kind {
     /// Enthalpy cells, their links and boundaries, stepped by the fs-thermal
     /// timeline owner.
     ThermalTimeline,
+    /// Depth-averaged surface water with dry cells and atmospheric exits.
+    Runoff,
     /// A box meshed in tetrahedra, `fs-conduction`'s backward-Euler
     /// finite-element body, with heat ports on its named faces.
     ConductionBody,
@@ -1826,7 +2009,7 @@ enum Kind {
 }
 
 impl Kind {
-    const TABLE: [(&'static str, Self); 64] = [
+    const TABLE: &[(&str, Self)] = &[
         ("mass", Self::Inertance(Domain::Translation)),
         ("spring", Self::Compliance(Domain::Translation)),
         ("damper", Self::Resistance(Domain::Translation)),
@@ -1870,6 +2053,7 @@ impl Kind {
         ("nonlinear_capacitor", Self::NonlinearCapacitor),
         ("nonlinear_inductor", Self::NonlinearInductor),
         ("gap_capacitor", Self::GapCapacitor),
+        ("dielectric_layer", Self::DielectricLayer),
         ("gap_inductor", Self::GapInductor),
         ("gyrator", Self::Gyrator),
         ("modulated_transformer", Self::ModulatedTransformer),
@@ -1878,6 +2062,9 @@ impl Kind {
         ("battery", Self::Battery),
         ("kirchhoff_circuit", Self::KirchhoffCircuit),
         ("motor_drive", Self::MotorDrive),
+        ("engine_cylinder", Self::EngineCylinder),
+        ("synchronous_drive", Self::SynchronousDrive),
+        ("gear_pair", Self::GearPair),
         ("rigid_network", Self::RigidNetwork),
         ("viscoelastic_network", Self::ViscoelasticNetwork),
         ("heat_capacity", Self::HeatCapacity),
@@ -1887,6 +2074,7 @@ impl Kind {
         ("layer_conductor", Self::LayerConductor),
         ("heat_node", Self::HeatNode),
         ("thermal_timeline", Self::ThermalTimeline),
+        ("runoff", Self::Runoff),
         ("conduction_body", Self::ConductionBody),
         ("trace_contact", Self::TraceContact),
         ("gas_volume", Self::GasVolume),
@@ -1972,6 +2160,13 @@ struct Element {
     circuit: Option<circuit::Declared>,
     /// A motor drive's lane, period, constants and the controls its run used.
     drive: Option<motor_drive::Declared>,
+    /// An engine cylinder's card and the losses of its second model.
+    engine: Option<engine::Declared>,
+    /// A synchronous drive's owner, to read its state.
+    synchronous: Option<synchronous_drive::Declared>,
+    /// A gear pair's ratio, stiffness and card.
+    gears: Option<gear_pair::Declared>,
+    runoff: Option<runoff::Declared>,
 }
 
 /// A controlled source's scalar command uses the SI unit of what its physical
@@ -2191,6 +2386,7 @@ fn no_error_account(element: &Element) -> String {
     let why = match element.kind {
         Kind::SlidingInterface => "its law's state is not given as numbers",
         Kind::ThermalTimeline => "its cells are born and joined at events",
+        Kind::Runoff => "wetting and drying are limited by wave speeds without a step-doubling metric",
         Kind::SampledController => {
             "its discrete memory and sample events have no step-doubling error metric here"
         }
@@ -2201,6 +2397,13 @@ fn no_error_account(element: &Element) -> String {
             "its switching relation has no event-resolved step-doubling error metric here"
         }
         Kind::MotorDrive => "a step is its whole gate program, which step doubling cannot halve",
+        Kind::EngineCylinder => {
+            "its burn and its cycle totals go by crank angle, which has no error metric here"
+        }
+        Kind::SynchronousDrive => {
+            "its controllers sample at their own instants, which step doubling cannot move"
+        }
+        Kind::GearPair => "its mesh twist has no error metric here",
         // A slider, a friction interface, a Hertz patch, a contact interface.
         _ => {
             "its force jumps where it sticks, slips or strikes, and an estimate by step \
@@ -2278,6 +2481,7 @@ fn step_order(element: &Element) -> Option<u32> {
         Kind::ModalStructure
         | Kind::GasVolume
         | Kind::GapCapacitor
+        | Kind::DielectricLayer
         | Kind::GapInductor
         | Kind::Battery
         | Kind::KirchhoffCircuit => Some(2),
@@ -2390,7 +2594,7 @@ fn read(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|e| e.to_string())
 }
 
-fn fields(value: &J, allowed: &[&str], what: &str) -> Result<(), String> {
+pub(crate) fn fields(value: &J, allowed: &[&str], what: &str) -> Result<(), String> {
     let object = value
         .as_object()
         .ok_or_else(|| format!("{what}: expected an object"))?;
@@ -2475,6 +2679,21 @@ fn waveform(value: &J, what: &str) -> Result<Waveform, String> {
             "{what}: a waveform object has exactly one key, sine, table or held_table"
         )),
     }
+}
+
+/// Short-lived deterministic context for scene preparation or a material response.
+pub(super) fn with_cx<R>(run: impl FnOnce(&Cx<'_>) -> R) -> R {
+    let gate = CancelGate::new_clock_free();
+    fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default()).scope(|arena| {
+        let key = StreamKey {
+            seed: 0,
+            kernel_id: 0x5953,
+            tile: 0,
+            iteration: 0,
+        };
+        let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+        run(&cx)
+    })
 }
 
 fn add<C>(
@@ -3736,6 +3955,39 @@ fn viscoelastic_network(
     })
 }
 
+/// The fields of a sampled speed law and of what it may ask for.
+const SPEED_LAW: [&str; 8] = [
+    "sample_period_s",
+    "proportional_gain_nm_s_per_rad",
+    "integral_gain_nm_per_rad",
+    "anti_windup_time_s",
+    "positive_torque_limit_nm",
+    "negative_torque_limit_nm",
+    "motoring_power_w",
+    "regeneration_power_w",
+];
+
+fn speed_law(
+    definition: &J,
+    what: &str,
+) -> Result<(SpeedControllerParameters, ShaftPowerLimits), String> {
+    let at = |index: usize| number(definition, SPEED_LAW[index], what);
+    Ok((
+        SpeedControllerParameters {
+            sample_period_s: at(0)?,
+            proportional_gain_nm_s_per_rad: at(1)?,
+            integral_gain_nm_per_rad: at(2)?,
+            anti_windup_time_s: at(3)?,
+        },
+        ShaftPowerLimits {
+            positive_torque_limit_nm: at(4)?,
+            negative_torque_limit_nm: at(5)?,
+            motoring_power_w: at(6)?,
+            regeneration_power_w: at(7)?,
+        },
+    ))
+}
+
 fn speed_controller(
     builder: &mut SystemBuilder,
     name: &str,
@@ -3744,32 +3996,10 @@ fn speed_controller(
 ) -> Result<(NodeId, Vec<PortSpec>), Refusal> {
     fields(
         definition,
-        &[
-            "kind",
-            "sample_period_s",
-            "proportional_gain_nm_s_per_rad",
-            "integral_gain_nm_per_rad",
-            "anti_windup_time_s",
-            "positive_torque_limit_nm",
-            "negative_torque_limit_nm",
-            "motoring_power_w",
-            "regeneration_power_w",
-            "integral_torque_nm",
-        ],
+        &[&["kind", "integral_torque_nm"], &SPEED_LAW[..]].concat(),
         what,
     )?;
-    let parameters = SpeedControllerParameters {
-        sample_period_s: number(definition, "sample_period_s", what)?,
-        proportional_gain_nm_s_per_rad: number(definition, "proportional_gain_nm_s_per_rad", what)?,
-        integral_gain_nm_per_rad: number(definition, "integral_gain_nm_per_rad", what)?,
-        anti_windup_time_s: number(definition, "anti_windup_time_s", what)?,
-    };
-    let limits = ShaftPowerLimits {
-        positive_torque_limit_nm: number(definition, "positive_torque_limit_nm", what)?,
-        negative_torque_limit_nm: number(definition, "negative_torque_limit_nm", what)?,
-        motoring_power_w: number(definition, "motoring_power_w", what)?,
-        regeneration_power_w: number(definition, "regeneration_power_w", what)?,
-    };
+    let (parameters, limits) = speed_law(definition, what)?;
     let invalid = |error: fs_control::ControlError| Refusal::Input(format!("{what}: {error}"));
     let controller = SampledSpeedController::new(parameters, limits).map_err(invalid)?;
     let initial = SampledSpeedState::new(number_or(definition, "integral_torque_nm", 0.0, what)?)
@@ -3813,6 +4043,10 @@ fn element(
     let mut battery_declared = None;
     let mut circuit_declared = None;
     let mut drive_declared = None;
+    let mut engine_declared = None;
+    let mut synchronous_declared = None;
+    let mut gears_declared = None;
+    let mut runoff_declared = None;
     let (node, ports) = match kind {
         Kind::Inertance(domain) => {
             let names = domain.names();
@@ -4041,8 +4275,8 @@ fn element(
             flux_current_curve = Some(curve.clone());
             add(builder, name, NonlinearInductor::new(curve), flux)?
         }
-        Kind::GapCapacitor | Kind::GapInductor => {
-            gap_field::element(builder, name, definition, kind == Kind::GapInductor, &what)?
+        Kind::GapCapacitor | Kind::DielectricLayer | Kind::GapInductor => {
+            gap_field::element(builder, name, definition, kind, &what)?
         }
         Kind::Gyrator => gyrator(builder, name, definition, &what)?,
         Kind::ModulatedTransformer => modulated_transformer(builder, name, definition, &what)?,
@@ -4075,6 +4309,21 @@ fn element(
         Kind::MotorDrive => {
             let (node, ports, declared) = motor_drive::add(builder, name, definition, &what)?;
             drive_declared = Some(declared);
+            (node, ports)
+        }
+        Kind::EngineCylinder => {
+            let (node, ports, declared) = engine::add(builder, name, definition, &what)?;
+            engine_declared = Some(declared);
+            (node, ports)
+        }
+        Kind::SynchronousDrive => {
+            let (node, ports, declared) = synchronous_drive::add(builder, name, definition, &what)?;
+            synchronous_declared = Some(declared);
+            (node, ports)
+        }
+        Kind::GearPair => {
+            let (node, ports, declared) = gear_pair::add(builder, name, definition, scene, &what)?;
+            gears_declared = Some(declared);
             (node, ports)
         }
         Kind::RigidNetwork | Kind::ViscoelasticNetwork => {
@@ -4175,6 +4424,11 @@ fn element(
                 (),
             )?
         }
+        Kind::Runoff => {
+            let (node, ports, declared) = runoff::add(builder, name, definition, &what)?;
+            runoff_declared = Some(declared);
+            (node, ports)
+        }
         Kind::ThermalTimeline => {
             let parts = timeline::timeline(builder, name, definition, materials, &what)?;
             port_temperatures_k = parts.port_temperatures_k;
@@ -4250,6 +4504,10 @@ fn element(
         battery: battery_declared,
         circuit: circuit_declared,
         drive: drive_declared,
+        engine: engine_declared,
+        synchronous: synchronous_declared,
+        gears: gears_declared,
+        runoff: runoff_declared,
     })
 }
 
@@ -4982,9 +5240,13 @@ fn prescribe(
                     | Kind::SpeedController
                     | Kind::IdealSwitch
                     | Kind::ModulatedRestriction
+                    | Kind::EngineCylinder
+                    | Kind::SynchronousDrive
             ));
     let signal_quantity = if element.kind == Kind::ModulatedRestriction {
         Some("opening")
+    } else if element.kind == Kind::SynchronousDrive {
+        Some("relative_speed_rad_s")
     } else if element.kind == Kind::SpeedController {
         Some(
             if builder.port(element.node, "reference").ok() == Some(target.port) {
@@ -4998,7 +5260,11 @@ fn prescribe(
     } else if value_command
         || matches!(
             element.kind,
-            Kind::AffineSignal | Kind::SignalLimiter | Kind::SampledController | Kind::IdealSwitch
+            Kind::AffineSignal
+                | Kind::SignalLimiter
+                | Kind::SampledController
+                | Kind::IdealSwitch
+                | Kind::EngineCylinder
         )
     {
         Some("value")
@@ -5176,7 +5442,7 @@ fn adaptive(definition: &J, elements: &[Element], step_s: f64) -> Result<Adaptiv
             }
             Kind::NonlinearCapacitor => vec![("charge_c", Coordinate::Scalar)],
             Kind::NonlinearInductor => vec![("flux_wb", Coordinate::Scalar)],
-            Kind::GapCapacitor | Kind::GapInductor => vec![
+            Kind::GapCapacitor | Kind::DielectricLayer | Kind::GapInductor => vec![
                 (
                     gap_field::coordinate_name(element.kind == Kind::GapInductor),
                     Coordinate::FieldCoordinate,
@@ -5290,6 +5556,10 @@ fn adaptive(definition: &J, elements: &[Element], step_s: f64) -> Result<Adaptiv
             | Kind::IdealDiode
             | Kind::IdealSwitch
             | Kind::MotorDrive
+            | Kind::EngineCylinder
+            | Kind::SynchronousDrive
+            | Kind::GearPair
+            | Kind::Runoff
             | Kind::ThermalTimeline => return Err(no_error_account(element)),
         };
         for (field, coordinate) in coordinates {
@@ -5570,7 +5840,13 @@ fn load_text(text: &str, source_path: &Path) -> Result<Device, Refusal> {
 impl Device {
     #[allow(clippy::too_many_lines)] // one narrowing sentence per element kind that has one
     fn no_claim(&self) -> std::borrow::Cow<'static, str> {
-        let base = if self.adaptive.is_some() {
+        let base = if self.elements.iter().any(|e| e.kind == Kind::Runoff) {
+            concat!(
+                "Surface water uses the hydrostatic shallow-water equations on a rectangular grid. ",
+                "Below-spill volume is the current inventory below outlet paths. ",
+                "No evaporation, infiltration, drain backpressure or spatial error certificate."
+            )
+        } else if self.adaptive.is_some() {
             ADAPTIVE_NO_CLAIM
         } else if self
             .elements
@@ -5682,12 +5958,25 @@ impl Device {
             let base = description
                 .replace("contact, friction,", "friction,")
                 .replace("geometric contact, impact,", "geometric contact,");
+            let (reaction, loss) = if self.elements.iter().any(|element| {
+                element.kind == Kind::ContactInterface
+                    && element
+                        .ports
+                        .iter()
+                        .any(|port| port.id().as_str() == "heat")
+            }) {
+                (
+                    "elastic reaction",
+                    "contacts with a heat port export Hunt–Crossley loss as heat",
+                )
+            } else {
+                ("reaction", "no contact loss")
+            };
             description = std::borrow::Cow::Owned(format!(
                 "{base}; contact interfaces step fs-dcontact's one-point normal power law \
-                 with an authored stiffness, exponent and gap, its reaction the secant of the \
+                 with an authored stiffness, exponent and gap, its {reaction} the secant of the \
                  law's potential over each step's move, settled on the load line by bracketed \
-                 bisection within the scene's budgets; no contact loss, no events at touch, no \
-                 contact geometry"
+                 bisection within the scene's budgets; {loss}, no events at touch, no contact geometry"
             ));
         }
         if self
@@ -5977,6 +6266,26 @@ impl Device {
                  auxiliary loads, scheduled programs or resistance and switch laws"
             ));
         }
+        if self.elements.iter().any(|element| element.engine.is_some()) {
+            let emits = self
+                .elements
+                .iter()
+                .any(|element| element.engine.as_ref().is_some_and(engine::Declared::emits));
+            description =
+                std::borrow::Cow::Owned(format!("{description}; {}", engine::no_claim(emits)));
+        }
+        if self
+            .elements
+            .iter()
+            .any(|element| element.synchronous.is_some())
+        {
+            description =
+                std::borrow::Cow::Owned(format!("{description}; {}", synchronous_drive::NO_CLAIM));
+        }
+        if self.elements.iter().any(|element| element.gears.is_some()) {
+            description =
+                std::borrow::Cow::Owned(format!("{description}; {}", gear_pair::NO_CLAIM));
+        }
         if self
             .elements
             .iter()
@@ -6167,6 +6476,17 @@ impl Device {
                  interval; no fringe field, saturation, temperature dependence or impact law"
             ));
         }
+        if self
+            .elements
+            .iter()
+            .any(|e| e.kind == Kind::DielectricLayer)
+        {
+            description = std::borrow::Cow::Owned(format!(
+                "{description}. The dielectric layer assumes uniform incompressible neo-Hookean \
+                 deformation, free lateral expansion and ideal electrodes. The net force includes \
+                 elastic return. No breakdown, leakage, viscoelastic loss or material rating."
+            ));
+        }
         description
     }
 
@@ -6259,9 +6579,25 @@ impl Device {
         self.samples.push((self.system.time_s(), values));
     }
 
+    /// [`Self::values`] and what is computed once, for the end of a run.
+    fn final_values(&self, element: &Element) -> Vec<(String, f64)> {
+        let mut values = self.values(element);
+        if let Some(declared) = &element.engine {
+            values.extend(engine::closed_cycle_values(
+                &self.system,
+                element.node,
+                declared,
+            ));
+        }
+        values
+    }
+
     /// Accepted state and the last step's outputs (means for power ports,
     /// point samples or held commands for control signals).
     fn values(&self, element: &Element) -> Vec<(String, f64)> {
+        if let Some(declared) = &element.runoff {
+            return declared.values(&self.system, element.node);
+        }
         if matches!(
             element.kind,
             Kind::AffineSignal | Kind::SignalLimiter | Kind::SignalSource | Kind::SampledController
@@ -6308,6 +6644,15 @@ impl Device {
         }
         if let Some(declared) = &element.drive {
             return motor_drive::values(&self.system, element.node, declared);
+        }
+        if let Some(declared) = &element.engine {
+            return engine::values(&self.system, element.node, declared);
+        }
+        if let Some(declared) = &element.synchronous {
+            return synchronous_drive::values(&self.system, element.node, declared);
+        }
+        if let Some(declared) = &element.gears {
+            return gear_pair::values(&self.system, element.node, declared);
         }
         if element.kind == Kind::DiracJunction {
             return self.dirac_values(element);
@@ -6614,8 +6959,8 @@ impl Device {
                     .unwrap_or(f64::NAN);
                 vec![("flux_wb", flux), ("current_a", current)]
             }
-            Kind::GapCapacitor | Kind::GapInductor => {
-                gap_field::values(system, element.node, element.kind == Kind::GapInductor)
+            Kind::GapCapacitor | Kind::DielectricLayer | Kind::GapInductor => {
+                gap_field::values(system, element.node, element.kind)
             }
             Kind::HeatCapacity => vec![(
                 "temperature_k",
@@ -6814,8 +7159,12 @@ impl Device {
             | Kind::Battery
             | Kind::KirchhoffCircuit
             | Kind::MotorDrive
+            | Kind::EngineCylinder
+            | Kind::SynchronousDrive
+            | Kind::GearPair
             | Kind::ModalStructure
             | Kind::ThermalTimeline
+            | Kind::Runoff
             | Kind::ConductionBody
             | Kind::TraceContact
             | Kind::GasCavity => Vec::new(),
@@ -6914,7 +7263,7 @@ impl Device {
         let _ = writeln!(out, "{:<16} {:<14} state", "element", "kind");
         for element in &self.elements {
             let state = self
-                .values(element)
+                .final_values(element)
                 .iter()
                 .map(|(key, value)| format!("{key} = {value:.9e}"))
                 .collect::<Vec<_>>()
@@ -7012,6 +7361,30 @@ impl Device {
         }
         out.push_str(&solid::text_report(&self.elements));
         out.push_str(&conduction::text_report(&self.elements));
+        let machines = |kind: Kind| -> Vec<_> {
+            self.elements
+                .iter()
+                .filter(|element| element.kind == kind)
+                .map(|element| (element.name.as_str(), self.final_values(element)))
+                .collect()
+        };
+        let cylinders: Vec<_> = self
+            .elements
+            .iter()
+            .filter(|element| element.kind == Kind::EngineCylinder)
+            .map(|element| {
+                (
+                    element.name.as_str(),
+                    self.final_values(element),
+                    element.engine.as_ref(),
+                )
+            })
+            .collect();
+        out.push_str(&engine::text_report(&cylinders));
+        out.push_str(&synchronous_drive::text_report(&machines(
+            Kind::SynchronousDrive,
+        )));
+        out.push_str(&gear_pair::text_report(&machines(Kind::GearPair)));
         let _ = writeln!(out, "\nNo claim: {}.", self.no_claim());
         out
     }
@@ -7144,7 +7517,7 @@ impl Device {
                 "{{{id_prefix}\"name\":{},\"kind\":{},\"state\":{},\"ledger\":{{\"port_energy_in_j\":{},\"stored_change_j\":{},\"dissipated_j\":{},\"numerical_loss_j\":{},\"entropy_generated_j_per_k\":{},\"balance_defect_j\":{},\"has_streams\":{},\"mass\":{},\"carried_kg\":{}}}",
                 quote(&element.name),
                 quote(element.kind.name()),
-                object(self.values(element).into_iter()),
+                object(self.final_values(element).into_iter()),
                 num(account.port_energy_in_j.value()),
                 num(account.stored_change_j.value()),
                 num(account.dissipated_j.value()),
@@ -7160,6 +7533,12 @@ impl Device {
             // the card's identities, beside the contact's rows.
             if let Some(declared) = &element.contact {
                 out.push_str(&declared.json_member());
+            }
+            if let Some(engine) = &element.engine {
+                engine.write_emissions(&mut out);
+            }
+            if let Some(card) = element.gears.as_ref().and_then(|gears| gears.card.as_ref()) {
+                let _ = write!(out, ",\"mesh_stiffness_card\":{card}");
             }
             if element.kind == Kind::GasCavity && gas::stream_basis(&element.ports).is_some() {
                 let species = gas::species_names(&element.ports)
@@ -7599,6 +7978,10 @@ mod tests {
             battery: None,
             circuit: None,
             drive: None,
+            engine: None,
+            synchronous: None,
+            gears: None,
+            runoff: None,
         };
         let sig_out = PortSpec::signal_out(StableId::new("pressure").unwrap(), NonZeroUsize::MIN);
         let basis = StreamBasis::new(

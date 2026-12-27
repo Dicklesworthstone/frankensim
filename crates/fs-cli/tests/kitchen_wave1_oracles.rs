@@ -1100,7 +1100,15 @@ fn oracle_4_sousvide_cut_and_usda_pasteurization() {
 #[test]
 fn oracle_5_conveyor_toaster_ir_and_maillard() {
     let bread = read_matdb_params("foods/bread-white-crumb", "proximate");
-    let rho = bread["rho_ref_20c"].min(320.0).max(220.0); // white bread crumb density ~260 kg/m^3
+    // The conveyor and the porous kitchen-run slice should weigh the same.
+    let rho = bread["rho_ref_20c"];
+    let water = bread["water"];
+    let rho_slice =
+        (1.0 - bread["porosity_gas"]) / ((1.0 - water) / bread["rho_solid"] + water / 998.0);
+    assert!(
+        (rho - rho_slice).abs() < 0.005,
+        "bread density {rho} vs {rho_slice}"
+    );
     let (cp, k) = (2_780.0, 0.085);
 
     // Construct 3-surface quartz-tube toaster enclosure via EnclosureRadiosityComponent::two_band_kitchen_ir.
@@ -1148,7 +1156,7 @@ fn oracle_5_conveyor_toaster_ir_and_maillard() {
         let dx = 0.006 / (n as f64); // half of 12 mm white bread slice
         let mut t = vec![c_to_k(22.0); n];
         // Mass-conserved 1.0 mm outer crust moisture inventory [kg/m^2].
-        let m_w0 = 0.0010 * rho * 0.38;
+        let m_w0 = 0.0010 * rho * water;
         let mut m_w = m_w0;
         let mut m_evap_cum = 0.0;
         let mut p_state = LethalityProbeState::fresh();

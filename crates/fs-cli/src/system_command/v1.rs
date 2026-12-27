@@ -82,6 +82,7 @@ const D_CHARGE: Dims = Dims([0, 0, 1, 0, 1, 0]);
 const D_FLUX: Dims = Dims([2, 1, -2, 0, -1, 0]);
 const D_INDUCTANCE: Dims = Dims([2, 1, -2, 0, -2, 0]);
 const D_RESISTANCE: Dims = Dims([2, 1, -3, 0, -2, 0]);
+const D_RESISTANCE_RATE: Dims = Dims([2, 1, -4, 0, -2, 0]);
 const D_CAPACITANCE: Dims = Dims([-2, -1, 4, 0, 2, 0]);
 const D_CAP_LENGTH: Dims = Dims([-1, -1, 4, 0, 2, 0]);
 const D_IND_LENGTH: Dims = Dims([3, 1, -2, 0, -2, 0]);
@@ -594,6 +595,8 @@ fn parse_quantity_array(
     Ok(J::Array(lowered))
 }
 
+/// Points `[x, y]` of a curve in SI. An `x` without a dimension is a ratio, such as a state of
+/// charge, and may be a plain number; no curve of the table runs over an angle.
 fn parse_quantity_curve(
     value: &J,
     x_dims: Dims,
@@ -618,7 +621,10 @@ fn parse_quantity_curve(
                 format!("expected [{x_label}, {y_label}]"),
             ));
         };
-        let x_si = parse_quantity(x, x_dims, x_label, &format!("{what}[{index}][0]"))?;
+        let x_si = match x.as_f64() {
+            Some(ratio) if x_dims == D_NONE && ratio.is_finite() => ratio,
+            _ => parse_quantity(x, x_dims, x_label, &format!("{what}[{index}][0]"))?,
+        };
         let y_si = parse_quantity(y, y_dims, y_label, &format!("{what}[{index}][1]"))?;
         lowered.push(J::Array(vec![json_num(x_si), json_num(y_si)]));
     }
@@ -1819,6 +1825,42 @@ const ELEMENT_FIELD_TABLE: &[FieldSpec] = &[
     ),
     scalar_field("spring", "extension", "extension_m", D_LENGTH, "extension"),
     scalar_field("damper", "damping", "damping_n_s_m", D_DAMPING, "damping"),
+    scalar_field("contact_interface", "gap", "gap_m", D_LENGTH, "gap"),
+    scalar_field(
+        "contact_interface",
+        "closure",
+        "closure_m",
+        D_LENGTH,
+        "closure",
+    ),
+    scalar_field(
+        "contact_interface",
+        "internal_loss",
+        "internal_loss_s_per_m",
+        Dims([-1, 0, 1, 0, 0, 0]),
+        "inverse speed",
+    ),
+    scalar_field(
+        "contact_interface.solve",
+        "maximum_force",
+        "maximum_force_n",
+        D_FORCE,
+        "force limit",
+    ),
+    scalar_field(
+        "contact_interface.solve",
+        "maximum_penetration",
+        "maximum_penetration_m",
+        D_LENGTH,
+        "penetration limit",
+    ),
+    scalar_field(
+        "contact_interface.solve",
+        "force_absolute_tolerance",
+        "force_absolute_tolerance_n",
+        D_FORCE,
+        "force tolerance",
+    ),
     wave_field("force", "force", "force_n", D_FORCE, "force"),
     wave_field(
         "velocity_source",
@@ -1936,6 +1978,36 @@ const ELEMENT_FIELD_TABLE: &[FieldSpec] = &[
     ),
     scalar_field("gap_capacitor", "gap", "gap_m", D_LENGTH, "gap"),
     scalar_field("gap_capacitor", "charge", "charge_c", D_CHARGE, "charge"),
+    scalar_field(
+        "dielectric_layer",
+        "epsilon_area",
+        "epsilon_area_f_m",
+        D_CAP_LENGTH,
+        "reference capacitance-length scale",
+    ),
+    pair_field(
+        "dielectric_layer",
+        "gap_limits",
+        "gap_limits_m",
+        D_LENGTH,
+        "gap limit",
+    ),
+    scalar_field("dielectric_layer", "gap", "gap_m", D_LENGTH, "gap"),
+    scalar_field("dielectric_layer", "charge", "charge_c", D_CHARGE, "charge"),
+    scalar_field(
+        "dielectric_layer",
+        "reference_gap",
+        "reference_gap_m",
+        D_LENGTH,
+        "uncharged free thickness",
+    ),
+    scalar_field(
+        "dielectric_layer",
+        "stiffness",
+        "stiffness_n_m",
+        D_STIFFNESS,
+        "axial stiffness at the reference gap",
+    ),
     scalar_field(
         "gap_inductor",
         "mu_turns_area",
@@ -2204,6 +2276,71 @@ const ELEMENT_FIELD_TABLE: &[FieldSpec] = &[
         D_GAS_COND,
         "gas flow conductance",
     ),
+    scalar_field("engine_cylinder", "bore", "bore_m", D_LENGTH, "bore"),
+    scalar_field("engine_cylinder", "stroke", "stroke_m", D_LENGTH, "stroke"),
+    scalar_field(
+        "engine_cylinder",
+        "connecting_rod",
+        "connecting_rod_m",
+        D_LENGTH,
+        "connecting rod length",
+    ),
+    scalar_field(
+        "engine_cylinder",
+        "fuel_energy_per_cycle",
+        "fuel_energy_per_cycle_j",
+        D_ENERGY,
+        "fuel energy per cycle",
+    ),
+    scalar_field(
+        "engine_cylinder",
+        "burn_start",
+        "burn_start_rad",
+        D_NONE,
+        "angle from top dead centre",
+    ),
+    scalar_field(
+        "engine_cylinder",
+        "burn_duration",
+        "burn_duration_rad",
+        D_NONE,
+        "angle",
+    ),
+    scalar_field(
+        "engine_cylinder",
+        "intake_pressure",
+        "intake_pressure_pa",
+        D_PRESSURE,
+        "pressure",
+    ),
+    scalar_field(
+        "engine_cylinder",
+        "intake_temperature",
+        "intake_temperature_k",
+        D_TEMP,
+        "temperature",
+    ),
+    scalar_field(
+        "engine_cylinder",
+        "wall_conductance",
+        "wall_conductance_w_k",
+        D_CONDUCTANCE,
+        "thermal conductance",
+    ),
+    scalar_field(
+        "engine_cylinder",
+        "exhaust_conductance",
+        "exhaust_conductance_w_k",
+        D_CONDUCTANCE,
+        "thermal conductance",
+    ),
+    scalar_field(
+        "engine_cylinder",
+        "start_crank_angle",
+        "start_crank_angle_rad",
+        D_NONE,
+        "angle",
+    ),
     scalar_field("gas_cavity", "volume", "volume_m3", D_VOLUME, "volume"),
     scalar_field(
         "gas_cavity",
@@ -2302,6 +2439,246 @@ const ELEMENT_FIELD_TABLE: &[FieldSpec] = &[
         "integral_torque_nm",
         D_TORQUE,
         "integral torque",
+    ),
+    scalar_field(
+        "synchronous_drive",
+        "lead_resistance",
+        "lead_resistance_ohm",
+        D_RESISTANCE,
+        "lead resistance",
+    ),
+    scalar_field(
+        "synchronous_drive.battery",
+        "capacity",
+        "capacity_c",
+        D_CHARGE,
+        "battery capacity",
+    ),
+    scalar_field(
+        "synchronous_drive.battery",
+        "series_resistance",
+        "series_resistance_ohm",
+        D_RESISTANCE,
+        "series resistance",
+    ),
+    scalar_field(
+        "synchronous_drive.battery",
+        "polarization_resistance",
+        "polarization_resistance_ohm",
+        D_RESISTANCE,
+        "polarization resistance",
+    ),
+    scalar_field(
+        "synchronous_drive.battery",
+        "polarization_capacitance",
+        "polarization_capacitance_f",
+        D_CAPACITANCE,
+        "polarization capacitance",
+    ),
+    scalar_field(
+        "synchronous_drive.battery",
+        "bus_capacitance",
+        "bus_capacitance_f",
+        D_CAPACITANCE,
+        "bus capacitance",
+    ),
+    scalar_field(
+        "synchronous_drive.inverter",
+        "dc_capacitance",
+        "dc_capacitance_f",
+        D_CAPACITANCE,
+        "bus capacitance",
+    ),
+    array_field(
+        "synchronous_drive.inverter",
+        "high_on_resistance",
+        "high_on_resistance_ohm",
+        D_RESISTANCE,
+        "switch resistance",
+    ),
+    array_field(
+        "synchronous_drive.inverter",
+        "low_on_resistance",
+        "low_on_resistance_ohm",
+        D_RESISTANCE,
+        "switch resistance",
+    ),
+    scalar_field(
+        "synchronous_drive.motor",
+        "d_inductance",
+        "d_inductance_h",
+        D_INDUCTANCE,
+        "inductance",
+    ),
+    scalar_field(
+        "synchronous_drive.motor",
+        "q_inductance",
+        "q_inductance_h",
+        D_INDUCTANCE,
+        "inductance",
+    ),
+    scalar_field(
+        "synchronous_drive.motor",
+        "winding_resistance",
+        "winding_resistance_ohm",
+        D_RESISTANCE,
+        "winding resistance",
+    ),
+    scalar_field(
+        "synchronous_drive.motor",
+        "pm_flux_linkage",
+        "pm_flux_linkage_wb",
+        D_FLUX,
+        "magnet flux linkage",
+    ),
+    scalar_field(
+        "synchronous_drive.motor",
+        "rotor_inertia",
+        "rotor_inertia_kg_m2",
+        D_INERTIA,
+        "rotor inertia",
+    ),
+    scalar_field(
+        "synchronous_drive.motor",
+        "stator_inertia",
+        "stator_inertia_kg_m2",
+        D_INERTIA,
+        "stator inertia",
+    ),
+    scalar_field(
+        "synchronous_drive.motor",
+        "bearing_drag",
+        "bearing_drag_nm_s_per_rad",
+        D_ROT_DAMP,
+        "bearing drag",
+    ),
+    pair_field(
+        "synchronous_drive.current",
+        "proportional_gain",
+        "proportional_gain_ohm",
+        D_RESISTANCE,
+        "proportional current gain",
+    ),
+    pair_field(
+        "synchronous_drive.current",
+        "integral_gain",
+        "integral_gain_ohm_per_s",
+        D_RESISTANCE_RATE,
+        "integral current gain",
+    ),
+    pair_field(
+        "synchronous_drive.current",
+        "anti_windup_time",
+        "anti_windup_time_s",
+        D_TIME,
+        "anti-windup time",
+    ),
+    scalar_field(
+        "synchronous_drive.current",
+        "current_limit",
+        "current_limit_a",
+        D_CURRENT,
+        "current limit",
+    ),
+    scalar_field(
+        "synchronous_drive.current",
+        "d_current",
+        "d_current_a",
+        D_CURRENT,
+        "d-axis current",
+    ),
+    scalar_field(
+        "synchronous_drive.start",
+        "polarization_voltage",
+        "polarization_v",
+        D_VOLTAGE,
+        "polarization voltage",
+    ),
+    scalar_field(
+        "synchronous_drive.start",
+        "battery_bus_voltage",
+        "battery_bus_v",
+        D_VOLTAGE,
+        "battery voltage",
+    ),
+    scalar_field(
+        "synchronous_drive.start",
+        "inverter_bus_voltage",
+        "inverter_bus_v",
+        D_VOLTAGE,
+        "inverter bus voltage",
+    ),
+    pair_field(
+        "synchronous_drive.start",
+        "current_dq",
+        "current_dq_a",
+        D_CURRENT,
+        "winding current",
+    ),
+    scalar_field(
+        "synchronous_drive.start",
+        "angle",
+        "angle_rad",
+        D_NONE,
+        "angle",
+    ),
+    pair_field(
+        "synchronous_drive.start",
+        "shaft_speed",
+        "shaft_rad_s",
+        D_FREQ,
+        "shaft speed",
+    ),
+    scalar_field(
+        "synchronous_drive.energy_tolerance",
+        "absolute",
+        "absolute_j",
+        D_ENERGY,
+        "energy",
+    ),
+    scalar_field("gear_pair", "module", "module_m", D_LENGTH, "gear module"),
+    scalar_field(
+        "gear_pair",
+        "pressure_angle",
+        "pressure_angle_rad",
+        D_NONE,
+        "pressure angle",
+    ),
+    scalar_field(
+        "gear_pair",
+        "face_width",
+        "face_width_m",
+        D_LENGTH,
+        "face width",
+    ),
+    scalar_field(
+        "gear_pair",
+        "center_distance",
+        "center_distance_m",
+        D_LENGTH,
+        "centre distance",
+    ),
+    scalar_field(
+        "gear_pair",
+        "mesh_stiffness",
+        "mesh_stiffness_n_m_rad",
+        D_TORQUE,
+        "torsional stiffness",
+    ),
+    scalar_field(
+        "gear_pair",
+        "mesh_damping",
+        "mesh_damping_n_m_s_rad",
+        D_ROT_DAMP,
+        "torsional damping",
+    ),
+    curve_field(
+        "synchronous_drive.battery",
+        "soc_voltage",
+        D_NONE,
+        "state of charge",
+        D_VOLTAGE,
+        "open-circuit voltage",
     ),
     scalar_field("slider", "normal", "normal_n", D_FORCE, "normal force"),
     scalar_field("slider", "slip", "slip_m_s", D_VELOCITY, "slip velocity"),
@@ -2414,9 +2791,9 @@ fn refuse_bare_si_in_value(value: &J, path: &str) -> Result<(), Refusal> {
 }
 
 fn lower_element_definition(definition: &J, what: &str) -> Result<J, Refusal> {
-    let Some(members) = definition.as_object() else {
+    if definition.as_object().is_none() {
         return Err(named("system-schema-field", what, "expected an object"));
-    };
+    }
     let kind = definition.str_field("kind").ok_or_else(|| {
         named(
             "system-schema-field",
@@ -2424,9 +2801,23 @@ fn lower_element_definition(definition: &J, what: &str) -> Result<J, Refusal> {
             "missing kind",
         )
     })?;
+    lower_members(kind, definition, what)
+}
+
+/// The fields of `definition` in SI under the rows of `kind`: an element's
+/// kind, or `kind.section` for an object inside one.
+fn lower_members(kind: &str, definition: &J, what: &str) -> Result<J, Refusal> {
+    let Some(members) = definition.as_object() else {
+        return Err(named("system-schema-field", what, "expected an object"));
+    };
     let mut out = Vec::with_capacity(members.len());
     for (key, value) in members {
         let field = format!("{what}.{key}");
+        if kind == "contact_interface" && key == "stiffness" {
+            let coefficient = contact_stiffness(definition, value, what)?;
+            out.push((key.clone(), json_num(coefficient)));
+            continue;
+        }
         if let Some(spec) = ELEMENT_FIELD_TABLE
             .iter()
             .find(|s| s.kind == kind && s.v0_key == key && s.v0_key != s.v1_key)
@@ -2463,6 +2854,56 @@ fn lower_element_definition(definition: &J, what: &str) -> Result<J, Refusal> {
     Ok(J::Object(out))
 }
 
+/// For a nonintegral exponent the coefficient's dimensions cannot be
+/// represented by fs_qty. A point on the elastic curve uses ordinary SI
+/// force and length for every exponent, including Hertz's 3/2.
+fn contact_stiffness(definition: &J, value: &J, what: &str) -> Result<f64, Refusal> {
+    let field = format!("{what}.stiffness");
+    let exponent = require_field(definition, "exponent", what)?
+        .as_f64()
+        .filter(|p| p.is_finite() && *p >= 1.0)
+        .ok_or_else(|| {
+            named(
+                "system-schema-field",
+                format!("{what}.exponent"),
+                "expected a number >= 1",
+            )
+        })?;
+    if value.get("force").is_none() && value.get("penetration").is_none() {
+        let stiffness = parse_quantity(value, D_STIFFNESS, "linear stiffness", &field)?;
+        if exponent != 1.0 {
+            return Err(named(
+                "system-unit-dimension",
+                field,
+                "N/m requires exponent 1, supply force and penetration for a power law",
+            ));
+        }
+        return Ok(stiffness);
+    }
+    check_fields(value, &["force", "penetration"], &field, no_v0_hint)?;
+    let force = parse_quantity(
+        require_field(value, "force", &field)?,
+        D_FORCE,
+        "force",
+        &format!("{field}.force"),
+    )?;
+    let depth = parse_positive_quantity(
+        require_field(value, "penetration", &field)?,
+        D_LENGTH,
+        "penetration",
+        &format!("{field}.penetration"),
+    )?;
+    let coefficient = force / depth.powf(exponent);
+    if !coefficient.is_finite() || (force != 0.0 && coefficient == 0.0) {
+        return Err(named(
+            "system-unit-invalid",
+            field,
+            "contact coefficient outside SI range",
+        ));
+    }
+    Ok(coefficient)
+}
+
 fn lower_nested_element_field(
     kind: &str,
     key: &str,
@@ -2470,12 +2911,25 @@ fn lower_nested_element_field(
     field: &str,
 ) -> Result<Option<J>, Refusal> {
     match (kind, key) {
+        ("contact_interface", "solve") => Ok(Some(lower_members(
+            "contact_interface.solve",
+            value,
+            field,
+        )?)),
         ("layer_conductor", "geometry") => Ok(Some(lower_layer_geometry(value, field)?)),
         ("layer_conductor", "local_solver") => Ok(Some(lower_layer_local_solver(value, field)?)),
         ("enthalpy_body", "enthalpy_curve") => Ok(Some(lower_enthalpy_curve(value, field)?)),
         ("conduction_body", "solve") => Ok(Some(lower_conduction_solve(value, field)?)),
         ("conduction_body", "newton") => Ok(Some(lower_conduction_newton(value, field)?)),
         ("carreau_pipe", "shift") => Ok(Some(lower_shift(value, field)?)),
+        ("engine_cylinder", "closed_cycle") => Ok(Some(lower_closed_cycle(value, field)?)),
+        ("synchronous_drive", "speed") => {
+            Ok(Some(lower_members("speed_controller", value, field)?))
+        }
+        (
+            "synchronous_drive",
+            "battery" | "inverter" | "motor" | "current" | "start" | "energy_tolerance",
+        ) => Ok(Some(lower_members(&format!("{kind}.{key}"), value, field)?)),
         ("damper", "dissipation_law") => Ok(Some(lower_dissipation_law(
             value, D_VELOCITY, "velocity", field,
         )?)),
@@ -2490,6 +2944,62 @@ fn lower_nested_element_field(
         )?)),
         _ => Ok(None),
     }
+}
+
+fn lower_closed_cycle(value: &J, what: &str) -> Result<J, Refusal> {
+    const UNITS: [(&str, &str, Dims, &str); 4] = [
+        (
+            "wall_temperature",
+            "wall_temperature_k",
+            D_TEMP,
+            "temperature",
+        ),
+        (
+            "pt_rh_temperature",
+            "pt_rh_temperature_k",
+            D_TEMP,
+            "temperature",
+        ),
+        ("leak_area", "leak_area_m2", D_AREA, "area"),
+        (
+            "friction_pressure",
+            "friction_pressure_pa",
+            D_PRESSURE,
+            "pressure",
+        ),
+    ];
+    check_fields(
+        value,
+        &[
+            "wall_temperature",
+            "leak_area",
+            "friction_pressure",
+            "woschni_scale",
+            "crevice_ratio",
+            "pt_rh_temperature",
+            "emissions",
+        ],
+        what,
+        |key, value| {
+            UNITS
+                .iter()
+                .find(|(_, v0_key, ..)| *v0_key == key)
+                .map(|(v1_key, ..)| v0_field_error(key, v1_key, value))
+        },
+    )?;
+    let mut out = Vec::new();
+    for key in ["woschni_scale", "crevice_ratio", "emissions"] {
+        if let Some(given) = value.get(key) {
+            out.push((key.to_owned(), given.clone()));
+        }
+    }
+    for (key, v0_key, dims, label) in UNITS {
+        if let Some(given) = value.get(key) {
+            let si = parse_quantity(given, dims, label, &format!("{what}.{key}"))?;
+            out.push((v0_key.to_owned(), json_num(si)));
+        }
+    }
+    Ok(J::Object(out))
 }
 
 fn lower_layer_local_solver(local: &J, what: &str) -> Result<J, Refusal> {

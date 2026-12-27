@@ -75,6 +75,7 @@ cat > "$SIX_FSIM" <<'FSIM'
     :physics (thermal) :fidelity lumped)
   (interface "atkins_joint" :kind thermal-contact :a "hot" :b "cold"
     :card "6061-T6 aluminum alloy" :family "thermal-contact-resistance"
+    :accept-substitute "the geometry test holds the 6061-T6 contact law fixed for both pure aluminum blocks"
     :area 0.0025m^2 :normal-pressure 313000Pa)
   (source "heater" :part "hot" :port "thermal" :history (constant 500W))
   (probe "hot_temp" :kind thermocouple :target "hot" :sample-rate 20Hz)

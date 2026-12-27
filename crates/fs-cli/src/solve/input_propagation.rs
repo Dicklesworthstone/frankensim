@@ -3,7 +3,7 @@
 use super::{ProjectSpec, PropagatedTerm, SolveRefusal, conduction_error};
 
 mod joint;
-pub(super) use joint::{MAX_CORNERS, account_joint_design};
+pub(super) use joint::{MAX_CORNERS, account_joint_design, account_joint_vertices};
 
 /// Replace only the fluid temperatures covered by the ambient envelope.
 /// Reservoirs, prescribed solid temperatures, material query temperatures,

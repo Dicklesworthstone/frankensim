@@ -63,8 +63,8 @@ use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json
 use crate::kitchen_cold::{RoomModel, RoomPhysics};
 use crate::kitchen_ops::{req, str_in};
 use crate::kitchen_run::{
-    KITCHEN_RUN_AUTHORITY, field, num, num_in, obj_of, object, read_bounded_utf8, round3, strings,
-    text,
+    KITCHEN_RUN_AUTHORITY, field, num, num_in, obj_of, object, only_fields, read_bounded_utf8,
+    round3, strings, text,
 };
 use crate::kitchen_whatif::{CSS, html_escape};
 use crate::{
@@ -130,7 +130,7 @@ fn digits(s: &str) -> Option<i64> {
 
 /// Seconds since 1970-01-01 of a `YYYY-MM-DDTHH:MM[:SS][Z]` or `YYYY-MM-DD HH:MM[:SS]` time,
 /// read on the log's own clock.
-fn clock_s(s: &str) -> Option<i64> {
+pub(crate) fn clock_s(s: &str) -> Option<i64> {
     let s = s.trim().trim_matches('"');
     let s = s.strip_suffix('Z').unwrap_or(s);
     let (date, time) = s.split_once(['T', ' '])?;
@@ -157,7 +157,7 @@ fn date_text(day: i64) -> String {
 }
 
 /// `YYYY-MM-DDTHH:MM:SSZ` of a time.
-fn utc_text(s: i64) -> String {
+pub(crate) fn utc_text(s: i64) -> String {
     let r = s.rem_euclid(DAY_S);
     format!(
         "{}T{:02}:{:02}:{:02}Z",
@@ -251,8 +251,33 @@ fn opt_str(m: &BTreeMap<String, JsonValue>, key: &str, p: &str) -> Result<Option
 fn parse_watch(v: &JsonValue) -> Result<Watch, String> {
     let p = "coldwatch";
     let m = obj_of(v, p)?;
+    only_fields(
+        m,
+        p,
+        &[
+            "room",
+            "log",
+            "learn_days",
+            "alarm_sigma",
+            "alarm_days",
+            "min_intervals_per_day",
+        ],
+    )?;
     let lp = "coldwatch.log";
     let l = obj_of(req(m, "log", p)?, lp)?;
+    only_fields(
+        l,
+        lp,
+        &[
+            "timestamp_column",
+            "temperature_column",
+            "unit",
+            "door_column",
+            "compressor_amps_column",
+            "compressor_on_amps",
+            "outdoor_column",
+        ],
+    )?;
     let unit = match str_in(l, "unit", lp)? {
         "F" => Unit::F,
         "C" => Unit::C,
@@ -1238,6 +1263,7 @@ fn report(
         &found,
         drift.as_ref(),
         model.currency(),
+        &not_computed,
     );
     Ok((object(fields), html))
 }
@@ -1255,6 +1281,7 @@ fn card(
     found: &[Alarm],
     drift: Option<&Drift>,
     currency: Option<&str>,
+    not_computed: &[String],
 ) -> String {
     let mut h = String::with_capacity(8 * 1024);
     let id = html_escape(id);
@@ -1273,9 +1300,12 @@ fn card(
     let Some(learned) = &watched.learned else {
         let _ = writeln!(
             h,
-            "<h2>Still learning the room</h2>\n<p>The log does not yet have enough days with \
-             quiet hours and a defrost to learn from.</p>"
+            "<h2>Still learning the room</h2>\n<p>There can be no alarm yet. What is missing:</p>\n<ul>"
         );
+        for what in not_computed {
+            let _ = writeln!(h, "<li>{}</li>", html_escape(what));
+        }
+        h.push_str("</ul>\n");
         h.push_str("</section>\n</main>\n</body>\n</html>\n");
         return h;
     };
@@ -1466,6 +1496,46 @@ pub fn coldwatch_in(
     report(&model, &w, &log, &watched, &digests)
 }
 
+fn array<'a>(m: &'a BTreeMap<String, JsonValue>, key: &str) -> &'a [JsonValue] {
+    match m.get(key) {
+        Some(JsonValue::Array(a)) => a,
+        _ => &[],
+    }
+}
+
+/// What the command line says under its first line: each alarm with its likely cause and what to
+/// check, then what the log could not give. "0 alarms" alone would read as a healthy room where
+/// the watch has not even learned it.
+fn findings(report: &BTreeMap<String, JsonValue>) -> String {
+    let mut out = String::new();
+    for alarm in array(report, "alarms") {
+        let JsonValue::Object(a) = alarm else {
+            continue;
+        };
+        let word = |key: &str| str_in(a, key, "alarm").unwrap_or_default();
+        let change = match a.get("change") {
+            Some(JsonValue::Number(x)) => 100.0 * x,
+            _ => continue,
+        };
+        let _ = writeln!(
+            out,
+            "alarm: {} {} {:.1} % since {}: {}\n  check: {}",
+            word("parameter"),
+            if change < 0.0 { "down" } else { "up" },
+            change.abs(),
+            word("since"),
+            escape_text(word("likely_cause")),
+            escape_text(word("check"))
+        );
+    }
+    for what in array(report, "not_computed") {
+        if let JsonValue::String(what) = what {
+            let _ = writeln!(out, "not computed: {}", escape_text(what));
+        }
+    }
+    out
+}
+
 /// Run the CLI `frankensim kitchen-coldwatch ...` subcommand.
 #[must_use]
 pub fn run(args: &[OsString], json: bool) -> CommandOutput {
@@ -1563,12 +1633,9 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
         return refusal(mode, exit::INPUT, &diag, None);
     }
     let digest = hash_bytes(payload.as_bytes()).to_string();
-    let n_alarms = match &report {
-        JsonValue::Object(m) => match m.get("alarms") {
-            Some(JsonValue::Array(a)) => a.len(),
-            _ => 0,
-        },
-        _ => 0,
+    let (n_alarms, found) = match &report {
+        JsonValue::Object(m) => (array(m, "alarms").len(), findings(m)),
+        _ => (0, String::new()),
     };
     let stdout = match mode {
         OutputMode::Json => {
@@ -1587,7 +1654,7 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             s
         }
         OutputMode::Text => format!(
-            "kitchen-coldwatch: {} alarm(s); wrote {} and {} (blake3 {digest})\n",
+            "kitchen-coldwatch: {} alarm(s); wrote {} and {} (blake3 {digest})\n{found}",
             n_alarms,
             escape_text(&out_file.to_string_lossy()),
             escape_text(&out_dir.join(KITCHEN_COLDWATCH_HTML).to_string_lossy())
@@ -2012,6 +2079,30 @@ mod tests {
             assert_eq!(found.len(), 1);
             assert!(found[0].fault && found[0].what == "capacity" && found[0].change < -0.2);
             assert!(found[0].cause.contains("iced evaporator coil"));
+        }
+    }
+
+    /// Without its outdoor column a log can lose the alarm that a failing compressor raises, so a
+    /// misspelt one is refused and never taken for an absent one.
+    #[test]
+    fn a_name_the_watch_does_not_read_is_refused() {
+        let text = r#"{"alarm_days":3,"alarm_sigma":4,"learn_days":7,
+            "log":{"compressor_amps_column":"amps","compressor_on_amps":2,"door_column":"door",
+                   "outdoor_column":"outdoor_f","temperature_column":"box_f",
+                   "timestamp_column":"time","unit":"F"},
+            "min_intervals_per_day":10,"room":"wi-cooler"}"#;
+        let read = |text: &str| parse_watch(&parse_canonical_json(text).expect("JSON"));
+        let watch = read(text).expect("every name is read");
+        assert_eq!(watch.log.outdoor.as_deref(), Some("outdoor_f"));
+        for (name, misspelt) in [
+            ("outdoor_column", "outdoor_columns"),
+            ("door_column", "doors_column"),
+            ("alarm_days", "alarm_day"),
+        ] {
+            let e = read(&text.replace(&format!("\"{name}\""), &format!("\"{misspelt}\"")))
+                .err()
+                .expect(misspelt);
+            assert!(e.contains(misspelt) && e.contains(name), "{e}");
         }
     }
 

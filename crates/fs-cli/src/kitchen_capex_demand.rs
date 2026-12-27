@@ -1,34 +1,19 @@
-//! `frankensim kitchen-capex <demand-shave|layout-atlas|capex-audit> <request.json> <output_dir> [--json]` (`KM7.4`).
+//! `frankensim kitchen-capex <demand-shave|capex-audit|layout-atlas> <request.json> <results folder> [--json]`.
 //!
-//! Three commercial-kitchen capital, utility, and spatial optimization engines:
-//! 1. **15-Minute Peak-kW Demand-Charge Shaver** (`optimize_peak_demand_shaver`):
-//!    Schedules morning cavity preheat offsets, 36 kW 180 F NSF-3 dish-pit
-//!    sanitizing booster-heater thermal-buffer precharging/wash staggering, and
-//!    walk-in electric defrost windows against `KM6.1b` [`BreakerPanelComponent`]
-//!    (NEC 210.20 with explicit `phases: 1 | 3`) and [`UtilityDemandMeterComponent`]
-//!    (exact 900 s sliding 15-minute window).
-//! 2. **Illuminated Immovable-Hood Layout Atlas** (`illuminate_immovable_hood_atlas`):
-//!    Hard-filters every candidate movable-equipment layout through deterministic
-//!    [`check_layout_code_feasibility`] (Type I hood capture overhang, `20.5"x26"`
-//!    speed-rack aisle clearance, NEC 110.26 panel clearance, NFPA 101 egress,
-//!    handwashing sink travel) and illuminates a 4-axis [`MapElites`] archive
-//!    `[CapEx x Peak Throughput x Pivot-vs-Step Travel x T-1 Cold Footprint]` with
-//!    monotone non-negative CVaR margin fitness.
-//! 3. **Physics-Backed 4-Way CapEx & Consultant Spec Auditor** (`audit_four_way_capex`):
-//!    Evaluates four Law V-L16 clean capital options (`$0` reconfig vs `$20K`
-//!    reconditioned combi w/ UQ aging derating vs `$35K` blast chiller vs `$58K`
-//!    full remodel) via common-random-numbers stochastic surge-menu & aging draws
-//!    and [`fs_robust`] colored CVaR objectives, reporting exact CVaR payback
-//!    months, worst-case 10:30 AM dock-out lateness, HVAC/utility opex delta, and
-//!    `ranking_flip_probability`.
+//! Two answers from the operator's own kitchen file, and one demonstration
+//! (`frankensim-rc-1109-root-3gc12.29.38`):
 //!
-//! # Operating Discipline
-//! - `#![forbid(unsafe_code)]`, `#![warn(missing_docs)]`, zero `serde`.
-//! - All transcendentals routed strictly through [`fs_math::det`] (zero `.powi`/`.powf`).
-//! - All code-feasibility and economic outputs explicitly carry
-//!   `PreOperationalDesignScreen/NoRegulatoryCertification` and `is_commitment = false`.
-//! - Law V-L16 vendor-agnostic OEM gate via word-boundary FNV-1a token hashing
-//!   (prevents false positives on interior substrings inside `"PreOperationalDesignScreen"`).
+//! 1. [`demand_shave`]: when to switch each appliance on. It takes the start-up card `kitchen-run` computes from the
+//!    appliances' preheat curves and compares it with the switch-on times in the operator's own schedule, at the
+//!    operator's own tariff. A saving is measured against their day and nothing else; when their times are as good,
+//!    it says so, and when their times leave an appliance cold, it says that.
+//! 2. [`purchase_audit`]: whether a purchase pays for itself. Every option of a `kitchen-whatif` change set is run
+//!    through the operator's month, and the difference in the bill is set against the price they type. An option that
+//!    adds an appliance the bill does not cover is not judged.
+//! 3. [`illuminate_immovable_hood_atlas`]: a search over layouts of a built-in room with built-in throughputs and
+//!    margins. It does not know the operator's room, and every output says so ([`BUILT_IN_NUMBERS`]).
+//!
+//! No result is a commitment, and none covers what is not on an energy bill ([`NOT_IN_THE_BILL`]).
 
 #![forbid(unsafe_code)]
 #![warn(missing_docs)]
@@ -36,32 +21,48 @@
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::fmt::Write as _;
-use std::fs::{self, File};
-use std::io::Read as _;
+use std::fs;
 use std::path::Path;
 
-use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_archive::MapElites;
 use fs_blake3::hash_bytes;
-use fs_evidence::Color;
-use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_math::det;
-use fs_ports::component::Component;
-use fs_robust::{ColoredObjective, empirical_cvar, robust_optimum};
-use fs_thermal::facility::{
-    BreakerPanelComponent, BreakerPanelState, UtilityDemandMeterComponent, UtilityDemandMeterState,
-};
+use fs_robust::empirical_cvar;
+use fs_scenario::kitchen::{JsonValue as Json, parse_canonical_json, write_canonical_json};
 
-use crate::json_read::JsonValue;
+use crate::kitchen_ops::Session;
+use crate::kitchen_ops::clock;
+use crate::kitchen_run::{
+    KITCHEN_RUN_REQUEST_SCHEMA, field, num, num_in, obj_of, object, only_fields, opt_num_in,
+    read_bounded_utf8, round3, screen_in_session, strings, text,
+};
+use crate::kitchen_whatif::{ChangeSet, RushInput, whatif_rush};
 use crate::{
-    CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,
-    push_json_string, refusal,
+    CommandOutput, Diagnostic, OutputMode, RESULT_SCHEMA, escape_text, exit, push_json_string,
+    refusal,
 };
 
 /// Non-waivable design-screen scope disclaimer embedded in every KM7.4 artifact.
 pub const DESIGN_SCREEN_DISCLAIMER: &str = "PreOperationalDesignScreen/NoRegulatoryCertification";
 
-/// Canonical schema identifier for KM7.4 JSON reports.
+/// What every output says that was not computed from the reader's own kitchen.
+pub const BUILT_IN_NUMBERS: &str =
+    "Demonstration with built-in numbers, not advice for your kitchen.";
+
+/// What a payback on the energy bill leaves out.
+pub const NOT_IN_THE_BILL: &str = "Only the energy bill is compared. More sales, less wasted food, labour, \
+     repairs, tax and interest are not in it, except what you typed as extra_cost_per_month.";
+
+/// Schema of a `demand-shave` report.
+pub const SWITCH_ON_SCHEMA: &str = "frankensim.kitchen_switch_on.v1";
+
+/// Schema of a `capex-audit` request.
+pub const PURCHASE_SCHEMA: &str = "frankensim.kitchen_purchase.v1";
+
+/// Schema of a `capex-audit` report.
+pub const PURCHASE_REPORT_SCHEMA: &str = "frankensim.kitchen_purchase_audit.v1";
+
+/// Schema of the layout demonstration's report.
 pub const KM7_4_SCHEMA_ID: &str = "fs.kitchen.capex_demand.v1";
 
 /// Commercial 20.5" speed-rack exterior width [m] (`520.7 mm`, synced with `fs-mbd`).
@@ -70,14 +71,9 @@ pub const SPEED_RACK_WIDTH_M: f64 = 0.520_7;
 /// Commercial 26.0" speed-rack exterior length [m] (`660.4 mm`, synced with `fs-mbd`).
 pub const SPEED_RACK_LENGTH_M: f64 = 0.660_4;
 
-/// NSF/ANSI 3 commercial high-temperature dishmachine sanitize temperature floor [C] (`180.0 F`).
-pub const NSF3_SANITIZE_FLOOR_C: f64 = (180.0 - 32.0) * 5.0 / 9.0;
-
-/// Specific heat capacity of liquid water [J/(kg K)].
-const WATER_CP_J_KG_K: f64 = 4_184.0;
-
 /// Kitchen-capex CLI usage string.
-const KITCHEN_CAPEX_USAGE: &str = "frankensim [--json] kitchen-capex <demand-shave|layout-atlas|capex-audit> <request.json> <output_dir>";
+const KITCHEN_CAPEX_USAGE: &str =
+    "frankensim [--json] kitchen-capex <demand-shave|capex-audit> <request.json> <results folder>";
 
 /// Hashes of the former Law V-L16 OEM brand denylist, now empty: the owner
 /// lifted V-L16 on 2026-11-28 so equipment can be named by make and model.
@@ -225,15 +221,6 @@ impl SplitMix64 {
         ((bits as f64) + 0.5) * (1.0 / 9_007_199_254_740_992.0)
     }
 
-    /// Standard normal draw via deterministic Box-Muller using [`fs_math::det`].
-    fn next_normal(&mut self) -> f64 {
-        let u1 = self.next_unit().max(1.0e-12);
-        let u2 = self.next_unit();
-        let r = det::sqrt(-2.0 * det::ln(u1));
-        let (s, _c) = det::sin_cos(2.0 * core::f64::consts::PI * u2);
-        r * s
-    }
-
     fn next_range(&mut self, lo: f64, hi: f64) -> f64 {
         lo + (hi - lo) * self.next_unit()
     }
@@ -246,8 +233,6 @@ pub enum KitchenCapexError {
     InvalidInput(String),
     /// Law V-L16 OEM brand leak refused fail-closed.
     OemBrandLeak(String),
-    /// Failure propagated from `fs-system` kitchen utility component.
-    UtilityComponent(String),
     /// Failure propagated from `fs-robust` CVaR or colored-objective gate.
     RobustObjective(String),
 }
@@ -257,7 +242,6 @@ impl core::fmt::Display for KitchenCapexError {
         match self {
             Self::InvalidInput(msg) => write!(f, "invalid input: {msg}"),
             Self::OemBrandLeak(tok) => write!(f, "Law V-L16 OEM brand leak refused: `{tok}`"),
-            Self::UtilityComponent(msg) => write!(f, "utility component error: {msg}"),
             Self::RobustObjective(msg) => write!(f, "robust objective error: {msg}"),
         }
     }
@@ -266,821 +250,574 @@ impl core::fmt::Display for KitchenCapexError {
 impl std::error::Error for KitchenCapexError {}
 
 // ===========================================================================
-// ENGINE 1: 15-Minute Peak-kW Demand-Charge Shaver (incl. 36 kW Booster & Defrost)
+// 1. When to switch on: the operator's own appliances, day and tariff
 // ===========================================================================
 
-/// Electrical service panel specification with explicit `phases: 1 | 3`.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ServicePanelSpec {
-    /// Service phase count (`1` for single-phase, `3` for three-phase commercial).
-    pub phases: u8,
-    /// Nominal line-to-line (3-ph) or line-to-neutral (1-ph) voltage [V] (e.g. `208.0`).
-    pub nominal_voltage_v: f64,
-    /// Main breaker ampere rating [A] (e.g. `400.0`).
-    pub rated_current_a: f64,
-    /// Equivalent feeder source resistance [ohm] (e.g. `0.008`).
-    pub source_resistance_ohm: f64,
-    /// Inverse-time `I^2 t` thermal trip integral threshold [A^2 s].
-    pub thermal_trip_i2t_a2_s: f64,
-    /// Instantaneous magnetic trip multiple of `rated_current_a` (e.g. `6.0`).
-    pub magnetic_trip_multiple: f64,
-    /// Breaker thermal cooling time constant [s] (e.g. `180.0`).
-    pub thermal_cool_tau_s: f64,
+fn look<'a>(v: &'a Json, path: &[&str]) -> Option<&'a Json> {
+    path.iter().try_fold(v, |v, key| match v {
+        Json::Object(m) => field(m, key),
+        _ => None,
+    })
 }
 
-impl Default for ServicePanelSpec {
-    fn default() -> Self {
-        Self {
-            phases: 3,
-            nominal_voltage_v: 208.0,
-            rated_current_a: 400.0,
-            source_resistance_ohm: 0.008,
-            thermal_trip_i2t_a2_s: 1.8e6,
-            magnetic_trip_multiple: 6.0,
-            thermal_cool_tau_s: 180.0,
-        }
+fn number(v: &Json, path: &[&str]) -> Option<f64> {
+    match look(v, path) {
+        Some(Json::Number(n)) => Some(*n),
+        _ => None,
     }
 }
 
-/// Lumped thermal specification for one commercial cooking cavity in the morning ramp.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CavityLoadSpec {
-    /// Vendor-agnostic fixture identifier.
-    pub fixture_id: String,
-    /// Generic archetype identifier (`NSF-*`).
-    pub archetype_id: String,
-    /// Rated electrical preheat input power [kW].
-    pub rated_power_kw: f64,
-    /// Effective electrical-to-cavity heating efficiency in `(0, 1]`.
-    pub heating_efficiency: f64,
-    /// Effective cavity + steel/oil thermal capacitance [J/K].
-    pub thermal_capacitance_j_k: f64,
-    /// Overall heat loss conductance to kitchen ambient [W/K].
-    pub loss_ua_w_k: f64,
-    /// Required service-ready temperature at deadline `t0_min` [C].
-    pub target_temp_c: f64,
-    /// Maximum allowed preheat readiness tolerance below `target_temp_c` [C].
-    pub ready_tol_c: f64,
-}
-
-/// 180 F NSF-3 sanitizing dish-pit booster heater with thermal-buffer tank.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct BoosterHeaterSpec {
-    /// Rated electrical heating element power [kW] (e.g. `36.0`).
-    pub rated_power_kw: f64,
-    /// Insulated buffer tank liquid water volume [L] (e.g. `75.0`).
-    pub tank_volume_l: f64,
-    /// Tank jacket standby heat loss conductance [W/K].
-    pub tank_ua_w_k: f64,
-    /// Hot-water supply inlet temperature [C] (`140 F = 60.0 C`).
-    pub inlet_temp_c: f64,
-    /// Upper buffer precharge temperature ceiling [C] (`192 F = 88.89 C`).
-    pub max_buffer_temp_c: f64,
-    /// Active morning dish-wash rinse draw duration [min].
-    pub wash_duration_min: usize,
-    /// Average sanitizing rinse hot-water draw mass rate during wash window [kg/s].
-    pub wash_draw_kg_s: f64,
-}
-
-impl Default for BoosterHeaterSpec {
-    fn default() -> Self {
-        Self {
-            rated_power_kw: 36.0,
-            tank_volume_l: 75.0,
-            tank_ua_w_k: 12.0,
-            inlet_temp_c: 60.0,
-            max_buffer_temp_c: 88.89,
-            wash_duration_min: 22,
-            wash_draw_kg_s: 0.115,
-        }
+fn word<'a>(v: &'a Json, path: &[&str]) -> &'a str {
+    match look(v, path) {
+        Some(Json::String(s)) => s,
+        _ => "",
     }
 }
 
-/// Walk-in freezer/cooler electric evaporator defrost load specification.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct ElectricDefrostSpec {
-    /// Electric defrost heater + condensate drain power [kW].
-    pub power_kw: f64,
-    /// Duration of one defrost cycle [min].
-    pub duration_min: usize,
-    /// Earliest permitted defrost start minute in morning horizon.
-    pub earliest_start_min: usize,
-    /// Latest permitted defrost start minute in morning horizon.
-    pub latest_start_min: usize,
-}
-
-impl Default for ElectricDefrostSpec {
-    fn default() -> Self {
-        Self {
-            power_kw: 9.6,
-            duration_min: 22,
-            earliest_start_min: 0,
-            latest_start_min: 95,
-        }
+fn list<'a>(v: &'a Json, path: &[&str]) -> &'a [Json] {
+    match look(v, path) {
+        Some(Json::Array(a)) => a,
+        _ => &[],
     }
 }
 
-/// Complete problem specification for the 15-minute peak-kW demand-charge shaver.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DemandShaverConfig {
-    /// Vendor-agnostic archetype identifier for the study site.
-    pub archetype_id: String,
-    /// Commercial service panel parameters (`phases: 1 | 3`).
-    pub panel: ServicePanelSpec,
-    /// Total morning simulation horizon [min] (e.g. `150` min from 05:00 to 07:30).
-    pub horizon_min: usize,
-    /// Ready-for-service deadline `T_0` [min] (e.g. `120` min = 07:00 AM).
-    pub ready_deadline_min: usize,
-    /// Kitchen ambient temperature [C].
-    pub ambient_temp_c: f64,
-    /// Continuous non-deferrable baseload (compressors, fans, lighting, POS) [kW].
-    pub baseload_kw: f64,
-    /// Monthly utility peak-demand ratchet tariff [USD / (kW month)].
-    pub demand_tariff_usd_per_kw_mo: f64,
-    /// Heavy cooking cavities requiring readiness by `ready_deadline_min`.
-    pub cavities: Vec<CavityLoadSpec>,
-    /// Dish-pit 180 F sanitizing booster heater.
-    pub booster: BoosterHeaterSpec,
-    /// Walk-in electric defrost load.
-    pub defrost: ElectricDefrostSpec,
+/// A number the kitchen report must hold here.
+fn reported(v: &Json, path: &[&str]) -> Result<f64, String> {
+    number(v, path).ok_or_else(|| format!("the kitchen report has no {}", path.join(".")))
 }
 
-impl DemandShaverConfig {
-    /// Canonical commercial kitchen morning ramp (`208 V 3-ph 400 A`, 2x 18.9 kW combis,
-    /// 21.6 kW clamshell griddle, 22.0 kW twin fryer, 36.0 kW 180 F booster, 9.6 kW defrost).
-    #[must_use]
-    pub fn canonical_commercial_morning() -> Self {
-        Self {
-            archetype_id: "ARCH-KITCHEN-MORNING-DEMAND-V1".to_string(),
-            panel: ServicePanelSpec::default(),
-            horizon_min: 150,
-            ready_deadline_min: 120,
-            ambient_temp_c: 22.0,
-            baseload_kw: 14.0,
-            demand_tariff_usd_per_kw_mo: 22.5,
-            cavities: vec![
-                CavityLoadSpec {
-                    fixture_id: "combi-1".to_string(),
-                    archetype_id: "NSF-COMBI-OVEN-10PAN-ELEC".to_string(),
-                    rated_power_kw: 18.9,
-                    heating_efficiency: 0.90,
-                    thermal_capacitance_j_k: 48_000.0,
-                    loss_ua_w_k: 21.0,
-                    target_temp_c: 205.0,
-                    ready_tol_c: 1.0,
-                },
-                CavityLoadSpec {
-                    fixture_id: "combi-2".to_string(),
-                    archetype_id: "NSF-COMBI-OVEN-10PAN-ELEC".to_string(),
-                    rated_power_kw: 18.9,
-                    heating_efficiency: 0.90,
-                    thermal_capacitance_j_k: 48_000.0,
-                    loss_ua_w_k: 21.0,
-                    target_temp_c: 195.0,
-                    ready_tol_c: 1.0,
-                },
-                CavityLoadSpec {
-                    fixture_id: "clamshell-griddle-1".to_string(),
-                    archetype_id: "NSF-GRIDDLE-CLAMSHELL-36IN".to_string(),
-                    rated_power_kw: 21.6,
-                    heating_efficiency: 0.88,
-                    thermal_capacitance_j_k: 95_000.0,
-                    loss_ua_w_k: 28.0,
-                    target_temp_c: 190.0,
-                    ready_tol_c: 1.0,
-                },
-                CavityLoadSpec {
-                    fixture_id: "twin-fryer-1".to_string(),
-                    archetype_id: "NSF-FRYER-TWIN-BATTERY-32IN".to_string(),
-                    rated_power_kw: 22.0,
-                    heating_efficiency: 0.92,
-                    thermal_capacitance_j_k: 95_340.0,
-                    loss_ua_w_k: 25.0,
-                    target_temp_c: 177.0,
-                    ready_tol_c: 1.0,
-                },
-            ],
-            booster: BoosterHeaterSpec::default(),
-            defrost: ElectricDefrostSpec::default(),
+fn opt(v: Option<f64>) -> Json {
+    v.map_or(Json::Null, |x| num(round3(x)))
+}
+
+fn folder(path: &Path) -> &Path {
+    path.parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."))
+}
+
+/// One appliance of the start-up card beside its time in the operator's schedule.
+struct SwitchOn {
+    id: String,
+    own_on_s: f64,
+    own_ready_s: f64,
+    on_s: f64,
+    ready_s: f64,
+    ready_by_s: f64,
+}
+
+/// `request` with the switch-on times of `rows` in its schedule, and no start-up card.
+fn with_switch_on(request: &Json, day_type: &str, rows: &[SwitchOn]) -> Result<String, String> {
+    fn go<'a>(v: &'a mut Json, key: &str) -> Option<&'a mut Json> {
+        match v {
+            Json::Object(m) => m.get_mut(key),
+            _ => None,
         }
     }
-}
-
-/// Decision vector defining one morning preheat, booster-buffer, and defrost schedule.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DemandSchedule {
-    /// Minute each cavity starts preheating (`0..ready_deadline_min`).
-    pub cavity_start_min: Vec<usize>,
-    /// Minute the booster heater begins precharging its buffer tank.
-    pub booster_precharge_start_min: usize,
-    /// Staged power cap for booster heater during precharge/makeup [kW] (`<= rated_power_kw`).
-    pub booster_power_cap_kw: f64,
-    /// Minute the morning sanitizing wash window starts.
-    pub wash_start_min: usize,
-    /// Minute the walk-in electric defrost window starts.
-    pub defrost_start_min: usize,
-}
-
-impl DemandSchedule {
-    /// Naive uncoordinated morning switch-on: staff turns everything on simultaneously
-    /// 30 min before service while morning dish prep and walk-in defrost overlap.
-    #[must_use]
-    pub fn uncoordinated_baseline(cfg: &DemandShaverConfig) -> Self {
-        let start = cfg.ready_deadline_min.saturating_sub(30);
-        Self {
-            cavity_start_min: vec![start; cfg.cavities.len()],
-            booster_precharge_start_min: start,
-            booster_power_cap_kw: cfg.booster.rated_power_kw,
-            wash_start_min: start + 2,
-            defrost_start_min: (start + 1).min(cfg.defrost.latest_start_min),
+    let mut changed = request.clone();
+    if let Some(Json::Object(operation)) = go(&mut changed, "operation") {
+        operation.remove("startup");
+    }
+    for r in rows {
+        let path = [
+            "operation",
+            "schedule",
+            "day_types",
+            day_type,
+            "appliances",
+            &r.id,
+            "on",
+        ];
+        let on = path.iter().try_fold(&mut changed, |v, key| go(v, key));
+        let Some(Json::Array(spans)) = on else {
+            return Err(format!("{} has no switch-on time on {day_type}", r.id));
+        };
+        if let Some(Json::Array(ends)) = spans.first_mut()
+            && let Some(start) = ends.first_mut()
+        {
+            *start = num(r.on_s);
         }
     }
+    write_canonical_json(&changed).map_err(|e| e.to_string())
 }
 
-/// Full electrical and thermal simulation outcome for a [`DemandSchedule`].
-#[derive(Debug, Clone, PartialEq)]
-pub struct DemandSimulationReport {
-    /// Peak rolling 15-minute (900 s) electrical demand from [`UtilityDemandMeterComponent`] [kW].
-    pub peak_15min_kw: f64,
-    /// Peak instantaneous 1-minute bus power [kW].
-    pub peak_instant_kw: f64,
-    /// Cumulative electrical energy consumed over the horizon [kWh].
-    pub cumulative_kwh: f64,
-    /// Number of NEC 210.20 breaker trip steps (`0` required).
-    pub breaker_trip_count: usize,
-    /// Number of minutes exceeding NEC 210.20 80% continuous rating.
-    pub nec_warning_minutes: usize,
-    /// Panel NEC 210.20 80% continuous power limit [kW] (`sqrt(3)*V*I*0.80` for 3-ph).
-    pub nec_continuous_limit_kw: f64,
-    /// Minimum booster tank temperature observed during active sanitizing wash [C].
-    pub min_wash_booster_temp_c: f64,
-    /// Whether `min_wash_booster_temp_c >= NSF3_SANITIZE_FLOOR_C` (`180 F`).
-    pub sanitize_floor_met: bool,
-    /// Final cavity temperatures at service deadline `T_0` [C].
-    pub cavity_temps_at_t0_c: Vec<f64>,
-    /// Whether every cavity reached `target_temp_c - ready_tol_c` by `T_0`.
-    pub all_cavities_ready_by_t0: bool,
-    /// Overall hard constraint feasibility.
-    pub feasible: bool,
-}
-
-/// Complete demand-shaver optimization report comparing naive baseline vs shaved schedule.
-#[derive(Debug, Clone, PartialEq)]
-pub struct DemandShaverReport {
-    /// Vendor-agnostic archetype identifier.
-    pub archetype_id: String,
-    /// Non-waivable design-screen disclaimer.
-    pub disclaimer: String,
-    /// Explicit 3-phase vs 1-phase NEC 210.20 continuous limit delta fraction (`-0.42265`).
-    pub single_phase_error_fraction: f64,
-    /// Naive simultaneous morning schedule.
-    pub baseline_schedule: DemandSchedule,
-    /// Baseline simulation outcome.
-    pub baseline: DemandSimulationReport,
-    /// Optimized peak-shaved schedule.
-    pub optimized_schedule: DemandSchedule,
-    /// Optimized simulation outcome.
-    pub optimized: DemandSimulationReport,
-    /// Exact rolling 15-minute peak-kW reduction [kW].
-    pub peak_shave_kw: f64,
-    /// Exact rolling 15-minute peak-kW reduction [%].
-    pub peak_shave_pct: f64,
-    /// Projected monthly utility demand-charge savings [USD/month].
-    pub monthly_demand_savings_usd: f64,
-    /// Total candidate evaluations executed by deterministic DFO search.
-    pub evaluations: usize,
-}
-
-/// Compute exact NEC 210.20 continuous-load limit discrepancy when a 3-phase commercial
-/// panel is mis-modeled as single-phase (`(1 - sqrt(3)) / sqrt(3) = -42.265%`).
-#[must_use]
-pub fn single_phase_vs_three_phase_nec_error(voltage_v: f64, rated_a: f64) -> f64 {
-    let p1 = 0.80 * voltage_v * rated_a;
-    let p3 = 0.80 * det::sqrt(3.0) * voltage_v * rated_a;
-    (p1 - p3) / p3
-}
-
-/// Step the real `KM6.1b` [`BreakerPanelComponent`] and [`UtilityDemandMeterComponent`]
-/// across the morning horizon for one candidate [`DemandSchedule`].
+/// When to switch each appliance on, for a `kitchen-run` request read from `dir`: the start-up card of its
+/// `operation.startup` against the times in its own `operation.schedule`. The month is run with the operator's
+/// times and with the card's, and the two bills are compared.
+///
+/// The operator's schedule is the only baseline. When it already does as well, the answer is to keep it. The
+/// highest 15 minutes of the month never rise.
 ///
 /// # Errors
-/// Returns [`KitchenCapexError`] on invalid panel/schedule bounds or component failure.
-pub fn simulate_demand_schedule(
-    cfg: &DemandShaverConfig,
-    sched: &DemandSchedule,
-) -> Result<DemandSimulationReport, KitchenCapexError> {
-    validate_archetype_id(&cfg.archetype_id).map_err(KitchenCapexError::OemBrandLeak)?;
-    if cfg.horizon_min < 30
-        || cfg.ready_deadline_min == 0
-        || cfg.ready_deadline_min > cfg.horizon_min
-    {
-        return Err(KitchenCapexError::InvalidInput(
-            "invalid horizon_min or ready_deadline_min".to_string(),
+/// A request without a schedule or a start-up card, or anything `kitchen-run` refuses.
+#[allow(clippy::too_many_lines)]
+pub fn demand_shave(request: &str, dir: &Path) -> Result<Json, String> {
+    let root = parse_canonical_json(request).map_err(|e| format!("request JSON: {e}"))?;
+    if word(&root, &["schema"]) != KITCHEN_RUN_REQUEST_SCHEMA {
+        return Err(format!(
+            "demand-shave reads your kitchen file, the one `kitchen-run` takes (schema \
+             {KITCHEN_RUN_REQUEST_SCHEMA:?})"
         ));
     }
-    if cfg.cavities.is_empty() || sched.cavity_start_min.len() != cfg.cavities.len() {
-        return Err(KitchenCapexError::InvalidInput(
-            "cavity_start_min length must match cavities".to_string(),
-        ));
-    }
-    if cfg.booster.rated_power_kw <= 0.0 || cfg.booster.tank_volume_l <= 0.0 {
-        return Err(KitchenCapexError::InvalidInput(
-            "booster rated_power_kw and tank_volume_l must be positive".to_string(),
-        ));
-    }
-    if cfg.defrost.earliest_start_min > cfg.defrost.latest_start_min {
-        return Err(KitchenCapexError::InvalidInput(
-            "defrost earliest_start_min must be <= latest_start_min".to_string(),
-        ));
-    }
-    if !(sched.booster_power_cap_kw.is_finite()
-        && sched.booster_power_cap_kw > 0.0
-        && sched.booster_power_cap_kw <= cfg.booster.rated_power_kw + 1.0e-9)
-    {
-        return Err(KitchenCapexError::InvalidInput(
-            "booster_power_cap_kw out of range".to_string(),
-        ));
-    }
-
-    // Branches: [baseload, cavities..., booster, defrost]
-    let branch_count = cfg.cavities.len() + 3;
-    let panel = BreakerPanelComponent::new(
-        cfg.panel.phases,
-        cfg.panel.nominal_voltage_v,
-        cfg.panel.rated_current_a,
-        cfg.panel.source_resistance_ohm,
-        branch_count,
-        cfg.panel.thermal_trip_i2t_a2_s,
-        cfg.panel.magnetic_trip_multiple,
-        cfg.panel.thermal_cool_tau_s,
-    )
-    .map_err(|e| KitchenCapexError::UtilityComponent(format!("{e:?}")))?;
-    let meter = UtilityDemandMeterComponent::standard_15min()
-        .map_err(|e| KitchenCapexError::UtilityComponent(format!("{e:?}")))?;
-
-    let k_phase = panel.phase_factor();
-    let v_nom = cfg.panel.nominal_voltage_v;
-    let nec_continuous_limit_kw = panel.nec_210_20_continuous_limit_w() / 1000.0;
-
-    let mut panel_state = BreakerPanelState::closed(v_nom)
-        .map_err(|e| KitchenCapexError::UtilityComponent(format!("{e:?}")))?;
-    let mut meter_state = UtilityDemandMeterState::zero();
-
-    let mut cavity_temps: Vec<f64> = vec![cfg.ambient_temp_c; cfg.cavities.len()];
-    let mut cavity_temps_at_t0: Vec<f64> = vec![cfg.ambient_temp_c; cfg.cavities.len()];
-    let c_tank_j_k = cfg.booster.tank_volume_l * WATER_CP_J_KG_K;
-    let mut tank_temp_c = cfg.booster.inlet_temp_c;
-    let mut min_wash_temp_c = f64::INFINITY;
-
-    let mut breaker_trip_count = 0_usize;
-    let mut nec_warning_minutes = 0_usize;
-    let mut peak_instant_kw = 0.0_f64;
-
-    let mut branch_currents_a = vec![0.0_f64; branch_count];
-    let mut panel_out = [0.0_f64; 5];
-    let mut meter_out = [0.0_f64; 5];
-    let dt_s = 60.0_f64;
-
-    let gate = CancelGate::new_clock_free();
-    let pool = ArenaPool::new(ArenaConfig::default());
-
-    let sim_res: Result<(), KitchenCapexError> = pool.scope(|arena| {
-        let cx = Cx::new(
-            &gate,
-            arena,
-            StreamKey {
-                seed: 74_001,
-                kernel_id: 74,
-                tile: 0,
-                iteration: 0,
-            },
-            Budget::INFINITE,
-            ExecMode::Deterministic,
-        );
-
-        for minute in 0..cfg.horizon_min {
-            // 1. Baseload branch
-            branch_currents_a[0] = (cfg.baseload_kw * 1000.0) / (k_phase * v_nom);
-
-            // 2. Heavy cooking cavities with explicit lumped thermal ODE & proportional thermostat
-            for (idx, cav) in cfg.cavities.iter().enumerate() {
-                let p_kw = if minute < sched.cavity_start_min[idx] {
-                    0.0
-                } else {
-                    let t_curr = cavity_temps[idx];
-                    let q_loss_w = cav.loss_ua_w_k * (t_curr - cfg.ambient_temp_c).max(0.0);
-                    let e_needed_w =
-                        cav.thermal_capacitance_j_k * (cav.target_temp_c - t_curr).max(0.0) / dt_s;
-                    let req_el_kw = ((e_needed_w + q_loss_w) / cav.heating_efficiency) / 1000.0;
-                    req_el_kw.clamp(0.0, cav.rated_power_kw)
-                };
-                branch_currents_a[1 + idx] = (p_kw * 1000.0) / (k_phase * v_nom);
-
-                // Integrate cavity temperature over 60 s using 4 substeps for unconditional stability.
-                let sub_dt = dt_s / 4.0;
-                let mut t = cavity_temps[idx];
-                for _ in 0..4 {
-                    let q_in = cav.heating_efficiency * p_kw * 1000.0;
-                    let q_loss = cav.loss_ua_w_k * (t - cfg.ambient_temp_c);
-                    t += ((q_in - q_loss) / cav.thermal_capacitance_j_k) * sub_dt;
-                }
-                cavity_temps[idx] = t.min(cav.target_temp_c + 2.0);
-            }
-
-            // 3. 36 kW 180 F Dish-Pit Sanitizing Booster Heater with thermal-buffer tank
-            let in_wash = minute >= sched.wash_start_min
-                && minute < sched.wash_start_min + cfg.booster.wash_duration_min;
-            let precharge_active = minute >= sched.booster_precharge_start_min;
-            let m_draw = if in_wash {
-                cfg.booster.wash_draw_kg_s
-            } else {
-                0.0
-            };
-
-            let target_tank_c = if in_wash {
-                NSF3_SANITIZE_FLOOR_C + 2.5
-            } else if precharge_active && minute < sched.wash_start_min {
-                cfg.booster.max_buffer_temp_c
-            } else {
-                cfg.booster.inlet_temp_c
-            };
-
-            let booster_kw = if precharge_active || in_wash {
-                let q_loss_w =
-                    cfg.booster.tank_ua_w_k * (tank_temp_c - cfg.ambient_temp_c).max(0.0);
-                let q_draw_w =
-                    m_draw * WATER_CP_J_KG_K * (tank_temp_c - cfg.booster.inlet_temp_c).max(0.0);
-                let q_raise_w = c_tank_j_k * (target_tank_c - tank_temp_c).max(0.0) / dt_s;
-                let cap_kw = if in_wash && tank_temp_c < NSF3_SANITIZE_FLOOR_C + 1.5 {
-                    cfg.booster.rated_power_kw
-                } else {
-                    sched.booster_power_cap_kw
-                };
-                ((q_loss_w + q_draw_w + q_raise_w) / 1000.0).clamp(0.0, cap_kw)
-            } else {
-                0.0
-            };
-            branch_currents_a[1 + cfg.cavities.len()] = (booster_kw * 1000.0) / (k_phase * v_nom);
-
-            // Integrate booster buffer tank over 60 s (4 substeps) and track wash sanitize floor.
-            let sub_dt = dt_s / 4.0;
-            for _ in 0..4 {
-                let q_in = booster_kw * 1000.0;
-                let q_loss = cfg.booster.tank_ua_w_k * (tank_temp_c - cfg.ambient_temp_c);
-                let q_draw = m_draw * WATER_CP_J_KG_K * (tank_temp_c - cfg.booster.inlet_temp_c);
-                tank_temp_c += ((q_in - q_loss - q_draw) / c_tank_j_k) * sub_dt;
-                if in_wash && tank_temp_c < min_wash_temp_c {
-                    min_wash_temp_c = tank_temp_c;
-                }
-            }
-
-            // 4. Walk-in electric defrost window
-            let in_defrost = minute >= sched.defrost_start_min
-                && minute < sched.defrost_start_min + cfg.defrost.duration_min;
-            let defrost_kw = if in_defrost {
-                cfg.defrost.power_kw
-            } else {
-                0.0
-            };
-            branch_currents_a[2 + cfg.cavities.len()] = (defrost_kw * 1000.0) / (k_phase * v_nom);
-
-            // 5. Step real KM6.1b BreakerPanelComponent and UtilityDemandMeterComponent
-            let mut next_panel = panel_state.clone();
-            panel
-                .propose(
-                    &panel_state,
-                    dt_s,
-                    &branch_currents_a,
-                    &mut next_panel,
-                    &mut panel_out,
-                    &cx,
-                )
-                .map_err(|e| KitchenCapexError::UtilityComponent(format!("{e:?}")))?;
-            panel_state = next_panel;
-
-            if panel_state.tripped {
-                breaker_trip_count += 1;
-            }
-            if panel_state.nec_warning {
-                nec_warning_minutes += 1;
-            }
-            let bus_power_kw = panel_out[2] / 1000.0;
-            if bus_power_kw > peak_instant_kw {
-                peak_instant_kw = bus_power_kw;
-            }
-
-            let mut next_meter = meter_state.clone();
-            meter
-                .propose(
-                    &meter_state,
-                    dt_s,
-                    &[bus_power_kw, 0.0],
-                    &mut next_meter,
-                    &mut meter_out,
-                    &cx,
-                )
-                .map_err(|e| KitchenCapexError::UtilityComponent(format!("{e:?}")))?;
-            meter_state = next_meter;
-
-            if minute + 1 == cfg.ready_deadline_min {
-                cavity_temps_at_t0.clone_from(&cavity_temps);
-            }
+    for (key, what) in [
+        (
+            "schedule",
+            "when each appliance runs now: a saving is measured against your own day, so without it none is given",
+        ),
+        (
+            "startup",
+            "the day_type, staff_arrive_s, and in ready_by the time each appliance must be hot",
+        ),
+    ] {
+        if look(&root, &["operation", key]).is_none() {
+            return Err(format!(
+                "operation.{key} is missing from the kitchen file. It says {what}"
+            ));
         }
-        Ok(())
-    });
-    sim_res?;
-
-    if !min_wash_temp_c.is_finite() {
-        min_wash_temp_c = tank_temp_c;
     }
-    let sanitize_floor_met = min_wash_temp_c >= NSF3_SANITIZE_FLOOR_C - 0.05;
-    let all_cavities_ready_by_t0 = cfg
-        .cavities
+    let mut session = Session::default();
+    let own = screen_in_session(request, dir, &mut session)?;
+    let card =
+        look(&own, &["bill", "startup_card"]).ok_or("the kitchen report has no start-up card")?;
+    let day_type = word(card, &["day_type"]);
+    let mut rows = Vec::new();
+    for row in list(card, &["rows"]) {
+        let id = word(row, &["fixture_id"]);
+        let spans = [
+            "operation",
+            "schedule",
+            "day_types",
+            day_type,
+            "appliances",
+            id,
+            "on",
+        ];
+        let own_on_s = match list(&root, &spans).first() {
+            Some(Json::Array(ends)) => ends.first().and_then(|start| number(start, &[])),
+            _ => None,
+        }
+        .ok_or_else(|| format!("{id} has no switch-on time on {day_type}"))?;
+        rows.push(SwitchOn {
+            id: id.to_owned(),
+            own_on_s,
+            own_ready_s: own_on_s + reported(row, &["preheat_s"])?,
+            on_s: reported(row, &["switch_on_s"])?,
+            ready_s: reported(row, &["ready_s"])?,
+            ready_by_s: reported(row, &["ready_by_s"])?,
+        });
+    }
+    let late: Vec<String> = rows
         .iter()
-        .zip(&cavity_temps_at_t0)
-        .all(|(c, &t)| t >= c.target_temp_c - c.ready_tol_c);
-    let feasible = breaker_trip_count == 0
-        && nec_warning_minutes == 0
-        && sanitize_floor_met
-        && all_cavities_ready_by_t0;
+        .filter(|r| r.own_ready_s > r.ready_by_s + 1.0e-6)
+        .map(|r| {
+            format!(
+                "{} is switched on at {} and hot at {}, after {}",
+                r.id,
+                clock(r.own_on_s),
+                clock(r.own_ready_s),
+                clock(r.ready_by_s)
+            )
+        })
+        .collect();
+    let moves: Vec<String> = rows
+        .iter()
+        .filter(|r| (r.on_s - r.own_on_s).abs() > 1.0e-6)
+        .map(|r| {
+            format!(
+                "{} at {} instead of {}",
+                r.id,
+                clock(r.on_s),
+                clock(r.own_on_s)
+            )
+        })
+        .collect();
 
-    Ok(DemandSimulationReport {
-        peak_15min_kw: meter_state.peak_demand_kw,
-        peak_instant_kw,
-        cumulative_kwh: meter_state.cumulative_kwh,
-        breaker_trip_count,
-        nec_warning_minutes,
-        nec_continuous_limit_kw,
-        min_wash_booster_temp_c: min_wash_temp_c,
-        sanitize_floor_met,
-        cavity_temps_at_t0_c: cavity_temps_at_t0,
-        all_cavities_ready_by_t0,
-        feasible,
-    })
-}
-
-/// Scalar penalized objective minimized by deterministic DFO demand-shaver search.
-fn demand_objective(report: &DemandSimulationReport) -> f64 {
-    let mut score = report.peak_15min_kw + 0.015 * report.peak_instant_kw;
-    if report.breaker_trip_count > 0 {
-        score += 10_000.0 * (report.breaker_trip_count as f64);
-    }
-    if report.nec_warning_minutes > 0 {
-        score += 500.0 * (report.nec_warning_minutes as f64);
-    }
-    if !report.sanitize_floor_met {
-        let deficit = (NSF3_SANITIZE_FLOOR_C - report.min_wash_booster_temp_c).max(0.0);
-        score += 2_000.0 + 400.0 * deficit;
-    }
-    if !report.all_cavities_ready_by_t0 {
-        score += 4_000.0;
-    }
-    score
-}
-
-/// Optimize morning preheat offsets, 36 kW booster precharge/wash staggering, and
-/// walk-in defrost timing using deterministic multi-start coordinate pattern search.
-///
-/// # Errors
-/// Returns [`KitchenCapexError`] if inputs are invalid or utility components refuse stepping.
-pub fn optimize_peak_demand_shaver(
-    cfg: &DemandShaverConfig,
-) -> Result<DemandShaverReport, KitchenCapexError> {
-    let baseline_schedule = DemandSchedule::uncoordinated_baseline(cfg);
-    let baseline = simulate_demand_schedule(cfg, &baseline_schedule)?;
-
-    // Build deterministic staggered seed schedules spanning the morning horizon.
-    let n_cav = cfg.cavities.len();
-    let mut candidates: Vec<DemandSchedule> = Vec::new();
-    let max_wash_start = cfg
-        .horizon_min
-        .saturating_sub(cfg.booster.wash_duration_min + 2);
-
-    let min_booster_cap_kw = (cfg.booster.rated_power_kw * 0.25).min(10.0).max(1.0);
-    let min_wash_start = 15_usize.min(max_wash_start);
-
-    // Seed 1: Early defrost -> booster precharge -> staggered heavy-to-light cavities
-    let mut stagger_1 = Vec::with_capacity(n_cav);
-    for i in 0..n_cav {
-        let off = 28 + i * 20;
-        stagger_1.push(off.min(cfg.ready_deadline_min.saturating_sub(18)));
-    }
-    candidates.push(DemandSchedule {
-        cavity_start_min: stagger_1,
-        booster_precharge_start_min: 12.min(max_wash_start),
-        booster_power_cap_kw: (cfg.booster.rated_power_kw * 0.45)
-            .clamp(min_booster_cap_kw, cfg.booster.rated_power_kw),
-        wash_start_min: 38.min(max_wash_start),
-        defrost_start_min: cfg.defrost.earliest_start_min,
-    });
-
-    // Seed 2: Early booster precharge + early wash -> staggered cavities -> late defrost
-    let mut stagger_2 = Vec::with_capacity(n_cav);
-    for i in 0..n_cav {
-        let off = 42 + i * 16;
-        stagger_2.push(off.min(cfg.ready_deadline_min.saturating_sub(16)));
-    }
-    candidates.push(DemandSchedule {
-        cavity_start_min: stagger_2,
-        booster_precharge_start_min: 0,
-        booster_power_cap_kw: (cfg.booster.rated_power_kw * 0.40)
-            .clamp(min_booster_cap_kw, cfg.booster.rated_power_kw),
-        wash_start_min: 20.min(max_wash_start),
-        defrost_start_min: cfg.defrost.earliest_start_min,
-    });
-
-    // Seed 3: Early cavities (griddle & fryer first) -> mid defrost -> late booster/wash
-    let mut stagger_3 = Vec::with_capacity(n_cav);
-    for i in 0..n_cav {
-        let rev = n_cav - 1 - i;
-        let off = 6 + rev * 22;
-        stagger_3.push(off.min(cfg.ready_deadline_min.saturating_sub(18)));
-    }
-    candidates.push(DemandSchedule {
-        cavity_start_min: stagger_3,
-        booster_precharge_start_min: 84.min(max_wash_start.saturating_sub(18)),
-        booster_power_cap_kw: (cfg.booster.rated_power_kw * 0.50)
-            .clamp(min_booster_cap_kw, cfg.booster.rated_power_kw),
-        wash_start_min: 108.min(max_wash_start),
-        defrost_start_min: cfg.defrost.earliest_start_min,
-    });
-
-    let mut evaluations = 1_usize; // baseline
-    let mut best_sched = baseline_schedule.clone();
-    let mut best_rep = baseline.clone();
-    let mut best_obj = demand_objective(&best_rep);
-
-    for cand in candidates {
-        let rep = simulate_demand_schedule(cfg, &cand)?;
-        evaluations += 1;
-        let obj = demand_objective(&rep);
-        if obj < best_obj {
-            best_sched = cand;
-            best_rep = rep;
-            best_obj = obj;
-        }
-    }
-
-    // Deterministic multi-scale coordinate pattern search (DFO) over offsets & booster cap.
-    let step_sizes_min: [isize; 3] = [12, 5, 2];
-    let cap_steps_kw: [f64; 3] = [6.0, 3.0, 1.5];
-
-    for (round_idx, &step_m) in step_sizes_min.iter().enumerate() {
-        let mut improved = true;
-        let mut pass = 0_usize;
-        while improved && pass < 5 {
-            improved = false;
-            pass += 1;
-
-            // Optimize each cavity start minute
-            for c_idx in 0..n_cav {
-                let orig = best_sched.cavity_start_min[c_idx];
-                let max_start = cfg.ready_deadline_min.saturating_sub(8);
-                for delta in [-step_m, step_m] {
-                    let next = orig.saturating_add_signed(delta).min(max_start);
-                    if next == orig {
-                        continue;
-                    }
-                    let mut trial = best_sched.clone();
-                    trial.cavity_start_min[c_idx] = next;
-                    let rep = simulate_demand_schedule(cfg, &trial)?;
-                    evaluations += 1;
-                    let obj = demand_objective(&rep);
-                    if obj + 1.0e-6 < best_obj {
-                        best_sched = trial;
-                        best_rep = rep;
-                        best_obj = obj;
-                        improved = true;
-                    }
-                }
-            }
-
-            // Optimize booster precharge start minute
-            let orig_pre = best_sched.booster_precharge_start_min;
-            for delta in [-step_m, step_m] {
-                let next = orig_pre
-                    .saturating_add_signed(delta)
-                    .min(best_sched.wash_start_min);
-                if next == orig_pre {
-                    continue;
-                }
-                let mut trial = best_sched.clone();
-                trial.booster_precharge_start_min = next;
-                let rep = simulate_demand_schedule(cfg, &trial)?;
-                evaluations += 1;
-                let obj = demand_objective(&rep);
-                if obj + 1.0e-6 < best_obj {
-                    best_sched = trial;
-                    best_rep = rep;
-                    best_obj = obj;
-                    improved = true;
-                }
-            }
-
-            // Optimize booster power cap [kW]
-            let orig_cap = best_sched.booster_power_cap_kw;
-            let cap_delta = cap_steps_kw[round_idx];
-            for delta in [-cap_delta, cap_delta] {
-                let next_cap =
-                    (orig_cap + delta).clamp(min_booster_cap_kw, cfg.booster.rated_power_kw);
-                if (next_cap - orig_cap).abs() < 1.0e-6 {
-                    continue;
-                }
-                let mut trial = best_sched.clone();
-                trial.booster_power_cap_kw = next_cap;
-                let rep = simulate_demand_schedule(cfg, &trial)?;
-                evaluations += 1;
-                let obj = demand_objective(&rep);
-                if obj + 1.0e-6 < best_obj {
-                    best_sched = trial;
-                    best_rep = rep;
-                    best_obj = obj;
-                    improved = true;
-                }
-            }
-
-            // Optimize sanitizing wash window start minute
-            let orig_wash = best_sched.wash_start_min;
-            for delta in [-step_m, step_m] {
-                let next_wash = orig_wash
-                    .saturating_add_signed(delta)
-                    .clamp(min_wash_start, max_wash_start);
-                if next_wash == orig_wash {
-                    continue;
-                }
-                let mut trial = best_sched.clone();
-                trial.wash_start_min = next_wash;
-                if trial.booster_precharge_start_min > next_wash {
-                    trial.booster_precharge_start_min = next_wash.saturating_sub(15);
-                }
-                let rep = simulate_demand_schedule(cfg, &trial)?;
-                evaluations += 1;
-                let obj = demand_objective(&rep);
-                if obj + 1.0e-6 < best_obj {
-                    best_sched = trial;
-                    best_rep = rep;
-                    best_obj = obj;
-                    improved = true;
-                }
-            }
-
-            // Optimize walk-in electric defrost start minute
-            let orig_def = best_sched.defrost_start_min;
-            let def_hi = cfg
-                .defrost
-                .latest_start_min
-                .max(cfg.defrost.earliest_start_min);
-            for delta in [-step_m, step_m] {
-                let next_def = orig_def
-                    .saturating_add_signed(delta)
-                    .clamp(cfg.defrost.earliest_start_min, def_hi);
-                if next_def == orig_def {
-                    continue;
-                }
-                let mut trial = best_sched.clone();
-                trial.defrost_start_min = next_def;
-                let rep = simulate_demand_schedule(cfg, &trial)?;
-                evaluations += 1;
-                let obj = demand_objective(&rep);
-                if obj + 1.0e-6 < best_obj {
-                    best_sched = trial;
-                    best_rep = rep;
-                    best_obj = obj;
-                    improved = true;
-                }
-            }
-        }
-    }
-
-    let peak_shave_kw = (baseline.peak_15min_kw - best_rep.peak_15min_kw).max(0.0);
-    let peak_shave_pct = if baseline.peak_15min_kw > 1.0e-9 {
-        100.0 * peak_shave_kw / baseline.peak_15min_kw
+    let month = |report: &Json, key: &str| number(report, &["bill", "month", key]);
+    let peak = |report: &Json| reported(report, &["bill", "month", "peak_15min_kw"]);
+    let own_peak = peak(&own)?;
+    let tried = if moves.is_empty() {
+        own.clone()
     } else {
-        0.0
+        screen_in_session(&with_switch_on(&root, day_type, &rows)?, dir, &mut session)?
     };
-    let monthly_demand_savings_usd = peak_shave_kw * cfg.demand_tariff_usd_per_kw_mo;
-    let single_phase_error_fraction = single_phase_vs_three_phase_nec_error(
-        cfg.panel.nominal_voltage_v,
-        cfg.panel.rated_current_a,
-    );
+    let gain = |key: &str| month(&own, key).zip(month(&tried, key)).map(|(a, b)| a - b);
+    let pays = gain("total_cost").map_or(peak(&tried)? < own_peak, |saved| saved > 0.005);
+    let advice = if !late.is_empty() {
+        "too-late"
+    } else if pays && peak(&tried)? <= own_peak {
+        "change"
+    } else {
+        "keep"
+    };
+    let new = if advice == "keep" {
+        for r in &mut rows {
+            (r.on_s, r.ready_s) = (r.own_on_s, r.own_ready_s);
+        }
+        &own
+    } else {
+        &tried
+    };
+    let new_peak = peak(new)?;
+    let saved = |key: &str| month(&own, key).zip(month(new, key)).map(|(a, b)| a - b);
+    let total = saved("total_cost");
+    let demand = saved("demand_cost");
+    let energy = total.zip(demand).map(|(total, demand)| total - demand);
+    let currency = word(&own, &["bill", "currency"]);
 
-    Ok(DemandShaverReport {
-        archetype_id: cfg.archetype_id.clone(),
-        disclaimer: DESIGN_SCREEN_DISCLAIMER.to_string(),
-        single_phase_error_fraction,
-        baseline_schedule,
-        baseline,
-        optimized_schedule: best_sched,
-        optimized: best_rep,
-        peak_shave_kw,
-        peak_shave_pct,
-        monthly_demand_savings_usd,
-        evaluations,
-    })
+    let mut says = Vec::new();
+    if advice == "keep" {
+        says.push(format!(
+            "Keep your own switch-on times: no others were found that cost less and keep the month's highest 15 \
+             minutes at or below your {own_peak:.1} kW."
+        ));
+    } else {
+        if advice == "too-late" {
+            says.push(format!("Your own times are too late: {}.", late.join("; ")));
+        }
+        says.push(format!("Switch on {}.", moves.join(", ")));
+        says.push(format!(
+            "The highest 15 minutes of the month go from {own_peak:.1} kW to {new_peak:.1} kW."
+        ));
+        says.push(match (advice, total, demand, energy) {
+            ("change", Some(total), Some(demand), Some(energy)) => format!(
+                "That saves {total:.2} {currency} a month: {demand:.2} in demand charge, {energy:.2} in energy."
+            ),
+            (_, Some(total), ..) => format!(
+                "Being ready in time changes the month's bill by {:+.2} {currency}.",
+                -total
+            ),
+            _ => "Add operation.tariff to see what that does to the bill.".to_owned(),
+        });
+    }
+    let on_card = |id: &str| rows.iter().any(|r| r.id == id);
+    let fixed: Vec<&str> = list(&own, &["bill", "day_types"])
+        .iter()
+        .filter(|d| word(d, &["day_type"]) == day_type)
+        .flat_map(|d| list(d, &["appliances"]))
+        .map(|a| word(a, &["fixture_id"]))
+        .filter(|id| !on_card(id))
+        .collect();
+    let appliances = rows
+        .iter()
+        .map(|r| {
+            object(vec![
+                ("fixture_id", text(&r.id)),
+                ("your_switch_on", text(&clock(r.own_on_s))),
+                ("your_switch_on_s", num(r.own_on_s)),
+                ("your_ready", text(&clock(r.own_ready_s))),
+                ("your_ready_s", num(r.own_ready_s)),
+                ("switch_on", text(&clock(r.on_s))),
+                ("switch_on_s", num(r.on_s)),
+                ("ready", text(&clock(r.ready_s))),
+                ("ready_s", num(r.ready_s)),
+                ("ready_by", text(&clock(r.ready_by_s))),
+                ("ready_by_s", num(r.ready_by_s)),
+            ])
+        })
+        .collect();
+    let cut =
+        (advice == "change" && own_peak > 0.0).then(|| 100.0 * (own_peak - new_peak) / own_peak);
+    Ok(object(vec![
+        ("schema", text(SWITCH_ON_SCHEMA)),
+        ("is_commitment", Json::Bool(false)),
+        ("disclaimer", text(DESIGN_SCREEN_DISCLAIMER)),
+        ("advice", text(advice)),
+        ("says", strings(says.iter().map(String::as_str))),
+        ("day_type", text(day_type)),
+        ("staff_arrive", text(word(card, &["staff_arrive"]))),
+        ("left_as_scheduled", strings(fixed)),
+        (
+            "currency",
+            if currency.is_empty() {
+                Json::Null
+            } else {
+                text(currency)
+            },
+        ),
+        ("your_month_peak_15min_kw", num(own_peak)),
+        ("month_peak_15min_kw", num(new_peak)),
+        ("peak_cut_percent", opt(cut)),
+        ("your_bill_per_month", opt(month(&own, "total_cost"))),
+        ("bill_per_month", opt(month(new, "total_cost"))),
+        ("saved_per_month", opt(total)),
+        ("demand_saved_per_month", opt(demand)),
+        ("energy_saved_per_month", opt(energy)),
+        ("late", strings(late.iter().map(String::as_str))),
+        ("appliances", Json::Array(appliances)),
+    ]))
 }
 
 // ===========================================================================
-// ENGINE 2: Illuminated Immovable-Hood Layout Atlas (`fs_archive::MapElites`)
+// 2. Whether a purchase pays: the operator's own bill before and after, and the price
+// ===========================================================================
+
+/// What the operator pays for one option.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Price {
+    price: f64,
+    extra_cost_per_month: f64,
+    life_months: Option<f64>,
+}
+
+/// A parsed [`PURCHASE_SCHEMA`] request.
+struct Purchase {
+    kitchen: String,
+    changes: String,
+    rush: Option<(String, String)>,
+    horizon_months: f64,
+    prices: BTreeMap<String, Price>,
+}
+
+impl Purchase {
+    fn parse(request: &str) -> Result<Self, String> {
+        let root = parse_canonical_json(request).map_err(|e| format!("request JSON: {e}"))?;
+        let m = obj_of(&root, "the request")?;
+        if word(&root, &["schema"]) != PURCHASE_SCHEMA {
+            return Err(format!(
+                "capex-audit reads your own kitchen, changes and prices: {{\"schema\": {PURCHASE_SCHEMA:?}, \
+                 \"kitchen\": \"kitchen.json\", \"changes\": \"changes.json\", \"horizon_months\": 36, \
+                 \"prices\": {{\"<option name>\": {{\"price\": 20000}}}}}}"
+            ));
+        }
+        only_fields(
+            m,
+            "the request",
+            &[
+                "schema",
+                "kitchen",
+                "changes",
+                "tickets",
+                "routes",
+                "horizon_months",
+                "prices",
+            ],
+        )?;
+        let file = |key: &str| match field(m, key) {
+            Some(Json::String(s)) if !s.is_empty() => Ok(s.clone()),
+            _ => Err(format!("{key} must name a file, beside this one")),
+        };
+        let rush = match (field(m, "tickets"), field(m, "routes")) {
+            (None, None) => None,
+            (Some(_), Some(_)) => Some((file("tickets")?, file("routes")?)),
+            _ => return Err("tickets and routes come together".to_owned()),
+        };
+        let listed = field(m, "prices").ok_or("prices must give a price for every option")?;
+        let mut prices = BTreeMap::new();
+        for (name, v) in obj_of(listed, "prices")? {
+            let path = format!("prices[{name:?}]");
+            let p = obj_of(v, &path)?;
+            only_fields(p, &path, &["price", "extra_cost_per_month", "life_months"])?;
+            prices.insert(
+                name.clone(),
+                Price {
+                    price: num_in(p, "price", &path, 0.0, 1.0e9)?,
+                    extra_cost_per_month: opt_num_in(
+                        p,
+                        "extra_cost_per_month",
+                        &path,
+                        -1.0e7,
+                        1.0e7,
+                    )?
+                    .unwrap_or(0.0),
+                    life_months: opt_num_in(p, "life_months", &path, 1.0, 1_200.0)?,
+                },
+            );
+        }
+        Ok(Self {
+            kitchen: file("kitchen")?,
+            changes: file("changes")?,
+            rush,
+            horizon_months: num_in(m, "horizon_months", "the request", 1.0, 1_200.0)?,
+            prices,
+        })
+    }
+}
+
+/// Covers an hour at the target time, when the report replayed the operator's tickets.
+fn covers(report: &Json) -> Option<f64> {
+    number(report, &["rush", "achievable", "completed_covers_per_hour"])
+}
+
+/// Whether each option of a `kitchen-whatif` change set pays for itself, from a [`PURCHASE_SCHEMA`] request read
+/// from `dir`: the operator's month's bill before and after the option, computed by `kitchen-run`, against its price.
+///
+/// # Errors
+/// An unreadable file, an option without a price or a price without an option, a kitchen without a schedule and a
+/// tariff, or anything `kitchen-whatif` refuses.
+#[allow(clippy::too_many_lines)]
+pub fn purchase_audit(request: &str, dir: &Path) -> Result<Json, String> {
+    let ask = Purchase::parse(request)?;
+    let read = |name: &str| read_bounded_utf8(&dir.join(name));
+    let (kitchen, changes) = (read(&ask.kitchen)?, read(&ask.changes)?);
+    let named: Vec<String> = ChangeSet::parse(&changes)?
+        .options
+        .into_iter()
+        .map(|o| o.name)
+        .collect();
+    if let Some(name) = named.iter().find(|n| !ask.prices.contains_key(*n)) {
+        return Err(format!("prices has no price for the option {name:?}"));
+    }
+    if let Some(name) = ask.prices.keys().find(|n| !named.contains(n)) {
+        return Err(format!(
+            "prices names {name:?}, which is not an option of {}",
+            ask.changes
+        ));
+    }
+    let service = match &ask.rush {
+        None => None,
+        Some((tickets, routes)) => Some((read(tickets)?, read(routes)?, dir.join(routes))),
+    };
+    let rush = service.as_ref().map(|(tickets, routes, at)| RushInput {
+        tickets,
+        routes,
+        card_dir: folder(at),
+    });
+    let w = whatif_rush(
+        &kitchen,
+        &changes,
+        folder(&dir.join(&ask.kitchen)),
+        rush,
+        &mut Session::default(),
+    )?;
+    let bill = |report: &Json| number(report, &["bill", "month", "total_cost"]);
+    let before = bill(&w.base_report).ok_or(
+        "the kitchen file needs operation.schedule and operation.tariff: what a purchase saves is the \
+         difference it makes to your own bill",
+    )?;
+    let currency = word(&w.base_report, &["bill", "currency"]);
+    let unbilled = |report: &Json| -> Vec<String> {
+        list(report, &["bill", "fixtures_not_in_bill"])
+            .iter()
+            .map(|v| word(v, &[]).to_owned())
+            .collect()
+    };
+    let unbilled_before = unbilled(&w.base_report);
+    let covers_before = covers(&w.base_report);
+
+    // (what is left after its months, row, sentence); what cannot be judged comes last.
+    let mut judged: Vec<(Option<f64>, f64, Json, String)> = Vec::new();
+    for o in &w.options {
+        let p = ask.prices[&o.name];
+        let after = bill(&o.report);
+        let newly_unbilled: Vec<String> = unbilled(&o.report)
+            .into_iter()
+            .filter(|id| !unbilled_before.contains(id))
+            .collect();
+        let months = p
+            .life_months
+            .map_or(ask.horizon_months, |l| l.min(ask.horizon_months));
+        let saved = match after {
+            Some(after) if newly_unbilled.is_empty() => {
+                Some(before - after - p.extra_cost_per_month)
+            }
+            _ => None,
+        };
+        let payback = saved.and_then(|s| {
+            if p.price == 0.0 {
+                (s >= 0.0).then_some(0.0)
+            } else {
+                (s > 0.0).then(|| p.price / s)
+            }
+        });
+        let left = saved.map(|s| s * months - p.price);
+        let problems: Vec<String> = o
+            .diff
+            .flags_gained
+            .iter()
+            .map(|f| format!("{} {}", f.code, f.subject))
+            .collect();
+        let mut sentence = match (saved, payback, left) {
+            (Some(s), Some(m), Some(left)) if left >= 0.0 => format!(
+                "{}: saves {s:.2} {currency} a month and pays for itself in {m:.1} months; {left:.0} {currency} \
+                 ahead after {months:.0}.",
+                o.name
+            ),
+            (Some(s), _, Some(left)) if s > 0.0 => format!(
+                "{}: saves {s:.2} {currency} a month, but is still {:.0} {currency} short after {months:.0} months. \
+                 It would pay at a price up to {:.0} {currency}.",
+                o.name,
+                -left,
+                s * months
+            ),
+            (Some(s), ..) => format!(
+                "{}: saves nothing; it costs {:.2} {currency} a month more to run, besides its price.",
+                o.name, -s
+            ),
+            (None, ..) => format!(
+                "{}: not judged. {} would run without being in the bill; give it a model or a duty in \
+                 operation.schedule with a set_operation op.",
+                o.name,
+                if newly_unbilled.is_empty() {
+                    "The option".to_owned()
+                } else {
+                    newly_unbilled.join(", ")
+                }
+            ),
+        };
+        if let (Some(a), Some(b)) = (covers_before, covers(&o.report))
+            && (b - a).abs() > 0.05
+        {
+            sentence.push_str(&format!(
+                " It serves {b:.0} covers an hour instead of {a:.0}."
+            ));
+        }
+        if !problems.is_empty() {
+            sentence.push_str(&format!(" New problems: {}.", problems.join("; ")));
+        }
+        let row = object(vec![
+            ("name", text(&o.name)),
+            ("says", text(&sentence)),
+            ("price", num(p.price)),
+            ("extra_cost_per_month", num(p.extra_cost_per_month)),
+            ("months_counted", num(months)),
+            ("bill_after_per_month", opt(after)),
+            ("saved_per_month", opt(saved)),
+            ("payback_months", opt(payback)),
+            ("ahead_after_those_months", opt(left)),
+            ("worth_at_most", opt(saved.map(|s| (s * months).max(0.0)))),
+            ("covers_per_hour", opt(covers(&o.report))),
+            ("new_problems", strings(problems.iter().map(String::as_str))),
+            (
+                "not_in_bill",
+                strings(newly_unbilled.iter().map(String::as_str)),
+            ),
+        ]);
+        judged.push((left, p.price, row, sentence));
+    }
+    judged.sort_by(|a, b| {
+        let last = f64::NEG_INFINITY;
+        b.0.unwrap_or(last)
+            .total_cmp(&a.0.unwrap_or(last))
+            .then(a.1.total_cmp(&b.1))
+    });
+    let mut says: Vec<&str> = judged.iter().map(|j| j.3.as_str()).collect();
+    if judged.iter().all(|j| j.0.is_none_or(|left| left < 0.0)) {
+        says.push("On the energy bill alone, none of these pays for itself in the time given.");
+    }
+    says.push(NOT_IN_THE_BILL);
+    let says = strings(says);
+    Ok(object(vec![
+        ("schema", text(PURCHASE_REPORT_SCHEMA)),
+        ("is_commitment", Json::Bool(false)),
+        ("disclaimer", text(DESIGN_SCREEN_DISCLAIMER)),
+        ("says", says),
+        ("currency", text(currency)),
+        ("bill_now_per_month", num(before)),
+        ("covers_per_hour_now", opt(covers_before)),
+        ("horizon_months", num(ask.horizon_months)),
+        (
+            "not_in_either_bill",
+            strings(unbilled_before.iter().map(String::as_str)),
+        ),
+        (
+            "options",
+            Json::Array(judged.into_iter().map(|j| j.2).collect()),
+        ),
+    ]))
+}
+
+// ===========================================================================
+// 3. Demonstration: layouts of a built-in room (`fs_archive::MapElites`)
 // ===========================================================================
 
 /// Axis-aligned 2D rectangle `[x_min, x_max] x [y_min, y_max]` in kitchen floor meters.
@@ -1754,395 +1491,6 @@ pub fn illuminate_immovable_hood_atlas(
     })
 }
 
-// ===========================================================================
-// ENGINE 3: Physics-Backed 4-Way CapEx & Consultant Spec Auditor (`fs_robust`)
-// ===========================================================================
-
-/// Specification of one side-by-side capital scenario in the 4-way CapEx auditor.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CapexScenarioSpec {
-    /// Vendor-agnostic scenario identifier (`ARCH-*` / `NSF-*` clean).
-    pub scenario_id: String,
-    /// Human-readable description (zero OEM brand names).
-    pub label: String,
-    /// Upfront capital outlay [USD].
-    pub capex_usd: f64,
-    /// Amortization / evaluation horizon [months] (e.g. `36.0`).
-    pub amortization_months: f64,
-    /// Peak rush throughput capacity [orders/hr].
-    pub base_throughput_ord_hr: f64,
-    /// Mean heat-transfer / aging capacity factor (`< 1.0` for used equipment UQ).
-    pub aging_derate_mean: f64,
-    /// Standard deviation of aging capacity factor (`> 0` for used equipment UQ).
-    pub aging_derate_std: f64,
-    /// Monthly unscheduled maintenance / downtime cost expectation [USD/mo].
-    pub maintenance_usd_per_mo: f64,
-    /// Net monthly HVAC + utility demand opex delta vs unoptimized baseline [USD/mo] (negative = savings).
-    pub base_hvac_utility_delta_usd_per_mo: f64,
-    /// Cold-chain T-1 spoilage risk reduction factor in `[0, 1]`.
-    pub cold_chain_protection: f64,
-    /// True if this scenario represents the high-CapEx consultant remodel benchmark.
-    pub is_consultant_benchmark: bool,
-}
-
-/// Configuration for the 4-way CapEx & consultant spec auditor.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CapexAuditConfig {
-    /// Vendor-agnostic site archetype identifier.
-    pub archetype_id: String,
-    /// Deterministic PRNG seed for common-random-numbers surge ensemble.
-    pub seed: u64,
-    /// Number of paired CRN stochastic surge-menu & aging draws (e.g. `256`).
-    pub n_draws: usize,
-    /// CVaR confidence level `alpha` in `(0, 1)` (e.g. `0.90`).
-    pub cvar_alpha: f64,
-    /// Four side-by-side scenarios (`$0`, `$20K`, `$35K`, `$58K`).
-    pub scenarios: Vec<CapexScenarioSpec>,
-}
-
-impl CapexAuditConfig {
-    /// Canonical 4-way commercial kitchen capital audit:
-    /// `$0` reconfig+shaver vs `$20K` used combi (UQ derated) vs `$35K` blast chiller vs `$58K` remodel.
-    #[must_use]
-    pub fn canonical_four_way(seed: u64) -> Self {
-        Self {
-            archetype_id: "ARCH-KITCHEN-CAPEX-AUDIT-V1".to_string(),
-            seed,
-            n_draws: 256,
-            cvar_alpha: 0.90,
-            scenarios: vec![
-                CapexScenarioSpec {
-                    scenario_id: "ARCH-CAPEX-S0-ZERO-RECONFIG".to_string(),
-                    label: "$0 Movable-Table Reconfig & Peak-kW Demand Shaver".to_string(),
-                    capex_usd: 0.0,
-                    amortization_months: 36.0,
-                    base_throughput_ord_hr: 112.0,
-                    aging_derate_mean: 0.98,
-                    aging_derate_std: 0.02,
-                    maintenance_usd_per_mo: 60.0,
-                    base_hvac_utility_delta_usd_per_mo: -1_180.0,
-                    cold_chain_protection: 0.52,
-                    is_consultant_benchmark: false,
-                },
-                CapexScenarioSpec {
-                    scenario_id: "ARCH-CAPEX-S1-20K-USED-COMBI".to_string(),
-                    label: "$20K Reconditioned 10-Pan Combi (Aging UQ Derated)".to_string(),
-                    capex_usd: 20_000.0,
-                    amortization_months: 36.0,
-                    base_throughput_ord_hr: 138.0,
-                    aging_derate_mean: 0.89,
-                    aging_derate_std: 0.055,
-                    maintenance_usd_per_mo: 195.0,
-                    base_hvac_utility_delta_usd_per_mo: -920.0,
-                    cold_chain_protection: 0.62,
-                    is_consultant_benchmark: false,
-                },
-                CapexScenarioSpec {
-                    scenario_id: "ARCH-CAPEX-S2-35K-BLAST-CHILLER".to_string(),
-                    label: "$35K 10-Pan Blast Chiller & Cold-Chain Debottleneck".to_string(),
-                    capex_usd: 35_000.0,
-                    amortization_months: 36.0,
-                    base_throughput_ord_hr: 126.0,
-                    aging_derate_mean: 0.96,
-                    aging_derate_std: 0.025,
-                    maintenance_usd_per_mo: 125.0,
-                    base_hvac_utility_delta_usd_per_mo: -740.0,
-                    cold_chain_protection: 0.95,
-                    is_consultant_benchmark: false,
-                },
-                CapexScenarioSpec {
-                    scenario_id: "ARCH-CAPEX-S3-58K-FULL-REMODEL".to_string(),
-                    label: "$58K Consultant Full Equipment & Line Remodel".to_string(),
-                    capex_usd: 58_000.0,
-                    amortization_months: 36.0,
-                    base_throughput_ord_hr: 152.0,
-                    aging_derate_mean: 0.97,
-                    aging_derate_std: 0.02,
-                    maintenance_usd_per_mo: 165.0,
-                    base_hvac_utility_delta_usd_per_mo: -1_020.0,
-                    cold_chain_protection: 0.88,
-                    is_consultant_benchmark: true,
-                },
-            ],
-        }
-    }
-}
-
-/// Per-scenario statistical & CVaR audit output.
-#[derive(Debug, Clone, PartialEq)]
-pub struct ScenarioAuditOutcome {
-    /// Vendor-agnostic scenario identifier.
-    pub scenario_id: String,
-    /// Scenario label.
-    pub label: String,
-    /// Upfront CapEx [USD].
-    pub capex_usd: f64,
-    /// Nominal mean total monthly economic cost [USD/mo].
-    pub nominal_cost_usd_per_mo: f64,
-    /// Exact CVaR at `alpha` of total monthly economic cost [USD/mo].
-    pub cvar_cost_usd_per_mo: f64,
-    /// Mean payback period [months] (`0.0` for `$0` CapEx).
-    pub mean_payback_months: f64,
-    /// Exact CVaR at `alpha` payback period [months].
-    pub cvar_payback_months: f64,
-    /// Exact CVaR at `alpha` 10:30 AM dock-out lateness [min].
-    pub cvar_dock_out_lateness_min: f64,
-    /// Worst-case (maximum across draws) 10:30 AM dock-out lateness [min].
-    pub worst_case_dock_out_lateness_min: f64,
-    /// Mean monthly HVAC & utility opex delta vs baseline [USD/mo] (negative = savings).
-    pub mean_hvac_utility_delta_usd_per_mo: f64,
-}
-
-/// Complete 4-way CapEx & consultant spec audit report.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CapexAuditReport {
-    /// Vendor-agnostic archetype identifier.
-    pub archetype_id: String,
-    /// Non-waivable design-screen disclaimer.
-    pub disclaimer: String,
-    /// Epistemic headline color label from [`fs_robust::robust_optimum`].
-    pub headline_color: String,
-    /// CVaR confidence level `alpha`.
-    pub cvar_alpha: f64,
-    /// Number of paired CRN draws.
-    pub n_draws: usize,
-    /// Robust CVaR winner selected by [`fs_robust::robust_optimum`].
-    pub robust_winner_id: String,
-    /// Per-scenario outcomes in input order.
-    pub scenarios: Vec<ScenarioAuditOutcome>,
-    /// Empirical probability (`[0, 1]`) that the best `$0-$20K` low-CapEx scenario beats
-    /// or lands within noise (`$150/mo`) of the consultant `$58K` remodel on paired draws.
-    pub ranking_flip_probability: f64,
-    /// True when the consultant `$58K` remodel is statistically indistinguishable from
-    /// (or dominated by) the `$0-$20K` alternatives under surge & aging uncertainty.
-    pub consultant_indistinguishable_from_low_capex: bool,
-    /// `N x N` pairwise probability matrix `P(scenario[i] cost <= scenario[j] cost)`.
-    pub pairwise_win_prob: Vec<Vec<f64>>,
-}
-
-/// Evaluate 4 side-by-side CapEx options under paired common-random-numbers surge menus
-/// and equipment aging draws using [`fs_robust`] colored objectives and exact CVaR.
-///
-/// # Errors
-/// Returns [`KitchenCapexError`] on Law V-L16 leak, invalid config, or `fs-robust` error.
-pub fn audit_four_way_capex(cfg: &CapexAuditConfig) -> Result<CapexAuditReport, KitchenCapexError> {
-    validate_archetype_id(&cfg.archetype_id).map_err(KitchenCapexError::OemBrandLeak)?;
-    if cfg.scenarios.len() != 4 {
-        return Err(KitchenCapexError::InvalidInput(
-            "4-way CapEx audit requires exactly 4 scenarios".to_string(),
-        ));
-    }
-    if !(32..=10_000).contains(&cfg.n_draws) || !(cfg.cvar_alpha > 0.0 && cfg.cvar_alpha < 1.0) {
-        return Err(KitchenCapexError::InvalidInput(
-            "n_draws must be in 32..=10000 and cvar_alpha in (0, 1)".to_string(),
-        ));
-    }
-    for s in &cfg.scenarios {
-        validate_archetype_id(&s.scenario_id).map_err(KitchenCapexError::OemBrandLeak)?;
-        if let Some(tok) = find_oem_brand_leak(&s.label, false) {
-            return Err(KitchenCapexError::OemBrandLeak(tok));
-        }
-        if !s.capex_usd.is_finite() || s.capex_usd < 0.0 || s.amortization_months <= 0.0 {
-            return Err(KitchenCapexError::InvalidInput(format!(
-                "invalid capex or amortization in scenario `{}`",
-                s.scenario_id
-            )));
-        }
-    }
-
-    // Generate shared CRN exogenous draws: (surge_ord_hr, summer_temp_c, tariff_mult, aging_z)
-    let mut rng = SplitMix64::new(cfg.seed);
-    let mut draws: Vec<(f64, f64, f64, f64)> = Vec::with_capacity(cfg.n_draws);
-    for _ in 0..cfg.n_draws {
-        // Right-skewed catering surge menu load around 115 ord/hr (peaks up to ~175 ord/hr)
-        let z_surge = rng.next_normal();
-        let surge_ord_hr = (112.0 * det::exp(0.18 * z_surge)).clamp(72.0, 185.0);
-        let summer_temp_c = rng.next_range(22.0, 38.0);
-        let tariff_mult = rng.next_range(0.85, 1.32);
-        let aging_z = rng.next_normal().clamp(-2.5, 2.0);
-        draws.push((surge_ord_hr, summer_temp_c, tariff_mult, aging_z));
-    }
-
-    let n = cfg.scenarios.len();
-    let mut all_costs: Vec<Vec<f64>> = vec![Vec::with_capacity(cfg.n_draws); n];
-    let mut outcomes: Vec<ScenarioAuditOutcome> = Vec::with_capacity(n);
-    let mut colored_objectives: Vec<ColoredObjective> = Vec::with_capacity(n);
-
-    // Reference unoptimized baseline monthly operating loss (before any CapEx/schedule fix)
-    let mut baseline_ref_costs = Vec::with_capacity(cfg.n_draws);
-    for &(surge_ord_hr, summer_temp_c, tariff_mult, _) in &draws {
-        let base_cap = 96.0;
-        let lateness_min = ((surge_ord_hr - base_cap).max(0.0) * 1.15).min(90.0);
-        let spoil_usd = (summer_temp_c - 20.0).max(0.0) * 58.0;
-        let util_usd = 3_950.0 * tariff_mult + (summer_temp_c - 22.0).max(0.0) * 42.0;
-        let late_pen_usd = lateness_min * 46.0 * 12.0; // 12 catering/surge mornings per month
-        baseline_ref_costs.push(util_usd + spoil_usd + late_pen_usd);
-    }
-
-    let input_colors = vec![
-        Color::Estimated {
-            estimator: "km7.4-capex-surrogate:v1".to_string(),
-            dispersion: 0.14,
-        },
-        Color::Estimated {
-            estimator: "km7.4-surge-menu-ensemble:v1".to_string(),
-            dispersion: 0.18,
-        },
-    ];
-
-    for (s_idx, spec) in cfg.scenarios.iter().enumerate() {
-        let mut costs = Vec::with_capacity(cfg.n_draws);
-        let mut paybacks = Vec::with_capacity(cfg.n_draws);
-        let mut latenesses = Vec::with_capacity(cfg.n_draws);
-        let mut hvac_deltas = Vec::with_capacity(cfg.n_draws);
-
-        for (d_idx, &(surge_ord_hr, summer_temp_c, tariff_mult, aging_z)) in
-            draws.iter().enumerate()
-        {
-            let derate =
-                (spec.aging_derate_mean + spec.aging_derate_std * aging_z).clamp(0.68, 1.02);
-            let eff_throughput = spec.base_throughput_ord_hr * derate;
-            let excess_ord = (surge_ord_hr - eff_throughput).max(0.0);
-            // Queueing lateness past 10:30 AM dock-out deadline [min]
-            let lateness_min = (excess_ord * 1.10).min(90.0);
-            let hvac_delta = spec.base_hvac_utility_delta_usd_per_mo * tariff_mult
-                - (summer_temp_c - 22.0).max(0.0) * (10.0 * spec.cold_chain_protection);
-            let util_usd =
-                (3_950.0 * tariff_mult + (summer_temp_c - 22.0).max(0.0) * 42.0 + hvac_delta)
-                    .max(900.0);
-            let spoil_usd =
-                (summer_temp_c - 20.0).max(0.0) * 58.0 * (1.0 - 0.78 * spec.cold_chain_protection);
-            let late_pen_usd = lateness_min * 46.0 * 12.0;
-            let opex_usd = util_usd + spoil_usd + late_pen_usd + spec.maintenance_usd_per_mo;
-            let amortized_capex = spec.capex_usd / spec.amortization_months;
-            let total_cost_usd_mo = opex_usd + amortized_capex;
-
-            let monthly_cash_savings = baseline_ref_costs[d_idx] - opex_usd;
-            let payback_mo = if spec.capex_usd <= 1.0e-6 {
-                0.0
-            } else if monthly_cash_savings <= 1.0 {
-                120.0
-            } else {
-                (spec.capex_usd / monthly_cash_savings).clamp(0.0, 120.0)
-            };
-
-            costs.push(total_cost_usd_mo);
-            paybacks.push(payback_mo);
-            latenesses.push(lateness_min);
-            hvac_deltas.push(hvac_delta);
-        }
-
-        let cost_cvar = empirical_cvar(&costs, cfg.cvar_alpha)
-            .map_err(|e| KitchenCapexError::RobustObjective(format!("{e:?}")))?;
-        let payback_cvar = empirical_cvar(&paybacks, cfg.cvar_alpha)
-            .map_err(|e| KitchenCapexError::RobustObjective(format!("{e:?}")))?;
-        let lateness_cvar = empirical_cvar(&latenesses, cfg.cvar_alpha)
-            .map_err(|e| KitchenCapexError::RobustObjective(format!("{e:?}")))?;
-
-        let inv_n = 1.0 / (cfg.n_draws as f64);
-        let nominal_cost = costs.iter().sum::<f64>() * inv_n;
-        let mean_payback = paybacks.iter().sum::<f64>() * inv_n;
-        let mean_hvac_delta = hvac_deltas.iter().sum::<f64>() * inv_n;
-        let worst_lateness = latenesses.iter().copied().fold(0.0_f64, f64::max);
-
-        all_costs[s_idx] = costs.clone();
-        colored_objectives.push(ColoredObjective::new(
-            spec.scenario_id.clone(),
-            costs,
-            input_colors.clone(),
-        ));
-        outcomes.push(ScenarioAuditOutcome {
-            scenario_id: spec.scenario_id.clone(),
-            label: spec.label.clone(),
-            capex_usd: spec.capex_usd,
-            nominal_cost_usd_per_mo: nominal_cost,
-            cvar_cost_usd_per_mo: cost_cvar.cvar(),
-            mean_payback_months: mean_payback,
-            cvar_payback_months: payback_cvar.cvar(),
-            cvar_dock_out_lateness_min: lateness_cvar.cvar(),
-            worst_case_dock_out_lateness_min: worst_lateness,
-            mean_hvac_utility_delta_usd_per_mo: mean_hvac_delta,
-        });
-    }
-
-    let robust_report = robust_optimum(&colored_objectives, cfg.cvar_alpha)
-        .map_err(|e| KitchenCapexError::RobustObjective(format!("{e:?}")))?;
-
-    // Compute exact N x N paired CRN win probabilities
-    let mut pairwise_win_prob = vec![vec![0.0_f64; n]; n];
-    for i in 0..n {
-        for j in 0..n {
-            if i == j {
-                pairwise_win_prob[i][j] = 0.5;
-            } else {
-                let wins = (0..cfg.n_draws)
-                    .filter(|&d| all_costs[i][d] <= all_costs[j][d])
-                    .count();
-                pairwise_win_prob[i][j] = (wins as f64) / (cfg.n_draws as f64);
-            }
-        }
-    }
-
-    // Consultant ranking_flip_probability: fraction of paired draws where best low-CapEx
-    // option (<= $20K) beats or lands within $150/mo indifference band of consultant benchmark.
-    let consultant_idx = cfg
-        .scenarios
-        .iter()
-        .position(|s| s.is_consultant_benchmark)
-        .unwrap_or(n - 1);
-    let low_capex_indices: Vec<usize> = cfg
-        .scenarios
-        .iter()
-        .enumerate()
-        .filter(|&(i, s)| i != consultant_idx && s.capex_usd <= 20_500.0)
-        .map(|(i, _)| i)
-        .collect();
-
-    let flip_count = if low_capex_indices.is_empty() {
-        0_usize
-    } else {
-        (0..cfg.n_draws)
-            .filter(|&d| {
-                let best_low = low_capex_indices
-                    .iter()
-                    .map(|&i| all_costs[i][d])
-                    .fold(f64::INFINITY, f64::min);
-                best_low <= all_costs[consultant_idx][d] + 150.0
-            })
-            .count()
-    };
-    let ranking_flip_probability = (flip_count as f64) / (cfg.n_draws as f64);
-    let best_low_cvar = low_capex_indices
-        .iter()
-        .map(|&i| outcomes[i].cvar_cost_usd_per_mo)
-        .fold(f64::INFINITY, f64::min);
-    let consultant_indistinguishable_from_low_capex = ranking_flip_probability >= 0.25
-        || best_low_cvar <= outcomes[consultant_idx].cvar_cost_usd_per_mo + 150.0;
-
-    let headline_color = match &robust_report.headline_color {
-        Color::Estimated { estimator, .. } => format!("Estimated({estimator})"),
-        Color::Validated { dataset, .. } => format!("Validated({dataset})"),
-        Color::Verified { .. } => "Verified".to_string(),
-    };
-
-    Ok(CapexAuditReport {
-        archetype_id: cfg.archetype_id.clone(),
-        disclaimer: DESIGN_SCREEN_DISCLAIMER.to_string(),
-        headline_color,
-        cvar_alpha: cfg.cvar_alpha,
-        n_draws: cfg.n_draws,
-        robust_winner_id: robust_report.design,
-        scenarios: outcomes,
-        ranking_flip_probability,
-        consultant_indistinguishable_from_low_capex,
-        pairwise_win_prob,
-    })
-}
-
-// ===========================================================================
-// Zero-`serde` Canonical JSON Renderers (Law V-L16 Audited)
-// ===========================================================================
-
 fn push_f64(out: &mut String, v: f64) {
     if v.is_finite() {
         let clean = if v.to_bits() == (-0.0_f64).to_bits() {
@@ -2154,77 +1502,6 @@ fn push_f64(out: &mut String, v: f64) {
     } else {
         out.push_str("null");
     }
-}
-
-/// Serialize a [`DemandShaverReport`] to canonical Law V-L16 clean JSON (zero `serde`).
-///
-/// # Errors
-/// Refuses serialization if any OEM brand token is detected in the output JSON.
-pub fn demand_shaver_to_canonical_json(
-    report: &DemandShaverReport,
-) -> Result<String, KitchenCapexError> {
-    let mut out = String::with_capacity(1024);
-    out.push_str("{\"schema_id\":");
-    push_json_string(&mut out, KM7_4_SCHEMA_ID);
-    out.push_str(",\"engine\":\"demand_shaver\",\"is_commitment\":false,\"disclaimer\":");
-    push_json_string(&mut out, &report.disclaimer);
-    out.push_str(",\"archetype_id\":");
-    push_json_string(&mut out, &report.archetype_id);
-    out.push_str(",\"single_phase_error_fraction\":");
-    push_f64(&mut out, report.single_phase_error_fraction);
-    out.push_str(",\"baseline_peak_15min_kw\":");
-    push_f64(&mut out, report.baseline.peak_15min_kw);
-    out.push_str(",\"optimized_peak_15min_kw\":");
-    push_f64(&mut out, report.optimized.peak_15min_kw);
-    out.push_str(",\"peak_shave_kw\":");
-    push_f64(&mut out, report.peak_shave_kw);
-    out.push_str(",\"peak_shave_pct\":");
-    push_f64(&mut out, report.peak_shave_pct);
-    out.push_str(",\"monthly_demand_savings_usd\":");
-    push_f64(&mut out, report.monthly_demand_savings_usd);
-    out.push_str(",\"nec_continuous_limit_kw\":");
-    push_f64(&mut out, report.optimized.nec_continuous_limit_kw);
-    let _ = write!(
-        out,
-        ",\"optimized_breaker_trips\":{},\"optimized_nec_warnings\":{},\"sanitize_floor_met\":{},\"all_cavities_ready_by_t0\":{},\"feasible\":{},\"evaluations\":{}",
-        report.optimized.breaker_trip_count,
-        report.optimized.nec_warning_minutes,
-        report.optimized.sanitize_floor_met,
-        report.optimized.all_cavities_ready_by_t0,
-        report.optimized.feasible,
-        report.evaluations
-    );
-    out.push_str(",\"min_wash_booster_temp_c\":");
-    push_f64(&mut out, report.optimized.min_wash_booster_temp_c);
-    out.push_str(",\"optimized_schedule\":{\"cavity_start_min\":[");
-    for (idx, m) in report
-        .optimized_schedule
-        .cavity_start_min
-        .iter()
-        .enumerate()
-    {
-        if idx > 0 {
-            out.push(',');
-        }
-        let _ = write!(out, "{m}");
-    }
-    let _ = write!(
-        out,
-        "],\"booster_precharge_start_min\":{},\"booster_power_cap_kw\":",
-        report.optimized_schedule.booster_precharge_start_min
-    );
-    push_f64(&mut out, report.optimized_schedule.booster_power_cap_kw);
-    let _ = write!(
-        out,
-        ",\"wash_start_min\":{},\"defrost_start_min\":{}",
-        report.optimized_schedule.wash_start_min, report.optimized_schedule.defrost_start_min
-    );
-    out.push_str("}}");
-
-    if let Some(tok) = find_oem_brand_leak(&out, true) {
-        return Err(KitchenCapexError::OemBrandLeak(tok));
-    }
-    Ok(out)
 }
 
 /// Serialize a [`LayoutAtlasReport`] to canonical Law V-L16 clean JSON (zero `serde`).
@@ -2239,6 +1516,8 @@ pub fn layout_atlas_to_canonical_json(
     push_json_string(&mut out, KM7_4_SCHEMA_ID);
     out.push_str(",\"engine\":\"layout_atlas\",\"is_commitment\":false,\"disclaimer\":");
     push_json_string(&mut out, &report.disclaimer);
+    out.push_str(",\"demonstration\":");
+    push_json_string(&mut out, BUILT_IN_NUMBERS);
     out.push_str(",\"archetype_id\":");
     push_json_string(&mut out, &report.archetype_id);
     let _ = write!(
@@ -2287,86 +1566,22 @@ pub fn layout_atlas_to_canonical_json(
     Ok(out)
 }
 
-/// Serialize a [`CapexAuditReport`] to canonical Law V-L16 clean JSON (zero `serde`).
-///
-/// # Errors
-/// Refuses serialization if any OEM brand token is detected in the output JSON.
-pub fn capex_audit_to_canonical_json(
-    report: &CapexAuditReport,
-) -> Result<String, KitchenCapexError> {
-    let mut out = String::with_capacity(2048);
-    out.push_str("{\"schema_id\":");
-    push_json_string(&mut out, KM7_4_SCHEMA_ID);
-    out.push_str(",\"engine\":\"capex_audit\",\"is_commitment\":false,\"disclaimer\":");
-    push_json_string(&mut out, &report.disclaimer);
-    out.push_str(",\"archetype_id\":");
-    push_json_string(&mut out, &report.archetype_id);
-    out.push_str(",\"headline_color\":");
-    push_json_string(&mut out, &report.headline_color);
-    out.push_str(",\"cvar_alpha\":");
-    push_f64(&mut out, report.cvar_alpha);
-    let _ = write!(out, ",\"n_draws\":{},\"robust_winner_id\":", report.n_draws);
-    push_json_string(&mut out, &report.robust_winner_id);
-    out.push_str(",\"ranking_flip_probability\":");
-    push_f64(&mut out, report.ranking_flip_probability);
-    let _ = write!(
-        out,
-        ",\"consultant_indistinguishable_from_low_capex\":{},\"scenarios\":[",
-        report.consultant_indistinguishable_from_low_capex
-    );
-    for (idx, s) in report.scenarios.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        out.push_str("{\"scenario_id\":");
-        push_json_string(&mut out, &s.scenario_id);
-        out.push_str(",\"label\":");
-        push_json_string(&mut out, &s.label);
-        out.push_str(",\"capex_usd\":");
-        push_f64(&mut out, s.capex_usd);
-        out.push_str(",\"nominal_cost_usd_per_mo\":");
-        push_f64(&mut out, s.nominal_cost_usd_per_mo);
-        out.push_str(",\"cvar_cost_usd_per_mo\":");
-        push_f64(&mut out, s.cvar_cost_usd_per_mo);
-        out.push_str(",\"mean_payback_months\":");
-        push_f64(&mut out, s.mean_payback_months);
-        out.push_str(",\"cvar_payback_months\":");
-        push_f64(&mut out, s.cvar_payback_months);
-        out.push_str(",\"cvar_dock_out_lateness_min\":");
-        push_f64(&mut out, s.cvar_dock_out_lateness_min);
-        out.push_str(",\"worst_case_dock_out_lateness_min\":");
-        push_f64(&mut out, s.worst_case_dock_out_lateness_min);
-        out.push_str(",\"mean_hvac_utility_delta_usd_per_mo\":");
-        push_f64(&mut out, s.mean_hvac_utility_delta_usd_per_mo);
-        out.push('}');
-    }
-    out.push_str("],\"pairwise_win_prob\":[");
-    for (i, row) in report.pairwise_win_prob.iter().enumerate() {
-        if i > 0 {
-            out.push(',');
-        }
-        out.push('[');
-        for (j, &p) in row.iter().enumerate() {
-            if j > 0 {
-                out.push(',');
-            }
-            push_f64(&mut out, p);
-        }
-        out.push(']');
-    }
-    out.push_str("]}");
+// ===========================================================================
+// `frankensim kitchen-capex ...`
+// ===========================================================================
 
-    if let Some(tok) = find_oem_brand_leak(&out, true) {
-        return Err(KitchenCapexError::OemBrandLeak(tok));
-    }
-    Ok(out)
+fn refused(
+    mode: OutputMode,
+    exit_code: u8,
+    code: &'static str,
+    why: String,
+    fix: &str,
+) -> CommandOutput {
+    let diag = Diagnostic::new("kitchen-capex", code, why, fix);
+    refusal(mode, exit_code, &diag, None)
 }
 
-// ===========================================================================
-// CLI Command Dispatcher (`frankensim kitchen-capex ...`)
-// ===========================================================================
-
-/// Dispatch `frankensim kitchen-capex <demand-shave|layout-atlas|capex-audit> <request.json> <output_dir>`.
+/// Dispatch `frankensim kitchen-capex <demand-shave|capex-audit|layout-atlas> <request.json> <results folder>`.
 #[must_use]
 pub fn run(args: &[OsString], json: bool) -> CommandOutput {
     let mode = if json {
@@ -2377,13 +1592,13 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
     let utf8_args: Result<Vec<String>, _> =
         args.iter().map(|arg| arg.clone().into_string()).collect();
     let Ok(argv) = utf8_args else {
-        let diag = Diagnostic::new(
-            "kitchen-capex",
+        return refused(
+            mode,
+            exit::USAGE,
             "cli-argument-encoding",
-            "kitchen-capex arguments must be valid UTF-8",
+            "kitchen-capex arguments must be valid UTF-8".to_owned(),
             KITCHEN_CAPEX_USAGE,
         );
-        return refusal(mode, exit::USAGE, &diag, None);
     };
 
     if argv.is_empty()
@@ -2392,7 +1607,12 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             .any(|a| a == "--help" || a == "-h" || a == "help")
     {
         let help_text = format!(
-            "Usage:\n  {KITCHEN_CAPEX_USAGE}\n\nSubcommands:\n  demand-shave  15-min peak-kW demand-charge shaver (36 kW booster + defrost + NEC 210.20)\n  layout-atlas  MAP-Elites immovable-hood 4D layout atlas with code-feasibility gate\n  capex-audit   4-way $0/$20K/$35K/$58K CVaR payback & consultant ranking-flip auditor\n"
+            "Usage:\n  {KITCHEN_CAPEX_USAGE}\n\nSubcommands:\n  \
+             demand-shave  when to switch each appliance on, against your own schedule and tariff; reads the kitchen \
+             file `kitchen-run` takes, with operation.startup\n  \
+             capex-audit   whether a purchase pays for itself on your own bill; reads a {PURCHASE_SCHEMA} file: your \
+             kitchen, the changes `kitchen-whatif` takes, and a price for each\n  \
+             layout-atlas  {BUILT_IN_NUMBERS}\n"
         );
         return CommandOutput {
             exit_code: if argv.is_empty() {
@@ -2406,332 +1626,104 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
     }
 
     match argv.as_slice() {
-        [sub, req_path, out_dir] if sub == "demand-shave" => run_subcommand(
-            "demand-shave",
-            Path::new(req_path),
-            Path::new(out_dir),
+        [sub, request, out_dir]
+            if ["demand-shave", "capex-audit", "layout-atlas"].contains(&sub.as_str()) =>
+        {
+            run_subcommand(sub, Path::new(request), Path::new(out_dir), mode)
+        }
+        _ => refused(
             mode,
+            exit::USAGE,
+            "cli-kitchen-capex-usage",
+            "arguments do not match `kitchen-capex <demand-shave|capex-audit|layout-atlas> <request.json> <results folder>`"
+                .to_owned(),
+            KITCHEN_CAPEX_USAGE,
         ),
-        [sub, req_path, out_dir] if sub == "layout-atlas" => run_subcommand(
-            "layout-atlas",
-            Path::new(req_path),
-            Path::new(out_dir),
-            mode,
-        ),
-        [sub, req_path, out_dir] if sub == "capex-audit" => {
-            run_subcommand("capex-audit", Path::new(req_path), Path::new(out_dir), mode)
+    }
+}
+
+/// The demonstration's report. It has its own room and equipment, and refuses fields that suggest it reads yours.
+fn layout_demonstration(request: &str) -> Result<String, String> {
+    let root = parse_canonical_json(request).map_err(|e| format!("request JSON: {e}"))?;
+    let m = obj_of(&root, "the request")?;
+    only_fields(m, "the request", &["archetype_id", "n_candidates", "seed"])
+        .map_err(|e| format!("{e}. {BUILT_IN_NUMBERS}"))?;
+    let mut env = ImmovableKitchenEnvelope::default();
+    if let Some(Json::String(id)) = field(m, "archetype_id") {
+        env.archetype_id.clone_from(id);
+    }
+    let whole = |key: &str, default: f64| -> Result<u64, String> {
+        let v = opt_num_in(m, key, "the request", 0.0, 9.0e15)?.unwrap_or(default);
+        if v.fract() == 0.0 {
+            Ok(v as u64)
+        } else {
+            Err(format!("{key} must be a whole number"))
         }
-        _ => {
-            let diag = Diagnostic::new(
-                "kitchen-capex",
-                "cli-kitchen-capex-usage",
-                "arguments do not match `kitchen-capex <demand-shave|layout-atlas|capex-audit> <request.json> <output_dir>`",
-                KITCHEN_CAPEX_USAGE,
-            );
-            refusal(mode, exit::USAGE, &diag, None)
-        }
-    }
+    };
+    let n = usize::try_from(whole("n_candidates", 220.0)?).unwrap_or(usize::MAX);
+    illuminate_immovable_hood_atlas(&env, n, whole("seed", 74_202_611.0)?)
+        .and_then(|report| layout_atlas_to_canonical_json(&report))
+        .map_err(|e| e.to_string())
 }
 
-fn read_bounded_utf8(path: &Path) -> Result<String, String> {
-    let file = File::open(path).map_err(|e| format!("cannot open `{}`: {e}", path.display()))?;
-    let mut bytes = Vec::new();
-    file.take(MAX_PROJECT_BYTES + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
-    if bytes.len() as u64 > MAX_PROJECT_BYTES {
-        return Err(format!(
-            "`{}` exceeds the {MAX_PROJECT_BYTES}-byte CLI input cap",
-            path.display()
-        ));
-    }
-    String::from_utf8(bytes).map_err(|e| format!("`{}` is not valid UTF-8: {e}", path.display()))
-}
-
-fn parse_u64_opt(root: &JsonValue, key: &str, default: u64) -> Result<u64, String> {
-    match root.get(key) {
-        None => Ok(default),
-        Some(v) => {
-            let raw = v
-                .number_raw()
-                .ok_or_else(|| format!("field `{key}` must be an unsigned integer"))?;
-            raw.parse::<u64>()
-                .map_err(|_| format!("field `{key}` must be a u64 integer, got `{raw}`"))
-        }
-    }
-}
-
-fn parse_f64_opt(root: &JsonValue, key: &str, default: f64) -> Result<f64, String> {
-    match root.get(key) {
-        None => Ok(default),
-        Some(v) => v
-            .as_f64()
-            .filter(|x| x.is_finite())
-            .ok_or_else(|| format!("field `{key}` must be a finite number")),
-    }
-}
-
-fn run_subcommand(sub: &str, req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandOutput {
-    let raw = match read_bounded_utf8(req_path) {
+fn run_subcommand(sub: &str, request: &Path, out_dir: &Path, mode: OutputMode) -> CommandOutput {
+    let raw = match read_bounded_utf8(request) {
         Ok(s) => s,
-        Err(msg) => {
-            let diag = Diagnostic::new(
-                "kitchen-capex",
+        Err(why) => {
+            return refused(
+                mode,
+                exit::INPUT,
                 "cli-kitchen-capex-read",
-                msg,
+                why,
                 KITCHEN_CAPEX_USAGE,
             );
-            return refusal(mode, exit::INPUT, &diag, None);
         }
     };
-    if let Some(tok) = find_oem_brand_leak(&raw, true) {
-        let diag = Diagnostic::new(
-            "kitchen-capex",
-            "cli-kitchen-capex-law-v-l16-oem-leak",
-            format!("Law V-L16 forbids OEM brand token `{tok}` in request JSON"),
-            "replace brand names with generic ARCH-/NSF- identifiers",
-        );
-        return refusal(mode, exit::REFUSED, &diag, None);
-    }
-    let root = match JsonValue::parse(&raw) {
-        Ok(v) => v,
-        Err(e) => {
-            let diag = Diagnostic::new(
-                "kitchen-capex",
-                "cli-kitchen-capex-json",
-                format!("invalid request JSON: {e}"),
-                "supply valid RFC 8259 JSON",
+    let encode = |v: &Json| write_canonical_json(v).map_err(|e| e.to_string());
+    let from_own_kitchen = |report: Result<Json, String>| {
+        let report = report?;
+        let says: String = list(&report, &["says"])
+            .iter()
+            .map(|line| format!("{}\n", escape_text(word(line, &[]))))
+            .collect();
+        Ok((encode(&report)?, says))
+    };
+    let made: Result<(String, String), String> = match sub {
+        "demand-shave" => from_own_kitchen(demand_shave(&raw, folder(request))),
+        "capex-audit" => from_own_kitchen(purchase_audit(&raw, folder(request))),
+        _ => layout_demonstration(&raw).map(|body| (body, format!("{BUILT_IN_NUMBERS}\n"))),
+    };
+    let (body, says) = match made {
+        Ok(made) => made,
+        Err(why) => {
+            return refused(
+                mode,
+                exit::REFUSED,
+                "cli-kitchen-capex-refused",
+                why,
+                "change the named field or file and run it again",
             );
-            return refusal(mode, exit::INPUT, &diag, None);
         }
     };
-
-    let (artifact_name, payload_json) = match sub {
-        "demand-shave" => {
-            let mut cfg = DemandShaverConfig::canonical_commercial_morning();
-            if let Some(arch) = root.str_field("archetype_id") {
-                cfg.archetype_id = arch.to_string();
-            }
-            match parse_u64_opt(&root, "phases", u64::from(cfg.panel.phases)) {
-                Ok(p) if p == 1 || p == 3 => cfg.panel.phases = p as u8,
-                Ok(p) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-phases",
-                        format!("phases must be 1 or 3, got {p}"),
-                        "set phases to 1 or 3",
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-                Err(msg) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-param",
-                        msg,
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            }
-            match parse_f64_opt(
-                &root,
-                "demand_tariff_usd_per_kw_mo",
-                cfg.demand_tariff_usd_per_kw_mo,
-            ) {
-                Ok(tariff) if tariff > 0.0 => cfg.demand_tariff_usd_per_kw_mo = tariff,
-                Ok(tariff) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-param",
-                        format!("demand_tariff_usd_per_kw_mo must be positive, got {tariff}"),
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-                Err(msg) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-param",
-                        msg,
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            }
-            let report = match optimize_peak_demand_shaver(&cfg) {
-                Ok(r) => r,
-                Err(e) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-solve",
-                        e.to_string(),
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            };
-            let body = match demand_shaver_to_canonical_json(&report) {
-                Ok(j) => j,
-                Err(e) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-law-v-l16-oem-leak",
-                        e.to_string(),
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            };
-            ("demand_shaver_report.json", body)
-        }
-        "layout-atlas" => {
-            let mut env = ImmovableKitchenEnvelope::default();
-            if let Some(arch) = root.str_field("archetype_id") {
-                env.archetype_id = arch.to_string();
-            }
-            let n_candidates = match parse_u64_opt(&root, "n_candidates", 220) {
-                Ok(n) => usize::try_from(n).unwrap_or(usize::MAX),
-                Err(msg) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-param",
-                        msg,
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            };
-            let seed = match parse_u64_opt(&root, "seed", 74_202_611) {
-                Ok(s) => s,
-                Err(msg) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-param",
-                        msg,
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            };
-            let report = match illuminate_immovable_hood_atlas(&env, n_candidates, seed) {
-                Ok(r) => r,
-                Err(e) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-solve",
-                        e.to_string(),
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            };
-            let body = match layout_atlas_to_canonical_json(&report) {
-                Ok(j) => j,
-                Err(e) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-law-v-l16-oem-leak",
-                        e.to_string(),
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            };
-            ("layout_atlas_report.json", body)
-        }
-        _ => {
-            let seed = match parse_u64_opt(&root, "seed", 74_909_101) {
-                Ok(s) => s,
-                Err(msg) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-param",
-                        msg,
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            };
-            let mut cfg = CapexAuditConfig::canonical_four_way(seed);
-            if let Some(arch) = root.str_field("archetype_id") {
-                cfg.archetype_id = arch.to_string();
-            }
-            cfg.n_draws = match parse_u64_opt(&root, "n_draws", cfg.n_draws as u64) {
-                Ok(n) => usize::try_from(n).unwrap_or(usize::MAX),
-                Err(msg) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-param",
-                        msg,
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            };
-            match parse_f64_opt(&root, "cvar_alpha", cfg.cvar_alpha) {
-                Ok(alpha) => cfg.cvar_alpha = alpha,
-                Err(msg) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-param",
-                        msg,
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            }
-            let report = match audit_four_way_capex(&cfg) {
-                Ok(r) => r,
-                Err(e) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-solve",
-                        e.to_string(),
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            };
-            let body = match capex_audit_to_canonical_json(&report) {
-                Ok(j) => j,
-                Err(e) => {
-                    let diag = Diagnostic::new(
-                        "kitchen-capex",
-                        "cli-kitchen-capex-law-v-l16-oem-leak",
-                        e.to_string(),
-                        KITCHEN_CAPEX_USAGE,
-                    );
-                    return refusal(mode, exit::REFUSED, &diag, None);
-                }
-            };
-            ("capex_audit_report.json", body)
-        }
-    };
-
-    if let Err(e) = fs::create_dir_all(out_dir) {
-        let diag = Diagnostic::new(
-            "kitchen-capex",
-            "cli-kitchen-capex-io",
-            format!("cannot create `{}`: {e}", out_dir.display()),
-            "check output directory permissions",
-        );
-        return refusal(mode, exit::INPUT, &diag, None);
-    }
-    let out_file = out_dir.join(artifact_name);
-    if let Err(e) = fs::write(&out_file, payload_json.as_bytes()) {
-        let diag = Diagnostic::new(
-            "kitchen-capex",
+    let out_file = out_dir.join(match sub {
+        "demand-shave" => "demand_shaver_report.json",
+        "capex-audit" => "capex_audit_report.json",
+        _ => "layout_atlas_report.json",
+    });
+    if let Err(e) = fs::create_dir_all(out_dir).and_then(|()| fs::write(&out_file, body.as_bytes()))
+    {
+        return refused(
+            mode,
+            exit::INPUT,
             "cli-kitchen-capex-io",
             format!("cannot write `{}`: {e}", out_file.display()),
-            "check output directory permissions",
+            "check the results folder's permissions",
         );
-        return refusal(mode, exit::INPUT, &diag, None);
     }
-    let digest = hash_bytes(payload_json.as_bytes()).to_string();
-
+    let digest = hash_bytes(body.as_bytes()).to_string();
     let stdout = match mode {
         OutputMode::Json => {
-            let mut s = String::with_capacity(payload_json.len() + 256);
+            let mut s = String::with_capacity(body.len() + 256);
             s.push_str("{\"schema\":");
             push_json_string(&mut s, RESULT_SCHEMA);
             s.push_str(",\"command\":\"kitchen-capex\",\"subcommand\":");
@@ -2743,16 +1735,15 @@ fn run_subcommand(sub: &str, req_path: &Path, out_dir: &Path, mode: OutputMode) 
             s.push_str(",\"report_blake3\":");
             push_json_string(&mut s, &digest);
             s.push_str(",\"report\":");
-            s.push_str(&payload_json);
+            s.push_str(&body);
             s.push_str("}\n");
             s
         }
         OutputMode::Text => format!(
-            "status=ok\ncommand=kitchen-capex {sub}\ndisclaimer={DESIGN_SCREEN_DISCLAIMER}\nartifact={}\nreport_blake3={digest}\n",
+            "{says}status=ok\ncommand=kitchen-capex {sub}\ndisclaimer={DESIGN_SCREEN_DISCLAIMER}\nartifact={}\nreport_blake3={digest}\n",
             escape_text(&out_file.to_string_lossy())
         ),
     };
-
     CommandOutput {
         exit_code: exit::SUCCESS,
         stdout,

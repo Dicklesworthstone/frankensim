@@ -401,6 +401,59 @@ fn canonical_solid_pack_changes_conduction_and_storage_without_solver_changes() 
     assert!(source[0].str_field("pack_identity").is_some());
 }
 
+/// The card covers 290 to 350 K. A body that ends inside it says nothing; one
+/// that ends outside names each held property, that range and its own ends.
+/// 3 W into the middle of three cells leaves both ways through 1.5 cells of
+/// conductivity `k`: the outer cells end 0.75 / k above the 300 K walls and the
+/// middle one 2.25 / k.
+#[test]
+fn g0_a_frozen_card_says_when_the_body_left_its_range() {
+    let steady = SOURCED_SOLID.replace(
+        r#""transient":{"time_step_s":0.1,"steps":1,"initial_temperature_k":300},"#,
+        "",
+    );
+    let solve = |name: &str, k: f64| {
+        let path = scratch(
+            &format!("{name}.json"),
+            &steady.replace("PACK", &format!("{name}.fsmcdpk")),
+        );
+        let pack = path.with_file_name(format!("{name}.fsmcdpk"));
+        std::fs::write(pack, thermal_pack(k, 10.0)).unwrap();
+        let (code, result, stderr) = run(&path);
+        assert_eq!(code, 0, "{stderr}");
+        let text = Command::new(env!("CARGO_BIN_EXE_frankensim"))
+            .arg("cooling-cht")
+            .arg(&path)
+            .output()
+            .unwrap();
+        (result, String::from_utf8(text.stdout).unwrap())
+    };
+
+    let (inside, text) = solve("range-inside", 1.0);
+    assert!(inside.get("outside_card_range").is_none());
+    assert!(!text.contains("outside_card_range"), "{text}");
+
+    let (outside, text) = solve("range-outside", 0.02);
+    let rows = outside.get("outside_card_range").unwrap();
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 3, "density, heat capacity and conductivity");
+    for row in rows {
+        assert_eq!(row.str_field("material"), Some("body"));
+        let pair = |key: &str| -> Vec<f64> {
+            let ends = row.get(key).unwrap().as_array().unwrap();
+            ends.iter().map(|end| end.as_f64().unwrap()).collect()
+        };
+        assert_eq!(pair("card_k"), [290.0, 350.0]);
+        let reached = pair("reached_k");
+        assert!((reached[0] - 337.5).abs() < 1e-5, "{reached:?}");
+        assert!((reached[1] - 412.5).abs() < 1e-5, "{reached:?}");
+    }
+    let said = "thermal_conductivity: card covers 290 to 350 K, body ended at 337.50 to 412.50 K";
+    assert!(text.contains(said), "{text}");
+    // The stored report and evidence package repeat this field.
+    assert!(outside.str_field("no_claim").unwrap().contains(said));
+}
+
 #[test]
 fn material_sources_refuse_ambiguous_overrides_and_unsupported_reference_states() {
     let invalid_gases = [
@@ -2156,6 +2209,115 @@ fn malformed_scenes_refuse_with_structured_codes() {
     }
 }
 
+/// A misspelt optional name used to change the answer without a word: without its `components` this board
+/// stayed at the air's temperature. Each case is one wrong name, and the refusal says where it stands.
+#[test]
+fn a_name_that_is_not_read_is_refused_with_its_place() {
+    let cases = [
+        (
+            COMPACT_TRANSIENT,
+            "\"components\"",
+            "\"component\"",
+            "scene has a field \"component\"",
+        ),
+        (
+            COMPACT_TRANSIENT,
+            "\"name\": \"u1\"",
+            "\"id\": \"u1\"",
+            "components[0] has a field \"id\"",
+        ),
+        (
+            COMPACT_TRANSIENT,
+            "\"initial_temperature_k\"",
+            "\"start_k\"",
+            "transient has a field \"start_k\"",
+        ),
+        (
+            COMPACT_TRANSIENT,
+            "\"steps\": 1",
+            "\"steps\": 1, \"inlet_schedule\": [[0, 1]]",
+            "transient has a field \"inlet_schedule\"",
+        ),
+        (
+            DUCT,
+            "\"faces\"",
+            "\"sides\"",
+            "scene has a field \"sides\"",
+        ),
+        (
+            DUCT,
+            "\"solids\": [{",
+            "\"solids\": {\"a\": {",
+            "solids must be an array",
+        ),
+        (
+            DUCT,
+            "167.0}]",
+            "167.0, \"emisivity\": 0.9}]",
+            "materials[0] has a field \"emisivity\"",
+        ),
+        (
+            DUCT,
+            "\"solids\": [{",
+            "\"solids\": [{\"offset_m\": [0, 0, 0], ",
+            "solids[0] has a field \"offset_m\"",
+        ),
+        (
+            DUCT,
+            "\"name\": \"chip\"",
+            "\"label\": \"chip\"",
+            "sources[0] has a field \"label\"",
+        ),
+        (
+            DUCT,
+            "300.0}\n",
+            "300.0},\n  \"z-\": {\"type\": \"wall\", \"ambient_k\": 300.0}\n",
+            "faces.z- has a field \"ambient_k\"",
+        ),
+        (
+            DUCT,
+            "\"tolerance\"",
+            "\"tol\"",
+            "solver has a field \"tol\"",
+        ),
+        (
+            FIN_STUDY,
+            "\"minimize\"",
+            "\"minimise\"",
+            "study.objective has a field \"minimise\"",
+        ),
+    ];
+    for (i, (scene, right, wrong, said)) in cases.into_iter().enumerate() {
+        let mut changed = scene.replacen(right, wrong, 1);
+        if said.starts_with("solids must") {
+            changed = changed.replacen("[0.008, 0.002, 0.004]}]", "[0.008, 0.002, 0.004]}}", 1);
+        }
+        assert_ne!(changed, scene, "case {i} did not change the scene");
+        let (code, refused, _) = run(&scratch(&format!("strange-name-{i}.json"), &changed));
+        let message = refused.str_field("message").unwrap_or_default();
+        assert_eq!(code, 4, "case {i}: {message}");
+        assert!(message.contains(said), "case {i}: {message}");
+    }
+}
+
+#[test]
+fn unrepresentable_wall_limits_are_refused_before_solving() {
+    for limit in ["1e30", "1e-30"] {
+        let scene = DUCT.replace(
+            r#""solver":"#,
+            &format!(r#""limits": {{"wall_seconds": {limit}}}, "solver":"#),
+        );
+        let (code, diagnostic, _) = run(&scratch(&format!("limit-{limit}.json"), &scene));
+        assert_eq!(code, 4);
+        assert!(
+            diagnostic
+                .str_field("message")
+                .unwrap()
+                .contains("limits.wall_seconds")
+        );
+    }
+}
+
 /// ASCII STL of the unit cube [0, 1]^3, outward-wound.
 fn unit_cube_stl() -> String {
     let v = |i: usize| [(i & 1) as f64, ((i >> 1) & 1) as f64, ((i >> 2) & 1) as f64];
@@ -2816,6 +2978,46 @@ fn fin_count_study_ranks_variants_and_records_refusals() {
     let wrong = FIN_STUDY.replace(r#""heatsink", "fin_count""#, r#""heatsink", "fins""#);
     let (code, diagnostic, _) = run(&scratch("fin-study-wrong.json", &wrong));
     assert_eq!(code, 4, "{diagnostic:?}");
+}
+
+#[test]
+fn a_study_and_a_grid_check_go_into_a_ledger_without_json() {
+    let study = FIN_STUDY.replace("[2, 3, 5]", "[2, 5]");
+    assert_ne!(study, FIN_STUDY);
+    for (name, scene, line) in [
+        ("study-ledger", study.as_str(), "\nbest=0 objective="),
+        (
+            "grids-ledger",
+            CORNER_PLATE,
+            "\nquantity=max_solid_temperature_k values=",
+        ),
+    ] {
+        let path = scratch(&format!("{name}.json"), scene);
+        let ledger = path.with_extension("db");
+        let (code, stdout, stderr) = run_cli(&[
+            "cooling-cht",
+            path.to_str().unwrap(),
+            "--ledger",
+            ledger.to_str().unwrap(),
+        ]);
+        assert_eq!(code, 0, "{name}: {stderr}");
+        for expected in ["status=completed\n", line, "\nrun=cht-", "\nchecker=pass"] {
+            assert!(stdout.contains(expected), "{name}, {expected:?}: {stdout}");
+        }
+        assert!(ledger.exists(), "{name}");
+    }
+    // A design that runs out of time says so and names the limit.
+    let hurried = study.replace(
+        r#""solver":"#,
+        r#""limits": {"wall_seconds": 0.000001}, "solver":"#,
+    );
+    let path = scratch("study-out-of-time.json", &hurried);
+    let (code, stdout, stderr) = run_cli(&["cooling-cht", path.to_str().unwrap()]);
+    assert_eq!(code, 0, "{stderr}");
+    assert!(
+        stdout.contains("time limit of 0.000001 s (`limits.wall_seconds`)"),
+        "{stdout}"
+    );
 }
 
 #[test]

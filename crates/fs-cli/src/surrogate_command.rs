@@ -11,6 +11,10 @@
 //! - RULE 1.1 hard trajectory ceiling: `n_train + n_calibration <= 2_000`.
 //! - Law V-L16 OEM brand gate & `^(NSF|ARCH)-[A-Z0-9-]+$` archetype enforcement.
 //! - Non-waivable `Color::Estimated` + `PreOperationalDesignScreen/NoRegulatoryCertification`.
+//!
+//! `frankensim surrogate query <pack> <input>=<value> ...` answers from a compiled pack, with the pack's
+//! error bars, the age of its calibration, and a mark when the kitchen's readings no longer agree with
+//! the values it was compiled with ([`crate::surrogate_standing`]).
 
 #![forbid(unsafe_code)]
 
@@ -24,15 +28,21 @@ use fs_blake3::hash_bytes;
 use fs_package::{Claim, EvidencePackage, Provenance};
 use fs_surrogate::quantized::{
     ALPHA_SCALE_PPM, AxisSpec, FldtSurrogatePackV1, FldtUnit, IntegerBoxDomain,
-    MAX_RULE_1_1_TRAJECTORIES, QuantizedError, SURROGATE_PACK_COLOR,
+    MAX_RULE_1_1_TRAJECTORIES, QuantizedDecision, QuantizedError, SURROGATE_PACK_COLOR,
     SURROGATE_PACK_HACCP_DISCLAIMER, SURROGATE_PACK_SCHEMA_ID, generate_calibration_iid,
-    generate_training_doe_qmc, validate_archetype_id, validate_utc_timestamp,
+    generate_training_doe_qmc, validate_archetype_id,
 };
 use fs_surrogate::walkin_spread::{
-    compile_walkin_stage1_pack, optimize_walkin_cooling_spread, walkin_rectilinear_axes,
+    WalkInKitchen, WalkInPortion, WalkInSpreadReport, WalkInWaveAssessment, assess_walkin_wave,
+    optimize_walkin_cooling_spread,
 };
 
+use crate::assimilate_command::parse_opt_str;
+use crate::calibration::{CalibrationAge, pack_dates};
 use crate::json_read::JsonValue;
+use crate::kitchen_coldwatch::clock_s;
+use crate::kitchen_opt_command::only;
+use crate::surrogate_standing::{self, Measured};
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,
     push_json_string, refusal,
@@ -42,17 +52,16 @@ const DRIVER_ID: &str = "surrogate-compile-v1";
 const ESTIMATOR_ID: &str = "frankensim-surrogate-compiler:v1";
 const SURROGATE_USAGE: &str =
     "frankensim [--json] surrogate {compile|govern} <request.json> <ledger.db>";
-
-const DEFAULT_WINDOW_UTC: &str = "2026-11-23T00:00:00Z";
-const DEFAULT_EXPIRY_UTC: &str = "2026-12-23T00:00:00Z";
+const QUERY_USAGE: &str = "frankensim [--json] surrogate query <pack.json|pack.fssurpk> [--as-of <UTC>] <input>=<value> ... [pre_entry_elapsed_min=<minutes>]\n  For walk-in loads, pre_entry_elapsed_min records whole minutes of cooling before entry. It does not establish a threshold crossing.";
 
 #[derive(Debug, Clone)]
 enum CompileScenario {
     WalkInStage1BtuWall {
-        naive_4in_pans: i64,
-        raw_entry_decidegf: i64,
-        door_open_min_per_hr: i64,
-        evap_capacity_btu_hr: i64,
+        kitchen: WalkInKitchen,
+        /// Reported history of this load, separate from the five model inputs.
+        pre_entry_elapsed_min: Option<u64>,
+        /// What was assumed to turn the measured values into the room.
+        note: Option<String>,
     },
     PolynomialDoe {
         input_dim: usize,
@@ -70,6 +79,7 @@ struct CompileRequest {
     seed: u64,
     calibration_window_utc: String,
     calibration_expiry_utc: String,
+    age: CalibrationAge,
     deconstructable_for_transit: bool,
     output_dir: Option<PathBuf>,
 }
@@ -100,7 +110,7 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             .any(|a| a == "--help" || a == "-h" || a == "help")
     {
         let help_text = format!(
-            "Usage:\n  {SURROGATE_USAGE}\n\nCompiles a certified exact-integer fldt.physics.surrogate_pack.v1 JSON + FSSURPK\\0 binary pack and format-9 EvidencePackage verified by fs-checker.\n"
+            "Usage:\n  {SURROGATE_USAGE}\n  {QUERY_USAGE}\n\nCompiles a certified exact-integer fldt.physics.surrogate_pack.v1 JSON + FSSURPK\\0 binary pack and format-9 EvidencePackage verified by fs-checker.\n\nA walk-in pack (`\"scenario\": \"walkin_stage1_btu_wall\"`) is compiled for the kitchen the request describes: `naive_4in_pans`, `raw_entry_decidegf`, `door_open_min_per_hr` and `evap_capacity_btu_hr`, the evaporator's rated capacity. Its error bars are drawn from that kitchen's questions. What `assimilate` or `kitchen-coldwatch` found goes under `measured`, each as {{\"value\": ..., \"std\": ...}}: `evaporator_capacity_fraction`, `walkin_ua_w_per_k`, `gasket_infiltration_cd`, `condenser_fouling_factor`. A larger std widens the error bars.\n\n`query` answers from a compiled pack, with its error bars and the age of its calibration. It refuses after the pack's expiry, and marks the answer when the last `assimilate` in the pack's folder disagrees with the values the pack was compiled with.\n"
         );
         return CommandOutput {
             exit_code: if argv.is_empty() {
@@ -114,6 +124,20 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
     }
 
     match argv.as_slice() {
+        [sub, pack_path, inputs @ ..] if sub == "query" => {
+            match query(Path::new(pack_path), inputs, mode) {
+                Ok(stdout) => CommandOutput {
+                    exit_code: exit::SUCCESS,
+                    stdout,
+                    stderr: String::new(),
+                },
+                Err((code_exit, code, msg)) => {
+                    let diag = Diagnostic::new("surrogate", code, msg, QUERY_USAGE)
+                        .with_subject(pack_path);
+                    refusal(mode, code_exit, &diag, None)
+                }
+            }
+        }
         [sub, req_path, ledger_path] if sub == "compile" => {
             compile_from_paths(Path::new(req_path), Path::new(ledger_path), mode)
         }
@@ -128,7 +152,7 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             let diag = Diagnostic::new(
                 "surrogate",
                 "cli-surrogate-usage",
-                "arguments do not match `surrogate {compile|govern} <request.json> <ledger.db>`",
+                "arguments do not match `surrogate {compile|govern} <request.json> <ledger.db>` or `surrogate query <pack> <input>=<value> ...`",
                 SURROGATE_USAGE,
             );
             refusal(mode, exit::USAGE, &diag, None)
@@ -185,6 +209,29 @@ fn parse_bool_field(root: &JsonValue, key: &str, default: bool) -> Result<bool, 
     }
 }
 
+/// What every compile request may state, and what each scenario adds to it.
+const ANY_SCENARIO: [&str; 10] = [
+    "archetype_id",
+    "scenario",
+    "n_calibration",
+    "alpha_ppm",
+    "seed",
+    "calibration_window_utc",
+    "calibration_expiry_utc",
+    "as_of_utc",
+    "deconstructable_for_transit",
+    "output_dir",
+];
+const WALK_IN: [&str; 6] = [
+    "measured",
+    "naive_4in_pans",
+    "raw_entry_decidegf",
+    "door_open_min_per_hr",
+    "evap_capacity_btu_hr",
+    "pre_entry_elapsed_min",
+];
+const POLYNOMIAL: [&str; 3] = ["input_dim", "n_train", "include_quadratic"];
+
 fn parse_compile_request(text: &str) -> Result<CompileRequest, (u8, &'static str, String)> {
     let root = JsonValue::parse(text).map_err(|e| {
         (
@@ -199,6 +246,24 @@ fn parse_compile_request(text: &str) -> Result<CompileRequest, (u8, &'static str
             "cli-surrogate-request-shape",
             "compile request JSON root must be an object".to_string(),
         ));
+    }
+    let field = |m: String| (exit::REFUSED, "cli-surrogate-request-field", m);
+    let scenario_name = parse_opt_str(&root, "scenario")
+        .map_err(field)?
+        .unwrap_or("walkin_stage1_btu_wall");
+    // An unknown scenario is refused by its name below.
+    let own: Option<&[&str]> = match scenario_name {
+        "walkin_stage1_btu_wall" => Some(&WALK_IN),
+        "polynomial_doe" => Some(&POLYNOMIAL),
+        _ => None,
+    };
+    if let Some(own) = own {
+        only(
+            &root,
+            &[ANY_SCENARIO.as_slice(), own].concat(),
+            "the request",
+        )
+        .map_err(field)?;
     }
 
     let archetype_id = root
@@ -225,9 +290,6 @@ fn parse_compile_request(text: &str) -> Result<CompileRequest, (u8, &'static str
         ),
     })?;
 
-    let scenario_name = root
-        .str_field("scenario")
-        .unwrap_or("walkin_stage1_btu_wall");
     let n_calibration_u64 = parse_u64_field(&root, "n_calibration", Some(120))
         .map_err(|m| (exit::REFUSED, "cli-surrogate-request-field", m))?;
     let n_calibration = usize::try_from(n_calibration_u64).map_err(|_| {
@@ -264,43 +326,36 @@ fn parse_compile_request(text: &str) -> Result<CompileRequest, (u8, &'static str
 
     let seed = parse_u64_field(&root, "seed", Some(42))
         .map_err(|m| (exit::REFUSED, "cli-surrogate-request-field", m))?;
-    let calibration_window_utc = root
-        .str_field("calibration_window_utc")
-        .unwrap_or(DEFAULT_WINDOW_UTC)
-        .to_string();
-    let calibration_expiry_utc = root
-        .str_field("calibration_expiry_utc")
-        .unwrap_or(DEFAULT_EXPIRY_UTC)
-        .to_string();
-    validate_utc_timestamp(&calibration_window_utc).map_err(|e| {
-        (
-            exit::REFUSED,
-            "cli-surrogate-timestamp",
-            format!("invalid calibration_window_utc: {e}"),
-        )
-    })?;
-    validate_utc_timestamp(&calibration_expiry_utc).map_err(|e| {
-        (
-            exit::REFUSED,
-            "cli-surrogate-timestamp",
-            format!("invalid calibration_expiry_utc: {e}"),
-        )
-    })?;
-    if calibration_expiry_utc <= calibration_window_utc {
-        return Err((
-            exit::REFUSED,
-            "cli-surrogate-timestamp",
-            "calibration_expiry_utc must be strictly after calibration_window_utc".to_string(),
-        ));
-    }
+    let (calibration_window_utc, calibration_expiry_utc, age) =
+        pack_dates(&root).map_err(|e| (exit::REFUSED, "cli-surrogate-timestamp", e))?;
 
     let deconstructable_for_transit = parse_bool_field(&root, "deconstructable_for_transit", false)
         .map_err(|m| (exit::REFUSED, "cli-surrogate-request-field", m))?;
-    let output_dir = root.str_field("output_dir").map(PathBuf::from);
+    let output_dir = parse_opt_str(&root, "output_dir")
+        .map_err(field)?
+        .map(PathBuf::from);
 
     let scenario = match scenario_name {
         "walkin_stage1_btu_wall" => {
-            let grid_nodes: usize = walkin_rectilinear_axes().iter().map(Vec::len).product();
+            let int = |key, default| {
+                parse_i64_field(&root, key, Some(default))
+                    .map_err(|m| (exit::REFUSED, "cli-surrogate-request-field", m))
+            };
+            let (room, room_std, note) = Measured::parse(&root)
+                .and_then(|measured| measured.room())
+                .map_err(|m| (exit::REFUSED, "cli-surrogate-measured", m))?;
+            let kitchen = WalkInKitchen {
+                pans_4in: int("naive_4in_pans", 25)?,
+                entry_decidegf: int("raw_entry_decidegf", 1_400)?,
+                door_open_min_per_hr: int("door_open_min_per_hr", 8)?,
+                evap_capacity_btu_hr: int("evap_capacity_btu_hr", 12_000)?,
+                room,
+                room_std,
+            };
+            let axes = kitchen
+                .axes()
+                .map_err(|e| (exit::REFUSED, "cli-surrogate-kitchen", e.to_string()))?;
+            let grid_nodes: usize = axes.iter().map(Vec::len).product();
             if grid_nodes.saturating_add(n_calibration) > MAX_RULE_1_1_TRAJECTORIES {
                 return Err((
                     exit::BUDGET,
@@ -310,15 +365,17 @@ fn parse_compile_request(text: &str) -> Result<CompileRequest, (u8, &'static str
                     ),
                 ));
             }
+            let pre_entry_elapsed_min = match root.get("pre_entry_elapsed_min") {
+                None | Some(JsonValue::Null) => None,
+                Some(_) => Some(
+                    parse_u64_field(&root, "pre_entry_elapsed_min", None)
+                        .map_err(|m| (exit::REFUSED, "cli-surrogate-request-field", m))?,
+                ),
+            };
             CompileScenario::WalkInStage1BtuWall {
-                naive_4in_pans: parse_i64_field(&root, "naive_4in_pans", Some(25))
-                    .map_err(|m| (exit::REFUSED, "cli-surrogate-request-field", m))?,
-                raw_entry_decidegf: parse_i64_field(&root, "raw_entry_decidegf", Some(1_400))
-                    .map_err(|m| (exit::REFUSED, "cli-surrogate-request-field", m))?,
-                door_open_min_per_hr: parse_i64_field(&root, "door_open_min_per_hr", Some(8))
-                    .map_err(|m| (exit::REFUSED, "cli-surrogate-request-field", m))?,
-                evap_capacity_btu_hr: parse_i64_field(&root, "evap_capacity_btu_hr", Some(12_000))
-                    .map_err(|m| (exit::REFUSED, "cli-surrogate-request-field", m))?,
+                kitchen,
+                pre_entry_elapsed_min,
+                note,
             }
         }
         "polynomial_doe" => {
@@ -394,6 +451,7 @@ fn parse_compile_request(text: &str) -> Result<CompileRequest, (u8, &'static str
         seed,
         calibration_window_utc,
         calibration_expiry_utc,
+        age,
         deconstructable_for_transit,
         output_dir,
     })
@@ -483,38 +541,18 @@ fn compile_from_paths(req_path: &Path, ledger_path: &Path, mode: OutputMode) -> 
 
     // 2. Compile the certified exact-integer surrogate pack under RULE 1.1 bounds.
     let (pack, walkin_summary) = match &req.scenario {
-        CompileScenario::WalkInStage1BtuWall {
-            naive_4in_pans,
-            raw_entry_decidegf,
-            door_open_min_per_hr,
-            evap_capacity_btu_hr,
-        } => {
-            let compiled = match compile_walkin_stage1_pack(
+        CompileScenario::WalkInStage1BtuWall { kitchen, .. } => {
+            let compiled = match kitchen.compile_pack(
+                &req.archetype_id,
                 source_merkle_root,
                 &req.calibration_window_utc,
                 &req.calibration_expiry_utc,
+                req.deconstructable_for_transit,
                 req.n_calibration,
                 req.alpha_ppm,
                 req.seed,
             ) {
-                Ok(mut p) => {
-                    // Honor caller's validated archetype_id and transit flag while re-sealing digest.
-                    p.header.archetype_id = req.archetype_id.clone();
-                    p.header.deconstructable_for_transit = req.deconstructable_for_transit;
-                    match FldtSurrogatePackV1::seal(p.header, p.domain, p.evaluator, p.band) {
-                        Ok(resealed) => resealed,
-                        Err(e) => {
-                            let diag = Diagnostic::new(
-                                "surrogate",
-                                "cli-surrogate-seal",
-                                format!("failed to seal walk-in pack: {e}"),
-                                "verify archetype_id and header invariants",
-                            )
-                            .with_subject(&req_label);
-                            return refusal(mode, exit::REFUSED, &diag, None);
-                        }
-                    }
-                }
+                Ok(p) => p,
                 Err(e) => {
                     let diag = Diagnostic::new(
                         "surrogate",
@@ -526,15 +564,17 @@ fn compile_from_paths(req_path: &Path, ledger_path: &Path, mode: OutputMode) -> 
                     return refusal(mode, exit::REFUSED, &diag, None);
                 }
             };
-            let spread = optimize_walkin_cooling_spread(
-                &compiled,
-                *naive_4in_pans,
-                *raw_entry_decidegf,
-                *door_open_min_per_hr,
-                *evap_capacity_btu_hr,
-                Some(&req.calibration_window_utc),
-            )
-            .ok();
+            let spread = Some(
+                optimize_walkin_cooling_spread(
+                    &compiled,
+                    kitchen.pans_4in,
+                    kitchen.entry_decidegf,
+                    kitchen.door_open_min_per_hr,
+                    kitchen.evap_capacity_btu_hr,
+                    Some(&req.age.as_of_utc()),
+                )
+                .map_err(|e| e.to_string()),
+            );
             (compiled, spread)
         }
         CompileScenario::PolynomialDoe {
@@ -698,6 +738,30 @@ fn compile_from_paths(req_path: &Path, ledger_path: &Path, mode: OutputMode) -> 
         }
     }
 
+    // The request stays with the pack: it says which values the pack was compiled with.
+    let kept = surrogate_standing::keep_request(&out_dir, &slug, &req_text)
+        .and_then(|path| Ok((path, surrogate_standing::out_of_date(&out_dir, &slug)?)));
+    let (request_path, out_of_date) = match kept {
+        Ok(kept) => kept,
+        Err(e) => {
+            let diag = Diagnostic::new(
+                "surrogate",
+                "cli-surrogate-io",
+                e,
+                "verify the files in the output directory",
+            );
+            return refusal(mode, exit::INPUT, &diag, None);
+        }
+    };
+    let (note, elapsed) = match &req.scenario {
+        CompileScenario::WalkInStage1BtuWall {
+            note,
+            pre_entry_elapsed_min,
+            ..
+        } => (note.as_deref(), *pre_entry_elapsed_min),
+        CompileScenario::PolynomialDoe { .. } => (None, None),
+    };
+
     let merkle_hex = fs_blake3::ContentHash(source_merkle_root).to_hex();
     let digest_hex = pack.digest.to_hex();
     let stdout = match mode {
@@ -717,6 +781,7 @@ fn compile_from_paths(req_path: &Path, ledger_path: &Path, mode: OutputMode) -> 
             push_json_string(&mut out, &digest_hex);
             out.push_str(",\"source_package_merkle_root\":");
             push_json_string(&mut out, &merkle_hex);
+            req.age.push_json(&mut out);
             let _ = write!(
                 out,
                 ",\"checker\":\"pass\",\"n_calibration\":{},\"alpha_ppm\":{},\"unbounded\":{},\"half_widths\":[",
@@ -734,23 +799,43 @@ fn compile_from_paths(req_path: &Path, ledger_path: &Path, mode: OutputMode) -> 
             push_json_string(&mut out, &bin_path.to_string_lossy());
             out.push_str(",\"package_path\":");
             push_json_string(&mut out, &pkg_path.to_string_lossy());
-            if let Some(spread) = &walkin_summary {
-                let _ = write!(
-                    out,
-                    ",\"walkin_naive_stub_safe\":{},\"walkin_naive_peak_air_decidegf\":{},\"walkin_spread_found\":{}",
-                    spread.naive_fldt_stub.reported_safe,
-                    spread.naive_surrogate.outputs[0],
-                    spread.optimized.is_some()
-                );
-                if let Some(sched) = &spread.optimized {
-                    let _ = write!(
-                        out,
-                        ",\"walkin_spread_pan_depth_tenths_in\":{},\"walkin_spread_t1_waves\":{},\"walkin_spread_t0_waves\":{},\"walkin_spread_peak_air_upper_decidegf\":{}",
-                        sched.pan_depth_tenths_in,
-                        sched.t1_waves,
-                        sched.t0_waves,
-                        sched.worst_wave.upper_bounds[0]
-                    );
+            out.push_str(",\"request_path\":");
+            push_json_string(&mut out, &request_path.to_string_lossy());
+            out.push_str(",\"half_widths_cover\":");
+            push_json_string(&mut out, HALF_WIDTHS_COVER);
+            for (key, text) in [
+                ("measured_note", note),
+                ("out_of_date", out_of_date.as_deref()),
+            ] {
+                if let Some(text) = text {
+                    let _ = write!(out, ",\"{key}\":");
+                    push_json_string(&mut out, text);
+                }
+            }
+            if let Some(Err(why)) = &walkin_summary {
+                out.push_str(",\"walkin_refused\":");
+                push_json_string(&mut out, why);
+            }
+            if let Some(Ok(spread)) = &walkin_summary {
+                out.push_str(",\"walkin_scope\":");
+                push_json_string(&mut out, WALKIN_SCOPE);
+                out.push_str(",\"walkin_requested\":");
+                push_wave(&mut out, &spread.naive_surrogate, elapsed);
+                out.push_str(",\"walkin_candidate\":");
+                match screened_portion(spread, out_of_date.is_some()) {
+                    Ok(portion) => {
+                        let _ = write!(
+                            out,
+                            "{{\"portions_by_volume\":{},\"total_physical_pans\":{},\"feasibility\":\"unverified\",\"wave\":",
+                            portion.portions, portion.total_physical_pans,
+                        );
+                        push_wave(&mut out, &portion.wave, elapsed);
+                        out.push('}');
+                    }
+                    Err(why) => {
+                        out.push_str("null,\"walkin_candidate_reason\":");
+                        push_json_string(&mut out, why);
+                    }
                 }
             }
             out.push_str("}\n");
@@ -758,14 +843,23 @@ fn compile_from_paths(req_path: &Path, ledger_path: &Path, mode: OutputMode) -> 
         }
         OutputMode::Text => {
             format!(
-                "status=ok\ncommand=surrogate compile\narchetype_id={}\npack_schema={SURROGATE_PACK_SCHEMA_ID}\ncolor={SURROGATE_PACK_COLOR}\nhaccp_disclaimer={SURROGATE_PACK_HACCP_DISCLAIMER}\npack_digest={digest_hex}\nsource_package_merkle_root={merkle_hex}\nchecker=pass\nn_calibration={}\nalpha_ppm={}\nunbounded={}\njson_path={}\nbinary_path={}\npackage_path={}\n",
+                "status=ok\ncommand=surrogate compile\narchetype_id={}\npack_schema={SURROGATE_PACK_SCHEMA_ID}\ncolor={SURROGATE_PACK_COLOR}\nhaccp_disclaimer={SURROGATE_PACK_HACCP_DISCLAIMER}\ncalibration={}\npack_digest={digest_hex}\nsource_package_merkle_root={merkle_hex}\nchecker=pass\nn_calibration={}\nalpha_ppm={}\nunbounded={}\nerror_bars={}\nerror_bars_cover={HALF_WIDTHS_COVER}\n{}json_path={}\nbinary_path={}\npackage_path={}\nrequest_path={}\n",
                 escape_text(&pack.header.archetype_id),
+                escape_text(&req.age.sentence()),
                 pack.band.calibration_count,
                 pack.band.alpha_ppm,
                 pack.band.unbounded,
+                error_bars(&pack),
+                plain_findings(
+                    walkin_summary.as_ref(),
+                    note,
+                    out_of_date.as_deref(),
+                    elapsed
+                ),
                 escape_text(&json_path.to_string_lossy()),
                 escape_text(&bin_path.to_string_lossy()),
                 escape_text(&pkg_path.to_string_lossy()),
+                escape_text(&request_path.to_string_lossy()),
             )
         }
     };
@@ -775,4 +869,349 @@ fn compile_from_paths(req_path: &Path, ledger_path: &Path, mode: OutputMode) -> 
         stdout,
         stderr: String::new(),
     }
+}
+
+/// What a pack's error bars are about.
+const HALF_WIDTHS_COVER: &str = "error against the model for one random question over the calibration domain, including the spread of measured inputs. A missing interval carries no timing claim";
+const WALKIN_SCOPE: &str = "Estimated for one isolated load. Only pan count and depth can change. Check available pans, space, elapsed cooling time before entry and room recovery. Calibration gives no coverage after selection or across loads. No schedule or safety verdict.";
+
+fn screened_portion(
+    report: &WalkInSpreadReport,
+    out_of_date: bool,
+) -> Result<&WalkInPortion, &'static str> {
+    if out_of_date {
+        return Err("withheld pending recalibration");
+    }
+    if report.naive_surrogate.query[2] < 1350 {
+        return Err("the 135 F crossing before entry is unobserved");
+    }
+    report
+        .candidate
+        .as_ref()
+        .ok_or("no tested portion met all model cutoffs")
+}
+
+fn push_wave(out: &mut String, wave: &WalkInWaveAssessment, elapsed: Option<u64>) {
+    let [pans, depth, entry, door, capacity] = wave.query;
+    let _ = write!(
+        out,
+        "{{\"query\":{{\"hot_pans_count\":{pans},\"pan_depth_tenths_in\":{depth},\"prechill_temp_decidegf\":{entry},\"door_open_min_per_hr\":{door},\"evap_capacity_btu_hr\":{capacity}}},\"peak_air_decidegf\":{},\"peak_air_upper_decidegf\":{},\"peak_load_btu_hr\":{},\"pre_entry_elapsed_min\":{}",
+        wave.peak_air_decidegf,
+        wave.peak_upper_decidegf(),
+        wave.peak_load_btu_hr,
+        elapsed.map_or_else(|| "null".into(), |m| m.to_string()),
+    );
+    for (i, stage) in wave.stages.iter().enumerate() {
+        let _ = write!(
+            out,
+            ",\"stage{}\":{{\"status\":\"{}\",\"minutes\":",
+            i + 1,
+            stage.status()
+        );
+        if let Some(minutes) = stage.minutes() {
+            let _ = write!(
+                out,
+                "{minutes},\"half_width_min\":{}",
+                wave.half_widths[i + 1]
+            );
+        } else {
+            out.push_str("null,\"half_width_min\":null");
+        }
+        out.push('}');
+    }
+    out.push('}');
+}
+
+fn wave_description(wave: &WalkInWaveAssessment, elapsed: Option<u64>) -> String {
+    let [pans, depth, entry, door, capacity] = wave.query;
+    let history = elapsed.map_or_else(|| "unknown".into(), |m| format!("{m} min reported"));
+    let [first, second] = wave.stages.map(|stage| {
+        stage
+            .minutes()
+            .map_or_else(|| stage.status().to_owned(), |m| format!("{m} min"))
+    });
+    format!(
+        "{pans} pans at {:.1} in, entry {:.1} F, door open {door} min/h, {capacity} Btu/h. Time before entry {history}. Estimated peak {:.1} F, plus width {:.1} F. Stages 135 to 70 F {first}, 70 to 41 F {second}.",
+        depth as f64 / 10.0,
+        entry as f64 / 10.0,
+        wave.peak_air_decidegf as f64 / 10.0,
+        wave.half_widths[0] as f64 / 10.0
+    )
+}
+
+/// `value` of an axis or an output, with its unit. Tenths of a degree are written as degrees.
+fn in_unit(value: i64, spec: &AxisSpec) -> String {
+    match spec.unit {
+        FldtUnit::DecidegF => format!("{:.1} F", value as f64 / 10.0),
+        FldtUnit::BtuPerHr => format!("{value} Btu/h"),
+        _ if spec.name.ends_with("_min") => format!("{value} min"),
+        FldtUnit::Count | FldtUnit::Dimensionless => value.to_string(),
+        unit => format!("{value} {}", unit.as_str()),
+    }
+}
+
+/// An output's name without its unit.
+fn plain_name(spec: &AxisSpec) -> &str {
+    ["_decidegf", "_btu_hr", "_min"]
+        .into_iter()
+        .find_map(|unit| spec.name.strip_suffix(unit))
+        .unwrap_or(&spec.name)
+}
+
+fn error_bars(pack: &FldtSurrogatePackV1) -> String {
+    let bars = pack.header.outputs.iter().zip(&pack.band.half_widths);
+    bars.map(|(spec, &half)| format!("{} +-{}", plain_name(spec), in_unit(half, spec)))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// The compile's findings for the text output, one line each.
+fn plain_findings(
+    walk_in: Option<&Result<WalkInSpreadReport, String>>,
+    note: Option<&str>,
+    out_of_date: Option<&str>,
+    elapsed: Option<u64>,
+) -> String {
+    let mut out = String::new();
+    if let Some(note) = note {
+        let _ = writeln!(out, "measured_note={}", escape_text(note));
+    }
+    match walk_in {
+        None => {}
+        Some(Err(why)) => {
+            let _ = writeln!(out, "walkin_refused={}", escape_text(why));
+        }
+        Some(Ok(report)) => {
+            let _ = writeln!(
+                out,
+                "walkin_requested={}",
+                wave_description(&report.naive_surrogate, elapsed)
+            );
+            let _ = match screened_portion(report, out_of_date.is_some()) {
+                Err(why) => writeln!(out, "walkin_candidate={why}"),
+                Ok(portion) => writeln!(
+                    out,
+                    "walkin_candidate={} {} pans total in {} portions by volume. Feasibility unverified.",
+                    wave_description(&portion.wave, elapsed),
+                    portion.total_physical_pans,
+                    portion.portions,
+                ),
+            };
+            let _ = writeln!(out, "walkin_scope={WALKIN_SCOPE}");
+        }
+    }
+    if let Some(mark) = out_of_date {
+        let _ = writeln!(out, "surrogate={mark}");
+    }
+    out
+}
+
+/// `surrogate query`: one answer of a compiled pack.
+fn query(
+    pack_path: &Path,
+    args: &[String],
+    mode: OutputMode,
+) -> Result<String, (u8, &'static str, String)> {
+    let usage = |m: String| (exit::USAGE, "cli-surrogate-query-input", m);
+    let unreadable = |m: String| (exit::INPUT, "cli-surrogate-pack", m);
+    let bytes = fs::read(pack_path)
+        .map_err(|e| unreadable(format!("cannot read `{}`: {e}", pack_path.display())))?;
+    let pack = match std::str::from_utf8(&bytes) {
+        Ok(text) if text.trim_start().starts_with('{') => {
+            FldtSurrogatePackV1::from_canonical_json(text)
+        }
+        _ => FldtSurrogatePackV1::from_binary(&bytes),
+    }
+    .map_err(|e| {
+        unreadable(format!(
+            "`{}` is not a surrogate pack: {e}",
+            pack_path.display()
+        ))
+    })?;
+
+    let (as_of, given) = match args {
+        [flag, utc, rest @ ..] if flag == "--as-of" => (Some(utc.clone()), rest),
+        _ => (None, args),
+    };
+    let mut x: Vec<Option<i64>> = vec![None; pack.header.inputs.len()];
+    let takes = || {
+        let inputs = pack.header.inputs.iter().zip(pack.domain.min());
+        inputs
+            .zip(pack.domain.max())
+            .map(|((spec, lo), hi)| format!("{} ({lo} to {hi})", spec.name))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let mut elapsed = None;
+    for arg in given {
+        if pack.has_walkin_timing()
+            && let Some(minutes) = arg.strip_prefix("pre_entry_elapsed_min=")
+        {
+            let value = minutes.parse::<u64>().map_err(|_| {
+                usage("pre_entry_elapsed_min requires non-negative whole minutes".into())
+            })?;
+            if elapsed.replace(value).is_some() {
+                return Err(usage("state pre_entry_elapsed_min once".into()));
+            }
+            continue;
+        }
+        let named = arg.split_once('=').and_then(|(name, value)| {
+            let i = pack.header.inputs.iter().position(|s| s.name == name)?;
+            Some((i, value.parse::<i64>().ok()?))
+        });
+        let Some((i, value)) = named else {
+            return Err(usage(format!(
+                "`{arg}` is not <input>=<whole number>; this pack takes {}",
+                takes()
+            )));
+        };
+        if x[i].replace(value).is_some() {
+            return Err(usage(format!("state {} once", pack.header.inputs[i].name)));
+        }
+    }
+    let Some(x) = x.into_iter().collect::<Option<Vec<i64>>>() else {
+        return Err(usage(format!(
+            "state every input; this pack takes {}",
+            takes()
+        )));
+    };
+
+    let header = &pack.header;
+    let time = JsonValue::Object(
+        as_of
+            .into_iter()
+            .map(|utc| ("as_of_utc".to_owned(), JsonValue::Str(utc)))
+            .collect(),
+    );
+    let age = clock_s(&header.calibration_window_utc)
+        .ok_or_else(|| "the pack's calibration date cannot be read".to_owned())
+        .and_then(|measured| {
+            CalibrationAge::of(&time, measured, Some(&header.calibration_expiry_utc))
+        })
+        .map_err(|m| (exit::REFUSED, "cli-surrogate-timestamp", m))?;
+    if age.expired() {
+        return Err((exit::REFUSED, "cli-surrogate-expired", age.sentence()));
+    }
+    let wave = if pack.has_walkin_timing() {
+        let query = x
+            .as_slice()
+            .try_into()
+            .map_err(|_| unreadable("a walk-in grid requires five inputs".into()))?;
+        Some(
+            assess_walkin_wave(&pack, query, Some(&age.as_of_utc()))
+                .map_err(|e| (exit::REFUSED, "cli-surrogate-query", e.to_string()))?,
+        )
+    } else {
+        None
+    };
+    let (outputs, half_widths) = if let Some(w) = &wave {
+        (
+            vec![
+                Some(w.peak_air_decidegf),
+                w.stages[0].minutes(),
+                w.stages[1].minutes(),
+                Some(w.peak_load_btu_hr),
+            ],
+            w.half_widths.to_vec(),
+        )
+    } else {
+        let any = vec![i64::MAX; header.outputs.len()];
+        let decision = pack
+            .query_at_utc(&x, &any, Some(&age.as_of_utc()))
+            .map_err(|e| (exit::REFUSED, "cli-surrogate-query", e.to_string()))?;
+        match decision {
+            QuantizedDecision::UseSurrogate {
+                outputs,
+                half_widths,
+            } => (outputs.into_iter().map(Some).collect(), half_widths),
+            QuantizedDecision::Escalate { reason } => {
+                return Err((
+                    exit::REFUSED,
+                    "cli-surrogate-query",
+                    format!("{reason}. This pack takes {}", takes()),
+                ));
+            }
+        }
+    };
+    let partial = outputs.contains(&None);
+    let folder = pack_path.parent().unwrap_or(Path::new(""));
+    let slug = header.archetype_id.to_ascii_lowercase();
+    let mark = surrogate_standing::out_of_date(folder, &slug).map_err(unreadable)?;
+
+    let mut out = String::new();
+    let answers = header.outputs.iter().zip(outputs).zip(half_widths);
+    match mode {
+        OutputMode::Json => {
+            out.push_str("{\"schema\":");
+            push_json_string(&mut out, RESULT_SCHEMA);
+            out.push_str(",\"command\":\"surrogate query\",\"status\":");
+            push_json_string(
+                &mut out,
+                if mark.is_some() {
+                    "out-of-date"
+                } else if partial {
+                    "partial"
+                } else {
+                    "ok"
+                },
+            );
+            out.push_str(",\"archetype_id\":");
+            push_json_string(&mut out, &header.archetype_id);
+            out.push_str(",\"color\":");
+            push_json_string(&mut out, SURROGATE_PACK_COLOR);
+            age.push_json(&mut out);
+            if let Some(wave) = &wave {
+                out.push_str(",\"pack_digest\":");
+                push_json_string(&mut out, &pack.digest.to_hex());
+                out.push_str(",\"walkin_scope\":");
+                push_json_string(&mut out, WALKIN_SCOPE);
+                out.push_str(",\"walkin_wave\":");
+                push_wave(&mut out, wave, elapsed);
+            }
+            if let Some(mark) = &mark {
+                out.push_str(",\"out_of_date\":");
+                push_json_string(&mut out, mark);
+            }
+            out.push_str(",\"answers\":[");
+            for (i, ((spec, value), half)) in answers.enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"output\":");
+                push_json_string(&mut out, &spec.name);
+                if let Some(value) = value {
+                    let _ = write!(out, ",\"value\":{value},\"half_width\":{half}}}");
+                } else {
+                    out.push_str(",\"value\":null,\"half_width\":null}");
+                }
+            }
+            out.push_str("],\"half_widths_cover\":");
+            push_json_string(&mut out, HALF_WIDTHS_COVER);
+            out.push_str("}\n");
+        }
+        OutputMode::Text => {
+            if let Some(mark) = &mark {
+                let _ = writeln!(out, "This surrogate is {mark}\n");
+            }
+            for ((spec, value), half) in answers {
+                let Some(value) = value else {
+                    let _ = writeln!(out, "{} = unavailable", plain_name(spec));
+                    continue;
+                };
+                let _ = writeln!(
+                    out,
+                    "{} = {} +- {}",
+                    plain_name(spec),
+                    in_unit(value, spec),
+                    in_unit(half, spec)
+                );
+            }
+            if let Some(wave) = &wave {
+                let _ = writeln!(out, "{} {WALKIN_SCOPE}", wave_description(wave, elapsed));
+            }
+            let _ = writeln!(out, "calibration: {}", age.sentence());
+            let _ = writeln!(out, "The +- is {HALF_WIDTHS_COVER}.");
+        }
+    }
+    Ok(out)
 }

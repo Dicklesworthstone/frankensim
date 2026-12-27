@@ -338,7 +338,7 @@ pub(super) fn read(value: &JsonValue, policy: &Controls) -> Result<Option<Origin
         || origin.str_field("comparison") != Some("new-fine-baseline")
         || !(1..=7).contains(&coarse_level)
         || fine_level != coarse_level + 1
-        || source_updates > 32
+        || source_updates > super::super::super::super::MAX_STEPS
         || transferred_area <= 0.0
         || projection_change < 0.0
     {

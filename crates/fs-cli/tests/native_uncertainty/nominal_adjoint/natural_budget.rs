@@ -74,9 +74,12 @@ fn natural_error_analysis_cannot_polish_or_certify_the_frozen_operator() {
     assert!(result.get("solver_algebraic").is_none(), "no linear enclosure is applicable");
     let tolerance = result.get("propagation").unwrap().get("solver_algebraic").unwrap();
     assert_eq!(tolerance.str_field("method"), Some("tolerance-tightening-resolve"));
+    // Rounding is bounded through the complete derivative, never the frozen operator.
     let roundoff = result.get("roundoff").unwrap();
-    assert_eq!(roundoff.str_field("state"), Some("no-data"));
-    assert!(roundoff.str_field("reason").unwrap().contains("coefficient-feedback"));
+    assert_eq!(roundoff.str_field("state"), Some("measured"), "{roundoff:?}");
+    assert!(roundoff.str_field("detail").unwrap().contains("the coefficient follows the wall"));
+    let width = roundoff.f64_field("half_width_k").unwrap();
+    assert!(width > 0.0 && width < 1e-2, "{width:e} K");
     // The retained wall mean and heat balance belong to the unchanged field.
     let law = &result.get("natural_convection").unwrap().get("laws").unwrap().as_array().unwrap()[0];
     assert!((law.f64_field("heat_rate_w").unwrap()

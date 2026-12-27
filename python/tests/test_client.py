@@ -251,11 +251,14 @@ class TestFrankenSimClientIntegration(unittest.TestCase):
         k = 0.00111 - 0.0000424 * 41.0 + 0.000115 * 297.15
         self.assertAlmostEqual(rate["final"], k * 0.25**2 * 20.0 / 0.01343, places=10)
         req = evidence.qoi_budget["requirements"][0]
-        # Independent ±0.05 K face tolerances take ΔT outside NIST SRM 1453's
-        # 20 K validity condition, leaving model-form unmeasured (indeterminate);
-        # fixing face temperatures (ambient tolerance only) restores pass.
-        self.assertEqual(req["outcome"], "indeterminate")
-        self.assertEqual(req["unmeasured_terms"], ["model-form"])
+        # Independent ±0.05 K face tolerances take ΔT outside the 20 K that NIST
+        # measured. The model-form term bounds that 0.1 K from the card's values
+        # around both faces and at their mean, which the tolerances move by up to
+        # 0.05 K; with fixed face temperatures it is not needed.
+        self.assertEqual(req["outcome"], "pass")
+        self.assertEqual(req["unmeasured_terms"], [])
+        form = next(t for t in req["terms"] if t["kind"] == "model-form")
+        self.assertAlmostEqual(form["value"], 0.00179000, places=8)
         with tempfile.TemporaryDirectory() as tmpdir:
             fixed_src = Path(tmpdir) / "srm1453_fixed.fsim"
             lines = (gallery / "srm1453_slab.fsim").read_text(encoding="utf-8").splitlines()

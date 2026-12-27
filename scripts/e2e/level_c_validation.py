@@ -12,6 +12,9 @@ retain_sp = sys.argv[5]
 head_sha = sys.argv[6]
 binary_provenance = sys.argv[7]
 producer_merkle_root = sys.argv[8] if len(sys.argv) > 8 else ""
+pires_only = sys.argv[9:] == ["--pires-only"]
+if pires_only and (retain_lc or retain_sp):
+    raise SystemExit("REFUSED: --pires-only is a non-retaining solver check")
 
 if (retain_lc or retain_sp) and not __debug__:
     raise SystemExit("REFUSED: cannot retain Level-C validation under optimized Python (-O / PYTHONOPTIMIZE)")
@@ -96,7 +99,6 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
     max_ebal = 0.0
     t_grid0 = time.perf_counter()
     pts = []
-    rung_ledger_runs = []
     for re_v, nu_exp, re_hw, nu_hw, env_rel in pf_rows:
         V = re_v * nu_a / Dh_pf
         scene = {
@@ -131,7 +133,8 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
         }
         sp = art / "cht" / f"pires_r{r_idx}_re{int(re_v)}.json"
         db = art / "ledgers" / f"pires_r{r_idx}_re{int(re_v)}.db"
-        sp.write_text(json.dumps(scene, sort_keys=True))
+        scene_json = json.dumps(scene, sort_keys=True)
+        sp.write_text(scene_json)
         res = subprocess.run(
             [str(bin_p), "--json", "cooling-cht", str(sp), "--ledger", str(db)],
             cwd=root,
@@ -157,6 +160,36 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
             require(pkg_res.returncode == 0, f"pires package export failed: {pkg_res.stderr.strip()[-300:]}")
             pkg_obj = json.loads(pkg_res.stdout)
             require(pkg_obj.get("checker") == "pass" and pkg_obj.get("merkle_root") == pkg_root, f"pires package root mismatch: {pkg_obj}")
+            # Reopen the retained result. The run is the BLAKE3 of the exact
+            # receipt bytes, which in turn name the scene, result and package.
+            report = subprocess.run(
+                [str(bin_p), "--json", "report", run_id, str(db)],
+                cwd=root, text=True, capture_output=True,
+            )
+            require(report.returncode == 0, f"pires Re={re_v} report failed: {report.stderr[-300:]}")
+            exported = json.loads(report.stdout)
+            require(exported["run"] == run_id and exported["content_hash"] == result_art,
+                    f"pires Re={re_v} report returned a different run or result")
+            result_json = (root / exported["report_json"]).read_bytes().decode("utf-8")
+            require(json.loads(result_json)["energy"] == out["energy"],
+                    f"pires Re={re_v} retained energy differs from solver output")
+            receipt_res = subprocess.run(
+                [str(bin_p), "--json", "lineage", run_id[4:], str(db), "--depth", "1"],
+                cwd=root, text=True, capture_output=True,
+            )
+            require(receipt_res.returncode == 0, f"pires Re={re_v} receipt failed: {receipt_res.stderr[-300:]}")
+            linked = json.loads(receipt_res.stdout)
+            require(linked["artifact"] == run_id[4:] and linked["producer_count"] == 1,
+                    f"pires Re={re_v} cannot identify receipt producer")
+            receipt_json = linked["workflow_receipt"]
+            receipt = json.loads(receipt_json)
+            require(receipt["source"] == out["source_artifact"] and receipt["result_json"] == result_art
+                    and receipt["package_root"] == pkg_root, f"pires Re={re_v} broken workflow links")
+            pf_finest_ledger_runs.append({
+                "re": int(re_v), "run_id": run_id, "result_artifact": result_art,
+                "package_root": pkg_root, "workflow_receipt": receipt_json,
+                "scene_json": scene_json, "result_json": result_json,
+            })
             lin_res = subprocess.run(
                 [str(bin_p), "--json", "lineage", result_art, str(db)],
                 cwd=root,
@@ -166,12 +199,6 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
             require(lin_res.returncode == 0, f"pires lineage failed: {lin_res.stderr.strip()[-300:]}")
             lin_obj = json.loads(lin_res.stdout)
             require(lin_obj.get("status") == "ok" and lin_obj.get("producer_count", 0) >= 1, f"pires lineage incomplete: {lin_obj}")
-        rung_ledger_runs.append({
-            "re": int(re_v),
-            "run_id": run_id,
-            "result_artifact": result_art,
-            "package_root": pkg_root,
-        })
         q_conv = float(out["energy"]["advective_outflow_w"])
         ebal = float(out["energy"]["balance_relative_residual"])
         _, eta, nu_sim = solve_h_star_pf(q_conv)
@@ -180,7 +207,8 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
         require(rel_err <= env_rel, f"pires point exceeded derived allowance: grid={gtag} Re={re_v} nu_sim={nu_sim:.6f} nu_exp={nu_exp:.6f} rel_err={rel_err:.6f} > env_rel={env_rel:.6f}")
         print(
             f"  pires grid={gtag} Re={int(re_v)} nu_meas={nu_exp:.4f} nu_comp={nu_sim:.6f} "
-            f"rel_err={rel_err:.6f}/{env_rel:.6f} ebal={ebal:.3e} pkg_root={pkg_root[:12]}",
+            f"signed_error={(nu_sim - nu_exp) / nu_exp:+.6f} allowance={env_rel:.6f} ebal={ebal:.3e} "
+            f"run={run_id} result={result_art} pkg_root={pkg_root}",
             flush=True,
         )
         max_rel_err = max(max_rel_err, rel_err)
@@ -189,7 +217,7 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
         pts.append({
             "re": re_v, "nu_computed": round(nu_sim, 6), "nu_measured": nu_exp,
             "rel_err": round(rel_err, 6), "envelope_rel": round(env_rel, 6),
-            "fin_efficiency": round(eta, 6), "run_id": run_id, "package_root": pkg_root,
+            "fin_efficiency": round(eta, 6),
         })
     pf_ladder.append({
         "rung": r_idx,
@@ -203,7 +231,6 @@ for r_idx, (gtag, nx, ny_f, ny_s, nz) in enumerate(pf_grids):
     })
     if r_idx == len(pf_grids) - 1:
         pf_finest_points = pts
-        pf_finest_ledger_runs = rung_ledger_runs
 
 # Require grid convergence between medium and finest rung (<= 0.5% relative change in mean Nu)
 grid_drift = abs(pf_ladder[-1]["mean_nu_computed"] - pf_ladder[-2]["mean_nu_computed"]) / pf_ladder[-1]["mean_nu_computed"]
@@ -212,6 +239,7 @@ require(grid_drift <= 0.005, f"pires mean Nu grid drift {grid_drift:.6f} exceeds
 pf_min_env = round(min(p["envelope_rel"] for p in pf_finest_points), 6)
 pf_max_env = round(max(p["envelope_rel"] for p in pf_finest_points), 6)
 pf_hash = hashlib.sha256(json.dumps(pf_finest_points, sort_keys=True).encode()).hexdigest()
+pf_bias = [p["nu_computed"] / p["nu_measured"] - 1 for p in pf_finest_points]
 pf_receipt = {
     "schema": "frankensim.level-c-validation-receipt.v1",
     "bead": "frankensim-rc-1109-root-3gc12.14.3",
@@ -228,7 +256,7 @@ pf_receipt = {
     },
     "model_form_discrepancy": (
         "Single periodic aluminum fin channel with isothermal base omits the two outer adiabatic Plexiglas "
-        "lateral bypass walls and base thickness resistance, yielding a quantified +6.5% to +9.8% positive "
+        f"lateral bypass walls and base thickness resistance, yielding {min(pf_bias):+.1%} to {max(pf_bias):+.1%} "
         f"Nu bias within the {pf_min_env * 100:.1f}%-{pf_max_env * 100:.1f}% combined experimental and digitization envelope."
     ),
     "ladder": pf_ladder,
@@ -241,6 +269,10 @@ pf_receipt = {
     "machine_fingerprint": machine_fp,
 }
 print(f"PASS pires-fonseca-2024-flat-strip-fins: max_rel={pf_ladder[-1]['max_rel_err']:.4f} grid_drift={grid_drift:.5f}", flush=True)
+if pires_only:
+    with (art / "cht" / "pires.jsonl").open("x") as check:
+        print(json.dumps(pf_receipt, sort_keys=True), file=check)
+    raise SystemExit(0)
 
 # ---------------------------------------------------------------------------
 # 2. atkins-1964-al6061t6-vacuum-contact (`frankensim --json run` Slice E 3-D FE)
@@ -397,7 +429,10 @@ if retain_sp:
                 "status": "executed",
                 "dataset_id": "pires-fonseca-2024-flat-strip-fins",
                 "plan_or_run_hash": pf_hash,
-                "ledger_runs": pf_finest_ledger_runs,
+                "ledger_runs": [
+                    {k: row[k] for k in ("re", "run_id", "result_artifact", "package_root")}
+                    for row in pf_finest_ledger_runs
+                ],
                 "package_root": pf_finest_ledger_runs[-1]["package_root"] if pf_finest_ledger_runs else "",
             }
         ],

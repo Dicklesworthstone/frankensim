@@ -354,7 +354,14 @@ pub const SOLVE_RUN_IDENTITY_DOMAIN: &str = "org.frankensim.fs-cli.solve-run.v1"
 /// storage history and a capacity control that scales only volume storage.
 /// Version 138 retains the paired radiation-on/off comparison for transient
 /// projects, solving the radiation-off endpoint as its own trajectory pair.
-pub const SOLVE_DRIVER_VERSION: u32 = 138;
+/// Version 139 recovers flat faces whole where a body's own triangles need more
+/// than a few points each: bodies with round faces, refused before, get a mesh,
+/// and a body that took more points than that to mesh gets a different one.
+/// Version 144 retains the version 142 answers and material bindings and
+/// states interval bounds and required margins in the published evidence.
+/// Version 145 varies user-supplied convection coefficients independently
+/// of one another and of the coefficient range from the heat-transfer law.
+pub const SOLVE_DRIVER_VERSION: u32 = 145;
 
 const SOLVE_STAGE_SCHEMA: &str = "frankensim.cli.solve-stage.v1";
 const SOLVE_RUN_RECEIPT_SCHEMA: &str = "frankensim.cli.solve-run-receipt.v1";
@@ -402,14 +409,15 @@ mod contact;
 mod mean_bound;
 mod natural;
 mod nominal_adjoint;
+mod peak_limit;
 mod radiation;
 mod recompute_cache;
+mod report_stage;
+mod transient;
 pub(crate) use recompute_cache::{
     ExtractedSolveInputs, extract_solve_inputs_from_ledger, reimport_retained_geometry_for_fork,
     solve_project_with_recompute,
 };
-mod report_stage;
-mod transient;
 pub(crate) use report_stage::{CompletedRunExport, load_completed_run};
 use report_stage::{ReportStageProduct, report_receipt};
 const CONDUCTION_INTERFACE_EVIDENCE_SCHEMA: &str =
@@ -482,7 +490,7 @@ const MAX_SOLVE_EVIDENCE_LABEL_BYTES: usize = 4096;
 type SolveEvidenceSet<T> = HashSet<T, BuildHasherDefault<DefaultHasher>>;
 
 /// Read cap for stage receipts and import summaries consumed on resume.
-const MAX_RECEIPT_READ_BYTES: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_RECEIPT_READ_BYTES: u64 = 4 * 1024 * 1024;
 /// Materialization cap for retained mesh and assignment-report evidence that
 /// solve must parse. Raw sources and opaque promotion receipts are verified
 /// incrementally and are not constrained by this parse envelope.
@@ -1064,7 +1072,8 @@ const RECOVERY_BYTES_PER_STEINER: u64 = 2048;
 /// quality census, not refused; refinement (bridge plan B2c) is what raises
 /// them.
 const CONDUCTION_MIN_DIHEDRAL_DEG: f64 = 1.0;
-/// Dihedral floor for meshes the ladder/adaptive fidelities solve on.
+/// Dihedral floor for meshes the adaptive fidelity solves on: it bisects
+/// locally, which can thin an element further.
 ///
 /// The radius-edge ratio is deliberately NOT a refusal: it is the Delaunay
 /// refiner's termination measure, not a P1 element-quality measure. Slivers
@@ -2787,7 +2796,7 @@ fn run_solve_inner<'a>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn run_solve_inner_with_recompute<'a>(
+pub(crate) fn run_solve_inner_with_recompute<'a>(
     ledger: &'a Ledger,
     gate: &'a CancelGate,
     clock: &'a mut dyn FnMut() -> f64,
@@ -2797,6 +2806,7 @@ fn run_solve_inner_with_recompute<'a>(
     plan: Option<&'a SolveCancellationPlan>,
     recompute_opts: crate::recompute_fork::RecomputeOptions,
 ) -> Result<SolveOutcome, SolveRefusal> {
+    recompute_opts.validate_stages(false)?;
     let invocation = InvocationWorkLedger::default();
     let work = EvidenceWork::new(gate, plan, &invocation);
     work.checkpoint(SolveEvidencePhase::ProjectValidation, None, 0)
@@ -3774,11 +3784,21 @@ fn material_resolve_receipt(
             work.checkpoint(phase, None, units)
                 .map_err(|_| cancelled())?;
         }
+        // Written only when the project states some, so that a binding without
+        // conditions keeps the bytes it always had.
+        let conditions = if binding.conditions.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "\"conditions\":{},",
+                json_string(&fs_project::conditions_text(&binding.conditions))
+            )
+        };
         let _ = write!(
             bindings,
             "{{\"target_kind\":{},\"target\":{},\"card\":{},\"card_identity\":{},\
              \"declared_source\":{},\"declared_interface_state\":{},\
-             \"range_lo\":{range_lo},\"range_hi\":{range_hi},\"pinned_claim\":{},\
+             {conditions}\"range_lo\":{range_lo},\"range_hi\":{range_hi},\"pinned_claim\":{},\
              \"properties\":[{properties}]}}",
             json_string(target_kind),
             json_string(target_name),
@@ -4460,6 +4480,7 @@ fn qoi_receipt(
                             "goal-oriented adaptive refinement met its tolerance after {} solved meshes; half-width = 2 x the larger of the dual-weighted estimate and the measured change against the published mesh's uniform ratio-2 enrichment (Richardson at an ASSUMED pointwise order >= 1)",
                             ladder.rungs
                         ),
+                        peak_limit::STATUS => "guaranteed range of the hottest point on the published mesh: equilibrated fluxes bound the energy error, and averaging balls on the heated surface turn it into a pointwise limit".to_string(),
                         "converged-exactly" => format!(
                             "the last three of {} uniform h-ladder rungs agree bit-for-bit",
                             ladder.rungs
@@ -4702,6 +4723,7 @@ fn qoi_receipt(
                         ("adaptive-enrichment-order-one", ADAPTIVE_ORDER_ONE_FACTOR)
                     }
                     "converged-exactly" => ("bitwise-agreement", 0.0),
+                    peak_limit::STATUS => ("equilibrated-flux-point-bound", 1.0),
                     _ => ("eca-hoekstra-data-range", LADDER_DATA_RANGE_FACTOR),
                 };
                 let order = match ladder.order {
@@ -4722,7 +4744,9 @@ fn qoi_receipt(
                     json_string(ladder.status),
                     order,
                     ladder.rungs,
-                    kelvin("discretization.refinement_ratio", LADDER_REFINEMENT_RATIO)?,
+                    // One mesh is not refined.
+                    if ladder.status == peak_limit::STATUS { "null".to_string() }
+                    else { kelvin("discretization.refinement_ratio", LADDER_REFINEMENT_RATIO)? },
                     kelvin("discretization.safety_factor", factor)?,
                     json_string(&conduction_receipt.to_hex()),
                 ));
@@ -5389,6 +5413,42 @@ fn region_specs(
     Ok((regions, ids))
 }
 
+/// Cuts the flat faces in which declared joints touch. Both bodies of a joint
+/// then have the common part as the same facets, and the rest of each face
+/// keeps its own boundary law.
+fn match_joined_faces(
+    spec: &ProjectSpec,
+    region_ids: &BTreeMap<String, u32>,
+    positions: &mut Vec<[f64; 3]>,
+    regions: &mut [fs_mesh::RegionSpec],
+    surfaces: &mut BTreeMap<String, AssignmentSurface>,
+    cx: &fs_exec::Cx<'_>,
+) -> Result<(), fs_mesh::MeshError> {
+    let id = |name: &String| region_ids.get(name).map(|&id| fs_mesh::RegionId(id));
+    let joined: Vec<_> = spec
+        .assembly
+        .iter()
+        .flatten()
+        .filter_map(|entity| match entity {
+            EntityDecl::Interface { from, to, .. } => id(from).zip(id(to)),
+            _ => None,
+        })
+        .collect();
+    let patches: Vec<_> = surfaces
+        .values()
+        .map(|surface| surface.triangles.clone())
+        .collect();
+    let cut = fs_mesh::match_joined_faces(positions, regions, &patches, &joined, cx)?;
+    for region in regions {
+        region.triangles = cut.surface(region.id, &region.triangles);
+    }
+    for surface in surfaces.values_mut() {
+        surface.triangles = cut.patch(&surface.triangles);
+    }
+    positions.extend_from_slice(&cut.crossings);
+    Ok(())
+}
+
 fn material_models(
     spec: &ProjectSpec,
     cards: &CardPackSet,
@@ -5428,28 +5488,7 @@ fn material_models(
                 "supply the exact normalized material pack used by material-resolve",
             )
         })?;
-        let grid = [binding.temp_lo.value, binding.temp_hi.value];
-        let table = match binding.claim.as_deref() {
-            Some(pin) => fs_conduction::ConductivityTable::from_claims_pinned(
-                card.claims(),
-                fs_project::THERMAL_CONDUCTIVITY_PROPERTY,
-                &grid,
-                parse_claim_id(pin, &format!("material binding for region `{name}`"))?,
-            ),
-            None => fs_conduction::ConductivityTable::from_claims(
-                card.claims(),
-                fs_project::THERMAL_CONDUCTIVITY_PROPERTY,
-                &grid,
-                SelectionPolicy::SingleClaimOnly,
-            ),
-        }
-        .map_err(|error| {
-            conduction_error(
-                "cli-solve-conduction-material",
-                format!("conductivity sampling for region `{name}` refused: {error}"),
-                "repair the card validity/claims or the project's admitted temperature range",
-            )
-        })?;
+        let table = binding_conductivity(binding, card.claims(), name)?;
         // A Parameters vertex re-solve moves every declared tolerance to one
         // bound together (lower conductivity heats the part). The published
         // solve (side 0) keeps the card's own sampled table and receipts.
@@ -5477,6 +5516,53 @@ fn material_models(
         by_region,
         fallback.expect("a nonempty region map produced one model"),
     ))
+}
+
+/// The bound card's conductivity over the binding's temperature range, under
+/// the conditions the project states.
+fn binding_conductivity(
+    binding: &fs_project::MaterialBinding,
+    claims: &fs_matdb::ClaimSet,
+    region: &str,
+) -> Result<fs_conduction::ConductivityTable, SolveRefusal> {
+    use fs_conduction::ConductivityTable;
+    const PROPERTY: &str = fs_project::THERMAL_CONDUCTIVITY_PROPERTY;
+    const ONE: SelectionPolicy = SelectionPolicy::SingleClaimOnly;
+    let refused = |error: &dyn core::fmt::Display| {
+        conduction_error(
+            "cli-solve-conduction-material",
+            format!("conductivity sampling for region `{region}` refused: {error}"),
+            "repair the card validity/claims or the project's admitted temperature range",
+        )
+    };
+    let pin = binding
+        .claim
+        .as_deref()
+        .map(|pin| parse_claim_id(pin, &format!("material binding for region `{region}`")))
+        .transpose()?;
+    let grid = [binding.temp_lo.value, binding.temp_hi.value];
+    let target = format!("region `{region}`");
+    let query = fs_project::material_query(&target, claims, PROPERTY, pin, &binding.query_at)
+        .map_err(|v| conduction_error("cli-solve-conduction-material", v.what, v.fix))?;
+    let Some(query) = query else {
+        return match pin {
+            Some(pin) => ConductivityTable::from_claims_pinned(claims, PROPERTY, &grid, pin),
+            None => ConductivityTable::from_claims(claims, PROPERTY, &grid, ONE),
+        }
+        .map_err(|error| refused(&error));
+    };
+    let (key, axis) = (&query.key, query.temperature_axis.as_str());
+    let points = [
+        query.at(grid[0]).map_err(|error| refused(&error))?,
+        query.at(grid[1]).map_err(|error| refused(&error))?,
+    ];
+    match pin {
+        Some(pin) => {
+            ConductivityTable::from_claims_pinned_at_query_points(claims, key, axis, &points, pin)
+        }
+        None => ConductivityTable::from_claims_at_query_points(claims, key, axis, &points, ONE),
+    }
+    .map_err(|error| refused(&error))
 }
 
 /// The card's sampled conductivity scaled by one factor over the same knots,
@@ -6107,15 +6193,350 @@ fn interface_evidence_bytes(
     .into_bytes())
 }
 
+fn nonmatching_interface_evidence_bytes(
+    run: SolveRunId,
+    interfaces: &[ResolvedNonmatchingInterface],
+) -> Result<Vec<u8>, SolveRefusal> {
+    let rows = interfaces
+        .iter()
+        .map(|row| {
+            format!(
+                "{{\"name\":{},\"side_a_faces\":{},\"side_b_faces\":{}}}",
+                json_string(&row.name),
+                row.side_a.len(),
+                row.side_b.len(),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",");
+    let total_faces: usize = interfaces
+        .iter()
+        .map(|row| row.side_a.len() + row.side_b.len())
+        .sum();
+    Ok(format!(
+        "{{\"schema\":{},\"run\":{},\"pair_count\":0,\"nonmatching_count\":{},\
+         \"source_faces_indexed\":{},\"interfaces\":[{}],\"authority\":{},\"no_claim\":{}}}",
+        json_string(CONDUCTION_INTERFACE_EVIDENCE_SCHEMA),
+        json_string(&run.to_hex()),
+        interfaces.len(),
+        total_faces,
+        rows,
+        json_string("explicit-declared-nonmatching-partial-overlap-p1-lowering"),
+        json_string(fs_project::ConductionInterfaceResolution::no_claim()),
+    )
+    .into_bytes())
+}
+
+#[derive(Debug, Clone)]
+struct ResolvedNonmatchingInterface {
+    name: String,
+    side_a: Vec<usize>,
+    side_b: Vec<usize>,
+}
+
+fn resolve_nonmatching_interfaces(
+    spec: &ProjectSpec,
+    mesh: &fs_conduction::ConductionMesh,
+    labels: &[u32],
+    labeled: &fs_mesh::LabeledTetComplex,
+    surfaces: &BTreeMap<String, AssignmentSurface>,
+    regions: &[fs_mesh::RegionSpec],
+    region_ids: &BTreeMap<String, u32>,
+) -> Result<Vec<ResolvedNonmatchingInterface>, SolveRefusal> {
+    let mut unique_facets = BTreeSet::new();
+    for region in regions {
+        for &triangle in &region.triangles {
+            unique_facets.insert(sorted_face(triangle));
+        }
+    }
+    let parent_by_facet: BTreeMap<[u32; 3], u32> = unique_facets
+        .into_iter()
+        .enumerate()
+        .map(|(index, face)| (face, u32::try_from(index).expect("facet count fits u32")))
+        .collect();
+    let mut parents_by_boundary: BTreeMap<CoordinateFaceKey, Vec<u32>> = BTreeMap::new();
+    for &(face, parent) in labeled.source_faces() {
+        parents_by_boundary
+            .entry(coordinate_face_key(labeled.positions(), face))
+            .or_default()
+            .push(parent);
+    }
+
+    let mut resolved = Vec::new();
+    for entity in spec.assembly.as_deref().unwrap_or(&[]) {
+        let EntityDecl::Interface { name, from, to, .. } = entity else {
+            continue;
+        };
+        let &from_id = region_ids.get(from).ok_or_else(|| {
+            conduction_error(
+                "cli-solve-conduction-interface-region",
+                format!("declared interface `{name}` references unknown from-region `{from}`"),
+                "declare both regions in cooling.conduction.regions",
+            )
+        })?;
+        let &to_id = region_ids.get(to).ok_or_else(|| {
+            conduction_error(
+                "cli-solve-conduction-interface-region",
+                format!("declared interface `{name}` references unknown to-region `{to}`"),
+                "declare both regions in cooling.conduction.regions",
+            )
+        })?;
+        let surface = surfaces.get(name).ok_or_else(|| {
+            conduction_error(
+                "project-conduction-interface-no-face-pair",
+                format!("declared interface `{name}` has no resolved geometry assignment"),
+                "assign the mating face set of this interface explicitly",
+            )
+        })?;
+        let mut interface_parents = BTreeSet::new();
+        for &tri in &surface.triangles {
+            if let Some(&parent) = parent_by_facet.get(&sorted_face(tri)) {
+                interface_parents.insert(parent);
+            }
+        }
+        let mut side_a = Vec::new();
+        let mut side_b = Vec::new();
+        for (slot, face) in mesh.boundary().iter().enumerate() {
+            let owner = labels[face.element];
+            if owner != from_id && owner != to_id {
+                continue;
+            }
+            let key = coordinate_face_key(mesh.positions(), face.vertices);
+            let matches = parents_by_boundary
+                .get(&key)
+                .is_some_and(|ps| ps.iter().any(|p| interface_parents.contains(p)));
+            if !matches {
+                continue;
+            }
+            if owner == from_id {
+                side_a.push(slot);
+            } else {
+                side_b.push(slot);
+            }
+        }
+        // When the declared interface selector only fully contained one side's
+        // smaller mating patch (for example a box selector sized to a die on a
+        // larger PCB face), collect the opposing coplanar faces of the named
+        // mating region whose bounding box overlaps the selected patch. Exact
+        // coplanarity, opposing-normal, and positive overlap checks still run
+        // inside `NonmatchingSurface::new_partial_overlap`.
+        let complete_opposing =
+            |known: &[usize], other_region: u32| -> Vec<usize> {
+                if known.is_empty() {
+                    return Vec::new();
+                }
+                let ref_face = &mesh.boundary()[known[0]];
+                let origin = mesh.positions()[ref_face.vertices[0] as usize];
+                let normal = ref_face.outward_normal;
+                let mut min_pt = [f64::INFINITY; 3];
+                let mut max_pt = [f64::NEG_INFINITY; 3];
+                for &slot in known {
+                    for &v in &mesh.boundary()[slot].vertices {
+                        let p = mesh.positions()[v as usize];
+                        for d in 0..3 {
+                            min_pt[d] = min_pt[d].min(p[d]);
+                            max_pt[d] = max_pt[d].max(p[d]);
+                        }
+                    }
+                }
+                let span = (0..3)
+                    .map(|d| max_pt[d] - min_pt[d])
+                    .fold(0.0_f64, f64::max)
+                    .max(1e-6);
+                let plane_tol = span * 5e-7;
+                let mut other = Vec::new();
+                for (slot, face) in mesh.boundary().iter().enumerate() {
+                    if labels[face.element] != other_region {
+                        continue;
+                    }
+                    let dot: f64 = (0..3).map(|d| face.outward_normal[d] * normal[d]).sum();
+                    if dot > -1.0 + 1e-4 {
+                        continue;
+                    }
+                    let mut f_min = [f64::INFINITY; 3];
+                    let mut f_max = [f64::NEG_INFINITY; 3];
+                    let mut on_plane = true;
+                    for &v in &face.vertices {
+                        let p = mesh.positions()[v as usize];
+                        let dist: f64 = (0..3).map(|d| (p[d] - origin[d]) * normal[d]).sum();
+                        if dist.abs() > plane_tol {
+                            on_plane = false;
+                            break;
+                        }
+                        for d in 0..3 {
+                            f_min[d] = f_min[d].min(p[d]);
+                            f_max[d] = f_max[d].max(p[d]);
+                        }
+                    }
+                    if on_plane
+                        && (0..3).all(|d| {
+                            f_max[d] >= min_pt[d] - plane_tol && f_min[d] <= max_pt[d] + plane_tol
+                        })
+                    {
+                        other.push(slot);
+                    }
+                }
+                other
+            };
+        if side_a.is_empty() && !side_b.is_empty() {
+            side_a = complete_opposing(&side_b, from_id);
+        } else if side_b.is_empty() && !side_a.is_empty() {
+            side_b = complete_opposing(&side_a, to_id);
+        }
+        if side_a.is_empty() || side_b.is_empty() {
+            return Err(conduction_error(
+                "project-conduction-interface-no-face-pair",
+                format!(
+                    "declared interface `{name}` between `{from}` and `{to}` did not resolve opposing boundary traces (from: {} faces, to: {} faces)",
+                    side_a.len(),
+                    side_b.len()
+                ),
+                "select the coplanar mating faces of the two joined regions explicitly",
+            ));
+        }
+        resolved.push(ResolvedNonmatchingInterface {
+            name: name.clone(),
+            side_a,
+            side_b,
+        });
+    }
+    Ok(resolved)
+}
+
 fn lower_thermal_interfaces(
     spec: &ProjectSpec,
     cards: &CardPackSet,
+    cx: &fs_exec::Cx<'_>,
     mesh: &fs_conduction::ConductionMesh,
     boundary: &fs_conduction::ThermalBoundary,
     resolution: &fs_project::ConductionInterfaceResolution,
+    nonmatching: &[ResolvedNonmatchingInterface],
 ) -> Result<Option<fs_conduction::ThermalInterfaces>, SolveRefusal> {
     let surfaces = lower_thermal_interface_surfaces(spec, cards, resolution)?;
-    bind_thermal_interfaces(mesh, boundary, surfaces)
+    let nonmatching_surfaces =
+        lower_nonmatching_interface_surfaces(spec, cards, mesh, nonmatching)?;
+    bind_thermal_interfaces(cx, mesh, boundary, surfaces, nonmatching_surfaces)
+}
+
+fn resolve_interface_resistance(
+    spec: &ProjectSpec,
+    library: &fs_project::CardLibrary,
+    bindings: &fs_project::MaterialResolution,
+    requirements: &BindingRequirements,
+    name: &str,
+) -> Result<fs_conduction::InterfaceResistance, SolveRefusal> {
+    let binding = bindings
+        .bindings
+        .iter()
+        .find(|binding| {
+            matches!(&binding.target, BindingTarget::Interface(target) if target == name)
+        })
+        .ok_or_else(|| {
+            conduction_error(
+                "cli-solve-conduction-interface-card",
+                format!("declared interface `{name}` has no resolved card binding"),
+                "bind every declared interface to one admitted finite-resistance card",
+            )
+        })?;
+    let property = binding
+        .properties
+        .iter()
+        .find(|property| {
+            property.property == fs_conduction::AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY
+        })
+        .ok_or_else(|| {
+            conduction_error(
+                "cli-solve-conduction-interface-card",
+                format!("interface `{name}` resolved no thermal-contact resistance"),
+                "supply the property required by the thermal steady binding contract",
+            )
+        })?;
+    let card = library.interface(&binding.card).ok_or_else(|| {
+        conduction_error(
+            "cli-solve-conduction-interface-card",
+            format!("interface card {} for `{name}` is absent", binding.card),
+            "supply the exact normalized interface pack used by material-resolve",
+        )
+    })?;
+    let selected = parse_claim_id(&property.selected_claim, name)?;
+    let claim = card.claims().claim(selected).ok_or_else(|| {
+        conduction_error(
+            "cli-solve-conduction-interface-card",
+            format!("interface `{name}` selected claim is absent"),
+            "resolve the interface against the supplied immutable card",
+        )
+    })?;
+    // Binding already proves continuous support by this same claim.
+    // Equal endpoints alone do not prove a piecewise-linear law constant.
+    let interior_varies = match &claim.value {
+        fs_matdb::PropertyValue::Curve {
+            abscissa, knots, ..
+        } if abscissa.as_str() == requirements.temperature_axis.as_str() => knots.iter().any(|(t, value)| {
+            (binding.range_lo..=binding.range_hi).contains(t)
+                && value.to_bits() != property.value_lo.to_bits()
+        }),
+        // A manufactured-state curve is evaluated at one fixed state.
+        // Pressure/thickness knots are not temperatures, even if their
+        // numerical coordinates happen to lie in the temperature range.
+        _ => false,
+    };
+    if property.value_lo.to_bits() != property.value_hi.to_bits() || interior_varies {
+        return Err(conduction_error(
+            "cli-solve-conduction-interface-temperature-variation",
+            format!(
+                "interface `{name}` resistance is not constant over [{2}, {3}] K (endpoint values {0}, {1} m^2 K/W)",
+                property.value_lo, property.value_hi, binding.range_lo, binding.range_hi
+            ),
+            "use a constant-within-validity contact claim until temperature-dependent contact is coupled into the nonlinear solve",
+        ));
+    }
+    let declared = spec
+        .interface_cards
+        .as_deref()
+        .unwrap_or(&[])
+        .iter()
+        .find(|row| row.interface == name)
+        .ok_or_else(|| {
+            conduction_error(
+                "cli-solve-conduction-interface-card",
+                format!("resolved interface `{name}` has no original manufactured state"),
+                "preserve the original interface binding through thermal lowering",
+            )
+        })?;
+    let point = fs_project::interface_state::query_point(
+        &declared.state,
+        &requirements.temperature_axis,
+        binding.range_lo,
+        fs_project::interface_state::StatePoint::Nominal,
+    )
+    .map_err(|error| {
+        conduction_error(
+            "cli-solve-conduction-interface-card",
+            format!("interface `{name}` query point refused: {}", error.detail),
+            "repair the admitted temperature range or manufactured joint state",
+        )
+    })?;
+    match binding.pinned_claim.as_deref() {
+        Some(pin) => fs_conduction::InterfaceResistance::from_card_pinned(
+            name,
+            card,
+            &point,
+            parse_claim_id(pin, &format!("interface binding `{name}`"))?,
+        ),
+        None => fs_conduction::InterfaceResistance::from_card(
+            name,
+            card,
+            &point,
+            SelectionPolicy::SingleClaimOnly,
+        ),
+    }
+    .map_err(|error| {
+        conduction_error(
+            "cli-solve-conduction-interface-card",
+            format!("interface resistance for `{name}` refused: {error}"),
+            "repair the selected contact claim or its validity range",
+        )
+    })
 }
 
 fn lower_thermal_interface_surfaces(
@@ -6151,118 +6572,8 @@ fn lower_thermal_interface_surfaces(
     }
     let mut surfaces = Vec::with_capacity(pairs_by_interface.len());
     for (name, pairs) in pairs_by_interface {
-        let binding = bindings
-            .bindings
-            .iter()
-            .find(|binding| {
-                matches!(&binding.target, BindingTarget::Interface(target) if target == name)
-            })
-            .ok_or_else(|| {
-                conduction_error(
-                    "cli-solve-conduction-interface-card",
-                    format!("declared interface `{name}` has no resolved card binding"),
-                    "bind every declared interface to one admitted finite-resistance card",
-                )
-            })?;
-        let property = binding
-            .properties
-            .iter()
-            .find(|property| {
-                property.property == fs_conduction::AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY
-            })
-            .ok_or_else(|| {
-                conduction_error(
-                    "cli-solve-conduction-interface-card",
-                    format!("interface `{name}` resolved no thermal-contact resistance"),
-                    "supply the property required by the thermal steady binding contract",
-                )
-            })?;
-        let card = library.interface(&binding.card).ok_or_else(|| {
-            conduction_error(
-                "cli-solve-conduction-interface-card",
-                format!("interface card {} for `{name}` is absent", binding.card),
-                "supply the exact normalized interface pack used by material-resolve",
-            )
-        })?;
-        let selected = parse_claim_id(&property.selected_claim, name)?;
-        let claim = card.claims().claim(selected).ok_or_else(|| {
-            conduction_error(
-                "cli-solve-conduction-interface-card",
-                format!("interface `{name}` selected claim is absent"),
-                "resolve the interface against the supplied immutable card",
-            )
-        })?;
-        // Binding already proves continuous support by this same claim.
-        // Equal endpoints alone do not prove a piecewise-linear law constant.
-        let interior_varies = match &claim.value {
-            fs_matdb::PropertyValue::Curve {
-                abscissa, knots, ..
-            } if abscissa == &requirements.temperature_axis => knots.iter().any(|(t, value)| {
-                (binding.range_lo..=binding.range_hi).contains(t)
-                    && value.to_bits() != property.value_lo.to_bits()
-            }),
-            // A manufactured-state curve is evaluated at one fixed state.
-            // Pressure/thickness knots are not temperatures, even if their
-            // numerical coordinates happen to lie in the temperature range.
-            _ => false,
-        };
-        if property.value_lo.to_bits() != property.value_hi.to_bits() || interior_varies {
-            return Err(conduction_error(
-                "cli-solve-conduction-interface-temperature-variation",
-                format!(
-                    "interface `{name}` resistance is not constant over [{2}, {3}] K (endpoint values {0}, {1} m^2 K/W)",
-                    property.value_lo, property.value_hi, binding.range_lo, binding.range_hi
-                ),
-                "use a constant-within-validity contact claim until temperature-dependent contact is coupled into the nonlinear solve",
-            ));
-        }
-        let declared = spec
-            .interface_cards
-            .as_deref()
-            .unwrap_or(&[])
-            .iter()
-            .find(|row| row.interface == name)
-            .ok_or_else(|| {
-                conduction_error(
-                    "cli-solve-conduction-interface-card",
-                    format!("resolved interface `{name}` has no original manufactured state"),
-                    "preserve the original interface binding through thermal lowering",
-                )
-            })?;
-        let point = fs_project::interface_state::query_point(
-            &declared.state,
-            &requirements.temperature_axis,
-            binding.range_lo,
-            fs_project::interface_state::StatePoint::Nominal,
-        )
-        .map_err(|error| {
-            conduction_error(
-                "cli-solve-conduction-interface-card",
-                format!("interface `{name}` query point refused: {}", error.detail),
-                "repair the admitted temperature range or manufactured joint state",
-            )
-        })?;
-        let resistance = match binding.pinned_claim.as_deref() {
-            Some(pin) => fs_conduction::InterfaceResistance::from_card_pinned(
-                name,
-                card,
-                &point,
-                parse_claim_id(pin, &format!("interface binding `{name}`"))?,
-            ),
-            None => fs_conduction::InterfaceResistance::from_card(
-                name,
-                card,
-                &point,
-                SelectionPolicy::SingleClaimOnly,
-            ),
-        }
-        .map_err(|error| {
-            conduction_error(
-                "cli-solve-conduction-interface-card",
-                format!("interface resistance for `{name}` refused: {error}"),
-                "repair the selected contact claim or its validity range",
-            )
-        })?;
+        let resistance =
+            resolve_interface_resistance(spec, &library, &bindings, &requirements, name)?;
         surfaces.push(
             fs_conduction::InterfaceSurface::new(name, pairs, resistance).map_err(|error| {
                 conduction_error(
@@ -6276,23 +6587,102 @@ fn lower_thermal_interface_surfaces(
     Ok(surfaces)
 }
 
+fn lower_nonmatching_interface_surfaces(
+    spec: &ProjectSpec,
+    cards: &CardPackSet,
+    mesh: &fs_conduction::ConductionMesh,
+    nonmatching: &[ResolvedNonmatchingInterface],
+) -> Result<Vec<fs_conduction::interface::NonmatchingSurface>, SolveRefusal> {
+    if nonmatching.is_empty() {
+        return Ok(Vec::new());
+    }
+    let library = cards.library();
+    let requirements = BindingRequirements::thermal_steady_v1();
+    let bindings = resolve_bindings(spec, &library, &requirements);
+    if !bindings.admissible() {
+        let first = &bindings.violations[0];
+        return Err(conduction_error(
+            first.code,
+            format!(
+                "conduction interface material replay found {} violation(s); first: {}",
+                bindings.violations.len(),
+                first.what
+            ),
+            first.fix.clone(),
+        ));
+    }
+    let mut surfaces = Vec::with_capacity(nonmatching.len());
+    for row in nonmatching {
+        let resistance =
+            resolve_interface_resistance(spec, &library, &bindings, &requirements, &row.name)?;
+        // Compute planar scale matching `fs_conduction::interface::nonmatching::Bound::refine`
+        // so `plane_tolerance_m / scale <= 1e-6` holds on millimeter-scale parts.
+        let min_slot = row
+            .side_a
+            .iter()
+            .chain(&row.side_b)
+            .copied()
+            .min()
+            .expect("nonempty nonmatching interface");
+        let origin = mesh.positions()[mesh.boundary()[min_slot].vertices[0] as usize];
+        let mut scale = 0.0_f64;
+        for &slot in row.side_a.iter().chain(&row.side_b) {
+            for &v in &mesh.boundary()[slot].vertices {
+                let p = mesh.positions()[v as usize];
+                for d in 0..3 {
+                    scale = scale.max((p[d] - origin[d]).abs());
+                }
+            }
+        }
+        let plane_tolerance_m = (scale * 5e-7).max(0.0);
+        let options = fs_conduction::interface::NonmatchingOptions {
+            plane_tolerance_m,
+            coverage_relative_tolerance: 1e-6,
+            max_pair_tests: 50_000_000,
+            max_overlap_triangles: 500_000,
+        };
+        surfaces.push(
+            fs_conduction::interface::NonmatchingSurface::new_partial_overlap(
+                &row.name,
+                row.side_a.clone(),
+                row.side_b.clone(),
+                resistance,
+                options,
+            )
+            .map_err(|error| {
+                conduction_error(
+                    "cli-solve-conduction-interface-surface",
+                    format!("nonmatching interface `{}` refused: {error}", row.name),
+                    "ensure the declared mating traces are coplanar with opposing normals and positive overlap",
+                )
+            })?,
+        );
+    }
+    Ok(surfaces)
+}
+
 fn bind_thermal_interfaces(
+    cx: &fs_exec::Cx<'_>,
     mesh: &fs_conduction::ConductionMesh,
     boundary: &fs_conduction::ThermalBoundary,
     surfaces: Vec<fs_conduction::InterfaceSurface>,
+    nonmatching: Vec<fs_conduction::interface::NonmatchingSurface>,
 ) -> Result<Option<fs_conduction::ThermalInterfaces>, SolveRefusal> {
-    if surfaces.is_empty() {
+    if surfaces.is_empty() && nonmatching.is_empty() {
         return Ok(None);
     }
-    fs_conduction::ThermalInterfaces::new(mesh, boundary, surfaces)
-        .map(Some)
-        .map_err(|error| {
-            conduction_error(
-                "cli-solve-conduction-interface-bind",
-                format!("contact operator binding refused: {error}"),
-                "ensure every exact coincident trace has one card and no external boundary law",
-            )
-        })
+    let bound = if nonmatching.is_empty() {
+        fs_conduction::ThermalInterfaces::new(mesh, boundary, surfaces)
+    } else {
+        fs_conduction::ThermalInterfaces::with_nonmatching(cx, mesh, boundary, surfaces, nonmatching)
+    };
+    bound.map(Some).map_err(|error| {
+        conduction_error(
+            "cli-solve-conduction-interface-bind",
+            format!("contact operator binding refused: {error}"),
+            "ensure every declared contact trace has one card, positive coplanar overlap, and no external boundary law",
+        )
+    })
 }
 
 #[allow(clippy::too_many_lines)]
@@ -6311,8 +6701,7 @@ fn bind_thermal_interfaces(
 fn volumetricize_memo(
     ledger: &Ledger,
     run: SolveRunId,
-    positions: Vec<[f64; 3]>,
-    regions: Vec<fs_mesh::RegionSpec>,
+    body: fs_mesh::UnverifiedPlc,
     policy: fs_mesh::VolumetricPolicy,
     cx: &fs_exec::Cx<'_>,
 ) -> Result<fs_mesh::AuditedLabeledTetComplex, fs_mesh::VolumetricError> {
@@ -6320,7 +6709,7 @@ fn volumetricize_memo(
     thread_local! {
         static MEMO: std::cell::RefCell<Memo> = const { std::cell::RefCell::new(None) };
     }
-    let key = hash_bytes(format!("{:?}", (&positions, &regions, &policy)).as_bytes());
+    let key = hash_bytes(format!("{:?}", (&body, &policy)).as_bytes());
     let hit = MEMO.with(|memo| {
         memo.borrow()
             .as_ref()
@@ -6332,11 +6721,173 @@ fn volumetricize_memo(
             .map_err(|_| fs_mesh::VolumetricError::Mesh(fs_mesh::MeshError::Cancelled))?;
         return Ok(audited);
     }
-    let audited = recompute_cache::volumetricize_with_ledger_cache(
-        ledger, run, key, positions, regions, policy, cx,
-    )?;
+    let audited =
+        recompute_cache::volumetricize_with_ledger_cache(ledger, run, key, body, policy, cx)?;
     MEMO.with(|memo| *memo.borrow_mut() = Some((run, key, audited.clone())));
     Ok(audited)
+}
+
+/// Volumetricize one or more solid regions.
+///
+/// Always tries the combined PLC first so single-body and conforming
+/// multi-region assemblies stay bit-identical to the original path. When an
+/// assembly has two or more regions and combined recovery refuses (for example
+/// non-conforming coplanar partial-overlap faces or touching edges across
+/// multi-solid STL bodies) or leaves a quality-rejected sliver, each region is
+/// volumetricized independently in its own compacted vertex space and merged
+/// via [`fs_mesh::AuditedLabeledTetComplex::merge_disjoint`] while mapping
+/// `source_faces` back to the combined parent-facet table.
+#[allow(clippy::too_many_arguments)]
+fn volumetricize_regions_memo(
+    ledger: &Ledger,
+    run: SolveRunId,
+    positions: Vec<[f64; 3]>,
+    regions: &[fs_mesh::RegionSpec],
+    surfaces: &BTreeMap<String, AssignmentSurface>,
+    policy: fs_mesh::VolumetricPolicy,
+    adaptive_requested: bool,
+    cx: &fs_exec::Cx<'_>,
+) -> Result<fs_mesh::AuditedLabeledTetComplex, fs_mesh::VolumetricError> {
+    // Two or more solid regions that share NO input facet (e.g. separate-piece,
+    // partial-overlap, or touching-edge multi-solid STLs) must be meshed
+    // independently so non-conforming coplanar contacts do not spend minutes in
+    // combined segment recovery or synthesize undeclared coincident subfaces.
+    // Single-body assemblies, cavities, and conforming multi-region assemblies
+    // sharing at least one exact input facet stay on the unchanged combined path.
+    let has_cavity = regions
+        .iter()
+        .any(|region| region.kind != fs_mesh::RegionKind::Solid);
+    let mut facet_owners = BTreeMap::<[u32; 3], usize>::new();
+    for region in regions {
+        let mut local = BTreeSet::new();
+        for &tri in &region.triangles {
+            local.insert(sorted_face(tri));
+        }
+        for face in local {
+            *facet_owners.entry(face).or_insert(0) += 1;
+        }
+    }
+    let has_shared_facet = facet_owners.values().any(|&count| count >= 2);
+    let disjoint_solids = regions.len() >= 2 && !has_cavity && !has_shared_facet;
+
+    let combined = if disjoint_solids {
+        None
+    } else {
+        let declared: Vec<Vec<[u32; 3]>> = surfaces
+            .values()
+            .map(|surface| surface.triangles.clone())
+            .collect();
+        let combined_body = fs_mesh::UnverifiedPlc::new(positions.clone(), regions.to_vec())
+            .allowing_whole_walls(declared);
+        let res = volumetricize_memo(ledger, run, combined_body, policy.clone(), cx);
+        if regions.len() < 2 {
+            return res;
+        }
+        let fallback_needed = match &res {
+            Ok(audited) => {
+                mesh_quality_refusal(&audited.labeled().quality(), adaptive_requested).is_some()
+            }
+            Err(fs_mesh::VolumetricError::Mesh(fs_mesh::MeshError::Cancelled)) => return res,
+            Err(_) => true,
+        };
+        if !fallback_needed {
+            return res;
+        }
+        Some(res)
+    };
+
+    let parent_by_facet: BTreeMap<[u32; 3], u32> = facet_owners
+        .into_keys()
+        .enumerate()
+        .map(|(index, face)| (face, u32::try_from(index).expect("facet count fits u32")))
+        .collect();
+
+    let mut parts = Vec::with_capacity(regions.len());
+    for region in regions {
+        let mut global_to_local = BTreeMap::<u32, u32>::new();
+        let mut local_positions = Vec::<[f64; 3]>::new();
+        let mut local_to_global = Vec::<u32>::new();
+        let mut local_triangles = Vec::with_capacity(region.triangles.len());
+        let mut region_global_facets = BTreeSet::new();
+        for &tri in &region.triangles {
+            region_global_facets.insert(sorted_face(tri));
+            let mut remapped = [0u32; 3];
+            for (slot, &g_idx) in tri.iter().enumerate() {
+                let l_idx = if let Some(&existing) = global_to_local.get(&g_idx) {
+                    existing
+                } else {
+                    let next = u32::try_from(local_positions.len()).map_err(|_| {
+                        fs_mesh::VolumetricError::Budget {
+                            what: "vertices",
+                            requested: local_positions.len(),
+                            maximum: u32::MAX as usize,
+                        }
+                    })?;
+                    local_positions.push(positions[g_idx as usize]);
+                    local_to_global.push(g_idx);
+                    global_to_local.insert(g_idx, next);
+                    next
+                };
+                remapped[slot] = l_idx;
+            }
+            local_triangles.push(remapped);
+        }
+        let mut local_unique_facets = BTreeSet::new();
+        for &tri in &local_triangles {
+            local_unique_facets.insert(sorted_face(tri));
+        }
+        let mut parent_map = Vec::with_capacity(local_unique_facets.len());
+        for l_face in local_unique_facets {
+            let g_face = sorted_face([
+                local_to_global[l_face[0] as usize],
+                local_to_global[l_face[1] as usize],
+                local_to_global[l_face[2] as usize],
+            ]);
+            parent_map.push(parent_by_facet[&g_face]);
+        }
+        let mut local_patches = Vec::new();
+        for surface in surfaces.values() {
+            let mut patch = Vec::new();
+            for &tri in &surface.triangles {
+                if region_global_facets.contains(&sorted_face(tri))
+                    && let (Some(&a), Some(&b), Some(&c)) = (
+                        global_to_local.get(&tri[0]),
+                        global_to_local.get(&tri[1]),
+                        global_to_local.get(&tri[2]),
+                    )
+                {
+                    patch.push([a, b, c]);
+                }
+            }
+            if !patch.is_empty() {
+                local_patches.push(patch);
+            }
+        }
+        let local_region = fs_mesh::RegionSpec {
+            id: region.id,
+            kind: region.kind,
+            seed: region.seed,
+            triangles: local_triangles,
+        };
+        let mut local_policy = policy.clone();
+        local_policy.max_vertices = local_positions.len();
+        let local_body = fs_mesh::UnverifiedPlc::new(local_positions, vec![local_region])
+            .allowing_whole_walls(local_patches);
+        let audited_part = match volumetricize_memo(ledger, run, local_body, local_policy, cx) {
+            Ok(part) => part,
+            Err(fs_mesh::VolumetricError::Mesh(fs_mesh::MeshError::Cancelled)) => {
+                return Err(fs_mesh::VolumetricError::Mesh(
+                    fs_mesh::MeshError::Cancelled,
+                ));
+            }
+            Err(error) => return combined.unwrap_or(Err(error)),
+        };
+        parts.push((audited_part, Some(parent_map)));
+    }
+    match fs_mesh::AuditedLabeledTetComplex::merge_disjoint(parts) {
+        Ok(merged) => Ok(merged),
+        Err(error) => combined.unwrap_or(Err(error)),
+    }
 }
 
 fn conduction_solve_receipt(
@@ -6372,6 +6923,14 @@ fn conduction_solve_receipt(
         && htc_scale == 1.0
         && conductivity_side == 0.0
         && geometry_side == 0.0;
+    // The published field alone is bounded, never a propagation vertex.
+    let range_wanted = !transient_requested
+        && flow_override.is_none()
+        && htc_scale == 1.0
+        && conductivity_side == 0.0
+        && geometry_side == 0.0
+        && temperature_maximum_region(spec).is_some()
+        && !surface_heat(spec)?.watts.is_empty();
     let temperature_contact = contact::prepare(spec, cards)?.map(std::sync::Arc::new);
     if temperature_contact.is_some() {
         contact::admit(spec, adjoint_requested, mean_bound_requested)?;
@@ -6528,8 +7087,18 @@ fn conduction_solve_receipt(
                 first.fix.clone(),
             ));
         }
-        let (positions, surfaces) = build_conduction_surfaces(spec, &mut soups, resolution)?;
-        let (regions, region_ids) = region_specs(spec, setup, &positions, &surfaces)?;
+        let (mut positions, mut surfaces) =
+            build_conduction_surfaces(spec, &mut soups, resolution)?;
+        let (mut regions, region_ids) = region_specs(spec, setup, &positions, &surfaces)?;
+        match_joined_faces(
+            spec,
+            &region_ids,
+            &mut positions,
+            &mut regions,
+            &mut surfaces,
+            &cx,
+        )
+        .map_err(|_| cancelled())?;
         if context
             .import_sources
             .iter()
@@ -6569,7 +7138,16 @@ fn conduction_solve_receipt(
             max_tets,
             refinement,
         };
-        let audited = volumetricize_memo(ledger, run, positions, regions.clone(), policy, &cx)
+        let audited = volumetricize_regions_memo(
+            ledger,
+            run,
+            positions,
+            &regions,
+            &surfaces,
+            policy,
+            adaptive_requested,
+            &cx,
+        )
         .map_err(|error| match error {
             fs_mesh::VolumetricError::Mesh(fs_mesh::MeshError::Cancelled) => cancelled(),
             other => conduction_error(
@@ -6593,7 +7171,12 @@ fn conduction_solve_receipt(
         let solve_rung = |labeled: &fs_mesh::LabeledTetComplex| -> Result<RungSolved, SolveRefusal> {
         check_deadline()?;
         let census = labeled.quality();
-        if let Some((what, fix)) = mesh_quality_refusal(&census, refinement.is_some()) {
+        // A ladder measures the error of the answer the base mesh gives, so
+        // it starts from every mesh a single solve accepts, and each rung is
+        // held to the same floor. MEASURED 2026-12-22: uniform refinement
+        // leaves the chip heatsink at 1.12 deg on all three rungs and takes
+        // the plain one from 6.08 to 5.27 deg.
+        if let Some((what, fix)) = mesh_quality_refusal(&census, adaptive_requested) {
             return Err(conduction_error(
                 "cli-solve-conduction-mesh-quality",
                 what,
@@ -6663,7 +7246,24 @@ fn conduction_solve_receipt(
         if work.is_requested() {
             return Err(cancelled());
         }
-        if !interface_resolution.admissible() {
+        let nonmatching_interfaces = if interface_resolution.admissible() {
+            Vec::new()
+        } else if temperature_contact.is_none()
+            && interface_resolution
+                .violations
+                .iter()
+                .all(|v| v.code == "project-conduction-interface-no-face-pair")
+        {
+            resolve_nonmatching_interfaces(
+                spec,
+                &mesh,
+                &labels,
+                labeled,
+                &surfaces,
+                &regions,
+                &region_ids,
+            )?
+        } else {
             let first = &interface_resolution.violations[0];
             return Err(conduction_error(
                 first.code,
@@ -6674,8 +7274,10 @@ fn conduction_solve_receipt(
                 ),
                 first.fix.clone(),
             ));
-        }
-        if perturbed.is_some() && !interface_resolution.pairs.is_empty() {
+        };
+        if perturbed.is_some()
+            && (!interface_resolution.pairs.is_empty() || !nonmatching_interfaces.is_empty())
+        {
             return Err(conduction_error(
                 "cli-solve-geometry-offset-interfaces",
                 "a surface-offset vertex cannot yet move a body that carries contact interfaces",
@@ -6686,6 +7288,11 @@ fn conduction_solve_receipt(
             .pairs
             .iter()
             .flat_map(|pair| [pair.from_boundary_slot, pair.to_boundary_slot])
+            .chain(
+                nonmatching_interfaces
+                    .iter()
+                    .flat_map(|row| row.side_a.iter().chain(&row.side_b).copied()),
+            )
             .map(|slot| coordinate_face_key(mesh.positions(), mesh.boundary()[slot].vertices))
             .collect::<BTreeSet<_>>();
         // One solid solve against a given set of derived Robin rows (empty
@@ -6705,8 +7312,19 @@ fn conduction_solve_receipt(
             // Keep recomputed Krylov error below the declared nonlinear stop.
             solid_config.linear.tolerance = (solver.tolerance_rel * 1e-2).max(1e-13);
         }
-        if adaptive_requested {
-            // Leave room below the enriched comparison's physical gate.
+        // The rounding bound of a still-air part goes through the derivative of
+        // the complete system, which admits only a state at the linear
+        // tolerance. Where the conductivity follows the temperature, the
+        // declared nonlinear stop alone is looser than that. Its passes also go
+        // on from the field of the pass before, and with the looser stop the
+        // last ones would accept that field without a step.
+        let still_air_passes = !transient_requested
+            && temperature_contact.is_none()
+            && conjugate::airflow_laws(setup)?.is_empty()
+            && !natural::natural_laws(setup)?.is_empty();
+        if adaptive_requested || still_air_passes {
+            // Leave room below the physical gate of the enriched comparison
+            // and of that derivative.
             solid_config.stop.residual_rtol = solid_config.linear.tolerance * 0.5;
             solid_config.stop.residual_atol = 0.0;
             solid_config.stop.step_atol = 0.0;
@@ -6723,6 +7341,10 @@ fn conduction_solve_receipt(
         let contact_boundary_tolerance = if adaptive_requested && temperature_contact.is_some() {
             Some(contact::watt_tolerance(&cx, solve_mesh, &source, &solid_config)?)
         } else { None };
+        // The passes differ only in the film coefficient. The stop is measured
+        // from a fixed reference field, so where a pass starts changes its work
+        // and not its accuracy.
+        let last_field = std::cell::RefCell::new(None::<Vec<f64>>);
         let solve_once = |derived: &BTreeMap<String, (f64, f64)>| -> Result<
             radiation::SolidSolution,
             SolveRefusal,
@@ -6741,9 +7363,20 @@ fn conduction_solve_receipt(
             )?;
             let boundary = lowering.boundary;
             let interfaces = if temperature_contact.is_none() {
-                lower_thermal_interfaces(spec, cards, &mesh, &boundary, &interface_resolution)?
+                lower_thermal_interfaces(
+                    spec,
+                    cards,
+                    &cx,
+                    &mesh,
+                    &boundary,
+                    &interface_resolution,
+                    &nonmatching_interfaces,
+                )?
             } else { None };
-            let config = solid_config.clone();
+            let mut config = solid_config.clone();
+            if let Some(field) = last_field.borrow().as_ref() {
+                config.initial = fs_conduction::InitialGuess::Free(Vec::clone(field));
+            }
             let problem = fs_conduction::ConductionProblem {
                 mesh: solve_mesh,
                 boundary: &boundary,
@@ -6759,7 +7392,7 @@ fn conduction_solve_receipt(
                 *temperature_contact_fragment.borrow_mut() = Some(receipt);
                 return Ok(solid);
             }
-            radiation::solve(&cx, problem, interfaces.as_ref(), config, radiation.as_ref())
+            let solved = radiation::solve(&cx, problem, interfaces.as_ref(), config, radiation.as_ref())
             .map_err(|error| match error {
                 fs_conduction::ConductionError::Cancelled { .. } => cancelled(),
                 fs_conduction::ConductionError::OutsideTemperatureSpan { temperature, low, high } => conduction_error(
@@ -6774,7 +7407,17 @@ fn conduction_solve_receipt(
                     format!("steady heterogeneous conduction solve refused: {other}"),
                     "inspect the declared boundary anchor, material span, and solver tolerance",
                 ),
-            })
+            })?;
+            if still_air_passes {
+                let free = fs_conduction::DofMap::new(&boundary, solve_mesh.vertex_count())
+                    .map_err(|error| conduction_error(
+                        "cli-solve-conduction-solve",
+                        format!("the free vertices of the solved boundary cannot be listed: {error}"),
+                        "report the boundary binding defect",
+                    ))?;
+                *last_field.borrow_mut() = Some(free.gather(&solved.conduction.temperature));
+            }
+            Ok(solved)
         };
         let laws = conjugate::airflow_laws(setup)?;
         // Apply a discrepancy vertex to the constitutive law, not only its
@@ -6852,7 +7495,13 @@ fn conduction_solve_receipt(
             )?.boundary;
             let interfaces = if temperature_contact.is_none() {
                 lower_thermal_interfaces(
-                    spec, cards, &mesh, &boundary, &interface_resolution,
+                    spec,
+                    cards,
+                    &cx,
+                    &mesh,
+                    &boundary,
+                    &interface_resolution,
+                    &nonmatching_interfaces,
                 )?
             } else { None };
             let transient_contacts = temperature_contact.as_ref().map(|prepared| {
@@ -6995,9 +7644,16 @@ fn conduction_solve_receipt(
         let open_enclosure = solid.open_enclosure_model().map(|(model, bath)| (model.clone(), bath));
         let radiating_boundary = solid.combined_boundary;
         let solution = solid.conduction;
-        let interface_evidence = (!interface_resolution.pairs.is_empty())
-            .then(|| interface_evidence_bytes(run, &interface_resolution))
-            .transpose()?;
+        let interface_evidence = if !interface_resolution.pairs.is_empty() {
+            Some(interface_evidence_bytes(run, &interface_resolution)?)
+        } else if !nonmatching_interfaces.is_empty() {
+            Some(nonmatching_interface_evidence_bytes(
+                run,
+                &nonmatching_interfaces,
+            )?)
+        } else {
+            None
+        };
         let surface_slots = if surface_heat_inputs.names.is_empty() {
             BTreeMap::new()
         } else {
@@ -7046,13 +7702,22 @@ fn conduction_solve_receipt(
                 finite(z)?,
             ))
         };
-        let adjoint_data = if adaptive_requested || roundoff_wanted || adjoint_requested || mean_bound_requested {
+        let adjoint_data = if adaptive_requested || roundoff_wanted || adjoint_requested || mean_bound_requested || range_wanted {
             let boundary = conduction_boundary(setup, &mesh, solve_mesh, labeled, &surfaces, &regions,
                 &interface_faces, &derived_boundary, &surface_heat_inputs)?.boundary;
             let interface_surfaces = if temperature_contact.is_none() {
                 lower_thermal_interface_surfaces(spec, cards, &interface_resolution)?
             } else { Vec::new() };
-            let interfaces = bind_thermal_interfaces(&mesh, &boundary, interface_surfaces.clone())?;
+            let nonmatching_surfaces = if temperature_contact.is_none() {
+                lower_nonmatching_interface_surfaces(spec, cards, &mesh, &nonmatching_interfaces)?
+            } else { Vec::new() };
+            let interfaces = bind_thermal_interfaces(
+                &cx,
+                &mesh,
+                &boundary,
+                interface_surfaces.clone(),
+                nonmatching_surfaces,
+            )?;
             let retained_contact = temperature_contact.as_ref().map(|prepared| {
                 // Both steady contact owners publish their original physical
                 // watt allowance here after checking residual and heat closure.
@@ -7201,7 +7866,7 @@ fn conduction_solve_receipt(
         let space_time = spatial_time_work.as_ref()
             .map(|study| study.report(&estimate)).transpose()?;
         let roundoff = match temperature_maximum_region(spec) {
-            Some(region) if roundoff_wanted => Some(roundoff_term(&cx, &solved, region, &region_ids, work)?),
+            Some(region) if roundoff_wanted => Some(roundoff_term(&cx, spec, &solved, region, &region_ids, work)?),
             _ => None,
         };
         check_deadline()?;
@@ -7213,8 +7878,13 @@ fn conduction_solve_receipt(
         let mean_bound_fragment = if mean_bound_requested {
             Some(mean_bound::extract(&cx, spec, cards, &solved, &region_ids, work)?)
         } else { None };
+        let range = match rungs.last() {
+            Some(published) if range_wanted => peak_limit::extract(
+                &cx, &solved, published.t_max_k, region_ids.len(), memory_bytes, work)?,
+            _ => None,
+        };
         check_deadline()?;
-        Ok((audited, solved, region_ids, rungs, estimate, space_time, adaptive_fragment, adaptive_discretization, roundoff, nominal_adjoint_fragment, mean_bound_fragment))
+        Ok((audited, solved, region_ids, rungs, estimate, space_time, adaptive_fragment, adaptive_discretization, roundoff, nominal_adjoint_fragment, mean_bound_fragment, range))
     })?;
     let (
         audited,
@@ -7228,6 +7898,7 @@ fn conduction_solve_receipt(
         roundoff,
         nominal_adjoint_fragment,
         mean_bound_fragment,
+        range,
     ) = result;
     let nominal_adjoint_fragment = nominal_adjoint_fragment.map_or_else(String::new, |receipt| {
         format!(",\"nominal_adjoint\":{receipt}")
@@ -7235,6 +7906,15 @@ fn conduction_solve_receipt(
     let mean_bound_fragment = mean_bound_fragment.map_or_else(String::new, |receipt| {
         format!(",\"volume_mean_bound\":{receipt}")
     });
+    let (range_fragment, range_discretization) = range.map_or_else(
+        || (String::new(), None),
+        |range| {
+            (
+                format!(",\"hottest_point\":{}", range.receipt),
+                range.discretization,
+            )
+        },
+    );
     let RungSolved {
         census,
         mesh,
@@ -7368,6 +8048,12 @@ fn conduction_solve_receipt(
         .budgets
         .as_ref()
         .map_or(0, |budgets| budgets.memory_bytes);
+    // Absent for a body meshed by its own triangles: its receipt keeps its bytes.
+    let whole_walls = recovery_evidence
+        .whole_walls
+        .map_or_else(String::new, |walls| {
+            format!(",\"whole_walls\":{}", walls.to_json())
+        });
     let ladder_rows_json = ladder_rungs
         .iter()
         .map(|row| {
@@ -7422,6 +8108,7 @@ fn conduction_solve_receipt(
                 rungs: ladder_estimate.rungs,
             })
             .or(adaptive_discretization)
+            .or(range_discretization)
     };
     // For a transient field the net input is physical heat storage. Numerical
     // closure additionally subtracts the independently checked final ΔU/dt.
@@ -7460,9 +8147,9 @@ fn conduction_solve_receipt(
          \"energy\":{{\"source_w\":{},\"neumann_out_w\":{},\"robin_out_w\":{},\
          \"dirichlet_in_w\":{},\"closure_w\":{},\"relative_closure\":{}{storage_fragment}}},\
          \"recovery\":{{\"memory_bytes\":{},\"max_depth\":{},\"max_steiner\":{},\
-         \"segments\":{},\"facets\":{},\"flat_tets\":{}}},\
+         \"segments\":{},\"facets\":{},\"flat_tets\":{}{whole_walls}}},\
          \"ladder\":{{\"rungs\":[{}],\"stop\":{},\"richardson\":{}{space_time_json}}},\
-         \"adaptive\":{},\"conjugate\":{},\"radiation\":{},\"solver_control\":{},{}\"authority\":{},\"no_claim\":{}{nominal_adjoint_fragment}{mean_bound_fragment}{transient_json}{contact_json}}}",
+         \"adaptive\":{},\"conjugate\":{},\"radiation\":{},\"solver_control\":{},{}\"authority\":{},\"no_claim\":{}{nominal_adjoint_fragment}{mean_bound_fragment}{range_fragment}{transient_json}{contact_json}}}",
         json_string(CONDUCTION_RECEIPT_SCHEMA),
         json_string(&run.to_hex()),
         mesh.vertex_count(),
@@ -7589,9 +8276,12 @@ fn conduction_solve_receipt(
 /// Roundoff of the published nodal maximum: fs-conduction's componentwise
 /// bound through the adjoint of the exact operator behind the published
 /// field (bead frankensim-rc-root-q61wp.73). Only the solid discrete system at
-/// the converged state is covered; air-network arithmetic is not.
+/// the converged state is covered; air-network arithmetic is not. Where natural
+/// convection sets the film coefficient, the adjoint is that of the complete
+/// system, in which the coefficient follows the wall.
 fn roundoff_term(
     cx: &fs_exec::Cx<'_>,
+    spec: &ProjectSpec,
     solved: &RungSolved,
     region: &str,
     region_ids: &BTreeMap<String, u32>,
@@ -7602,11 +8292,6 @@ fn roundoff_term(
             reason: reason.to_string(),
         })
     };
-    if solved.natural_fragment.is_some() {
-        return unmeasured(
-            "natural-convection roundoff requires the complete coefficient-feedback response; a frozen solid operator is not that bound",
-        );
-    }
     let Some(data) = &solved.adjoint_data else {
         return unmeasured("the published rung retained no final-state operator");
     };
@@ -7634,6 +8319,23 @@ fn roundoff_term(
     else {
         return unmeasured("the temperature-maximum region has no vertices");
     };
+    if solved.natural_fragment.is_some() {
+        return match nominal_adjoint::roundoff::bound(cx, spec, solved, vertex) {
+            Ok(bound) => Ok(PropagatedTerm::Measured {
+                half_width_k: bound.half_width_k,
+                method: "componentwise-adjoint-roundoff-bound",
+                detail: format!(
+                    "gamma_k (|b| + |A||T|) per row of the assembled solid operator at the published state plus the rounding of the film coefficient, mapped to the hottest region vertex through the complete derivative, in which the coefficient follows the wall; gamma {:e}, k {}, adjoint residual {:e}; assembled magnitudes only; Estimated",
+                    bound.gamma, bound.operations, bound.adjoint_relative_residual
+                ),
+                vertices: Vec::new(),
+            }),
+            Err(refusal) if refusal.code == "cli-solve-cancelled" => Err(refusal),
+            Err(refusal) => Ok(PropagatedTerm::Unmeasured {
+                reason: format!("natural-convection roundoff bound refused: {}", refusal.what),
+            }),
+        };
+    }
     let problem = fs_conduction::ConductionProblem {
         mesh: &solved.mesh,
         boundary: data.radiating_boundary.as_ref().unwrap_or(&data.boundary),
@@ -7970,6 +8672,72 @@ fn with_fan_pressure_scale(spec: &ProjectSpec, factor: f64) -> ProjectSpec {
     perturbed
 }
 
+/// Each author-supplied film is a separate input. A hot fluid on one face
+/// and a cold fluid on the other can cancel if scaled in lockstep.
+#[derive(Clone)]
+struct FilmCorner<'a> {
+    cards: f64,
+    targets: Vec<(&'a str, f64)>,
+}
+
+impl FilmCorner<'_> {
+    fn apply(&self, spec: &mut ProjectSpec) {
+        if let Some(setup) = spec.cooling.as_mut().and_then(|c| c.conduction.as_mut()) {
+            for boundary in &mut setup.boundaries {
+                if let ThermalBoundaryCondition::Convection { coefficient, .. } =
+                    &mut boundary.condition
+                    && let Some((_, scale)) = self
+                        .targets
+                        .iter()
+                        .find(|(target, _)| *target == boundary.target)
+                {
+                    coefficient.value *= *scale;
+                }
+            }
+        }
+    }
+}
+
+fn film_corners<'a>(
+    card_error: Option<f64>,
+    stated: &[(&'a str, f64)],
+) -> Result<Vec<(String, FilmCorner<'a>)>, String> {
+    let mut choices = vec![(
+        String::new(),
+        FilmCorner {
+            cards: 1.0,
+            targets: Vec::new(),
+        },
+    )];
+    for (target, error) in card_error
+        .filter(|e| *e != 0.0)
+        .map(|e| (None, e))
+        .into_iter()
+        .chain(stated.iter().map(|&(name, e)| (Some(name), e)))
+    {
+        if choices.len() * 2 > input_propagation::MAX_CORNERS {
+            return Err("independent film errors exceed the eight model vertices available".into());
+        }
+        let mut next = Vec::with_capacity(choices.len() * 2);
+        for (name, corner) in choices {
+            for scale in [1.0 - error, 1.0 + error] {
+                let mut perturbed = corner.clone();
+                if let Some(target) = target {
+                    perturbed.targets.push((target, scale));
+                } else {
+                    perturbed.cards = scale;
+                }
+                let sep = if name.is_empty() { "" } else { ", " };
+                let label =
+                    target.map_or_else(|| "card coefficient".to_owned(), |t| format!("film `{t}`"));
+                next.push((format!("{name}{sep}{label} x{scale}"), perturbed));
+            }
+        }
+        choices = next;
+    }
+    Ok(choices)
+}
+
 /// Largest declared relative fan pressure tolerance with an empirical basis.
 fn fan_pressure_tolerance(spec: &ProjectSpec) -> f64 {
     spec.cooling
@@ -8130,17 +8898,43 @@ fn propagate_declared_inputs(
     };
 
     // Model form: the convection card's declared discrepancy allowance on
-    // the derived coefficient. A declared (user) coefficient has none.
+    // the derived coefficient, or the error the project states for a
+    // coefficient of its own. Without one its error is unknown.
     let setup = spec
         .cooling
         .as_ref()
         .and_then(|cooling| cooling.conduction.as_ref());
     let mut allowance: Option<f64> = None;
     let mut model_gap = None;
+    let mut stated = Vec::new();
     for boundary in setup.map_or(&[][..], |setup| &setup.boundaries[..]) {
         match &boundary.condition {
-            ThermalBoundaryCondition::AirflowConvection { correlation, .. }
-            | ThermalBoundaryCondition::NaturalConvection { correlation, .. } => {
+            ThermalBoundaryCondition::AirflowConvection {
+                correlation: fs_project::AirflowCorrelation::TubeBank(bank),
+                ..
+            } => {
+                // The geometry selects a bank card outside the duct catalog.
+                model_gap = Some(format!(
+                    "card `{}` has unquantified model discrepancy",
+                    bank.card_name()
+                ));
+            }
+            ThermalBoundaryCondition::AirflowConvection { correlation, .. } => {
+                let correlation_name = correlation.name();
+                let card = fs_convection::correlation_catalog()
+                    .into_iter()
+                    .find(|card| card.id.name() == correlation_name);
+                match card {
+                    Some(card) => {
+                        allowance = Some(allowance.unwrap_or(0.0).max(card.model.discrepancy_rel))
+                    }
+                    None => {
+                        model_gap =
+                            Some(format!("card `{correlation_name}` is not in the catalog"))
+                    }
+                }
+            }
+            ThermalBoundaryCondition::NaturalConvection { correlation, .. } => {
                 let card = fs_convection::correlation_catalog()
                     .into_iter()
                     .find(|card| card.id.name() == correlation.as_str());
@@ -8152,16 +8946,62 @@ fn propagate_declared_inputs(
                 }
             }
             ThermalBoundaryCondition::Convection { .. } => {
-                model_gap = Some(format!(
-                    "the declared convection coefficient on `{}` carries no discrepancy allowance",
-                    boundary.target
-                ));
+                match setup.and_then(|setup| setup.coefficient_error(&boundary.target)) {
+                    Some(relative) => {
+                        stated.push((boundary.target.as_str(), relative));
+                    }
+                    None => {
+                        model_gap = Some(format!(
+                            "the declared convection coefficient on `{}` carries no discrepancy allowance",
+                            boundary.target
+                        ));
+                    }
+                }
             }
             _ => {}
         }
     }
+    let corners = if !stated.is_empty() && model_gap.is_none() {
+        film_corners(allowance, &stated).unwrap_or_else(|why| {
+            model_gap = Some(why);
+            Vec::new()
+        })
+    } else {
+        Vec::new()
+    };
     let model_form = match (model_gap, allowance) {
         (Some(reason), _) => PropagatedTerm::Unmeasured { reason },
+        (None, _) if !corners.is_empty() => {
+            let mut values = Vec::new();
+            let mut refusal = None;
+            for (label, corner) in &corners {
+                let mut project = base.clone();
+                corner.apply(&mut project);
+                match vertex(label.clone(), &project, corner.cards)? {
+                    Ok(row) => values.push(row),
+                    Err(reason) => {
+                        refusal = Some(reason);
+                        break;
+                    }
+                }
+            }
+            match refusal {
+                Some(reason) => PropagatedTerm::Unmeasured { reason },
+                None => PropagatedTerm::Measured {
+                    half_width_k: deviation(&values),
+                    method: "interval-vertex-resolve",
+                    detail: format!(
+                        "each stated coefficient varied independently by its author-supplied allowance ({}). Card coefficients use their shared discrepancy scale. Estimated vertex range.",
+                        stated
+                            .iter()
+                            .map(|(name, e)| format!("`{name}` ±{e} relative"))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    vertices: values,
+                },
+            }
+        }
         (None, None) => PropagatedTerm::Unmeasured {
             reason: "no convection closure is declared, so no card allowance exists to propagate"
                 .to_string(),
@@ -8192,7 +9032,24 @@ fn propagate_declared_inputs(
     // Complete boundary/model-form corner design, with at most eight distinct
     // re-solves. Stronger convection can amplify either heating or cooling.
     // Charge excess over the separate widths once; do not publish a subset.
-    let (boundary, interaction_excess_k) = if let (Some(_), Some(mf), Some(rel)) =
+    let (boundary, interaction_excess_k) = if let Some(mf) = model_form.half_width()
+        && !corners.is_empty()
+    {
+        input_propagation::account_joint_vertices(
+            boundary,
+            mf,
+            nominal,
+            &boundary_points,
+            &corners,
+            input_propagation::MAX_CORNERS,
+            |label, temperature, factor, corner| {
+                let mut project =
+                    with_fan_pressure_scale(&with_inlet_temperature(&base, temperature), factor);
+                corner.apply(&mut project);
+                vertex(label, &project, corner.cards)
+            },
+        )?
+    } else if let (Some(_), Some(mf), Some(rel)) =
         (boundary.half_width(), model_form.half_width(), allowance)
     {
         input_propagation::account_joint_design(
@@ -9206,7 +10063,35 @@ pub(crate) fn read_artifact_info_controlled(
     Ok(info)
 }
 
+/// How often a read of one operation begins again.
+const OPERATION_READS: u32 = 8;
+
+/// Read again when an operation did not hold still. The ledger counts every write of every program, so a run in another
+/// terminal looks like damage to the one that reads. Real damage is there each time, and is refused after the last.
+fn settled<T>(
+    mut read: impl FnMut() -> Result<T, CandidateOpReadError>,
+) -> Result<T, CandidateOpReadError> {
+    for again in 1..OPERATION_READS {
+        match read() {
+            Err(CandidateOpReadError::Ledger(LedgerError::OpCorrupt { .. })) => {
+                std::thread::sleep(std::time::Duration::from_millis(1 << again));
+            }
+            settled => return settled,
+        }
+    }
+    read()
+}
+
 pub(crate) fn read_candidate_op(
+    ledger: &Ledger,
+    op: i64,
+    work: EvidenceWork<'_>,
+    candidate_index: usize,
+) -> Result<Option<ControlledCandidateOp>, CandidateOpReadError> {
+    settled(|| read_candidate_op_once(ledger, op, work, candidate_index))
+}
+
+fn read_candidate_op_once(
     ledger: &Ledger,
     op: i64,
     work: EvidenceWork<'_>,
@@ -9351,7 +10236,36 @@ pub(crate) fn read_candidate_op(
     }))
 }
 
+/// Verify the content identity of an operation whose row was read and checked before. When the ledger was written to since
+/// then, the operation is read again, and has to be the one that was checked.
 fn verify_candidate_op_identity(
+    ledger: &Ledger,
+    candidate: &ControlledCandidateOp,
+    work: EvidenceWork<'_>,
+    candidate_index: usize,
+) -> Result<(), CandidateOpReadError> {
+    match verify_candidate_op_identity_once(ledger, candidate, work, candidate_index) {
+        Err(CandidateOpReadError::Ledger(LedgerError::OpCorrupt { .. })) => {}
+        verified => return verified,
+    }
+    let op = candidate.row.id;
+    settled(|| {
+        let now = read_candidate_op_once(ledger, op, work, candidate_index)?.filter(|now| {
+            now.row == candidate.row
+                && now.branch == candidate.branch
+                && now.exec_mode == candidate.exec_mode
+        });
+        let Some(now) = now else {
+            return Err(CandidateOpReadError::Ledger(LedgerError::OpCorrupt {
+                op,
+                detail: "the operation is not the one that was checked before".to_owned(),
+            }));
+        };
+        verify_candidate_op_identity_once(ledger, &now, work, candidate_index)
+    })
+}
+
+fn verify_candidate_op_identity_once(
     ledger: &Ledger,
     candidate: &ControlledCandidateOp,
     work: EvidenceWork<'_>,
@@ -14388,6 +15302,31 @@ impl<'a> JsonCursor<'a> {
 mod tests {
 
     #[test]
+    fn opposite_film_errors_can_move_an_equilibrium_when_common_scaling_cannot() {
+        // Two equal conductances join a small body to reservoirs at 300 and
+        // 350 K. Uniform scaling always predicts 325 K. The mixed corners
+        // of two 10% errors move the equilibrium by 2.5 K either way.
+        let films = [("cold", 0.1), ("hot", 0.1)];
+        let choices = super::film_corners(None, &films).unwrap();
+        assert_eq!(choices.len(), 4);
+        let mut temperatures = Vec::new();
+        for (_, corner) in choices {
+            assert_eq!(corner.cards, 1.0);
+            let (a, b) = (corner.targets[0].1, corner.targets[1].1);
+            temperatures.push((300.0 * a + 350.0 * b) / (a + b));
+        }
+        temperatures.sort_by(f64::total_cmp);
+        for (t, expected) in temperatures.iter().zip([322.5, 325.0, 325.0, 327.5]) {
+            assert!((t - expected).abs() < 1e-10);
+        }
+        let varied = super::film_corners(Some(0.3), &[("x", 0.1), ("y", 0.2)]).unwrap();
+        assert_eq!(varied.len(), 8);
+        assert_eq!(varied[0].1.targets, [("x", 0.9), ("y", 0.8)]);
+        assert_eq!(varied[0].1.cards, 0.7);
+        assert!(super::film_corners(Some(0.3), &[("x", 0.1), ("y", 0.2), ("z", 0.1)]).is_err());
+    }
+
+    #[test]
     fn g0_surface_power_uses_physical_area_and_preserves_assignment_identity() {
         use std::collections::{BTreeMap, BTreeSet};
 
@@ -14461,6 +15400,7 @@ mod tests {
                         outward_flux: fs_qty::QtyAny::new(2.0, fs_project::spec::dims::HEAT_FLUX),
                     },
                 }],
+                coefficient_errors: Vec::new(),
                 adiabatic_remainder: true,
                 radiation: None,
                 enclosure_radiation: None,
@@ -14598,18 +15538,19 @@ mod tests {
         );
     }
     use super::{
-        CONDUCTION_MIN_DIHEDRAL_DEG, EVIDENCE_POLL_BYTES, EvidenceReadError, EvidenceUtf8Error,
-        EvidenceWork, InvocationWorkExceeded, InvocationWorkLedger, JsonCursor,
+        CONDUCTION_MIN_DIHEDRAL_DEG, CandidateOpReadError, EVIDENCE_POLL_BYTES, EvidenceReadError,
+        EvidenceUtf8Error, EvidenceWork, InvocationWorkExceeded, InvocationWorkLedger, JsonCursor,
         MAX_CANONICAL_F64_BYTES, MAX_CANONICAL_PLY_VERTEX_LINE_BYTES,
-        MAX_SOLVE_EVIDENCE_LABEL_BYTES, MAX_SOLVE_INVOCATION_WORK_BYTES, SolveCancellationPlan,
-        SolveEvidencePhase, evidence_bytes_equal, evidence_utf8_string, interface_resolution_root,
-        materialize_evidence_artifact, mesh_quality_refusal, parse_canonical_ply_face_line,
-        parse_canonical_ply_vertex_line, preflight_canonical_ply, require_solve_evidence_label,
-        validate_named_group_face_ranges, verify_evidence_artifact,
+        MAX_SOLVE_EVIDENCE_LABEL_BYTES, MAX_SOLVE_INVOCATION_WORK_BYTES, OPERATION_READS,
+        SolveCancellationPlan, SolveEvidencePhase, evidence_bytes_equal, evidence_utf8_string,
+        interface_resolution_root, materialize_evidence_artifact, mesh_quality_refusal,
+        parse_canonical_ply_face_line, parse_canonical_ply_vertex_line, preflight_canonical_ply,
+        read_candidate_op, require_solve_evidence_label, settled, validate_named_group_face_ranges,
+        verify_candidate_op_identity, verify_candidate_op_identity_once, verify_evidence_artifact,
     };
     use fs_exec::CancelGate;
     use fs_io::NamedFaceGroup;
-    use fs_ledger::{Ledger, hash_bytes};
+    use fs_ledger::{Ledger, LedgerError, hash_bytes};
     use fs_project::{
         ConductionInterfaceResolution, ConductionSourceFace, ResolvedConductionInterfacePair,
     };
@@ -14933,6 +15874,49 @@ mod tests {
                 .is_err()
         );
         assert!(late.cancellation_observed());
+    }
+
+    /// A run in another terminal writes to the same ledger between two reads of one operation. It broke nothing.
+    #[test]
+    fn a_write_of_another_run_is_not_taken_for_damage() {
+        let ledger = Ledger::open(":memory:").expect("ledger");
+        let explicits = fs_ledger::FiveExplicits {
+            seed: b"seed",
+            versions: "{\"v\":1}",
+            budget: "{\"b\":1}",
+            capability: "{\"c\":1}",
+        };
+        let write = |ir: &str, at: i64| {
+            let begun = ledger.begin_op(None, ir, &explicits, at);
+            begun.expect("operation")
+        };
+        let gate = CancelGate::new_clock_free();
+        let work = EvidenceWork::unmetered(&gate, None);
+        let ours = write("{\"op\":\"ours\"}", 0);
+        let mut read = read_candidate_op(&ledger, ours, work, 0)
+            .ok()
+            .flatten()
+            .expect("our row");
+        write("{\"op\":\"theirs\"}", 1);
+        assert!(verify_candidate_op_identity_once(&ledger, &read, work, 0).is_err());
+        assert!(verify_candidate_op_identity(&ledger, &read, work, 0).is_ok());
+        // Another row than the one that was checked is still refused.
+        read.row.ir.push(' ');
+        assert!(matches!(
+            verify_candidate_op_identity(&ledger, &read, work, 0),
+            Err(CandidateOpReadError::Ledger(LedgerError::OpCorrupt { op, .. })) if op == ours
+        ));
+        // Whatever stays wrong is refused after the last read.
+        let mut reads = 0;
+        let broken = settled(|| -> Result<(), _> {
+            reads += 1;
+            let detail = String::new();
+            Err(CandidateOpReadError::Ledger(LedgerError::OpCorrupt {
+                op: ours,
+                detail,
+            }))
+        });
+        assert!(broken.is_err() && reads == OPERATION_READS);
     }
 
     #[test]

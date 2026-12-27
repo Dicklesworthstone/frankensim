@@ -120,10 +120,16 @@ const TIME: fs_qty::Dims = fs_qty::Dims([0, 0, 1, 0, 0, 0]);
 /// Domain separator of the program identity hash.
 const PROGRAM_DOMAIN: &str = "frankensim.frankenscript.program.v0";
 
-fn executable_identity() -> Result<&'static str, String> {
-    static IDENTITY: std::sync::OnceLock<Result<String, String>> = std::sync::OnceLock::new();
+/// Observed executable bytes for a journal or a sealed CLI run. This is
+/// local provenance only. It does not attest to a source tree or signer.
+pub(crate) fn executable_identity() -> Result<fs_blake3::ContentHash, String> {
+    static IDENTITY: std::sync::OnceLock<Result<fs_blake3::ContentHash, String>> = std::sync::OnceLock::new();
     IDENTITY
         .get_or_init(|| {
+            // Keep reading the running image after a replacement on disk.
+            #[cfg(target_os = "linux")]
+            let path = "/proc/self/exe";
+            #[cfg(not(target_os = "linux"))]
             let path = std::env::current_exe().map_err(|e| e.to_string())?;
             let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
             let mut hash = fs_blake3::Blake3::new();
@@ -135,11 +141,9 @@ fn executable_identity() -> Result<&'static str, String> {
                 }
                 hash.update(&buffer[..read]);
             }
-            Ok(hash.finalize().to_hex())
+            Ok(hash.finalize())
         })
-        .as_ref()
-        .map(String::as_str)
-        .map_err(Clone::clone)
+        .clone()
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1786,7 +1790,7 @@ fn program_path_with_clock(
     }
     plan.push_str("],\"executable\":");
     match executable_identity() {
-        Ok(identity) => push_json_string(&mut plan, identity),
+        Ok(identity) => push_json_string(&mut plan, &identity.to_hex()),
         Err(message) => {
             refusals.push("frankenscript-executable", message,
                 "make the running executable readable so continuation binds its exact producer build");

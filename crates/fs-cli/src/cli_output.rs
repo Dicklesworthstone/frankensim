@@ -182,6 +182,27 @@ pub(crate) fn push_json_string(out: &mut String, value: &str) {
     out.push('"');
 }
 
+/// A number for a reader: four significant digits, with a power of ten only far from one. Stored numbers keep all of
+/// theirs.
+pub(crate) fn figure(value: f64) -> String {
+    let short = format!("{value:.3e}");
+    match short.parse::<f64>() {
+        Ok(rounded) if rounded == 0.0 => "0".to_owned(),
+        Ok(rounded) if (1e-4..1e6).contains(&rounded.abs()) => rounded.to_string(),
+        _ => short,
+    }
+}
+
+/// A number with its unit for a reader. An absolute temperature gets two decimals, because four digits would hide the
+/// tenths of a kelvin that decide about a limit.
+pub(crate) fn amount(value: f64, unit: &str) -> String {
+    match unit {
+        "" | "1" | "SI" => figure(value),
+        "K" => format!("{value:.2} K"),
+        unit => format!("{} {unit}", figure(value)),
+    }
+}
+
 pub(crate) fn escape_text(value: &str) -> String {
     let mut out = String::with_capacity(value.len());
     for character in value.chars() {
@@ -197,4 +218,29 @@ pub(crate) fn escape_text(value: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{amount, figure};
+
+    #[test]
+    fn a_figure_has_four_significant_digits() {
+        for (value, says) in [
+            (83.381_939_454, "83.38"),
+            (-345.579_6, "-345.6"),
+            (0.006_992_840_9, "0.006993"),
+            (100.0, "100"),
+            (12_345.6, "12350"),
+            (3.44e-11, "3.440e-11"),
+            (2.0e9, "2.000e9"),
+            (-0.0, "0"),
+            (f64::NAN, "NaN"),
+        ] {
+            assert_eq!(figure(value), says);
+        }
+        assert_eq!(amount(348.141_906, "K"), "348.14 K");
+        assert_eq!(amount(8.050_524, "W"), "8.051 W");
+        assert_eq!(amount(0.25, "1"), "0.25");
+    }
 }

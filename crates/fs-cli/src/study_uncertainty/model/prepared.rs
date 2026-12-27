@@ -12,7 +12,7 @@ use fs_exec::CancelGate;
 use fs_ledger::Ledger;
 use fs_project::{DecodedProject, uncertainty::BoundStudy};
 
-use super::super::{Execution, Result, budget, drive, fail, output_error, render};
+use super::super::{Execution, Found, Result, budget, drive, fail, output_error, render};
 use super::{Model, invalid};
 use crate::{CommandOutput, OutputMode};
 
@@ -116,7 +116,7 @@ impl PreparedStudy {
         override_text: Option<&str>,
         mode: OutputMode,
     ) -> CommandOutput {
-        let result = (|| {
+        let result = (|| -> Result<_> {
             let cap = budget(override_text)?;
             let ledger = Ledger::open(
                 ledger_path
@@ -125,11 +125,13 @@ impl PreparedStudy {
             )?;
             let gate = CancelGate::new_clock_free();
             let started = Instant::now();
-            if self.model.bound.study().design().is_some() {
+            let out = if self.model.bound.study().design().is_some() {
                 super::super::design::drive(&self.model, &ledger, cap, &gate, started, None)
             } else {
                 drive(&self.model, &ledger, cap, &gate, started, None)
-            }
+            }?;
+            let found = Found::read(&ledger, ledger_path, &out.pointer, &out.receipt);
+            Ok((out, found))
         })();
         match result {
             Ok(out) => render(out, mode),

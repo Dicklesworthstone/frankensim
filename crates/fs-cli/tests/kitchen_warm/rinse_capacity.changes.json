@@ -1,0 +1,22 @@
+{
+  "schema": "frankensim.kitchen_changes.v1",
+  "objective": {
+    "metric": "bill.day_types[open].appliances[booster-36kw-fc].draws.below_180f"
+  },
+  "options": [
+    {
+      "name": "Cap the heater at 6 kW",
+      "ops": [{
+        "op": "set_operation",
+        "patch": {"schedule": {"models": {"booster-36kw-fc": {"element_w": 6000}}}}
+      }]
+    },
+    {
+      "name": "Keep 12 kW available",
+      "ops": [{
+        "op": "set_operation",
+        "patch": {"schedule": {"models": {"booster-36kw-fc": {"element_w": 12000}}}}
+      }]
+    }
+  ]
+}

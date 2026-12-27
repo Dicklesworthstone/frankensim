@@ -21,6 +21,7 @@ use super::{
     STUDY_OP_END_T, STUDY_OP_START_T, record_study_wall_s, resolve_study_wall_s,
     retained_study_receipts,
 };
+use crate::cli_output::figure;
 use crate::json_read::JsonValue;
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, exit, push_json_string, refusal,
@@ -253,7 +254,78 @@ struct Outcome {
     receipt: String,
     status: &'static str,
 }
-fn render_output(out: Outcome, mode: OutputMode) -> CommandOutput {
+
+/// The objective at the start and at the end of a run, read back from the steps that it stored.
+#[derive(Debug)]
+struct Found {
+    first: f64,
+    last: f64,
+    /// The estimated error of `last`: the DWR estimate and the algebraic one.
+    error: f64,
+    steps: usize,
+    /// How many of the steps moved the shape. The search rejects a step that does not lower the objective.
+    accepted: usize,
+    ledger: String,
+}
+
+impl Found {
+    /// `None` for a run that stopped before its first step.
+    fn read(ledger: &Ledger, path: &Path, receipt: &str) -> Option<Self> {
+        let receipt = JsonValue::parse(receipt).ok()?;
+        let steps = linked(ledger, &receipt, "iterations", "study-iterations").ok()?;
+        let steps = JsonValue::parse(std::str::from_utf8(&steps).ok()?).ok()?;
+        let steps = steps.get("iterations")?.as_array()?;
+        let last = steps.last()?;
+        Some(Self {
+            first: steps.first()?.f64_field("compliance")?,
+            last: last.f64_field("accepted_compliance")?,
+            error: last.f64_field("accepted_dwr_estimate")?.abs()
+                + last.f64_field("accepted_cert_algebraic")?.abs(),
+            steps: steps.len(),
+            accepted: steps
+                .iter()
+                .filter(|step| step.f64_field("accepted_step").is_some_and(|s| s > 0.0))
+                .count(),
+            ledger: path.display().to_string(),
+        })
+    }
+
+    fn text(&self, run: &str) -> String {
+        if self.accepted == 0 {
+            return format!(
+                "result\n  compliance (normalized, no unit): {}, with an estimated error of {}\n  no better shape was found in {} steps, so this is the shape that the search started from\n  the shape: frankensim report {run} {}\n",
+                figure(self.last),
+                figure(self.error),
+                self.steps,
+                self.ledger
+            );
+        }
+        let change = (self.last - self.first).abs();
+        format!(
+            "result\n  compliance (normalized, no unit): {} at the start, {} after {} steps\n  the change is {}, {} than the estimated error of the last value, {}\n  the shape: frankensim report {run} {}\n",
+            figure(self.first),
+            figure(self.last),
+            self.steps,
+            figure(change),
+            if change < self.error {
+                "smaller"
+            } else {
+                "not smaller"
+            },
+            figure(self.error),
+            self.ledger
+        )
+    }
+
+    fn json(&self) -> String {
+        format!(
+            ",\"objective\":{{\"name\":\"compliance\",\"unit\":\"1\",\"first\":{:?},\"last\":{:?},\"estimated_error\":{:?},\"steps\":{},\"accepted_steps\":{}}}",
+            self.first, self.last, self.error, self.steps, self.accepted
+        )
+    }
+}
+
+fn render_output((out, found): (Outcome, Option<Found>), mode: OutputMode) -> CommandOutput {
     let exit_code = match out.status {
         "completed" => exit::SUCCESS,
         "cancelled" => exit::CANCELLED,
@@ -261,12 +333,19 @@ fn render_output(out: Outcome, mode: OutputMode) -> CommandOutput {
     };
     let stdout = match mode {
         OutputMode::Json => format!(
-            "{{\"command\":\"study\",\"status\":{0:?},\"run_id\":{1:?},\"run\":{1:?},\"receipt\":{2}}}\n",
-            out.status, out.pointer, out.receipt
+            "{{\"command\":\"study\",\"status\":{0:?},\"run_id\":{1:?},\"run\":{1:?},\"receipt\":{2}{3}}}\n",
+            out.status,
+            out.pointer,
+            out.receipt,
+            found.as_ref().map_or_else(String::new, Found::json)
         ),
         OutputMode::Text => format!(
-            "command=study\nstatus={}\nrun={}\nauthority=estimated\n",
-            out.status, out.pointer
+            "command=study\nstatus={}\nrun={}\nauthority=estimated\n{}",
+            out.status,
+            out.pointer,
+            found
+                .as_ref()
+                .map_or_else(String::new, |found| found.text(&out.pointer))
         ),
     };
     CommandOutput {
@@ -317,21 +396,27 @@ impl PreparedStudy {
     }
 }
 
-fn start(admitted: &Admitted, ledger_path: &Path, cap: Option<usize>) -> Result<Outcome> {
+fn start(
+    admitted: &Admitted,
+    ledger_path: &Path,
+    cap: Option<usize>,
+) -> Result<(Outcome, Option<Found>)> {
     let ledger = Ledger::open(
         ledger_path
             .to_str()
             .ok_or_else(|| fail("cli-study-ledger-path", "ledger path is not UTF-8"))?,
     )?;
     let start = Instant::now();
-    drive(
+    let out = drive(
         admitted,
         &ledger,
         cap,
         &CancelGate::new(),
         &|| start.elapsed().as_secs_f64(),
         None,
-    )
+    )?;
+    let found = Found::read(&ledger, ledger_path, &out.receipt);
+    Ok((out, found))
 }
 
 pub(crate) fn study_path(
@@ -844,7 +929,7 @@ fn persist(
     );
     let seed = a.spec.seeds.as_ref().expect("seed").root.to_le_bytes();
     ledger.begin()?;
-    let result = (|| -> Result<Outcome> {
+    let result = (|| -> Result<(Outcome, bool)> {
         let op = ledger.begin_op(Some(a.id.as_bytes()), &ir(a.id, n), &FiveExplicits { seed: &seed, versions: &versions, budget: &budget_json, capability: "{\"ops\":[\"optimization.thermal-radii\",\"geometry.sdf\",\"physics.cutfem\"]}" }, STUDY_OP_START_T)?;
         if let Some(previous) = predecessor {
             ledger.link(op, &previous, EdgeRole::In)?;
@@ -876,21 +961,30 @@ fn persist(
                 "\"study-optimize\""
             }
         );
-        let artifact = ledger.put_artifact(RECEIPT_KIND, receipt.as_bytes(), None)?;
-        ledger.link(op, &artifact.hash, EdgeRole::Out)?;
-        if ledger.artifact_output_seal(&artifact.hash)?.is_none() {
+        let hash = hash_bytes(receipt.as_bytes());
+        let held = ledger.artifact_output_seal(&hash)?.is_some();
+        if !held {
+            let artifact = ledger.put_artifact(RECEIPT_KIND, receipt.as_bytes(), None)?;
+            ledger.link(op, &artifact.hash, EdgeRole::Out)?;
             ledger.seal_artifact_output(&artifact.hash, op)?;
+            record_study_wall_s(ledger, op, wall_s)?;
+            ledger.finish_op(op, OpOutcome::Ok, None, STUDY_OP_END_T)?;
         }
-        record_study_wall_s(ledger, op, wall_s)?;
-        ledger.finish_op(op, OpOutcome::Ok, None, STUDY_OP_END_T)?;
-        Ok(Outcome {
-            pointer: format!("study-{}", artifact.hash.to_hex()),
+        let out = Outcome {
+            pointer: format!("study-{}", hash.to_hex()),
             receipt,
             status,
-        })
+        };
+        Ok((out, held))
     })();
     match result {
-        Ok(out) => {
+        // An earlier start of this study stored the same step in this ledger.
+        Ok((out, true)) => {
+            ledger.rollback()?;
+            load(ledger, &out.pointer)?;
+            Ok(out)
+        }
+        Ok((out, false)) => {
             if let Err(e) = ledger.commit() {
                 return match ledger.rollback() {
                     Ok(()) => Err(e.into()),
@@ -1015,7 +1109,7 @@ pub(crate) fn resume_path(
     override_text: Option<&str>,
     mode: OutputMode,
 ) -> CommandOutput {
-    let result = (|| {
+    let result = (|| -> Result<_> {
         let cap = budget(override_text)?;
         if !path.is_file() {
             return Err(fail(
@@ -1033,14 +1127,16 @@ pub(crate) fn resume_path(
             std::str::from_utf8(&source).map_err(|e| fail("cli-study-receipt", e.to_string()))?;
         let a = admit(text, false)?;
         let start = Instant::now();
-        drive(
+        let out = drive(
             &a,
             &ledger,
             cap,
             &CancelGate::new(),
             &|| start.elapsed().as_secs_f64(),
             Some(&old),
-        )
+        )?;
+        let found = Found::read(&ledger, path, &out.receipt);
+        Ok((out, found))
     })();
     match result {
         Ok(out) => render_output(out, mode),
@@ -1304,6 +1400,38 @@ mod tests {
         assert!(html.contains("x = 0.25, y = 0.75, u = 3.00000000e0"));
     }
 
+    /// The shipped study improves in every step. The answer names the gain and compares it with the estimated error.
+    #[test]
+    fn a_study_that_improves_says_by_how_much() {
+        let dir = scratch();
+        let (source, db) = (dir.join("study.fsim"), dir.join("ledger.db"));
+        std::fs::write(&source, FIXTURE).expect("fixture");
+        let (source, db) = (source.to_str().unwrap(), db.to_str().unwrap());
+        let done = cli(&["--json", "study", source, db]);
+        assert_eq!(done.exit_code, exit::SUCCESS, "{}", done.stderr);
+        let done = value(&done);
+        let found = done.get("objective").unwrap();
+        let number = |name: &str| found.f64_field(name).unwrap();
+        let (before, after, error) = (number("first"), number("last"), number("estimated_error"));
+        assert!(0.0 < after && after < before && error > 0.0);
+        assert!(number("accepted_steps") > 0.0);
+        let said = cli(&["study", source, db]);
+        assert_eq!(said.exit_code, exit::SUCCESS, "{}", said.stderr);
+        let (_, said) = said.stdout.split_once("\nresult\n").unwrap();
+        assert!(said.contains(&format!(
+            "{} at the start, {} after {} steps",
+            figure(before),
+            figure(after),
+            number("steps")
+        )));
+        let compared = if before - after < error {
+            " smaller than"
+        } else {
+            " not smaller than"
+        };
+        assert!(said.contains(compared), "{said}");
+    }
+
     #[test]
     fn g3_cli_budget_resume_report_and_package_use_real_iterates() {
         let dir = scratch();
@@ -1331,6 +1459,19 @@ mod tests {
         assert_eq!(resumed.exit_code, exit::SUCCESS, "{}", resumed.stderr);
         let last = value(&resumed);
         let pointer = last.str_field("run_id").unwrap();
+        // On this coarse mesh no step lowers the objective. The answer says so instead of naming the start twice.
+        let found = last.get("objective").unwrap();
+        assert_eq!(found.f64_field("steps"), Some(2.0));
+        assert_eq!(found.f64_field("accepted_steps"), Some(0.0));
+        assert_eq!(found.f64_field("first"), found.f64_field("last"));
+        let said = cli(&["study", source.to_str().unwrap(), db.to_str().unwrap()]);
+        assert_eq!(said.exit_code, exit::SUCCESS, "{}", said.stderr);
+        assert!(
+            said.stdout.contains("no better shape was found in 2 steps")
+                && !said.stdout.contains("at the start"),
+            "{}",
+            said.stdout
+        );
         let report = cli(&["--json", "report", pointer, db.to_str().unwrap()]);
         assert_eq!(report.exit_code, exit::SUCCESS, "{}", report.stderr);
         let report_json = value(&report);
@@ -1579,6 +1720,33 @@ mod tests {
         let err = drive(&a, &tampered, None, &gate, &|| 0.0, Some(&loaded)).unwrap_err();
         assert_eq!(err.code, "cli-study-resume-budget");
         assert!(err.message.contains("lacks retained"), "{}", err.message);
+    }
+
+    #[test]
+    fn g4_a_study_started_again_in_its_ledger_goes_on_from_the_steps_it_holds() {
+        let a = admit(&short_source(), false).unwrap();
+        let start = |ledger: &Ledger, cap| {
+            let gate = CancelGate::new_clock_free();
+            drive(&a, ledger, cap, &gate, &|| 0.0, None).unwrap()
+        };
+        let whole = Ledger::open(":memory:").unwrap();
+        let complete = start(&whole, None);
+        let ledger = Ledger::open(":memory:").unwrap();
+        let first = start(&ledger, Some(1));
+        assert_eq!(first.status, "budget-exhausted");
+        let ops = ledger.table_count("ops").unwrap();
+        let again = start(&ledger, Some(1));
+        assert_eq!(
+            (again.pointer, again.receipt, again.status),
+            (first.pointer, first.receipt, first.status)
+        );
+        assert_eq!(ledger.table_count("ops").unwrap(), ops);
+        let last = start(&ledger, None);
+        assert_eq!(last.status, "completed");
+        assert_eq!(
+            (last.pointer, last.receipt),
+            (complete.pointer, complete.receipt)
+        );
     }
 
     #[test]

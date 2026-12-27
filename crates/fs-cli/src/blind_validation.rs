@@ -1,7 +1,13 @@
-//! Preregistered Level-D blind validation ceremony driver (bead
-//! `frankensim-extreal-program-f85xj.7.5`, the program's honesty exam).
+//! Two different checks of the cooling solvers:
 //!
-//! Composes the real product path without mocks:
+//! - [`run_cooling_enclosure_code_check`] compares them with exact formulas (code
+//!   verification, Level A). `vv-harvest --closed-form-check` runs it.
+//! - [`execute_preregistered_blind_ceremony`] is the Level-D driver (bead
+//!   `frankensim-extreal-program-f85xj.7.5`): predictions committed before anyone
+//!   modelling has seen the measurements. No blind measurements exist in this
+//!   repository, so no command runs it.
+//!
+//! The Level-D driver composes:
 //! - `fs-vvreg::blind_protocol`: one-way typestate
 //!   `SealedBlindCase -> CommittedBlindCase -> SpentBlindCase`, access-denial
 //!   receipts, cutoff enforcement, signed independent unlock authorization,
@@ -50,8 +56,8 @@ use fs_matdb::{
 use fs_package::{Claim, EvidencePackage, Provenance};
 use fs_rep_mesh::TetComplex;
 use fs_vvreg::blind_protocol::{
-    BlindEvaluationReceipt, BlindObservation, BlindPredictionRow, BlindProtocolError,
-    BlindSpecimenGrade, DeclaredBlindQoi, SealedBlindCase, UnlockAuthorization,
+    BlindEvaluationReceipt, BlindPredictionRow, BlindProtocolError, BlindSpecimenGrade,
+    SealedBlindCase, UnlockAuthorization,
 };
 
 use crate::push_json_string;
@@ -60,6 +66,25 @@ const MODEL_STATE_DOMAIN: &str = "org.frankensim.fs-cli.blind-frozen-model-state
 const CEREMONY_SEAL_OP_DOMAIN: &str = "org.frankensim.fs-cli.blind-ceremony-seal-op.v1";
 const CEREMONY_UNLOCK_OP_DOMAIN: &str = "org.frankensim.fs-cli.blind-ceremony-unlock-op.v1";
 const CEREMONY_SCHEMA: &str = "frankensim.cli.blind-validation-ceremony.v1";
+const CODE_CHECK_OP_DOMAIN: &str = "org.frankensim.fs-cli.cooling-code-check-op.v1";
+const CODE_CHECK_SCHEMA: &str = "frankensim.cli.cooling-code-check.v1";
+const CODE_CHECK_SCOPE: &str =
+    "compares the cooling solvers with exact formulas; no measured enclosure is involved";
+
+/// Which driver seals a ledger artifact, and the operations it may record.
+struct LedgerSeal {
+    driver: &'static str,
+    capability: &'static str,
+}
+
+const CEREMONY_SEAL: LedgerSeal = LedgerSeal {
+    driver: "cli.blind-validation",
+    capability: "{\"ops\":[\"blind-ceremony.seal\",\"blind-ceremony.unlock\"]}",
+};
+const CODE_CHECK_SEAL: LedgerSeal = LedgerSeal {
+    driver: "cli.cooling-code-check",
+    capability: "{\"ops\":[\"cooling-code-check.seal\"]}",
+};
 
 /// Frozen model-state commitment that must remain invariant from preregistration
 /// through prediction submission and unlock (prevents post-unseal recalibration).
@@ -274,8 +299,26 @@ fn quote(s: &str) -> String {
     out
 }
 
+fn open_ledger(path: &Path) -> Result<Ledger, BlindCeremonyError> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent).map_err(|e| {
+            BlindCeremonyError::Ledger(format!(
+                "cannot create ledger dir {}: {e}",
+                parent.display()
+            ))
+        })?;
+    }
+    let path = path
+        .to_str()
+        .ok_or_else(|| BlindCeremonyError::Ledger("ledger path is not valid UTF-8".into()))?;
+    Ledger::open(path).map_err(|e| BlindCeremonyError::Ledger(format!("cannot open ledger: {e}")))
+}
+
 fn seal_ledger_json_artifact(
     ledger: &Ledger,
+    seal: &LedgerSeal,
     op_domain: &str,
     artifact_kind: &str,
     payload_json: &str,
@@ -292,13 +335,14 @@ fn seal_ledger_json_artifact(
 
     let seed_bytes = 7500_u64.to_le_bytes();
     let versions = format!(
-        "{{\"driver\":\"cli.blind-validation\",\"crate\":{},\"units\":\"SI\"}}",
+        "{{\"driver\":{},\"crate\":{},\"units\":\"SI\"}}",
+        quote(seal.driver),
         quote(env!("CARGO_PKG_VERSION")),
     );
     let budget = "{\"ram_gib\":1.0,\"cores\":1,\"wall_time_s\":60.0}";
-    let capability = "{\"ops\":[\"blind-ceremony.seal\",\"blind-ceremony.unlock\"]}";
     let op_ir = format!(
-        "{{\"driver\":\"cli.blind-validation\",\"kind\":{},\"op_hash\":{}}}",
+        "{{\"driver\":{},\"kind\":{},\"op_hash\":{}}}",
+        quote(seal.driver),
         quote(artifact_kind),
         quote(&op_hash.to_hex()),
     );
@@ -315,7 +359,7 @@ fn seal_ledger_json_artifact(
                     seed: &seed_bytes,
                     versions: &versions,
                     budget,
-                    capability,
+                    capability: seal.capability,
                 },
                 0,
             )
@@ -450,28 +494,17 @@ pub fn execute_preregistered_blind_ceremony(
         pred_rows.push(row);
     }
 
-    if let Some(parent) = ledger_path.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        std::fs::create_dir_all(parent).map_err(|e| {
-            BlindCeremonyError::Ledger(format!(
-                "cannot create ledger dir {}: {e}",
-                parent.display()
-            ))
-        })?;
-    }
-    let ledger_str = ledger_path
-        .to_str()
-        .ok_or_else(|| BlindCeremonyError::Ledger("ledger path is not valid UTF-8".into()))?;
-    let ledger = Ledger::open(ledger_str)
-        .map_err(|e| BlindCeremonyError::Ledger(format!("cannot open ledger: {e}")))?;
+    let ledger = open_ledger(ledger_path)?;
 
     let case_id = sealed.preregistration().case_id.clone();
     let preregistration_digest = sealed.preregistration().preregistration_digest;
 
     // 2. Commit frozen predictions BEFORE authorized unlock (typestate Sealed -> Committed).
-    let committed =
-        sealed.commit_predictions(frozen_model.model_id.clone(), committed_at_unix_s, pred_rows)?;
+    let committed = sealed.commit_predictions(
+        frozen_model.model_id.clone(),
+        committed_at_unix_s,
+        pred_rows,
+    )?;
     let prediction_commitment_digest = committed.commitment().commitment_digest;
 
     // 3. Seal the pre-unlock preregistration + frozen model root + prediction commitment in fs-ledger.
@@ -498,6 +531,7 @@ pub fn execute_preregistered_blind_ceremony(
     seal_payload.push_str("]}");
     let ledger_seal_op_hash = seal_ledger_json_artifact(
         &ledger,
+        &CEREMONY_SEAL,
         CEREMONY_SEAL_OP_DOMAIN,
         "blind-ceremony-pre-unlock-commitment",
         &seal_payload,
@@ -576,6 +610,7 @@ pub fn execute_preregistered_blind_ceremony(
     );
     let ledger_unlock_op_hash = seal_ledger_json_artifact(
         &ledger,
+        &CEREMONY_SEAL,
         CEREMONY_UNLOCK_OP_DOMAIN,
         "blind-ceremony-unlock-evaluation",
         &unlock_payload,
@@ -660,7 +695,7 @@ fn with_cx<R>(seed: u64, f: impl FnOnce(&Cx<'_>) -> R) -> R {
     })
 }
 
-fn blind_solve_config() -> SolveConfig {
+fn solve_config() -> SolveConfig {
     SolveConfig {
         nonlinearity: Nonlinearity::FixedPoint {
             relaxation: 1.0,
@@ -681,7 +716,7 @@ fn blind_solve_config() -> SolveConfig {
     }
 }
 
-fn solve_blind_slab_dirichlet(k: f64, length: f64, t_hot: f64, t_cold: f64) -> Result<f64, String> {
+fn solve_slab_dirichlet(k: f64, length: f64, t_hot: f64, t_cold: f64) -> Result<f64, String> {
     let (complex, positions) = box_grid([6, 2, 2], [length, 1.0, 1.0]);
     let mesh = ConductionMesh::new(complex, positions).map_err(|e| format!("{e}"))?;
     let material = ConductivityModel::isotropic_declared(k).map_err(|e| format!("{e}"))?;
@@ -712,7 +747,7 @@ fn solve_blind_slab_dirichlet(k: f64, length: f64, t_hot: f64, t_cold: f64) -> R
                 material: &material,
                 source: &source,
             },
-            blind_solve_config(),
+            solve_config(),
         )
     })
     .map_err(|e| format!("{e}"))?;
@@ -720,7 +755,7 @@ fn solve_blind_slab_dirichlet(k: f64, length: f64, t_hot: f64, t_cold: f64) -> R
     Ok(flux.iter().map(|q| q[0]).sum::<f64>() / flux.len() as f64)
 }
 
-fn solve_blind_slab_robin(k: f64, h: f64, length: f64, t_hot: f64, t_inf: f64) -> Result<f64, String> {
+fn solve_slab_robin(k: f64, h: f64, length: f64, t_hot: f64, t_inf: f64) -> Result<f64, String> {
     let (complex, positions) = box_grid([6, 2, 2], [length, 1.0, 1.0]);
     let mesh = ConductionMesh::new(complex, positions).map_err(|e| format!("{e}"))?;
     let material = ConductivityModel::isotropic_declared(k).map_err(|e| format!("{e}"))?;
@@ -751,14 +786,14 @@ fn solve_blind_slab_robin(k: f64, h: f64, length: f64, t_hot: f64, t_inf: f64) -
                 material: &material,
                 source: &source,
             },
-            blind_solve_config(),
+            solve_config(),
         )
     })
     .map_err(|e| format!("{e}"))?;
     Ok(sol.report.energy.robin_out_w)
 }
 
-fn solve_blind_contact_stack(k: f64, r_contact: f64) -> Result<f64, String> {
+fn solve_contact_stack(k: f64, r_contact: f64) -> Result<f64, String> {
     let n = 2usize;
     let mut tets = Vec::new();
     let mut positions = Vec::new();
@@ -819,7 +854,7 @@ fn solve_blind_contact_stack(k: f64, r_contact: f64) -> Result<f64, String> {
             interpolation: InterpolationPolicy::ConstantWithinValidity,
             observations: Vec::new(),
             provenance: MatdbProvenance {
-                source: "Level-D blind contact-stack fixture".to_string(),
+                source: "contact resistance chosen for the closed-form check".to_string(),
                 license: "internal-test-use".to_string(),
                 artifact: None,
             },
@@ -839,7 +874,7 @@ fn solve_blind_contact_stack(k: f64, r_contact: f64) -> Result<f64, String> {
     )
     .map_err(|e| format!("{e:?}"))?;
     let res = InterfaceResistance::from_card(
-        "blind-bondline",
+        "bondline",
         &card,
         &QueryPoint::new(),
         SelectionPolicy::SingleClaimOnly,
@@ -859,7 +894,7 @@ fn solve_blind_contact_stack(k: f64, r_contact: f64) -> Result<f64, String> {
             }
         })
         .collect();
-    let surface = InterfaceSurface::new("blind-bondline", pairs, res).map_err(|e| format!("{e}"))?;
+    let surface = InterfaceSurface::new("bondline", pairs, res).map_err(|e| format!("{e}"))?;
     let interfaces =
         ThermalInterfaces::new(&mesh, &boundary, vec![surface]).map_err(|e| format!("{e}"))?;
     let material = ConductivityModel::isotropic_declared(k).map_err(|e| format!("{e}"))?;
@@ -875,7 +910,7 @@ fn solve_blind_contact_stack(k: f64, r_contact: f64) -> Result<f64, String> {
                 source: &source,
             },
             &interfaces,
-            blind_solve_config(),
+            solve_config(),
         )
     })
     .map_err(|e| format!("{e}"))?;
@@ -887,229 +922,235 @@ fn solve_blind_contact_stack(k: f64, r_contact: f64) -> Result<f64, String> {
     Ok(50.0 / flux.heat_rate_a_to_b_w)
 }
 
-/// Execute the seeded preregistered thermal cooling-enclosure Level-D blind
-/// honesty exam through the full real product path (`fs-conduction`,
-/// `fs-convection`, `fs-package`, `fs-checker`, `fs-ledger`, `fs-vvreg`,
-/// `fs-evidence::coverage`).
+/// One cooling result compared with the exact answer for the same inputs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClosedFormRow {
+    /// Case name.
+    pub case: &'static str,
+    /// The exact answer as a formula of the inputs.
+    pub formula: &'static str,
+    /// Unit of `computed`, `exact` and `tolerance`.
+    pub unit: &'static str,
+    /// Value from the product code.
+    pub computed: f64,
+    /// Value of `formula`.
+    pub exact: f64,
+    /// Largest accepted absolute difference.
+    pub tolerance: f64,
+}
+
+impl ClosedFormRow {
+    /// Whether the code reproduces the exact answer; false for a non-finite result.
+    #[must_use]
+    pub fn within(&self) -> bool {
+        (self.computed - self.exact).abs() <= self.tolerance
+    }
+}
+
+/// Result of [`run_cooling_enclosure_code_check`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CodeCheckReport {
+    /// Every comparison made.
+    pub rows: Vec<ClosedFormRow>,
+    /// What `fs_checker::check` said about the evidence package of these results.
+    pub checker_passed: bool,
+    /// Merkle root of that package.
+    pub package_merkle_root: ContentHash,
+    /// Ledger operation that sealed `report_json`.
+    pub ledger_op_hash: ContentHash,
+    /// Deterministic JSON report.
+    pub report_json: String,
+}
+
+impl CodeCheckReport {
+    /// Number of rows within tolerance.
+    #[must_use]
+    pub fn rows_within(&self) -> usize {
+        self.rows.iter().filter(|row| row.within()).count()
+    }
+
+    /// The checker's answer in one word.
+    #[must_use]
+    pub const fn checker_word(&self) -> &'static str {
+        if self.checker_passed {
+            "pass"
+        } else {
+            "refused"
+        }
+    }
+}
+
+/// Compare the cooling solvers with exact answers (code verification, Level A). The
+/// answers are formulas evaluated here, so this says whether the code solves its
+/// equations, not whether the equations describe a measured enclosure.
 ///
 /// # Errors
-/// Returns [`BlindCeremonyError`] if any precondition, physics solve, package
-/// verification, unlock guard, or ledger write fails.
-pub fn run_cooling_enclosure_blind_honesty_exam(
+/// Returns [`BlindCeremonyError`] if a solve, the packaging or the ledger write fails.
+/// A result outside its tolerance is not an error: it is a row that says so.
+pub fn run_cooling_enclosure_code_check(
     ledger_path: &Path,
-) -> Result<BlindCeremonyReport, BlindCeremonyError> {
-    let geometry_digest = hash_bytes(b"cooling-enclosure-level-d-blind-geometry-v1");
-    let declared_qois = vec![
-        DeclaredBlindQoi {
-            qoi_name: "slab.heat_flux".into(),
-            unit: "W/m^2".into(),
-            max_abs_error: 2.0,
-            nominal_coverage: 0.90,
-        },
-        DeclaredBlindQoi {
-            qoi_name: "enclosure.robin_heat_rate".into(),
-            unit: "W".into(),
-            max_abs_error: 2.0,
-            nominal_coverage: 0.90,
-        },
-        DeclaredBlindQoi {
-            qoi_name: "stack.thermal_resistance".into(),
-            unit: "K/W".into(),
-            max_abs_error: 1.0e-3,
-            nominal_coverage: 0.90,
-        },
-        DeclaredBlindQoi {
-            qoi_name: "duct.nusselt".into(),
-            unit: "dimensionless".into(),
-            max_abs_error: 0.05,
-            nominal_coverage: 0.90,
-        },
-    ];
-    // Sealed blind observations (unseen combinations of k, L, h, Rc, Re).
-    let observations = vec![
-        BlindObservation {
-            specimen_id: "blind-slab-dd-a".into(),
-            stratum: "conduction".into(),
-            qoi_name: "slab.heat_flux".into(),
-            unit: "W/m^2".into(),
-            observed_value: 5_400.0, // k=18, dT=45, L=0.15 => 5400 W/m^2
-            measurement_sigma: 0.5,
-        },
-        BlindObservation {
-            specimen_id: "blind-slab-dd-b".into(),
-            stratum: "conduction".into(),
-            qoi_name: "slab.heat_flux".into(),
-            unit: "W/m^2".into(),
-            observed_value: 6_250.0, // k=25, dT=50, L=0.20 => 6250 W/m^2
-            measurement_sigma: 0.5,
-        },
-        BlindObservation {
-            specimen_id: "blind-slab-robin".into(),
-            stratum: "conduction".into(),
-            qoi_name: "enclosure.robin_heat_rate".into(),
-            unit: "W".into(),
-            // k=15, h=120, L=0.125, T_hot=380, T_inf=300 => R=0.125/15+1/120=1/60 => Q=4800 W
-            observed_value: 4_800.0,
-            measurement_sigma: 0.5,
-        },
-        BlindObservation {
-            specimen_id: "blind-contact-stack".into(),
-            stratum: "conduction".into(),
-            qoi_name: "stack.thermal_resistance".into(),
-            unit: "K/W".into(),
-            // 2 slabs L=1, k=12.5 => 2/12.5 = 0.16 + Rc=0.08 => 0.24 K/W
-            observed_value: 0.24,
-            measurement_sigma: 1.0e-4,
-        },
-        BlindObservation {
-            specimen_id: "blind-duct-chf".into(),
-            stratum: "conduction".into(),
-            qoi_name: "duct.nusselt".into(),
-            unit: "dimensionless".into(),
-            observed_value: 4.36,
-            measurement_sigma: 0.01,
-        },
-    ];
-
-    let mut sealed = SealedBlindCase::seal(
-        "cooling-enclosure-level-d-01",
-        geometry_digest,
-        "steady-state blind thermal enclosure sweep (unseen k, h, Rc, Re combinations)",
-        declared_qois,
-        1_760_000_000,
-        1_760_086_400,
-        "independent-vv-chair",
-        observations,
-    )?;
-
-    // Pre-unlock adversarial drills: both calibration access and payload inspection MUST refuse and log.
-    assert!(sealed.attempt_calibration_access("calibrator-job").is_err());
-    assert!(
-        sealed
-            .attempt_payload_read_before_unlock("impatient-script")
-            .is_err()
-    );
-
-    let cal_window = hash_bytes(b"frozen-calibration-window-m3-v1");
-    let frozen_model = FrozenModelState::freeze_current("frankensim-thermal-spine-v1", cal_window)?;
-    let frozen_root = frozen_model.model_state_root;
-
-    // Run REAL 3-D FE and convection solves strictly BEFORE unlock.
-    let q_dd_a =
-        solve_blind_slab_dirichlet(18.0, 0.15, 345.0, 300.0).map_err(BlindCeremonyError::Solver)?;
-    let q_dd_b =
-        solve_blind_slab_dirichlet(25.0, 0.20, 350.0, 300.0).map_err(BlindCeremonyError::Solver)?;
-    let q_robin = solve_blind_slab_robin(15.0, 120.0, 0.125, 380.0, 300.0)
-        .map_err(BlindCeremonyError::Solver)?;
-    let r_stack = solve_blind_contact_stack(12.5, 0.08).map_err(BlindCeremonyError::Solver)?;
-    let nu_chf = evaluate_convection(
+) -> Result<CodeCheckReport, BlindCeremonyError> {
+    let solver = BlindCeremonyError::Solver;
+    let relative = 1.0e-6;
+    let slab = |case, k: f64, length: f64, t_hot: f64, t_cold: f64| {
+        let exact = k * (t_hot - t_cold) / length;
+        Ok::<_, BlindCeremonyError>(ClosedFormRow {
+            case,
+            formula: "q = k (T_hot - T_cold) / L",
+            unit: "W/m^2",
+            computed: solve_slab_dirichlet(k, length, t_hot, t_cold).map_err(solver)?,
+            exact,
+            tolerance: relative * exact,
+        })
+    };
+    let robin_exact = (380.0 - 300.0) / (0.125 / 15.0 + 1.0 / 120.0);
+    let stack_exact = 2.0 / 12.5 + 0.08;
+    let nusselt = evaluate_convection(
         CorrelationId::CircularDuctLaminarChf,
         CorrelationInputs::forced(1_200.0, 0.71).with_length_ratio(100.0),
     )
-    .map_err(|e| BlindCeremonyError::Solver(format!("{e:?}")))?
+    .map_err(|e| solver(format!("{e:?}")))?
     .evidence()
     .value;
-
-    let raw_rows = vec![
-        BlindPredictionRow {
-            specimen_id: "blind-slab-dd-a".into(),
-            qoi_name: "slab.heat_flux".into(),
-            unit: "W/m^2".into(),
-            predicted_nominal: q_dd_a,
-            interval_lo: q_dd_a - 1.5,
-            interval_hi: q_dd_a + 1.5,
+    let rows = vec![
+        slab("slab, k = 18, L = 0.15 m", 18.0, 0.15, 345.0, 300.0)?,
+        slab("slab, k = 25, L = 0.20 m", 25.0, 0.20, 350.0, 300.0)?,
+        ClosedFormRow {
+            case: "slab with one convective face",
+            formula: "Q = (T_hot - T_inf) / (L/k + 1/h)",
+            unit: "W",
+            computed: solve_slab_robin(15.0, 120.0, 0.125, 380.0, 300.0).map_err(solver)?,
+            exact: robin_exact,
+            tolerance: relative * robin_exact,
         },
-        BlindPredictionRow {
-            specimen_id: "blind-slab-dd-b".into(),
-            qoi_name: "slab.heat_flux".into(),
-            unit: "W/m^2".into(),
-            predicted_nominal: q_dd_b,
-            interval_lo: q_dd_b - 1.5,
-            interval_hi: q_dd_b + 1.5,
+        ClosedFormRow {
+            case: "two slabs with a contact resistance",
+            formula: "R = 2 L/k + R_c",
+            unit: "K/W",
+            computed: solve_contact_stack(12.5, 0.08).map_err(solver)?,
+            exact: stack_exact,
+            tolerance: relative * stack_exact,
         },
-        BlindPredictionRow {
-            specimen_id: "blind-slab-robin".into(),
-            qoi_name: "enclosure.robin_heat_rate".into(),
-            unit: "W".into(),
-            predicted_nominal: q_robin,
-            interval_lo: q_robin - 1.5,
-            interval_hi: q_robin + 1.5,
-        },
-        BlindPredictionRow {
-            specimen_id: "blind-contact-stack".into(),
-            qoi_name: "stack.thermal_resistance".into(),
-            unit: "K/W".into(),
-            predicted_nominal: r_stack,
-            interval_lo: r_stack - 5.0e-4,
-            interval_hi: r_stack + 5.0e-4,
-        },
-        BlindPredictionRow {
-            specimen_id: "blind-duct-chf".into(),
-            qoi_name: "duct.nusselt".into(),
-            unit: "dimensionless".into(),
-            predicted_nominal: nu_chf,
-            interval_lo: nu_chf - 0.04,
-            interval_hi: nu_chf + 0.04,
+        ClosedFormRow {
+            case: "laminar round duct, uniform heat flux (tabulated correlation)",
+            formula: "Nu = 48/11",
+            unit: "1",
+            computed: nusselt,
+            exact: 48.0 / 11.0,
+            // The correlation table rounds 4.3636 to 4.36.
+            tolerance: 0.005,
         },
     ];
 
-    let mut packaged = Vec::with_capacity(raw_rows.len());
-    for row in raw_rows {
-        let root = package_and_check_blind_prediction(&row, &frozen_model)?;
-        packaged.push((row, root));
+    let mut package = EvidencePackage::new(Provenance::new(
+        format!(
+            "fs-cli/{}+cli.cooling-code-check",
+            env!("CARGO_PKG_VERSION")
+        ),
+        hash_bytes(include_bytes!("../../../constellation.lock")).to_hex(),
+    ));
+    for (idx, row) in rows.iter().enumerate() {
+        package = package.with_claim(Claim::estimated(
+            format!("cooling-code-check.{}", idx + 1),
+            format!(
+                "{}: computed {:.12e} {}, exact {:.12e} from {}.",
+                row.case, row.computed, row.unit, row.exact, row.formula
+            ),
+            "cli.cooling-code-check/closed-form",
+            row.tolerance,
+        ));
     }
+    let packaging = |e: String| BlindCeremonyError::InvalidInput(format!("evidence package: {e}"));
+    let package_merkle_root = package
+        .try_merkle_root()
+        .map_err(|e| packaging(format!("{e:?}")))?;
+    let package_json = package.to_json().map_err(|e| packaging(format!("{e:?}")))?;
+    let reread =
+        EvidencePackage::from_json(&package_json).map_err(|e| packaging(format!("{e:?}")))?;
+    let check = fs_checker::check(&reread);
+    let checker_passed = check.passed() && check.merkle_root() == package_merkle_root;
 
-    let unlock_auth = UnlockAuthorization {
-        case_id: "cooling-enclosure-level-d-01".into(),
-        authorized_by: "independent-vv-chair".into(),
-        authorization_digest: hash_bytes(b"chair-signed-level-d-unlock-2026"),
-        reason: "frozen pre-unlock thermal predictions committed; authorized Level-D honesty exam"
-            .into(),
-        unlocked_at_unix_s: 1_760_050_000,
+    let mut report = CodeCheckReport {
+        rows,
+        checker_passed,
+        package_merkle_root,
+        ledger_op_hash: package_merkle_root,
+        report_json: String::new(),
     };
+    let mut json = format!(
+        "{{\"schema\":{},\"evidence_level\":\"A\",\"scope\":{},\"rows_within\":{},\"rows_total\":{},\"checker\":{},\"package_merkle_root\":{},\"rows\":[",
+        quote(CODE_CHECK_SCHEMA),
+        quote(CODE_CHECK_SCOPE),
+        report.rows_within(),
+        report.rows.len(),
+        quote(report.checker_word()),
+        quote(&package_merkle_root.to_hex()),
+    );
+    for (idx, row) in report.rows.iter().enumerate() {
+        if idx > 0 {
+            json.push(',');
+        }
+        let _ = write!(
+            json,
+            "{{\"case\":{},\"formula\":{},\"unit\":{},\"computed\":{:.17e},\"exact\":{:.17e},\"tolerance\":{:.17e},\"within\":{}}}",
+            quote(row.case),
+            quote(row.formula),
+            quote(row.unit),
+            row.computed,
+            row.exact,
+            row.tolerance,
+            row.within(),
+        );
+    }
+    json.push_str("]}\n");
 
-    execute_preregistered_blind_ceremony(
-        sealed,
-        &frozen_model,
-        frozen_root,
-        1_760_040_000,
-        packaged,
-        unlock_auth,
-        ledger_path,
-    )
+    let ledger = open_ledger(ledger_path)?;
+    report.ledger_op_hash = seal_ledger_json_artifact(
+        &ledger,
+        &CODE_CHECK_SEAL,
+        CODE_CHECK_OP_DOMAIN,
+        "cooling-closed-form-check",
+        &json,
+    )?;
+    report.report_json = json;
+    Ok(report)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fs_vvreg::blind_protocol::{BlindObservationFile, DeclaredBlindQoi};
 
     #[test]
-    fn blind_ceremony_executes_real_product_path_ledger_unlock_and_honesty_scoring() {
-        let base = std::env::temp_dir();
-        let ledger_a = base.join(format!(
-            "frankensim-blind-ceremony-a-{}.ledger.db",
-            std::process::id()
-        ));
-        let ledger_b = base.join(format!(
-            "frankensim-blind-ceremony-b-{}.ledger.db",
-            std::process::id()
-        ));
-        let rep_a = run_cooling_enclosure_blind_honesty_exam(&ledger_a).expect("ceremony A");
-        let rep_b = run_cooling_enclosure_blind_honesty_exam(&ledger_b).expect("ceremony B");
+    fn cooling_code_reproduces_the_closed_forms_and_a_wrong_answer_shows() {
+        let ledger = |tag: &str| {
+            std::env::temp_dir().join(format!(
+                "frankensim-code-check-{tag}-{}.ledger.db",
+                std::process::id()
+            ))
+        };
+        let a = run_cooling_enclosure_code_check(&ledger("a")).expect("run A");
+        let b = run_cooling_enclosure_code_check(&ledger("b")).expect("run B");
+        for row in &a.rows {
+            println!(
+                "{}: computed {:.12e} exact {:.12e} {} tolerance {:.1e}",
+                row.case, row.computed, row.exact, row.unit, row.tolerance
+            );
+            assert!(row.within(), "{row:?}");
+        }
+        assert_eq!((a.rows.len(), a.rows_within()), (5, 5));
+        assert!(a.checker_passed);
+        assert_eq!(a.report_json, b.report_json);
+        let lower = a.report_json.to_ascii_lowercase();
+        for word in ["blind", "verified", "compliant", "level-d", "safe"] {
+            assert!(!lower.contains(word), "report says `{word}`: {lower}");
+        }
 
-        assert!(rep_a.evaluation.all_envelopes_passed);
-        assert!(rep_a.spent_reunseal_refused);
-        assert_eq!(rep_a.access_denials_before_unlock, 2);
-        assert_eq!(rep_a.honesty_summary.total_specimens, 5);
-        assert_eq!(rep_a.honesty_summary.hits_within_envelope, 5);
-        assert_eq!(rep_a.honesty_summary.honest_wide_misses, 0);
-        assert_eq!(rep_a.honesty_summary.overconfident_misses, 0);
-        assert_eq!(rep_a.forensic_json, rep_b.forensic_json);
-        assert!(
-            rep_a
-                .forensic_json
-                .contains("\"frankensim.cli.blind-validation-ceremony.v1\"")
-        );
+        let mut wrong = a.rows[0].clone();
+        wrong.computed *= 1.001;
+        assert!(!wrong.within());
+        wrong.computed = f64::NAN;
+        assert!(!wrong.within());
     }
 
     #[test]
@@ -1121,32 +1162,24 @@ mod tests {
             max_abs_error: 2.0,
             nominal_coverage: 0.90,
         }];
-        let observations = vec![
-            BlindObservation {
-                specimen_id: "s-hit".into(),
-                stratum: "enclosure".into(),
-                qoi_name: "chip.t_max".into(),
-                unit: "K".into(),
-                observed_value: 350.0,
-                measurement_sigma: 0.2,
-            },
-            BlindObservation {
-                specimen_id: "s-honest-wide-miss".into(),
-                stratum: "enclosure".into(),
-                qoi_name: "chip.t_max".into(),
-                unit: "K".into(),
-                observed_value: 356.0,
-                measurement_sigma: 0.2,
-            },
-            BlindObservation {
-                specimen_id: "s-overconfident-miss".into(),
-                stratum: "enclosure".into(),
-                qoi_name: "chip.t_max".into(),
-                unit: "K".into(),
-                observed_value: 360.0,
-                measurement_sigma: 0.2,
-            },
-        ];
+        // Invented values: this test is about how misses are classified.
+        let file = std::env::temp_dir().join(format!(
+            "frankensim-blind-discrim-{}.csv",
+            std::process::id()
+        ));
+        std::fs::write(
+            &file,
+            "# frankensim blind observations v1\n\
+             measured_at: nowhere, invented for a unit test\n\
+             measured_by: nobody\n\
+             withheld_by: nobody\n\
+             source: this test\n\
+             specimen_id,stratum,qoi_name,unit,observed_value,measurement_sigma\n\
+             s-hit,enclosure,chip.t_max,K,350.0,0.2\n\
+             s-honest-wide-miss,enclosure,chip.t_max,K,356.0,0.2\n\
+             s-overconfident-miss,enclosure,chip.t_max,K,360.0,0.2\n",
+        )
+        .expect("write observation file");
         let sealed = SealedBlindCase::seal(
             "honesty-discrimination-01",
             geometry_digest,
@@ -1155,7 +1188,7 @@ mod tests {
             1_760_000_000,
             1_760_010_000,
             "vv-chair",
-            observations,
+            BlindObservationFile::read(&file).expect("complete observation file"),
         )
         .expect("seal");
 
@@ -1246,10 +1279,7 @@ mod tests {
             .map(|s| (s.grade.specimen_id.as_str(), s.honesty))
             .collect();
         assert_eq!(by_id["s-hit"], BlindQoiHonesty::HitWithinEnvelope);
-        assert_eq!(
-            by_id["s-honest-wide-miss"],
-            BlindQoiHonesty::HonestWideMiss
-        );
+        assert_eq!(by_id["s-honest-wide-miss"], BlindQoiHonesty::HonestWideMiss);
         assert_eq!(
             by_id["s-overconfident-miss"],
             BlindQoiHonesty::OverconfidentMiss

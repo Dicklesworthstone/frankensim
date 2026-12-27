@@ -462,7 +462,8 @@ fn prepare(
             "{what}.temperature_kind: an absolute temperature convention is required"
         ));
     }
-    let context = state_point(declaration).map_err(|error| format!("{what}.state: {error}"))?;
+    let context = state_point(declaration, pack.card().claims())
+        .map_err(|error| format!("{what}.state: {error}"))?;
     if context.axes().contains_key(axis) {
         return Err(format!(
             "{what}.state: the temperature axis {axis:?} is declared separately"

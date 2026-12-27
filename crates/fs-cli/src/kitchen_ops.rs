@@ -14,13 +14,13 @@
 //!   the month's peak at the demand rate, gas per therm (and per therm-hour of its peak when the
 //!   tariff has a gas demand charge), plus fixed charges. With `operation.carbon` (the
 //!   operator's kg CO2 per kWh of their grid and per therm of gas), the month's CO2.
-//! - **Start-up card** (`operation.startup`): switch-on times that cut the start-up day's 900 s
-//!   peak with every listed appliance ready by its ready-by time, ties going to the least energy
-//!   spent idling before ready-by. The search is the deterministic multi-start coordinate pattern
-//!   search of [`crate::kitchen_capex_demand::optimize_peak_demand_shaver`], run on the request's
-//!   appliances over their preheat curves (each computed once from cold and shifted, exact on the
-//!   step grid); the chosen times and the all-on-at-staff-arrival baseline are then re-run in
-//!   full.
+//! - **Start-up card** (`operation.startup`): switch-on times with every listed appliance ready
+//!   by its ready-by time that cost the month least at the tariff (demand and energy); without a
+//!   tariff, those that cut the start-up day's 900 s peak. Ties go to the least energy spent
+//!   idling before ready-by. The search is a deterministic multi-start coordinate pattern search
+//!   over the appliances' preheat curves (each computed once from cold and shifted, exact on the
+//!   step grid), and the times in the operator's own schedule are one of its starts; the chosen
+//!   times and the all-on-at-staff-arrival baseline are then re-run in full.
 //! - **Idle-setback advisor** (`operation.setback`): each appliance's idle hours and what they
 //!   cost, and what a setback (a lower set point, or a lower burner setting) or switching off in
 //!   the idle gaps before a food load would save, with the minutes of readiness lost (the extra
@@ -49,19 +49,23 @@ use fs_ports::component::{Component, Proposal};
 use fs_scenario::kitchen::{
     FixtureInstance, HeatingSourceKind, JsonValue, KitchenAssembly, barometric_pressure_pa,
 };
-use fs_thermal::facility::{UtilityDemandMeterComponent, UtilityDemandMeterState};
+use fs_thermal::facility::{
+    NSF3_SANITIZING_RINSE_MIN_K, UtilityDemandMeterComponent, UtilityDemandMeterState,
+};
 
 use crate::kitchen_appliance::{
-    BurnerFuel, BurnerStyle, CabinetCalibration, CabinetSpec, DayAppliance, DayEvent, DayPhase,
-    DayTrace, EMISSIVITY_WATER, FoodLoad, FryerSpec, GRADED, GriddleCalibration, GriddleSpec,
-    HobBurner, OperatingDay, OvenFoodFaceSplit, OvenSpec, PanBase, PanMaterial, PotSpec,
-    SteamGenerator, SteamLossModel, THERM_J, basis_at, basis_for, calibrate_cabinet,
-    calibrate_convection_oven, calibrate_griddle, calibrate_steam_leak,
-    cookware_surface_emissivity, k_to_f, load_cooking_oil_card, run_day, with_cx,
+    AirFryerSpec, BoosterSpec, BurnerFuel, BurnerStyle, CabinetCalibration, CabinetSpec,
+    DayAppliance, DayEvent, DayPhase, DayTrace, EMISSIVITY_WATER, FoodLoad, FryerSpec, GRADED,
+    GriddleCalibration, GriddleSpec, HobBurner, KettleSpec, MicrowaveOvenSpec, OperatingDay,
+    OvenFoodFaceSplit, OvenSpec, PanBase, PanMaterial, PotSpec, SteamGenerator, SteamLossModel,
+    StripLampSpec, THERM_J, ToasterSpec, WaterBathSpec, WaterUse, basis_at, basis_for,
+    calibrate_cabinet, calibrate_convection_oven, calibrate_griddle, calibrate_steam_leak,
+    cookware_max_safe_k, cookware_surface_emissivity, k_to_f, load_cooking_oil_card, run_day,
+    with_cx,
 };
 use crate::kitchen_cooling::parse_cabinet_fields;
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
-use crate::kitchen_run::{field, num, num_in, obj_of, object, round3, strings, text};
+use crate::kitchen_run::{field, num, num_in, obj_of, object, only_fields, round3, strings, text};
 
 /// One operating day [s]: every day type is simulated midnight to midnight.
 pub const DAY_S: f64 = 86_400.0;
@@ -72,8 +76,9 @@ pub const STARTUP_GRID_S: f64 = 60.0;
 /// How far the start-up card runs an appliance on to find a preheat that overruns its ready-by
 /// time [s].
 const PREHEAT_SEARCH_S: f64 = 4.0 * 3_600.0;
-/// Two peaks closer than this are a tie, broken on idle energy [kW].
-const PEAK_TIE_KW: f64 = 1.0e-6;
+/// Two start-up cards whose peaks [kW] or monthly charges differ by less than this are a tie,
+/// broken on idle energy.
+const CARD_TIE: f64 = 1.0e-6;
 /// Stream seed of the appliance days and meters.
 const SEED: u64 = 4_402;
 
@@ -102,6 +107,13 @@ impl Model {
             DayAppliance::Oven { .. } => "commercial-ovens-and-steamers",
             DayAppliance::Griddle { .. } => "griddles-charbroilers-and-salamanders",
             DayAppliance::Cabinet { .. } => "hot-holding-cabinets-and-cambros",
+            DayAppliance::Kettle { .. } => "boiling-pots-tilt-skillets-and-kettles",
+            DayAppliance::Booster { .. } => "dish-pit-booster-heater-and-warewasher-load",
+            DayAppliance::HeatLamp { .. } => "overhead-ir-heat-lamps",
+            DayAppliance::WaterBath { .. } => "sous-vide-immersion-circulators",
+            DayAppliance::Toaster { .. } => "conveyor-and-popup-toasters",
+            DayAppliance::AirFryer { .. } => "commercial-air-fryers",
+            DayAppliance::Microwave { .. } => "commercial-microwaves",
         }
     }
 
@@ -131,14 +143,19 @@ impl Model {
     }
 
     /// The set point the model holds when its day gives none (fryers, ovens, griddles, holding
-    /// cabinets); hobs hold the boil.
+    /// cabinets, kettles, dish boosters, water baths, air fryers); hobs hold the boil, and a heat
+    /// lamp, a toaster and a microwave oven have no thermostat.
     #[must_use]
     pub const fn own_setpoint_k(&self) -> Option<f64> {
         match &self.appliance {
             DayAppliance::Fryer(spec) => Some(spec.setpoint_k),
             DayAppliance::Oven { setpoint_k, .. }
             | DayAppliance::Griddle { setpoint_k, .. }
-            | DayAppliance::Cabinet { setpoint_k, .. } => Some(*setpoint_k),
+            | DayAppliance::Cabinet { setpoint_k, .. }
+            | DayAppliance::Kettle { setpoint_k, .. }
+            | DayAppliance::Booster { setpoint_k, .. }
+            | DayAppliance::WaterBath { setpoint_k, .. }
+            | DayAppliance::AirFryer { setpoint_k, .. } => Some(*setpoint_k),
             _ => None,
         }
     }
@@ -210,6 +227,7 @@ impl Schedule {
                 loads: Vec::new(),
                 door_openings: Vec::new(),
                 steam: Vec::new(),
+                water: Vec::new(),
             })
     }
 }
@@ -493,6 +511,7 @@ pub(crate) fn parse_model(
     id: &str,
     v: &JsonValue,
     fx: &FixtureInstance,
+    session: &mut Session<'_>,
 ) -> Result<Model, String> {
     let p = p.to_owned();
     let m = obj_of(v, &p)?;
@@ -502,14 +521,11 @@ pub(crate) fn parse_model(
         "fryer" => matches!(fx.heating_source, HeatingSourceKind::ElectricResistance),
         "gas_hob" => matches!(fx.heating_source, HeatingSourceKind::GasBurner),
         "induction_hob" => matches!(fx.heating_source, HeatingSourceKind::InductionCoil),
-        "oven" | "griddle" | "cabinet" => {
+        "oven" | "griddle" | "cabinet" | "kettle" | "dish_booster" | "heat_lamp" | "water_bath"
+        | "toaster" | "air_fryer" | "microwave" => {
             matches!(fx.heating_source, HeatingSourceKind::ElectricResistance)
         }
-        other => {
-            return Err(format!(
-                "{p}.kind {other:?} is not fryer, gas_hob, induction_hob, oven, griddle or cabinet"
-            ));
-        }
+        other => return Err(unknown_kind(&p, other)),
     };
     if !fits {
         return Err(format!(
@@ -518,13 +534,14 @@ pub(crate) fn parse_model(
         ));
     }
     Ok(Model {
-        appliance: parse_appliance(&p, v)?,
+        appliance: session.appliance(&p, v)?,
         units,
     })
 }
 
-/// The appliance a model at `p` describes (`kind` fryer, gas_hob, induction_hob, oven, griddle
-/// or cabinet), apart from the fixture it runs.
+/// The appliance a model at `p` describes (`kind` fryer, gas_hob, induction_hob, oven, griddle,
+/// cabinet, kettle, dish_booster, heat_lamp, water_bath, toaster, air_fryer or microwave), apart
+/// from the fixture it runs.
 pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, String> {
     let m = obj_of(v, p)?;
     let appliance = match str_in(m, "kind", p)? {
@@ -575,13 +592,191 @@ pub(crate) fn parse_appliance(p: &str, v: &JsonValue) -> Result<DayAppliance, St
         "oven" => parse_oven(m, p)?,
         "griddle" => parse_griddle(m, p)?,
         "cabinet" => parse_cabinet_model(m, p)?,
-        other => {
-            return Err(format!(
-                "{p}.kind {other:?} is not fryer, gas_hob, induction_hob, oven, griddle or cabinet"
-            ));
-        }
+        "kettle" => parse_kettle(m, p)?,
+        "dish_booster" => DayAppliance::Booster {
+            spec: BoosterSpec {
+                element_w: num_in(m, "element_w", p, 100.0, 2.0e5)?,
+                tank_kg: num_in(m, "tank_kg", p, 0.5, 2_000.0)?,
+                standing_w_k: num_in(m, "standing_loss_w_k", p, 0.0, 100.0)?,
+                differential_k: num_in(m, "thermostat_differential_k", p, 0.01, 30.0)?,
+            },
+            setpoint_k: num_in(m, "setpoint_k", p, 300.0, 372.0)?,
+        },
+        "heat_lamp" => parse_heat_lamp(m, p)?,
+        "water_bath" => parse_water_bath(m, p)?,
+        "toaster" => parse_toaster(m, p)?,
+        "air_fryer" => parse_air_fryer(m, p)?,
+        "microwave" => parse_microwave(m, p)?,
+        other => return Err(unknown_kind(p, other)),
     };
     Ok(appliance)
+}
+
+fn unknown_kind(p: &str, kind: &str) -> String {
+    format!(
+        "{p}.kind {kind:?} is not fryer, gas_hob, induction_hob, oven, griddle, cabinet, kettle, \
+         dish_booster, heat_lamp, water_bath, toaster, air_fryer or microwave"
+    )
+}
+
+/// An electric boiling kettle (`kind` kettle): its elements, its bowl (`diameter_m`, `depth_m`,
+/// the `capacity_l` it is rated for, its inside's cookware `surface` card), its jacket
+/// (`jacket_height_m` of heated wall, `metal_kg` of steel, `jacket_water_kg`, its own limit
+/// `jacket_max_k`), its shell's insulation, its `lid`, its thermostat and the kitchen's relative
+/// humidity.
+fn parse_kettle(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
+    let spec = KettleSpec {
+        element_w: num_in(m, "element_w", p, 100.0, 2.0e5)?,
+        diameter_m: num_in(m, "diameter_m", p, 0.05, 2.0)?,
+        depth_m: num_in(m, "depth_m", p, 0.03, 2.0)?,
+        capacity_m3: num_in(m, "capacity_l", p, 0.1, 2_000.0)? * 1.0e-3,
+        jacket_height_m: num_in(m, "jacket_height_m", p, 0.0, 2.0)?,
+        metal_kg: num_in(m, "metal_kg", p, 0.1, 1_000.0)?,
+        jacket_water_kg: num_in(m, "jacket_water_kg", p, 0.0, 500.0)?,
+        jacket_max_k: num_in(m, "jacket_max_k", p, 330.0, 700.0)?,
+        insulation_m: num_in(m, "insulation_m", p, 1.0e-3, 0.3)?,
+        insulation_w_m_k: num_in(m, "insulation_w_m_k", p, 1.0e-3, 50.0)?,
+        skin_emissivity: num_in(m, "skin_emissivity", p, 0.01, 1.0)?,
+        lid: bool_in(m, "lid", p)?,
+        surface_card: str_in(m, "surface", p)?.to_owned(),
+        differential_k: num_in(m, "thermostat_differential_k", p, 0.01, 30.0)?,
+    };
+    spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    Ok(DayAppliance::Kettle {
+        spec,
+        setpoint_k: num_in(m, "setpoint_k", p, 280.0, 400.0)?,
+        room_rh: num_in(m, "room_rh", p, 0.0, 1.0)?,
+    })
+}
+
+/// An electric strip lamp over a pass shelf (`kind` heat_lamp): its element (input, diameter,
+/// heated length, emissivity), its reflector and opening (`width_m` by `length_m`, as large as
+/// the shelf below), its height over the shelf, the shelf's sheet and the kitchen's relative
+/// humidity.
+fn parse_heat_lamp(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
+    let spec = StripLampSpec {
+        element_w: num_in(m, "element_w", p, 10.0, 1.0e5)?,
+        element_diameter_m: num_in(m, "element_diameter_m", p, 1.0e-3, 0.2)?,
+        element_length_m: num_in(m, "element_length_m", p, 0.01, 100.0)?,
+        element_emissivity: num_in(m, "element_emissivity", p, 0.01, 1.0)?,
+        reflector_absorptivity: num_in(m, "reflector_absorptivity", p, 0.0, 1.0)?,
+        width_m: num_in(m, "width_m", p, 0.02, 10.0)?,
+        length_m: num_in(m, "length_m", p, 0.02, 20.0)?,
+        height_m: num_in(m, "height_m", p, 0.02, 5.0)?,
+        shelf_sheet_m: num_in(m, "shelf_sheet_m", p, 5.0e-4, 0.05)?,
+    };
+    spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    Ok(DayAppliance::HeatLamp {
+        spec,
+        room_rh: num_in(m, "room_rh", p, 0.0, 1.0)?,
+    })
+}
+
+/// A sous vide bath under a circulator (`kind` water_bath): the circulator's input, the tub
+/// inside (`tub_width_m` by `tub_length_m` by `tub_height_m`), the water in it, its wall and lid
+/// (thickness, conductivity, emissivity), the heat capacity that follows the water (`tub_j_k`),
+/// the share of the surface left `open_share` (0 under a lid, 1 open), its set point and the
+/// kitchen's relative humidity.
+fn parse_water_bath(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
+    let spec = WaterBathSpec {
+        element_w: num_in(m, "element_w", p, 10.0, 1.0e5)?,
+        tub_m: [
+            num_in(m, "tub_width_m", p, 0.05, 3.0)?,
+            num_in(m, "tub_length_m", p, 0.05, 3.0)?,
+            num_in(m, "tub_height_m", p, 0.05, 2.0)?,
+        ],
+        water_kg: num_in(m, "water_kg", p, 0.5, 2_000.0)?,
+        wall_m: num_in(m, "wall_m", p, 1.0e-4, 0.2)?,
+        wall_w_m_k: num_in(m, "wall_w_m_k", p, 1.0e-3, 400.0)?,
+        skin_emissivity: num_in(m, "skin_emissivity", p, 0.01, 1.0)?,
+        tub_j_k: num_in(m, "tub_j_k", p, 1.0, 1.0e7)?,
+        open_share: num_in(m, "open_share", p, 0.0, 1.0)?,
+    };
+    spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    Ok(DayAppliance::WaterBath {
+        spec,
+        setpoint_k: num_in(m, "setpoint_k", p, 293.0, 371.0)?,
+        room_rh: num_in(m, "room_rh", p, 0.0, 1.0)?,
+    })
+}
+
+/// A toaster (`kind` toaster): the input of all its elements, the `slices` it toasts at once, the
+/// plane of elements beside each face of a slice (`plane_width_m` by `plane_height_m`, `gap_m`
+/// from it), the elements (diameter, heated length of all together, emissivity), their
+/// reflector, the case (steel mass, outside area, emissivity), whether the elements stay on
+/// without bread (`always_on`, a conveyor) and the kitchen's relative humidity.
+fn parse_toaster(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
+    let spec = ToasterSpec {
+        element_w: num_in(m, "element_w", p, 10.0, 1.0e5)?,
+        slices: whole_in(m, "slices", p, 1.0, 100.0)? as usize,
+        plane_m: [
+            num_in(m, "plane_width_m", p, 0.02, 1.0)?,
+            num_in(m, "plane_height_m", p, 0.02, 1.0)?,
+        ],
+        gap_m: num_in(m, "gap_m", p, 1.0e-3, 0.5)?,
+        element_diameter_m: num_in(m, "element_diameter_m", p, 1.0e-4, 0.05)?,
+        element_length_m: num_in(m, "element_length_m", p, 0.01, 200.0)?,
+        element_emissivity: num_in(m, "element_emissivity", p, 0.01, 1.0)?,
+        reflector_absorptivity: num_in(m, "reflector_absorptivity", p, 0.0, 1.0)?,
+        case_kg: num_in(m, "case_kg", p, 0.05, 500.0)?,
+        case_m2: num_in(m, "case_m2", p, 0.01, 20.0)?,
+        case_emissivity: num_in(m, "case_emissivity", p, 0.01, 1.0)?,
+        always_on: bool_in(m, "always_on", p)?,
+    };
+    spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    Ok(DayAppliance::Toaster {
+        spec,
+        room_rh: num_in(m, "room_rh", p, 0.0, 1.0)?,
+    })
+}
+
+/// An electric air fryer (`kind` air_fryer): its element input, its cavity inside, the metal that
+/// warms with the air, its insulation, the kitchen air its fan draws through (`vent_m3_s`), the
+/// coefficient from its air stream to the food, its thermostat and the kitchen's relative
+/// humidity.
+fn parse_air_fryer(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
+    let spec = AirFryerSpec {
+        element_w: num_in(m, "element_w", p, 100.0, 1.0e5)?,
+        cavity_m: [
+            num_in(m, "cavity_width_m", p, 0.05, 2.0)?,
+            num_in(m, "cavity_depth_m", p, 0.05, 2.0)?,
+            num_in(m, "cavity_height_m", p, 0.05, 2.0)?,
+        ],
+        metal_kg: num_in(m, "metal_kg", p, 0.05, 200.0)?,
+        insulation_m: num_in(m, "insulation_m", p, 1.0e-4, 0.3)?,
+        insulation_w_m_k: num_in(m, "insulation_w_m_k", p, 1.0e-3, 10.0)?,
+        vent_m3_s: num_in(m, "vent_m3_s", p, 0.0, 0.1)?,
+        food_h_w_m2_k: num_in(m, "food_h_w_m2_k", p, 5.0, 200.0)?,
+        differential_k: num_in(m, "thermostat_differential_k", p, 0.01, 30.0)?,
+    };
+    spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    Ok(DayAppliance::AirFryer {
+        spec,
+        setpoint_k: num_in(m, "setpoint_k", p, 300.0, 520.0)?,
+        room_rh: num_in(m, "room_rh", p, 0.0, 1.0)?,
+    })
+}
+
+/// A microwave oven (`kind` microwave): its output by the litre test (IEC 60705), its electrical
+/// input, its inside, the share of the waves over a dish that also reach its underside
+/// (`underside_share`, 0 on a shelf close over the metal floor) and the kitchen's relative
+/// humidity.
+fn parse_microwave(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, String> {
+    let spec = MicrowaveOvenSpec {
+        output_w: num_in(m, "output_w", p, 50.0, 2.0e4)?,
+        input_w: num_in(m, "input_w", p, 50.0, 5.0e4)?,
+        cavity_m: [
+            num_in(m, "cavity_width_m", p, 0.05, 2.0)?,
+            num_in(m, "cavity_height_m", p, 0.05, 2.0)?,
+            num_in(m, "cavity_depth_m", p, 0.05, 2.0)?,
+        ],
+        underside_share: num_in(m, "underside_share", p, 0.0, 1.0)?,
+    };
+    spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    Ok(DayAppliance::Microwave {
+        spec,
+        room_rh: num_in(m, "room_rh", p, 0.0, 1.0)?,
+    })
 }
 
 /// An electric hot-food holding cabinet (`kind` cabinet): its construction under `cabinet`, as
@@ -715,6 +910,7 @@ fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, 
             } else {
                 1.0
             };
+            let mut liner_max_k = f64::INFINITY;
             let liner_emissivity = match (field(m, "liner_emissivity"), field(m, "liner_card")) {
                 (Some(_), Some(_)) => {
                     return Err(format!(
@@ -731,6 +927,7 @@ fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, 
                             return Err(format!("{p}.liner_seasoned: expected a boolean"));
                         }
                     };
+                    liner_max_k = cookware_max_safe_k(card_id).map_err(|e| format!("{p}: {e}"))?;
                     cookware_surface_emissivity(card_id, seasoned)
                         .map_err(|e| format!("{p}: {e}"))?
                 }
@@ -745,6 +942,7 @@ fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, 
                 food_emissivity,
                 liner_emissivity,
                 view_factor_scale,
+                liner_max_k,
             };
             split.validate().map_err(|e| format!("{p}: {e}"))?;
             (27.5, Some(split))
@@ -974,14 +1172,34 @@ pub(crate) fn parse_food(
     cards: &mut SmallMap<String, FoodCard>,
     card_dir: &Path,
 ) -> Result<FoodSpec, String> {
+    read_food(v, fp, cards, card_dir, None)
+}
+
+pub(crate) type FoodLookup = fn(&str) -> Result<Option<FoodCard>, String>;
+
+fn read_food(
+    v: &JsonValue,
+    fp: &str,
+    cards: &mut SmallMap<String, FoodCard>,
+    card_dir: &Path,
+    lookup: Option<FoodLookup>,
+) -> Result<FoodSpec, String> {
     let fp = fp.to_owned();
     let food = obj_of(v, &fp)?;
     let card_id = str_in(food, "card", &fp)?;
     let card = if let Some(c) = cards.get(card_id) {
         c.clone()
     } else {
-        let (_, card_text) = find_food_card(card_dir, card_id).map_err(|e| format!("{fp}: {e}"))?;
-        let c = FoodCard::parse(card_id, &card_text).map_err(|e| format!("{fp}: {e}"))?;
+        let installed = lookup
+            .map_or(Ok(None), |find| find(card_id))
+            .map_err(|e| format!("{fp}: {e}"))?;
+        let c = if let Some(card) = installed {
+            card
+        } else {
+            let (_, card_text) =
+                find_food_card(card_dir, card_id).map_err(|e| format!("{fp}: {e}"))?;
+            FoodCard::parse(card_id, &card_text).map_err(|e| format!("{fp}: {e}"))?
+        };
         cards.insert(card_id.to_owned(), c.clone());
         c
     };
@@ -1022,7 +1240,7 @@ fn parse_load(
     cards: &mut SmallMap<String, FoodCard>,
     card_dir: &Path,
 ) -> Result<FoodLoad, String> {
-    parse_load_into(v, p, cards, card_dir, LoadPlace::Basket)
+    parse_load_into(v, p, cards, card_dir, LoadPlace::Basket, None)
 }
 
 /// Where a model's food loads go.
@@ -1034,33 +1252,60 @@ enum LoadPlace {
     Racks,
     /// A griddle's plate: the food a one-sided slab, its floor on the plate.
     Plate,
+    /// The shelf under a heat lamp: the food a one-sided slab, its floor on a dish.
+    Shelf,
+    /// A bag in a water bath.
+    Bath,
+    /// A toaster's slots or belt: slices, two-faced slabs.
+    Slots,
+    /// An air fryer's one basket.
+    AirBasket,
+    /// A microwave oven's shelf.
+    MicrowaveShelf,
 }
 
-/// A food load at `p`: into a fryer's basket (`basket` required), onto an oven's racks or onto a
-/// griddle's plate (`basket` refused; a griddle's food a one-sided slab).
+/// A food load at `p`: into a fryer's basket (`basket` required), onto an oven's racks, onto a
+/// griddle's plate or under a heat lamp (`basket` refused; a griddle's and a lamp's food a
+/// one-sided slab), into a water bath, a toaster (slices, two-faced slabs), an air fryer or a
+/// microwave oven.
 fn parse_load_into(
     v: &JsonValue,
     p: &str,
     cards: &mut SmallMap<String, FoodCard>,
     card_dir: &Path,
     place: LoadPlace,
+    lookup: Option<FoodLookup>,
 ) -> Result<FoodLoad, String> {
     let m = obj_of(v, p)?;
     refuse_fry_h(m, p)?;
     let basket = match place {
         LoadPlace::Basket => whole_in(m, "basket", p, 0.0, 16.0)? as usize,
-        LoadPlace::Racks | LoadPlace::Plate if field(m, "basket").is_some() => {
-            let where_ = if place == LoadPlace::Racks {
-                "an oven load goes on its racks"
-            } else {
-                "a griddle load goes on its plate"
+        _ if field(m, "basket").is_some() => {
+            let where_ = match place {
+                LoadPlace::Racks => "an oven load goes on its racks",
+                LoadPlace::Shelf => "a heat lamp's load goes on the shelf under it",
+                LoadPlace::Bath => "a water bath's load hangs in its water",
+                LoadPlace::Slots => "a toaster's load goes between its elements",
+                LoadPlace::MicrowaveShelf => "a microwave oven's load goes on its shelf",
+                LoadPlace::AirBasket => {
+                    return Err(format!(
+                        "{p}.basket: an air fryer has one basket; leave it out"
+                    ));
+                }
+                _ => "a griddle load goes on its plate",
             };
             return Err(format!("{p}.basket: {where_}, not in a basket"));
         }
-        LoadPlace::Racks | LoadPlace::Plate => 0,
+        _ => 0,
     };
-    let food = parse_food(req(m, "food", p)?, &format!("{p}.food"), cards, card_dir)?;
-    if place == LoadPlace::Plate
+    let food = read_food(
+        req(m, "food", p)?,
+        &format!("{p}.food"),
+        cards,
+        card_dir,
+        lookup,
+    )?;
+    if matches!(place, LoadPlace::Plate | LoadPlace::Shelf)
         && !matches!(
             food.geometry,
             FoodGeometry::Slab {
@@ -1069,9 +1314,27 @@ fn parse_load_into(
             }
         )
     {
+        let whose = if place == LoadPlace::Plate {
+            "a griddle load"
+        } else {
+            "a heat lamp's load"
+        };
         return Err(format!(
-            "{p}.food.geometry: a griddle load is a one-sided slab (shape slab, both_faces \
-             false), its floor on the plate"
+            "{p}.food.geometry: {whose} is a one-sided slab (shape slab, both_faces false), its \
+             floor on the plate"
+        ));
+    }
+    if place == LoadPlace::Slots
+        && !matches!(
+            food.geometry,
+            FoodGeometry::Slab {
+                both_faces: true,
+                ..
+            }
+        )
+    {
+        return Err(format!(
+            "{p}.food.geometry: a toaster's load is slices (shape slab, both_faces true)"
         ));
     }
     Ok(FoodLoad {
@@ -1103,6 +1366,7 @@ struct DayContext<'a> {
     p_pa: f64,
     cards: &'a mut SmallMap<String, FoodCard>,
     card_dir: &'a Path,
+    lookup: Option<FoodLookup>,
 }
 
 fn parse_day(
@@ -1112,6 +1376,19 @@ fn parse_day(
     cx: &mut DayContext<'_>,
 ) -> Result<OperatingDay, String> {
     let m = obj_of(v, p)?;
+    only_fields(
+        m,
+        p,
+        &[
+            "on",
+            "loads",
+            "water",
+            "steam",
+            "door_openings",
+            "setpoints",
+            "settings",
+        ],
+    )?;
     let on = time_pairs(Some(req(m, "on", p)?), &format!("{p}.on"))?;
     let loads = match field(m, "loads") {
         None => Vec::new(),
@@ -1121,9 +1398,15 @@ fn parse_day(
                 DayAppliance::Fryer(_) => LoadPlace::Basket,
                 DayAppliance::Oven { .. } => LoadPlace::Racks,
                 DayAppliance::Griddle { .. } => LoadPlace::Plate,
+                DayAppliance::HeatLamp { .. } => LoadPlace::Shelf,
+                DayAppliance::WaterBath { .. } => LoadPlace::Bath,
+                DayAppliance::Toaster { .. } => LoadPlace::Slots,
+                DayAppliance::AirFryer { .. } => LoadPlace::AirBasket,
+                DayAppliance::Microwave { .. } => LoadPlace::MicrowaveShelf,
                 _ => {
                     return Err(format!(
-                        "{p}.loads: only a fryer, an oven or a griddle takes food loads"
+                        "{p}.loads: only a fryer, an oven, a griddle, a heat lamp, a water bath, \
+                         a toaster, an air fryer or a microwave oven takes food loads"
                     ));
                 }
             };
@@ -1131,7 +1414,14 @@ fn parse_day(
                 .iter()
                 .enumerate()
                 .map(|(i, l)| {
-                    parse_load_into(l, &format!("{p}.loads[{i}]"), cx.cards, cx.card_dir, place)
+                    parse_load_into(
+                        l,
+                        &format!("{p}.loads[{i}]"),
+                        cx.cards,
+                        cx.card_dir,
+                        place,
+                        cx.lookup,
+                    )
                 })
                 .collect::<Result<Vec<_>, _>>()?
         }
@@ -1167,7 +1457,80 @@ fn parse_day(
         loads,
         door_openings,
         steam,
+        water: parse_water(field(m, "water"), &format!("{p}.water"), &model.appliance)?,
     })
+}
+
+/// Most water uses one day may list or repeat into.
+const MOST_WATER_USES: usize = 20_000;
+
+/// A kettle's batches or a dish booster's draws: `at_s`, `for_s`, `kg` and `in_k` each, and for
+/// one that repeats, `repeat_every_s` and the time `until_s` before which the last one starts.
+fn parse_water(
+    v: Option<&JsonValue>,
+    p: &str,
+    appliance: &DayAppliance,
+) -> Result<Vec<WaterUse>, String> {
+    let items = match v {
+        None => return Ok(Vec::new()),
+        Some(JsonValue::Array(items)) => items,
+        Some(_) => return Err(format!("{p} must be an array")),
+    };
+    if !items.is_empty()
+        && !matches!(
+            appliance,
+            DayAppliance::Kettle { .. } | DayAppliance::Booster { .. }
+        )
+    {
+        return Err(format!("{p}: only a kettle or a dish booster takes water"));
+    }
+    let mut uses = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let ip = format!("{p}[{i}]");
+        let m = obj_of(item, &ip)?;
+        let one = WaterUse {
+            at_s: num_in(m, "at_s", &ip, 0.0, DAY_S)?,
+            for_s: num_in(m, "for_s", &ip, 0.5, DAY_S)?,
+            kg: num_in(m, "kg", &ip, 1.0e-3, 2_000.0)?,
+            in_k: num_in(m, "in_k", &ip, 273.16, 372.0)?,
+        };
+        let (every_s, until_s) = match (field(m, "repeat_every_s"), field(m, "until_s")) {
+            (None, None) => (DAY_S, one.at_s + 1.0),
+            (Some(_), Some(_)) => (
+                num_in(m, "repeat_every_s", &ip, one.for_s, DAY_S)?,
+                num_in(m, "until_s", &ip, one.at_s, DAY_S)?,
+            ),
+            _ => {
+                return Err(format!(
+                    "{ip}: a repeated use gives both repeat_every_s and until_s"
+                ));
+            }
+        };
+        let mut n = 0.0;
+        while one.at_s + n * every_s < until_s - 1.0e-9 {
+            if uses.len() == MOST_WATER_USES {
+                return Err(format!(
+                    "{p}: a day holds at most {MOST_WATER_USES} water uses"
+                ));
+            }
+            uses.push(WaterUse {
+                at_s: one.at_s + n * every_s,
+                ..one
+            });
+            n += 1.0;
+        }
+    }
+    sort_slice_by(&mut uses, |a, b| a.at_s.total_cmp(&b.at_s));
+    if let Some(w) = uses
+        .windows(2)
+        .find(|w| w[1].at_s < w[0].at_s + w[0].for_s - 1.0e-9)
+    {
+        return Err(format!(
+            "{p}: the use at {} s starts before the one at {} s has ended",
+            w[1].at_s, w[0].at_s
+        ));
+    }
+    Ok(uses)
 }
 
 fn parse_typed(
@@ -1241,9 +1604,21 @@ pub fn parse_schedule(
     v: &JsonValue,
     assembly: &KitchenAssembly,
     card_dir: &Path,
+    session: &mut Session<'_>,
 ) -> Result<Schedule, String> {
     let p = "operation.schedule";
     let m = obj_of(v, p)?;
+    only_fields(
+        m,
+        p,
+        &[
+            "step_s",
+            "room_k",
+            "site_elevation_m",
+            "models",
+            "day_types",
+        ],
+    )?;
     let step_s = whole_in(m, "step_s", p, 1.0, 60.0)?;
     if (DEMAND_WINDOW_S / step_s).fract() != 0.0 {
         return Err(format!(
@@ -1268,7 +1643,7 @@ pub fn parse_schedule(
                 .ok_or_else(|| format!("{p}.models.{id}: no fixture {id} in the assembly"))?;
             models.insert(
                 id.clone(),
-                parse_model(&format!("{p}.models.{id}"), id, mv, fx)?,
+                parse_model(&format!("{p}.models.{id}"), id, mv, fx, session)?,
             );
         }
     }
@@ -1281,6 +1656,7 @@ pub fn parse_schedule(
     for (name, dv) in dts {
         let dp = format!("{p}.day_types.{name}");
         let d = obj_of(dv, &dp)?;
+        only_fields(d, &dp, &["days_per_month", "appliances", "typed_duty"])?;
         let mut days = SmallMap::new();
         if let Some(apps) = field(d, "appliances") {
             for (id, day) in obj_of(apps, &format!("{dp}.appliances"))? {
@@ -1294,6 +1670,7 @@ pub fn parse_schedule(
                     p_pa,
                     cards: &mut cards,
                     card_dir,
+                    lookup: session.lookup_food,
                 };
                 days.insert(id.clone(), parse_day(day, &ap, model, &mut cx)?);
             }
@@ -1310,6 +1687,19 @@ pub fn parse_schedule(
                 typed,
             },
         );
+    }
+    // A change that misspells a day type adds a second one instead.
+    let days = |d: &DayType| d.days_per_month;
+    let month: f64 = day_types.values().map(days).sum();
+    if month > 31.0 + 1e-9 {
+        let each: Vec<String> = day_types
+            .iter()
+            .map(|(name, d)| format!("{name} {}", days(d)))
+            .collect();
+        return Err(format!(
+            "{p}.day_types add up to {month} days a month ({}); a month has at most 31",
+            each.join(", ")
+        ));
     }
     let typed_ids: SmallSet<&str> = day_types
         .values()
@@ -1343,6 +1733,19 @@ pub fn parse_schedule(
 pub fn parse_tariff(v: &JsonValue) -> Result<Tariff, String> {
     let p = "operation.tariff";
     let m = obj_of(v, p)?;
+    only_fields(
+        m,
+        p,
+        &[
+            "currency",
+            "fixed_per_month",
+            "energy_per_kwh",
+            "tou",
+            "demand_per_kw_month",
+            "gas_per_therm",
+            "gas_demand",
+        ],
+    )?;
     let mut tou = Vec::new();
     match field(m, "tou") {
         None => {}
@@ -1350,6 +1753,7 @@ pub fn parse_tariff(v: &JsonValue) -> Result<Tariff, String> {
             for (i, item) in items.iter().enumerate() {
                 let tp = format!("{p}.tou[{i}]");
                 let t = obj_of(item, &tp)?;
+                only_fields(t, &tp, &["name", "from_h", "to_h", "per_kwh", "day_types"])?;
                 let day_types = match field(t, "day_types") {
                     None => Vec::new(),
                     Some(JsonValue::Array(ds)) => ds
@@ -1447,7 +1851,10 @@ fn parse_setback(v: &JsonValue, schedule: &Schedule) -> Result<SetbackRequest, S
             .ok_or_else(|| format!("{ap}: {id} has no model in operation.schedule.models"))?;
         let s = obj_of(sv, &ap)?;
         let setback = match model.appliance {
-            DayAppliance::GasHob { .. } => {
+            DayAppliance::GasHob { .. }
+            | DayAppliance::HeatLamp { .. }
+            | DayAppliance::Toaster { .. }
+            | DayAppliance::Microwave { .. } => {
                 Setback::Setting(num_in(s, "setback_setting", &ap, 0.0, 0.99)?)
             }
             _ => Setback::Setpoint(num_in(s, "setback_k", &ap, 280.0, 600.0)?),
@@ -1479,6 +1886,9 @@ pub struct FixtureDay {
     pub trace: Option<DayTrace>,
     /// Identical units behind the series.
     pub units: f64,
+    /// What one unit did for its users, for the report: a kettle's `batches`, a dish booster's
+    /// `draws`, a heat lamp's `held` food.
+    pub served: Option<(&'static str, JsonValue)>,
 }
 
 /// One day type, run and metered.
@@ -1506,8 +1916,130 @@ pub struct DayRun {
     pub gas_peak_therm_h: Option<f64>,
 }
 
-fn run_model(model: &Model, day: &OperatingDay) -> Result<DayTrace, String> {
-    with_cx(SEED, |cx| run_day(&model.appliance, day, cx))
+/// Follows the appliance days a kitchen command runs, which is where its time goes.
+pub trait Watch {
+    /// These days are going to be run.
+    fn expect(&mut self, days: &[(DayAppliance, OperatingDay)]);
+    /// `appliance` is about to run `day`; `what` names it. `false` stops the command first.
+    fn before(&mut self, appliance: &DayAppliance, day: &OperatingDay, what: &str) -> bool;
+    /// It has run.
+    fn after(&mut self);
+}
+
+/// One kitchen command's memory: the appliances it has fitted to their published tests and the
+/// days it has run. The same appliance doing the same day gives the same numbers, so a what-if
+/// that changes the tariff runs nothing again, and one that changes the fryer runs the fryer.
+#[derive(Default)]
+pub struct Session<'w> {
+    /// The native CLI may supply a library. Browser sessions use their embedded food cards.
+    pub(crate) lookup_food: Option<FoodLookup>,
+    fitted: Vec<(JsonValue, DayAppliance)>,
+    ran: Vec<(DayAppliance, OperatingDay, DayTrace)>,
+    watch: Option<&'w mut dyn Watch>,
+    stopped: bool,
+}
+
+impl<'w> Session<'w> {
+    /// A session `watch` follows and may stop.
+    pub fn watched(watch: &'w mut dyn Watch) -> Self {
+        Self {
+            watch: Some(watch),
+            ..Self::default()
+        }
+    }
+
+    /// Whether anything follows this session.
+    pub(crate) const fn is_watched(&self) -> bool {
+        self.watch.is_some()
+    }
+
+    /// Whether the watch stopped the work since this was last asked.
+    pub(crate) fn take_stop(&mut self) -> bool {
+        std::mem::take(&mut self.stopped)
+    }
+
+    /// Tell the watch which days are coming.
+    pub(crate) fn expect(&mut self, days: &[(DayAppliance, OperatingDay)]) {
+        if let Some(watch) = &mut self.watch {
+            watch.expect(days);
+        }
+    }
+
+    /// The appliance `v` describes at `p`, fitted once however many fixtures it stands for.
+    fn appliance(&mut self, p: &str, v: &JsonValue) -> Result<DayAppliance, String> {
+        if let Some((_, appliance)) = self.fitted.iter().find(|(same, _)| same == v) {
+            return Ok(appliance.clone());
+        }
+        let appliance = parse_appliance(p, v)?;
+        self.fitted.push((v.clone(), appliance.clone()));
+        Ok(appliance)
+    }
+
+    /// What `model` does over `day`; `what` names the run.
+    fn run(&mut self, model: &Model, day: &OperatingDay, what: &str) -> Result<DayTrace, String> {
+        let appliance = &model.appliance;
+        if let Some((_, _, trace)) = self.ran.iter().find(|(a, d, _)| a == appliance && d == day) {
+            return Ok(trace.clone());
+        }
+        if let Some(watch) = &mut self.watch
+            && !watch.before(appliance, day, what)
+        {
+            self.stopped = true;
+            return Err("the time limit was reached".to_owned());
+        }
+        let trace = with_cx(SEED, |cx| run_day(appliance, day, cx))?;
+        if let Some(watch) = &mut self.watch {
+            watch.after();
+        }
+        self.ran
+            .push((appliance.clone(), day.clone(), trace.clone()));
+        Ok(trace)
+    }
+}
+
+/// Add to `days` what the month of `operation` runs: each distinct appliance day once, and up to
+/// three more an appliance for the start-up card (its preheat, all on, the card) and two a day
+/// type for the setback advisor (set back, off).
+///
+/// # Errors
+/// As [`parse_schedule`], and a malformed `operation.startup` or `operation.setback`.
+pub(crate) fn foresee(
+    operation: Option<&JsonValue>,
+    assembly: &KitchenAssembly,
+    card_dir: &Path,
+    session: &mut Session<'_>,
+    days: &mut Vec<(DayAppliance, OperatingDay)>,
+) -> Result<(), String> {
+    let Some(JsonValue::Object(op)) = operation else {
+        return Ok(());
+    };
+    let Some(v) = field(op, "schedule") else {
+        return Ok(());
+    };
+    let schedule = parse_schedule(v, assembly, card_dir, session)?;
+    let startup = field(op, "startup")
+        .map(|v| parse_startup(v, &schedule))
+        .transpose()?;
+    let setback = field(op, "setback")
+        .map(|v| parse_setback(v, &schedule))
+        .transpose()?;
+    for day_type in schedule.day_types.keys() {
+        for (id, model) in &schedule.models {
+            let day = schedule.day(day_type, id);
+            if days.iter().any(|(a, d)| *a == model.appliance && *d == day) {
+                continue;
+            }
+            let on_card = startup
+                .as_ref()
+                .is_some_and(|s| s.day_type == *day_type && s.ready_by.contains_key(id));
+            let set_back = setback
+                .as_ref()
+                .is_some_and(|s| s.appliances.contains_key(id));
+            let runs = 1 + 3 * usize::from(on_card) + 2 * usize::from(set_back);
+            days.extend(std::iter::repeat_n((model.appliance.clone(), day), runs));
+        }
+    }
+    Ok(())
 }
 
 /// One model's row of a day type: its series from `trace`, the run of `day`, and its basis at
@@ -1530,9 +2062,221 @@ fn model_series(
         basis: model.appliance.day_basis(model.grade_family(), day, &trace),
         electric_w: trace.electric_w.iter().map(|w| w * model.units).collect(),
         gas_w: trace.gas_w.iter().map(|w| w * model.units).collect(),
+        served: served(&model.appliance, day, &trace),
         trace: Some(trace),
         units: model.units,
     })
+}
+
+/// What food out of a water bath prints beside its numbers.
+const BATH_GAP: &str = "the middle comes up late here: 27 mm of mahi-mahi in a 55 C bath was measured at 36.4 C \
+     after 10 min and 52.0 C after 25, and computes 29.0 and 48.3";
+/// What food out of an air fryer prints beside its numbers.
+const AIR_FRYER_GAP: &str = "the middle stays too cool and the food dries too far here: potato strips at 180 C \
+     were measured at about 91 C inside after 3 min and boiling from 5.5, and compute 68 to 70 C; after \
+     21 min 21 % of their water was left and 3 % computes (frankensim-bzueu)";
+
+/// What a tray out of a microwave oven prints beside its numbers.
+const MICROWAVE_GAP: &str = "the food dries too far here: 300 g of mashed potato lost 46 g in 5 min in a 1,000 W oven \
+     and 27 g in a 650 W one, and computes 58 and 42 to 45 g";
+/// What any other load out of a microwave oven prints beside its numbers.
+const MICROWAVE_EVEN_GAP: &str = "heated evenly here: only a one-sided slab at least eight penetration depths wide \
+     (about 80 mm in wet food) gets a coldest and a hottest spot; probe the coldest part of this load";
+
+/// What `appliance` did for its users over `day`, by its run's events.
+fn served(
+    appliance: &DayAppliance,
+    day: &OperatingDay,
+    trace: &DayTrace,
+) -> Option<(&'static str, JsonValue)> {
+    let opt = |v: Option<f64>| v.map_or(JsonValue::Null, |x| num(round3(x)));
+    // Each use's start, recovery and end, by its index.
+    let uses = match appliance {
+        DayAppliance::HeatLamp { .. }
+        | DayAppliance::WaterBath { .. }
+        | DayAppliance::Toaster { .. }
+        | DayAppliance::AirFryer { .. }
+        | DayAppliance::Microwave { .. } => day.loads.len(),
+        _ => day.water.len(),
+    };
+    let mut through: Vec<Option<f64>> = vec![None; uses];
+    let mut rows: Vec<(Option<f64>, Option<f64>, Option<(f64, f64, f64)>)> =
+        vec![(None, None, None); uses];
+    for e in &trace.events {
+        match *e {
+            DayEvent::LoadIn { at_s, load } if load < uses => rows[load].0 = Some(at_s),
+            DayEvent::Recovered {
+                load, recovery_s, ..
+            } if load < uses => rows[load].1 = Some(recovery_s),
+            DayEvent::LoadOut {
+                at_s,
+                load,
+                core_k,
+                water_loss_fraction,
+                ..
+            } if load < uses => rows[load].2 = Some((at_s, core_k, water_loss_fraction)),
+            DayEvent::Through { load, after_s, .. } if load < uses => {
+                through[load] = Some(after_s);
+            }
+            _ => {}
+        }
+    }
+    match appliance {
+        DayAppliance::Kettle { .. } => {
+            let batches = rows
+                .iter()
+                .zip(&day.water)
+                .map(|(&(filled, heat_up, out), w)| {
+                    let heat_up_kwh = filled
+                        .zip(heat_up)
+                        .map(|(a, s)| trace.mean_over(&trace.electric_w, a, a + s) * s / 3.6e6);
+                    object(vec![
+                        ("filled_s", opt(filled)),
+                        ("kg", num(round3(w.kg))),
+                        ("heat_up_s", opt(heat_up)),
+                        ("heat_up_kwh", opt(heat_up_kwh)),
+                        ("emptied_s", opt(out.map(|o| o.0))),
+                        ("out_k", opt(out.map(|o| o.1))),
+                        ("water_lost_kg", opt(out.map(|o| o.2 * w.kg))),
+                    ])
+                })
+                .collect();
+            Some(("batches", JsonValue::Array(batches)))
+        }
+        DayAppliance::Booster { .. } => {
+            let outlets: Vec<f64> = rows.iter().filter_map(|r| r.2.map(|o| o.1)).collect();
+            let coldest = outlets.iter().copied().reduce(f64::min);
+            // Count draw means at the component's threshold before rounding for display.
+            let below = outlets
+                .iter()
+                .filter(|&&k| k < NSF3_SANITIZING_RINSE_MIN_K)
+                .count();
+            Some((
+                "draws",
+                object(vec![
+                    ("count", num(outlets.len() as f64)),
+                    (
+                        "water_kg",
+                        num(round3(
+                            rows.iter()
+                                .zip(&day.water)
+                                .filter(|(r, _)| r.2.is_some())
+                                .map(|(_, w)| w.kg)
+                                .sum(),
+                        )),
+                    ),
+                    ("coldest_out_k", opt(coldest)),
+                    ("below_180f", num(below as f64)),
+                ]),
+            ))
+        }
+        DayAppliance::HeatLamp { .. } => {
+            let held = rows
+                .iter()
+                .zip(&day.loads)
+                .map(|(&(placed, _, out), l)| {
+                    object(vec![
+                        ("food", text(&l.food.card.id)),
+                        ("placed_s", opt(placed)),
+                        ("placed_k", num(round3(l.t0_k))),
+                        ("taken_s", opt(out.map(|o| o.0))),
+                        ("centre_k", opt(out.map(|o| o.1))),
+                        ("water_lost", opt(out.map(|o| o.2))),
+                    ])
+                })
+                .collect();
+            Some(("held", JsonValue::Array(held)))
+        }
+        DayAppliance::WaterBath { .. }
+        | DayAppliance::Toaster { .. }
+        | DayAppliance::AirFryer { .. } => {
+            let bath = matches!(appliance, DayAppliance::WaterBath { .. });
+            let gap = match appliance {
+                DayAppliance::WaterBath { .. } => text(BATH_GAP),
+                DayAppliance::AirFryer { .. } => text(AIR_FRYER_GAP),
+                _ => JsonValue::Null,
+            };
+            let cooked = rows
+                .iter()
+                .zip(&day.loads)
+                .zip(&through)
+                .map(|((&(in_at, _, out), l), &through_s)| {
+                    let mut row = vec![
+                        ("food", text(&l.food.card.id)),
+                        ("kg", num(round3(l.mass_kg))),
+                        ("in_s", opt(in_at)),
+                        ("out_s", opt(out.map(|o| o.0))),
+                        ("centre_k", opt(out.map(|o| o.1))),
+                    ];
+                    if bath {
+                        row.push(("centre_at_bath_after_s", opt(through_s)));
+                    } else {
+                        row.push(("water_lost", opt(out.map(|o| o.2))));
+                    }
+                    row.push(("known_gap", gap.clone()));
+                    object(row)
+                })
+                .collect();
+            Some(("cooked", JsonValue::Array(cooked)))
+        }
+        DayAppliance::Microwave { .. } => {
+            // Each load's readings as it came out.
+            let mut heated = vec![None; uses];
+            for e in &trace.events {
+                if let DayEvent::Heated {
+                    load,
+                    mean_k,
+                    coldest_k,
+                    hottest_k,
+                    absorbed_j,
+                    safe_after_s,
+                    dry_after_s,
+                    ..
+                } = *e
+                {
+                    heated[load] = Some((
+                        mean_k,
+                        coldest_k,
+                        hottest_k,
+                        absorbed_j,
+                        safe_after_s,
+                        dry_after_s,
+                    ));
+                }
+            }
+            let reheated = rows
+                .iter()
+                .zip(&day.loads)
+                .zip(&heated)
+                .map(|((&(in_at, _, out), l), h)| {
+                    let spots = h.is_some_and(|h| h.1.is_some());
+                    object(vec![
+                        ("food", text(&l.food.card.id)),
+                        ("kg", num(round3(l.mass_kg))),
+                        ("in_s", opt(in_at)),
+                        ("out_s", opt(out.map(|o| o.0))),
+                        ("mean_k", opt(h.map(|h| h.0))),
+                        ("coldest_k", opt(h.and_then(|h| h.1))),
+                        ("hottest_k", opt(h.and_then(|h| h.2))),
+                        ("coldest_at_165f_after_s", opt(h.and_then(|h| h.4))),
+                        ("part_boiled_dry_after_s", opt(h.and_then(|h| h.5))),
+                        ("absorbed_kwh", opt(h.map(|h| h.3 / 3.6e6))),
+                        ("water_lost", opt(out.map(|o| o.2))),
+                        (
+                            "known_gap",
+                            text(if spots {
+                                MICROWAVE_GAP
+                            } else {
+                                MICROWAVE_EVEN_GAP
+                            }),
+                        ),
+                    ])
+                })
+                .collect();
+            Some(("reheated", JsonValue::Array(reheated)))
+        }
+        _ => None,
+    }
 }
 
 fn typed_series(id: &str, duty: &TypedDuty, step_s: f64, n: usize) -> FixtureDay {
@@ -1549,6 +2293,7 @@ fn typed_series(id: &str, duty: &TypedDuty, step_s: f64, n: usize) -> FixtureDay
         gas_w,
         trace: None,
         units: 1.0,
+        served: None,
     }
 }
 
@@ -1662,6 +2407,7 @@ pub fn run_day_type(
     schedule: &Schedule,
     day_type: &str,
     gas_window_s: Option<f64>,
+    session: &mut Session<'_>,
 ) -> Result<DayRun, String> {
     let dt = schedule
         .day_types
@@ -1671,7 +2417,10 @@ pub fn run_day_type(
     let mut fixtures = Vec::new();
     for (id, model) in &schedule.models {
         let day = schedule.day(day_type, id);
-        let trace = run_model(model, &day).map_err(|e| format!("{id} on {day_type}: {e}"))?;
+        let what = format!("{id} on {day_type}");
+        let trace = session
+            .run(model, &day, &what)
+            .map_err(|e| format!("{what}: {e}"))?;
         fixtures.push(model_series(id, model, &day, trace, n)?);
     }
     for (id, duty) in &dt.typed {
@@ -1965,9 +2714,12 @@ fn energy_between(f: &FixtureDay, t0: f64, t1: f64, step_s: f64) -> f64 {
         .sum()
 }
 
-/// Find switch-on times for the appliances in `req` that cut the start-up day's 900 s peak,
-/// every one ready by its ready-by time, ties going to the least energy spent ready before
-/// ready-by. `base` is the bill's run of the day type (the other fixtures come from it).
+/// Find switch-on times for the appliances in `req`, every one ready by its ready-by time. With a
+/// `tariff` they cut the month's demand and energy charges, where `other_peak_kw` is the highest
+/// 900 s of the other day types; without one they cut the start-up day's 900 s peak. The search
+/// ends when moving no one appliance by 15, 5, 2 or 1 minutes helps; moving two at once might. Ties
+/// go to the least energy spent ready before ready-by. `base` is the bill's run of the day type
+/// (the other fixtures come from it). A gas demand charge is not weighed.
 ///
 /// # Errors
 /// An appliance has no model or no day on the day type, its first switch-on interval ends
@@ -1979,6 +2731,8 @@ pub fn startup_card(
     req: &StartupRequest,
     base: &DayRun,
     gas_window_s: Option<f64>,
+    tariff: Option<(&Tariff, f64)>,
+    session: &mut Session<'_>,
 ) -> Result<StartupCard, String> {
     let step = schedule.step_s;
     let n = schedule.steps();
@@ -2027,8 +2781,11 @@ pub fn startup_card(
             loads: Vec::new(),
             door_openings: Vec::new(),
             steam: Vec::new(),
+            water: Vec::new(),
         };
-        let curve = run_model(model, &curve_day).map_err(|e| format!("{id} preheat: {e}"))?;
+        let curve = session
+            .run(model, &curve_day, &format!("{id} preheat"))
+            .map_err(|e| format!("{id} preheat: {e}"))?;
         let preheat_s = match curve.preheats().next() {
             Some(s) => s,
             // The preheat overruns the ready-by: run on to say when it would be ready.
@@ -2039,7 +2796,8 @@ pub fn startup_card(
                     on: vec![(0.0, long)],
                     ..curve_day
                 };
-                run_model(model, &on_past)
+                session
+                    .run(model, &on_past, &format!("{id} preheat"))
                     .map_err(|e| format!("{id} preheat: {e}"))?
                     .preheats()
                     .next()
@@ -2081,7 +2839,9 @@ pub fn startup_card(
         .iter()
         .map(|u| {
             let day = with_first_on(&u.day, arrive);
-            let t = run_model(u.model, &day).map_err(|e| format!("{} all on: {e}", u.id))?;
+            let t = session
+                .run(u.model, &day, &format!("{} all on", u.id))
+                .map_err(|e| format!("{} all on: {e}", u.id))?;
             model_series(&u.id, u.model, &day, t, n)
         })
         .collect::<Result<Vec<_>, _>>()?;
@@ -2108,7 +2868,7 @@ pub fn startup_card(
     let mut evaluate = |s: &[f64]| -> (f64, f64) {
         evaluations += 1;
         let mut total = fixed_w.clone();
-        let mut idle = 0.0;
+        let (mut idle, mut gas_j) = (0.0, 0.0);
         for (u, &si) in units.iter().zip(s) {
             let k0 = (si / step).round() as usize;
             let kr = ((u.ready_by / step).ceil() as usize).min(n);
@@ -2116,19 +2876,34 @@ pub fn startup_card(
                 let j = k - k0;
                 let (e, g) = (u.curve_e[j], u.curve_g[j]);
                 total[k] += e;
+                gas_j += g * step;
                 if k as f64 * step >= si + u.preheat_s - 1.0e-9 {
                     idle += (e + g) * step / 3.6e6;
                 }
             }
         }
         let kw: Vec<f64> = total.iter().map(|x| x / 1_000.0).collect();
-        (peak_window(&kw, w).1, idle)
+        let peak = peak_window(&kw, w).1;
+        let cost = tariff.map_or(peak, |(t, other_peak_kw)| {
+            t.demand_per_kw_month * peak.max(other_peak_kw)
+                + base.days_per_month
+                    * (t.energy_cost(&req.day_type, &kw, step) + gas_j / THERM_J * t.gas_per_therm)
+        });
+        (cost, idle)
     };
     let better = |a: (f64, f64), b: (f64, f64)| {
-        a.0 < b.0 - PEAK_TIE_KW || ((a.0 - b.0).abs() <= PEAK_TIE_KW && a.1 < b.1 - 1.0e-9)
+        a.0 < b.0 - CARD_TIE || ((a.0 - b.0).abs() <= CARD_TIE && a.1 < b.1 - 1.0e-9)
     };
 
-    // Seeds: all on at arrival; each as late as it can be; one after another, latest last.
+    // Seeds: all on at arrival; the operator's own times, no later than ready in time allows;
+    // each as late as it can be; one after another, latest last.
+    let own: Vec<f64> = units
+        .iter()
+        .map(|u| {
+            let on = ((u.day.on[0].0 - arrive) / step).round() * step + arrive;
+            on.clamp(arrive, u.latest)
+        })
+        .collect();
     let just_in_time: Vec<f64> = units.iter().map(|u| u.latest).collect();
     let mut order: Vec<usize> = (0..units.len()).collect();
     sort_usize_by(&mut order, &mut |a, b| {
@@ -2144,37 +2919,45 @@ pub fn startup_card(
     }
     let mut best_s = vec![arrive; units.len()];
     let mut best = evaluate(&best_s);
-    for seed in [just_in_time, in_turn] {
+    for seed in [own, just_in_time, in_turn] {
         let v = evaluate(&seed);
         if better(v, best) {
             best = v;
             best_s = seed;
         }
     }
-    // Multi-scale coordinate pattern search over the switch-on times.
-    for scale in [900.0, 300.0, 120.0, 60.0] {
-        let delta = (scale / grid).round().max(1.0) * grid;
-        for _ in 0..8 {
-            let mut improved = false;
-            for i in 0..units.len() {
-                for sign in [-1.0, 1.0] {
-                    let next = (best_s[i] + sign * delta).clamp(arrive, units[i].latest);
-                    if (next - best_s[i]).abs() < 1.0e-9 {
-                        continue;
-                    }
-                    let mut trial = best_s.clone();
-                    trial[i] = next;
-                    let v = evaluate(&trial);
-                    if better(v, best) {
-                        best = v;
-                        best_s = trial;
-                        improved = true;
+    // Multi-scale coordinate pattern search over the switch-on times. A fine step can make a coarse
+    // one pay again, so the scales are gone through until a whole pass finds nothing.
+    for _ in 0..8 {
+        let mut moved = false;
+        for scale in [900.0, 300.0, 120.0, 60.0] {
+            let delta = (scale / grid).round().max(1.0) * grid;
+            for _ in 0..8 {
+                let mut improved = false;
+                for i in 0..units.len() {
+                    for sign in [-1.0, 1.0] {
+                        let next = (best_s[i] + sign * delta).clamp(arrive, units[i].latest);
+                        if (next - best_s[i]).abs() < 1.0e-9 {
+                            continue;
+                        }
+                        let mut trial = best_s.clone();
+                        trial[i] = next;
+                        let v = evaluate(&trial);
+                        if better(v, best) {
+                            best = v;
+                            best_s = trial;
+                            improved = true;
+                        }
                     }
                 }
+                if !improved {
+                    break;
+                }
+                moved = true;
             }
-            if !improved {
-                break;
-            }
+        }
+        if !moved {
+            break;
         }
     }
 
@@ -2184,7 +2967,9 @@ pub fn startup_card(
     let (mut all_on_idle_kwh, mut card_idle_kwh) = (0.0, 0.0);
     for ((u, &si), all_on) in units.iter().zip(&best_s).zip(&all_on_days) {
         let card_day = with_first_on(&u.day, si);
-        let t = run_model(u.model, &card_day).map_err(|e| format!("{} card: {e}", u.id))?;
+        let t = session
+            .run(u.model, &card_day, &format!("{} card", u.id))
+            .map_err(|e| format!("{} card: {e}", u.id))?;
         let ready_s = first_ready(&t)
             .ok_or_else(|| format!("{}: the card's day never comes up to temperature", u.id))?;
         if ready_s > u.ready_by + 1.0e-6 {
@@ -2431,6 +3216,7 @@ pub fn setback_advice(
     runs: &[DayRun],
     tariff: Option<&Tariff>,
     gas_window_s: Option<f64>,
+    session: &mut Session<'_>,
 ) -> Result<SetbackAdvice, String> {
     let step = schedule.step_s;
     let n = schedule.steps();
@@ -2507,7 +3293,8 @@ pub fn setback_advice(
                 }
             };
             if let Some(d) = setback_day {
-                let t = run_model(model, &d)
+                let t = session
+                    .run(model, &d, &format!("{id} set back on {}", r.day_type))
                     .map_err(|e| format!("{id} setback on {}: {e}", r.day_type))?;
                 setback_days.push(AltDay {
                     day_type: r.day_type.clone(),
@@ -2538,7 +3325,8 @@ pub fn setback_advice(
                             long.iter().map(|&(a, b)| (a, b - preheat_s)).collect();
                         let mut d = day.clone();
                         d.on = cut_gaps(&day.on, &off);
-                        let t = run_model(model, &d)
+                        let t = session
+                            .run(model, &d, &format!("{id} off on {}", r.day_type))
                             .map_err(|e| format!("{id} off on {}: {e}", r.day_type))?;
                         off_days.push(AltDay {
                             day_type: r.day_type.clone(),
@@ -2746,6 +3534,9 @@ fn appliance_row(f: &FixtureDay, share_kw: f64, step_s: f64, cost: Option<f64>) 
             ));
         }
     }
+    if let Some((what, rows)) = &f.served {
+        pairs.push((what, rows.clone()));
+    }
     object(pairs)
 }
 
@@ -2913,6 +3704,7 @@ pub fn operating_month(
     operation: Option<&JsonValue>,
     assembly: &KitchenAssembly,
     card_dir: &Path,
+    session: &mut Session<'_>,
 ) -> Result<Option<OperatingMonth>, String> {
     let Some(JsonValue::Object(op)) = operation else {
         return Ok(None);
@@ -2932,7 +3724,7 @@ pub fn operating_month(
         }
         return Ok(None);
     };
-    let schedule = parse_schedule(sv, assembly, card_dir)?;
+    let schedule = parse_schedule(sv, assembly, card_dir, session)?;
     let tariff = field(op, "tariff").map(parse_tariff).transpose()?;
     if let Some(t) = &tariff {
         for p in &t.tou {
@@ -2955,7 +3747,7 @@ pub fn operating_month(
     let runs = schedule
         .day_types
         .keys()
-        .map(|name| run_day_type(&schedule, name, gas_window_s))
+        .map(|name| run_day_type(&schedule, name, gas_window_s, session))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(OperatingMonth {
         schedule,
@@ -2973,6 +3765,7 @@ pub fn operating_month(
 pub fn bill_section(
     operation: Option<&JsonValue>,
     m: &OperatingMonth,
+    session: &mut Session<'_>,
 ) -> Result<JsonValue, String> {
     let Some(JsonValue::Object(op)) = operation else {
         return Err("the bill needs an operation object".to_owned());
@@ -2988,7 +3781,9 @@ pub fn bill_section(
                 .iter()
                 .find(|r| r.day_type == req.day_type)
                 .ok_or("start-up day type vanished")?;
-            let card = startup_card(schedule, &req, base, gas_window_s)?;
+            let (other_peak_kw, _) = month_peak(runs.iter().filter(|r| r.day_type != req.day_type));
+            let priced = tariff.as_ref().map(|t| (t, other_peak_kw));
+            let card = startup_card(schedule, &req, base, gas_window_s, priced, session)?;
             Some(startup_json(&card, runs, &req, tariff.as_ref(), step))
         }
     };
@@ -2996,7 +3791,8 @@ pub fn bill_section(
         None => None,
         Some(v) => {
             let req = parse_setback(v, schedule)?;
-            let advice = setback_advice(schedule, &req, runs, tariff.as_ref(), gas_window_s)?;
+            let advice =
+                setback_advice(schedule, &req, runs, tariff.as_ref(), gas_window_s, session)?;
             Some(setback_json(&advice, &req))
         }
     };
@@ -3163,6 +3959,22 @@ pub fn bill_section(
             strings(not_computed.iter().map(String::as_str)),
         ),
     ];
+    let mut food_packs = BTreeMap::new();
+    for day in schedule
+        .day_types
+        .values()
+        .flat_map(|kind| kind.days.values())
+    {
+        for load in &day.loads {
+            let card = &load.food.card;
+            if let Some(hash) = card.pack_hash {
+                food_packs.insert(card.id.clone(), text(&hash.to_hex()));
+            }
+        }
+    }
+    if !food_packs.is_empty() {
+        pairs.push(("food_pack_hashes", JsonValue::Object(food_packs)));
+    }
     if let Some(s) = startup {
         pairs.push(("startup_card", s));
     }
@@ -3678,6 +4490,7 @@ fn oil_days_json(life: &OilLife, week: &[Option<String>], per_kg: Option<f64>) -
 pub fn oil_section(
     operation: Option<&JsonValue>,
     m: &OperatingMonth,
+    session: &mut Session<'_>,
 ) -> Result<Option<JsonValue>, String> {
     let Some(JsonValue::Object(op)) = operation else {
         return Ok(None);
@@ -3700,6 +4513,7 @@ pub fn oil_section(
                     &m.runs,
                     m.tariff.as_ref(),
                     m.gas_window_s,
+                    session,
                 )?)
             }
         }
@@ -3851,6 +4665,30 @@ mod tests {
 
     const STEP: f64 = 3.0;
 
+    fn run_day_type(s: &Schedule, day_type: &str, window_s: Option<f64>) -> Result<DayRun, String> {
+        super::run_day_type(s, day_type, window_s, &mut Session::default())
+    }
+
+    fn startup_card(
+        s: &Schedule,
+        req: &StartupRequest,
+        base: &DayRun,
+        window_s: Option<f64>,
+        tariff: Option<(&Tariff, f64)>,
+    ) -> Result<StartupCard, String> {
+        super::startup_card(s, req, base, window_s, tariff, &mut Session::default())
+    }
+
+    fn setback_advice(
+        s: &Schedule,
+        req: &SetbackRequest,
+        runs: &[DayRun],
+        tariff: Option<&Tariff>,
+        window_s: Option<f64>,
+    ) -> Result<SetbackAdvice, String> {
+        super::setback_advice(s, req, runs, tariff, window_s, &mut Session::default())
+    }
+
     /// A fried load that still puts in its oil-side coefficient is refused, naming the field and
     /// the bead that made the fryer compute it (frankensim-jm0o9.2.8), rather than read as if
     /// it were used.
@@ -3928,6 +4766,7 @@ mod tests {
             loads: Vec::new(),
             door_openings: Vec::new(),
             steam: Vec::new(),
+            water: Vec::new(),
         };
         let s = schedule(vec![("oven", model, day)]);
         let run = run_day_type(&s, "weekday", None).expect("oven day");
@@ -3969,7 +4808,7 @@ mod tests {
             staff_arrive_s: 5.0 * 3_600.0,
             ready_by: SmallMap::from([("oven".to_owned(), 6.0 * 3_600.0)]),
         };
-        let card = startup_card(&s, &req, &run, None).expect("card");
+        let card = startup_card(&s, &req, &run, None, None).expect("card");
         let row = &card.rows[0];
         println!(
             "case=ops-oven-startup on={} ready={} preheat_s={:.0}",
@@ -3995,6 +4834,7 @@ mod tests {
             &mut SmallMap::new(),
             Path::new("."),
             LoadPlace::Racks,
+            None,
         )
         .expect_err("basket");
         assert!(e.contains("racks"), "{e}");
@@ -4066,6 +4906,7 @@ mod tests {
             loads: Vec::new(),
             door_openings: Vec::new(),
             steam: Vec::new(),
+            water: Vec::new(),
         };
         let s = schedule(vec![("griddle", model, day)]);
         let run = run_day_type(&s, "weekday", None).expect("griddle day");
@@ -4127,7 +4968,7 @@ mod tests {
             staff_arrive_s: 5.0 * 3_600.0,
             ready_by: SmallMap::from([("griddle".to_owned(), 6.5 * 3_600.0)]),
         };
-        let card = startup_card(&s, &req, &run, None).expect("card");
+        let card = startup_card(&s, &req, &run, None, None).expect("card");
         let row = &card.rows[0];
         println!(
             "case=ops-griddle-startup on={} ready={} preheat_s={:.0}",
@@ -4148,6 +4989,7 @@ mod tests {
             &mut SmallMap::new(),
             Path::new("."),
             LoadPlace::Plate,
+            None,
         )
         .expect_err("basket");
         assert!(e.contains("plate"), "{e}");
@@ -4247,6 +5089,7 @@ mod tests {
                 .map(|k| (11.0 * 3_600.0 + 900.0 * f64::from(k), 20.0))
                 .collect(),
             steam: Vec::new(),
+            water: Vec::new(),
         };
         let s = schedule(vec![("cabinet", model, day)]);
         let run = run_day_type(&s, "weekday", None).expect("cabinet day");
@@ -4276,7 +5119,7 @@ mod tests {
             staff_arrive_s: 5.0 * 3_600.0,
             ready_by: SmallMap::from([("cabinet".to_owned(), 6.5 * 3_600.0)]),
         };
-        let card = startup_card(&s, &req, &run, None).expect("card");
+        let card = startup_card(&s, &req, &run, None, None).expect("card");
         let row = &card.rows[0];
         println!(
             "case=ops-cabinet-startup on={} ready={} preheat_s={:.0}",
@@ -4369,6 +5212,7 @@ mod tests {
             loads: Vec::new(),
             door_openings: Vec::new(),
             steam: vec![(6.0 * 3_600.0, 8.0 * 3_600.0)],
+            water: Vec::new(),
         };
         let s = schedule(vec![("combi", model, day)]);
         let run = run_day_type(&s, "weekday", None).expect("combi day");
@@ -4505,6 +5349,7 @@ mod tests {
             loads,
             door_openings: Vec::new(),
             steam: Vec::new(),
+            water: Vec::new(),
         }
     }
 
@@ -4540,6 +5385,7 @@ mod tests {
             gas_w: vec![gas_kw * 1_000.0; n],
             trace: None,
             units: 1.0,
+            served: None,
         }
     }
 
@@ -4696,7 +5542,7 @@ mod tests {
                 ("fry-b".to_owned(), 7.0 * 3_600.0),
             ]),
         };
-        let card = startup_card(&s, &req, &base, None).expect("card");
+        let card = startup_card(&s, &req, &base, None, None).expect("card");
         for r in &card.rows {
             println!(
                 "startup fixture={} on={} ready={} ready_by={} preheat_s={:.0}",
@@ -4728,8 +5574,51 @@ mod tests {
             card.card_idle_kwh < card.all_on_idle_kwh,
             "less idling before ready-by"
         );
-        let again = startup_card(&s, &req, &base, None).expect("card again");
+        let again = startup_card(&s, &req, &base, None, None).expect("card again");
         assert_eq!(again, card, "deterministic");
+    }
+
+    /// Lets `left` appliance days through, then stops.
+    struct Stop {
+        left: usize,
+        ran: usize,
+    }
+
+    impl Watch for Stop {
+        fn expect(&mut self, _: &[(DayAppliance, OperatingDay)]) {}
+        fn before(&mut self, _: &DayAppliance, _: &OperatingDay, _: &str) -> bool {
+            self.left > 0
+        }
+        fn after(&mut self) {
+            self.left -= 1;
+            self.ran += 1;
+        }
+    }
+
+    #[test]
+    fn a_session_runs_twin_fryers_once_and_gives_each_its_day() {
+        let s = two_fryers();
+        let mut watch = Stop { left: 1, ran: 0 };
+        let mut session = Session::watched(&mut watch);
+        let shared =
+            super::run_day_type(&s, "weekday", None, &mut session).expect("one run is enough");
+        let again = super::run_day_type(&s, "weekday", None, &mut session).expect("none is needed");
+        assert!(!session.take_stop());
+        assert_eq!(shared, again);
+        let alone = |i: usize| {
+            let (id, model) = s.models.iter().nth(i).expect("fryer");
+            let one = schedule(vec![(id, model.clone(), s.day("weekday", id))]);
+            run_day_type(&one, "weekday", None).expect("alone").fixtures[0].clone()
+        };
+        assert_eq!(shared.fixtures, vec![alone(0), alone(1)]);
+
+        // Another set point is another run, and the watch refuses it.
+        let hotter = schedule(vec![("fry-a", fryer(360.0), s.day("weekday", "fry-a"))]);
+        let err = super::run_day_type(&hotter, "weekday", None, &mut session).unwrap_err();
+        assert_eq!(err, "fry-a on weekday: the time limit was reached");
+        assert!(session.take_stop() && !session.take_stop());
+        drop(session);
+        assert_eq!(watch.ran, 1);
     }
 
     #[test]
@@ -4741,7 +5630,7 @@ mod tests {
             staff_arrive_s: 6.0 * 3_600.0,
             ready_by: SmallMap::from([("fry-a".to_owned(), 6.0 * 3_600.0 + 120.0)]),
         };
-        let err = startup_card(&s, &req, &base, None).unwrap_err();
+        let err = startup_card(&s, &req, &base, None, None).unwrap_err();
         assert!(err.contains("earliest it can be ready is 06:"), "{err}");
     }
 
@@ -5257,6 +6146,47 @@ mod tests {
         .expect("both json");
         let err = parse_appliance("m", &both_json).expect_err("ambiguous oven h");
         assert!(err.contains("not both"), "{err}");
+    }
+
+    /// An oven lined with PTFE runs at 350 F and is refused above 260 C, whether its model or a
+    /// day's set point asks for it.
+    #[test]
+    fn an_oven_lined_with_ptfe_is_refused_above_its_safe_temperature() {
+        let oven = |setpoint_k: f64, liner: &str| {
+            let json = fs_scenario::kitchen::parse_canonical_json(&format!(
+                r#"{{"kind":"oven","cavity_width_m":0.74,"cavity_depth_m":0.56,"cavity_height_m":0.51,"input_w":14000,"differential_k":2.0,"setpoint_k":{setpoint_k},"pan_capacity":5,"room_rh":0.5,"idle_w":1500,"idle_cavity_k":449.817,"idle_room_k":297.15,"preheat_j":5760000,"preheat_s":780,"preheat_final_k":444.261,"preheat_room_k":297.15,"air_speed_m_s":1.5,"liner_card":"{liner}"}}"#
+            ))
+            .expect("oven json");
+            Model {
+                appliance: parse_appliance("m", &json).expect("oven"),
+                units: 1.0,
+            }
+        };
+        let run = |model: Model, setpoints: Vec<(f64, f64)>| {
+            let on = OperatingDay {
+                setpoints,
+                ..day(vec![(6.0 * 3_600.0, 8.0 * 3_600.0)], Vec::new())
+            };
+            run_day_type(&schedule(vec![("oven", model, on)]), "weekday", None).map(|r| r.peak_kw)
+        };
+        let ptfe = "cookware-ptfe-nonstick";
+        assert!(run(oven(449.817, ptfe), Vec::new()).expect("350 F") > 0.0);
+        assert!(run(oven(540.0, "cookware-ss304"), Vec::new()).expect("steel") > 0.0);
+        let tin = "cookware-tin-lined-copper";
+        assert!(run(oven(505.08, tin), Vec::new()).expect("at tin limit") > 0.0);
+        let err = run(oven(449.817, tin), vec![(7.0 * 3_600.0, 505.09)])
+            .expect_err("tin above its limit");
+        assert!(err.contains("231.93 C"), "{err}");
+        for err in [
+            run(oven(540.0, ptfe), Vec::new()),
+            run(oven(449.817, ptfe), vec![(7.0 * 3_600.0, 540.0)]),
+        ] {
+            let err = err.expect_err("PTFE at 267 C");
+            assert!(
+                err.contains("above the 260 C its liner is safe at"),
+                "{err}"
+            );
+        }
     }
 
     /// frankensim-jm0o9.3.2: `parse_appliance` accepts steam-loss model inputs on a combination

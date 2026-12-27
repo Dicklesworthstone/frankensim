@@ -31,7 +31,8 @@ use fs_assimilate::kitchen::{
     AssimilationError, EquipmentParameterKind, KITCHEN_ASSIMILATION_AUTHORITY,
     KITCHEN_ASSIMILATION_COLOR_LABEL, KITCHEN_ASSIMILATION_NO_CLAIM, KITCHEN_PARAM_COUNT,
     KitchenAssimilationConfig, KitchenAssimilationResult, KitchenObservationRecord,
-    PhysicalSensorKind, ProcessNoiseFloor, TrustTier, run_nightly_kitchen_assimilation,
+    ParameterPosteriorSummary, PhysicalSensorKind, ProcessNoiseFloor, TrustTier,
+    run_nightly_kitchen_assimilation,
 };
 use fs_blake3::hash_bytes;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -44,7 +45,12 @@ use fs_voi::kitchen_sensing::{
 };
 use fs_voi::{DesignEstimate, Uncertainty};
 
+use crate::assimilate_run::StoredRun;
+use crate::calibration::CalibrationAge;
 use crate::json_read::JsonValue;
+use crate::kitchen_coldwatch::utc_text;
+use crate::kitchen_opt_command::{only, only_in_list};
+use crate::surrogate_standing::{self, Dates, Found, Reading};
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,
     push_json_string, refusal,
@@ -52,15 +58,18 @@ use crate::{
 
 const DRIVER_ID: &str = "kitchen-assimilate-v1";
 const ESTIMATOR_ID: &str = "frankensim-kitchen-assimilate:v1";
-const ASSIMILATE_USAGE: &str =
-    "frankensim [--json] assimilate [<obs.json> | joint <spec.json> | drift <spec.json>] <ledger.db>";
-const DEFAULT_WINDOW_UTC: &str = "2026-11-01T00:00:00Z";
-const DEFAULT_EXPIRY_UTC: &str = "2026-12-01T00:00:00Z";
+const ASSIMILATE_USAGE: &str = "frankensim [--json] assimilate [<obs.json> | joint <spec.json> | drift <spec.json>] <ledger.db>";
 
 #[derive(Debug, Clone)]
 struct AssimilateRequest {
     config: KitchenAssimilationConfig,
+    age: CalibrationAge,
+    /// Whether the request states the time the result is for.
+    as_of_stated: bool,
+    last_reading_utc: String,
     observations: Vec<KitchenObservationRecord>,
+    /// Each prediction taken from the stored run: observation, metric, value, slope.
+    predictions: Vec<(String, String, f64, f64)>,
     sensing_candidates: Vec<UnknownBoundsRow>,
     sensing_config: KitchenSensingConfig,
     output_dir: Option<PathBuf>,
@@ -91,16 +100,14 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             .iter()
             .any(|a| a == "--help" || a == "-h" || a == "help")
     {
-        let help_text = format!(
-            "Usage:\n  {ASSIMILATE_USAGE}\n\nRuns closed-loop nightly commercial-kitchen assimilation (TrustTier::Authoritative quarantine, Q > 0 drift floor, 28-day studentized family conformal pooling, M3->M2 drift/fouling demotion) and fs-voi <= 3/wk active sensing planning with EOL < $25/wk STOP gate.\n"
-        );
+        let help_text = "Usage:\n  frankensim [--json] assimilate <obs.json> <ledger.db>\n  frankensim [--json] assimilate joint <spec.json> <ledger.db>\n  frankensim [--json] assimilate drift <spec.json> <ledger.db>\n\nRuns closed-loop nightly commercial-kitchen assimilation (TrustTier::Authoritative quarantine, Q > 0 drift floor, 28-day studentized family conformal pooling, M3->M2 drift/fouling demotion) and fs-voi <= 3/wk active sensing planning with EOL < $25/wk STOP gate.\n\nThe request may state `calibration_expiry_utc`, the date after which the calibration no longer describes the kitchen, and `as_of_utc`, the time the result is for (default: now). Without an expiry the result says so and gives the calibration's age. After the expiry the maturity drops to M2.\n\nPredictions from a run: with `\"kitchen_run\": {\"request\": \"kitchen.json\", \"report\": \"kitchen_run.json\"}` (paths from the readings file's folder) a reading of a cold room may name the run's number it measures, as `\"metric\": \"cold_rooms.rooms[<id>].door_discipline[as_planned].box_peak_k\"` (the day's warmest air, K) or `.kwh`, in place of `predicted_baseline_value` and `sensitivity_dh_dtheta`. A reading is charged to the one parameter it names, although a leak and a weak compressor both cost kWh: a log of the room's air, read by `kitchen-coldwatch`, tells the two apart.\n\nWhen the output folder holds the surrogate of this archetype_id and the readings disagree with the values it was compiled with, the result gives the command that compiles it again. Until that has run, every answer from the surrogate says it is out of date.\n";
         return CommandOutput {
             exit_code: if argv.is_empty() {
                 exit::USAGE
             } else {
                 exit::SUCCESS
             },
-            stdout: help_text,
+            stdout: help_text.to_owned(),
             stderr: String::new(),
         };
     }
@@ -156,11 +163,12 @@ fn parse_req_str<'a>(root: &'a JsonValue, key: &str) -> Result<&'a str, String> 
         .ok_or_else(|| format!("missing required string field `{key}`"))
 }
 
-fn parse_opt_str<'a>(root: &'a JsonValue, key: &str, default: &'a str) -> Result<&'a str, String> {
+pub(crate) fn parse_opt_str<'a>(root: &'a JsonValue, key: &str) -> Result<Option<&'a str>, String> {
     match root.get(key) {
-        None => Ok(default),
+        None | Some(JsonValue::Null) => Ok(None),
         Some(v) => v
             .as_str()
+            .map(Some)
             .ok_or_else(|| format!("field `{key}` must be a string")),
     }
 }
@@ -246,8 +254,82 @@ fn parse_parameter_target(raw: &str) -> Result<EquipmentParameterKind, String> {
         .ok_or_else(|| format!("unknown parameter_target `{name}`"))
 }
 
+/// What a reading states, and what it adds when its prediction does not come from a stored run.
+const READING: [&str; 11] = [
+    "observation_id",
+    "timestamp_epoch_s",
+    "trust_tier",
+    "sensor_kind",
+    "parameter_target",
+    "metric",
+    "measured_value",
+    "measurement_noise_std",
+    "dish_family",
+    "dish_id",
+    "dish_residual",
+];
+const PREDICTION: [&str; 2] = ["predicted_baseline_value", "sensitivity_dh_dtheta"];
+
+/// Refuse a name this command would pass over, at every object of the request.
+fn only_names_read(root: &JsonValue) -> Result<(), String> {
+    let names = [
+        "site_id",
+        "archetype_id",
+        "calibration_window_utc",
+        "calibration_expiry_utc",
+        "calibration_end_epoch_s",
+        "as_of_utc",
+        "alpha",
+        "huber_delta_sigma",
+        "innovation_sigma_threshold",
+        "surrogate_recompile_shift_threshold",
+        "process_noise_q_per_hour",
+        "kitchen_run",
+        "observations",
+        "unknowns_tsv",
+        "sensing_candidates",
+        "max_prompts_per_week",
+        "eol_stop_threshold_usd_per_week",
+        "output_dir",
+    ];
+    only(root, &names, "the request")?;
+    if let Some(run) = root.get("kitchen_run") {
+        only(run, &["request", "report"], "`kitchen_run`")?;
+    }
+    let readings = root.get("observations").and_then(JsonValue::as_array);
+    for (i, reading) in readings.unwrap_or_default().iter().enumerate() {
+        if parse_opt_str(reading, "metric")?.is_some() {
+            let place = format!("`observations[{i}]`, whose prediction comes from `metric`");
+            only(reading, &READING, &place)?;
+        } else {
+            let names = [READING.as_slice(), PREDICTION.as_slice()].concat();
+            only(reading, &names, &format!("`observations[{i}]`"))?;
+        }
+    }
+    let candidate = [
+        "unknown_id",
+        "dish_family",
+        "station_id",
+        "prompt_kind",
+        "prompt_text",
+        "baseline_cost_usd_wk",
+        "baseline_std_usd_wk",
+        "alt_cost_usd_wk",
+        "alt_std_usd_wk",
+        "measurement_reduction",
+        "labor_cost_usd",
+        "schedule_slack_minutes",
+        "station_window_minutes",
+        "required_measurement_minutes",
+    ];
+    only_in_list(root, "sensing_candidates", &candidate)
+}
+
 #[allow(clippy::too_many_lines)]
-fn parse_assimilate_request(text: &str) -> Result<AssimilateRequest, (u8, &'static str, String)> {
+fn parse_assimilate_request(
+    text: &str,
+    dir: &Path,
+) -> Result<AssimilateRequest, (u8, &'static str, String)> {
     let root = JsonValue::parse(text).map_err(|e| {
         (
             exit::INPUT,
@@ -264,25 +346,22 @@ fn parse_assimilate_request(text: &str) -> Result<AssimilateRequest, (u8, &'stat
     }
 
     let map_field = |m: String| (exit::REFUSED, "cli-assimilate-request-field", m);
+    only_names_read(&root).map_err(map_field)?;
     let site_id = parse_req_str(&root, "site_id")
         .map_err(map_field)?
         .to_string();
     let archetype_id = parse_req_str(&root, "archetype_id")
         .map_err(map_field)?
         .to_string();
-    let window_utc = parse_opt_str(&root, "calibration_window_utc", DEFAULT_WINDOW_UTC)
-        .map_err(map_field)?
-        .to_string();
-    let expiry_utc = parse_opt_str(&root, "calibration_expiry_utc", DEFAULT_EXPIRY_UTC)
-        .map_err(map_field)?
-        .to_string();
+    let window_utc = parse_opt_str(&root, "calibration_window_utc").map_err(map_field)?;
+    let expiry_utc = parse_opt_str(&root, "calibration_expiry_utc").map_err(map_field)?;
     let cal_end_s = parse_req_u64(&root, "calibration_end_epoch_s").map_err(map_field)?;
 
     let mut config = KitchenAssimilationConfig::standard_kitchen(
         site_id,
         archetype_id,
-        window_utc,
-        expiry_utc,
+        window_utc.unwrap_or_default(),
+        expiry_utc.unwrap_or_default(),
         cal_end_s,
     );
     config.alpha = parse_opt_f64(&root, "alpha", config.alpha).map_err(map_field)?;
@@ -341,6 +420,19 @@ fn parse_assimilate_request(text: &str) -> Result<AssimilateRequest, (u8, &'stat
                 "missing required `observations` array".to_string(),
             )
         })?;
+    let mut stored_run = match root.get("kitchen_run") {
+        None => None,
+        Some(run) => {
+            let path = |key| parse_req_str(run, key).map(|p| dir.join(p));
+            let read = path("request")
+                .and_then(|request| StoredRun::read(&request, &path("report")?))
+                .map_err(|m| map_field(format!("kitchen_run: {m}")))?;
+            Some(read)
+        }
+    };
+    let mut predictions = Vec::new();
+    // Where each parameter's readings take their model from: the run's room, or the caller.
+    let mut sources: [Option<Option<String>>; KITCHEN_PARAM_COUNT] = Default::default();
     let mut observations = Vec::with_capacity(obs_items.len());
     for item in obs_items {
         let observation_id = parse_req_str(item, "observation_id")
@@ -355,10 +447,38 @@ fn parse_assimilate_request(text: &str) -> Result<AssimilateRequest, (u8, &'stat
             parse_parameter_target(parse_req_str(item, "parameter_target").map_err(map_field)?)
                 .map_err(map_field)?;
         let measured_value = parse_req_f64(item, "measured_value").map_err(map_field)?;
-        let predicted_baseline_value =
-            parse_req_f64(item, "predicted_baseline_value").map_err(map_field)?;
-        let sensitivity_dh_dtheta =
-            parse_opt_f64(item, "sensitivity_dh_dtheta", 1.0).map_err(map_field)?;
+        let slot = parameter_target.index();
+        let metric = parse_opt_str(item, "metric").map_err(map_field)?;
+        // Readings of one parameter have to speak of one room, and share one baseline.
+        let source = metric.map(|m| m.split(']').next().unwrap_or(m).to_owned());
+        if *sources[slot].get_or_insert_with(|| source.clone()) != source {
+            return Err(map_field(format!(
+                "observation {observation_id}: the readings of `{}` have to share one model, either \
+                 one room of the stored run or the predictions you state",
+                parameter_target.as_str()
+            )));
+        }
+        let (predicted_baseline_value, sensitivity_dh_dtheta) = match metric {
+            None => (
+                parse_req_f64(item, "predicted_baseline_value").map_err(map_field)?,
+                parse_opt_f64(item, "sensitivity_dh_dtheta", 1.0).map_err(map_field)?,
+            ),
+            Some(metric) => {
+                let refused = |m| map_field(format!("observation {observation_id}: {m}"));
+                let run = stored_run.as_mut().ok_or_else(|| {
+                    refused("a `metric` needs `kitchen_run`, the run it is a number of".to_owned())
+                })?;
+                let p = run.predict(metric, parameter_target).map_err(refused)?;
+                // The run's own value is the baseline. What is known of it beforehand stays the
+                // same fraction of it.
+                let standard = std::mem::replace(&mut config.baseline_mean[slot], p.baseline);
+                let ratio = p.baseline / standard;
+                config.prior_variance[slot] *= ratio * ratio;
+                config.surrogate_mean[slot] = Some(p.baseline);
+                predictions.push((observation_id.clone(), metric.to_owned(), p.value, p.slope));
+                (p.value, p.slope)
+            }
+        };
         let measurement_noise_std =
             parse_req_f64(item, "measurement_noise_std").map_err(map_field)?;
         let dish_family = match item.get("dish_family") {
@@ -399,6 +519,17 @@ fn parse_assimilate_request(text: &str) -> Result<AssimilateRequest, (u8, &'stat
             dish_residual,
         });
     }
+
+    // The readings say when the kitchen was measured. The expiry is the operator's to state.
+    let read_at = |t: Option<u64>| i64::try_from(t.unwrap_or(cal_end_s)).unwrap_or(i64::MAX);
+    let times = || observations.iter().map(|o| o.timestamp_epoch_s);
+    let age = CalibrationAge::of(&root, read_at(times().max()), expiry_utc).map_err(map_field)?;
+    let last_reading_utc = utc_text(read_at(times().max()));
+    if window_utc.is_none() {
+        config.calibration_window_utc = utc_text(read_at(times().min()));
+    }
+    config.calibration_expiry_utc = expiry_utc.map(str::to_owned);
+    config.as_of_utc = Some(age.as_of_utc());
 
     let mut sensing_candidates = Vec::new();
     if let Some(tsv_val) = root.get("unknowns_tsv") {
@@ -501,14 +632,26 @@ fn parse_assimilate_request(text: &str) -> Result<AssimilateRequest, (u8, &'stat
 
     Ok(AssimilateRequest {
         config,
+        age,
+        as_of_stated: root.get("as_of_utc").is_some(),
+        last_reading_utc,
         observations,
+        predictions,
         sensing_candidates,
         sensing_config,
         output_dir,
     })
 }
 
+/// The standard deviation of a parameter at the time the result is for: with no reading since the
+/// last one, it has grown by the parameter's process noise.
+fn std_as_of(req: &AssimilateRequest, p: &ParameterPosteriorSummary) -> f64 {
+    let floor = &req.config.process_noise_floor;
+    floor.std_after(p.parameter, p.posterior_std, req.age.hours())
+}
+
 fn build_and_verify_evidence_package(
+    req: &AssimilateRequest,
     result: &KitchenAssimilationResult,
     sensing: &KitchenSensingPlan,
     req_hash_hex: &str,
@@ -521,17 +664,17 @@ fn build_and_verify_evidence_package(
     let max_std = result
         .parameters
         .iter()
-        .map(|p| p.posterior_std)
+        .map(|p| std_as_of(req, p))
         .fold(0.0_f64, f64::max);
     let statement = format!(
-        "Nightly kitchen assimilation for site `{}` archetype `{}` (request {req_hash_hex}, digest {}, maturity={}, ingested={}, color={KITCHEN_ASSIMILATION_COLOR_LABEL}, window={}..{}, weekly_prompts={}). {KITCHEN_ASSIMILATION_NO_CLAIM} {SENSING_NO_CERTIFICATION_NOTICE}",
+        "Nightly kitchen assimilation for site `{}` archetype `{}` (request {req_hash_hex}, digest {}, maturity={}, ingested={}, color={KITCHEN_ASSIMILATION_COLOR_LABEL}, readings from {}, {}, weekly_prompts={}). {KITCHEN_ASSIMILATION_NO_CLAIM} {SENSING_NO_CERTIFICATION_NOTICE}",
         result.site_id,
         result.archetype_id,
         result.posterior_digest_hex,
         result.maturity.code(),
         result.ingested_observations,
         result.calibration_window_utc,
-        result.calibration_expiry_utc,
+        req.age.sentence(),
         sensing.prompts.len()
     );
     let package = EvidencePackage::new(provenance).with_claim(Claim::estimated(
@@ -566,9 +709,11 @@ fn build_and_verify_evidence_package(
 
 #[allow(clippy::too_many_lines)]
 fn render_json_receipt(
+    req: &AssimilateRequest,
     result: &KitchenAssimilationResult,
     sensing: &KitchenSensingPlan,
     merkle_hex: &str,
+    recompile: Option<&(String, Option<String>)>,
     receipt_path: &Path,
     pkg_path: &Path,
 ) -> String {
@@ -592,16 +737,41 @@ fn render_json_receipt(
     out.push_str(",\"calibration_window_utc\":");
     push_json_string(&mut out, &result.calibration_window_utc);
     out.push_str(",\"calibration_expiry_utc\":");
-    push_json_string(&mut out, &result.calibration_expiry_utc);
+    match &result.calibration_expiry_utc {
+        Some(expiry) => push_json_string(&mut out, expiry),
+        None => out.push_str("null"),
+    }
+    req.age.push_json(&mut out);
     out.push_str(",\"posterior_digest\":");
     push_json_string(&mut out, &result.posterior_digest_hex);
     out.push_str(",\"source_package_merkle_root\":");
     push_json_string(&mut out, merkle_hex);
     let _ = write!(
         out,
-        ",\"checker\":\"pass\",\"ingested_observations\":{},\"recompile_surrogate_pack_required\":{},\"parameters\":[",
-        result.ingested_observations, result.recompile_surrogate_pack_required
+        ",\"checker\":\"pass\",\"ingested_observations\":{},\"recompile_surrogate_pack_required\":{},\"surrogate_recompile_shift_threshold\":{},\"recompile_command\":",
+        result.ingested_observations,
+        result.recompile_surrogate_pack_required,
+        req.config.surrogate_recompile_shift_threshold
     );
+    let or_null = |out: &mut String, text: Option<&str>| match text {
+        Some(text) => push_json_string(out, text),
+        None => out.push_str("null"),
+    };
+    or_null(&mut out, recompile.map(|(command, _)| command.as_str()));
+    out.push_str(",\"recompile_needs\":");
+    or_null(&mut out, recompile.and_then(|(_, needs)| needs.as_deref()));
+    out.push_str(",\"predictions\":[");
+    for (i, (observation, metric, value, slope)) in req.predictions.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"observation_id\":");
+        push_json_string(&mut out, observation);
+        out.push_str(",\"metric\":");
+        push_json_string(&mut out, metric);
+        let _ = write!(out, ",\"predicted\":{value},\"slope\":{slope:.6}}}");
+    }
+    out.push_str("],\"parameters\":[");
     for (i, p) in result.parameters.iter().enumerate() {
         if i > 0 {
             out.push(',');
@@ -610,10 +780,11 @@ fn render_json_receipt(
         push_json_string(&mut out, p.parameter.as_str());
         let _ = write!(
             out,
-            ",\"baseline_mean\":{:.6},\"posterior_mean\":{:.6},\"posterior_std\":{:.6},\"min_kalman_gain\":{:.6},\"final_kalman_gain\":{:.6},\"observation_count\":{}}}",
+            ",\"baseline_mean\":{:.6},\"posterior_mean\":{:.6},\"posterior_std\":{:.6},\"posterior_std_as_of\":{:.6},\"min_kalman_gain\":{:.6},\"final_kalman_gain\":{:.6},\"observation_count\":{}}}",
             p.baseline_mean,
             p.posterior_mean,
             p.posterior_std,
+            std_as_of(req, p),
             p.min_kalman_gain,
             p.final_kalman_gain,
             p.observation_count
@@ -713,7 +884,8 @@ fn assimilate_from_paths(obs_path: &Path, ledger_path: &Path, mode: OutputMode) 
         }
     };
     let req_hash_hex = hash_bytes(req_text.as_bytes()).to_hex();
-    let req = match parse_assimilate_request(&req_text) {
+    let obs_dir = obs_path.parent().unwrap_or(Path::new(""));
+    let mut req = match parse_assimilate_request(&req_text, obs_dir) {
         Ok(r) => r,
         Err((exit_code, code, msg)) => {
             let diag =
@@ -721,6 +893,30 @@ fn assimilate_from_paths(obs_path: &Path, ledger_path: &Path, mode: OutputMode) 
             return refusal(mode, exit_code, &diag, None);
         }
     };
+
+    let out_dir = req.output_dir.clone().unwrap_or_else(|| {
+        ledger_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
+    });
+    let slug = req.config.archetype_id.to_ascii_lowercase();
+    // The readings are held against the surrogate in use, not against the one that came first.
+    let surrogate = match surrogate_standing::in_use(&out_dir, &slug) {
+        Ok(found) => found,
+        Err(err) => {
+            let diag = Diagnostic::new(
+                "assimilate",
+                "cli-assimilate-surrogate-request",
+                err,
+                "compile the surrogate again, or name another `output_dir`",
+            );
+            return refusal(mode, exit::INPUT, &diag, None);
+        }
+    };
+    if let Some(surrogate) = &surrogate {
+        req.config.surrogate_mean = surrogate.mean;
+    }
 
     let gate = CancelGate::new_clock_free();
     let pool = ArenaPool::new(ArenaConfig::default());
@@ -781,7 +977,7 @@ fn assimilate_from_paths(obs_path: &Path, ledger_path: &Path, mode: OutputMode) 
     };
 
     let (pkg_json, merkle_hex) =
-        match build_and_verify_evidence_package(&result, &sensing, &req_hash_hex) {
+        match build_and_verify_evidence_package(&req, &result, &sensing, &req_hash_hex) {
             Ok(v) => v,
             Err((exit_code, code, msg)) => {
                 let diag = Diagnostic::new("assimilate", code, msg, ASSIMILATE_USAGE)
@@ -790,12 +986,6 @@ fn assimilate_from_paths(obs_path: &Path, ledger_path: &Path, mode: OutputMode) 
             }
         };
 
-    let out_dir = req.output_dir.clone().unwrap_or_else(|| {
-        ledger_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map_or_else(|| PathBuf::from("."), Path::to_path_buf)
-    });
     if let Err(e) = fs::create_dir_all(&out_dir) {
         let diag = Diagnostic::new(
             "assimilate",
@@ -809,11 +999,54 @@ fn assimilate_from_paths(obs_path: &Path, ledger_path: &Path, mode: OutputMode) 
         return refusal(mode, exit::INPUT, &diag, None);
     }
 
-    let slug = result.archetype_id.to_ascii_lowercase();
+    let recompile = match surrogate
+        .as_ref()
+        .filter(|_| result.recompile_surrogate_pack_required)
+        .map(|surrogate| {
+            let found: Vec<Found> = result
+                .parameters
+                .iter()
+                .filter(|p| p.observation_count > 0)
+                .map(|p| Found {
+                    kind: p.parameter,
+                    reading: Reading {
+                        value: p.posterior_mean,
+                        std: std_as_of(&req, p),
+                    },
+                })
+                .collect();
+            let dates = Dates {
+                last_reading_utc: &req.last_reading_utc,
+                as_of_utc: &req.age.as_of_utc(),
+                as_of_stated: req.as_of_stated,
+                expiry_utc: result.calibration_expiry_utc.as_deref(),
+            };
+            surrogate.recompile(&out_dir, &slug, ledger_path, &found, &dates)
+        })
+        .transpose()
+    {
+        Ok(recompile) => recompile,
+        Err(err) => {
+            let diag = Diagnostic::new(
+                "assimilate",
+                "cli-assimilate-io",
+                err,
+                "verify filesystem permissions",
+            );
+            return refusal(mode, exit::INPUT, &diag, None);
+        }
+    };
     let receipt_path = out_dir.join(format!("{slug}.assimilation.v1.json"));
     let pkg_path = out_dir.join(format!("{slug}.assimilation.evidence.fspkg"));
-    let json_payload =
-        render_json_receipt(&result, &sensing, &merkle_hex, &receipt_path, &pkg_path);
+    let json_payload = render_json_receipt(
+        &req,
+        &result,
+        &sensing,
+        &merkle_hex,
+        recompile.as_ref(),
+        &receipt_path,
+        &pkg_path,
+    );
 
     for (path, data) in [
         (&receipt_path, json_payload.as_bytes()),
@@ -837,13 +1070,26 @@ fn assimilate_from_paths(obs_path: &Path, ledger_path: &Path, mode: OutputMode) 
                 SensingPlanDecision::Act { .. } => "act",
                 SensingPlanDecision::Stop { .. } => "stop",
             };
+            let mut renew = String::new();
+            if let Some((command, needs)) = &recompile {
+                let _ = writeln!(renew, "recompile_command={command}");
+                if let Some(needs) = needs {
+                    let _ = writeln!(renew, "recompile_needs={}", escape_text(needs));
+                }
+            }
             format!(
-                "status=ok\ncommand=assimilate\nsite_id={}\narchetype_id={}\ncolor={KITCHEN_ASSIMILATION_COLOR_LABEL}\nauthority={KITCHEN_ASSIMILATION_AUTHORITY}\nmaturity={}\ncalibration_window_utc={}\ncalibration_expiry_utc={}\nposterior_digest={}\nsource_package_merkle_root={merkle_hex}\nchecker=pass\ningested_observations={}\nalert_count={}\nrecompile_surrogate_pack_required={}\nsensing_decision={sensing_decision}\nsensing_prompt_count={}\nreceipt_path={}\npackage_path={}\n",
+                "status=ok\ncommand=assimilate\nsite_id={}\narchetype_id={}\ncolor={KITCHEN_ASSIMILATION_COLOR_LABEL}\nauthority={KITCHEN_ASSIMILATION_AUTHORITY}\nmaturity={}\ncalibration_window_utc={}\ncalibration_expiry_utc={}\ncalibration={}\nposterior_digest={}\nsource_package_merkle_root={merkle_hex}\nchecker=pass\ningested_observations={}\nalert_count={}\nrecompile_surrogate_pack_required={}\n{renew}sensing_decision={sensing_decision}\nsensing_prompt_count={}\nreceipt_path={}\npackage_path={}\n",
                 escape_text(&result.site_id),
                 escape_text(&result.archetype_id),
                 result.maturity.code(),
                 escape_text(&result.calibration_window_utc),
-                escape_text(&result.calibration_expiry_utc),
+                escape_text(
+                    result
+                        .calibration_expiry_utc
+                        .as_deref()
+                        .unwrap_or("not stated")
+                ),
+                escape_text(&req.age.sentence()),
                 result.posterior_digest_hex,
                 result.ingested_observations,
                 result.alerts.len(),

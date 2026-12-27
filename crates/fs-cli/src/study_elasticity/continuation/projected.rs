@@ -87,6 +87,10 @@ pub(crate) fn parse_controls(fields: &[Node], target: f64) -> Result<Option<Cont
 }
 
 impl Controls {
+    pub(crate) fn one_load(&self) -> bool {
+        self.family.is_none()
+    }
+
     pub(crate) fn dwr_case_count(&self) -> Option<usize> {
         self.family
             .as_ref()
@@ -237,7 +241,7 @@ fn same(a: &SampledStressEvaluation, b: &SampledStressEvaluation) -> bool {
         .all(|(a, b)| a.to_bits() == b.to_bits())
 }
 
-/// Small accepted-state history, bounded by the native 32-update envelope.
+/// Accepted-state history, bounded by the admitted number of steps.
 /// Detailed proposal attempts remain owned by fs-topols; final refusal reasons
 /// are retained here rather than disguised as convergence or a completed study.
 pub(super) struct ConstraintEvidence {

@@ -95,6 +95,7 @@ pub(crate) fn strip_explain_level_flag(
 fn summarize_requirements<'a>(
     requirements: &'a [fs_report::RequirementReportItem],
     terms: &[fs_report::BudgetTermItem],
+    selected: Option<&str>,
 ) -> (
     DecisionOutcome,
     Option<f64>,
@@ -119,8 +120,8 @@ fn summarize_requirements<'a>(
     let parsed: Vec<(DecisionOutcome, &fs_report::RequirementReportItem)> = requirements
         .iter()
         .map(|r| {
-            let outcome =
-                DecisionOutcome::parse_engine_str(&r.outcome).unwrap_or(DecisionOutcome::Indeterminate);
+            let outcome = DecisionOutcome::parse_engine_str(&r.outcome)
+                .unwrap_or(DecisionOutcome::RunIncomplete);
             (outcome, r)
         })
         .collect();
@@ -148,15 +149,14 @@ fn summarize_requirements<'a>(
         }
     }
 
-    // Pick the governing requirement matching the composed severity.
+    // The settlement witness has the same units as its own margin. Raw
+    // margins across different quantities have no common ordering.
+    unmeasured_terms.sort();
     let governing = parsed
         .iter()
         .filter(|(o, _)| *o == composed)
         .map(|(_, r)| *r)
-        .filter(|r| r.nominal_margin.is_finite())
-        .min_by(|a, b| a.nominal_margin.total_cmp(&b.nominal_margin))
-        .or_else(|| parsed.iter().find(|(o, _)| *o == composed).map(|(_, r)| *r))
-        .or_else(|| requirements.first());
+        .min_by_key(|r| (Some(r.id.as_str()) != selected, r.id.as_str()));
 
     let mut nominal_margin = None;
     let mut margin_unit = "SI".to_string();
@@ -168,15 +168,23 @@ fn summarize_requirements<'a>(
         if !req.unit.trim().is_empty() {
             margin_unit = req.unit.clone();
         }
-        let total_mag: f64 = terms
-            .iter()
-            .filter(|t| t.qoi == req.qoi)
-            .filter_map(|t| t.value.filter(|v| v.is_finite()).map(f64::abs))
-            .sum();
+        let mut widths = std::collections::BTreeMap::new();
+        for t in terms.iter().filter(|t| t.qoi == req.qoi) {
+            let width = t.value.filter(|v| v.is_finite() && *v >= 0.0);
+            widths
+                .entry(&t.kind)
+                .and_modify(|v| {
+                    if *v != width {
+                        *v = None;
+                    }
+                })
+                .or_insert(width);
+        }
+        let total_mag: f64 = widths.values().flatten().sum();
         if total_mag > 0.0 {
-            for t in terms.iter().filter(|t| t.qoi == req.qoi) {
-                if let Some(v) = t.value.filter(|v| v.is_finite()) {
-                    dominant_uncertainties.push((t.kind.clone(), v.abs() / total_mag));
+            for (kind, width) in widths {
+                if let Some(v) = width {
+                    dominant_uncertainties.push((kind.clone(), v / total_mag));
                 }
             }
         }
@@ -284,6 +292,7 @@ pub(crate) fn render_explain_decision_card(
                 && let Ok(qb) = EvaluatedQoiBudget::from_json(raw_qb)
             {
                 krawczyk_contraction_ratio = qb.krawczyk_contraction_ratio;
+                let settlement = crate::voi_settle::inspect_assembly_budget(&ledger, &exp, &qb, None, None);
                 let (
                     composed,
                     margin,
@@ -292,31 +301,19 @@ pub(crate) fn render_explain_decision_card(
                     detail,
                     dom,
                     governing,
-                ) = summarize_requirements(&qb.requirements, &qb.terms);
+                ) = summarize_requirements(
+                    &qb.requirements, &qb.terms,
+                    settlement.as_ref().map(|s| s.3.requirement_id.as_str()),
+                );
                 engine_outcome = composed;
                 nominal_margin = margin;
                 margin_unit = unit;
                 unmeasured_terms = unm;
                 outcome_detail = detail;
                 dominant_uncertainties = dom;
-                if let Some(req) = governing {
-                    let asm_advice = if !unmeasured_terms.is_empty() {
-                        crate::voi_settle::inspect_completed_assembly_run(
-                            &ledger,
-                            run_id,
-                            None,
-                            "transient",
-                            60.0,
-                            64 * 1024 * 1024,
-                            None,
-                            None,
-                        )
-                        .and_then(|(_, adv, _, _)| adv)
-                    } else {
-                        None
-                    };
-                    voi_action =
-                        asm_advice.or_else(|| recommend_voi_refinement_action(&qb, req));
+                if composed == DecisionOutcome::Indeterminate && let Some(req) = governing {
+                    voi_action = settlement.and_then(|(_, adv, _, _)| adv)
+                        .or_else(|| recommend_voi_refinement_action(&qb, req));
                 }
             }
 
@@ -389,18 +386,18 @@ pub(crate) fn render_explain_decision_card(
                 outcome_detail,
                 dominant_uncertainties,
                 governing,
-            ) = summarize_requirements(&solve_exp.requirements, &solve_exp.terms);
+            ) = summarize_requirements(&solve_exp.requirements, &solve_exp.terms, None);
 
             let qb = EvaluatedQoiBudget {
                 requirements: solve_exp.requirements.clone(),
                 terms: solve_exp.terms.clone(),
                 krawczyk_contraction_ratio: None,
             };
-            let voi_action = governing.and_then(|req| {
+            let voi_action = governing.filter(|_| engine_outcome == DecisionOutcome::Indeterminate).and_then(|req| {
                 let cooling_advice = if !unmeasured_terms.is_empty() {
-                    crate::voi_settle::inspect_completed_cooling_run(
+                    crate::voi_settle::inspect_cooling_budget(
                         &ledger,
-                        &solve_exp.run,
+                        &solve_exp,
                         None,
                         None,
                         None,
@@ -725,33 +722,18 @@ pub(crate) fn run_vv_scorecard_command(
     render_card_output(DecisionCard::new(witness), level, mode, exit::SUCCESS)
 }
 
-/// Inspect a retained `study-<64hex>` receipt artifact in `ledger_path` to extract
-/// `(iterations_completed, target_iterations)` when wrapping a text-mode study output.
-fn read_study_progress_from_ledger(
-    run_id: &str,
-    ledger_path: &str,
-) -> (Option<u64>, Option<u64>) {
-    let Some(hex) = run_id.strip_prefix("study-") else {
-        return (None, None);
-    };
-    let Some(hash) = ContentHash::from_hex(hex) else {
-        return (None, None);
-    };
-    let Ok(ledger) = Ledger::open(ledger_path) else {
-        return (None, None);
-    };
-    let Ok(Some(bytes)) = ledger.get_artifact(&hash) else {
-        return (None, None);
-    };
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return (None, None);
-    };
-    let Ok(val) = JsonValue::parse(text) else {
-        return (None, None);
-    };
-    let done = json_get(&val, "iterations_completed").and_then(json_as_u64);
-    let target = json_get(&val, "target_iterations").and_then(json_as_u64);
-    (done, target)
+/// Text-mode study output may name the run without listing its counts.
+fn study_receipt(run_id: &str, ledger_path: &str) -> Option<JsonValue> {
+    let hash = ContentHash::from_hex(run_id.strip_prefix("study-")?)?;
+    if !Path::new(ledger_path).is_file() {
+        return None;
+    }
+    let ledger = Ledger::open(ledger_path).ok()?;
+    let bytes = ledger
+        .get_artifact_bounded(&hash, 16 * 1024 * 1024)
+        .ok()??;
+    let receipt = JsonValue::parse(std::str::from_utf8(&bytes).ok()?).ok()?;
+    (receipt.str_field("schema") == Some(crate::study::STUDY_RUN_RECEIPT_SCHEMA)).then_some(receipt)
 }
 
 /// Project any executed CLI verb's [`CommandOutput`] (`run`, `solve`, `study`,
@@ -777,7 +759,10 @@ pub(crate) fn wrap_command_output_as_decision_card(
     let run_id = parsed_json
         .as_ref()
         .and_then(|v| {
-            json_find_str(v, "run")
+            v.str_field("run")
+                .or_else(|| v.str_field("run_id"))
+                .map(str::to_owned)
+                .or_else(|| json_find_str(v, "run"))
                 .or_else(|| json_find_str(v, "run_id"))
                 .or_else(|| json_find_str(v, "trace_id"))
         })
@@ -831,53 +816,69 @@ pub(crate) fn wrap_command_output_as_decision_card(
         .or_else(|| extract_kv_line(raw, "package_merkle_root"))
         .or_else(|| extract_kv_line(raw, "package_root"));
 
-    let status_str = parsed_json
+    let receipt = parsed_json
         .as_ref()
-        .and_then(|v| json_find_str(v, "status"))
+        .and_then(|v| v.get("receipt"))
+        .filter(|_| verb == "study");
+    let status_str = receipt
+        .and_then(|v| v.str_field("status"))
+        .map(str::to_owned)
+        .or_else(|| {
+            parsed_json
+                .as_ref()
+                .and_then(|v| json_find_str(v, "status"))
+        })
+        .or_else(|| extract_kv_line(raw, "study_status"))
         .or_else(|| extract_kv_line(raw, "status"));
 
-    let explicit_outcome_str = parsed_json
-        .as_ref()
-        .and_then(|v| json_find_str(v, "outcome").or_else(|| json_find_str(v, "verdict")))
-        .or_else(|| extract_kv_line(raw, "outcome"))
-        .or_else(|| extract_kv_line(raw, "verdict"));
+    // A verdict about a single sample or constraint is not a verdict on the whole study.
+    let explicit_outcome_str = if let Some(study) = receipt {
+        study
+            .str_field("outcome")
+            .or_else(|| study.str_field("verdict"))
+            .map(str::to_owned)
+    } else {
+        parsed_json
+            .as_ref()
+            .and_then(|v| json_find_str(v, "outcome").or_else(|| json_find_str(v, "verdict")))
+            .or_else(|| extract_kv_line(raw, "outcome"))
+            .or_else(|| extract_kv_line(raw, "verdict"))
+    };
 
     let is_incomplete = output.exit_code == exit::BUDGET
         || output.exit_code == exit::CANCELLED
         || status_str.as_deref().is_some_and(|s| {
             matches!(
                 s.to_ascii_lowercase().as_str(),
-                "budget-exceeded" | "budget_exceeded" | "paused" | "cancelled" | "canceled"
-            )
+                "budget-exceeded"
+                    | "budget_exceeded"
+                    | "budget-exhausted"
+                    | "paused"
+                    | "cancelled"
+                    | "canceled"
+            ) || (verb == "study" && s == "running")
         });
 
     let (engine_outcome, outcome_detail, recommended_action) = if is_incomplete {
-        let mut done = parsed_json
-            .as_ref()
-            .and_then(|v| json_find_f64(v, "iterations_completed"))
-            .filter(|n| n.is_finite() && *n >= 0.0)
-            .map(|n| n as u64);
-        let mut target = parsed_json
-            .as_ref()
-            .and_then(|v| json_find_f64(v, "target_iterations"))
-            .filter(|n| n.is_finite() && *n >= 0.0)
-            .map(|n| n as u64);
-        if done.is_none()
-            && let (Some(rid), Some(lpath)) = (&run_id, ledger_hint)
-        {
-            let (d, t) = read_study_progress_from_ledger(rid, lpath);
-            done = d;
-            target = target.or(t);
-        }
-        let detail = match (done, target) {
-            (Some(d), Some(t)) => format!("completed {d}/{t} iterations"),
-            (Some(d), None) => format!("completed {d} iteration(s)"),
-            _ => format!("`{verb}` stopped before completion (exit {})", output.exit_code),
+        let saved = match (receipt, &run_id, ledger_hint) {
+            (None, Some(rid), Some(path)) if verb == "study" => study_receipt(rid, path),
+            _ => None,
         };
+        let stored = receipt.or(saved.as_ref());
+        let detail = stored
+            .or(parsed_json.as_ref())
+            .and_then(crate::study::progress)
+            .unwrap_or_else(|| {
+                format!(
+                    "`{verb}` stopped before completion (exit {})",
+                    output.exit_code
+                )
+            });
         let resume_action = match (&run_id, ledger_hint) {
-            (Some(rid), Some(lpath)) if verb == "study" => {
-                format!("resume with `frankensim study --resume {rid} {lpath}`")
-            }
+            (Some(rid), Some(lpath)) if verb == "study" => stored.map_or_else(
+                || format!("resume with `frankensim study --resume {rid} {lpath}`"),
+                |v| crate::study::next_step(v, rid, lpath),
+            ),
             (Some(rid), Some(lpath)) if verb == "run" => {
                 format!("resume with `frankensim run --resume {rid} {lpath}`")
             }
@@ -900,6 +901,48 @@ pub(crate) fn wrap_command_output_as_decision_card(
             DecisionOutcome::Violated,
             Some(format!("`{verb}` reported a safety or false-acceptance violation")),
             Some(format!("inspect `{verb}` violation details before proceeding")),
+        )
+    } else if verb == "as-built"
+        && output.exit_code == exit::SUCCESS
+        && let Some(fit) = parsed_json
+            .as_ref()
+            .filter(|j| j.str_field("schema") == Some("frankensim.as-built-result.v1"))
+    {
+        // This applies only to the declared distance at the paired points.
+        let (outcome, detail) = match fit.str_field("verdict") {
+            Some("fits") => (
+                DecisionOutcome::Satisfied,
+                "one alignment meets the stated point tolerance",
+            ),
+            Some("does-not-fit") => (
+                DecisionOutcome::Violated,
+                "every alignment exceeds the point tolerance",
+            ),
+            None if matches!(fit.get("tolerance"), Some(JsonValue::Null)) => (
+                DecisionOutcome::NotAssessed,
+                "no point tolerance was supplied",
+            ),
+            _ => (
+                DecisionOutcome::Indeterminate,
+                "the bounds do not settle the point tolerance",
+            ),
+        };
+        (outcome, Some(detail.into()), None)
+    } else if output.exit_code == exit::SUCCESS
+        && parsed_json
+            .as_ref()
+            .is_some_and(|j| match (verb, j.str_field("schema")) {
+                ("modes", Some("frankensim.modes-result.v1")) => true,
+                ("layers", Some("frankensim.layers-result.v1")) => {
+                    matches!(j.get("requirements"), Some(JsonValue::Array(rows)) if rows.is_empty())
+                }
+                _ => false,
+            })
+    {
+        (
+            DecisionOutcome::NotAssessed,
+            Some("no acceptance limit was specified".into()),
+            None,
         )
     } else if let Some(parsed_outcome) = explicit_outcome_str
         .as_deref()
@@ -958,6 +1001,8 @@ pub(crate) fn wrap_command_output_as_decision_card(
     // or `sos_barrier_margin` fields, and never fabricate `-1.0`.
     let nominal_margin = if is_incomplete {
         None
+    } else if let Some(study) = receipt {
+        study.f64_field("nominal_margin")
     } else {
         parsed_json
             .as_ref()

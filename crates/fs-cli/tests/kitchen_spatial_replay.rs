@@ -268,3 +268,53 @@ fn cli_kitchen_spatial_mrkt_replay_determinism_btu_coupling_and_planted_negative
             .contains("cli-kitchen-spatial-pii-or-bytes-refused")
     );
 }
+
+/// One kitchen file, its crew included, answers both `kitchen-run` and `kitchen-spatial`.
+#[test]
+fn one_kitchen_file_goes_through_both_commands() {
+    let shipped =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/kitchen_spatial/morning_prep.json");
+    let dir = unique_temp_dir("own_kitchen");
+    let run = |words: &[&str], file: &std::path::Path, out: &str| {
+        let mut line: Vec<String> = words.iter().map(|&word| word.to_owned()).collect();
+        line.push(file.to_string_lossy().into_owned());
+        line.push(dir.join(out).to_string_lossy().into_owned());
+        fs_cli::run(line)
+    };
+
+    let bill = run(&["kitchen-run"], &shipped, "bill");
+    assert_eq!(bill.exit_code, exit::SUCCESS, "{}", bill.stderr);
+
+    let crew = run(&["kitchen-spatial", "run"], &shipped, "crew");
+    assert_eq!(crew.exit_code, exit::SUCCESS, "{}", crew.stderr);
+    println!("{}", crew.stdout);
+    assert!(
+        crew.stdout
+            .contains("as planned: 4 people, 122 of 122 jobs done"),
+        "{}",
+        crew.stdout
+    );
+    assert!(crew.stdout.contains("one more prep: 5 people"));
+    assert!(crew.stdout.contains("walkin-cooler-fc has room for 1"));
+    let read = |name: &str| fs::read_to_string(dir.join("crew").join(name)).expect(name);
+    let map = read("crew_map.svg");
+    assert!(map.starts_with("<svg") && map.contains("walkin-cooler-fc"));
+    let report = read("crew_report.json");
+    assert!(report.contains("in_the_way_at") && report.contains("clear_mm"));
+
+    // A place this kitchen does not have is refused, and the places it has are listed.
+    let text = fs::read_to_string(&shipped).expect("the shipped kitchen");
+    let wrong = dir.join("wrong.json");
+    fs::write(
+        &wrong,
+        text.replacen(r#""at": "sink-3comp-fc""#, r#""at": "sink""#, 1),
+    )
+    .expect("write the wrong kitchen");
+    let refused = run(&["kitchen-spatial", "run"], &wrong, "wrong");
+    assert_eq!(refused.exit_code, exit::REFUSED, "{}", refused.stdout);
+    assert!(
+        refused.stderr.contains("\"sink\"") && refused.stderr.contains("sink-3comp-fc"),
+        "{}",
+        refused.stderr
+    );
+}

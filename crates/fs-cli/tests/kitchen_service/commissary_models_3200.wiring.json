@@ -1,0 +1,149 @@
+{
+  "schema": "frankensim-kitchen-service-wiring-v1",
+  "panels": [
+    {
+      "panel_id": "panel-480v",
+      "frequency_hz": 60,
+      "rotation": "abc",
+      "source_v_ll_v": 480,
+      "source_z_ohm": {
+        "r": 0.012,
+        "x": 0.032
+      },
+      "feeder_z_ohm": {
+        "r": 0.018,
+        "x": 0.01
+      },
+      "neutral_z_ohm": {
+        "r": 0.018,
+        "x": 0.01
+      },
+      "circuits": [
+        {
+          "circuit_id": "ckt-combi-1-480v-3ph-60a",
+          "connection": "3ph-delta",
+          "branch_z_ohm": {
+            "r": 0.025,
+            "x": 0.008
+          }
+        },
+        {
+          "circuit_id": "ckt-combi-2-480v-3ph-60a",
+          "connection": "3ph-delta",
+          "branch_z_ohm": {
+            "r": 0.025,
+            "x": 0.008
+          }
+        },
+        {
+          "circuit_id": "ckt-combi-3-480v-3ph-60a",
+          "connection": "3ph-delta",
+          "branch_z_ohm": {
+            "r": 0.025,
+            "x": 0.008
+          }
+        },
+        {
+          "circuit_id": "ckt-conveyor-480v-3ph-50a",
+          "connection": "3ph-delta",
+          "branch_z_ohm": {
+            "r": 0.025,
+            "x": 0.008
+          }
+        }
+      ]
+    },
+    {
+      "panel_id": "panel-208v",
+      "frequency_hz": 60,
+      "rotation": "abc",
+      "source_v_ll_v": 208,
+      "source_z_ohm": {
+        "r": 0.006,
+        "x": 0.014
+      },
+      "feeder_z_ohm": {
+        "r": 0.012,
+        "x": 0.008
+      },
+      "neutral_z_ohm": {
+        "r": 0.014,
+        "x": 0.008
+      },
+      "circuits": [
+        {
+          "circuit_id": "ckt-booster-208v-3ph-150a",
+          "connection": "3ph-delta",
+          "branch_z_ohm": {
+            "r": 0.018,
+            "x": 0.005
+          }
+        },
+        {
+          "circuit_id": "ckt-braise-kettle-208v-3ph-150a",
+          "connection": "3ph-delta",
+          "branch_z_ohm": {
+            "r": 0.018,
+            "x": 0.005
+          }
+        },
+        {
+          "circuit_id": "ckt-blast-208v-3ph-30a",
+          "connection": "3ph-delta",
+          "branch_z_ohm": {
+            "r": 0.018,
+            "x": 0.005
+          }
+        },
+        {
+          "circuit_id": "ckt-fryer-3ph-125a",
+          "connection": "3ph-delta",
+          "branch_z_ohm": {
+            "r": 0.022,
+            "x": 0.006
+          }
+        },
+        {
+          "circuit_id": "ckt-cold-208v-1ph-60a",
+          "connection": "ll-ab",
+          "branch_z_ohm": {
+            "r": 0.018,
+            "x": 0.005
+          }
+        },
+        {
+          "circuit_id": "ckt-holding-120v-1ph-30a-1",
+          "connection": "ln-a",
+          "branch_z_ohm": {
+            "r": 0.04,
+            "x": 0.006
+          }
+        },
+        {
+          "circuit_id": "ckt-holding-120v-1ph-30a-2",
+          "connection": "ln-b",
+          "branch_z_ohm": {
+            "r": 0.04,
+            "x": 0.006
+          }
+        },
+        {
+          "circuit_id": "ckt-holding-120v-1ph-30a-3",
+          "connection": "ln-c",
+          "branch_z_ohm": {
+            "r": 0.04,
+            "x": 0.006
+          }
+        },
+        {
+          "circuit_id": "ckt-prep-120v-1ph-40a",
+          "connection": "ln-a",
+          "branch_z_ohm": {
+            "r": 0.04,
+            "x": 0.006
+          }
+        }
+      ]
+    }
+  ]
+}

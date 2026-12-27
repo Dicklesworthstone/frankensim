@@ -46,8 +46,9 @@ use fs_thermochem::water::if97::If97SaturationPair;
 
 use crate::kitchen_appliance::{
     EMISSIVITY_WATER, INCH_M, Oven, OvenFoodFaceSplit, OvenMode, OvenSpec, SteamGenerator,
-    basis_for, calibrate_combi_oven, calibrate_convection_oven, cookware_surface_emissivity,
-    f_to_k, oven_food_face_coefficients, oven_two_surface_gray_rad_h_w_m2_k, with_cx,
+    basis_for, calibrate_combi_oven, calibrate_convection_oven, cookware_max_safe_k,
+    cookware_surface_emissivity, f_to_k, oven_food_face_coefficients,
+    oven_two_surface_gray_rad_h_w_m2_k, with_cx,
 };
 use crate::kitchen_delivery::{Piece, food_rad_h};
 use crate::kitchen_food::{
@@ -927,6 +928,7 @@ fn parse_request(source: &str, request_dir: &Path) -> Result<Request, String> {
                 } else {
                     1.0
                 };
+                let mut liner_max_k = f64::INFINITY;
                 let liner_emissivity =
                     match (field(sm, "liner_emissivity"), field(sm, "liner_card")) {
                         (Some(_), Some(_)) => {
@@ -944,6 +946,8 @@ fn parse_request(source: &str, request_dir: &Path) -> Result<Request, String> {
                                     return Err(format!("{sp}.liner_seasoned: expected a boolean"));
                                 }
                             };
+                            liner_max_k =
+                                cookware_max_safe_k(card_id).map_err(|e| format!("{sp}: {e}"))?;
                             cookware_surface_emissivity(card_id, seasoned)
                                 .map_err(|e| format!("{sp}: {e}"))?
                         }
@@ -958,6 +962,7 @@ fn parse_request(source: &str, request_dir: &Path) -> Result<Request, String> {
                     food_emissivity,
                     liner_emissivity,
                     view_factor_scale,
+                    liner_max_k,
                 };
                 split.validate().map_err(|e| format!("{sp}: {e}"))?;
                 (27.5, Some(split))

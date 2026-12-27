@@ -53,7 +53,7 @@ fn law(target: &str, branch: &str, order: u32, inlet: f64) -> AirflowLaw {
         hydraulic_diameter_m: 0.01,
         flow_area_m2: 0.001,
         channel_length_m: 0.1,
-        correlation: card(),
+        correlation: AirflowCard::Catalog(card()),
     }
 }
 
@@ -177,6 +177,25 @@ fn each_branch_derives_from_its_own_operating_flow_and_card_inputs() {
     assert_eq!(cold.air_path.inlet_temperature_k(), 290.0);
     assert_eq!(hot.air_path.inlet_temperature_k(), 330.0);
     assert_eq!(derived_coefficients(&path).len(), 2);
+}
+
+#[test]
+fn a_flat_plate_card_reads_the_run_of_air_and_not_the_duct_diameter() {
+    let coefficient = |diameter: f64| {
+        let mut plate = law("cold-face", "cold", 0, 290.0);
+        plate.correlation = AirflowCard::Catalog(CorrelationId::FlatPlateLaminarAverage);
+        plate.hydraulic_diameter_m = diameter;
+        let path = derive_air_path(&[plate], &operating(), 1.2, |_| Some(0.01), 1.0)
+            .expect("laminar plate path");
+        let segment = &path.segments[0];
+        // Nu_L = 0.664 Re_L^(1/2) Pr^(1/3) with L = 0.1 m, the channel length.
+        let re = 1.2 * segment.velocity_m_s * 0.1 / 1.846e-5;
+        let h = 0.664 * re.sqrt() * 0.707_f64.cbrt() * 26.3e-3 / 0.1;
+        assert!((segment.reynolds / re - 1.0).abs() < 1e-9);
+        assert!((segment.htc_w_m2_k / h - 1.0).abs() < 1e-9);
+        segment.htc_w_m2_k
+    };
+    assert_eq!(coefficient(0.01).to_bits(), coefficient(0.02).to_bits());
 }
 
 #[test]

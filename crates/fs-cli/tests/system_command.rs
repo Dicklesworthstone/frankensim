@@ -18,6 +18,8 @@ mod modal_network;
 mod contact;
 #[path = "system_command/conduction.rs"]
 mod conduction;
+#[path = "system_command/runoff.rs"]
+mod runoff;
 #[path = "system_command/solids.rs"]
 mod solids;
 #[path = "system_command/ohmic.rs"]
@@ -44,6 +46,10 @@ mod battery;
 mod circuit;
 #[path = "system_command/motor_drive.rs"]
 mod motor_drive;
+#[path = "system_command/engine.rs"]
+mod engine;
+#[path = "system_command/synchronous_drive.rs"]
+mod synchronous_drive;
 
 fn example(name: &str) -> String {
     format!(

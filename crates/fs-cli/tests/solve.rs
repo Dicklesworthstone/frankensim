@@ -482,6 +482,7 @@ fn project_for_receipt(seed_root: u64, source_hash: u64, parser_version: &str) -
             temp_hi: kelvin(398.15),
             source: "solve-fixture".to_string(),
             conductivity_tolerance: None,
+            query_at: Vec::new(),
         }]),
         interface_cards: Some(Vec::new()),
         perfect_contacts: None,
@@ -602,6 +603,7 @@ fn conduction_fixture_project(seed_root: u64, bytes: &[u8]) -> ProjectSpec {
                 reference_temperature: QtyAny::new(293.15, fs_project::spec::dims::TEMPERATURE),
             },
         }],
+        coefficient_errors: vec![],
         adiabatic_remainder: false,
         radiation: None,
         enclosure_radiation: None,
@@ -630,6 +632,7 @@ fn multi_region_contact_project() -> ProjectSpec {
                 temp_hi: QtyAny::new(398.15, fs_project::spec::dims::TEMPERATURE),
                 source: "solve-contact-fixture".to_string(),
                 conductivity_tolerance: None,
+                query_at: Vec::new(),
             })
             .collect(),
     );
@@ -684,6 +687,7 @@ fn multi_region_contact_project() -> ProjectSpec {
         // The contact operator, not an exterior boundary row, owns the two
         // duplicated joint traces. They must therefore remain in the explicit
         // adiabatic remainder until ThermalInterfaces binds them.
+        coefficient_errors: vec![],
         adiabatic_remainder: true,
         radiation: None,
         enclosure_radiation: None,
@@ -1145,7 +1149,7 @@ fn solve_publication_counts(ledger: &Ledger) -> SolvePublicationCounts {
 #[test]
 fn g0_run_identity_is_deterministic_and_input_sensitive() {
     assert_eq!(
-        SOLVE_DRIVER_VERSION, 138,
+        SOLVE_DRIVER_VERSION, 145,
         "authority-semantic changes must deliberately advance this identity-bearing version"
     );
 
@@ -3612,6 +3616,7 @@ fn g1_conduction_stage_executes_and_retains_field_and_balance_evidence() {
         "a linear solve uses the published operator, without a second primal tolerance comparison");
     assert!(receipt.contains("change of hottest node"), "{receipt}");
     assert!(receipt.contains("verified inverse infinity upper"), "{receipt}");
+    assert!(receipt.contains("enclosed maximum [") && !receipt.contains("Some("));
     let control = receipt.split("\"solver_control\":").nth(1).unwrap();
     assert!(control.starts_with("{\"status\":\"goal-tolerance\""), "{receipt}");
     assert!(control.contains("\"goal_met\":true"), "{receipt}");
@@ -3758,6 +3763,19 @@ fn g1_conduction_stage_executes_and_retains_field_and_balance_evidence() {
         "the report cites the conduction receipt hash"
     );
     assert!(!html.contains("342.15"), "no fabricated literal survives");
+    // The material receipt retains the card's name, the conductivity this run read and its source; the page says so.
+    for words in [
+        "<h2>1. Answer</h2>",
+        "The hottest point is ",
+        "<td>Not applicable</td>",
+        "AA6061/wrought/T6 rev 0; card ",
+        "<td>167 W/(m K)</td><td>not read from this card</td><td>not read from this card</td>",
+        "solve fixture conductivity table; pack ",
+    ] {
+        assert!(html.contains(words), "{words}: {html}");
+    }
+    assert!(!html.contains("not retained in receipt"), "{html}");
+    assert!(!html.contains("Some(") && !html.contains(">None"), "{html}");
     let twin = String::from_utf8(artifact_bytes(
         &ledger,
         &receipt_str_field(&report_receipt, "report_json"),
@@ -3875,7 +3893,11 @@ fn g1_conduction_stage_executes_and_retains_field_and_balance_evidence() {
 /// airflow-convection law on the fixture's one vent branch: the coefficient
 /// and reference temperature are DERIVED from the flow-network operating
 /// point through the named card, never declared.
-fn conjugate_fixture_project(seed_root: u64, bytes: &[u8], correlation: &str) -> ProjectSpec {
+fn conjugate_fixture_project(
+    seed_root: u64,
+    bytes: &[u8],
+    correlation: impl Into<fs_project::AirflowCorrelation>,
+) -> ProjectSpec {
     let mut spec = conduction_fixture_project(seed_root, bytes);
     let conduction = spec
         .cooling
@@ -3892,10 +3914,105 @@ fn conjugate_fixture_project(seed_root: u64, bytes: &[u8], correlation: &str) ->
             flow_area: QtyAny::new(0.004, fs_project::spec::dims::AREA),
             // L/Dh = 15: inside Gnielinski's developed-flow floor of 10.
             channel_length: QtyAny::new(0.3, fs_project::spec::dims::LENGTH),
-            correlation: correlation.to_string(),
+            correlation: correlation.into(),
         },
     }];
     spec
+}
+
+#[test]
+fn g1_tube_bank_card_uses_approach_flow_and_the_limiting_passage() {
+    use fs_convection::tube_bank::{TubeBankGeometry, TubeBankLayout};
+    use fs_qty::Length;
+
+    let bytes = tetra_stl();
+    for (layout, rows, d, factor, exponent, name) in [
+        (TubeBankLayout::Inline, 4, 0.01, 0.90, 0.63, "inline"),
+        (TubeBankLayout::Staggered, 4, 0.01, 0.89, 0.60, "staggered"),
+        (TubeBankLayout::Inline, 7, 0.00362, 0.96, 0.50, "inline"),
+    ] {
+        let transverse = 2.0 * d;
+        let longitudinal = match layout {
+            TubeBankLayout::Inline => 1.5 * d,
+            TubeBankLayout::Staggered => d,
+        };
+        let bank = TubeBankGeometry::try_new(
+            layout,
+            rows,
+            Length::new(d),
+            Length::new(transverse),
+            Length::new(longitudinal),
+        )
+        .unwrap();
+        let mut spec =
+            conjugate_fixture_project(7, &bytes, fs_project::AirflowCorrelation::TubeBank(bank));
+        if rows == 7 {
+            // A small fan feeding the low-flow pin bank. Solve for the actual
+            // flow share, including leakage, just as for the higher-flow banks.
+            let cooling = spec.cooling.as_mut().unwrap();
+            let fan = &mut cooling.fan_system.as_mut().unwrap().banks[0];
+            fan.curve.points[1].flow.value = 0.011;
+        }
+        let decoded = decode(&spec);
+        let ledger = Ledger::open(":memory:").unwrap();
+        import_fixture(&ledger, &spec, bytes.clone());
+        let (_, _, receipt, _) = run_conjugate_to_completion(&ledger, &decoded, &fixture_cards());
+        assert_balanced_json(&receipt);
+        assert!(receipt.contains(&format!(
+            "\"card\":\"convection.zukauskas-{name}-tube-bank\""
+        )));
+        let reason = format!("card `{}` has unquantified model discrepancy", bank.card_name());
+        assert!(
+            receipt.contains(&format!(
+                "\"model_form\":{{\"state\":\"no-data\",\"reason\":\"{reason}\"}}"
+            )),
+            "{receipt}"
+        );
+        let row = receipt.split_once("\"tube_bank\":").unwrap().1;
+        assert!(row.starts_with(&format!("{{\"layout\":\"{name}\",\"rows\":{rows},")));
+        assert!(row.contains("\"card_version\":\"1.1.0\""));
+        assert!(row.contains("\"nusselt_provenance\":"));
+        assert!(row.contains("\"model_discrepancy\":\"unquantified\""));
+        assert!(row.contains("Tube-bank model discrepancy is unquantified"));
+        assert!(row.contains("short-pin end effects"));
+
+        // Independent Zukauskas calculation from the solved mass flow.
+        // The staggered fixture forces the two diagonal gaps to control.
+        let mass = receipt_number_field(&receipt, "mass_flow_kg_s");
+        let approach = mass / (receipt_number_field(&receipt, "air_density_kg_m3") * 0.004);
+        let (gap, c) = match layout {
+            TubeBankLayout::Inline if rows == 7 => (transverse - d, 0.52),
+            TubeBankLayout::Inline => (transverse - d, 0.27),
+            TubeBankLayout::Staggered => (
+                2.0 * (longitudinal.hypot(transverse / 2.0) - d),
+                0.35 * (transverse / longitudinal).powf(0.2),
+            ),
+        };
+        let vmax = approach * transverse / gap;
+        let re = mass * d * transverse / (0.004 * 1.846e-5 * gap);
+        if rows == 7 {
+            assert!((100.0..1000.0).contains(&re), "Re_max={re}");
+        } else {
+            assert!((1000.0..=200_000.0).contains(&re), "Re_max={re}");
+        }
+        let nu = factor * c * re.powf(exponent) * 0.707_f64.powf(0.36);
+        for (key, expected) in [
+            ("diameter_m", d),
+            ("transverse_pitch_m", transverse),
+            ("longitudinal_pitch_m", longitudinal),
+            ("approach_velocity_m_s", approach),
+            ("maximum_gap_velocity_m_s", vmax),
+            ("reynolds_max", re),
+            ("nusselt", nu),
+            ("htc_w_m2_k", nu * 0.0263 / d),
+        ] {
+            let got = receipt_number_field(row, key);
+            assert!(
+                (got - expected).abs() <= 2e-11 * expected,
+                "{name} {key}: {got} vs {expected}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -4108,6 +4225,8 @@ fn g0_conduction_stage_executes_declared_card_backed_contact() {
     assert_balanced_json(&qoi_receipt);
     assert!(qoi_receipt.contains("frankensim.cli.solve-qoi-candidate.v2"));
     assert!(qoi_receipt.contains("\"stage\":\"qoi\""));
+    assert!(qoi_receipt.contains("enclosed maximum ["));
+    assert!(!qoi_receipt.contains("Some("), "{qoi_receipt}");
 
     let mut resume_clock = benign_clock();
     let mut resume_progress = Vec::new();
@@ -5305,12 +5424,30 @@ fn g1_adaptive_conjugate_fidelity_closes_the_air_feedback_in_the_actual_goal() {
         conduction.contains("\"status\":\"observed-tolerance-met\""),
         "{conduction}"
     );
-    // The tolerance is 1% of the temperature RISE above the declared inlet/reference,
-    // so the loop genuinely refines (10 solved meshes) before it is met.
-    assert!(conduction.contains("\"solved_meshes\":10,"), "{conduction}");
     assert!(!conduction.contains("unsupported-coupled-adjoint"));
     assert!(conduction.contains("analytic-air-solid-transpose-iqn-ils"));
     let history = conduction.split("\"history\":[").nth(1).unwrap();
+    // Check the first acceptable comparison against the inlet in the fixture.
+    // A quality fallback reuses the enriched solution as the next coarse one.
+    let rows: Vec<_> = history.split("{\"mesh\":").skip(1).collect();
+    assert!(rows.len() > 1, "a 1% rise tolerance must cause refinement");
+    let mut solves = 1.0;
+    for (i, row) in rows.iter().enumerate() {
+        let read = |name| receipt_number_field(row, name);
+        let tolerance = 0.01 * (read("t_max_k") - 293.15).abs();
+        assert_eq!(read("tolerance_k"), tolerance);
+        let met =
+            read("estimated_change_k") <= tolerance && read("measured_change_k").abs() <= tolerance;
+        assert_eq!(met, i + 1 == rows.len(), "comparison {i}");
+        solves += 1.0;
+        if !met && read("marked_cells") > 0.0 {
+            solves += 1.0;
+        }
+    }
+    assert_eq!(
+        receipt_number_field(&conduction, "solved_meshes"),
+        solves - receipt_number_field(&conduction, "uniform_quality_fallbacks")
+    );
     let number = |name| receipt_number_field(history, name);
     assert_eq!(number("branch_count"), 1.0);
     assert!(number("interface_iterations") >= 1.0);
@@ -5335,7 +5472,7 @@ fn g1_adaptive_conjugate_fidelity_closes_the_air_feedback_in_the_actual_goal() {
     assert!(qoi.contains("outward-coupled-linear-maximum-enclosure"), "{qoi}");
     // Since the physical-publication driver (v31) the derivation states the
     // enclosed maximum interval rather than a disposition word.
-    assert!(qoi.contains("maximum interval Some(["), "{qoi}");
+    assert!(qoi.contains("maximum interval ["), "{qoi}");
     assert!(!conduction.contains("tolerance-tightening-resolve"), "{conduction}");
 }
 
@@ -5350,7 +5487,7 @@ fn g1_adaptive_conjugate_contact_preserves_the_heat_path_and_both_traces() {
             hydraulic_diameter: QtyAny::new(0.02, fs_project::spec::dims::LENGTH),
             flow_area: QtyAny::new(0.004, fs_project::spec::dims::AREA),
             channel_length: QtyAny::new(0.3, fs_project::spec::dims::LENGTH),
-            correlation: "convection.gnielinski".to_string(),
+            correlation: "convection.gnielinski".into(),
         };
     let decoded = decode(&spec);
     let ledger = Ledger::open(":memory:").unwrap();

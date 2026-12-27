@@ -102,21 +102,7 @@ pub(super) fn cell(
     energy_tolerance_j: f64,
 ) -> Result<(EquivalentCircuitBattery, Cell), String> {
     let capacity_c = positive(definition, "capacity_c", what)?;
-    let soc_voltage = definition
-        .get("soc_voltage")
-        .and_then(J::as_array)
-        .and_then(|knots| {
-            knots
-                .iter()
-                .map(|knot| match knot.as_array()? {
-                    [soc, volts] => Some((soc.as_f64()?, volts.as_f64()?)),
-                    _ => None,
-                })
-                .collect::<Option<Vec<_>>>()
-        })
-        .ok_or_else(|| {
-            format!("{what}.soc_voltage: [[soc, V], ...] pairs of numbers, soc from 0 to 1")
-        })?;
+    let soc_voltage = knots(definition, what)?;
     let parameters = BatteryParameters {
         series_resistance_ohm: number(definition, "series_resistance_ohm", what)?,
         polarization_resistance_ohm: number(definition, "polarization_resistance_ohm", what)?,
@@ -138,6 +124,25 @@ pub(super) fn cell(
         parameters,
     };
     Ok((battery, cell))
+}
+
+/// The open-circuit curve at `soc_voltage`.
+pub(super) fn knots(definition: &J, what: &str) -> Result<Vec<(f64, f64)>, String> {
+    definition
+        .get("soc_voltage")
+        .and_then(J::as_array)
+        .and_then(|knots| {
+            knots
+                .iter()
+                .map(|knot| match knot.as_array()? {
+                    [soc, volts] => Some((soc.as_f64()?, volts.as_f64()?)),
+                    _ => None,
+                })
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| {
+            format!("{what}.soc_voltage: [[soc, V], ...] pairs of numbers, soc from 0 to 1")
+        })
 }
 
 /// The owner's Newton budget at `solve`, or fs-system's test value.

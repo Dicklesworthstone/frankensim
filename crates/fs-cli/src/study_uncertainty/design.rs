@@ -456,22 +456,31 @@ fn persist(
             study.samples(),
             predecessor.map_or_else(|| "null".into(), |h| quoted(&h.to_hex()))
         );
-        let a = ledger.put_artifact(RECEIPT_KIND, receipt.as_bytes(), None)?;
-        ledger.link(op, &a.hash, EdgeRole::Out)?;
-        if ledger.artifact_output_seal(&a.hash)?.is_none() {
+        let hash = hash_bytes(receipt.as_bytes());
+        let held = ledger.artifact_output_seal(&hash)?.is_some();
+        if !held {
+            let a = ledger.put_artifact(RECEIPT_KIND, receipt.as_bytes(), None)?;
+            ledger.link(op, &a.hash, EdgeRole::Out)?;
             ledger.seal_artifact_output(&a.hash, op)?;
+            record_study_wall_s(ledger, op, used_wall)?;
+            ledger.finish_op(op, OpOutcome::Ok, None, STUDY_OP_END_T)?;
         }
-        record_study_wall_s(ledger, op, used_wall)?;
-        ledger.finish_op(op, OpOutcome::Ok, None, STUDY_OP_END_T)?;
-        Ok(Outcome {
-            pointer: format!("study-{}", a.hash.to_hex()),
+        let out = Outcome {
+            pointer: format!("study-{}", hash.to_hex()),
             receipt,
             status: status.into(),
             authority: "estimated-native-design",
-        })
+        };
+        Ok((out, held))
     })();
     match result {
-        Ok(out) => match ledger.commit() {
+        // An earlier start of this study stored the same step in this ledger.
+        Ok((out, true)) => {
+            ledger.rollback()?;
+            load(ledger, &out.pointer)?;
+            Ok(out)
+        }
+        Ok((out, false)) => match ledger.commit() {
             Ok(()) => Ok(out),
             Err(error) => {
                 ledger.rollback()?;
@@ -598,7 +607,7 @@ pub(super) fn drive(
     let control = &study.parameters()[0];
     let limit = model.bound.threshold_k();
     let mut rows = Vec::new();
-    let used_before = if let Some(old) = prior {
+    let mut used_before = if let Some(old) = prior {
         if hash_field(&old.value, "model")? != model.identity()
             || old.value.str_field("driver") != Some(driver)
         {
@@ -692,6 +701,8 @@ pub(super) fn drive(
             return Ok(out);
         }
         predecessor = ContentHash::from_hex(out.pointer.trim_start_matches("study-"));
+        used_before =
+            used_before.max(charged_wall_s(ledger, &out)? - started.elapsed().as_secs_f64());
         let Next::Evaluate(coordinate) = decision else {
             return Err(invalid("missing next design coordinate"));
         };

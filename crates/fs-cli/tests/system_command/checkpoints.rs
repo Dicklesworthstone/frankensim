@@ -77,11 +77,22 @@ fn saved_fixed_adaptive_and_material_scenes_continue_with_identical_reports() {
         "phase_change_store.json",
         "phase_change_conduction.json",
         "carreau_pipe.json",
+        // Saved in the middle of an engine cycle.
+        "engine_one_cylinder.json",
     ] {
         let text = std::fs::read_to_string(example(name)).unwrap();
         let scene = scratch(name, &text);
         checkpoint_continuation(&scene, &text);
     }
+}
+
+#[test]
+fn a_saved_motor_drive_and_its_gears_continue_with_an_identical_report() {
+    let name = "synchronous_drive_gears.json";
+    let text = std::fs::read_to_string(example(name)).unwrap();
+    let placed = text.replace("../assemblies/", &example("../assemblies/"));
+    assert_ne!(placed, text);
+    checkpoint_continuation(&scratch(name, &placed), &placed);
 }
 
 #[test]
@@ -696,10 +707,9 @@ fn every_other_example_saved_at_a_whole_step_and_resumed_reports_what_its_plain_
         }
         let scene_path = scene.to_str().unwrap();
         let text = std::fs::read_to_string(scene).unwrap();
-        let (_, duration) = text.split_once("\"duration_s\":").expect("a duration");
-        let duration = duration.trim_start();
-        let digits = duration.find(|c: char| c == ',' || c.is_whitespace());
-        let duration_s: f64 = duration[..digits.unwrap()].parse().unwrap();
+        let duration_s = fs_cli::SystemScene::from_text(&text, scene)
+            .unwrap()
+            .duration_s();
         let pause_s = if duration_s < 0.25 {
             0.5 * duration_s
         } else {

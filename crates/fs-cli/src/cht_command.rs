@@ -11,9 +11,10 @@
 mod convection;
 mod convergence;
 mod endpoint;
+mod findings;
 mod material;
 mod sgs;
-mod study;
+pub(crate) mod study;
 
 use std::ffi::OsString;
 use std::fmt::{self, Write as _};
@@ -47,8 +48,8 @@ const MAX_CELLS: usize = 4_000_000;
 const MAX_STL_BYTES: u64 = 256 * 1024 * 1024;
 const SCHEMA: &str = "frankensim.cooling-cht.v1";
 const RESULT_SCHEMA: &str = "frankensim.cooling-cht.result.v1";
-const NO_CLAIM: &str = "constant-property incompressible flow (steady, or marched when declared) on a staircase voxel grid, uniform or graded, at one declared resolution (no mesh-convergence claim; a grid_convergence block measures one); Boussinesq buoyancy only when gravity is declared; turbulence through optional equilibrium LVEL or explicit transient Smagorinsky/WALE (exploration only; no resolved turbulent spectrum, transition or turbulent DNS qualification); temperature dependence through declared solid conductivity and volumetric heat-capacity tables and compact junction heat-capacity tables (fluid properties constant); ordinary solid storage integrates capacity over temperature at fixed reference voxel volume; compact models use one junction temperature and require an explicit total heat_capacity_j_k or bounded heat_capacity_table_j_k for energy marches; tabulated storage integrates the declared heat capacity without extrapolation or inferred latent heat (occupied compact cells add no separate volumetric storage); radiation only between gray diffuse exposed solid faces and to the surroundings seen through openings, inlets and fans (Monte Carlo exchange factors on face patches; walls and non-emitting solids reflect perfectly; transparent air); selected spatial convection schemes do not change temporal order or establish general multidimensional accuracy; Estimated numerical evidence, not validated hardware or a ledger-backed .fsim run";
-const HELP: &str = "Usage: frankensim [--json] cooling-cht <scene.json|scene.fsim> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]\n\nSolve steady voxel conjugate heat transfer: finite-volume SIMPLEC airflow\n(forced, or natural/mixed with the Boussinesq force when gravity_m_s2 is\ndeclared) and one conservative energy equation over fluid and solid cells.\nPass --ledger <ledger.db> to record inputs, deterministic outputs, Five\nExplicits and a sealed format-9 EvidencePackage in fs-ledger (checkable by\nfs-checker, auditable via replay-audit and lineage, exportable via package).\nPass --emit-fsim <out.fsim> to emit a lossless BLAKE3-bound canonical .fsim\nS-expression IR (which cooling-cht also accepts directly as input).\nThe scene declares size_m and voxel_m, a fluid (\"dry-air-300k\" or explicit\nproperties), materials (isotropic k or [kx, ky, kz], optionally with one\nconductivity_table or three absolute x/y/z axis_conductivity_tables), contacts (interface\nresistance_m2_k_w between two materials), solids (boxes, or closed STL meshes placed by\nscale and offset_m; later solids override earlier ones),\nheat-source boxes (power spread over the solid cells they cover), and one\nrule per face x-, x+, y-, y+, z-, z+: inlet (velocity_m_s, temperature_k),\nfan (curve [[flow_m3_s, pressure_pa], ...], temperature_k; the flow is the\noperating point against the system), opening (ambient_k, optional signed\nstatic gauge pressure_pa defaulting to zero; flow either way), symmetry, or wall\n(adiabatic, or temperature_k, heat_flux_w_m2, or htc_w_m2_k with ambient_k).\nOpening pressures share one reference, relative to reference hydrostatics\nwhen buoyancy is enabled; they do not set absolute gas pressure or density.\nMissing faces are adiabatic walls. A material emissivity enables gray\nsurface radiation between emitting faces and to the surroundings seen\nthrough openings, inlets and fans (Monte Carlo exchange factors; walls\nand non-emitting solids reflect; radiation {rays_per_face, seed,\nsurface_exchange (default true), patch_size (default 4)}).\nsolver.turbulence \"lvel\" adds the LVEL algebraic eddy viscosity (and its\nturbulent conductivity) for transitional/turbulent fan-driven flow.\ninternal_fans (axis, at_m on an interior voxel face, direction \"+\"/\"-\",\nmin_m/max_m transverse extent, curve) raise the pressure across a plane;\nresistances are grilles (axis, at_m, min_m/max_m, loss_coefficient or\nfree_area_ratio) or porous blocks (min_m/max_m, permeability_m2 and\ninertial_per_m, scalar or per axis).\nA solid may be a plate-fin heatsink (heatsink {base_min_m, base_size_m,\nfin_count, fin_thickness_m, fin_height_m, fins_along}). A study block\n(parameters [{name, path, values}], objective {minimize}, constraints\n[{quantity, min, max}]) evaluates every combination of the values and ranks\nthe variants; quantities are max_solid_temperature_k, source:<name>,\ncomponent:<name>, internal_fan:<name>, fan_flow_m3_s and inflow_m3_s.\nA grid_convergence block {splits: [a, b, c]} solves the scene with every\ncell split a, b and c ways per axis and reports each quantity's observed\norder, Richardson extrapolation and GCI band.\ncomponents are JEDEC two-resistor compact models (min_m/max_m box,\nboard_side, power_w, junction_to_case_k_w, junction_to_board_k_w): the box\nblocks flow and the junction reaches the case top and board through the\ntwo resistors. Transient energy marches require either positive total\nheat_capacity_j_k or heat_capacity_table_j_k, never both. The table declares\n2..4096 [temperature_k, capacity_j_k] pairs with positive finite values and\nincreasing temperatures. Its exact integral owns junction storage only\nwithin the declared temperature span; extrapolation refuses. Without either\ncapacity declaration the model is steady-only.\nOrdinary solid materials may declare volumetric_heat_capacity_j_m3_k\nor volumetric_heat_capacity_table_j_m3_k, never both. The table contains\n2..4096 [temperature_k, capacity_j_m3_k] pairs with positive finite values\nand increasing temperatures. Storage integrates this curve at fixed voxel\nvolume; initial and accepted temperatures must stay within its span.\nNo density, latent heat or source measurement is inferred from a table.\nOptional transient (time_step_s, steps,\npower_schedule [[time_s, scale], ...], initial_temperature_k) marches the\nenergy equation over the steady forced flow (resolved solid materials\nthen need constant or tabulated volumetric capacity; compact boxes use their\njunction heat capacity); with flow \"unsteady\" (scheme \"bdf2\" or\n\"backward-euler\", inner_iterations, inner_tolerance, inlet_schedule) the\nflow marches with it from rest, buoyant when gravity is declared; energy\n\"steady-on-mean-flow\" instead solves the steady energy equation (with any\nradiation) on the march's time-averaged fluxes. Request schema: frankensim.cooling-cht.v1.\nResults are Estimated single-resolution numerical evidence.\n";
+const NO_CLAIM: &str = "constant-property incompressible flow (steady, or marched when declared) on a staircase voxel grid, uniform or graded, at one declared resolution (no mesh-convergence claim; a grid_convergence block measures one); Boussinesq buoyancy only when gravity is declared; turbulence through optional equilibrium LVEL or explicit transient Smagorinsky/WALE (exploration only; no resolved turbulent spectrum, transition or turbulent DNS qualification); temperature dependence through declared solid conductivity and volumetric heat-capacity tables and compact junction heat-capacity tables (fluid properties constant); ordinary solid storage integrates capacity over temperature at fixed reference voxel volume; compact models use one junction temperature and require an explicit total heat_capacity_j_k or bounded heat_capacity_table_j_k for energy marches; tabulated storage integrates the declared heat capacity without extrapolation or inferred latent heat (occupied compact cells add no separate volumetric storage); radiation only between gray diffuse exposed solid faces and to the surroundings seen through openings, inlets and fans (Monte Carlo exchange factors on face patches; walls and non-emitting solids scatter all of it back, symmetry planes mirror it; transparent air); selected spatial convection schemes do not change temporal order or establish general multidimensional accuracy; Estimated numerical evidence, not validated hardware or a ledger-backed .fsim run";
+const HELP: &str = "Usage: frankensim [--json] cooling-cht <scene.json|scene.fsim> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]\n\nSolve steady voxel conjugate heat transfer: finite-volume SIMPLEC airflow\n(forced, or natural/mixed with the Boussinesq force when gravity_m_s2 is\ndeclared) and one conservative energy equation over fluid and solid cells.\nPass --ledger <ledger.db> to record inputs, deterministic outputs, Five\nExplicits and a sealed format-9 EvidencePackage in fs-ledger (checkable by\nfs-checker, auditable via replay-audit and lineage, exportable via package).\nPass --emit-fsim <out.fsim> to emit a lossless BLAKE3-bound canonical .fsim\nS-expression IR (which cooling-cht also accepts directly as input).\nThe scene declares size_m and voxel_m, a fluid (\"dry-air-300k\" or explicit\nproperties), materials (isotropic k or [kx, ky, kz], optionally with one\nconductivity_table or three absolute x/y/z axis_conductivity_tables), contacts (interface\nresistance_m2_k_w between two materials), solids (boxes, or closed STL meshes placed by\nscale and offset_m; later solids override earlier ones),\nheat-source boxes (power spread over the solid cells they cover), and one\nrule per face x-, x+, y-, y+, z-, z+: inlet (velocity_m_s, temperature_k),\nfan (curve [[flow_m3_s, pressure_pa], ...], temperature_k; the flow is the\noperating point against the system), opening (ambient_k, optional signed\nstatic gauge pressure_pa defaulting to zero; flow either way), symmetry, or wall\n(adiabatic, or temperature_k, heat_flux_w_m2, or htc_w_m2_k with ambient_k).\nOpening pressures share one reference, relative to reference hydrostatics\nwhen buoyancy is enabled; they do not set absolute gas pressure or density.\nMissing faces are adiabatic walls. A material emissivity enables gray\nsurface radiation between emitting faces and to the surroundings seen\nthrough openings, inlets and fans (Monte Carlo exchange factors; walls\nand non-emitting solids scatter it back and symmetry planes mirror it;\nradiation {rays_per_face, seed,\nsurface_exchange (default true), patch_size (default 4)}).\nsolver.turbulence \"lvel\" adds the LVEL algebraic eddy viscosity (and its\nturbulent conductivity) for transitional/turbulent fan-driven flow.\ninternal_fans (axis, at_m on an interior voxel face, direction \"+\"/\"-\",\nmin_m/max_m transverse extent, curve) raise the pressure across a plane;\nresistances are grilles (axis, at_m, min_m/max_m, loss_coefficient or\nfree_area_ratio) or porous blocks (min_m/max_m, permeability_m2 and\ninertial_per_m, scalar or per axis).\nA solid may be a plate-fin heatsink (heatsink {base_min_m, base_size_m,\nfin_count, fin_thickness_m, fin_height_m, fins_along}). A study block\n(parameters [{name, path, values}], objective {minimize}, constraints\n[{quantity, min, max}]) evaluates every combination of the values and ranks\nthe variants; quantities are max_solid_temperature_k, source:<name>,\ncomponent:<name>, internal_fan:<name>, fan_flow_m3_s and inflow_m3_s.\nA grid_convergence block {splits: [a, b, c]} solves the scene with every\ncell split a, b and c ways per axis and reports each quantity's observed\norder, Richardson extrapolation and GCI band.\ncomponents are JEDEC two-resistor compact models (min_m/max_m box,\nboard_side, power_w, junction_to_case_k_w, junction_to_board_k_w): the box\nblocks flow and the junction reaches the case top and board through the\ntwo resistors. Transient energy marches require either positive total\nheat_capacity_j_k or heat_capacity_table_j_k, never both. The table declares\n2..4096 [temperature_k, capacity_j_k] pairs with positive finite values and\nincreasing temperatures. Its exact integral owns junction storage only\nwithin the declared temperature span; extrapolation refuses. Without either\ncapacity declaration the model is steady-only.\nOrdinary solid materials may declare volumetric_heat_capacity_j_m3_k\nor volumetric_heat_capacity_table_j_m3_k, never both. The table contains\n2..4096 [temperature_k, capacity_j_m3_k] pairs with positive finite values\nand increasing temperatures. Storage integrates this curve at fixed voxel\nvolume; initial and accepted temperatures must stay within its span.\nNo density, latent heat or source measurement is inferred from a table.\nOptional transient (time_step_s, steps,\npower_schedule [[time_s, scale], ...], initial_temperature_k) marches the\nenergy equation over the steady forced flow (resolved solid materials\nthen need constant or tabulated volumetric capacity; compact boxes use their\njunction heat capacity); with flow \"unsteady\" (scheme \"bdf2\" or\n\"backward-euler\", inner_iterations, inner_tolerance, inlet_schedule) the\nflow marches with it from rest, buoyant when gravity is declared; energy\n\"steady-on-mean-flow\" instead solves the steady energy equation (with any\nradiation) on the march's time-averaged fluxes. Request schema: frankensim.cooling-cht.v1.\nA field that is not read where it stands is refused with its place.\nResults are Estimated single-resolution numerical evidence.\n";
 
 type Result<T> = std::result::Result<T, Failure>;
 
@@ -161,6 +162,24 @@ fn vec3(object: &J, key: &str, at: &str) -> Result<[f64; 3]> {
             .ok_or_else(|| bad(format!("{at}.{key} entries must be finite numbers")))?;
     }
     Ok(out)
+}
+
+/// Refuses a name that is not read in this object: a misspelt one would otherwise change the answer
+/// without a word.
+fn only(object: &J, at: &str, names: &[&str]) -> Result<()> {
+    let entries = object
+        .as_object()
+        .ok_or_else(|| bad(format!("{at} must be an object")))?;
+    match entries
+        .iter()
+        .find(|(key, _)| !names.contains(&key.as_str()))
+    {
+        None => Ok(()),
+        Some((key, _)) => Err(bad(format!(
+            "{at} has a field {key:?} that is not used here; the fields are {}",
+            names.join(", ")
+        ))),
+    }
 }
 
 /// The array under `key` (absent: empty).
@@ -349,6 +368,18 @@ fn face_patch(item: &J, grid: &Grid, at: &str) -> Result<FacePatch> {
 /// edges). Every fin must cover voxel centres and every gap must keep a
 /// fluid voxel, so a design the grid cannot represent refuses.
 fn plate_fin_heatsink(item: &J, grid: &Grid, at: &str) -> Result<Vec<Aabb>> {
+    only(
+        item,
+        at,
+        &[
+            "base_min_m",
+            "base_size_m",
+            "fin_count",
+            "fin_thickness_m",
+            "fin_height_m",
+            "fins_along",
+        ],
+    )?;
     let origin = vec3(item, "base_min_m", at)?;
     let size = vec3(item, "base_size_m", at)?;
     let count = number(item, "fin_count", at)?;
@@ -425,6 +456,7 @@ fn parse_grid(value: &J, root: &J) -> Result<Grid> {
     if value.get("voxel_m").is_some() {
         return parse_refined_grid(value, root);
     }
+    only(value, "grid", &["x", "y", "z"])?;
     let mut widths = [Vec::new(), Vec::new(), Vec::new()];
     for (a, key) in ["x", "y", "z"].iter().enumerate() {
         let at = format!("grid.{key}");
@@ -440,6 +472,7 @@ fn parse_grid(value: &J, root: &J) -> Result<Grid> {
         let mut from = 0.0f64;
         for (i, zone) in zones.iter().enumerate() {
             let zat = format!("{at}[{i}]");
+            only(zone, &zat, &["to_m", "voxel_m"])?;
             let to = number(zone, "to_m", &zat)?;
             let voxel = number(zone, "voxel_m", &zat)?;
             if !(to > from) || !(voxel > 0.0) {
@@ -478,6 +511,7 @@ fn parse_grid(value: &J, root: &J) -> Result<Grid> {
 /// up to whole cells. A Cartesian grid refines whole planes: a box refines
 /// its slab on each axis.
 fn parse_refined_grid(value: &J, root: &J) -> Result<Grid> {
+    only(value, "grid", &["voxel_m", "refine"])?;
     let size = vec3(root, "size_m", "scene")?;
     let coarse = number(value, "voxel_m", "grid")?;
     if !(coarse > 0.0) || size.iter().any(|l| !(*l > 0.0)) {
@@ -486,6 +520,7 @@ fn parse_refined_grid(value: &J, root: &J) -> Result<Grid> {
     let mut boxes = Vec::new();
     for (i, item) in array_of(value, "refine")?.iter().enumerate() {
         let at = format!("grid.refine[{i}]");
+        only(item, &at, &["min_m", "max_m", "voxel_m"])?;
         let region = Aabb::parse(item, &at)?;
         let voxel = number(item, "voxel_m", &at)?;
         if !(voxel > 0.0) {
@@ -716,6 +751,8 @@ struct Scene {
     transient: Option<Transient>,
     /// Emissivity per material (all zero: no radiation).
     emissivity: Vec<f64>,
+    /// Whether any material says something about its emissivity, 0 included.
+    emissivity_declared: bool,
     /// Surface-to-surface exchange (else escape to the surroundings only)
     /// and its patch tile edge, in faces.
     surface_exchange: bool,
@@ -808,6 +845,25 @@ impl Transient {
 
     fn parse(value: &J) -> Result<Self> {
         let at = "transient";
+        let mut names = vec![
+            "time_step_s",
+            "steps",
+            "initial_temperature_k",
+            "power_schedule",
+            "flow",
+            "solid_storage",
+            "endpoint_coupling",
+        ];
+        if value.str_field("flow") == Some("unsteady") {
+            names.extend([
+                "scheme",
+                "inner_iterations",
+                "inner_tolerance",
+                "inlet_schedule",
+                "energy",
+            ]);
+        }
+        only(value, at, &names)?;
         let time_step_s = number(value, "time_step_s", at)?;
         let steps = number(value, "steps", at)?;
         if time_step_s <= 0.0
@@ -952,6 +1008,19 @@ impl Scene {
             .is_some_and(material::FluidSource::temperature_dependent)
     }
 
+    /// What radiation meets beyond each face, K: openings, inlets and fans
+    /// are surroundings at their temperatures; walls and symmetry planes are
+    /// not.
+    fn surroundings_k(&self) -> [Option<f64>; 6] {
+        self.faces.map(|rule| match rule {
+            FaceRule::Inlet { temperature, .. } | FaceRule::Fan { temperature, .. } => {
+                Some(temperature)
+            }
+            FaceRule::Opening { ambient, .. } => Some(ambient),
+            FaceRule::Symmetry | FaceRule::Wall(_) => None,
+        })
+    }
+
     fn append_material_inputs(&self, out: &mut String) {
         let _ = write!(
             out,
@@ -987,6 +1056,37 @@ impl Scene {
         if root.str_field("schema") != Some(SCHEMA) {
             return Err(bad(format!("schema must be {SCHEMA}")));
         }
+        only(
+            &root,
+            "scene",
+            &[
+                "schema",
+                "size_m",
+                "voxel_m",
+                "grid",
+                "fluid",
+                "materials",
+                "contacts",
+                "solids",
+                "components",
+                "sources",
+                "faces",
+                "gravity_m_s2",
+                "reference_temperature_k",
+                "expansion_per_k",
+                "fluid_enthalpy",
+                "internal_fans",
+                "resistances",
+                "transient",
+                "radiation",
+                "solver",
+                "limits",
+                "probes",
+                "output",
+                "study",
+                "grid_convergence",
+            ],
+        )?;
         let grid = match root.get("grid") {
             Some(zones) => {
                 if root.get("voxel_m").is_some() {
@@ -1049,12 +1149,24 @@ impl Scene {
                 fluid_source = Some(source);
                 properties
             }
-            Some(value) if value.as_object().is_some() => FluidProperties {
-                density_kg_m3: number(value, "density_kg_m3", "fluid")?,
-                specific_heat_j_kg_k: number(value, "specific_heat_j_kg_k", "fluid")?,
-                conductivity_w_m_k: number(value, "conductivity_w_m_k", "fluid")?,
-                kinematic_viscosity_m2_s: number(value, "kinematic_viscosity_m2_s", "fluid")?,
-            },
+            Some(value) if value.as_object().is_some() => {
+                only(
+                    value,
+                    "fluid",
+                    &[
+                        "density_kg_m3",
+                        "specific_heat_j_kg_k",
+                        "conductivity_w_m_k",
+                        "kinematic_viscosity_m2_s",
+                    ],
+                )?;
+                FluidProperties {
+                    density_kg_m3: number(value, "density_kg_m3", "fluid")?,
+                    specific_heat_j_kg_k: number(value, "specific_heat_j_kg_k", "fluid")?,
+                    conductivity_w_m_k: number(value, "conductivity_w_m_k", "fluid")?,
+                    kinematic_viscosity_m2_s: number(value, "kinematic_viscosity_m2_s", "fluid")?,
+                }
+            }
             Some(_) => {
                 return Err(bad(
                     "fluid must be \"dry-air-300k\" or an object of properties",
@@ -1064,15 +1176,24 @@ impl Scene {
         let mut materials = Vec::new();
         let mut solid_sources = Vec::new();
         let mut emissivities = Vec::new();
+        let mut emissivity_declared = false;
         let mut names = Vec::new();
-        for (i, item) in root
-            .get("materials")
-            .and_then(J::as_array)
-            .unwrap_or(&[])
-            .iter()
-            .enumerate()
-        {
+        for (i, item) in array_of(&root, "materials")?.iter().enumerate() {
             let at = format!("materials[{i}]");
+            only(
+                item,
+                &at,
+                &[
+                    "name",
+                    "source",
+                    "conductivity_w_m_k",
+                    "conductivity_table",
+                    "axis_conductivity_tables",
+                    "volumetric_heat_capacity_j_m3_k",
+                    "volumetric_heat_capacity_table_j_m3_k",
+                    "emissivity",
+                ],
+            )?;
             let name = item
                 .str_field("name")
                 .ok_or_else(|| bad(format!("{at}.name is required")))?;
@@ -1165,7 +1286,9 @@ impl Scene {
                         material
                     }
                 };
-            let emissivity = optional_number(item, "emissivity", &at)?.unwrap_or(0.0);
+            let declared = optional_number(item, "emissivity", &at)?;
+            emissivity_declared |= declared.is_some();
+            let emissivity = declared.unwrap_or(0.0);
             if !(0.0..=1.0).contains(&emissivity) {
                 return Err(bad(format!("{at}.emissivity must lie in [0, 1]")));
             }
@@ -1176,14 +1299,9 @@ impl Scene {
             return Err(bad("at most 65535 materials"));
         }
         let mut contacts = Vec::new();
-        for (i, item) in root
-            .get("contacts")
-            .and_then(J::as_array)
-            .unwrap_or(&[])
-            .iter()
-            .enumerate()
-        {
+        for (i, item) in array_of(&root, "contacts")?.iter().enumerate() {
             let at = format!("contacts[{i}]");
+            only(item, &at, &["between", "resistance_m2_k_w"])?;
             let pair = item
                 .get("between")
                 .and_then(J::as_array)
@@ -1215,14 +1333,16 @@ impl Scene {
             });
         }
         let mut solids = Vec::new();
-        for (i, item) in root
-            .get("solids")
-            .and_then(J::as_array)
-            .unwrap_or(&[])
-            .iter()
-            .enumerate()
-        {
+        for (i, item) in array_of(&root, "solids")?.iter().enumerate() {
             let at = format!("solids[{i}]");
+            let keys: &[&str] = if item.get("heatsink").is_some() {
+                &["material", "heatsink"]
+            } else if item.get("stl").is_some() {
+                &["material", "stl", "scale", "offset_m"]
+            } else {
+                &["material", "min_m", "max_m", "heatsink", "stl"]
+            };
+            only(item, &at, keys)?;
             let material = item
                 .str_field("material")
                 .ok_or_else(|| bad(format!("{at}.material is required")))?;
@@ -1255,6 +1375,21 @@ impl Scene {
             emissivities.push(0.0);
             for (i, item) in component_items.iter().enumerate() {
                 let at = format!("components[{i}]");
+                only(
+                    item,
+                    &at,
+                    &[
+                        "name",
+                        "min_m",
+                        "max_m",
+                        "board_side",
+                        "power_w",
+                        "junction_to_case_k_w",
+                        "junction_to_board_k_w",
+                        "heat_capacity_j_k",
+                        "heat_capacity_table_j_k",
+                    ],
+                )?;
                 let region = Aabb::parse(item, &at)?;
                 let (lo, hi) = cell_box(&region, &grid, &at)?;
                 let board_face = item
@@ -1307,14 +1442,9 @@ impl Scene {
             }
         }
         let mut sources = Vec::new();
-        for (i, item) in root
-            .get("sources")
-            .and_then(J::as_array)
-            .unwrap_or(&[])
-            .iter()
-            .enumerate()
-        {
+        for (i, item) in array_of(&root, "sources")?.iter().enumerate() {
             let at = format!("sources[{i}]");
+            only(item, &at, &["name", "power_w", "min_m", "max_m"])?;
             let power_w = number(item, "power_w", &at)?;
             if power_w < 0.0 {
                 return Err(bad(format!("{at}.power_w must be non-negative")));
@@ -1327,20 +1457,33 @@ impl Scene {
         }
         let mut faces = [FaceRule::Wall(ThermalFace::Adiabatic); 6];
         let face_table = root.get("faces");
-        if let Some(table) = face_table
-            && let Some(entries) = table.as_object()
-        {
-            for (key, _) in entries {
-                if !FACE_KEYS.contains(&key.as_str()) {
-                    return Err(bad(format!("faces.{key}: use x-, x+, y-, y+, z-, z+")));
-                }
-            }
+        if let Some(table) = face_table {
+            only(table, "faces", &FACE_KEYS)?;
         }
         for (slot, key) in faces.iter_mut().zip(FACE_KEYS) {
             let Some(rule) = face_table.and_then(|t| t.get(key)) else {
                 continue;
             };
             let at = format!("faces.{key}");
+            let names: Option<&[&str]> = match rule.str_field("type") {
+                Some("inlet") => Some(&["type", "velocity_m_s", "temperature_k"]),
+                Some("fan") => Some(&["type", "curve", "temperature_k"]),
+                Some("opening") => Some(&["type", "ambient_k", "pressure_pa"]),
+                Some("symmetry") => Some(&["type"]),
+                Some("wall") if rule.get("htc_w_m2_k").is_some() => Some(&[
+                    "type",
+                    "temperature_k",
+                    "heat_flux_w_m2",
+                    "htc_w_m2_k",
+                    "ambient_k",
+                ]),
+                // The air's temperature alone would leave the wall insulated.
+                Some("wall") => Some(&["type", "temperature_k", "heat_flux_w_m2", "htc_w_m2_k"]),
+                _ => None,
+            };
+            if let Some(names) = names {
+                only(rule, &at, names)?;
+            }
             *slot = match rule.str_field("type") {
                 Some("inlet") => FaceRule::Inlet {
                     velocity: vec3(rule, "velocity_m_s", &at)?,
@@ -1386,6 +1529,21 @@ impl Scene {
             Some(_) => Some(vec3(&root, "gravity_m_s2", "scene")?),
         };
         let solver = root.get("solver");
+        if let Some(solver) = solver {
+            only(
+                solver,
+                "solver",
+                &[
+                    "tolerance",
+                    "max_iterations",
+                    "turbulence",
+                    "turbulent_prandtl",
+                    "sgs",
+                    "energy_convection",
+                    "momentum_convection",
+                ],
+            )?;
+        }
         let tolerance = match solver {
             Some(s) => optional_number(s, "tolerance", "solver")?.unwrap_or(1e-6),
             None => 1e-6,
@@ -1419,6 +1577,19 @@ impl Scene {
         let mut internal_fans = Vec::new();
         for (i, item) in array_of(&root, "internal_fans")?.iter().enumerate() {
             let at = format!("internal_fans[{i}]");
+            only(
+                item,
+                &at,
+                &[
+                    "name",
+                    "axis",
+                    "at_m",
+                    "min_m",
+                    "max_m",
+                    "direction",
+                    "curve",
+                ],
+            )?;
             let patch = face_patch(item, &grid, &at)?;
             let blows_positive = match item.str_field("direction") {
                 Some("+") => true,
@@ -1439,6 +1610,19 @@ impl Scene {
             let at = format!("resistances[{i}]");
             resistances.push(match item.str_field("type") {
                 Some("grille") => {
+                    only(
+                        item,
+                        &at,
+                        &[
+                            "type",
+                            "axis",
+                            "at_m",
+                            "min_m",
+                            "max_m",
+                            "loss_coefficient",
+                            "free_area_ratio",
+                        ],
+                    )?;
                     let loss = match (
                         optional_number(item, "loss_coefficient", &at)?,
                         optional_number(item, "free_area_ratio", &at)?,
@@ -1459,6 +1643,17 @@ impl Scene {
                     }
                 }
                 Some("porous") => {
+                    only(
+                        item,
+                        &at,
+                        &[
+                            "type",
+                            "min_m",
+                            "max_m",
+                            "permeability_m2",
+                            "inertial_per_m",
+                        ],
+                    )?;
                     let (lo, hi) = cell_box(&Aabb::parse(item, &at)?, &grid, &at)?;
                     let permeability_m2 = per_axis(item, "permeability_m2", &at, f64::INFINITY)?;
                     let inertial_per_m = per_axis(item, "inertial_per_m", &at, 0.0)?;
@@ -1480,7 +1675,10 @@ impl Scene {
             });
         }
         let wall_seconds = match root.get("limits") {
-            Some(l) => optional_number(l, "wall_seconds", "limits")?.unwrap_or(3600.0),
+            Some(l) => {
+                only(l, "limits", &["wall_seconds"])?;
+                optional_number(l, "wall_seconds", "limits")?.unwrap_or(3600.0)
+            }
             None => 3600.0,
         };
         if !(wall_seconds > 0.0) {
@@ -1597,6 +1795,16 @@ impl Scene {
             ));
         }
         let transient = root.get("transient").map(Transient::parse).transpose()?;
+        if let Some(radiation) = root.get("radiation") {
+            only(
+                radiation,
+                "radiation",
+                &["surface_exchange", "patch_size", "rays_per_face", "seed"],
+            )?;
+        }
+        if let Some(output) = root.get("output") {
+            only(output, "output", &["vtk"])?;
+        }
         if transient.as_ref().is_some_and(|transient| {
             transient
                 .unsteady
@@ -1700,6 +1908,7 @@ impl Scene {
             wall_seconds,
             transient,
             emissivity: emissivities,
+            emissivity_declared,
             surface_exchange: match root
                 .get("radiation")
                 .and_then(|r| r.get("surface_exchange"))
@@ -1749,6 +1958,7 @@ impl Scene {
                 let mut probes = Vec::new();
                 for (i, item) in array_of(&root, "probes")?.iter().enumerate() {
                     let at = format!("probes[{i}]");
+                    only(item, &at, &["name", "at_m"])?;
                     let point = vec3(item, "at_m", &at)?;
                     if (0..3).any(|a| point[a] < 0.0 || point[a] > lengths[a]) {
                         return Err(bad(format!("{at}.at_m lies outside the domain")));
@@ -2123,6 +2333,8 @@ fn execute_unsteady(
     } else {
         NO_CLAIM
     };
+    let outside = material::outside_card_range(scene, domain, &run.temperature);
+    let no_claim = material::no_claim_with(&outside, no_claim);
     if json_mode || capture_json.is_some() {
         let mut out = format!(
             "{{\"schema\":{},\"status\":\"completed\",\"solver\":{},\"cells\":{},\"fluid_cells\":{},\"voxel_m\":{},\"graded\":{}",
@@ -2209,12 +2421,13 @@ fn execute_unsteady(
         if let Some(path) = &scene.vtk {
             let _ = write!(out, ",\"vtk\":{}", quote(&path.display().to_string()));
         }
+        out.push_str(&material::outside_range_json(&outside));
         let _ = writeln!(
             out,
             ",\"max_solid_temperature_k\":{},\"wall_s\":{},\"evidence\":\"Estimated\",\"no_claim\":{}}}",
             num_or_null(solids_max(&run.temperature)),
             num(wall_s)?,
-            quote(no_claim)
+            quote(&no_claim)
         );
         if let Some(slot) = capture_json {
             *slot = out.clone();
@@ -2255,6 +2468,9 @@ fn execute_unsteady(
     }
     if let Some(path) = &scene.vtk {
         let _ = writeln!(out, "vtk={}", path.display());
+    }
+    for row in &outside {
+        let _ = writeln!(out, "outside_card_range={row}");
     }
     let _ = writeln!(
         out,
@@ -2388,17 +2604,10 @@ fn execute(
             _ => unreachable!("filtered to fan faces"),
         },
     });
-    // Surface radiation: openings, inlets and fans are the surroundings at
-    // their temperatures; walls and symmetry planes are opaque.
+    // Surface radiation: walls are opaque and symmetry planes are mirrors.
     let radiation = scene.emissivity.iter().any(|e| *e > 0.0).then(|| {
-        let surroundings = scene.faces.map(|rule| match rule {
-            FaceRule::Inlet { temperature, .. } | FaceRule::Fan { temperature, .. } => {
-                Some(temperature)
-            }
-            FaceRule::Opening { ambient, .. } => Some(ambient),
-            FaceRule::Symmetry | FaceRule::Wall(_) => None,
-        });
-        let mut config = RadiationConfig::new(scene.emissivity.clone(), surroundings);
+        let mut config = RadiationConfig::new(scene.emissivity.clone(), scene.surroundings_k());
+        config.mirrors = scene.faces.map(|rule| matches!(rule, FaceRule::Symmetry));
         config.rays_per_face = scene.rays_per_face;
         config.seed = scene.ray_seed;
         config.surface_exchange = scene.surface_exchange;
@@ -2661,6 +2870,14 @@ fn execute(
         .iter()
         .map(|v| fs_math::det::sqrt(v.iter().map(|x| x * x).sum::<f64>()))
         .fold(0.0f64, f64::max);
+    let findings = findings::of_steady_solve(
+        scene,
+        &domain,
+        &flow.velocity_m_s,
+        averaged_steps.is_some(),
+        &energy,
+        gate,
+    )?;
     let r = &flow.report;
     let b = &energy.report.balance;
     // Storage is a physical contribution during a march, not a steady-balance
@@ -2699,6 +2916,8 @@ fn execute(
     } else {
         NO_CLAIM
     };
+    let outside = material::outside_card_range(scene, &domain, temperature);
+    let no_claim = material::no_claim_with(&outside, no_claim);
     if json_mode || capture_json.is_some() {
         let mut out = format!(
             "{{\"schema\":{},\"status\":\"completed\",\"solver\":{},\"cells\":{},\"fluid_cells\":{},\"voxel_m\":{},\"graded\":{}",
@@ -2914,11 +3133,25 @@ fn execute(
         if let Some(path) = &scene.vtk {
             let _ = write!(out, ",\"vtk\":{}", quote(&path.display().to_string()));
         }
+        out.push_str(&material::outside_range_json(&outside));
+        if !findings.is_empty() {
+            out.push_str(",\"warnings\":[");
+            for (i, finding) in findings.iter().enumerate() {
+                let _ = write!(
+                    out,
+                    "{}{{\"about\":{},\"message\":{}}}",
+                    if i > 0 { "," } else { "" },
+                    quote(finding.about),
+                    quote(&finding.message)
+                );
+            }
+            out.push(']');
+        }
         let _ = writeln!(
             out,
             ",\"wall_s\":{},\"evidence\":\"Estimated\",\"no_claim\":{}}}",
             num(wall_s)?,
-            quote(no_claim)
+            quote(&no_claim)
         );
         if let Some(slot) = capture_json {
             *slot = out.clone();
@@ -2927,7 +3160,12 @@ fn execute(
             return Ok(out);
         }
     }
-    let mut out = format!(
+    let mut out = String::new();
+    for finding in &findings {
+        let _ = writeln!(out, "warning={}: {}", finding.about, finding.message);
+    }
+    let _ = write!(
+        out,
         "status=completed\nsolver={solver_name}\ncells={}\nfluid_cells={}\nflow_iterations={}\nmass_residual={:e}\nmomentum_residual={:e}\ninflow_m3_s={:e}\noutflow_m3_s={:e}\nmax_speed_m_s={max_speed}\nenergy_balance_relative_residual={:e}\n",
         domain.cell_count(),
         domain.fluid_count(),
@@ -3020,6 +3258,9 @@ fn execute(
             v[0], v[1], v[2]
         );
     }
+    for row in &outside {
+        let _ = writeln!(out, "outside_card_range={row}");
+    }
     let _ = writeln!(
         out,
         "wall_s={wall_s:.2}\nevidence=Estimated\nno_claim={no_claim}"
@@ -3057,7 +3298,11 @@ fn execute_within_budget_capturing(
     capture_json: Option<&mut String>,
 ) -> Result<String> {
     let gate = CancelGate::new();
-    let duration = Duration::from_secs_f64(scene.wall_seconds);
+    let duration = Duration::try_from_secs_f64(scene.wall_seconds)
+        .map_err(|_| bad("limits.wall_seconds is outside the timer's range"))?;
+    if duration.is_zero() || std::time::Instant::now().checked_add(duration).is_none() {
+        return Err(bad("limits.wall_seconds is outside the timer's range"));
+    }
     std::thread::scope(|scope| {
         let (stop, stopped) = std::sync::mpsc::channel::<()>();
         let gate_ref = &gate;
@@ -3071,7 +3316,18 @@ fn execute_within_budget_capturing(
         });
         let result = execute(scene, &gate, json_mode, capture_json);
         let _ = stop.send(());
-        result
+        // Only the timer above asks this gate to stop.
+        result.map_err(|failure| Failure {
+            message: if failure.code == "cooling-cht-cancelled" {
+                format!(
+                    "stopped at its time limit of {} s (`limits.wall_seconds`) before it finished",
+                    scene.wall_seconds
+                )
+            } else {
+                failure.message
+            },
+            ..failure
+        })
     })
 }
 
@@ -3243,6 +3499,15 @@ fn build_cht_claims(parsed: &J, scene_hash: fs_blake3::ContentHash) -> Vec<fs_pa
         }
     };
     let no_claim = parsed.str_field("no_claim").unwrap_or(NO_CLAIM);
+    let warnings = match parsed.get("warnings") {
+        Some(J::Array(rows)) => rows
+            .iter()
+            .filter_map(|row| row.str_field("message"))
+            .fold(String::new(), |all, message| {
+                format!("{all} Warning: {message}.")
+            }),
+        _ => String::new(),
+    };
     let schema = parsed.str_field("schema").unwrap_or(RESULT_SCHEMA);
     let mut claims = Vec::new();
 
@@ -3267,7 +3532,7 @@ fn build_cht_claims(parsed: &J, scene_hash: fs_blake3::ContentHash) -> Vec<fs_pa
             claims.push(Claim::estimated(
                 "cooling-cht.energy-balance",
                 format!(
-                    "Voxel CHT ({solver}, cells={cells}, fluid_cells={fluid_cells}, scene={}): source_w={src_w:.9e}, boundary_outflow_w={bnd_w:.9e}, advective_outflow_w={adv_w:.9e}, balance_relative_residual={bal_res:.3e}. {L4_SCOPE_NOTE} {no_claim}",
+                    "Voxel CHT ({solver}, cells={cells}, fluid_cells={fluid_cells}, scene={}): source_w={src_w:.9e}, boundary_outflow_w={bnd_w:.9e}, advective_outflow_w={adv_w:.9e}, balance_relative_residual={bal_res:.3e}.{warnings} {L4_SCOPE_NOTE} {no_claim}",
                     scene_hash.to_hex()
                 ),
                 "cli.cooling-cht/energy-balance",
@@ -3312,7 +3577,7 @@ fn build_cht_claims(parsed: &J, scene_hash: fs_blake3::ContentHash) -> Vec<fs_pa
             claims.push(Claim::estimated(
                 "cooling-cht.max-solid-temperature",
                 format!(
-                    "Voxel CHT max solid temperature (scene={}): max_solid_temperature_k={t_max:.9e} K. {L4_SCOPE_NOTE}",
+                    "Voxel CHT max solid temperature (scene={}): max_solid_temperature_k={t_max:.9e} K.{warnings} {L4_SCOPE_NOTE}",
                     scene_hash.to_hex()
                 ),
                 "cli.cooling-cht/max-solid-temperature",
@@ -3499,31 +3764,11 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
             "declare either a study or a grid_convergence block, not both",
         ))
     } else if root.get("study").is_some() {
-        if ledger_path.is_some() && !json_mode {
-            Err(bad(
-                "`--ledger` with a `study` block requires `--json` mode",
-            ))
-        } else {
-            study::run(&root, &base, json_mode).map(|out| {
-                if ledger_path.is_some() {
-                    captured_json.clone_from(&out);
-                }
-                out
-            })
-        }
+        let slot = ledger_path.map(|_| &mut captured_json);
+        study::run(&root, &base, json_mode, slot)
     } else if root.get("grid_convergence").is_some() {
-        if ledger_path.is_some() && !json_mode {
-            Err(bad(
-                "`--ledger` with a `grid_convergence` block requires `--json` mode",
-            ))
-        } else {
-            convergence::run(&root, &base, json_mode).map(|out| {
-                if ledger_path.is_some() {
-                    captured_json.clone_from(&out);
-                }
-                out
-            })
-        }
+        let slot = ledger_path.map(|_| &mut captured_json);
+        convergence::run(&root, &base, json_mode, slot)
     } else {
         match Scene::from_root(&root, &base) {
             Ok(scene) => {

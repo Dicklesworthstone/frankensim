@@ -1008,6 +1008,99 @@ fn g1_chip_footprint_power_enters_through_the_declared_surface() {
         (shifted[0] - centre[0]).abs() < 0.01,
         "x barely moves: {centre:?} -> {shifted:?}"
     );
+
+    // The body holds a 1.12 degree tet that a single solve accepts, so its
+    // ladder must run too. The three maxima are those of the same linear
+    // elements on the same meshes, assembled and solved outside FrankenSim
+    // (scipy, 2026-12-22); hexahedra in CalculiX 2.21 converge to 302.77 K.
+    let ladder = dir.join("heatsink-fan-chip-ladder.fsim");
+    let refined = declared
+        .replace(":fidelity \"auto\"", ":fidelity \"ladder\"")
+        .replace(":solve-time 60.0s", ":solve-time 900.0s")
+        .replace(":memory-bytes 67108864", ":memory-bytes 268435456");
+    std::fs::write(&ladder, refined).unwrap();
+    let text = solve_chip(&ladder, "ladder");
+    let rungs = text.split("\"ladder\":").nth(1).expect("ladder block");
+    for (rung, expected) in [302.690_334, 302.733_909, 302.759_359]
+        .into_iter()
+        .enumerate()
+    {
+        let row = rungs
+            .split(&format!("\"rung\":{rung},"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no rung {rung}: {text}"));
+        let hottest = number_after(row, "\"t_max_k\":");
+        assert!(
+            (hottest - expected).abs() < 2e-4,
+            "rung {rung}: {hottest} K, outside FrankenSim {expected} K"
+        );
+    }
+}
+
+#[test]
+fn g0_a_run_that_meets_its_time_limit_names_the_line_to_raise() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = scratch("time-limit");
+    let project = dir.join("chip.fsim");
+    let declared =
+        std::fs::read_to_string(root.join("examples/heatsink-fan/heatsink-fan-chip.fsim")).unwrap();
+    let short = declared.replace(":solve-time 60.0s", ":solve-time 1e-6s");
+    assert_ne!(short, declared);
+    std::fs::write(&project, short).unwrap();
+    let stl = root.join("examples/heatsink-fan/heatsink-chip.stl");
+    let pack = root.join("data/reference-project/aa6061.fsmcdpk");
+    let ledger = dir.join("chip.db");
+    let [project, stl, pack, ledger] =
+        [&project, &stl, &pack, &ledger].map(|path| path.to_string_lossy().into_owned());
+    let imported = run(args(&[
+        "--json",
+        "import",
+        &project,
+        &stl,
+        &ledger,
+        "--unit",
+        "m",
+        "--max-hole-edges",
+        "0",
+    ]));
+    assert_eq!(imported.exit_code, exit::SUCCESS, "{}", imported.stderr);
+    let stopped = run(args(&[
+        "--json",
+        "solve",
+        &project,
+        &ledger,
+        "--materials",
+        &pack,
+    ]));
+    assert_eq!(stopped.exit_code, exit::BUDGET, "{}", stopped.stderr);
+    assert!(
+        !stopped.stderr.contains("core-seconds"),
+        "{}",
+        stopped.stderr
+    );
+    for words in [
+        "cli-solve-budget-exceeded",
+        "s of elapsed time",
+        "busy machine",
+        "raise `:solve-time` in the project's budgets (now 0.000001 s)",
+    ] {
+        assert!(
+            stopped.stderr.contains(words),
+            "{words}: {}",
+            stopped.stderr
+        );
+    }
+
+    // The advice not to resume is true.
+    let id = stopped.stdout.split("\"run\":\"").nth(1).unwrap();
+    let id = &id[..id.find('"').unwrap()];
+    let again = run(args(&["--json", "solve", "--resume", id, &ledger]));
+    assert_eq!(again.exit_code, exit::REFUSED, "{}", again.stderr);
+    assert!(
+        again.stderr.contains("cli-solve-resume-budget"),
+        "{}",
+        again.stderr
+    );
 }
 
 #[test]
@@ -1377,6 +1470,215 @@ fn g1_surface_mean_over_the_whole_skin_equals_the_energy_balance_exactly() {
     );
 }
 
+/// A closed prism of `n` equal sides about the z axis, between two radii
+/// (`None`: solid), as the triangles a file would hold.
+fn round_part(outer: f64, bore: Option<f64>, height: f64, n: u32) -> Vec<[[f64; 3]; 3]> {
+    let corner = |radius: f64, k: u32, z: f64| {
+        let (sin, cos) = (f64::from(k % n) * std::f64::consts::TAU / f64::from(n)).sin_cos();
+        [radius * cos, radius * sin, z]
+    };
+    let mut triangles = Vec::new();
+    let mut quad = |[a, b, c, d]: [[f64; 3]; 4]| {
+        triangles.push([a, b, c]);
+        triangles.push([a, c, d]);
+    };
+    for k in 0..n {
+        let rim = |radius, z| (corner(radius, k, z), corner(radius, k + 1, z));
+        let ((a, b), (c, d)) = (rim(outer, 0.0), rim(outer, height));
+        quad([a, b, d, c]);
+        if let Some(bore) = bore {
+            let ((e, f), (g, h)) = (rim(bore, 0.0), rim(bore, height));
+            quad([e, g, h, f]);
+            quad([a, e, f, b]);
+            quad([c, d, h, g]);
+        }
+    }
+    if bore.is_none() {
+        for k in 1..n - 1 {
+            let cap = |z| {
+                [
+                    corner(outer, 0, z),
+                    corner(outer, k, z),
+                    corner(outer, k + 1, z),
+                ]
+            };
+            let [a, b, c] = cap(0.0);
+            triangles.extend([[a, c, b], cap(height)]);
+        }
+    }
+    triangles
+}
+
+/// Write a part as a binary STL file, import it, solve the project and return
+/// its conduction and quantity receipts. `project` gets the file's hash.
+fn solve_round_part(
+    tag: &str,
+    triangles: &[[[f32; 3]; 3]],
+    project: impl Fn(&str) -> String,
+) -> (String, String) {
+    let mut stl = vec![0u8; 80];
+    stl.extend(u32::try_from(triangles.len()).unwrap().to_le_bytes());
+    for triangle in triangles {
+        // A zero normal: readers take it from the corners.
+        stl.extend([0u8; 12]);
+        stl.extend(triangle.iter().flatten().flat_map(|x| x.to_le_bytes()));
+        stl.extend([0u8; 2]);
+    }
+    let hash = stl.iter().fold(0xcbf2_9ce4_8422_2325u64, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let dir = scratch(tag);
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let (fsim, body, ledger) = (path("part.fsim"), path("part.stl"), path("part.db"));
+    std::fs::write(&body, stl).unwrap();
+    std::fs::write(&fsim, project(&format!("{hash:016x}"))).unwrap();
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let pack = root.join("data/reference-project/aa6061.fsmcdpk");
+    let holes = ["--unit", "m", "--max-hole-edges", "0"];
+    let imported = run(args(
+        &[&["import", &fsim, &body, &ledger][..], &holes[..]].concat(),
+    ));
+    assert_eq!(imported.exit_code, exit::SUCCESS, "{}", imported.stderr);
+    let pack = pack.to_string_lossy();
+    let solved = run(args(&[
+        "--json",
+        "solve",
+        &fsim,
+        &ledger,
+        "--materials",
+        &pack,
+    ]));
+    assert_eq!(solved.exit_code, exit::SUCCESS, "{}", solved.stderr);
+    let run_id = solved.stdout.split("\"run\":\"").nth(1).unwrap();
+    let ledger = fs_ledger::Ledger::open(&ledger).unwrap();
+    let receipts = stage_receipt_hashes(&ledger, &run_id[..64]);
+    let read = |stage: usize| receipt_text(&ledger, &receipts[stage]);
+    (read(4), read(5))
+}
+
+/// The plate-hole example with `edits` applied, each to text it holds once.
+fn plate_hole_project(edits: &[(&str, &str)]) -> String {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let example = root.join("examples/plate-hole/plate-hole.fsim");
+    let mut text = std::fs::read_to_string(example).unwrap();
+    for (from, to) in edits {
+        assert_eq!(text.matches(from).count(), 1, "{from}");
+        text = text.replace(from, to);
+    }
+    text
+}
+
+#[test]
+fn g1_a_turned_disc_with_a_round_hole_solves_to_its_exact_energy_balance() {
+    // Bead frankensim-k8qp0. A round face with a round hole, turned out of the
+    // axes and rounded to the single precision of a binary STL file, could not
+    // be meshed. All 2 W leave by uniform h = 10 W/m^2/K, so the area mean of
+    // the skin is 293.15 K + P / (h A) whatever the mesh, with A from the file.
+    let (sin, cos) = 0.54f64.sin_cos();
+    let turn = |[x, y, z]: [f64; 3]| {
+        let (y, z) = (cos * y - sin * z, sin * y + cos * z);
+        [cos * x - sin * y, sin * x + cos * y, z]
+    };
+    let part = round_part(0.030, Some(0.008), 0.004, 48);
+    let file: Vec<_> = part
+        .iter()
+        .map(|t| t.map(|p| turn(p).map(|x| x as f32)))
+        .collect();
+    let area: f64 = file
+        .iter()
+        .map(|t| {
+            let [a, b, c] = t.map(|p| p.map(f64::from));
+            let side = |p: [f64; 3]| [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let (u, v) = (side(b), side(c));
+            let twice = [
+                u[1] * v[2] - u[2] * v[1],
+                u[2] * v[0] - u[0] * v[2],
+                u[0] * v[1] - u[1] * v[0],
+            ];
+            0.5 * twice.iter().map(|x| x * x).sum::<f64>().sqrt()
+        })
+        .sum();
+    let [x, y, z] = turn([0.019, 0.0003, 0.0021]);
+    let (conduction, quantities) = solve_round_part("round-hole", &file, |hash| {
+        plate_hole_project(&[
+            ("a0cb3d5835b363b6", hash),
+            ("(vec3 -1e-6 -1e-6 -1e-6)", "(vec3 -1.0 -1.0 -1.0)"),
+            ("(vec3 0.060001 0.040001 0.004001)", "(vec3 1.0 1.0 1.0)"),
+            (
+                "(vec3 0.01m 0.01m 0.002m)",
+                &format!("(vec3 {x:?}m {y:?}m {z:?}m)"),
+            ),
+        ])
+    });
+    assert!(conduction.contains("\"whole_walls\":{"), "{conduction}");
+    let steepest = number_after(&conduction, "\"min_dihedral_deg\":");
+    assert!(steepest >= 1.0, "{conduction}");
+    let row = quantities
+        .split("\"name\":\"surface-mean-temperature\"")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no surface-mean row in {quantities}"));
+    let mean = number_after(row, "\"value\":");
+    let exact = 293.15 + 2.0 / (10.0 * area);
+    eprintln!("skin mean {mean} K vs exact {exact} K");
+    assert!((mean - exact).abs() < 2e-5, "{mean} K vs {exact} K");
+}
+
+#[test]
+fn g1_a_round_pin_conducts_like_a_bar() {
+    // Bead frankensim-k8qp0. Heat enters one end of a round pin, the other is
+    // held and the side is insulated: the hottest point is T0 + q L / k, which
+    // linear elements hold exactly on any mesh. The heat that enters is the
+    // flux times the area of the end, so that face is meshed over all its area.
+    let (radius, length, sides) = (0.005, 0.040, 32);
+    let part = round_part(radius, None, length, sides);
+    let file: Vec<_> = part
+        .iter()
+        .map(|t| t.map(|p| p.map(|x| x as f32)))
+        .collect();
+    let (conduction, _) = solve_round_part("round-pin", &file, |hash| {
+        plate_hole_project(&[
+            ("a0cb3d5835b363b6", hash),
+            (
+                "(vec3 -1e-6 -1e-6 -1e-6) :max (vec3 0.060001 0.040001 0.004001)",
+                "(vec3 -1.0 -1.0 -0.0001) :max (vec3 1.0 1.0 0.0001)",
+            ),
+            (
+                "(assign :artifact \"plate\" :target \"skin\"",
+                "(assign :artifact \"plate\" :target \"cooled\" :length-unit \"m\" :selector \
+                 (box :min (vec3 -1.0 -1.0 0.0399) :max (vec3 1.0 1.0 0.0401) :tolerance 1e-6) \
+                 :allow-overlap true) (assign :artifact \"plate\" :target \"skin\"",
+            ),
+            (
+                ":display \"Whole exterior surface, hole walls included\")",
+                ":display \"Heated end\") \
+                 (surface :parent \"plate\" :name \"cooled\" :display \"Held end\")",
+            ),
+            (":watts 2.0kg", ":watts 0.0kg"),
+            (":adiabatic-remainder false", ":adiabatic-remainder true"),
+            ("(vec3 0.01m 0.01m 0.002m)", "(vec3 0.0003m 0.0002m 0.019m)"),
+            (
+                "(convection :target \"metal\" :coefficient 10.0kg·s^-3·K^-1 :reference-temperature 293.15K)",
+                "(fixed-temperature :target \"cooled\" :temperature 293.15K) \
+                 (heat-flux :target \"skin\" :outward-flux -80000.0kg·s^-3)",
+            ),
+        ])
+    });
+    assert!(conduction.contains("\"whole_walls\":{"), "{conduction}");
+    let field = |key: &str| number_after(&conduction, &format!("\"{key}\":"));
+    let angle = std::f64::consts::TAU / f64::from(sides);
+    let end_area = 0.5 * f64::from(sides) * radius * radius * angle.sin();
+    let entered = -field("neumann_out_w");
+    assert!(
+        (entered / (80000.0 * end_area) - 1.0).abs() < 1e-6,
+        "{entered} W"
+    );
+    let temperature = conduction.split("\"temperature\":{").nth(1).unwrap();
+    let hottest = number_after(temperature, "\"max\":");
+    let exact = 293.15 + 80000.0 * length / 167.0;
+    eprintln!("pin end {hottest} K vs exact {exact} K");
+    assert!((hottest - exact).abs() < 2e-5, "{hottest} K vs {exact} K");
+}
+
 #[test]
 fn g1_a_passive_heatsink_converges_on_the_natural_convection_card() {
     // fsim v10: the same heatsink with no fan, cooled by buoyant air through
@@ -1570,6 +1872,9 @@ fn g1_a_passive_heatsink_also_radiates_and_runs_cooler() {
         maximum < 316.73,
         "radiation must cool the passive part below 316.74 K, got {maximum}"
     );
+    // Both coefficients follow the wall, and the rounding term is there all the same.
+    let roundoff = text.split("\"roundoff\":").nth(1).expect("roundoff term");
+    assert!(roundoff.starts_with("{\"state\":\"measured\""), "{roundoff:.300}");
 }
 
 #[test]
@@ -2566,7 +2871,7 @@ fn g1_frankenscript_study_program_matches_the_study_verb() {
             .replace(":mesh-level 5", ":mesh-level 2")
             .replace(":max-iterations 32", ":max-iterations 3")
             .replace(":steps 32", ":steps 3")
-            .replace(":move-cells 0.35", ":move-cells 0.05")
+            .replace(":move-cells 0.5", ":move-cells 0.05")
             .replace(":nucleation-period 4", ":nucleation-period 0"),
     )
     .expect("study writes");
@@ -2796,4 +3101,208 @@ fn g1_pcb_slab_corpus_body_conducts_exact_heat_and_jump_across_declared_joint() 
     assert!((field("heat_rate_a_to_b_w") + 0.12).abs() < 2e-5, "{text}");
     assert!((field("mean_jump_k") + 10.0).abs() < 2e-4, "{text}");
     assert!(field("relative_closure") < 1e-6, "{text}");
+}
+
+/// An STL box of two triangles a side, as a drawing program writes it.
+fn box_stl(x: [f64; 2], y: [f64; 2], z: [f64; 2]) -> Vec<u8> {
+    let corners = fs_mesh::box_vertices(x[0], x[1], y[0], y[1], z[0], z[1]);
+    let mut text = String::from("solid body\n");
+    for triangle in fs_mesh::box_triangles(0) {
+        text += "facet normal 0 0 0\nouter loop\n";
+        for [x, y, z] in triangle.map(|corner| corners[corner as usize]) {
+            text += &format!("vertex {x:?} {y:?} {z:?}\n");
+        }
+        text += "endloop\nendfacet\n";
+    }
+    (text + "endsolid body\n").into_bytes()
+}
+
+#[test]
+fn g1_chips_on_a_larger_board_leave_the_rest_of_it_cooled() {
+    // A 60 x 40 x 2 mm aluminium board carries two chips of different size,
+    // each a plain STL box that shares no triangle with the board. The heat of
+    // both leaves through the board's own surface, all of it but the two
+    // footprints: 293.15 K + P / (h A) is the board's mean temperature, and
+    // 2 mm of aluminium hold its coldest point close under that. The joints'
+    // areas, heat rates and temperature steps are exact.
+    const COEFFICIENT: f64 = 25.0;
+    const RESISTANCE: f64 = 0.1;
+    let (board_x, board_y) = ([0.0, 0.06], [0.0, 0.04]);
+    let chips = [
+        ([0.01, 0.022], [0.0125, 0.0275], 0.05),
+        ([0.036, 0.046], [0.02, 0.028], 0.03),
+    ];
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let dir = scratch("two-chips");
+    let hash = |bytes: &[u8]| {
+        let step =
+            |hash: u64, &byte: &u8| (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+        format!("{:016x}", bytes.iter().fold(0xcbf2_9ce4_8422_2325, step))
+    };
+    let mut hashes = Vec::new();
+    for (name, bytes) in [
+        ("board.stl", box_stl(board_x, board_y, [0.0, 0.002])),
+        ("one.stl", box_stl(chips[0].0, chips[0].1, [0.002, 0.005])),
+        ("two.stl", box_stl(chips[1].0, chips[1].1, [0.002, 0.005])),
+    ] {
+        hashes.push(hash(&bytes));
+        std::fs::write(dir.join(name), bytes).expect("STL");
+    }
+
+    // The shipped board and spreader, with a second part on the same face.
+    let mut text = std::fs::read_to_string(root.join("examples/pcb-slab/pcb-slab.fsim"))
+        .expect("pcb-slab project");
+    let mut swap = |old: &str, new: String| {
+        assert_eq!(text.matches(old).count(), 1, "{old}");
+        text = text.replace(old, &new);
+    };
+    let seed = |chip: usize| {
+        let (x, y, _) = chips[chip];
+        let middle = [f64::midpoint(x[0], x[1]), f64::midpoint(y[0], y[1])];
+        format!(":seed (vec3 {:?}m {:?}m 0.0035m))", middle[0], middle[1])
+    };
+    swap("d9cac1b46d41ac6e", hashes[0].clone());
+    swap(
+        r#"(artifact :role "spreader-body" :format "stl" :source-hash "9a20a8eb8b6885d2" :parser "0.0.1")"#,
+        format!(
+            r#"(artifact :role "spreader-body" :format "stl" :source-hash "{}" :parser "0.0.1") (artifact :role "chip-body" :format "stl" :source-hash "{}" :parser "0.0.1")"#,
+            hashes[1], hashes[2]
+        ),
+    );
+    swap(
+        ":solve-time 60.0s :memory-bytes 67108864",
+        ":solve-time 1800.0s :memory-bytes 1073741824".to_string(),
+    );
+    swap(
+        ":offset 0.0032 :side at-most",
+        ":offset 0.002 :side at-most".to_string(),
+    );
+    swap(
+        r#":offset 0.0032 :side at-least :tolerance 0.0) :allow-overlap false)"#,
+        r#":offset 0.002 :side at-least :tolerance 0.0) :allow-overlap false) (assign :artifact "chip-body" :target "chip" :length-unit "m" :selector (half-space :normal (vec3 0.0 0.0 1.0) :offset 0.002 :side at-least :tolerance 0.0) :allow-overlap false) (assign :artifact "substrate-body" :target "substrate-chip-joint" :length-unit "m" :selector (box :min (vec3 0.0 0.0 0.002) :max (vec3 0.06 0.04 0.002) :tolerance 1e-7) :allow-overlap true)"#.to_string(),
+    );
+    swap(
+        "(box :min (vec3 0.0 0.0 0.0032) :max (vec3 0.04 0.03 0.0032) :tolerance 1e-7)",
+        "(box :min (vec3 0.0 0.0 0.002) :max (vec3 0.06 0.04 0.002) :tolerance 1e-7)".to_string(),
+    );
+    swap(
+        r#":display "Metal thermal spreader")"#,
+        r#":display "Metal thermal spreader") (region :parent "pcb" :name "chip" :display "Chip")"#
+            .to_string(),
+    );
+    swap(
+        r#":from "substrate" :to "spreader")"#,
+        r#":from "substrate" :to "spreader") (interface :parent "assembly" :name "substrate-chip-joint" :display "Substrate-to-chip contact plane" :from "substrate" :to "chip")"#.to_string(),
+    );
+    let binding = r#" :card "2117f2e3d70c07676e8776654aee88a45d4a36cc42852f17bdbb20672609b48e" :state "AA6061/wrought/T6 rev 0" :temp-lo 233.15K :temp-hi 398.15K :source "pcb-slab-example")"#;
+    swap(
+        &format!(r#"(binding :region "spreader"{binding}"#),
+        format!(r#"(binding :region "spreader"{binding} (binding :region "chip"{binding}"#),
+    );
+    let card = r#" :card "9d8569913f349286b31c281c0421131bb4c175aec9c285969d7214468429cf76" :source "pcb-slab-example" :class "dry-contact" :pressure 1000000.0kg·m^-1·s^-2 :pressure-half-width 100000.0kg·m^-1·s^-2 :finish "fixture-machined")"#;
+    swap(
+        &format!(r#"(card :interface "substrate-spreader-joint"{card}"#),
+        format!(
+            r#"(card :interface "substrate-spreader-joint"{card} (card :interface "substrate-chip-joint"{card}"#
+        ),
+    );
+    swap(
+        r#"(dissipation :region "spreader" :watts 0.12kg·m^2·s^-3 :duty 1.0)"#,
+        format!(
+            r#"(dissipation :region "spreader" :watts {:?}kg·m^2·s^-3 :duty 1.0) (dissipation :region "chip" :watts {:?}kg·m^2·s^-3 :duty 1.0)"#,
+            chips[0].2, chips[1].2
+        ),
+    );
+    swap(
+        ":seed (vec3 0.02m 0.015m 0.0016m)",
+        ":seed (vec3 0.03m 0.02m 0.001m)".to_string(),
+    );
+    swap(
+        ":seed (vec3 0.02m 0.015m 0.004m))",
+        format!(r#"{} (region :name "chip" {}"#, seed(0), seed(1)),
+    );
+    swap(
+        r#"(fixed-temperature :target "substrate" :temperature 293.15K)"#,
+        format!(
+            r#"(convection :target "substrate" :coefficient {COEFFICIENT:?}kg·s^-3·K^-1 :reference-temperature 293.15K)"#
+        ),
+    );
+    let project = dir.join("two-chips.fsim");
+    std::fs::write(&project, &text).expect("project");
+
+    let path = |name: &str| dir.join(name).to_string_lossy().into_owned();
+    let (project, ledger_path) = (path("two-chips.fsim"), path("two-chips.db"));
+    let imported = run(args(&[
+        "--json",
+        "import",
+        &project,
+        &path("board.stl"),
+        &path("one.stl"),
+        &path("two.stl"),
+        &ledger_path,
+        "--unit",
+        "m",
+        "--max-hole-edges",
+        "0",
+    ]));
+    assert_eq!(imported.exit_code, exit::SUCCESS, "{}", imported.stderr);
+    let solved = run(args(&[
+        "--json",
+        "solve",
+        &project,
+        &ledger_path,
+        "--materials",
+        &root
+            .join("data/reference-project/aa6061.fsmcdpk")
+            .to_string_lossy(),
+        "--interfaces",
+        &root
+            .join("examples/contact-pair/cold-hot.fsintpk")
+            .to_string_lossy(),
+    ]));
+    assert_eq!(solved.exit_code, exit::SUCCESS, "{}", solved.stderr);
+    let run_id = solved
+        .stdout
+        .split("\"run\":\"")
+        .nth(1)
+        .and_then(|rest| rest.get(..64))
+        .expect("run id");
+    let ledger = fs_ledger::Ledger::open(&ledger_path).expect("ledger");
+    let receipts = stage_receipt_hashes(&ledger, run_id);
+    let text = receipt_text(&ledger, &receipts[4]);
+
+    let (mut watts, mut footprints) = (0.0, 0.0);
+    for (joint, (x, y, power)) in ["substrate-spreader-joint", "substrate-chip-joint"]
+        .into_iter()
+        .zip(chips)
+    {
+        let area = (x[1] - x[0]) * (y[1] - y[0]);
+        watts += power;
+        footprints += area;
+        let row = text
+            .split(&format!("{{\"interface\":\"{joint}\""))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no `{joint}` in {text}"));
+        for (key, expected) in [
+            ("area_m2", area),
+            ("heat_rate_a_to_b_w", -power),
+            ("mean_jump_k", -power * RESISTANCE / area),
+        ] {
+            let value = number_after(row, &format!("\"{key}\":"));
+            assert!(
+                (value / expected - 1.0).abs() < 1e-6,
+                "{joint}: {key} {value}, expected {expected}"
+            );
+        }
+    }
+    let (width, depth) = (board_x[1], board_y[1]);
+    let outside = 2.0 * (width * depth + width * 0.002 + depth * 0.002);
+    let mean = watts / (COEFFICIENT * (outside - footprints));
+    let coldest = number_after(&text, "\"min\":") - 293.15;
+    assert!(
+        coldest < mean && coldest > 0.9 * mean,
+        "the board's coldest point is {coldest} K above the air; its mean must be {mean} K"
+    );
+    let robin = number_after(&text, "\"robin_out_w\":");
+    assert!((robin / watts - 1.0).abs() < 1e-6, "{robin} W leave");
 }

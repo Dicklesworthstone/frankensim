@@ -1,0 +1,12 @@
+bracket
+  # A plate, held along its left side, with a load on its right side. Where does the material belong?
+  # Change a line and run it again: frankensim run <this file>
+  # Whatever no line says is assumed, and listed in the answer with what it is worth.
+
+  material    aluminum 2024-T3            # or your own numbers: 200 GPa, poisson 0.26
+  plate       100 x 100 x 6 mm            # width x height x thickness; width and height alike
+  load        2 kN over 25 mm             # straight down, on the middle of the right side
+  use         45 % of the plate           # the rest is cut away
+  keep        bend below 0.1 mm           # at the load
+
+  # The answer says how far the load moves. It says nothing about whether the bracket breaks.

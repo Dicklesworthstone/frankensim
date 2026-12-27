@@ -412,8 +412,15 @@ srm_rel = abs(psrm["slab_heat_rate"][0] - q_srm) / q_srm
 assert srm_rel <= 1e-12 and psrm["stationary.residual_norm"][0] == 0.0, (srm_rel, psrm)
 r_srm = e_srm["qoi_budget"]["requirements"][0]
 byk_srm = {t["kind"]: t for t in r_srm["terms"]}
-assert r_srm["outcome"] == "indeterminate" and r_srm["unmeasured_terms"] == ["model-form"], r_srm
-assert [t["kind"] for t in r_srm["terms"]] == CANON_TERMS and byk_srm["model-form"]["state"] == "no-data", r_srm
+assert r_srm["outcome"] == "pass" and r_srm["unmeasured_terms"] == [], r_srm
+assert [t["kind"] for t in r_srm["terms"]] == CANON_TERMS and byk_srm["model-form"]["state"] == "measured", r_srm
+# What the source cannot see: conductivity off its measured average in the 0.1 K of tolerance outside the 20 K span.
+# That average is the card's at the mean of the faces, which their tolerances move by 0.05 K at most.
+f_srm = lambda t: 0.00111 - 0.0000424 * 41.0 + 0.000115 * t
+up_srm = (20.0 * f_srm(313.0) * 1.015 - 4.25 * f_srm(293.0) * 0.985) / 15.75 - 0.985 * f_srm(297.10)
+lo_srm = 1.015 * f_srm(297.20) - (20.0 * f_srm(281.0) * 0.985 - 3.95 * f_srm(301.0) * 1.015) / 16.05
+form_srm = max(up_srm, lo_srm) * 0.2505**2 / 0.01318 * 0.1
+assert abs(byk_srm["model-form"]["value"] - form_srm) < 1e-9 and 1.7e-3 < form_srm < 1.9e-3, (byk_srm["model-form"], form_srm)
 assert all(byk_srm[k]["state"] == "measured" and byk_srm[k]["value"] > 0.0 for k in ("roundoff", "parameters", "geometry", "boundary-conditions", "measurement")), byk_srm
 joint_hi = 1.015 * k_srm * 0.2505**2 * 20.1 / 0.01318 + 0.005
 assert abs(q_srm + sum(byk_srm[k]["value"] for k in ("parameters", "geometry", "boundary-conditions", "measurement")) - joint_hi) < 1e-11, byk_srm

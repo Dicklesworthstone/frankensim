@@ -7,7 +7,8 @@
 //! - `walkin-v2`: Walk-In v2 (`KM2.3` evaporator frost UA decay, `+25%` condenser
 //!   fouling, defrost collision avoidance, `95 F` air-cooled ice-machine derating)
 //!   + Stage-1 ice-bath T-1/T-0 spread optimizer under CVaR robustness.
-//! - `qsr-whatif`: Law V-L16 clean 5D QSR peak-rush & UHC `fldt.physics.surrogate_pack.v1`
+//! - `qsr-whatif`: a demonstration with built-in numbers ([`QSR_WHATIF_DEMONSTRATION`], on every output): a
+//!   `fldt.physics.surrogate_pack.v1` of made-up quick-service curves
 //!   + `FSSURPK\0` binary pack compiler + format-9 [`EvidencePackage`] verified by
 //!   [`fs_checker::check`], emitting explicit `is_commitment = false` projections.
 //!
@@ -28,13 +29,13 @@ use std::path::Path;
 use fs_blake3::hash_bytes;
 use fs_package::{Claim, EvidencePackage, Provenance};
 use fs_surrogate::kitchen_opt::{
-    CombiProteinSpec, DefrostWindow, IceMachineSpec, QSR_WHATIF_ARCHETYPE_ID, QsrRushQuery,
-    WalkInV2Config, compile_qsr_whatif_pack, evaluate_qsr_whatif, optimize_combi_cook_yield,
-    optimize_walkin_v2_icebath,
+    CombiProteinSpec, DefrostWindow, IceMachineSpec, QSR_WHATIF_ARCHETYPE_ID,
+    QSR_WHATIF_DEMONSTRATION, QsrRushQuery, WalkInV2Config, compile_qsr_whatif_pack,
+    evaluate_qsr_whatif, optimize_combi_cook_yield, optimize_walkin_v2_icebath,
 };
 use fs_surrogate::quantized::{
     ALPHA_SCALE_PPM, QuantizedError, SURROGATE_PACK_COLOR, SURROGATE_PACK_HACCP_DISCLAIMER,
-    SURROGATE_PACK_SCHEMA_ID, validate_archetype_id, validate_utc_timestamp,
+    SURROGATE_PACK_SCHEMA_ID, validate_archetype_id,
 };
 
 use crate::json_read::JsonValue;
@@ -46,12 +47,10 @@ use crate::{
 const DRIVER_ID: &str = "kitchen-opt-v1";
 const ESTIMATOR_ID: &str = "frankensim-kitchen-opt:v1";
 const KITCHEN_OPT_USAGE: &str =
-    "frankensim [--json] kitchen-opt <cook-yield|walkin-v2|qsr-whatif> <request.json> <output_dir>";
+    "frankensim [--json] kitchen-opt <cook-yield|walkin-v2> <request.json> <results folder>";
 /// The `model` label of the lumped three-node cook-yield path: a fast screen. `"model":
 /// "porous"` runs [`crate::kitchen_cook_yield`] on the porous food model instead.
 const LUMPED_MODEL: &str = "lumped-fast-screen";
-const DEFAULT_WINDOW_UTC: &str = "2026-11-23T00:00:00Z";
-const DEFAULT_EXPIRY_UTC: &str = "2026-12-23T00:00:00Z";
 
 /// Dispatch `frankensim kitchen-opt ...` subcommands.
 #[must_use]
@@ -79,7 +78,7 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             .any(|a| a == "--help" || a == "-h" || a == "help")
     {
         let help_text = format!(
-            "Usage:\n  {KITCHEN_OPT_USAGE}\n\nSubcommands:\n  cook-yield  Combi-oven cook-yield optimizer: the lumped fast screen, or with \"model\": \"porous\" the porous food model (least cost per batch meeting the lethality target)\n  walkin-v2   Walk-In v2 (frost/fouling/defrost) + 95 F ice-bath T-1/T-0 optimizer\n  qsr-whatif  Compile Law V-L16 clean QSR peak-rush & UHC fldt-what-if quantized pack\n"
+            "Usage:\n  {KITCHEN_OPT_USAGE}\n\nSubcommands:\n  cook-yield  Combi-oven cook-yield optimizer: the lumped fast screen, or with \"model\": \"porous\" the porous food model (least cost per batch meeting the lethality target)\n  walkin-v2   Walk-In v2 (frost/fouling/defrost) + 95 F ice-bath T-1/T-0 optimizer\n\n  qsr-whatif  {QSR_WHATIF_DEMONSTRATION} A pack of made-up quick-service curves\n"
         );
         return CommandOutput {
             exit_code: if argv.is_empty() {
@@ -127,6 +126,82 @@ fn read_bounded_utf8(path: &Path) -> Result<String, String> {
         ));
     }
     String::from_utf8(bytes).map_err(|e| format!("`{}` is not valid UTF-8: {e}", path.display()))
+}
+
+/// Refuse a name that is not read at `place`: the run would take its own value for what was meant.
+pub(crate) fn only(object: &JsonValue, names: &[&str], place: &str) -> Result<(), String> {
+    let fields = object
+        .as_object()
+        .ok_or_else(|| format!("{place} must be an object"))?;
+    match fields
+        .iter()
+        .find(|(name, _)| !names.contains(&name.as_str()))
+    {
+        Some((name, _)) => Err(format!(
+            "`{name}` is not read in {place}; read there are {}",
+            names.join(", ")
+        )),
+        None => Ok(()),
+    }
+}
+
+/// The same for every object of the list `key`, when there is one.
+pub(crate) fn only_in_list(object: &JsonValue, key: &str, names: &[&str]) -> Result<(), String> {
+    let list = match object.get(key) {
+        None | Some(JsonValue::Null) => return Ok(()),
+        Some(list) => list
+            .as_array()
+            .ok_or_else(|| format!("`{key}` must be a list"))?,
+    };
+    list.iter()
+        .enumerate()
+        .try_for_each(|(i, item)| only(item, names, &format!("`{key}[{i}]`")))
+}
+
+/// The fields of a request that hold a word.
+const WORDS: [&str; 3] = ["archetype_id", "model", "protein"];
+
+fn only_in_request(
+    root: &JsonValue,
+    names: &[&str],
+    subject: &str,
+    mode: OutputMode,
+) -> Result<(), CommandOutput> {
+    let word = |name: &&&str| root.get(name).is_some() && root.str_field(name).is_none();
+    only(root, names, "the request")
+        .and_then(|()| match WORDS.iter().find(word) {
+            Some(name) => Err(format!("field `{name}` must be a word in quotes")),
+            None => Ok(()),
+        })
+        .map_err(|e| {
+            let diag = Diagnostic::new(
+                "kitchen-opt",
+                "cli-kitchen-opt-field",
+                e,
+                "correct it or take it out; what a request leaves out takes this program's own value",
+            )
+            .with_subject(subject);
+            refusal(mode, exit::REFUSED, &diag, None)
+        })
+}
+
+/// The thickness [mm] in `product.size_mm`, the first of its sizes.
+fn product_thickness(root: &JsonValue) -> Result<Option<f64>, String> {
+    let Some(product) = root.get("product") else {
+        return Ok(None);
+    };
+    only(product, &["size_mm"], "`product` of the lumped model")
+        .map_err(|e| format!("{e}; `\"model\": \"porous\"` reads a whole product"))?;
+    let first = product
+        .get("size_mm")
+        .and_then(JsonValue::as_array)
+        .and_then(<[JsonValue]>::first)
+        .and_then(JsonValue::number_raw)
+        .and_then(|raw| raw.parse::<f64>().ok())
+        .filter(|size| size.is_finite());
+    first.map(Some).ok_or_else(|| {
+        "`product.size_mm` must be a list of numbers, the thickness first".to_owned()
+    })
 }
 
 fn parse_i64_opt(root: &JsonValue, key: &str, default: i64) -> Result<i64, String> {
@@ -264,6 +339,23 @@ fn run_cook_yield(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         }
     }
 
+    let names = [
+        "model",
+        "protein",
+        "archetype_id",
+        "thickness_mm",
+        "half_thickness_m",
+        "product",
+        "raw_mass_kg",
+        "area_m2",
+        "raw_cost_cents_per_kg",
+        "sell_price_cents_per_kg",
+        "maillard_delta_e_min",
+    ];
+    if let Err(out) = only_in_request(&root, &names, &subject, mode) {
+        return out;
+    }
+
     let protein = root.str_field("protein").unwrap_or("chicken");
     let mut spec = match protein {
         "chicken" | "poultry" => CombiProteinSpec::chicken_breast_roast(),
@@ -290,14 +382,15 @@ fn run_cook_yield(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
     let default_raw_mass_kg = spec.raw_mass_kg;
     let thickness_mm_field = parse_f64_opt(&root, "thickness_mm", f64::NAN);
     let half_thickness_m_field = parse_f64_opt(&root, "half_thickness_m", f64::NAN);
-    let product_thickness_mm = root
-        .get("product")
-        .and_then(|p| p.get("size_mm"))
-        .and_then(|s| s.as_array())
-        .and_then(|a| a.first())
-        .and_then(|v| v.number_raw())
-        .and_then(|raw| raw.parse::<f64>().ok())
-        .filter(|x| x.is_finite());
+    let product_thickness_mm = match product_thickness(&root) {
+        Ok(size) => size,
+        Err(e) => {
+            let diag =
+                Diagnostic::new("kitchen-opt", "cli-kitchen-opt-field", e, KITCHEN_OPT_USAGE)
+                    .with_subject(&subject);
+            return refusal(mode, exit::REFUSED, &diag, None);
+        }
+    };
     let has_explicit_raw_mass = root.get("raw_mass_kg").is_some();
 
     match (
@@ -444,6 +537,22 @@ fn run_walkin_v2(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandOu
         Err(out) => return out,
     };
 
+    let names = [
+        "archetype_id",
+        "total_4in_pan_equivalents",
+        "raw_entry_decidegf",
+        "kitchen_ambient_decidegf",
+        "supply_water_decidegf",
+        "rated_evap_capacity_btu_hr",
+        "condenser_fouling_frac",
+        "rated_ice_lb_per_day",
+        "min_required_ice_drop_decidegf",
+        "defrost_start_mins",
+    ];
+    if let Err(out) = only_in_request(&root, &names, &subject, mode) {
+        return out;
+    }
+
     let mut cfg = WalkInV2Config::summer_95f_commissary();
     if let Some(arch) = root.str_field("archetype_id") {
         if let Err(out) = validate_archetype_cli(arch, &subject, mode) {
@@ -511,7 +620,16 @@ fn run_walkin_v2(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandOu
         }
     }
 
-    if let Some(defrost_arr) = root.get("defrost_start_mins").and_then(JsonValue::as_array) {
+    if let Some(defrost) = root.get("defrost_start_mins") {
+        let Some(defrost_arr) = defrost.as_array() else {
+            let diag = Diagnostic::new(
+                "kitchen-opt",
+                "cli-kitchen-opt-field",
+                "defrost_start_mins must be a list of minutes",
+                KITCHEN_OPT_USAGE,
+            );
+            return refusal(mode, exit::REFUSED, &diag, None);
+        };
         let mut wins = Vec::with_capacity(defrost_arr.len());
         for item in defrost_arr {
             let Some(raw) = item.number_raw() else {
@@ -641,6 +759,24 @@ fn run_qsr_whatif(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         Err(out) => return out,
     };
 
+    let names = [
+        "archetype_id",
+        "calibration_window_utc",
+        "calibration_expiry_utc",
+        "as_of_utc",
+        "n_calibration",
+        "alpha_ppm",
+        "seed",
+        "rush_orders_per_hr",
+        "frozen_fry_load_pct",
+        "ambient_temp_decidegf",
+        "uhc_hold_rh_pct",
+        "conveyor_cut_box_dwell_s",
+    ];
+    if let Err(out) = only_in_request(&root, &names, &subject, mode) {
+        return out;
+    }
+
     let archetype_id = root
         .str_field("archetype_id")
         .unwrap_or(QSR_WHATIF_ARCHETYPE_ID)
@@ -649,27 +785,19 @@ fn run_qsr_whatif(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         return out;
     }
 
-    let window_utc = root
-        .str_field("calibration_window_utc")
-        .unwrap_or(DEFAULT_WINDOW_UTC)
-        .to_string();
-    let expiry_utc = root
-        .str_field("calibration_expiry_utc")
-        .unwrap_or(DEFAULT_EXPIRY_UTC)
-        .to_string();
-    if validate_utc_timestamp(&window_utc).is_err()
-        || validate_utc_timestamp(&expiry_utc).is_err()
-        || expiry_utc <= window_utc
-    {
-        let diag = Diagnostic::new(
-            "kitchen-opt",
-            "cli-kitchen-opt-window",
-            "calibration_window_utc / calibration_expiry_utc must be valid ordered RFC-3339 timestamps",
-            "use YYYY-MM-DDTHH:MM:SSZ with expiry > window",
-        )
-        .with_subject(&subject);
-        return refusal(mode, exit::REFUSED, &diag, None);
-    }
+    let (window_utc, expiry_utc, age) = match crate::calibration::pack_dates(&root) {
+        Ok(dates) => dates,
+        Err(e) => {
+            let diag = Diagnostic::new(
+                "kitchen-opt",
+                "cli-kitchen-opt-window",
+                e,
+                KITCHEN_OPT_USAGE,
+            )
+            .with_subject(&subject);
+            return refusal(mode, exit::REFUSED, &diag, None);
+        }
+    };
 
     let (n_cal, alpha_ppm, seed) = match (
         parse_u64_opt(&root, "n_calibration", 160),
@@ -702,7 +830,7 @@ fn run_qsr_whatif(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         lock_hash,
     );
     let statement = format!(
-        "Compiled QSR peak-rush & UHC quantized what-if pack `{archetype_id}` ({SURROGATE_PACK_SCHEMA_ID}, n_cal={n_cal}, alpha_ppm={alpha_ppm}, color={SURROGATE_PACK_COLOR}, is_commitment=false). {SURROGATE_PACK_HACCP_DISCLAIMER}."
+        "{QSR_WHATIF_DEMONSTRATION} Compiled QSR peak-rush & UHC quantized what-if pack `{archetype_id}` ({SURROGATE_PACK_SCHEMA_ID}, n_cal={n_cal}, alpha_ppm={alpha_ppm}, color={SURROGATE_PACK_COLOR}, is_commitment=false). {SURROGATE_PACK_HACCP_DISCLAIMER}."
     );
     let pkg = EvidencePackage::new(provenance).with_claim(Claim::estimated(
         format!(
@@ -787,7 +915,7 @@ fn run_qsr_whatif(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         }
     };
     let tolerances = [25_i64, 25, 30, 12, 18, 18];
-    let projection = evaluate_qsr_whatif(&pack, sample_query, &tolerances, Some(&window_utc))
+    let projection = evaluate_qsr_whatif(&pack, sample_query, &tolerances, Some(&age.as_of_utc()))
         .ok()
         .and_then(Result::ok);
 
@@ -814,7 +942,8 @@ fn run_qsr_whatif(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         return refusal(mode, exit::INPUT, &diag, None);
     }
 
-    let slug = archetype_id.to_ascii_lowercase();
+    // The pack format has no field for the sentence, so the files' names carry it.
+    let slug = format!("{}.demonstration", archetype_id.to_ascii_lowercase());
     let json_path = out_dir.join(format!("{slug}.surrogate_pack.v1.json"));
     let bin_path = out_dir.join(format!("{slug}.fssurpk"));
     let pkg_path = out_dir.join(format!("{slug}.evidence.fspkg"));
@@ -854,8 +983,10 @@ fn run_qsr_whatif(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
             out.push_str("{\"schema\":");
             push_json_string(&mut out, RESULT_SCHEMA);
             out.push_str(
-                ",\"command\":\"kitchen-opt qsr-whatif\",\"status\":\"ok\",\"archetype_id\":",
+                ",\"command\":\"kitchen-opt qsr-whatif\",\"status\":\"ok\",\"demonstration\":",
             );
+            push_json_string(&mut out, QSR_WHATIF_DEMONSTRATION);
+            out.push_str(",\"archetype_id\":");
             push_json_string(&mut out, &pack.header.archetype_id);
             out.push_str(",\"pack_schema\":");
             push_json_string(&mut out, SURROGATE_PACK_SCHEMA_ID);
@@ -865,6 +996,7 @@ fn run_qsr_whatif(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
             push_json_string(&mut out, SURROGATE_PACK_HACCP_DISCLAIMER);
             out.push_str(",\"pack_digest\":");
             push_json_string(&mut out, &digest_hex);
+            age.push_json(&mut out);
             let _ = write!(
                 out,
                 ",\"checker\":\"pass\",\"n_calibration\":{},\"json_path\":",
@@ -879,8 +1011,9 @@ fn run_qsr_whatif(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
             out
         }
         OutputMode::Text => format!(
-            "status=ok\ncommand=kitchen-opt qsr-whatif\narchetype_id={}\npack_schema={SURROGATE_PACK_SCHEMA_ID}\ncolor={SURROGATE_PACK_COLOR}\nis_commitment=false\nhaccp_disclaimer={SURROGATE_PACK_HACCP_DISCLAIMER}\npack_digest={digest_hex}\nchecker=pass\njson_path={}\nbinary_path={}\n",
+            "{QSR_WHATIF_DEMONSTRATION}\nstatus=ok\ncommand=kitchen-opt qsr-whatif\narchetype_id={}\npack_schema={SURROGATE_PACK_SCHEMA_ID}\ncolor={SURROGATE_PACK_COLOR}\nis_commitment=false\nhaccp_disclaimer={SURROGATE_PACK_HACCP_DISCLAIMER}\ncalibration={}\npack_digest={digest_hex}\nchecker=pass\njson_path={}\nbinary_path={}\n",
             escape_text(&pack.header.archetype_id),
+            escape_text(&age.sentence()),
             escape_text(&json_path.to_string_lossy()),
             escape_text(&bin_path.to_string_lossy()),
         ),

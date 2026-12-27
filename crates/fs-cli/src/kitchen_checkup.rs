@@ -35,14 +35,16 @@
 //! A reading's own uncertainty is the probe's combined with the clock's times the rate of rise.
 //! Once a fryer's thermostat cycles, a reading is compared with the band the model cycles in, and
 //! the band's spread joins its uncertainty: the model switches on whole steps, so it predicts the
-//! band, not the phase of the cycle a reading catches. The model's error, the committed grade's ([`GRADED`]), enters as one systematic error on the
-//! rise: the graded error at the largest rise read, and in proportion below it, so more readings
-//! do not average it away. The fit refuses, with the reason, when every reading falls within the
+//! band, not the phase of the cycle a reading catches. The model's error, its miss on a published
+//! test of such an appliance ([`GRADED`]), stays out of the fit and of the readings' interval. The
+//! causes and the card count it ([`model_sd`]): a difference from the nameplate that the model
+//! could have made itself is no sign of a fault. The fit refuses, with the reason, when every reading falls within the
 //! first minute, when readings fall while the appliance heats at full input, or when the
 //! delivered fraction's 95 % interval reaches zero.
 //!
 //! **The report** (`kitchen_checkup.json`, and its card in `report.html`): the delivered fraction
-//! and power with their 95 % intervals; the causes, ranked by how well each explains the fitted
+//! and power with their 95 % intervals, from the readings alone and with the model's error; the
+//! causes, ranked by how well each explains the fitted
 //! fraction (a resistive element's `(V/Vr)^2` computed from the spec's voltages, `k` of `n`
 //! elements open, gas under-firing) and, when measured, the thermostat offset and excess loss,
 //! all listed for a technician to check, never asserted; the consequences (extra preheat
@@ -88,7 +90,8 @@ use crate::kitchen_ops::{
     DAY_S, Tariff, parse_appliance, parse_food, parse_tariff, refuse_fry_h, req, str_in,
 };
 use crate::kitchen_run::{
-    KITCHEN_RUN_AUTHORITY, field, num, num_in, obj_of, object, read_bounded_utf8, strings, text,
+    KITCHEN_RUN_AUTHORITY, field, num, num_in, obj_of, object, only_fields, read_bounded_utf8,
+    strings, text,
 };
 use crate::kitchen_uq::GradeResidual;
 use crate::kitchen_whatif::{CSS, html_escape};
@@ -168,8 +171,8 @@ impl Appliance {
     /// The appliance of a `kitchen-run` model.
     ///
     /// # Errors
-    /// An oven, a griddle or a holding cabinet: a checkup reads a fryer's oil or a pot's water,
-    /// and has no reading plan for those.
+    /// Any other appliance: a checkup reads a fryer's oil or a pot's water, and has no reading
+    /// plan for the rest.
     pub fn from_day(a: DayAppliance, elements: Option<usize>) -> Result<Self, String> {
         Ok(match a {
             DayAppliance::Fryer(spec) => Self::Fryer { spec, elements },
@@ -213,6 +216,20 @@ impl Appliance {
                 return Err(
                     "a checkup reads a fryer, a gas hob or an induction hob; it has no holding \
                      cabinet reading plan"
+                        .to_owned(),
+                );
+            }
+            DayAppliance::Kettle { .. }
+            | DayAppliance::Booster { .. }
+            | DayAppliance::HeatLamp { .. }
+            | DayAppliance::WaterBath { .. }
+            | DayAppliance::Toaster { .. }
+            | DayAppliance::AirFryer { .. }
+            | DayAppliance::Microwave { .. } => {
+                return Err(
+                    "a checkup reads a fryer, a gas hob or an induction hob; it has no reading \
+                     plan for a kettle, a dish booster, a heat lamp, a water bath, a toaster, an \
+                     air fryer or a microwave oven"
                         .to_owned(),
                 );
             }
@@ -2261,6 +2278,25 @@ fn recovery_s(
     Ok(heat_j / net_w)
 }
 
+/// What the model's own error makes of the delivered fraction (one standard deviation): its miss
+/// on the published test ([`Appliance::model_error_k`]) over the change of the most telling
+/// reading per unit of delivered fraction. `None` when no published test in kelvins grades this
+/// appliance's heat-up.
+///
+/// It enters neither the fit, its covariance nor the interval of the readings: it says how small a
+/// difference from the nameplate the checkup can tell from the model's own miss.
+#[must_use]
+pub fn model_sd(app: &Appliance, fit: &Fit) -> Option<f64> {
+    let per_unit = fit
+        .sensitivity
+        .iter()
+        .filter_map(|row| row.first())
+        .fold(0.0, |most: f64, k| most.max(k.abs()));
+    app.model_error_k()
+        .filter(|_| per_unit > 0.0)
+        .map(|error_k| error_k.abs() / per_unit)
+}
+
 /// A possible cause of the fitted delivered fraction.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Cause {
@@ -2268,19 +2304,24 @@ pub struct Cause {
     pub cause: String,
     /// The fraction it would deliver, when it predicts one.
     pub fraction: Option<f64>,
-    /// `(fitted - predicted) / sd`, when it predicts a fraction.
+    /// `(fitted - predicted) / sd`, when it predicts a fraction; `sd` counts the model's error.
     pub z: Option<f64>,
-    /// Whether the fitted fraction's 95 % interval is consistent with it.
+    /// Whether the fitted fraction's 95 % interval, the model's error counted, is consistent with
+    /// it.
     pub fits: bool,
     /// What a technician checks.
     pub check: String,
 }
 
 /// The causes of the delivered fraction in `fit` for `app`, the ones the interval is consistent
-/// with first (closest first), then the rest. Listed for a technician to check, never asserted.
+/// with first (closest first), then the rest. `model_sd` is the model's own error in the delivered
+/// fraction ([`model_sd`]). Listed for a technician to check, never asserted.
 #[must_use]
-pub fn causes(app: &Appliance, fit: &Fit) -> Vec<Cause> {
-    let f = fit.fraction();
+pub fn causes(app: &Appliance, fit: &Fit, model_sd: f64) -> Vec<Cause> {
+    let f = Estimate {
+        sd: fit.fraction().sd.hypot(model_sd),
+        ..*fit.fraction()
+    };
     let predicted = |cause: String, fraction: f64, check: &str| {
         let z = (f.value - fraction) / f.sd;
         Cause {
@@ -2324,14 +2365,37 @@ pub fn causes(app: &Appliance, fit: &Fit) -> Vec<Cause> {
                 }
             }
             let any = rows.iter().any(|c| c.fits);
-            rows.push(Cause {
-                cause: "Something else lowers the input: a weak contactor, a loose connection or \
-                        a mis-wired element"
-                    .to_owned(),
-                fraction: None,
-                z: None,
-                fits: !any,
-                check: "measure each element's current with the elements on".to_owned(),
+            // The supply that would give the fitted input by itself, elements as rated.
+            let volts = spec.element_rated_v * f.value.max(0.0).sqrt();
+            rows.push(if f.value > s {
+                Cause {
+                    cause: format!(
+                        "Something else raises the input: a supply above {:.0} V ({volts:.0} V \
+                         would explain it) or elements of a higher rating",
+                        spec.supply_v
+                    ),
+                    fraction: None,
+                    z: None,
+                    fits: !any,
+                    check: "measure the voltage at the terminal block with the elements on, and \
+                            read the elements' rating"
+                        .to_owned(),
+                }
+            } else {
+                Cause {
+                    cause: format!(
+                        "Something else lowers the input: a supply below {:.0} V ({volts:.0} V \
+                         would explain it), a weak contactor, a loose connection or a mis-wired \
+                         element",
+                        spec.supply_v
+                    ),
+                    fraction: None,
+                    z: None,
+                    fits: !any,
+                    check: "measure the voltage at the terminal block and each element's current, \
+                            with the elements on"
+                        .to_owned(),
+                }
             });
         }
         Appliance::GasHob { .. } => {
@@ -2992,6 +3056,19 @@ pub fn parse_checkup(
     if str_in(sm, "schema", "spec")? != CHECKUP_SPEC_SCHEMA {
         return Err(format!("spec.schema must be {CHECKUP_SPEC_SCHEMA}"));
     }
+    only_fields(
+        sm,
+        "spec",
+        &[
+            "schema",
+            "appliance_id",
+            "elevation_m",
+            "elements",
+            "model",
+            "standard_load",
+            "operation",
+        ],
+    )?;
     let appliance_id = str_in(sm, "appliance_id", "spec")?.to_owned();
     if appliance_id.is_empty()
         || !appliance_id
@@ -3021,6 +3098,7 @@ pub fn parse_checkup(
             }
             let m = obj_of(v, p)?;
             refuse_fry_h(m, p)?;
+            only_fields(m, p, &["food", "mass_kg", "t0_k", "duration_s"])?;
             let mut cards: crate::json_read::SmallMap<String, FoodCard> =
                 crate::json_read::SmallMap::new();
             Some(FoodLoad {
@@ -3043,6 +3121,11 @@ pub fn parse_checkup(
         Some(v) => {
             let p = "spec.operation";
             let m = obj_of(v, p)?;
+            only_fields(
+                m,
+                p,
+                &["tariff", "preheats_per_year", "day_type", "preheat_at_s"],
+            )?;
             Some(Operation {
                 tariff: match field(m, "tariff") {
                     None | Some(JsonValue::Null) => None,
@@ -3064,6 +3147,21 @@ pub fn parse_checkup(
     if str_in(rm, "schema", p)? != CHECKUP_READINGS_SCHEMA {
         return Err(format!("readings.schema must be {CHECKUP_READINGS_SCHEMA}"));
     }
+    only_fields(
+        rm,
+        p,
+        &[
+            "schema",
+            "test",
+            "started_utc",
+            "unit",
+            "room",
+            "probe_sigma",
+            "clock_sigma_s",
+            "switched_off_min",
+            "readings",
+        ],
+    )?;
     match str_in(rm, "test", p)? {
         t if t == appliance.test() => {}
         "cold-oil-preheat" | "water-heat-up" => {
@@ -3102,6 +3200,7 @@ pub fn parse_checkup(
         .map(|(i, v)| {
             let ip = format!("readings.readings[{i}]");
             let m = obj_of(v, &ip)?;
+            only_fields(m, &ip, &["min", "temp"])?;
             Ok(Reading {
                 t_s: num_in(m, "min", &ip, 0.0, MAX_S / 60.0)? * 60.0,
                 temp_k: to_k(num_in(m, "temp", &ip, -100.0, 800.0)?),
@@ -3183,6 +3282,7 @@ struct Outcome {
     html: String,
     observations: JsonValue,
     fraction: Estimate,
+    with_model: Estimate,
     top_cause: String,
 }
 
@@ -3207,9 +3307,20 @@ fn checkup_report(c: &Checkup, digests: [String; 2]) -> Result<Outcome, String> 
         ((|k: f64| k - 273.15) as fn(f64) -> f64, "C")
     };
     let per_k = if c.fahrenheit { 1.8 } else { 1.0 };
-    let causes = causes(app, &fit);
+    let model_sd = model_sd(app, &fit);
+    let with_model = Estimate {
+        sd: f.sd.hypot(model_sd.unwrap_or(0.0)),
+        ..f
+    };
+    let causes = causes(app, &fit, model_sd.unwrap_or(0.0));
     let findings = findings(&fit);
     let mut not_computed: Vec<String> = Vec::new();
+    if model_sd.is_none() {
+        not_computed.push(
+            "the model's own error in the delivered fraction: no published test grades this heat-up"
+                .to_owned(),
+        );
+    }
     if matches!(app, Appliance::Fryer { elements: None, .. }) {
         not_computed.push("open elements as a cause: needs spec.elements".to_owned());
     }
@@ -3407,6 +3518,15 @@ fn checkup_report(c: &Checkup, digests: [String; 2]) -> Result<Outcome, String> 
         ("chi2", num(fit.chi2)),
         ("dof", num(fit.dof as f64)),
         ("model_error_k", num(fit.model_k)),
+        (
+            "delivered_fraction_with_model_error",
+            object(vec![
+                ("sd", num(with_model.sd)),
+                ("lo95", num(with_model.lo95())),
+                ("hi95", num(with_model.hi95())),
+                ("model_sd", model_sd.map_or(JsonValue::Null, num)),
+            ]),
+        ),
         ("covariance_log", text(&correlated.covariance_log)),
         ("covariance_source", text(&correlated.covariance_source)),
         ("covariance_rho", num(correlated.covariance_rho)),
@@ -3506,12 +3626,24 @@ fn checkup_report(c: &Checkup, digests: [String; 2]) -> Result<Outcome, String> 
         100.0 * f.value,
         power(f.value * nameplate),
         power(nameplate),
-        100.0 * f.lo95(),
-        100.0 * f.hi95(),
+        100.0 * with_model.lo95(),
+        100.0 * with_model.hi95(),
         c.readings.len(),
         app.medium(),
         html_escape(&c.started_utc)
     );
+    h.push_str(&if model_sd.is_some() {
+        format!(
+            "<p class=\"meta\">Your readings alone give {:.0}&ndash;{:.0} %. The rest of the interval is the \
+             model's own miss on a published test of such an appliance.</p>\n",
+            100.0 * f.lo95(),
+            100.0 * f.hi95()
+        )
+    } else {
+        "<p class=\"meta\">The interval counts your readings only: no published test says how far the model \
+         itself is off.</p>\n"
+            .to_owned()
+    });
     let top_cause = causes.first().map_or_else(String::new, |c| c.cause.clone());
     if let Some(first) = causes.first() {
         let _ = writeln!(
@@ -3619,6 +3751,7 @@ fn checkup_report(c: &Checkup, digests: [String; 2]) -> Result<Outcome, String> 
         html: h,
         observations,
         fraction: f,
+        with_model,
         top_cause,
     })
 }
@@ -3768,9 +3901,11 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             s
         }
         OutputMode::Text => format!(
-            "status=ok\ncommand=kitchen-checkup\nauthority={KITCHEN_RUN_AUTHORITY}\nartifact={}\ncheckup_blake3={digest}\ndelivered_fraction={:.4}\nlo95={:.4}\nhi95={:.4}\ntop_cause={}\n",
+            "status=ok\ncommand=kitchen-checkup\nauthority={KITCHEN_RUN_AUTHORITY}\nartifact={}\ncheckup_blake3={digest}\ndelivered_fraction={:.4}\nlo95={:.4}\nhi95={:.4}\nreadings_lo95={:.4}\nreadings_hi95={:.4}\ntop_cause={}\n",
             escape_text(&out_file.to_string_lossy()),
             f.value,
+            outcome.with_model.lo95(),
+            outcome.with_model.hi95(),
             f.lo95(),
             f.hi95(),
             escape_text(&outcome.top_cause)
@@ -4190,7 +4325,7 @@ mod tests {
             iterations: 0,
             forward_runs: 0,
         };
-        let top = |app: &Appliance, f: &Fit| causes(app, f)[0].cause.clone();
+        let top = |app: &Appliance, f: &Fit| causes(app, f, 0.0)[0].cause.clone();
         assert!(top(&fryer(240.0, Some(3)), &est(0.751, 0.01)).starts_with("Elements rated 240 V"));
         assert_eq!(
             top(&fryer(208.0, Some(3)), &est(0.667, 0.01)),
@@ -4201,6 +4336,15 @@ mod tests {
             "Delivering its nameplate input"
         );
         assert!(top(&fryer(208.0, Some(3)), &est(0.5, 0.01)).starts_with("Something else"));
+        // A shortfall the model could have made itself is no fault; the same one with a better
+        // model is, and the supply that would explain it is 208 V * sqrt(0.97) = 205 V.
+        let short = est(0.97, 0.004);
+        assert_eq!(
+            causes(&fryer(208.0, Some(3)), &short, 0.02)[0].cause,
+            "Delivering its nameplate input"
+        );
+        assert!(top(&fryer(208.0, Some(3)), &short).contains("(205 V would explain it)"));
+        assert!(top(&fryer(208.0, Some(3)), &est(1.1, 0.004)).starts_with("Something else raises"));
         let gas = Appliance::GasHob {
             input_hhv_w: 8_000.0,
             pot: PotSpec {

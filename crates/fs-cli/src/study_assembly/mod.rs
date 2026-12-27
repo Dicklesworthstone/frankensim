@@ -3,7 +3,7 @@
 //!
 //! Runs over ANY admitted `.fsim` assembly through `assembly_run`, `fs-system`
 //! discrete adjoints (`System::trajectory_adjoint_to` / `step_sensitivity_adjoint`),
-//! `fs-adjoint::verify::verify_gradient`, `fs-dfo::neldermead::state::NelderMeadState`,
+//! `fs-adjoint::verify::verify_gradient`, `fs-dfo`'s Nelder-Mead simplex (`simplex`),
 //! and `fs-uq` (`LhsExecution`, `QmcExecution`, `estimate_probability_anytime`),
 //! retaining iterates, resume checkpoints, reports, optimum 8-term verdict tables,
 //! and format-9 `EvidencePackage`s in the shared study ledger format.
@@ -12,9 +12,11 @@ mod adjoint;
 pub(crate) mod dro_cvar;
 mod engine;
 mod eval;
+pub(super) mod found;
 pub(crate) mod galois_symmetry;
 mod goodhart;
 pub(crate) mod multifidelity;
+mod simplex;
 mod spec;
 
 pub(crate) use self::multifidelity::{PruneOptions, compare_study_runs};
@@ -62,7 +64,24 @@ const PROBE_CLOCK_REVISION: &str = "assembly-decision-v6";
 const ENDPOINT_REVISION: &str = "assembly-decision-v7";
 const SENSOR_REVISION: &str = "assembly-decision-v8";
 const CAVITY_REVISION: &str = "assembly-decision-v9";
+const SCENARIO_WORK_REVISION: &str = "assembly-decision-v10";
+const CARD_CURVE_REVISION: &str = "assembly-decision-v11";
 const UQ_REVISION: &str = "assembly-decision-v3";
+/// Raised when a design search itself changes. 2: both searches measure in the study's own sizes.
+const SEARCH_REVISION: u32 = 2;
+
+/// Whether the search behind a receipt is the one this program runs. A sweep of listed designs has none.
+fn current_search(receipt: &JsonValue) -> bool {
+    !receipt.str_field("solver_used").is_some_and(searches)
+        || receipt.f64_field("search_revision") == Some(f64::from(SEARCH_REVISION))
+}
+
+fn searches(solver: &str) -> bool {
+    matches!(
+        solver,
+        "adjoint-projected-al" | "fs-dfo-nelder-mead" | multifidelity::MULTIFIDELITY_SOLVER_NAME
+    )
+}
 
 fn decision_revision(study: &AdmittedStudy) -> &'static str {
     use crate::assembly_run::report::{fixed_probe_stride, plan_step_s};
@@ -70,6 +89,17 @@ fn decision_revision(study: &AdmittedStudy) -> &'static str {
     use spec::ProbeStatistic::{BeatFrequency, Final};
     let spec = &study.spec;
     let input = study.base_assembly.draft.input();
+    // A scenario may also change a face temperature or a heat input.
+    if input
+        .parts
+        .iter()
+        .any(crate::assembly_run::may_follow_thermal_card)
+    {
+        return CARD_CURVE_REVISION;
+    }
+    if spec.kind == StudyKind::Design && !spec.scenarios.is_empty() {
+        return SCENARIO_WORK_REVISION;
+    }
     // A formerly refused gradient can change an automatic solver choice.
     let terminal_adjoint = match spec.kind {
         StudyKind::Design => {
@@ -399,14 +429,29 @@ fn read_or_resume(
         }
 
         let revision = decision_revision(admitted);
+        if revision == CARD_CURVE_REVISION
+            && loaded.value.str_field("decision_revision") != Some(revision)
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-version",
+                "the checkpoint predates temperature-dependent slab conductivity and heat storage. Run the study afresh.",
+            ));
+        }
         if matches!(
             revision,
             PROBE_CLOCK_REVISION | ENDPOINT_REVISION | SENSOR_REVISION | CAVITY_REVISION
+                | SCENARIO_WORK_REVISION
         ) && loaded.value.str_field("decision_revision") != Some(revision)
         {
             return Err(Failure::refused(
                 "cli-assembly-study-resume-version",
-                "checkpoint predates the current probe or state mapping. Run the study afresh.",
+                "checkpoint predates the current probe, state or work accounting. Run the study afresh.",
+            ));
+        }
+        if !current_search(&loaded.value) {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-version",
+                "checkpoint comes from an earlier design search, which could stop away from the optimum. Run the study afresh.",
             ));
         }
         // 2. Validate study kind and receipt status.
@@ -474,7 +519,8 @@ fn read_or_resume(
                 if matches!(
                     loaded.value.str_field("decision_revision"),
                     Some(
-                        CAVITY_REVISION
+                        CARD_CURVE_REVISION
+                            | CAVITY_REVISION
                             | SENSOR_REVISION
                             | ENDPOINT_REVISION
                             | PROBE_CLOCK_REVISION
@@ -560,7 +606,8 @@ fn read_or_resume(
                 let is_pause_stop = matches!(
                     rec_stop,
                     "iteration-limit-this-invocation" | "evaluation-limit-this-invocation"
-                );
+                ) || (rec_stop == "evaluation-interrupted"
+                    && parsed.solver_used == multifidelity::MULTIFIDELITY_SOLVER_NAME);
                 if receipt_status == "paused" {
                     if !is_pause_stop {
                         return Err(Failure::refused(
@@ -632,6 +679,8 @@ fn read_or_resume(
 
                 if receipt_status == "completed" {
                     return Ok(format_study_output(
+                        &ledger,
+                        ledger_path,
                         pointer,
                         &loaded.text,
                         "completed",
@@ -693,6 +742,8 @@ fn read_or_resume(
                             ));
                         }
                         return Ok(format_study_output(
+                            &ledger,
+                            ledger_path,
                             pointer,
                             &loaded.text,
                             "completed",
@@ -829,6 +880,8 @@ fn read_or_resume(
 
                 if receipt_status == "completed" {
                     return Ok(format_study_output(
+                        &ledger,
+                        ledger_path,
                         pointer,
                         &loaded.text,
                         "completed",
@@ -1005,7 +1058,7 @@ fn run_admitted(
         // For uncertainty studies, require matching `UQ_SEMANTICS_VERSION` so legacy v1
         // receipts stay identifiable via `report`/`package` without shadowing v2 reruns.
         // For design studies, require matching `pruning_mode` so exhaustive and pruned
-        // runs coexist in the same ledger for `frankensim compare`.
+        // runs coexist in the same ledger for `frankensim compare`, and the current search.
         if resume_ctx.is_none() && step_override.is_none() {
             for hash in retained_study_receipts(&ledger, admitted.study_id, RECEIPT_KIND)? {
                 if let Ok(Some(bytes)) = ledger.get_artifact_bounded(&hash, MAX_ARTIFACT_BYTES)
@@ -1022,8 +1075,10 @@ fn run_admitted(
                         continue;
                     }
                     if admitted.spec.kind == StudyKind::Design
-                        && val.str_field("pruning_mode").unwrap_or("exhaustive")
+                        && (val.str_field("pruning_mode").unwrap_or("exhaustive")
                             != prune.mode_label()
+                            || !current_search(&val)
+                            || (prune.enabled && !multifidelity::current_race(&val)))
                     {
                         continue;
                     }
@@ -1138,6 +1193,8 @@ fn run_admitted(
             }
         };
         Ok(format_study_output(
+            &ledger,
+            ledger_path,
             &pointer,
             &receipt_json,
             status,
@@ -1442,8 +1499,13 @@ fn persist_design_study(
             race_s.as_bytes(),
         ));
     }
+    let search = if searches(&ckpt.solver_used) {
+        format!(",\"search_revision\":{SEARCH_REVISION}")
+    } else {
+        String::new()
+    };
     let receipt_extra = format!(
-        ",\"kind\":\"design\",\"authority\":\"Estimated\",{question},\"solver_used\":{},\"pruning_mode\":{},\"solver_work\":{solver_work_json},\"multifidelity_summary\":{mf_summary_json},\"multifidelity_prune\":{mf_prune_json},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"goodhart_guard\":{goodhart_json},\"doe_ranking\":{doe_ranking_json},\"trace_hash\":{}",
+        ",\"kind\":\"design\",\"authority\":\"Estimated\",{question},\"solver_used\":{}{search},\"pruning_mode\":{},\"solver_work\":{solver_work_json},\"multifidelity_summary\":{mf_summary_json},\"multifidelity_prune\":{mf_prune_json},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"goodhart_guard\":{goodhart_json},\"doe_ranking\":{doe_ranking_json},\"trace_hash\":{}",
         quoted(&ckpt.solver_used),
         quoted(out.pruning_mode),
         quoted(&out.stop_reason),
@@ -1842,7 +1904,7 @@ fn commit_study_op(
     );
 
     ledger.begin()?;
-    let res = (|| -> Result<(String, String, &'static str)> {
+    let res = (|| -> Result<(String, Option<String>)> {
         let op = ledger.begin_op(
             Some(a.study_id.as_bytes()),
             &ir_json,
@@ -1918,24 +1980,35 @@ fn commit_study_op(
             quoted(&asm_hash.to_hex()),
             predecessor.map_or_else(|| "null".to_owned(), |h| quoted(&h.to_hex())),
         );
+        // A restart can reproduce an already sealed step byte for byte.
+        // Keep its sole producer and wall metric. Discard this attempt's
+        // provisional operation and edges before reading that receipt.
+        let hash = hash_bytes(receipt.as_bytes());
+        let pointer = format!("study-{}", hash.to_hex());
+        if ledger.artifact_output_seal(&hash)?.is_some() {
+            return Ok((pointer, None));
+        }
         let rec_art = ledger.put_artifact(RECEIPT_KIND, receipt.as_bytes(), None)?;
         if linked_out.insert(rec_art.hash) {
             ledger.link(op, &rec_art.hash, EdgeRole::Out)?;
         }
-        if ledger.artifact_output_seal(&rec_art.hash)?.is_none() {
-            ledger.seal_artifact_output(&rec_art.hash, op)?;
-        }
+        ledger.seal_artifact_output(&rec_art.hash, op)?;
         record_study_wall_s(ledger, op, wall_s)?;
         for (_, name, value) in metrics {
             ledger.record_metric(op, STUDY_OP_END_T, name, *value)?;
         }
         ledger.finish_op(op, OpOutcome::Ok, None, STUDY_OP_END_T)?;
-        Ok((format!("study-{}", rec_art.hash.to_hex()), receipt, status))
+        Ok((pointer, Some(receipt)))
     })();
     match res {
-        Ok(ok) => {
+        Ok((pointer, None)) => {
+            ledger.rollback()?;
+            let held = load_receipt(ledger, &pointer)?;
+            Ok((pointer, held.text, status))
+        }
+        Ok((pointer, Some(receipt))) => {
             ledger.commit()?;
-            Ok(ok)
+            Ok((pointer, receipt, status))
         }
         Err(e) => {
             let _ = ledger.rollback();
@@ -2389,7 +2462,10 @@ fn linked(ledger: &Ledger, value: &JsonValue, key: &str, kind: &str) -> Result<V
     artifact(ledger, hash, kind)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn format_study_output(
+    ledger: &Ledger,
+    ledger_path: &Path,
     pointer: &str,
     receipt_json: &str,
     status: &str,
@@ -2434,11 +2510,13 @@ fn format_study_output(
     } else {
         exit::SUCCESS
     };
-    CommandOutput {
+    let mut out = CommandOutput {
         exit_code,
         stdout,
         stderr: String::new(),
-    }
+    };
+    found::add(&mut out, ledger, ledger_path, pointer, receipt_json, mode);
+    out
 }
 
 /// Deterministic budget summary persisted inside content-addressed receipts & reports.
@@ -2636,12 +2714,14 @@ fn serialize_design_point(p: &DesignEvalPoint) -> String {
             }
             let _ = write!(
                 scenario_suffix,
-                "{{\"name\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"max_violation\":{},\"feasible\":{}}}",
+                "{{\"name\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"max_violation\":{},\"feasible\":{},\"steps\":{},\"unknowns\":{}}}",
                 quoted(&s.name),
                 fmt_f64_json(s.raw_objective_qoi),
                 fmt_f64_json(s.scalar_objective),
                 fmt_f64_json(s.max_violation),
                 s.feasible,
+                s.steps,
+                s.unknowns,
             );
         }
         scenario_suffix.push(']');
@@ -2796,9 +2876,10 @@ fn serialize_dfo_entries(entries: &[DfoReplayEntry]) -> String {
         }
         let _ = write!(
             out,
-            "{{\"coords_bits\":{},\"merit_bits\":{}}}",
+            "{{\"coords_bits\":{},\"objective_bits\":{},\"residuals_bits\":{}}}",
             fmt_f64_bits_vec(&e.coords),
-            fmt_f64_bits(e.merit),
+            fmt_f64_bits(e.objective),
+            fmt_f64_bits_vec(&e.residuals),
         );
     }
     out.push(']');
@@ -2904,6 +2985,8 @@ fn parse_design_point(bp: &JsonValue) -> Result<DesignEvalPoint> {
         for item in arr {
             scenario_results.push(eval::ScenarioEvalSummary {
                 name: item.str_field("name").unwrap_or("").to_owned(),
+                steps: parse_usize_field(item, "steps")?,
+                unknowns: parse_usize_field(item, "unknowns")?,
                 raw_objective_qoi: parse_f64_field(item, "raw_objective_qoi")?,
                 scalar_objective: parse_f64_field(item, "scalar_objective")?,
                 max_violation: parse_f64_field(item, "max_violation")?,
@@ -3029,14 +3112,17 @@ fn parse_design_checkpoint(raw: &str, receipt: &JsonValue) -> Result<DesignCheck
     let mut dfo_combo_entries = Vec::with_capacity(dfo_entries_arr.len());
     for item in dfo_entries_arr {
         let coords = parse_f64_bits_arr(item, "coords_bits")?;
-        let merit_s = item.str_field("merit_bits").ok_or_else(|| {
+        let objective_s = item.str_field("objective_bits").ok_or_else(|| {
             Failure::refused(
                 "cli-assembly-study-resume-corrupt",
-                "missing `merit_bits` in DFO replay entry",
+                "missing `objective_bits` in DFO replay entry",
             )
         })?;
-        let merit = parse_f64_bits_str(merit_s, "merit_bits")?;
-        dfo_combo_entries.push(DfoReplayEntry { coords, merit });
+        dfo_combo_entries.push(DfoReplayEntry {
+            coords,
+            objective: parse_f64_bits_str(objective_s, "objective_bits")?,
+            residuals: parse_f64_bits_arr(item, "residuals_bits")?,
+        });
     }
     let completed_iters = parse_usize_field(&v, "completed_iters")?;
     let evals_used = parse_usize_field(&v, "evals_used")?;

@@ -184,11 +184,11 @@ pub(super) fn maximum_term(
         let iterations = polished.primal_iterations;
         let summary = format!(
             "requested algebraic allowance {} K from 10 percent of requested accuracy; \
-             accepted-field goal met {}, correction stop {:?}, {} correction PCG iterations, \
+             accepted-field goal met {}, correction stop {}, {} correction PCG iterations, \
              candidate accepted {}, physical gate refused {}",
             requested_k,
             polished.goal_met,
-            polished.stop,
+            stop_tag(polished.stop),
             iterations,
             polished.candidate_accepted,
             polished.physical_gate_refusal.is_some(),
@@ -249,6 +249,19 @@ pub(super) fn maximum_term(
     })
 }
 
+fn reported_value(value: Option<f64>) -> String {
+    value
+        .and_then(canonical_f64)
+        .unwrap_or_else(|| "unavailable".to_string())
+}
+
+fn reported_interval(interval: Option<[f64; 2]>) -> String {
+    match interval {
+        Some([lo, hi]) => format!("[{lo},{hi}] K"),
+        None => "unavailable".to_string(),
+    }
+}
+
 fn analysis_term(
     analysis: &fs_conduction::adjoint::LinearMaximumAnalysis,
     vertices: usize,
@@ -273,9 +286,9 @@ fn analysis_term(
         detail: format!(
             "published mesh and temperature field; fixed linear conductivity, Robin \
              references and matching contact; {} region vertices ({} free), nominal \
-             maximum {:e} K, enclosed maximum {:?} K; outward residual infinity \
-             upper {:e}, verified inverse infinity upper {:?}, stability proposal \
-             relative residual {:?}, stability iterations {}; \
+             maximum {:e} K, enclosed maximum {}; outward residual infinity \
+             upper {:e}, verified inverse infinity upper {}, stability proposal \
+             relative residual {}, stability iterations {}; \
              ||A^-1||_infinity * ||b-A*T||_infinity bounds the full region maximum, \
              including a change of hottest node and exact prescribed values; \
              stored floating-point system only, not assembly, discretization or physical \
@@ -284,10 +297,10 @@ fn analysis_term(
             vertices,
             analysis.free_vertices(),
             analysis.nominal_k(),
-            analysis.interval_k(),
+            reported_interval(analysis.interval_k()),
             enclosure.primal_residual_infinity_upper(),
-            enclosure.inverse_infinity_upper(),
-            linear_analysis.stability_relative_residual,
+            reported_value(enclosure.inverse_infinity_upper()),
+            reported_value(linear_analysis.stability_relative_residual),
             linear_analysis.stability_iterations,
         ),
         vertices: Vec::new(),

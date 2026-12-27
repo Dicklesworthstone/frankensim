@@ -52,7 +52,7 @@ use crate::json_read::{SmallMap, SmallSet, sort_f64_asc, sort_slice_by, sort_usi
 
 use fs_blake3::hash_bytes;
 use fs_scenario::kitchen::{
-    JsonValue, KitchenAssembly, barometric_pressure_pa, parse_canonical_json, write_canonical_json,
+    JsonValue, barometric_pressure_pa, parse_canonical_json, write_canonical_json,
 };
 
 use crate::kitchen_appliance::{
@@ -61,11 +61,11 @@ use crate::kitchen_appliance::{
 };
 use crate::kitchen_food::{FoodCard, FoodSpec};
 use crate::kitchen_ops::{
-    DAY_S, Model, clock, parse_food, parse_model, refuse_fry_h, req, str_in, whole_in,
+    DAY_S, Model, Session, clock, parse_food, parse_model, refuse_fry_h, req, str_in, whole_in,
 };
 use crate::kitchen_run::{
     KITCHEN_RUN_AUTHORITY, KITCHEN_RUN_REQUEST_SCHEMA, field, num, num_in, obj_of, object,
-    read_bounded_utf8, round3, strings, text,
+    only_fields, read_bounded_utf8, round3, strings, text,
 };
 use crate::{
     CommandOutput, Diagnostic, OutputMode, RESULT_SCHEMA, escape_text, exit, push_json_string,
@@ -192,6 +192,7 @@ fn parse_cook(
     let food = parse_food(req(s, "food", sq)?, &format!("{sq}.food"), cards, card_dir)?;
     let ep = format!("{sq}.end");
     let e = obj_of(req(s, "end", sq)?, &ep)?;
+    only_fields(e, &ep, &["mass_loss", "core_k", "time_s"])?;
     let end = match (
         field(e, "mass_loss"),
         field(e, "core_k"),
@@ -218,6 +219,7 @@ fn parse_cook(
         ));
     }
     refuse_fry_h(s, sq)?;
+    only_fields(s, sq, &["station", "food", "portion_kg", "t0_k", "end"])?;
     Ok(Cook {
         food,
         portion_kg,
@@ -233,8 +235,10 @@ fn parse_routes(text_in: &str, card_dir: &Path) -> Result<Routes, String> {
     if str_in(m, "schema", p)? != MENU_ROUTES_SCHEMA {
         return Err(format!("{p}.schema must be {MENU_ROUTES_SCHEMA:?}"));
     }
+    only_fields(m, p, &["schema", "columns", "stations", "items", "ignore"])?;
     let cp = format!("{p}.columns");
     let c = obj_of(req(m, "columns", p)?, &cp)?;
+    only_fields(c, &cp, &["ticket", "time", "item", "quantity", "covers"])?;
     let col = |k: &str| str_in(c, k, &cp).map(str::to_owned);
     let columns = Columns {
         ticket: col("ticket")?,
@@ -248,6 +252,18 @@ fn parse_routes(text_in: &str, card_dir: &Path) -> Result<Routes, String> {
     for (id, v) in obj_of(req(m, "stations", p)?, &sp)? {
         let q = format!("{sp}.{id}");
         let s = obj_of(v, &q)?;
+        only_fields(
+            s,
+            &q,
+            &[
+                "group",
+                "fixtures",
+                "basket_kg",
+                "max_loads",
+                "stagger_s",
+                "slots",
+            ],
+        )?;
         let fixtures = match field(s, "fixtures") {
             None => vec![id.clone()],
             Some(JsonValue::Array(a)) if !a.is_empty() => {
@@ -286,7 +302,9 @@ fn parse_routes(text_in: &str, card_dir: &Path) -> Result<Routes, String> {
     let mut items = SmallMap::new();
     for (name, v) in obj_of(req(m, "items", p)?, &ip)? {
         let q = format!("{ip}.{name}");
-        let JsonValue::Array(steps) = req(obj_of(v, &q)?, "steps", &q)? else {
+        let item = obj_of(v, &q)?;
+        only_fields(item, &q, &["steps"])?;
+        let JsonValue::Array(steps) = req(item, "steps", &q)? else {
             return Err(format!("{q}.steps must be an array"));
         };
         if steps.is_empty() {
@@ -301,13 +319,16 @@ fn parse_routes(text_in: &str, card_dir: &Path) -> Result<Routes, String> {
                 .get(&station)
                 .ok_or_else(|| format!("{sq}.station {station:?} is not under {sp}"))?;
             let kind = match (field(s, "hands_s"), field(s, "food")) {
-                (Some(_), None) => StepKind::Hands {
-                    hands_s: num_in(s, "hands_s", &sq, 1.0, 7_200.0)?,
-                    unattended_s: opt(s, "unattended_s", || {
-                        num_in(s, "unattended_s", &sq, 0.0, 14_400.0)
-                    })?
-                    .unwrap_or(0.0),
-                },
+                (Some(_), None) => {
+                    only_fields(s, &sq, &["station", "hands_s", "unattended_s"])?;
+                    StepKind::Hands {
+                        hands_s: num_in(s, "hands_s", &sq, 1.0, 7_200.0)?,
+                        unattended_s: opt(s, "unattended_s", || {
+                            num_in(s, "unattended_s", &sq, 0.0, 14_400.0)
+                        })?
+                        .unwrap_or(0.0),
+                    }
+                }
                 (None, Some(_)) => StepKind::Cook(Box::new(parse_cook(
                     s, &sq, &station, rules, &mut cards, card_dir,
                 )?)),
@@ -370,11 +391,23 @@ fn parse_rush(request: &str) -> Result<Rush, String> {
             "request schema must be {KITCHEN_RUN_REQUEST_SCHEMA:?}"
         ));
     }
-    let assembly = KitchenAssembly::from_json_value(req(top, "assembly", "request")?)
-        .map_err(|e| format!("assembly: {e}"))?;
+    let assembly = crate::kitchen_run::kitchen_of(top)?;
     let op = obj_of(req(top, "operation", "request")?, "operation")?;
     let p = "operation.rush";
     let m = obj_of(req(op, "rush", "operation")?, p)?;
+    only_fields(
+        m,
+        p,
+        &[
+            "room_k",
+            "site_elevation_m",
+            "stations_on_s",
+            "end_s",
+            "p90_target_min",
+            "models",
+            "cooks",
+        ],
+    )?;
     let elevation_m = num_in(m, "site_elevation_m", p, -500.0, 9_000.0)?;
     let on_s = whole_in(m, "stations_on_s", p, 0.0, DAY_S)?;
     let end_s = whole_in(m, "end_s", p, 0.0, 2.0 * DAY_S)?;
@@ -387,6 +420,7 @@ fn parse_rush(request: &str) -> Result<Rush, String> {
         .map(|f| (f.fixture_id.as_str(), f))
         .collect();
     let mut models = SmallMap::new();
+    let mut fitted = Session::default();
     if let Some(ms) = field(m, "models") {
         for (id, mv) in obj_of(ms, &format!("{p}.models"))? {
             let fx = fixtures
@@ -394,7 +428,7 @@ fn parse_rush(request: &str) -> Result<Rush, String> {
                 .ok_or_else(|| format!("{p}.models.{id}: no fixture {id} in the assembly"))?;
             models.insert(
                 id.clone(),
-                parse_model(&format!("{p}.models.{id}"), id, mv, fx)?,
+                parse_model(&format!("{p}.models.{id}"), id, mv, fx, &mut fitted)?,
             );
         }
     }
@@ -897,7 +931,74 @@ struct StationOut {
     baskets: usize,
 }
 
+/// One thing a cook's hands do in a replayed service.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct HandsWork {
+    /// When it starts here, where nobody has to walk [s of the day].
+    pub at_s: f64,
+    /// The fixture it is done at.
+    pub fixture: String,
+    /// The group of cooks it falls to.
+    pub group: String,
+    /// The item on the menu, and for a basket which way it goes.
+    pub what: String,
+    pub hands_s: f64,
+    /// Time that then passes without a cook before the next step [s].
+    pub rests_s: f64,
+    /// The portions it is done for (a basket holds several) and the ticket of each.
+    pub portions: Vec<(usize, usize)>,
+}
+
+/// A replayed service as `kitchen-spatial` needs it.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Service {
+    /// In order of start.
+    pub work: Vec<HandsWork>,
+    pub cooks: Vec<(String, usize)>,
+    /// Arrival of each ticket, and when it was done with nobody walking [s of the day].
+    pub tickets: Vec<(f64, Option<f64>)>,
+    /// When the service ends [s of the day].
+    pub end_s: f64,
+}
+
+/// Replay the service as [`rush_in`] does and return what its cooks' hands do. `one_more` names a
+/// group that gets one cook more than the request has.
+///
+/// # Errors
+/// As [`rush_in`], or no such group.
+pub(crate) fn hands_work(
+    request: &str,
+    tickets_csv: &str,
+    routes: &str,
+    card_dir: &Path,
+    one_more: Option<&str>,
+) -> Result<Service, String> {
+    let mut rush = parse_rush(request)?;
+    if let Some(group) = one_more {
+        *rush
+            .cooks
+            .get_mut(group)
+            .ok_or_else(|| format!("operation.rush.cooks has no {group:?} group"))? += 1;
+    }
+    let routes = parse_routes(routes, card_dir)?;
+    let tickets = parse_tickets(tickets_csv, &routes)?;
+    let inp = prepare(rush, routes, tickets)?;
+    let o = simulate(&inp, 1.0)?;
+    Ok(Service {
+        work: o.work,
+        cooks: inp
+            .rush
+            .cooks
+            .iter()
+            .map(|(g, &n)| (g.clone(), n))
+            .collect(),
+        tickets: o.arrival_s.into_iter().zip(o.done_s).collect(),
+        end_s: inp.rush.end_s,
+    })
+}
+
 struct Outcome {
+    work: Vec<HandsWork>,
     arrival_s: Vec<f64>,
     done_s: Vec<Option<f64>>,
     waiting_at: Vec<Option<String>>,
@@ -920,7 +1021,7 @@ impl Outcome {
 }
 
 /// Nearest-rank percentile of ascending `sorted`.
-fn percentile(sorted: &[f64], q: f64) -> Option<f64> {
+pub(crate) fn percentile(sorted: &[f64], q: f64) -> Option<f64> {
     if sorted.is_empty() {
         return None;
     }
@@ -942,6 +1043,7 @@ fn first_and_base(inp: &Inputs) -> (f64, f64) {
 /// Each vat of each fryer station, on from cold at switch-on.
 struct Vat {
     run: FryerRun,
+    fixture: String,
     station: usize,
     setpoint_k: f64,
     last_drop_s: f64,
@@ -964,6 +1066,7 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
     let (n, nl) = (tickets.len(), lines.len());
     let mut lines_left: Vec<usize> = tickets.iter().map(|t| t.lines).collect();
     let mut out = Outcome {
+        work: Vec::new(),
         arrival_s: arrival,
         done_s: vec![None; n],
         waiting_at: vec![None; n],
@@ -974,7 +1077,7 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
     };
     let mut vats: Vec<Vat> = Vec::new();
     for (si, st) in inp.stations.iter().enumerate() {
-        for (spec, units) in &st.fryers {
+        for ((spec, units), fixture) in st.fryers.iter().zip(&st.rules.fixtures) {
             for _ in 0..*units {
                 let mut run = FryerRun::new(spec, rush.room_k, rush.p_pa)?;
                 run.switch(true);
@@ -991,6 +1094,7 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
                 out.stations[si].oil_trace_k.push(Vec::new());
                 vats.push(Vat {
                     run,
+                    fixture: fixture.clone(),
                     station: si,
                     setpoint_k: spec.setpoint_k,
                     last_drop_s: f64::NEG_INFINITY,
@@ -1011,8 +1115,8 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
     let mut resting: Vec<(f64, usize, usize)> = Vec::new();
     // Portions each hands station holds (against its slots).
     let mut held = vec![0usize; inp.stations.len()];
-    // Load id -> (station, portions, drop time).
-    let mut batches: SmallMap<usize, (usize, Vec<usize>, f64)> = SmallMap::new();
+    // Load id -> (station, portions, drop time, its entry in `work`).
+    let mut batches: SmallMap<usize, (usize, Vec<usize>, f64, usize)> = SmallMap::new();
     let (mut next_load, mut next_line, mut done_tickets) = (0usize, 0usize, 0usize);
     let mut t = rush.on_s;
     with_cx(SEED, |cx| -> Result<(), String> {
@@ -1121,6 +1225,15 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
                         *out.cook_busy_s.get_mut(group).expect("cook group") += worked;
                         out.stations[si].cook_busy_s += worked;
                         hands.push((t + hands_s, j, si));
+                        out.work.push(HandsWork {
+                            at_s: t,
+                            fixture: st.rules.fixtures.first().unwrap_or(&st.id).clone(),
+                            group: st.group.clone(),
+                            what: inp.items[jobs[j].item].0.clone(),
+                            hands_s: *hands_s,
+                            rests_s: *unattended_s,
+                            portions: vec![(j, jobs[j].ticket)],
+                        });
                         out.waits.push(Wait {
                             station: si,
                             ready_s: jobs[j].ready_s,
@@ -1186,7 +1299,16 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
                         }
                         out.stations[si].loads += 1;
                         out.stations[si].portions += batch.len();
-                        batches.insert(next_load, (si, batch, t));
+                        out.work.push(HandsWork {
+                            at_s: t,
+                            fixture: vats[vi].fixture.clone(),
+                            group: st.group.clone(),
+                            what: format!("{} into the oil", inp.items[jobs[j].item].0),
+                            hands_s: 0.0,
+                            rests_s: 0.0,
+                            portions: batch.iter().map(|&jj| (jj, jobs[jj].ticket)).collect(),
+                        });
+                        batches.insert(next_load, (si, batch, t, out.work.len() - 1));
                         next_load += 1;
                     }
                 }
@@ -1201,8 +1323,16 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
                 let so = &mut out.stations[v.station];
                 so.basket_busy_s += v.run.loads_in() as f64 * dt;
                 for l in v.run.step(dt, v.setpoint_k, cx)? {
-                    let (_, batch, dropped) = batches.remove(&l.load).expect("a dropped load");
+                    let (_, batch, dropped, entry) =
+                        batches.remove(&l.load).expect("a dropped load");
                     so.cook_s.push(t_end - dropped);
+                    let mut out_of_the_oil = out.work[entry].clone();
+                    out.work[entry].rests_s = t_end - dropped;
+                    out_of_the_oil.at_s = t_end;
+                    out_of_the_oil.what = out_of_the_oil
+                        .what
+                        .replace(" into the oil", " out of the oil");
+                    out.work.push(out_of_the_oil);
                     for jj in batch {
                         jobs[jj].step += 1;
                         jobs[jj].ready_s = t_end;
@@ -1244,7 +1374,7 @@ fn simulate(inp: &Inputs, compress: f64) -> Result<Outcome, String> {
             format!("{} (waiting for {})", inp.items[job.item].0, step.station),
         );
     }
-    for (si, batch, _) in batches.values() {
+    for (si, batch, ..) in batches.values() {
         for &j in batch {
             at(
                 jobs[j].ticket,
@@ -2065,6 +2195,35 @@ mod tests {
             parse_routes(&ignored, dir)
                 .unwrap_err()
                 .contains("has a route")
+        );
+    }
+
+    /// A burger whose griddle time is misspelt would be done as soon as the cook lets go of it.
+    #[test]
+    fn a_name_the_routes_do_not_read_is_refused() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let text = bank_routes(1, 4);
+        parse_routes(&text, dir).expect("every name is read");
+        for (name, misspelt) in [
+            ("unattended_s", "unattended"),
+            ("slots", "slot"),
+            ("fixtures", "fixture"),
+        ] {
+            let e = parse_routes(
+                &text.replace(&format!("\"{name}\""), &format!("\"{misspelt}\"")),
+                dir,
+            )
+            .expect_err(misspelt);
+            assert!(e.contains(misspelt) && e.contains(name), "{e}");
+        }
+        let covers = text.replace(
+            r#""quantity":"Qty""#,
+            r#""quantity":"Qty","cover":"Guests""#,
+        );
+        let e = parse_routes(&covers, dir).expect_err("cover");
+        assert!(
+            e.contains("menu_routes.columns has a field \"cover\""),
+            "{e}"
         );
     }
 

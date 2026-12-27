@@ -162,7 +162,8 @@ pub(super) fn solid(row: &J, scene: &Path, what: &str) -> Result<Solid, String> 
     let bytes = read_pack(&pack_path, MAX_CARD_PACK_BYTES, &format!("{what}.pack"))?;
     let pack = NormalizedMaterialCardPack::from_bytes(&bytes)
         .map_err(|error| format!("{what}.pack: {error}"))?;
-    let point = state_point(row).map_err(|error| format!("{what}.state: {error}"))?;
+    let point =
+        state_point(row, pack.card().claims()).map_err(|error| format!("{what}.state: {error}"))?;
     let selection = match row.get("selection") {
         None => MaterialPropertySelection::SingleClaimOnly,
         Some(tag) => {

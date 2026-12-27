@@ -1,7 +1,7 @@
 //! Complete boundary/model-form vertex designs, including heated and cooled walls.
 use super::{PropagatedTerm, SolveRefusal, account_joint_corner, conduction_error};
 
-/// Two ambient ends crossed with two fan-pressure ends and two coefficient ends.
+/// Limit for the product of the ambient, fan and coefficient choices.
 /// This bounds this additional design, not the complete solve invocation or RSS.
 pub(in crate::solve) const MAX_CORNERS: usize = 8;
 const MAX_BOUNDARY_POINTS: usize = 4;
@@ -44,6 +44,45 @@ pub(in crate::solve) fn account_joint_design(
         f64,
     ) -> Result<Result<(String, f64), String>, SolveRefusal>,
 ) -> Result<(PropagatedTerm, f64), SolveRefusal> {
+    if !(coefficient_allowance.is_finite() && (0.0..1.0).contains(&coefficient_allowance)) {
+        return Err(bad(
+            "invalid individual evidence or boundary/model-form design",
+        ));
+    }
+    let scales = [1.0 - coefficient_allowance, 1.0 + coefficient_allowance];
+    let choices = scales.map(|s| (format!("card coefficient x{s}"), s));
+    let corners = if scales[0] == scales[1] {
+        &choices[..0]
+    } else {
+        &choices[..]
+    };
+    account_joint_vertices(
+        boundary,
+        model_half_width_k,
+        nominal_k,
+        boundary_points,
+        corners,
+        max_corners,
+        |label, temp, fan, &scale| evaluate(label, temp, fan, scale),
+    )
+}
+
+/// Cross the complete set of separately declared film errors with each
+/// distinct boundary point. Empty choices mean a fixed coefficient.
+pub(in crate::solve) fn account_joint_vertices<C>(
+    boundary: PropagatedTerm,
+    model_half_width_k: f64,
+    nominal_k: f64,
+    boundary_points: &[(f64, f64, f64)],
+    corners: &[(String, C)],
+    max_corners: usize,
+    mut evaluate: impl FnMut(
+        String,
+        f64,
+        f64,
+        &C,
+    ) -> Result<Result<(String, f64), String>, SolveRefusal>,
+) -> Result<(PropagatedTerm, f64), SolveRefusal> {
     let Some(boundary_width) = boundary.half_width() else {
         return Ok((boundary, f64::NAN));
     };
@@ -52,7 +91,6 @@ pub(in crate::solve) fn account_joint_design(
         .all(|v| v.is_finite() && *v >= 0.0)
         || !(boundary_width + model_half_width_k).is_finite()
         || !nominal_k.is_finite()
-        || !(coefficient_allowance.is_finite() && (0.0..1.0).contains(&coefficient_allowance))
         || boundary_points.is_empty()
         || boundary_points.len() > MAX_BOUNDARY_POINTS
     {
@@ -86,8 +124,7 @@ pub(in crate::solve) fn account_joint_design(
             points.push((temperature, factor, value));
         }
     }
-    let scales = [1.0 - coefficient_allowance, 1.0 + coefficient_allowance];
-    if scales[0] == scales[1] {
+    if corners.is_empty() {
         if model_half_width_k != 0.0 {
             return Err(bad(
                 "a zero coefficient allowance has a nonzero isolated model effect",
@@ -99,7 +136,7 @@ pub(in crate::solve) fn account_joint_design(
     }
     let required = points
         .len()
-        .checked_mul(scales.len())
+        .checked_mul(corners.len())
         .ok_or_else(|| bad("boundary/model-form corner count overflow"))?;
     let allowed = max_corners.min(MAX_CORNERS);
     if required > allowed {
@@ -118,11 +155,9 @@ pub(in crate::solve) fn account_joint_design(
         .map_err(|_| bad("joint evidence allocation refused"))?;
     let mut worst = None::<(String, f64)>;
     for &(temperature, factor, _) in &points {
-        for scale in scales {
-            let label = format!(
-                "joint fluid {temperature} K, fan pressure x{factor}, card coefficient x{scale}"
-            );
-            let result = evaluate(label.clone(), temperature, factor, scale)?;
+        for (name, corner) in corners {
+            let label = format!("joint fluid {temperature} K, fan pressure x{factor}, {name}");
+            let result = evaluate(label.clone(), temperature, factor, corner)?;
             let (returned_label, value) = match result {
                 Ok(row) => row,
                 Err(reason) => {

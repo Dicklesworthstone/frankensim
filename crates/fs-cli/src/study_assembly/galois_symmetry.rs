@@ -898,7 +898,8 @@ mod tests {
         let fine_src = coarse_src.replace("g8_live_coarse_doe", "g8_live_fine_doe");
         std::fs::write(&fine_path, &fine_src).expect("write fine study");
 
-        // 1. Run a 6-point exhaustive DOE sweep with `--symmetry-quotient 2`.
+        // 1. A generic DOE sweep declaring no cyclic-symmetric operator must be refused
+        //    honestly by `--symmetry-quotient` rather than applying a synthetic 1-D stencil.
         let sweep_out = crate::run([
             "--json".into(),
             "study".into(),
@@ -912,8 +913,11 @@ mod tests {
             sweep_out
                 .stdout
                 .contains("\"schema\":\"frankensim.symmetry.quotient.v1\"")
+                && sweep_out
+                    .stdout
+                    .contains("\"status\":\"refused_undeclared_cyclic_operator\"")
                 && sweep_out.stdout.contains("\"solution_len\":6"),
-            "symmetry quotient telemetry must run on retained 6-point sweep: {}",
+            "non-cyclic study must refuse symmetry quotient honestly: {}",
             sweep_out.stdout
         );
 

@@ -13,7 +13,7 @@ pub(super) mod publication;
 
 use super::{
     MaximumEvidence, PropagatedTerm, SolveRefusal, conduction_error, json_string, number,
-    optional_number,
+    optional_number, reported_interval, reported_value,
 };
 
 const SCHEMA: &str = "frankensim.cli.coupled-maximum-evidence.v1";
@@ -210,24 +210,26 @@ pub(super) fn maximum_evidence(
         "coupled-goal-unresolved"
     };
     let mut detail = format!(
-        "{SCHEMA}; published mesh and temperature field; {} independent air paths, {} ordered Robin ports, {} selected vertices ({} free); nominal {:e} K, interval {:?} K; full coupled residual infinity upper {:e}, solid inverse {:?}, feedback gain {:?}, coupled inverse {:?}, inverse route {:?}, port Schur inverse {:?}, disposition {:?}; {} response iterations shared across all ports (cap {}); {} response residuals checked; no new primal solve or field mutation; requested allowance {:?} K, goal met {}; {SCOPE}",
+        "{SCHEMA}; published mesh and temperature field; {} independent air paths, {} ordered Robin ports, {} selected vertices ({} free); nominal {:e} K, interval {}; full coupled residual infinity upper {:e}, solid inverse {}, feedback gain {}, coupled inverse {}, inverse route {}, port Schur inverse {}, disposition {:?}; {} response iterations shared across all ports (cap {}); {} response residuals checked; no new primal solve or field mutation; requested allowance {}, goal met {}; {SCOPE}",
         paths.len(),
         analyzer.ports().len(),
         vertices.len(),
         analysis.free_vertices(),
         analysis.nominal_k(),
-        analysis.interval_k(),
+        reported_interval(analysis.interval_k()),
         coupled.residual_infinity_upper(),
-        coupled.solid_inverse_infinity_upper(),
-        coupled.gain_infinity_upper(),
-        coupled.coupled_inverse_infinity_upper(),
-        coupled.inverse_method(),
-        coupled.schur_inverse_infinity_upper(),
+        reported_value(coupled.solid_inverse_infinity_upper()),
+        reported_value(coupled.gain_infinity_upper()),
+        reported_value(coupled.coupled_inverse_infinity_upper()),
+        coupled
+            .inverse_method()
+            .map_or("unavailable", |method| method.tag()),
+        reported_value(coupled.schur_inverse_infinity_upper()),
         coupled.status(),
         analysis.response_iterations(),
         config.max_response_iterations,
         coupled.response_residual_infinity_upper().len(),
-        requested,
+        requested.map_or_else(|| "unspecified".to_string(), |k| format!("{k} K")),
         goal_met,
     );
     let spectral_evidence = spectral_fields(coupled, spectral_limits)?;

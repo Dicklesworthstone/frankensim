@@ -9,6 +9,7 @@ fn example(name: &str) -> PathBuf {
 
 fn uq(base: &Path, request: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_frankensim"));
+    command.env_remove("FRANKENSIM_LEDGER_DIR");
     command.arg("--json").arg("cooling-network-uq").arg(base).arg(request);
     command
 }
@@ -115,6 +116,24 @@ fn actual_cooling_chunks_resume_to_identical_output_and_checkpoint_bytes() {
     let full = uq(&base, &request).arg("--checkpoint").arg(&full_path).output().unwrap();
     assert_complete(&full);
 
+    // Independently reduce the eight ordered FSUQCP01 observations. The
+    // checkpoint stores the original f64s before any compliance reduction.
+    let checkpoint = fs::read(&full_path).unwrap();
+    assert_eq!(&checkpoint[..8], b"FSUQCP01");
+    assert_eq!(checkpoint[40], 2); // complete
+    assert_eq!(&checkpoint[41..49], &8_u64.to_le_bytes());
+    assert_eq!(checkpoint.len(), 49 + 8 * 8 + 32);
+    let samples: Vec<_> = checkpoint[49..checkpoint.len() - 32]
+        .chunks_exact(8)
+        .map(|v| f64::from_le_bytes(v.try_into().unwrap()))
+        .collect();
+    let mean = samples.iter().sum::<f64>() / 8.0;
+    let passing = samples.iter().filter(|&&t| t <= 303.0).count();
+    assert_eq!(passing, 3);
+    assert!((mean - 302.6214003204).abs() < 1e-9);
+    let report = std::str::from_utf8(&full.stdout).unwrap();
+    assert!(report.contains("\"empirical_probability_of_compliance\":0.375"));
+
     let first_path = dir.join("first.bin");
     let first = uq(&base, &request).arg("--checkpoint").arg(&first_path)
         .args(["--max-new-samples", "3"]).output().unwrap();
@@ -133,7 +152,7 @@ fn actual_cooling_chunks_resume_to_identical_output_and_checkpoint_bytes() {
         .arg("--checkpoint").arg(&final_path).output().unwrap();
     assert_complete(&resumed);
     assert_eq!(resumed.stdout, full.stdout);
-    assert_eq!(fs::read(&final_path).unwrap(), fs::read(&full_path).unwrap());
+    assert_eq!(fs::read(&final_path).unwrap(), checkpoint);
     let terminal = uq(&base, &request).arg("--resume").arg(&final_path).output().unwrap();
     assert_complete(&terminal);
     assert_eq!(terminal.stdout, full.stdout);

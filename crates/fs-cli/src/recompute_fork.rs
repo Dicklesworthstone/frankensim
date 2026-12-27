@@ -1,4 +1,4 @@
-//! Study branching (`frankensim fork`) and content-addressed / slack-certified
+//! Study branching (`frankensim fork`) and content-addressed
 //! selective stage recomputation backed by `fs-recompute` and `fs-ledger`
 //! (bead `frankensim-rc-1109-root-3gc12.29.30`).
 //!
@@ -11,10 +11,8 @@
 //!   side artifact the stage produced. Every reuse verifies every retained artifact
 //!   through `Ledger::get_artifact` and `fs_recompute::artifact_content_hash`; any
 //!   missing or corrupted artifact fails closed and triggers recomputation.
-//! - When scalar inputs move without changing structure, `fs_recompute::Store`
-//!   and `fs_recompute::invalidate::plan` / `apply_plan` decide whether retained
-//!   slack proves the cached answer still meets its tolerance, burning the absorbed
-//!   bound so repeated perturbations cannot launder slack.
+//! - The thermal and assembly drivers reuse exact physical inputs. A change
+//!   to the applied load needs a new field or trajectory and energy balance.
 //! - `frankensim fork <run> [<ledger.db>] --set <name>=<value>...` creates a real
 //!   ledger branch via `Ledger::fork`, shares every unchanged artifact by content
 //!   hash, records parent-child override lineage for `compare`, and runs only the
@@ -23,7 +21,9 @@
 
 #![allow(clippy::result_large_err)]
 
-use std::collections::{BTreeMap, BTreeSet};
+#[cfg(test)]
+use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -37,6 +37,7 @@ use fs_project::spec::{
     ProjectSpec, ThermalBoundaryCondition, dims,
 };
 use fs_qty::QtyAny;
+#[cfg(test)]
 use fs_recompute::invalidate::{Edge, RecomputeReason, Verdict, apply_plan, plan};
 use fs_recompute::{NodeRecord, ParamValue, SkipDecision, Store, artifact_content_hash};
 
@@ -60,8 +61,8 @@ Usage:
   frankensim [--json] fork <run-id> [<ledger.db>] --set <name>=<value>... [options]
 
 Branch a completed solve or assembly run in the ledger, override one or more
-inputs, and recompute only the stages whose inputs moved beyond their certified
-slack. Every unchanged artifact (meshes, cards, receipts, solutions) is shared
+inputs, and recompute the stages affected by those changes. Every unchanged
+artifact (meshes, cards, receipts, solutions) is shared
 by content hash.
 
 Options:
@@ -82,10 +83,9 @@ Options:
   --materials <pack>         Replace/add a material card pack on the fork.
   --interfaces <pack>        Replace/add an interface card pack on the fork.
   --branch <name>            Explicit ledger branch name (default: auto-named).
-  --force-reuse <stage>      Require <stage> to be reused; refuse if inputs
-                             moved past retained slack or artifact is missing.
-  --force-slack-reuse        Refuse if any slack-eligible perturbed stage lacks
-                             enough slack to be reused.
+  --force-reuse <stage>      Require a valid cached result for <stage>.
+  --force-slack-reuse        Require a reusable conduction field or assembly
+                             trajectory. Changed loads require a fresh solve.
 
 Note on design merging:
   Merging forked designs is intentionally omitted; each fork remains an
@@ -93,10 +93,12 @@ Note on design merging:
 ";
 
 const RECOMPUTE_ENTRY_SCHEMA: &str = "frankensim.cli.recompute-entry.v1";
+#[cfg(test)]
 const RECOMPUTE_FAMILY_SCHEMA: &str = "frankensim.cli.recompute-family.v1";
 const RECOMPUTE_MESH_SCHEMA: &str = "frankensim.cli.recompute-mesh.v1";
 const FORK_LINEAGE_SCHEMA: &str = "frankensim.cli.fork-lineage.v1";
 const CONSTELLATION_LOCK_BYTES: &[u8] = include_bytes!("../../../constellation.lock");
+#[cfg(test)]
 const MAX_FAMILY_CANDIDATES: usize = 16;
 
 // ---------------------------------------------------------------------------
@@ -253,30 +255,43 @@ impl<'a> BinDec<'a> {
 // ---------------------------------------------------------------------------
 
 /// Policy governing selective stage reuse for one `solve`, `run`, or `fork` invocation.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecomputeOptions {
-    /// Stages that MUST be reused (exact or slack-certified); if inputs moved
-    /// past slack or no valid cached entry exists, refuse with
-    /// `cli-recompute-insufficient-slack`.
+    /// Refuse with `cli-recompute-insufficient-slack` on a required cache miss.
     pub force_reuse_stages: BTreeSet<String>,
-    /// If true, refuse when any slack-eligible perturbed stage cannot be
-    /// skipped on its retained slack.
+    /// Require a verified hit for the conduction field or assembly trajectory.
     pub force_slack_reuse: bool,
-    /// Enable slack-certified skip lookup (default `true`).
-    pub allow_slack_reuse: bool,
-}
-
-impl Default for RecomputeOptions {
-    fn default() -> Self {
-        Self {
-            force_reuse_stages: BTreeSet::new(),
-            force_slack_reuse: false,
-            allow_slack_reuse: true,
-        }
-    }
 }
 
 impl RecomputeOptions {
+    /// A forced stage name must have a cache lookup in this pipeline.
+    pub(crate) fn validate_stages(&self, assembly: bool) -> Result<(), SolveRefusal> {
+        let stages: &[&str] = if assembly {
+            &["lower", "plan", "run", "probe"]
+        } else {
+            &[
+                "import-verify",
+                "assign",
+                "material-resolve",
+                "flow-network",
+                "conduction",
+                "qoi",
+            ]
+        };
+        if let Some(stage) = self
+            .force_reuse_stages
+            .iter()
+            .find(|s| !stages.contains(&s.as_str()))
+        {
+            return Err(SolveRefusal::plain(
+                "cli-recompute-stage",
+                format!("this pipeline cannot reuse stage `{stage}`"),
+                format!("use --force-reuse with one of {}", stages.join(", ")),
+            ));
+        }
+        Ok(())
+    }
+
     /// Whether the caller explicitly requires `stage` to be reused.
     #[must_use]
     pub fn stage_reuse_forced(&self, stage: &str) -> bool {
@@ -553,7 +568,9 @@ pub(crate) struct StoredStageEntry {
     pub(crate) side_artifacts: Vec<StageSideArtifactRef>,
 }
 
-/// One candidate in a slack-eligible stage family.
+/// Regression reference for scalar slack accounting. Neither physical
+/// driver has a certificate for all fields and ledger entries from a scalar.
+#[cfg(test)]
 #[derive(Debug, Clone)]
 pub(crate) struct SlackCandidateEntry {
     pub(crate) exact_key: String,
@@ -585,6 +602,7 @@ pub(crate) enum ExactStageLookup {
 }
 
 /// Result of a slack-family lookup.
+#[cfg(test)]
 #[derive(Debug)]
 pub(crate) enum SlackStageLookup {
     Skip {
@@ -608,11 +626,52 @@ pub(crate) enum SlackStageLookup {
     Miss,
 }
 
-/// Code version hash for a pipeline stage (binds driver version + constellation lock + stage).
+/// Include the same build identity as `--version`, even when this executable
+/// has the same size and timestamp as one built with different features.
+/// File metadata also catches many local rebuilds from a dirty checkout.
+/// Read it once so replacing the file during a run cannot split the cache.
+fn program_build() -> &'static [u8] {
+    static BUILD: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    BUILD.get_or_init(|| {
+        let file = std::env::current_exe().and_then(std::fs::metadata).ok();
+        build_key(&crate::version_info::current_build_inputs(), file.as_ref())
+    })
+}
+
+fn build_key(
+    inputs: &crate::version_info::BuildInputs,
+    file: Option<&std::fs::Metadata>,
+) -> Vec<u8> {
+    let build = crate::version_info::build_identity(inputs);
+    let time = file
+        .and_then(|f| f.modified().ok())
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
+    format!(
+        "{} {:?} {time:?}",
+        build.build_hash,
+        file.map(std::fs::Metadata::len)
+    )
+    .into_bytes()
+}
+
+/// Code version hash for a pipeline stage (binds the build, driver version, constellation lock and stage).
 #[must_use]
-pub(crate) fn stage_code_version_hash(pipeline: &str, driver_version: u32, stage: &str) -> ContentHash {
-    let mut buf = Vec::new();
-    buf.extend_from_slice(b"frankensim-recompute-code-v1\0");
+pub(crate) fn stage_code_version_hash(
+    pipeline: &str,
+    driver_version: u32,
+    stage: &str,
+) -> ContentHash {
+    code_version_hash_of(program_build(), pipeline, driver_version, stage)
+}
+
+fn code_version_hash_of(
+    build: &[u8],
+    pipeline: &str,
+    driver_version: u32,
+    stage: &str,
+) -> ContentHash {
+    let mut buf = b"frankensim-recompute-code-v2\0".to_vec();
+    buf.extend_from_slice(hash_bytes(build).as_bytes());
     buf.extend_from_slice(pipeline.as_bytes());
     buf.push(0);
     buf.extend_from_slice(&driver_version.to_le_bytes());
@@ -672,12 +731,17 @@ fn exact_cache_key(pipeline: &str, stage: &str, input_key: &ContentHash) -> Stri
     format!("recompute:exact:{pipeline}:{stage}:{}", input_key.to_hex())
 }
 
+#[cfg(test)]
 fn family_cache_key(pipeline: &str, stage: &str, family_key: &ContentHash) -> String {
-    format!("recompute:family:{pipeline}:{stage}:{}", family_key.to_hex())
+    format!(
+        "recompute:family:{pipeline}:{stage}:{}",
+        family_key.to_hex()
+    )
 }
 
 fn mesh_cache_key(mesh_key: &ContentHash) -> String {
-    format!("recompute:mesh:{}", mesh_key.to_hex())
+    let code = stage_code_version_hash("mesh", 0, "volumetricize");
+    format!("recompute:mesh:{}:{}", code.to_hex(), mesh_key.to_hex())
 }
 
 fn encode_stored_entry_json(entry: &StoredStageEntry) -> String {
@@ -802,6 +866,12 @@ fn verify_entry_integrity(ledger: &Ledger, entry: &StoredStageEntry) -> Result<V
             entry.payload_artifact.to_hex()
         ));
     }
+    let run = entry.recorded_by_run.as_bytes();
+    if !payload_bytes.starts_with(&(run.len() as u64).to_le_bytes())
+        || !payload_bytes[8..].starts_with(run)
+    {
+        return Err("cached payload belongs to a different source run".into());
+    }
     for side in &entry.side_artifacts {
         let bytes = match ledger.get_artifact(&side.hash) {
             Ok(Some(bytes)) => bytes,
@@ -852,6 +922,11 @@ pub(crate) fn lookup_exact_stage(
     if entry.code_version_hash != *code_version_hash {
         return ExactStageLookup::Miss;
     }
+    if entry.pipeline != pipeline || entry.stage != stage || entry.input_key_hash != *input_key {
+        return ExactStageLookup::Corrupted {
+            detail: "stage cache row does not match its lookup key".into(),
+        };
+    }
     // Verify artifact integrity BEFORE admitting any skip.
     let payload_bytes = match verify_entry_integrity(ledger, &entry) {
         Ok(bytes) => bytes,
@@ -867,7 +942,7 @@ pub(crate) fn lookup_exact_stage(
         code_version_hash: *code_version_hash,
         rng_seed: 0,
         achieved_error: entry.achieved_error,
-        required_tolerance: entry.required_tolerance.max(entry.achieved_error),
+        required_tolerance: entry.required_tolerance,
     };
     if store.put(rec.clone(), &payload_bytes).is_err() {
         return ExactStageLookup::Corrupted {
@@ -902,6 +977,13 @@ pub(crate) fn store_stage_entry(
     payload_bytes: &[u8],
     side_artifacts: &[(String, ContentHash, &[u8])],
 ) -> Result<String, String> {
+    if !achieved_error.is_finite()
+        || achieved_error < 0.0
+        || !required_tolerance.is_finite()
+        || required_tolerance < 0.0
+    {
+        return Err(format!("invalid error budget for {pipeline} stage {stage}"));
+    }
     // Prefix payload with recorded_by_run so recomputing after corrupting an
     // earlier run's payload artifact produces a fresh, non-colliding artifact hash.
     let mut envelope = Vec::with_capacity(64 + payload_bytes.len());
@@ -929,16 +1011,8 @@ pub(crate) fn store_stage_entry(
         stage: stage.to_string(),
         input_key_hash: input_key,
         code_version_hash,
-        achieved_error: if achieved_error.is_finite() && achieved_error >= 0.0 {
-            achieved_error
-        } else {
-            0.0
-        },
-        required_tolerance: if required_tolerance.is_finite() && required_tolerance >= 0.0 {
-            required_tolerance
-        } else {
-            0.0
-        },
+        achieved_error,
+        required_tolerance,
         wall_s: if wall_s.is_finite() && wall_s >= 0.0 {
             wall_s
         } else {
@@ -982,6 +1056,7 @@ pub(crate) fn unwrap_stage_payload(envelope: &[u8]) -> Result<&[u8], String> {
     Ok(&envelope[start..])
 }
 
+#[cfg(test)]
 fn encode_family_candidates_json(candidates: &[SlackCandidateEntry]) -> String {
     let mut out = String::from("{\"schema\":");
     push_json_string(&mut out, RECOMPUTE_FAMILY_SCHEMA);
@@ -1026,6 +1101,7 @@ fn encode_family_candidates_json(candidates: &[SlackCandidateEntry]) -> String {
     out
 }
 
+#[cfg(test)]
 fn decode_family_candidates_json(text: &str) -> Result<Vec<SlackCandidateEntry>, String> {
     let root = JsonValue::parse(text).map_err(|e| format!("corrupt family JSON: {e}"))?;
     if root.str_field("schema") != Some(RECOMPUTE_FAMILY_SCHEMA) {
@@ -1090,6 +1166,7 @@ fn decode_family_candidates_json(text: &str) -> Result<Vec<SlackCandidateEntry>,
 }
 
 /// Append a slack-eligible stage candidate into the family cache index.
+#[cfg(test)]
 pub(crate) fn store_slack_candidate(
     ledger: &Ledger,
     pipeline: &str,
@@ -1117,6 +1194,7 @@ pub(crate) fn store_slack_candidate(
 /// sound skip under `fs_recompute::Store` + `fs_recompute::invalidate::plan` +
 /// `apply_plan`, verifying artifact integrity and burning absorbed slack.
 #[allow(clippy::too_many_arguments)]
+#[cfg(test)]
 pub(crate) fn lookup_slack_stage(
     ledger: &Ledger,
     pipeline: &str,
@@ -1338,22 +1416,21 @@ pub(crate) fn insufficient_slack_refusal(
     unit: &str,
     reason: &str,
 ) -> SolveRefusal {
-    let deficit = if bound.is_finite() && available_slack.is_finite() {
-        (bound - available_slack).max(0.0)
+    let detail = if bound.is_finite() && available_slack.is_finite() {
+        let deficit = (bound - available_slack).max(0.0);
+        format!(
+            "perturbation bound {bound:.4e} {unit} exceeds available slack \
+             {available_slack:.4e} {unit} (deficit {deficit:.4e} {unit})"
+        )
     } else {
-        f64::INFINITY
+        "no valid exact result or certified perturbation bound for these inputs".to_string()
     };
     SolveRefusal {
         code: "cli-recompute-insufficient-slack",
         stage: Some(stage),
-        what: format!(
-            "forced reuse of stage `{stage}` refused ({reason}): perturbation bound \
-             {bound:.4e} {unit} exceeds available slack {available_slack:.4e} {unit} \
-             (deficit {deficit:.4e} {unit})"
-        ),
+        what: format!("forced reuse of stage `{stage}` refused ({reason}): {detail}"),
         fix: format!(
-            "omit `--force-reuse {stage}` / `--force-slack-reuse` so `{stage}` recomputes, \
-             or keep the perturbation strictly inside the retained slack"
+            "omit `--force-reuse {stage}` / `--force-slack-reuse` so `{stage}` recomputes"
         ),
         dependency: None,
         run: run_hex,
@@ -1575,17 +1652,12 @@ pub(crate) fn solve_flow_network_key(spec: &ProjectSpec) -> ContentHash {
     )
 }
 
-/// Extract the continuous scalar inputs and structural family key for `solve`
-/// stage `conduction`, plus whether exact linear steady sensitivity holds.
+/// Physical inputs for `conduction` and the requested solver tolerance.
 #[derive(Debug, Clone)]
 pub(crate) struct ConductionStageKeys {
     pub(crate) exact_key: ContentHash,
-    pub(crate) family_key: ContentHash,
     pub(crate) code_version_hash: ContentHash,
-    pub(crate) scalars: Vec<(String, f64)>,
-    pub(crate) is_linear_single_inlet_steady: bool,
     pub(crate) solver_tolerance_rel: f64,
-    pub(crate) accuracy_rel: f64,
 }
 
 #[must_use]
@@ -1612,92 +1684,37 @@ pub(crate) fn solve_conduction_keys(
             .collect::<Vec<_>>()
     });
 
-    // Determine whether single-region linear steady conduction holds for exact
-    // certified Lipschitz sensitivity on `power_w` and `inlet_k`.
-    let power_rows = spec.power.as_deref().unwrap_or(&[]);
-    let cond_setup = spec.cooling.as_ref().and_then(|c| c.conduction.as_ref());
-    let mut scalars = Vec::new();
-    let mut is_linear = false;
-
-    let mut family_spec = spec.clone();
-    if power_rows.len() == 1
-        && let Some(setup) = cond_setup
-        && setup.radiation.is_none()
-        && setup.enclosure_radiation.is_none()
-        && setup.transient.is_none()
-        && setup.boundaries.len() == 1
-        && let ThermalBoundaryCondition::AirflowConvection {
-            inlet_temperature, ..
-        } = &setup.boundaries[0].condition
-    {
-        let p_w = power_rows[0].watts.value * power_rows[0].duty;
-        let inlet_k = inlet_temperature.value;
-        scalars.push(("power_w".to_string(), p_w));
-        scalars.push(("inlet_k".to_string(), inlet_k));
-        is_linear = spec.interface_cards.as_deref().unwrap_or(&[]).is_empty()
-            && p_w.is_finite()
-            && p_w > 0.0
-            && inlet_k.is_finite();
-        // Zero out the lifted continuous scalars in family_spec so family_key
-        // captures ONLY structural inputs.
-        if let Some(pw) = family_spec.power.as_mut() {
-            pw[0].watts.value = 0.0;
-            pw[0].duty = 1.0;
-        }
-        if let Some(ThermalBoundaryCondition::AirflowConvection {
-            inlet_temperature: fam_inlet,
-            ..
-        }) = family_spec
-            .cooling
-            .as_mut()
-            .and_then(|c| c.conduction.as_mut())
-            .and_then(|s| s.boundaries.first_mut())
-            .map(|b| &mut b.condition)
-        {
-            fam_inlet.value = 0.0;
-        }
-    }
-
+    // The maximum-goal controller and refinement depend on the requested
+    // accuracy and region. A limit or reserve edit alone still reuses the
+    // field. Adjoint and enclosure requests need their own retained outputs.
+    let targets = spec
+        .requirements
+        .iter()
+        .flatten()
+        .map(|r| (&r.qoi, &r.region))
+        .collect::<Vec<_>>();
     let exact_payload = hash_bytes(
         format!(
-            "cond|{:?}|{:?}|{:?}|{:?}|{:?}|{fidelity}|{mem_bytes}",
+            "cond|{:?}|{:?}|{:?}|{:?}|{:?}|{fidelity}|{mem_bytes}|{accuracy_rel:?}|{targets:?}|{:?}",
             &spec.power,
             &spec.cooling.as_ref().and_then(|c| c.conduction.as_ref()),
             &surface_offsets,
             &spec.envelope,
             &spec.assignments,
-        )
-        .as_bytes(),
-    );
-    let family_payload = hash_bytes(
-        format!(
-            "cond-fam|{:?}|{:?}|{:?}|{:?}|{:?}|{fidelity}|{mem_bytes}",
-            &family_spec.power,
-            &family_spec.cooling.as_ref().and_then(|c| c.conduction.as_ref()),
-            &surface_offsets,
-            &spec.envelope,
-            &spec.assignments,
+            &spec.outputs,
         )
         .as_bytes(),
     );
 
     let mut exact_inputs = vec![material_key, flow_key, cards.root(), exact_payload];
     exact_inputs.extend_from_slice(verified_hashes);
-    let mut family_inputs = vec![material_key, flow_key, cards.root(), family_payload];
-    family_inputs.extend_from_slice(verified_hashes);
 
     let exact_key = stage_input_key_hash("solve", "conduction", exact_inputs, Vec::new(), code, seed);
-    let family_key =
-        stage_input_key_hash("solve", "conduction", family_inputs, Vec::new(), code, seed);
 
     ConductionStageKeys {
         exact_key,
-        family_key,
         code_version_hash: code,
-        scalars,
-        is_linear_single_inlet_steady: is_linear,
         solver_tolerance_rel,
-        accuracy_rel,
     }
 }
 
@@ -1743,30 +1760,29 @@ pub(crate) struct AssemblyStageKeys {
     pub(crate) lower_key: ContentHash,
     pub(crate) plan_key: ContentHash,
     pub(crate) run_exact_key: ContentHash,
-    pub(crate) run_family_key: ContentHash,
-    pub(crate) probe_decl_hash: ContentHash,
     pub(crate) code_version_lower: ContentHash,
     pub(crate) code_version_plan: ContentHash,
     pub(crate) code_version_run: ContentHash,
     pub(crate) code_version_probe: ContentHash,
-    pub(crate) scalars: Vec<(String, f64)>,
 }
 
-/// Partition an assembly AST into causal clauses so changing ONLY a requirement
-/// reuses `lower`, `plan`, `run`, `probe`, and changing ONLY a probe reuses
-/// `lower`, `plan`, `run`.
+/// Partition the assembly so a requirement edit reuses the trace and
+/// re-evaluates the probes and their uncertainty budgets.
+///
+/// `assembly` is the hash of the admitted draft. The lowering receipt names
+/// it, and the draft holds the time plan, the seed and the probes, some of
+/// which are lowered and recorded during the run. An edit of any of them
+/// lowers and runs again.
 #[must_use]
 pub(crate) fn assembly_stage_keys(
     source_bytes: &[u8],
+    assembly: ContentHash,
     packs: &CardPackSet,
     analysis: AssemblyAnalysisMode,
     driver_version: u32,
 ) -> AssemblyStageKeys {
     let mut structural = String::new();
-    let mut structural_family = String::new();
     let mut time_and_opts = String::new();
-    let mut probes_str = String::new();
-    let mut scalars = Vec::new();
     let mut seed_val = 0u64;
 
     if let Ok(text) = std::str::from_utf8(source_bytes)
@@ -1791,37 +1807,19 @@ pub(crate) fn assembly_stage_keys(
                         seed_val = *s;
                     }
                 }
-                "budget" | "capability" | "requirement" => {}
-                "probe" => {
-                    probes_str.push_str(&printed);
-                    probes_str.push('\n');
-                }
+                "budget" | "capability" | "requirement" | "probe" => {}
                 "time-plan" | "analysis-options" => {
                     time_and_opts.push_str(&printed);
                     time_and_opts.push('\n');
                 }
-                "source" => {
-                    structural.push_str(&printed);
-                    structural.push('\n');
-                    // Lift constant scalar source magnitudes for slack-family key.
-                    let (fam_clause, lifted) = lift_constant_source_clause(clause);
-                    structural_family.push_str(&fam_clause);
-                    structural_family.push('\n');
-                    if let Some((name, val)) = lifted {
-                        scalars.push((name, val));
-                    }
-                }
                 _ => {
                     structural.push_str(&printed);
                     structural.push('\n');
-                    structural_family.push_str(&printed);
-                    structural_family.push('\n');
                 }
             }
         }
     } else {
         structural = hash_bytes(source_bytes).to_hex();
-        structural_family = structural.clone();
     }
 
     let code_lower = stage_code_version_hash("assembly", driver_version, "lower");
@@ -1830,14 +1828,12 @@ pub(crate) fn assembly_stage_keys(
     let code_probe = stage_code_version_hash("assembly", driver_version, "probe");
 
     let struct_hash = hash_bytes(structural.as_bytes());
-    let struct_fam_hash = hash_bytes(structural_family.as_bytes());
     let time_hash = hash_bytes(format!("{time_and_opts}|{}", analysis.as_str()).as_bytes());
-    let probe_decl_hash = hash_bytes(probes_str.as_bytes());
 
     let lower_key = stage_input_key_hash(
         "assembly",
         "lower",
-        vec![struct_hash, packs.root()],
+        vec![assembly, struct_hash, packs.root()],
         Vec::new(),
         code_lower,
         0,
@@ -1861,83 +1857,20 @@ pub(crate) fn assembly_stage_keys(
         code_run,
         seed_val,
     );
-    let run_family_key = stage_input_key_hash(
-        "assembly",
-        "run",
-        vec![struct_fam_hash, packs.root(), time_hash],
-        Vec::new(),
-        code_run,
-        seed_val,
-    );
 
     AssemblyStageKeys {
         lower_key,
         plan_key,
         run_exact_key,
-        run_family_key,
-        probe_decl_hash,
         code_version_lower: code_lower,
         code_version_plan: code_plan,
         code_version_run: code_run,
         code_version_probe: code_probe,
-        scalars,
     }
 }
 
 fn print_ir_node(node: &Node) -> String {
     fs_ir::sexpr::print(node).unwrap_or_default()
-}
-
-fn lift_constant_source_clause(clause: &Node) -> (String, Option<(String, f64)>) {
-    let Some(items) = clause.items() else {
-        return (print_ir_node(clause), None);
-    };
-    let name = match items.get(1).map(|n| &n.kind) {
-        Some(NodeKind::Str(s)) => s.clone(),
-        _ => return (print_ir_node(clause), None),
-    };
-    let mut cloned = items.to_vec();
-    let mut found = None;
-    for i in 2..cloned.len() {
-        if matches!(&cloned[i].kind, NodeKind::Keyword(k) if k == "history")
-            && let Some(hist_items) = cloned.get(i + 1).and_then(Node::items)
-            && hist_items.len() == 2
-            && hist_items[0].head().is_none()
-            && matches!(&hist_items[0].kind, NodeKind::Symbol(s) if s == "constant")
-        {
-            match &hist_items[1].kind {
-                NodeKind::Qty { value, dims, .. } if value.is_finite() => {
-                    found = Some((format!("source.{name}"), *value));
-                    let mut new_hist = hist_items.to_vec();
-                    new_hist[1] = Node::quantity(0.0, *dims).unwrap_or_else(|_| {
-                        Node::synthetic(NodeKind::Qty {
-                            value: 0.0,
-                            dims: *dims,
-                            text: "0".to_string(),
-                        })
-                    });
-                    cloned[i + 1] = Node::synthetic(NodeKind::List(new_hist));
-                }
-                NodeKind::Float(v) if v.is_finite() => {
-                    found = Some((format!("source.{name}"), *v));
-                    let mut new_hist = hist_items.to_vec();
-                    new_hist[1] = Node::synthetic(NodeKind::Float(0.0));
-                    cloned[i + 1] = Node::synthetic(NodeKind::List(new_hist));
-                }
-                NodeKind::Int(v) => {
-                    found = Some((format!("source.{name}"), *v as f64));
-                    let mut new_hist = hist_items.to_vec();
-                    new_hist[1] = Node::synthetic(NodeKind::Int(0));
-                    cloned[i + 1] = Node::synthetic(NodeKind::List(new_hist));
-                }
-                _ => {}
-            }
-        }
-    }
-    (
-        print_ir_node(&Node::synthetic(NodeKind::List(cloned))),
-        found,
-    )
 }
 
 // ---------------------------------------------------------------------------
@@ -3530,6 +3463,101 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_stage_computed_by_another_build_is_not_reused() {
+        let ledger = Ledger::open(":memory:").expect("memory ledger");
+        let key = hash_bytes(b"conduction-inputs-v1");
+        let code =
+            |build: &[u8]| code_version_hash_of(build, "solve", SOLVE_DRIVER_VERSION, "conduction");
+        // Same commit, same file metadata, different enabled capability.
+        let file = std::env::current_exe().and_then(std::fs::metadata).ok();
+        let mut inputs = crate::version_info::current_build_inputs();
+        assert_eq!(program_build(), build_key(&inputs, file.as_ref()));
+        inputs.features.retain(|feature| feature != "sdf3-study");
+        let older = code(&build_key(&inputs, file.as_ref()));
+        inputs.features.push("sdf3-study".into());
+        let newer = code(&build_key(&inputs, file.as_ref()));
+        assert_ne!(older, newer);
+        let run = "a".repeat(64);
+        store_stage_entry(
+            &ledger,
+            "solve",
+            "conduction",
+            key,
+            older,
+            0.0,
+            0.0,
+            0.25,
+            &run,
+            b"by the older build",
+            &[],
+        )
+        .expect("store");
+        let look = |code| lookup_exact_stage(&ledger, "solve", "conduction", &key, &code, 0.0);
+        assert!(matches!(look(older), ExactStageLookup::Hit { .. }));
+        assert!(!matches!(look(newer), ExactStageLookup::Hit { .. }));
+    }
+
+    #[test]
+    fn conduction_cache_never_scales_a_zero_or_nonlinear_reference_load() {
+        let cards = CardPackSet::empty();
+        let key = |spec: &ProjectSpec| {
+            solve_conduction_keys(
+                spec,
+                &cards,
+                &[],
+                solve_material_resolve_key(spec, &cards),
+                solve_flow_network_key(spec),
+            )
+            .exact_key
+        };
+        for source in [
+            include_str!("../../../examples/heatsink-fan/heatsink-fan.fsim"),
+            include_str!("../../../examples/heatsink-fan/heatsink-natural.fsim"),
+        ] {
+            let mut spec = fs_project::parse_sexpr_migrating(source).unwrap().decoded.spec;
+            let original = key(&spec);
+            spec.power.as_mut().unwrap()[0].watts.value = 0.0;
+            let zero = key(&spec);
+            assert_ne!(zero, original);
+            spec.power.as_mut().unwrap()[0].watts.value = 0.001;
+            assert_ne!(key(&spec), zero);
+            spec.power.as_mut().unwrap()[0].watts.value = 3.01;
+            assert_ne!(key(&spec), original);
+        }
+    }
+
+    #[test]
+    fn missing_error_evidence_never_creates_an_exact_hit() {
+        let ledger = Ledger::open(":memory:").unwrap();
+        let code = stage_code_version_hash("solve", SOLVE_DRIVER_VERSION, "conduction");
+        let key = hash_bytes(b"unquantified");
+        for missing in [f64::NAN, f64::INFINITY, -1.0] {
+            for (error, tolerance) in [(missing, 1e-6), (0.0, missing)] {
+                assert!(
+                    store_stage_entry(
+                        &ledger,
+                        "solve",
+                        "conduction",
+                        key,
+                        code,
+                        error,
+                        tolerance,
+                        0.0,
+                        &"c".repeat(64),
+                        b"unquantified solution",
+                        &[],
+                    )
+                    .is_err()
+                );
+                assert!(matches!(
+                    lookup_exact_stage(&ledger, "solve", "conduction", &key, &code, 1e-6,),
+                    ExactStageLookup::Miss
+                ));
+            }
+        }
+    }
+
+    #[test]
     fn exact_lookup_detects_tolerance_tightening_and_artifact_corruption() {
         let ledger = Ledger::open(":memory:").expect("memory ledger");
         let code = stage_code_version_hash("solve", SOLVE_DRIVER_VERSION, "conduction");
@@ -3633,7 +3661,17 @@ mod tests {
             0.10,
             Some(1e-6),
         ) {
-            SlackStageLookup::Skip { bound, slack_left, unit, .. } => {
+            SlackStageLookup::Skip {
+                entry,
+                payload_bytes,
+                bound,
+                slack_left,
+                unit,
+                certificate_row,
+            } => {
+                assert_eq!(entry.input_key_hash, exact_key_hash);
+                assert_eq!(unwrap_stage_payload(&payload_bytes).unwrap(), payload);
+                assert!(certificate_row.contains(r#""verdict":"skip""#));
                 assert!((bound - 0.031).abs() < 1e-12);
                 assert!(slack_left > 0.068 && slack_left < 0.070);
                 assert_eq!(unit, "K");
@@ -3652,8 +3690,15 @@ mod tests {
             0.10,
             Some(1e-6),
         ) {
-            SlackStageLookup::InsufficientSlack { bound, reason, .. } => {
+            SlackStageLookup::InsufficientSlack {
+                bound,
+                available_slack,
+                unit,
+                reason,
+            } => {
                 assert!((bound - 3.1).abs() < 1e-12);
+                assert!((available_slack - (0.10 - 1e-4 - 0.031)).abs() < 1e-12);
+                assert_eq!(unit, "K");
                 assert_eq!(reason, "bound-exceeds-slack");
             }
             other => panic!("expected InsufficientSlack, got {other:?}"),

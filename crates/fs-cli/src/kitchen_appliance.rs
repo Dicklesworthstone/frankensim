@@ -62,13 +62,16 @@ use fs_convection::{
 };
 use fs_em::dielectric_component::{
     AttenuationModel, DielectricCellSpec, DielectricHeating1dComponent, DielectricHeating1dConfig,
-    DielectricHeating1dState, DielectricHeatingError, FoodDielectricComposition,
-    LayerDielectricSpec, MICROWAVE_2450_MHZ_HZ, PowerModulationMode,
+    DielectricHeating1dState, DielectricHeatingError, DielectricLayerProperties,
+    FoodDielectricComposition, LayerDielectricSpec, MICROWAVE_2450_MHZ_HZ, PowerModulationMode,
+    attenuation_and_penetration_depth, diffuse_half_space_transmission,
+    evaluate_diffuse_dielectric_stack,
 };
 use fs_em::induction_component::{
     CookwareBaseSpec, InductionCoilComponent, InductionCoilConfig, InductionCoilState,
     InductionDiagnosticStatus,
 };
+use fs_em::reverberant_oven::{ReverberantOven, body_absorption_m2};
 use fs_evidence::ValidityDomain;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_gas::burner::{
@@ -89,19 +92,24 @@ use fs_multiphase::{
 };
 use fs_porous::solver1d::saturation_vapor_pressure_water_pa;
 use fs_ports::component::{
-    Component, Proposal, STREAM_CARRIED, STREAM_ENTHALPY_RATE, STREAM_MASS_RATE,
+    Component, PortLayout, Proposal, STREAM_CARRIED, STREAM_ENTHALPY_RATE, STREAM_MASS_RATE,
     audit_carried_reactions, audit_carried_step_with_production, audit_mass_step, audit_step,
 };
 use fs_qty::{Dims, Pressure, Temperature};
 use fs_thermal::facility::{
-    DryBoilCutoff, DryBoilState, GasFuel, GasManifoldComponent, GasManifoldState, HighLimitState,
-    HighLimitThermostat, INCHES_WC_TO_PA, UL197_FRYER_HIGH_LIMIT_K,
+    DishBoosterTankComponent, DishBoosterTankConfig, DishBoosterTankState, DryBoilCutoff,
+    DryBoilState, GasFuel, GasManifoldComponent, GasManifoldState, HighLimitState,
+    HighLimitThermostat, INCHES_WC_TO_PA, PanSurfaceSafetyGate, PanSurfaceSafetyMode,
+    UL197_FRYER_HIGH_LIMIT_K,
 };
 use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
+use fs_thermochem::water::if97::regions::If97FluidState;
 use fs_thermochem::water::if97::{If97Region, If97SaturationPair, If97State};
+use fs_thermochem::water::transport::If97TransportState;
 
 use crate::kitchen_food::{
     Boundary, FoodBody, FoodGeometry, FoodSpec, FoodStep, R_VAPOR_J_KG_K, Surface,
+    chilton_colburn_h_m, spheroid_surface_m2,
 };
 
 /// Result type of this module: errors are plain messages naming the quantity that failed.
@@ -1479,15 +1487,24 @@ macro_rules! cookware_surface_cards {
     };
 }
 
-/// All 7 cookware surface cards under `data/matdb/kitchen-v1/surfaces/` (`kitchen-cookware-surface-v1`).
+/// Cookware surface cards under `data/matdb/kitchen-v1/surfaces/`, sorted for binary search.
 pub const EMBEDDED_COOKWARE_SURFACE_CARDS: &[(&str, &str)] = cookware_surface_cards![
     "cookware-aluminum-anodized",
+    "cookware-aluminum-bare",
+    "cookware-borosilicate-glass",
+    "cookware-brass",
     "cookware-carbon-steel",
     "cookware-cast-iron-bare",
     "cookware-cast-iron-seasoned",
+    "cookware-chrome-griddle",
     "cookware-copper",
+    "cookware-cordierite-hearth",
+    "cookware-enamel-porcelain",
     "cookware-ptfe-nonstick",
     "cookware-ss304",
+    "cookware-ss304-ground-polished",
+    "cookware-ss316-etched",
+    "cookware-tin-lined-copper",
 ];
 
 fn parse_card_dims(unit: &str) -> ApplianceResult<Dims> {
@@ -1640,27 +1657,7 @@ pub fn load_cooking_oil_card(id: &str) -> ApplianceResult<OilCardV1> {
 /// # Errors
 /// The card ID is unknown, fails parsing, or carries an emissivity outside `(0, 1]`.
 pub fn cookware_surface_emissivity(card_id: &str, seasoned: bool) -> ApplianceResult<f64> {
-    let text = EMBEDDED_COOKWARE_SURFACE_CARDS
-        .binary_search_by(|(k, _)| (*k).cmp(card_id))
-        .ok()
-        .map(|i| EMBEDDED_COOKWARE_SURFACE_CARDS[i].1)
-        .ok_or_else(|| {
-            format!(
-                "unknown cookware surface card {card_id:?}; supported cards are {}",
-                EMBEDDED_COOKWARE_SURFACE_CARDS
-                    .iter()
-                    .map(|(k, _)| *k)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })?;
-    let src = parse_constitutive_tsv_card(card_id, text, "surface")?;
-    if src.law.0 != "kitchen-cookware-surface-v1" {
-        return Err(format!(
-            "cookware card {card_id}: expected law `kitchen-cookware-surface-v1`, got {:?}",
-            src.law.0
-        ));
-    }
+    let src = cookware_surface_card(card_id)?;
     let key = if seasoned {
         "emissivity_seasoned_oxidized"
     } else {
@@ -1679,20 +1676,8 @@ pub fn cookware_surface_emissivity(card_id: &str, seasoned: bool) -> ApplianceRe
     Ok(eps)
 }
 
-/// Adapt a `kitchen-cookware-surface-v1` card (`data/matdb/kitchen-v1/surfaces/cookware-*`) to
-/// `fs-multiphase`'s `rohsenow-boiling-surface` law and construct a validated
-/// [`BoilingSurfaceCardV1`] via [`BoilingSurfaceCardV1::from_card`] (`frankensim-jm0o9.3.7`).
-///
-/// # Errors
-/// The cookware card is unknown, lacks required boiling parameters, or fails validation.
-pub fn adapt_cookware_surface_for_boiling(
-    card_id: &str,
-    seasoned: bool,
-    characteristic_length_m: f64,
-    wall_k_w_m_k: f64,
-    wall_rho_kg_m3: f64,
-    wall_cp_j_kg_k: f64,
-) -> ApplianceResult<BoilingSurfaceCardV1> {
+/// An embedded cookware surface card.
+fn cookware_surface_card(card_id: &str) -> ApplianceResult<ConstitutiveModelCard> {
     let text = EMBEDDED_COOKWARE_SURFACE_CARDS
         .binary_search_by(|(k, _)| (*k).cmp(card_id))
         .ok()
@@ -1714,6 +1699,47 @@ pub fn adapt_cookware_surface_for_boiling(
             src.law.0
         ));
     }
+    Ok(src)
+}
+
+/// Upper temperature [K] on the selected cookware card, including any lining.
+///
+/// # Errors
+/// The card ID is unknown, or its card fails parsing or gives no limit.
+pub fn cookware_max_safe_k(card_id: &str) -> ApplianceResult<f64> {
+    let card = cookware_surface_card(card_id)?;
+    card.parameters
+        .get("max_safe_temp_k")
+        .map(|p| p.value)
+        .ok_or_else(|| format!("cookware card {card_id}: missing parameter `max_safe_temp_k`"))
+}
+
+fn surface_gate(name: &str, max_k: f64) -> ApplianceResult<PanSurfaceSafetyGate> {
+    PanSurfaceSafetyGate::new(name, max_k, PanSurfaceSafetyMode::HardRefusal)
+        .map_err(|e| format!("cookware surface {name}: {e}"))
+}
+
+fn surface_limit_c(max_k: f64) -> String {
+    format!("{:.2}", max_k - 273.15)
+        .trim_end_matches(".00")
+        .to_owned()
+}
+
+/// Adapt a `kitchen-cookware-surface-v1` card (`data/matdb/kitchen-v1/surfaces/cookware-*`) to
+/// `fs-multiphase`'s `rohsenow-boiling-surface` law and construct a validated
+/// [`BoilingSurfaceCardV1`] via [`BoilingSurfaceCardV1::from_card`] (`frankensim-jm0o9.3.7`).
+///
+/// # Errors
+/// The cookware card is unknown, lacks required boiling parameters, or fails validation.
+pub fn adapt_cookware_surface_for_boiling(
+    card_id: &str,
+    seasoned: bool,
+    characteristic_length_m: f64,
+    wall_k_w_m_k: f64,
+    wall_rho_kg_m3: f64,
+    wall_cp_j_kg_k: f64,
+) -> ApplianceResult<BoilingSurfaceCardV1> {
+    let src = cookware_surface_card(card_id)?;
     let get = |name: &str| -> ApplianceResult<f64> {
         src.parameters
             .get(name)
@@ -1765,20 +1791,31 @@ pub fn adapt_cookware_surface_for_boiling(
         .map_err(|e| format!("cookware boiling card {card_id}: {e:?}"))
 }
 
-/// Representative bulk metal thermophysical properties `(k [W/(m K)], rho [kg/m^3], cp [J/(kg K)])`
-/// for the 7 embedded cookware substrate cards (used for Henry 1974 Leidenfrost wall effusivity).
+/// Representative bulk (k [W/(m K)], rho [kg/m^3], cp [J/(kg K)]) for Henry wall
+/// effusivity only. Thin finishes change surface properties and limits via the card.
+/// The underlying wall supplies the bulk properties. See CONTRACT.md for sources.
 fn cookware_wall_properties(card_id: &str) -> ApplianceResult<(f64, f64, f64)> {
     match card_id {
-        "cookware-ss304" => Ok((16.2, RHO_SS304_KG_M3, CP_SS304_400K_J_KG_K)),
-        "cookware-carbon-steel" => Ok((51.9, 7_850.0, 486.0)),
-        "cookware-cast-iron-bare" | "cookware-cast-iron-seasoned" => Ok((52.0, 7_200.0, 460.0)),
-        "cookware-copper" => Ok((398.0, 8_960.0, 385.0)),
-        "cookware-aluminum-anodized" | "cookware-ptfe-nonstick" => Ok((205.0, 2_700.0, 900.0)),
+        "cookware-ss304" | "cookware-ss304-ground-polished" => {
+            Ok((16.2, RHO_SS304_KG_M3, CP_SS304_400K_J_KG_K))
+        }
+        "cookware-ss316-etched" => Ok((15.62, 7_909.6, 512.1)),
+        "cookware-carbon-steel" | "cookware-chrome-griddle" => Ok((51.9, 7_850.0, 486.0)),
+        "cookware-cast-iron-bare" | "cookware-cast-iron-seasoned" | "cookware-enamel-porcelain" => {
+            Ok((52.0, 7_200.0, 460.0))
+        }
+        "cookware-copper" | "cookware-tin-lined-copper" => Ok((398.0, 8_960.0, 385.0)),
+        "cookware-aluminum-anodized" | "cookware-aluminum-bare" | "cookware-ptfe-nonstick" => {
+            Ok((205.0, 2_700.0, 900.0))
+        }
+        "cookware-brass" => Ok((122.0, 8_550.0, 376.812)),
+        "cookware-borosilicate-glass" => Ok((1.2, 2_230.0, 830.0)),
+        "cookware-cordierite-hearth" => Ok((4.0, 2_500.0, 710.0)),
         other => Err(format!("no wall properties for cookware card {other:?}")),
     }
 }
 
-/// Build a five-regime Nukiyama [`BoilingCurveV1`] for `fluid` on one of the 7 embedded cookware
+/// Build a five-regime Nukiyama [`BoilingCurveV1`] for `fluid` on one of the embedded cookware
 /// surface cards at `pressure_pa` (`frankensim-jm0o9.3.7`).
 ///
 /// # Errors
@@ -1859,6 +1896,19 @@ pub struct BoilingVesselStep {
     pub balance_defect_j: f64,
 }
 
+/// What one committed step did to a [`BoilingVesselRun`]'s liquid.
+struct VesselMove {
+    /// Committed step [s].
+    dt_s: f64,
+    /// Steam that left [kg].
+    steam_out_kg: f64,
+    /// Energy the steam and the liquid streams carried in [J] (negative out), on the vessel's
+    /// datum.
+    streams_in_j: f64,
+    /// First-law defect of the step [J].
+    balance_defect_j: f64,
+}
+
 /// Multiphase boiling vessel driver (`stockpot_default` / `saucepan_default`) coupling
 /// [`BoilingCurveV1`] (via the cookware surface adapter), Bikerman foam-stability boil-over, and
 /// [`DryBoilCutoff`] safety interlock (`frankensim-jm0o9.3.7`).
@@ -1870,6 +1920,8 @@ pub struct BoilingVesselRun {
     /// Current multiphase vessel state.
     pub state: MultiphaseVesselState,
     boiling: BoilingCurveV1,
+    // A stand-alone curve passed to of() has no card identity or service limit.
+    surface_gate: Option<PanSurfaceSafetyGate>,
     dry_boil: DryBoilCutoff,
     /// Current [`DryBoilCutoff`] interlock state.
     pub dry_boil_state: DryBoilState,
@@ -1893,9 +1945,33 @@ impl BoilingVesselRun {
         min_mass_kg: f64,
         max_vessel_temp_k: f64,
     ) -> ApplianceResult<Self> {
-        let cfg = preset.config();
         let diameter_m = preset.diameter_m();
         let boiling = cookware_boiling_curve(cookware_card_id, seasoned, diameter_m, fluid, p_pa)?;
+        let mut run = Self::of(
+            preset.config(),
+            boiling,
+            initial,
+            min_mass_kg,
+            max_vessel_temp_k,
+        )?;
+        run.surface_gate = Some(surface_gate(
+            cookware_card_id,
+            cookware_max_safe_k(cookware_card_id)?,
+        )?);
+        Ok(run)
+    }
+
+    /// A vessel of any dimensions, its liquid heated by the surface of `boiling`.
+    ///
+    /// # Errors
+    /// Invalid vessel configuration, initial state or interlock limits.
+    pub fn of(
+        cfg: MultiphaseVesselConfig,
+        boiling: BoilingCurveV1,
+        initial: VesselInitialStateV1,
+        min_mass_kg: f64,
+        max_vessel_temp_k: f64,
+    ) -> ApplianceResult<Self> {
         let vessel =
             MultiphaseVesselComponent::new(cfg).map_err(|e| format!("boiling vessel: {e:?}"))?;
         let state = vessel
@@ -1916,6 +1992,7 @@ impl BoilingVesselRun {
             vessel,
             state,
             boiling,
+            surface_gate: None,
             dry_boil,
             dry_boil_state,
             outputs,
@@ -1950,6 +2027,10 @@ impl BoilingVesselRun {
         if !(dt_s.is_finite() && dt_s > 0.0) {
             return Err(format!("boiling vessel dt_s must be positive, got {dt_s}"));
         }
+        if let Some(gate) = &self.surface_gate {
+            gate.check_temperature_k(wall_temp_k)
+                .map_err(|e| e.to_string())?;
+        }
         let mut next_db = self.dry_boil_state.clone();
         let mut db_out = [0.0; 2];
         let _ = self
@@ -1970,20 +2051,84 @@ impl BoilingVesselRun {
             1.0
         };
 
+        let h_wall = self.vessel.config().natural_wall_htc_w_m2_k;
+        let (eval, flux) = self.wall_flux_w_m2(wall_temp_k, h_wall)?;
+        let wall_heat_w = enable * flux * self.vessel.config().base_area_m2;
+        let moved = self.commit(
+            dt_s,
+            wall_heat_w,
+            [0.0; LIQUID_STREAM_WIDTH],
+            stir_rpm,
+            p_pa,
+            cx,
+        )?;
+        Ok(BoilingVesselStep {
+            dt_s: moved.dt_s,
+            wall_temp_k,
+            boiling_regime: eval.regime,
+            boiling: eval,
+            wall_heat_w,
+            liquid_mass_kg: self.state.active_liquid_mass_kg(),
+            t_liq_k: self.state.t_liq_k,
+            foam_height_m: self.state.foam_height_m,
+            safety_flags: self.vessel.safety_flags(&self.state, wall_heat_w, stir_rpm),
+            dry_boil_tripped: self.dry_boil_state.tripped,
+            dry_boil_diagnostic_code: self.dry_boil_state.diagnostic_code,
+            balance_defect_j: moved.balance_defect_j,
+        })
+    }
+
+    /// The boiling curve at a surface at `wall_k`, and the heat flux [W/m^2] from that surface
+    /// into the liquid (negative from the liquid into a colder surface).
+    ///
+    /// Up to the critical heat flux the surface gives whichever is more: convection at
+    /// `h_w_m2_k` across its whole difference to the liquid, or the boiling curve, which counts
+    /// only its excess over the boil. Without the first, a wall that passes the boil while the
+    /// liquid is still cold would all but stop heating it. Past the critical flux a vapour film
+    /// keeps the liquid off the surface and the curve stands alone.
+    fn wall_flux_w_m2(
+        &self,
+        wall_k: f64,
+        h_w_m2_k: f64,
+    ) -> ApplianceResult<(BoilingEvaluationV1, f64)> {
         let eval = self
             .boiling
-            .evaluate(Temperature::new(wall_temp_k))
+            .evaluate(Temperature::new(wall_k))
             .map_err(|e| format!("boiling curve evaluate: {e:?}"))?;
-        let base_area = self.vessel.config().base_area_m2;
-        let raw_wall_w = match eval.regime {
-            BoilingRegimeV1::BelowSaturation => {
-                let h_wall = self.vessel.config().natural_wall_htc_w_m2_k;
-                h_wall * base_area * (wall_temp_k - self.state.t_liq_k).max(0.0)
+        let convection = h_w_m2_k * (wall_k - self.state.t_liq_k);
+        let flux = match eval.regime {
+            BoilingRegimeV1::BelowSaturation => convection,
+            BoilingRegimeV1::NaturalConvection | BoilingRegimeV1::NucleateBoiling => {
+                eval.heat_flux_w_m2.max(convection)
             }
-            _ => eval.heat_flux_w_m2 * base_area,
+            _ => eval.heat_flux_w_m2,
         };
-        let wall_heat_w = enable * raw_wall_w;
+        Ok((eval, flux))
+    }
 
+    /// Enthalpy [J/kg] of liquid water at `t_k` on the vessel's datum: what a stream of it
+    /// carries in.
+    fn water_enthalpy_j_kg(&self, t_k: f64) -> ApplianceResult<f64> {
+        let kilogram = self
+            .vessel
+            .initial_state(VesselInitialStateV1::water(1.0, t_k))
+            .map_err(|e| format!("water at {t_k} K: {e:?}"))?;
+        self.vessel
+            .stored_energy_j(&kilogram)
+            .map_err(|e| format!("water at {t_k} K: {e:?}"))
+    }
+
+    /// Advance the liquid by up to `dt_s` with `heat_w` into it and `liquid_in` across its
+    /// surface, its steam leaving as it forms.
+    fn commit(
+        &mut self,
+        dt_s: f64,
+        heat_w: f64,
+        liquid_in: [f64; LIQUID_STREAM_WIDTH],
+        stir_rpm: f64,
+        p_pa: f64,
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<VesselMove> {
         let mut try_dt = dt_s;
         for _ in 0..8 {
             let inputs = self
@@ -1991,9 +2136,9 @@ impl BoilingVesselRun {
                 .open_vent_inputs(
                     &self.state,
                     try_dt,
-                    wall_heat_w,
+                    heat_w,
                     &[0.0],
-                    [0.0; LIQUID_STREAM_WIDTH],
+                    liquid_in,
                     [0.0; VAPOR_STREAM_WIDTH],
                     stir_rpm,
                     p_pa,
@@ -2033,22 +2178,18 @@ impl BoilingVesselRun {
                         e_new,
                     )
                     .map_err(|e| format!("boiling vessel energy audit: {e:?}"))?;
-                    let safety_flags = self.vessel.safety_flags(&next, wall_heat_w, stir_rpm);
-                    self.state = next;
-                    return Ok(BoilingVesselStep {
+                    let layout = self.vessel.layout();
+                    let steam = &inputs[layout.input_range(self.vessel.vapor_stream_port())];
+                    let liquid = &inputs[layout.input_range(self.vessel.liquid_stream_port())];
+                    let moved = VesselMove {
                         dt_s: try_dt,
-                        wall_temp_k,
-                        boiling_regime: eval.regime,
-                        boiling: eval,
-                        wall_heat_w,
-                        liquid_mass_kg: self.state.active_liquid_mass_kg(),
-                        t_liq_k: self.state.t_liq_k,
-                        foam_height_m: self.state.foam_height_m,
-                        safety_flags,
-                        dry_boil_tripped: self.dry_boil_state.tripped,
-                        dry_boil_diagnostic_code: self.dry_boil_state.diagnostic_code,
+                        steam_out_kg: -steam[STREAM_MASS_RATE] * try_dt,
+                        streams_in_j: (steam[STREAM_ENTHALPY_RATE] + liquid[STREAM_ENTHALPY_RATE])
+                            * try_dt,
                         balance_defect_j: audit.balance_defect_j,
-                    });
+                    };
+                    self.state = next;
+                    return Ok(moved);
                 }
                 Proposal::Shorten { dt_s: short_dt } => {
                     try_dt = short_dt.min(0.5 * try_dt);
@@ -2261,11 +2402,28 @@ impl HeatLampRun {
         food_surface_k: f64,
         cx: &Cx<'_>,
     ) -> ApplianceResult<HeatLampIrradiance> {
-        let temps = [
-            self.spec.lamp_temp_k,
-            food_surface_k,
-            self.spec.cavity_temp_k,
-        ];
+        self.irradiance(self.spec.lamp_temp_k, food_surface_k, cx)
+    }
+
+    /// The enclosure with its emitter at `lamp_k` and the surface below at `food_surface_k`.
+    fn irradiance(
+        &self,
+        lamp_k: f64,
+        food_surface_k: f64,
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<HeatLampIrradiance> {
+        self.irradiance_in(lamp_k, food_surface_k, self.spec.cavity_temp_k, cx)
+    }
+
+    /// [`Self::irradiance`] with the cavity around both at `cavity_k`.
+    fn irradiance_in(
+        &self,
+        lamp_k: f64,
+        food_surface_k: f64,
+        cavity_k: f64,
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<HeatLampIrradiance> {
+        let temps = [lamp_k, food_surface_k, cavity_k];
         match self
             .enclosure
             .evaluate_direct(cx, &temps, false)
@@ -4119,6 +4277,44 @@ impl HoldingCabinet {
         Ok(vapour_pa / sat_pa)
     }
 
+    /// Take up what food inside gave off over a step: `heat_j` of heat and `vapour_kg` of water
+    /// vapour at the cabinet's latent heat (either negative when the food drew it). Vapour the
+    /// air cannot hold condenses on the liner, which keeps its latent heat; returns the kilograms
+    /// that condensed. The stored energy changes by `heat_j + latent * vapour_kg`.
+    ///
+    /// # Errors
+    /// The food drew more vapour than the air held, or the moist-air model refuses the state.
+    pub fn take_from_food(&mut self, heat_j: f64, vapour_kg: f64) -> ApplianceResult<f64> {
+        self.t[0] += heat_j / self.c[0];
+        self.omega += vapour_kg / self.air_kg;
+        if self.omega < 0.0 {
+            return Err(format!(
+                "the food drew {} kg more vapour than the cabinet's air held",
+                -self.omega * self.air_kg
+            ));
+        }
+        if self.rh()? <= 1.0 {
+            return Ok(0.0);
+        }
+        // The liner warms as the vapour condenses on it, so the balance is met by halving.
+        let (t0, omega0) = (self.t[0], self.omega);
+        let warming_k = self.latent_j_kg * self.air_kg / self.c[0];
+        let (mut low, mut high) = (0.0_f64, omega0);
+        for _ in 0..60 {
+            let mid = 0.5 * (low + high);
+            self.omega = omega0 - mid;
+            self.t[0] = t0 + warming_k * mid;
+            if self.rh()? > 1.0 {
+                low = mid;
+            } else {
+                high = mid;
+            }
+        }
+        self.omega = omega0 - high;
+        self.t[0] = t0 + warming_k * high;
+        Ok(self.air_kg * high)
+    }
+
     /// Conductance around the door edges [W/K].
     fn edge_w_k(&self) -> f64 {
         self.spec.door_edge_w_m_k * self.spec.door_perimeter_m()
@@ -4557,7 +4753,7 @@ pub fn calibrate_cabinet(
             c.idle_w
         ));
     }
-    let time = |fittings_j_k_m3: f64| -> ApplianceResult<f64> {
+    let time = |fittings_j_k_m3: f64, horizon_s: f64| -> ApplianceResult<f64> {
         let heated = CabinetSpec {
             element_w: c.preheat_j / c.preheat_s,
             door_edge_w_m_k,
@@ -4567,7 +4763,7 @@ pub fn calibrate_cabinet(
         let day = CabinetDay {
             room: MoistAirState::new(c.preheat_room_k, room_rh),
             p_pa,
-            horizon_s: 4.0 * c.preheat_s,
+            horizon_s,
             step_s,
             setpoint_k: c.final_k,
             openings: Vec::new(),
@@ -4575,8 +4771,10 @@ pub fn calibrate_cabinet(
         };
         Ok(run_cabinet(&heated, &day)?.ready_s.unwrap_or(f64::INFINITY))
     };
+    // Whether a preheat beats the measured time is settled one step past that time.
+    let settled_s = (c.preheat_s + step_s).min(4.0 * c.preheat_s);
     let (mut lo, mut hi) = (0.0_f64, 2.0e5_f64);
-    let bare_s = time(lo)?;
+    let bare_s = time(lo, 4.0 * c.preheat_s)?;
     if !(bare_s < c.preheat_s) {
         return Err(format!(
             "with no fittings the cabinet already takes {bare_s:.1} s to preheat, past the \
@@ -4584,7 +4782,7 @@ pub fn calibrate_cabinet(
             c.preheat_s
         ));
     }
-    if !(time(hi)? > c.preheat_s) {
+    if !(time(hi, settled_s)? > c.preheat_s) {
         return Err(
             "no fittings' heat capacity up to 2e5 J/(K m^3) slows the preheat to the measured time"
                 .to_owned(),
@@ -4592,7 +4790,7 @@ pub fn calibrate_cabinet(
     }
     for _ in 0..50 {
         let mid = 0.5 * (lo + hi);
-        if time(mid)? < c.preheat_s {
+        if time(mid, settled_s)? < c.preheat_s {
             lo = mid;
         } else {
             hi = mid;
@@ -5126,22 +5324,82 @@ pub struct GriddleCookRun {
 /// `L = A/P` of a disc (zero below the cards' Rayleigh range), radiation at a wet surface's
 /// emissivity.
 fn food_top_h_w_m2_k(area_m2: f64, top_k: f64, room_k: f64, p_pa: f64) -> ApplianceResult<f64> {
-    const UNSTABLE: [CorrelationId; 2] = [
-        CorrelationId::HorizontalPlateUnstableLaminar,
-        CorrelationId::HorizontalPlateUnstableTurbulent,
-    ];
-    const STABLE: [CorrelationId; 1] = [CorrelationId::HorizontalPlateStable];
     let mean = 0.5 * (top_k + room_k);
     let radiative = 4.0 * EMISSIVITY_WATER * SIGMA_W_M2_K4 * mean.powi(3);
-    let dt = top_k - room_k;
-    if dt.abs() < 1.0e-6 {
-        return Ok(radiative);
-    }
     let l = 0.5 * (area_m2 / PI).sqrt();
-    let air = air_film(top_k, room_k, p_pa)?;
-    let cards: &[CorrelationId] = if dt > 0.0 { &UNSTABLE } else { &STABLE };
-    let ra = air.buoyancy * dt.abs() * l.powi(3);
-    Ok(natural_h(cards, ra, air.pr, air.k, l)?.unwrap_or(0.0) + radiative)
+    Ok(plate_h_w_m2_k(l, true, top_k, room_k, p_pa)? + radiative)
+}
+
+/// The horizontal-plate natural-convection cards for a face the lighter fluid rises from
+/// (`unstable`) or is held against.
+pub(crate) const fn plate_cards(unstable: bool) -> &'static [CorrelationId] {
+    if unstable {
+        &[
+            CorrelationId::HorizontalPlateUnstableLaminar,
+            CorrelationId::HorizontalPlateUnstableTurbulent,
+        ]
+    } else {
+        &[CorrelationId::HorizontalPlateStable]
+    }
+}
+
+/// Natural-convection coefficient [W/(m^2 K)] between room air and a horizontal face at
+/// `face_k` whose area over its perimeter is `l_m`, facing `up` or down: zero below every
+/// card's range.
+///
+/// # Errors
+/// A correlation or the air model refuses the state.
+fn plate_h_w_m2_k(l_m: f64, up: bool, face_k: f64, room_k: f64, p_pa: f64) -> ApplianceResult<f64> {
+    let dt = face_k - room_k;
+    if dt.abs() < 1.0e-6 {
+        return Ok(0.0);
+    }
+    let air = air_film(face_k, room_k, p_pa)?;
+    let ra = air.buoyancy * dt.abs() * l_m.powi(3);
+    Ok(natural_h(plate_cards((dt > 0.0) == up), ra, air.pr, air.k, l_m)?.unwrap_or(0.0))
+}
+
+/// Still water between a surface and the bulk: what its natural convection needs.
+pub(crate) struct WaterFilm {
+    /// Thermal conductivity [W/(m K)].
+    pub k: f64,
+    /// Kinematic viscosity [m^2/s].
+    pub nu: f64,
+    /// Thermal diffusivity [m^2/s].
+    pub alpha: f64,
+    /// Density at the film temperature [kg/m^3].
+    pub rho: f64,
+    /// Density of the bulk less that of the water at the surface [kg/m^3].
+    pub drho: f64,
+}
+
+impl WaterFilm {
+    /// Rayleigh number over the length `l_m`.
+    pub fn rayleigh(&self, l_m: f64) -> f64 {
+        G0_M_S2 * self.drho.abs() / self.rho * l_m.powi(3) / (self.nu * self.alpha)
+    }
+}
+
+/// Liquid water between a surface at `surface_k` and a bulk at `bulk_k`, both liquid at `p_pa`:
+/// IF97 densities, and the IAPWS industrial viscosity and conductivity at the mean temperature.
+///
+/// # Errors
+/// IF97 or its transport properties refuse a temperature.
+pub(crate) fn water_film(surface_k: f64, bulk_k: f64, p_pa: f64) -> ApplianceResult<WaterFilm> {
+    let mean = 0.5 * (surface_k + bulk_k);
+    let film = water_liquid(p_pa, mean)?;
+    let tr = If97TransportState::from_state(If97FluidState::Gibbs(film))
+        .map_err(|e| format!("IAPWS water transport at {mean} K: {e}"))?;
+    let rho = film.density().value();
+    let k = tr.thermal_conductivity().value();
+    Ok(WaterFilm {
+        k,
+        nu: tr.dynamic_viscosity().value() / rho,
+        alpha: k / (rho * film.cp().value()),
+        rho,
+        drho: water_liquid(p_pa, bulk_k)?.density().value()
+            - water_liquid(p_pa, surface_k)?.density().value(),
+    })
 }
 
 /// Preheats `spec` from cold with every element on at its input until every zone's surface
@@ -5679,6 +5937,9 @@ pub struct OvenFoodFaceSplit {
     /// Unshaded view-factor fraction in `(0, 1]` scaling the maximum geometrically admissible
     /// two-surface food-to-liner view factor `min(1, A_liner / A_food)` (`1.0` = unshaded).
     pub view_factor_scale: f64,
+    /// Highest temperature the liner is safe at [K]: its card's, or infinity for a liner given
+    /// by its emissivity alone.
+    pub liner_max_k: f64,
 }
 
 impl OvenFoodFaceSplit {
@@ -5700,6 +5961,7 @@ impl OvenFoodFaceSplit {
             food_emissivity,
             liner_emissivity,
             view_factor_scale,
+            liner_max_k: cookware_max_safe_k(liner_card_id)?,
         };
         split.validate()?;
         Ok(split)
@@ -5952,6 +6214,25 @@ pub struct OvenSpec {
 }
 
 impl OvenSpec {
+    /// Refuse a set point above what the liner's card says is safe (PTFE: 260 C).
+    pub(crate) fn check_liner(&self, setpoint_k: f64) -> ApplianceResult<()> {
+        if let Some(s) = self
+            .food_face_split
+            .filter(|s| s.liner_max_k != f64::INFINITY)
+        {
+            surface_gate("oven liner", s.liner_max_k)?
+                .check_temperature_k(setpoint_k)
+                .map_err(|e| {
+                    format!(
+                        "oven set point {:.2} C is above the {} C its liner is safe at: {e}",
+                        setpoint_k - 273.15,
+                        surface_limit_c(s.liner_max_k)
+                    )
+                })?;
+        }
+        Ok(())
+    }
+
     /// Cavity volume [m^3].
     #[must_use]
     pub fn volume_m3(&self) -> f64 {
@@ -6864,6 +7145,9 @@ pub fn run_oven_cook(
         return Err(format!("oven cook test: bad {name}"));
     }
     let (room_k, p_pa, dt, mode) = (test.room_k, test.p_pa, test.step_s, test.mode);
+    if mode == OvenMode::Convection {
+        spec.check_liner(test.setpoint_k)?;
+    }
     let mut oven = Oven::new(spec, room_k, p_pa)?;
     let target = match mode {
         OvenMode::Convection => test.setpoint_k,
@@ -7119,6 +7403,9 @@ pub struct OperatingDay {
     /// Intervals `(from_s, to_s)`, in order and apart, an oven runs on its steam generator alone
     /// while switched on; convection otherwise. Empty for every other appliance.
     pub steam: Vec<(f64, f64)>,
+    /// A kettle's batches or a dish booster's draws, in order and apart. Empty for every other
+    /// appliance.
+    pub water: Vec<WaterUse>,
 }
 
 /// A lidded pot of water.
@@ -7207,6 +7494,61 @@ pub enum DayAppliance {
         /// Relative humidity of the kitchen air.
         room_rh: f64,
     },
+    /// Electric boiling kettle, its batches of water the day's.
+    Kettle {
+        /// The kettle.
+        spec: KettleSpec,
+        /// Water temperature it heats to and holds when the day gives none [K].
+        setpoint_k: f64,
+        /// Relative humidity of the kitchen air over an open kettle.
+        room_rh: f64,
+    },
+    /// Dish machine's booster heater, its rinse draws the day's water uses.
+    Booster {
+        /// The booster.
+        spec: BoosterSpec,
+        /// Tank temperature when the day gives none [K].
+        setpoint_k: f64,
+    },
+    /// Electric strip lamp over a pass shelf, its food loads one-sided slabs on plates.
+    HeatLamp {
+        /// The lamp and its shelf.
+        spec: StripLampSpec,
+        /// Relative humidity of the kitchen air over the food.
+        room_rh: f64,
+    },
+    /// Sous vide water bath under a circulator, its food loads sealed bags in the water.
+    WaterBath {
+        /// The tub, its water and its circulator.
+        spec: WaterBathSpec,
+        /// Water temperature it holds when the day gives none [K].
+        setpoint_k: f64,
+        /// Relative humidity of the kitchen air over open water.
+        room_rh: f64,
+    },
+    /// Toaster, pop-up or conveyor, its food loads slices heated on both faces.
+    Toaster {
+        /// The toaster.
+        spec: ToasterSpec,
+        /// Relative humidity of the kitchen air.
+        room_rh: f64,
+    },
+    /// Air fryer: a small [`Oven`] with a fast fan, its food loads in the basket.
+    AirFryer {
+        /// The fryer.
+        spec: AirFryerSpec,
+        /// Air temperature it holds when the day gives none [K].
+        setpoint_k: f64,
+        /// Relative humidity of the kitchen air it draws in.
+        room_rh: f64,
+    },
+    /// Microwave oven, its food loads on its shelf or turntable.
+    Microwave {
+        /// The oven.
+        spec: MicrowaveOvenSpec,
+        /// Relative humidity of the kitchen air blown through it.
+        room_rh: f64,
+    },
 }
 
 impl DayAppliance {
@@ -7276,6 +7618,14 @@ impl DayAppliance {
                 spec, setpoint_k, ..
             } => griddle_envelope_point(spec, *setpoint_k),
             Self::Cabinet { spec, rh_set, .. } => cabinet_envelope_point(spec, *rh_set),
+            // No measured reference covers these, so no axis places them in an envelope.
+            Self::Kettle { .. }
+            | Self::Booster { .. }
+            | Self::HeatLamp { .. }
+            | Self::WaterBath { .. }
+            | Self::Toaster { .. }
+            | Self::AirFryer { .. }
+            | Self::Microwave { .. } => EnvelopePoint::default(),
         }
     }
 
@@ -7343,20 +7693,21 @@ pub enum DayEvent {
         /// Seconds from the switch-on.
         preheat_s: f64,
     },
-    /// A food load went in.
+    /// A food load went in, a kettle was filled or a booster's draw began.
     LoadIn {
         /// Time [s].
         at_s: f64,
-        /// Index into the day's loads.
+        /// Index into the day's loads (a kettle's or a booster's: into its water).
         load: usize,
     },
-    /// A food load came out.
+    /// A food load came out, a kettle was emptied or a booster's draw ended.
     LoadOut {
         /// Time [s].
         at_s: f64,
-        /// Index into the day's loads.
+        /// Index into the day's loads (a kettle's or a booster's: into its water).
         load: usize,
-        /// Centre temperature when it came out [K].
+        /// Centre temperature when it came out [K]; the water's in a kettle, the draw's mean out
+        /// of a booster.
         core_k: f64,
         /// Water lost over water at the start.
         water_loss_fraction: f64,
@@ -7373,6 +7724,36 @@ pub enum DayEvent {
         recovery_s: f64,
         /// Lowest medium temperature while recovering [K].
         low_k: f64,
+    },
+    /// The centre of a load in a water bath came within half a kelvin of the bath's set point.
+    Through {
+        /// Time [s].
+        at_s: f64,
+        /// Index into the day's loads.
+        load: usize,
+        /// Seconds from the load going in.
+        after_s: f64,
+    },
+    /// What a microwave oven did to a load, as it comes out ([`DayEvent::LoadOut`] follows).
+    Heated {
+        /// Time [s].
+        at_s: f64,
+        /// Index into the day's loads.
+        load: usize,
+        /// Mean temperature of the load [K].
+        mean_k: f64,
+        /// Its coldest cell [K]; `None` for a load whose spots are not computed.
+        coldest_k: Option<f64>,
+        /// Its hottest cell [K]; `None` likewise, and once part of the load has boiled dry.
+        hottest_k: Option<f64>,
+        /// Seconds from going in until part of it had boiled dry; `None` when none had, or its spots
+        /// are not computed. How hot a dry part gets, and whether it burns, is not computed.
+        dry_after_s: Option<f64>,
+        /// Microwaves it took [J].
+        absorbed_j: f64,
+        /// Seconds from going in until its coldest cell reached [`REHEATED_K`]; `None` when it did
+        /// not, or its spots are not computed.
+        safe_after_s: Option<f64>,
     },
     /// The appliance switched off.
     SwitchedOff {
@@ -7415,7 +7796,7 @@ pub struct DayTotals {
     /// `|stored-mass change - port mass| / starting mass` of the fryer vat over the whole day;
     /// `None` on a range top, whose pot is not a mass-audited component.
     pub mass_residual_rel: Option<f64>,
-    /// Water boiled off a pot [kg].
+    /// Water boiled off a pot, or evaporated and boiled off a kettle [kg].
     pub boiled_off_kg: f64,
     /// Supply water a combination oven's steam generator boiled, the fill of its cavity at each
     /// switch into steam included [kg].
@@ -7679,6 +8060,13 @@ pub fn run_day(
     if !day.steam.is_empty() && !matches!(appliance, DayAppliance::Oven { .. }) {
         return Err("steam intervals are scheduled for an oven's day only".to_owned());
     }
+    let takes_water = matches!(
+        appliance,
+        DayAppliance::Kettle { .. } | DayAppliance::Booster { .. }
+    );
+    if !day.water.is_empty() && !takes_water {
+        return Err("water is scheduled for a kettle's or a dish booster's day only".to_owned());
+    }
     match appliance {
         DayAppliance::Fryer(spec) => run_fryer_day(spec, day, cx),
         DayAppliance::GasHob {
@@ -7718,7 +8106,7 @@ pub fn run_day(
             setpoint_k,
             room_rh,
             ..
-        } => run_oven_day(spec, *setpoint_k, *room_rh, day, cx),
+        } => run_oven_day(spec, *setpoint_k, *room_rh, None, day, cx),
         DayAppliance::Griddle {
             spec,
             setpoint_k,
@@ -7731,6 +8119,25 @@ pub fn run_day(
             rh_set,
             room_rh,
         } => run_cabinet_day(spec, *setpoint_k, *rh_set, *room_rh, day),
+        DayAppliance::Kettle {
+            spec,
+            setpoint_k,
+            room_rh,
+        } => run_kettle_day(spec, *setpoint_k, *room_rh, day, cx),
+        DayAppliance::Booster { spec, setpoint_k } => run_booster_day(spec, *setpoint_k, day, cx),
+        DayAppliance::HeatLamp { spec, room_rh } => run_strip_lamp_day(spec, *room_rh, day, cx),
+        DayAppliance::WaterBath {
+            spec,
+            setpoint_k,
+            room_rh,
+        } => run_water_bath_day(spec, *setpoint_k, *room_rh, day, cx),
+        DayAppliance::Toaster { spec, room_rh } => run_toaster_day(spec, *room_rh, day, cx),
+        DayAppliance::AirFryer {
+            spec,
+            setpoint_k,
+            room_rh,
+        } => run_air_fryer_day(spec, *setpoint_k, *room_rh, day, cx),
+        DayAppliance::Microwave { spec, room_rh } => run_microwave_day(spec, *room_rh, day, cx),
     }
 }
 
@@ -8205,13 +8612,38 @@ impl FryerRun {
             _ => {}
         }
         let body = FoodBody::new(&l.food, l.t0_k, l.mass_kg)?;
+        self.immerse(load, l.basket, body, end);
+        Ok(())
+    }
+
+    /// Lower `body` into the first free basket now, whatever was done to it before; it stays
+    /// until [`FryerRun::lift`] takes it out. The events report it as `load`.
+    ///
+    /// # Errors
+    /// Every basket is taken, or the food is heavier than the oil.
+    pub fn drop_body(&mut self, load: usize, body: FoodBody) -> ApplianceResult<()> {
+        let basket = (0..self.baskets())
+            .find(|&b| !self.basket_busy(b))
+            .ok_or_else(|| format!("all {} of the fryer's baskets are taken", self.baskets()))?;
+        let oil_kg = self.spec.active_oil_kg + self.spec.coldzone_oil_kg;
+        let kg = body.mass_kg();
+        if kg > oil_kg {
+            return Err(format!(
+                "{kg} kg of food is heavier than the vat's {oil_kg} kg of oil"
+            ));
+        }
+        self.immerse(load, basket, body, LoadEnd::At(f64::INFINITY));
+        Ok(())
+    }
+
+    fn immerse(&mut self, load: usize, basket: usize, body: FoodBody, end: LoadEnd) {
         let account = FoodAccount {
             enthalpy_in_j: body.enthalpy_j(),
             ..FoodAccount::default()
         };
         self.in_oil.push(InOil {
             load,
-            basket: l.basket,
+            basket,
             body,
             end,
             at_s: self.t,
@@ -8225,7 +8657,59 @@ impl FryerRun {
         self.trace
             .events
             .push(DayEvent::LoadIn { at_s: self.t, load });
-        Ok(())
+    }
+
+    /// The food of `load` while it is in the oil.
+    #[must_use]
+    pub fn body(&self, load: usize) -> Option<&FoodBody> {
+        self.in_oil.iter().find(|f| f.load == load).map(|f| &f.body)
+    }
+
+    /// Lift `load` out of the oil now and drain it, as [`FryerRun::step`] does with a load whose
+    /// end has come; `None` when it is not in the oil.
+    ///
+    /// # Errors
+    /// The food body fails while it drains.
+    pub fn lift(&mut self, load: usize, cx: &Cx<'_>) -> ApplianceResult<Option<Lifted>> {
+        self.in_oil
+            .iter()
+            .position(|f| f.load == load)
+            .map(|k| self.lift_at(k, cx))
+            .transpose()
+    }
+
+    /// Take the `k`-th load out of the oil and drain it. What it carries off leaves the vat in
+    /// the next step.
+    fn lift_at(&mut self, k: usize, cx: &Cx<'_>) -> ApplianceResult<Lifted> {
+        let mut f = self.in_oil.remove(k);
+        self.trace.events.push(DayEvent::LoadOut {
+            at_s: self.t,
+            load: f.load,
+            core_k: f.body.core_k(),
+            water_loss_fraction: f.body.water_loss_fraction(),
+            crust_mm: f.body.crust_mm(),
+        });
+        let tpm = self.vat.tpm_pct();
+        let (drawn_kg, film_kg) = drain_lifted(
+            &mut f.body,
+            &mut f.account,
+            &self.spec.oil,
+            if tpm.is_finite() { 0.01 * tpm } else { 0.0 },
+            self.room_k,
+            self.p_pa,
+            cx,
+        )?;
+        f.account.oil_film_kg = film_kg;
+        self.trace.totals.oil_film_kg += film_kg;
+        self.trace.totals.oil_uptake_kg += drawn_kg + film_kg;
+        // The film and what the drain drew in left the vat with the load.
+        self.lifted_oil_kg += drawn_kg + film_kg;
+        Ok(Lifted {
+            load: f.load,
+            body: f.body,
+            in_at_s: f.at_s,
+            account: f.account,
+        })
     }
 
     /// Step `dt` with the thermostat at `setpoint_k`. Returns the loads that came out at the end
@@ -8379,39 +8863,12 @@ impl FryerRun {
                 LoadEnd::CoreAtLeast(c) => self.in_oil[k].body.coldest_k() >= c,
             };
             if done {
-                let mut f = self.in_oil.remove(k);
-                trace.events.push(DayEvent::LoadOut {
-                    at_s: t,
-                    load: f.load,
-                    core_k: f.body.core_k(),
-                    water_loss_fraction: f.body.water_loss_fraction(),
-                    crust_mm: f.body.crust_mm(),
-                });
-                let tpm = self.vat.tpm_pct();
-                let (drawn_kg, film_kg) = drain_lifted(
-                    &mut f.body,
-                    &mut f.account,
-                    &self.spec.oil,
-                    if tpm.is_finite() { 0.01 * tpm } else { 0.0 },
-                    self.room_k,
-                    self.p_pa,
-                    cx,
-                )?;
-                f.account.oil_film_kg = film_kg;
-                trace.totals.oil_film_kg += film_kg;
-                trace.totals.oil_uptake_kg += drawn_kg + film_kg;
-                // The film and what the drain drew in left the vat with the load.
-                self.lifted_oil_kg += drawn_kg + film_kg;
-                out.push(Lifted {
-                    load: f.load,
-                    body: f.body,
-                    in_at_s: f.at_s,
-                    account: f.account,
-                });
+                out.push(self.lift_at(k, cx)?);
             } else {
                 k += 1;
             }
         }
+        let trace = &mut self.trace;
         let in_band = st.t_liq_after_k >= setpoint_k - half_diff;
         if in_band {
             self.switch.mark_ready(t, &mut trace.events);
@@ -8577,6 +9034,10 @@ fn run_hob_day(
     };
     let (mut h, mut temp) = (0.0_f64, day.room_k);
     let mut was_firing = false;
+    // The last burner point, by the pot temperature and the setting it was computed at. Nothing
+    // else it depends on changes over the day, and a boiling pot repeats both to the bit for
+    // hours: its flame need not be solved again.
+    let mut burning: Option<([u64; 2], GasOperatingPoint)> = None;
     let mut t = 0.0_f64;
     while t < day.horizon_s - 1.0e-9 {
         let dt = day.step_s.min(day.horizon_s - t);
@@ -8598,7 +9059,12 @@ fn run_hob_day(
                     x.add_pilot(g, pilot_hhv_w, dt);
                 }
                 if setting > 0.0 {
-                    let op = g.operating_point(temp, setting, day.p_pa)?;
+                    let at = [temp.to_bits(), setting.to_bits()];
+                    let op = match burning {
+                        Some((was, op)) if was == at => op,
+                        _ => g.operating_point(temp, setting, day.p_pa)?,
+                    };
+                    burning = Some((at, op));
                     let fired_hhv = op.firing_rate_lhv_w * g.hhv_over_lhv;
                     gas_w += fired_hhv;
                     pot_w = op.pan_heat_w;
@@ -8739,6 +9205,59 @@ struct LoadPull {
     dipped: bool,
 }
 
+/// What a food of `geometry` meets on the racks of an oven in `mode`, `(surface_k, cavity_k)` its
+/// surface and the cavity: the vent keeps the air of convection mode at the kitchen's vapour
+/// pressure `room_pv_pa`; steam mode is saturated steam. All the food in the oven has
+/// `total_food_area_m2` of surface.
+///
+/// # Errors
+/// The split of the oven's coefficient into convection and radiation refuses the state.
+pub(crate) fn oven_food_surface(
+    spec: &OvenSpec,
+    mode: OvenMode,
+    geometry: FoodGeometry,
+    (surface_k, cavity_k): (f64, f64),
+    total_food_area_m2: f64,
+    room_pv_pa: f64,
+    p_pa: f64,
+) -> ApplianceResult<Surface> {
+    let rh = (room_pv_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0);
+    let Some(split) = spec.food_face_split else {
+        return Ok(match mode {
+            OvenMode::Convection => Surface::Air {
+                t_k: cavity_k,
+                rh,
+                h_w_m2_k: spec.food_h_w_m2_k,
+            },
+            OvenMode::Steam => Surface::Steam {
+                t_k: cavity_k,
+                h_w_m2_k: spec.food_h_w_m2_k,
+            },
+        });
+    };
+    let coeffs = oven_food_face_coefficients(
+        split,
+        geometry,
+        cavity_k,
+        surface_k,
+        total_food_area_m2,
+        spec.cavity_liner_area_m2(),
+        p_pa,
+    )?;
+    Ok(match mode {
+        OvenMode::Convection => Surface::AirWithRadiation {
+            t_k: cavity_k,
+            rh,
+            h_conv_w_m2_k: coeffs.h_conv_w_m2_k,
+            h_rad_w_m2_k: coeffs.h_rad_w_m2_k,
+        },
+        OvenMode::Steam => Surface::Steam {
+            t_k: cavity_k,
+            h_w_m2_k: coeffs.h_conv_w_m2_k,
+        },
+    })
+}
+
 /// Step an electric convection oven through `day`, its thermostat at the day's set point (else
 /// `setpoint_k`). Each food load sits on the racks from its time in for its duration, its faces
 /// in the fan-stirred cavity air at the spec's coefficient and at the kitchen's vapour pressure,
@@ -8752,6 +9271,10 @@ struct LoadPull {
 /// the band with the elements off, is not a recovery. Room heat is the walls', door's and vent's loss plus
 /// the latent heat of the water the food gives off, which the vent carries into the kitchen; of
 /// the loss, [`OVEN_SPACE_HEAT_SHARE`] is booked radiant and the rest plume.
+///
+/// Outside steam mode the cavity's air holds the kitchen's vapour, as an oven with a wide vent
+/// does. With `vent_m3_s` of kitchen air drawn in, it holds what the food gives off as well: the
+/// moles of a cavity at the kitchen's pressure, well mixed, let out as fast as they come in.
 ///
 /// Inside the day's steam intervals, while switched on, the oven runs on its steam generator
 /// alone (frankensim-hzfis.4.8): the cavity holds the saturation temperature, and the food loads
@@ -8772,6 +9295,7 @@ fn run_oven_day(
     spec: &OvenSpec,
     setpoint_k: f64,
     room_rh: f64,
+    vent_m3_s: Option<f64>,
     day: &OperatingDay,
     cx: &Cx<'_>,
 ) -> ApplianceResult<DayTrace> {
@@ -8785,6 +9309,7 @@ fn run_oven_day(
                  the room and at most 600 K"
             ));
         }
+        spec.check_liner(sp)?;
     }
     if !day.settings.is_empty() {
         return Err("an oven day takes no burner settings: its thermostat decides".to_owned());
@@ -8813,6 +9338,7 @@ fn run_oven_day(
         sat.vapor().specific_enthalpy().value() - sat.liquid().specific_enthalpy().value()
     };
     let room_pv_pa = room_rh * saturation_vapor_pressure_water_pa(day.room_k);
+    let mut cavity_pv_pa = room_pv_pa;
     let mut order: Vec<usize> = (0..day.loads.len()).collect();
     sort_usize_by(&mut order, &mut |a, b| {
         day.loads[a].at_s.total_cmp(&day.loads[b].at_s)
@@ -8869,48 +9395,29 @@ fn run_oven_day(
             next_load += 1;
         }
         let cavity_k = oven.cavity_k();
-        let liner_area_m2 = spec.cavity_liner_area_m2();
         let total_food_area_m2: f64 = racks.iter().map(|r| r.body.outer_area_m2()).sum();
         let (mut food_j, mut water_kg) = (0.0_f64, 0.0_f64);
         for r in &mut racks {
-            let surface = if let Some(split) = spec.food_face_split {
-                let coeffs = oven_food_face_coefficients(
-                    split,
-                    day.loads[r.load].food.geometry,
-                    cavity_k,
-                    r.body.surface_k(),
-                    total_food_area_m2,
-                    liner_area_m2,
-                    day.p_pa,
-                )?;
-                match mode {
-                    OvenMode::Convection => Surface::AirWithRadiation {
-                        t_k: cavity_k,
-                        rh: (room_pv_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0),
-                        h_conv_w_m2_k: coeffs.h_conv_w_m2_k,
-                        h_rad_w_m2_k: coeffs.h_rad_w_m2_k,
-                    },
-                    OvenMode::Steam => Surface::Steam {
-                        t_k: cavity_k,
-                        h_w_m2_k: coeffs.h_conv_w_m2_k,
-                    },
-                }
-            } else {
-                match mode {
-                    OvenMode::Convection => Surface::Air {
-                        t_k: cavity_k,
-                        rh: (room_pv_pa / saturation_vapor_pressure_water_pa(cavity_k)).min(1.0),
-                        h_w_m2_k: spec.food_h_w_m2_k,
-                    },
-                    OvenMode::Steam => Surface::Steam {
-                        t_k: cavity_k,
-                        h_w_m2_k: spec.food_h_w_m2_k,
-                    },
-                }
-            };
+            let surface = oven_food_surface(
+                spec,
+                mode,
+                day.loads[r.load].food.geometry,
+                (r.body.surface_k(), cavity_k),
+                total_food_area_m2,
+                cavity_pv_pa,
+                day.p_pa,
+            )?;
             let fs = r.body.step(dt, Boundary::all(surface, day.p_pa), cx)?;
             food_j += fs.heat_in_j;
             water_kg += fs.water_out_kg;
+        }
+        if let Some(vent) = vent_m3_s {
+            // Moles over R: held by the cavity, drawn in, and given off by the food (R_v = R / M).
+            let held = day.p_pa * spec.cavity_m.iter().product::<f64>() / cavity_k;
+            let drawn = day.p_pa * vent * dt / day.room_k;
+            let given = water_kg * R_VAPOR_J_KG_K;
+            let vapour = cavity_pv_pa / day.p_pa * held + room_pv_pa / day.p_pa * drawn + given;
+            cavity_pv_pa = day.p_pa * (vapour / (held + drawn + given)).clamp(0.0, 1.0);
         }
         let setpoint = piecewise(&day.setpoints, t, setpoint_k);
         // Switched off, the thermostat never calls for heat.
@@ -9448,6 +9955,3202 @@ fn run_cabinet_day(
     Ok(trace)
 }
 
+// ---------------------------------------------------------------------------------------------
+// Kettles, dish boosters and heat lamps
+// ---------------------------------------------------------------------------------------------
+
+/// Water a kettle is filled with, or a dish machine draws from its booster.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct WaterUse {
+    /// When it goes in, from the start of the day [s].
+    pub at_s: f64,
+    /// A kettle's batch stays in this long; a booster's draw runs this long [s].
+    pub for_s: f64,
+    /// Water [kg].
+    pub kg: f64,
+    /// Its temperature going in: a kettle's fill, a booster's supply [K].
+    pub in_k: f64,
+}
+
+/// An electric boiling kettle: a round flat-floored bowl whose floor and lower wall are heated
+/// by a jacket (its elements boil water in it; `jacket_water_kg = 0` puts the elements straight
+/// on the bowl), inside an insulated shell.
+///
+/// Bowl, jacket water and elements are one body at one temperature: the steam's film and the
+/// steel's thickness carry no resistance of their own. A real bowl's rounded floor wets less
+/// surface at the same fill.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KettleSpec {
+    /// Elements' input [W].
+    pub element_w: f64,
+    /// Bowl's inside diameter [m].
+    pub diameter_m: f64,
+    /// Bowl's inside depth [m].
+    pub depth_m: f64,
+    /// Water the maker rates it for [m^3]; at most the bowl's volume.
+    pub capacity_m3: f64,
+    /// Height of the heated wall above the floor [m].
+    pub jacket_height_m: f64,
+    /// Steel of the bowl and jacket [kg].
+    pub metal_kg: f64,
+    /// Water in the jacket [kg].
+    pub jacket_water_kg: f64,
+    /// The jacket's own thermostat cuts the elements here [K].
+    pub jacket_max_k: f64,
+    /// Insulation between jacket and shell [m].
+    pub insulation_m: f64,
+    /// Its conductivity [W/(m K)].
+    pub insulation_w_m_k: f64,
+    /// Emissivity of the shell and of the lid.
+    pub skin_emissivity: f64,
+    /// Whether the lid is shut.
+    pub lid: bool,
+    /// Cookware surface card of the bowl's inside, which sets where and how it boils.
+    pub surface_card: String,
+    /// The water thermostat calls for heat this far below the set point [K].
+    pub differential_k: f64,
+}
+
+/// How near a temperature water counts as being at it: a kettle's set point, or the bottom of a
+/// booster's thermostat band, which every thermostat undershoots a little [K].
+const WATER_AT_K: f64 = 0.5;
+
+/// Inside the turbulent unstable-plate card's measured range, which ends at 1.5e9.
+const PLATE_TOP_RA: f64 = 1.4e9;
+
+impl KettleSpec {
+    fn floor_m2(&self) -> f64 {
+        PI * self.diameter_m * self.diameter_m / 4.0
+    }
+
+    /// Heat capacity of bowl, jacket and jacket water [J/K], the water at its own temperature's
+    /// specific heat near the boil.
+    fn wall_j_k(&self, p_pa: f64) -> ApplianceResult<f64> {
+        let sat = If97SaturationPair::at_pressure(Pressure::new(p_pa))
+            .map_err(|e| format!("IF97 saturation: {e:?}"))?;
+        Ok(self.metal_kg * CP_SS304_400K_J_KG_K + self.jacket_water_kg * sat.liquid().cp().value())
+    }
+
+    /// Refuse a kettle the model cannot represent.
+    ///
+    /// # Errors
+    /// A quantity out of range, a capacity beyond the bowl's volume, or a jacket that may pass
+    /// the bowl's surface card's highest safe temperature.
+    pub fn validate(&self) -> ApplianceResult<()> {
+        self.validated_surface().map(drop)
+    }
+
+    fn validated_surface(&self) -> ApplianceResult<PanSurfaceSafetyGate> {
+        for (name, v) in [
+            ("element_w", self.element_w),
+            ("diameter_m", self.diameter_m),
+            ("depth_m", self.depth_m),
+            ("capacity_m3", self.capacity_m3),
+            ("metal_kg", self.metal_kg),
+            ("jacket_max_k", self.jacket_max_k),
+            ("insulation_m", self.insulation_m),
+            ("insulation_w_m_k", self.insulation_w_m_k),
+            ("skin_emissivity", self.skin_emissivity),
+            ("differential_k", self.differential_k),
+        ] {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(format!(
+                    "kettle {name} must be finite and positive, got {v}"
+                ));
+            }
+        }
+        if !(self.jacket_water_kg.is_finite() && self.jacket_water_kg >= 0.0) {
+            return Err(format!(
+                "kettle jacket_water_kg must be zero or more, got {}",
+                self.jacket_water_kg
+            ));
+        }
+        if !(0.0..=self.depth_m).contains(&self.jacket_height_m) {
+            return Err(format!(
+                "kettle jacket_height_m {} must lie between 0 and the bowl's depth {}",
+                self.jacket_height_m, self.depth_m
+            ));
+        }
+        if self.skin_emissivity > 1.0 {
+            return Err(format!(
+                "kettle skin_emissivity {} is above 1",
+                self.skin_emissivity
+            ));
+        }
+        let bowl = self.floor_m2() * self.depth_m;
+        if self.capacity_m3 > bowl {
+            return Err(format!(
+                "a kettle rated for {:.0} L does not fit a bowl {:.3} m across and {:.3} m deep, \
+                 which holds {:.0} L",
+                self.capacity_m3 * 1.0e3,
+                self.diameter_m,
+                self.depth_m,
+                bowl * 1.0e3
+            ));
+        }
+        let safe_k = cookware_max_safe_k(&self.surface_card)?;
+        let gate = surface_gate(&self.surface_card, safe_k)?;
+        gate.check_temperature_k(self.jacket_max_k).map_err(|e| {
+            format!(
+                "kettle jacket exceeds the {} C limit for {}: {e}",
+                surface_limit_c(safe_k),
+                self.surface_card
+            )
+        })?;
+        Ok(gate)
+    }
+}
+
+/// An on/off thermostat: calls for heat from `on_k` down until the temperature reaches `off_k`.
+struct OnOff {
+    element: HighLimitThermostat,
+    state: HighLimitState,
+}
+
+impl OnOff {
+    fn new(off_k: f64, on_k: f64, at_k: f64) -> ApplianceResult<Self> {
+        Ok(Self {
+            element: HighLimitThermostat::deadband(off_k, on_k)
+                .map_err(|e| format!("thermostat off at {off_k} K, on at {on_k} K: {e}"))?,
+            state: HighLimitState::healthy(at_k).map_err(|e| format!("thermostat: {e}"))?,
+        })
+    }
+
+    /// Move the band, keeping whether it calls for heat now.
+    fn retune(&mut self, off_k: f64, on_k: f64) -> ApplianceResult<()> {
+        if off_k != self.element.trip_temp_k() || on_k != self.element.reset_temp_k() {
+            self.element = HighLimitThermostat::deadband(off_k, on_k)
+                .map_err(|e| format!("thermostat off at {off_k} K, on at {on_k} K: {e}"))?;
+        }
+        Ok(())
+    }
+
+    /// Whether it calls for heat with its bulb at `bulb_k`.
+    fn calls(&mut self, dt_s: f64, bulb_k: f64, cx: &Cx<'_>) -> ApplianceResult<bool> {
+        let mut next = self.state.clone();
+        let mut out = [0.0; 2];
+        self.element
+            .propose(&self.state, dt_s, &[bulb_k], &mut next, &mut out, cx)
+            .map_err(|e| format!("thermostat: {e}"))?;
+        self.state = next;
+        Ok(out[0] > 0.0)
+    }
+}
+
+/// Heat leaving a surface for the room [W]: into the air beside it, and as radiation.
+#[derive(Clone, Copy, Default)]
+struct RoomLoss {
+    air_w: f64,
+    radiant_w: f64,
+}
+
+impl RoomLoss {
+    fn total(self) -> f64 {
+        self.air_w + self.radiant_w
+    }
+}
+
+/// Still room air over an open water surface of `area_m2` at `surface_k`: its convection
+/// coefficient [W/(m^2 K)] and the water it takes up [kg/(m^2 s)] (negative when the room's
+/// vapour condenses on the surface).
+///
+/// The air rises because it is warm and because its vapour is light: the horizontal-plate cards
+/// at the Rayleigh number of the two mixtures' densities. The vapour film is the convection's by
+/// Chilton and Colburn, and the vapour's own flow away from the surface (Stefan) thins it as the
+/// surface nears the boil. Not checked against measured evaporation.
+fn air_over_water(
+    area_m2: f64,
+    surface_k: f64,
+    room_k: f64,
+    room_rh: f64,
+    p_pa: f64,
+) -> ApplianceResult<(f64, f64)> {
+    let film_k = 0.5 * (surface_k + room_k);
+    let air = |t_k: f64| {
+        GasState::try_new(&GasSpec::dry_air_ussa1976(), t_k, p_pa)
+            .map_err(|e| format!("USSA 1976 dry air at {t_k} K: {e:?}"))
+    };
+    let film = air(film_k)?;
+    // At the boil the film would pass any amount; the heat supplied then decides.
+    let pv_water = saturation_vapor_pressure_water_pa(surface_k).min(0.999 * p_pa);
+    let pv_room = room_rh * saturation_vapor_pressure_water_pa(room_k);
+    let moist = |t_k: f64, pv: f64| -> ApplianceResult<f64> {
+        Ok(air(t_k)?.density * (p_pa - pv) / p_pa + pv / (R_VAPOR_J_KG_K * t_k))
+    };
+    let (rho_water, rho_room) = (moist(surface_k, pv_water)?, moist(room_k, pv_room)?);
+    let l = 0.5 * (area_m2 / PI).sqrt();
+    let nu = film.dynamic_viscosity / film.density;
+    let alpha = film.thermal_conductivity / (film.density * film.specific_heat_cp);
+    let ra = G0_M_S2 * (rho_room - rho_water).abs() / (0.5 * (rho_room + rho_water)) * l.powi(3)
+        / (nu * alpha);
+    let k = film.thermal_conductivity;
+    let h = natural_h(plate_cards(rho_water < rho_room), ra, film.prandtl, k, l)?.unwrap_or(k / l);
+    let h_m = chilton_colburn_h_m(h, film_k, p_pa)?;
+    let flux = h_m * p_pa / (R_VAPOR_J_KG_K * film_k) * ((p_pa - pv_room) / (p_pa - pv_water)).ln();
+    Ok((h, flux))
+}
+
+/// A level face of water, of `area_m2` with `l_m` its area over its perimeter, in a room.
+#[derive(Clone, Copy)]
+struct WaterSurface {
+    area_m2: f64,
+    l_m: f64,
+    room_k: f64,
+    room_rh: f64,
+    p_pa: f64,
+    t_boil_k: f64,
+}
+
+impl WaterSurface {
+    /// Convection coefficient [W/(m^2 K)] between the water at `water_k` and a floor (`up`) or a
+    /// free surface over it at `face_k`, and the film's properties. A turbulent film (Nu as the
+    /// cube root of Ra) does not depend on the face's size, so one past the card's measured range
+    /// is taken as the largest one inside it.
+    fn level_face_h(
+        &self,
+        face_k: f64,
+        water_k: f64,
+        up: bool,
+    ) -> ApplianceResult<(f64, WaterFilm)> {
+        // Water against a face past the boil is at the boil.
+        let top = self.t_boil_k - 1.0e-3;
+        let film = water_film(face_k.min(top), water_k.min(top), self.p_pa)?;
+        // `drho > 0`: the water at the face is the lighter, so it leaves a floor and stays under
+        // a free surface.
+        let leaves = (film.drho > 0.0) == up;
+        let mut l = self.l_m;
+        if leaves {
+            l = l.min((PLATE_TOP_RA / film.rayleigh(1.0)).cbrt());
+        }
+        let pr = film.nu / film.alpha;
+        let h =
+            natural_h(plate_cards(leaves), film.rayleigh(l), pr, film.k, l)?.unwrap_or(film.k / l);
+        Ok((h, film))
+    }
+
+    /// What an open surface over water at `water_k` gives the room, the vapour off it [kg/s], and
+    /// how fast that loss can follow the water's temperature [W/K].
+    ///
+    /// An open surface is cooler than the water under it: it is where the film below, which
+    /// sinks as it cools, brings just the heat that evaporation, convection and radiation take.
+    fn open_loss(&self, water_k: f64) -> ApplianceResult<(RoomLoss, f64, f64)> {
+        let area = self.area_m2;
+        let bulk = water_k.min(self.t_boil_k - 1.0e-3);
+        let h_fg = latent_j_kg(bulk)?;
+        // Heat the water's film brings beyond what the air takes, with the surface at `k` [W].
+        let spare = |k: f64| -> ApplianceResult<(f64, RoomLoss, f64, f64)> {
+            let (h_air, flux) = air_over_water(area, k, self.room_k, self.room_rh, self.p_pa)?;
+            let loss = RoomLoss {
+                air_w: h_air * area * (k - self.room_k),
+                radiant_w: grey_radiation_w(EMISSIVITY_WATER, area, k, self.room_k),
+            };
+            let h_water = self.level_face_h(k, bulk, false)?.0;
+            let brought = h_water * area * (bulk - k);
+            Ok((
+                brought - loss.total() - flux * area * h_fg,
+                loss,
+                flux * area,
+                h_water * area,
+            ))
+        };
+        // Colder than any wet bulb and warmer than both sides, the balance has opposite signs.
+        let mut low = (bulk.min(self.room_k) - 40.0).max(273.16);
+        let mut high = bulk.max(self.room_k).min(self.t_boil_k - 1.0e-3);
+        let (mut at_low, mut at_high) = (spare(low)?.0, spare(high)?.0);
+        if at_low <= 0.0 {
+            let (_, loss, vapour, slope) = spare(low)?;
+            return Ok((loss, vapour, slope));
+        }
+        if at_high >= 0.0 {
+            let (_, loss, vapour, slope) = spare(high)?;
+            return Ok((loss, vapour, slope));
+        }
+        // False position, halving the stale end's value (Illinois).
+        let mut last = 0i8;
+        for _ in 0..100 {
+            let k = (low * at_high - high * at_low) / (at_high - at_low);
+            let (miss, loss, vapour, slope) = spare(k)?;
+            if miss.abs() <= 1.0e-6 * (loss.total().abs() + (vapour * h_fg).abs()).max(1.0)
+                || high - low < 1.0e-9
+            {
+                return Ok((loss, vapour, slope));
+            }
+            if miss > 0.0 {
+                (low, at_low) = (k, miss);
+                if last == 1 {
+                    at_high *= 0.5;
+                }
+                last = 1;
+            } else {
+                (high, at_high) = (k, miss);
+                if last == -1 {
+                    at_low *= 0.5;
+                }
+                last = -1;
+            }
+        }
+        Err(format!(
+            "the surface of water at {water_k} K found no temperature"
+        ))
+    }
+}
+
+/// The outer skin's temperature of a wall that passes `g_in` [W/K] between a body and a room at
+/// `between` [K], and what that skin gives the room, by `out` at a trial temperature. `grey` is
+/// the skin's emissivity and area; the search starts at `skin_k`.
+///
+/// # Errors
+/// `out` refuses a temperature, or none balances.
+fn through_wall(
+    between: (f64, f64),
+    g_in: f64,
+    grey: (f64, f64),
+    skin_k: f64,
+    out: impl Fn(f64) -> ApplianceResult<RoomLoss>,
+) -> ApplianceResult<(f64, RoomLoss)> {
+    let ((inside_k, room_k), (eps, area)) = (between, grey);
+    let mut skin = skin_k;
+    for _ in 0..200 {
+        let lost = out(skin)?;
+        let dt = skin - room_k;
+        // The films' conductance at this skin temperature; radiation's slope at no difference.
+        let g_out = if dt.abs() < 1.0e-6 {
+            4.0 * eps * SIGMA_W_M2_K4 * room_k.powi(3) * area
+        } else {
+            lost.total() / dt
+        };
+        let next = (g_in * inside_k + g_out * room_k) / (g_in + g_out);
+        if (next - skin).abs() < 1.0e-7 {
+            // What the wall passes is what leaves, so the account inside closes.
+            let q = g_in * (inside_k - next);
+            let share = if lost.total() == 0.0 {
+                0.0
+            } else {
+                q / lost.total()
+            };
+            return Ok((
+                next,
+                RoomLoss {
+                    air_w: lost.air_w * share,
+                    radiant_w: lost.radiant_w * share,
+                },
+            ));
+        }
+        skin = next;
+    }
+    Err(format!(
+        "the outside of a wall around {inside_k} K found no temperature"
+    ))
+}
+
+/// A kettle through its day: the wall (bowl, jacket and jacket water), and its batch of water.
+struct Kettle<'a> {
+    spec: &'a KettleSpec,
+    surface_gate: PanSurfaceSafetyGate,
+    boiling: BoilingCurveV1,
+    room_k: f64,
+    room_rh: f64,
+    p_pa: f64,
+    t_boil_k: f64,
+    wall_j_k: f64,
+    wall_k: f64,
+    skin_k: f64,
+    water: Option<BoilingVesselRun>,
+}
+
+/// One committed step of a [`Kettle`].
+struct KettleStep {
+    dt_s: f64,
+    /// Heat from the wall into the water [W].
+    into_water_w: f64,
+    /// Heat from shell and water surface (or lid) into the room [W], vapour apart.
+    loss: RoomLoss,
+    /// Water that left as vapour [kg], and what it took from the water beyond the liquid's own
+    /// enthalpy [J].
+    vapour_kg: f64,
+    latent_j: f64,
+    /// Energy all streams carried into the water [J] (negative out).
+    streams_in_j: f64,
+    balance_defect_j: f64,
+}
+
+impl<'a> Kettle<'a> {
+    fn new(spec: &'a KettleSpec, room_k: f64, room_rh: f64, p_pa: f64) -> ApplianceResult<Self> {
+        let water = BoilingFluidKindV1::PureWater;
+        Ok(Self {
+            spec,
+            surface_gate: spec.validated_surface()?,
+            boiling: cookware_boiling_curve(
+                &spec.surface_card,
+                false,
+                spec.diameter_m,
+                water,
+                p_pa,
+            )?,
+            room_k,
+            room_rh,
+            p_pa,
+            t_boil_k: boiling_k(p_pa)?,
+            wall_j_k: spec.wall_j_k(p_pa)?,
+            wall_k: room_k,
+            skin_k: room_k,
+            water: None,
+        })
+    }
+
+    /// Fill the empty kettle.
+    fn fill(&mut self, kg: f64, at_k: f64) -> ApplianceResult<()> {
+        let spec = self.spec;
+        let m3 = kg / water_liquid(self.p_pa, at_k)?.density().value();
+        if m3 > spec.capacity_m3 * (1.0 + 1.0e-9) {
+            return Err(format!(
+                "{kg:.1} kg of water overfills the kettle: it is rated for {:.0} L",
+                spec.capacity_m3 * 1.0e3
+            ));
+        }
+        self.water = Some(BoilingVesselRun::of(
+            MultiphaseVesselConfig {
+                base_area_m2: spec.floor_m2(),
+                free_surface_area_m2: spec.floor_m2(),
+                fond_area_m2: spec.floor_m2(),
+                vessel_height_m: spec.depth_m,
+                ..MultiphaseVesselConfig::stockpot_default()
+            },
+            self.boiling,
+            VesselInitialStateV1::water(kg, at_k),
+            1.0e-3 * kg,
+            spec.jacket_max_k,
+        )?);
+        Ok(())
+    }
+
+    /// The shell's loss with the wall at its present temperature: conduction through the
+    /// insulation (on the shell's own area) meets natural convection and grey radiation from
+    /// its side and underside.
+    fn shell_loss(&mut self) -> ApplianceResult<RoomLoss> {
+        let s = self.spec;
+        let d = s.diameter_m + 2.0 * s.insulation_m;
+        let h = s.depth_m + s.insulation_m;
+        let floor = PI * d * d / 4.0;
+        let area = floor + PI * d * h;
+        let g_in = s.insulation_w_m_k / s.insulation_m * area;
+        let at = |skin_k: f64| -> ApplianceResult<RoomLoss> {
+            let side = side_loss_w(
+                skin_k,
+                self.room_k,
+                d,
+                h,
+                s.skin_emissivity,
+                self.p_pa,
+                &mut 0,
+            )?;
+            let under = plate_h_w_m2_k(d / 4.0, false, skin_k, self.room_k, self.p_pa)?;
+            let radiant_w = grey_radiation_w(s.skin_emissivity, area, skin_k, self.room_k);
+            let side_air =
+                side - grey_radiation_w(s.skin_emissivity, PI * d * h, skin_k, self.room_k);
+            Ok(RoomLoss {
+                air_w: side_air + under * floor * (skin_k - self.room_k),
+                radiant_w,
+            })
+        };
+        let (skin, loss) = through_wall(
+            (self.wall_k, self.room_k),
+            g_in,
+            (s.skin_emissivity, area),
+            self.skin_k,
+            at,
+        )?;
+        self.skin_k = skin;
+        Ok(loss)
+    }
+
+    /// What the water's surface or the lid over it gives the room, the vapour off it [kg/s], and
+    /// how fast that loss can follow the water's temperature [W/K].
+    fn top_loss(&self, water_k: f64) -> ApplianceResult<(RoomLoss, f64, f64)> {
+        let area = self.spec.floor_m2();
+        if self.spec.lid {
+            // A shut lid at the water's temperature: what condenses on it runs back.
+            let eps = self.spec.skin_emissivity;
+            let d = self.spec.diameter_m;
+            let radiant_w = grey_radiation_w(eps, area, water_k, self.room_k);
+            let all = lid_loss_w(water_k, self.room_k, d, eps, self.p_pa, &mut 0)?;
+            let loss = RoomLoss {
+                air_w: all - radiant_w,
+                radiant_w,
+            };
+            return Ok((loss, 0.0, all / (water_k - self.room_k).abs().max(1.0)));
+        }
+        self.surface().open_loss(water_k)
+    }
+
+    /// The kettle's level faces of water: its floor and its open top.
+    fn surface(&self) -> WaterSurface {
+        WaterSurface {
+            area_m2: self.spec.floor_m2(),
+            l_m: self.spec.diameter_m / 4.0,
+            room_k: self.room_k,
+            room_rh: self.room_rh,
+            p_pa: self.p_pa,
+            t_boil_k: self.t_boil_k,
+        }
+    }
+
+    /// Advance by up to `dt_s` with the elements giving `element_w`.
+    fn step(&mut self, dt_s: f64, element_w: f64, cx: &Cx<'_>) -> ApplianceResult<KettleStep> {
+        let shell = self.shell_loss()?;
+        let Some(mut run) = self.water.take() else {
+            self.wall_k += (element_w - shell.total()) * dt_s / self.wall_j_k;
+            return Ok(KettleStep {
+                dt_s,
+                into_water_w: 0.0,
+                loss: shell,
+                vapour_kg: 0.0,
+                latent_j: 0.0,
+                streams_in_j: 0.0,
+                balance_defect_j: 0.0,
+            });
+        };
+        let water_k = run.state.t_liq_k;
+        let (top, vapour_kg_s, top_w_k) = self.top_loss(water_k)?;
+        let h_liquid = run.water_enthalpy_j_kg(water_k)?;
+        let cp = run.water_enthalpy_j_kg(water_k + 1.0)? - h_liquid;
+        // The surface follows the water: little water, small steps.
+        let dt_s = dt_s.min(0.2 * run.state.active_liquid_mass_kg() * cp / top_w_k.max(1.0e-9));
+        let q = self.wall_into_water_w(&run, dt_s, element_w - shell.total())?;
+        let h_fg = latent_j_kg(water_k.min(self.t_boil_k))?;
+        let mut stream = [0.0; LIQUID_STREAM_WIDTH];
+        stream[STREAM_MASS_RATE] = -vapour_kg_s;
+        stream[STREAM_ENTHALPY_RATE] = -vapour_kg_s * (h_liquid + h_fg);
+        stream[STREAM_CARRIED] = -vapour_kg_s;
+        let moved = run.commit(dt_s, q - top.total(), stream, 0.0, self.p_pa, cx)?;
+        self.water = Some(run);
+        self.wall_k += (element_w - shell.total() - q) * moved.dt_s / self.wall_j_k;
+        let vapour_kg = vapour_kg_s * moved.dt_s + moved.steam_out_kg;
+        Ok(KettleStep {
+            dt_s: moved.dt_s,
+            into_water_w: q,
+            loss: RoomLoss {
+                air_w: shell.air_w + top.air_w,
+                radiant_w: shell.radiant_w + top.radiant_w,
+            },
+            vapour_kg,
+            latent_j: -moved.streams_in_j - vapour_kg * h_liquid,
+            streams_in_j: moved.streams_in_j,
+            balance_defect_j: moved.balance_defect_j,
+        })
+    }
+
+    /// Heat [W] from the wall into the water over the next `dt_s`, the wall also taking
+    /// `net_w`: the wall's temperature at the step's end solves its own balance against
+    /// convection from the floor and the wetted heated wall, or boiling where that gives more.
+    /// Convection counts on the water warming within the step, so a small batch is not
+    /// overshot.
+    fn wall_into_water_w(
+        &self,
+        run: &BoilingVesselRun,
+        dt_s: f64,
+        net_w: f64,
+    ) -> ApplianceResult<f64> {
+        let s = self.spec;
+        let water_k = run.state.t_liq_k;
+        let level = run.vessel().liquid_height_m(&run.state);
+        let wet_h = level.min(s.jacket_height_m);
+        let (h_floor, film) = self.surface().level_face_h(self.wall_k, water_k, true)?;
+        let pr = film.nu / film.alpha;
+        let mut faces = vec![(s.floor_m2(), h_floor)];
+        if wet_h > 1.0e-3 {
+            let vertical = [CorrelationId::ChurchillChuVerticalPlate];
+            let h = natural_h(&vertical, film.rayleigh(wet_h), pr, film.k, wet_h)?
+                .unwrap_or(film.k / wet_h);
+            faces.push((PI * s.diameter_m * wet_h, h));
+        }
+        let cp = run.water_enthalpy_j_kg(water_k + 1.0)? - run.water_enthalpy_j_kg(water_k)?;
+        let ha: f64 = faces.iter().map(|&(a, h)| a * h).sum();
+        let warming = 1.0 + ha * dt_s / (run.state.active_liquid_mass_kg() * cp);
+        let heat = |wall_k: f64| -> ApplianceResult<f64> {
+            let mut q = 0.0;
+            for &(a, h) in &faces {
+                q += a * run.wall_flux_w_m2(wall_k, h / warming)?.1;
+            }
+            Ok(q)
+        };
+        let gain = self.wall_j_k / dt_s;
+        // Heat in only warms the wall, so its balance changes sign between these two.
+        let mut low = self.wall_k.min(water_k) - (-net_w).max(0.0) / gain - 1.0;
+        let mut high = self.wall_k.max(water_k) + net_w.max(0.0) / gain + 1.0;
+        for _ in 0..100 {
+            let mid = 0.5 * (low + high);
+            if mid <= low || mid >= high {
+                break;
+            }
+            if gain * (mid - self.wall_k) + heat(mid)? > net_w {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+        heat(0.5 * (low + high))
+    }
+}
+
+/// Boiling point of water at `p_pa` [K] (IF97).
+fn boiling_k(p_pa: f64) -> ApplianceResult<f64> {
+    Ok(If97SaturationPair::at_pressure(Pressure::new(p_pa))
+        .map_err(|e| format!("IF97 saturation at {p_pa} Pa: {e:?}"))?
+        .liquid()
+        .temperature()
+        .value())
+}
+
+/// Latent heat of water at `t_k` [J/kg] (IF97).
+fn latent_j_kg(t_k: f64) -> ApplianceResult<f64> {
+    let sat = If97SaturationPair::at_temperature(Temperature::new(t_k))
+        .map_err(|e| format!("IF97 saturation at {t_k} K: {e:?}"))?;
+    Ok(sat.vapor().specific_enthalpy().value() - sat.liquid().specific_enthalpy().value())
+}
+
+/// Refuse water uses that are out of range, out of order or overlap.
+fn check_water(day: &OperatingDay, what: &str) -> ApplianceResult<()> {
+    let mut free_from = 0.0_f64;
+    for (i, w) in day.water.iter().enumerate() {
+        if !(w.at_s.is_finite() && w.for_s.is_finite() && w.at_s >= free_from && w.for_s > 0.0) {
+            return Err(format!(
+                "{what} {i} at {} s for {} s must follow the one before it",
+                w.at_s, w.for_s
+            ));
+        }
+        if !(w.kg.is_finite() && w.kg > 0.0) {
+            return Err(format!(
+                "{what} {i}: its water must be positive, got {} kg",
+                w.kg
+            ));
+        }
+        if !(w.in_k.is_finite() && w.in_k >= 273.16) {
+            return Err(format!(
+                "{what} {i}: its water at {} K is not liquid",
+                w.in_k
+            ));
+        }
+        free_from = w.at_s + w.for_s;
+    }
+    Ok(())
+}
+
+/// Refuse what a day of water or a lamp's day cannot use.
+fn no_settings_or_loads(day: &OperatingDay, what: &str) -> ApplianceResult<()> {
+    if !day.settings.is_empty() {
+        return Err(format!(
+            "a {what} day takes no burner settings: its thermostat decides"
+        ));
+    }
+    if !day.loads.is_empty() {
+        return Err(format!(
+            "a {what} day takes no food loads; give its water instead"
+        ));
+    }
+    Ok(())
+}
+
+/// Step an electric kettle through `day`: each of its water uses is a batch, filled at its time
+/// if the kettle stands empty, heated to the day's set point (else `setpoint_k`) and held there
+/// until it is emptied. The elements run only with a batch in, on two thermostats: the water's
+/// (off at the set point, on its differential below) and the jacket's own limit. Between
+/// batches the wall keeps its heat, losing it through the shell alone.
+///
+/// The medium is the water, or the wall while the kettle is empty. A batch's heat-up time is its
+/// recovery: from the fill until the water is within half a kelvin of the set point (which, at
+/// the boil, a thermostat never quite reaches). Room heat is the shell's and the water surface's
+/// convection and radiation plus the latent heat of the vapour, at the water's temperature.
+///
+/// # Errors
+/// The kettle, its set points or batches are refused, the day carries food or settings, the
+/// kettle boils dry, or a water, air or boiling model refuses a state.
+#[allow(clippy::too_many_lines)]
+fn run_kettle_day(
+    spec: &KettleSpec,
+    setpoint_k: f64,
+    room_rh: f64,
+    day: &OperatingDay,
+    cx: &Cx<'_>,
+) -> ApplianceResult<DayTrace> {
+    no_settings_or_loads(day, "kettle")?;
+    check_water(day, "kettle batch")?;
+    if !(0.0..=1.0).contains(&room_rh) {
+        return Err(format!("kettle room humidity {room_rh} is not a fraction"));
+    }
+    let mut kettle = Kettle::new(spec, day.room_k, room_rh, day.p_pa)?;
+    for sp in std::iter::once(setpoint_k).chain(day.setpoints.iter().map(|&(_, s)| s)) {
+        if !(sp.is_finite() && sp > day.room_k + spec.differential_k) {
+            return Err(format!(
+                "kettle set point {sp} K must lie more than the thermostat's differential above \
+                 the room"
+            ));
+        }
+        if sp > kettle.t_boil_k + 1.0e-6 {
+            return Err(format!(
+                "kettle set point {:.1} C is above the boil at this site, {:.1} C",
+                sp - 273.15,
+                kettle.t_boil_k - 273.15
+            ));
+        }
+    }
+    let mut jacket = OnOff::new(
+        spec.jacket_max_k,
+        spec.jacket_max_k - spec.differential_k,
+        day.room_k,
+    )?;
+    let mut trace = DayTrace::new();
+    let mut switch = Switch {
+        on_at: None,
+        ready: false,
+    };
+    // The batch in the kettle: its index, its thermostat, when it was filled, its coldest since.
+    let mut batch: Option<(usize, OnOff, LoadPull)> = None;
+    let mut next_batch = 0usize;
+    let (mut input_j, mut port_j, mut stored_j) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut was_heating = false;
+    let mut t = 0.0_f64;
+    let stored = |k: &Kettle<'_>| -> ApplianceResult<f64> {
+        let water = match &k.water {
+            Some(w) => w
+                .vessel()
+                .stored_energy_j(&w.state)
+                .map_err(|e| format!("kettle water: {e:?}"))?,
+            None => 0.0,
+        };
+        Ok(water + k.wall_j_k * k.wall_k)
+    };
+    while t < day.horizon_s - 1.0e-9 {
+        let dt = day.step_s.min(day.horizon_s - t);
+        let on = switch.update(day, t, &mut trace.events);
+        if on {
+            switch.mark_ready(t, &mut trace.events);
+        }
+        let setpoint = piecewise(&day.setpoints, t, setpoint_k);
+        if let Some((i, ..)) = &batch
+            && day.water[*i].at_s + day.water[*i].for_s <= t + 1.0e-9
+        {
+            let i = *i;
+            batch = None;
+            if let Some(w) = kettle.water.take() {
+                trace.events.push(DayEvent::LoadOut {
+                    at_s: t,
+                    load: i,
+                    core_k: w.state.t_liq_k,
+                    water_loss_fraction: 1.0 - w.state.active_liquid_mass_kg() / day.water[i].kg,
+                    crust_mm: 0.0,
+                });
+            }
+        }
+        if batch.is_none()
+            && next_batch < day.water.len()
+            && day.water[next_batch].at_s <= t + 1.0e-9
+        {
+            let w = day.water[next_batch];
+            kettle
+                .fill(w.kg, w.in_k)
+                .map_err(|e| format!("kettle batch {next_batch}: {e}"))?;
+            trace.events.push(DayEvent::LoadIn {
+                at_s: t,
+                load: next_batch,
+            });
+            batch = Some((
+                next_batch,
+                OnOff::new(setpoint, setpoint - spec.differential_k, w.in_k)?,
+                LoadPull {
+                    load: next_batch,
+                    at_s: t,
+                    low_k: w.in_k,
+                    dipped: true,
+                },
+            ));
+            next_batch += 1;
+        }
+        let before = stored(&kettle)?;
+        let (mut elec_j, mut water_j, mut vapour_kg, mut latent_j) = (0.0, 0.0, 0.0, 0.0);
+        let (mut air_j, mut radiant_j) = (0.0, 0.0);
+        let phase = switch.phase(batch.is_some());
+        let mut done = 0.0_f64;
+        while done < dt - 1.0e-9 {
+            let sub = (dt - done).min(5.0);
+            let water_k = kettle.water.as_ref().map(|w| w.state.t_liq_k);
+            let jacket_calls = jacket.calls(sub, kettle.wall_k, cx)?;
+            let water_calls = match (&mut batch, water_k) {
+                (Some((_, thermostat, _)), Some(k)) => {
+                    thermostat.retune(setpoint, setpoint - spec.differential_k)?;
+                    thermostat.calls(sub, k, cx)?
+                }
+                _ => false,
+            };
+            let element_w = if on && jacket_calls && water_calls {
+                spec.element_w
+            } else {
+                0.0
+            };
+            if element_w > 0.0 && !was_heating {
+                trace.totals.cycles += 1;
+            }
+            was_heating = element_w > 0.0;
+            let st = kettle.step(sub, element_w, cx)?;
+            kettle
+                .surface_gate
+                .check_temperature_k(kettle.wall_k)
+                .map_err(|e| format!("kettle wall at {:.2} s: {e}", t + done + st.dt_s))?;
+            done += st.dt_s;
+            elec_j += element_w * st.dt_s;
+            water_j += st.into_water_w * st.dt_s;
+            air_j += st.loss.air_w * st.dt_s;
+            radiant_j += st.loss.radiant_w * st.dt_s;
+            vapour_kg += st.vapour_kg;
+            latent_j += st.latent_j;
+            port_j += (element_w - st.loss.total()) * st.dt_s + st.streams_in_j;
+            trace.totals.max_step_defect_rel = trace
+                .totals
+                .max_step_defect_rel
+                .max(st.balance_defect_j.abs() / (st.into_water_w.abs() * st.dt_s).max(1.0));
+            if let (Some(w), Some((i, _, heating))) = (&kettle.water, &mut batch) {
+                if w.state.active_liquid_mass_kg() <= 1.0e-3 * day.water[*i].kg {
+                    return Err(format!("the kettle boiled dry at {:.0} s", t + done));
+                }
+                heating.low_k = heating.low_k.min(w.state.t_liq_k);
+                if on && heating.dipped && w.state.t_liq_k >= setpoint - WATER_AT_K {
+                    heating.dipped = false;
+                    trace.events.push(DayEvent::Recovered {
+                        at_s: t + done,
+                        load: *i,
+                        recovery_s: t + done - heating.at_s,
+                        low_k: heating.low_k,
+                    });
+                }
+            }
+        }
+        // Filling and emptying carry water's own energy; the account runs over each step.
+        stored_j += stored(&kettle)? - before;
+        input_j += elec_j;
+        let room_j = air_j + radiant_j + latent_j;
+        let totals = &mut trace.totals;
+        let kwh = elec_j / 3.6e6;
+        add_energy(totals, phase, kwh, dt);
+        totals.electric_kwh += kwh;
+        totals.food_kwh += water_j / 3.6e6;
+        totals.room_heat_kwh += room_j / 3.6e6;
+        totals.boiled_off_kg += vapour_kg;
+        t += dt;
+        trace.t_s.push(t);
+        trace.electric_w.push(elec_j / dt);
+        trace.gas_w.push(0.0);
+        trace.medium_k.push(
+            kettle
+                .water
+                .as_ref()
+                .map_or(kettle.wall_k, |w| w.state.t_liq_k),
+        );
+        trace.room_heat_w.push(room_j / dt);
+        trace.plume_w.push(air_j / dt);
+        trace.radiant_w.push(radiant_j / dt);
+        trace.vapour_kg_s.push(vapour_kg / dt);
+        trace.phase.push(phase);
+    }
+    trace.totals.energy_residual_rel = (stored_j - port_j).abs() / input_j.max(1.0);
+    Ok(trace)
+}
+
+/// A dish machine's booster heater: a small electric tank, well stirred, that brings the hot
+/// supply up to the final rinse's temperature.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BoosterSpec {
+    /// Element input [W].
+    pub element_w: f64,
+    /// Water in the tank [kg].
+    pub tank_kg: f64,
+    /// The tank's standing loss over its difference to the room [W/K].
+    pub standing_w_k: f64,
+    /// The thermostat calls for heat this far below the set point [K].
+    pub differential_k: f64,
+}
+
+/// Step a booster through `day`: each of its water uses is a rinse drawing water off at the
+/// tank's temperature while as much supply flows in, evenly over the draw. The element runs on
+/// the tank's thermostat (off at the day's set point, else `setpoint_k`; on its differential
+/// below). The tank starts at the room's temperature.
+///
+/// The medium is the tank's water, which is what the rinse gets. The booster is ready once it is
+/// in the thermostat's band. A draw comes out at its mean outlet temperature; one that pulled
+/// the tank half a kelvin or more below the band has recovered once the tank is back in it. The
+/// booster is in use from a draw until the element that reheats after it stops.
+///
+/// # Errors
+/// The booster, its set points or draws are refused, the day carries food or settings, or the
+/// tank's model refuses a step.
+#[allow(clippy::too_many_lines)]
+fn run_booster_day(
+    spec: &BoosterSpec,
+    setpoint_k: f64,
+    day: &OperatingDay,
+    cx: &Cx<'_>,
+) -> ApplianceResult<DayTrace> {
+    no_settings_or_loads(day, "dish booster")?;
+    check_water(day, "booster draw")?;
+    for (name, v, low) in [
+        ("element_w", spec.element_w, f64::MIN_POSITIVE),
+        ("tank_kg", spec.tank_kg, f64::MIN_POSITIVE),
+        ("standing_w_k", spec.standing_w_k, 0.0),
+        ("differential_k", spec.differential_k, f64::MIN_POSITIVE),
+    ] {
+        if !(v.is_finite() && v >= low) {
+            return Err(format!("dish booster {name} is out of range, got {v}"));
+        }
+    }
+    let t_boil_k = boiling_k(day.p_pa)?;
+    for sp in std::iter::once(setpoint_k).chain(day.setpoints.iter().map(|&(_, s)| s)) {
+        if !(sp.is_finite() && sp > day.room_k + spec.differential_k && sp < t_boil_k - 1.0) {
+            return Err(format!(
+                "booster set point {:.1} C must lie more than the thermostat's differential above \
+                 the room and below the boil",
+                sp - 273.15
+            ));
+        }
+    }
+    let tank = DishBoosterTankComponent::new(DishBoosterTankConfig {
+        standing_loss_w_k: spec.standing_w_k,
+        thermostat_differential_k: spec.differential_k,
+        max_safe_temp_k: t_boil_k - 1.0,
+        ..DishBoosterTankConfig::commercial_electric(spec.element_w, spec.tank_kg)
+    })
+    .map_err(|e| format!("dish booster: {e}"))?;
+    let layout = PortLayout::new(tank.ports()).map_err(|e| format!("booster ports: {e:?}"))?;
+    let mut state = DishBoosterTankState::at_temperature(day.room_k)
+        .map_err(|e| format!("booster tank: {e}"))?;
+    let cp = tank.config().water_cp_j_kg_k;
+    let mut trace = DayTrace::new();
+    let mut switch = Switch {
+        on_at: None,
+        ready: false,
+    };
+    let stored = |s: &DishBoosterTankState| {
+        tank.stored_energy_j(s)
+            .map_err(|e| format!("booster tank: {e}"))
+    };
+    let e_start = stored(&state)?;
+    let mut energy_j = e_start;
+    let (mut input_j, mut port_j) = (0.0_f64, 0.0_f64);
+    let mut was_heating = false;
+    // The draw running now or next, the kelvin-kilograms it has taken, and the last to pull.
+    let (mut draw, mut drawn_k_kg) = (0usize, 0.0_f64);
+    let mut recovery: Option<LoadPull> = None;
+    let mut in_use = false;
+    let mut t = 0.0_f64;
+    while t < day.horizon_s - 1.0e-9 {
+        let dt = day.step_s.min(day.horizon_s - t);
+        let on = switch.update(day, t, &mut trace.events);
+        let setpoint = piecewise(&day.setpoints, t, setpoint_k);
+        let band_k = setpoint - spec.differential_k;
+        let (mut elec_j, mut food_j, mut loss_j) = (0.0, 0.0, 0.0);
+        let mut busy = in_use;
+        let end = t + dt;
+        let mut now = t;
+        while now < end - 1.0e-9 {
+            let mut sub = (end - now).min(5.0);
+            let mut flow_kg_s = 0.0;
+            let tank_k = state.tank_temp_k;
+            let mut supply_k = tank_k;
+            if let Some(w) = day.water.get(draw) {
+                if now >= w.at_s - 1.0e-9 {
+                    if drawn_k_kg == 0.0 {
+                        trace.events.push(DayEvent::LoadIn {
+                            at_s: now,
+                            load: draw,
+                        });
+                        recovery = Some(LoadPull {
+                            load: draw,
+                            at_s: now,
+                            low_k: tank_k,
+                            dipped: false,
+                        });
+                    }
+                    (busy, in_use) = (true, true);
+                    flow_kg_s = w.kg / w.for_s;
+                    supply_k = w.in_k;
+                    sub = sub.min(w.at_s + w.for_s - now);
+                } else {
+                    sub = sub.min(w.at_s - now);
+                }
+            }
+            // This schedule supplies rated watts. Unit effort on the electrical port
+            // gives exactly that power when on, without assuming a branch voltage.
+            let inputs = [
+                1.0,
+                supply_k,
+                day.room_k,
+                f64::from(on),
+                flow_kg_s,
+                setpoint,
+            ];
+            let mut next = state.clone();
+            let mut out = [0.0; 8];
+            let receipt = loop {
+                if !(sub > 0.0 && now + sub > now) {
+                    return Err(format!("booster step cannot advance at {now} s"));
+                }
+                match tank
+                    .propose(&state, sub, &inputs, &mut next, &mut out, cx)
+                    .map_err(|e| format!("booster at {now} s: {e}"))?
+                {
+                    Proposal::Shorten { dt_s } if dt_s < sub => sub = dt_s,
+                    Proposal::Shorten { dt_s } => {
+                        return Err(format!("booster requested {dt_s} s from {sub} s"));
+                    }
+                    Proposal::Step(receipt) => {
+                        // Resolve the thermostat band to a tenth without duplicating the relay.
+                        let moving_w = out[4].max(flow_kg_s * cp * (tank_k - supply_k).abs());
+                        let band_j = spec.differential_k * spec.tank_kg * cp;
+                        if moving_w > 0.0 && sub > 0.1 * band_j / moving_w {
+                            sub = 0.1 * band_j / moving_w;
+                        } else {
+                            break receipt;
+                        }
+                    }
+                }
+            };
+            let next_j = stored(&next)?;
+            let audit = audit_step(
+                tank.ports(),
+                &layout,
+                sub,
+                &inputs,
+                &out,
+                &receipt,
+                energy_j,
+                next_j,
+            )
+            .map_err(|e| format!("booster energy at {now} s: {e:?}"))?;
+            let mean_out_k = 0.5 * (tank_k + next.tank_temp_k);
+            state = next;
+            energy_j = next_j;
+            let [_, _, _, tank_k, element_w, rinse_w, loss_w, _] = out;
+            if element_w > 0.0 && !was_heating {
+                trace.totals.cycles += 1;
+            }
+            was_heating = element_w > 0.0;
+            in_use &= was_heating || flow_kg_s > 0.0;
+            now += sub;
+            elec_j += element_w * sub;
+            loss_j += loss_w * sub;
+            food_j += rinse_w * sub;
+            port_j += audit.port_energy_in_j;
+            trace.totals.max_step_defect_rel = trace
+                .totals
+                .max_step_defect_rel
+                .max(audit.balance_defect_j.abs() / (spec.element_w * sub).max(1.0));
+            if on && tank_k >= band_k {
+                switch.mark_ready(now, &mut trace.events);
+            }
+            if let Some(r) = recovery.as_mut() {
+                r.low_k = r.low_k.min(tank_k);
+                r.dipped |= tank_k < band_k - WATER_AT_K;
+            }
+            if flow_kg_s > 0.0 {
+                let w = &day.water[draw];
+                drawn_k_kg += flow_kg_s * sub * mean_out_k;
+                if now >= w.at_s + w.for_s - 1.0e-9 {
+                    trace.events.push(DayEvent::LoadOut {
+                        at_s: now,
+                        load: draw,
+                        core_k: drawn_k_kg / w.kg,
+                        water_loss_fraction: 0.0,
+                        crust_mm: 0.0,
+                    });
+                    (draw, drawn_k_kg) = (draw + 1, 0.0);
+                }
+            }
+            if drawn_k_kg == 0.0
+                && let Some(r) = &recovery
+                && (!r.dipped || (on && tank_k >= band_k))
+            {
+                if r.dipped {
+                    trace.events.push(DayEvent::Recovered {
+                        at_s: now,
+                        load: r.load,
+                        recovery_s: now - r.at_s,
+                        low_k: r.low_k,
+                    });
+                }
+                recovery = None;
+            }
+        }
+        input_j += elec_j;
+        let phase = switch.phase(busy);
+        let totals = &mut trace.totals;
+        let kwh = elec_j / 3.6e6;
+        add_energy(totals, phase, kwh, dt);
+        totals.electric_kwh += kwh;
+        totals.food_kwh += food_j / 3.6e6;
+        totals.room_heat_kwh += loss_j / 3.6e6;
+        t = end;
+        trace.t_s.push(t);
+        trace.electric_w.push(elec_j / dt);
+        trace.gas_w.push(0.0);
+        trace.medium_k.push(state.tank_temp_k);
+        trace.room_heat_w.push(loss_j / dt);
+        trace.plume_w.push(loss_j / dt);
+        trace.radiant_w.push(0.0);
+        trace.vapour_kg_s.push(0.0);
+        trace.phase.push(phase);
+    }
+    trace.totals.energy_residual_rel = ((energy_j - e_start) - port_j).abs() / input_j.max(1.0);
+    Ok(trace)
+}
+
+/// An electric strip lamp over a pass shelf: a round element of a given input under a reflector,
+/// facing the shelf below it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripLampSpec {
+    /// Element input [W].
+    pub element_w: f64,
+    /// Element diameter (a sheathed rod's or a quartz tube's) [m].
+    pub element_diameter_m: f64,
+    /// Its heated length, all elements together [m].
+    pub element_length_m: f64,
+    /// Its emissivity.
+    pub element_emissivity: f64,
+    /// Share of the radiation striking the reflector that it absorbs.
+    pub reflector_absorptivity: f64,
+    /// Width and length of the reflector's opening and of the shelf under it [m].
+    pub width_m: f64,
+    /// See `width_m`.
+    pub length_m: f64,
+    /// Opening to shelf [m].
+    pub height_m: f64,
+    /// Thickness of the shelf's stainless sheet [m].
+    pub shelf_sheet_m: f64,
+}
+
+impl StripLampSpec {
+    fn element_m2(&self) -> f64 {
+        PI * self.element_diameter_m * self.element_length_m
+    }
+
+    fn opening_m2(&self) -> f64 {
+        self.width_m * self.length_m
+    }
+
+    /// The opening's emissivity at the element's temperature: half the element's radiation
+    /// leaves through it directly and half after the reflector has taken its share.
+    fn opening_emissivity(&self) -> f64 {
+        self.element_emissivity * self.element_m2() * (1.0 - 0.5 * self.reflector_absorptivity)
+            / self.opening_m2()
+    }
+
+    /// Refuse a lamp the model cannot represent.
+    ///
+    /// # Errors
+    /// A quantity out of range, or an element with more surface than the opening can pass.
+    pub fn validate(&self) -> ApplianceResult<()> {
+        for (name, v, high) in [
+            ("element_w", self.element_w, 1.0e5),
+            ("element_diameter_m", self.element_diameter_m, 0.2),
+            ("element_length_m", self.element_length_m, 100.0),
+            ("element_emissivity", self.element_emissivity, 1.0),
+            ("width_m", self.width_m, 10.0),
+            ("length_m", self.length_m, 20.0),
+            ("height_m", self.height_m, 5.0),
+            ("shelf_sheet_m", self.shelf_sheet_m, 0.05),
+        ] {
+            if !(v.is_finite() && v > 0.0 && v <= high) {
+                return Err(format!(
+                    "heat lamp {name} must be positive and at most {high}, got {v}"
+                ));
+            }
+        }
+        if self.shelf_sheet_m < 5.0e-4 {
+            return Err(format!(
+                "heat lamp shelf_sheet_m must be at least 0.0005, got {}",
+                self.shelf_sheet_m
+            ));
+        }
+        if !(0.0..=1.0).contains(&self.reflector_absorptivity) {
+            return Err(format!(
+                "heat lamp reflector_absorptivity {} is not a fraction",
+                self.reflector_absorptivity
+            ));
+        }
+        let eps = self.opening_emissivity();
+        if eps > 1.0 {
+            return Err(format!(
+                "the lamp's elements have more surface than its {:.3} m2 opening can pass",
+                self.opening_m2()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A strip lamp, its shelf and the room it hangs in.
+struct StripLamp<'a> {
+    spec: &'a StripLampSpec,
+    over_food: HeatLampRun,
+    over_shelf: HeatLampRun,
+    room_k: f64,
+    p_pa: f64,
+    shelf_k: f64,
+}
+
+/// What a [`StripLamp`]'s element does with its input at one temperature [W].
+struct LampBalance {
+    element_k: f64,
+    /// Radiation the room takes from lamp, shelf and food together.
+    to_room_w: f64,
+    /// Heat into the reflector and into the air around the element.
+    reflector_w: f64,
+    air_w: f64,
+    /// Radiation the bare shelf takes [W], and each load's food per area [W/m^2].
+    shelf_w: f64,
+    food_w_m2: Vec<f64>,
+}
+
+impl<'a> StripLamp<'a> {
+    fn new(spec: &'a StripLampSpec, room_k: f64, room_rh: f64, p_pa: f64) -> ApplianceResult<Self> {
+        spec.validate()?;
+        let food = HeatLampSpec::pass_heat_lamp(spec.height_m);
+        let eps = spec.opening_emissivity();
+        // The kitchen around it takes all that reaches it and is large beside the lamp.
+        let over = |near: f64, far: f64| {
+            HeatLampRun::new(HeatLampSpec {
+                width_m: spec.width_m,
+                length_m: spec.length_m,
+                mounting_height_m: spec.height_m,
+                cavity_area_m2: 100.0 * spec.opening_m2(),
+                lamp_temp_k: room_k,
+                cavity_temp_k: room_k,
+                near_ir_emissivities: [eps, near, 1.0],
+                far_ir_emissivities: [eps, far, 1.0],
+                room_k,
+                room_rh,
+                h_conv_w_m2_k: 0.0,
+                p_pa,
+            })
+        };
+        Ok(Self {
+            spec,
+            over_food: over(food.near_ir_emissivities[1], food.far_ir_emissivities[1])?,
+            over_shelf: over(EMISSIVITY_STAINLESS_POLISHED, EMISSIVITY_STAINLESS_POLISHED)?,
+            room_k,
+            p_pa,
+            shelf_k: room_k,
+        })
+    }
+
+    /// The element at `element_k` over food covering `cover` (share of the shelf, surface
+    /// temperature) and the bare shelf between, and what that takes in all [W].
+    fn at(
+        &self,
+        element_k: f64,
+        cover: &[(f64, f64)],
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<(f64, LampBalance)> {
+        let s = self.spec;
+        let bare = 1.0 - cover.iter().map(|c| c.0).sum::<f64>();
+        let shelf = self.over_shelf.irradiance(element_k, self.shelf_k, cx)?;
+        let mut out_w = bare * shelf.lamp_net_heat_w;
+        let mut to_room_w = -bare * shelf.cavity_net_heat_w;
+        let mut food_w_m2 = Vec::with_capacity(cover.len());
+        for &(share, food_k) in cover {
+            let food = self.over_food.irradiance(element_k, food_k, cx)?;
+            out_w += share * food.lamp_net_heat_w;
+            to_room_w -= share * food.cavity_net_heat_w;
+            food_w_m2.push(food.absorbed_flux_w_m2);
+        }
+        let reflector_w = 0.5
+            * s.reflector_absorptivity
+            * grey_radiation_w(s.element_emissivity, s.element_m2(), element_k, self.room_k);
+        // Closer to the room than this the film is the one at it, so that what an unlit element
+        // gives off passes through zero without a jump.
+        let least_k = 1.0e-6;
+        let dt = element_k - self.room_k;
+        let film_k = self.room_k + if dt.abs() < least_k { least_k } else { dt };
+        let air = air_film(film_k, self.room_k, self.p_pa)?;
+        let d = s.element_diameter_m;
+        let ra = air.buoyancy * dt.abs().max(least_k) * d.powi(3);
+        let round = [CorrelationId::ChurchillChuHorizontalCylinder];
+        let h = natural_h(&round, ra, air.pr, air.k, d)?.unwrap_or(0.0);
+        let air_w = h * s.element_m2() * dt;
+        Ok((
+            out_w + reflector_w + air_w,
+            LampBalance {
+                element_k,
+                to_room_w,
+                reflector_w,
+                air_w,
+                shelf_w: bare * shelf.absorbed_power_w,
+                food_w_m2,
+            },
+        ))
+    }
+
+    /// The element's temperature giving off exactly `input_w`. Its own heat capacity is left
+    /// out: it follows the input at once, where a sheathed rod takes minutes.
+    fn balance(
+        &self,
+        input_w: f64,
+        cover: &[(f64, f64)],
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<LampBalance> {
+        let s = self.spec;
+        let warmest = cover
+            .iter()
+            .map(|c| c.1)
+            .fold(self.room_k.max(self.shelf_k), f64::max);
+        // Start from all its input radiated and none sent back. What it gives off rises ever
+        // faster with temperature, so Newton's steps reach the root from either side.
+        let radiating = s.opening_emissivity() * s.opening_m2();
+        let start_k = (warmest.powi(4) + input_w / (radiating * SIGMA_W_M2_K4))
+            .sqrt()
+            .sqrt();
+        element_giving(input_w, start_k, |k| self.at(k, cover, cx))
+    }
+}
+
+/// The temperature at which an element gives off exactly `input_w`, from `start_k` by Newton's
+/// steps, and what else `at` says of it there.
+///
+/// # Errors
+/// `at` refuses a temperature, or none gives off the input.
+fn element_giving<T>(
+    input_w: f64,
+    start_k: f64,
+    at: impl Fn(f64) -> ApplianceResult<(f64, T)>,
+) -> ApplianceResult<T> {
+    let mut element_k = start_k;
+    for _ in 0..200 {
+        let (given, b) = at(element_k)?;
+        let over = given - input_w;
+        if over.abs() <= 1.0e-9 * input_w.max(1.0) {
+            return Ok(b);
+        }
+        let h = 1.0e-4 * element_k;
+        let slope = (at(element_k + h)?.0 - given) / h;
+        element_k -= over / slope;
+    }
+    Err(format!("no element temperature gives off its {input_w} W"))
+}
+
+/// A food load on the shelf: its index in the day, its body, one piece's face, the shelf it
+/// covers, and when it is taken.
+struct OnShelf {
+    load: usize,
+    body: FoodBody,
+    face_m2: f64,
+    area_m2: f64,
+    out_at_s: f64,
+}
+
+/// Step a strip lamp through `day`: food loads are one-sided slabs on plates on the shelf under
+/// it (the plate passes no heat), taken off at the end of their time. The element runs at the
+/// day's setting (full input unless it says otherwise) while switched on, at the temperature
+/// that gives off its input as radiation through the opening, into the reflector and into the
+/// air. Food takes the lamp's radiation on its top, less what it radiates back, and convects and
+/// evaporates into still room air; between the plates the bare shelf does the same without the
+/// water. The food shades the shelf under it.
+///
+/// The medium is the element's temperature. The lamp is ready at once. Room heat is all the
+/// input that neither the food nor the shelf holds: reflector and convection to the air,
+/// radiation past the shelf to the kitchen, and the latent heat of the food's water.
+///
+/// # Errors
+/// The lamp is refused, the day carries set points or water, a load is not a one-sided slab,
+/// the plates do not fit the shelf, or a food, air or radiation model refuses a state.
+#[allow(clippy::too_many_lines)]
+fn run_strip_lamp_day(
+    spec: &StripLampSpec,
+    room_rh: f64,
+    day: &OperatingDay,
+    cx: &Cx<'_>,
+) -> ApplianceResult<DayTrace> {
+    if !day.setpoints.is_empty() {
+        return Err("a heat lamp has no thermostat: give settings, not set points".to_owned());
+    }
+    for (i, l) in day.loads.iter().enumerate() {
+        if !matches!(
+            l.food.geometry,
+            FoodGeometry::Slab {
+                both_faces: false,
+                ..
+            }
+        ) {
+            return Err(format!(
+                "heat lamp load {i}: the food must be a one-sided slab (its floor on a plate)"
+            ));
+        }
+    }
+    let mut lamp = StripLamp::new(spec, day.room_k, room_rh, day.p_pa)?;
+    let shelf_m2 = spec.opening_m2();
+    let shelf_l = shelf_m2 / (2.0 * (spec.width_m + spec.length_m));
+    let shelf_j_k = RHO_SS304_KG_M3 * CP_SS304_300K_J_KG_K * spec.shelf_sheet_m * shelf_m2;
+    let h_fg = latent_j_kg(boiling_k(day.p_pa)?)?;
+    let mut order: Vec<usize> = (0..day.loads.len()).collect();
+    sort_usize_by(&mut order, &mut |a, b| {
+        day.loads[a].at_s.total_cmp(&day.loads[b].at_s)
+    });
+    let mut next_load = 0usize;
+    let mut shelf: Vec<OnShelf> = Vec::new();
+    let mut trace = DayTrace::new();
+    let mut switch = Switch {
+        on_at: None,
+        ready: false,
+    };
+    let (mut input_j, mut held_j) = (0.0_f64, 0.0_f64);
+    let mut was_lit = false;
+    let mut t = 0.0_f64;
+    while t < day.horizon_s - 1.0e-9 {
+        let dt = day.step_s.min(day.horizon_s - t);
+        let on = switch.update(day, t, &mut trace.events);
+        if on {
+            switch.mark_ready(t, &mut trace.events);
+        }
+        while next_load < order.len() && day.loads[order[next_load]].at_s <= t + 1.0e-9 {
+            let i = order[next_load];
+            let l = &day.loads[i];
+            let FoodGeometry::Slab { area_m2, .. } = l.food.geometry else {
+                return Err(format!("heat lamp load {i}: the food must be a slab"));
+            };
+            let body = FoodBody::new(&l.food, l.t0_k, l.mass_kg)?;
+            shelf.push(OnShelf {
+                load: i,
+                face_m2: area_m2,
+                area_m2: body.outer_area_m2(),
+                body,
+                out_at_s: l.at_s + l.duration_s,
+            });
+            trace.events.push(DayEvent::LoadIn { at_s: t, load: i });
+            next_load += 1;
+        }
+        let cover: Vec<(f64, f64)> = shelf
+            .iter()
+            .map(|o| (o.area_m2 / shelf_m2, o.body.surface_k()))
+            .collect();
+        let covered: f64 = cover.iter().map(|c| c.0).sum();
+        if covered > 1.0 {
+            return Err(format!(
+                "at {t:.0} s the food under the lamp covers {covered:.2} of its shelf"
+            ));
+        }
+        let elec_w = if on {
+            piecewise(&day.settings, t, 1.0) * spec.element_w
+        } else {
+            0.0
+        };
+        if elec_w > 0.0 && !was_lit {
+            trace.totals.cycles += 1;
+        }
+        was_lit = elec_w > 0.0;
+        let b = lamp.balance(elec_w, &cover, cx)?;
+        let (mut food_j, mut water_kg) = (0.0_f64, 0.0_f64);
+        let mut plume_w = b.air_w + b.reflector_w;
+        for (o, &q_rad) in shelf.iter_mut().zip(&b.food_w_m2) {
+            let l = 0.5 * (o.face_m2 / PI).sqrt();
+            let top_k = o.body.surface_k();
+            let boundary = Boundary {
+                inner: Surface::Insulated,
+                outer: Surface::AirWithIrradiance {
+                    t_k: day.room_k,
+                    rh: room_rh,
+                    h_w_m2_k: plate_h_w_m2_k(l, true, top_k, day.room_k, day.p_pa)?,
+                    q_rad_w_m2: q_rad,
+                },
+                p_pa: day.p_pa,
+            };
+            let fs = o.body.step(dt, boundary, cx)?;
+            food_j += fs.heat_in_j;
+            water_kg += fs.water_out_kg;
+            // What the lamp gave the food and the food did not keep went into the air over it.
+            plume_w += q_rad * o.area_m2 - fs.heat_in_j / dt;
+        }
+        // The bare shelf's top and all its underside meet the room.
+        let bare_m2 = shelf_m2 * (1.0 - covered);
+        let warm = lamp.shelf_k - day.room_k;
+        let top_w =
+            plate_h_w_m2_k(shelf_l, true, lamp.shelf_k, day.room_k, day.p_pa)? * bare_m2 * warm;
+        let under_w =
+            plate_h_w_m2_k(shelf_l, false, lamp.shelf_k, day.room_k, day.p_pa)? * shelf_m2 * warm;
+        let eps = EMISSIVITY_STAINLESS_POLISHED;
+        let under_radiant_w = grey_radiation_w(eps, shelf_m2, lamp.shelf_k, day.room_k);
+        let shelf_w = b.shelf_w - top_w - under_w - under_radiant_w;
+        let shelf_was_k = lamp.shelf_k;
+        lamp.shelf_k += shelf_w * dt / shelf_j_k;
+        plume_w += top_w + under_w;
+        let radiant_w = b.to_room_w + under_radiant_w;
+        let vapour_kg_s = water_kg / dt;
+        let room_w = plume_w + radiant_w + vapour_kg_s * h_fg;
+        input_j += elec_w * dt;
+        held_j += food_j + (lamp.shelf_k - shelf_was_k) * shelf_j_k + (plume_w + radiant_w) * dt;
+        let phase = switch.phase(!shelf.is_empty());
+        let totals = &mut trace.totals;
+        let kwh = elec_w * dt / 3.6e6;
+        add_energy(totals, phase, kwh, dt);
+        totals.electric_kwh += kwh;
+        totals.food_kwh += food_j / 3.6e6;
+        totals.room_heat_kwh += room_w * dt / 3.6e6;
+        totals.food_water_out_kg += water_kg;
+        t += dt;
+        trace.t_s.push(t);
+        trace.electric_w.push(elec_w);
+        trace.gas_w.push(0.0);
+        trace.medium_k.push(b.element_k);
+        trace.room_heat_w.push(room_w);
+        trace.plume_w.push(plume_w);
+        trace.radiant_w.push(radiant_w);
+        trace.vapour_kg_s.push(vapour_kg_s);
+        trace.phase.push(phase);
+        let mut k = 0;
+        while k < shelf.len() {
+            if shelf[k].out_at_s <= t + 1.0e-9 {
+                let o = shelf.remove(k);
+                trace.events.push(DayEvent::LoadOut {
+                    at_s: t,
+                    load: o.load,
+                    core_k: o.body.slab_temperature_at_k(0.5),
+                    water_loss_fraction: o.body.water_out_kg() / o.body.initial_water_kg(),
+                    crust_mm: o.body.crust_mm(),
+                });
+            } else {
+                k += 1;
+            }
+        }
+    }
+    trace.totals.energy_residual_rel = (held_j - input_j).abs() / input_j.max(1.0);
+    Ok(trace)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Water baths, toasters and air fryers
+// ---------------------------------------------------------------------------------------------
+
+/// A sous vide water bath: a rectangular tub of water on a counter, its circulator holding the
+/// water at the set point with just the power that takes. The tub's floor loses nothing: it
+/// stands on the counter.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaterBathSpec {
+    /// Circulator's most input [W].
+    pub element_w: f64,
+    /// Tub's inside width, length and height [m].
+    pub tub_m: [f64; 3],
+    /// Water it is filled with [kg].
+    pub water_kg: f64,
+    /// Thickness of the tub's wall and of its lid [m].
+    pub wall_m: f64,
+    /// Their conductivity [W/(m K)].
+    pub wall_w_m_k: f64,
+    /// Their emissivity.
+    pub skin_emissivity: f64,
+    /// Heat capacity of tub, lid and circulator, which follow the water [J/K].
+    pub tub_j_k: f64,
+    /// Share of the water's surface left open to the room; the rest is under a lid or floating
+    /// balls, which let no vapour out.
+    pub open_share: f64,
+}
+
+impl WaterBathSpec {
+    /// Refuse a bath the model cannot represent.
+    ///
+    /// # Errors
+    /// A quantity out of range, or more water than the tub holds.
+    pub fn validate(&self) -> ApplianceResult<()> {
+        let [w, l, h] = self.tub_m;
+        for (name, v, high) in [
+            ("element_w", self.element_w, 1.0e5),
+            ("tub width", w, 3.0),
+            ("tub length", l, 3.0),
+            ("tub height", h, 2.0),
+            ("water_kg", self.water_kg, 2_000.0),
+            ("wall_m", self.wall_m, 0.2),
+            ("wall_w_m_k", self.wall_w_m_k, 400.0),
+            ("skin_emissivity", self.skin_emissivity, 1.0),
+            ("tub_j_k", self.tub_j_k, 1.0e7),
+        ] {
+            if !(v.is_finite() && v > 0.0 && v <= high) {
+                return Err(format!(
+                    "water bath {name} must be positive and at most {high}, got {v}"
+                ));
+            }
+        }
+        if !(0.0..=1.0).contains(&self.open_share) {
+            return Err(format!(
+                "water bath open_share {} is not a fraction",
+                self.open_share
+            ));
+        }
+        self.holds(0.0)
+    }
+
+    /// Refuse the water with `food_kg` of food in it, taken as dense as water, if it runs over.
+    fn holds(&self, food_kg: f64) -> ApplianceResult<()> {
+        let litres = self.tub_m.iter().product::<f64>() * 1.0e3;
+        let kg = self.water_kg + food_kg;
+        if kg > litres {
+            return Err(format!(
+                "{kg:.1} kg of water and food run over a tub of {litres:.1} L"
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A bath through its day: its water, the tub that follows it, and the room around it.
+struct WaterBath<'a> {
+    spec: &'a WaterBathSpec,
+    surface: WaterSurface,
+    water: BoilingVesselRun,
+    tub_k: f64,
+    /// Outside of the wall and of the lid [K].
+    skin_k: [f64; 2],
+}
+
+impl<'a> WaterBath<'a> {
+    fn new(spec: &'a WaterBathSpec, room_k: f64, room_rh: f64, p_pa: f64) -> ApplianceResult<Self> {
+        spec.validate()?;
+        let [w, l, h] = spec.tub_m;
+        let area = w * l;
+        let boiling = cookware_boiling_curve(
+            "cookware-ss304",
+            false,
+            2.0 * (area / PI).sqrt(),
+            BoilingFluidKindV1::PureWater,
+            p_pa,
+        )?;
+        let water = BoilingVesselRun::of(
+            MultiphaseVesselConfig {
+                base_area_m2: area,
+                free_surface_area_m2: area,
+                fond_area_m2: area,
+                vessel_height_m: h,
+                ..MultiphaseVesselConfig::stockpot_default()
+            },
+            boiling,
+            VesselInitialStateV1::water(spec.water_kg, room_k),
+            1.0e-3 * spec.water_kg,
+            1.0e3,
+        )?;
+        Ok(Self {
+            spec,
+            surface: WaterSurface {
+                area_m2: area,
+                l_m: area / (2.0 * (w + l)),
+                room_k,
+                room_rh,
+                p_pa,
+                t_boil_k: boiling_k(p_pa)?,
+            },
+            water,
+            tub_k: room_k,
+            skin_k: [room_k; 2],
+        })
+    }
+
+    fn stored_j(&self) -> ApplianceResult<f64> {
+        let water = self
+            .water
+            .vessel()
+            .stored_energy_j(&self.water.state)
+            .map_err(|e| format!("bath water: {e:?}"))?;
+        Ok(water + self.spec.tub_j_k * self.tub_k)
+    }
+
+    /// What wall, lid and open water give the room, and the vapour off the open water [kg/s].
+    ///
+    /// The wall beside the water is at the water's temperature inside; so are, under a cover, the
+    /// wall above it and the cover itself, where vapour condenses and runs back.
+    fn loss(&mut self) -> ApplianceResult<(RoomLoss, f64)> {
+        let s = self.spec;
+        let WaterSurface { room_k, p_pa, .. } = self.surface;
+        let water_k = self.water.state.t_liq_k;
+        let g = s.wall_w_m_k / s.wall_m;
+        let eps = s.skin_emissivity;
+        let round = 2.0 * (s.tub_m[0] + s.tub_m[1]);
+        let level = self.water.vessel().liquid_height_m(&self.water.state);
+        let warm_h = level + (1.0 - s.open_share) * (s.tub_m[2] - level).max(0.0);
+        let side_m2 = round * warm_h;
+        let (skin, side) = through_wall(
+            (water_k, room_k),
+            g * side_m2,
+            (eps, side_m2),
+            self.skin_k[0],
+            |k| {
+                let all = side_loss_w(k, room_k, round / PI, warm_h, eps, p_pa, &mut 0)?;
+                let radiant_w = grey_radiation_w(eps, side_m2, k, room_k);
+                Ok(RoomLoss {
+                    air_w: all - radiant_w,
+                    radiant_w,
+                })
+            },
+        )?;
+        self.skin_k[0] = skin;
+        let mut loss = side;
+        let lid_m2 = (1.0 - s.open_share) * self.surface.area_m2;
+        if lid_m2 > 0.0 {
+            let (skin, lid) = through_wall(
+                (water_k, room_k),
+                g * lid_m2,
+                (eps, lid_m2),
+                self.skin_k[1],
+                |k| {
+                    let h = plate_h_w_m2_k(self.surface.l_m, true, k, room_k, p_pa)?;
+                    Ok(RoomLoss {
+                        air_w: h * lid_m2 * (k - room_k),
+                        radiant_w: grey_radiation_w(eps, lid_m2, k, room_k),
+                    })
+                },
+            )?;
+            self.skin_k[1] = skin;
+            loss.air_w += lid.air_w;
+            loss.radiant_w += lid.radiant_w;
+        }
+        let mut vapour_kg_s = 0.0;
+        if s.open_share > 0.0 {
+            let (open, vapour, _) = self.surface.open_loss(water_k)?;
+            loss.air_w += s.open_share * open.air_w;
+            loss.radiant_w += s.open_share * open.radiant_w;
+            vapour_kg_s = s.open_share * vapour;
+        }
+        Ok((loss, vapour_kg_s))
+    }
+
+    /// Coefficient [W/(m^2 K)] from the water to a bag of `piece_m` across at `face_k`: natural
+    /// convection beside an upright plate. The circulator's own stream is left out; the food's
+    /// inside holds back many times more.
+    fn bag_h_w_m2_k(&self, face_k: f64, piece_m: f64) -> ApplianceResult<f64> {
+        let water_k = self.water.state.t_liq_k;
+        let film = water_film(face_k.max(273.16), water_k, self.surface.p_pa)?;
+        let upright = [CorrelationId::ChurchillChuVerticalPlate];
+        let pr = film.nu / film.alpha;
+        Ok(
+            natural_h(&upright, film.rayleigh(piece_m), pr, film.k, piece_m)?
+                .unwrap_or(film.k / piece_m),
+        )
+    }
+}
+
+/// One piece of `geometry`, its longest side or diameter [m].
+fn piece_across_m(geometry: FoodGeometry) -> f64 {
+    match geometry {
+        FoodGeometry::Slab { area_m2, .. } => area_m2.sqrt(),
+        FoodGeometry::Cylinder { length_m, .. } => length_m,
+        FoodGeometry::Sphere { radius_m } | FoodGeometry::Spheroid { radius_m, .. } => {
+            2.0 * radius_m
+        }
+    }
+}
+
+/// A bag in a water bath: its index in the day, its food, how wide a piece is, when it went in
+/// and comes out, and whether its centre has arrived.
+struct InBath {
+    load: usize,
+    body: FoodBody,
+    piece_m: f64,
+    in_at_s: f64,
+    out_at_s: f64,
+    through: bool,
+}
+
+/// Step a water bath through `day`. The water starts at the room's temperature. While switched on
+/// the circulator gives what brings the water to the day's set point (else `setpoint_k`), at most
+/// `element_w`; it never overshoots. Food loads are sealed in bags without air: heat crosses
+/// their faces, water does not, so what the food loses stays in the bag.
+///
+/// The medium is the water. The bath is ready within half a kelvin of its set point, and a load
+/// that pulled it below that has recovered when it is back. A load is through when its centre
+/// comes within half a kelvin of the set point ([`DayEvent::Through`]). Room heat is the wall's
+/// and the cover's convection and radiation and, off open water, that and the latent heat.
+///
+/// # Errors
+/// The bath, its set points or humidity are refused, the day carries burner settings, the food
+/// makes the tub run over, more than half the water has evaporated, or a water, air or food
+/// model refuses a state.
+#[allow(clippy::too_many_lines)]
+fn run_water_bath_day(
+    spec: &WaterBathSpec,
+    setpoint_k: f64,
+    room_rh: f64,
+    day: &OperatingDay,
+    cx: &Cx<'_>,
+) -> ApplianceResult<DayTrace> {
+    if !day.settings.is_empty() {
+        return Err("a water bath day takes no burner settings: its thermostat decides".to_owned());
+    }
+    if !(0.0..=1.0).contains(&room_rh) {
+        return Err(format!(
+            "water bath room humidity {room_rh} is not a fraction"
+        ));
+    }
+    let mut bath = WaterBath::new(spec, day.room_k, room_rh, day.p_pa)?;
+    for sp in std::iter::once(setpoint_k).chain(day.setpoints.iter().map(|&(_, s)| s)) {
+        if !(sp.is_finite() && sp > day.room_k && sp < bath.surface.t_boil_k - 2.0) {
+            return Err(format!(
+                "water bath set point {sp} K must lie above the room and 2 K under the boil"
+            ));
+        }
+    }
+    let mut order: Vec<usize> = (0..day.loads.len()).collect();
+    sort_usize_by(&mut order, &mut |a, b| {
+        day.loads[a].at_s.total_cmp(&day.loads[b].at_s)
+    });
+    let mut next_load = 0usize;
+    let mut bags: Vec<InBath> = Vec::new();
+    let mut recovery: Option<LoadPull> = None;
+    let mut trace = DayTrace::new();
+    let mut switch = Switch {
+        on_at: None,
+        ready: false,
+    };
+    let e_start = bath.stored_j()?;
+    let (mut input_j, mut port_j) = (0.0_f64, 0.0_f64);
+    let mut was_heating = false;
+    let mut t = 0.0_f64;
+    while t < day.horizon_s - 1.0e-9 {
+        let dt = day.step_s.min(day.horizon_s - t);
+        let on = switch.update(day, t, &mut trace.events);
+        while next_load < order.len() && day.loads[order[next_load]].at_s <= t + 1.0e-9 {
+            let i = order[next_load];
+            let l = &day.loads[i];
+            bags.push(InBath {
+                load: i,
+                body: FoodBody::new(&l.food, l.t0_k, l.mass_kg)?,
+                piece_m: piece_across_m(l.food.geometry),
+                in_at_s: t,
+                out_at_s: l.at_s + l.duration_s,
+                through: false,
+            });
+            spec.holds(bags.iter().map(|b| day.loads[b.load].mass_kg).sum())?;
+            recovery = Some(LoadPull {
+                load: i,
+                at_s: t,
+                low_k: bath.water.state.t_liq_k,
+                dipped: false,
+            });
+            trace.events.push(DayEvent::LoadIn { at_s: t, load: i });
+            next_load += 1;
+        }
+        let setpoint = piecewise(&day.setpoints, t, setpoint_k);
+        let phase = switch.phase(!bags.is_empty() || recovery.is_some());
+        let (mut elec_j, mut food_j, mut vapour_kg, mut latent_j) = (0.0, 0.0, 0.0, 0.0);
+        let (mut air_j, mut radiant_j) = (0.0, 0.0);
+        let mut done = 0.0_f64;
+        while done < dt - 1.0e-9 {
+            let sub = (dt - done).min(10.0);
+            let water_k = bath.water.state.t_liq_k;
+            let (loss, vapour_kg_s) = bath.loss()?;
+            let mut into_food_j = 0.0;
+            for b in &mut bags {
+                let h_c_w_m2_k = bath.bag_h_w_m2_k(b.body.surface_k(), b.piece_m)?;
+                let bag = Surface::Contact {
+                    t_k: water_k,
+                    h_c_w_m2_k,
+                };
+                into_food_j += b
+                    .body
+                    .step(sub, Boundary::all(bag, day.p_pa), cx)?
+                    .heat_in_j;
+                if !b.through && b.body.core_k() >= setpoint - WATER_AT_K {
+                    b.through = true;
+                    trace.events.push(DayEvent::Through {
+                        at_s: t + done + sub,
+                        load: b.load,
+                        after_s: t + done + sub - b.in_at_s,
+                    });
+                }
+            }
+            let h_liquid = bath.water.water_enthalpy_j_kg(water_k)?;
+            let h_fg = latent_j_kg(water_k)?;
+            let water_j_k = bath.water.state.active_liquid_mass_kg()
+                * (bath.water.water_enthalpy_j_kg(water_k + 1.0)? - h_liquid);
+            let all_j_k = water_j_k + spec.tub_j_k;
+            let out_w = loss.total() + into_food_j / sub + vapour_kg_s * h_fg;
+            let element_w = if on {
+                (all_j_k * (setpoint - water_k) / sub + out_w).clamp(0.0, spec.element_w)
+            } else {
+                0.0
+            };
+            // The tub ends the step where the water does.
+            let end_k = water_k + (element_w - out_w) * sub / all_j_k;
+            let tub_w = spec.tub_j_k * (end_k - bath.tub_k) / sub;
+            let water_w = element_w - loss.total() - into_food_j / sub - tub_w;
+            let mut stream = [0.0; LIQUID_STREAM_WIDTH];
+            stream[STREAM_MASS_RATE] = -vapour_kg_s;
+            stream[STREAM_ENTHALPY_RATE] = -vapour_kg_s * (h_liquid + h_fg);
+            stream[STREAM_CARRIED] = -vapour_kg_s;
+            let mut left = sub;
+            let mut streams_in_j = 0.0;
+            while left > 1.0e-9 {
+                let moved = bath
+                    .water
+                    .commit(left, water_w, stream, 0.0, day.p_pa, cx)?;
+                left -= moved.dt_s;
+                streams_in_j += moved.streams_in_j;
+                vapour_kg += moved.steam_out_kg;
+                let scale = (element_w.abs() * sub).max(1.0);
+                let defect = moved.balance_defect_j.abs() / scale;
+                trace.totals.max_step_defect_rel = trace.totals.max_step_defect_rel.max(defect);
+            }
+            bath.tub_k = end_k;
+            done += sub;
+            if element_w > 0.0 && !was_heating {
+                trace.totals.cycles += 1;
+            }
+            was_heating = element_w > 0.0;
+            elec_j += element_w * sub;
+            food_j += into_food_j;
+            air_j += loss.air_w * sub;
+            radiant_j += loss.radiant_w * sub;
+            vapour_kg += vapour_kg_s * sub;
+            latent_j += vapour_kg_s * h_fg * sub;
+            port_j += (element_w - loss.total()) * sub - into_food_j + streams_in_j;
+        }
+        if bath.water.state.active_liquid_mass_kg() < 0.5 * spec.water_kg {
+            return Err(format!(
+                "half the water bath's water has evaporated by {:.0} s: cover it or use a \
+                 larger one",
+                t + dt
+            ));
+        }
+        t += dt;
+        let water_k = bath.water.state.t_liq_k;
+        input_j += elec_j;
+        let room_j = air_j + radiant_j + latent_j;
+        let totals = &mut trace.totals;
+        let kwh = elec_j / 3.6e6;
+        add_energy(totals, phase, kwh, dt);
+        totals.electric_kwh += kwh;
+        totals.food_kwh += food_j / 3.6e6;
+        totals.room_heat_kwh += room_j / 3.6e6;
+        totals.boiled_off_kg += vapour_kg;
+        trace.t_s.push(t);
+        trace.electric_w.push(elec_j / dt);
+        trace.gas_w.push(0.0);
+        trace.medium_k.push(water_k);
+        trace.room_heat_w.push(room_j / dt);
+        trace.plume_w.push(air_j / dt);
+        trace.radiant_w.push(radiant_j / dt);
+        trace.vapour_kg_s.push(vapour_kg / dt);
+        trace.phase.push(phase);
+        let mut k = 0;
+        while k < bags.len() {
+            if bags[k].out_at_s <= t + 1.0e-9 {
+                let b = bags.remove(k);
+                trace.events.push(DayEvent::LoadOut {
+                    at_s: t,
+                    load: b.load,
+                    core_k: b.body.core_k(),
+                    water_loss_fraction: b.body.water_loss_fraction(),
+                    crust_mm: b.body.crust_mm(),
+                });
+            } else {
+                k += 1;
+            }
+        }
+        let in_band = on && water_k >= setpoint - WATER_AT_K;
+        if in_band {
+            switch.mark_ready(t, &mut trace.events);
+        }
+        if let Some(r) = recovery.as_mut() {
+            r.low_k = r.low_k.min(water_k);
+            r.dipped |= !in_band;
+        }
+        if let Some(r) = recovery
+            && (in_band || bags.is_empty())
+        {
+            if r.dipped && in_band {
+                trace.events.push(DayEvent::Recovered {
+                    at_s: t,
+                    load: r.load,
+                    recovery_s: t - r.at_s,
+                    low_k: r.low_k,
+                });
+            }
+            if r.dipped || bags.is_empty() {
+                recovery = None;
+            }
+        }
+    }
+    trace.totals.energy_residual_rel =
+        ((bath.stored_j()? - e_start) - port_j).abs() / input_j.max(1.0);
+    Ok(trace)
+}
+
+/// A toaster: planes of round elements before a reflector, one on each side of every slice, in a
+/// sheet-metal case. A slice hangs in a slot or lies on a conveyor's belt; the model is the same.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ToasterSpec {
+    /// Input of all elements together [W].
+    pub element_w: f64,
+    /// Slices it toasts at once, each between two planes of elements.
+    pub slices: usize,
+    /// Width and height of the plane of elements that faces one side of a slice [m].
+    pub plane_m: [f64; 2],
+    /// Plane of elements to the slice's face [m].
+    pub gap_m: f64,
+    /// Element diameter [m].
+    pub element_diameter_m: f64,
+    /// Heated length of all elements together [m].
+    pub element_length_m: f64,
+    /// Element emissivity.
+    pub element_emissivity: f64,
+    /// Share of the radiation striking the reflectors that they absorb.
+    pub reflector_absorptivity: f64,
+    /// Mass of the case and the works that warm with it, as stainless steel [kg].
+    pub case_kg: f64,
+    /// Outside surface of the case [m^2].
+    pub case_m2: f64,
+    /// Emissivity of the case outside.
+    pub case_emissivity: f64,
+    /// Whether the elements run whenever it is switched on (a conveyor) or only with bread in.
+    pub always_on: bool,
+}
+
+/// Loss of a slot's air stream in dynamic heads of the stream: entry (half a head) and exit (one).
+const SLOT_LOSS_HEADS: f64 = 1.5;
+
+impl ToasterSpec {
+    /// Area of all planes of elements together [m^2].
+    fn planes_m2(&self) -> f64 {
+        2.0 * self.slices as f64 * self.plane_m[0] * self.plane_m[1]
+    }
+
+    fn element_m2(&self) -> f64 {
+        PI * self.element_diameter_m * self.element_length_m
+    }
+
+    /// A plane's emissivity at the elements' temperature, as [`StripLampSpec`]'s opening: half
+    /// the elements' radiation leaves directly and half after the reflector has taken its share.
+    fn plane_emissivity(&self) -> f64 {
+        self.element_emissivity * self.element_m2() * (1.0 - 0.5 * self.reflector_absorptivity)
+            / self.planes_m2()
+    }
+
+    /// Refuse a toaster the model cannot represent.
+    ///
+    /// # Errors
+    /// A quantity out of range, or elements with more surface than their planes can pass.
+    pub fn validate(&self) -> ApplianceResult<()> {
+        for (name, v, high) in [
+            ("element_w", self.element_w, 1.0e5),
+            ("slices", self.slices as f64, 100.0),
+            ("plane width", self.plane_m[0], 1.0),
+            ("plane height", self.plane_m[1], 1.0),
+            ("gap_m", self.gap_m, 0.5),
+            ("element_diameter_m", self.element_diameter_m, 0.05),
+            ("element_length_m", self.element_length_m, 200.0),
+            ("element_emissivity", self.element_emissivity, 1.0),
+            ("case_kg", self.case_kg, 500.0),
+            ("case_m2", self.case_m2, 20.0),
+            ("case_emissivity", self.case_emissivity, 1.0),
+        ] {
+            if !(v.is_finite() && v > 0.0 && v <= high) {
+                return Err(format!(
+                    "toaster {name} must be positive and at most {high}, got {v}"
+                ));
+            }
+        }
+        if !(0.0..=1.0).contains(&self.reflector_absorptivity) {
+            return Err(format!(
+                "toaster reflector_absorptivity {} is not a fraction",
+                self.reflector_absorptivity
+            ));
+        }
+        if self.plane_emissivity() > 1.0 {
+            return Err(format!(
+                "the toaster's elements have more surface than their {:.3} m2 of planes can pass",
+                self.planes_m2()
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// A toaster at one moment: its enclosure of a plane, a slice's face and the slot's sides, the
+/// room, its case and the air that rises through its slots.
+struct Toaster<'a> {
+    spec: &'a ToasterSpec,
+    slot: HeatLampRun,
+    room_k: f64,
+    p_pa: f64,
+    case_k: f64,
+    /// Warming of the air on its way through the slots [K].
+    air_rise_k: f64,
+}
+
+/// What a [`Toaster`]'s elements do with their input [W].
+struct ToasterBalance {
+    /// Radiation the case takes, the reflectors' share included.
+    case_w: f64,
+    /// Convection from the elements to the slots' air.
+    air_w: f64,
+    /// Radiation each load's faces take per area [W/m^2].
+    food_w_m2: Vec<f64>,
+}
+
+impl<'a> Toaster<'a> {
+    fn new(spec: &'a ToasterSpec, room_k: f64, room_rh: f64, p_pa: f64) -> ApplianceResult<Self> {
+        spec.validate()?;
+        let lamp = HeatLampSpec::pass_heat_lamp(spec.gap_m);
+        let eps = spec.plane_emissivity();
+        let [w, h] = spec.plane_m;
+        // Of the slot's four narrow sides, the top is open and passes all that reaches it. What
+        // goes out there is counted with the case, whose steel the other three are.
+        let open = w / (2.0 * (w + h));
+        let side = |steel: f64| open + (1.0 - open) * steel;
+        let slot = HeatLampRun::new(HeatLampSpec {
+            width_m: w,
+            length_m: h,
+            mounting_height_m: spec.gap_m,
+            cavity_area_m2: 2.0 * (w + h) * spec.gap_m,
+            lamp_temp_k: room_k,
+            cavity_temp_k: room_k,
+            near_ir_emissivities: [
+                eps,
+                lamp.near_ir_emissivities[1],
+                side(lamp.near_ir_emissivities[2]),
+            ],
+            far_ir_emissivities: [
+                eps,
+                lamp.far_ir_emissivities[1],
+                side(lamp.far_ir_emissivities[2]),
+            ],
+            room_k,
+            room_rh,
+            h_conv_w_m2_k: 0.0,
+            p_pa,
+        })?;
+        Ok(Self {
+            spec,
+            slot,
+            room_k,
+            p_pa,
+            case_k: room_k,
+            air_rise_k: 0.0,
+        })
+    }
+
+    /// The air beside a slice [K]: halfway up, it has warmed by half its rise.
+    fn air_k(&self) -> f64 {
+        self.room_k + 0.5 * self.air_rise_k
+    }
+
+    /// The elements at `element_k` before slices that take `cover` (share of the planes, surface
+    /// temperature) of them, and what that takes in all [W]. An empty stretch of plane faces the
+    /// one across the slot, as hot as itself, so both together lose just what the sides take.
+    fn at(
+        &self,
+        element_k: f64,
+        cover: &[(f64, f64)],
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<(f64, ToasterBalance)> {
+        let s = self.spec;
+        let [w, h] = s.plane_m;
+        let planes = s.planes_m2() / (w * h);
+        let bare = 1.0 - cover.iter().map(|c| c.0).sum::<f64>();
+        let empty = self
+            .slot
+            .irradiance_in(element_k, element_k, self.case_k, cx)?;
+        let to_sides_w = -0.5 * planes * bare * empty.cavity_net_heat_w;
+        let (mut out_w, mut case_w) = (to_sides_w, to_sides_w);
+        let mut food_w_m2 = Vec::with_capacity(cover.len());
+        for &(share, food_k) in cover {
+            let r = self
+                .slot
+                .irradiance_in(element_k, food_k, self.case_k, cx)?;
+            out_w += planes * share * r.lamp_net_heat_w;
+            case_w -= planes * share * r.cavity_net_heat_w;
+            food_w_m2.push(r.absorbed_flux_w_m2);
+        }
+        let reflector_w = 0.5
+            * s.reflector_absorptivity
+            * grey_radiation_w(s.element_emissivity, s.element_m2(), element_k, self.case_k);
+        let air_k = self.air_k();
+        // As the strip lamp's: closer than this the film is the one at it.
+        let least_k = 1.0e-6;
+        let dt = element_k - air_k;
+        let film_k = air_k + if dt.abs() < least_k { least_k } else { dt };
+        let air = air_film(film_k, air_k, self.p_pa)?;
+        let d = s.element_diameter_m;
+        let ra = air.buoyancy * dt.abs().max(least_k) * d.powi(3);
+        let round = [CorrelationId::ChurchillChuHorizontalCylinder];
+        let film_h = natural_h(&round, ra, air.pr, air.k, d)?.unwrap_or(air.k / d);
+        let air_w = film_h * s.element_m2() * dt;
+        Ok((
+            out_w + reflector_w + air_w,
+            ToasterBalance {
+                case_w: case_w + reflector_w,
+                air_w,
+                food_w_m2,
+            },
+        ))
+    }
+
+    /// The elements' balance at `input_w`: the temperature that gives it off. Their own heat
+    /// capacity is left out.
+    fn balance(
+        &self,
+        input_w: f64,
+        cover: &[(f64, f64)],
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<ToasterBalance> {
+        let warmest = cover
+            .iter()
+            .map(|c| c.1)
+            .fold(self.room_k.max(self.case_k), f64::max);
+        let radiating = self.spec.plane_emissivity() * self.spec.planes_m2();
+        let start_k = (warmest.powi(4) + input_w / (radiating * SIGMA_W_M2_K4))
+            .sqrt()
+            .sqrt();
+        element_giving(input_w, start_k, |k| self.at(k, cover, cx))
+    }
+
+    /// How much the slots' air warms when it takes `air_w`: it rises through the slots' free
+    /// section by its own buoyancy against the entry and exit losses.
+    fn rise_k(&self, air_w: f64) -> ApplianceResult<f64> {
+        if air_w <= 0.0 {
+            return Ok(0.0);
+        }
+        let s = self.spec;
+        let air = GasState::try_new(&GasSpec::dry_air_ussa1976(), self.room_k, self.p_pa)
+            .map_err(|e| format!("USSA 1976 dry air at {} K: {e:?}", self.room_k))?;
+        let section = 2.0 * s.gap_m * s.plane_m[0] * s.slices as f64;
+        let speed_per_root_k =
+            (2.0 * G0_M_S2 * s.plane_m[1] / (SLOT_LOSS_HEADS * self.room_k)).sqrt();
+        let per = air.density * air.specific_heat_cp * section * speed_per_root_k;
+        Ok((air_w / per).powf(2.0 / 3.0))
+    }
+
+    /// What the case gives the room [W]: an upright wall of its area.
+    fn case_loss(&self) -> ApplianceResult<RoomLoss> {
+        let s = self.spec;
+        // A box as high as each of its five free sides is wide.
+        let h = (s.case_m2 / 5.0).sqrt();
+        let (eps, room_k) = (s.case_emissivity, self.room_k);
+        let all = side_loss_w(
+            self.case_k,
+            room_k,
+            s.case_m2 / (PI * h),
+            h,
+            eps,
+            self.p_pa,
+            &mut 0,
+        )?;
+        let radiant_w = grey_radiation_w(eps, s.case_m2, self.case_k, room_k);
+        Ok(RoomLoss {
+            air_w: all - radiant_w,
+            radiant_w,
+        })
+    }
+}
+
+/// Step a toaster through `day`. Food loads are slices (two-faced slabs), in for their time. The
+/// elements run at the day's setting (full input unless it says otherwise) while it is switched
+/// on and, unless it is [`always_on`](ToasterSpec::always_on), only with bread in, at the
+/// temperature that gives off their input: as radiation to the bread and the case, and to the air
+/// that rises through the slots. The case warms with its share and gives it to the room.
+///
+/// The medium is the case. The toaster is ready at once. Room heat is all the input neither the
+/// bread nor the case holds, and the latent heat of the bread's water.
+///
+/// # Errors
+/// The toaster is refused, the day carries set points, a load is not a two-faced slab or larger
+/// than its plane, more slices are in than fit, or a food, air or radiation model refuses a
+/// state.
+#[allow(clippy::too_many_lines)]
+fn run_toaster_day(
+    spec: &ToasterSpec,
+    room_rh: f64,
+    day: &OperatingDay,
+    cx: &Cx<'_>,
+) -> ApplianceResult<DayTrace> {
+    if !day.setpoints.is_empty() {
+        return Err("a toaster has no thermostat: give settings, not set points".to_owned());
+    }
+    if !(0.0..=1.0).contains(&room_rh) {
+        return Err(format!("toaster room humidity {room_rh} is not a fraction"));
+    }
+    let plane_m2 = spec.plane_m[0] * spec.plane_m[1];
+    for (i, l) in day.loads.iter().enumerate() {
+        match l.food.geometry {
+            FoodGeometry::Slab {
+                both_faces: true,
+                area_m2,
+                ..
+            } if area_m2 <= plane_m2 * (1.0 + 1.0e-9) => {}
+            FoodGeometry::Slab {
+                both_faces: true, ..
+            } => {
+                return Err(format!(
+                    "toaster load {i}: a slice is larger than the {plane_m2:.4} m2 of elements \
+                     facing it"
+                ));
+            }
+            _ => {
+                return Err(format!(
+                    "toaster load {i}: the food must be slices heated on both faces"
+                ));
+            }
+        }
+    }
+    let mut toaster = Toaster::new(spec, day.room_k, room_rh, day.p_pa)?;
+    let case_j_k = spec.case_kg * CP_SS304_400K_J_KG_K;
+    let h_fg = latent_j_kg(boiling_k(day.p_pa)?)?;
+    let vapour_pa = room_rh * saturation_vapor_pressure_water_pa(day.room_k);
+    let mut order: Vec<usize> = (0..day.loads.len()).collect();
+    sort_usize_by(&mut order, &mut |a, b| {
+        day.loads[a].at_s.total_cmp(&day.loads[b].at_s)
+    });
+    let mut next_load = 0usize;
+    let mut slots: Vec<OnShelf> = Vec::new();
+    let mut trace = DayTrace::new();
+    let mut switch = Switch {
+        on_at: None,
+        ready: false,
+    };
+    let (mut input_j, mut held_j) = (0.0_f64, 0.0_f64);
+    let mut was_lit = false;
+    let mut t = 0.0_f64;
+    while t < day.horizon_s - 1.0e-9 {
+        let dt = day.step_s.min(day.horizon_s - t);
+        let on = switch.update(day, t, &mut trace.events);
+        if on {
+            switch.mark_ready(t, &mut trace.events);
+        }
+        while next_load < order.len() && day.loads[order[next_load]].at_s <= t + 1.0e-9 {
+            let i = order[next_load];
+            let l = &day.loads[i];
+            let body = FoodBody::new(&l.food, l.t0_k, l.mass_kg)?;
+            slots.push(OnShelf {
+                load: i,
+                face_m2: 0.5 * body.outer_area_m2(),
+                area_m2: body.outer_area_m2(),
+                body,
+                out_at_s: l.at_s + l.duration_s,
+            });
+            trace.events.push(DayEvent::LoadIn { at_s: t, load: i });
+            next_load += 1;
+        }
+        let covered: f64 = slots.iter().map(|o| o.area_m2).sum::<f64>() / spec.planes_m2();
+        if covered > 1.0 + 1.0e-9 {
+            return Err(format!(
+                "at {t:.0} s the slices in the toaster take {covered:.2} of its {} places",
+                spec.slices
+            ));
+        }
+        let elec_w = if on && (spec.always_on || !slots.is_empty()) {
+            piecewise(&day.settings, t, 1.0) * spec.element_w
+        } else {
+            0.0
+        };
+        if elec_w > 0.0 && !was_lit {
+            trace.totals.cycles += 1;
+        }
+        was_lit = elec_w > 0.0;
+        let phase = switch.phase(!slots.is_empty());
+        let (mut food_j, mut water_kg, mut air_j, mut radiant_j) = (0.0, 0.0, 0.0, 0.0);
+        let case_was_k = toaster.case_k;
+        let longest = if slots.is_empty() { 5.0 } else { 1.0 };
+        let mut done = 0.0_f64;
+        while done < dt - 1.0e-9 {
+            let sub = (dt - done).min(longest);
+            let cover: Vec<(f64, f64)> = slots
+                .iter()
+                .map(|o| (o.area_m2 / spec.planes_m2(), o.body.surface_k()))
+                .collect();
+            let b = toaster.balance(elec_w, &cover, cx)?;
+            let air_k = toaster.air_k();
+            let mut stream_w = b.air_w;
+            for (o, &q_rad) in slots.iter_mut().zip(&b.food_w_m2) {
+                let face_k = o.body.surface_k();
+                let air = air_film(face_k, air_k, day.p_pa)?;
+                let h_m = spec.plane_m[1];
+                let ra = air.buoyancy * (face_k - air_k).abs() * h_m.powi(3);
+                let upright = [CorrelationId::ChurchillChuVerticalPlate];
+                let surface = Surface::AirWithIrradiance {
+                    t_k: air_k,
+                    rh: (vapour_pa / saturation_vapor_pressure_water_pa(air_k)).min(1.0),
+                    h_w_m2_k: natural_h(&upright, ra, air.pr, air.k, h_m)?.unwrap_or(air.k / h_m),
+                    q_rad_w_m2: q_rad,
+                };
+                let fs = o.body.step(sub, Boundary::all(surface, day.p_pa), cx)?;
+                food_j += fs.heat_in_j;
+                water_kg += fs.water_out_kg;
+                // Radiation the bread did not keep went into the air beside it.
+                stream_w += q_rad * o.area_m2 - fs.heat_in_j / sub;
+            }
+            let loss = toaster.case_loss()?;
+            toaster.case_k += (b.case_w - loss.total()) * sub / case_j_k;
+            toaster.air_rise_k = toaster.rise_k(stream_w)?;
+            air_j += (stream_w + loss.air_w) * sub;
+            radiant_j += loss.radiant_w * sub;
+            done += sub;
+        }
+        let room_j = air_j + radiant_j + water_kg * h_fg;
+        input_j += elec_w * dt;
+        held_j += food_j + (toaster.case_k - case_was_k) * case_j_k + air_j + radiant_j;
+        let totals = &mut trace.totals;
+        let kwh = elec_w * dt / 3.6e6;
+        add_energy(totals, phase, kwh, dt);
+        totals.electric_kwh += kwh;
+        totals.food_kwh += food_j / 3.6e6;
+        totals.room_heat_kwh += room_j / 3.6e6;
+        totals.food_water_out_kg += water_kg;
+        t += dt;
+        trace.t_s.push(t);
+        trace.electric_w.push(elec_w);
+        trace.gas_w.push(0.0);
+        trace.medium_k.push(toaster.case_k);
+        trace.room_heat_w.push(room_j / dt);
+        trace.plume_w.push(air_j / dt);
+        trace.radiant_w.push(radiant_j / dt);
+        trace.vapour_kg_s.push(water_kg / dt);
+        trace.phase.push(phase);
+        let mut k = 0;
+        while k < slots.len() {
+            if slots[k].out_at_s <= t + 1.0e-9 {
+                let o = slots.remove(k);
+                trace.events.push(DayEvent::LoadOut {
+                    at_s: t,
+                    load: o.load,
+                    core_k: o.body.core_k(),
+                    water_loss_fraction: o.body.water_loss_fraction(),
+                    crust_mm: o.body.crust_mm(),
+                });
+            } else {
+                k += 1;
+            }
+        }
+    }
+    trace.totals.energy_residual_rel = (held_j - input_j).abs() / input_j.max(1.0);
+    Ok(trace)
+}
+
+/// An air fryer: a small insulated cavity whose fan blows heated air through a basket and draws a
+/// little kitchen air through it. It runs as an [`Oven`] in convection mode whose air also holds
+/// the steam the vent has not yet carried off.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AirFryerSpec {
+    /// Element input [W].
+    pub element_w: f64,
+    /// Inside width, depth and height of the cavity [m].
+    pub cavity_m: [f64; 3],
+    /// Metal that warms with the air, as stainless steel: basket, liner, elements, fan [kg].
+    pub metal_kg: f64,
+    /// Insulation of the wall [m].
+    pub insulation_m: f64,
+    /// Its conductivity [W/(m K)].
+    pub insulation_w_m_k: f64,
+    /// Kitchen air drawn through the cavity [m^3/s].
+    pub vent_m3_s: f64,
+    /// Coefficient from the air stream and the hot walls to the food [W/(m^2 K)]: 66 to 76
+    /// identified on French fries in one 2.1 kW fryer (Journal of Food Engineering 2021).
+    pub food_h_w_m2_k: f64,
+    /// The thermostat calls for heat this far below the set point [K].
+    pub differential_k: f64,
+}
+
+/// Convection and radiation together off a warm wall in still room air [W/(m^2 K)].
+const WARM_WALL_H_W_M2_K: f64 = 10.0;
+
+impl AirFryerSpec {
+    /// The oven this fryer is, in a kitchen at `room_k` and `p_pa`.
+    fn oven(&self, room_k: f64, p_pa: f64) -> ApplianceResult<OvenSpec> {
+        for (name, v, high) in [
+            ("metal_kg", self.metal_kg, 200.0),
+            ("insulation_m", self.insulation_m, 0.3),
+            ("insulation_w_m_k", self.insulation_w_m_k, 10.0),
+        ] {
+            if !(v.is_finite() && v > 0.0 && v <= high) {
+                return Err(format!(
+                    "air fryer {name} must be positive and at most {high}, got {v}"
+                ));
+            }
+        }
+        if !(0.0..=0.1).contains(&self.vent_m3_s) {
+            return Err(format!(
+                "air fryer vent {} m3/s is not between 0 and 0.1",
+                self.vent_m3_s
+            ));
+        }
+        let air = GasState::try_new(&GasSpec::dry_air_ussa1976(), room_k, p_pa)
+            .map_err(|e| format!("USSA 1976 dry air at {room_k} K: {e:?}"))?;
+        let mut spec = OvenSpec {
+            cavity_m: self.cavity_m,
+            element_w: self.element_w,
+            differential_k: self.differential_k,
+            cavity_j_k: self.metal_kg * CP_SS304_400K_J_KG_K,
+            ua_w_k: 0.0,
+            heat_up_k_s: None,
+            food_h_w_m2_k: self.food_h_w_m2_k,
+            food_face_split: None,
+            steam: None,
+        };
+        let wall_m2_k_w = self.insulation_m / self.insulation_w_m_k + 1.0 / WARM_WALL_H_W_M2_K;
+        spec.ua_w_k = spec.cavity_liner_area_m2() / wall_m2_k_w
+            + air.density * air.specific_heat_cp * self.vent_m3_s;
+        spec.validate()
+            .map_err(|e| e.replace("oven ", "air fryer "))?;
+        Ok(spec)
+    }
+
+    /// Refuse a fryer the model cannot represent.
+    ///
+    /// # Errors
+    /// A quantity out of range.
+    pub fn validate(&self) -> ApplianceResult<()> {
+        self.oven(295.0, SEA_LEVEL_PRESSURE_PA).map(|_| ())
+    }
+}
+
+/// Step an air fryer through `day` as [`run_oven_day`] steps an oven, but at 2 s or less: so
+/// little metal follows the food's pull within seconds.
+///
+/// # Errors
+/// As an oven's day, and steam intervals.
+fn run_air_fryer_day(
+    spec: &AirFryerSpec,
+    setpoint_k: f64,
+    room_rh: f64,
+    day: &OperatingDay,
+    cx: &Cx<'_>,
+) -> ApplianceResult<DayTrace> {
+    let oven = spec.oven(day.room_k, day.p_pa)?;
+    let parts = (day.step_s / 2.0).ceil().max(1.0);
+    let fine = OperatingDay {
+        step_s: day.step_s / parts,
+        ..day.clone()
+    };
+    let trace =
+        run_oven_day(&oven, setpoint_k, room_rh, Some(spec.vent_m3_s), &fine, cx).map_err(|e| {
+            e.replace("an oven", "an air fryer")
+                .replace("oven set", "air fryer set")
+        })?;
+    Ok(trace.every(parts as usize))
+}
+
+impl DayTrace {
+    /// The same day told in steps `parts` times as long: powers and flows averaged, states taken
+    /// at the longer step's end.
+    fn every(self, parts: usize) -> Self {
+        if parts < 2 {
+            return self;
+        }
+        let mean = |v: &[f64]| -> Vec<f64> {
+            v.chunks(parts)
+                .map(|c| c.iter().sum::<f64>() / c.len() as f64)
+                .collect()
+        };
+        let last =
+            |v: &[f64]| -> Vec<f64> { v.chunks(parts).filter_map(|c| c.last().copied()).collect() };
+        Self {
+            t_s: last(&self.t_s),
+            electric_w: mean(&self.electric_w),
+            gas_w: mean(&self.gas_w),
+            medium_k: last(&self.medium_k),
+            room_heat_w: mean(&self.room_heat_w),
+            plume_w: mean(&self.plume_w),
+            radiant_w: mean(&self.radiant_w),
+            vapour_kg_s: mean(&self.vapour_kg_s),
+            phase: self
+                .phase
+                .chunks(parts)
+                .filter_map(|c| c.last().copied())
+                .collect(),
+            events: self.events,
+            totals: self.totals,
+        }
+    }
+}
+
+/// A microwave oven as its data sheet gives it. Its output is shared between the food, the walls
+/// and the feed by the power balance of a mixed cavity ([`ReverberantOven`]). ([`MicrowaveSpec`]
+/// describes the older single pass of one plane wave, which counts as lost what bounces off the
+/// food and so cannot give a load the power the litre test finds.)
+#[derive(Debug, Clone, PartialEq)]
+pub struct MicrowaveOvenSpec {
+    /// Output: what a litre of water takes in it (IEC 60705) [W].
+    pub output_w: f64,
+    /// Electrical input at full power [W].
+    pub input_w: f64,
+    /// Inside width, height and depth [m].
+    pub cavity_m: [f64; 3],
+    /// Waves striking the underside of a dish in it over those striking the top: 0 for a dish on
+    /// a shelf close over the metal floor, 1 for one hung free.
+    pub underside_share: f64,
+}
+
+/// Resistivity of a microwave oven's inside, austenitic stainless steel at 20 C [ohm m].
+const MICROWAVE_WALL_OHM_M: f64 = 7.2e-7;
+/// A slab is resolved into its middle, edge and corners when its side is at least this many
+/// penetration depths: what enters at the four sides has then fallen to `4 exp(-4)`, 7 %, of its
+/// strength in the middle, where the columns leave it out.
+const MICROWAVE_WIDE_DEPTHS: f64 = 8.0;
+/// Every part of food reheated in a microwave oven for hot holding must reach this: 165 F (FDA
+/// Food Code 3-403.11) [K].
+pub const REHEATED_K: f64 = 347.039;
+/// A part of a load this far above the boiling point has no free water left [K]: at 105 C what
+/// holds on against the air's pressure is bound, its activity below 0.84.
+const MICROWAVE_DRY_K: f64 = 5.0;
+/// Salt a kilogram of water holds (NaCl at 20 C) [kg]. More of it is crystals, which conduct
+/// nothing.
+const SALT_PER_WATER: f64 = 0.36;
+
+impl MicrowaveOvenSpec {
+    /// Refuse an oven the power balance cannot take.
+    ///
+    /// # Errors
+    /// A power that is not positive, an inside dimension shorter than a wavelength, an underside
+    /// share outside 0 to 1, or an output the input cannot give in this cavity.
+    pub fn validate(&self) -> ApplianceResult<()> {
+        self.cavity().map(|_| ())
+    }
+
+    /// The mixed cavity and the microwave power its source gives at full power [W].
+    fn cavity(&self) -> ApplianceResult<(ReverberantOven, f64)> {
+        for (name, v) in [("output_w", self.output_w), ("input_w", self.input_w)] {
+            if !(v.is_finite() && v > 0.0) {
+                return Err(format!("microwave oven {name} must be positive, got {v}"));
+            }
+        }
+        let refused = |e: DielectricHeatingError| format!("microwave oven: {e}");
+        let oven =
+            ReverberantOven::try_new(MICROWAVE_2450_MHZ_HZ, self.cavity_m, MICROWAVE_WALL_OHM_M)
+                .map_err(refused)?;
+        let source_w = oven
+            .source_w(self.output_w, self.underside_share)
+            .map_err(refused)?;
+        if source_w > self.input_w {
+            return Err(format!(
+                "microwave oven: an output of {} W takes {source_w:.0} W of microwaves in this \
+                 cavity, more than its input of {} W",
+                self.output_w, self.input_w
+            ));
+        }
+        Ok((oven, source_w))
+    }
+}
+
+/// One column of a load in a microwave oven, floor to top.
+struct HeatedColumn {
+    body: FoodBody,
+    /// Sides of the load whose waves reach it besides the top's: none in the middle, one along
+    /// an edge, two in a corner.
+    lit_sides: f64,
+    /// Power each cell of its representative body takes per unit of diffuse irradiance [m^2].
+    taken_m2: Vec<f64>,
+    /// Temperature [K] and water [kg] of each cell when `taken_m2` was computed.
+    lit_at: Vec<(f64, f64)>,
+}
+
+/// A load in a microwave oven.
+struct Heated {
+    load: usize,
+    geometry: FoodGeometry,
+    /// Its middle, edge and corners, or one body for a load heated evenly.
+    columns: Vec<HeatedColumn>,
+    /// Width of the band along its sides those light [m]: one penetration depth of the food as it
+    /// went in, so the band holds the sides' whole power at the strength it has at their face.
+    /// `None` for a load heated evenly.
+    band_m: Option<f64>,
+    /// Solver bodies in one whole piece (two for a slab with both faces alike).
+    bodies_per_piece: f64,
+    salt_per_dry_kg: f64,
+    freezing_k: f64,
+    in_at_s: f64,
+    out_at_s: f64,
+    absorbed_j: f64,
+    safe_after_s: Option<f64>,
+    dry_after_s: Option<f64>,
+}
+
+/// Surface waves reach [m^2], volume [m^3] and footprint [m^2] of one whole piece of food, waves
+/// striking the underside of a dish `underside` as strongly as its top.
+fn lit_piece(geometry: FoodGeometry, underside: f64) -> (f64, f64, f64) {
+    match geometry {
+        FoodGeometry::Slab {
+            thickness_m: h,
+            area_m2: a,
+            both_faces,
+        } => {
+            let below = if both_faces { 1.0 } else { underside };
+            (a * (1.0 + below) + 4.0 * det::sqrt(a) * h, a * h, a)
+        }
+        FoodGeometry::Cylinder {
+            radius_m: r,
+            length_m: l,
+        } => (
+            2.0 * PI * r * (r + l),
+            PI * r * r * l,
+            f64::min(PI * r * r, 2.0 * r * l),
+        ),
+        FoodGeometry::Sphere { radius_m: r } => {
+            (4.0 * PI * r * r, 4.0 / 3.0 * PI * r.powi(3), PI * r * r)
+        }
+        FoodGeometry::Spheroid {
+            radius_m: r,
+            aspect,
+        } => (
+            spheroid_surface_m2(r, aspect),
+            4.0 / 3.0 * PI * r.powi(3),
+            PI * r * r,
+        ),
+    }
+}
+
+impl Heated {
+    /// Load `load` of the day, put in at `t`.
+    fn new(load: usize, l: &FoodLoad, t: f64) -> ApplianceResult<Self> {
+        let of_card = |name| l.food.card.get("proximate", name);
+        let (water, ash, freezing_k) = (of_card("water")?, of_card("ash")?, of_card("t_f_k")?);
+        let fresh = food_dielectric(water, ash, freezing_k, l.t0_k)?;
+        let (_, depth_m) = attenuation_and_penetration_depth(
+            MICROWAVE_2450_MHZ_HZ,
+            fresh.eps_prime,
+            fresh.total_eps_double_prime(MICROWAVE_2450_MHZ_HZ),
+        )
+        .map_err(|e| format!("microwave load {load}: {e}"))?;
+        let wide = match l.food.geometry {
+            FoodGeometry::Slab {
+                area_m2,
+                both_faces: false,
+                ..
+            } => Some(det::sqrt(area_m2)).filter(|side| *side >= MICROWAVE_WIDE_DEPTHS * depth_m),
+            _ => None,
+        };
+        if wide.is_some() && l.food.n_cells > 64 {
+            return Err(format!(
+                "microwave load {load}: the wave through a slab is computed in at most 64 cells, \
+                 not {}",
+                l.food.n_cells
+            ));
+        }
+        // Middle, edge and corner by their share of the load and the sides that light them.
+        let parts = match wide {
+            Some(side) => {
+                let band = depth_m / side;
+                let middle = 1.0 - 2.0 * band;
+                vec![
+                    (middle * middle, 0.0),
+                    (4.0 * band * middle, 1.0),
+                    (4.0 * band * band, 2.0),
+                ]
+            }
+            None => vec![(1.0, 0.0)],
+        };
+        let columns = parts
+            .into_iter()
+            .map(|(share, lit_sides)| {
+                Ok(HeatedColumn {
+                    body: FoodBody::new_vented(&l.food, l.t0_k, l.mass_kg * share)?,
+                    lit_sides,
+                    taken_m2: Vec::new(),
+                    lit_at: Vec::new(),
+                })
+            })
+            .collect::<ApplianceResult<Vec<_>>>()?;
+        let solved_m3: f64 = columns[0]
+            .body
+            .state()
+            .cells
+            .iter()
+            .map(|c| c.volume_m3)
+            .sum();
+        Ok(Self {
+            load,
+            geometry: l.food.geometry,
+            columns,
+            band_m: wide.map(|_| depth_m),
+            bodies_per_piece: lit_piece(l.food.geometry, 0.0).1 / solved_m3,
+            salt_per_dry_kg: ash / (1.0 - water).max(1.0e-9),
+            freezing_k,
+            in_at_s: t,
+            out_at_s: l.at_s + l.duration_s,
+            absorbed_j: 0.0,
+            safe_after_s: None,
+            dry_after_s: None,
+        })
+    }
+
+    /// Floor of the oven it stands on [m^2].
+    fn footprint_m2(&self) -> f64 {
+        let bodies: f64 = self.columns.iter().map(|c| c.body.scale()).sum();
+        bodies / self.bodies_per_piece * lit_piece(self.geometry, 0.0).2
+    }
+
+    /// Absorption area of the load [m^2].
+    fn absorption_m2(&self) -> f64 {
+        0.25 * self
+            .columns
+            .iter()
+            .map(|c| c.body.scale() * c.taken_m2.iter().sum::<f64>())
+            .sum::<f64>()
+    }
+
+    /// Recompute what each cell of a column takes, once one has warmed by a kelvin or lost a
+    /// hundredth of its water since it was last computed.
+    fn light(&mut self, underside: f64) -> ApplianceResult<()> {
+        let refused = |e: DielectricHeatingError| format!("microwave load: {e}");
+        for column in &mut self.columns {
+            let cells = &column.body.state().cells;
+            let same = column.lit_at.len() == cells.len()
+                && column.lit_at.iter().zip(cells).all(|(&(t, w), c)| {
+                    (c.temperature_k - t).abs() < 1.0 && (c.m_w + c.m_ice - w).abs() <= 0.01 * w
+                });
+            if same {
+                continue;
+            }
+            let mut props = Vec::with_capacity(cells.len());
+            for c in cells {
+                let (dry, water) = (c.m_s + c.m_sugar, c.m_w + c.m_ice);
+                let all = dry + water + c.m_o;
+                props.push(food_dielectric(
+                    water / all,
+                    self.salt_per_dry_kg * dry / all,
+                    self.freezing_k,
+                    c.temperature_k,
+                )?);
+            }
+            let volume_m3: f64 = cells.iter().map(|c| c.volume_m3).sum();
+            let mean = |of: fn(&DielectricLayerProperties) -> f64| {
+                let sum: f64 = props
+                    .iter()
+                    .zip(cells)
+                    .map(|(p, c)| of(p) * c.volume_m3)
+                    .sum();
+                sum / volume_m3
+            };
+            let whole = DielectricLayerProperties {
+                eps_prime: mean(|p| p.eps_prime),
+                eps_double_prime_dipolar: mean(|p| p.eps_double_prime_dipolar),
+                sigma_ionic_s_m: mean(|p| p.sigma_ionic_s_m),
+            };
+            column.taken_m2 = match (self.geometry, self.band_m) {
+                (FoodGeometry::Slab { area_m2, .. }, Some(band_m)) => {
+                    let deep: Vec<f64> = cells.iter().map(|c| c.volume_m3 / area_m2).collect();
+                    let from = |down: bool| -> ApplianceResult<Vec<f64>> {
+                        let (mut depths, mut layers) = (deep.clone(), props.clone());
+                        if down {
+                            depths.reverse();
+                            layers.reverse();
+                        }
+                        let mut taken = evaluate_diffuse_dielectric_stack(
+                            MICROWAVE_2450_MHZ_HZ,
+                            &depths,
+                            &layers,
+                        )
+                        .map_err(refused)?
+                        .layer_absorbed_fractions;
+                        if down {
+                            taken.reverse();
+                        }
+                        Ok(taken)
+                    };
+                    let mut taken = from(true)?;
+                    if underside > 0.0 {
+                        for (t, up) in taken.iter_mut().zip(from(false)?) {
+                            *t += underside * up;
+                        }
+                    }
+                    if column.lit_sides > 0.0 {
+                        for ((t, d), p) in taken.iter_mut().zip(&deep).zip(&props) {
+                            let side = side_absorbed(*p, band_m).map_err(refused)?;
+                            *t += column.lit_sides * side * d / band_m;
+                        }
+                    }
+                    taken.iter().map(|t| area_m2 * t).collect()
+                }
+                (geometry, _) => {
+                    let (lit_m2, piece_m3, _) = lit_piece(geometry, underside);
+                    let piece_m2 =
+                        body_absorption_m2(MICROWAVE_2450_MHZ_HZ, whole, lit_m2, piece_m3)
+                            .map_err(refused)?;
+                    let per_m3 = 4.0 * piece_m2 / self.bodies_per_piece / volume_m3;
+                    cells.iter().map(|c| per_m3 * c.volume_m3).collect()
+                }
+            };
+            column.lit_at = cells
+                .iter()
+                .map(|c| (c.temperature_k, c.m_w + c.m_ice))
+                .collect();
+        }
+        Ok(())
+    }
+
+    /// Temperature the load would have if it were stirred [K]: its cells' mean by heat capacity.
+    fn mean_k(&self) -> f64 {
+        let (mut heat, mut capacity) = (0.0, 0.0);
+        for column in &self.columns {
+            for cell in &column.body.state().cells {
+                let t_k = cell.temperature_k;
+                let j_k =
+                    column.body.scale() * column.body.solver().cell_heat_capacity_j_k(cell, t_k);
+                heat += j_k * t_k;
+                capacity += j_k;
+            }
+        }
+        heat / capacity
+    }
+
+    /// Its coldest and hottest cells [K]; `None` for a load heated evenly, whose spots the
+    /// balance does not know.
+    fn spots_k(&self) -> Option<(f64, f64)> {
+        self.band_m?;
+        let bodies = || self.columns.iter().map(|c| &c.body);
+        Some((
+            bodies()
+                .map(FoodBody::coldest_k)
+                .fold(f64::INFINITY, f64::min),
+            bodies()
+                .map(FoodBody::warmest_k)
+                .fold(f64::NEG_INFINITY, f64::max),
+        ))
+    }
+}
+
+/// Fraction of a diffuse field on the side of a layer of `food` that a band `band_m` wide along
+/// that side absorbs. A band one penetration depth wide holds all that enters, as in
+/// [`Heated::band_m`]; in a layer that has dried the waves reach deeper than the band and pass on
+/// in proportion.
+fn side_absorbed(
+    food: DielectricLayerProperties,
+    band_m: f64,
+) -> Result<f64, DielectricHeatingError> {
+    let (_, depth_m) = attenuation_and_penetration_depth(
+        MICROWAVE_2450_MHZ_HZ,
+        food.eps_prime,
+        food.total_eps_double_prime(MICROWAVE_2450_MHZ_HZ),
+    )?;
+    let held = (1.0 - det::exp(-band_m / depth_m)) / (1.0 - det::exp(-1.0));
+    Ok(held.min(1.0) * diffuse_half_space_transmission(MICROWAVE_2450_MHZ_HZ, food)?)
+}
+
+/// Dielectric properties at 2.45 GHz of food holding `water` and `salt` by mass, freezing at
+/// `freezing_k`, at `t_k`. A food card gives its ash; the salt is taken to be all of it, as much
+/// as its water holds dissolved.
+fn food_dielectric(
+    water: f64,
+    salt: f64,
+    freezing_k: f64,
+    t_k: f64,
+) -> ApplianceResult<DielectricLayerProperties> {
+    FoodDielectricComposition {
+        water_mass_fraction: water.clamp(1.0e-6, 1.0),
+        salt_mass_fraction: salt.clamp(0.0, 0.25).min(SALT_PER_WATER * water),
+        freezing_temp_k: freezing_k,
+        mushy_half_width_k: 1.5,
+    }
+    .evaluate(t_k, MICROWAVE_2450_MHZ_HZ)
+    .map_err(|e| format!("microwave food: {e}"))
+}
+
+/// Step a microwave oven through `day`. It runs while it is switched on with food in, at the
+/// day's setting (a power level: the mean of a magnetron that cycles) of its full power, and
+/// stops in between. The food takes its share of the microwaves ([`ReverberantOven`]), several
+/// loads by their absorption areas; the rest of the input is heat in the kitchen at once.
+///
+/// A wide slab (a tray of food, its side at least [`MICROWAVE_WIDE_DEPTHS`] penetration depths)
+/// runs as three columns, its middle, its edge and its corners, each with the wave computed
+/// through its own cells as they warm and dry; no heat passes sideways between them. Any other
+/// load is heated evenly through: its mean temperature and its water are computed, its hot and
+/// cold spots are not. The food's surface loses heat and water to still air at room temperature.
+/// Once a part has boiled dry its temperature is no prediction, and the day says when that was
+/// instead of how hot it got.
+///
+/// The medium is the mean temperature of the food in it, the room's when it is empty.
+///
+/// # Errors
+/// The oven is refused, the day carries set points, the food in at once is larger than the
+/// oven's floor, or a food, air or wave model refuses a state.
+#[allow(clippy::too_many_lines)]
+fn run_microwave_day(
+    spec: &MicrowaveOvenSpec,
+    room_rh: f64,
+    day: &OperatingDay,
+    cx: &Cx<'_>,
+) -> ApplianceResult<DayTrace> {
+    if !day.setpoints.is_empty() {
+        return Err(
+            "a microwave oven has no thermostat: give settings (power levels), not set points"
+                .to_owned(),
+        );
+    }
+    if !(0.0..=1.0).contains(&room_rh) {
+        return Err(format!(
+            "microwave oven room humidity {room_rh} is not a fraction"
+        ));
+    }
+    let (oven, source_w) = spec.cavity()?;
+    let floor_m2 = spec.cavity_m[0] * spec.cavity_m[2];
+    let boils_k = boiling_k(day.p_pa)?;
+    let h_fg = latent_j_kg(boils_k)?;
+    let mut order: Vec<usize> = (0..day.loads.len()).collect();
+    sort_usize_by(&mut order, &mut |a, b| {
+        day.loads[a].at_s.total_cmp(&day.loads[b].at_s)
+    });
+    let mut next_load = 0usize;
+    let mut inside: Vec<Heated> = Vec::new();
+    let mut trace = DayTrace::new();
+    let mut switch = Switch {
+        on_at: None,
+        ready: false,
+    };
+    let (mut input_j, mut gap_j) = (0.0_f64, 0.0_f64);
+    let mut was_running = false;
+    let mut t = 0.0_f64;
+    while t < day.horizon_s - 1.0e-9 {
+        let dt = day.step_s.min(day.horizon_s - t);
+        let on = switch.update(day, t, &mut trace.events);
+        if on {
+            switch.mark_ready(t, &mut trace.events);
+        }
+        while next_load < order.len() && day.loads[order[next_load]].at_s <= t + 1.0e-9 {
+            let i = order[next_load];
+            inside.push(Heated::new(i, &day.loads[i], t)?);
+            trace.events.push(DayEvent::LoadIn { at_s: t, load: i });
+            next_load += 1;
+        }
+        let covered_m2: f64 = inside.iter().map(Heated::footprint_m2).sum();
+        if covered_m2 > floor_m2 {
+            return Err(format!(
+                "at {t:.0} s the food in the microwave oven covers {covered_m2:.3} m2, more than \
+                 its floor of {floor_m2:.3} m2"
+            ));
+        }
+        let level = if on && !inside.is_empty() {
+            piecewise(&day.settings, t, 1.0)
+        } else {
+            0.0
+        };
+        let elec_w = level * spec.input_w;
+        if elec_w > 0.0 && !was_running {
+            trace.totals.cycles += 1;
+        }
+        was_running = elec_w > 0.0;
+        let phase = switch.phase(!inside.is_empty());
+        let (mut absorbed_j, mut faces_j, mut radiant_j, mut water_kg) = (0.0, 0.0, 0.0, 0.0);
+        let longest = if inside.is_empty() { dt } else { 1.0 };
+        let mut done = 0.0_f64;
+        while done < dt - 1.0e-9 {
+            let sub = (dt - done).min(longest);
+            for load in &mut inside {
+                load.light(spec.underside_share)?;
+            }
+            let loads_m2: f64 = inside.iter().map(Heated::absorption_m2).sum();
+            let irradiance = oven.irradiance_w_m2(level * source_w, loads_m2);
+            done += sub;
+            for load in &mut inside {
+                for column in &mut load.columns {
+                    let body = &mut column.body;
+                    let heat_w: Vec<f64> =
+                        column.taken_m2.iter().map(|m2| m2 * irradiance).collect();
+                    let took_j = body.scale() * heat_w.iter().sum::<f64>() * sub;
+                    let face_k = body.surface_k();
+                    let l = 0.25 * body.piece_extent_m();
+                    let h_rad = EMISSIVITY_WATER
+                        * SIGMA_W_M2_K4
+                        * (face_k * face_k + day.room_k * day.room_k)
+                        * (face_k + day.room_k);
+                    let h_conv = plate_h_w_m2_k(l, true, face_k, day.room_k, day.p_pa)?;
+                    let boundary = Boundary {
+                        inner: Surface::Insulated,
+                        outer: Surface::AirWithRadiation {
+                            t_k: day.room_k,
+                            rh: room_rh,
+                            h_conv_w_m2_k: h_conv,
+                            h_rad_w_m2_k: h_rad,
+                        },
+                        p_pa: day.p_pa,
+                    };
+                    let was_j = body.enthalpy_j();
+                    let fs = body.step_with_volumetric_heat(sub, boundary, Some(&heat_w), cx)?;
+                    gap_j +=
+                        body.enthalpy_j() - was_j - took_j - fs.heat_in_j - fs.stream_enthalpy_in_j;
+                    load.absorbed_j += took_j;
+                    absorbed_j += took_j;
+                    faces_j += fs.heat_in_j;
+                    if h_conv + h_rad > 0.0 {
+                        radiant_j -= fs.heat_in_j * h_rad / (h_conv + h_rad);
+                    }
+                    water_kg += fs.water_out_kg;
+                }
+                if let Some((cold_k, hot_k)) = load.spots_k() {
+                    let after_s = t + done - load.in_at_s;
+                    if cold_k >= REHEATED_K {
+                        load.safe_after_s.get_or_insert(after_s);
+                    }
+                    if hot_k > boils_k + MICROWAVE_DRY_K {
+                        load.dry_after_s.get_or_insert(after_s);
+                    }
+                }
+            }
+        }
+        // All the input the food did not take, and what it gave back through its surface.
+        let sensible_j = elec_w * dt - absorbed_j - faces_j;
+        let room_j = sensible_j + water_kg * h_fg;
+        input_j += elec_w * dt;
+        let totals = &mut trace.totals;
+        let kwh = elec_w * dt / 3.6e6;
+        add_energy(totals, phase, kwh, dt);
+        totals.electric_kwh += kwh;
+        totals.food_kwh += (absorbed_j + faces_j) / 3.6e6;
+        totals.room_heat_kwh += room_j / 3.6e6;
+        totals.food_water_out_kg += water_kg;
+        t += dt;
+        trace.t_s.push(t);
+        trace.electric_w.push(elec_w);
+        trace.gas_w.push(0.0);
+        trace.medium_k.push(if inside.is_empty() {
+            day.room_k
+        } else {
+            inside.iter().map(Heated::mean_k).sum::<f64>() / inside.len() as f64
+        });
+        trace.room_heat_w.push(room_j / dt);
+        trace.plume_w.push((sensible_j - radiant_j) / dt);
+        trace.radiant_w.push(radiant_j / dt);
+        trace.vapour_kg_s.push(water_kg / dt);
+        trace.phase.push(phase);
+        let mut k = 0;
+        while k < inside.len() {
+            if inside[k].out_at_s <= t + 1.0e-9 {
+                let h = inside.remove(k);
+                let spots = h.spots_k();
+                let mean_k = h.mean_k();
+                trace.events.push(DayEvent::Heated {
+                    at_s: t,
+                    load: h.load,
+                    mean_k,
+                    coldest_k: spots.map(|s| s.0),
+                    hottest_k: spots.map(|s| s.1).filter(|_| h.dry_after_s.is_none()),
+                    dry_after_s: h.dry_after_s,
+                    absorbed_j: h.absorbed_j,
+                    safe_after_s: h.safe_after_s,
+                });
+                let of =
+                    |f: fn(&FoodBody) -> f64| h.columns.iter().map(|c| f(&c.body)).sum::<f64>();
+                trace.events.push(DayEvent::LoadOut {
+                    at_s: t,
+                    load: h.load,
+                    core_k: match h.band_m {
+                        Some(_) => h.columns[0].body.slab_temperature_at_k(0.5),
+                        None => mean_k,
+                    },
+                    water_loss_fraction: of(FoodBody::water_out_kg)
+                        / of(FoodBody::initial_water_kg),
+                    crust_mm: h
+                        .columns
+                        .iter()
+                        .map(|c| c.body.crust_mm())
+                        .fold(0.0, f64::max),
+                });
+            } else {
+                k += 1;
+            }
+        }
+    }
+    trace.totals.energy_residual_rel = gap_j.abs() / input_j.max(1.0);
+    Ok(trace)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9483,6 +13186,7 @@ mod tests {
             loads: Vec::new(),
             door_openings: Vec::new(),
             steam: Vec::new(),
+            water: Vec::new(),
         }
     }
 
@@ -11163,6 +14867,7 @@ mod tests {
             loads,
             door_openings: Vec::new(),
             steam: Vec::new(),
+            water: Vec::new(),
         }
     }
 
@@ -11541,6 +15246,7 @@ mod tests {
             loads,
             door_openings: Vec::new(),
             steam: Vec::new(),
+            water: Vec::new(),
         }
     }
 
@@ -11940,6 +15646,7 @@ mod tests {
             loads: Vec::new(),
             door_openings,
             steam: Vec::new(),
+            water: Vec::new(),
         }
     }
 
@@ -12489,13 +16196,22 @@ mod tests {
         assert!(load_cooking_oil_card("unknown-motor-oil").is_err());
     }
 
-    /// frankensim-jm0o9.3.7: all 7 `kitchen-cookware-surface-v1` cards adapt cleanly to
+    /// frankensim-jm0o9.3.7: all embedded `kitchen-cookware-surface-v1` cards adapt cleanly to
     /// `rohsenow-boiling-surface`, traverse all five Nukiyama boiling regimes on water, and
     /// refuse pure triglyceride oils fail-closed.
     #[test]
-    fn cookware_surface_adapter_drives_five_regime_boiling_curve_for_all_seven_cards() {
-        assert_eq!(EMBEDDED_COOKWARE_SURFACE_CARDS.len(), 7);
+    fn cookware_surface_adapter_drives_five_regime_boiling_curve_for_all_cards() {
+        assert_eq!(EMBEDDED_COOKWARE_SURFACE_CARDS.len(), 16);
+        assert!(
+            EMBEDDED_COOKWARE_SURFACE_CARDS
+                .windows(2)
+                .all(|w| w[0].0 < w[1].0)
+        );
         for &(id, _) in EMBEDDED_COOKWARE_SURFACE_CARDS {
+            let limit = cookware_max_safe_k(id).expect("surface limit");
+            let gate = surface_gate(id, limit).expect("gate");
+            assert_eq!(gate.check_temperature_k(limit), Ok(0.0), "{id}");
+            assert!(gate.check_temperature_k(limit + 0.01).is_err(), "{id}");
             let curve = cookware_boiling_curve(
                 id,
                 false,
@@ -12504,6 +16220,10 @@ mod tests {
                 SEA_LEVEL_PRESSURE_PA,
             )
             .unwrap_or_else(|e| panic!("cookware {id}: {e}"));
+            assert_eq!(
+                curve.surface().surface_emissivity,
+                cookware_surface_emissivity(id, false).unwrap()
+            );
             let b = curve.regime_boundaries();
             let r_sub = curve
                 .evaluate(Temperature::new(b.t_sat_k - 5.0))
@@ -12546,6 +16266,39 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn a_stockpot_respects_its_lining_even_when_the_interlock_is_set_higher() {
+        with_cx(9_308, |cx| {
+            for (id, limit) in [
+                ("cookware-ptfe-nonstick", 533.15),
+                ("cookware-tin-lined-copper", 505.08),
+            ] {
+                let mut pot = BoilingVesselRun::new(
+                    VesselPreset::Stockpot,
+                    id,
+                    false,
+                    BoilingFluidKindV1::PureWater,
+                    VesselInitialStateV1::water(5.0, 340.0),
+                    SEA_LEVEL_PRESSURE_PA,
+                    0.25,
+                    600.0,
+                )
+                .expect("lined vessel");
+                assert_eq!(cookware_max_safe_k(id), Ok(limit));
+                let err = pot
+                    .step(0.1, limit + 0.01, 0.0, SEA_LEVEL_PRESSURE_PA, cx)
+                    .expect_err("wall above card limit");
+                assert!(err.contains(id), "{err}");
+                assert_eq!(pot.state.t_liq_k, 340.0);
+                assert!(!pot.dry_boil_state.tripped);
+                let ok = pot
+                    .step(0.1, 383.5, 0.0, SEA_LEVEL_PRESSURE_PA, cx)
+                    .expect("cooler wall");
+                assert!(ok.wall_heat_w > 0.0 && ok.t_liq_k > 340.0, "{id}");
+            }
+        });
     }
 
     /// frankensim-jm0o9.3.7: `BoilingVesselRun` on `stockpot_default` triggers Bikerman
@@ -13381,5 +17134,1071 @@ mod tests {
                 r.energy_residual_rel
             );
         }
+    }
+
+    // ----- kettles, dish boosters and heat lamps ------------------------------------------------
+
+    /// A 40 gal electric kettle by its maker's sheet (AccuTemp ALLEC: 15 kW, a bowl 25.5 in
+    /// across and 22.3 in deep, two thirds of it jacketed). Steel, jacket water and insulation
+    /// are on no sheet: assumed.
+    fn kettle() -> KettleSpec {
+        KettleSpec {
+            element_w: 15_000.0,
+            diameter_m: 25.5 * 0.0254,
+            depth_m: 22.3 * 0.0254,
+            capacity_m3: 40.0 * 3.785_411_784e-3,
+            jacket_height_m: 22.3 * 0.0254 * 2.0 / 3.0,
+            metal_kg: 60.0,
+            jacket_water_kg: 12.0,
+            jacket_max_k: f_to_k(290.0),
+            insulation_m: 0.038,
+            insulation_w_m_k: 0.045,
+            skin_emissivity: 0.3,
+            lid: true,
+            surface_card: "cookware-ss304".to_owned(),
+            differential_k: 1.5,
+        }
+    }
+
+    fn kettle_day(spec: &KettleSpec, setpoint_k: f64, day: &OperatingDay) -> DayTrace {
+        let appliance = DayAppliance::Kettle {
+            spec: spec.clone(),
+            setpoint_k,
+            room_rh: 0.5,
+        };
+        with_cx(61, |cx| run_day(&appliance, day, cx)).expect("kettle day")
+    }
+
+    fn batch(at_s: f64, for_s: f64, kg: f64, in_k: f64) -> WaterUse {
+        WaterUse {
+            at_s,
+            for_s,
+            kg,
+            in_k,
+        }
+    }
+
+    fn heat_up_s(trace: &DayTrace) -> Vec<f64> {
+        trace
+            .events
+            .iter()
+            .filter_map(|e| match *e {
+                DayEvent::Recovered { recovery_s, .. } => Some(recovery_s),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A kettle's batch from 60 s until a minute before the day ends.
+    fn one_batch(hours: f64, kg: f64, in_k: f64) -> OperatingDay {
+        let h = hours * 3_600.0;
+        OperatingDay {
+            step_s: 10.0,
+            water: vec![batch(60.0, h - 120.0, kg, in_k)],
+            ..day(h)
+        }
+    }
+
+    fn refusal(appliance: &DayAppliance, day: &OperatingDay) -> String {
+        with_cx(64, |cx| run_day(appliance, day, cx)).expect_err("a refusal")
+    }
+
+    /// G0/G3: a lidded kettle's heat-up. The electricity is what the water took, what the steel
+    /// and jacket hold and what the room got, to 0.1 %; the vessel carries water at a constant
+    /// 4,200 J/(kg K), which IF97 puts 0.4 % too high from 15 to 74 C. The time is a little
+    /// longer than the input alone allows; twice the water takes longer, but not twice as long.
+    #[test]
+    fn a_kettle_heats_its_water_in_the_time_its_input_allows() {
+        let spec = kettle();
+        let (cold_k, hot_k) = (288.15, f_to_k(165.0));
+        let mut times = Vec::new();
+        for kg in [68.0, 136.0] {
+            let t = kettle_day(&spec, hot_k, &one_batch(2.0, kg, cold_k));
+            let h = |k: f64| {
+                water_liquid(101_325.0, k)
+                    .expect("IF97")
+                    .specific_enthalpy()
+                    .value()
+            };
+            let out_k = t
+                .events
+                .iter()
+                .find_map(|e| match *e {
+                    DayEvent::LoadOut { core_k, .. } => Some(core_k),
+                    _ => None,
+                })
+                .expect("emptied");
+            let wall_j_k = spec.wall_j_k(101_325.0).expect("wall");
+            // The kettle stands empty at the end, so the medium is its wall.
+            let wall_end_k = *t.medium_k.last().expect("steps");
+            let accounted_kwh = |water_j_kg: f64| {
+                (kg * water_j_kg + wall_j_k * (wall_end_k - 297.0)) / 3.6e6 + t.totals.room_heat_kwh
+            };
+            let by_vessel = accounted_kwh(4_200.0 * (out_k - cold_k)) / t.totals.electric_kwh;
+            let by_if97 = accounted_kwh(h(out_k) - h(cold_k)) / t.totals.electric_kwh;
+            let least_s =
+                (kg * (h(hot_k) - h(cold_k)) + wall_j_k * (hot_k - 297.0)) / spec.element_w;
+            let took = heat_up_s(&t);
+            println!(
+                "kettle kg={kg} heat_up_s={took:?} least_s={least_s:.0} electric_kwh={:.4} \
+                 accounted={by_vessel:.6} by_if97={by_if97:.6} residual={:.1e}",
+                t.totals.electric_kwh, t.totals.energy_residual_rel
+            );
+            assert_eq!(took.len(), 1, "{:?}", t.events);
+            assert!(
+                took[0] > 0.98 * least_s && took[0] < 1.10 * least_s,
+                "{took:?} s against at least {least_s} s"
+            );
+            assert!((by_vessel - 1.0).abs() < 1.0e-3, "{by_vessel}");
+            assert!((by_if97 - 1.0).abs() < 5.0e-3, "{by_if97}");
+            assert!(t.totals.energy_residual_rel < 1.0e-9);
+            assert_eq!(t.totals.boiled_off_kg, 0.0, "a shut lid below the boil");
+            times.push(took[0]);
+        }
+        assert!(
+            times[1] > times[0] && times[1] < 2.0 * times[0],
+            "{times:?}"
+        );
+    }
+
+    /// G3: an open kettle's surface gives off water long before the boil, costs far more to hold
+    /// than a lidded one, and can still boil; a shallow batch stays between its fill and the
+    /// boil at every step, and one left on runs dry with an error, not a number.
+    #[test]
+    fn an_open_kettle_evaporates_boils_and_runs_dry() {
+        let hot_k = f_to_k(165.0);
+        let open = KettleSpec {
+            lid: false,
+            ..kettle()
+        };
+        let d = one_batch(3.0, 136.0, 288.15);
+        let hold = |t: &DayTrace| t.mean_over(&t.room_heat_w, 7_200.0, 10_700.0);
+        let (lidded, bare) = (
+            kettle_day(&kettle(), hot_k, &d),
+            kettle_day(&open, hot_k, &d),
+        );
+        println!(
+            "kettle hold at 165 F: lid {:.0} W, open {:.0} W, {:.2} kg/h evaporated",
+            hold(&lidded),
+            hold(&bare),
+            bare.mean_over(&bare.vapour_kg_s, 7_200.0, 10_700.0) * 3_600.0
+        );
+        assert!(hold(&bare) > 3.0 * hold(&lidded));
+        assert!(bare.totals.energy_residual_rel < 1.0e-9);
+
+        let t_boil_k = boiling_k(101_325.0).expect("boil");
+        let boil = kettle_day(&open, t_boil_k, &d);
+        assert_eq!(heat_up_s(&boil).len(), 1, "it comes to the boil");
+        assert!(boil.totals.boiled_off_kg > 3.0 * bare.totals.boiled_off_kg);
+
+        let shallow = one_batch(0.4, 5.0, 288.15);
+        let t = kettle_day(&open, t_boil_k, &shallow);
+        let wet = |k: usize| (60.0..1_380.0).contains(&t.t_s[k]);
+        for k in (0..t.t_s.len()).filter(|&k| wet(k)) {
+            assert!(
+                (288.1..=t_boil_k + 0.1).contains(&t.medium_k[k]),
+                "{} K at {} s",
+                t.medium_k[k],
+                t.t_s[k]
+            );
+        }
+        let e = refusal(
+            &DayAppliance::Kettle {
+                spec: open,
+                setpoint_k: t_boil_k,
+                room_rh: 0.5,
+            },
+            &one_batch(3.0, 5.0, 288.15),
+        );
+        assert!(e.contains("boiled dry"), "{e}");
+    }
+
+    #[test]
+    fn a_kettle_refuses_what_it_cannot_do() {
+        let run = |spec: KettleSpec, setpoint_k: f64, d: &OperatingDay| {
+            refusal(
+                &DayAppliance::Kettle {
+                    spec,
+                    setpoint_k,
+                    room_rh: 0.5,
+                },
+                d,
+            )
+        };
+        let d = one_batch(1.0, 100.0, 288.15);
+        let hot_k = f_to_k(165.0);
+        // Nonstick is kept under 260 C, whatever heats it.
+        let ptfe = |jacket_max_k: f64| KettleSpec {
+            surface_card: "cookware-ptfe-nonstick".to_owned(),
+            jacket_max_k,
+            ..kettle()
+        };
+        let e = run(ptfe(534.0), hot_k, &d);
+        assert!(e.contains("ptfe") && e.contains("260 C"), "{e}");
+        ptfe(533.0).validate().expect("a jacket under 260 C");
+        let e = run(kettle(), 380.0, &d);
+        assert!(e.contains("above the boil"), "{e}");
+        let e = run(kettle(), hot_k, &one_batch(1.0, 160.0, 288.15));
+        assert!(e.contains("overfills"), "{e}");
+        let big = KettleSpec {
+            capacity_m3: 0.2,
+            ..kettle()
+        };
+        assert!(run(big, hot_k, &d).contains("does not fit"));
+        let mut overlap = d.clone();
+        overlap.water.push(batch(120.0, 60.0, 10.0, 288.15));
+        assert!(run(kettle(), hot_k, &overlap).contains("must follow"));
+        let mut fed = d.clone();
+        fed.loads = vec![patty_load(1, 60.0)];
+        assert!(run(kettle(), hot_k, &fed).contains("no food loads"));
+        // And nothing else takes water.
+        let e = refusal(&cabinet_day_appliance(None), &d);
+        assert!(e.contains("kettle's or a dish booster's"), "{e}");
+    }
+
+    fn booster(element_w: f64, tank_kg: f64) -> DayAppliance {
+        DayAppliance::Booster {
+            spec: BoosterSpec {
+                element_w,
+                tank_kg,
+                standing_w_k: 3.8,
+                differential_k: 4.0 * 5.0 / 9.0,
+            },
+            setpoint_k: f_to_k(188.0),
+        }
+    }
+
+    /// With the power and room loss off, a mixed tank's excess temperature over
+    /// supply falls exponentially with the mass drawn. The draw gets its integral.
+    #[test]
+    fn a_booster_delivers_the_draw_mean_even_when_the_tank_turns_over_twice() {
+        let mut appliance = booster(36_000.0, 20.0);
+        let DayAppliance::Booster { spec, .. } = &mut appliance else {
+            unreachable!()
+        };
+        spec.standing_w_k = 0.0;
+        spec.differential_k = 0.5;
+        let d = OperatingDay {
+            on: Vec::new(),
+            step_s: 3.0,
+            water: vec![batch(0.25, 1.0, 50.0, 284.0)],
+            ..day(6.0)
+        };
+        let t = with_cx(62, |cx| run_day(&appliance, &d, cx)).expect("unpowered draw");
+        let fraction = det::exp(-50.0 / 20.0);
+        let expected_k = 284.0 + (d.room_k - 284.0) * fraction;
+        let mean_k = 284.0 + (d.room_k - 284.0) * (1.0 - fraction) * 20.0 / 50.0;
+        let out_k = t
+            .events
+            .iter()
+            .find_map(|event| match *event {
+                DayEvent::LoadOut { core_k, .. } => Some(core_k),
+                _ => None,
+            })
+            .expect("one rinse");
+        assert!((out_k - mean_k).abs() < 0.001, "{out_k} vs {mean_k}");
+        assert!((t.medium_k.last().unwrap() - expected_k).abs() < 0.001);
+        assert_eq!(t.totals.electric_kwh, 0.0);
+        assert_eq!(t.totals.room_heat_kwh, 0.0);
+        assert!((t.totals.food_kwh * 3.6e6 - 50.0 * 4184.0 * (out_k - 284.0)).abs() < 1.0e-5);
+    }
+
+    /// G2: the flow a booster keeps up with, against its maker's recovery ratings (Hatco
+    /// Compact, 6 gal; the ratings read as calculated, not measured). Drawn harder than its
+    /// element can follow, the tank settles where the element carries the flow; that heat over
+    /// the rated rise is the flow it sustains.
+    #[test]
+    fn a_booster_recovers_as_its_maker_rates_it() {
+        const GAL_KG: f64 = 3.785_411_784 * 0.9905; // at 110 F
+        for (kw, rated_40_f, rated_70_f) in [
+            (12.0, 120.0, 69.0),
+            (15.0, 151.0, 86.0),
+            (39.0, 391.0, 224.0),
+            (45.0, 452.0, 258.0),
+        ] {
+            for (rise_f, rated_gal_h) in [(40.0, rated_40_f), (70.0, rated_70_f)] {
+                let in_k = f_to_k(188.0 - rise_f);
+                let kg_h = 1.5 * rated_gal_h * GAL_KG;
+                let d = OperatingDay {
+                    step_s: 10.0,
+                    water: vec![batch(1_200.0, 2_400.0, kg_h * 2_400.0 / 3_600.0, in_k)],
+                    ..day(3_600.0)
+                };
+                let t = with_cx(62, |cx| run_day(&booster(kw * 1.0e3, 6.0 * GAL_KG), &d, cx))
+                    .expect("booster day");
+                let out_k = *t.medium_k.last().expect("steps");
+                let sustained = kg_h * (out_k - in_k) / (rise_f * 5.0 / 9.0) / GAL_KG;
+                println!(
+                    "booster kw={kw} rise_f={rise_f} rated_gal_h={rated_gal_h} \
+                     sustained_gal_h={sustained:.1} ratio={:.3} residual={:.1e}",
+                    sustained / rated_gal_h,
+                    t.totals.energy_residual_rel
+                );
+                assert!((sustained / rated_gal_h - 1.0).abs() < 0.04, "{sustained}");
+                assert!(t.totals.energy_residual_rel < 1.0e-9);
+            }
+        }
+    }
+
+    /// G3: 40 racks an hour of 5.11 L rinsed over 12 s from a 110 F supply (the case of
+    /// `kitchen_wave1_oracles` 8A): 36 kW keeps every rinse at the 180 F a hot-water machine
+    /// needs, 9 kW does not; more flow leaves the water colder.
+    #[test]
+    fn a_booster_too_small_for_its_racks_shows_in_the_rinse() {
+        let coldest = |element_w: f64, litres: f64| {
+            let d = OperatingDay {
+                step_s: 10.0,
+                water: (0..40)
+                    .map(|i| {
+                        batch(
+                            3_600.0 + 90.0 * f64::from(i),
+                            12.0,
+                            litres * 0.970,
+                            f_to_k(110.0),
+                        )
+                    })
+                    .collect(),
+                ..day(7_200.0)
+            };
+            let t = with_cx(62, |cx| run_day(&booster(element_w, 36.7), &d, cx)).expect("day");
+            assert!(t.totals.energy_residual_rel < 1.0e-9);
+            let outs: Vec<f64> = t
+                .events
+                .iter()
+                .filter_map(|e| match *e {
+                    DayEvent::LoadOut { core_k, .. } => Some(core_k),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(outs.len(), 40);
+            k_to_f(outs.into_iter().fold(f64::MAX, f64::min))
+        };
+        let (large, small, busier) = (
+            coldest(36_000.0, 5.11),
+            coldest(9_000.0, 5.11),
+            coldest(9_000.0, 7.0),
+        );
+        println!(
+            "booster coldest rinse: 36 kW {large:.1} F, 9 kW {small:.1} F, busier {busier:.1} F"
+        );
+        assert!(large >= 180.0 && small < 180.0 && busier < small);
+    }
+
+    fn strip_lamp(element_w: f64) -> StripLampSpec {
+        StripLampSpec {
+            element_w,
+            element_diameter_m: 0.0085,
+            element_length_m: 0.91,
+            element_emissivity: 0.9,
+            reflector_absorptivity: 0.1,
+            width_m: 0.35,
+            length_m: 0.91,
+            height_m: 0.35,
+            shelf_sheet_m: 1.2e-3,
+        }
+    }
+
+    /// Six plated portions, 2 cm deep, under `spec` from 1:00 to 1:20, and what became of them.
+    fn plated(spec: StripLampSpec, setting: f64) -> (DayTrace, f64, f64) {
+        let mut food = patty_test(0, 1).food;
+        food.geometry = FoodGeometry::Slab {
+            thickness_m: 0.02,
+            area_m2: 0.012,
+            both_faces: false,
+        };
+        let d = OperatingDay {
+            step_s: 5.0,
+            settings: vec![(0.0, setting)],
+            loads: vec![FoodLoad {
+                at_s: 3_600.0,
+                duration_s: 1_200.0,
+                basket: 0,
+                food,
+                mass_kg: 0.75,
+                t0_k: f_to_k(165.0),
+            }],
+            ..day(5_400.0)
+        };
+        let lamp = DayAppliance::HeatLamp { spec, room_rh: 0.5 };
+        let t = with_cx(63, |cx| run_day(&lamp, &d, cx)).expect("lamp day");
+        let (core_k, dried) = t
+            .events
+            .iter()
+            .find_map(|e| match *e {
+                DayEvent::LoadOut {
+                    core_k,
+                    water_loss_fraction,
+                    ..
+                } => Some((core_k, water_loss_fraction)),
+                _ => None,
+            })
+            .expect("taken off");
+        (t, core_k, dried)
+    }
+
+    /// G0/G3: food under a lamp stays hotter than under a dark one, and hotter still under a
+    /// lower or a stronger one, but it dries faster; every watt is in the food, the shelf or
+    /// the room.
+    #[test]
+    fn a_strip_lamp_keeps_food_hot_and_dries_it() {
+        let (dark_day, dark_k, dark_dry) = plated(strip_lamp(800.0), 0.0);
+        let (lit_day, lit_k, lit_dry) = plated(strip_lamp(800.0), 1.0);
+        let low = StripLampSpec {
+            height_m: 0.2,
+            ..strip_lamp(800.0)
+        };
+        let (_, low_k, _) = plated(low, 1.0);
+        let (_, strong_k, strong_dry) = plated(strip_lamp(1_400.0), 1.0);
+        println!(
+            "lamp centre after 20 min [F]: dark {:.1}, 800 W {:.1}, lower {:.1}, 1400 W {:.1}; \
+             water lost {dark_dry:.4} {lit_dry:.4} {strong_dry:.4}; element {:.0} K",
+            k_to_f(dark_k),
+            k_to_f(lit_k),
+            k_to_f(low_k),
+            k_to_f(strong_k),
+            lit_day.medium_k[60]
+        );
+        assert!(dark_k < lit_k && lit_k < low_k && lit_k < strong_k);
+        assert!(dark_dry < lit_dry && lit_dry < strong_dry);
+        assert_eq!(dark_day.totals.electric_kwh, 0.0);
+        // Before the food goes on, over a shelf that is warm, the room gets all the input.
+        let k = lit_day
+            .t_s
+            .iter()
+            .position(|&t| t >= 3_595.0)
+            .expect("a step");
+        let to_room = lit_day.plume_w[k] + lit_day.radiant_w[k];
+        assert!((to_room / 800.0 - 1.0).abs() < 0.01, "{to_room} W of 800");
+        assert!(lit_day.totals.energy_residual_rel < 1.0e-9);
+    }
+
+    /// G2: the metal-sheath row of ASHRAE's infrared heater table (HVAC Systems and Equipment
+    /// 2020, ch. 16, table 2: 60 W/in on a 0.5 in rod, its sheath at 1550 F, 0.58 of the input
+    /// radiated), typical characteristics and not a record of one lamp. Nothing here is fitted
+    /// to it: with an oxidised sheath's emissivity the model runs about a tenth too cool and
+    /// radiates more of its input. The bounds hold those errors where they are.
+    #[test]
+    fn a_metal_sheath_runs_cooler_and_radiates_more_than_ashraes_typical_one() {
+        let length_m = 36.0 * 0.0254;
+        let spec = StripLampSpec {
+            element_w: 60.0 * 36.0,
+            element_diameter_m: 0.5 * 0.0254,
+            element_length_m: length_m,
+            width_m: 0.15,
+            length_m,
+            ..strip_lamp(1.0)
+        };
+        let (t, ..) = plated(spec, 1.0);
+        let ratio = t.medium_k[60] / f_to_k(1_550.0);
+        let radiated = t.radiant_w[60] / t.electric_w[60];
+        println!(
+            "lamp sheath: {:.0} K, {ratio:.3} of ASHRAE's; radiated {radiated:.3}",
+            t.medium_k[60]
+        );
+        assert!((0.85..0.95).contains(&ratio), "{ratio}");
+        assert!((0.58..0.85).contains(&radiated), "{radiated}");
+    }
+
+    #[test]
+    fn a_strip_lamp_refuses_what_it_cannot_do() {
+        let lamp = |spec: StripLampSpec| DayAppliance::HeatLamp { spec, room_rh: 0.5 };
+        let crowded = StripLampSpec {
+            element_length_m: 60.0,
+            ..strip_lamp(800.0)
+        };
+        assert!(refusal(&lamp(crowded), &day(60.0)).contains("more surface"));
+        let mut two_sided = patty_load(1, 30.0);
+        two_sided.at_s = 0.0;
+        two_sided.food.geometry = FoodGeometry::Slab {
+            thickness_m: 0.01,
+            area_m2: 0.012,
+            both_faces: true,
+        };
+        let e = refusal(
+            &lamp(strip_lamp(800.0)),
+            &OperatingDay {
+                loads: vec![two_sided.clone()],
+                ..day(60.0)
+            },
+        );
+        assert!(e.contains("one-sided slab"), "{e}");
+        let mut heaped = two_sided;
+        heaped.food.geometry = FoodGeometry::Slab {
+            thickness_m: 0.01,
+            area_m2: 0.012,
+            both_faces: false,
+        };
+        heaped.mass_kg = 20.0;
+        let e = refusal(
+            &lamp(strip_lamp(800.0)),
+            &OperatingDay {
+                loads: vec![heaped],
+                ..day(60.0)
+            },
+        );
+        assert!(e.contains("covers"), "{e}");
+        let held = OperatingDay {
+            setpoints: vec![(0.0, 350.0)],
+            ..day(60.0)
+        };
+        assert!(refusal(&lamp(strip_lamp(800.0)), &held).contains("no thermostat"));
+    }
+
+    /// A food of `card` as `both_faces` slabs `thickness_m` deep, a face of `area_m2`.
+    fn slabs(
+        card: &str,
+        family: crate::kitchen_food::ClosureFamily,
+        thickness_m: f64,
+        area_m2: f64,
+    ) -> FoodSpec {
+        let tsv = match card {
+            "cod-atlantic-fillet" => {
+                include_str!(
+                    "../../../data/matdb/kitchen-v1/foods/cod-atlantic-fillet/constitutive.tsv"
+                )
+            }
+            "bread-white-crumb" => {
+                include_str!(
+                    "../../../data/matdb/kitchen-v1/foods/bread-white-crumb/constitutive.tsv"
+                )
+            }
+            other => panic!("no card {other}"),
+        };
+        FoodSpec {
+            card: crate::kitchen_food::FoodCard::parse(card, tsv).expect("card"),
+            family,
+            geometry: FoodGeometry::Slab {
+                thickness_m,
+                area_m2,
+                both_faces: true,
+            },
+            n_cells: 20,
+        }
+    }
+
+    /// A 12 qt polycarbonate tub (Rubbermaid's, 10.5 by 11.3 by 7.75 in) with 8 kg of water. Its
+    /// wall is taken as 3 mm; tub and circulator as 2 kJ/K.
+    fn bath(element_w: f64, open_share: f64) -> WaterBathSpec {
+        WaterBathSpec {
+            element_w,
+            tub_m: [10.5 * 0.0254, 11.3 * 0.0254, 7.75 * 0.0254],
+            water_kg: 8.0,
+            wall_m: 0.003,
+            wall_w_m_k: 0.2,
+            skin_emissivity: 0.9,
+            tub_j_k: 2_000.0,
+            open_share,
+        }
+    }
+
+    fn bath_day(spec: &WaterBathSpec, setpoint_k: f64, d: &OperatingDay) -> DayTrace {
+        let bath = DayAppliance::WaterBath {
+            spec: spec.clone(),
+            setpoint_k,
+            room_rh: 0.4,
+        };
+        with_cx(76, |cx| run_day(&bath, d, cx)).expect("bath day")
+    }
+
+    /// Mean electricity between two times [W].
+    fn mean_w(t: &DayTrace, from_s: f64, to_s: f64) -> f64 {
+        t.mean_over(&t.electric_w, from_s, to_s)
+    }
+
+    fn through_s(t: &DayTrace) -> Option<f64> {
+        t.events.iter().find_map(|e| match *e {
+            DayEvent::Through { after_s, .. } => Some(after_s),
+            _ => None,
+        })
+    }
+
+    /// Fish `thickness_m` thick in a bath at 55 C, in at 4 C one hour after switch-on, for `for_s`.
+    fn fish_in_bath(thickness_m: f64, mass_kg: f64, for_s: f64) -> DayTrace {
+        let d = OperatingDay {
+            step_s: 10.0,
+            loads: vec![FoodLoad {
+                at_s: 3_600.0,
+                duration_s: for_s,
+                basket: 0,
+                food: slabs(
+                    "cod-atlantic-fillet",
+                    crate::kitchen_food::ClosureFamily::Muscle,
+                    thickness_m,
+                    0.015,
+                ),
+                mass_kg,
+                t0_k: 277.15,
+            }],
+            ..day(3_600.0 + for_s + 60.0)
+        };
+        bath_day(&bath(1_100.0, 0.0), 328.15, &d)
+    }
+
+    /// G2: a 12 qt tub of 8 L at 165 F in a room at 75 F, measured over 24 h
+    /// (amazingfoodmadeeasy.com, sous vide sleeve and power test): 0.79 kWh by the second hour
+    /// and 4.66 by the 24th under a lid, 0.84 and 5.12 under floating balls, so 176 and 194.5 W
+    /// between. The heater's input is taken from its first 45 min; the tub's size from its
+    /// catalogue; balls are taken to leave open what a hexagonal packing does, 9.3 %. Nothing is
+    /// fitted to the watts: the model draws an eighth and a twelfth too few. It leaves out the
+    /// circulator's own losses and the heat into the counter.
+    #[test]
+    fn a_water_bath_draws_about_a_tenth_less_than_one_was_measured_to() {
+        let held_w = |open_share: f64, hours: f64| {
+            let d = OperatingDay {
+                step_s: 60.0,
+                room_k: f_to_k(75.0),
+                ..day(3_600.0 * hours)
+            };
+            let t = bath_day(&bath(741.0, open_share), f_to_k(165.0), &d);
+            assert!(t.totals.energy_residual_rel < 1.0e-9);
+            let hottest = t.medium_k.iter().copied().fold(0.0, f64::max);
+            assert!(hottest < f_to_k(165.0) + 1.0e-6, "{hottest} K");
+            (mean_w(&t, 7_200.0, 3_600.0 * hours), t.totals)
+        };
+        let ((lid_w, lid), (balls_w, balls)) = (held_w(0.0, 24.0), held_w(0.093, 24.0));
+        let (open_w, _) = held_w(1.0, 4.0);
+        println!(
+            "case=bath lid_w={lid_w:.1} balls_w={balls_w:.1} open_w={open_w:.0} lid_kwh={:.2} \
+             balls_kwh={:.2} balls_lost_kg={:.2}",
+            lid.electric_kwh, balls.electric_kwh, balls.boiled_off_kg
+        );
+        assert!((0.83..0.93).contains(&(lid_w / 176.0)), "{lid_w} W");
+        assert!((0.87..0.97).contains(&(balls_w / 194.5)), "{balls_w} W");
+        // What the balls let out over a lid is their open share of what no cover lets out.
+        let share = (balls_w - lid_w) / (open_w - lid_w);
+        assert!((share / 0.093 - 1.0).abs() < 0.1, "{share}");
+        assert!(lid.boiled_off_kg == 0.0);
+        // What the meter gave and the room did not get is in the water and its tub.
+        let kept = (lid.electric_kwh - lid.room_heat_kwh) * 3.6e6;
+        let warmed = (8.0 * 4_185.0 + 2_000.0) * (f_to_k(165.0) - f_to_k(75.0));
+        assert!((kept / warmed - 1.0).abs() < 0.01, "{kept} J of {warmed}");
+    }
+
+    /// G2: the middle of a 27 mm piece of mahi-mahi in a bath at 55 C, read off the measured dots
+    /// of Baldwin's figure A.1 (douglasbaldwin.com/sous-vide.html). Computed for a wide slab of
+    /// cod, whose edges bring it nothing: 7 K behind after 10 min and 4 K after 25. G0/G3: the
+    /// middle never passes the bath, a thicker piece takes longer, and four times the fish pulls
+    /// the bath down further.
+    #[test]
+    fn fish_in_a_bath_warms_slower_than_measured_and_never_past_the_bath() {
+        for (minutes, measured_c) in [(5.0, 20.2), (10.0, 36.4), (15.0, 45.0), (25.0, 52.0)] {
+            let core_c = taken_out(&fish_in_bath(0.027, 0.3, 60.0 * minutes)).0 - 273.15;
+            println!("case=bath-fish min={minutes} core_c={core_c:.1} measured_c={measured_c}");
+            assert!((-9.0..0.0).contains(&(core_c - measured_c)), "{core_c} C");
+        }
+        let long = |thickness_m, mass_kg| {
+            let t = fish_in_bath(thickness_m, mass_kg, 21_600.0);
+            assert!(t.totals.energy_residual_rel < 1.0e-9);
+            let core_k = taken_out(&t).0;
+            assert!(core_k > 327.65 && core_k < 328.15 + 1.0e-6, "{core_k} K");
+            let low = t.t_s.iter().zip(&t.medium_k).filter(|(s, _)| **s > 3_600.0);
+            let low_k = low.map(|(_, k)| *k).fold(f64::INFINITY, f64::min);
+            (through_s(&t).expect("comes through") / 60.0, low_k)
+        };
+        let (one, more, thick) = (long(0.027, 0.3), long(0.027, 1.2), long(0.054, 0.3));
+        println!("case=bath-through one={one:?} four_times={more:?} twice_as_thick={thick:?}");
+        assert!(more.0 >= one.0 && more.1 < one.1);
+        assert!((3.0..4.2).contains(&(thick.0 / one.0)));
+    }
+
+    /// Centre temperature and share of its water lost of the first load to come out.
+    fn taken_out(t: &DayTrace) -> (f64, f64) {
+        t.events
+            .iter()
+            .find_map(|e| match *e {
+                DayEvent::LoadOut {
+                    core_k,
+                    water_loss_fraction,
+                    ..
+                } => Some((core_k, water_loss_fraction)),
+                _ => None,
+            })
+            .expect("a load came out")
+    }
+
+    /// A pop-up toaster for two slices, 900 W of nichrome ribbon on mica.
+    fn popup() -> ToasterSpec {
+        ToasterSpec {
+            element_w: 900.0,
+            slices: 2,
+            plane_m: [0.12, 0.12],
+            gap_m: 0.02,
+            element_diameter_m: 7.0e-4,
+            element_length_m: 10.0,
+            element_emissivity: 0.9,
+            reflector_absorptivity: 0.3,
+            case_kg: 1.0,
+            case_m2: 0.2,
+            case_emissivity: 0.3,
+            always_on: false,
+        }
+    }
+
+    /// Slices of 28 g with faces of 100 cm2, as thick as the card's density makes them.
+    fn toast(spec: &ToasterSpec, slices: f64, at_s: f64, for_s: f64, horizon_s: f64) -> DayTrace {
+        let bread = slabs(
+            "bread-white-crumb",
+            crate::kitchen_food::ClosureFamily::Dough,
+            0.028 / (252.88 * 0.01),
+            0.01,
+        );
+        let d = OperatingDay {
+            step_s: 2.0,
+            loads: vec![FoodLoad {
+                at_s,
+                duration_s: for_s,
+                basket: 0,
+                food: bread,
+                mass_kg: 0.028 * slices,
+                t0_k: 294.0,
+            }],
+            ..day(horizon_s)
+        };
+        let toaster = DayAppliance::Toaster {
+            spec: spec.clone(),
+            room_rh: 0.4,
+        };
+        with_cx(77, |cx| run_day(&toaster, &d, cx)).expect("toaster day")
+    }
+
+    /// Nine toasters browned the same bread to one colour for 12.3 to 16.0 % of its weight, 14.3 %
+    /// on average, in "1-2 minutes" (US patent 6,267,044; neither their input nor the slices'
+    /// weight is given, so this grades nothing). Here 900 W on two slices take about 3.8 min to
+    /// that. G0/G3: more input or a second free slot dries a slice further; the energy is in the
+    /// bread, its vapour and, once the case is cold again, the room.
+    #[test]
+    fn a_toaster_dries_its_slices_and_warms_the_room_with_the_rest() {
+        let lost = |spec: &ToasterSpec, slices: f64, for_s: f64, until_cold: bool| {
+            let ends_s = if until_cold { 14_400.0 } else { for_s + 30.0 };
+            let t = toast(spec, slices, 10.0, for_s, ends_s);
+            let tot = t.totals;
+            assert!(tot.energy_residual_rel < 1.0e-9);
+            let out = tot.food_kwh + tot.room_heat_kwh - tot.food_water_out_kg * 2.257e6 / 3.6e6;
+            let missing = 1.0 - out / tot.electric_kwh;
+            assert!(!until_cold || missing.abs() < 0.01, "{missing}");
+            100.0 * taken_out(&t).1 * 0.365
+        };
+        let strong = ToasterSpec {
+            element_w: 1_200.0,
+            ..popup()
+        };
+        let short = lost(&popup(), 2.0, 120.0, true);
+        let long = lost(&popup(), 2.0, 180.0, false);
+        let alone = lost(&popup(), 1.0, 120.0, false);
+        let hot = lost(&strong, 2.0, 120.0, false);
+        println!(
+            "case=toast lost_pct 2min={short:.1} 3min={long:.1} alone={alone:.1} 1200W={hot:.1}"
+        );
+        assert!((5.5..7.0).contains(&short) && (9.7..12.0).contains(&long));
+        assert!(alone > short && hot > short);
+    }
+
+    /// The fryer of Teruel et al. (Journal of Food Science 80, 2015): 1,300 W. Its size and
+    /// weight are not given there; these are typical of one basket.
+    fn air_fryer() -> AirFryerSpec {
+        AirFryerSpec {
+            element_w: 1_300.0,
+            cavity_m: [0.22, 0.22, 0.2],
+            metal_kg: 1.5,
+            insulation_m: 0.01,
+            insulation_w_m_k: 0.05,
+            vent_m3_s: 1.0e-3,
+            food_h_w_m2_k: 70.0,
+            differential_k: 5.0,
+        }
+    }
+
+    /// Potato strips 9 by 9 mm, as rods with the same surface for their volume, in at 20 C.
+    fn fries(spec: &AirFryerSpec, mass_kg: f64, for_s: f64, step_s: f64) -> DayTrace {
+        let mut load = patty_load(1, for_s);
+        load.food = FoodSpec {
+            card: crate::kitchen_food::FoodCard::parse(
+                "potato-russet-fry-cut",
+                include_str!(
+                    "../../../data/matdb/kitchen-v1/foods/potato-russet-fry-cut/constitutive.tsv"
+                ),
+            )
+            .expect("card"),
+            family: crate::kitchen_food::ClosureFamily::PlantTissue,
+            geometry: FoodGeometry::Cylinder {
+                radius_m: 0.0045,
+                length_m: 0.03,
+            },
+            n_cells: 20,
+        };
+        load.at_s = 600.0;
+        load.mass_kg = mass_kg;
+        load.t0_k = 293.15;
+        let d = OperatingDay {
+            step_s,
+            loads: vec![load],
+            ..day(600.0 + for_s + 60.0)
+        };
+        let fryer = DayAppliance::AirFryer {
+            spec: spec.clone(),
+            setpoint_k: 453.15,
+            room_rh: 0.4,
+        };
+        with_cx(78, |cx| run_day(&fryer, &d, cx)).expect("air fryer day")
+    }
+
+    /// G2: potato strips 9 by 9 by 30 mm in a 1,300 W air fryer at 180 C (Teruel and others 2015;
+    /// how much they put in is not stated): about 91 C in the middle after 3 min, boiling from about
+    /// 5.5, and 65, 44, 39 and 21 % of the first water left after 3, 6, 12 and 21 min. Nothing is
+    /// fitted, and it misses (frankensim-bzueu): the middle stays near 70 C, the strips dry too
+    /// slowly at first and too far by the end. The bounds hold those errors where they are. A
+    /// quarter of the assumed vent flow does not bring the middle to the boil. G0/G3: the energy
+    /// closes, and five times the food keeps more of its water.
+    #[test]
+    fn air_fried_potato_keeps_too_cool_a_middle_and_dries_too_far() {
+        let run = |spec: &AirFryerSpec, kg: f64, minutes: f64| {
+            let t = fries(spec, kg, 60.0 * minutes, 10.0);
+            assert!(t.totals.energy_residual_rel < 1.0e-9);
+            let (core_k, lost) = taken_out(&t);
+            (core_k - 273.15, 1.0 - lost)
+        };
+        let measured = [
+            (3.0, 91.0, 0.65, 0.04..0.18),
+            (6.0, 100.0, 0.44, 0.04..0.18),
+            (12.0, 100.0, 0.39, -0.23..-0.09),
+            (21.0, 100.0, 0.21, -0.23..-0.09),
+        ];
+        for (minutes, core_c, left, miss) in measured {
+            let (core, kept) = run(&air_fryer(), 0.1, minutes);
+            println!(
+                "case=air-fries min={minutes} core_c={core:.0} measured_c={core_c} \
+                 water_left={kept:.2} measured_left={left}"
+            );
+            assert!((-36.0..-18.0).contains(&(core - core_c)), "{core} C");
+            assert!(miss.contains(&(kept - left)), "{kept} of the water");
+        }
+        let tight = AirFryerSpec {
+            vent_m3_s: 2.5e-4,
+            ..air_fryer()
+        };
+        assert!(run(&tight, 0.1, 6.0).0 < 90.0);
+        assert!(run(&air_fryer(), 0.5, 12.0).1 > run(&air_fryer(), 0.1, 12.0).1);
+    }
+
+    /// A 1,000 W microwave oven's day: `load` in for `for_s`, in an oven of `output_w`.
+    fn microwaved(spec: &MicrowaveOvenSpec, load: FoodLoad, setting: f64) -> DayTrace {
+        let d = OperatingDay {
+            step_s: 2.0,
+            room_k: 293.15,
+            settings: vec![(0.0, setting)],
+            loads: vec![load],
+            ..day(600.0)
+        };
+        let oven = DayAppliance::Microwave {
+            spec: spec.clone(),
+            room_rh: 0.4,
+        };
+        with_cx(41, |cx| run_day(&oven, &d, cx)).expect("microwave day")
+    }
+
+    fn mash(for_s: f64) -> FoodLoad {
+        let (_, text) = crate::kitchen_food::find_food_card(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")),
+            "potato-yukon-gold",
+        )
+        .expect("potato card");
+        FoodLoad {
+            at_s: 0.0,
+            duration_s: for_s,
+            basket: 0,
+            food: FoodSpec {
+                card: crate::kitchen_food::FoodCard::parse("potato-yukon-gold", &text)
+                    .expect("potato"),
+                family: crate::kitchen_food::ClosureFamily::PlantTissue,
+                geometry: FoodGeometry::Slab {
+                    thickness_m: 0.020,
+                    area_m2: 0.014,
+                    both_faces: false,
+                },
+                n_cells: 20,
+            },
+            mass_kg: 0.3,
+            t0_k: 278.15,
+        }
+    }
+
+    /// Output a litre would take in an oven of `cavity_m` where 300 g of water in a 77 mm beaker
+    /// took `water_300g_w`.
+    fn rated_from_300_g(cavity_m: [f64; 3], water_300g_w: f64) -> f64 {
+        let oven = ReverberantOven::try_new(MICROWAVE_2450_MHZ_HZ, cavity_m, MICROWAVE_WALL_OHM_M)
+            .expect("cavity");
+        let cold = food_dielectric(1.0, 0.0, 273.15, 288.15).expect("water");
+        let lit = PI * 0.077 * 0.077 / 4.0 + 4.0 * 3.0e-4 / 0.077;
+        let small = body_absorption_m2(MICROWAVE_2450_MHZ_HZ, cold, lit, 3.0e-4).expect("300 g");
+        let litre =
+            fs_em::reverberant_oven::litre_test_load_m2(MICROWAVE_2450_MHZ_HZ, 0.0).expect("litre");
+        water_300g_w / oven.load_share(small) * oven.load_share(litre)
+    }
+
+    /// The data sheet of a 1,000 W counter oven (Amana RCS10DSE).
+    fn counter_microwave() -> MicrowaveOvenSpec {
+        MicrowaveOvenSpec {
+            output_w: 1_000.0,
+            input_w: 1_500.0,
+            cavity_m: [0.368, 0.216, 0.381],
+            underside_share: 0.0,
+        }
+    }
+
+    fn heated(t: &DayTrace) -> (f64, Option<f64>, Option<f64>, f64) {
+        t.events
+            .iter()
+            .find_map(|e| match *e {
+                DayEvent::Heated {
+                    mean_k,
+                    coldest_k,
+                    hottest_k,
+                    absorbed_j,
+                    ..
+                } => Some((mean_k, coldest_k, hottest_k, absorbed_j)),
+                _ => None,
+            })
+            .expect("a load came out")
+    }
+
+    /// Before anything boils, twice the output warms a tray twice as fast, whether it comes from
+    /// a stronger oven or from the power level.
+    #[test]
+    fn twice_the_microwave_power_warms_a_tray_twice_as_fast() {
+        let run = |output_w: f64, setting: f64| {
+            let spec = MicrowaveOvenSpec {
+                output_w,
+                ..counter_microwave()
+            };
+            let t = microwaved(&spec, mash(20.0), setting);
+            assert!(t.totals.energy_residual_rel < 1.0e-9);
+            let (mean_k, cold, hot, absorbed_j) = heated(&t);
+            println!(
+                "case=mw-power {output_w} x {setting}: {mean_k} {cold:?} {hot:?} {absorbed_j}"
+            );
+            assert!(hot.expect("a wide tray") < 370.0, "nothing boils yet");
+            (mean_k - 278.15, absorbed_j)
+        };
+        let (full, half, level) = (run(1_000.0, 1.0), run(500.0, 1.0), run(1_000.0, 0.5));
+        for low in [half, level] {
+            assert!(
+                (full.0 / low.0 - 2.0).abs() < 0.08,
+                "{} K, {} K",
+                full.0,
+                low.0
+            );
+            assert!(
+                (full.1 / low.1 - 2.0).abs() < 0.04,
+                "{} J, {} J",
+                full.1,
+                low.1
+            );
+        }
+    }
+
+    /// A bowl is heated evenly: its spots are not claimed, and its mean rise and the water it
+    /// boiled off account for the microwaves it took (3,675 J/(kg K) from its water and solids).
+    #[test]
+    fn a_bowl_in_the_microwave_has_a_mean_and_no_spots() {
+        let mut load = mash(60.0);
+        load.food.geometry = FoodGeometry::Cylinder {
+            radius_m: 0.045,
+            length_m: 0.045,
+        };
+        let t = microwaved(&counter_microwave(), load, 1.0);
+        let (mean_k, cold, hot, absorbed_j) = heated(&t);
+        assert_eq!((cold, hot), (None, None));
+        let kept_j = 0.3 * 3_675.0 * (mean_k - 278.15) + t.totals.food_water_out_kg * 2.4e6;
+        println!("case=mw-bowl mean_k={mean_k} absorbed_j={absorbed_j} accounted_j={kept_j}");
+        assert!((kept_j / absorbed_j - 1.0).abs() < 0.05);
+        assert!(absorbed_j < 60.0 * 1_000.0, "less than a litre takes");
+    }
+
+    /// A layer that has dried takes less of what falls on its side: its salt no longer dissolves.
+    /// 0.1446 is an integral over angles of Fresnel's formulas, made without this program.
+    #[test]
+    fn a_dried_layer_lets_side_light_through() {
+        let wet = food_dielectric(0.805, 0.010, 272.0, 330.0).expect("wet");
+        let dry = food_dielectric(0.02, 0.05, 272.0, 373.0).expect("dry");
+        let band = attenuation_and_penetration_depth(
+            MICROWAVE_2450_MHZ_HZ,
+            wet.eps_prime,
+            wet.total_eps_double_prime(MICROWAVE_2450_MHZ_HZ),
+        )
+        .expect("depth")
+        .1;
+        let (a, b) = (
+            side_absorbed(wet, band).expect("wet"),
+            side_absorbed(dry, band).expect("dry"),
+        );
+        let enters = diffuse_half_space_transmission(MICROWAVE_2450_MHZ_HZ, wet).expect("enters");
+        println!("case=mw-side wet={a} dry={b} enters={enters}");
+        assert!(
+            (a - enters).abs() < 1.0e-12,
+            "a wet band holds all that enters"
+        );
+        assert!((b - 0.1446).abs() < 1.0e-3, "a dry band takes {b}");
+    }
+
+    #[test]
+    fn what_a_microwave_oven_cannot_hold_is_refused() {
+        let refused = |load: FoodLoad, spec: &MicrowaveOvenSpec| {
+            let d = OperatingDay {
+                loads: vec![load],
+                ..day(600.0)
+            };
+            let oven = DayAppliance::Microwave {
+                spec: spec.clone(),
+                room_rh: 0.4,
+            };
+            with_cx(43, |cx| run_day(&oven, &d, cx)).expect_err("refused")
+        };
+        let mut wide = mash(60.0);
+        wide.mass_kg = 3.2;
+        let err = refused(wide, &counter_microwave());
+        assert!(err.contains("more than its floor"), "{err}");
+        let mut fine = mash(60.0);
+        fine.food.n_cells = 65;
+        let err = refused(fine, &counter_microwave());
+        assert!(err.contains("at most 64 cells"), "{err}");
+        let weak = MicrowaveOvenSpec {
+            input_w: 1_100.0,
+            ..counter_microwave()
+        };
+        let err = refused(mash(60.0), &weak);
+        assert!(err.contains("more than its input of 1100 W"), "{err}");
+    }
+
+    /// 300 g of mashed potato from 5 C in a 20 mm tray, weighed after 5 min in a 1,000 W and a
+    /// 650 W oven with mode stirrers, and probed 10 mm deep and 40 to 60 mm in from the side
+    /// (Budd, Hill and Hooper, "Modelling microwave cooking; theory and experiment",
+    /// <https://people.bath.ac.uk/mascjb/new2d.pdf>). Too much water leaves here in both ovens;
+    /// `MICROWAVE_GAP` tells the user.
+    #[test]
+    fn a_tray_of_mash_in_the_microwave_measured() {
+        // Their 300 g of water took 730 W and 615 W.
+        let run = |water_w: f64, underside_share: f64| {
+            let cavity_m = [0.368, 0.216, 0.381];
+            let spec = MicrowaveOvenSpec {
+                output_w: rated_from_300_g(cavity_m, water_w),
+                input_w: 1_550.0,
+                cavity_m,
+                underside_share,
+            };
+            let t = microwaved(&spec, mash(300.0), 1.0);
+            let coldest_k = heated(&t).1.expect("a one-sided slab has a coldest spot");
+            (taken_out(&t).1 * 0.3 * 0.805 * 1.0e3, coldest_k - 273.15)
+        };
+        let (lost_g, coldest_c) = run(730.0, 0.0);
+        println!("1000 W: lost {lost_g:.1} g (measured 45.95), coldest {coldest_c:.1} C");
+        assert!((52.0..64.0).contains(&lost_g), "{lost_g}");
+        // The probes read 70 to 97 C: warmer than a tray lit from above and the sides, cooler
+        // than one lit from below too.
+        assert!(coldest_c < 70.0, "{coldest_c}");
+        let (_, hung_c) = run(730.0, 1.0);
+        assert!(hung_c > 97.0, "{hung_c}");
+        let (lost_g, _) = run(615.0, 0.0);
+        println!("650 W: lost {lost_g:.1} g (measured 27.1)");
+        assert!((40.0..49.0).contains(&lost_g), "{lost_g}");
     }
 }

@@ -201,18 +201,66 @@ fn overlapping_solids_refuse_as_ambiguous_ownership() {
     });
 }
 
+type GeometricTets = std::collections::BTreeMap<u32, Vec<[[u64; 3]; 4]>>;
+
+// Keep both vertex and cell order. Sorting here could hide a change in the
+// assembly order and therefore in deterministic floating-point reductions.
+fn geometric_tets_for(
+    raw: &[RawMesh],
+    seeds: &[[f64; 3]],
+    region_ids: &[u32],
+) -> GeometricTets {
+    with_cx(|cx| {
+        let parts: Vec<Vec<[f64; 3]>> = raw.iter().map(|m| m.positions.clone()).collect();
+        let (vertices, remaps) = weld(&parts);
+        let mut regions = region_specs(raw, &remaps, seeds);
+        assert_eq!(regions.len(), region_ids.len());
+        for (region, &id) in regions.iter_mut().zip(region_ids) {
+            region.id = RegionId(id);
+        }
+        let plc = UnverifiedPlc::new(vertices, regions);
+        let audited = volumetricize(plc, VolumetricPolicy::fixture_default("m"), cx)
+            .expect("production mesher handles the mutated fixture");
+        let labeled = audited.labeled();
+        let positions = labeled.positions();
+        let mut by_region = GeometricTets::new();
+        for (tet, region) in labeled.tets().iter().zip(labeled.region_of_tet()) {
+            by_region
+                .entry(region.0)
+                .or_default()
+                .push(tet.map(|v| positions[v as usize].map(f64::to_bits)));
+        }
+        by_region
+    })
+}
+
 #[test]
 fn triangle_permutation_is_volume_invariant() {
+    let baseline = geometric_tets_for(
+        &load_committed(),
+        &[[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]],
+        &[1, 2],
+    );
     let mut raw = load_committed();
     for mesh in &mut raw {
         mesh.triangles.reverse();
     }
     let volumes = volumes_for(&raw, &[[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]]);
     assert_unit_cubes(&volumes);
+    assert_eq!(
+        geometric_tets_for(&raw, &[[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]], &[1, 2]),
+        baseline,
+        "triangle permutation must yield identical geometric tetrahedra"
+    );
 }
 
 #[test]
 fn vertex_permutation_with_remap_is_volume_invariant() {
+    let baseline = geometric_tets_for(
+        &load_committed(),
+        &[[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]],
+        &[1, 2],
+    );
     let mut raw = load_committed();
     for mesh in &mut raw {
         // Reverse vertex order and remap every triangle index to match:
@@ -235,6 +283,27 @@ fn vertex_permutation_with_remap_is_volume_invariant() {
     }
     let volumes = volumes_for(&raw, &[[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]]);
     assert_unit_cubes(&volumes);
+    assert_eq!(
+        geometric_tets_for(&raw, &[[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]], &[1, 2]),
+        baseline,
+        "vertex permutation with remap must yield identical geometric tetrahedra"
+    );
+}
+
+#[test]
+fn region_order_permutation_yields_identical_geometric_tets() {
+    let baseline = geometric_tets_for(
+        &load_committed(),
+        &[[0.5, 0.5, 0.5], [1.5, 0.5, 0.5]],
+        &[1, 2],
+    );
+    let mut raw = load_committed();
+    raw.reverse();
+    let permuted = geometric_tets_for(&raw, &[[1.5, 0.5, 0.5], [0.5, 0.5, 0.5]], &[2, 1]);
+    assert_eq!(
+        permuted, baseline,
+        "reversing region declaration and weld order must yield identical geometric tetrahedra per region"
+    );
 }
 
 #[test]

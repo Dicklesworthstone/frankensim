@@ -51,7 +51,7 @@ use fs_cli::kitchen_appliance::{
 };
 use fs_cli::kitchen_food::{
     Boundary, ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, Skin, Surface,
-    find_food_card, prolate_shape_factor, prolate_shells, prolate_surface_m2,
+    find_food_card, spheroid_shape_factor, spheroid_shells, spheroid_surface_m2,
 };
 use fs_multiphase::condensation::{DRY_AIR_MOLAR_MASS_KG_MOL_V1, WATER_MOLAR_MASS_KG_MOL_V1};
 use fs_multiphase::{
@@ -112,7 +112,7 @@ fn potato_shape(g: FoodGeometry) -> (f64, f64, f64) {
         ),
         FoodGeometry::Spheroid { radius_m, aspect } => (
             radius_m,
-            prolate_surface_m2(radius_m, aspect),
+            spheroid_surface_m2(radius_m, aspect),
             PI * radius_m * radius_m * aspect.cbrt(),
         ),
         other => panic!("an oven potato is a sphere or a spheroid, not {other:?}"),
@@ -1339,11 +1339,19 @@ fn band_solve(lu: &[f64], m: usize, bw: usize, x: &mut [f64]) {
 /// the scale factors are h_xi = h_eta = c (sinh^2 xi + sin^2 eta)^1/2 and h_phi = c sinh xi sin
 /// eta, so the cell volumes, the face conductances and the surface areas are exact integrals.
 /// Second-order backward differences in Fo, with a first-order implicit first step.
+///
+/// An aspect below 1 is a flattened (oblate) spheroid, its axis of revolution the short one, on
+/// oblate coordinates: z = c sinh xi cos eta and r = c cosh xi sin eta, h_xi = h_eta =
+/// c (sinh^2 xi + cos^2 eta)^1/2 and h_phi = c cosh xi sin eta, xi from the focal disc.
 #[allow(clippy::too_many_lines)]
 fn spheroid_centre_fo(aspect: f64, bi: f64, theta_end: f64, n: usize, dfo: f64) -> f64 {
+    let flat = aspect < 1.0;
     let (b, a) = (aspect.powf(-1.0 / 3.0), aspect.powf(2.0 / 3.0));
-    let c = (a * a - b * b).sqrt();
-    let xi0 = (b / a).atanh();
+    let c = (a * a - b * b).abs().sqrt();
+    let xi0 = (if flat { a / b } else { b / a }).atanh();
+    // h_phi = c round(xi) sin eta, and its integral over xi.
+    let round = |x: f64| if flat { x.cosh() } else { x.sinh() };
+    let along = |x: f64| if flat { x.sinh() } else { x.cosh() };
     let nf = n as f64;
     let xf: Vec<f64> = (0..=n)
         .map(|i| (i as f64 / nf * xi0.sinh()).asinh())
@@ -1351,14 +1359,27 @@ fn spheroid_centre_fo(aspect: f64, bi: f64, theta_end: f64, n: usize, dfo: f64) 
     let ef: Vec<f64> = (0..=n).map(|j| j as f64 / nf * 0.5 * PI).collect();
     let xc: Vec<f64> = (0..n).map(|i| 0.5 * (xf[i] + xf[i + 1])).collect();
     let ec: Vec<f64> = (0..n).map(|j| 0.5 * (ef[j] + ef[j + 1])).collect();
-    let sh3 = |x: f64| x.cosh().powi(3) / 3.0 - x.cosh();
-    let sn3 = |e: f64| e.cos().powi(3) / 3.0 - e.cos();
+    // Integrals of sinh^2 xi round(xi), and of sin^3 eta or (flattened) cos^2 eta sin eta.
+    let sh3 = |x: f64| {
+        if flat {
+            x.sinh().powi(3) / 3.0
+        } else {
+            x.cosh().powi(3) / 3.0 - x.cosh()
+        }
+    };
+    let sn3 = |e: f64| {
+        if flat {
+            -e.cos().powi(3) / 3.0
+        } else {
+            e.cos().powi(3) / 3.0 - e.cos()
+        }
+    };
     let idx = |i: usize, j: usize| i * n + j;
     let m = n * n;
     let mut vol = vec![0.0; m];
     for i in 0..n {
         for j in 0..n {
-            let (s3, s1) = (sh3(xf[i + 1]) - sh3(xf[i]), xf[i + 1].cosh() - xf[i].cosh());
+            let (s3, s1) = (sh3(xf[i + 1]) - sh3(xf[i]), along(xf[i + 1]) - along(xf[i]));
             let (e1, e3) = (ef[j].cos() - ef[j + 1].cos(), sn3(ef[j + 1]) - sn3(ef[j]));
             vol[idx(i, j)] = 2.0 * PI * c.powi(3) * (s3 * e1 + s1 * e3);
         }
@@ -1367,14 +1388,27 @@ fn spheroid_centre_fo(aspect: f64, bi: f64, theta_end: f64, n: usize, dfo: f64) 
     let total: f64 = vol.iter().sum();
     assert!((total / (2.0 * PI / 3.0) - 1.0).abs() < 1e-12, "{total}");
     // Surface: 2 pi c^2 sinh xi0 times the integral of (B - u^2)^1/2 in u = cos eta, with
-    // B = cosh^2 xi0; the half spheroid's area is pi b^2 (1 + a asin(e) / (b e)).
-    let big_b = xi0.cosh().powi(2);
-    let prim = |u: f64| 0.5 * u * (big_b - u * u).sqrt() + 0.5 * big_b * (u / big_b.sqrt()).asin();
+    // B = cosh^2 xi0; the half spheroid's area is pi b^2 (1 + a asin(e) / (b e)). Flattened:
+    // 2 pi c^2 cosh xi0 times the integral of (B + u^2)^1/2 with B = sinh^2 xi0, and
+    // pi b^2 (1 + (a/b)^2 atanh(e) / e).
+    let big_b = along(xi0).powi(2);
+    let prim = |u: f64| {
+        if flat {
+            0.5 * u * (big_b + u * u).sqrt() + 0.5 * big_b * (u / big_b.sqrt()).asinh()
+        } else {
+            0.5 * u * (big_b - u * u).sqrt() + 0.5 * big_b * (u / big_b.sqrt()).asin()
+        }
+    };
     let area: Vec<f64> = (0..n)
-        .map(|j| 2.0 * PI * c * c * xi0.sinh() * (prim(ef[j].cos()) - prim(ef[j + 1].cos())))
+        .map(|j| 2.0 * PI * c * c * round(xi0) * (prim(ef[j].cos()) - prim(ef[j + 1].cos())))
         .collect();
-    let e = (1.0 - b * b / (a * a)).sqrt();
-    let half_area = PI * b * b * (1.0 + a * e.asin() / (b * e));
+    let half_area = if flat {
+        let e = (1.0 - a * a / (b * b)).sqrt();
+        PI * b * b * (1.0 + (a / b).powi(2) * e.atanh() / e)
+    } else {
+        let e = (1.0 - b * b / (a * a)).sqrt();
+        PI * b * b * (1.0 + a * e.asin() / (b * e))
+    };
     let area_sum: f64 = area.iter().sum();
     assert!(
         (area_sum / half_area - 1.0).abs() < 1e-9,
@@ -1394,12 +1428,12 @@ fn spheroid_centre_fo(aspect: f64, bi: f64, theta_end: f64, n: usize, dfo: f64) 
         for i in 0..n {
             for j in 0..n {
                 if i + 1 < n {
-                    let g = 2.0 * PI * c * xf[i + 1].sinh() * (ef[j].cos() - ef[j + 1].cos())
+                    let g = 2.0 * PI * c * round(xf[i + 1]) * (ef[j].cos() - ef[j + 1].cos())
                         / (xc[i + 1] - xc[i]);
                     couple(idx(i, j), idx(i + 1, j), g);
                 }
                 if j + 1 < n {
-                    let g = 2.0 * PI * c * ef[j + 1].sin() * (xf[i + 1].cosh() - xf[i].cosh())
+                    let g = 2.0 * PI * c * ef[j + 1].sin() * (along(xf[i + 1]) - along(xf[i]))
                         / (ec[j + 1] - ec[j]);
                     couple(idx(i, j), idx(i, j + 1), g);
                 }
@@ -1408,7 +1442,7 @@ fn spheroid_centre_fo(aspect: f64, bi: f64, theta_end: f64, n: usize, dfo: f64) 
         for j in 0..n {
             let p = idx(n - 1, j);
             let half =
-                2.0 * PI * c * xi0.sinh() * (ef[j].cos() - ef[j + 1].cos()) / (xi0 - xc[n - 1]);
+                2.0 * PI * c * round(xi0) * (ef[j].cos() - ef[j + 1].cos()) / (xi0 - xc[n - 1]);
             band[p * w + bw] += 1.0 / (1.0 / half + 1.0 / (bi * area[j]));
         }
         for (p, v) in vol.iter().enumerate() {
@@ -1418,7 +1452,7 @@ fn spheroid_centre_fo(aspect: f64, bi: f64, theta_end: f64, n: usize, dfo: f64) 
         band
     };
     let (euler, bdf2) = (build(1.0), build(1.5));
-    let centre = idx(0, n - 1);
+    let centre = idx(0, if flat { 0 } else { n - 1 });
     let (mut old, mut now) = (vec![1.0; m], vec![1.0; m]);
     let (mut fo, mut first) = (0.0_f64, true);
     loop {
@@ -1614,7 +1648,7 @@ fn shells_centre_fo(geometry: Geometry1d, bi: f64, theta_end: f64, n: usize, dfo
     }
 }
 
-/// frankensim-jm0o9.2.13: the potato the convection ovens run (`prolate_shells`: similar shells
+/// frankensim-jm0o9.2.13: the potato the convection ovens run (`spheroid_shells`: similar shells
 /// with the spheroid's own surface and volume and a fitted shape factor) against the converged
 /// prolate-spheroidal solution of the same body (`spheroid_centre_fo`, frankensim-jm0o9.1.12.8),
 /// at constant properties on the equal-volume radius:
@@ -1623,18 +1657,22 @@ fn shells_centre_fo(geometry: Geometry1d, bi: f64, theta_end: f64, n: usize, dfo
 /// - at the russets' aspect 2.2 the centre time is within 2 % over the declared window,
 ///   Bi 1.5-2.5 and theta_end 0.3-0.55 (F1496 and F2861 convection sit at Bi 2.0, theta 0.52);
 /// - planted: outside the window (Bi 8, theta 0.7) the error passes 2 %, so the window is real;
+/// - flattened bodies (frankensim-vnvos: a loaf, a bun): every row reproduces the exact centre
+///   time at its own fitting point (a held surface, theta 1/16) within 0.3 %; away from it (Bi 1
+///   and up, theta 1/2 to 1/16) the error stays under 5 % at aspect 0.5 and 17 % at 0.23, and a
+///   slab of the loaf's height is worse than that at 0.5;
 /// - the area-to-volume test: the food body's own outer face and volume give the spheroid's
 ///   S/V within 1e-12; a sphere whose radius is shrunk to the spheroid's centre time (a radius
 ///   multiplier standing in for shape) misses it by more than 1 %.
 #[test]
-fn prolate_shells_match_the_exact_spheroid() {
+fn spheroid_shells_match_the_exact_spheroid() {
     const N_EXACT: usize = 48;
     const N_SHELLS: usize = 400;
     let exact = |aspect: f64, bi: f64, th: f64| {
         spheroid_centre_fo(aspect.max(1.0001), bi, th, N_EXACT, 1.0e-3)
     };
     let shells = |aspect: f64, bi: f64, th: f64| {
-        let geometry = prolate_shells(1.0, aspect).expect("shells");
+        let geometry = spheroid_shells(1.0, aspect).expect("shells");
         shells_centre_fo(geometry, bi, th, N_SHELLS, 2.0e-4)
     };
     // Aspect 1 is the sphere.
@@ -1650,7 +1688,7 @@ fn prolate_shells_match_the_exact_spheroid() {
         println!(
             "case=potato-shells-table aspect={aspect} kappa={:.5} fo_shells={fo_shells:.5} \
              fo_exact={fo_exact:.5} err_pct={:+.3}",
-            prolate_shape_factor(aspect).expect("in range"),
+            spheroid_shape_factor(aspect).expect("in range"),
             100.0 * err
         );
         assert!(err.abs() < 3.0e-3, "aspect {aspect}: {err}");
@@ -1669,6 +1707,40 @@ fn prolate_shells_match_the_exact_spheroid() {
         );
         assert!(err.abs() < 0.02, "Bi {bi}, theta {th}: {err}");
     }
+    // Flattened bodies under a held surface.
+    const HELD: f64 = 1.0e6;
+    let flat = |aspect: f64, bi: f64, th: f64| spheroid_centre_fo(aspect, bi, th, 64, 5.0e-4);
+    for aspect in [0.2, 0.25, 0.3, 0.35, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9] {
+        let (fo_shells, fo_exact) = (shells(aspect, HELD, 0.0625), flat(aspect, HELD, 0.0625));
+        let err = fo_shells / fo_exact - 1.0;
+        println!(
+            "case=loaf-shells-table aspect={aspect} kappa={:.5} fo_shells={fo_shells:.5} \
+             fo_exact={fo_exact:.5} err_pct={:+.3}",
+            spheroid_shape_factor(aspect).expect("in range"),
+            100.0 * err
+        );
+        assert!(err.abs() < 3.0e-3, "aspect {aspect}: {err}");
+    }
+    for (aspect, most) in [(0.5, 0.05), (0.4, 0.08), (0.23, 0.17)] {
+        for (bi, th) in [(1.0, 0.5), (2.0, 0.25), (5.0, 0.0625), (HELD, 0.5)] {
+            let err = shells(aspect, bi, th) / flat(aspect, bi, th) - 1.0;
+            println!(
+                "case=loaf-shells-window aspect={aspect} bi={bi} theta={th} err_pct={:+.3}",
+                100.0 * err
+            );
+            assert!(
+                err.abs() < most,
+                "aspect {aspect}, Bi {bi}, theta {th}: {err}"
+            );
+        }
+    }
+    // A slab as high as the aspect-0.5 body, its half height 0.5^(2/3): theta = (4/pi)
+    // exp(-(pi/2)^2 Fo / L^2) at the centre under a held surface.
+    let slab = (0.5_f64.powf(2.0 / 3.0) * 2.0 / PI).powi(2) * (4.0 / (PI * 0.0625)).ln();
+    let slab_err = slab / flat(0.5, HELD, 0.0625) - 1.0;
+    println!("case=loaf-slab aspect=0.5 err_pct={:+.3}", 100.0 * slab_err);
+    assert!(slab_err > 0.05, "a slab of the loaf's height: {slab_err}");
+
     let outside = shells(RUSSET_ASPECT, 8.0, 0.7) / exact(RUSSET_ASPECT, 8.0, 0.7) - 1.0;
     println!(
         "case=potato-shells-outside aspect={RUSSET_ASPECT} bi=8 theta=0.7 err_pct={:+.3}",
@@ -1690,7 +1762,7 @@ fn prolate_shells_match_the_exact_spheroid() {
     let g = body.solver().geometry();
     let volume: f64 = body.state().cells.iter().map(|c| c.volume_m3).sum();
     let model = g.face_area_m2(g.extent_m()) / volume;
-    let declared = prolate_surface_m2(radius_m, aspect) / (4.0 / 3.0 * PI * radius_m.powi(3));
+    let declared = spheroid_surface_m2(radius_m, aspect) / (4.0 / 3.0 * PI * radius_m.powi(3));
     let shrunk = radius_m * (exact(aspect, 2.0, 0.52) / exact(1.0, 2.0, 0.52)).sqrt();
     println!(
         "case=potato-shells-area-to-volume model={model:.3} declared={declared:.3} \

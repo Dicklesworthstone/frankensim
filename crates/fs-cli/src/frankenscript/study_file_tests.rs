@@ -63,7 +63,7 @@ fn elasticity_source() -> String {
         .replace(":mesh-level 5", ":mesh-level 2")
         .replace(":max-iterations 32", ":max-iterations 1")
         .replace(":steps 32", ":steps 1")
-        .replace(":move-cells 0.35", ":move-cells 0.05")
+        .replace(":move-cells 0.5", ":move-cells 0.05")
         .replace(":nucleation-period 4", ":nucleation-period 0")
 }
 

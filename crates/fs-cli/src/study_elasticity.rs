@@ -35,6 +35,9 @@ use continuation::drive;
 #[path = "study_elasticity/assessment.rs"]
 mod assessment;
 
+#[path = "study_elasticity/stiffness_limit.rs"]
+mod stiffness_limit;
+
 #[path = "study_elasticity/field_export.rs"]
 mod field_export;
 
@@ -48,6 +51,8 @@ const STRESS3_DRIVER: &str = "stress-sdf3-elasticity-study-v1";
 const LOAD_SPACE3_DRIVER: &str = "load-space-sdf3-elasticity-study-v1";
 const AFFINE_LOAD_SPACE3_DRIVER: &str = "affine-load-space-sdf3-elasticity-study-v1";
 const RECEIPT_KIND: &str = "study-run-receipt";
+/// Most updates one study may declare; its wall-clock budget still ends it.
+const MAX_STEPS: usize = 256;
 const MAX_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024;
 /// Reported (never enforced) tolerance on the final material area of the
 /// augmented-Lagrangian mode: 1% of the design box.
@@ -511,10 +516,10 @@ fn validate_model(spec: &ElasticitySpec) -> Result<()> {
         }
     }
     let physics = base.physics.as_ref().expect("physics");
-    if physics.physics_type != "elasticity-2d" || !(2..=5).contains(&physics.mesh_level) {
+    if physics.physics_type != "elasticity-2d" || !(2..=6).contains(&physics.mesh_level) {
         return Err(fail(
             "cli-study-elasticity-physics",
-            "supported elasticity envelope is elasticity-2d at mesh level 2..=5",
+            "supported elasticity envelope is elasticity-2d at mesh level 2..=6",
         ));
     }
     if !(spec.youngs_pa.is_finite() && spec.youngs_pa > 0.0) {
@@ -580,13 +585,13 @@ fn validate_model(spec: &ElasticitySpec) -> Result<()> {
         ));
     }
     if spec.steps == 0
-        || spec.steps > 32
+        || spec.steps > MAX_STEPS
         || spec.steps > spec.max_iterations
-        || spec.max_iterations > 32
+        || spec.max_iterations > MAX_STEPS
     {
         return Err(fail(
             "cli-study-elasticity-budget",
-            "elasticity v1 admits 1..=32 steps and max-iterations must cover the declared steps",
+            "elasticity v1 admits 1..=256 steps and max-iterations must cover the declared steps",
         ));
     }
     if !spec.wall_s.is_finite() || spec.wall_s <= 0.0 || spec.memory_bytes < 128 * 1024 * 1024 {
@@ -659,11 +664,11 @@ fn budget(text: Option<&str>) -> Result<Option<usize>> {
         value
             .parse::<usize>()
             .ok()
-            .filter(|n| *n > 0 && *n <= 32)
+            .filter(|n| *n > 0 && *n <= MAX_STEPS)
             .ok_or_else(|| {
                 fail(
                     "cli-study-elasticity-budget-override",
-                    "--budget must be an integer in 1..=32",
+                    "--budget must be an integer in 1..=256",
                 )
             })
     })
@@ -709,8 +714,10 @@ fn render(out: Outcome, mode: OutputMode) -> CommandOutput {
             out.status, out.pointer, out.pointer, out.receipt
         ),
         OutputMode::Text => format!(
-            "command=study\nstatus={}\nrun={}\nauthority=estimated-elasticity\n",
-            out.status, out.pointer
+            "command=study\nstatus={}\nrun={}\nauthority=estimated-elasticity\n{}",
+            out.status,
+            out.pointer,
+            stiffness_limit::text(&out.receipt)
         ),
     };
     CommandOutput {
@@ -718,6 +725,18 @@ fn render(out: Outcome, mode: OutputMode) -> CommandOutput {
         stdout,
         stderr: String::new(),
     }
+}
+
+/// The outcome, and in text what the search found.
+fn shown(
+    out: Outcome,
+    ledger: &Path,
+    override_text: Option<&str>,
+    mode: OutputMode,
+) -> CommandOutput {
+    let mut out = render(out, mode);
+    crate::run_answer::add_shape_search(&mut out, ledger, override_text.is_some(), mode);
+    out
 }
 
 fn snapshot(phi: &GridSdf) -> u64 {
@@ -788,6 +807,21 @@ fn persist(
         spec.final_dwr.then(|| assessment::max_solves(spec)),
     );
     let goal_error_html = assessment::html(evidence.final_dwr.as_ref(), spec.final_dwr);
+    let design = report
+        .compliance
+        .last()
+        .copied()
+        .zip(report.volume.last().copied())
+        .or_else(|| {
+            evidence
+                .projected_current()
+                .map(|state| (state.compliance, state.volume))
+        });
+    let assessing = Instant::now();
+    let quality = stiffness_limit::assess(spec, phi, status, design, spec.wall_s - wall_s);
+    let wall_s = wall_s + assessing.elapsed().as_secs_f64();
+    let quality_json = stiffness_limit::json(quality.as_ref());
+    let quality_html = stiffness_limit::html(quality.as_ref());
     let no_claim = if spec.projected.is_some() {
         continuation::PROJECTED_SCOPE
     } else {
@@ -858,7 +892,7 @@ fn persist(
         _ => (String::new(), String::new()),
     };
     let summary = format!(
-        "{{\"driver\":{DRIVER:?},\"study_id\":\"{}\",\"status\":{status:?},\"iterations_completed\":{count},\"target_iterations\":{},\"final_compliance_j\":{final_compliance},\"final_material_area_m2\":{}{volume_fields},\"snapshot\":\"{final_snapshot:#018x}\",\"trace_hash\":\"{}\",\"authority\":\"Estimated\",\"no_claim\":{}{constraints}{goal_error}}}",
+        "{{\"driver\":{DRIVER:?},\"study_id\":\"{}\",\"status\":{status:?},\"iterations_completed\":{count},\"target_iterations\":{},\"final_compliance_j\":{final_compliance},\"final_material_area_m2\":{}{volume_fields},\"snapshot\":\"{final_snapshot:#018x}\",\"trace_hash\":\"{}\",\"authority\":\"Estimated\",\"no_claim\":{}{constraints}{goal_error}{quality_json}}}",
         spec.id.to_hex(),
         spec.steps,
         final_volume.map_or("null".to_string(), |value| format!("{value:.17e}")),
@@ -882,15 +916,18 @@ fn persist(
         );
     }
     let html = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Elasticity topology study</title><body><h1>Free-boundary 2-D elasticity topology study</h1><p>Status: {status}. {count}/{} iterations. Estimated.</p><p>{no_claim}</p>{constraint_html}{volume_html}<p>Final discrete compliance: {final_compliance} J.</p>{goal_error_html}{}<table><tr><th>Iteration</th><th>Compliance J</th><th>Material area m²</th><th>Snapshot</th></tr>{table}</table><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Elasticity topology study</title><body><h1>Free-boundary 2-D elasticity topology study</h1><p>Status: {status}. {count}/{} iterations. Estimated.</p><p>{no_claim}</p>{constraint_html}{volume_html}<p>Final discrete compliance: {final_compliance} J.</p>{quality_html}{goal_error_html}{}<table><tr><th>Iteration</th><th>Compliance J</th><th>Material area m²</th><th>Snapshot</th></tr>{table}</table><p>Trace: {}</p></body></html>",
         spec.steps,
         geometry_svg(phi),
         trace.to_hex()
     );
-    let package = EvidencePackage::new(Provenance::new(
+    let mut package = EvidencePackage::new(Provenance::new(
         format!("fs-cli/{}+{DRIVER}", env!("CARGO_PKG_VERSION")),
         hash_bytes(include_bytes!("../../../constellation.lock")).to_hex(),
     ));
+    for claim in quality.iter().flat_map(stiffness_limit::Quality::claims) {
+        package = package.with_claim(claim);
+    }
     let package_json = package
         .to_json()
         .map_err(|error| fail("cli-study-elasticity-package", error.to_string()))?;
@@ -924,7 +961,7 @@ fn persist(
     }
     let previous_json = predecessor.map_or("null".to_string(), |hash| quoted(&hash.to_hex()));
     let receipt = format!(
-        "{{\"schema\":{STUDY_RUN_RECEIPT_SCHEMA:?},\"driver\":{DRIVER:?},\"study_id\":\"{}\",\"status\":{status:?},\"source\":\"{}\",\"iterations_completed\":{count},\"target_iterations\":{},\"trace_hash\":\"{}\",\"predecessor\":{previous_json},\"continuation\":{continuation}{refs}}}",
+        "{{\"schema\":{STUDY_RUN_RECEIPT_SCHEMA:?},\"driver\":{DRIVER:?},\"study_id\":\"{}\",\"status\":{status:?},\"source\":\"{}\",\"iterations_completed\":{count},\"target_iterations\":{},\"trace_hash\":\"{}\",\"predecessor\":{previous_json},\"continuation\":{continuation}{refs}{quality_json}}}",
         spec.id.to_hex(),
         source_hash.to_hex(),
         spec.steps,
@@ -1261,7 +1298,7 @@ impl PreparedStudy {
             PreparedModel::Spatial(spec) => spec.run(ledger_path, cap, &CancelGate::new()),
         });
         match result {
-            Ok(out) => render(out, mode),
+            Ok(out) => shown(out, ledger_path, override_text, mode),
             Err(error) => failure_output("study", mode, error),
         }
     }
@@ -1338,7 +1375,7 @@ pub(crate) fn study_path(
         start(&spec, ledger_path, cap, &CancelGate::new())
     })();
     match result {
-        Ok(out) => render(out, mode),
+        Ok(out) => shown(out, ledger_path, override_text, mode),
         Err(error) => failure_output("study", mode, error),
     }
 }
@@ -1383,7 +1420,7 @@ pub(crate) fn resume_path(
         drive(&spec, &ledger, cap, &CancelGate::new(), Some(&old))
     })();
     match result {
-        Ok(out) => render(out, mode),
+        Ok(out) => shown(out, path, override_text, mode),
         Err(error) => failure_output("study", mode, error),
     }
 }
@@ -1613,13 +1650,10 @@ mod tests {
     #[test]
     fn canonical_fixture_is_explicit_and_admitted() {
         let spec = parse(FIXTURE).expect("canonical elasticity fixture");
-        // 32 steps at mesh level 5. With the scheduled area projection
-        // (q61wp.16.1) the bracket reaches its 0.45 target by about step 12
-        // and holds it; 20/24/28/32 steps all end feasible. Level 5, not 4:
-        // at 16x16 the loop plateaus (+4.6% vs the first feasible design),
-        // while at 32x32 compliance falls to 48.07 J (-21.7%). With
-        // exchange-rate hole nucleation (6 holes) it ends at 23.38 J, -31.1% vs
-        // its first feasible design at the same area (measured 2026-09-28).
+        // 32 steps at mesh level 5 reach the 0.45 target by about step 12 and
+        // hold it. They end at 11.95 J, or 12.39 J on a grid twice as fine, 18 %
+        // above the proved limit of 10.49 J for that area (2026-12-22). Level 5,
+        // not 4: a 16x16 grid is too coarse for the holes to form.
         assert_eq!(spec.steps, 32);
         assert_eq!(spec.load_direction, [0.0, -1.0]);
         assert_eq!(spec.base.physics.as_ref().unwrap().mesh_level, 5);
@@ -1629,7 +1663,7 @@ mod tests {
     fn missing_material_or_optimizer_field_refuses() {
         for field in [
             "    :youngs-modulus-pa 70000000000.0\n",
-            "    :move-cells 0.35\n",
+            "    :move-cells 0.5\n",
             "    :load-band (0.375 0.625))\n",
         ] {
             let bad = FIXTURE.replace(field, "");

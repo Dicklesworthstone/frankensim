@@ -8,16 +8,21 @@
 //! physics; a CLI-shaped mock is not substituted for an integrated workflow.
 
 mod acnet_command;
+mod as_built_command;
 mod assembly_run;
 mod assimilate_command;
 mod assimilate_joint_drift;
+mod assimilate_run;
+mod beside;
 pub mod blind_validation;
+mod calibration;
 mod cards;
 mod chiller_map;
 mod cht_command;
 mod cinematic;
 mod cli_output;
 mod compare;
+mod csv_table;
 mod discover;
 mod electrothermal_command;
 mod explain_card;
@@ -25,9 +30,12 @@ mod export_cmd;
 mod fan_map;
 mod frankenscript;
 pub mod frustum_parity;
+mod help;
 mod import;
 mod json_read;
+mod kept_run;
 pub mod kitchen_appliance;
+mod kitchen_burner_emissions;
 pub mod kitchen_capex_demand;
 pub mod kitchen_cfd_tables;
 pub mod kitchen_checkup;
@@ -38,12 +46,14 @@ pub mod kitchen_cooling;
 pub mod kitchen_delivery;
 pub mod kitchen_electrical;
 pub mod kitchen_exemplar_runner;
+mod kitchen_file;
 pub mod kitchen_food;
 pub mod kitchen_heat;
 pub mod kitchen_motion;
 pub mod kitchen_ops;
 mod kitchen_opt_command;
 pub mod kitchen_porous3d;
+mod kitchen_recipe;
 pub mod kitchen_run;
 mod kitchen_run_cli;
 pub mod kitchen_rush;
@@ -54,11 +64,16 @@ pub mod kitchen_uq_command;
 pub mod kitchen_vent;
 pub mod kitchen_wave4_portability;
 pub mod kitchen_whatif;
+mod layers_command;
 mod ledger_audit;
+mod live;
 mod machine_bearing;
+mod material_command;
 mod material_state_input;
+mod modes_command;
 mod moist_air;
 mod network_command;
+mod open_file;
 mod package;
 pub mod partition_ledger;
 pub mod preflight_budget;
@@ -66,17 +81,23 @@ pub mod preflight_cli;
 mod recompute_fork;
 mod report;
 mod rs205;
+mod run_answer;
+mod short_form;
 mod solve;
 mod stage_driver;
+#[cfg(feature = "structure")]
+mod structure_run;
 mod study;
 mod surrogate_command;
 mod surrogate_govern;
+mod surrogate_standing;
 mod system_command;
 mod system_ledger;
 mod uq_command;
 pub mod version_info;
 mod voi_settle;
 pub mod vv_harvest;
+mod what_would_change;
 pub mod workflow_fsim_lowering;
 mod workflow_ledger;
 
@@ -112,6 +133,7 @@ pub use solve::{
     SolveRunId, SolveRunStatus, SolveStage, StageSummary, resume_solve,
     resume_solve_with_cancellation_plan, run_solve, run_solve_with_cancellation_plan,
 };
+pub use study::seismic_frame;
 pub use system_command::{SystemScene, SystemSceneError};
 pub use system_ledger::SYSTEM_RUN_RECEIPT_SCHEMA;
 pub use workflow_ledger::{COOLING_CHT_RUN_RECEIPT_SCHEMA, KITCHEN_RUN_RECEIPT_SCHEMA};
@@ -125,9 +147,9 @@ use cli_output::{
 const VALIDATION_AUTHORITY: &str = "structural-project-admission";
 const VALIDATION_NO_CLAIM: &str =
     "does not prove artifact existence, capability availability, solvability, or physical validity";
-const USAGE: &str = "frankensim [--json] --version | -V | --help-schema [<module>] | preflight [--memory-bytes <N> | --memory-mib <N>] [--threads <N>] [--wall-s <N>] | validate <project.fsim|project.json> | discover <request.json> <pack>... | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | fork <run-id> [<ledger.db>] --set <name>=<value>... [--materials <pack>]... [--interfaces <pack>]... [--branch <name>] [--force-reuse <stage>]... [--force-slack-reuse] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] [--multifidelity-prune [--audit-prune]] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
+const USAGE: &str = "frankensim [--json] --version | -V | --help-schema [<module>] | preflight [--memory-bytes <N> | --memory-mib <N>] [--threads <N>] [--wall-s <N>] | validate <project.fsim|project.json> | discover <request.json> [<pack>...] | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | fork <run-id> [<ledger.db>] --set <name>=<value>... [--materials <pack>]... [--interfaces <pack>]... [--branch <name>] [--force-reuse <stage>]... [--force-slack-reuse] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] [--multifidelity-prune [--audit-prune]] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
 
-const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  acnet <network.json>\n  cooling-cht <scene.json|scene.fsim> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]\n  electrothermal <scene.json> [--transient <time.json>]\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. cooling-cht and kitchen-run accept --ledger <ledger.db> to record durable fs-ledger provenance and seal format-9 EvidencePackages checkable by fs-checker, plus --emit-fsim <out.fsim> and direct `.fsim` input via lossless BLAKE3-verified S-expression lowering; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
+const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  acnet <network.json>\n  cooling-cht <scene.json|scene.fsim> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]\n  electrothermal <scene.json> [--transient <time.json>]\n  electrothermal <stack.json> --layers\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. cooling-cht and kitchen-run accept --ledger <ledger.db> to record durable fs-ledger provenance and seal format-9 EvidencePackages checkable by fs-checker, plus --emit-fsim <out.fsim> and direct `.fsim` input via lossless BLAKE3-verified S-expression lowering; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
 
 const PROGRAM_USAGE: &str = "FrankenScript programs:\n  plan <program.fs|program.fs.json>\n  run <program.fs|program.fs.json> <ledger.db> [--steps N] [--resume program-<hash>]\nPlanning checks every executable binding and input without opening a ledger. --steps limits newly executed stages; --resume reuses the committed prefix under the same program, input and build identities.\n";
 
@@ -145,12 +167,18 @@ pub struct CommandContext<'a> {
 #[derive(Debug, Clone, PartialEq)]
 enum Command {
     Help,
+    HelpAll,
+    HelpRun,
+    HelpOf(String),
     HelpSchema(Option<String>),
     Preflight(Vec<OsString>),
     Version,
     CoolingCht(Vec<OsString>),
     Acnet(Vec<OsString>),
     ChillerMap(Vec<OsString>),
+    Layers(Vec<OsString>),
+    Modes(Vec<OsString>),
+    AsBuilt(Vec<OsString>),
     FanMap(Vec<OsString>),
     MoistAir(Vec<OsString>),
     MachineBearing(Vec<OsString>),
@@ -158,6 +186,7 @@ enum Command {
     CoolingNetwork(Vec<OsString>),
     CoolingNetworkUq(Vec<OsString>),
     CoolingComponentDesign(Vec<OsString>),
+    StructureRun(Vec<OsString>),
     System(Vec<OsString>),
     Assimilate(Vec<OsString>),
     FrustumParity(Vec<OsString>),
@@ -180,6 +209,11 @@ enum Command {
     VvHarvest(Vec<String>),
     VvScorecard(Vec<String>),
     Validate(PathBuf),
+    /// Write an example of a short file.
+    New {
+        kind: String,
+        file: PathBuf,
+    },
     PlanProgram(PathBuf),
     Program {
         program: PathBuf,
@@ -190,6 +224,7 @@ enum Command {
         request: PathBuf,
         packs: Vec<PathBuf>,
     },
+    Material(Vec<String>),
     Import(ImportCommand),
     SolveProject {
         project: PathBuf,
@@ -199,6 +234,7 @@ enum Command {
         cards: Vec<(CardPackKind, PathBuf)>,
         settle: voi_settle::SettleOptions,
         recompute: recompute_fork::RecomputeOptions,
+        change: Option<what_would_change::Options>,
     },
     Resume {
         run_id: String,
@@ -245,6 +281,7 @@ enum Command {
         shrink_counterexample: bool,
         settle: voi_settle::SettleOptions,
         recompute: recompute_fork::RecomputeOptions,
+        change: Option<what_would_change::Options>,
     },
     RunResume {
         run_id: String,
@@ -326,6 +363,9 @@ pub fn run_with_context(
 fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> CommandOutput {
     match command {
         Command::Help => help(mode),
+        Command::HelpAll => help_page("help all", help::all(), mode),
+        Command::HelpRun => help_page("run", help::RUN.to_owned(), mode),
+        Command::HelpOf(verb) => help_page(&verb, help::of(&verb).unwrap_or_else(help::all), mode),
         Command::HelpSchema(module) => {
             preflight_cli::run_help_schema(module.as_deref(), mode == OutputMode::Json)
         }
@@ -343,6 +383,17 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             workflow_ledger::drive_physics_verb("chiller-map", &arguments, mode, |fwd| {
                 chiller_map::run(fwd, mode)
             })
+        }
+        Command::Layers(arguments) => {
+            workflow_ledger::drive_physics_verb("layers", &arguments, mode, |fwd| {
+                layers_command::run(fwd, mode)
+            })
+        }
+        Command::Modes(arguments) => {
+            workflow_ledger::drive_measurement("modes", &arguments, mode, modes_command::run)
+        }
+        Command::AsBuilt(arguments) => {
+            workflow_ledger::drive_measurement("as-built", &arguments, mode, as_built_command::run)
         }
         Command::FanMap(arguments) => {
             workflow_ledger::drive_physics_verb("fan-map", &arguments, mode, |fwd| {
@@ -367,6 +418,29 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::CoolingNetwork(arguments) => {
             workflow_ledger::drive_physics_verb("cooling-network", &arguments, mode, |fwd| {
                 network_command::run(fwd, mode == OutputMode::Json)
+            })
+        }
+        Command::StructureRun(arguments) => {
+            workflow_ledger::drive_physics_verb("structure-run", &arguments, mode, |fwd| {
+                #[cfg(feature = "structure")]
+                {
+                    structure_run::run(fwd, mode, context.cooling_worker)
+                }
+                #[cfg(not(feature = "structure"))]
+                {
+                    let _ = fwd;
+                    refusal(
+                        mode,
+                        exit::UNAVAILABLE,
+                        &Diagnostic::new(
+                            "structure-run",
+                            "cli-structure-feature-disabled",
+                            "this binary was built without the `structure` feature",
+                            "rebuild `fs-cli` with `--features structure` to run three-dimensional frame analyses",
+                        ),
+                        None,
+                    )
+                }
             })
         }
         Command::System(arguments) => {
@@ -424,7 +498,12 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         }
         Command::KitchenWhatif(arguments) => {
             workflow_ledger::drive_physics_verb("kitchen-whatif", &arguments, mode, |fwd| {
-                kitchen_whatif::run(fwd, mode == OutputMode::Json)
+                kitchen_whatif::run_beside(
+                    fwd,
+                    mode == OutputMode::Json,
+                    Some(material_command::lookup_food),
+                    live::Live::on_stderr,
+                )
             })
         }
         Command::KitchenExemplars(arguments) => {
@@ -488,18 +567,27 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
                 cinematic::run(strs, mode == OutputMode::Json)
             })
         }
-        Command::Validate(path) => validate_path(&path, mode),
+        Command::Validate(path) => {
+            open_file::validate(&path, mode).unwrap_or_else(|| validate_path(&path, mode))
+        }
+        Command::New { kind, file } => short_form::new_file(&kind, &file, mode),
         Command::PlanProgram(path) => frankenscript::plan_program_path(&path, mode),
         Command::Program {
             program,
             ledger,
             options,
         } => frankenscript::run_program_options(&program, &ledger, mode, &options),
+        Command::Material(words) => material_command::run(&words, mode),
         Command::Discover { request, packs } => {
+            // Resolve the same inputs for the ledger and the material store.
+            let (query, packs) = match discover::inputs(&request, packs) {
+                Ok(inputs) => inputs,
+                Err(error) => return discover::failure(mode, error),
+            };
             workflow_ledger::drive_discover_verb(&request, &packs, mode, || {
                 let mut registry = fs_material::graph::LawRegistry::new();
                 fs_material::graph::register_standard_laws(&mut registry);
-                discover_paths(&request, &packs, mode == OutputMode::Json, &registry)
+                discover::report(&query, &packs, mode, &registry)
             })
         }
         Command::Import(command) => import_path(&command, mode),
@@ -509,7 +597,13 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             cards,
             settle,
             recompute,
-        } => solve_path_with_settle_and_recompute(&project, &ledger, &cards, settle, recompute, mode),
+            change,
+        } => {
+            let out = solve_path_with_settle_and_recompute(
+                &project, &ledger, &cards, settle, recompute, mode,
+            );
+            what_would_change::append("solve", out, change.as_ref(), &ledger, &cards, mode)
+        }
         Command::Resume { run_id, ledger } => resume_path(&run_id, &ledger, mode),
         Command::Report { run_id, ledger } => report::report_path(&run_id, ledger.as_deref(), mode),
         Command::Package {
@@ -555,42 +649,35 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             shrink_counterexample,
             settle,
             recompute,
-        } => dispatch_run(
-            &project,
-            &ledger,
-            &cards,
-            analysis,
-            ldfi_cutsets,
-            shrink_counterexample,
-            settle,
-            recompute,
-            mode,
-        ),
+            change,
+        } => {
+            if change.is_some()
+                && let Err(refused) = what_would_change::covers(&project, mode)
+            {
+                return refused;
+            }
+            let out = dispatch_run(
+                &project,
+                &ledger,
+                &cards,
+                analysis,
+                ldfi_cutsets,
+                shrink_counterexample,
+                settle,
+                recompute,
+                mode,
+            );
+            what_would_change::append("run", out, change.as_ref(), &ledger, &cards, mode)
+        }
         Command::RunResume { run_id, ledger } => {
             assembly_run::cli::resume_assembly_path(&run_id, &ledger, mode)
         }
         Command::Explain { run_id, ledger } => {
-            assembly_run::cli::explain_assembly_path(&run_id, ledger.as_deref(), mode)
+            kept_run::explain_path(&run_id, ledger.as_deref(), None, mode).unwrap_or_else(|| {
+                assembly_run::cli::explain_assembly_path(&run_id, ledger.as_deref(), mode)
+            })
         }
-        Command::ForkHelp => {
-            let usage = recompute_fork::FORK_HELP;
-            let stdout = match mode {
-                OutputMode::Text => format!("{usage}\n"),
-                OutputMode::Json => {
-                    let mut out = String::from("{\"schema\":");
-                    push_json_string(&mut out, RESULT_SCHEMA);
-                    out.push_str(",\"command\":\"fork\",\"status\":\"ok\",\"usage\":");
-                    push_json_string(&mut out, usage);
-                    out.push_str("}\n");
-                    out
-                }
-            };
-            CommandOutput {
-                exit_code: exit::SUCCESS,
-                stdout,
-                stderr: String::new(),
-            }
-        }
+        Command::ForkHelp => help_page("fork", recompute_fork::FORK_HELP.to_string(), mode),
         Command::Fork {
             run_id,
             ledger,
@@ -667,20 +754,17 @@ fn dispatch_run(
     recompute: recompute_fork::RecomputeOptions,
     mode: OutputMode,
 ) -> CommandOutput {
+    let explicit_policy = settle != voi_settle::SettleOptions::default()
+        || recompute != recompute_fork::RecomputeOptions::default();
     if frankenscript::is_program(project) {
-        if cards.is_empty()
-            && analysis.is_none()
-            && !settle.until_decided
-            && settle.within_s.is_none()
-            && settle.memory_bytes.is_none()
-        {
+        if cards.is_empty() && analysis.is_none() && !explicit_policy {
             return frankenscript::run_program_path(project, ledger, mode);
         }
         let diagnostic = Diagnostic::new(
             "run",
             "cli-run-program-cards",
             "a FrankenScript program declares its card packs, budgets, and analysis options itself",
-            "move :materials, :interfaces, and :analysis into the program clauses",
+            "use program clauses for inputs and budgets. Apply settlement and forced reuse to individual assemblies or cooling projects",
         );
         return refusal(mode, exit::USAGE, &diagnostic, None);
     }
@@ -752,6 +836,15 @@ fn dispatch_run(
         return out;
     }
     if system_ledger::looks_like_scene(project) {
+        if explicit_policy {
+            let diagnostic = Diagnostic::new(
+                "run",
+                "cli-run-system-options",
+                "the scene driver cannot honor settlement, budget overrides or forced stage reuse",
+                "declare the scene budget in the input and omit the unsupported flags",
+            );
+            return refusal(mode, exit::USAGE, &diagnostic, None);
+        }
         if !cards.is_empty() {
             let diagnostic = Diagnostic::new(
                 "run",
@@ -872,16 +965,18 @@ fn load_retained_study_iterates(
     Some((candidates, values_by_id, sid))
 }
 
-/// Audit cyclic/dihedral `k_fold` equivariance across a completed study's
-/// retained iterate response vector via `solve_symmetric_array_quotient`.
+/// Audit cyclic/dihedral `k_fold` equivariance across a completed study.
+///
+/// Honest fail-closed boundary: a generic study file does not declare a
+/// physical cyclic-symmetric linear operator. Applying a hardcoded 1-D
+/// circulant stencil to unrelated scalar study iterates would fabricate a
+/// symmetry quotient, so we refuse fail-closed with the retained iterate count.
 fn run_live_symmetry_quotient_on_study(
     ledger_path: &Path,
     stdout: &str,
     mode: OutputMode,
     k_fold: usize,
 ) -> String {
-    use study::assembly::galois_symmetry::solve_symmetric_array_quotient;
-
     let rhs: Vec<f64> = extract_run_id_from_output(stdout, mode)
         .and_then(|run_ptr| load_retained_study_iterates(ledger_path, &run_ptr))
         .map(|(cands, vals, _)| {
@@ -900,20 +995,9 @@ fn run_live_symmetry_quotient_on_study(
         );
     }
 
-    // Canonical diagonally dominant nearest-neighbor periodic circulant coupling operator.
-    let mut first_row = vec![0.0_f64; n];
-    first_row[0] = 5.0;
-    if n >= 2 {
-        first_row[1] = -1.0;
-        first_row[n - 1] = -1.0;
-    }
-    match solve_symmetric_array_quotient(&first_row, &rhs, k_fold, 1.0e-2) {
-        Ok(outcome) => outcome.to_json(),
-        Err(err) => format!(
-            "{{\"schema\":\"frankensim.symmetry.quotient.v1\",\"status\":\"error\",\"detail\":\"{}\"}}",
-            escape_text(&format!("{err:?}")).replace('"', "\\\"")
-        ),
-    }
+    format!(
+        "{{\"schema\":\"frankensim.symmetry.quotient.v1\",\"status\":\"refused_undeclared_cyclic_operator\",\"k_fold\":{k_fold},\"solution_len\":{n},\"reason\":\"study declares no cyclic-symmetric system operator; refusing to apply a synthetic 1-D circulant stencil to unrelated scalar iterates\"}}"
+    )
 }
 
 /// Run the CLI from platform arguments excluding the executable name.
@@ -936,24 +1020,74 @@ pub fn run_os_with_context(
         Ok(pair) => pair,
         Err(diagnostic) => return refusal(OutputMode::Text, exit::USAGE, &diagnostic, None),
     };
-    match parse_args(cleaned_args) {
+    let mode = if cleaned_args.iter().any(|word| word == "--json") {
+        OutputMode::Json
+    } else {
+        OutputMode::Text
+    };
+    let (cleaned_args, short) = match short_form::open(cleaned_args, mode) {
+        Ok(opened) => opened,
+        Err(out) => return out,
+    };
+    let opened = match open_file::open(cleaned_args) {
+        Ok(opened) => opened,
+        Err(diagnostic) => return refusal(mode, exit::INPUT, &diagnostic, None),
+    };
+    match parse_args(opened.args.clone()) {
         Ok((mode, command)) => {
+            if let Some(first) = &opened.first {
+                let out = run_os_with_context(first.clone(), context);
+                if out.exit_code != exit::SUCCESS {
+                    return out;
+                }
+            }
             let Some(level) = explain_level else {
-                return dispatch(command, mode, context);
+                let layer_text = mode == OutputMode::Text && matches!(&command, Command::Layers(_));
+                let kept = match (short, &command) {
+                    (Some(short), Command::Run { ledger, cards, .. }) => {
+                        Some((short, ledger.clone(), cards.clone()))
+                    }
+                    (Some(short), Command::Study { ledger, .. }) => {
+                        Some((short, ledger.clone(), Vec::new()))
+                    }
+                    (Some(short), Command::KitchenRun(args) | Command::Layers(args)) => {
+                        short_form::kitchen_ledger(args).map(|ledger| (short, ledger, Vec::new()))
+                    }
+                    _ => None,
+                };
+                let out = opened.annotate(dispatch(command, mode, context), mode);
+                return match kept {
+                    Some((short, ledger, cards)) => short.finish(out, &ledger, &cards, mode),
+                    None if layer_text && out.exit_code == exit::SUCCESS => {
+                        short_form::display_layers(out)
+                    }
+                    None => out,
+                };
             };
-            match command {
-                Command::Explain { run_id, ledger } => explain_card::render_explain_decision_card(
-                    &run_id,
-                    ledger.as_deref(),
-                    level,
-                    mode,
-                ),
+            let out = match command {
+                Command::Explain { run_id, ledger } => {
+                    kept_run::explain_path(&run_id, ledger.as_deref(), Some(level), mode)
+                        .unwrap_or_else(|| {
+                            explain_card::render_explain_decision_card(
+                                &run_id,
+                                ledger.as_deref(),
+                                level,
+                                mode,
+                            )
+                        })
+                }
                 Command::VvScorecard(arguments) => {
                     explain_card::run_vv_scorecard_command(&arguments, Some(level), mode)
                 }
                 other => {
                     let (verb, subject, ledger_hint) = describe_command_for_card(&other);
-                    let out = dispatch(other, mode, context);
+                    let input_mode = match &other {
+                        Command::Modes(_) | Command::AsBuilt(_) | Command::Layers(_) => {
+                            OutputMode::Json
+                        }
+                        _ => mode,
+                    };
+                    let out = dispatch(other, input_mode, context);
                     explain_card::wrap_command_output_as_decision_card(
                         verb,
                         &subject,
@@ -963,9 +1097,16 @@ pub fn run_os_with_context(
                         mode,
                     )
                 }
-            }
+            };
+            opened.annotate(out, mode)
         }
-        Err((mode, diagnostic)) => {
+        Err((mode, mut diagnostic)) => {
+            // A wrong option of one command needs that command's lines, not the whole grammar.
+            if diagnostic.fix == USAGE
+                && let Some(page) = help::of(diagnostic.command)
+            {
+                diagnostic.fix = page.trim_end().to_owned();
+            }
             let class = resource_cap_exit_class(&diagnostic.code).unwrap_or(exit::USAGE);
             refusal(mode, class, &diagnostic, None)
         }
@@ -1027,6 +1168,27 @@ fn describe_command_for_card(cmd: &Command) -> (&'static str, String, Option<Str
             args.first()
                 .map(|s| s.to_string_lossy().into_owned())
                 .unwrap_or_else(|| "cooling-cht".into()),
+            extract_ledger_os(args),
+        ),
+        Command::Layers(args) => (
+            "layers",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "layers".into()),
+            extract_ledger_os(args),
+        ),
+        Command::Modes(args) => (
+            "modes",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "modes".into()),
+            extract_ledger_os(args),
+        ),
+        Command::AsBuilt(args) => (
+            "as-built",
+            args.first()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "as-built".into()),
             extract_ledger_os(args),
         ),
         Command::KitchenRun(args) => (
@@ -1114,13 +1276,44 @@ fn parse_args(
         }
     }
 
+    // `help <command>` is `<command> --help`.
+    if positional.len() == 2
+        && positional[0] == "help"
+        && positional[1]
+            .to_str()
+            .is_some_and(|verb| help::of(verb).is_some())
+    {
+        positional.swap(0, 1);
+        positional[1] = "--help".into();
+    }
+
     // Preserve opaque path operands for the workflows that already accept
     // them; only the project/IR grammar below requires UTF-8 strings.
     let native = match positional.as_slice() {
+        // These have no page of their own.
+        [verb, flag]
+            if flag == "--help"
+                && matches!(
+                    verb.to_str(),
+                    Some(
+                        "structure-run"
+                            | "vv-harvest"
+                            | "vv-scorecard"
+                            | "layers"
+                            | "modes"
+                            | "as-built"
+                    )
+                ) =>
+        {
+            Some(Command::HelpOf(verb.to_string_lossy().into_owned()))
+        }
         [verb, rest @ ..] if verb == "preflight" => Some(Command::Preflight(rest.to_vec())),
         [verb, rest @ ..] if verb == "cooling-cht" => Some(Command::CoolingCht(rest.to_vec())),
         [verb, rest @ ..] if verb == "acnet" => Some(Command::Acnet(rest.to_vec())),
         [verb, rest @ ..] if verb == "chiller-map" => Some(Command::ChillerMap(rest.to_vec())),
+        [verb, rest @ ..] if verb == "layers" => Some(Command::Layers(rest.to_vec())),
+        [verb, rest @ ..] if verb == "modes" => Some(Command::Modes(rest.to_vec())),
+        [verb, rest @ ..] if verb == "as-built" => Some(Command::AsBuilt(rest.to_vec())),
         [verb, rest @ ..] if verb == "fan-map" => Some(Command::FanMap(rest.to_vec())),
         [verb, rest @ ..] if verb == "moist-air" => Some(Command::MoistAir(rest.to_vec())),
         [verb, rest @ ..] if verb == "machine-bearing" => {
@@ -1138,6 +1331,7 @@ fn parse_args(
         [verb, rest @ ..] if verb == "cooling-component-design" => {
             Some(Command::CoolingComponentDesign(rest.to_vec()))
         }
+        [verb, rest @ ..] if verb == "structure-run" => Some(Command::StructureRun(rest.to_vec())),
         [verb, rest @ ..] if verb == "system" => Some(Command::System(rest.to_vec())),
         [verb, rest @ ..] if verb == "assimilate" => Some(Command::Assimilate(rest.to_vec())),
         [verb, rest @ ..] if verb == "frustum-parity" => {
@@ -1197,6 +1391,8 @@ fn parse_args(
         .collect::<Result<Vec<_>, _>>()?;
     let command = match positional.as_slice() {
         [flag] if flag == "--help" || flag == "help" => Command::Help,
+        [verb, all] if verb == "help" && all == "all" => Command::HelpAll,
+        [verb, flag] if verb == "run" && flag == "--help" => Command::HelpRun,
         [flag] if flag == "--help-schema" => Command::HelpSchema(None),
         [flag, module] if flag == "--help-schema" && is_operand(module) => {
             Command::HelpSchema(Some(module.clone()))
@@ -1205,10 +1401,10 @@ fn parse_args(
         [verb, rest @ ..] if verb == "cinematic" => Command::Cinematic(rest.to_vec()),
         [verb, rest @ ..] if verb == "vv-harvest" => Command::VvHarvest(rest.to_vec()),
         [verb, rest @ ..] if verb == "vv-scorecard" => Command::VvScorecard(rest.to_vec()),
+        [verb, rest @ ..] if verb == "material" => Command::Material(rest.to_vec()),
         [verb, request, packs @ ..]
             if verb == "discover"
                 && is_operand(request)
-                && !packs.is_empty()
                 && packs.iter().all(|pack| is_operand(pack)) =>
         {
             Command::Discover {
@@ -1219,6 +1415,15 @@ fn parse_args(
         [verb, project] if verb == "validate" && is_operand(project) => {
             Command::Validate(PathBuf::from(project))
         }
+        [verb, _, flag] if verb == "new" && flag == "--help" => {
+            Command::HelpOf(verb.clone())
+        }
+        [verb, kind, file] if verb == "new" && is_operand(kind) && is_operand(file) => {
+            Command::New {
+                kind: kind.clone(),
+                file: PathBuf::from(file),
+            }
+        }
         [verb, program]
             if verb == "plan"
                 && is_operand(program)
@@ -1226,7 +1431,7 @@ fn parse_args(
         {
             Command::PlanProgram(PathBuf::from(program))
         }
-        [verb, rest @ ..] if verb == "import" => {
+        [verb, rest @ ..] if verb == "import" && rest != ["--help"] => {
             Command::Import(parse_import_args(rest).map_err(|diagnostic| (mode, diagnostic))?)
         }
         [verb, resume, run_id, ledger]
@@ -1243,14 +1448,17 @@ fn parse_args(
         [verb, project, ledger, rest @ ..]
             if verb == "solve" && is_operand(project) && is_operand(ledger) =>
         {
+            let (rest, change) = what_would_change::take_options("solve", rest)
+                .map_err(|diagnostic| (mode, diagnostic))?;
             let (cards, settle, recompute) =
-                parse_solve_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
+                parse_solve_args(&rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::SolveProject {
                 project: PathBuf::from(project),
                 ledger: PathBuf::from(ledger),
                 cards,
                 settle,
                 recompute,
+                change,
             }
         }
         [verb, run_id] if verb == "report" && is_operand(run_id) => Command::Report {
@@ -1347,8 +1555,10 @@ fn parse_args(
         [verb, project, ledger, rest @ ..]
             if verb == "run" && is_operand(project) && is_operand(ledger) =>
         {
+            let (rest, change) = what_would_change::take_options("run", rest)
+                .map_err(|diagnostic| (mode, diagnostic))?;
             let (cards, analysis, ldfi_cutsets, shrink_counterexample, settle, recompute) =
-                parse_run_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
+                parse_run_args(&rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::Run {
                 project: PathBuf::from(project),
                 ledger: PathBuf::from(ledger),
@@ -1358,6 +1568,7 @@ fn parse_args(
                 shrink_counterexample,
                 settle,
                 recompute,
+                change,
             }
         }
         [verb] if verb == "fork" => Command::ForkHelp,
@@ -1419,15 +1630,14 @@ fn parse_args(
                 symmetry_quotient: flags.symmetry_quotient,
             }
         }
+        [verb, flag] if flag == "--help" && help::of(verb).is_some() => {
+            Command::HelpOf(verb.clone())
+        }
         _ => {
+            let (message, fix) = help::mistaken(&positional);
             return Err((
                 mode,
-                Diagnostic::new(
-                    "arguments",
-                    "cli-usage",
-                    "arguments do not match the v0 command grammar",
-                    USAGE,
-                ),
+                Diagnostic::new("arguments", "cli-usage", message, fix),
             ));
         }
     };
@@ -1666,6 +1876,15 @@ fn solve_usage_diagnostic() -> Diagnostic {
     )
 }
 
+fn run_usage_diagnostic() -> Diagnostic {
+    Diagnostic::new(
+        "run",
+        "cli-run-usage",
+        "run flags must be `--materials <pack>`, `--interfaces <pack>`, `--analysis <mode>`, `--until-decided`, `--within <time>`, `--memory <size>`, `--force-reuse <stage>`, `--force-slack-reuse`, `--ldfi-cutsets`, `--shrink-counterexample`, or `--what-would-change`",
+        USAGE,
+    )
+}
+
 type RunArgs = (
     Vec<(CardPackKind, PathBuf)>,
     Option<AssemblyAnalysisMode>,
@@ -1771,7 +1990,7 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
                     CardPackKind::Interface
                 };
                 let Some(value) = args.get(index + 1).filter(|v| is_operand(v)) else {
-                    return Err(solve_usage_diagnostic());
+                    return Err(run_usage_diagnostic());
                 };
                 if cards.len() >= MAX_CARD_PACKS {
                     return Err(Diagnostic::new(
@@ -1810,7 +2029,7 @@ fn parse_run_args(args: &[String]) -> Result<RunArgs, Diagnostic> {
                 };
                 analysis = Some(parsed);
             }
-            _ => return Err(solve_usage_diagnostic()),
+            _ => return Err(run_usage_diagnostic()),
         }
         index += 2;
     }
@@ -2020,21 +2239,33 @@ fn is_operand(value: &str) -> bool {
 
 fn help(mode: OutputMode) -> CommandOutput {
     let usage = format!(
-        "{USAGE}\n\nBranching and selective recomputation:\n  {}\n  {}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
+        "{USAGE}\n\nBranching and selective recomputation:\n  {}\n  {}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
         recompute_fork::FORK_USAGE,
         recompute_fork::MERGE_OMITTED_NOTE,
+        layers_command::USAGE,
+        modes_command::USAGE,
+        as_built_command::USAGE,
         chiller_map::USAGE,
         fan_map::USAGE,
         moist_air::USAGE,
         machine_bearing::USAGE
     );
+    match mode {
+        OutputMode::Text => help_page("help", help::SHORT.to_owned(), mode),
+        OutputMode::Json => help_page("help", format!("{usage}\n\n{}", help::all()), mode),
+    }
+}
+
+fn help_page(command: &str, page: String, mode: OutputMode) -> CommandOutput {
     let stdout = match mode {
-        OutputMode::Text => usage,
+        OutputMode::Text => page,
         OutputMode::Json => {
             let mut out = String::from("{\"schema\":");
             push_json_string(&mut out, RESULT_SCHEMA);
-            out.push_str(",\"command\":\"help\",\"status\":\"ok\",\"usage\":");
-            push_json_string(&mut out, &usage);
+            out.push_str(",\"command\":");
+            push_json_string(&mut out, command);
+            out.push_str(",\"status\":\"ok\",\"usage\":");
+            push_json_string(&mut out, &page);
             out.push_str("}\n");
             out
         }
@@ -2343,6 +2574,28 @@ fn read_card_pack(
             .with_subject(label.to_string());
         refusal(mode, exit::INPUT, &diagnostic, None)
     };
+    let expected = match kind {
+        CardPackKind::Material => fs_matdb_store::PackKind::MaterialCard,
+        CardPackKind::Interface => fs_matdb_store::PackKind::Interface,
+    };
+    if let Some((_, pack)) =
+        material_command::by_name(path, Some(expected)).map_err(|(_, code, detail)| {
+            refuse(code, detail, "supply a pack path, full card state or hash")
+        })?
+    {
+        let bytes = pack.to_bytes();
+        if bytes.len() as u64 > MAX_CARD_PACK_BYTES {
+            return Err(refuse(
+                "cli-solve-card-pack-size",
+                format!(
+                    "{} pack `{label}` exceeds {MAX_CARD_PACK_BYTES} bytes",
+                    kind.label()
+                ),
+                "supply a card pack inside the documented ceiling",
+            ));
+        }
+        return Ok(bytes);
+    }
     let metadata = std::fs::metadata(path).map_err(|error| {
         refuse(
             "cli-solve-card-pack-read",
@@ -2579,6 +2832,16 @@ pub(crate) fn append_settle_summary(
     }
 }
 
+/// Quote exactly one CLI argument in a suggested shell command.
+fn for_shell(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:,@%".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 fn resume_path(run_id: &str, ledger_path: &Path, mode: OutputMode) -> CommandOutput {
     let ledger = match open_solve_ledger(ledger_path, run_id, mode) {
         Ok(ledger) => ledger,
@@ -2641,10 +2904,14 @@ fn solve_path_with_settle_inner(
         ledger_path,
         declared_cards,
         None,
+        settle,
+        &recompute,
     );
     if !settle.until_decided && settle.within_s.is_none() && settle.memory_bytes.is_none() {
+        let start = std::time::Instant::now();
         let (mut out, completed) =
             solve_path_with_run(project, ledger_path, declared_cards, recompute, mode);
+        let wall_s = start.elapsed().as_secs_f64();
         if let Some((ref run_id, stages_completed, ref rec_log)) = completed
             && let Ok(ledger) = open_solve_ledger(ledger_path, &project_label, mode)
             && let Ok(decoded) = read_project_for_solve(project, mode)
@@ -2652,7 +2919,7 @@ fn solve_path_with_settle_inner(
                 &ledger,
                 run_id,
                 Some(&decoded.spec),
-                None,
+                Some((&[], rec_log, wall_s)),
                 Some(&template),
             )
         {
@@ -2745,6 +3012,7 @@ fn solve_path_with_settle_inner(
                     settled.final_outcome.run.clone(),
                     settled.final_outcome.prior_stages as usize
                         + settled.final_outcome.stages.len(),
+                    settled.final_outcome.recompute.clone(),
                 )
             });
         let mut out = render_solve_result(
@@ -2766,11 +3034,11 @@ fn solve_path_with_settle_inner(
         }
         return (
             out,
-            completed.map(|(r, s)| {
+            completed.map(|(r, s, rec)| {
                 (
                     r,
                     s,
-                    Vec::new(),
+                    rec,
                     settled.coarse,
                     settled.steps,
                     Some(settled.stop_reason),
@@ -2782,6 +3050,7 @@ fn solve_path_with_settle_inner(
     }
 
     // Plain `--within` and/or `--memory` override without `--until-decided`.
+    let started = std::time::Instant::now();
     let file_wall_s = decoded
         .spec
         .budgets
@@ -2803,17 +3072,18 @@ fn solve_path_with_settle_inner(
             );
         }
     };
-    if let Err(refusal) =
-        voi_settle::reimport_for_overridden_project(&ledger, decoded.hash(), &overridden)
-    {
-        return (
-            render_solve_result(mode, &project_label, Err(refusal), &[]),
-            None,
-        );
-    }
     let mut progress = Vec::new();
-    let result =
-        solve::solve_project_with_recompute(&overridden, &cards, &ledger, recompute, &mut progress);
+    let result = voi_settle::deadline(started, eff_wall).and_then(|end| {
+        voi_settle::cooling_attempt(
+            &ledger,
+            &overridden,
+            &cards,
+            voi_settle::GeometryBasis::ImportedProject(decoded.hash()),
+            &recompute,
+            end,
+            &mut progress,
+        )
+    });
     let completed = match &result {
         Ok(outcome) if matches!(outcome.status, SolveRunStatus::Completed) => Some((
             outcome.run.clone(),
@@ -2823,12 +3093,12 @@ fn solve_path_with_settle_inner(
         _ => None,
     };
     let mut out = render_solve_result(mode, &project_label, result, &progress);
-    let advice_pair = completed.as_ref().and_then(|(run_id, _, _)| {
+    let advice_pair = completed.as_ref().and_then(|(run_id, _, records)| {
         voi_settle::inspect_completed_cooling_run(
             &ledger,
             run_id,
             Some(&overridden.spec),
-            None,
+            Some((&[], records, started.elapsed().as_secs_f64())),
             Some(&template),
         )
         .map(|(_, a, c, _)| (a, c))
@@ -3004,11 +3274,13 @@ fn finish_workflow_with_recompute(
             out
         }
     };
-    CommandOutput {
+    let mut out = CommandOutput {
         exit_code: exit::SUCCESS,
         stdout,
         stderr: solve_out.stderr,
-    }
+    };
+    run_answer::add_cooling(&mut out, &report.json_path, ledger, &run, mode);
+    out
 }
 
 fn read_project_for_solve(
@@ -3153,6 +3425,76 @@ fn render_solve_result(
     }
 }
 
+/// TIME from ps is process CPU, including time before the solve. Use it
+/// only as an upper estimate of CPU consumed by a fresh invocation.
+fn low_cpu_usage(time: &str, elapsed: f64) -> Option<f64> {
+    // macOS mm:ss.cc and Linux hh:mm:ss. Leave a second for display rounding.
+    let (prefix, seconds) = time.trim().rsplit_once(':')?;
+    let (hours, minutes) = prefix.split_once(':').unwrap_or(("0", prefix));
+    let minutes = minutes.parse::<u32>().ok()?;
+    let seconds = seconds.parse::<f64>().ok()?;
+    if !(0.0..60.0).contains(&seconds) {
+        return None;
+    }
+    let cpu = f64::from(hours.parse::<u32>().ok()?) * 3600.0 + f64::from(minutes) * 60.0 + seconds;
+    (cpu + 1.0 < 0.5 * elapsed).then_some(cpu)
+}
+
+fn waiting_hint(elapsed: f64) -> Option<String> {
+    // Best effort, after the solver has stopped. A fixed system command
+    // reads this process only. It affects neither admission nor the ledger.
+    if !cfg!(any(target_os = "macos", target_os = "linux")) || elapsed < 5.0 {
+        return None;
+    }
+    let output = std::process::Command::new("/bin/ps")
+        .env_clear()
+        .env("LC_ALL", "C")
+        .arg("-p")
+        .arg(std::process::id().to_string())
+        .args(["-o", "time="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let cpu = low_cpu_usage(std::str::from_utf8(&output.stdout).ok()?, elapsed)?;
+    let seconds = if cpu < 1.0 {
+        "under 1".to_owned()
+    } else {
+        format!("about {}", cli_output::figure(cpu))
+    };
+    Some(format!(
+        "The entire process used {seconds} s of CPU time. Much of the elapsed time was spent waiting. "
+    ))
+}
+
+#[test]
+fn a_slow_solve_suggests_waiting_only_when_process_time_is_low() {
+    assert_eq!(low_cpu_usage("  0:07.25\n", 93.0), Some(7.25));
+    assert_eq!(low_cpu_usage("00:01:06", 300.0), Some(66.0));
+    assert_eq!(low_cpu_usage("1:25.80", 93.0), None);
+    assert_eq!(low_cpu_usage("00:00:04", 10.0), None);
+    assert_eq!(low_cpu_usage("00:60", 360.0), None);
+    assert_eq!(low_cpu_usage("unavailable", 93.0), None);
+}
+
+/// The line of the project a reader has to raise after a run met its limit.
+/// Resuming such a run is refused, because what it has used counts.
+fn budget_fix(resource: &str, granted: f64, elapsed: Option<f64>) -> String {
+    let hint = elapsed.and_then(waiting_hint).unwrap_or_default();
+    let (setting, unit, retry) = match resource {
+        "memory-bytes" => (":memory-bytes", "", "To continue,"),
+        _ => (
+            ":solve-time",
+            " s",
+            "On a busy machine, try the unchanged project again when the load is lower. Otherwise,",
+        ),
+    };
+    format!(
+        "{hint}`--resume` counts the budget already spent. {retry} raise `{setting}` in the project's budgets (now {granted}{unit}) and start a new run"
+    )
+}
+
 fn render_solve_success(
     mode: OutputMode,
     subject: &str,
@@ -3173,7 +3515,7 @@ fn render_solve_success(
             let (status, exit_code) = match &outcome.status {
                 SolveRunStatus::Completed => ("completed", exit::SUCCESS),
                 SolveRunStatus::BudgetExceeded { .. } => ("budget-exceeded", exit::BUDGET),
-                SolveRunStatus::Cancelled => ("cancelled", exit::REFUSED),
+                SolveRunStatus::Cancelled => ("cancelled", exit::CANCELLED),
             };
             if let SolveRunStatus::BudgetExceeded {
                 resource,
@@ -3181,18 +3523,23 @@ fn render_solve_success(
                 granted,
             } = &outcome.status
             {
+                // The driver charges one core for elapsed time. A resumed
+                // budget can include work done by another process.
+                let elapsed =
+                    (*resource != "memory-bytes" && outcome.prior_stages == 0).then_some(*used);
+                let limit = if *resource == "memory-bytes" {
+                    format!("using {used} of {granted} bytes of memory")
+                } else {
+                    format!(
+                        "after {} s of elapsed time (the project allows {granted} s)",
+                        cli_output::figure(*used)
+                    )
+                };
                 let diagnostic = Diagnostic::new(
                     "solve",
                     "cli-solve-budget-exceeded",
-                    format!(
-                        "budget enforcement stopped the run: {resource} used {used} of \
-                         {granted}; the completed prefix is durable and honest"
-                    ),
-                    format!(
-                        "resume with `frankensim solve --resume {} <ledger>` after raising \
-                         budgets starts a fresh run; completed artifacts deduplicate",
-                        outcome.run
-                    ),
+                    format!("the run stopped {limit}. The finished stages stay in the ledger"),
+                    budget_fix(resource, *granted, elapsed),
                 )
                 .with_subject(subject.to_string());
                 stderr.push_str(&format_diagnostic(mode, &diagnostic));
@@ -3247,15 +3594,14 @@ fn render_solve_refusal(
 ) -> CommandOutput {
     {
         {
-            let status = if solve_refusal.dependency.is_some() {
-                "unavailable"
+            let (status, exit_code) = if solve_refusal.dependency.is_some() {
+                ("unavailable", exit::UNAVAILABLE)
+            } else if solve_refusal.code == "cli-solve-budget" {
+                ("budget_exceeded", exit::BUDGET)
+            } else if solve_refusal.code == "cli-solve-cancelled" {
+                ("cancelled", exit::CANCELLED)
             } else {
-                "refused"
-            };
-            let exit_code = if solve_refusal.dependency.is_some() {
-                exit::UNAVAILABLE
-            } else {
-                exit::REFUSED
+                ("refused", exit::REFUSED)
             };
             let mut message = solve_refusal.what.clone();
             if let Some(op) = solve_refusal.recorded_op {

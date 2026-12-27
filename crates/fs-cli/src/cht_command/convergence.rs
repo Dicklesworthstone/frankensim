@@ -26,7 +26,7 @@ use std::time::Instant;
 
 use super::J;
 use super::study::{json_text, parallel_map, quantity, quantity_names, workers};
-use super::{Failure, NO_CLAIM, Result, Scene, bad, execute_within_budget, num, quote};
+use super::{Failure, NO_CLAIM, Result, Scene, bad, execute_within_budget, num, only, quote};
 
 const CONVERGENCE_SCHEMA: &str = "frankensim.cooling-cht.convergence.v1";
 /// Roache's safety factor for a three-grid study.
@@ -182,8 +182,14 @@ fn opt(value: Option<f64>) -> Result<String> {
 
 /// Run the grid-convergence study declared in `root`.
 #[allow(clippy::too_many_lines)] // admission, three solves, one report
-pub(super) fn run(root: &J, base: &std::path::Path, json_mode: bool) -> Result<String> {
+pub(super) fn run(
+    root: &J,
+    base: &std::path::Path,
+    json_mode: bool,
+    capture_json: Option<&mut String>,
+) -> Result<String> {
     let block = root.get("grid_convergence").expect("checked by the caller");
+    only(block, "grid_convergence", &["splits", "parallelism"])?;
     let splits = parse_splits(block)?;
     let mut template = root.clone();
     if let J::Object(entries) = &mut template {
@@ -243,7 +249,7 @@ pub(super) fn run(root: &J, base: &std::path::Path, json_mode: bool) -> Result<S
                 .then(|| (name, values, analyse(values, splits)))
         })
         .collect();
-    if json_mode {
+    if json_mode || capture_json.is_some() {
         let mut out = format!(
             "{{\"schema\":{},\"status\":\"completed\",\"splits\":[{},{},{}],\"threads\":{workers},\"levels\":[",
             quote(CONVERGENCE_SCHEMA),
@@ -291,36 +297,40 @@ pub(super) fn run(root: &J, base: &std::path::Path, json_mode: bool) -> Result<S
                 "three-grid Celik/Roache GCI (safety factor 1.25, order capped at 2): an asymptotic band, not a bound, and only for monotone quantities; off-grid geometry restaircases between levels; each level: {NO_CLAIM}"
             ))
         );
-        Ok(out)
-    } else {
-        let mut out = format!(
-            "status=completed\nsplits={},{},{}\n",
-            splits[0], splits[1], splits[2]
-        );
-        for (k, ((_, wall), split)) in results.iter().zip(splits).enumerate() {
-            let _ = writeln!(
-                out,
-                "level split={split} cells={} wall_s={wall:.3}",
-                cells[k]
-            );
+        if let Some(slot) = capture_json {
+            slot.clone_from(&out);
         }
-        for (name, values, analysis) in &rows {
-            let shown = |v: Option<f64>| v.map_or_else(|| "none".to_string(), |v| format!("{v}"));
-            let _ = writeln!(
-                out,
-                "quantity={name} values={},{},{} convergence={} observed_order={} extrapolated={} gci={}",
-                values[0],
-                values[1],
-                values[2],
-                analysis.behaviour.name(),
-                shown(analysis.observed_order),
-                shown(analysis.extrapolated),
-                shown(analysis.gci)
-            );
+        if json_mode {
+            return Ok(out);
         }
-        let _ = writeln!(out, "wall_s={wall_s:.3}\nevidence=Estimated");
-        Ok(out)
     }
+    let mut out = format!(
+        "status=completed\nsplits={},{},{}\n",
+        splits[0], splits[1], splits[2]
+    );
+    for (k, ((_, wall), split)) in results.iter().zip(splits).enumerate() {
+        let _ = writeln!(
+            out,
+            "level split={split} cells={} wall_s={wall:.3}",
+            cells[k]
+        );
+    }
+    for (name, values, analysis) in &rows {
+        let shown = |v: Option<f64>| v.map_or_else(|| "none".to_string(), |v| format!("{v}"));
+        let _ = writeln!(
+            out,
+            "quantity={name} values={},{},{} convergence={} observed_order={} extrapolated={} gci={}",
+            values[0],
+            values[1],
+            values[2],
+            analysis.behaviour.name(),
+            shown(analysis.observed_order),
+            shown(analysis.extrapolated),
+            shown(analysis.gci)
+        );
+    }
+    let _ = writeln!(out, "wall_s={wall_s:.3}\nevidence=Estimated");
+    Ok(out)
 }
 
 #[cfg(test)]

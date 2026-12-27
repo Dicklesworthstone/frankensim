@@ -1,6 +1,6 @@
 //! Scene admission and reporting for the native moving-gap field owner.
 //!
-//! The capacitor and inductor share `fs-system`'s `GapField`: one field
+//! The capacitors and inductor share `fs-system`'s `GapField`: one field
 //! coordinate and one gap, with its original energy, discrete gradient,
 //! tangent, gap limits and checkpoint identity. This boundary only names
 //! parameters and coordinates; it evaluates no field or force law.
@@ -9,7 +9,7 @@ use fs_ports::component::Component;
 use fs_system::elements::GapField;
 use fs_system::{NodeId, System, SystemBuilder};
 
-use super::{J, PortSpec, Refusal, add, fields, number, number_or};
+use super::{J, Kind, PortSpec, Refusal, add, fields, number, number_or};
 
 pub(super) type State = fs_system::elements::GapFieldState;
 
@@ -27,20 +27,21 @@ pub(super) fn element(
     builder: &mut SystemBuilder,
     name: &str,
     definition: &J,
-    inductor: bool,
+    kind: Kind,
     what: &str,
 ) -> Result<(NodeId, Vec<PortSpec>), Refusal> {
+    let inductor = kind == Kind::GapInductor;
     let scale_name = if inductor {
         "mu_turns_area_h_m"
     } else {
         "epsilon_area_f_m"
     };
     let coordinate = coordinate_name(inductor);
-    fields(
-        definition,
-        &["kind", scale_name, "gap_limits_m", "gap_m", coordinate],
-        what,
-    )?;
+    let mut names = vec!["kind", scale_name, "gap_limits_m", "gap_m", coordinate];
+    if kind == Kind::DielectricLayer {
+        names.extend(["reference_gap_m", "stiffness_n_m"]);
+    }
+    fields(definition, &names, what)?;
     let (lower, upper) = match definition.get("gap_limits_m").and_then(J::as_array) {
         Some([lower, upper]) => lower.as_f64().zip(upper.as_f64()),
         _ => None,
@@ -49,6 +50,13 @@ pub(super) fn element(
     let scale = number(definition, scale_name, what)?;
     let owner = if inductor {
         GapField::inductor(scale, [lower, upper])
+    } else if kind == Kind::DielectricLayer {
+        GapField::dielectric_layer(
+            scale,
+            number(definition, "reference_gap_m", what)?,
+            number(definition, "stiffness_n_m", what)?,
+            [lower, upper],
+        )
     } else {
         GapField::capacitor(scale, [lower, upper])
     }
@@ -68,7 +76,13 @@ pub(super) fn element(
 }
 
 /// Accepted state and the actual work-conjugate port values of the last step.
-pub(super) fn values(system: &System, node: NodeId, inductor: bool) -> Vec<(&'static str, f64)> {
+pub(super) fn values(system: &System, node: NodeId, kind: Kind) -> Vec<(&'static str, f64)> {
+    let inductor = kind == Kind::GapInductor;
+    let force = if kind == Kind::DielectricLayer {
+        "net_force_n"
+    } else {
+        "attraction_n"
+    };
     let state = system.state::<State>(node);
     let port_value = |name: &str, output: bool| match system.port(node, name) {
         Some(port) if system.steps() > 0 => {
@@ -89,7 +103,7 @@ pub(super) fn values(system: &System, node: NodeId, inductor: bool) -> Vec<(&'st
         ("gap_m", state.map_or(f64::NAN, |state| state.gap_m)),
         ("voltage_v", port_value("field", !inductor)),
         ("current_a", port_value("field", inductor)),
-        ("attraction_n", port_value("gap", true)),
+        (force, port_value("gap", true)),
         ("gap_velocity_m_s", port_value("gap", false)),
     ]
 }

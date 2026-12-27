@@ -4,8 +4,10 @@
 
 pub(super) mod enthalpy;
 
+use std::fmt::{self, Write as _};
 use std::path::Path;
 
+use fs_lbm::conjugate::{Voxel, VoxelDomain};
 use fs_lbm::material::conjugate::MaterialChtFluid;
 use fs_lbm::material::conjugate::solid::SolidConductivityLaw;
 use fs_matdb::{NormalizedMaterialCardPack, QueryPoint};
@@ -29,7 +31,7 @@ use fs_material::state_point::{
 use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Density, QuantitySpec};
 
-use super::{FluidProperties, J, Result, SolidMaterial, bad, field, quote};
+use super::{FluidProperties, J, Result, Scene, SolidMaterial, bad, field, quote};
 
 pub(super) enum FluidSource {
     Gas {
@@ -111,7 +113,8 @@ fn load_card(
         .map_err(|error| bad(format!("material-card pack: {error}")))?;
     // Every physics command preserves the same explicit source coordinates;
     // the cold loader does not serialize/reparse a second command's JSON type.
-    let point = crate::material_state_input::state_point(value).map_err(bad)?;
+    let point =
+        crate::material_state_input::state_point(value, pack.card().claims()).map_err(bad)?;
     Ok((pack, point))
 }
 
@@ -620,6 +623,132 @@ impl SolidSource {
             value(SPECIFIC_HEAT_CAPACITY_PROPERTY)
         )
     }
+}
+
+/// Coordinates that state the temperature of the body a value belongs to.
+const BODY_TEMPERATURE: [&str; 4] = [
+    "T",
+    "temperature",
+    "mean_temperature",
+    "test_mean_temperature",
+];
+
+/// A departure below this prints as the bound itself.
+const RANGE_TOLERANCE_K: f64 = 0.01;
+
+/// A value held fixed in a body that ended outside the temperatures the
+/// value's own card covers.
+pub(super) struct OutsideRange {
+    material: String,
+    property: String,
+    card_k: (f64, f64),
+    reached_k: (f64, f64),
+}
+
+impl fmt::Display for OutsideRange {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let ((lo, hi), (cold, hot)) = (self.card_k, self.reached_k);
+        write!(
+            f,
+            "{} {}: card covers {lo} to {hi} K, body ended at {cold:.2} to {hot:.2} K",
+            self.material, self.property
+        )
+    }
+}
+
+/// Every frozen card value whose temperature range the final field left.
+/// Temperature-dependent sources check this at each evaluation, and a frozen
+/// gas record states no range of its own.
+pub(super) fn outside_card_range(
+    scene: &Scene,
+    domain: &VoxelDomain,
+    temperature: &[f64],
+) -> Vec<OutsideRange> {
+    let solids = scene
+        .solid_sources
+        .iter()
+        .filter(|source| source.temperature_axis.is_none())
+        .map(|source| {
+            let label = scene.materials[source.index].label.as_str();
+            (label, Some(source.index), &source.state, &source.pack)
+        });
+    let liquid = scene.fluid_source.iter().filter_map(|source| match source {
+        FluidSource::Liquid {
+            state,
+            pack,
+            temperature_axis: None,
+            ..
+        } => Some(("fluid", None, state.material(), pack)),
+        _ => None,
+    });
+    let mut out = Vec::new();
+    for (material, solid, state, pack) in solids.chain(liquid) {
+        let reached_k = (0..domain.cell_count())
+            .filter(|&cell| match (domain.voxel_at(cell), solid) {
+                (Voxel::Solid(index), Some(solid)) => usize::from(index) == solid,
+                (_, None) => domain.is_fluid(cell),
+                _ => false,
+            })
+            .map(|cell| temperature[cell])
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(cold, hot), t| {
+                (cold.min(t), hot.max(t))
+            });
+        for property in state.properties() {
+            let receipt = &property.answer().receipt;
+            let Some(claim) = pack.card().claims().claim(receipt.selected) else {
+                continue;
+            };
+            for (axis, &card_k) in claim.validity.bounds() {
+                let left = reached_k.0 < card_k.0 - RANGE_TOLERANCE_K
+                    || reached_k.1 > card_k.1 + RANGE_TOLERANCE_K;
+                if left && reached_k.0 <= reached_k.1 && BODY_TEMPERATURE.contains(&axis.as_str()) {
+                    out.push(OutsideRange {
+                        material: material.to_owned(),
+                        property: claim.key.name().to_owned(),
+                        card_k,
+                        reached_k,
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The result field listing `rows`, or nothing when every value held.
+pub(super) fn outside_range_json(rows: &[OutsideRange]) -> String {
+    if rows.is_empty() {
+        return String::new();
+    }
+    let mut out = String::from(",\"outside_card_range\":[");
+    for (i, row) in rows.iter().enumerate() {
+        let _ = write!(
+            out,
+            "{}{{\"material\":{},\"property\":{},\"card_k\":[{},{}],\"reached_k\":[{},{}]}}",
+            if i == 0 { "" } else { "," },
+            quote(&row.material),
+            quote(&row.property),
+            row.card_k.0,
+            row.card_k.1,
+            row.reached_k.0,
+            row.reached_k.1
+        );
+    }
+    out.push(']');
+    out
+}
+
+/// `no_claim`, led by the values the result does not support. The stored
+/// report and evidence package repeat this text.
+pub(super) fn no_claim_with(rows: &[OutsideRange], no_claim: &str) -> String {
+    if rows.is_empty() {
+        return no_claim.to_owned();
+    }
+    let rows: Vec<_> = rows.iter().map(ToString::to_string).collect();
+    format!(
+        "material values held fixed outside the range their cards cover ({}), so the result there is an extrapolation; {no_claim}",
+        rows.join("; ")
+    )
 }
 
 fn mode_json(axis: Option<&str>) -> String {

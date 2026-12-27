@@ -33,7 +33,7 @@ use super::{Failure, bad, complex_array, field, num, object, quote, refused, str
 use crate::cards::{CardPackKind, CardPackSet, MAX_CARD_PACK_BYTES, RawCardPack};
 use crate::exit;
 use crate::json_read::JsonValue as J;
-use crate::material_state_input::state_point;
+use crate::material_state_input::{coordinates, require_mentioned};
 use fs_acnet::line::{
     BundleConductor, GmdValidity, Label, LineError, SegmentImpedance, Stranding, cradled_positions,
     flat_positions, gmd_validity, remote_return_bound, segment_impedance, touching_pitch,
@@ -314,7 +314,7 @@ fn conductor(value: &J, path: &str, explicit: bool) -> Result<Written, Failure> 
             ))
         })?
         .to_hex();
-    let state = state_point(material).map_err(|e| bad(format!("{material_path}.state: {e}")))?;
+    let state = coordinates(material).map_err(|e| bad(format!("{material_path}.state: {e}")))?;
     let stranding = match value.get("stranding") {
         None => None,
         Some(s) => {
@@ -378,6 +378,12 @@ fn resolve(
                     "line {id} conductor {i}: card {} is not among the --materials packs",
                     c.card
                 ),
+            )
+        })?;
+        require_mentioned(&c.state, card.claims()).map_err(|e| {
+            input(
+                "acnet.line_material_state",
+                format!("line {id} conductor {i}: material.state: {e}"),
             )
         })?;
         let resistivity_ohm_m =

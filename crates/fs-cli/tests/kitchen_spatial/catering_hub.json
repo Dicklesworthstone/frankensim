@@ -1,0 +1,8 @@
+{
+  "scenario_id": "catering-hub-48in",
+  "preset": "mrkt_1500sqft_3hr",
+  "aisle_width_m": 1.35,
+  "elevation_m": 180,
+  "replay_sample_interval_s": 5,
+  "max_duration_s": 10800
+}

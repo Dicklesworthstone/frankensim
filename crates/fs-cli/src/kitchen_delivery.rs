@@ -41,8 +41,8 @@ use crate::kitchen_food::{
 };
 use crate::kitchen_ops::str_in;
 use crate::kitchen_run::{
-    KITCHEN_RUN_AUTHORITY, field, num, num_in, obj_of, object, read_bounded_utf8, round3, strings,
-    text,
+    KITCHEN_RUN_AUTHORITY, field, num, num_in, obj_of, object, only_fields, read_bounded_utf8,
+    round3, strings, text,
 };
 use crate::{
     CommandOutput, Diagnostic, OutputMode, RESULT_SCHEMA, escape_text, exit, push_json_string,
@@ -258,7 +258,27 @@ impl WallCard {
     }
 }
 
-/// The seed card `id`, looked for under `data/matdb/seed-v1` above each of `starts`.
+// The delivery example travels with the three measured wall laws it names. Keep the
+// source bytes, units and temperature limits together, just as for the food cards.
+// These are FSRI measurements. See the three manifests and data/matdb/SOURCES.tsv
+// for the citations and the "not-established" source licence status.
+macro_rules! delivery_walls {
+    ($($id:literal),* $(,)?) => {
+        &[$((
+            $id,
+            include_str!(concat!("../../../data/matdb/seed-v1/", $id, "/properties.tsv")),
+        )),*]
+    };
+}
+
+const DELIVERY_WALLS: &[(&str, &str)] = delivery_walls![
+    "fsri-pe-foam-pipe-unconditioned-2022",
+    "fsri-pp-unconditioned-2021",
+    "fsri-xps-board-unconditioned-2022",
+];
+
+/// Look above the request and working directory first. A broken local card
+/// must report its error even when a copy of that material ships with the CLI.
 fn find_wall_card(starts: &[&Path], id: &str) -> Result<WallCard, String> {
     if id.is_empty()
         || !id
@@ -270,19 +290,27 @@ fn find_wall_card(starts: &[&Path], id: &str) -> Result<WallCard, String> {
         ));
     }
     for start in starts {
-        let mut dir = Some(*start);
-        while let Some(d) = dir {
+        for d in start.ancestors() {
             let path = d.join("data/matdb/seed-v1").join(id).join("properties.tsv");
-            if path.is_file() {
-                let source = fs::read_to_string(&path)
-                    .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
-                return WallCard::parse(id, &source);
+            match fs::metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(format!("cannot read `{}`: {e}", path.display())),
+                Ok(meta) if !meta.is_file() => {
+                    return Err(format!("`{}` is not a regular card file", path.display()));
+                }
+                Ok(_) => {}
             }
-            dir = d.parent();
+            let source = fs::read_to_string(&path)
+                .map_err(|e| format!("cannot read `{}`: {e}", path.display()))?;
+            return WallCard::parse(id, &source);
         }
     }
+    if let Some((_, source)) = DELIVERY_WALLS.iter().find(|(key, _)| *key == id) {
+        return WallCard::parse(id, source);
+    }
     Err(format!(
-        "no data/matdb/seed-v1/{id}/properties.tsv above the request"
+        "no data/matdb/seed-v1/{id}/properties.tsv above the request or working directory, \
+         and this build has no wall card `{id}`"
     ))
 }
 
@@ -562,6 +590,14 @@ fn array_of<'a>(
 
 fn parse_shell(v: &JsonValue, p: &str, starts: &[&Path]) -> Result<Shell, String> {
     let m = obj_of(v, p)?;
+    // Inside `bag` there is no second bag and no name.
+    let own = ["interior_cm", "wall", "exchanges_per_h", "id", "bag"];
+    let names = if p.ends_with(".bag") {
+        &own[..3]
+    } else {
+        &own[..]
+    };
+    only_fields(m, p, names)?;
     let d = numbers_in(m, "interior_cm", p, 1.0, 200.0)?;
     let [w, l, h] = d[..] else {
         return Err(format!("{p}.interior_cm must be [width, length, height]"));
@@ -571,6 +607,7 @@ fn parse_shell(v: &JsonValue, p: &str, starts: &[&Path]) -> Result<Shell, String
         field(m, "wall").ok_or_else(|| format!("{wp} is required"))?,
         &wp,
     )?;
+    only_fields(wm, &wp, &["card", "thickness_mm", "emissivity"])?;
     let card =
         find_wall_card(starts, str_in(wm, "card", &wp)?).map_err(|e| format!("{wp}: {e}"))?;
     Ok(Shell {
@@ -591,6 +628,20 @@ fn parse_item(
     seen: &mut SmallSet<String>,
 ) -> Result<Item, String> {
     let m = obj_of(v, p)?;
+    only_fields(
+        m,
+        p,
+        &[
+            "id",
+            "card",
+            "family",
+            "shape",
+            "size_mm",
+            "portion_kg",
+            "start_c",
+            "fry",
+        ],
+    )?;
     let id = id_in(m, p, seen)?;
     let card_id = str_in(m, "card", p)?;
     let (_, source) = find_food_card(starts[0], card_id)
@@ -607,6 +658,7 @@ fn parse_item(
         field(m, "fry").ok_or_else(|| format!("{fp} is required"))?,
         &fp,
     )?;
+    only_fields(fm, &fp, &["oil_c", "h_w_m2_k", "min"])?;
     let portion_kg = num_in(m, "portion_kg", p, 0.005, 10.0)?;
     let piece_kg = rho_kg_m3 * piece.volume_m3;
     if piece_kg > portion_kg {
@@ -647,10 +699,39 @@ fn parse_request(source: &str, request_dir: &Path) -> Result<Request, String> {
             "request.schema {schema:?} is not {KITCHEN_DELIVERY_REQUEST_SCHEMA}"
         ));
     }
+    only_fields(
+        m,
+        "request",
+        &["schema", "site", "trip", "items", "containers"],
+    )?;
     let cwd = std::env::current_dir().unwrap_or_default();
     let starts = [request_dir, cwd.as_path()];
     let sm = obj_of(field(m, "site").ok_or("site is required")?, "site")?;
     let tm = obj_of(field(m, "trip").ok_or("trip is required")?, "trip")?;
+    only_fields(
+        sm,
+        "site",
+        &[
+            "elevation_m",
+            "kitchen_c",
+            "kitchen_rh",
+            "outside_c",
+            "outside_rh",
+            "trip_air_m_s",
+        ],
+    )?;
+    only_fields(
+        tm,
+        "trip",
+        &[
+            "pack_min",
+            "handover_min",
+            "drive_km_h",
+            "horizon_min",
+            "step_s",
+            "hot_until_c",
+        ],
+    )?;
     let elevation_m = num_in(sm, "elevation_m", "site", -500.0, 6_000.0)?;
     let p_pa = barometric_pressure_pa(elevation_m).map_err(|e| format!("site.elevation_m: {e}"))?;
     let step_s = num_in(tm, "step_s", "trip", 0.25, 10.0)?;
@@ -1448,6 +1529,18 @@ mod tests {
     }
 
     #[test]
+    fn delivery_example_can_read_its_wall_laws_without_a_checkout() {
+        let example = include_str!("../tests/kitchen_delivery/fries_and_drumsticks.json");
+        for container in parse_request(example, here()).unwrap().containers {
+            for shell in std::iter::once(container.shell).chain(container.bag) {
+                let wall = shell.wall.card;
+                assert_eq!(find_wall_card(&[], &wall.id).unwrap(), wall);
+            }
+        }
+        assert!(find_wall_card(&[], "no-such-card").is_err());
+    }
+
+    #[test]
     fn the_wall_reader_takes_curves_and_scalars_and_refuses_other_formats() {
         let pp = find_wall_card(&[here()], "fsri-pp-unconditioned-2021").expect("pp");
         // Local conductivity 0.137 at 288.15 K and 0.151 at 318.15 K; the card's volumetric
@@ -1624,5 +1717,12 @@ mod tests {
         );
         let bag = parse_request(&src(&format!("[{small_bag}]")), here()).expect_err("bag");
         assert!(bag.contains("does not fit in its bag"), "{bag}");
+        // Under another name the bag would be left out of the answer.
+        let sack = small_bag.replace("\"bag\"", "\"sack\"");
+        let named = parse_request(&src(&format!("[{sack}]")), here()).expect_err("sack");
+        assert!(
+            named.contains("containers[0] has a field \"sack\""),
+            "{named}"
+        );
     }
 }

@@ -1,0 +1,27 @@
+heatsink
+  # An aluminium plate with fins on top. Something hot sits under it, and a fan blows along the fins.
+  # Change a line and run it again: frankensim run <this file>
+  # Whatever no line says is assumed, and listed in the answer with what it is worth.
+
+  material    aluminum 6061-T6
+  base        80 x 60 x 5 mm              # width x length x thickness; the air flows along the length
+  fins        4, 6 mm thick, 20 mm high   # the outer two at the edges; or add: 12 mm apart
+  heat        3 W under the base          # or: 3 W on 20 x 20 mm, for a chip in the middle
+  air         20 C, fan 2 L/s             # what the fan delivers into free air; add its pressure: 42 Pa
+  keep        hottest point below 75 C
+
+  # Without a fan, standing upright in open air, with the fins running up and down:
+  # air         20 C, still
+  # surface     black anodized             # it then radiates to the room too; or: clear anodized, white painted, emissivity 0.85, 10 %
+
+  # A metal of your own, by its conductivity and how far off it may be:
+  # material    cast aluminum, 96 W/(m K), 15 %
+
+  # What is between the source and the metal, and how far off that may be. The limit then holds for the source:
+  # joint       75 um, 1.3 W/(m K), 30 %      # a paste or a pad; or its resistance: 0.7 cm2K/W, or 0.4 K/W
+
+  # More lines you may add:
+  # room        20 to 40 C
+  # insulated   none                      # every face cooled alike; unsaid, only the channels and the tips of the fins
+  # shape       my-part.stl, mm           # a closed part of your own, in place of base and fins
+  # channel     15 mm across, 7.2 cm2 open, 60 mm long   # where the fan's air passes such a part

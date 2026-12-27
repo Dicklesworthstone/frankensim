@@ -12,7 +12,8 @@ use fs_evidence::uncertainty::{
     UncertaintyArtifactRef,
 };
 use fs_matdb::{
-    ClaimId, ClaimSet, InterfaceSystemCard, MaterialCard, PropertyValue, UncertaintyModel,
+    ClaimId, ClaimSet, InterfaceSystemCard, MaterialCard, PropertyValue, QueryPoint,
+    UncertaintyModel,
 };
 use fs_math::c64::C64;
 use fs_qty::Dims;
@@ -258,7 +259,7 @@ pub(crate) fn modal_wilkinson_roundoff(
     ))
 }
 
-fn probe_stat(vals: &[f64], stat: ProbeStat) -> Option<f64> {
+pub(super) fn probe_stat(vals: &[f64], stat: ProbeStat) -> Option<f64> {
     if vals.is_empty() || vals.iter().any(|v| !v.is_finite()) {
         return None;
     }
@@ -270,8 +271,22 @@ fn probe_stat(vals: &[f64], stat: ProbeStat) -> Option<f64> {
 }
 
 fn nodata(reason: impl Into<String>) -> (TermValue, String) {
-    let r = reason.into();
-    (TermValue::unknown(&r).unwrap(), r)
+    // A multi-face assembly can list more missing evidence than one term holds.
+    // Keep the whole explanation in the report. Only the evidence term uses
+    // the bounded UTF-8 prefix that the retained-budget reader reconstructs.
+    let mut detail = reason.into();
+    if detail.chars().any(char::is_control) {
+        detail = detail.replace(char::is_control, " ");
+    }
+    if detail.starts_with(char::is_whitespace) {
+        detail = detail.trim_start().into();
+    }
+    if detail.is_empty() {
+        detail = "no uncertainty bound or explanation supplied".into();
+    }
+    let end = detail.floor_char_boundary(fs_evidence::uncertainty::MAX_UNCERTAINTY_TEXT_BYTES);
+    let term = TermValue::unknown(&detail[..end]).expect("nonempty, bounded, printable reason");
+    (term, detail)
 }
 
 fn roundoff_term(
@@ -308,7 +323,9 @@ fn roundoff_term(
             .map(|p| p.value)
     };
     let hw = match unit {
-        "K" => par("heat_capacity")
+        // Where the capacity follows the card, the least of it bounds the temperature error.
+        "K" => par("heat_capacity.least")
+            .or_else(|| par("heat_capacity"))
             .or_else(|| Some(par("mass")? * par("specific_heat_capacity")?))
             .map(|c| de / c),
         "m/s" => par("mass").map(|m| (2.0 * de / m).sqrt()),
@@ -361,10 +378,77 @@ fn roundoff_term(
 
 type UClaim = (ContentHash, bool, ClaimId, String);
 
-fn audit_cards(rec: &LoweringReceipt, cards: &CardStore) -> Result<Vec<UClaim>, String> {
+#[derive(Clone, Copy)]
+enum Spread<'a> {
+    Source,
+    Product(&'a BTreeSet<String>),
+}
+
+/// Conditions the assembly states for a material or interface (`:query-at`,
+/// `:fluid-at`) that no source on that card mentions, as `condition (property)`:
+/// nothing shows the value holds there, and the part may be another grade than
+/// the card. The lowerer adds `T` and `P` to every lookup, so those two are not
+/// the author's. Neither is a key the model read as an input of its own: a
+/// declared field whose path ends in it (`state.normal_force`). A lowerer's
+/// plain copy of its lookup point (the bare key, `third_body.query_point`) is
+/// not one: the shear film and the journal record every key they were given.
+fn unstated_conditions(rec: &LoweringReceipt, cards: &CardStore) -> BTreeSet<String> {
+    let parts = rec.components.iter();
+    let interfaces = rec.interfaces.iter();
+    let lookups = parts
+        .map(|c| (&c.parameter_sources, &c.property_receipts))
+        .chain(interfaces.map(|i| (&i.parameter_sources, &i.property_receipts)));
+    let mut out = BTreeSet::new();
+    for (sources, receipts) in lookups {
+        let own_input = |axis: &str| {
+            sources.iter().any(|p| match &p.source {
+                ParameterSource::DeclaredAssemblyField { field, .. } => {
+                    field.rsplit_once('.').is_some_and(|(_, last)| last == axis)
+                }
+                _ => false,
+            })
+        };
+        for p in sources {
+            let ParameterSource::MatDbClaim {
+                card_hash,
+                property,
+                receipt_hash,
+                ..
+            } = &p.source
+            else {
+                continue;
+            };
+            let Some(claims) = cards
+                .material(card_hash)
+                .map(MaterialCard::claims)
+                .or_else(|| cards.interface(card_hash).map(|e| e.card.claims()))
+            else {
+                continue;
+            };
+            let Some(receipt) = receipts.iter().find(|r| r.content_hash() == *receipt_hash) else {
+                continue;
+            };
+            for (axis, _) in &receipt.query_point {
+                let mentioned = claims.claims_ordered().any(|(_, c)| c.declares_axis(axis));
+                if !mentioned && !matches!(axis.as_str(), "T" | "P") && !own_input(axis) {
+                    out.insert(format!("{axis} ({property})"));
+                }
+            }
+        }
+    }
+    out
+}
+
+fn audit_cards(
+    rec: &LoweringReceipt,
+    cards: &CardStore,
+    substitutes: &BTreeMap<String, String>,
+    spread: Spread<'_>,
+) -> Result<Vec<UClaim>, String> {
     let (mut seen, mut unstated, mut out, mut total) =
         (BTreeSet::new(), BTreeSet::new(), Vec::new(), 0usize);
     let mut srcs: Vec<(bool, &ParameterSource)> = Vec::new();
+    let mut used = BTreeSet::new();
     for c in &rec.components {
         srcs.extend(c.parameter_sources.iter().map(|p| (false, &p.source)));
     }
@@ -386,16 +470,36 @@ fn audit_cards(rec: &LoweringReceipt, cards: &CardStore) -> Result<Vec<UClaim>, 
             continue;
         }
         total += 1;
-        let (cl, is_iface) =
-            if iface && let Some(c) = cards.interface(h).and_then(|e| e.card.claims().claim(cid)) {
-                (c, true)
-            } else {
-                let c = cards
-                    .material(h)
-                    .and_then(|c| c.claims().claim(cid))
-                    .ok_or_else(|| format!("missing claim `{prop}` in card store"))?;
-                (c, false)
-            };
+        let (claims, is_iface) = if iface
+            && let Some(c) = cards
+                .interface(h)
+                .filter(|e| e.card.claims().claim(cid).is_some())
+        {
+            (c.card.claims(), true)
+        } else {
+            let c = cards
+                .material(h)
+                .ok_or_else(|| format!("missing claim `{prop}` in card store"))?;
+            (c.claims(), false)
+        };
+        let cl = claims
+            .claim(cid)
+            .ok_or_else(|| format!("missing claim `{prop}` in card store"))?;
+        if let Spread::Product(wanted) = spread {
+            let name = fs_matdb::canonical_property_name(cl.key.name());
+            if !wanted.contains(name.as_ref()) {
+                continue;
+            }
+            used.insert(name.into_owned());
+            match claims.product_variation(cid).tolerance {
+                None => {
+                    unstated.insert(prop.clone());
+                }
+                Some(t) if t > 0.0 => out.push((*h, is_iface, cid, prop.clone())),
+                Some(_) => {}
+            }
+            continue;
+        }
         match cl.uncertainty.half_width_at(1.0) {
             None => {
                 unstated.insert(prop.clone());
@@ -414,9 +518,36 @@ fn audit_cards(rec: &LoweringReceipt, cards: &CardStore) -> Result<Vec<UClaim>, 
     if total == 0 {
         return Err("no material or interface card claims consumed".into());
     }
-    if !unstated.is_empty() {
-        let ks: Vec<_> = unstated.into_iter().collect();
-        return Err(format!("unstated card uncertainty on: {}", ks.join(", ")));
+    let (missing, unused) = match spread {
+        Spread::Source => ("unstated card uncertainty on", BTreeSet::new()),
+        Spread::Product(names) => (
+            "unstated product tolerance on",
+            names.difference(&used).cloned().collect(),
+        ),
+    };
+    let conditions = unstated_conditions(rec, cards);
+    let joints = substitutes
+        .iter()
+        .map(|(name, why)| format!("`{name}` {why}"))
+        .collect();
+    let gaps: Vec<_> = [
+        ("a joint card stands in for other materials", joints),
+        ("no source on the card mentions", conditions),
+        (missing, unstated),
+        (
+            "no consumed claim for requested product tolerance on",
+            unused,
+        ),
+    ]
+    .into_iter()
+    .filter(|(_, names)| !names.is_empty())
+    .map(|(what, names)| {
+        let names: Vec<_> = names.into_iter().collect();
+        format!("{what}: {}", names.join(", "))
+    })
+    .collect();
+    if !gaps.is_empty() {
+        return Err(gaps.join("; "));
     }
     if out.len() > MAX_CERTIFIED_PARAM_DIM {
         return Err(format!(
@@ -454,14 +585,11 @@ impl AxisPerturb {
     }
 }
 
-fn perturb_claims(src: &ClaimSet, edits: &BTreeMap<ClaimId, f64>) -> Result<ClaimSet, String> {
-    let shift = |v: f64, u: &UncertaintyModel, s: f64| -> Result<f64, String> {
-        let hw = u.half_width_at(v).ok_or("unstated uncertainty")?;
-        let y = v + s * hw;
-        y.is_finite()
-            .then_some(y)
-            .ok_or_else(|| "non-finite".into())
-    };
+fn perturb_claims(
+    src: &ClaimSet,
+    edits: &BTreeMap<ClaimId, f64>,
+    spread: Spread<'_>,
+) -> Result<ClaimSet, String> {
     let mut cs = ClaimSet::new();
     for oid in src.observation_ids() {
         if let Some(obs) = src.observation(oid) {
@@ -471,10 +599,24 @@ fn perturb_claims(src: &ClaimSet, edits: &BTreeMap<ClaimId, f64>) -> Result<Clai
     }
     for (cid, cl) in src.claims_ordered() {
         let mut next = cl.clone();
+        let product = src.product_variation(cid);
         if let Some(&s) = edits.get(&cid) {
+            let shift = |v: f64| -> Result<f64, String> {
+                let hw = match spread {
+                    Spread::Source => cl
+                        .uncertainty
+                        .half_width_at(v)
+                        .ok_or("unstated uncertainty")?,
+                    Spread::Product(_) => product.tolerance.ok_or("unstated product tolerance")?,
+                };
+                let y = v + s * hw;
+                y.is_finite()
+                    .then_some(y)
+                    .ok_or_else(|| "non-finite".into())
+            };
             next.value = match &cl.value {
                 PropertyValue::Scalar { value, dims } => PropertyValue::Scalar {
-                    value: shift(*value, &cl.uncertainty, s)?,
+                    value: shift(*value)?,
                     dims: *dims,
                 },
                 PropertyValue::Curve {
@@ -485,7 +627,7 @@ fn perturb_claims(src: &ClaimSet, edits: &BTreeMap<ClaimId, f64>) -> Result<Clai
                 } => {
                     let mut nk = Vec::with_capacity(knots.len());
                     for &(x, y) in knots {
-                        nk.push((x, shift(y, &cl.uncertainty, s)?));
+                        nk.push((x, shift(y)?));
                     }
                     PropertyValue::Curve {
                         abscissa: abscissa.clone(),
@@ -503,7 +645,7 @@ fn perturb_claims(src: &ClaimSet, edits: &BTreeMap<ClaimId, f64>) -> Result<Clai
                 } => {
                     let mut ns = Vec::with_capacity(samples.len());
                     for &(pt, z) in samples {
-                        ns.push((pt, shift(z, &cl.uncertainty, s)?));
+                        ns.push((pt, shift(z)?));
                     }
                     PropertyValue::Surface2D {
                         axes: axes.clone(),
@@ -515,7 +657,8 @@ fn perturb_claims(src: &ClaimSet, edits: &BTreeMap<ClaimId, f64>) -> Result<Clai
                 }
             };
         }
-        cs.insert_claim(next).map_err(|e| format!("{e}"))?;
+        cs.insert_product_claim(next, product)
+            .map_err(|e| format!("{e}"))?;
     }
     Ok(cs)
 }
@@ -536,6 +679,7 @@ fn relower_input(
 fn lower_corner(
     adm: &AdmittedAssembly,
     uc: &[UClaim],
+    spread: Spread<'_>,
     perturb: AxisPerturb,
     gate: &CancelGate,
 ) -> Result<LoweredSystem, String> {
@@ -565,7 +709,7 @@ fn lower_corner(
             let nc = match edits.get(&(old, false)) {
                 Some(e) => MaterialCard::assemble(
                     c.id().clone(),
-                    perturb_claims(c.claims(), e)?,
+                    perturb_claims(c.claims(), e, spread)?,
                     c.models().to_vec(),
                 )
                 .map_err(|e| format!("{e}"))?,
@@ -626,7 +770,7 @@ fn lower_corner(
                 en.card.surface_a().clone(),
                 en.card.surface_b().clone(),
                 en.card.context().clone(),
-                perturb_claims(en.card.claims(), e)?,
+                perturb_claims(en.card.claims(), e, spread)?,
                 en.card.models().to_vec(),
             )
             .map_err(|e| format!("{e}"))?,
@@ -817,10 +961,12 @@ fn is_exact_one_d_conductance(
     let rec = rec?;
     let comp = rec.components.iter().find(|c| c.entity == target)?;
     if comp.chosen_fidelity == (FidelityRung::OneDField { cells: 1 })
-        && comp
-            .parameter_sources
-            .iter()
-            .any(|ps| ps.parameter == "thermal_conductance")
+        && comp.parameter_sources.iter().any(|ps| {
+            matches!(
+                ps.parameter.as_str(),
+                "thermal_conductance" | "thermal_conductance.reference"
+            )
+        })
     {
         let idx = inp.parts.iter().position(|p| p.entity == target)?;
         Some((target, idx))
@@ -829,13 +975,48 @@ fn is_exact_one_d_conductance(
     }
 }
 
-// For an isolated conductance Q = k A ΔT / L, the three sweeps give
-// absolute deviations P, G, B around |Q|. Expand their product with
-// outward-rounded `fs_ivl::Interval` arithmetic and charge each mixed term
-// once: P + (1+p) G + (1+p)(1+g) B, p=P/|Q|, g=G/|Q|.
-fn conductance_widths(q: f64, p: f64, g: f64, b: f64) -> Option<(f64, f64)> {
+/// Constant temperature [K] prescribed on a slab face.
+fn held_face(adm: &AdmittedAssembly, target: fs_scenario::EntityId, face: &str) -> Option<f64> {
+    let mut sources = adm.draft.input().sources.iter();
+    sources.find_map(|s| match (&s.target, &s.history) {
+        (SourceTarget::Port { entity, port }, TimeHistory::Constant(q))
+            if *entity == target && port == face && q.dims == Dims([0, 0, 0, 1, 0, 0]) =>
+        {
+            Some(q.value)
+        }
+        _ => None,
+    })
+}
+
+/// Sum of the declared tolerances of what holds the faces `a` and `b` of a part.
+fn face_tolerance(adm: &AdmittedAssembly, target: fs_scenario::EntityId) -> f64 {
+    let sources = &adm.draft.input().sources;
+    let holds_a_face = |name: &str| {
+        sources.iter().any(|s| {
+            s.name == name
+                && matches!(&s.target, SourceTarget::Port { entity, port }
+                    if *entity == target && matches!(port.as_str(), "a" | "b"))
+        })
+    };
+    let declared = adm.envelopes.boundary_conditions.iter();
+    declared
+        .filter(|bc| holds_a_face(&bc.target))
+        .filter_map(|bc| bc.half_width.map(|hw| hw.value))
+        .sum()
+}
+
+// For an isolated slab Q = (A / L) times the integral of k from face to face,
+// and the three sweeps give absolute deviations P, G, B around |Q|. Expand
+// their product with outward-rounded `fs_ivl::Interval` arithmetic and charge
+// each mixed term once: P + (1+p) G + (1+p)(1+g) B, p=P/|Q|, g=G/|Q|.
+// `stretch` is the most by which the faces can move apart, as a share of their
+// difference. An error of k that is a share of it adds p B on the temperatures
+// so gained. One that is the same at every temperature adds P * stretch there,
+// which is more where k falls towards that side. The larger is charged.
+fn conductance_widths(q: f64, p: f64, g: f64, b: f64, stretch: f64) -> Option<(f64, f64)> {
     let q = q.abs();
-    if q == 0.0 || ![q, p, g, b].iter().all(|v| v.is_finite() && *v >= 0.0) {
+    let given = [q, p, g, b, stretch];
+    if q == 0.0 || !given.iter().all(|v| v.is_finite() && *v >= 0.0) {
         return None;
     }
     let iq = Interval::point(q);
@@ -846,8 +1027,56 @@ fn conductance_widths(q: f64, p: f64, g: f64, b: f64) -> Option<(f64, f64)> {
     let fp = one + (ip / iq);
     let fg = one + (ig / iq);
     let geometry = if g == 0.0 { 0.0 } else { (ig * fp).hi() };
-    let boundary = if b == 0.0 { 0.0 } else { (ib * (fp * fg)).hi() };
+    let boundary = if b == 0.0 && (p == 0.0 || stretch == 0.0) {
+        0.0
+    } else {
+        let same_everywhere = (ib + ip * Interval::point(stretch)) * fg;
+        (ib * (fp * fg)).hi().max(same_everywhere.hi())
+    };
     (geometry.is_finite() && boundary.is_finite()).then_some((geometry, boundary))
+}
+
+/// How far a slab's conductivity can be from its measured average, at any
+/// temperature the faces can take. The average is the card's at the mean of
+/// the faces, which their tolerances keep within half of `play` of `center`.
+///
+/// The source measured only averages `mean(center)` over a fixed `span` of
+/// temperature, for centers in `measured`, each within the fraction `spread`.
+/// Faces off by their tolerances add slivers of temperature outside the span
+/// centered on `center`. If the conductivity never falls as the slab gets
+/// warmer, the averages of the spans on either side of a sliver bound it. No
+/// curve is assumed: a wave that repeats every `span` leaves all the averages
+/// unchanged, and the bound covers it.
+fn off_average_conductivity(
+    mean: impl Fn(f64) -> Option<f64>,
+    measured: (f64, f64),
+    span: f64,
+    spread: f64,
+    center: f64,
+    play: f64,
+    faces: (f64, f64),
+) -> Option<f64> {
+    let (first, last) = measured;
+    let (low, high) = (1.0 - spread, 1.0 + spread);
+    let above = |t: f64| {
+        let past = t - (last - 0.5 * span);
+        if past <= 0.0 {
+            return Some(mean(t + 0.5 * span)? * high);
+        }
+        let below = mean(last - span)? * low;
+        (past < span).then_some((span * mean(last)? * high - past * below) / (span - past))
+    };
+    let below = |t: f64| {
+        let past = first + 0.5 * span - t;
+        if past <= 0.0 {
+            return Some(mean(t - 0.5 * span)? * low);
+        }
+        let above = mean(first + span)? * high;
+        (past < span).then_some((span * mean(first)? * low - past * above) / (span - past))
+    };
+    let (least, greatest) = (mean(center - 0.5 * play)?, mean(center + 0.5 * play)?);
+    let most = (above(faces.1)? - least * low).max(greatest * high - below(faces.0)?);
+    (most.is_finite() && most >= 0.0).then_some(most)
 }
 
 fn check_srm1453_axes(
@@ -936,9 +1165,10 @@ fn verify_covered_by_source(
     let obs_ok = rec.is_some_and(|r| {
         r.components.iter().any(|c| {
             c.entity == target
-                && c.property_receipts
-                    .iter()
-                    .any(|pr| pr.property == "thermal-conductivity" && pr.observation_backed)
+                && c.property_receipts.iter().any(|pr| {
+                    fs_matdb::canonical_property_name(&pr.property) == "thermal_conductivity"
+                        && pr.observation_backed
+                })
         })
     });
     if card.id().chemistry != "eps-nist-srm1453-2013" || !obs_ok {
@@ -948,22 +1178,12 @@ fn verify_covered_by_source(
         )));
     }
     let face_t = |port: &str| -> Result<f64, SolveRefusal> {
-        inp.sources
-            .iter()
-            .find_map(|s| match (&s.target, &s.history) {
-                (SourceTarget::Port { entity, port: sp }, TimeHistory::Constant(q))
-                    if *entity == target && sp == port && q.dims == Dims([0, 0, 0, 1, 0, 0]) =>
-                {
-                    Some(q.value)
-                }
-                _ => None,
-            })
-            .ok_or_else(|| {
-                deny(&format!(
-                    "missing constant temperature source on port `{port}` of `{}`",
-                    part.name
-                ))
-            })
+        held_face(adm, target, port).ok_or_else(|| {
+            deny(&format!(
+                "missing constant temperature source on port `{port}` of `{}`",
+                part.name
+            ))
+        })
     };
     let (ta, tb) = (face_t("a")?, face_t("b")?);
     let (dt_k, tm_faces) = ((ta - tb).abs(), 0.5 * (ta + tb));
@@ -973,36 +1193,72 @@ fn verify_covered_by_source(
         )));
     }
     let (tm, rho) = check_srm1453_axes(mat, tm_faces, &deny)?;
-    let dx = adm
-        .envelopes
-        .geometry
-        .iter()
-        .find(|g| g.part == part.name && g.axis == 0)
-        .map_or(0.0, |g| g.half_width_m);
+    let tolerance = |axis: usize| {
+        let mut declared = adm.envelopes.geometry.iter();
+        let envelope = declared.find(|g| g.part == part.name && g.axis == axis);
+        envelope.map_or(0.0, |g| g.half_width_m)
+    };
+    let dx = tolerance(0);
     if lx - dx < 0.01286 || lx + dx > 0.01388 {
         return Ok(nodata(format!(
             "SRM 1453 covered by source ({citation}) only at nominal thickness. The lx envelope leaves [12.86, 13.88] mm."
         )));
     }
-    let delta: f64 = adm
-        .envelopes
-        .boundary_conditions
-        .iter()
-        .filter(|bc| {
-            inp.sources.iter().any(|s| {
-                s.name == bc.target
-                    && matches!(&s.target, SourceTarget::Port { entity, port }
-                if *entity == target && matches!(port.as_str(), "a" | "b"))
-            })
-        })
-        .filter_map(|bc| bc.half_width.map(|hw| hw.value))
-        .sum();
+    let delta = face_tolerance(adm, target);
     if delta > 0.0 {
-        return Ok(nodata(format!(
-            "SRM 1453 covered by source ({citation}) at nominal 20 K only. Independent face inputs span {} to {} K. No model-form bound for this range.",
+        let reach = format!(
+            "SRM 1453 covered by source ({citation}) at nominal 20 K only. Independent face inputs span {} to {} K",
             dt_k - delta,
             dt_k + delta
-        )));
+        );
+        let faces = (ta.min(tb) - delta, ta.max(tb) + delta);
+        let most = (|| {
+            let used = rec?.components.iter().find(|c| c.entity == target)?;
+            let mut receipts = used.property_receipts.iter();
+            let used = receipts.find(|pr| {
+                fs_matdb::canonical_property_name(&pr.property) == "thermal_conductivity"
+            })?;
+            let claim = card.claims().claim(used.selected)?;
+            let mean = |center: f64| {
+                let mut point = QueryPoint::new();
+                for (axis, value) in &used.query_point {
+                    let value = if axis == "mean-temperature" { center } else { *value };
+                    point = match used.axis_quantities.get(axis) {
+                        Some(quantity) => point.with_quantity(axis, *quantity, value),
+                        None => point.with(axis, value),
+                    }
+                    .ok()?;
+                }
+                // Keep the conductivity quantity used by the thermal owner.
+                // A name-only query refuses a semantically typed claim.
+                let answer = card
+                    .claims()
+                    .query_pinned_typed(&claim.key, &point, used.selected);
+                Some(answer.ok()?.evidence.value.value)
+            };
+            let spread = claim.uncertainty.half_width_at(1.0)?;
+            let spread = match claim.uncertainty {
+                UncertaintyModel::RelativeHalfWidth { .. }
+                | UncertaintyModel::Range { relative: true, .. } => spread,
+                _ => return None,
+            };
+            let measured = claim.validity.bound("mean-temperature")?;
+            off_average_conductivity(mean, measured, dt_k, spread, tm, delta, faces)
+        })();
+        let DraftGeometrySource::Primitive(PrimitiveShape::Box { ly, lz, .. }) = &part.geometry
+        else {
+            return Err(deny("part geometry must be a single SRM 1453 box board"));
+        };
+        let area = (ly.value + tolerance(1)) * (lz.value + tolerance(2));
+        let Some(watts) = most.map(|most| most * area / (lx - dx) * delta) else {
+            return Ok(nodata(format!("{reach}. No model-form bound for this range.")));
+        };
+        return Ok((
+            TermValue::interval(0.0, watts).unwrap(),
+            format!(
+                "{reach}, which changes the rate by at most {watts:.2e} W if the board never conducts less as it gets warmer (assumed; computed from the card's values around both faces)"
+            ),
+        ));
     }
     let r = format!(
         "covered by source ({citation}): SRM 1453 expanded uncertainty already includes 1-D guarded-hot-plate apparatus model error for metered-section heat rate under certificate conditions (lx={:.2} mm, dT=20 K, Tm={tm:.2} K, rho={rho:.2} kg/m^3)",
@@ -1439,28 +1695,38 @@ where
         || tight_system(adm, t_rel, t_mono, gate),
         &mut run_case,
     );
-    let param = match rec {
+    let mut sweep_cards = |spread: Spread<'_>| match rec {
         None => Err("no lowering receipt for card uncertainty audit".into()),
-        Some(lr) => match audit_cards(lr, &adm.card_store) {
+        Some(lr) => match audit_cards(lr, &adm.card_store, &adm.joint_substitutes, spread) {
             Err(w) => Err(w),
             Ok(uc) if uc.is_empty() => Ok((
                 vec![0.0; reqs.len()],
-                "all claims declare zero half-width".into(),
+                match spread {
+                    Spread::Source => "all claims declare zero half-width",
+                    Spread::Product(_) => "all selected claims declare zero tolerance",
+                }
+                .into(),
             )),
             Ok(uc) => {
                 let ns: Vec<_> = uc.iter().map(|c| c.3.clone()).collect();
                 sweep_corners(
                     &mut acc,
-                    "param_corner",
+                    match spread {
+                        Spread::Source => "param_corner",
+                        Spread::Product(_) => "product_corner",
+                    },
                     "",
                     &ns,
                     &noms,
-                    |m| lower_corner(adm, &uc, m, gate),
+                    |m| lower_corner(adm, &uc, spread, m, gate),
                     &mut run_case,
                 )
             }
         },
     };
+    let param = sweep_cards(Spread::Source);
+    let requested = &adm.envelopes.product_tolerances;
+    let product = (!requested.is_empty()).then(|| sweep_cards(Spread::Product(requested)));
     let gl: Vec<_> = adm
         .envelopes
         .geometry
@@ -1611,7 +1877,7 @@ where
         let (disc, disc_owner) = if matches!(mode, BudgetMode::Stationary { .. })
             && is_exact_one_d_conductance(adm, rec, &r.probe).is_some()
         {
-            let msg = "no time discretisation; a single conductance is exact for 1-D steady conduction at the declared mean temperature";
+            let msg = "no time discretisation; a single conductance is exact for 1-D steady conduction with the card's conductivity between the two faces";
             (
                 (TermValue::negligible(msg).unwrap(), msg.into()),
                 "stationary-exact",
@@ -1654,18 +1920,61 @@ where
             Err(w) => nodata(w),
         };
         let (mut par, mut g, mut b) = (pick(&param), pick(&geom), pick(&bc));
+        // Keep the two measured effects separately available even if one is
+        // unknown. Only an explicit request changes the parameter budget.
+        let mut details = String::new();
+        if let Some(result) = &product {
+            let delivered = pick(result);
+            let line = |term: &(TermValue, String)| {
+                let (state, value) = match term.0 {
+                    TermValue::IntervalBound { upper, .. } => ("measured", Some(upper)),
+                    _ => ("no-data", None),
+                };
+                let json = format!(
+                    "{{\"state\":\"{state}\",\"value\":{},\"reason\":{}}}",
+                    opt(value),
+                    js(&term.1)
+                );
+                (
+                    value,
+                    json,
+                    value.map_or_else(|| "no-data".into(), |v| format!("{v} {unit}")),
+                )
+            };
+            let (source_width, source_json, source_text) = line(&par);
+            let (tol_width, tol_json, tol_text) = line(&delivered);
+            details =
+                format!(",\"source_uncertainty\":{source_json},\"product_tolerance\":{tol_json}");
+            let why = format!(
+                "source uncertainty {source_text} ({}); product tolerance {tol_text} ({})",
+                par.1, delivered.1
+            );
+            par = match (source_width, tol_width) {
+                (Some(s), Some(t)) => {
+                    let width = if s == 0.0 || t == 0.0 {
+                        s + t
+                    } else {
+                        (Interval::point(s) + Interval::point(t)).hi()
+                    };
+                    match TermValue::interval(0.0, width) {
+                        Ok(term) => (term, why),
+                        Err(_) => nodata("combined parameter width is not finite"),
+                    }
+                }
+                _ => nodata(why),
+            };
+        }
         let input = adm.draft.input();
         if matches!(mode, BudgetMode::Stationary { .. })
             && let Some((target, idx)) = is_exact_one_d_conductance(adm, rec, &r.probe)
             && input.parts.len() == 1
             && matches!(&input.parts[idx].geometry, DraftGeometrySource::Primitive(PrimitiveShape::Box { .. }))
-            && ["a", "b"].into_iter().all(|face| input.sources.iter().any(|s| {
-                matches!((&s.target, &s.history), (SourceTarget::Port { entity, port }, TimeHistory::Constant(_))
-                    if *entity == target && port == face)
-            }))
-            && let (Ok((pv, _)), Ok((gv, _)), Ok((bv, _))) = (&param, &geom, &bc)
+            && let Some(ta) = held_face(adm, target, "a")
+            && let Some(tb) = held_face(adm, target, "b")
+            && let (TermValue::IntervalBound { upper: pv, .. }, Ok((gv, _)), Ok((bv, _))) = (&par.0, &geom, &bc)
         {
-            if let Some((gw, bw)) = conductance_widths(*nom, pv[i], gv[i], bv[i]) {
+            let stretch = face_tolerance(adm, target) / (ta - tb).abs();
+            if let Some((gw, bw)) = conductance_widths(*nom, *pv, gv[i], bv[i], stretch) {
                 par.1 = par.1.replace(
                     "omits O(eps^2) cross-category terms",
                     "fs-ivl outward-rounded conductance enclosure; interactions charged to geometry and face inputs",
@@ -1763,7 +2072,8 @@ where
         let unm: Vec<_> = item.unmeasured_terms.iter().map(|u| js(u)).collect();
         let tj: Vec<_> = terms.iter().map(|t| {
             let (jk, jst, jv, jr, jo) = (js(&t.kind), js(&t.state), opt(t.value), js(&t.reason), js(&t.owner));
-            format!("{{\"kind\":{jk},\"state\":{jst},\"value\":{jv},\"reason\":{jr},\"owner\":{jo}}}")
+            let extra = if t.kind == Uk::Parameters.name() { details.as_str() } else { "" };
+            format!("{{\"kind\":{jk},\"state\":{jst},\"value\":{jv},\"reason\":{jr},\"owner\":{jo}{extra}}}")
         }).collect();
         let (jid, jp, jst, jq, ju, jrel, jout, jbh, jhr) = (
             js(&item.id),
@@ -1942,7 +2252,7 @@ mod tests {
             })
             .unwrap();
         for (s, mult) in [(1.0, 1.015), (-1.0, 0.985)] {
-            let p = perturb_claims(&cs, &BTreeMap::from([(cid, s)])).unwrap();
+            let p = perturb_claims(&cs, &BTreeMap::from([(cid, s)]), Spread::Source).unwrap();
             let PropertyValue::Surface2D {
                 samples, triangles, ..
             } = &p.claims_ordered().next().unwrap().1.value
@@ -1966,6 +2276,36 @@ mod tests {
         assert!(glued.contains("2.000000000000000"));
     }
 
+    /// The bound holds for a conductivity that the source could not have told
+    /// from its straight line: a wave that repeats every 20 K.
+    #[test]
+    fn off_average_conductivity_covers_what_the_source_cannot_see() {
+        let (slope, span, center) = (0.000115, 20.0, 297.15);
+        let line = |t: f64| 0.0335439 + slope * (t - center);
+        let average = |t: f64| (281.0..=313.0).contains(&t).then(|| line(t));
+        let off = 0.1;
+        let bound = |spread: f64, faces: (f64, f64)| {
+            off_average_conductivity(average, (281.0, 313.0), span, spread, center, off, faces)
+        };
+        let faces = (center - 10.0 - off, center + 10.0 + off);
+        let exact = bound(0.0, faces).unwrap();
+        // The steepest wave under which the conductivity still never falls.
+        let turn = std::f64::consts::TAU / span;
+        let mut worst = 0.0_f64;
+        for step in 0..40 {
+            let phase = f64::from(step) * std::f64::consts::TAU / 40.0;
+            let k = |t: f64| line(t) + slope / turn * (turn * t + phase).sin();
+            for (face, mean) in [(faces.0, center + 0.5 * off), (faces.1, center - 0.5 * off)] {
+                worst = worst.max((k(face) - line(mean)).abs());
+            }
+        }
+        println!("bound {exact:.3e} W/m/K, worst wave {worst:.3e} W/m/K");
+        assert!(worst > slope * 10.0 && worst <= exact);
+        assert!(bound(0.015, faces).unwrap() > exact + 0.015 * line(center));
+        // Faces more than a span beyond the measured averages have no bound.
+        assert!(bound(0.0, (center - 10.0, 330.0)).is_none());
+    }
+
     #[test]
     fn conductance_interactions_cover_both_endpoints_without_recounting() {
         let k = 0.00111 - 0.0000424 * 41.0 + 0.000115 * 297.15;
@@ -1973,16 +2313,56 @@ mod tests {
         let p = q * 0.015;
         let g = k * 0.2505_f64.powi(2) * 20.0 / 0.01318 - q;
         let b = q * 0.005;
-        let (geometry, face) = conductance_widths(q, p, g, b).unwrap();
+        let (geometry, face) = conductance_widths(q, p, g, b, 0.005).unwrap();
         let width = p + geometry + face + 0.005;
         let hi = (1.015 * k) * 0.2505_f64.powi(2) * 20.1 / 0.01318 + 0.005;
         let lo = (0.985 * k) * 0.2495_f64.powi(2) * 19.9 / 0.01368 - 0.005;
         assert!(q + p + g + b + 0.005 < 3.262 && hi > 3.262);
         assert!((q + width - hi).abs() < 1e-14 && q - width <= lo);
-        let (fixed, zero) = conductance_widths(-q, 0.0, g, 0.0).unwrap();
+        let (fixed, zero) = conductance_widths(-q, 0.0, g, 0.0, 0.0).unwrap();
         assert!((fixed - g).abs() < 1e-14 && zero == 0.0);
-        assert!(conductance_widths(0.0, p, g, b).is_none());
-        assert!(conductance_widths(q, p, g, f64::NAN).is_none());
+        assert!(conductance_widths(0.0, p, g, b, 0.005).is_none());
+        assert!(conductance_widths(q, p, g, f64::NAN, 0.005).is_none());
+    }
+
+    /// Conductivity that falls as it gets warmer, with the same error at every
+    /// temperature: on the strip the faces gain, that error is a larger share
+    /// of the conductivity than it is on average.
+    #[test]
+    fn a_constant_error_counts_on_the_temperatures_the_faces_gain() {
+        // k = 100 - 0.2 (T - 300) W/(m K) within 5 W/(m K), from 300 to 700 K.
+        let heat = |more: f64, from: f64, to: f64| {
+            (100.0 + more) * (to - from) - 0.1 * ((to - 300.0).powi(2) - (from - 300.0).powi(2))
+        };
+        let (cold, warm, off) = (300.0, 700.0, 10.0);
+        let q = heat(0.0, cold, warm);
+        let p = heat(5.0, cold, warm) - q;
+        // The cold face is exact; only the warm one, where little heat passes, may be off.
+        let b = heat(0.0, cold, warm + off) - q;
+        let b = b.max(q - heat(0.0, cold, warm - off));
+        let g = 0.02 * q;
+        let most = 1.02 * heat(5.0, cold, warm + off) - q;
+        let sum = |stretch: f64| {
+            let (geometry, face) = conductance_widths(q, p, g, b, stretch).unwrap();
+            p + geometry + face
+        };
+        assert!(sum(off / (warm - cold)) >= most, "{} {most}", sum(0.025));
+        // Counted as a share of the heat gained alone, it is missed.
+        assert!(sum(0.0) < most, "{} {most}", sum(0.0));
+    }
+
+    #[test]
+    fn long_card_gaps_stay_unknown_and_keep_the_full_report_reason() {
+        let limit = fs_evidence::uncertainty::MAX_UNCERTAINTY_TEXT_BYTES;
+        let prefix = "a".repeat(limit - 1);
+        let reason = format!("{prefix}°C at the final pan face");
+        let (term, detail) = nodata(&reason);
+        assert_eq!(detail, reason);
+        assert_eq!(term, TermValue::unknown(prefix).unwrap());
+        for gap in ["", " \n\t", "first face\nsecond face", "\0"] {
+            let (term, detail) = nodata(gap);
+            assert_eq!(term, TermValue::unknown(detail).unwrap());
+        }
     }
 
     #[test]
@@ -2109,6 +2489,22 @@ mod tests {
         assert!(
             modal_wilkinson_roundoff(&a_def, 2, &modes_def, 2).is_none(),
             "defective Jordan block must not mint a Wilkinson bound"
+        );
+    }
+
+    #[test]
+    fn canonical_thermal_conductivity_name_matches_hyphen_and_underscore() {
+        assert_eq!(
+            fs_matdb::canonical_property_name("thermal-conductivity"),
+            "thermal_conductivity"
+        );
+        assert_eq!(
+            fs_matdb::canonical_property_name("thermal_conductivity"),
+            "thermal_conductivity"
+        );
+        assert_ne!(
+            fs_matdb::canonical_property_name("specific_heat"),
+            "thermal_conductivity"
         );
     }
 }

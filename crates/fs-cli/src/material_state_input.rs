@@ -4,7 +4,7 @@
 
 pub(crate) use crate::json_read::JsonValue;
 
-use fs_matdb::QueryPoint;
+use fs_matdb::{ClaimSet, QueryPoint};
 use fs_qty::parse::parse_qty;
 use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
 use fs_qty::{Dims, QuantitySpec};
@@ -39,9 +39,37 @@ pub(crate) fn quantity(name: &str, dims: Dims) -> Result<Option<QuantitySpec>, S
     ))))
 }
 
+/// A `state` entry exists only to query one card, and the query ignores a
+/// condition the selected claim never mentions. So a name that no source on the
+/// card mentions is refused here: it is misspelled, or it describes another
+/// material, and the values would come back as if it had been checked.
+pub(crate) fn require_mentioned(point: &QueryPoint, claims: &ClaimSet) -> Result<(), String> {
+    let unknown: Vec<_> = point
+        .axes()
+        .keys()
+        .filter(|axis| !claims.claims_ordered().any(|(_, c)| c.declares_axis(axis)))
+        .map(String::as_str)
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "no source on this card mentions {}; remove it or use a card that states it",
+        unknown.join(", ")
+    ))
+}
+
 /// The same bounded fixed-coordinate input for bulk, interface and fluid
 /// source queries. Commands retain their complete surrounding JSON document.
-pub(crate) fn state_point(definition: &JsonValue) -> Result<QueryPoint, String> {
+pub(crate) fn state_point(definition: &JsonValue, claims: &ClaimSet) -> Result<QueryPoint, String> {
+    let point = coordinates(definition)?;
+    require_mentioned(&point, claims)?;
+    Ok(point)
+}
+
+/// The coordinates alone, for a caller that resolves its card later and then
+/// calls [`require_mentioned`].
+pub(crate) fn coordinates(definition: &JsonValue) -> Result<QueryPoint, String> {
     let axes = definition
         .get("state")
         .ok_or("state is required")?
@@ -94,7 +122,7 @@ mod tests {
         ]}"#,
         )
         .unwrap();
-        let point = state_point(&input).unwrap();
+        let point = coordinates(&input).unwrap();
         assert_eq!(point.axes()["pressure"], 100_000.0);
         assert_eq!(point.axes()["pressure"], point.axes()["stress"]);
         assert_ne!(
@@ -110,6 +138,48 @@ mod tests {
     }
 
     #[test]
+    fn a_condition_no_source_on_the_card_mentions_is_refused_by_name() {
+        use fs_evidence::ValidityDomain;
+        use fs_matdb::{
+            InterpolationPolicy, PropertyClaim, PropertyKey, PropertyValue, Provenance,
+            UncertaintyModel,
+        };
+        let mut claims = ClaimSet::new();
+        for (name, axis) in [("density", "T"), ("specific-heat-capacity", "grade-pvc")] {
+            claims
+                .insert_claim(PropertyClaim {
+                    key: PropertyKey::new(name, Dims::NONE),
+                    value: PropertyValue::Scalar {
+                        value: 1.0,
+                        dims: Dims::NONE,
+                    },
+                    validity: ValidityDomain::unconstrained().with(axis, 1.0, 400.0),
+                    uncertainty: UncertaintyModel::Unstated,
+                    interpolation: InterpolationPolicy::ConstantWithinValidity,
+                    observations: Vec::new(),
+                    provenance: Provenance {
+                        source: "software fixture".into(),
+                        license: "CC0-1.0".into(),
+                        artifact: None,
+                    },
+                })
+                .unwrap();
+        }
+        let state = |names: &[&str]| {
+            let rows: Vec<_> = names
+                .iter()
+                .map(|n| format!(r#"{{"name":"{n}","value":"1","kind":"legacy"}}"#))
+                .collect();
+            let input = JsonValue::parse(&format!(r#"{{"state":[{}]}}"#, rows.join(","))).unwrap();
+            state_point(&input, &claims)
+        };
+        // One property's condition serves the whole card.
+        assert!(state(&["T", "grade-pvc"]).is_ok());
+        let error = state(&["T", "grade-abs", "grade-pvc", "moisture"]).unwrap_err();
+        assert!(error.contains("mentions grade-abs, moisture;"), "{error}");
+    }
+
+    #[test]
     fn malformed_and_ambiguous_material_coordinates_refuse() {
         for input in [
             r#"{"state":[{"name":"T","value":"300 K","kind":"pressure"}]}"#,
@@ -118,7 +188,7 @@ mod tests {
             r#"{"state":[{"name":"T","value":"300 K"}]}"#,
         ] {
             assert!(
-                state_point(&JsonValue::parse(input).unwrap()).is_err(),
+                coordinates(&JsonValue::parse(input).unwrap()).is_err(),
                 "{input}"
             );
         }
@@ -133,7 +203,7 @@ mod tests {
         ]}"#,
         )
         .unwrap();
-        let point = state_point(&input).unwrap();
+        let point = coordinates(&input).unwrap();
         assert!(!point.axis_quantities().contains_key("T"));
         assert_eq!(
             point.axis_quantities()["temperature"],

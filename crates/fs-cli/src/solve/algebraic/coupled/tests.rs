@@ -123,9 +123,14 @@ fn measured(evidence: &MaximumEvidence) -> f64 {
             half_width_k,
             method,
             vertices,
-            ..
+            detail,
         } => {
             assert_eq!(*method, METHOD);
+            assert!(detail.contains("interval ["), "{detail}");
+            assert!(
+                !detail.contains("Some(") && !detail.contains("None"),
+                "{detail}"
+            );
             assert!(vertices.is_empty(), "no invented re-solve samples");
             *half_width_k
         }

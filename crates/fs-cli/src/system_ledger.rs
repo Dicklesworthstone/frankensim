@@ -22,9 +22,12 @@ use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ledger::{EdgeRole, FiveExplicits, Ledger, OpOutcome};
 use fs_package::{Claim, EvidencePackage, Provenance};
 
+use crate::cli_output::figure;
 use crate::json_read::JsonValue;
+use crate::kept_run::{self, KeptRun};
 use crate::report::write_retained;
 use crate::system_command::SystemScene;
+use crate::workflow_ledger::put_input;
 use crate::{
     CommandOutput, Diagnostic, OutputMode, RESULT_SCHEMA, escape_text, exit, format_diagnostic,
     format_result, push_json_string,
@@ -494,6 +497,174 @@ struct SealedRun {
     time_s: f64,
     energy_residual_j: f64,
     entropy_generated_j_per_k: f64,
+    /// Every element as the run left it: name, kind and the values of the sealed report.
+    states: ElementStates,
+    samples: usize,
+    between: Vec<Between>,
+}
+
+type ElementStates = Vec<(String, String, Vec<(String, f64)>)>;
+
+/// The smallest and the largest sample of a value, each with its time [s].
+struct Between {
+    name: String,
+    low: (f64, f64),
+    high: (f64, f64),
+}
+
+/// The sampled values that went beyond both their first and their last sample, by more than a hundredth of their
+/// range. The end state does not show that they did.
+fn between(samples: &[(f64, Vec<(String, f64)>)]) -> Vec<Between> {
+    let mut places: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut seen: Vec<([f64; 2], Between)> = Vec::new();
+    for (time, values) in samples {
+        for (name, value) in values {
+            if !value.is_finite() {
+                continue;
+            }
+            let sample = (*value, *time);
+            let at = *places.entry(name.as_str()).or_insert(seen.len());
+            if at == seen.len() {
+                let first = Between {
+                    name: name.clone(),
+                    low: sample,
+                    high: sample,
+                };
+                seen.push(([*value; 2], first));
+            }
+            let (ends, reached) = &mut seen[at];
+            ends[1] = *value;
+            if *value < reached.low.0 {
+                reached.low = sample;
+            }
+            if *value > reached.high.0 {
+                reached.high = sample;
+            }
+        }
+    }
+    seen.into_iter()
+        .filter_map(|([first, last], reached)| {
+            let (low, high) = (reached.low.0, reached.high.0);
+            let beyond = (high - first.max(last)).max(first.min(last) - low);
+            (beyond > 0.01 * (high - low)).then_some(reached)
+        })
+        .collect()
+}
+
+/// A value as the answer prints it.
+fn reading(key: &str, value: f64) -> String {
+    if key.ends_with("temperature_k") {
+        format!("{value:.2}")
+    } else {
+        figure(value)
+    }
+}
+
+/// What the samples of a scene add to its end state.
+fn between_text(samples: usize, between: &[Between]) -> String {
+    const LINES: usize = 16;
+    if samples == 0 {
+        return "  only the end is known; a scene that sets `sample_every` (`sample_every_s` in v0) shows more\n"
+            .to_owned();
+    }
+    if between.is_empty() {
+        return String::new();
+    }
+    let mut out =
+        format!("  before that, in {samples} samples (a peak between two samples is not seen)\n");
+    for value in between.iter().take(LINES) {
+        let said = |(number, time): (f64, f64)| {
+            format!("{} at {} s", reading(&value.name, number), figure(time))
+        };
+        let _ = writeln!(
+            out,
+            "  {} from {} to {}",
+            escape_text(&value.name),
+            said(value.low),
+            said(value.high)
+        );
+    }
+    if between.len() > LINES {
+        let _ = writeln!(out, "  and {} more values", between.len() - LINES);
+    }
+    out
+}
+
+/// The same for a program that reads the record.
+fn between_json(between: &[Between]) -> String {
+    let rows = between.iter().map(|value| {
+        format!(
+            "{{\"name\":{},\"low\":{},\"low_time_s\":{},\"high\":{},\"high_time_s\":{}}}",
+            quote(&value.name),
+            json_f64(value.low.0),
+            json_f64(value.low.1),
+            json_f64(value.high.0),
+            json_f64(value.high.1)
+        )
+    });
+    format!("[{}]", rows.collect::<Vec<_>>().join(","))
+}
+
+/// What a finished scene says last: how every element ended up, and what its samples hold that the end does not show.
+/// A long list is cut, because the report has all of it.
+fn states_text(sealed: &SealedRun, ledger: &Path) -> String {
+    const ELEMENTS: usize = 16;
+    const VALUES: usize = 8;
+    let states = &sealed.states;
+    let mut out = format!("result\n  after {} s\n", figure(sealed.time_s));
+    for (name, kind, values) in states.iter().take(ELEMENTS) {
+        let mut said = values
+            .iter()
+            .take(VALUES)
+            .map(|(key, value)| {
+                if value.is_finite() {
+                    format!("{key} {}", reading(key, *value))
+                } else {
+                    format!("{key} not computed")
+                }
+            })
+            .collect::<Vec<_>>();
+        if values.len() > VALUES {
+            said.push(format!("and {} more", values.len() - VALUES));
+        }
+        if said.is_empty() {
+            said.push("keeps no state".to_owned());
+        }
+        let _ = writeln!(
+            out,
+            "  {} ({kind}): {}",
+            escape_text(name),
+            escape_text(&said.join(", "))
+        );
+    }
+    if states.len() > ELEMENTS {
+        let _ = writeln!(out, "  and {} more elements", states.len() - ELEMENTS);
+    }
+    out.push_str(&between_text(sealed.samples, &sealed.between));
+    let _ = writeln!(
+        out,
+        "  all values: frankensim explain {} {}",
+        sealed.run_id,
+        escape_text(&ledger.to_string_lossy())
+    );
+    out
+}
+
+/// The same states for a program that reads the record, with every value.
+fn states_json(states: &ElementStates) -> String {
+    let elements = states.iter().map(|(name, kind, values)| {
+        let state = values
+            .iter()
+            .map(|(key, value)| format!("{}:{}", quote(key), json_f64(*value)))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            "{{\"name\":{},\"kind\":{},\"state\":{{{state}}}}}",
+            quote(name),
+            quote(kind)
+        )
+    });
+    format!("[{}]", elements.collect::<Vec<_>>().join(","))
 }
 
 fn execute_and_seal(scene_path: &Path, ledger_path: &Path) -> Result<SealedRun, Failure> {
@@ -618,7 +789,7 @@ fn execute_and_seal(scene_path: &Path, ledger_path: &Path) -> Result<SealedRun, 
                 },
                 0,
             )?;
-            let source_art = ledger.put_artifact(SOURCE_KIND, &source_bytes, None)?;
+            let source_art = put_input(&ledger, SOURCE_KIND, &source_bytes)?;
             ledger.link(op, &source_art.hash, EdgeRole::In)?;
             let result_art = ledger.put_artifact(RESULT_KIND, result_json.as_bytes(), None)?;
             ledger.link(op, &result_art.hash, EdgeRole::Out)?;
@@ -691,6 +862,9 @@ fn execute_and_seal(scene_path: &Path, ledger_path: &Path) -> Result<SealedRun, 
         time_s: scene.time_s(),
         energy_residual_j: kledger.energy_residual_j(),
         entropy_generated_j_per_k: kledger.entropy_generated_j_per_k(),
+        states: scene.final_states(),
+        samples: scene.samples().len(),
+        between: between(scene.samples()),
     })
 }
 
@@ -716,7 +890,7 @@ pub(crate) fn run_scene_path(
             }
             tears.push(']');
             format!(
-                "{{\"schema\":{},\"command\":\"run\",\"status\":\"completed\",\"driver\":{},\"subject\":{},\"run\":{},\"scene_hash\":{},\"stages_completed\":6,\"plan\":{{\"blocks\":{},\"loops\":{},\"loop_tears\":{tears}}},\"time_s\":{},\"steps\":{},\"iterations\":{},\"shortenings\":{},\"energy_residual_j\":{},\"entropy_generated_j_per_k\":{},\"report_html\":{},\"report_json\":{},\"package\":{},\"package_root\":{},\"checker\":\"pass\",\"authority\":\"Estimated\"}}\n",
+                "{{\"schema\":{},\"command\":\"run\",\"status\":\"completed\",\"driver\":{},\"subject\":{},\"run\":{},\"scene_hash\":{},\"stages_completed\":6,\"plan\":{{\"blocks\":{},\"loops\":{},\"loop_tears\":{tears}}},\"time_s\":{},\"steps\":{},\"iterations\":{},\"shortenings\":{},\"energy_residual_j\":{},\"entropy_generated_j_per_k\":{},\"report_html\":{},\"report_json\":{},\"package\":{},\"package_root\":{},\"checker\":\"pass\",\"authority\":\"Estimated\",\"elements\":{},\"samples\":{},\"between\":{}}}\n",
                 quote(RESULT_SCHEMA),
                 quote(DRIVER),
                 quote(&subject),
@@ -734,10 +908,13 @@ pub(crate) fn run_scene_path(
                 quote(&sealed.report_json_path.to_string_lossy()),
                 quote(&sealed.package_path.to_string_lossy()),
                 quote(&sealed.package_root.to_hex()),
+                states_json(&sealed.states),
+                sealed.samples,
+                between_json(&sealed.between),
             )
         }
         OutputMode::Text => format!(
-            "status=completed\ncommand=run\ndriver={DRIVER}\nsubject={}\nrun={}\nscene_hash={}\nstages_completed=6\nplan_blocks={}\nplan_loops={}\ntime_s={:.9e}\nsteps={}\niterations={}\nshortenings={}\nenergy_residual_j={:.3e}\nentropy_generated_j_per_k={:.6e}\nreport_html={}\nreport_json={}\npackage={}\npackage_root={}\nchecker=pass\nauthority=Estimated\n",
+            "status=completed\ncommand=run\ndriver={DRIVER}\nsubject={}\nrun={}\nscene_hash={}\nstages_completed=6\nplan_blocks={}\nplan_loops={}\ntime_s={:.9e}\nsteps={}\niterations={}\nshortenings={}\nenergy_residual_j={:.3e}\nentropy_generated_j_per_k={:.6e}\nreport_html={}\nreport_json={}\npackage={}\npackage_root={}\nchecker=pass\nauthority=Estimated\n{}",
             escape_text(&subject),
             sealed.run_id,
             sealed.scene_hash.to_hex(),
@@ -753,6 +930,7 @@ pub(crate) fn run_scene_path(
             escape_text(&sealed.report_json_path.to_string_lossy()),
             escape_text(&sealed.package_path.to_string_lossy()),
             sealed.package_root.to_hex(),
+            states_text(&sealed, ledger_path),
         ),
     };
     CommandOutput {
@@ -771,7 +949,14 @@ struct LoadedSystemRun {
     scene_hash: String,
 }
 
-fn read_kind(ledger: &Ledger, hash: ContentHash, kind: &str) -> Result<Vec<u8>, Failure> {
+/// Read an artifact of a run. A result must carry its own label; an input may carry the label of the command that
+/// stored it first (see [`put_input`]).
+fn read_kind(
+    ledger: &Ledger,
+    hash: ContentHash,
+    kind: &str,
+    role: EdgeRole,
+) -> Result<Vec<u8>, Failure> {
     let info = ledger.artifact_info(&hash)?.ok_or_else(|| {
         Failure::new(
             exit::REFUSED,
@@ -780,7 +965,7 @@ fn read_kind(ledger: &Ledger, hash: ContentHash, kind: &str) -> Result<Vec<u8>, 
             "regenerate the run in this ledger",
         )
     })?;
-    if info.kind != kind {
+    if role == EdgeRole::Out && info.kind != kind {
         return Err(Failure::new(
             exit::REFUSED,
             "cli-system-artifact-kind",
@@ -812,7 +997,7 @@ fn load_system_run(ledger: &Ledger, run_id: &str) -> Result<LoadedSystemRun, Fai
                 "pass the run id printed by `frankensim run <scene.json> <ledger.db>`",
             )
         })?;
-    let receipt_bytes = read_kind(ledger, hash, RECEIPT_KIND)?;
+    let receipt_bytes = read_kind(ledger, hash, RECEIPT_KIND, EdgeRole::Out)?;
     let receipt_text = std::str::from_utf8(&receipt_bytes).map_err(|error| {
         Failure::new(
             exit::REFUSED,
@@ -905,7 +1090,7 @@ fn load_system_run(ledger: &Ledger, run_id: &str) -> Result<LoadedSystemRun, Fai
                 "regenerate the run",
             ));
         }
-        read_kind(ledger, h, kind)
+        read_kind(ledger, h, kind, role)
     };
     let _source = load_linked("source", SOURCE_KIND, EdgeRole::In)?;
     let _result = load_linked("result_json", RESULT_KIND, EdgeRole::Out)?;
@@ -957,6 +1142,36 @@ fn open_existing_ledger(ledger_path: Option<&Path>) -> Result<(Ledger, PathBuf),
         .filter(|parent| !parent.as_os_str().is_empty())
         .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
     Ok((ledger, dir))
+}
+
+/// Explain a finished scene from the report it kept.
+pub(crate) fn explain(
+    run_id: &str,
+    ledger_path: Option<&Path>,
+    level: Option<fs_report::ExplainLevel>,
+    mode: OutputMode,
+) -> CommandOutput {
+    let result = (|| -> Result<KeptRun, Failure> {
+        let (ledger, _) = open_existing_ledger(ledger_path)?;
+        let loaded = load_system_run(&ledger, run_id)?;
+        let report = String::from_utf8_lossy(&loaded.report_json).into_owned();
+        let asked = JsonValue::parse(&report)
+            .ok()
+            .and_then(|report| Some(format!("frankensim run {}", report.str_field("scene_path")?)));
+        let kept = |key: &str| loaded.receipt.str_field(key).unwrap_or_default().to_owned();
+        Ok(KeptRun {
+            verb: "system".to_owned(),
+            asked,
+            input: loaded.scene_hash.clone(),
+            authority: kept("authority"),
+            no_claim: kept("no_claim"),
+            result: report,
+        })
+    })();
+    match result {
+        Ok(run) => kept_run::explain(run_id, &run, ledger_path.unwrap_or(Path::new("")), level, mode),
+        Err(failure) => render_failure("explain", run_id, mode, failure),
+    }
 }
 
 /// Export `report` or `package` for a `system-<hash>` run from retained ledger artifacts.

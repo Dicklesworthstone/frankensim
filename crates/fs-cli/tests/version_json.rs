@@ -24,6 +24,10 @@ const KAT_UNAVAILABLE_SOURCE: &str =
     "877dab5d7b6667f49b02ec183751a2042ccd87516ce2c5a434a0d69bcfdac9d8";
 
 const SAMPLE_COMMIT: &str = "448fefc685000000000000000000000000000000";
+/// A lock file and its `b3sum`, computed outside this workspace.
+const SAMPLE_LOCK: &str = "{\"lock_hash\":\"0123456789abcdef\",\"libraries\":[]}\n";
+const SAMPLE_LOCK_BLAKE3: &str =
+    "blake3:a1640d3ceba1b4ad158c0105b8dac1363055d2eef52a3b6d17ff695e7858816b";
 const SAMPLE_TOOLCHAIN: &str = "rustc 1.99.0-nightly (3659db0d3 2026-07-05)";
 
 fn sample_inputs(dirty: Option<bool>, provenance: SourceProvenance) -> BuildInputs {
@@ -45,6 +49,7 @@ fn sample_inputs(dirty: Option<bool>, provenance: SourceProvenance) -> BuildInpu
             "thermal-verification".to_owned(),
             "cooling-design".to_owned(),
         ],
+        constellation_lock: SAMPLE_LOCK.to_owned(),
     }
 }
 
@@ -348,6 +353,9 @@ fn version_json_parses_as_one_object_with_all_required_non_empty_fields() {
     if cfg!(feature = "sdf3-study") {
         expected_features.push("sdf3-study");
     }
+    if cfg!(feature = "structure") {
+        expected_features.push("structure");
+    }
     if cfg!(feature = "thermal-verification") {
         expected_features.push("thermal-verification");
     }
@@ -500,6 +508,43 @@ fn different_feature_sets_report_those_features_and_different_build_hashes() {
         build_identity(&split_1).build_hash,
         build_identity(&split_2).build_hash
     );
+}
+
+#[test]
+fn the_lock_file_and_the_lock_hash_are_separate_identities() {
+    let sample = build_identity(&sample_inputs(Some(false), SourceProvenance::Git));
+    assert_eq!(sample.constellation_lock_blake3, SAMPLE_LOCK_BLAKE3);
+    assert_eq!(
+        sample.constellation_lock_hash.as_deref(),
+        Some("0123456789abcdef")
+    );
+
+    // An edit outside what lock_hash covers moves only the file's digest.
+    let mut noted = sample_inputs(Some(false), SourceProvenance::Git);
+    noted.constellation_lock = SAMPLE_LOCK.replace("[]", "[ ]");
+    let noted = build_identity(&noted);
+    assert_ne!(noted.constellation_lock_blake3, SAMPLE_LOCK_BLAKE3);
+    assert_eq!(
+        noted.constellation_lock_hash,
+        sample.constellation_lock_hash
+    );
+
+    // A lock that states no hash reports none.
+    let mut unreadable = sample_inputs(Some(false), SourceProvenance::Git);
+    unreadable.constellation_lock = "not a lock".to_owned();
+    let unreadable = parse_single_json_object(&render_json(&build_identity(&unreadable)));
+    assert_eq!(unreadable["constellation_lock_hash"], JsonValue::Null);
+
+    // The binary reports the lock of the tree it was built from.
+    let lock = include_str!("../../../constellation.lock");
+    let stated = lock
+        .split_once("\"lock_hash\": \"")
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .expect("constellation.lock states a lock_hash")
+        .0;
+    let reported = run(["--version".to_owned(), "--json".to_owned()]);
+    let reported = parse_single_json_object(&reported.stdout);
+    assert_eq!(reported["constellation_lock_hash"].as_str(), Some(stated));
 }
 
 #[test]
@@ -666,4 +711,23 @@ fn binary_commit_and_dirty_match_build_tree_and_catch_unknown_source() {
         }
         other => panic!("unexpected source_provenance `{other}`"),
     }
+}
+
+/// A build whose features leave the solver out still answers `structure-run`, by refusing it.
+#[cfg(not(feature = "structure"))]
+#[test]
+fn structure_run_names_the_feature_that_this_build_lacks() {
+    let out_dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("structure-not-built-{}", std::process::id()));
+    let output = run([
+        "--json".to_owned(),
+        "structure-run".to_owned(),
+        "request.json".to_owned(),
+        out_dir.display().to_string(),
+    ]);
+    assert_eq!(output.exit_code, exit::UNAVAILABLE);
+    let printed = format!("{}{}", output.stdout, output.stderr);
+    assert!(printed.contains("cli-structure-not-built"), "{printed}");
+    assert!(printed.contains("--features structure"), "{printed}");
+    assert!(!out_dir.exists());
 }

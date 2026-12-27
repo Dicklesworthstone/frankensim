@@ -256,6 +256,7 @@ fn read_report_fields(
 
 fn render_assembly_outcome(
     ledger: &Ledger,
+    ledger_path: &Path,
     mode: OutputMode,
     subject: &str,
     analysis: Option<AssemblyAnalysisMode>,
@@ -263,9 +264,11 @@ fn render_assembly_outcome(
     progress: &[String],
 ) -> CommandOutput {
     let mut stderr = String::new();
-    for line in progress {
-        stderr.push_str(line);
-        stderr.push('\n');
+    if matches!(mode, OutputMode::Json) {
+        for line in progress {
+            stderr.push_str(line);
+            stderr.push('\n');
+        }
     }
     let (status, exit_code) = match outcome.status {
         SolveRunStatus::Completed => ("completed", exit::SUCCESS),
@@ -325,11 +328,13 @@ fn render_assembly_outcome(
             out
         }
     };
-    CommandOutput {
+    let mut out = CommandOutput {
         exit_code,
         stdout,
         stderr,
-    }
+    };
+    crate::run_answer::add_assembly(&mut out, ledger, ledger_path, &outcome.run, mode);
+    out
 }
 
 /// Execute `frankensim run <assembly.fsim|assembly.json> <ledger.db> ...`
@@ -405,6 +410,8 @@ pub(crate) fn run_assembly_bytes_with_options(
         ledger_path,
         declared_cards,
         Some(analysis),
+        settle,
+        &recompute_opts,
     );
     if settle.until_decided {
         match crate::voi_settle::run_assembly_until_decided(
@@ -419,6 +426,7 @@ pub(crate) fn run_assembly_bytes_with_options(
             Ok(settled) => {
                 let mut out = render_assembly_outcome(
                     &ledger,
+                    ledger_path,
                     mode,
                     &label,
                     Some(analysis),
@@ -440,25 +448,19 @@ pub(crate) fn run_assembly_bytes_with_options(
         }
     }
 
-    let eff_bytes: std::borrow::Cow<'_, [u8]> =
-        if (settle.within_s.is_some() || settle.memory_bytes.is_some())
-            && let Ok(header) = parse_assembly_header(bytes)
-            && let Ok(src) = std::str::from_utf8(bytes)
-            && let Ok(rewritten) = crate::voi_settle::escalate_assembly_source(
-                src,
-                None,
-                settle.within_s.unwrap_or(header.wall_budget_s.unwrap_or(60.0)),
-                settle
-                    .memory_bytes
-                    .unwrap_or(header.mem_budget_bytes.unwrap_or(64 * 1024 * 1024)),
-            )
-        {
-            std::borrow::Cow::Owned(rewritten)
-        } else {
-            std::borrow::Cow::Borrowed(bytes)
-        };
-
     let started = std::time::Instant::now();
+    let eff_bytes = match crate::voi_settle::assembly_input(bytes, settle) {
+        Ok(source) => source,
+        Err(err) => return render_assembly_refusal("run", mode, &label, &err),
+    };
+    let end = match settle
+        .within_s
+        .map(|s| crate::voi_settle::deadline(started, s))
+        .transpose()
+    {
+        Ok(end) => end,
+        Err(err) => return render_assembly_refusal("run", mode, &label, &err),
+    };
     let mut clock = move || started.elapsed().as_secs_f64();
     match super::run_assembly_with_options(
         &ledger,
@@ -468,10 +470,12 @@ pub(crate) fn run_assembly_bytes_with_options(
         &mut clock,
         AssemblyCancelPlan::default(),
         recompute_opts,
+        end,
     ) {
         Ok((outcome, progress)) => {
             let mut out = render_assembly_outcome(
                 &ledger,
+                ledger_path,
                 mode,
                 &label,
                 Some(analysis),
@@ -479,16 +483,15 @@ pub(crate) fn run_assembly_bytes_with_options(
                 &progress,
             );
             if matches!(outcome.status, SolveRunStatus::Completed)
-                && let Ok(header) = parse_assembly_header(&eff_bytes)
-                && let Some((_, advice, next_cmd, _)) =
+                && let Ok(Some((_, advice, next_cmd, _))) =
                     crate::voi_settle::inspect_completed_assembly_run(
                         &ledger,
                         &outcome.run,
-                        std::str::from_utf8(&eff_bytes).ok(),
-                        analysis.as_str(),
-                        header.wall_budget_s.unwrap_or(60.0),
-                        header.mem_budget_bytes.unwrap_or(64 * 1024 * 1024),
-                        Some(&outcome.stages),
+                        Some((
+                            &outcome.stages,
+                            &outcome.recompute,
+                            started.elapsed().as_secs_f64(),
+                        )),
                         Some(&template),
                     )
                 && advice.is_some()
@@ -534,9 +537,15 @@ pub(crate) fn run_assembly_prepared(
         &mut clock,
         AssemblyCancelPlan::default(),
     ) {
-        Ok((outcome, progress)) => {
-            render_assembly_outcome(&ledger, mode, &label, Some(analysis), &outcome, &progress)
-        }
+        Ok((outcome, progress)) => render_assembly_outcome(
+            &ledger,
+            ledger_path,
+            mode,
+            &label,
+            Some(analysis),
+            &outcome,
+            &progress,
+        ),
         Err(err) => render_assembly_refusal("run", mode, &label, &err),
     }
 }
@@ -569,9 +578,15 @@ pub(crate) fn resume_assembly_path(
     let started = std::time::Instant::now();
     let mut clock = move || started.elapsed().as_secs_f64();
     match resume_assembly(&ledger, parsed, &mut clock, AssemblyCancelPlan::default()) {
-        Ok((outcome, progress)) => {
-            render_assembly_outcome(&ledger, mode, run_id, None, &outcome, &progress)
-        }
+        Ok((outcome, progress)) => render_assembly_outcome(
+            &ledger,
+            ledger_path,
+            mode,
+            run_id,
+            None,
+            &outcome,
+            &progress,
+        ),
         Err(err) => render_assembly_refusal("run", mode, run_id, &err),
     }
 }
@@ -665,6 +680,10 @@ fn render_explanation(run_id: &str, exp: &super::AssemblyExplanation, mode: Outp
             for (stage, op_id, receipt) in &exp.stages {
                 let _ = writeln!(out, "stage={stage} op_id={op_id} receipt={receipt}");
             }
+            out.push_str(&crate::run_answer::explained_assembly(
+                exp.probe_series_json.as_deref(),
+                exp.qoi_budget_json.as_deref(),
+            ));
             out
         }
     }
@@ -682,6 +701,7 @@ pub(crate) struct SolveRunExplanation {
     pub(crate) report_content_hash: Option<String>,
     pub(crate) package_root: Option<String>,
     pub(crate) report_json_str: String,
+    pub(crate) qoi: JsonValue,
     pub(crate) requirements: Vec<fs_report::RequirementReportItem>,
     pub(crate) terms: Vec<fs_report::BudgetTermItem>,
 }
@@ -701,64 +721,7 @@ pub(crate) enum ExplainedRun {
     },
 }
 
-fn parse_solve_requirements_and_terms(
-    report_json_str: &str,
-) -> (
-    Vec<fs_report::RequirementReportItem>,
-    Vec<fs_report::BudgetTermItem>,
-) {
-    let Ok(root) = JsonValue::parse(report_json_str) else {
-        return (Vec::new(), Vec::new());
-    };
-    let mut requirements = Vec::new();
-    for r in root
-        .get("requirements")
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let unmeasured_terms = r
-            .get("unmeasured_terms")
-            .and_then(JsonValue::as_array)
-            .map(|a| {
-                a.iter()
-                    .filter_map(|v| v.as_str().map(str::to_string))
-                    .collect()
-            })
-            .unwrap_or_default();
-        requirements.push(fs_report::RequirementReportItem {
-            id: r.str_field("id").unwrap_or("").to_string(),
-            qoi: r.str_field("qoi").unwrap_or("").to_string(),
-            region: r.str_field("region").unwrap_or("").to_string(),
-            effective_limit: r.f64_field("effective_limit").unwrap_or(f64::NAN),
-            required_margin: r.f64_field("required_margin").unwrap_or(0.0),
-            nominal_margin: r.f64_field("nominal_margin").unwrap_or(f64::NAN),
-            unit: r.str_field("unit").unwrap_or("SI").to_string(),
-            outcome: r.str_field("outcome").unwrap_or("indeterminate").to_string(),
-            unmeasured_terms,
-            decision_headroom: r.f64_field("decision_headroom"),
-        });
-    }
-    let mut terms = Vec::new();
-    for t in root
-        .get("budget_terms")
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
-    {
-        terms.push(fs_report::BudgetTermItem {
-            qoi: t.str_field("qoi").unwrap_or("").to_string(),
-            kind: t.str_field("kind").unwrap_or("").to_string(),
-            state: t.str_field("state").unwrap_or("no-data").to_string(),
-            value: t.f64_field("value"),
-            reason: t.str_field("reason").unwrap_or("").to_string(),
-            owner: t.str_field("owner").unwrap_or("").to_string(),
-        });
-    }
-    (requirements, terms)
-}
-
-fn load_solve_explanation(
+pub(crate) fn load_solve_explanation(
     ledger: &Ledger,
     run_id: &str,
     program_run: Option<String>,
@@ -780,7 +743,21 @@ fn load_solve_explanation(
         .as_ref()
         .and_then(|v| v.str_field("package_root"))
         .map(str::to_string);
-    let (requirements, terms) = parse_solve_requirements_and_terms(&report_json_str);
+    // Use the exact numbers that governed the decision. The rendered report
+    // carries labels and explanations but rounds quantities for display.
+    let missing = || {
+        SolveRefusal::plain(
+            "cli-explain-qoi",
+            "the sealed cooling measurements and report cannot be matched",
+            "restore the retained run or rerun the project",
+        )
+    };
+    let qoi = crate::voi_settle::cooling_stage(ledger, &export.stages, "qoi")
+        .and_then(|text| JsonValue::parse(&text).ok())
+        .ok_or_else(missing)?;
+    let report = JsonValue::parse(&report_json_str).map_err(|_| missing())?;
+    let (requirements, terms) =
+        crate::voi_settle::cooling_requirements(&qoi, &report).ok_or_else(missing)?;
     Ok(SolveRunExplanation {
         run: export.run,
         program_run,
@@ -789,6 +766,7 @@ fn load_solve_explanation(
         report_content_hash,
         package_root,
         report_json_str,
+        qoi,
         requirements,
         terms,
     })
@@ -1053,6 +1031,7 @@ fn render_solve_explanation(run_id: &str, exp: &SolveRunExplanation, mode: Outpu
             for (stage, op_id, receipt) in &exp.stages {
                 let _ = writeln!(out, "stage={stage} op_id={op_id} receipt={receipt}");
             }
+            out.push_str(&crate::run_answer::explained_cooling(&exp.report_json_str));
             out
         }
     }

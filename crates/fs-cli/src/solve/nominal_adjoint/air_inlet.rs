@@ -118,6 +118,7 @@ mod tests {
         let setup = ConductionSetup {
             regions: vec![],
             boundaries: vec![law("out", 1), law("in", 0)],
+            coefficient_errors: vec![],
             adiabatic_remainder: true,
             radiation: None,
             enclosure_radiation: None,

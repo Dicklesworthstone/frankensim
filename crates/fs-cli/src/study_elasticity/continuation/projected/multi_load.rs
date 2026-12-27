@@ -285,7 +285,7 @@ fn hex(bytes: &[u8]) -> String {
     text
 }
 fn unhex(text: &str) -> Result<Vec<u8>> {
-    // Native level <=5, 16 cases and 32 updates fit well inside this bound.
+    // Mesh level 6 with 16 cases fits inside this bound; updates are not stored.
     // This is the owner's checkpoint, not a second optimizer wire format.
     if text.is_empty()
         || text.len() > 512 * 1024

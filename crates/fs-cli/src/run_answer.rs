@@ -1,0 +1,1246 @@
+//! What a finished run found, for the person who started it: the values of an assembly's probes or of
+//! a cooling project's quantities, and the stored outcome of every requirement. `explain` adds what
+//! each known error may be worth. A kitchen's run gives its bill and its findings, a shape search its last shape.
+//!
+//! Everything here is read from the artifacts that the run stored, so a run that is repeated or
+//! resumed says the same. No outcome is decided here, and an undecided requirement is called that.
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use fs_ledger::Ledger;
+
+use crate::assembly_run::explain_assembly_run;
+use crate::cli_output::{amount, escape_text, figure};
+use crate::json_read::JsonValue;
+use crate::solve::SolveRunId;
+use crate::{CommandOutput, OutputMode, push_json_string};
+
+/// The most lines of one kind that a terminal gets. `explain` has them all.
+const MOST: usize = 12;
+
+struct Probe {
+    name: String,
+    kind: String,
+    unit: String,
+    values: Vec<f64>,
+}
+
+/// One number of a cooling report.
+struct Quantity {
+    name: String,
+    value: f64,
+    unit: String,
+    known_width: Option<f64>,
+}
+
+struct Requirement {
+    id: String,
+    probe: String,
+    stat: String,
+    unit: String,
+    relation: String,
+    limit: f64,
+    nominal: f64,
+    /// What has to stay free below the limit. An assembly states none.
+    spare: f64,
+    /// The stored distance to the limit, `spare` included.
+    margin: f64,
+    outcome: String,
+    /// How large the unmeasured errors may be together before the requirement fails.
+    headroom: Option<f64>,
+    /// Retained half-width of the cooling report, including only measured terms.
+    known_width: Option<f64>,
+    unmeasured: Vec<String>,
+    /// The sources of error of this quantity: what each is about, and how much it may be worth.
+    terms: Vec<(String, Option<f64>)>,
+}
+
+#[derive(Default)]
+struct Answer {
+    probes: Vec<Probe>,
+    quantities: Vec<Quantity>,
+    requirements: Vec<Requirement>,
+}
+
+/// Add the answer of an assembly run to its output, in text as the last lines. A run that stopped
+/// before its probes were read has none.
+pub(crate) fn add_assembly(
+    out: &mut CommandOutput,
+    ledger: &Ledger,
+    ledger_path: &Path,
+    run: &str,
+    mode: OutputMode,
+) {
+    let answer = SolveRunId::parse_hex(run)
+        .and_then(|run| explain_assembly_run(ledger, run).ok())
+        .and_then(|e| {
+            Answer::of_assembly(
+                e.probe_series_json.as_deref()?,
+                e.qoi_budget_json.as_deref(),
+            )
+        });
+    if let Some(answer) = answer {
+        answer.append(out, ledger_path, run, mode);
+    }
+}
+
+/// Add the answer of a cooling project's run, read from the engineering report that was just
+/// exported to `report`.
+pub(crate) fn add_cooling(
+    out: &mut CommandOutput,
+    report: &Path,
+    ledger_path: &Path,
+    run: &str,
+    mode: OutputMode,
+) {
+    let answer = std::fs::read_to_string(report)
+        .ok()
+        .and_then(|text| Answer::of_cooling(&text));
+    if let Some(answer) = answer {
+        answer.append(out, ledger_path, run, mode);
+    }
+}
+
+/// The end of `explain` for an assembly run, from the probe series and the error budget that it stored.
+pub(crate) fn explained_assembly(probes: Option<&str>, budget: Option<&str>) -> String {
+    probes
+        .and_then(|probes| Answer::of_assembly(probes, budget))
+        .map_or_else(String::new, |answer| answer.explained())
+}
+
+/// The end of `explain` for a cooling project's run, from its engineering report.
+pub(crate) fn explained_cooling(report: &str) -> String {
+    Answer::of_cooling(report).map_or_else(String::new, |answer| answer.explained())
+}
+
+/// The same lines that `run` and `explain` print, in requirement order.
+pub(crate) fn cooling_verdicts(report: &str) -> Option<Vec<String>> {
+    Some(Answer::of_cooling(report)?.verdicts())
+}
+
+/// The end of a `kitchen-run` in text: the month's bill, what is connected, every finding, and what was not computed.
+/// `file` is the report, which has all of it.
+pub(crate) fn kitchen_result(report: &JsonValue, file: &str) -> String {
+    let rows = |key: &str| {
+        report
+            .get(key)
+            .and_then(JsonValue::as_array)
+            .unwrap_or_default()
+    };
+    let mut lines = Vec::new();
+    let total = report
+        .path(&["bill", "month", "total_cost"])
+        .and_then(JsonValue::as_f64);
+    if let Some(total) = total {
+        lines.push(format!("the month's bill is {total:.0} {}", money(report)));
+    }
+    let rated = report
+        .path(&["demand", "connected_electric_kw"])
+        .and_then(JsonValue::as_f64);
+    if let Some(rated) = rated.filter(|rated| *rated > 0.0) {
+        lines.push(format!(
+            "all electric appliances together are rated at {}",
+            amount(rated, "kW")
+        ));
+    }
+    let used = |row: &JsonValue| row.f64_field("utilization").unwrap_or(0.0);
+    let fullest = rows("circuits")
+        .iter()
+        .max_by(|a, b| used(a).total_cmp(&used(b)))
+        .and_then(|row| {
+            Some(format!(
+                "the fullest circuit is `{}`: {} of the {} it may carry for hours",
+                escape_text(row.str_field("circuit_id")?),
+                amount(row.f64_field("connected_w")? / 1e3, "kW"),
+                amount(row.f64_field("continuous_limit_w")? / 1e3, "kW")
+            ))
+        });
+    lines.extend(fullest);
+    lines.extend(rows("gas_headers").iter().filter_map(|row| {
+        Some(format!(
+            "gas line `{}`: burners of {} on a line for {}",
+            escape_text(row.str_field("header_id")?),
+            amount(row.f64_field("connected_firing_w")? / 1e3, "kW"),
+            amount(row.f64_field("capacity_w")? / 1e3, "kW")
+        ))
+    }));
+    let mut found = kitchen_lines(report);
+    if rows("flags").is_empty() {
+        let mut checked = String::from("the plan");
+        for (key, name) in [
+            ("circuits", ", the circuits"),
+            ("gas_headers", ", the gas lines"),
+            ("hoods", ", the hoods"),
+        ] {
+            if !rows(key).is_empty() {
+                checked.push_str(name);
+            }
+        }
+        found.push(format!(
+            "the checks that ran found nothing wrong: {checked}"
+        ));
+    }
+    if found.len() > MOST {
+        let more = found.len() - MOST;
+        found.truncate(MOST);
+        found.push(format!("and {more} more: `flags` in the report"));
+    }
+    lines.append(&mut found);
+    let missing: Vec<String> = rows("not_computed")
+        .iter()
+        .filter_map(JsonValue::as_str)
+        .map(|row| {
+            let name = row.split(": ").next().unwrap_or(row);
+            escape_text(&name.replace('_', " ").replace('[', " of ").replace(']', ""))
+        })
+        .collect();
+    if !missing.is_empty() {
+        lines.push(format!(
+            "not computed: {}; `not_computed` in the report says what each one needs",
+            missing.join(", ")
+        ));
+    }
+    lines.push(format!("every value: {}", escape_text(file)));
+    let mut out = String::from("result\n");
+    for line in lines {
+        let _ = writeln!(out, "  {line}");
+    }
+    out
+}
+
+/// Add what a shape search found to its text, as the last lines: the figures of the report that the study stored.
+/// `capped` is a search that was told on the command line how many steps to make.
+pub(crate) fn add_shape_search(
+    out: &mut CommandOutput,
+    ledger_path: &Path,
+    capped: bool,
+    mode: OutputMode,
+) {
+    if matches!(mode, OutputMode::Json) {
+        return;
+    }
+    let run = out
+        .stdout
+        .lines()
+        .find_map(|line| line.strip_prefix("run="));
+    let Some((run, report)) =
+        run.and_then(|run| Some((run.to_owned(), shape_report(ledger_path, run)?)))
+    else {
+        return;
+    };
+    let ledger = escape_text(&ledger_path.to_string_lossy());
+    out.stdout.push_str("result\n");
+    for line in shape_lines(&report, capped, &run, &ledger) {
+        let _ = writeln!(out.stdout, "  {line}");
+    }
+    let _ = writeln!(
+        out.stdout,
+        "  the figures behind it: frankensim report {run} {ledger}"
+    );
+}
+
+/// The report of a search for a flat shape. Every other kind of study writes its own result.
+fn shape_report(ledger: &Path, run: &str) -> Option<JsonValue> {
+    const MOST: u64 = 16 * 1024 * 1024;
+    let ledger = Ledger::open(ledger.to_str()?).ok()?;
+    let read = |id: &str| {
+        let id = fs_blake3::ContentHash::from_hex(id)?;
+        let bytes = ledger.get_artifact_bounded(&id, MOST).ok()??;
+        JsonValue::parse(std::str::from_utf8(&bytes).ok()?).ok()
+    };
+    let receipt = read(run.strip_prefix("study-")?)?;
+    if receipt.str_field("driver") != Some("free-boundary-elasticity-study-v1") {
+        return None;
+    }
+    read(receipt.str_field("report_json")?)
+}
+
+fn shape_lines(report: &JsonValue, capped: bool, run: &str, ledger: &str) -> Vec<String> {
+    let number = |key: &str| report.f64_field(key);
+    let mut lines = Vec::new();
+    match number("final_compliance_j") {
+        Some(joules) => lines.push(format!(
+            "the last shape: compliance {}, the work of its load; a stiffer shape has less",
+            amount(joules, "J")
+        )),
+        None => lines.push("no shape was solved".to_owned()),
+    }
+    if let Some(area) = number("final_material_area_m2") {
+        let asked = number("volume_target_m2")
+            .map(|asked| format!(", the file asks for {}", amount(asked, "m^2")))
+            .unwrap_or_default();
+        lines.push(format!("material: {}{asked}", amount(area, "m^2")));
+    }
+    let steps = format!(
+        "{} of {} steps",
+        figure(number("iterations_completed").unwrap_or(0.0)),
+        figure(number("target_iterations").unwrap_or(0.0))
+    );
+    lines.push(match report.str_field("status").unwrap_or_default() {
+        "completed" => format!("the search made {steps}; a better shape may exist"),
+        "constraint-unmet" => format!(
+            "the search made {steps}, and the shape still has the wrong amount of material; raise `:max-iterations` in the file and start the study again"
+        ),
+        // The time of all parts of a study counts together, so a resumed study cannot get more of it.
+        "budget-exhausted" if !capped => format!(
+            "not finished: the time that the file allows was used up after {steps}; raise its `:wall-time` and start the study again"
+        ),
+        "budget-exhausted" | "cancelled" | "running" => format!(
+            "not finished: stopped after {steps}; to go on, as long as the `:wall-time` of the file lasts: frankensim study --resume {run} {ledger}"
+        ),
+        other => format!("not finished: stopped after {steps} ({})", escape_text(other)),
+    });
+    lines
+}
+
+/// How a kitchen's bill writes its currency.
+fn money(report: &JsonValue) -> &str {
+    match report
+        .path(&["bill", "currency"])
+        .and_then(JsonValue::as_str)
+    {
+        Some("USD") | None => "$",
+        Some(other) => other,
+    }
+}
+
+/// What became of a kitchen's bill from one of its reports to another.
+pub(crate) fn bills(left: &str, right: &str) -> Option<String> {
+    let read = |text: &str| {
+        let report = JsonValue::parse(text.trim()).ok()?;
+        let bill = report.path(&["bill", "month", "total_cost"])?.as_f64()?;
+        Some((bill, money(&report).to_owned()))
+    };
+    let ((before, unit), (after, other)) = (read(left)?, read(right)?);
+    let change = after - before;
+    (unit == other).then(|| {
+        if change.abs() < 0.5 {
+            return format!("the month's bill stays at {after:.0} {unit}");
+        }
+        format!(
+            "the month's bill goes from {before:.0} {unit} to {after:.0} {unit}, {:.0} {unit} {}",
+            change.abs(),
+            if change > 0.0 { "more" } else { "less" }
+        )
+    })
+}
+
+/// The lines of a kitchen's bill, and what `kitchen-run` found wrong.
+pub(crate) fn kitchen_lines(report: &JsonValue) -> Vec<String> {
+    let rows = |path: &[&str]| {
+        report
+            .path(path)
+            .and_then(JsonValue::as_array)
+            .unwrap_or_default()
+    };
+    let money = money(report);
+    let mut lines: Vec<String> = rows(&["bill", "lines"])
+        .iter()
+        .filter_map(|row| {
+            let amount = row.f64_field("amount")?;
+            (amount > 0.0).then_some(format!(
+                "{}: {:.0} {} at {} {money} make {amount:.0} {money}",
+                row.str_field("line")?,
+                row.f64_field("quantity")?,
+                row.str_field("unit")?,
+                row.f64_field("rate")?,
+            ))
+        })
+        .collect();
+    lines.extend(rows(&["flags"]).iter().filter_map(|flag| {
+        Some(format!(
+            "found: {}",
+            finding(flag.str_field("code")?, flag.str_field("subject")?)
+        ))
+    }));
+    lines
+}
+
+/// One finding of a kitchen's report as a sentence. `subject` names the things it is about, with `|` between them.
+fn finding(code: &str, subject: &str) -> String {
+    let subject = escape_text(subject);
+    let mut parts = subject.split('|');
+    let one = parts.next().unwrap_or("");
+    let two = parts.next().unwrap_or(one);
+    match code {
+        "FIXTURE_OUTSIDE_ROOM" => format!("`{one}` stands outside the room"),
+        "FIXTURES_OVERLAP" => format!("`{one}` and `{two}` stand in the same place"),
+        "AISLE_BELOW_MINIMUM" => {
+            format!("the aisle between `{one}` and `{two}` is narrower than the smallest allowed")
+        }
+        "NEC_CONTINUOUS_LOAD_EXCEEDED" => {
+            format!("circuit `{one}` carries more than 80 % of its breaker for hours (NEC)")
+        }
+        "POWERED_FIXTURE_WITHOUT_CIRCUIT" => {
+            format!("`{one}` needs electricity and is on no circuit")
+        }
+        "SERVICE_CAPACITY_EXCEEDED" => {
+            "the building's electrical service is too small for this kitchen".to_owned()
+        }
+        "GAS_FIXTURE_WITHOUT_HEADER" => {
+            format!("`{one}` burns gas and is on no gas line, so no line counts it")
+        }
+        "GAS_HEADER_CAPACITY_EXCEEDED" => {
+            format!("gas line `{one}` is too small for the burners on it")
+        }
+        "TYPE1_APPLIANCE_UNHOODED" => {
+            format!("`{one}` needs a grease hood and stands under none")
+        }
+        "IMC_CANOPY_OVERHANG_SHORT" => {
+            format!("the hood does not reach 152 mm past `{two}` (IMC 507.4.1)")
+        }
+        "NEGATIVE_PRESSURE_BACKDRAFT" => {
+            format!("hood `{one}` lowers the room's pressure so far that flue gas can come back")
+        }
+        "INSTALLED_EXHAUST_BELOW_CAPTURE" => {
+            format!("hood `{one}` draws less air than catching the fumes takes")
+        }
+        "CODE_FLOOR_ABOVE_CAPTURE" => {
+            format!("hood `{one}`: the code asks for more air than catching the fumes takes")
+        }
+        "HOOD_FAN_BELOW_REQUIREMENT" | "HOOD_FAN_BELOW_DCKV_REQUIREMENT" => {
+            format!("the fan of hood `{one}` moves less air than it has to")
+        }
+        "COLD_ROOM_SHORT_AT_HOTTEST_HOUR" => {
+            format!("the refrigeration of `{one}` is too small in the hottest hour")
+        }
+        "COLD_ROOM_ABOVE_HOLD_LIMIT_ON_PLANNED_DAY" => {
+            format!("`{one}` gets warmer than its limit on the planned day")
+        }
+        "COOLING_FAILS_TWO_STAGE_RULE" | "COOLING_BATCH_FAILS_TWO_STAGE_RULE" => {
+            format!("`{one}` cools too slowly for the two-stage cooling rule")
+        }
+        "COOLING_BATCH_OVER_CAPACITY" => format!("batch `{one}` is too much for its cooler"),
+        "HOT_HOLD_FALLS_BELOW_LIMIT" => {
+            format!("`{one}` falls below the lowest holding temperature")
+        }
+        "FRYER_OIL_PASSES_DISCARD_LIMIT_IN_ONE_DAY" => {
+            format!("the oil of `{one}` is past its discard limit within one day")
+        }
+        "RUSH_TICKET_UNFINISHED" => format!("order `{one}` is not finished"),
+        "RUSH_P90_OVER_TARGET" => {
+            format!("from {one} on, more than one order in ten takes longer than the target")
+        }
+        "HOOD_BACK_PANEL_ASSUMED" => {
+            format!("the air of hood `{one}` is enough only with a panel behind the appliances")
+        }
+        "INDOOR_HEAT_RULE_APPLIES" => {
+            format!("station `{one}` gets so warm that the indoor heat rule applies")
+        }
+        "HIGH_RADIANT_HEAT_AREA" => {
+            format!("at station `{one}` hot surfaces add much to the heat of the air")
+        }
+        "INDOOR_HEAT_CONTROL_MEASURES_REQUIRED" => {
+            format!("station `{one}` gets so warm that the indoor heat rule asks for measures")
+        }
+        "FIXTURE_NOT_IN_BILL" => format!("the bill leaves out `{one}`"),
+        "DEMAND_HORIZON_UNDER_15_MIN" => {
+            "the duty profile is shorter than the 15 minutes of a demand meter".to_owned()
+        }
+        "RECIPE_BREAD_BAKES_LATE_AND_DRIES_OUT" => {
+            format!("batch `{one}`: bread bakes later and dries more here than measured loaves do")
+        }
+        _ => format!("{code}, {subject}"),
+    }
+}
+
+/// What a term of an error budget is about.
+pub(crate) fn error_of(kind: &str) -> &str {
+    match kind {
+        "roundoff" => "rounding",
+        "solver-algebraic" => "the equation solver",
+        "discretization" => "the mesh and the time steps",
+        "geometry" => "the sizes of the parts",
+        "parameters" => "the material's numbers",
+        "boundary-conditions" => "the given temperatures, flows and loads",
+        "model-form" => "the physical model",
+        "joint-variation" => "the combined effect of the input ranges",
+        "measurement" => "the measurement",
+        other => other,
+    }
+}
+
+fn term(row: &JsonValue) -> Option<(String, Option<f64>)> {
+    Some((row.str_field("kind")?.to_owned(), row.f64_field("value")))
+}
+
+/// How a report's name of a unit is written behind a number.
+pub(crate) fn symbol(unit: &str) -> &str {
+    match unit {
+        "kelvin" => "K",
+        "pascal" => "Pa",
+        "watt" => "W",
+        other => other,
+    }
+}
+
+/// A difference of two values. Two decimals, as for a temperature itself, would hide a small one.
+pub(crate) fn gap(value: f64, unit: &str) -> String {
+    match symbol(unit) {
+        "K" => format!("{} K", figure(value)),
+        unit => amount(value, unit),
+    }
+}
+
+impl Probe {
+    fn read(row: &JsonValue) -> Option<Self> {
+        let word = |key: &str| row.str_field(key).map(str::to_owned);
+        Some(Self {
+            name: word("name")?,
+            kind: word("kind")?,
+            unit: word("unit")?,
+            values: row
+                .get("values")?
+                .as_array()?
+                .iter()
+                .filter_map(JsonValue::as_f64)
+                .collect(),
+        })
+    }
+
+    fn low(&self) -> f64 {
+        self.values.iter().copied().fold(f64::INFINITY, f64::min)
+    }
+
+    fn high(&self) -> f64 {
+        self.values
+            .iter()
+            .copied()
+            .fold(f64::NEG_INFINITY, f64::max)
+    }
+
+    /// `None` for a row that is about the solver and not about the machine.
+    fn line(&self) -> Option<String> {
+        let last = self.values.last()?;
+        let say = |value: f64| amount(value, &self.unit);
+        let several = |what: &str| {
+            let shown = self.values.iter().take(MOST).map(|v| say(*v));
+            let more = if self.values.len() > MOST {
+                format!(" and {} more", self.values.len() - MOST)
+            } else {
+                String::new()
+            };
+            format!("{what}: {}{more}", shown.collect::<Vec<_>>().join(", "))
+        };
+        Some(match self.name.as_str() {
+            "stationary.residual_norm" | "modal.natural_rad_s" => return None,
+            "modal.frequency_hz" => several("natural frequencies"),
+            "modal.damping_ratio" => several("their damping ratios"),
+            "harmonic.transfer_magnitude" => format!(
+                "largest transfer magnitude: {}, of {} frequencies",
+                say(self.high()),
+                self.values.len()
+            ),
+            name => {
+                let name = name.strip_prefix("stationary.state.").unwrap_or(name);
+                let what = match self.kind.as_str() {
+                    kind @ ("microphone" | "thermocouple") => format!("{name} ({kind})"),
+                    _ => name.to_owned(),
+                };
+                if self.values.len() == 1 {
+                    format!("{what}: {}", say(*last))
+                } else {
+                    format!(
+                        "{what}: {} at the end, between {} and {} over the run",
+                        say(*last),
+                        say(self.low()),
+                        say(self.high())
+                    )
+                }
+            }
+        })
+    }
+}
+
+impl Requirement {
+    fn read(row: &JsonValue) -> Option<Self> {
+        let word = |key: &str| row.str_field(key).map(str::to_owned);
+        let terms: Vec<_> = row
+            .get("terms")
+            .and_then(JsonValue::as_array)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(term)
+            .collect();
+        let known_width = fs_evidence::uncertainty::sum_known_half_widths(
+            terms.iter().map(|(_, value)| value.unwrap_or(f64::NAN)),
+        );
+        Some(Self {
+            id: word("id")?,
+            probe: word("probe")?,
+            stat: word("stat")?,
+            unit: word("unit")?,
+            relation: word("relation")?,
+            limit: row.f64_field("limit")?,
+            nominal: row.f64_field("nominal")?,
+            spare: 0.0,
+            known_width,
+            margin: row.f64_field("nominal_margin")?,
+            outcome: word("outcome")?,
+            headroom: row.f64_field("decision_headroom"),
+            unmeasured: unmeasured(row)?,
+            terms,
+        })
+    }
+
+    /// A row of a cooling report: an upper limit on one quantity in one region. The report keeps the
+    /// `terms` of all quantities together.
+    fn read_cooling(
+        row: &JsonValue,
+        quantities: &[Quantity],
+        terms: &[JsonValue],
+        boundary: Option<&str>,
+    ) -> Option<Self> {
+        let probe = row.str_field("qoi")?;
+        let of = quantities.iter().find(|q| q.name == probe)?;
+        let spare = row.f64_field("required_margin")?;
+        // The two kinds of run name the same outcomes differently.
+        let outcome = match row.str_field("outcome")? {
+            "satisfied" => "pass",
+            "violated" => "fail",
+            other => other,
+        };
+        Some(Self {
+            id: row.str_field("region")?.to_owned(),
+            probe: probe.to_owned(),
+            stat: String::new(),
+            unit: of.unit.clone(),
+            relation: "at-most".to_owned(),
+            limit: row.f64_field("effective_limit")?,
+            nominal: of.value,
+            spare,
+            known_width: of.known_width,
+            margin: row.f64_field("nominal_margin")?,
+            outcome: outcome.to_owned(),
+            headroom: row.f64_field("decision_headroom"),
+            unmeasured: unmeasured(row)?,
+            terms: terms
+                .iter()
+                .filter(|term| term.str_field("qoi") == Some(probe))
+                .filter_map(term)
+                .map(|(kind, value)| {
+                    if kind == "boundary-conditions"
+                        && value.is_some()
+                        && let Some(note) = boundary
+                    {
+                        (escape_text(note), value)
+                    } else {
+                        (kind, value)
+                    }
+                })
+                .collect(),
+        })
+    }
+
+    /// What each known error may be worth, the largest first, and what nobody measured.
+    fn errors(&self) -> Vec<String> {
+        let mut known: Vec<(&str, f64)> = self
+            .terms
+            .iter()
+            .filter_map(|(kind, value)| Some((error_of(kind), (*value)?)))
+            .collect();
+        known.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let mut lines = Vec::new();
+        if !known.is_empty() {
+            let sum: f64 = known.iter().map(|(_, value)| value).sum();
+            lines.push(format!(
+                "the known errors, each at its largest, add up to {}:",
+                gap(sum, &self.unit)
+            ));
+            lines.extend(
+                known
+                    .iter()
+                    .map(|(what, value)| format!("  {} from {what}", gap(*value, &self.unit))),
+            );
+        }
+        let unknown = self.terms.iter().filter(|(_, value)| value.is_none());
+        lines.extend(unknown.map(|(kind, _)| format!("nobody measured: {}", error_of(kind))));
+        lines
+    }
+
+    fn line(&self) -> String {
+        let say = |value: f64| amount(value, symbol(&self.unit));
+        let apart = |value: f64| gap(value, &self.unit);
+        let left = self.margin - self.spare;
+        let relation = self.relation.replace('-', " ");
+        let answer = match self.outcome.as_str() {
+            "pass" => match self.known_width {
+                Some(width) => format!(
+                    "yes, {} remain after allowing for the known errors",
+                    apart(left - width)
+                ),
+                None => format!("yes, {} are left", apart(left)),
+            },
+            "fail" if left < 0.0 && self.spare > 0.0 => {
+                format!(
+                    "no, the shortfall including the required margin is {}",
+                    apart(-left)
+                )
+            }
+            "fail" if left < 0.0 => {
+                let wrong = if self.relation == "at-least" {
+                    "too little"
+                } else {
+                    "too much"
+                };
+                format!("no, it is {} {wrong}", apart(-left))
+            }
+            "fail" => "no, the required margin is not there".to_owned(),
+            _ if self.unmeasured.is_empty() => {
+                "not decided, the known errors reach across the limit".to_owned()
+            }
+            _ => {
+                let mut words = format!(
+                    "not decided, nobody measured the error of {}",
+                    self.unmeasured
+                        .iter()
+                        .map(|kind| error_of(kind))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                if let Some(headroom) = self.headroom.filter(|h| *h > 0.0) {
+                    let which = if self.unmeasured.len() == 1 {
+                        "that error is"
+                    } else {
+                        "those errors are together"
+                    };
+                    let room = apart(headroom);
+                    let _ = write!(words, "; the answer is yes unless {which} more than {room}");
+                }
+                words
+            }
+        };
+        let spare = if self.spare > 0.0 {
+            format!(" with {} to spare", apart(self.spare))
+        } else {
+            String::new()
+        };
+        let mut line = format!(
+            "{}: {} {}, {relation} {}{spare}: {answer}",
+            escape_text(&self.id),
+            escape_text(&measured(&self.stat, &self.probe)),
+            say(self.nominal),
+            say(self.limit)
+        );
+        // A temperature *difference* can also carry kelvin. Convert only
+        // the absolute maximum and its absolute limit.
+        if self.stat.is_empty() && self.probe == "temperature-max" && symbol(&self.unit) == "K" {
+            let _ = write!(
+                line,
+                ". The hottest point is {:.2} °C and the limit is {:.2} °C",
+                self.nominal - 273.15,
+                self.limit - 273.15
+            );
+        }
+        if let Some(width) = self.known_width {
+            let _ = write!(line, ". Known errors total {}", apart(width));
+            let largest = self
+                .terms
+                .iter()
+                .filter_map(|(kind, v)| Some((kind, (*v)?)))
+                .max_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((kind, size)) = largest
+                && size > 0.0
+                && size <= width
+            {
+                let _ = write!(
+                    line,
+                    ". The largest is {} from {} ({:.0}%)",
+                    apart(size),
+                    error_of(kind),
+                    100.0 * (size / width)
+                );
+            }
+        }
+        line
+    }
+}
+
+/// A probe with the statistic that was taken of it. The final value is meant where nothing is said.
+pub(crate) fn measured(stat: &str, probe: &str) -> String {
+    match stat {
+        "max" => format!("highest {probe}"),
+        "min" => format!("lowest {probe}"),
+        "beat-frequency" => format!("beat frequency of {probe}"),
+        "peak-to-peak" => format!("peak to peak {probe}"),
+        _ => probe.to_owned(),
+    }
+}
+
+/// The requirements of a stored error budget as sentences; `name` turns an id into what the reader
+/// called it.
+pub(crate) fn requirement_lines(budget: &JsonValue, name: impl Fn(&str) -> String) -> Vec<String> {
+    let rows = budget.get("requirements").and_then(JsonValue::as_array);
+    rows.unwrap_or_default()
+        .iter()
+        .filter_map(Requirement::read)
+        .map(|mut row| {
+            row.id = name(&row.id);
+            row.line()
+        })
+        .collect()
+}
+
+fn unmeasured(row: &JsonValue) -> Option<Vec<String>> {
+    let terms = row.get("unmeasured_terms")?.as_array()?;
+    Some(
+        terms
+            .iter()
+            .filter_map(|term| term.as_str().map(str::to_owned))
+            .collect(),
+    )
+}
+
+impl Answer {
+    fn of_assembly(probes: &str, budget: Option<&str>) -> Option<Self> {
+        let probes = JsonValue::parse(probes).ok()?;
+        let budget = budget.and_then(|text| JsonValue::parse(text).ok());
+        let requirements = budget
+            .as_ref()
+            .and_then(|b| b.get("requirements")?.as_array());
+        Some(Self {
+            probes: probes
+                .get("probes")?
+                .as_array()?
+                .iter()
+                .filter_map(Probe::read)
+                .collect(),
+            requirements: requirements
+                .unwrap_or_default()
+                .iter()
+                .filter_map(Requirement::read)
+                .collect(),
+            ..Self::default()
+        })
+    }
+
+    fn of_cooling(report: &str) -> Option<Self> {
+        let report = JsonValue::parse(report).ok()?;
+        let quantities: Vec<Quantity> = report
+            .get("qois")?
+            .as_array()?
+            .iter()
+            .filter_map(|row| {
+                Some(Quantity {
+                    name: row.str_field("name")?.to_owned(),
+                    value: row.f64_field("value")?,
+                    unit: row.str_field("unit")?.to_owned(),
+                    known_width: row
+                        .f64_field("total_budget")
+                        .or_else(|| row.f64_field("known_half_width")),
+                })
+            })
+            .collect();
+        let terms = report.get("budget_terms").and_then(JsonValue::as_array);
+        let boundary = report
+            .get("budget_attribution")
+            .and_then(JsonValue::as_array)
+            .and_then(|items| {
+                items.iter().find(|entry| {
+                    entry.str_field("group") == Some("source:boundary-conditions")
+                        && entry.str_field("state") == Some("known")
+                })
+            })
+            .and_then(|entry| entry.str_field("reason"))
+            .filter(|note| !note.is_empty());
+        let requirements = report
+            .get("requirements")?
+            .as_array()?
+            .iter()
+            .filter_map(|row| {
+                Requirement::read_cooling(row, &quantities, terms.unwrap_or_default(), boundary)
+            })
+            .collect();
+        Some(Self {
+            quantities,
+            requirements,
+            ..Self::default()
+        })
+    }
+
+    fn append(&self, out: &mut CommandOutput, ledger_path: &Path, run: &str, mode: OutputMode) {
+        match mode {
+            OutputMode::Json => {
+                if let Some(record) = out.stdout.strip_suffix("}\n") {
+                    out.stdout = format!("{record}{}}}\n", self.json());
+                }
+            }
+            OutputMode::Text => {
+                out.stdout.push_str("result\n");
+                for line in self.values(MOST).into_iter().chain(self.verdicts()) {
+                    let _ = writeln!(out.stdout, "  {line}");
+                }
+                let _ = writeln!(
+                    out.stdout,
+                    "  the figures behind it: frankensim explain {run} {}",
+                    escape_text(&ledger_path.to_string_lossy())
+                );
+            }
+        }
+    }
+
+    /// Every value, every verdict, and what stands behind each verdict.
+    fn explained(&self) -> String {
+        let mut out = String::from("result\n");
+        for line in self.values(usize::MAX) {
+            let _ = writeln!(out, "  {line}");
+        }
+        let mut before = None;
+        for (requirement, line) in self.requirements.iter().zip(self.verdicts()) {
+            let _ = writeln!(out, "  {line}");
+            // Two limits on one quantity share its errors.
+            let of = Some((&requirement.probe, &requirement.stat));
+            if before != of {
+                for line in requirement.errors() {
+                    let _ = writeln!(out, "    {line}");
+                }
+            }
+            before = of;
+        }
+        out
+    }
+
+    fn verdicts(&self) -> Vec<String> {
+        self.requirements.iter().map(Requirement::line).collect()
+    }
+
+    /// The values that no requirement repeats, at most `most` of them.
+    fn values(&self, most: usize) -> Vec<String> {
+        let mut lines: Vec<String> = self.probes.iter().filter_map(Probe::line).collect();
+        // A quantity with a requirement stands in the line of that requirement.
+        lines.extend(
+            self.quantities
+                .iter()
+                .filter(|q| self.requirements.iter().all(|r| r.probe != q.name))
+                .map(|q| {
+                    let value = amount(q.value, symbol(&q.unit));
+                    format!("{}: {value}", escape_text(&q.name))
+                }),
+        );
+        if lines.len() > most {
+            let more = lines.len() - most;
+            lines.truncate(most);
+            lines.push(format!("and {more} more values"));
+        }
+        if lines.is_empty() && self.requirements.is_empty() {
+            lines.push("the file asks for no value, so there is nothing to report".to_owned());
+        }
+        lines
+    }
+
+    /// `,"probes":[...],"requirements":[...]` without the samples; a cooling run has `qois`.
+    fn json(&self) -> String {
+        let text = |value: &str| {
+            let mut out = String::new();
+            push_json_string(&mut out, value);
+            out
+        };
+        let probes = self.probes.iter().filter_map(|p| {
+            let last = p.values.last()?;
+            Some(format!(
+                "{{\"name\":{},\"kind\":{},\"unit\":{},\"count\":{},\"final\":{last:?},\"lowest\":{:?},\"highest\":{:?}}}",
+                text(&p.name),
+                text(&p.kind),
+                text(&p.unit),
+                p.values.len(),
+                p.low(),
+                p.high()
+            ))
+        });
+        let requirements = self.requirements.iter().map(|r| {
+            let unmeasured = r.unmeasured.iter().map(|term| text(term));
+            format!(
+                "{{\"id\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"relation\":{},\"limit\":{:?},\"nominal\":{:?},\"required_margin\":{:?},\"nominal_margin\":{:?},\"outcome\":{},\"unmeasured_terms\":[{}]}}",
+                text(&r.id),
+                text(&r.probe),
+                text(&r.stat),
+                text(&r.unit),
+                text(&r.relation),
+                r.limit,
+                r.nominal,
+                r.spare,
+                r.margin,
+                text(&r.outcome),
+                unmeasured.collect::<Vec<_>>().join(",")
+            )
+        });
+        let quantities = self.quantities.iter().map(|q| {
+            format!(
+                "{{\"name\":{},\"value\":{:?},\"unit\":{}}}",
+                text(&q.name),
+                q.value,
+                text(&q.unit)
+            )
+        });
+        let (key, values) = if self.quantities.is_empty() {
+            ("probes", probes.collect::<Vec<_>>())
+        } else {
+            ("qois", quantities.collect::<Vec<_>>())
+        };
+        format!(
+            ",\"{key}\":[{}],\"requirements\":[{}]",
+            values.join(","),
+            requirements.collect::<Vec<_>>().join(",")
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn answer(probes: &str, requirements: &str) -> Answer {
+        let answer = Answer::of_assembly(
+            &format!("{{\"probes\":[{probes}]}}"),
+            Some(&format!("{{\"requirements\":[{requirements}]}}")),
+        )
+        .expect("stored rows");
+        JsonValue::parse(&format!("{{\"a\":1{}}}", answer.json())).expect("the rows are JSON");
+        answer
+    }
+
+    fn requirement(margin: f64, outcome: &str, headroom: &str, unmeasured: &str) -> String {
+        format!(
+            "{{\"id\":\"quiet\",\"probe\":\"mb\",\"stat\":\"max\",\"unit\":\"Pa\",\"relation\":\"at-most\",\"limit\":100.0,\"nominal\":{:?},\"nominal_margin\":{margin:?},\"outcome\":{outcome:?},\"decision_headroom\":{headroom},\"unmeasured_terms\":[{unmeasured}]}}",
+            100.0 - margin
+        )
+    }
+
+    fn lines(answer: &Answer) -> Vec<String> {
+        let mut lines = answer.values(MOST);
+        lines.extend(answer.verdicts());
+        lines
+    }
+
+    const MICROPHONE: &str = "{\"name\":\"mb\",\"kind\":\"microphone\",\"unit\":\"Pa\",\"count\":3,\"final\":-18.9,\"peak\":83.4,\"values\":[0.0,83.4,-18.9]}";
+
+    #[test]
+    fn a_probe_shows_its_end_and_its_range_and_the_solver_rows_stay_out() {
+        let steady = "{\"name\":\"stationary.residual_norm\",\"kind\":\"stationary-equilibrium\",\"unit\":\"SI\",\"values\":[0.0]},{\"name\":\"heat\",\"kind\":\"field-quantity\",\"unit\":\"W\",\"values\":[8.050524]}";
+        assert_eq!(lines(&answer(steady, "")), ["heat: 8.051 W"]);
+        assert_eq!(
+            lines(&answer(MICROPHONE, "")),
+            ["mb (microphone): -18.9 Pa at the end, between -18.9 Pa and 83.4 Pa over the run"]
+        );
+        let modes = "{\"name\":\"modal.natural_rad_s\",\"kind\":\"modal-spectrum\",\"unit\":\"rad/s\",\"values\":[62.83]},{\"name\":\"modal.frequency_hz\",\"kind\":\"modal-spectrum\",\"unit\":\"Hz\",\"values\":[10.0,25.5]}";
+        assert_eq!(
+            lines(&answer(modes, "")),
+            ["natural frequencies: 10 Hz, 25.5 Hz"]
+        );
+    }
+
+    #[test]
+    fn only_a_stored_pass_is_called_a_yes() {
+        let last = |requirement: &str| lines(&answer(MICROPHONE, requirement))[1].clone();
+        assert_eq!(
+            last(&requirement(16.5, "pass", "null", "")),
+            "quiet: highest mb 83.5 Pa, at most 100 Pa: yes, 16.5 Pa are left"
+        );
+        let measured = requirement(16.5, "pass", "null", "").replace(
+            r#""unmeasured_terms":[]"#,
+            r#""unmeasured_terms":[],"terms":[{"kind":"measurement","value":1.5}]"#,
+        );
+        assert!(last(&measured).contains("yes, 15 Pa remain after allowing for the known errors"));
+        assert!(
+            last(&requirement(-2.5, "fail", "null", "")).ends_with("no, it is 2.5 Pa too much")
+        );
+        assert!(
+            last(&requirement(16.5, "indeterminate", "16.25", "\"roundoff\",\"model-form\""))
+                .ends_with("not decided, nobody measured the error of rounding, the physical model; the answer is yes unless those errors are together more than 16.25 Pa")
+        );
+        assert!(
+            last(&requirement(0.5, "indeterminate", "null", ""))
+                .ends_with("not decided, the known errors reach across the limit")
+        );
+    }
+
+    /// The rows of the shipped `examples/heatsink-fan`, with its verdict and with two others.
+    #[test]
+    fn a_cooling_run_gives_its_temperature_beside_the_verdict() {
+        let report = |margin: f64, outcome: &str, headroom: &str, unmeasured: &str| {
+            let text = format!(
+                r#"{{"qois":[{{"name":"temperature-max","value":296.995512,"unit":"kelvin"}},{{"name":"fan-power","value":0.6125,"unit":"watt"}}],"requirements":[{{"qoi":"temperature-max","region":"metal","effective_limit":348.15,"required_margin":5.0,"nominal_margin":{margin:?},"outcome":{outcome:?},"unmeasured_terms":[{unmeasured}],"decision_headroom":{headroom}}}]}}"#
+            );
+            let answer = Answer::of_cooling(&text).expect("a report");
+            let json = format!("{{\"a\":1{}}}", answer.json());
+            let json = JsonValue::parse(&json).expect("the rows are JSON");
+            let stored = json.get("requirements").and_then(JsonValue::as_array);
+            assert_eq!(stored.unwrap()[0].f64_field("required_margin"), Some(5.0));
+            lines(&answer)
+        };
+        assert_eq!(
+            report(
+                51.154488,
+                "indeterminate",
+                "24.775523",
+                "\"discretization\""
+            ),
+            [
+                "fan-power: 0.6125 W",
+                "metal: temperature-max 297.00 K, at most 348.15 K with 5 K to spare: not decided, nobody measured the error of the mesh and the time steps; the answer is yes unless that error is more than 24.78 K. The hottest point is 23.85 °C and the limit is 75.00 °C",
+            ]
+        );
+        let last = |margin: f64, outcome: &str| report(margin, outcome, "null", "")[1].clone();
+        assert!(last(51.154488, "satisfied").contains(": yes, 46.15 K are left"));
+        assert!(last(4.5, "violated").contains("shortfall including the required margin is 0.5 K"));
+        assert!(
+            last(-24.54, "violated").contains("shortfall including the required margin is 29.54 K")
+        );
+    }
+
+    #[test]
+    fn cooling_answer_deducts_the_error_budget_once() {
+        let report = r#"{
+            "qois":[{"name":"temperature-max","value":302.69,"unit":"kelvin",
+                     "total_budget":23.82,"known_half_width":23.82}],
+            "requirements":[{"qoi":"temperature-max","region":"metal","effective_limit":353.15,
+                "required_margin":5,"nominal_margin":50.46,"outcome":"satisfied","unmeasured_terms":[]}],
+            "budget_terms":[{"qoi":"temperature-max","kind":"boundary-conditions","value":20.02},
+                            {"qoi":"temperature-max","kind":"model-form","value":3.8}]
+        }"#;
+        let lines = cooling_verdicts(report).unwrap();
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
+        assert!(line.contains("21.64 K remain"), "{line}");
+        assert!(
+            line.contains("29.54 °C") && line.contains("80.00 °C"),
+            "{line}"
+        );
+        assert!(
+            line.contains("20.02 K from the given temperatures, flows and loads (84%)"),
+            "{line}"
+        );
+        assert!(explained_cooling(report).contains(line));
+        let inputs = "an ambient range of 20 to 40 °C and a fan pressure tolerance of ±5%";
+        let detailed = report.replace(
+            r#""budget_terms":"#,
+            &format!(r#""budget_attribution":[{{"group":"source:boundary-conditions","state":"known","reason":"{inputs}"}}],"budget_terms":"#),
+        );
+        let line = &cooling_verdicts(&detailed).unwrap()[0];
+        assert!(
+            line.contains(&format!("20.02 K from {inputs} (84%)")),
+            "{line}"
+        );
+        assert!(explained_cooling(&detailed).contains(line));
+    }
+
+    #[test]
+    fn a_kitchen_says_what_it_found_and_what_it_left_out() {
+        let report = |bill: &str, flags: &str| {
+            let circuits = r#"{"circuit_id":"lamp","connected_w":100,"continuous_limit_w":1536,"utilization":0.065},{"circuit_id":"oven","connected_w":18000,"continuous_limit_w":23057.06,"utilization":0.781}"#;
+            let gas = r#"{"header_id":"main","connected_firing_w":60000,"capacity_w":80000}"#;
+            let missing = r#""staff_motion: needs station visit schedules","hood_capture[h-1]: needs operation.heat_release for: oven""#;
+            JsonValue::parse(&format!(
+                "{{{bill}\"circuits\":[{circuits}],\"demand\":{{\"connected_electric_kw\":18.1}},\"flags\":[{flags}],\
+                 \"gas_headers\":[{gas}],\"hoods\":[],\"not_computed\":[{missing}]}}"
+            ))
+            .unwrap()
+        };
+        assert_eq!(
+            kitchen_result(&report("", ""), "k/kitchen_run.json"),
+            "result
+  all electric appliances together are rated at 18.1 kW
+  the fullest circuit is `oven`: 18 kW of the 23.06 kW it may carry for hours
+  gas line `main`: burners of 60 kW on a line for 80 kW
+  the checks that ran found nothing wrong: the plan, the circuits, the gas lines
+  not computed: staff motion, hood capture of h-1; `not_computed` in the report says what each one needs
+  every value: k/kitchen_run.json
+"
+        );
+        let bill = r#""bill":{"currency":"USD","month":{"total_cost":1563.281},"lines":[{"line":"Electricity","quantity":4226.1,"unit":"kWh","rate":0.14,"amount":591.654},{"line":"Fixed","quantity":1,"unit":"month","rate":0,"amount":0}]},"#;
+        let flags = r#"{"code":"IMC_CANOPY_OVERHANG_SHORT","subject":"hood-1|fryer|y_max"},{"code":"NEW_CODE","subject":"a|b"}"#;
+        let words = kitchen_result(&report(bill, flags), "r.json");
+        for line in [
+            "  the month's bill is 1563 $\n",
+            "  Electricity: 4226 kWh at 0.14 $ make 592 $\n",
+            "  found: the hood does not reach 152 mm past `fryer` (IMC 507.4.1)\n",
+            "  found: NEW_CODE, a|b\n",
+        ] {
+            assert!(words.contains(line), "no {line:?} in {words}");
+        }
+        assert!(!words.contains("nothing wrong"), "{words}");
+        assert!(!words.contains("Fixed"), "{words}");
+    }
+
+    /// A search that ran out of time cannot be resumed, one that was told to pause can.
+    #[test]
+    fn a_shape_search_says_what_it_found_and_how_to_go_on() {
+        let lines = |status: &str, capped: bool| {
+            let report = format!(
+                "{{\"status\":\"{status}\",\"iterations_completed\":29,\"target_iterations\":32,\
+                 \"final_compliance_j\":2.41475790334903593e1,\"final_material_area_m2\":4.50319871331104793e-1,\
+                 \"volume_target_m2\":4.5e-1}}"
+            );
+            shape_lines(
+                &JsonValue::parse(&report).unwrap(),
+                capped,
+                "study-1",
+                "s.db",
+            )
+        };
+        assert_eq!(
+            lines("budget-exhausted", false),
+            [
+                "the last shape: compliance 24.15 J, the work of its load; a stiffer shape has less",
+                "material: 0.4503 m^2, the file asks for 0.45 m^2",
+                "not finished: the time that the file allows was used up after 29 of 32 steps; raise its `:wall-time` and start the study again",
+            ]
+        );
+        let paused = lines("budget-exhausted", true);
+        assert!(
+            paused[2].ends_with("frankensim study --resume study-1 s.db"),
+            "{paused:?}"
+        );
+        assert!(lines("completed", false)[2].contains("a better shape may exist"));
+        assert!(lines("constraint-unmet", false)[2].contains("`:max-iterations`"));
+        let none =
+            JsonValue::parse("{\"status\":\"budget-exhausted\",\"final_compliance_j\":null}")
+                .unwrap();
+        assert_eq!(
+            shape_lines(&none, false, "r", "l")[0],
+            "no shape was solved"
+        );
+    }
+
+    /// `explain` on a cooling run and on an assembly run: the largest known error first, and one that nobody measured
+    /// is not counted as zero.
+    #[test]
+    fn explain_says_what_each_error_is_worth() {
+        let report = r#"{"qois":[{"name":"temperature-max","value":309.044107,"unit":"kelvin"}],"requirements":[{"qoi":"temperature-max","region":"body","effective_limit":348.15,"required_margin":0.0,"nominal_margin":39.105893,"outcome":"indeterminate","unmeasured_terms":["discretization"],"decision_headroom":36.44}],"budget_terms":[{"qoi":"temperature-max","kind":"geometry","state":"interval","value":0.017973},{"qoi":"temperature-max","kind":"model-form","state":"interval","value":2.647782},{"qoi":"fan-power","kind":"model-form","state":"interval","value":9.0},{"qoi":"temperature-max","kind":"discretization","state":"no-data","value":null}]}"#;
+        assert_eq!(
+            explained_cooling(report),
+            "result
+  body: temperature-max 309.04 K, at most 348.15 K: not decided, nobody measured the error of the mesh and the time steps; the answer is yes unless that error is more than 36.44 K. The hottest point is 35.89 °C and the limit is 75.00 °C
+    the known errors, each at its largest, add up to 2.666 K:
+      2.648 K from the physical model
+      0.01797 K from the sizes of the parts
+    nobody measured: the mesh and the time steps
+"
+        );
+        let term = |kind: &str, value: f64| format!("{{\"kind\":{kind:?},\"value\":{value:?}}}");
+        let terms = [term("roundoff", 1.5e-14), term("parameters", 0.25)].join(",");
+        let row = |id: &str| {
+            requirement(16.5, "pass", "null", "")
+                .replace("quiet", id)
+                .replace(
+                    "\"unmeasured_terms\"",
+                    &format!("\"terms\":[{terms}],\"unmeasured_terms\""),
+                )
+        };
+        let budget = format!("{{\"requirements\":[{},{}]}}", row("quiet"), row("law"));
+        let probes = format!("{{\"probes\":[{MICROPHONE}]}}");
+        assert_eq!(
+            explained_assembly(Some(&probes), Some(&budget)),
+            "result
+  mb (microphone): -18.9 Pa at the end, between -18.9 Pa and 83.4 Pa over the run
+  quiet: highest mb 83.5 Pa, at most 100 Pa: yes, 16.25 Pa remain after allowing for the known errors. Known errors total 0.25 Pa. The largest is 0.25 Pa from the material's numbers (100%)
+    the known errors, each at its largest, add up to 0.25 Pa:
+      0.25 Pa from the material's numbers
+      1.500e-14 Pa from rounding
+  law: highest mb 83.5 Pa, at most 100 Pa: yes, 16.25 Pa remain after allowing for the known errors. Known errors total 0.25 Pa. The largest is 0.25 Pa from the material's numbers (100%)
+"
+        );
+        assert_eq!(explained_assembly(None, Some(&budget)), "");
+    }
+}

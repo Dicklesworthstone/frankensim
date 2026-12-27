@@ -1,14 +1,12 @@
 //! Integration verification suite for Wave-4 KM9.3 (`frankensim-kdt-root-pgmp3.10.5`):
-//! 1. `[F]` Refusal-band calibration archive (`KM1.2` porous + `KM3.2` 3D Maxwell cavity).
+//! 1. `[F]` Refusal bands: the porous edge comes from the 3-D sweep; the cavity edge is not calibrated.
 //! 2. Multi-site altitude & climate portability (Sea-Level 72 F vs Denver 5,280 ft vs Phoenix 115 F)
 //!    loaded directly from canonical `data/kitchens/scenarios/portability/*.fsim.json` assemblies.
-//! 3. No-Fail Chef Tolerance Band synthesizer (`fs_robust` 95%-CVaR, `>= 95%` blind QMC compliance).
-//! 4. Cross-site redacted prior transfer (`>= 30%` Store #2 Day-1-7 cold-start MAE reduction,
-//!    strict Law V-L2/V-L14/V-L16 hygiene & planted-negative OEM/PII refusals).
+//! 3. Chef tolerance band (`fs_robust` 95%-CVaR): the best setting lies inside the band.
+//! 4. Cross-site redacted prior: arithmetic on supplied batches, Law V-L2/V-L14/V-L16 hygiene and
+//!    planted-negative refusals. The command refuses: no two real sites exist.
 //! 5. Quarantined `HYPOTHESIS` Tail Pilots (`T1` 20-unit used-equipment arbitrage & `T2` 7-DOF
 //!    articulated pre-robot task envelope on `fs_mbd::robot_models::kuka_lbr_iiwa7_r800`).
-//!
-//! Runs cleanly after applying `/tmp/km9_3_fs_cli_wiring.patch` in central RCH verification.
 
 #![forbid(unsafe_code)]
 
@@ -18,13 +16,14 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use fs_cli::kitchen_wave4_portability::{
-    ArbitrageVerdict, ArchetypePriorRecord, ChefToleranceSpec, HYPOTHESIS_STATUS_TAG,
-    RobotStageClassification, build_frontier_refusal_archive, build_redacted_prior_pack,
-    default_combi_staging_robot_tasks, default_used_equipment_batch_20,
-    evaluate_cross_site_prior_transfer, evaluate_pre_robot_task_envelope, run as run_wave4_cli,
-    run_portability_sweep, score_used_equipment_arbitrage_batch, synthesize_chef_tolerance_band,
-    water_boiling_point_k,
+    ArbitrageVerdict, ArchetypePriorRecord, CAVITY_NOT_CALIBRATED, ChefToleranceSpec,
+    HYPOTHESIS_STATUS_TAG, PorousEdge, RobotStageClassification, TransferBatch,
+    build_frontier_refusal_archive, build_redacted_prior_pack, default_combi_staging_robot_tasks,
+    default_used_equipment_batch_20, evaluate_cross_site_prior_transfer,
+    evaluate_pre_robot_task_envelope, porous_edge, run as run_wave4_cli, run_portability_sweep,
+    score_used_equipment_arbitrage_batch, synthesize_chef_tolerance_band, water_boiling_point_k,
 };
+use fs_porous::AspectRatioDeltaSample;
 use fs_scenario::kitchen::{KitchenAssembly, assert_wire_oem_clean};
 
 fn repo_root() -> PathBuf {
@@ -57,44 +56,96 @@ fn load_portability_assembly(file_name: &str) -> KitchenAssembly {
 }
 
 #[test]
-fn frontier_3d_refusal_bands_archive_and_on_disk_receipts_validate() {
-    let archive = build_frontier_refusal_archive().expect("build frontier refusal archive");
-    assert!((archive.min_porous_aspect_ratio_l_over_h - 4.0).abs() < 1e-12);
-    assert!((archive.min_cavity_edge_over_dp - 4.0).abs() < 1e-12);
-    assert_eq!(archive.blake3_hex.len(), 64);
-
-    // KM1.2 porous: cube (L/H = 1) escalates, thin slab (L/H = 10) stays 1D.
-    assert!(archive.porous_samples[0].escalate_to_3d);
-    assert!(!archive.porous_samples[5].escalate_to_3d);
-    assert!(archive.porous_samples[0].delta_t_corner_k > 12.0);
-
-    // KM3.2 cavity: L/D_p = 3.07 < 4 triggers >3x focusing spike; L/D_p >= 4 stays 1D.
-    assert!(archive.cavity_samples[0].escalate_to_3d);
-    assert!(archive.cavity_samples[0].peak_over_1d_ratio > 3.0);
-    assert!(!archive.cavity_samples[1].escalate_to_3d);
-    assert!(!archive.cavity_samples[2].escalate_to_3d);
-    assert!(
-        archive
-            .cavity_samples
-            .iter()
-            .all(|s| s.poynting_defect < 1e-6)
-    );
-
-    // Verify tracked on-disk JSON & JSONL grade files are present and OEM-clean.
-    let grade_json =
-        fs::read_to_string(repo_root().join("data/kitchens/grades/frontier_3d_refusal_bands.json"))
-            .expect("read frontier_3d_refusal_bands.json");
-    let grade_jsonl = fs::read_to_string(
-        repo_root().join("data/kitchens/grades/frontier_3d_refusal_bands.jsonl"),
-    )
-    .expect("read frontier_3d_refusal_bands.jsonl");
-    assert_wire_oem_clean(&grade_json).expect("grade json OEM clean");
-    for line in grade_jsonl.lines() {
-        if !line.trim().is_empty() {
-            assert_wire_oem_clean(line).expect("grade jsonl line OEM clean");
-        }
+fn porous_edge_is_read_from_the_sweep_and_the_cavity_edge_is_not_calibrated() {
+    let archive = build_frontier_refusal_archive().expect("run the 3-D porous sweep");
+    let sweep = &archive.porous_sweep;
+    assert_eq!(sweep.samples.len(), 6);
+    assert_eq!(sweep.cells_per_3d_run, 125);
+    assert!(sweep.max_conservation_defect < 1.0e-10);
+    for s in &sweep.samples {
+        println!(
+            "L/H={:.1} dT_core={:+.2} K dT_corner={:+.2} K dE={:+.2} dYield={:+.0} ppm escalate={}",
+            s.aspect_ratio_l_over_h,
+            s.delta_t_core_k,
+            s.delta_t_corner_k,
+            s.delta_e_browning,
+            s.delta_yield_ppm,
+            s.escalate_to_3d
+        );
     }
-    assert_eq!(grade_jsonl.lines().count(), 2);
+    println!("edge: {}", archive.porous_edge.describe());
+
+    // A cube is not a slab: its 3-D core runs hotter than the 1-D one, a wide slab's hardly does.
+    assert!(sweep.samples[0].escalate_to_3d);
+    assert!(sweep.samples[0].delta_t_core_k > sweep.samples[5].delta_t_core_k + 5.0);
+    // The published edge is what the samples say, not a constant.
+    assert_eq!(archive.porous_edge, porous_edge(&sweep.samples));
+
+    assert!(archive.canonical_json.contains(CAVITY_NOT_CALIBRATED));
+    assert_eq!(archive.receipts_jsonl.lines().count(), 2);
+    for text in [&archive.canonical_json, &archive.receipts_jsonl] {
+        assert_wire_oem_clean(text.lines().next().expect("one line")).expect("OEM clean");
+        assert!(!text.contains("refusal-band-calibrated"), "{text}");
+        assert!(!text.contains("verdict"), "{text}");
+    }
+}
+
+#[test]
+fn an_edge_needs_every_wider_ratio_inside() {
+    let sample = |ratio: f64, escalate_to_3d: bool| AspectRatioDeltaSample {
+        aspect_ratio_l_over_h: ratio,
+        delta_t_core_k: 0.0,
+        delta_t_corner_k: 0.0,
+        delta_e_browning: 0.0,
+        delta_yield_ppm: 0.0,
+        max_curling_curvature_1_per_m: 0.0,
+        max_tip_lift_mm: 0.0,
+        max_conservation_defect: 0.0,
+        escalate_to_3d,
+    };
+    // Ratio 2 happens to stay inside, but ratio 3 does not: the edge is at 5.
+    let mixed = [
+        sample(5.0, false),
+        sample(1.0, true),
+        sample(2.0, false),
+        sample(3.0, true),
+    ];
+    assert_eq!(
+        porous_edge(&mixed),
+        PorousEdge::Bracketed {
+            last_outside: Some(3.0),
+            first_inside: 5.0
+        }
+    );
+    assert_eq!(
+        porous_edge(&[sample(1.0, false), sample(8.0, true)]),
+        PorousEdge::NotCalibrated
+    );
+    assert_eq!(porous_edge(&[]), PorousEdge::NotCalibrated);
+    assert!(
+        PorousEdge::NotCalibrated
+            .describe()
+            .starts_with("not calibrated")
+    );
+}
+
+#[test]
+fn typed_refusal_band_grades_are_withdrawn_byte_for_byte() {
+    let kitchens = repo_root().join("data/kitchens");
+    for (name, bytes) in [
+        ("frontier_3d_refusal_bands.json", 5_054),
+        ("frontier_3d_refusal_bands.jsonl", 1_439),
+    ] {
+        assert!(!kitchens.join("grades").join(name).exists(), "{name}");
+        let (stem, extension) = name.rsplit_once('.').expect("extension");
+        let kept = kitchens
+            .join("withdrawn/grades")
+            .join(format!("{stem}.withdrawn.{extension}"));
+        assert_eq!(fs::read(&kept).expect("withdrawn copy").len(), bytes);
+    }
+    let readme = fs::read_to_string(kitchens.join("withdrawn/README.md")).expect("README");
+    assert!(readme.contains("`grades/frontier_3d_refusal_bands.json`"));
+    assert!(readme.contains("`grades/frontier_3d_refusal_bands.jsonl`"));
 }
 
 #[test]
@@ -143,39 +194,192 @@ fn multi_site_portability_reproduces_denver_altitude_and_phoenix_heat_emergently
 }
 
 #[test]
-fn chef_tolerance_band_guarantees_95pct_cvar_compliance_under_line_perturbations() {
-    let spec = ChefToleranceSpec::default();
-    let rep = synthesize_chef_tolerance_band(&spec).expect("chef tolerance band synthesis");
+fn best_setting_lies_inside_the_band_for_ten_specifications() {
+    let base = ChefToleranceSpec::default();
+    let specs = [
+        ("default", base),
+        (
+            "steady oven",
+            ChefToleranceSpec {
+                oven_droop_f: 5.0,
+                ..base
+            },
+        ),
+        (
+            "drooping oven",
+            ChefToleranceSpec {
+                oven_droop_f: 25.0,
+                ..base
+            },
+        ),
+        (
+            "exact timing",
+            ChefToleranceSpec {
+                pull_jitter_min: 0.5,
+                ..base
+            },
+        ),
+        (
+            "loose timing",
+            ChefToleranceSpec {
+                pull_jitter_min: 3.0,
+                ..base
+            },
+        ),
+        (
+            "even load",
+            ChefToleranceSpec {
+                batch_weight_variance_frac: 0.02,
+                ..base
+            },
+        ),
+        (
+            "uneven load",
+            ChefToleranceSpec {
+                batch_weight_variance_frac: 0.25,
+                ..base
+            },
+        ),
+        (
+            "darker crust",
+            ChefToleranceSpec {
+                min_maillard_delta_e: 24.0,
+                max_maillard_delta_e: 52.0,
+                ..base
+            },
+        ),
+        (
+            "juicier",
+            ChefToleranceSpec {
+                min_cook_yield: 0.84,
+                ..base
+            },
+        ),
+        (
+            "no such cook",
+            ChefToleranceSpec {
+                min_cook_yield: 0.995,
+                ..base
+            },
+        ),
+    ];
+    let mut bands = 0;
+    let mut refusals = 0;
+    for (name, spec) in specs {
+        match synthesize_chef_tolerance_band(&spec) {
+            Ok(rep) => {
+                bands += 1;
+                println!(
+                    "{name}: band {}-{} C {}-{} min, best {} C {} min, grid best {} C {} min, fresh draws {:.3}",
+                    rep.t_set_min_c,
+                    rep.t_set_max_c,
+                    rep.t_pull_min_min,
+                    rep.t_pull_max_min,
+                    rep.optimal_t_set_c,
+                    rep.optimal_t_pull_min,
+                    rep.grid_optimal_t_set_c,
+                    rep.grid_optimal_t_pull_min,
+                    rep.fresh_draw_compliance_at_optimum
+                );
+                assert!(
+                    (rep.t_set_min_c..=rep.t_set_max_c).contains(&rep.optimal_t_set_c),
+                    "{name}: {rep:?}"
+                );
+                assert!(
+                    (rep.t_pull_min_min..=rep.t_pull_max_min).contains(&rep.optimal_t_pull_min),
+                    "{name}: {rep:?}"
+                );
+                assert!(rep.optimal_cvar_loss >= rep.optimal_nominal_loss, "{name}");
+            }
+            Err(reason) => {
+                refusals += 1;
+                println!("{name}: {reason}");
+                assert!(reason.starts_with("no tolerance band"), "{name}: {reason}");
+            }
+        }
+    }
+    assert!(bands >= 5, "only {bands} specifications gave a band");
+    assert!(refusals >= 1, "the impossible yield must be refused");
+}
 
+#[test]
+fn default_chef_band_tolerates_draws_it_was_not_chosen_on() {
+    let rep = synthesize_chef_tolerance_band(&ChefToleranceSpec::default()).expect("band");
     assert!(rep.feasible_cell_count >= 4);
     assert!(rep.t_set_max_c > rep.t_set_min_c);
     assert!(rep.t_pull_max_min > rep.t_pull_min_min);
     assert!(
-        rep.blind_compliance_at_optimum >= 0.95,
-        "blind compliance {:.3} fell below 0.95",
-        rep.blind_compliance_at_optimum
+        rep.fresh_draw_compliance_at_optimum >= 0.95,
+        "compliance at the best setting {:.3} fell below 0.95",
+        rep.fresh_draw_compliance_at_optimum
     );
     assert!(
-        rep.blind_min_corner_compliance >= 0.95,
-        "worst corner blind compliance {:.3} fell below 0.95",
-        rep.blind_min_corner_compliance
+        rep.fresh_draw_min_corner_compliance >= 0.95,
+        "worst corner compliance {:.3} fell below 0.95",
+        rep.fresh_draw_min_corner_compliance
     );
-    assert!(rep.optimal_cvar_loss.is_finite() && rep.optimal_cvar_loss >= rep.optimal_nominal_loss);
+}
+
+fn radical_inverse(mut index: usize, base: usize) -> f64 {
+    let mut scale = 1.0;
+    let mut value = 0.0;
+    while index > 0 {
+        scale /= base as f64;
+        value += scale * (index % base) as f64;
+        index /= base;
+    }
+    value
+}
+
+/// Batches of an invented linear site, used only to exercise the arithmetic.
+fn invented_batches(theta: [f64; 4], first: usize, count: usize) -> Vec<TransferBatch> {
+    (first..first + count)
+        .map(|k| {
+            let factors = [
+                0.6 + 0.8 * radical_inverse(k, 2),
+                0.5 + 0.9 * radical_inverse(k, 3),
+                0.4 + 0.8 * radical_inverse(k, 5),
+                0.5 + 0.7 * radical_inverse(k, 7),
+            ];
+            let observed = factors.iter().zip(theta).map(|(x, t)| x * t).sum();
+            TransferBatch { factors, observed }
+        })
+        .collect()
 }
 
 #[test]
-fn cross_site_redacted_prior_transfer_cuts_cold_start_mae_over_30pct_and_blocks_leaks() {
-    let rep = evaluate_cross_site_prior_transfer("ARCH-COMBI-10PAN-ELEC")
-        .expect("cross-site prior transfer succeeds");
-    assert_eq!(rep.cold_start_daily_mae.len(), 7);
-    assert_eq!(rep.warm_start_daily_mae.len(), 7);
+fn prior_transfer_arithmetic_helps_a_like_site_hurts_an_unlike_one_and_blocks_leaks() {
+    let site_a = [0.84, 0.91, 1.24, 1.12];
+    let unlike = [1.16, 1.09, 0.76, 0.88];
+    let archetype = "ARCH-COMBI-10PAN-ELEC";
+    let calibration = invented_batches(site_a, 3, 56);
+    let compare = |theta: [f64; 4]| {
+        evaluate_cross_site_prior_transfer(
+            archetype,
+            0.14,
+            14,
+            &calibration,
+            &invented_batches(theta, 500, 7),
+            &invented_batches(theta, 900, 30),
+        )
+        .expect("prior transfer arithmetic")
+    };
+    let same = compare(site_a);
+    assert_eq!(same.cold_start_daily_mae.len(), 7);
+    assert_eq!(same.warm_start_daily_mae.len(), 7);
+    assert!(same.warm_start_mean_mae < same.cold_start_mean_mae);
+    // The size and even the sign of the gain follow from the sites the caller supplies.
+    assert!(compare(unlike).mae_reduction_pct < 0.0);
+    assert_wire_oem_clean(&same.prior_pack.canonical_json).expect("prior pack OEM clean");
+
+    let none: [TransferBatch; 0] = [];
+    let missing =
+        evaluate_cross_site_prior_transfer(archetype, 0.14, 14, &calibration, &none, &calibration)
+            .expect_err("a site without batches must be refused");
     assert!(
-        rep.mae_reduction_pct >= 30.0,
-        "expected >= 30% cold-start MAE reduction, got {:.2}%",
-        rep.mae_reduction_pct
+        missing.contains("site B daily batches are missing"),
+        "{missing}"
     );
-    assert!(rep.warm_start_mean_mae < rep.cold_start_mean_mae);
-    assert_wire_oem_clean(&rep.prior_pack.canonical_json).expect("prior pack OEM clean");
 
     // Planted-negative: non-generic archetype ID refused.
     let bad_arch = build_redacted_prior_pack(vec![ArchetypePriorRecord {
@@ -189,7 +393,7 @@ fn cross_site_redacted_prior_transfer_cuts_cold_start_mae_over_30pct_and_blocks_
 
     // Planted-negative: insufficient variance inflation refused.
     let bad_kappa = build_redacted_prior_pack(vec![ArchetypePriorRecord {
-        archetype_id: "ARCH-COMBI-10PAN-ELEC".to_string(),
+        archetype_id: archetype.to_string(),
         mean: [1.0, 1.0, 1.0, 1.0],
         covariance: [0.05; 16],
         inflation_kappa: 0.9,
@@ -288,7 +492,6 @@ fn cli_kitchen_wave4_subcommands_emit_oem_clean_artifacts() {
             out_dir.as_os_str().to_os_string(),
         ],
         vec!["chef-band".into(), out_dir.as_os_str().to_os_string()],
-        vec!["prior-transfer".into(), out_dir.as_os_str().to_os_string()],
         vec![
             "pilot-t1".into(),
             sl_path.as_os_str().to_os_string(),
@@ -305,5 +508,44 @@ fn cli_kitchen_wave4_subcommands_emit_oem_clean_artifacts() {
             out.stderr
         );
         assert_wire_oem_clean(&out.stdout).expect("CLI stdout must be OEM clean");
+        println!("command={:?} said={}", argv[0], out.stdout.trim_end());
+        assert_claims_no_measurement("stdout", &out.stdout);
+    }
+    for name in [
+        "frontier_3d_refusal_bands.json",
+        "frontier_3d_refusal_bands.jsonl",
+        "chef_tolerance_band.json",
+    ] {
+        let text = fs::read_to_string(out_dir.join(name)).expect(name);
+        assert_claims_no_measurement(name, &text);
+    }
+    let bands = fs::read_to_string(out_dir.join("frontier_3d_refusal_bands.json")).expect("bands");
+    assert!(bands.contains("not calibrated"), "{bands}");
+
+    // No two real sites exist, so the prior transfer refuses and writes nothing.
+    let refused_dir = out_dir.join("transfer");
+    let argv: [OsString; 2] = [
+        "prior-transfer".into(),
+        refused_dir.as_os_str().to_os_string(),
+    ];
+    let out = run_wave4_cli(&argv, true);
+    let said = format!("{}{}", out.stdout, out.stderr);
+    assert_eq!(out.exit_code, 4, "{said}");
+    assert!(said.contains("two real sites"), "{said}");
+    assert!(!refused_dir.exists());
+}
+
+/// The output may say "not calibrated", but no word that claims a measurement or a test.
+fn assert_claims_no_measurement(what: &str, text: &str) {
+    let lower = text.to_ascii_lowercase().replace("not calibrated", "");
+    for word in [
+        "blind",
+        "holdout",
+        "held-out",
+        "verified",
+        "passed",
+        "calibrated",
+    ] {
+        assert!(!lower.contains(word), "{what} says `{word}`: {text}");
     }
 }

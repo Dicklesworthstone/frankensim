@@ -67,7 +67,7 @@ fn cli_kitchen_opt_cook_yield_walkin_v2_and_qsr_whatif_end_to_end() {
     let qsr_out = dir.join("qsr_out");
     fs::write(
         &qsr_req,
-        r#"{"archetype_id":"ARCH-QSR-LINE-WHATIF-V1","n_calibration":120,"alpha_ppm":100000,"seed":73001}"#,
+        r#"{"archetype_id":"ARCH-QSR-LINE-WHATIF-V1","n_calibration":120,"alpha_ppm":100000,"seed":73001,"calibration_window_utc":"2026-11-23T00:00:00Z","calibration_expiry_utc":"2026-12-23T00:00:00Z","as_of_utc":"2026-11-24T00:00:00Z"}"#,
     )
     .expect("write qsr request");
     let res_q = fs_cli::run([
@@ -80,6 +80,68 @@ fn cli_kitchen_opt_cook_yield_walkin_v2_and_qsr_whatif_end_to_end() {
     assert_eq!(res_q.exit_code, 0, "stderr={}", res_q.stderr);
     assert!(res_q.stdout.contains("\"checker\":\"pass\""));
     assert!(res_q.stdout.contains("\"is_commitment\":false"));
-    assert!(qsr_out.join("arch-qsr-line-whatif-v1.fssurpk").is_file());
+    assert!(qsr_out.join("arch-qsr-line-whatif-v1.demonstration.fssurpk").is_file());
     // (Law V-L16 brand-name refusal removed: the owner lifted V-L16 on 2026-11-28.)
+}
+
+/// With one letter missing in `thickness_mm`, a breast of 60 mm got the 27 minutes of one of 44 mm. A value of another kind
+/// was passed over the same way.
+#[test]
+fn a_name_or_a_value_that_is_not_read_is_refused() {
+    let dir = temp_test_dir("not-read");
+    let answer = |sub: &str, request: &str| {
+        let path = dir.join("request.json");
+        fs::write(&path, request).expect("write");
+        fs_cli::run([
+            "kitchen-opt".to_string(),
+            sub.to_string(),
+            path.to_string_lossy().into_owned(),
+            dir.join("out").to_string_lossy().into_owned(),
+        ])
+    };
+    for (sub, request, says) in [
+        ("cook-yield", r#"{"thicknes_mm":60}"#, "`thicknes_mm`"),
+        ("cook-yield", r#"{"protein":5}"#, "`protein`"),
+        (
+            "cook-yield",
+            r#"{"product":{"size_mm":["60 mm"]}}"#,
+            "`product.size_mm`",
+        ),
+        (
+            "cook-yield",
+            r#"{"product":{"size_mm":[60],"start_c":4}}"#,
+            "`start_c`",
+        ),
+        (
+            "walkin-v2",
+            r#"{"kitchen_ambient_decidegF":950}"#,
+            "`kitchen_ambient_decidegF`",
+        ),
+        (
+            "walkin-v2",
+            r#"{"defrost_start_mins":120}"#,
+            "defrost_start_mins",
+        ),
+        ("qsr-whatif", r#"{"sead":7}"#, "`sead`"),
+    ] {
+        let refused = answer(sub, request);
+        assert_eq!(refused.exit_code, 4, "{request}: {}", refused.stdout);
+        assert!(
+            refused.stderr.contains(says),
+            "{request}: {}",
+            refused.stderr
+        );
+    }
+    for request in [
+        r#"{"thickness_mm":60}"#,
+        r#"{"product":{"size_mm":[60,75]}}"#,
+    ] {
+        let taken = answer("cook-yield", request);
+        assert_eq!(taken.exit_code, 0, "{}", taken.stderr);
+        assert!(
+            taken.stdout.contains("thickness_mm=60.00"),
+            "{}",
+            taken.stdout
+        );
+    }
 }

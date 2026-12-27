@@ -53,7 +53,8 @@ fn cli_assimilate_help_healthy_pool_and_active_sensing_end_to_end() {
   "site_id": "SITE-DOWNTOWN-01",
   "archetype_id": "ARCH-COMBI-BRAISE-V1",
   "calibration_window_utc": "2026-11-01T00:00:00Z",
-  "calibration_expiry_utc": "2026-12-01T00:00:00Z",
+  "calibration_expiry_utc": "2027-01-01T00:00:00Z",
+  "as_of_utc": "2026-12-20T00:00:00Z",
   "calibration_end_epoch_s": {cal_end},
   "observations": [{obs_json}],
   "sensing_candidates": [
@@ -65,7 +66,7 @@ fn cli_assimilate_help_healthy_pool_and_active_sensing_end_to_end() {
   ]
 }}"#
     );
-    fs::write(&obs_path, payload).expect("write healthy obs json");
+    fs::write(&obs_path, &payload).expect("write healthy obs json");
 
     let out = fs_cli::run([
         "--json".to_string(),
@@ -87,6 +88,141 @@ fn cli_assimilate_help_healthy_pool_and_active_sensing_end_to_end() {
     assert!(
         dir.join("arch-combi-braise-v1.assimilation.evidence.fspkg")
             .is_file()
+    );
+    assert!(out.stdout.contains("\"calibration\":{\"status\":\"in-force\""));
+
+    // The same readings after their stated expiry, and with none stated.
+    let expiry = "  \"calibration_expiry_utc\": \"2027-01-01T00:00:00Z\",\n";
+    let ask = |name: &str, text: String| {
+        let path = dir.join(name);
+        fs::write(&path, text).expect("write request");
+        let out = fs_cli::run([
+            "--json".to_string(),
+            "assimilate".to_string(),
+            path.to_string_lossy().into_owned(),
+            ledger_path.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(out.exit_code, 0, "stderr={}", out.stderr);
+        out.stdout
+    };
+    let late = ask(
+        "late.json",
+        payload.replace("2026-12-20T00:00:00Z", "2027-01-31T00:00:00Z"),
+    );
+    assert!(late.contains("\"calibration\":{\"status\":\"expired\""));
+    assert!(late.contains("\"maturity\":\"M2\""));
+    assert!(late.contains("calibration_expired"));
+    let unstated = ask("unstated.json", payload.replace(expiry, ""));
+    assert!(unstated.contains("\"calibration_expiry_utc\":null"));
+    // The last reading is of 2026-12-10, 14:40.
+    assert!(
+        unstated.contains("no expiry stated, calibrated 9 days ago"),
+        "{unstated}"
+    );
+    assert!(unstated.contains("\"maturity\":\"M3\""));
+}
+
+/// A misspelt name used to be passed over, and this program's own value taken instead.
+#[test]
+fn cli_assimilate_names_a_field_it_does_not_read() {
+    let dir = temp_test_dir("unread_names");
+    let right = r#"{
+        "site_id":"SITE-1","archetype_id":"ARCH-WALKIN-V1","calibration_end_epoch_s":1797000000,
+        "calibration_window_utc":"2026-11-01T00:00:00Z","calibration_expiry_utc":"2027-01-01T00:00:00Z",
+        "as_of_utc":"2026-12-20T00:00:00Z","alpha":0.05,"huber_delta_sigma":1.5,
+        "innovation_sigma_threshold":3.0,"surrogate_recompile_shift_threshold":0.05,
+        "kitchen_run":{"request":"run.json","report":"report.json"},
+        "observations":[
+            {"observation_id":"a","timestamp_epoch_s":1796990000,"trust_tier":"authoritative",
+             "sensor_kind":"walkin_temp_probe","parameter_target":"walkin_ua_w_per_k",
+             "measured_value":277.0,"predicted_baseline_value":277.0,"sensitivity_dh_dtheta":0.1,
+             "measurement_noise_std":0.2,"dish_family":"f","dish_id":"d","dish_residual":0.1},
+            {"observation_id":"b","timestamp_epoch_s":1796990000,"trust_tier":"authoritative",
+             "sensor_kind":"walkin_temp_probe","parameter_target":"walkin_ua_w_per_k",
+             "metric":"cold_rooms.rooms[1].door_discipline[as_planned].box_peak_k",
+             "measured_value":277.0,"measurement_noise_std":0.2}],
+        "sensing_candidates":[{"unknown_id":"u1","dish_family":"f","station_id":"s",
+             "prompt_kind":"door_gasket_check",
+             "prompt_text":"t","baseline_cost_usd_wk":600,"baseline_std_usd_wk":60,"alt_cost_usd_wk":500,
+             "alt_std_usd_wk":50,"measurement_reduction":0.7,"labor_cost_usd":2,
+             "schedule_slack_minutes":20,"station_window_minutes":60,"required_measurement_minutes":4}],
+        "max_prompts_per_week":3,"eol_stop_threshold_usd_per_week":5,"output_dir":"out"
+    }"#;
+    let refused = |old: &str, new: &str, said: &str| {
+        let text = right.replacen(old, new, 1);
+        assert_ne!(text, right, "{old} is not in the request");
+        let path = dir.join("request.json");
+        fs::write(&path, text).expect("write request");
+        let out = fs_cli::run([
+            "--json".to_string(),
+            "assimilate".to_string(),
+            path.to_string_lossy().into_owned(),
+            dir.join("ledger.db").to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(out.exit_code, 4, "{new}: {}", out.stdout);
+        assert!(out.stderr.contains(said), "{new}: {}", out.stderr);
+    };
+    for (place, names) in [
+        (
+            "the request",
+            &[
+                "site_id",
+                "archetype_id",
+                "calibration_end_epoch_s",
+                "calibration_window_utc",
+                "calibration_expiry_utc",
+                "as_of_utc",
+                "alpha",
+                "huber_delta_sigma",
+                "innovation_sigma_threshold",
+                "surrogate_recompile_shift_threshold",
+                "kitchen_run",
+                "observations",
+                "sensing_candidates",
+                "max_prompts_per_week",
+                "eol_stop_threshold_usd_per_week",
+                "output_dir",
+            ][..],
+        ),
+        ("`kitchen_run`", &["request", "report"][..]),
+        (
+            "`observations[0]`",
+            &[
+                "observation_id",
+                "timestamp_epoch_s",
+                "sensitivity_dh_dtheta",
+                "measurement_noise_std",
+                "dish_family",
+                "dish_id",
+                "dish_residual",
+            ][..],
+        ),
+        // Without `metric` the second reading is one that states its own prediction.
+        ("`observations[1]`", &["metric"][..]),
+        (
+            "`sensing_candidates[0]`",
+            &[
+                "unknown_id",
+                "measurement_reduction",
+                "station_window_minutes",
+                "required_measurement_minutes",
+            ][..],
+        ),
+    ] {
+        for name in names {
+            refused(
+                &format!("\"{name}\":"),
+                &format!("\"{name}x\":"),
+                &format!("`{name}x` is not read in {place};"),
+            );
+        }
+    }
+    // The run gives this reading's prediction, so a stated one would be dropped.
+    refused(
+        "\"metric\":",
+        "\"predicted_baseline_value\":277.0,\"metric\":",
+        "`predicted_baseline_value` is not read in `observations[1]`, whose prediction comes from \
+         `metric`;",
     );
 }
 
@@ -163,7 +299,8 @@ fn cli_assimilate_refuses_derived_holdout_oem_and_runs_fouling_plus_stop_gate() 
   "site_id": "SITE-WALKIN-FAULT",
   "archetype_id": "ARCH-WALKIN-COOLER-V1",
   "calibration_window_utc": "2026-11-01T00:00:00Z",
-  "calibration_expiry_utc": "2026-12-01T00:00:00Z",
+  "calibration_expiry_utc": "2027-01-01T00:00:00Z",
+  "as_of_utc": "2026-12-20T00:00:00Z",
   "calibration_end_epoch_s": {cal_end},
   "observations": [{fault_obs}],
   "sensing_candidates": [

@@ -1,0 +1,10 @@
+{
+  "schema": "frankensim.kitchen_purchase.v1",
+  "kitchen": "../kitchen_wasm_parity/mall_qsr_400.request.json",
+  "changes": "changes.json",
+  "horizon_months": 36,
+  "prices": {
+    "smaller oven": {"price": 1500},
+    "bigger toaster": {"price": 400}
+  }
+}

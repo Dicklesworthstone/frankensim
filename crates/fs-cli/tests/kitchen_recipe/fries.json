@@ -1,0 +1,334 @@
+{
+  "schema": "frankensim.kitchen_run_request.v1",
+  "assembly": {
+    "ambient": {
+      "barometric_pressure_pa": 101325,
+      "barometric_provenance": "isa-sea-level-default-101325Pa",
+      "elevation_m": 0,
+      "rh_amb": 0.5,
+      "t_amb_k": 297.15
+    },
+    "assembly_id": "fries_from_potato_to_plate",
+    "batches": [
+      {
+        "batch_id": "potatoes",
+        "food_pack_id": "potato-russet-fry-cut",
+        "matdb_card_digest": "4d9153d3eae788648d19ab6dc188b409816a3cfb68fab3af57cc322c08d8c489",
+        "vessel_id": "basket-1",
+        "mass_kg": 0.68,
+        "thickness_mm": 60,
+        "initial_temp_k": 283.15,
+        "initial_aw": 0.98
+      }
+    ],
+    "carriers": [],
+    "circuits": [
+      {
+        "breaker_amps": 60,
+        "circuit_id": "ckt-fryer",
+        "phases": 3,
+        "voltage_v": 208
+      },
+      {
+        "breaker_amps": 20,
+        "circuit_id": "ckt-hold",
+        "phases": 3,
+        "voltage_v": 208
+      }
+    ],
+    "fixtures": [
+      {
+        "archetype_id": "NSF-HOOD-TYPE1-CANOPY",
+        "cavity_class": null,
+        "cavity_depth_mm": null,
+        "cavity_height_mm": null,
+        "cavity_width_mm": null,
+        "circuit_id": null,
+        "depth_mm": 1219,
+        "fixture_id": "hood-type1-1",
+        "front_facing": "+x",
+        "gas_header_id": null,
+        "heating_source": "PassiveInsulated",
+        "height_mm": 610,
+        "hob_diameter_mm": null,
+        "matdb_card_digests": {
+          "canopy": "0567f99c4404120f83838aca13892612299f36f8dbf2c5108f42022e1c1da06e"
+        },
+        "rack_pitch_mm": null,
+        "rated_power_w": 0,
+        "si_parameters": {
+          "exhaust_cfm": 2200,
+          "makeup_air_cfm": 1870,
+          "mua_diffuser_offset_x_m": 0.231
+        },
+        "width_mm": 2438,
+        "x_mm": 1219,
+        "y_mm": 1100
+      },
+      {
+        "archetype_id": "NSF-FRYER-TWIN-50LB",
+        "cavity_class": "FryerVat",
+        "cavity_depth_mm": null,
+        "cavity_height_mm": null,
+        "cavity_width_mm": null,
+        "circuit_id": "ckt-fryer",
+        "depth_mm": 762,
+        "fixture_id": "fryer-twin-1",
+        "front_facing": "+x",
+        "gas_header_id": null,
+        "heating_source": "ElectricResistance",
+        "height_mm": 1143,
+        "hob_diameter_mm": null,
+        "matdb_card_digests": {
+          "oil_kinetics": "54d362e5a466328690ac2c3e9d6403b284b0ea3894017bb027ff15b6936e4666",
+          "oil_medium": "1ac071bcaf1cfc8f39b1192bb81cfa93749ac24e18d2c9009a7bb6b0c240f5d3",
+          "vat_shell": "0567f99c4404120f83838aca13892612299f36f8dbf2c5108f42022e1c1da06e"
+        },
+        "rack_pitch_mm": null,
+        "rated_power_w": 17000,
+        "si_parameters": {
+          "oil_capacity_kg": 22.68,
+          "setpoint_k": 455.37
+        },
+        "width_mm": 394,
+        "x_mm": 762,
+        "y_mm": 1180
+      },
+      {
+        "archetype_id": "NSF-PREPTABLE-48",
+        "cavity_class": null,
+        "cavity_depth_mm": null,
+        "cavity_height_mm": null,
+        "cavity_width_mm": null,
+        "circuit_id": null,
+        "depth_mm": 762,
+        "fixture_id": "prep-table-48-1",
+        "front_facing": "+x",
+        "gas_header_id": null,
+        "heating_source": "PassiveInsulated",
+        "height_mm": 914,
+        "hob_diameter_mm": null,
+        "matdb_card_digests": {
+          "worktop": "0567f99c4404120f83838aca13892612299f36f8dbf2c5108f42022e1c1da06e"
+        },
+        "rack_pitch_mm": null,
+        "rated_power_w": 0,
+        "si_parameters": {
+          "work_surface_m": 0.914
+        },
+        "width_mm": 1219,
+        "x_mm": 762,
+        "y_mm": 3850
+      },
+      {
+        "archetype_id": "NSF-HOLDING-CABINET",
+        "cavity_class": null,
+        "cavity_depth_mm": null,
+        "cavity_height_mm": null,
+        "cavity_width_mm": null,
+        "circuit_id": "ckt-hold",
+        "depth_mm": 780,
+        "fixture_id": "hold-cabinet-1",
+        "front_facing": "+x",
+        "gas_header_id": null,
+        "heating_source": "ElectricResistance",
+        "height_mm": 1750,
+        "hob_diameter_mm": null,
+        "matdb_card_digests": {
+          "worktop": "0567f99c4404120f83838aca13892612299f36f8dbf2c5108f42022e1c1da06e"
+        },
+        "rack_pitch_mm": null,
+        "rated_power_w": 1200,
+        "si_parameters": {
+          "work_surface_m": 0.914
+        },
+        "width_mm": 640,
+        "x_mm": 3500,
+        "y_mm": 3850
+      }
+    ],
+    "gas_headers": [],
+    "gestures": [
+      {
+        "gesture_id": "heat-oil",
+        "trigger": {
+          "kind": "AtTime",
+          "time_s": 0
+        },
+        "action": {
+          "op": "SetCavity",
+          "fixture_id": "fryer-twin-1",
+          "cavity_class": "FryerVat",
+          "setpoint_k": 449.817,
+          "rh_fraction": 0,
+          "fan_speed_fraction": 0
+        }
+      },
+      {
+        "gesture_id": "cut",
+        "trigger": {
+          "kind": "AtTime",
+          "time_s": 1200
+        },
+        "action": {
+          "op": "CutOrComminute",
+          "batch_id": "potatoes",
+          "piece_thickness_mm": 9.525,
+          "piece_count": 90
+        }
+      },
+      {
+        "gesture_id": "fry",
+        "trigger": {
+          "kind": "TimerElapsed",
+          "after_gesture_id": "cut",
+          "delay_s": 60
+        },
+        "action": {
+          "op": "LoadVessel",
+          "vessel_id": "basket-1",
+          "fixture_id": "fryer-twin-1",
+          "batch_id": "potatoes"
+        }
+      },
+      {
+        "gesture_id": "lift",
+        "trigger": {
+          "kind": "TimerElapsed",
+          "after_gesture_id": "fry",
+          "delay_s": 180
+        },
+        "action": {
+          "op": "TransferStation",
+          "vessel_id": "basket-1",
+          "from_fixture_id": "fryer-twin-1",
+          "to_fixture_id": "hold-cabinet-1",
+          "transfer_duration_s": 40
+        }
+      },
+      {
+        "gesture_id": "serve",
+        "trigger": {
+          "kind": "TimerElapsed",
+          "after_gesture_id": "lift",
+          "delay_s": 420
+        },
+        "action": {
+          "op": "TransferStation",
+          "vessel_id": "basket-1",
+          "from_fixture_id": "hold-cabinet-1",
+          "to_fixture_id": "prep-table-48-1",
+          "transfer_duration_s": 20
+        }
+      }
+    ],
+    "hoods": [
+      {
+        "canopy_height_mm": 1981,
+        "exhaust_cfm": 2200,
+        "hood_id": "hood-type1-1",
+        "hood_type": "TypeI",
+        "makeup_air_fraction": 0.85,
+        "x_max_mm": 1219,
+        "x_min_mm": 0,
+        "y_max_mm": 3538,
+        "y_min_mm": 1100
+      }
+    ],
+    "schema_version": 1,
+    "shell": {
+      "ceiling_height_mm": 2743,
+      "depth_mm": 7620,
+      "slab_temp_k": 293.15,
+      "wall_u_value_w_m2_k": 0.52,
+      "width_mm": 4880
+    },
+    "vessels": [
+      {
+        "vessel_id": "basket-1",
+        "form": "Full2In",
+        "diameter_or_width_mm": 325,
+        "length_mm": 530,
+        "height_mm": 100,
+        "wall_thickness_mm": 0.9,
+        "empty_mass_kg": 0.9,
+        "material": "StainlessCladMagnetic",
+        "lidded": false,
+        "matdb_card_digest": "0567f99c4404120f83838aca13892612299f36f8dbf2c5108f42022e1c1da06e"
+      }
+    ],
+    "walk_ins": []
+  },
+  "operation": {
+    "recipe": {
+      "step_s": 2,
+      "models": {
+        "fryer-twin-1": {
+          "kind": "fryer",
+          "oil": "canola-refined",
+          "rated_w": 17000,
+          "element_rated_v": 208,
+          "supply_v": 208,
+          "active_oil_kg": 17.9,
+          "coldzone_oil_kg": 4.78,
+          "vat_width_m": 0.3556,
+          "vat_depth_m": 0.4572,
+          "vat_height_m": 0.1905,
+          "setpoint_k": 449.817,
+          "frypot_sheet_m": 0.00198374,
+          "thermostat_differential_k": 2.222,
+          "sensor_tau_s": 20,
+          "units": 1
+        },
+        "hold-cabinet-1": {
+          "kind": "cabinet",
+          "cabinet": {
+            "interior_m": [
+              0.5842,
+              0.6477,
+              1.4859
+            ],
+            "wall_m": 0.12208002,
+            "liner_m": 0.00079248,
+            "skin_m": 0.0009525,
+            "skin_emissivity": 0.17,
+            "insulation_k_w_m_k": 0.04,
+            "insulation_rho_kg_m3": 105,
+            "insulation_cp_j_kg_k": 720,
+            "doors": 1,
+            "door_m": [
+              0.5842,
+              1.4859
+            ],
+            "element_w": 1200,
+            "differential_k": 1,
+            "pan_water_kg": 0,
+            "humidity_w": 0,
+            "seal_air_kg_s": 0,
+            "hold_k": 338.7055555555555
+          },
+          "idle_room_k": 297.0388888888889,
+          "idle_k": 337.8722222222222,
+          "idle_w": 296.2,
+          "preheat_room_k": 297.0388888888889,
+          "preheat_final_k": 338.7055555555555,
+          "preheat_s": 835.2,
+          "preheat_j": 938880,
+          "test_p_pa": 99559.6,
+          "room_rh": 0.5,
+          "setpoint_k": 338.7055555555555,
+          "units": 1
+        }
+      },
+      "batches": {
+        "potatoes": {
+          "family": "plant-tissue",
+          "shape": "cylinder",
+          "pieces": 3,
+          "cells": 16,
+          "cut_shape": "stick"
+        }
+      }
+    }
+  }
+}

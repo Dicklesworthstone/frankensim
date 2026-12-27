@@ -42,6 +42,9 @@
 //!   point, batches that load one device together, a procedure card per
 //!   product, and hot holding in a cabinet or carrier
 //!   ([`crate::kitchen_cooling`]).
+//! - **Recipe** (with `operation.recipe`): the kitchen's own `batches` carried through its
+//!   `gestures`, one food body from step to step, with the books of mass and energy over the chain
+//!   and the temperature, weight and time it is served at ([`crate::kitchen_recipe`]).
 //! - **Heat** (with `operation.heat`): each standing station's air, globe, WBGT
 //!   and heat index hour by hour, against the request's indoor-heat thresholds
 //!   ([`crate::kitchen_heat`]).
@@ -57,7 +60,7 @@
 //!
 //! Nothing is defaulted silently: an analysis whose inputs are absent is
 //! reported under `not_computed` with the missing inputs named. Staff motion,
-//! the epoch conservation ledger, and cooking lethality are not run here; the
+//! the epoch conservation ledger (without a recipe), and cooking lethality are not run here; the
 //! exemplar runner scripts their inputs per scenario.
 //!
 //! Authority: `PreOperationalDesignScreen/NoRegulatoryCertification`; every
@@ -82,16 +85,20 @@ use fs_ports::component::{Component, Proposal};
 use fs_scenario::kitchen::{
     CavityClass, DiagnosticSeverity, ElectricalCircuitSpec, ElectricalPhase, ExhaustHoodSpec,
     FixtureFacing, FixtureInstance, HeatingSourceKind, HoodType, JsonValue, KitchenAssembly,
-    parse_canonical_json,
+    parse_canonical_json, write_canonical_json,
 };
 use fs_thermal::facility::{UtilityDemandMeterComponent, UtilityDemandMeterState};
 
 use crate::MAX_PROJECT_BYTES;
+use crate::kitchen_ops::Session;
 
 /// Request schema accepted by `kitchen-run`.
 pub const KITCHEN_RUN_REQUEST_SCHEMA: &str = "frankensim.kitchen_run_request.v1";
 /// Report schema written to `<out_dir>/kitchen_run.json`.
 pub const KITCHEN_RUN_REPORT_SCHEMA: &str = "frankensim.kitchen_run.v1";
+/// Report schema of a run its time limit stopped before the operating month was done. It is not
+/// [`KITCHEN_RUN_REPORT_SCHEMA`], so nothing that reads a finished report takes it for one.
+pub const KITCHEN_RUN_PARTIAL_SCHEMA: &str = "frankensim.kitchen_run.partial.v1";
 /// Report file name inside the output directory.
 pub const KITCHEN_RUN_REPORT_FILE: &str = "kitchen_run.json";
 /// Non-waivable authority boundary on every report.
@@ -152,8 +159,29 @@ pub fn screen_request(text: &str) -> Result<JsonValue, String> {
 /// # Errors
 /// As [`screen_request`], plus anything the bill refuses.
 pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
+    screen_in_session(text, dir, &mut Session::default())
+}
+
+/// Read a request as [`screen_request_in`] does before it computes anything: the utility limits its
+/// appliances exceed, which the screen reports.
+///
+/// # Errors
+/// As [`screen_request`]. The bill's part of `operation` is read only when it is computed.
+pub fn admit(text: &str) -> Result<Vec<String>, String> {
     let root = parse_canonical_json(text).map_err(|e| format!("request JSON: {e}"))?;
-    let JsonValue::Object(top) = &root else {
+    admitted(&root).map(|(_, _, over_limit, _)| over_limit)
+}
+
+/// The request's fields, its kitchen, the utility limits its appliances exceed, and its operation.
+pub(crate) type Admitted<'a> = (
+    &'a BTreeMap<String, JsonValue>,
+    KitchenAssembly,
+    Vec<String>,
+    Operation,
+);
+
+pub(crate) fn admitted(root: &JsonValue) -> Result<Admitted<'_>, String> {
+    let JsonValue::Object(top) = root else {
         return Err("request must be a JSON object".to_owned());
     };
     match top.get("schema") {
@@ -164,7 +192,7 @@ pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
             ));
         }
     }
-    let assembly = assembly_of(top)?;
+    let assembly = kitchen_of(top)?;
     let load_findings = load_findings(&assembly)?;
     let operation = Operation::parse(top.get("operation"))?;
     let missing: Vec<&str> = assembly
@@ -179,10 +207,25 @@ pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
             missing.join(", ")
         ));
     }
+    Ok((top, assembly, load_findings, operation))
+}
+
+/// [`screen_request_in`] as part of `session`, which keeps what was fitted and run for the next
+/// screen and may stop this one.
+///
+/// # Errors
+/// As [`screen_request_in`], and when the session's watch stops it.
+pub fn screen_in_session(
+    text: &str,
+    dir: &Path,
+    session: &mut Session<'_>,
+) -> Result<JsonValue, String> {
+    let root = parse_canonical_json(text).map_err(|e| format!("request JSON: {e}"))?;
+    let (top, assembly, load_findings, operation) = admitted(&root)?;
     let digest = assembly
         .content_hash()
         .map_err(|e| format!("assembly hash: {e}"))?;
-    let month = crate::kitchen_ops::operating_month(top.get("operation"), &assembly, dir)?;
+    let month = crate::kitchen_ops::operating_month(top.get("operation"), &assembly, dir, session)?;
     let site = crate::kitchen_vent::Site {
         room: [0.0, 0.0, assembly.shell.width_mm, assembly.shell.depth_mm],
         rh: assembly.ambient.rh_amb,
@@ -224,14 +267,17 @@ pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
         month.as_ref(),
         dir,
     )?;
+    let recipe = crate::kitchen_recipe::section(top.get("operation"), &assembly, dir, session)?;
     if let JsonValue::Object(m) = &mut report {
         if let Some(s) = service {
             m.insert("service".to_owned(), s);
         }
         if let Some(month) = &month {
-            let bill = crate::kitchen_ops::bill_section(top.get("operation"), month)?;
+            let bill = crate::kitchen_ops::bill_section(top.get("operation"), month, session)?;
             m.insert("bill".to_owned(), bill);
-            if let Some(oil) = crate::kitchen_ops::oil_section(top.get("operation"), month)? {
+            if let Some(oil) =
+                crate::kitchen_ops::oil_section(top.get("operation"), month, session)?
+            {
                 m.insert("oil".to_owned(), oil);
             }
         }
@@ -247,14 +293,271 @@ pub fn screen_request_in(text: &str, dir: &Path) -> Result<JsonValue, String> {
         if let Some(h) = heat {
             m.insert("heat".to_owned(), h);
         }
+        if let Some(r) = recipe {
+            m.insert("recipe".to_owned(), r);
+            if let Some(JsonValue::Array(missing)) = m.get_mut("not_computed") {
+                missing.retain(|why| {
+                    !matches!(why, JsonValue::String(s) if s.starts_with("epoch_conservation_ledger"))
+                });
+            }
+        }
     }
     Ok(with_registry(report))
 }
 
-/// The request's assembly.
-fn assembly_of(top: &BTreeMap<String, JsonValue>) -> Result<KitchenAssembly, String> {
-    let assembly_value = top.get("assembly").ok_or("request.assembly is required")?;
-    KitchenAssembly::from_json_value(assembly_value).map_err(|e| format!("assembly: {e}"))
+/// Tell `session`'s watch every appliance day the kitchens `requests` need. One the screen will
+/// refuse is left for it to refuse.
+pub(crate) fn foresee(requests: &[JsonValue], dir: &Path, session: &mut Session<'_>) {
+    let mut days = Vec::new();
+    for request in requests {
+        let JsonValue::Object(top) = request else {
+            continue;
+        };
+        if let Ok(assembly) = kitchen_of(top) {
+            let operation = top.get("operation");
+            let _ = crate::kitchen_ops::foresee(operation, &assembly, dir, session, &mut days);
+        }
+    }
+    session.expect(&days);
+}
+
+/// The parts of `operation` whose answers need the operating month.
+const NEEDS_THE_MONTH: [&str; 10] = [
+    "schedule",
+    "tariff",
+    "startup",
+    "setback",
+    "ventilation",
+    "oil",
+    "carbon",
+    "heat",
+    "cold_rooms",
+    "cooling",
+];
+
+/// What a kitchen's request still gives when its operating month was not finished: every screen
+/// that needs no day, under [`KITCHEN_RUN_PARTIAL_SCHEMA`] with the parts of `operation` left
+/// unanswered in `not_run`.
+///
+/// # Errors
+/// As [`screen_request_in`].
+pub fn screen_without_the_month(request: &str, dir: &Path) -> Result<JsonValue, String> {
+    let mut root = parse_canonical_json(request).map_err(|e| format!("request JSON: {e}"))?;
+    let mut not_run = Vec::new();
+    if let JsonValue::Object(top) = &mut root
+        && let Some(JsonValue::Object(operation)) = top.get_mut("operation")
+    {
+        not_run = NEEDS_THE_MONTH
+            .into_iter()
+            .filter(|key| operation.remove(*key).is_some())
+            .collect();
+    }
+    let rest = write_canonical_json(&root).map_err(|e| format!("encode: {e}"))?;
+    let mut report = screen_request_in(&rest, dir)?;
+    if let JsonValue::Object(m) = &mut report {
+        m.insert("schema".to_owned(), text(KITCHEN_RUN_PARTIAL_SCHEMA));
+        m.insert("not_run".to_owned(), strings(not_run));
+    }
+    Ok(report)
+}
+
+/// The names at the top of a request that some command reads.
+const REQUEST_FIELDS: &[&str] = &["schema", "assembly", "operation", "coldwatch"];
+
+/// The names in a request's `operation` that some command reads.
+const OPERATION_FIELDS: &[&str] = &[
+    "burner_emissions",
+    "models",
+    "min_aisle_mm",
+    "heat_release",
+    "hoods",
+    "walk_in_doors",
+    "duty_profile",
+    "schedule",
+    "tariff",
+    "startup",
+    "setback",
+    "service",
+    "ventilation",
+    "cold_rooms",
+    "cooling",
+    "heat",
+    "oil",
+    "carbon",
+    "recipe",
+    "rush",
+    "crew",
+];
+
+// Without a schedule the native exhaust calculation can take its hob models
+// directly from the operation. Reject two sources instead of ignoring one.
+fn check_hob_models(operation: &BTreeMap<String, JsonValue>) -> Result<(), String> {
+    let schedule = field(operation, "schedule");
+    let (models, path) = if let Some(models) = field(operation, "models") {
+        if schedule.is_some() {
+            return Err("use operation.schedule.models instead of operation.models when a schedule is present".to_owned());
+        }
+        if !matches!(
+            field(operation, "burner_emissions"),
+            Some(JsonValue::Bool(true) | JsonValue::Object(_))
+        ) {
+            return Err("operation.models needs operation.burner_emissions".to_owned());
+        }
+        (models, "operation.models")
+    } else if let Some(JsonValue::Object(day)) = schedule
+        && let Some(models) = field(day, "models")
+    {
+        (models, "operation.schedule.models")
+    } else {
+        return Ok(());
+    };
+    for (id, value) in obj_of(models, path)? {
+        let p = format!("{path}.{id}");
+        let model = obj_of(value, &p)?;
+        if crate::kitchen_ops::str_in(model, "kind", &p)? != "gas_hob" {
+            if schedule.is_none() {
+                return Err(format!(
+                    "{p}.kind must be gas_hob for stand-alone emissions"
+                ));
+            }
+            continue;
+        }
+        only_fields(
+            model,
+            &p,
+            &[
+                "kind",
+                "units",
+                "input_hhv_w",
+                "pilot_hhv_w",
+                "pot",
+                "burner",
+                "fuel",
+            ],
+        )?;
+        for key in ["burner", "fuel"] {
+            if field(model, key).is_some() {
+                crate::kitchen_ops::str_in(model, key, &p)?;
+            }
+        }
+        opt_num_in(model, "input_hhv_w", &p, 100.0, 1.0e6)?;
+        if let Some(pot) = field(model, "pot") {
+            let at = format!("{p}.pot");
+            let pot = obj_of(pot, &at)?;
+            only_fields(
+                pot,
+                &at,
+                &[
+                    "diameter_m",
+                    "height_m",
+                    "emissivity",
+                    "water_kg",
+                    "vessel_kg",
+                    "vessel_cp_j_kg_k",
+                ],
+            )?;
+            opt_num_in(pot, "diameter_m", &at, 0.05, 1.5)?;
+        }
+    }
+    Ok(())
+}
+
+/// The kitchen of a request, for every command that takes one.
+///
+/// # Errors
+/// A name that no command reads, at the top of the request, in its `operation` or in the kitchen
+/// itself: a misspelt one would otherwise be left out of the answer without a word. Otherwise as
+/// [`KitchenAssembly::from_json_value`].
+pub(crate) fn kitchen_of(top: &BTreeMap<String, JsonValue>) -> Result<KitchenAssembly, String> {
+    only_fields(top, "request", REQUEST_FIELDS)?;
+    if let Some(JsonValue::Object(operation)) = top.get("operation") {
+        only_fields(operation, "operation", OPERATION_FIELDS)?;
+        check_hob_models(operation)?;
+        // Check names before stepping the scheduled days. A misspelt fixture
+        // list would otherwise select the scheduled burners or none at all.
+        if let Some(JsonValue::Object(exhaust)) = operation.get("burner_emissions") {
+            only_fields(
+                exhaust,
+                "operation.burner_emissions",
+                &["fixtures", "reference_o2_dry_pct", "inlet_temp_k"],
+            )?;
+            if let Some(JsonValue::Object(fixtures)) = exhaust.get("fixtures") {
+                for (id, entry) in fixtures {
+                    if let JsonValue::Object(settings) = entry {
+                        only_fields(
+                            settings,
+                            &format!("operation.burner_emissions.fixtures.{id}"),
+                            &[
+                                "burner",
+                                "fuel",
+                                "equivalence_ratio",
+                                "inlet_temp_k",
+                                "pot_diameter_m",
+                                "rated_input_w",
+                                "residence_time_s",
+                            ],
+                        )?;
+                    }
+                }
+            }
+        }
+    }
+    let given = top.get("assembly").ok_or("request.assembly is required")?;
+    let kitchen = KitchenAssembly::from_json_value(given).map_err(|e| format!("assembly: {e}"))?;
+    only_read(given, &kitchen.to_json_value(), "assembly")?;
+    // A fixture has a single rating. Both utility screens sum that entire
+    // rating, so assigning a burner to a circuit would count firing watts
+    // as electricity, even when the burner also has a valid gas header.
+    for (index, fixture) in kitchen.fixtures.iter().enumerate() {
+        let gas = matches!(fixture.heating_source, HeatingSourceKind::GasBurner);
+        let wrong_field = if gas && fixture.circuit_id.is_some() {
+            "circuit_id"
+        } else if !gas && fixture.gas_header_id.is_some() {
+            "gas_header_id"
+        } else {
+            continue;
+        };
+        if fixture.rated_power_w > 0.0 {
+            return Err(format!(
+                "assembly.fixtures[{index}].{wrong_field} cannot carry the {} W {:?} rating of {:?}. \
+                 Give any auxiliary load its own fixture and rating",
+                fixture.rated_power_w, fixture.heating_source, fixture.fixture_id
+            ));
+        }
+    }
+    Ok(kitchen)
+}
+
+/// Refuses a name in `given` that its reader left out. `read` is what the reader took, written back.
+fn only_read(given: &JsonValue, read: &JsonValue, path: &str) -> Result<(), String> {
+    match (given, read) {
+        (JsonValue::Object(given), JsonValue::Object(read)) => {
+            for (key, value) in given {
+                if let Some(read) = read.get(key) {
+                    only_read(value, read, &format!("{path}.{key}"))?;
+                } else {
+                    // The fixture encoder omits an unset front_facing. Other
+                    // optional fields remain present as null in the encoding.
+                    let fixture = path.starts_with("assembly.fixtures[") && path.ends_with(']');
+                    if fixture && key == "front_facing" && matches!(value, JsonValue::Null) {
+                        continue;
+                    }
+                    let mut known: Vec<&str> = read.keys().map(String::as_str).collect();
+                    if fixture && !read.contains_key("front_facing") {
+                        known.push("front_facing");
+                    }
+                    return only_fields(given, path, &known);
+                }
+            }
+            Ok(())
+        }
+        (JsonValue::Array(given), JsonValue::Array(read)) => given
+            .iter()
+            .zip(read)
+            .enumerate()
+            .try_for_each(|(i, (given, read))| only_read(given, read, &format!("{path}[{i}]"))),
+        _ => Ok(()),
+    }
 }
 
 /// The assembly's utility over-limit findings: those errors are screening findings (the
@@ -286,7 +589,7 @@ fn load_findings(assembly: &KitchenAssembly) -> Result<Vec<String>, String> {
 }
 
 /// The walk-in doors of `operation.walk_in_doors`, as the cold rooms take them.
-fn walk_in_doors(operation: &Operation) -> SmallMap<String, crate::kitchen_cold::Door> {
+pub(crate) fn walk_in_doors(operation: &Operation) -> SmallMap<String, crate::kitchen_cold::Door> {
     operation
         .walk_in_doors
         .iter()
@@ -464,10 +767,15 @@ pub(crate) fn cold_parts(
     top: &BTreeMap<String, JsonValue>,
     dir: &Path,
 ) -> Result<ColdParts, String> {
-    let assembly = assembly_of(top)?;
+    let assembly = kitchen_of(top)?;
     load_findings(&assembly)?;
     let operation = Operation::parse(top.get("operation"))?;
-    let month = crate::kitchen_ops::operating_month(top.get("operation"), &assembly, dir)?;
+    let month = crate::kitchen_ops::operating_month(
+        top.get("operation"),
+        &assembly,
+        dir,
+        &mut Session::default(),
+    )?;
     Ok((assembly, walk_in_doors(&operation), month))
 }
 
@@ -514,7 +822,7 @@ struct DutyProfile {
 }
 
 #[derive(Debug, Default)]
-struct Operation {
+pub(crate) struct Operation {
     min_aisle_mm: Option<f64>,
     heat_release: SmallMap<String, HeatRelease>,
     hoods: SmallMap<String, HoodOp>,
@@ -538,6 +846,23 @@ pub(crate) fn obj_of<'a>(
     match v {
         JsonValue::Object(m) => Ok(m),
         _ => Err(format!("{path} must be an object")),
+    }
+}
+
+/// Refuses a field that nothing reads. A misspelt optional one would otherwise be left out of the
+/// answer without a word.
+#[inline(never)]
+pub(crate) fn only_fields(
+    m: &BTreeMap<String, JsonValue>,
+    path: &str,
+    keys: &[&str],
+) -> Result<(), String> {
+    match m.keys().find(|k| !keys.contains(&k.as_str())) {
+        Some(k) => Err(format!(
+            "{path} has a field {k:?} that is not used here; the fields are {}",
+            keys.join(", ")
+        )),
+        None => Ok(()),
     }
 }
 
@@ -840,6 +1165,40 @@ struct Placed<'a> {
     rect: Rect,
 }
 
+/// The fixtures that are not overhead, and which of them stand on the floor rather than on another.
+fn floor_of(assembly: &KitchenAssembly) -> (Vec<Placed<'_>>, Vec<usize>) {
+    let floor: Vec<Placed<'_>> = assembly
+        .fixtures
+        .iter()
+        .filter(|fx| !is_overhead(fx))
+        .filter_map(|fx| {
+            fx.footprint_mm().map(|b| Placed {
+                fx,
+                rect: Rect::from_mm(b),
+            })
+        })
+        .collect();
+    let base = (0..floor.len())
+        .filter(|&i| {
+            !floor.iter().enumerate().any(|(j, other)| {
+                j != i
+                    && other.rect.contains(floor[i].rect)
+                    && (other.rect.area() > floor[i].rect.area() + 1.0
+                        || (other.rect.area() - floor[i].rect.area()).abs() <= 1.0 && j < i)
+            })
+        })
+        .collect();
+    (floor, base)
+}
+
+/// The ids of the fixtures that stand on the floor, where they are in people's way.
+pub(crate) fn on_the_floor(assembly: &KitchenAssembly) -> Vec<&str> {
+    let (floor, base) = floor_of(assembly);
+    base.iter()
+        .map(|&i| floor[i].fx.fixture_id.as_str())
+        .collect()
+}
+
 struct Screen<'a> {
     assembly: &'a KitchenAssembly,
     op: &'a Operation,
@@ -863,27 +1222,7 @@ impl<'a> Screen<'a> {
             x1: assembly.shell.width_mm,
             y1: assembly.shell.depth_mm,
         };
-        let floor: Vec<Placed<'a>> = assembly
-            .fixtures
-            .iter()
-            .filter(|fx| !is_overhead(fx))
-            .filter_map(|fx| {
-                fx.footprint_mm().map(|b| Placed {
-                    fx,
-                    rect: Rect::from_mm(b),
-                })
-            })
-            .collect();
-        let base = (0..floor.len())
-            .filter(|&i| {
-                !floor.iter().enumerate().any(|(j, other)| {
-                    j != i
-                        && other.rect.contains(floor[i].rect)
-                        && (other.rect.area() > floor[i].rect.area() + 1.0
-                            || (other.rect.area() - floor[i].rect.area()).abs() <= 1.0 && j < i)
-                })
-            })
-            .collect();
+        let (floor, base) = floor_of(assembly);
         let not_computed = NOT_RUN.iter().map(|s| (*s).to_owned()).collect();
         Self {
             assembly,
@@ -908,7 +1247,7 @@ impl<'a> Screen<'a> {
         let walk_ins = self.walk_ins()?;
         let demand = self.demand()?;
         let not_computed = strings(self.not_computed.iter().map(String::as_str));
-        let report = object(vec![
+        let mut report = object(vec![
             ("schema", text(KITCHEN_RUN_REPORT_SCHEMA)),
             ("authority", text(KITCHEN_RUN_AUTHORITY)),
             ("evidence_color", text("Estimated")),
@@ -949,6 +1288,10 @@ impl<'a> Screen<'a> {
             ),
             ("not_computed", not_computed),
         ]);
+        let unfed = self.burners_without_gas();
+        if let (false, JsonValue::Object(m)) = (unfed.is_empty(), &mut report) {
+            m.insert("gas_fixtures_without_header".to_owned(), strings(unfed));
+        }
         Ok(report)
     }
 
@@ -1171,6 +1514,20 @@ impl<'a> Screen<'a> {
             .filter(|f| is_powered_electric(f) && f.circuit_id.is_none())
             .map(|f| f.fixture_id.as_str());
         (JsonValue::Array(rows), strings(unassigned))
+    }
+
+    /// The gas burners with a rating that stand on no gas line, and so count on none.
+    fn burners_without_gas(&self) -> Vec<&str> {
+        self.assembly
+            .fixtures
+            .iter()
+            .filter(|f| {
+                f.rated_power_w > 0.0
+                    && matches!(f.heating_source, HeatingSourceKind::GasBurner)
+                    && f.gas_header_id.is_none()
+            })
+            .map(|f| f.fixture_id.as_str())
+            .collect()
     }
 
     fn gas(&self) -> JsonValue {
@@ -1846,7 +2203,7 @@ struct Analysis {
     flags: fn(&JsonValue, &mut Vec<Flag>),
 }
 
-const ANALYSES: [Analysis; 14] = [
+const ANALYSES: [Analysis; 15] = [
     Analysis {
         metrics: layout_metrics,
         flags: layout_flags,
@@ -1902,6 +2259,10 @@ const ANALYSES: [Analysis; 14] = [
     Analysis {
         metrics: cooling_metrics,
         flags: cooling_flags,
+    },
+    Analysis {
+        metrics: recipe_metrics,
+        flags: recipe_flags,
     },
 ];
 
@@ -2030,6 +2391,37 @@ const BILL_EXHAUST_FIELDS: [Field; 2] = [
 const BILL_FRY_FIELDS: [Field; 2] = [
     ("steam_kg", "kg", Better::None),
     ("oil_taken_kg", "kg", Better::None),
+];
+const BILL_DRAW_FIELDS: [Field; 4] = [
+    ("count", "count", Better::None),
+    ("water_kg", "kg", Better::None),
+    ("coldest_out_k", "K", Better::None),
+    ("below_180f", "count", Better::Lower),
+];
+/// Only the fields the appliance actually reports become metrics. Temperature
+/// and water loss have no universal better direction across foods and recipes.
+const BILL_LOAD_FIELDS: &[Field] = &[
+    ("kg", "kg", Better::None),
+    ("filled_s", "s", Better::None),
+    ("heat_up_s", "s", Better::Lower),
+    ("heat_up_kwh", "kWh", Better::Lower),
+    ("emptied_s", "s", Better::None),
+    ("out_k", "K", Better::None),
+    ("water_lost_kg", "kg", Better::None),
+    ("placed_s", "s", Better::None),
+    ("placed_k", "K", Better::None),
+    ("taken_s", "s", Better::None),
+    ("centre_k", "K", Better::None),
+    ("water_lost", "1", Better::None),
+    ("in_s", "s", Better::None),
+    ("out_s", "s", Better::None),
+    ("centre_at_bath_after_s", "s", Better::Lower),
+    ("mean_k", "K", Better::None),
+    ("coldest_k", "K", Better::None),
+    ("hottest_k", "K", Better::None),
+    ("coldest_at_165f_after_s", "s", Better::None),
+    ("part_boiled_dry_after_s", "s", Better::None),
+    ("absorbed_kwh", "kWh", Better::None),
 ];
 const BILL_STARTUP_FIELDS: [Field; 8] = [
     ("all_on_at_arrival.peak_15min_kw", "kW", Better::None),
@@ -2681,6 +3073,56 @@ fn cooling_flags(r: &JsonValue, out: &mut Vec<Flag>) {
     }
 }
 
+const RECIPE_FIELDS: [Field; 6] = [
+    ("served.took_s", "s", Better::Lower),
+    ("served.core_k", "K", Better::None),
+    ("served.mean_k", "K", Better::None),
+    ("served.weight_kg", "kg", Better::None),
+    ("served.yield_fraction", "1", Better::Higher),
+    ("served.crisp_margin_k", "K", Better::Higher),
+];
+const RECIPE_APPLIANCE_FIELDS: [Field; 1] = [("electric_kwh", "kWh", Better::Lower)];
+
+/// The `recipe` section (`kitchen_recipe`): each batch as it is served, and the electricity each
+/// appliance drew on the way.
+fn recipe_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
+    let Some(recipe) = key(r, "recipe") else {
+        return;
+    };
+    let Some(basis) = string_of(key(recipe, "basis")) else {
+        return;
+    };
+    for (rows, name, id, fields) in [
+        ("batches", "recipe.batches", "batch_id", &RECIPE_FIELDS[..]),
+        (
+            "appliances",
+            "recipe.appliances",
+            "fixture_id",
+            &RECIPE_APPLIANCE_FIELDS[..],
+        ),
+    ] {
+        for row in items(key(recipe, rows)) {
+            if let Some(id) = string_of(key(row, id)) {
+                push_fields(out, &format!("{name}[{id}]"), row, fields, basis);
+            }
+        }
+    }
+}
+
+/// Batches whose numbers are known to miss a measurement.
+fn recipe_flags(r: &JsonValue, out: &mut Vec<Flag>) {
+    for batch in items(dotted(r, "recipe.batches")) {
+        if string_of(key(batch, "known_gap")).is_some()
+            && let Some(id) = string_of(key(batch, "batch_id"))
+        {
+            out.push(Flag {
+                code: "RECIPE_BREAD_BAKES_LATE_AND_DRIES_OUT",
+                subject: id.to_owned(),
+            });
+        }
+    }
+}
+
 fn oil_flags(r: &JsonValue, out: &mut Vec<Flag>) {
     let Some(oil) = key(r, "oil") else {
         return;
@@ -2974,6 +3416,14 @@ fn gas_flags(r: &JsonValue, out: &mut Vec<Flag>) {
             });
         }
     }
+    for id in items(key(r, "gas_fixtures_without_header")) {
+        if let Some(id) = string_of(Some(id)) {
+            out.push(Flag {
+                code: "GAS_FIXTURE_WITHOUT_HEADER",
+                subject: id.to_owned(),
+            });
+        }
+    }
 }
 
 fn hood_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
@@ -3105,6 +3555,28 @@ fn bill_metrics(r: &JsonValue, out: &mut Vec<Metric>) {
                 {
                     let x_path = format!("{path}.fry_streams");
                     push_fields(out, &x_path, x, &BILL_FRY_FIELDS, x_basis);
+                }
+                // These are per-unit readings. The meter above covers all units.
+                if let Some(draws) = key(row, "draws") {
+                    push_fields(
+                        out,
+                        &format!("{path}.draws"),
+                        draws,
+                        &BILL_DRAW_FIELDS,
+                        &format!("{basis}, per unit"),
+                    );
+                }
+                for section in ["batches", "held", "cooked", "reheated"] {
+                    // There are no load IDs. Use the same ordinal as the operator sees.
+                    for (i, load) in items(key(row, section)).iter().enumerate() {
+                        let load_path = format!("{path}.{section}[{}]", i + 1);
+                        let mut evidence = format!("{basis}, per unit");
+                        if let Some(gap) = string_of(key(load, "known_gap")) {
+                            evidence.push_str(". ");
+                            evidence.push_str(gap);
+                        }
+                        push_fields(out, &load_path, load, BILL_LOAD_FIELDS, &evidence);
+                    }
                 }
             }
         }

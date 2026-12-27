@@ -9,9 +9,9 @@
 #      honesty, and anti-masking subgroup demotion (`fs-evidence::coverage`).
 #   3. Level-D blind held-out protocol + partition taint enforcement
 #      (`scripts/ci/e2e_extreal_blind_partition.sh`).
-#   4. Live preregistered Level-D blind honesty exam through real 3-D FE
-#      conduction/convection solves, fs-package/fs-checker, fs-ledger seal &
-#      unlock ceremony, and Hit/HonestWideMiss/OverconfidentMiss scoring
+#   4. Cooling solvers against exact formulas (Level A), and the Level-D
+#      driver's custody, commitment, unlock and Hit/HonestWideMiss/OverconfidentMiss
+#      scoring on invented numbers. No blind measurement exists yet
 #      (`fs-cli::blind_validation`, bead `f85xj.7.5`).
 #
 # Resource envelope (AGENTS.md RULE 1.1): <= 4 jobs, <= 16 GiB RAM, timeout 300 s.

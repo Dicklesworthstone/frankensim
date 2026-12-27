@@ -1,7 +1,9 @@
 //! `frankensim [--json] kitchen-spatial run <request.json> <out_dir>` (`KM6.4`).
 //!
-//! Orchestrates L6 commercial kitchen multi-agent spatial-contact simulation
-//! ([`fs_mbd::kitchen_flow`]) with:
+//! Runs people through a kitchen ([`fs_mbd::kitchen_flow`]). The request is either a kitchen file
+//! with `operation.crew` (the file `kitchen-run` reads; see [`crew`]), which also gives the places
+//! where people are in each other's way, a map of them and what one more person changes, or one of
+//! two built-in kitchens ([`PRESETS`]). Every run has:
 //! - Optional [`fs_scenario::kitchen::KitchenAssembly`] ingestion and ISA
 //!   elevation-derived barometric pressure ([`barometric_pressure_pa`]),
 //! - Direct cross-verification of every door's realized `u(t)` trajectory
@@ -36,12 +38,28 @@ use fs_mbd::kitchen_flow::{
 use fs_scenario::kitchen::{assert_wire_oem_clean, barometric_pressure_pa};
 
 use crate::json_read::JsonValue;
+use crate::kitchen_run::KITCHEN_RUN_REQUEST_SCHEMA;
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,
     push_json_string, refusal,
 };
 
+mod crew;
+mod map;
+
 const SPATIAL_USAGE: &str = "frankensim [--json] kitchen-spatial run <request.json> <output-dir>";
+
+/// The built-in kitchens.
+const PRESETS: [&str; 2] = ["mrkt_1500sqft_3hr", "tight_aisle"];
+/// What a request for a built-in kitchen may say.
+const PRESET_KEYS: [&str; 6] = [
+    "scenario_id",
+    "preset",
+    "elevation_m",
+    "aisle_width_m",
+    "replay_sample_interval_s",
+    "max_duration_s",
+];
 
 /// Cross-verified `KM4.2` Gosney–Olama doorway infiltration reconciliation record.
 #[derive(Debug, Clone, PartialEq)]
@@ -83,7 +101,8 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             .any(|a| a == "--help" || a == "-h" || a == "help")
     {
         let help_text = format!(
-            "Usage:\n  {SPATIAL_USAGE}\n\nRuns deterministic multi-agent commercial kitchen spatial-contact flow, couples realized door-open trajectories to KM4.2 Gosney-Olama infiltration, and emits byte-free fldt.catering.sim_replay.v1 JSON + SHA-256 + Pass-P9 congestion contour JSON.\n"
+            "Usage:\n  {SPATIAL_USAGE}\n\nWalks a crew through a kitchen and says where people wait for each other. The request is a kitchen file (the one kitchen-run reads) with operation.crew: how many people each role has, and either a list of jobs or the tickets and menu routes kitchen-rush reads. Writes crew_report.json, crew_map.svg, a replay and a congestion grid, and compares the crew with one more person in each role. Without a kitchen file, \"preset\" picks a built-in kitchen: {}.\n",
+            PRESETS.join(", ")
         );
         return CommandOutput {
             exit_code: if argv.is_empty() {
@@ -217,6 +236,19 @@ fn run_from_paths(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         }
     };
 
+    if root.str_field("schema") == Some(KITCHEN_RUN_REQUEST_SCHEMA) {
+        return run_crew(&raw, req_path, out_dir, mode);
+    }
+    if let Err(message) = check_preset_request(&root) {
+        let diag = Diagnostic::new(
+            "kitchen-spatial",
+            "cli-kitchen-spatial-request",
+            message,
+            "correct the request, or give a kitchen file with operation.crew to run your own kitchen",
+        );
+        return refusal(mode, exit::REFUSED, &diag, None);
+    }
+
     let scenario_id = root
         .str_field("scenario_id")
         .unwrap_or("mrkt-1500sqft-shift-v1");
@@ -263,6 +295,149 @@ fn run_from_paths(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         nav_grid_cell_m: 0.10,
     };
 
+    let gate = CancelGate::new();
+    let outcome = match simulate_kitchen_spatial(&layout, config, &gate) {
+        Ok(out) => out,
+        Err(err) => {
+            let diag = Diagnostic::new(
+                "kitchen-spatial",
+                "cli-kitchen-spatial-sim-refused",
+                err.to_string(),
+                "inspect layout geometry, clearances, and task DAG acyclicity",
+            );
+            return refusal(mode, exit::REFUSED, &diag, None);
+        }
+    };
+
+    publish(
+        scenario_id,
+        &layout,
+        &outcome,
+        config.replay_sample_interval_s,
+        out_dir,
+        mode,
+        None,
+    )
+}
+
+/// The names and types of a request for a built-in kitchen.
+fn check_preset_request(root: &JsonValue) -> Result<(), String> {
+    let Some(fields) = root.as_object() else {
+        return Err("the request must be a JSON object".to_owned());
+    };
+    for (key, value) in fields {
+        if !PRESET_KEYS.contains(&key.as_str()) {
+            return Err(format!(
+                "the request has {key:?}, which a built-in kitchen does not know; it takes: {}",
+                PRESET_KEYS.join(", ")
+            ));
+        }
+        let words = matches!(key.as_str(), "scenario_id" | "preset");
+        if words && value.as_str().is_none() {
+            return Err(format!("{key} must be a string"));
+        }
+        if !words && value.as_f64().is_none() {
+            return Err(format!("{key} must be a number"));
+        }
+    }
+    match root.str_field("preset") {
+        Some(preset) if !PRESETS.contains(&preset) => Err(format!(
+            "there is no preset {preset:?}; the built-in kitchens are: {}",
+            PRESETS.join(", ")
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// What a run of a kitchen file's own crew adds to the output.
+struct CrewOutput {
+    /// The report, as JSON.
+    report: String,
+    /// File names and their text.
+    files: Vec<(&'static str, String)>,
+    lines: Vec<String>,
+}
+
+impl CrewOutput {
+    fn text(&self, out_dir: &Path) -> String {
+        let mut text = String::new();
+        for (name, _) in &self.files {
+            let path = escape_text(&out_dir.join(name).to_string_lossy());
+            let _ = writeln!(text, "wrote={path}");
+        }
+        for line in &self.lines {
+            text.push_str(&escape_text(line));
+            text.push('\n');
+        }
+        text
+    }
+}
+
+/// Run the crew of a kitchen file.
+fn run_crew(raw: &str, req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandOutput {
+    let folder = req_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    let ran = crew::read(raw, folder).and_then(|crew| {
+        let runs = crew.runs(&CancelGate::new())?;
+        let report = crew.report(&runs, &hash_bytes(raw.as_bytes()).to_string());
+        let report =
+            fs_scenario::kitchen::write_canonical_json(&report).map_err(|e| e.to_string())?;
+        Ok((crew, runs, report))
+    });
+    let (crew, runs, report) = match ran {
+        Ok(ran) => ran,
+        Err(message) => {
+            let diag = Diagnostic::new(
+                "kitchen-spatial",
+                "kitchen-spatial-crew-refused",
+                message,
+                "correct the named field of the kitchen file",
+            );
+            return refusal(mode, exit::REFUSED, &diag, None);
+        }
+    };
+    let planned = &runs[0];
+    let mut lines = vec![planned.line()];
+    for (number, spot) in planned.spots.iter().take(map::NUMBERED).enumerate() {
+        lines.push(format!("  {}. {}", number + 1, map::line(spot)));
+    }
+    lines.extend(runs[1..].iter().map(crew::Run::line));
+    lines.extend(
+        crew.assumptions()
+            .into_iter()
+            .map(|said| format!("assumed: {said}")),
+    );
+    let output = CrewOutput {
+        files: vec![
+            ("crew_report.json", report.clone()),
+            ("crew_map.svg", map::draw(&crew, planned)),
+        ],
+        report,
+        lines,
+    };
+    publish(
+        &crew.id,
+        &planned.layout,
+        &planned.outcome,
+        crew.sample_s,
+        out_dir,
+        mode,
+        Some(&output),
+    )
+}
+
+/// Check a run's artifacts, write them and say what is in them.
+fn publish(
+    scenario_id: &str,
+    layout: &KitchenLayout,
+    outcome: &KitchenSpatialOutcome,
+    sample_interval_s: f64,
+    out_dir: &Path,
+    mode: OutputMode,
+    crew: Option<&CrewOutput>,
+) -> CommandOutput {
     // Validate ergonomic evidence color via fs-evidence before publishing any artifact.
     let ergo_color = Color::Estimated {
         estimator: ERGONOMIC_ESTIMATOR_ID.to_string(),
@@ -278,36 +453,19 @@ fn run_from_paths(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         return refusal(mode, exit::REFUSED, &diag, None);
     }
 
-    let gate = CancelGate::new();
-    let outcome = match simulate_kitchen_spatial(&layout, config, &gate) {
-        Ok(out) => out,
-        Err(err) => {
-            let diag = Diagnostic::new(
-                "kitchen-spatial",
-                "cli-kitchen-spatial-sim-refused",
-                err.to_string(),
-                "inspect layout geometry, clearances, and task DAG acyclicity",
-            );
-            return refusal(mode, exit::REFUSED, &diag, None);
-        }
-    };
-
-    let airflow_checks = match cross_verify_door_infiltration_with_airflow(
-        &layout,
-        &outcome,
-        config.replay_sample_interval_s,
-    ) {
-        Ok(c) => c,
-        Err(msg) => {
-            let diag = Diagnostic::new(
-                "kitchen-spatial",
-                "cli-kitchen-spatial-airflow-coupling",
-                msg,
-                "verify doorway temperatures, RH, and barometric pressure",
-            );
-            return refusal(mode, exit::REFUSED, &diag, None);
-        }
-    };
+    let airflow_checks =
+        match cross_verify_door_infiltration_with_airflow(layout, outcome, sample_interval_s) {
+            Ok(c) => c,
+            Err(msg) => {
+                let diag = Diagnostic::new(
+                    "kitchen-spatial",
+                    "cli-kitchen-spatial-airflow-coupling",
+                    msg,
+                    "verify doorway temperatures, RH, and barometric pressure",
+                );
+                return refusal(mode, exit::REFUSED, &diag, None);
+            }
+        };
 
     let replay_artifact = match outcome.replay.to_canonical_artifact() {
         Ok(art) => art,
@@ -374,37 +532,54 @@ fn run_from_paths(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
         );
         return refusal(mode, exit::INPUT, &diag, None);
     }
-    if let Err(err) = fs::write(&contour_path, &contour_json) {
+    let mut written: Vec<(std::path::PathBuf, &str)> = vec![(contour_path.clone(), &contour_json)];
+    if let Some(crew) = crew {
+        for (name, content) in &crew.files {
+            written.push((out_dir.join(name), content));
+        }
+    }
+    for (path, content) in &written {
+        let Err(err) = fs::write(path, content) else {
+            continue;
+        };
         let diag = Diagnostic::new(
             "kitchen-spatial",
             "cli-kitchen-spatial-write",
-            format!("cannot write `{}`: {err}", contour_path.display()),
+            format!("cannot write `{}`: {err}", path.display()),
             "check disk permissions and space",
         );
         return refusal(mode, exit::INPUT, &diag, None);
     }
 
     let blake3_hex = hash_bytes(replay_artifact.canonical_json.as_bytes()).to_hex();
-    let airflow_total_btu: f64 = airflow_checks.iter().map(|c| c.airflow_opening_btu).sum();
+    // Adding 0 turns the -0 of a sum over no doors into 0.
+    let airflow_total_btu = airflow_checks
+        .iter()
+        .map(|c| c.airflow_opening_btu)
+        .sum::<f64>()
+        + 0.0;
 
     let stdout = match mode {
-        OutputMode::Text => format!(
-            "status=ok\ncommand=kitchen-spatial\nscenario_id={}\ncompleted_tasks={}/{}\np50_dock_out_tick={}\np95_dock_out_tick={}\ntotal_aisle_yield_s={:.2}\ndoor_conflict_dwell_s={:.2}\ntotal_infiltration_btu={:.2}\nairflow_verified_btu={:.2}\nmax_penetration_mm={:.4}\nr2_replay_sha256={}\nreplay_blake3={}\nergonomic_color={ERGONOMIC_EVIDENCE_COLOR}\nergonomic_disclaimer={ERGONOMIC_NO_CLAIM}\nreplay_path={}\ncontour_path={}\n",
-            escape_text(scenario_id),
-            outcome.report.completed_tasks,
-            outcome.report.total_tasks,
-            outcome.report.p50_dock_out_tick,
-            outcome.report.p95_dock_out_tick,
-            outcome.report.total_aisle_yield_s,
-            outcome.report.door_conflict_dwell_s,
-            outcome.report.total_infiltration_btu,
-            airflow_total_btu,
-            outcome.report.max_penetration_mm,
-            replay_artifact.r2_replay_sha256,
-            blake3_hex,
-            escape_text(&replay_path.to_string_lossy()),
-            escape_text(&contour_path.to_string_lossy()),
-        ),
+        OutputMode::Text => {
+            let crew = crew.map_or(String::new(), |crew| crew.text(out_dir));
+            format!(
+                "status=ok\ncommand=kitchen-spatial\nscenario_id={}\ncompleted_tasks={}/{}\np50_dock_out_tick={}\np95_dock_out_tick={}\ntotal_aisle_yield_s={:.2}\ndoor_conflict_dwell_s={:.2}\ntotal_infiltration_btu={:.2}\nairflow_verified_btu={:.2}\nmax_penetration_mm={:.4}\nr2_replay_sha256={}\nreplay_blake3={}\nergonomic_color={ERGONOMIC_EVIDENCE_COLOR}\nergonomic_disclaimer={ERGONOMIC_NO_CLAIM}\nreplay_path={}\ncontour_path={}\n{crew}",
+                escape_text(scenario_id),
+                outcome.report.completed_tasks,
+                outcome.report.total_tasks,
+                outcome.report.p50_dock_out_tick,
+                outcome.report.p95_dock_out_tick,
+                outcome.report.total_aisle_yield_s + 0.0,
+                outcome.report.door_conflict_dwell_s + 0.0,
+                outcome.report.total_infiltration_btu + 0.0,
+                airflow_total_btu,
+                outcome.report.max_penetration_mm,
+                replay_artifact.r2_replay_sha256,
+                blake3_hex,
+                escape_text(&replay_path.to_string_lossy()),
+                escape_text(&contour_path.to_string_lossy()),
+            )
+        }
         OutputMode::Json => {
             let mut out = String::from("{\"schema\":");
             push_json_string(&mut out, RESULT_SCHEMA);
@@ -417,9 +592,9 @@ fn run_from_paths(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
                 outcome.report.total_tasks,
                 outcome.report.p50_dock_out_tick,
                 outcome.report.p95_dock_out_tick,
-                outcome.report.total_aisle_yield_s,
-                outcome.report.door_conflict_dwell_s,
-                outcome.report.total_infiltration_btu,
+                outcome.report.total_aisle_yield_s + 0.0,
+                outcome.report.door_conflict_dwell_s + 0.0,
+                outcome.report.total_infiltration_btu + 0.0,
                 airflow_total_btu,
                 outcome.report.max_penetration_mm,
                 outcome.conflict_events.len(),
@@ -435,6 +610,10 @@ fn run_from_paths(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandO
             push_json_string(&mut out, &replay_path.to_string_lossy());
             out.push_str(",\"contour_path\":");
             push_json_string(&mut out, &contour_path.to_string_lossy());
+            if let Some(crew) = crew {
+                out.push_str(",\"crew\":");
+                out.push_str(&crew.report);
+            }
             out.push_str("}\n");
             out
         }
@@ -556,6 +735,7 @@ fn build_preset_layout(
                     carrying_mass_kg: 6.5,
                     work_height_m: 0.72,
                     process_duration_s: 18.0,
+                    unattended_s: 0.0,
                     release_time_s: 0.0,
                     predecessors: Vec::new(),
                     priority: 1,
@@ -573,6 +753,7 @@ fn build_preset_layout(
                     carrying_mass_kg: 6.5,
                     work_height_m: 0.92,
                     process_duration_s: 4.0,
+                    unattended_s: 0.0,
                     release_time_s: 0.0,
                     predecessors: vec![0],
                     priority: 2,
@@ -590,6 +771,7 @@ fn build_preset_layout(
                     carrying_mass_kg: 0.0,
                     work_height_m: 0.95,
                     process_duration_s: 4.0,
+                    unattended_s: 0.0,
                     release_time_s: 0.0,
                     predecessors: Vec::new(),
                     priority: 1,
@@ -627,6 +809,7 @@ fn build_preset_layout(
             carrying_mass_kg: 8.0,
             work_height_m: 0.85,
             process_duration_s: 20.0,
+            unattended_s: 0.0,
             release_time_s: base_t,
             predecessors: Vec::new(),
             priority: 1,
@@ -644,6 +827,7 @@ fn build_preset_layout(
             carrying_mass_kg: 5.0,
             work_height_m: 0.91,
             process_duration_s: 45.0,
+            unattended_s: 0.0,
             release_time_s: base_t,
             predecessors: vec![t0],
             priority: 0,
@@ -661,6 +845,7 @@ fn build_preset_layout(
             carrying_mass_kg: 7.5,
             work_height_m: 0.70,
             process_duration_s: 22.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 30.0,
             predecessors: vec![t0],
             priority: 1,
@@ -678,6 +863,7 @@ fn build_preset_layout(
             carrying_mass_kg: 0.0,
             work_height_m: 0.95,
             process_duration_s: 12.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 30.0,
             predecessors: vec![t0],
             priority: 1,
@@ -695,6 +881,7 @@ fn build_preset_layout(
             carrying_mass_kg: 6.0,
             work_height_m: 0.75,
             process_duration_s: 18.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 60.0,
             predecessors: vec![t0 + 2],
             priority: 1,
@@ -712,6 +899,7 @@ fn build_preset_layout(
             carrying_mass_kg: 6.0,
             work_height_m: 0.92,
             process_duration_s: 15.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 80.0,
             predecessors: vec![t0 + 4],
             priority: 1,
@@ -729,6 +917,7 @@ fn build_preset_layout(
             carrying_mass_kg: 5.5,
             work_height_m: 0.92,
             process_duration_s: 40.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 40.0,
             predecessors: vec![t0],
             priority: 1,
@@ -746,6 +935,7 @@ fn build_preset_layout(
             carrying_mass_kg: 0.0,
             work_height_m: 0.95,
             process_duration_s: 25.0,
+            unattended_s: 0.0,
             release_time_s: base_t + 120.0,
             predecessors: vec![t0 + 1, t0 + 3, t0 + 5, t0 + 6],
             priority: 2,

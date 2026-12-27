@@ -1,5 +1,5 @@
 //! End-to-end integration tests for `frankensim fork`, content-addressed &
-//! slack-certified selective stage recomputation (`fs-recompute`), `compare`
+//! selective stage recomputation (`fs-recompute`), `compare`
 //! parent-vs-fork input-first reporting, artifact corruption recompute, and
 //! insufficient-slack refusal (bead `frankensim-rc-1109-root-3gc12.29.30`).
 
@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use fs_blake3::ContentHash;
 use fs_cli::exit;
 use fs_ledger::{ExtensionTable, Ledger, MAIN_BRANCH};
+use fs_scenario::kitchen::{JsonValue, parse_canonical_json};
 
 fn repo_path(rel: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -430,36 +431,179 @@ fn exact_reuse_fork_matches_fresh_run_bit_for_bit() {
     );
 }
 
-/// Slack-certified reuse: perturbing heatsink power within retained slack reuses
-/// `conduction` with a printed proof margin, and the actual difference from a
-/// completely fresh run stays strictly inside that printed margin.
+/// A stored stage answers only for the assembly it was made from. Each edited
+/// file runs in the ledger that holds the first one and in a ledger of its own,
+/// and `explain` must list the same receipt for every stage of both.
 #[test]
-fn slack_certified_reuse_stays_strictly_inside_printed_margin() {
+fn an_edited_assembly_ends_in_the_receipts_of_a_ledger_of_its_own() {
+    let dir = scratch_dir("asm_edits");
+    let source = repo_path("examples/assemblies/forced_oscillator.fsim");
+    let source = std::fs::read_to_string(source).expect("read the oscillator");
+    let card = "examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk";
+    let card = repo_path(card).display().to_string();
+    let receipts = |text: &str, ledger: &str| -> Vec<(String, String)> {
+        let file = dir.join("oscillator.fsim").display().to_string();
+        std::fs::write(&file, text).expect("write the assembly");
+        let ledger = dir.join(ledger).display().to_string();
+        let run = ["--json", "run", &file, &ledger, "--materials", &card];
+        let ran = fs_cli::run(run.map(String::from));
+        assert_eq!(ran.exit_code, exit::SUCCESS, "{}", ran.stderr);
+        let name = extract_json_str(&ran.stdout, "run").expect("run name");
+        let explained = fs_cli::run(["explain".to_string(), name, ledger]);
+        assert_eq!(explained.exit_code, exit::SUCCESS, "{}", explained.stderr);
+        let stages = explained.stdout.lines().filter_map(|line| {
+            let (stage, rest) = line.strip_prefix("stage=")?.split_once(' ')?;
+            let (_, receipt) = rest.split_once("receipt=")?;
+            Some((stage.to_string(), receipt.to_string()))
+        });
+        stages.collect()
+    };
+    let first = receipts(&source, "shared.db");
+    assert_eq!(first.len(), 6, "{first:?}");
+    for (old, new) in [
+        (":horizon 0.05s", ":horizon 0.06s"),
+        (
+            ":quantity \"velocity\" :dims (1 0 -1 0 0 0)",
+            ":quantity \"position\" :dims (1 0 0 0 0 0)",
+        ),
+        ("(seed 0x22)", "(seed 0x23)"),
+        ("(budget (wall 60s)", "(budget (wall 59s)"),
+    ] {
+        assert_eq!(source.matches(old).count(), 1, "{old}");
+        let edited = source.replace(old, new);
+        let shared = receipts(&edited, "shared.db");
+        assert_ne!(shared, first, "{new}");
+        let own = ContentHash::to_hex(&fs_blake3::hash_bytes(new.as_bytes()));
+        assert_eq!(shared, receipts(&edited, &format!("{own}.db")), "{new}");
+    }
+}
+
+/// Start a new process, so reads must use the persisted stage receipts.
+fn reopen(verb: &str, run: &str, db: &Path) -> String {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_frankensim"))
+        .args(["--json", verb, run])
+        .arg(db)
+        .output()
+        .expect("start frankensim");
+    assert!(
+        output.status.success(),
+        "{verb} {run}: {} {}",
+        String::from_utf8_lossy(&output.stderr),
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let json = String::from_utf8(output.stdout).expect("CLI JSON");
+    assert_eq!(extract_json_str(&json, "run").as_deref(), Some(run));
+    json
+}
+
+fn heatsink_result(db: &Path, run: &str) -> (f64, Vec<u8>) {
+    let export = reopen("report", run, db);
+    let report =
+        std::fs::read_to_string(extract_json_str(&export, "report_json").unwrap()).unwrap();
+    let JsonValue::Object(root) = parse_canonical_json(&report).unwrap() else {
+        panic!("missing report for {run}");
+    };
+    let JsonValue::Array(terms) = &root["budget_terms"] else {
+        panic!("missing terms")
+    };
+    let mut known = 0.0;
+    let mut largest = ("", 0.0);
+    let mut missing = Vec::new();
+    for term in terms {
+        let JsonValue::Object(t) = term else {
+            panic!("bad term")
+        };
+        if t["qoi"] != JsonValue::String("temperature-max".into()) {
+            continue;
+        }
+        let JsonValue::String(kind) = &t["kind"] else {
+            panic!("bad kind")
+        };
+        if let JsonValue::Number(width) = t["value"] {
+            known += width;
+            if width > largest.1 {
+                largest = (kind, width);
+            }
+        } else {
+            missing.push(kind.as_str());
+        }
+    }
+    let JsonValue::Array(qois) = &root["qois"] else {
+        panic!("missing quantities")
+    };
+    let JsonValue::Object(q) = &qois[0] else {
+        panic!("missing temperature")
+    };
+    let JsonValue::Number(temperature) = q["value"] else {
+        panic!("missing value")
+    };
+    let JsonValue::Number(subtotal) = q["known_half_width"] else {
+        panic!("missing subtotal")
+    };
+    let JsonValue::String(summary) = &q["compact_summary"] else {
+        panic!("missing summary")
+    };
+    assert_eq!(q["unit"], JsonValue::String("kelvin".into()));
+    assert_eq!(largest.0, "boundary-conditions");
+    assert_eq!(missing, ["discretization"]);
+    // Reconstruct the subtotal from the exported terms alone. Allow for
+    // outward rounding of each addition and a different summation order.
+    assert!(
+        known > 20.0 && (subtotal - known).abs() <= 16.0 * f64::EPSILON * known,
+        "{run} {known} {summary}"
+    );
+    assert!(
+        summary.contains(&format!("±{subtotal:.4} known")),
+        "{run} {summary}"
+    );
+    assert!(
+        summary.contains("largest known boundary-conditions"),
+        "{summary}"
+    );
+    assert!(summary.contains("NO-DATA: discretization"), "{summary}");
+    assert_eq!(q["total_budget"], JsonValue::Null);
+    assert_eq!(q["verdict"], JsonValue::String("INDETERMINATE".into()));
+    assert_eq!(
+        extract_json_str(&export, "verdict").as_deref(),
+        Some("indeterminate")
+    );
+    assert_eq!(extract_json_f64(&report, "required_margin"), Some(5.0));
+    let field =
+        std::fs::read(extract_json_str(&export, "field_vtu").expect("retained VTU")).unwrap();
+    (temperature, field)
+}
+
+/// At 3.01 W the old cache returned the 3 W field with an uncharged
+/// discrepancy. The edited field, uncertainty and verdict must survive export.
+#[test]
+fn small_heatsink_power_edit_matches_cold_field_and_preserves_the_budget() {
     let dir = scratch_dir("slack_margin");
     let (db, parent_run, stl, pack) = setup_heatsink_parent(&dir);
-
-    let fork_slack = fs_cli::run([
-        "--json".to_string(),
-        "fork".to_string(),
-        parent_run,
-        db.to_string_lossy().into_owned(),
-        "--set".to_string(),
-        "power=3.01W".to_string(),
-    ]);
-    assert_eq!(fork_slack.exit_code, exit::SUCCESS, "slack fork: {}", fork_slack.stderr);
-    let fork_run = extract_json_str(&fork_slack.stdout, "run").unwrap();
-
-    let cond_entry = extract_stage_entry(&fork_slack.stdout, "conduction")
-        .unwrap_or_else(|| panic!("missing conduction entry: {}", fork_slack.stdout));
+    let parent = heatsink_result(&db, &parent_run);
+    let fork = |id: &str, ledger: &Path, args: &[&str]| {
+        let db_path = ledger.to_str().unwrap();
+        let output = fs_cli::run(
+            ["--json", "fork", id, db_path]
+                .into_iter()
+                .chain(args.iter().copied())
+                .map(str::to_owned),
+        );
+        assert_eq!(
+            output.exit_code,
+            exit::SUCCESS,
+            "{id} {args:?} {}",
+            output.stderr
+        );
+        let run = extract_json_str(&output.stdout, "run").unwrap();
+        let log = extract_stage_entry(&output.stdout, "conduction")
+            .unwrap()
+            .to_string();
+        (run, log)
+    };
+    let (fork_run, log) = fork(&parent_run, &db, &["--set", "power=3.01W"]);
     assert!(
-        cond_entry.contains("\"reused\":true") && cond_entry.contains("\"mode\":\"slack\""),
-        "expected slack reuse of conduction at power=3.01W, got: {cond_entry}"
-    );
-    let printed_margin_k = extract_json_f64(cond_entry, "slack_margin")
-        .expect("printed slack_margin on slack-reused conduction");
-    assert!(
-        printed_margin_k > 0.0 && printed_margin_k < 0.09,
-        "unexpected slack margin {printed_margin_k}"
+        log.contains("\"reused\":false"),
+        "{parent_run} -> {fork_run}: {log}"
     );
 
     let (fresh_db, fresh_run) = fresh_heatsink_solve_with_replacement(
@@ -470,12 +614,265 @@ fn slack_certified_reuse_stays_strictly_inside_printed_margin() {
         &stl,
         &pack,
     );
-    let t_slack = extract_qoi_value_from_ledger(&db, &fork_run, "temperature-max");
-    let t_fresh = extract_qoi_value_from_ledger(&fresh_db, &fresh_run, "temperature-max");
-    let diff_k = (t_fresh - t_slack).abs();
+    let warm = heatsink_result(&db, &fork_run);
+    let cold = heatsink_result(&fresh_db, &fresh_run);
+    assert!(warm.0 > parent.0 && warm.1 != parent.1, "{fork_run} {log}");
     assert!(
-        diff_k > 0.0 && diff_k <= printed_margin_k,
-        "slack reuse diff {diff_k} K exceeded printed margin {printed_margin_k} K (t_slack={t_slack}, t_fresh={t_fresh})"
+        warm == cold,
+        "{fork_run} {} K vs {fresh_run} {} K {log}",
+        warm.0,
+        cold.0
+    );
+    let (exact, log) = fork(
+        &fork_run,
+        &db,
+        &["--set", "limit=352K", "--force-reuse", "conduction"],
+    );
+    assert!(
+        log.contains("\"reused\":true") && log.contains("\"mode\":\"exact\""),
+        "{log}"
+    );
+    assert!(heatsink_result(&db, &exact) == cold, "{exact} {log}");
+    let (reverse, log) = fork(
+        &fresh_run,
+        &fresh_db,
+        &["--set", "power=3W", "--set", "limit=352K"],
+    );
+    assert!(log.contains("\"reused\":false"), "{log}");
+    assert!(
+        heatsink_result(&fresh_db, &reverse) == parent,
+        "{reverse} {log}"
+    );
+    let package = reopen("package", &fork_run, &db);
+    assert!(extract_json_str(&package, "merkle_root").is_some());
+    assert_eq!(reopen("package", &fork_run, &db), package);
+}
+
+#[test]
+fn bar_fork_reopens_its_own_temperature_work_and_evidence() {
+    let dir = scratch_dir("bar");
+    let db = dir.join("heated bar.db");
+    let path = db.to_str().unwrap();
+    let bar = repo_path("examples/assemblies/steel316_heated_bar.fsim");
+    let pack = repo_path("examples/system/steel316/stainless-316-nasa.fsmcdpk");
+    let call = |args: &[&str]| fs_cli::run(args.iter().map(|s| (*s).to_owned()));
+    let run = |args: &[&str]| {
+        let out = call(args);
+        assert_eq!(out.exit_code, exit::SUCCESS, "{args:?} {}", out.stderr);
+        (extract_json_str(&out.stdout, "run").unwrap(), out.stdout)
+    };
+    let (parent, _) = run(&[
+        "--json",
+        "run",
+        bar.to_str().unwrap(),
+        path,
+        "--materials",
+        pack.to_str().unwrap(),
+    ]);
+    let miss = call(&[
+        "--json",
+        "fork",
+        &parent,
+        path,
+        "--set",
+        "source.heater=20.05W",
+        "--force-reuse",
+        "run",
+    ]);
+    assert_eq!(miss.exit_code, exit::REFUSED, "{}", miss.stdout);
+    assert!(
+        miss.stderr.contains("cli-recompute-insufficient-slack"),
+        "{}",
+        miss.stderr
+    );
+    let (child, log) = run(&[
+        "--json",
+        "fork",
+        &parent,
+        path,
+        "--set",
+        "source.heater=20.1W",
+    ]);
+    assert!(extract_recompute_stages(&log).1.contains("run"), "{log}");
+    let (exact, saved) = run(&[
+        "--json",
+        "fork",
+        &child,
+        path,
+        "--set",
+        "requirement.bar_temp_cap.limit=294K",
+        "--force-reuse",
+        "run",
+    ]);
+    let hit = extract_stage_entry(&saved, "run").unwrap();
+    assert!(
+        hit.contains("\"mode\":\"exact\"") && hit.contains(&child),
+        "{hit}"
+    );
+    let cold = dir.join("cold.fsim");
+    let cold_db = dir.join("cold.db");
+    let source = std::fs::read_to_string(&bar)
+        .unwrap()
+        .replace("constant 20W", "constant 20.1W");
+    std::fs::write(&cold, source).unwrap();
+    let (fresh, _) = run(&[
+        "--json",
+        "run",
+        cold.to_str().unwrap(),
+        cold_db.to_str().unwrap(),
+        "--materials",
+        pack.to_str().unwrap(),
+    ]);
+    let observe = |ledger: &Path, id: &str, power: f64| {
+        let exp = reopen("explain", id, ledger);
+        let (_, samples) = exp
+            .split_once("\"name\":\"mean_temperature\"")
+            .expect("thermocouple");
+        let (_, totals) = exp.split_once("\"totals\":").expect("work ledger");
+        let last = extract_json_f64(samples, "final").unwrap();
+        let work = extract_json_f64(totals, "dissipated_j").unwrap();
+        // Uniform adiabatic bar. Its mean rises by Pt/(density * cp * volume).
+        let expected = 290.0 + power / (7960.74 * 467.69 * 0.000016);
+        assert!(
+            (last - expected).abs() < 1e-9,
+            "{id} {power} W: {last} vs {expected} K"
+        );
+        assert!(
+            (work - power).abs() < 1e-10,
+            "{id} {power} W for 1 s: {work} J"
+        );
+        let export = reopen("report", id, ledger);
+        assert_eq!(
+            extract_json_str(&export, "verdict").as_deref(),
+            Some("indeterminate")
+        );
+        let json =
+            std::fs::read_to_string(extract_json_str(&export, "report_json").unwrap()).unwrap();
+        assert!(
+            json.contains("\"name\": \"mean_temperature.final\""),
+            "{id}"
+        );
+        assert!(json.contains("\"verdict\": \"INDETERMINATE\""), "{id}");
+        assert!((extract_json_f64(&json, "value").unwrap() - expected).abs() < 1e-6);
+        let pkg = reopen("package", id, ledger);
+        let file = extract_json_str(&pkg, "package").unwrap();
+        let bytes = std::fs::read_to_string(file).unwrap();
+        let seal = fs_package::EvidencePackage::from_json(&bytes)
+            .unwrap()
+            .try_merkle_root()
+            .unwrap();
+        assert_eq!(
+            extract_json_str(&pkg, "merkle_root").unwrap(),
+            seal.to_hex()
+        );
+        (
+            last,
+            work,
+            extract_json_str(&export, "content_hash").unwrap(),
+        )
+    };
+    let old = observe(&db, &parent, 20.0);
+    let edited = observe(&db, &child, 20.1);
+    let replay = observe(&db, &exact, 20.1);
+    let independent = observe(&cold_db, &fresh, 20.1);
+    assert_ne!(old.2, edited.2);
+    assert_ne!(edited.2, replay.2);
+    assert_eq!((edited.0, edited.1), (replay.0, replay.1));
+    assert_eq!((edited.0, edited.1), (independent.0, independent.1));
+}
+
+/// Changing one face changes both the temperature difference and the mean
+/// conductivity. Pick a limit between independently solved upper endpoints.
+#[test]
+fn warm_slab_cannot_pass_on_the_other_side_of_a_bounded_decision() {
+    let dir = scratch_dir("slab-decision");
+    let pack = repo_path("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+    let src = include_str!("../../../examples/assemblies/srm1453_slab.fsim");
+    let coverage = src
+        .lines()
+        .find(|l| l.contains("(envelope model-form "))
+        .unwrap();
+    // The changed face temperature is outside the certificate's nominal dT.
+    // This is a hypothetical engineering allowance, not a validation claim.
+    let src = src.replace(coverage, concat!(
+        r#"  (envelope model-form :probe "slab_heat_rate" :half-width 0.01W "#,
+        r#":source "hypothetical model allowance for decision test, not an experimental claim")"#,
+    ));
+    let run = |args: &[&str]| {
+        let out = fs_cli::run(args.iter().map(|s| (*s).to_owned()));
+        assert_eq!(out.exit_code, exit::SUCCESS, "{args:?} {}", out.stderr);
+        (extract_json_str(&out.stdout, "run").unwrap(), out.stdout)
+    };
+    let solve = |name: &str, source: &str| {
+        let file = dir.join(format!("{name}.fsim"));
+        let db = dir.join(format!("{name}.db"));
+        std::fs::write(&file, source).unwrap();
+        let (id, _) = run(&[
+            "--json",
+            "run",
+            file.to_str().unwrap(),
+            db.to_str().unwrap(),
+            "--analysis",
+            "stationary",
+            "--materials",
+            pack.to_str().unwrap(),
+        ]);
+        (db, id)
+    };
+    let observe = |db: &Path, id: &str| {
+        let explain = reopen("explain", id, db);
+        let nominal = extract_json_f64(&explain, "nominal").unwrap();
+        let export = reopen("report", id, db);
+        let report =
+            std::fs::read_to_string(extract_json_str(&export, "report_json").unwrap()).unwrap();
+        let (_, q) = report
+            .split_once(r#""name": "slab_heat_rate.final""#)
+            .unwrap();
+        let width = extract_json_f64(q, "known_half_width").unwrap();
+        let total = extract_json_f64(q, "total_budget").unwrap();
+        assert_eq!(total, width, "{id} complete uncertainty budget in W");
+        assert_eq!(
+            extract_json_f64(q, "value"),
+            Some(nominal),
+            "{id} nominal W"
+        );
+        (
+            nominal,
+            width,
+            extract_json_str(&export, "verdict").unwrap(),
+        )
+    };
+    let hot = src.replace("307.15K", "307.25K");
+    let (db, parent) = solve("parent", &src);
+    let (other, reference) = solve("reference", &hot);
+    let (a, da, _) = observe(&db, &parent);
+    let (b, dbound, _) = observe(&other, &reference);
+    // The card's conductivity at the mean of the faces, 297.15 K and then 297.20 K.
+    let k = |mean: f64| 0.00111 - 0.0000424 * 41.0 + 0.000115 * mean;
+    let more = 20.1 * k(297.20) / (20.0 * k(297.15));
+    assert!((b / a - more).abs() < 1e-12 && a + da < b + dbound);
+    let limit = format!("{:.10}W", f64::midpoint(a + da, b + dbound));
+    let edit = format!("limit={limit}");
+    let fork = [
+        "--json",
+        "fork",
+        &parent,
+        db.to_str().unwrap(),
+        "--set",
+        &edit,
+    ];
+    let (unchanged, hit) = run(&[fork.as_slice(), &["--force-reuse", "run"]].concat());
+    assert!(extract_recompute_stages(&hit).0.contains("run"), "{hit}");
+    assert_eq!(observe(&db, &unchanged), (a, da, "satisfied".to_string()));
+    let (child, log) = run(&[fork.as_slice(), &["--set", "source.hot_face=307.25K"]].concat());
+    assert!(extract_recompute_stages(&log).1.contains("run"), "{log}");
+    let (cold_db, cold) = solve("cold", &hot.replace("3.35W", &limit));
+    let cold_value = observe(&cold_db, &cold);
+    assert_eq!(cold_value, (b, dbound, "indeterminate".to_string()));
+    assert_eq!(
+        observe(&db, &child),
+        cold_value,
+        "{parent} -> {child}, cold {cold} at {limit}: {log}"
     );
 }
 
@@ -708,7 +1105,8 @@ fn forced_reuse_with_insufficient_slack_is_refused_and_help_omits_merge() {
     );
     assert!(
         forced_power.stderr.contains("cli-recompute-insufficient-slack")
-            && forced_power.stderr.contains("bound-exceeds-slack"),
+            && forced_power.stderr.contains("no valid exact result or certified perturbation bound")
+            && !forced_power.stderr.contains("inf K"),
         "expected insufficient-slack diagnostic: {}",
         forced_power.stderr
     );
@@ -745,12 +1143,12 @@ fn forced_reuse_with_insufficient_slack_is_refused_and_help_omits_merge() {
         "fork --help must state merge is omitted:\n{}",
         fork_help.stdout
     );
-    let top_help = fs_cli::run(["--help".to_string()]);
-    assert_eq!(top_help.exit_code, exit::SUCCESS);
+    let all_help = fs_cli::run(["help".to_string(), "all".to_string()]);
+    assert_eq!(all_help.exit_code, exit::SUCCESS);
     assert!(
-        top_help.stdout.contains("Merging forked designs is intentionally omitted"),
-        "--help must state merge is omitted:\n{}",
-        top_help.stdout
+        all_help.stdout.contains("forks are not merged"),
+        "help all must state merge is omitted:\n{}",
+        all_help.stdout
     );
     let merge_refused = fs_cli::run(["merge".to_string(), "a".to_string(), "b".to_string()]);
     assert_eq!(merge_refused.exit_code, exit::USAGE);

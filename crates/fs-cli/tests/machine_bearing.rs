@@ -313,7 +313,7 @@ fn g2_refusals_name_their_cause() {
 
 #[test]
 fn g0_help_lists_the_verb() {
-    let out = run(["--help".to_owned()]);
+    let out = run(["help".to_owned(), "all".to_owned()]);
     assert!(
         out.stdout.contains("machine-bearing <bearing.json>"),
         "{}",

@@ -11,8 +11,14 @@ use crate::{CommandOutput, OutputMode};
 pub(crate) mod assembly;
 #[path = "study_elasticity.rs"]
 mod elasticity;
+#[path = "study_linkage.rs"]
+mod linkage;
+#[path = "study_seismic_frame.rs"]
+pub mod seismic_frame;
 #[path = "study_thermal.rs"]
 mod thermal;
+#[path = "study_truss.rs"]
+mod truss;
 #[path = "study_uncertainty.rs"]
 mod uncertainty;
 pub(crate) use uncertainty::{PreparedStudy, StudyPins, read_input_snapshot};
@@ -22,6 +28,9 @@ enum StudyFileModel {
     Assembly(Box<assembly::PreparedStudy>),
     Thermal(thermal::PreparedStudy),
     Elasticity(elasticity::PreparedStudy),
+    Linkage(linkage::PreparedStudy),
+    SeismicFrame(seismic_frame::PreparedStudy),
+    Truss(truss::PreparedStudy),
 }
 
 /// The actual self-contained study model admitted by `study.run`.
@@ -60,6 +69,14 @@ impl PreparedStudyFile {
             StudyFileModel::Elasticity(
                 elasticity::PreparedStudy::parse(source).map_err(|e| (None, e))?,
             )
+        } else if linkage::looks_like_source(source) {
+            StudyFileModel::Linkage(linkage::PreparedStudy::parse(source).map_err(|e| (None, e))?)
+        } else if seismic_frame::looks_like_source(source) {
+            StudyFileModel::SeismicFrame(
+                seismic_frame::PreparedStudy::parse(source).map_err(|e| (None, e))?,
+            )
+        } else if truss::looks_like_source(source) {
+            StudyFileModel::Truss(truss::PreparedStudy::parse(source).map_err(|e| (None, e))?)
         } else {
             StudyFileModel::Thermal(thermal::PreparedStudy::parse(source).map_err(|e| (None, e))?)
         };
@@ -80,7 +97,11 @@ impl PreparedStudyFile {
     pub(crate) fn identity(&self) -> fs_blake3::ContentHash {
         match &self.model {
             StudyFileModel::Assembly(study) => study.identity(),
-            StudyFileModel::Thermal(_) | StudyFileModel::Elasticity(_) => self.source_hash,
+            StudyFileModel::Thermal(_)
+            | StudyFileModel::Elasticity(_)
+            | StudyFileModel::Linkage(_)
+            | StudyFileModel::SeismicFrame(_)
+            | StudyFileModel::Truss(_) => self.source_hash,
         }
     }
 
@@ -89,6 +110,9 @@ impl PreparedStudyFile {
             StudyFileModel::Assembly(study) => study.budget_limits(),
             StudyFileModel::Thermal(study) => study.budget_limits(),
             StudyFileModel::Elasticity(study) => study.budget_limits(),
+            StudyFileModel::Linkage(study) => study.budget_limits(),
+            StudyFileModel::SeismicFrame(study) => study.budget_limits(),
+            StudyFileModel::Truss(study) => study.budget_limits(),
         }
     }
 
@@ -98,6 +122,9 @@ impl PreparedStudyFile {
             StudyFileModel::Assembly(study) => study.input_bytes(),
             StudyFileModel::Thermal(study) => study.source().len() as u64,
             StudyFileModel::Elasticity(study) => study.source().len() as u64,
+            StudyFileModel::Linkage(study) => study.source().len() as u64,
+            StudyFileModel::SeismicFrame(study) => study.source().len() as u64,
+            StudyFileModel::Truss(study) => study.source().len() as u64,
         }
     }
 
@@ -106,6 +133,9 @@ impl PreparedStudyFile {
             StudyFileModel::Assembly(study) => study.seed(),
             StudyFileModel::Thermal(study) => study.seed(),
             StudyFileModel::Elasticity(study) => study.seed(),
+            StudyFileModel::Linkage(study) => study.seed(),
+            StudyFileModel::SeismicFrame(study) => study.seed(),
+            StudyFileModel::Truss(study) => study.seed(),
         }
     }
 
@@ -114,6 +144,9 @@ impl PreparedStudyFile {
             StudyFileModel::Assembly(study) => study.check_budget(text),
             StudyFileModel::Thermal(study) => study.check_budget(text),
             StudyFileModel::Elasticity(study) => study.check_budget(text),
+            StudyFileModel::Linkage(study) => study.check_budget(text),
+            StudyFileModel::SeismicFrame(study) => study.check_budget(text),
+            StudyFileModel::Truss(study) => study.check_budget(text),
         }
     }
 
@@ -140,6 +173,9 @@ impl PreparedStudyFile {
             StudyFileModel::Assembly(study) => study.run(ledger_path, override_text, mode),
             StudyFileModel::Thermal(study) => study.run(ledger_path, override_text, mode),
             StudyFileModel::Elasticity(study) => study.run(ledger_path, override_text, mode),
+            StudyFileModel::Linkage(study) => study.run(ledger_path, override_text, mode),
+            StudyFileModel::SeismicFrame(study) => study.run(ledger_path, override_text, mode),
+            StudyFileModel::Truss(study) => study.run(ledger_path, override_text, mode),
         }
     }
 }
@@ -291,10 +327,19 @@ pub(crate) fn study_path_with_prune(
             ),
             None,
         )
+    } else if let Some(out) = uncertainty::system::try_start(path, ledger_path, override_text, mode)
+    {
+        out
     } else if uncertainty::looks_like(path) {
         uncertainty::study_path(path, ledger_path, override_text, mode)
     } else if elasticity::looks_like(path) {
         elasticity::study_path(path, ledger_path, override_text, mode)
+    } else if linkage::looks_like(path) {
+        linkage::study_path(path, ledger_path, override_text, mode)
+    } else if seismic_frame::looks_like(path) {
+        seismic_frame::study_path(path, ledger_path, override_text, mode)
+    } else if truss::looks_like(path) {
+        truss::study_path(path, ledger_path, override_text, mode)
     } else {
         thermal::study_path(path, ledger_path, override_text, mode)
     }
@@ -312,9 +357,184 @@ pub(crate) fn resume_path(
         uncertainty::resume_path(pointer, path, override_text, mode)
     } else if elasticity::owns_run(pointer, path) {
         elasticity::resume_path(pointer, path, override_text, mode)
+    } else if linkage::owns_run(pointer, path) {
+        linkage::resume_path(pointer, path, override_text, mode)
+    } else if seismic_frame::owns_run(pointer, path) {
+        seismic_frame::resume_path(pointer, path, override_text, mode)
+    } else if truss::owns_run(pointer, path) {
+        truss::resume_path(pointer, path, override_text, mode)
     } else {
         thermal::resume_path(pointer, path, override_text, mode)
     }
+}
+
+pub(crate) struct SavedStudy {
+    pub(crate) driver: String,
+    pub(crate) kind: Option<String>,
+    pub(crate) run: crate::kept_run::KeptRun,
+}
+
+/// Read the common receipt and its own report without running a solver or exporting files.
+/// A completed ledger operation can represent a study that paused before its final solve.
+pub(crate) fn kept(ledger: &fs_ledger::Ledger, run: &str) -> Result<SavedStudy, String> {
+    use crate::json_read::JsonValue;
+    use fs_blake3::ContentHash;
+    use fs_ledger::EdgeRole;
+
+    let hash = run
+        .strip_prefix("study-")
+        .and_then(ContentHash::from_hex)
+        .ok_or("expected study- and the 64-digit hash of a study receipt")?;
+    let err = |e: fs_ledger::LedgerError| e.to_string();
+    let id = ledger
+        .artifact_output_seal(&hash)
+        .map_err(err)?
+        .ok_or("the ledger has no sealed receipt for this study")?;
+    let op = ledger
+        .op(id)
+        .map_err(err)?
+        .ok_or("missing study operation")?;
+    let read = |h: &ContentHash, kind: &str| -> Result<String, String> {
+        if !ledger.edge_exists(id, h, EdgeRole::Out).map_err(err)?
+            || ledger
+                .artifact_info(h)
+                .map_err(err)?
+                .is_none_or(|a| a.kind != kind)
+        {
+            return Err(format!("the producing operation has no matching {kind}"));
+        }
+        let bytes = ledger
+            .get_artifact_bounded(h, 16 * 1024 * 1024)
+            .map_err(err)?
+            .ok_or_else(|| format!("missing {kind}"))?;
+        String::from_utf8(bytes).map_err(|e| e.to_string())
+    };
+    let receipt = read(&hash, "study-run-receipt")?;
+    let value = JsonValue::parse(&receipt).map_err(|e| e.to_string())?;
+    let study_id = value
+        .str_field("study_id")
+        .and_then(ContentHash::from_hex)
+        .ok_or("missing study identity")?;
+    if value.str_field("schema") != Some(STUDY_RUN_RECEIPT_SCHEMA)
+        || op.session.as_deref() != Some(study_id.as_bytes().as_slice())
+        || op.outcome.as_deref() != Some("ok")
+    {
+        return Err("study receipt does not match its completed operation".into());
+    }
+    let driver = value.str_field("driver").ok_or("missing study driver")?;
+    let status = value.str_field("status").ok_or("missing study status")?;
+    let wall = resolve_study_wall_s(ledger, &hash, &value)?;
+    let report = match value
+        .str_field("report_json")
+        .and_then(ContentHash::from_hex)
+    {
+        Some(h) => read(&h, "study-report-json")?,
+        // Recorded motions have only a checkpoint until the final evaluation.
+        None if driver == "seismic-frame-recorded-study-v1" && status == "budget_exceeded" => {
+            "null".into()
+        }
+        None => return Err("missing study report hash".into()),
+    };
+    let data = JsonValue::parse(&report).map_err(|e| e.to_string())?;
+    let kept = crate::kept_run::KeptRun {
+        verb: "study".into(),
+        asked: value.str_field("name").or_else(|| data.str_field("name")).map(str::to_owned),
+        input: study_id.to_hex(),
+        result: format!(r#"{{"wall_consumed_s":{wall},"receipt":{receipt},"report":{report}}}"#),
+        authority: "projection-of-retained-estimates".into(),
+        no_claim: data.str_field("no_claim").or_else(|| data.str_field("scope"))
+            .unwrap_or("the retained study gives estimates. Completing a study alone establishes no compliance").into(),
+    };
+    Ok(SavedStudy {
+        driver: driver.to_owned(),
+        kind: value.str_field("kind").map(str::to_owned),
+        run: kept,
+    })
+}
+
+/// Study progress is measured in the units declared by its owner.
+pub(crate) fn progress(receipt: &crate::json_read::JsonValue) -> Option<String> {
+    let count = |key| receipt.get(key)?.number_raw()?.parse::<u64>().ok();
+    for (done, total, unit) in [
+        ("samples_completed", "samples_planned", "samples"),
+        (
+            "evaluations_completed",
+            "evaluations_planned",
+            "evaluations",
+        ),
+        ("iterations_completed", "target_iterations", "iterations"),
+    ] {
+        if let Some(n) = count(done) {
+            let end = count(total).or_else(|| count("evaluations_total"));
+            return Some(match end {
+                Some(t) => format!("completed {n}/{t} {unit}"),
+                None if n == 1 => format!("completed 1 {}", unit.trim_end_matches('s')),
+                None => format!("completed {n} {unit}"),
+            });
+        }
+    }
+    None
+}
+
+/// Explain the actual stopping condition. Resuming an exhausted lifetime budget cannot add work.
+pub(crate) fn next_step(receipt: &crate::json_read::JsonValue, run: &str, path: &str) -> String {
+    let path = if path
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b"/._-".contains(&b))
+    {
+        path.to_owned()
+    } else {
+        format!("'{}'", path.replace('\'', "'\\''"))
+    };
+    let reason = receipt
+        .str_field("termination")
+        .or_else(|| receipt.str_field("stop_reason"));
+    match reason {
+        Some(
+            "wall-budget"
+            | "wall-time budget exhausted"
+            | "max-evals"
+            | "lifetime-sample-budget"
+            | "lifetime-evaluation-budget",
+        ) => "increase the exhausted limit in the study file and start a new study".into(),
+        _ => format!("resume with `frankensim study --resume {run} {path}`"),
+    }
+}
+
+pub(crate) fn findings(
+    result: &crate::json_read::JsonValue,
+    run: &str,
+    ledger: &Path,
+) -> Vec<String> {
+    let Some(receipt) = result.get("receipt") else {
+        return Vec::new();
+    };
+    let driver = receipt.str_field("driver").unwrap_or("study");
+    let status = receipt.str_field("status").unwrap_or("unknown");
+    let path = ledger.to_string_lossy();
+    let mut lines = vec![format!("{driver} {status}")];
+    lines.extend(progress(receipt));
+    if let Some(report) = result.get("report") {
+        if driver == "assembly-study-v1" {
+            lines.extend(assembly::found::lines(report, run, &path));
+            return lines;
+        }
+        for key in ["headline", "summary", "failure"] {
+            if let Some(summary) = report.str_field(key) {
+                lines.extend(summary.lines().map(str::to_owned));
+            }
+        }
+    }
+    if let Some(reason) = receipt.str_field("termination") {
+        lines.push(reason.to_owned());
+    }
+    if matches!(
+        status,
+        "budget-exhausted" | "budget_exceeded" | "paused" | "cancelled" | "running"
+    ) {
+        lines.push(next_step(receipt, run, &path));
+    }
+    lines
 }
 
 pub(crate) fn export(
@@ -329,6 +549,12 @@ pub(crate) fn export(
         uncertainty::export(command, pointer, path, mode)
     } else if path.is_some_and(|ledger| elasticity::owns_run(pointer, ledger)) {
         elasticity::export(command, pointer, path, mode)
+    } else if path.is_some_and(|ledger| linkage::owns_run(pointer, ledger)) {
+        linkage::export(command, pointer, path, mode)
+    } else if path.is_some_and(|ledger| seismic_frame::owns_run(pointer, ledger)) {
+        seismic_frame::export(command, pointer, path, mode)
+    } else if path.is_some_and(|ledger| truss::owns_run(pointer, ledger)) {
+        truss::export(command, pointer, path, mode)
     } else {
         thermal::export(command, pointer, path, mode)
     }

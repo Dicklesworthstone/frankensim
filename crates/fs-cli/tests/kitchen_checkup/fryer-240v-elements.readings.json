@@ -1,0 +1,27 @@
+{
+  "schema": "frankensim-kitchen-checkup-readings-v1",
+  "test": "cold-oil-preheat",
+  "started_utc": "2026-11-30T06:00:00Z",
+  "unit": "F",
+  "room": 72.0,
+  "probe_sigma": 1.0,
+  "clock_sigma_s": 3.0,
+  "readings": [
+    {
+      "min": 0,
+      "temp": 72.0
+    },
+    {
+      "min": 2,
+      "temp": 145.0
+    },
+    {
+      "min": 4,
+      "temp": 212.0
+    },
+    {
+      "min": 6,
+      "temp": 277.0
+    }
+  ]
+}

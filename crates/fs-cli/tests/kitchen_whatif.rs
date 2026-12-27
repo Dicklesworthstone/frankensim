@@ -577,6 +577,29 @@ fn cli_refuses_an_unknown_fixture_by_op_index() {
     );
 }
 
+/// `opens` used to add 28 idle days to the 30 open ones, so that opening two fewer days saved nothing.
+#[test]
+fn a_misspelt_day_type_does_not_make_a_month_of_58_days() {
+    let dir = root().join("crates/fs-cli/tests/kitchen_wasm_parity");
+    let changes = |day: &str| {
+        format!(
+            r#"{{"schema":"{KITCHEN_CHANGES_SCHEMA}","options":[{{"name":"Open two fewer days a month","ops":[{{"op":"set_operation","patch":{{"schedule":{{"day_types":{{"{day}":{{"days_per_month":28.0}}}}}}}}}}]}}]}}"#
+        )
+    };
+    let request = fs::read_to_string(dir.join("mall_qsr_400.request.json")).expect("read request");
+    let refused = whatif_in(&request, &changes("opens"), &dir)
+        .err()
+        .expect("58 days a month");
+    assert!(
+        refused.contains("Open two fewer days a month")
+            && refused.contains("add up to 58 days a month (open 30, opens 28)"),
+        "{refused}"
+    );
+    let right = whatif_in(&request, &changes("open"), &dir).expect("28 days");
+    let cost = |report| num(at(report, &["bill", "month", "total_cost"]));
+    assert!(cost(&right.options[0].report) < cost(&right.base_report));
+}
+
 /// A weighted dollar objective (`frankensim-hzfis.3.2`) on the fast-casual exemplar's month at its
 /// time-of-use tariff: each option is scored by twelve months of its own energy and demand
 /// charges, and the ranking runs from the cheapest year.

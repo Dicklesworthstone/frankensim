@@ -452,7 +452,7 @@ fn binary_thermal_and_uncertainty_studies_replay_cleanly_and_rerun_idempotently(
         .replace(":mesh-level 5", ":mesh-level 2")
         .replace(":max-iterations 32", ":max-iterations 2")
         .replace(":steps 32", ":steps 2")
-        .replace(":move-cells 0.35", ":move-cells 0.05")
+        .replace(":move-cells 0.5", ":move-cells 0.05")
         .replace(":nucleation-period 4", ":nucleation-period 0");
     let el_fsim = dir.join("elasticity-short.fsim");
     std::fs::write(&el_fsim, el_src).unwrap();

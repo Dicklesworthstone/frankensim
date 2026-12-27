@@ -16,9 +16,11 @@ use fs_ledger::Ledger;
 
 use crate::assembly_run::budget::EvaluatedQoiBudget;
 use crate::assembly_run::{AssemblyExplanation, explain_assembly_run};
+use crate::cli_output::amount;
 use crate::json_read::JsonValue;
 use crate::recompute_fork::{ForkRelation, lookup_fork_lineage};
 use crate::report::{LoadedExport, load_export_from, open_export_ledger, refuse};
+use crate::run_answer::{error_of, gap, symbol};
 use crate::solve::SolveRunId;
 use crate::{CommandOutput, OutputMode, RESULT_SCHEMA, escape_text, exit, push_json_string};
 
@@ -72,6 +74,7 @@ struct RequirementValue {
     outcome: String,
     nominal_margin: String,
     effective_limit: String,
+    unit: String,
 }
 
 struct RequirementDiff {
@@ -598,6 +601,7 @@ fn requirement_value(row: &JsonValue) -> Result<RequirementValue, String> {
         outcome: required_str(row, "outcome", "requirement row")?,
         nominal_margin: required_number(row, "nominal_margin_kelvin", "requirement row")?,
         effective_limit: required_number(row, "effective_limit_kelvin", "requirement row")?,
+        unit: "kelvin".to_owned(),
     })
 }
 
@@ -1159,6 +1163,8 @@ fn render_json(comparison: &Comparison, subject: &str) -> String {
         push_opt(&mut out, l.map(|v| v.outcome.as_str()));
         out.push_str(",\"outcome_right\":");
         push_opt(&mut out, r.map(|v| v.outcome.as_str()));
+        out.push_str(",\"unit\":");
+        push_opt(&mut out, l.or(r).map(|v| v.unit.as_str()));
         let _ = write!(
             out,
             ",\"verdict_changed\":{},\"nominal_margin_left\":{},\"nominal_margin_right\":{},\"effective_limit_left\":{},\"effective_limit_right\":{},\"classification\":\"{}\",\"changed\":{}}}",
@@ -1182,9 +1188,11 @@ fn render_json(comparison: &Comparison, subject: &str) -> String {
         push_opt(&mut out, row.left.as_ref().map(|v| v.state.as_str()));
         out.push_str(",\"state_right\":");
         push_opt(&mut out, row.right.as_ref().map(|v| v.state.as_str()));
+        out.push_str(",\"unit\":");
+        push_opt(&mut out, term_unit(row, &comparison.qoi));
         let _ = write!(
             out,
-            ",\"half_width_left_kelvin\":{},\"half_width_right_kelvin\":{},\"changed\":{},\"classification\":\"{}\"}}",
+            ",\"half_width_left\":{},\"half_width_right\":{},\"changed\":{},\"classification\":\"{}\"}}",
             row.left
                 .as_ref()
                 .and_then(|v| v.half_width.as_deref())
@@ -1361,6 +1369,134 @@ fn render_json(comparison: &Comparison, subject: &str) -> String {
     out
 }
 
+/// The errors of both runs for one compared value: their sum as far as somebody measured them, and what nobody did.
+/// `None` if no error budget belongs to the value.
+fn errors_of(row: &QoiDiff, qoi: &[QoiDiff], terms: &[TermDiff]) -> Option<(f64, Vec<String>)> {
+    // An assembly names the value in front of the term. A cooling run has one budget, for its one temperature.
+    let kelvin = |q: &&QoiDiff| q.left.as_ref().is_some_and(|v| v.unit == "kelvin");
+    let only = kelvin(&row) && qoi.iter().filter(kelvin).count() == 1;
+    let mine = terms
+        .iter()
+        .filter_map(|term| match term.kind.rsplit_once(':') {
+            Some((of, kind)) => (of == row.name).then_some((kind, term)),
+            None => only.then_some((term.kind.as_str(), term)),
+        });
+    let mut sum = 0.0;
+    let mut unmeasured = Vec::new();
+    let mut any = false;
+    for (kind, term) in mine {
+        any = true;
+        for side in [&term.left, &term.right] {
+            match side {
+                Some(value) if value.state != "no-data" => {
+                    sum += value
+                        .half_width
+                        .as_deref()
+                        .and_then(|width| width.parse::<f64>().ok())
+                        .unwrap_or(0.0);
+                }
+                _ => unmeasured.push(error_of(kind).to_owned()),
+            }
+        }
+    }
+    unmeasured.dedup();
+    any.then_some((sum, unmeasured))
+}
+
+/// The unit of an error: that of the value it belongs to.
+fn term_unit<'a>(term: &TermDiff, qoi: &'a [QoiDiff]) -> Option<&'a str> {
+    let Some((of, _)) = term.kind.rsplit_once(':') else {
+        return Some("kelvin");
+    };
+    let row = qoi.iter().find(|row| row.name == of)?;
+    let value = row.left.as_ref().or(row.right.as_ref())?;
+    Some(&value.unit)
+}
+
+/// What a requirement is called: its name, or for a cooling project the quantity and the region.
+fn limit_name(id: &str) -> String {
+    JsonValue::parse(id)
+        .ok()
+        .and_then(|key| {
+            let (qoi, region) = (key.str_field("qoi")?, key.str_field("region")?);
+            Some(format!("the limit on {qoi} of {region}"))
+        })
+        .unwrap_or_else(|| id.to_owned())
+}
+
+/// What changed, for the reader: each value that differs, whether the change is larger than the errors that both runs
+/// know of, and what became of each requirement.
+fn in_words(qoi: &[QoiDiff], requirements: &[RequirementDiff], terms: &[TermDiff]) -> String {
+    let mut out = String::from("result\n");
+    let mut same = 0_usize;
+    for row in qoi {
+        let name = match row.name.rsplit_once('.') {
+            Some((probe, "peak")) => format!("largest size of {probe}"),
+            Some((probe, "final")) if qoi.iter().any(|q| q.name == format!("{probe}.peak")) => {
+                format!("{probe} at the end")
+            }
+            Some((probe, "final")) => probe.to_owned(),
+            _ => row.name.clone(),
+        };
+        let say = |side: &QoiValue| amount(side.value, symbol(&side.unit));
+        let line = match (&row.left, &row.right) {
+            (Some(_), Some(_)) if row.classification() == "same" => {
+                same += 1;
+                continue;
+            }
+            (Some(l), Some(r)) => {
+                let mut line = format!("{} in the first run, {} in the second", say(l), say(r));
+                if let (Some(delta), Some(unit)) = (row.delta, row.delta_unit.as_deref()) {
+                    let more = if delta < 0.0 { "less" } else { "more" };
+                    let _ = write!(line, ": {} {more}", gap(delta.abs(), unit));
+                    match errors_of(row, qoi, terms) {
+                        Some((sum, unknown)) if unknown.is_empty() => {
+                            let than = if delta.abs() > sum {
+                                "that is more than"
+                            } else {
+                                "that is not more than"
+                            };
+                            let sum = gap(sum, unit);
+                            let _ = write!(line, "; {than} the known errors of both runs, {sum}");
+                        }
+                        Some((_, unknown)) => {
+                            let unknown = unknown.join(", ");
+                            let _ = write!(line, "; nobody measured the error of {unknown}");
+                        }
+                        None => {}
+                    }
+                }
+                line
+            }
+            (Some(l), None) => format!("{} in the first run, and the second has none", say(l)),
+            (None, Some(r)) => format!("{} in the second run, and the first has none", say(r)),
+            (None, None) => continue,
+        };
+        let _ = writeln!(out, "  {}: {line}", escape_text(&name));
+    }
+    if same > 0 {
+        let what = if same == 1 { "value is" } else { "values are" };
+        let _ = writeln!(out, "  {same} {what} the same in both runs");
+    }
+    for row in requirements {
+        let kept = |side: &Option<RequirementValue>| match side.as_ref().map(|v| v.outcome.as_str())
+        {
+            Some("pass" | "satisfied") => "kept",
+            Some("fail" | "violated") => "broken",
+            Some(_) => "not decided",
+            None => "not asked",
+        };
+        let (l, r) = (kept(&row.left), kept(&row.right));
+        let both = if l == r {
+            format!("{l} in both runs")
+        } else {
+            format!("{l} in the first run, {r} in the second")
+        };
+        let _ = writeln!(out, "  {}: {both}", escape_text(&limit_name(&row.id)));
+    }
+    out
+}
+
 fn render_text(c: &Comparison, subject: &str) -> String {
     let mut out = format!(
         "status=ok\ncommand=compare\nsubject={}\nleft_run={}\nright_run={}\nproject_hash_left={}\nproject_hash_right={}\nsame_project={}\nchanged={}\n",
@@ -1420,19 +1556,20 @@ fn render_text(c: &Comparison, subject: &str) -> String {
         let r = row.right.as_ref();
         let _ = writeln!(
             out,
-            "requirement.{i}={} outcome={}->{} nominal_margin_kelvin={}->{} classification={}",
+            "requirement.{i}={} outcome={}->{} nominal_margin={}->{} unit={} classification={}",
             escape_text(&row.id),
             escape_text(l.map_or("absent", |v| v.outcome.as_str())),
             escape_text(r.map_or("absent", |v| v.outcome.as_str())),
             l.map_or("null", |v| v.nominal_margin.as_str()),
             r.map_or("null", |v| v.nominal_margin.as_str()),
+            escape_text(l.or(r).map_or("unavailable", |v| v.unit.as_str())),
             row.classification()
         );
     }
     for (i, row) in c.terms.iter().enumerate() {
         let _ = writeln!(
             out,
-            "budget_term.{i}={} state={}->{} half_width_kelvin={}->{} classification={}",
+            "budget_term.{i}={} state={}->{} half_width={}->{} unit={} classification={}",
             escape_text(&row.kind),
             escape_text(row.left.as_ref().map_or("absent", |v| v.state.as_str())),
             escape_text(row.right.as_ref().map_or("absent", |v| v.state.as_str())),
@@ -1444,6 +1581,7 @@ fn render_text(c: &Comparison, subject: &str) -> String {
                 .as_ref()
                 .and_then(|v| v.half_width.as_deref())
                 .unwrap_or("null"),
+            escape_text(term_unit(row, &c.qoi).unwrap_or("unavailable")),
             row.classification()
         );
     }
@@ -1519,6 +1657,7 @@ fn render_text(c: &Comparison, subject: &str) -> String {
         c.verification,
         escape_text(NO_CLAIM)
     );
+    out.push_str(&in_words(&c.qoi, &c.requirements, &c.terms));
     out
 }
 
@@ -1534,9 +1673,68 @@ pub fn compare_path(
         return crate::system_ledger::compare(left_run, right_run, ledger_path, mode);
     }
     if left_run.starts_with("study-") || right_run.starts_with("study-") {
-        return crate::study::assembly::compare_study_runs(left_run, right_run, ledger_path, mode);
+        let subject = format!("{left_run}..{right_run}");
+        let (ledger, _) = match open_export_ledger(COMMAND, &subject, ledger_path, mode) {
+            Ok(pair) => pair,
+            Err(out) => return out,
+        };
+        let (first, second) = match [left_run, right_run].map(|id| crate::study::kept(&ledger, id))
+        {
+            [Ok(left), Ok(right)] => (left, right),
+            [Err(why), _] | [_, Err(why)] => {
+                return refuse(
+                    mode,
+                    COMMAND,
+                    exit::REFUSED,
+                    "cli-compare-study-load",
+                    &subject,
+                    why,
+                    "pass two study run IDs retained in the same ledger",
+                );
+            }
+        };
+        if first.driver != second.driver || first.kind != second.kind {
+            return refuse(
+                mode,
+                COMMAND,
+                exit::REFUSED,
+                "cli-compare-kind-mismatch",
+                &subject,
+                "the studies ask different kinds of questions",
+                "compare two runs of the same kind of study",
+            );
+        }
+        if first.driver == "assembly-study-v1" && first.kind.as_deref() == Some("design") {
+            // Keep the design-specific test of comparability, winning choice and work saved.
+            drop(ledger);
+            return crate::study::assembly::compare_study_runs(
+                left_run,
+                right_run,
+                ledger_path,
+                mode,
+            );
+        }
+        return crate::kept_run::compare([left_run, right_run], &[first.run, second.run], mode);
     }
     let subject = format!("{left_run}..{right_run}");
+    // A kitchen, a cooling network and other single commands keep one result, and are compared by it.
+    match [left_run, right_run].map(crate::workflow_ledger::is_workflow_run_id) {
+        [true, true] => {
+            return crate::workflow_ledger::compare(left_run, right_run, ledger_path, mode);
+        }
+        [false, false] => {}
+        _ => {
+            return refuse(
+                mode,
+                COMMAND,
+                exit::REFUSED,
+                "cli-compare-kind-mismatch",
+                &subject,
+                "the two runs come from different commands, and their results hold different figures",
+                "compare two runs of the same command",
+            );
+        }
+    }
     let (ledger, dir) = match open_export_ledger(COMMAND, &subject, ledger_path, mode) {
         Ok(v) => v,
         Err(output) => return output,
@@ -1727,6 +1925,7 @@ fn extract_assembly_budget(
             outcome: r.outcome,
             nominal_margin: format!("{:.17e}", r.nominal_margin),
             effective_limit: format!("{:.17e}", r.effective_limit),
+            unit: r.unit.clone(),
         };
         if reqs.insert(r.id.clone(), val).is_some() {
             return Err(format!("{side} assembly budget contains duplicate requirement `{}`", r.id));
@@ -1816,11 +2015,13 @@ fn build_from_assembly_explanations(
                 outcome: v.outcome.clone(),
                 nominal_margin: v.nominal_margin.clone(),
                 effective_limit: v.effective_limit.clone(),
+                unit: v.unit.clone(),
             }),
             right: right_reqs.get(&id).map(|v| RequirementValue {
                 outcome: v.outcome.clone(),
                 nominal_margin: v.nominal_margin.clone(),
                 effective_limit: v.effective_limit.clone(),
+                unit: v.unit.clone(),
             }),
             id,
         });
@@ -2186,11 +2387,13 @@ mod tests {
                 outcome: "indeterminate".into(),
                 nominal_margin: "5.0".into(),
                 effective_limit: "350.0".into(),
+                unit: "K".into(),
             }),
             right: Some(RequirementValue {
                 outcome: "pass".into(),
                 nominal_margin: "4.5".into(),
                 effective_limit: "350.0".into(),
+                unit: "K".into(),
             }),
         }];
         let evidence_regime = EvidenceRegimeDiff {
@@ -2285,5 +2488,107 @@ mod tests {
         assert!(text.contains("evidence_regime=incomparable"));
         assert!(text.contains("solver_path=changed"));
         assert!(text.contains("next_action.1=incomparable-qoi"));
+    }
+
+    /// The heatsink of the short form at 3 W and at 12 W, as `examples` leave it, and an assembly's probe.
+    #[test]
+    fn a_comparison_ends_with_what_changed_and_whether_the_errors_hide_it() {
+        let side = |value: f64, unit: &str| {
+            Some(QoiValue {
+                unit: unit.into(),
+                nominal: format!("{value:?}"),
+                value,
+                color: "estimated".into(),
+                identity: String::new(),
+            })
+        };
+        let row = |name: &str, left: f64, right: f64, unit: &str| {
+            let mut row = QoiDiff {
+                name: name.into(),
+                left: side(left, unit),
+                right: side(right, unit),
+                delta: None,
+                rel_delta: None,
+                delta_unit: None,
+                reason: None,
+            };
+            set_delta(&mut row);
+            row
+        };
+        let term = |kind: &str, left: Option<&str>, right: Option<&str>| {
+            let of = |width: Option<&str>| {
+                Some(TermValue {
+                    state: if width.is_some() {
+                        "interval"
+                    } else {
+                        "no-data"
+                    }
+                    .into(),
+                    half_width: width.map(str::to_owned),
+                })
+            };
+            TermDiff {
+                kind: kind.into(),
+                left: of(left),
+                right: of(right),
+            }
+        };
+        let limit = |id: &str, left: &str, right: &str| {
+            let of = |outcome: &str| {
+                Some(RequirementValue {
+                    outcome: outcome.into(),
+                    nominal_margin: "1.0".into(),
+                    effective_limit: "2.0".into(),
+                    unit: "W".into(),
+                })
+            };
+            RequirementDiff {
+                id: id.into(),
+                left: of(left),
+                right: of(right),
+            }
+        };
+        let heatsink = [
+            row("fan-power", 0.6, 0.6, "watt"),
+            row("temperature-max", 309.044107, 356.72643, "kelvin"),
+        ];
+        let key = r#"{"qoi":"temperature-max","region":"body"}"#;
+        assert_eq!(
+            in_words(
+                &heatsink,
+                &[limit(key, "satisfied", "indeterminate")],
+                &[
+                    term("geometry", Some("0.018"), Some("0.072")),
+                    term("model-form", Some("2.648"), Some("10.591")),
+                ],
+            ),
+            "result
+  temperature-max: 309.04 K in the first run, 356.73 K in the second: 47.68 K more; that is more than the known errors of both runs, 13.33 K
+  1 value is the same in both runs
+  the limit on temperature-max of body: kept in the first run, not decided in the second
+"
+        );
+        let slab = [row("heat.final", 8.05, 7.95, "W")];
+        let rounding = [term("heat.final:roundoff", Some("0.1"), Some("0.1"))];
+        assert_eq!(term_unit(&rounding[0], &slab), Some("W"));
+        assert_eq!(
+            term_unit(&term("geometry", None, None), &heatsink),
+            Some("kelvin")
+        );
+        let said = in_words(&slab, &[limit("heat_limit", "pass", "pass")], &rounding);
+        assert!(
+            said.contains("heat: 8.05 W in the first run, 7.95 W in the second: 0.1 W less; that is not more than"),
+            "{said}"
+        );
+        assert!(
+            said.ends_with("  heat_limit: kept in both runs\n"),
+            "{said}"
+        );
+        let open = [term("heat.final:geometry", Some("0.1"), None)];
+        let said = in_words(&slab, &[], &open);
+        assert!(
+            said.ends_with("0.1 W less; nobody measured the error of the sizes of the parts\n"),
+            "{said}"
+        );
     }
 }

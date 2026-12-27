@@ -29,6 +29,12 @@ fn scratch() -> PathBuf {
 }
 
 fn pack(id: &str, typed: bool) -> NormalizedMaterialCardPack {
+    property_pack(id, typed, "density", 1000.0)
+}
+
+/// A one-claim card pack: `property` (kg/m3) holds `value` from 200 to 400 K,
+/// backed by one authored observation.
+fn property_pack(id: &str, typed: bool, property: &str, value: f64) -> NormalizedMaterialCardPack {
     let provenance = Provenance {
         source: "synthetic CLI density".into(),
         license: "CC0-1.0".into(),
@@ -60,11 +66,8 @@ fn pack(id: &str, typed: bool) -> NormalizedMaterialCardPack {
     let dims = Dims([-3, 1, 0, 0, 0, 0]);
     claims
         .insert_claim(PropertyClaim {
-            key: PropertyKey::new("density", dims),
-            value: PropertyValue::Scalar {
-                value: 1000.0,
-                dims,
-            },
+            key: PropertyKey::new(property, dims),
+            value: PropertyValue::Scalar { value, dims },
             validity,
             uncertainty: UncertaintyModel::Unstated,
             interpolation: InterpolationPolicy::ConstantWithinValidity,
@@ -173,6 +176,57 @@ fn g0_discover_binary_returns_complete_named_candidates_deterministically() {
 }
 
 #[test]
+fn discover_reads_the_installed_catalog_unless_paths_are_explicit() {
+    let dir = scratch();
+    std::fs::write(dir.join("request.json"), request(LOCAL, DENSITY)).unwrap();
+    let search = |verb: &str, paths: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_frankensim"))
+            .current_dir(&dir)
+            .env_remove("FRANKENSIM_LEDGER_DIR")
+            .args(["--json", verb, "request.json"])
+            .args(paths)
+            .output()
+            .unwrap()
+    };
+    let missing = search("discover", &[]);
+    assert_eq!(missing.status.code(), Some(i32::from(fs_cli::exit::INPUT)));
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("cli-discover-no-catalog"));
+
+    let folder = dir.join("materials");
+    std::fs::create_dir(&folder).unwrap();
+    let first = pack("first", false);
+    let last = pack("last", false);
+    let bytes = first.to_bytes();
+    // Discovery must reach past the explicit argument limit and collapse exact copies.
+    for i in 0..32 {
+        std::fs::write(folder.join(format!("first-{i}.fsmcdpk")), &bytes).unwrap();
+    }
+    std::fs::write(folder.join("last.pack"), last.to_bytes()).unwrap();
+    let automatic = search("discover", &[]);
+    assert!(automatic.status.success(), "{automatic:?}");
+    let report = String::from_utf8(automatic.stdout).unwrap();
+    assert_eq!(report.matches("\"status\":\"complete\"").count(), 2);
+    assert!(report.contains(&first.content_hash().to_hex()));
+    assert!(report.contains(&last.content_hash().to_hex()));
+    let opened = search("run", &[]);
+    assert!(opened.status.success(), "{opened:?}");
+    let opened = String::from_utf8(opened.stdout).unwrap();
+    assert!(opened.contains("\"solved_by\":\"discover\""));
+    assert!(!opened.contains("default_ledger"));
+    assert!(!dir.join("frankensim.db").exists());
+
+    std::fs::write(folder.join("bad.pack"), b"broken").unwrap();
+    let refused = search("discover", &[]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("bad.pack"));
+    let explicit = search("discover", &["materials/last.pack"]);
+    assert!(explicit.status.success(), "{explicit:?}");
+    let report = String::from_utf8(explicit.stdout).unwrap();
+    assert!(!report.contains(&first.content_hash().to_hex()));
+    assert!(report.contains(&last.content_hash().to_hex()));
+}
+
+#[test]
 fn g0_discover_reports_partial_local_support_and_full_envelope_gaps() {
     let dir = scratch();
     let path = dir.join("card.pack");
@@ -212,6 +266,64 @@ fn g0_discover_reports_partial_local_support_and_full_envelope_gaps() {
     assert!(
         text.stdout
             .contains("unknown_property=specific-heat-capacity")
+    );
+}
+
+/// A name that is short for a published one is shown that name, and no value.
+#[test]
+fn g0_discover_offers_the_published_names_an_incomplete_name_could_mean() {
+    let dir = scratch();
+    let path = dir.join("bulk.pack");
+    let bulk = property_pack("bulk", false, "bulk-density", 700.0);
+    std::fs::write(&path, bulk.to_bytes()).unwrap();
+    let source = request(LOCAL, DENSITY);
+    let output = run(&dir, &source, &[path.clone()], true);
+    assert_eq!(output.exit_code, fs_cli::exit::SUCCESS, "{}", output.stderr);
+    assert!(
+        output.stdout.contains(
+            "\"unknown_properties\":[\"density\"],\"possible_names\":[[\"bulk-density\"]]"
+        ),
+        "{}",
+        output.stdout
+    );
+    assert!(!output.stdout.contains("\"lower_si\""));
+    let text = run(&dir, &source, &[path], false);
+    assert!(
+        text.stdout
+            .contains("unknown_property=density possible-names=bulk-density\n"),
+        "{}",
+        text.stdout
+    );
+}
+
+/// A source that never says what grade it is keeps its value, but not the word
+/// "complete", and the line that prints the value names what it left unsaid.
+#[test]
+fn g0_discover_names_the_conditions_a_source_never_states() {
+    let dir = scratch();
+    let path = dir.join("card.pack");
+    std::fs::write(&path, pack("authored", false).to_bytes()).unwrap();
+    let graded = r#"{"mode":"local-state","axes":[{"name":"grade-pvc","kind":"legacy","value":"1"},{"name":"temperature","kind":"legacy","value":"300 K"}]}"#;
+    let source = request(graded, DENSITY);
+    let output = run(&dir, &source, &[path.clone()], true);
+    assert_eq!(output.exit_code, fs_cli::exit::SUCCESS, "{}", output.stderr);
+    assert!(output.stdout.contains("\"status\":\"unproven-conditions\""));
+    assert!(!output.stdout.contains("\"status\":\"complete\""));
+    assert!(output.stdout.contains("\"lower_si\":1000"));
+    assert!(
+        output
+            .stdout
+            .contains("\"undeclared_axes\":[\"grade-pvc\"]"),
+        "{}",
+        output.stdout
+    );
+    let text = run(&dir, &source, &[path], false);
+    assert!(text.stdout.contains("status=unproven-conditions"));
+    assert!(
+        text.stdout
+            .contains("property=density supported lower_si=1000 conditions-not-stated=grade-pvc"),
+        "{}",
+        text.stdout
     );
 }
 
@@ -437,7 +549,7 @@ fn g0_discover_binary_supports_registered_hyperelastic_laws_and_keeps_other_gaps
     assert!(output.stdout.contains("\"unknown_models\":[]"));
     assert!(output.stdout.contains("\"status\":\"partial\""));
     assert!(output.stdout.contains(&format!(
-        r#"{{"law":"neo-hookean-log","version":1,"status":"supported","detail":"model={} initial_state=ZeroInternalState"}}"#,
+        r#"{{"law":"neo-hookean-log","version":1,"status":"supported","detail":"model={} initial_state=ZeroInternalState","undeclared_axes":[]}}"#,
         neo_hookean.content_hash()
     )));
     assert!(output.stdout.contains(
@@ -636,11 +748,11 @@ fn g0_discover_binary_supports_standard_non_hyperelastic_laws_and_refuses_unknow
         output.stdout
     );
     assert!(output.stdout.contains(&format!(
-        r#"{{"law":"vft-viscosity","version":1,"status":"supported","detail":"model={} initial_state=ZeroInternalState"}}"#,
+        r#"{{"law":"vft-viscosity","version":1,"status":"supported","detail":"model={} initial_state=ZeroInternalState","undeclared_axes":[]}}"#,
         vft.content_hash()
     )));
     assert!(output.stdout.contains(&format!(
-        r#"{{"law":"fourier-thermal-conduction","version":1,"status":"supported","detail":"model={} initial_state=ZeroInternalState"}}"#,
+        r#"{{"law":"fourier-thermal-conduction","version":1,"status":"supported","detail":"model={} initial_state=ZeroInternalState","undeclared_axes":[]}}"#,
         fourier.content_hash()
     )));
 

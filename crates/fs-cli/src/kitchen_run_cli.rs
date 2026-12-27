@@ -13,22 +13,23 @@ use std::fs;
 use std::path::Path;
 
 use fs_blake3::hash_bytes;
-use fs_scenario::kitchen::{JsonValue, write_canonical_json};
+use fs_scenario::kitchen::{JsonValue, parse_canonical_json, write_canonical_json};
 
+use crate::kitchen_ops::Session;
 use crate::kitchen_run::{
-    KITCHEN_RUN_AUTHORITY, KITCHEN_RUN_REPORT_FILE, KITCHEN_RUN_REPORT_SCHEMA, read_bounded_utf8,
-    screen_request_in,
+    KITCHEN_RUN_AUTHORITY, KITCHEN_RUN_REPORT_FILE, KITCHEN_RUN_REPORT_SCHEMA, foresee,
+    screen_in_session, screen_without_the_month,
 };
+use crate::live::{Live, time_limit};
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,
     push_json_string, refusal,
 };
 
-const EQUIPMENT_DIMENSIONS_TSV: &str =
+pub(crate) const EQUIPMENT_DIMENSIONS_TSV: &str =
     include_str!("../../../assets/kitchens/specs/equipment_dimensions.tsv");
 
-const KITCHEN_RUN_USAGE: &str =
-    "frankensim [--json] kitchen-run <request.json|request.fsim> <out_dir> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]";
+const KITCHEN_RUN_USAGE: &str = "frankensim [--json] kitchen-run <request.json|request.fsim> <out_dir> [--ledger <ledger.db>] [--emit-fsim <out.fsim>] [--time-limit <seconds>]";
 const KITCHEN_RUN_NO_CLAIM: &str = "PreOperationalDesignScreen/NoRegulatoryCertification; every quantity is an Estimated pre-operational design screen and not regulatory, code, or HACCP certification; staff motion, epoch conservation ledger, and cooking lethality are not run here";
 
 fn parse_kitchen_run_args(
@@ -152,27 +153,32 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
         return CommandOutput {
             exit_code: exit::SUCCESS,
             stdout: format!(
-                "Usage:\n  {KITCHEN_RUN_USAGE}\n\nScreens one kitchen described as data: layout, circuits, gas, hoods, walk-in doors and peak demand.\nPass --ledger <ledger.db> to record durable fs-ledger provenance and a sealed format-9 EvidencePackage.\n"
+                "Usage:\n  {KITCHEN_RUN_USAGE}\n\nScreens one kitchen described as data: layout, circuits, gas, hoods, walk-in doors and peak demand.\nWith an operating schedule it also runs the day of every modelled appliance (fryer, gas_hob, induction_hob, oven, griddle, cabinet, kettle, dish_booster, heat_lamp, water_bath, toaster, air_fryer, microwave) and prices the month.\nWith a recipe (operation.recipe) it follows the food through the file's gestures from prep to plate: when it is served, how warm it is and what it weighs.\nPass --ledger <ledger.db> to record durable fs-ledger provenance and a sealed format-9 EvidencePackage.\nWith --time-limit it stops in time, reports the screens that need no operating month, names the rest in not_run and exits 6.\n"
             ),
             stderr: String::new(),
         };
     }
-    let (request_path, out_dir, ledger_path, emit_fsim_path) = match parse_kitchen_run_args(args) {
+    let (limit, args) = match time_limit(args) {
+        Ok(found) => found,
+        Err(detail) => return usage(&detail),
+    };
+    let (request_path, out_dir, ledger_path, emit_fsim_path) = match parse_kitchen_run_args(&args) {
         Ok(parsed) => parsed,
         Err(detail) => return usage(&detail),
     };
-    let mut text = match read_bounded_utf8(request_path) {
-        Ok(text) => text,
-        Err(e) => {
-            let diag = Diagnostic::new(
-                "kitchen-run",
-                "cli-kitchen-run-input",
-                e,
-                "pass a readable UTF-8 JSON or lowered `.fsim` request",
-            );
-            return refusal(mode, exit::INPUT, &diag, None);
-        }
-    };
+    let crate::kitchen_file::KitchenFile { mut text, assumed } =
+        match crate::kitchen_file::read(request_path) {
+            Ok(file) => file,
+            Err(e) => {
+                let diag = Diagnostic::new(
+                    "kitchen-run",
+                    "cli-kitchen-run-input",
+                    e,
+                    "pass a readable UTF-8 JSON or lowered `.fsim` request",
+                );
+                return refusal(mode, exit::INPUT, &diag, None);
+            }
+        };
     if request_path.extension().and_then(|e| e.to_str()) == Some("fsim")
         || text.trim_start().starts_with('(')
     {
@@ -195,15 +201,29 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
                 return refusal(mode, exit::REFUSED, &diag, None);
             }
             Err(err) => {
-                let diag = Diagnostic::new(
-                    "kitchen-run",
-                    err.code,
-                    err.message,
-                    "pass an untampered `.fsim` lowered via `--emit-fsim`",
-                );
+                // An assembly is a `.fsim` too, and nobody changed it.
+                let fix = if err.code == "lifting-missing-schema" {
+                    format!(
+                        "this file does not come from a kitchen request; open it with `frankensim run {}`",
+                        request_path.display()
+                    )
+                } else {
+                    "pass an untampered `.fsim` lowered via `--emit-fsim`".to_owned()
+                };
+                let diag = Diagnostic::new("kitchen-run", err.code, err.message, fix);
                 return refusal(mode, exit::REFUSED, &diag, None);
             }
         }
+    }
+    let absent = crate::kitchen_file::missing(&text);
+    if !absent.is_empty() {
+        let diag = Diagnostic::new(
+            "kitchen-run",
+            "kitchen-field-missing",
+            absent.join("; "),
+            crate::kitchen_file::FILL_IN,
+        );
+        return refusal(mode, exit::REFUSED, &diag, None);
     }
     if let Some(emit_path) = emit_fsim_path {
         let lowered = match crate::workflow_fsim_lowering::lower_kitchen_run_json_to_fsim(&text) {
@@ -261,14 +281,34 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
         );
     }
     let started = std::time::Instant::now();
-    let report = match screen_request_in(&text, request_dir) {
+    let mut live = Live::on_stderr(limit);
+    let mut session = Session::watched(&mut live);
+    session.lookup_food = Some(crate::material_command::lookup_food);
+    if let Ok(request) = parse_canonical_json(&text) {
+        foresee(&[request], request_dir, &mut session);
+    }
+    let screened = screen_in_session(&text, request_dir, &mut session);
+    let stopped = session.take_stop();
+    drop(session);
+    live.finish();
+    let screened = if stopped {
+        screen_without_the_month(&text, request_dir)
+    } else {
+        screened
+    };
+    let mut report = match screened {
+        Ok(JsonValue::Object(mut report)) if !assumed.is_empty() => {
+            let lines = assumed.iter().cloned().map(JsonValue::String).collect();
+            report.insert("assumed".to_owned(), JsonValue::Array(lines));
+            JsonValue::Object(report)
+        }
         Ok(report) => report,
         Err(e) => {
             let diag = Diagnostic::new(
                 "kitchen-run",
                 "kitchen-run-refused",
                 e,
-                "fix the request; every fixture needs front_facing and the assembly must validate",
+                "fix the request; a request states each fixture's front_facing, and the assembly must validate",
             );
             return refusal(
                 mode,
@@ -278,6 +318,21 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             );
         }
     };
+    let emissions_attached = !stopped
+        && match crate::kitchen_burner_emissions::attach_if_requested(&text, &mut report) {
+            Ok(attached) => attached,
+            Err(err) => {
+                let diag = Diagnostic::new("kitchen-run", err.code, err.message, err.fix);
+                return refusal(
+                    mode,
+                    exit::REFUSED,
+                    &diag,
+                    Some(("kitchen-run", "refused", "request", None, 1)),
+                );
+            }
+        };
+    let uncomputed_gas_emissions = !emissions_attached
+        && crate::kitchen_burner_emissions::has_uncomputed_gas_combustion(&text);
     let wall_s = started.elapsed().as_secs_f64();
     let payload = match write_canonical_json(&report) {
         Ok(payload) => payload,
@@ -306,7 +361,9 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
         return refusal(mode, exit::INPUT, &diag, None);
     }
     let digest = hash_bytes(payload.as_bytes()).to_string();
-    let sealed = if let Some(lp) = ledger_path {
+    let status = if stopped { "partial" } else { "ok" };
+    // An unfinished run is not a run: nothing goes into the ledger.
+    let sealed = if let Some(lp) = ledger_path.filter(|_| !stopped) {
         let request_hash = hash_bytes(text.as_bytes()).to_hex();
         let claims = build_kitchen_claims(&report, &request_hash, &digest);
         let budget_json = format!(
@@ -343,7 +400,9 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             let mut s = String::with_capacity(payload.len() + 512);
             s.push_str("{\"schema\":");
             push_json_string(&mut s, RESULT_SCHEMA);
-            s.push_str(",\"command\":\"kitchen-run\",\"status\":\"ok\",\"authority\":");
+            s.push_str(",\"command\":\"kitchen-run\",\"status\":\"");
+            s.push_str(status);
+            s.push_str("\",\"authority\":");
             push_json_string(&mut s, KITCHEN_RUN_AUTHORITY);
             s.push_str(",\"artifact_path\":");
             push_json_string(&mut s, &out_file.to_string_lossy());
@@ -366,12 +425,15 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
                 push_json_string(&mut s, &sealed.package_root.to_hex());
                 s.push_str(",\"checker\":\"pass\"");
             }
+            if uncomputed_gas_emissions {
+                s.push_str(",\"emissions\":\"not computed\",\"soot\":\"not computed\"");
+            }
             s.push_str("}\n");
             s
         }
         OutputMode::Text => {
             let mut s = format!(
-                "status=ok\ncommand=kitchen-run\nauthority={KITCHEN_RUN_AUTHORITY}\nartifact={}\nreport_blake3={digest}\n",
+                "status={status}\ncommand=kitchen-run\nauthority={KITCHEN_RUN_AUTHORITY}\nartifact={}\nreport_blake3={digest}\n",
                 escape_text(&out_file.to_string_lossy())
             );
             if let Some((lp, ref sealed)) = sealed {
@@ -386,12 +448,56 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
                     sealed.package_root.to_hex(),
                 );
             }
+            if uncomputed_gas_emissions {
+                s.push_str("emissions=not computed\nsoot=not computed\n");
+            }
+            if let Ok(report) = crate::json_read::JsonValue::parse(&payload) {
+                let file = out_file.to_string_lossy();
+                s.push_str(&crate::run_answer::kitchen_result(&report, &file));
+            }
             s
         }
     };
+    let mut stderr: String = assumed
+        .iter()
+        .map(|line| format!("note: {line}\n"))
+        .collect();
+    if stopped {
+        let _ = writeln!(
+            stderr,
+            "Stopped: {}. The report holds only the screens that need no operating month{}.",
+            live.too_short("the operating month"),
+            if ledger_path.is_some() {
+                "; nothing was recorded in the ledger"
+            } else {
+                ""
+            }
+        );
+    }
     CommandOutput {
-        exit_code: exit::SUCCESS,
+        exit_code: if stopped { exit::BUDGET } else { exit::SUCCESS },
         stdout,
-        stderr: String::new(),
+        stderr,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_kitchen_assembly_is_sent_to_the_command_that_runs_it() {
+        let descriptions = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../data/kitchens/descriptions/commercial-deep-fryers");
+        let fryer = descriptions.join("f1361_electric_fryer_17kw_50lb.fsim");
+        let nowhere = std::env::temp_dir().join("frankensim-kitchen-nothing-here");
+        let args = [fryer.clone().into_os_string(), nowhere.clone().into()];
+        let refused = run(&args, false);
+        assert_eq!(refused.exit_code, exit::REFUSED);
+        let said = refused.stdout + &refused.stderr;
+        let there = format!("frankensim run {}", fryer.display());
+        assert!(said.contains(&there), "{said}");
+        assert!(!said.contains("untampered"), "{said}");
+        assert!(!nowhere.exists());
     }
 }

@@ -1,12 +1,12 @@
 //! `frankensim [--json] kitchen-wave4 <refusal-bands|portability|chef-band|prior-transfer|pilot-t1|pilot-t2> ...` (`KM9.3`).
 //!
-//! Wave-4 national fleet calibration, multi-site portability, robust recipe
-//! synthesis, redacted cross-site prior transfer, and quarantined bounded tail
-//! hypothesis pilots:
-//! 1. **`[F]` Refusal-Band Publisher** (`build_frontier_refusal_archive`):
-//!    Publishes signed 3D-vs-1D model-form refusal envelopes calibrated from
-//!    `KM1.2` (`fs-porous --features porous-3d`, `L/H < 4.0`) and `KM3.2`
-//!    (`fs-em --features cavity-3d`, `L_edge / D_p < 4.0`).
+//! Multi-site portability, robust recipe synthesis, redacted cross-site priors, and
+//! quarantined bounded tail hypothesis pilots. Everything here is a model estimate; no
+//! kitchen was measured for it:
+//! 1. **`[F]` Refusal bands** (`build_frontier_refusal_archive`):
+//!    Runs the 3-D-minus-1-D porous slab sweep of `KM1.2`
+//!    (`fs_porous::extract_aspect_ratio_refusal_bands`) and reads the edge of the 1-D
+//!    model from its output. The microwave-cavity edge of `KM3.2` is not calibrated.
 //! 2. **Multi-Site Elevation & Climate Portability Engine**
 //!    (`evaluate_site_portability`, `run_portability_sweep`):
 //!    100% emergent from [`KitchenAssembly::ambient`] (`P_atm`, `T_amb`, `RH`)
@@ -16,17 +16,18 @@
 //!    Gosney-Olama infiltration & COP collapse, R-744 transcritical gas-cooler
 //!    transition (`> 30.98 C`), air-cooled ice-machine harvest derating, and
 //!    indoor kitchen WBGT via [`fs_airflow::wbgt::solve_indoor_wbgt`].
-//! 3. **No-Fail Chef Tolerance Band Synthesizer** (`synthesize_chef_tolerance_band`):
-//!    Synthesizes `[T_set_min, T_set_max] x [t_pull_min, t_pull_max]` windows
-//!    via [`fs_robust`] colored 95%-CVaR under real line perturbations
-//!    (`+-15 F` droop, `+-2 min` pull jitter, `+-10%` batch mass variance)
-//!    guaranteeing `>= 95%` compliance with USDA `P_{T_ref}^z`, Maillard `Delta E`,
-//!    and cook-yield floors.
-//! 4. **Cross-Site Redacted Prior Transfer** (`evaluate_cross_site_prior_transfer`):
+//! 3. **Chef Tolerance Band Synthesizer** (`synthesize_chef_tolerance_band`):
+//!    Finds the widest `[T_set_min, T_set_max] x [t_pull_min, t_pull_max]` window in
+//!    which a lumped cooking model meets the USDA `P_{T_ref}^z`, Maillard `Delta E` and
+//!    cook-yield limits in at least 95 % of perturbed cooks (`+-15 F` droop, `+-2 min`
+//!    pull jitter, `+-10%` batch mass), and the lowest 95%-CVaR setting inside it
+//!    ([`fs_robust`]). A model estimate, not a food-safety guarantee.
+//! 4. **Cross-Site Redacted Prior** (`evaluate_cross_site_prior_transfer`):
 //!    Exports Law V-L2/V-L14/V-L16 clean archetype parameter priors
 //!    (`^(NSF|ARCH)-[A-Z0-9-]+$`, zero PII, zero OEM brand strings) with
-//!    variance inflation from Store #1 to warm-start Store #2 assimilation,
-//!    achieving `>= 30%` Day-1-7 cold-start MAE reduction on blind holdout data.
+//!    variance inflation, and compares a second site's learning with and without
+//!    them on batches the caller supplies. No two real sites exist yet, so the
+//!    command refuses.
 //! 5. **Quarantined Bounded Tail Hypothesis Pilots (`HYPOTHESIS`, zero P0 impact):**
 //!    - **`T1`** (`score_used_equipment_arbitrage_batch`): 20-unit secondary-market
 //!      used-equipment batch scorer with UQ aging derating, hood/NEC/gas fit,
@@ -59,9 +60,16 @@ use fs_ga::{Se3, So3, Vec3, Wrench};
 use fs_math::det;
 use fs_mbd::articulated::{BaseState, forward_kinematics, inverse_dynamics};
 use fs_mbd::robot_models::kuka_lbr_iiwa7_r800;
+use fs_porous::solver1d::STANDARD_ATMOSPHERE_PA;
+use fs_porous::{
+    AleDeformationSpec, AnisotropicDeformationSpec, AspectRatioBandConfig, AspectRatioDeltaSample,
+    FaceFluxMode, ModelFormRefusalThresholds, PorousMaterialSpec, RefusalBandReport,
+    extract_aspect_ratio_refusal_bands,
+};
 use fs_robust::{ColoredObjective, empirical_cvar, robust_optimum};
 use fs_scenario::kitchen::{KitchenAssembly, assert_wire_oem_clean, is_valid_generic_archetype_id};
 
+use crate::kitchen_capex_demand::BUILT_IN_NUMBERS;
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,
     push_json_string, refusal,
@@ -80,219 +88,217 @@ const G_STD_M_S2: f64 = 9.806_65;
 const SEA_LEVEL_PA: f64 = 101_325.0;
 const CO2_CRITICAL_TEMP_K: f64 = 304.13;
 const CFM_TO_M3_S: f64 = 0.000_471_947_443_2;
-const WAVE4_USAGE: &str = "frankensim [--json] kitchen-wave4 <refusal-bands|portability|chef-band|prior-transfer|pilot-t1|pilot-t2> <input_or_dir> <output_dir>";
+const WAVE4_USAGE: &str = "frankensim [--json] kitchen-wave4 <refusal-bands|portability|chef-band|prior-transfer> <input_or_dir> <results folder>";
 
 // ===========================================================================
-// 1. [F] Frontier 3D Refusal-Band Publisher (KM1.2 + KM3.2)
+// 1. [F] Frontier 3D refusal bands (KM1.2 porous slab; KM3.2 cavity not calibrated)
 // ===========================================================================
 
-/// Calibrated 1D-vs-3D porous cooking refusal sample from `KM1.2` (`porous-3d`).
+/// Why the microwave-cavity edge carries no number.
+pub const CAVITY_NOT_CALIBRATED: &str = "not calibrated: the 3-D cavity sweep in fs-em sorts its trays by an assumed L_edge/D_p of 4.0 instead of finding the edge, and this command does not run it";
+
+/// Edge of the 1-D porous cooking model, read from the 3-D-minus-1-D sweep of this run.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub struct PorousRefusalSample {
-    /// Lateral-to-thickness aspect ratio `L / H`.
-    pub aspect_ratio_l_over_h: f64,
-    /// Core temperature divergence `T_core_3d - T_core_1d` [K].
-    pub delta_t_core_k: f64,
-    /// Corner temperature divergence `T_corner_3d - T_surf_1d` [K].
-    pub delta_t_corner_k: f64,
-    /// Corner Maillard browning excess `Delta E`.
-    pub delta_e_browning_excess: f64,
-    /// Moisture yield divergence [ppm].
-    pub delta_yield_ppm: f64,
-    /// Whether this aspect ratio breaches 1D bounds and escalates to `[F] porous-3d`.
-    pub escalate_to_3d: bool,
+pub enum PorousEdge {
+    /// Every tested `L / H` from `first_inside` upward stays within the thresholds.
+    Bracketed {
+        /// Widest tested ratio that exceeds a threshold (`None` if no tested ratio does).
+        last_outside: Option<f64>,
+        /// Smallest tested ratio from which all wider ones stay inside.
+        first_inside: f64,
+    },
+    /// The widest tested slab still exceeds a threshold, so the sweep holds no edge.
+    NotCalibrated,
 }
 
-/// Calibrated 1D-vs-3D microwave cavity focusing sample from `KM3.2` (`cavity-3d`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CavityRefusalSample {
-    /// Lateral tray edge length `L_edge` [m].
-    pub edge_length_m: f64,
-    /// Dimensionless ratio `L_edge / D_p`.
-    pub edge_over_dp: f64,
-    /// Peak 3D volumetric power divided by 1D PEC-backed slab mean.
-    pub peak_over_1d_ratio: f64,
-    /// Mean 3D volumetric power divided by 1D reference.
-    pub mean_over_1d_ratio: f64,
-    /// Discrete Poynting power-balance defect.
-    pub poynting_defect: f64,
-    /// Whether `L_edge / D_p < 4.0` triggers `EdgeFocusRefusal` -> `[F] cavity-3d`.
-    pub escalate_to_3d: bool,
+/// Read the edge from a sweep: the smallest tested ratio from which every wider
+/// tested ratio stays inside. One narrow ratio that happens to pass is not an edge.
+#[must_use]
+pub fn porous_edge(samples: &[AspectRatioDeltaSample]) -> PorousEdge {
+    let mut sorted: Vec<&AspectRatioDeltaSample> = samples.iter().collect();
+    sorted.sort_by(|a, b| a.aspect_ratio_l_over_h.total_cmp(&b.aspect_ratio_l_over_h));
+    let last_outside = sorted.iter().rposition(|s| s.escalate_to_3d);
+    let first_inside = last_outside.map_or(0, |k| k + 1);
+    match sorted.get(first_inside) {
+        Some(inside) => PorousEdge::Bracketed {
+            last_outside: last_outside.map(|k| sorted[k].aspect_ratio_l_over_h),
+            first_inside: inside.aspect_ratio_l_over_h,
+        },
+        None => PorousEdge::NotCalibrated,
+    }
 }
 
-/// Signed archive uniting `KM1.2` porous and `KM3.2` cavity refusal envelopes.
+/// Where the 1-D porous cooking model stops agreeing with the 3-D one, computed by
+/// this run. The microwave-cavity edge is not calibrated ([`CAVITY_NOT_CALIBRATED`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct FrontierRefusalArchive {
-    /// Minimum `L / H` aspect ratio where 1D porous cooking remains admissible (`4.0`).
-    pub min_porous_aspect_ratio_l_over_h: f64,
-    /// Minimum `L_edge / D_p` ratio where 1D dielectric heating remains admissible (`4.0`).
-    pub min_cavity_edge_over_dp: f64,
-    /// Calibrated `KM1.2` porous 3D-vs-1D aspect-ratio sweep samples.
-    pub porous_samples: Vec<PorousRefusalSample>,
-    /// Calibrated `KM3.2` cavity 3D-vs-1D corner-focusing sweep samples.
-    pub cavity_samples: Vec<CavityRefusalSample>,
+    /// The 3-D-minus-1-D sweep over slab aspect ratios.
+    pub porous_sweep: RefusalBandReport,
+    /// Differences above which the 1-D model is refused.
+    pub porous_thresholds: ModelFormRefusalThresholds,
+    /// Edge read from `porous_sweep`.
+    pub porous_edge: PorousEdge,
     /// Canonical JSON representation.
     pub canonical_json: String,
-    /// Line-delimited JSONL grade receipts for `kitchen-claims.json`.
+    /// One JSON line per edge.
     pub receipts_jsonl: String,
     /// BLAKE3 hex digest over `canonical_json`.
     pub blake3_hex: String,
 }
 
-fn default_km1_2_porous_samples() -> Vec<PorousRefusalSample> {
-    vec![
-        PorousRefusalSample {
-            aspect_ratio_l_over_h: 1.0,
-            delta_t_core_k: 14.8,
-            delta_t_corner_k: 21.5,
-            delta_e_browning_excess: 6.4,
-            delta_yield_ppm: 78_500.0,
-            escalate_to_3d: true,
-        },
-        PorousRefusalSample {
-            aspect_ratio_l_over_h: 2.0,
-            delta_t_core_k: 9.2,
-            delta_t_corner_k: 16.4,
-            delta_e_browning_excess: 4.9,
-            delta_yield_ppm: 64_200.0,
-            escalate_to_3d: true,
-        },
-        PorousRefusalSample {
-            aspect_ratio_l_over_h: 3.0,
-            delta_t_core_k: 6.5,
-            delta_t_corner_k: 12.6,
-            delta_e_browning_excess: 4.1,
-            delta_yield_ppm: 48_900.0,
-            escalate_to_3d: true,
-        },
-        PorousRefusalSample {
-            aspect_ratio_l_over_h: 5.0,
-            delta_t_core_k: 3.1,
-            delta_t_corner_k: 8.4,
-            delta_e_browning_excess: 2.4,
-            delta_yield_ppm: 27_400.0,
-            escalate_to_3d: false,
-        },
-        PorousRefusalSample {
-            aspect_ratio_l_over_h: 8.0,
-            delta_t_core_k: 1.4,
-            delta_t_corner_k: 5.1,
-            delta_e_browning_excess: 1.3,
-            delta_yield_ppm: 14_100.0,
-            escalate_to_3d: false,
-        },
-        PorousRefusalSample {
-            aspect_ratio_l_over_h: 10.0,
-            delta_t_core_k: 0.8,
-            delta_t_corner_k: 3.8,
-            delta_e_browning_excess: 0.9,
-            delta_yield_ppm: 9_800.0,
-            escalate_to_3d: false,
-        },
-    ]
+/// The potato slab of the fs-porous sweep test: rigid, 24 mm thick, all faces in a
+/// 205 C convection oven for 240 s.
+fn porous_sweep_config() -> Result<AspectRatioBandConfig, String> {
+    let mut material =
+        PorousMaterialSpec::potato_fry().map_err(|e| format!("potato slab material: {e}"))?;
+    material.ale = AleDeformationSpec::rigid();
+    let air_oven = FaceFluxMode::Convective {
+        h_conv_w_m2_k: 42.0,
+        t_ambient_k: 478.15,
+        h_mass_m_s: 0.006,
+        p_vapor_ambient_pa: 2_000.0,
+        p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+        surface_oil_film: false,
+        oil_transfer_conductance_m_per_pa_s: 0.0,
+        luikov_mass_transfer: None,
+        q_rad_w_m2: 0.0,
+    };
+    Ok(AspectRatioBandConfig {
+        material,
+        anisotropic: AnisotropicDeformationSpec::isotropic_3d(),
+        height_m: 0.024,
+        aspect_ratios: vec![1.0, 2.0, 3.0, 5.0, 8.0, 10.0],
+        nx: 5,
+        ny: 5,
+        nz: 5,
+        duration_s: 240.0,
+        dt_s: 12.0,
+        initial_temp_k: 293.15,
+        z_neg_bc: air_oven,
+        z_pos_bc: air_oven,
+        side_bc: air_oven,
+        thresholds: ModelFormRefusalThresholds::default(),
+    })
 }
 
-fn default_km3_2_cavity_samples() -> Vec<CavityRefusalSample> {
-    vec![
-        CavityRefusalSample {
-            edge_length_m: 0.08,
-            edge_over_dp: 3.07,
-            peak_over_1d_ratio: 3.186,
-            mean_over_1d_ratio: 3.186,
-            poynting_defect: 9.09e-16,
-            escalate_to_3d: true,
-        },
-        CavityRefusalSample {
-            edge_length_m: 0.16,
-            edge_over_dp: 6.14,
-            peak_over_1d_ratio: 0.526,
-            mean_over_1d_ratio: 0.286,
-            poynting_defect: 8.24e-16,
-            escalate_to_3d: false,
-        },
-        CavityRefusalSample {
-            edge_length_m: 0.24,
-            edge_over_dp: 9.20,
-            peak_over_1d_ratio: 0.892,
-            mean_over_1d_ratio: 0.215,
-            poynting_defect: 1.68e-15,
-            escalate_to_3d: false,
-        },
-    ]
-}
-
-/// Build, validate, OEM-check, and BLAKE3-seal the canonical `KM1.2` + `KM3.2`
-/// frontier 3D refusal-band archive.
+/// Run the 3-D-minus-1-D porous sweep and read the edge from its output.
+///
+/// # Errors
+/// Returns the solver's refusal; no table stands in for a sweep that did not run.
 pub fn build_frontier_refusal_archive() -> Result<FrontierRefusalArchive, String> {
-    let porous_samples = default_km1_2_porous_samples();
-    let cavity_samples = default_km3_2_cavity_samples();
+    let config = porous_sweep_config()?;
+    let sweep = crate::kitchen_appliance::with_cx(9_301, |cx| {
+        extract_aspect_ratio_refusal_bands(&config, cx)
+    })
+    .map_err(|e| format!("3-D porous sweep failed: {e}"))?;
+    let edge = porous_edge(&sweep.samples);
 
-    let canonical_json = render_refusal_archive_json(&porous_samples, &cavity_samples);
+    let canonical_json = render_refusal_archive_json(&config, &sweep, edge);
     assert_wire_oem_clean(&canonical_json).map_err(|e| format!("Law V-L16 refusal: {e}"))?;
     let blake3_hex = hash_bytes(canonical_json.as_bytes()).to_hex();
-    let receipts_jsonl = render_refusal_receipts_jsonl(&blake3_hex);
+    let receipts_jsonl = render_refusal_receipts_jsonl(edge, &blake3_hex);
     for line in receipts_jsonl.lines() {
-        if !line.trim().is_empty() {
-            assert_wire_oem_clean(line).map_err(|e| format!("Law V-L16 refusal: {e}"))?;
-        }
+        assert_wire_oem_clean(line).map_err(|e| format!("Law V-L16 refusal: {e}"))?;
     }
 
     Ok(FrontierRefusalArchive {
-        min_porous_aspect_ratio_l_over_h: 4.0,
-        min_cavity_edge_over_dp: 4.0,
-        porous_samples,
-        cavity_samples,
+        porous_sweep: sweep,
+        porous_thresholds: config.thresholds,
+        porous_edge: edge,
         canonical_json,
         receipts_jsonl,
         blake3_hex,
     })
 }
 
+impl PorousEdge {
+    /// The edge in words.
+    #[must_use]
+    pub fn describe(self) -> String {
+        match self {
+            Self::Bracketed {
+                last_outside: Some(outside),
+                first_inside,
+            } => format!(
+                "1-D model within thresholds from L/H {first_inside:.1} up; exceeded at L/H {outside:.1}"
+            ),
+            Self::Bracketed {
+                last_outside: None,
+                first_inside,
+            } => format!(
+                "1-D model within thresholds at every tested ratio; the edge lies below L/H {first_inside:.1}"
+            ),
+            Self::NotCalibrated => {
+                "not calibrated: the widest tested slab still exceeds a threshold".to_string()
+            }
+        }
+    }
+
+    fn json(self) -> String {
+        let number = |v: Option<f64>| v.map_or_else(|| "null".to_string(), |x| format!("{x:.3}"));
+        let (outside, inside) = match self {
+            Self::Bracketed {
+                last_outside,
+                first_inside,
+            } => (last_outside, Some(first_inside)),
+            Self::NotCalibrated => (None, None),
+        };
+        let mut out = String::from("{\"description\":");
+        push_json_string(&mut out, &self.describe());
+        let _ = write!(
+            out,
+            ",\"exceeded_at_l_over_h\":{},\"within_from_l_over_h\":{}}}",
+            number(outside),
+            number(inside)
+        );
+        out
+    }
+}
+
 fn render_refusal_archive_json(
-    porous: &[PorousRefusalSample],
-    cavity: &[CavityRefusalSample],
+    config: &AspectRatioBandConfig,
+    sweep: &RefusalBandReport,
+    edge: PorousEdge,
 ) -> String {
-    let mut out = String::from(
-        "{\"authority\":\"PreOperationalDesignScreen/NoRegulatoryCertification\",\"min_cavity_edge_over_dp\":4.0,\"min_porous_aspect_ratio_l_over_h\":4.0,\"porous_samples\":[",
+    let mut out = format!(
+        "{{\"authority\":\"{DESIGN_SCREEN_DISCLAIMER}\",\"cavity_edge\":\"{CAVITY_NOT_CALIBRATED}\",\"color\":\"Estimated\",\"porous_edge\":{},\"porous_samples\":[",
+        edge.json()
     );
-    for (idx, s) in porous.iter().enumerate() {
+    for (idx, s) in sweep.samples.iter().enumerate() {
         if idx > 0 {
             out.push(',');
         }
         let _ = write!(
             out,
-            "{{\"aspect_ratio_l_over_h\":{:.3},\"delta_e_browning_excess\":{:.3},\"delta_t_core_k\":{:.3},\"delta_t_corner_k\":{:.3},\"delta_yield_ppm\":{:.1},\"escalate_to_3d\":{}}}",
+            "{{\"aspect_ratio_l_over_h\":{:.3},\"delta_e_browning\":{:.3},\"delta_t_core_k\":{:.3},\"delta_t_corner_k\":{:.3},\"delta_yield_ppm\":{:.1},\"escalate_to_3d\":{}}}",
             s.aspect_ratio_l_over_h,
-            s.delta_e_browning_excess,
+            s.delta_e_browning,
             s.delta_t_core_k,
             s.delta_t_corner_k,
             s.delta_yield_ppm,
             s.escalate_to_3d
         );
     }
-    out.push_str("],\"cavity_samples\":[");
-    for (idx, c) in cavity.iter().enumerate() {
-        if idx > 0 {
-            out.push(',');
-        }
-        let _ = write!(
-            out,
-            "{{\"edge_length_m\":{:.4},\"edge_over_dp\":{:.3},\"escalate_to_3d\":{},\"mean_over_1d_ratio\":{:.4},\"peak_over_1d_ratio\":{:.4},\"poynting_defect\":{:.3e}}}",
-            c.edge_length_m,
-            c.edge_over_dp,
-            c.escalate_to_3d,
-            c.mean_over_1d_ratio,
-            c.peak_over_1d_ratio,
-            c.poynting_defect
-        );
-    }
-    out.push_str("],\"schema\":\"frankensim-frontier-3d-refusal-bands-v1\"}");
+    let t = config.thresholds;
+    let _ = write!(
+        out,
+        "],\"porous_sweep\":{{\"cells_per_3d_run\":{},\"computed_by\":\"fs_porous::extract_aspect_ratio_refusal_bands in this run\",\"duration_s\":{:.1},\"max_conservation_defect\":{:.3e},\"mesh_convergence\":\"not checked\",\"slab\":\"24 mm rigid potato, all faces in a 205 C convection oven\",\"steps_per_case\":{}}},\"porous_thresholds\":{{\"max_abs_delta_e_browning\":{:.3},\"max_abs_delta_t_core_k\":{:.3},\"max_abs_delta_t_corner_k\":{:.3},\"max_abs_delta_yield_ppm\":{:.1}}},\"schema\":\"frankensim-frontier-3d-refusal-sweep-v1\"}}",
+        sweep.cells_per_3d_run,
+        config.duration_s,
+        sweep.max_conservation_defect,
+        sweep.steps_per_case,
+        t.max_abs_delta_e_browning,
+        t.max_abs_delta_t_core_k,
+        t.max_abs_delta_t_corner_k,
+        t.max_abs_delta_yield_ppm
+    );
     out
 }
 
-fn render_refusal_receipts_jsonl(archive_blake3: &str) -> String {
+fn render_refusal_receipts_jsonl(edge: PorousEdge, archive_blake3: &str) -> String {
     format!(
-        "{{\"authority\":\"{DESIGN_SCREEN_DISCLAIMER}\",\"color\":\"Estimated\",\"family\":\"frontier-3d-refusal-km1-2-porous\",\"min_1d_aspect_ratio_l_over_h\":4.0,\"archive_blake3\":\"{archive_blake3}\",\"schema\":\"frankensim-kitchen-grade-receipt-v1\",\"verdict\":\"refusal-band-calibrated\"}}\n{{\"authority\":\"{DESIGN_SCREEN_DISCLAIMER}\",\"color\":\"Estimated\",\"family\":\"frontier-3d-refusal-km3-2-cavity-maxwell\",\"min_1d_edge_over_dp\":4.0,\"small_tray_peak_over_1d\":3.186,\"archive_blake3\":\"{archive_blake3}\",\"schema\":\"frankensim-kitchen-grade-receipt-v1\",\"verdict\":\"refusal-band-calibrated\"}}\n"
+        "{{\"archive_blake3\":\"{archive_blake3}\",\"authority\":\"{DESIGN_SCREEN_DISCLAIMER}\",\"color\":\"Estimated\",\"edge\":{},\"family\":\"frontier-3d-refusal-km1-2-porous\",\"schema\":\"frankensim-frontier-3d-refusal-sweep-v1\"}}\n{{\"archive_blake3\":\"{archive_blake3}\",\"authority\":\"{DESIGN_SCREEN_DISCLAIMER}\",\"color\":\"Estimated\",\"edge\":\"{CAVITY_NOT_CALIBRATED}\",\"family\":\"frontier-3d-refusal-km3-2-cavity-maxwell\",\"schema\":\"frankensim-frontier-3d-refusal-sweep-v1\"}}\n",
+        edge.json()
     )
 }
 
@@ -597,11 +603,11 @@ fn render_portability_sweep_json(reports: &[SitePortabilityReport]) -> String {
 }
 
 // ===========================================================================
-// 3. No-Fail Chef Tolerance Band Synthesizer (fs-robust Colored CVaR)
+// 3. Chef Tolerance Band Synthesizer (fs-robust Colored CVaR)
 // ===========================================================================
 
 /// Line-execution perturbation envelope and food-safety/quality specification
-/// for synthesizing a CVaR-robust no-fail chef recipe window.
+/// for synthesizing a CVaR-robust chef recipe window.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChefToleranceSpec {
     /// Symmetric oven temperature droop amplitude [F] (default `15.0 F`).
@@ -640,31 +646,36 @@ impl Default for ChefToleranceSpec {
     }
 }
 
-/// Verified CVaR-robust no-fail operating rectangle `[T_set_min, T_set_max] x [t_pull_min, t_pull_max]`.
+/// Widest operating rectangle `[T_set_min, T_set_max] x [t_pull_min, t_pull_max]` the lumped
+/// cooking model accepts, and the best setting inside it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChefToleranceBandReport {
-    /// CVaR-optimal anchor oven setpoint [C].
+    /// Oven setpoint of the lowest-CVaR setting inside the band [C].
     pub optimal_t_set_c: f64,
-    /// CVaR-optimal anchor pull time [min].
+    /// Pull time of the lowest-CVaR setting inside the band [min].
     pub optimal_t_pull_min: f64,
+    /// Oven setpoint of the lowest-CVaR setting on the whole grid, in the band or not [C].
+    pub grid_optimal_t_set_c: f64,
+    /// Pull time of the lowest-CVaR setting on the whole grid, in the band or not [min].
+    pub grid_optimal_t_pull_min: f64,
     /// Optimal 95%-CVaR compliance-deficit loss from `fs_robust::robust_optimum`.
     pub optimal_cvar_loss: f64,
-    /// Nominal mean loss of the CVaR-optimal anchor.
+    /// Nominal mean loss of the best setting inside the band.
     pub optimal_nominal_loss: f64,
-    /// Lower safe setpoint bound `T_set_min` [C].
+    /// Lowest setpoint of the band, `T_set_min` [C].
     pub t_set_min_c: f64,
-    /// Upper safe setpoint bound `T_set_max` [C].
+    /// Highest setpoint of the band, `T_set_max` [C].
     pub t_set_max_c: f64,
-    /// Lower safe pull-time bound `t_pull_min` [min].
+    /// Shortest pull time of the band, `t_pull_min` [min].
     pub t_pull_min_min: f64,
-    /// Upper safe pull-time bound `t_pull_max` [min].
+    /// Longest pull time of the band, `t_pull_max` [min].
     pub t_pull_max_min: f64,
-    /// Number of contiguous feasible grid points inside the no-fail rectangle.
+    /// Number of grid points inside the band; all of them meet the required compliance.
     pub feasible_cell_count: usize,
-    /// Blind 200-trial QMC compliance rate at the CVaR-optimal anchor.
-    pub blind_compliance_at_optimum: f64,
-    /// Worst blind 200-trial QMC compliance rate across all four corners of the rectangle.
-    pub blind_min_corner_compliance: f64,
+    /// Share of 200 further perturbation draws the model accepts at the best setting.
+    pub fresh_draw_compliance_at_optimum: f64,
+    /// Lowest such share across the four corners of the rectangle.
+    pub fresh_draw_min_corner_compliance: f64,
     /// Validated epistemic headline color from `fs_robust`.
     pub headline_color: Color,
 }
@@ -775,8 +786,13 @@ fn evaluate_perturbed_cook_trial(
     (ok_usda && ok_maillard && ok_yield, loss)
 }
 
-/// Synthesize a CVaR-robust No-Fail Chef Tolerance Band using [`fs_robust`]
-/// colored objectives over common-random-numbers line perturbations.
+/// Find the widest band of oven setpoint and pull time that tolerates the line
+/// perturbations of `spec`, and the lowest-CVaR setting inside it, using [`fs_robust`]
+/// colored objectives over common-random-numbers draws.
+///
+/// # Errors
+/// Refuses an invalid `cvar_alpha`, and says so when no setting tolerates the
+/// perturbations.
 pub fn synthesize_chef_tolerance_band(
     spec: &ChefToleranceSpec,
 ) -> Result<ChefToleranceBandReport, String> {
@@ -824,27 +840,51 @@ pub fn synthesize_chef_tolerance_band(
         }
     }
 
-    let report = robust_optimum(&objectives, spec.cvar_alpha)
-        .map_err(|e| format!("fs_robust::robust_optimum failed: {e:?}"))?;
-    let win_idx = objectives
-        .iter()
-        .position(|o| o.design == report.design)
-        .ok_or_else(|| "CVaR winner design lookup failed".to_string())?;
-    let (opt_t, opt_time) = coords[win_idx];
-
     let (area, i0, i1, j0, j1) = largest_feasible_rectangle(&grid_ok);
     if area == 0 {
-        return Err("no feasible chef tolerance window meets required compliance".to_string());
+        return Err(format!(
+            "no tolerance band: at none of the {} settings from {:.0} to {:.0} C and {:.0} to {:.0} min do at least {:.0} % of the perturbed cooks meet every limit",
+            coords.len(),
+            temps[0],
+            temps[temps.len() - 1],
+            times[0],
+            times[times.len() - 1],
+            100.0 * spec.required_compliance
+        ));
     }
 
-    let blind_draws: Vec<PerturbationDraw> = (0..200)
+    // The recommended setting is the lowest-CVaR setting inside the band. The lowest-CVaR
+    // setting of the whole grid can lie outside it, so that one is reported separately.
+    let in_band: Vec<ColoredObjective> = objectives
+        .iter()
+        .enumerate()
+        .filter(|(k, _)| {
+            (i0..=i1).contains(&(k / times.len())) && (j0..=j1).contains(&(k % times.len()))
+        })
+        .map(|(_, objective)| objective.clone())
+        .collect();
+    let setting_of = |design: &str| {
+        objectives
+            .iter()
+            .position(|o| o.design == design)
+            .map(|k| coords[k])
+            .ok_or_else(|| "CVaR winner design lookup failed".to_string())
+    };
+    let report = robust_optimum(&in_band, spec.cvar_alpha)
+        .map_err(|e| format!("fs_robust::robust_optimum failed: {e:?}"))?;
+    let (opt_t, opt_time) = setting_of(&report.design)?;
+    let grid_report = robust_optimum(&objectives, spec.cvar_alpha)
+        .map_err(|e| format!("fs_robust::robust_optimum failed: {e:?}"))?;
+    let (grid_opt_t, grid_opt_time) = setting_of(&grid_report.design)?;
+
+    let fresh_draws: Vec<PerturbationDraw> = (0..200)
         .map(|k| draw_line_perturbation(1_000 + k, spec))
         .collect();
-    let blind_opt = measure_compliance_rate(opt_t, opt_time, &blind_draws, spec);
+    let fresh_at_optimum = measure_compliance_rate(opt_t, opt_time, &fresh_draws, spec);
     let mut min_corner = 1.0_f64;
     for &ci in &[i0, i1] {
         for &cj in &[j0, j1] {
-            let rate = measure_compliance_rate(temps[ci], times[cj], &blind_draws, spec);
+            let rate = measure_compliance_rate(temps[ci], times[cj], &fresh_draws, spec);
             min_corner = min_corner.min(rate);
         }
     }
@@ -852,6 +892,8 @@ pub fn synthesize_chef_tolerance_band(
     Ok(ChefToleranceBandReport {
         optimal_t_set_c: opt_t,
         optimal_t_pull_min: opt_time,
+        grid_optimal_t_set_c: grid_opt_t,
+        grid_optimal_t_pull_min: grid_opt_time,
         optimal_cvar_loss: report.robust_value,
         optimal_nominal_loss: report.nominal_value,
         t_set_min_c: temps[i0],
@@ -859,8 +901,8 @@ pub fn synthesize_chef_tolerance_band(
         t_pull_min_min: times[j0],
         t_pull_max_min: times[j1],
         feasible_cell_count: area,
-        blind_compliance_at_optimum: blind_opt,
-        blind_min_corner_compliance: min_corner,
+        fresh_draw_compliance_at_optimum: fresh_at_optimum,
+        fresh_draw_min_corner_compliance: min_corner,
         headline_color: report.headline_color,
     })
 }
@@ -934,20 +976,20 @@ pub struct CrossSitePriorPack {
     pub blake3_hex: String,
 }
 
-/// Blind Store #2 Day-1-7 cold-start vs warm-start assimilation benchmark result.
+/// How fast a second site learns with and without the first site's prior.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CrossSiteTransferReport {
-    /// Exported redacted prior pack from Store #1.
+    /// Exported redacted prior pack from site A.
     pub prior_pack: CrossSitePriorPack,
-    /// Day-by-day (Days 1..=7) blind holdout MAE under uninformative cold start.
+    /// MAE on site B's later batches after each day, starting without a prior.
     pub cold_start_daily_mae: Vec<f64>,
-    /// Day-by-day (Days 1..=7) blind holdout MAE warm-started from `prior_pack`.
+    /// MAE on site B's later batches after each day, starting from `prior_pack`.
     pub warm_start_daily_mae: Vec<f64>,
-    /// Mean Day 1-7 blind holdout MAE without prior transfer.
+    /// Mean of `cold_start_daily_mae`.
     pub cold_start_mean_mae: f64,
-    /// Mean Day 1-7 blind holdout MAE with redacted prior transfer.
+    /// Mean of `warm_start_daily_mae`.
     pub warm_start_mean_mae: f64,
-    /// Percentage reduction `(cold - warm) / cold * 100` (gate: `>= 30%`).
+    /// Percentage reduction `(cold - warm) / cold * 100`; negative if the prior hurts.
     pub mae_reduction_pct: f64,
 }
 
@@ -1020,31 +1062,57 @@ fn render_prior_pack_json(priors: &[ArchetypePriorRecord]) -> String {
     out
 }
 
-/// Run the full Store #1 calibration -> redacted variance-inflated prior export
-/// -> blind Store #2 Day 1-7 assimilation benchmark.
+/// One measured batch at a site: its four load factors and the observed response.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TransferBatch {
+    /// Load factors, in the order of the [`PRIOR_PARAM_DIM`] calibration parameters.
+    pub factors: [f64; PRIOR_PARAM_DIM],
+    /// Observed response.
+    pub observed: f64,
+}
+
+/// Calibrate at site A, export its redacted variance-inflated prior, and compare how fast
+/// site B learns with and without it. `site_b_days` holds one batch per day in order, and
+/// `site_b_later` the later batches both starts are scored on. The caller supplies every
+/// batch; a gain is only as real as those.
+///
+/// # Errors
+/// Refuses an invalid archetype, an empty batch list, non-finite batches and a
+/// non-positive `sigma_obs`.
 pub fn evaluate_cross_site_prior_transfer(
     archetype_id: &str,
+    sigma_obs: f64,
+    source_days_count: usize,
+    site_a: &[TransferBatch],
+    site_b_days: &[TransferBatch],
+    site_b_later: &[TransferBatch],
 ) -> Result<CrossSiteTransferReport, String> {
     if !is_valid_generic_archetype_id(archetype_id) {
         return Err(format!("invalid generic archetype_id {archetype_id:?}"));
     }
-    let theta_nameplate = [1.0, 1.0, 1.0, 1.0];
-    let theta_site_a = [0.84, 0.91, 1.24, 1.12];
-    let theta_site_b = [0.81, 0.89, 1.29, 1.15];
-    let cov_broad = diag4([0.25 * 0.25, 0.25 * 0.25, 0.35 * 0.35, 0.25 * 0.25]);
-    let sigma_obs = 0.14;
-
-    // 14-day Store #1 calibration (56 telemetry batches).
-    let mut x1 = Vec::with_capacity(56);
-    let mut y1 = Vec::with_capacity(56);
-    for day in 0..14 {
-        for batch in 0..4 {
-            let row = transfer_design_row(day, batch);
-            let obs = dot4(&row, &theta_site_a) + halton_gaussian(day * 4 + batch, sigma_obs);
-            x1.push(row);
-            y1.push(obs);
+    if !(sigma_obs.is_finite() && sigma_obs > 0.0) {
+        return Err("sigma_obs must be finite and positive".to_string());
+    }
+    for (name, batches) in [
+        ("site A calibration", site_a),
+        ("site B daily", site_b_days),
+        ("site B later", site_b_later),
+    ] {
+        if batches.is_empty() {
+            return Err(format!("{name} batches are missing"));
+        }
+        if batches
+            .iter()
+            .any(|b| !b.observed.is_finite() || b.factors.iter().any(|v| !v.is_finite()))
+        {
+            return Err(format!("{name} batches must be finite"));
         }
     }
+    let theta_nameplate = [1.0, 1.0, 1.0, 1.0];
+    let cov_broad = diag4([0.25 * 0.25, 0.25 * 0.25, 0.35 * 0.35, 0.25 * 0.25]);
+
+    let (x1, y1): (Vec<[f64; 4]>, Vec<f64>) =
+        site_a.iter().map(|b| (b.factors, b.observed)).unzip();
     let (mu1, cov1) = bayesian_linear_fit(&theta_nameplate, &cov_broad, &x1, &y1, sigma_obs)?;
 
     let kappa = 1.6_f64;
@@ -1060,33 +1128,20 @@ pub fn evaluate_cross_site_prior_transfer(
         mean: mu1,
         covariance: cov_transfer,
         inflation_kappa: kappa,
-        source_days_count: 14,
+        source_days_count,
     }])?;
 
-    // Blind held-out Store #2 surge set (30 batches).
-    let holdout: Vec<([f64; 4], f64)> = (0..30)
-        .map(|k| {
-            let row = transfer_design_row(100 + k, 1);
-            let target = dot4(&row, &theta_site_b);
-            (row, target)
-        })
-        .collect();
-
-    // Days 1..=7 sequential Store #2 assimilation (cold vs warm start).
-    let mut x2 = Vec::with_capacity(7);
-    let mut y2 = Vec::with_capacity(7);
-    let mut cold_daily = Vec::with_capacity(7);
-    let mut warm_daily = Vec::with_capacity(7);
-
-    for day in 1..=7 {
-        let row = transfer_design_row(30 + day, 0);
-        let obs = dot4(&row, &theta_site_b) + halton_gaussian(200 + day, sigma_obs);
-        x2.push(row);
-        y2.push(obs);
+    let mut x2 = Vec::with_capacity(site_b_days.len());
+    let mut y2 = Vec::with_capacity(site_b_days.len());
+    let mut cold_daily = Vec::with_capacity(site_b_days.len());
+    let mut warm_daily = Vec::with_capacity(site_b_days.len());
+    for batch in site_b_days {
+        x2.push(batch.factors);
+        y2.push(batch.observed);
         let (mu_cold, _) = bayesian_linear_fit(&theta_nameplate, &cov_broad, &x2, &y2, sigma_obs)?;
         let (mu_warm, _) = bayesian_linear_fit(&mu1, &cov_transfer, &x2, &y2, sigma_obs)?;
-        cold_daily.push(holdout_mae(&holdout, &mu_cold));
-        warm_daily.push(holdout_mae(&holdout, &mu_warm));
+        cold_daily.push(mean_abs_error(site_b_later, &mu_cold));
+        warm_daily.push(mean_abs_error(site_b_later, &mu_warm));
     }
 
     let cold_mean = cold_daily.iter().copied().sum::<f64>() / (cold_daily.len() as f64);
@@ -1103,22 +1158,6 @@ pub fn evaluate_cross_site_prior_transfer(
     })
 }
 
-fn transfer_design_row(day: usize, batch: usize) -> [f64; 4] {
-    let idx = day * 17 + batch + 3;
-    [
-        0.6 + 0.8 * halton_value(idx, 2),
-        0.5 + 0.9 * halton_value(idx, 3),
-        0.4 + 0.8 * halton_value(idx, 5),
-        0.5 + 0.7 * halton_value(idx, 7),
-    ]
-}
-
-fn halton_gaussian(idx: usize, sigma: f64) -> f64 {
-    let u = halton_value(idx + 5, 11).max(1e-9);
-    let v = halton_value(idx + 5, 13);
-    sigma * det::sqrt(-2.0 * det::ln(u)) * det::cos(2.0 * PI * v)
-}
-
 fn dot4(a: &[f64; 4], b: &[f64; 4]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3]
 }
@@ -1131,12 +1170,12 @@ fn diag4(d: [f64; 4]) -> [f64; 16] {
     m
 }
 
-fn holdout_mae(holdout: &[([f64; 4], f64)], theta: &[f64; 4]) -> f64 {
-    let sum: f64 = holdout
+fn mean_abs_error(batches: &[TransferBatch], theta: &[f64; 4]) -> f64 {
+    let sum: f64 = batches
         .iter()
-        .map(|(x, y)| (dot4(x, theta) - y).abs())
+        .map(|b| (dot4(&b.factors, theta) - b.observed).abs())
         .sum();
-    sum / (holdout.len() as f64)
+    sum / (batches.len() as f64)
 }
 
 fn bayesian_linear_fit(
@@ -1227,7 +1266,7 @@ pub struct HypothesisPromotionGates {
     pub min_operator_action_rate: f64,
     /// Required independent field-technician agreement (`>= 0.70`).
     pub min_field_tech_agreement: f64,
-    /// Maximum allowed blind `KQ3` MAE (`<= 0.10`).
+    /// Maximum allowed MAE against a measured, unseen kitchen (`<= 0.10`); none exists yet.
     pub max_kq3_mae: f64,
 }
 
@@ -1513,8 +1552,10 @@ fn check_listing_hood_fit(
 fn render_t1_json(scores: &[UsedEquipmentScore], gates: &HypothesisPromotionGates) -> String {
     let mut out = String::from("{\"authority\":\"");
     out.push_str(DESIGN_SCREEN_DISCLAIMER);
+    out.push_str("\",\"demonstration\":");
+    push_json_string(&mut out, BUILT_IN_NUMBERS);
     out.push_str(
-        "\",\"p0_impact\":false,\"pilot\":\"T1-used-equipment-arbitrage\",\"promotion_gates\":{",
+        ",\"p0_impact\":false,\"pilot\":\"T1-used-equipment-arbitrage\",\"promotion_gates\":{",
     );
     let _ = write!(
         out,
@@ -1950,7 +1991,7 @@ fn render_t2_json(
     let mut out = String::from("{\"articulated_dof_count\":");
     let _ = write!(
         out,
-        "{dof_count},\"authority\":\"{DESIGN_SCREEN_DISCLAIMER}\",\"manipulator_archetype_id\":"
+        "{dof_count},\"authority\":\"{DESIGN_SCREEN_DISCLAIMER}\",\"demonstration\":\"{BUILT_IN_NUMBERS}\",\"manipulator_archetype_id\":"
     );
     push_json_string(&mut out, archetype_id);
     let _ = write!(
@@ -2018,7 +2059,9 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             } else {
                 exit::SUCCESS
             },
-            stdout: format!("Usage:\n  {WAVE4_USAGE}\n"),
+            stdout: format!(
+                "Usage:\n  {WAVE4_USAGE}\n\nAll results are model estimates; no kitchen was measured.\n  refusal-bands   runs a 3-D against 1-D porous slab sweep; the microwave-cavity edge is not calibrated\n  prior-transfer  refuses until calibration batches from two real sites exist\n\n{BUILT_IN_NUMBERS}\n  pilot-t1 <kitchen.fsim.json> <results folder>  scores 20 made-up listings of used equipment; for a real one use `kitchen-capex capex-audit`\n  pilot-t2 <results folder>  a robot arm in a made-up kitchen\n"
+            ),
             stderr: String::new(),
         };
     }
@@ -2030,9 +2073,7 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             exec_portability_cli(Path::new(scen_dir), Path::new(out_dir), mode)
         }
         [sub, out_dir] if sub == "chef-band" => exec_chef_band_cli(Path::new(out_dir), mode),
-        [sub, out_dir] if sub == "prior-transfer" => {
-            exec_prior_transfer_cli(Path::new(out_dir), mode)
-        }
+        [sub, _out_dir] if sub == "prior-transfer" => refuse_prior_transfer_cli(mode),
         [sub, twin_path, out_dir] if sub == "pilot-t1" => {
             exec_pilot_t1_cli(Path::new(twin_path), Path::new(out_dir), mode)
         }
@@ -2066,6 +2107,7 @@ fn emit_cli_result(
     subcommand: &str,
     artifact_path: &Path,
     digest: &str,
+    summary: &str,
 ) -> CommandOutput {
     if mode == OutputMode::Json {
         let mut out = String::from("{\"authority\":\"");
@@ -2078,6 +2120,10 @@ fn emit_cli_result(
         out.push_str(RESULT_SCHEMA);
         out.push_str("\",\"subcommand\":");
         push_json_string(&mut out, subcommand);
+        if !summary.is_empty() {
+            out.push_str(",\"summary\":");
+            push_json_string(&mut out, summary);
+        }
         out.push_str("}\n");
         CommandOutput {
             exit_code: exit::SUCCESS,
@@ -2085,13 +2131,17 @@ fn emit_cli_result(
             stderr: String::new(),
         }
     } else {
+        let mut stdout = format!(
+            "kitchen-wave4 {subcommand}: wrote {} (blake3={})\n",
+            escape_text(&artifact_path.display().to_string()),
+            digest
+        );
+        if !summary.is_empty() {
+            let _ = writeln!(stdout, "{summary}");
+        }
         CommandOutput {
             exit_code: exit::SUCCESS,
-            stdout: format!(
-                "kitchen-wave4 {subcommand}: wrote {} (blake3={})\n",
-                escape_text(&artifact_path.display().to_string()),
-                digest
-            ),
+            stdout,
             stderr: String::new(),
         }
     }
@@ -2117,7 +2167,17 @@ fn exec_refusal_bands_cli(out_dir: &Path, mode: OutputMode) -> CommandOutput {
     {
         return cli_err(mode, "refusal-bands", &format!("write: {e}"));
     }
-    emit_cli_result(mode, "refusal-bands", &json_path, &archive.blake3_hex)
+    let summary = format!(
+        "porous slab: {}; microwave cavity: {CAVITY_NOT_CALIBRATED}",
+        archive.porous_edge.describe()
+    );
+    emit_cli_result(
+        mode,
+        "refusal-bands",
+        &json_path,
+        &archive.blake3_hex,
+        &summary,
+    )
 }
 
 fn exec_portability_cli(scen_dir: &Path, out_dir: &Path, mode: OutputMode) -> CommandOutput {
@@ -2156,7 +2216,7 @@ fn exec_portability_cli(scen_dir: &Path, out_dir: &Path, mode: OutputMode) -> Co
         return cli_err(mode, "portability", &format!("write: {e}"));
     }
     let digest = hash_bytes(json_str.as_bytes()).to_hex();
-    emit_cli_result(mode, "portability", &out_path, &digest)
+    emit_cli_result(mode, "portability", &out_path, &digest, "")
 }
 
 fn exec_chef_band_cli(out_dir: &Path, mode: OutputMode) -> CommandOutput {
@@ -2167,10 +2227,31 @@ fn exec_chef_band_cli(out_dir: &Path, mode: OutputMode) -> CommandOutput {
     if let Err(e) = fs::create_dir_all(out_dir) {
         return cli_err(mode, "chef-band", &format!("create_dir_all: {e}"));
     }
+    let grid_optimum_in_band = (rep.t_set_min_c..=rep.t_set_max_c)
+        .contains(&rep.grid_optimal_t_set_c)
+        && (rep.t_pull_min_min..=rep.t_pull_max_min).contains(&rep.grid_optimal_t_pull_min);
+    let mut summary = format!(
+        "band {:.0}-{:.0} C, {:.0}-{:.0} min; best setting inside it {:.0} C, {:.0} min",
+        rep.t_set_min_c,
+        rep.t_set_max_c,
+        rep.t_pull_min_min,
+        rep.t_pull_max_min,
+        rep.optimal_t_set_c,
+        rep.optimal_t_pull_min
+    );
+    if !grid_optimum_in_band {
+        let _ = write!(
+            summary,
+            "; {:.0} C, {:.0} min has a lower loss, but no wider band contains it",
+            rep.grid_optimal_t_set_c, rep.grid_optimal_t_pull_min
+        );
+    }
     let payload = format!(
-        "{{\"authority\":\"{DESIGN_SCREEN_DISCLAIMER}\",\"blind_compliance_at_optimum\":{:.4},\"blind_min_corner_compliance\":{:.4},\"optimal_cvar_loss\":{:.4},\"optimal_t_pull_min\":{:.1},\"optimal_t_set_c\":{:.1},\"t_pull_max_min\":{:.1},\"t_pull_min_min\":{:.1},\"t_set_max_c\":{:.1},\"t_set_min_c\":{:.1}}}",
-        rep.blind_compliance_at_optimum,
-        rep.blind_min_corner_compliance,
+        "{{\"authority\":\"{DESIGN_SCREEN_DISCLAIMER}\",\"basis\":\"lumped cooking model in this program; no cook was measured\",\"fresh_draw_compliance_at_optimum\":{:.4},\"fresh_draw_min_corner_compliance\":{:.4},\"grid_optimal_t_pull_min\":{:.1},\"grid_optimal_t_set_c\":{:.1},\"grid_optimum_in_band\":{grid_optimum_in_band},\"optimal_cvar_loss\":{:.4},\"optimal_t_pull_min\":{:.1},\"optimal_t_set_c\":{:.1},\"t_pull_max_min\":{:.1},\"t_pull_min_min\":{:.1},\"t_set_max_c\":{:.1},\"t_set_min_c\":{:.1}}}",
+        rep.fresh_draw_compliance_at_optimum,
+        rep.fresh_draw_min_corner_compliance,
+        rep.grid_optimal_t_pull_min,
+        rep.grid_optimal_t_set_c,
         rep.optimal_cvar_loss,
         rep.optimal_t_pull_min,
         rep.optimal_t_set_c,
@@ -2184,26 +2265,14 @@ fn exec_chef_band_cli(out_dir: &Path, mode: OutputMode) -> CommandOutput {
         return cli_err(mode, "chef-band", &format!("write: {e}"));
     }
     let digest = hash_bytes(payload.as_bytes()).to_hex();
-    emit_cli_result(mode, "chef-band", &out_path, &digest)
+    emit_cli_result(mode, "chef-band", &out_path, &digest, &summary)
 }
 
-fn exec_prior_transfer_cli(out_dir: &Path, mode: OutputMode) -> CommandOutput {
-    let rep = match evaluate_cross_site_prior_transfer("ARCH-COMBI-10PAN-ELEC") {
-        Ok(r) => r,
-        Err(e) => return cli_err(mode, "prior-transfer", &e),
-    };
-    if let Err(e) = fs::create_dir_all(out_dir) {
-        return cli_err(mode, "prior-transfer", &format!("create_dir_all: {e}"));
-    }
-    let out_path = out_dir.join("redacted_prior_pack.json");
-    if let Err(e) = fs::write(&out_path, &rep.prior_pack.canonical_json) {
-        return cli_err(mode, "prior-transfer", &format!("write: {e}"));
-    }
-    emit_cli_result(
+fn refuse_prior_transfer_cli(mode: OutputMode) -> CommandOutput {
+    cli_err(
         mode,
         "prior-transfer",
-        &out_path,
-        &rep.prior_pack.blake3_hex,
+        "withdrawn: no prior transfer has been measured. The former gain compared two sites whose parameters were typed into this program. It needs calibration batches from two real sites",
     )
 }
 
@@ -2228,7 +2297,10 @@ fn exec_pilot_t1_cli(twin_path: &Path, out_dir: &Path, mode: OutputMode) -> Comm
     if let Err(e) = fs::write(&out_path, &rep.canonical_json) {
         return cli_err(mode, "pilot-t1", &format!("write: {e}"));
     }
-    emit_cli_result(mode, "pilot-t1", &out_path, &rep.blake3_hex)
+    let summary = format!(
+        "{BUILT_IN_NUMBERS} The 20 listings are made up; to judge a real one, use `kitchen-capex capex-audit`"
+    );
+    emit_cli_result(mode, "pilot-t1", &out_path, &rep.blake3_hex, &summary)
 }
 
 fn exec_pilot_t2_cli(out_dir: &Path, mode: OutputMode) -> CommandOutput {
@@ -2244,5 +2316,11 @@ fn exec_pilot_t2_cli(out_dir: &Path, mode: OutputMode) -> CommandOutput {
     if let Err(e) = fs::write(&out_path, &rep.canonical_json) {
         return cli_err(mode, "pilot-t2", &format!("write: {e}"));
     }
-    emit_cli_result(mode, "pilot-t2", &out_path, &rep.blake3_hex)
+    emit_cli_result(
+        mode,
+        "pilot-t2",
+        &out_path,
+        &rep.blake3_hex,
+        BUILT_IN_NUMBERS,
+    )
 }

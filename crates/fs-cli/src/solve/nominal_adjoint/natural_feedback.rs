@@ -7,7 +7,7 @@ use super::{
     ConductionProblem, Cx, ProjectSpec, RungSolved, SolveRefusal, bad, finite, lower, poll,
 };
 use fs_conduction::adjoint::{RobinGradient, RobinResponse};
-use fs_conduction::{ScalarField, ThermalBc};
+use fs_conduction::{ScalarField, ThermalBc, ThermalBoundary};
 use fs_project::ThermalBoundaryCondition;
 use std::collections::BTreeMap;
 
@@ -28,6 +28,36 @@ pub(super) fn partials(
     h: f64,
 ) -> Result<[f64; 2], SolveRefusal> {
     super::super::natural::coefficient_partials(length, wall, ambient, h)
+}
+
+/// Area-mean temperature of one boundary region, and the faces it averages.
+pub(super) fn wall_mean(
+    cx: &Cx<'_>,
+    solved: &RungSolved,
+    boundary: &ThermalBoundary,
+    region: usize,
+) -> Result<(f64, usize), SolveRefusal> {
+    let mut area = 0.0;
+    let mut integral = 0.0;
+    let mut faces = 0;
+    for (slot, face) in solved.mesh.boundary().iter().enumerate() {
+        if slot % 512 == 0 {
+            poll(cx)?;
+        }
+        if boundary.region_for(slot) != Some(region) {
+            continue;
+        }
+        faces += 1;
+        area = finite(area + face.area)?;
+        for &v in &face.vertices {
+            integral =
+                finite(integral + (face.area / 3.0) * solved.solution.temperature[v as usize])?;
+        }
+    }
+    if area <= 0.0 {
+        return Err(bad("natural adjoint target has no positive area"));
+    }
+    Ok((finite(integral / area)?, faces))
 }
 
 pub(super) fn pullback(
@@ -84,30 +114,9 @@ pub(super) fn pullback(
         if *ambient != ambient_temperature.value {
             return Err(bad("natural reference differs from its declared ambient"));
         }
-        let mut area = 0.0;
-        let mut integral = 0.0;
-        for (slot, face) in solved.mesh.boundary().iter().enumerate() {
-            if slot % 512 == 0 {
-                poll(cx)?;
-            }
-            if data.boundary.region_for(slot) != Some(region) {
-                continue;
-            }
-            area = finite(area + face.area)?;
-            for &v in &face.vertices {
-                integral =
-                    finite(integral + (face.area / 3.0) * solved.solution.temperature[v as usize])?;
-            }
-        }
-        if area <= 0.0 {
-            return Err(bad("natural adjoint target has no positive area"));
-        }
-        let [wall_slope, ambient_slope] = partials(
-            characteristic_length.value,
-            finite(integral / area)?,
-            *ambient,
-            *h,
-        )?;
+        let (wall, _) = wall_mean(cx, solved, &data.boundary, region)?;
+        let [wall_slope, ambient_slope] =
+            partials(characteristic_length.value, wall, *ambient, *h)?;
         names.push(declared.target.as_str());
         slopes.push(wall_slope);
         ambient_log_slopes.push(finite(ambient_slope / h)?);

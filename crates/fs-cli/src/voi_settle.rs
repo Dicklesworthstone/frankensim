@@ -5,6 +5,7 @@
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use fs_blake3::{ContentHash, hash_bytes};
 use fs_evidence::action::ActionKind;
@@ -17,7 +18,7 @@ use fs_exec::{CancelGate, Cx};
 use fs_io::NamedFaceGroup;
 use fs_ledger::Ledger;
 use fs_project::{DecodedProject, ProjectSpec};
-use fs_report::{BudgetTermItem, NextActionItem, RequirementReportItem};
+use fs_report::{BudgetTermItem, DecisionOutcome, NextActionItem, RequirementReportItem};
 use fs_voi::{
     ActionValue, RecommendedEvidence, UnknownResolutionCandidate, UnknownResolutionRecommendation,
     recommend_unknown_resolutions,
@@ -27,7 +28,8 @@ use crate::assembly_run::AssemblyAnalysisMode;
 use crate::cards::CardPackKind;
 use crate::import::{GeometryImportLimits, RawGeometryLibrary, import_project_geometry};
 use crate::json_read::JsonValue;
-use crate::solve::{SolveOutcome, SolveRefusal, StageSummary};
+use crate::recompute_fork::{RecomputeOptions, StageRecomputeRecord};
+use crate::solve::{SolveOutcome, SolveRefusal, SolveRunStatus, StageSummary};
 use crate::stage_driver::DRIVER_CONSUMED_WALL_S_METRIC;
 
 const KIB: u64 = 1024;
@@ -45,6 +47,49 @@ pub(crate) struct SettleOptions {
     pub(crate) memory_bytes: Option<u64>,
 }
 
+fn budget_refusal(detail: impl Into<String>) -> SolveRefusal {
+    SolveRefusal::plain(
+        "cli-solve-budget",
+        detail,
+        "use a representable positive --within and a whole-byte --memory allowance",
+    )
+}
+
+pub(crate) fn deadline(start: Instant, seconds: f64) -> Result<Instant, SolveRefusal> {
+    Duration::try_from_secs_f64(seconds)
+        .ok()
+        .filter(|d| !d.is_zero())
+        .and_then(|d| start.checked_add(d))
+        .ok_or_else(|| budget_refusal(format!("cannot represent a deadline of {seconds} seconds")))
+}
+
+pub(crate) fn remaining_seconds(end: Instant) -> Result<f64, SolveRefusal> {
+    let left = end.saturating_duration_since(Instant::now());
+    if left.is_zero() {
+        return Err(budget_refusal(
+            "the wall allowance expired before the next stage",
+        ));
+    }
+    Ok(left.as_secs_f64())
+}
+
+/// A watchdog can interrupt a stage after an earlier stage published a
+/// durable checkpoint. Keep the run, stage and retained refusal identifiers.
+pub(crate) fn expired_attempt(err: SolveRefusal) -> SolveRefusal {
+    if !matches!(err.code, "cli-solve-cancelled" | "cli-settle-reimport") {
+        return err;
+    }
+    SolveRefusal {
+        code: "cli-solve-budget",
+        what: format!("wall allowance expired during the attempt. {}", err.what),
+        fix: "increase --within or reduce the model".into(),
+        ..err
+    }
+}
+
+/// Stage times, cache decisions and the full attempt duration in seconds.
+type LiveTimings<'a> = (&'a [StageSummary], &'a [StageRecomputeRecord], f64);
+
 /// Measured stage wall times from the current run (seconds).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct StageTimingSummary {
@@ -54,6 +99,29 @@ pub(crate) struct StageTimingSummary {
 }
 
 impl StageTimingSummary {
+    fn for_refinement(
+        mut self,
+        primary: &str,
+        records: &[StageRecomputeRecord],
+        attempt_s: f64,
+    ) -> Self {
+        // Stage clocks exclude admission and publishing to the ledger. Count
+        // that time once, before replacing a cache read by the cost of a solve.
+        // Only the primary solve scales with the refinement.
+        if attempt_s.is_finite() && attempt_s > self.total_wall_s {
+            self.other_wall_s += attempt_s - self.total_wall_s;
+            self.total_wall_s = attempt_s;
+        }
+        if let Some(record) = records.iter().find(|r| r.stage == primary && r.is_reused())
+            && record.seconds_saved.is_finite()
+            && record.seconds_saved > 0.0
+        {
+            self.solve_wall_s = record.seconds_saved;
+            self.total_wall_s = self.other_wall_s + self.solve_wall_s;
+        }
+        self
+    }
+
     /// Extract conduction vs non-conduction wall times from `SolveOutcome.stages`.
     #[must_use]
     pub(crate) fn from_solve_stages(stages: &[StageSummary], primary_stage: &str) -> Option<Self> {
@@ -173,13 +241,15 @@ impl RunCostContext {
 }
 
 /// Exact CLI invocation shape used to render a copy-pasteable command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(crate) struct CommandTemplate {
     pub(crate) verb: &'static str,
     pub(crate) input_path: String,
     pub(crate) ledger_path: String,
     pub(crate) cards: Vec<(CardPackKind, String)>,
     pub(crate) analysis: Option<AssemblyAnalysisMode>,
+    limits: SettleOptions,
+    reuse: RecomputeOptions,
 }
 
 impl CommandTemplate {
@@ -190,6 +260,8 @@ impl CommandTemplate {
         ledger: &Path,
         cards: &[(CardPackKind, PathBuf)],
         analysis: Option<AssemblyAnalysisMode>,
+        limits: SettleOptions,
+        reuse: &RecomputeOptions,
     ) -> Self {
         Self {
             verb,
@@ -200,6 +272,8 @@ impl CommandTemplate {
                 .map(|(k, p)| (*k, p.to_string_lossy().into_owned()))
                 .collect(),
             analysis,
+            limits,
+            reuse: reuse.clone(),
         }
     }
 
@@ -212,7 +286,9 @@ impl CommandTemplate {
     ) -> String {
         let mut out = format!(
             "frankensim {} {} {}",
-            self.verb, self.input_path, self.ledger_path
+            self.verb,
+            crate::for_shell(&self.input_path),
+            crate::for_shell(&self.ledger_path),
         );
         if let Some(analysis) = self.analysis {
             let _ = write!(out, " --analysis {}", analysis.as_str());
@@ -222,16 +298,49 @@ impl CommandTemplate {
                 CardPackKind::Material => "--materials",
                 CardPackKind::Interface => "--interfaces",
             };
-            let _ = write!(out, " {flag} {path}");
+            let _ = write!(out, " {flag} {}", crate::for_shell(path));
         }
         out.push_str(" --until-decided");
-        if let Some(secs) = within_s {
+        for stage in &self.reuse.force_reuse_stages {
+            let _ = write!(out, " --force-reuse {}", crate::for_shell(stage));
+        }
+        if self.reuse.force_slack_reuse {
+            out.push_str(" --force-slack-reuse");
+        }
+        if let Some(secs) = within_s.or(self.limits.within_s) {
+            let secs = secs.max(self.limits.within_s.unwrap_or_default());
             let _ = write!(out, " --within {}", format_duration_flag(secs));
         }
-        if let Some(bytes) = memory_bytes {
+        if let Some(bytes) = memory_bytes.or(self.limits.memory_bytes) {
+            let bytes = bytes.max(self.limits.memory_bytes.unwrap_or_default());
             let _ = write!(out, " --memory {}", format_memory_flag(bytes));
         }
         out
+    }
+
+    /// Price a retry against the effective grant. A lowered CLI limit can
+    /// bind even when the original file could afford the next step.
+    fn retry_for_shortfall(
+        &self,
+        step: &ComputerStep,
+        elapsed_s: f64,
+        allowed_s: f64,
+        allowed_bytes: u64,
+    ) -> Option<(&'static str, String)> {
+        let need_time = step.estimated_wall_s > (allowed_s - elapsed_s).max(0.0);
+        let need_memory = step.required_memory_bytes > allowed_bytes;
+        let reason = match (need_time, need_memory) {
+            (true, true) => "budget-time-and-memory",
+            (true, false) => "budget-time",
+            (false, true) => "budget-memory",
+            (false, false) => return None,
+        };
+        let next = recommended_within_secs(elapsed_s + step.estimated_wall_s);
+        let cmd = self.render_until_decided(
+            need_time.then_some(next),
+            need_memory.then_some(step.required_memory_bytes),
+        );
+        Some((reason, cmd))
     }
 }
 
@@ -344,6 +453,25 @@ pub(crate) struct SettlementPlan {
 }
 
 impl SettlementPlan {
+    fn stop_reason(&self, steps_taken: usize) -> Option<&'static str> {
+        if self.is_decided() {
+            Some("decided")
+        } else if self.verdict_outcome == "run-incomplete" {
+            Some("run-incomplete")
+        } else if self.verdict_outcome == "not-assessed" {
+            Some("no-requirement")
+        } else if self.cheapest_computer().is_none() {
+            Some(match self.primary_action() {
+                Some(SettlementAction::Physical(_)) => "physical-measurement-required",
+                _ => "no-computer-step",
+            })
+        } else if steps_taken >= MAX_SETTLE_STEPS {
+            Some("step-limit")
+        } else {
+            None
+        }
+    }
+
     /// Cheapest computer-executable step, if any.
     #[must_use]
     pub(crate) fn cheapest_computer(&self) -> Option<&ComputerStep> {
@@ -397,6 +525,7 @@ pub(crate) fn parse_duration_secs(raw: &str) -> Result<f64, String> {
     if !secs.is_finite() || secs <= 0.0 {
         return Err(format!("duration `{raw}` overflowed finite seconds"));
     }
+    deadline(Instant::now(), secs).map_err(|e| e.what)?;
     Ok(secs)
 }
 
@@ -438,18 +567,39 @@ pub(crate) fn parse_memory_bytes(raw: &str) -> Result<u64, String> {
             .checked_mul(mult)
             .ok_or_else(|| format!("memory size `{raw}` overflowed u64 bytes"));
     }
-    let float_val = num_str
-        .parse::<f64>()
-        .map_err(|_| format!("invalid memory size `{raw}` (expected e.g. 64MiB, 256MiB, 1GiB)"))?;
-    if !float_val.is_finite() || float_val <= 0.0 {
-        return Err(format!("memory size `{raw}` must be finite and positive"));
+    // Use the same exact decimal count conversion as .fsim admission. A
+    // fractional byte or a rounded-up float must never expand a user's cap.
+    let invalid = || format!("memory size `{raw}` must represent a positive whole number of bytes");
+    let (digits, exponent) = match num_str.split_once(['e', 'E']) {
+        Some((mantissa, e)) => (mantissa, e.parse::<i32>().map_err(|_| invalid())?),
+        None => (num_str, 0),
+    };
+    if !digits
+        .bytes()
+        .all(|c| c.is_ascii_digit() || matches!(c, b'.' | b'+'))
+    {
+        return Err(invalid());
     }
-    let bytes = (float_val * (mult as f64)).ceil();
-    if !bytes.is_finite() || bytes < 1.0 || bytes > (u64::MAX as f64) {
-        return Err(format!("memory size `{raw}` is out of range"));
-    }
-    #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-    Ok(bytes as u64)
+    let (suffix, shift) = match mult {
+        GIB => ("GiB", 0),
+        MIB => ("MiB", 0),
+        KIB => ("KiB", 0),
+        _ => ("B", mult.ilog10() as i32),
+    };
+    let exponent = exponent.checked_add(shift).ok_or_else(invalid)?;
+    let ast = fs_ir::sexpr::parse(&format!("(mem {digits}e{exponent}{suffix})"))
+        .map_err(|_| invalid())?;
+    let Some(fs_ir::ast::NodeKind::Count { value, unit }) = ast
+        .items()
+        .and_then(|items| items.get(1))
+        .map(|node| &node.kind)
+    else {
+        return Err(invalid());
+    };
+    value
+        .integral_bytes(*unit)
+        .filter(|&n| n > 0)
+        .ok_or_else(invalid)
 }
 
 /// Format seconds for human sentences (`about 3 minutes`, `about 45 seconds`, `about 1.4 seconds`).
@@ -482,6 +632,9 @@ pub(crate) fn format_budget_duration(secs: f64) -> String {
     if !secs.is_finite() || secs <= 0.0 {
         return "0 s".to_string();
     }
+    if secs < 1.0 {
+        return format!("{secs} s");
+    }
     let rounded = secs.round();
     if (secs - rounded).abs() < 1e-6 {
         format!("{} s", rounded as u64)
@@ -493,7 +646,10 @@ pub(crate) fn format_budget_duration(secs: f64) -> String {
 /// Format seconds as a clean `--within` CLI flag operand (`30s`, `6m`, `10m`, `1h`).
 #[must_use]
 pub(crate) fn format_duration_flag(secs: f64) -> String {
-    let s = secs.ceil().max(1.0) as u64;
+    if secs.fract() != 0.0 {
+        return format!("{secs}s");
+    }
+    let s = secs as u64;
     if s >= 3600 && s % 3600 == 0 {
         format!("{}h", s / 3600)
     } else if s >= 120 && s % 60 == 0 {
@@ -526,8 +682,6 @@ pub(crate) fn format_memory_flag(bytes: u64) -> String {
         format!("{}GiB", bytes / GIB)
     } else if bytes >= MIB && bytes % MIB == 0 {
         format!("{}MiB", bytes / MIB)
-    } else if bytes >= MIB {
-        format!("{}MiB", bytes.div_ceil(MIB))
     } else if bytes >= KIB && bytes % KIB == 0 {
         format!("{}KiB", bytes / KIB)
     } else {
@@ -565,8 +719,7 @@ pub(crate) fn cooling_ladder_conduction_multiplier(base_tets: usize) -> f64 {
 }
 
 /// Estimated wall seconds for running a 3-rung 3D uniform h-ladder from THIS
-/// run's measured stage wall times (repeating non-conduction stages honestly
-/// because `.29.30` stage reuse is not yet landed).
+/// run's measured stage wall times, including the observed non-conduction work.
 #[must_use]
 pub(crate) fn estimate_cooling_ladder_wall_s(
     timing: &StageTimingSummary,
@@ -1333,53 +1486,17 @@ pub(crate) fn cooling_context_from_receipts(
     cooling_context_from_json(conduction_val.as_ref(), spec, report_json)
 }
 
-/// Extract assembly run cost context from the retained source/report/budget.
-#[must_use]
-pub(crate) fn assembly_context_from_source(
-    source_text: Option<&str>,
-    analysis: &str,
-    wall_budget_s: f64,
-    mem_budget_bytes: u64,
-) -> RunCostContext {
-    let mut dt_s = None;
-    let mut precision = "f64".to_string();
-    if let Some(src) = source_text
-        && let Ok(ast) = fs_ir::sexpr::parse(src)
-        && let Some(items) = ast.items()
-    {
-        for clause in items.iter().skip(2) {
-            let Some(sub) = clause.items() else { continue };
-            match clause.head() {
-                Some("time-plan") => {
-                    for pair in sub.windows(2) {
-                        if matches!(&pair[0].kind, fs_ir::ast::NodeKind::Keyword(k) if k == "dt")
-                            && let fs_ir::ast::NodeKind::Qty { value, .. } = pair[1].kind
-                            && value.is_finite()
-                            && value > 0.0
-                        {
-                            dt_s = Some(value);
-                        }
-                    }
-                }
-                Some("precision") if sub.len() >= 2 => {
-                    if let fs_ir::ast::NodeKind::Symbol(s) | fs_ir::ast::NodeKind::Str(s) =
-                        &sub[1].kind
-                    {
-                        precision = s.clone();
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    RunCostContext::Assembly {
-        analysis: analysis.to_string(),
-        dt_s,
-        precision,
-        file_wall_budget_s: wall_budget_s,
-        file_memory_bytes: mem_budget_bytes,
-        has_higher_fidelity_rung: false,
-    }
+pub(crate) fn cooling_stage(
+    ledger: &Ledger,
+    stages: &[(&str, i64, String)],
+    name: &str,
+) -> Option<String> {
+    let (_, _, hex) = stages.iter().find(|(stage, _, _)| *stage == name)?;
+    let hash = ContentHash::from_hex(hex)?;
+    let bytes = ledger
+        .get_artifact_bounded(&hash, crate::solve::MAX_RECEIPT_READ_BYTES)
+        .ok()??;
+    (hash_bytes(&bytes) == hash).then(|| String::from_utf8(bytes).ok())?
 }
 
 /// Inspect a completed cooling solve in `ledger` and produce its VOI
@@ -1388,51 +1505,50 @@ pub(crate) fn inspect_completed_cooling_run(
     ledger: &Ledger,
     run_id: &str,
     spec: Option<&ProjectSpec>,
-    live_stages: Option<&[StageSummary]>,
+    live: Option<LiveTimings<'_>>,
     template: Option<&CommandTemplate>,
 ) -> Option<(SettlementPlan, Option<String>, Option<String>, CoarseAnswer)> {
-    let export = crate::solve::load_completed_run(ledger, run_id).ok()?;
-    let report_str = String::from_utf8(export.report_json).ok()?;
-    let report_val = JsonValue::parse(&report_str).ok()?;
-    let (reqs, terms) = parse_report_requirements_and_terms(&report_val);
-    let req = reqs.first()?;
-    let qoi_value = report_val
-        .get("qois")
-        .and_then(JsonValue::as_array)
-        .and_then(|arr| arr.iter().find(|q| q.str_field("name") == Some(req.qoi.as_str())))
-        .and_then(|q| q.f64_field("nominal_value"));
-    let conduction_json = export
-        .stages
-        .iter()
-        .find(|(name, _, _)| *name == "conduction")
-        .and_then(|(_, _, hash)| ContentHash::from_hex(hash))
-        .and_then(|h| ledger.get_artifact(&h).ok().flatten())
-        .and_then(|b| String::from_utf8(b).ok());
-    let context = cooling_context_from_receipts(conduction_json.as_deref(), spec, Some(&report_val));
-    let timing = live_stages
-        .and_then(|s| StageTimingSummary::from_solve_stages(s, "conduction"))
-        .or_else(|| StageTimingSummary::from_ledger_stage_ops(ledger, &export.stages, "conduction"));
-    let plan = analyze_requirement_settlement(
-        req,
-        &terms,
-        qoi_value,
-        RequirementRelation::AtMost,
-        &[],
+    let exp = crate::assembly_run::cli::load_solve_explanation(ledger, run_id, None).ok()?;
+    inspect_cooling_budget(ledger, &exp, spec, live, template)
+}
+
+pub(crate) fn inspect_cooling_budget(
+    ledger: &Ledger,
+    exp: &crate::assembly_run::cli::SolveRunExplanation,
+    spec: Option<&ProjectSpec>,
+    live: Option<LiveTimings<'_>>,
+    template: Option<&CommandTemplate>,
+) -> Option<(SettlementPlan, Option<String>, Option<String>, CoarseAnswer)> {
+    let report_val = JsonValue::parse(&exp.report_json_str).ok()?;
+    let conduction_json = cooling_stage(ledger, &exp.stages, "conduction")?;
+    let context = cooling_context_from_receipts(Some(&conduction_json), spec, Some(&report_val));
+    let (stages, records, attempt_s) = live.unwrap_or_default();
+    let timing = StageTimingSummary::from_solve_stages(stages, "conduction")
+        .or_else(|| StageTimingSummary::from_ledger_stage_ops(ledger, &exp.stages, "conduction"))
+        .map(|t| t.for_refinement("conduction", records, attempt_s));
+    settle_requirements(
+        &exp.run,
+        &exp.requirements,
+        &exp.terms,
         &context,
-        timing.as_ref(),
-    )?;
-    let (advice, next_cmd) = format_settlement_advice(&plan, &context, template);
-    let coarse = CoarseAnswer {
-        run_id: run_id.to_string(),
-        qoi_name: req.qoi.clone(),
-        qoi_value: qoi_value.unwrap_or(req.effective_limit - req.nominal_margin),
-        unit: req.unit.clone(),
-        nominal_margin: req.nominal_margin,
-        verdict: req.outcome.clone(),
-        unmeasured_terms: req.unmeasured_terms.clone(),
-        wall_s: timing.map_or(0.0, |t| t.total_wall_s),
-    };
-    Some((plan, advice, next_cmd, coarse))
+        timing,
+        template,
+        |req| {
+            let value = exp
+                .qoi
+                .get("qoi")
+                .and_then(JsonValue::as_array)
+                .and_then(|rows| {
+                    rows.iter().find(|q| {
+                        q.str_field("name") == Some(req.qoi.as_str())
+                            && q.str_field("region") == Some(req.region.as_str())
+                    })
+                })
+                .and_then(|q| q.f64_field("value"));
+            // ThermalLimit admission currently supports only at-most.
+            (value, RequirementRelation::AtMost)
+        },
+    )
 }
 
 /// Inspect a completed assembly run in `ledger` and produce its VOI
@@ -1440,59 +1556,150 @@ pub(crate) fn inspect_completed_cooling_run(
 pub(crate) fn inspect_completed_assembly_run(
     ledger: &Ledger,
     run_id: &str,
-    source_text: Option<&str>,
-    analysis: &str,
-    wall_budget_s: f64,
-    mem_budget_bytes: u64,
-    live_stages: Option<&[StageSummary]>,
+    live: Option<LiveTimings<'_>>,
+    template: Option<&CommandTemplate>,
+) -> Result<Option<(SettlementPlan, Option<String>, Option<String>, CoarseAnswer)>, SolveRefusal> {
+    let unreadable = || {
+        SolveRefusal::plain(
+            "cli-settle-receipt",
+            format!("cannot read the completed assembly decision for run {run_id}"),
+            "verify the retained run and its QoI receipt with explain",
+        )
+    };
+    let parsed_run = crate::solve::SolveRunId::parse_hex(run_id).ok_or_else(unreadable)?;
+    let exp = crate::assembly_run::explain_assembly_run(ledger, parsed_run)?;
+    if !exp.stages.iter().any(|(name, _, _)| name == "report") {
+        return Err(unreadable());
+    }
+    // Only a completed run without a budget has no applicable requirement.
+    // A failed read or a malformed budget cannot support that conclusion.
+    let Some(json) = exp.qoi_budget_json.as_deref() else {
+        return Ok(None);
+    };
+    let qb = crate::assembly_run::budget::EvaluatedQoiBudget::from_json(json)?;
+    inspect_assembly_budget(ledger, &exp, &qb, live, template)
+        .map(Some)
+        .ok_or_else(unreadable)
+}
+
+pub(crate) fn inspect_assembly_budget(
+    ledger: &Ledger,
+    exp: &crate::assembly_run::AssemblyExplanation,
+    qb: &crate::assembly_run::budget::EvaluatedQoiBudget,
+    live: Option<LiveTimings<'_>>,
     template: Option<&CommandTemplate>,
 ) -> Option<(SettlementPlan, Option<String>, Option<String>, CoarseAnswer)> {
-    let parsed_run = crate::solve::SolveRunId::parse_hex(run_id)?;
-    let exp = crate::assembly_run::explain_assembly_run(ledger, parsed_run).ok()?;
-    let raw_qb = exp.qoi_budget_json.as_deref()?;
-    let qb_val = JsonValue::parse(raw_qb).ok()?;
-    let qb = crate::assembly_run::budget::EvaluatedQoiBudget::from_json(raw_qb).ok()?;
-    let req = qb
-        .requirements
-        .iter()
-        .find(|r| r.outcome == "indeterminate")
-        .or_else(|| qb.requirements.first())?;
-    let req_json = qb_val
-        .get("requirements")
-        .and_then(JsonValue::as_array)
-        .and_then(|arr| arr.iter().find(|r| r.str_field("id") == Some(req.id.as_str())));
-    let qoi_value = req_json.and_then(|r| r.f64_field("nominal"));
-    let relation = match req_json.and_then(|r| r.str_field("relation")) {
-        Some("at-least") => RequirementRelation::AtLeast,
-        _ => RequirementRelation::AtMost,
-    };
-    let eff_wall = qb_val.f64_field("wall_budget_s").unwrap_or(wall_budget_s);
-    let context = assembly_context_from_source(source_text, analysis, eff_wall, mem_budget_bytes);
+    let qb_val = JsonValue::parse(exp.qoi_budget_json.as_deref()?).ok()?;
     let stage_refs: Vec<(&str, i64, String)> = exp
         .stages
         .iter()
         .map(|(n, op, h)| (n.as_str(), *op, h.clone()))
         .collect();
-    let timing = live_stages
-        .and_then(|s| StageTimingSummary::from_solve_stages(s, "run"))
-        .or_else(|| StageTimingSummary::from_ledger_stage_ops(ledger, &stage_refs, "run"));
-    let plan = analyze_requirement_settlement(
-        req,
+    let (stages, records, attempt_s) = live.unwrap_or_default();
+    let timing = StageTimingSummary::from_solve_stages(stages, "run")
+        .or_else(|| StageTimingSummary::from_ledger_stage_ops(ledger, &stage_refs, "run"))
+        .map(|t| t.for_refinement("run", records, attempt_s));
+    settle_requirements(
+        &exp.run,
+        &qb.requirements,
         &qb.terms,
-        qoi_value,
-        relation,
-        &[],
-        &context,
-        timing.as_ref(),
-    )?;
-    let (advice, next_cmd) = format_settlement_advice(&plan, &context, template);
+        &exp.cost_context,
+        timing,
+        template,
+        |req| {
+            let row = qb_val
+                .get("requirements")
+                .and_then(JsonValue::as_array)
+                .and_then(|rows| rows.iter().find(|r| r.str_field("id") == Some(&req.id)));
+            let relation = match row.and_then(|r| r.str_field("relation")) {
+                Some("at-least") => RequirementRelation::AtLeast,
+                _ => RequirementRelation::AtMost,
+            };
+            (row.and_then(|r| r.f64_field("nominal")), relation)
+        },
+    )
+}
+
+/// The retained, unrounded decisions have authority. Reconstructing a budget
+/// from display rows is useful for ranking actions only. Compare times across
+/// probes, never signed margins in unrelated units.
+pub(crate) fn settle_requirements(
+    run_id: &str,
+    requirements: &[RequirementReportItem],
+    terms: &[BudgetTermItem],
+    context: &RunCostContext,
+    timing: Option<StageTimingSummary>,
+    template: Option<&CommandTemplate>,
+    observation: impl Fn(&RequirementReportItem) -> (Option<f64>, RequirementRelation),
+) -> Option<(SettlementPlan, Option<String>, Option<String>, CoarseAnswer)> {
+    let outcome = |r: &RequirementReportItem| {
+        DecisionOutcome::parse_engine_str(&r.outcome).unwrap_or(DecisionOutcome::RunIncomplete)
+    };
+    let decision = DecisionOutcome::compose(requirements.iter().map(outcome));
+    let (req, plan) = requirements
+        .iter()
+        .filter(|r| outcome(r) == decision)
+        .map(|r| {
+            let (value, relation) = observation(r);
+            let proposed = if decision == DecisionOutcome::Indeterminate && value.is_some() {
+                analyze_requirement_settlement(
+                    r,
+                    terms,
+                    value,
+                    relation,
+                    &[],
+                    context,
+                    timing.as_ref(),
+                )
+            } else {
+                None
+            };
+            let plan = SettlementPlan {
+                verdict_outcome: decision.as_engine_str().to_string(),
+                qoi_name: r.qoi.clone(),
+                unit: r.unit.clone(),
+                nominal_value: value,
+                nominal_margin: r.nominal_margin,
+                actions: proposed.map(|p| p.actions).unwrap_or_default(),
+                non_flipping: Vec::new(),
+            };
+            (r, plan)
+        })
+        .min_by(|(a, pa), (b, pb)| {
+            let cost = |p: &SettlementPlan| {
+                p.cheapest_computer()
+                    .map_or(f64::INFINITY, |s| s.estimated_wall_s)
+            };
+            cost(pa)
+                .total_cmp(&cost(pb))
+                .then_with(|| pa.actions.is_empty().cmp(&pb.actions.is_empty()))
+                .then_with(|| a.id.cmp(&b.id))
+        })?;
+    let (advice, next_cmd) = match decision {
+        DecisionOutcome::RunIncomplete | DecisionOutcome::NotAssessed => (None, None),
+        _ if plan.nominal_value.is_none() && !plan.is_decided() => (
+            Some(format!(
+                "No nominal observation was retained for `{}`.",
+                req.id
+            )),
+            None,
+        ),
+        _ => format_settlement_advice(&plan, context, template),
+    };
+    let mut outcomes: Vec<_> = requirements
+        .iter()
+        .map(|r| (r.id.clone(), outcome(r)))
+        .collect();
+    outcomes.sort_by(|a, b| a.0.cmp(&b.0));
     let coarse = CoarseAnswer {
         run_id: run_id.to_string(),
+        requirement_id: req.id.clone(),
+        outcomes,
         qoi_name: req.qoi.clone(),
-        qoi_value: qoi_value.unwrap_or(req.effective_limit - req.nominal_margin),
+        qoi_value: plan.nominal_value,
         unit: req.unit.clone(),
         nominal_margin: req.nominal_margin,
-        verdict: req.outcome.clone(),
+        verdict: decision.as_engine_str().to_string(),
         unmeasured_terms: req.unmeasured_terms.clone(),
         wall_s: timing.map_or(0.0, |t| t.total_wall_s),
     };
@@ -1504,8 +1711,10 @@ pub(crate) fn inspect_completed_assembly_run(
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CoarseAnswer {
     pub(crate) run_id: String,
+    pub(crate) requirement_id: String,
+    pub(crate) outcomes: Vec<(String, DecisionOutcome)>,
     pub(crate) qoi_name: String,
-    pub(crate) qoi_value: f64,
+    pub(crate) qoi_value: Option<f64>,
     pub(crate) unit: String,
     pub(crate) nominal_margin: f64,
     pub(crate) verdict: String,
@@ -1514,32 +1723,28 @@ pub(crate) struct CoarseAnswer {
 }
 
 impl CoarseAnswer {
+    fn display_value(&self) -> String {
+        self.qoi_value
+            .map_or_else(|| "NO-DATA".into(), |v| format!("{v:.6} {}", self.unit))
+    }
+
     #[must_use]
     pub(crate) fn format_line(&self) -> String {
-        if self.unmeasured_terms.is_empty() {
-            format!(
-                "COARSE answer: qoi={} value={:.6} {} nominal_margin={:.6} {} verdict={} wall_s={:.3}",
-                self.qoi_name,
-                self.qoi_value,
-                self.unit,
-                self.nominal_margin,
-                self.unit,
-                self.verdict,
-                self.wall_s
-            )
+        let gaps = if self.unmeasured_terms.is_empty() {
+            String::new()
         } else {
-            format!(
-                "COARSE answer: qoi={} value={:.6} {} nominal_margin={:.6} {} verdict={} unmeasured=[{}] wall_s={:.3}",
-                self.qoi_name,
-                self.qoi_value,
-                self.unit,
-                self.nominal_margin,
-                self.unit,
-                self.verdict,
-                self.unmeasured_terms.join(","),
-                self.wall_s
-            )
-        }
+            format!(" unmeasured=[{}]", self.unmeasured_terms.join(","))
+        };
+        format!(
+            "COARSE answer: qoi={} value={} nominal_margin={:.6} {} verdict={}{gaps} wall_s={:.3} requirement={}",
+            self.qoi_name,
+            self.display_value(),
+            self.nominal_margin,
+            self.unit,
+            self.verdict,
+            self.wall_s,
+            self.requirement_id,
+        )
     }
 
     #[must_use]
@@ -1547,20 +1752,38 @@ impl CoarseAnswer {
         let mut out = String::from("{");
         let _ = write!(
             out,
-            "\"run\":{},\"qoi\":{},\"value\":{:.12e},\"unit\":{},\"nominal_margin\":{:.12e},\"verdict\":{},\"wall_s\":{:.6},\"unmeasured_terms\":[",
+            "\"run\":{},\"qoi\":{},\"value\":{},\"unit\":{},\"nominal_margin\":{},\"verdict\":{},\"wall_s\":{:.6},\"requirement_id\":{},\"unmeasured_terms\":[",
             crate::import::json_string(&self.run_id),
             crate::import::json_string(&self.qoi_name),
-            self.qoi_value,
+            self.qoi_value
+                .map_or_else(|| "null".to_owned(), |v| v.to_string()),
             crate::import::json_string(&self.unit),
-            self.nominal_margin,
+            if self.nominal_margin.is_finite() {
+                self.nominal_margin.to_string()
+            } else {
+                "null".into()
+            },
             crate::import::json_string(&self.verdict),
             self.wall_s,
+            crate::import::json_string(&self.requirement_id),
         );
         for (i, u) in self.unmeasured_terms.iter().enumerate() {
             if i > 0 {
                 out.push(',');
             }
             out.push_str(&crate::import::json_string(u));
+        }
+        out.push_str("],\"requirement_outcomes\":[");
+        for (i, (id, outcome)) in self.outcomes.iter().enumerate() {
+            if i != 0 {
+                out.push(',');
+            }
+            let _ = write!(
+                out,
+                "{{\"id\":{},\"outcome\":\"{}\"}}",
+                crate::import::json_string(id),
+                outcome.as_engine_str()
+            );
         }
         out.push_str("]}");
         out
@@ -1572,6 +1795,10 @@ impl CoarseAnswer {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct SettleStepLog {
     pub(crate) step: usize,
+    /// The observation belongs to the resulting witness. A retry may have
+    /// been selected to settle a different requirement.
+    pub(crate) requirement_id: Option<String>,
+    pub(crate) action_requirement_id: Option<String>,
     pub(crate) candidate: String,
     pub(crate) predicted_cost_s: Option<f64>,
     pub(crate) actual_cost_s: f64,
@@ -1582,6 +1809,80 @@ pub(crate) struct SettleStepLog {
 }
 
 impl SettleStepLog {
+    fn interruption(status: &SolveRunStatus) -> Option<(&'static str, String)> {
+        match *status {
+            SolveRunStatus::Completed => None,
+            SolveRunStatus::Cancelled => Some(("cancelled", "The run was cancelled.".into())),
+            SolveRunStatus::BudgetExceeded {
+                resource,
+                used,
+                granted,
+            } => Some((
+                "budget-exceeded",
+                format!(
+                    "The run stopped at the {resource} limit (used {used}, granted {granted})."
+                ),
+            )),
+        }
+    }
+
+    fn interrupted_coarse(
+        outcome: &SolveOutcome,
+        actual_cost_s: f64,
+    ) -> Option<(Self, &'static str, String)> {
+        let (verdict, advice) = Self::interruption(&outcome.status)?;
+        let reason = match outcome.status {
+            SolveRunStatus::BudgetExceeded { .. } => "budget-exceeded-coarse",
+            _ => verdict,
+        };
+        let log = Self {
+            step: 0,
+            requirement_id: None,
+            action_requirement_id: None,
+            candidate: "coarse-initial".into(),
+            predicted_cost_s: None,
+            actual_cost_s,
+            verdict: reason.into(),
+            qoi_value: None,
+            unit: String::new(),
+            run_id: outcome.run.clone(),
+        };
+        Some((log, reason, advice))
+    }
+
+    fn interrupted_retry(&mut self, status: &SolveRunStatus) -> Option<(&'static str, String)> {
+        let (verdict, advice) = Self::interruption(status)?;
+        self.verdict = verdict.into();
+        let reason = match status {
+            SolveRunStatus::BudgetExceeded { .. } => "budget-exceeded-mid-run",
+            _ => verdict,
+        };
+        Some((reason, advice))
+    }
+
+    fn retry(step: usize, selected: &str, action: &ComputerStep, actual_cost_s: f64) -> Self {
+        Self {
+            step,
+            requirement_id: None,
+            action_requirement_id: Some(selected.to_owned()),
+            candidate: action.kind.action_id().to_owned(),
+            predicted_cost_s: Some(action.estimated_wall_s),
+            actual_cost_s,
+            verdict: "run-incomplete".into(),
+            qoi_value: None,
+            unit: String::new(),
+            run_id: String::new(),
+        }
+    }
+
+    fn record_result(&mut self, answer: &CoarseAnswer) {
+        self.requirement_id = Some(answer.requirement_id.clone());
+        self.verdict.clone_from(&answer.verdict);
+        self.qoi_value = answer.qoi_value;
+        self.unit.clone_from(&answer.unit);
+        self.run_id.clone_from(&answer.run_id);
+    }
+
     #[must_use]
     pub(crate) fn format_line(&self) -> String {
         let pred = self
@@ -1591,8 +1892,16 @@ impl SettleStepLog {
             .qoi_value
             .map_or_else(|| "none".to_string(), |v| format!("{v:.6} {}", self.unit));
         format!(
-            "SETTLE step={} candidate={} predicted_cost={} actual_cost={:.3}s verdict={} value={} run={}",
-            self.step, self.candidate, pred, self.actual_cost_s, self.verdict, val, self.run_id
+            "SETTLE step={} candidate={} predicted_cost={} actual_cost={:.3}s verdict={} value={} run={} requirement={} action_requirement={}",
+            self.step,
+            self.candidate,
+            pred,
+            self.actual_cost_s,
+            self.verdict,
+            val,
+            self.run_id,
+            self.requirement_id.as_deref().unwrap_or("none"),
+            self.action_requirement_id.as_deref().unwrap_or("none")
         )
     }
 
@@ -1603,15 +1912,21 @@ impl SettleStepLog {
             .map_or_else(|| "null".to_string(), |v| format!("{v:.6}"));
         let val = self
             .qoi_value
-            .map_or_else(|| "null".to_string(), |v| format!("{v:.12e}"));
+            .map_or_else(|| "null".to_string(), |v| v.to_string());
         format!(
-            "{{\"step\":{},\"candidate\":{},\"predicted_cost_s\":{pred},\"actual_cost_s\":{:.6},\"verdict\":{},\"qoi_value\":{val},\"unit\":{},\"run\":{}}}",
+            "{{\"step\":{},\"candidate\":{},\"predicted_cost_s\":{pred},\"actual_cost_s\":{:.6},\"verdict\":{},\"qoi_value\":{val},\"unit\":{},\"run\":{},\"requirement_id\":{},\"action_requirement_id\":{}}}",
             self.step,
             crate::import::json_string(&self.candidate),
             self.actual_cost_s,
             crate::import::json_string(&self.verdict),
             crate::import::json_string(&self.unit),
             crate::import::json_string(&self.run_id),
+            self.requirement_id
+                .as_deref()
+                .map_or_else(|| "null".into(), crate::import::json_string),
+            self.action_requirement_id
+                .as_deref()
+                .map_or_else(|| "null".into(), crate::import::json_string),
         )
     }
 }
@@ -1636,10 +1951,21 @@ pub(crate) fn escalate_cooling_project(
     memory_bytes: u64,
 ) -> Result<DecodedProject, SolveRefusal> {
     let mut spec = base.spec.clone();
-    if let Some(budgets) = spec.budgets.as_mut() {
-        budgets.solve_time.value = wall_budget_s.max(1e-3);
-        budgets.memory_bytes = memory_bytes.max(1024 * 1024);
+    let budgets = spec.budgets.as_mut().ok_or_else(|| {
+        SolveRefusal::plain(
+            "cli-solve-budget",
+            "the project has no budget to override",
+            "supply a project with explicit time and memory allowances",
+        )
+    })?;
+    if step_kind.is_none()
+        && budgets.solve_time.value == wall_budget_s
+        && budgets.memory_bytes == memory_bytes
+    {
+        return Ok(base.clone());
     }
+    budgets.solve_time.value = wall_budget_s;
+    budgets.memory_bytes = memory_bytes;
     if let Some(kind) = step_kind {
         let solver = spec.solver.get_or_insert(fs_project::SolverSettings {
             fidelity: "auto".to_string(),
@@ -1662,7 +1988,7 @@ pub(crate) fn escalate_cooling_project(
             "report the project serialization defect",
         )
     })?;
-    fs_project::parse_sexpr_migrating(&printed)
+    let project = fs_project::parse_sexpr_migrating(&printed)
         .map(|m| m.decoded)
         .map_err(|e| {
             SolveRefusal::plain(
@@ -1670,7 +1996,18 @@ pub(crate) fn escalate_cooling_project(
                 format!("escalated project failed re-admission: {e}"),
                 "report the project re-admission defect",
             )
-        })
+        })?;
+    if !project
+        .spec
+        .budgets
+        .as_ref()
+        .is_some_and(|b| b.solve_time.value == wall_budget_s && b.memory_bytes == memory_bytes)
+    {
+        return Err(budget_refusal(
+            "project cannot retain the requested time and memory",
+        ));
+    }
+    Ok(project)
 }
 
 /// Ensure `escalated` has a verified geometry import in `ledger` by replaying
@@ -1680,6 +2017,20 @@ pub(crate) fn ensure_escalated_geometry_imported(
     ledger: &Ledger,
     base_run_id: &str,
     escalated: &DecodedProject,
+) -> Result<(), SolveRefusal> {
+    import_from_run(
+        ledger,
+        base_run_id,
+        escalated,
+        &CancelGate::new_clock_free(),
+    )
+}
+
+fn import_from_run(
+    ledger: &Ledger,
+    base_run_id: &str,
+    escalated: &DecodedProject,
+    gate: &CancelGate,
 ) -> Result<(), SolveRefusal> {
     let export = crate::solve::load_completed_run(ledger, base_run_id)?;
     let (_, _, import_verify_hash) = export
@@ -1779,6 +2130,7 @@ pub(crate) fn ensure_escalated_geometry_imported(
     }
 
     let mut raw = RawGeometryLibrary::new();
+    let mut remaining = import_limits(&escalated.spec).max_total_source_bytes;
     for ((artifact, vrow), srow) in geometry.iter().zip(verified_rows).zip(ir_sources) {
         let raw_hash_hex = vrow.str_field("raw_source").ok_or_else(|| {
             SolveRefusal::plain(
@@ -1787,15 +2139,7 @@ pub(crate) fn ensure_escalated_geometry_imported(
                 "re-run `frankensim import`",
             )
         })?;
-        let raw_bytes = ContentHash::from_hex(raw_hash_hex)
-            .and_then(|h| ledger.get_artifact(&h).ok().flatten())
-            .ok_or_else(|| {
-                SolveRefusal::plain(
-                    "cli-settle-raw-bytes",
-                    format!("retained raw geometry `{raw_hash_hex}` is missing from ledger"),
-                    "re-run `frankensim import`",
-                )
-            })?;
+        let raw_bytes = retained_geometry(ledger, raw_hash_hex, &mut remaining, gate)?;
         let policy = srow.get("policy").ok_or_else(|| {
             SolveRefusal::plain(
                 "cli-settle-import-policy",
@@ -1836,21 +2180,73 @@ pub(crate) fn ensure_escalated_geometry_imported(
         }
     }
 
-    run_import_with_cx(&escalated.spec, &raw, ledger, GeometryImportLimits::DEFAULT)
+    run_import_with_cx(&escalated.spec, &raw, ledger, gate)
+}
+
+fn import_limits(spec: &ProjectSpec) -> GeometryImportLimits {
+    let mut limits = GeometryImportLimits::DEFAULT;
+    if let Some(budget) = &spec.budgets {
+        let bytes = usize::try_from(budget.memory_bytes).unwrap_or(usize::MAX);
+        limits.max_total_source_bytes = limits.max_total_source_bytes.min(bytes);
+        limits.max_source_bytes = limits.max_source_bytes.min(bytes);
+    }
+    limits
+}
+
+// All sources stay resident until promotion. Reserve each against what
+// remains before the ledger materializes its bytes, including on retries.
+fn retained_geometry(
+    ledger: &Ledger,
+    hex: &str,
+    remaining: &mut usize,
+    gate: &CancelGate,
+) -> Result<Vec<u8>, SolveRefusal> {
+    if gate.is_requested() {
+        return Err(budget_refusal(
+            "the wall allowance expired before reading geometry",
+        ));
+    }
+    let missing = || {
+        SolveRefusal::plain(
+            "cli-settle-raw-bytes",
+            format!("retained geometry `{hex}` is missing or invalid"),
+            "re-run `frankensim import`",
+        )
+    };
+    let hash = ContentHash::from_hex(hex).ok_or_else(missing)?;
+    let cap = (*remaining).min(GeometryImportLimits::DEFAULT.max_source_bytes);
+    let bytes = match ledger.get_artifact_bounded(&hash, cap as u64) {
+        Ok(Some(bytes)) => bytes,
+        Err(fs_ledger::LedgerError::ArtifactReadLimit { observed, .. }) => {
+            return Err(SolveRefusal::plain(
+                "cli-solve-budget",
+                format!("raw geometry needs {observed} bytes, exceeding the available {cap} bytes"),
+                "increase --memory or reduce the geometry",
+            ));
+        }
+        _ => return Err(missing()),
+    };
+    *remaining -= bytes.len();
+    Ok(bytes)
 }
 
 fn run_import_with_cx(
     spec: &ProjectSpec,
     raw: &RawGeometryLibrary,
     ledger: &Ledger,
-    limits: GeometryImportLimits,
+    gate: &CancelGate,
 ) -> Result<(), SolveRefusal> {
     let seed = spec.seeds.as_ref().map_or(0, |s| s.root);
-    let gate = CancelGate::new_clock_free();
+    let limits = import_limits(spec);
+    if gate.is_requested() {
+        return Err(budget_refusal(
+            "the wall budget expired before geometry import",
+        ));
+    }
     let pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
     pool.scope(|arena| {
         let cx = Cx::new(
-            &gate,
+            gate,
             arena,
             fs_exec::StreamKey {
                 seed,
@@ -1871,6 +2267,52 @@ fn run_import_with_cx(
         )
     })?;
     Ok(())
+}
+
+pub(crate) enum GeometryBasis<'a> {
+    ImportedProject(ContentHash),
+    CompletedRun(&'a str),
+}
+
+/// Bound geometry re-import and the solve by the same clock and cancel gate.
+/// An edited budget changes project identity even at the initial fidelity.
+pub(crate) fn cooling_attempt(
+    ledger: &Ledger,
+    project: &DecodedProject,
+    cards: &crate::CardPackSet,
+    base: GeometryBasis<'_>,
+    reuse: &RecomputeOptions,
+    end: Instant,
+    progress: &mut Vec<String>,
+) -> Result<SolveOutcome, SolveRefusal> {
+    reuse.validate_stages(false)?;
+    let gate = CancelGate::new_clock_free();
+    let started = Instant::now();
+    crate::assembly_run::with_wall_limit(&gate, remaining_seconds(end)?, || {
+        let result = (|| {
+            match base {
+                GeometryBasis::CompletedRun(id) => import_from_run(ledger, id, project, &gate)?,
+                GeometryBasis::ImportedProject(hash) => {
+                    reimport_for_overridden_project(ledger, hash, project, &gate)?;
+                }
+            }
+            remaining_seconds(end)?;
+            crate::solve::run_solve_inner_with_recompute(
+                ledger,
+                &gate,
+                &mut || started.elapsed().as_secs_f64(),
+                project,
+                cards,
+                progress,
+                None,
+                reuse.clone(),
+            )
+        })();
+        if gate.is_requested() && Instant::now() >= end {
+            return result.map_err(expired_attempt);
+        }
+        result
+    })
 }
 
 /// Drive `--until-decided` on a cooling project (`solve` or `run`):
@@ -1903,133 +2345,101 @@ pub(crate) fn run_cooling_until_decided(
     let effective_wall_s = opts.within_s.unwrap_or(file_wall_s);
     let effective_mem_bytes = opts.memory_bytes.unwrap_or(file_mem_bytes);
 
-    // Step 0: always run the unmodified file first so it deduplicates against
-    // any prior `frankensim run` in the same ledger and produces the honest
-    // coarse answer under the file's own budget. `--within` and `--memory`
-    // govern whether escalation steps are permitted to start.
-    let step0_project = base_decoded;
-
-    let gate = CancelGate::new_clock_free();
-    let step0_start = std::time::Instant::now();
-    let mut clock0 = move || step0_start.elapsed().as_secs_f64();
+    let end = deadline(started_all, effective_wall_s)?;
+    let step0_project =
+        escalate_cooling_project(base_decoded, None, effective_wall_s, effective_mem_bytes)?;
     let mut progress0 = Vec::new();
-    let outcome0 = crate::solve::run_solve(
+    let outcome0 = cooling_attempt(
         ledger,
-        &gate,
-        &mut clock0,
-        step0_project,
+        &step0_project,
         cards,
+        GeometryBasis::ImportedProject(base_decoded.hash()),
+        &template.reuse,
+        end,
         &mut progress0,
     )?;
-    let step0_actual_s = step0_start.elapsed().as_secs_f64();
+    let step0_actual_s = started_all.elapsed().as_secs_f64();
 
-    if !matches!(outcome0.status, crate::solve::SolveRunStatus::Completed) {
-        let stop_reason = match outcome0.status {
-            crate::solve::SolveRunStatus::BudgetExceeded { .. } => "budget-exceeded-coarse",
-            crate::solve::SolveRunStatus::Cancelled => "cancelled",
-            crate::solve::SolveRunStatus::Completed => unreachable!(),
-        };
+    if let Some((log, stop_reason, advice)) =
+        SettleStepLog::interrupted_coarse(&outcome0, step0_actual_s)
+    {
         return Ok(CoolingSettleRun {
             final_outcome: outcome0,
             final_progress: progress0,
             coarse: None,
-            steps: vec![SettleStepLog {
-                step: 0,
-                candidate: "coarse-initial".to_string(),
-                predicted_cost_s: None,
-                actual_cost_s: step0_actual_s,
-                verdict: stop_reason.to_string(),
-                qoi_value: None,
-                unit: "kelvin".to_string(),
-                run_id: String::new(),
-            }],
-            advice: Some(format!(
-                "Stopped during the coarse run because the allowed wall budget ({}) was exceeded before a coarse verdict was reached.",
-                format_budget_duration(effective_wall_s)
-            )),
+            steps: vec![log],
+            advice: Some(advice),
             next_command: None,
             stop_reason,
         });
     }
 
     let base_run_id = outcome0.run.clone();
-    let Some((mut plan, mut advice, mut next_cmd, coarse)) = inspect_completed_cooling_run(
+    let Some((mut plan, mut advice, mut next_cmd, mut coarse)) = inspect_completed_cooling_run(
         ledger,
         &base_run_id,
         Some(&step0_project.spec),
-        Some(&outcome0.stages),
+        Some((&outcome0.stages, &outcome0.recompute, step0_actual_s)),
         Some(template),
     ) else {
-        return Ok(CoolingSettleRun {
-            final_outcome: outcome0,
-            final_progress: progress0,
-            coarse: None,
-            steps: Vec::new(),
-            advice: None,
-            next_command: None,
-            stop_reason: "no-requirement",
-        });
+        return Err(SolveRefusal::plain(
+            "cli-settle-receipt",
+            format!("cannot read the retained cooling decision for run {base_run_id}"),
+            "verify the completed run and its QoI receipt with explain",
+        ));
     };
 
+    coarse.wall_s = step0_actual_s;
     let mut steps = vec![SettleStepLog {
         step: 0,
+        requirement_id: Some(coarse.requirement_id.clone()),
+        action_requirement_id: None,
         candidate: "coarse-initial".to_string(),
         predicted_cost_s: None,
-        actual_cost_s: if coarse.wall_s > 0.0 {
-            coarse.wall_s
-        } else {
-            step0_actual_s
-        },
+        actual_cost_s: step0_actual_s,
         verdict: coarse.verdict.clone(),
-        qoi_value: Some(coarse.qoi_value),
+        qoi_value: coarse.qoi_value,
         unit: coarse.unit.clone(),
         run_id: base_run_id.clone(),
     }];
 
     let mut current_outcome = outcome0;
     let mut current_progress = progress0;
-    let mut current_decoded = step0_project.clone();
+    let mut current_decoded = step0_project;
     let mut tried_kinds: Vec<ComputerStepKind> = Vec::new();
     let mut announced_live_coarse = false;
-    let mut stop_reason = "decided";
+    let mut selected = coarse.requirement_id.clone();
+    let mut stop_reason = "step-limit";
 
     for step_idx in 1..=MAX_SETTLE_STEPS {
-        if plan.is_decided() {
-            stop_reason = "decided";
+        if let Some(reason) = plan.stop_reason(step_idx - 1) {
+            stop_reason = reason;
             break;
         }
-        let Some(next_step) = plan.cheapest_computer().cloned() else {
-            stop_reason = match plan.primary_action() {
-                Some(SettlementAction::Physical(_)) => "physical-measurement-required",
-                _ => "no-computer-step",
-            };
-            break;
-        };
+        let next_step = plan
+            .cheapest_computer()
+            .expect("continuing plan has a step")
+            .clone();
         if tried_kinds.contains(&next_step.kind) {
             stop_reason = "no-further-computer-step";
+            advice = Some(format!(
+                "The completed {} step left {} unresolved.",
+                next_step.kind.action_id(),
+                selected
+            ));
+            next_cmd = None;
             break;
         }
 
         let elapsed_s = started_all.elapsed().as_secs_f64();
         let remaining_wall_s = (effective_wall_s - elapsed_s).max(0.0);
-        let needs_more_time = next_step.estimated_wall_s > remaining_wall_s;
-        let needs_more_mem = next_step.required_memory_bytes > effective_mem_bytes;
-        if needs_more_time || needs_more_mem {
-            stop_reason = match (needs_more_time, needs_more_mem) {
-                (true, true) => "budget-time-and-memory",
-                (true, false) => "budget-time",
-                (false, true) => "budget-memory",
-                (false, false) => unreachable!(),
-            };
-            // Refresh advice with explicit needed `--within` and/or `--memory`
-            // (covering coarse + next step so the command works on a fresh ledger too).
-            let total_needed_within =
-                recommended_within_secs(elapsed_s.max(coarse.wall_s) + next_step.estimated_wall_s);
-            let within_flag = (needs_more_time || total_needed_within > file_wall_s)
-                .then_some(total_needed_within);
-            let mem_flag = (next_step.required_memory_bytes > file_mem_bytes)
-                .then_some(next_step.required_memory_bytes);
-            let cmd = template.render_until_decided(within_flag, mem_flag);
+        if let Some((reason, cmd)) = template.retry_for_shortfall(
+            &next_step,
+            elapsed_s,
+            effective_wall_s,
+            effective_mem_bytes,
+        ) {
+            stop_reason = reason;
             let est_human = format_duration_human(next_step.estimated_wall_s);
             let budget_clause = if (effective_wall_s - file_wall_s).abs() < 1e-6
                 && effective_mem_bytes == file_mem_bytes
@@ -2063,50 +2473,64 @@ pub(crate) fn run_cooling_until_decided(
         }
 
         tried_kinds.push(next_step.kind);
+        let step_start = Instant::now();
         let escalated = escalate_cooling_project(
             &current_decoded,
             Some(next_step.kind),
             remaining_wall_s,
-            effective_mem_bytes.max(next_step.required_memory_bytes),
+            effective_mem_bytes,
         )?;
-        ensure_escalated_geometry_imported(ledger, &base_run_id, &escalated)?;
-
-        let step_start = std::time::Instant::now();
-        let mut step_clock = move || step_start.elapsed().as_secs_f64();
         let mut step_progress = Vec::new();
-        let next_outcome = crate::solve::run_solve(
+        let attempt = cooling_attempt(
             ledger,
-            &gate,
-            &mut step_clock,
             &escalated,
             cards,
+            GeometryBasis::CompletedRun(&base_run_id),
+            &template.reuse,
+            end,
             &mut step_progress,
-        )?;
+        );
         let actual_s = step_start.elapsed().as_secs_f64();
+        let mut log = SettleStepLog::retry(step_idx, &selected, &next_step, actual_s);
+        let next_outcome = match attempt {
+            Ok(outcome) => outcome,
+            Err(err) if err.code == "cli-solve-budget" => {
+                log.run_id = err.run.unwrap_or_default();
+                log.verdict = "budget-exceeded".into();
+                steps.push(log);
+                stop_reason = "budget-exceeded-mid-run";
+                advice = Some(err.what);
+                next_cmd = None;
+                break;
+            }
+            Err(err) => return Err(err),
+        };
 
-        if !matches!(next_outcome.status, crate::solve::SolveRunStatus::Completed) {
-            steps.push(SettleStepLog {
-                step: step_idx,
-                candidate: next_step.kind.action_id().to_string(),
-                predicted_cost_s: Some(next_step.estimated_wall_s),
-                actual_cost_s: actual_s,
-                verdict: "budget-exceeded".to_string(),
-                qoi_value: None,
-                unit: coarse.unit.clone(),
-                run_id: next_outcome.run.clone(),
-            });
-            stop_reason = "budget-exceeded-mid-run";
+        log.run_id.clone_from(&next_outcome.run);
+        if let Some((reason, message)) = log.interrupted_retry(&next_outcome.status) {
+            steps.push(log);
+            stop_reason = reason;
+            if !matches!(
+                next_outcome.status,
+                SolveRunStatus::BudgetExceeded {
+                    resource: "wall-seconds",
+                    ..
+                }
+            ) {
+                advice = Some(message);
+                next_cmd = None;
+                break;
+            }
             let needed_within = recommended_within_secs(elapsed_s + actual_s * 1.5);
             let mem_flag = (next_step.required_memory_bytes > file_mem_bytes)
                 .then_some(next_step.required_memory_bytes);
             let cmd = template.render_until_decided(Some(needed_within), mem_flag);
             advice = Some(format!(
-                "Stopped during `{}` after {:.1}s because the wall budget ({}) was exhausted; keeping the coarse answer ({:.6} {}). Re-run `{cmd}` to finish.",
+                "Stopped during `{}` after {:.1}s at the wall budget ({}). The coarse answer is {}. Retry with `{cmd}`.",
                 next_step.kind.action_id(),
                 actual_s,
                 format_budget_duration(effective_wall_s),
-                coarse.qoi_value,
-                coarse.unit,
+                coarse.display_value(),
             ));
             next_cmd = Some(cmd);
             break;
@@ -2121,42 +2545,26 @@ pub(crate) fn run_cooling_until_decided(
             ledger,
             &run_hex,
             Some(&current_decoded.spec),
-            Some(&current_outcome.stages),
+            Some((&current_outcome.stages, &current_outcome.recompute, actual_s)),
             Some(template),
         ) {
-            steps.push(SettleStepLog {
-                step: step_idx,
-                candidate: next_step.kind.action_id().to_string(),
-                predicted_cost_s: Some(next_step.estimated_wall_s),
-                actual_cost_s: if new_answer.wall_s > 0.0 {
-                    new_answer.wall_s
-                } else {
-                    actual_s
-                },
-                verdict: new_answer.verdict.clone(),
-                qoi_value: Some(new_answer.qoi_value),
-                unit: new_answer.unit.clone(),
-                run_id: run_hex,
-            });
+            log.record_result(&new_answer);
+            steps.push(log);
             plan = new_plan;
+            selected = new_answer.requirement_id;
             advice = new_advice;
             next_cmd = new_cmd;
-            if plan.is_decided() {
-                stop_reason = "decided";
+            if let Some(reason) = plan.stop_reason(step_idx) {
+                stop_reason = reason;
                 break;
             }
         } else {
-            steps.push(SettleStepLog {
-                step: step_idx,
-                candidate: next_step.kind.action_id().to_string(),
-                predicted_cost_s: Some(next_step.estimated_wall_s),
-                actual_cost_s: actual_s,
-                verdict: "completed".to_string(),
-                qoi_value: None,
-                unit: coarse.unit.clone(),
-                run_id: run_hex,
-            });
-            stop_reason = "completed";
+            steps.push(log);
+            advice = Some(format!(
+                "Cannot read the retained decision for run {run_hex}."
+            ));
+            next_cmd = None;
+            stop_reason = "run-incomplete";
             break;
         }
     }
@@ -2184,27 +2592,63 @@ pub(crate) struct AssemblySettleRun {
     pub(crate) stop_reason: &'static str,
 }
 
-/// Rewrite an assembly s-expression in memory for one `--until-decided` step.
+/// The ordinary run and the first settlement attempt must admit the very
+/// same bytes. Keep the original input when an override is a no-op.
+pub(crate) fn assembly_input(
+    bytes: &[u8],
+    opts: SettleOptions,
+) -> Result<std::borrow::Cow<'_, [u8]>, SolveRefusal> {
+    if opts.within_s.is_none() && opts.memory_bytes.is_none() {
+        return Ok(std::borrow::Cow::Borrowed(bytes));
+    }
+    let header = crate::assembly_run::cli::parse_assembly_header(bytes).map_err(budget_refusal)?;
+    let wall = header
+        .wall_budget_s
+        .ok_or_else(|| budget_refusal("missing assembly wall budget"))?;
+    let mem = header
+        .mem_budget_bytes
+        .ok_or_else(|| budget_refusal("missing assembly memory budget"))?;
+    let effective = (
+        opts.within_s.unwrap_or(wall),
+        opts.memory_bytes.unwrap_or(mem),
+    );
+    if effective == (wall, mem) {
+        return Ok(std::borrow::Cow::Borrowed(bytes));
+    }
+    let text = std::str::from_utf8(bytes).map_err(|e| budget_refusal(e.to_string()))?;
+    escalate_assembly_source(text, None, effective.0, effective.1)
+        .map(std::borrow::Cow::Owned)
+        .map_err(budget_refusal)
+}
+
+/// Rewrite an assembly in memory for one `--until-decided` step.
 pub(crate) fn escalate_assembly_source(
     source: &str,
     step_kind: Option<ComputerStepKind>,
     wall_budget_s: f64,
     memory_bytes: u64,
 ) -> Result<Vec<u8>, String> {
-    let mut ast = fs_ir::sexpr::parse(source).map_err(|e| format!("parse error: {e}"))?;
+    let mut ast = if source.trim_start().starts_with(['{', '[']) {
+        fs_ir::json::parse(source)
+    } else {
+        fs_ir::sexpr::parse(source)
+    }
+    .map_err(|e| format!("parse error: {e}"))?;
     let fs_ir::ast::NodeKind::List(ref mut items) = ast.kind else {
         return Err("assembly root is not a list".to_string());
     };
-    let wall_val = wall_budget_s.max(0.01);
+    if !wall_budget_s.is_finite() || wall_budget_s <= 0.0 || memory_bytes == 0 {
+        return Err("time and memory must both be positive and finite".into());
+    }
+    let wall_val = wall_budget_s;
     let wall_qty = fs_ir::ast::Node::synthetic(fs_ir::ast::NodeKind::Qty {
         value: wall_val,
         dims: fs_qty::Dims([0, 0, 1, 0, 0, 0]),
         text: format!("{wall_val}s"),
     });
-    let mem_mib = memory_bytes.div_ceil(MIB).max(1);
     let mem_count = fs_ir::ast::Node::synthetic(fs_ir::ast::NodeKind::Count {
-        value: fs_ir::ast::CountValue::Exact(u128::from(mem_mib)),
-        unit: fs_ir::ast::CountUnit::MiB,
+        value: fs_ir::ast::CountValue::Exact(u128::from(memory_bytes)),
+        unit: fs_ir::ast::CountUnit::B,
     });
     let mut saw_precision = false;
     for clause in items.iter_mut().skip(2) {
@@ -2271,9 +2715,13 @@ pub(crate) fn escalate_assembly_source(
             ],
         )));
     }
-    fs_ir::sexpr::print_checked(&ast)
-        .map(String::into_bytes)
-        .map_err(|e| format!("canonical print error: {e}"))
+    let rewritten = fs_ir::sexpr::print_checked(&ast)
+        .map_err(|e| format!("canonical print error: {e}"))?;
+    let check = crate::assembly_run::cli::parse_assembly_header(rewritten.as_bytes())?;
+    if check.wall_budget_s != Some(wall_budget_s) || check.mem_budget_bytes != Some(memory_bytes) {
+        return Err("the assembly cannot represent the requested wall or memory budget".into());
+    }
+    Ok(rewritten.into_bytes())
 }
 
 /// Drive `--until-decided` on an `(assembly ...)` input.
@@ -2300,61 +2748,49 @@ pub(crate) fn run_assembly_until_decided(
     let effective_wall_s = opts.within_s.unwrap_or(file_wall_s);
     let effective_mem_bytes = opts.memory_bytes.unwrap_or(file_mem_bytes);
 
-    // Step 0: always run the unmodified file first so it deduplicates against
-    // any prior `frankensim run` and returns the coarse answer honestly before
-    // enforcing `--within`/`--memory` on escalation steps.
-    let step0_start = std::time::Instant::now();
-    let mut clock0 = move || step0_start.elapsed().as_secs_f64();
-    let (mut current_outcome, mut current_progress) = crate::assembly_run::run_assembly(
-        ledger,
-        bytes,
-        packs,
-        analysis,
-        &mut clock0,
-        crate::assembly_run::AssemblyCancelPlan::default(),
-    )?;
-    let step0_actual_s = step0_start.elapsed().as_secs_f64();
+    let end = deadline(started_all, effective_wall_s)?;
+    let source = assembly_input(bytes, opts)?;
+    let mut clock0 = move || started_all.elapsed().as_secs_f64();
+    let (mut current_outcome, mut current_progress) =
+        crate::assembly_run::run_assembly_with_options(
+            ledger,
+            &source,
+            packs,
+            analysis,
+            &mut clock0,
+            crate::assembly_run::AssemblyCancelPlan::default(),
+            template.reuse.clone(),
+            Some(end),
+        )?;
+    let step0_actual_s = started_all.elapsed().as_secs_f64();
 
-    if !matches!(current_outcome.status, crate::solve::SolveRunStatus::Completed) {
-        let stop_reason = match current_outcome.status {
-            crate::solve::SolveRunStatus::BudgetExceeded { .. } => "budget-exceeded-coarse",
-            crate::solve::SolveRunStatus::Cancelled => "cancelled",
-            crate::solve::SolveRunStatus::Completed => unreachable!(),
-        };
+    if let Some((log, stop_reason, advice)) =
+        SettleStepLog::interrupted_coarse(&current_outcome, step0_actual_s)
+    {
         return Ok(AssemblySettleRun {
             final_outcome: current_outcome,
             final_progress: current_progress,
             coarse: None,
-            steps: vec![SettleStepLog {
-                step: 0,
-                candidate: "coarse-initial".to_string(),
-                predicted_cost_s: None,
-                actual_cost_s: step0_actual_s,
-                verdict: stop_reason.to_string(),
-                qoi_value: None,
-                unit: "SI".to_string(),
-                run_id: String::new(),
-            }],
-            advice: Some(format!(
-                "Stopped during the coarse assembly run because the allowed wall budget ({}) was exceeded.",
-                format_budget_duration(effective_wall_s)
-            )),
+            steps: vec![log],
+            advice: Some(advice),
             next_command: None,
             stop_reason,
         });
     }
 
-    let mut current_source = String::from_utf8(bytes.to_vec()).unwrap_or_default();
-    let Some((mut plan, mut advice, mut next_cmd, coarse)) = inspect_completed_assembly_run(
+    let mut current_source =
+        String::from_utf8(source.into_owned()).map_err(|err| budget_refusal(err.to_string()))?;
+    let Some((mut plan, mut advice, mut next_cmd, mut coarse)) = inspect_completed_assembly_run(
         ledger,
         &current_outcome.run,
-        Some(&current_source),
-        analysis.as_str(),
-        file_wall_s,
-        file_mem_bytes,
-        Some(&current_outcome.stages),
+        Some((
+            &current_outcome.stages,
+            &current_outcome.recompute,
+            step0_actual_s,
+        )),
         Some(template),
-    ) else {
+    )?
+    else {
         return Ok(AssemblySettleRun {
             final_outcome: current_outcome,
             final_progress: current_progress,
@@ -2366,53 +2802,42 @@ pub(crate) fn run_assembly_until_decided(
         });
     };
 
+    coarse.wall_s = step0_actual_s;
     let mut steps = vec![SettleStepLog {
         step: 0,
+        requirement_id: Some(coarse.requirement_id.clone()),
+        action_requirement_id: None,
         candidate: "coarse-initial".to_string(),
         predicted_cost_s: None,
-        actual_cost_s: if coarse.wall_s > 0.0 {
-            coarse.wall_s
-        } else {
-            step0_actual_s
-        },
+        actual_cost_s: step0_actual_s,
         verdict: coarse.verdict.clone(),
-        qoi_value: Some(coarse.qoi_value),
+        qoi_value: coarse.qoi_value,
         unit: coarse.unit.clone(),
         run_id: current_outcome.run.clone(),
     }];
 
     let mut announced_live = false;
-    let mut stop_reason = "decided";
+    let mut selected = coarse.requirement_id.clone();
+    let mut stop_reason = "step-limit";
 
     for step_idx in 1..=MAX_SETTLE_STEPS {
-        if plan.is_decided() {
-            stop_reason = "decided";
+        if let Some(reason) = plan.stop_reason(step_idx - 1) {
+            stop_reason = reason;
             break;
         }
-        let Some(next_step) = plan.cheapest_computer().cloned() else {
-            stop_reason = match plan.primary_action() {
-                Some(SettlementAction::Physical(_)) => "physical-measurement-required",
-                _ => "no-computer-step",
-            };
-            break;
-        };
+        let next_step = plan
+            .cheapest_computer()
+            .expect("continuing plan has a step")
+            .clone();
         let elapsed_s = started_all.elapsed().as_secs_f64();
         let remaining_wall_s = (effective_wall_s - elapsed_s).max(0.0);
-        let needs_more_time = next_step.estimated_wall_s > remaining_wall_s;
-        let needs_more_mem = next_step.required_memory_bytes > effective_mem_bytes;
-        if needs_more_time || needs_more_mem {
-            stop_reason = match (needs_more_time, needs_more_mem) {
-                (true, true) => "budget-time-and-memory",
-                (true, false) => "budget-time",
-                (false, true) => "budget-memory",
-                (false, false) => unreachable!(),
-            };
-            let needed_within =
-                recommended_within_secs(elapsed_s.max(coarse.wall_s) + next_step.estimated_wall_s);
-            let within_flag = (needs_more_time || needed_within > file_wall_s).then_some(needed_within);
-            let mem_flag = (next_step.required_memory_bytes > file_mem_bytes)
-                .then_some(next_step.required_memory_bytes);
-            let cmd = template.render_until_decided(within_flag, mem_flag);
+        if let Some((reason, cmd)) = template.retry_for_shortfall(
+            &next_step,
+            elapsed_s,
+            effective_wall_s,
+            effective_mem_bytes,
+        ) {
+            stop_reason = reason;
             advice = Some(format!(
                 "Cannot tell yet: {}. `{cmd}` should settle it in about {}. The allowed budget is {} and {}.",
                 next_step.gap_description,
@@ -2427,76 +2852,78 @@ pub(crate) fn run_assembly_until_decided(
             eprintln!("{}", coarse.format_line());
             announced_live = true;
         }
-        let Ok(next_bytes) = escalate_assembly_source(
+        let step_start = Instant::now();
+        let next_bytes = escalate_assembly_source(
             &current_source,
             Some(next_step.kind),
             remaining_wall_s,
-            effective_mem_bytes.max(next_step.required_memory_bytes),
-        ) else {
-            stop_reason = "no-computer-step";
-            break;
-        };
-        let step_start = std::time::Instant::now();
+            effective_mem_bytes,
+        )
+        .map_err(budget_refusal)?;
         let mut step_clock = move || step_start.elapsed().as_secs_f64();
-        let (next_outcome, next_progress) = crate::assembly_run::run_assembly(
+        let attempt = crate::assembly_run::run_assembly_with_options(
             ledger,
             &next_bytes,
             packs,
             analysis,
             &mut step_clock,
             crate::assembly_run::AssemblyCancelPlan::default(),
-        )?;
+            template.reuse.clone(),
+            Some(end),
+        );
         let actual_s = step_start.elapsed().as_secs_f64();
-        if !matches!(next_outcome.status, crate::solve::SolveRunStatus::Completed) {
-            steps.push(SettleStepLog {
-                step: step_idx,
-                candidate: next_step.kind.action_id().to_string(),
-                predicted_cost_s: Some(next_step.estimated_wall_s),
-                actual_cost_s: actual_s,
-                verdict: "budget-exceeded".to_string(),
-                qoi_value: None,
-                unit: coarse.unit.clone(),
-                run_id: next_outcome.run.clone(),
-            });
-            stop_reason = "budget-exceeded-mid-run";
+        let mut log = SettleStepLog::retry(step_idx, &selected, &next_step, actual_s);
+        let (next_outcome, next_progress) = match attempt {
+            Ok(result) => result,
+            Err(err) if err.code == "cli-solve-budget" => {
+                log.run_id = err.run.unwrap_or_default();
+                log.verdict = "budget-exceeded".into();
+                steps.push(log);
+                stop_reason = "budget-exceeded-mid-run";
+                advice = Some(err.what);
+                next_cmd = None;
+                break;
+            }
+            Err(err) => return Err(err),
+        };
+        log.run_id.clone_from(&next_outcome.run);
+        if let Some((reason, message)) = log.interrupted_retry(&next_outcome.status) {
+            steps.push(log);
+            stop_reason = reason;
+            advice = Some(message);
+            next_cmd = None;
             break;
         }
-        current_source = String::from_utf8(next_bytes).unwrap_or_default();
+        current_source =
+            String::from_utf8(next_bytes).map_err(|err| budget_refusal(err.to_string()))?;
         current_outcome = next_outcome;
         current_progress = next_progress;
-        if let Some((new_plan, new_advice, new_cmd, new_answer)) = inspect_completed_assembly_run(
-            ledger,
-            &current_outcome.run,
-            Some(&current_source),
-            analysis.as_str(),
-            file_wall_s,
-            file_mem_bytes,
-            Some(&current_outcome.stages),
-            Some(template),
-        ) {
-            steps.push(SettleStepLog {
-                step: step_idx,
-                candidate: next_step.kind.action_id().to_string(),
-                predicted_cost_s: Some(next_step.estimated_wall_s),
-                actual_cost_s: if new_answer.wall_s > 0.0 {
-                    new_answer.wall_s
-                } else {
-                    actual_s
-                },
-                verdict: new_answer.verdict.clone(),
-                qoi_value: Some(new_answer.qoi_value),
-                unit: new_answer.unit.clone(),
-                run_id: current_outcome.run.clone(),
-            });
+        if let Ok(Some((new_plan, new_advice, new_cmd, new_answer))) =
+            inspect_completed_assembly_run(
+                ledger,
+                &current_outcome.run,
+                Some((&current_outcome.stages, &current_outcome.recompute, actual_s)),
+                Some(template),
+            )
+        {
+            log.record_result(&new_answer);
+            steps.push(log);
             plan = new_plan;
+            selected = new_answer.requirement_id;
             advice = new_advice;
             next_cmd = new_cmd;
-            if plan.is_decided() {
-                stop_reason = "decided";
+            if let Some(reason) = plan.stop_reason(step_idx) {
+                stop_reason = reason;
                 break;
             }
         } else {
-            stop_reason = "completed";
+            steps.push(log);
+            advice = Some(format!(
+                "Cannot read the retained decision for run {}.",
+                current_outcome.run
+            ));
+            next_cmd = None;
+            stop_reason = "run-incomplete";
             break;
         }
     }
@@ -2549,17 +2976,23 @@ fn parse_named_groups(val: Option<&JsonValue>) -> Vec<NamedFaceGroup> {
     groups
 }
 
-fn parse_report_requirements_and_terms(
-    root: &JsonValue,
-) -> (Vec<RequirementReportItem>, Vec<BudgetTermItem>) {
+pub(crate) fn cooling_requirements(
+    receipt: &JsonValue,
+    report: &JsonValue,
+) -> Option<(Vec<RequirementReportItem>, Vec<BudgetTermItem>)> {
     let mut requirements = Vec::new();
-    for r in root
-        .get("requirements")
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
-    {
-        let unmeasured_terms = r
+    let labels = report.get("requirements")?.as_array()?;
+    let retained = receipt.get("requirements")?.as_array()?;
+    if retained.len() != labels.len() {
+        return None;
+    }
+    for r in retained {
+        let id = r.str_field("id")?;
+        let label = labels.iter().find(|row| row.str_field("id") == Some(id))?;
+        if label.str_field("outcome")? != r.str_field("outcome")? {
+            return None;
+        }
+        let unmeasured_terms = label
             .get("unmeasured_terms")
             .and_then(JsonValue::as_array)
             .map(|a| {
@@ -2569,62 +3002,76 @@ fn parse_report_requirements_and_terms(
             })
             .unwrap_or_default();
         requirements.push(RequirementReportItem {
-            id: r.str_field("id").unwrap_or("").to_string(),
-            qoi: r.str_field("qoi").unwrap_or("").to_string(),
-            region: r.str_field("region").unwrap_or("").to_string(),
-            effective_limit: r.f64_field("effective_limit").unwrap_or(f64::NAN),
-            required_margin: r.f64_field("required_margin").unwrap_or(0.0),
-            nominal_margin: r.f64_field("nominal_margin").unwrap_or(f64::NAN),
-            unit: r.str_field("unit").unwrap_or("kelvin").to_string(),
-            outcome: r.str_field("outcome").unwrap_or("indeterminate").to_string(),
+            id: id.to_string(),
+            qoi: label.str_field("qoi")?.to_string(),
+            region: label.str_field("region")?.to_string(),
+            effective_limit: r.f64_field("effective_limit_kelvin")?,
+            required_margin: r.f64_field("required_margin_kelvin")?,
+            nominal_margin: r.f64_field("nominal_margin_kelvin")?,
+            unit: label.str_field("unit")?.to_string(),
+            outcome: r.str_field("outcome")?.to_string(),
             unmeasured_terms,
-            decision_headroom: r.f64_field("decision_headroom"),
+            decision_headroom: label.f64_field("decision_headroom"),
         });
     }
     let mut terms = Vec::new();
-    for t in root
-        .get("budget_terms")
-        .and_then(JsonValue::as_array)
-        .into_iter()
-        .flatten()
-    {
-        terms.push(BudgetTermItem {
-            qoi: t.str_field("qoi").unwrap_or("").to_string(),
-            kind: t.str_field("kind").unwrap_or("").to_string(),
-            state: t.str_field("state").unwrap_or("no-data").to_string(),
-            value: t.f64_field("value"),
-            reason: t.str_field("reason").unwrap_or("").to_string(),
-            owner: t.str_field("owner").unwrap_or("").to_string(),
-        });
+    let descriptions = report.get("budget_terms")?.as_array()?;
+    // As in the report producer, the decision budget belongs to the first
+    // registered output. Its physical semantic can differ from its query name.
+    let outputs = receipt.get("qoi")?.as_array()?;
+    for (index, budget) in receipt.get("budget")?.as_array()?.iter().enumerate() {
+        let name = outputs.get(index)?.str_field("name")?;
+        for t in budget.get("terms")?.as_array()? {
+            let kind = t.str_field("kind")?;
+            let description = descriptions
+                .iter()
+                .find(|d| d.str_field("qoi") == Some(name) && d.str_field("kind") == Some(kind))?;
+            terms.push(BudgetTermItem {
+                qoi: name.to_string(),
+                kind: kind.to_string(),
+                state: t.str_field("state")?.to_string(),
+                value: t.f64_field("upper_kelvin").or_else(|| t.f64_field("value")),
+                reason: description.str_field("reason").unwrap_or("").to_string(),
+                owner: t.str_field("owner").unwrap_or("").to_string(),
+            });
+        }
     }
-    (requirements, terms)
+    Some((requirements, terms))
 }
 
 /// Re-import retained geometry from `base_hash`'s existing import op in `ledger`
 /// onto `target` (used when CLI `--within`/`--memory` overrides alter `project_hash`).
-pub(crate) fn reimport_for_overridden_project(
+fn reimport_for_overridden_project(
     ledger: &Ledger,
     base_hash: ContentHash,
     target: &DecodedProject,
+    gate: &CancelGate,
 ) -> Result<(), SolveRefusal> {
     if base_hash == target.hash() {
         return Ok(());
     }
-    if let Ok(base_import_op) = find_any_import_op_for_project(ledger, base_hash) {
-        reimport_from_op_id(ledger, base_import_op, target)?;
+    match find_any_import_op_for_project(ledger, base_hash, gate) {
+        Ok(op) => reimport_from_op_id(ledger, op, target, gate),
+        Err(e) if e.code == "cli-settle-import-not-found" => Ok(()),
+        Err(e) => Err(e),
     }
-    Ok(())
 }
 
 fn find_any_import_op_for_project(
     ledger: &Ledger,
     project_hash: ContentHash,
+    gate: &CancelGate,
 ) -> Result<i64, SolveRefusal> {
     let want_hex = project_hash.to_hex();
     let op_ids = ledger
         .visible_op_ids(fs_ledger::MAIN_BRANCH, None)
         .map_err(|e| SolveRefusal::plain("cli-settle-ledger", e.to_string(), "check ledger"))?;
     for op_id in op_ids.into_iter().rev() {
+        if gate.is_requested() {
+            return Err(budget_refusal(
+                "the wall allowance expired while finding the import",
+            ));
+        }
         let Ok(Some(row)) = ledger.op(op_id) else {
             continue;
         };
@@ -2660,6 +3107,7 @@ fn reimport_from_op_id(
     ledger: &Ledger,
     import_op: i64,
     target: &DecodedProject,
+    gate: &CancelGate,
 ) -> Result<(), SolveRefusal> {
     let op_row = ledger
         .op(import_op)
@@ -2728,15 +3176,12 @@ fn reimport_from_op_id(
         ));
     }
     let mut raw = RawGeometryLibrary::new();
+    let mut remaining = import_limits(&target.spec).max_total_source_bytes;
     for ((artifact, arow), srow) in geometry.iter().zip(summary_rows).zip(ir_sources) {
         let raw_hex = arow.str_field("raw_source").ok_or_else(|| {
             SolveRefusal::plain("cli-settle-raw", "missing raw_source", "re-run import")
         })?;
-        let raw_bytes = ContentHash::from_hex(raw_hex)
-            .and_then(|h| ledger.get_artifact(&h).ok().flatten())
-            .ok_or_else(|| {
-                SolveRefusal::plain("cli-settle-raw", "missing raw bytes", "re-run import")
-            })?;
+        let raw_bytes = retained_geometry(ledger, raw_hex, &mut remaining, gate)?;
         let policy = srow.get("policy").ok_or_else(|| {
             SolveRefusal::plain("cli-settle-policy", "missing policy", "re-run import")
         })?;
@@ -2772,7 +3217,7 @@ fn reimport_from_op_id(
             );
         }
     }
-    run_import_with_cx(&target.spec, &raw, ledger, GeometryImportLimits::DEFAULT)
+    run_import_with_cx(&target.spec, &raw, ledger, gate)
 }
 
 #[cfg(test)]
@@ -2794,13 +3239,316 @@ mod tests {
         assert_eq!(parse_memory_bytes("256MiB").unwrap(), 256 * MIB);
         assert_eq!(parse_memory_bytes("1GiB").unwrap(), GIB);
         assert_eq!(parse_memory_bytes("67108864").unwrap(), 67_108_864);
+        assert_eq!(parse_memory_bytes("1.5MiB").unwrap(), 1_572_864);
+        assert_eq!(parse_memory_bytes("1.025KB").unwrap(), 1_025);
+        assert_eq!(
+            parse_memory_bytes("9007199254740993B").unwrap(),
+            9_007_199_254_740_993
+        );
+        assert!(parse_memory_bytes("1.00000000000000001B").is_err());
+        assert!(parse_memory_bytes("18446744073709551616B").is_err());
+        assert!(parse_duration_secs("1e-20s").is_err());
         assert!(parse_memory_bytes("0MiB").is_err());
         assert!(parse_memory_bytes("bogus").is_err());
     }
 
     #[test]
+    fn settlement_replays_precise_limits_and_preserves_input_identity() {
+        let bytes = include_bytes!("../../../examples/assemblies/steel316_heated_bar.fsim");
+        let mut opts = SettleOptions {
+            until_decided: true,
+            within_s: Some(120.0),
+            memory_bytes: Some(128 * MIB),
+        };
+        assert!(matches!(
+            assembly_input(bytes, opts).unwrap(),
+            std::borrow::Cow::Borrowed(_)
+        ));
+        opts.within_s = Some(0.001);
+        opts.memory_bytes = Some(MIB + 1);
+        let limited = assembly_input(bytes, opts).unwrap();
+        let header = crate::assembly_run::cli::parse_assembly_header(&limited).unwrap();
+        assert_eq!(
+            (header.wall_budget_s, header.mem_budget_bytes),
+            (opts.within_s, opts.memory_bytes)
+        );
+        assert!(assembly_input(b"(assembly \"incomplete\")", opts).is_err());
+        let mut reuse = RecomputeOptions::default();
+        reuse.force_reuse_stages.insert("lower".into());
+        reuse.force_slack_reuse = true;
+        let cmd = CommandTemplate::from_cli(
+            "run",
+            Path::new("case 1/bar.fsim"),
+            Path::new("ledger file.db"),
+            &[(CardPackKind::Material, PathBuf::from("steel pack"))],
+            Some(AssemblyAnalysisMode::Transient),
+            opts,
+            &reuse,
+        );
+        assert_eq!(
+            cmd.render_until_decided(None, None),
+            "frankensim run 'case 1/bar.fsim' 'ledger file.db' --analysis transient --materials 'steel pack' --until-decided --force-reuse lower --force-slack-reuse --within 0.001s --memory 1048577B"
+        );
+        let now = Instant::now();
+        assert!(remaining_seconds(now).is_err());
+        assert_eq!(
+            deadline(now, 0.001).unwrap() - now,
+            Duration::from_millis(1)
+        );
+    }
+
+    #[test]
+    fn settlement_witness_is_independent_of_row_order_units_and_display_rounding() {
+        let ctx = RunCostContext::Assembly {
+            analysis: "stationary".into(),
+            dt_s: None,
+            precision: "f64".into(),
+            file_wall_budget_s: 10.0,
+            file_memory_bytes: MIB,
+            has_higher_fidelity_rung: false,
+        };
+        let row = |id: &str, unit: &str, outcome: &str| RequirementReportItem {
+            id: id.into(),
+            qoi: format!("{id}.final"),
+            region: "bar".into(),
+            effective_limit: 4.0,
+            required_margin: 0.0,
+            nominal_margin: if unit == "W" { 1e-9 } else { 1e6 },
+            unit: unit.into(),
+            outcome: outcome.into(),
+            unmeasured_terms: vec![],
+            decision_headroom: None,
+        };
+        let inspect = |reqs: &[RequirementReportItem]| {
+            settle_requirements("test", reqs, &[], &ctx, None, None, |_| {
+                (None, RequirementRelation::AtLeast)
+            })
+        };
+        assert!(inspect(&[]).is_none());
+        for (a, b, verdict, id) in [
+            ("pass", "pass", "satisfied", "heat"),
+            ("pass", "fail", "violated", "temp"),
+            ("fail", "indeterminate", "violated", "heat"),
+            ("fail", "run-incomplete", "run-incomplete", "temp"),
+            ("pass", "indeterminate", "indeterminate", "temp"),
+        ] {
+            let mut rows = [row("heat", "W", a), row("temp", "K", b)];
+            let (plan, _, cmd, answer) = inspect(&rows).unwrap();
+            assert_eq!(answer.verdict, verdict);
+            assert_eq!(answer.requirement_id, id);
+            assert!(answer.qoi_value.is_none() && answer.to_json().contains("\"value\":null"));
+            assert_eq!(
+                plan.is_decided(),
+                matches!(verdict, "satisfied" | "violated")
+            );
+            assert!(cmd.is_none());
+            rows.reverse();
+            assert_eq!(inspect(&rows).unwrap().3, answer);
+        }
+    }
+
+    #[test]
+    fn unresolved_final_step_never_claims_a_decision() {
+        let ctx = RunCostContext::Cooling {
+            base_tets: 32,
+            fidelity: "auto".into(),
+            tolerance_rel: 1e-6,
+            file_wall_budget_s: 60.0,
+            file_memory_bytes: 64 * MIB,
+            is_transient: false,
+            roundoff_supported: false,
+        };
+        let req = RequirementReportItem {
+            id: "limit".into(),
+            qoi: "temperature".into(),
+            region: "metal".into(),
+            effective_limit: 302.0,
+            required_margin: 0.0,
+            nominal_margin: 1.0,
+            unit: "K".into(),
+            outcome: "indeterminate".into(),
+            unmeasured_terms: vec!["discretization".into()],
+            decision_headroom: Some(1.0),
+        };
+        let (plan, _, _, mut answer) =
+            settle_requirements("test", &[req], &[], &ctx, None, None, |_| {
+                (Some(301.0), RequirementRelation::AtMost)
+            })
+            .unwrap();
+        assert_eq!(plan.stop_reason(MAX_SETTLE_STEPS - 1), None);
+        assert_eq!(plan.stop_reason(MAX_SETTLE_STEPS), Some("step-limit"));
+        let mut step = SettleStepLog::retry(1, "limit", plan.cheapest_computer().unwrap(), 0.7);
+        assert!(step.qoi_value.is_none() && step.requirement_id.is_none());
+        answer.requirement_id = "heat".into();
+        answer.qoi_value = Some(3.1221007073715557);
+        answer.unit = "W".into();
+        step.record_result(&answer);
+        let result = JsonValue::parse(&step.to_json()).unwrap();
+        assert_eq!(result.str_field("action_requirement_id"), Some("limit"));
+        assert_eq!(result.str_field("requirement_id"), Some("heat"));
+        assert_eq!(result.str_field("unit"), Some("W"));
+        assert_eq!(result.f64_field("qoi_value"), answer.qoi_value);
+    }
+
+    #[test]
+    fn a_cached_solve_is_priced_at_execution_cost_for_a_new_fidelity() {
+        let timing = StageTimingSummary {
+            total_wall_s: 0.21,
+            solve_wall_s: 0.01,
+            other_wall_s: 0.2,
+        };
+        let records = [StageRecomputeRecord {
+            stage: "conduction".into(),
+            input_hash: String::new(),
+            disposition: crate::recompute_fork::StageRecomputeDisposition::ReusedExact {
+                source_run: "original".into(),
+            },
+            slack: None,
+            seconds_saved: 4.0,
+            mesh_reused: true,
+            mesh_seconds_saved: 0.0,
+        }];
+        assert_eq!(timing.for_refinement("run", &records, 0.0), timing);
+        let next = timing.for_refinement("conduction", &records, 0.21);
+        assert_eq!(next.total_wall_s, 4.2);
+        let slower_ledger = timing.for_refinement("conduction", &records, 3.21);
+        assert!((slower_ledger.total_wall_s - 7.2).abs() < 1e-12);
+        let extra = estimate_cooling_ladder_wall_s(&slower_ledger, 713)
+            - estimate_cooling_ladder_wall_s(&next, 713);
+        assert!((extra - 3.0).abs() < 1e-12);
+        assert!(estimate_cooling_ladder_wall_s(&next, 713) > 60.0);
+        assert!(estimate_cooling_ladder_wall_s(&timing, 713) < 1.0);
+    }
+
+    #[test]
+    fn assembly_deadline_and_external_cancel_leave_only_the_authorized_prefix() {
+        use crate::assembly_run::{AssemblyCancelPlan, AssemblyStage, run_assembly_with_options};
+        use crate::solve::SolveRunId;
+        let ledger = Ledger::open(":memory:").unwrap();
+        let packs = crate::CardPackSet::admit(vec![crate::RawCardPack {
+            kind: CardPackKind::Material,
+            source: "steel".into(),
+            bytes: include_bytes!("../../../examples/system/steel316/stainless-316-nasa.fsmcdpk")
+                .to_vec(),
+            expect: None,
+        }])
+        .unwrap();
+        let bar = include_bytes!("../../../examples/assemblies/steel316_heated_bar.fsim");
+        let attempt = |end, cancel, clock: &mut dyn FnMut() -> f64| {
+            run_assembly_with_options(
+                &ledger,
+                bar,
+                &packs,
+                AssemblyAnalysisMode::Transient,
+                clock,
+                AssemblyCancelPlan {
+                    cancel_pre_publish: cancel,
+                    cancel_after: None,
+                },
+                RecomputeOptions::default(),
+                Some(end),
+            )
+        };
+        let expired = attempt(Instant::now(), None, &mut || {
+            panic!("started after deadline")
+        })
+        .unwrap_err();
+        assert_eq!(expired.code, "cli-solve-budget");
+        let mut time = 0.0;
+        let cancelled = attempt(
+            deadline(Instant::now(), 120.0).unwrap(),
+            Some(AssemblyStage::Plan),
+            &mut || {
+                time += 0.1;
+                time
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            (cancelled.code, cancelled.stage),
+            ("cli-solve-cancelled", Some("plan"))
+        );
+        let timed_out = expired_attempt(cancelled);
+        assert_eq!(
+            (timed_out.code, timed_out.stage),
+            ("cli-solve-budget", Some("plan"))
+        );
+        let run = SolveRunId::parse_hex(&timed_out.run.unwrap()).unwrap();
+        let prefix = crate::assembly_run::explain_assembly_run(&ledger, run).unwrap();
+        assert_eq!(prefix.stages_completed, 2);
+        assert!(prefix.plan_json.is_none() && prefix.qoi_budget_json.is_none());
+        assert!(matches!(
+            inspect_completed_assembly_run(&ledger, &prefix.run, None, None),
+            Err(e) if e.code == "cli-settle-receipt"
+        ));
+    }
+
+    #[test]
+    fn interrupted_coarse_run_identifies_the_prefix_and_the_limiting_resource() {
+        let mut outcome = SolveOutcome {
+            run: "a5".repeat(32),
+            status: SolveRunStatus::BudgetExceeded {
+                resource: "memory-bytes",
+                used: 1025.0,
+                granted: 1024.0,
+            },
+            stages: vec![],
+            prior_stages: 2,
+            run_receipt: None,
+            recompute: vec![],
+        };
+        let (log, stop, advice) = SettleStepLog::interrupted_coarse(&outcome, 0.25).unwrap();
+        assert_eq!(log.run_id, outcome.run);
+        assert!(log.qoi_value.is_none() && log.requirement_id.is_none());
+        assert_eq!(stop, "budget-exceeded-coarse");
+        assert!(advice.contains("memory-bytes") && advice.contains("1024"));
+        outcome.status = SolveRunStatus::Cancelled;
+        let (_, stop, advice) = SettleStepLog::interrupted_coarse(&outcome, 0.25).unwrap();
+        assert_eq!(stop, "cancelled");
+        assert!(!advice.contains("budget"));
+    }
+
+    #[test]
+    fn retry_checks_remaining_time_and_respects_the_tighter_memory_override() {
+        let template = CommandTemplate::from_cli(
+            "solve",
+            Path::new("case one.fsim"),
+            Path::new("ledger db"),
+            &[],
+            None,
+            SettleOptions {
+                until_decided: true,
+                within_s: Some(10.0),
+                memory_bytes: Some(MIB),
+            },
+            &RecomputeOptions::default(),
+        );
+        let step = ComputerStep {
+            kind: ComputerStepKind::RefineMeshLadder,
+            unknown: Uk::Discretization,
+            estimated_wall_s: 3.0,
+            required_memory_bytes: 2 * MIB,
+            required_magnitude: 1.0,
+            work_multiplier: 1.0,
+            unit: "K".into(),
+            gap_description: "mesh".into(),
+        };
+        assert!(
+            template
+                .retry_for_shortfall(&step, 7.0, 10.0, 2 * MIB)
+                .is_none()
+        );
+        let (reason, cmd) = template.retry_for_shortfall(&step, 7.0, 10.0, MIB).unwrap();
+        assert_eq!(reason, "budget-memory");
+        assert!(cmd.ends_with("--within 10s --memory 2MiB"), "{cmd}");
+        let (reason, cmd) = template.retry_for_shortfall(&step, 8.0, 10.0, MIB).unwrap();
+        assert_eq!(reason, "budget-time-and-memory");
+        assert!(cmd.ends_with("--within 30s --memory 2MiB"), "{cmd}");
+    }
+
+    #[test]
     fn cooling_ladder_estimator_is_within_factor_of_two_on_four_measured_examples() {
-        // Empirical measurements on this repo's debug binary (both subprocess
+// Empirical measurements on this repo's debug binary (both subprocess
         // and pure in-process ledger stage timings across 4 distinct examples):
         // (name, base_tets, auto_other_s, auto_cond_s, actual_ladder_total_s)
         let examples = [

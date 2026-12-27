@@ -530,7 +530,7 @@ fn decode_refusal(raw: &RawCardPack, error: &PackError) -> CardPackRefusal {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     use fs_evidence::ValidityDomain;
@@ -557,7 +557,7 @@ mod tests {
     /// reconstructed card. `pack_id` lives only in the nested claim pack
     /// envelope, so changing it alone produces different pack bytes carrying
     /// the *same* card — exactly the conflict the library key cannot absorb.
-    fn material_bytes(chemistry: &str, pack_id: &str) -> Vec<u8> {
+    pub(crate) fn material_bytes(chemistry: &str, pack_id: &str) -> Vec<u8> {
         let state = MaterialStateId {
             chemistry: chemistry.to_string(),
             phase: "wrought".to_string(),

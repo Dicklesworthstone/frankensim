@@ -82,6 +82,8 @@ const PROXIMATE_KEYS: [&str; 18] = [
 pub struct FoodCard {
     /// Card id (the pack directory name, e.g. `potato-russet-fry-cut`).
     pub id: String,
+    /// Present when a kitchen uses an installed, normalized model pack.
+    pub(crate) pack_hash: Option<fs_blake3::ContentHash>,
     params: SmallMap<(String, String), f64>,
     validity: SmallMap<(String, String), (f64, f64)>,
 }
@@ -118,19 +120,92 @@ impl FoodCard {
                 _ => {}
             }
         }
-        let card = Self {
+        Self {
             id: id.to_owned(),
+            pack_hash: None,
             params,
             validity,
-        };
+        }
+        .checked()
+    }
+
+    /// Bind the same food laws from an FSMODPK. Parameter values are already in SI.
+    pub(crate) fn from_pack(id: &str, pack: &fs_matdb::NormalizedModelPack) -> FoodResult<Self> {
+        use fs_matdb::{InitialStatePolicy, ModelNormalizationTarget};
+        use fs_qty::Dims;
+        use fs_thermochem::caloric::sorption::GAB_ISOTHERM_LAW_ID_V1;
+
+        let mut params = SmallMap::new();
+        let mut validity = SmallMap::new();
+        let mut laws = Vec::new();
+        for model in pack.models() {
+            let group = match model.law.0.as_str() {
+                "kitchen-food-proximate-porous" => "proximate",
+                "kitchen-food-skin-vapour-permeance" => "skin",
+                GAB_ISOTHERM_LAW_ID_V1 => {
+                    GabIsothermV1::from_card(model)
+                        .map_err(|e| format!("food card {id}: invalid sorption model: {e:?}"))?;
+                    "sorption"
+                }
+                law => return Err(format!("food card {id}: unsupported law {law}")),
+            };
+            if laws.contains(&group)
+                || model.law_version != 1
+                || model.state_schema_version != 0
+                || model.initial_state != InitialStatePolicy::ZeroInternalState
+            {
+                return Err(format!(
+                    "food card {id}: expected a single stateless {group} v1 law"
+                ));
+            }
+            laws.push(group);
+            for (name, parameter) in &model.parameters {
+                let expected = match name.as_str() {
+                    "rho_ref_20c" | "rho_solid" => Dims([-3, 1, 0, 0, 0, 0]),
+                    "pc_entry" => Dims([-1, 1, -2, 0, 0, 0]),
+                    "permeability_k" | "permeability_k_liquid" => Dims([2, 0, 0, 0, 0, 0]),
+                    "t_f_k" | "melt_lo_k" | "melt_hi_k" => Dims([0, 0, 0, 1, 0, 0]),
+                    "permeance_cold" | "permeance_hot" => Dims([1, 0, -1, 0, 0, 0]),
+                    "delta_h_c" | "delta_h_k" => Dims([2, 1, -2, 0, 0, -1]),
+                    _ => Dims::NONE,
+                };
+                if parameter.dims != expected {
+                    return Err(format!("food card {id}: wrong unit for {group}.{name}"));
+                }
+                params.insert((group.to_owned(), name.clone()), parameter.value);
+            }
+            for (axis, bounds) in model.validity.bounds() {
+                validity.insert((group.to_owned(), axis.clone()), *bounds);
+            }
+        }
+        for receipt in pack.normalizations() {
+            if let ModelNormalizationTarget::ValidityBound { axis, .. } = receipt.target()
+                && axis == "T"
+                && receipt.dims() != Dims([0, 0, 0, 1, 0, 0])
+            {
+                return Err(format!(
+                    "food card {id}: temperature bounds must be in kelvin"
+                ));
+            }
+        }
+        Self {
+            id: id.to_owned(),
+            pack_hash: Some(pack.content_hash()),
+            params,
+            validity,
+        }
+        .checked()
+    }
+
+    fn checked(self) -> FoodResult<Self> {
         for key in PROXIMATE_KEYS {
-            card.get("proximate", key)?;
+            self.get("proximate", key)?;
         }
         for key in ["x_m", "c0", "delta_h_c", "k0", "delta_h_k"] {
-            card.get("sorption", key)?;
+            self.get("sorption", key)?;
         }
-        card.validity_range("sorption", "T")?;
-        Ok(card)
+        self.validity_range("sorption", "T")?;
+        Ok(self)
     }
 
     /// Parameter `name` of model `model`.
@@ -237,8 +312,8 @@ macro_rules! food_cards {
 }
 
 /// The food cards compiled into the build (bead `frankensim-jm0o9.2.2`), byte for byte the
-/// files under `data/matdb/kitchen-v1/foods/`: the 19 of the 70 that the repository's kitchens,
-/// references and tests name (21,483 bytes of text). [`find_food_card`] falls back to them when
+/// files under `data/matdb/kitchen-v1/foods/`: the 20 of the 70 that the repository's kitchens,
+/// references and tests name (22,593 bytes of text). [`find_food_card`] falls back to them when
 /// no card file is on disk.
 pub const EMBEDDED_FOOD_CARDS: &[(&str, &str)] = food_cards![
     "beef-brisket-flat",
@@ -246,6 +321,7 @@ pub const EMBEDDED_FOOD_CARDS: &[(&str, &str)] = food_cards![
     "beef-ribeye-steak",
     "beef-top-sirloin",
     "bread-dough-lean-70pct",
+    "bread-white-crumb",
     "carrot-raw",
     "cheese-cheddar-aged",
     "chicken-breast-skinless",
@@ -337,29 +413,46 @@ pub enum FoodGeometry {
         /// Radius [m].
         radius_m: f64,
     },
-    /// A prolate spheroid (a whole potato, say) of the volume of a sphere of `radius_m`, its long
-    /// axis `aspect` times its round one. It runs as [`prolate_shells`]: nested similar shells
-    /// with the spheroid's own surface and volume and a fitted shape factor.
+    /// A spheroid of the volume of a sphere of `radius_m`, its axis of revolution `aspect` times
+    /// its round one: above 1 an elongated body lying on its side (a whole potato), below 1 a
+    /// flattened one lying flat (a round loaf, a bun). It runs as [`spheroid_shells`]: nested
+    /// similar shells with the spheroid's own surface and volume and a fitted shape factor.
     Spheroid {
         /// Radius of the sphere of the same volume [m].
         radius_m: f64,
-        /// Long axis over round axis, in [1, 3].
+        /// Axis of revolution over round axis, in [0.2, 3].
         aspect: f64,
     },
 }
 
-/// Shape factor `kappa` of a prolate spheroid against its aspect (long axis over round axis).
-/// FITTED, not measured: at each aspect, the factor on the similar-shell conduction (see
-/// [`prolate_shells`]) for which a constant-property shells body's centre reaches theta = 0.5
-/// (Bi = h R / k = 2, `R` the equal-volume radius) at the same Fourier number as the converged
-/// prolate-spheroidal finite-volume solution of the same body (the reference of
-/// frankensim-jm0o9.1.12.8; recomputed by `prolate_shells_match_the_exact_spheroid` in
-/// tests/kitchen_oven_grade.rs). Divided by the aspect-1 value (0.998 62, the reference's own
-/// discretisation) so a sphere is exactly itself. Between the rows it is interpolated linearly.
-/// The fit holds the centre time within 2 % of the exact spheroid for Bi 1.5-3 and end points
-/// theta 0.3-0.6 at aspects up to about 2.2 (a dry oven's potato); far from it, at high Bi and
-/// early end points, the error passes 5 % (frankensim-jm0o9.2.13).
-const PROLATE_SHAPE_FACTOR: [(f64, f64); 9] = [
+/// Shape factor `kappa` of a spheroid against its aspect (axis of revolution over round axis).
+/// FITTED to exact conduction solutions, not measured: at each aspect, the factor on the
+/// similar-shell conduction (see [`spheroid_shells`]) for which a constant-property shells body's
+/// centre takes the same time as the converged finite-volume solution of the same body in
+/// spheroidal coordinates (recomputed by `spheroid_shells_match_the_exact_spheroid` in
+/// tests/kitchen_oven_grade.rs), divided by the aspect-1 value so a sphere is exactly itself.
+/// Between the rows it is interpolated linearly. The two halves are fitted where each is used:
+///
+/// - Elongated (frankensim-jm0o9.1.12.8): the centre reaching theta = 0.5 at Bi = h R / k = 2, `R`
+///   the equal-volume radius. The centre time holds within 2 % for Bi 1.5-3 and end points theta
+///   0.3-0.6 at aspects up to about 2.2 (a dry oven's potato); at high Bi and early end points the
+///   error passes 5 % (frankensim-jm0o9.2.13).
+/// - Flattened (frankensim-vnvos): the centre reaching theta = 1/16 under a surface held at its
+///   end temperature, which is how dough bakes: its face stays near water's boiling point while
+///   the inside comes up to it (20 to 95 C under a 100 C front). Away from there the centre time
+///   is off by up to 5 % at aspect 0.5, 8 % at 0.4 and 17 % at 0.23 (Bi 1 and up, theta 1/2 to
+///   1/16).
+const SPHEROID_SHAPE_FACTOR: [(f64, f64); 19] = [
+    (0.2, 0.892_4),
+    (0.25, 0.908_5),
+    (0.3, 0.924_8),
+    (0.35, 0.939_7),
+    (0.4, 0.952_7),
+    (0.5, 0.972_2),
+    (0.6, 0.984_9),
+    (0.7, 0.992_7),
+    (0.8, 0.997_2),
+    (0.9, 0.999_4),
     (1.0, 1.0),
     (1.25, 0.992_22),
     (1.5, 0.974_91),
@@ -371,34 +464,45 @@ const PROLATE_SHAPE_FACTOR: [(f64, f64); 9] = [
     (3.0, 0.901_07),
 ];
 
-/// [`PROLATE_SHAPE_FACTOR`] at `aspect` (linear between rows); `None` outside [1, 3].
+/// [`SPHEROID_SHAPE_FACTOR`] at `aspect` (linear between rows); `None` outside [0.2, 3].
 #[must_use]
-pub fn prolate_shape_factor(aspect: f64) -> Option<f64> {
-    if !(1.0..=3.0).contains(&aspect) {
+pub fn spheroid_shape_factor(aspect: f64) -> Option<f64> {
+    if !(0.2..=3.0).contains(&aspect) {
         return None;
     }
-    let k = PROLATE_SHAPE_FACTOR.partition_point(|&(a, _)| a <= aspect);
-    if k >= PROLATE_SHAPE_FACTOR.len() {
-        return Some(PROLATE_SHAPE_FACTOR[PROLATE_SHAPE_FACTOR.len() - 1].1);
+    let k = SPHEROID_SHAPE_FACTOR.partition_point(|&(a, _)| a <= aspect);
+    if k >= SPHEROID_SHAPE_FACTOR.len() {
+        return Some(SPHEROID_SHAPE_FACTOR[SPHEROID_SHAPE_FACTOR.len() - 1].1);
     }
-    let ((a0, k0), (a1, k1)) = (PROLATE_SHAPE_FACTOR[k - 1], PROLATE_SHAPE_FACTOR[k]);
+    let ((a0, k0), (a1, k1)) = (SPHEROID_SHAPE_FACTOR[k - 1], SPHEROID_SHAPE_FACTOR[k]);
     Some(k0 + (k1 - k0) * (aspect - a0) / (a1 - a0))
 }
 
-/// Long and round semi-axes `(a, b)` [m] of the prolate spheroid of the volume of a sphere of
-/// `radius_m` whose long axis is `aspect` (>= 1) times its round one.
-fn prolate_semi_axes(radius_m: f64, aspect: f64) -> (f64, f64) {
+/// Semi-axes `(a, b)` [m], along the axis of revolution and round it, of the spheroid of the
+/// volume of a sphere of `radius_m` with `a / b = aspect`.
+fn spheroid_semi_axes(radius_m: f64, aspect: f64) -> (f64, f64) {
     let cbrt = fs_math::det::exp(fs_math::det::ln(aspect) / 3.0);
     let cbrt = (2.0 * cbrt + aspect / (cbrt * cbrt)) / 3.0;
     (radius_m * cbrt * cbrt, radius_m / cbrt)
 }
 
-/// Surface [m^2] of the prolate spheroid of the volume of a sphere of `radius_m` whose long axis
-/// is `aspect` (>= 1) times its round one: `2 pi b^2 (1 + a asin(e) / (b e))`, with
-/// `e = (1 - b^2/a^2)^(1/2)`; `4 pi R^2` at aspect 1.
+/// Surface [m^2] of the spheroid of the volume of a sphere of `radius_m` whose axis of revolution
+/// is `aspect` times its round one. Elongated: `2 pi b^2 (1 + a asin(e) / (b e))` with
+/// `e = (1 - b^2/a^2)^(1/2)`; flattened: `2 pi b^2 (1 + (a/b)^2 atanh(e) / e)` with
+/// `e = (1 - a^2/b^2)^(1/2)`; `4 pi R^2` at aspect 1.
 #[must_use]
-pub fn prolate_surface_m2(radius_m: f64, aspect: f64) -> f64 {
-    let (a, b) = prolate_semi_axes(radius_m, aspect);
+pub fn spheroid_surface_m2(radius_m: f64, aspect: f64) -> f64 {
+    let (a, b) = spheroid_semi_axes(radius_m, aspect);
+    if aspect < 1.0 {
+        let e = (1.0 - (a * a) / (b * b)).max(0.0).sqrt();
+        // atanh(e) / e -> 1 + e^2 / 3 as e -> 0 (the sphere).
+        let ratio = if e > 1.0e-6 {
+            0.5 * fs_math::det::ln((1.0 + e) / (1.0 - e)) / e
+        } else {
+            1.0 + e * e / 3.0
+        };
+        return 2.0 * std::f64::consts::PI * b * b * (1.0 + a / b * (a / b) * ratio);
+    }
     let e = (1.0 - (b * b) / (a * a)).max(0.0).sqrt();
     // asin(e) / e -> 1 + e^2 / 6 as e -> 0 (the sphere).
     let ratio = if e > 1.0e-6 {
@@ -409,26 +513,26 @@ pub fn prolate_surface_m2(radius_m: f64, aspect: f64) -> f64 {
     2.0 * std::f64::consts::PI * b * b * (1.0 + a / b * ratio)
 }
 
-/// A prolate spheroid of the volume of a sphere of `radius_m` and `aspect` (long axis over round
-/// axis, in [1, 3]) as nested similar shells: semi-axes `a = R aspect^(2/3)` (long) and
-/// `b = R aspect^(-1/3)`; its own volume `(4/3) pi R^3` and surface ([`prolate_surface_m2`]);
+/// A spheroid of the volume of a sphere of `radius_m` and `aspect` (axis of revolution over round
+/// axis, in [0.2, 3]) as nested similar shells: semi-axes `a = R aspect^(2/3)` (of revolution) and
+/// `b = R aspect^(-1/3)`; its own volume `(4/3) pi R^3` and surface ([`spheroid_surface_m2`]);
 /// conduction length `S / (kappa G1)`, where `G1 = (4 pi / 3) (2 a + b^2 / a)` is the surface
 /// integral of `|grad s|` for the shell coordinate `s` (closed form) and `kappa` is
-/// [`prolate_shape_factor`]. A sphere (aspect 1) is exactly the sphere of `radius_m`.
+/// [`spheroid_shape_factor`]. A sphere (aspect 1) is exactly the sphere of `radius_m`.
 ///
 /// # Errors
-/// The radius is not positive and finite, or the aspect lies outside [1, 3].
-pub fn prolate_shells(radius_m: f64, aspect: f64) -> FoodResult<Geometry1d> {
+/// The radius is not positive and finite, or the aspect lies outside [0.2, 3].
+pub fn spheroid_shells(radius_m: f64, aspect: f64) -> FoodResult<Geometry1d> {
     if !(radius_m.is_finite() && radius_m > 0.0) {
         return Err(format!(
             "spheroid radius must be positive, got {radius_m} m"
         ));
     }
-    let kappa = prolate_shape_factor(aspect)
-        .ok_or_else(|| format!("spheroid aspect must lie in [1, 3], got {aspect}"))?;
+    let kappa = spheroid_shape_factor(aspect)
+        .ok_or_else(|| format!("spheroid aspect must lie in [0.2, 3], got {aspect}"))?;
     let pi = std::f64::consts::PI;
-    let (a, b) = prolate_semi_axes(radius_m, aspect);
-    let area_m2 = prolate_surface_m2(radius_m, aspect);
+    let (a, b) = spheroid_semi_axes(radius_m, aspect);
+    let area_m2 = spheroid_surface_m2(radius_m, aspect);
     let g1 = 4.0 * pi / 3.0 * (2.0 * a + b * b / a);
     Ok(Geometry1d::Shells {
         radius_m: area_m2 / (kappa * g1),
@@ -781,6 +885,11 @@ pub struct FoodStep {
     pub enthalpy_defect: f64,
 }
 
+/// Permeability of the ways steam opens through a food that boils in its depth [m^2]: that of the
+/// gaps, a tenth of the space, between grains 4 mm across (Kozeny-Carman). Any value this large
+/// serves: the steam then leaves at a few kilopascals.
+const STEAM_WAYS_M2: f64 = 1.0e-10;
+
 /// A load of food: one representative piece in the porous solver, scaled to the load's mass.
 #[derive(Clone)]
 pub struct FoodBody {
@@ -833,7 +942,41 @@ impl FoodBody {
         mass_kg: f64,
         surface_cell_m: f64,
     ) -> FoodResult<Self> {
-        let (material, assumptions) = material(&spec.card, spec.family)?;
+        let made = material(&spec.card, spec.family)?;
+        Self::of_card(spec, made, t0_k, mass_kg, surface_cell_m)
+    }
+
+    /// A load as [`Self::new`] makes it, for heat that boils water in its depth, as microwaves
+    /// do. A card's gas permeability is that of a grain or a piece of tissue. A kilowatt's steam
+    /// would need 4 bar to pass through 12 mm of the potato's and 60 through the rice's, which
+    /// no soft food holds: here the steam's way out has [`STEAM_WAYS_M2`]. Liquid water keeps
+    /// the permeability the card gives it.
+    ///
+    /// # Errors
+    /// As [`Self::new`].
+    pub fn new_vented(spec: &FoodSpec, t0_k: f64, mass_kg: f64) -> FoodResult<Self> {
+        let (mut material, mut assumptions) = material(&spec.card, spec.family)?;
+        let pores = &mut material.capillary;
+        if pores.intrinsic_permeability_m2 < STEAM_WAYS_M2 {
+            pores.liquid_permeability_factor *= pores.intrinsic_permeability_m2 / STEAM_WAYS_M2;
+            pores.intrinsic_permeability_m2 = STEAM_WAYS_M2;
+            assumptions.push(
+                "Steam boiled inside the food opens its own ways out and leaves at a few \
+                 kilopascals."
+                    .to_owned(),
+            );
+        }
+        Self::of_card(spec, (material, assumptions), t0_k, mass_kg, SURFACE_CELL_M)
+    }
+
+    /// A load of `spec` whose card gave `material` and the assumptions with it.
+    fn of_card(
+        spec: &FoodSpec,
+        (material, assumptions): (PorousMaterialSpec, Vec<String>),
+        t0_k: f64,
+        mass_kg: f64,
+        surface_cell_m: f64,
+    ) -> FoodResult<Self> {
         let mut body = Self::from_material_with_surface_cell_m(
             material,
             spec.geometry,
@@ -915,11 +1058,12 @@ impl FoodBody {
                 4.0 * std::f64::consts::PI * radius_m * radius_m,
                 2.0 * radius_m,
             ),
-            // Lying on its side, the drain height is the round axis.
-            FoodGeometry::Spheroid { radius_m, aspect } => (
-                prolate_surface_m2(radius_m, aspect),
-                2.0 * prolate_semi_axes(radius_m, aspect).1,
-            ),
+            // An elongated body lies on its side and a flattened one lies flat, so the drain
+            // height is the shorter axis.
+            FoodGeometry::Spheroid { radius_m, aspect } => {
+                let (a, b) = spheroid_semi_axes(radius_m, aspect);
+                (spheroid_surface_m2(radius_m, aspect), 2.0 * a.min(b))
+            }
         };
         let (geom, two_face) = match geometry {
             FoodGeometry::Slab {
@@ -942,7 +1086,7 @@ impl FoodBody {
             }
             FoodGeometry::Sphere { radius_m } => (Geometry1d::Sphere { radius_m }, false),
             FoodGeometry::Spheroid { radius_m, aspect } => {
-                (prolate_shells(radius_m, aspect)?, false)
+                (spheroid_shells(radius_m, aspect)?, false)
             }
         };
         // A one-sided slab works at both faces (the pan below, the air above); a symmetric body
@@ -1118,6 +1262,12 @@ impl FoodBody {
         prev.map_or(f64::NAN, |(_, t)| t)
     }
 
+    /// Mass of the load now, with the oil it took up [kg].
+    #[must_use]
+    pub fn mass_kg(&self) -> f64 {
+        self.scale * self.state.total_mass_kg()
+    }
+
     /// Mass lost (water out less oil in) over the initial mass.
     #[must_use]
     pub fn mass_loss_fraction(&self) -> f64 {
@@ -1178,6 +1328,15 @@ impl FoodBody {
     #[must_use]
     pub fn surface_moisture_dry_basis(&self) -> f64 {
         self.state.cells.last().map_or(0.0, |c| c.dry_basis_water())
+    }
+
+    /// Water activity of the outer cell, from the card's sorption curve.
+    #[must_use]
+    pub fn surface_water_activity(&self) -> f64 {
+        self.state
+            .cells
+            .last()
+            .map_or(0.0, |c| self.solver.cell_water_activity(c))
     }
 
     /// The outer cell's Gordon-Taylor glass-transition temperature at its water content less

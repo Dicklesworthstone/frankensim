@@ -1,0 +1,13 @@
+{
+  "schema": "frankensim.kitchen_changes.v1",
+  "options": [
+    {
+      "name": "smaller oven",
+      "ops": [{"op": "swap_fixture", "fixture_id": "combi-6pan-1", "fixture": {"rated_power_w": 7000}}]
+    },
+    {
+      "name": "bigger toaster",
+      "ops": [{"op": "swap_fixture", "fixture_id": "toaster-1", "fixture": {"rated_power_w": 3600}}]
+    }
+  ]
+}

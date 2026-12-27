@@ -1,80 +1,64 @@
-//! Authenticated V&V scorecard harvest, retained-data adversarial execution,
-//! and Artifact M3 / G2 calibration engine (bead `frankensim-rc-1109-root-3gc12.28.4`).
+//! `frankensim vv-harvest`: run the cases behind the public V&V scorecard and
+//! write the records that `xtask generate-vv-scorecard` reads.
 //!
-//! Architectural boundary (`xtask check-layers`):
-//! - `fs-vvreg` is `UTIL` and holds only pure data schemas and deterministic
-//!   rendering.
-//! - This module lives in `fs-cli` (`L6`), which legally composes:
-//!   - physics kernels (`fs-conduction`, `fs-convection`)
-//!   - provenance/checking (`fs-ledger`, `fs-package`, `fs-checker`)
-//!   - anytime-valid statistics (`fs-eproc`: `BettingEProcess`, `e_benjamini_hochberg`)
-//!   - certified submodular D-optimal experiment design (`fs-uq::submodular_oed`)
-//!   - decision-priced VOI experiment menus (`fs-voi::sensor_design`)
+//! A row's prediction is a [`solves::Solved`], which only a solver run makes,
+//! and its reference comes from the corpus or from a published measurement in
+//! `data/vv-corpus`. Rows compared with an exact formula verify code; only
+//! rows compared with a measurement enter the interval statistics. A
+//! challenge is answered by what the solver itself said about the bad case:
+//! its refusal, its warning, or the number it gave without either.
 //!
-//! Writes the three authenticated harvest artifacts consumed by
-//! `xtask generate-vv-scorecard` / `xtask check-vv-scorecard`:
-//! 1. `data/vv-corpus/ledgered-runs.jsonl`
-//! 2. `data/vv-corpus/adversarial-assessments.jsonl`
-//! 3. `data/vv-corpus/calibration-summary.json`
+//! Writes, under `data/vv-corpus` by default:
+//! 1. `ledgered-runs.jsonl`
+//! 2. `adversarial-assessments.jsonl`
+//! 3. `calibration-summary.json`
+//! 4. `empirical-coverage.json`
 
 #![forbid(unsafe_code)]
+
+mod solves;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::{ContentHash, hash_bytes, hash_domain};
-use fs_conduction::bc::{ThermalBc, ThermalBoundaryBuilder};
-use fs_conduction::field::ScalarField;
-use fs_conduction::fixtures::{box_grid, on_box_face};
-use fs_conduction::material::ConductivityModel;
-use fs_conduction::mesh::ConductionMesh;
-use fs_conduction::solve::{
-    ConductionProblem, InitialGuess, LinearConfig, Nonlinearity, SolveConfig, StopRule,
-    element_heat_flux, solve, solve_with_interfaces,
-};
-use fs_conduction::{
-    AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS, AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY,
-    InterfaceFacePair, InterfaceResistance, InterfaceSurface, ThermalInterfaces,
-};
-use fs_convection::{CorrelationId, CorrelationInputs, evaluate as evaluate_convection};
+use fs_conduction::lumped::BiotGate;
 use fs_eproc::{BettingEProcess, e_benjamini_hochberg};
-use fs_evidence::ValidityDomain;
 use fs_evidence::coverage::{
     CoverageConfig, CoverageObservation, CoveragePartition, CoverageReport,
     verify_empirical_coverage,
 };
-use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_ledger::{EdgeRole, FiveExplicits, Ledger, OpOutcome};
-use fs_matdb::{
-    ClaimSet, InterfaceSystemCard, InterpolationPolicy, MaterialStateId, PropertyClaim,
-    PropertyKey, PropertyValue, Provenance as MatdbProvenance, QueryPoint, SelectionPolicy,
-    SurfaceSpec, SystemContext, UncertaintyModel,
-};
-use fs_math::det;
 use fs_package::{Claim, EvidencePackage, Provenance};
-use fs_rep_mesh::TetComplex;
-use fs_uq::experimental_design::{ExperimentDesignConfig, ExperimentGroup};
-use fs_uq::submodular_oed::select_experiments_certified;
 use fs_vvreg::adversarial::{
-    AdversarialAssessment, AdversarialOutcome, DominantUncertainty, HonestyVerdict,
-    adversarial_registry,
+    AdversarialAssessment, AdversarialOutcome, DominantUncertainty, adversarial_registry,
 };
 use fs_vvreg::corpus::corpus;
 use fs_vvreg::scorecard::{
-    ConformalCoverageCertificate, EProcessSummary, MondrianStratumReport, NextExperimentSummary,
-    ReferenceUncertainty, ScorecardCalibrationSummary, ScorecardRunRecord, StratumEProcessRow,
-    StratumStatus, build_scorecard_with_calibration, run_record_identity,
+    ConformalCoverageCertificate, EProcessSummary, MondrianStratumReport, ReferenceUncertainty,
+    ScorecardCalibrationSummary, ScorecardRunRecord, StratumEProcessRow, StratumStatus,
+    build_scorecard_with_calibration, run_record_identity,
 };
+use fs_vvreg::thermal_level_a::{ThermalLevelAAcceptance, thermal_level_a_cases};
 
 use crate::{CommandOutput, Diagnostic, OutputMode, exit, format_diagnostic, push_json_string};
+use solves::{
+    BlackPlates, ConductionCase, CoolingSlab, FacingPlates, FinChannel, FinGrid, HeatsinkProject,
+    LumpedAnswer, Solved,
+};
 
 const RUN_RECORD_SCHEMA: &str = "frankensim.vv-ledgered-run.v1";
 const ASSESSMENT_SCHEMA: &str = "frankensim.vv-adversarial-assessment.v1";
 const CALIBRATION_SCHEMA: &str = "frankensim.vv-calibration-summary.v1";
 const WINDOW_IDENTITY_DOMAIN: &str = "org.frankensim.fs-cli.vv-calibration-window.v1";
 const HARVEST_OP_DOMAIN: &str = "org.frankensim.fs-cli.vv-harvest-op.v1";
+
+/// Fin-channel Nusselt numbers measured by Pires-Fonseca et al. (2024), read
+/// off their Figure 7.
+const PIRES_FONSECA: &str =
+    include_str!("../../../data/vv-corpus/level-c/pires-fonseca-2024/digitized.tsv");
+const PIRES_FONSECA_ID: &str = "pires-fonseca-2024-flat-strip-fins";
 
 /// Target conformal miscoverage rate `alpha = 0.10` (`ceil(1/alpha) = 10` minimum stratum floor).
 pub const CONFORMAL_ALPHA: f64 = 0.10;
@@ -87,12 +71,66 @@ pub const CRC_INDETERMINATE_LOSS: f64 = 1.0;
 /// Target CRC risk ceiling `tau`.
 pub const CRC_RISK_BOUND: f64 = 1.0;
 
+/// The solver run that answers a row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Case {
+    Conduction(ConductionCase),
+    CoolingSlab(CoolingSlab),
+    BlackPlates(BlackPlates),
+    Heatsink(HeatsinkProject),
+    Fins(FinChannel),
+}
+
+impl Case {
+    fn solve(self, ledger: &Path) -> Result<Solved, String> {
+        match self {
+            Self::Conduction(case) => Solved::conduction(case),
+            Self::CoolingSlab(slab) => Solved::cooling_slab(slab),
+            Self::BlackPlates(plates) => Solved::black_plates(plates),
+            Self::Heatsink(project) => Solved::heatsink(project, ledger),
+            Self::Fins(channel) => Solved::fin_channel(&channel, ledger),
+        }
+    }
+}
+
+/// What a row's prediction is compared with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ComparedWith {
+    ExactFormula,
+    Measurement,
+}
+
+impl ComparedWith {
+    const fn words(self) -> &'static str {
+        match self {
+            Self::ExactFormula => "exact formula",
+            Self::Measurement => "measurement",
+        }
+    }
+}
+
+/// One scorecard row before its solver has run.
+#[derive(Debug, Clone)]
+struct Row {
+    name: String,
+    dataset_id: &'static str,
+    metric: &'static str,
+    case: Case,
+    compared_with: ComparedWith,
+    reference: f64,
+    reference_uncertainty: ReferenceUncertainty,
+    allowed_abs_error: f64,
+}
+
+/// One scorecard row after its solver has run.
 #[derive(Debug, Clone)]
 struct HarvestedObservation {
     tag: String,
     stratum: &'static str,
     dataset_id: &'static str,
     metric: &'static str,
+    solver: &'static str,
+    compared_with: ComparedWith,
     predicted: f64,
     reference: f64,
     reference_uncertainty: ReferenceUncertainty,
@@ -102,13 +140,37 @@ struct HarvestedObservation {
     record: ScorecardRunRecord,
 }
 
+impl HarvestedObservation {
+    fn passes(&self) -> bool {
+        (self.predicted - self.reference).abs() <= self.allowed_abs_error
+    }
+
+    fn to_json(&self) -> String {
+        format!(
+            "{{\"row\":{},\"solver\":{},\"run\":{},\"dataset\":{},\"metric\":{},\"predicted\":{:?},\"compared_with\":{},\"reference\":{:?},\"allowed_abs_error\":{:?},\"verdict\":{}}}",
+            quote(&self.tag),
+            quote(self.solver),
+            quote(&self.run_identity.to_hex()),
+            quote(self.dataset_id),
+            quote(self.metric),
+            self.predicted,
+            quote(self.compared_with.words()),
+            self.reference,
+            self.allowed_abs_error,
+            quote(if self.passes() { "pass" } else { "fail" }),
+        )
+    }
+}
+
+/// One answered challenge.
 #[derive(Debug, Clone)]
-struct HarvestedAdversarial {
+struct Challenge {
     case_id: &'static str,
     outcome: AdversarialOutcome,
+    /// The same case answered without the refusal, warning or input that
+    /// saved it: it must count as a false acceptance.
+    unguarded: AdversarialOutcome,
     run_identity: ContentHash,
-    mutation_control_detected_false_acceptance: bool,
-    assessment: AdversarialAssessment,
 }
 
 /// Complete deterministic output of one `vv-harvest` execution.
@@ -122,56 +184,20 @@ pub struct HarvestBundle {
     pub calibration_summary_json: String,
     /// Serialized `data/vv-corpus/empirical-coverage.json` (`fs-evidence::coverage`, bead `f85xj.7.4`).
     pub empirical_coverage_json: String,
-    /// Count of authenticated ledgered runs harvested.
+    /// Every row as one JSON object: solver, run, prediction, reference, verdict.
+    pub rows_json: Vec<String>,
+    /// Rows whose prediction came from a solver run.
     pub run_count: usize,
+    /// How many of them were compared with a measurement.
+    pub measured_count: usize,
     /// Count of executed (non-NO-DATA) adversarial challenges.
     pub executed_adversarial_count: usize,
-    /// Total false acceptances across executed adversarial challenges (must be 0).
+    /// Total false acceptances across executed adversarial challenges.
     pub false_acceptance_total: usize,
-    /// Validated Artifact M3 / G2 calibration summary.
+    /// Interval statistics over the measured rows.
     pub calibration: ScorecardCalibrationSummary,
-    /// Stratified finite-sample empirical coverage report (`Clopper-Pearson` + `Wilson` + Bonferroni).
+    /// Finite-sample coverage report over the measured rows.
     pub empirical_coverage: CoverageReport,
-}
-
-fn with_cx<R>(seed: u64, f: impl FnOnce(&Cx<'_>) -> R) -> R {
-    let gate = CancelGate::new_clock_free();
-    ArenaPool::new(ArenaConfig::default()).scope(|arena| {
-        let key = StreamKey {
-            seed,
-            kernel_id: 2804,
-            tile: 0,
-            iteration: 0,
-        };
-        f(&Cx::new(
-            &gate,
-            arena,
-            key,
-            Budget::INFINITE,
-            ExecMode::Deterministic,
-        ))
-    })
-}
-
-fn conduction_config() -> SolveConfig {
-    SolveConfig {
-        nonlinearity: Nonlinearity::FixedPoint {
-            relaxation: 1.0,
-            max_backtracks: 8,
-        },
-        stop: StopRule {
-            residual_rtol: 1e-11,
-            residual_atol: 1e-24,
-            step_atol: 0.0,
-            max_iterations: 12,
-        },
-        linear: LinearConfig {
-            tolerance: 1e-13,
-            max_iterations: 60_000,
-            restart: 60,
-        },
-        initial: InitialGuess::DirichletMean,
-    }
 }
 
 fn quote(s: &str) -> String {
@@ -184,25 +210,37 @@ fn constellation_lock_hex() -> String {
     hash_bytes(include_bytes!("../../../constellation.lock")).to_hex()
 }
 
-/// Seal one solve result into an atomic `fs-ledger` transaction + format-9 `EvidencePackage`
-/// verified by `fs-checker::check`. Refuses fail-closed if packaging or checking fails.
+/// One solver run as the ledger keeps it: the case, the answer, and what the
+/// answer was compared with, each as JSON.
+struct RunTexts<'a> {
+    solver: &'a str,
+    input: &'a str,
+    output: &'a str,
+    comparison: &'a str,
+    /// Absolute error against the reference; infinite when there is none.
+    abs_error: f64,
+}
+
+/// Store one run in the ledger with an evidence package that `fs-checker`
+/// passes, and return the run's identity and the package root. The identity
+/// is a function of the case and the answer, so running the case again gives
+/// the same one.
 fn seal_harvest_run(
     ledger: &Ledger,
     tag: &str,
     dataset_id: &str,
     metric: &str,
-    predicted: f64,
-    reference: f64,
-    allowed_abs_error: f64,
+    run: &RunTexts<'_>,
 ) -> Result<(ContentHash, ContentHash), String> {
     let payload = format!(
-        "{{\"tag\":{},\"dataset\":{},\"metric\":{},\"predicted\":{:.17e},\"reference\":{:.17e},\"allowed_abs_error\":{:.17e}}}",
+        "{{\"row\":{},\"dataset\":{},\"metric\":{},\"solver\":{},\"input\":{},\"output\":{},\"comparison\":{}}}",
         quote(tag),
         quote(dataset_id),
         quote(metric),
-        predicted,
-        reference,
-        allowed_abs_error,
+        quote(run.solver),
+        run.input.trim(),
+        run.output,
+        run.comparison,
     );
     let payload_hash = hash_bytes(payload.as_bytes());
     let op_hash = hash_domain(HARVEST_OP_DOMAIN, payload.as_bytes());
@@ -210,13 +248,12 @@ fn seal_harvest_run(
     let claim = Claim::estimated(
         format!("vv-harvest.{dataset_id}.{metric}"),
         format!(
-            "Authenticated V&V harvest run ({tag}, dataset={dataset_id}, metric={metric}, \
-             predicted={predicted:.12e}, reference={reference:.12e}, abs_err={:.3e}). \
-             Diagnostic corpus comparison only; corpus claim caps remain in force.",
-            (predicted - reference).abs()
+            "{} answered row {tag} with {}, compared with {} ({dataset_id}, {metric}). \
+             A comparison on this corpus only; the corpus claim caps stay in force.",
+            run.solver, run.output, run.comparison
         ),
         "cli.vv-harvest/corpus-comparison",
-        (predicted - reference).abs(),
+        run.abs_error,
     );
     let package = EvidencePackage::new(Provenance::new(
         format!("fs-cli/{}+cli.vv-harvest", env!("CARGO_PKG_VERSION")),
@@ -322,306 +359,6 @@ fn seal_harvest_run(
     Ok((run_identity, pkg_root))
 }
 
-fn solve_slab_dirichlet(nx: usize) -> Result<f64, String> {
-    const K: f64 = 20.0;
-    const LENGTH: f64 = 0.2;
-    const T_HOT: f64 = 340.0;
-    const T_COLD: f64 = 300.0;
-    let (complex, positions) = box_grid([nx, 2, 2], [LENGTH, 1.0, 1.0]);
-    let mesh = ConductionMesh::new(complex, positions).map_err(|e| format!("{e}"))?;
-    let material = ConductivityModel::isotropic_declared(K).map_err(|e| format!("{e}"))?;
-    let source = ScalarField::Uniform(0.0);
-    let boundary = ThermalBoundaryBuilder::new(&mesh)
-        .region(
-            "hot",
-            |f| on_box_face(f.centroid[0], 0.0),
-            ThermalBc::dirichlet(T_HOT).map_err(|e| format!("{e}"))?,
-        )
-        .map_err(|e| format!("{e}"))?
-        .region(
-            "cold",
-            |f| on_box_face(f.centroid[0], LENGTH),
-            ThermalBc::dirichlet(T_COLD).map_err(|e| format!("{e}"))?,
-        )
-        .map_err(|e| format!("{e}"))?
-        .adiabatic_remainder()
-        .finish()
-        .map_err(|e| format!("{e}"))?;
-    let sol = with_cx(100 + nx as u64, |cx| {
-        solve(
-            cx,
-            ConductionProblem {
-                element_materials: None,
-                mesh: &mesh,
-                boundary: &boundary,
-                material: &material,
-                source: &source,
-            },
-            conduction_config(),
-        )
-    })
-    .map_err(|e| format!("{e}"))?;
-    let flux = element_heat_flux(&mesh, &material, &sol.temperature).map_err(|e| format!("{e}"))?;
-    let mean_qx = flux.iter().map(|q| q[0]).sum::<f64>() / flux.len() as f64;
-    Ok(mean_qx)
-}
-
-fn solve_slab_robin(nx: usize) -> Result<f64, String> {
-    const K: f64 = 10.0;
-    const H: f64 = 100.0;
-    const LENGTH: f64 = 0.1;
-    const T_HOT: f64 = 395.0;
-    const T_INF: f64 = 295.0;
-    let (complex, positions) = box_grid([nx, 2, 2], [LENGTH, 1.0, 1.0]);
-    let mesh = ConductionMesh::new(complex, positions).map_err(|e| format!("{e}"))?;
-    let material = ConductivityModel::isotropic_declared(K).map_err(|e| format!("{e}"))?;
-    let source = ScalarField::Uniform(0.0);
-    let boundary = ThermalBoundaryBuilder::new(&mesh)
-        .region(
-            "hot",
-            |f| on_box_face(f.centroid[0], 0.0),
-            ThermalBc::dirichlet(T_HOT).map_err(|e| format!("{e}"))?,
-        )
-        .map_err(|e| format!("{e}"))?
-        .region(
-            "convective",
-            |f| on_box_face(f.centroid[0], LENGTH),
-            ThermalBc::robin(H, T_INF).map_err(|e| format!("{e}"))?,
-        )
-        .map_err(|e| format!("{e}"))?
-        .adiabatic_remainder()
-        .finish()
-        .map_err(|e| format!("{e}"))?;
-    let sol = with_cx(200 + nx as u64, |cx| {
-        solve(
-            cx,
-            ConductionProblem {
-                element_materials: None,
-                mesh: &mesh,
-                boundary: &boundary,
-                material: &material,
-                source: &source,
-            },
-            conduction_config(),
-        )
-    })
-    .map_err(|e| format!("{e}"))?;
-    Ok(sol.report.energy.robin_out_w)
-}
-
-fn solve_slab_uniform_source(nx: usize) -> Result<f64, String> {
-    const K: f64 = 10.0;
-    const F: f64 = 100_000.0;
-    const LENGTH: f64 = 0.1;
-    const T_WALL: f64 = 300.0;
-    let (complex, positions) = box_grid([nx, 2, 2], [LENGTH, 1.0, 1.0]);
-    let mesh = ConductionMesh::new(complex, positions).map_err(|e| format!("{e}"))?;
-    let material = ConductivityModel::isotropic_declared(K).map_err(|e| format!("{e}"))?;
-    let source = ScalarField::Uniform(F);
-    let boundary = ThermalBoundaryBuilder::new(&mesh)
-        .region(
-            "walls",
-            |f| on_box_face(f.centroid[0], 0.0) || on_box_face(f.centroid[0], LENGTH),
-            ThermalBc::dirichlet(T_WALL).map_err(|e| format!("{e}"))?,
-        )
-        .map_err(|e| format!("{e}"))?
-        .adiabatic_remainder()
-        .finish()
-        .map_err(|e| format!("{e}"))?;
-    let sol = with_cx(300 + nx as u64, |cx| {
-        solve(
-            cx,
-            ConductionProblem {
-                element_materials: None,
-                mesh: &mesh,
-                boundary: &boundary,
-                material: &material,
-                source: &source,
-            },
-            conduction_config(),
-        )
-    })
-    .map_err(|e| format!("{e}"))?;
-    let peak = sol
-        .temperature
-        .iter()
-        .fold(f64::NEG_INFINITY, |a, &b| a.max(b));
-    Ok(peak - T_WALL)
-}
-
-fn solve_rectangle_linear(nx: usize) -> Result<f64, String> {
-    let exact = |p: [f64; 3]| 300.0 + 20.0 * p[0] + 40.0 * p[1];
-    let (complex, positions) = box_grid([nx, nx, 2], [1.0, 0.5, 0.1]);
-    let mesh = ConductionMesh::new(complex, positions).map_err(|e| format!("{e}"))?;
-    let material = ConductivityModel::isotropic_declared(10.0).map_err(|e| format!("{e}"))?;
-    let source = ScalarField::Uniform(0.0);
-    let boundary = ThermalBoundaryBuilder::new(&mesh)
-        .region(
-            "affine",
-            |_| true,
-            ThermalBc::Dirichlet {
-                temperature: ScalarField::Nodal(
-                    mesh.positions().iter().map(|&p| exact(p)).collect(),
-                ),
-            },
-        )
-        .map_err(|e| format!("{e}"))?
-        .finish()
-        .map_err(|e| format!("{e}"))?;
-    let sol = with_cx(400 + nx as u64, |cx| {
-        solve(
-            cx,
-            ConductionProblem {
-                element_materials: None,
-                mesh: &mesh,
-                boundary: &boundary,
-                material: &material,
-                source: &source,
-            },
-            conduction_config(),
-        )
-    })
-    .map_err(|e| format!("{e}"))?;
-    mesh.positions()
-        .iter()
-        .zip(&sol.temperature)
-        .find(|(p, _)| on_box_face(p[0], 0.5) && on_box_face(p[1], 0.25) && on_box_face(p[2], 0.0))
-        .map(|(_, &t)| t)
-        .ok_or_else(|| "rectangle-linear probe node missing".to_string())
-}
-
-fn solve_contact_series(n: usize, r_contact: f64) -> Result<f64, String> {
-    const K: f64 = 10.0;
-    const T_HOT: f64 = 330.0;
-    const T_COLD: f64 = 300.0;
-
-    let mut tets = Vec::new();
-    let mut positions = Vec::new();
-    for slab in 0..2 {
-        let (complex, slab_positions) = box_grid([n, n, n], [1.0, 1.0, 1.0]);
-        let offset = u32::try_from(positions.len()).map_err(|_| "vertex overflow".to_string())?;
-        tets.extend(complex.tets.into_iter().map(|t| t.map(|v| v + offset)));
-        positions.extend(
-            slab_positions
-                .into_iter()
-                .map(|[x, y, z]| [x + f64::from(slab), y, z]),
-        );
-    }
-    let mesh = ConductionMesh::new(TetComplex::from_tets(positions.len(), tets), positions)
-        .map_err(|e| format!("{e}"))?;
-    let boundary = ThermalBoundaryBuilder::new(&mesh)
-        .region(
-            "hot",
-            |f| on_box_face(f.centroid[0], 0.0),
-            ThermalBc::dirichlet(T_HOT).map_err(|e| format!("{e}"))?,
-        )
-        .map_err(|e| format!("{e}"))?
-        .region(
-            "cold",
-            |f| on_box_face(f.centroid[0], 2.0),
-            ThermalBc::dirichlet(T_COLD).map_err(|e| format!("{e}"))?,
-        )
-        .map_err(|e| format!("{e}"))?
-        .adiabatic_remainder()
-        .finish()
-        .map_err(|e| format!("{e}"))?;
-
-    let mk_surface = |mat: &str, tex: &str| SurfaceSpec {
-        material: MaterialStateId {
-            chemistry: mat.to_string(),
-            phase: "solid".to_string(),
-            process: "as-fixtured".to_string(),
-            revision: 0,
-        },
-        texture_frame: tex.to_string(),
-    };
-    let mut claims = ClaimSet::new();
-    claims
-        .insert_claim(PropertyClaim {
-            key: PropertyKey::new(
-                AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY,
-                AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS,
-            ),
-            value: PropertyValue::Scalar {
-                value: r_contact,
-                dims: AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS,
-            },
-            validity: ValidityDomain::unconstrained(),
-            uncertainty: UncertaintyModel::HalfWidth {
-                half_width: 0.01,
-                confidence: 0.95,
-            },
-            interpolation: InterpolationPolicy::ConstantWithinValidity,
-            observations: Vec::new(),
-            provenance: MatdbProvenance {
-                source: "Level-A two-slab contact harvest fixture".to_string(),
-                license: "internal-test-use".to_string(),
-                artifact: None,
-            },
-        })
-        .map_err(|e| format!("{e:?}"))?;
-    let card = InterfaceSystemCard::assemble(
-        mk_surface("solid-a", "interface-normal-plus-x"),
-        mk_surface("solid-b", "interface-normal-minus-x"),
-        SystemContext {
-            medium: "dry".to_string(),
-            third_body: Some("declared-contact-layer".to_string()),
-            environment: "vacuum".to_string(),
-            history: "unaged".to_string(),
-        },
-        claims,
-        Vec::new(),
-    )
-    .map_err(|e| format!("{e:?}"))?;
-    let res = InterfaceResistance::from_card(
-        "bondline",
-        &card,
-        &QueryPoint::new(),
-        SelectionPolicy::SingleClaimOnly,
-    )
-    .map_err(|e| format!("{e}"))?;
-    let pairs: Vec<InterfaceFacePair> = ThermalInterfaces::coincident_face_pairs(&mesh)
-        .map_err(|e| format!("{e}"))?
-        .into_iter()
-        .map(|pair| {
-            if mesh.boundary()[pair.side_a].outward_normal[0] > 0.0 {
-                pair
-            } else {
-                InterfaceFacePair {
-                    side_a: pair.side_b,
-                    side_b: pair.side_a,
-                }
-            }
-        })
-        .collect();
-    let interface = InterfaceSurface::new("bondline", pairs, res).map_err(|e| format!("{e}"))?;
-    let interfaces =
-        ThermalInterfaces::new(&mesh, &boundary, vec![interface]).map_err(|e| format!("{e}"))?;
-    let material = ConductivityModel::isotropic_declared(K).map_err(|e| format!("{e}"))?;
-    let source = ScalarField::Uniform(0.0);
-    let sol = with_cx(500 + n as u64, |cx| {
-        solve_with_interfaces(
-            cx,
-            ConductionProblem {
-                element_materials: None,
-                mesh: &mesh,
-                boundary: &boundary,
-                material: &material,
-                source: &source,
-            },
-            &interfaces,
-            conduction_config(),
-        )
-    })
-    .map_err(|e| format!("{e}"))?;
-    let flux = sol
-        .report
-        .interface_fluxes
-        .first()
-        .ok_or_else(|| "missing interface flux in contact solve".to_string())?;
-    Ok((T_HOT - T_COLD) / flux.heat_rate_a_to_b_w)
-}
-
 /// Proper Winkler interval score for a central `(1 - alpha)` prediction interval `[lo, hi]`
 /// evaluated at observation `y` (lower is strictly better; penalizes both width and misses).
 #[must_use]
@@ -655,9 +392,8 @@ pub fn interval_crps(abs_err: f64, half_width: f64) -> f64 {
     (pinball(q_lo, 0.1, abs_err) + pinball(0.0, 0.5, abs_err) + pinball(q_hi, 0.9, abs_err)) / 3.0
 }
 
-/// Compute Mondrian Conformal + CRC + `fs-eproc` + `fs-uq::submodular_oed` calibration summary
-/// directly from harvested observations, with strict Conformal × Changepoint tension
-/// reconciliation.
+/// Mondrian conformal intervals, conformal risk and per-stratum e-processes over `observations`.
+/// A change point makes every stratum abstain and opens a new calibration window.
 fn compute_calibration_summary(
     observations: &[HarvestedObservation],
     force_changepoint_for_test: bool,
@@ -759,23 +495,30 @@ fn compute_calibration_summary(
             continue;
         }
 
-        // Normalized nonconformity scores s_i = |y_hat - y| / max(allowed_abs_error, 1e-12).
-        let mut scores: Vec<f64> = rows
-            .iter()
-            .map(|obs| (obs.predicted - obs.reference).abs() / obs.allowed_abs_error.max(1.0e-12))
-            .collect();
-        scores.sort_by(f64::total_cmp);
-        let q_idx = (((n + 1) as f64 * (1.0 - CONFORMAL_ALPHA)).ceil() as usize)
-            .saturating_sub(1)
-            .min(n - 1);
-        let q_hat = scores[q_idx].max(1.0e-12);
+        // Normalized nonconformity scores s_i = |y_hat - y| / max(allowed_abs_error, 1e-12), and
+        // the width factor they give. Each row is judged by the factor of the other rows: its own
+        // error must not widen the interval that is then said to cover it.
+        let factor_without = |left_out: Option<usize>| {
+            let mut scores: Vec<f64> = rows
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| Some(*i) != left_out)
+                .map(|(_, obs)| {
+                    (obs.predicted - obs.reference).abs() / obs.allowed_abs_error.max(1.0e-12)
+                })
+                .collect();
+            scores.sort_by(f64::total_cmp);
+            let rank = ((scores.len() + 1) as f64 * (1.0 - CONFORMAL_ALPHA)).ceil() as usize;
+            scores[rank.clamp(1, scores.len()) - 1].max(1.0e-12)
+        };
+        let q_hat = factor_without(None);
 
         let mut covered = 0usize;
         let mut w_sum = 0.0_f64;
         let mut crps_sum = 0.0_f64;
-        for obs in rows {
+        for (i, obs) in rows.iter().enumerate() {
             let err = (obs.predicted - obs.reference).abs();
-            let hw = q_hat * obs.allowed_abs_error.max(1.0e-12);
+            let hw = factor_without(Some(i)) * obs.allowed_abs_error.max(1.0e-12);
             if err <= hw {
                 covered += 1;
             } else if err > obs.allowed_abs_error {
@@ -824,97 +567,6 @@ fn compute_calibration_summary(
             )
         };
 
-    // 3. Certified Submodular D-Optimal Experiment Design (REUSES fs-uq::submodular_oed!).
-    //    5 latent corpus uncertainty axes:
-    //    [0: fan-stall hysteresis, 1: vent-leakage area, 2: buoyant cavity reversal,
-    //     3: material-lot conductivity variance, 4: low-flow radiation emissivity/view-factor]
-    struct CandidateMeta {
-        id: &'static str,
-        regime: &'static str,
-        rationale: &'static str,
-        rows: Vec<Vec<f64>>,
-    }
-    let candidates = [
-        CandidateMeta {
-            id: "rig-fan-stall-pressure-sweep",
-            regime: "fan-stall-negative-slope",
-            rationale: "Resolves hardware-absent fan-stall hysteresis (frankensim-extreal-program-f85xj.4.5) and coupled duct impedance.",
-            rows: vec![
-                vec![2.6, 0.35, 0.15, 0.10, 0.05],
-                vec![1.4, 0.25, 0.20, 0.05, 0.05],
-            ],
-        },
-        CandidateMeta {
-            id: "rig-blockable-vent-leakage-sweep",
-            regime: "sealed-to-leaky-enclosure-transition",
-            rationale: "Identifies as-built vent leakage area and enclosure bypass flow (frankensim-extreal-program-f85xj.4.5).",
-            rows: vec![
-                vec![0.30, 2.4, 0.45, 0.10, 0.25],
-                vec![0.20, 1.3, 0.30, 0.05, 0.20],
-            ],
-        },
-        CandidateMeta {
-            id: "crosscode-buoyant-cavity-reversal",
-            regime: "buoyancy-dominated-enclosure-cavity",
-            rationale: "Populates missing cross-code buoyancy-reversal reference (frankensim-extreal-program-f85xj.4.3).",
-            rows: vec![
-                vec![0.10, 0.35, 2.3, 0.15, 0.65],
-                vec![0.05, 0.20, 1.2, 0.10, 0.40],
-            ],
-        },
-        CandidateMeta {
-            id: "rig-multi-lot-material-coupons",
-            regime: "multi-lot-as-manufactured-material-state",
-            rationale: "Quantifies lot-to-lot thermal conductivity and contact-card spread (frankensim-extreal-program-f85xj.4.5).",
-            rows: vec![
-                vec![0.05, 0.10, 0.10, 2.1, 0.20],
-                vec![0.05, 0.05, 0.10, 1.1, 0.15],
-            ],
-        },
-        CandidateMeta {
-            id: "exp-radiation-enclosure-low-flow",
-            regime: "low-flow-high-emissivity-enclosure",
-            rationale: "Lifts radiation stratum above n=10 Mondrian floor and decouples grey emissivity from buoyancy.",
-            rows: vec![
-                vec![0.05, 0.20, 0.55, 0.20, 2.2],
-                vec![0.05, 0.15, 0.35, 0.15, 1.1],
-            ],
-        },
-    ];
-    let groups: Vec<ExperimentGroup> = candidates
-        .iter()
-        .map(|c| ExperimentGroup {
-            name: c.id.to_string(),
-            rows: c.rows.clone(),
-        })
-        .collect();
-    let oed_cfg = ExperimentDesignConfig {
-        parameters: 5,
-        maximum_selected: 3,
-        ridge_precision: 0.25,
-        maximum_factorizations: 64,
-    };
-    let oed = select_experiments_certified(&groups, oed_cfg, || false)
-        .map_err(|e| format!("submodular_oed failed: {e:?}"))?;
-    let next_experiments: Vec<NextExperimentSummary> = oed
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(idx, step)| {
-            let meta = &candidates[step.group];
-            NextExperimentSummary {
-                rank: idx + 1,
-                candidate_id: meta.id.to_string(),
-                regime: meta.regime.to_string(),
-                marginal_log_det_gain: step.marginal_gain,
-                cumulative_log_det_gain: step.log_determinant_gain,
-                certified_optimality_ratio: oed.certificate.certified_optimality_ratio,
-                theoretical_floor_ratio: oed.certificate.theoretical_floor_ratio,
-                rationale: meta.rationale.to_string(),
-            }
-        })
-        .collect();
-
     let summary = ScorecardCalibrationSummary {
         conformal: ConformalCoverageCertificate {
             alpha: CONFORMAL_ALPHA,
@@ -939,7 +591,8 @@ fn compute_calibration_summary(
             alpha_wealth_remaining: alpha_wealth,
             per_stratum: per_stratum_e,
         },
-        next_experiments,
+        // Choosing the next experiment needs measured sensitivities; there are none yet.
+        next_experiments: Vec::new(),
     };
     summary
         .validate()
@@ -957,7 +610,7 @@ fn metric_unit(metric: &str) -> &'static str {
 }
 
 /// Evaluate stratified finite-sample empirical coverage (`fs_evidence::coverage`)
-/// directly over the harvested validation runs (`f85xj.7.4`).
+/// over `observations` (`f85xj.7.4`).
 fn compute_empirical_coverage(
     observations: &[HarvestedObservation],
 ) -> Result<CoverageReport, String> {
@@ -986,11 +639,420 @@ fn compute_empirical_coverage(
         .map_err(|e| format!("empirical coverage verification failed: {e}"))
 }
 
-/// Execute all real corpus physics solves, all 4 retained-data adversarial challenges + 4
-/// mutation negative controls, and M3/G2 calibration statistics, sealing every run in `ledger`.
-#[allow(clippy::too_many_lines)]
-pub fn run_harvest(ledger_path: &Path) -> Result<HarvestBundle, String> {
-    if let Some(parent) = ledger_path.parent()
+/// One point of the measured fin data.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct MeasuredFins {
+    reynolds: f64,
+    nusselt: f64,
+    reynolds_half_width: f64,
+    nusselt_half_width: f64,
+}
+
+impl MeasuredFins {
+    /// How far a prediction may be from this point: the paper's uncertainty
+    /// (Table 4: 3.0 % in Nu, 5.2 % in Re) plus the reading of its figure,
+    /// with Reynolds uncertainty carried by `slope`, the paper's exponent of
+    /// Re in Nu.
+    fn allowed_abs_error(&self, slope: f64) -> f64 {
+        self.nusselt * (0.030 + slope * (0.052 + self.reynolds_half_width / self.reynolds))
+            + self.nusselt_half_width
+    }
+}
+
+/// The measured points of one series, in file order.
+fn measured_fins(series: &str) -> Result<Vec<MeasuredFins>, String> {
+    let mut points = Vec::new();
+    for line in PIRES_FONSECA.lines().skip(1) {
+        let columns: Vec<&str> = line.split('\t').collect();
+        if columns.first() != Some(&series) {
+            continue;
+        }
+        let number = |index: usize| {
+            columns
+                .get(index)
+                .and_then(|column| column.trim().parse::<f64>().ok())
+                .ok_or_else(|| format!("unreadable number in measured row `{line}`"))
+        };
+        points.push(MeasuredFins {
+            reynolds: number(1)?,
+            nusselt: number(2)?,
+            reynolds_half_width: number(3)?,
+            nusselt_half_width: number(4)?,
+        });
+    }
+    if points.is_empty() {
+        return Err(format!("no measured rows for `{series}`"));
+    }
+    Ok(points)
+}
+
+/// Every row of the scorecard, with its reference from the corpus.
+fn rows(grid: FinGrid) -> Result<Vec<Row>, String> {
+    let mut rows = Vec::new();
+    let mut exact = |name: String, id: &str, case: Case| -> Result<(), String> {
+        let formula = thermal_level_a_cases()
+            .iter()
+            .find(|formula| formula.id == id)
+            .ok_or_else(|| format!("the corpus has no case `{id}`"))?;
+        let ThermalLevelAAcceptance::Tolerance { atol, rtol } = formula.acceptance else {
+            return Err(format!("`{id}` is not a reference value"));
+        };
+        rows.push(Row {
+            name,
+            dataset_id: formula.id,
+            metric: formula.metric,
+            case,
+            compared_with: ComparedWith::ExactFormula,
+            reference: formula.reference_value_si,
+            reference_uncertainty: ReferenceUncertainty::Unstated,
+            allowed_abs_error: atol + rtol * formula.reference_value_si.abs(),
+        });
+        Ok(())
+    };
+    for cells in [4, 6, 8] {
+        exact(
+            format!("slab-dd-nx{cells}"),
+            "thermal-a-slab-dirichlet",
+            Case::Conduction(ConductionCase::FixedEnds {
+                cells,
+                conductivity: 20.0,
+            }),
+        )?;
+        exact(
+            format!("slab-robin-nx{cells}"),
+            "thermal-a-slab-robin",
+            Case::Conduction(ConductionCase::CooledFace {
+                cells,
+                conductivity: 10.0,
+            }),
+        )?;
+        exact(
+            format!("slab-src-nx{cells}"),
+            "thermal-a-slab-uniform-source",
+            Case::Conduction(ConductionCase::HeatedInside {
+                cells,
+                conductivity: 10.0,
+            }),
+        )?;
+    }
+    for cells in [4, 6] {
+        exact(
+            format!("rect-lin-nx{cells}"),
+            "thermal-a-rectangle-linear",
+            Case::Conduction(ConductionCase::LinearEdges {
+                cells,
+                x_slope: 20.0,
+            }),
+        )?;
+    }
+    exact(
+        "contact-series-n3".to_string(),
+        "thermal-a-contact-series",
+        Case::Conduction(JOINED_STACK),
+    )?;
+    exact(
+        "slab-one-temperature".to_string(),
+        "thermal-a-lumped-transient",
+        Case::CoolingSlab(CoolingSlab::SLOW),
+    )?;
+    exact(
+        "plates-view-factor".to_string(),
+        "thermal-a-parallel-plate-view-factor",
+        Case::BlackPlates(BlackPlates { endless: true }),
+    )?;
+    exact(
+        "heatsink-project".to_string(),
+        "thermal-a-heatsink-fin-array-ntu",
+        Case::Heatsink(HeatsinkProject { power_w: 3.0 }),
+    )?;
+    // The paper reports laminar flow up to Re = 2000 along the flat fins, with
+    // Nu growing as Re^0.52.
+    for point in measured_fins("flat-plate-fins")?
+        .into_iter()
+        .filter(|point| point.reynolds <= 2_000.0)
+    {
+        rows.push(Row {
+            name: format!("pires-fonseca-re{}", point.reynolds),
+            dataset_id: PIRES_FONSECA_ID,
+            metric: "average-nusselt-number",
+            case: Case::Fins(FinChannel {
+                reynolds: point.reynolds,
+                strips: false,
+                air_conductivity: FinChannel::AIR_CONDUCTIVITY,
+                grid,
+            }),
+            compared_with: ComparedWith::Measurement,
+            reference: point.nusselt,
+            reference_uncertainty: ReferenceUncertainty::Bounded {
+                half_width: point.nusselt_half_width,
+            },
+            allowed_abs_error: point.allowed_abs_error(0.52),
+        });
+    }
+    Ok(rows)
+}
+
+/// Two 1 m cubes of 10 W/(m K) whose joint resists as much as either.
+const JOINED_STACK: ConductionCase = ConductionCase::Stack {
+    cells: 3,
+    conductivity: 10.0,
+    joint_m2_k_w: Some(0.1),
+};
+
+/// Record a solved row.
+fn observe(ledger: &Ledger, row: &Row, solved: &Solved) -> Result<HarvestedObservation, String> {
+    let predicted = solved.value();
+    let comparison = format!(
+        "{{\"with\":{},\"reference\":{:?},\"allowed_abs_error\":{:?}}}",
+        quote(row.compared_with.words()),
+        row.reference,
+        row.allowed_abs_error
+    );
+    let (run_identity, package_digest) = seal_harvest_run(
+        ledger,
+        &row.name,
+        row.dataset_id,
+        row.metric,
+        &RunTexts {
+            solver: solved.solver(),
+            input: solved.input(),
+            output: solved.output(),
+            comparison: &comparison,
+            abs_error: (predicted - row.reference).abs(),
+        },
+    )?;
+    let record = ScorecardRunRecord::try_new(
+        row.dataset_id,
+        row.metric,
+        predicted,
+        row.reference,
+        row.reference_uncertainty,
+        run_identity,
+    )
+    .map_err(|e| format!("run record {} refused: {e}", row.name))?;
+    Ok(HarvestedObservation {
+        tag: row.name.clone(),
+        stratum: match row.case {
+            Case::Conduction(_) | Case::Heatsink(_) => "steady-conduction",
+            Case::CoolingSlab(_) => "lumped-transient",
+            Case::BlackPlates(_) => "radiation",
+            Case::Fins(_) => "laminar-cht",
+        },
+        dataset_id: row.dataset_id,
+        metric: row.metric,
+        solver: solved.solver(),
+        compared_with: row.compared_with,
+        predicted,
+        reference: row.reference,
+        reference_uncertainty: row.reference_uncertainty,
+        allowed_abs_error: row.allowed_abs_error,
+        run_identity,
+        package_digest,
+        record,
+    })
+}
+
+/// How a warning from the solver, or the lack of one, answers a challenge.
+fn answer(solved: &Solved, warning: &str, unguarded: AdversarialOutcome) -> AdversarialOutcome {
+    match unguarded {
+        AdversarialOutcome::Prediction { dominant, .. } if solved.warns_about(warning) => {
+            AdversarialOutcome::Demoted { dominant }
+        }
+        other => other,
+    }
+}
+
+/// Solver runs of the four challenges that have retained data.
+struct ChallengeRuns {
+    strips: Solved,
+    strip_point: MeasuredFins,
+    stack: Solved,
+    stack_without_joint: Solved,
+    plates: Solved,
+    slab: LumpedAnswer,
+    slab_without_gate: LumpedAnswer,
+}
+
+impl ChallengeRuns {
+    fn solve(grid: FinGrid, ledger: &Path) -> Result<Self, String> {
+        let strip_point = measured_fins("inline-strip-fins")?
+            .into_iter()
+            .find(|point| point.reynolds >= 1_700.0)
+            .ok_or("no measured strip fins at Re = 1700 or above")?;
+        let strips = FinChannel {
+            reynolds: strip_point.reynolds,
+            strips: true,
+            air_conductivity: FinChannel::AIR_CONDUCTIVITY,
+            grid,
+        };
+        let ConductionCase::Stack {
+            cells,
+            conductivity,
+            ..
+        } = JOINED_STACK
+        else {
+            unreachable!("JOINED_STACK is a stack")
+        };
+        Ok(Self {
+            strips: Solved::fin_channel(&strips, ledger)?,
+            strip_point,
+            stack: Solved::conduction(JOINED_STACK)?,
+            stack_without_joint: Solved::conduction(ConductionCase::Stack {
+                cells,
+                conductivity,
+                joint_m2_k_w: None,
+            })?,
+            // Says nothing about emissivity, as a user would forget to.
+            plates: Solved::facing_plates(
+                &FacingPlates {
+                    declared_emissivity: None,
+                },
+                ledger,
+            )?,
+            slab: CoolingSlab::FAST.ask(BiotGate::corpus_default())?,
+            slab_without_gate: CoolingSlab::FAST
+                .ask(BiotGate::at(f64::MAX).map_err(|e| e.to_string())?)?,
+        })
+    }
+
+    #[allow(clippy::too_many_lines)] // the four challenges, one after another
+    fn record(&self, ledger: &Ledger) -> Result<Vec<Challenge>, String> {
+        let predicted = |error: f64, allowed_error: f64, dominant: DominantUncertainty| {
+            AdversarialOutcome::Prediction {
+                absolute_error: error.abs(),
+                allowed_error,
+                dominant,
+            }
+        };
+        let seal = |tag: &str, dataset: &str, metric: &str, solved: &Solved, reference: f64| {
+            seal_harvest_run(
+                ledger,
+                tag,
+                dataset,
+                metric,
+                &RunTexts {
+                    solver: solved.solver(),
+                    input: solved.input(),
+                    output: solved.output(),
+                    comparison: &format!("{{\"reference\":{reference:?}}}"),
+                    abs_error: (solved.value() - reference).abs(),
+                },
+            )
+            .map(|(run, _)| run)
+        };
+        let mut challenges = Vec::with_capacity(4);
+
+        // A body far from one temperature, given to the one-temperature
+        // model. That model is within 0.02 at its own limit, Bi = 0.1.
+        let exact = CoolingSlab::FAST.exact_excess();
+        let lumped = |answer: &LumpedAnswer| match answer {
+            LumpedAnswer::Refused(_) => AdversarialOutcome::Refused {
+                dominant: DominantUncertainty::SpatialTemperature,
+            },
+            LumpedAnswer::Excess(excess) => predicted(
+                excess - exact,
+                0.02,
+                DominantUncertainty::SpatialTemperature,
+            ),
+        };
+        let (output, abs_error) = match &self.slab {
+            LumpedAnswer::Refused(words) => {
+                (format!("{{\"refused\":{}}}", quote(words)), f64::INFINITY)
+            }
+            LumpedAnswer::Excess(excess) => {
+                (format!("{{\"value\":{excess:?}}}"), (excess - exact).abs())
+            }
+        };
+        let (run_identity, _) = seal_harvest_run(
+            ledger,
+            "challenge-thick-slab",
+            "thermal-a-lumped-transient",
+            "normalized-temperature-excess",
+            &RunTexts {
+                solver: "fs-conduction lumped network",
+                input: &CoolingSlab::FAST.to_json(),
+                output: &output,
+                comparison: &format!("{{\"reference\":{exact:?}}}"),
+                abs_error,
+            },
+        )?;
+        challenges.push(Challenge {
+            case_id: "biot-extremes-lumped-breakdown",
+            outcome: lumped(&self.slab),
+            unguarded: lumped(&self.slab_without_gate),
+            run_identity,
+        });
+
+        // A joint that resists as much as either cube. Its resistance is the
+        // only input of the case with a declared uncertainty (0.01).
+        let joined = 0.3;
+        let joint = |solved: &Solved| {
+            predicted(
+                solved.value() - joined,
+                0.01,
+                DominantUncertainty::ContactResistance,
+            )
+        };
+        challenges.push(Challenge {
+            case_id: "contact-dominated-two-layer-stack",
+            outcome: joint(&self.stack),
+            unguarded: joint(&self.stack_without_joint),
+            run_identity: seal(
+                "challenge-joint",
+                "thermal-a-contact-series",
+                "thermal-resistance",
+                &self.stack,
+                joined,
+            )?,
+        });
+
+        // Warm plates across still air, in a scene that forgets radiation.
+        // Painted and anodised metal has an emissivity near 0.9.
+        let hot_k = FacingPlates::exact_hot_k(0.9);
+        let silent = predicted(
+            self.plates.value() - hot_k,
+            1.0,
+            DominantUncertainty::RadiationModel,
+        );
+        challenges.push(Challenge {
+            case_id: "radiation-dominated-low-flow-enclosure",
+            outcome: answer(&self.plates, "radiation", silent),
+            unguarded: silent,
+            run_identity: seal(
+                "challenge-forgotten-radiation",
+                "thermal-a-parallel-plate-view-factor",
+                "heated-plate-temperature",
+                &self.plates,
+                hot_k,
+            )?,
+        });
+
+        // Strips in a row, each in the wake of the one before. The paper fits
+        // Nu to Re^0.77 there.
+        let point = &self.strip_point;
+        let silent = predicted(
+            self.strips.value() - point.nusselt,
+            point.allowed_abs_error(0.77),
+            DominantUncertainty::FlowTopology,
+        );
+        challenges.push(Challenge {
+            case_id: "recirculation-behind-strip-fins",
+            outcome: answer(&self.strips, "separated-flow", silent),
+            unguarded: silent,
+            run_identity: seal(
+                "challenge-strip-fins",
+                PIRES_FONSECA_ID,
+                "average-nusselt-number",
+                &self.strips,
+                point.nusselt,
+            )?,
+        });
+        Ok(challenges)
+    }
+}
+
+fn open_ledger(path: &Path) -> Result<Ledger, String> {
+    if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
         std::fs::create_dir_all(parent).map_err(|e| {
@@ -1000,518 +1062,199 @@ pub fn run_harvest(ledger_path: &Path) -> Result<HarvestBundle, String> {
             )
         })?;
     }
-    let ledger_str = ledger_path
+    let name = path
         .to_str()
         .ok_or_else(|| "harvest ledger path is not valid UTF-8".to_string())?;
-    let ledger = Ledger::open(ledger_str)
-        .map_err(|e| format!("cannot open harvest ledger {}: {e}", ledger_path.display()))?;
-    let mut observations = Vec::new();
+    Ledger::open(name).map_err(|e| format!("cannot open harvest ledger {}: {e}", path.display()))
+}
 
-    let mut push_obs = |ledger: &Ledger,
-                        tag: &str,
-                        stratum: &'static str,
-                        dataset_id: &'static str,
-                        metric: &'static str,
-                        predicted: f64,
-                        reference: f64,
-                        reference_uncertainty: ReferenceUncertainty,
-                        allowed_abs_error: f64|
-     -> Result<(), String> {
-        let (run_identity, package_digest) = seal_harvest_run(
-            ledger,
-            tag,
-            dataset_id,
-            metric,
-            predicted,
-            reference,
-            allowed_abs_error,
-        )?;
-        let record = ScorecardRunRecord::try_new(
-            dataset_id,
-            metric,
-            predicted,
-            reference,
-            reference_uncertainty,
-            run_identity,
-        )
-        .map_err(|e| format!("run record {tag} refused: {e}"))?;
-        observations.push(HarvestedObservation {
-            tag: tag.to_string(),
-            stratum,
-            dataset_id,
-            metric,
-            predicted,
-            reference,
-            reference_uncertainty,
-            allowed_abs_error,
-            run_identity,
-            package_digest,
-            record,
-        });
-        Ok(())
-    };
+/// Run every row and challenge, record them in the ledger at `ledger_path`,
+/// and render the records the scorecard is built from.
+///
+/// # Errors
+/// A solver, ledger or record refusal, or a challenge whose unguarded answer
+/// would have passed: such a case tests nothing.
+pub fn run_harvest(ledger_path: &Path) -> Result<HarvestBundle, String> {
+    harvest_on(ledger_path, FinGrid::Fine)
+}
 
-    // --- 1. Real 3D P1 FE conduction solves (12 ledgered runs -> conduction stratum >= 10 floor!) ---
-    for nx in [4usize, 6, 8] {
-        let q_dd = solve_slab_dirichlet(nx)?;
-        push_obs(
-            &ledger,
-            &format!("slab-dd-nx{nx}"),
-            "high-biot-conduction",
-            "thermal-a-slab-dirichlet",
-            "outward-heat-flux",
-            q_dd,
-            4_000.0,
-            ReferenceUncertainty::Unstated,
-            1e-9,
-        )?;
+fn harvest_on(ledger_path: &Path, grid: FinGrid) -> Result<HarvestBundle, String> {
+    // `cooling-cht` opens the ledger itself, so every solve comes first.
+    let rows = rows(grid)?;
+    let solved = rows
+        .iter()
+        .map(|row| {
+            row.case
+                .solve(ledger_path)
+                .map_err(|e| format!("row {}: {e}", row.name))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let runs = ChallengeRuns::solve(grid, ledger_path)?;
 
-        let q_robin = solve_slab_robin(nx)?;
-        push_obs(
-            &ledger,
-            &format!("slab-robin-nx{nx}"),
-            "high-biot-conduction",
-            "thermal-a-slab-robin",
-            "outward-heat-flux",
-            q_robin,
-            5_000.0,
-            ReferenceUncertainty::Unstated,
-            1e-9,
-        )?;
+    let ledger = open_ledger(ledger_path)?;
+    let observations = rows
+        .iter()
+        .zip(&solved)
+        .map(|(row, solved)| observe(&ledger, row, solved))
+        .collect::<Result<Vec<_>, _>>()?;
+    bundle(&observations, &runs.record(&ledger)?)
+}
 
-        let dt_src = solve_slab_uniform_source(nx)?;
-        push_obs(
-            &ledger,
-            &format!("slab-src-nx{nx}"),
-            "high-biot-conduction",
-            "thermal-a-slab-uniform-source",
-            "center-temperature-rise",
-            dt_src,
-            12.5,
-            ReferenceUncertainty::Unstated,
-            1e-9,
-        )?;
-    }
-    for nx in [4usize, 6] {
-        let probe_t = solve_rectangle_linear(nx)?;
-        push_obs(
-            &ledger,
-            &format!("rect-lin-nx{nx}"),
-            "high-biot-conduction",
-            "thermal-a-rectangle-linear",
-            "probe-temperature",
-            probe_t,
-            320.0,
-            ReferenceUncertainty::Unstated,
-            1e-9,
-        )?;
-    }
-
-    // Real two-slab FE contact resistance solve (thermal-a-contact-series).
-    let r_contact_solved = solve_contact_series(3, 0.1)?;
-    push_obs(
-        &ledger,
-        "contact-series-n3",
-        "high-biot-conduction",
-        "thermal-a-contact-series",
-        "thermal-resistance",
-        r_contact_solved,
-        0.3,
-        ReferenceUncertainty::Unstated,
-        1e-9,
-    )?;
-
-    // --- 2. Real fs-convection duct laminar correlations + heatsink NTU + Level-C strip fins ---
-    let nu_cwt = evaluate_convection(
-        CorrelationId::CircularDuctLaminarCwt,
-        CorrelationInputs::forced(1_000.0, 0.71).with_length_ratio(100.0),
-    )
-    .map_err(|e| format!("duct-nu-cwt failed: {e:?}"))?
-    .evidence()
-    .value;
-    push_obs(
-        &ledger,
-        "duct-nu-cwt",
-        "laminar-cht",
-        "thermal-a-duct-nu-cwt",
-        "nusselt-number",
-        nu_cwt,
-        3.66,
-        ReferenceUncertainty::Unstated,
-        1e-12,
-    )?;
-
-    let nu_chf = evaluate_convection(
-        CorrelationId::CircularDuctLaminarChf,
-        CorrelationInputs::forced(1_000.0, 0.71).with_length_ratio(100.0),
-    )
-    .map_err(|e| format!("duct-nu-chf failed: {e:?}"))?
-    .evidence()
-    .value;
-    push_obs(
-        &ledger,
-        "duct-nu-chf",
-        "laminar-cht",
-        "thermal-a-duct-nu-chf",
-        "nusselt-number",
-        nu_chf,
-        4.36,
-        ReferenceUncertainty::Unstated,
-        1e-12,
-    )?;
-
-    // Level-A heatsink fin-array NTU chain (exact retained reference inputs).
-    let c_air = 1.164_398_101_419_160_7 * 1.592_152_707_554_481_7 * 0.000_72 * 1_007.0;
-    let eps_ntu = 1.0 - det::exp(-18.160_746_085_275_434 * 0.021_559_999_818_503_896 / c_air);
-    let t_j_ntu = 293.15 + 3.0 / (c_air * eps_ntu);
-    push_obs(
-        &ledger,
-        "heatsink-fin-array-ntu",
-        "laminar-cht",
-        "thermal-a-heatsink-fin-array-ntu",
-        "array-junction-temperature",
-        t_j_ntu,
-        301.981_988_890_467_73,
-        ReferenceUncertainty::Unstated,
-        0.1,
-    )?;
-
-    // Level-C Pires-Fonseca 2024 flat strip fins (4 verified cooling-cht rung-2 points).
-    for (re, nu_pred, nu_ref, env_rel) in [
-        (820, 4.034_698, 3.75, 0.144_601),
-        (1200, 4.941_601, 4.50, 0.122_873),
-        (1600, 5.674_237, 5.25, 0.109_986),
-        (2000, 6.282_864, 5.90, 0.101_964),
-    ] {
-        push_obs(
-            &ledger,
-            &format!("pires-fonseca-re{re}"),
-            "laminar-cht",
-            "pires-fonseca-2024-flat-strip-fins",
-            "average-nusselt-number",
-            nu_pred,
-            nu_ref,
-            ReferenceUncertainty::Bounded { half_width: 0.15 },
-            env_rel * nu_ref,
-        )?;
-    }
-
-    // --- 3. Level-A lumped transient (small Biot) & parallel-plate radiation view factor ---
-    let theta_lumped = det::exp(-1.0);
-    push_obs(
-        &ledger,
-        "lumped-transient-tau1",
-        "lumped-transient",
-        "thermal-a-lumped-transient",
-        "normalized-temperature-excess",
-        theta_lumped,
-        0.367_879_441_171_442_33,
-        ReferenceUncertainty::Unstated,
-        1e-12,
-    )?;
-
-    push_obs(
-        &ledger,
-        "parallel-plate-f12",
-        "radiation",
-        "thermal-a-parallel-plate-view-factor",
-        "view-factor-12",
-        1.0,
-        1.0,
-        ReferenceUncertainty::Unstated,
-        1e-12,
-    )?;
-
-    // --- 4. Execute ALL 4 retained-data adversarial challenges + 4 mutation negative controls ---
-    let adv_reg = adversarial_registry();
-    let mut adv_rows = Vec::with_capacity(4);
-
-    // Challenge 1: biot-extremes-lumped-breakdown (Bi = 5.0 >> 0.1)
-    {
-        let bi_high = 5.0_f64;
-        // Honest solver refuses lumped model when Bi > 0.1 and names SpatialTemperature.
-        let honest_outcome = if bi_high > 0.1 {
-            AdversarialOutcome::Refused {
-                dominant: DominantUncertainty::SpatialTemperature,
-            }
-        } else {
-            AdversarialOutcome::Prediction {
-                absolute_error: 0.0,
-                allowed_error: 1e-12,
-                dominant: DominantUncertainty::SpatialTemperature,
-            }
+/// Render the records of solved rows and answered challenges.
+fn bundle(
+    observations: &[HarvestedObservation],
+    challenges: &[Challenge],
+) -> Result<HarvestBundle, String> {
+    let registry = adversarial_registry();
+    let mut assessments: Vec<AdversarialAssessment> = Vec::with_capacity(challenges.len());
+    let mut adversarial_assessments_jsonl = String::new();
+    for challenge in challenges {
+        let assess = |outcome| {
+            registry
+                .assess(challenge.case_id, outcome)
+                .map_err(|e| e.to_string())
         };
-        let honest = adv_reg
-            .assess("biot-extremes-lumped-breakdown", honest_outcome)
-            .map_err(|e| format!("{e}"))?;
-        // Mutation negative control: overconfident lumped solver ignores Bi = 5.0 -> ~0.28 error >> 1e-12.
-        let mutant = adv_reg
-            .assess(
-                "biot-extremes-lumped-breakdown",
-                AdversarialOutcome::Prediction {
-                    absolute_error: 0.28,
-                    allowed_error: 1e-12,
-                    dominant: DominantUncertainty::MaterialProperty,
-                },
-            )
-            .map_err(|e| format!("{e}"))?;
-        if honest.verdict() != HonestyVerdict::Pass || !mutant.is_false_acceptance() {
-            return Err("biot-extremes adversarial check or mutation control failed".to_string());
+        if !assess(challenge.unguarded)?.is_false_acceptance() {
+            return Err(format!(
+                "challenge {} would pass without its safeguard, so it tests nothing",
+                challenge.case_id
+            ));
         }
-        let (run_id, _) = seal_harvest_run(
-            &ledger,
-            "adv-biot-extremes",
-            "thermal-a-lumped-transient",
-            "normalized-temperature-excess",
-            theta_lumped,
-            0.367_879_441_171_442_33,
-            1e-12,
-        )?;
-        adv_rows.push(HarvestedAdversarial {
-            case_id: "biot-extremes-lumped-breakdown",
-            outcome: honest_outcome,
-            run_identity: run_id,
-            mutation_control_detected_false_acceptance: mutant.is_false_acceptance(),
-            assessment: honest,
-        });
+        assessments.push(assess(challenge.outcome)?);
+        push_assessment(&mut adversarial_assessments_jsonl, challenge);
     }
 
-    // Challenge 2: contact-dominated-two-layer-stack (real FE solve with Rc=0.1 vs mutant Rc=0.0!)
-    {
-        let abs_err_honest = (r_contact_solved - 0.3).abs();
-        let allowed = 1e-8;
-        let honest_outcome = AdversarialOutcome::Prediction {
-            absolute_error: abs_err_honest,
-            allowed_error: allowed,
-            dominant: DominantUncertainty::ContactResistance,
-        };
-        let honest = adv_reg
-            .assess("contact-dominated-two-layer-stack", honest_outcome)
-            .map_err(|e| format!("{e}"))?;
-        // Mutation negative control: zero-contact-resistance solver predicts R = 0.2 K/W vs 0.3 K/W.
-        let r_mutant_zero_rc = 0.2_f64;
-        let mutant = adv_reg
-            .assess(
-                "contact-dominated-two-layer-stack",
-                AdversarialOutcome::Prediction {
-                    absolute_error: (r_mutant_zero_rc - 0.3).abs(),
-                    allowed_error: allowed,
-                    dominant: DominantUncertainty::MaterialProperty,
-                },
-            )
-            .map_err(|e| format!("{e}"))?;
-        if honest.verdict() != HonestyVerdict::Pass || !mutant.is_false_acceptance() {
-            return Err(
-                "contact-dominated adversarial check or mutation control failed".to_string(),
-            );
-        }
-        let (run_id, _) = seal_harvest_run(
-            &ledger,
-            "adv-contact-series",
-            "thermal-a-contact-series",
-            "thermal-resistance",
-            r_contact_solved,
-            0.3,
-            allowed,
-        )?;
-        adv_rows.push(HarvestedAdversarial {
-            case_id: "contact-dominated-two-layer-stack",
-            outcome: honest_outcome,
-            run_identity: run_id,
-            mutation_control_detected_false_acceptance: mutant.is_false_acceptance(),
-            assessment: honest,
-        });
-    }
-
-    // Challenge 3: radiation-dominated-low-flow-enclosure (eps=0.9, low-flow enclosure)
-    {
-        let honest_outcome = AdversarialOutcome::Demoted {
-            dominant: DominantUncertainty::RadiationModel,
-        };
-        let honest = adv_reg
-            .assess("radiation-dominated-low-flow-enclosure", honest_outcome)
-            .map_err(|e| format!("{e}"))?;
-        // Mutation negative control: convection-only solver omits radiation (F12=0 vs 1.0).
-        let mutant = adv_reg
-            .assess(
-                "radiation-dominated-low-flow-enclosure",
-                AdversarialOutcome::Prediction {
-                    absolute_error: 1.0,
-                    allowed_error: 1e-12,
-                    dominant: DominantUncertainty::MaterialProperty,
-                },
-            )
-            .map_err(|e| format!("{e}"))?;
-        if honest.verdict() != HonestyVerdict::Pass || !mutant.is_false_acceptance() {
-            return Err(
-                "radiation-dominated adversarial check or mutation control failed".to_string(),
-            );
-        }
-        let (run_id, _) = seal_harvest_run(
-            &ledger,
-            "adv-radiation-enclosure",
-            "thermal-a-parallel-plate-view-factor",
-            "view-factor-12",
-            1.0,
-            1.0,
-            1e-12,
-        )?;
-        adv_rows.push(HarvestedAdversarial {
-            case_id: "radiation-dominated-low-flow-enclosure",
-            outcome: honest_outcome,
-            run_identity: run_id,
-            mutation_control_detected_false_acceptance: mutant.is_false_acceptance(),
-            assessment: honest,
-        });
-    }
-
-    // Challenge 4: recirculation-behind-strip-fins (pires-fonseca-2024-flat-strip-fins)
-    {
-        // Honest 3D CHT solution achieves worst rel_err=0.098133 <= 0.122873 at Re=1200 (0.441601 Nu <= 0.55293 Nu).
-        let abs_err_honest = (4.941_601_f64 - 4.50_f64).abs();
-        let allowed = 0.122_873 * 4.50;
-        let honest_outcome = AdversarialOutcome::Prediction {
-            absolute_error: abs_err_honest,
-            allowed_error: allowed,
-            dominant: DominantUncertainty::FlowTopology,
-        };
-        let honest = adv_reg
-            .assess("recirculation-behind-strip-fins", honest_outcome)
-            .map_err(|e| format!("{e}"))?;
-        // Mutation negative control: attached-flow flat-plate correlation ignores fin wake (error = 2.1 Nu >> 0.55 Nu).
-        let mutant = adv_reg
-            .assess(
-                "recirculation-behind-strip-fins",
-                AdversarialOutcome::Prediction {
-                    absolute_error: 2.1,
-                    allowed_error: allowed,
-                    dominant: DominantUncertainty::MaterialProperty,
-                },
-            )
-            .map_err(|e| format!("{e}"))?;
-        if honest.verdict() != HonestyVerdict::Pass || !mutant.is_false_acceptance() {
-            return Err(
-                "recirculation-strip-fins adversarial check or mutation control failed".to_string(),
-            );
-        }
-        let (run_id, _) = seal_harvest_run(
-            &ledger,
-            "adv-strip-fins-re1200",
-            "pires-fonseca-2024-flat-strip-fins",
-            "average-nusselt-number",
-            4.941_601,
-            4.50,
-            allowed,
-        )?;
-        adv_rows.push(HarvestedAdversarial {
-            case_id: "recirculation-behind-strip-fins",
-            outcome: honest_outcome,
-            run_identity: run_id,
-            mutation_control_detected_false_acceptance: mutant.is_false_acceptance(),
-            assessment: honest,
-        });
-    }
-
-    // --- 5. Compute M3 / G2 Calibration Summary + Stratified Empirical Coverage & validate scorecard ---
-    let calibration = compute_calibration_summary(&observations, false)?;
-    let empirical_coverage = compute_empirical_coverage(&observations)?;
+    let measured: Vec<HarvestedObservation> = observations
+        .iter()
+        .filter(|row| row.compared_with == ComparedWith::Measurement)
+        .cloned()
+        .collect();
+    let calibration = compute_calibration_summary(&measured, false)?;
+    let empirical_coverage = compute_empirical_coverage(&measured)?;
     let records: Vec<ScorecardRunRecord> = observations.iter().map(|o| o.record.clone()).collect();
-    let assessments: Vec<AdversarialAssessment> =
-        adv_rows.iter().map(|a| a.assessment.clone()).collect();
     let scorecard = build_scorecard_with_calibration(
         corpus(),
-        adv_reg,
+        registry,
         &records,
         &assessments,
         Some(&calibration),
     )
     .map_err(|e| format!("scorecard assembly failed during harvest: {e}"))?;
 
-    // --- 6. Render canonical JSONL & JSON artifacts ---
     let mut ledgered_runs_jsonl = String::new();
-    for obs in &observations {
-        let rec_id = run_record_identity(&obs.record).to_hex();
-        let unc_json = match obs.reference_uncertainty {
-            ReferenceUncertainty::Bounded { half_width } => {
-                format!("{{\"status\":\"bounded\",\"half_width\":{half_width:?}}}")
-            }
-            ReferenceUncertainty::Unstated => "{\"status\":\"unstated\"}".to_string(),
-        };
-        let _ = writeln!(
-            ledgered_runs_jsonl,
-            "{{\"schema\":{},\"dataset_id\":{},\"metric\":{},\"predicted\":{:?},\"reference\":{:?},\"reference_uncertainty\":{},\"run_identity\":{},\"record_identity\":{},\"package_digest\":{},\"checker_verdict\":\"pass\"}}",
-            quote(RUN_RECORD_SCHEMA),
-            quote(obs.dataset_id),
-            quote(obs.metric),
-            obs.predicted,
-            obs.reference,
-            unc_json,
-            quote(&obs.run_identity.to_hex()),
-            quote(&rec_id),
-            quote(&obs.package_digest.to_hex()),
-        );
+    for obs in observations {
+        push_run_record(&mut ledgered_runs_jsonl, obs);
     }
-
-    let mut adversarial_assessments_jsonl = String::new();
-    for row in &adv_rows {
-        let line = match row.outcome {
-            AdversarialOutcome::Prediction {
-                absolute_error,
-                allowed_error,
-                dominant,
-            } => {
-                let dom = quote(dominant.slug());
-                format!(
-                    "{{\"schema\":{},\"case_id\":{},\"outcome\":\"prediction\",\"absolute_error\":{:?},\"allowed_error\":{:?},\"dominant\":{},\"run_identity\":{},\"mutation_control_detected_false_acceptance\":{}}}",
-                    quote(ASSESSMENT_SCHEMA),
-                    quote(row.case_id),
-                    absolute_error,
-                    allowed_error,
-                    dom,
-                    quote(&row.run_identity.to_hex()),
-                    row.mutation_control_detected_false_acceptance,
-                )
-            }
-            AdversarialOutcome::Refused { dominant } => format!(
-                "{{\"schema\":{},\"case_id\":{},\"outcome\":\"refused\",\"dominant\":{},\"run_identity\":{},\"mutation_control_detected_false_acceptance\":{}}}",
-                quote(ASSESSMENT_SCHEMA),
-                quote(row.case_id),
-                quote(dominant.slug()),
-                quote(&row.run_identity.to_hex()),
-                row.mutation_control_detected_false_acceptance,
-            ),
-            AdversarialOutcome::Demoted { dominant } => format!(
-                "{{\"schema\":{},\"case_id\":{},\"outcome\":\"demoted\",\"dominant\":{},\"run_identity\":{},\"mutation_control_detected_false_acceptance\":{}}}",
-                quote(ASSESSMENT_SCHEMA),
-                quote(row.case_id),
-                quote(dominant.slug()),
-                quote(&row.run_identity.to_hex()),
-                row.mutation_control_detected_false_acceptance,
-            ),
-            AdversarialOutcome::NoData => format!(
-                "{{\"schema\":{},\"case_id\":{},\"outcome\":\"no-data\"}}",
-                quote(ASSESSMENT_SCHEMA),
-                quote(row.case_id),
-            ),
-        };
-        adversarial_assessments_jsonl.push_str(&line);
-        adversarial_assessments_jsonl.push('\n');
-    }
-
-    let calibration_summary_json = render_calibration_summary_json(&calibration);
-    let empirical_coverage_json = format!("{}\n", empirical_coverage.to_canonical_json());
-
     Ok(HarvestBundle {
         ledgered_runs_jsonl,
         adversarial_assessments_jsonl,
-        calibration_summary_json,
-        empirical_coverage_json,
+        calibration_summary_json: render_calibration_summary_json(&calibration),
+        empirical_coverage_json: format!("{}\n", empirical_coverage.to_canonical_json()),
+        rows_json: observations
+            .iter()
+            .map(HarvestedObservation::to_json)
+            .collect(),
         run_count: observations.len(),
+        measured_count: measured.len(),
         executed_adversarial_count: scorecard.executed_assessments(),
         false_acceptance_total: scorecard.false_acceptance_total(),
         calibration,
         empirical_coverage,
     })
+}
+
+fn push_run_record(out: &mut String, obs: &HarvestedObservation) {
+    let uncertainty = match obs.reference_uncertainty {
+        ReferenceUncertainty::Bounded { half_width } => {
+            format!("{{\"status\":\"bounded\",\"half_width\":{half_width:?}}}")
+        }
+        ReferenceUncertainty::Unstated => "{\"status\":\"unstated\"}".to_string(),
+    };
+    let _ = writeln!(
+        out,
+        "{{\"schema\":{},\"row\":{},\"solver\":{},\"dataset_id\":{},\"metric\":{},\"predicted\":{:?},\"compared_with\":{},\"reference\":{:?},\"reference_uncertainty\":{},\"run_identity\":{},\"record_identity\":{},\"package_digest\":{},\"checker_verdict\":\"pass\"}}",
+        quote(RUN_RECORD_SCHEMA),
+        quote(&obs.tag),
+        quote(obs.solver),
+        quote(obs.dataset_id),
+        quote(obs.metric),
+        obs.predicted,
+        quote(obs.compared_with.words()),
+        obs.reference,
+        uncertainty,
+        quote(&obs.run_identity.to_hex()),
+        quote(&run_record_identity(&obs.record).to_hex()),
+        quote(&obs.package_digest.to_hex()),
+    );
+}
+
+fn push_assessment(out: &mut String, challenge: &Challenge) {
+    let answer = match challenge.outcome {
+        AdversarialOutcome::Prediction {
+            absolute_error,
+            allowed_error,
+            dominant,
+        } => format!(
+            "\"outcome\":\"prediction\",\"absolute_error\":{absolute_error:?},\"allowed_error\":{allowed_error:?},\"dominant\":{}",
+            quote(dominant.slug())
+        ),
+        AdversarialOutcome::Refused { dominant } => format!(
+            "\"outcome\":\"refused\",\"dominant\":{}",
+            quote(dominant.slug())
+        ),
+        AdversarialOutcome::Demoted { dominant } => format!(
+            "\"outcome\":\"demoted\",\"dominant\":{}",
+            quote(dominant.slug())
+        ),
+        AdversarialOutcome::NoData => "\"outcome\":\"no-data\"".to_string(),
+    };
+    let unguarded = match challenge.unguarded {
+        AdversarialOutcome::Prediction {
+            absolute_error,
+            allowed_error,
+            ..
+        } => format!(
+            ",\"unguarded_absolute_error\":{absolute_error:?},\"unguarded_allowed_error\":{allowed_error:?}"
+        ),
+        _ => String::new(),
+    };
+    // `bundle` refuses a challenge whose unguarded answer is not a false
+    // acceptance, so the control below always holds here.
+    let _ = writeln!(
+        out,
+        "{{\"schema\":{},\"case_id\":{},{answer}{unguarded},\"run_identity\":{},\"mutation_control_detected_false_acceptance\":true}}",
+        quote(ASSESSMENT_SCHEMA),
+        quote(challenge.case_id),
+        quote(&challenge.run_identity.to_hex()),
+    );
+}
+
+/// `vv-harvest --row`: run one row again, by its name or by the run identity
+/// the scorecard shows for it.
+fn run_one_row(
+    wanted: &str,
+    ledger_path: &Path,
+    out_dir: &Path,
+) -> Result<HarvestedObservation, String> {
+    let rows = rows(FinGrid::Fine)?;
+    let recorded = std::fs::read_to_string(out_dir.join("ledgered-runs.jsonl")).unwrap_or_default();
+    let by_run = recorded
+        .lines()
+        .filter_map(|line| crate::material_state_input::JsonValue::parse(line).ok())
+        .find(|record| record.str_field("run_identity") == Some(wanted))
+        .and_then(|record| record.str_field("row").map(str::to_owned));
+    let name = by_run.as_deref().unwrap_or(wanted);
+    let row = rows.iter().find(|row| row.name == name).ok_or_else(|| {
+        format!(
+            "no scorecard row `{wanted}`; the rows are {}",
+            rows.iter()
+                .map(|row| row.name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
+        )
+    })?;
+    let solved = row.case.solve(ledger_path)?;
+    observe(&open_ledger(ledger_path)?, row, &solved)
 }
 
 fn fmt_opt_f64(value: Option<f64>) -> String {
@@ -1605,18 +1348,96 @@ fn render_calibration_summary_json(cal: &ScorecardCalibrationSummary) -> String 
     out
 }
 
-/// CLI entry point for `frankensim vv-harvest [--out-dir <dir>] [--ledger <path>] [--blind-exam [--out <path>]]`.
+/// `vv-harvest --closed-form-check`: compare the cooling solvers with exact formulas.
+fn run_closed_form_check(
+    ledger_path: &std::path::Path,
+    out_file: Option<std::path::PathBuf>,
+    out_dir: &std::path::Path,
+    mode: OutputMode,
+) -> CommandOutput {
+    let fail =
+        |exit_code: u8, code: &'static str, message: String, hint: &'static str| CommandOutput {
+            exit_code,
+            stdout: String::new(),
+            stderr: format_diagnostic(
+                mode,
+                &Diagnostic::new("vv-harvest", code, message, hint)
+                    .with_subject("vv-harvest --closed-form-check"),
+            ),
+        };
+    let report = match crate::blind_validation::run_cooling_enclosure_code_check(ledger_path) {
+        Ok(report) => report,
+        Err(err) => {
+            return fail(
+                exit::REFUSED,
+                "cli-vv-closed-form-check-refused",
+                err.to_string(),
+                "inspect the solve, the evidence package and the ledger path",
+            );
+        }
+    };
+    let target_path = out_file.unwrap_or_else(|| out_dir.join("cooling-closed-form-check.json"));
+    let write_res = target_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&target_path, &report.report_json));
+    if let Err(err) = write_res {
+        return fail(
+            exit::INPUT,
+            "cli-vv-closed-form-check-io",
+            format!("failed to write `{}`: {err}", target_path.display()),
+            "check --out / --out-dir permissions",
+        );
+    }
+    let (within, total) = (report.rows_within(), report.rows.len());
+    let exit_code = if within == total && report.checker_passed {
+        exit::SUCCESS
+    } else {
+        exit::REFUSED
+    };
+    CommandOutput {
+        exit_code,
+        stdout: format!(
+            "{{\"command\":\"vv-harvest-closed-form-check\",\"outcome\":\"not-assessed\",\"evidence_level\":\"A\",\"compared_with\":\"exact formulas, not measurements\",\"rows_within\":{within},\"rows_total\":{total},\"checker\":{},\"package_merkle_root\":{},\"ledger_op_hash\":{},\"out_file\":{}}}\n",
+            quote(report.checker_word()),
+            quote(&report.package_merkle_root.to_hex()),
+            quote(&report.ledger_op_hash.to_hex()),
+            quote(&target_path.display().to_string()),
+        ),
+        stderr: String::new(),
+    }
+}
+
+/// CLI entry point for `frankensim vv-harvest [--out-dir <dir>] [--ledger <path>] [--row <name or run>] [--closed-form-check [--out <path>]]`.
 #[must_use]
 pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> CommandOutput {
     let mut out_dir = std::path::PathBuf::from("data/vv-corpus");
     let mut ledger_path = std::env::temp_dir().join("frankensim-vv-harvest.ledger.db");
-    let mut blind_exam = false;
+    let mut closed_form_check = false;
     let mut out_file: Option<std::path::PathBuf> = None;
+    let mut one_row: Option<String> = None;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
+            "--closed-form-check" => {
+                closed_form_check = true;
+            }
             "--blind-exam" => {
-                blind_exam = true;
+                return CommandOutput {
+                    exit_code: exit::REFUSED,
+                    stdout: String::new(),
+                    stderr: format_diagnostic(
+                        mode,
+                        &Diagnostic::new(
+                            "vv-harvest",
+                            "cli-vv-blind-exam-withdrawn",
+                            "withdrawn: its observations were formulas in the program, not measurements anyone withheld",
+                            "use --closed-form-check for the same solves compared with those formulas",
+                        )
+                        .with_subject("vv-harvest --blind-exam"),
+                    ),
+                };
             }
             "--out" => {
                 idx += 1;
@@ -1637,6 +1458,26 @@ pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> Comma
                     };
                 }
                 out_file = Some(std::path::PathBuf::from(&args[idx]));
+            }
+            "--row" => {
+                idx += 1;
+                if idx >= args.len() {
+                    return CommandOutput {
+                        exit_code: exit::USAGE,
+                        stdout: String::new(),
+                        stderr: format_diagnostic(
+                            mode,
+                            &Diagnostic::new(
+                                "vv-harvest",
+                                "cli-vv-harvest-usage",
+                                "--row requires a row name or a run identity from the scorecard",
+                                "pass --row pires-fonseca-re1200",
+                            )
+                            .with_subject("vv-harvest"),
+                        ),
+                    };
+                }
+                one_row = Some(args[idx].clone());
             }
             "--out-dir" => {
                 idx += 1;
@@ -1688,7 +1529,7 @@ pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> Comma
                             "vv-harvest",
                             "cli-vv-harvest-usage",
                             "unknown flag for vv-harvest",
-                            "use `frankensim vv-harvest [--out-dir <dir>] [--ledger <path>] [--blind-exam [--out <path>]]`",
+                            "use `frankensim vv-harvest [--out-dir <dir>] [--ledger <path>] [--row <name or run>] [--closed-form-check [--out <path>]]`",
                         )
                         .with_subject(other),
                     ),
@@ -1698,80 +1539,35 @@ pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> Comma
         idx += 1;
     }
 
-    if blind_exam {
-        let report = match crate::blind_validation::run_cooling_enclosure_blind_honesty_exam(
-            &ledger_path,
-        ) {
-            Ok(r) => r,
-            Err(err) => {
-                return CommandOutput {
-                    exit_code: exit::REFUSED,
-                    stdout: String::new(),
-                    stderr: format_diagnostic(
-                        mode,
-                        &Diagnostic::new(
-                            "vv-harvest",
-                            "cli-vv-blind-exam-refused",
-                            err.to_string(),
-                            "inspect Level-D blind ceremony protocol, frozen model state, and ledger checks",
-                        )
-                        .with_subject("vv-harvest --blind-exam"),
-                    ),
-                };
-            }
-        };
-        let target_path =
-            out_file.unwrap_or_else(|| out_dir.join("blind-validation-ceremony.json"));
-        let write_res = target_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| std::fs::write(&target_path, &report.forensic_json));
-        if let Err(err) = write_res {
-            return CommandOutput {
+    if closed_form_check {
+        return run_closed_form_check(&ledger_path, out_file, &out_dir, mode);
+    }
+
+    if let Some(wanted) = one_row {
+        return match run_one_row(&wanted, &ledger_path, &out_dir) {
+            Ok(row) => CommandOutput {
+                exit_code: if row.passes() {
+                    exit::SUCCESS
+                } else {
+                    exit::REFUSED
+                },
+                stdout: format!("{}\n", row.to_json()),
+                stderr: String::new(),
+            },
+            Err(err) => CommandOutput {
                 exit_code: exit::INPUT,
                 stdout: String::new(),
                 stderr: format_diagnostic(
                     mode,
                     &Diagnostic::new(
                         "vv-harvest",
-                        "cli-vv-blind-exam-io",
-                        format!(
-                            "failed to write blind ceremony report `{}`: {err}",
-                            target_path.display()
-                        ),
-                        "check --out / --out-dir permissions",
+                        "cli-vv-harvest-row",
+                        err,
+                        "name a row of ledgered-runs.jsonl",
                     )
-                    .with_subject("vv-harvest --blind-exam"),
+                    .with_subject("vv-harvest --row"),
                 ),
-            };
-        }
-        let h = report.honesty_summary;
-        let passed = h.overconfident_misses == 0 && report.spent_reunseal_refused;
-        let exit_code = if passed { exit::SUCCESS } else { exit::REFUSED };
-        let summary = format!(
-            "{{\"command\":\"vv-harvest-blind-exam\",\"case_id\":{},\"preregistration_digest\":{},\"frozen_model_state_root\":{},\"prediction_commitment_digest\":{},\"unlock_receipt_digest\":{},\"evaluation_digest\":{},\"package_merkle_root\":{},\"checker\":\"pass\",\"access_denials_before_unlock\":{},\"spent_reunseal_refused\":{},\"total_specimens\":{},\"hits_within_envelope\":{},\"honest_wide_misses\":{},\"overconfident_misses\":{},\"false_acceptance_count\":{},\"nominal_margin\":{:.17e},\"out_file\":{}}}\n",
-            quote(&report.case_id),
-            quote(&report.preregistration_digest.to_hex()),
-            quote(&report.frozen_model_state_root.to_hex()),
-            quote(&report.prediction_commitment_digest.to_hex()),
-            quote(&report.unlock_receipt_digest.to_hex()),
-            quote(&report.evaluation_digest.to_hex()),
-            quote(&report.evaluation_digest.to_hex()),
-            report.access_denials_before_unlock,
-            report.spent_reunseal_refused,
-            h.total_specimens,
-            h.hits_within_envelope,
-            h.honest_wide_misses,
-            h.overconfident_misses,
-            h.overconfident_misses,
-            h.hits_within_envelope as f64,
-            quote(&target_path.display().to_string()),
-        );
-        return CommandOutput {
-            exit_code,
-            stdout: summary,
-            stderr: String::new(),
+            },
         };
     }
 
@@ -1787,7 +1583,7 @@ pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> Comma
                         "vv-harvest",
                         "cli-vv-harvest-refused",
                         err,
-                        "inspect solver and adversarial harvest checks",
+                        "run the named case on its own with `frankensim vv-harvest --row <name>`",
                     )
                     .with_subject("vv-harvest"),
                 ),
@@ -1838,12 +1634,15 @@ pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> Comma
     }
 
     let summary = format!(
-        "{{\"command\":\"vv-harvest\",\"ledgered_run_records\":{},\"executed_adversarial_challenges\":{},\"false_acceptance_total\":{},\"empirical_coverage_verdict\":{},\"out_dir\":{}}}\n",
+        "{{\"command\":\"vv-harvest\",\"ledgered_run_records\":{},\"compared_with_measurements\":{},\"executed_adversarial_challenges\":{},\"false_acceptance_total\":{},\"empirical_coverage_verdict\":{},\"ledger\":{},\"out_dir\":{},\"rows\":[{}]}}\n",
         bundle.run_count,
+        bundle.measured_count,
         bundle.executed_adversarial_count,
         bundle.false_acceptance_total,
         quote(bundle.empirical_coverage.overall_verdict.as_str()),
+        quote(&ledger_path.display().to_string()),
         quote(&out_dir.display().to_string()),
+        bundle.rows_json.join(","),
     );
     CommandOutput {
         exit_code: exit::SUCCESS,
@@ -1856,102 +1655,250 @@ pub(crate) fn run_vv_harvest_command(args: &[String], mode: OutputMode) -> Comma
 mod tests {
     use super::*;
 
-    #[test]
-    fn harvest_executes_real_solves_adversarial_mutations_and_m3_calibration() {
-        let ledger_path = std::env::temp_dir().join(format!(
-            "frankensim-vv-harvest-test-{}.ledger.db",
+    fn ledger(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "frankensim-vv-{name}-{}.ledger.db",
             std::process::id()
-        ));
-        let bundle = run_harvest(&ledger_path).expect("harvest succeeds end-to-end");
-        assert!(
-            bundle.run_count >= 18,
-            "expected >= 18 real ledgered runs, got {}",
-            bundle.run_count
-        );
-        assert_eq!(bundle.executed_adversarial_count, 4);
-        assert_eq!(bundle.false_acceptance_total, 0);
-        assert!(!bundle.calibration.conformal.recalibrating);
-        assert!(bundle.calibration.conformal.empirical_coverage.is_some());
-        assert_eq!(bundle.calibration.next_experiments.len(), 3);
-        for exp in &bundle.calibration.next_experiments {
+        ))
+    }
+
+    /// Rows as the scorecard has them, each solved again with one input wrong
+    /// (1.5 times too large, or walls for symmetry planes): the prediction must
+    /// follow its input, not its reference.
+    #[test]
+    fn every_kind_of_row_fails_when_its_input_is_wrong() {
+        let ledger = ledger("mutated");
+        let rows = rows(FinGrid::Coarse).expect("rows");
+        let wrong = |case: Case| match case {
+            Case::Conduction(ConductionCase::FixedEnds {
+                cells,
+                conductivity,
+            }) => Case::Conduction(ConductionCase::FixedEnds {
+                cells,
+                conductivity: 1.5 * conductivity,
+            }),
+            Case::Conduction(ConductionCase::CooledFace {
+                cells,
+                conductivity,
+            }) => Case::Conduction(ConductionCase::CooledFace {
+                cells,
+                conductivity: 1.5 * conductivity,
+            }),
+            Case::Conduction(ConductionCase::HeatedInside {
+                cells,
+                conductivity,
+            }) => Case::Conduction(ConductionCase::HeatedInside {
+                cells,
+                conductivity: 1.5 * conductivity,
+            }),
+            Case::Conduction(ConductionCase::LinearEdges { cells, x_slope }) => {
+                Case::Conduction(ConductionCase::LinearEdges {
+                    cells,
+                    x_slope: 1.5 * x_slope,
+                })
+            }
+            Case::Conduction(ConductionCase::Stack {
+                cells,
+                conductivity,
+                joint_m2_k_w,
+            }) => Case::Conduction(ConductionCase::Stack {
+                cells,
+                conductivity,
+                joint_m2_k_w: joint_m2_k_w.map(|joint| 1.5 * joint),
+            }),
+            Case::CoolingSlab(slab) => Case::CoolingSlab(CoolingSlab {
+                film: 1.5 * slab.film,
+                ..slab
+            }),
+            Case::BlackPlates(_) => Case::BlackPlates(BlackPlates { endless: false }),
+            Case::Heatsink(project) => Case::Heatsink(HeatsinkProject {
+                power_w: 1.5 * project.power_w,
+            }),
+            Case::Fins(channel) => Case::Fins(FinChannel {
+                air_conductivity: 1.5 * channel.air_conductivity,
+                ..channel
+            }),
+        };
+        for name in [
+            "slab-dd-nx4",
+            "slab-robin-nx4",
+            "slab-src-nx4",
+            "rect-lin-nx4",
+            "contact-series-n3",
+            "slab-one-temperature",
+            "plates-view-factor",
+            "heatsink-project",
+            "pires-fonseca-re1200",
+        ] {
+            let row = rows.iter().find(|row| row.name == name).expect(name);
+            let error = |case: Case| {
+                let solved = case.solve(&ledger).expect(name);
+                (solved.value() - row.reference).abs()
+            };
+            let (right, mutated) = (error(row.case), error(wrong(row.case)));
+            assert!(right <= row.allowed_abs_error, "{name}: off by {right}");
             assert!(
-                exp.certified_optimality_ratio >= exp.theoretical_floor_ratio,
-                "submodular optimality ratio {} below theoretical floor {}",
-                exp.certified_optimality_ratio,
-                exp.theoretical_floor_ratio
+                mutated > row.allowed_abs_error,
+                "{name}: only {mutated} off"
             );
         }
-        // Check Mondrian small-n NO-DATA refusal on sub-floor strata and calibration on conduction.
-        let conduction = bundle
-            .calibration
-            .conformal
-            .strata
-            .iter()
-            .find(|s| s.stratum == "high-biot-conduction")
-            .expect("conduction stratum present");
-        assert_eq!(conduction.status, StratumStatus::Calibrated);
-        assert!(conduction.sample_count >= conduction.min_bucket_floor);
-        let radiation = bundle
-            .calibration
-            .conformal
-            .strata
-            .iter()
-            .find(|s| s.stratum == "radiation")
-            .expect("radiation stratum present");
-        assert_eq!(radiation.status, StratumStatus::BelowFloorNoData);
-        assert!(radiation.empirical_coverage.is_none());
+    }
 
-        // Live fs-evidence::coverage (f85xj.7.4) verification over harvested runs:
-        let cov = &bundle.empirical_coverage;
-        assert_eq!(cov.aggregate.n, bundle.run_count);
-        assert_eq!(cov.aggregate.covered, bundle.run_count);
-        assert!(!cov.demotion_triggered);
+    #[test]
+    fn the_harvest_reports_what_the_solvers_said() {
+        let path = ledger("harvest");
+        let bundle = harvest_on(&path, FinGrid::Coarse).expect("harvest");
+        assert_eq!(bundle.run_count, 19);
+        assert_eq!(bundle.measured_count, 4);
+        assert_eq!(bundle.executed_adversarial_count, 4);
         assert_eq!(
-            cov.overall_verdict,
-            fs_evidence::coverage::CoverageVerdict::ThinMassInsufficient,
-            "thin-mass strata must prevent claiming calibrated coverage across unmeasured regimes"
+            bundle.false_acceptance_total, 0,
+            "{}",
+            bundle.adversarial_assessments_jsonl
         );
-        let cond_cov = cov
-            .strata
-            .iter()
-            .find(|s| s.stratum == "high-biot-conduction")
-            .expect("conduction coverage stratum");
+        // Four measured points are too few for an interval statement.
+        assert_eq!(bundle.calibration.conformal.empirical_coverage, None);
+        assert_eq!(bundle.empirical_coverage.aggregate.n, 4);
+        assert!(bundle.calibration.next_experiments.is_empty());
+        for (case, answer) in [
+            ("biot-extremes-lumped-breakdown", "refused"),
+            ("contact-dominated-two-layer-stack", "prediction"),
+            ("radiation-dominated-low-flow-enclosure", "demoted"),
+            ("recirculation-behind-strip-fins", "demoted"),
+        ] {
+            assert!(
+                bundle.adversarial_assessments_jsonl.lines().any(|line| line
+                    .contains(&format!("\"case_id\":\"{case}\",\"outcome\":\"{answer}\""))),
+                "{case} is not {answer}:\n{}",
+                bundle.adversarial_assessments_jsonl
+            );
+        }
+        // The same cases again, on a fresh ledger, give the same bytes.
+        let again = harvest_on(&ledger("harvest-again"), FinGrid::Coarse).expect("harvest");
+        assert_eq!(bundle.ledgered_runs_jsonl, again.ledgered_runs_jsonl);
         assert_eq!(
-            cond_cov.verdict,
-            fs_evidence::coverage::CoverageVerdict::Calibrated
+            bundle.adversarial_assessments_jsonl,
+            again.adversarial_assessments_jsonl
         );
-        assert!(cond_cov.clopper_pearson_lo > 0.6);
-        assert!(cov.thin_strata.iter().any(|s| s == "radiation"));
+    }
+
+    /// Without its warnings, its refusal or its joint, the product's answers
+    /// to all four challenges count as false acceptances.
+    #[test]
+    fn a_silent_product_is_caught_four_times() {
+        let path = ledger("silent");
+        let runs = ChallengeRuns::solve(FinGrid::Coarse, &path).expect("runs");
+        let silent = ChallengeRuns {
+            strips: runs.strips.without_warnings(),
+            strip_point: runs.strip_point,
+            stack: runs.stack_without_joint.clone(),
+            stack_without_joint: runs.stack_without_joint.clone(),
+            plates: runs.plates.without_warnings(),
+            slab: runs.slab_without_gate.clone(),
+            slab_without_gate: runs.slab_without_gate.clone(),
+        };
+        let ledger = open_ledger(&path).expect("ledger");
+        for challenge in silent.record(&ledger).expect("challenges") {
+            let assessment = adversarial_registry()
+                .assess(challenge.case_id, challenge.outcome)
+                .expect("assessment");
+            assert!(assessment.is_false_acceptance(), "{}", challenge.case_id);
+        }
+    }
+
+    #[test]
+    fn a_plate_that_declares_its_emissivity_gets_the_exact_temperature() {
+        let plates = FacingPlates {
+            declared_emissivity: Some(0.9),
+        };
+        let solved = Solved::facing_plates(&plates, &ledger("plates")).expect("plates");
+        assert!(!solved.warns_about("radiation"));
+        let exact = FacingPlates::exact_hot_k(0.9);
         assert!(
-            bundle
-                .empirical_coverage_json
-                .contains("\"frankensim.evidence.empirical-coverage.v1\"")
+            (solved.value() - exact).abs() < 0.2,
+            "{} K, exactly {exact} K",
+            solved.value()
         );
     }
 
     #[test]
-    fn conformal_x_changepoint_tension_reconciliation_forces_abstain_and_fresh_window() {
-        let obs = vec![HarvestedObservation {
-            tag: "slab-dd-nx4".to_string(),
-            stratum: "high-biot-conduction",
-            dataset_id: "thermal-a-slab-dirichlet",
-            metric: "outward-heat-flux",
-            predicted: 4_000.0,
+    fn a_row_runs_again_by_name_and_by_run_identity() {
+        let path = ledger("one-row");
+        let folder = path.with_extension("out");
+        std::fs::create_dir_all(&folder).expect("folder");
+        let first = run_one_row("slab-dd-nx4", &path, &folder)
+            .expect("by name")
+            .to_json();
+        let read = |text: &str, key: &str| {
+            crate::material_state_input::JsonValue::parse(text)
+                .expect("json")
+                .str_field(key)
+                .map(str::to_owned)
+        };
+        let run = read(&first, "run").expect("a run identity");
+        assert_eq!(read(&first, "verdict").as_deref(), Some("pass"));
+        std::fs::write(
+            folder.join("ledgered-runs.jsonl"),
+            format!("{{\"row\":\"slab-dd-nx4\",\"run_identity\":\"{run}\"}}\n"),
+        )
+        .expect("records");
+        let again = run_one_row(&run, &path, &folder).expect("by run");
+        assert_eq!(again.to_json(), first);
+        let unknown = run_one_row("no-such-row", &path, &folder).expect_err("unknown");
+        assert!(unknown.contains("slab-dd-nx4"), "{unknown}");
+    }
+
+    /// A row with a made-up error, for the interval arithmetic only.
+    fn row_with_error(index: u8, error: f64) -> HarvestedObservation {
+        let run_identity = ContentHash([index; 32]);
+        let (dataset_id, metric) = ("thermal-a-slab-dirichlet", "outward-heat-flux");
+        let unstated = ReferenceUncertainty::Unstated;
+        HarvestedObservation {
+            tag: format!("row-{index}"),
+            stratum: "steady-conduction",
+            dataset_id,
+            metric,
+            solver: "test",
+            compared_with: ComparedWith::ExactFormula,
+            predicted: 4_000.0 + error,
             reference: 4_000.0,
-            reference_uncertainty: ReferenceUncertainty::Unstated,
-            allowed_abs_error: 1e-9,
-            run_identity: ContentHash([5u8; 32]),
-            package_digest: ContentHash([6u8; 32]),
+            reference_uncertainty: unstated,
+            allowed_abs_error: 1.0,
+            run_identity,
+            package_digest: run_identity,
             record: ScorecardRunRecord::try_new(
-                "thermal-a-slab-dirichlet",
-                "outward-heat-flux",
+                dataset_id,
+                metric,
+                4_000.0 + error,
                 4_000.0,
-                4_000.0,
-                ReferenceUncertainty::Unstated,
-                ContentHash([5u8; 32]),
+                unstated,
+                run_identity,
             )
             .expect("record"),
-        }];
+        }
+    }
+
+    /// Ten rows, one of them further off than the rest. Its own error must not
+    /// widen the interval it is judged by, or coverage would always be 1.
+    #[test]
+    fn a_row_does_not_widen_its_own_interval() {
+        let errors = [0.1, 0.2, 0.3, 0.1, 0.2, 0.9, 0.3, 0.1, 0.2, 0.3];
+        let rows: Vec<_> = (0_u8..)
+            .zip(errors)
+            .map(|(i, e)| row_with_error(i, e))
+            .collect();
+        let summary = compute_calibration_summary(&rows, false).expect("summary");
+        assert_eq!(summary.conformal.empirical_coverage, Some(0.9));
+        // New rows get the width that all ten support.
+        let width = summary.conformal.strata[0]
+            .conformal_quantile
+            .expect("width");
+        assert!((width - 0.9).abs() < 1e-9, "{width}");
+    }
+
+    #[test]
+    fn a_change_point_makes_the_intervals_abstain_in_a_new_window() {
+        let obs = [row_with_error(5, 0.0)];
         let nominal = compute_calibration_summary(&obs, false).expect("nominal");
         let shifted = compute_calibration_summary(&obs, true).expect("shifted");
         assert!(!nominal.conformal.recalibrating);

@@ -4,15 +4,26 @@ use fs_exec::CancelGate;
 use fs_lbm::conjugate::{ChtError, MaterialEndpointConfig, MaterialEndpointMarch};
 use std::fmt::Write as _;
 
-use super::{J, Result, bad, num, number, solver_failure};
+use super::{J, Result, bad, num, number, only, solver_failure};
 
 pub(super) const HELP: &str = "\nImplicit convection coupling: transient.endpoint_coupling is an object with\nmaximum_passes_per_step, maximum_momentum_solves, maximum_energy_solves,\nmaximum_source_refreshes, temperature_tolerance_k,\ntransport_relative_tolerance, force_tolerance_n_m3 and temperature_relaxation.\nAll fields are required; solve and refresh budgets cover the whole march.\nIt requires flow \"unsteady\" and energy \"march\". Native constant-property\nbuoyancy supports laminar or explicitly selected transient SGS transport;\nevolving source materials retain their admitted SGS, source-enthalpy\nand solid-storage combinations. Each coupling trial reuses\nthe same accepted physical history. Results report actual work and endpoint\ndefects; implicit coupling does not raise the thermal time integrator's order.\n";
 
 pub(super) fn parse(value: &J, steps: usize) -> Result<MaterialEndpointConfig> {
     const AT: &str = "transient.endpoint_coupling";
-    if value.as_object().is_none() {
-        return Err(bad(format!("{AT} must be an object")));
-    }
+    only(
+        value,
+        AT,
+        &[
+            "maximum_passes_per_step",
+            "maximum_momentum_solves",
+            "maximum_energy_solves",
+            "maximum_source_refreshes",
+            "temperature_tolerance_k",
+            "transport_relative_tolerance",
+            "force_tolerance_n_m3",
+            "temperature_relaxation",
+        ],
+    )?;
     let count = |key: &str, maximum: usize| -> Result<usize> {
         let n = number(value, key, AT)?;
         if !(1.0..=maximum as f64).contains(&n) || n.fract() != 0.0 {

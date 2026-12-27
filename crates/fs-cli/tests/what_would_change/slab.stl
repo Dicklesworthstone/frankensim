@@ -1,0 +1,86 @@
+solid slab
+facet normal 0 0 0
+outer loop
+vertex 0 0 0
+vertex 0.0625 0.125 0
+vertex 0.0625 0 0
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0 0 0
+vertex 0 0.125 0
+vertex 0.0625 0.125 0
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0 0 0.125
+vertex 0.0625 0 0.125
+vertex 0.0625 0.125 0.125
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0 0 0.125
+vertex 0.0625 0.125 0.125
+vertex 0 0.125 0.125
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0 0 0
+vertex 0.0625 0 0
+vertex 0.0625 0 0.125
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0 0 0
+vertex 0.0625 0 0.125
+vertex 0 0 0.125
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0 0.125 0
+vertex 0 0.125 0.125
+vertex 0.0625 0.125 0.125
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0 0.125 0
+vertex 0.0625 0.125 0.125
+vertex 0.0625 0.125 0
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0 0 0
+vertex 0 0 0.125
+vertex 0 0.125 0.125
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0 0 0
+vertex 0 0.125 0.125
+vertex 0 0.125 0
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0.0625 0 0
+vertex 0.0625 0.125 0
+vertex 0.0625 0.125 0.125
+endloop
+endfacet
+facet normal 0 0 0
+outer loop
+vertex 0.0625 0 0
+vertex 0.0625 0.125 0.125
+vertex 0.0625 0 0.125
+endloop
+endfacet
+endsolid slab

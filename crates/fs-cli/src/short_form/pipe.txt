@@ -1,0 +1,12 @@
+pipe
+  # Edit any line, then run frankensim run <this file>.
+  # The first layer touches the water. The last one faces the air.
+  bore        20 mm                       # inner diameter
+  length      10 m
+  inside      water 60 C                  # use surface 60 C for a fixed wall temperature
+  layer       1 mm pure copper
+  layer       20 mm foam, 0.036 W/(m K), 10 %
+  outside     air 20 C                    # or air 20 C, 10 W/m2K, 30 %
+  keep        heat below 100 W            # or outside below 40 C
+
+  # See frankensim new slab <file> for more material names.

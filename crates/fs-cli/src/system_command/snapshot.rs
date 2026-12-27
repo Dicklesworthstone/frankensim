@@ -356,6 +356,13 @@ impl SystemScene {
         )
         .map_err(refused)?;
         self.device.system.resume(&system_opened).map_err(refused)?;
+        // Final chemistry belongs to the discarded trajectory, not the
+        // mechanical checkpoint. A completed resume can compute it again.
+        for element in &mut self.device.elements {
+            if let Some(engine) = &mut element.engine {
+                engine.clear();
+            }
+        }
         self.device.samples = samples;
         self.device.next_sample_s = image.next_sample_s;
         self.device.iterations = image.iterations;

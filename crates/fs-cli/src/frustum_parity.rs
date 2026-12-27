@@ -1,4 +1,9 @@
-//! `frankensim [--json] frustum-parity <grade|tuesday-surge-benchmark> ...` (`KM7.5`).
+//! `frankensim [--json] frustum-parity <synthetic-self-test|grade> ...` (`KM7.5`).
+//!
+//! No kitchen has been measured for this command. `synthetic-self-test` scores
+//! numbers that formulas in this file produce on both sides, so it exercises the
+//! camera geometry and the scoring arithmetic and says nothing about a kitchen.
+//! `grade` refuses: it has no way to read a site's own observations.
 //!
 //! Strictly **L6** orchestration bridging **L5** [`fs_render::camera::PhysicalCamera`]
 //! and **L4** [`fs_eproc::PairwiseRace`] with **ZERO L4<->L5 crate dependencies**
@@ -17,17 +22,19 @@
 //!    - Computes virtual-camera station occupancy, corridor flux, door-open events,
 //!      and pan-arrival milestone timestamps strictly geometrically (`< 5 s` per 8-hour
 //!      shift, zero rendered video frames, `golden_cliphandle_no_bytes`).
-//! 2. **Anytime-Valid Sequential Held-Out KQ3 Grader (`fs_eproc::PairwiseRace`):**
-//!    - Hard-refuses blind-holdout timestamp leakage (`t <= calibration_end_epoch_s`)
-//!      with [`FrustumParityError::HoldoutLeakageDetected`].
+//! 2. **Anytime-Valid Sequential Scoring (`fs_eproc::PairwiseRace`):**
+//!    - Refuses the partition `blind-holdout` outright
+//!      ([`FrustumParityError::BlindHoldoutRefused`]): nothing here reads a measured file.
+//!    - Refuses rows at or before the calibration cutoff (`t <= calibration_end_epoch_s`)
+//!      with [`FrustumParityError::CalibrationOverlapDetected`].
 //!    - Evaluates all 4 FLDT M3 spatial/camera gates (`occupancy_mae <= 1.00`,
 //!      `corridor_flux_mape <= 20%`, `milestone_p90_mae <= 8 min`, `spearman_rho >= 0.65`)
 //!      plus walk-in/equipment thermal probe P90 MAE `<= 2.5 F`, yield/COGS error
 //!      improvement `>= 25%` vs static `M1`, and utility kW/therm MAPE `<= 10%`.
 //!    - Races frozen-twin composite loss against FLDT 0D stub null (`fldt-stub-v0`)
 //!      across cycle blocks using [`fs_eproc::PairwiseRace`] + [`fs_eproc::combine_average`].
-//!    - Records every failed held-out day honestly in the JSONL grade ledger and
-//!      `decisions.json` (never silently excluded).
+//!    - Records a day outside the limits in the receipt and `decisions.json`
+//!      (never silently excluded).
 //! 3. **Pass-P9 Structured Contour JSON & Byte-Free SHA-256 / BLAKE3 Receipts:**
 //!    - Emits structured numeric thermal/congestion contour JSON with zero raw
 //!      `<svg>`, `<script>`, HTML markup, video bytes, or PII, validated by
@@ -66,14 +73,16 @@ use crate::{
 pub const SCENE_REQUEST_SCHEMA_ID: &str = "fldt.physics.scene_request.v1";
 /// Frozen schema identifier for byte-free simulation replay receipts.
 pub const SIM_REPLAY_SCHEMA_ID: &str = "fldt.catering.sim_replay.v1";
-/// Frozen schema identifier for committed KQ3 JSONL grade receipts.
-pub const GRADE_RECEIPT_SCHEMA_ID: &str = "frankensim-kitchen-grade-receipt-v1";
+/// Schema identifier of the self-test receipt. It is not a kitchen grade receipt.
+pub const SELF_TEST_RECEIPT_SCHEMA_ID: &str = "frankensim-kitchen-parity-self-test-v1";
 /// Frozen schema identifier for Pass-P9 numeric thermal/congestion contour grids.
 pub const CONTOUR_GRID_SCHEMA_ID: &str = "fldt.physics.contour_grid.v1";
 /// Explicit engineering-screen authority tag.
 pub const FRUSTUM_AUTHORITY_TAG: &str = "PreOperationalDesignScreen";
 /// Explicit regulatory no-claim boundary notice.
-pub const FRUSTUM_NO_CLAIM: &str = "NoRegulatoryCertification: PreOperationalDesignScreen L6 geometric 4K virtual-frustum & blind KQ3 parity screen only; zero video/image bytes ingested or emitted.";
+pub const FRUSTUM_NO_CLAIM: &str = "NoRegulatoryCertification: PreOperationalDesignScreen camera-coverage geometry and a synthetic self-test of the scoring arithmetic only; no kitchen was measured; no video or image bytes are read or written.";
+/// Where every observation of the built-in fixture comes from.
+pub const SYNTHETIC_OBSERVATION_SOURCE: &str = "formulas in crates/fs-cli/src/frustum_parity.rs; the predictions are the same formulas plus fixed offsets";
 
 /// Minimum unoccluded camera coverage fraction required per monitored zone (`70%`).
 pub const MIN_UNOCCLUDED_COVERAGE: f64 = 0.70;
@@ -92,7 +101,7 @@ pub const MIN_YIELD_IMPROVEMENT_VS_M1_PCT: f64 = 25.0;
 /// KQ3 utility kW/therm MAPE ceiling [%].
 pub const MAX_UTILITY_MAPE_PCT: f64 = 10.0;
 
-const FRUSTUM_USAGE: &str = "frankensim [--json] frustum-parity <grade <request.json> <out_dir> | tuesday-surge-benchmark <out_dir>>";
+const FRUSTUM_USAGE: &str = "frankensim [--json] frustum-parity <synthetic-self-test <out_dir> | grade <request.json> <out_dir>>";
 
 /// Former Law V-L16 OEM brand denylist, now empty: the owner lifted V-L16 on
 /// 2026-11-28 so equipment can be named by make and model.
@@ -433,56 +442,77 @@ pub struct FrustumVisibilitySummary {
     pub total_agent_snapshots: usize,
 }
 
-/// Locked blind-holdout manifest boundary (`t > calibration_end_epoch_s`).
-#[derive(Clone, Debug, PartialEq)]
-pub struct HoldoutLock {
-    /// Site identifier (OEM-free).
-    pub site_id: String,
-    /// Held-out day label (e.g., `"2026-11-17-tuesday-surge"`).
-    pub holdout_day_label: String,
-    /// Total meal volume served on the held-out day (e.g., `700..1,071`).
-    pub meal_count: u32,
-    /// Calibration cutoff timestamp [Unix s]; all held-out rows MUST satisfy `t > calibration_end_epoch_s`.
-    pub calibration_end_epoch_s: u64,
-    /// Locked SHA-256 hex digest of the holdout manifest.
-    pub manifest_sha256: String,
+/// Where the observations of a scored day come from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ParityPartition {
+    /// This program's own formulas wrote the observations.
+    Synthetic,
+    /// Observations measured at a site and withheld from the modellers. Refused:
+    /// nothing in this module can read such a file.
+    BlindHoldout,
 }
 
-/// One chronologically held-out paired interval comparing the frozen site twin
-/// against observed 4K camera / physical probe ground truth and FLDT's 0D stub null.
+impl ParityPartition {
+    /// Stable lowercase identifier.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Synthetic => "synthetic",
+            Self::BlindHoldout => "blind-holdout",
+        }
+    }
+}
+
+/// The scored day: its label, its partition and its calibration cutoff.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ParityDay {
+    /// Site identifier (OEM-free).
+    pub site_id: String,
+    /// Day label (e.g., `"synthetic-surge-1071-meals"`).
+    pub day_label: String,
+    /// Where the day's observations come from.
+    pub partition: ParityPartition,
+    /// Total meal volume of the day (e.g., `700..1,071`).
+    pub meal_count: u32,
+    /// Calibration cutoff timestamp [Unix s]; all rows MUST satisfy `t > calibration_end_epoch_s`.
+    pub calibration_end_epoch_s: u64,
+}
+
+/// One paired interval after the calibration cutoff: observation, twin prediction
+/// and FLDT 0D stub prediction.
 #[derive(Clone, Debug, PartialEq)]
 pub struct HeldOutIntervalRecord {
     /// Stable interval identifier (e.g., `"blk0-int00"`).
     pub interval_id: String,
     /// Cycle block index for `fs_eproc::combine_average` (e.g., `0..4`).
     pub cycle_block: usize,
-    /// UTC Unix timestamp [s] — MUST strictly exceed `holdout.calibration_end_epoch_s`.
+    /// UTC Unix timestamp [s] — MUST strictly exceed `day.calibration_end_epoch_s`.
     pub timestamp_epoch_s: u64,
-    /// Ground-truth station occupancy [agents].
+    /// Observed station occupancy [agents].
     pub obs_occupancy: f64,
     /// Frozen-twin virtual-frustum predicted occupancy [agents].
     pub twin_occupancy: f64,
     /// FLDT 0D stub (`fldt-stub-v0`) predicted occupancy [agents].
     pub stub_occupancy: f64,
-    /// Ground-truth corridor flux [crossings / interval].
+    /// Observed corridor flux [crossings / interval].
     pub obs_corridor_flux: f64,
     /// Frozen-twin predicted corridor flux.
     pub twin_corridor_flux: f64,
     /// FLDT 0D stub predicted corridor flux.
     pub stub_corridor_flux: f64,
-    /// Ground-truth pan-arrival milestone time [min from shift start].
+    /// Observed pan-arrival milestone time [min from shift start].
     pub obs_milestone_min: f64,
     /// Frozen-twin predicted milestone time [min].
     pub twin_milestone_min: f64,
     /// FLDT 0D stub predicted milestone time [min].
     pub stub_milestone_min: f64,
-    /// Ground-truth walk-in / equipment thermal probe reading [deg F].
+    /// Observed walk-in / equipment thermal probe reading [deg F].
     pub obs_thermal_f: f64,
     /// Frozen-twin predicted thermal probe reading [deg F].
     pub twin_thermal_f: f64,
     /// FLDT 0D stub predicted thermal probe reading [deg F].
     pub stub_thermal_f: f64,
-    /// Ground-truth utility demand [kW or therm/hr].
+    /// Observed utility demand [kW or therm/hr].
     pub obs_utility: f64,
     /// Frozen-twin predicted utility demand.
     pub twin_utility: f64,
@@ -520,7 +550,7 @@ pub struct Kq3ParityMetrics {
     /// Pre-registered alpha threshold `-ln(alpha)` for the sequential race.
     pub pairwise_race_threshold: f64,
     /// True iff `pairwise_race_log_e >= pairwise_race_threshold`.
-    pub beats_fldt_stub_v0: bool,
+    pub race_exceeds_threshold: bool,
 }
 
 /// Pass-P9 structured numeric thermal/congestion contour grid (strictly zero SVG/HTML/bytes).
@@ -544,21 +574,21 @@ pub struct StructuredContourGrid {
     pub congestion_isolevels: Vec<f64>,
 }
 
-/// Complete deterministic output of the L6 KQ3 blind held-out parity grader.
+/// Complete deterministic output of the L6 parity scoring.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Kq3ParityGradeReport {
-    /// Holdout day metadata.
-    pub holdout: HoldoutLock,
+    /// Day label, partition and calibration cutoff.
+    pub day: ParityDay,
     /// Virtual-camera visibility and occlusion summary.
     pub visibility: FrustumVisibilitySummary,
     /// Quantitative M3 + KQ3 parity metrics and sequential e-process evidence.
     pub metrics: Kq3ParityMetrics,
     /// Per-cycle-block `PairwiseRace` log e-values before `combine_average`.
     pub block_log_e_values: Vec<f64>,
-    /// Explicit failing gate labels (empty iff all 7 gates + `PairwiseRace` passed).
-    pub failed_gates: Vec<String>,
-    /// True iff all 7 parity gates AND `PairwiseRace` passed.
-    pub passed: bool,
+    /// Labels of the limits that were exceeded (empty iff none was).
+    pub exceeded_limits: Vec<String>,
+    /// True iff all 7 limits and the `PairwiseRace` threshold were met.
+    pub within_limits: bool,
     /// Honest evidence color — ALWAYS [`Color::Estimated`].
     pub color: Color,
     /// Pass-P9 structured numeric contour grid.
@@ -569,11 +599,11 @@ pub struct Kq3ParityGradeReport {
     pub replay_sha256: String,
     /// BLAKE3 hex digest of `replay_json`.
     pub replay_blake3: String,
-    /// Canonical single-line `frankensim-kitchen-grade-receipt-v1` JSONL record.
+    /// Canonical single-line [`SELF_TEST_RECEIPT_SCHEMA_ID`] JSONL record.
     pub receipt_jsonl: String,
     /// FIPS 180-4 SHA-256 hex digest stamped inside `receipt_jsonl`.
     pub receipt_sha256: String,
-    /// Canonical `decisions.json` entry recording passed or failed held-out day honestly.
+    /// Canonical `decisions.json` entry for the day, within the limits or not.
     pub decisions_json: String,
 }
 
@@ -591,11 +621,17 @@ pub enum FrustumParityError {
         /// Occluding 3D fixture identifiers.
         occluding_fixtures: Vec<String>,
     },
-    /// Hard red refusal: held-out observation leaked at or before `calibration_end_epoch_s`.
-    HoldoutLeakageDetected {
+    /// The partition `blind-holdout` was asked for. No measured file with a source and a
+    /// custody record can be read here, so no score can carry that name.
+    BlindHoldoutRefused {
+        /// Site named by the request.
+        site_id: String,
+    },
+    /// Hard red refusal: a scored observation lies at or before `calibration_end_epoch_s`.
+    CalibrationOverlapDetected {
         /// Offending interval identifier.
         interval_id: String,
-        /// Leaked observation timestamp [Unix s].
+        /// Overlapping observation timestamp [Unix s].
         timestamp_epoch_s: u64,
         /// Locked calibration cutoff [Unix s].
         calibration_end_epoch_s: u64,
@@ -604,7 +640,7 @@ pub enum FrustumParityError {
     InvalidCalibration(&'static str),
     /// Invalid 3D scene fixture or zone geometry.
     InvalidScene(&'static str),
-    /// Invalid held-out grading input or `PairwiseRace` domain violation.
+    /// Invalid scoring input or `PairwiseRace` domain violation.
     InvalidGradeInput(String),
     /// Underlying L5 `fs-render::camera` admission refusal.
     Camera(CameraError),
@@ -634,17 +670,21 @@ impl fmt::Display for FrustumParityError {
                 100.0 * min_required,
                 occluding_fixtures.join(", ")
             ),
-            Self::HoldoutLeakageDetected {
+            Self::BlindHoldoutRefused { site_id } => write!(
+                f,
+                "partition `blind-holdout` is refused for site `{site_id}`: this command reads no measured file with a source and a custody record, so nothing it scores was measured in a kitchen or withheld from its modellers"
+            ),
+            Self::CalibrationOverlapDetected {
                 interval_id,
                 timestamp_epoch_s,
                 calibration_end_epoch_s,
             } => write!(
                 f,
-                "HoldoutLeakageDetected: interval `{interval_id}` at {timestamp_epoch_s}s <= calibration_end_epoch_s={calibration_end_epoch_s}s"
+                "CalibrationOverlapDetected: interval `{interval_id}` at {timestamp_epoch_s}s <= calibration_end_epoch_s={calibration_end_epoch_s}s"
             ),
             Self::InvalidCalibration(msg) => write!(f, "invalid 3D camera calibration: {msg}"),
             Self::InvalidScene(msg) => write!(f, "invalid 3D kitchen scene: {msg}"),
-            Self::InvalidGradeInput(msg) => write!(f, "invalid KQ3 grade input: {msg}"),
+            Self::InvalidGradeInput(msg) => write!(f, "invalid parity input: {msg}"),
             Self::Camera(err) => write!(f, "fs-render camera error: {err:?}"),
             Self::OemBrandTokenDetected { field, token } => write!(
                 f,
@@ -1116,16 +1156,16 @@ pub fn sha256_hex(data: &[u8]) -> String {
     hex
 }
 
-/// Evaluate the blind held-out KQ3 parity harness across all 7 M3/KQ3 gates,
-/// `fs-render::camera` frustum occlusion, and `fs-eproc::PairwiseRace` vs `fldt-stub-v0`.
+/// Score one day against all 7 M3/KQ3 limits, `fs-render::camera` frustum occlusion,
+/// and the `fs-eproc::PairwiseRace` against `fldt-stub-v0`.
 ///
 /// # Errors
-/// Hard-refuses on `< 70%` camera occlusion (`CameraOccludedBelow70Pct`),
-/// holdout leakage (`HoldoutLeakageDetected`), Law V-L16 OEM brand tokens,
-/// Pass-P9 markup/bytes violations, or malformed inputs.
+/// Refuses the partition `blind-holdout` (`BlindHoldoutRefused`), `< 70%` camera
+/// coverage (`CameraOccludedBelow70Pct`), rows at or before the calibration cutoff
+/// (`CalibrationOverlapDetected`), Pass-P9 markup/bytes violations, and malformed inputs.
 #[allow(clippy::too_many_lines)]
-pub fn grade_kq3_blind_holdout(
-    holdout: &HoldoutLock,
+pub fn score_kitchen_parity(
+    day: &ParityDay,
     cameras: &[CameraCalibration3d],
     fixtures: &[FixtureBox3d],
     zones: &[MonitoredZone2d],
@@ -1133,11 +1173,16 @@ pub fn grade_kq3_blind_holdout(
     intervals: &[HeldOutIntervalRecord],
     alpha: f64,
 ) -> Result<Kq3ParityGradeReport, FrustumParityError> {
-    assert_oem_clean("site_id", &holdout.site_id)?;
-    assert_oem_clean("holdout_day_label", &holdout.holdout_day_label)?;
+    if day.partition == ParityPartition::BlindHoldout {
+        return Err(FrustumParityError::BlindHoldoutRefused {
+            site_id: day.site_id.clone(),
+        });
+    }
+    assert_oem_clean("site_id", &day.site_id)?;
+    assert_oem_clean("day_label", &day.day_label)?;
     if intervals.is_empty() {
         return Err(FrustumParityError::InvalidGradeInput(
-            "at least one held-out interval is required".to_string(),
+            "at least one interval is required".to_string(),
         ));
     }
     if !alpha.is_finite() || alpha <= 0.0 || alpha >= 0.5 {
@@ -1146,14 +1191,14 @@ pub fn grade_kq3_blind_holdout(
         ));
     }
 
-    // 1. Enforce blind holdout quarantine (`t > calibration_end_epoch_s`) on EVERY row!
+    // 1. Every scored row must lie after the calibration cutoff.
     for row in intervals {
         assert_oem_clean("interval_id", &row.interval_id)?;
-        if row.timestamp_epoch_s <= holdout.calibration_end_epoch_s {
-            return Err(FrustumParityError::HoldoutLeakageDetected {
+        if row.timestamp_epoch_s <= day.calibration_end_epoch_s {
+            return Err(FrustumParityError::CalibrationOverlapDetected {
                 interval_id: row.interval_id.clone(),
                 timestamp_epoch_s: row.timestamp_epoch_s,
-                calibration_end_epoch_s: holdout.calibration_end_epoch_s,
+                calibration_end_epoch_s: day.calibration_end_epoch_s,
             });
         }
     }
@@ -1255,7 +1300,7 @@ pub fn grade_kq3_blind_holdout(
 
     let pairwise_race_log_e = combine_average(&block_log_e_values);
     let pairwise_race_threshold = -det::ln(alpha);
-    let beats_fldt_stub_v0 = pairwise_race_log_e >= pairwise_race_threshold;
+    let race_exceeds_threshold = pairwise_race_log_e >= pairwise_race_threshold;
 
     let metrics = Kq3ParityMetrics {
         occupancy_mae,
@@ -1269,58 +1314,59 @@ pub fn grade_kq3_blind_holdout(
         stub_mean_composite_loss: stub_loss_sum / n,
         pairwise_race_log_e,
         pairwise_race_threshold,
-        beats_fldt_stub_v0,
+        race_exceeds_threshold,
     };
 
-    // 5. Evaluate all 7 gates + PairwiseRace honestly (NEVER silently drop a failing day!).
-    let mut failed_gates = Vec::new();
+    // 5. Compare with all 7 limits and the race threshold; a day outside them is recorded too.
+    let mut exceeded_limits = Vec::new();
     if metrics.occupancy_mae > MAX_OCCUPANCY_MAE {
-        failed_gates.push("occupancy_mae".to_string());
+        exceeded_limits.push("occupancy_mae".to_string());
     }
     if metrics.corridor_flux_mape_pct > MAX_CORRIDOR_FLUX_MAPE_PCT {
-        failed_gates.push("corridor_flux_mape_pct".to_string());
+        exceeded_limits.push("corridor_flux_mape_pct".to_string());
     }
     if metrics.milestone_p90_mae_min > MAX_MILESTONE_P90_MAE_MIN {
-        failed_gates.push("milestone_p90_mae_min".to_string());
+        exceeded_limits.push("milestone_p90_mae_min".to_string());
     }
     if metrics.spearman_rho < MIN_SPEARMAN_RHO {
-        failed_gates.push("spearman_rho".to_string());
+        exceeded_limits.push("spearman_rho".to_string());
     }
     if metrics.thermal_p90_mae_f > MAX_THERMAL_P90_MAE_F {
-        failed_gates.push("thermal_p90_mae_f".to_string());
+        exceeded_limits.push("thermal_p90_mae_f".to_string());
     }
     if metrics.yield_improvement_vs_m1_pct < MIN_YIELD_IMPROVEMENT_VS_M1_PCT {
-        failed_gates.push("yield_improvement_vs_m1_pct".to_string());
+        exceeded_limits.push("yield_improvement_vs_m1_pct".to_string());
     }
     if metrics.utility_mape_pct > MAX_UTILITY_MAPE_PCT {
-        failed_gates.push("utility_mape_pct".to_string());
+        exceeded_limits.push("utility_mape_pct".to_string());
     }
-    if !metrics.beats_fldt_stub_v0 {
-        failed_gates.push("pairwise_race_beats_fldt_stub_v0".to_string());
+    if !metrics.race_exceeds_threshold {
+        exceeded_limits.push("pairwise_race_threshold".to_string());
     }
-    let passed = failed_gates.is_empty();
+    let within_limits = exceeded_limits.is_empty();
 
     // 6. Build Pass-P9 structured numeric thermal/congestion contour grid (zero SVG/HTML/bytes).
     let contours = build_numeric_contour_grid(zones, agents, metrics.thermal_p90_mae_f);
     let replay_json =
-        render_byte_free_replay_json(holdout, &visibility, &metrics, &contours, passed);
+        render_byte_free_replay_json(day, &visibility, &metrics, &contours, within_limits);
     assert_pass_p9_clean(&replay_json)?;
     assert_oem_clean("replay_json", &replay_json)?;
     let replay_sha256 = sha256_hex(replay_json.as_bytes());
     let replay_blake3 = hash_bytes(replay_json.as_bytes()).to_hex();
 
-    let (receipt_jsonl, receipt_sha256) = render_grade_receipt_jsonl(
-        holdout,
+    let (receipt_jsonl, receipt_sha256) = render_self_test_receipt_jsonl(
+        day,
         &visibility,
         &metrics,
-        &failed_gates,
-        passed,
+        &exceeded_limits,
+        within_limits,
         &replay_sha256,
     );
     assert_pass_p9_clean(&receipt_jsonl)?;
     assert_oem_clean("receipt_jsonl", &receipt_jsonl)?;
 
-    let decisions_json = render_decisions_json(holdout, passed, &failed_gates, &receipt_sha256);
+    let decisions_json =
+        render_decisions_json(day, within_limits, &exceeded_limits, &receipt_sha256);
     assert_pass_p9_clean(&decisions_json)?;
     assert_oem_clean("decisions_json", &decisions_json)?;
 
@@ -1330,12 +1376,12 @@ pub fn grade_kq3_blind_holdout(
     };
 
     Ok(Kq3ParityGradeReport {
-        holdout: holdout.clone(),
+        day: day.clone(),
         visibility,
         metrics,
         block_log_e_values,
-        failed_gates,
-        passed,
+        exceeded_limits,
+        within_limits,
         color,
         contours,
         replay_json,
@@ -1411,11 +1457,11 @@ fn build_numeric_contour_grid(
 }
 
 fn render_byte_free_replay_json(
-    holdout: &HoldoutLock,
+    day: &ParityDay,
     visibility: &FrustumVisibilitySummary,
     metrics: &Kq3ParityMetrics,
     contours: &StructuredContourGrid,
-    passed: bool,
+    within_limits: bool,
 ) -> String {
     let mut out = String::with_capacity(2048);
     out.push_str("{\"schema\":");
@@ -1425,19 +1471,21 @@ fn render_byte_free_replay_json(
     out.push_str(",\"authority\":");
     push_json_string(&mut out, FRUSTUM_AUTHORITY_TAG);
     out.push_str(",\"color\":\"Estimated\",\"no_video_bytes\":true,\"site_id\":");
-    push_json_string(&mut out, &holdout.site_id);
-    out.push_str(",\"holdout_day\":");
-    push_json_string(&mut out, &holdout.holdout_day_label);
+    push_json_string(&mut out, &day.site_id);
+    out.push_str(",\"day\":");
+    push_json_string(&mut out, &day.day_label);
+    out.push_str(",\"partition\":");
+    push_json_string(&mut out, day.partition.as_str());
     let _ = write!(
         out,
-        ",\"meal_count\":{},\"passed\":{},\"min_zone_visibility\":{:.4},\"visible_agent_detections\":{},\"total_agent_snapshots\":{},\"pairwise_race_log_e\":{:.4},\"beats_fldt_stub_v0\":{},\"contours\":{{\"nx\":{},\"ny\":{},\"thermal_deg_f\":[",
-        holdout.meal_count,
-        passed,
+        ",\"meal_count\":{},\"within_limits\":{},\"min_zone_visibility\":{:.4},\"visible_agent_detections\":{},\"total_agent_snapshots\":{},\"pairwise_race_log_e\":{:.4},\"race_exceeds_threshold\":{},\"contours\":{{\"nx\":{},\"ny\":{},\"thermal_deg_f\":[",
+        day.meal_count,
+        within_limits,
         visibility.min_zone_visibility,
         visibility.visible_agent_detections,
         visibility.total_agent_snapshots,
         metrics.pairwise_race_log_e,
-        metrics.beats_fldt_stub_v0,
+        metrics.race_exceeds_threshold,
         contours.nx,
         contours.ny
     );
@@ -1459,36 +1507,39 @@ fn render_byte_free_replay_json(
 }
 
 #[allow(clippy::too_many_lines)]
-fn render_grade_receipt_jsonl(
-    holdout: &HoldoutLock,
+fn render_self_test_receipt_jsonl(
+    day: &ParityDay,
     visibility: &FrustumVisibilitySummary,
     metrics: &Kq3ParityMetrics,
-    failed_gates: &[String],
-    passed: bool,
+    exceeded_limits: &[String],
+    within_limits: bool,
     replay_sha256: &str,
 ) -> (String, String) {
-    let verdict = if passed { "verified-inside" } else { "failed" };
+    let result = if within_limits {
+        "self-test-within-limits"
+    } else {
+        "self-test-outside-limits"
+    };
     let mut body = String::with_capacity(1536);
     body.push_str("{\"schema\":");
-    push_json_string(&mut body, GRADE_RECEIPT_SCHEMA_ID);
-    body.push_str(",\"grader_version\":\"kitchengrade-1\",\"family\":\"kq3-unseen-live-kitchen-parity\",\"scenario_id\":");
-    push_json_string(&mut body, &holdout.holdout_day_label);
-    body.push_str(",\"partition\":\"blind-holdout\",\"qualification_tier\":\"KQ3\",\"site_id\":");
-    push_json_string(&mut body, &holdout.site_id);
-    let _ = write!(
-        body,
-        ",\"meal_count\":{},\"holdout_manifest_sha256\":",
-        holdout.meal_count
-    );
-    push_json_string(&mut body, &holdout.manifest_sha256);
+    push_json_string(&mut body, SELF_TEST_RECEIPT_SCHEMA_ID);
+    body.push_str(",\"family\":\"kitchen-parity-synthetic-self-test\",\"scenario_id\":");
+    push_json_string(&mut body, &day.day_label);
+    body.push_str(",\"partition\":");
+    push_json_string(&mut body, day.partition.as_str());
+    body.push_str(",\"observation_source\":");
+    push_json_string(&mut body, SYNTHETIC_OBSERVATION_SOURCE);
+    body.push_str(",\"site_id\":");
+    push_json_string(&mut body, &day.site_id);
+    let _ = write!(body, ",\"meal_count\":{}", day.meal_count);
     body.push_str(",\"r2_replay_sha256\":");
     push_json_string(&mut body, replay_sha256);
     body.push_str(",\"color\":\"Estimated\",\"authority\":");
     push_json_string(&mut body, FRUSTUM_AUTHORITY_TAG);
-    body.push_str(",\"no_video_bytes\":true,\"verdict\":");
-    push_json_string(&mut body, verdict);
-    body.push_str(",\"failed_gates\":[");
-    for (i, g) in failed_gates.iter().enumerate() {
+    body.push_str(",\"no_video_bytes\":true,\"result\":");
+    push_json_string(&mut body, result);
+    body.push_str(",\"exceeded_limits\":[");
+    for (i, g) in exceeded_limits.iter().enumerate() {
         if i > 0 {
             body.push(',');
         }
@@ -1496,7 +1547,7 @@ fn render_grade_receipt_jsonl(
     }
     let _ = write!(
         body,
-        "],\"min_unoccluded_camera_coverage\":{:.4},\"metrics\":[{{\"name\":\"occupancy_mae\",\"unit\":\"agents\",\"candidate_error\":{:.4},\"strict_ruler\":1.0,\"passed\":{}}},{{\"name\":\"corridor_flux_mape_pct\",\"unit\":\"pct\",\"candidate_error\":{:.4},\"strict_ruler\":20.0,\"passed\":{}}},{{\"name\":\"milestone_p90_mae_min\",\"unit\":\"min\",\"candidate_error\":{:.4},\"strict_ruler\":8.0,\"passed\":{}}},{{\"name\":\"spearman_rho\",\"unit\":\"rank\",\"candidate_value\":{:.4},\"strict_floor\":0.65,\"passed\":{}}},{{\"name\":\"thermal_p90_mae_f\",\"unit\":\"degF\",\"candidate_error\":{:.4},\"strict_ruler\":2.5,\"passed\":{}}},{{\"name\":\"yield_improvement_vs_m1_pct\",\"unit\":\"pct\",\"candidate_value\":{:.4},\"strict_floor\":25.0,\"passed\":{}}},{{\"name\":\"utility_mape_pct\",\"unit\":\"pct\",\"candidate_error\":{:.4},\"strict_ruler\":10.0,\"passed\":{}}}],\"null_baselines\":{{\"fldt_stub_v0\":{{\"null_composite_error\":{:.4},\"candidate_composite_error\":{:.4},\"pairwise_race_log_e\":{:.4},\"pairwise_race_threshold\":{:.4},\"beaten\":{}}}}}",
+        "],\"min_unoccluded_camera_coverage\":{:.4},\"metrics\":[{{\"name\":\"occupancy_mae\",\"unit\":\"agents\",\"candidate_error\":{:.4},\"strict_ruler\":1.0,\"within_limit\":{}}},{{\"name\":\"corridor_flux_mape_pct\",\"unit\":\"pct\",\"candidate_error\":{:.4},\"strict_ruler\":20.0,\"within_limit\":{}}},{{\"name\":\"milestone_p90_mae_min\",\"unit\":\"min\",\"candidate_error\":{:.4},\"strict_ruler\":8.0,\"within_limit\":{}}},{{\"name\":\"spearman_rho\",\"unit\":\"rank\",\"candidate_value\":{:.4},\"strict_floor\":0.65,\"within_limit\":{}}},{{\"name\":\"thermal_p90_mae_f\",\"unit\":\"degF\",\"candidate_error\":{:.4},\"strict_ruler\":2.5,\"within_limit\":{}}},{{\"name\":\"yield_improvement_vs_m1_pct\",\"unit\":\"pct\",\"candidate_value\":{:.4},\"strict_floor\":25.0,\"within_limit\":{}}},{{\"name\":\"utility_mape_pct\",\"unit\":\"pct\",\"candidate_error\":{:.4},\"strict_ruler\":10.0,\"within_limit\":{}}}],\"synthetic_baseline\":{{\"baseline_composite_error\":{:.4},\"candidate_composite_error\":{:.4},\"pairwise_race_log_e\":{:.4},\"pairwise_race_threshold\":{:.4},\"race_exceeds_threshold\":{}}}",
         visibility.min_zone_visibility,
         metrics.occupancy_mae,
         metrics.occupancy_mae <= MAX_OCCUPANCY_MAE,
@@ -1516,7 +1567,7 @@ fn render_grade_receipt_jsonl(
         metrics.twin_mean_composite_loss,
         metrics.pairwise_race_log_e,
         metrics.pairwise_race_threshold,
-        metrics.beats_fldt_stub_v0
+        metrics.race_exceeds_threshold
     );
     let receipt_sha256 = sha256_hex(body.as_bytes());
     body.push_str(",\"receipt_sha256\":");
@@ -1526,24 +1577,26 @@ fn render_grade_receipt_jsonl(
 }
 
 fn render_decisions_json(
-    holdout: &HoldoutLock,
-    passed: bool,
-    failed_gates: &[String],
+    day: &ParityDay,
+    within_limits: bool,
+    exceeded_limits: &[String],
     receipt_sha256: &str,
 ) -> String {
     let mut out = String::with_capacity(512);
-    out.push_str("{\"schema\":\"frankensim-kq3-decisions-v1\",\"color\":\"Estimated\",\"decisions\":[{\"holdout_day\":");
-    push_json_string(&mut out, &holdout.holdout_day_label);
+    out.push_str("{\"schema\":\"frankensim-kitchen-parity-self-test-decisions-v1\",\"color\":\"Estimated\",\"decisions\":[{\"day\":");
+    push_json_string(&mut out, &day.day_label);
+    out.push_str(",\"partition\":");
+    push_json_string(&mut out, day.partition.as_str());
     out.push_str(",\"site_id\":");
-    push_json_string(&mut out, &holdout.site_id);
+    push_json_string(&mut out, &day.site_id);
     let _ = write!(
         out,
-        ",\"meal_count\":{},\"recorded_honestly\":true,\"passed\":{},\"receipt_sha256\":",
-        holdout.meal_count, passed
+        ",\"meal_count\":{},\"within_limits\":{},\"receipt_sha256\":",
+        day.meal_count, within_limits
     );
     push_json_string(&mut out, receipt_sha256);
-    out.push_str(",\"failed_gates\":[");
-    for (i, g) in failed_gates.iter().enumerate() {
+    out.push_str(",\"exceeded_limits\":[");
+    for (i, g) in exceeded_limits.iter().enumerate() {
         if i > 0 {
             out.push(',');
         }
@@ -1553,12 +1606,13 @@ fn render_decisions_json(
     out
 }
 
-/// Construct the canonical blind held-out Tuesday surge fixture (`1,071` meals,
-/// `96` five-minute intervals in 4 cycle blocks, `t > t_cal_end`, two 4K overhead cameras).
+/// Construct the synthetic self-test day (`1,071` meals, `96` five-minute intervals in
+/// 4 cycle blocks, `t > t_cal_end`, two 4K overhead cameras). Every observation is a
+/// formula below, and every prediction is that formula plus a fixed offset.
 #[must_use]
 #[allow(clippy::too_many_lines)]
-pub fn canonical_tuesday_surge_fixture() -> (
-    HoldoutLock,
+pub fn synthetic_surge_fixture() -> (
+    ParityDay,
     Vec<CameraCalibration3d>,
     Vec<FixtureBox3d>,
     Vec<MonitoredZone2d>,
@@ -1566,12 +1620,12 @@ pub fn canonical_tuesday_surge_fixture() -> (
     Vec<HeldOutIntervalRecord>,
 ) {
     let cal_end_s: u64 = 1_794_900_000;
-    let holdout = HoldoutLock {
-        site_id: "SITE-COMMISSARY-KQ3".to_string(),
-        holdout_day_label: "2026-11-17-tuesday-surge-1071-meals".to_string(),
+    let day = ParityDay {
+        site_id: "SYNTHETIC-SITE".to_string(),
+        day_label: "synthetic-surge-1071-meals".to_string(),
+        partition: ParityPartition::Synthetic,
         meal_count: 1_071,
         calibration_end_epoch_s: cal_end_s,
-        manifest_sha256: sha256_hex(b"holdout-manifest:2026-11-17:tuesday-surge:1071"),
     };
     let cameras = vec![
         CameraCalibration3d {
@@ -1661,7 +1715,7 @@ pub fn canonical_tuesday_surge_fixture() -> (
         },
     ];
 
-    // 4 cycle blocks x 24 five-minute intervals = 96 intervals over an 8-hour Tuesday surge.
+    // 4 cycle blocks x 24 five-minute intervals = 96 intervals over an invented 8-hour surge.
     let mut intervals = Vec::with_capacity(96);
     for idx in 0..96_usize {
         let block = idx / 24;
@@ -1698,7 +1752,7 @@ pub fn canonical_tuesday_surge_fixture() -> (
         });
     }
 
-    (holdout, cameras, fixtures, zones, agents, intervals)
+    (day, cameras, fixtures, zones, agents, intervals)
 }
 
 /// Dispatch `frankensim [--json] frustum-parity ...` subcommands.
@@ -1727,7 +1781,7 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             .any(|a| a == "--help" || a == "-h" || a == "help")
     {
         let help_text = format!(
-            "Usage:\n  {FRUSTUM_USAGE}\n\nRuns L6 4K virtual-frustum visibility/occlusion parity (fs-render::camera) and blind held-out KQ3 sequential grading (fs-eproc::PairwiseRace) with zero video bytes.\n"
+            "Usage:\n  {FRUSTUM_USAGE}\n\nsynthetic-self-test checks camera coverage (fs-render::camera) and the scoring arithmetic\n(fs-eproc::PairwiseRace) on numbers made by formulas in this program. No kitchen was measured,\nand the result says nothing about one.\n\ngrade refuses every request: it cannot read a site's own observations yet.\n"
         );
         return CommandOutput {
             exit_code: if argv.is_empty() {
@@ -1741,17 +1795,26 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
     }
 
     match argv.as_slice() {
-        [sub, out_dir] if sub == "tuesday-surge-benchmark" => {
-            run_tuesday_benchmark_cli(Path::new(out_dir), mode)
+        [sub, out_dir] if sub == "synthetic-self-test" => {
+            run_synthetic_self_test_cli(Path::new(out_dir), mode)
         }
-        [sub, req_path, out_dir] if sub == "grade" => {
-            run_grade_from_json_cli(Path::new(req_path), Path::new(out_dir), mode)
+        [sub, _] if sub == "tuesday-surge-benchmark" => {
+            let diag = Diagnostic::new(
+                "frustum-parity",
+                "cli-frustum-benchmark-withdrawn",
+                "`tuesday-surge-benchmark` is withdrawn: its site, day and observations were formulas, not a kitchen",
+                "run `frankensim frustum-parity synthetic-self-test <out_dir>` to exercise the same arithmetic",
+            );
+            refusal(mode, exit::REFUSED, &diag, None)
+        }
+        [sub, req_path, _out_dir] if sub == "grade" => {
+            refuse_grade_request_cli(Path::new(req_path), mode)
         }
         _ => {
             let diag = Diagnostic::new(
                 "frustum-parity",
                 "cli-frustum-parity-usage",
-                "arguments do not match `frustum-parity <grade <request.json> <out_dir> | tuesday-surge-benchmark <out_dir>>`",
+                "arguments do not match `frustum-parity <synthetic-self-test <out_dir> | grade <request.json> <out_dir>>`",
                 FRUSTUM_USAGE,
             );
             refusal(mode, exit::USAGE, &diag, None)
@@ -1774,7 +1837,9 @@ fn read_bounded_utf8(path: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|e| format!("`{}` is not valid UTF-8: {e}", path.display()))
 }
 
-fn run_grade_from_json_cli(req_path: &Path, out_dir: &Path, mode: OutputMode) -> CommandOutput {
+/// Refuse a grading request. A request can name a site and a day, but nothing here can read
+/// what was observed there, so any score would rest on the built-in formulas.
+fn refuse_grade_request_cli(req_path: &Path, mode: OutputMode) -> CommandOutput {
     let req_label = req_path.to_string_lossy().into_owned();
     let text = match read_bounded_utf8(req_path) {
         Ok(t) => t,
@@ -1797,50 +1862,45 @@ fn run_grade_from_json_cli(req_path: &Path, out_dir: &Path, mode: OutputMode) ->
             return refusal(mode, exit::INPUT, &diag, None);
         }
     };
-    let (mut holdout, cameras, mut fixtures, zones, agents, mut intervals) =
-        canonical_tuesday_surge_fixture();
-    if let Some(site) = root.get("site_id").and_then(JsonValue::as_str) {
-        holdout.site_id = site.to_string();
-    }
-    if let Some(day) = root.get("holdout_day_label").and_then(JsonValue::as_str) {
-        holdout.holdout_day_label = day.to_string();
-    }
-    if let Some(inject_occ) = root.get("inject_blocking_rack").and_then(|v| match v {
-        JsonValue::Bool(b) => Some(*b),
-        _ => None,
-    }) && inject_occ
+    let site = root
+        .get("site_id")
+        .and_then(JsonValue::as_str)
+        .unwrap_or("(unnamed)");
+    let (code, message) = if root.get("partition").and_then(JsonValue::as_str)
+        == Some(ParityPartition::BlindHoldout.as_str())
     {
-        fixtures.push(FixtureBox3d {
-            fixture_id: "rack-injected-occluder".to_string(),
-            kind: FixtureKind3d::SpeedRack,
-            min_m: [1.3, 1.3, 0.0],
-            max_m: [3.7, 3.5, 2.30],
-        });
-    }
-    if let Some(inject_leak) = root.get("inject_holdout_leak").and_then(|v| match v {
-        JsonValue::Bool(b) => Some(*b),
-        _ => None,
-    }) && inject_leak
-        && let Some(first) = intervals.first_mut()
-    {
-        first.timestamp_epoch_s = holdout.calibration_end_epoch_s;
-    }
-
-    emit_grade_output(
-        &holdout, &cameras, &fixtures, &zones, &agents, &intervals, 0.01, out_dir, mode,
+        let err = FrustumParityError::BlindHoldoutRefused {
+            site_id: site.to_string(),
+        };
+        ("cli-frustum-blind-holdout-refused", err.to_string())
+    } else {
+        (
+            "cli-frustum-no-observations",
+            format!(
+                "site `{site}` is not graded: this command cannot read a site's own observations, and scoring the built-in formulas under its name would say nothing about it"
+            ),
+        )
+    };
+    let diag = Diagnostic::new(
+        "frustum-parity",
+        code,
+        message,
+        "`frankensim frustum-parity synthetic-self-test <out_dir>` exercises the scoring on made-up numbers and says so",
     )
+    .with_subject(&req_label);
+    refusal(mode, exit::REFUSED, &diag, None)
 }
 
-fn run_tuesday_benchmark_cli(out_dir: &Path, mode: OutputMode) -> CommandOutput {
-    let (holdout, cameras, fixtures, zones, agents, intervals) = canonical_tuesday_surge_fixture();
-    emit_grade_output(
-        &holdout, &cameras, &fixtures, &zones, &agents, &intervals, 0.01, out_dir, mode,
+fn run_synthetic_self_test_cli(out_dir: &Path, mode: OutputMode) -> CommandOutput {
+    let (day, cameras, fixtures, zones, agents, intervals) = synthetic_surge_fixture();
+    emit_self_test_output(
+        &day, &cameras, &fixtures, &zones, &agents, &intervals, 0.01, out_dir, mode,
     )
 }
 
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
-fn emit_grade_output(
-    holdout: &HoldoutLock,
+fn emit_self_test_output(
+    day: &ParityDay,
     cameras: &[CameraCalibration3d],
     fixtures: &[FixtureBox3d],
     zones: &[MonitoredZone2d],
@@ -1850,14 +1910,15 @@ fn emit_grade_output(
     out_dir: &Path,
     mode: OutputMode,
 ) -> CommandOutput {
-    let report = match grade_kq3_blind_holdout(
-        holdout, cameras, fixtures, zones, agents, intervals, alpha,
-    ) {
+    let report = match score_kitchen_parity(day, cameras, fixtures, zones, agents, intervals, alpha)
+    {
         Ok(r) => r,
         Err(err) => {
             let code = match &err {
                 FrustumParityError::CameraOccludedBelow70Pct { .. } => "CameraOccludedBelow70Pct",
-                FrustumParityError::HoldoutLeakageDetected { .. } => "HoldoutLeakageDetected",
+                FrustumParityError::CalibrationOverlapDetected { .. } => {
+                    "CalibrationOverlapDetected"
+                }
                 FrustumParityError::OemBrandTokenDetected { .. } => {
                     "cli-frustum-law-v-l16-oem-leak"
                 }
@@ -1882,8 +1943,8 @@ fn emit_grade_output(
         return refusal(mode, exit::INPUT, &diag, None);
     }
 
-    let receipt_path = out_dir.join("kq3_tuesday_surge_receipt.jsonl");
-    let replay_path = out_dir.join("kq3_sim_replay.v1.json");
+    let receipt_path = out_dir.join("synthetic_self_test_receipt.jsonl");
+    let replay_path = out_dir.join("synthetic_sim_replay.v1.json");
     let decisions_path = out_dir.join("decisions.json");
     let receipt_line = format!("{}\n", report.receipt_jsonl);
 
@@ -1908,18 +1969,22 @@ fn emit_grade_output(
             let mut out = String::with_capacity(1024);
             out.push_str("{\"schema\":");
             push_json_string(&mut out, RESULT_SCHEMA);
-            out.push_str(",\"command\":\"frustum-parity\",\"status\":\"ok\",\"authority\":");
+            out.push_str(",\"command\":\"frustum-parity\",\"subcommand\":\"synthetic-self-test\",\"status\":\"ok\",\"outcome\":\"not-assessed\",\"partition\":");
+            push_json_string(&mut out, report.day.partition.as_str());
+            out.push_str(",\"observation_source\":");
+            push_json_string(&mut out, SYNTHETIC_OBSERVATION_SOURCE);
+            out.push_str(",\"authority\":");
             push_json_string(&mut out, FRUSTUM_AUTHORITY_TAG);
             out.push_str(",\"no_claim\":");
             push_json_string(&mut out, FRUSTUM_NO_CLAIM);
-            out.push_str(",\"color\":\"Estimated\",\"no_video_bytes\":true,\"passed\":");
+            out.push_str(",\"color\":\"Estimated\",\"no_video_bytes\":true,\"within_limits\":");
             let _ = write!(
                 out,
-                "{},\"min_zone_visibility\":{:.4},\"pairwise_race_log_e\":{:.4},\"beats_fldt_stub_v0\":{},\"replay_sha256\":",
-                report.passed,
+                "{},\"min_zone_visibility\":{:.4},\"pairwise_race_log_e\":{:.4},\"race_exceeds_threshold\":{},\"replay_sha256\":",
+                report.within_limits,
                 report.visibility.min_zone_visibility,
                 report.metrics.pairwise_race_log_e,
-                report.metrics.beats_fldt_stub_v0
+                report.metrics.race_exceeds_threshold
             );
             push_json_string(&mut out, &report.replay_sha256);
             out.push_str(",\"receipt_sha256\":");
@@ -1934,11 +1999,12 @@ fn emit_grade_output(
             out
         }
         OutputMode::Text => format!(
-            "status=ok\ncommand=frustum-parity\nauthority={FRUSTUM_AUTHORITY_TAG}\ncolor=Estimated\nno_video_bytes=true\npassed={}\nmin_zone_visibility={:.4}\npairwise_race_log_e={:.4}\nbeats_fldt_stub_v0={}\nreplay_sha256={}\nreceipt_sha256={}\nreceipt_path={}\n",
-            report.passed,
+            "status=ok\ncommand=frustum-parity synthetic-self-test\noutcome=not-assessed\npartition={}\nobservation_source={SYNTHETIC_OBSERVATION_SOURCE}\nauthority={FRUSTUM_AUTHORITY_TAG}\ncolor=Estimated\nno_video_bytes=true\nwithin_limits={}\nmin_zone_visibility={:.4}\npairwise_race_log_e={:.4}\nrace_exceeds_threshold={}\nreplay_sha256={}\nreceipt_sha256={}\nreceipt_path={}\n",
+            report.day.partition.as_str(),
+            report.within_limits,
             report.visibility.min_zone_visibility,
             report.metrics.pairwise_race_log_e,
-            report.metrics.beats_fldt_stub_v0,
+            report.metrics.race_exceeds_threshold,
             report.replay_sha256,
             report.receipt_sha256,
             escape_text(&receipt_path.to_string_lossy()),

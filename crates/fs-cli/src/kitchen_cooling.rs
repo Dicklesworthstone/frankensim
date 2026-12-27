@@ -42,12 +42,10 @@ use fs_qty::Temperature;
 use fs_scenario::kitchen::{JsonValue, KitchenAssembly};
 use fs_thermochem::caloric::proximate::{ChoiOkosTable, ICE_POINT_K};
 use fs_thermochem::water::if97::If97SaturationPair;
-use fs_thermochem::water::if97::regions::If97FluidState;
-use fs_thermochem::water::transport::If97TransportState;
 
 use crate::kitchen_appliance::{
     CabinetDay, CabinetSpec, EnvelopePoint, SIGMA_W_M2_K4, basis_at_all, k_to_f, natural_h,
-    run_cabinet, water_liquid, with_cx,
+    plate_cards, run_cabinet, water_film, water_liquid, with_cx,
 };
 use crate::kitchen_cold::{Door, RoomModel, room_model, thermostat};
 use crate::kitchen_food::{
@@ -909,19 +907,6 @@ pub(crate) fn air_props(t_film_k: f64, p_pa: f64) -> Result<(f64, f64, f64, f64)
     ))
 }
 
-/// The horizontal-plate natural-convection cards for a face whose warmer side is below
-/// (`unstable`) or above it.
-fn plate_cards(unstable: bool) -> &'static [CorrelationId] {
-    if unstable {
-        &[
-            CorrelationId::HorizontalPlateUnstableLaminar,
-            CorrelationId::HorizontalPlateUnstableTurbulent,
-        ]
-    } else {
-        &[CorrelationId::HorizontalPlateStable]
-    }
-}
-
 /// Convective and linearized radiative coefficients `(h_conv, h_rad)` [W/(m^2 K)] between
 /// `face` at `surface_k` and air at `air_k` moving along it at `speed_m_s`.
 fn air_h_parts(
@@ -978,19 +963,10 @@ pub(crate) fn air_h(
 /// temperature: a floor faces down, so lighter water against it is held there (stable) and
 /// denser water falls away (unstable), whichever the density maximum near 277 K makes it.
 fn water_h(face: Face, floor_k: f64, water_k: f64, p_pa: f64) -> Result<f64, String> {
-    let (tf, tw) = (floor_k.max(TRIPLE_K), water_k.max(TRIPLE_K));
-    let film = water_liquid(p_pa, 0.5 * (tf + tw))?;
-    let tr = If97TransportState::from_state(If97FluidState::Gibbs(film))
-        .map_err(|e| format!("IAPWS water transport at {} K: {e}", 0.5 * (tf + tw)))?;
-    let rho = film.density().value();
-    let k = tr.thermal_conductivity().value();
-    let nu = tr.dynamic_viscosity().value() / rho;
-    let alpha = k / (rho * film.cp().value());
-    let drho =
-        water_liquid(p_pa, tw)?.density().value() - water_liquid(p_pa, tf)?.density().value();
+    let w = water_film(floor_k.max(TRIPLE_K), water_k.max(TRIPLE_K), p_pa)?;
     let l = face.area_m2 / face.perimeter_m;
-    let ra = G0_M_S2 * drho.abs() / rho * l.powi(3) / (nu * alpha);
-    Ok(natural_h(plate_cards(drho < 0.0), ra, nu / alpha, k, l)?.unwrap_or(k / l))
+    let cards = plate_cards(w.drho < 0.0);
+    Ok(natural_h(cards, w.rayleigh(l), w.nu / w.alpha, w.k, l)?.unwrap_or(w.k / l))
 }
 
 /// What the device holds a pan in for one step.

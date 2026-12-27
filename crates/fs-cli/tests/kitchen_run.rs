@@ -352,6 +352,100 @@ fn overloaded_circuit_is_reported_not_refused() {
     );
 }
 
+/// A gas appliance that stands on no gas line is missing from every line's load. The report names it.
+#[test]
+fn a_gas_appliance_without_a_gas_line_is_reported() {
+    let load = |report: &JsonValue| {
+        arr(at(report, &["gas_headers"]))
+            .iter()
+            .map(|h| num(at(h, &["connected_firing_w"])))
+            .sum::<f64>()
+    };
+    let shipped = screen(exemplar("mall_qsr_400"), None);
+    assert!(!obj(&shipped).contains_key("gas_fixtures_without_header"));
+    let mut kitchen = exemplar("mall_qsr_400");
+    let fryer = fixture_mut(&mut kitchen, "fryer-twin-1");
+    let rating = num(&fryer["rated_power_w"]);
+    fryer.remove("gas_header_id").expect("the fryer's gas line");
+    let report = screen(kitchen, None);
+    assert_eq!(
+        names(at(&report, &["gas_fixtures_without_header"])),
+        ["fryer-twin-1"]
+    );
+    assert!((load(&shipped) - load(&report) - rating).abs() < 1e-6 && rating > 0.0);
+    let flags = arr(at(&report, &["flags"]));
+    assert!(
+        flags
+            .iter()
+            .any(|f| at(f, &["code"]) == &s("GAS_FIXTURE_WITHOUT_HEADER")
+                && at(f, &["subject"]) == &s("fryer-twin-1"))
+    );
+}
+
+#[test]
+fn a_fixture_rating_cannot_be_charged_to_the_other_utility() {
+    for (id, wrong, supply, right) in [
+        (
+            "fryer-twin-1",
+            "circuit_id",
+            "ckt-hot-1ph-50a",
+            "gas_header_id",
+        ),
+        ("microwave-1", "gas_header_id", "gas-ng-1in", "circuit_id"),
+    ] {
+        for keep_original in [true, false] {
+            let mut kitchen = exemplar("mall_qsr_400");
+            let appliance = fixture_mut(&mut kitchen, id);
+            appliance.insert(wrong.to_owned(), s(supply));
+            if !keep_original {
+                appliance.remove(right);
+            }
+            let error = screen_request(&request(kitchen, None)).unwrap_err();
+            assert!(error.contains(id) && error.contains(wrong), "{error}");
+        }
+    }
+}
+
+/// A name that no command reads is refused, wherever it stands: a misspelt one would change the answer in silence.
+#[test]
+fn a_name_that_nobody_reads_is_refused_with_its_place() {
+    let says = |kitchen: JsonValue, operation: Option<JsonValue>, expected: &[&str]| {
+        let refused = screen_request(&request(kitchen, operation)).expect_err("a strange name");
+        for part in expected {
+            assert!(refused.contains(part), "{refused:?} does not say {part:?}");
+        }
+    };
+    let mut kitchen = exemplar("mall_qsr_400");
+    let fryer = fixture_mut(&mut kitchen, "fryer-twin-1");
+    let line = fryer.remove("gas_header_id").expect("the fryer's gas line");
+    fryer.insert("gas_header".to_owned(), line);
+    says(
+        kitchen,
+        None,
+        &["assembly.fixtures[", "\"gas_header\"", "gas_header_id"],
+    );
+    let mut kitchen = exemplar("mall_qsr_400");
+    fixture_mut(&mut kitchen, "fryer-twin-1").insert("gas_header".to_string(), JsonValue::Null);
+    says(
+        kitchen,
+        None,
+        &["assembly.fixtures[", "\"gas_header\"", "gas_header_id"],
+    );
+    let mut kitchen = exemplar("mall_qsr_400");
+    obj_mut(obj_mut(&mut kitchen).get_mut("ambient").expect("ambient"))
+        .insert("humidity".to_owned(), n(0.5));
+    says(
+        kitchen,
+        None,
+        &["assembly.ambient", "\"humidity\"", "rh_amb"],
+    );
+    says(
+        exemplar("mall_qsr_400"),
+        Some(o(&[("min_isle_mm", n(1_500.0))])),
+        &["operation has a field \"min_isle_mm\"", "min_aisle_mm"],
+    );
+}
+
 #[test]
 fn strip_curtain_lowers_walk_in_door_infiltration() {
     let assembly = exemplar("freestanding_qsr_1450");
@@ -509,6 +603,143 @@ fn cli_writes_the_report_file() {
 
 /// The invented pizza-delivery kitchen: two gas conveyor ovens under one
 /// Type I hood, two make lines facing them, a walk-in cooler.
+/// A limit no appliance day fits into: the screens that need no day are reported exactly as a
+/// finished run reports them, under another schema, with exit 6 and nothing in the ledger.
+#[test]
+fn a_run_stopped_by_its_time_limit_reports_what_needs_no_operating_month() {
+    let request = root()
+        .join("crates/fs-cli/tests/kitchen_wasm_parity/commissary_induction_3200.request.json");
+    let dir = std::env::temp_dir().join(format!("fs-kitchen-run-limit-{}", std::process::id()));
+    let ledger = dir.join("kitchen.db");
+    let run = |rest: &[&std::ffi::OsStr], out: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_frankensim"))
+            .arg("kitchen-run")
+            .arg(&request)
+            .arg(dir.join(out))
+            .args(rest)
+            .output()
+            .expect("run frankensim")
+    };
+    std::fs::create_dir_all(&dir).expect("folder");
+    let os = std::ffi::OsStr::new;
+    let stopped = run(
+        &[
+            os("--time-limit"),
+            os("0.000001"),
+            os("--ledger"),
+            ledger.as_os_str(),
+        ],
+        "stopped",
+    );
+    let (stdout, stderr) = (
+        String::from_utf8_lossy(&stopped.stdout),
+        String::from_utf8_lossy(&stopped.stderr),
+    );
+    println!("{stdout}{stderr}");
+    assert_eq!(stopped.status.code(), Some(6));
+    assert!(stdout.starts_with("status=partial\n"));
+    assert!(stderr.contains(
+        "Stopped: the time limit was reached before the operating month was computed: \
+         0 appliance days were run"
+    ));
+    assert!(!ledger.exists(), "an unfinished run is not recorded");
+
+    let finished = run(&[os("--time-limit"), os("3000")], "finished");
+    assert_eq!(finished.status.code(), Some(0));
+    let read = |out: &str| {
+        let text = std::fs::read_to_string(dir.join(out).join("kitchen_run.json")).expect("report");
+        parse_canonical_json(&text).expect("json")
+    };
+    let (part, whole) = (read("stopped"), read("finished"));
+    assert_eq!(
+        at(&part, &["schema"]),
+        &s("frankensim.kitchen_run.partial.v1")
+    );
+    assert_eq!(
+        names(at(&part, &["not_run"])),
+        ["schedule", "tariff", "carbon"]
+    );
+    assert!(!obj(&part).contains_key("bill") && obj(&whole).contains_key("bill"));
+    for key in [
+        "layout",
+        "circuits",
+        "service",
+        "gas_headers",
+        "hoods",
+        "walk_ins",
+    ] {
+        assert_eq!(at(&part, &[key]), at(&whole, &[key]), "{key}");
+    }
+}
+
+/// How long the kitchen commands take on three sizes of kitchen, and whether the first estimate
+/// holds, on the machine this runs on. Optimized builds only:
+/// `cargo test --release -p fs-cli --test kitchen_run -- --ignored --nocapture three_sizes`.
+#[test]
+#[ignore = "a measurement of this machine, for an optimized build"]
+fn how_long_three_sizes_of_kitchen_take() {
+    let fixtures = root().join("crates/fs-cli/tests/kitchen_wasm_parity");
+    let dir = std::env::temp_dir().join(format!("fs-kitchen-timing-{}", std::process::id()));
+    for (size, kitchen) in [
+        ("small", "fast_casual_1100"),
+        ("middle", "commissary_induction_3200"),
+        ("large", "commissary_cabinet_3200"),
+        ("large", "commissary_griddle_3200"),
+    ] {
+        for verb in ["kitchen-run", "kitchen-whatif"] {
+            let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_frankensim"));
+            command
+                .arg(verb)
+                .arg(fixtures.join(format!("{kitchen}.request.json")));
+            if verb == "kitchen-whatif" {
+                command.arg(fixtures.join(format!("{kitchen}.changes.json")));
+            }
+            let errors = dir.join(format!("{kitchen}.{verb}.stderr"));
+            std::fs::create_dir_all(&dir).expect("folder");
+            let started = std::time::Instant::now();
+            let mut child = command
+                .arg(dir.join(format!("{kitchen}.{verb}")))
+                .stdout(std::process::Stdio::null())
+                .stderr(std::fs::File::create(&errors).expect("log"))
+                .spawn()
+                .expect("run frankensim");
+            // Linux keeps a process's own high-water mark; elsewhere the memory is not reported.
+            let mut peak = String::from("not measured");
+            let status = loop {
+                let now = std::fs::read_to_string(format!("/proc/{}/status", child.id()));
+                if let Some(line) = now
+                    .iter()
+                    .flat_map(|t| t.lines())
+                    .find_map(|l| l.strip_prefix("VmHWM:"))
+                {
+                    peak = line.trim().to_owned();
+                }
+                if let Some(status) = child.try_wait().expect("wait") {
+                    break status;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            };
+            let took = started.elapsed().as_secs_f64();
+            assert!(status.success(), "{kitchen} {verb}: {status}");
+            let said = std::fs::read_to_string(&errors).expect("log");
+            println!("{size} {kitchen} {verb}: {took:.2} s, peak {peak}\n{said}");
+            if let Some(words) = said.lines().find_map(|l| l.strip_prefix("About ")) {
+                let mut words = words.split_whitespace();
+                let n: f64 = words.next().and_then(|n| n.parse().ok()).expect("a number");
+                let estimate = if words.next() == Some("min") {
+                    60.0 * n
+                } else {
+                    n
+                };
+                assert!(
+                    (0.5..=2.0).contains(&(estimate / took)),
+                    "{estimate} {took}"
+                );
+            }
+        }
+    }
+}
+
 fn pizza_kitchen() -> JsonValue {
     read_json("data/kitchens/scenarios/pizza_delivery_720/pizza_delivery_720.fsim.json")
 }

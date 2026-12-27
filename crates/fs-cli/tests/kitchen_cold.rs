@@ -1027,6 +1027,10 @@ fn coldwatch_names_a_failing_compressor_and_prices_it() {
     assert!(num(at(drift, &["extra_cost_per_week"])) > 0.0);
     assert_eq!(st(at(drift, &["currency"])), "USD");
     assert!(html.contains("Capacity down") && html.contains("iced evaporator coil"));
+    assert!(
+        output.contains("alarm: capacity down") && output.contains("iced evaporator coil"),
+        "{output}"
+    );
 }
 
 #[test]
@@ -1094,7 +1098,11 @@ fn coldwatch_says_what_it_still_needs_and_refuses_what_it_cannot_read() {
         "{not_computed:?}"
     );
     assert!(matches!(at(&report, &["learned"]), JsonValue::Null));
-    assert!(html.contains("Still learning"));
+    assert!(html.contains("Still learning") && html.contains("needs 7 days"));
+    assert!(
+        output.contains("0 alarm(s)") && output.contains("not computed: tracking: needs 7 days"),
+        "{output}"
+    );
     println!(
         "case=short inputs_blake3={} learned=null not_computed={not_computed:?} wall_ms={wall_ms}",
         b3(&text)

@@ -32,7 +32,9 @@ use fs_surrogate::metrics::{
     compute_decisive_metrics,
 };
 
+use crate::assimilate_command::parse_opt_str;
 use crate::json_read::JsonValue;
+use crate::kitchen_opt_command::{only, only_in_list};
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,
     push_json_string, refusal,
@@ -377,10 +379,7 @@ fn parse_events(
             predicted_value: opt_f64(item, "predicted_value", 0.0)?,
             band_half_width,
             surrogate_claimed_safe: req_bool(item, "surrogate_claimed_safe")?,
-            fallback_target: item
-                .get("fallback_target")
-                .and_then(JsonValue::as_str)
-                .map(str::to_string),
+            fallback_target: parse_opt_str(item, "fallback_target")?.map(str::to_string),
             surrogate_cost_s: opt_f64(item, "surrogate_cost_s", 0.01)?,
             baseline_cost_s: opt_f64(item, "baseline_cost_s", 1.0)?,
         });
@@ -399,6 +398,125 @@ fn parse_truths(arr: &[JsonValue]) -> Result<Vec<TruthOutcome>, String> {
         });
     }
     Ok(out)
+}
+
+/// Refuse a name this command would pass over, at every object of its request.
+fn only_names_read(root: &JsonValue) -> Result<(), String> {
+    let names = [
+        "component",
+        "card",
+        "artifact_digest",
+        "thresholds",
+        "events",
+        "truths",
+        "output_dir",
+    ];
+    only(root, &names, "the request")?;
+    parse_opt_str(root, "output_dir")?;
+    if let Some(thresholds) = root.get("thresholds") {
+        let names = [
+            "max_false_safe_rate",
+            "min_band_coverage",
+            "min_ood_detection_rate",
+            "max_incorrect_non_escalation_rate",
+            "min_truth_samples_per_stratum",
+            "ci_alpha",
+        ];
+        only(thresholds, &names, "`thresholds`")?;
+    }
+    let event = [
+        "decision_id",
+        "stratum",
+        "domain_position",
+        "decision",
+        "predicted_value",
+        "band_half_width",
+        "surrogate_claimed_safe",
+        "fallback_target",
+        "surrogate_cost_s",
+        "baseline_cost_s",
+    ];
+    only_in_list(root, "events", &event)?;
+    let truth = [
+        "decision_id",
+        "observed_truth",
+        "truth_safe",
+        "truth_in_domain",
+    ];
+    only_in_list(root, "truths", &truth)?;
+    root.get("card").map_or(Ok(()), only_card_names)
+}
+
+fn only_card_names(card: &JsonValue) -> Result<(), String> {
+    let names = [
+        "id",
+        "version",
+        "kind",
+        "purpose",
+        "architecture",
+        "license",
+        "seed",
+        "preprocessing",
+        "input_features",
+        "target_outputs",
+        "forbidden_uses",
+        "known_failures",
+        "consumers",
+        "validity_axes",
+        "training_datasets",
+        "evaluation_datasets",
+        "calibration_metrics",
+        "held_out_metrics",
+        "calibration",
+        "physics_residual",
+        "drift_channel_refs",
+        "escalation",
+        "artifact_digest",
+    ];
+    only(card, &names, "`card`")?;
+    only_in_list(card, "validity_axes", &["axis", "lo", "hi"])?;
+    let dataset = [
+        "dataset_id",
+        "partition",
+        "sample_count",
+        "content_digest",
+        "parent_taint_ids",
+    ];
+    only_in_list(card, "training_datasets", &dataset)?;
+    only_in_list(card, "evaluation_datasets", &dataset)?;
+    let metric = ["name", "value", "half_width", "unit"];
+    only_in_list(card, "calibration_metrics", &metric)?;
+    only_in_list(card, "held_out_metrics", &metric)?;
+    if let Some(calibration) = card.get("calibration") {
+        let names: &[&str] = match calibration.str_field("status") {
+            Some("unstated") => &["status", "reason"],
+            _ => &[
+                "status",
+                "coverage_target",
+                "empirical_coverage",
+                "calibration_samples",
+                "evidence_ref",
+            ],
+        };
+        only(calibration, names, "`card.calibration`")?;
+    }
+    if let Some(residual) = card.get("physics_residual") {
+        let names: &[&str] = match residual.str_field("status") {
+            Some("not-applicable") => &["status", "reason"],
+            _ => &["status", "invariant", "max_residual", "unit", "tolerance"],
+        };
+        only(residual, names, "`card.physics_residual`")?;
+    }
+    if let Some(escalation) = card.get("escalation") {
+        let names = [
+            "ood_action",
+            "fallback_target",
+            "max_band_half_width",
+            "mandatory_audit_fraction",
+        ];
+        only(escalation, &names, "`card.escalation`")?;
+    }
+    Ok(())
 }
 
 /// Execute `frankensim [--json] surrogate govern <spec.json> <ledger.db>`.
@@ -442,6 +560,11 @@ pub(crate) fn run_govern_from_paths(
         }
     };
 
+    if let Err(msg) = only_names_read(&root) {
+        let diag = Diagnostic::new("surrogate", "cli-surrogate-govern-field", msg, GOVERN_USAGE)
+            .with_subject(&subject);
+        return refusal(mode, exit::REFUSED, &diag, None);
+    }
     let component = match req_str(&root, "component") {
         Ok(s) => s.to_string(),
         Err(msg) => {

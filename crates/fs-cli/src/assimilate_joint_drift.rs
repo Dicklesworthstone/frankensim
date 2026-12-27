@@ -24,7 +24,9 @@ use fs_eproc::lot_drift::{
 };
 use fs_package::{Claim, EvidencePackage, Provenance};
 
+use crate::assimilate_command::parse_opt_str;
 use crate::json_read::JsonValue;
+use crate::kitchen_opt_command::{only, only_in_list};
 use crate::{
     CommandOutput, Diagnostic, MAX_PROJECT_BYTES, OutputMode, RESULT_SCHEMA, escape_text, exit,
     push_json_string, refusal,
@@ -163,7 +165,7 @@ fn parse_joint_observations(
 ) -> Result<Vec<JointObservation>, String> {
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
-        let partition = match item.get("partition").and_then(JsonValue::as_str) {
+        let partition = match parse_opt_str(item, "partition")? {
             Some(s) => parse_joint_partition(s)?,
             None => default_partition,
         };
@@ -182,6 +184,113 @@ fn parse_joint_observations(
         });
     }
     Ok(out)
+}
+
+/// Refuse a name `assimilate joint` would pass over, at every object of its request.
+fn only_joint_names(root: &JsonValue) -> Result<(), String> {
+    let names = ["prior", "config", "calibration", "held_out", "output_dir"];
+    only(root, &names, "the request")?;
+    parse_opt_str(root, "output_dir")?;
+    if let Some(prior) = root.get("prior") {
+        let names = [
+            "prior_id",
+            "param_names",
+            "state_names",
+            "disc_names",
+            "prior_mean",
+            "prior_std",
+            "param_bounds",
+        ];
+        only(prior, &names, "`prior`")?;
+    }
+    if let Some(config) = root.get("config") {
+        let names = [
+            "separable_pinning",
+            "weak_collinearity_cos",
+            "confounded_collinearity_cos",
+            "predictive_z",
+            "nominal_coverage",
+            "min_stratum_samples",
+        ];
+        only(config, &names, "`config`")?;
+    }
+    let observation = [
+        "observation_id",
+        "partition",
+        "stratum",
+        "qoi_name",
+        "unit",
+        "prior_pred",
+        "observed",
+        "obs_sigma",
+        "h_param",
+        "h_state",
+        "h_disc",
+    ];
+    only_in_list(root, "calibration", &observation)?;
+    only_in_list(root, "held_out", &observation)
+}
+
+/// Refuse a name `assimilate drift` would pass over, at every object of its request.
+fn only_drift_names(root: &JsonValue) -> Result<(), String> {
+    let names = [
+        "suite_id",
+        "config",
+        "segments",
+        "observations",
+        "resets",
+        "output_dir",
+    ];
+    only(root, &names, "the request")?;
+    parse_opt_str(root, "suite_id")?;
+    parse_opt_str(root, "output_dir")?;
+    if let Some(config) = root.get("config") {
+        let names = [
+            "alpha",
+            "coverage_nominal_alpha",
+            "warning_log_fraction",
+            "min_samples",
+            "max_consecutive_missing",
+            "multiplicity_divisor",
+        ];
+        only(config, &names, "`config`")?;
+    }
+    let segment = [
+        "lot_id",
+        "regime_id",
+        "reference_residuals",
+        "reference_inputs",
+    ];
+    only_in_list(root, "segments", &segment)?;
+    let observation = [
+        "lot_id",
+        "regime_id",
+        "timestamp_s",
+        "prediction_residual",
+        "input_feature",
+        "interval_covered",
+    ];
+    only_in_list(root, "observations", &observation)?;
+    let reset = [
+        "lot_id",
+        "regime_id",
+        "acknowledgement_id",
+        "reset_at_s",
+        "fresh_residuals",
+        "fresh_inputs",
+    ];
+    only_in_list(root, "resets", &reset)
+}
+
+/// The number `key`; `null` or no field says that it was not measured.
+fn measured_number(item: &JsonValue, key: &str) -> Result<Option<f64>, String> {
+    match item.get(key) {
+        None | Some(JsonValue::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .map(Some)
+            .ok_or_else(|| format!("`{key}` must be a number or null")),
+    }
 }
 
 fn seal_checked_package(
@@ -266,6 +375,11 @@ pub(crate) fn run_joint_from_paths(
         }
     };
 
+    if let Err(msg) = only_joint_names(&root) {
+        let diag = Diagnostic::new("assimilate", "cli-assimilate-joint-field", msg, JOINT_USAGE)
+            .with_subject(&subject);
+        return refusal(mode, exit::REFUSED, &diag, None);
+    }
     let prior_obj = match root.get("prior") {
         Some(v) => v,
         None => {
@@ -625,6 +739,11 @@ pub(crate) fn run_drift_from_paths(
         }
     };
 
+    if let Err(msg) = only_drift_names(&root) {
+        let diag = Diagnostic::new("assimilate", "cli-assimilate-drift-field", msg, DRIFT_USAGE)
+            .with_subject(&subject);
+        return refusal(mode, exit::REFUSED, &diag, None);
+    }
     let suite_id = root
         .get("suite_id")
         .and_then(JsonValue::as_str)
@@ -801,13 +920,17 @@ pub(crate) fn run_drift_from_paths(
                 return refusal(mode, exit::REFUSED, &diag, None);
             }
         };
-        let prediction_residual = match item.get("prediction_residual") {
-            None | Some(JsonValue::Null) => None,
-            Some(v) => v.as_f64(),
-        };
-        let input_feature = match item.get("input_feature") {
-            None | Some(JsonValue::Null) => None,
-            Some(v) => v.as_f64(),
+        let (prediction_residual, input_feature) = match (
+            measured_number(item, "prediction_residual"),
+            measured_number(item, "input_feature"),
+        ) {
+            (Ok(residual), Ok(feature)) => (residual, feature),
+            (Err(msg), _) | (_, Err(msg)) => {
+                let diag =
+                    Diagnostic::new("assimilate", "cli-assimilate-drift-obs", msg, DRIFT_USAGE)
+                        .with_subject(&subject);
+                return refusal(mode, exit::REFUSED, &diag, None);
+            }
         };
         let interval_covered = match item.get("interval_covered") {
             None | Some(JsonValue::Null) => None,

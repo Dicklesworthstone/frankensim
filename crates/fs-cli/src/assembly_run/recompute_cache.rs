@@ -9,16 +9,16 @@ use fs_ledger::Ledger;
 use super::budget::{EvaluatedQoiBudget, QOI_BUDGET_KIND};
 use super::report::{EvaluatedProbe, PROBE_SERIES_KIND, RunTrace};
 use super::{
-    ASSEMBLY_DRIVER_VERSION, ASSEMBLY_TRACE_KIND, AssemblyAnalysisMode, AssemblyCancelPlan,
-    AssemblyCtx, AssemblyPipeline, AssemblyResumeAttestor, AssemblyStage, StageCommit,
-    run_assembly_with_options,
+    ASSEMBLY_DRIVER_VERSION, ASSEMBLY_TRACE_KIND, AdmittedAssembly, AssemblyAnalysisMode,
+    AssemblyCancelPlan, AssemblyCtx, AssemblyPipeline, AssemblyResumeAttestor, AssemblyStage,
+    StageCommit, run_assembly_with_options,
 };
 use crate::cards::CardPackSet;
 use crate::recompute_fork::{
-    AssemblyStageKeys, BinDec, BinEnc, ExactStageLookup, RecomputeOptions, SlackCandidateEntry,
-    SlackStageLookup, StageRecomputeDisposition, StageRecomputeRecord, assembly_stage_keys,
-    insufficient_slack_refusal, lookup_exact_stage, lookup_slack_stage, stage_input_key_hash,
-    store_slack_candidate, store_stage_entry, unwrap_stage_payload,
+    AssemblyStageKeys, BinDec, BinEnc, ExactStageLookup, RecomputeOptions,
+    StageRecomputeDisposition, StageRecomputeRecord, assembly_stage_keys,
+    insufficient_slack_refusal, lookup_exact_stage, stage_input_key_hash, store_stage_entry,
+    unwrap_stage_payload,
 };
 use crate::solve::{EvidenceWork, InvocationWorkLedger, SolveOutcome, SolveRefusal, SolveRunId};
 use crate::stage_driver::{
@@ -78,6 +78,7 @@ pub(crate) fn run_assembly_with_recompute(
         &mut clock,
         AssemblyCancelPlan::default(),
         recompute_opts,
+        None,
     )?;
     progress_sink.append(&mut progress);
     Ok(outcome)
@@ -89,7 +90,6 @@ struct PendingAsmWrite {
     code_version_hash: ContentHash,
     payload_bytes: Vec<u8>,
     side_artifacts: Vec<(String, ContentHash, Vec<u8>)>,
-    slack_family: Option<(ContentHash, SlackCandidateEntry)>,
 }
 
 pub(super) struct AssemblyRecomputeState {
@@ -101,12 +101,18 @@ pub(super) struct AssemblyRecomputeState {
 
 impl AssemblyRecomputeState {
     pub(super) fn new(
-        source: &[u8],
+        admitted: &AdmittedAssembly,
         packs: &CardPackSet,
         analysis: AssemblyAnalysisMode,
     ) -> Self {
         Self {
-            keys: assembly_stage_keys(source, packs, analysis, ASSEMBLY_DRIVER_VERSION),
+            keys: assembly_stage_keys(
+                &admitted.canonical_source,
+                admitted.draft.content_hash(),
+                packs,
+                analysis,
+                ASSEMBLY_DRIVER_VERSION,
+            ),
             records: Vec::new(),
             run_effective_trace: None,
             pending: None,
@@ -119,13 +125,10 @@ impl AssemblyRecomputeState {
                 lower_key: hash_bytes(b""),
                 plan_key: hash_bytes(b""),
                 run_exact_key: hash_bytes(b""),
-                run_family_key: hash_bytes(b""),
-                probe_decl_hash: hash_bytes(b""),
                 code_version_lower: hash_bytes(b""),
                 code_version_plan: hash_bytes(b""),
                 code_version_run: hash_bytes(b""),
                 code_version_probe: hash_bytes(b""),
-                scalars: Vec::new(),
             },
             records: Vec::new(),
             run_effective_trace: None,
@@ -142,7 +145,7 @@ impl AssemblyRecomputeState {
             .iter()
             .map(|(k, h, b)| (k.clone(), *h, b.as_slice()))
             .collect();
-        if let Ok(exact_key) = store_stage_entry(
+        let _ = store_stage_entry(
             ledger,
             "assembly",
             p.stage.name(),
@@ -154,11 +157,7 @@ impl AssemblyRecomputeState {
             run_hex,
             &p.payload_bytes,
             &side_refs,
-        ) && let Some((family_key, mut cand)) = p.slack_family
-        {
-            cand.exact_key = exact_key;
-            let _ = store_slack_candidate(ledger, "assembly", p.stage.name(), &family_key, cand);
-        }
+        );
     }
 }
 
@@ -192,6 +191,25 @@ fn rehydrate_asm_sides(
         });
     }
     Some(out)
+}
+
+/// The error budget names its source and depends on the wall budget there:
+/// terms that found no time stay open. Only the same source may reuse it.
+fn probe_key(pipe: &AssemblyPipeline<'_>) -> ContentHash {
+    let state = &pipe.recompute_state;
+    let trace = state.run_effective_trace;
+    stage_input_key_hash(
+        "assembly",
+        "probe",
+        vec![
+            state.keys.run_exact_key,
+            trace.unwrap_or_else(|| hash_bytes(b"no-trace")),
+            pipe.admitted.source_hash,
+        ],
+        Vec::new(),
+        state.keys.code_version_probe,
+        0,
+    )
 }
 
 /// Try to satisfy an assembly stage (`Lower`, `Plan`, `Run`, `Probe`) from the
@@ -338,8 +356,7 @@ pub(super) fn try_reuse_assembly_stage(
         AssemblyStage::Run => {
             let key = pipe.recompute_state.keys.run_exact_key;
             let code = pipe.recompute_state.keys.code_version_run;
-            let mut miss_reason = "miss".to_string();
-            let mut slack_failure: Option<(f64, f64, String, String)> = None;
+            let mut miss_reason = "no per-probe bound for the changed assembly";
 
             match lookup_exact_stage(ledger, "assembly", "run", &key, &code, 0.0) {
                 ExactStageLookup::Hit {
@@ -382,132 +399,33 @@ pub(super) fn try_reuse_assembly_stage(
                             },
                         }));
                     }
-                    miss_reason = "corrupted-artifact".to_string();
+                    miss_reason = "corrupted-artifact";
                 }
                 ExactStageLookup::Corrupted { .. } => {
-                    miss_reason = "corrupted-artifact".to_string();
+                    miss_reason = "corrupted-artifact";
                 }
                 ExactStageLookup::ToleranceTightened { .. } | ExactStageLookup::Miss => {}
             }
 
-            // Slack-certified lookup when a constant source moved within tolerance slack.
-            if miss_reason != "corrupted-artifact"
-                && pipe.recompute_opts.allow_slack_reuse
-                && !pipe.recompute_state.keys.scalars.is_empty()
+            // One source edit changes the trajectory and the work ledger.
+            // A single tolerance cannot cover outputs with different units.
+            if pipe.recompute_opts.stage_reuse_forced("run") || pipe.recompute_opts.force_slack_reuse
             {
-                let fam_key = pipe.recompute_state.keys.run_family_key;
-                let scalars = pipe.recompute_state.keys.scalars.clone();
-                match lookup_slack_stage(
-                    ledger,
-                    "assembly",
-                    "run",
-                    &fam_key,
-                    &code,
-                    &scalars,
-                    f64::INFINITY,
-                    None,
-                ) {
-                    SlackStageLookup::Skip {
-                        entry,
-                        payload_bytes,
-                        bound,
-                        slack_left,
-                        unit,
-                        certificate_row,
-                    } => {
-                        if let Ok(inner) = unwrap_stage_payload(&payload_bytes)
-                            && let Ok((
-                                receipt_json,
-                                trace,
-                                ledger_artifact,
-                                energy_residual_j,
-                                largest_energy_defect_j,
-                            )) = decode_run_payload(inner)
-                            && let Some(side_artifacts) =
-                                rehydrate_asm_sides(ledger, &entry.side_artifacts)
-                        {
-                            pipe.recompute_state.run_effective_trace =
-                                Some(hash_bytes(format!("asm-slack:{run_hex}").as_bytes()));
-                            pipe.recompute_state.records.push(StageRecomputeRecord {
-                                stage: "run".to_string(),
-                                input_hash: key.to_hex(),
-                                disposition: StageRecomputeDisposition::ReusedSlack {
-                                    source_run: entry.recorded_by_run,
-                                    margin: bound,
-                                    slack_left,
-                                    unit,
-                                    certificate_row,
-                                },
-                                slack: Some(slack_left),
-                                seconds_saved: entry.wall_s,
-                                mesh_reused: false,
-                                mesh_seconds_saved: 0.0,
-                            });
-                            return Ok(Some(StageExecution {
-                                receipt_json,
-                                side_artifacts,
-                                on_commit: StageCommit::Run {
-                                    trace,
-                                    ledger_artifact,
-                                    energy_residual_j,
-                                    largest_energy_defect_j,
-                                },
-                            }));
-                        }
-                        miss_reason = "corrupted-artifact".to_string();
-                    }
-                    SlackStageLookup::InsufficientSlack {
-                        bound,
-                        available_slack,
-                        unit,
-                        reason,
-                    } => {
-                        miss_reason = reason.clone();
-                        slack_failure = Some((bound, available_slack, unit, reason));
-                    }
-                    SlackStageLookup::Corrupted { .. } => {
-                        miss_reason = "corrupted-artifact".to_string();
-                    }
-                    SlackStageLookup::Miss => {}
-                }
-            }
-
-            if pipe.recompute_opts.stage_reuse_forced("run")
-                || (pipe.recompute_opts.force_slack_reuse && slack_failure.is_some())
-            {
-                let (bound, avail, unit, reason) = slack_failure.unwrap_or((
-                    f64::INFINITY,
-                    0.0,
-                    "SI".to_string(),
-                    miss_reason,
-                ));
                 return Err(insufficient_slack_refusal(
                     "run",
                     Some(run_hex),
-                    bound,
-                    avail,
-                    &unit,
-                    &reason,
+                    f64::INFINITY,
+                    0.0,
+                    "per-probe",
+                    miss_reason,
                 ));
             }
             Ok(None)
         }
 
         AssemblyStage::Probe => {
-            let trace_hash = pipe
-                .recompute_state
-                .run_effective_trace
-                .unwrap_or_else(|| hash_bytes(b"no-trace"));
-            let req_hash = hash_bytes(format!("{:?}", &pipe.admitted.requirements).as_bytes());
             let code = pipe.recompute_state.keys.code_version_probe;
-            let key = stage_input_key_hash(
-                "assembly",
-                "probe",
-                vec![trace_hash, pipe.recompute_state.keys.probe_decl_hash, req_hash],
-                Vec::new(),
-                code,
-                0,
-            );
+            let key = probe_key(pipe);
             let _ = ctx;
             match lookup_exact_stage(ledger, "assembly", "probe", &key, &code, 0.0) {
                 ExactStageLookup::Hit {
@@ -609,7 +527,6 @@ pub(super) fn record_fresh_assembly_stage(
                 code_version_hash: code,
                 payload_bytes: encode_lower_payload(&exec.receipt_json, *receipt_hash),
                 side_artifacts: sides,
-                slack_family: None,
             });
             pipe.recompute_state.records.push(StageRecomputeRecord {
                 stage: "lower".to_string(),
@@ -638,7 +555,6 @@ pub(super) fn record_fresh_assembly_stage(
                 code_version_hash: code,
                 payload_bytes: encode_plan_payload(&exec.receipt_json, plan_hash, *plan_artifact),
                 side_artifacts: sides,
-                slack_family: None,
             });
             pipe.recompute_state.records.push(StageRecomputeRecord {
                 stage: "plan".to_string(),
@@ -664,10 +580,6 @@ pub(super) fn record_fresh_assembly_stage(
             let key = pipe.recompute_state.keys.run_exact_key;
             let code = pipe.recompute_state.keys.code_version_run;
             pipe.recompute_state.run_effective_trace = exec.side_artifacts.last().map(|s| s.artifact);
-            let slack_family = build_assembly_run_slack_candidate(pipe, trace, &run_hex);
-            let slack_val = slack_family
-                .as_ref()
-                .map(|(_, c)| (c.required_tolerance - c.achieved_error).max(0.0));
             pipe.recompute_state.pending = Some(PendingAsmWrite {
                 stage,
                 input_key: key,
@@ -680,7 +592,6 @@ pub(super) fn record_fresh_assembly_stage(
                     *largest_energy_defect_j,
                 ),
                 side_artifacts: sides,
-                slack_family,
             });
             pipe.recompute_state.records.push(StageRecomputeRecord {
                 stage: "run".to_string(),
@@ -688,7 +599,7 @@ pub(super) fn record_fresh_assembly_stage(
                 disposition: StageRecomputeDisposition::Ran {
                     reason: "miss".to_string(),
                 },
-                slack: slack_val,
+                slack: None,
                 seconds_saved: 0.0,
                 mesh_reused: false,
                 mesh_seconds_saved: 0.0,
@@ -702,20 +613,8 @@ pub(super) fn record_fresh_assembly_stage(
                 qoi_budget,
             },
         ) => {
-            let trace_hash = pipe
-                .recompute_state
-                .run_effective_trace
-                .unwrap_or_else(|| hash_bytes(b"no-trace"));
-            let req_hash = hash_bytes(format!("{:?}", &pipe.admitted.requirements).as_bytes());
             let code = pipe.recompute_state.keys.code_version_probe;
-            let key = stage_input_key_hash(
-                "assembly",
-                "probe",
-                vec![trace_hash, pipe.recompute_state.keys.probe_decl_hash, req_hash],
-                Vec::new(),
-                code,
-                0,
-            );
+            let key = probe_key(pipe);
             let budget_raw = qoi_budget.as_ref().and_then(|(h, _)| {
                 exec.side_artifacts
                     .iter()
@@ -733,7 +632,6 @@ pub(super) fn record_fresh_assembly_stage(
                     budget_raw,
                 ),
                 side_artifacts: sides,
-                slack_family: None,
             });
             pipe.recompute_state.records.push(StageRecomputeRecord {
                 stage: "probe".to_string(),
@@ -762,63 +660,6 @@ pub(super) fn record_fresh_assembly_stage(
         }
         _ => {}
     }
-}
-
-fn build_assembly_run_slack_candidate(
-    pipe: &AssemblyPipeline<'_>,
-    trace: &RunTrace,
-    run_hex: &str,
-) -> Option<(ContentHash, SlackCandidateEntry)> {
-    // Only offer linear source-scaling slack on single constant-source assemblies
-    // without contact/nonlinear interfaces.
-    let inp = pipe.admitted.draft.input();
-    if pipe.recompute_state.keys.scalars.len() != 1 || !inp.interfaces.is_empty() {
-        return None;
-    }
-    let (src_name, src_val) = &pipe.recompute_state.keys.scalars[0];
-    if !src_val.is_finite() || src_val.abs() < 1e-12 {
-        return None;
-    }
-    let mut max_abs = 0.0_f64;
-    for samples in trace.entities.values() {
-        for s in samples {
-            for v in [
-                s.position_m,
-                s.velocity_m_s,
-                s.turn_rad,
-                s.angular_velocity_rad_s,
-                s.temperature_k,
-                s.heat_rate_w,
-                s.pressure_pa,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if v.is_finite() {
-                    max_abs = max_abs.max(v.abs());
-                }
-            }
-        }
-    }
-    if !max_abs.is_finite() || max_abs <= 0.0 {
-        return None;
-    }
-    // Linear proportionality upper bound (1.05x safety margin) with 1% tolerance.
-    let l_bound = 1.05 * (max_abs / src_val.abs());
-    let req_tol = 0.01 * max_abs;
-    Some((
-        pipe.recompute_state.keys.run_family_key,
-        SlackCandidateEntry {
-            exact_key: String::new(),
-            recorded_by_run: run_hex.to_string(),
-            scalar_inputs: vec![(src_name.clone(), *src_val)],
-            sensitivities: vec![(src_name.clone(), l_bound)],
-            achieved_error: 0.0,
-            required_tolerance: req_tol,
-            burned_slack: 0.0,
-            unit: "SI".to_string(),
-        },
-    ))
 }
 
 // ---------------------------------------------------------------------------

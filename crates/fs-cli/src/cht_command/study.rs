@@ -14,13 +14,16 @@ use std::fmt::Write as _;
 use std::time::Instant;
 
 use super::J;
-use super::{NO_CLAIM, Result, Scene, bad, execute_within_budget, num, quote};
+use super::{
+    NO_CLAIM, Result, Scene, bad, execute_within_budget, num, only, optional_number, quote,
+};
 
 const STUDY_SCHEMA: &str = "frankensim.cooling-cht.study.v1";
 const MAX_EVALUATIONS: usize = 64;
 
 /// One step of a parameter path: an object key or an array index.
-enum Step {
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum Step {
     Key(String),
     Index(usize),
 }
@@ -38,16 +41,12 @@ struct Bound {
     max: Option<f64>,
 }
 
-fn parse_path(item: &J, at: &str) -> Result<Vec<Step>> {
+pub(crate) fn parse_path(item: &J, at: &str) -> std::result::Result<Vec<Step>, String> {
     let steps = item
         .get("path")
         .and_then(J::as_array)
         .filter(|steps| !steps.is_empty())
-        .ok_or_else(|| {
-            bad(format!(
-                "{at}.path must be a non-empty array of keys and indices"
-            ))
-        })?;
+        .ok_or_else(|| format!("{at}.path must be a non-empty array of keys and indices"))?;
     steps
         .iter()
         .map(|step| match step {
@@ -55,18 +54,17 @@ fn parse_path(item: &J, at: &str) -> Result<Vec<Step>> {
             J::Number { value, .. } if *value >= 0.0 && value.fract() == 0.0 => {
                 Ok(Step::Index(*value as usize))
             }
-            _ => Err(bad(format!(
+            _ => Err(format!(
                 "{at}.path entries must be object keys or array indices"
-            ))),
+            )),
         })
         .collect()
 }
 
-/// Replace the value at `path` (which must exist) by `value`.
-fn set_at(node: &mut J, path: &[Step], value: J, at: &str) -> Result<()> {
+/// Address an existing cell without creating missing fields or array items.
+pub(crate) fn target<'a>(node: &'a mut J, path: &[Step]) -> Option<&'a mut J> {
     let Some((step, rest)) = path.split_first() else {
-        *node = value;
-        return Ok(());
+        return Some(node);
     };
     let child = match (step, node) {
         (Step::Key(key), J::Object(entries)) => {
@@ -75,8 +73,7 @@ fn set_at(node: &mut J, path: &[Step], value: J, at: &str) -> Result<()> {
         (Step::Index(i), J::Array(items)) => items.get_mut(*i),
         _ => None,
     };
-    let child = child.ok_or_else(|| bad(format!("{at}: the path does not exist in the scene")))?;
-    set_at(child, rest, value, at)
+    target(child?, rest)
 }
 
 /// Worker threads for `jobs` independent solves: the block's
@@ -227,7 +224,7 @@ impl Evaluation {
     }
 }
 
-pub(super) fn json_text(value: &J) -> String {
+pub(crate) fn json_text(value: &J) -> String {
     match value {
         J::Null => "null".into(),
         J::Bool(flag) => flag.to_string(),
@@ -250,8 +247,21 @@ pub(super) fn json_text(value: &J) -> String {
 
 /// Run the study declared in `root`.
 #[allow(clippy::too_many_lines)] // admission, loop, one report
-pub(super) fn run(root: &J, base: &std::path::Path, json_mode: bool) -> Result<String> {
+pub(super) fn run(
+    root: &J,
+    base: &std::path::Path,
+    json_mode: bool,
+    capture_json: Option<&mut String>,
+) -> Result<String> {
     let study = root.get("study").expect("checked by the caller");
+    only(
+        study,
+        "study",
+        &["parameters", "objective", "constraints", "parallelism"],
+    )?;
+    if let Some(objective) = study.get("objective") {
+        only(objective, "study.objective", &["minimize"])?;
+    }
     let mut parameters = Vec::new();
     for (i, item) in study
         .get("parameters")
@@ -262,6 +272,7 @@ pub(super) fn run(root: &J, base: &std::path::Path, json_mode: bool) -> Result<S
         .enumerate()
     {
         let at = format!("study.parameters[{i}]");
+        only(item, &at, &["name", "path", "values"])?;
         let values = item
             .get("values")
             .and_then(J::as_array)
@@ -270,7 +281,7 @@ pub(super) fn run(root: &J, base: &std::path::Path, json_mode: bool) -> Result<S
             .to_vec();
         parameters.push(Parameter {
             name: item.str_field("name").unwrap_or("parameter").to_string(),
-            path: parse_path(item, &at)?,
+            path: parse_path(item, &at).map_err(bad)?,
             values,
         });
     }
@@ -297,11 +308,13 @@ pub(super) fn run(root: &J, base: &std::path::Path, json_mode: bool) -> Result<S
             .enumerate()
         {
             let at = format!("study.constraints[{i}]");
+            only(item, &at, &["quantity", "min", "max"])?;
             let name = item
                 .str_field("quantity")
                 .filter(|name| known_quantity(name))
                 .ok_or_else(|| bad(format!("{at}.quantity must name a result quantity")))?;
-            let (min, max) = (item.f64_field("min"), item.f64_field("max"));
+            let min = optional_number(item, "min", &at)?;
+            let max = optional_number(item, "max", &at)?;
             if min.is_none() && max.is_none() {
                 return Err(bad(format!("{at} needs min or max")));
             }
@@ -335,12 +348,12 @@ pub(super) fn run(root: &J, base: &std::path::Path, json_mode: bool) -> Result<S
             .map(|(p, &k)| p.values[k].clone())
             .collect();
         for (parameter, value) in parameters.iter().zip(&values) {
-            set_at(
-                &mut variant,
-                &parameter.path,
-                value.clone(),
-                &format!("study.parameters.{}", parameter.name),
-            )?;
+            *target(&mut variant, &parameter.path).ok_or_else(|| {
+                bad(format!(
+                    "study.parameters.{}: the path does not exist in the scene",
+                    parameter.name
+                ))
+            })? = value.clone();
         }
         variants.push((variant, values));
     }
@@ -384,7 +397,7 @@ pub(super) fn run(root: &J, base: &std::path::Path, json_mode: bool) -> Result<S
         .min_by(|a, b| a.1.total_cmp(&b.1));
     let wall_s = started.elapsed().as_secs_f64();
     let names: Vec<&str> = parameters.iter().map(|p| p.name.as_str()).collect();
-    if json_mode {
+    if json_mode || capture_json.is_some() {
         let mut out = format!(
             "{{\"schema\":{},\"status\":\"completed\",\"threads\":{workers},\"objective\":{{\"minimize\":{}}},\"parameters\":[{}],\"evaluations\":[",
             quote(STUDY_SCHEMA),
@@ -450,39 +463,43 @@ pub(super) fn run(root: &J, base: &std::path::Path, json_mode: bool) -> Result<S
                 "grid search over the declared values (no optimality claim between grid points); each evaluation: {NO_CLAIM}"
             ))
         );
-        Ok(out)
-    } else {
-        let mut out = format!(
-            "status=completed\nobjective=minimize {objective}\nevaluations={}\n",
-            results.len()
-        );
-        for (i, evaluation) in results.iter().enumerate() {
-            let values = names
-                .iter()
-                .zip(&evaluation.values)
-                .map(|(n, v)| format!("{n}={}", json_text(v)))
-                .collect::<Vec<_>>()
-                .join(" ");
-            match &evaluation.outcome {
-                Ok((value, _)) => {
-                    let _ = writeln!(
-                        out,
-                        "evaluation={i} {values} objective={value} feasible={}",
-                        evaluation.feasible(&bounds)
-                    );
-                }
-                Err((code, message)) => {
-                    let _ = writeln!(out, "evaluation={i} {values} refused={code}: {message}");
-                }
-            }
+        if let Some(slot) = capture_json {
+            slot.clone_from(&out);
         }
-        match best {
-            Some((i, value)) => {
-                let _ = writeln!(out, "best={i} objective={value}");
-            }
-            None => out.push_str("best=none\n"),
+        if json_mode {
+            return Ok(out);
         }
-        let _ = writeln!(out, "wall_s={wall_s:.3}\nevidence=Estimated");
-        Ok(out)
     }
+    let mut out = format!(
+        "status=completed\nobjective=minimize {objective}\nevaluations={}\n",
+        results.len()
+    );
+    for (i, evaluation) in results.iter().enumerate() {
+        let values = names
+            .iter()
+            .zip(&evaluation.values)
+            .map(|(n, v)| format!("{n}={}", json_text(v)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        match &evaluation.outcome {
+            Ok((value, _)) => {
+                let _ = writeln!(
+                    out,
+                    "evaluation={i} {values} objective={value} feasible={}",
+                    evaluation.feasible(&bounds)
+                );
+            }
+            Err((code, message)) => {
+                let _ = writeln!(out, "evaluation={i} {values} refused={code}: {message}");
+            }
+        }
+    }
+    match best {
+        Some((i, value)) => {
+            let _ = writeln!(out, "best={i} objective={value}");
+        }
+        None => out.push_str("best=none\n"),
+    }
+    let _ = writeln!(out, "wall_s={wall_s:.3}\nevidence=Estimated");
+    Ok(out)
 }

@@ -832,7 +832,9 @@ impl<'a> DurableStageSession<'a> {
 
 /// Discover and independently attest the longest valid durable checkpoint for
 /// `run`, refusing competing checkpoints of equal prefix length or runs
-/// retained under an incompatible driver version.
+/// retained under an incompatible driver version. Finished histories with the
+/// same stage receipts are one result, stored as often as the run was made;
+/// the first of them stands for all.
 #[allow(clippy::too_many_lines)]
 pub(crate) fn discover_and_attest_resume<A: ResumeAttestor>(
     ledger: &Ledger,
@@ -994,11 +996,17 @@ pub(crate) fn discover_and_attest_resume<A: ResumeAttestor>(
             .cmp(&left.0.completed.len())
             .then_with(|| left.2.cmp(&right.2))
     });
+    let mut finished: Option<Vec<ContentHash>> = None;
     for (state, state_artifact, discovery_op) in candidates {
         if let Some(existing) = best.as_ref()
             && A::completed_len(existing) > state.completed.len()
         {
             break;
+        }
+        let receipts: Option<Vec<ContentHash>> = (state.completed.len() == A::Stage::all().len())
+            .then(|| state.completed.iter().map(|done| done.receipt).collect());
+        if receipts.is_some() && receipts == finished {
+            continue;
         }
         let t_validate = std::time::Instant::now();
         let prefix_len = state.completed.len();
@@ -1018,6 +1026,7 @@ pub(crate) fn discover_and_attest_resume<A: ResumeAttestor>(
             None => {
                 best = Some(verified);
                 best_is_ambiguous = false;
+                finished = receipts;
             }
         }
     }
@@ -1477,6 +1486,18 @@ pub(crate) fn session_refusal(run: SolveRunId, error: &SessionError) -> SolveRef
     }
 }
 
+/// What to do about a ledger that did not take a record. A second program that wrote to it at the same moment
+/// broke nothing: the record of this one is missing, and it can be made again.
+pub(crate) fn ledger_fix(error: &LedgerError) -> &'static str {
+    match error {
+        LedgerError::Busy { .. } => {
+            "another program wrote to this ledger at the same moment, so this step was not recorded: give the \
+             same command again, or name another ledger file for each run that goes on at the same time"
+        }
+        _ => "verify the ledger (lint and integrity), repair it, and retry",
+    }
+}
+
 pub(crate) fn ledger_refusal(
     run: SolveRunId,
     stage_name: &'static str,
@@ -1486,9 +1507,7 @@ pub(crate) fn ledger_refusal(
         code: "cli-solve-ledger",
         stage: Some(stage_name),
         what: format!("ledger transaction failed: {error}"),
-        fix: "repair the ledger or contention failure, verify ledger lint/integrity, \
-              and retry"
-            .to_string(),
+        fix: ledger_fix(error).to_string(),
         dependency: None,
         run: Some(run.to_hex()),
         recorded_op: None,

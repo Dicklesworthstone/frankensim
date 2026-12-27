@@ -485,6 +485,7 @@ fn predict_idle(r: &Reference, preset: &Preset, p_pa: f64) -> IdlePrediction {
         loads: Vec::new(),
         door_openings: Vec::new(),
         steam: Vec::new(),
+        water: Vec::new(),
     };
     let trace =
         with_cx(|cx| run_day(&DayAppliance::Fryer(spec.clone()), &day, cx)).expect("idle day");
@@ -2031,6 +2032,7 @@ fn idle_day(spec: &FryerSpec, room_k: f64, p_pa: f64) -> (f64, f64, f64, f64) {
         loads: Vec::new(),
         door_openings: Vec::new(),
         steam: Vec::new(),
+        water: Vec::new(),
     };
     let trace =
         with_cx(|cx| run_day(&DayAppliance::Fryer(spec.clone()), &day, cx)).expect("idle day");
@@ -2126,6 +2128,7 @@ fn idle_cold_zone_and_the_declared_oil_temperature() {
             loads: Vec::new(),
             door_openings: Vec::new(),
             steam: Vec::new(),
+            water: Vec::new(),
         };
         let trace =
             with_cx(|cx| run_day(&DayAppliance::Fryer(spec.clone()), &day, cx)).expect("idle day");

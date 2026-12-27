@@ -131,6 +131,46 @@ const FOURIER: f64 = 0.1;
 /// The least order between the two rungs that meets the claim.
 const CLAIMED_ORDER: f64 = 1.8;
 
+/// ISO 10211 case 2. Reference geometry and Table 2 of
+/// https://doc.comsol.com/6.4/doc/com.comsol.help.models.heat.thermal_bridge_2d_composite_structure/thermal_bridge_2d_composite_structure.html
+/// Use the published reference column, not another solver's computed column.
+#[test]
+fn plane_section_composite_wall_flows_and_all_nine_temperatures() {
+    let path = example("steady/plane_section.json");
+    let (code, validation, err) = run_binary(&["--json", "system", &path, "--validate"]);
+    assert_eq!(code, 0, "{err}");
+    assert!(validation.contains("\"status\":\"validated\"") && !validation.contains("outward_w_m"));
+    let (code, result, err) = run_binary(&["--json", "system", &path]);
+    assert_eq!(code, 0, "{err}");
+    eprintln!("case 2 {result}");
+    for (id, c) in [
+        ("left_outer", 7.1),
+        ("left_wood", 7.9),
+        ("left_flange", 16.4),
+        ("left_inner", 16.8),
+        ("batten_top", 6.3),
+        ("batten_bottom", 16.3),
+        ("right_outer", 0.8),
+        ("right_concrete", 0.8),
+        ("right_inner", 18.3),
+    ] {
+        let measured = value(&result, "\"temperatures_k\"", id) - 273.15;
+        assert!(
+            (measured - c).abs() < 0.1,
+            "{id} measured {measured} vs {c}"
+        );
+    }
+    let incoming = -value(&result, "\"outward_w_m\"", "inside");
+    let outgoing = value(&result, "\"outward_w_m\"", "outside");
+    let balance = value(&result, "\"relative_residual\"", "balance_w_m");
+    assert!((outgoing / 9.5 - 1.0).abs() < 0.001, "{result}");
+    assert!((incoming / 9.5 - 1.0).abs() < 0.001, "{result}");
+    assert_eq!(outgoing - incoming, balance);
+    assert!(balance.abs() < 1e-5);
+    let (code, out, err) = run_binary(&["--json", "system", &path, "--until", "1"]);
+    assert_eq!(code, i32::from(fs_cli::exit::USAGE), "{out} {err}");
+}
+
 /// The excess heat the hot slab holds over the mean at the start [J].
 fn excess_j() -> f64 {
     RHO_C_J_M3_K * LENGTH_M * CROSS_M * CROSS_M * 0.5 * (HOT_K - COLD_K)

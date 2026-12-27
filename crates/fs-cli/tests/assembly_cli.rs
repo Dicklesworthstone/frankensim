@@ -28,9 +28,12 @@ static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
 fn scratch_dir(tag: &str) -> PathBuf {
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let dir = std::env::temp_dir().join(format!("fs-cli-s3-{tag}-{}-{n}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).expect("scratch dir");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("fs-cli-s3-{tag}-{}-{n}-{stamp}", std::process::id()));
+    std::fs::create_dir(&dir).expect("unique scratch dir");
     dir
 }
 
@@ -1189,17 +1192,30 @@ fn direct_run_explain_interrupted_bracket_and_frankenscript_honesty() {
     let srm = p("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
     let steel316 = p("examples/system/steel316/stainless-316-nasa.fsmcdpk");
 
-    // Explicitly verify the two named 2026-12-21 reality-check assemblies via direct `run --explain-level 0`:
-    for (tag, rel_fsim, pack, analysis) in [
-        ("direct_srm1453", "examples/assemblies/srm1453_slab.fsim", &srm, Some("stationary")),
-        ("direct_steel316", "examples/assemblies/steel316_heated_bar.fsim", &steel316, None),
+    // The slab without its measurement tolerance and the heated bar both lack a term. The slab as
+    // shipped has a number for every term, and they fit under its limit.
+    let whole = std::fs::read_to_string(p("examples/assemblies/srm1453_slab.fsim")).unwrap();
+    let gap: String = whole
+        .split_inclusive('\n')
+        .filter(|line| !line.contains("(envelope measurement"))
+        .collect();
+    assert_ne!(gap, whole);
+    let gap_path = dir.join("srm1453_gap.fsim");
+    std::fs::write(&gap_path, gap).unwrap();
+    let gap_path = gap_path.to_string_lossy().into_owned();
+    let slab = p("examples/assemblies/srm1453_slab.fsim");
+    let bar = p("examples/assemblies/steel316_heated_bar.fsim");
+    for (tag, scene, pack, analysis, expected) in [
+        ("direct_srm1453", &slab, &srm, Some("stationary"), "[L0 SATISFIED]"),
+        ("direct_srm1453_gap", &gap_path, &srm, Some("stationary"), "[L0 INDETERMINATE]"),
+        ("direct_steel316", &bar, &steel316, None, "[L0 INDETERMINATE]"),
     ] {
         let db = dir.join(format!("{tag}.db"));
         let mut args = vec![
             "--explain-level".to_string(),
             "0".to_string(),
             "run".to_string(),
-            p(rel_fsim),
+            scene.clone(),
             db.to_string_lossy().into_owned(),
             "--materials".to_string(),
             (*pack).clone(),
@@ -1212,8 +1228,9 @@ fn direct_run_explain_interrupted_bracket_and_frankenscript_honesty() {
         assert_eq!(l0.exit_code, exit::SUCCESS, "{tag}: {}", l0.stderr);
         println!("direct_run_l0({tag}): {}", l0.stdout.trim());
         assert!(
-            l0.stdout.contains("[L0 INDETERMINATE]") && l0.stdout.contains("unmeasured=["),
-            "{tag}: direct `run --explain-level 0` must say INDETERMINATE and name unmeasured terms: {}",
+            l0.stdout.contains(expected)
+                && l0.stdout.contains("unmeasured=[") == (expected == "[L0 INDETERMINATE]"),
+            "{tag}: expected {expected}, with the terms that lack a number named: {}",
             l0.stdout
         );
     }
@@ -1565,6 +1582,324 @@ fn involute_gear_pair_cli_refuses_non_meshing_pairs_and_card_mismatches() {
     );
 }
 
+#[test]
+fn voi_settle_checks_initial_limits_reuse_and_lineage() {
+    let dir = scratch_dir("steel bar limits");
+    let file = repo_path("examples/assemblies/steel316_heated_bar.fsim");
+    let pack = repo_path("examples/system/steel316/stainless-316-nasa.fsmcdpk");
+    let run = |name: &str, more: &[&str]| {
+        let db = dir.join(name);
+        let mut args = vec![
+            "--json",
+            "run",
+            file.to_str().unwrap(),
+            db.to_str().unwrap(),
+            "--materials",
+            pack.to_str().unwrap(),
+        ];
+        args.extend_from_slice(more);
+        bin_run(&args)
+    };
+    for (i, mode) in [vec![], vec!["--until-decided"]].into_iter().enumerate() {
+        for (j, (flags, code)) in [
+            (
+                vec!["--force-reuse", "lower"],
+                "cli-recompute-insufficient-slack",
+            ),
+            (vec!["--force-reuse", "conduction"], "cli-recompute-stage"),
+            (vec!["--within", "1ms"], "cli-solve-budget"),
+            (vec!["--memory", "1B"], "cli-solve-budget"),
+            (
+                vec!["--within", "1ms", "--memory", "1MiB"],
+                "cli-solve-budget",
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let args = [mode.as_slice(), flags.as_slice()].concat();
+            let name = format!("miss-{i}-{j}.db");
+            let out = run(&name, &args);
+            let expected = if code == "cli-solve-budget" {
+                exit::BUDGET
+            } else {
+                exit::REFUSED
+            };
+            assert_eq!(
+                out.status.code(),
+                Some(i32::from(expected)),
+                "{args:?} {} {}",
+                s(&out.stdout),
+                s(&out.stderr)
+            );
+            assert!(s(&out.stderr).contains(code), "{args:?} {}", s(&out.stderr));
+            assert!(!s(&out.stdout).contains("\"status\":\"completed\""));
+            let path = dir.join(&name);
+            if path.exists() {
+                let ledger = Ledger::open(path.to_str().unwrap()).unwrap();
+                for op in ledger.visible_op_ids(fs_ledger::MAIN_BRANCH, None).unwrap() {
+                    for edge in ledger.op_artifact_edges_bounded(op, 64).unwrap().edges {
+                        let kind = ledger.artifact_info(&edge.artifact).unwrap().unwrap().kind;
+                        assert_ne!(
+                            kind, "assembly-evidence-package",
+                            "{args:?} published op {op}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    let first = run("warm.db", &[]);
+    assert!(first.status.success(), "{}", s(&first.stderr));
+    let parent = s(&first.stdout);
+    let edited = run(
+        "warm.db",
+        &[
+            "--until-decided",
+            "--within",
+            "100s",
+            "--memory",
+            "134217727B",
+            "--force-reuse",
+            "lower",
+            "--force-reuse",
+            "run",
+        ],
+    );
+    assert!(edited.status.success(), "{}", s(&edited.stderr));
+    let json = s(&edited.stdout);
+    assert_ne!(jstr(&parent, "run"), jstr(&json, "run"));
+    let parsed = parse_canonical_json(&json).unwrap();
+    let JsonValue::Array(records) = field(&parsed, "recompute_log") else {
+        panic!("{json}")
+    };
+    for stage in ["lower", "run"] {
+        let row = records
+            .iter()
+            .find(|r| field(r, "stage") == &JsonValue::String(stage.into()))
+            .unwrap();
+        assert_eq!(field(row, "reused"), &JsonValue::Bool(true), "{json}");
+        assert_eq!(
+            field(row, "source_run"),
+            &JsonValue::String(jstr(&parent, "run").into())
+        );
+    }
+    let db = dir.join("warm.db");
+    let result = bin_run(&["--json", "report", jstr(&json, "run"), db.to_str().unwrap()]);
+    assert!(result.status.success(), "{}", s(&result.stderr));
+    let report = std::fs::read_to_string(jstr(&s(&result.stdout), "report_json")).unwrap();
+    let parsed = parse_canonical_json(&report).unwrap();
+    let provenance = field(&parsed, "provenance");
+    assert_eq!(
+        field(provenance, "mem_budget_bytes"),
+        &JsonValue::Number(134217727.0)
+    );
+    assert_eq!(
+        field(provenance, "wall_budget_s"),
+        &JsonValue::Number(100.0)
+    );
+}
+
+#[test]
+fn voi_settle_bar_without_a_requirement_has_no_decision_or_retry() {
+    let dir = scratch_dir("bar with no constraint");
+    let file = dir.join("unconstrained.fsim");
+    let db = dir.join("bar.db");
+    let pack = repo_path("examples/system/steel316/stainless-316-nasa.fsmcdpk");
+    let (body, _) = include_str!("../../../examples/assemblies/steel316_heated_bar.fsim")
+        .split_once("(requirement ")
+        .unwrap();
+    std::fs::write(&file, format!("{body})")).unwrap();
+    let out = bin_run(&[
+        "--json",
+        "run",
+        file.to_str().unwrap(),
+        db.to_str().unwrap(),
+        "--materials",
+        pack.to_str().unwrap(),
+        "--until-decided",
+    ]);
+    assert!(out.status.success(), "{}", s(&out.stderr));
+    let json = s(&out.stdout);
+    assert_eq!(jstr(&json, "stop_reason"), "no-requirement");
+    for key in ["coarse_answer", "next_command", "settle_steps"] {
+        assert!(!json.contains(&format!("\"{key}\":")), "{json}");
+    }
+}
+
+#[test]
+fn voi_settle_slider_keeps_position_and_temperature_in_their_own_units() {
+    let dir = scratch_dir("mixed limits");
+    let project = dir.join("slider.fsim");
+    let db = dir.join("slider.db");
+    let steel =
+        repo_path("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk");
+    let src = SLIDER_FSIM.trim_end().strip_suffix(')').unwrap();
+    std::fs::write(&project, format!(
+        r#"{src} (requirement "position_min" :probe "slider_pos" :stat final :relation at-least :limit 0.001m))"#
+    )).unwrap();
+    let first = run_slider_binary(&project, &db);
+    let out = bin_run(&[
+        "--json",
+        "run",
+        project.to_str().unwrap(),
+        db.to_str().unwrap(),
+        "--materials",
+        steel.to_str().unwrap(),
+        "--until-decided",
+    ]);
+    assert!(out.status.success(), "{}", s(&out.stderr));
+    let json = s(&out.stdout);
+    let result = parse_canonical_json(&json).unwrap();
+    let coarse = field(&result, "coarse_answer");
+    assert_eq!(
+        field(coarse, "run"),
+        &JsonValue::String(jstr(&first, "run").into()),
+        "{json}"
+    );
+    let explain = bin_run(&[
+        "--json",
+        "explain",
+        jstr(&first, "run"),
+        db.to_str().unwrap(),
+    ]);
+    assert!(explain.status.success(), "{}", s(&explain.stderr));
+    let ex = parse_canonical_json(&s(&explain.stdout)).unwrap();
+    let JsonValue::Array(reqs) = field(field(&ex, "qoi_budget"), "requirements") else {
+        panic!("no budget")
+    };
+    let JsonValue::Array(decisions) = field(coarse, "requirement_outcomes") else {
+        panic!("{json}")
+    };
+    assert_eq!((reqs.len(), decisions.len()), (2, 2));
+    assert_ne!(field(&reqs[0], "unit"), field(&reqs[1], "unit"));
+    for row in reqs {
+        let id = field(row, "id");
+        let decision = decisions.iter().find(|r| field(r, "id") == id).unwrap();
+        assert_eq!(field(decision, "outcome"), field(row, "outcome"), "{json}");
+        if id == field(coarse, "requirement_id") {
+            assert_eq!(field(coarse, "unit"), field(row, "unit"));
+            assert_eq!(field(coarse, "value"), field(row, "nominal"));
+        }
+    }
+    assert_eq!(
+        field(coarse, "verdict"),
+        &JsonValue::String("indeterminate".into())
+    );
+    assert_ne!(jstr(&json, "stop_reason"), "decided", "{json}");
+}
+
+#[test]
+fn voi_settle_slab_uses_every_retained_requirement_in_either_order() {
+    let dir = scratch_dir("slab limits");
+    let pack = repo_path("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+    let src = include_str!("../../../examples/assemblies/srm1453_slab.fsim");
+    // The certificate only covers nominal dT = 20 K. Use a declared
+    // allowance for this decision control, never attribute it to NIST.
+    let coverage = src
+        .lines()
+        .find(|l| l.contains("(envelope model-form "))
+        .unwrap();
+    let src = src.replace(coverage, concat!(
+        r#"  (envelope model-form :probe "slab_heat_rate" :half-width 0.01W "#,
+        r#":source "hypothetical model allowance for decision test, not an experimental claim")"#,
+    ));
+    let original = src.lines().find(|l| l.contains("(requirement ")).unwrap();
+    let violated = original
+        .replace("slab_heat_limit", "too_hot")
+        .replace("3.35W", "2.95W");
+    let straddle = original
+        .replace("slab_heat_limit", "overlap")
+        .replace("at-most", "at-least")
+        .replace("3.35W", "3.20W");
+    for (i, rows) in [
+        [original, &straddle, &violated],
+        [&violated, &straddle, original],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = dir.join(format!("slab {i}.fsim"));
+        let db = dir.join(format!("slab {i}.db"));
+        std::fs::write(&input, src.replace(original, &rows.join("\n"))).unwrap();
+        let out = bin_run(&[
+            "--json",
+            "run",
+            input.to_str().unwrap(),
+            db.to_str().unwrap(),
+            "--analysis",
+            "stationary",
+            "--materials",
+            pack.to_str().unwrap(),
+            "--until-decided",
+        ]);
+        assert!(out.status.success(), "{}", s(&out.stderr));
+        let json = s(&out.stdout);
+        let result = parse_canonical_json(&json).unwrap();
+        let coarse = field(&result, "coarse_answer");
+        assert_eq!(
+            field(coarse, "verdict"),
+            &JsonValue::String("violated".into()),
+            "{json}"
+        );
+        assert_eq!(
+            field(coarse, "requirement_id"),
+            &JsonValue::String("too_hot".into())
+        );
+        assert_eq!(jstr(&json, "stop_reason"), "decided");
+        assert!(!json.contains("\"next_command\""));
+        let JsonValue::Array(steps) = field(&result, "settle_steps") else {
+            panic!("{json}")
+        };
+        assert_eq!(steps.len(), 1, "{json}");
+        let explain = bin_run(&[
+            "--json",
+            "explain",
+            jstr(&json, "run"),
+            db.to_str().unwrap(),
+        ]);
+        assert!(explain.status.success(), "{}", s(&explain.stderr));
+        let ex = parse_canonical_json(&s(&explain.stdout)).unwrap();
+        let JsonValue::Array(reqs) = field(field(&ex, "qoi_budget"), "requirements") else {
+            panic!("no budget")
+        };
+        assert_eq!(reqs.len(), 3);
+        for (id, verdict) in [
+            ("slab_heat_limit", "pass"),
+            ("overlap", "indeterminate"),
+            ("too_hot", "fail"),
+        ] {
+            let row = reqs
+                .iter()
+                .find(|r| field(r, "id") == &JsonValue::String(id.into()))
+                .unwrap();
+            assert_eq!(
+                field(row, "outcome"),
+                &JsonValue::String(verdict.into()),
+                "{id} {row:?}"
+            );
+            assert_eq!(field(row, "nominal"), field(coarse, "value"));
+        }
+        let report = bin_run(&["--json", "report", jstr(&json, "run"), db.to_str().unwrap()]);
+        assert!(report.status.success(), "{}", s(&report.stderr));
+        let exported = s(&report.stdout);
+        assert_eq!(jstr(&exported, "verdict"), "violated");
+        let body = std::fs::read_to_string(jstr(&exported, "report_json")).unwrap();
+        assert!(!body.contains("\"next_actions\""), "{body}");
+        let card = bin_run(&[
+            "--json",
+            "--explain-level",
+            "0",
+            "explain",
+            jstr(&json, "run"),
+            db.to_str().unwrap(),
+        ]);
+        assert!(card.status.success(), "{}", s(&card.stderr));
+        assert_eq!(jstr(&s(&card.stdout), "engine_outcome"), "violated");
+    }
+}
+
 /// Bead `frankensim-rc-1109-root-3gc12.29.64` end-to-end tests:
 /// - Physical-only missing term (`srm1453_slab.fsim`, `model-form`) stops immediately,
 ///   names the quantity, required accuracy, and physical test with NO fabricated price.
@@ -1794,7 +2129,11 @@ fn voi_settle_physical_stop_small_bound_and_fast_examples_within_2x() {
 ///   verdict and temperature (`301.99611 K`), with predicted cost within 2x of actual.
 #[test]
 fn voi_settle_heatsink_until_decided_printed_command_reaches_ladder_verdict() {
-    let dir = scratch_dir("voi_29_64_heatsink");
+    let dir = scratch_dir(if cfg!(unix) {
+        "heatsink retry"
+    } else {
+        "heatsink"
+    });
     let fsim = repo_path("examples/heatsink-fan/heatsink-fan.fsim")
         .to_string_lossy()
         .into_owned();
@@ -1817,6 +2156,54 @@ fn voi_settle_heatsink_until_decided_printed_command_reaches_ladder_verdict() {
         "0".to_string(),
     ]);
     assert_eq!(imp.exit_code, exit::SUCCESS, "import: {}", imp.stderr);
+
+    for flags in [&[][..], &["--until-decided"][..]] {
+        for (extra, class, reason) in [
+            (&["--memory", "1B"][..], exit::BUDGET, "cli-solve-budget"),
+            (
+                &["--within", "1ms", "--memory", "1MiB"][..],
+                exit::BUDGET,
+                "cli-solve-budget",
+            ),
+            (
+                &["--force-reuse", "run"][..],
+                exit::REFUSED,
+                "cli-recompute-stage",
+            ),
+            (
+                &["--force-reuse", "conduction"][..],
+                exit::REFUSED,
+                "cli-recompute-insufficient-slack",
+            ),
+        ] {
+            let args = [
+                &[
+                    "--json",
+                    "run",
+                    &fsim,
+                    db.to_str().unwrap(),
+                    "--materials",
+                    &pack,
+                ][..],
+                flags,
+                extra,
+            ]
+            .concat();
+            let refused = bin_run(&args);
+            assert_eq!(
+                refused.status.code(),
+                Some(i32::from(class)),
+                "{args:?} {}",
+                s(&refused.stderr)
+            );
+            assert!(
+                s(&refused.stderr).contains(reason),
+                "{args:?} {}",
+                s(&refused.stderr)
+            );
+            assert!(!s(&refused.stdout).contains(r#""status":"completed""#));
+        }
+    }
 
     // 1. `--until-decided` alone stops at file budgets (60s, 64MiB), keeps coarse answer,
     //    and prints an exact command with `--within` and `--memory 256MiB`.
@@ -1853,6 +2240,21 @@ fn voi_settle_heatsink_until_decided_printed_command_reaches_ladder_verdict() {
     );
 
     // 2. `explain --explain-level 0` names the real priced discretization step (not promote_dd_eft).
+    let card = bin_run(&[
+        "--json",
+        "--explain-level",
+        "0",
+        "explain",
+        &coarse_run_id,
+        db.to_str().unwrap(),
+    ]);
+    assert!(card.status.success(), "{}", s(&card.stderr));
+    let card = parse_canonical_json(&s(&card.stdout)).unwrap();
+    let settled = parse_canonical_json(&alone.stdout).unwrap();
+    let coarse = field(&settled, "coarse_answer");
+    assert_eq!(field(&card, "engine_outcome"), field(coarse, "verdict"));
+    assert_eq!(field(&card, "margin"), field(coarse, "nominal_margin"));
+    assert_eq!(field(&card, "margin_unit"), field(coarse, "unit"));
     let exp0 = fs_cli::run([
         "--explain-level".to_string(),
         "0".to_string(),
@@ -1891,21 +2293,37 @@ fn voi_settle_heatsink_until_decided_printed_command_reaches_ladder_verdict() {
 
     // 4. Execute the EXACT printed command from step 1 and verify it reaches ladder's
     //    exact `satisfied` verdict and temperature (`301.99611 K`).
-    let mut cmd_tokens: Vec<String> = next_cmd.split_whitespace().map(str::to_string).collect();
-    assert_eq!(cmd_tokens.remove(0), "frankensim");
-    let mut replay_args = vec!["--json".to_string()];
-    replay_args.extend(cmd_tokens);
-    let settled = fs_cli::run(replay_args);
-    assert_eq!(settled.exit_code, exit::SUCCESS, "settled: {}", settled.stderr);
+    let arguments = next_cmd.strip_prefix("frankensim ").expect("CLI command");
+    #[cfg(unix)]
+    let replay = Command::new("/bin/sh")
+        .args([
+            "-c",
+            &format!(r#"exec "$1" --json {arguments}"#),
+            "replay",
+            env!("CARGO_BIN_EXE_frankensim"),
+        ])
+        .output()
+        .expect("replay the quoted retry in a shell");
+    #[cfg(not(unix))]
+    let replay = Command::new(env!("CARGO_BIN_EXE_frankensim"))
+        .arg("--json")
+        .args(arguments.split_whitespace())
+        .output()
+        .unwrap();
     assert!(
-        settled.stdout.contains("\"verdict\":\"satisfied\"")
-            && settled.stdout.contains("\"stop_reason\":\"decided\""),
-        "printed command must settle to satisfied: {}",
-        settled.stdout
+        replay.status.success(),
+        "settled: {next_cmd} {}",
+        s(&replay.stderr)
     );
-    let parsed = parse_canonical_json(&settled.stdout).expect("valid settled json");
+    let settled = s(&replay.stdout);
+    assert!(
+        settled.contains("\"verdict\":\"satisfied\"")
+            && settled.contains("\"stop_reason\":\"decided\""),
+        "printed command must settle to satisfied: {settled}"
+    );
+    let parsed = parse_canonical_json(&settled).expect("valid settled json");
     let JsonValue::Array(steps) = field(&parsed, "settle_steps") else {
-        panic!("missing settle_steps: {}", settled.stdout);
+        panic!("missing settle_steps: {settled}");
     };
     assert_eq!(steps.len(), 2, "expected coarse + ladder escalation step");
     let JsonValue::Number(t_max) = *field(&steps[1], "qoi_value") else {

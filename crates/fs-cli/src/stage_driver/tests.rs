@@ -571,6 +571,47 @@ fn capability_declaration_gap_and_discovery_ambiguity_or_version_refuse() {
     assert_err_op(&lk, ek.recorded_op);
 }
 
+/// Two programs that write one ledger at the same moment are told apart from a ledger that is damaged.
+#[test]
+fn a_busy_ledger_asks_for_the_same_command_again() {
+    let (_, run) = demo_id(b"11");
+    let busy = LedgerError::Busy {
+        context: "commit".to_owned(),
+        detail: "database is busy".to_owned(),
+    };
+    let refused = ledger_refusal(run, "publish", &busy);
+    assert!(refused.what.contains("database is busy"), "{refused:?}");
+    assert!(
+        refused.fix.contains("give the same command again"),
+        "{refused:?}"
+    );
+    let broken = LedgerError::Sql {
+        context: "commit".to_owned(),
+        detail: "malformed page".to_owned(),
+    };
+    let refused = ledger_refusal(run, "publish", &broken);
+    assert!(refused.fix.starts_with("verify the ledger"), "{refused:?}");
+}
+
+/// A run made twice into one ledger is one result and can be read; one stopped twice at the same
+/// stage could go on from either stop, and is refused (above).
+#[test]
+fn a_run_made_twice_is_read_as_the_first() {
+    let src = b"11".as_slice();
+    let (_, run) = demo_id(src);
+    let ledger = mem();
+    let mut made = || {
+        let clock = &mut step_clock(0.25);
+        run_demo(&ledger, src, 10.0, clock, DemoPipe::new(src), None).0
+    };
+    let (first, second) = (made().expect("runs"), made().expect("runs again"));
+    // The receipt of a run names its own operations; those of its stages are the same.
+    assert_ne!(first.run_receipt, second.run_receipt);
+    let read = attest(&ledger, run, &DEMO_SCHEMA).expect("the same run twice is not two runs");
+    let ops: Vec<i64> = read.state.completed.iter().map(|done| done.op_id).collect();
+    assert_eq!(ops, [1, 2, 3]);
+}
+
 fn copy_stage(
     src: &Ledger,
     dst: &Ledger,

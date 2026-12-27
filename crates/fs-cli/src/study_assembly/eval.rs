@@ -40,6 +40,8 @@ pub(super) struct CardUncertaintyParam {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct ScenarioEvalSummary {
     pub(super) name: String,
+    pub(super) steps: usize,
+    pub(super) unknowns: usize,
     pub(super) raw_objective_qoi: f64,
     pub(super) scalar_objective: f64,
     pub(super) max_violation: f64,
@@ -67,6 +69,19 @@ pub(super) struct DesignEvalPoint {
     pub(super) worst_scenario: Option<String>,
     /// Per-scenario evaluation breakdown in declared scenario order (empty when nominal-only).
     pub(super) scenario_results: Vec<ScenarioEvalSummary>,
+}
+
+impl DesignEvalPoint {
+    /// The binding scenario supplies the decision artifact, not the work
+    /// of the other scenarios. Price every step on its actual grid.
+    pub(super) fn unknown_steps(&self, nominal_unknowns: usize) -> u64 {
+        if self.scenario_results.is_empty() {
+            return (self.steps as u64).saturating_mul(nominal_unknowns as u64);
+        }
+        self.scenario_results.iter().fold(0u64, |sum, s| {
+            sum.saturating_add((s.steps as u64).saturating_mul(s.unknowns as u64))
+        })
+    }
 }
 
 /// Validate that every declared operating scenario override addresses an existing
@@ -389,6 +404,7 @@ fn materialize_assembly_for_scenario(
         envelopes: base.envelopes.clone(),
         precision: base.precision,
         literal_warnings: base.literal_warnings.clone(),
+        joint_substitutes: base.joint_substitutes.clone(),
         resolved_options: base.resolved_options.clone(),
     };
     super::spec::check_trial_grid(study, &assembly)?;
@@ -1036,6 +1052,8 @@ pub(super) fn evaluate_design_point(
         total_steps = total_steps.saturating_add(pt.steps);
         summaries.push(ScenarioEvalSummary {
             name: sc.name.clone(),
+            steps: pt.steps,
+            unknowns: outcome.unknowns,
             raw_objective_qoi: pt.raw_objective_qoi,
             scalar_objective: pt.scalar_objective,
             max_violation: pt.max_violation,
@@ -1114,6 +1132,7 @@ pub(super) enum ResolutionEvalOutcome {
     Cancelled {
         steps: usize,
         unknowns: usize,
+        unknown_steps: u64,
         detail: String,
     },
 }
@@ -1143,6 +1162,7 @@ pub(super) fn clone_admitted_with_draft(
         envelopes: asm.envelopes.clone(),
         precision: asm.precision,
         literal_warnings: asm.literal_warnings.clone(),
+        joint_substitutes: asm.joint_substitutes.clone(),
         resolved_options: asm.resolved_options.clone(),
     }
 }
@@ -1247,6 +1267,7 @@ pub(super) fn evaluate_design_at_resolution(
                 return Ok(ResolutionEvalOutcome::Cancelled {
                     steps,
                     unknowns,
+                    unknown_steps: (steps as u64).saturating_mul(unknowns as u64),
                     detail,
                 });
             }
@@ -1270,6 +1291,7 @@ pub(super) fn evaluate_design_at_resolution(
     let mut worst_energy: Option<f64> = None;
     let mut total_steps = 0usize;
     let mut max_unknowns = 1usize;
+    let mut total_unknown_steps = 0_u64;
     let mut summaries = Vec::with_capacity(study.spec.scenarios.len());
     let mut binding: Option<(String, f64, f64, AdmittedAssembly, StudyEvalOutcome, String)> = None;
     let mut obj_unit = String::new();
@@ -1301,6 +1323,8 @@ pub(super) fn evaluate_design_at_resolution(
                 return Ok(ResolutionEvalOutcome::Cancelled {
                     steps: total_steps.saturating_add(steps),
                     unknowns: max_unknowns.max(unknowns),
+                    unknown_steps: total_unknown_steps
+                        .saturating_add((steps as u64).saturating_mul(unknowns as u64)),
                     detail,
                 });
             }
@@ -1329,8 +1353,11 @@ pub(super) fn evaluate_design_at_resolution(
             worst_energy = Some(worst_energy.map_or(e, |prev| prev.max(e)));
         }
         total_steps = total_steps.saturating_add(pt.steps);
+        total_unknown_steps = total_unknown_steps.saturating_add(pt.unknown_steps(outcome.unknowns));
         summaries.push(ScenarioEvalSummary {
             name: sc.name.clone(),
+            steps: pt.steps,
+            unknowns: outcome.unknowns,
             raw_objective_qoi: pt.raw_objective_qoi,
             scalar_objective: pt.scalar_objective,
             max_violation: pt.max_violation,
