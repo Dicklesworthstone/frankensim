@@ -66,15 +66,22 @@ input {
   height: 100dvh;
   min-height: 540px;
   overflow: hidden;
-  display: flex;
-  flex-direction: column;
+  display: grid;
+  grid-template: minmax(0, 1fr) auto / minmax(0, 1fr);
   background: radial-gradient(circle at 50% 25%, #161b23 0%, #0b0d10 72%);
+}
+
+/* The panels share the row of the scene, so the footer below never covers them, however many lines it takes.
+   Both end lines are needed: without them an absolutely positioned panel reaches to the edge of the page. */
+.viewport-shell,
+.hud-overlay,
+.inspector-dock {
+  grid-area: 1 / 1 / 2 / 2;
 }
 
 /* Mode P Non-Negotiable: isolate WebGL canvas layer for layout/paint containment */
 .viewport-shell {
   position: relative;
-  flex: 1 1 auto;
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -137,7 +144,7 @@ input {
 /* Floating glass HUD wrapper: pointer-events none so 3D viewport stays uninterrupted */
 .hud-overlay {
   position: absolute;
-  inset: 0 0 34px 0;
+  inset: 0;
   z-index: 20;
   pointer-events: none;
   overflow-y: auto;
@@ -444,7 +451,7 @@ input {
 .inspector-dock {
   position: absolute;
   right: 12px;
-  bottom: 46px;
+  bottom: 12px;
   z-index: 25;
   width: min(390px, calc(100vw - 24px));
   max-height: min(64dvh, 520px);
@@ -581,7 +588,7 @@ input {
 
 /* Permanent legal/scope disclaimer footer */
 .legal-footer {
-  flex: 0 0 auto;
+  grid-area: 2 / 1;
   min-height: 34px;
   padding: 5px 12px;
   background: #0d1015;
@@ -860,7 +867,7 @@ input {
     left: 8px;
     right: 8px;
     width: auto;
-    bottom: 44px;
+    bottom: 8px;
     max-height: 52dvh;
   }
 }
@@ -880,8 +887,46 @@ input {
     font-size: 11px;
   }
 
+  /* One line each, to leave the kitchen in sight; what does not fit scrolls sideways. */
+  .toolbar-group {
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+    padding: 6px 10px;
+  }
+
+  .toolbar-group > * {
+    flex: 0 0 auto;
+  }
+
+  .kpi-strip {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px;
+  }
+
+  .kpi-label {
+    letter-spacing: 0;
+    text-transform: none;
+  }
+
   .legal-text {
     display: none;
+  }
+}
+
+/* A finger needs more room than a mouse. */
+@media (pointer: coarse) {
+  .btn,
+  .btn-primary,
+  .btn-chip,
+  .hud-select,
+  .timeline-slider {
+    min-height: 34px;
+  }
+
+  .btn,
+  .btn-chip {
+    min-width: 38px;
   }
 }
 

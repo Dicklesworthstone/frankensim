@@ -4,8 +4,9 @@ Interactive 3D commercial kitchen digital twin across five canonical
 archetypes (`mall-qsr-v1`, `freestanding-qsr-v1`, `fast-casual-v1`,
 `michelin-brigade-v1`, `catering-commissary-v1`), backed by the
 clock-free 21-crate FrankenSim WASM kernel (`StudioKitchenKernel`) with
-What-If scenario controls, split-screen trajectory diffing, Thermal IR /
-Airflow / Collision overlays, and 48 kHz psychoacoustic synthesis.
+What-If scenario controls, split-screen trajectory diffing, heat map
+(thermal infrared) / air flow / collision overlays, and 48 kHz psychoacoustic
+synthesis.
 
 ## Regulatory Scope (Non-Waivable)
 

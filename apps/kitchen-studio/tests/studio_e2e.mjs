@@ -136,7 +136,9 @@ async function run() {
 
     for (const vp of viewports) {
       const page = await browser.newPage();
-      await page.setViewport({ width: vp.width, height: vp.height, deviceScaleFactor: 1 });
+      // With phone emulation the footer takes two lines, as on a phone. In a merely narrow window it keeps to one.
+      const handheld = vp.name !== "desktop";
+      await page.setViewport({ width: vp.width, height: vp.height, deviceScaleFactor: 1, isMobile: handheld, hasTouch: handheld });
       const consoleErrors = [];
       const pageErrors = [];
       page.on("console", (msg) => {
@@ -166,6 +168,8 @@ async function run() {
         const snap = window.__KITCHEN_STUDIO__.getSnapshot();
         const fallbackHidden = document.getElementById("webgl-fallback")?.hidden ?? false;
         const hideLabelDisplay = getComputedStyle(document.querySelector(".btn-hide-label")).display;
+        const box = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const lines = (bar) => new Set([...bar.children].map((button) => Math.round(button.getBoundingClientRect().top))).size;
 
         // Sample rendered pixels from canvas via 2D blit to verify non-blank WebGL output
         const probe = document.createElement("canvas");
@@ -194,6 +198,9 @@ async function run() {
           stateDigestHex: snap.plume.state_digest_hex ?? "",
           fallbackHidden,
           hideLabelDisplay,
+          controlsBottom: box(".timeline-card").bottom,
+          footerTop: box(".legal-footer").top,
+          toolbarLines: [...document.querySelectorAll(".toolbar-group")].map(lines),
           pixelContrast: maxL - minL,
         };
       });
@@ -203,6 +210,10 @@ async function run() {
       assert.ok(
         audit.scrollWidth <= audit.innerWidth,
         `${vp.name}: horizontal overflow (${audit.scrollWidth} > ${audit.innerWidth})`,
+      );
+      assert.ok(
+        audit.controlsBottom <= audit.footerTop,
+        `${vp.name}: the footer (from ${audit.footerTop}) covers the playback controls (to ${audit.controlsBottom})`,
       );
       assert.equal(audit.fallbackHidden, true, `${vp.name}: WebGL fallback unexpectedly visible`);
       assert.ok(audit.canvasWidth > 0 && audit.canvasHeight > 0, `${vp.name}: zero-sized canvas`);
@@ -216,6 +227,7 @@ async function run() {
 
       if (vp.name === "mobile") {
         assert.equal(audit.hideLabelDisplay, "none", "Mobile 375px Hide UI button must collapse to icon-only");
+        assert.deepEqual(audit.toolbarLines, [1, 1], "on a phone each toolbar takes one line");
       }
 
       if (vp.name === "desktop") {

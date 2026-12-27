@@ -34,9 +34,9 @@ export interface StudioHudActions {
 }
 
 const OVERLAY_SPECS: readonly { readonly id: OverlayMode; readonly label: string }[] = [
-  { id: "pbr", label: "PBR" },
-  { id: "thermal", label: "Thermal IR" },
-  { id: "airflow", label: "Plume / WBGT" },
+  { id: "pbr", label: "Normal" },
+  { id: "thermal", label: "Heat map" },
+  { id: "airflow", label: "Air flow" },
   { id: "collision", label: "Collisions" },
 ];
 
@@ -257,9 +257,10 @@ export class StudioHud {
     // 4-cell KPI strip
     const kpiStrip = document.createElement("div");
     kpiStrip.className = "kpi-strip";
-    const mkKpi = (label: string, testId: string): HTMLSpanElement => {
+    const mkKpi = (label: string, testId: string, meaning: string): HTMLSpanElement => {
       const cell = document.createElement("div");
       cell.className = "kpi-cell";
+      cell.title = meaning;
       const lbl = document.createElement("span");
       lbl.className = "kpi-label";
       lbl.textContent = label;
@@ -271,10 +272,10 @@ export class StudioHud {
       kpiStrip.appendChild(cell);
       return val;
     };
-    this.kpiCaptureEl = mkKpi("Hood η_cap", "kpi-capture");
-    this.kpiWbgtEl = mkKpi("Upper WBGT", "kpi-wbgt");
-    this.kpiClearEl = mkKpi("Min Clear", "kpi-clearance");
-    this.kpiWalkinEl = mkKpi("Walk-In T", "kpi-walkin");
+    this.kpiCaptureEl = mkKpi("Hood catch", "kpi-capture", "Share of the hot plume over the cooking line that the hood captures");
+    this.kpiWbgtEl = mkKpi("Heat stress", "kpi-wbgt", "Wet-bulb globe temperature (WBGT) of the upper air layer, an index of heat stress");
+    this.kpiClearEl = mkKpi("Least gap", "kpi-clearance", "Smallest gap at this moment between people, equipment, open doors and walls");
+    this.kpiWalkinEl = mkKpi("Walk-in air", "kpi-walkin", "Air temperature in the walk-in cooler");
 
     brandCard.append(headerLine, switcherRow, kpiStrip);
 
