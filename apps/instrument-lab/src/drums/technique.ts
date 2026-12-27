@@ -11,24 +11,74 @@ export type Station="kit"|"timpani"|"bongos";
 export type Kettle="kettle-low"|"kettle-high";
 export type Vessel=Kettle|"bongo-macho"|"bongo-hembra";
 export type Voice=Exclude<PieceId,"snare-off">|"splash"|Vessel;
-const specs={kick:"kick 18x18",snare:"snare 14x6","tom-12":"rack tom 12x7","tom-14":"floor tom 14x14"};
-export type Drum=keyof typeof specs;
-export const hasHeads=(piece:Voice):piece is Drum=>Object.hasOwn(specs,piece);
-/** kit_card.rs stores the resonant head as a ratio of the batter tension.
- * The two sliders then vary those reference tensions independently. */
-export function headTensions(preset:string,piece:Drum,percent:readonly [number,number]){
-  const card=preset.split("\n").find(line=>line.startsWith("card_drum\t"+specs[piece]+"\t"));
-  const [batter=NaN,n=NaN,d=NaN]=card?.split("\t")[2]?.split(",").map(Number)??[];
-  if(![batter,n,d].every(x=>Number.isFinite(x)&&x>0)||!percent.every(x=>x>=50&&x<=200))
-    throw Error(`Invalid head tensions for ${specs[piece]}.`);
-  return [batter*(percent[0]/100),batter*n/d*(percent[1]/100)] as const;
+const drums=["kick","snare","tom-12","tom-14"] as const;
+export type Drum=typeof drums[number];
+export const hasHeads=(piece:Voice):piece is Drum=>(drums as readonly string[]).includes(piece);
+/** What the player sets on each piece of the kit before the first stroke: its rows' names and values. */
+export type KitSettings=ReadonlyMap<string,ReadonlyMap<string,string>>;
+/** Read session-kit.tsv, the file the solved performance is played from. A later file's rows replace an
+ * earlier one's, as the gold kit's do. */
+export function kitSettings(...files:readonly string[]):KitSettings{
+  const kit=new Map<string,Map<string,string>>();
+  for(const text of files){
+    const [header,...lines]=text.split(/\r?\n/);
+    if(header!=="frankensim.kit-settings.v1")throw Error("These kit settings are in another format.");
+    const own=new Set<string>();
+    for(const line of lines)if(line&&!line.startsWith("#")){
+      const [word,piece,name,value,more]=line.split("\t");
+      if(word!=="set"||!piece||!name||!value||more!==undefined||own.has(piece+"\t"+name))throw Error(`Not a kit setting: ${line}`);
+      own.add(piece+"\t"+name);
+      if(!kit.has(piece))kit.set(piece,new Map());
+      kit.get(piece)!.set(name,value);
+    }
+  }
+  return kit;
+}
+/** The two sliders vary the player's own tensions independently. */
+export function headTensions(kit:KitSettings,piece:Drum,percent:readonly [number,number]){
+  const pulls=kit.get(piece)?.get("heads")?.split(",").map(Number)??[];
+  if(pulls.length!==2||!pulls.every(x=>Number.isFinite(x)&&x>0)||!percent.every(x=>x>=50&&x<=200))
+    throw Error(`Invalid head tensions for ${piece}.`);
+  return [pulls[0]!*(percent[0]/100),pulls[1]!*(percent[1]/100)] as const;
+}
+/** The strainer's lever pulls the wires, and the bed they cross turns a fixed share of that pull into pressure
+ * on the head. Both numbers are the player's: the pull on each strand [N] and the pressure per newton of it [1/m]. */
+export function strainerOf(kit:KitSettings){
+  const [pull=NaN,load=NaN]=["strand-tension","strand-load"].map(name=>Number(kit.get("snare")?.get(name)));
+  if(!(pull>0&&load>0))throw Error("The snare's strainer has no pull or no pressure.");
+  return {initial:pull,bed:load/pull};
 }
 export type Limb="left"|"right"|"thumb"|"foot";
-export type Attack={piece:Voice;u:number;v:number;speed:number;limb?:Limb;twoPads?:boolean};
+export type Attack={piece:Voice;u:number;v:number;speed:number;limb?:Limb;twoPads?:boolean;
+  /** Strike this very place at this very speed: a place pointed at, or a stroke repeated. */
+  exact?:boolean};
 export type Articulation="single"|"flam"|"double"|"roll";
 export type Contact=Attack & {limb:Limb;frame:number};
 export const driveOf=(piece:string,limb:Limb,twoPads=false):Drive=>limb==="foot"?"pedal":limb==="thumb"?"thumb":twoPads?"pair":
   piece.startsWith("bongo")?"finger":piece.startsWith("kettle")?"covered":"rod";
+/** Nobody strikes twice on one spot at one speed. How far a blow strays from what was meant, one standard deviation: a
+ * stick's tip 12 mm (read off one professional's captured snare roll, arXiv 2608.19055), a mallet or a hand 4 mm and
+ * every speed 4 % (estimates); in a mallet's roll 8 mm and 15 %, which gives the unevenness measured in ten recorded
+ * rolls. The solved performances are played with the same numbers. A pedal's beater turns on a hinge: its place stays. */
+export function strayed(hit:Contact,radius:number,rolling=false):Contact{
+  const drive=driveOf(hit.piece,hit.limb,hit.twoPads),roll=rolling&&drive==="covered";
+  const place=drive==="pedal"?0:drive==="rod"?.012:roll?.008:.004,speed=roll?.15:.04;
+  // The stroke's own time and drum decide, so a roll that is laid out again lands where it was going to land.
+  let seed=Math.imul(hit.frame|0,0x9e3779b1);
+  for(const c of hit.piece)seed=Math.imul(seed^c.charCodeAt(0),0x01000193);
+  const next=()=>{
+    seed=seed+0x6d2b79f5|0;
+    let t=Math.imul(seed^seed>>>15,1|seed);
+    t=t+Math.imul(t^t>>>7,61|t)^t;
+    return((t^t>>>14)>>>0)/2**32;
+  };
+  const gauss=()=>clamp(Math.sqrt(-2*Math.log(1-next()))*Math.cos(2*Math.PI*next()),-2,2);
+  const at=Math.hypot(hit.u,hit.v),du=at?hit.u/at:1,dv=at?hit.v/at:0;
+  // Aimed near the rim, a player keeps clear of it.
+  const out=gauss()*Math.min(place/radius,Math.max(0,.97-at)/2),across=gauss()*place/radius;
+  const u=hit.u+out*du-across*dv,v=hit.v+out*dv+across*du,shrink=.97/Math.max(.97,Math.hypot(u,v));
+  return {...hit,u:u*shrink,v:v*shrink,speed:clamp(hit.speed*(1+speed*gauss()),0,12)};
+}
 export const effort=(drive:Drive,speed:number)=>speed/choice.nominalFullEffort[drive];
 // The performance names these after the hands playing the passage.
 // A visitor can use the same contact on either hand, including in a roll.
@@ -36,24 +86,6 @@ const {right:index,left:tip,thumb}=choice.bongoStrikers;
 export const bongoStrikers={index,tip,thumb};
 export const bongoStriker=(kind:Drive)=>kind==="finger"?"index":kind==="pair"||kind==="triple"?"tip":kind==="thumb"?"thumb":undefined;
 
-/** Read the four SI inputs to ThinSolid from the part's preset. This port
- * accepts one solid for both heads and wires, and a constant loss tangent. */
-export function kitSolid(preset:string,part:string){
-  const rows=new Map<string,string>();
-  for(const row of preset.split("\n")){
-    const [section,key,value]=row.split("\t");
-    if(section===part&&key&&value)rows.set(key,value);
-  }
-  const prefix=rows.has("film.young")?"film.":"shell.";
-  const young=Number(rows.get(prefix+"young")),poisson=Number(rows.get(prefix+"poisson"));
-  const density=Number(rows.get(prefix+"density"));
-  const loss=rows.get(prefix+"loss_tangent")?.split(",").map(v=>Number(v.split(":")[1]));
-  if(!loss||!loss.every(v=>v===loss[0])||![young,poisson,density,loss[0]].every(Number.isFinite))
-    throw Error(`Missing or nonuniform solid in the ${part} preset.`);
-  if(part==="snare"&&(Number(rows.get("wire.young"))!==young||Number(rows.get("wire.density"))!==density))
-    throw Error("The wire and head require different solids.");
-  return [young,poisson,density,loss[0]!] as const;
-}
 /** The visitor holds a mallet between thumb and index. Seat only the
  * remaining three pads on the vessel's suspension. Keep its supporting
  * hand mass, radial position, height, tuning and all the acoustic rows.
@@ -303,7 +335,7 @@ function aim({input,read}:Stroke,limb:Limb,index:number,scale:number,frame:numbe
   if(piece==="kick"){u=0;v=.02;}
   else if(index&&limb!=="foot")u+=(limb==="left"?-1:1)*choice.handOffsetRadii;
   const shrink=.97/Math.max(.97,Math.hypot(u,v));
-  return {piece,u:u*shrink,v:v*shrink,speed:clamp(speed*scale,0,12),limb,frame,twoPads:input.twoPads};
+  return {piece,u:u*shrink,v:v*shrink,speed:clamp(speed*scale,0,12),limb,frame,twoPads:input.twoPads,...(input.exact&&{exact:true})};
 }
 
 export function technique(station:Station,actions:Actions){

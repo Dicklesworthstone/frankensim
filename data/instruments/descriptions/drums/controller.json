@@ -59,11 +59,11 @@
   },
   "softReduction": 0.55,
   "handOffsetRadii": 0.065,
-  "bongoStrikerBasis": "Estimates from hand.json link masses and fs-biomech pulp. Right is the flat index near the rim, left is one distal link per fingertip, thumb is both links in line. Use the same patch for the same gesture with either hand. Rows give mass [kg], contact stiffness [N/m^alpha], alpha, loss [s/m], patch radius [m], entry density [kg/m^3], tissue radius and length [m].",
+  "bongoStrikerBasis": "The hands of the solved martillo (BONGO_HANDS in tools/drums_player.py, with the reasons). Estimates from hand.json link masses and fs-biomech pulp: a finger is a chain of links on hinges, so the pad that lands carries 2.7 g, the thumb's side 3.4 g. Right is a straight finger near the rim, left a fingertip, thumb its side. Use the same patch for the same gesture with either hand. Rows give mass [kg], contact stiffness [N/m^alpha], alpha, loss [s/m], patch radius [m], entry density [kg/m^3], tissue radius and length [m], and for a pad that is round along its length the angle at which it comes down [rad] and that radius [m].",
   "bongoStrikers": {
-    "right": [0.0074, 2.16e7, 2.368, 1.5, 0.011, 1100, 0.008, 0.030],
-    "left": [0.0061, 5.6e7, 2.862, 1.5, 0.006, 1100, 0.008, 0.012],
-    "thumb": [0.022, 2.16e7, 2.368, 1.5, 0.011, 1100, 0.010, 0.030]
+    "right": [0.0027, 5.6e7, 2.862, 1.5, 0.006, 1100, 0.008, 0.012],
+    "left": [0.0027, 5.6e7, 2.862, 1.5, 0.006, 1100, 0.008, 0.012, 0, 0.030],
+    "thumb": [0.0034, 2.16e7, 2.368, 1.5, 0.011, 1100, 0.010, 0.030, 0, 0.070]
   },
   "padSpacingMm": 18,
   "bongoHand": {

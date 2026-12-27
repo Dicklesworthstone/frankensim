@@ -255,13 +255,11 @@ lowest partial of the drum in D is gone within a second, in the solve and on
 the real drum. That pitch is at the top of this drum's range, and a player with
 more drums would give it to a smaller one.
 
-The recorded take was solved with three rows that the cards in
-`descriptions/drums` do not hold yet, because the engine that plays the drums
-live on the page does not know two of them: `vessel.stands free` (the bowl
-stands in open air), `film.edge_loss 1.5e-8` (the fitted number above, in m²/N)
-and `numerics.dent face` (the film's dent under the stick is worked out over
-the whole face of the stick). So a kettledrum played live is still in a wall
-and rings a little differently from the take.
+The recorded take and the drums played live read the same cards in
+`descriptions/drums`. Three of their rows matter here: `vessel.stands free`
+(the bowl stands in open air), `film.edge_loss 1.5e-8` (the fitted number
+above, in m²/N) and `numerics.dent face` (the film's dent under the stick is
+worked out over the whole face of the stick).
 
 In 14-karat gold the film is 9.8 times as heavy. The player tunes it to the
 note of the plastic drum: single strokes were solved at one tension after
@@ -296,11 +294,9 @@ near F4 and inside the range [one maker
 advises](https://www.lpmusic.com/faq/) for it. The recording's pitches were
 not copied.
 
-The recorded take was solved with two rows that the cards do not hold yet,
-because the engine that plays the drums live on the page does not know them:
-`vessel.stands free` (the head feels the air of a drum that stands free) and
-`film.pulls` (the uneven screws). A bongo played live is still in a wall, and
-its screws pull evenly.
+The recorded take and the bongos played live read the same cards. In both, the
+head feels the air of a drum that stands free (`vessel.stands free`) and the
+screws pull unevenly (`film.pulls`).
 
 The shell of a bongo is open below. Head and mouth radiate into one room, so
 below the resonance of the air column they work against each other and lose
@@ -324,7 +320,7 @@ channel. All the pieces of a performance are heard at the same pairs, and
 their pressures are added. The page scales each listening place by one gain
 for the whole performance and states the pressure that full scale stands
 for. The sets that can be played have one gain each: full scale stands for
-125 Pa on the kit and for 25 Pa on the kettles and the bongos.
+125 Pa on the kit, 25 Pa on the kettles and 8 Pa on the bongos.
 
 Each piece of the kit is solved in open air. Its pressure is recorded at the
 listening places, at their mirror images under the floor and in 32 distant
@@ -364,33 +360,94 @@ does not share memory gets the same samples as messages. The page counts
 every sample that comes too late and then lets the drums work further ahead,
 up to 43 milliseconds.
 
-One stroke on each piece, half a second, measured with that panel on 25
+The playable kit is set up from one file,
+[session-kit.tsv](../descriptions/drums/session-kit.tsv), and its gold twin
+from [another](../descriptions/drums/session-kit.gold-14k.tsv); the recorded
+shuffle is older and was solved with the settings named above. The heads'
+tensions give the pitches at the rods that Rodrigo Recabarren
+[publishes](https://tune-bot.com/artists/) for a kit of these sizes, and they
+differ from rod to rod by 6 %, an estimate. Each strand of the snare's wires is
+pulled with 5 N and so presses on the head with 0.225 N for each metre of its
+length. That pull is fitted, on a recording of another drum (VCSL, CC0). The
+pillow in the bass drum is fitted too, on four strokes of the Salamander kit's.
+The slider "Pull on each wire" changes the wires' pull from 3 to 8 N.
+
+The cymbals of the playable hi-hat rest on felt: the lower one on a cup, the
+upper one between the two felts of the clutch. Neither a stiffness nor a loss
+was found for a hi-hat's own felts. Wool felt loses the same share of every
+cycle from 50 to 160 Hz, with a loss tangent of 0.1 in small motions and 0.4 in
+large ones ([Dunlop 1990](https://doi.org/10.1121/1.399742)). The hi-hat takes
+0.25 and keeps it from 5 Hz to 5 kHz, which is an assumption. The stiffness,
+101 kN/m under the lower cymbal and 202 kN/m about the upper one, is an
+estimate. A coarse grid also slows short bending waves down, by 9 % where six
+points share a wavelength. The bending energy of the hi-hat and the splash has one more term
+of its series, which leaves 1.5 %.
+
+The playable splash is the model that the notes of the recorded kit name, an
+8-inch Paiste PST 5. A test [weighed one](https://www.bonedo.de/artikel/einzelansicht/paiste-pst5-medium-becken-2014er-version-test.html)
+at 155 g and gives its alloy as 92 % copper and 8 % tin. No thickness was
+found. The cymbal keeps an assumed shape and is made as thin as that weight
+asks: 0.9 mm in the bell, then 0.47 mm thinning to 0.41 mm at the rim. What
+the metal itself loses, 60 dB in 2.4 seconds at every frequency, is fitted on
+the two quiet strokes of that recording, less what the solved shell gives to
+the air and to its felts. The bell is small and stiff, and 12 of the live
+grid's 220 shapes ask for twice as many time steps as all the others. They are
+given more inertia, so that 48,000 steps a second hold them. Crash analysis
+calls this [selective mass scaling](https://doi.org/10.1002/nme.1293). The
+other shapes move as before.
+
+No two strokes of one key are alike. A stick lands about 12 mm from where it is
+aimed, a hand or a timpani stick 4 mm, and every speed varies by 4 % (standard
+deviations). The stick's figure is read off a printed picture of [one
+professional's captured roll](https://arxiv.org/html/2608.19055v1) on a
+14-inch snare drum, whose hits cover 118 mm of the head with both sticks
+together. The others are assumptions. A drum struck with the mouse or a finger
+is struck exactly where it is touched.
+
+One stroke on each piece, half a second, measured with that panel on 26
 December 2026. The level is the finer solution's against the live one, at the
 place where the live drums are heard:
 
 | Piece | Live: points, clock | Finer: points, clock | All of it | Grid alone | Time step alone | More air shapes alone |
 | --- | --- | --- | --- | --- | --- | --- |
-| Kick | 293, 12 kHz | 1893, 48 kHz | −0.1 dB | −0.1 dB | 0.0 dB | 0.0 dB |
-| Snare | 113, 16 kHz | 465, 96 kHz | +0.9 dB | +0.7 dB | 0.0 dB | +0.3 dB |
-| Rack tom | 473, 12 kHz | 2129, 48 kHz | 0.0 dB | +0.1 dB | 0.0 dB | −0.1 dB |
-| Floor tom | 577, 12 kHz | 2617, 48 kHz | +0.2 dB | +0.4 dB | 0.0 dB | −0.2 dB |
-| Hi-hat | 136, 24 kHz | 828, 96 kHz | +1.0 dB | −1.3 dB | +1.4 dB | |
-| Crash | 128 | 1136, 96 kHz | | +2.1 dB | | |
-| Ride | 260, 24 kHz | 1312, 96 kHz | +9.8 dB | +8.5 dB | +0.6 dB | |
-| Splash | 136 | 400, 144 kHz | | +0.2 dB | | |
-| Left kettle | 697, 12 kHz | 1933, 48 kHz | −0.9 dB | −0.9 dB | +0.1 dB | −0.1 dB |
-| Right kettle | 697, 12 kHz | 1933, 48 kHz | −0.7 dB | −0.5 dB | 0.0 dB | −0.4 dB |
-| Macho | 221, 48 kHz | 1049, 144 kHz | −0.6 dB | −0.7 dB | 0.0 dB | +0.1 dB |
-| Hembra | 261, 48 kHz | 1049, 96 kHz | +0.3 dB | +0.3 dB | 0.0 dB | 0.0 dB |
+| Kick | 293, 12 kHz | 1893, 48 kHz | +0.9 dB | 0.0 dB | 0.0 dB | 0.0 dB |
+| Snare | 113, 16 kHz | 465, 96 kHz | +0.3 dB | −0.1 dB | +0.1 dB | 0.0 dB |
+| Rack tom | 357, 12 kHz | 2129, 48 kHz | +1.0 dB | +0.3 dB | 0.0 dB | −0.1 dB |
+| Floor tom | 437, 12 kHz | 2617, 48 kHz | +1.2 dB | +0.4 dB | 0.0 dB | −0.1 dB |
+| Hi-hat | 136, 24 kHz | 828, 144 kHz | +5.5 dB | +2.4 dB | +2.1 dB | |
+| Crash | 128, 48 kHz | 1136, 96 kHz | | +1.2 dB | | |
+| Ride | 260, 24 kHz | 1312, 96 kHz | +2.0 dB | +0.9 dB | +1.1 dB | |
+| Splash | 220, 48 kHz | 400, 96 kHz | −0.2 dB | −1.2 dB | +1.0 dB | |
+| Left kettle | 697, 12 kHz | 1933, 48 kHz | −0.2 dB | −0.2 dB | 0.0 dB | +0.2 dB |
+| Right kettle | 697, 12 kHz | 1933, 48 kHz | −0.3 dB | 0.0 dB | 0.0 dB | −0.2 dB |
+| Macho | 221, 48 kHz | 1049, 144 kHz | +1.5 dB | +1.6 dB | 0.0 dB | 0.0 dB |
+| Hembra | 261, 48 kHz | 1049, 96 kHz | −2.1 dB | −2.1 dB | 0.0 dB | −0.1 dB |
 
-The drums keep their level on the live grid. The ride does not: its short
-waves above about 3 kHz need a finer grid than a browser can follow, and a
-ride played live is far darker and quieter for it. The hi-hat's agreement is
-partly luck, because its grid and its time step err in opposite directions.
 Level says nothing about pitch or colour. The page's table "How much does the
 live grid change the sound?" gives both, by octave, from
-[liveDetail.json](../../../apps/instrument-lab/src/drums/liveDetail.json),
-which an earlier build of the solver measured.
+[liveDetail.json](../../../apps/instrument-lab/src/drums/liveDetail.json). It
+shows what a coarse grid does:
+
+- The kick, the snare and the toms leave out the wave of extra stretch that
+  runs through a struck head, and the whole head tightens at once instead. A
+  floor tom played live is 7 dB too weak in the octave around 500 Hz and 17 dB
+  too weak at 8 kHz, a third to a half of it for this reason. With the wave
+  put back the browser would need one and a half times as long.
+- A crash and a ride need short waves that their live grid cannot carry. The
+  page holds those on a second, finer grid, as modes that the stick's landing
+  sets off. The crash then lies within 2 dB of the finer solution in every
+  octave from 63 Hz to 8 kHz. The ride does up to 4 kHz and is 7 dB too weak
+  at 8 kHz: at its 24,000 steps a second no wave of the live plate can swing
+  faster than 6.6 kHz, so above that it has the held modes alone.
+- The splash runs at 48,000 steps a second. Shapes of its plate that would need
+  a faster clock are slowed to one that this rate can follow. It lies within
+  3.5 dB of the finer solution in every octave up to 4 kHz and is 4.5 dB too
+  weak at 8 kHz.
+- The hi-hat has no second grid, because its two cymbals press on one another,
+  and it takes 24,000 steps a second like the ride. Its octave at 8 kHz is
+  18 dB too weak and the one at 2 kHz 6 dB too strong, so played live it
+  sounds softer and darker than the finer solution. The coarse grid and the
+  long time step each cost it about 2 dB of its level.
 
 ## Limits
 
@@ -411,9 +468,25 @@ which an earlier build of the solver measured.
   out within 4 dB, 1.3 dB in the middle case. In the kettledrums and the bongos
   the film's motion feels the air of a free body, that of a cylinder in place
   of the bowl; in every kit drum it still feels the air of the wall's law.
-- Shells and bowls are rigid. Hoops hold a uniform tension. A head is held
-  at its edge without a bending moment, so the strip that bends over the
-  shell's edge adds no loss.
+- Shells and bowls do not bend. In the recorded shuffle the hoops hold a
+  uniform tension. A head is held at its edge without a bending moment, so the
+  strip that bends over the shell's edge adds no loss.
+- Three things are in the drums played live and not yet in the recorded
+  shuffle. Their shells take a little sound out of the enclosed air, by a
+  published table for wood on a hard floor that names no method of measurement.
+  How a drum's edge bends the sound comes from a boundary-element table of a
+  rigid cylinder with closed ends, in place of the sphere. And their heads and
+  bass drum lose sound as the next two points say.
+- **The coated heads** of the toms and the snare lose more than the bare film
+  they are made of. Their
+  loss tangent, 0.07 at every frequency, is fitted on one stroke on each tom of
+  two recorded kits (Salamander, A. Holm, CC BY-SA 3.0; VCSL, CC0), by how far
+  they have fallen after 90 ms. It is not measured on a head, and those strokes
+  do not tell 0.05 from 0.07. The snare takes the value from the toms; on it
+  the loss changes little.
+- **The pillow in the kick** takes sound out of the drum's air as a layer of
+  fleece as deep as the pillow does, spread level. For a drum one fifth full
+  that is right within a factor of 0.6 to 1.25 in each wave's rate of loss.
 - Outside the rimshots a stick is one mass with a contact law, and so is a
   finger. In a rimshot the stick bends, but the hoop stands still, the hand
   exerts no force during the blow and the stick's own sound is left out. By an

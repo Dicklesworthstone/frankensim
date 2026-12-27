@@ -1,0 +1,28 @@
+frankensim.kit-settings.v1
+# The session kit in 14-karat gold: these rows are laid over those of session-kit.tsv.
+# SOLID: the heads and the snare's wires, or a cymbal, of that metal at the same thickness: Young's modulus [Pa], Poisson's
+# ratio, density [kg/m^3], loss tangent (data/matdb/seed-v1/gold-14k-px0314).
+# set	piece	setting	value
+set	snare	solid	8e10,0.35,13600,0.001
+set	tom-12	solid	8e10,0.35,13600,0.001
+set	tom-14	solid	8e10,0.35,13600,0.001
+set	kick	solid	8e10,0.35,13600,0.001
+set	hihat	solid	8e10,0.35,13600,0.001
+set	splash	solid	8e10,0.35,13600,0.001
+set	crash	solid	8e10,0.35,13600,0.001
+set	ride	solid	8e10,0.35,13600,0.001
+
+# HEADS: a gold head weighs ten times as much, so it is tuned again as a player would, by the notes near the lugs: each
+# head's own shape with one nodal line sounds the plastic head's note within 6 cents (solved for each drum, lugs even).
+# 24 to 102 MPa in the metal, and 402 MPa in the thin head under the snare wires, against a yield strength of 900 MPa
+# cold-worked. The note of the whole drum was left to come out: 77 and 55 cents higher on the toms, 61 lower on the snare,
+# 90 lower on the kick.
+set	snare	heads	25945,30600
+set	tom-12	heads	13746,12704
+set	tom-14	heads	8678,9216
+set	kick	heads	8657,14183
+
+# A shell of gold takes no sound out of the air inside it as wood does.
+set	tom-12	wall-absorbs	0,0,0,0,0,0
+set	tom-14	wall-absorbs	0,0,0,0,0,0
+set	kick	wall-absorbs	0,0,0,0,0,0

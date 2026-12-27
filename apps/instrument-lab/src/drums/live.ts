@@ -5,14 +5,14 @@ import {createLiveAudioContext,LIVE_BASE_URL} from "../live/liveAudio";
 import {HIHAT_CLOSED_FORCE_N,HIHAT_TRANSITION_SECONDS} from "../live/hiHat";
 import {midiPermission} from "../live/midiInput";
 import {listenToMidi} from "../live/midiPorts";
-import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,hasHeads,headTensions,holdLoad,kettleRange,kitSolid,restPosition,secondPad,steadyLimit,StrokeClock,technique,threeFingers,fingersOnly,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
+import {Bearing,bongoStriker,bongoStrikers,driveOf,effort,fingerPair,flankingPads,hasHeads,headTensions,holdLoad,kettleRange,kitSettings,restPosition,secondPad,steadyLimit,strayed,strainerOf,StrokeClock,technique,threeFingers,fingersOnly,wristSeconds,type Attack,type Contact,type Damping,type Drum,type Kettle,type Limb,type Station,type Vessel,type Voice} from "./technique";
 import {prepare,type Launch} from "../anatomy/impactDrive";
 import {RINGS,SPOKES,type DrumSet,type Piece} from "./set";
 import {surfaceMap} from "./surface";
 import {names} from "./plots";
 import detail from "./liveDetail.json";
-import kitGold from "../../../../data/instruments/descriptions/kit/gold-14k.preset.tsv?raw";
-import kitPreset from "../../../../data/instruments/descriptions/kit/salamander-kit.preset.tsv?raw";
+import sessionKit from "../../../../data/instruments/descriptions/drums/session-kit.tsv?raw";
+import sessionGold from "../../../../data/instruments/descriptions/drums/session-kit.gold-14k.tsv?raw";
 import kettleLow from "../../../../data/instruments/descriptions/drums/kettle-73cm-a2.tsv?raw";
 import kettleHigh from "../../../../data/instruments/descriptions/drums/kettle-73cm-d3.tsv?raw";
 import macho from "../../../../data/instruments/descriptions/drums/bongo-macho.tsv?raw";
@@ -25,9 +25,10 @@ import goldHembra from "../../../../data/instruments/descriptions/drums/bongo-he
 type KitVoice=Exclude<Voice,Vessel>;
 export type {Station};
 export const stations:Record<Station,string>={kit:"Drum kit",timpani:"Timpani",bongos:"Bongos"};
-/** Times the kit's listening level. A firm kettle or bongo stroke peaks at 2 to 5 Pa, a kick at 21 Pa. At one level
- * for all, the two quiet sets sat 30 dB below full scale. Their hardest single strokes now stay below half of it. */
-export const levels:Record<Station,number>={kit:1,timpani:5,bongos:5};
+/** Times the kit's listening level. A firm kick peaks at 14 Pa, a firm kettle stroke at 1 to 4 and an open bongo
+ * stroke at 1.6. At one level for all, the two quiet sets would sit 30 dB below full scale. Their hardest single
+ * strokes stay below half of it. */
+export const levels:Record<Station,number>={kit:1,timpani:5,bongos:15};
 const vessels:Record<Vessel,string>={"kettle-low":threeFingers(kettleLow),"kettle-high":threeFingers(kettleHigh),"bongo-macho":macho,"bongo-hembra":hembra};
 const goldVessels:Record<Vessel,string>={"kettle-low":threeFingers(goldLow),"kettle-high":threeFingers(goldHigh),"bongo-macho":goldMacho,"bongo-hembra":goldHembra};
 const tuning=(decks:typeof vessels)=>kettleRange(decks["kettle-low"],decks["kettle-high"]);
@@ -43,13 +44,14 @@ function lighter(decks:typeof vessels){
   return {cards,places:rests(cards)};
 }
 const fingers=lighter(vessels),goldFingers=lighter(goldVessels);
-const thumb:Attack={piece:"bongo-macho",u:padPlace["bongo-macho"].u,v:padPlace["bongo-macho"].v,speed:2.35,limb:"thumb"};
-/** What the player of the performances sets on a piece: the wires' load on their head [N/m], and the felt beater. */
-// Bounds rehearsed in drums_player.py. The higher end is the wire card’s own estimate.
-export const strainer={min:.06,max:.25,initial:.09};
-const cards:Record<KitVoice,{striker?:readonly number[]}>={
-  kick:{striker:[.12,1.35e10,2.5,.3,.03]},snare:{},"tom-12":{},"tom-14":{},hihat:{},crash:{},splash:{},ride:{},
-};
+/** About as far below a firm open stroke as in the performance of the martillo, 4 dB. */
+const thumb:Attack={piece:"bongo-macho",u:padPlace["bongo-macho"].u,v:padPlace["bongo-macho"].v,speed:1.4,limb:"thumb"};
+/** What the player of the performances sets on each piece, in film and bronze or in gold. */
+const kits={film:kitSettings(sessionKit),gold:kitSettings(sessionKit,sessionGold)};
+/** The pull on each snare wire [N]. The dial runs over three of the pulls rehearsed for the performance: 3, 5 and 8 N. */
+export const strainer={min:3,max:8,...strainerOf(kits.film)};
+/** What a coarse grid needs or leaves out beside its clock and its air. */
+type Extras={shortWaves?:readonly number[];without?:readonly string[];contactAccuracy?:number;heldClockHz?:number};
 /** Each piece's grid, clock and air for playing, with one stroke's measured distance from the full solution. */
 export type Closeness={scale:number;clockHz:number;airReach:number|null;levelDb:number;cents:number;bandsDb:Record<string,number>;goodToHz:number|null};
 export const closeness=(s:Station)=>cast(s).map(p=>({piece:p as Piece,...detail.pieces[p] as Closeness}));
@@ -57,6 +59,9 @@ const vessel=(v:Voice):v is Vessel=>v in vessels;
 const hatOrRide=(p:string)=>p==="hihat"||p==="ride";
 // The same spatial refinement for an isolated strike and a passage.
 // Keep the snare's wire settling and enclosed air small enough for one browser.
+/** What a finer grid still leaves out. The hi-hat keeps the live number of places where its rims can meet: with the
+ * performance's 150 a comparison would take minutes. */
+const finerReduction=(p:Piece|"snare-off")=>p==="hihat"?{slowestClockHz:48000,airReach:undefined,without:(detail.pieces.hihat as Extras).without??[]}:undefined;
 const finerGrid=(p:Piece|"snare-off")=>p==="snare"||p==="snare-off"?4:vessel(p)?1.2:p.startsWith("tom-")?1.4:2;
 /** A place to play: fractions of the radius, and the speed of a firm stroke there [m/s]. */
 export type Pad=Attack & {key:string;label:string};
@@ -187,12 +192,12 @@ export class LiveSet{
   get canTune(){return [...this.lanes.values()].some(l=>l.ready?.canTune);}
   private pulls=new Map<Drum,readonly [number,number]>();
   dials(p:Drum){return this.pulls.get(p)??[100,100] as const;}
-  tensions(p:Piece,values?:readonly [number,number]){return hasHeads(p)?headTensions(kitPreset,p,values??this.dials(p)):undefined;}
+  tensions(p:Piece,values?:readonly [number,number]){return hasHeads(p)?headTensions(this.gold?kits.gold:kits.film,p,values??this.dials(p)):undefined;}
   tuneHeads(p:Drum,batter:number,other:number){
     const [a,b]=this.dials(p);
     if(this.closed||this.station!=="kit"||a===batter&&b===other)return;
     const values=[batter,other] as const;
-    headTensions(kitPreset,p,values);
+    this.tensions(p,values);
     if(batter===100&&other===100)this.pulls.delete(p);
     else this.pulls.set(p,values);
     this.rebuild([p]);
@@ -200,12 +205,12 @@ export class LiveSet{
   get lowerHat(){return !!this.lanes.get("hihat")?.lower;}
   get wireRows(){return this.lanes.get("snare")?.ready?.wireRows??0;}
   private preload=strainer.initial;
-  /** Normal force along each strand, distinct from the axial tension. */
-  get wireLoad(){return this.panel.wires?this.preload:0;}
+  /** The strainer's pull on each strand. Its pressure on the head follows from it. */
+  get wirePull(){return this.panel.wires?this.preload:0;}
   get wireSetting(){return this.preload;}
-  set wireLoad(n:number){
+  set wirePull(n:number){
     if(this.closed||this.station!=="kit"||!this.panel.wires||this.preload===n)return;
-    if(!(n>=strainer.min&&n<=strainer.max))throw Error("Wire load outside the strainer range.");
+    if(!(n>=strainer.min&&n<=strainer.max))throw Error("Wire pull outside the strainer range.");
     this.preload=n;
     this.rebuild(["snare"]);
   }
@@ -408,6 +413,17 @@ export class LiveSet{
     });
     this.change();this.draw();this.onTiming?.();
   }
+  /** A kit piece as the performance's player leaves it, with what the visitor has changed since. */
+  private settings(piece:KitVoice,wires:boolean){
+    const rows=new Map((this.gold?kits.gold:kits.film).get(piece));
+    if(hasHeads(piece))rows.set("heads",this.tensions(piece)!.join());
+    if(piece==="snare"){
+      rows.set("strand-tension",String(this.preload));
+      rows.set("strand-load",String(Number((this.preload*strainer.bed).toPrecision(9))));
+      if(!wires)for(const name of ["strand-tension","strand-load","strand-pulls"])rows.delete(name);
+    }
+    return [...rows].map(row=>row.join("\t")).join("\n");
+  }
   private assembly(piece:Voice,wires=this.panel.wires){
     const fill=this.atmosphere;
     const skins=this.palm?this.gold?goldVessels:vessels:(this.gold?goldFingers:fingers).cards;
@@ -415,15 +431,14 @@ export class LiveSet{
     const off=piece==="snare"&&!wires;
     // The first nonuniform cavity modes in helium lie above the 900 Hz
     // live air cutoff. Retain the kettle description's full 1400 Hz.
-    const {airReach}=detail.pieces[piece];
+    const {airReach}=detail.pieces[piece],{shortWaves,without,contactAccuracy,heldClockHz}=detail.pieces[piece] as Extras;
     const name=off?"snare-off" as const:piece;
     return {piece:name,scale:this.spacing(piece),
       strikers:piece.startsWith("bongo-")?bongoStrikers:undefined,
-      reduction:{slowestClockHz:this.minimumRate(piece),airReach:fill==="helium"?undefined:airReach??undefined},
+      reduction:{slowestClockHz:this.minimumRate(piece),airReach:fill==="helium"?undefined:airReach??undefined,
+        ...(shortWaves&&{shortWaves}),...(without&&{without}),...(contactAccuracy&&{contactAccuracy}),...(heldClockHz&&{heldClockHz})},
       ...(vessel(piece)?{description:kettle(piece)?this.range.deck(piece,this.tuning[piece]):skins[piece],gasRecord}:
-        {cards:{...cards[piece],strandLoadPerM:piece==="snare"&&!off?this.preload:undefined,
-          headTensions:hasHeads(piece)&&this.pulls.has(piece)?this.tensions(piece):undefined,
-          solid:this.gold?kitSolid(kitGold,name):undefined}})};
+        {cards:{settings:this.settings(piece,!off)}})};
   }
   /** Snapshot only commands whose time has come. A change of
    * assembly starts a new window. Future roll strokes may still be cancelled. */
@@ -456,7 +471,7 @@ export class LiveSet{
     const live={type:"phrase",tracks,frames:end-start,compiled:this.compiled};
     // Every pass uses this snapshot, even if the pedal has since moved.
     // As in compareGrids, omit the live clock and air reductions on finer grids.
-    const finer={...live,tracks:tracks.map(t=>({...t,scale:finerGrid(t.piece),reduction:undefined}))};
+    const finer={...live,tracks:tracks.map(t=>({...t,scale:finerGrid(t.piece),reduction:finerReduction(t.piece)}))};
     // Keep the grid and 48 kHz output fixed. Compare either live setting to the other.
     const from=this.minimumRate("hihat"),to=from===48000?24000:48000;
     const first=Math.min(pedal,hits.find(h=>hatOrRide(h.piece))?.frame??Infinity);
@@ -480,14 +495,25 @@ export class LiveSet{
     const asked=this.minimumRate(piece),now=this.solverRate(piece),bound=now>asked;
     const even=bound?2*now:48000;
     const steady={...live,reduction:{...live.reduction,slowestClockHz:even}};
-    const full={...live,reduction:{slowestClockHz:even,airReach:undefined}};
+    const full={...live,reduction:{...live.reduction,slowestClockHz:even,airReach:undefined}};
     const options:{mode:string;title:string;labels:[string,string];note:string;first:typeof live;alternate?:typeof live}[]=[];
     const {clockHz}=detail.pieces[piece];
-    if(live.reduction.airReach!==undefined||asked<48000)
+    const {shortWaves,heldClockHz}=detail.pieces[piece] as Extras;
+    if(live.reduction.airReach!==undefined||asked<48000||heldClockHz)
       options.push({mode:"full",title:"Live vs finer grid",labels:["Live","Finer"],first:live,
-        note:"The finer grid also restores the full clock and air settings."});
-    options.push({mode:"grid",title:"Grid spacing only",labels:["Current","Finer"],first:fullClock,
-      alternate:{...fullClock,scale:finer},note:"Both grids use the finer grid’s time step and the same air settings."});
+        alternate:piece==="hihat"?{...live,scale:finer,reduction:finerReduction(piece)!}:undefined,
+        note:piece==="hihat"?"The finer grid also restores the full clock. The rims can meet at the same number of places on both.":
+          hasHeads(piece)?"The finer grid also restores the full clock, the air settings and the stretch that travels through the heads.":
+          heldClockHz?"The finer grid also steps as fast as the stiff bell asks. The live one slows the bell’s few fastest shapes instead.":
+          "The finer grid also restores the full clock and air settings."});
+    // A coarse plate's short waves are held on a grid of their own. The finer grid holds them itself.
+    options.push({mode:"grid",title:"Grid spacing only",labels:["Current","Finer"],first:{...fullClock,reduction:{...fullClock.reduction,heldClockHz:undefined}},
+      alternate:{...fullClock,scale:finer,reduction:{...fullClock.reduction,shortWaves:undefined,heldClockHz:undefined}},
+      note:shortWaves?"Both grids use the finer grid’s time step. The current one holds the short waves on a grid of their own.":
+        "Both grids use the finer grid’s time step and the same air settings."});
+    if(heldClockHz)
+      options.push({mode:"clock",title:"Time step only",labels:["Held","Free"],first:live,alternate:{...live,reduction:{...live.reduction,heldClockHz:undefined}},
+        note:`The current clock is held at ${heldClockHz/1000} kHz, and the few shapes of the stiff bell that are too fast for it are slowed. The other steps as fast as they ask, on the same grid.`});
     if(clockHz<48000){
       const to=bound?even:asked===48000?clockHz:48000;
       options.push({mode:"clock",title:"Time step only",labels:["Current","Other"],first:live,
@@ -498,7 +524,7 @@ export class LiveSet{
       options.push({mode:"air",title:"Enclosed air only",labels:["Reduced","Full"],first:steady,alternate:full,
         note:"Include more standing waves inside the drum. Both runs use the current grid and the same time step."});
     if(piece==="snare"){
-      const load=this.wireSetting.toFixed(2)+" N/m";
+      const load=this.wireSetting.toFixed(1)+" N";
       options.push({mode:"wires",title:"Snare wires on and off",labels:this.panel.wires?[load,"Wires off"]:["Wires off",load],
         first:live,alternate:this.assembly(piece,!this.panel.wires),
         note:"Keep the heads, grid and time step fixed. The live strainer stays where you set it."});
@@ -639,10 +665,12 @@ export class LiveSet{
     while(past<this.hits.length&&this.hits[past]!.frame<=now)past++;
     if(past>24)this.hits.splice(0,past-24);
   }
-  private launch(input:Contact,score?:KitScoreEvent[],three=this.three){
-    const {piece,u,v,limb,frame}=input;
-    const l=this.lanes.get(piece),r=l?.ready;
+  private launch(meant:Contact,score?:KitScoreEvent[],three=this.three){
+    const l=this.lanes.get(meant.piece),r=l?.ready;
     if(!l||!r||this.closed)return;
+    // What is kept is the stroke as it fell, so that a repeat of it is the same stroke.
+    const input=meant.exact&&!score?meant:{...strayed(meant,r.radius,!!score),exact:true};
+    const {piece,u,v,limb,frame}=input;
     // A phone call or another program can stop the sound; the next stroke brings it back.
     if(this.context?.state!=="running")void this.context?.resume().catch(()=>{});
     const drive=driveOf(piece,limb,input.twoPads);

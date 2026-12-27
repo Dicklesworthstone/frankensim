@@ -2,19 +2,37 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {decodeMidiExpression} from "../src/live/midiInput.ts";
 import {readFileSync} from "node:fs";
-import {Bearing,driveOf,effort,flankingPads,kettleRange,kitSolid,restingHand,restPosition,secondPad,StrokeClock,technique,threeFingers} from "../src/drums/technique.ts";
+import {Bearing,driveOf,effort,flankingPads,headTensions,kettleRange,kitSettings,restingHand,strainerOf,restPosition,secondPad,StrokeClock,strayed,technique,threeFingers} from "../src/drums/technique.ts";
 import {stickFactor} from "../src/midi/drums.ts";
 import {compareHeads,compareLoads,mismatch} from "../src/drums/tone.ts";
 import {alongWire,surfaceMap,wireRow} from "../src/drums/surface.ts";
 const macho=restPosition(readFileSync(new URL("../../../data/instruments/descriptions/drums/bongo-macho.tsv",import.meta.url),"utf8"));
 import {prepare,pressBoard,rehearse,preparationMs} from "../src/anatomy/impactDrive.ts";
 
-test("the kit preset describes a single solid for every struck part, including both snare setups",()=>{
-  const preset=readFileSync(new URL("../../../data/instruments/descriptions/kit/gold-14k.preset.tsv",import.meta.url),"utf8");
-  for(const part of ["kick","snare","snare-off","tom-12","tom-14","hihat","crash","ride","splash"])
-    assert.deepEqual(kitSolid(preset,part),[8e10,.35,13600,.001]);
-  assert.throws(()=>kitSolid(preset.replace("wire.density\t13600","wire.density\t7850"),"snare"),/different solids/);
-  assert.throws(()=>kitSolid(preset.replace("20000:0.001","20000:0.002"),"kick"),/nonuniform/);
+test("the page reads the session kit as the performance's player does, and the gold kit over it",()=>{
+  const file=name=>readFileSync(new URL(`../../../data/instruments/descriptions/drums/session-kit${name}.tsv`,import.meta.url),"utf8");
+  const plain=file(""),metal=file(".gold-14k"),film=kitSettings(plain),gold=kitSettings(plain,metal);
+  const rows=text=>text.split("\n").filter(row=>row.startsWith("set\t"));
+  assert.equal([...film.values()].reduce((n,piece)=>n+piece.size,0),rows(plain).length);
+  for(const part of ["kick","snare","tom-12","tom-14","hihat","crash","ride","splash"]){
+    assert.equal(film.get(part)?.get("solid"),undefined);
+    assert.equal(gold.get(part).get("solid"),"8e10,0.35,13600,0.001");
+  }
+  for(const drum of ["kick","snare","tom-12","tom-14"]){
+    const [a,b]=headTensions(film,drum,[100,100]),[c,d]=headTensions(gold,drum,[100,100]);
+    assert.ok(c>5*a&&d>5*b);
+    // Everything but the metal, its tuning and what a metal shell takes out of the air inside stays.
+    for(const [name,value] of film.get(drum))if(name!=="heads")
+      assert.equal(gold.get(drum).get(name),name==="wall-absorbs"?"0,0,0,0,0,0":value);
+  }
+  assert.deepEqual(headTensions(film,"snare",[50,200]),[1910,7400]);
+  const {initial,bed}=strainerOf(film);
+  assert.equal(initial,5);assert.ok(Math.abs(bed-.045)<1e-12);
+  assert.throws(()=>headTensions(film,"snare",[49,100]),/tensions/);
+  assert.throws(()=>headTensions(kitSettings(metal.replace("heads\t25945,30600","heads\t25945")),"snare",[100,100]),/tensions/);
+  assert.throws(()=>kitSettings(plain.replace(".v1",".v2")),/format/);
+  assert.throws(()=>kitSettings(plain+"set\tsnare\theads\n"),/Not a kit setting/);
+  assert.throws(()=>kitSettings(plain+"set\tsnare\theads\t1,2\n"),/Not a kit setting/);
 });
 
 test("kit comparisons change only one of load and metal",()=>{
@@ -29,7 +47,7 @@ test("kit comparisons change only one of load and metal",()=>{
 });
 
 test("a tuning comparison holds the other head, strainer and material fixed",()=>{
-  const a={gold:false,wire:.09,pair:[1600,2200]},b={...a,pair:[1600,2500]};
+  const a={gold:false,wire:5,pair:[1600,2200]},b={...a,pair:[1600,2500]};
   const read=t=>compareLoads([a],t,n=>n.wire,n=>n.gold,n=>n.pair);
   assert.equal(read(b),a);
   for(const changed of [{gold:true},{wire:0},{pair:[1100,2500]}])assert.equal(read({...b,...changed}),undefined);
@@ -470,6 +488,30 @@ test("A kick pedal cannot wander around the head or turn into a hand",()=>{
   const {hits,p}=player();
   p.panel.stroke="flam";p.down("toe",{piece:"kick",u:-.4,v:-.84,speed:2});
   assert.deepEqual(hits.map(h=>[h.limb,h.u,h.v]),[["foot",0,.02],["foot",0,.02]]);
+});
+
+test("no two strokes of one key are alike, none leaves the drum, and the same stroke falls the same way twice",()=>{
+  const spread=(hit,radius,rolling)=>{
+    const all=Array.from({length:4000},(_,i)=>strayed({...hit,frame:4801*i},radius,rolling));
+    const sd=f=>{const x=all.map(f),m=x.reduce((a,b)=>a+b)/x.length;return Math.sqrt(x.reduce((a,b)=>a+(b-m)**2,0)/x.length);};
+    for(const h of all)assert.ok(Math.hypot(h.u,h.v)<=.97+1e-12&&h.speed>0&&h.speed<=12);
+    return {x:1000*radius*sd(h=>h.u),y:1000*radius*sd(h=>h.v),speed:sd(h=>h.speed/hit.speed),all};
+  };
+  // A normal scatter held at two standard deviations keeps 96 % of its width.
+  const near=(a,b)=>assert.ok(Math.abs(a/b-1)<.05,`${a} against ${b}`);
+  const snare={piece:"snare",u:.18,v:.1,speed:4.5,limb:"left"},s=spread(snare,.1703);
+  near(s.x,.96*12);near(s.y,.96*12);near(s.speed,.96*.04);
+  const edge=spread({piece:"splash",u:.9,v:0,speed:4,limb:"right"},.1016);
+  assert.ok(edge.x<5&&edge.y>10,"near the rim a stick strays along it");
+  const kick=spread({piece:"kick",u:0,v:.02,speed:3,limb:"foot"},.221);
+  assert.ok(kick.x<1e-9&&kick.y<1e-9);near(kick.speed,.96*.04);
+  const mallet=spread({piece:"kettle-low",u:.12,v:-.71,speed:1.6,limb:"left"},.357,true);
+  near(mallet.x,.96*8);near(mallet.speed,.96*.15);
+  assert.deepEqual(strayed({...snare,frame:77},.1703),strayed({...snare,frame:77},.1703));
+  assert.notDeepEqual(s.all[1],s.all[2]);
+  const {hits,p}=player();
+  p.down("pointer",{...snare,exact:true});p.down("key",snare);
+  assert.deepEqual(hits.map(h=>h.exact),[true,undefined],"a place pointed at is kept");
 });
 
 test("Member pressure places a hand only on the intended skin. A release lifts it",()=>{

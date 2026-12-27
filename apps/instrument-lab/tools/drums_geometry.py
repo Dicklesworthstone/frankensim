@@ -39,6 +39,8 @@ for path in sorted((DATA / "drums").glob("*.tsv")):
         cells = line.split("\t")
         if len(cells) > 1 and not line.startswith("#"):
             card[cells[0]] = cells[1]
+    if "vessel.radius" not in card:
+        continue  # the session kit's settings, not a vessel
     vessels[path.stem] = {"radius": float(card["vessel.radius"]), "depth": float(card["vessel.depth"]),
                           "open": card["vessel.far_end"] == "open", "tension": float(card["film.tension"]),
                           # The inside of the wall, [depth, radius] from the film down.

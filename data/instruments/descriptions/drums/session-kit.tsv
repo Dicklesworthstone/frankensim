@@ -1,0 +1,96 @@
+frankensim.kit-settings.v1
+# What a drummer sets on the session kit before playing, in place of the estimates on its cards. The solved
+# performance (apps/instrument-lab/tools/drums_player.py) and the playable kit read this one file, and both hand its
+# rows to fs_vkplate::kit_cards::Setup::read.
+# set	piece	setting	value
+
+# HEADS: the pull of the struck and of the other head [N/m]. They are those at which a tap at 0.82 of the radius, solved
+# on the model alone, gives the lug pitches that Rodrigo Recabarren publishes for a kit of these sizes (struck head,
+# other head, whole drum; https://tune-bot.com/artists/): snare 297, 400, 216 Hz (solved 297, 400, 205), 12-inch tom 252,
+# 272, 151 (253, 272, 156), 14-inch tom 147, 218, 104 (146, 218, 94), 18-inch kick 113, 153, 73 (113, 153, 81). The pitch
+# of the whole drum follows from the two tensions and the air between them.
+set	snare	heads	3820,3700
+set	tom-12	heads	1886,1848
+set	tom-14	heads	1116,1396
+set	kick	heads	1160,2100
+
+# LUGS: the pull of each tension rod over their mean, struck head then the other. No drummer brings them all to one value.
+# A tom tuned with a frequency meter was even within 0.2 to 0.5 % round its rim, and one of its six rods a quarter turn
+# off split the pitch at the rim by 1 % (Toulson and Richardson, Proc. Institute of Acoustics 32 (5), 2010, tables 1 to
+# 3). These were drawn at random for a split of 1 %, a head tuned by ear: an estimate.
+set	snare	lugs	0.998,1.064,1.018,1.002,0.940,0.964,0.988,0.994,1.009,1.023;1.003,1.045,1.059,0.952,1.021,0.991,0.982,0.994,0.970,0.984
+set	tom-12	lugs	1.023,1.003,0.982,1.004,0.958,1.030;1.010,1.031,1.003,0.951,0.995,1.010
+set	tom-14	lugs	1.023,0.971,0.947,1.013,1.018,1.033,1.016,0.979;0.966,1.022,0.996,0.953,1.011,0.994,1.045,1.015
+set	kick	lugs	1.037,1.002,0.966,1.036,0.963,0.970,1.013,1.013;1.030,1.023,0.966,1.013,0.972,0.976,0.978,1.041
+
+# STRETCH: a struck head tightens where it slopes, and that travels through it as a wave, not everywhere at once.
+set	snare	stretch	local
+set	tom-12	stretch	local
+set	tom-14	stretch	local
+set	kick	stretch	local
+
+# FRAME: what each drum's heads are held on, shell, hoops and rods in one: mass [kg], radius of gyration about the axis it
+# rocks on [m], the note of the whole drum on its stand [Hz] and that motion's share of critical damping. The snare's mass
+# is that of a brass drum of this size (Yamaha CSS-1465, 4.5 kg); every other number is an estimate.
+set	snare	frame	4.5,0.14,15,0.15
+set	tom-12	frame	3.4,0.129,12,0.1
+set	tom-14	frame	6,0.19,25,0.15
+set	kick	frame	8,0.244,10,0.3
+
+# WIRES: the pull on each strand [N] and the load with which it presses on the head [N/m]. No drummer's strainer has been
+# measured. The pull is FITTED, on another drum than the reading's: of 3, 5, 8 and 12 N the lone stroke at 5 N lies nearest
+# the public-domain recordings of a snare drum with its wires on (VCSL, "Snare 2", CC0) over seven bands from 150 Hz to
+# 16 kHz and 200 ms: 5.4 dB rms for a plain stroke, 5.6 dB for a soft one, against 6.6 and 6.0 at 3 N, 5.5 and 11 at 8 N.
+# The load follows from the pull and the height of the snare bed: 0.045 per m.
+set	snare	strand-tension	5
+set	snare	strand-load	0.225
+
+# STRIKER of the kick: mass [kg], K, exponent, loss and face radius [m]. Mass and face as on the card. Its felt is taken as
+# hard as the hammer of a middle piano note, three strings wide: K = 3 x 4.5e9 N/m^2.5 (Chaigne and Askenfelt, J. Acoust.
+# Soc. Am. 95 (1994) 1631), where the card has an estimate of 1e8. No measurement of a drum beater's felt was found.
+set	kick	striker	0.12,1.35e10,2.5,0.3,0.03
+
+# PILLOW in the kick: the radius over which its ends touch each head and how much fleece lies there [m]. FITTED, on another
+# drum than the one the performance follows: four strokes of the Salamander kit's kick (A. Holm, CC BY-SA 3.0). Its bands
+# from 40 to 3000 Hz fall by 97, 157, 126, 262, 230 and 272 dB/s; this one's by 102, 161, 154, 267, 185 and 137.
+# FILLED-TO: the height of the pillow's top over the drum's axis [m], where it takes sound out of the enclosed air. It is
+# the upper edge of that same patch, 0.05 m over its middle at -0.16 m.
+set	kick	pillow	0.05,0.03
+set	kick	filled-to	-0.11
+
+# WALL-ABSORBS: the share of a diffuse sound's energy that the shell's inside takes, at 125, 250, 500, 1000, 2000 and
+# 4000 Hz. Taken over from a table for wood laid on a hard floor ("parquet on concrete",
+# https://sengpielaudio.com/calculator-RT60Coeff.htm), which names no method of measurement. The snare's shell is brass.
+set	tom-12	wall-absorbs	0.04,0.04,0.07,0.06,0.06,0.07
+set	tom-14	wall-absorbs	0.04,0.04,0.07,0.06,0.06,0.07
+set	kick	wall-absorbs	0.04,0.04,0.07,0.06,0.06,0.07
+
+# HEAD-LOSS: the loss tangent of the struck head in bending, its coat included, at every frequency. FITTED, on other
+# drums than the ones the performance follows: one stroke on each tom of two recorded kits (Salamander, A. Holm, CC BY-SA
+# 3.0; VCSL, CC0), by how far they have fallen after 90 ms from 600 to 4000 Hz. The bare film has 0.02 to 0.03 there. Six
+# numbers from two kits do not tell 0.05 from 0.07.
+# The snare's struck head is a coated film of the same kind and takes the same value: in a solved stroke it changes no band from
+# 600 to 4000 Hz by more than 1 dB after 90 ms, and none of them then falls more than 3 dB further than Salamander's snare does.
+set	tom-12	head-loss	0.07
+set	tom-14	head-loss	0.07
+set	snare	head-loss	0.07
+
+# RIMS of the hi-hat: at how many places round them the two cymbals can meet, and how the forces there are settled (sweeps
+# over the places, tolerance). Both belong to the solution and not to the drummer. The playable hi-hat leaves them out.
+set	hihat	rim-places	150
+set	hihat	sweeps	60,1e-5
+# A sheet loses the sound that its own waves send out. By default only waves with six grid nodes or more to a wavelength do, up to
+# 3.2 kHz on the performance's grid. The rims' contact pushes the closed pair's energy far above that, where it rang on for want of
+# a loss; with `all`, every wave of the grid pays, those that outrun sound most (the top cymbal's from 15 kHz, the bottom one's from 12).
+set	hihat	air-loss	all
+
+# FELTS of the hi-hat: the stiffness of the one under the bottom cymbal and of the two about the top one together [N/m], and
+# their loss tangent. The stiffness is an estimate. The loss is what wool felt was measured to have, the same at every frequency
+# tried and growing with the amplitude from 0.1 to 0.4 (J. I. Dunlop, J. Acoust. Soc. Am. 88, 911, 1990); 0.25 is the middle of that.
+# On felts without it the closed pair bobs at 27 Hz for half a second after the foot has come down, and its rims part and meet again.
+set	hihat	felts	1.01e5,2.02e5,0.25
+
+# WAVES of the hi-hat's two sheets and of the splash. On a square grid short bending waves turn too slowly: by 9 % where six nodes share a wavelength,
+# by 23 % where 3.6 do. With `sheet` the bending energy gets the next term of its series, and the errors are 1.5 % and 9 %.
+set	hihat	wave-speed	sheet
+set	splash	wave-speed	sheet

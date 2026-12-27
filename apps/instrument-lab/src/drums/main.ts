@@ -12,7 +12,7 @@ import type {DrumSet,Piece} from "./set";
 import type {Camera} from "three";
 import {early,methodText} from "./words";
 import {LiveSet,airs,closeness,levels,liveNames,pads,second,stations,strainer,type Atmosphere,type GridStrike,type Hit,type Impact,type Station} from "./live";
-import type {Articulation,Drum} from "./technique";
+import {hasHeads,type Articulation,type Drum} from "./technique";
 import {compareHeads,compareLoads,drawTone,matchedBands,mismatch,toneOf,type Tone} from "./tone";
 
 type View="set"|"player"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
@@ -640,7 +640,7 @@ const volumeSetting=()=>(input("volume").valueAsNumber/100)**1.6;
 let volume=volumeSetting(),muted=false;
 const liveLevel=()=>muted?0:1.6*volume;
 let stroke:Articulation="single",rollSpeed=12,midiWanted:boolean|undefined;
-type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;wholeHand:boolean;wire?:number;setting?:number;tension?:number;pull?:readonly [number,number];load:number|undefined;rate:number};
+type Capture={tone:Tone;pressure:Float32Array;gold:boolean;atmosphere:Atmosphere;hit:Hit;wholeHand:boolean;wire?:number;setting?:number;tension?:number;pull?:readonly [number,number];dials?:readonly [number,number];load:number|undefined;rate:number};
 const kHz=(hz:number)=>`${hz/1000} kHz`;
 const samples=new Map<Piece,Capture[]>();
 const repeatable=new Map<Station,Hit>();
@@ -728,7 +728,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
     const wires=document.createElement("button");
     wires.id="snareWires";wires.title="Switch the snare between two assemblies from rest. The rest of the kit keeps playing.";
     const show=()=>{wires.textContent=l.panel.wires?"Snare wires on":"Snare wires off";pressed(wires,l.panel.wires);};
-    wires.onclick=()=>{l.wires(!l.panel.wires);input("wireLoad").disabled=!l.panel.wires;show();};
+    wires.onclick=()=>{l.wires(!l.panel.wires);input("wirePull").disabled=!l.panel.wires;show();};
     show();padBar.append(wires);
     const speed=document.createElement("button");
     speed.id="fastCymbals";speed.textContent="Faster cymbals";
@@ -738,7 +738,7 @@ function perform(station:Station,fill:Atmosphere=1,gold=live?.station===station&
     choose(fastCymbals);padBar.append(speed);
     const solid=document.createElement("button");
     solid.id="goldKit";solid.textContent="14K gold";pressed(solid,l.gold);
-    solid.title="Change the heads, snare wires and cymbals together. Keep the same dimensions and tension.";
+    solid.title="Change the heads, snare wires and cymbals together. Keep the same dimensions, and tune the heavier heads to the same notes at the lugs.";
     solid.hidden=!l.canCast;
     solid.onclick=()=>perform(station,1,!l.gold);
     padBar.append(solid);
@@ -878,13 +878,13 @@ function compared(station:Station){
   box.append(title,text,table);
   return box;
 }
-const wireLabel=(load:number)=>load?load.toFixed(2)+" N/m":"wires off";
+const wireLabel=(pull:number)=>pull?"wires at "+pull.toFixed(1)+" N":"wires off";
 const pullLabel=(pair?:readonly [number,number])=>pair?` · ${Math.round(pair[0])} / ${Math.round(pair[1])} N/m`:"";
 let tuneDrum:Drum="tom-12";
 function kitTuning(l:LiveSet){
   const box=document.createElement("details"),title=document.createElement("summary"),note=document.createElement("p");
   box.id="kitTuning";box.hidden=true;title.textContent="Tune the two heads";
-  note.textContent="The starting tensions come from a fit to recordings. Change one head and strike again. Only this drum starts over. Tensions are shown in struck / opposite order.";
+  note.textContent="The starting tensions give the notes at the lugs that a session drummer published for drums of these sizes. Change one head and strike again. Only this drum starts over. Tensions are shown in struck / opposite order.";
   const drum=document.createElement("select"),reset=document.createElement("button");
   drum.id="tuneDrum";drum.setAttribute("aria-label","Drum to tune");
   for(const p of ["kick","snare","tom-12","tom-14"] as const)drum.add(new Option(liveNames[p],p));
@@ -919,14 +919,14 @@ function tuningControls(l:LiveSet){
   box.id="tuning";
   if(l.station==="kit"){
     title.textContent="Adjust the snare wires";
-    note.textContent="The strainer presses each wire against the lower head. The starting load is 0.09 N/m. Each change restarts the snare. Try the same stroke twice. Near the rim, the two grids can disagree even on whether more pressure makes the sound brighter.";
+    note.textContent="The strainer pulls the twenty wires taut, and that pull presses them against the lower head. Each wire starts at 5 N. Each change restarts the snare. Try the same stroke twice. Near the rim, a harder pull makes the sound brighter. Nearer the middle this playable snare hardly shows it: a finer grid gives 2 to 3 dB there between 3 and 8 N.";
     const label=document.createElement("label"),slider=document.createElement("input"),out=document.createElement("output");
-    Object.assign(slider,{id:"wireLoad",type:"range",min:strainer.min,max:strainer.max,step:.01,value:l.wireSetting,disabled:!l.panel.wires});
-    slider.setAttribute("aria-label","Load per metre of snare wire");
+    Object.assign(slider,{id:"wirePull",type:"range",min:strainer.min,max:strainer.max,step:.5,value:l.wireSetting,disabled:!l.panel.wires});
+    slider.setAttribute("aria-label","Pull on each snare wire");
     out.htmlFor.add(slider.id);
     const show=()=>{out.textContent=wireLabel(slider.valueAsNumber);slider.setAttribute("aria-valuetext",out.textContent);};
-    slider.oninput=show;slider.onchange=()=>{show();l.wireLoad=slider.valueAsNumber;};
-    label.append("Wire load",slider,out);box.append(title,note,label);show();
+    slider.oninput=show;slider.onchange=()=>{show();l.wirePull=slider.valueAsNumber;};
+    label.append("Pull on each wire",slider,out);box.append(title,note,label);show();
     return box;
   }
   title.textContent="Tune the kettles";
@@ -1051,7 +1051,7 @@ function gridTrial(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLBut
     keep.checked=held>0;
     pedal.hidden=!keep.checked;
     pedal.replaceChildren(keep,` Keep the ${hand?"hand":"pedal"} at ${unit(held,"N")}`);
-    const name=piece==="snare"?"Snare · "+wireLabel(l.wireLoad):liveNames[piece];
+    const name=piece==="snare"?"Snare · "+wireLabel(l.wirePull):liveNames[piece];
     const pull=l.setting(piece);
     const medium=l.station==="kit"?(l.gold?" · 14K gold":"")+(l.canTune?pullLabel(l.tensions(piece)):""):` · ${l.gold?"14K gold":"plastic"} · ${l.atmosphere==="helium"?"helium":l.atmosphere+" atm air"}`+(pull===undefined?"":` · ${l.range.tension(pull)} N/m`);
     const describe=()=>{
@@ -1168,7 +1168,7 @@ function together(l:LiveSet,listen:(label:string,samples:Float32Array)=>HTMLButt
 function hear(station:Station,l:LiveSet){
   const canvas=document.createElement("canvas"),text=document.createElement("p");
   canvas.id="tone";canvas.hidden=true;canvas.setAttribute("aria-label","Spectrum of the latest stroke");
-  text.textContent=l.gold&&station==="kit"?"The heads, snare wires and cymbals are 14K gold. They keep the same thickness and tuning tensions. The shells, stands and sticks stay as they were. Strike the same point on both kits to compare."
+  text.textContent=l.gold&&station==="kit"?"The heads, snare wires and cymbals are 14K gold. They keep the same thickness, and the heads are tuned to the same notes at the lugs. The shells, stands and sticks stay as they were. Strike the same point on both kits to compare."
     :l.gold?"The gold heads have the same thickness as the plastic ones. They weigh nearly ten times as much and are tuned tighter. Strike the same drum on both materials to compare."
     :station==="kit"?"Strike the snare with S. Switch off the wires and strike again to compare the first half second of each sound."
     :station==="timpani"?"The head has to move the gas inside and around the kettle. Strike the same drum in air and in helium to see how its pitches change."
@@ -1208,12 +1208,12 @@ function hear(station:Station,l:LiveSet){
     const plate=!hollow(p),hat=p==="hihat";
     const tone=plate?toneOf(pressure,200,16000,240,RATE,false):
       station==="timpani"?toneOf(pressure,70,700):station==="kit"?toneOf(pressure,30,800):toneOf(pressure,150,3000);
-    const wire=p==="snare"?l.wireLoad:undefined;
+    const wire=p==="snare"?l.wirePull:undefined;
     // A late result is still a valid reference for its own instrument.
     const setting=l.setting(p),tension=setting===undefined?undefined:l.range.tension(setting);
-    const pull=l.canTune?l.tensions(p):undefined;
+    const pull=l.canTune?l.tensions(p):undefined,dials=pull&&hasHeads(p)?l.dials(p):undefined;
     const rate=l.solverRate(p);
-    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,wholeHand:l.wholeHand,load,setting,tension,wire,pull,rate};
+    const now={tone,pressure,gold:l.gold,atmosphere:l.atmosphere,hit,wholeHand:l.wholeHand,load,setting,tension,wire,pull,dials,rate};
     let before:Capture|undefined;
     if(station!=="kit"){
       const past=samples.get(p)??[];
@@ -1222,7 +1222,7 @@ function hear(station:Station,l:LiveSet){
       samples.set(p,past);
     }else{
       const key=p+":"+l.spacing(p),past=kitTrials.get(key)??[];
-      before=compareLoads(past,now,t=>t.wire??t.load,t=>t.gold,t=>t.pull,t=>t.rate);
+      before=compareLoads(past,now,t=>t.wire??t.load,t=>t.gold,t=>t.dials,t=>t.rate);
       kitTrials.set(key,past);
     }
     if(!show)return;
@@ -1238,7 +1238,7 @@ function hear(station:Station,l:LiveSet){
     const tuned=before&&before.setting!==setting;
     const handChanged=before&&before.wholeHand!==l.wholeHand;
     const damper=(whole:boolean)=>whole?"whole hand":p==="bongo-macho"?"thumb":"two fingers";
-    const changed=pull&&before?.pull?(pull[0]!==before.pull[0]?0:pull[1]!==before.pull[1]?1:undefined):undefined;
+    const changed=dials&&before?.dials?(dials[0]!==before.dials[0]?0:dials[1]!==before.dials[1]?1:undefined):undefined;
     const dial=(pair:readonly [number,number])=>Math.round(pair[changed!])+" N/m";
     drawTone(canvas,tone,before?.tone);
     const rateChange=station==="kit"&&before&&before.rate!==rate?before:undefined;
@@ -1268,8 +1268,8 @@ function hear(station:Station,l:LiveSet){
     else if(load===undefined)hint=" The hand pressure changed during this strike. Hold it steady to compare.";
     else if(handChanged)hint=load?` Blue shows the same strike damped with the ${other} at ${unit(load,"N")}.`:" Set a steady hand pressure, then compare the two grips.";
     else if(changed!==undefined)hint=` Blue shows the same stroke with the ${changed===0?"struck":"opposite"} head at ${other}.`;
-    else if(alloys)hint=` Blue shows the same stroke on ${other} at the same tension.`;
-    else if(before)hint=p==="snare"?` Blue shows the same strike with ${before.wire?"wires at ":""}${otherWires}.`:tuned?
+    else if(alloys)hint=` Blue shows the same stroke on ${other}, tuned to the same notes at the lugs.`;
+    else if(before)hint=p==="snare"?` Blue shows the same strike with ${otherWires}.`:tuned?
       ` Blue shows the same stroke at ${before.tension} N/m.`:heads?
       ` Blue shows the same stroke on ${before.gold?"14K gold":"plastic"}${before.tension===undefined?"":" at "+before.tension+" N/m"} in the same gas.`:
       ` Blue shows your last stroke in ${before.atmosphere===1?"ordinary air":otherGas}.`;
@@ -1476,7 +1476,7 @@ function wire(){
     if(!at||!live.has(at.piece))return;
     e.stopPropagation();e.preventDefault();
     byId("stage").setPointerCapture(e.pointerId);
-    live.strike(pointerId(e.pointerId),{piece:at.piece,u:at.x,v:at.y,speed:live.firm(at.piece)*touch*force(e)},e.timeStamp);
+    live.strike(pointerId(e.pointerId),{piece:at.piece,u:at.x,v:at.y,speed:live.firm(at.piece)*touch*force(e),exact:true},e.timeStamp);
   },{capture:true});
   addEventListener("keydown",e=>{
     const el=e.target as HTMLElement;

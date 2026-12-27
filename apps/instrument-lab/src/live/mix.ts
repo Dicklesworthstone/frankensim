@@ -394,11 +394,12 @@ export class KitLane implements AheadLane {
    * `description`: the text of a struck vessel's description file (fs_vkplate::vessel). `piece` then only
    * names the lane, `scales` coarsen the described grid, and `pedal` presses the vessel's pad onto its film.
    * `cards`: build the piece from the kit's own specimen cards, as a performance is solved, with this wire
-   * load [N/m] and striker (mass [kg], K, alpha, mu, patch radius [m]). `reduction`: with `cards` or a
+   * load [N/m] and striker (mass [kg], K, alpha, mu, patch radius [m]), or with `settings`, the rows a
+   * performance's score sets on it (name, tab, value). `reduction`: with `cards` or a
    * `description`, let a coarse grid step slower than 48 kHz and follow the standing air waves less far up
    * (`airReach`: waves across the head with `cards`, Hz with a description).
    */
-  constructor(mix: LiveMix, piece: string, opts: { compiled?: WebAssembly.Module; gain?: number; description?: string; strikers?: Record<string, readonly number[]>; cards?: { headTensions?: readonly [number, number]; solid?: readonly [number, number, number, number]; strandLoadPerM?: number; striker?: readonly number[] }; reduction?: { slowestClockHz?: number; airReach?: number }; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean; waitForInput?: boolean; displacement?: boolean }) {
+  constructor(mix: LiveMix, piece: string, opts: { compiled?: WebAssembly.Module; gain?: number; description?: string; strikers?: Record<string, readonly number[]>; cards?: { settings?: string; headTensions?: readonly [number, number]; solid?: readonly [number, number, number, number]; strandLoadPerM?: number; striker?: readonly number[] }; reduction?: { slowestClockHz?: number; airReach?: number; shortWaves?: readonly number[]; without?: readonly string[] }; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; handOver?: number; scales?: readonly number[]; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean; waitForInput?: boolean; displacement?: boolean }) {
     this.piece = piece;
     this.lane = new LaneWorker<KitReady>(`${LIVE_BASE_URL}/kit/worker.js`, `kit-${piece}`, `the ${piece} engine`, mix, piece, (m) => {
       if (m.type === "field") this.onField?.(m as unknown as KitField);

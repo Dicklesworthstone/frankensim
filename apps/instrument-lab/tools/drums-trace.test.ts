@@ -27,24 +27,29 @@ test("faster cymbals changes only ride and hat spacing and preserves the playing
 
 test("kit tuning changes one head, survives snare and metal switches, and clears at the original settings",()=>{
   const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
-  for(const [p,b,n,d] of [["kick",375.5,253,358],["snare",1646,2080,1330],
-    ["tom-12",1530,950,1270],["tom-14",478,175,330]] as const)
-    assert.deepEqual(kit.tensions(p),[b,b*n/d]);
+  // The four drums as the performance's player tunes them (session-kit.tsv).
+  for(const [p,...pulls] of [["kick",1160,2100],["snare",3820,3700],["tom-12",1886,1848],["tom-14",1116,1396]] as const)
+    assert.deepEqual(kit.tensions(p),pulls);
   kit.tuneHeads("snare",120,100);kit.wires(false);
   assert.throws(()=>kit.tuneHeads("snare",99,NaN),/tensions/);
   const heavy=new LiveSet("kit",noop,noop,noop,1,true);
   heavy.inherit(kit);
-  assert.deepEqual(heavy.tensions("snare"),[1646*1.2,1646*2080/1330]);
+  // A gold head weighs ten times as much and has its own tensions; the player's turn of the rods is kept.
+  assert.deepEqual(heavy.tensions("snare"),[25945*1.2,30600]);
   assert.deepEqual(heavy.dials("tom-12"),[100,100]);
   assert.equal(heavy.tensions("ride"),undefined);
   heavy.hits.push({piece:"snare",x:0,y:.02,v:3,frame:0} as Hit);
   const off=heavy.phrase().live.tracks[0]!;
   assert.equal(off.piece,"snare-off");
   assert.deepEqual(heavy.phrase().finer.tracks[0],{...off,scale:4,reduction:undefined});
-  assert.deepEqual(off.cards!.headTensions,heavy.tensions("snare"));
-  assert.equal(off.cards!.solid![2],13600);
-  heavy.tuneHeads("snare",100,100);
-  assert.equal(heavy.phrase().live.tracks[0]!.cards!.headTensions,undefined);
+  const read=(set:LiveSet)=>new Map(set.phrase().live.tracks[0]!.cards!.settings.split("\n").map(row=>row.split("\t") as [string,string]));
+  const bare=read(heavy);
+  assert.equal(bare.get("heads"),heavy.tensions("snare")!.join());
+  assert.equal(bare.get("solid"),"8e10,0.35,13600,0.001");
+  assert.deepEqual([bare.has("strand-tension"),bare.has("strand-load"),bare.get("stretch")],[false,false,"local"]);
+  heavy.tuneHeads("snare",100,100);heavy.wires(true);heavy.wirePull=8;
+  const wired=read(heavy);
+  assert.deepEqual(["heads","strand-tension","strand-load","frame"].map(k=>wired.get(k)),["25945,30600","8","0.36","4.5,0.14,15,0.15"]);
   assert.deepEqual(kit.dials("snare"),[120,100]);
 });
 
@@ -151,21 +156,22 @@ test("a shorter cymbal time step keeps the heard attacks, grids and initial peda
   assert.equal(trial!.at,395);
   assert.deepEqual(live.tracks.map(t=>t.reduction.slowestClockHz),[16000,24000,48000,48000,24000]);
   assert.equal(live.tracks[1]!.hihatPedal!.initialForceN,80);
-  assert.deepEqual(finer,{...live,tracks:live.tracks.map(t=>({...t,scale:t.piece==="snare"?4:2,reduction:undefined}))});
+  assert.deepEqual(finer,{...live,tracks:live.tracks.map(t=>({...t,scale:t.piece==="snare"?4:2,
+    reduction:t.piece==="hihat"?{slowestClockHz:48000,airReach:undefined,without:["rim-places","air-loss","sweeps"]}:undefined}))});
   assert.deepEqual(trial!.request,{...live,tracks:live.tracks.map(t=>
     t.piece==="snare"?t:{...t,reduction:{...t.reduction,slowestClockHz:48000}})});
 });
 
 test("full-rate snare and cymbals switch independently and can compare in reverse",()=>{
   const noop=()=>{},kit=new LiveSet("kit",noop,noop,noop);
-  kit.fastCymbals=true;kit.wireLoad=.16;kit.press(12);
+  kit.fastCymbals=true;kit.wirePull=4;kit.press(12);
   for(const piece of ["kick","snare","ride","hihat"] as const)
     kit.hits.push({piece,frame:0,x:.04,y:0,v:2} as Hit);
   const initial=kit.phrase().live;
   kit.toggleRate("snare");
   const snare=kit.phrase().live;
   assert.deepEqual(snare.tracks,initial.tracks.map(t=>t.piece==="snare"?
-    {...t,reduction:{slowestClockHz:48000,airReach:9}}:t));
+    {...t,reduction:{...t.reduction,slowestClockHz:48000}}:t));
   kit.toggleRate("cymbals");
   const {trial,live}=kit.phrase();
   assert.deepEqual(live.tracks.map(t=>t.reduction.slowestClockHz),[12000,48000,48000,48000]);
@@ -211,8 +217,8 @@ test("the pedal comparison holds the strike fixed as the foot load changes",()=>
   assert.ok(mismatch(closed,{...open,hit:{...hit,v:1}},"pedal"));
 });
 
-test("a repeat after changing strainer load keeps the other strike, including wires off",()=>{
-  const on={load:0,wire:.09},tight={load:0,wire:.25},off={load:0,wire:0},past=[on];
+test("a repeat after changing the strainer keeps the other strike, including wires off",()=>{
+  const on={load:0,wire:5},tight={load:0,wire:8},off={load:0,wire:0},past=[on];
   for(const now of [tight,tight])assert.equal(compareLoads(past,now,t=>t.wire),on);
   assert.equal(compareLoads(past,off,t=>t.wire),tight);
   assert.equal(compareLoads(past,tight,t=>t.wire),off);

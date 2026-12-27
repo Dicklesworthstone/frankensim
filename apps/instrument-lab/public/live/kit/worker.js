@@ -21,9 +21,15 @@
 //       cards       Build from the kit's own cards. Optional strandLoadPerM [N/m], striker [kg, K, alpha,
 //                   mu, patch radius in m], headTensions [batter, resonant in N/m] and solid [Pa, Poisson
 //                   ratio, kg/m³, loss tangent]. Without cards the engine's built-in piece is played.
+//                   `settings` replaces them all: lines of a setting's name, a tab and its value, the words of a
+//                   performance's own score (fs_vkplate::kit_cards::Setup::read)
 //       reduction   {slowestClockHz?, airReach?}: a coarse grid may step at 12, 16 or 24 kHz and follow the
 //                   standing air waves less far up: for `cards` in waves across the head, for `description`
-//                   in Hz. Only with one of those two; the page states what it costs in accuracy
+//                   in Hz. Only with one of those two; the page states what it costs in accuracy.
+//                   With `settings` also shortWaves [scale of the finer grid, highest Hz] beside a coarse plate, and
+//                   without: names of settings this grid leaves out, contactAccuracy: how closely joint contacts meet
+//                   their laws (ten digits unless given), and heldClockHz: a cymbal steps at this rate although a few
+//                   shapes of its stiff bell ask for a faster one; those are slowed by inertia of their own
 //       hihatPedal  {initialForceN}: settle the shared hihat before playback, with all sources retained
 //       waitForInput keep a prepared live piece at its initial state until a strike or pedal command
 //       compiled    shared WebAssembly.Module for common-pressure lanes. Each worker instantiates it separately.
@@ -296,8 +302,9 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, de
   // Older wasm-bindgen constructors silently ignore extra arguments.
   if (cards?.headTensions && !canTune()) throw new Error('This kit engine cannot tune the heads.');
   if (cards?.solid && !canCast()) throw new Error('This kit engine cannot change the solid.');
-  const built = cards !== undefined
-    ? KitPiece.fromCards(name, scale, cards.strandLoadPerM, cards.striker && Float64Array.from(cards.striker),
+  if (cards?.settings !== undefined && !readsSettings()) throw new Error('This kit engine cannot read a player\'s settings.');
+  const built = cards?.settings !== undefined ? KitPiece.fromSettings(name, scale, settingRows(cards.settings, reduction))
+    : cards !== undefined ? KitPiece.fromCards(name, scale, cards.strandLoadPerM, cards.striker && Float64Array.from(cards.striker),
       reduction.slowestClockHz, reduction.airReach, ...(cards.headTensions || cards.solid
         ? [cards.headTensions && Float64Array.from(cards.headTensions), cards.solid && Float64Array.from(cards.solid)] : []))
     : buildPiece(name, scale, gasRecord, materials, gasSources);
@@ -309,7 +316,15 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, de
       if (typeof built.prepareHiHatPedal !== 'function') {
         throw new Error('This kit engine needs rebuilding with initial hi-hat pedal preparation.');
       }
-      built.prepareHiHatPedal(hihatPedal.initialForceN);
+      try {
+        built.prepareHiHatPedal(hihatPedal.initialForceN);
+      } catch (e) {
+        if (!/quiescent/.test(e?.message ?? e)) throw e;
+        // The drag that hastens the settling can keep a pair of rims from its rest. Pressed without it, the pair
+        // comes to rest by its own losses, which takes 2 to 3 s of its time instead of half a second.
+        built.setPedalForce(hihatPedal.initialForceN, 0.12);
+        for (let i = 0; i < 60 && (i < 5 || !built.asleep()); i++) built.render(4800, 1);
+      }
     }
     return built;
   } catch (e) {
@@ -318,12 +333,27 @@ function makePiece(name, scale, gasRecord, materials, gasSources, hihatPedal, de
   }
 }
 
+function readsSettings() {
+  return typeof KitPiece.fromSettings === 'function';
+}
+
+/** The player's rows less those this grid leaves out, and the grid's own. */
+function settingRows(settings, { without = [], slowestClockHz, airReach, shortWaves, contactAccuracy, heldClockHz }) {
+  const rows = settings.split('\n').filter((row) => row && !without.includes(row.split('\t', 1)[0]));
+  if (slowestClockHz !== undefined) rows.push(`clock\t${slowestClockHz}`);
+  if (airReach !== undefined) rows.push(`air-reach\t${airReach}`);
+  if (shortWaves) rows.push(`short-waves\t${shortWaves.join(',')}`);
+  if (contactAccuracy !== undefined) rows.push(`contact-accuracy\t${contactAccuracy}`);
+  if (heldClockHz !== undefined) rows.push(`clock-held\t${heldClockHz}`);
+  return rows.join('\n');
+}
+
 function canTune() {
-  return typeof KitPiece.fromCards === 'function' && KitPiece.fromCards.length >= 7;
+  return readsSettings() || typeof KitPiece.fromCards === 'function' && KitPiece.fromCards.length >= 7;
 }
 
 function canCast() {
-  return typeof KitPiece.fromCards === 'function' && KitPiece.fromCards.length >= 8;
+  return readsSettings() || typeof KitPiece.fromCards === 'function' && KitPiece.fromCards.length >= 8;
 }
 
 // The first of `scales` that builds, at rest; the grids before it refused, and their text goes into `refused`
