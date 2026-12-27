@@ -17,7 +17,8 @@ Then open **Tube** and tick **Compare with air that cannot steepen**. The solid 
 the bell, and the dashed line spreads out.
 
 **Resonances** shows why one tube gives many notes. The lips pick a peak, and the valves move all of the peaks down. **Tone** compares
-the harmonics inside the bell with those that leave it.
+the harmonics inside the bell with those that leave it. Tick **Compare with a real trumpet** there, and the same note of a recorded
+trumpet stands behind the solved one. Then choose the air that cannot steepen, and see which harmonics go.
 
 **Metal** shows the bell moving, 2,000 times too large. Stop on a D and tick **Compare with 14K gold**. Then do the same on the low F.
 The two metals trade places.
@@ -109,6 +110,11 @@ What is left has nearly the same shape on every note. The first harmonic is abou
 2 dB too weak. Other mouthpieces, lips of other masses and forms, other shapes of the mouth and a tube a few per cent wider in any one
 place were tried, and none of them takes this away. In gold the difference is the same 2.2 dB.
 
+The page draws this in **Tone**, there as it was recorded, with the beam in both. Its films keep eleven harmonics of each note. Over
+those the solved trumpet and the real one differ by 2.1 dB in brass and by 2.0 dB in gold, and notes of the real one three semitones
+apart by 2.0 dB. In the air that cannot steepen the difference is 7.1 dB. The levels used are in
+`data/instruments/measured-tones/trumpet-bach37-iowa.json`, and a test of the page repeats the comparison.
+
 These recordings enter the performance in two places only: how loud the notes are against each other (Lung pressure, in the table
 below), and how heavy the lips may be on three held notes of the opening.
 
@@ -193,7 +199,8 @@ the solved trumpet alone: each note is in tune, and at the bell about as loud as
 11.7 Pa, and they speak without the push of breath that opens a note of the tune. Lips as light as these play the low F a third of a semitone
 flat, so the call's two low Fs keep the heavier ones, with 24.4 Pa and their push. That the call has light lips and the tune has not was
 chosen by listening. AI models that can hear put the call with light lips nearer to the recording in 18 of 24 judgements (its low Fs were up to
-1.5 dB weaker in that trial), and the whole piece with light lips in 24 of 108.
+1.5 dB weaker in that trial), and the whole piece with light lips in 24 of 108. With the starts of the tune practised again for light
+lips it was 11 of 64.
 
 One note of the call was given lips of its own by the recording. The low F at 2.6 s is lighter and darker than the call's other low F. Its
 lips are 45 % heavier than a low F's usual ones, 1.3 % tighter, and reach 31 % farther into the cup (`mass`, `hold` and `reach` in the last

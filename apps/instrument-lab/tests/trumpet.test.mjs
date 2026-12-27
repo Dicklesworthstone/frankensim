@@ -354,17 +354,24 @@ for (const id of ["silver", "gold", "linear"]) test(`G2 · every held note of th
   assert.ok(held > 60, `${held}`); assert.deepEqual(off, []);
 });
 
+/** A packed take and its film: one stored vibration every `step` seconds, `per` of them on a page, `w` numbers at the head of each. */
+function film(id) {
+  const take = JSON.parse(readFileSync(join(takes, id, "index.json"))), { moving, phases, places, step, bell } = take;
+  const lips = take.sample.fields.length, fields = lips + bell.modes.length, w = 4 + fields, per = Math.round(moving.seconds / step);
+  const pages = moving.pages.map((digest, i) => {
+    const packed = readFileSync(join(takes, id, `m${i}.gz`)); assert.equal(sha(packed), digest);
+    const b = gunzipSync(packed), count = b.readUInt32LE(0), tip = 8 + 4 * count * w + 4 * 11 * b.readUInt32LE(4) + count * phases * places.length;
+    assert.equal(tip + count * phases * fields, b.byteLength); return { b, tip };
+  });
+  return { ...take, lips, fields, w, per, pages };
+}
+const pitch = name => { const [, l, flat, o] = /^([A-G])(b?)(\d)/.exec(name); return 440 * 2 ** ((12 * (Number(o) + 1) + { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[l] - (flat ? 1 : 0) - 69) / 12); };
+
 test("G2 · each metal shakes most on the note nearest to the pitch at which its bell rings by itself", { skip: !takes }, () => {
   // Nobody set how far a rim moves on a note. The ring comes from the weight and stiffness of the metal, the motion from the solve.
   const most = {};
   for (const id of ["silver", "gold"]) {
-    const take = JSON.parse(readFileSync(join(takes, id, "index.json"))), { moving, phases, places, step, bell, score } = take;
-    const lips = take.sample.fields.length, fields = lips + bell.modes.length, w = 4 + fields, per = Math.round(moving.seconds / step), sums = {};
-    const pages = moving.pages.map((digest, i) => {
-      const packed = readFileSync(join(takes, id, `m${i}.gz`)); assert.equal(sha(packed), digest);
-      const b = gunzipSync(packed), count = b.readUInt32LE(0), tip = 8 + 4 * count * w + 4 * 11 * b.readUInt32LE(4) + count * phases * places.length;
-      assert.equal(tip + count * phases * fields, b.byteLength); return { b, tip };
-    });
+    const { phases, step, bell, score, lips, fields, w, per, pages } = film(id), sums = {};
     for (const [on, stop, name] of score) if (stop - on > .2) for (let c = Math.ceil((on + .1) / step); c * step < stop - .04; c++) {
       const { b, tip } = pages[Math.floor(c / per)], row = c % per; let power = 0;
       for (let j = 0; j < phases; j++) {
@@ -374,10 +381,47 @@ test("G2 · each metal shakes most on the note nearest to the pitch at which its
       }
       (sums[name.replace("'", "")] ??= []).push(Math.sqrt(power));
     }
-    const pitch = name => { const [, l, flat, o] = /^([A-G])(b?)(\d)/.exec(name); return 440 * 2 ** ((12 * (Number(o) + 1) + { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 }[l] - (flat ? 1 : 0) - 69) / 12); };
     const mean = Object.entries(sums).map(([name, a]) => [name, a.reduce((x, y) => x + y) / a.length]), away = name => Math.abs(Math.log(pitch(name) / bell.modes[0].hz));
     most[id] = mean.reduce((a, b) => b[1] > a[1] ? b : a)[0];
     assert.equal(most[id], mean.map(([name]) => name).reduce((a, b) => away(b) < away(a) ? b : a), JSON.stringify(mean));
   }
   assert.notEqual(most.silver, most.gold);
+});
+
+test("G2 · in front of the bell a held note of the tune is about as near a real trumpet's as that trumpet's notes three semitones apart, and only in air that steepens", { skip: !takes }, () => {
+  // The recorded trumpet stood in an anechoic chamber with the microphone on its axis. The solve never saw these levels.
+  const real = JSON.parse(readFileSync(new URL("../../../data/instruments/measured-tones/trumpet-bach37-iowa.json", import.meta.url))).notes;
+  const lobes = JSON.parse(readFileSync(join(takes, "lobes.json"))), middle = a => a.sort((x, y) => x - y)[a.length >> 1];
+  // The bell's beam straight ahead, for a unit of flow that changes at a unit rate.
+  const beam = f => { let i = 1; while (i < lobes.f.length - 1 && lobes.f[i] < f) i++; const u = (f - lobes.f[i - 1]) / (lobes.f[i] - lobes.f[i - 1]); return lobes.lobe[0][i - 1] * (1 - u) + lobes.lobe[0][i] * u; };
+  // dB (rms) between a tone and a recorded note, the loudness of the blow left free. A harmonic more than 45 dB under the strongest counts a fifth.
+  const apart = (tone, { mf, ff }) => {
+    const top = Math.max(...tone), weight = tone.map(d => d > top - 45 ? 1 : .2), all = weight.reduce((a, b) => a + b); let best = Infinity;
+    for (let u = -1.5; u <= 2.5; u += .05) {
+      const off = tone.map((d, k) => d - mf[k] - u * (ff[k] - mf[k])), mean = off.reduce((a, d, k) => a + d * weight[k], 0) / all;
+      best = Math.min(best, Math.sqrt(off.reduce((a, d, k) => a + weight[k] * (d - mean) ** 2, 0) / all));
+    }
+    return best;
+  };
+  const midi = name => Math.round(69 + 12 * Math.log2(pitch(name) / 440)), far = {};
+  for (const id of ["silver", "gold", "linear"]) {
+    const { rate, phases, step, score, fields, w, per, pages } = film(id), off = [];
+    for (const [on, stop, name, how] of score) if (on > 6.3 && how !== "R" && stop - on >= .25) {
+      const power = Array(phases / 2 - 1).fill(0);
+      for (let c = Math.ceil((on + .07) / step); c * step < stop - .03; c++) {
+        const { b, tip } = pages[Math.floor(c / per)], row = c % per, f0 = rate / b.readFloatLE(8 + 4 * (row * w + 1)), size = b.readFloatLE(8 + 4 * (row * w + 4 + TIP.bell));
+        power.forEach((_, i) => {
+          const k = i + 1; let re = 0, im = 0;
+          for (let j = 0; j < phases; j++) { const q = b.readInt8(tip + (row * phases + j) * fields + TIP.bell); re += q * Math.cos(2 * Math.PI * k * j / phases); im += q * Math.sin(2 * Math.PI * k * j / phases); }
+          power[i] += (re * re + im * im) * (size * k * f0 * beam(k * f0)) ** 2;
+        });
+      }
+      off.push(apart(power.map(p => 10 * Math.log10(p + 1e-30)), real[midi(name)]));
+    }
+    assert.ok(off.length > 50, `${off.length} held notes`); far[id] = middle(off);
+  }
+  const own = []; for (let m = 65; m <= 76; m++) for (const blow of ["mf", "ff"]) own.push(apart(real[m][blow].slice(0, 11), real[m + 3]), apart(real[m + 3][blow].slice(0, 11), real[m]));
+  const said = JSON.stringify({ ...far, "three semitones": middle(own) });
+  for (const id of ["silver", "gold"]) assert.ok(far[id] < 1.25 * middle(own), said);
+  assert.ok(far.linear > 2 * far.silver, said);
 });

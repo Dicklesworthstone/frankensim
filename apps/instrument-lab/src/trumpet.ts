@@ -5,6 +5,7 @@ import {Outdated,Pages,bytes,BODY,DRIVE,TIP,type Source,type Take,type Vibration
 import type {Live} from "./trumpet/live";
 import * as plot from "./trumpet/plots";
 import type {Focus,Frame,stage} from "./trumpet/stage";
+import {notes as recorded} from "../../../data/instruments/measured-tones/trumpet-bach37-iowa.json";
 
 const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const btn=(id:string)=>el<HTMLButtonElement>(id),pick=(id:string)=>el<HTMLSelectElement>(id),box=(id:string)=>el<HTMLInputElement>(id),sheet=(id:string)=>el<HTMLCanvasElement>(id);
@@ -83,6 +84,9 @@ const COMPARED:readonly View[]=["wave","colour","wall"];
 const NAMES:Record<string,string>={silver:"Brass",gold:"14K gold",linear:"Brass, air that cannot steepen"};
 const metal=(id:string)=>id==="gold"?"#f2b84b":"#cfd5de";
 const finish=()=>model==="gold"?"gold" as const:"silver" as const;
+/** The recorded trumpet's note at this pitch. The recordings run from C4 to B5; outside them, and while nothing sounds, there is nothing to show. */
+const SILENT:plot.Recorded={mf:[],ff:[]};
+const realNote=(hz:number)=>(recorded as Record<string,plot.Recorded>)[Math.round(69+12*Math.log2(hz/440))]??SILENT;
 function nameCompare(){put("compareName",`Compare with ${model==="linear"?"real air":other()==="linear"?"air that cannot steepen":model==="gold"?"brass":"14K gold"}`);}
 
 async function takeOf(id:string):Promise<Pages>{
@@ -256,8 +260,8 @@ function change(next:View){
   el("space").style.visibility=two?"hidden":"visible";el("renderStatus").hidden=two;
   pick("frame").hidden=next!=="trumpet"||two;
   for(const id of ["reset","turn"])el(id).hidden=two;
-  el("cutLabel").hidden=el("shakeLabel").hidden=next!=="trumpet"||two;el("nameLabel").hidden=two;el("waysLabel").hidden=next!=="wave";
-  if(next==="trumpet")showShake();if(next==="wave")showWays();
+  el("cutLabel").hidden=el("shakeLabel").hidden=next!=="trumpet"||two;el("nameLabel").hidden=two;el("waysLabel").hidden=next!=="wave";el("realLabel").hidden=next!=="colour";
+  if(next==="trumpet")showShake();if(next==="wave")showWays();if(next==="colour")showReal();
   el("boneLabel").hidden=next!=="hands"||two;
   el("moment").hidden=!limb(next)||playsLive;if(limb(next))put("moment",MOMENT[next as Limbs].text);
   if(next==="hands")showBones();
@@ -277,6 +281,7 @@ const MOMENT:Record<Limbs,{text:string;find:(p:Pages,t:number)=>number|undefined
 };
 const showBones=()=>put("hint",box("bones").checked?"Red tendons pull a finger down and hold the valve. The blue-green ones lift the finger again.":VIEWS.hands.hint);
 const showShake=()=>put("hint",box("shake").checked?`The bell shakes with the sound inside it. Its motion is drawn ${plot.SWELL.toLocaleString("en-US")} times too large.`:VIEWS.trumpet.hint);
+const showReal=()=>put("hint",box("real").checked?"Yellow marks: the same note of a real Bach 37 in a room without echo, from mezzo-forte to fortissimo.":VIEWS.colour.hint);
 const showWays=()=>put("hint",box("ways").checked?"The bell turns the low harmonics back, and they hold the note. The high ones leave.":VIEWS.wave.hint);
 const FINGERS=[["Index","#ffb15c"],["Middle","#ff7d5e"],["Ring","#c79bff"]] as const;
 /** What the body does around the cursor, drawn beside the solid view. Tops are the largest values in the piece, rounded up. While the keys play, nothing lies ahead of the cursor. */
@@ -420,7 +425,7 @@ function draw(ms:number){
   else if(view==="wave"){const r=plot.route(take,bore,down);plot.tubeView(c,w,h,r,v,phase,compare?.vibration(cursor),box("ways").checked&&sounding?plot.bothWays(r,v,RATE/v.period):undefined);}
   else if(view==="air")plot.airView(c,w,h,v,take,lobes,bore,phase,Object.entries(SEATS).map(([id,s])=>({...s,on:id===seat})));
   else if(view==="slots")plot.slotView(c,w,h,slots,slots.z[key]?key:"0",v,take,Math.sqrt(d[DRIVE.stiffness]!/d[DRIVE.mass]!)/(2*Math.PI),sounding);
-  else if(view==="colour")plot.colourView(c,w,h,v,take,lobes,compare?.vibration(cursor),NAMES[other()]);
+  else if(view==="colour")plot.colourView(c,w,h,v,take,lobes,sounding,compare?.vibration(cursor),NAMES[other()],box("real").checked?sounding?realNote(RATE/v.period):SILENT:undefined);
   else if(view==="wall"){
     const wall=(id:string,q:Source|undefined):plot.Wall|undefined=>{const u=q?.vibration(cursor);return q&&u?{take:q.take,v:u,name:NAMES[id]!,color:metal(id)}:undefined;};
     plot.wallView(c,w,h,bore,wall(model,p)!,phase,wall(other(),compare));
@@ -515,6 +520,7 @@ function wire(){
   btn("reset").onclick=()=>{scene?.reset();refresh();};btn("turn").onclick=()=>{scene?.turn();refresh();};
   for(const id of ["cut","names","force"])box(id).onchange=refresh;
   box("ways").onchange=()=>{showWays();refresh();};
+  box("real").onchange=()=>{showReal();refresh();};
   box("shake").onchange=()=>{showShake();refresh();};
   box("bones").onchange=()=>{showBones();scene?.reset(box("bones").checked?"bones":"hands");refresh();};
   btn("moment").onclick=()=>{const p=pages();if(!p||!limb(view))return;const at=MOMENT[view].find(p,cursor/RATE);if(at!==undefined){stop();seekTo(Math.round(at*RATE),true);}};

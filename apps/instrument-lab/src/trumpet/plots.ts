@@ -393,18 +393,37 @@ function levels(v:Vibration,take:Take,field:number,l?:Lobes){
   }
   return out;
 }
-export function colourView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,ghost?:Vibration,versus=""){
+/** One note of a recorded trumpet, blown at two strengths: decibels under its strongest harmonic, and null where a harmonic is lost in the noise. */
+export type Recorded={mf:(number|null)[];ff:(number|null)[]};
+export function colourView(c:C,w:number,h:number,v:Vibration,take:Take,l:Lobes,sounding:boolean,ghost?:Vibration,versus="",real?:Recorded){
   const m={l:w<640?34:58,r:w<640?14:40,t:h<SHORT?64:118,b:52},rows=[levels(v,take,TIP.cup),levels(v,take,TIP.bell,l)],f0=take.rate/v.period,n=rows[0]!.length;
+  // The key stands to the right of the pitch, and what does not fit there goes on lines below. The room for the pitch is that of its longest form, so that the plot stands still.
+  const names=[{color:ink.low,name:"In the cup"},{color:ink.high,name:"In front of the bell"},...(ghost?[{color:ink.ghost,name:"Bell: "+versus}]:[]),...(real?[{color:ink.brass,name:"Real trumpet"}]:[])];
+  c.font=`11px ${SANS}`;const wide=(s:{name:string})=>c.measureText(s.name).width+32,key:(typeof names)[]=[[]];
+  let room=w-m.l-m.r-c.measureText("Harmonics of 0000 Hz").width;
+  for(const s of names){if(wide(s)>room&&key.at(-1)!.length){key.push([]);room=w-m.l-m.r;}key.at(-1)!.push(s);room-=wide(s);}
+  const foot=18*(key.length-1);m.b+=foot;
   const X=(k:number)=>m.l+(w-m.l-m.r)*(k+.5)/n,Y=(d:number)=>m.t+(h-m.b-m.t)*max(0,min(1,-d/60)),db=(r:number[])=>{const top=max(...r,1e-30);return r.map(x=>20*log10(max(x,1e-30)/top));};
   for(const d of [0,-20,-40,-60]){line(c,ink.hair,1,()=>{c.moveTo(m.l,Y(d));c.lineTo(w-m.r,Y(d));});text(c,d?`−${-d}`:"0 dB",m.l-8,Y(d),ink.dim,10,"right",MONO);}
-  const sets=[{d:db(rows[0]!),color:ink.low,name:"In the cup"},{d:db(rows[1]!),color:ink.high,name:"In front of the bell"}];
-  if(ghost)line(c,ink.ghost,1.8,()=>db(levels(ghost,take,TIP.bell,l)).forEach((d,k)=>k?c.lineTo(X(k)+5,Y(d)):c.moveTo(X(k)+5,Y(d))),[5,5]);
-  sets.forEach((s,i)=>{
+  const sets=rows.map((r,i)=>({d:db(r),color:names[i]!.color}));
+  // In a rest there is no strongest harmonic to measure from, so no bars are drawn.
+  if(ghost&&sounding)line(c,ink.ghost,1.8,()=>db(levels(ghost,take,TIP.bell,l)).forEach((d,k)=>k?c.lineTo(X(k)+5,Y(d)):c.moveTo(X(k)+5,Y(d))),[5,5]);
+  if(sounding)sets.forEach((s,i)=>{
     const dx=i?5:-5;s.d.forEach((d,k)=>line(c,s.color,w<640?4:7,()=>{c.moveTo(X(k)+dx,h-m.b);c.lineTo(X(k)+dx,Y(d));}));
   });
+  // From the softer blow to the louder one: how far each harmonic of the real note reaches.
+  if(real)for(let k=0;k<n;k++){
+    const a=real.mf[k],b=real.ff[k];if(a==null||b==null)continue;
+    const x=X(k)+5,r=w<640?5:8,top=Y(max(a,b)),low=Y(min(a,b));
+    c.fillStyle="rgba(240,195,106,.34)";c.fillRect(x-r,top,2*r,low-top);
+    for(const y of [top,low])line(c,ink.brass,2,()=>{c.moveTo(x-r,y);c.lineTo(x+r,y);});
+  }
   for(let k=0;k<n;k++)if(w>=640||k%2===0)text(c,String(k+1),X(k),h-m.b+15,ink.dim,11,"center",MONO);
-  text(c,`Harmonics of ${f0.toFixed(0)} Hz`,m.l,h-14,ink.dim,11);
-  let x=w-m.r;for(const s of [...sets,...(ghost?[{color:ink.ghost,name:"Bell: "+versus}]:[])].reverse()){c.font=`11px ${SANS}`;const wide=c.measureText(s.name).width;text(c,s.name,x,h-14,ink.text,11,"right");c.fillStyle=s.color;c.fillRect(x-wide-16,h-18,9,9);x-=wide+32;}
+  text(c,sounding?`Harmonics of ${f0.toFixed(0)} Hz`:"No note sounds",m.l,h-14-foot,ink.dim,11);
+  key.forEach((part,i)=>{
+    const y=h-14-foot+18*i;let x=w-m.r;
+    for(const s of [...part].reverse()){text(c,s.name,x,y,ink.text,11,"right");c.fillStyle=s.color;c.fillRect(x-wide(s)+16,y-4,9,9);x-=wide(s);}
+  });
 }
 
 // --- The metal of the bell ----------------------------------------------------------------------------------------------------
