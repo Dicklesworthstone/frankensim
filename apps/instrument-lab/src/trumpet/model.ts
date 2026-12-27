@@ -415,13 +415,17 @@ export function trumpet(bore:Bore,finish:Finish):Trumpet{
     g.applyQuaternion(new T.Quaternion().setFromUnitVectors(v(0,0,1),normal.clone().normalize()));g.translate(centre.x,centre.y,centre.z);
     return g;
   };
-  const tip=cx[2]+6+(L.loops[2]!.length-PI*13)/2,loop=v(cx[2]+27,LOW+13,ASIDE-18.4);
+  /** A bent rod with round ends. */
+  const hook=(points:V[],r:number)=>[tube(points,r),...[points[0]!,points.at(-1)!].map(p=>new T.SphereGeometry(r,14,10).translate(p.x,p.y,p.z))];
+  const tip=cx[2]+6+(L.loops[2]!.length-PI*13)/2,loop=v(cx[2]+27,LOW+13,ASIDE-18.4),saddle=v(cx[0]-57,LOW+38.5,ASIDE-11.5);
   mesh(always,[
-    // Ring for the left ring finger on the third slide, saddle for the left thumb on the first.
+    // Ring for the left ring finger on the third slide. On the first, an open saddle for the thumb stands beside the bell's tube; it is
+    // free, because this player never moves that slide.
     ring(loop,v(1,0,0),10.8,1.35),rod(v(loop.x,LOW+24,ASIDE-5.6),v(loop.x,LOW+22,ASIDE-9.2),1.9),rod(v(loop.x,LOW+2,ASIDE-5.6),v(loop.x,LOW+4,ASIDE-9.2),1.9),
-    tube([v(cx[0]-22,LOW+21,ASIDE-5),v(cx[0]-22,LOW+24,ASIDE-9.5),v(cx[0]-22,LOW+33,ASIDE-13),v(cx[0]-22,LOW+44,ASIDE-13.5),v(cx[0]-22,LOW+52,ASIDE-12)],1.5),
+    ...hook([[-11.5,17],[-11.5,9],[-8.3,2.4],[0,0],[8.3,2.4],[11.5,9],[11.5,17]].map(([x,y])=>saddle.clone().add(v(x,y,0))),1.5),
+    tube([v(saddle.x,LOW+26,ASIDE-5.6),v(saddle.x,LOW+29,ASIDE-9.6),v(saddle.x,saddle.y,saddle.z)],1.9),
     // Hook for the right little finger, on the leadpipe ahead of the third valve.
-    tube([v(cx[2]+17,lead.y+6.6,lead.z),v(cx[2]+20,lead.y+15,lead.z+1),v(cx[2]+30,lead.y+21,lead.z+2),v(cx[2]+41,lead.y+17.5,lead.z+3),v(cx[2]+44,lead.y+9.5,lead.z+3)],1.7),
+    ...hook([v(cx[2]+17,lead.y+6.6,lead.z),v(cx[2]+20,lead.y+15,lead.z+1),v(cx[2]+30,lead.y+21,lead.z+2),v(cx[2]+41,lead.y+17.5,lead.z+3),v(cx[2]+44,lead.y+9.5,lead.z+3)],1.7),
   ],m.trim,"Finger rests");
   // A brace runs from the middle line of one tube towards that of the other, so that it meets both at right angles. Its ends reach
   // .35 mm into walls of .55 mm: less would leave a gap beside a round rod, and more would show inside the cut tube.

@@ -60,8 +60,9 @@ export function player(horn:Trumpet):Player{
   const flip=(p:V)=>v(-p.x,p.y,p.z);
   const held:Solid={distance:p=>casings.distance(flip(p).applyQuaternion(LEFT.turn).add(LEFT.at)),
     out:p=>flip(turnInto(LEFT,casings.out(flip(p).applyQuaternion(LEFT.turn).add(LEFT.at))))};
-  const closed=closeOn(held,[.24,.22,.16,.20],flip(into(LEFT,v(CASING.x[0]-4,26,CASING.radius))),flip(turnInto(LEFT,v(.2,0,-1))));
-  // The ring finger goes through the ring on the third slide.
+  // The thumb lies across the bell's tube behind the first casing, tip down on the far side. The ring finger goes through the ring on
+  // the third slide.
+  const closed=closeOn(held,[.24,.22,.16,.20],flip(into(LEFT,v(CASING.x[0]-26,3,35))),flip(turnInto(LEFT,v(0,-1,-.3))));
   closed.rays[3]=reaching(3,flip(into(LEFT,horn.ring.clone().add(v(4,0,0)))));
   const grasp=mirrored(closed);
   const armL=reachFor(LEFT.at,joint.clone().add(v(0,0,-BREADTH)),v(10,-420,-220));
