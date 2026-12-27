@@ -75,3 +75,8 @@
   #analysis-stationary-table :is(th, td):nth-child(3) { min-width:5ch; overflow-wrap:normal; }
   #analysis-stationary-table :is(th, td):nth-child(n+4) { text-align:right; overflow-wrap:normal; }
 }
+.requirement-panel :is(th,td){overflow-wrap:break-word;padding-inline:5px}
+.requirement-panel [data-part=table] td:is(:nth-child(4),:nth-child(8)),.requirement-panel [data-part=terms] td:nth-child(3){overflow-wrap:anywhere}
+.requirement-panel [data-part=table] td:nth-child(-n+2){overflow-wrap:anywhere;min-width:11ch}
+.requirement-panel [data-part=table] td:first-child{min-width:13ch}
+.requirement-panel .requirement-select{padding:5px 6px}
