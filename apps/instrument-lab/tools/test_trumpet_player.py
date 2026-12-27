@@ -1,6 +1,7 @@
 """G0/G3. What the declared trumpeter asks of the body, over the whole piece."""
 from pathlib import Path
 import unittest
+from unittest import mock
 
 import numpy as np
 from scipy.signal import butter, sosfiltfilt
@@ -148,6 +149,34 @@ class Orders(unittest.TestCase):
         self.assertTrue(np.allclose(ratio, 1.1, atol=1e-9))
         self.assertEqual(strokes, self.strokes)
         self.assertTrue(np.array_equal(louder[:, 1:], self.courses[:, 1:]))
+
+    def test_the_call_is_blown_harder_than_the_tune_and_nothing_else_differs(self):
+        call, tune = player.EFFORT
+        self.assertGreater(call, tune)
+        with mock.patch.object(player, "EFFORT", (call, call)):
+            t, alike, strokes = player.play(self.notes, SECONDS)
+        ends = next(n for n in self.timed if n["on"] > player.CALL_ENDS)["release"] - 0.1
+        blown = (alike[:, 0] > 0) & (self.courses[:, 0] > 0)
+        part = self.courses[blown, 0] / alike[blown, 0]
+        self.assertTrue(np.allclose(part[t[blown] < ends], 1, atol=1e-12))
+        self.assertTrue(np.allclose(part[t[blown] > ends + 0.2], tune / call, atol=1e-9))
+        np.testing.assert_array_equal(alike[:, 1:], self.courses[:, 1:])
+        self.assertEqual(strokes, self.strokes)
+
+    def test_lips_of_another_mass_play_one_note_and_no_other(self):
+        again = [dict(n) for n in self.notes]
+        k = next(i for i, n in enumerate(again) if n["how"] == "T" and n["stop"] - n["on"] > 1)
+        again[k]["mass"] = 0.75 * again[k].get("mass", 1.0)
+        _, lighter, strokes = player.play(again, SECONDS)
+        note = self.timed[k]
+        inside = (self.t > note["on"] + 0.1) & (self.t < note["stop"] - 0.1)
+        self.assertTrue(np.allclose(lighter[inside, 4] / self.courses[inside, 4], 0.75, atol=1e-9))
+        # The pitch of the lips, the root of stiffness over mass, stays with the note.
+        pitch = lambda c: np.sqrt(c[inside, 5] / c[inside, 4])
+        self.assertTrue(np.allclose(pitch(lighter) / pitch(self.courses), 1, atol=1e-9))
+        far = (self.t < note["on"] - 0.2) | (self.t > self.timed[k + 1]["on"] + 0.2)
+        self.assertTrue(np.allclose(lighter[far], self.courses[far], rtol=1e-9))
+        self.assertEqual(strokes, self.strokes)
 
     def test_an_unknown_word_in_the_list_is_refused(self):
         import tempfile

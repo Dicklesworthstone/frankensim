@@ -45,9 +45,11 @@ CHART = {
 # --- Breath -----------------------------------------------------------------
 # Pa for each hertz of a note of strength 0. Breath in proportion to pitch is
 # what Fletcher and Tarnopolsky (1999) measured on trumpeters. How much was chosen
-# by listening: 17.5 leaves the trumpet dull to a listener at its side, 23 makes it
-# harsh, and between 18.7 and 21.4 no difference was heard.
-EFFORT = 20.0
+# by listening from the player's side, for the call that opens the piece and for
+# the tune after it. The call is blown harder: 17.5 leaves it dull, 23 makes it
+# harsh, and between 18.7 and 21.4 no difference was heard. In the tune 20 has a
+# metallic edge that 17.5 has not.
+EFFORT, CALL_ENDS = (20.0, 17.5), 6.3
 # Over or under that rule, for the level of an anechoic trumpet (University of
 # Iowa) at the solved bell: .34 dB more for each semitone at one written dynamic.
 EVEN = {
@@ -213,7 +215,7 @@ def read(path):
             key, value = word.split("=")
             if key == "vib":
                 note[key] = [tuple(map(float, q.split(":"))) for q in value.split(";")]
-            elif key in ("puff", "early", "near", "aim", "back"):
+            elif key in ("puff", "early", "near", "aim", "back", "hold", "mass", "reach"):
                 note[key] = float(value)
             elif key in ("ahead", "shut"):
                 note[key] = int(value)
@@ -412,12 +414,17 @@ def drawn(t, rests):
 
 def lips(t, notes):
     """Frequency, half gap, moving mass and reach that the lips are set to:
-    where the next note will be, reached as the tongue lets go."""
+    where the next note will be, reached as the tongue lets go. One note can be
+    played by lips of another pitch, mass or reach than its name's: `hold`,
+    `mass` and `reach` in the list are parts of those."""
     moves = []                               # from, to, and what they go to
     for n in notes:
         f, (_, _, ratio) = hz(n["name"]), CHART[n["name"]]
+        ratio *= n.get("hold", 1.0)
         place = [f * ratio, GAP * (hz("D5") / f) ** 1.5, LIP * hz("Bb4") / f,
                  REACH[0] + REACH[1] * 12 * math.log2(f / hz("F4"))]
+        place[2] *= n.get("mass", 1.0)
+        place[3] *= n.get("reach", 1.0)
         if n["how"] == "R":
             way = n.get("ahead", 0)
             place[0] = SHAKE * (1 + (GIVE if f > SHAKE else -GIVE))
@@ -488,7 +495,8 @@ def play(notes, seconds, metal="brass"):
     t = np.arange(int(round(seconds * 1000)) + 1) / 1000
     notes = timed(notes)
     for n in notes:
-        n["force"] = EFFORT * n["push"] * EVEN.get(n["name"], 1.0) * hz(n["name"])
+        effort = EFFORT[n["on"] > CALL_ENDS]
+        n["force"] = effort * n["push"] * EVEN.get(n["name"], 1.0) * hz(n["name"])
         if n["how"] == "R":
             n["force"] *= SHAKE_BREATH[n.get("ahead", 0)]
     one_breath(notes)

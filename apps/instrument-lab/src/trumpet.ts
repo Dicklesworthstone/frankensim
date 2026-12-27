@@ -46,8 +46,8 @@ const MOMENTS:Moment[]=[
     instead:{gold:"The gold bell rings by itself at 398 Hz. This D sounds at 587 Hz and moves the rim about a ninth as far as it moves the brass one."}},
   {at:39.5,end:42.1,view:"chest",speed:1,name:"Air for the climb",text:"After 13 seconds of rest the player draws in 1.8 litres in half a second. The lungs hold 4 litres when the tune goes on."},
   {at:43.4,end:44.55,view:"air",speed:1,name:"A beam of high harmonics",text:"The low harmonics of this F spread to every side. The high ones leave straight ahead, so the note sounds darker from the side."},
-  {at:75.1,end:79.3,view:"power",speed:1,name:"What leaves as sound",text:"The lungs push for almost four seconds to hold the last note. About 6 % of that work leaves as sound, and the rest ends as warmth at the lips and in the tube.",
-    instead:{linear:"In this imaginary air about 2 % of the work of the last note leaves as sound. Real air sends out almost three times as much, because its steep fronts are full of the high harmonics that the bell lets out."}},
+  {at:75.1,end:79.3,view:"power",speed:1,name:"What leaves as sound",text:"The lungs push for almost four seconds to hold the last note. About a twentieth of that work leaves as sound, and the rest ends as warmth at the lips and in the tube.",
+    instead:{linear:"In this imaginary air about a fortieth of the work of the last note leaves as sound. Real air sends out almost twice as much, because its steep fronts are full of the high harmonics that the bell lets out."}},
 ];
 // Metres from the bell, and radians off the way it points: across the church and 8 degrees towards the floor.
 const SEATS:Record<string,{name:string;r:number;angle:number}>={front:{name:"Close by",r:1.81,angle:.659},beside:{name:"To the side",r:1.51,angle:1.847},first:{name:"In front",r:4.23,angle:.259},third:{name:"In the nave",r:10.0,angle:1.395}};
@@ -179,7 +179,7 @@ async function open(){
 // --- Play it yourself ---------------------------------------------------------------------------------------------------------
 const CARD:Record<string,string>={silver:"device.txt",gold:"gold.txt",linear:"device.txt"};
 /** The same trumpet's card for the engine: two steps a sample where the piece takes four, so that a block is solved well inside its
- *  2.67 ms. Over 31 held notes of the piece that moves pitch by 0.3 cents at most, level by 0.6 dB and the partials by 0.7 dB rms.
+ *  2.67 ms. Over 144 held notes of the piece that moves pitch by 0.5 cents at most, level by 0.2 dB and the partials by 1.6 dB rms.
  *  The two records left out choose between ways of stepping that only the piece's own solver has.
  *  The bell keeps its three lowest shapes. Brass has no more than three. Gold has seven, and over 12 held notes the four left out
  *  move the pitch by 0.3 cents at most and the partials by 0.1 dB rms. */

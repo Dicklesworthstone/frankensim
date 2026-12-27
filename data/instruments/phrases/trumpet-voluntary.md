@@ -124,8 +124,8 @@ The strengths are the player's gestures. Long notes are read from harmonics 3 to
 between 4 and 12 kHz, where the organ lies about 8 dB under the trumpet. Each note is compared only with itself or with other notes of
 the same name, so the recording's tone and tuning do not enter. (Five passing notes are the exception, see below.) How many decibels
 a trumpet gains for one decibel more breath was measured on the solved trumpet, note by note (3 dB on A4, 6 dB on G5), and turns each
-reading into breath. That was measured at 13 Pa of breath for each hertz. At the 20 Pa played now a trumpet gains 1.8 to 3.1 dB, so a
-decibel in the list is about half of one in the sound. A church flattens a swell. The solved church does this to a level note by
+reading into breath. That was measured at 13 Pa of breath for each hertz. At the breath played now a trumpet gains less, 1.8 to 3.1 dB in
+the opening call and 2.1 to 3.3 dB in the tune, so a decibel in the list is about half of one in the sound. A church flattens a swell. The solved church does this to a level note by
 0.42 - 2.2 exp(-t / 0.30 s) dB, t seconds after the onset, and that much is taken off the readings.
 
 A note of 50 to 120 ms ends before the church has filled, so ten quick notes of the opening call, from F4 to D5, are blown harder than
@@ -166,6 +166,12 @@ Five such notes, at 4.8, 4.9, 5.9, 40.9 and 71.1 s, were solved in their places 
 them. Kept was what comes nearest to the recorded note in pitch and in the weight of its fourth to eighth harmonics. So for these five
 the recording's pitch and brightness do enter, as the measure of how little the player gives them. Two of them have slacker lips now, by
 12 and 22 cents, and one has lips 6 cents tighter.
+
+One more note of the call is played with other lips. The low F at 2.6 s is lighter and darker than the call's other low F. Its lips are
+45 % heavier than usual, 1.3 % tighter, and reach 31 % farther into the cup (`mass`, `hold` and `reach` in the last column, each a part of
+the usual value). The amounts come from what sets the two low Fs of the recording apart, harmonic by harmonic. So the recording decides how
+this F differs from the other, and the tone of a low F stays the model's. Of 24 answers about the opening, 21 put the call with this F
+nearer to the recording.
 
 The last column comes from practice. The player starts a note at its own place in the piece, after the notes before it, with other
 settings each time: a stronger or longer push of breath (`puff`, a part of the note's breath, and `back`, seconds), another tension of
@@ -217,7 +223,7 @@ under the trumpet, and these finer readings are left out.
 
 | What | Value | Kind |
 |---|---|---|
-| Lung pressure | 20 Pa for each hertz of the note, times 1.22 on the low F and 0.92 to 1.02 on the others; 22.2 kPa at the most, for a moment as the tongue lets go | choice, made by listening from the player's side, where less breath sounds dull and more sounds harsh (see The church). N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The factors make the level at the bell climb with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
+| Lung pressure | 20 Pa for each hertz of the note in the opening call and 17.5 Pa in the tune, times 1.22 on the low F and 0.92 to 1.02 on the others; 22.2 kPa at the most, for a moment as the tongue lets go | choice, made by listening from the player's side (see The church). N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The factors make the level at the bell climb with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
 | Moving mass of both lips | 0.17 g at B♭4, falling as one over frequency | choice; the rule is Adachi and Sato's, the mass is larger |
 | Lips' own frequency against the note | 0.95 to 1.02 | chosen on the model alone, where a note starts at once over a wide range of breath |
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes | chosen on the model alone |
@@ -272,30 +278,39 @@ straight ahead and 2.0 m high, a little above the beam. The fourth lies 10 m dow
 
 The size of the church, the place of the listener and the strength of the breath are choices. AI models that can hear made them, by
 nearness to the recording. The place and the breath belong together, because a trumpet sounds darker from its side and wants more breath
-there. Both were judged on the first six seconds, where the recorded trumpet plays alone and nothing has to be laid under either sound.
-A model hears a stretch of the recording, then the same stretch solved in two ways, equally loud and under letters drawn at random, and
-says which of the two is nearer. Six stretches and four models give 24 answers. A model that hears no difference guesses, and guessing
-alone gives a count of 16 to 8, or a clearer one, one time in seven. To test the method, the recording's own second microphone was put
-against the solved trumpet. All 24 answers named the recording.
+there. A model hears a stretch of the recording, then the same stretch solved in two ways, equally loud and under letters drawn at
+random, and says which of the two is nearer. A model that hears no difference guesses. To test the method, the recording's own second
+microphone was put against the solved trumpet. All 24 answers named the recording.
 
-| Breath, for each hertz, beside the player | Put nearer than 20 Pa |
+The opening call, the first six seconds, is played by the trumpet alone in the recording too. Six stretches of it and four models give
+24 answers. Guessing gives a count of 16 to 8, or a clearer one, one time in seven.
+
+| Breath in the call, for each hertz, beside the player | Put nearer than 20 Pa |
 |---|---|
 | 17.5 Pa | 4 of 24 |
 | 18.7 Pa | 12 of 24 |
 | 21.4 Pa | 10 of 24 |
 | 23 Pa, against 20 Pa heard from 75 degrees | 0 of 24 |
 
-The whole piece was compared too, at 17.5 and at 20 Pa, with a dozen notes of the list a little different. There an organ plays in the
-recording, so only the trumpet's own harmonics were taken, from the recording and from both solved takes in the same way. In nine
-passages 32 of 36 answers put 20 Pa nearer.
-
-| Place at 1.5 m, 20 Pa for each hertz | Put nearer than 106 degrees |
+| Place at 1.5 m, 20 Pa for each hertz, in the call | Put nearer than 106 degrees |
 |---|---|
 | 60 degrees | 8 of 24 |
 | 75 degrees | 8 of 24 |
 | 90 degrees | 10 of 24 |
 
-So the breath is settled between about 19 and 21 Pa, and the place is the likeliest of several that sound much alike. Two larger churches
+In the tune an organ plays under the recorded trumpet. The solved trumpet plays alone, as on the page. Nine passages of about eight
+seconds, one of them the call, and four models give 36 answers.
+
+| The whole piece | Put nearer to the recording |
+|---|---|
+| 20 Pa in the call and 17.5 Pa in the tune, against 20 Pa throughout | 34 of 36 |
+| the same, heard from 120 degrees, against 106 degrees | 15 of 27 |
+
+At 20 Pa the models heard a metallic, nasal edge in the tune. When both players' harmonics were laid over one and the same organ, 22 of 36
+answers put 20 Pa nearer, which guessing gives one time in four. A trumpeter blows a call harder than the tune that follows, and in the
+recording the low harmonics of the call stand about 4 dB higher over the tune than in the solved piece at one breath.
+
+The place at 106 degrees is the likeliest of several that sound much alike. Two larger churches
 were set against this one with the recording's organ under both, the listener at the same distance and angle. One of 26 by 64 by 22 m
 with the same surfaces was put nearer in 15 of 36 comparisons, one of 22 by 54 by 19 m panelled in wood in 11 of 36.
 
@@ -339,9 +354,9 @@ quicker than in the piece, 2 ms to let go and 7 to shut: a player starts the str
 lips are as uneven as the piece's.
 
 Two things are reduced. The piece takes four steps for each of its 48,000 samples a second and the playable trumpet takes two, because a
-block of 128 samples must be ready within 2.67 ms. To measure what that changes, the first 26 seconds of the piece were solved again by
-the blocks at two steps, from the same orders. Over 31 held notes the pitch moves by 0.3 cents at the most, the level by 0.2 dB in the
-middle case and 0.6 dB at the most. The partials up to 10 kHz move by 0.3 dB (rms over a note) in the middle case, 0.7 dB at the most.
+block of 128 samples must be ready within 2.67 ms. To measure what that changes, the whole piece was solved again at two steps, from the
+same orders. Over 144 held notes the pitch at the bell moves by 0.1 cents in the middle case and 0.5 cents at the most. The level moves by
+0.2 dB at the most. The partials move by 0.4 dB (rms over a note) in the middle case and 1.6 dB at the most.
 
 The other is the turbulent noise of the jet between the lips. With it the engine needs 1.8 times as long, so the playable trumpet runs
 without it. Over 8 held notes of the opening the noise adds 0.4 dB between 8 and 16 kHz (0.5 dB at the most) and changes the bands below
