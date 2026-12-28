@@ -7,6 +7,8 @@
 //! - A doubled load: the dips of voltage and frequency against numbers from a
 //!   separate program, the recovery, and what inertia and droop change.
 //! - A shunt machine's field runs out where a PMG machine's does not.
+//! - The regulator's integral part slows to a stop just past either clamp, with
+//!   no jump in its rate, and stays stopped further out.
 //! - Each malformed control and each operating point out of reach.
 //!
 //! The integration is this file's own Runge-Kutta. No-claim boundary: synthetic
@@ -15,7 +17,7 @@
 use std::f64::consts::TAU;
 
 use fs_math::c64::C64;
-use fs_phs::genset::{Genset, GensetState, Governor, VoltageRegulator};
+use fs_phs::genset::{Genset, GensetState, Governor, VoltageRegulator, WINDUP_BAND};
 use fs_phs::rms::RmsError;
 use fs_phs::wound_field::{
     Excitation, SustainedCurrent, WoundFieldCard, WoundFieldMachine, WoundFieldState,
@@ -489,4 +491,59 @@ fn what_is_out_of_reach_or_malformed_is_refused() {
             ..g
         },
     );
+}
+
+#[test]
+fn the_integral_part_slows_to_a_stop_past_either_clamp_without_a_jump() {
+    let set = set();
+    let (start, angle_rad) = steady(&set, 6.0);
+    let r = *set.regulator();
+    let band_v = WINDUP_BAND * r.ceiling_v;
+    for (name, share) in [("high", 0.9), ("low", 1.1)] {
+        // A tenth below the set voltage pushes the field up to its ceiling, a
+        // tenth above pushes it down to zero.
+        let v = C64::from_re(share * r.set_phase_v);
+        let error_v = r.set_phase_v - v.abs();
+        let clamp_v = if error_v > 0.0 {
+            set.field_ceiling_v(v.abs())
+        } else {
+            0.0
+        };
+        // The rate of the integral part with the asked field `past_v` beyond the
+        // clamp, in the direction the error pushes it.
+        let rate = |past_v: f64| {
+            let asked_v = past_v.mul_add(error_v.signum(), clamp_v);
+            let state = GensetState {
+                reset_v: (-r.gain).mul_add(error_v, asked_v),
+                ..start
+            };
+            set.rates(&state, angle_rad, v).reset_v
+        };
+        let free = r.integral_per_s * error_v;
+        close(&format!("windup/{name}/within"), rate(-band_v), free, 1e-9);
+        close(&format!("windup/{name}/at-clamp"), rate(0.0), free, 1e-9);
+        close(
+            &format!("windup/{name}/half"),
+            rate(0.5 * band_v),
+            0.5 * free,
+            1e-6,
+        );
+        let stopped = [1.01, 10.0, 1e3].map(|k| rate(k * band_v));
+        verdict(
+            &format!("windup/{name}/stopped"),
+            stopped.iter().all(|x| *x == 0.0),
+            &format!("{stopped:?} past the band"),
+        );
+        // A step of a millionth of the band moves the rate by about a millionth
+        // of its free value, at the clamp and at the end of the band.
+        for at in [0.0, band_v] {
+            let step = 1e-6 * band_v;
+            let jump = (rate(at + step) - rate(at - step)).abs();
+            verdict(
+                &format!("windup/{name}/continuous"),
+                jump <= 3e-6 * free.abs(),
+                &format!("{jump} at {at} V past the clamp, free rate {free}"),
+            );
+        }
+    }
 }

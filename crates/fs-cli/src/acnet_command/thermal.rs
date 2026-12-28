@@ -401,6 +401,7 @@ fn round_cable(value: &J, path: &str) -> Result<(RoundCable, ConductorRun), Fail
 
 /// The network at its conductors' temperatures, and the receipt's `thermal`
 /// object followed by a comma.
+#[allow(clippy::result_large_err)] // The solver's own error, met once on a refusal path.
 pub(super) fn settle(
     spec: &NetworkSpec,
     thermal: &Thermal,

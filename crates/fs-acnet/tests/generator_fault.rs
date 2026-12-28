@@ -253,7 +253,7 @@ fn a_bolted_fault_at_the_terminals_is_the_classical_decrement() {
     };
     // At once, after one cycle, after 0.1 s and at last.
     for (case, t, want) in [
-        ("at-once", 0.0, 1002.344_217_343_1),
+        ("at-once", 0.0, 1_002.344_217_343_1),
         ("one-cycle", 1.0 / 60.0, 611.989_546_811_3),
         ("tenth", 0.1, 259.124_372_470_5),
         ("steady", 30.0, e / X[0]),

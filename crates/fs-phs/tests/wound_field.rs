@@ -145,13 +145,8 @@ fn the_steady_state_is_the_flux_models() {
     };
     let right = point(i);
     let expected = alpha_beta_from_rms(v * to_d);
-    for k in 0..2 {
-        near(
-            right.speed_voltage_dq_v[k],
-            expected[k],
-            1e-10 * v.abs(),
-            "flux_model_voltage",
-        );
+    for (voltage, expected) in right.speed_voltage_dq_v.into_iter().zip(expected) {
+        near(voltage, expected, 1e-10 * v.abs(), "flux_model_voltage");
     }
     let torque = m.torque_nm(&at.state, at.angle_rad, v);
     near(

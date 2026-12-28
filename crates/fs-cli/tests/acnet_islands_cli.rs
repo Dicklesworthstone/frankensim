@@ -173,6 +173,7 @@ fn an_opened_bond_is_named_as_the_likely_cause() {
 }
 
 #[test]
+#[allow(clippy::too_many_lines)] // A table of refusals.
 fn island_refusals_carry_stable_codes() {
     let subtransient = r#",
     {"id":"m","kind":"subtransient_source","pos":"s","neg":"gnd","x_d_pp_pu":0.2,"base_kva":10,"base_v":120}"#;

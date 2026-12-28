@@ -7,14 +7,18 @@
 //!
 //! ```text
 //! T_e dE/dt = clamp(K (V_set - |V|) + r, 0, E_max s(|V|)) - E
-//!     dr/dt = K_i (V_set - |V|)
+//!     dr/dt = K_i (V_set - |V|) g
 //! T_g dM/dt = clamp((w_0 - w) / R, 0, M_max) - M
 //!   J dw/dt = M - M_load
 //! ```
 //!
 //! `s` is [`Excitation::supply_ratio`]: a shunt machine's field ceiling falls
 //! with its own terminal voltage, a PMG or AREP machine's does not. `r` stops
-//! while the clamp holds the field and the error would push it further.
+//! while the clamp holds the field and the error would push it further: `g` is
+//! 1 up to the clamp and falls in a straight line to 0 over [`WINDUP_BAND`] of
+//! the ceiling past it, where the field is the clamp's all the same. A jump in
+//! `dr/dt` at the clamp itself would stop an adaptive step where the state
+//! slides along the clamp as the error eases.
 //!
 //! As in [`crate::rms`], nothing here integrates. The caller owns the network,
 //! the time steps and the events.
@@ -30,6 +34,10 @@ use fs_math::c64::C64;
 
 use crate::rms::{RmsError, invalid};
 use crate::wound_field::{WoundFieldMachine, WoundFieldState};
+
+/// How far past either clamp, as a share of the ceiling, the regulator's
+/// integral part slows to a stop.
+pub const WINDUP_BAND: f64 = 1e-3;
 
 /// The voltage regulator and the exciter it drives.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,7 +200,13 @@ impl Genset {
         let error_v = r.set_phase_v - v.abs();
         let ceiling_v = self.field_ceiling_v(v.abs());
         let asked_v = r.gain.mul_add(error_v, state.reset_v);
-        let held = (asked_v > ceiling_v && error_v > 0.0) || (asked_v < 0.0 && error_v < 0.0);
+        // How far the asked field is past the clamp the error pushes it towards.
+        let past_v = if error_v > 0.0 {
+            asked_v - ceiling_v
+        } else {
+            -asked_v
+        };
+        let running = 1.0 - (past_v / (WINDUP_BAND * r.ceiling_v)).clamp(0.0, 1.0);
         let asked_nm = (g.no_load_rad_s - state.speed_rad_s) / g.droop_rad_s_per_nm;
         let load_nm = self.machine.torque_nm(&state.rotor, angle_rad, v);
         GensetState {
@@ -200,11 +214,7 @@ impl Genset {
                 .machine
                 .rates(&state.rotor, angle_rad, v, state.field_v),
             field_v: (asked_v.clamp(0.0, ceiling_v) - state.field_v) / r.exciter_time_s,
-            reset_v: if held {
-                0.0
-            } else {
-                r.integral_per_s * error_v
-            },
+            reset_v: running * r.integral_per_s * error_v,
             speed_rad_s: self.machine.acceleration_rad_s2(state.shaft_nm, load_nm),
             shaft_nm: (asked_nm.clamp(0.0, g.max_torque_nm) - state.shaft_nm) / g.time_constant_s,
         }

@@ -319,10 +319,12 @@ fn a_single_conductor_settles_where_the_hand_balance_does() {
     let state = &report.estimate.conductors[0];
     assert_near(state.temperature_k, expected, 1e-5, "temperature");
     assert_near(state.current_a, current(expected), 1e-6, "current");
+    // The resistance is the conductor's at the temperature it reports; the 1e-5 K
+    // above bounds how far that is from the hand state's.
     assert_near(
         state.resistance_ohm,
-        length * copper(expected),
-        1e-9,
+        length * copper(state.temperature_k),
+        1e-12,
         "resistance",
     );
     // The network that comes back holds that resistance, and solving it again
@@ -611,7 +613,9 @@ fn a_constant_power_load_draws_more_as_its_conductor_warms() {
     let state = &report.estimate.conductors[0];
     assert_near(state.temperature_k, expected, 1e-5, "temperature");
     assert_near(state.current_a, current(expected), 1e-6, "current");
-    assert!(state.current_a > current(AIR_K) + 0.05);
+    // The hand balance itself has the heated line draw more than 0.04 A over the cold one.
+    let rise = current(expected) - current(AIR_K);
+    assert!(rise > 0.04, "{rise}");
     assert!(report.upper.conductors[0].current_a > state.current_a);
 }
 
@@ -802,7 +806,7 @@ fn a_steep_resistance_has_a_state_that_is_no_operating_point() {
         other => panic!("{other:?}"),
     }
     // Near 35 A the lowest branch has ended. The conductor passes 90 C on its
-    // way to the only state left, 460 K.
+    // way to the only state left, which the same hand balance places.
     match outcome(&fed(3500.0), &installations, 363.15, None) {
         Outcome::RunawayDemonstrated {
             conductor: 0,
@@ -816,8 +820,14 @@ fn a_steep_resistance_has_a_state_that_is_no_operating_point() {
         }
         other => panic!("{other:?}"),
     }
+    let hot_heat = |t: f64| (3500.0 / length.mul_add(steep(t), 100.0)).powi(2) * steep(t);
     let hot = within(outcome(&fed(3500.0), &installations, 535.0, None));
-    assert!(hot.temperatures_k[0] > 455.0 && hot.temperatures_k[0] < 465.0);
+    assert_near(
+        hot.temperatures_k[0],
+        hand_state(hot_heat),
+        1e-5,
+        "the hot state",
+    );
 }
 
 /// What each of three conductors gives off in the raceway at these

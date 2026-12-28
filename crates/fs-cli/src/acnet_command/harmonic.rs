@@ -251,7 +251,9 @@ pub(super) fn receipt(
             (report.network, fields, nonlinear::no_claim(spec))
         } else {
             let report = fs_acnet::solve(spec, cx).map_err(refuse)?;
-            (report, String::new(), super::NO_CLAIM)
+            // No study runs beside this block, and a receipt says so in every form.
+            let none = "\"subtransient_sources\":[],\"thevenin\":[],\"faults\":[],";
+            (report, none.to_string(), super::NO_CLAIM)
         };
         let at = |e: &fs_acnet::Element, hz: f64| line::element_at(&built.lines, e, hz);
         let report = fs_acnet::inject_harmonics(spec, &network, study, &at, cx).map_err(refuse)?;

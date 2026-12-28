@@ -15,9 +15,9 @@ use std::f64::consts::TAU;
 
 use fs_acnet::{
     AcNetError, Change, DelayedRegulator, DynamicEvent, DynamicGenerator, DynamicsControls,
-    Element, ElementKind, InductionMotor, InitialState, MotorShaft, NetworkSpec, PhasorConvention,
-    RegulatedGenerator, RegulatorControl, RmsDynamics, STALLED, StabilityAssessment,
-    StabilityControls, StabilityOutcome, StepRegulator, assess_stability,
+    Element, ElementKind, GeneratorCapability, InductionMotor, InitialState, MotorShaft,
+    NetworkSpec, PhasorConvention, RegulatedGenerator, RegulatorControl, RmsDynamics, STALLED,
+    StabilityAssessment, StabilityControls, StabilityOutcome, StepRegulator, assess_stability,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -321,7 +321,11 @@ fn on_a_generator(slip: f64) -> (NetworkSpec, RmsDynamics) {
         rated_line_v: 480.0,
         z2_ohm: c(0.01, 0.3),
         z0_ohm: c(0.02, 0.07),
-        capability: None,
+        // The machine's derated rating, as in the droop and dynamics tests.
+        capability: Some(GeneratorCapability {
+            apparent_va: 100e3,
+            power_w: 80e3,
+        }),
     };
     let built = generator.elements().expect("it is well formed");
     let mut nodes = vec!["n", "a", "b", "c", "ma", "mb", "mc"];

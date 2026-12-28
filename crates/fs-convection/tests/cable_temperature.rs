@@ -685,7 +685,7 @@ fn what_the_model_does_not_cover_is_refused() {
     let mut p = single.clone();
     p.cables.push(insulated("two", 20.0));
     assert!(refused(&p, &limits).contains("exactly one cable"));
-    let p = in_raceway(&vec![1.0; MAX_RACEWAY_CABLES + 1]);
+    let p = in_raceway(&[1.0; MAX_RACEWAY_CABLES + 1]);
     assert!(refused(&p, &limits).contains("1 to 9"));
     let mut p = in_raceway(&[20.0; 9]);
     p.raceway.as_mut().unwrap().inner_diameter_m = 8.0e-3;

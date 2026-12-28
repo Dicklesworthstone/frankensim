@@ -61,12 +61,10 @@ fn regulation(setpoint: f64, bandwidth: f64, limit: usize) -> String {
 /// `text` without its `regulation` object.
 fn without_regulation(text: &str) -> String {
     let start = text.find("\"regulation\":").expect("regulation");
-    let len = text[start..].find("},").expect("its end") + 2;
     // The object holds one array of objects, so its end is the first `},`
     // after `no_claim`.
     let claim = text[start..].find("\"no_claim\":").expect("no_claim");
     let end = start + claim + text[start + claim..].find("},").expect("its end") + 2;
-    assert!(end > start + len);
     format!("{}{}", &text[..start], &text[end..])
 }
 

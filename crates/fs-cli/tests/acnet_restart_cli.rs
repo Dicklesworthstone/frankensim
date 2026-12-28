@@ -58,6 +58,7 @@ fn voltages(text: &str) -> &str {
 
 #[test]
 fn the_receipt_names_a_second_run_and_only_that() {
+    const NAMED: &str = ",\"restarted_from_linear_solve\":true,\"equilibrium_found\":true,";
     let linear = run(0);
     let capped = run(100);
     verdict(
@@ -65,7 +66,6 @@ fn the_receipt_names_a_second_run_and_only_that() {
         linear.exit_code == 0 && capped.exit_code == 0,
         &format!("{} {}", linear.stderr, capped.stderr),
     );
-    const NAMED: &str = ",\"restarted_from_linear_solve\":true,\"equilibrium_found\":true,";
     verdict(
         "named-once",
         capped.stdout.contains(NAMED) && capped.stdout.contains("\"fixed_point_iterations\":100,"),

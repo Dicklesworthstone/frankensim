@@ -4,6 +4,7 @@
 //! the settled temperatures; and each refusal has its code and no receipt.
 //! The crate's own suite (`tests/fixed_point.rs`) holds the hand balances.
 
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 use fs_acnet::{Element, ElementKind, NetworkSpec, PhasorConvention};
@@ -110,6 +111,7 @@ fn run(name: &str, resistance: f64, blocks: &str) -> fs_cli::CommandOutput {
 }
 
 /// The same problem handed to the crate without the verb.
+#[allow(clippy::too_many_lines)] // One problem, stated whole.
 fn direct() -> ElectrothermalReport {
     let element = |id: &str, a: &str, b: &str, z: C64| Element {
         id: id.to_string(),
@@ -320,7 +322,7 @@ fn the_receipt_carries_the_crates_answer_and_the_settled_network() {
             ] {
                 let written = leading(after(at, key));
                 same &= written.to_bits() == value.to_bits();
-                detail += &format!("{name}.{}{key}{written} {value}; ", c.cable);
+                write!(detail, "{name}.{}{key}{written} {value}; ", c.cable).unwrap();
             }
         }
         let text = after(text, "\"installations\":[");
@@ -330,7 +332,7 @@ fn the_receipt_carries_the_crates_answer_and_the_settled_network() {
                 "\"outer_surface_k\":",
             ));
             same &= written.to_bits() == t.outer_surface_k.to_bits();
-            detail += &format!("{name}.{id} surface {written}; ");
+            write!(detail, "{name}.{id} surface {written}; ").unwrap();
         }
     }
     let gain = expected.gain.unwrap();

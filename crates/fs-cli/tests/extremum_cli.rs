@@ -268,8 +268,7 @@ fn the_lowest_regulated_voltage_is_found_at_a_tap_change() {
     let binding = object_after(&out.stdout, "\"binding\":");
     verdict(
         "taps/value",
-        volts >= 119.0 - 1e-9
-            && volts < 119.0 + 1e-6
+        (119.0 - 1e-9..119.0 + 1e-6).contains(&volts)
             && binding.contains("\"at_state_boundary\":true")
             && binding.contains("\"state\":\"reg tap "),
         &format!("{volts} V, {binding}"),

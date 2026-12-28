@@ -174,7 +174,7 @@ pub enum ElectrothermalError {
         id: String,
     },
     /// The network solver refused.
-    Network(AcNetError),
+    Network(Box<AcNetError>),
     /// The network does not determine a conductor's current.
     CurrentNotComputed {
         /// The element.
@@ -443,7 +443,7 @@ impl Map<'_> {
         }
         .map_err(|source| match source {
             AcNetError::Cancelled => ElectrothermalError::Cancelled,
-            source => ElectrothermalError::Network(source),
+            source => ElectrothermalError::Network(Box::new(source)),
         })?;
         let currents = self
             .runs()
