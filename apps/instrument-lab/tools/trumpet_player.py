@@ -48,8 +48,9 @@ CHART = {
 # what Fletcher and Tarnopolsky (1999) measured on trumpeters. How much was chosen
 # by listening from the player's side, for the call that opens the piece and for
 # the tune after it. The call is played with lighter lips (LIGHT, below), which
-# are as loud with less breath. The tune was heard at 17.5, 19.25 and 21.
-EFFORT, CALL_ENDS = (11.7, 19.25), 6.3
+# are as loud with less breath: it was heard at 11.7, 12.9 and 14, the tune at
+# 17.5, 19.25 and 21.
+EFFORT, CALL_ENDS = (12.9, 19.25), 6.3
 # Over or under that rule, for the level of an anechoic trumpet (University of
 # Iowa) at the solved bell: .34 dB more for each semitone at one written dynamic.
 EVEN = {
@@ -70,9 +71,11 @@ STEP = {
 PUSH = (0.35, 0.04), (0.70, 0.035)
 PUSH_TOP_S = 0.06
 # A short tongued note: the part of the breath that is still to come at its
-# onset, and s until it is there. Then it spends its weight: the breath falls by
-# this part from s after the onset to the end (both read off the recording).
-OPEN = (0.03, 0.03)
+# onset, in the call and in the tune, and s until it is there. In the tune's
+# short notes the recording's highest harmonics grow for some 16 ms; with .03
+# ours were full after 9. Then it spends its weight: the breath falls by this
+# part from s after the onset to the end (both read off the recording).
+OPEN = (0.03, 0.10), 0.03
 FADE = (0.14, 0.02)
 # A held one opens this many dB under its later level where the list says
 # nothing, and is full after this many s. Asking for x dB gives -1.07 + .45 x.
@@ -154,7 +157,7 @@ WIDE = {"F4": (2.0, 1.3)}
 # loud as heavier lips make it with 20 Pa for each hertz. Lips as light as these
 # speak without a push of breath. That the call has them and the tune has not was
 # chosen by listening. Light lips play the low F a third of a semitone flat, so
-# it keeps the others, with 24.4 Pa for each hertz and their push.
+# it keeps the others, with 26.9 Pa for each hertz and their push.
 LIGHT = {
     "F4": Lips(1.0, 1.02, 2.0855, 4.5, 1.98, -0.87, 1.0),
     "Bb4": Lips(0.35, 1.0269, 1.0112, 4.5325, 2.0841, 0.0, 0.0),
@@ -361,7 +364,8 @@ def shaped(t, n):
     if not n["tongued"]:
         return shape
     if length < 0.28:
-        begin = 1 - OPEN[0] * (1 - ease(t, n["on"] - 0.01, n["on"] + OPEN[1]))
+        to_come = OPEN[0][n["on"] > CALL_ENDS]
+        begin = 1 - to_come * (1 - ease(t, n["on"] - 0.01, n["on"] + OPEN[1]))
         spent = (t - n["on"] - FADE[1]) / max(length - FADE[1], 0.02)
         begin = begin * (1 - FADE[0] * np.clip(spent, 0, 1))
     else:
