@@ -74,7 +74,7 @@ use crate::nonlinear::{
     BranchId, DynamicStability, Load, MODEL, NONLINEAR_PREDICATES, NonConvergenceCause,
     NonlinearControls, NonlinearReport, NonlinearStage, below_floor, check_controls,
     dense_jacobian, ends, injection_by, jacobian_scaled, load_voltage, loads, max_abs,
-    newton_step_scaled, power_mismatch,
+    newton_step_scaled, power_mismatch, unresolved_balance,
 };
 use crate::solve::{FactoredNetwork, ModelLabels, factor_nonlinear};
 use crate::{
@@ -705,6 +705,12 @@ impl Trace<'_, '_> {
             };
             let update = max_abs(&dx);
             if update <= k.controls.voltage_tol_v && mismatch <= k.controls.power_tol_va {
+                if let Some((u, rounding_va)) = unresolved_balance(k.net, k.loads, &p.x) {
+                    self.last.cause = NonConvergenceCause::UnresolvedBalance;
+                    self.last.worst = Some(u);
+                    self.last.mismatch = rounding_va;
+                    return Ok(None);
+                }
                 return Ok(Some(Corrected {
                     point: p,
                     iterations,
@@ -784,6 +790,7 @@ impl Trace<'_, '_> {
                 stage: NonlinearStage::Continuation,
                 fixed_point_iterations: 0,
                 newton_iterations: done.iterations,
+                restarted_from_linear_solve: false,
                 controls: *self.k.controls,
                 achieved_voltage_update_v: done.update,
                 achieved_power_mismatch_va: done.mismatch,

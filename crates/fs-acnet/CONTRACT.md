@@ -647,6 +647,14 @@ execution contexts).
     over the unknown groups. `F(x) = Y x - rhs - b(x)` is computed from
     the matrix. The fixed point's update is `max |G(x) - x|`; Newton's is
     its full step `max |dx|`. The reported point is that `x`.
+  - Meeting both tolerances is not enough where rounding hides the loads.
+    `F(x)` holds each load as `y_ref V` less an injection, so far above
+    `v_ref` those terms swamp the load's own current. Three constant-power
+    loads on one floating point gave `F = 0` at 1e10 V, where the currents
+    miss balance by all 3,300 VA of load. A point is refused
+    (`UnresolvedBalance`) when `EPSILON` times the terms of a row of `F`,
+    times that group's voltage, exceeds one percent of the loads' power.
+    The continuation's corrector applies the same rule.
   - Newton runs when the fixed point meets the tolerances at no iterate
     within its cap (from its last iterate), and when it settles at a point
     that puts a load with a constant-current or constant-power share below
@@ -659,6 +667,11 @@ execution contexts).
     `x + t dx` is taken at the first `t = 1, 1/2, ...` (at most 30
     halvings) where the law is defined and `||F||^2` falls to at most
     `(1 - 2e-4 t)` of its value (Armijo).
+  - When Newton fails from the fixed point's last iterate, or accepts a
+    point below a load's `v_min_v`, it runs once more from the linear solve
+    `x_0`. A point reached that way sets `restarted_from_linear_solve`, and
+    `newton_iterations` counts that second run. When the second run is
+    refused too, the first refusal is returned unchanged.
   - `NonlinearReport` gives:
     - `network`: the `NetworkReport` at the point. A ZIP load's currents
       and power are its law's there, and the KCL and power balance are
@@ -1222,8 +1235,10 @@ The nonlinear steady state refuses with:
 - `NonConvergence { stage, cause, fixed_point_iterations,
   newton_iterations, worst_node, mismatch }`: Newton met both tolerances
   at no iterate. `stage` is `Newton`; `cause` is `IterationCap`,
-  `LineSearchStall` (no step in 30 halvings met the Armijo decrease) or
-  `SingularJacobian` (no pivot, or a non-finite step). `worst_node` is the
+  `LineSearchStall` (no step in 30 halvings met the Armijo decrease),
+  `SingularJacobian` (no pivot, or a non-finite step) or
+  `UnresolvedBalance` (both tolerances met, but only where rounding hides
+  the loads; `mismatch` is then that rounding). `worst_node` is the
   first sorted node of the group with the largest power mismatch at the
   last Newton iterate. This is a numerical failure, not a physical
   finding, and nothing reads it as collapse;

@@ -37,6 +37,18 @@
 //! [`AcNetError::NonConvergence`]: a numerical failure, never a physical
 //! finding ("collapse" is never inferred from it).
 //!
+//! Meeting both tolerances is not enough where rounding hides the loads.
+//! Each load is stamped as `y_ref`, so at a voltage far above its reference
+//! `y_ref V` swamps the load's own current in `F(x)`, and `F` can round to
+//! zero at a point that balances nothing (`unresolved_balance`). Such a
+//! point is refused, never reported.
+//!
+//! The fixed point can end far from any solution (Anderson mixing can throw
+//! a node that only constant-power loads hold), so when Newton fails from
+//! its last iterate, or accepts a point below a load's minimum voltage,
+//! Newton runs once more from the linear solve. The report says so; when
+//! that run fails too, the first refusal stands.
+//!
 //! [`crate::trace_load_family`] (04B) traces the same law along a load
 //! family by continuation; it shares this module's law, residual and
 //! Jacobian.
@@ -63,6 +75,10 @@ const MAX_HALVINGS: usize = 30;
 /// most `(1 - 2 ARMIJO t)` of its value (the full decrease along the Newton
 /// direction is `2 t ||F||^2`).
 const ARMIJO: f64 = 1e-4;
+
+/// The largest share of the loads' power that rounding in the current
+/// balance may reach at an accepted point ([`unresolved_balance`]).
+const UNRESOLVED_SHARE: f64 = 1e-2;
 
 /// Result-domain model of the nonlinear steady state.
 pub(crate) const MODEL: &str = "nonlinear-phasor-zip-v1";
@@ -141,6 +157,11 @@ pub enum NonConvergenceCause {
     /// declared `min_step`, or the nose bracket could not be narrowed to
     /// the declared tolerance.
     StepBelowMinimum,
+    /// Both tolerances were met at a point where rounding in the current
+    /// balance could reach one percent of the loads' power, so the power
+    /// mismatch there says nothing about them. The refusal's `mismatch` is
+    /// that rounding, in volt-amperes.
+    UnresolvedBalance,
 }
 
 /// The branch label of a nonlinear steady state (plan §6.3.1, R06).
@@ -180,8 +201,12 @@ pub struct NonlinearReport {
     /// the accepting one included when the fixed point met the tolerances.
     pub fixed_point_iterations: usize,
     /// Newton iterations (each one Jacobian factorization), the accepting
-    /// one included; 0 when the fixed point met the tolerances.
+    /// one included; 0 when the fixed point met the tolerances. After a
+    /// restart they are the second run's.
     pub newton_iterations: usize,
+    /// Newton did not end at a reportable point from the fixed point's last
+    /// iterate, and reached this one from the linear solve.
+    pub restarted_from_linear_solve: bool,
     /// The controls as given.
     pub controls: NonlinearControls,
     /// The stage's update at the reported point, in volts.
@@ -327,6 +352,41 @@ pub(crate) fn power_mismatch(x: &[C64], residual: &[C64]) -> (f64, Option<usize>
     worst
 }
 
+/// The unknown where rounding in the current balance at `x` is largest as
+/// power, with that power in volt-amperes, when it exceeds
+/// [`UNRESOLVED_SHARE`] of the power the loads take there; `None` when the
+/// balance resolves the loads, or when they take nothing.
+///
+/// Rounding is estimated as `f64::EPSILON` times the terms each row of the
+/// residual adds, the stamped `y_ref` of each load and its terminals'
+/// voltages included.
+pub(crate) fn unresolved_balance(
+    net: &FactoredNetwork,
+    loads: &[Load<'_>],
+    x: &[C64],
+) -> Option<(usize, f64)> {
+    let vg = net.group_voltages(x);
+    let mut scale = net.kcl_scale(x);
+    let mut power = 0.0;
+    for load in loads {
+        let v = load_voltage(load, &vg);
+        power += v.abs() * load.law.current(v).abs();
+        let terminals: f64 = load.site.groups.iter().map(|&g| vg[g].abs()).sum();
+        for (u, _) in ends(net, load) {
+            if let Some(u) = u {
+                scale[u] += load.law.y_ref().abs() * terminals;
+            }
+        }
+    }
+    let (u, rounding_va) = scale
+        .iter()
+        .zip(x)
+        .map(|(s, v)| f64::EPSILON * s * v.abs())
+        .enumerate()
+        .max_by(|a, b| a.1.total_cmp(&b.1))?;
+    (power > 0.0 && rounding_va > UNRESOLVED_SHARE * power).then_some((u, rounding_va))
+}
+
 /// `||F||^2`, the line search's merit.
 fn merit(residual: &[C64]) -> f64 {
     residual.iter().map(|r| r.norm_sq()).sum()
@@ -357,7 +417,10 @@ pub(crate) fn max_abs(v: &[C64]) -> f64 {
 ///   that a ZIP load is admitted ([`AcNetError::BadZipLoad`] for an invalid
 ///   one);
 /// - [`AcNetError::NonConvergence`] when Newton meets the tolerances at no
-///   iterate (its cap, a line-search stall or a singular Jacobian);
+///   iterate (its cap, a line-search stall or a singular Jacobian), or
+///   meets them only where rounding hides the loads. Newton has then run
+///   from the fixed point's last iterate and from the linear solve; the
+///   refusal is the first run's;
 /// - [`AcNetError::ConstantPowerBelowMinimumVoltage`] when the accepted
 ///   point puts a load with a constant-current or constant-power share
 ///   below its `v_min_v`, or when Newton would start with such a load at
@@ -377,16 +440,36 @@ pub fn solve_nonlinear(
     let loads = loads(spec, &net)?;
     let mut x = net.assembled().rhs().to_vec();
     net.solve_in_place(&mut x, cx)?;
+    let linear = x.clone();
     let (start, fixed_point_iterations) = match fixed_point(&net, &loads, x, controls, cx)? {
         FixedPointEnd::Met { x, met } => {
-            if below_floor(&loads, &net, &x).is_none() {
+            if below_floor(&loads, &net, &x).is_none()
+                && unresolved_balance(&net, &loads, &x).is_none()
+            {
                 return finish(&net, &loads, &x, controls, &met, cx);
             }
             (x, met.fixed_point_iterations)
         }
         FixedPointEnd::Capped { x } => (x, controls.fixed_point_max_iterations),
     };
-    newton(&net, &loads, start, fixed_point_iterations, controls, cx)
+    let first = newton(&net, &loads, start, fixed_point_iterations, controls, cx);
+    let again = fixed_point_iterations > 0
+        && matches!(
+            first,
+            Err(AcNetError::NonConvergence { .. }
+                | AcNetError::ConstantPowerBelowMinimumVoltage { .. })
+        );
+    if !again {
+        return first;
+    }
+    match newton(&net, &loads, linear, fixed_point_iterations, controls, cx) {
+        Ok(mut report) => {
+            report.restarted_from_linear_solve = true;
+            Ok(report)
+        }
+        Err(AcNetError::Cancelled) => Err(AcNetError::Cancelled),
+        Err(_) => first,
+    }
 }
 
 /// An iterate that met both tolerances, and the counts that reached it.
@@ -532,6 +615,16 @@ fn newton(
         cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
         let update = max_abs(&dx);
         if update <= controls.voltage_tol_v && mismatch <= controls.power_tol_va {
+            if let Some((u, rounding_va)) = unresolved_balance(net, loads, &x) {
+                return Err(AcNetError::NonConvergence {
+                    stage: NonlinearStage::Newton,
+                    cause: NonConvergenceCause::UnresolvedBalance,
+                    fixed_point_iterations,
+                    newton_iterations: k,
+                    worst_node: net.assembled().unknown_name(u).to_string(),
+                    mismatch: rounding_va,
+                });
+            }
             let met = Met {
                 stage: NonlinearStage::Newton,
                 fixed_point_iterations,
@@ -728,6 +821,7 @@ fn finish(
         stage: met.stage,
         fixed_point_iterations: met.fixed_point_iterations,
         newton_iterations: met.newton_iterations,
+        restarted_from_linear_solve: false,
         controls: *controls,
         achieved_voltage_update_v: met.update,
         achieved_power_mismatch_va: met.mismatch,
@@ -871,6 +965,74 @@ mod tests {
             );
             factor_nonlinear(spec, &cx).expect("factor")
         })
+    }
+
+    /// Three constant-power loads from three 114 V lines to one floating
+    /// point: only the loads hold `star`.
+    fn floating_star() -> NetworkSpec {
+        let mut elements = Vec::new();
+        for (i, (p, r)) in [(800.0, 0.47), (1500.0, 0.38), (1000.0, 0.68)]
+            .into_iter()
+            .enumerate()
+        {
+            let angle = (-120.0 * f64::from(u8::try_from(i).unwrap())).to_radians();
+            elements.push(el(
+                &format!("v{i}"),
+                ElementKind::IdealSource {
+                    pos: format!("s{i}"),
+                    neg: "gnd".into(),
+                    emf: C64::new(114.0 * angle.cos(), 114.0 * angle.sin()),
+                },
+            ));
+            elements.push(imp(
+                &format!("z{i}"),
+                &format!("s{i}"),
+                &format!("l{i}"),
+                C64::new(r, r / 4.0),
+            ));
+            elements.push(zip(
+                &format!("load{i}"),
+                &format!("l{i}"),
+                "star",
+                C64::new(p, 0.0),
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0],
+            ));
+        }
+        NetworkSpec {
+            frequency_hz: 60.0,
+            convention: PhasorConvention::ACNET,
+            reference: "gnd".into(),
+            nodes: ["gnd", "s0", "s1", "s2", "l0", "l1", "l2", "star"]
+                .map(String::from)
+                .to_vec(),
+            elements,
+        }
+    }
+
+    /// At 1e10 V the loads together pass 3.3e-7 A into `star`, 3,300 VA out
+    /// of balance, and the stamped admittances about 1e9 A: the residual
+    /// cannot carry the loads. At 100 V it can.
+    #[test]
+    fn a_point_whose_rounding_hides_the_loads_is_unresolved() {
+        let spec = floating_star();
+        let net = factor_nonlinear_for_test(&spec);
+        let loads = loads(&spec, &net).expect("loads");
+        let names: Vec<&str> = (0..net.assembled().unknowns())
+            .map(|u| net.assembled().unknown_name(u))
+            .collect();
+        let at = |star: f64| -> Vec<C64> {
+            names
+                .iter()
+                .map(|n| C64::new(if *n == "star" { star } else { 114.0 }, 0.0))
+                .collect()
+        };
+        let (u, rounding_va) =
+            unresolved_balance(&net, &loads, &at(-1e10)).expect("rounding hides the loads");
+        assert_eq!(names[u], "star");
+        assert!(rounding_va > 33.0, "{rounding_va}");
+        assert_eq!(unresolved_balance(&net, &loads, &at(1.0)), None);
+        assert_eq!(unresolved_balance(&net, &[], &at(-1e10)), None);
     }
 
     #[test]

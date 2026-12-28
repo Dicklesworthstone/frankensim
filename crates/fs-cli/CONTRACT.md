@@ -724,8 +724,13 @@ acceleration, then Newton with an Armijo line search on the load's law.
 
 Refusals:
 - `acnet.non_convergence` (exit 4): Newton met its tolerances at no
-  iterate. The JSON diagnostic adds `non_convergence {stage, cause
-  (iteration_cap | line_search_stall | singular_jacobian),
+  iterate, or only where rounding hides the loads (`unresolved_balance`).
+  Newton has then run from the fixed point's last iterate and from the
+  linear solve. A point only the second run reached carries
+  `restarted_from_linear_solve: true` in the `nonlinear` object, which is
+  otherwise unchanged. The JSON diagnostic adds `non_convergence {stage,
+  cause (iteration_cap | line_search_stall | singular_jacobian |
+  unresolved_balance),
   fixed_point_iterations, newton_iterations, worst_node, mismatch_va}`. It
   is a numerical failure, never voltage collapse: the plan's
   `numerical_failure` label (FE B-W1-ACNET-15), given by this code alone.

@@ -215,7 +215,7 @@ pub(super) fn object_json(r: &NonlinearReport, path: &str) -> Result<String, Fai
         DynamicStability::NotAssessed => "not_assessed",
     };
     Ok(format!(
-        "\"nonlinear\":{{\"stage\":{},\"fixed_point_iterations\":{},\"newton_iterations\":{},\"controls\":{},\"achieved_voltage_update_v\":{},\"achieved_power_mismatch_va\":{},\"equilibrium_found\":true,\"branch_id\":{},\"dynamic_stability\":{}}},",
+        "\"nonlinear\":{{\"stage\":{},\"fixed_point_iterations\":{},\"newton_iterations\":{},\"controls\":{},\"achieved_voltage_update_v\":{},\"achieved_power_mismatch_va\":{}{},\"equilibrium_found\":true,\"branch_id\":{},\"dynamic_stability\":{}}},",
         quote(stage_name(r.stage)),
         r.fixed_point_iterations,
         r.newton_iterations,
@@ -228,6 +228,11 @@ pub(super) fn object_json(r: &NonlinearReport, path: &str) -> Result<String, Fai
             r.achieved_power_mismatch_va,
             &format!("{path}.achieved_power_mismatch_va")
         )?,
+        if r.restarted_from_linear_solve {
+            ",\"restarted_from_linear_solve\":true"
+        } else {
+            ""
+        },
         quote(branch),
         quote(stability),
     ))
@@ -260,6 +265,7 @@ pub(super) fn refusal_fields(e: &AcNetError) -> String {
                 NonConvergenceCause::LineSearchStall => "line_search_stall",
                 NonConvergenceCause::SingularJacobian => "singular_jacobian",
                 NonConvergenceCause::StepBelowMinimum => "step_below_minimum",
+                NonConvergenceCause::UnresolvedBalance => "unresolved_balance",
             };
             num(*mismatch, "non_convergence.mismatch_va").map(|m| {
                 format!(

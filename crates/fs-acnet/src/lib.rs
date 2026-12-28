@@ -57,9 +57,11 @@
 //! the stage that converged, both iteration counts, the achieved
 //! voltage-update and power-mismatch values, and the labels
 //! `equilibrium_found`, `branch_id: undetermined` and
-//! `dynamic_stability: not_assessed`. A Newton run that meets its
-//! tolerances at no iterate is the refusal [`AcNetError::NonConvergence`],
-//! never a physical finding.
+//! `dynamic_stability: not_assessed`. A Newton run that fails from the
+//! fixed point's last iterate is run once more from the linear solve. One
+//! that meets its tolerances at no iterate, or only where rounding hides
+//! the loads, is the refusal [`AcNetError::NonConvergence`], never a
+//! physical finding.
 //!
 //! [`trace_load_family`] (B-W1-ACNET-04B) decides existence by
 //! continuation. It traces the load family, every ZIP load scaled from no

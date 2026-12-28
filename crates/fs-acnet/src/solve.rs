@@ -1559,6 +1559,28 @@ impl FactoredNetwork {
             .collect()
     }
 
+    /// `|rhs| + sum |Y_uu| |x|` over the unknown groups: the size of the
+    /// terms each row of [`Self::kcl_residual`] adds, injection aside. That
+    /// row's rounding is of the order of `f64::EPSILON` times it.
+    pub(crate) fn kcl_scale(&self, x: &[C64]) -> Vec<f64> {
+        let asm = &self.asm;
+        let n = asm.unknowns();
+        (0..n)
+            .map(|r| {
+                let start = asm.rhs[r].abs();
+                match &asm.y_uu {
+                    NodalMatrix::Dense(y) => y[r * n..(r + 1) * n]
+                        .iter()
+                        .zip(x)
+                        .fold(start, |acc, (&y, &v)| acc + y.abs() * v.abs()),
+                    NodalMatrix::Sparse(y) => y
+                        .row(r)
+                        .fold(start, |acc, (c, y)| acc + y.abs() * x[c].abs()),
+                }
+            })
+            .collect()
+    }
+
     /// The report at the unknown groups' voltages `x`, with the terminal
     /// currents `[i, -i]` of each `(element, i)` in `replaced` in place of
     /// its stamped law.
