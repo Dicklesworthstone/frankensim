@@ -5,7 +5,8 @@ depth d apart; the raised one covers a share c of it. In the mirror
 direction the two levels return c + (1-c) exp(-2i w d cos/C) (Kirchhoff),
 two arrivals. What is missing from the square of that,
 4 c (1-c) sin^2(w d cos/C), leaves in all other directions, here by
-Lambert's law.
+Lambert's law. Relief of several scales, each laid evenly over the coarser
+one, returns the product of their parts.
 
 - Mirror paths: every wall image up to a number of hits, with the
   surfaces' absorption and relief, and the source's own beam.
@@ -31,21 +32,28 @@ BANDS = *OCTAVES, 8000.     # a source goes on narrowing and weakening where the
 
 @dataclass(frozen=True)
 class Surface:
-    """Diffuse absorption at 125 Hz to 4 kHz, the last value also above; share and depth [m] of the raised level."""
+    """Diffuse absorption at 125 Hz to 4 kHz, the last value also above; share and depth [m] of the raised level.
+
+    `finer` holds the same pair for each smaller scale of relief that lies on
+    both levels alike, as joints lie on the piers and between them.
+    """
     absorption: tuple
     share: float = 0.
     depth: float = 0.
-
-    def scattered(self):
-        """Octave means of the scattered part against the cosine of incidence, (7, 65)."""
-        f = np.array(BANDS)[:, None, None]*2**np.linspace(-.5, .5, 33)[:, None]
-        phase = 2*np.pi*f*self.depth*np.linspace(0, 1, COSINES)/SPEED
-        return (4*self.share*(1-self.share)*np.sin(phase)**2).mean(axis=1)
+    finer: tuple = ()
 
     def mirrored(self, omega, cosine):
         """The mirror direction's part of the pressure, by path and frequency."""
-        lag = np.exp(-2j*omega*self.depth*cosine[:, None]/SPEED)
-        return self.share+(1-self.share)*lag
+        part = 1.
+        for share, depth in ((self.share, self.depth), *self.finer):
+            part = part*(share+(1-share)*np.exp(-2j*omega*depth*cosine[:, None]/SPEED))
+        return part
+
+    def scattered(self):
+        """Octave means of the scattered part against the cosine of incidence, (7, 65)."""
+        omega = 2*np.pi*np.array(BANDS)[:, None]*2**np.linspace(-.5, .5, 33)
+        cosine = np.linspace(0, 1, COSINES)
+        return np.array([1-(abs(self.mirrored(w, cosine))**2).mean(axis=1) for w in omega])
 
 
 @dataclass(frozen=True)

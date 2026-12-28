@@ -64,6 +64,20 @@ class Shop(unittest.TestCase):
             rest = np.interp(cosine, np.linspace(0, 1, relief.COSINES), wall.scattered()[3])
             self.assertAlmostEqual(mirror.mean()+rest, 1, delta=2e-3)
 
+    def test_joints_on_piers_are_a_wall_of_four_levels(self):
+        """Counted out level by level, against the product of the two scales; and one scale alone is refused."""
+        f, cosine = 8000*2**np.linspace(-.5, .5, 33), .8
+        pier, joint = (.3, .25), (.17, .01)
+        levels = [(a*b, x+y) for a, x in ((pier[0], 0.), (1-pier[0], pier[1])) for b, y in ((joint[0], 0.), (1-joint[0], joint[1]))]
+        want = sum(share*np.exp(-4j*np.pi*f*depth*cosine/relief.SPEED) for share, depth in levels)
+        wall = relief.Surface(BRICK, *pier, finer=(joint,))
+        got = wall.mirrored(2*np.pi*f, np.array([cosine]))[0]
+        self.assertLess(abs(got-want).max(), 1e-12)
+        rest = np.interp(cosine, np.linspace(0, 1, relief.COSINES), wall.scattered()[6])
+        self.assertAlmostEqual((abs(want)**2).mean()+rest, 1, delta=2e-3)
+        alone = relief.Surface(BRICK, *pier).mirrored(2*np.pi*f, np.array([cosine]))[0]
+        self.assertGreater((abs(alone)**2).mean()-(abs(want)**2).mean(), .1)
+
     def test_waveform_carries_the_energy_of_the_rays(self):
         h, course = relief.scattered_paths(SHOP, PRESS, AXIS, hatch, [EAR], reach=250., rays=12000, humidity=None)
         f = np.fft.rfftfreq(h.shape[1], 1/RATE)
