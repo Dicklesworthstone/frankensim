@@ -1973,6 +1973,9 @@ mod tests {
     fn cold_start_governor_ramps_speed_in_realistic_band_below_full_lift() {
         let mut sim = SteamTurbineSim::new();
         sim.reset(true);
+        // A cold rotor is started on cooler steam, as the page's cold start does.
+        sim.set_live_steam_bar(40.0);
+        sim.set_live_steam_temp_c(340.0);
         sim.set_load_setpoint(0.20);
         let rpm0 = sim.snapshot()[2];
         let mut max_cv = 0.0_f64;
@@ -1997,6 +2000,31 @@ mod tests {
         assert!(
             max_cv < 0.70,
             "control valve must stay well below full lift during cold run-up, got {max_cv:.3}"
+        );
+    }
+
+    /// Rated steam (110 bar, 525 °C) on a cold rotor stresses its surface past the governor's
+    /// limit: the run-up stops within its first two minutes for a heat soak.
+    #[test]
+    fn rated_steam_on_a_cold_rotor_holds_the_run_up() {
+        let mut sim = SteamTurbineSim::new();
+        sim.reset(true);
+        for _ in 0..240 {
+            assert!(sim.step(0.5), "{}", sim.last_error());
+        }
+        let rpm_120s = sim.snapshot()[2];
+        let stress = sim.plant.continuum.rotor_thermal_stress_mpa;
+        for _ in 0..40 {
+            assert!(sim.step(0.5), "{}", sim.last_error());
+        }
+        let rpm_140s = sim.snapshot()[2];
+        assert!(
+            stress > crate::components::RUNUP_STRESS_HOLD_MPA,
+            "{stress:.0} MPa at {rpm_120s:.0} rpm"
+        );
+        assert!(
+            (rpm_140s - rpm_120s).abs() < 5.0,
+            "held at {rpm_120s:.1} rpm, 20 s later {rpm_140s:.1} rpm"
         );
     }
 

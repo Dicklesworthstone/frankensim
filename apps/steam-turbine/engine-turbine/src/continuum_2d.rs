@@ -65,8 +65,8 @@ pub struct AxisymmetricContinuum2D {
     pub casing_hoop_stress_mpa: f64,
     /// Peak Fourier heat flux magnitude `|q|` [kW/m²].
     pub peak_heat_flux_kw_m2: f64,
-    /// Peak interior solid-metal rotor forging thermal-gradient stress [MPa] (computed strictly
-    /// across `RotorForging` neighbor cells so the solid-to-steam jump is excluded).
+    /// Largest start-up stress of the rotor [MPa] (`rotor_start_up_stress_mpa`), which the
+    /// governor's run-up ramp slows down and holds on.
     pub rotor_thermal_stress_mpa: f64,
     /// Scratch buffer for explicit/semi-implicit FVM sub-stepping (zero heap allocs per step).
     scratch_t: [f64; GRID_CELLS],
@@ -167,7 +167,7 @@ impl AxisymmetricContinuum2D {
                 let idx = ir * GRID_NZ + iz;
                 if self.region[idx] == CellRegion::SteamOrAir {
                     let z = GRID_Z_MIN_M + (iz as f64 + 0.5) * dz;
-                    self.temp_k[idx] = if (1.05..=5.45).contains(&z) && r < steam_outer_radius(z) {
+                    self.temp_k[idx] = if is_steam_space(z, r) {
                         z_t_k[iz]
                     } else {
                         t_amb
@@ -213,7 +213,7 @@ impl AxisymmetricContinuum2D {
                             let c = (r_p / r) * k_c * inv_dr2;
                             diag += c;
                             rhs += c * self.temp_k[n_idx];
-                        } else if r > 0.60 {
+                        } else if !is_steam_space(z, r + dr) {
                             let h_rad = 0.78
                                 * STEFAN_BOLTZMANN
                                 * (t_c * t_c + t_amb * t_amb)
@@ -222,7 +222,7 @@ impl AxisymmetricContinuum2D {
                             diag += c;
                             rhs += c * t_amb;
                         } else {
-                            let c = (r_p / r) * (1_400.0 * flow_h_scale) / dr;
+                            let c = (r_p / r) * (ROTOR_FILM_W_M2K * flow_h_scale) / dr;
                             diag += c;
                             rhs += c * z_t_k[iz];
                         }
@@ -372,7 +372,7 @@ impl AxisymmetricContinuum2D {
 
                     if reg == CellRegion::SteamOrAir {
                         // Steam path tracks local 17-stage steam T(z); external air stays ambient
-                        let tgt = if (1.05..=5.45).contains(&z) && r < steam_outer_radius(z) {
+                        let tgt = if is_steam_space(z, r) {
                             z_t_k[iz]
                         } else {
                             t_amb
@@ -410,14 +410,11 @@ impl AxisymmetricContinuum2D {
                         let n_idx = (ir + 1) * GRID_NZ + iz;
                         if self.region[n_idx] != CellRegion::SteamOrAir {
                             lap_k += (r_p / r) * k_c * (self.temp_k[n_idx] - t_c) * inv_dr2;
-                        } else if r > 0.60 {
-                            // External ambient natural convection + Stefan-Boltzmann radiation
-                            let q_amb = 14.0 * (t_c - t_amb)
-                                + 0.78 * STEFAN_BOLTZMANN * (t_c.powi(4) - t_amb.powi(4));
-                            lap_k -= (r_p / r) * q_amb / dr;
+                        } else if !is_steam_space(z, r + dr) {
+                            lap_k -= (r_p / r) * hall_heat_loss_w_m2(t_c, t_amb) / dr;
                         } else {
                             // Internal convective steam-to-rotor boundary
-                            let h_conv = 1_400.0 * flow_h_scale;
+                            let h_conv = ROTOR_FILM_W_M2K * flow_h_scale;
                             lap_k += (r_p / r) * h_conv * (z_t_k[iz] - t_c) / dr;
                         }
                     } else {
@@ -480,7 +477,6 @@ impl AxisymmetricContinuum2D {
         let mut peak_vm = 0.0_f64;
         let mut peak_casing_hoop = 0.0_f64;
         let mut peak_q = 0.0_f64;
-        let mut peak_rotor_th = 0.0_f64;
         let wall_m = design.clamped().casing_wall_mm * 1.0e-3;
         let omega = omega_rad_s.abs();
 
@@ -546,37 +542,6 @@ impl AxisymmetricContinuum2D {
                         let e_r = lib.rotor_steel.young_modulus_at(t_c);
                         let a_r = lib.rotor_steel.mean_alpha_at(t_c);
                         let th_pa = e_r * a_r * (grad_t * 0.14) / (2.0 * (1.0 - nu));
-                        // Solid-only rotor forging gradient for TSE run-up stress supervision.
-                        let solid_dr = match (
-                            ir.checked_sub(1)
-                                .map(|j| j * GRID_NZ + iz)
-                                .filter(|&k| self.region[k] == CellRegion::RotorForging),
-                            (ir + 1 < GRID_NR)
-                                .then(|| (ir + 1) * GRID_NZ + iz)
-                                .filter(|&k| self.region[k] == CellRegion::RotorForging),
-                        ) {
-                            (Some(lo), Some(hi)) => (self.temp_k[hi] - self.temp_k[lo]) / (2.0 * dr),
-                            (None, Some(hi)) => (self.temp_k[hi] - t_c) / dr,
-                            (Some(lo), None) => (t_c - self.temp_k[lo]) / dr,
-                            (None, None) => 0.0,
-                        };
-                        let solid_dz = match (
-                            iz.checked_sub(1)
-                                .map(|j| ir * GRID_NZ + j)
-                                .filter(|&k| self.region[k] == CellRegion::RotorForging),
-                            (iz + 1 < GRID_NZ)
-                                .then(|| ir * GRID_NZ + (iz + 1))
-                                .filter(|&k| self.region[k] == CellRegion::RotorForging),
-                        ) {
-                            (Some(lo), Some(hi)) => (self.temp_k[hi] - self.temp_k[lo]) / (2.0 * dz),
-                            (None, Some(hi)) => (self.temp_k[hi] - t_c) / dz,
-                            (Some(lo), None) => (t_c - self.temp_k[lo]) / dz,
-                            (None, None) => 0.0,
-                        };
-                        let solid_th_mpa =
-                            e_r * a_r * (solid_dr.hypot(solid_dz) * 0.14) / (2.0 * (1.0 - nu))
-                                * 1.0e-6;
-                        peak_rotor_th = peak_rotor_th.max(solid_th_mpa);
                         (cf_pa * 1.0e-6).hypot(th_pa * 1.0e-6)
                     }
                     CellRegion::BladesAnnulus => {
@@ -650,8 +615,63 @@ impl AxisymmetricContinuum2D {
         self.peak_metal_stress_mpa = peak_vm;
         self.casing_hoop_stress_mpa = peak_casing_hoop;
         self.peak_heat_flux_kw_m2 = peak_q;
-        self.rotor_thermal_stress_mpa = peak_rotor_th;
+        self.rotor_thermal_stress_mpa = self.rotor_start_up_stress_mpa(&z_t_k, flow_h_scale, t_amb);
         self.pack_export();
+    }
+
+    /// Largest thermal stress [MPa] at the rotor surface over the axial stations, from the law of
+    /// a long solid cylinder that is free to expand (Timoshenko & Goodier, *Theory of
+    /// Elasticity*, thermal stress in a long circular cylinder):
+    ///
+    ///   σ = E α |T_mean − T_surface| / (1 − ν)
+    ///
+    /// Only the difference across a section counts. An even temperature slope along the shaft, as
+    /// between the hot gland seal and the cooled bearing, leaves a free shaft unstressed. The
+    /// surface lies half a cell outside the outermost cell centre; its temperature follows from
+    /// the heat flux through that half cell.
+    fn rotor_start_up_stress_mpa(
+        &self,
+        z_t_k: &[f64; GRID_NZ],
+        flow_h_scale: f64,
+        t_amb: f64,
+    ) -> f64 {
+        let steel = &library().rotor_steel;
+        let dz = (GRID_Z_MAX_M - GRID_Z_MIN_M) / GRID_NZ as f64;
+        let dr = GRID_R_MAX_M / GRID_NR as f64;
+        let mut peak_pa = 0.0_f64;
+        for iz in 0..GRID_NZ {
+            let z = GRID_Z_MIN_M + (iz as f64 + 0.5) * dz;
+            let cells = (0..GRID_NR)
+                .take_while(|ir| self.region[ir * GRID_NZ + iz] == CellRegion::RotorForging)
+                .count();
+            if cells == 0 || cells == GRID_NR {
+                continue;
+            }
+            let (mut sum_rt, mut sum_r) = (0.0_f64, 0.0_f64);
+            for ir in 0..cells {
+                let r = (ir as f64 + 0.5) * dr;
+                sum_rt += r * self.temp_k[ir * GRID_NZ + iz];
+                sum_r += r;
+            }
+            let t_outer = self.temp_k[(cells - 1) * GRID_NZ + iz];
+            let k = steel.conductivity_at(t_outer);
+            let next = cells * GRID_NZ + iz;
+            // Heat flux into the rotor through its surface, as the conduction step has it.
+            let q_in = if self.region[next] != CellRegion::SteamOrAir {
+                k * (self.temp_k[next] - t_outer) / dr
+            } else if is_steam_space(z, (cells as f64 + 0.5) * dr) {
+                ROTOR_FILM_W_M2K * flow_h_scale * (z_t_k[iz] - t_outer)
+            } else {
+                -hall_heat_loss_w_m2(t_outer, t_amb)
+            };
+            let t_surface = t_outer + q_in * 0.5 * dr / k;
+            let stress_pa = steel.young_modulus_at(t_surface)
+                * steel.mean_alpha_at(t_surface)
+                * (sum_rt / sum_r - t_surface).abs()
+                / (1.0 - steel.poisson_ratio);
+            peak_pa = peak_pa.max(stress_pa);
+        }
+        peak_pa * 1.0e-6
     }
 
     fn pack_export(&mut self) {
@@ -713,6 +733,23 @@ impl AxisymmetricContinuum2D {
             reg,
         ]
     }
+}
+
+/// Film coefficient [W/(m² K)] of the steam on the rotor at rated flow.
+const ROTOR_FILM_W_M2K: f64 = 1_400.0;
+
+/// Whether a gap beside the metal holds steam: inside the casings, from the front gland seal
+/// (z = 0.640) to the end of the exhaust hood. Anywhere else it is turbine-hall air, as around the
+/// front coupling, the front bearing and the outside of the casing.
+fn is_steam_space(z: f64, r: f64) -> bool {
+    // In front of the first blade carrier (z = 1.18) the steam reaches the casing's inner face.
+    let carrier = if z < 1.18 { 0.11 } else { 0.0 };
+    (0.640..=5.45).contains(&z) && r < steam_outer_radius(z) + carrier
+}
+
+/// Heat flux [W/m²] from metal to the turbine hall: natural convection and radiation.
+fn hall_heat_loss_w_m2(t_k: f64, t_amb: f64) -> f64 {
+    14.0 * (t_k - t_amb) + 0.78 * STEFAN_BOLTZMANN * (t_k.powi(4) - t_amb.powi(4))
 }
 
 fn rotor_outer_radius(z: f64) -> f64 {
@@ -798,5 +835,107 @@ fn initial_temp_for_cell(z: f64, _r: f64, reg: CellRegion, cold_start: bool) -> 
             let u = ((z - 1.10) / 2.85).clamp(0.0, 1.0);
             728.0 - 385.0 * u.powf(0.85)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system_assembly::AssembledTurbinePlant;
+
+    const DZ: f64 = (GRID_Z_MAX_M - GRID_Z_MIN_M) / GRID_NZ as f64;
+    const DR: f64 = GRID_R_MAX_M / GRID_NR as f64;
+
+    fn station(z_m: f64) -> usize {
+        ((z_m - GRID_Z_MIN_M) / DZ) as usize
+    }
+
+    /// The front coupling end of the shaft stands in the turbine hall, beyond the cooled front
+    /// bearing: no part of it can be hotter than the shaft in the bearing or colder than the hall.
+    #[test]
+    fn the_shaft_end_outside_the_casing_is_not_heated_by_steam() {
+        let plant = AssembledTurbinePlant::build(crate::geometry_catalog(), false);
+        let field = &plant.continuum;
+        let (end, bearing) = (station(0.07), station(0.16));
+        for ir in 0..2 {
+            assert_eq!(field.region[ir * GRID_NZ + end], CellRegion::RotorForging);
+            let t_end = field.temp_k[ir * GRID_NZ + end];
+            let t_bearing = field.temp_k[ir * GRID_NZ + bearing];
+            assert!(
+                t_end < t_bearing && t_end > 298.15,
+                "shaft end {t_end:.1} K beside {t_bearing:.1} K in the bearing"
+            );
+        }
+        // The housing of the front bearing, too, is cooled by the hall and not heated by steam.
+        let housing = 4 * GRID_NZ + station(0.34);
+        assert_eq!(field.region[housing], CellRegion::BearingPedestal);
+        let t_housing = field.temp_k[housing];
+        assert!(t_housing < 273.15 + 90.0, "{t_housing:.1} K");
+        // Inside the casing the gland seal still sits in steam.
+        assert!(field.temp_k[station(0.70)] > 273.15 + 250.0);
+    }
+
+    /// G1: a slope along the shaft gives no stress; a parabolic section, `T = T0 + a r²`, gives
+    /// `E α a R² / (2 (1 − ν))`.
+    #[test]
+    fn rotor_stress_follows_the_long_cylinder_law() {
+        let steel = &library().rotor_steel;
+        let mut field = AxisymmetricContinuum2D::new(true, &TurbineDesignParams::default());
+        // 150 K within one or two stations, and steam and hall as warm as the metal beside them.
+        let mut steam = [420.0_f64; GRID_NZ];
+        for (iz, slot) in steam.iter_mut().enumerate() {
+            *slot += 1_500.0 * (iz as f64 * DZ - 2.0).clamp(0.0, 0.1);
+            for ir in 0..GRID_NR {
+                field.temp_k[ir * GRID_NZ + iz] = *slot;
+            }
+        }
+        let sloped = field.rotor_start_up_stress_mpa(&steam, 0.2, 420.0);
+        assert!(sloped < 1.0e-6, "{sloped} MPa from a slope along the shaft");
+
+        let a = 1_200.0; // K/m²
+        let iz = station(1.10);
+        let cells = 5;
+        let radius = cells as f64 * DR;
+        let mut field = AxisymmetricContinuum2D::new(true, &TurbineDesignParams::default());
+        field.temp_k.fill(420.0);
+        let mut steam = [420.0_f64; GRID_NZ];
+        for ir in 0..cells {
+            assert_eq!(field.region[ir * GRID_NZ + iz], CellRegion::RotorForging);
+            field.temp_k[ir * GRID_NZ + iz] = 420.0 + a * ((ir as f64 + 0.5) * DR).powi(2);
+        }
+        assert_eq!(field.region[cells * GRID_NZ + iz], CellRegion::SteamOrAir);
+        let t_outer = field.temp_k[(cells - 1) * GRID_NZ + iz];
+        // The steam that drives the profile's own surface flux, k dT/dr = 2 a R k.
+        steam[iz] =
+            t_outer + 2.0 * a * radius * steel.conductivity_at(t_outer) / (ROTOR_FILM_W_M2K * 0.2);
+        let t_surface = 420.0 + a * radius * radius;
+        let e_alpha = steel.young_modulus_at(t_surface) * steel.mean_alpha_at(t_surface);
+        let exact = e_alpha * a * radius.powi(2) / (2.0 * (1.0 - steel.poisson_ratio)) * 1.0e-6;
+        let got = field.rotor_start_up_stress_mpa(&steam, 0.2, 420.0);
+        let off = (got / exact - 1.0).abs();
+        assert!(off < 0.05, "{got:.1} MPa against {exact:.1} MPa");
+    }
+
+    /// The governor holds the run-up while the stress is at 240 MPa or more. Full-temperature
+    /// steam on a cold rotor reaches that, and the heat soak must end it.
+    #[test]
+    fn a_heat_soak_relieves_the_cold_rotor() {
+        use crate::components::RUNUP_STRESS_HOLD_MPA;
+        let mut plant = AssembledTurbinePlant::build(crate::geometry_catalog(), true);
+        let design = TurbineDesignParams::default();
+        // The first wheel's steam during the roll-up of the shipped cold start, about 430 °C.
+        for st in &mut plant.meanline.stages {
+            st.t_out_k = st.t_out_k.max(703.15 - 200.0 * (st.z_m - 1.298));
+        }
+        let mut peak = 0.0_f64;
+        let (steam, field) = (&plant.meanline, &mut plant.continuum);
+        let bearing = 303.15;
+        for _ in 0..1_800 {
+            field.step(2.0, steam, &design, 87.0, 5.0, bearing, bearing, 0.0, 0.5);
+            peak = peak.max(field.rotor_thermal_stress_mpa);
+        }
+        let end = field.rotor_thermal_stress_mpa;
+        assert!(peak > RUNUP_STRESS_HOLD_MPA, "peak {peak:.0} MPa");
+        assert!(end < RUNUP_STRESS_HOLD_MPA, "{end:.0} MPa after an hour");
     }
 }
