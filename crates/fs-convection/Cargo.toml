@@ -13,12 +13,12 @@ layer = "L3"
 [features]
 # Component adapter coupling fs-convection Nusselt correlations via Chilton-Colburn
 # analogy with fs-thermal::evaporation Stefan binary-film transfer behind fs-ports.
-component = ["dep:fs-ports", "dep:fs-exec", "dep:fs-thermal", "dep:fs-matdb"]
+component = ["dep:fs-ports", "dep:fs-thermal", "dep:fs-matdb"]
 
 [dependencies]
 fs-conduction = { path = "../fs-conduction" }
 fs-evidence = { path = "../fs-evidence" }
-fs-exec = { path = "../fs-exec", optional = true }
+fs-exec = { path = "../fs-exec" }
 fs-matdb = { path = "../fs-matdb", optional = true }
 fs-math = { path = "../fs-math" }
 fs-ports = { path = "../fs-ports", optional = true }

@@ -14,8 +14,8 @@ immutable data and no executable closures. It is also separate from
 `fs-conduction`: the conduction solver consumes a Robin coefficient but does
 not choose or evaluate a convection model.
 
-Runtime dependencies are `fs-conduction`, `fs-evidence`, `fs-math`, and
-`fs-qty`. The dependency is one-way: the correlation rung lowers a typed,
+Runtime dependencies are `fs-conduction`, `fs-evidence`, `fs-exec`, `fs-math`,
+and `fs-qty`. The dependency is one-way: the correlation rung lowers a typed,
 evidence-paired boundary into conduction; conduction does not select a
 correlation.
 
@@ -246,7 +246,7 @@ None. Workspace unsafe-code denial applies.
 
 ## Feature flags
 
-- `component` (off by default): enables `fs_convection::component` (`ConvectionEvaporationInterface`), coupling Nusselt correlations via the Chilton–Colburn analogy with `fs_thermal::evaporation` Stefan binary-film transfer behind `fs-ports` (requires optional `fs-ports`, `fs-exec`, `fs-thermal`, and `fs-matdb`).
+- `component` (off by default): enables `fs_convection::component` (`ConvectionEvaporationInterface`), coupling Nusselt correlations via the Chilton–Colburn analogy with `fs_thermal::evaporation` Stefan binary-film transfer behind `fs-ports` (requires optional `fs-ports`, `fs-thermal`, and `fs-matdb`).
 
 ## Conformance tests
 
@@ -560,6 +560,64 @@ None. Workspace unsafe-code denial applies.
   `ThermalBc` row cloned through the public accessor is detachable raw
   coherent-SI data and does not independently carry that evidence.
 
+
+## Cable temperatures
+
+`cable::solve_cables` gives the steady temperatures of round cables: one
+cable alone in free air, or one to nine cables in one raceway. It joins four
+existing laws and owns none of them: fs-conduction's solid layered cylinder,
+this crate's cylinder correlations, the gray-body law with
+fs-conduction's constant, and conductor heat `I^2 R(T)` from a stated table.
+
+- **Raceway.** Each cable's heat enters one interior air node through that
+  cable's own resistance, and the whole heat leaves the node through one
+  shared resistance and the wall. Both resistances have the form of Neher and
+  McGrath (1957), `a / (1 + (b + c (T - T_ref)) D)`; the coefficients come
+  from the caller and none is supplied here. Their group form is the case
+  `cable_to_air.a = 0` with the equivalent diameter as `shared_diameter_m`.
+  `MAX_RACEWAY_CABLES` is 9, the largest count the tests of the shared
+  interior cover.
+- **On a roof** (`Exposure::Rooftop`). The surface absorbs `absorptivity` times
+  the irradiance on its projected width and exchanges radiation with the sky
+  and the roof by their shares of its view. `air_k` is the air's own
+  temperature; a sol-air temperature would count the sun twice. A wind states
+  the height it was measured at, the surface's height and the factor between
+  them, and one measured above the surface with a factor of 1 is refused. The
+  estimate's film is the larger of buoyancy alone (Churchill--Chu) and wind
+  alone (Churchill--Bernstein); the two are not combined, because the crate's
+  mixed-convection card is for a vertical plate. The upper temperatures use
+  buoyancy alone, or the declared least wind where that gives a smaller film.
+- **Which equilibrium.** Every law moves one way: a warmer surface loses more,
+  a warmer conductor makes no less heat, and more heat leaves nothing colder.
+  Iteration from the state without heat therefore climbs to the lowest
+  equilibrium. It ends when the map does not lift a state one tolerance above
+  the iterate, which places the equilibrium between the two. `AirTable::new`,
+  the resistance table and the interior laws are refused where they would
+  break this ordering.
+- **Upper temperatures.** `CableUncertainty` states how far each input may be
+  from its value; a row left out is `MissingInput`, never zero. The film's row
+  is the largest discrepancy of the correlation cards in use, reported with its
+  basis, which is an engineering allowance and not a published scatter. `upper` takes every
+  quantity at the end that leaves the cables warmer, so within this model no
+  combination inside the ranges is warmer. The air, sky, roof and surrounding
+  temperatures and the view shares are stated values and have no row.
+- **Refusals.** `OutsideRange` names the table that was left and says nothing
+  about an equilibrium beyond it. `NotConverged` is a numerical outcome only.
+  Several cables in free air, cables that do not fit, and raceways beside each
+  other are not modelled. Where the surface is so close to the air's
+  temperature that the Rayleigh number is below the correlation's domain, the
+  film's loss is taken as zero and no film is reported.
+- **Cancellation.** `Cx` is polled before every evaluation of the map.
+- **Tests** (`tests/cable_temperature.rs`): bare and layered cables against a
+  separately written heat balance; the raceway's network by hand for 1 to 9
+  cables, with each cable solved alone as the planted mistake; added heat with
+  the geometry fixed; 256 corners of the uncertainty ranges below the upper
+  temperatures; the lowest of three equilibria; a roof's balance with and
+  without wind, by hand; every missing row; refusals.
+- **No claim:** steady state only; long, straight, horizontal cables; one
+  temperature around each surface; no buoyancy and wind together, wind along
+  the cable, burial, thermal insulation around the cable, or heat along the conductor; nothing about a rating or
+  about how stable an equilibrium is.
 
 ## Compartment-fire correlation rung and public comparison data
 

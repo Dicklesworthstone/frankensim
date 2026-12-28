@@ -21,6 +21,9 @@ mod natural;
 mod enclosed;
 mod sensitivity;
 
+/// Steady temperatures of round cables, alone or in one raceway, in still air
+/// or on a roof.
+pub mod cable;
 /// Finite sections of the original mean flat-plate and duct relations.
 pub mod developing;
 /// Quasi-steady constant-section fins with an explicit physical tip boundary.
