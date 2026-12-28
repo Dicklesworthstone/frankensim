@@ -5,7 +5,7 @@ import numpy as np
 
 import relief_room as relief
 from late_reflections import distant_images
-from room_boundary import OCTAVES, air_propagation, pressure_trains, tabulated_wall
+from room_boundary import air_propagation, pressure_trains, tabulated_wall
 
 RATE = 48000
 # A press shop: brick between steel columns, crates on the floor, roof beams, the press on a bare plinth.
@@ -68,9 +68,19 @@ class Shop(unittest.TestCase):
         h, course = relief.scattered_paths(SHOP, PRESS, AXIS, hatch, [EAR], reach=250., rays=12000, humidity=None)
         f = np.fft.rfftfreq(h.shape[1], 1/RATE)
         power = abs(np.fft.rfft(h[0]))**2
-        for b, centre in enumerate(OCTAVES):
+        for b, centre in enumerate(relief.BANDS):
             got = power[(f > centre*.8) & (f < centre*1.25)].mean()
             self.assertAlmostEqual(got/course[0, b].sum(), 1, delta=.35)
+
+    def test_scattered_sound_follows_the_source_above_the_tables(self):
+        """A press muffled above 6 kHz: a tenth of the pressure at eight of the nine frequencies of the 8 kHz octave."""
+        def muffled(angle, f):
+            return np.where(f < 6000, 1., .1)
+        plain, dull = (abs(np.fft.rfft(relief.scattered_paths(SHOP, PRESS, AXIS, beam, [EAR], reach=60., rays=3000, humidity=None)[0][0]))**2
+                       for beam in (even, muffled))
+        f = np.arange(len(plain))*RATE/(2*(len(plain)-1))
+        self.assertLess(abs(plain-dull)[f < 3900].max(), 1e-3*plain.max())
+        self.assertAlmostEqual(dull[f > 8000].sum()/plain[f > 8000].sum(), (1+8*.01)/9, delta=.02)
 
     def test_smooth_surfaces_scatter_nothing(self):
         flat = relief.Room(SHOP.size, *(relief.Surface(BRICK),)*3)

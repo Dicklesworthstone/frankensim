@@ -26,18 +26,19 @@ from room_boundary import (OCTAVES, air_propagation, floor_landings, patched_flo
 
 SPEED, DENSITY = 343.23, 1.2041     # air at 20 C [m/s, kg/m3]
 COSINES = 65
+BANDS = *OCTAVES, 8000.     # a source goes on narrowing and weakening where the absorption tables end
 
 
 @dataclass(frozen=True)
 class Surface:
-    """Diffuse absorption at 125 Hz to 4 kHz; share and depth [m] of the raised level."""
+    """Diffuse absorption at 125 Hz to 4 kHz, the last value also above; share and depth [m] of the raised level."""
     absorption: tuple
     share: float = 0.
     depth: float = 0.
 
     def scattered(self):
-        """Octave means of the scattered part against the cosine of incidence, (6, 65)."""
-        f = np.array(OCTAVES)[:, None, None]*2**np.linspace(-.5, .5, 33)[:, None]
+        """Octave means of the scattered part against the cosine of incidence, (7, 65)."""
+        f = np.array(BANDS)[:, None, None]*2**np.linspace(-.5, .5, 33)[:, None]
         phase = 2*np.pi*f*self.depth*np.linspace(0, 1, COSINES)/SPEED
         return (4*self.share*(1-self.share)*np.sin(phase)**2).mean(axis=1)
 
@@ -70,8 +71,8 @@ class Room:
 
 
 def _beam_energy(beam):
-    """p^2 r^2 for unit volume acceleration, octave means by degree from the axis, (6, 181)."""
-    f = np.array(OCTAVES)[:, None]*2**np.linspace(-.5, .5, 9)
+    """p^2 r^2 for unit volume acceleration, octave means by degree from the axis, (7, 181)."""
+    f = np.array(BANDS)[:, None]*2**np.linspace(-.5, .5, 9)
     p = np.array([beam(a, f.ravel()).reshape(f.shape) for a in np.radians(np.arange(181))])
     return (DENSITY/(4*np.pi))**2*(p**2).mean(axis=2).T
 
@@ -126,9 +127,9 @@ def trace(room, source, axis, energy, receivers, absorbed, scattered, rays, reac
 
 
 def _octave_windows(freqs):
-    """Six windows whose squares add to one at every frequency."""
-    x = np.clip(np.log2(np.maximum(freqs, 1e-9)/OCTAVES[0]), 0, 5)
-    return np.array([np.cos(np.pi/2*np.clip(abs(x-b), 0, 1)) for b in range(6)])
+    """One window a band; their squares add to one at every frequency."""
+    x = np.clip(np.log2(np.maximum(freqs, 1e-9)/BANDS[0]), 0, len(BANDS)-1)
+    return np.array([np.cos(np.pi/2*np.clip(abs(x-b), 0, 1)) for b in range(len(BANDS))])
 
 
 def _aired(h, rate, humidity, block=512):
@@ -151,14 +152,14 @@ def scattered_paths(room, source, axis, beam, receivers, *, reach, rays=40000, r
     axis = np.asarray(axis, float)/np.linalg.norm(axis)
     energy = _beam_energy(beam)
     faces = room.surfaces()
-    absorbed = np.array([s.absorption for s in faces], float)
+    absorbed = np.array([(*s.absorption, s.absorption[-1]) for s in faces], float)
     part = np.array([s.scattered() for s in faces])
     count = int((reach/SPEED+.05)*rate)
     step = rate//100
     out = np.zeros((len(receivers), count))
-    course = np.zeros((len(receivers), 6, count//step+1))
+    course = np.zeros((len(receivers), len(BANDS), count//step+1))
     windows = _octave_windows(np.fft.rfftfreq(2*count, 1/rate))
-    for b in range(6):
+    for b in range(len(BANDS)):
         rng = np.random.default_rng([seed, b])
         t, e = trace(room, source, axis, energy[b], receivers, absorbed[:, b], part[:, b], rays, reach, rng)
         sign = rng.choice([-1., 1.], t.shape[1])
