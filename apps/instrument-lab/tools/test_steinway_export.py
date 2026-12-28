@@ -1,9 +1,10 @@
-"""G0. Nodal shapes recovered from samples inside a triangle mesh."""
+"""G0. Nodal shapes recovered from samples inside a triangle mesh, and the
+key points of a solved performance."""
 import unittest
 
 import numpy as np
 
-from steinway_export import nodal_shapes
+from steinway_export import landings, nodal_shapes
 
 
 def panel(n=5):
@@ -52,6 +53,22 @@ class NodalShapes(unittest.TestCase):
     def test_a_field_finer_than_the_mesh_is_refused(self):
         with self.assertRaises(ValueError):
             nodal_shapes(self.points,self.cells,self.weights,np.sin(40*self.at[...,:1]))
+
+
+class Landings(unittest.TestCase):
+    """The lever arm of a solved stroke says where the finger stood."""
+    def setUp(self):
+        self.choices = [{"z":z} for z in (19.3,53.,40.,12.)]
+        self.notes = np.array([((246.-v["z"])/226.,) for v in self.choices],[("arm",float)])
+
+    def test_the_plan_the_action_was_solved_with_is_accepted(self):
+        landings(self.notes,self.choices)
+
+    def test_the_first_fingering_is_refused(self):
+        moved = [dict(v) for v in self.choices]
+        moved[1]["z"] = 72.
+        with self.assertRaisesRegex(ValueError,"1 of 4 strokes, up to 19.0 mm"):
+            landings(self.notes,moved)
 
 
 if __name__ == "__main__":

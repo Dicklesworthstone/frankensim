@@ -177,11 +177,28 @@ def mesh(meta, take, geometry, scale):
     print("FE nodes",len(points),"elements",len(tri),"drawn as",len(nodes),"and",len(cells))
 
 
+def landings(notes, choices):
+    """Refuse a plan whose key points are not those of the solved strokes.
+
+    The fitted wrists move the landing points of the first fingering. The
+    key action keeps the lever arm it was solved with, which gives back the
+    depth of the fingertip on the key: arm = (246 - z)/226, both in mm.
+    """
+    depth = 246.-226.*np.asarray(notes["arm"],float)
+    gap = np.abs(depth-[v["z"] for v in choices])
+    if not np.all(gap<.01):
+        raise ValueError(f"the action was solved with other landing points: {np.sum(gap>=.01)} "
+                         f"of {len(gap)} strokes, up to {gap.max():.1f} mm")
+
+
 def score(meta, plan, action, count):
     choices = json.loads((plan/"fingers.json").read_text())
     with (PHRASE/"op58-score.tsv").open() as f:
         bars = {r["id"]:int(r["bar"]) for r in csv.DictReader(f,delimiter="\t")}
     ticks, notes, ids, hits = [],[],[],{}
+    if len(choices)!=len(action.notes):
+        raise ValueError("mismatched hands")
+    landings(action.notes,choices)
     for i,(a,v) in enumerate(zip(action.notes,choices,strict=True)):
         if a["key"]!=v["key"] or a["digit"]!=v["digit"]:
             raise ValueError("mismatched hands")
