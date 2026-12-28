@@ -218,6 +218,8 @@ fn a_rejected_load_leaves_the_subtransient_voltage() {
 
 #[test]
 fn excitation_labels_are_exact() {
+    let labels = Excitation::ALL.map(Excitation::label);
+    assert_eq!(labels, ["shunt", "PMG", "AREP"]);
     for kind in Excitation::ALL {
         assert_eq!(kind.label().parse::<Excitation>().unwrap(), kind);
     }

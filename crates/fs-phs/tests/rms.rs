@@ -281,6 +281,17 @@ fn the_running_speed_balances_the_torques() {
         1e-11,
         "steady_torque",
     );
+    // At its rating, 25 hp (18,650 W): the slip where the circuit converts
+    // that power, solved in a separate program.
+    let rated = motor(constant(102.943_999_725_963_37));
+    let at = rated.steady_speed_rad_s(phase_v()).unwrap().unwrap();
+    near(
+        rated.slip(at),
+        0.038_882_079_394_203_07,
+        1e-11,
+        "rated_slip",
+    );
+    near(102.943_999_725_963_37 * at, 18_650.0, 1e-11, "rated_power");
     // Speeds a little to either side come back to it.
     for start in [0.9 * WS, WS] {
         let (_, settled) = drive(&m, start, phase_v(), 1e-3, 5.0);

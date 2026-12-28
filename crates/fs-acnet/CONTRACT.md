@@ -849,8 +849,9 @@ execution contexts).
     loads on one floating point gave `F = 0` at 1e10 V, where the currents
     miss balance by all 3,300 VA of load. A point is refused
     (`UnresolvedBalance`) when `EPSILON` times the terms of a row of `F`,
-    times that group's voltage, exceeds one percent of the loads' power.
-    The continuation's corrector applies the same rule.
+    times that group's voltage, exceeds one percent of the loads' power, or
+    where a load's squared voltage overflows and its law gives 0 A. One
+    function holds the rule for Newton and the continuation's corrector.
   - Newton runs when the fixed point meets the tolerances at no iterate
     within its cap (from its last iterate), and when it settles at a point
     that puts a load with a constant-current or constant-power share below

@@ -339,6 +339,12 @@ fn a_worst_value_inside_the_range_is_found_where_both_ends_miss_it() {
         })
         .expect("the search has a result")
     };
+    let ends = with_cx(|cx| [0.5, 2.0].map(|ohm| watts(cx, ohm)));
+    verdict(
+        "inside/both_ends_are_equal",
+        ends.iter().all(|w| (w - 3200.0).abs() < 1e-8),
+        &format!("{ends:?} W"),
+    );
     let corners = run(Method::Corners);
     verdict(
         "inside/corners_miss_it",

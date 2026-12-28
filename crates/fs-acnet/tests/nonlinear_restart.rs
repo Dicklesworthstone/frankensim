@@ -217,11 +217,117 @@ fn a_state_only_rounding_balances_is_refused() {
             got,
             Err(AcNetError::NonConvergence {
                 stage: NonlinearStage::Newton,
+                // Given only to an iterate that met both tolerances.
+                cause: NonConvergenceCause::UnresolvedBalance,
                 fixed_point_iterations: 30,
                 ..
             })
         ),
         &format!("{got:?}"),
+    );
+}
+
+/// Two constant-power loads in series between two 120 V lines of opposite
+/// sign, as a lost neutral leaves them.
+fn series(watts: [f64; 2], ohms: [f64; 2]) -> NetworkSpec {
+    let mut elements = Vec::new();
+    for (i, volts) in [120.0, -120.0].into_iter().enumerate() {
+        let (s, l) = (format!("s{i}"), format!("l{i}"));
+        elements.push(Element {
+            id: format!("v{i}"),
+            kind: ElementKind::IdealSource {
+                pos: s.clone(),
+                neg: "gnd".into(),
+                emf: C64::new(volts, 0.0),
+            },
+        });
+        elements.push(Element {
+            id: format!("z{i}"),
+            kind: ElementKind::Impedance {
+                a: s,
+                b: l.clone(),
+                z: C64::new(ohms[i], ohms[i] / 4.0),
+            },
+        });
+        let (a, b) = if i == 0 {
+            (l, "mid".into())
+        } else {
+            ("mid".into(), l)
+        };
+        elements.push(Element {
+            id: format!("load{i}"),
+            kind: ElementKind::ZipLoad {
+                a,
+                b,
+                v_ref_v: 120.0,
+                s_ref_va: C64::new(watts[i], 0.0),
+                zip_p: [0.0, 0.0, 1.0],
+                zip_q: [0.0, 0.0, 1.0],
+                v_min_v: 40.0,
+            },
+        });
+    }
+    NetworkSpec {
+        frequency_hz: 60.0,
+        convention: PhasorConvention::ACNET,
+        reference: "gnd".into(),
+        nodes: ["gnd", "s0", "s1", "l0", "l1", "mid"]
+            .map(String::from)
+            .to_vec(),
+        elements,
+    }
+}
+
+/// One current passes both loads, so their voltages are as their powers, and
+/// together they are one load of `P` behind `R + jX` at 240 V:
+/// `U^4 + (2PR - 240^2) U^2 + P^2 (R^2 + X^2) = 0`, the upper root.
+fn series_by_hand(watts: [f64; 2], ohms: [f64; 2]) -> [f64; 2] {
+    let (p, r) = (watts[0] + watts[1], ohms[0] + ohms[1]);
+    let half = 0.5 * 240.0_f64.mul_add(240.0, -2.0 * p * r);
+    let z_sq = r * r * (1.0 + 1.0 / 16.0);
+    let together = (half + (half * half - p * p * z_sq).sqrt()).sqrt();
+    watts.map(|w| together * w / p)
+}
+
+/// Newton stalls on these from the fixed point's last iterate and settles
+/// from the linear solve. On the last it met both tolerances at 2.8e204 V,
+/// where the loads' law overflows, and reported that point.
+#[test]
+fn two_loads_in_series_settle_at_their_closed_form() {
+    let mut restarted = 0;
+    for (name, watts, ohms, fixed_point, depth) in [
+        ("series-1", [800.0, 500.0], [0.5, 0.5], 50, 8),
+        ("series-2", [1200.0, 700.0], [0.8, 0.3], 50, 4),
+        ("series-3", [1000.0, 600.0], [0.8, 0.3], 100, 4),
+        ("series-4", [1500.0, 1000.0], [0.5, 0.5], 100, 8),
+    ] {
+        let controls = NonlinearControls {
+            voltage_tol_v: 1e-7,
+            power_tol_va: POWER_TOL_VA,
+            fixed_point_max_iterations: fixed_point,
+            anderson_depth: depth,
+            newton_max_iterations: 40,
+        };
+        let got = in_cx(|cx| solve_nonlinear(&series(watts, ohms), &controls, cx))
+            .expect("the restart settles");
+        let mid = node(&got, "mid");
+        let across = [node(&got, "l0") - mid, mid - node(&got, "l1")].map(C64::abs);
+        let by_hand = series_by_hand(watts, ohms);
+        verdict(
+            &format!("{name}/closed-form"),
+            across
+                .iter()
+                .zip(by_hand)
+                .all(|(v, want)| (v - want).abs() < 1e-6),
+            &format!("{across:?} V against {by_hand:?} V"),
+        );
+        restarted += usize::from(got.restarted_from_linear_solve);
+    }
+    // All four needed it when they were recorded.
+    verdict(
+        "series/restarts-happen",
+        restarted >= 2,
+        &format!("{restarted} of 4 restarted"),
     );
 }
 

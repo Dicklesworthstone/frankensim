@@ -357,6 +357,10 @@ pub(crate) fn power_mismatch(x: &[C64], residual: &[C64]) -> (f64, Option<usize>
 /// [`UNRESOLVED_SHARE`] of the power the loads take there; `None` when the
 /// balance resolves the loads, or when they take nothing.
 ///
+/// A load's law divides by its squared voltage. Where that overflows, past
+/// about 1e154 V, the law gives 0 A whatever the load draws, so such a point
+/// is unresolved too.
+///
 /// Rounding is estimated as `f64::EPSILON` times the terms each row of the
 /// residual adds, the stamped `y_ref` of each load and its terminals'
 /// voltages included.
@@ -368,8 +372,10 @@ pub(crate) fn unresolved_balance(
     let vg = net.group_voltages(x);
     let mut scale = net.kcl_scale(x);
     let mut power = 0.0;
+    let mut lost = false;
     for load in loads {
         let v = load_voltage(load, &vg);
+        lost |= !v.norm_sq().is_finite();
         power += v.abs() * load.law.current(v).abs();
         let terminals: f64 = load.site.groups.iter().map(|&g| vg[g].abs()).sum();
         for (u, _) in ends(net, load) {
@@ -384,7 +390,33 @@ pub(crate) fn unresolved_balance(
         .map(|(s, v)| f64::EPSILON * s * v.abs())
         .enumerate()
         .max_by(|a, b| a.1.total_cmp(&b.1))?;
-    (power > 0.0 && rounding_va > UNRESOLVED_SHARE * power).then_some((u, rounding_va))
+    let hidden = power > 0.0 && rounding_va > UNRESOLVED_SHARE * power;
+    (lost || hidden).then_some((u, rounding_va.min(f64::MAX)))
+}
+
+/// What the acceptance test says of an iterate.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Settled {
+    /// A tolerance is not met.
+    NotYet,
+    /// Both are met, but [`unresolved_balance`] holds there.
+    Unresolved(usize, f64),
+    Here,
+}
+
+/// The acceptance test of Newton and of the continuation's corrector.
+pub(crate) fn settled(
+    net: &FactoredNetwork,
+    loads: &[Load<'_>],
+    x: &[C64],
+    update: f64,
+    mismatch: f64,
+    controls: &NonlinearControls,
+) -> Settled {
+    if !(update <= controls.voltage_tol_v && mismatch <= controls.power_tol_va) {
+        return Settled::NotYet;
+    }
+    unresolved_balance(net, loads, x).map_or(Settled::Here, |(u, va)| Settled::Unresolved(u, va))
 }
 
 /// `||F||^2`, the line search's merit.
@@ -614,8 +646,9 @@ pub(crate) fn newton(
         };
         cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
         let update = max_abs(&dx);
-        if update <= controls.voltage_tol_v && mismatch <= controls.power_tol_va {
-            if let Some((u, rounding_va)) = unresolved_balance(net, loads, &x) {
+        match settled(net, loads, &x, update, mismatch, controls) {
+            Settled::NotYet => {}
+            Settled::Unresolved(u, rounding_va) => {
                 return Err(AcNetError::NonConvergence {
                     stage: NonlinearStage::Newton,
                     cause: NonConvergenceCause::UnresolvedBalance,
@@ -625,14 +658,16 @@ pub(crate) fn newton(
                     mismatch: rounding_va,
                 });
             }
-            let met = Met {
-                stage: NonlinearStage::Newton,
-                fixed_point_iterations,
-                newton_iterations: k,
-                update,
-                mismatch,
-            };
-            return finish(net, loads, &x, controls, &met, cx);
+            Settled::Here => {
+                let met = Met {
+                    stage: NonlinearStage::Newton,
+                    fixed_point_iterations,
+                    newton_iterations: k,
+                    update,
+                    mismatch,
+                };
+                return finish(net, loads, &x, controls, &met, cx);
+            }
         }
         let Some(step) = line_search(net, loads, &x, &dx, &residual, cx)? else {
             return Err(fail(NonConvergenceCause::LineSearchStall, k, &x, &residual));
@@ -1033,6 +1068,29 @@ mod tests {
         assert!(rounding_va > 33.0, "{rounding_va}");
         assert_eq!(unresolved_balance(&net, &loads, &at(1.0)), None);
         assert_eq!(unresolved_balance(&net, &[], &at(-1e10)), None);
+        // Past 1e154 V the law's own division overflows, and the loads seem
+        // to take nothing.
+        assert_eq!(loads[0].law.current(C64::new(1e204, 0.0)), C64::ZERO);
+        let (_, rounding_va) =
+            unresolved_balance(&net, &loads, &at(-1e204)).expect("the law is lost there");
+        assert!(rounding_va.is_finite());
+        // The two tolerances settle none of these points by themselves.
+        let controls = NonlinearControls {
+            voltage_tol_v: 1e-7,
+            power_tol_va: 1e-7,
+            fixed_point_max_iterations: 0,
+            anderson_depth: 0,
+            newton_max_iterations: 1,
+        };
+        let says = |star: f64, update: f64, mismatch: f64| {
+            settled(&net, &loads, &at(star), update, mismatch, &controls)
+        };
+        assert_eq!(says(1.0, 1e-8, 1e-8), Settled::Here);
+        assert!(matches!(says(-1e10, 0.0, 0.0), Settled::Unresolved(..)));
+        assert!(matches!(says(-1e204, 0.0, 0.0), Settled::Unresolved(..)));
+        for (update, mismatch) in [(1e-6, 0.0), (0.0, 1e-6), (f64::NAN, 0.0), (0.0, f64::NAN)] {
+            assert_eq!(says(1.0, update, mismatch), Settled::NotYet);
+        }
     }
 
     #[test]

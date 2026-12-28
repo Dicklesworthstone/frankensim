@@ -72,9 +72,9 @@ use fs_math::c64::C64;
 
 use crate::nonlinear::{
     BranchId, DynamicStability, Load, MODEL, NONLINEAR_PREDICATES, NonConvergenceCause,
-    NonlinearControls, NonlinearReport, NonlinearStage, below_floor, check_controls,
+    NonlinearControls, NonlinearReport, NonlinearStage, Settled, below_floor, check_controls,
     dense_jacobian, ends, injection_by, jacobian_scaled, load_voltage, loads, max_abs,
-    newton_step_scaled, power_mismatch, unresolved_balance,
+    newton_step_scaled, power_mismatch, settled,
 };
 use crate::solve::{FactoredNetwork, ModelLabels, factor_nonlinear};
 use crate::{
@@ -704,19 +704,22 @@ impl Trace<'_, '_> {
                 return Ok(None);
             };
             let update = max_abs(&dx);
-            if update <= k.controls.voltage_tol_v && mismatch <= k.controls.power_tol_va {
-                if let Some((u, rounding_va)) = unresolved_balance(k.net, k.loads, &p.x) {
+            match settled(k.net, k.loads, &p.x, update, mismatch, k.controls) {
+                Settled::NotYet => {}
+                Settled::Unresolved(u, rounding_va) => {
                     self.last.cause = NonConvergenceCause::UnresolvedBalance;
                     self.last.worst = Some(u);
                     self.last.mismatch = rounding_va;
                     return Ok(None);
                 }
-                return Ok(Some(Corrected {
-                    point: p,
-                    iterations,
-                    update,
-                    mismatch,
-                }));
+                Settled::Here => {
+                    return Ok(Some(Corrected {
+                        point: p,
+                        iterations,
+                        update,
+                        mismatch,
+                    }));
+                }
             }
             for (v, d) in p.x.iter_mut().zip(&dx) {
                 *v = *v + *d;

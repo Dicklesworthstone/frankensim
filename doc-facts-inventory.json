@@ -900,6 +900,7 @@
     "crates/fs-cli/tests/acnet_generator_cli.rs",
     "crates/fs-cli/tests/acnet_generator_fault_cli.rs",
     "crates/fs-cli/tests/acnet_harmonic_cli.rs",
+    "crates/fs-cli/tests/acnet_harmonic_oracle_cli.rs",
     "crates/fs-cli/tests/acnet_inverter_cli.rs",
     "crates/fs-cli/tests/acnet_islands_cli.rs",
     "crates/fs-cli/tests/acnet_labels_cli.rs",

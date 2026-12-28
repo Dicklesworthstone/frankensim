@@ -149,6 +149,75 @@ fn a_mixed_corner_is_found_and_its_reduced_case_replays_in_acnet() {
     );
 }
 
+/// The two numbers of the pair after `key`.
+fn pair_after(text: &str, key: &str) -> [f64; 2] {
+    let at = text.find(key).unwrap_or_else(|| panic!("{key} in {text}")) + key.len();
+    let end = text[at..].find(']').expect("a pair ends");
+    let mut parts = text[at..at + end].split(',').map(|n| n.trim().parse());
+    [(); 2].map(|()| parts.next().expect("two numbers").expect("a number"))
+}
+
+/// The reduced case of `out` changes `dimension` alone, and `frankensim acnet`
+/// gives its value again: the magnitude of the pair at `key` after `row`.
+fn replays(case: &str, out: &fs_cli::CommandOutput, dimension: &str, row: &str, key: &str) {
+    verdict(&format!("{case}/exit"), out.exit_code == 0, &out.stderr);
+    let small = object_after(&out.stdout, "\"minimal_case\":");
+    verdict(
+        &format!("{case}/one_input_changed"),
+        small.contains(&format!("\"changed\":[\"{dimension}\"]")),
+        small,
+    );
+    let again = run(
+        "acnet",
+        &format!("{case}_replay"),
+        object_after(small, "\"request\":"),
+    );
+    verdict(
+        &format!("{case}/replay_exit"),
+        again.exit_code == 0,
+        &again.stderr,
+    );
+    let found = &again.stdout[again.stdout.find(row).expect("the row")..];
+    let [re, im] = pair_after(found, key);
+    let reported = number_after(small, "\"value\":");
+    verdict(
+        &format!("{case}/replay"),
+        (re.hypot(im) - reported).abs() <= 1e-12 * reported,
+        &format!("{re} + j{im} replayed, {reported} reported"),
+    );
+}
+
+/// FE App. B.13: a fault to the case, where only the return is long.
+#[test]
+fn a_touch_voltage_at_a_mixed_corner_is_found_and_replays() {
+    let elements = [
+        source("v", "s", 120.0),
+        impedance("source", "s", "p", [0.1, 0.0]),
+        impedance("line", "p", "case", [0.1, 0.0]),
+        impedance("return", "case", "g", [0.1, 0.0]),
+    ]
+    .join(",");
+    let leg = |id: &str| {
+        format!(
+            r#"{{"id":"{id}_ohm","unit":"ohm","lo":0.1,"hi":1,"nominal":0.1,"sets":[{{"element":"{id}","field":["z",0],"factor":1,"offset":0}}]}}"#
+        )
+    };
+    let body = request(
+        &network(r#"["g","s","p","case"]"#, &elements, ""),
+        &format!("{},{}", leg("line"), leg("return")),
+        NORMAL,
+        r#""quantity":{"kind":"voltage","between":["case","g"]},"objective":"maximize","limit":60,"method":{"kind":"direct"},"max_evaluations":200"#,
+    );
+    let out = run("extremum", "touch", &body);
+    let worst = object_after(&out.stdout, "\"worst\":");
+    verdict(
+        "touch/value",
+        (number_after(worst, "\"value\":") - 100.0).abs() < 1e-9,
+        worst,
+    );
+    replays("touch", &out, "return_ohm", "{\"node\":\"case\"", "\"v\":[");
+}
+
 #[test]
 fn a_search_that_finds_no_counterexample_says_only_what_it_covered() {
     let rest = NEUTRAL.replace("\"limit\":1.0", "\"limit\":2.0");
@@ -196,6 +265,17 @@ fn the_x_over_r_of_a_source_moves_both_parts_of_its_impedance() {
         ) && out.stdout.contains("\"limit\":null")
             && out.stdout.contains("\"beyond_limit\":null"),
         "two ends of a range are not a bound",
+    );
+    let limited = body.replace(
+        r#""objective":"maximize""#,
+        r#""objective":"maximize","limit":0.6"#,
+    );
+    replays(
+        "x_over_r",
+        &run("extremum", "x_over_r_limited", &limited),
+        "source_x_over_r",
+        "{\"id\":\"line\"",
+        "\"currents_into_terminals\":[[",
     );
 }
 

@@ -4,6 +4,8 @@
 //!   labels as they were.
 //! - Two starts of one request that settle at two speeds.
 //! - A motor that starts on a generator set, with the dips.
+//! - A regulator with a 30 s delay, which taps once, 30 s after the voltage
+//!   leaves its band.
 //! - A static stall bracket as a start, blocks of another state, and malformed
 //!   requests are refused with their codes.
 //!
@@ -287,6 +289,37 @@ fn a_motor_start_on_a_generator_reports_its_dips() {
         near(bus, phase) && !r.contains("\"motors\":[{\"id\":\"m\""),
         &format!("{bus} V"),
     );
+}
+
+#[test]
+fn a_regulator_waits_out_its_delay_and_taps_once() {
+    const LINE: &str = r#"{"id":"s","kind":"ideal_source","pos":"a","neg":"gnd","emf":[240,0]},
+{"id":"r","kind":"step_regulator","source":"a","load":"b","common":"gnd","ratio_per_step":0.00625,"tap":0,"z_ohm":[0.001,0]},
+{"id":"load","kind":"impedance","a":"b","b":"gnd","z":[20,0]},
+{"id":"idle","kind":"impedance","a":"c","b":"gnd","z":[1,0]}"#;
+    // The source falls at 1 s to a voltage that one tap brings back.
+    let taps = |name: &str, volts: f64| {
+        let block = format!(
+            r#""dynamics":{{"motors":[],"disconnected":[],
+"regulators":[{{"element":"r","tap_min":-16,"tap_max":16,"setpoint_v":240,"bandwidth_v":3,"line_drop_ohm":[0,0],"delay_s":30,"repeat_delay_s":5}}],
+"events":[{{"time_s":1,"source":"s","emf_v":[{volts},0]}}],"watched":["load"],"initial_states":[{{"id":"steady","from":"equilibrium"}}],
+"settled":{{"over_s":35,"within":0.0001}},"horizon_s":75,"sample_s":0.5,"tolerance":1e-6,"emf_tol_v":1e-9,"max_solves":100000}}"#
+        );
+        let r = run(name, "", LINE, &[&block]);
+        let list = at(receipt(&r), &["dynamics", "tap_changes"]);
+        list[..=list.find(']').expect("the list's end")].to_string()
+    };
+    let one = taps("tap", 237.5);
+    verdict(
+        "tap/once-after-its-delay",
+        one.matches("\"time_s\":").count() == 1
+            && one.ends_with(",\"element\":\"r\",\"tap\":1}]")
+            && (number(&one, &["time_s"]) - 31.0).abs() < 1e-9,
+        &one,
+    );
+    // Still inside the band: nothing to wait for.
+    let none = taps("no_tap", 239.0);
+    verdict("tap/none-inside-the-band", none == "[]", &none);
 }
 
 #[test]
