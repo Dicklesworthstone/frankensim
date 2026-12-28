@@ -501,12 +501,12 @@ pub(crate) fn sort_usize_by(
             let end = (i + 2 * width).min(n);
             let (mut l, mut r, mut k) = (i, mid, i);
             while l < mid && r < end {
-                if cmp(xs[l], xs[r]) != core::cmp::Ordering::Greater {
-                    buf[k] = xs[l];
-                    l += 1;
-                } else {
+                if cmp(xs[l], xs[r]) == core::cmp::Ordering::Greater {
                     buf[k] = xs[r];
                     r += 1;
+                } else {
+                    buf[k] = xs[l];
+                    l += 1;
                 }
                 k += 1;
             }
