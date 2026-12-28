@@ -207,6 +207,12 @@ impl Mesh {
         }
     }
 
+    /// Whether the tet that was found in slot `t` is still in the mesh. A slot is only written for
+    /// a new tet, and every tet an insertion makes has the new vertex, so none ever comes back.
+    pub(crate) fn still_holds(&self, t: u32, tet: [u32; 4]) -> bool {
+        self.alive[t as usize] && self.tets[t as usize] == tet
+    }
+
     fn kill(&mut self, t: u32) {
         self.alive[t as usize] = false;
         self.free.push(t);
@@ -1200,6 +1206,66 @@ impl Tetrahedralization {
             }
         }
         AuditReport { violations }
+    }
+}
+
+#[cfg(test)]
+mod slots {
+    use super::*;
+    use fs_exec::{Budget, CancelGate, ExecMode, StreamKey};
+    use std::collections::BTreeSet;
+
+    /// Refinement asks a slot whether its tet is still there, instead of sorting the whole mesh
+    /// after every point. Both must say the same after every insertion, also once slots are reused.
+    #[test]
+    fn a_slot_holds_its_tet_exactly_as_long_as_the_mesh_does() {
+        let gate = CancelGate::new();
+        let pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
+        pool.scope(|arena| {
+            let key = StreamKey {
+                seed: 0,
+                kernel_id: 0,
+                tile: 0,
+                iteration: 0,
+            };
+            let cx = Cx::new(&gate, arena, key, Budget::INFINITE, ExecMode::Deterministic);
+            // Points on no common plane or sphere: three irrational steps through the unit cube.
+            let spot = |i: u32| {
+                let i = f64::from(i + 1);
+                [0.414_213_6, 0.732_050_8, 0.236_068].map(|step| (i * step).fract())
+            };
+            let first: Vec<Point3> = (0..40)
+                .map(spot)
+                .map(|[x, y, z]| Point3::new(x, y, z))
+                .collect();
+            let mut tetra = delaunay(&first, &cx).expect("points in general position");
+            let sorted = |mut tet: [u32; 4]| {
+                tet.sort_unstable();
+                tet
+            };
+            let found: Vec<(u32, [u32; 4])> = (0..)
+                .zip(tetra.mesh.tets.iter().copied())
+                .filter(|&(t, tet)| tetra.mesh.alive[t as usize] && tet[3] != GHOST)
+                .collect();
+            let (mut gone, mut reused) = (0, false);
+            for i in 40..90 {
+                tetra.mesh.points.push(spot(i));
+                assert!(tetra.mesh.insert(i), "point {i}");
+                let live: BTreeSet<[u32; 4]> = tetra.tets().into_iter().map(sorted).collect();
+                gone = 0;
+                for &(t, tet) in &found {
+                    let holds = tetra.mesh.still_holds(t, tet);
+                    assert_eq!(holds, live.contains(&sorted(tet)), "tet {tet:?} after {i}");
+                    gone += usize::from(!holds);
+                    reused |= !holds && tetra.mesh.alive[t as usize];
+                }
+            }
+            assert!(
+                gone > found.len() / 2 && reused,
+                "{gone} of {} gone",
+                found.len()
+            );
+        });
     }
 }
 

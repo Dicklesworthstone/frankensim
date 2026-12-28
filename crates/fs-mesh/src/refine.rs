@@ -355,21 +355,16 @@ pub(crate) fn refine_constrained_round(
     cx: &Cx<'_>,
 ) -> Result<u32, MeshError> {
     let (stats, split_points) = outputs;
-    let canon = |t: [u32; 4]| {
-        let mut s = t;
-        s.sort_unstable();
-        s
-    };
-    let offenders: Vec<(f64, [u32; 4])> = {
+    let offenders: Vec<(f64, [u32; 4], u32)> = {
         let pts = &tetra.mesh.points;
-        let mut list: Vec<(f64, [u32; 4])> = inside
+        let mut list: Vec<(f64, [u32; 4], u32)> = inside
             .iter()
             .filter_map(|&t| {
                 let tet = tetra.mesh.tets[t as usize];
                 let q: [[f64; 3]; 4] = core::array::from_fn(|k| pts[tet[k] as usize]);
-                radius_edge(&q).map(|r| (r, tet))
+                radius_edge(&q).map(|r| (r, tet, t))
             })
-            .filter(|&(r, _)| r > opts.max_radius_edge)
+            .filter(|&(r, ..)| r > opts.max_radius_edge)
             .collect();
         list.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(b.1.cmp(&a.1)));
         list
@@ -379,18 +374,13 @@ pub(crate) fn refine_constrained_round(
     }
     let edge_floor = opts.min_edge_factor
         * closest_pair(&tetra.mesh.points, (tetra.steiner_from as usize).min(4096));
-    let live_set = |t: &Tetrahedralization| -> std::collections::BTreeSet<[u32; 4]> {
-        t.tets().into_iter().map(canon).collect()
-    };
-    let mut live = live_set(tetra);
     let mut inserted = 0u32;
-    for &(_, tet) in &offenders {
+    for &(_, tet, slot) in &offenders {
         if inserted >= budget {
             break;
         }
         cx.checkpoint()?;
-        let key = canon(tet);
-        if !live.contains(&key) {
+        if !tetra.mesh.still_holds(slot, tet) {
             continue; // killed by an earlier insertion this round
         }
         let pts = &tetra.mesh.points;
@@ -465,7 +455,6 @@ pub(crate) fn refine_constrained_round(
                 stats.hull_facets_split += 1;
                 split_points.push((parent, new_idx));
             }
-            live = live_set(tetra);
         }
     }
     tetra.mesh.stats.tets_final = tetra.tets().len() as u64;
@@ -484,16 +473,16 @@ pub fn refine(
     cx: &Cx<'_>,
 ) -> Result<RefineStats, MeshError> {
     let mut stats = RefineStats::default();
-    let worst_ratio = |t: &Tetrahedralization| -> Vec<(f64, [u32; 4])> {
+    let worst_ratio = |t: &Tetrahedralization| -> Vec<(f64, [u32; 4], u32)> {
         let pts = &t.mesh.points;
-        let mut offenders: Vec<(f64, [u32; 4])> = t
-            .tets()
-            .into_iter()
-            .filter_map(|tet| {
+        let mut offenders: Vec<(f64, [u32; 4], u32)> = (0..)
+            .zip(t.mesh.tets.iter().copied())
+            .filter(|&(slot, tet)| tet[3] != GHOST && t.mesh.still_holds(slot, tet))
+            .filter_map(|(slot, tet)| {
                 let q: [[f64; 3]; 4] = core::array::from_fn(|k| pts[tet[k] as usize]);
-                radius_edge(&q).map(|r| (r, tet))
+                radius_edge(&q).map(|r| (r, tet, slot))
             })
-            .filter(|&(r, _)| r > opts.max_radius_edge)
+            .filter(|&(r, ..)| r > opts.max_radius_edge)
             .collect();
         // Worst first; canonical vertex tuple breaks ties (P2).
         offenders.sort_by(|a, b| b.0.partial_cmp(&a.0).unwrap().then(b.1.cmp(&a.1)));
@@ -503,9 +492,6 @@ pub fn refine(
         let mut s = t;
         s.sort_unstable();
         s
-    };
-    let live_set = |t: &Tetrahedralization| -> std::collections::BTreeSet<[u32; 4]> {
-        t.tets().into_iter().map(canon).collect()
     };
     let initial = worst_ratio(tetra);
     stats.worst_before = initial.first().map_or(0.0, |o| o.0);
@@ -518,14 +504,13 @@ pub fn refine(
     'rounds: while stats.steiner_inserted < opts.max_steiner {
         cx.checkpoint()?;
         let offenders = worst_ratio(tetra);
-        let mut live = live_set(tetra);
         let mut progressed = false;
-        for &(_, tet) in &offenders {
+        for &(_, tet, slot) in &offenders {
             if stats.steiner_inserted >= opts.max_steiner {
                 break;
             }
             let key = canon(tet);
-            if skipped.contains(&key) || !live.contains(&key) {
+            if skipped.contains(&key) || !tetra.mesh.still_holds(slot, tet) {
                 continue; // unrefinable, or killed earlier this round
             }
             let pts = &tetra.mesh.points;
@@ -590,7 +575,6 @@ pub fn refine(
                     stats.hull_facets_split += 1;
                 }
                 progressed = true;
-                live = live_set(tetra);
             } else {
                 skipped.insert(key);
             }
@@ -603,7 +587,7 @@ pub fn refine(
     stats.worst_after = remaining.first().map_or(0.0, |o| o.0);
     stats.unrefinable_remaining = remaining
         .iter()
-        .filter(|(_, t)| skipped.contains(&canon(*t)))
+        .filter(|(_, tet, _)| skipped.contains(&canon(*tet)))
         .count() as u32;
     stats.refinable_remaining = remaining.len() as u32 - stats.unrefinable_remaining;
     tetra.mesh.stats.tets_final = tetra.tets().len() as u64;
