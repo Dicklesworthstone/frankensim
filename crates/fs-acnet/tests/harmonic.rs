@@ -17,13 +17,14 @@
 
 use std::f64::consts::{FRAC_PI_2, FRAC_PI_6, TAU};
 
+use fs_acnet::line::{BundleConductor, ProximityModel, segment_impedance_with};
 use fs_acnet::{
     AcNetError, AngleReference, BackgroundVoltage, BankSide, Connection, CoreType, Element,
     ElementCurrents, ElementKind, HarmonicDomain, HarmonicDomainCause, HarmonicQuantity,
     HarmonicReport, HarmonicSpectrum, HarmonicStudy, InductionMotor, MagnitudeNormalization,
     NetworkReport, NetworkSpec, NonlinearControls, OrderCurrents, PassiveLoad, PassiveModel,
-    PhasorConvention, SpectrumLine, TestBase, ThreePhaseBank, inject_harmonics, solve,
-    solve_nonlinear,
+    PhasorConvention, SpectrumLine, TestBase, ThreePhaseBank, inject_harmonics,
+    inject_harmonics_with_losses, solve, solve_nonlinear,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -985,6 +986,108 @@ fn a_line_heats_by_its_resistance_at_each_order() {
             );
         }
     }
+}
+
+/// Out, back and an idle third conductor side by side, 2 mm apart. Its heat is
+/// held against the power `Re(I^H Z I)` that its impedance takes at each
+/// frequency, which knows nothing of the split between the conductors.
+#[test]
+fn a_bundle_heats_by_what_its_impedance_takes() {
+    let bundle = [0.0, 0.012, 0.024].map(|x| BundleConductor {
+        position_m: [x, 0.0],
+        radius_m: 5e-3,
+        resistivity_ohm_m: 1.9e-8,
+        stranding: None,
+    });
+    let segment = |hz: f64| {
+        segment_impedance_with(&bundle, 30.0, hz, ProximityModel::Multipole).expect("resolved")
+    };
+    let line = |hz: f64| {
+        let ends = |names: [&str; 3]| names.map(String::from).to_vec();
+        let (from, to) = (ends(["s", "gnd", "gnd"]), ends(["a", "n", "g"]));
+        segment(hz).series_element("cable", from, to).expect("fits")
+    };
+    let spec = network(
+        &["gnd", "s", "a", "n", "g"],
+        vec![
+            ideal("v", "s", c(120.0, 0.0)),
+            line(60.0),
+            z("load", "a", "n", c(1.2, 0.0)),
+        ],
+    );
+    let solved = |angle: Option<f64>, stated: bool| {
+        let s = study(vec![spectrum(
+            "load",
+            VOLTAGE,
+            &[(3.0, 60.0, angle), (5.0, 20.0, angle)],
+        )]);
+        let cable = |e: &Element| e.id == "cable";
+        let at = |e: &Element, hz: f64| Ok(cable(e).then(|| line(hz).kind));
+        let loss = |e: &Element, hz: f64| {
+            Ok((stated && cable(e)).then(|| segment(hz).conductor_loss_forms().expect("modelled")))
+        };
+        with_cx(|cx| {
+            let fundamental = solve(&spec, cx).expect("solves");
+            let report = inject_harmonics_with_losses(&spec, &fundamental, &s, &at, &loss, cx)
+                .expect("solves");
+            (fundamental, report)
+        })
+    };
+    let heat = |r: &HarmonicReport| {
+        let cable = r.totals.iter().find(|t| t.id == "cable").expect("cable");
+        cable.heating_w.clone()
+    };
+    let (fundamental, report) = solved(Some(0.3), true);
+    let watts = heat(&report).expect("losses are stated");
+    let cable = fundamental.elements.iter().find(|e| e.id == "cable");
+    let ElementCurrents::Computed(first) = &cable.expect("cable").currents else {
+        panic!("the cable's currents are determined");
+    };
+    let taken = |hz: f64, i: &[C64]| -> f64 {
+        let z = segment(hz).z_ohm;
+        (0..9).map(|e| (i[e / 3].conj() * z[e] * i[e % 3]).re).sum()
+    };
+    let mut hand = taken(60.0, first);
+    for order in [3.0, 5.0] {
+        let i: Vec<C64> = (0..3)
+            .map(|t| phasor(at(&report, order, "cable", t)))
+            .collect();
+        hand += taken(60.0 * order, &i);
+    }
+    near(
+        "bundle_heat/balance",
+        watts.iter().sum::<f64>() / hand,
+        1.0,
+        1e-9,
+    );
+    verdict(
+        "bundle_heat/idle_conductor",
+        watts[2] > 1e-3 * watts[0] && first[2].abs() < 1e-9 * first[0].abs(),
+        &format!("{watts:?} W, idle current {:?} A", first[2]),
+    );
+    // Without angles the same currents are bounds, and so is the heat.
+    let most = heat(&solved(None, true).1).expect("losses are stated");
+    verdict(
+        "bundle_heat/bound",
+        most.iter().zip(&watts).all(|(m, w)| m >= w) && most[0] < 2.0 * watts[0],
+        &format!("at most {most:?} W, {watts:?} W with angles"),
+    );
+    // Planted: resistive coupling with no stated losses has no heat to give.
+    verdict(
+        "bundle_heat/not_stated",
+        heat(&solved(Some(0.3), false).1).is_none(),
+        "the resistances alone do not say it",
+    );
+    let short = with_cx(|cx| {
+        let s = study(vec![spectrum("load", VOLTAGE, &[(3.0, 60.0, None)])]);
+        let loss = |_: &Element, _: f64| Ok(Some(vec![C64::ONE; 9]));
+        inject_harmonics_with_losses(&spec, &fundamental, &s, &|_, _| Ok(None), &loss, cx)
+    });
+    verdict(
+        "bundle_heat/one_form_for_three",
+        matches!(short, Err(AcNetError::BadHarmonicStudy { .. })),
+        &format!("{short:?}"),
+    );
 }
 
 type Change = fn(&mut HarmonicStudy);

@@ -29,6 +29,7 @@
 //! card at the operating temperature. This module never chooses a metal, a
 //! temperature or an arrangement.
 
+use super::proximity::reaction;
 use super::{
     Filament, LineError, RoundSegment, check_positive, internal_impedance,
     partial_inductance_matrix, self_inductance,
@@ -99,6 +100,33 @@ pub struct SegmentImpedance {
     pub r_dc_ohm: Vec<f64>,
     /// The stranding each conductor was computed with, as given.
     pub stranding: Vec<Option<Stranding>>,
+    /// The proximity effect, where the caller asked for it
+    /// ([`segment_impedance_with`]). `z_ohm` then holds it.
+    pub proximity: Option<ProximityEffect>,
+}
+
+/// Whether a segment's impedance holds the proximity effect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ProximityModel {
+    /// Skin effect alone.
+    #[default]
+    NotModelled,
+    /// The multipole reaction of straight, parallel, round conductors
+    /// (`line/proximity.rs`), to the order that resolves it.
+    Multipole,
+}
+
+/// The proximity effect in one segment.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProximityEffect {
+    /// The order the field around each conductor was taken to; 0 for a
+    /// conductor without neighbours.
+    pub order: usize,
+    /// `k` Hermitian `k x k` forms [ohm], one after the other: conductor
+    /// `i`'s loss in the currents of the whole segment.
+    loss_ohm: Vec<C64>,
+    /// Each conductor's resistance with the skin effect alone [ohm].
+    skin_ohm: Vec<f64>,
 }
 
 /// How many roundings of the network's largest voltage a current may amount
@@ -154,6 +182,46 @@ impl SegmentImpedance {
         } else {
             validity
         })
+    }
+
+    /// Each conductor's loss through the proximity effect [W] at RMS
+    /// `currents`, positive from `from` to `to`. It adds to the
+    /// `|I|^2 R` of the skin effect, and a conductor without current has it
+    /// too. `None` where the effect is not modelled, and for currents that
+    /// are not one finite number per conductor.
+    #[must_use]
+    pub fn proximity_loss_w(&self, currents: &[C64]) -> Option<Vec<f64>> {
+        let k = self.conductors();
+        let finite = |i: &C64| i.re.is_finite() && i.im.is_finite();
+        if currents.len() != k || !currents.iter().all(finite) {
+            return None;
+        }
+        let effect = self.proximity.as_ref()?;
+        let loss = |form: &[C64]| -> f64 {
+            form.iter()
+                .enumerate()
+                .map(|(e, z)| (currents[e / k].conj() * *z * currents[e % k]).re)
+                .sum()
+        };
+        Some(effect.loss_ohm.chunks(k * k).map(loss).collect())
+    }
+
+    /// Each conductor's whole loss, skin and proximity effect, as `k`
+    /// Hermitian `k x k` forms [ohm] one after the other: conductor `i`
+    /// loses `sum conj(I_p) form[i k k + p k + q] I_q` watts at RMS currents
+    /// `I`. A harmonic study takes them as its [`crate::LossAt`]. `None`
+    /// where the proximity effect is not modelled: `|I_i|^2 R_i` is the loss
+    /// then.
+    #[must_use]
+    pub fn conductor_loss_forms(&self) -> Option<Vec<C64>> {
+        let k = self.conductors();
+        let effect = self.proximity.as_ref()?;
+        let mut forms = effect.loss_ohm.clone();
+        for (i, r) in effect.skin_ohm.iter().enumerate() {
+            let own = &mut forms[(i * k + i) * k + i];
+            *own = *own + C64::from_re(*r);
+        }
+        Some(forms)
     }
 
     /// Number of conductors `k`.
@@ -235,6 +303,68 @@ pub fn segment_impedance(
     length_m: f64,
     frequency_hz: f64,
 ) -> Result<SegmentImpedance, LineError> {
+    segment_impedance_with(
+        conductors,
+        length_m,
+        frequency_hz,
+        ProximityModel::NotModelled,
+    )
+}
+
+fn outer_area(c: &BundleConductor) -> f64 {
+    PI * c.radius_m * c.radius_m
+}
+
+fn conducting_area(c: &BundleConductor) -> f64 {
+    c.stranding.map_or(outer_area(c), |s| s.area_eff_m2)
+}
+
+/// Add the conductors' reaction on each other to `z_ohm`, which holds the
+/// skin effect alone.
+fn add_proximity(
+    conductors: &[BundleConductor],
+    length_m: f64,
+    omega: f64,
+    z_ohm: &mut [C64],
+) -> Result<ProximityEffect, LineError> {
+    let positions: Vec<[f64; 2]> = conductors.iter().map(|c| c.position_m).collect();
+    let radii: Vec<f64> = conductors.iter().map(|c| c.radius_m).collect();
+    // Uniform over the outer circle, at the stated DC resistance.
+    let spread: Vec<f64> = conductors
+        .iter()
+        .map(|c| c.resistivity_ohm_m * outer_area(c) / conducting_area(c))
+        .collect();
+    let near = reaction(&positions, &radii, &spread, omega)?;
+    let skin_ohm = (0..conductors.len())
+        .map(|i| z_ohm[i * conductors.len() + i].re)
+        .collect();
+    for (z, added) in z_ohm.iter_mut().zip(&near.z) {
+        *z = *z + added.scale(length_m);
+    }
+    Ok(ProximityEffect {
+        order: near.order,
+        loss_ohm: near.loss.iter().map(|z| z.scale(length_m)).collect(),
+        skin_ohm,
+    })
+}
+
+/// [`segment_impedance`] with a stated [`ProximityModel`].
+///
+/// With [`ProximityModel::Multipole`] the reaction of the conductors on each
+/// other, computed for infinitely long ones, is added over the segment's
+/// length. A stranded conductor counts as one round conductor of its outer
+/// radius and its DC resistance.
+///
+/// # Errors
+/// Those of [`segment_impedance`], and for the multipole model
+/// [`LineError::ProximityOutsideRange`], [`LineError::ProximityNotResolved`]
+/// (bare conductors that touch, or nearly) and [`LineError::TooMany`].
+pub fn segment_impedance_with(
+    conductors: &[BundleConductor],
+    length_m: f64,
+    frequency_hz: f64,
+    proximity: ProximityModel,
+) -> Result<SegmentImpedance, LineError> {
     if conductors.is_empty() {
         return Err(LineError::NotPositive {
             field: "conductors",
@@ -300,14 +430,13 @@ pub fn segment_impedance(
         };
         z_ohm[i * k + i] = z_ohm[i * k + i] + internal.scale(segment.axis.length());
     }
+    let proximity = match proximity {
+        ProximityModel::NotModelled => None,
+        ProximityModel::Multipole => Some(add_proximity(conductors, length_m, omega, &mut z_ohm)?),
+    };
     let r_dc_ohm = conductors
         .iter()
-        .map(|c| {
-            let area = c
-                .stranding
-                .map_or(PI * c.radius_m * c.radius_m, |s| s.area_eff_m2);
-            c.resistivity_ohm_m * length_m / area
-        })
+        .map(|c| c.resistivity_ohm_m * length_m / conducting_area(c))
         .collect();
     Ok(SegmentImpedance {
         length_m,
@@ -315,6 +444,7 @@ pub fn segment_impedance(
         z_ohm,
         r_dc_ohm,
         stranding: conductors.iter().map(|c| c.stranding).collect(),
+        proximity,
     })
 }
 
@@ -367,12 +497,18 @@ pub fn bundle_current_imbalance(currents: &[C64]) -> Option<f64> {
 /// vocabulary.
 pub type Label = (&'static str, &'static str);
 
-/// Proximity effect is not in any FS-K3 nonmagnetic result
-/// (B-W1-LINE-PROX).
+/// The segment's impedance leaves the proximity effect out.
 pub const PROXIMITY_NOT_MODELLED: Label = ("proximity", "not_modelled");
+
+/// The segment's impedance holds the proximity effect
+/// ([`ProximityModel::Multipole`]).
+pub const PROXIMITY_MULTIPOLE: Label = ("proximity", "multipole");
 
 /// AC resistance is the skin effect alone.
 pub const AC_RESISTANCE_SKIN_ONLY: Label = ("ac_resistance", "skin_only");
+
+/// AC resistance is the skin and the proximity effect.
+pub const AC_RESISTANCE_SKIN_AND_PROXIMITY: Label = ("ac_resistance", "skin_and_proximity");
 
 /// Each straight segment is stamped alone: no mutual coupling to the
 /// route's other segments.
@@ -387,11 +523,11 @@ impl SegmentImpedance {
     /// The labels every bundle segment carries.
     #[must_use]
     pub fn labels(&self) -> [Label; 3] {
-        [
-            PROXIMITY_NOT_MODELLED,
-            AC_RESISTANCE_SKIN_ONLY,
-            INTER_SEGMENT_COUPLING_NOT_STAMPED,
-        ]
+        let [proximity, resistance] = match self.proximity {
+            None => [PROXIMITY_NOT_MODELLED, AC_RESISTANCE_SKIN_ONLY],
+            Some(_) => [PROXIMITY_MULTIPOLE, AC_RESISTANCE_SKIN_AND_PROXIMITY],
+        };
+        [proximity, resistance, INTER_SEGMENT_COUPLING_NOT_STAMPED]
     }
 
     /// How conductor `i`'s internal inductance is modelled:

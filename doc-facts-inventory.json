@@ -391,6 +391,7 @@
     "crates/fs-acnet/tests/islands.rs",
     "crates/fs-acnet/tests/line_bundle.rs",
     "crates/fs-acnet/tests/line_kernels.rs",
+    "crates/fs-acnet/tests/line_proximity.rs",
     "crates/fs-acnet/tests/motor.rs",
     "crates/fs-acnet/tests/motor_fault.rs",
     "crates/fs-acnet/tests/motor_start.rs",

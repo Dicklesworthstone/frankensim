@@ -35,17 +35,21 @@ use crate::exit;
 use crate::json_read::JsonValue as J;
 use crate::material_state_input::{coordinates, require_mentioned};
 use fs_acnet::line::{
-    BundleConductor, GmdValidity, Label, LineError, SegmentImpedance, Stranding, cradled_positions,
-    flat_positions, remote_return_bound, segment_impedance, touching_pitch, triplexed_positions,
+    BundleConductor, GmdValidity, Label, LineError, ProximityModel, SegmentImpedance, Stranding,
+    cradled_positions, flat_positions, remote_return_bound, segment_impedance_with, touching_pitch,
+    triplexed_positions,
 };
 use fs_acnet::{AcNetError, Element, ElementCurrents, ElementKind, NetworkReport};
 use fs_blake3::ContentHash;
 use fs_matdb::{MatDbError, QueryPoint};
 use fs_material::conductor::{ConductorError, resolve_conductor_state};
 use fs_material::state_point::{MaterialPropertySelection, MaterialStatePointError};
+use fs_math::c64::C64;
 use fs_project::CardLibrary;
 
 const LINE_NO_CLAIM: &str = "FS-K3 nonmagnetic series impedance of one straight bundle segment: partial self and mutual inductances with every co-routed conductor explicit, and the Bessel skin effect for solid conductors (stranded conductors: the caller's GMR self term and the equal-area skin resistance). Each resistivity is resolved from the named card at that conductor's stated state. Proximity effect, coupling to other segments, magnetic or metallic raceways and lay are not modelled. Not a code, listing or table finding.";
+
+const LINE_PROXIMITY_NO_CLAIM: &str = "FS-K3 nonmagnetic series impedance of one straight bundle segment: partial self and mutual inductances with every co-routed conductor explicit, and the Bessel skin effect for solid conductors (stranded conductors: the caller's GMR self term and the equal-area skin resistance). Each resistivity is resolved from the named card at that conductor's stated state. The proximity effect is that of straight, parallel, round conductors, a stranded one taken as one round conductor of its outer radius and DC resistance. Coupling to other segments, magnetic or metallic raceways and lay are not modelled. Not a code, listing or table finding.";
 
 const REMOTE_NO_CLAIM: &str = "A declared return outside the bundle, stamped as its resistance with zero mutual coupling. Its declared geometry is echoed, not used. Any check that needs the return's inductive split is unsupported until B-W2-LINE-REMOTE.";
 
@@ -155,7 +159,11 @@ fn line_failure(id: &str, error: &LineError) -> Failure {
         LineError::UnsupportedConfiguration { .. } | LineError::UnsupportedArrangement { .. } => {
             refused("acnet.unsupported_configuration", message)
         }
-        LineError::SkinOutsideRange { .. } => refused("acnet.line_method_out_of_range", message),
+        LineError::SkinOutsideRange { .. }
+        | LineError::ProximityOutsideRange { .. }
+        | LineError::ProximityNotResolved { .. } => {
+            refused("acnet.line_method_out_of_range", message)
+        }
         _ => input("acnet.line_input", message),
     }
 }
@@ -355,6 +363,20 @@ fn raceway(value: &J, path: &str, subject: &str) -> Result<&'static str, Failure
     }
 }
 
+/// The line's `proximity` model; without the field it is not modelled.
+fn proximity(value: &J, path: &str) -> Result<ProximityModel, Failure> {
+    if value.get("proximity").is_none() {
+        return Ok(ProximityModel::NotModelled);
+    }
+    match string(value, "proximity", path)?.as_str() {
+        "not_modelled" => Ok(ProximityModel::NotModelled),
+        "multipole" => Ok(ProximityModel::Multipole),
+        other => Err(bad(format!(
+            "{path}.proximity {other:?} is not not_modelled or multipole"
+        ))),
+    }
+}
+
 /// Resolve each written conductor's resistivity from its card at its state,
 /// and place it.
 fn resolve(
@@ -427,11 +449,13 @@ pub(super) fn parse_line(
             "raceway",
             "arrangement",
             "conductors",
+            "proximity",
         ],
         &path,
     )?;
     let id = string(value, "id", &path)?;
     let subject = format!("line {id}");
+    let model = proximity(value, &path)?;
     let raceway = raceway(value, &path, &subject)?;
     let arrangement_value = field(value, "arrangement", &path)?;
     if arrangement_value.get("kind").and_then(J::as_str) == Some("random_in_conduit") {
@@ -456,8 +480,8 @@ pub(super) fn parse_line(
     let (arrangement, placed) = arrangement(arrangement_value, &id, &path, &radii)?;
     let length_m = number(value, "length_m", &path)?;
     let (bundle, conductors) = resolve(cards, &id, written, placed.as_deref())?;
-    let impedance =
-        segment_impedance(&bundle, length_m, frequency_hz).map_err(|e| line_failure(&id, &e))?;
+    let impedance = segment_impedance_with(&bundle, length_m, frequency_hz, model)
+        .map_err(|e| line_failure(&id, &e))?;
     let element = impedance
         .series_element(
             &id,
@@ -483,17 +507,15 @@ impl Lines {
     }
 }
 
-/// The series branch of `element` at `frequency_hz`, its skin effect included;
-/// `None` for an element that is no `line`.
-pub(super) fn element_at(
-    lines: &Lines,
-    element: &Element,
-    frequency_hz: f64,
-) -> Result<Option<ElementKind>, AcNetError> {
-    let segment = lines.segments.iter().find(|s| s.id == element.id);
-    let (Some(segment), ElementKind::Series { from, to, .. }) = (segment, &element.kind) else {
-        return Ok(None);
-    };
+fn no_impedance_at(segment: &Segment) -> AcNetError {
+    AcNetError::Unsupported {
+        element: Some(segment.id.clone()),
+        what: "a line's impedance at this harmonic's frequency",
+    }
+}
+
+/// `segment` at `frequency_hz`, with the effects it was asked with.
+fn segment_at(segment: &Segment, frequency_hz: f64) -> Result<SegmentImpedance, AcNetError> {
     let bundle: Vec<_> = segment
         .conductors
         .iter()
@@ -505,13 +527,44 @@ pub(super) fn element_at(
             stranding: *stranding,
         })
         .collect();
-    segment_impedance(&bundle, segment.length_m, frequency_hz)
-        .and_then(|z| z.series_element(&segment.id, from.clone(), to.clone()))
+    let model = match segment.impedance.proximity {
+        None => ProximityModel::NotModelled,
+        Some(_) => ProximityModel::Multipole,
+    };
+    segment_impedance_with(&bundle, segment.length_m, frequency_hz, model)
+        .map_err(|_| no_impedance_at(segment))
+}
+
+/// The series branch of `element` at `frequency_hz`, its skin effect included,
+/// and its proximity effect where the line states it; `None` for an element
+/// that is no `line`.
+pub(super) fn element_at(
+    lines: &Lines,
+    element: &Element,
+    frequency_hz: f64,
+) -> Result<Option<ElementKind>, AcNetError> {
+    let segment = lines.segments.iter().find(|s| s.id == element.id);
+    let (Some(segment), ElementKind::Series { from, to, .. }) = (segment, &element.kind) else {
+        return Ok(None);
+    };
+    segment_at(segment, frequency_hz)?
+        .series_element(&segment.id, from.clone(), to.clone())
         .map(|line| Some(line.kind))
-        .map_err(|_| AcNetError::Unsupported {
-            element: Some(segment.id.clone()),
-            what: "a line's impedance at this harmonic's frequency",
-        })
+        .map_err(|_| no_impedance_at(segment))
+}
+
+/// What the conductors of `element` lose at `frequency_hz`; `None` for an
+/// element that is no `line` with the proximity effect.
+pub(super) fn losses_at(
+    lines: &Lines,
+    element: &Element,
+    frequency_hz: f64,
+) -> Result<Option<Vec<C64>>, AcNetError> {
+    let segment = lines.segments.iter().find(|s| s.id == element.id);
+    let Some(segment) = segment.filter(|s| s.impedance.proximity.is_some()) else {
+        return Ok(None);
+    };
+    Ok(segment_at(segment, frequency_hz)?.conductor_loss_forms())
 }
 
 /// Parse one `remote_return` element into the labelled resistive bound.
@@ -678,7 +731,12 @@ fn gmd_json(
     })
 }
 
-fn conductor_json(segment: &Segment, i: usize, path: &str) -> Result<String, Failure> {
+fn conductor_json(
+    segment: &Segment,
+    i: usize,
+    losses: Option<&[f64]>,
+    path: &str,
+) -> Result<String, Failure> {
     let c = &segment.conductors[i];
     let k = segment.conductors.len();
     let path = format!("{path}.conductors[{i}]");
@@ -708,8 +766,15 @@ fn conductor_json(segment: &Segment, i: usize, path: &str) -> Result<String, Fai
         .impedance
         .internal_inductance_model(i)
         .unwrap_or("unknown");
+    let proximity = match losses {
+        None => String::new(),
+        Some(w) => format!(
+            ",\"proximity_loss_w\":{}",
+            num(w[i], &format!("{path}.proximity_loss_w"))?
+        ),
+    };
     Ok(format!(
-        "{{\"index\":{i},\"position_m\":[{},{}],\"radius_m\":{},\"card\":{},\"state\":{{{state}}},\"resistivity_ohm_m\":{},\"r_dc_ohm\":{},\"r_ac_ohm\":{},\"x_self_ohm\":{},\"internal_inductance_model\":{},\"stranding\":{stranding}}}",
+        "{{\"index\":{i},\"position_m\":[{},{}],\"radius_m\":{},\"card\":{},\"state\":{{{state}}},\"resistivity_ohm_m\":{},\"r_dc_ohm\":{},\"r_ac_ohm\":{},\"x_self_ohm\":{},\"internal_inductance_model\":{},\"stranding\":{stranding}{proximity}}}",
         num(c.position_m[0], &format!("{path}.position_m[0]"))?,
         num(c.position_m[1], &format!("{path}.position_m[1]"))?,
         num(c.radius_m, &format!("{path}.radius_m"))?,
@@ -734,8 +799,15 @@ pub(super) fn render(
         let path = format!("lines[{s}]");
         let tolerance = lines.tolerance.unwrap_or(f64::NAN);
         let (imbalance, validity) = gmd_json(segment, report, tolerance, &path)?;
+        let currents = report.elements.iter().find(|e| e.id == segment.id);
+        let losses = match currents.map(|e| &e.currents) {
+            Some(ElementCurrents::Computed(c)) => c
+                .get(..segment.conductors.len())
+                .and_then(|c| segment.impedance.proximity_loss_w(c)),
+            _ => None,
+        };
         let conductors = (0..segment.conductors.len())
-            .map(|i| conductor_json(segment, i, &path))
+            .map(|i| conductor_json(segment, i, losses.as_deref(), &path))
             .collect::<Result<Vec<_>, _>>()?
             .join(",");
         let _ = write!(
@@ -752,7 +824,11 @@ pub(super) fn render(
             arrangement_json(&segment.arrangement, &path)?,
             complex_array(&segment.impedance.z_ohm, &format!("{path}.z_ohm"))?,
             labels_json(&segment.impedance.labels()),
-            quote(LINE_NO_CLAIM),
+            quote(if segment.impedance.proximity.is_some() {
+                LINE_PROXIMITY_NO_CLAIM
+            } else {
+                LINE_NO_CLAIM
+            }),
         );
     }
     out.push_str("],\"remote_returns\":[");

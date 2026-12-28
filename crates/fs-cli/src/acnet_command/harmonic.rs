@@ -256,7 +256,9 @@ pub(super) fn receipt(
             (report, none.to_string(), super::NO_CLAIM)
         };
         let at = |e: &fs_acnet::Element, hz: f64| line::element_at(&built.lines, e, hz);
-        let report = fs_acnet::inject_harmonics(spec, &network, study, &at, cx).map_err(refuse)?;
+        let loss = |e: &fs_acnet::Element, hz: f64| line::losses_at(&built.lines, e, hz);
+        let report = fs_acnet::inject_harmonics_with_losses(spec, &network, study, &at, &loss, cx)
+            .map_err(refuse)?;
         let unbalance = derived::unbalance_fields(derived, Some(&network))?;
         let harmonics = render(&report, &study.domain)?;
         Ok(super::render(

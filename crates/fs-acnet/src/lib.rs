@@ -223,9 +223,10 @@ pub use generator_fault::{
 pub use harmonic::{
     AngleReference, BackgroundVoltage, ElementAt, ElementRms, HARMONIC_NO_CLAIM, HARMONIC_TIER,
     HarmonicDomain, HarmonicDomainCause, HarmonicInjection, HarmonicQuantity, HarmonicReport,
-    HarmonicSpectrum, HarmonicStudy, LoadVoltage, MAX_BAND_SAMPLES, MAX_HARMONIC_ORDER,
+    HarmonicSpectrum, HarmonicStudy, LoadVoltage, LossAt, MAX_BAND_SAMPLES, MAX_HARMONIC_ORDER,
     MAX_HARMONIC_ORDERS, MagnitudeNormalization, OrderCurrents, OrderReport, PassiveLoad,
     PassiveModel, SpectrumLine, TerminalRms, element_at_order, inject_harmonics,
+    inject_harmonics_with_losses,
 };
 pub use inverter::{
     CurrentLimit, DcSupply, FollowingState, GridFollowingInverter, GridFormingInverter,

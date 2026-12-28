@@ -25,7 +25,9 @@
 //! # The network at an order
 //! [`element_at_order`] holds every resistance at its stated value and scales
 //! reactances: `X h`, or `X / h` for a capacitive one. The caller may supply an
-//! element's own value at the frequency instead (a line with its skin effect).
+//! element's own value at the frequency instead (a line with its skin effect),
+//! and the loss of a branch's conductors where their currents heat each other
+//! (a line with the proximity effect, [`inject_harmonics_with_losses`]).
 //! Source EMFs are zero there unless a [`BackgroundVoltage`] states them. An
 //! induction motor of slip `s` turns at `1 - s` of the fundamental's speed, so
 //! its slip against a field of order `h` is `1 - (1 - s) / h`, and
@@ -289,9 +291,12 @@ pub struct ElementRms {
     /// Its terminals, in terminal order; `None` where a current is not
     /// determined.
     pub terminals: Option<Vec<TerminalRms>>,
-    /// `sum_h |I_h|^2 R(h)` of each conductor of a series branch, in watts;
-    /// `None` for any other element, and for a branch with shunt admittance
-    /// or resistive coupling, where that sum is not the conductor's loss.
+    /// `sum_h |I_h|^2 R(h)` of each conductor of a series branch, in watts,
+    /// or the sum over the orders of the loss that [`LossAt`] gives it. An
+    /// upper bound where the currents are bounds.
+    /// `None` for any other element, and for a branch with shunt admittance,
+    /// or with resistive coupling and no stated losses, where the sum is not
+    /// the conductor's loss.
     pub heating_w: Option<Vec<f64>>,
 }
 
@@ -715,6 +720,12 @@ fn check_domain(domain: &HarmonicDomain, orders: &[f64]) -> Result<(), AcNetErro
 /// one than [`element_at_order`]'s.
 pub type ElementAt<'a> = dyn Fn(&Element, f64) -> Result<Option<ElementKind>, AcNetError> + 'a;
 
+/// What the conductors of a series branch lose at a frequency in hertz, when
+/// they heat in each other's current: for `k` conductors `k` Hermitian
+/// `k x k` forms [ohm] in the branch's RMS currents, row-major, one after
+/// the other. `None` leaves a conductor's loss to its own resistance.
+pub type LossAt<'a> = dyn Fn(&Element, f64) -> Result<Option<Vec<C64>>, AcNetError> + 'a;
+
 /// A study with its loads and sources resolved against the fundamental.
 struct Prepared<'a> {
     spec: &'a NetworkSpec,
@@ -1005,11 +1016,16 @@ struct Order {
     report: OrderReport,
     /// Across each injector, in injector order.
     voltages: Vec<HarmonicQuantity>,
-    /// `Re Z_ii` of each series branch.
-    resistances: BTreeMap<String, Vec<f64>>,
+    /// What the conductors of each series branch lose.
+    losses: BTreeMap<String, Loss>,
 }
 
-fn solve_order(study: &Prepared<'_>, order: f64, cx: &Cx<'_>) -> Result<Order, AcNetError> {
+fn solve_order(
+    study: &Prepared<'_>,
+    order: f64,
+    loss_at: &LossAt<'_>,
+    cx: &Cx<'_>,
+) -> Result<Order, AcNetError> {
     let network = study.network(order)?;
     let net = factor(&network, cx)?;
     let mut responses = Vec::new();
@@ -1067,7 +1083,7 @@ fn solve_order(study: &Prepared<'_>, order: f64, cx: &Cx<'_>) -> Result<Order, A
                 .sum(),
         },
         voltages,
-        resistances: resistances(&network),
+        losses: losses(&network, loss_at)?,
     })
 }
 
@@ -1098,8 +1114,40 @@ fn element_currents(responses: &[Response], i: usize) -> (String, OrderCurrents)
     (id, OrderCurrents::Computed(currents))
 }
 
-/// Each series branch's conductor resistances, where they alone make its loss.
-fn resistances(spec: &NetworkSpec) -> BTreeMap<String, Vec<f64>> {
+/// The loss of a series branch's conductors.
+enum Loss {
+    /// `|I_i|^2 R_i`: each conductor's resistance.
+    Own(Vec<f64>),
+    /// The forms of [`LossAt`] of so many conductors.
+    Coupled(usize, Vec<C64>),
+}
+
+/// The watts of each of `k` conductors by [`LossAt`]'s `forms`; the most they
+/// can be where an angle is unknown.
+fn coupled_loss(k: usize, forms: &[C64], currents: &[HarmonicQuantity]) -> Vec<f64> {
+    let known: Option<Vec<C64>> = currents
+        .iter()
+        .take(k)
+        .map(|c| match c {
+            HarmonicQuantity::Phasor(z) => Some(*z),
+            HarmonicQuantity::Bound(_) => None,
+        })
+        .collect();
+    forms
+        .chunks(k * k)
+        .map(|form| {
+            let term = |(e, z): (usize, &C64)| match &known {
+                Some(i) => (i[e / k].conj() * *z * i[e % k]).re,
+                None => z.abs() * currents[e / k].magnitude() * currents[e % k].magnitude(),
+            };
+            form.iter().enumerate().map(term).sum()
+        })
+        .collect()
+}
+
+/// What the conductors of each series branch lose, where its resistances
+/// alone or `loss_at` say it.
+fn losses(spec: &NetworkSpec, loss_at: &LossAt<'_>) -> Result<BTreeMap<String, Loss>, AcNetError> {
     let mut out = BTreeMap::new();
     for e in &spec.elements {
         if let ElementKind::Series {
@@ -1110,21 +1158,34 @@ fn resistances(spec: &NetworkSpec) -> BTreeMap<String, Vec<f64>> {
         } = &e.kind
         {
             let k = from.len();
+            if let Some(forms) = loss_at(e, spec.frequency_hz)? {
+                if forms.len() != k * k * k {
+                    return Err(bad(
+                        Some(&e.id),
+                        "the stated losses are not one form for each conductor",
+                    ));
+                }
+                out.insert(e.id.clone(), Loss::Coupled(k, forms));
+                continue;
+            }
             let uncoupled = z
                 .iter()
                 .enumerate()
                 .all(|(i, z)| i / k == i % k || z.re == 0.0);
             if uncoupled {
                 let diagonal = (0..k).map(|i| z[i * k + i].re).collect();
-                out.insert(e.id.clone(), diagonal);
+                out.insert(e.id.clone(), Loss::Own(diagonal));
             }
         }
     }
-    out
+    Ok(out)
 }
 
-fn totals(spec: &NetworkSpec, fundamental: &NetworkReport, orders: &[Order]) -> Vec<ElementRms> {
-    let at_fundamental = resistances(spec);
+fn totals(
+    at_fundamental: &BTreeMap<String, Loss>,
+    fundamental: &NetworkReport,
+    orders: &[Order],
+) -> Vec<ElementRms> {
     let total = |i: usize, id: &String| {
         let ElementCurrents::Computed(first) = &fundamental.elements[i].currents else {
             return None;
@@ -1133,9 +1194,15 @@ fn totals(spec: &NetworkSpec, fundamental: &NetworkReport, orders: &[Order]) -> 
             .iter()
             .map(|c| (c.abs(), c.norm_sq(), false))
             .collect();
-        let mut heating = at_fundamental.get(id).map(|r| {
-            let losses = r.iter().zip(first).map(|(r, c)| r * c.norm_sq());
-            losses.collect::<Vec<f64>>()
+        let mut heating = at_fundamental.get(id).map(|loss| match loss {
+            Loss::Own(r) => {
+                let losses = r.iter().zip(first).map(|(r, c)| r * c.norm_sq());
+                losses.collect::<Vec<f64>>()
+            }
+            Loss::Coupled(k, forms) => {
+                let phasors: Vec<_> = first.iter().map(|c| HarmonicQuantity::Phasor(*c)).collect();
+                coupled_loss(*k, forms, &phasors)
+            }
         });
         for order in orders {
             let OrderCurrents::Computed(currents) = &order.report.elements[i].1 else {
@@ -1146,10 +1213,19 @@ fn totals(spec: &NetworkSpec, fundamental: &NetworkReport, orders: &[Order]) -> 
                 t.1 += m * m;
                 t.2 |= c.is_bound();
             }
-            heating = heating.zip(order.resistances.get(id)).map(|(mut w, r)| {
-                for ((w, r), c) in w.iter_mut().zip(r).zip(currents) {
-                    let m = c.magnitude();
-                    *w += r * m * m;
+            heating = heating.zip(order.losses.get(id)).map(|(mut w, loss)| {
+                match loss {
+                    Loss::Own(r) => {
+                        for ((w, r), c) in w.iter_mut().zip(r).zip(currents) {
+                            let m = c.magnitude();
+                            *w += r * m * m;
+                        }
+                    }
+                    Loss::Coupled(k, forms) => {
+                        for (w, more) in w.iter_mut().zip(coupled_loss(*k, forms, currents)) {
+                            *w += more;
+                        }
+                    }
                 }
                 w
             });
@@ -1202,6 +1278,24 @@ pub fn inject_harmonics(
     element_at: &ElementAt<'_>,
     cx: &Cx<'_>,
 ) -> Result<HarmonicReport, AcNetError> {
+    inject_harmonics_with_losses(spec, fundamental, study, element_at, &|_, _| Ok(None), cx)
+}
+
+/// [`inject_harmonics`] with the losses of branches whose conductors heat in
+/// each other's current, at the fundamental and at every order.
+///
+/// # Errors
+/// Those of [`inject_harmonics`], any of `loss_at`, and
+/// [`AcNetError::BadHarmonicStudy`] for losses that are not one form for each
+/// conductor.
+pub fn inject_harmonics_with_losses(
+    spec: &NetworkSpec,
+    fundamental: &NetworkReport,
+    study: &HarmonicStudy,
+    element_at: &ElementAt<'_>,
+    loss_at: &LossAt<'_>,
+    cx: &Cx<'_>,
+) -> Result<HarmonicReport, AcNetError> {
     if fundamental.elements.len() != spec.elements.len() {
         return Err(bad(None, "the fundamental solution is of another network"));
     }
@@ -1215,7 +1309,7 @@ pub fn inject_harmonics(
     let orders = prepared
         .orders
         .iter()
-        .map(|&order| solve_order(&prepared, order, cx))
+        .map(|&order| solve_order(&prepared, order, loss_at, cx))
         .collect::<Result<Vec<_>, _>>()?;
     let mut loads = Vec::new();
     for (i, driving_point_ohm) in seen.into_iter().enumerate() {
@@ -1245,7 +1339,7 @@ pub fn inject_harmonics(
         .sum();
     let nonlinear_share = (all > 0.0).then(|| nonlinear / all);
     Ok(HarmonicReport {
-        totals: totals(spec, fundamental, &orders),
+        totals: totals(&losses(spec, loss_at)?, fundamental, &orders),
         orders: orders.into_iter().map(|o| o.report).collect(),
         loads,
         nonlinear_share,

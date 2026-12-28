@@ -485,6 +485,11 @@ one on a loop through an ideal source has
 
 - `line`: one straight bundle segment. It has `from` and `to` (one node per
   conductor, in conductor order), `length_m` and `raceway`, plus:
+  - `proximity`, optional: `not_modelled` (the same as leaving it out), or
+    `multipole` for the proximity effect of round conductors, at the
+    fundamental and at every harmonic of a `harmonics` block. An effect that
+    is not resolved (bare conductors that touch) is
+    `acnet.line_method_out_of_range`.
   - `arrangement`:
     - `explicit`: each conductor states its `position_m`;
     - `flat`, `triplexed` or `cradled`: built from `pitch_m`, or from
@@ -515,7 +520,12 @@ The report always carries three arrays, empty when unused.
     `r_ac_ohm`, `x_self_ohm`, the internal-inductance model and the
     stranding;
   - the `z_ohm` matrix;
-  - the labels: `proximity: not_modelled`, `ac_resistance: skin_only`,
+  - with `proximity: multipole`, per conductor also `proximity_loss_w` at the
+    solved currents, which adds to the `|I|^2 R` of the skin effect. `r_ac_ohm`
+    is then the real part of the conductor's own entry of `z_ohm`: it holds
+    the loss that its current makes in every conductor;
+  - the labels: `proximity: not_modelled`, `ac_resistance: skin_only` (or
+    `multipole` and `skin_and_proximity`),
     `inter_segment_coupling: not_stamped`;
   - `bundle_current_imbalance`;
   - `gmd_validity`: `closes`, `no_current` or `indeterminate`, or
@@ -1439,7 +1449,9 @@ frequency_hz, injections, elements [{id, currents_a}], kcl_max_abs_a}], totals
 fundamental_v, thd_v, orders, driving_point}], nonlinear_share, above_screen,
 domain, no_claim}` is added; without the block the receipt is unchanged byte for
 byte. A current or voltage is `{phasor: [re, im]}`, or `{bound: m}` where an angle
-is unknown. A `line` is computed again at each order's frequency. A malformed
+is unknown. A `line` is computed again at each order's frequency, and one with
+`proximity: multipole` has the heat of its conductors in each other's current in
+`heating_w` (an upper bound where the angles are unknown). A malformed
 study is `acnet.bad_harmonic_study`, a load or source without a harmonic model
 `acnet.missing_input`, and a study outside its domain
 `acnet.harmonic_injection_domain` with `harmonic_injection_domain {element, cause:

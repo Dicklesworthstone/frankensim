@@ -31,8 +31,11 @@
 //! `fs_phs::zwikker_kosten_f`, the same certified function as the
 //! viscothermal tube wall. It gives `R_ac / R_dc = 1 + rv^4 / 192 + ...` and
 //! internal inductance `mu0 / (8 pi)` at low frequency, and
-//! `a / (2 delta) + 1/4 + ...` at high frequency. Proximity effect is not
-//! modelled here: `R_ac` is skin-only.
+//! `a / (2 delta) + 1/4 + ...` at high frequency.
+//!
+//! **Proximity effect.** The kernels above are skin-only. A bundle segment
+//! adds the reaction of its conductors on each other where the caller asks
+//! for it ([`ProximityModel`], [`segment_impedance_with`]).
 //!
 //! **Units.** SI throughout: metres, ohm metres, hertz, henries, ohms.
 
@@ -41,14 +44,17 @@ use fs_math::c64::C64;
 use fs_math::det;
 
 mod bundle;
+mod proximity;
 
 pub use bundle::{
-    AC_RESISTANCE_SKIN_ONLY, BundleConductor, GmdValidity, IDLE_CURRENT_ROUNDINGS,
-    INTER_SEGMENT_COUPLING_NOT_STAMPED, Label, PROXIMITY_NOT_MODELLED,
-    REMOTE_RETURN_BOUND_RESISTIVE_ONLY, SegmentImpedance, Stranding, bundle_current_imbalance,
-    cradled_positions, flat_positions, gmd_validity, remote_return_bound, segment_impedance,
-    touching_pitch, triplexed_positions,
+    AC_RESISTANCE_SKIN_AND_PROXIMITY, AC_RESISTANCE_SKIN_ONLY, BundleConductor, GmdValidity,
+    IDLE_CURRENT_ROUNDINGS, INTER_SEGMENT_COUPLING_NOT_STAMPED, Label, PROXIMITY_MULTIPOLE,
+    PROXIMITY_NOT_MODELLED, ProximityEffect, ProximityModel, REMOTE_RETURN_BOUND_RESISTIVE_ONLY,
+    SegmentImpedance, Stranding, bundle_current_imbalance, cradled_positions, flat_positions,
+    gmd_validity, remote_return_bound, segment_impedance, segment_impedance_with, touching_pitch,
+    triplexed_positions,
 };
+pub use proximity::{MAX_PROXIMITY_ARGUMENT, MAX_PROXIMITY_CONDUCTORS, MAX_PROXIMITY_ORDER};
 
 /// Magnetic constant used by FS-K3 [H/m]: the classical `4 pi x 1e-7`, as
 /// fs-em uses. The 2019 SI value differs by 5.5e-10 relative.
@@ -143,7 +149,24 @@ pub enum LineError {
         /// The argument.
         rv: f64,
     },
-    /// More segments than [`MAX_LINE_SEGMENTS`].
+    /// The skin-effect argument of a conductor is beyond
+    /// [`MAX_PROXIMITY_ARGUMENT`].
+    ProximityOutsideRange {
+        /// Conductor index.
+        segment: usize,
+        /// The argument.
+        rv: f64,
+    },
+    /// The proximity effect still changed at the largest order: bare
+    /// conductors that touch or nearly touch.
+    ProximityNotResolved {
+        /// The largest order taken.
+        order: usize,
+        /// The impedance's last change, relative to the DC resistances.
+        change: f64,
+    },
+    /// More segments than [`MAX_LINE_SEGMENTS`], or, for the proximity
+    /// effect, more conductors than [`MAX_PROXIMITY_CONDUCTORS`].
     TooMany {
         /// Segments given.
         count: usize,
@@ -200,6 +223,14 @@ impl fmt::Display for LineError {
             Self::SkinOutsideRange { segment, rv } => write!(
                 f,
                 "skin-effect argument {rv} of segment {segment} is outside the tested Bessel range [1e-6, 1e6]"
+            ),
+            Self::ProximityOutsideRange { segment, rv } => write!(
+                f,
+                "skin-effect argument {rv} of segment {segment} is beyond {MAX_PROXIMITY_ARGUMENT}, the largest for which the proximity effect is computed"
+            ),
+            Self::ProximityNotResolved { order, change } => write!(
+                f,
+                "the proximity effect still changes by {change} of the DC resistance at order {order}: conductors touch or nearly touch"
             ),
             Self::TooMany { count, limit } => {
                 write!(f, "{count} segments exceeds the cap of {limit}")

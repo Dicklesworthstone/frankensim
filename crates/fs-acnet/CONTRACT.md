@@ -390,6 +390,12 @@ execution contexts).
     injecting load sees within `band_orders` of an order it injects, at
     `band_samples` frequencies, and its harmonic voltages within the two
     limits. Outside it nothing is reported.
+  - `inject_harmonics_with_losses(.., element_at, loss_at, cx)` also takes the
+    losses of a series branch whose conductors heat in each other's current
+    (`LossAt`; `SegmentImpedance::conductor_loss_forms()` of a line with the
+    proximity effect). `heating_w` is then their sum over the fundamental and
+    every order: exact where the angles of an order are known, else an upper
+    bound for it.
 - Step voltage regulators (FE B-W1-ACNET-10, plan §6.3.1 "Regulated
   two-ports"):
   - `ElementKind::StepRegulator(StepRegulator { source, load, common,
@@ -767,9 +773,30 @@ execution contexts).
   - `bundle_current_imbalance(&currents)`: `|sum i_k| / max |i_k|` over one
     segment's conductor currents. It is 0 when the bundle closes, and
     `None` when every current is zero or any is non-finite.
+  - `segment_impedance_with(&[BundleConductor], length_m, frequency_hz,
+    ProximityModel)`: the same with a stated proximity model.
+    `segment_impedance` is `NotModelled`. `Multipole` adds the reaction of
+    straight, parallel, round conductors on each other:
+    - every conductor's field in orders `n >= 1`, answered by
+      `I_(n+1)(x) / I_(n-1)(x)`, `x = a sqrt(j w mu0 / rho)`, solved together
+      for the whole bundle. The order doubles from 4 until the impedance
+      moves by at most `1e-8` of the DC resistances;
+    - the skin effect is order zero and does not change;
+    - it is computed for infinitely long conductors and added over the
+      segment's length;
+    - a stranded conductor counts as one round conductor of its outer
+      radius and its DC resistance;
+    - `proximity_loss_w(&currents)` gives each conductor's loss through it.
+      The losses add up to the power that the added impedance takes;
+    - refused: an argument `a sqrt(w mu0 / rho)` above 1e3
+      (`ProximityOutsideRange`), more than 64 conductors (`TooMany`), and an
+      effect that order 64 does not resolve (`ProximityNotResolved`), which
+      is bare conductors that touch or nearly touch.
   - Labels, as `(key, value)` in FE's vocabulary.
-    `SegmentImpedance::labels()` gives `proximity: not_modelled`,
-    `ac_resistance: skin_only` and `inter_segment_coupling: not_stamped`.
+    `SegmentImpedance::labels()` gives `proximity: not_modelled` and
+    `ac_resistance: skin_only`, or `proximity: multipole` and
+    `ac_resistance: skin_and_proximity`; and
+    `inter_segment_coupling: not_stamped`.
     `internal_inductance_model(i)` gives `bessel_exact` (solid) or
     `gmr_low_frequency` (stranded).
   - `remote_return_bound(id, a, b, R)`: a declared remote return as a
@@ -2609,8 +2636,10 @@ covers the search and the steady residual, not the rounding of the decay
 rates, which is not enclosed.
 
 The `line` kernels assume straight, round, nonmagnetic conductors with
-current uniform along each segment. Their AC resistance is skin-only:
-proximity effect is not modelled (B-W1-LINE-PROX). The GMD substitution
+current uniform along each segment. Their AC resistance is skin-only unless
+the caller asks for the proximity effect (`ProximityModel::Multipole`), which
+is compared with the 1915 measurements of Kennelly, Laws and Pierce on solid
+copper wires, and with no measurement of stranded ones. The GMD substitution
 leaves an end correction of order `r / l`. Segments of one route are not
 coupled to each other: per-segment stamps hold for a bundle whose currents
 close inside it, and `bundle_current_imbalance` reports how far a solve is
