@@ -129,8 +129,11 @@
 //! ([`StoredEnergy`]); and each energized island with no path to the
 //! reference, with the likely cause ([`UngroundedSubnetwork`]).
 //!
-//! Motors are a later landing; requests that need them are refused with
-//! typed errors, never approximated.
+//! [`inject_harmonics`] (FE B-W1-HARM-01) solves the harmonic currents that
+//! nonlinear loads draw, as prescribed current sources on the linear network
+//! at each order (tier H0): triplen currents on a shared neutral, each
+//! element's RMS current and a series branch's heat over every order, and,
+//! where an angle is unknown, the largest current over all angles.
 
 mod anderson;
 mod bank;
@@ -139,6 +142,7 @@ mod constraint;
 mod continuation;
 mod coupled;
 mod fault;
+mod harmonic;
 mod islands;
 pub mod line;
 mod motor;
@@ -176,6 +180,13 @@ pub use coupled::{
 };
 pub use fault::{
     FaultBranch, FaultReport, FaultTerminal, RedundantConstraint, RedundantKind, TerminalCurrent,
+};
+pub use harmonic::{
+    AngleReference, BackgroundVoltage, ElementAt, ElementRms, HARMONIC_NO_CLAIM, HARMONIC_TIER,
+    HarmonicDomain, HarmonicDomainCause, HarmonicInjection, HarmonicQuantity, HarmonicReport,
+    HarmonicSpectrum, HarmonicStudy, LoadVoltage, MAX_BAND_SAMPLES, MAX_HARMONIC_ORDER,
+    MAX_HARMONIC_ORDERS, MagnitudeNormalization, OrderCurrents, OrderReport, PassiveLoad,
+    PassiveModel, SpectrumLine, TerminalRms, element_at_order, inject_harmonics,
 };
 pub use islands::{
     COUPLING_EXCLUDED, COUPLING_INCLUDED, DeEnergizedIsland, IslandReport, LikelyCause,
@@ -1114,6 +1125,21 @@ pub enum AcNetError {
         /// The largest difference, relative to the largest current.
         relative: f64,
     },
+    /// A harmonic study ([`HarmonicStudy`]) that cannot be applied as declared.
+    BadHarmonicStudy {
+        /// The element concerned, when one is.
+        element: Option<String>,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// The harmonic network is outside the domain in which a prescribed
+    /// current stands for a load ([`HarmonicDomain`]). Nothing is reported.
+    HarmonicInjectionDomain {
+        /// The load.
+        element: String,
+        /// Why.
+        cause: HarmonicDomainCause,
+    },
     /// Cancelled through the execution context.
     Cancelled,
 }
@@ -1339,6 +1365,38 @@ impl fmt::Display for AcNetError {
                 f,
                 "node {node:?} is in an island with no admittance path to the reference or an ideal source, solved relative to its gauge node {gauge:?}; a quantity against the reference or across the island's boundary there depends on its undetermined common-mode voltage and is not computed"
             ),
+            Self::BadHarmonicStudy { element, reason } => match element {
+                Some(e) => write!(f, "harmonic study, element {e:?}: {reason}"),
+                None => write!(f, "harmonic study: {reason}"),
+            },
+            Self::HarmonicInjectionDomain { element, cause } => {
+                write!(
+                    f,
+                    "a prescribed harmonic current does not stand for load {element:?} here: "
+                )?;
+                match cause {
+                    HarmonicDomainCause::DrivingPointPeak {
+                        order,
+                        peak_order,
+                        z_ohm,
+                    } => write!(
+                        f,
+                        "the impedance it sees peaks at {z_ohm} ohm at order {peak_order}, within the band of order {order}"
+                    ),
+                    HarmonicDomainCause::IndividualVoltage {
+                        order,
+                        ratio,
+                        limit,
+                    } => write!(
+                        f,
+                        "the voltage of order {order} across it is {ratio} of its fundamental, above {limit}"
+                    ),
+                    HarmonicDomainCause::TotalDistortion { ratio, limit } => write!(
+                        f,
+                        "the voltage across it has a total harmonic distortion of {ratio}, above {limit}"
+                    ),
+                }
+            }
             Self::Cancelled => f.write_str("cancelled"),
         }
     }

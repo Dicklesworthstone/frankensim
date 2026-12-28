@@ -213,6 +213,41 @@ execution contexts).
     sequence the largest power is at a slightly larger slip, and a load
     between the two is reported as beyond it.
   - It does not say that a motor starts, recovers after a dip or runs stably.
+- `inject_harmonics(spec, fundamental, &HarmonicStudy { spectra, passive,
+  background, domain }, element_at, cx) -> HarmonicReport` (FE B-W1-HARM-01,
+  FS-K8a, plan §6.10 tier H0) solves the harmonic currents of the network
+  whose steady state is `fundamental`.
+  - A `HarmonicSpectrum` makes its load (a ZIP load, an impedance or a current
+    source) a prescribed current from its first terminal to its second at each
+    stated order. Magnitudes are `per_fundamental`, `per_total_rms`,
+    `per_rated` or amperes. Angles are from the fundamental of the voltage
+    across the load's own terminals or of its own current (`AngleReference`,
+    `fundamental_voltage` or `fundamental_current`): with `theta` that angle,
+    the load draws `I_h exp(j (h theta + theta_h))`.
+  - Every ZIP load and current source is named, in `spectra` (an empty
+    spectrum draws no harmonic current) or, for a ZIP load, in `passive`,
+    which scales the impedance of its operating point as `R + j X` in series
+    or in parallel.
+  - At order `h`, `element_at_order` holds resistances and scales reactances;
+    `element_at` may give an element's own value at the frequency instead.
+    EMFs are zero but for a stated `BackgroundVoltage`. A motor of slip `s` is
+    the same element at slip `1 - (1 - s) / h`, which gives its backward field
+    `1 + (1 - s) / h`.
+  - Each result is a `HarmonicQuantity`: a phasor when every contribution's
+    angle is known, else the bound `|sum_known H I| + sum_unknown |H| |I|` over
+    the network's own transfer gains `H`, the largest value over independent
+    unknown angles. An angle without a reference and any angle of an order that
+    is not whole are unknown. The plain sum of injected magnitudes is never
+    reported.
+  - `orders` has every element's terminal currents, `totals` its RMS over the
+    fundamental and every order and, for a series branch without shunt or
+    resistive coupling, `sum_h |I_h|^2 R(h)` of each conductor, and `loads` the
+    harmonic voltages, distortion and driving-point impedance at each load that
+    injects.
+  - The domain is checked on the solved network: no peak of the impedance an
+    injecting load sees within `band_orders` of an order it injects, at
+    `band_samples` frequencies, and its harmonic voltages within the two
+    limits. Outside it nothing is reported.
 - Step voltage regulators (FE B-W1-ACNET-10, plan §6.3.1 "Regulated
   two-ports"):
   - `ElementKind::StepRegulator(StepRegulator { source, load, common,
@@ -1106,6 +1141,16 @@ that names no induction motor or one twice, or is not finite and positive; with
 outside `1..=MAX_SHAFT_LOAD_SOLVES` (200); with `ShaftLoadNotCarried { cause }`;
 and with any refusal of the solve at a slip on the way.
 
+`inject_harmonics` refuses with `BadHarmonicStudy { element, reason }` for a
+study it cannot apply (an order of 0, 1, below 1, above 100 or stated twice; a
+magnitude or angle out of range; a spectrum stated against a fundamental
+current that is zero; an element named twice or of the wrong kind; domain
+values out of range; no order at all); with `MissingInput { harmonic_model }`
+for a ZIP load or current source the study does not name; with
+`HarmonicInjectionDomain { element, cause }` outside its domain; with
+`Unsupported` for a current-limited source, a capacitive series branch and an
+inductive shunt; and with any refusal of a solve at an order or band sample.
+
 A step regulator refuses with `BadStepRegulator { element, reason }`: two
 terminals that are one node, a step that is not finite and positive, a ratio
 that is not positive, or an impedance that is not finite, is zero or has a
@@ -1343,6 +1388,16 @@ doubling costs about eight times as much. These times describe that host and gat
 nothing.
 
 ## Conformance tests
+
+`tests/harmonic.rs` (FE B-W1-HARM-01): 21 A of 3rd harmonic on the neutral of
+three loads that draw 7 A each, and 9.90 A, 14.0 A and 0 A for two loads on one
+phase under the two angle references and a planted wrong sign (FE App. B.8); a
+load between two lines; one source into a known impedance; the bound for unknown
+angles against the largest current over a grid of angles on a network whose gains
+exceed one, where the plain sum falls short; a delta winding that keeps the 3rd
+out of its lines and passes the 5th; a motor at the 5th and 7th against its
+circuit; the four normalizations; background voltage; heating with held and with
+supplied resistance; and each refusal.
 
 `tests/harmonic_oracle.rs` (B-W1-ACNET-07), four networks of R, L, C and M at
 50, 60 and 400 Hz against `fs_phs::harmonic`:
@@ -2126,11 +2181,16 @@ per case, on B.1's phase a feeding a 30 m two-conductor copper segment
 
 ## No-claim boundaries
 
+Harmonic results are of prescribed currents on a linear network (tier H0): the
+loads do not respond to the harmonic voltages, a resistance the caller did not
+supply at the harmonic frequency is held, and a resonance narrower than the
+spacing of the band samples can be missed.
+
 A small residual shows only that the linear algebra closed. Nothing here is
 evidence that any real installation's impedances, ratings or topology are
 right (a configuration of units is not evidence that a real bank is so
 connected, or that a grounding is permitted), that the linear single-frequency model applies (no saturation,
-harmonics, arcing, transients or temperature dependence), or that any
+arcing, transients or temperature dependence), or that any
 design is acceptable under any code or listing. Fault-model preparation
 applies the caller's declared representations and the stated `E''`
 formula; it is not evidence that a constant-impedance or subtransient

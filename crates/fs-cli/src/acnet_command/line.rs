@@ -39,7 +39,7 @@ use fs_acnet::line::{
     flat_positions, gmd_validity, remote_return_bound, segment_impedance, touching_pitch,
     triplexed_positions,
 };
-use fs_acnet::{Element, ElementCurrents, NetworkReport};
+use fs_acnet::{AcNetError, Element, ElementCurrents, ElementKind, NetworkReport};
 use fs_blake3::ContentHash;
 use fs_matdb::{MatDbError, QueryPoint};
 use fs_material::conductor::{ConductorError, resolve_conductor_state};
@@ -475,6 +475,44 @@ pub(super) fn parse_line(
         impedance,
     });
     Ok(element)
+}
+
+impl Lines {
+    /// Whether the request declares a `remote_return`.
+    pub(super) fn has_remote_return(&self) -> bool {
+        !self.remotes.is_empty()
+    }
+}
+
+/// The series branch of `element` at `frequency_hz`, its skin effect included;
+/// `None` for an element that is no `line`.
+pub(super) fn element_at(
+    lines: &Lines,
+    element: &Element,
+    frequency_hz: f64,
+) -> Result<Option<ElementKind>, AcNetError> {
+    let segment = lines.segments.iter().find(|s| s.id == element.id);
+    let (Some(segment), ElementKind::Series { from, to, .. }) = (segment, &element.kind) else {
+        return Ok(None);
+    };
+    let bundle: Vec<_> = segment
+        .conductors
+        .iter()
+        .zip(&segment.impedance.stranding)
+        .map(|(c, stranding)| BundleConductor {
+            position_m: c.position_m,
+            radius_m: c.radius_m,
+            resistivity_ohm_m: c.resistivity_ohm_m,
+            stranding: *stranding,
+        })
+        .collect();
+    segment_impedance(&bundle, segment.length_m, frequency_hz)
+        .and_then(|z| z.series_element(&segment.id, from.clone(), to.clone()))
+        .map(|line| Some(line.kind))
+        .map_err(|_| AcNetError::Unsupported {
+            element: Some(segment.id.clone()),
+            what: "a line's impedance at this harmonic's frequency",
+        })
 }
 
 /// Parse one `remote_return` element into the labelled resistive bound.

@@ -1228,6 +1228,32 @@ Its record is `{element, representation: "subtransient_motor", star, sources
 the receipt stays the declared network's steady state. `xr` beside the block is
 of the prepared network, so it holds the motors' contribution.
 
+The `harmonics` block (fs-acnet's `inject_harmonics`;
+`src/acnet_command/harmonic.rs`; FE B-W1-HARM-01) adds the harmonic currents
+that stated loads draw. `loads [{element, angle_reference?,
+magnitude_normalization, rated_current_a, spectrum [{order, magnitude,
+angle_deg?}]}]`, `passive_loads [{element, model}]`, `background [{element, order,
+voltage_v, angle_deg?}]` and `domain {thd_v_max, individual_v_max, band_orders,
+band_samples, nonlinear_share_screen?}`. `angle_reference` is
+`fundamental_voltage` or `fundamental_current`; any other spelling is
+`acnet.input`, as is `rated_current_a` without `per_rated` or the reverse.
+Without `angle_reference` the stated angles are unknown. The rest of the
+receipt is of the fundamental steady state (after `regulation` or
+`shaft_loads`), and `harmonics {tier: "H0", method, bound_method, orders [{order,
+frequency_hz, injections, elements [{id, currents_a}], kcl_max_abs_a}], totals
+[{id, terminals [{fundamental_a, rms_a, bound}], heating_w?}], loads [{element,
+fundamental_v, thd_v, orders, driving_point}], nonlinear_share, above_screen,
+domain, no_claim}` is added; without the block the receipt is unchanged byte for
+byte. A current or voltage is `{phasor: [re, im]}`, or `{bound: m}` where an angle
+is unknown. A `line` is computed again at each order's frequency. A malformed
+study is `acnet.bad_harmonic_study`, a load or source without a harmonic model
+`acnet.missing_input`, and a study outside its domain
+`acnet.harmonic_injection_domain` with `harmonic_injection_domain {element, cause:
+driving_point_peak | individual_voltage | total_distortion, ...}`. Beside
+`thevenin`, `faults`, `xr`, `continuation`, `fault_preparation`, `islands`, `stall`,
+`peak_multimode`, a `remote_return` or a `subtransient_source` it is
+`acnet.unsupported`.
+
 A motor that states `converted_w` has its slip solved for that power, and the
 request then needs `shaft_loads {power_tol_w, max_solves}` (fs-acnet's
 `carry_shaft_loads`; `src/acnet_command/shaft.rs`; FE fe-ld65). Every other
