@@ -151,6 +151,7 @@ mod coupled;
 mod fault;
 mod generator;
 mod harmonic;
+mod inverter;
 mod islands;
 pub mod line;
 mod motor;
@@ -201,6 +202,11 @@ pub use harmonic::{
     HarmonicSpectrum, HarmonicStudy, LoadVoltage, MAX_BAND_SAMPLES, MAX_HARMONIC_ORDER,
     MAX_HARMONIC_ORDERS, MagnitudeNormalization, OrderCurrents, OrderReport, PassiveLoad,
     PassiveModel, SpectrumLine, TerminalRms, element_at_order, inject_harmonics,
+};
+pub use inverter::{
+    CurrentLimit, DcSupply, FollowingState, GridFollowingInverter, GridFormingInverter,
+    ISLAND_NO_CLAIM, InverterLine, InverterSystem, IslandControls, IslandSolution,
+    MAX_SURGE_FIGURES, SurgeFigure, solve_island,
 };
 pub use islands::{
     COUPLING_EXCLUDED, COUPLING_INCLUDED, DeEnergizedIsland, IslandReport, LikelyCause,
@@ -1094,6 +1100,37 @@ pub enum AcNetError {
         /// What the machine has.
         capability: GeneratorLoad,
     },
+    /// A [`GridFormingInverter`] or [`GridFollowingInverter`] with a value out
+    /// of range, or a network it cannot be solved in.
+    BadInverter {
+        /// The inverter's id.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// At its held voltage a grid-forming inverter would give more current than
+    /// it supports for as long as the demand lasts ([`solve_island`]). The
+    /// voltage is not held there, and none is reported.
+    SourceCurrentLimitExceeded {
+        /// The inverter's id.
+        element: String,
+        /// The largest line current of the demand, in amperes.
+        demand_a: f64,
+        /// The limit.
+        limit: CurrentLimit,
+        /// How long the demand lasts, in seconds; `None` for ever.
+        duration_s: Option<f64>,
+    },
+    /// An island takes more active power than the inverter's DC side has
+    /// ([`solve_island`]). No voltage is reported.
+    SourcePowerExceeded {
+        /// The inverter's id.
+        element: String,
+        /// Active power of the demand at the terminals, in watts.
+        demand_w: f64,
+        /// What the DC side has at the terminals, in watts.
+        available_w: f64,
+    },
     /// A coupled unit whose description is malformed.
     BadCoupledUnit {
         /// Element id.
@@ -1376,6 +1413,36 @@ impl fmt::Display for AcNetError {
                 f,
                 "at its set voltage generator {element:?} would give {} A in its most loaded line and {} W, and it has {} A and {} W; its limit is active and no voltage is reported",
                 load.line_current_a, load.power_w, capability.line_current_a, capability.power_w
+            ),
+            Self::BadInverter { element, reason } => write!(f, "inverter {element:?}: {reason}"),
+            Self::SourceCurrentLimitExceeded {
+                element,
+                demand_a,
+                limit,
+                duration_s,
+            } => {
+                write!(
+                    f,
+                    "the network takes {demand_a} A from its most loaded line of inverter {element:?}"
+                )?;
+                match duration_s {
+                    Some(s) => write!(f, " for {s} s")?,
+                    None => write!(f, " for ever")?,
+                }
+                write!(f, ", which supports {} A", limit.current_a)?;
+                match limit.duration_s {
+                    Some(s) => write!(f, " for {s} s")?,
+                    None => write!(f, " for ever")?,
+                }
+                write!(f, "; its voltage is not held and none is reported")
+            }
+            Self::SourcePowerExceeded {
+                element,
+                demand_w,
+                available_w,
+            } => write!(
+                f,
+                "the network takes {demand_w} W from inverter {element:?}, whose DC side has {available_w} W at its terminals; no voltage is reported"
             ),
             Self::BadMultimodeControls { reason } => write!(f, "peak_multimode controls: {reason}"),
             Self::MultimodeInconsistent { relative } => write!(

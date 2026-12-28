@@ -47,10 +47,10 @@ const REQUEST_SCHEMA: &str = "frankensim.pv-array.request.v1";
 const NO_CLAIM: &str = "Identical, uniformly lit modules at one cell temperature: no mismatch, shading, bypass or blocking diode, soiling, ageing or spectral shift. The card's data are as stated. Which voltage or current is allowed is not judged here.";
 const MAX_ITEMS: usize = 4096;
 
-struct Failure {
-    exit_code: u8,
-    code: &'static str,
-    message: String,
+pub(crate) struct Failure {
+    pub(crate) exit_code: u8,
+    pub(crate) code: &'static str,
+    pub(crate) message: String,
     /// The refusal's own fields, for the result record.
     detail: String,
 }
@@ -150,16 +150,9 @@ struct Request<'a> {
     cold: Option<PvCondition>,
 }
 
-fn read(root: &Json) -> Result<Request<'_>, Failure> {
+/// The card of `root`: its id, source and licence, and its data.
+fn read_card(root: &Json) -> Result<([&str; 3], PvDatasheet), Failure> {
     const PLACE: [&str; 2] = ["cell_temperature_k", "irradiance_w_m2"];
-    object(
-        Some(root),
-        "the request",
-        &["schema", "card", "groups", "conditions", "cold"],
-    )?;
-    if root.str_field("schema") != Some(REQUEST_SCHEMA) {
-        return Err(input(format!("schema must be {REQUEST_SCHEMA:?}")));
-    }
     let card = object(
         root.get("card"),
         "card",
@@ -205,6 +198,27 @@ fn read(root: &Json) -> Result<Request<'_>, Failure> {
             irradiance_w_m2: range(validity, "card.validity", PLACE[1])?,
         },
     };
+    Ok((
+        [
+            text(card, "card", "id")?,
+            text(card, "card", "source")?,
+            text(card, "card", "license")?,
+        ],
+        sheet,
+    ))
+}
+
+fn read(root: &Json) -> Result<Request<'_>, Failure> {
+    const PLACE: [&str; 2] = ["cell_temperature_k", "irradiance_w_m2"];
+    object(
+        Some(root),
+        "the request",
+        &["schema", "card", "groups", "conditions", "cold"],
+    )?;
+    if root.str_field("schema") != Some(REQUEST_SCHEMA) {
+        return Err(input(format!("schema must be {REQUEST_SCHEMA:?}")));
+    }
+    let (card, sheet) = read_card(root)?;
     let groups = list(root, "groups", &["id", "modules_per_string", "strings"])?
         .into_iter()
         .map(|(id, group)| {
@@ -225,11 +239,7 @@ fn read(root: &Json) -> Result<Request<'_>, Failure> {
         cold => Some(condition(object(cold, "cold", &PLACE)?, "cold")?),
     };
     Ok(Request {
-        card: [
-            text(card, "card", "id")?,
-            text(card, "card", "source")?,
-            text(card, "card", "license")?,
-        ],
+        card,
         sheet,
         groups,
         conditions,
@@ -316,7 +326,7 @@ struct Solved<'a> {
     cold: Option<PvColdVoltage>,
 }
 
-fn solve<'a>(request: Request<'a>) -> Result<Solved<'a>, Failure> {
+fn solve(request: Request<'_>) -> Result<Solved<'_>, Failure> {
     let card = request.card[0];
     let module = PvModule::fit(&request.sheet).map_err(|e| refuse(card, None, &e))?;
     let points = request
@@ -335,6 +345,34 @@ fn solve<'a>(request: Request<'a>) -> Result<Solved<'a>, Failure> {
         points,
         cold,
     })
+}
+
+/// The largest DC power, in watts, of the array `{card, modules_per_string,
+/// strings, cell_temperature_k, irradiance_w_m2}` at `at`, and its card's id,
+/// source and licence.
+pub(crate) fn group_power(value: Option<&Json>, at: &str) -> Result<(f64, [String; 3]), Failure> {
+    let array = object(
+        value,
+        at,
+        &[
+            "card",
+            "modules_per_string",
+            "strings",
+            "cell_temperature_k",
+            "irradiance_w_m2",
+        ],
+    )?;
+    let ([id, source, license], sheet) = read_card(array)?;
+    let modules = count(array, at, "modules_per_string")?;
+    let strings = count(array, at, "strings")?;
+    let place = condition(array, at)?;
+    let power = PvModule::fit(&sheet)
+        .and_then(|module| module.point(&place))
+        .map_err(|e| refuse(id, Some(at), &e))?
+        .array(modules, strings)
+        .pmp_w
+        .value;
+    Ok((power, [id, source, license].map(str::to_string)))
 }
 
 /// The cold open-circuit voltage of a string of `modules`.

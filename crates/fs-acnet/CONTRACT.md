@@ -249,6 +249,24 @@ execution contexts).
     `carry_shaft_loads`, with the voltage held at every set of slips.
   - It does not say what the machine does in a motor start, a fault, a dip or
     a recovery, at a harmonic, or beside another source.
+- `solve_island(spec, &GridFormingInverter { id, system, lines, neutral,
+  line_to_neutral_v, continuous_a, surge, dc }, &IslandControls { duration_s,
+  solve, shaft_loads }, cx) -> IslandSolution` (FE B-W2-PV.2): the steady state of
+  a network that one inverter carries. Each of its lines is an ideal source to
+  the neutral (`GridFormingInverter::elements()`).
+  - The limit is the largest datasheet current that lasts at least as long as
+    the demand: `continuous_a`, or a `SurgeFigure { current_a, duration_s }`.
+    A line current above it is `SourceCurrentLimitExceeded { element, demand_a,
+    limit, duration_s }`: a finding with no voltage. The current is never cut to
+    fit and no dip is given.
+  - `dc: DcSupply { available_w, efficiency }` is the array's or battery's
+    power. More active power than it has is `SourcePowerExceeded`.
+  - Grid-following inverters may stand in the island. Another source of voltage
+    or current may not.
+- `GridFollowingInverter { id, pos, neg, setpoint_va, current_limit_a, dc }`
+  (FE B-W2-PV.2): `element()` is a `CurrentLimitedSource` whose active power is
+  the smaller of the setpoint's and the DC side's, and `state(&NetworkReport)`
+  says which of the two limits holds it in a solution.
 - `inject_harmonics(spec, fundamental, &HarmonicStudy { spectra, passive,
   background, domain }, element_at, cx) -> HarmonicReport` (FE B-W1-HARM-01,
   FS-K8a, plan §6.10 tier H0) solves the harmonic currents of the network
@@ -1215,6 +1233,15 @@ power, which is starting or stalled; with `BadVoltageHoldControls` for a
 tolerance that is not positive or `max_solves` outside
 `1..=MAX_VOLTAGE_HOLD_SOLVES` (100); with `GeneratorVoltageNotHeld` when the
 solves run out; and with any refusal of a solve on the way.
+
+`solve_island` refuses with `SourceCurrentLimitExceeded` and
+`SourcePowerExceeded` as above; with `BadInverter { element, reason }` for a
+value out of range, a duration that is not positive, more than
+`MAX_SURGE_FIGURES` (16) figures or one not above the continuous current, a
+network that does not hold the inverter's elements, and another source of
+voltage or current; and with any refusal of a solve on the way.
+`GridFollowingInverter` refuses with `BadInverter` for a DC side without power
+or with an efficiency outside `(0, 1]`, and for a report that does not hold it.
 
 `inject_harmonics` refuses with `BadHarmonicStudy { element, reason }` for a
 study it cannot apply (an order of 0, 1, below 1, above 100 or stated twice; a
@@ -2265,6 +2292,18 @@ for `Z0` zero, below `Z1` at another angle, equal to it and above it:
 - a loaded motor at the slip it has on ideal sources, and one at standstill
   refused;
 - each refusal of a generator, a network and the controls.
+
+`tests/inverter.rs` (FE B-W2-PV.2), one JSONL verdict per case:
+
+- a motor at standstill behind a feeder, against its impedances by hand: the
+  voltages where the figure for the start's duration covers it, and the demand
+  and limit without a voltage where it lasts longer or two motors start;
+- an unbalanced split-phase load against Ohm's law, and the same load with a DC
+  side just above and just below it;
+- a loaded motor that finds its slip on the island;
+- a grid-following inverter at its current limit, at its array's power, free of
+  both, and beside a grid-forming one that it relieves or charges;
+- each refusal of a value and a network.
 
 `tests/multimode.rs` (FE B-W1-ACNET-14), one JSONL verdict per case:
 

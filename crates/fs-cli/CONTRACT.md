@@ -1034,6 +1034,36 @@ now lists the three kinds.
   - A second one, `thevenin`, `faults`, `xr`, `peak_multimode`,
     `fault_preparation`, `islands`, `stall`, `steady_states`, `continuation`,
     `regulation` or `harmonics` beside it is `acnet.unsupported`.
+- `grid_forming_inverter {id, system, lines, neutral, line_to_neutral_v,
+  continuous_a, surge [{current_a, duration_s}], dc?}` (FE B-W2-PV.2;
+  `src/acnet_command/inverter.rs`): an inverter that holds the voltages of an
+  island. `system` is `single_phase_2wire`, `split_phase_3wire` or `wye_4wire`.
+  The request then needs `island {duration_s}`, a number or `null` for a demand
+  that does not end; either without the other is `acnet.input`.
+  - The network holds one ideal source per line, `{id}.1` and on. The receipt
+    adds `island {id, system, line_to_neutral_v, lines [{node, current,
+    power_va}], demand_a, duration_s, limit {current_a, duration_s}, power_w,
+    dc, no_claim}`. Motors that state `converted_w` find their slips there.
+  - A line current above the figure that lasts `duration_s` is
+    `acnet.source_current_limit_exceeded` with `source_current_limit_exceeded
+    {source, demand_a, limit_a, limit_duration_s, duration_s}`. More active
+    power than the DC side has is `acnet.source_power_exceeded` with
+    `source_power_exceeded {source, demand_w, available_w}`. Both are findings
+    about the design and give no voltage. A value out of range or another source
+    is `acnet.bad_inverter`.
+- `grid_following_inverter {id, pos, neg, setpoint_va, current_limit_a, dc?}`
+  (FE B-W2-PV.2): a current-limited source; it needs the `nonlinear` block. The
+  receipt adds `grid_following_inverters [{id, limits, setpoint_va, power_va,
+  voltage, current, current_limit_a, dc}]`, `limits` from `dc_power` and
+  `current`.
+- `dc {efficiency, available_w}` states an inverter's DC side; `dc {efficiency,
+  array {card, modules_per_string, strings, cell_temperature_k,
+  irradiance_w_m2}}` takes the array's largest power from fs-phs, with the card
+  and the refusals of `pv-array`. The receipt names the card.
+- Beside either inverter `thevenin`, `faults`, `xr`, `peak_multimode`,
+  `fault_preparation`, `islands`, `stall`, `steady_states`, `continuation`,
+  `regulation`, `voltage_hold` or `harmonics` is `acnet.unsupported`, and beside
+  a grid-forming one `thermal` too.
 - `three_phase_bank {id, s_rated_va, high, low, clock, core, r_pct, x_pct,
   base, magnetizing? {side: high | low, g_pct, b_pct, zero_sequence?
   {r_pct, x_pct}}}`:
