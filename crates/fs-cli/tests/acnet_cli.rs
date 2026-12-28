@@ -3985,6 +3985,87 @@ fn b1_through_a_three_phase_bank_is_the_library_and_the_appendix() {
     }
 }
 
+/// App. B.1's motor group at the terminals of a `three_phase_bank`, which is
+/// one element of the request and three of the network. The motors keep the
+/// voltage behind them whether they follow the bank or come before it.
+#[test]
+fn b1_motors_behind_a_three_phase_bank_feed_the_fault() {
+    let motors: Vec<String> = [1, 2, 3]
+        .iter()
+        .map(|k| {
+            format!(
+                r#"{{"id":"m{k}","kind":"subtransient_source","pos":"X{k}","neg":"gnd","x_d_pp_pu":0.17,"base_kva":1500,"base_v":480}}"#
+            )
+        })
+        .collect();
+    let network = |z: f64, pu: f64| {
+        let bank = b1_bank(100.0 * z);
+        let spec = bank_spec(&bank, pu, true);
+        let mut elements: Vec<String> = spec
+            .elements
+            .iter()
+            .filter(|e| !e.id.starts_with("t."))
+            .map(element_json)
+            .collect();
+        elements.push(bank_json("t", &bank));
+        (spec, elements)
+    };
+    let mut seen = 0;
+    for (name, z, pu, with_motors, want, printed) in b1_cases() {
+        if !with_motors {
+            continue;
+        }
+        let (spec, elements) = network(z, pu);
+        for (order, elements) in [
+            ("after", [elements.clone(), motors.clone()].concat()),
+            ("before", [motors.clone(), elements].concat()),
+        ] {
+            let out = run(&write(
+                &format!("bank_{name}_{order}"),
+                &request_from(&spec, &elements, B1_BANK_FAULTS),
+            ));
+            let s = &out.stdout;
+            verdict(
+                &format!("bank-motors/{name}/{order}/exit-ok"),
+                out.exit_code == 0,
+                &out.stderr,
+            );
+            let three = object_from(s, "3ph", "method");
+            let currents = ["X1", "X2", "X3"].map(|p| terminal(three, p).1);
+            verdict(
+                &format!("bank-motors/{name}/{order}/closed-form-and-appendix"),
+                currents
+                    .iter()
+                    .all(|m| (m - want).abs() <= 1e-9 * want && (m - printed).abs() <= 1.0),
+                &format!("{currents:?} A; closed form {want} A, App. B.1 {printed} A"),
+            );
+            // E'' is the no-load voltage, so the motors leave it as it is.
+            let bus = complex_after(s, "{\"node\":\"X1\",\"v\":").abs();
+            let no_load = pu * 480.0 / 3.0_f64.sqrt();
+            verdict(
+                &format!("bank-motors/{name}/{order}/no-load-voltage"),
+                (bus - no_load).abs() <= 1e-9 * no_load,
+                &format!("{bus} V, no load {no_load} V"),
+            );
+            seen += 1;
+        }
+    }
+    verdict("bank-motors/cases", seen == 6, &format!("{seen}"));
+    // A source that shares its id with another element has no one voltage.
+    let (spec, elements) = network(0.0575, 1.0);
+    let twin = r#"{"id":"m1","kind":"impedance","a":"X1","b":"gnd","z":[1000,0]}"#;
+    let twice = [vec![twin.to_string()], elements, motors].concat();
+    let out = run(&write(
+        "bank_motors_twice",
+        &request_from(&spec, &twice, B1_BANK_FAULTS),
+    ));
+    verdict(
+        "bank-motors/shared-id-refused",
+        out.exit_code == 4 && out.stderr.contains("\"acnet.duplicate_element\""),
+        &out.stderr,
+    );
+}
+
 /// A bank on a three-limb, five-limb or shell core names fs-acnet's model
 /// notes for that core in its `banks` entry.
 #[test]

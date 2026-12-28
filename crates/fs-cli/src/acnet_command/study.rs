@@ -42,10 +42,9 @@ const E_PP_LABEL: &str = "as_declared(v_pre)";
 
 const SUBTRANSIENT_NO_CLAIM: &str = "X''d on the stated basis, stamped as j x_d_pp_pu base_v^2 / (1000 base_kva) ohms with no resistance behind E''. E'' is the no-load prefault voltage across the source, so it carries no prefault current. The machine's prefault loading, X/R, decrement and asymmetry are not modelled (ACNET-13).";
 
-/// One `subtransient_source`: its basis and where it sits in the elements.
+/// One `subtransient_source`: its basis and the network element it became.
 pub(super) struct Subtransient {
-    /// Index of its Thevenin source in `NetworkSpec::elements`.
-    index: usize,
+    /// Also the id of its Thevenin source in `NetworkSpec::elements`.
     id: String,
     pos: String,
     neg: String,
@@ -127,7 +126,6 @@ pub(super) fn parse_subtransient(
     let base_kva = positive(value, "base_kva", &path)?;
     let base_v = positive(value, "base_v", &path)?;
     let source = Subtransient {
-        index,
         id: string(value, "id", &path)?,
         pos: string(value, "pos", &path)?,
         neg: string(value, "neg", &path)?,
@@ -247,13 +245,9 @@ fn prefault_emfs(
     }
     let context = "subtransient_source prefault solve (E'' = V_pre)";
     let mut prefault = spec.clone();
-    prefault.elements = spec
+    prefault
         .elements
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| !sources.iter().any(|s| s.index == *i))
-        .map(|(_, e)| e.clone())
-        .collect();
+        .retain(|e| !sources.iter().any(|s| s.id == e.id));
     let report = fs_acnet::solve(&prefault, cx).map_err(|e| solve_failure(&e, Some(context)))?;
     let mut e_pp = Vec::with_capacity(sources.len());
     for s in sources {
@@ -272,9 +266,14 @@ fn prefault_emfs(
                 })
         };
         let e = voltage(&s.pos)? - voltage(&s.neg)?;
-        if let ElementKind::TheveninSource { emf, .. } = &mut spec.elements[s.index].kind {
-            *emf = e;
-        }
+        // A bank is one element of the request and three of the network, so a
+        // source is found by its id, not by its place in the request.
+        let element = spec.elements.iter_mut().find(|e| e.id == s.id);
+        let Some(ElementKind::TheveninSource { emf, .. }) = element.map(|e| &mut e.kind) else {
+            let e = AcNetError::DuplicateElement { id: s.id.clone() };
+            return Err(solve_failure(&e, Some(context)));
+        };
+        *emf = e;
         e_pp.push(e);
     }
     Ok(e_pp)
