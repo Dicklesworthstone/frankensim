@@ -12,11 +12,12 @@
 //! one with `acnet.missing_input`.
 
 use fs_acnet::{
-    AcNetError, Element, GeneratorCapability, GeneratorLoad, NetworkSpec, NonlinearControls,
-    RegulatedGenerator, SequenceComponents, ShaftLoadControls, VoltageHoldControls,
-    VoltageHoldReport,
+    AcNetError, Droop, Element, GeneratorCapability, GeneratorLoad, LoadShareControls, NetworkSpec,
+    NonlinearControls, RegulatedGenerator, SequenceComponents, ShaftLoadControls,
+    VoltageHoldControls, VoltageHoldReport,
 };
 
+use super::load_share;
 use super::nonlinear::{self, count, number};
 use super::prepare::Refusal;
 use super::{
@@ -41,29 +42,44 @@ const ANOTHER_STATE: [&str; 11] = [
     "harmonics",
 ];
 
-/// The request's generator and the elements it became.
+/// One of the request's generators and the elements it became.
 pub(super) struct Machine {
-    generator: RegulatedGenerator,
-    elements: Vec<String>,
-    star: Option<String>,
+    pub(super) generator: RegulatedGenerator,
+    pub(super) droop: Option<Droop>,
+    pub(super) elements: Vec<String>,
+    pub(super) star: Option<String>,
 }
 
-/// A generator and how closely its voltage is held.
+/// How the machines are held.
+enum By {
+    /// One, at its set voltage.
+    Voltage(VoltageHoldControls),
+    /// Several, each on its droop.
+    Droop(LoadShareControls),
+}
+
+/// The generators, at least one, and how closely they are held.
 pub(super) struct Hold {
-    machine: Machine,
-    controls: VoltageHoldControls,
+    machines: Vec<Machine>,
+    by: By,
 }
 
 impl Hold {
-    /// The internal star point, which the network declares beside the
+    /// The internal star points, which the network declares beside the
     /// request's own nodes.
-    pub(super) fn star(&self) -> Option<String> {
-        self.machine.star.clone()
+    pub(super) fn stars(&self) -> Vec<String> {
+        self.machines
+            .iter()
+            .filter_map(|m| m.star.clone())
+            .collect()
     }
 
-    /// The machine.
-    pub(super) fn generator(&self) -> &RegulatedGenerator {
-        &self.machine.generator
+    /// The machine whose voltage is held; `None` for several.
+    pub(super) fn generator(&self) -> Option<&RegulatedGenerator> {
+        match (&self.by, self.machines.as_slice()) {
+            (By::Voltage(_), [machine]) => Some(&machine.generator),
+            _ => None,
+        }
     }
 }
 
@@ -71,7 +87,7 @@ impl Hold {
 pub(super) fn parse(
     value: &J,
     index: usize,
-    machine: &mut Option<Machine>,
+    machines: &mut Vec<Machine>,
 ) -> Result<Vec<Element>, coupled::Rejected> {
     let path = format!("elements[{index}]");
     let keys = [
@@ -84,15 +100,9 @@ pub(super) fn parse(
         "z2_ohm",
         "z0_ohm",
         "derated",
+        "droop",
     ];
     object(value, &keys, &path)?;
-    if machine.is_some() {
-        return Err(refused(
-            "acnet.unsupported",
-            format!("{path} is a second regulated_generator; how two share a load is not modelled"),
-        )
-        .into());
-    }
     let capability = value
         .get("derated")
         .map(|derated| {
@@ -117,28 +127,47 @@ pub(super) fn parse(
         capability,
     };
     let built = generator.elements().map_err(coupled::Rejected::Built)?;
-    *machine = Some(Machine {
+    machines.push(Machine {
         generator,
+        droop: load_share::droop(value, &path)?,
         elements: built.elements.iter().map(|e| e.id.clone()).collect(),
         star: built.star,
     });
     Ok(built.elements)
 }
 
-/// The block, required exactly when the request has a generator. `solve` is
-/// the request's `nonlinear` controls and `shaft_loads` its loaded motors.
+/// How the request's generators are held: one needs the `voltage_hold` block and
+/// several need `load_share`. `solve` is the request's `nonlinear` controls and
+/// `shaft_loads` its loaded motors.
 pub(super) fn hold(
     root: &J,
-    machine: Option<Machine>,
+    machines: Vec<Machine>,
     solve: Option<NonlinearControls>,
     shaft_loads: Option<&ShaftLoadControls>,
 ) -> Result<Option<Hold>, Failure> {
-    let (block, machine) = match (root.get("voltage_hold"), machine) {
+    if machines.len() > 1 {
+        let controls = load_share::parse(root, &machines, solve, shaft_loads)?;
+        refuse_another_state(root, false)?;
+        return Ok(Some(Hold {
+            machines,
+            by: By::Droop(controls),
+        }));
+    }
+    if root.get("load_share").is_some() {
+        return Err(bad("load_share needs two or more regulated_generators"));
+    }
+    let (block, machine) = match (root.get("voltage_hold"), machines.first()) {
         (None, None) => return Ok(None),
         (Some(block), Some(machine)) => (block, machine),
         (None, Some(_)) => return Err(bad("a regulated_generator needs the voltage_hold block")),
         (Some(_), None) => return Err(bad("voltage_hold without a regulated_generator")),
     };
+    if machine.droop.is_some() {
+        return Err(bad(format!(
+            "regulated_generator {:?} has a droop, which says how several share a load; one alone holds its set voltage",
+            machine.generator.id
+        )));
+    }
     object(block, &["voltage_tol_v", "max_solves"], "voltage_hold")?;
     let controls = VoltageHoldControls {
         voltage_tol_v: number(block, "voltage_tol_v", "voltage_hold")?,
@@ -147,7 +176,16 @@ pub(super) fn hold(
         shaft_loads: shaft_loads.cloned(),
     };
     // The `generator_fault` block gives the machine its elements for a fault.
-    let faulted = root.get("generator_fault").is_some();
+    refuse_another_state(root, root.get("generator_fault").is_some())?;
+    Ok(Some(Hold {
+        machines,
+        by: By::Voltage(controls),
+    }))
+}
+
+/// Refuse a block that reads the network at another state. With `faulted` a
+/// fault is not one.
+fn refuse_another_state(root: &J, faulted: bool) -> Result<(), Failure> {
     let refuses = |name: &str| {
         root.get(name).is_some() && !(faulted && matches!(name, "faults" | "fault_preparation"))
     };
@@ -159,14 +197,20 @@ pub(super) fn hold(
             ),
         ));
     }
-    Ok(Some(Hold { machine, controls }))
+    Ok(())
 }
 
 /// The declared network with the voltage held, and the receipt's
 /// `regulated_generator` object, any `shaft_loads` object after it, each
 /// followed by a comma.
 pub(super) fn settle(spec: &NetworkSpec, hold: &Hold) -> Result<(NetworkSpec, String), Refusal> {
-    let Hold { machine, controls } = hold;
+    let (machine, controls) = match (&hold.by, hold.machines.as_slice()) {
+        (By::Voltage(controls), [machine]) => (machine, controls),
+        (By::Droop(controls), machines) => {
+            return load_share::settle(spec, machines, controls);
+        }
+        (By::Voltage(_), _) => return Err(bad("voltage_hold holds one machine").into()),
+    };
     let report = in_cx(|cx| fs_acnet::hold_voltage(spec, &machine.generator, controls, cx))
         .map_err(|e| Refusal {
             failure: solve_failure(&e, None),
@@ -181,40 +225,13 @@ pub(super) fn settle(spec: &NetworkSpec, hold: &Hold) -> Result<(NetworkSpec, St
 
 /// The typed fields of a refusal while the voltage is held, each preceded by
 /// a comma.
-fn refusal_fields(e: &AcNetError) -> String {
+pub(super) fn refusal_fields(e: &AcNetError) -> String {
     match e {
         AcNetError::GeneratorLimitActive {
             element,
             load,
             capability,
-        } => {
-            // A load with no finite value has no JSON number.
-            let side = |l: &GeneratorLoad| {
-                let number = |x: f64| num(x, "load").unwrap_or_else(|_| "null".to_string());
-                format!(
-                    "{{\"line_current_a\":{},\"power_w\":{}}}",
-                    number(l.line_current_a),
-                    number(l.power_w)
-                )
-            };
-            let active: Vec<&str> = [
-                (
-                    load.line_current_a > capability.line_current_a,
-                    "\"line_current\"",
-                ),
-                (load.power_w > capability.power_w, "\"power\""),
-            ]
-            .into_iter()
-            .filter_map(|(active, name)| active.then_some(name))
-            .collect();
-            format!(
-                ",\"generator_limit_active\":{{\"element\":{},\"limits\":[{}],\"load_at_set_voltage\":{},\"capability\":{}}}",
-                quote(element),
-                active.join(","),
-                side(load),
-                side(capability)
-            )
-        }
+        } => limit_fields(element, load, capability, "load_at_set_voltage"),
         AcNetError::GeneratorVoltageNotHeld {
             element,
             max_solves,
@@ -225,6 +242,52 @@ fn refusal_fields(e: &AcNetError) -> String {
         AcNetError::ShaftLoadNotCarried { .. } => shaft::refusal_fields(e),
         _ => nonlinear::refusal_fields(e),
     }
+}
+
+/// The active limit's fields, preceded by a comma. `load_key` names the state in
+/// which the machine would give `load`.
+pub(super) fn limit_fields(
+    element: &str,
+    load: &GeneratorLoad,
+    capability: &GeneratorLoad,
+    load_key: &str,
+) -> String {
+    // A load with no finite value has no JSON number.
+    let side = |l: &GeneratorLoad| {
+        let number = |x: f64| num(x, "load").unwrap_or_else(|_| "null".to_string());
+        format!(
+            "{{\"line_current_a\":{},\"power_w\":{}}}",
+            number(l.line_current_a),
+            number(l.power_w)
+        )
+    };
+    let active: Vec<&str> = [
+        (
+            load.line_current_a > capability.line_current_a,
+            "\"line_current\"",
+        ),
+        (load.power_w > capability.power_w, "\"power\""),
+    ]
+    .into_iter()
+    .filter_map(|(active, name)| active.then_some(name))
+    .collect();
+    format!(
+        ",\"generator_limit_active\":{{\"element\":{},\"limits\":[{}],{}:{},\"capability\":{}}}",
+        quote(element),
+        active.join(","),
+        quote(load_key),
+        side(load),
+        side(capability)
+    )
+}
+
+/// A load's line current and power, without braces.
+pub(super) fn load_json(l: &GeneratorLoad, path: &str) -> Result<String, Failure> {
+    Ok(format!(
+        "\"line_current_a\":{},\"power_w\":{}",
+        num(l.line_current_a, &format!("{path}.line_current_a"))?,
+        num(l.power_w, &format!("{path}.power_w"))?,
+    ))
 }
 
 pub(super) fn sequences(s: &SequenceComponents, path: &str) -> Result<String, Failure> {
@@ -244,13 +307,6 @@ fn render(
     let at = |key: &str| format!("regulated_generator.{key}");
     let g = &machine.generator;
     let ids: Vec<String> = machine.elements.iter().map(|id| quote(id)).collect();
-    let pair = |l: &GeneratorLoad, key: &str| {
-        Ok::<_, Failure>(format!(
-            "\"line_current_a\":{},\"power_w\":{}",
-            num(l.line_current_a, &at(&format!("{key}.line_current_a")))?,
-            num(l.power_w, &at(&format!("{key}.power_w")))?,
-        ))
-    };
     Ok(format!(
         "\"regulated_generator\":{{\"id\":{},\"elements\":[{}],\"star\":{},\"set_line_v\":{},\"voltage_v\":{},\"current_a\":{},\"load\":{{{},\"reactive_var\":{}}},\"capability\":{{{}}},\"solves\":{},\"max_solves\":{},\"voltage_tol_v\":{},\"no_claim\":{}}},",
         quote(&g.id),
@@ -259,9 +315,9 @@ fn render(
         num(g.set_line_v, &at("set_line_v"))?,
         sequences(&report.voltage_v, &at("voltage_v"))?,
         sequences(&report.current_a, &at("current_a"))?,
-        pair(&report.load, "load")?,
+        load_json(&report.load, &at("load"))?,
         num(report.reactive_var, &at("load.reactive_var"))?,
-        pair(&report.capability, "capability")?,
+        load_json(&report.capability, &at("capability"))?,
         report.solves,
         controls.max_solves,
         num(controls.voltage_tol_v, &at("voltage_tol_v"))?,

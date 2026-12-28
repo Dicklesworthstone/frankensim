@@ -31,10 +31,11 @@ use crate::json_read::JsonValue as J;
 
 /// The request blocks that move the network away from the state whose
 /// temperatures are found, or that settle something of their own.
-const ANOTHER_STATE: [&str; 8] = [
+const ANOTHER_STATE: [&str; 9] = [
     "regulation",
     "shaft_loads",
     "voltage_hold",
+    "load_share",
     "continuation",
     "steady_states",
     "stall",

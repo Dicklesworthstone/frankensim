@@ -1011,7 +1011,7 @@ now lists the three kinds.
   - A source that cannot be built is `acnet.bad_sequence_source`. That holds
     for a `z2_ohm` other than `z1_ohm`: a machine or an inverter is not one.
 - `regulated_generator {id, lines [3], neutral, set_line_v, rated_line_v,
-  z2_ohm, z0_ohm, derated {apparent_va, power_w}}` (FE B-W2-GEN.1;
+  z2_ohm, z0_ohm, derated {apparent_va, power_w}, droop?}` (FE B-W2-GEN.1;
   `src/acnet_command/generator.rs`): a machine whose regulator holds its
   positive-sequence terminal voltage, the network's one source. The request
   then needs `voltage_hold {voltage_tol_v, max_solves}`; either without the
@@ -1031,7 +1031,23 @@ now lists the three kinds.
     `acnet.generator_voltage_not_held`. Another source in the network or a
     value out of range is `acnet.bad_regulated_generator`, and a motor that is
     not running `acnet.bad_induction_motor`.
-  - A second one, `thevenin`, `faults`, `xr`, `peak_multimode`,
+  - Two to eight of them each need `droop {no_load_hz, hz_per_w, v_per_var}`,
+    and the request `load_share {voltage_tol_v, frequency_tol_hz,
+    max_iterations}` in place of `voltage_hold` (FE B-W2-GEN.2;
+    `src/acnet_command/load_share.rs`). The frequency is
+    `no_load_hz - hz_per_w P` for every one, and its voltage
+    `set_line_v - v_per_var Q`. Powers are of three phases. The receipt adds
+    `load_share {frequency_hz, generators [{id, elements, star, set_line_v,
+    droop, voltage_v, current_a, load, capability}], iterations, max_iterations,
+    voltage_tol_v, frequency_tol_hz, no_claim}`.
+  - One without a droop is `acnet.unsupported_configuration`,
+    `unsupported_configuration(parallel_grid_forming_without_droop)`. A share
+    above a capability is `acnet.generator_limit_active`, its load under
+    `load_on_its_droop`. The others are `acnet.bad_load_share` and
+    `acnet.load_share_not_settled` with `load_share_not_settled {max_iterations,
+    voltage_off_v, frequency_off_hz}`. A droop on a machine alone is
+    `acnet.input`.
+  - `thevenin`, `faults`, `xr`, `peak_multimode`,
     `fault_preparation`, `islands`, `stall`, `steady_states`, `continuation`,
     `regulation` or `harmonics` beside it is `acnet.unsupported`.
 - `generator_fault {datasheet, field, shunt_field_ceiling_v?, voltage_tol_v,
@@ -1087,8 +1103,9 @@ now lists the three kinds.
   and the refusals of `pv-array`. The receipt names the card.
 - Beside either inverter `thevenin`, `faults`, `xr`, `peak_multimode`,
   `fault_preparation`, `islands`, `stall`, `steady_states`, `continuation`,
-  `regulation`, `voltage_hold` or `harmonics` is `acnet.unsupported`, and beside
-  a grid-forming one `thermal` too.
+  `regulation`, `voltage_hold`, `load_share` or `harmonics` is
+  `acnet.unsupported`, and beside a grid-forming one `thermal` too. A second
+  grid-forming one is `acnet.unsupported_configuration`.
 - `three_phase_bank {id, s_rated_va, high, low, clock, core, r_pct, x_pct,
   base, magnetizing? {side: high | low, g_pct, b_pct, zero_sequence?
   {r_pct, x_pct}}}`:
@@ -1440,7 +1457,7 @@ currents (fs-acnet-thermal's `solve_electrothermal`;
   `acnet.thermal_table_range`, a value out of range or a resistance stated twice
   `acnet.bad_thermal_request`; the film's and the layers' own refusals are
   `acnet.thermal_film_refused` and `acnet.thermal_conduction_refused`.
-- Beside `regulation`, `shaft_loads`, `voltage_hold`, `continuation`,
+- Beside `regulation`, `shaft_loads`, `voltage_hold`, `load_share`, `continuation`,
   `steady_states`, `stall`, `islands`, `harmonics` or a `subtransient_source` it
   is `acnet.unsupported`. Without the block the receipt is unchanged byte for
   byte.

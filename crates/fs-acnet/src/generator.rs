@@ -166,7 +166,7 @@ impl RegulatedGenerator {
 
     /// What the machine has: the derated apparent power as a line current at
     /// the rated voltage, and the engine's power.
-    fn limits(&self) -> Result<GeneratorLoad, AcNetError> {
+    pub(crate) fn limits(&self) -> Result<GeneratorLoad, AcNetError> {
         let Some(c) = self.capability else {
             return Err(AcNetError::MissingInput {
                 element: self.id.clone(),
@@ -235,10 +235,10 @@ impl RegulatedGenerator {
     }
 
     /// Refuse a network this steady state does not describe.
-    fn check_network(
+    pub(crate) fn check_network(
         &self,
         spec: &NetworkSpec,
-        sources: [usize; 3],
+        sources: &[usize],
         loaded: Option<&ShaftLoadControls>,
     ) -> Result<(), AcNetError> {
         for (i, e) in spec.elements.iter().enumerate() {
@@ -250,7 +250,7 @@ impl RegulatedGenerator {
                     if !sources.contains(&i) =>
                 {
                     return Err(self.bad(
-                        "the network has another source; how two share a load is not modelled",
+                        "the network has another source, and what each of them gives is not stated",
                     ));
                 }
                 ElementKind::InductionMotor(m) => {
@@ -306,9 +306,9 @@ impl RegulatedGenerator {
 pub(crate) struct Terminals {
     pub(crate) voltage: SequenceComponents,
     pub(crate) current: SequenceComponents,
-    line_current_a: f64,
+    pub(crate) line_current_a: f64,
     /// Out of the machine, in VA.
-    power: C64,
+    pub(crate) power: C64,
 }
 
 /// The network with the voltage held, at the slips it states.
@@ -398,7 +398,7 @@ pub fn hold_voltage(
     let capability = generator.limits()?;
     let sources = generator.sources(spec)?;
     let loaded = controls.shaft_loads.as_ref();
-    generator.check_network(spec, sources, loaded)?;
+    generator.check_network(spec, &sources, loaded)?;
 
     let shaft_loads = loaded
         .map(|loads| {

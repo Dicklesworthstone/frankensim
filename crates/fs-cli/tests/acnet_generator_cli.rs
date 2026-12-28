@@ -178,7 +178,13 @@ fn a_request_the_held_state_does_not_answer_is_refused() {
     );
     let tight = r#""voltage_hold":{"voltage_tol_v":1e-9,"max_solves":1}"#;
     for (case, elements, blocks, exit, code) in [
-        ("second-machine", two.as_str(), HOLD, 4, "acnet.unsupported"),
+        (
+            "second-machine",
+            two.as_str(),
+            HOLD,
+            4,
+            "acnet.unsupported_configuration",
+        ),
         (
             "fault",
             one.as_str(),

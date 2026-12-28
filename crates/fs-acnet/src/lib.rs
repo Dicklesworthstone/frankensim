@@ -148,6 +148,7 @@ mod centre_tap;
 mod constraint;
 mod continuation;
 mod coupled;
+mod droop;
 mod fault;
 mod generator;
 mod generator_fault;
@@ -189,6 +190,11 @@ pub use continuation::{
 pub use coupled::{
     CoupledUnit, LEAKAGE_PSD_REL_TOL, LeakagePair, LeakagePassivity, MAX_WINDINGS, Magnetizing,
     NegativePair, PartCheck, StampedPair, TestBase, Winding,
+};
+pub use droop::{
+    Droop, GeneratorShare, LOAD_SHARE_NO_CLAIM, LoadShareControls, LoadShareReport,
+    MAX_LOAD_SHARE_ITERATIONS, MAX_PARALLEL_GENERATORS, PARALLEL_WITHOUT_DROOP, ParallelGenerator,
+    share_load,
 };
 pub use fault::{
     FaultBranch, FaultReport, FaultTerminal, RedundantConstraint, RedundantKind, TerminalCurrent,
@@ -1094,13 +1100,13 @@ pub enum AcNetError {
         /// The solves allowed.
         max_solves: usize,
     },
-    /// At its set voltage a generator would give more than its derated
-    /// capability ([`hold_voltage`]), so the voltage is not held and none is
-    /// reported.
+    /// At its set voltage, or on its droop, a generator would give more than its
+    /// derated capability ([`hold_voltage`], [`share_load`]), so the voltage is
+    /// not held and none is reported.
     GeneratorLimitActive {
         /// The generator's id.
         element: String,
-        /// What the network takes at the set voltage.
+        /// What the network takes there.
         load: GeneratorLoad,
         /// What the machine has.
         capability: GeneratorLoad,
@@ -1135,6 +1141,32 @@ pub enum AcNetError {
         demand_w: f64,
         /// What the DC side has at the terminals, in watts.
         available_w: f64,
+    },
+    /// Sources in an arrangement that has no steady state of its own, in FE's
+    /// vocabulary `unsupported_configuration(what)`: generators in parallel
+    /// without a droop ([`PARALLEL_WITHOUT_DROOP`]).
+    UnsupportedConfiguration {
+        /// The arrangement.
+        what: &'static str,
+        /// The elements that make it one.
+        elements: Vec<String>,
+    },
+    /// Generators or controls that [`share_load`] cannot take.
+    BadLoadShare {
+        /// The generator's id, or `load_share` for the controls.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// [`share_load`] found no common steady state: no step came closer, or the
+    /// steps ran out. No voltage is reported.
+    LoadShareNotSettled {
+        /// The steps allowed.
+        max_iterations: usize,
+        /// The largest difference from a voltage droop, in V.
+        voltage_off_v: f64,
+        /// The largest difference from a frequency droop, in Hz.
+        frequency_off_hz: f64,
     },
     /// A generator whose fault current [`generator_fault`] does not describe:
     /// another rating, another source, or a prefault state that is not held.
@@ -1424,8 +1456,22 @@ impl fmt::Display for AcNetError {
                 capability,
             } => write!(
                 f,
-                "at its set voltage generator {element:?} would give {} A in its most loaded line and {} W, and it has {} A and {} W; its limit is active and no voltage is reported",
+                "with its voltage held, generator {element:?} would give {} A in its most loaded line and {} W, and it has {} A and {} W; its limit is active and no voltage is reported",
                 load.line_current_a, load.power_w, capability.line_current_a, capability.power_w
+            ),
+            Self::UnsupportedConfiguration { what, elements } => {
+                write!(f, "unsupported_configuration({what}): {elements:?}")
+            }
+            Self::BadLoadShare { element, reason } => {
+                write!(f, "load share, {element:?}: {reason}")
+            }
+            Self::LoadShareNotSettled {
+                max_iterations,
+                voltage_off_v,
+                frequency_off_hz,
+            } => write!(
+                f,
+                "the generators are still {voltage_off_v} V and {frequency_off_hz} Hz from their droops, with {max_iterations} steps allowed; no voltage is reported"
             ),
             Self::BadGeneratorFault { element, reason } => {
                 write!(f, "fault of generator {element:?}: {reason}")

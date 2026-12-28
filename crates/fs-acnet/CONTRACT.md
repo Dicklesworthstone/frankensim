@@ -249,6 +249,20 @@ execution contexts).
     `carry_shaft_loads`, with the voltage held at every set of slips.
   - It does not say what the machine does in a motor start, a fault, a dip or
     a recovery, at a harmonic, or beside another source.
+- `share_load(spec, &[ParallelGenerator { generator, droop: Option<Droop {
+  no_load_hz, hz_per_w, v_per_var }> }], &LoadShareControls { voltage_tol_v,
+  frequency_tol_hz, max_iterations, solve, shaft_loads }, cx) -> LoadShareReport`
+  (FE B-W2-GEN.2): the steady state of two to `MAX_PARALLEL_GENERATORS` (8)
+  regulated generators and no other source. One frequency
+  `no_load_hz - hz_per_w P` holds for all, and each machine's positive-sequence
+  voltage between lines is `set_line_v - v_per_var Q`. `P` and `Q` are out of its
+  terminals, three phases together.
+  - `V2 = -Z2 I2` and `V0 = -Z0 I0` hold for each machine, so an unbalanced
+    current splits by impedance and not by droop.
+  - Newton on the EMFs and the frequency, from every EMF at its set voltage, with
+    a halved step while the largest difference does not fall. Motors that state a
+    power carry it. The first machine's phase a is at angle zero.
+  - The network's reactances stay those of its own frequency.
 - `generator_fault(&PreparedFault, &RegulatedGenerator, &WoundFieldMachine,
   &GeneratorFaultStudy { branches, field, voltage_tol_v }, cx) ->
   GeneratorFaultReport` (FE B-W2-GEN.2): the current a wound-field generator
@@ -1253,6 +1267,14 @@ power, which is starting or stalled; with `BadVoltageHoldControls` for a
 tolerance that is not positive or `max_solves` outside
 `1..=MAX_VOLTAGE_HOLD_SOLVES` (100); with `GeneratorVoltageNotHeld` when the
 solves run out; and with any refusal of a solve on the way.
+
+`share_load` refuses with `UnsupportedConfiguration { what, elements }`,
+`what` being `parallel_grid_forming_without_droop`, when a machine states no
+droop; with `GeneratorLimitActive` for the first machine whose share is above its
+capability; with `BadLoadShare { element, reason }` for a number of machines, a
+droop or a control out of range and for two machines of one id; with
+`LoadShareNotSettled` when no step comes closer or the steps run out; and with
+the refusals of `hold_voltage` for a machine, a network or a motor.
 
 `generator_fault` refuses with `BadGeneratorFault { element, reason }` for a
 datasheet of another voltage or frequency, a prefault voltage that is not the
@@ -2320,6 +2342,16 @@ for `Z0` zero, below `Z1` at another angle, equal to it and above it:
 - a loaded motor at the slip it has on ideal sources, and one at standstill
   refused;
 - each refusal of a generator, a network and the controls.
+
+`tests/droop.rs` (FE B-W2-GEN.2), one JSONL verdict per case:
+
+- two machines on one bus against the closed form of their droops, with an
+  impedance load, a constant-power load and a motor that carries its load;
+- the negative sequence of an unbalanced load split by impedance;
+- two machines with a line between them, each on its droop, and the power balance
+  from the node voltages;
+- the refusal without a droop, a share above the capability, each malformed value,
+  a third source and too few steps.
 
 `tests/generator_fault.rs` (FE B-W2-GEN.2), one JSONL verdict per case:
 

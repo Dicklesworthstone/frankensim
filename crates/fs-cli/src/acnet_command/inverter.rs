@@ -15,7 +15,7 @@
 use fs_acnet::{
     AcNetError, CurrentLimit, DcSupply, Element, GridFollowingInverter, GridFormingInverter,
     InverterSystem, IslandControls, IslandSolution, NetworkReport, NetworkSpec, NonlinearControls,
-    ShaftLoadControls, SurgeFigure,
+    PARALLEL_WITHOUT_DROOP, ShaftLoadControls, SurgeFigure,
 };
 
 use super::nonlinear::{self, number};
@@ -29,7 +29,7 @@ use crate::pv_array;
 
 /// The request blocks that read the network at another state than the one the
 /// inverters are solved in.
-const ANOTHER_STATE: [&str; 12] = [
+const ANOTHER_STATE: [&str; 13] = [
     "thevenin",
     "faults",
     "xr",
@@ -41,6 +41,7 @@ const ANOTHER_STATE: [&str; 12] = [
     "continuation",
     "regulation",
     "voltage_hold",
+    "load_share",
     "harmonics",
 ];
 
@@ -125,9 +126,9 @@ pub(super) fn parse_forming(
     object(value, &keys, &path)?;
     if inverters.forming.is_some() {
         return Err(refused(
-            "acnet.unsupported",
+            "acnet.unsupported_configuration",
             format!(
-                "{path} is a second grid_forming_inverter; how two share a load is not modelled"
+                "{path}: unsupported_configuration({PARALLEL_WITHOUT_DROOP}): a second grid_forming_inverter, which states no droop"
             ),
         )
         .into());
