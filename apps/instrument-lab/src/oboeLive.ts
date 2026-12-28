@@ -388,7 +388,7 @@ for (const button of document.querySelectorAll<HTMLButtonElement>("[data-view]")
     replay.hidden = el("timingStrip").hidden = !moving;
     inside.hidden = !body;
     inside.textContent = view === "hands" ? "Anatomy" : view === "whole" ? "Inside" : view === "chest" ? "Rib cage" : "Zoom";
-    inside.title = view === "hands" ? "See bones and tendons" : view === "whole" ? "See the lungs, the muscles and the bones" : view === "chest"
+    inside.title = view === "hands" ? "See bones and tendons" : view === "whole" ? "See the mouth, the lungs, the muscles and the bones" : view === "chest"
       ? "Show the front of the rib cage" : "Look at the contact between tongue and reed";
     inside.setAttribute("aria-pressed","false");
     replay.title = "See the last " + (view === "hands" ? "change of fingering" : "tongue stroke") + " at 1/18 speed";

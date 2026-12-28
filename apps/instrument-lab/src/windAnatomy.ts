@@ -685,14 +685,14 @@ function lung(parent:T.Group,side:number,reveal:boolean){
   };
 }
 
-function chest(showCage=false){
+function chest(showCage=false,larynx=true){
   const root=new T.Group(),wall=new Part();
   root.rotation.z=lean;
   root.position.set(-80,-62,0);
   // The superior thyroid cartilage, cricoid, C-shaped hyaline rings,
   // and membranous posterior wall follow one continuous centreline.
   wall.cord([[0,3,0],[0,-40,0],[-1,-81,0],[0,-105,0]],8.7,0xb96955);
-  wall.oval(-.4,-4,0,11,11,13,cartilage);
+  if(larynx)wall.oval(-.4,-4,0,11,11,13,cartilage);
   wall.oval(2,-102,0,10,10,12,cartilage);
   for(let j=0;j<17;j++){
     const y=-12-j*5.35;

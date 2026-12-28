@@ -921,7 +921,8 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
     const at=([x,y,z]:readonly number[])=>vector(x!,z!,-y!);
     dressed??=standingPlayer(model,{mouth:vector(2,0,0),away:vector(1,0,0),top:vector(0,1,0),...stance},
       [at(palms[0]!.wrist),at(palms[1]!.wrist)],[vector(1,0,0),vector(1,0,0)],
-      (x,z)=>Math.abs(z)<3.6 ? (foil.visible && openFoil ? openFoil : open).surface(Math.max(x+2,.1),z) : 0);
+      (x,z)=>Math.abs(z)<3.6 ? (foil.visible && openFoil ? openFoil : open).surface(Math.max(x+2,.1),z) : 0,
+      {tip:vector(0,0,0),under:vector(0,-1,0),half:open.surface(.1,0)});
     face??={build:lowerFace,head:dressed.portrait,bow:stance.droop-stance.bow};
   }
   const plumes = keys.map(({x,seat,angle}) =>
@@ -999,7 +1000,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
     if(dressed) {
       dressed.root.visible=person;
       const air=contacts?.subarray(oralAt);
-      if(person && air) dressed.pose([air[10]!*1e6,air[11]!*1e6,air[12]!*1000],whole && anatomy);
+      if(person && air) dressed.pose([air[10]!*1e6,air[11]!*1e6,air[12]!*1000],whole && anatomy,[1000*air[1]!,air[3]!]);
     }
     showPlayer?.(view,view==="lips" ? contacts?.subarray(oralAt) : contacts,anatomy,face);
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i])))

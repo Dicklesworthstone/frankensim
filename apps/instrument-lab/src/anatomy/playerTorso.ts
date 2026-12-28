@@ -18,6 +18,9 @@ export type Seat={
   hem?:number;
   /** Where the collar sits, towards the player's right [mm]. By default it leans 29 mm towards a raised left shoulder. */
   throat?:number;
+  /** Where the drawn column of the neck ends in the frame of the head [mm behind and above its origin]. By default at the skull.
+   *  A head that is opened shows its own first vertebrae and takes the column up below them. */
+  column?:[number,number];
 };
 type Shoulders={left:{shoulder:Vec;elbow:Vec};right:{shoulder:Vec;elbow:Vec}};
 
@@ -114,7 +117,7 @@ export function playerTorso(parent:T.Group,seat:Seat){
   const up=right.clone().cross(front);
   const origin=seat.left.clone().lerp(seat.right,.5);
   const {face,outline,landmark}=portrait(root,seat,new T.Matrix4().makeBasis(right,front,up).setPosition(origin));
-  const drawStudy=girdle(root,origin,right,front,up,seat.up,landmark);
+  const drawStudy=girdle(root,origin,right,front,up,seat.up,landmark,seat.column);
   let dress:ReturnType<typeof tailor>|undefined;
   return (pose?:Shoulders,layer:"skin"|"bones"|"tendons"="skin")=>{
     root.visible=!!pose;
@@ -132,7 +135,7 @@ export function playerTorso(parent:T.Group,seat:Seat){
 // (trapezius) and NBK525991 (pectoralis). Thickness, curvature and the
 // exposed extent are illustrative. Loads are only available in the hands.
 function girdle(root:T.Group,origin:Vec,right:Vec,front:Vec,up:Vec,vertical:Vec,
-                head:(x:number,y:number,z:number)=>Vec){
+                head:(x:number,y:number,z:number)=>Vec,column:[number,number]=[2,177]){
   const bones=new T.Group();
   root.add(bones);
   const s=new Surface(bones,.66,true,false,0xffffff,1950);
@@ -141,7 +144,7 @@ function girdle(root:T.Group,origin:Vec,right:Vec,front:Vec,up:Vec,vertical:Vec,
     .addScaledVector(right,x*.001).addScaledVector(front,y*.001).addScaledVector(up,z*.001);
   const between=(a:Vec,b:Vec,t:number)=>a.clone().lerp(b,t);
   const ivory=0xead4b5,disc=0x8fb5b8;
-  const atlas=head(0,2,177);
+  const atlas=head(0,...column);
   const spine=(t:number)=>between(at(-11,-53,22),atlas,t)
     .addScaledVector(front,.026*sin(PI*t));
   const hyoid=head(0,-59,129);

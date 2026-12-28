@@ -8,12 +8,13 @@ import {Part,armStudy,chest} from "../windAnatomy";
 import {armPose} from "./arm.js";
 import {shirtCuff} from "./graspingArm";
 import {wornSleeve} from "./wornSleeve";
+import {COLUMN,THROAT,openHead} from "./openHead";
 import {seatedPlayer} from "./seated";
 import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
 
 type V=T.Vector3;
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
-const {sin,cos,abs}=Math,{smoothstep:step}=T.MathUtils;
+const {sin,cos,abs}=Math,{smoothstep:step,lerp}=T.MathUtils;
 
 export type Stance={
   /** Where the lips close on the tube, the way it leaves them, and its upper side. */
@@ -36,8 +37,43 @@ export function stand({mouth,away,top,droop,bow}:Stance){
       wrist.clone().addScaledVector(up,-400).addScaledVector(right,i?180:-180))) as [ReturnType<typeof armPose>,ReturnType<typeof armPose>]};
 }
 
+/** The cartilages of the voice box round a windpipe that runs up along `way`: a ring like a signet, and over it two plates
+ *  that meet in front in a keel with a notch, with a horn behind on either side. Drawn, not solved. */
+function voiceBox(part:Part,way:(t:number)=>V,front:V){
+  const up=way(1).sub(way(0)),length=up.length();up.normalize();
+  const ahead=front.clone().addScaledVector(up,-front.dot(up)).normalize(),side=up.clone().cross(ahead);
+  // Along the windpipe from the foot of the ring, round it from the front, and out from its axis.
+  const foot=way(.46),at=(t:number,a:number,r:number)=>foot.clone().addScaledVector(up,t)
+    .addScaledVector(ahead,r*cos(a)).addScaledVector(side,r*sin(a));
+  const shell=(rows:number,cols:number,point:(u:number,w:number)=>V,colour:number)=>{
+    const p:number[]=[],f:number[]=[];
+    for(let j=0;j<=rows;j++)for(let i=0;i<=cols;i++){
+      point(j/rows,2*i/cols-1).toArray(p,p.length);
+      if(j<rows&&i<cols){const a=j*(cols+1)+i,b=a+cols+1;f.push(a,a+1,b,b,a+1,b+1);}
+    }
+    const g=new T.BufferGeometry();
+    g.setAttribute("position",new T.Float32BufferAttribute(p,3));g.setIndex(f);g.computeVertexNormals();
+    part.add(g,colour);
+  };
+  // The ring stands three times as high behind as in front.
+  shell(8,48,(u,w)=>at(-5+(4+13*step(abs(w),.35,1))*u,Math.PI*w,11.4+.9*sin(Math.PI*u)),0xa9c9c8);
+  const plate=(u:number,w:number)=>{
+    const s=abs(w),low=3+3*s*s,high=21+5*step(s,-.04,.3)-2.5*s;
+    return at(lerp(low,high,u),1.95*w,12.6+6.4*(1-step(s,0,.42))*(1-.5*abs(u-.72))+1.2*s-1.1*(2*u-1)**8);
+  };
+  shell(24,88,plate,0xb3d0cd);
+  for(const w of [-1,1])for(const [u,far] of [[1,15],[0,-7]] as const){
+    const root=plate(u,w),horn=(t:number)=>root.clone().addScaledVector(up,far*t).addScaledVector(ahead,-2.6*t);
+    part.cord([root,horn(.5),horn(1)].map(q=>q.toArray()),1.5,0xb3d0cd,10);
+  }
+  // Open rings hold the windpipe wide between here and the collar bones.
+  for(let d=-9;d>-.46*length-8;d-=5.2)shell(3,30,(u,w)=>at(d+2.6*(u-.5),2.3*w,10+.55*sin(Math.PI*u)),0xb9d2cf);
+}
+
 /** `tube` is the half height of the body between the lips at a distance along it and to the side of it, 0 beside it. */
-export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V],spans:readonly[V,V],tube:(x:number,z:number)=>number){
+export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V],spans:readonly[V,V],tube:(x:number,z:number)=>number,
+    /** The end of the tube in the mouth, the way from it to the tongue and half its height there. */
+    reed:{tip:V;under:V;half:number}){
   const root=new T.Group();root.name="Standing player";parent.add(root);
   const {mouth,away,top}=stance,body=stand(stance),{front,up,right,look,crown,from}=body;
   const arms=body.arms(wrists);
@@ -56,11 +92,14 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
   const dress=seatedPlayer(person,{...seat,up,look,crown:crown.clone().multiplyScalar(.98),
     jaw:metres(mouth.clone().addScaledVector(look,-26.5).addScaledVector(crown,-38.5).addScaledVector(right,-21)),
     knees:[knee(-1),knee(1)],shins:[shin(),shin()],
+    // From the lips to the frame of the sculpted head.
+    column:[-138.5-COLUMN[0],189.5+COLUMN[1]],
     bearing:{point:metres(from(0,0,2000)),normal:front},hem:-690});
   const pose={left:{shoulder:metres(arms[0].shoulder),elbow:metres(arms[0].elbow)},right:{shoulder:metres(arms[1].shoulder),elbow:metres(arms[1].elbow)}};
   // The lips part round the tube and close again beside it.
-  let portrait!:T.Mesh;
+  let portrait!:T.Mesh,bust:T.Object3D|undefined;
   person.traverse(o=>{
+    if(o.name==="Jaw and head contour")bust=o;
     if(o.name!=="Portrait"||!(o instanceof T.Mesh))return;
     portrait=o;
     const p=o.geometry.getAttribute("position") as T.BufferAttribute,q=v();
@@ -76,9 +115,9 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
     }
     p.needsUpdate=true;o.geometry.computeVertexNormals();
   });
-  let lungs:ReturnType<typeof chest>|undefined;
+  let lungs:ReturnType<typeof chest>|undefined,head:ReturnType<typeof openHead>|undefined;
   function open(){
-    lungs=chest(true);
+    lungs=chest(true,false);
     // The front of the rib cage stays off, so that the lungs are seen.
     lungs.front.visible=false;
     const {position,quaternion}=lungs.root;
@@ -89,24 +128,29 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
     const limbs=new Part();
     for(const [i,{wrist,elbow,shoulder}] of arms.entries())
       armStudy(limbs,i?1:-1,into(shoulder),into(elbow),into(wrist),spans[i]!.clone().applyQuaternion(back));
-    // The windpipe goes on through the voice box, in front of the spine, to the back of the mouth.
+    // The windpipe goes on through the voice box, in front of the spine, to the throat of the opened head.
     const throat=(l:number,c:number)=>into(mouth.clone().addScaledVector(look,l).addScaledVector(crown,c));
-    const hyoid=throat(-80,-60),low=v(0,3,0),pharynx=throat(-92,-18);
-    const way=(t:number)=>low.clone().lerp(hyoid,t);
-    limbs.cord([low,way(.35),way(.7),hyoid,pharynx].map(p=>p.toArray()),9.5,0xb96955);
-    for(const t of [.10,.22])limbs.oval(way(t).x,way(t).y,way(t).z,11,3.2,12,0xe2cdb1);
-    limbs.spindle(way(.30),way(.86),13,14,0x9fc6c8);
+    const low=v(0,3,0),top=throat(THROAT[0]+1.5,THROAT[1]-7);
+    const way=(t:number)=>low.clone().lerp(top,t);
+    limbs.cord([v(0,-20,0),low,way(.35),way(.7),top,throat(...THROAT)].map(p=>p.toArray()),8.8,0xb96955);
+    voiceBox(limbs,way,front.clone().applyQuaternion(back));
     limbs.build(lungs.root);
+    head=openHead(root,portrait,{mouth,look,crown,right,...reed});
   }
   return{root,arms,portrait,
-    /** `air` holds the two lungs [ml] and the travel of the diaphragm [mm]. `inside` takes the clothes and the skin off. */
-    pose(air:readonly[number,number,number],inside:boolean){
+    /** `air` holds the two lungs [ml] and the travel of the diaphragm [mm]. `inside` takes the clothes and the skin off and
+     *  opens the head. `oral` is the clearance of the tongue from the tube [mm] and the turn of the jaw [rad], closing positive. */
+    pose(air:readonly[number,number,number],inside:boolean,oral:readonly[number,number]){
       sleeves.visible=!inside;
       dress(pose,undefined,inside?"bones":"skin");
       if(inside&&!lungs)open();
       if(lungs){
         lungs.root.visible=inside;
         if(inside)lungs.poseMl(...air);
+      }
+      if(head){
+        head.root.visible=inside;
+        if(inside){head.pose(...oral);if(bust)bust.visible=false;}
       }
     }};
 }

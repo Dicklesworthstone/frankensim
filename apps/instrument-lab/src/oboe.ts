@@ -102,7 +102,7 @@ const pitchName = (midi: number) => names[midi % 12] + String(Math.floor(midi / 
 const labels: Record<string, [string, string]> = {
   whole: [
     "The player",
-    "One breath feeds the reed, nine fingers and the right thumb hold the oboe. Choose Inside to see the lungs empty and the tendons pull while the piece plays.",
+    "One breath feeds the reed, nine fingers and the right thumb hold the oboe. Choose Inside to see the tongue meet the reed, the lungs empty and the tendons pull while the piece plays.",
   ],
   hands: [
     "Finger pressure",
