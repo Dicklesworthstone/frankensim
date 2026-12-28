@@ -1290,7 +1290,7 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus,sewn){
   }
 }
 
-function palm(layers,rays,cut,arm,fullSleeve,softWeb){
+function palm(layers,rays,cut,arm,fullSleeve,softWeb,bentElbow){
   const {skinLayer,cloth}=layers;
   const [thumb,index,middle,ring,little]=rays.map(r=>r.pts[0]);
   const left=rays[0].p.left,centre=lerp(middle,ring,.45);
@@ -1327,7 +1327,7 @@ function palm(layers,rays,cut,arm,fullSleeve,softWeb){
 
   const thumbPose=rays[0].p;
   if(cloth.mesh.visible||layers.forearm?.mesh.visible)
-    sleeve(cloth,arm,reach,carpus,thumbPose.palmDown,thumbPose.contour&&!thumbPose.palmDown,layers.forearm,fullSleeve);
+    sleeve(cloth,arm,reach,carpus,thumbPose.palmDown,thumbPose.contour&&!thumbPose.palmDown,layers.forearm,fullSleeve,bentElbow);
   return roots;
 }
 
@@ -1337,10 +1337,16 @@ function palm(layers,rays,cut,arm,fullSleeve,softWeb){
 // Sleeve rows are indexed by the fixed weave coordinate, even while
 // the elbow moves. Only the pinch follows flexion.
 const ripples=new Map();
-function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,cloth=fade,full=false){
+// Drawing sizes [mm]: how far the ulna reaches past the joint, half the
+// width of the cloth there and the distance between two of its folds.
+const ULNA=27,LOOSE=46,PLEAT=24;
+const least=(a,b,soft)=>.5*(a+b-Math.hypot(a-b,soft));
+function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,cloth=fade,full=false,bent=false){
   const upper=direction(elbow,shoulder),turn=perp(reach,upper);
   const angle=reach.angleTo(upper);
-  const radius=69,run=radius*Math.tan(angle/2);
+  // Seventy millimetres of rounding cut off the corner that a strongly
+  // bent elbow stands in.
+  const radius=bent?38:69,run=radius*Math.tan(angle/2);
   const start=shift(elbow,reach,-run);
   const inside=perp(turn,reach),center=shift(start,inside,radius);
   const outer=perp(reach,span),lateral=perp(outer,reach);
@@ -1373,6 +1379,69 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
       cloth.weave(j,64,z/35,7);
     }
   }
+  // Outside, the cloth lies over the end of the ulna. In the crook the
+  // forearm and the upper arm press flat against each other, and the
+  // length of cloth that the inner side has to spare lies in folds,
+  // which run out from the crook and die away over the elbow.
+  function elbowCloth(){
+    const half=angle/2,flat=radius+LOOSE;
+    const apex=Math.atan2(run+ULNA,radius),peak=Math.hypot(run+ULNA,radius)+6;
+    const outward=a=>{
+      const corner=least(flat/max(.2,cos(a)),flat/max(.2,cos(angle-a)),14);
+      // Round over the tip, open to both sides of it and level with the
+      // straight parts where the bend begins and ends.
+      const tip=max(flat,peak*cos(a-apex))+160*smooth((abs(a-apex)-.3)/.7);
+      const ends=smooth(a/.25)*smooth((angle-a)/.25);
+      return LOOSE+ends*(least(corner,tip,14)-flat);
+    };
+    const spare=LOOSE*angle/(radius*angle+110);
+    const row=(at,z,r,h,a,u,s)=>{
+      const xAxis=lateral.clone().applyAxisAngle(turn,a);
+      const yAxis=outer.clone().applyAxisAngle(turn,a);
+      const inward=inside.clone().applyAxisAngle(turn,a);
+      const crook=radius-4+u/Math.tan(max(.2,half)),point=u?1:outward(a)/LOOSE;
+      const ring=circle(64);
+      cloth.ring(64);
+      if(!ripples.has(z))ripples.set(z,ring.map(([x,y])=>
+        .78*(sin(12*x+z*.04)*sin(9*y-z*.05)+.45*cos(15*x+1.7*y+.097*z))));
+      for(let j=0;j<64;j++){
+        const [x,y]=ring[j],wave=ripples.get(z)[j];
+        const q=v().addScaledVector(xAxis,x*(r+1.6*wave)).addScaledVector(yAxis,y*(h+wave));
+        let deep=q.dot(inward),side=q.dot(turn);
+        const i=max(-1,min(1,deep/LOOSE)),slack=max(0,(i+.35)/1.35);
+        const phase=2*PI*s*(1+.3*i)/PLEAT+.8*sin(s/29+1.3)+.6*sin(side/22+.7);
+        const crest=2*abs(sin(phase/2))-1;
+        const fold=.75*PLEAT/PI*sqrt(spare*slack)*Math.exp(-square(s/62))*crest;
+        deep*=1+fold/LOOSE;side*=1+fold/LOOSE;
+        let pressed=0;
+        if(deep>0){
+          const held=least(deep,crook,8);
+          pressed=square(clamp(deep/LOOSE))*(deep-held);
+          deep-=pressed;side*=1+.12*pressed/LOOSE;
+        }else{
+          const f=smooth(-deep/LOOSE);
+          deep*=1+(point-1)*f;side*=1-.22*(point-1)*f;
+        }
+        cloth.point(at.x+deep*inward.x+side*turn.x,at.y+deep*inward.y+side*turn.y,
+          at.z+deep*inward.z+side*turn.z,coat,
+          (.91+.08*wave)*(1+.05*fold)*(1-.45*smooth(pressed/16)));
+        cloth.weave(j,64,z/35,7);
+      }
+    };
+    for(let j=1;j<=14;j++){
+      const t=j/14,u=(fore-137)*(1-t);
+      row(shift(wrist,reach,fore-u),137+68*t,45.6+1.4*t,41+5*t,0,u,-u-half*radius);
+    }
+    for(let j=1;j<=44;j++){
+      const t=j/44,a=t*angle;
+      row(shift(center,inside.clone().applyAxisAngle(turn,a),-radius),205+110*t,47+t,46,a,0,(a-half)*radius);
+    }
+    const length=last.distanceTo(shoulder);
+    for(let j=1;j<=18;j++){
+      const t=.31*j/18,u=t*length;
+      row(lerp(last,shoulder,t),315+t*230,48+6*j/18,46+5*j/18,angle,u,half*radius+u);
+    }
+  }
   // Turn the cuff back down the inside. The cutaway exposes this
   // lining and the forearm ends inside it, behind the wrist bones.
   for(const [z,r,h,mat] of [[68,0,0,coat],[66,28,21,coat],[37,26,18,coat],
@@ -1384,6 +1453,9 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
     [113,44,37,coat],[137,45.6,41,coat]]){
     section(shift(wrist,reach,z),z,r,h,mat);
   }
+  const last=shift(elbow,upper,run);
+  if(bent)elbowCloth();
+  else{
   section(shift(wrist,reach,.5*(fore+137)),170,47,44,coat);
   const bends=full?44:28;
   for(let j=0;j<=bends;j++){
@@ -1397,9 +1469,9 @@ function sleeve(fade,{wrist,elbow,shoulder,closeUp},reach,span,palmDown,raised,c
       section(at,205,48,45,coat,a);
     }
   }
-  const last=shift(elbow,upper,run);
+  }
   // Like the cello study, fade the arm as it leaves the field of interest.
-  for(const [t,r,h] of [[.1,49,47],[.2,52,49],[.31,54,51],[.43,56,52]]){
+  for(const [t,r,h] of bent?[[.43,56,52]]:[[.1,49,47],[.2,52,49],[.31,54,51],[.43,56,52]]){
     section(lerp(last,shoulder,t),315+t*230,r,h,coat,angle);
   }
   if(full){
@@ -1503,7 +1575,7 @@ function interdigit(sheet,rays){
 
 // The caller places the local frame and supplies ten articulated poses.
 // A palm surface and distributed pressure contacts are optional.
-export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleeve=false,softWeb=false,sharedNails}={}){
+export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleeve=false,softWeb=false,bentElbow=false,sharedNails}={}){
   const layer=(r,detail)=>new Surface(group,r,detail);
   // In a metre-scale scene these assumed optical depths enable the
   // studio renderer's shadow-thickness and wrapped diffuse lighting.
@@ -1539,7 +1611,7 @@ export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleev
     for(const start of [0,5]){
       const rays=guides.slice(start,start+5);
       const rest=start?grip.palm:null,first=skinLayer.cursor;
-      const bases=palm(layers,rays,cut,grip.arms[start/5],fullSleeve,softWeb);
+      const bases=palm(layers,rays,cut,grip.arms[start/5],fullSleeve,softWeb,fullSleeve&&bentElbow);
       if(!cut){
         if(closeSkin)knuckleSpace(rays);
         const end=skinLayer.cursor/3;

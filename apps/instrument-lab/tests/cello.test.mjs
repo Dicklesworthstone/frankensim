@@ -447,6 +447,69 @@ test("G3. The skin sewn between thumb and index loses its fold in both hands",as
   }
 });
 
+test("G3. The cellist's bent elbows stand inside their sleeves, whose cloth never runs back over itself",async()=>{
+  const bytes=name=>{
+    const b=readFileSync(join(performanceDir,name));
+    return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);
+  };
+  const player=await readPlayer(bytes("cello-player.bin"),decodePrelude(bytes("cello-prelude.bin"),true));
+  const scene=new Group(),draw=seatedHands(scene,undefined,{fullSleeve:true,softWeb:true,bentElbow:true});
+  const a=new Vector3(),b=new Vector3(),c=new Vector3(),n=new Vector3(),around=64,cuff=26;
+  for(const ms of [14300,89000,178000]){
+    const pose=anatomy(player.at(ms));
+    draw(pose,"skin");
+    for(const [side,name] of ["left","right"].entries()){
+      const [wrist,elbow,shoulder]=["wrist","elbow","shoulder"].map(k=>pose[name][k].clone().multiplyScalar(1000));
+      const at=(i,q=new Vector3())=>q.fromBufferAttribute(p,i);
+      // The cloth is the only surface of the hands that reaches the shoulder.
+      let p,f;
+      for(const {geometry:g} of scene.getObjectByName("Hand surface").children){
+        p=g.attributes.position;f=g.index?.array;
+        if(Array.from({length:p.count},(_,i)=>i).some(i=>at(i,a).distanceTo(shoulder)<80))break;
+      }
+      const first=side*p.count/2,last=first+p.count/2;
+      // The solid angle of the closed sleeve: one full turn round a point
+      // inside the cloth, none round a point outside.
+      const turns=point=>{
+        let sum=0;
+        for(let k=0;k<f.length;k+=3){
+          if(f[k]<first||f[k]>=last)continue;
+          at(f[k],a).sub(point);at(f[k+1],b).sub(point);at(f[k+2],c).sub(point);
+          const x=a.length(),y=b.length(),z=c.length();
+          sum+=2*Math.atan2(a.dot(n.crossVectors(b,c)),x*y*z+a.dot(b)*z+b.dot(c)*x+c.dot(a)*y);
+        }
+        return sum/(4*Math.PI);
+      };
+      // The ulna ends past the joint, on the outside of the bend, and the
+      // two condyles stand to its sides.
+      const fore=elbow.clone().sub(wrist).normalize(),upper=shoulder.clone().sub(elbow).normalize();
+      const out=fore.clone().sub(upper).normalize(),across=fore.clone().cross(upper).normalize();
+      let gap=Infinity;
+      for(const [past,beside] of [[0,0],[20,0],[0,30],[0,-30]]){
+        const point=elbow.clone().addScaledVector(out,past).addScaledVector(across,beside);
+        assert.ok(Math.abs(turns(point)-1)<.01,
+          `${ms} ms, ${name} arm: ${past} mm past the joint and ${beside} mm beside it lies outside the sleeve`);
+        for(let i=first;i<last;i++)gap=Math.min(gap,at(i,a).distanceTo(point));
+      }
+      assert.ok(gap>3,`${ms} ms, ${name} arm: the cloth comes within ${gap.toFixed(1)} mm of the elbow`);
+      // Behind the cuff every ring lies ahead of the one before it.
+      let before;
+      for(let i=first+cuff*around;i<last-around;i+=around){
+        const centre=new Vector3(),facing=new Vector3();
+        for(let j=0;j<around;j++)centre.add(at(i+j,a));
+        centre.divideScalar(around);
+        for(let j=0;j<around;j++)facing.add(n.crossVectors(at(i+j,a).sub(centre),at(i+(j+1)%around,b).sub(centre)));
+        facing.normalize();
+        if(before){
+          const step=centre.clone().sub(before.centre),way=before.way??Math.sign(step.dot(facing));
+          assert.ok(way*step.dot(facing)>0,`${ms} ms, ${name} arm: ring ${(i-first)/around} runs ${(-way*step.dot(facing)).toFixed(1)} mm back`);
+          before={centre,way};
+        }else before={centre};
+      }
+    }
+  }
+});
+
 test("G3. The cellist's neck stands in the shirt collar and no skin folds over above it",async()=>{
   // The scan of the head is a raw import, which only the page's bundler reads.
   const {createServer}=await import("vite");

@@ -46,7 +46,7 @@ export async function liveStage(canvas:HTMLCanvasElement,body:Assembly) {
   let mount=liveHands(body);
   // Whole arms run into the coat or the shoulder girdle. Close to a hand
   // from behind, the arms are drawn alone.
-  const dressed=seatedHands(cello,undefined,{fullSleeve:true,softWeb:true},UPRIGHT),
+  const dressed=seatedHands(cello,undefined,{fullSleeve:true,softWeb:true,bentElbow:true},UPRIGHT),
     bare=seatedHands(cello,undefined,{softWeb:true});
   const sitter=cellist(cello,-STAND);
   const idle=Float32Array.from(body.idle);
