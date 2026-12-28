@@ -249,6 +249,26 @@ execution contexts).
     `carry_shaft_loads`, with the voltage held at every set of slips.
   - It does not say what the machine does in a motor start, a fault, a dip or
     a recovery, at a harmonic, or beside another source.
+- `generator_fault(&PreparedFault, &RegulatedGenerator, &WoundFieldMachine,
+  &GeneratorFaultStudy { branches, field, voltage_tol_v }, cx) ->
+  GeneratorFaultReport` (FE B-W2-GEN.2): the current a wound-field generator
+  feeds into a fault, over time. The machine is the datasheet model of fs-phs.
+  - At once it is `E'' = V1 + j X''d I1` behind `X''d`; between the two decays
+    `E'` behind `X'd`; at last the field voltage the excitation keeps up behind
+    `Xd`. `V2 = -Z2 I2` and `V0 = -Z0 I0` throughout. Each state records its EMF
+    and reactance, and the last one its `SustainedBasis`: `PrefaultField`,
+    `DatasheetCurrent`, `RegulatedVoltage` or `ShuntCollapse`.
+  - `FaultField::Held` is the classical decrement. With `FaultField::Excited` a
+    PMG or AREP machine sustains the datasheet's current for its time, and
+    `GeneratorFaultReport::current` gives `None` after it. A shunt machine
+    collapses at a bolted fault at its terminals; elsewhere it needs
+    `shunt_ceiling_v`.
+  - `GeneratorDecrement::weights(t)` are the shares of the first and last state
+    in every phasor at `t`. They follow the rotor's state equation with the
+    terminal voltage the network gives, so `T''d` and `T'd` themselves apply
+    only at the terminals.
+  - In `FaultRegime::FirstCycle` motors may feed the fault too, and only the
+    first state is given.
 - `solve_island(spec, &GridFormingInverter { id, system, lines, neutral,
   line_to_neutral_v, continuous_a, surge, dc }, &IslandControls { duration_s,
   solve, shaft_loads }, cx) -> IslandSolution` (FE B-W2-PV.2): the steady state of
@@ -1233,6 +1253,14 @@ power, which is starting or stalled; with `BadVoltageHoldControls` for a
 tolerance that is not positive or `max_solves` outside
 `1..=MAX_VOLTAGE_HOLD_SOLVES` (100); with `GeneratorVoltageNotHeld` when the
 solves run out; and with any refusal of a solve on the way.
+
+`generator_fault` refuses with `BadGeneratorFault { element, reason }` for a
+datasheet of another voltage or frequency, a prefault voltage that is not the
+set one, another source after the first cycle, a network that loads the machine
+as a capacitor would, and a state that misses `voltage_tol_v`; with
+`MissingInput { shunt_field_ceiling }` as above; with
+`OutsideCompensationDomain` for a kept load or a current-limited source; and
+with any refusal of a solve on the way.
 
 `solve_island` refuses with `SourceCurrentLimitExceeded` and
 `SourcePowerExceeded` as above; with `BadInverter { element, reason }` for a
@@ -2292,6 +2320,18 @@ for `Z0` zero, below `Z1` at another angle, equal to it and above it:
 - a loaded motor at the slip it has on ideal sources, and one at standstill
   refused;
 - each refusal of a generator, a network and the controls.
+
+`tests/generator_fault.rs` (FE B-W2-GEN.2), one JSONL verdict per case:
+
+- a bolted three-phase fault at the terminals against the classical decrement at
+  once, after a cycle, after 0.1 s and at last; behind a reactance against
+  fs-phs's state equation integrated in fourth-order steps;
+- line-to-line and line-to-neutral faults against the sequence formulas;
+- PMG and AREP at the datasheet's current for its time and at the regulator's
+  voltage in a far fault; a shunt machine that collapses, asks for its ceiling
+  and holds with one that is high enough;
+- a loaded machine whose motor feeds the fault in the first cycle and not later;
+- each refusal.
 
 `tests/inverter.rs` (FE B-W2-PV.2), one JSONL verdict per case:
 

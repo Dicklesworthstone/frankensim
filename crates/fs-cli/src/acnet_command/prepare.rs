@@ -102,7 +102,12 @@ fn acnet(e: &AcNetError, context: Option<&str>) -> Refusal {
 }
 
 /// `value`'s string field `key`: the value of the matching name.
-fn one_of<T: Copy>(value: &J, key: &str, path: &str, names: &[(&str, T)]) -> Result<T, Failure> {
+pub(super) fn one_of<T: Copy>(
+    value: &J,
+    key: &str,
+    path: &str,
+    names: &[(&str, T)],
+) -> Result<T, Failure> {
     let got = string(value, key, path)?;
     names
         .iter()
@@ -472,7 +477,10 @@ pub(super) fn receipt(
         };
         let prepared = fs_acnet::prepare_fault(spec, preparation, cx)
             .map_err(|e| acnet(&e, Some("fault_preparation")))?;
-        let (route, faults) = faults_json(&prepared, studies, controls, cx)?;
+        let (route, faults) = match &built.generator_fault {
+            Some(g) => g.faults_json(&prepared, studies, cx)?,
+            None => faults_json(&prepared, studies, controls, cx)?,
+        };
         let fields = format!(
             "\"subtransient_sources\":[],\"thevenin\":[],\"faults\":[{}],{nonlinear_fields}\"fault_preparation\":{},{}{}{}",
             faults.join(","),

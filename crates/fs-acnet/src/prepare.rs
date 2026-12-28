@@ -349,28 +349,12 @@ impl PreparedFault {
         factor(&self.network, cx)
     }
 
-    /// The fault `branches` (at most [`MAX_CONDUCTORS`]; bolted when
-    /// `z_ohm` is exactly zero) on the prepared network, by the nonlinear
-    /// fault solve: each branch is inserted as an element (an impedance, or
-    /// an ideal connection when bolted) and the steady state is solved by
-    /// [`solve_nonlinear`] under `controls`. Exact for every element of the
-    /// prepared network, linear or not, to the stated tolerances.
-    ///
-    /// # Errors
-    /// - [`AcNetError::TooLarge`] for more than [`MAX_CONDUCTORS`]
-    ///   branches;
-    /// - those of [`solve_nonlinear`] on the faulted network: a branch id
-    ///   already used ([`AcNetError::DuplicateElement`]), an unknown node,
-    ///   a self-loop or a non-finite impedance; non-convergence; a kept load
-    ///   below its minimum; a current-limited source at 0 V
-    ///   ([`AcNetError::CurrentLimitedSourceAngleUndefined`], a bolted
-    ///   fault at its terminals); [`AcNetError::Cancelled`].
-    pub fn solve_fault(
+    /// The prepared network with each of `branches` as an element: an
+    /// impedance, or an ideal connection when bolted.
+    pub(crate) fn with_branches(
         &self,
         branches: &[FaultBranch],
-        controls: &NonlinearControls,
-        cx: &Cx<'_>,
-    ) -> Result<NonlinearFaultReport, AcNetError> {
+    ) -> Result<NetworkSpec, AcNetError> {
         if branches.len() > MAX_CONDUCTORS {
             return Err(AcNetError::TooLarge {
                 what: "fault branches",
@@ -394,6 +378,32 @@ impl PreparedFault {
                 }
             },
         }));
+        Ok(faulted)
+    }
+
+    /// The fault `branches` (at most [`MAX_CONDUCTORS`]; bolted when
+    /// `z_ohm` is exactly zero) on the prepared network, by the nonlinear
+    /// fault solve: each branch is inserted as an element (an impedance, or
+    /// an ideal connection when bolted) and the steady state is solved by
+    /// [`solve_nonlinear`] under `controls`. Exact for every element of the
+    /// prepared network, linear or not, to the stated tolerances.
+    ///
+    /// # Errors
+    /// - [`AcNetError::TooLarge`] for more than [`MAX_CONDUCTORS`]
+    ///   branches;
+    /// - those of [`solve_nonlinear`] on the faulted network: a branch id
+    ///   already used ([`AcNetError::DuplicateElement`]), an unknown node,
+    ///   a self-loop or a non-finite impedance; non-convergence; a kept load
+    ///   below its minimum; a current-limited source at 0 V
+    ///   ([`AcNetError::CurrentLimitedSourceAngleUndefined`], a bolted
+    ///   fault at its terminals); [`AcNetError::Cancelled`].
+    pub fn solve_fault(
+        &self,
+        branches: &[FaultBranch],
+        controls: &NonlinearControls,
+        cx: &Cx<'_>,
+    ) -> Result<NonlinearFaultReport, AcNetError> {
+        let faulted = self.with_branches(branches)?;
         let steady_state = solve_nonlinear(&faulted, controls, cx)?;
         let result = |id: &str| {
             steady_state

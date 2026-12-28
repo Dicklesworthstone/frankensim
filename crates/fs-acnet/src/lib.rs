@@ -150,6 +150,7 @@ mod continuation;
 mod coupled;
 mod fault;
 mod generator;
+mod generator_fault;
 mod harmonic;
 mod inverter;
 mod islands;
@@ -195,6 +196,10 @@ pub use fault::{
 pub use generator::{
     GeneratorCapability, GeneratorLoad, MAX_VOLTAGE_HOLD_SOLVES, RegulatedGenerator,
     VOLTAGE_HOLD_NO_CLAIM, VoltageHoldControls, VoltageHoldReport, hold_voltage,
+};
+pub use generator_fault::{
+    FaultField, GENERATOR_FAULT_NO_CLAIM, GeneratorDecrement, GeneratorFaultReport,
+    GeneratorFaultState, GeneratorFaultStudy, SustainedBasis, generator_fault,
 };
 pub use harmonic::{
     AngleReference, BackgroundVoltage, ElementAt, ElementRms, HARMONIC_NO_CLAIM, HARMONIC_TIER,
@@ -1131,6 +1136,14 @@ pub enum AcNetError {
         /// What the DC side has at the terminals, in watts.
         available_w: f64,
     },
+    /// A generator whose fault current [`generator_fault`] does not describe:
+    /// another rating, another source, or a prefault state that is not held.
+    BadGeneratorFault {
+        /// The generator's id.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
     /// A coupled unit whose description is malformed.
     BadCoupledUnit {
         /// Element id.
@@ -1414,6 +1427,9 @@ impl fmt::Display for AcNetError {
                 "at its set voltage generator {element:?} would give {} A in its most loaded line and {} W, and it has {} A and {} W; its limit is active and no voltage is reported",
                 load.line_current_a, load.power_w, capability.line_current_a, capability.power_w
             ),
+            Self::BadGeneratorFault { element, reason } => {
+                write!(f, "fault of generator {element:?}: {reason}")
+            }
             Self::BadInverter { element, reason } => write!(f, "inverter {element:?}: {reason}"),
             Self::SourceCurrentLimitExceeded {
                 element,

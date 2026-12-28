@@ -1034,6 +1034,31 @@ now lists the three kinds.
   - A second one, `thevenin`, `faults`, `xr`, `peak_multimode`,
     `fault_preparation`, `islands`, `stall`, `steady_states`, `continuation`,
     `regulation` or `harmonics` beside it is `acnet.unsupported`.
+- `generator_fault {datasheet, field, shunt_field_ceiling_v?, voltage_tol_v,
+  times_s, elements}` (FE B-W2-GEN.2; `src/acnet_command/generator_fault.rs`):
+  the current a `regulated_generator` feeds into each of `faults`, over time. It
+  needs `fault_preparation`, which prepares the network with the voltage held;
+  without the block both stay `acnet.unsupported` beside a generator.
+  - `datasheet {rated_va, rated_line_v, frequency_hz, pole_pairs, xd_pu,
+    xd_transient_pu, xd_subtransient_pu, xq_pu, xq_subtransient_pu,
+    td_transient_s, td_subtransient_s, tq_subtransient_s, inertia_kg_m2,
+    excitation, sustained {current_pu, duration_s}?, dip_curve [[step_va, dip],
+    ..]?}` is fs-phs's wound-field machine; the curve is not used here. `excitation` is exactly `shunt`, `PMG` or `AREP`; the last two need
+    `sustained`. One it refuses is `acnet.bad_generator_datasheet`.
+  - `field` is `held` for the classical decrement or `excited` for what the
+    excitation does. A shunt machine needs `shunt_field_ceiling_v` for any fault
+    but a bolted one at its terminals, else `acnet.missing_input`.
+  - A `faults[]` entry is `{id, method "generator_fault", regime, branches,
+    generator {id, excitation, field, prefault, subtransient {emf_v,
+    reactance_ohm, voltage_v, current_a}, decrement {transient, sustained,
+    basis, rates_per_s, lasts_s} | null}, times [{time_s, known, elements [{id,
+    currents_into_terminals}]}], at_once {node_voltages, elements, residuals,
+    evidence, domain}, no_claim}`. `times[].elements` are the machine's three
+    lines, the fault's branches and the elements the block names. `known` is
+    false, and every current null, past the time the datasheet speaks for and
+    after time zero of a `first_cycle` study.
+  - The route is `generator_first_cycle` or `generator_decrement`. A network the
+    law does not describe is `acnet.bad_generator_fault`.
 - `grid_forming_inverter {id, system, lines, neutral, line_to_neutral_v,
   continuous_a, surge [{current_a, duration_s}], dc?}` (FE B-W2-PV.2;
   `src/acnet_command/inverter.rs`): an inverter that holds the voltages of an

@@ -55,7 +55,7 @@ use crate::{
 /// The most network solves [`VoltageHoldControls::max_solves`] may ask for.
 pub const MAX_VOLTAGE_HOLD_SOLVES: usize = 100;
 /// `a^2` and `a`, the turns of phases b and c in the rotation a, b, c.
-const TURNS: [C64; 3] = [
+pub(crate) const TURNS: [C64; 3] = [
     C64::ONE,
     C64::new(-0.5, -0.866_025_403_784_438_6),
     C64::new(-0.5, 0.866_025_403_784_438_6),
@@ -160,7 +160,7 @@ impl RegulatedGenerator {
     }
 
     /// The set voltage from line to neutral, in volts.
-    fn set_phase_v(&self) -> f64 {
+    pub(crate) fn set_phase_v(&self) -> f64 {
         self.set_line_v / 3.0_f64.sqrt()
     }
 
@@ -218,7 +218,7 @@ impl RegulatedGenerator {
     }
 
     /// The machine's three line sources in `spec`, a to c.
-    fn sources(&self, spec: &NetworkSpec) -> Result<[usize; 3], AcNetError> {
+    pub(crate) fn sources(&self, spec: &NetworkSpec) -> Result<[usize; 3], AcNetError> {
         let mut found = [0; 3];
         for ((slot, phase), line) in found.iter_mut().zip(["a", "b", "c"]).zip(&self.lines) {
             let id = format!("{}.{phase}", self.id);
@@ -270,7 +270,7 @@ impl RegulatedGenerator {
     }
 
     /// The terminals in a solved network.
-    fn terminals(&self, report: &NetworkReport) -> Result<Terminals, AcNetError> {
+    pub(crate) fn terminals(&self, report: &NetworkReport) -> Result<Terminals, AcNetError> {
         let node = |name: &String| {
             let found = report.node_voltages.iter().find(|n| &n.node == name);
             found
@@ -303,9 +303,9 @@ impl RegulatedGenerator {
 }
 
 /// The machine's terminals in one solved network.
-struct Terminals {
-    voltage: SequenceComponents,
-    current: SequenceComponents,
+pub(crate) struct Terminals {
+    pub(crate) voltage: SequenceComponents,
+    pub(crate) current: SequenceComponents,
     line_current_a: f64,
     /// Out of the machine, in VA.
     power: C64,

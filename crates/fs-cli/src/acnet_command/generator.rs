@@ -60,6 +60,11 @@ impl Hold {
     pub(super) fn star(&self) -> Option<String> {
         self.machine.star.clone()
     }
+
+    /// The machine.
+    pub(super) fn generator(&self) -> &RegulatedGenerator {
+        &self.machine.generator
+    }
 }
 
 /// `elements[index]` as the elements the network holds.
@@ -141,7 +146,12 @@ pub(super) fn hold(
         solve,
         shaft_loads: shaft_loads.cloned(),
     };
-    if let Some(name) = ANOTHER_STATE.iter().find(|name| root.get(name).is_some()) {
+    // The `generator_fault` block gives the machine its elements for a fault.
+    let faulted = root.get("generator_fault").is_some();
+    let refuses = |name: &str| {
+        root.get(name).is_some() && !(faulted && matches!(name, "faults" | "fault_preparation"))
+    };
+    if let Some(name) = ANOTHER_STATE.iter().find(|name| refuses(name)) {
         return Err(refused(
             "acnet.unsupported",
             format!(
@@ -217,7 +227,7 @@ fn refusal_fields(e: &AcNetError) -> String {
     }
 }
 
-fn sequences(s: &SequenceComponents, path: &str) -> Result<String, Failure> {
+pub(super) fn sequences(s: &SequenceComponents, path: &str) -> Result<String, Failure> {
     Ok(format!(
         "{{\"positive\":{},\"negative\":{},\"zero\":{}}}",
         complex(s.positive, &format!("{path}.positive"))?,
