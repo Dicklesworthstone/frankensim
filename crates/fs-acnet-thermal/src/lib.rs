@@ -14,6 +14,8 @@
 //! changing the state. So a failure is reported as a failure of the iteration,
 //! and [`IterationGain`] describes the iteration, never the installation.
 
+pub mod stability;
+
 use core::fmt;
 
 use fs_acnet::{
@@ -371,6 +373,25 @@ fn admit(
     Ok(elements)
 }
 
+/// A refusal of the cable solver, with its installation.
+fn refused(installation: &Installation, source: CableError) -> ElectrothermalError {
+    match source {
+        CableError::Cancelled => ElectrothermalError::Cancelled,
+        source => ElectrothermalError::Cable {
+            installation: installation.id.clone(),
+            source,
+        },
+    }
+}
+
+/// The network with its conductors at given temperatures.
+struct Circuit {
+    spec: NetworkSpec,
+    network: NetworkReport,
+    currents: Vec<f64>,
+    per_metre: Vec<f64>,
+}
+
 /// One evaluation of the temperature map.
 struct Step {
     spec: NetworkSpec,
@@ -391,18 +412,12 @@ struct Map<'a> {
 }
 
 impl Map<'_> {
-    /// Solve the network at `temperatures`, then the cables at its currents.
-    fn step(
-        &self,
-        temperatures: &[f64],
-        upper: bool,
-        cx: &Cx<'_>,
-    ) -> Result<Step, ElectrothermalError> {
+    /// Solve the network with its conductors at `temperatures`.
+    fn circuit(&self, temperatures: &[f64], cx: &Cx<'_>) -> Result<Circuit, ElectrothermalError> {
         cx.checkpoint()
             .map_err(|_| ElectrothermalError::Cancelled)?;
         let mut spec = self.spec.clone();
         let mut per_metre = Vec::with_capacity(temperatures.len());
-        let mut resistances = Vec::with_capacity(temperatures.len());
         for ((installation, cable, run), &t) in self.runs().zip(temperatures) {
             let r = cable.heat.resistance_at(t).ok_or_else(|| {
                 ElectrothermalError::OutsideResistance {
@@ -421,7 +436,6 @@ impl Map<'_> {
                 _ => {}
             }
             per_metre.push(r);
-            resistances.push(r * run.length_m);
         }
         let network = match &self.controls.loads {
             Some(loads) => solve_nonlinear(&spec, loads, cx).map(|report| report.network),
@@ -435,7 +449,32 @@ impl Map<'_> {
             .runs()
             .map(|(_, _, run)| current(&network, run))
             .collect::<Result<Vec<f64>, _>>()?;
+        Ok(Circuit {
+            spec,
+            network,
+            currents,
+            per_metre,
+        })
+    }
 
+    /// Solve the network at `temperatures`, then the cables at its currents.
+    fn step(
+        &self,
+        temperatures: &[f64],
+        upper: bool,
+        cx: &Cx<'_>,
+    ) -> Result<Step, ElectrothermalError> {
+        let Circuit {
+            spec,
+            network,
+            currents,
+            per_metre,
+        } = self.circuit(temperatures, cx)?;
+        let resistances = self
+            .runs()
+            .zip(&per_metre)
+            .map(|((_, _, run), r)| r * run.length_m)
+            .collect();
         let mut next = Vec::with_capacity(temperatures.len());
         let mut installations = Vec::with_capacity(self.installations.len());
         let mut bases = Vec::with_capacity(self.installations.len());
@@ -458,13 +497,7 @@ impl Map<'_> {
                 &installation.uncertainty,
                 &self.controls.cable,
             )
-            .map_err(|source| match source {
-                CableError::Cancelled => ElectrothermalError::Cancelled,
-                source => ElectrothermalError::Cable {
-                    installation: installation.id.clone(),
-                    source,
-                },
-            })?;
+            .map_err(|source| refused(installation, source))?;
             let state = if upper { report.upper } else { report.estimate };
             next.extend(state.cables.iter().map(|cable| cable.conductor_k));
             installations.push(state);

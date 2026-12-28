@@ -6,6 +6,10 @@
 use core::f64::consts::PI;
 
 use fs_acnet::{Element, ElementKind, NetworkSpec, NonlinearControls, PhasorConvention, solve};
+use fs_acnet_thermal::stability::{
+    ConductorBalance, Equilibrium, Outcome, Question, StabilityControls, TransientEnd, classify,
+    march,
+};
 use fs_acnet_thermal::{
     ConductorRun, ElectrothermalControls, ElectrothermalError, ElectrothermalReport, Installation,
     solve_electrothermal,
@@ -239,16 +243,20 @@ fn table_air(t: f64) -> [f64; 3] {
     [0, 1, 2].map(|i| a[i] + w * (b[i] - a[i]))
 }
 
-/// What the cable's surface loses in still air, W/m.
-fn hand_loss(t: f64) -> f64 {
+/// What a surface loses in still air, W/m.
+fn hand_surface_loss(t: f64, diameter: f64, emissivity: f64) -> f64 {
     let rise = t - AIR_K;
-    let radiated = PI * CABLE_M * EMISSIVITY * SIGMA * (t.powi(4) - AIR_K.powi(4));
+    let radiated = PI
+        * diameter
+        * emissivity
+        * SIGMA
+        * (fs_math::det::powi(t, 4) - fs_math::det::powi(AIR_K, 4));
     if rise == 0.0 {
         return radiated;
     }
     let film = 0.5 * (t + AIR_K);
     let [k, nu, alpha] = table_air(film);
-    let ra = GRAVITY * rise.abs() * CABLE_M.powi(3) / (film * nu * alpha);
+    let ra = GRAVITY * rise.abs() * diameter.powi(3) / (film * nu * alpha);
     let shape = (1.0 + (0.559 * alpha / nu).powf(9.0 / 16.0)).powf(8.0 / 27.0);
     radiated + PI * k * (0.60 + 0.387 * ra.powf(1.0 / 6.0) / shape).powi(2) * rise
 }
@@ -265,14 +273,21 @@ fn bisect(mut low: f64, mut high: f64, f: impl Fn(f64) -> f64) -> f64 {
     high
 }
 
-/// The conductor's temperature at a heat, W/m, by hand.
-fn hand_conductor(heat: f64) -> f64 {
+/// Thermal resistance from a surface to its conductor, K m/W.
+fn hand_drop() -> f64 {
     let r0 = 0.5 * WIRE_M;
     let (r1, r2) = (r0 + 0.38e-3, r0 + 0.48e-3);
-    let drop = 1.0 / (4.0 * PI * COPPER_K)
+    1.0 / (4.0 * PI * COPPER_K)
         + (r1 / r0).ln() / (2.0 * PI * 0.17)
-        + (r2 / r1).ln() / (2.0 * PI * 0.25);
-    bisect(AIR_K, 539.0, |t| hand_loss(t) - heat) + heat * drop
+        + (r2 / r1).ln() / (2.0 * PI * 0.25)
+}
+
+/// The conductor's temperature at a heat, W/m, by hand.
+fn hand_conductor(heat: f64) -> f64 {
+    let surface = bisect(AIR_K, 539.0, |t| {
+        hand_surface_loss(t, CABLE_M, EMISSIVITY) - heat
+    });
+    surface + heat * hand_drop()
 }
 
 /// The temperature at which a conductor's heat keeps it there.
@@ -658,4 +673,247 @@ fn requests_that_state_a_quantity_twice_or_not_at_all_are_refused() {
         solve_electrothermal(&spec, &[base], &controls(), cx)
     });
     assert_eq!(cancelled.unwrap_err(), ElectrothermalError::Cancelled);
+}
+
+/// Heat capacity of 3.31 mm2 of copper, J/(m K).
+const CAPACITY: f64 = 8960.0 * 385.0 * 3.31e-6;
+
+fn search() -> StabilityControls {
+    StabilityControls {
+        temperature_tolerance_k: 1e-6,
+        newton_max_iterations: 20,
+        least_current_step: 1e-3,
+        largest_jump_k: 20.0,
+        transient_tolerance_k: 2e-2,
+        end_time_s: 1e5,
+        max_time_steps: 5_000,
+    }
+}
+
+fn outcome(
+    spec: &NetworkSpec,
+    installations: &[Installation],
+    limit_k: f64,
+    near_k: Option<&[f64]>,
+) -> Outcome {
+    let runs: usize = installations.iter().map(|i| i.runs.len()).sum();
+    let controls = controls();
+    let balance =
+        ConductorBalance::new(spec, installations, &controls, vec![CAPACITY; runs]).unwrap();
+    let limits_k = vec![limit_k; runs];
+    let question = Question {
+        limits_k: &limits_k,
+        start_k: None,
+        near_k,
+    };
+    with_cx(&CancelGate::new(), |cx| {
+        classify(&balance, &question, &search(), cx)
+    })
+    .unwrap()
+}
+
+fn within(outcome: Outcome) -> Equilibrium {
+    match outcome {
+        Outcome::EquilibriumWithinLimit(state) => state,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A cable in still air whose conductor has the steep resistance.
+fn steep_cable(length_m: f64) -> Installation {
+    let mut installation = in_air("air", "run", length_m);
+    installation.cables.cables[0].heat.resistance =
+        [250.0, 330.0, 350.0, 540.0].map(|t| (t, steep(t))).to_vec();
+    installation
+}
+
+/// `(dP/dT - dQ/dT) / C` from the hand laws.
+fn hand_rate(at: f64, heat_at: impl Fn(f64) -> f64) -> f64 {
+    let gained = (heat_at(at + 1e-3) - heat_at(at - 1e-3)) / 2e-3;
+    let q = heat_at(at);
+    let resistance = (hand_conductor(q + 1e-3) - hand_conductor(q - 1e-3)) / 2e-3;
+    (gained - 1.0 / resistance) / CAPACITY
+}
+
+#[test]
+fn a_cable_whose_iteration_diverges_is_stable_all_the_same() {
+    let length = 20.0;
+    let spec = network(
+        0.45 * length,
+        &["middle"],
+        vec![
+            impedance("run", "bus", "gnd", 0.0, 1e-6),
+            impedance("other-a", "bus", "middle", 1.0, 0.0),
+            impedance("other-b", "middle", "gnd", 1.0, 0.0),
+        ],
+    );
+    let installations = [steep_cable(length)];
+    assert!(matches!(
+        run(&spec, &installations, &controls()),
+        Err(ElectrothermalError::NumericalNonconvergence { .. })
+    ));
+    let heat = |t: f64| 0.45 * 0.45 / steep(t);
+    let expected = hand_state(heat);
+    let state = within(outcome(&spec, &installations, 363.15, None));
+    assert_near(state.temperatures_k[0], expected, 1e-5, "temperature");
+    let stability = state.stability;
+    let rate = hand_rate(expected, heat);
+    assert_near(stability.largest_real_part_per_s, rate, 1e-5, "rate");
+    assert!(rate < -0.06);
+    assert_eq!(stability.negative_definite, Some(true));
+}
+
+#[test]
+fn a_steep_resistance_has_a_state_that_is_no_operating_point() {
+    // A load of 100 ohm holds the current near 24 A. Three states balance.
+    let length = 20.0;
+    let fed = |volts: f64| {
+        network(
+            volts,
+            &["end"],
+            vec![
+                impedance("run", "bus", "end", 0.0, 1e-6),
+                impedance("load", "end", "gnd", 100.0, 0.0),
+            ],
+        )
+    };
+    let installations = [steep_cable(length)];
+    let heat = |t: f64| (2400.0 / length.mul_add(steep(t), 100.0)).powi(2) * steep(t);
+    let gap = |t: f64| t - hand_conductor(heat(t));
+    let (low, middle) = (bisect(310.0, 328.0, gap), bisect(328.0, 340.0, |t| -gap(t)));
+    let state = within(outcome(&fed(2400.0), &installations, 363.15, None));
+    assert_near(state.temperatures_k[0], low, 1e-5, "lowest");
+    match outcome(&fed(2400.0), &installations, 363.15, Some(&[332.0])) {
+        Outcome::UnstableEquilibrium {
+            equilibrium,
+            transient,
+        } => {
+            assert_near(equilibrium.temperatures_k[0], middle, 1e-5, "middle");
+            let rate = equilibrium.stability.largest_real_part_per_s;
+            assert_near(rate, hand_rate(middle, heat), 1e-5, "rate");
+            assert!(rate > 0.09, "{rate}");
+            match transient.end {
+                TransientEnd::Settled(state) => {
+                    assert_near(state.temperatures_k[0], low, 1e-5, "from the air");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        other => panic!("{other:?}"),
+    }
+    // Near 35 A the lowest branch has ended. The conductor passes 90 C on its
+    // way to the only state left, 460 K.
+    match outcome(&fed(3500.0), &installations, 363.15, None) {
+        Outcome::RunawayDemonstrated {
+            conductor: 0,
+            rising_since_s,
+            least_rate_k_per_s,
+            trajectory,
+        } => {
+            assert_near(rising_since_s, 0.0, 0.0, "rising since");
+            assert!(least_rate_k_per_s > 0.1, "{least_rate_k_per_s}");
+            assert!(trajectory.last().unwrap().temperatures_k[0] > 363.15);
+        }
+        other => panic!("{other:?}"),
+    }
+    let hot = within(outcome(&fed(3500.0), &installations, 535.0, None));
+    assert!(hot.temperatures_k[0] > 455.0 && hot.temperatures_k[0] < 465.0);
+}
+
+/// What each of three conductors gives off in the raceway at these
+/// temperatures, W/m, by hand.
+fn hand_raceway_heats(t: &[f64]) -> [f64; 3] {
+    let (inner, outer) = (20.9e-3, 25.1e-3f64);
+    let gap = |a: f64, t: f64, d: f64| a / 0.5f64.mul_add(t - 293.15, 60.0).mul_add(d, 1.0);
+    let wall = (outer / inner).ln() / (2.0 * PI * 50.0);
+    let at = |surface: f64| {
+        let total = hand_surface_loss(surface, outer, 0.8);
+        let inside = total.mul_add(wall, surface);
+        let mut air = inside;
+        for _ in 0..20 {
+            air = total.mul_add(gap(0.3, air, 10.45e-3), inside);
+        }
+        let own = gap(0.6, air, CABLE_M) + hand_drop();
+        (total, [0, 1, 2].map(|i| (t[i] - air) / own))
+    };
+    let surface = bisect(AIR_K, 440.0, |s| {
+        let (total, heats) = at(s);
+        total - heats.iter().sum::<f64>()
+    });
+    at(surface).1
+}
+
+#[test]
+fn three_cables_settle_where_an_independent_integration_does() {
+    let length = 25.0;
+    for loads in [[4.0, 5.0, 8.0], [5.0; 3]] {
+        let spec = three_circuits(loads);
+        let installations = [in_raceway(length)];
+        let settled = run(&spec, &installations, &controls()).unwrap();
+        let state = within(outcome(&spec, &installations, 348.15, None));
+        for (t, conductor) in state
+            .temperatures_k
+            .iter()
+            .zip(&settled.estimate.conductors)
+        {
+            assert_near(*t, conductor.temperature_k, 1e-4, "fixed point");
+        }
+        // The interior air's law couples unequal cables without symmetry.
+        let equal = loads[0].to_bits() == loads[2].to_bits();
+        let stability = state.stability;
+        assert_eq!(stability.negative_definite, equal.then_some(true));
+        assert!(stability.stable && stability.largest_real_part_per_s < -0.018);
+
+        let controls = controls();
+        let balance =
+            ConductorBalance::new(&spec, &installations, &controls, vec![CAPACITY; 3]).unwrap();
+        let transient = with_cx(&CancelGate::new(), |cx| {
+            march(&balance, &[348.15; 3], None, &search(), cx)
+        })
+        .unwrap();
+        assert!(matches!(transient.end, TransientEnd::Settled(_)));
+        // Runge-Kutta on the hand laws, over the same times.
+        let rate = |t: [f64; 3]| -> [f64; 3] {
+            let heats = hand_raceway_heats(&t);
+            [0, 1, 2].map(|i| {
+                let current = 120.0 / length.mul_add(copper(t[i]), loads[i]).hypot(0.004);
+                (current * current).mul_add(copper(t[i]), -heats[i]) / CAPACITY
+            })
+        };
+        let ahead = |t: [f64; 3], r: [f64; 3], h: f64| [0, 1, 2].map(|i| h.mul_add(r[i], t[i]));
+        let (mut t, mut time) = ([AIR_K; 3], 0.0);
+        for point in &transient.trajectory[1..] {
+            let steps = ((point.time_s - time) / 4.0).ceil();
+            let span = (point.time_s - time) / steps;
+            for _ in 0..steps as usize {
+                let first = rate(t);
+                let second = rate(ahead(t, first, 0.5 * span));
+                let third = rate(ahead(t, second, 0.5 * span));
+                let last = rate(ahead(t, third, span));
+                t = [0, 1, 2].map(|i| {
+                    let sum = 2.0f64.mul_add(second[i] + third[i], first[i] + last[i]);
+                    span.mul_add(sum / 6.0, t[i])
+                });
+            }
+            time = point.time_s;
+            for (own, hand) in point.temperatures_k.iter().zip(t) {
+                assert_near(*own, hand, 0.03, "trajectory");
+            }
+        }
+        for (own, hand) in state.temperatures_k.iter().zip(t) {
+            assert_near(*own, hand, 0.03, "settled");
+        }
+    }
+}
+
+#[test]
+fn each_run_needs_its_own_heat_capacity() {
+    let spec = three_circuits([4.0, 5.0, 8.0]);
+    let installations = [in_raceway(25.0)];
+    let settings = controls();
+    let refused = ConductorBalance::new(&spec, &installations, &settings, vec![CAPACITY; 2]);
+    assert!(matches!(
+        refused.err(),
+        Some(ElectrothermalError::Invalid { .. })
+    ));
 }

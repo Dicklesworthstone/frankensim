@@ -14,11 +14,12 @@ layer = "L3"
 fs-acnet = { path = "../fs-acnet" }
 fs-convection = { path = "../fs-convection" }
 fs-exec = { path = "../fs-exec" }
+fs-la = { path = "../fs-la" }
+fs-math = { path = "../fs-math" }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }
 fs-conduction = { path = "../fs-conduction" }
-fs-math = { path = "../fs-math" }
 
 [lints]
 workspace = true

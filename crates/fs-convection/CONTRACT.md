@@ -607,6 +607,9 @@ fs-conduction's constant, and conductor heat `I^2 R(T)` from a stated table.
   other are not modelled. Where the surface is so close to the air's
   temperature that the Rayleigh number is below the correlation's domain, the
   film's loss is taken as zero and no film is reported.
+- **Given heats.** `cable_temperatures` evaluates the map once, at heats the
+  caller gives. One conductor may take up heat from its neighbours; all of
+  them together may not.
 - **Cancellation.** `Cx` is polled before every evaluation of the map.
 - **Tests** (`tests/cable_temperature.rs`): bare and layered cables against a
   separately written heat balance; the raceway's network by hand for 1 to 9

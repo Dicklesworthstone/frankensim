@@ -647,6 +647,35 @@ pub fn solve_cables(
     })
 }
 
+/// The temperatures at which each conductor gives off its own entry of
+/// `heat_w_per_m`, at the stated values. The entries stand in for every
+/// cable's current and added heat. One may be negative, for a conductor that
+/// the others warm, but not their sum.
+///
+/// # Errors
+/// `Invalid`, `OutsideRange`, `Conduction` or `Cancelled`.
+pub fn cable_temperatures(
+    cx: &Cx<'_>,
+    problem: &CableProblem,
+    controls: &CableControls,
+    heat_w_per_m: &[f64],
+) -> Result<CableTemperatures, CableError> {
+    admit(problem, controls)?;
+    let total: f64 = heat_w_per_m.iter().sum();
+    if heat_w_per_m.len() != problem.cables.len() || !total.is_finite() {
+        return Err(invalid("each cable needs one finite heat"));
+    }
+    if total < 0.0 {
+        return Err(invalid(
+            "the cables together cannot take up heat: their surface would be colder than all around it",
+        ));
+    }
+    let mut state =
+        Model::new(problem, Ends::stated(problem), controls)?.temperatures(cx, heat_w_per_m)?;
+    state.solves = 1;
+    Ok(state)
+}
+
 fn invalid(what: &'static str) -> CableError {
     CableError::Invalid { what }
 }

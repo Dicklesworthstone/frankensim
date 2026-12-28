@@ -10,7 +10,8 @@ use fs_conduction::ConductivityTable;
 use fs_convection::cable::{
     AirGapLaw, AirPoint, AirTable, CableControls, CableError, CableLayer, CableProblem,
     CableSurroundings, CableThermalReport, CableUncertainty, ConductorHeat, Exposure, FilmDriver,
-    MAX_RACEWAY_CABLES, Raceway, Rooftop, RooftopWind, RoundCable, solve_cables,
+    MAX_RACEWAY_CABLES, Raceway, Rooftop, RooftopWind, RoundCable, cable_temperatures,
+    solve_cables,
 };
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
 use fs_math::det::powi;
@@ -1022,4 +1023,33 @@ fn a_roof_states_its_rows_and_brings_its_wind_down() {
     let mut wide = ROOF;
     wide.sky_view = 1.2;
     assert!(refused(&on_roof(wide), &limits).contains("view share"));
+}
+
+#[test]
+fn given_heats_have_the_same_temperatures() {
+    let problem = in_raceway(&[30.0, 10.0, 10.0]);
+    let at = |heats: &[f64]| {
+        with_cx(&CancelGate::new(), |cx| {
+            cable_temperatures(cx, &problem, &controls(), heats)
+        })
+    };
+    let settled = solve(&problem, &exact(), &controls()).unwrap().estimate;
+    let heats: Vec<f64> = settled.cables.iter().map(|c| c.heat_w_per_m).collect();
+    let state = at(&heats).unwrap();
+    assert_eq!(state.cables, settled.cables);
+    assert_eq!(state.solves, 1);
+    // The stated currents play no part.
+    let warmed = at(&[4.0, -0.5, 0.0]).unwrap();
+    let air = warmed.raceway.unwrap().air_k;
+    assert_near(warmed.cables[2].conductor_k, air, 1e-9, "without heat");
+    assert!(warmed.cables[1].conductor_k < air - 0.1);
+    assert_near(warmed.heat_w_per_m, 3.5, 1e-12, "total");
+    for wrong in [
+        &[4.0, 1.0][..],
+        &[1.0, -2.0, 0.0],
+        &[1.0, f64::NAN, 0.0],
+        &[f64::INFINITY, 0.0, 0.0],
+    ] {
+        assert!(matches!(at(wrong), Err(CableError::Invalid { .. })));
+    }
 }
