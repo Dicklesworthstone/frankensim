@@ -37,14 +37,22 @@
 //! of single-phase units. A three-limb core-type unit has a low
 //! zero-sequence magnetizing impedance that a wye-wye connection exposes;
 //! without it declared, a three-limb wye-wye bank is refused
-//! ([`AcNetError::MissingInput`], `zero_sequence_magnetizing`). A
-//! three-limb unit with a delta winding, and a five-limb or shell unit, are
-//! stamped as single-phase cores with a domain note saying so.
+//! ([`AcNetError::MissingInput`], `zero_sequence_magnetizing`); it is never
+//! taken as the positive-sequence value. A three-limb unit with a delta
+//! winding, and a five-limb or shell unit, are stamped as single-phase cores
+//! with a domain note saying so.
+//!
+//! With [`BankMagnetizing::zero_sequence`] stated, the three cores carry no
+//! magnetizing branch of their own. One more element, `{id}.m`, is a coupled
+//! branch across the three windings of the stated side, with self impedance
+//! `(Z_m0 + 2 Z_m1) / 3` and mutual impedance `(Z_m0 - Z_m1) / 3`: equal
+//! winding voltages see `Z_m0`, and a balanced set sees `Z_m1`.
 
-use crate::coupled::{bad, positive};
+use crate::coupled::{bad, non_finite, positive};
 use crate::{
     AcNetError, CoupledUnit, Element, ElementKind, LeakagePair, Magnetizing, TestBase, Winding,
 };
+use fs_math::c64::C64;
 
 /// How one side's three windings connect.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,6 +112,21 @@ pub struct BankMagnetizing {
     /// Magnetizing susceptance magnitude (inductive), in percent on the
     /// bank's base.
     pub b_pct: f64,
+    /// The unit's zero-sequence magnetizing impedance, for a core whose
+    /// phases share flux paths; `g_pct` and `b_pct` are then its
+    /// positive-sequence branch.
+    pub zero_sequence: Option<ZeroSequenceMagnetizing>,
+}
+
+/// The zero-sequence magnetizing impedance per phase of a three-phase core,
+/// across the same side's windings as [`BankMagnetizing`]: the three
+/// windings at one voltage, the other side's open.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZeroSequenceMagnetizing {
+    /// Resistance, in percent on the bank's base.
+    pub r_pct: f64,
+    /// Reactance (inductive), in percent on the bank's base.
+    pub x_pct: f64,
 }
 
 /// A three-phase two-winding bank.
@@ -136,7 +159,8 @@ pub struct ThreePhaseBank {
 pub struct BankElements {
     /// Cores `a`, `b` and `c` as the coupled units `{id}.a`, `{id}.b` and
     /// `{id}.c`, each with windings `H` and `X`. Core `k` carries the high
-    /// side's phase-`k` winding.
+    /// side's phase-`k` winding. With a stated zero-sequence magnetizing
+    /// impedance, the [`ElementKind::Series`] `{id}.m` follows them.
     pub elements: Vec<Element>,
     /// What the stamp leaves out for this core type; empty for a bank of
     /// single-phase units.
@@ -149,6 +173,8 @@ pub const THREE_LIMB_NOTE: &str = "three_limb core with a delta winding: stamped
 pub const FIVE_LIMB_NOTE: &str = "five_limb core: stamped as three single-phase cores; magnetic coupling between its limbs is not modelled";
 /// Note for a shell-type unit.
 pub const SHELL_NOTE: &str = "shell core: stamped as three single-phase cores; magnetic coupling between its phases is not modelled";
+/// Note for a unit with a stated zero-sequence magnetizing impedance.
+pub const ZERO_SEQUENCE_NOTE: &str = "magnetizing paths stamped from the stated positive- and zero-sequence impedances: linear, and the same for every phase; a middle limb's shorter path and saturation are not modelled";
 
 /// The phase whose line-to-neutral angle is `-4p` for `angle`, a multiple
 /// of 4 modulo 12.
@@ -193,49 +219,24 @@ impl ThreePhaseBank {
     /// - [`AcNetError::NonFinite`] or [`AcNetError::BadCoupledUnit`] for a
     ///   rating, voltage or tap that is not finite and positive, a clock
     ///   number above 11, a clock number whose parity the two connections
-    ///   cannot give, or a side that names one node twice;
+    ///   cannot give, a side that names one node twice, or zero-sequence
+    ///   magnetizing data that is out of range or given for a bank of
+    ///   single-phase units;
     /// - [`AcNetError::MissingInput`] (`zero_sequence_magnetizing`) for a
-    ///   three-limb wye-wye bank.
+    ///   three-limb wye-wye bank without that data.
     ///
     /// Each core's own description is checked where it is stamped.
     pub fn elements(&self, id: &str) -> Result<BankElements, AcNetError> {
-        if id.is_empty() {
-            return Err(AcNetError::EmptyName {
-                what: "bank",
-                index: 0,
-            });
-        }
-        positive(self.s_rated_va, id, "s_rated_va")?;
-        self.high.check(id, "high.v_line_v")?;
-        self.low.check(id, "low.v_line_v")?;
-        if self.clock > 11 {
-            return Err(bad(id, "the clock number is above 11", &[]));
-        }
-        let high_delta = matches!(self.high.connection, Connection::Delta);
-        let low_delta = matches!(self.low.connection, Connection::Delta);
-        if (i32::from(self.clock) + i32::from(high_delta) + i32::from(low_delta)) % 2 != 0 {
-            return Err(bad(
-                id,
-                "wye-wye and delta-delta banks take an even clock number, wye-delta and delta-wye banks an odd one",
-                &[],
-            ));
-        }
-        let notes = match (self.core, high_delta || low_delta) {
-            (CoreType::SinglePhase, _) => Vec::new(),
-            (CoreType::ThreeLimb, false) => {
-                return Err(AcNetError::MissingInput {
-                    element: id.to_string(),
-                    input: "zero_sequence_magnetizing",
-                });
-            }
-            (CoreType::ThreeLimb, true) => vec![THREE_LIMB_NOTE],
-            (CoreType::FiveLimb, _) => vec![FIVE_LIMB_NOTE],
-            (CoreType::Shell, _) => vec![SHELL_NOTE],
-        };
+        let (high_delta, low_delta) = self.checked_connections(id)?;
+        let shared = self
+            .magnetizing
+            .and_then(|m| m.zero_sequence.map(|zero| (m, zero)));
+        let notes = self.core_notes(id, high_delta || low_delta, shared.is_some())?;
 
         let c = i32::from(self.clock);
         let (h, x) = (&self.high.lines, &self.low.lines);
-        let mut elements = Vec::with_capacity(3);
+        let mut elements = Vec::with_capacity(4);
+        let (mut from, mut to) = (Vec::with_capacity(3), Vec::with_capacity(3));
         for (k, ki, name) in [(0_usize, 0_i32, "a"), (1, 1, "b"), (2, 2, "c")] {
             let angle = -4 * ki - i32::from(high_delta);
             let (h_pos, h_neg) = match &self.high.connection {
@@ -261,6 +262,14 @@ impl ThreePhaseBank {
                     }
                 }
             };
+            if let Some((m, _)) = shared {
+                let (pos, neg) = match m.side {
+                    Side::High => (h_pos, h_neg),
+                    Side::Low => (x_pos, x_neg),
+                };
+                from.push(pos.clone());
+                to.push(neg.clone());
+            }
             let winding = |w: &str, pos: &String, neg: &String, side: &BankSide| Winding {
                 id: w.to_string(),
                 pos: pos.clone(),
@@ -283,21 +292,129 @@ impl ThreePhaseBank {
                         ..self.base.clone()
                     },
                 }],
-                magnetizing: self.magnetizing.map(|m| Magnetizing {
-                    winding: match m.side {
-                        Side::High => "H",
-                        Side::Low => "X",
-                    }
-                    .to_string(),
-                    g_pct: m.g_pct,
-                    b_pct: m.b_pct,
-                }),
+                magnetizing: self
+                    .magnetizing
+                    .filter(|_| shared.is_none())
+                    .map(|m| Magnetizing {
+                        winding: match m.side {
+                            Side::High => "H",
+                            Side::Low => "X",
+                        }
+                        .to_string(),
+                        g_pct: m.g_pct,
+                        b_pct: m.b_pct,
+                    }),
             };
             elements.push(Element {
                 id: format!("{id}.{name}"),
                 kind: ElementKind::CoupledUnit(unit),
             });
         }
+        if let Some((m, zero)) = shared {
+            elements.push(Element {
+                id: format!("{id}.m"),
+                kind: ElementKind::Series {
+                    from,
+                    to,
+                    z: self.shared_magnetizing(id, m, zero)?,
+                    shunt_half: None,
+                },
+            });
+        }
         Ok(BankElements { elements, notes })
+    }
+
+    /// Whether the high and the low side are delta, once the ratings and the
+    /// clock number are in range.
+    fn checked_connections(&self, id: &str) -> Result<(bool, bool), AcNetError> {
+        if id.is_empty() {
+            return Err(AcNetError::EmptyName {
+                what: "bank",
+                index: 0,
+            });
+        }
+        positive(self.s_rated_va, id, "s_rated_va")?;
+        self.high.check(id, "high.v_line_v")?;
+        self.low.check(id, "low.v_line_v")?;
+        if self.clock > 11 {
+            return Err(bad(id, "the clock number is above 11", &[]));
+        }
+        let high_delta = matches!(self.high.connection, Connection::Delta);
+        let low_delta = matches!(self.low.connection, Connection::Delta);
+        if (i32::from(self.clock) + i32::from(high_delta) + i32::from(low_delta)) % 2 != 0 {
+            return Err(bad(
+                id,
+                "wye-wye and delta-delta banks take an even clock number, wye-delta and delta-wye banks an odd one",
+                &[],
+            ));
+        }
+        Ok((high_delta, low_delta))
+    }
+
+    /// What the result says about this core's zero-sequence path.
+    fn core_notes(
+        &self,
+        id: &str,
+        delta: bool,
+        zero_sequence: bool,
+    ) -> Result<Vec<&'static str>, AcNetError> {
+        Ok(match (self.core, delta) {
+            (CoreType::SinglePhase, _) if zero_sequence => {
+                return Err(bad(
+                    id,
+                    "single-phase units share no flux path, so they take no zero-sequence magnetizing data",
+                    &[],
+                ));
+            }
+            (CoreType::SinglePhase, _) => Vec::new(),
+            _ if zero_sequence => vec![ZERO_SEQUENCE_NOTE],
+            (CoreType::ThreeLimb, false) => {
+                return Err(AcNetError::MissingInput {
+                    element: id.to_string(),
+                    input: "zero_sequence_magnetizing",
+                });
+            }
+            (CoreType::ThreeLimb, true) => vec![THREE_LIMB_NOTE],
+            (CoreType::FiveLimb, _) => vec![FIVE_LIMB_NOTE],
+            (CoreType::Shell, _) => vec![SHELL_NOTE],
+        })
+    }
+
+    /// The `3 x 3` impedance in ohms, row-major, across the windings of
+    /// `m.side` at their operating tap.
+    fn shared_magnetizing(
+        &self,
+        id: &str,
+        m: BankMagnetizing,
+        zero: ZeroSequenceMagnetizing,
+    ) -> Result<Vec<C64>, AcNetError> {
+        let stated = [m.g_pct, m.b_pct, zero.r_pct, zero.x_pct];
+        if !stated.iter().all(|v| v.is_finite()) {
+            return Err(non_finite(id, "magnetizing"));
+        }
+        let empty = |a: f64, b: f64| a <= 0.0 && b <= 0.0;
+        if stated.iter().any(|v| *v < 0.0)
+            || empty(m.g_pct, m.b_pct)
+            || empty(zero.r_pct, zero.x_pct)
+        {
+            return Err(bad(
+                id,
+                "magnetizing g_pct and b_pct, and zero_sequence r_pct and x_pct, must be non-negative and not both zero",
+                &[],
+            ));
+        }
+        let side = match m.side {
+            Side::High => &self.high,
+            Side::Low => &self.low,
+        };
+        let volts = side.winding_v() * side.tap;
+        let base = 3.0 * volts * volts / self.s_rated_va;
+        let z1 = C64::new(100.0 * base, 0.0) / C64::new(m.g_pct, -m.b_pct);
+        let z0 = C64::new(zero.r_pct, zero.x_pct).scale(base / 100.0);
+        let own = (z0 + z1.scale(2.0)).scale(1.0 / 3.0);
+        let mutual = (z0 - z1).scale(1.0 / 3.0);
+        Ok((0..9)
+            .map(|i| if i % 4 == 0 { own } else { mutual })
+            .collect())
     }
 }

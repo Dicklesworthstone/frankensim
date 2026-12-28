@@ -329,6 +329,17 @@ fn split_network(spec: &NetworkSpec, part: SplitPart) -> Result<(NetworkSpec, Ve
                 }
                 ElementKind::CoupledUnit(kept)
             }
+            ElementKind::StepRegulator(regulator) => {
+                let p = part_of(regulator.z_ohm, part);
+                if is_zero(p) {
+                    // A ratio with no impedance is not an element.
+                    return Err(e.id.clone());
+                }
+                ElementKind::StepRegulator(crate::StepRegulator {
+                    z_ohm: p,
+                    ..regulator.clone()
+                })
+            }
             other => other.clone(),
         };
         elements.push(crate::Element {

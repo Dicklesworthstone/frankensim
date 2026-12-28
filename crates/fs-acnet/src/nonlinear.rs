@@ -48,7 +48,7 @@ use fs_math::c64::C64;
 use crate::anderson::Anderson;
 use crate::solve::{FactoredNetwork, ModelLabels, PREDICATES, ZipSite, factor_nonlinear};
 use crate::zip::ZipLaw;
-use crate::{AcNetError, ElementKind, NetworkReport, NetworkSpec};
+use crate::{AcNetError, BackendKind, DENSE_N_MAX, ElementKind, NetworkReport, NetworkSpec};
 
 /// Largest fixed-point iteration cap a request may set.
 pub const MAX_FIXED_POINT_ITERATIONS: usize = 10_000;
@@ -474,6 +474,23 @@ pub(crate) fn below_minimum(load: &Load<'_>, voltage_v: f64) -> AcNetError {
     }
 }
 
+/// Newton's Jacobian is dense, of twice the network's order, and is not
+/// symmetric: refuse it for a network on the sparse backend.
+///
+/// # Errors
+/// [`AcNetError::TooLarge`].
+pub(crate) fn dense_jacobian(net: &FactoredNetwork) -> Result<(), AcNetError> {
+    let asm = net.assembled();
+    if asm.backend() == BackendKind::DenseLu {
+        return Ok(());
+    }
+    Err(AcNetError::TooLarge {
+        what: "unknown node groups for Newton's dense Jacobian (the fixed-point stage did not end the solve)",
+        count: asm.unknowns(),
+        limit: DENSE_N_MAX,
+    })
+}
+
 /// Newton with an Armijo line search on the load's law, from `x`.
 fn newton(
     net: &FactoredNetwork,
@@ -501,6 +518,7 @@ fn newton(
         Err(k) => return Err(below_minimum(&loads[k], 0.0)),
     };
     for k in 1..=controls.newton_max_iterations {
+        dense_jacobian(net)?;
         cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
         let (mismatch, _) = power_mismatch(&x, &residual);
         let Some(dx) = newton_step(net, loads, &x, &residual) else {

@@ -604,6 +604,18 @@ before, plus three empty arrays.
       `linear-phasor-fault-compensation-v1`, predicates with
       `fault.fixed_linear_as_declared`) and fs-acnet's `no_claim`.
 
+`symmetry` gains `nonreciprocal_elements`, the ids of the elements whose own
+stamp is not symmetric, when there are any (FE B-W1-ACNET-16).
+
+Backend (FE B-W1-ACNET-09): `backend` is `dense_lu` up to 2,048 unknown node
+groups and `sparse_ldlt` above, where it is followed by `sparse_factor
+{nnz_matrix, nnz_l, pivots_1x1, pivots_2x2, pivots_delayed}`. A `dense_lu`
+receipt is unchanged byte for byte. Above that size the run is refused (exit
+4) for a nonsymmetric matrix (`acnet.sparse_nonsymmetric`, naming the nodes of
+the worst entry and the elements whose own stamp is not symmetric) and for a study that needs a dense matrix, such as Newton's
+stage or `continuation` (`acnet.too_large`). Tests:
+`tests/acnet_sparse_cli.rs`.
+
 Refusals:
 - A refusal from a study names it, as `thevenin[i] "id": ...` or
   `faults[i] "id": ...`, and refuses the whole run (exit 4):
@@ -684,7 +696,8 @@ Refusals:
   iterate. The JSON diagnostic adds `non_convergence {stage, cause
   (iteration_cap | line_search_stall | singular_jacobian),
   fixed_point_iterations, newton_iterations, worst_node, mismatch_va}`. It
-  is a numerical failure, never voltage collapse.
+  is a numerical failure, never voltage collapse: the plan's
+  `numerical_failure` label (FE B-W1-ACNET-15), given by this code alone.
 - `acnet.constant_power_below_minimum_voltage` (exit 4): the accepted
   point puts a load below its `v_min_v`. The JSON diagnostic adds
   `constant_power_below_minimum_voltage {element, voltage_v, v_min_v}`.
@@ -933,7 +946,7 @@ fs-acnet `NetworkSpec`, and its request is written from it:
 
 No claim: `peak_a` is the first peak of a single R-L branch at the worst
 closing angle from zero prefault current. An `estimate` label says the
-network is not one R-L model. No multimode peak (B-W1-ACNET-14),
+network is not one R-L model. No multimode peak (`peak_multimode`, below),
 decrement, equipment duty or code finding is claimed. The unbalance
 figures are of the stated steady state's line-to-line voltages.
 
@@ -952,12 +965,16 @@ now lists the three kinds.
   reference_temperature_c}}], magnetizing? {winding, g_pct, b_pct}}`: one
   `CoupledUnit`, a single core.
 - `three_phase_bank {id, s_rated_va, high, low, clock, core, r_pct, x_pct,
-  base, magnetizing? {side: high | low, g_pct, b_pct}}`:
+  base, magnetizing? {side: high | low, g_pct, b_pct, zero_sequence?
+  {r_pct, x_pct}}}`:
   - each side is `{lines [3], connection, v_line_v, tap}`, where
     `connection` `wye` takes a `neutral` and `delta` takes none;
   - `core` is `single_phase`, `three_limb`, `five_limb` or `shell`;
   - `ThreePhaseBank::elements` builds three cores, `{id}.a`, `{id}.b` and
-    `{id}.c`, and the network holds those.
+    `{id}.c`, and the network holds those;
+  - `zero_sequence` is the core's stated zero-sequence magnetizing impedance
+    (not for `single_phase`): the network then also holds the branch
+    `{id}.m`, which `banks[].cores` does not list.
 - `centre_tapped_unit {id, s_rated_va, high [2], v_high_v, high_tap, low
   [X1, X2, X3], v_half_v, low_tap, r_pct, x_pct, base, halves?,
   magnetizing?}`:
@@ -993,7 +1010,8 @@ Refusals:
   while it is read (exit 4), with fs-acnet's code:
   - `acnet.missing_input` adds `element` and `input` to the diagnostic:
     `half_winding_impedance` for a centre-tapped unit without `halves`,
-    and `zero_sequence_magnetizing` for a three-limb wye-wye bank;
+    and `zero_sequence_magnetizing` for a three-limb wye-wye bank without
+    `magnetizing.zero_sequence`;
   - `acnet.bad_coupled_unit`, for example for a clock number whose parity
     the two connections cannot give, or a factor that is not positive;
   - `acnet.non_finite` and `acnet.empty_name`.
@@ -1215,6 +1233,30 @@ state, so the receipt has none at its top level. `stall` holds:
 It is refused without `nonlinear` (`acnet.input`), beside `continuation`,
 `fault_preparation`, `islands` or `unbalance` (`acnet.unsupported`), and for a
 malformed model (`acnet.bad_stall_model`).
+
+## `acnet` verb: step regulators (FE B-W1-ACNET-10)
+
+`step_regulator {source, load, common, ratio_per_step, tap, z_ohm}` is
+fs-acnet's `StepRegulator` (`src/acnet_command/regulator.rs`), linear at its
+stated tap; a value out of range is `acnet.bad_step_regulator`.
+
+`regulation {regulators [{element, tap_min, tap_max, setpoint_v, bandwidth_v,
+line_drop_ohm}], max_tap_changes}` settles taps with fs-acnet's
+`settle_regulators`, from the stated ones and with the request's `nonlinear`
+controls if it has them. The verb then goes on with the network at the settled
+taps, so every other block is of that network. The receipt is byte for byte the
+one of a request that states those taps, plus one object, `regulation`:
+
+- `regulators [{element, tap_start, tap, ratio, at_limit (null | tap_min |
+  tap_max), relay_v, regulated_v, in_band}]`, `tap_changes`,
+  `max_tap_changes` and `no_claim`.
+
+Taps that do not settle are `acnet.regulator_non_convergence`, whose diagnostic
+carries `regulator_non_convergence {cause: hunting, taps [{element, low,
+high}]}` or `{cause: tap_change_limit, max_tap_changes}`. A malformed control is
+`acnet.bad_regulator_control` or `acnet.bad_tap_change_limit`. Beside `stall`,
+`continuation` or a `subtransient_source` it is `acnet.unsupported`: those have
+no one network whose taps could settle before the study.
 
 ## `acnet` verb: islands left by switching (FE B-W1-ACNET-05)
 
@@ -10454,6 +10496,35 @@ is too hot) and the search itself on curves in the module.
   verdicts and findings that differ (JSON `kind` is `result`). Nothing is solved again and
   the changes are not held against the errors of the runs; `no_claim` says so. Two runs of
   different commands are refused with `cli-compare-kind-mismatch`.
+
+## `acnet` verb: the multimode fault peak (FE B-W1-ACNET-14)
+
+`peak_multimode {max_states, max_evaluations, relative_gap}` (nothing is
+defaulted) adds `peak_multimode {controls, faults [...]}` to the receipt, one
+entry per fault in request order. A request without the block keeps its bytes.
+With `fault_preparation`, the entries are of the prepared network, like the
+faults themselves.
+
+- An entry has `fault` (its id), `method`, `states`, `slowest_decay_per_s`,
+  `steady_residual_relative`, `terminals [{node, current_into_fault}]`,
+  `branches` and `elements [{id, currents_into_terminals}]`, and `domain`.
+- Each current has `sym_rms_a`, `prefault_rms_a`, `peak_a`, `peak_bound_a`,
+  `factor` (null where the steady current is zero), `time_s`,
+  `closing_angle_deg`, `numerical` and `evaluations`; or `{indeterminate:
+  <reason>}`, as in the phasor receipt.
+- Outside the domain the entry is `{fault, not_computed:
+  "method_out_of_range", cause, element, domain}`; with more loops than the
+  cap, `{fault, not_computed: "unavailable", cause: "state_count", element,
+  states, limit, domain}`. Both exit 0.
+
+A block without `faults`, with a missing field or with a count that is not a
+non-negative integer is `acnet.input`. A zero count or a gap outside
+`[1e-12, 0.1]` is `acnet.bad_multimode_controls`. `tests/acnet_multimode_cli.rs`
+holds Counterexample E through the receipt, the prepared network's peak from
+its load's prefault current, both `not_computed` forms and each refusal.
+
+It is the peak of the stated linear network, with fs-acnet's no-claims: no AC
+decrement, current limit, arc, equipment duty or rating.
 
 ## Live Multi-Rung Galois Campaign Calibration & Equivariant Symmetry Quotienting (`study`)
 

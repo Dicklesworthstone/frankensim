@@ -294,6 +294,7 @@ fn transform(spec: &NetworkSpec, f: Factors) -> NetworkSpec {
                     *z = z.scale(f.z);
                 }
             }
+            ElementKind::StepRegulator(r) => r.z_ohm = r.z_ohm.scale(f.z),
             // Ohms on V^2 / S scale by v^2 / p = z; %Z and taps are unchanged.
             ElementKind::CoupledUnit(u) => {
                 u.s_rated_va *= f.p;

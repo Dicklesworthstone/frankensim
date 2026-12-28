@@ -37,7 +37,7 @@
 use super::study::{self, FaultStudy, Studies};
 use super::{
     Built, Failure, bad, complex, complex_field, derived, element_fields, elements_json, estimator,
-    field, in_cx, line, nonlinear, num, object, predicates_json, quote, refused, render,
+    field, in_cx, line, multimode, nonlinear, num, object, predicates_json, quote, refused, render,
     residuals_json, solve_failure, string, voltages_json,
 };
 use crate::json_read::JsonValue as J;
@@ -134,6 +134,7 @@ fn entries<T>(
 /// names the request's studies, and `xr` and `traced` say whether it has
 /// the `xr` and `continuation` blocks. `controls` is the `nonlinear` block,
 /// whose controls solve a `solved` prefault.
+#[allow(clippy::too_many_lines)] // one arm per form a prepared motor can take
 pub(super) fn parse(
     root: &J,
     requested: &[&str],
@@ -421,10 +422,11 @@ pub(super) fn receipt(
             .map_err(|e| acnet(&e, Some("fault_preparation")))?;
         let (route, faults) = faults_json(&prepared, studies, controls, cx)?;
         let fields = format!(
-            "\"subtransient_sources\":[],\"thevenin\":[],\"faults\":[{}],{nonlinear_fields}\"fault_preparation\":{},{}",
+            "\"subtransient_sources\":[],\"thevenin\":[],\"faults\":[{}],{nonlinear_fields}\"fault_preparation\":{},{}{}",
             faults.join(","),
             preparation_json(&prepared, &route)?,
             derived::unbalance_fields(derived, Some(&report))?,
+            multimode::fields(derived.multimode(), &prepared.network, studies.faults(), cx)?,
         );
         Ok(render(spec, &report, built, cards, &fields, no_claim)?)
     })

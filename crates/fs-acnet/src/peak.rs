@@ -35,7 +35,8 @@
 //!
 //! Otherwise it is [`PeakLabel::EstimateSingleRlEquivalent`], naming the
 //! first condition that fails and the first element, in sorted id order,
-//! that fails it. The multimode peak is B-W1-ACNET-14's.
+//! that fails it. [`crate::peak_multimode`] is the peak of such a network
+//! itself.
 
 use std::collections::BTreeMap;
 
@@ -272,6 +273,7 @@ fn is_impedance(kind: &ElementKind) -> bool {
             | ElementKind::Series { .. }
             | ElementKind::TheveninSource { .. }
             | ElementKind::CoupledUnit(_)
+            | ElementKind::StepRegulator(_)
     )
 }
 
@@ -310,6 +312,7 @@ fn structural_reason(
                 entries.push((id, *z));
             }
             ElementKind::Series { z, .. } => entries.extend(z.iter().map(|&v| (id, v))),
+            ElementKind::StepRegulator(regulator) => entries.push((id, regulator.z_ohm)),
             // Each pair's leakage; the base conversion scales R and X alike,
             // so the declared %Z carries the pair's X/R.
             ElementKind::CoupledUnit(unit) => entries.extend(

@@ -25,7 +25,7 @@ use crate::json_read::JsonValue as J;
 use fs_acnet::{
     AcNetError, BankMagnetizing, BankSide, CentreTappedUnit, Connection, CoreType, CoupledUnit,
     Element, ElementKind, HalfFactors, HalfPair, HalfWinding, LeakagePair, Magnetizing,
-    NetworkReport, NetworkSpec, Side, TestBase, ThreePhaseBank, Winding,
+    NetworkReport, NetworkSpec, Side, TestBase, ThreePhaseBank, Winding, ZeroSequenceMagnetizing,
 };
 
 /// A request's elements of the three kinds could not be built: the request
@@ -234,7 +234,18 @@ pub(super) fn parse_bank(
         None => None,
         Some(m) => {
             let path = format!("{path}.magnetizing");
-            object(m, &["side", "g_pct", "b_pct"], &path)?;
+            object(m, &["side", "g_pct", "b_pct", "zero_sequence"], &path)?;
+            let zero_sequence = match m.get("zero_sequence") {
+                None => None,
+                Some(z) => {
+                    let path = format!("{path}.zero_sequence");
+                    object(z, &["r_pct", "x_pct"], &path)?;
+                    Some(ZeroSequenceMagnetizing {
+                        r_pct: number(z, "r_pct", &path)?,
+                        x_pct: number(z, "x_pct", &path)?,
+                    })
+                }
+            };
             let side = match string(m, "side", &path)?.as_str() {
                 "high" => Side::High,
                 "low" => Side::Low,
@@ -246,6 +257,7 @@ pub(super) fn parse_bank(
                 side,
                 g_pct: number(m, "g_pct", &path)?,
                 b_pct: number(m, "b_pct", &path)?,
+                zero_sequence,
             })
         }
     };
@@ -264,7 +276,13 @@ pub(super) fn parse_bank(
     let built = bank.elements(&id).map_err(Rejected::Built)?;
     banks.0.push(Bank {
         id,
-        cores: built.elements.iter().map(|e| e.id.clone()).collect(),
+        // Not `{id}.m`, the shared magnetizing branch.
+        cores: built
+            .elements
+            .iter()
+            .filter(|e| matches!(e.kind, ElementKind::CoupledUnit(_)))
+            .map(|e| e.id.clone())
+            .collect(),
         notes: built.notes,
     });
     Ok(built.elements)

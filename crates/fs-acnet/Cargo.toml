@@ -17,6 +17,7 @@ fs-la = { path = "../fs-la" }
 fs-math = { path = "../fs-math" }
 fs-phs = { path = "../fs-phs" }
 fs-qty = { path = "../fs-qty" }
+fs-sparse = { path = "../fs-sparse" }
 
 [dev-dependencies]
 fs-alloc = { path = "../fs-alloc" }

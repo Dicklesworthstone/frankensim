@@ -11,9 +11,10 @@
 //! evidence of any real unit's impedances or of a permitted grounding.
 
 use fs_acnet::{
-    AcNetError, BankSide, Connection, CoreType, CoupledUnit, Element, ElementCurrents, ElementKind,
-    FaultBranch, LeakagePair, Magnetizing, NetworkReport, NetworkSpec, PhasorConvention, Rotation,
-    TerminalCurrent, TestBase, ThreePhaseBank, Winding, factor, sequence_components, solve,
+    AcNetError, BankMagnetizing, BankSide, Connection, CoreType, CoupledUnit, Element,
+    ElementCurrents, ElementKind, FaultBranch, LeakagePair, Magnetizing, NetworkReport,
+    NetworkSpec, PhasorConvention, Rotation, Side, TerminalCurrent, TestBase, ThreePhaseBank,
+    Winding, ZERO_SEQUENCE_NOTE, ZeroSequenceMagnetizing, factor, sequence_components, solve,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -514,4 +515,115 @@ fn each_system_grounding_sets_its_ground_fault_current() {
     let expect = 480.0 / z.scale(2.0).abs();
     let ok = (got - expect).abs() < 1e-9 * expect;
     verdict("corner_grounded", ok, &format!("{got} A against {expect}"));
+}
+
+/// A 480 V to 240 V, 300 kVA wye-wye unit, its high neutral floating and its
+/// low neutral grounded.
+fn wye_wye(core: CoreType, magnetizing: Option<BankMagnetizing>) -> ThreePhaseBank {
+    let side = |lines: [&str; 3], neutral: &str, v_line_v| BankSide {
+        lines: lines.map(String::from),
+        connection: Connection::Wye {
+            neutral: neutral.into(),
+        },
+        v_line_v,
+        tap: 1.0,
+    };
+    ThreePhaseBank {
+        s_rated_va: 300_000.0,
+        high: side(["H1", "H2", "H3"], "N", 480.0),
+        low: side(["a", "b", "c"], "n", 240.0),
+        clock: 0,
+        core,
+        r_pct: 1.0,
+        x_pct: 4.0,
+        base: TestBase {
+            s_va: 300_000.0,
+            taps: [1.0, 1.0],
+            reference_temperature_c: 85.0,
+        },
+        magnetizing,
+    }
+}
+
+#[test]
+fn a_three_limb_wye_wye_unit_uses_its_stated_zero_sequence_impedance() {
+    let stated = |side, zero: Option<(f64, f64)>| {
+        Some(BankMagnetizing {
+            side,
+            g_pct: 0.2,
+            b_pct: 1.5,
+            zero_sequence: zero.map(|(r_pct, x_pct)| ZeroSequenceMagnetizing { r_pct, x_pct }),
+        })
+    };
+    let fault = |bank: &ThreePhaseBank| {
+        let mut elements = supply();
+        elements.extend(bank.elements("t").expect("a bank").elements);
+        elements.push(tie("xn", "n", "gnd"));
+        let nodes = ["gnd", "H1", "H2", "H3", "N", "a", "b", "c", "n"];
+        ground_fault(&net(&nodes, elements)).expect("a fault")
+    };
+    // Per phase on the low side. The high neutral floats, so zero-sequence
+    // current returns only through the core's magnetizing impedance.
+    let base = 240.0 * 240.0 / 300_000.0;
+    let z = c(1.0, 4.0).scale(base / 100.0);
+    let zm1 = c(100.0 * base, 0.0) / c(0.2, -1.5);
+    let zm0 = c(5.0, 50.0).scale(base / 100.0);
+    let v = 240.0 / 3f64.sqrt();
+    // Across the high winding the branch is beyond the leakage; across the
+    // low winding it is ahead of it, and shunts the positive sequence too.
+    let high = 3.0 * v / (z.scale(3.0) + zm0).abs();
+    let z1 = z * zm1 / (z + zm1);
+    let low = 3.0 * v * (zm1 / (z + zm1)).abs() / (z1.scale(2.0) + zm0).abs();
+    for (case, side, expect) in [("high", Side::High, high), ("low", Side::Low, low)] {
+        let bank = wye_wye(CoreType::ThreeLimb, stated(side, Some((5.0, 50.0))));
+        let got = fault(&bank);
+        let notes = bank.elements("t").expect("a bank").notes;
+        let ok = (got - expect).abs() < 1e-9 * expect && notes == [ZERO_SEQUENCE_NOTE];
+        verdict(
+            &format!("three_limb_{case}"),
+            ok,
+            &format!("{got} A against {expect}"),
+        );
+    }
+
+    // Without it the unit is refused, whether or not its positive-sequence
+    // branch is stated, and never computed with that branch in its place:
+    // three separate cores let through a small part of the current.
+    for (case, m) in [("bare", None), ("z1_only", stated(Side::High, None))] {
+        let e = wye_wye(CoreType::ThreeLimb, m).elements("t");
+        let refused = matches!(&e, Err(AcNetError::MissingInput { input, .. })
+            if *input == "zero_sequence_magnetizing");
+        verdict(
+            &format!("three_limb_{case}_refused"),
+            refused,
+            &format!("{e:?}"),
+        );
+    }
+    let separate = fault(&wye_wye(CoreType::SinglePhase, stated(Side::High, None)));
+    verdict(
+        "separate_cores",
+        separate < 0.05 * high,
+        &format!("{separate} A against {high}"),
+    );
+
+    let refused = |core, zero| {
+        let e = wye_wye(core, stated(Side::High, Some(zero))).elements("t");
+        match e {
+            Err(AcNetError::BadCoupledUnit { reason, .. }) => reason.to_string(),
+            Err(AcNetError::NonFinite { field, .. }) => field.to_string(),
+            other => panic!("{other:?}"),
+        }
+    };
+    let shared = refused(CoreType::SinglePhase, (5.0, 50.0));
+    verdict(
+        "single_phase_shares_no_flux",
+        shared.contains("share no flux"),
+        &shared,
+    );
+    for (case, zero) in [("zero", (0.0, 0.0)), ("negative", (-1.0, 50.0))] {
+        let why = refused(CoreType::ThreeLimb, zero);
+        verdict(case, why.contains("not both zero"), &why);
+    }
+    let why = refused(CoreType::ThreeLimb, (f64::NAN, 50.0));
+    verdict("not_finite", why == "magnetizing", &why);
 }

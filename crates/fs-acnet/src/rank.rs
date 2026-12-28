@@ -38,8 +38,8 @@ const LOSSLESS_SHARE: f64 = 1e-9;
 const INVERSE_ITERATIONS: usize = 3;
 /// Diagonal shifts, in units of `u·‖A‖₁`, tried in turn for an exactly
 /// singular matrix.
-const SHIFTS: [f64; 3] = [1.0, 1e3, 1e6];
-const UNIT_ROUNDOFF: f64 = f64::EPSILON / 2.0;
+pub(crate) const SHIFTS: [f64; 3] = [1.0, 1e3, 1e6];
+pub(crate) const UNIT_ROUNDOFF: f64 = f64::EPSILON / 2.0;
 
 /// How a [`RankLoss`]'s condition estimate was obtained.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,6 +119,18 @@ pub(crate) struct Singular {
 }
 
 impl Singular {
+    pub(crate) const fn new(
+        condition_estimate: f64,
+        method: ConditionMethod,
+        mode: Vec<C64>,
+    ) -> Self {
+        Self {
+            condition_estimate,
+            method,
+            mode,
+        }
+    }
+
     /// The refusal's diagnosis: the names each entry of the mode stands
     /// for, and the quadratic form `uᴴ·Y·u` of each part of the matrix on
     /// the mode.
@@ -167,7 +179,7 @@ pub(crate) fn factor(
             Ok(Err(Singular {
                 condition_estimate,
                 method: ConditionMethod::HagerHigham1Norm,
-                mode: near_null(&lu, n, cancelled)?,
+                mode: near_null(n, |b| lu.solve_with_cancel(b, &mut *cancelled))?,
             }))
         }
         Err(LuComplexError::Singular { .. }) => {
@@ -187,7 +199,7 @@ pub(crate) fn factor(
                 }
                 match lu_complex_with_cancel(&shifted, n, &mut *cancelled) {
                     Ok(lu) => {
-                        mode = near_null(&lu, n, cancelled)?;
+                        mode = near_null(n, |b| lu.solve_with_cancel(b, &mut *cancelled))?;
                         break;
                     }
                     Err(LuComplexError::Singular { .. }) => {}
@@ -204,14 +216,14 @@ pub(crate) fn factor(
     }
 }
 
-/// Inverse iteration from a deterministic start with no structure (so no
+/// Inverse iteration by `solve`, an in-place solve with the matrix's factor,
+/// from a deterministic start with no structure (so no
 /// mode is orthogonal to it by symmetry), each step scaled so its largest
 /// entry is 1. A step that overflows keeps the previous vector.
-fn near_null(
-    lu: &LuComplex,
+pub(crate) fn near_null<E>(
     n: usize,
-    cancelled: &mut impl FnMut() -> bool,
-) -> Result<Vec<C64>, LuComplexError> {
+    mut solve: impl FnMut(&mut [C64]) -> Result<(), E>,
+) -> Result<Vec<C64>, E> {
     const GOLDEN: f64 = 0.618_033_988_749_894_9;
     const ROOT_TWO: f64 = 0.414_213_562_373_095_1;
     let mut x: Vec<C64> = (0..n)
@@ -222,7 +234,7 @@ fn near_null(
         .collect();
     for _ in 0..INVERSE_ITERATIONS {
         let mut y = x.clone();
-        lu.solve_with_cancel(&mut y, &mut *cancelled)?;
+        solve(&mut y)?;
         let Some(top) = y
             .iter()
             .copied()

@@ -25,8 +25,9 @@ and the bundle-current-imbalance diagnostic.
 
 Layer compliance: `layer = "L3"`. Runtime dependencies are restricted to the
 Franken constellation (`fs-qty`, `fs-math`, `fs-la`, `fs-exec`,
-`fs-evidence`, and `fs-phs` (L2) for the certified Bessel ratio of the skin
-effect), with zero external runtime crates. Dev-only: `fs-alloc` (test
+`fs-evidence`, `fs-sparse` (L1) for the sparse factor, and `fs-phs` (L2) for
+the certified Bessel ratio of the skin effect), with zero external runtime
+crates. Dev-only: `fs-alloc` (test
 execution contexts).
 
 ## Public types and semantics
@@ -119,8 +120,13 @@ execution contexts).
   `ThreeLimb` (refused wye-wye, `MissingInput { input:
   "zero_sequence_magnetizing" }`; with a delta stamped as single-phase
   cores with `THREE_LIMB_NOTE`), `FiveLimb` (`FIVE_LIMB_NOTE`) or `Shell`
-  (`SHELL_NOTE`). `BankMagnetizing { side, g_pct, b_pct }` puts the same
-  branch on every core's `H` or `X` winding.
+  (`SHELL_NOTE`). `BankMagnetizing { side, g_pct, b_pct, zero_sequence }`
+  puts the same branch on every core's `H` or `X` winding. With
+  `zero_sequence: Some(ZeroSequenceMagnetizing { r_pct, x_pct })`
+  (B-W1-ACNET-11; refused for `SinglePhase`) the cores carry none, and the
+  coupled branch `{id}.m` across that side's three windings has self
+  impedance `(Z_m0 + 2 Z_m1) / 3` and mutual `(Z_m0 - Z_m1) / 3`, with
+  `ZERO_SEQUENCE_NOTE`; a three-limb wye-wye bank is then computed.
 - `CentreTappedUnit { s_rated_va, high, v_high_v, high_tap, low: [X1, X2,
   X3], v_half_v, low_tap, r_pct, x_pct, base, halves, magnetizing }`
   (B-W1-ACNET-03 slice 3) and `element(id) -> Result<Element,
@@ -185,6 +191,33 @@ execution contexts).
     take it. A fault study does not: `prepare_fault`, `FactoredNetwork::fault`
     and `x_over_r` refuse it, because a running motor feeds a fault and this
     circuit would not show it.
+- Step voltage regulators (FE B-W1-ACNET-10, plan §6.3.1 "Regulated
+  two-ports"):
+  - `ElementKind::StepRegulator(StepRegulator { source, load, common,
+    ratio_per_step, tap, z_ohm })` is an autotransformer at a stated tap:
+    `V_load - V_common = a (V_source - V_common) - z I_out` and
+    `I_in = a I_out`, with `a = 1 + tap ratio_per_step`. It is linear and
+    symmetric, and its three terminals are one galvanic block. Fault,
+    Thevenin, X/R and both peak studies take it at that tap. `common` may be
+    a neutral or, for an open or closed delta, another phase.
+  - `settle_regulators(spec, &RegulationControls { regulators,
+    max_tap_changes, solve }, cx) -> RegulationReport` finds the taps. Each
+    `RegulatorControl { element, tap_min, tap_max, setpoint_v, bandwidth_v,
+    line_drop_ohm }` holds `|V_load - V_common - line_drop_ohm I_out|` within
+    `bandwidth_v / 2` of `setpoint_v`. Nothing is defaulted.
+  - From the taps the elements state, the regulator farthest outside its band
+    (in bandwidths, then by id) moves one tap toward it, and the network is
+    solved again, until each is in its band or at the limit that stops it.
+    A regulator inside its band stays, so the tap reached can depend on the
+    one it starts from.
+  - The report gives each regulator's `tap_start`, `tap`, `ratio`, `position`
+    (`Within`, `AtMinimum`, `AtMaximum`), `relay_v`, `regulated_v` and
+    `in_band`; the network at those taps, for any later study; and its steady
+    state.
+  - Taps that return to a set they left are refused as
+    `RegulatorCause::Hunting`, naming each regulator that moves and between
+    which taps; so is running out of `max_tap_changes`.
+
 - `solve_stall_states(spec, motors, controls)` (FE B-W1-ACNET-04C, plan
   §6.3.1): the self-consistent stall states of a network whose motors stall
   below one voltage and run again only at a higher one. A `StallModel` names
@@ -340,6 +373,30 @@ execution contexts).
       power balance. Its model is `linear-phasor-fault-compensation-v1`,
       and its predicates add `fault.fixed_linear_as_declared`.
   - `FactoredNetwork::assembled()`: the system it factored.
+  - `factor_with_backend(&NetworkSpec, BackendKind, &Cx)`: `factor` by a
+    stated backend (B-W1-ACNET-09). `factor` itself takes `DenseLu` up to
+    `DENSE_N_MAX` unknown node groups and `SparseLdlt` above, and so does
+    everything built on it. `SparseLdlt` factors the real symmetric embedding
+    `[[B, C], [C, -B]]` of `Y = B + iC` with `fs-sparse`'s threshold-pivoted
+    `LDL^T`. The order is AMD on the graph of `Y`, each node then expanded to
+    an adjacent pair, so the fill is that of eliminating `Y`. Every solve
+    takes one step of iterative refinement.
+  - `FactoredNetwork::sparse_factor()` and `NetworkReport::sparse_factor`:
+    `SparseFactorStats`, the fill, the `1 x 1` and `2 x 2` pivots and the
+    delayed ones; `None` on the dense backend. A sparse report's estimator
+    has `sparse-ldlt` where the dense one has `dense-lu`.
+    `AssembledNetwork::matrix()` is empty for a sparse assembly;
+    `sparse_matrix()` is the `SparseMatrix`.
+  - Routing (B-W1-ACNET-16): the backend follows the size and the symmetry of
+    the assembled matrix alone. A transformer's clock number is gone once its
+    bank is turned into coupled units, and windings of every connection
+    assemble symmetric.
+    `AssembledNetwork::nonreciprocal_elements()` and
+    `NetworkReport::nonreciprocal_elements` name the elements whose own stamp
+    is not symmetric (`InductionMotor` at a slip other than 1, a `Series` with
+    a nonsymmetric `Z`, such as a complex-ratio equivalent), and
+    `SparseNonsymmetric` repeats them. They choose no backend: one whose
+    asymmetry falls on a held node leaves the matrix symmetric.
   - `FactoredNetwork::reuse_for(&NetworkSpec, &Cx) -> Result<&Self,
     AcNetError>` (FE B-W1-ACNET-13 slice 4, GO (f)): this factor, for a
     presented network that assembles to exactly the values it factored.
@@ -770,9 +827,45 @@ execution contexts).
       failing pair over entries in sorted id order, a matrix's entries in
       row-major order; one series matrix can be named twice), or
       `PrefaultCurrent{element}` (also where a current is not determined).
-  - The multimode peak `peak_multimode` is B-W1-ACNET-14's. This is
-    `peak_equivalent_xr` alone, which App. B.16 shows can be 26.6 % low on
-    a network of two ratios. That is why it is labelled an estimate there.
+  - App. B.16 shows it can be 26.6 % low on a network of two ratios, which
+    is why it is labelled an estimate there. `peak_multimode` is the peak of
+    such a network itself.
+- The multimode fault peak `peak_multimode` (B-W1-ACNET-14, FE §6.3.1,
+  Counterexample E):
+  - `peak_multimode(spec, fault, &MultimodeControls { max_states,
+    max_evaluations, relative_gap }, cx) -> MultimodeOutcome`. Nothing is
+    defaulted. For a prepared fault, `spec` is `PreparedFault::network`.
+  - `Computed(MultimodePeak)` holds a `PeakCurrent` for the current into the
+    fault at each of its nodes (`terminals`: the phase conductors' fault
+    currents), for each fault branch and for each element's terminals. A
+    current the phasor solve leaves `Indeterminate` stays so, with the same
+    reason.
+  - `CurrentPeak`: `sym_rms_a`, `prefault_rms_a`, `peak_a`, `peak_bound_a`,
+    `factor = peak_a / (sqrt(2) sym_rms_a)`, `time_s`, `closing_angle_rad`
+    (added to every source's stated phase at closing) and
+    `steady_residual_a`. Each current has its own time and angle. The peak
+    is over all time from the instant of closing on, that instant included,
+    where the current is still the one before the fault.
+  - The network is the declared one, in its own steady state until all fault
+    branches close at once. Every element is a constant `R` and `L = X/w`,
+    mutual terms included. A coupled unit is one branch per winding under
+    its ampere-turn balance; its core loss and its magnetizing reactance are
+    two branches across their winding. A step regulator is two such windings
+    of `1 : a` turns, at its stated tap.
+  - The decay rates come from `X v = nu (R + X) v` over the network's loops
+    (Cholesky, then `jacobi_eigh`), so that a loop with no inductance needs
+    no special case. The closing angle is removed exactly: the largest value
+    over it is `sqrt(2) |Z(x)|`.
+  - The search over time is branch and bound (`bounded_search{
+    time_grid_refined}`). No instantaneous value at any time or angle is
+    above `peak_bound_a`, up to `steady_residual_a`. If `max_evaluations`
+    runs out, the bound still holds and is wider.
+    `CurrentPeak::numerical_relative` is that gap plus the residual.
+  - `OutOfRange { element, cause }` is a value, not an error: `NonlinearLoad`,
+    `CurrentLimitedSource`, `InductionMotor`, `CurrentSource`,
+    `ShuntAdmittance`, `CapacitiveReactance`, `NegativeResistance`,
+    `NotReciprocal`, `NotPassive`, or `StateCount { states, limit }` for more
+    loops than `max_states` or `admit_jacobi_eigh` allows.
 
 ## Invariants
 
@@ -899,6 +992,10 @@ execution contexts).
   and both `peak_a` by `2^-k` bitwise, and leaves the factors and the label
   bitwise unchanged. Scaling every EMF by `2^k` scales `i_sym_a` and both
   `peak_a` by `2^k` bitwise, and leaves the rest unchanged.
+- `peak_multimode`: `peak_a <= peak_bound_a`; every offset decays or stays
+  (no loop gains energy); the result is bitwise invariant under element
+  order; its steady state equals the compensation solve's within
+  `MULTIMODE_STEADY_TOLERANCE` of the largest current, or it is refused.
 
 ## Error model
 
@@ -910,7 +1007,12 @@ singular series impedance, floating (untouched) node, a quantity on a
 gauge island (either link) that depends on its common-mode voltage
 (`IslandCommonMode`), inconsistent or shorted ideal sources, unsupported
 configurations (ideal source not referenced to the reference group), size
-caps (`MAX_NODES`, `MAX_ELEMENTS`, `MAX_CONDUCTORS`, `DENSE_N_MAX`),
+caps (`MAX_NODES`, `MAX_ELEMENTS`, `MAX_CONDUCTORS`), more than
+`DENSE_N_MAX` unknowns where a dense matrix is needed (a stated `DenseLu`,
+`solve_constraint_stamped`, Newton's Jacobian, `trace_load_family`), a sparse
+factor past `SPARSE_FACTOR_BYTES_MAX` or its other caps (each `TooLarge`), a
+nonsymmetric matrix on the sparse backend (`SparseNonsymmetric`, naming the
+worst entry's nodes and the nonsymmetric elements; it is never symmetrized),
 numerical rank loss with its `RankLoss` (for example an exactly or
 nearly resonant lossless path), non-finite solution, and cancellation. A Thevenin request
 naming an undeclared node is `UnknownTerminal`, and one past
@@ -966,6 +1068,18 @@ part or core loss, a magnetizing reactance or rotor resistance that is not
 positive, or a slip outside `(0, 1]`. `operation` refuses with it too when the
 report has no computed currents of its three lines. A fault study of a network
 that holds one refuses with `Unsupported` naming the first by id.
+
+A step regulator refuses with `BadStepRegulator { element, reason }`: two
+terminals that are one node, a step that is not finite and positive, a ratio
+that is not positive, or an impedance that is not finite, is zero or has a
+negative part. `settle_regulators` refuses with `BadRegulatorControl {
+element, reason }` for a control that names no step regulator or one twice, tap
+limits that cross or leave out the stated tap, a setpoint or bandwidth that is
+not finite and positive, or a line drop that is not finite; with
+`BadTapChangeLimit` outside `1..=MAX_TAP_CHANGES` (10000); with
+`RegulatorNonConvergence { cause }`; and with any refusal of the solve at a tap
+on the way. `x_over_r` has no `separate_rx` where a regulator's impedance has
+no part of that kind, since a ratio with no impedance is not an element.
 
 `solve_stall_states` refuses with `BadStallModel { element, reason }`: an id
 that names no ZIP load or is given twice, no motor at all, voltages not finite,
@@ -1109,12 +1223,21 @@ does not exist is an `Err(PeakFactorUndefined)` field, never an
 `AcNetError`. `single_rl_peak_factor` returns `PeakFactorUndefined`
 directly.
 
+`peak_multimode` refuses with `BadMultimodeControls`; with the errors of
+`factor`, `FactoredNetwork::solve` and `FactoredNetwork::fault`; with
+`TooLarge` when the loop elimination exceeds fs-la's dense work cap; and with
+`MultimodeInconsistent { relative }` when its steady state and the
+compensation solve's disagree. A network outside its domain is the
+`OutOfRange` outcome.
+
 ## Determinism class
 
 Bitwise deterministic for a given input on a given ISA: canonical sorted
 assembly order, deterministic union-find roots, and the `fs-la` complex LU,
-whose factors are bit-identical for every declared worker count. No hashing,
-threading or time source affects the numbers.
+whose factors are bit-identical for every declared worker count. The sparse
+backend is sequential with index-ordered ties. No hashing, threading or time
+source affects the numbers. The two backends agree to rounding, not bit for
+bit; the unknown count alone picks one.
 
 ## Cancellation behavior
 
@@ -1133,7 +1256,9 @@ and at every bisection, and before each report. The Newton factorization
 when it returns. All of them pass
 `Cx::is_cancel_requested` into the `fs-la`
 factorization and solve, which poll at every pivot and solve row,
-including the fault's small dense solve. Cancellation returns
+including the fault's small dense solve. The sparse backend passes it into
+the ordering, the symbolic and the numeric factorization, and polls before
+each solve, which itself has no poll. Cancellation returns
 `AcNetError::Cancelled` and publishes no partial result. `prepare_fault`
 polls through its prefault solve (`solve` or `solve_nonlinear`); the
 preparation after it is one pass over the elements.
@@ -1146,7 +1271,10 @@ on three phasors.
 reduced networks, and before each element the refusal search restores.
 `peak_equivalent_xr` polls in the same places, in the prefault solve, and
 once per impedance entry in the ratio check. `single_rl_peak_factor`
-takes no `Cx`: it does at most 200 halvings.
+takes no `Cx`: it does at most 200 halvings. `peak_multimode` polls in the
+solves it starts from, once per branch in the loop elimination, inside the
+Cholesky factor, around the eigensolver and between currents. The
+eigensolver itself does not poll: `max_states` bounds it.
 
 ## Unsafe boundary
 
@@ -1158,6 +1286,62 @@ contains no `unsafe`.
 None.
 
 ## Conformance tests
+
+`tests/harmonic_oracle.rs` (B-W1-ACNET-07), four networks of R, L, C and M at
+50, 60 and 400 Hz against `fs_phs::harmonic`:
+
+- node voltages, branch currents and source powers agree within the relative
+  bounds of `tests/oracle_tolerances.json`, each recorded there with its
+  basis; a bound above 1e-9 or without a basis fails the suite;
+- the harmonic model uses `exp(-i w t)` and peaks, so each value is conjugated
+  and divided by the square root of two, once, through `fs_qty::semantic`;
+  leaving out either half fails the comparison, and an amplitude mistake made
+  on both voltage and current shows in the power;
+- the coupled loop matches its closed form, and a reversed mutual inductance
+  does not.
+
+Agreement shows that two solvers of the same linear equations agree on these
+networks. It is no evidence about an installation.
+
+`tests/routing.rs` (B-W1-ACNET-16), backend selection from the assembled
+matrix:
+
+- `Dyn1`, `Dyn11`, `YNd1`, `YNd11`, `Yd1` and `Yd11` units with a solidly
+  grounded, impedance-grounded and ungrounded neutral: both backends agree on
+  the steady state and on line-to-ground faults on each side, the matrix is
+  symmetric, and the line voltages are displaced by 30 degrees times the clock
+  number;
+- every odd clock number takes dense LU below `DENSE_N_MAX` and the sparse
+  factor above it, against the same network with its chain of impedances
+  lumped;
+- a complex-ratio equivalent takes dense LU, against its closed form; the
+  sparse factor refuses it, stated or past `DENSE_N_MAX`, and names it; with
+  its nonsymmetric entry on a held node the matrix is symmetric and both take
+  it.
+
+`tests/sparse.rs` (B-W1-ACNET-09) generates seeded radial four-wire networks
+with explicit neutral and grounding conductors:
+
+- both backends on about 400 unknowns, radial and looped: the steady state,
+  driving-point impedances and a bolted fault;
+- 5,000 buses, about 20,000 unknowns, against an elimination of the tree that
+  forms no nodal matrix; the same with ZIP loads by the fixed-point stage; a
+  planted load change the comparison sees; a rerun bit for bit;
+- measured growth of pivot-free elimination at X/R of 1, 10, 100 and 10^4, at
+  most 3 without capacitors, and the solve's backward error with and without
+  a capacitor bank;
+- planted: a nonsymmetric matrix, a singular one refused as dense LU refuses
+  it, Newton and the traced family past `DENSE_N_MAX`, a stated `DenseLu` past
+  it, and cancellation.
+
+`tests/configurations.rs` (B-W1-ACNET-11) builds the remaining transformer
+configurations from coupled units and ordinary elements, each against a
+closed form: open delta, open wye-open delta, high-leg delta, Scott-T, a
+zigzag grounding unit, a buck-boost autotransformer, a three-limb wye-wye unit
+with its stated zero-sequence impedance, and a derived system's ground fault
+with a solid, high-resistance, impedance, absent and corner ground. Planted: a
+reversed delta winding, a teaser with the wrong turns, a miswired zigzag, a
+three-limb unit without its data, and that data on single-phase units.
 
 `tests/conformance.rs` logs one JSONL verdict per case:
 
@@ -1863,11 +2047,32 @@ per case, on B.1's phase a feeding a 30 m two-conductor copper segment
   cascade; a state with no equilibrium is named and leaves the enumeration
   open; each malformed model is refused, and cancellation is honoured.
 
+`tests/multimode.rs` (FE B-W1-ACNET-14), one JSONL verdict per case:
+
+- Counterexample E against App. B.16: 1.381321159, where the single-branch
+  factor of the same network is 1.014579196; the single R-L factors
+  1.241760572, 1.477393064 and 1.856621909 at X/R 2, 4 and 20, and the
+  bisection of `single_rl_peak_factor` from X/R 1e-3 to 1e4.
+- Three sources of unequal X/R and angle with a load, each current against
+  its closed form on a 1e-4 rad grid. The load peaks at the instant of
+  closing.
+- Two mutually coupled conductors into a fault impedance, against fs-phs's
+  matrix exponential of the hand-written loop equations: equal at the
+  reported time and angle, and exceeded at none of 48 closing angles.
+- A coupled unit with a core branch and a load against its equivalent
+  circuit; a line-to-line fault on an ungrounded winding; a loop with no
+  resistance and one with no inductance; a balanced fault's three closing
+  angles; a ring of bolted branches; element order.
+- Each cause outside the domain, planted beside a network without it; the
+  state cap, bad controls, cancellation, and a search cut short, whose bound
+  still holds.
+
 ## No-claim boundaries
 
 A small residual shows only that the linear algebra closed. Nothing here is
 evidence that any real installation's impedances, ratings or topology are
-right, that the linear single-frequency model applies (no saturation,
+right (a configuration of units is not evidence that a real bank is so
+connected, or that a grounding is permitted), that the linear single-frequency model applies (no saturation,
 harmonics, arcing, transients or temperature dependence), or that any
 design is acceptable under any code or listing. Fault-model preparation
 applies the caller's declared representations and the stated `E''`
@@ -1949,9 +2154,18 @@ physical finding about the network.
 `peak_equivalent_xr` is a single-branch factor applied to a linear network
 at one frequency, from zero prefault current. `exact(single_rl)` says only
 that the network is that model under its declared initialization. It is
-never the multimode peak (B-W1-ACNET-14), a device current (FS-K21a), or
+never the multimode peak (`peak_multimode`), a device current (FS-K21a), or
 a listing or test-standard multiplying factor (FE's), and it says nothing
 about time regimes, AC decrement or protective-device duty.
+
+`peak_multimode` is the peak of the declared linear network, whose `R` and
+`L` are constant at their values at the solve frequency, with every source
+at a fixed magnitude and one shared closing angle. It has no AC decrement,
+current limit, capacitance, core saturation or inrush, arc, staggered pole
+closing or protective-device action. It is not a device's let-through or
+test current (FS-K21a), a rating, or a finding about equipment. Its bound
+covers the search and the steady residual, not the rounding of the decay
+rates, which is not enclosed.
 
 The `line` kernels assume straight, round, nonmagnetic conductors with
 current uniform along each segment. Their AC resistance is skin-only:

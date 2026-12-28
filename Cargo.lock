@@ -832,6 +832,7 @@ dependencies = [
  "fs-math",
  "fs-phs",
  "fs-qty",
+ "fs-sparse",
 ]
 
 [[package]]

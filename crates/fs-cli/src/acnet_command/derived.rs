@@ -21,10 +21,10 @@
 //! block, so a request without either keeps its bytes.
 
 use fs_acnet::{
-    COMPLEX_THEVENIN_DOMAIN, ComplexXrUndefined, DrivingPoint, EstimateReason, NetworkReport,
-    NetworkSpec, PEAK_EQUIVALENT_XR_DOMAIN, PeakEquivalentXr, PeakFactor, PeakFactorUndefined,
-    PeakLabel, Rotation, SEPARATE_RX_DOMAIN, SequenceError, SplitCause, SplitCulprit, SplitPart,
-    voltage_unbalance,
+    COMPLEX_THEVENIN_DOMAIN, ComplexXrUndefined, DrivingPoint, EstimateReason, MultimodeControls,
+    NetworkReport, NetworkSpec, PEAK_EQUIVALENT_XR_DOMAIN, PeakEquivalentXr, PeakFactor,
+    PeakFactorUndefined, PeakLabel, Rotation, SEPARATE_RX_DOMAIN, SequenceError, SplitCause,
+    SplitCulprit, SplitPart, voltage_unbalance,
 };
 use fs_exec::Cx;
 use fs_math::c64::C64;
@@ -50,11 +50,13 @@ struct UnbalanceStudy {
     rotation: Rotation,
 }
 
-/// The request's `xr` and `unbalance` blocks; `None` where it has none.
+/// The request's `xr`, `unbalance` and `peak_multimode` blocks; `None` where
+/// it has none.
 #[derive(Default)]
 pub(super) struct Derived {
     xr: Option<Vec<XrStudy>>,
     unbalance: Option<Vec<UnbalanceStudy>>,
+    multimode: Option<MultimodeControls>,
 }
 
 impl Derived {
@@ -62,6 +64,11 @@ impl Derived {
     /// refuses.
     pub(super) fn has_xr(&self) -> bool {
         self.xr.is_some()
+    }
+
+    /// The limits of the `peak_multimode` block, which `multimode.rs` renders.
+    pub(super) fn multimode(&self) -> Option<&MultimodeControls> {
+        self.multimode.as_ref()
     }
 }
 
@@ -118,9 +125,13 @@ fn parse_unbalance(value: &J, index: usize) -> Result<UnbalanceStudy, Failure> {
     })
 }
 
-/// The request's optional `xr` and `unbalance` arrays.
+/// The request's optional `xr` and `unbalance` arrays and `peak_multimode`
+/// block.
 pub(super) fn parse(root: &J) -> Result<Derived, Failure> {
-    let mut derived = Derived::default();
+    let mut derived = Derived {
+        multimode: super::multimode::parse(root)?,
+        ..Derived::default()
+    };
     if let Some(v) = root.get("xr") {
         let xr = items(v, "xr")?
             .iter()

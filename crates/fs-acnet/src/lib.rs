@@ -142,12 +142,15 @@ mod fault;
 mod islands;
 pub mod line;
 mod motor;
+mod multimode;
 mod nonlinear;
 mod peak;
 mod prepare;
 mod rank;
+mod regulator;
 mod sequence;
 mod solve;
+mod sparse;
 mod stall;
 mod thevenin;
 mod xr;
@@ -159,7 +162,7 @@ use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
 
 pub use bank::{
     BankElements, BankMagnetizing, BankSide, Connection, CoreType, FIVE_LIMB_NOTE, SHELL_NOTE,
-    Side, THREE_LIMB_NOTE, ThreePhaseBank,
+    Side, THREE_LIMB_NOTE, ThreePhaseBank, ZERO_SEQUENCE_NOTE, ZeroSequenceMagnetizing,
 };
 pub use centre_tap::{CentreTappedUnit, HalfFactors, HalfPair, HalfWinding};
 pub use continuation::{
@@ -178,6 +181,11 @@ pub use islands::{
     StoredEnergy, UngroundedSubnetwork, island_report,
 };
 pub use motor::{InductionMotor, MotorOperation};
+pub use multimode::{
+    CurrentPeak, ElementPeaks, MIN_MULTIMODE_GAP, MULTIMODE_STEADY_TOLERANCE, MultimodeCause,
+    MultimodeControls, MultimodeOutOfRange, MultimodeOutcome, MultimodePeak, PEAK_MULTIMODE_DOMAIN,
+    PEAK_MULTIMODE_METHOD, PeakCurrent, TerminalPeak, peak_multimode,
+};
 pub use nonlinear::{
     BranchId, DynamicStability, MAX_ANDERSON_DEPTH, MAX_FIXED_POINT_ITERATIONS,
     MAX_NEWTON_ITERATIONS, NonConvergenceCause, NonlinearControls, NonlinearReport, NonlinearStage,
@@ -195,14 +203,20 @@ pub use prepare::{
     prepare_fault,
 };
 pub use rank::{CONDITION_LIMIT, ConditionMethod, RankLoss};
+pub use regulator::{
+    MAX_TAP_CHANGES, REGULATION_NO_CLAIM, RegulatedState, RegulationControls, RegulationReport,
+    RegulatorCause, RegulatorControl, RegulatorState, StepRegulator, TapPosition, TapRange,
+    settle_regulators,
+};
 pub use sequence::{
     Rotation, SequenceComponents, SequenceError, VoltageUnbalance, sequence_components,
     voltage_unbalance,
 };
 pub use solve::{
     AssembledNetwork, COUPLED_UNIT_PREDICATE, FLOATING_GAUGE_PREDICATE, FactoredNetwork, assemble,
-    factor, solve, solve_constraint_stamped,
+    factor, factor_with_backend, solve, solve_constraint_stamped,
 };
+pub use sparse::{SPARSE_FACTOR_BYTES_MAX, SparseFactorStats, SparseMatrix};
 pub use stall::{
     BracketRefusal, CascadeMotor, MAX_STALL_ENUMERATION, MAX_STALL_MOTORS, MotorState,
     STALL_NO_CLAIM, StallControls, StallModel, StallPath, StallReport, StallState, UnsolvedState,
@@ -218,8 +232,9 @@ pub use xr::{
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Largest dense system (unknown node groups) the `DenseLu` backend admits.
-/// Above it the request is refused with [`AcNetError::TooLarge`]; the sparse
-/// backend (FS-K7) lifts it later.
+/// Above it a network is factored by `SparseLdlt`, and what needs a dense
+/// matrix of its own (the constraint-stamped solve, Newton's Jacobian, a
+/// traced load family) is refused with [`AcNetError::TooLarge`].
 pub const DENSE_N_MAX: usize = 2048;
 /// Largest number of declared nodes in one request.
 pub const MAX_NODES: usize = 100_000;
@@ -429,6 +444,10 @@ pub enum ElementKind {
     /// lines, in its own rotation. Linear; a fault study refuses it. See
     /// [`InductionMotor`].
     InductionMotor(InductionMotor),
+    /// A step voltage regulator at its stated tap. Terminals: `[source,
+    /// load, common]`. Linear; [`settle_regulators`] finds the tap of one
+    /// with a control. See [`StepRegulator`].
+    StepRegulator(StepRegulator),
 }
 
 impl ElementKind {
@@ -460,6 +479,7 @@ impl ElementKind {
             }
             Self::CoupledUnit(unit) => unit.terminals(),
             Self::InductionMotor(motor) => motor.lines.iter().map(String::as_str).collect(),
+            Self::StepRegulator(regulator) => regulator.terminals().to_vec(),
         }
     }
 }
@@ -642,6 +662,9 @@ pub enum Symmetry {
 pub enum BackendKind {
     /// Dense complex LU over `fs_la::eigen_complex`.
     DenseLu,
+    /// Sparse `LDLᵀ` over `fs_sparse::direct`, on the real embedding of a
+    /// complex symmetric matrix.
+    SparseLdlt,
 }
 
 /// State of one uncertainty component (plan §5.11.2). Never a non-finite
@@ -693,6 +716,9 @@ pub struct NetworkReport {
     pub residuals: Residuals,
     /// Checked symmetry of the factored matrix.
     pub symmetry: Symmetry,
+    /// The elements whose own admittance matrix is not symmetric, by id. The
+    /// backend follows `symmetry`, never this list.
+    pub nonreciprocal_elements: Vec<String>,
     /// Node groups joined by ideal connections (only groups of two or
     /// more nodes), each sorted, sorted by first member.
     pub merged_groups: Vec<Vec<String>>,
@@ -704,6 +730,9 @@ pub struct NetworkReport {
     pub unknowns: usize,
     /// Backend used.
     pub backend: BackendKind,
+    /// The sparse factorization's fill and pivots; `None` on the dense
+    /// backend.
+    pub sparse_factor: Option<SparseFactorStats>,
     /// Evidence colour: always `Estimated`, dispersion infinite (no spread
     /// claim; serialized as `uncertainty_state: "unknown"`).
     pub evidence: fs_evidence::Color,
@@ -817,6 +846,21 @@ pub enum AcNetError {
         /// Cap.
         limit: usize,
     },
+    /// The sparse backend was asked for, or is the only one that takes this
+    /// many unknowns, and the assembled matrix is not complex symmetric. It
+    /// is never symmetrized.
+    SparseNonsymmetric {
+        /// Unknown node groups.
+        unknowns: usize,
+        /// Largest relative asymmetry.
+        max_asym_rel: f64,
+        /// First node of the worst entry's row.
+        row: String,
+        /// First node of the worst entry's column.
+        column: String,
+        /// The elements whose own admittance matrix is not symmetric, by id.
+        elements: Vec<String>,
+    },
     /// The nodal matrix is singular, exactly or to working precision, after
     /// structural checks and gauge fixing (for example a lossless path
     /// resonant at the solve frequency).
@@ -911,6 +955,33 @@ pub enum AcNetError {
         /// What is wrong.
         reason: &'static str,
     },
+    /// A step regulator ([`StepRegulator`]) whose values are out of range.
+    BadStepRegulator {
+        /// Element id.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// A regulator control ([`RegulatorControl`]) that cannot be applied as
+    /// declared.
+    BadRegulatorControl {
+        /// The element it names.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// [`RegulationControls::max_tap_changes`] outside
+    /// `1..=`[`MAX_TAP_CHANGES`].
+    BadTapChangeLimit {
+        /// The value given.
+        max_tap_changes: usize,
+    },
+    /// The regulators' taps did not settle ([`settle_regulators`]). No tap
+    /// is reported as the answer.
+    RegulatorNonConvergence {
+        /// Why.
+        cause: RegulatorCause,
+    },
     /// A stall model ([`StallModel`]) that cannot be applied as declared.
     BadStallModel {
         /// The element it names.
@@ -1002,6 +1073,18 @@ pub enum AcNetError {
         /// Its island's gauge node.
         gauge: String,
     },
+    /// Invalid controls of [`peak_multimode`].
+    BadMultimodeControls {
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// The multimode network's steady state and the compensation solve's
+    /// differ by more than [`MULTIMODE_STEADY_TOLERANCE`]. A numerical
+    /// failure, never a physical finding.
+    MultimodeInconsistent {
+        /// The largest difference, relative to the largest current.
+        relative: f64,
+    },
     /// Cancelled through the execution context.
     Cancelled,
 }
@@ -1061,6 +1144,16 @@ impl fmt::Display for AcNetError {
             Self::TooLarge { what, count, limit } => {
                 write!(f, "{count} {what} exceeds the cap of {limit}")
             }
+            Self::SparseNonsymmetric {
+                unknowns,
+                max_asym_rel,
+                row,
+                column,
+                elements,
+            } => write!(
+                f,
+                "the nodal matrix of {unknowns} unknown node groups is not symmetric (relative asymmetry {max_asym_rel:e}, worst between {row:?} and {column:?}, from elements {elements:?}): the sparse backend factors symmetric matrices only, and the dense one at most {DENSE_N_MAX} groups"
+            ),
             Self::NumericalRankLoss(r) => {
                 write!(f, "the nodal matrix is numerically singular ({r})")
             }
@@ -1084,9 +1177,44 @@ impl fmt::Display for AcNetError {
                 f,
                 "the steady state puts current-limited source {element:?} at {voltage_v} V, where the angle of its limited current is undefined; nothing is reported (a bolted fault at its terminals needs a fault impedance or its response envelope, B-W2-INV-ENV)"
             ),
+            Self::BadStepRegulator { element, reason } => {
+                write!(f, "step regulator {element:?}: {reason}")
+            }
+            Self::BadRegulatorControl { element, reason } => {
+                write!(f, "regulator control of {element:?}: {reason}")
+            }
+            Self::BadTapChangeLimit { max_tap_changes } => write!(
+                f,
+                "max_tap_changes is {max_tap_changes}; it must be from 1 to {MAX_TAP_CHANGES}"
+            ),
+            Self::RegulatorNonConvergence { cause } => match cause {
+                RegulatorCause::Hunting(taps) => {
+                    write!(f, "the taps do not settle; they repeat:")?;
+                    for t in taps {
+                        write!(
+                            f,
+                            " {:?} moves between taps {} and {};",
+                            t.element, t.low, t.high
+                        )?;
+                    }
+                    write!(
+                        f,
+                        " a band narrower than the voltage of one tap does this; nothing is reported"
+                    )
+                }
+                RegulatorCause::TapChangeLimit(limit) => write!(
+                    f,
+                    "the taps did not settle within {limit} tap changes; nothing is reported"
+                ),
+            },
             Self::BadStallModel { element, reason } => {
                 write!(f, "stall model of {element:?}: {reason}")
             }
+            Self::BadMultimodeControls { reason } => write!(f, "peak_multimode controls: {reason}"),
+            Self::MultimodeInconsistent { relative } => write!(
+                f,
+                "peak_multimode's steady state differs from the fault solve's by {relative:e} of the largest current"
+            ),
             Self::BadNonlinearControls { reason } => {
                 write!(f, "nonlinear steady-state controls: {reason}")
             }

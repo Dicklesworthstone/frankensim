@@ -72,9 +72,9 @@ use fs_math::c64::C64;
 
 use crate::nonlinear::{
     BranchId, DynamicStability, Load, MODEL, NONLINEAR_PREDICATES, NonConvergenceCause,
-    NonlinearControls, NonlinearReport, NonlinearStage, below_floor, check_controls, ends,
-    injection_by, jacobian_scaled, load_voltage, loads, max_abs, newton_step_scaled,
-    power_mismatch,
+    NonlinearControls, NonlinearReport, NonlinearStage, below_floor, check_controls,
+    dense_jacobian, ends, injection_by, jacobian_scaled, load_voltage, loads, max_abs,
+    newton_step_scaled, power_mismatch,
 };
 use crate::solve::{FactoredNetwork, ModelLabels, factor_nonlinear};
 use crate::{
@@ -274,6 +274,7 @@ pub fn trace_load_family(
         });
     }
     let net = factor_nonlinear(spec, cx)?;
+    dense_jacobian(&net)?;
     let loads = loads(spec, &net)?;
     no_load_structure(spec)?;
     let mut trace = Trace {

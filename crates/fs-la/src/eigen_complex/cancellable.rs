@@ -343,63 +343,84 @@ impl LuComplex {
 
     /// Higham's estimate of ‖A⁻¹‖₁ ([`LuComplex::condition_1`]).
     fn inverse_norm_1(&self, cancelled: &mut impl FnMut() -> bool) -> Result<f64, LuComplexError> {
-        let n = self.n;
-        let norm = |v: &[C64]| v.iter().map(|z| z.abs()).sum::<f64>();
-        let signs = |v: &[C64]| -> Vec<C64> {
-            v.iter()
-                .map(|&z| {
-                    let m = z.abs();
-                    if m > 0.0 { z.scale(1.0 / m) } else { C64::ONE }
-                })
-                .collect()
-        };
-        // The largest magnitude, lowest index on ties.
-        let peak = |v: &[C64]| {
-            let mut best = 0;
-            for (i, z) in v.iter().enumerate() {
-                if z.abs() > v[best].abs() {
-                    best = i;
-                }
+        inverse_norm_1_with(self.n, |b, adjoint| {
+            if adjoint {
+                self.solve_adjoint(b, &mut *cancelled)
+            } else {
+                self.solve_with_cancel(b, &mut *cancelled)
             }
-            best
-        };
-        let mut x = vec![C64::from_re(1.0 / n as f64); n];
-        self.solve_with_cancel(&mut x, &mut *cancelled)?;
-        if n == 1 {
-            return Ok(x[0].abs());
-        }
-        let mut est = norm(&x);
-        let mut z = signs(&x);
-        self.solve_adjoint(&mut z, &mut *cancelled)?;
-        let mut j = peak(&z);
-        for _ in 1..5 {
-            let mut y = vec![C64::ZERO; n];
-            y[j] = C64::ONE;
-            self.solve_with_cancel(&mut y, &mut *cancelled)?;
-            let candidate = norm(&y);
-            if candidate <= est {
-                break;
-            }
-            est = candidate;
-            let mut z = signs(&y);
-            self.solve_adjoint(&mut z, &mut *cancelled)?;
-            let next = peak(&z);
-            // The selected column no longer grows: converged.
-            if z[next].abs() <= z[j].abs() {
-                break;
-            }
-            j = next;
-        }
-        let last = (n - 1) as f64;
-        let mut alt: Vec<C64> = (0..n)
-            .map(|i| {
-                let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
-                C64::from_re(sign * (1.0 + i as f64 / last))
-            })
-            .collect();
-        self.solve_with_cancel(&mut alt, &mut *cancelled)?;
-        Ok(est.max(2.0 * norm(&alt) / (3.0 * n as f64)))
+        })
     }
+}
+
+/// The estimate of ‖A⁻¹‖₁ in [`LuComplex::condition_1`], for a matrix of
+/// order `n` (1 or more) with any factor: `solve(b, false)` replaces `b` by
+/// `A⁻¹ b`, and `solve(b, true)` by `A⁻ᴴ b`.
+///
+/// # Errors
+/// The first error `solve` returns.
+/// # Panics
+/// If `n` is 0.
+pub fn inverse_norm_1_with<E>(
+    n: usize,
+    mut solve: impl FnMut(&mut [C64], bool) -> Result<(), E>,
+) -> Result<f64, E> {
+    assert!(n > 0, "an empty matrix has no inverse to estimate");
+    let norm = |v: &[C64]| v.iter().map(|z| z.abs()).sum::<f64>();
+    let signs = |v: &[C64]| -> Vec<C64> {
+        v.iter()
+            .map(|&z| {
+                let m = z.abs();
+                if m > 0.0 { z.scale(1.0 / m) } else { C64::ONE }
+            })
+            .collect()
+    };
+    // The largest magnitude, lowest index on ties.
+    let peak = |v: &[C64]| {
+        let mut best = 0;
+        for (i, z) in v.iter().enumerate() {
+            if z.abs() > v[best].abs() {
+                best = i;
+            }
+        }
+        best
+    };
+    let mut x = vec![C64::from_re(1.0 / n as f64); n];
+    solve(&mut x, false)?;
+    if n == 1 {
+        return Ok(x[0].abs());
+    }
+    let mut est = norm(&x);
+    let mut z = signs(&x);
+    solve(&mut z, true)?;
+    let mut j = peak(&z);
+    for _ in 1..5 {
+        let mut y = vec![C64::ZERO; n];
+        y[j] = C64::ONE;
+        solve(&mut y, false)?;
+        let candidate = norm(&y);
+        if candidate <= est {
+            break;
+        }
+        est = candidate;
+        let mut z = signs(&y);
+        solve(&mut z, true)?;
+        let next = peak(&z);
+        // The selected column no longer grows: converged.
+        if z[next].abs() <= z[j].abs() {
+            break;
+        }
+        j = next;
+    }
+    let last = (n - 1) as f64;
+    let mut alt: Vec<C64> = (0..n)
+        .map(|i| {
+            let sign = if i % 2 == 0 { 1.0 } else { -1.0 };
+            C64::from_re(sign * (1.0 + i as f64 / last))
+        })
+        .collect();
+    solve(&mut alt, false)?;
+    Ok(est.max(2.0 * norm(&alt) / (3.0 * n as f64)))
 }
 
 #[cfg(test)]

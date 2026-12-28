@@ -18,6 +18,7 @@ use fs_math::c64::C64;
 
 use crate::constraint::{Edge, EdgeKind, Forest, independent_edges};
 use crate::rank::{self, Singular};
+use crate::sparse::{NodalMatrix, SparseFactor, SparseFactorStats, SparseMatrix, SparseRefusal};
 use crate::zip::ZipLaw;
 use crate::{
     AcNetError, BackendKind, DENSE_N_MAX, ElementCurrents, ElementKind, ElementResult, GaugeIsland,
@@ -147,7 +148,7 @@ pub struct AssembledNetwork {
     /// The first induction motor by id: a fault study refuses the network.
     pub(crate) induction_motor: Option<String>,
     elements: Vec<PreparedElement>,
-    y_uu: Vec<C64>,
+    y_uu: NodalMatrix,
     rhs: Vec<C64>,
     /// The declared frequency, in hertz.
     frequency_hz: f64,
@@ -163,10 +164,62 @@ impl AssembledNetwork {
         self.rhs.len()
     }
 
-    /// The reduced nodal admittance matrix over unknown groups (row-major).
+    /// The reduced nodal admittance matrix over unknown groups (row-major)
+    /// when it is assembled dense; empty when it is sparse, as it is above
+    /// [`DENSE_N_MAX`] ([`AssembledNetwork::sparse_matrix`]).
     #[must_use]
     pub fn matrix(&self) -> &[C64] {
+        match &self.y_uu {
+            NodalMatrix::Dense(y) => y,
+            NodalMatrix::Sparse(_) => &[],
+        }
+    }
+
+    /// The same matrix when it is assembled sparse.
+    #[must_use]
+    pub const fn sparse_matrix(&self) -> Option<&SparseMatrix> {
+        match &self.y_uu {
+            NodalMatrix::Dense(_) => None,
+            NodalMatrix::Sparse(y) => Some(y),
+        }
+    }
+
+    pub(crate) const fn nodal(&self) -> &NodalMatrix {
         &self.y_uu
+    }
+
+    /// The elements whose own admittance matrix is not symmetric, by id: an
+    /// induction motor at any slip but 1, or a series element with a
+    /// nonsymmetric impedance. Windings of any connection and clock number are
+    /// symmetric. The backend is chosen from the assembled matrix, which such
+    /// an element can leave symmetric.
+    #[must_use]
+    pub fn nonreciprocal_elements(&self) -> Vec<String> {
+        self.elements
+            .iter()
+            .filter(|e| match &e.prepared {
+                Prepared::Stamped(s) => {
+                    let t = s.groups.len();
+                    let scale = s.y.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+                    (0..t).any(|r| {
+                        (r + 1..t).any(|c| {
+                            (s.y[r * t + c] - s.y[c * t + r]).abs() > SYMMETRY_REL_TOL * scale
+                        })
+                    })
+                }
+                _ => false,
+            })
+            .map(|e| e.id.clone())
+            .collect()
+    }
+
+    /// The backend this assembly is factored by.
+    #[must_use]
+    pub const fn backend(&self) -> BackendKind {
+        match &self.y_uu {
+            NodalMatrix::Dense(_) => BackendKind::DenseLu,
+            NodalMatrix::Sparse(_) => BackendKind::SparseLdlt,
+        }
     }
 
     /// The reduced right-hand side (source injections minus known-voltage
@@ -624,6 +677,17 @@ fn resolve(
             grounded: vec![false; 3],
             galvanic: vec![0; 3],
         },
+        // An autotransformer: its terminals are one galvanic block.
+        ElementKind::StepRegulator(regulator) => Resolved::Series {
+            y: regulator.terminal_admittance(id)?,
+            nodes: regulator
+                .terminals()
+                .into_iter()
+                .map(node)
+                .collect::<Result<Vec<_>, _>>()?,
+            grounded: vec![false; 3],
+            galvanic: vec![0; 3],
+        },
         ElementKind::ZipLoad {
             a,
             b,
@@ -808,19 +872,26 @@ fn check_names(spec: &NetworkSpec) -> Result<(Vec<String>, BTreeMap<&str, usize>
 /// Any [`AcNetError`] except `Cancelled` and `NumericalRankLoss`;
 /// [`AcNetError::NonlinearElement`] for a ZIP load.
 pub fn assemble(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
-    assemble_network(spec, false)
+    assemble_network(spec, false, None)
 }
 
 /// `spec` assembled for its structure alone: a network with a nonlinear
 /// element as its iteration matrix, any other as [`assemble`] does.
 pub(crate) fn structure(spec: &NetworkSpec) -> Result<AssembledNetwork, AcNetError> {
-    assemble_network(spec, spec.elements.iter().any(|e| e.kind.is_nonlinear()))
+    let nonlinear = spec.elements.iter().any(|e| e.kind.is_nonlinear());
+    assemble_network(spec, nonlinear, None)
 }
 
 /// [`assemble`]; with `nonlinear`, a ZIP load is admitted and stamped as
-/// its admittance at its reference voltage (the iteration matrix).
+/// its admittance at its reference voltage (the iteration matrix). With no
+/// `backend` stated, the matrix is dense up to [`DENSE_N_MAX`] unknown
+/// groups and sparse above.
 #[allow(clippy::too_many_lines)]
-fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetwork, AcNetError> {
+fn assemble_network(
+    spec: &NetworkSpec,
+    nonlinear: bool,
+    backend: Option<BackendKind>,
+) -> Result<AssembledNetwork, AcNetError> {
     if !(spec.frequency_hz.is_finite() && spec.frequency_hz > 0.0) {
         return Err(AcNetError::InvalidFrequency {
             value: spec.frequency_hz,
@@ -973,7 +1044,12 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
             unknowns += 1;
         }
     }
-    if unknowns > DENSE_N_MAX {
+    let backend = backend.unwrap_or(if unknowns > DENSE_N_MAX {
+        BackendKind::SparseLdlt
+    } else {
+        BackendKind::DenseLu
+    });
+    if backend == BackendKind::DenseLu && unknowns > DENSE_N_MAX {
         return Err(AcNetError::TooLarge {
             what: "unknown node groups for the dense backend",
             count: unknowns,
@@ -981,7 +1057,11 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
         });
     }
 
-    let mut y_uu = vec![C64::ZERO; unknowns * unknowns];
+    let mut dense = match backend {
+        BackendKind::DenseLu => vec![C64::ZERO; unknowns * unknowns],
+        BackendKind::SparseLdlt => Vec::new(),
+    };
+    let mut entries = Vec::new();
     let mut rhs = vec![C64::ZERO; unknowns];
     for e in &elements {
         let Prepared::Stamped(s) = &e.prepared else {
@@ -997,7 +1077,11 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
                 let v = s.y[r * t + c];
                 let gc = s.groups[c];
                 if let Some(uc) = unknown_of_group[gc] {
-                    y_uu[ur * unknowns + uc] = y_uu[ur * unknowns + uc] + v;
+                    if backend == BackendKind::DenseLu {
+                        dense[ur * unknowns + uc] = dense[ur * unknowns + uc] + v;
+                    } else {
+                        entries.push((ur, uc, v));
+                    }
                 } else {
                     let vk = known[gc].unwrap_or(C64::ZERO);
                     rhs[ur] = rhs[ur] - v * vk;
@@ -1005,6 +1089,13 @@ fn assemble_network(spec: &NetworkSpec, nonlinear: bool) -> Result<AssembledNetw
             }
         }
     }
+
+    let y_uu = match backend {
+        BackendKind::DenseLu => NodalMatrix::Dense(dense),
+        BackendKind::SparseLdlt => {
+            NodalMatrix::Sparse(SparseMatrix::from_entries(unknowns, entries))
+        }
+    };
 
     Ok(AssembledNetwork {
         nodes,
@@ -1168,19 +1259,25 @@ pub(crate) fn cancelled(_: LuComplexError) -> AcNetError {
     AcNetError::Cancelled
 }
 
-fn symmetry(y: &[C64], n: usize) -> Symmetry {
-    let scale = y.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-    let mut worst = (0, 0);
-    let mut asym = 0.0_f64;
-    for r in 0..n {
-        for c in (r + 1)..n {
-            let d = (y[r * n + c] - y[c * n + r]).abs();
-            if d > asym {
-                asym = d;
-                worst = (r, c);
+fn symmetry(y: &NodalMatrix, n: usize) -> Symmetry {
+    let (scale, asym, worst) = match y {
+        NodalMatrix::Dense(y) => {
+            let scale = y.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+            let mut worst = (0, 0);
+            let mut asym = 0.0_f64;
+            for r in 0..n {
+                for c in (r + 1)..n {
+                    let d = (y[r * n + c] - y[c * n + r]).abs();
+                    if d > asym {
+                        asym = d;
+                        worst = (r, c);
+                    }
+                }
             }
+            (scale, asym, worst)
         }
-    }
+        NodalMatrix::Sparse(y) => y.asymmetry(),
+    };
     let max_asym_rel = if scale > 0.0 { asym / scale } else { 0.0 };
     if max_asym_rel <= SYMMETRY_REL_TOL {
         Symmetry::ComplexSymmetric { max_asym_rel }
@@ -1228,20 +1325,47 @@ fn factor_and_solve(
 #[derive(Debug, Clone)]
 pub struct FactoredNetwork {
     asm: AssembledNetwork,
-    /// The LU factor of `asm.y_uu`; `None` when no group is unknown.
-    lu: Option<LuComplex>,
+    factor: Factor,
 }
 
-/// Assemble and factor `spec`.
+/// The factor of an assembly's `y_uu`.
+#[derive(Debug, Clone)]
+enum Factor {
+    /// No group is unknown.
+    Empty,
+    Dense(LuComplex),
+    Sparse(Box<SparseFactor>),
+}
+
+/// Assemble and factor `spec`: by dense LU up to [`DENSE_N_MAX`] unknown
+/// node groups, and by the sparse `LDLᵀ` backend above.
 ///
 /// # Errors
-/// Any [`AcNetError`] of [`assemble`], [`AcNetError::NumericalRankLoss`]
-/// when the matrix is singular, exactly or to working precision (its
-/// 1-norm condition estimate above [`crate::CONDITION_LIMIT`]), or
-/// [`AcNetError::Cancelled`] (polled before assembly, at every pivot and in
-/// the estimate's solves).
+/// - Any [`AcNetError`] of [`assemble`];
+/// - [`AcNetError::NumericalRankLoss`] when the matrix is singular, exactly
+///   or to working precision (its 1-norm condition estimate above
+///   [`crate::CONDITION_LIMIT`]);
+/// - [`AcNetError::SparseNonsymmetric`] for a nonsymmetric matrix above
+///   [`DENSE_N_MAX`];
+/// - [`AcNetError::TooLarge`] for a sparse factor over its caps;
+/// - [`AcNetError::Cancelled`] (polled before assembly, at every pivot and
+///   in the estimate's solves).
 pub fn factor(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<FactoredNetwork, AcNetError> {
-    factor_network(spec, cx, false)
+    factor_network(spec, cx, false, None)
+}
+
+/// [`factor`] by the stated backend.
+///
+/// # Errors
+/// As [`factor`], except that [`BackendKind::DenseLu`] is refused above
+/// [`DENSE_N_MAX`] ([`AcNetError::TooLarge`]) and
+/// [`BackendKind::SparseLdlt`] refuses a nonsymmetric matrix of any order.
+pub fn factor_with_backend(
+    spec: &NetworkSpec,
+    backend: BackendKind,
+    cx: &Cx<'_>,
+) -> Result<FactoredNetwork, AcNetError> {
+    factor_network(spec, cx, false, Some(backend))
 }
 
 /// The iteration matrix of the nonlinear steady state: [`factor`] with
@@ -1250,26 +1374,52 @@ pub(crate) fn factor_nonlinear(
     spec: &NetworkSpec,
     cx: &Cx<'_>,
 ) -> Result<FactoredNetwork, AcNetError> {
-    factor_network(spec, cx, true)
+    factor_network(spec, cx, true, None)
 }
 
 fn factor_network(
     spec: &NetworkSpec,
     cx: &Cx<'_>,
     nonlinear: bool,
+    backend: Option<BackendKind>,
 ) -> Result<FactoredNetwork, AcNetError> {
     cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
-    let asm = assemble_network(spec, nonlinear)?;
+    let asm = assemble_network(spec, nonlinear, backend)?;
     let n = asm.unknowns();
-    let lu = if n > 0 {
-        match rank::factor(&asm.y_uu, n, &mut || cx.is_cancel_requested()).map_err(cancelled)? {
-            Ok(lu) => Some(lu),
-            Err(s) => return Err(asm.rank_loss(s, |n| asm.unknown_of_group[asm.node_group[n]])),
+    let singular = |s| asm.rank_loss(s, |n| asm.unknown_of_group[asm.node_group[n]]);
+    let factor = match &asm.y_uu {
+        _ if n == 0 => Factor::Empty,
+        NodalMatrix::Dense(y) => rank::factor(y, n, &mut || cx.is_cancel_requested())
+            .map_err(cancelled)?
+            .map(Factor::Dense)
+            .map_err(singular)?,
+        NodalMatrix::Sparse(y) => {
+            if let Symmetry::Nonsymmetric {
+                max_asym_rel,
+                worst: (r, c),
+            } = symmetry(&asm.y_uu, n)
+            {
+                return Err(AcNetError::SparseNonsymmetric {
+                    unknowns: n,
+                    max_asym_rel,
+                    row: asm.unknown_name(r).to_string(),
+                    column: asm.unknown_name(c).to_string(),
+                    elements: asm.nonreciprocal_elements(),
+                });
+            }
+            SparseFactor::new(y, &|| cx.is_cancel_requested())
+                .map(|f| Factor::Sparse(Box::new(f)))
+                .map_err(|e| match e {
+                    SparseRefusal::Cancelled => AcNetError::Cancelled,
+                    SparseRefusal::NonFinite => AcNetError::NonFiniteSolution,
+                    SparseRefusal::TooLarge { what, count, limit } => {
+                        AcNetError::TooLarge { what, count, limit }
+                    }
+                    SparseRefusal::Singular(s) => singular(s),
+                })?
         }
-    } else {
-        None
     };
-    Ok(FactoredNetwork { asm, lu })
+    Ok(FactoredNetwork { asm, factor })
 }
 
 /// The first difference between a factored assembly and a presented one:
@@ -1311,6 +1461,16 @@ impl FactoredNetwork {
         &self.asm
     }
 
+    /// What the sparse factorization did; `None` on the dense backend and
+    /// when no group is unknown.
+    #[must_use]
+    pub fn sparse_factor(&self) -> Option<SparseFactorStats> {
+        match &self.factor {
+            Factor::Sparse(f) => Some(f.stats),
+            Factor::Empty | Factor::Dense(_) => None,
+        }
+    }
+
     /// This factor, for `spec`, when `spec` assembles to exactly the values
     /// it factored (FE B-W1-ACNET-13 GO (f)): `spec` is assembled again (one
     /// assembly, never a factorization) and compared with the factored
@@ -1329,7 +1489,7 @@ impl FactoredNetwork {
     ///   (polled before the assembly).
     pub fn reuse_for(&self, spec: &NetworkSpec, cx: &Cx<'_>) -> Result<&Self, AcNetError> {
         cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
-        let presented = assemble_network(spec, self.asm.nonlinear)?;
+        let presented = assemble_network(spec, self.asm.nonlinear, Some(self.asm.backend()))?;
         match value_change(&self.asm, &presented) {
             Some(change) => Err(AcNetError::FactoredValuesMismatch { change }),
             None => Ok(self),
@@ -1338,9 +1498,16 @@ impl FactoredNetwork {
 
     /// Solve `Y_uu x = b` for `x` in place with the stored factor.
     pub(crate) fn solve_in_place(&self, b: &mut [C64], cx: &Cx<'_>) -> Result<(), AcNetError> {
-        if let Some(lu) = &self.lu {
-            lu.solve_with_cancel(b, || cx.is_cancel_requested())
-                .map_err(cancelled)?;
+        match (&self.factor, &self.asm.y_uu) {
+            (Factor::Dense(lu), _) => lu
+                .solve_with_cancel(b, || cx.is_cancel_requested())
+                .map_err(cancelled)?,
+            (Factor::Sparse(f), NodalMatrix::Sparse(y)) => {
+                cx.checkpoint().map_err(|_| AcNetError::Cancelled)?;
+                f.solve(y, b);
+            }
+            // A sparse factor is only ever made from a sparse assembly.
+            (Factor::Sparse(_), NodalMatrix::Dense(_)) | (Factor::Empty, _) => {}
         }
         if !b.iter().all(|&v| finite(v)) {
             return Err(AcNetError::NonFiniteSolution);
@@ -1380,10 +1547,14 @@ impl FactoredNetwork {
         let n = asm.unknowns();
         (0..n)
             .map(|r| {
-                let row = &asm.y_uu[r * n..(r + 1) * n];
-                row.iter()
-                    .zip(x)
-                    .fold(-(asm.rhs[r] + injection[r]), |acc, (&y, &v)| acc + y * v)
+                let start = -(asm.rhs[r] + injection[r]);
+                match &asm.y_uu {
+                    NodalMatrix::Dense(y) => y[r * n..(r + 1) * n]
+                        .iter()
+                        .zip(x)
+                        .fold(start, |acc, (&y, &v)| acc + y * v),
+                    NodalMatrix::Sparse(y) => y.row(r).fold(start, |acc, (c, y)| acc + y * x[c]),
+                }
             })
             .collect()
     }
@@ -1429,6 +1600,7 @@ impl FactoredNetwork {
                 indeterminate: forest.indeterminate(),
                 kcl_max_abs,
                 matrix: &asm.y_uu,
+                sparse_factor: self.sparse_factor(),
                 unknowns: asm.unknowns(),
                 extra: &[],
                 model: labels.model,
@@ -1475,6 +1647,7 @@ pub fn solve(spec: &NetworkSpec, cx: &Cx<'_>) -> Result<NetworkReport, AcNetErro
 /// # Errors
 /// Any [`AcNetError`]; [`AcNetError::TooLarge`] when the stamped system
 /// exceeds [`DENSE_N_MAX`].
+#[allow(clippy::too_many_lines)] // One stamping pass, its solve and its report.
 pub fn solve_constraint_stamped(
     spec: &NetworkSpec,
     cx: &Cx<'_>,
@@ -1577,7 +1750,8 @@ pub fn solve_constraint_stamped(
             edge_current,
             indeterminate: forest.indeterminate(),
             kcl_max_abs,
-            matrix: &matrix,
+            matrix: &NodalMatrix::Dense(matrix),
+            sparse_factor: None,
             unknowns: m,
             extra: &[],
             model: STAMPED_MODEL,
@@ -1603,7 +1777,8 @@ pub(crate) struct Solution<'a> {
     pub(crate) indeterminate: &'a [Option<IndeterminateReason>],
     pub(crate) kcl_max_abs: f64,
     /// The factored matrix, for the symmetry check.
-    pub(crate) matrix: &'a [C64],
+    pub(crate) matrix: &'a NodalMatrix,
+    pub(crate) sparse_factor: Option<SparseFactorStats>,
     pub(crate) unknowns: usize,
     /// Results outside the network's elements (fault branches): counted
     /// in the current scale and the power balance, reported elsewhere.
@@ -1723,12 +1898,20 @@ pub(crate) fn report(asm: &AssembledNetwork, s: &Solution<'_>) -> NetworkReport 
             power_balance_relative,
         },
         symmetry: symmetry(s.matrix, s.unknowns),
+        nonreciprocal_elements: asm.nonreciprocal_elements(),
         merged_groups,
         gauge_islands: asm.gauge_islands(),
         unknowns: s.unknowns,
-        backend: BackendKind::DenseLu,
+        backend: match s.matrix {
+            NodalMatrix::Dense(_) => BackendKind::DenseLu,
+            NodalMatrix::Sparse(_) => BackendKind::SparseLdlt,
+        },
+        sparse_factor: s.sparse_factor,
         evidence: Color::Estimated {
-            estimator: s.estimator.to_string(),
+            estimator: match s.matrix {
+                NodalMatrix::Dense(_) => s.estimator.to_string(),
+                NodalMatrix::Sparse(_) => s.estimator.replace("dense-lu", "sparse-ldlt"),
+            },
             dispersion: f64::INFINITY,
         },
         domain: ResultDomain {

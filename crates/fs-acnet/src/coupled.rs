@@ -218,7 +218,7 @@ pub(crate) fn bad(element: &str, reason: &'static str, windings: &[&str]) -> AcN
     }
 }
 
-fn non_finite(element: &str, field: &'static str) -> AcNetError {
+pub(crate) fn non_finite(element: &str, field: &'static str) -> AcNetError {
     AcNetError::NonFinite {
         element: element.to_string(),
         field,
@@ -479,6 +479,33 @@ impl CoupledUnit {
         })
     }
 
+    /// The unit's winding branches, whose terminal admittance is
+    /// [`CoupledUnit::terminal_admittance`].
+    ///
+    /// # Errors
+    /// Any description error of the unit.
+    pub(crate) fn winding_branches(&self, element: &str) -> Result<WindingBranches, AcNetError> {
+        let checked = self.check(element)?;
+        let n = self.windings.len();
+        let zb = reduced(&checked.z, n);
+        let volts: Vec<f64> = self.windings.iter().map(|w| w.v_rated_v * w.tap).collect();
+        let mut z = vec![C64::ZERO; n * n];
+        for a in 1..n {
+            for b in 1..n {
+                z[a * n + b] =
+                    zb[(a - 1) * (n - 1) + b - 1].scale(volts[a] * volts[b] / self.s_rated_va);
+            }
+        }
+        let magnetizing = checked
+            .magnetizing
+            .map(|(w, y)| (w, y.scale(self.s_rated_va / (volts[w] * volts[w]))));
+        Ok(WindingBranches {
+            volts,
+            z,
+            magnetizing,
+        })
+    }
+
     /// The terminal admittance matrix `S C^T Y_w C` in siemens, `2n x 2n`
     /// row-major over [`CoupledUnit::terminals`], exactly symmetric.
     ///
@@ -538,6 +565,20 @@ impl CoupledUnit {
     }
 }
 
+/// A unit as one branch per winding: with `i_w` into each `pos` terminal,
+/// the ampere-turn balance is `sum_w volts_w i_w = 0`, and winding `w`'s
+/// voltage is `volts_w e + sum_v z_wv i_v` for one core voltage `e`.
+pub(crate) struct WindingBranches {
+    /// Each winding's rated voltage times its tap, in volts.
+    pub(crate) volts: Vec<f64>,
+    /// `z_wv` in ohms, `n x n` row-major; winding 0's row and column are
+    /// zero, its share being in the others.
+    pub(crate) z: Vec<C64>,
+    /// The winding the magnetizing branch is across, and its admittance in
+    /// siemens.
+    pub(crate) magnetizing: Option<(usize, C64)>,
+}
+
 /// `Zb[i][j] = (z_0i + z_0j - z_ij) / 2` over windings `1..n`, row-major.
 fn reduced(z: &[C64], n: usize) -> Vec<C64> {
     let k = n - 1;
@@ -551,9 +592,9 @@ fn reduced(z: &[C64], n: usize) -> Vec<C64> {
     zb
 }
 
-/// Smallest eigenvalue of a real symmetric `k x k` matrix (row-major), by
-/// cyclic Jacobi rotations. `k` is at most `MAX_WINDINGS - 1`.
-fn min_eigenvalue(mut m: Vec<f64>, k: usize) -> f64 {
+/// Smallest eigenvalue of a small real symmetric `k x k` matrix (row-major),
+/// by cyclic Jacobi rotations.
+pub(crate) fn min_eigenvalue(mut m: Vec<f64>, k: usize) -> f64 {
     for _ in 0..100 {
         let off: f64 = (0..k)
             .flat_map(|p| ((p + 1)..k).map(move |q| (p, q)))

@@ -50,6 +50,7 @@ use fs_acnet::{
     BankMagnetizing, BankSide, CentreTappedUnit, Connection, CoreType, CoupledUnit, Element,
     ElementKind, FaultBranch, FaultReport, HalfFactors, HalfPair, HalfWinding, Magnetizing,
     NetworkSpec, PhasorConvention, Side, TerminalCurrent, TestBase, TheveninAtBus, ThreePhaseBank,
+    ZeroSequenceMagnetizing,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::hash_bytes;
@@ -2914,9 +2915,14 @@ fn bank_json(id: &str, bank: &ThreePhaseBank) -> String {
             Side::Low => "low",
         };
         format!(
-            r#","magnetizing":{{"side":"{side}","g_pct":{},"b_pct":{}}}"#,
+            r#","magnetizing":{{"side":"{side}","g_pct":{},"b_pct":{}{}}}"#,
             jnum(m.g_pct),
-            jnum(m.b_pct)
+            jnum(m.b_pct),
+            m.zero_sequence.map_or_else(String::new, |z| format!(
+                r#","zero_sequence":{{"r_pct":{},"x_pct":{}}}"#,
+                jnum(z.r_pct),
+                jnum(z.x_pct)
+            ))
         )
     });
     format!(
@@ -3818,7 +3824,11 @@ fn bank_spec(bank: &ThreePhaseBank, pu: f64, grounded: bool) -> NetworkSpec {
         ));
     }
     elements.extend(bank.elements("t").unwrap().elements);
-    net(&["gnd", "H1", "H2", "H3", "X1", "X2", "X3", "n"], elements)
+    let mut nodes = vec!["gnd", "H1", "H2", "H3", "X1", "X2", "X3", "n"];
+    if let Connection::Wye { neutral } = &bank.high.connection {
+        nodes.push(neutral);
+    }
+    net(&nodes, elements)
 }
 
 /// That network as a request, the bank as one `three_phase_bank`, followed
@@ -3828,7 +3838,7 @@ fn bank_request(bank: &ThreePhaseBank, pu: f64, grounded: bool, tail: &str) -> S
     let mut elements: Vec<String> = spec
         .elements
         .iter()
-        .filter(|e| !matches!(e.kind, ElementKind::CoupledUnit(_)))
+        .filter(|e| !e.id.starts_with("t."))
         .map(element_json)
         .collect();
     elements.push(bank_json("t", bank));
@@ -4322,6 +4332,7 @@ fn off_rated_bank() -> ThreePhaseBank {
             side: Side::High,
             g_pct: 0.2,
             b_pct: 1.5,
+            zero_sequence: None,
         }),
         base: TestBase {
             s_va: 2.0e6,
@@ -4420,6 +4431,59 @@ fn coupled_fields_reach_fs_acnet_unchanged() {
             && out.stdout.contains(bank_entry)
             && out.stdout == cores.stdout.replacen("\"banks\":[]", bank_entry, 1),
         &format!("exit {} {}", cores.exit_code, cores.stderr),
+    );
+}
+
+/// A three-limb wye-wye unit with its zero-sequence magnetizing impedance
+/// stated (FE B-W1-ACNET-11) is the library's network, its shared branch
+/// `t.m` in the elements and not among the cores; the same data on a bank of
+/// single-phase units is refused.
+#[test]
+fn a_three_limb_wye_wye_bank_takes_its_zero_sequence_data() {
+    let mut bank = ThreePhaseBank {
+        clock: 0,
+        core: CoreType::ThreeLimb,
+        r_pct: 0.8,
+        magnetizing: Some(BankMagnetizing {
+            side: Side::High,
+            g_pct: 0.2,
+            b_pct: 1.5,
+            zero_sequence: Some(ZeroSequenceMagnetizing {
+                r_pct: 5.0,
+                x_pct: 50.0,
+            }),
+        }),
+        ..b1_bank(5.75)
+    };
+    bank.high.connection = Connection::Wye {
+        neutral: "N".into(),
+    };
+    let request = bank_request(&bank, 1.0, true, B1_BANK_FAULTS);
+    let out = run(&write("bank_three_limb_wye_wye", &request));
+    let line = vec![bolted("a", "X1", "gnd")];
+    coupled_parity(
+        "bank-verb/three-limb-wye-wye",
+        &bank_spec(&bank, 1.0, true),
+        &out,
+        &[("lg", line, &["X1"])],
+    );
+    let entry = format!(
+        r#""banks":[{{"id":"t","cores":["t.a","t.b","t.c"],"notes":{}}}]"#,
+        jnames(&[fs_acnet::ZERO_SEQUENCE_NOTE])
+    );
+    verdict(
+        "bank-verb/three-limb-wye-wye/cores-and-note",
+        out.stdout.contains(&entry) && out.stdout.contains(r#""id":"t.m""#),
+        &entry,
+    );
+    let request = request.replacen("three_limb", "single_phase", 1);
+    let out = run(&write("bank_single_phase_zero_sequence", &request));
+    verdict(
+        "bank-verb/single-phase-takes-no-zero-sequence",
+        out.exit_code == 4
+            && out.stderr.contains("acnet.bad_coupled_unit")
+            && out.stderr.contains("share no flux path"),
+        &format!("exit {} {}", out.exit_code, out.stderr),
     );
 }
 
