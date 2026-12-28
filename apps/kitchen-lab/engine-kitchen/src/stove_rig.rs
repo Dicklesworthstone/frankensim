@@ -371,7 +371,6 @@ pub struct StoveRig {
     pub(super) pan_mean_vaporization_kw_m2: f64,
     fond_dissolved: f64,
     energy_input_j: f64,
-    oil_ffa: f64,
     pub last: StoveTelemetry,
 }
 
@@ -409,7 +408,6 @@ impl StoveRig {
             pan_mean_vaporization_kw_m2: 0.0,
             fond_dissolved: 0.0,
             energy_input_j: 0.0,
-            oil_ffa: oil_mat.ffa_fresh,
             last: StoveTelemetry {
                 time_s: 0.0,
                 pan_bottom_c: 195.0,
@@ -622,7 +620,6 @@ impl StoveRig {
     pub fn reconfigure(&mut self, cfg: StoveConfig, reset: bool) {
         let pan_changed = cfg.pan_id != self.config.pan_id;
         let pressure_changed = (cfg.ambient_pressure_pa - self.config.ambient_pressure_pa).abs() > 100.0;
-        let fat_changed = cfg.fat_id != self.config.fat_id;
         self.config = cfg;
         if reset {
             *self = Self::new(self.config.clone());
@@ -651,9 +648,6 @@ impl StoveRig {
             self.wine_boiling = Self::build_wine_boiling(pan_mat, p_atm);
         } else if pressure_changed {
             self.wine_boiling = Self::build_wine_boiling(pan_mat, p_atm);
-        }
-        if fat_changed {
-            self.oil_ffa = lib.oil(&self.config.fat_id).ffa_fresh;
         }
     }
 
@@ -930,15 +924,10 @@ impl StoveRig {
             .expect("CookwareState");
         let ledger = self.pan_system.ledger();
 
-        // 5. Oil Arrhenius Hydrolysis / FFA Aging & Dynamic Smoke Point (`data/matdb/kitchen-v1/oils/*`)
-        let r_gas = 8.314_462_618;
-        let k_hyd_t = oil_mat.k_hyd_per_s
-            * det::exp((-oil_mat.ea_hyd_j_mol / (r_gas * pan_after.t_surface_k.max(290.0))).clamp(-80.0, 0.0));
-        self.oil_ffa = (self.oil_ffa + k_hyd_t * dt * 0.05).clamp(oil_mat.ffa_fresh, 0.12);
-        let dyn_smoke_k =
-            (oil_mat.smoke_point_k + oil_mat.beta_ffa_k * (self.oil_ffa - oil_mat.ffa_fresh))
-                .clamp(380.0, 560.0);
-        let smoking = pan_after.t_surface_k >= dyn_smoke_k && self.deglaze_liquid_kg < 0.004;
+        // 5. Smoke point from the fat's card (`data/matdb/kitchen-v1/oils/*`). The card's fatty-acid rate is for a vat
+        // with steam passing through it. No card says how fast a film in a pan ages, so the fat stays fresh here.
+        let smoking =
+            pan_after.t_surface_k >= oil_mat.smoke_point_k && self.deglaze_liquid_kg < 0.004;
 
         // 6. REAL Type I Exhaust Hood Heskestad Plume + ASHRAE 154 C&C + Stokes Baffle + ISO 7243 WBGT!
         let q_conv_plume = (q_source_conv_plume_w + pan_after.q_loss_amb_w.max(0.0) * 0.65 + 45.0).max(50.0);
@@ -1032,8 +1021,8 @@ impl StoveRig {
         self.last.energy_input_kj = self.energy_input_j * 1.0e-3;
         self.last.net_power_in_w = q_source_pan_w;
         self.last.smoking = smoking;
-        self.last.smoke_point_c = dyn_smoke_k - 273.15;
-        self.last.oil_ffa_pct = self.oil_ffa * 100.0;
+        self.last.smoke_point_c = oil_mat.smoke_point_k - 273.15;
+        self.last.oil_ffa_pct = oil_mat.ffa_fresh * 100.0;
         self.last.induction_status_code = ind_status as u8;
         self.last.induction_skin_depth_mm = self.induction_state.last_skin_depth_m * 1_000.0;
         self.last.induction_reflected_ohm = self.induction_state.last_reflected_resistance_ohm;
@@ -1116,6 +1105,21 @@ fn g1_pan_pays_for_contact_heat_and_realized_vapor() {
             );
         }
     });
+}
+
+#[test]
+fn g0_fresh_fat_keeps_the_smoke_point_on_its_card_while_the_pan_overheats() {
+    // The old rig lowered canola's smoke point from 204 to about 110 degrees C within minutes on a hot pan.
+    let mut rig = StoveRig::new(StoveConfig::default());
+    let card_c = library().oil(&rig.config.fat_id).smoke_point_k - 273.15;
+    crate::with_clock_free_cx(|cx| {
+        for _ in 0..240 {
+            rig.step(1.0, cx).unwrap();
+        }
+    });
+    assert!(rig.last.pan_surface_c > card_c + 60.0, "{}", rig.last.pan_surface_c);
+    assert!(rig.last.smoking);
+    assert!((rig.last.smoke_point_c - card_c).abs() < 1e-9, "{}", rig.last.smoke_point_c);
 }
 
 #[test]
