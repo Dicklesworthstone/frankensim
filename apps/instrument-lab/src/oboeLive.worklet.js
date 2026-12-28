@@ -110,8 +110,11 @@ const SWING = Array.from({ length: 25 }, (_, key) => key === 0 ? [0.008, 0, 0] :
 // player still starts them on it, then lets the breath down, 80 to 240 ms into the note, to HOLD at full effort. For each key
 // the least breath that holds the note, the same under a full vibrato (on less, D, E and F fell out of their register), and
 // slit and lips along the breath: the recital's rehearsed rows, for E flat its own of above. Chosen on this model alone.
+// C sharp needs more breath than those, given last. Low C can be held 2.5 dB softer too, on slack lips from 6.6 kPa. Of 18 blind
+// pairs on three pieces around it, with two ways to start it, that was chosen 3 times, so it stays on the breath that starts it.
 const HOLD = 5000;
 const STAY = {
+  1: [5600, 7400, [5400, 6200, 7000, 7400, 8000, 8500], [291, 335, 380, 405, 437, 458.8], [0, 0, 0, 0, 0, 0], 8400],
   2: [3700, 5180, [3486, 4116, 4860, 5400, 6000, 6500, 7200, 8000, 9000, 9800], [177, 207, 245, 275, 303, 325, 360, 400, 450, 490], [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]],
   3: [4200, 4200, [4200, 5200, 6400, 7800, 9200], [220, 272.4, 335.2, 408.6, 481.9], [0.08, 0.08, 0.08, 0.08, 0.08]],
   4: [3700, 5180, [2997, 3564, 4238, 5040, 5600, 6400, 7500, 9300], [128, 155, 193, 229, 260, 298, 345, 425], [0.18, 0.15, 0.09, 0.08, 0.08, 0.08, 0.1, 0.1]],
@@ -386,13 +389,14 @@ export function instrument(api) {
     const [, middle, P, G, U] = row;
     return between(Math.max(middle * effort, P[0] * Math.min(1, effort / (k < LONG ? SPEAKS : 0.35))), P, G, U);
   }
-  // The same, ms into the note. From D to F sharp 4 the breath is let down once the tube sounds. A slur
+  // The same, ms into the note. From C sharp to F sharp 4 the breath is let down once the tube sounds. A slur
   // from a low key, on a tube that sounds already, needs no more than the held note's breath.
   function hold(k, effort, ms, sounding, above) {
     const start = above && k === 5 ? reach(k, effort, F_FROM_ABOVE) : reach(k, effort);
     if (!STAY[k]) return start;
-    const [least, swung, P, G, U] = STAY[k], w = sounding ? 1 : ease((ms - 80) / 160);
-    return between(Math.max(HOLD * effort, (least + (swung - least) * vibrato) * Math.min(1, effort / SPEAKS)), P, G, U)
+    // C sharp waits until 250 ms: let down with the others, the third of three soft ones stayed up its octave for 150 ms.
+    const [least, swung, P, G, U, all = HOLD] = STAY[k], w = sounding ? 1 : ease((ms - (k === 1 ? 250 : 80)) / 160);
+    return between(Math.max(all * effort, (least + (swung - least) * vibrato) * Math.min(1, effort / SPEAKS)), P, G, U)
       .map((x, i) => start[i] + w * (x - start[i]));
   }
   function command() {
@@ -409,7 +413,9 @@ export function instrument(api) {
     }
     const effort = breath * phraseAir, [jaw, lips, chest] = SWING[key].map((x) => 1.7 * x * pulse * Math.min(1, 4 * breath));
     const full = slur && from >= 12 && effort >= 0.93 && FULL[key];
-    let [p, opening, lip] = hold(key, effort, ms, slur && from >= 0 && (from < 12 || !!full), slur && from >= 12);
+    // C sharp slurred to from G 4 and higher starts like a tongued one, and on a soft breath stays there: on less it fell silent.
+    const far = key === 1 && from >= LONG, landing = slur && far ? ms * ease((effort - 0.4) / 0.1) : ms;
+    let [p, opening, lip] = hold(key, effort, landing, slur && from >= 0 && (from < 12 && !far || !!full), slur && from >= 12);
     if (held && from >= 0 && from !== key) {
       // The chest and lips take over from the note before. Down to a low note the jaw goes first.
       const old = hold(from, effort, stayed, false), low = key < from && key <= 6;

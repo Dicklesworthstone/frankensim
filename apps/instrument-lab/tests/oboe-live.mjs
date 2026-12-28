@@ -543,6 +543,21 @@ try {
   // G3. Held on the breath that starts them, D 4 to F sharp 4 stood 9 dB over those five.
   const long = [2, 3, 4, 5, 6].map(steady), mean = (x) => x.reduce((a, b) => a + b) / x.length;
   assert(mean(long) - mean(held) < 5, "D 4 to F sharp 4 on the same breath, dB: " + long.map((v) => v.toFixed(1)));
+  // G3. C sharp 4 stood 10 dB over those five on the breath that starts it.
+  const sharp = steady(1) - mean(long);
+  assert(sharp < 8, "C sharp 4 over D 4 to F sharp 4 on the same breath: " + sharp.toFixed(1) + " dB");
+  // G3. With the breath let down sooner, the third of three soft C sharps stayed up its octave until 490 ms. It comes down by 250.
+  {
+    const player = instrument(api), sound = new Float32Array(338 * 128);
+    for (const blocks of [200, 200, 338]) {
+      player.play({ key: 1, breath: 0.45, vibrato: 0.45, tongue: true });
+      for (let j = 0; j < blocks; j++) sound.set(player.next().subarray(0, 128), 128 * j);
+    }
+    for (let at = 12000; at + 2048 <= sound.length; at += 512) {
+      const hz = frequency(sound.subarray(at, at + 2048), { liveMic: true });
+      assert(hz > 265 && hz < 300, "The third C sharp 4 sounded at " + hz + " Hz, " + Math.round(at / 48) + " ms in");
+    }
+  }
   // G3. Let down too far, the same notes fall out of their register under a full vibrato.
   for (const key of [2, 4, 5]) {
     const player = instrument(api), sound = new Float32Array(600 * 128);
