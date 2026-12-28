@@ -24,6 +24,7 @@ import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const publish=process.argv[1].endsWith("build-whistle.mjs");
+// Edition 25. Its solves are checked, but blind listeners prefer the published edition 24 (maid-on-the-green.md, Measurements and listening).
 const reviewed="705b750c3bfa00de51fb70bc0c40c249d421b1dbfff9be97319b2d7694119b7d";
 const cache=resolve(process.env.BIG_SCRATCH||tmpdir(),"frankensim-whistle",reviewed);
 const [mode,input,output,transport="local"]=publish?

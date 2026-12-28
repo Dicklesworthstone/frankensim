@@ -725,6 +725,18 @@ There is no such low note in the near microphone or the player's gestures.
 At 49.81 s a short G flagged as extra has its counterpart at 1,676 Hz
 in the recording. At the end Bergin continues into another tune.
 
+On 28 December 2026 a listener who was not told the editions heard 32
+pairs, 24 in brass and 8 in gold. Each pair held the same 6.5 s of
+editions 24 and 25 at one level. Edition 24 was chosen in all 24 brass
+pairs and in 7 of the 8 in gold. Every set gave the same reason. In
+edition 25 the cuts and the quick slurs are rounded off and run into
+one another. In edition 24 the note catches for a moment as the fingers
+move. The editions differ in the phrasing and also in the device under
+the fingers, and this hearing does not separate the two. The public
+page therefore stays on edition 24. A build from the present source
+plays edition 25, so do not publish one before it has been heard beside
+edition 24 and is no longer the weaker of the two.
+
 ## Reproduce the studio
 
 Use the lab dependencies and the sibling FrankenThreeD checkout. The

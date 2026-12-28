@@ -31,7 +31,7 @@ const server=createServer((req,res)=>{
 const remote=dir.startsWith("https://");
 if(!remote){server.listen(0,"127.0.0.1");await once(server,"listening");}
 const url=remote?dir:"http://127.0.0.1:"+server.address().port+"/";
-const expected=engine==="fallback"?"webgl2":"franken_threed";
+let expected="webgl2";
 let browser;
 try{
   browser=await (phone?pw.webkit:pw.chromium).launch({headless:true,...phone?{}:{
@@ -105,6 +105,15 @@ try{
   console.log(engine,browser.version(),"ready ms, resource bytes",await page.evaluate(()=>[
     Math.round(performance.now()),performance.getEntriesByType("resource").reduce((n,r)=>n+r.encodedBodySize,0)
   ]));
+  await shot("call");
+  // The page opens in the fast picture. The label under it changes to the other.
+  const cinematic=async()=>{
+    if(engine==="fallback")return;
+    await page.locator("#renderer.recital-choice").press("Enter");
+    await page.waitForSelector('#stage canvas[data-renderer="franken_threed"]',{timeout:60000});
+    expected="franken_threed";
+  };
+  await cinematic();
   await shot("call");
   const density=await page.locator("#stage canvas").evaluate(c=>c.width/c.clientWidth);
   assert.ok(density>=1.99,"Spatial samples at the default viewport");
@@ -482,6 +491,9 @@ try{
   const trialReady=()=>page.waitForSelector("#hear-b:enabled",{timeout:25000});
   await trialReady();
   const resting=await at(),lab=page.locator("#breath-lab");
+  // The lab covers the label. Change the picture outside and come back.
+  await click("leave-lab");await cinematic();
+  await click("breathe");await trialReady();
   const canvas=await page.locator("#stage canvas").elementHandle();
   const compare=async(bar,hashes)=>{
     if(bar)await page.locator(`[data-phrase="${bar}"]`).click();
