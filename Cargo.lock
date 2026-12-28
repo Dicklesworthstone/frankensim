@@ -1171,6 +1171,7 @@ dependencies = [
  "fs-euler-disc-e2e",
  "fs-evidence",
  "fs-exec",
+ "fs-extremum",
  "fs-flux",
  "fs-fsim",
  "fs-ga",
@@ -1654,6 +1655,17 @@ dependencies = [
  "fs-propcheck",
  "fs-rand",
  "fs-substrate",
+]
+
+[[package]]
+name = "fs-extremum"
+version = "0.0.1"
+dependencies = [
+ "fs-acnet",
+ "fs-alloc",
+ "fs-dfo",
+ "fs-exec",
+ "fs-math",
 ]
 
 [[package]]

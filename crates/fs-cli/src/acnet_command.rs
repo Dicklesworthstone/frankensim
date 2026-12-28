@@ -60,6 +60,7 @@
 mod continuation;
 mod coupled;
 mod derived;
+pub(crate) mod extremum;
 mod harmonic;
 mod islands;
 mod line;
@@ -438,11 +439,15 @@ type Request = (
     Option<fs_acnet::HarmonicStudy>,
 );
 
-#[allow(clippy::too_many_lines)] // one step per request block
 fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Rejected> {
     let root = J::parse(text).map_err(|e| bad(e.to_string()))?;
+    parse_root(&root, cards)
+}
+
+#[allow(clippy::too_many_lines)] // one step per request block
+fn parse_root(root: &J, cards: &line::Cards) -> Result<Request, coupled::Rejected> {
     object(
-        &root,
+        root,
         &[
             "schema",
             "frequency_hz",
@@ -467,19 +472,19 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
         ],
         "request",
     )?;
-    let schema = string(&root, "schema", "request")?;
+    let schema = string(root, "schema", "request")?;
     if schema != REQUEST_SCHEMA {
         return Err(bad(format!(
             "request.schema {schema:?} is not {REQUEST_SCHEMA:?}"
         ))
         .into());
     }
-    let frequency_hz = field(&root, "frequency_hz", "request")?
+    let frequency_hz = field(root, "frequency_hz", "request")?
         .as_f64()
         .ok_or_else(|| bad("request.frequency_hz must be a number"))?;
     let mut lines = line::Lines::default();
-    line::parse_tolerances(&root, &mut lines)?;
-    let items = field(&root, "elements", "request")?
+    line::parse_tolerances(root, &mut lines)?;
+    let items = field(root, "elements", "request")?
         .as_array()
         .ok_or_else(|| bad("request.elements must be an array"))?;
     let mut elements = Vec::with_capacity(items.len());
@@ -510,10 +515,10 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
         elements.push(element);
     }
     line::check(&lines)?;
-    study::parse_studies(&root, &mut studies)?;
-    let derived = derived::parse(&root)?;
+    study::parse_studies(root, &mut studies)?;
+    let derived = derived::parse(root)?;
     let prepared = root.get("fault_preparation").is_some();
-    let controls = nonlinear::parse_controls(&root, &elements, &studies.requested(), prepared)?;
+    let controls = nonlinear::parse_controls(root, &elements, &studies.requested(), prepared)?;
     if controls.is_some() && derived.has_xr() {
         return Err(refused(
             "acnet.unsupported",
@@ -521,16 +526,16 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
         )
         .into());
     }
-    let continuation = continuation::parse(&root, controls.is_some())?;
+    let continuation = continuation::parse(root, controls.is_some())?;
     let preparation = prepare::parse(
-        &root,
+        root,
         &studies.requested(),
         continuation.is_some(),
         controls,
         &elements,
     )?;
     let islands = islands::parse(
-        &root,
+        root,
         &[
             (continuation.is_some(), "continuation", false),
             (preparation.is_some(), "fault_preparation", false),
@@ -543,7 +548,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
     )?;
     let present = |name| (root.get(name).is_some(), name);
     let stall = stall::parse(
-        &root,
+        root,
         controls,
         &[
             present("continuation"),
@@ -553,7 +558,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
         ],
     )?;
     let regulation = regulator::parse(
-        &root,
+        root,
         controls,
         &[
             (
@@ -572,7 +577,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
     )?;
     let again = "the slips would have to be solved again at each of its states";
     let shaft_loads = shaft::parse(
-        &root,
+        root,
         loads,
         controls,
         &[
@@ -587,7 +592,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
         ],
     )?;
     let harmonics = harmonic::parse(
-        &root,
+        root,
         &[
             (
                 lines.has_remote_return(),
@@ -603,9 +608,9 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
     )?;
     let spec = NetworkSpec {
         frequency_hz,
-        convention: parse_convention(field(&root, "convention", "request")?)?,
-        reference: string(&root, "reference", "request")?,
-        nodes: strings(&root, "nodes", "request")?,
+        convention: parse_convention(field(root, "convention", "request")?)?,
+        reference: string(root, "reference", "request")?,
+        nodes: strings(root, "nodes", "request")?,
         elements,
     };
     derived::check_nodes(&derived, &spec.nodes)?;

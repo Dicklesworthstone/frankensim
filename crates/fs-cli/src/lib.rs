@@ -149,7 +149,7 @@ const VALIDATION_NO_CLAIM: &str =
     "does not prove artifact existence, capability availability, solvability, or physical validity";
 const USAGE: &str = "frankensim [--json] --version | -V | --help-schema [<module>] | preflight [--memory-bytes <N> | --memory-mib <N>] [--threads <N>] [--wall-s <N>] | validate <project.fsim|project.json> | discover <request.json> [<pack>...] | import <project> <source>... <ledger.db> --unit <unit> (--max-hole-edges <n> | --step-root <id> --target-h <spacing>) | solve <project> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | solve --resume <run-id> <ledger.db> | report <run-id> [<ledger.db>] | package <run-id> [<ledger.db>] [--coverage <standard>] | mesh export <promoted-mesh-hash> <ledger.db> --format glb|3mf|vtk --out <path> | table export <solution-hash> <ledger.db> --format csv|arrow --out <path> | run <project|assembly> <ledger.db> [--materials <pack>]... [--interfaces <pack>]... [--analysis transient|stationary|modal|harmonic] [--until-decided] [--within <time>] [--memory <size>] [--force-reuse <stage>]... [--force-slack-reuse] [--what-would-change [--free <input>[=<low>..<high>]]...] | run --resume <run-id> <ledger.db> | run <program.fs|program.fs.json> <ledger.db> | explain <run-id> [<ledger.db>] | lineage <artifact-hash> <ledger.db> [--depth <N>] | replay-audit <a.db> <b.db> [--branch-a <b1>] [--branch-b <b2>] | fork <run-id> [<ledger.db>] --set <name>=<value>... [--materials <pack>]... [--interfaces <pack>]... [--branch <name>] [--force-reuse <stage>]... [--force-slack-reuse] | compare <left-run> <right-run> [<ledger.db>] | study <study.fsim|study.json> <ledger.db> [--budget <N>] [--multifidelity-prune [--audit-prune]] | study --resume <study-run-id> <ledger.db> [--budget <N>] | cinematic <mode> <config.fscine> <trajectory-source> [cinematic options] (verify/mux require --trajectory <artifact>; other cinematic modes also allow --run-reduced)";
 
-const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  acnet <network.json>\n  cooling-cht <scene.json|scene.fsim> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]\n  electrothermal <scene.json> [--transient <time.json>]\n  electrothermal <stack.json> --layers\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. cooling-cht and kitchen-run accept --ledger <ledger.db> to record durable fs-ledger provenance and seal format-9 EvidencePackages checkable by fs-checker, plus --emit-fsim <out.fsim> and direct `.fsim` input via lossless BLAKE3-verified S-expression lowering; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
+const COUPLED_USAGE: &str = "Experimental coupled workflows:\n  system <scene.json>\n  acnet <network.json>\n  extremum <request.json>\n  cooling-cht <scene.json|scene.fsim> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]\n  electrothermal <scene.json> [--transient <time.json>]\n  electrothermal <stack.json> --layers\n  cooling-network <request.json>\n  cooling-network resistance-design <model.json> <design.json>\n  cooling-network-uq <base-request.json> <uq-request.json> [options]\n  cooling-component-design <base-request.json> <allocation.json>\nUse each command's --help for its file-driven interface. cooling-cht and kitchen-run accept --ledger <ledger.db> to record durable fs-ledger provenance and seal format-9 EvidencePackages checkable by fs-checker, plus --emit-fsim <out.fsim> and direct `.fsim` input via lossless BLAKE3-verified S-expression lowering; system runs a device described as data on the composition kernel and reports its energy ledger. Embedded UQ and component design require an explicit CommandContext cooling worker.\n";
 
 const PROGRAM_USAGE: &str = "FrankenScript programs:\n  plan <program.fs|program.fs.json>\n  run <program.fs|program.fs.json> <ledger.db> [--steps N] [--resume program-<hash>]\nPlanning checks every executable binding and input without opening a ledger. --steps limits newly executed stages; --resume reuses the committed prefix under the same program, input and build identities.\n";
 
@@ -175,6 +175,7 @@ enum Command {
     Version,
     CoolingCht(Vec<OsString>),
     Acnet(Vec<OsString>),
+    Extremum(Vec<OsString>),
     ChillerMap(Vec<OsString>),
     Layers(Vec<OsString>),
     Modes(Vec<OsString>),
@@ -377,6 +378,11 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::Acnet(arguments) => {
             workflow_ledger::drive_physics_verb("acnet", &arguments, mode, |fwd| {
                 acnet_command::run(fwd, mode == OutputMode::Json)
+            })
+        }
+        Command::Extremum(arguments) => {
+            workflow_ledger::drive_physics_verb("extremum", &arguments, mode, |fwd| {
+                acnet_command::extremum::run(fwd, mode == OutputMode::Json)
             })
         }
         Command::ChillerMap(arguments) => {
@@ -1310,6 +1316,7 @@ fn parse_args(
         [verb, rest @ ..] if verb == "preflight" => Some(Command::Preflight(rest.to_vec())),
         [verb, rest @ ..] if verb == "cooling-cht" => Some(Command::CoolingCht(rest.to_vec())),
         [verb, rest @ ..] if verb == "acnet" => Some(Command::Acnet(rest.to_vec())),
+        [verb, rest @ ..] if verb == "extremum" => Some(Command::Extremum(rest.to_vec())),
         [verb, rest @ ..] if verb == "chiller-map" => Some(Command::ChillerMap(rest.to_vec())),
         [verb, rest @ ..] if verb == "layers" => Some(Command::Layers(rest.to_vec())),
         [verb, rest @ ..] if verb == "modes" => Some(Command::Modes(rest.to_vec())),

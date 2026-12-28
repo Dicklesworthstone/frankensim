@@ -559,6 +559,37 @@ No claim: proximity effect, coupling between segments, magnetic or metallic
 raceways and lay are not modelled. No result is a code, listing or table
 finding.
 
+## `extremum` verb: the least favourable admissible state (FE B-W1-EXTREMA-02)
+
+`frankensim [--json] extremum <request.json> [--materials <card.fsmcdpk>]...`
+searches a declared domain of one `acnet` network for the least favourable value
+of one quantity with `fs-extremum`. The verb reads the request, writes each
+point's values into the network's elements, and solves the resulting `acnet`
+request; it adds no physics.
+
+- Request `frankensim.extremum.request.v0`: `network` (an `acnet` request whose
+  result is one steady state: no study block), `dimensions`, `modes`, `quantity`
+  (`voltage`, `current` or `active_power`), `objective`, `limit?`, `method` and
+  `max_evaluations`. Nothing is defaulted. A dimension names every value that
+  follows it, linearly or as the X/R of an impedance of fixed magnitude, so
+  correlated values are one dimension. A value set by two entries, and a domain
+  that holds a negative resistance, are refused.
+- The state of a point is each regulator's settled tap and whether each current
+  limit is active. The search closes in on both sides of the boundaries it met.
+- Report `frankensim.extremum.report.v0`: `extremum_method` in the form FE's
+  `ExtremumMethodLabel` reads, `result_kind`, `worst`, `binding` (the ends the
+  worst point sits at, its mode and state), `beyond_limit`, `minimal_case` with
+  the `acnet` request that replays it, `state_boundaries`, `coverage` (budget,
+  evaluations, refused points by code, corners, each mode) and `replay`.
+- `result_kind` is `exact_discrete_extremum` only for an enumeration in which
+  every member has a value. Every other result is an `observed_extremum`, also
+  when no state beyond the limit was found.
+- Refusals: `extremum.usage` (exit 2), `extremum.input` (exit 3), the network's
+  own `acnet.*` code when a mode's nominal network cannot be read, and
+  `extremum.nothing_evaluated` (exit 4) with the refused points by code.
+
+Tests: `tests/extremum_cli.rs`.
+
 ## `acnet` verb: Thevenin and fault studies, `subtransient_source` (FE B-W1-ACNET-02 slice 4)
 
 A request may add `thevenin[]` and `faults[]`. The network is factored once

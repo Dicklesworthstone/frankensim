@@ -1,0 +1,23 @@
+[package]
+name = "fs-extremum"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Bounded search for the least favourable admissible state of one quantity (FS-K24): corners, DIRECT or differential evolution in each mode, both sides of each state boundary, and a reduced replayable case."
+
+[package.metadata.frankensim]
+layer = "L4"
+
+[dependencies]
+fs-dfo = { path = "../fs-dfo" }
+fs-exec = { path = "../fs-exec" }
+
+[dev-dependencies]
+fs-acnet = { path = "../fs-acnet" }
+fs-alloc = { path = "../fs-alloc" }
+fs-math = { path = "../fs-math" }
+
+[lints]
+workspace = true

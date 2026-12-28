@@ -64,6 +64,7 @@ pub const PHYSICS_VERBS: &[&str] = &[
     "cooling-network-uq",
     "discover",
     "electrothermal",
+    "extremum",
     "fan-map",
     "frustum-parity",
     "kitchen-capex",

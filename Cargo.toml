@@ -53,6 +53,7 @@ members = [
     "crates/fs-blake3",
     "crates/fs-alloc",
     "crates/fs-dfo",
+    "crates/fs-extremum",
     "crates/fs-exec",
     "crates/fs-math",
     "crates/fs-matdb",

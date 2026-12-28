@@ -246,6 +246,16 @@ const VERBS: &[(&str, &[Verb])] = &[
                 "<network.json>",
             ),
             verb(
+                "extremum",
+                "the least favourable admissible state of an electrical network",
+                "<request.json>",
+            ),
+            verb(
+                "pv-array",
+                "voltages and currents of photovoltaic strings from a module datasheet",
+                "<request.json>",
+            ),
+            verb(
                 "machine-bearing",
                 "stiffness, stress and life of one rolling bearing",
                 "<bearing.json> --radial-n <N> --axial-n <N> --speed-rpm <rpm> --temp-k <K>",
@@ -540,7 +550,10 @@ mod tests {
         for (line, command) in [
             ("import a.fsim a.stl a.db --units m", "import"),
             ("solve a.fsim a.db --card x", "solve"),
-            ("run ../../examples/assemblies/drum_strike.fsim a.db --card x", "run"),
+            (
+                "run ../../examples/assemblies/drum_strike.fsim a.db --card x",
+                "run",
+            ),
             ("study a.fsim a.db --budgets 3", "study"),
         ] {
             let out = crate::run(line.split(' ').map(str::to_owned));
