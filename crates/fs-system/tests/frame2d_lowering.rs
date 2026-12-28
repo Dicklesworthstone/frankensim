@@ -69,11 +69,11 @@ fn frame2d_two_bar_truss_lowers_with_real_steel_card_and_matches_analytic_stress
     let allow_pa = 250.0e6;
 
     let query_point = vec![
-        (ParameterKey::new("engineering_reference_model", Dims::NONE), QtyAny::dimensionless(1.0)),
-        (ParameterKey::new("source_specimens_matched", Dims::NONE), QtyAny::dimensionless(0.0)),
-        (ParameterKey::new("source_hot_rolled", Dims::NONE), QtyAny::dimensionless(1.0)),
-        (ParameterKey::new("source_test_temperature_known", Dims::NONE), QtyAny::dimensionless(0.0)),
-        (ParameterKey::new("source_test_method_known", Dims::NONE), QtyAny::dimensionless(0.0)),
+        (ParameterKey::new("engineering-reference-model", Dims::NONE), QtyAny::dimensionless(1.0)),
+        (ParameterKey::new("source-specimens-matched", Dims::NONE), QtyAny::dimensionless(0.0)),
+        (ParameterKey::new("source-hot-rolled", Dims::NONE), QtyAny::dimensionless(1.0)),
+        (ParameterKey::new("source-test-temperature-known", Dims::NONE), QtyAny::dimensionless(0.0)),
+        (ParameterKey::new("source-test-method-known", Dims::NONE), QtyAny::dimensionless(0.0)),
     ];
 
     let part = DraftPartDecl {
@@ -169,7 +169,7 @@ fn frame2d_two_bar_truss_lowers_with_real_steel_card_and_matches_analytic_stress
                     dt: QtyAny::new(1.0, TIME),
                 },
                 default_sample_rate: QtyAny::new(1.0, FREQ),
-                scheme: TimeScheme::Implicit,
+                scheme: TimeScheme::Explicit,
             },
         },
         &scenario,
