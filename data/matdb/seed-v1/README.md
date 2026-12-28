@@ -1661,6 +1661,16 @@ coefficient); and the NASA TP-3287 aluminum crystal heat-capacity rows at
 and the name keeps the handbook's EC-H19 designation rather than a modern 1350
 specification.
 
+`aluminum-8176-annealed-conductor-re28419-hb109-tp3287` is a building-wire
+aluminum over the same 0–100 °C. No open source with a resistivity curve for
+the AA-8000 alloys was found, so this one is composed. US Re. 28,419, the
+patent ASTM B800 names for alloy 8176, prints 61.4 % IACS for an annealed
+0.50 % Fe, 0.055 % Si wire; its two neighbouring examples print 61.2 % and
+61.5 %. The temperature coefficient lies midway between Handbook 109's EC-0
+(61.8 %) and EC-H19 (61.0 %) columns, as the conductivity does. Density and
+heat capacity are those of the EC-H19 card. The coefficient, the density and
+the heat capacity are assumptions about this alloy, not measurements of it.
+
 Two trial cards carry conductor metals past those spans, for a cold-conductor
 corner and for heating toward a short-circuit temperature (FE bead
 B-W1-MPSRC-01). `copper-rrr100-conductor-nbsir84-3007` is NBSIR 84-3007's

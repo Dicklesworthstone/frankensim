@@ -1,5 +1,5 @@
 //! FE bead B-W1-LINE-01: App. B.3 at each card point. The composed copper
-//! (MP-01) and aluminum (MP-02) conductor cards, compiled by the xtask
+//! (MP-01) and two aluminum (MP-02) conductor cards, compiled by the xtask
 //! binary, drive the FS-K3 `line` descriptor of the `acnet` verb.
 //!
 //! App. B.3 is a 12 AWG pair (3.31 mm2) running 30 m one way and carrying
@@ -17,7 +17,7 @@
 //! Source transport and consumer wiring only: not a wire, cable, ampacity or
 //! code finding.
 
-use super::aluminum_conductor::ALUMINUM;
+use super::aluminum_conductor::{ALUMINUM, ALUMINUM_8176, ANNEALED_8176, STATE_8176};
 use super::copper_conductor::{COPPER, RESISTIVITY, Wire, compile_card, curve};
 use super::fixture_dir;
 use std::path::{Path, PathBuf};
@@ -166,4 +166,5 @@ fn b3_drop_at_each_card_point_and_refusals_past_each_span() {
         272.15,
         374.15,
     );
+    card_points(&ALUMINUM_8176, ANNEALED_8176, STATE_8176, 272.15, 374.15);
 }

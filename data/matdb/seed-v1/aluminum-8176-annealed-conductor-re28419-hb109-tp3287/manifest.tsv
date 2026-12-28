@@ -1,0 +1,10 @@
+frankensim.matdb-manifest.v3
+pack_id	aluminum-8176-annealed-conductor-re28419-hb109-tp3287
+redistribution	permitted	Three measured conductivities and one composition from a United States patent, retained as scientific facts with attribution, and attributed values and derived curves from two US Government works, NBS Handbook 109 and NASA/TP-3287/REV1 (NTRS declares PUBLIC distribution and GOV_PUBLIC_USE_PERMITTED); no patent text or drawing, scanned table, logo or endorsement
+citation	R. J. Schoerner, Aluminum alloy wire, United States Reissue Patent 28,419 (1975; reissue of 3,512,221, 1970), Examples 8-11; https://patents.google.com/patent/USRE28419E/en. C. Peterson, J. L. Thomas and H. Cook, Aluminum Wire Tables, National Bureau of Standards Handbook 109 (1972), Abstract, printed pp.2-3 and Table 1 p.5 (EC-0 and EC-H19 columns); https://nvlpubs.nist.gov/nistpubs/Legacy/hb/nbshandbook109.pdf. McBride, B. J., Gordon, S., and Reno, M. A. (2001), Thermodynamic Data for Fifty Reference Elements, NASA/TP-3287/REV1, Table III.2 p.15 and Table I p.7; https://ntrs.nasa.gov/citations/20010021116
+license	Published-Scientific-Facts-Attribution-Retained+US-Government-NBS-Publication+NASA-NTRS-GOV_PUBLIC_USE_PERMITTED
+source	re28419-hb109	properties.tsv	material-tsv-v1
+source	nasa-tp3287	nasa-tp3287.tsv	material-tsv-v1
+axis	temperature	temperature	absolute-temperature
+axis	pressure	pressure	pressure
+axis	source-pressure-known	source-pressure-known	dimensional

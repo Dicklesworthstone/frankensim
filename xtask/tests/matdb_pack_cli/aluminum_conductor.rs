@@ -4,9 +4,11 @@
 //! reproduces its printed EC-H19 wire resistances there. The composed card
 //! carries the same resistivity, the handbook's 20 C density held constant as
 //! the handbook holds it, and NASA TP-3287's crystal heat capacity; the wire
-//! heater scene of `copper_conductor.rs` runs on it. Source transport and
-//! consumer wiring only: not a 1350 or AA-8000 card, wire, cable, ampacity or
-//! short-circuit model.
+//! heater scene of `copper_conductor.rs` runs on it. The building-wire card
+//! takes an AA 8176 conductivity from US Re. 28,419 and its temperature
+//! coefficient from between the handbook's two EC columns, and runs the same
+//! scene. Source transport and consumer wiring only: not a 1350 or AA 8030
+//! card, a specification limit, wire, cable, ampacity or short-circuit model.
 
 use super::common_material_acquisition::{close, compile, point};
 use super::copper_conductor::{
@@ -66,6 +68,42 @@ pub(super) const ALUMINUM: Wire = Wire {
     oracle_end_k: 361.166_951_044,
 };
 
+/// The building-wire card. US Re. 28,419 gives Examples 9, 10 and 11, one
+/// alloy annealed three ways, 61.4, 61.2 and 61.5 percent IACS; the card is
+/// Example 9. The original patent prints 16.6 percent for Example 8.
+pub(super) const ANNEALED_8176: &str = "aluminum-8176-annealed-conductor-re28419-hb109-tp3287";
+pub(super) const STATE_8176: [&str; 4] = [
+    "aluminum alloy 8176, electrical conductor",
+    "solid",
+    "annealed",
+    "0",
+];
+const RE28419_IACS_PERCENT: [f64; 3] = [61.4, 61.2, 61.5];
+const RE28419_EXAMPLE_8_MISPRINT: f64 = 16.6;
+/// NBS Handbook 109 Table 1 p.5, the EC-0 column at 61.8 percent IACS, as
+/// [`PRINTED_RHO`] is the EC-H19 column at 61.0 percent.
+const PRINTED_RHO_EC_0: [(f64, f64); 5] = [
+    (0.0, 0.025_622),
+    (15.0, 0.027_329),
+    (20.0, 0.027_898),
+    (25.0, 0.028_467),
+    (30.0, 0.029_036),
+];
+const ALPHA_20_EC_0_PER_K: f64 = 0.004_08;
+
+/// 0.30 V on the 8176 card. The end was computed before the run by a
+/// closed-form integral in rational arithmetic: 361.511510304 K (88.4 C).
+pub(super) const ALUMINUM_8176: Wire = Wire {
+    material: "aluminum_8176",
+    span_k: SPAN_K,
+    start_k: T20_K,
+    step_s: STEP_S,
+    step_slack: 0,
+    mass_kg: 5.406e-4,
+    volts: 0.30,
+    oracle_end_k: 361.511_510_304,
+};
+
 /// The handbook's equation rho20 [1 + a20 (T - 20)] in ohm m.
 fn equation(kelvin: f64) -> f64 {
     RHO_20_OHM_MM2_M * (1.0 + ALPHA_20_PER_K * (kelvin - T20_K)) * 1e-6
@@ -121,21 +159,18 @@ fn check_hb109() -> Table {
     rho
 }
 
-/// The composed card, compiled by the xtask binary as a named material state;
-/// its tables are HB109's and TP-3287's, and it answers on the common span.
-fn composed_card(directory: &std::path::Path, hb109_rho: &[(f64, f64)]) -> (Table, Table) {
-    let card = compile_card(
-        directory,
-        &ALUMINUM,
-        COMPOSED,
-        ["aluminum, EC-H19 electrical conductor", "solid", "H19", "0"],
-    );
+/// A composed card, compiled by the xtask binary as a named material state: its
+/// resistivity and heat capacity. The density is HB109's and the heat capacity
+/// TP-3287's, and the card answers on the common span.
+fn composed_card(
+    directory: &std::path::Path,
+    wire: &Wire,
+    slug: &str,
+    state: [&str; 4],
+) -> (Table, Table) {
+    let card = compile_card(directory, wire, slug, state);
     let claims = card.card().claims();
     let rho = curve(claims, RESISTIVITY);
-    assert_eq!(
-        rho, hb109_rho,
-        "the composed resistivity is the HB109 card's"
-    );
     assert_eq!(
         curve(claims, DENSITY),
         vec![(SPAN_K.0, DENSITY_20_KG_M3), (SPAN_K.1, DENSITY_20_KG_M3)],
@@ -160,7 +195,79 @@ fn composed_card(directory: &std::path::Path, hb109_rho: &[(f64, f64)]) -> (Tabl
 #[test]
 fn g1_g3_aluminum_card_heats_a_system_wire_to_its_own_quadrature() {
     let directory = fixture_dir();
-    let (rho, cp) = composed_card(&directory, &check_hb109());
+    let (rho, cp) = composed_card(
+        &directory,
+        &ALUMINUM,
+        COMPOSED,
+        ["aluminum, EC-H19 electrical conductor", "solid", "H19", "0"],
+    );
+    assert_eq!(
+        rho,
+        check_hb109(),
+        "the composed resistivity is the HB109 card's"
+    );
     close(DENSITY_20_KG_M3 * LENGTH_M * AREA_M2, ALUMINUM.mass_kg);
     heat_wire(&ALUMINUM, &directory, &rho, &cp);
+}
+
+/// Resistivity at 20 C [ohm mm2/m] of a conductivity in percent IACS, whose
+/// 100 percent is 1/58 ohm mm2/m.
+fn rho_20_of_iacs(percent: f64) -> f64 {
+    1.0 / 58.0 / (percent / 100.0)
+}
+
+/// Whether a resistivity line lies between Handbook 109's EC-0 and EC-H19
+/// columns at each temperature the handbook prints, and at least one printed
+/// digit away from both: a column's own line differs from it by the rounding.
+fn between_the_handbook_columns(rho_20: f64, alpha_20: f64) -> bool {
+    PRINTED_RHO_EC_0
+        .iter()
+        .zip(&PRINTED_RHO)
+        .all(|(&(celsius, low), &(_, high))| {
+            let value = rho_20 * (1.0 + alpha_20 * (celsius - 20.0));
+            low + 1e-6 < value && value < high - 1e-6
+        })
+}
+
+/// The 8176 card's resistivity, rebuilt from its two sources.
+fn check_8176_rho(rho: &[(f64, f64)]) {
+    let rho_20 = (rho_20_of_iacs(RE28419_IACS_PERCENT[0]) * 1e6).round() / 1e6;
+    close(rho_20, 0.028_080);
+    let alpha_20 = 0.5 * (ALPHA_20_EC_0_PER_K + ALPHA_20_PER_K);
+    let celsius = [
+        0.0, 15.0, 20.0, 25.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0, 90.0, 100.0,
+    ];
+    assert_eq!(rho.len(), celsius.len());
+    for (&(kelvin, value), celsius) in rho.iter().zip(celsius) {
+        close(kelvin, celsius + 273.15);
+        close(value, rho_20 * (1.0 + alpha_20 * (celsius - 20.0)) * 1e-6);
+    }
+    assert!(between_the_handbook_columns(rho_20, alpha_20));
+    for (percent, alpha) in [
+        (RE28419_EXAMPLE_8_MISPRINT, alpha_20),
+        (61.0, ALPHA_20_PER_K),
+        (61.8, ALPHA_20_EC_0_PER_K),
+        (RE28419_IACS_PERCENT[0], 2.0 * alpha_20),
+    ] {
+        assert!(
+            !between_the_handbook_columns(rho_20_of_iacs(percent), alpha),
+            "{percent} percent IACS with {alpha} per C passes for the 8176 card"
+        );
+    }
+    for percent in RE28419_IACS_PERCENT {
+        let spread = rho_20_of_iacs(percent) / rho_20 - 1.0;
+        assert!(
+            (-0.001_7..=0.003_4).contains(&spread),
+            "{percent} percent IACS is {spread} from the card"
+        );
+    }
+}
+
+#[test]
+fn g1_g3_building_wire_card_heats_a_system_wire_to_its_own_quadrature() {
+    let directory = fixture_dir();
+    let (rho, cp) = composed_card(&directory, &ALUMINUM_8176, ANNEALED_8176, STATE_8176);
+    check_8176_rho(&rho);
+    close(DENSITY_20_KG_M3 * LENGTH_M * AREA_M2, ALUMINUM_8176.mass_kg);
+    heat_wire(&ALUMINUM_8176, &directory, &rho, &cp);
 }
