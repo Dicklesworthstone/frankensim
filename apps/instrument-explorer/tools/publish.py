@@ -210,11 +210,11 @@ def main() -> None:
     for name, (w, hgt) in {"og.png": (1200, 630), "twitter.png": (1200, 600)}.items():
         src = APP / "share" / name
         if not src.is_file():
-            sys.exit(f"missing {src}: render it from tools/share/og.html (see the README)")
+            sys.exit(f"missing {src}: render it with tools/share/render.mjs (see the README)")
         copy_if_newer(src, out / "share" / name)
         share.append((f"share/{name}", f"{URL}share/{name}?v={hashlib.sha256(src.read_bytes()).hexdigest()[:10]}", w, hgt))
-    alt = ("A spectrogram of a simulated trumpet fanfare above one of the same notes played on a real trumpet, with "
-           "their pitch and loudness traced beneath: Instruments computed from physics, played next to the real thing.")
+    alt = ("Instruments computed from physics, played next to the real thing. Beside gold and teal trumpets, stacked "
+           "spectrograms show a simulated fanfare above and the same notes recorded on a real trumpet below.")
     (_, og_url, ow, oh), (_, tw_url, _, _) = share
     tags = [f'<link rel="canonical" href="{URL}">', f'<meta property="og:url" content="{URL}">',
             '<meta property="og:type" content="website">', '<meta property="og:site_name" content="FrankenSim">',
@@ -222,7 +222,7 @@ def main() -> None:
             f'<meta property="og:image:width" content="{ow}">', f'<meta property="og:image:height" content="{oh}">',
             f'<meta property="og:image:alt" content="{alt}">', '<meta name="twitter:card" content="summary_large_image">',
             '<meta name="twitter:title" content="Instrument tests · FrankenSim">',
-            '<meta name="twitter:description" content="Physics-simulated instruments next to real recordings, with every note measured: pitch, timbre, noise, attack.">',
+            '<meta name="twitter:description" content="Physics-simulated instruments next to real recordings, graded on pitch, timbre, noise and attack.">',
             f'<meta name="twitter:image" content="{tw_url}">', f'<meta name="twitter:image:alt" content="{alt}">']
     page = page.replace(marker, "\n  ".join(tags) + f"\n  {marker}", 1)
     (out / "index.html").write_text(page)

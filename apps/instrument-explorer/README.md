@@ -575,10 +575,12 @@ python3 apps/instrument-explorer/tools/publish.py   # dist-cf/instrument-tests/:
 npx wrangler deploy --config apps/instrument-explorer/cloudflare/wrangler.jsonc
 ```
 
-The share cards (`share/og.png` 1200x630, `share/twitter.png` 1200x600) are drawn from one phrase's
-real analysis by `python3 apps/instrument-explorer/tools/share/card.py` (default the trumpet fanfare,
-`--phrase`/`--title` for another; it needs Google Chrome). Re-run it after a phrase re-render so the
-card shows the current sound; `publish.py` refuses to run without both images.
+The share cards (`share/og.png` 1200x630, `share/twitter.png` 1200x600) show the spectrograms of the
+trumpet fanfare, simulated above and recorded below. `node tools/share/render.mjs` draws both beside
+itself (it needs ImageMagick 7 and the `next` package); copy them to `share/`. The spectrograms are
+packed in the script: after a phrase re-render, `node tools/share/render.mjs --check-site <built site>`
+says whether they are still the page's. `publish.py` refuses to run without both images.
+`tools/share/card.py` photographs the earlier design, `og.html`, for any other phrase.
 
 `publish.py` converts every FLAC the data points at to AAC (`.m4a`, Apple's encoder, 160 kbit/s).
 It drops the audio of recordings that may not be redistributed, rewrites licence texts to say what
