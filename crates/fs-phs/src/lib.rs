@@ -100,6 +100,7 @@ pub use newton::{
     arithmetic_rounding_floor,
 };
 
+pub mod genset;
 pub mod wound_field;
 mod zk;
 pub use zk::{

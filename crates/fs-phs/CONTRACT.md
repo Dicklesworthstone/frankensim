@@ -968,6 +968,29 @@ No claim: the DC offset, saturation, an unbalanced load, the winding's
 resistance, the change of the reactances and of the field's voltage with
 speed, derating, or a value the datasheet does not state.
 
+## Generator set (`genset`, FE B-W2-ACNET-RMS.2)
+
+`genset::Genset::new` puts a voltage regulator with its exciter and a governor
+with its engine on a `WoundFieldMachine`. `rates` moves seven states: the rotor's
+three currents, the field voltage, the regulator's integral part, the speed and
+the engine's torque. `equilibrium` is the steady state at the set voltage for a
+current, `frequency_hz` the terminals' frequency, and `field_ceiling_v` the most
+field voltage at a terminal voltage, which for a shunt machine falls with it.
+
+The regulator needs an integral part, so it holds its set voltage; the governor
+needs a droop. The integral part stops while the ceiling or zero holds the field.
+A load that takes more field or more torque than there is, or drives the shaft,
+is `OutOfDomain`. Nothing here integrates, and no state of charge is a state.
+
+`tests/genset.rs` runs a set on an isolated resistive load: at rest; after a
+small step against `e^(A t)` with `A` by hand, where the difference falls with the
+square of the step; the shaft and governor alone against their damped
+oscillation; a doubled load against a separate program; and a shunt machine whose
+field runs out where a PMG machine's does not.
+
+No claim: a set voltage that falls with speed, a turbocharger, fuel limits beyond
+one lag and one ceiling, an unbalanced load, or what `wound_field` leaves out.
+
 ## Photovoltaic modules (`pv`, FE B-W2-PV.1)
 
 `pv::PvModule::fit` turns one module's datasheet into the five-parameter
