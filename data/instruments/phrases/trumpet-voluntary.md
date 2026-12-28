@@ -181,8 +181,8 @@ Last the weights were read beside the player, on the bell's sound alone and at e
 both channels of the recording. The boards and the walls lift the C5 at that place. Three C5s are blown more softly for it, by about 5 dB
 in the list. Three quick notes of the flourish at 4.7 s were practised once more for the same place: the F4 and the D5 are struck more
 lightly, the B♭4 harder. Where the page opens, 0.5 m lower, 119 notes were then weighed against the notes within 1.6 s of them, and 20
-notes were blown harder or softer for it, by 1.2 to 3.4 dB in the list. They miss the recording's weights by 1.3 dB (rms), and the
-recording's own two channels lie 1.7 dB apart. E♭5 and G5 come 2 dB too weak there and E5 2 dB too strong.
+notes were blown harder or softer for it, by 1.2 to 3.4 dB in the list. They miss the recording's weights by 1.2 dB (rms), and the
+recording's own two channels lie 1.7 dB apart. E♭5 and G5 come 1.6 and 2.5 dB too weak there and E5 1.7 dB too strong.
 
 A trumpet that is blown harder sounds brighter, so the tone also tells how hard a note was blown. From 47 s on, the breath of 20 single
 notes follows how bright each one is in the recording beside other notes of its name. The same was tried before 47 s and dropped,
@@ -216,8 +216,8 @@ and 1 and 3 dB from 5 to 8 kHz, over the brightest fortissimo that the Universit
 these lips are was chosen by listening, among 1.3, 1.45 and 1.6 times, when all lips of the call were still as heavy as the tune's. The
 held high F at 3.6 s has the call's light lips. It stands 1.5 dB over that fortissimo from 3 to 5 kHz and 0.5 dB from 5 to 8 kHz. With
 lips 1.3 times as heavy it stood under it. The lighter ones were called nearer to the recording in 19 of 24 answers, each of them marked
-as a guess. In the church the three notes' harmonics from 5 to 10 kHz, against those from 0.3 to 3 kHz, stand 1, 1 and 3 dB under the
-recorded ones. With the heavier lips the F stood 8 dB under.
+as a guess. Where the page opens, the three notes' harmonics from 5 to 10 kHz, against those from 0.3 to 3 kHz, stand 4, 3 and 3 dB under
+the recorded ones. The heavier lips take another 5 dB from the F.
 
 The tune's four low Fs, at 15.7, 16.4, 17.2 and 53.1 s, are played with lips that rest twice as far apart as on the rule in the table
 below, and reach 30 % farther into the cup. The wider gap was looked for beside the trumpet in the dead room, because the low F was the
@@ -254,7 +254,8 @@ A held note comes in more softly beside the player than in front of the bell, be
 strongly than the straight sound arrives. So the openings were read again beside the player, 1.7 m above the boards: the level from
 10 to 50 ms after the written start against that of the 0.3 s after it, between 0.7 and 6 kHz. From the 17th second on, 19 held notes
 open stronger for it, by 80 % of what they lacked beside the recording. Before that AI models that can hear preferred the softer openings
-in 11 of 16 judgements, so those stayed. In the middle case the 44 notes of 0.28 s and more open 1.7 dB softer than the recorded ones.
+in 11 of 16 judgements, so those stayed. Where the page opens, the 44 notes of 0.28 s and more begin 0.8 dB softer than the recorded
+ones in the middle case.
 
 Last comes the question when a note has found its pitch. On the solved flow at the bell each vibration is compared with the one before
 it. A note has settled when the two are alike (a correlation above 0.93) and as long as the written note asks, within 45 cents. Half of
@@ -292,7 +293,7 @@ under the trumpet, and these finer readings are left out.
 | Breath as the tongue lets go | 35 % above the note's own where nothing else is written, gone after 0.04 s. None in the opening call but on its low Fs | chosen on the model alone; without it the high F of the tune speaks 75 ms late, and light lips speak at once. How much stronger or weaker it is on each tongued note is read from the recording |
 | Opening of a held note | grows to full strength in 0.08 s, from 1.9 dB under it where nothing could be read | read from the recording, note by note; the time is one value for all |
 | Breath inside a short tongued note | falls by 14 % from 0.02 s after the onset to the end, on notes under 0.28 s | read from the recording, one value for all: there such a note is brightest 0.03 to 0.06 s after its start and then loses 2 to 4 dB above 3 kHz |
-| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 31 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording, with the slow drift of the pitch under them. How far a tension bends each note (2.0 to 3.7 cents for one percent, up to 5.0 with the light lips of the call) was measured on the model alone. So was how the breath follows: on each pitch in the way that lets the tone from 0.7 to 10 kHz pulse least. The church blurs a swing of pitch, so the lips swing farther than a listener hears. How much farther was set note by note and swing by swing, until two microphones beside the player, 1.7 m above the boards, heard the swing that the recording's two channels have. In the middle case it was 4.0 and 5.1 cents there (rms, 3 to 9 swings a second), and 4.4 and 5.2 in the recording. Where the page opens, the 27 long notes of the tune swing by 7.1 and 5.2 cents, and by 5.3 and 6.5 in the recording, all four read from the second to the fifth harmonic. The low F at 17.2 s is left to the general rule. In the recording its pitch rises a little, and lips asked for that rise (9 cents) vibrate here in groups of three unequal cycles, which sounds rough |
+| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 31 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording, with the slow drift of the pitch under them. How far a tension bends each note (2.0 to 3.7 cents for one percent, up to 5.0 with the light lips of the call) was measured on the model alone. So was how the breath follows: on each pitch in the way that lets the tone from 0.7 to 10 kHz pulse least. The church blurs a swing of pitch, so the lips swing farther than a listener hears. How much farther was set note by note and swing by swing, until two microphones beside the player, 1.7 m above the boards, heard the swing that the recording's two channels have. In the middle case it was 4.0 and 5.1 cents there (rms, 3 to 9 swings a second), and 4.4 and 5.2 in the recording. Where the page opens, the 27 long notes of the tune swing by 6.1 and 6.9 cents, and by 5.3 and 6.5 in the recording, all four read from the second to the fifth harmonic. The low F at 17.2 s is left to the general rule. In the recording its pitch rises a little, and lips asked for that rise (9 cents) vibrate here in groups of three unequal cycles, which sounds rough |
 | Letting a note go | the breath begins to fall when 60 % of the note has passed, but no sooner than 0.22 s before the written end, or 0.16 s on a note whose swell is read. It is gone 0.06 s after the end | chosen so that a held note loses its sound above 2.5 kHz nearly as late as in the recording |
 | Lean at the start of a held note | 3.6 % more breath, strongest 0.12 s after the onset | read from the recording, one value for all notes over 0.45 s. There a held note stands 2.8 dB over its middle from 5 to 11 kHz for its first 0.2 s, and has settled after 0.4 s |
 | Breath in a trill | one breath through the whole trill, stronger than on other notes, and stronger and weaker over several notes. The valves change the note. It is 12 % stronger in the first way of the next row, and 17 % stronger in the second | rule; the breathing muscles do not follow ten notes a second. The extra breath belongs to the closer lips of the next row. How much it is was read from the recording. With the 17 % those two trills weigh as much beside the rest of the piece as they do there, within 1.5 dB in the mean of the two, in four bands from 0.35 to 9 kHz. With both values the five trills stand 0.7 dB over the notes around them (0.7 to 6 kHz), and in the recording's two channels 0.6 and 0.3 dB |
@@ -329,10 +330,10 @@ ten.
 
 ## The church
 
-The four seats lie in a church of 18 by 44 by 16 m. The player stands on a bare wooden platform, 18 by 12 m, and turns across the
+The four seats lie in a church of 26 by 64 by 22 m. The player stands on a bare wooden platform, 26 by 12 m, and turns across the
 church. The bell is 1.5 m above the boards and 8 m from the wall behind the platform. It points at the side wall 10 m away and 8 degrees
-towards the floor. Its beam is the field of the solved bell in open air. A trumpet sends its high harmonics straight ahead, so a listener
-to the side hears a darker trumpet and less of each tongue stroke.
+towards the floor. The other side wall is 16 m behind it. Its beam is the field of the solved bell in open air. A trumpet sends its high
+harmonics straight ahead, so a listener to the side hears a darker trumpet and less of each tongue stroke.
 
 The page opens beside the player: two microphones 1.5 m from the bell and 1.2 m above the boards, on the side of the wall behind the
 platform and behind the bell, 117 degrees off its axis. A second pair stands 1.8 m from the bell and 38 degrees off its axis. A third stands 4.2 m
@@ -343,6 +344,9 @@ nearness to the recording. The place and the breath belong together, because a t
 there. A model hears a stretch of the recording, then the same stretch solved in two ways, equally loud and under letters drawn at
 random, and says which of the two is nearer. A model that hears no difference guesses. To test the method, the recording's own second
 microphone was put against the solved trumpet. All 24 answers named the recording.
+
+The breath, the angle and the height were chosen first, in a church of 18 by 44 by 16 m with the same surfaces. The size of the church
+was chosen last.
 
 The opening call, the first six seconds, is played by the trumpet alone in the recording too. Its breath was asked while it still had
 the tune's lips, and the light lips were then given the breath that makes each note as loud. Six stretches of it and four models give
@@ -378,7 +382,7 @@ recording the low harmonics of the call stand about 4 dB higher over the tune th
 In the tune the angles sound much alike. The height matters more. The boards mirror the sound, so a microphone near the bell hears each
 note twice, once straight and once off the floor. On some harmonics the two add up, on others they cancel, and which ones depends on the
 height. In the trills the bell sends out the first harmonics of C5 and D5 within 1 dB of each other. At 1.7 m above the boards and 106
-degrees the church makes the C5's 7 dB stronger than the D5's, at 1.2 m and 117 degrees 1 dB stronger. A trill goes to and fro between
+degrees that church makes the C5's 7 dB stronger than the D5's, at 1.2 m and 117 degrees 1 dB stronger. A trill goes to and fro between
 these two notes, so at the one height every lower note sticks out, and at the other hardly. Most of this is the floor: the straight sound
 and its one echo off the boards alone put the C5 7 dB above the D5 at 1.7 m and 2 dB below it at 1.2 m. In neither channel of the
 recording is the C5's the stronger one.
@@ -399,19 +403,46 @@ and three stretches of the call without it. In the trills only the left micropho
 
 Only the place at 117 degrees is put nearer in all three, so the page opens there.
 
-At that place the platform was heard under a heavy carpet as well, against the bare boards. From 500 Hz up a carpet sends back less of
-the sound: at 1 kHz it keeps half of it, the boards a fifth. It was put nearer in the trills (10 of 16) and in the tune (41 of 64), but
-not in the call (9 of 24, and in the right microphone none of 12), which lost bite and shimmer with it. So the boards stay bare.
+Closer to the bell the floor's echo is weaker beside the straight sound and cancels less of it. Several such places were heard against the
+one at 117 degrees. These two were heard in the trills, the tune and the call, in both microphones:
 
-Two larger churches were set against this one with the recording's organ under both, the listener 1.7 m high at 106 degrees. One of 26 by
-64 by 22 m with the same surfaces was put nearer in 15 of 36 comparisons, one of 22 by 54 by 19 m panelled in wood in 11 of 36.
+| Place closer to the bell | Trills | Tune | Call |
+|---|---|---|---|
+| 1.0 m away, 1.8 m high, 121 degrees | 15 of 40 | 41 of 72 | 8 of 24 |
+| 1.2 m away, 2.0 m high, 107 degrees | 15 of 40 | 30 of 64 | 15 of 24 |
 
-Readings of the opening agree with the place. All its notes together stand within 3.6 dB of the recording's balance in five bands from
-300 Hz to 9 kHz, when the mean level is set equal. What the church holds 50 to 200 ms after a note is 1 to 3 dB over the recording's
-from 300 Hz to 4.6 kHz, and 4.5 dB over it from there to 9 kHz. The recording's own two channels lie up to 3.4 dB apart in the first
-reading and 3.0 dB in the second. Nearer to the bell's axis the gaps between the notes are too dry.
+Neither is put nearer in all three.
 
-The times, strengths and tongue strokes in the note list were first read in a smaller church of the same kind.
+Last the church itself was changed around that place, with the same performance in both versions. The first four rows were heard against
+the church of 18 by 44 by 16 m with bare boards, the last against the one of 26 by 64 by 22 m. The carpet's trills were heard in the right
+microphone only.
+
+| Church | Trills | Tune | Call |
+|---|---|---|---|
+| 18 by 44 by 16 m, a heavy carpet on the platform | 10 of 16 | 41 of 64 | 9 of 24 |
+| the same, chairs and music stands on the boards | | 22 of 48 | 13 of 24 |
+| the same, draperies of velour on the wall behind the platform | 21 of 40 | 41 of 64 | 8 of 24 |
+| **26 by 64 by 22 m, the same surfaces** | **27 of 40** | **41 of 64** | **13 of 24** |
+| the same, a carpet on the wall behind the platform | 22 of 40 | 37 of 64 | 8 of 24 |
+
+Cloth near the player brings the tune nearer and takes the call farther away. The larger church brings the tune nearer and leaves the call
+as it is. In both churches the two walls nearest the bell are 8 and 10 m from it. In the larger one the ceiling, the other side wall and the
+end of the nave are farther off and answer later and more weakly, so the sound drops at once when a note stops. What is left then fades
+slowly, because the sound travels farther from one wall to the next. The recording does the same. After a note of the call its octave from
+2.8 to 5.6 kHz stands 7.2 dB under the note between 40 and 80 ms, and 8.7 dB between 130 and 200 ms. In the church of 26 by 64 by 22 m
+these are 4.9 and 8.4 dB, in the one of 18 by 44 by 16 m 3.1 and 7.0 dB.
+
+The place and the church belong together. For a listener 1.7 m high at 106 degrees, with the recording's organ under both, a church of 26
+by 64 by 22 m with the same surfaces was put nearer than the smaller one in only 15 of 36 comparisons, and one of 22 by 54 by 19 m
+panelled in wood in 11 of 36.
+
+Readings of the opening agree with the choice. What the church holds 50 to 200 ms after a note lies within 1.1 dB of the recording's
+from 300 Hz to 4.6 kHz, and 2.5 dB over it from there to 9 kHz. All the notes together stand within 4.2 dB of the recording's balance in
+five bands from 300 Hz to 9 kHz, when the mean level is set equal. The recording's own two channels lie up to 3.0 dB apart in the first
+reading and 3.4 dB in the second.
+
+The times, strengths, starts and vibrato in the note list were read in smaller churches of the same kind. So were the figures in the table
+of the player, except those for the place where the page opens.
 
 The walls are brick, the floor in front of the platform carries pews with people in them, and the ceiling is plaster on lath. Each
 absorbs as table 15.1 of D. E. Hall's *Musical Acoustics* says (2nd edition, as printed at
@@ -424,17 +455,17 @@ church follows both: the mirrored paths one by one, the scattered ones as rays. 
 fine detail of the wave is not.
 
 Two microphones stand 42 cm apart at each seat. The table gives the time in which the sound falls by 60 dB, and how much weaker the
-first 5 ms are than everything that follows. They hold the straight sound from the bell and, close by, the platform's first echo. Two
-values are those of the two microphones, and a minus sign means that the first 5 ms are the stronger. When the recording's last note
-stops, it falls by 60 dB in 3.9, 2.6, 3.3, 2.4 and 2.2 s in the octaves around 375 and 750 Hz and 1.5, 3 and 6 kHz. All seats share one
-gain, so the seat down the nave is much quieter.
+first 5 ms are than everything that follows. They hold the straight sound from the bell and the platform's first echo, except close by,
+where that echo comes 5.4 ms after the straight sound. Two values are those of the two microphones, and a minus sign means that the first
+5 ms are the stronger. When the recording's last note stops, it falls by 60 dB in 3.9, 2.6, 3.3, 2.4 and 2.2 s in the octaves around 375
+and 750 Hz and 1.5, 3 and 6 kHz. All seats share one gain, so the seat down the nave is much quieter.
 
 | Seat | 250 Hz | 1 kHz | 4 kHz | First 5 ms under the rest |
 |---|---|---|---|---|
-| To the side, 1.5 m (where the page opens) | 4.0 and 4.1 s | 3.0 and 3.1 s | 2.1 and 2.0 s | −1.4 and −1.5 dB |
-| Close by, 1.8 m | 3.7 and 4.3 s | 3.0 and 2.8 s | 2.0 and 1.9 s | −3.0 and −4.9 dB |
-| In front, 4.2 m | 3.0 and 2.2 s | 3.1 and 3.0 s | 2.1 s | −2.9 dB |
-| In the nave, 10 m | 4.1 s | 3.1 s | 2.0 and 2.1 s | 13.1 dB |
+| To the side, 1.5 m (where the page opens) | 5.5 and 5.6 s | 3.9 and 3.8 s | 2.4 and 2.5 s | −4.6 and −4.7 dB |
+| Close by, 1.8 m | 5.1 s | 3.7 and 3.6 s | 2.1 and 2.0 s | −4.9 and −6.8 dB |
+| In front, 4.2 m | 5.3 and 5.6 s | 3.7 and 4.0 s | 2.1 s | −5.7 and −5.5 dB |
+| In the nave, 10 m | 5.2 s | 3.8 and 3.9 s | 2.5 s | 9.4 and 9.3 dB |
 
 ## Playing it yourself
 
@@ -477,4 +508,6 @@ names these differences, the most audible first:
   seconds.
 - The tone is narrower and more nasal than the recorded trumpet's, and some low notes sound hollow. In the tune the highest harmonics
   are too weak: from 5 to 10 kHz, against its own middle, a held note stands about 6 dB under the recorded one and a quick note 10 dB.
+  For a test, a filter raised the tune by 6 dB from 5 to 6.4 kHz and by 4 dB above, for the listening models only. They put that version
+  nearer in 28 of 64 answers and marked 61 of the 64 as guesses.
 - The sound stays close and sharply outlined, where the trumpeter's softens into the church. Notes end too tidily.
