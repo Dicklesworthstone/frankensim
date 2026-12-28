@@ -1,0 +1,12 @@
+frankensim.matdb-source.v1
+observation	weighed	High-density polyethylene, Du Pont Alathon Type III	Table 3, printed p. 23, specific gravity	Printed as 0.95 and the same for every specimen of the batch. Multiplied by 1000 kg/m3. The report gives it 0.5 percent; 0.3 percent is added here because it does not say how warm the plastic and the water were.
+observation	pulled	High-density polyethylene, Du Pont Alathon Type III	Table 3, printed p. 23, static tests	Dumb-bell specimens to ASTM D 638-61T, cut from one batch, a quarter inch thick, pulled at a strain rate of 0.175 per minute, at a room temperature of nominally 75 F without special control. The report states no moisture and no age of the plastic. Young's modulus is the slope of the curve at its origin. The yield strength is the printed yield point. Each number is the mean of 3 (modulus) and 2 (strength) specimens. Its half-width is 5 percent, the most the authors expect, or more where a specimen lies farther from the mean; the authors give no confidence. Printed in psi.
+scalar	density	weighed	density	950	kg/m3	constant
+uncertainty	density	relative	0.008	1	not-given	-
+validity	density	source_temperature_known	0	0	1
+scalar	young-modulus	pulled	young_modulus	985.95	MPa	constant
+uncertainty	young-modulus	relative	0.063	1	not-given	-
+validity	young-modulus	temperature	297	298	K
+scalar	yield-strength	pulled	tensile_yield_strength	21.925	MPa	constant
+uncertainty	yield-strength	relative	0.05	1	not-given	-
+validity	yield-strength	temperature	297	298	K

@@ -1,0 +1,9 @@
+frankensim.matdb-source.v1
+observation	weighed	Acetal homopolymer (polyoxymethylene), Du Pont Delrin, grade not stated	Table 12, printed p. 32, specific gravity	Printed as 1.43 and the same for every specimen of the batch. Multiplied by 1000 kg/m3. The report gives it 0.5 percent; 0.3 percent is added here because it does not say how warm the plastic and the water were.
+observation	pulled	Acetal homopolymer (polyoxymethylene), Du Pont Delrin, grade not stated	Table 12, printed p. 32, static tests	Dumb-bell specimens to ASTM D 638-61T, cut from one batch, a quarter inch thick, pulled at a strain rate of 0.175 per minute, at a room temperature of nominally 75 F without special control. The report states no moisture and no age of the plastic. The tensile strength is the printed ultimate strength. Each number is the mean of 3 specimens. Its half-width is 5 percent, the most the authors expect, or more where a specimen lies farther from the mean; the authors give no confidence. Printed in psi. The stiffness is left out: five runs gave 674, 674, 657, 657 and 589 thousand psi, 4.1 to 4.6 GPa; the last is the authors' repetition on a beam specimen, made to eliminate the influence of bending. Another maker's acetal homopolymer has 3.4 GPa (bundle ensinger-tecaform-ad-natural).
+scalar	density	weighed	density	1430	kg/m3	constant
+uncertainty	density	relative	0.008	1	not-given	-
+validity	density	source_temperature_known	0	0	1
+scalar	tensile-strength	pulled	tensile_strength	75.383	MPa	constant
+uncertainty	tensile-strength	relative	0.05	1	not-given	-
+validity	tensile-strength	temperature	297	298	K

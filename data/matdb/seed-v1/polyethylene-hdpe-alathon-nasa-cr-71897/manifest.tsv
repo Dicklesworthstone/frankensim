@@ -1,0 +1,11 @@
+frankensim.matdb-manifest.v3
+pack_id	polyethylene-hdpe-alathon-nasa-cr-71897
+redistribution	permitted	NASA NTRS record 19660014538 declares distribution PUBLIC and copyright determination GOV_PUBLIC_USE_PERMITTED; a contractor's report; retain NASA-CR-71897, the table number and the authors
+citation	William M. Laird, Frank J. Cimprich, Gunter Kappler and William T. Mason, Jr., An Experimental Investigation of the Mechanical Properties of a Selected Group of Plastic Materials, University of Pittsburgh for NASA, NASA-CR-71897, Table 3, printed p. 23; https://ntrs.nasa.gov/citations/19660014538
+license	NASA-NTRS-GOV_PUBLIC_USE_PERMITTED
+source	nasa-cr-71897	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	tensile_yield_strength	tensile-yield-strength	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	source_temperature_known	source-temperature-known	dimensional

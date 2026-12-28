@@ -1,0 +1,24 @@
+frankensim.matdb-source.v1
+observation	weighed	Polycarbonate, General Electric Lexan, grade not stated	Table 9, printed p. 29, specific gravity	Printed as 1.20 and the same for every specimen of the batch. Multiplied by 1000 kg/m3. The report gives it 0.5 percent; 0.3 percent is added here because it does not say how warm the plastic and the water were.
+observation	pulled	Polycarbonate, General Electric Lexan, grade not stated	Table 9, printed p. 29, static tests	Dumb-bell specimens to ASTM D 638-61T, cut from one batch, a quarter inch thick, pulled at a strain rate of 0.175 per minute, at a room temperature of nominally 75 F without special control. The report states no moisture and no age of the plastic. Young's modulus is the slope of the curve at its origin. The yield strength is the printed yield point. Each number is the mean of 4 (modulus) and 4 (strength) specimens. Its half-width is 5 percent, the most the authors expect, or more where a specimen lies farther from the mean; the authors give no confidence. Printed in psi. Two specimens broke at 9200 and 9040 psi, below the yield point.
+observation	sideways	Polycarbonate, molded: Merlon (Nielsen 1965, two specimens) and Lexan (Parmley 1966)	NBS Monograph 132, graphs on pp. 792 and 793	Read from the graphs: Nielsen's points at 295 K lie from 0.351 to 0.389, the higher ones below 1500 psi; Parmley has 0.395 at 295 K. The value is the middle of that range and the half-width reaches both ends.
+observation	conducting	Polycarbonate, not stretched: Lexan and others	NBS Monograph 132, graph on p. 808 and table on p. 809	Read from the graph: the middle between the lowest and the highest of four series (Bil' 1964, Steere 1966, Knappe 1960, Eiermann 1965), 0.174 to 0.240 at 300 K and 0.201 to 0.266 at 390 K. The half-width reaches all four and the thirteen values of the table, 0.19 to 0.234 at 298 K. The laboratories differ by more than any one of them states; most makers print 0.19 to 0.20.
+observation	heated	Lexan polycarbonate, powder and crystallized	NBS Monograph 132, graphs on pp. 806 and 807, table on p. 809; O'Reilly, Karasz and Bair 1964, adiabatic calorimeter	Read from the straight line of O'Reilly below 400 K, to about 0.01 J/(g K). Dainton 1962, a second calorimeter, lies within 1.5 percent of it at 300 and 310 K. The half-width also reaches Berlot 1966 and the table's 1.17 to 1.26 at 298 K. Left out: Streib 1960, 1.08 from 300 to 370 K, and Bil' 1964, worked out from a diffusivity, 0.8 to 1.25.
+scalar	density	weighed	density	1200	kg/m3	constant
+uncertainty	density	relative	0.008	1	not-given	-
+validity	density	source_temperature_known	0	0	1
+scalar	young-modulus	pulled	young_modulus	2337.3	MPa	constant
+uncertainty	young-modulus	relative	0.05	1	not-given	-
+validity	young-modulus	temperature	297	298	K
+scalar	yield-strength	pulled	tensile_yield_strength	65.087	MPa	constant
+uncertainty	yield-strength	relative	0.05	1	not-given	-
+validity	yield-strength	temperature	297	298	K
+scalar	poisson-ratio	sideways	poisson_ratio	0.373	1	constant
+uncertainty	poisson-ratio	absolute	0.022	1	not-given	-
+validity	poisson-ratio	temperature	295	298	K
+curve	conductivity	conducting	thermal_conductivity	temperature	K	W/m/K	290:0.205,300:0.207,330:0.217,360:0.224,390:0.233	linear
+uncertainty	conductivity	relative	0.17	1	not-given	-
+validity	conductivity	temperature	290	390	K
+curve	heat-capacity	heated	specific_heat_capacity	temperature	K	J/kg/K	290:1162,300:1200,350:1386,390:1536	linear
+uncertainty	heat-capacity	relative	0.07	1	not-given	-
+validity	heat-capacity	temperature	290	390	K

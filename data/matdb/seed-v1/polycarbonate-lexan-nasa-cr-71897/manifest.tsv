@@ -1,0 +1,14 @@
+frankensim.matdb-manifest.v3
+pack_id	polycarbonate-lexan-nasa-cr-71897
+redistribution	permitted	NASA NTRS record 19660014538 declares distribution PUBLIC and copyright determination GOV_PUBLIC_USE_PERMITTED; a contractor's report; retain NASA-CR-71897, the table number and the authors; NBS Monograph 132 is a work of the United States government
+citation	William M. Laird, Frank J. Cimprich, Gunter Kappler and William T. Mason, Jr., An Experimental Investigation of the Mechanical Properties of a Selected Group of Plastic Materials, University of Pittsburgh for NASA, NASA-CR-71897, Table 9, printed p. 29; https://ntrs.nasa.gov/citations/19660014538. Poisson's ratio, conductivity and heat capacity: R. E. Schramm, A. F. Clark and R. P. Reed, NBS Monograph 132 (1973), pp. 792, 793, 806 to 809; https://nvlpubs.nist.gov/nistpubs/Legacy/MONO/nbsmonograph132.pdf
+license	NASA-NTRS-GOV_PUBLIC_USE_PERMITTED
+source	nasa-cr-71897	properties.tsv	material-tsv-v1
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	tensile_yield_strength	tensile-yield-strength	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	source_temperature_known	source-temperature-known	dimensional

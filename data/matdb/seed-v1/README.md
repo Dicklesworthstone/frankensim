@@ -5439,13 +5439,80 @@ explain it: 1401 kg/m3 for FSRI's PET, 1409 here; 927 for its LDPE, 923 here.
 
 For plates of a few millimetres take the cards above. The other hard sheets read
 low as well: polycarbonate 0.167 at 23 C against the maker's 0.20
-(`covestro-makrolon-2405`), PETG 0.148 against 0.290 for a printed plate
-(`formfutura-petg-a1-plate`), high-density polyethylene 0.266 at 20 C against 0.457
+(`covestro-makrolon-2405`), PETG 0.148 against 0.198 for a printed disc
+(`zortrax-z-petg-printed-solid-2025`), high-density polyethylene 0.266 at 20 C against 0.457
 in the review. Foams and loose fills insulate so well that the same resistance
 hardly counts.
 
 ```bash
 cargo run -p xtask -- matdb-catalog --search eiermann --property thermal-conductivity --at temperature=323.15
+```
+
+## Density, stiffness and strength of eight plastics
+
+What a molded or machined plastic part weighs and how far it gives: one batch each, cut into
+dumb-bells and pulled at the University of Pittsburgh for NASA
+([NASA-CR-71897](https://ntrs.nasa.gov/citations/19660014538), tests of 1965). NASA permits
+public use.
+
+| Bundle | Density, kg/m3 | Young's modulus, GPa | Strength, MPa |
+| --- | ---: | ---: | ---: |
+| [`polyethylene-hdpe-alathon-nasa-cr-71897`](polyethylene-hdpe-alathon-nasa-cr-71897/manifest.tsv) | 950 | 0.99 | 21.9, yield |
+| [`polypropylene-dow-nasa-cr-71897`](polypropylene-dow-nasa-cr-71897/manifest.tsv) | 902 | 2.00 | 35.9 |
+| [`polycarbonate-lexan-nasa-cr-71897`](polycarbonate-lexan-nasa-cr-71897/manifest.tsv) | 1200 | 2.34 | 65.1, yield |
+| [`acrylic-plexiglas-nasa-cr-71897`](acrylic-plexiglas-nasa-cr-71897/manifest.tsv) | 1190 | 3.16 | 73.5 |
+| [`pvc-rigid-boltaron-6200-nasa-cr-71897`](pvc-rigid-boltaron-6200-nasa-cr-71897/manifest.tsv) | 1430 | 3.26 | 62.5, yield |
+| [`polystyrene-styron-nasa-cr-71897`](polystyrene-styron-nasa-cr-71897/manifest.tsv) | 1050 | 3.32 | 43.2 |
+| [`nylon-101-nasa-cr-71897`](nylon-101-nasa-cr-71897/manifest.tsv) | 1120 | left out | 57.9 |
+| [`acetal-delrin-nasa-cr-71897`](acetal-delrin-nasa-cr-71897/manifest.tsv) | 1430 | left out | 75.4 |
+
+The numbers hold at 75 F (24 C), for a pull that lasts seconds. Plastics creep: under a load
+that stays, a part gives more. Each modulus and strength is uncertain by at least 5 percent;
+polystyrene's modulus by 9.5. Where a maker's card exists, the modulus agrees with it within
+12 percent: `covestro-makrolon-2405` 2.4 GPa, `plexiglas-gs-clear-reference` 3.3,
+`mcam-proteus-homopolymer-pp-natural-2023` 1.8, `iplex-pvc-u-pipe-engineering-reference` 3.2.
+
+Two moduli are left out. Acetal read 4.1 to 4.6 GPa against 3.4 in
+`ensinger-tecaform-ad-natural`, and five runs on nylon spread from 2.9 to 4.4 GPa.
+
+The polycarbonate card also has Poisson's ratio, 0.373, `thermal-conductivity`, 0.207 W/(m K) at
+27 C, and `specific-heat-capacity`, 1200 J/(kg K), from the graphs of
+[NBS Monograph 132](https://nvlpubs.nist.gov/nistpubs/Legacy/MONO/nbsmonograph132.pdf).
+It is the one plastic here that serves a bracket and a heat run as well as a weight. The
+laboratories behind the conductivity differ, and the card allows for 17 percent. The other
+seven have no Poisson ratio, so a bracket file cannot take its stiffness from them.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search nasa-cr-71897 --property density --at source-temperature-known=0
+```
+
+## Printed ABS, PETG and PLA
+
+Three cards of `thermal-conductivity` for parts printed solid (100 % infill), from one
+[paper of 2025](https://doi.org/10.3390/ma18173950) under CC BY 4.0. They ask only for a
+temperature, so a thermal run can use them. ABS had no card before.
+
+| Bundle | Range | W/(m K) at 25 C |
+| --- | --- | ---: |
+| [`zortrax-z-abs-printed-solid-2025`](zortrax-z-abs-printed-solid-2025/manifest.tsv) | 20 to 59 C | 0.172 |
+| [`zortrax-z-petg-printed-solid-2025`](zortrax-z-petg-printed-solid-2025/manifest.tsv) | 20 to 59 C | 0.198 |
+| [`zortrax-z-pla-printed-solid-2025`](zortrax-z-pla-printed-solid-2025/manifest.tsv) | 20 to 49 C | 0.183 |
+
+**Two laboratories disagree by almost half.** `formfutura-petg-a1-plate` and
+`bambu-pla-basic-a1-plate`, also printed solid, read 0.290 and 0.267. For PETG the
+maker of an unprinted resin
+([Eastar 6763](https://irp.cdn-website.com/111de763/files/uploaded/Eastman+Eastar-6763-copolyester+TDS.pdf))
+gives 0.21. A print holds some air and should conduct a little less than its resin,
+which speaks for the lower number; it is not proven. The paper's own uncertainty, 0.006,
+is therefore left off the cards. A run that uses them answers `not decided` and says how
+large the error of the number may be before the answer changes.
+
+The heat went through the disc from face to face. Along the printed lines a part may
+conduct better, and with less infill it conducts less: the paper has ABS at 0.118 to
+0.156 near 22 C for 40 to 80 % infill.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search zortrax --property thermal-conductivity --at temperature=308.15
 ```
 
 ## Wood across the grain

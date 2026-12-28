@@ -1,0 +1,9 @@
+frankensim.matdb-source.v1
+observation	weighed	Nylon 101, a polyamide; the report says many makers, exact source unknown	Table 11, printed p. 31, specific gravity	Printed as 1.12 and the same for every specimen of the batch. Multiplied by 1000 kg/m3. The report gives it 0.5 percent; 0.3 percent is added here because it does not say how warm the plastic and the water were.
+observation	pulled	Nylon 101, a polyamide; the report says many makers, exact source unknown	Table 11, printed p. 31, static tests	Dumb-bell specimens to ASTM D 638-61T, cut from one batch, a quarter inch thick, pulled at a strain rate of 0.175 per minute, at a room temperature of nominally 75 F without special control. The report states no moisture and no age of the plastic. The tensile strength is the printed ultimate strength. Each number is the mean of 2 specimens. Its half-width is 5 percent, the most the authors expect, or more where a specimen lies farther from the mean; the authors give no confidence. Printed in psi. The stiffness is left out: five runs gave 493, 480, 640, 480 and 415 thousand psi, 2.9 to 4.4 GPa, and the report does not say how moist the nylon was.
+scalar	density	weighed	density	1120	kg/m3	constant
+uncertainty	density	relative	0.008	1	not-given	-
+validity	density	source_temperature_known	0	0	1
+scalar	tensile-strength	pulled	tensile_strength	57.916	MPa	constant
+uncertainty	tensile-strength	relative	0.05	1	not-given	-
+validity	tensile-strength	temperature	297	298	K

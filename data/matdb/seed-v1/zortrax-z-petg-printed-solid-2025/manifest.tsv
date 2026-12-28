@@ -1,0 +1,8 @@
+frankensim.matdb-manifest.v3
+pack_id	zortrax-z-petg-printed-solid-2025
+redistribution	permitted	Selected measurements with original condition notes. © 2025 the authors, CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+citation	Maria Tychanicz-Kwiecień, Sebastian Grosicki and Marek Markowicz, Experimental Investigation of Thermal Conductivity of Selected 3D-Printed Materials, Materials 18 (2025) 3950, section 2 and Table 5. https://doi.org/10.3390/ma18173950
+license	CC-BY-4.0
+source	tychanicz-2025	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+axis	temperature	temperature	absolute-temperature

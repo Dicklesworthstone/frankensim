@@ -1,0 +1,12 @@
+frankensim.matdb-source.v1
+observation	weighed	Polystyrene, Dow Styron, grade not stated	Table 7, printed p. 27, specific gravity	Printed as 1.05 and the same for every specimen of the batch. Multiplied by 1000 kg/m3. The report gives it 0.5 percent; 0.3 percent is added here because it does not say how warm the plastic and the water were.
+observation	pulled	Polystyrene, Dow Styron, grade not stated	Table 7, printed p. 27, static tests	Dumb-bell specimens to ASTM D 638-61T, cut from one batch, a quarter inch thick, pulled at a strain rate of 0.175 per minute, at a room temperature of nominally 75 F without special control. The report states no moisture and no age of the plastic. Young's modulus is the slope of the curve at its origin. The tensile strength is the printed ultimate strength. Each number is the mean of 4 (modulus) and 4 (strength) specimens. Its half-width is 5 percent, the most the authors expect, or more where a specimen lies farther from the mean; the authors give no confidence. Printed in psi. It broke at 1.4 to 1.7 percent strain.
+scalar	density	weighed	density	1050	kg/m3	constant
+uncertainty	density	relative	0.008	1	not-given	-
+validity	density	source_temperature_known	0	0	1
+scalar	young-modulus	pulled	young_modulus	3319.8	MPa	constant
+uncertainty	young-modulus	relative	0.095	1	not-given	-
+validity	young-modulus	temperature	297	298	K
+scalar	tensile-strength	pulled	tensile_strength	43.161	MPa	constant
+uncertainty	tensile-strength	relative	0.05	1	not-given	-
+validity	tensile-strength	temperature	297	298	K
