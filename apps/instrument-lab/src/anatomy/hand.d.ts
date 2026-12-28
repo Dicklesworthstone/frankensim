@@ -19,7 +19,7 @@ type Ray={
   support?:(x:number,y:number)=>number;
   pulp?:(x:number,y:number,z:number,volar:number)=>number;
 };
-export function makeHandView(group:Group,options?:{solidForearm?:boolean;closeSkin?:boolean;fullSleeve?:boolean;sharedNails?:Mesh}):(grip:{
+export function makeHandView(group:Group,options?:{solidForearm?:boolean;closeSkin?:boolean;fullSleeve?:boolean;softWeb?:boolean;sharedNails?:Mesh}):(grip:{
   poses:Ray[];
   conform?:(positions:number[]|Float32Array)=>void;
   arms:{shoulder:Vector3;wrist:Vector3;elbow:Vector3;closeUp?:boolean}[];

@@ -1133,7 +1133,8 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   // Whole sleeves run into the coat, and whole arms into the shoulder girdle.
   // Close to a hand from behind the arms are drawn alone.
-  const dressed=seatedHands(cello,undefined,{fullSleeve:true},UPRIGHT), bare=seatedHands(cello);
+  const dressed=seatedHands(cello,undefined,{fullSleeve:true,softWeb:true},UPRIGHT),
+    bare=seatedHands(cello,undefined,{softWeb:true});
   const sitter=cellist(cello,-(stroke.room?.source[2]??STAND));
   function musician(p:Posture|undefined,layer:Layer){
     // Clothes would hide the hands from behind. Bones and tendons do not.

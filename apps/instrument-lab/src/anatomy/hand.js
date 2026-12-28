@@ -119,6 +119,46 @@ class Surface {
       else p.set(next,first);
     }
   }
+  // Fair the skin across a thumb's opening: relax the sewn border and the
+  // first rings of the thumb together, less and less over the skin around
+  // them, so that the web leaves the index as one saddle.
+  saddle(hand){
+    const patch=this.webs[hand];
+    if(this.faces){
+      const near=new Map(),f=this.faces;
+      for(let j=0;j<f.length;j+=3)for(let k=0;k<3;k++){
+        const i=f[j+k];
+        if(!near.has(i))near.set(i,new Set());
+        near.get(i).add(f[j+(k+1)%3]).add(f[j+(k+2)%3]);
+      }
+      const share=new Map(patch);
+      let rim=[...share.keys()];
+      for(const keep of [1,.85,.7,.58,.43]){
+        const next=[];
+        for(const i of rim)for(const j of near.get(i))if(!share.has(j)){
+          share.set(j,keep*share.get(i));
+          next.push(j);
+        }
+        rim=next;
+      }
+      const ids=[...share.keys()];
+      this.webs[hand]={ids:ids.map(i=>3*i),gain:ids.map(i=>.6*share.get(i)),
+        arcs:ids.flatMap(i=>[near.get(i).size,...[...near.get(i)].map(j=>3*j)]),
+        next:new Float32Array(3*ids.length)};
+    }
+    const {ids,gain,arcs,next}=this.webs[hand],p=this.positions;
+    for(let pass=0;pass<24;pass++){
+      for(let i=0,j=0;i<ids.length;i++){
+        const k=ids[i],count=arcs[j++];
+        let x=0,y=0,z=0;
+        for(const limit=j+count;j<limit;j++){const a=arcs[j];x+=p[a];y+=p[a+1];z+=p[a+2];}
+        next[3*i]=p[k]+gain[i]*(x/count-p[k]);
+        next[3*i+1]=p[k+1]+gain[i]*(y/count-p[k+1]);
+        next[3*i+2]=p[k+2]+gain[i]*(z/count-p[k+2]);
+      }
+      for(let i=0;i<ids.length;i++)for(let k=0;k<3;k++)p[ids[i]+k]=next[3*i+k];
+    }
+  }
   finish(){
     const g=this.g;
     if(this.faces){
@@ -978,6 +1018,13 @@ function skeleton(layers,g,base,bonesOnly){
 const WING=4*HALF-6*WEB, RIM=WING*2;
 const arcEnds=[0,HALF-WEB,2*HALF-3*WEB,3*HALF-5*WEB,WING];
 
+// Where the web between thumb and index is sewn, for the right and the left
+// hand. The free edge runs from the volar side of the index to the side of
+// the thumb that faces it: column `face` of the thumb meets the border `lag`
+// columns further on. The web reaches `rise` mm along the index around
+// column `volar`. `bound` is the freedom of the skin over the carpus.
+const webbing=[{face:18.5,lag:8,volar:-13,rise:14,bound:.5},{face:22,lag:-3,volar:-10,rise:20,bound:.6}];
+
 // The transverse profile is fixed in its own section plane. Transport
 // that plane with the radial twist before the web and skin relax.
 const palmProfiles=[false,true].map(left=>
@@ -1008,7 +1055,7 @@ const palmProfiles=[false,true].map(left=>
     return {f,profile};
   }));
 
-function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
+function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus,sewn){
   const digits=(left?[4,3,2,1]:[1,2,3,4]).map(i=>rays[i]);
   for(const g of digits){g.phase=0;g.base=[];}
   const thumb=rays[0],rings=[];
@@ -1024,6 +1071,12 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
   const start=open?(left?WING-15:RIM-13):left?WING:mirrored?RIM-cols:RIM-13;
   const volar=(left||mirrored)&&!open;
   const first=volar?5:7,last=first+8;
+  // Draw the end of the opening out towards the knuckle of the index.
+  const glide=(rim,u)=>rim.forEach((k,i)=>{
+    const column=left?WING-i:i>WING?i-RIM:i;
+    const q=axis.clone().multiplyScalar(sewn.rise*u*bell((column-sewn.volar)/9));
+    sheet.positions[3*k]+=q.x;sheet.positions[3*k+1]+=q.y;sheet.positions[3*k+2]+=q.z;
+  });
   for(const {f,profile} of palmProfiles[volar?1:0]){
     const mid=f>0?lerp(wrist,centre,f):shift(wrist,reach,-f*100);
     const tangent=lerp(reach.clone().negate(),axis,smooth((f+.34)/.59)).normalize();
@@ -1054,9 +1107,12 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
       sheet.weave(i,RIM,f*3.6,5.9);
     }
     const m=rings.length;
+    if(sewn&&m===last)glide(rim,1);
     if(m)sheet.join(rings[m-1],rim,start,m>first&&m<=last?cols:0);
     rings.push(rim);
   }
+
+  const free=j=>between(sewn.bound,1,.5*(1+cos(2*PI*(j-sewn.face)/SIDES)));
 
   // Continue the radial border over the trapezium and around the
   // first metacarpal. A least-squares rotation registers this perimeter
@@ -1093,7 +1149,18 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
     return q;
   });
   thumb.phase=Math.atan2(s,c);
-  let prev=hole;
+  let prev=hole,loose;
+  if(sewn){
+    for(let j=0;j<=SIDES;j++)
+      seams[j]=Math.round((j+sewn.lag*.5*(1+cos(2*PI*(j-sewn.face)/SIDES)))*hole.length/SIDES);
+    for(let j=0;j<SIDES;j++)outline[j].copy(sheet.at(hole[cycle(seams[j],hole.length)]));
+    if(sheet.faces){
+      loose=[];
+      for(let j=0;j<SIDES;j++)for(let k=seams[j];k<seams[j+1];k++)
+        loose.push([hole[cycle(k,hole.length)],free(j)]);
+      (sheet.webs??=[]).push(loose);
+    }
+  }
   for(const [f,t,r,h] of [[.15,.12,18,16],[.21,.27,17,16],[.28,.47,16.5,15.7],
       [.34,.66,15.3,15],[.405,.83,14.1,14.4],[.49,.96,12.7,13.1],[.561,1,12,12.25]]){
     const mid=lerp(a,b,open?f:wraps?.23+.58*f:.561),rim=[];
@@ -1134,11 +1201,13 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
       // Join two or three edges of the palm to each edge of the
       // narrowing first ray. Keep the whole boundary watertight.
       if(sheet.faces)for(let j=0;j<SIDES;j++){
-        const n=(j+1)%SIDES,a=seams[j],b=seams[j+1],m=hole[a+1];
-        sheet.faces.push(hole[a],m,rim[j],m,rim[n],rim[j]);
-        for(let k=a+1;k<b;k++)sheet.faces.push(hole[k],hole[(k+1)%hole.length],rim[n]);
+        const n=(j+1)%SIDES,a=seams[j],b=seams[j+1];
+        const on=k=>hole[cycle(k,hole.length)],m=on(a+1);
+        sheet.faces.push(on(a),m,rim[j],m,rim[n],rim[j]);
+        for(let k=a+1;k<b;k++)sheet.faces.push(on(k),on(k+1),rim[n]);
       }
     }else sheet.join(prev,rim);
+    if(loose&&t<.9)rim.forEach((k,j)=>loose.push([k,free(j)]));
     prev=rim;
   }
   thumb.base=prev;
@@ -1204,6 +1273,7 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
       }
       rim.push(k);
     }
+    if(sewn&&l<0)glide(rim,.9*square(l/24));
     sheet.join(prev,rim);prev=rim;
   }
   for(let j=0;j<3;j++){
@@ -1220,7 +1290,7 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
   }
 }
 
-function palm(layers,rays,cut,arm,fullSleeve){
+function palm(layers,rays,cut,arm,fullSleeve,softWeb){
   const {skinLayer,cloth}=layers;
   const [thumb,index,middle,ring,little]=rays.map(r=>r.pts[0]);
   const left=rays[0].p.left,centre=lerp(middle,ring,.45);
@@ -1253,7 +1323,7 @@ function palm(layers,rays,cut,arm,fullSleeve){
       const end=at(10.5*sign,-2,0);
       bone(boneLayer,shift(end,reach,62),end,carpus,sign===1?12.2:8.5);
     }
-  }else web(skinLayer,rays,wrist,centre,axis,span,normal,left,reach,carpus);
+  }else web(skinLayer,rays,wrist,centre,axis,span,normal,left,reach,carpus,softWeb&&webbing[left?1:0]);
 
   const thumbPose=rays[0].p;
   if(cloth.mesh.visible||layers.forearm?.mesh.visible)
@@ -1433,7 +1503,7 @@ function interdigit(sheet,rays){
 
 // The caller places the local frame and supplies ten articulated poses.
 // A palm surface and distributed pressure contacts are optional.
-export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleeve=false,sharedNails}={}){
+export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleeve=false,softWeb=false,sharedNails}={}){
   const layer=(r,detail)=>new Surface(group,r,detail);
   // In a metre-scale scene these assumed optical depths enable the
   // studio renderer's shadow-thickness and wrapped diffuse lighting.
@@ -1469,7 +1539,7 @@ export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleev
     for(const start of [0,5]){
       const rays=guides.slice(start,start+5);
       const rest=start?grip.palm:null,first=skinLayer.cursor;
-      const bases=palm(layers,rays,cut,grip.arms[start/5],fullSleeve);
+      const bases=palm(layers,rays,cut,grip.arms[start/5],fullSleeve,softWeb);
       if(!cut){
         if(closeSkin)knuckleSpace(rays);
         const end=skinLayer.cursor/3;
@@ -1482,6 +1552,7 @@ export function makeHandView(group,{solidForearm=false,closeSkin=false,fullSleev
         // in the vertex buffer, separated by entire finger surfaces.
         skinLayer.blend(first/3,end+SIDES*5);
         for(let i=1;i<5;i++)skinLayer.blend(starts[i],starts[i]+2*SIDES);
+        if(softWeb)skinLayer.saddle(start/5);
         if(rays[0].detail)interdigit(skinLayer,rays);
         if(rest)palmSkin(skinLayer,first,rest);
       }

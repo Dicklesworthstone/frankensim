@@ -309,7 +309,7 @@ function checkRibbon(music) {
 }
 
 test("G3. The solved fingers follow their own take through seeks, shifts and double stops",async t=>{
-  const scene=new Group(),draw=seatedHands(scene);
+  const scene=new Group(),draw=seatedHands(scene,undefined,{softWeb:true});
   // A renderer can inspect the concert stage before a player page arrives.
   scene.traverseVisible(node=>assert.ok(!node.isMesh,"unposed hand in the draw list"));
   const skin=scene.getObjectByName("Hand surface").children[0];
@@ -408,6 +408,42 @@ test("G3. The solved fingers follow their own take through seeks, shifts and dou
         }
       }
     }
+  }
+});
+
+test("G3. The skin sewn between thumb and index loses its fold in both hands",async()=>{
+  const bytes=name=>{
+    const b=readFileSync(join(performanceDir,name));
+    return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);
+  };
+  const player=await readPlayer(bytes("cello-player.bin"),decodePrelude(bytes("cello-prelude.bin"),true));
+  // Length in mm of the skin's edges, between the thumb's saddle and the
+  // knuckle of the index, over which the surface turns back on itself.
+  function folded(options,ms){
+    const scene=new Group(),draw=seatedHands(scene,undefined,options),pose=anatomy(player.at(ms));
+    draw(pose,"skin");
+    const {index:{array:f},attributes:{position:{array:p}}}=scene.getObjectByName("Hand surface").children[0].geometry;
+    const at=i=>new Vector3().fromArray(p,3*i),n=p.length/3;
+    return [pose.left,pose.right].map((hand,side)=>{
+      const seat=hand.digits[4].origin.clone().multiplyScalar(1000),knuckle=hand.digits[0].origin.clone().multiplyScalar(1000);
+      const web=seat.clone().lerp(knuckle,.55),edges=new Map();
+      let length=0;
+      for(let k=0;k<f.length;k+=3){
+        if((f[k]>=n/2)!==(side===1) || at(f[k]).distanceTo(web)>26)continue;
+        const [a,b,c]=[0,1,2].map(j=>at(f[k+j])),face=b.clone().sub(a).cross(c.clone().sub(a)).normalize();
+        for(let j=0;j<3;j++){
+          const u=f[k+j],w=f[k+(j+1)%3],key=Math.min(u,w)*n+Math.max(u,w),other=edges.get(key);
+          if(other && other.dot(face)<Math.cos(100*Math.PI/180))length+=at(u).distanceTo(at(w));
+          edges.set(key,face);
+        }
+      }
+      return length;
+    });
+  }
+  for(const ms of [14300,89000,178000]){
+    const plain=folded({},ms),sewn=folded({softWeb:true},ms);
+    plain.forEach((mm,side)=>assert.ok(sewn[side]<.4*mm,
+      `${ms} ms, ${side?"bow":"left"} hand: ${sewn[side]} mm of fold, ${mm} mm without the seam`));
   }
 });
 
