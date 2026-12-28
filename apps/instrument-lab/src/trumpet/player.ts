@@ -7,8 +7,9 @@ import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
 import {closeOn,graspingHand,mirrored,opposing,pads,reachFor,reaching,suitSleeve,workingHand,type Solid} from "../anatomy/graspingArm";
 import {seatedPlayer} from "../anatomy/seated";
 import type {Ray} from "../anatomy/handEnvelope";
+import {COLUMN} from "../anatomy/openHead";
 import {Surface} from "../celloHands";
-import type {Limb} from "./anatomy";
+import {opened,type Limb} from "./anatomy";
 import {CASING,mouth,type Trumpet} from "./model";
 
 type V=T.Vector3;
@@ -37,7 +38,15 @@ const casings:Solid=(()=>{
     out:p=>{const d=off(p);return d.lengthSq()>1e-9?d.normalize():v(0,0,p.z<0?-1:1);}};
 })();
 
-export type Player={root:T.Group;pose(travel:readonly[number,number,number],body:boolean,skin?:boolean):void;
+export type Player={root:T.Group;
+  /** The hands alone, the whole player, or the body without clothes, skin and hands, which `breathe` fills. */
+  pose(travel:readonly[number,number,number],show:"hands"|"body"|"inside"):void;
+  /** Build the opened body, hidden, before `breathe` needs it. Undefined if it is there already. */
+  open():T.Group|undefined;
+  /** Bring the opened body to the player's body `b` of the solved take (`BODY` in take.ts). True if the picture changed. */
+  breathe(b:Float32Array):boolean;
+  /** The places of the opened body that carry a name, once it has been opened. */
+  readonly names:readonly[string,V,number,number][];
   /** Both hands at a travel of the three buttons, as joints in the trumpet's frame: left first. */
   limbs(travel:readonly[number,number,number]):[Limb,Limb];dispose():void};
 export function player(horn:Trumpet):Player{
@@ -82,13 +91,18 @@ export function player(horn:Trumpet):Player{
   const knee=v(.03,-.232*TALL*.001,0),shin=v(-.05,-.247*TALL*.001,0);
   const body=seatedPlayer(person,{left:metres(joint).add(v(0,0,-.001*BREADTH)),right:metres(joint).add(v(0,0,.001*BREADTH)),up,
     jaw:metres(m).add(v(-.0265,-.0385,-.021)),crown:v(-.02,.98,0),look:v(1,-.02,0),
+    // From the lips to the frame of the sculpted head: the neck's column ends under the opened head's own vertebrae.
+    column:[-138.5-COLUMN[0],189.5+COLUMN[1]],
     knees:[knee.clone().add(v(.02,0,-.02)),knee.clone().add(v(0,0,.02))],shins:[shin,shin.clone()],
     bearing:{point:metres(joint).add(v(0,0,2)),normal:v(1,0,0)},hem:-690});
   const shape={left:{shoulder:metres(armL.shoulder),elbow:metres(armL.elbow)},right:{shoulder:metres(armR.shoulder),elbow:metres(armR.elbow)}};
   body(shape);
   // The rim presses the lips back; inside the cup they bulge a little, and outside the skin folds round the brass.
+  let portrait!:T.Mesh,bust:T.Object3D|undefined;
   person.traverse(o=>{
+    if(o.name==="Jaw and head contour")bust=o;
     if(o.name!=="Portrait"||!(o instanceof T.Mesh))return;
+    portrait=o;
     const p=o.geometry.getAttribute("position") as T.BufferAttribute;
     for(let i=0;i<p.count;i++){
       const x=1000*p.getX(i)-m.x,far=hypot(1000*p.getY(i)-m.y,1000*p.getZ(i)-m.z);
@@ -102,16 +116,32 @@ export function player(horn:Trumpet):Player{
     const turn=(d:V)=>d.clone().applyQuaternion(s.turn);
     return{...r,joints:r.joints.map(q=>turn(q).add(s.at)) as Ray["joints"],across:turn(r.across),normal:turn(r.normal)};
   };
-  const holding:Limb={rays:grasp.rays.map(r=>out(LEFT,r)),wrist:LEFT.at,elbow:armL.elbow,shoulder:armL.shoulder};
-  return{root,
-    pose(travel,whole,skin=true){
-      right.pose(travel);if(person.visible!==whole)person.visible=whole;
-      if(right.group.visible!==skin)right.group.visible=left.group.visible=skin;
-      for(const s of sleeves)s.visible=skin;
+  // Across the wrist from the thumb to the little finger: the right hand's own first axis, the left hand's turned round.
+  const span=(s:Seat,way:number)=>v(way,0,0).applyQuaternion(s.turn);
+  const holding:Limb={rays:grasp.rays.map(r=>out(LEFT,r)),wrist:LEFT.at,elbow:armL.elbow,shoulder:armL.shoulder,span:span(LEFT,-1)};
+  const playing:Omit<Limb,"rays">={wrist:RIGHT.at,elbow:armR.elbow,shoulder:armR.shoulder,span:span(RIGHT,1)};
+  let bare=false,within:ReturnType<typeof opened>|undefined;
+  const open=()=>{
+    if(within)return;
+    const side=v(0,0,1),crown=v(-.02,.98,0).normalize();
+    within=opened(root,portrait,{mouth:m,look:crown.clone().cross(side),crown,joint,front:up.clone().cross(side),up,arms:[holding,playing]});
+    within.root.visible=bare;return within.root;
+  };
+  return{root,open,
+    pose(travel,show){
+      const inside=show==="inside",whole=show!=="hands";
+      if(!inside)right.pose(travel);
+      if(person.visible!==whole)person.visible=whole;
+      if(inside===bare)return;
+      bare=inside;body(shape,undefined,inside?"bones":"skin");if(inside&&bust)bust.visible=false;
+      for(const o of [right.group,left.group,...sleeves])o.visible=!inside;
+      if(within)within.root.visible=inside;
     },
+    breathe(b){const made=!!open();return within!.pose(b)||made;},
+    get names(){return within?.names??[];},
     limbs(travel){
       const rays=[rest[0]!,...[0,1,2].map(i=>button(i,travel[i]!)),rest[4]!];
-      return[holding,{rays:rays.map(r=>out(RIGHT,r)),wrist:RIGHT.at,elbow:armR.elbow,shoulder:armR.shoulder}];
+      return[holding,{...playing,rays:rays.map(r=>out(RIGHT,r))}];
     },
     dispose(){root.traverse(o=>{if(o instanceof T.Mesh){o.geometry.dispose();for(const q of [o.material].flat())(q as T.Material).dispose();}});}};
 }

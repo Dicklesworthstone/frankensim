@@ -39,7 +39,7 @@ export function stand({mouth,away,top,droop,bow}:Stance){
 
 /** The cartilages of the voice box round a windpipe that runs up along `way`: a ring like a signet, and over it two plates
  *  that meet in front in a keel with a notch, with a horn behind on either side. Drawn, not solved. */
-function voiceBox(part:Part,way:(t:number)=>V,front:V){
+export function voiceBox(part:Part,way:(t:number)=>V,front:V){
   const up=way(1).sub(way(0)),length=up.length();up.normalize();
   const ahead=front.clone().addScaledVector(up,-front.dot(up)).normalize(),side=up.clone().cross(ahead);
   // Along the windpipe from the foot of the ring, round it from the front, and out from its axis.

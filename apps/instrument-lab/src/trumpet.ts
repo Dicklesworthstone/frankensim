@@ -272,23 +272,26 @@ function change(next:View){
   for(const id of ["reset","turn"])el(id).hidden=two;
   el("cutLabel").hidden=el("shakeLabel").hidden=next!=="trumpet"||two;el("nameLabel").hidden=two;el("waysLabel").hidden=next!=="wave";el("realLabel").hidden=next!=="colour";
   if(next==="trumpet")showShake();if(next==="wave")showWays();if(next==="colour")showReal();
-  el("boneLabel").hidden=next!=="hands"||two;
-  el("moment").hidden=!limb(next)||playsLive;if(limb(next))put("moment",MOMENT[next as Limbs].text);
-  if(next==="hands")showBones();
+  el("boneLabel").hidden=next!=="hands"||two;el("insideLabel").hidden=next!=="player"||two;
+  offerMoment();
+  if(next==="hands")showBones();if(next==="player")showInside();
   el("forceLabel").hidden=next!=="lips";el("compareLabel").hidden=!COMPARED.includes(next)||playsLive;
   nameCompare();if(box("compare").checked&&COMPARED.includes(next)&&bore)void takeOf(other()).then(refresh).catch(fail);
-  if(solid&&scene){scene.reset(next==="trumpet"?pick("frame").value as Focus:next==="hands"&&box("bones").checked?"bones":solid);}
+  if(solid&&scene){scene.reset(next==="trumpet"?pick("frame").value as Focus:next==="hands"&&box("bones").checked?"bones":next==="player"&&box("inside").checked?"inside":solid);}
   if(solid&&!scene)put("hint","This view needs WebGL or WebGPU. Every other view works without it.");
 }
 
-/** The views that show the player's body beside its course in time, and the event each can jump to. */
-type Limbs="chest"|"mouth"|"hands";
-const limb=(q:View):q is Limbs=>q==="chest"||q==="mouth"||q==="hands";
+/** The views that show the player's body beside its course in time, and the event each can jump to. The whole player is one of them when opened. */
+type Limbs="chest"|"mouth"|"hands"|"player";
+const limb=(q:View):q is Limbs=>q==="chest"||q==="mouth"||q==="hands"||q==="player"&&box("inside").checked;
+const nextBreath=(p:Pages,t:number)=>p.bodyEdge(BODY.in,60,t);
 const MOMENT:Record<Limbs,{text:string;find:(p:Pages,t:number)=>number|undefined}>={
-  chest:{text:"Next breath",find:(p,t)=>p.bodyEdge(BODY.in,60,t)},
+  chest:{text:"Next breath",find:nextBreath},player:{text:"Next breath",find:nextBreath},
   mouth:{text:"Next tongue stroke",find:(p,t)=>p.bodyEdge(BODY.blade,.6,t)},
   hands:{text:"Next press",find:(p,t)=>{const all=[0,1,2].map(i=>p.bodyEdge(BODY.finger+6*i+1,.6,t)).filter(x=>x!==undefined);return all.length?Math.min(...all):undefined;}},
 };
+const offerMoment=()=>{el("moment").hidden=!limb(view)||playsLive;if(limb(view))put("moment",MOMENT[view].text);};
+const showInside=()=>put("hint",box("inside").checked?"One breath, from the lungs past the tongue to the lips.":VIEWS.player.hint);
 const showBones=()=>put("hint",box("bones").checked?"Red tendons pull a finger down and hold the valve. The blue-green ones lift the finger again.":VIEWS.hands.hint);
 const showShake=()=>put("hint",box("shake").checked?`The bell shakes with the sound inside it. Its motion is drawn ${plot.SWELL.toLocaleString("en-US")} times too large.`:VIEWS.trumpet.hint);
 const showReal=()=>put("hint",box("real").checked?"Yellow marks: the same note of a real Bach 37 in a room without echo, from mezzo-forte to fortissimo.":VIEWS.colour.hint);
@@ -296,22 +299,27 @@ const showWays=()=>put("hint",box("ways").checked?"The bell turns the low harmon
 const FINGERS=[["Index","#ffb15c"],["Middle","#ff7d5e"],["Ring","#c79bff"]] as const;
 /** What the body does around the cursor, drawn beside the solid view. Tops are the largest values in the piece, rounded up. While the keys play, nothing lies ahead of the cursor. */
 function bodyCourses(p:Source,which:Limbs,t:number){
-  const half=which==="chest"?4:which==="mouth"?.25:.4,from=playsLive?-2*half:-half,to=playsLive?0:half;
+  const half=which==="chest"?4:which==="player"?2:which==="mouth"?.25:.4,from=playsLive?-2*half:-half,to=playsLive?0:half;
   const at=(k:number,gain=1)=>p.bodyTrace(k,t+from,t+to,241)?.map(x=>x*gain);
   const one=(name:string,unit:string,digits:number,top:number,color:string,k:number,gain=1):plot.Course=>({name,unit,digits,top,lines:[{color,data:at(k,gain)??new Float32Array(241)}]});
   const each=(name:string,unit:string,digits:number,top:number,column:number):plot.Course=>({name,unit,digits,top,
     lines:FINGERS.map(([,color],i)=>({color,data:at(BODY.finger+6*i+column)??new Float32Array(241)}))});
-  if(which==="chest"){
+  const gap=()=>one("Gap over the tongue","mm",1,6,plot.ink.flesh,BODY.blade);
+  const pressure=():plot.Course=>({name:"Pressure in the lungs",unit:"kPa",digits:1,top:24,
+    lines:[{color:plot.ink.high,data:Float32Array.from({length:241},(_,i)=>(p.controls(Math.max(0,(t+from+(to-from)*i/240)*RATE))?.[DRIVE.lungs]??0)/1000)}]});
+  if(which==="chest"||which==="player"){
     const both=at(BODY.left,.001),other=at(BODY.right,.001);
     if(both&&other)both.forEach((x,i)=>{both[i]=x+other[i]!;});
     // What goes out is the rate at which the lungs empty, in litres a minute: 18 at most in a note, 270 for a breath let go in a rest. The lips chop the flow itself up at the pitch of the note,
     // and a picture taken now and then would catch it at any point of that.
-    const gone=both?.map((_,i)=>{const k=Math.max(1,i);return Math.max(0,both[k-1]!-both[k]!)*240/(to-from)*60;});
-    return{from,to,rows:[{name:"Air in the lungs",unit:"l",digits:2,top:4.4,lines:[{color:plot.ink.low,data:both??new Float32Array(241)}]} as plot.Course,
-      {...one("Push of the muscles","kPa",1,22,plot.ink.flesh,BODY.muscle,.001),low:-4.8},one("Air breathed in","l/s",1,7.5,plot.ink.low,BODY.in,.001),{name:"Air going out",unit:"l/min",digits:0,top:19,lines:[{color:plot.ink.flow,data:gone??new Float32Array(241)}]}]};
+    // Read over a thirtieth of a second in either view, so that both show the same height.
+    const n=Math.round(8/(to-from)),gone=both?.map((_,i)=>{const k=Math.max(n,i);return Math.max(0,both[k-n]!-both[k]!)*240/(n*(to-from))*60;});
+    const held:plot.Course={name:"Air in the lungs",unit:"l",digits:2,top:4.4,lines:[{color:plot.ink.low,data:both??new Float32Array(241)}]};
+    const out:plot.Course={name:"Air going out",unit:"l/min",digits:0,top:19,lines:[{color:plot.ink.flow,data:gone??new Float32Array(241)}]};
+    return{from,to,rows:which==="player"?[held,pressure(),gap(),out]:
+      [held,{...one("Push of the muscles","kPa",1,22,plot.ink.flesh,BODY.muscle,.001),low:-4.8},one("Air breathed in","l/s",1,7.5,plot.ink.low,BODY.in,.001),out]};
   }
-  if(which==="mouth")return{from,to,rows:[one("Gap over the tongue","mm",1,6,plot.ink.flesh,BODY.blade),one("Tongue against the ridge","N",2,2,plot.ink.brass,BODY.press),
-    {name:"Pressure in the lungs",unit:"kPa",digits:1,top:24,lines:[{color:plot.ink.high,data:Float32Array.from({length:241},(_,i)=>(p.controls(Math.max(0,(t+from+(to-from)*i/240)*RATE))?.[DRIVE.lungs]??0)/1000)}]} as plot.Course]};
+  if(which==="mouth")return{from,to,rows:[gap(),one("Tongue against the ridge","N",2,2,plot.ink.brass,BODY.press),pressure()]};
   return{from,to,rows:[each("Pistons down","mm",1,17,1),each("Pads on the buttons","N",1,17,2),each("Pull of the flexor tendons","N",0,85,3),each("Pull of the extensor tendons","N",0,40,4)]};
 }
 
@@ -345,7 +353,7 @@ function solidLabels(c:CanvasRenderingContext2D,w:number,h:number,p:readonly num
   const state=(u:number)=>u>.98?"down":u<.02?"up":Math.round(100*u)+" %";
   const list:[string,ReturnType<typeof at>,number,number][]=view==="valves"?
     [0,1,2].map(i=>[`${["First","Second","Third"][i]}: ${state(p[i]!)}`,at(bore.cuts[2-i]!).clone().setY(114-bore.stroke*p[i]!),0,-30-2*bore.stroke*p[i]!]):
-    view==="trumpet"&&pick("frame").value==="whole"?[["Mouthpiece",at(8),0,-46],["Leadpipe",at(108),0,-46],["Tuning slide",at(l.slideBow+66),0,46],["Valves",at(bore.cuts[1]!).clone().setY(114-bore.stroke*p[1]!),0,-32],["Bell",at(total-52),0,-86]]:view==="mouth"||view==="chest"?scene.names(view):[];
+    view==="trumpet"&&pick("frame").value==="whole"?[["Mouthpiece",at(8),0,-46],["Leadpipe",at(108),0,-46],["Tuning slide",at(l.slideBow+66),0,46],["Valves",at(bore.cuts[1]!).clone().setY(114-bore.stroke*p[1]!),0,-32],["Bell",at(total-52),0,-86]]:limb(view)&&view!=="hands"?scene.names(view):[];
   c.font="12px 'Inter Variable',sans-serif";c.textAlign="center";c.textBaseline="middle";
   // Three valves stand 25 mm apart: their names are spread sideways, in the order the eye meets them.
   if(view==="valves"){
@@ -409,8 +417,8 @@ function draw(ms:number){
   aside(p,d,v,phase,lips,down,key,sounding,fine,note);
   const inner=limb(view);if(inner)p.wantBody();
   const [c,w,h]=plot.pen(sheet("ink")),seat=pick(playsLive?"liveSeat":"seat").value,body=inner?p.body(cursor):undefined,traced=inner&&(view!=="hands"||box("bones").checked),panel=traced&&w>=700?Math.min(330,.32*w):0,legend=view==="hands"?20:0,floor=traced&&w<700?Math.min(158,.38*h)+legend:0;
-  if(!flat(view))scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,below:floor,above:floor?58:0,
-    player:view==="player"?"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none"},view==="valves"||view==="trumpet"&&box("cut").checked);
+  if(!flat(view))scene!.draw({pistons:down,field:field(take,v,phase),bell:view==="trumpet"&&box("shake").checked?shaken(take,v,phase):undefined,body,lips,covered:panel,below:floor,above:floor||view==="player"&&inner?58:0,
+    player:view==="player"?inner?"inside":"body":view==="hands"?box("bones").checked&&body?"bones":"hands":view==="mouth"||view==="chest"?view:"none"},view==="valves"||view==="trumpet"&&box("cut").checked);
   if(panel&&body&&limb(view)){
     const {from,to,rows}=bodyCourses(p,view,t);
     const shade=c.createLinearGradient(w-panel-26,0,w-panel,0);shade.addColorStop(0,"rgba(23,18,26,0)");shade.addColorStop(1,"rgba(23,18,26,.96)");c.fillStyle=shade;c.fillRect(w-panel-26,0,panel+26,h);
@@ -423,7 +431,7 @@ function draw(ms:number){
     const {from,to,rows}=bodyCourses(p,view,t),shade=c.createLinearGradient(0,h-floor-22,0,h-floor);
     shade.addColorStop(0,"rgba(23,18,26,0)");shade.addColorStop(1,"rgba(23,18,26,.96)");c.fillStyle=shade;c.fillRect(0,h-floor-22,w,floor+22);
     if(view==="hands")fingerNames(c,14,h-floor-12);
-    plot.courses(c,{x:14,y:h-floor-12+legend,w:w-28,h:floor-20-legend},(view==="chest"?[0,1]:[0,2]).map(i=>rows[i]!),from,to);
+    plot.courses(c,{x:14,y:h-floor-12+legend,w:w-28,h:floor-20-legend},(view==="chest"||view==="player"?[0,1]:[0,2]).map(i=>rows[i]!),from,to);
   }
   // The title and its line stand on a dark veil where the picture behind them is light.
   const veiled=(width:number)=>{
@@ -532,6 +540,7 @@ function wire(){
   box("ways").onchange=()=>{showWays();refresh();};
   box("real").onchange=()=>{showReal();refresh();};
   box("shake").onchange=()=>{showShake();refresh();};
+  box("inside").onchange=()=>{showInside();offerMoment();scene?.reset(box("inside").checked?"inside":"player");refresh();};
   box("bones").onchange=()=>{showBones();scene?.reset(box("bones").checked?"bones":"hands");refresh();};
   btn("moment").onclick=()=>{const p=pages();if(!p||!limb(view))return;const at=MOMENT[view].find(p,cursor/RATE);if(at!==undefined){stop();seekTo(Math.round(at*RATE),true);}};
   box("compare").onchange=()=>{refresh();if(box("compare").checked)void takeOf(other()).then(refresh).catch(fail);};

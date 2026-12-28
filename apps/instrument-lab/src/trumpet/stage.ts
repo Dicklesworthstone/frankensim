@@ -22,16 +22,16 @@ export type Frame={
   field?:{chain:(s:number)=>number;loops:((s:number)=>number)[];scale:number};
   /** The bell's motion, enlarged, or undefined when the metal is drawn at rest. */
   bell?:Flex;
-  /** How much of the player is shown: the hands, the whole body, the bones of the hands, or the mouth or the chest alone. */
-  player?:"none"|"hands"|"body"|"bones"|"mouth"|"chest";
-  /** The player's body (`BODY` in take.ts) and the lips, needed for the last three. */
+  /** How much of the player is shown: the hands, the whole body closed or opened, the bones of the hands, or the mouth or the chest alone. */
+  player?:"none"|"hands"|"body"|"inside"|"bones"|"mouth"|"chest";
+  /** The player's body (`BODY` in take.ts) and the lips, needed for the last four. Until the body is there, an opened player stays closed. */
   body?:Float32Array;lips?:Lips;
   /** Width in pixels at the right that a graph covers: the picture is centred in what is left. */
   covered?:number;
   /** The same at the bottom and at the top, on a narrow screen. */
   below?:number;above?:number;
 };
-export type Focus="player"|"hands"|"face"|"whole"|"valves"|"bell"|"cup"|"slide"|"mark"|"plate"|"mouth"|"chest"|"bones";
+export type Focus="player"|"inside"|"hands"|"face"|"whole"|"valves"|"bell"|"cup"|"slide"|"mark"|"plate"|"mouth"|"chest"|"bones";
 
 /** Church light for polished metal: tall windows on one side, candles on the other, a dark floor. */
 function reflections(){
@@ -133,6 +133,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     const l=horn!.layout,m=mouth();
     return{
       player:{at:v(105,-40,0),r:330,wide:400,yaw:.72,pitch:.06},
+      // The head is cut from the player's right. From a little above, neither arm stands before the throat, and the lungs show between the collar bones.
+      inside:{at:v(125,-79,0),r:338,wide:385,yaw:2.98,pitch:.2},
       face:{at:mouth().add(v(4,4,0)),r:62,yaw:.35,pitch:.12},
       hands:{at:v(238,40,0),r:150,yaw:2.65,pitch:.42},
       whole:{at:v(l.rim/2+6,28,0),r:112,wide:304,yaw:-.36,pitch:.16},
@@ -161,13 +163,14 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     dirty=true;
   }
 
-  /** Build the player, the mouth or the chest and compile its materials before a view asks for it, one at a call, at moments when the page has nothing else to do. False once nothing is left. */
+  /** Build the player, the mouth, the chest or the opened player and compile its materials before a view asks for it, one at a call, at moments when the page has nothing else to do. False once nothing is left. */
   function foresee(){
     if(!horn||!fast)return false;
     const next=!who?who=player(horn):!head?head=airway(horn.bore):!trunk?trunk=lungs():undefined;
-    if(!next)return false;
-    next.root.visible=false;scene.add(next.root);
-    void fast.compileAsync(next.root,camera,scene);
+    if(next){next.root.visible=false;scene.add(next.root);}
+    const made=next?.root??who!.open();
+    if(!made)return false;
+    void fast.compileAsync(made,camera,scene);
     return true;
   }
 
@@ -180,7 +183,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     camera.near=max(1,need-700);camera.far=need+1800;
     camera.lookAt(target.x+drift.x,target.y+drift.y,target.z+drift.z);camera.updateProjectionMatrix();camera.updateMatrixWorld();
     // The section and the chest are seen from the other side, so their light comes from there.
-    const from=focus==="mouth"?v(.45,.8,1):focus==="chest"?v(1,.9,.55):focus==="bones"?v(-.2,1,.8):v(.35,1,-.75);
+    const from=focus==="mouth"?v(.45,.8,1):focus==="chest"?v(1,.9,.55):focus==="bones"?v(-.2,1,.8):focus==="inside"?v(.6,.9,.9):v(.35,1,-.75);
     key.target.position.copy(target);key.position.copy(target).add(from.normalize().multiplyScalar(1200));
   };
   const orbit=(dx:number,dy:number)=>{yaw-=dx*.0075;pitch=T.MathUtils.clamp(pitch+dy*.0065,-1.35,1.35);dirty=true;};
@@ -235,17 +238,19 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     if(pending){dirty=true;return;}
     const key=f.pistons.map(x=>x.toFixed(4)).join();
     if(key!==shown){horn.press(f.pistons);shown=key;dirty=true;}
-    const show=f.player??"none",body=f.body,inside=show==="mouth"||show==="chest",bones=show==="bones"&&!!body,person=show==="body"||show==="hands"||show==="bones";
+    const body=f.body,asked=f.player??"none",show=body?asked:asked==="inside"?"body":asked==="bones"?"hands":asked;
+    const alone=show==="mouth"||show==="chest",whole=show==="body"||show==="inside"||show==="hands"?show:undefined,bones=show==="bones"||show==="inside",person=!!whole||bones;
     const pulls=body?[0,1,2].map(i=>({press:body[BODY.finger+6*i+2]!,flexor:body[BODY.finger+6*i+3]!,extensor:body[BODY.finger+6*i+4]!})):[];
     const near=`${show}${bones}${person?key:""}${bones?pulls.map(p=>`${p.press.toFixed(1)},${p.flexor.toFixed(0)},${p.extensor.toFixed(0)}`).join():""}`;
     if(near!==posed){
       if(person&&!who){who=player(horn);scene.add(who.root);}
-      if(who){who.root.visible=person&&!bones;if(person&&!bones)who.pose(f.pistons,show==="body");}
+      if(who){who.root.visible=!!whole;if(whole)who.pose(f.pistons,whole);}
       if(bones&&!skeleton){skeleton=xray();scene.add(skeleton.root);}
-      if(skeleton){skeleton.root.visible=bones;if(bones)skeleton.pose(...who!.limbs(f.pistons),pulls);}
-      horn.root.visible=!inside;
+      if(skeleton){skeleton.root.visible=bones;if(bones)skeleton.pose(...who!.limbs(f.pistons),pulls,show==="inside");}
+      horn.root.visible=!alone;
       posed=near;dirty=true;
     }
+    if(show==="inside"&&who!.breathe(body!))dirty=true;
     if(show==="mouth"&&!head){head=airway(horn.bore);scene.add(head.root);dirty=true;}
     if(show==="chest"&&!trunk){trunk=lungs();scene.add(trunk.root);dirty=true;}
     for(const [part,on] of [[head,show==="mouth"&&!!body&&!!f.lips],[trunk,show==="chest"&&!!body]] as const)if(part&&part.root.visible!==on){part.root.visible=on;dirty=true;}
@@ -272,8 +277,13 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     }else{engine.render(scene,camera);present(false);}
   }
   const project=(p:V)=>{const q=p.clone().project(camera);return{x:(1+q.x)*w/2,y:(1-q.y)*h/2,front:abs(q.z)<=1};};
-  /** The named places of the picture of the mouth or the chest, where the picture has them now. */
-  const names=(of:"mouth"|"chest")=>{
+  /** The named places of the picture of the mouth, the chest or the opened player, where the picture has them now. */
+  const names=(of:"mouth"|"chest"|"player")=>{
+    if(of==="player"){
+      // From the player's left the cut faces away and hides the tongue, and front and back change places.
+      const far=cos(yaw)>0;
+      return(who?.names??[]).filter(([name])=>!far||name!=="Tongue").map(([name,p,dx,dy])=>[name,p,far?-dx:dx,dy] as [string,V,number,number]);
+    }
     const root=(of==="mouth"?head:trunk)?.root;
     return root?.visible?NAMES[of].map(([name,p,dx,dy])=>[name,p.clone().applyMatrix4(root.matrixWorld),dx,dy] as [string,V,number,number]):[];
   };

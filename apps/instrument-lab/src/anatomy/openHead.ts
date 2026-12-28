@@ -143,23 +143,29 @@ function within(ring:XY[],x:number,y:number){
   return odd;
 }
 
+/** The highest a surface stands over a square grid of a millimetre, with `rows` rows from `low` and `cols` columns from `left`.
+ *  `at` says where a vertex lies along the two and how high. */
+function heights(faces:number[],[low,rows]:XY,[left,cols]:XY,at:(vertex:number)=>readonly[number,number,number]){
+  const top=new Float32Array(rows*cols).fill(-Infinity);
+  for(let f=0;f<faces.length;f+=3){
+    const [a,b,c]=[at(faces[f]!),at(faces[f+1]!),at(faces[f+2]!)];
+    const area=(b[0]-a[0])*(c[1]-a[1])-(c[0]-a[0])*(b[1]-a[1]);
+    if(abs(area)<1e-9)continue;
+    for(let j=max(0,Math.ceil(min(a[0],b[0],c[0])-low));j<rows&&j+low<=max(a[0],b[0],c[0]);j++)
+      for(let k=max(0,Math.ceil(min(a[1],b[1],c[1])-left));k<cols&&k+left<=max(a[1],b[1],c[1]);k++){
+        const u=j+low-a[0],w=k+left-a[1],s=(u*(c[1]-a[1])-(c[0]-a[0])*w)/area,t=((b[0]-a[0])*w-u*(b[1]-a[1]))/area;
+        if(s< -1e-6||t< -1e-6||s+t>1+1e-6)continue;
+        const h=a[2]+s*(b[2]-a[2])+t*(c[2]-a[2]),cell=j*cols+k;
+        if(h>top[cell]!)top[cell]=h;
+      }
+  }
+  return top;
+}
+
 /** The skin of the far half seen from in front: `skin` is how far forward it stands at a height and a depth behind the cut.
  *  `room` is how deep a point may lie and still stay a millimetre and a half behind it, at most `most`. */
 function roomBehind(p:number[],faces:number[]){
-  const low=-60,rows=140,cols=62,skin=new Float32Array(rows*cols).fill(-Infinity);
-  for(let f=0;f<faces.length;f+=3){
-    const [a,b,c]=[0,1,2].map(s=>3*faces[f+s]!) as [number,number,number];
-    const y=[p[a+1]!,p[b+1]!,p[c+1]!] as const,z=[-p[a+2]!,-p[b+2]!,-p[c+2]!] as const;
-    const area=(y[1]-y[0])*(z[2]-z[0])-(y[2]-y[0])*(z[1]-z[0]);
-    if(abs(area)<1e-9)continue;
-    for(let j=max(0,Math.ceil(min(...y)-low));j<rows&&j+low<=max(...y);j++)
-      for(let k=max(0,Math.ceil(min(...z)));k<cols&&k<=max(...z);k++){
-        const s=((j+low-y[0])*(z[2]-z[0])-(y[2]-y[0])*(k-z[0]))/area,t=((y[1]-y[0])*(k-z[0])-(j+low-y[0])*(z[1]-z[0]))/area;
-        if(s< -1e-6||t< -1e-6||s+t>1+1e-6)continue;
-        const x=p[a]!+s*(p[b]!-p[a]!)+t*(p[c]!-p[a]!),at=j*cols+k;
-        if(x>skin[at]!)skin[at]=x;
-      }
-  }
+  const low=-60,rows=140,cols=62,skin=heights(faces,[low,rows],[0,cols],i=>[p[3*i+1]!,-p[3*i+2]!,p[3*i]!]);
   const room=(x:number,y:number,most:number)=>{
     const j=min(rows-2,max(0,y-low)),r=Math.floor(j),front=(k:number)=>lerp(skin[r*cols+k]!,skin[(r+1)*cols+k]!,j-r);
     // The grid starts a millimetre behind the cut, where every triangle is whole.
@@ -178,10 +184,16 @@ function brain(parent:T.Group){
   const middle:XY=[-100,110],round=340,rings=72;
   const edge=along(cerebrum,round,true),beds=[...furrows.map(f=>along(f,20*f.length)),along(core,240,true)].flat();
   const p:number[]=[],c:number[]=[],faces:number[]=[],bed=new T.Color(0x8d4b45),top=new T.Color(0xdca898),tone=new T.Color();
+  // Twelve millimetres from a bed nothing of it is left (exp(-18)), so each square of that size keeps the beds in and around it.
+  const size=12,around=new Map<number,XY[]>(),square=(x:number,y:number)=>1000*Math.floor(x/size)+Math.floor(y/size);
+  for(const q of beds)for(const u of [-size,0,size])for(const w of [-size,0,size]){
+    const k=square(q[0]+u,q[1]+w),l=around.get(k);
+    if(l)l.push(q);else around.set(k,[q]);
+  }
   for(let j=0;j<=rings;j++)for(let i=0;i<round;i++){
     const r=(j/rings)**.85,x=lerp(middle[0],edge[i]![0],r),y=lerp(middle[1],edge[i]![1],r);
     let near=Infinity;
-    for(const [a,b] of beds)near=min(near,(a-x)**2+(b-y)**2);
+    for(const [a,b] of around.get(square(x,y))??[])near=min(near,(a-x)**2+(b-y)**2);
     const h=within(core,x,y)?.25:(1-exp(-near/8))*(1-r**22);
     p.push(x,y,-2.7+2.6*h);
     tone.copy(bed).lerp(top,.12+.88*h).toArray(c,c.length);
@@ -217,10 +229,13 @@ export function openHead(parent:T.Group,skin:T.Mesh,{mouth,look,crown,right,tip,
   const below=cutAway(p,c,median.kept,(x,y,z)=>y-foot(x)-(z<-12?14*step(-z,12,34)*step(x,-130,-100):0)).kept,rest:number[]=[];
   const {skin:front,room}=roomBehind(p,below);
   // A knot of hair reaches into the head it sits on, and a sculpted face may go on behind its lips as a bag. Leave out what
-  // would stand inside the skull or the mouth.
+  // would stand inside the skull or the mouth. The bag has skin in front of it and beside it. A cheek that runs straight back
+  // also has skin in front of it, but none beside it.
+  const side=heights(below,[-32,54],[-102,104],i=>[p[3*i+1]!,p[3*i]!,-p[3*i+2]!]);
   const buried=Array.from({length:p.length/3},(_,i)=>{
     const x=p[3*i]!,y=p[3*i+1]!,z=p[3*i+2]!;
-    return z>-32&&within(cranium,x,y)||z>-58&&x>-100&&y>-30&&y<20&&front(y,-z)>x+3;
+    return z>-32&&within(cranium,x,y)||z>-58&&x>-100&&y>-30&&y<20&&front(y,-z)>x+3
+      &&side[(Math.round(y)+32)*104+min(103,Math.round(x)+102)]!>2-z;
   });
   for(let f=0;f<below.length;f+=3){
     const t=below.slice(f,f+3);
