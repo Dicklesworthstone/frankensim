@@ -506,6 +506,39 @@ fn linear_solve_evidence_recomputes_the_euclidean_residual() {
 }
 
 #[test]
+fn a_tolerance_below_rounding_is_met_at_rounding_and_a_short_solve_is_refused() {
+    let fixture = enclosure_block(4);
+    let run = |tolerance: f64, max_iterations: usize| {
+        let mut config = linear_config();
+        config.linear.tolerance = tolerance;
+        config.linear.max_iterations = max_iterations;
+        with_cx(|cx| solve(cx, fixture.problem(), config))
+    };
+    let usual = run(1e-13, 40_000).expect("a tolerance that can be met");
+    // No residual of about 1e-16 can be told from zero, so 1e-19 cannot be met.
+    let strict = run(1e-19, 40_000).expect("the residual is rounding");
+    let record = &strict.report.linear[0];
+    assert!(record.converged_true && record.stall.is_none());
+    assert!(
+        (1e-19..1e-13).contains(&record.true_relative_residual),
+        "{record:?}"
+    );
+    for (a, b) in usual.temperature.iter().zip(&strict.temperature) {
+        assert!((a - b).abs() < 1e-6, "{a} K against {b} K");
+    }
+    // Stopped after three iterations, the same system is far above rounding.
+    let short = run(1e-19, 3).expect_err("three iterations do not solve it");
+    assert!(
+        matches!(
+            short,
+            ConductionError::LinearSolveFailed { true_relative_residual, .. }
+                if true_relative_residual > 1e-6
+        ),
+        "{short:?}"
+    );
+}
+
+#[test]
 fn recovered_flux_matches_the_analytic_gradient() {
     // A pure linear temperature field: P₁ reproduces it exactly, so the
     // recovered element flux must equal −K∇T to round-off.

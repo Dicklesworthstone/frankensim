@@ -3018,7 +3018,11 @@ down. The choice is a pure function of the matrix, so a replay picks the same on
 `fs-solver` reports CG's residual as a `ResidualClaim::RecursiveEstimate` — an
 estimate that drifts in the dangerous direction. This crate therefore RECOMPUTES
 `‖b − Ax‖₂/‖b‖₂` after every linear solve and gates on that recomputed number
-(`LinearSolveEvidence::true_relative_residual` / `converged_true`). The
+(`LinearSolveEvidence::true_relative_residual` / `converged_true`). A conjugate
+gradient solve also passes when the recomputed residual is above the tolerance
+but no more than rounding leaves in `b − Ax`, by the same rowwise allowance as
+the stop rule's `residual_roundoff_floor`, and below `f64::EPSILON.sqrt()`:
+no iteration can lower it further. The stop rule still judges the field. The
 producing solver's own typed claim is carried verbatim in
 `LinearSolveEvidence::reported` so the two are never confused.
 

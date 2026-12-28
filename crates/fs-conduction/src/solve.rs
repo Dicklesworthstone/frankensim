@@ -319,7 +319,8 @@ impl StopReason {
 /// `reported` is `fs-solver`'s own typed claim — for CG a
 /// [`ResidualClaim::RecursiveEstimate`], which drifts in the dangerous
 /// direction. `true_relative_residual` is this crate's RECOMPUTED
-/// `‖b − Ax‖₂/‖b‖₂`, and `converged_true` gates on that number alone.
+/// `‖b − Ax‖₂/‖b‖₂`, and `converged_true` gates on that number and on the
+/// rounding of its own computation.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LinearSolveEvidence {
     /// Which nonlinear iteration produced it.
@@ -332,7 +333,8 @@ pub struct LinearSolveEvidence {
     pub reported: ResidualClaim,
     /// Recomputed `‖b − Ax‖₂/‖b‖₂`.
     pub true_relative_residual: f64,
-    /// `true_relative_residual < tolerance`.
+    /// `true_relative_residual < tolerance`, or, for `"pcg"`, no more than
+    /// rounding leaves in `b − Ax` (and below `f64::EPSILON.sqrt()`).
     pub converged_true: bool,
     /// The producing solver's stall diagnosis, when it did not converge.
     pub stall: Option<StallDiagnosis>,
@@ -834,19 +836,40 @@ fn residual_roundoff_floor(system: &AssembledSystem, dofs: &DofMap, temperature:
     let rows: Vec<f64> = dofs
         .free()
         .iter()
-        .map(|&row| {
-            let (columns, values) = system.operator.row(row);
-            let magnitude = columns
-                .iter()
-                .zip(values)
-                .fold(system.load[row].abs(), |sum, (&column, &value)| {
-                    value.abs().mul_add(temperature[column].abs(), sum)
-                });
-            let scaled_epsilon = (2.0 * columns.len() as f64 + 2.0) * f64::EPSILON;
-            scaled_epsilon / (1.0 - scaled_epsilon) * magnitude
-        })
+        .map(|&row| row_roundoff(&system.operator, row, temperature, system.load[row]))
         .collect();
     norm2(&rows)
+}
+
+fn row_roundoff(a: &Csr, row: usize, x: &[f64], load: f64) -> f64 {
+    let (columns, values) = a.row(row);
+    let magnitude = columns
+        .iter()
+        .zip(values)
+        .fold(load.abs(), |sum, (&column, &value)| {
+            value.abs().mul_add(x[column].abs(), sum)
+        });
+    let scaled_epsilon = (2.0 * columns.len() as f64 + 2.0) * f64::EPSILON;
+    scaled_epsilon / (1.0 - scaled_epsilon) * magnitude
+}
+
+/// Whether the recomputed relative residual `truth` is no more than the
+/// rounding of `b − Ax`, so that no tolerance below it can be met.
+///
+/// Rows that are stiff against the load leave such a residual: copper beside
+/// foam, or a layer much thinner than its elements are wide. A solution with
+/// fewer than half of its digits is refused whatever the rows say.
+fn is_roundoff_residual(a: &Csr, b: &[f64], x: &[f64], truth: f64) -> bool {
+    if !(truth < f64::EPSILON.sqrt()) {
+        return false;
+    }
+    let rows: Vec<f64> = b
+        .iter()
+        .enumerate()
+        .map(|(row, &load)| row_roundoff(a, row, x, load))
+        .collect();
+    let floor = norm2(&rows);
+    floor.is_finite() && truth * norm2(b) <= floor
 }
 
 /// The resumable steady-conduction solver.
@@ -1314,7 +1337,8 @@ impl<'m> ConductionSolver<'m> {
             }
             truth = true_relative_residual(a, b, &x);
         }
-        let converged_true = truth < self.config.linear.tolerance;
+        let converged_true =
+            truth < self.config.linear.tolerance || is_roundoff_residual(a, b, &x, truth);
         self.linear.push(LinearSolveEvidence {
             nonlinear_iteration: self.state.iteration,
             method: "pcg",
