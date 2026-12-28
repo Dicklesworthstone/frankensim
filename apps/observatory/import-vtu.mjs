@@ -139,33 +139,58 @@ export function parseVTU(text, {lengthUnit, time=null, title='Imported VTU field
   const c=one(piece,'Cells'); only(c,['DataArray']); if(c.children.length!==3) fail('Expected connectivity, offsets and types.');
   const named=name=>{const list=c.children.filter(a=>a.attrs.Name===name); if(list.length!==1) fail(`Missing or duplicate ${name}.`); return list[0];};
   const offsets=data(named('offsets'),nc,{integer:true,components:1});
-  if(offsets.some((v,i)=>v<1 || v>(i+1)*8 || (i>0 && v<=offsets[i-1]))) fail('Invalid cell offsets.');
+  if(offsets.some((v,i)=>v<1 || v>(i+1)*20 || (i>0 && v<=offsets[i-1]))) fail('Invalid cell offsets.');
   const connectivity=data(named('connectivity'),offsets.at(-1),{integer:true,components:1}), types=data(named('types'),nc,{integer:true,components:1});
-  const cells=offsets.map((end,i)=>connectivity.slice(i?offsets[i-1]:0,end));
+  const notes=[], cells=offsets.map((end,i)=>connectivity.slice(i?offsets[i-1]:0,end));
+  corners(cells,types,np,notes);
   const boundary=exterior(positions_m,cells,types);
-  const fields=fieldsOf(piece,np,nc,np*3+boundary.triangles.length*4+connectivity.length+types.length);
+  const fields=fieldsOf(piece,np,nc,np*3+boundary.triangles.length*4+connectivity.length+types.length,notes);
   return validateMeshSnapshot({schema:MESH_SCHEMA,title,source:{model:'Imported ASCII VTU / fs-viz compatible',
     material:'Field values supplied by the imported file; source is not authenticated',notes:[
       `Coordinates explicitly interpreted as ${lengthUnit} and converted to metres. Field Unit attributes are retained without conversion.`,
       'Volume cells retain their original connectivity for exterior and cross-section views. Probes read original source entities; cut colors are display interpolations, not new solver samples.',
       'Quads use a fixed diagonal for display. Point fields are linearly interpolated only for coloring; cell fields are never averaged across material interfaces.',
-      time===null?'Static snapshot: zero is a viewer reference, not an asserted solver time.':`Recorded snapshot time explicitly supplied by the caller: ${time} s.`]},
+      time===null?'Static snapshot: zero is a viewer reference, not an asserted solver time.':`Recorded snapshot time explicitly supplied by the caller: ${time} s.`,...notes]},
     mesh:{positions_m,...boundary,cell_count:nc,source_cells:cells,source_types:types,time_s:[time===null?0:scalar(time,'Snapshot time')],fields}});
 }
 
+// VTK's quadratic tetrahedron (24) and hexahedron (25) list the corners of the linear cell (10, 12)
+// first, in its order, then the midside points (docs.vtk.org, "VTK cell types"). They are drawn by
+// those corners, with straight edges; every point and its values stay in the snapshot.
+const QUADRATIC={24:{points:10,corners:4,linear:10},25:{points:20,corners:8,linear:12}};
+function corners(cells,types,np,notes) {
+  let drawn=false;
+  for (let cell=0;cell<cells.length;cell++) {
+    if (!Object.hasOwn(QUADRATIC,types[cell])) continue;
+    const q=QUADRATIC[types[cell]], ids=cells[cell];
+    if (ids.length!==q.points) fail(`Cell ${cell}: a quadratic tetrahedron has 10 points and a quadratic hexahedron 20.`);
+    if (ids.some(i=>!Number.isSafeInteger(i)||i<0||i>=np) || new Set(ids).size!==ids.length) fail(`Cell ${cell}: invalid or repeated point index.`);
+    cells[cell]=ids.slice(0,q.corners); types[cell]=q.linear; drawn=true;
+  }
+  if (drawn) notes.push('Quadratic tetrahedra and hexahedra are drawn by their corner points, with straight edges. Their midside points keep their values, which a probe of the point reads, but do not color the display.');
+}
+
 // Both native export paths share field admission; association and units never change.
-function fieldsOf(piece,np,nc,values) {
-  const fields=[];
+// A six-component array is a symmetric tensor in VTK's component order (as ParaView reads it); it
+// is shown as six scalar fields holding its values.
+const TENSOR=['XX','YY','ZZ','XY','YZ','XZ'];
+function fieldsOf(piece,np,nc,values,notes=[]) {
+  const fields=[]; let split=false;
   for (const [tag,association,entities] of [['PointData','point',np],['CellData','cell',nc]]) {
     const section=one(piece,tag,true); if(!section) continue; only(section,['DataArray']);
     for(const arr of section.children) {
-      if(fields.length>=MESH_LIMITS.fields) fail('VTU exceeds the field-count budget.');
-      const components=uint(arr.attrs.NumberOfComponents||'1','components',3);
-      if(![1,3].includes(components)) fail('Only scalar and three-component vector fields are supported.');
+      const components=uint(arr.attrs.NumberOfComponents||'1','components',6);
+      if(![1,3,6].includes(components)) fail('Only scalar, three-component vector and six-component symmetric tensor fields are supported.');
+      if(fields.length+(components===6?6:1)>MESH_LIMITS.fields) fail('VTU exceeds the field-count budget.');
       values+=entities*components; if(values>MESH_LIMITS.values) fail('VTU exceeds the working-set budget.');
-      fields.push({label:arr.attrs.Name,unit:arr.attrs.Unit||'unspecified',association,components,values:[data(arr,entities*components)]});
+      const label=arr.attrs.Name, unit=arr.attrs.Unit||'unspecified', read=data(arr,entities*components);
+      if(components!==6) {fields.push({label,unit,association,components,values:[read]}); continue;}
+      if(typeof label!=='string' || !label.trim()) fail('Invalid field label.');
+      TENSOR.forEach((name,k)=>fields.push({label:`${label} ${name}`,unit,association,components:1,values:[read.filter((_,i)=>i%6===k)]}));
+      split=true;
     }
   }
+  if(split) notes.push('A six-component field is read as a symmetric tensor in VTK component order XX, YY, ZZ, XY, YZ, XZ and shown as six scalar fields holding its values.');
   return fields;
 }
 
@@ -206,14 +231,14 @@ function rectilinear(vtk,{lengthUnit,time,title}) {
     if(active.length===3){const y=strides[1],z=strides[2];cells.push([p,p+1,p+1+y,p+y,p+z,p+1+z,p+1+y+z,p+y+z]);types.push(12);}
     else{const a=strides[active[0]],b=strides[active[1]];cells.push([p,p+a,p+a+b,p+b]);types.push(9);}
   }
-  const boundary=exterior(positions_m,cells,types);
-  const fields=fieldsOf(piece,np,nc,np*3+boundary.triangles.length*4+nc*(active.length===3?9:5));
+  const boundary=exterior(positions_m,cells,types), notes=[];
+  const fields=fieldsOf(piece,np,nc,np*3+boundary.triangles.length*4+nc*(active.length===3?9:5),notes);
   return validateMeshSnapshot({schema:MESH_SCHEMA,title,source:{model:'Imported ASCII VTR / rectilinear grid',
     material:'Field values supplied by the imported file; source is not authenticated',notes:[
       `Coordinates explicitly interpreted as ${lengthUnit} and converted to metres. Field Unit attributes are retained without conversion.`,
       `WholeExtent ${e.join(' ')}. Point and cell indices retain VTK X-fastest ordering; no field resampling or material averaging.`,
       'Hexahedral volumes support exterior and cross-section views from their original cells. Planar grids retain their original quadrilateral cells. Missing field units remain unspecified.',
-      time===null?'Static snapshot: zero is a viewer reference, not an asserted solver time.':`Recorded snapshot time explicitly supplied by the caller: ${time} s.`]},
+      time===null?'Static snapshot: zero is a viewer reference, not an asserted solver time.':`Recorded snapshot time explicitly supplied by the caller: ${time} s.`,...notes]},
     mesh:{positions_m,...boundary,cell_count:nc,source_cells:cells,source_types:types,time_s:[time===null?0:scalar(time,'Snapshot time')],fields}});
 }
 // Prefer this name in new consumers; parseVTU remains the compatible entrypoint.

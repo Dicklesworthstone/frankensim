@@ -99,6 +99,48 @@ test('convex hexahedron and planar quad triangulate with source-cell mapping',()
  const q=structuredClone(p);q[3][2]=.2;assert.throws(()=>exterior(q,[[0,1,2,3]],[9]),/Nonplanar/);
  assert.throws(()=>exterior(p,[[0,2,1,3]],[9]),/Nonconvex/);
 });
+// Midside points of VTK's quadratic cells, on the edges in VTK's order (docs.vtk.org, VTK cell types).
+const middle=(points,edges)=>edges.map(([a,b])=>points[a].map((x,k)=>(x+points[b][k])/2));
+const TET=[[0,0,0],[1,0,0],[0,1,0],[0,0,1]], TET_EDGES=[[0,1],[1,2],[2,0],[0,3],[1,3],[2,3]];
+const BRICK=[[0,0,0],[1,0,0],[1,1,0],[0,1,0],[0,0,1],[1,0,1],[1,1,1],[0,1,1]];
+const BRICK_EDGES=[[0,1],[1,2],[2,3],[3,0],[4,5],[5,6],[6,7],[7,4],[0,4],[1,5],[2,6],[3,7]];
+test('quadratic tetrahedra and hexahedra are drawn by their corners and keep every point value',()=>{
+ for (const [type,corners,edges,linear,faces] of [[24,TET,TET_EDGES,10,4],[25,BRICK,BRICK_EDGES,12,12]]) {
+  const points=[...corners,...middle(corners,edges)], ids=points.map((_,i)=>i);
+  const field=points.map((_,i)=>300+i).join(' ');
+  const s=parseVTU(fixture({type,points,cells:[ids],field}),{lengthUnit:'m'});
+  assert.deepEqual(s.mesh.source_types,[linear]);
+  assert.deepEqual(s.mesh.source_cells,[ids.slice(0,corners.length)]);
+  assert.equal(s.mesh.triangles.length,faces);
+  assert.equal(s.mesh.positions_m.length,points.length);
+  assert.deepEqual(s.mesh.fields[0].values,[points.map((_,i)=>300+i)]);
+  assert.deepEqual(probe(s.mesh,0,points.length-1).series[0].values,[300+points.length-1]);
+  assert.ok(s.source.notes.some(n=>n.startsWith('Quadratic tetrahedra and hexahedra are drawn by their corner points')));
+ }
+ const points=[...TET,...middle(TET,TET_EDGES)], ids=points.map((_,i)=>i), field=points.map(()=>1).join(' ');
+ for (const [name,cells] of [['nine points',[ids.slice(0,9)]],['repeated midside',[[...ids.slice(0,9),4]]]])
+  assert.throws(()=>parseVTU(fixture({type:24,points,cells,field}),{lengthUnit:'m'}),/Cell 0/,name);
+ const outside=fixture({type:24,points,cells:[ids],field}).replace('>0 1 2 3 4 5 6 7 8 9<','>0 1 2 3 4 5 6 7 8 99<');
+ assert.throws(()=>parseVTU(outside,{lengthUnit:'m'}),/invalid or repeated point index/);
+ assert.equal(parseVTU(fixture(),{lengthUnit:'m'}).source.notes.length,4);
+});
+const withCellArrays=(arrays,x=fixture())=>x.replace('</CellData>',`${arrays}</CellData>`);
+const stress='<DataArray type="Float64" Name="stress" NumberOfComponents="6" format="ascii" Unit="Pa">1 -2 3.5 4e1 5 6</DataArray>';
+test('a six-component field is a symmetric tensor shown as six scalar fields with its values',()=>{
+ const s=parseVTU(withCellArrays(stress),{lengthUnit:'m'});
+ assert.deepEqual(s.mesh.fields.slice(3).map(f=>[f.label,f.unit,f.association,f.components,f.values]),
+  [['stress XX','Pa','cell',1,[[1]]],['stress YY','Pa','cell',1,[[-2]]],['stress ZZ','Pa','cell',1,[[3.5]]],
+   ['stress XY','Pa','cell',1,[[40]]],['stress YZ','Pa','cell',1,[[5]]],['stress XZ','Pa','cell',1,[[6]]]]);
+ assert.ok(s.source.notes.some(n=>n.includes('symmetric tensor in VTK component order XX, YY, ZZ, XY, YZ, XZ')));
+ // The fixture has three fields: eighteen more with the tensor's six fill the budget of 24, nineteen pass it.
+ const scalars=n=>Array.from({length:n},(_,i)=>`<DataArray type="Float64" Name="s${i}" format="ascii">${i}</DataArray>`).join('');
+ assert.equal(parseVTU(withCellArrays(scalars(15)+stress),{lengthUnit:'m'}).mesh.fields.length,24);
+ assert.throws(()=>parseVTU(withCellArrays(scalars(16)+stress),{lengthUnit:'m'}),/field-count budget/);
+ for (const [name,array] of [['nine components',stress.replace('"6"','"9"').replace('6<','6 7 8 9<')],
+  ['two components',stress.replace('"6"','"2"').replace(' 3.5 4e1 5 6<','<')],['unnamed tensor',stress.replace(' Name="stress"','')],
+  ['short tensor',stress.replace(' 6<','<')]])
+  assert.throws(()=>parseVTU(withCellArrays(array),{lengthUnit:'m'}),undefined,name);
+});
 test('explicit sequence clocks retain real frame values without interpolation',()=>{
  const a=imported(),b=imported();b.mesh.fields[0].values[0][0]=400;
  const s=joinFrames([a,b],[0,.3]);assert.deepEqual(probe(s.mesh,0,0).series[0].values,[310,400]);

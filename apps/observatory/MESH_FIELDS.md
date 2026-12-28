@@ -19,8 +19,15 @@ an attractive color, filename or model label.
 
 The reader supports the existing writer's single-piece `UnstructuredGrid` subset:
 triangles, planar convex quads, tetrahedra and convex planar-faced hexahedra.
+Quadratic tetrahedra and hexahedra (VTK types 24 and 25, which C3D10 and C3D20
+meshes use) are drawn by their corner points, with straight edges. Their midside
+points keep their values, which a probe of the point reads, but those values do
+not color the display.
 Point and cell fields remain separate. Scalar and three-component vector arrays
-retain their source entity indices and full-precision values. Volume meshes can
+retain their source entity indices and full-precision values. A six-component
+array, such as a stress, is read as a symmetric tensor in VTK's component order
+XX, YY, ZZ, XY, YZ, XZ. It appears as six scalar fields, `<name> XX` to
+`<name> XZ`, with the same values and unit. Volume meshes can
 show their **exterior faces** or an **X, Y or Z section** through the original
 tetrahedral or hexahedral cells. Original cell connectivity is retained, and
 interior cell values also remain available by entering their original probe index.
