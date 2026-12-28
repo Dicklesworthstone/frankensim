@@ -12,7 +12,9 @@ import { anatomy } from "../src/celloAnatomy.ts";
 import { seatedHands } from "../src/celloHands.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { varnishes } from "../src/luthier.ts";
-import { Group, Vector3, Triangle, Ray, Box3, Float32BufferAttribute } from "three";
+import { Group, Vector3, Triangle, Ray, Box3, Float32BufferAttribute, IcosahedronGeometry } from "three";
+import { mergeVertices } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { thinHair } from "../src/anatomy/hairline.ts";
 import { bridgePixels, bridgeVectors, fieldMap } from "../src/celloRadiation.ts";
 import { readAir, readModes, readPower, plateVelocity, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
 
@@ -567,6 +569,62 @@ test("G3. The cellist's neck stands in the shirt collar and no skin folds over a
       }
     }
   } finally { await server.close(); }
+});
+
+test("G3. Sculpted hair comes down to the scalp, its roots show in the skin and the skin stays closed",()=>{
+  // A bald ball with a cap of hair a centimetre thick, and an ear just under the edge of the cap.
+  const R=.09,EDGE=1.2,EAR=1.35;
+  const ball=new IcosahedronGeometry(1,14);
+  ball.deleteAttribute("normal");
+  ball.deleteAttribute("uv");
+  const {attributes:{position},index}=mergeVertices(ball,1e-6),count=position.count,q=new Vector3();
+  const at=i=>q.fromBufferAttribute(position,i),angle=i=>Math.acos(Math.min(1,at(i).z));
+  const p=[],c=[],faces=[...index.array],ears=[],shell=new Map();
+  const add=(i,radius,tone,ear)=>{p.push(...at(i).multiplyScalar(radius));c.push(...tone);ears.push(ear)};
+  for(let i=0;i<count;i++)add(i,R,[.8,.6,.5],+(at(i).distanceTo(new Vector3(Math.sin(EAR),0,Math.cos(EAR)))<.15));
+  for(let k=0;k<index.count;k+=3){
+    const t=[...index.array.slice(k,k+3)];
+    if(t.some(i=>angle(i)>EDGE))continue;
+    for(const i of t)if(!shell.has(i)){
+      shell.set(i,p.length/3);
+      add(i,R+.002+.008*Math.min(1,(EDGE-angle(i))/.03),[.2,.12,.08],0);
+    }
+    faces.push(...t.map(i=>shell.get(i)));
+  }
+  const hair=new Set(shell.values()),old=p.length/3,was=p.slice();
+  const far=(i,a=p)=>Math.hypot(a[3*i],a[3*i+1],a[3*i+2]);
+  // The steepest rise of the hair over the skin along any side.
+  const steepest=()=>{
+    let most=0;
+    for(let k=0;k<faces.length;k+=3)if(hair.has(faces[k]))for(let j=0;j<3;j++){
+      const a=faces[k+j],b=faces[k+(j+1)%3],up=Math.abs(far(a)-far(b));
+      most=Math.max(most,up/Math.sqrt(Math.hypot(...[0,1,2].map(m=>p[3*a+m]-p[3*b+m]))**2-up*up));
+    }
+    return most;
+  };
+  const step=steepest();
+  const zeros=n=>Array(n).fill(0),normals=thinHair(p,c,zeros(4*old),faces,ears,zeros(old));
+  assert.ok(steepest()<.7*step,`the hair still ends in a step, slope ${step.toFixed(2)} and now ${steepest().toFixed(2)}`);
+  const sides=new Map();
+  for(let k=0;k<faces.length;k+=3)if(!hair.has(faces[k]))for(let j=0;j<3;j++){
+    const side=[faces[k+j],faces[k+(j+1)%3]].sort((a,b)=>a-b).join();
+    sides.set(side,(sides.get(side)??0)+1);
+  }
+  assert.ok(p.length/3>2*old&&[...sides.values()].every(n=>n===2),"the skin has a gap or a doubled face");
+  for(let i=0;i<p.length/3;i++){
+    const down=R*(Math.acos(p[3*i+2]/far(i))-EDGE),green=c[3*i+1];
+    assert.ok(Math.abs(Math.hypot(...normals.slice(3*i,3*i+3))-1)<1e-6);
+    if(hair.has(i)){
+      if(down>-.002)assert.ok(far(i)-R>0&&far(i)-R<.002,`the edge of the hair stands ${(1000*(far(i)-R)).toFixed(1)} mm off`);
+      if(down<-.03)assert.deepEqual(p.slice(3*i,3*i+3),was.slice(3*i,3*i+3));
+    }else{
+      // No facet of the ball lies more than .12 mm under its surface.
+      assert.ok(far(i)<R+1e-7&&far(i)>R-.00012);
+      if(ears[i]===1)assert.ok(Math.abs(green-.6)<1e-9,"hair on the ear");
+      else if(ears[i]===0&&down>0&&down<.002)assert.ok(green<.25,`bare skin at the edge of the hair: ${green}`);
+      else if(down>.035)assert.ok(Math.abs(green-.6)<1e-6);
+    }
+  }
 });
 
 test("G3. Hair grip, slip and lift agree on the two probe clocks",async()=>{
