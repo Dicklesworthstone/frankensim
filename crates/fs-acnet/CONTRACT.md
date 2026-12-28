@@ -189,7 +189,9 @@ execution contexts).
 - `InductionMotor { lines, stator_ohm, magnetizing_ohm, rotor_ohm, slip }`
   (FE B-W1-ACNET-04C, plan §6.3.1), stamped by `ElementKind::InductionMotor`:
   a three-phase motor as its exact per-phase circuit at a stated slip,
-  `Z(s) = Z_stator + Z_m || (R_2 / s + j X_2)`. The negative-sequence field
+  `Z(s) = Z_stator + Z_m || (R_2 / s + j X_2)`. The slip is from -1 to 1 but
+  not 0; below 0 the rotor turns faster than its field and generates. The
+  negative-sequence field
   meets the rotor at slip `2 - s`, so `Z_1 = Z(s)` and `Z_2 = Z(2 - s)`, and
   with no neutral lead there is no zero sequence. Between the lines the
   admittance is circulant and, unless `s = 1`, not symmetric, so
@@ -260,6 +262,29 @@ execution contexts).
     curve's dip for that step when it is deeper; `basis` says which governs.
   - `dips` has the voltage before and during at each starting motor (positive
     sequence, line to neutral) and at each watched motor or load.
+- `run_dynamics(spec, &RmsDynamics { motors, generator, regulators, disconnected,
+  events, watched, state_of_charge, controls }, cx) -> DynamicsReport` (FE
+  B-W2-ACNET-RMS.3, plan §6.11 FS-K9): the course of shaft speeds, one generator
+  set and regulator taps, with the network solved at every moment.
+  - The start is declared: each motor at its element's slip, the taps of the
+    elements, `disconnected` left out, and the generator in the steady state that
+    holds its set voltage. A static stall bracket is no start.
+  - `events` connect or disconnect an element or give a source another EMF, by
+    rising time. A motor starts by being connected; a disconnected one coasts.
+  - A motor's torque is `p / w_field (P_2+ / s - P_2- / (2 - s))` from its element's
+    own rotor losses. `w_field` follows the generator's speed, and the network's
+    reactances do not.
+  - The generator's EMF is corrected until the network's current is the one the
+    rotor's states give at the terminal voltage, within `emf_tol_v`.
+  - `fs_time::rk45_adaptive_controlled` integrates with an error per step below
+    `tolerance` of each state's rated value. Samples, events and taps fall on step
+    ends. A relay reads the voltage of the last sample.
+  - An event or a tap has a sample before and one after it, at the same time.
+    `dips` and `generator_dip` are the lowest of the samples.
+  - A state that leaves its model's range ends the run as
+    `DynamicsEnd::LeftDomain`. A network without a solution is the refusal
+    `DynamicsStopped`, which holds the solver's own error and no label.
+  - `state_of_charge` is recorded and changes nothing.
 - `share_load(spec, &[ParallelGenerator { generator, droop: Option<Droop {
   no_load_hz, hz_per_w, v_per_var }> }], &LoadShareControls { voltage_tol_v,
   frequency_tol_hz, max_iterations, solve, shaft_loads }, cx) -> LoadShareReport`
@@ -1257,7 +1282,7 @@ magnetizing) is checked where it is stamped.
 An induction motor refuses with `BadInductionMotor { element, reason }`:
 two lines that are one node, a value that is not finite, a negative stator
 part or core loss, a magnetizing reactance or rotor resistance that is not
-positive, or a slip outside `(0, 1]`. `operation` refuses with it too when the
+positive, or a slip of 0 or outside -1 to 1. `operation` refuses with it too when the
 report has no computed currents of its three lines. `FactoredNetwork::fault` and
 `x_over_r` on a network that holds one refuse with `Unsupported` naming the
 first by id.
@@ -1285,6 +1310,15 @@ voltage or frequency, and a watched element with no voltage; with
 `StepBeyondDipCurve` when the datasheet's curve ends below the step; with
 `MotorStartNotSolved` when the solves run out; and with the refusals of
 `hold_voltage` for the state before the start.
+
+`run_dynamics` refuses with `BadDynamics { element, reason }` for a motor without
+a shaft or a shaft without a motor, an element it does not know, an event outside
+the horizon, and controls out of range; with `BadRegulatedGenerator` for another
+source beside a generator; with `MachineNotMatched` when no EMF gives the rotor's
+terminal voltage; with `DynamicsOutOfSolves` when the solves run out; and with
+`DynamicsStopped { time_s, cause }` when the network has no solution at a moment,
+`cause` being the solver's own refusal. A state outside its model's range is no
+refusal: the report ends there.
 
 `share_load` refuses with `UnsupportedConfiguration { what, elements }`,
 `what` being `parallel_grid_forming_without_droop`, when a machine states no

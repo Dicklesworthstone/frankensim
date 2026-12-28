@@ -149,6 +149,7 @@ mod constraint;
 mod continuation;
 mod coupled;
 mod droop;
+mod dynamics;
 mod fault;
 mod generator;
 mod generator_fault;
@@ -196,6 +197,12 @@ pub use droop::{
     Droop, GeneratorShare, LOAD_SHARE_NO_CLAIM, LoadShareControls, LoadShareReport,
     MAX_LOAD_SHARE_ITERATIONS, MAX_PARALLEL_GENERATORS, PARALLEL_WITHOUT_DROOP, ParallelGenerator,
     share_load,
+};
+pub use dynamics::{
+    Change, DYNAMICS_MODEL, DYNAMICS_NO_CLAIM, DelayedRegulator, DynamicEvent, DynamicGenerator,
+    DynamicsControls, DynamicsEnd, DynamicsReport, DynamicsSample, GeneratorDip, GeneratorSample,
+    MAX_DYNAMIC_MACHINES, MAX_DYNAMIC_SAMPLES, MotorSample, MotorShaft, RmsDynamics, TapChange,
+    WatchedDip, run_dynamics,
 };
 pub use fault::{
     FaultBranch, FaultReport, FaultTerminal, RedundantConstraint, RedundantKind, TerminalCurrent,
@@ -1179,6 +1186,34 @@ pub enum AcNetError {
         /// The solves allowed.
         max_solves: usize,
     },
+    /// A study [`run_dynamics`] cannot take.
+    BadDynamics {
+        /// The element's id, or the study's own field.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// The network has no solution at a time of a run ([`run_dynamics`]). This is
+    /// the solver's failure and says nothing about the system's stability.
+    DynamicsStopped {
+        /// The last time with a solution, in seconds.
+        time_s: f64,
+        /// The solver's error.
+        cause: Box<AcNetError>,
+    },
+    /// A run needs more network solves than it was allowed ([`run_dynamics`]).
+    DynamicsOutOfSolves {
+        /// The solves allowed.
+        max_solves: usize,
+    },
+    /// No EMF gave the network the current of the generator's rotor within the
+    /// solves of one moment ([`run_dynamics`]).
+    MachineNotMatched {
+        /// The generator's id.
+        element: String,
+        /// Those solves.
+        max_solves: usize,
+    },
     /// Generators or controls that [`share_load`] cannot take.
     BadLoadShare {
         /// The generator's id, or `load_share` for the controls.
@@ -1503,6 +1538,23 @@ impl fmt::Display for AcNetError {
             } => write!(
                 f,
                 "the EMF of generator {element:?} during the start is not met within the tolerance after {max_solves} solves; no voltage is reported"
+            ),
+            Self::BadDynamics { element, reason } => {
+                write!(f, "dynamics, {element:?}: {reason}")
+            }
+            Self::DynamicsStopped { time_s, cause } => {
+                write!(f, "the network has no solution after {time_s} s: {cause}")
+            }
+            Self::DynamicsOutOfSolves { max_solves } => write!(
+                f,
+                "the run is not at its end after {max_solves} network solves; no course is reported"
+            ),
+            Self::MachineNotMatched {
+                element,
+                max_solves,
+            } => write!(
+                f,
+                "the current of generator {element:?} and its rotor's still differ after {max_solves} solves"
             ),
             Self::BadLoadShare { element, reason } => {
                 write!(f, "load share, {element:?}: {reason}")

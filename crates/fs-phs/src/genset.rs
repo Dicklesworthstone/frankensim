@@ -129,6 +129,12 @@ impl Genset {
         &self.machine
     }
 
+    /// The voltage regulator.
+    #[must_use]
+    pub fn regulator(&self) -> &VoltageRegulator {
+        &self.regulator
+    }
+
     /// The frequency at the terminals, in Hz.
     #[must_use]
     pub fn frequency_hz(&self, state: &GensetState) -> f64 {

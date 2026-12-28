@@ -79,8 +79,9 @@ pub struct InductionMotor {
     pub magnetizing_ohm: C64,
     /// Rotor resistance and leakage reactance, `R_2 + j X_2`.
     pub rotor_ohm: C64,
-    /// Slip of the rotor against the positive-sequence field, in `(0, 1]`;
-    /// 1 is a locked rotor.
+    /// Slip of the rotor against the positive-sequence field, from -1 to 1 but
+    /// not 0; 1 is a locked rotor, and below 0 the rotor turns faster than the
+    /// field and generates.
     pub slip: f64,
 }
 
@@ -138,8 +139,8 @@ impl InductionMotor {
         if !(finite(self.rotor_ohm) && self.rotor_ohm.re > 0.0 && self.rotor_ohm.im >= 0.0) {
             return bad("rotor_ohm must be finite, with a positive resistance");
         }
-        if !(self.slip > 0.0 && self.slip <= 1.0) {
-            return bad("slip must be in (0, 1]");
+        if !(self.slip.abs() > 0.0 && self.slip.abs() <= 1.0) {
+            return bad("slip must be from -1 to 1 and not 0");
         }
         Ok(())
     }

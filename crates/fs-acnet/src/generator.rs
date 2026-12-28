@@ -241,30 +241,40 @@ impl RegulatedGenerator {
         sources: &[usize],
         loaded: Option<&ShaftLoadControls>,
     ) -> Result<(), AcNetError> {
-        for (i, e) in spec.elements.iter().enumerate() {
-            match &e.kind {
-                ElementKind::TheveninSource { .. }
-                | ElementKind::IdealSource { .. }
-                | ElementKind::CurrentSource { .. }
-                | ElementKind::CurrentLimitedSource { .. }
-                    if !sources.contains(&i) =>
-                {
-                    return Err(self.bad(
-                        "the network has another source, and what each of them gives is not stated",
-                    ));
+        self.check_alone(spec, sources)?;
+        for e in &spec.elements {
+            if let ElementKind::InductionMotor(m) = &e.kind {
+                m.check(&e.id)?;
+                let solved = loaded.is_some_and(|c| c.motors.iter().any(|l| l.element == e.id));
+                if !solved && m.slip > largest_power_slip(m) {
+                    return Err(AcNetError::BadInductionMotor {
+                        element: e.id.clone(),
+                        reason: "is beyond its slip of largest power, so it is starting or stalled; a regulated generator's steady state does not describe that",
+                    });
                 }
-                ElementKind::InductionMotor(m) => {
-                    m.check(&e.id)?;
-                    let solved = loaded.is_some_and(|c| c.motors.iter().any(|l| l.element == e.id));
-                    if !solved && m.slip > largest_power_slip(m) {
-                        return Err(AcNetError::BadInductionMotor {
-                            element: e.id.clone(),
-                            reason: "is beyond its slip of largest power, so it is starting or stalled; a regulated generator's steady state does not describe that",
-                        });
-                    }
-                }
-                _ => {}
             }
+        }
+        Ok(())
+    }
+
+    /// Refuse a network with a source that is not among `sources`.
+    pub(crate) fn check_alone(
+        &self,
+        spec: &NetworkSpec,
+        sources: &[usize],
+    ) -> Result<(), AcNetError> {
+        let other = spec.elements.iter().enumerate().any(|(i, e)| {
+            matches!(
+                e.kind,
+                ElementKind::TheveninSource { .. }
+                    | ElementKind::IdealSource { .. }
+                    | ElementKind::CurrentSource { .. }
+                    | ElementKind::CurrentLimitedSource { .. }
+            ) && !sources.contains(&i)
+        });
+        if other {
+            return Err(self
+                .bad("the network has another source, and what each of them gives is not stated"));
         }
         Ok(())
     }

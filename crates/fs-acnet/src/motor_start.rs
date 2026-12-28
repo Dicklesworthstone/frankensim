@@ -173,15 +173,12 @@ fn starter<'a>(
 }
 
 /// The voltage at `element` ([`ElementDip::before_v`]).
-fn voltage_at(network: &NetworkReport, element: &Element) -> Result<f64, AcNetError> {
+pub(crate) fn voltage_at(network: &NetworkReport, element: &Element) -> Result<f64, &'static str> {
     let node = |name: &String| {
         let found = network.node_voltages.iter().find(|n| &n.node == name);
-        found.map(|n| n.voltage).ok_or_else(|| {
-            bad(
-                &element.id,
-                "its voltage before the start is not in the network without the starting motors",
-            )
-        })
+        found
+            .map(|n| n.voltage)
+            .ok_or("one of its nodes has no voltage in the network")
     };
     match &element.kind {
         ElementKind::Impedance { a, b, .. } | ElementKind::ZipLoad { a, b, .. } => {
@@ -192,12 +189,9 @@ fn voltage_at(network: &NetworkReport, element: &Element) -> Result<f64, AcNetEr
             let lines = [node(a)?, node(b)?, node(c)?];
             sequence_components(lines, Rotation::Abc)
                 .map(|s| s.positive.abs())
-                .map_err(|_| AcNetError::NonFiniteSolution)
+                .map_err(|_| "its voltage is not finite")
         }
-        _ => Err(bad(
-            &element.id,
-            "a dip is reported for motors, impedances and loads",
-        )),
+        _ => Err("a dip is reported for motors, impedances and loads"),
     }
 }
 
@@ -341,8 +335,10 @@ pub fn start_motors(
     for id in study.starting.iter().chain(&study.watched) {
         let element = (spec.elements.iter().find(|e| e.id == *id))
             .ok_or_else(|| bad(id, "the network has no element of this id"))?;
-        let before_v = voltage_at(before.steady_state.network(), element)?;
-        let during_v = voltage_at(held.steady_state.network(), element)?;
+        let at = |state: &RegulatedState| {
+            voltage_at(state.network(), element).map_err(|reason| bad(id, reason))
+        };
+        let (before_v, during_v) = (at(&before.steady_state)?, at(&held.steady_state)?);
         if before_v <= 0.0 {
             return Err(bad(id, "it has no voltage before the start"));
         }

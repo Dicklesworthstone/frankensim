@@ -235,16 +235,16 @@ pub enum RegulatorCause {
 }
 
 /// One controlled regulator during the search.
-struct Unit<'a> {
-    control: &'a RegulatorControl,
+pub(crate) struct Unit<'a> {
+    pub(crate) control: &'a RegulatorControl,
     /// Its place in the network's elements.
-    index: usize,
-    tap_start: i32,
+    pub(crate) index: usize,
+    pub(crate) tap_start: i32,
 }
 
 /// What its relay reads.
-struct Reading {
-    relay_v: f64,
+pub(crate) struct Reading {
+    pub(crate) relay_v: f64,
     regulated_v: f64,
 }
 
@@ -263,7 +263,11 @@ impl Unit<'_> {
         }
     }
 
-    fn read(&self, spec: &NetworkSpec, report: &NetworkReport) -> Result<Reading, AcNetError> {
+    pub(crate) fn read(
+        &self,
+        spec: &NetworkSpec,
+        report: &NetworkReport,
+    ) -> Result<Reading, AcNetError> {
         let e = &spec.elements[self.index];
         let ElementKind::StepRegulator(r) = &e.kind else {
             return Err(AcNetError::NonFiniteSolution);
