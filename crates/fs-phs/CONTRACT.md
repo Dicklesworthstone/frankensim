@@ -912,6 +912,36 @@ interface momentum, independent exterior radiation work and volume conservation
 for odd/even chains, varying local Foster budgets and unchanged neighboring
 transport, and identical-profile storage/structure/flow bits.
 
+## RMS-domain motor and regulator states (`rms`, FE B-W2-ACNET-RMS.1)
+
+`rms::RmsMotor::reduce` takes an `InductionMotor` to its per-phase circuit at
+one supply frequency, with the shaft speed as the only state. `impedance` and
+`current` are what the network sees at a slip, and `acceleration_rad_s2` is the
+state equation for a load curve of stated points and the bearing's drag. Stall
+is an outcome of that equation: the speed falls through `breakdown` to rest,
+where `impedance(1.0)` is the locked rotor's. A load holds a rotor at rest and
+never turns it backwards. `steady_speed_rad_s` is the highest speed at which
+the torques balance, between synchronous speed and breakdown, or `None`.
+
+`rms::TapState` is a step voltage regulator's relay: a tap follows only after
+the voltage has stayed outside the band, on one side, for the whole delay. A
+return to the band or a change of side starts the delay again, and a tap ends
+the caller's time step.
+
+`rms_from_peak`, `peak_from_rms`, `alpha_beta_from_rms` and
+`rms_from_alpha_beta` are the only places that conjugate or scale a phasor.
+`tests/rms.rs` closes them against the harmonic module's `exp(-i w t)` peak
+phasors and against the flux model's torque, phase current and winding
+equations, where a second conjugation or a peak value taken for an RMS one is
+caught.
+
+A saturable motor is refused, as is a load curve that stops short of
+synchronous speed. The module integrates nothing: `fs-time` does.
+
+No claim: electromagnetic transients and their torque, an unbalanced supply,
+saturation, deep-bar or double-cage rotors, temperature, a supply frequency
+other than the stated one, or which equilibrium a system reaches.
+
 ## Purpose and layer
 
 Layer L2. Port-Hamiltonian systems (bead

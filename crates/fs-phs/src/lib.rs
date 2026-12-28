@@ -83,6 +83,7 @@ mod newton;
 use fs_math::c64::C64;
 use fs_math::det;
 mod relaxation_map;
+pub mod rms;
 mod port_conductance;
 pub use relaxation_map::{
     LogarithmicStrainMap, MappedRelaxationBranch, RelaxationStrainDiscreteGradient,
