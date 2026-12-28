@@ -2386,7 +2386,8 @@ fn b10_traced_through_the_verb_reaches_the_upper_root() {
             && s.contains("\"continuation.load_factor_rising_from_no_load\"")
             && s.contains("\"no_claim\":\"Nonlinear single-frequency phasor steady state of the stated network with ZIP loads, reached by tracing its load family from no load")
             && !s.contains("fold_indicated")
-            && !s.contains("nose_network"),
+            && !s.contains("nose_network")
+            && !results_say_stable(s),
         s,
     );
     binary_parity(
@@ -2394,6 +2395,15 @@ fn b10_traced_through_the_verb_reaches_the_upper_root() {
         &path,
         &out,
     );
+}
+
+/// Whether a receipt's results, before what it does not claim, use the word
+/// "stable" or "unstable".
+fn results_say_stable(receipt: &str) -> bool {
+    let results = receipt.rfind("\"no_claim\":").expect("no_claim");
+    receipt[..results]
+        .split(|ch: char| !ch.is_ascii_alphanumeric())
+        .any(|token| matches!(token, "stable" | "unstable"))
 }
 
 #[test]
@@ -2416,7 +2426,8 @@ fn b10_beyond_p_max_is_a_fold_receipt_with_no_steady_state() {
             && after_nose("\"elements\":")
             && after_nose("\"residuals\":")
             && !s.contains("\"nonlinear\":")
-            && !s.contains("\"thevenin\":"),
+            && !s.contains("\"thevenin\":")
+            && !results_say_stable(s),
         s,
     );
     let lf = number_after(s, "\"nose_load_factor\":");

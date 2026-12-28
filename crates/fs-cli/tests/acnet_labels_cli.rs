@@ -89,6 +89,21 @@ fn a_regulator_transition_names_no_branch() {
     );
 }
 
+/// A linear network has one solution. Its receipt has no branch or stability
+/// label at all, so nothing in it reads as an assessment.
+#[test]
+fn a_linear_receipt_has_no_label() {
+    let body = r#"{"schema":"frankensim.acnet.request.v1","frequency_hz":60,
+  "convention":{"time_sign":"plus_j_omega_t","amplitude":"rms"},
+  "reference":"gnd","nodes":["gnd","s"],"elements":[
+    {"id":"src","kind":"thevenin_source","pos":"s","neg":"gnd","emf":[120,0],"z":[0.1,0]},
+    {"id":"load","kind":"impedance","a":"s","b":"gnd","z":[11.9,0]}]}"#;
+    let out = run("linear", body);
+    let labels = ["equilibrium_found", "branch_id", "dynamic_stability"];
+    let found: Vec<&&str> = labels.iter().filter(|l| out.contains(**l)).collect();
+    verdict("linear/labels", found.is_empty(), &format!("{found:?}"));
+}
+
 /// The same inverter below and at its current limit: the limit changes the
 /// law the solve met, and neither state claims a branch.
 #[test]

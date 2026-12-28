@@ -108,8 +108,16 @@ fn below_the_limit_the_receipt_has_the_islands_voltages() {
     let l2 = after(after(&r.stdout, "\"node_voltages\":"), "\"node\":\"l2\"");
     verdict(
         "running/voltage",
-        (number(l2, "v") + 120.0).abs() < 1e-9 && r.stdout.contains("\"domain\":"),
+        (number(l2, "v") + 120.0).abs() < 1e-9,
         &l2[..l2.len().min(120)],
+    );
+    // The model, its conditions, and what the island's block does not say.
+    let domain = r#""domain":{"model":"linear-phasor-nodal-v1","predicates":["convention.rms_plus_jwt","elements.linear_single_frequency","topology.every_node_connected","topology.no_floating_island","ideal.constraints_consistent"]"#;
+    let claim = r#""no_claim":"the steady state of the island with the inverter's line voltages at their set values;"#;
+    verdict(
+        "running/domain",
+        r.stdout.contains(domain) && island.contains(claim),
+        &r.stdout,
     );
 }
 
@@ -217,6 +225,32 @@ fn an_arrays_power_stands_behind_either_kind() {
     );
 }
 
+/// Across 240 V, 7 kW asks 29.2 A of an inverter that gives 25 A, and 4.8 kW
+/// asks 20 A. The battery carries the rest of the load's 40 A.
+#[test]
+fn a_following_inverter_delivers_its_limit_and_says_so() {
+    for (name, setpoint, limits, amperes) in [
+        ("limited", "[7000,0]", r#"["current"]"#, 25.0),
+        ("free", "[4800,0]", "[]", 20.0),
+    ] {
+        let r = run(
+            name,
+            &[battery(""), across("load", RUNNING), sun(setpoint, "")],
+            &[r#""island":{"duration_s":null}"#, NONLINEAR],
+        );
+        verdict(&format!("{name}/exit"), r.exit_code == 0, &r.stderr);
+        let pv = after(&r.stdout, "\"grid_following_inverters\":");
+        let rest = number(after(&r.stdout, "\"island\":"), "demand_a");
+        verdict(
+            &format!("{name}/currents"),
+            pv.starts_with(&format!(r#"[{{"id":"pv","limits":{limits},"#))
+                && (number(pv, "current") - amperes).abs() < 1e-6
+                && (rest - (40.0 - amperes)).abs() < 1e-6,
+            &pv[..pv.len().min(500)],
+        );
+    }
+}
+
 #[test]
 fn what_the_verb_cannot_read_or_solve_is_refused() {
     let load = across("load", RUNNING);
@@ -263,7 +297,7 @@ fn what_the_verb_cannot_read_or_solve_is_refused() {
             vec![battery(""), second],
             vec![island],
             4,
-            "acnet.unsupported",
+            "unsupported_configuration(parallel_grid_forming_without_droop)",
         ),
         (
             "grid",

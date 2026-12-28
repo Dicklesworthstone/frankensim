@@ -137,6 +137,50 @@ fn the_receipt_follows_the_current_from_the_first_cycle_to_the_last() {
     );
 }
 
+/// From no load and with its field held: `E / Xd''` at once, then the
+/// datasheet's 0.01 s and 0.1 s down to `E / Xd`. fs-acnet's suite has the
+/// same values, worked in a separate program.
+#[test]
+fn an_unloaded_machine_follows_its_datasheets_decrement() {
+    let unloaded = FEEDER.split(",{\"id\":\"load\"").next();
+    let elements = [GENERATOR, unloaded.expect("the feeder")].join(",");
+    let held = block("PMG", r#","field":"held""#)
+        .replace("[0,0.1,10,11]", "[0,0.016666666666666666,0.1,30]");
+    for regime in ["time_delayed", "steady"] {
+        let r = run(
+            &format!("unloaded-{regime}"),
+            &elements,
+            &[HOLD, FAULTS, &preparation(regime), &held],
+        );
+        verdict(
+            &format!("unloaded/{regime}/exit"),
+            r.exit_code == 0,
+            &r.stderr,
+        );
+        let fault = after(&r.stdout, "\"faults\":[");
+        verdict(
+            &format!("unloaded/{regime}/record"),
+            fault.contains(&format!(
+                r#""method":"generator_fault","regime":"{regime}""#
+            )) && fault.contains(r#""rates_per_s":[10.0,100.0],"lasts_s":null"#),
+            &fault[..fault.len().min(400)],
+        );
+        for (time, want) in [
+            ("0.0", 1_002.344_217_343_1),
+            ("0.016666666666666666", 611.989_546_811_3),
+            ("0.1", 259.124_372_470_5),
+            ("30.0", 480.0 / 3f64.sqrt() / (2.9 * 2.304)),
+        ] {
+            let got = magnitude(at(fault, time), r#""id":"g.a","currents_into_terminals":"#);
+            verdict(
+                &format!("unloaded/{regime}/{time}"),
+                (got - want).abs() < 1e-6,
+                &format!("{got} A against {want} A"),
+            );
+        }
+    }
+}
+
 #[test]
 fn a_shunt_machine_collapses_and_a_held_field_does_not() {
     let blocks = |excitation: &str, more: &str| {

@@ -819,6 +819,10 @@ const L5_WORDS: [&str; 6] = [
     "complete",
 ];
 
+/// A trace finds a branch, not its stability: no report calls one "stable
+/// upper branch" (B-W1-ACNET-15).
+const STABILITY_WORDS: [&str; 2] = ["stable", "unstable"];
+
 /// The lower-case alphanumeric tokens of `text`.
 fn tokens(text: &str) -> Vec<String> {
     text.split(|ch: char| !ch.is_ascii_alphanumeric())
@@ -892,15 +896,26 @@ fn report_texts() -> Vec<(&'static str, String)> {
     texts
 }
 
+fn is_barred(token: &str) -> bool {
+    token == "unverified" || L5_WORDS.contains(&token) || STABILITY_WORDS.contains(&token)
+}
+
 #[test]
 fn no_report_says_unverified_or_uses_a_claim_word() {
+    let planted = tokens("branch: Stable upper branch, dynamic_stability: NotAssessed");
+    let caught: Vec<&String> = planted.iter().filter(|t| is_barred(t)).collect();
+    verdict(
+        "words/planted",
+        caught == ["stable"],
+        &format!("{caught:?} of {planted:?}"),
+    );
     let texts = report_texts();
     let mut hits = Vec::new();
     let mut count = 0;
     for (name, text) in &texts {
         for t in tokens(text) {
             count += 1;
-            if t == "unverified" || L5_WORDS.contains(&t.as_str()) {
+            if is_barred(&t) {
                 hits.push(format!("{name}: {t}"));
             }
         }

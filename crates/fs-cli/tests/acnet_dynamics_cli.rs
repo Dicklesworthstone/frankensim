@@ -143,10 +143,29 @@ fn a_small_dip_stalls_a_motor_whose_static_equilibrium_exists() {
     // The motor comes to rest at 2.054 s, and a sample falls every 20 ms.
     verdict(
         "stall/outcome",
-        out.starts_with("{\"leaves_domain\":{\"variable\":\"shaft speed")
-            && out.contains("\"element\":\"m\"")
+        out.starts_with(
+            "{\"leaves_domain\":{\"variable\":\"shaft speed (rad/s), at rest under its load\"",
+        ) && out.contains("\"element\":\"m\"")
             && (number(out, &["time_s"]) - 2.06).abs() < 1e-9,
         out,
+    );
+    verdict(
+        "stall/label",
+        r.contains("{\"dynamic_stability\":{\"assessed\":{\"model\":\"phasor network snapshots"),
+        &first[..first.len().min(200)],
+    );
+    // The samples run from the start's slip to rest, one each 20 ms.
+    let samples = at(r, &["dynamics", "samples"]);
+    let samples = &samples[..samples.find("],\"solves\":").expect("the samples' end")];
+    let last = &samples[samples.rfind("{\"time_s\":").expect("a sample")..];
+    let (from, to) = (number(samples, &["slip"]), number(last, &["slip"]));
+    verdict(
+        "stall/samples",
+        samples.matches("{\"time_s\":").count() >= 151
+            && (from - 0.050_920_908).abs() < 1e-7
+            && (number(last, &["time_s"]) - 3.0).abs() < 1e-9
+            && (to - 1.0).abs() < 1e-12,
+        &format!("slip {from} to {to}"),
     );
     // The static answers are of the start and stay what they were.
     let solved = at(r, &["nonlinear", "equilibrium_found"]);
@@ -395,4 +414,14 @@ fn a_request_without_a_start_or_beside_another_state_is_refused() {
             &format!("exit {} {}", r.exit_code, r.stderr),
         );
     }
+    // A solve that fails is that, and no finding of voltage collapse.
+    let r = run("no-solution-words", "", &loaded, &[solve, &stopped]);
+    verdict(
+        "refused/no-solution-is-numerical",
+        r.stderr.contains("\"code\":\"acnet.non_convergence\"")
+            && r.stderr
+                .contains("this is a numerical failure, not a physical finding")
+            && !r.stderr.to_ascii_lowercase().contains("collapse"),
+        &r.stderr,
+    );
 }
