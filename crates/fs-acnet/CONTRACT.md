@@ -460,6 +460,11 @@ execution contexts).
     no computed steady state; each of those is in `unsolved` with its refusal.
     `least_stalled` and `most_stalled` index the states whose stalled set lies
     in, or holds, every other's, where there is one.
+  - `StallControls::trace` (FE B-W1-STUDY-05) follows every candidate up from
+    no load with `trace_load_family` instead of solving it from a linear start.
+    Each state is then on the upper-voltage branch of its own load family, with
+    `BranchId::UpperVoltageContinuation`. A candidate whose family folds first is
+    in `unsolved` with `FoldBeforeDemand`.
   - `cascade` (the plan's `stall_cascade_indicated`) lists each motor at or
     above its stall voltage with every motor running, and below it with the
     others of a returned state stalled and itself still running. A motor whose
@@ -1398,7 +1403,9 @@ locked-rotor impedance that is not finite, is zero or has negative resistance.
 More than `MAX_STALL_MOTORS` (32) is `TooLarge`, and a control out of range is
 `BadNonlinearControls`. A candidate state that does not solve is not an error;
 it is reported in `unsolved`, except that when no state solves the refusal is
-that of the network with every motor running.
+that of the network with every motor running. Where a trace found a fold
+(`FoldBeforeDemand { nose_load_factor, critical_node }`) the report has no state
+instead.
 
 `prepare_fault` refuses with `BadFaultPreparation { element, reason }`
 for a declaration naming no element, a load or motor declaration naming
@@ -2394,6 +2401,9 @@ per case, on B.1's phase a feeding a 30 m two-conductor copper segment
 - A motor dragged below its stall voltage by its neighbours' stall is a
   cascade; a state with no equilibrium is named and leaves the enumeration
   open; each malformed model is refused, and cancellation is honoured.
+- Followed up from no load, the feeder has the same states with the branch
+  named, a state whose family folds is unsolved with the nose, and a network
+  with a fold in every state has a report without one.
 
 `tests/sequence_source.rs` (FE B-W1-STUDY-03), one JSONL verdict per case,
 for `Z0` zero, below `Z1` at another angle, equal to it and above it:

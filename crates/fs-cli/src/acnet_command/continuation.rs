@@ -101,7 +101,7 @@ fn trace_json(t: &TraceStats) -> Result<String, Failure> {
 }
 
 /// The echo of the `continuation` block.
-fn controls_echo(c: &ContinuationControls) -> Result<String, Failure> {
+pub(super) fn controls_echo(c: &ContinuationControls) -> Result<String, Failure> {
     Ok(format!(
         "{{\"initial_step\":{},\"min_step\":{},\"max_step\":{},\"max_steps\":{},\"nose_load_factor_tol\":{}}}",
         num(c.initial_step, "continuation.controls.initial_step")?,

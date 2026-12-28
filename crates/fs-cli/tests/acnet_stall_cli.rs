@@ -185,7 +185,7 @@ fn a_dragged_motor_is_named() {
 fn refusals_name_their_codes() {
     let edit = |from: &str, to: &str| one_motor("", &block(&M.replace(from, to)));
     let beside = |tail: &str| one_motor("", &format!("{}{tail}", block(M)));
-    let cases: [(&str, String, u8, &str); 9] = [
+    let cases: [(&str, String, u8, &str); 8] = [
         (
             "no_controls",
             one_motor("", &block(M)).replace(NONLINEAR, ""),
@@ -227,14 +227,6 @@ fn refusals_name_their_codes() {
             4,
             "acnet.unsupported",
         ),
-        (
-            "continuation",
-            beside(
-                r#","continuation":{"initial_step":0.1,"min_step":1e-6,"max_step":0.2,"max_steps":100,"nose_load_factor_tol":1e-6}"#,
-            ),
-            4,
-            "acnet.unsupported",
-        ),
     ];
     for (name, body, exit_code, code) in cases {
         let out = run(name, &body);
@@ -244,4 +236,51 @@ fn refusals_name_their_codes() {
             &format!("{} {}", out.exit_code, out.stderr),
         );
     }
+}
+
+const TRACED: &str = r#","continuation":{"initial_step":0.01,"min_step":1e-9,"max_step":0.02,"max_steps":2000,"nose_load_factor_tol":1e-6}"#;
+
+#[test]
+fn a_continuation_block_names_the_branch_of_each_state() {
+    let plain = run("untraced", &one_motor("", &block(M)));
+    let with = run("traced", &one_motor("", &format!("{}{TRACED}", block(M))));
+    let count = |text: &str, key: &str| text.matches(key).count();
+    let named = r#""branch_id":"upper_voltage_continuation""#;
+    verdict(
+        "traced/branches",
+        (plain.exit_code, with.exit_code) == (0, 0)
+            && count(&plain.stdout, named) == 0
+            && count(&with.stdout, named) == 2,
+        &with.stderr,
+    );
+    let volts = |text: &str| [0, 1].map(|k| number_after(text, "\"voltage_v\":", k));
+    let (before, after) = (volts(&plain.stdout), volts(&with.stdout));
+    verdict(
+        "traced/voltages",
+        (0..2).all(|k| (before[k] - after[k]).abs() < 1e-6),
+        &format!("{before:?} {after:?}"),
+    );
+    verdict(
+        "traced/controls",
+        with.stdout
+            .contains(r#""stall_cascade_not_computed":[],"continuation":{"initial_step":0.01,"#)
+            && !plain.stdout.contains("\"continuation\""),
+        &with.stdout,
+    );
+
+    // The motor asks for ten times what the line can deliver: it has a state stalled only.
+    let body = one_motor("", &format!("{}{TRACED}", block(M))).replace(
+        r#""s_ref_va":[2400,1200],"zip_p":[1,0,0],"zip_q":[1,0,0]"#,
+        r#""s_ref_va":[200000,0],"zip_p":[0,0,1],"zip_q":[0,0,1]"#,
+    );
+    let out = run("fold", &body);
+    verdict(
+        "traced/fold",
+        out.exit_code == 0
+            && out.stdout.contains(r#""states":[{"stalled":["m"],"#)
+            && out.stdout.contains(
+                r#""unsolved":[{"stalled":[],"code":"acnet.fold_before_demand","message":"#,
+            ),
+        &format!("{} {}", out.exit_code, out.stderr),
+    );
 }

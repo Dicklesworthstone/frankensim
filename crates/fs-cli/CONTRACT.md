@@ -1526,9 +1526,16 @@ state, so the receipt has none at its top level. `stall` holds:
 - `unsolved [{stalled, code, message}]`, `stall_cascade_indicated` and
   `stall_cascade_not_computed`.
 
-It is refused without `nonlinear` (`acnet.input`), beside `continuation`,
-`fault_preparation`, `islands` or `unbalance` (`acnet.unsupported`), and for a
-malformed model (`acnet.bad_stall_model`).
+Beside `continuation` (FE B-W1-STUDY-05) each state is followed up from no load
+with that block's controls. Its `nonlinear` object then has stage `continuation`
+and `branch_id` `upper_voltage_continuation`, and `stall.continuation` echoes the
+controls. A state whose loads meet a fold first is in `unsolved` with
+`acnet.fold_before_demand`; with a fold in every state, `states` is empty and the
+exit code is 0. A request without `continuation` keeps its receipt byte for byte.
+
+It is refused without `nonlinear` (`acnet.input`), beside `fault_preparation`,
+`islands` or `unbalance` (`acnet.unsupported`), and for a malformed model
+(`acnet.bad_stall_model`).
 
 ## `acnet` verb: step regulators (FE B-W1-ACNET-10)
 

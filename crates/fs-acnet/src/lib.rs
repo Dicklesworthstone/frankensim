@@ -1082,6 +1082,15 @@ pub enum AcNetError {
         /// What is wrong.
         reason: &'static str,
     },
+    /// The loads followed up from no load met a fold before their stated
+    /// demand ([`solve_stall_states`] with a trace). It does not say that no
+    /// other steady state serves them.
+    FoldBeforeDemand {
+        /// The load factor of the nose, below 1.
+        nose_load_factor: f64,
+        /// The node group whose voltage moves most there.
+        critical_node: String,
+    },
     /// A state search ([`StateSearch`]) that cannot be run as declared.
     BadStateSearch {
         /// The load it names; empty when the search itself is at fault.
@@ -1505,6 +1514,13 @@ impl fmt::Display for AcNetError {
             Self::BadStallModel { element, reason } => {
                 write!(f, "stall model of {element:?}: {reason}")
             }
+            Self::FoldBeforeDemand {
+                nose_load_factor,
+                critical_node,
+            } => write!(
+                f,
+                "the loads followed up from no load met a fold at load factor {nose_load_factor}, at node {critical_node:?}, before their stated demand"
+            ),
             Self::BadStateSearch { element, reason } if element.is_empty() => {
                 write!(f, "steady-state search: {reason}")
             }

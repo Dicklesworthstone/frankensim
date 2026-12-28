@@ -7,6 +7,10 @@
 //! locked-rotor impedance, and between that voltage and its reacceleration
 //! voltage either state can hold itself up.
 //!
+//! Beside a `continuation` block every state is followed up from no load with
+//! its controls, so each names its branch, and a state whose loads meet a
+//! fold first is in `stall.unsolved`.
+//!
 //! The receipt has no steady state at its top level, since the network has
 //! no single one. `stall.states` lists each state's stalled motors, every
 //! motor's terminal voltage, and the same solve fields and `nonlinear`
@@ -17,14 +21,14 @@
 use std::fmt::Write as _;
 
 use fs_acnet::{
-    BracketRefusal, NetworkSpec, NonlinearControls, STALL_NO_CLAIM, StallControls, StallModel,
-    StallPath, StallReport, StallState,
+    BracketRefusal, ContinuationControls, NetworkSpec, NonlinearControls, STALL_NO_CLAIM,
+    StallControls, StallModel, StallPath, StallReport, StallState,
 };
 
 use super::nonlinear::{count, number, object_json};
 use super::{
-    Built, Failure, bad, complex_field, error_code, field, head, line, network_fields, num, object,
-    quote, refused, string,
+    Built, Failure, bad, complex_field, continuation, error_code, field, head, line,
+    network_fields, num, object, quote, refused, string,
 };
 use crate::json_read::JsonValue as J;
 
@@ -51,10 +55,12 @@ fn motor(value: &J, path: &str) -> Result<StallModel, Failure> {
 }
 
 /// The block, if the request has it. `solve` is the request's `nonlinear`
-/// controls, and `beside` names the present blocks it is refused with.
+/// controls, `trace` its `continuation` ones, and `beside` names the present
+/// blocks it is refused with.
 pub(super) fn parse(
     root: &J,
     solve: Option<NonlinearControls>,
+    trace: Option<ContinuationControls>,
     beside: &[(bool, &str)],
 ) -> Result<Option<Stall>, Failure> {
     let Some(block) = root.get("stall") else {
@@ -85,6 +91,7 @@ pub(super) fn parse(
         controls: StallControls {
             solve,
             enumeration_cap,
+            trace,
         },
     }))
 }
@@ -199,9 +206,16 @@ pub(super) fn receipt(
         })
         .collect::<Result<Vec<_>, Failure>>()?
         .join(",");
+    let (traced, no_claim) = match &controls.trace {
+        Some(trace) => (
+            format!(",\"continuation\":{}", continuation::controls_echo(trace)?),
+            continuation::REACHED_NO_CLAIM,
+        ),
+        None => (String::new(), super::nonlinear::no_claim(spec)),
+    };
     let index = |k: Option<usize>| k.map_or_else(|| "null".to_string(), |k| k.to_string());
     Ok(format!(
-        "{}\"stall\":{{\"path\":{},\"enumeration_cap\":{},\"enumeration_closed\":{},\"solves\":{},\"least_stalled\":{},\"most_stalled\":{},\"states\":[{states}],\"unsolved\":[{unsolved}],\"stall_cascade_indicated\":[{cascade}],\"stall_cascade_not_computed\":{}}},\"no_claim\":{}}}\n",
+        "{}\"stall\":{{\"path\":{},\"enumeration_cap\":{},\"enumeration_closed\":{},\"solves\":{},\"least_stalled\":{},\"most_stalled\":{},\"states\":[{states}],\"unsolved\":[{unsolved}],\"stall_cascade_indicated\":[{cascade}],\"stall_cascade_not_computed\":{}{traced}}},\"no_claim\":{}}}\n",
         head(spec)?,
         path_json(&report.path),
         controls.enumeration_cap,
@@ -210,9 +224,6 @@ pub(super) fn receipt(
         index(report.least_stalled),
         index(report.most_stalled),
         list(&report.cascade_not_computed),
-        quote(&format!(
-            "{} Its states are {STALL_NO_CLAIM}.",
-            super::nonlinear::no_claim(spec)
-        )),
+        quote(&format!("{no_claim} Its states are {STALL_NO_CLAIM}.")),
     ))
 }

@@ -32,6 +32,12 @@
 //!   which is at most its stall voltage, is below its stall voltage there:
 //!   that set is not self-consistent.
 //!
+//! With [`StallControls::trace`] every candidate is followed up from no load
+//! ([`crate::trace_load_family`]) instead of solved by Newton's method from a
+//! linear start, so each state is on the upper-voltage branch of its own
+//! load family and says so. A candidate whose family folds before the
+//! stated load is unsolved.
+//!
 //! No-claim boundary: a static envelope over self-consistent states. It
 //! does not say which of them occurs, how long one lasts, or that any is
 //! dynamically stable.
@@ -41,6 +47,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use fs_exec::Cx;
 use fs_math::c64::C64;
 
+use crate::continuation::{ContinuationControls, ContinuationOutcome, trace_load_family};
 use crate::islands::has_capacitance;
 use crate::nonlinear::{NonlinearControls, NonlinearReport, check_controls, solve_nonlinear};
 use crate::{AcNetError, ElementKind, NetworkReport, NetworkSpec};
@@ -75,6 +82,9 @@ pub struct StallControls {
     pub solve: NonlinearControls,
     /// Most motors enumerated jointly, `1..=MAX_STALL_ENUMERATION`.
     pub enumeration_cap: usize,
+    /// Follow every state up from no load, which names its branch. `None`
+    /// solves each from a linear start, and leaves its branch unnamed.
+    pub trace: Option<ContinuationControls>,
 }
 
 /// Why the bracket was not used.
@@ -277,6 +287,24 @@ fn check_model(spec: &NetworkSpec, m: &StallModel) -> Result<(), AcNetError> {
     Ok(())
 }
 
+/// The steady state of one candidate's network.
+fn steady_state(
+    spec: &NetworkSpec,
+    controls: &StallControls,
+    cx: &Cx<'_>,
+) -> Result<NonlinearReport, AcNetError> {
+    let Some(trace) = &controls.trace else {
+        return solve_nonlinear(spec, &controls.solve, cx);
+    };
+    match trace_load_family(spec, &controls.solve, trace, cx)? {
+        ContinuationOutcome::Reached(reached) => Ok(reached.steady_state),
+        ContinuationOutcome::Fold(fold) => Err(AcNetError::FoldBeforeDemand {
+            nose_load_factor: fold.nose_load_factor,
+            critical_node: fold.critical_node,
+        }),
+    }
+}
+
 fn across(report: &NetworkReport, [a, b]: [&str; 2]) -> f64 {
     let at = |node: &str| {
         report
@@ -380,7 +408,7 @@ impl<'a, 'c> Study<'a, 'c> {
     /// refusal is the candidate's outcome.
     fn solve(&mut self, set: Set) -> Result<&Outcome, AcNetError> {
         if !self.solved.contains_key(&set) {
-            let outcome = match solve_nonlinear(&self.network(set), &self.controls.solve, self.cx) {
+            let outcome = match steady_state(&self.network(set), self.controls, self.cx) {
                 Ok(report) => {
                     let site = |id: &str| {
                         let e = self.spec.elements.iter().find(|e| e.id == id);
@@ -596,7 +624,8 @@ impl<'a, 'c> Study<'a, 'c> {
 /// - [`AcNetError::BadNonlinearControls`] and [`AcNetError::TooLarge`] for
 ///   the controls and the number of motors;
 /// - the refusal of the all-running network when no candidate state has a
-///   computed steady state;
+///   computed steady state, unless a trace found a fold: that is a finding,
+///   and the report then has no state;
 /// - [`AcNetError::Cancelled`], polled in every solve.
 pub fn solve_stall_states(
     spec: &NetworkSpec,
@@ -647,7 +676,9 @@ pub fn solve_stall_states(
             _ => None,
         })
         .collect();
+    let folded = |e: &AcNetError| matches!(e, AcNetError::FoldBeforeDemand { .. });
     if refused.len() == study.solved.len()
+        && !refused.iter().any(|(_, e)| folded(e))
         && let Some((_, refusal)) = refused.first()
     {
         return Err(refusal.clone());

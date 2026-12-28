@@ -11,9 +11,9 @@
 //! evidence of a real motor's stall voltage, nor of which state occurs.
 
 use fs_acnet::{
-    AcNetError, BracketRefusal, Element, ElementCurrents, ElementKind, NetworkReport, NetworkSpec,
-    NonlinearControls, PhasorConvention, StallControls, StallModel, StallPath, StallReport,
-    solve_nonlinear, solve_stall_states,
+    AcNetError, BracketRefusal, BranchId, ContinuationControls, Element, ElementCurrents,
+    ElementKind, NetworkReport, NetworkSpec, NonlinearControls, PhasorConvention, StallControls,
+    StallModel, StallPath, StallReport, solve_nonlinear, solve_stall_states,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -125,6 +125,7 @@ fn stall_controls(enumeration_cap: usize) -> StallControls {
     StallControls {
         solve: SOLVE,
         enumeration_cap,
+        trace: None,
     }
 }
 
@@ -556,4 +557,99 @@ fn refusals_and_cancellation() {
         e == Err(AcNetError::Cancelled),
         "before the first solve",
     );
+}
+
+const TRACE: ContinuationControls = ContinuationControls {
+    initial_step: 0.05,
+    min_step: 1e-9,
+    max_step: 0.05,
+    max_steps: 2000,
+    nose_load_factor_tol: 1e-6,
+};
+
+fn traced(
+    spec: &NetworkSpec,
+    models: &[StallModel],
+    cap: usize,
+) -> Result<StallReport, AcNetError> {
+    let gate = CancelGate::new();
+    let controls = StallControls {
+        trace: Some(TRACE),
+        ..stall_controls(cap)
+    };
+    with_cx(&gate, |cx| solve_stall_states(spec, models, &controls, cx))
+}
+
+/// The states are those of the untraced study; only then does each name its branch.
+#[test]
+fn a_traced_study_names_the_branch_of_every_state() {
+    let (spec, models) = feeder();
+    let plain = study(&spec, &models, 6).expect("the feeder's states");
+    let followed = traced(&spec, &models, 6).expect("the feeder's states");
+    let volts = |r: &StallReport| -> Vec<f64> {
+        let motors = r.states.iter().flat_map(|s| &s.motors);
+        motors.map(|m| m.voltage_v).collect()
+    };
+    let near = |(a, b): (&f64, &f64)| (a - b).abs() < 1e-5;
+    let branches = |r: &StallReport, branch: &BranchId| {
+        let mut states = r.states.iter();
+        states.all(|s| s.steady_state.branch_id == *branch)
+    };
+    let ok = !followed.states.is_empty()
+        && sets(&followed) == sets(&plain)
+        && volts(&followed).iter().zip(&volts(&plain)).all(near)
+        && (followed.enumeration_closed, followed.path == plain.path) == (true, true)
+        && branches(&followed, &BranchId::UpperVoltageContinuation)
+        && !branches(&plain, &BranchId::UpperVoltageContinuation);
+    verdict("traced_feeder", ok, &format!("{:?}", sets(&followed)));
+}
+
+/// 20 kW cannot be drawn through this feeder: its nose is near 0.85 of the demand.
+#[test]
+fn a_traced_state_that_folds_is_unsolved_with_its_nose() {
+    let mut big = motor("big", "b1", "gnd", 240.0, c(20000.0, 0.0));
+    if let ElementKind::ZipLoad { zip_p, zip_q, .. } = &mut big.kind {
+        (*zip_p, *zip_q) = ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]);
+    }
+    let feeder = c(0.8, 0.4);
+    let spec = net(vec![
+        src("s", "b0", c(240.0, 0.0)),
+        imp("feeder", "b0", "b1", feeder),
+        big,
+    ]);
+    // Unity power factor: E^2 / (2 (R + |Z|)) is the most the feeder delivers.
+    let nose = 240.0 * 240.0 / (2.0 * (feeder.re + feeder.abs())) / 20000.0;
+    let r = traced(&spec, &[model("big", 150.0, 190.0, c(1.5, 2.0))], 4).expect("big stalled");
+    let factor = |u: &fs_acnet::UnsolvedState| match &u.refusal {
+        AcNetError::FoldBeforeDemand {
+            nose_load_factor, ..
+        } => *nose_load_factor,
+        other => panic!("{other}"),
+    };
+    let ok = !r.enumeration_closed
+        && sets(&r) == [vec!["big".to_string()]]
+        && r.unsolved.len() == 1
+        && r.unsolved[0].stalled.is_empty()
+        && (factor(&r.unsolved[0]) - nose).abs() < 1e-4;
+    verdict(
+        "traced_fold",
+        ok,
+        &format!("nose at {nose}: {:?}", r.unsolved),
+    );
+
+    // With the motor beside a load that folds alone, no state is left, and that is a finding.
+    let mut elements = spec.elements.clone();
+    elements.push(motor("small", "b1", "gnd", 240.0, c(300.0, 100.0)));
+    let spec = net(elements);
+    let models = [model("small", 100.0, 190.0, c(40.0, 50.0))];
+    let r = traced(&spec, &models, 4).expect("a report without a state");
+    let ok = r.states.is_empty()
+        && !r.enumeration_closed
+        && (r.least_stalled, r.most_stalled) == (None, None)
+        && r.unsolved.len() == 2
+        && r.unsolved.iter().all(|u| factor(u) < 1.0);
+    verdict("every_state_folds", ok, &format!("{:?}", r.unsolved));
+    let plain = study(&spec, &models, 4);
+    let ok = matches!(plain, Err(AcNetError::NonConvergence { .. }));
+    verdict("untraced_refusal", ok, "Newton alone finds no state");
 }
