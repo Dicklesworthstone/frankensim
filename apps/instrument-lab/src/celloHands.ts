@@ -43,7 +43,7 @@ export class Surface {
   private readonly rgb:Float32Array;
   private readonly channels:number;
   private readonly normals:Float32Array;
-  private readonly indices:Uint16Array;
+  private readonly indices:Uint32Array; // three.js swaps a 16-bit list for its own copy on WebGPU
   private readonly geo=new T.BufferGeometry();
   private readonly mesh:T.Mesh;
   private vertices=0;
@@ -56,7 +56,7 @@ export class Surface {
     this.capacity=capacity;
     this.xyz=new Float32Array(3*capacity);
     this.normals=new Float32Array(3*capacity);
-    this.indices=new Uint16Array(6*capacity);
+    this.indices=new Uint32Array(6*capacity);
     this.channels=fade ? 4 : 3;
     this.rgb=new Float32Array(this.channels*this.capacity);
     this.geo.setAttribute("color",new T.BufferAttribute(this.rgb,this.channels).setUsage(T.DynamicDrawUsage));
