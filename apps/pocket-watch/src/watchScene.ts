@@ -1060,11 +1060,15 @@ export class PocketWatchScene {
 
     // The composer owns anti-aliasing (MSAA on the HDR target), so the default framebuffer stays
     // single-sampled: no wasted multisample buffer on phones.
-    this.renderer = new THREE.WebGLRenderer({
-      canvas,
-      antialias: false,
-      powerPreference: "high-performance",
-    });
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: false,
+        powerPreference: "high-performance",
+      });
+    } catch (cause) {
+      throw new Error("This browser gave the page no 3D graphics (WebGL 2). Close other 3D pages and reload.", { cause });
+    }
     this.pixelRatio = Math.min(window.devicePixelRatio || 1, PocketWatchScene.dprCap(this.tier));
     this.renderer.setPixelRatio(this.pixelRatio);
     // Khronos PBR Neutral keeps base colors faithful (gold stays gold instead of drifting orange).

@@ -324,11 +324,15 @@ export class TurbineScene {
     const w = container.clientWidth || 1280;
     const h = container.clientHeight || 760;
 
-    this.renderer = new THREE.WebGLRenderer({
-      antialias: true,
-      powerPreference: "high-performance",
-      alpha: false,
-    });
+    try {
+      this.renderer = new THREE.WebGLRenderer({
+        antialias: true,
+        powerPreference: "high-performance",
+        alpha: false,
+      });
+    } catch (cause) {
+      throw new Error("This browser gave the page no 3D graphics (WebGL 2). Close other 3D pages and reload.", { cause });
+    }
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(w, h);
     this.renderer.toneMapping = THREE.NeutralToneMapping;

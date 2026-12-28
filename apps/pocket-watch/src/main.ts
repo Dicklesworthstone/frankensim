@@ -2205,4 +2205,8 @@ async function boot(): Promise<void> {
   if (!rafId && !document.hidden) rafId = window.requestAnimationFrame(tick);
 }
 
-void boot();
+boot().catch((err) => {
+  // Without this the splash would turn for good and never say why.
+  setText($("#boot-status"), `The watch could not start. ${err instanceof Error ? err.message : String(err)}`);
+  console.error(err);
+});

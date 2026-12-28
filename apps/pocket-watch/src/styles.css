@@ -265,8 +265,11 @@ html.tier-medium.is-compact .glass {
 
 .boot-sub {
   margin: 0;
+  max-width: 46ch;
+  padding: 0 24px;
   color: var(--text-3);
   font-size: 13px;
+  text-align: center;
 }
 
 @keyframes boot-pulse {
