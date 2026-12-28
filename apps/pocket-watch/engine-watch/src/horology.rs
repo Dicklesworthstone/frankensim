@@ -452,6 +452,8 @@ pub enum WatchOperatingStatus {
     FloodedStalledByOil = 7,
     SeizedArcWelded = 8,
     SeizedThermalMelt = 9,
+    /// The barrel still holds turns, but heat drew the spring's temper and left no torque in them.
+    StoppedMainspringAnnealed = 10,
 }
 
 impl WatchOperatingStatus {
@@ -468,6 +470,7 @@ impl WatchOperatingStatus {
             Self::FloodedStalledByOil => "STALLED — VISCOUS OIL FLOOD OVERDAMPING",
             Self::SeizedArcWelded => "SEIZED — MICRO-SPOT-WELDED BY HV ARC",
             Self::SeizedThermalMelt => "SEIZED — WARPED / MELTED MOVEMENT",
+            Self::StoppedMainspringAnnealed => "STOPPED — MAINSPRING LOST ITS TEMPER",
         }
     }
 }
@@ -1818,7 +1821,14 @@ impl Horology {
         consider(WatchOperatingStatus::FloodedStalledByOil, l.oil_flood / deliverable);
         let reserve = self.power_reserve_h();
         let unwound = if reserve <= 0.0 { 50.0 } else { (0.5 / reserve).min(5.0) };
-        consider(WatchOperatingStatus::StoppedMainspringUnwound, unwound);
+        // Without a reserve, ask what a sound spring would do with the same turns.
+        let sound = Mainspring { set_fraction: 0.0, ..self.mainspring };
+        let spent = if reserve <= 0.0 && sound.power_reserve_h() > 0.0 {
+            WatchOperatingStatus::StoppedMainspringAnnealed
+        } else {
+            WatchOperatingStatus::StoppedMainspringUnwound
+        };
+        consider(spent, unwound);
         // A clear present cause wins; otherwise the cause it stopped from
         // stands (removing the magnet does not un-jam an overbanked lever).
         let status = match self.stop_cause {
@@ -1974,6 +1984,23 @@ mod tests {
             last = r;
         }
         assert!(last == 0.0, "a spring at 90 % set still claims {last} h");
+    }
+
+    #[test]
+    fn a_stop_names_the_annealed_spring_and_the_one_that_ran_down() {
+        // Neither spring can hold the train going; only one of them has turns left to blame.
+        for (set, wind, cause) in [
+            (0.9, 1.0, WatchOperatingStatus::StoppedMainspringAnnealed),
+            (0.0, 0.1, WatchOperatingStatus::StoppedMainspringUnwound),
+        ] {
+            let mut h = Horology::new();
+            h.mainspring.set_fraction = set;
+            h.mainspring.turns *= wind;
+            assert!(h.power_reserve_h() <= 0.0, "set {set}, wind {wind}: {} h", h.power_reserve_h());
+            h.last_lock_s = h.lab_time_s - 10.0;
+            h.diagnose(&MovementEnvironment::default());
+            assert_eq!(h.status, cause, "set {set}, wind {wind}: {}", h.status.label());
+        }
     }
 
     #[test]

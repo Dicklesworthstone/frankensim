@@ -2126,11 +2126,15 @@ impl MultiphysicsState {
             }
             return 0.0;
         }
-        // Oil pour source: a dropper stream of 0.25 mL/s at full rate.
+        // Oil pour source: a dropper stream of 0.25 mL/s at full rate. What a
+        // full column has no room for runs off over the rim.
         if self.inputs.oil_pour_rate > 0.0 {
             let p = self.inputs.oil_pos_mm;
             let rate = 0.25e-6 * self.inputs.oil_pour_rate;
-            self.deposit(p, 1.2, |c, w| c.oil_m3 += rate * dt * w);
+            self.deposit(p, 1.2, |c, w| {
+                let room = ((Self::capacity_m(c) - c.gold_depth_m() - c.oil_depth_m()) * CELL_AREA).max(0.0);
+                c.oil_m3 += (rate * dt * w).min(room);
+            });
         }
         // Substeps: CFL on the actual gravity-wave and advection speeds.
         let g = self.gravity();
@@ -3095,6 +3099,23 @@ mod tests {
         let t = m.environment.balance.temperature_k;
         assert!(t < 250.0, "30 s of LN₂ on the tourbillon: {t} K");
         assert!((20.0..200.0).contains(&m.ln2_boiling_power_w), "boiling power {} W", m.ln2_boiling_power_w);
+    }
+
+    #[test]
+    fn a_full_watch_takes_no_more_oil() {
+        let mut m = MultiphysicsState::new();
+        for c in m.grid.iter_mut().filter(|c| c.kind == CellKind::Interior) {
+            c.oil_m3 = OPEN_CEILING_M * CELL_AREA;
+        }
+        m.inputs.oil_pour_rate = 1.0;
+        m.inputs.oil_pos_mm = [0.0, -11.0, 2.0];
+        for _ in 0..20 {
+            m.step(0.05, 0.0, 0.0);
+        }
+        // One second of the dropper is 0.25 mL; heaped on its own footprint it would stand over 20 mm high.
+        let deepest = m.grid.iter().map(SpatialCell::oil_depth_m).fold(0.0_f64, f64::max);
+        assert!(deepest > 0.9 * OPEN_CEILING_M, "the watch must start full: {deepest} m");
+        assert!(deepest <= OPEN_CEILING_M * (1.0 + 1e-9), "{deepest} m of oil in a watch with {OPEN_CEILING_M} m of room");
     }
 
     #[test]
