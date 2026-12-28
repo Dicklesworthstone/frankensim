@@ -143,6 +143,7 @@
 //! where an angle is unknown, the largest current over all angles.
 
 mod anderson;
+mod assessment;
 mod bank;
 mod centre_tap;
 mod constraint;
@@ -180,6 +181,10 @@ use core::fmt;
 use fs_math::c64::C64;
 use fs_qty::semantic::{PhasorAmplitude, PhasorTimeSign};
 
+pub use assessment::{
+    InitialState, STALLED, StabilityAssessment, StabilityControls, StabilityOutcome,
+    assess_stability,
+};
 pub use bank::{
     BankElements, BankMagnetizing, BankSide, Connection, CoreType, FIVE_LIMB_NOTE, SHELL_NOTE,
     Side, THREE_LIMB_NOTE, ThreePhaseBank, ZERO_SEQUENCE_NOTE, ZeroSequenceMagnetizing,
@@ -1201,6 +1206,13 @@ pub enum AcNetError {
         /// The solver's error.
         cause: Box<AcNetError>,
     },
+    /// No equilibrium to start from ([`assess_stability`]).
+    EquilibriumNotFound {
+        /// The motor.
+        element: String,
+        /// Why.
+        reason: &'static str,
+    },
     /// A run needs more network solves than it was allowed ([`run_dynamics`]).
     DynamicsOutOfSolves {
         /// The solves allowed.
@@ -1544,6 +1556,9 @@ impl fmt::Display for AcNetError {
             }
             Self::DynamicsStopped { time_s, cause } => {
                 write!(f, "the network has no solution after {time_s} s: {cause}")
+            }
+            Self::EquilibriumNotFound { element, reason } => {
+                write!(f, "equilibrium of motor {element:?}: {reason}")
             }
             Self::DynamicsOutOfSolves { max_solves } => write!(
                 f,

@@ -60,8 +60,9 @@ pub(super) fn parse_element(value: &J, index: usize) -> Result<Element, Failure>
     })
 }
 
-fn control(value: &J, path: &str) -> Result<RegulatorControl, Failure> {
-    let keys = [
+/// A regulator's control; `more` names the keys the caller reads itself.
+pub(super) fn control(value: &J, path: &str, more: &[&str]) -> Result<RegulatorControl, Failure> {
+    let mut keys = vec![
         "element",
         "tap_min",
         "tap_max",
@@ -69,6 +70,7 @@ fn control(value: &J, path: &str) -> Result<RegulatorControl, Failure> {
         "bandwidth_v",
         "line_drop_ohm",
     ];
+    keys.extend(more);
     object(value, &keys, path)?;
     Ok(RegulatorControl {
         element: string(value, "element", path)?,
@@ -97,7 +99,7 @@ pub(super) fn parse(
         .ok_or_else(|| bad("regulation.regulators must be an array"))?
         .iter()
         .enumerate()
-        .map(|(i, r)| control(r, &format!("regulation.regulators[{i}]")))
+        .map(|(i, r)| control(r, &format!("regulation.regulators[{i}]"), &[]))
         .collect::<Result<Vec<_>, Failure>>()?;
     if regulators.is_empty() {
         return Err(bad("regulation.regulators must name a step_regulator"));

@@ -1105,6 +1105,32 @@ impl<'a, 'c> Run<'a, 'c> {
         self.report(samples, tap_changes, end, start_network)
     }
 
+    /// Whether the states of what is connected at the end stopped moving `over_s`
+    /// before it.
+    fn settled(&self, samples: &[DynamicsSample], over_s: f64, within: f64) -> bool {
+        let Some(last) = samples.last() else {
+            return false;
+        };
+        let states = |s: &DynamicsSample| {
+            let motors = s.motors.iter().zip(&last.motors);
+            let speeds = motors.map(|(m, end)| if end.connected { m.speed_rad_s } else { 0.0 });
+            self.encode(&States {
+                speeds: speeds.collect(),
+                genset: s.generator.map(|g| g.state),
+            })
+        };
+        let end = states(last);
+        let near = |s: &DynamicsSample| {
+            let states = states(s);
+            states
+                .iter()
+                .zip(&end)
+                .all(|(x, y)| (x - y).abs() <= within)
+        };
+        let mut late = (samples.iter()).filter(|s| s.time_s >= last.time_s - over_s);
+        late.all(|s| s.taps == last.taps && near(s))
+    }
+
     /// Give the regulators their taps and take the connected part again.
     fn reconnect(&self, taps: &[TapState]) {
         let mut now = self.now.borrow_mut();
@@ -1202,6 +1228,47 @@ fn lowest(samples: &[DynamicsSample], of: impl Fn(&DynamicsSample) -> Option<f64
         }
     }
     found
+}
+
+/// How fast each motor would change its speed at the start, in rated speeds per
+/// second; zero for one that is not connected.
+pub(crate) fn imbalance(
+    spec: &NetworkSpec,
+    study: &RmsDynamics,
+    cx: &Cx<'_>,
+) -> Result<Vec<f64>, AcNetError> {
+    let (run, start) = Run::start(spec, study, cx)?;
+    let mut now = run.now.borrow_mut();
+    let at = (run.snapshot(&mut now, &start)).map_err(|f| refusal(0.0, f))?;
+    let motors = study.motors.iter().zip(&at.motors).zip(&run.rated);
+    let off = motors.map(|((shaft, m), rated)| {
+        if !m.connected {
+            return Ok(0.0);
+        }
+        let load = shaft.load.at(m.speed_rad_s).map_err(|_| {
+            bad(
+                &shaft.element,
+                "its load's torque does not reach its speed at the start",
+            )
+        })?;
+        Ok((m.torque_nm - load) / shaft.inertia_kg_m2 / rated)
+    });
+    off.collect()
+}
+
+/// [`run_dynamics`], and whether every state was within `within` rated values of
+/// its last one during the last `over_s` seconds.
+pub(crate) fn run_and_settle(
+    spec: &NetworkSpec,
+    study: &RmsDynamics,
+    over_s: f64,
+    within: f64,
+    cx: &Cx<'_>,
+) -> Result<(DynamicsReport, bool), AcNetError> {
+    let (run, start) = Run::start(spec, study, cx)?;
+    let report = run.go(&start)?;
+    let settled = run.settled(&report.samples, over_s, within);
+    Ok((report, settled))
 }
 
 /// Run `study` on `spec` from its start to its horizon (module docs).

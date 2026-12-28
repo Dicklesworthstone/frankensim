@@ -285,6 +285,24 @@ execution contexts).
     `DynamicsEnd::LeftDomain`. A network without a solution is the refusal
     `DynamicsStopped`, which holds the solver's own error and no label.
   - `state_of_charge` is recorded and changes nothing.
+- `assess_stability(spec, &RmsDynamics, &StabilityControls { initial,
+  settled_over_s, settled_within }, cx) -> StabilityAssessment` (FE
+  B-W2-ACNET-RMS.4, plan §6.11): one `run_dynamics` from a declared start, and
+  where it went. No other function here says anything about dynamic stability.
+  - `InitialState::Equilibrium` finds the slips at which every connected motor's
+    torque is its load's, by Newton's method from the slips the elements state,
+    within `tolerance` rated speeds per second. It needs an event. One that lies
+    beyond a motor's largest torque, where more slip gives less torque than the
+    load asks, is refused. `Carried` takes the slips as they are.
+  - `Settles { to_equilibrium }`: over the last `settled_over_s`, after the last
+    event and longer than every tap delay, no tap moved and every state of what
+    is connected stayed within `settled_within` of its rated value.
+  - `LeavesDomain { variable, element, time_s, value }`: a state left its model's
+    range, or a connected motor rests under its load from `time_s` to the horizon
+    (`STALLED`). One that rests and starts again has not stalled.
+  - `DoesNotSettle { state_at_horizon }` otherwise.
+  - A network without a solution stays the refusal of `run_dynamics`. An answer is
+    about this start and these events alone.
 - `share_load(spec, &[ParallelGenerator { generator, droop: Option<Droop {
   no_load_hz, hz_per_w, v_per_var }> }], &LoadShareControls { voltage_tol_v,
   frequency_tol_hz, max_iterations, solve, shaft_loads }, cx) -> LoadShareReport`
@@ -1319,6 +1337,12 @@ terminal voltage; with `DynamicsOutOfSolves` when the solves run out; and with
 `DynamicsStopped { time_s, cause }` when the network has no solution at a moment,
 `cause` being the solver's own refusal. A state outside its model's range is no
 refusal: the report ends there.
+
+`assess_stability` refuses with `BadDynamics` for an equilibrium start without an
+event and for a settled time that is not after the last event or not longer than
+every tap delay; with `EquilibriumNotFound { element, reason }` when no slips near
+the stated ones balance the motors, or those that do lie beyond a motor's largest
+torque; and with the refusals of `run_dynamics`.
 
 `share_load` refuses with `UnsupportedConfiguration { what, elements }`,
 `what` being `parallel_grid_forming_without_droop`, when a machine states no

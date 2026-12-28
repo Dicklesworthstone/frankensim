@@ -1068,6 +1068,38 @@ now lists the three kinds.
     `acnet.bad_motor_start` and `acnet.motor_start_not_solved`. Beside `faults`,
     `thermal` or a block that `voltage_hold` refuses it is `acnet.unsupported`,
     and so it is on several generators.
+- `dynamics {motors, generator?, regulators?, disconnected, events, watched,
+  state_of_charge?, initial_states, settled {over_s, within}, horizon_s, sample_s,
+  tolerance, emf_tol_v, max_solves}` (FE B-W2-ACNET-RMS.4;
+  `src/acnet_command/dynamics.rs`): the course of the motors' speeds, a generator
+  set and the taps through the events, once from each of `initial_states`.
+  - `motors [{element, pole_pairs, inertia_kg_m2, load_torque_nm [[rad/s, N m],
+    ..]}]` names every `induction_motor`. `generator {datasheet, regulator {gain,
+    integral_per_s, exciter_time_s, ceiling_v}, governor {no_load_rad_s,
+    droop_rad_s_per_nm, time_constant_s, max_torque_nm}}` goes with the request's
+    one `regulated_generator`; `datasheet` is as in `generator_fault`.
+    `regulators [{element, tap_min, tap_max, setpoint_v, bandwidth_v,
+    line_drop_ohm, delay_s, repeat_delay_s}]`.
+  - An event is `{time_s, connect}`, `{time_s, disconnect}` or `{time_s, source,
+    emf_v}`. Motors, `zip_load`s and `impedance`s are connected and disconnected.
+  - A start is `{id, from "equilibrium" | "carried", slips [{element, slip}]?}`.
+    `from "stall_bracket"`, and the block beside `stall`, is
+    `acnet.stall_bracket_start`.
+  - The receipt adds `dynamics {generator {id, elements, star} | null, watched,
+    state_of_charge | null, controls, assessments [{dynamic_stability {assessed
+    {model, initial_state {id, from, slips}, disturbance {disconnected, events},
+    outcome}}, dips [{element, before_v, lowest_v, at_s, dip}], generator_dip |
+    null, tap_changes, samples [{time_s, watched_v, motors, generator, taps}],
+    solves}], no_claim}`. `outcome` is one of `settles {to_equilibrium}`,
+    `does_not_settle {state_at_horizon}` and `leaves_domain {variable, element,
+    time_s, value}`.
+  - Every other output is of the network at the first start, before the events,
+    and its own `dynamic_stability` stays `not_assessed`.
+  - Codes: `acnet.bad_dynamics`, `acnet.equilibrium_not_found`,
+    `acnet.dynamics_out_of_solves`, `acnet.machine_not_matched`. A network
+    without a solution during a run has the code and the fields of the solver's
+    own refusal, and `dynamics_stopped {initial_state, time_s}`. Beside a block
+    that reads the network at another state it is `acnet.unsupported`.
 - `generator_fault {datasheet, field, shunt_field_ceiling_v?, voltage_tol_v,
   times_s, elements}` (FE B-W2-GEN.2; `src/acnet_command/generator_fault.rs`):
   the current a `regulated_generator` feeds into each of `faults`, over time. It
