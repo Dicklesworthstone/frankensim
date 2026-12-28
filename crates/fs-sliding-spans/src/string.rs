@@ -940,12 +940,14 @@ impl StringState {
         self.rear = None;
         if let Some(g) = player {
             // A soft stop absorbs the incoming wave while the finger
-            // is coming down. At the board the pad presents its loaded
-            // tangent stiffness times a relaxation time as an impedance.
+            // is coming down: the pad presents its loaded tangent
+            // stiffness times a relaxation time as an impedance. Once the
+            // span bears on the board the board ends it, and the pad above
+            // takes up nothing.
             let p = g.pad_force;
             if p > 0. {
-                let loss = |f| fs_biomech::press::pad_return_loss(f, self.z);
-                self.damping = self.damping.max(loss(p));
+                let loss = |f, seated| fs_biomech::press::held_return_loss(f, self.z, seated);
+                self.damping = self.damping.max(loss(p, g.seating));
                 self.bearing = g.seating;
                 let twist = |force| {
                     if g.pad_twist && self.torsion > 0. {
@@ -959,9 +961,10 @@ impl StringState {
                 };
                 self.torsion_loss *= twist(p);
                 if g.seating < 1. {
-                    let (ratio, reflection) =
-                        g.behind.map_or((1., self.wire.open_return), |(stop, f)| {
-                            (1. - stop, self.wire.pad_return - loss(f))
+                    let (ratio, reflection) = g
+                        .behind
+                        .map_or((1., self.wire.open_return), |(stop, f, seated)| {
+                            (1. - stop, self.wire.pad_return - loss(f, seated))
                         });
                     let segment = ratio - self.beta - self.offset;
                     self.rear = Some(Rear {
@@ -970,7 +973,7 @@ impl StringState {
                         weight: (1. - g.seating).powi(2),
                         reflection,
                         twist_return: (-self.twist_loss * segment).exp()
-                            * g.behind.map_or(1., |(_, f)| twist(f)),
+                            * g.behind.map_or(1., |(_, f, _)| twist(f)),
                     });
                 }
             }

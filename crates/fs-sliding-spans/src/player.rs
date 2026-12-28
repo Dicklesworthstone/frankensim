@@ -98,7 +98,9 @@ pub struct Gesture {
     pub load: f64,
     pub seating: f64,
     pub stop: f64,
-    pub behind: Option<(f64, f64)>,
+    /// The lower stop behind a pad that is still landing: its place, the
+    /// force on its pad and the share of the span's load it has seated.
+    pub behind: Option<(f64, f64, f64)>,
     pub pad_force: f64,
     pub pad_twist: bool,
     pub contact_time: f64,
@@ -1126,19 +1128,20 @@ impl Player {
             if d.body.force == 0. {
                 self.carry = None;
             } else {
-                let old_force = d.body.force;
+                let (old_force, old_seated) = (d.body.force, d.body.seated);
                 let next = self.touch[i];
                 if next == UP || self.digits[next].body.force == 0. || self.stops[i] < stop {
                     if next != UP && self.digits[next].body.force > 0. {
                         behind[i] = Some((
                             self.stops[i] / self.supports.board,
                             self.digits[next].body.force,
+                            self.digits[next].body.seated,
                         ));
                     }
                     boundary[i] = id;
                     sounding[i] = stop;
                 } else {
-                    behind[i] = Some((stop / self.supports.board, old_force));
+                    behind[i] = Some((stop / self.supports.board, old_force, old_seated));
                 }
             }
         }

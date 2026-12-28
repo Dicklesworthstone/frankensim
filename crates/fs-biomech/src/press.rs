@@ -47,6 +47,20 @@ pub fn pad_return_loss(force: f64, line: f64) -> f64 {
     2. * line / (line + pad_impedance(force))
 }
 
+/// The same reduction where the pad holds the line against a hard rest:
+/// a belt pressed onto its guide, a cable in a saddle, a cord under a thumb.
+/// `seated` is the share (0 to 1) of the line's load that has reached the
+/// rest. There the line ends on the rest, which does not give, and the pad
+/// behind it takes up nothing. The mean returned wave is that of the rest
+/// for this share and that of the free pad for what is left.
+///
+/// Measured: 134 plucks on four steel strings pressed onto an ebony board,
+/// 860 partials, lose no more at the fingertip than at an open string's own
+/// end (-0.03 dB a return, Iowa 2012, `cello-plucked-decay-iowa-2012.tsv`).
+pub fn held_return_loss(force: f64, line: f64, seated: f64) -> f64 {
+    (1. - seated.clamp(0., 1.)) * pad_return_loss(force, line)
+}
+
 /// Coupled finger joints and a two-layer pad for sliding along a surface under
 /// load. The controller supplies the instantaneous contact geometry.
 /// Use one state per digit even when a pad bears on two supports.
@@ -641,6 +655,31 @@ fn g1_held_cable_dissipates_the_incident_minus_reflected_power() {
             let flux = line * (incident * incident - reflected * reflected);
             let heat = resistance * (incident + reflected).powi(2);
             assert!(flux > 0. && (heat - flux).abs() < 1e-8 * flux);
+        }
+    }
+}
+
+/// A towing cable clamped by a soft jaw onto a steel saddle. It rattles: for
+/// some of the time it lies on the saddle and returns the wave whole, for the
+/// rest it hangs in the jaw. The mean of the two returned waves, counted
+/// event by event, is the law. Fully down it keeps everything, and no share
+/// can hand back more than came.
+#[test]
+fn g1_a_cable_on_a_hard_saddle_keeps_its_wave() {
+    for force in [0.05, 0.7, 2.4] {
+        for line in [0.12, 1.7, 45.] {
+            let resistance = pad_impedance(force);
+            let hanging = (line - resistance) / (line + resistance);
+            for down in 0..=20 {
+                let returned: f64 = (0..20)
+                    .map(|k| if k < down { -1. } else { hanging })
+                    .sum::<f64>()
+                    / 20.;
+                let loss = held_return_loss(force, line, f64::from(down) / 20.);
+                assert!((loss - 1. - returned).abs() < 1e-12);
+                assert!((loss - 1.).abs() <= 1.);
+            }
+            assert_eq!(held_return_loss(force, line, 1.), 0.);
         }
     }
 }
