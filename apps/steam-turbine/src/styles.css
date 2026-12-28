@@ -1043,9 +1043,11 @@ input[type="range"] {
     transform: translateY(0);
     pointer-events: auto;
   }
+  /* Below the view bar, whose buttons are taller here than on a desktop. */
   .exp-toast {
-    max-width: calc(100% - 24px);
-    top: 10px;
+    width: 100%;
+    max-width: min(460px, calc(100% - 24px));
+    top: 60px;
   }
 }
 

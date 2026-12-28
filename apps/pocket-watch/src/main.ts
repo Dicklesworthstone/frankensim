@@ -588,6 +588,8 @@ async function boot(): Promise<void> {
   setInspectorOpen(inspectorOpen, false);
 
   const setSheet = (state: SheetState): void => {
+    // The welcome card lies over the sheet: a sheet opened under it could not be read.
+    if (state !== "peek") dismissCoach();
     sheetState = state;
     shell.dataset.sheet = state;
     layoutDirty = true;
