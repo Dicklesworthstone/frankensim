@@ -1,0 +1,22 @@
+frankensim.matdb-source.v1
+observation	table	Aluminum alloy 380, die cast; temper: none named	MIL-HDBK-694A Table VI, typical physical properties, page 40	Printed: 0.098 lb/in3, 670 Btu in/(h ft2 F) at 77 F (0.23 cal/(cm s C)), 11.6e-6 per F as the average from 68 to 212 F. The table states no uncertainty and no temperature for the density; 293 to 294 K stands for its room temperature.
+observation	general	Aluminum alloys in general, not this alloy	MIL-HDBK-694A, section 8, page 5: values that generally apply to aluminum alloys	Printed: 10.3e6 psi in tension and compression, 3.9e6 psi in shear, Poisson's ratio 0.33. One value for all alloys. Figure 1 on page 1 gives 9.9 to 11.4 million psi, usually taken as 10.3; the half-width of Young's modulus reaches the farther end of that. The handbook states no spread for the other two and names no temperature; 293 to 294 K stands for room temperature.
+scalar	conductivity	table	thermal_conductivity	96.6	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	298	299	K
+scalar	mean-expansion	table	mean_expansion	20.9e-6	K^-1	constant
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	source_range_end_temperature	373.15	373.15	K
+validity	mean-expansion	source_reference_temperature	293.15	293.15	K
+scalar	density	table	density	2713	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+scalar	young-modulus	general	young_modulus	71.0	GPa	constant
+uncertainty	young-modulus	relative	.107	1	not-given	-
+validity	young-modulus	temperature	293	294	K
+scalar	shear-modulus	general	shear_modulus	26.9	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293	294	K
+scalar	poisson-ratio	general	poisson_ratio	0.33	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	293	294	K

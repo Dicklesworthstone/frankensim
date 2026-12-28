@@ -1,0 +1,15 @@
+frankensim.matdb-manifest.v3
+pack_id	aluminum-355-t6-cast-mil-hdbk-694a
+redistribution	permitted	Work of the US Government (Department of Defense Handbook); its notices of 1987 and 1994 carry distribution statement A, approved for public release, distribution unlimited; retain handbook number, date and table number
+citation	MIL-HDBK-694A(MR), Aluminum and Aluminum Alloys, Department of Defense Handbook, 15 December 1966, Table VI (page 40) and section 8 (page 5); validated in 1987, cancelled without replacement in 1994; https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_694A_2073/
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	mil-hdbk-694a-355-t6-cast	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	mean_expansion	mean-linear-thermal-expansion-coefficient	dimensional
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+axis	temperature	temperature	absolute-temperature
+axis	source_reference_temperature	source-reference-temperature	absolute-temperature
+axis	source_range_end_temperature	source-range-end-temperature	absolute-temperature
