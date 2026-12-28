@@ -150,7 +150,7 @@ impl InductionMotor {
     }
 
     /// `Z(slip)`, in ohms per phase.
-    fn impedance_at(&self, slip: f64) -> C64 {
+    pub(crate) fn impedance_at(&self, slip: f64) -> C64 {
         let (m, r) = (self.magnetizing_ohm, self.rotor_at(slip));
         self.stator_ohm + m * r / (m + r)
     }

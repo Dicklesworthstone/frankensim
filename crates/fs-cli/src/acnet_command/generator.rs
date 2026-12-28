@@ -18,6 +18,7 @@ use fs_acnet::{
 };
 
 use super::load_share;
+use super::motor_start::{self, MotorStart};
 use super::nonlinear::{self, count, number};
 use super::prepare::Refusal;
 use super::{
@@ -54,6 +55,8 @@ pub(super) struct Machine {
 enum By {
     /// One, at its set voltage.
     Voltage(VoltageHoldControls),
+    /// One, at its set voltage until motors start on it.
+    Start(Box<MotorStart>),
     /// Several, each on its droop.
     Droop(LoadShareControls),
 }
@@ -148,6 +151,12 @@ pub(super) fn hold(
     if machines.len() > 1 {
         let controls = load_share::parse(root, &machines, solve, shaft_loads)?;
         refuse_another_state(root, false)?;
+        if root.get("motor_start").is_some() {
+            return Err(refused(
+                "acnet.unsupported",
+                "motor_start on several regulated_generators: how they share the start is not modelled",
+            ));
+        }
         return Ok(Some(Hold {
             machines,
             by: By::Droop(controls),
@@ -155,6 +164,9 @@ pub(super) fn hold(
     }
     if root.get("load_share").is_some() {
         return Err(bad("load_share needs two or more regulated_generators"));
+    }
+    if root.get("motor_start").is_some() && machines.is_empty() {
+        return Err(bad("motor_start without a regulated_generator"));
     }
     let (block, machine) = match (root.get("voltage_hold"), machines.first()) {
         (None, None) => return Ok(None),
@@ -177,10 +189,11 @@ pub(super) fn hold(
     };
     // The `generator_fault` block gives the machine its elements for a fault.
     refuse_another_state(root, root.get("generator_fault").is_some())?;
-    Ok(Some(Hold {
-        machines,
-        by: By::Voltage(controls),
-    }))
+    let by = match root.get("motor_start") {
+        Some(block) => By::Start(Box::new(motor_start::parse(block, controls)?)),
+        None => By::Voltage(controls),
+    };
+    Ok(Some(Hold { machines, by }))
 }
 
 /// Refuse a block that reads the network at another state. With `faulted` a
@@ -209,7 +222,10 @@ pub(super) fn settle(spec: &NetworkSpec, hold: &Hold) -> Result<(NetworkSpec, St
         (By::Droop(controls), machines) => {
             return load_share::settle(spec, machines, controls);
         }
-        (By::Voltage(_), _) => return Err(bad("voltage_hold holds one machine").into()),
+        (By::Start(start), [machine]) => return motor_start::settle(spec, machine, start),
+        (By::Voltage(_) | By::Start(_), _) => {
+            return Err(bad("voltage_hold holds one machine").into());
+        }
     };
     let report = in_cx(|cx| fs_acnet::hold_voltage(spec, &machine.generator, controls, cx))
         .map_err(|e| Refusal {

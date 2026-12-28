@@ -157,6 +157,7 @@ mod inverter;
 mod islands;
 pub mod line;
 mod motor;
+mod motor_start;
 mod multimode;
 mod nonlinear;
 mod peak;
@@ -224,6 +225,10 @@ pub use islands::{
     StoredEnergy, UngroundedSubnetwork, island_report,
 };
 pub use motor::{InductionMotor, MotorOperation};
+pub use motor_start::{
+    ElementDip, MOTOR_START_NO_CLAIM, MotorStartReport, MotorStartStudy, StartBasis,
+    StartReactance, start_motors,
+};
 pub use multimode::{
     CurrentPeak, ElementPeaks, MIN_MULTIMODE_GAP, MULTIMODE_STEADY_TOLERANCE, MultimodeCause,
     MultimodeControls, MultimodeOutOfRange, MultimodeOutcome, MultimodePeak, PEAK_MULTIMODE_DOMAIN,
@@ -1151,6 +1156,29 @@ pub enum AcNetError {
         /// The elements that make it one.
         elements: Vec<String>,
     },
+    /// A start that [`start_motors`] does not describe.
+    BadMotorStart {
+        /// The motor's, the watched element's or the generator's id.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// The datasheet's curve of dip against step ends below the step
+    /// ([`start_motors`]), so whether it is the deeper dip is not known.
+    StepBeyondDipCurve {
+        /// The generator's id.
+        element: String,
+        /// What the starting motors take at the rated voltage, in VA.
+        step_va: f64,
+    },
+    /// The EMF behind the reactance was not met within the tolerance after the
+    /// solves allowed ([`start_motors`]). No voltage is reported.
+    MotorStartNotSolved {
+        /// The generator's id.
+        element: String,
+        /// The solves allowed.
+        max_solves: usize,
+    },
     /// Generators or controls that [`share_load`] cannot take.
     BadLoadShare {
         /// The generator's id, or `load_share` for the controls.
@@ -1462,6 +1490,20 @@ impl fmt::Display for AcNetError {
             Self::UnsupportedConfiguration { what, elements } => {
                 write!(f, "unsupported_configuration({what}): {elements:?}")
             }
+            Self::BadMotorStart { element, reason } => {
+                write!(f, "motor start, {element:?}: {reason}")
+            }
+            Self::StepBeyondDipCurve { element, step_va } => write!(
+                f,
+                "the dip curve of generator {element:?} ends below the {step_va} VA the starting motors take at its rated voltage"
+            ),
+            Self::MotorStartNotSolved {
+                element,
+                max_solves,
+            } => write!(
+                f,
+                "the EMF of generator {element:?} during the start is not met within the tolerance after {max_solves} solves; no voltage is reported"
+            ),
             Self::BadLoadShare { element, reason } => {
                 write!(f, "load share, {element:?}: {reason}")
             }

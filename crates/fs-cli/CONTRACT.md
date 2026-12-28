@@ -1050,6 +1050,24 @@ now lists the three kinds.
   - `thevenin`, `faults`, `xr`, `peak_multimode`,
     `fault_preparation`, `islands`, `stall`, `steady_states`, `continuation`,
     `regulation` or `harmonics` beside it is `acnet.unsupported`.
+- `motor_start {datasheet, starting, elements, reactance}` (FE B-W2-GEN.3;
+  `src/acnet_command/motor_start.rs`): the motors in `starting`, at slip 1, start
+  on the request's `regulated_generator`. `voltage_hold` holds the voltage
+  before, and every other output is of the network during the start.
+  - `datasheet` is as in `generator_fault`. Its `dip_curve [[step_va, dip], ..]`
+    governs when its dip is deeper than that of the EMF behind the reactance.
+    `reactance` is `transient` (`X'd`) or `subtransient` (`X''d`).
+  - The receipt adds `motor_start {generator, elements, star, starting, before
+    {voltage_v, current_a, load, capability}, reactance, reactance_ohm, emf_v,
+    step_va, emf_dip, curve_dip | null, governs "internal_emf" |
+    "datasheet_dip_curve", voltage_v, current_a, dips [{element, before_v,
+    during_v, dip}], solves, max_solves, voltage_tol_v, no_claim}`. `dips` are of
+    the starting motors, then of the block's `elements`.
+  - A curve that ends below the step is `acnet.step_beyond_dip_curve` with
+    `step_beyond_dip_curve {element, step_va}`; the others are
+    `acnet.bad_motor_start` and `acnet.motor_start_not_solved`. Beside `faults`,
+    `thermal` or a block that `voltage_hold` refuses it is `acnet.unsupported`,
+    and so it is on several generators.
 - `generator_fault {datasheet, field, shunt_field_ceiling_v?, voltage_tol_v,
   times_s, elements}` (FE B-W2-GEN.2; `src/acnet_command/generator_fault.rs`):
   the current a `regulated_generator` feeds into each of `faults`, over time. It

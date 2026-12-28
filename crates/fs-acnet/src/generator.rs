@@ -312,14 +312,42 @@ pub(crate) struct Terminals {
 }
 
 /// The network with the voltage held, at the slips it states.
-struct Held {
-    network: NetworkSpec,
-    steady_state: RegulatedState,
-    terminals: Terminals,
-    solves: usize,
+pub(crate) struct Held {
+    pub(crate) network: NetworkSpec,
+    pub(crate) steady_state: RegulatedState,
+    pub(crate) terminals: Terminals,
+    pub(crate) solves: usize,
 }
 
-fn hold(
+impl Held {
+    /// `network` solved once with `emf` in the machine's elements.
+    pub(crate) fn of(
+        mut network: NetworkSpec,
+        generator: &RegulatedGenerator,
+        emf: C64,
+        controls: &VoltageHoldControls,
+        cx: &Cx<'_>,
+    ) -> Result<Self, AcNetError> {
+        for (i, turn) in generator.sources(&network)?.into_iter().zip(TURNS) {
+            if let ElementKind::TheveninSource { emf: own, .. } = &mut network.elements[i].kind {
+                *own = emf * turn;
+            }
+        }
+        let steady_state = match &controls.solve {
+            Some(c) => RegulatedState::Nonlinear(solve_nonlinear(&network, c, cx)?),
+            None => RegulatedState::Linear(solve(&network, cx)?),
+        };
+        let terminals = generator.terminals(steady_state.network())?;
+        Ok(Self {
+            network,
+            steady_state,
+            terminals,
+            solves: 1,
+        })
+    }
+}
+
+pub(crate) fn hold(
     spec: &NetworkSpec,
     generator: &RegulatedGenerator,
     sources: [usize; 3],

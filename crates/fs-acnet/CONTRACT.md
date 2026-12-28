@@ -249,6 +249,17 @@ execution contexts).
     `carry_shaft_loads`, with the voltage held at every set of slips.
   - It does not say what the machine does in a motor start, a fault, a dip or
     a recovery, at a harmonic, or beside another source.
+- `start_motors(spec, &RegulatedGenerator, &WoundFieldMachine, &MotorStartStudy {
+  starting, watched, reactance, hold }, cx) -> MotorStartReport` (FE
+  B-W2-GEN.3): the voltage while the motors in `starting` stand still at slip 1.
+  - The state before is `hold_voltage` without them. Its EMF `V1 + j X I1` stays
+    behind `X`, which is `X'd` or `X''d`. `V2 = -Z2 I2` and `V0 = -Z0 I0`. Motors
+    that ran keep their slips.
+  - `step_va` is what the starting motors take at standstill and the machine's
+    rated voltage. With the datasheet's `dip_curve` the terminals are at the
+    curve's dip for that step when it is deeper; `basis` says which governs.
+  - `dips` has the voltage before and during at each starting motor (positive
+    sequence, line to neutral) and at each watched motor or load.
 - `share_load(spec, &[ParallelGenerator { generator, droop: Option<Droop {
   no_load_hz, hz_per_w, v_per_var }> }], &LoadShareControls { voltage_tol_v,
   frequency_tol_hz, max_iterations, solve, shaft_loads }, cx) -> LoadShareReport`
@@ -1267,6 +1278,13 @@ power, which is starting or stalled; with `BadVoltageHoldControls` for a
 tolerance that is not positive or `max_solves` outside
 `1..=MAX_VOLTAGE_HOLD_SOLVES` (100); with `GeneratorVoltageNotHeld` when the
 solves run out; and with any refusal of a solve on the way.
+
+`start_motors` refuses with `BadMotorStart { element, reason }` for a starting
+motor that is not one at slip 1, one with a shaft load, a datasheet of another
+voltage or frequency, and a watched element with no voltage; with
+`StepBeyondDipCurve` when the datasheet's curve ends below the step; with
+`MotorStartNotSolved` when the solves run out; and with the refusals of
+`hold_voltage` for the state before the start.
 
 `share_load` refuses with `UnsupportedConfiguration { what, elements }`,
 `what` being `parallel_grid_forming_without_droop`, when a machine states no
@@ -2342,6 +2360,15 @@ for `Z0` zero, below `Z1` at another angle, equal to it and above it:
 - a loaded motor at the slip it has on ideal sources, and one at standstill
   refused;
 - each refusal of a generator, a network and the controls.
+
+`tests/motor_start.rs` (FE B-W2-GEN.3), one JSONL verdict per case:
+
+- the dip behind `X'd` and `X''d` against the closed form, with a load that ran
+  before and a feeder to the motor, and against the regulated terminals;
+- a datasheet curve that is deeper, one that is not, and one that ends below the
+  step;
+- a load of constant power and a motor that runs at its load;
+- each malformed start.
 
 `tests/droop.rs` (FE B-W2-GEN.2), one JSONL verdict per case:
 
