@@ -151,6 +151,11 @@ class Lips(NamedTuple):
 # (University of Iowa). Five other notes were tried so and did not gain. That the
 # low F is played so was chosen by listening.
 WIDE = {"F4": (2.0, 1.3)}
+# With LIP's rule alone some of the tune's notes are duller than the notes beside
+# them and some brighter, set against the same notes of that trumpet at its
+# loudest (harmonics 9 to 18, less what all of them have in common). So a note of
+# the tune has this part of the rule. The amounts are fitted to that recording.
+HEFT = {"F4": 1.13, "D5": 0.85, "Eb5": 1.12, "E5": 1.10, "F5": 0.92}
 # In the call about a third of that mass moves: .06 g at B flat 4, what a strip 7
 # mm wide, 2 mm tall and 2 mm thick from each lip weighs. The rows were found on
 # the solved trumpet alone, as the tune's were: each note in tune, and about as
@@ -172,10 +177,10 @@ AIM = {"Eb5": 1.06, "E5": 1.06, "G5": 1.05}
 EASY = (0.020, 0.070)
 SLUR = (0.008, 0.050)      # s by which their glide in a slur comes early, and lasts
 # One embouchure for both notes of a shake, Hz, leaning this much to each; s
-# the lean takes, and by which it comes before the finger. Meanwhile the gap,
-# the breath and the lips' moving mass are these times a note's own. There are
-# two ways to play one: with the finger, or, where the list says ahead=1, with
-# lips that run ahead of it.
+# the lean takes, and by which it comes before the finger. Meanwhile the gap
+# and the breath are these times a note's own, and the moving mass is this many
+# times LIP's rule. There are two ways to play one: with the finger, or, where
+# the list says ahead=1, with lips that run ahead of it.
 SHAKE, GIVE, SWING = 532.0, 0.030, (0.030, (0.010, 0.028))
 SHAKE_GAP, SHAKE_BREATH, SHAKE_MASS = 0.45, (1.12, 1.17), 1.3
 ONE_BREATH = 0.06          # s over which the breath of a shake is one
@@ -207,14 +212,14 @@ SEED = 1700
 CENTS, SMEAR = 6.0, 1.25
 # Cents by which 1 % of the lips' tension bends the note; and the part of their
 # movement that the breath follows so that the tone pulses least. Both read off
-# the solved notes.
+# the solved notes, B flat 4 and F5 once more at the tune's breath of today.
 BEND = {
-    "F4": 1.98, "A4": 2.12, "Bb4": 2.2, "C5": 2.3, "D5": 2.43, "Eb5": 3.67,
-    "E5": 3.34, "F5": 2.84, "G5": 3.35,
+    "F4": 1.98, "A4": 2.12, "Bb4": 2.7, "C5": 2.3, "D5": 2.43, "Eb5": 3.67,
+    "E5": 3.34, "F5": 3.55, "G5": 3.35,
 }
 FOLLOW = {
-    "F4": -0.87, "A4": -0.59, "Bb4": -0.56, "C5": 0.65, "D5": 1.33, "Eb5": -1.25,
-    "E5": -0.05, "F5": -0.53, "G5": -0.31,
+    "F4": -0.87, "A4": -0.59, "Bb4": 1.05, "C5": 0.65, "D5": 1.33, "Eb5": -1.25,
+    "E5": -0.05, "F5": 1.55, "G5": -0.31,
 }
 
 
@@ -236,8 +241,8 @@ def lips_for(name, on):
     if on < CALL_ENDS:
         return LIGHT[name]
     plain = name.rstrip("'")
-    return Lips(1.0, CHART[name][2], EVEN.get(name, 1.0), STEP[name], BEND[plain], FOLLOW[plain], 1.0,
-                *WIDE.get(name, (1.0, 1.0)))
+    return Lips(HEFT.get(plain, 1.0), CHART[name][2], EVEN.get(name, 1.0), STEP[name], BEND[plain], FOLLOW[plain],
+                1.0, *WIDE.get(name, (1.0, 1.0)))
 
 
 def louder(lips, db):
@@ -478,7 +483,7 @@ def lips(t, notes):
             way = n.get("ahead", 0)
             place[0] = SHAKE * (1 + (GIVE if f > SHAKE else -GIVE))
             place[1] *= SHAKE_GAP
-            place[2] *= SHAKE_MASS
+            place[2] *= SHAKE_MASS / n["lips"].mass     # one embouchure for both notes
             middle = n["on"] - SWING[1][way]
             moves.append((middle - SWING[0] / 2, middle + SWING[0] / 2, place))
         elif not n["tongued"]:

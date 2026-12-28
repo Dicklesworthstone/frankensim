@@ -109,7 +109,8 @@ test("G2 · the flow at the lips and at the rim follows from the stored pressure
   const chain = places.map(([part, x], i) => ({ part, x, i })).filter(q => q.part === "chain"), fields = take.sample.fields.length + take.bell.modes.length, w = 4 + fields;
   const b = gunzipSync(readFileSync(join(takes, "silver", "m0.gz"))), count = b.readUInt32LE(0), air = 8 + 4 * count * w + 4 * 11 * b.readUInt32LE(4), tip = air + count * phases * places.length;
   const x = chain.map(q => q.x / 1000), area = chain.map(q => Math.PI * (radiusAt(bore.chain, q.x) / 1000) ** 2);
-  // 6.6 to 7.5 s: a held B flat 4 with no valve down. The rim's flow is met in size and moment. The jet leaves out what the lips push themselves.
+  const [width, , hingeX, hingeY] = readFileSync(join(takes, "device.txt"), "utf8").match(/^flaps (.*)$/m)[1].split(" ").map(Number);
+  // 6.6 to 7.5 s: a held B flat 4 with no valve down. The rim's flow is met in size and moment.
   // The film keeps 8 bits. A step of one bit, evenly spread, leaves 1 / sqrt(3 * phases) of a bit in a harmonic; splitWaves carries that to the rim, and the weak fifth harmonic scatters with it.
   // The lips' periods are not all alike, and the wave relation holds for a tone that repeats. A wrong flow stays in the mean over the note, and what differs from period to period does not.
   // The relation is linear, and a loud wave steepens: on its way it hands sound from the first harmonic to the second. In the air that cannot steepen the second misses by 1.6 %, in real air by 6.5 % at 17.5 Pa of breath for each hertz and by 7.1 % at 20.
@@ -117,17 +118,27 @@ test("G2 · the flow at the lips and at the rim follows from the stored pressure
   const rows = []; for (let row = Math.round(6.6 / step); row <= Math.round(7.5 / step); row++) rows.push(row);
   let caught = 0;
   for (let n = 1; n <= 5; n++) {
-    const off = [], jet = [], bit = [], mean = [0, 0];
+    const off = [], jet = [], lips = [], bit = [], mean = [0, 0];
     for (const row of rows) {
       const head = k => b.readFloatLE(8 + 4 * (row * w + k)), series = f => Array.from({ length: phases }, (_, j) => f(row * phases + j)), stored = k => harmonic(series(j => 1e-6 * head(4 + k) * b.readInt8(tip + j * fields + k)), n);
       const split = p => splitWaves(x, area, p, n * 48000 / head(1), { density: 1.17, speed: 347.5 }).flow, flow = split(chain.map(q => harmonic(series(j => head(2) * reach[q.i] * b.readInt8(air + j * places.length + q.i)), n)));
-      const rim = stored(5), end = flow.at(-1), s = size(rim) ** 2, ratio = [(end[0] * rim[0] + end[1] * rim[1]) / s, (end[1] * rim[0] - end[0] * rim[1]) / s]; off.push(Math.hypot(ratio[0] - 1, ratio[1])); mean[0] += ratio[0] / rows.length; mean[1] += ratio[1] / rows.length; jet.push(Math.abs(size(flow[0]) / size(stored(4)) - 1));
+      const rim = stored(5), end = flow.at(-1), s = size(rim) ** 2, ratio = [(end[0] * rim[0] + end[1] * rim[1]) / s, (end[1] * rim[0] - end[0] * rim[1]) / s]; off.push(Math.hypot(ratio[0] - 1, ratio[1])); mean[0] += ratio[0] / rows.length; mean[1] += ratio[1] / rows.length;
+      if (n === 1) {
+        // flap_valve.rs: a pair of flaps that moves pushes width * (arm x velocity), here from the stored protrusion and half gap (mm).
+        const from = (k, hinge) => series(j => 1e-3 * head(4 + k) * b.readInt8(tip + j * fields + k) - hinge), px = from(2, hingeX), py = from(3, hingeY);
+        const rate = f => f.map((_, j) => { const at = i => f[(j + i + phases) % phases]; return (8 * (at(1) - at(-1)) - at(2) + at(-2)) / 12 * phases * 48000 / head(1); }), vx = rate(px), vy = rate(py);
+        const push = harmonic(px.map((p, j) => width * (p * vy[j] - py[j] * vx[j])), 1), blown = stored(4);
+        jet.push(size(flow[0]) / size(blown)); lips.push(size(flow[0]) / size([blown[0] + push[0], blown[1] + push[1]]));
+      }
       bit.push(Math.hypot(...chain.map((q, j) => head(2) * reach[q.i] * size(split(chain.map((_, i) => [i === j ? 1 : 0, 0])).at(-1)))) / Math.sqrt(3 * phases) / size(rim));
     }
     const miss = by => Math.hypot(mean[0] / by - 1, mean[1] / by);
     assert.ok(miss(1) < .08, `harmonic ${n}: ${miss(1)}`); off.forEach((v, i) => assert.ok(v < .1 + .02 * n + 2 * bit[i], `harmonic ${n} at ${rows[i] * step} s: ${v}, rounding ${bit[i]}`)); caught += miss(1.12) > .08;
-    // What the lips push themselves grows with their swing: 10 % in the middle case at 17.5 Pa, 12 % at 20.
-    if (n === 1) assert.ok(Math.max(...jet) < .17, `jet: ${Math.max(...jet)}`);
+    if (n > 1) continue;
+    // Behind the lips flows what the jet carries and what the lips push: met within 2 % over the note and 7 % at any one moment, in the takes of four releases. That flow is 10 to 12 % smaller than the jet alone.
+    const over = v => v.reduce((a, q) => a + q / v.length, 0);
+    assert.ok(Math.abs(over(lips) - 1) < .04 && lips.every(q => Math.abs(q - 1) < .1), `jet and lips: ${over(lips)}, ${Math.min(...lips)} to ${Math.max(...lips)}`);
+    assert.ok(over(jet) < .92, `the jet without what the lips push: ${over(jet)}`);
   }
   assert.ok(caught >= 4, `a rim flow 12 % too large is seen in ${caught} of 5 harmonics`);
 });

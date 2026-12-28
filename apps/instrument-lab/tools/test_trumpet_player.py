@@ -150,17 +150,29 @@ class Orders(unittest.TestCase):
         self.assertEqual(strokes, self.strokes)
         self.assertTrue(np.array_equal(louder[:, 1:], self.courses[:, 1:]))
 
-    def test_only_the_call_has_light_lips(self):
+    def test_the_call_has_light_lips_and_a_note_of_the_tune_its_own(self):
         for n in self.timed:
-            if n["how"] == "R":
-                continue
             middle = (n["on"] + n["stop"]) / 2
-            usual = player.LIP * player.hz("Bb4") / player.hz(n["name"]) * n.get("mass", 1.0)
-            light = n["on"] < player.CALL_ENDS and n["name"] != "F4"
+            rule = player.LIP * player.hz("Bb4") / player.hz(n["name"]) * n.get("mass", 1.0)
+            if n["on"] < player.CALL_ENDS:
+                part = 1.0 if n["name"] == "F4" else 0.35
+            else:
+                part = player.HEFT.get(n["name"].rstrip("'"), 1.0)
+            self.assertEqual(n["lips"].mass, part, n["on"])
+            if n["how"] == "R":
+                part = player.SHAKE_MASS     # whatever its two notes have elsewhere
             # In a short note the lips are still on their way from the last one.
             if n["stop"] - n["on"] > 0.25:
-                self.assertAlmostEqual(self.at(middle, 4) / usual, 0.35 if light else 1.0, delta=1e-6, msg=n["on"])
-            self.assertEqual(n["lips"].mass, 0.35 if light else 1.0, n["on"])
+                self.assertAlmostEqual(self.at(middle, 4) / rule, part, delta=1e-6, msg=n["on"])
+
+    def test_a_shake_does_not_take_over_the_lips_of_its_notes(self):
+        shakes = [n for n in self.timed if n["how"] == "R"]
+        with mock.patch.object(player, "HEFT", {}):
+            _, alike, _ = player.play(player.read(LIST), SECONDS)
+        for n, after in zip(shakes, shakes[1:]):
+            if after["on"] == n["stop"]:
+                held = (self.t > n["on"] + 0.03) & (self.t < after["on"] - 0.03)
+                self.assertTrue(np.allclose(self.courses[held, 4] / alike[held, 4], 1, atol=1e-9), n["on"])
 
     def test_only_the_low_f_of_the_tune_rests_with_its_lips_wide(self):
         with mock.patch.object(player, "WIDE", {}):
