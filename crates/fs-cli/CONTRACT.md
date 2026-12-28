@@ -1010,6 +1010,30 @@ now lists the three kinds.
     z2_ohm, z0_ohm, neutral_ohm, model}]`.
   - A source that cannot be built is `acnet.bad_sequence_source`. That holds
     for a `z2_ohm` other than `z1_ohm`: a machine or an inverter is not one.
+- `regulated_generator {id, lines [3], neutral, set_line_v, rated_line_v,
+  z2_ohm, z0_ohm, derated {apparent_va, power_w}}` (FE B-W2-GEN.1;
+  `src/acnet_command/generator.rs`): a machine whose regulator holds its
+  positive-sequence terminal voltage, the network's one source. The request
+  then needs `voltage_hold {voltage_tol_v, max_solves}`; either without the
+  other is `acnet.input`.
+  - fs-acnet's `hold_voltage` finds the EMF first, with the slips of motors
+    that state `converted_w`. Every other field is of the network with that
+    EMF. It holds `{id}.a`, `{id}.b`, `{id}.c` and, unless `z0_ohm` equals
+    `z2_ohm`, `{id}.n` and the node `{id}.s`, which is not listed in `nodes`.
+  - The receipt adds `regulated_generator {id, elements, star, set_line_v,
+    voltage_v {positive, negative, zero}, current_a {..}, load
+    {line_current_a, power_w, reactive_var}, capability {line_current_a,
+    power_w}, solves, max_solves, voltage_tol_v, no_claim}`.
+  - Without `derated` the answer is `acnet.missing_input` (`derated_capability`).
+    A load above it is `acnet.generator_limit_active` with
+    `generator_limit_active {element, limits, load_at_set_voltage, capability}`,
+    `limits` from `line_current` and `power`. Too few solves is
+    `acnet.generator_voltage_not_held`. Another source in the network or a
+    value out of range is `acnet.bad_regulated_generator`, and a motor that is
+    not running `acnet.bad_induction_motor`.
+  - A second one, `thevenin`, `faults`, `xr`, `peak_multimode`,
+    `fault_preparation`, `islands`, `stall`, `steady_states`, `continuation`,
+    `regulation` or `harmonics` beside it is `acnet.unsupported`.
 - `three_phase_bank {id, s_rated_va, high, low, clock, core, r_pct, x_pct,
   base, magnetizing? {side: high | low, g_pct, b_pct, zero_sequence?
   {r_pct, x_pct}}}`:

@@ -75,7 +75,7 @@ pub(super) fn settle(
 
 /// The typed fields of a refusal while the slips are solved, each preceded by
 /// a comma.
-fn refusal_fields(e: &AcNetError) -> String {
+pub(super) fn refusal_fields(e: &AcNetError) -> String {
     let AcNetError::ShaftLoadNotCarried { cause } = e else {
         return nonlinear::refusal_fields(e);
     };

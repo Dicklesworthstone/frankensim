@@ -149,6 +149,7 @@ mod constraint;
 mod continuation;
 mod coupled;
 mod fault;
+mod generator;
 mod harmonic;
 mod islands;
 pub mod line;
@@ -189,6 +190,10 @@ pub use coupled::{
 };
 pub use fault::{
     FaultBranch, FaultReport, FaultTerminal, RedundantConstraint, RedundantKind, TerminalCurrent,
+};
+pub use generator::{
+    GeneratorCapability, GeneratorLoad, MAX_VOLTAGE_HOLD_SOLVES, RegulatedGenerator,
+    VOLTAGE_HOLD_NO_CLAIM, VoltageHoldControls, VoltageHoldReport, hold_voltage,
 };
 pub use harmonic::{
     AngleReference, BackgroundVoltage, ElementAt, ElementRms, HARMONIC_NO_CLAIM, HARMONIC_TIER,
@@ -1057,6 +1062,38 @@ pub enum AcNetError {
         /// What is wrong.
         reason: &'static str,
     },
+    /// A [`RegulatedGenerator`] with a value out of range, or a network it
+    /// cannot be held in.
+    BadRegulatedGenerator {
+        /// The generator's id.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// A tolerance or solve limit of [`VoltageHoldControls`] out of range.
+    BadVoltageHoldControls {
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// The terminal voltage was not within the tolerance after the solves
+    /// allowed ([`hold_voltage`]). No voltage is reported.
+    GeneratorVoltageNotHeld {
+        /// The generator's id.
+        element: String,
+        /// The solves allowed.
+        max_solves: usize,
+    },
+    /// At its set voltage a generator would give more than its derated
+    /// capability ([`hold_voltage`]), so the voltage is not held and none is
+    /// reported.
+    GeneratorLimitActive {
+        /// The generator's id.
+        element: String,
+        /// What the network takes at the set voltage.
+        load: GeneratorLoad,
+        /// What the machine has.
+        capability: GeneratorLoad,
+    },
     /// A coupled unit whose description is malformed.
     BadCoupledUnit {
         /// Element id.
@@ -1320,6 +1357,26 @@ impl fmt::Display for AcNetError {
             Self::BadSequenceSource { element, reason } => {
                 write!(f, "sequence source {element:?}: {reason}")
             }
+            Self::BadRegulatedGenerator { element, reason } => {
+                write!(f, "regulated generator {element:?}: {reason}")
+            }
+            Self::BadVoltageHoldControls { reason } => write!(f, "voltage hold controls: {reason}"),
+            Self::GeneratorVoltageNotHeld {
+                element,
+                max_solves,
+            } => write!(
+                f,
+                "the terminals of generator {element:?} are not at the set voltage within the tolerance after {max_solves} solves; no voltage is reported"
+            ),
+            Self::GeneratorLimitActive {
+                element,
+                load,
+                capability,
+            } => write!(
+                f,
+                "at its set voltage generator {element:?} would give {} A in its most loaded line and {} W, and it has {} A and {} W; its limit is active and no voltage is reported",
+                load.line_current_a, load.power_w, capability.line_current_a, capability.power_w
+            ),
             Self::BadMultimodeControls { reason } => write!(f, "peak_multimode controls: {reason}"),
             Self::MultimodeInconsistent { relative } => write!(
                 f,

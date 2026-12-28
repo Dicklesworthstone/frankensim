@@ -254,18 +254,33 @@ pub fn carry_shaft_loads(
     controls: &ShaftLoadControls,
     cx: &Cx<'_>,
 ) -> Result<ShaftLoadReport, AcNetError> {
+    carry_with(spec, controls, |network| {
+        Ok(match &controls.solve {
+            Some(c) => RegulatedState::Nonlinear(solve_nonlinear(network, c, cx)?),
+            None => RegulatedState::Linear(solve(network, cx)?),
+        })
+    })
+}
+
+/// [`carry_shaft_loads`] with `solver` for every network solve;
+/// `controls.solve` is not used.
+pub(crate) fn carry_with(
+    spec: &NetworkSpec,
+    controls: &ShaftLoadControls,
+    solver: impl Fn(&NetworkSpec) -> Result<RegulatedState, AcNetError>,
+) -> Result<ShaftLoadReport, AcNetError> {
     check(controls)?;
     let units = units(spec, controls)?;
     let mut network = spec.clone();
     for unit in &units {
         set_slip(&mut network, unit, START_SLIP);
     }
-    carry(network, &units, controls, |network| {
-        Ok(match &controls.solve {
-            Some(c) => RegulatedState::Nonlinear(solve_nonlinear(network, c, cx)?),
-            None => RegulatedState::Linear(solve(network, cx)?),
-        })
-    })
+    carry(network, &units, controls, solver)
+}
+
+/// The slip at which `motor` converts its largest power on a balanced supply.
+pub(crate) fn largest_power_slip(motor: &InductionMotor) -> f64 {
+    Circuit::new(motor).largest_power_slip()
 }
 
 /// [`carry_shaft_loads`] from the slips `spec` states, with `solver` for

@@ -226,6 +226,29 @@ execution contexts).
     sequence the largest power is at a slightly larger slip, and a load
     between the two is reported as beyond it.
   - It does not say that a motor starts, recovers after a dip or runs stably.
+- `hold_voltage(spec, &RegulatedGenerator { id, lines [3], neutral, set_line_v,
+  rated_line_v, z2_ohm, z0_ohm, capability }, &VoltageHoldControls {
+  voltage_tol_v, max_solves, solve, shaft_loads }, cx) -> VoltageHoldReport` (FE
+  B-W2-GEN.1): the steady state of a network whose one source is a
+  three-phase four-wire generator with a voltage regulator. Its
+  positive-sequence terminal voltage is at the set value, phase a at angle
+  zero, and `V2 = -Z2 I2`, `V0 = -Z0 I0`.
+  - `RegulatedGenerator::elements()` gives the elements the network holds: a
+    `SequenceSource` with `Z2` for its `Z1`. With the EMF solved for, that
+    impedance does not change the terminals; it keeps the network reciprocal.
+    The EMF found is not the machine's internal voltage.
+  - Each round multiplies the EMF by `set / V1`. A linear network takes two
+    solves. The first EMF is above the set voltage by the drop of the full
+    derated current.
+  - `GeneratorCapability { apparent_va, power_w }` is the datasheet's, derated
+    for the site by the caller. The first limits the largest line current,
+    `apparent_va / (sqrt(3) rated_line_v)`; the second the active power.
+    Nothing here derates. Above either one the limit is active and no
+    voltage is reported.
+  - `shaft_loads` finds the slips of motors that state a power, as
+    `carry_shaft_loads`, with the voltage held at every set of slips.
+  - It does not say what the machine does in a motor start, a fault, a dip or
+    a recovery, at a harmonic, or beside another source.
 - `inject_harmonics(spec, fundamental, &HarmonicStudy { spectra, passive,
   background, domain }, element_at, cx) -> HarmonicReport` (FE B-W1-HARM-01,
   FS-K8a, plan §6.10 tier H0) solves the harmonic currents of the network
@@ -1181,6 +1204,17 @@ that names no induction motor or one twice, or is not finite and positive; with
 `BadShaftLoadControls` for a tolerance that is not positive or `max_solves`
 outside `1..=MAX_SHAFT_LOAD_SOLVES` (200); with `ShaftLoadNotCarried { cause }`;
 and with any refusal of the solve at a slip on the way.
+
+`hold_voltage` refuses with `MissingInput { derated_capability }` for a
+generator that states none; with `GeneratorLimitActive { element, load,
+capability }` for a load above it at the set voltage; with
+`BadRegulatedGenerator { element, reason }` for a value out of range, a network
+that does not hold the generator's elements or has another source, and shorted
+terminals; with `BadInductionMotor` for a motor beyond its slip of largest
+power, which is starting or stalled; with `BadVoltageHoldControls` for a
+tolerance that is not positive or `max_solves` outside
+`1..=MAX_VOLTAGE_HOLD_SOLVES` (100); with `GeneratorVoltageNotHeld` when the
+solves run out; and with any refusal of a solve on the way.
 
 `inject_harmonics` refuses with `BadHarmonicStudy { element, reason }` for a
 study it cannot apply (an order of 0, 1, below 1, above 100 or stated twice; a
@@ -2219,6 +2253,18 @@ for `Z0` zero, below `Z1` at another angle, equal to it and above it:
   stated terminal law, and the same source as ideal EMFs behind its coupled
   3 x 3 matrix;
 - X/R both ways, the multimode refusal and each refusal of a malformed source.
+
+`tests/regulated_generator.rs` (FE B-W2-GEN.1), one JSONL verdict per case:
+
+- a balanced load swept from a tenth of the derated power to just below it,
+  at the set voltage in two solves, and the limit active just above it; the
+  same machine behind the EMF of the first load does not hold the voltage;
+- each of the two limits active without the other;
+- a line-to-neutral and a line-to-line load against the sequence networks
+  solved by hand, and constant-power loads against `conj(S / V)`;
+- a loaded motor at the slip it has on ideal sources, and one at standstill
+  refused;
+- each refusal of a generator, a network and the controls.
 
 `tests/multimode.rs` (FE B-W1-ACNET-14), one JSONL verdict per case:
 
