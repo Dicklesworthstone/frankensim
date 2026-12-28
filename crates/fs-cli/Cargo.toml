@@ -67,6 +67,7 @@ fs-multiphase = { path = "../fs-multiphase" }
 fs-nlmodal = { path = "../fs-nlmodal" }
 fs-opt = { path = "../fs-opt" }
 fs-package = { path = "../fs-package" }
+fs-phs = { path = "../fs-phs" }
 fs-plan = { path = "../fs-plan" }
 fs-porous = { path = "../fs-porous", features = ["porous-3d"] }
 fs-ports = { path = "../fs-ports" }

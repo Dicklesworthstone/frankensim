@@ -84,6 +84,7 @@ pub const PHYSICS_VERBS: &[&str] = &[
     "machine-bearing",
     "modes",
     "moist-air",
+    "pv-array",
     "surrogate",
     "system",
 ];

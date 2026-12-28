@@ -1375,6 +1375,25 @@ otherwise unchanged, the built binary's bytes, both solve kinds, an opened
 bond, and every refusal). No claim: as in fs-acnet's contract, a zero is of
 the declared network, and nothing says when stored energy leaves.
 
+## `pv-array` verb (FE B-W2-PV.1)
+
+`frankensim pv-array <request.json>` fits the request's module card through
+`fs_phs::pv` and reports each group's string and parallel-group voltages and
+currents at the stated conditions (`frankensim.pv-array.v1`). Every quantity
+is `{value, per_kelvin, per_w_m2}`. `over_listed_conditions` spans the listed
+conditions only; it is no bound over the card's box. `cold` gives a string's
+open-circuit voltage from the circuit, the card's straight line beside it, and
+the half width of the card's coefficient band, or `uncertainty_state:
+unknown` when the card states no spread.
+
+The request states every card value, its source and its licence. Unknown
+fields, repeated ids and missing values are input errors (exit 3). A condition
+outside the card's box is `card_out_of_validity` (exit 4) with the card,
+property, value, range and `unresolved(unsupported_model)`. An impossible
+card is `pv.card_invalid`, and one no circuit gives is
+`pv.card_not_representable`. The verb judges no limit: the caller compares
+the values with its inverter and its rules.
+
 ## Read-Only Mesh & Tabular Artifact Exporters (bead `frankensim-vm286`)
 
 Exposes finished `fs-io` mesh (`export_glb`, `export_3mf`, `export_vtk`) and

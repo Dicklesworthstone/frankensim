@@ -78,6 +78,7 @@ mod package;
 pub mod partition_ledger;
 pub mod preflight_budget;
 pub mod preflight_cli;
+mod pv_array;
 mod recompute_fork;
 mod report;
 mod rs205;
@@ -182,6 +183,7 @@ enum Command {
     AsBuilt(Vec<OsString>),
     FanMap(Vec<OsString>),
     MoistAir(Vec<OsString>),
+    PvArray(Vec<OsString>),
     MachineBearing(Vec<OsString>),
     Electrothermal(Vec<OsString>),
     CoolingNetwork(Vec<OsString>),
@@ -409,6 +411,11 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         Command::MoistAir(arguments) => {
             workflow_ledger::drive_physics_verb("moist-air", &arguments, mode, |fwd| {
                 moist_air::run(fwd, mode)
+            })
+        }
+        Command::PvArray(arguments) => {
+            workflow_ledger::drive_physics_verb("pv-array", &arguments, mode, |fwd| {
+                pv_array::run(fwd, mode)
             })
         }
         Command::MachineBearing(arguments) => {
@@ -1323,6 +1330,7 @@ fn parse_args(
         [verb, rest @ ..] if verb == "as-built" => Some(Command::AsBuilt(rest.to_vec())),
         [verb, rest @ ..] if verb == "fan-map" => Some(Command::FanMap(rest.to_vec())),
         [verb, rest @ ..] if verb == "moist-air" => Some(Command::MoistAir(rest.to_vec())),
+        [verb, rest @ ..] if verb == "pv-array" => Some(Command::PvArray(rest.to_vec())),
         [verb, rest @ ..] if verb == "machine-bearing" => {
             Some(Command::MachineBearing(rest.to_vec()))
         }
@@ -2246,7 +2254,7 @@ fn is_operand(value: &str) -> bool {
 
 fn help(mode: OutputMode) -> CommandOutput {
     let usage = format!(
-        "{USAGE}\n\nBranching and selective recomputation:\n  {}\n  {}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
+        "{USAGE}\n\nBranching and selective recomputation:\n  {}\n  {}\n\n{PROGRAM_USAGE}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{}\n\n{COUPLED_USAGE}",
         recompute_fork::FORK_USAGE,
         recompute_fork::MERGE_OMITTED_NOTE,
         layers_command::USAGE,
@@ -2255,6 +2263,7 @@ fn help(mode: OutputMode) -> CommandOutput {
         chiller_map::USAGE,
         fan_map::USAGE,
         moist_air::USAGE,
+        pv_array::USAGE,
         machine_bearing::USAGE
     );
     match mode {

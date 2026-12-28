@@ -56,6 +56,8 @@ pub mod sparse;
 pub mod linear_exact;
 /// Continuous AC response of complete linear ODE and constrained DAE systems.
 pub mod harmonic;
+/// Photovoltaic modules: a single-diode circuit fitted to a datasheet.
+pub mod pv;
 /// Work-conjugate physical coupling of complete subsystems on different clocks.
 pub mod multirate;
 /// Complete reciprocal physical power-port composition.

@@ -968,6 +968,36 @@ No claim: the DC offset, saturation, an unbalanced load, the winding's
 resistance, the change of the reactances and of the field's voltage with
 speed, derating, or a value the datasheet does not state.
 
+## Photovoltaic modules (`pv`, FE B-W2-PV.1)
+
+`pv::PvModule::fit` turns one module's datasheet into the five-parameter
+single-diode circuit of De Soto, Klein and Beckman (Solar Energy 80, 2006):
+`I = I_L - I_0 (exp(x/a) - 1) - x G_sh` with `x = V + I R_s`. The three stated
+points, zero slope of the power at the third, and the open-circuit
+temperature coefficient over `COEFFICIENT_STEP_K` give the parameters. The
+circuit therefore meets the card's straight voltage line at the reference
+temperature and one step above it. It leaves the line elsewhere, and
+`cold_voltage` returns both.
+
+A coefficient that needs a negative shunt conductance is met with the ideal
+shunt only when the coefficient that gives is inside the card's stated band.
+Otherwise the fit is `NotRepresentable` and names the nearest coefficient.
+
+`point` returns Voc, Isc, Vmp, Imp and Pmp, each with its exact partial
+derivatives by cell temperature and by irradiance. `PvPoint::array` composes
+like modules in series and like strings in parallel. A condition outside the
+card's box is `OutOfValidity` with the property, the value and the range, and
+no number.
+
+Roots are bracketed and bisected to adjacent floating-point values through
+`det`, so results repeat bit for bit. `tests/pv.rs` compares them with a
+separate calculation, with central differences and with a module read back
+from its own datasheet.
+
+No claim: mismatch, partial shading, bypass or blocking diodes, reverse
+breakdown, soiling, ageing, spectral shift, cell temperature from weather, or
+the spread of a card that states none.
+
 ## Purpose and layer
 
 Layer L2. Port-Hamiltonian systems (bead
