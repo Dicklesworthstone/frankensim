@@ -360,3 +360,8 @@ summary{font-size:16px;cursor:pointer;font-weight:550}
   #ports button{font-size:10px;min-height:36px}
   #lineGuide > .swap button{flex:1;padding-inline:4px;font-size:12px;white-space:normal}
 }
+/* A finger needs 24 px. Padding on a link in a line of text adds to its area and leaves the line where it is. */
+@media(pointer:coarse){
+  a[href]{padding-block:5px}
+  input[type=range],summary{min-height:28px}
+}

@@ -916,7 +916,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   let face:import("./anatomy/valve").Face | undefined;
   // The head, coat and legs are a separate download, fetched when they are first asked for.
   async function dress() {
-    if(dressed) return;
+    if(dressed) return dressed;
     const [{standingPlayer},{lowerFace}]=await Promise.all([import("./anatomy/standingPlayer"),import("./anatomy/embouchure")]);
     const at=([x,y,z]:readonly number[])=>vector(x!,z!,-y!);
     dressed??=standingPlayer(model,{mouth:vector(2,0,0),away:vector(1,0,0),top:vector(0,1,0),...stance},
@@ -924,6 +924,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
       (x,z)=>Math.abs(z)<3.6 ? (foil.visible && openFoil ? openFoil : open).surface(Math.max(x+2,.1),z) : 0,
       {tip:vector(0,0,0),under:vector(0,-1,0),half:open.surface(.1,0)});
     face??={build:lowerFace,head:dressed.portrait,bow:stance.droop-stance.bow};
+    return dressed;
   }
   const plumes = keys.map(({x,seat,angle}) =>
     arrow(ports,[x,(seat+6)*Math.cos(angle),(seat+6)*Math.sin(angle)],angle,73));
@@ -1681,6 +1682,17 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     restoring=busy=pending=false;
     request();
   }
+  // Opening the player holds the picture for a moment. Build that body while nothing moves. A phone does it when it is asked for.
+  let stirred=0;
+  function foresee(who:Awaited<ReturnType<typeof dress>>) {
+    if(matchMedia("(pointer:coarse)").matches) return;
+    const quiet=window.requestIdleCallback ?? ((f:()=>void)=>window.setTimeout(f,400));
+    quiet(()=>{
+      if(disposed) return;
+      if(busy || performance.now()-stirred<700) window.setTimeout(()=>foresee(who),1200);
+      else if(who.prepare()) void gl?.compileAsync(who.root,camera,scene);
+    },{timeout:5000});
+  }
   function dispose() {
     if (disposed) return;
     disposed=true;
@@ -1783,7 +1795,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
         canvas.removeAttribute("data-ready");
       }
       if((name==="whole" || name==="lips") && view!==name)
-        dress().then(()=>{if(!disposed && view===name){probeChanged=true;request()}},
+        dress().then(who=>{if(!disposed && view===name){probeChanged=true;request();foresee(who)}},
           error=>console.warn("The player could not be loaded.",error));
       // The previous pose may still be a reed close-up while a new
       // page loads. Frame the requested key together with the new view.
@@ -1797,6 +1809,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       if(count===hydraulic)sample.fill(0,hydraulic);
       sample.set(row);
       bound=true;
+      stirred=performance.now();
       request();
     },
     tip(on:boolean) {

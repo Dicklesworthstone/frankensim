@@ -206,3 +206,8 @@ dd{margin:0}
   #note{font-size:22px}
   #keys .black small{font-size:9px}
 }
+/* A finger needs 24 px. */
+@media(pointer:coarse){
+  header a{padding-block:5px}
+  input[type=range]{min-height:28px}
+}

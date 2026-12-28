@@ -94,7 +94,7 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
     knees:[knee(-1),knee(1)],shins:[shin(),shin()],
     // From the lips to the frame of the sculpted head.
     column:[-138.5-COLUMN[0],189.5+COLUMN[1]],
-    bearing:{point:metres(from(0,0,2000)),normal:front},hem:-690});
+    bearing:{point:metres(from(0,0,2000)),normal:front},hem:-690,throat:0,collar:{lean:0,drop:22}});
   const pose={left:{shoulder:metres(arms[0].shoulder),elbow:metres(arms[0].elbow)},right:{shoulder:metres(arms[1].shoulder),elbow:metres(arms[1].elbow)}};
   // The lips part round the tube and close again beside it.
   let portrait!:T.Mesh,bust:T.Object3D|undefined;
@@ -138,6 +138,12 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
     head=openHead(root,portrait,{mouth,look,crown,right,...reed});
   }
   return{root,arms,portrait,
+    /** Build the opened body, hidden, before `pose` needs it. False if it is there already. */
+    prepare(){
+      if(lungs)return false;
+      open();lungs!.root.visible=head!.root.visible=false;
+      return true;
+    },
     /** `air` holds the two lungs [ml] and the travel of the diaphragm [mm]. `inside` takes the clothes and the skin off and
      *  opens the head. `oral` is the clearance of the tongue from the tube [mm] and the turn of the jaw [rad], closing positive. */
     pose(air:readonly[number,number,number],inside:boolean,oral:readonly[number,number]){
