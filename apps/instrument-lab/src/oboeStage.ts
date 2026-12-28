@@ -914,10 +914,12 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   const playKeys=keyHands(model,keys);
   let dressed:ReturnType<typeof import("./anatomy/standingPlayer").standingPlayer> | undefined;
   let face:import("./anatomy/valve").Face | undefined;
-  // The head, coat and legs are a separate download, fetched when they are first asked for.
+  // The head, coat and legs are a separate download. It comes in a quiet moment, on a phone when it is first asked for.
+  let fetched=false;
+  const figure=()=>Promise.all([import("./anatomy/standingPlayer"),import("./anatomy/embouchure")]);
   async function dress() {
     if(dressed) return dressed;
-    const [{standingPlayer},{lowerFace}]=await Promise.all([import("./anatomy/standingPlayer"),import("./anatomy/embouchure")]);
+    const [{standingPlayer},{lowerFace}]=await figure();
     const at=([x,y,z]:readonly number[])=>vector(x!,z!,-y!);
     dressed??=standingPlayer(model,{mouth:vector(2,0,0),away:vector(1,0,0),top:vector(0,1,0),...stance},
       [at(palms[0]!.wrist),at(palms[1]!.wrist)],[vector(1,0,0),vector(1,0,0)],
@@ -925,6 +927,12 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
       {tip:vector(0,0,0),under:vector(0,-1,0),half:open.surface(.1,0)});
     face??={build:lowerFace,head:dressed.portrait,bow:stance.droop-stance.bow};
     return dressed;
+  }
+  /** The next step towards a player who is there before being asked for, or none if all is built. */
+  function ahead():Promise<unknown> | undefined {
+    if(!fetched) return figure().then(()=>{fetched=true});
+    if(!dressed) return dress();
+    return dressed.prepare() ? Promise.resolve() : undefined;
   }
   const plumes = keys.map(({x,seat,angle}) =>
     arrow(ports,[x,(seat+6)*Math.cos(angle),(seat+6)*Math.sin(angle)],angle,73));
@@ -1007,7 +1015,7 @@ function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i])))
       paint(sample,tap,window,soaked);
   }
-  return {model,keys,update,dress,exchange,alloy:[finish,polished,satin,leaf],blankVolume,rings};
+  return {model,keys,update,dress,ahead,exchange,alloy:[finish,polished,satin,leaf],blankVolume,rings};
 }
 
 /** Reflection cards for WebGL. On WebGPU a panorama here
@@ -1351,7 +1359,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(35,1,.0005,6);
   const {stage,key,floor,concert,plate} = studio(scene);
-  const {model,keys,update,dress,exchange,alloy,blankVolume,rings} = instrument(stage,geometry,player);
+  const {model,keys,update,dress,ahead,exchange,alloy,blankVolume,rings} = instrument(stage,geometry,player);
   // FrankenThreeD keeps prepared draws on the scene. Swapping the skin,
   // ribs and blade section on one scene made WebKit rebuild them on
   // every return and blocked audio delivery. Only the empty roots differ.
@@ -1682,15 +1690,20 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     restoring=busy=pending=false;
     request();
   }
-  // Opening the player holds the picture for a moment. Build that body while nothing moves. A phone does it when it is asked for.
-  let stirred=0;
-  function foresee(who:Awaited<ReturnType<typeof dress>>) {
-    if(matchMedia("(pointer:coarse)").matches) return;
+  // Building the player, and opening that body, each hold the picture for a moment. Do it while nothing moves,
+  // one step at a time. A phone does it when it is asked for.
+  let stirred=0, warmed=false;
+  function foresee() {
+    if(disposed || matchMedia("(pointer:coarse)").matches) return;
     const quiet=window.requestIdleCallback ?? ((f:()=>void)=>window.setTimeout(f,400));
     quiet(()=>{
       if(disposed) return;
-      if(busy || performance.now()-stirred<700) window.setTimeout(()=>foresee(who),1200);
-      else if(who.prepare()) void gl?.compileAsync(who.root,camera,scene);
+      if(!bound || busy || performance.now()-stirred<700) window.setTimeout(foresee,1200);
+      else {
+        const step=ahead();
+        if(step) step.then(foresee,()=>{/* A click asks again and says so. */});
+        else if(!warmed) {warmed=true;void dress().then(who=>gl?.compileAsync(who.root,camera,scene))}
+      }
     },{timeout:5000});
   }
   function dispose() {
@@ -1757,6 +1770,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   }
   observer.observe(canvas);
   restoring=false;
+  window.setTimeout(foresee,2500);
   return {
     get backend(){return backend},
     blankVolume, rings,
@@ -1795,7 +1809,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
         canvas.removeAttribute("data-ready");
       }
       if((name==="whole" || name==="lips") && view!==name)
-        dress().then(who=>{if(!disposed && view===name){probeChanged=true;request();foresee(who)}},
+        dress().then(()=>{if(!disposed && view===name){probeChanged=true;request();foresee()}},
           error=>console.warn("The player could not be loaded.",error));
       // The previous pose may still be a reed close-up while a new
       // page loads. Frame the requested key together with the new view.

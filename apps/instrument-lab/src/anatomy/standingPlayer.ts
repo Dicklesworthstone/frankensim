@@ -94,7 +94,7 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
     knees:[knee(-1),knee(1)],shins:[shin(),shin()],
     // From the lips to the frame of the sculpted head.
     column:[-138.5-COLUMN[0],189.5+COLUMN[1]],
-    bearing:{point:metres(from(0,0,2000)),normal:front},hem:-690,throat:0,collar:{lean:0,drop:22}});
+    bearing:{point:metres(from(0,0,2000)),normal:front},hem:-690,throat:0,collar:{lean:0,drop:22},hairline:true});
   const pose={left:{shoulder:metres(arms[0].shoulder),elbow:metres(arms[0].elbow)},right:{shoulder:metres(arms[1].shoulder),elbow:metres(arms[1].elbow)}};
   // The lips part round the tube and close again beside it.
   let portrait!:T.Mesh,bust:T.Object3D|undefined;
