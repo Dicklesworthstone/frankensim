@@ -121,7 +121,7 @@ export function cellist(parent:T.Object3D,floor:number){
   chair(outer,floor,hips.y-.099,hips.z+.10);
   // The scroll passes the left ear. The head looks along the string
   // over the player's left hand.
-  const sit=seatedPlayer(root,{left,right:other,up,throat:24,
+  const sit=seatedPlayer(root,{left,right:other,up,throat:50,collar:{lean:.3,drop:38},
     jaw:mid.clone().add(offset(.050,.104,.147)),crown:offset(.10,.02,.99),look:offset(-.14,.92,-.36),
     knees:knees as [V,V],shins:shins as [V,V],
     bearing:{point:mid.clone().addScaledVector(right,2),normal:front},hem:-590});

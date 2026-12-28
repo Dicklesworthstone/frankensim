@@ -18,6 +18,10 @@ export type Seat={
   hem?:number;
   /** Where the collar sits, towards the player's right [mm]. By default it leans 29 mm towards a raised left shoulder. */
   throat?:number;
+  /** A collar that follows a head carried to one side: how far it runs towards the player's right per mm of height,
+   *  and how much lower its front edge lies than its back [mm]. The head then turns on that collar, the bow tie lies
+   *  on the shirt and the back of the coat hangs from the shoulder blades. By default the collar stands straight and level. */
+  collar?:{lean:number;drop:number};
   /** Where the drawn column of the neck ends in the frame of the head [mm behind and above its origin]. By default at the skull.
    *  A head that is opened shows its own first vertebrae and takes the column up below them. */
   column?:[number,number];
@@ -37,7 +41,11 @@ function surface(parent:T.Group,name:string,p:number[],c:number[],faces:number[]
   return m;
 }
 
-function portrait(parent:T.Group,{jaw,crown,look,throat=-29}:Seat,frame:T.Matrix4){
+const WAIST=60;
+/** Sideways run of the collar at a height above the shoulders [mm]. */
+export const run=(z:number,lean=0)=>lean*Math.max(0,z-WAIST);
+
+function portrait(parent:T.Group,{jaw,crown,look,throat=-29,collar}:Seat,frame:T.Matrix4){
   // Local left, posterior, superior. Fit the jaw patch, then rotate
   // about that point rather than about the centre of the head.
   const up=crown.clone().normalize(),left=up.clone().cross(look).normalize();
@@ -59,10 +67,12 @@ function portrait(parent:T.Group,{jaw,crown,look,throat=-29}:Seat,frame:T.Matrix
     if(h<.166){
       const t=(1-step(h,.108,.166))*step(Number(y),-880,-640);
       point.applyMatrix4(neckFrame);
-      const a=Math.atan2(point.x-.001*throat-.003,point.y+.009);
-      point.x=lerp(point.x,.001*throat+.053*sin(a),t);
-      point.y=lerp(point.y,.008+.054*cos(a),t);
-      point.z=lerp(point.z,.096+(h-.093)*1.53,t);
+      const z=lerp(point.z,.096+(h-.093)*1.53,t),middle=.001*(throat+run(1000*z,collar?.lean));
+      const a=Math.atan2(point.x-middle-.003,point.y+.009);
+      point.x=lerp(point.x,middle+.053*sin(a),t);
+      // A collar that slopes to the front stands off the nape.
+      point.y=lerp(point.y,.008+(collar&&cos(a)<0?.045:.054)*cos(a),t);
+      point.z=z;
       point.applyMatrix4(frame);
     }
     point.toArray(p,p.length);
@@ -86,10 +96,32 @@ function portrait(parent:T.Group,{jaw,crown,look,throat=-29}:Seat,frame:T.Matrix
     sides.set(e,(sides.get(e)??0)+1);
   }
   const rim=new Set([...sides].filter(([,n])=>n===1).flatMap(([e])=>e.split(",").map(Number)));
-  for(const i of rim){
+  if(collar)lower(rim);
+  else for(const i of rim){
     point.fromArray(p,3*i).applyMatrix4(neckFrame);
     point.z=Math.min(point.z,.074);
     point.applyMatrix4(frame).toArray(p,3*i);
+  }
+  // A collar that slopes shows more of the throat. Stretch the skin down evenly all round,
+  // each height by the cut's own height on that side, so that nothing folds over above the cloth.
+  function lower(rim:Set<number>){
+    const high=.135,cast=(i:number)=>Number(data(start+i)[2])*.0001;
+    const side=(i:number)=>{
+      point.fromArray(p,3*i).applyMatrix4(neckFrame);
+      return Math.atan2(point.x-.001*(throat+run(1000*point.z,collar!.lean)),point.y-.008);
+    };
+    const cut=[...rim].map(i=>{const a=side(i);return {a,z:point.z,h:cast(i)}}).sort((m,n)=>m.a-n.a);
+    const turn=2*Math.PI,first=cut[0]!,last=cut.at(-1)!;
+    cut.unshift({...last,a:last.a-turn});cut.push({...first,a:first.a+turn});
+    for(let i=0;i<end-start;i++){
+      const h=cast(i);
+      if(h>=high)continue;
+      const a=side(i),k=Math.max(1,cut.findIndex(q=>q.a>=a)),m=cut[k-1]!,n=cut[k]!;
+      const f=(a-m.a)/Math.max(1e-9,n.a-m.a),z=point.z;
+      point.z-=(lerp(m.z,n.z,f)-.074)*(1-step(h,lerp(m.h,n.h,f),high));
+      point.x+=.001*(run(1000*point.z,collar!.lean)-run(1000*z,collar!.lean));
+      point.applyMatrix4(frame).toArray(p,3*i);
+    }
   }
   const face=surface(parent,"Portrait",p,c,faces,.59);
   const head=new T.BufferGeometry();
@@ -261,6 +293,11 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
   const {point:contact,normal}=seat.bearing;
   const n=normal.clone().normalize(),upright=seat.hem!==undefined,hem=seat.hem??-690,collar=seat.throat??-29;
   function vertex(x:number,y:number,z:number,tint:number,shade=1){
+    if(seat.collar){
+      const near=1-step(abs(x-collar),75,185);
+      x+=near*run(z,seat.collar.lean);
+      z-=near*seat.collar.drop*step(z,-60,100)*step(y,-60,95);
+    }
     // The rib cage turns under the fixed neck. Draw the material over
     // the raised clavicle up to the tangent at the support footprint.
     const lean=upright?0:Math.min(0,z)*(.12+.25*(1-step(z,-422,-39)));
@@ -305,6 +342,13 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
     return flank*(1.2*sin(t*.037)*sin(x*.04-z*.052)+1.6*sin(z*.066+x*.031)
       +crease*3.4*sin(.06*(t+.0018*x*x)));
   }
+  // Across the back the cloth hangs from the shoulder blades and is taken in
+  // at the waist. Its folds run down to the hem, not across the spine.
+  function back(x:number,z:number){
+    const blades=9*step(z,-250,-90)*(1-step(z,-60,60)),waist=11*step(z,-520,-350)*(1-step(z,-330,-170));
+    const drape=step(-z,150,560)*(2.6*sin(x*.071+.4)+1.3*sin(x*.127-z*.004));
+    return waist-blades+drape*step(abs(x),6,40);
+  }
   function bib(z:number){return 57*step(z,-221,65)}
   function depth(x:number,z:number){
     return at(z,2)*Math.pow(Math.max(0,1-(abs(x)/at(z,1))**2.4),.47);
@@ -314,7 +358,8 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
     panel(92,64,(u,v)=>{
       const z=lerp(hem,127,1-(1-u)**1.6),w=at(z,1),s=bib(z);
       const a=lerp(Math.asin(s/w),PI,v);
-      const x=side*w*sin(a),y=cos(a),f=fold(x,z);
+      const x=side*w*sin(a),y=cos(a),behind=seat.collar?step(-y,-.25,.35):0;
+      const f=lerp(fold(x,z),back(x,z)*step(-y,.1,.8),behind);
       const seam=1-.22*(1-step(abs(x),1,5));
       vertex(throat(z)+x,Math.sign(y)*depth(x,z)+f,z,wool,seam*(.94+.046*f-.1*step(z,-92,46)*step(abs(x),120,185)));
     },side<0);
@@ -356,12 +401,14 @@ function tailor(root:T.Group,seat:Seat,origin:Vec,right:Vec,front:Vec,up:Vec){
     },s<0);
     panel(32,28,(u,v)=>{
       const x=12+43*u,z=87+(2*v-1)*(12+16*u);
-      vertex(collar+5+s*x,119+6*sin(PI*u)+cos(4*PI*v)*(5-u*3)-.18*x,z,0x10161b,.8+.3*sin(v*2*PI));
+      const y=seat.collar?depth(x,87)+17+6*sin(PI*u)+cos(4*PI*v)*(3+u-u*u)-.1*x:119+6*sin(PI*u)+cos(4*PI*v)*(5-u*3)-.18*x;
+      vertex(collar+5+s*x,y,z,0x10161b,.8+.3*sin(v*2*PI));
     },s<0);
   }
   panel(18,16,(u,v)=>{
     const x=2*v-1,h=2*u-1;
-    vertex(collar+5+12*x,124+6*(1-x*x)-3*h*h,87+14*h,0x111c21);
+    const y=seat.collar?depth(0,87)+20+9*(1-x**4):124+6*(1-x*x);
+    vertex(collar+5+12*x,y-3*h*h,87+14*h,0x111c21);
   });
   const jacket=surface(root,"Evening coat",p,c,faces,.73);
   const attr=jacket.geometry.getAttribute("position");

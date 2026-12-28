@@ -12,7 +12,7 @@ import { anatomy } from "../src/celloAnatomy.ts";
 import { seatedHands } from "../src/celloHands.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { varnishes } from "../src/luthier.ts";
-import { Group, Vector3, Triangle, Float32BufferAttribute } from "three";
+import { Group, Vector3, Triangle, Ray, Box3, Float32BufferAttribute } from "three";
 import { bridgePixels, bridgeVectors, fieldMap } from "../src/celloRadiation.ts";
 import { readAir, readModes, readPower, plateVelocity, pressureGrid, alongGrain, secondMoment, fftSize, spectrum, strongest } from "../src/celloAcoustics.ts";
 
@@ -445,6 +445,65 @@ test("G3. The skin sewn between thumb and index loses its fold in both hands",as
     plain.forEach((mm,side)=>assert.ok(sewn[side]<.4*mm,
       `${ms} ms, ${side?"bow":"left"} hand: ${sewn[side]} mm of fold, ${mm} mm without the seam`));
   }
+});
+
+test("G3. The cellist's neck stands in the shirt collar and no skin folds over above it",async()=>{
+  // The scan of the head is a raw import, which only the page's bundler reads.
+  const {createServer}=await import("vite");
+  const server=await createServer({root:fileURLToPath(new URL("..",import.meta.url)),configFile:false,appType:"custom",
+    logLevel:"error",optimizeDeps:{noDiscovery:true,include:[]},server:{middlewareMode:true,hmr:false,ws:false,watch:null}});
+  try {
+    const {cellist,UPRIGHT}=await server.ssrLoadModule("/src/celloSeat.ts"),three=await server.ssrLoadModule("three");
+    const read=name=>{
+      const b=readFileSync(join(performanceDir,name));
+      return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);
+    };
+    const player=await readPlayer(read("cello-player.bin"),decodePrelude(read("cello-prelude.bin"),true));
+    const scene=new three.Group(),draw=cellist(scene,-.88);
+    // Every point in the frame of the chest: right, front, up [m].
+    const right=new Vector3(-1,0,0),front=UPRIGHT.clone().cross(right),q=new Vector3();
+    const points=(name,pick=()=>true)=>{
+      const mesh=scene.getObjectByName(name),{position,color}=mesh.geometry.attributes,out=[];
+      for(let i=0;i<position.count;i++)if(pick(color.getY(i))){
+        q.fromBufferAttribute(position,i).applyMatrix4(mesh.matrixWorld);
+        out.push(new Vector3(q.dot(right),q.dot(front),q.dot(UPRIGHT)));
+      }
+      return out;
+    };
+    const face=new Triangle(),ray=new Ray(),normal=new Vector3(),out=new Vector3(),hit=new Vector3();
+    for(const ms of [14300,89000,178000]){
+      draw(anatomy(player.at(ms)),"skin");
+      scene.updateMatrixWorld(true);
+      const skin=points("Portrait"),index=scene.getObjectByName("Portrait").geometry.index.array,neck=[];
+      // The collar is the highest linen, a ring round the neck that slopes to the front.
+      const linen=points("Evening coat",light=>light>.5),top=Math.max(...linen.map(p=>p.z));
+      const ring=linen.filter(p=>p.z>top-.08),axis=new Box3().setFromPoints(ring).getCenter(new Vector3());
+      // Skin that folds over just above the cloth shows as a light speck on the throat.
+      let folded=0;
+      for(let k=0;k<index.length;k+=3){
+        face.set(skin[index[k]],skin[index[k+1]],skin[index[k+2]]);
+        face.getMidpoint(out).sub(axis);
+        if(out.z<-.03||out.z>.05||Math.hypot(out.x,out.y)>.085)continue;
+        neck.push(face.clone());
+        if(out.z<-.008||out.z>.022)continue;
+        out.z=0;
+        if(face.getNormal(normal).dot(out.normalize())<.35)folded++;
+      }
+      assert.ok(neck.length>200&&folded===0,`${ms} ms: ${folded} faces of the throat fold over above the collar`);
+      for(let side=0;side<12;side++){
+        const a=side*Math.PI/6,edge=ring.filter(p=>{
+          const x=p.x-axis.x,y=p.y-axis.y,far=Math.hypot(x,y);
+          return far<.095&&(x*Math.sin(a)+y*Math.cos(a))/far>.99;
+        }).reduce((m,p)=>p.z>m.z?p:m);
+        ray.origin.set(axis.x,axis.y,edge.z-.002);
+        ray.direction.subVectors(edge,axis).setZ(0).normalize();
+        let reach=0;
+        for(const f of neck)if(ray.intersectTriangle(f.a,f.b,f.c,false,hit))reach=Math.max(reach,hit.distanceTo(ray.origin));
+        const gap=1000*(Math.hypot(edge.x-axis.x,edge.y-axis.y)-reach);
+        assert.ok(reach>.03&&gap>0&&gap<20,`${ms} ms, ${30*side} degrees from the front: ${gap.toFixed(1)} mm between skin and collar`);
+      }
+    }
+  } finally { await server.close(); }
 });
 
 test("G3. Hair grip, slip and lift agree on the two probe clocks",async()=>{

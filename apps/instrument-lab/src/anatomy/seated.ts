@@ -4,7 +4,7 @@
 // The drape is illustrative and supplies no reaction to the instrument.
 import * as T from "three";
 import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
-import {playerTorso,type Seat} from "./playerTorso";
+import {playerTorso,run,type Seat} from "./playerTorso";
 
 const height=adult.stature_mm*.001;
 const {PI,sin,cos}=Math;
@@ -86,7 +86,8 @@ export function seatedPlayer(parent:T.Group,seat:Seat & {knees:[Vec,Vec];shins?:
   // A small share of the change in sight line reaches the head.
   // Pivot at the neck, with the lower attachment inside the collar.
   const head=group.getObjectByName("Portrait");
-  const pivot=mid.clone().addScaledVector(up,.14).addScaledVector(right,-.05);
+  const {throat=0,collar}=seat;
+  const pivot=mid.clone().addScaledVector(up,collar?.115:.14).addScaledVector(right,collar?.001*(throat+run(115,collar.lean)):-.05);
   const rest=seat.look.clone().normalize(),line=new T.Vector3(),straight=new T.Quaternion();
   // Under the skin only the shoulder girdle, ribs and neck are drawn.
   return (pose?:Parameters<typeof suit>[0],focus?:Vec,layer:Parameters<typeof suit>[1]="skin")=>{
