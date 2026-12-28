@@ -85,17 +85,21 @@ def _beam_energy(beam):
     return (DENSITY/(4*np.pi))**2*(p**2).mean(axis=2).T
 
 
-def trace(room, source, axis, energy, receivers, absorbed, scattered, rays, reach, rng, *, faintest=1e-7):
+def trace(room, source, axis, energy, receivers, absorbed, scattered, rays, reach, rng, *,
+          faintest=1e-7, speed=SPEED, origins=False):
     """One band: flight time and p^2 of every scattered arrival, (receivers, arrivals) each.
 
     `absorbed` (7) and `scattered` (7, 65) go in the order of
-    `Room.surfaces`. `energy` (181) is the source's p^2 r^2 by degree.
+    `Room.surfaces`. `energy` (181) is the source's p^2 r^2 by degree. With
+    `origins` follow the directions (rays, 3) in which the rays left, and the
+    number of the ray that brought each arrival.
     """
     size, receivers = np.asarray(room.size, float), np.asarray(receivers, float)
     x0, x1, y0, y1 = room.deck
     z = 1-(2*np.arange(rays)+1)/rays
     turn = np.pi*(3-np.sqrt(5))*np.arange(rays)
     d = np.column_stack((np.sqrt(1-z*z)*np.cos(turn), np.sqrt(1-z*z)*np.sin(turn), z))
+    begun, who, brought = d.copy(), np.arange(rays), []
     x = np.tile(np.asarray(source, float), (rays, 1))
     angle = np.degrees(np.arccos(np.clip(d @ axis, -1, 1)))
     w = np.interp(angle, np.arange(181), energy)*4*np.pi/rays
@@ -120,8 +124,9 @@ def trace(room, source, axis, energy, receivers, absorbed, scattered, rays, reac
         ray = receivers[:, None]-x
         r2 = (ray**2).sum(axis=2)
         r = np.sqrt(r2)
-        times.append((gone+r)/SPEED)
+        times.append((gone+r)/speed)
         powers.append(out*np.maximum(ray[:, row, k]*inward/r, 0)/(np.pi*r2))
+        brought.append(who)
         spread = rng.random(len(x)) < part
         u, v = rng.random(len(x)), 2*np.pi*rng.random(len(x))
         d[row, k] = np.where(spread, inward*np.sqrt(1-u), -d[row, k])
@@ -130,8 +135,9 @@ def trace(room, source, axis, energy, receivers, absorbed, scattered, rays, reac
             d[row, c] = np.where(spread, np.sqrt(u)*wave, d[row, c])
         loose = loose | spread
         go = (gone < reach) & (w > least)
-        x, d, w, gone, loose, least = x[go], d[go], w[go], gone[go], loose[go], least[go]
-    return np.concatenate(times, axis=1), np.concatenate(powers, axis=1)
+        x, d, w, gone, loose, least, who = (v[go] for v in (x, d, w, gone, loose, least, who))
+    found = np.concatenate(times, axis=1), np.concatenate(powers, axis=1)
+    return (*found, begun, np.concatenate(brought)) if origins else found
 
 
 def _octave_windows(freqs):
@@ -140,14 +146,14 @@ def _octave_windows(freqs):
     return np.array([np.cos(np.pi/2*np.clip(abs(x-b), 0, 1)) for b in range(len(BANDS))])
 
 
-def _aired(h, rate, humidity, block=512):
+def _aired(h, rate, humidity, block=512, speed=SPEED):
     """The air's own loss, by the distance each moment has travelled."""
     window = np.hanning(block+1)[:block]
     loss = air_propagation(rate, block, humidity).real
     padded = np.pad(h, ((0, 0), (block, block)))
     out = np.zeros_like(padded)
     for s in range(0, padded.shape[1]-block, block//2):
-        far = max(0, (s-block/2)/rate*SPEED)
+        far = max(0, (s-block/2)/rate*speed)
         out[:, s:s+block] += np.fft.irfft(np.fft.rfft(padded[:, s:s+block]*window)*np.exp(-loss*far), block)
     return out[:, block:-block]
 
@@ -178,6 +184,50 @@ def scattered_paths(room, source, axis, beam, receivers, *, reach, rays=40000, r
             out[o] += np.fft.irfft(np.fft.rfft(y, 2*count)*windows[b], 2*count)[:count]
             course[o, b] = np.bincount(i[ok]//step, e[o][ok], count//step+1)[:count//step+1]
     return (out if humidity is None else _aired(out, rate, humidity)), course
+
+
+def scattered_trains(room, source, receivers, scattered, into, groups, *, reach, rays=40000, rate=48000, speed=SPEED,
+                     humidity=.5, seed=7, some=64):
+    """What scattered sound brings to each receiver, kept apart by the direction in which it left the source.
+
+    For a source whose radiation is multiplied in afterwards, as a large
+    panel's, which differs from shape to shape. Here pressure times distance
+    is one in all directions, so an entry is in 1/m. `scattered` (7, 7, 65)
+    is by surface, band and cosine of incidence. `into` takes unit vectors
+    either to one of `groups` numbers or to (numbers, shares), each (n, k),
+    as `direction_patches` and `direction_net` do. Yields the receiver's
+    number, the first group and the trains (up to `some` groups, samples
+    from the source's motion on).
+    """
+    absorbed = np.array([(*s.absorption, s.absorption[-1]) for s in room.surfaces()], float)
+    count = int((reach/speed+.05)*rate)
+    windows = _octave_windows(np.fft.rfftfreq(2*count, 1/rate))
+    bands = []
+    for b in range(len(BANDS)):
+        rng = np.random.default_rng([seed, b])
+        t, e, begun, ray = trace(room, source, (0., 0., 1.), np.ones(181), receivers, absorbed[:, b], scattered[:, b], rays,
+                                 reach, rng, speed=speed, origins=True)
+        sign = rng.choice([-1., 1.], len(ray))
+        rank = np.argsort(ray, kind="stable")
+        bands.append((np.rint(t*rate).astype("i4")[:, rank], (np.sqrt(e)*sign).astype("f4")[:, rank],
+                      np.searchsorted(ray[rank], np.arange(rays+1))))
+    where = into(begun)
+    nodes, shares = where if isinstance(where, tuple) else (where[:, None], np.ones((rays, 1)))
+    for o in range(len(receivers)):
+        for low in range(0, groups, some):
+            wide = min(some, groups-low)
+            ray, k = np.nonzero((nodes >= low) & (nodes < low+wide))
+            total = np.zeros((wide, count+1), "c8")
+            for (at, pressure, first), window in zip(bands, windows):
+                n = first[ray+1]-first[ray]
+                own = np.repeat(np.arange(len(ray)), n)
+                each = np.arange(len(own))-np.repeat(np.cumsum(n)-n, n)+first[ray][own]
+                i = at[o, each]
+                ok = i < count
+                y = np.bincount((nodes[ray, k][own]-low)[ok]*count+i[ok], (pressure[o, each]*shares[ray, k][own])[ok], wide*count)
+                total += np.fft.rfft(y.reshape(wide, count), 2*count, axis=1)*window
+            h = np.fft.irfft(total, 2*count, axis=1)[:, :count]
+            yield o, low, (h if humidity is None else _aired(h, rate, humidity, speed=speed)).astype("f4")
 
 
 def mirrored_paths(room, source, axis, beam, receiver, *, reach, hits=24, rate=48000, humidity=.5, bins=30, memory=1024):

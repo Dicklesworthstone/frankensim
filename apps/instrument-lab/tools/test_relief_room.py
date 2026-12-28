@@ -4,7 +4,8 @@ import unittest
 import numpy as np
 
 import relief_room as relief
-from late_reflections import distant_images
+from enclosed_band import direction_net
+from late_reflections import direction_patches, distant_images
 from room_boundary import air_propagation, pressure_trains, tabulated_wall
 
 RATE = 48000
@@ -141,6 +142,36 @@ class Shop(unittest.TestCase):
     def test_same_seed_same_room(self):
         a, b = (relief.response(SHOP, PRESS, AXIS, hatch, [EAR], reach=80., rays=2000) for _ in range(2))
         self.assertEqual(abs(a-b).max(), 0)
+
+
+class Kept(unittest.TestCase):
+    """The press's scattered sound, sorted by the direction in which it left, before anything is known of the press's beam."""
+    def trains(self, room, grid, **options):
+        units, into = grid
+        part = np.array([s.scattered() for s in room.surfaces()])
+        found = [t for _, _, t in relief.scattered_trains(room, PRESS, [EAR], part, into, len(units), humidity=None, **options)]
+        return units, np.concatenate(found)*relief.DENSITY/(4*np.pi)
+
+    def test_all_directions_together_are_an_even_source(self):
+        options = dict(reach=60., rays=1500)
+        want = relief.scattered_paths(SHOP, PRESS, AXIS, even, [EAR], humidity=None, **options)[0][0]
+        for grid in (direction_patches(.2), direction_net(.2)):
+            _, trains = self.trains(SHOP, grid, **options)
+            self.assertLess(abs(trains.sum(axis=0)-want).max(), 1e-5*abs(want).max())
+
+    def test_a_beam_put_in_afterwards_is_that_beam(self):
+        """One ribbed wall, a press heard only within 60 degrees of its axis, turned to the ribs and away from them."""
+        soft, ribbed = relief.Surface((.5,)*6), relief.Surface(BRICK, .5, .2)
+        shop = relief.Room(SHOP.size, (soft, soft, ribbed, soft), soft, soft)
+        options = dict(reach=40., rays=6000)
+        units, trains = self.trains(shop, direction_patches(.1), **options)
+        level = []
+        for axis in ((0., -1., 0.), (0., 1., 0.)):
+            got = trains[units @ axis > .5].sum(axis=0)
+            want = relief.scattered_paths(shop, PRESS, axis, lambda a, f: np.full_like(f, float(a < np.pi/3)), [EAR], humidity=None, **options)[0]
+            level.append((got**2).sum())
+            self.assertAlmostEqual(level[-1]/(want**2).sum(), 1, delta=.1)
+        self.assertGreater(level[0], 8*level[1])        # a beam put on the wrong way round would be seen
 
 
 if __name__ == "__main__":

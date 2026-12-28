@@ -1,5 +1,6 @@
 """The recital hall as the piano's listener positions use it."""
 import unittest
+from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -43,6 +44,24 @@ class HallMemory(unittest.TestCase):
         bare = 2*(x+y)*(z-hall.panelling)/area
         lath = hall.absorption()+bare*(np.array(room.FINISHES["plaster"])-room.FINISHES["masonry"])
         self.assertGreater(abs(eyring(lath)/published-1).max(), .25)
+
+    def test_what_the_walls_scatter_decays_as_the_occupied_hall(self):
+        # The share of .3 was fitted to these figures of Wulfrank's; walls
+        # that scatter a third as much keep the sound far longer.
+        published = np.array([1.55, 1.48, 1.35, 1.23])
+
+        def decay(share):
+            hall = replace(room.ROOMS["hall"], scatter=share)
+            (_, _, h), = hall.aside(room.CENTRE, room.MICS["row"][:1], lambda way: np.zeros(len(way), int), 1, 344., rays=8000)
+            f, spectrum, seconds = np.fft.rfftfreq(h.shape[1], 1/room.HZ), np.fft.rfft(h[0]), []
+            for band in (500, 1000, 2000, 4000):
+                part = np.fft.irfft(spectrum*((f > band/2**.5) & (f < band*2**.5)), h.shape[1])
+                left = 10*np.log10(np.cumsum(part[::-1]**2)[::-1]/(part**2).sum())
+                between = np.flatnonzero((left < -5) & (left > -25))
+                seconds.append(-60/np.polyfit(between/room.HZ, left[between], 1)[0])
+            return np.array(seconds)
+        self.assertLess(abs(decay(.3)/published-1).max(), .12)
+        self.assertGreater(abs(decay(.1)/published-1).max(), .25)
 
 
 

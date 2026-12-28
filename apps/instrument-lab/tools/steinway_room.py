@@ -15,7 +15,8 @@ from time import monotonic
 
 import numpy as np
 from baffled_radiation import BaffledSurface, Screen, observe
-from late_reflections import late_response
+from late_reflections import direction_patches, late_response
+from relief_room import BANDS, COSINES, Room as Enclosure, Surface, scattered_trains
 from room_boundary import air_propagation, diffuse_wall, panel_coverage, tabulated_wall, vented_panel
 from steinway_trace import HZ, BoardTrace
 
@@ -54,6 +55,7 @@ class Hall:
     platform: tuple     # x0, x1, y0, y1
     panelling: float    # height
     seated: float       # floor and balcony area under the audience
+    scatter: float = 0. # share of the reflected energy that every surface but the platform sends in all directions
 
     def absorption(self):
         """Mean absorption by area, 125 Hz to 4 kHz: hard plaster walls, a vault on laths."""
@@ -70,6 +72,7 @@ class Hall:
         to every other. After the resolved reflections each hit therefore
         meets the mean absorption by area, the assumption of Eyring's formula.
         Mirror-flat plaster walls would ring between each other for 3.3 s.
+        With `scatter` that assumption is not needed: see `aside`.
         """
         x, y, z = self.size
         wall = {n: tabulated_wall(a, HZ, self.WAVE) for n, a in FINISHES.items()}
@@ -82,6 +85,22 @@ class Hall:
         return ([(side, back), (side, side), (wall["audience"], wall["plaster"])],
                 (self.platform, wall["platform"]), [(late, late)]*3)
 
+    def aside(self, centre, receivers, into, groups, c, **options):
+        """`scattered_trains` of this hall for a source at `centre`; the piano's frame."""
+        x, y, z = self.size
+        x0, x1, y0, y1 = self.platform
+        a = {n: np.array(v) for n, v in FINISHES.items()}
+        balcony = (self.seated-(x*y-(x1-x0)*(y1-y0)))/(y*z)
+        side = (1-self.panelling/z)*a["masonry"]+self.panelling/z*a["panelling"]
+        back = (1-balcony)*side+balcony*a["audience"]
+        room = Enclosure(self.size, tuple(Surface(tuple(v)) for v in (side, back, side, side)), Surface(FINISHES["audience"]),
+                         Surface(FINISHES["plaster"]), self.platform, FINISHES["platform"])
+        part = np.full((7, len(BANDS), COSINES), self.scatter)
+        part[6] = 0
+        return scattered_trains(room, np.add(self.origin, centre), np.add(self.origin, receivers), part, into, groups,
+                                reach=c*self.SECONDS, speed=c, humidity=.65, **options)
+
+    HITS = 30           # of a mirror path that scatters: by then .7^15 of its energy is left at a share of .3
     WAVE = 10240        # samples of wall memory; the panelling rings on
     SECONDS = 2.
 
@@ -91,6 +110,9 @@ class Hall:
 # "Hard plaster" side walls and mahogany panels are Wulfrank's. Platform,
 # panel height, seat area and a vault on laths are estimates. The published
 # decay times (fig. 10, occupied) were not used: they check the result.
+# With `scatter=.3`, a share FITTED to those decay times, what the walls
+# scatter decays as published from 500 Hz to 4 kHz. The takes so far were
+# heard between mirrors, `scatter=0`.
 ROOMS["hall"] = Hall((22.90,12.30,542*5.3/(22.9*12.3)), (2.05,5.05,.77), (0.,4.4,2.6,9.7), 1.8, 270.)
 # Spaced pairs. Left faces the treble from the audience.
 MICS = {
@@ -163,20 +185,38 @@ def pair(take, name, room, order, bed=None, *, diffraction=False, case=False):
     else:
         walls = boundaries(enclosure, rho, c)
     gas = air_propagation(HZ, enclosure.WAVE if hall else WAVE, .65)
-    late = {}
+    late, beyond = {}, {}
+    rough = hall and enclosure.scatter > 0
+    if rough:
+        # Each hit keeps its own absorption also in the late part; what leaves the mirror direction comes as rays.
+        floor = *floor, np.sqrt(1-enclosure.scatter)
+        mixed, beyond = walls, dict(floor=floor, most=enclosure.HITS)
     if hall and name != "direct":
         for source in [plate]+([bed.surface] if bed is not None else []):
+            if rough:
+                units, patch = direction_patches(.1)
+                trains = {}
+                for i, _, some in enclosure.aside(source.centre, MICS[name], patch, len(units), c):
+                    trains.setdefault(i, []).append(some)
+                beyond["added"] = [np.concatenate(trains[i]) for i in range(len(MICS[name]))]
             late[source] = late_response(source, enclosure.size, enclosure.origin, MICS[name], mixed, gas,
-                                         order=order, seconds=enclosure.SECONDS, jobs=6)
+                                         order=order, seconds=enclosure.SECONDS, jobs=6, **beyond)
 
     if case and name != "direct":
         # Every pool of processes must fork before the first large product.
-        from enclosed_band import arrivals, enclosed_band, replace_band
+        from enclosed_band import arrivals, direction_net, enclosed_band, replace_band
         from steinway_case import case as walls_of
         length = 1 << 17
+        beyond = {}
+        if rough:
+            units, between = direction_net(.05)
+            bins, spectra = int(SOLVED[-1]*length/HZ)+1, {}
+            for i, _, some in enclosure.aside(CENTRE, MICS[name], between, len(units), c, rate=HZ//2):
+                spectra.setdefault(i, []).append(np.fft.rfft(some, length//2, axis=1)[:, :bins].astype("c8"))
+            beyond = dict(late_floor=floor, most=enclosure.HITS, added=[np.concatenate(spectra[i]) for i in range(len(MICS[name]))])
         paths = arrivals(MICS[name], centre=CENTRE, rate=HZ, c=c, length=length, top=SOLVED[-1],
                          size=enclosure.size, origin=enclosure.origin, walls=walls, floor=floor, late=mixed,
-                         gas=gas, order=order, seconds=enclosure.SECONDS if hall else 1., jobs=5)
+                         gas=gas, order=order, seconds=enclosure.SECONDS if hall else 1., jobs=5, **beyond)
         body, motion = walls_of(take.surface, PANEL)
         low = enclosed_band(lambda k, points: body.response(k, points, motion, rho), SOLVED, paths)
         print(room, name, len(body.area), "panels", len(SOLVED), "frequencies", len(paths.points), "directions", flush=True)
