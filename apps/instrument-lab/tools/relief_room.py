@@ -20,6 +20,7 @@ in a church take the same route. Nothing here is set from a recording.
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.fft import next_fast_len
 
 from late_reflections import distant_images
 from room_boundary import (OCTAVES, air_propagation, floor_landings, patched_floor_paths, pressure_trains,
@@ -201,7 +202,8 @@ def scattered_trains(room, source, receivers, scattered, into, groups, *, reach,
     """
     absorbed = np.array([(*s.absorption, s.absorption[-1]) for s in room.surfaces()], float)
     count = int((reach/speed+.05)*rate)
-    windows = _octave_windows(np.fft.rfftfreq(2*count, 1/rate))
+    long = 2*next_fast_len(count, real=True)
+    windows = _octave_windows(np.fft.rfftfreq(long, 1/rate))
     bands = []
     for b in range(len(BANDS)):
         rng = np.random.default_rng([seed, b])
@@ -217,7 +219,7 @@ def scattered_trains(room, source, receivers, scattered, into, groups, *, reach,
         for low in range(0, groups, some):
             wide = min(some, groups-low)
             ray, k = np.nonzero((nodes >= low) & (nodes < low+wide))
-            total = np.zeros((wide, count+1), "c8")
+            total = np.zeros((wide, long//2+1), "c8")
             for (at, pressure, first), window in zip(bands, windows):
                 n = first[ray+1]-first[ray]
                 own = np.repeat(np.arange(len(ray)), n)
@@ -225,8 +227,8 @@ def scattered_trains(room, source, receivers, scattered, into, groups, *, reach,
                 i = at[o, each]
                 ok = i < count
                 y = np.bincount((nodes[ray, k][own]-low)[ok]*count+i[ok], (pressure[o, each]*shares[ray, k][own])[ok], wide*count)
-                total += np.fft.rfft(y.reshape(wide, count), 2*count, axis=1)*window
-            h = np.fft.irfft(total, 2*count, axis=1)[:, :count]
+                total += np.fft.rfft(y.reshape(wide, count), long, axis=1)*window
+            h = np.fft.irfft(total, long, axis=1)[:, :count]
             yield o, low, (h if humidity is None else _aired(h, rate, humidity, speed=speed)).astype("f4")
 
 
