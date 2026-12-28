@@ -108,8 +108,15 @@ fn admits_redistributable_el_centro_pack_subdivides_dt_and_computes_response_spe
     assert!((a2[a2.len() - 1] - a1[a1.len() - 1]).abs() < 1e-15);
 
     // Exact linear SDOF response spectrum on El Centro 1940 NS at T = 0.5 s, zeta = 0.05.
+    let controls = LinearSdofControls {
+        maximum_samples: 10_000,
+        maximum_acceleration_zeros_per_interval: 256,
+        maximum_transition_evaluations: 1_000_000,
+        maximum_bisections_per_extremum: 128,
+        extremum_time_tolerance_s: 1.0e-11,
+    };
     let spec = unscaled
-        .scaled_linear_response_spectrum(&[0.5, 1.0], 0.05, LinearSdofControls::default())
+        .scaled_linear_response_spectrum(&[0.5, 1.0], 0.05, controls)
         .expect("El Centro response spectrum");
     assert_eq!(spec.points.len(), 2);
     assert!(spec.points[0].pseudo_spectral_acceleration_m_s2 > 5.0);
