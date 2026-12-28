@@ -458,7 +458,7 @@ async function start() {
   // their subframes while inspecting, including when motion is paused.
   let airTime:number|undefined;
   let context: AudioContext | undefined, buffer: AudioBuffer | undefined;
-  let player:HTMLAudioElement|undefined, stream:MediaElementAudioSourceNode|undefined;
+  let player:HTMLAudioElement|undefined, stream:MediaElementAudioSourceNode|undefined, routed="";
   let streamSplit:ChannelSplitterNode|undefined;
   let source:AudioBufferSourceNode|HTMLAudioElement|undefined,origin=0,started=0,speed=1;
   let animation = 0;
@@ -795,6 +795,32 @@ async function start() {
     paint();
     animation = requestAnimationFrame(tick);
   }
+  // The audio element gets its file as soon as the recording is in. WebKit
+  // starts a file that it first sees at the press of Play .4 s later.
+  function cue() {
+    const recording=recorded(edition), key=edition+"/"+recordingOf(listener);
+    if(!recording || source || player?.dataset.track===key)return;
+    if(!player){
+      const made=player=new Audio();
+      made.preload="auto";
+      // The browser stops and restarts this element by itself, for a media
+      // key, unplugged headphones or another program. The page goes along.
+      made.onpause=()=>{
+        if(source!==made || !made.paused || made.ended)return;
+        pause();
+        paint();
+      };
+      made.onplay=()=>{
+        if(source || made.paused)return;
+        made.pause();
+        if(!play.disabled)play.click();
+      };
+    }
+    const old=player.src;
+    player.src=URL.createObjectURL(recording);
+    if(old)URL.revokeObjectURL(old);
+    player.dataset.track=key;
+  }
   function run() {
     if (!context || (!buffer && !music)) return;
     if (music && !recorded(edition)) { void readyAudio(edition); return; }
@@ -814,23 +840,21 @@ async function start() {
       // A single media clock follows the selected, hash-verified recording.
       // The browser streams from the compressed blob. Never materialize 279 s
       // of three-channel PCM, or a second copy during a material swap.
-      if(!player){
-        player=new Audio();
+      cue();
+      if(!player)return;
+      if(!stream){
         stream=context.createMediaElementSource(player);
         streamSplit=context.createChannelSplitter(2);
       }
       const key=edition+"/"+recordingOf(listener);
-      if(player.dataset.track!==key){
-        const old=player.src;
-        player.src=URL.createObjectURL(recorded(edition)!);
-        if(old)URL.revokeObjectURL(old);
-        player.dataset.track=key;
-        stream!.disconnect();
+      if(routed!==key){
+        routed=key;
+        stream.disconnect();
         streamSplit!.disconnect();
-        if(listener===1)stream!.connect(gains[1]!);
+        if(listener===1)stream.connect(gains[1]!);
         else {
           const [first,second]=listener===pairOfMics ? [pairOfMics,pairOfMics+1] : [0,2];
-          stream!.connect(streamSplit!);
+          stream.connect(streamSplit!);
           streamSplit!.connect(gains[first]!,0);
           streamSplit!.connect(gains[second]!,1);
         }
@@ -842,13 +866,16 @@ async function start() {
       player.defaultPlaybackRate=player.playbackRate=speed;
       player.currentTime=origin/take.rate;
       const ticket=++request;
-      player.onloadedmetadata=()=>{
+      const check=()=>{
         if(ticket!==request)return;
         if(Math.abs(player!.duration-take.count/take.rate)>.08){
           pause();paint();status.textContent="Mismatched Prelude clocks";return;
         }
         player!.currentTime=origin/take.rate;
       };
+      player.onloadedmetadata=check;
+      if(player.readyState>0)check();
+      if(ticket!==request)return;
       void player.play().catch(error=>{
         if(ticket!==request)return;
         console.error(error);
@@ -873,6 +900,7 @@ async function start() {
     const ready=()=>{
       play.disabled=leadIn.disabled=guide.disabled=replay.disabled=false;
       buttonLabel(play,sample===take.count-1 ? "Replay" : "Play");
+      cue();
     };
     if(!music)return;
     if(recorded(key)){
