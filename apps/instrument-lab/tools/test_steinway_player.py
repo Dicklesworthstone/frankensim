@@ -11,13 +11,14 @@ import numpy as np
 from cello_alloy import yellow_gold
 from steinway_alloy import axial_rigidities
 from steinway_fingering import SCALE, plan
-from steinway_player import (ACCOMPANY, EVEN, INDIVIDUAL, LEAPS, REACH, RETURN, SHIFT, SHIFTING,
-                             TOUCH, UNREAD, Reading, at_string, pedal_arcs, reach, shift_arcs,
-                             smooth, table, travel_time)
+from steinway_player import (ACCENT, ACCOMPANY, CATCH, CLEARS, CUT, EVEN, FOOT_DOWN, FOOT_UP,
+                             INDIVIDUAL, LEAPS, REACH, RETURN, SHIFT, SHIFTING, STOPS, TOUCH,
+                             UNREAD, Reading, KNEE, at_string, reported, pedal_arcs, pedal_moves, pedal_presses,
+                             reach, shift_arcs, smooth, table, travel_time)
 
 
 # Bars in which the reading has a pitch that the engraving does not.
-VARIANTS = {21, 22, 26, 38, 52, 53, 80, 83, 85, 109, 114, 140, 148, 182, 183, 186, 188}
+VARIANTS = {21, 22, 26, 38, 52, 53, 83, 85, 109, 140, 148, 182, 183, 186, 188}
 # Soft strokes set in tenths of a decibel, at the softest speed their finger
 # can reach there. Every other level is in half decibels.
 SOFTEST = {"1947", "4203", "4805"}
@@ -38,6 +39,9 @@ class Phrased(Reading):
     def _swell(self):
         pass
 
+    def _accent(self):
+        pass
+
     def _return(self):
         pass
 
@@ -56,20 +60,24 @@ class Free(Reading):
         pass
 
 
-class Uneven(Free):
-    """Without the single blows and the wider swells, which are not chance."""
+class Swelled(Free):
+    """Before the accents of the accompaniment are widened."""
 
-    def _single(self):
-        pass
-
-    def _swell(self):
+    def _accent(self):
         pass
 
 
-class Voiced(Free):
+class Voiced(Swelled):
     """With the single blows, before the swells are widened."""
 
     def _swell(self):
+        pass
+
+
+class Uneven(Voiced):
+    """Without the single blows and the wider swells, which are not chance."""
+
+    def _single(self):
         pass
 
 
@@ -139,9 +147,11 @@ class Opening(unittest.TestCase):
         speeds = [.05 + .01*i for i in range(600)]
         met = [at_string(v) for v in speeds]
         self.assertTrue(all(b > a > 0 for a, b in zip(met, met[1:])))
-        self.assertAlmostEqual(at_string(.35-1e-9), at_string(.35+1e-9), places=6)
-        self.assertLess(at_string(.5)/.5, .6)
+        self.assertAlmostEqual(at_string(KNEE-1e-9), at_string(KNEE+1e-9), places=6)
+        self.assertLess(at_string(.5)/.5, .8)
         self.assertGreater(at_string(4.)/4., 1.)
+        for v in speeds:
+            self.assertAlmostEqual(reported(at_string(v)), v, places=9)
         # The strings are met when the reading says, however fast.
         for s in Reading().strokes[:200]:
             self.assertAlmostEqual(s.launch + 2/at_string(s.velocity), s.arrival, places=6)
@@ -209,12 +219,41 @@ class Opening(unittest.TestCase):
                 x = np.array([20*math.log10(at_string(s.velocity)) for s in part])
                 parts.append(smooth(at, x, .3)-smooth(at, x, 2))
             return np.concatenate(parts)
-        common, played = swell(Voiced().strokes), swell(Free().strokes)
+        common, played = swell(Voiced().strokes), swell(Swelled().strokes)
         # Ten measured performances: 1.6 to 2.1 dB each.
         self.assertLess(common.std(), 1.6)
         self.assertTrue(1.6 < played.std() < 2.1, played.std())
         # The same shape, only wider.
         self.assertGreater(np.corrcoef(common, played)[0, 1], .97)
+
+    def test_accents_are_widened_in_the_accompaniment_alone(self):
+        # Before the fingers of a grip part, which moves arrivals.
+        class Together(Free):
+            def _spread(self, chance):
+                pass
+
+        class Unaccented(Together, Swelled):
+            pass
+
+        before, after = Unaccented().strokes, Together().strokes
+        level = {s.source: 20*math.log10(at_string(s.velocity)) for s in before}
+        part = [s for s in before if s.voice not in ("song", "turn")]
+        at = np.array([s.arrival/1000 for s in part])
+        # The chance of a single blow is not an accent and stays as it was.
+        meant = np.array([level[s.source]-s.chance for s in part])
+        accent = {}
+        for s, t, own in zip(part, at, meant):
+            near = meant[np.abs(at-t) < .75]
+            accent[s.source] = own-near.mean() if len(near) >= 4 else 0.
+        checked = 0
+        for s in after:
+            now, was = 20*math.log10(at_string(s.velocity)), level[s.source]
+            if s.voice in ("song", "turn"):
+                self.assertEqual(now, was, s.source)
+            elif min(now, was) > -17.7 and at_string(s.velocity) < .98*at_string(REACH):
+                self.assertAlmostEqual(now-was, (ACCENT-1)*accent[s.source], places=6, msg=s.source)
+                checked += 1
+        self.assertGreater(checked, 2500)
 
     def test_the_right_foot_moves_once_at_a_time(self):
         arcs = list(pedal_arcs())
@@ -223,6 +262,39 @@ class Opening(unittest.TestCase):
             self.assertTrue(.2 < depth <= 1.)
         for (_, up, _), (down, _, _) in zip(arcs, arcs[1:]):
             self.assertGreaterEqual(down, up)
+
+    def test_the_foot_takes_the_time_of_a_foot(self):
+        presses = list(pedal_presses())
+        table_rows = list(pedal_arcs())
+        self.assertEqual(len(presses), len(table_rows))
+        for (down, _, depth), (start, end, deep, press, release) in zip(table_rows, presses):
+            self.assertEqual((down, depth), (start, deep))
+            self.assertGreaterEqual(press, 60.)
+            self.assertGreaterEqual(release, 90.)
+            self.assertGreaterEqual(end-start, press+release-1e-9)
+        # The foot may turn round on its way up, never before it rises.
+        for (_, end, _, _, release), (start, *_) in zip(presses, presses[1:]):
+            self.assertGreater(start, end-release)
+        # Only between changes that follow each other at once does it hurry.
+        hurried = sum(p < FOOT_DOWN or r < FOOT_UP for _, _, _, p, r in presses)
+        self.assertLess(hurried, 20)
+        times = [t for t, _ in pedal_moves()]
+        self.assertTrue(all(a < b for a, b in zip(times, times[1:])))
+
+    def test_no_press_leaves_the_felts_on_the_strings(self):
+        # The solved lever reaches .19 of its travel at a depth of .33 and .52
+        # at .65. The felts touch the strings below .33.
+        self.assertGreaterEqual(min(depth for _, _, depth in pedal_arcs()), .5)
+
+    def test_a_key_waits_until_the_foot_has_its_string(self):
+        free = [(down+CLEARS, up-STOPS) for down, up, _ in pedal_arcs()]
+        nearly = 0
+        for s in Reading().strokes:
+            rest = [a-s.up for a, _ in free if 0 < a-s.up <= CATCH]
+            if rest and not any(a <= s.up < b for a, b in free) and s.source not in CUT:
+                nearly += 1
+        # Only a key that has to speak again is let go that shortly before.
+        self.assertLess(nearly, 12)
 
     def test_no_key_is_asked_back_faster_than_it_returns(self):
         last = {}
@@ -268,10 +340,13 @@ class Opening(unittest.TestCase):
         long_note = line[4]
         self.assertEqual((long_note.key, placed[4]["digit"]), (66, 4))
         first, second, *_ = pedal_arcs()
-        self.assertLess(line[3].arrival, first[1])
-        self.assertLess(first[1], second[0])
-        self.assertLess(second[0], placed[3]["up"])
+        # The run down to B4 rings on until F sharp is struck. The foot then
+        # clears under the held finger, and is down again before the triad.
+        self.assertLess(first[0], line[0].arrival)
         self.assertLess(placed[3]["up"], long_note.arrival)
+        self.assertLess(long_note.arrival, first[1])
+        self.assertLess(first[1], second[0])
+        self.assertLess(second[0], line[5].arrival)
         self.assertGreater(second[1], max(s.arrival for s in line[5:8]))
         self.assertLess(max(s.arrival for s in line[5:8]), placed[4]["up"])
         self.assertLess(placed[4]["up"], line[8].launch)

@@ -114,7 +114,12 @@ async function changeEdition(kind:Edition,mic:Mic){
     pendingModel||=old?.model!==model;
     old?.dispose();
     recital=next;
-    if(pinned)pin(model.notes[pinned.id]);
+    if(pinned){
+      // Editions may play different performances: follow the stroke of the
+      // same key that starts nearest, not the one with the same number.
+      const {key,launch}=pinned;
+      pin(model.ordered.filter(n=>n.key===key).sort((a,b)=>Math.abs(a.launch-launch)-Math.abs(b.launch-launch))[0]);
+    }
     if(display.mode>=model.meta.rank)display={...display,mode:-1};
     bars=Array.from(model.bars);
     select("bar").replaceChildren(...bars.map(([bar])=>new Option(bar?"Bar "+bar:"Pickup",String(bar))));
@@ -190,7 +195,7 @@ function tools(){
   write("section",label);write("probe",soft&&lens==="pedal"?"Two pedals":title);
   const dry=recital.model.meta.kind==="dry";
   write("lesson",lens==="room"&&!recital.model.files.hall?"This single microphone measures pressure one metre above the board. The calculation sums the motion of the plate at the time the sound left it. This position excludes room reflections.":lens==="pedal"&&dry?"The same key strokes run with the foot removed. Only struck keys lift their dampers. Switch to Concert grand to compare the tails.":lens==="grand"&&recital.model.meta.kind==="gold"?
-    "The 14K gold wire needs a lower tension to stay below its proof stress. Listen one octave lower with a new plate, struts, bridges, hammer shanks and wire. The key strokes are the same.":
+    "The 14K gold wire needs a lower tension to stay below its proof stress. Listen one octave lower with a new plate, struts, bridges, hammer shanks and wire. The same player plays the same piece.":
     soft&&lens==="pedal"?lesson+" The left pedal slides the whole action sideways. Each hammer then misses one string of its pair or trio.":lesson);
   const switches=byId("switches");
   switches.replaceChildren();

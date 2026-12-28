@@ -33,19 +33,20 @@ function header(bytes){
   return JSON.parse(bytes.subarray(8,8+bytes.readUInt32LE(4)));
 }
 const editions={};
-let identity;
+let identity,strikes;
 for(const [i,dir] of sources.entries()){
   const files=new Set(readdirSync(dir));
   const data=readFileSync(join(dir,"model.d274"));
   const meta=header(data),kind=meta.kind;
   const notes=meta.fields.ticks[1]/5;
-  if(!["grand","dry","gold"].includes(kind)||(i===0)!==(kind==="grand")||editions[kind]||meta.hz!==48000||meta.samples!==27813600||notes!==4851||meta.page<=0)
+  if(!["grand","dry","gold"].includes(kind)||(i===0)!==(kind==="grand")||editions[kind]||meta.hz!==48000||meta.samples!==27813600||!(notes>4800)||meta.page<=0)
     throw Error("Expected a complete Op. 58 performance for "+kind);
   const first=8+data.readUInt32LE(4);
   const times=data.subarray(first+meta.fields.ticks[0],first+meta.fields.ticks[0]+notes*20);
-  const clock=[meta.pa,meta.page,meta.samples,hash(times)].join("/");
-  if(identity&&identity!==clock)throw Error("Mismatched pressure scale or key times");
-  identity=clock;
+  const clock=[meta.pa,meta.page,meta.samples].join("/"),played=hash(times);
+  if(identity&&identity!==clock)throw Error("Mismatched pressure scale or length");
+  identity=clock;strikes??=played;
+  if(played!==strikes)console.log(kind,"plays another performance than the first edition: the page text must say so");
   const pack=(key,b)=>{
     const payload=gzipSync(b,{level:6});
     return emit(kind+"/"+key+"-"+hash(payload)+".bin",payload);

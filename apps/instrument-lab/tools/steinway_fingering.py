@@ -16,7 +16,7 @@ import json
 import math
 from pathlib import Path
 
-from steinway_player import CANTABILE, Reading, Stroke, at_string, pedal_arcs, shift_arcs
+from steinway_player import CANTABILE, Reading, Stroke, at_string, pedal_presses, shift_arcs
 
 WHITE = 23.5
 # A finger that has to leave for its next grip may begin to rise this many ms
@@ -32,13 +32,13 @@ SIGN = {"L": -1, "R": 1}
 # put a thumb behind the other hand. Leave voice, articulation and clock
 # belonging to the printed part. IDs, not a global split at middle C.
 TRANSFER = {
-    "L": {246, 336, 865, 876, 887, 898, 909, 1472, 1557, 1956, 2630,
+    "L": {246, 336, 865, 876, 887, 898, 909, 1472, 1557, 2630,
           3534, 3545, 3556, 4089, 4174},
     # At bar 139 take E4 with the right thumb under the rising octave.
     # The pedal carries it while the hand moves towards the upper E.
     # Pass the descending arpeggio at the upper A flat. Waiting for F
     # puts the right index across the left thumb at 5:22.85.
-    "R": {247, 337, 1473, 1558, 1958, 2625, 2673, 2674, 2689, 2889, 3070, 3300, 4090, 4175, 4180},
+    "R": {247, 337, 1473, 1558, 2625, 2673, 2674, 2689, 2889, 3070, 3300, 4090, 4175, 4180},
 }
 # Chosen fingerings, numbered from each thumb. Pivot over 1 on the B,
 # then land on 4 on the held F# to leave two fingers for the answer.
@@ -439,21 +439,22 @@ def write_plan(out):
                              mass[s.key], SIGN[a["hand"]]*(a["x"]-a["centre"])*.001, a["z"]*.001,
                              a["withdraw"]*.001, a["approach"]))
     with (out / "foot.csv").open("x") as file:
-        file.write("begin_s,lift_s,depth\n")
+        file.write("begin_s,end_s,depth,press_s,release_s\n")
         last = 0.
-        for start, end, depth in pedal_arcs():
-            if start < last or end-start < 110:
+        for start, end, depth, press, release in pedal_presses():
+            # The foot may turn round on its way up, never before it rises.
+            if start < last or end-start < press+release-1e-9 or release < 50:
                 raise ValueError(f"pedal change too close at {start} ms")
-            last = end
-            file.write(f"{start*.001},{end*.001},{depth}\n")
+            last = end-release
+            file.write(f"{start*.001},{end*.001},{depth},{press*.001},{release*.001}\n")
     # The left foot is a plan of its own: no strokes, one pedal.
     (out / "left").mkdir()
     with (out / "left/intent.csv").open("x") as file:
         file.write(",".join(INTENT) + "\n")
     with (out / "left/foot.csv").open("x") as file:
-        file.write("begin_s,lift_s,depth\n")
+        file.write("begin_s,end_s,depth,press_s,release_s\n")
         for start, end in shift_arcs(reading):
-            file.write(f"{start*.001},{end*.001},.93\n")
+            file.write(f"{start*.001},{end*.001},.93,.06,.05\n")
     with (out / "fingers.json").open("x") as file:
         json.dump(choices, file, separators=(",", ":"))
     print(Counter((a["hand"], a["digit"]) for a in choices))

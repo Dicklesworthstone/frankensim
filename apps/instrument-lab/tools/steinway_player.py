@@ -54,6 +54,7 @@ class Stroke:
     velocity: float  # m/s, as computer-monitored grands report it
     up: float  # ms
     voice: str
+    chance: float = 0.  # unevenness of this one blow, dB. See EVEN
 
     @property
     def launch(self):
@@ -110,8 +111,10 @@ class Reading:
         self._scatter(chance)
         self._single()
         self._swell()
+        self._accent()
         self._spread(chance)
         self._return()
+        self._catch()
 
     def _ties(self):
         """Ticks from each struck note to the end of the notes tied to it.
@@ -315,7 +318,7 @@ class Reading:
         own = {r["id"]: float(r["own"]) for r in table("level")}
         for s in self.strokes:
             met = max(.08, at_string(s.velocity))*10**(own[s.source]/20)
-            s.velocity = min(REACH, .24 + met/1.10)
+            s.velocity = min(REACH, reported(met))
 
     def _swell(self):
         """Widen the rise and fall of each hand inside a phrase. See SWELL."""
@@ -326,12 +329,24 @@ class Reading:
             wave = smooth(at, level, .3) - smooth(at, level, 2)
             for s, more in zip(part, (SWELL-1)*wave):
                 met = max(.08, at_string(s.velocity))*10**(more/20)
-                s.velocity = min(REACH, .24 + met/1.10)
+                s.velocity = min(REACH, reported(met))
+
+    def _accent(self):
+        """Widen the accents inside the accompaniment. See ACCENT."""
+        part = [s for s in self.strokes if s.voice not in ("song", "turn")]
+        at = np.array([s.arrival/1000 for s in part])
+        level = np.array([20*math.log10(max(.08, at_string(s.velocity))) - s.chance for s in part])
+        for s, t, own in zip(part, at, level):
+            near = level[np.abs(at-t) < .75]
+            if len(near) >= 4:
+                met = max(.08, at_string(s.velocity))*10**((ACCENT-1)*(own-near.mean())/20)
+                s.velocity = min(REACH, reported(met))
 
     def _free(self):
         """Strokes that take part in the unevenness of a hand."""
-        return [s for s in self.strokes
+        free = [s for s in self.strokes
                 if s.voice != "turn" and not AS_READ[0] <= s.arrival < AS_READ[1]]
+        return sorted(free, key=lambda s: ROLLED.get(s.source, s.arrival))
 
     def _scatter(self, chance):
         """No two blows of a finger are quite alike. See EVEN."""
@@ -344,8 +359,11 @@ class Reading:
                     running.add(id(line[i]))
         for s in self._free():
             spread = EVEN["running" if id(s) in running else "song" if s.voice == "song" else "rest"]
-            level = float(np.clip(chance.normal(), -2.5, 2.5))*spread
+            level = float(np.clip(dice(s, chance).normal(), -2.5, 2.5))*spread
             s.velocity = min(REACH, s.velocity*10**(level/20))
+            s.chance = level
+            if s.source in VACANT:
+                chance.normal()
 
     def _spread(self, chance):
         """The fingers of a hand go down together. A softer hammer arrives later.
@@ -362,14 +380,16 @@ class Reading:
             own = chance.normal(0, FINGER)
             for s in grip:
                 if s is not first and abs(s.arrival-first.arrival) <= UNREAD:
-                    stray = np.clip(chance.normal(0, FINGER)-own, -20, 20)
+                    stray = np.clip(dice(s, chance).normal(0, FINGER)-own, -20, 20)
                     s.arrival = int(round(first.arrival + travel_time(s.velocity)
                                           - travel_time(first.velocity) + stray))
+                if s.source in VACANT:
+                    chance.normal()
         self.strokes.sort(key=lambda s: s.arrival)
 
     def _return(self):
         """Ask no more of the lever and the hand than they can do in time."""
-        floor = .24 + RETURN/1.10  # on the reported scale
+        floor = reported(RETURN)
         last = {}
         for s in self.strokes:
             before = last.get(s.key)
@@ -389,6 +409,53 @@ class Reading:
             elif s.source in CROSSINGS:
                 s.velocity = max(s.velocity, floor)
 
+    def _catch(self):
+        """Keep a key down until the right foot has caught its string. See CATCH."""
+        free = [(down+CLEARS, up-STOPS) for down, up, _ in pedal_arcs()]
+        begins = [a for a, _ in free]
+        following = {}
+        for s in reversed(self.strokes):
+            after = following.get(s.key)
+            following[s.key] = s
+            i = bisect_right(begins, s.up)
+            if s.source in CUT or i == len(free) or (i and s.up < free[i-1][1]):
+                continue
+            until = begins[i] + HOLD
+            if after:  # the same rest as in _play before the key speaks again
+                until = min(until, after.launch - min(66, 22 + .5*after.travel))
+            if begins[i] - s.up <= CATCH and until > s.up:
+                s.up = until
+
+
+# In a pedal change the foot comes down after the hand, and the finger keeps its
+# key until the dampers are off its string again. The solved lever frees the
+# strings CLEARS ms after a press begins and stops them STOPS ms before its lift
+# ends. A key that would come up at most CATCH ms too early waits HOLD ms past
+# that instant. Most of the ten performances in op58.md let these notes ring. At
+# the strokes in CUT most of them do not: there the finger lets go as written.
+CLEARS, STOPS, CATCH, HOLD = 36, 27, 100, 12
+# After each of these one stroke was taken out of the reading. Its place in the
+# random sequence stays empty, so that every other stroke keeps its own draw.
+VACANT = {"3229", "4403"}
+# This stroke was put in later, for the same reason with a sequence of its own.
+ADDED = {"1455.01"}
+# The left hand's chord at the start of bar 11 was first read as struck together
+# and is rolled now. In the random sequence its notes keep those first places (ms).
+ROLLED = {"223": 22847, "224": 22866, "225": 22885}
+
+
+def dice(stroke, chance):
+    """The random sequence that a stroke draws from."""
+    if stroke.source not in ADDED:
+        return chance
+    return np.random.default_rng([284, *map(int, stroke.source.split("."))])
+
+
+CUT = set("""
+471 477 539 682 755 773 772 861 1030 1155 1258.21 1335 1346 1345 1658 1779 2153
+2245 2263 2269 2281 2395 2528 2533 2587 2598 2611 2634 2632 2631 2694 2704 2761
+2906 2913 3087 3095 3104 3111 3118 3161 3159 3321 3344 3342 3343 3517 3562 3664
+3952 3958 4198 4725""".split())
 
 # Hammer speeds of 22 pianists on one measured concert grand, read from
 # figure 6 of W. Goebl, J. Acoust. Soc. Am. 110, 563 (2001): the other
@@ -415,6 +482,13 @@ TOUCH = .777
 # (standard deviation), theirs by 1.6 to 2.1. Widened by this factor, and
 # after the limits of the hand, it moves by 1.8 dB.
 SWELL = 1.45
+
+# The same table evens out the accompaniment. Ten performances share accents in
+# it, each stroke taken against the others within .75 s. Any one of the ten
+# follows the accents of the other nine by a factor of .77 to 1.22, mean 1.0.
+# The table followed them by .71. Widened by this factor it follows by 1.0. The
+# melody follows by .94 and is left alone, and so is the chance in EVEN.
+ACCENT = 1.45
 
 # Unevenness of single blows against their neighbours, dB. The robust standard
 # deviation in the same ten performances. A fast line of single notes is evener.
@@ -455,19 +529,37 @@ def travel_time(speed):
     return TRAVEL[0]*speed**TRAVEL[1]
 
 
+# Hammer speed at the strings against the reported scale: GAIN*(speed-LOST)
+# above KNEE, a constant ratio below. See at_string().
+GAIN, LOST, KNEE = 1.035, .12, .24
+
+
 def at_string(speed):
     """Hammer speed at the strings for a speed on the reported scale, m/s.
 
     Computer-monitored grands print v = 2^((n-52)/25), a map from MIDI
     velocity n that W. Goebl & R. Bresin chose for their data (J. Acoust.
     Soc. Am. 114, 2273 (2003), note 11). Their figure 7a has the peak
-    levels a Boesendorfer and a Yamaha grand really made at each n. The
-    fundamental of a struck string follows the momentum of the hammer
-    within 1 dB for four measured felts, so the levels at C4 and C5 give
-    the speed. G2, left out, agrees within 1.5 dB. Their quietest note
-    lies near .35 m/s. Below it keep the last ratio.
+    levels a Boesendorfer and a Yamaha grand really made at each n: quiet
+    notes are quieter than the map says, by a speed LOST.
+
+    LOST is FITTED. It is the offset with which the partials up to 4.5
+    kHz in recordings of three recitals (MAESTRO v3, concert-quality
+    grands) grow with n as those of the simulation grow with hammer speed.
+    Read from figure 7a at C4 and C5 it was .24, which left soft notes too
+    quiet at the string. GAIN keeps the speed of a stroke of 2.17 m/s
+    (n = 80) where figure 7a puts it. Below KNEE keep the last ratio.
     """
-    return 1.10*(speed-.24) if speed > .35 else speed*1.10*(.35-.24)/.35
+    if speed > KNEE:
+        return GAIN*(speed-LOST)
+    return speed*GAIN*(KNEE-LOST)/KNEE
+
+
+def reported(met):
+    """The speed on the reported scale that at_string() turns into met."""
+    if met > GAIN*(KNEE-LOST):
+        return LOST + met/GAIN
+    return met*KNEE/(GAIN*(KNEE-LOST))
 
 
 CANTABILE = {*range(41, 61), *range(76, 84), *range(151, 171), *range(186, 194)}
@@ -479,7 +571,6 @@ TURNS = {
     "1183": ((1.08, .83, .97, .80, .93, .76, .89, .79, .86, .73, .98), .83),
     "1258": ((1.03, .90, .99, .80, .91, .78, .84, .76, .82, .79, .75, .87, .81,
               .91, .85, .95, .88, .83, .94, .80, .90, .78, .85, .82, .89, 1.03), .78),
-    "1305": ((.86,), .96),
     # One emerges from silence. The other yields to the right-hand octaves.
     "2163": ((.81, .74, .85, .78, .94, .83, .99, .89, 1.06, .91, .96, .81, .93), .84),
     "2346": ((1.02, .93, .95, .82, .90, .74, .84, .69, .77, .73, .85, .75,
@@ -487,7 +578,7 @@ TURNS = {
     "3380": ((.94, .79, 1.03), .93),
     "3828": ((.93, .76, .87, .85, .99, .88, .96, .81, .91, .78, 1.07), .87),
     "3897": ((1.04, .94, .99, .81, .91, .80, .86, .75, .82, .72, .91,
-              .86, .97, .81, .92, .88, .79, .96, 1.08), .82),
+              .86, .97, .81, .92, .88, .79, .96), .82),
     # Before the coda, carry the bottom note over each gathering group.
     "4750": ((1.09, .78, .86, .75, .91, .73, .84, .79, .97, .82, .93, .77,
               .89, .85, 1.02, .87, .95, .75, .86), .74),
@@ -595,6 +686,11 @@ SHIFT = [
 SHIFTING = 38., 28.
 
 
+# The right foot, ms: its way down, its way up, and how long before the
+# table's "up" it begins to rise.
+FOOT_DOWN, FOOT_UP, FOOT_LEAD = 180., 112., 92.
+
+
 def shift_arcs(reading):
     """Arcs of the left foot in ms. The action passes half its way between strokes."""
     launches = sorted(s.launch for s in reading.strokes)
@@ -624,12 +720,40 @@ def pedal_arcs():
         yield float(row["down"]), float(row["up"]), float(row["depth"])
 
 
+def pedal_presses():
+    """Start, end, depth and the time the foot takes down and up, in ms.
+
+    A foot is not a switch. In twelve competition performances of this movement
+    (MAESTRO v3.0.0, 11,775 pedal changes) the pedal is let go in 58 ms and
+    pressed in 80, 10 to 90 % of the way, medians. The solved ankle keeps to
+    that with FOOT_DOWN and FOOT_UP. The felts still meet the strings where the
+    table puts them, so the foot starts to rise FOOT_LEAD earlier. A pedal too short
+    for both is a quicker foot, never a shallower one.
+    """
+    for down, up, depth in pedal_arcs():
+        press = min(FOOT_DOWN, max(60., up - FOOT_LEAD - down))
+        end = up - FOOT_LEAD + FOOT_UP
+        yield down, end, depth, press, min(FOOT_UP, end - down - press)
+
+
 def pedal_moves():
-    for down, stop, depth in pedal_arcs():
-        for j in range(1, 13):
-            yield down + 5*j, depth * (.5 - .5 * math.cos(math.pi * j/12))
-        for j in range(1, 11):
-            yield stop - 50 + 5*j, depth * (.5 + .5 * math.cos(math.pi * j/10))
+    """The same presses as an intention, every 5 ms while the foot moves."""
+    presses = list(pedal_presses())
+
+    def reach(t, press):
+        down, end, depth, fall, rise = press
+        part = [min(1., max(0., x)) for x in ((t - down)/fall, (end - t)/rise)]
+        return depth * min(.5 - .5 * math.cos(math.pi * x) for x in part)
+
+    ticks = {}
+    for i, press in enumerate(presses):
+        down, end, _, fall, rise = press
+        for start, length in ((down, fall), (end - rise, rise)):
+            for j in range(1, int(length // 5) + 1):
+                t = start + 5*j
+                ticks[frames(t)] = t, max(reach(t, p) for p in presses[max(0, i-1):i+2])
+        ticks[frames(end)] = end, max(reach(end, p) for p in presses[max(0, i-1):i+2])
+    yield from (ticks[n] for n in sorted(ticks))
 
 
 def compile_score(out, dry=False):
