@@ -60,6 +60,37 @@ class Part {
     const g=new T.SphereGeometry(1,28,24).scale(r,axis.length()/2,s);
     this.add(g.applyQuaternion(q).translate(m.x,m.y,m.z),colour);
   }
+  /** A muscle along `path`, each point with the way out from the bone under it, so that the belly lies flat on the bone.
+   *  It is red from `red[0]` to `red[1]` of its length, `wide` and `thick` across at the fullest place, and tendon beyond. */
+  muscle(path:[T.Vector3,T.Vector3][],wide:number,thick:number,red:[number,number],colour:number,tendon=2.4){
+    const line=new T.CatmullRomCurve3(path.map(([p])=>p),false,"centripetal"),n=52,m=36,last=path.length-1;
+    const g=new T.CylinderGeometry(1,1,1,m,n,true),p=g.attributes.position!,rgb=new Float32Array(3*p.count);
+    const flesh=new T.Color(colour),cord=new T.Color(pearl),tone=new T.Color();
+    for(let i=0;i<=n;i++){
+      const t=i/n,q=line.getPoint(t),along=line.getTangent(t),k=Math.min(last-1,Math.floor(t*last));
+      const out=path[k]![1].clone().lerp(path[k+1]![1],t*last-k).projectOnPlane(along).normalize(),side=along.clone().cross(out);
+      const x=clamp((t-red[0])/(red[1]-red[0]),0,1),belly=pow(Math.sin(Math.PI*pow(x,.88)),.8);
+      for(let j=0;j<=m;j++){
+        // Fibres run in bundles, a little askew to the length, and the red ends in fingers on the tendon.
+        const a=2*Math.PI*j/m,grain=Math.cos(12*a+7*t)*.6+Math.cos(5*a-4*t)*.4;
+        const a1=(tendon*1.35+(wide-tendon*1.35)*belly)*(1+.022*grain*belly),b1=(tendon*.8+(thick-tendon*.8)*belly)*(1+.022*grain*belly);
+        const at=i*(m+1)+j,u=a1*Math.cos(a),w=b1*Math.sin(a);
+        p.setXYZ(at,q.x+side.x*u+out.x*w,q.y+side.y*u+out.y*w,q.z+side.z*u+out.z*w);
+        const ends=Math.min(x,1-x)+.035*Math.cos(6*a+1.3);
+        tone.copy(cord).lerp(flesh,T.MathUtils.smoothstep(ends,.03,.17)).multiplyScalar(1+.11*grain*belly).toArray(rgb,3*at);
+      }
+    }
+    g.computeVertexNormals();
+    // The seam along the back is one surface.
+    const way=g.attributes.normal!,first=new V(),other=new V();
+    for(let i=0;i<=n;i++){
+      const a=i*(m+1),b=a+m;
+      first.fromBufferAttribute(way,a).add(other.fromBufferAttribute(way,b)).normalize();
+      way.setXYZ(a,first.x,first.y,first.z);way.setXYZ(b,first.x,first.y,first.z);
+    }
+    this.add(g,colour);
+    g.setAttribute("color",new T.BufferAttribute(rgb,3));
+  }
   build(parent:T.Group){
     const g=mergeGeometries(this.pieces);
     const m=polish(new T.Mesh(g,material));
@@ -847,31 +878,48 @@ export function armStudy(frame:Part,s:number,shoulder:T.Vector3,elbow:T.Vector3,
     frame.spindle(humerus(.2),humerus(.58),14.5,14,bone);
     frame.spindle(humerus(.95,0,-29),humerus(.95,0,29),21,18,bone);
     for(const k of [-12,12])ball(humerus(.98,0,k),14,cartilage);
-    // Ulna and radius turn about the longitudinal axis to meet the
-    // carpal row. The broad radial end is on the thumb side.
-    for(const k of [-1,1]){
-      const joint=forearm(.02,k*4,k*11);
-      const end=wrist.clone().addScaledVector(along,-13*k);
-      const curve=forearm(.47,k*9,k*14);
-      frame.cord([joint.toArray(),curve.toArray(),end.toArray()],7.4,bone);
-      ball(joint,k>0?10:14,bone);ball(end,k>0?12:8.5,cartilage);
-    }
-    // Deltoid cap, biceps, triceps and the two superficial forearm
-    // groups. Taper each belly down to a separate pale tendon.
-    const bundle=(start:T.Vector3,thick:T.Vector3,thin:T.Vector3,end:T.Vector3,r:number,c:number)=>{
-      line(start,thick,.22*r,pearl);
-      frame.spindle(thick.clone().lerp(thin,-.08),thin.clone().lerp(thick,-.06),r,r*.78,c);
-      line(thin,end,.17*r,pearl);
+    // Round the forearm, 0 is the side of the thumb and a quarter turn on is the back of the hand. At the elbow that side
+    // looks outwards. The hand's own turn, palm down or up, is shared out between there and the wrist, as the radius rolls
+    // over the ulna.
+    const radial=along.clone().negate(),roll=Math.atan2(radial.dot(flex),-radial.dot(medial));
+    const about=(t:number,angle:number,r:number):[T.Vector3,T.Vector3]=>{
+      const a=angle*Math.PI/180-roll*T.MathUtils.smoothstep(t,.05,.95);
+      const out=medial.clone().multiplyScalar(-Math.cos(a)).addScaledVector(flex,-Math.sin(a));
+      return[elbow.clone().lerp(wrist,t).addScaledVector(out,r),out];
     };
-    frame.spindle(humerus(-.11,0,-10),humerus(.46,0,-28),36,33,coral);
-    bundle(shoulder,humerus(.15,18),humerus(.79,27),forearm(.14,3),23,0xc85348);
-    bundle(humerus(.01,-8),humerus(.1,-14),humerus(.86,-23),elbow,24,0xa13c3d);
-    for(const k of [-1,1]){
-      bundle(humerus(.95,0,k*19),forearm(.015,4,k*20),forearm(.81,-2,k*20),
-        forearm(1,0,k*12),18,k>0?0xc65447:0xb4423d);
-      bundle(humerus(.95,0,k*11),forearm(.06,k*22),forearm(.7,k*19),
-        forearm(1,k*15),17,k>0?0xd76a51:0xab463c);
-    }
+    const on=(...points:[T.Vector3,T.Vector3][])=>points.map(([p])=>p.toArray());
+    const point=elbow.clone().addScaledVector(fore,-15).addScaledVector(medial,5);
+    frame.cord([point.toArray(),...on(about(.1,176,10),about(.45,172,13),about(.8,176,12),about(1,180,13))],7.2,bone,30);
+    frame.cord(on(about(.045,0,13),about(.16,4,12),about(.5,2,17),about(.85,0,13),about(1,0,12)),7,bone,30);
+    frame.spindle(point.clone().addScaledVector(fore,-9),about(.17,174,11)[0],11,10,bone);ball(about(.035,0,13)[0],10.5,cartilage);
+    ball(about(1,180,13)[0],8.5,cartilage);ball(about(1,0,12)[0],12,cartilage);
+
+    // Superficial muscles from origin to insertion: deltoid, biceps, brachialis, triceps and the forearm's two groups. Where each
+    // begins and ends is common textbook anatomy, set by eye on these bones. No specimen was measured, and girths are illustrative.
+    const upper=(t:number,f:number,k:number):[T.Vector3,T.Vector3]=>
+      [humerus(t,f,k),front.clone().multiplyScalar(f).addScaledVector(medial,k).normalize()];
+    const heel:[T.Vector3,T.Vector3]=[point,front.clone().negate()];
+    const girdle=(x:number,y:number,z:number,f:number,k:number):[T.Vector3,T.Vector3]=>[new V(x,y,s*z),upper(0,f,k)[1]];
+    const red=0xb8473f,deep=0x9d3a39,pale=0xc4584a;
+    frame.muscle([upper(.42,9,-13),upper(.6,17,-10),upper(.8,18,-4),upper(.95,13,3),about(.09,190,9)],19,10,[-.05,.86],deep);
+    frame.muscle([upper(-.02,-12,15),upper(.16,-24,16),upper(.4,-30,12),upper(.72,-23,6),heel],15,14,[.08,.74],deep);
+    frame.muscle([upper(.12,-15,-10),upper(.3,-26,-14),upper(.52,-26,-12),upper(.78,-20,-3),heel],15,13,[-.02,.78],red);
+    frame.muscle([upper(-.05,10,20),upper(.14,22,14),upper(.42,31,9),upper(.74,27,4),about(.1,60,8)],13,16,[.14,.8],red);
+    frame.muscle([upper(-.06,13,-4),upper(.14,24,-6),upper(.42,32,-7),upper(.74,27,0),about(.1,60,8)],14,16,[.14,.8],pale);
+    // The three parts of the deltoid close over the joint and meet half-way down the outside of the arm.
+    const cap=upper(.47,3,-16);
+    frame.muscle([girdle(-68,-50,146,-1,-.3),upper(.06,-29,-15),upper(.22,-20,-27),cap],25,11,[-.12,.95],deep);
+    frame.muscle([girdle(-14,-40,140,1,-.1),upper(.05,28,-12),upper(.22,20,-26),cap],26,11,[-.12,.95],pale);
+    frame.muscle([girdle(-45,-31,180,0,-1),upper(.05,-1,-35),upper(.22,1,-34),cap],25,12,[-.12,.95],red);
+    // From the outer side of the elbow: the brachioradialis, and the extensors of the wrist and the fingers.
+    frame.muscle([upper(.74,3,-17),upper(.93,9,-23),about(.16,-22,27),about(.5,-14,21),about(.98,0,16)],12,13,[-.02,.6],pale);
+    frame.muscle([upper(.88,-5,-22),about(.05,18,29),about(.24,24,27),about(.55,26,20),about(1.05,38,16)],12,12,[.0,.58],red);
+    frame.muscle([upper(.96,-9,-25),about(.1,58,27),about(.3,66,25),about(.62,80,19),about(1.06,88,14)],13,11,[.02,.64],deep);
+    frame.muscle([upper(.97,-13,-23),about(.12,98,24),about(.34,118,23),about(.66,132,18),about(1.03,142,16)],12,10,[.02,.68],red);
+    // From the inner side: the flexors of the wrist and the fingers.
+    frame.muscle([upper(.95,1,27),about(.1,238,27),about(.3,262,25),about(.62,296,18),about(1.04,318,15)],12,12,[.02,.6],red);
+    frame.muscle([upper(.96,-2,28),about(.12,214,28),about(.34,240,25),about(.64,262,18),about(1.05,270,13)],13,12,[.02,.64],pale);
+    frame.muscle([upper(.97,-7,26),about(.12,190,27),about(.36,208,25),about(.68,216,18),about(1.02,216,16)],12,11,[.02,.72],deep);
   }
 }
 

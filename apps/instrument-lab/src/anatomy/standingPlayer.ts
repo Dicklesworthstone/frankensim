@@ -6,7 +6,8 @@ import * as T from "three";
 import {Surface} from "../celloHands";
 import {Part,armStudy,chest} from "../windAnatomy";
 import {armPose} from "./arm.js";
-import {suitSleeve} from "./graspingArm";
+import {shirtCuff} from "./graspingArm";
+import {wornSleeve} from "./wornSleeve";
 import {seatedPlayer} from "./seated";
 import adult from "../../../../data/anatomy/human/arm.json" with {type:"json"};
 
@@ -42,8 +43,9 @@ export function standingPlayer(parent:T.Group,stance:Stance,wrists:readonly[V,V]
   const arms=body.arms(wrists);
   const sleeves=new T.Group();root.add(sleeves);
   for(const [i,{wrist,elbow,shoulder}] of arms.entries()){
-    const cloth=new Surface(sleeves,.86,false,true,0xffffff,5200);
-    cloth.begin();suitSleeve(cloth,wrist,elbow,shoulder,spans[i]!);cloth.finish();
+    const cuff=new Surface(sleeves,.86,false,true,0xffffff,1000);
+    cuff.begin();shirtCuff(cuff,wrist,elbow,spans[i]!);cuff.finish();
+    wornSleeve(sleeves,{wrist,elbow,shoulder,span:spans[i]!,up,seed:1.9*i+.4});
   }
   const person=new T.Group();person.scale.setScalar(1000);root.add(person);
   const metres=(p:V)=>p.clone().multiplyScalar(.001);

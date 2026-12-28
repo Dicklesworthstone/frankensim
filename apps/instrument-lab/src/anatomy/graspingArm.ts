@@ -228,14 +228,19 @@ export function workingHand(parent:T.Object3D,left:boolean,rest:Ray[],moving:{d:
 }
 
 const linen=0xd7cfb7,wool=0x192629;
-/** Shirt cuff and jacket sleeve from a wrist to a shoulder [mm], as one cloth. `span` is the wrist's broad side.
- *  With `forearm` the sleeve fades out before the elbow, for a view past a body that is not drawn. */
+/** The cuff of a shirt round a wrist [mm]. `span` is the wrist's broad side. */
+export function shirtCuff(cloth:Surface,wrist:V,elbow:V,span:V){
+  const fore=elbow.clone().sub(wrist).normalize(),at=(t:number)=>wrist.clone().addScaledVector(fore,t);
+  cloth.tube([[at(52),1,1,.3],[at(32),25,19,.42],[at(25),27,21,.71],[at(24),31,24,.91]],span,linen,48);
+  cloth.tube([[at(24),31,24,.91],[at(25),32,25],[at(27),32,25],[at(28),31.7,24.8,.79],[at(29),32,25],[at(56),35,27]],span,linen,48);
+}
+/** Shirt cuff and jacket sleeve from a wrist to a shoulder [mm], as one cloth for an arm that moves. `span` is the wrist's
+ *  broad side. With `forearm` the sleeve fades out before the elbow, for a view past a body that is not drawn. */
 export function suitSleeve(cloth:Surface,wrist:V,elbow:V,shoulder:V,span:V,forearm=false){
   const fore=elbow.clone().sub(wrist),length=fore.length();fore.normalize();
   const upper=shoulder.clone().sub(elbow),rest=upper.length();upper.normalize();
   const at=(t:number)=>wrist.clone().addScaledVector(fore,t);
-  cloth.tube([[at(52),1,1,.3],[at(32),25,19,.42],[at(25),27,21,.71],[at(24),31,24,.91]],span,linen,48);
-  cloth.tube([[at(24),31,24,.91],[at(25),32,25],[at(27),32,25],[at(28),31.7,24.8,.79],[at(29),32,25],[at(56),35,27]],span,linen,48);
+  shirtCuff(cloth,wrist,elbow,span);
   const cuff:[V,number,number,number?][]=[[at(43),33,24,.38],[at(43.4),34,26,.72],[at(44),37,29],[at(46),38,30],[at(54),38,30],[at(57),37.5,30,.91],[at(70),39,31]];
   if(forearm){
     cloth.tube([...cuff,[at(98),43,36],[at(123),46,40,1,1],[at(150),48,43,1,.82],[at(178),49,45,1,.45],[at(205),50,46,1,.14],[at(225),50,46,1,0]],span,wool,48);
