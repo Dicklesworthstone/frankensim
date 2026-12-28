@@ -52,6 +52,11 @@ HOLDS = 3.3 / 1.54
 COURSE = 0.1  # s between the readings of the longest notes
 TAPER = 4.0  # dB a detached note eases before the tongue returns; nothing below 0.22 s, all of it from 0.42 s
 LAND = 1.5  # dB softer after a slurred fall of a fifth
+# A low tongued note under a light line. By what each key sounds like alone (`bright`), one that would stand STANDS phon over
+# the notes round it is eased until it stands no more than LEFT over them, whole and above 2.7 kHz, by EASED dB at the most.
+# Of twenty such notes at 4 phon and more, a blind listener heard seventeen stick out; softened under that, no gain was heard.
+STANDS, LEFT, EASED = 4.0, (1.0, 0.0), 6.0
+UNDER, NEAR, HELD = 5, 1.6, 0.9  # semitones it lies under them, s round it that count as its line, s from which it is the line itself
 ROOM = 0.04, 0.03  # share of the range left unused at the soft end, above and up to G sharp 4
 YIELDS = 0.03  # s in which the lips close again after they gave way at the tongue
 SPEAKS, LETS = 0.08, 0.2  # s a note sounds before the breath may sink below what starts it, and s to get there
@@ -512,15 +517,40 @@ def play(study, embouchure, phrasing, out):
             p[k] = np.interp(level[k], reed[m]["L"], np.log(reed[m]["P"]))
         return np.clip(p, np.log(soft[j] if low is None else low), np.log(loud[j]))
 
+    # On more breath a reed gains brightness faster than loudness, and a low key more than a high one: struck on the same
+    # request, a low note barks out of a light line. The player knows the keys and gives such a note less.
+    began = (on // HOP).astype(int)
+    first = np.array([even[a : a + max(1, int(min(d, 0.25 * FS) // HOP))].mean() for a, d in zip(began, dur)])
+    swells = np.array([max(even[b : b + 50].mean() for b in range(a, max(a + 1, a + int(d // HOP) - 49), 10)) for a, d in zip(began, dur)])
+    keeps = np.log(np.maximum([min(reed[m].get("holds_Pa", reed[m]["P"][0]), s) for m, s in zip(midi, soft)], sounds))
+
+    def alone(j, level, low=None):
+        """phon of note j in the hall, whole and above 2.7 kHz, played by itself on the breath for this loudness"""
+        c = card["bright"].get(str(midi[j]))
+        return np.array([np.interp(blown(j, level, low)[0], np.log(c["P"]), c[k]) for k in ("whole", "high")]) if c else np.full(2, np.nan)
+
+    heard = np.array([alone(j, v) for j, v in enumerate(first)])
+    ease = np.zeros(count)
+    for j in np.flatnonzero(~slur & (midi <= 71) & (dur <= HELD * FS) & np.isfinite(heard[:, 0])):
+        near = [i for i in range(max(0, j - 10), min(count, j + 11)) if i != j and abs(on[i] - on[j]) < NEAR * FS and np.isfinite(heard[i, 0])]
+        if len(near) < 3 or max(np.median(midi[near]) - midi[j], midi[j - 1] - midi[j] if j else 0) < UNDER:
+            continue
+        line, most = np.median(heard[near], 0), max(first[j], swells[j])
+        if alone(j, most, keeps[j])[0] - line[0] < STANDS:
+            continue
+        while ease[j] < EASED and (alone(j, most - ease[j], keeps[j]) > line + LEFT).any() and blown(j, most - ease[j], keeps[j])[0] > keeps[j] + 0.01:
+            ease[j] += 0.25
+    even = even - ease[note]
+
     target = blown(note, even, least)
     for k in np.flatnonzero(waiting)[::-1]:  # behind the tongue, blow for the note to come
         j = note[k]
         if j + 1 < count and on[j + 1] - grid[k] < 0.16 * FS:
             target[k] = blown(j + 1, even[min(k + int((on[j + 1] - grid[k]) / HOP) + 1, steps - 1)])[0]
     coming = np.zeros(steps, bool)
-    for j in range(1, count):  # a tongued leap down: the breath is falling before the high note ends
+    for j in range(1, count):  # a tongued leap down, or a low note that is eased: the breath is falling before the high note ends
         at = int(on[j] // HOP)
-        if midi[j - 1] - midi[j] >= 9 and (tongue[max(0, at - 8) : at + 1] >= 0.05).any():
+        if (midi[j - 1] - midi[j] >= 9 or ease[j] > 0) and (tongue[max(0, at - 8) : at + 1] >= 0.05).any():
             a = max(int(on[j - 1] // HOP) + 4, at - int(0.055 * FS / HOP))
             b = min(at + int(0.06 * FS / HOP), steps)
             q = blown(np.full(b - at, j), even[at:b] - 3.0)
