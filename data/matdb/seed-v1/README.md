@@ -5244,6 +5244,54 @@ are not in the cards.
 cargo run -p xtask -- matdb-catalog --search inconel-718-mil-hdbk-5j --property thermal-conductivity --at temperature=323.15
 ```
 
+## Copper, brass, bronze, cupronickel and stainless 316 with their stiffness
+
+[Oxygen-free copper](copper-oxygen-free-nist-mono177-nasa/manifest.tsv) joins NIST's fits of Young's
+modulus (126 GPa at 293 K), shear modulus and Poisson's ratio (0.345) from 4 to 300 K with NASA's
+conductivity from 273 to 1000 K and heat capacity from 200 to 1000 K. It is for annealed copper: cold
+work lowers Young's modulus by 4 to 6 percent, and NIST gives both numbers.
+
+[Stainless 316](stainless-316-nbsir80-1627-nasa/manifest.tsv) has the moduli and Poisson's ratio that the
+National Bureau of Standards measured from 5 to 295 K (194.6 GPa and 0.294 at 295 K, within 2 percent),
+the conductivity Battelle measured for NASA from 256 to 1255 K, within 5 percent, and the density of the
+same bars.
+
+17 wrought alloys come from one table of MIL-HDBK-698A, a work of the United States government. It gives
+values at 68 F only, names no temper and no uncertainty, and rounds the moduli. Poisson's ratio is not in
+it: the cards work it out from the two moduli.
+
+| Card | Density, kg/m3 | Young's modulus, GPa | Poisson's ratio | Conductivity at 20 C, W/(m K) |
+| --- | --- | --- | --- | --- |
+| [Electrolytic tough pitch copper, C11000](copper-c11000-wrought-mil-hdbk-698a/manifest.tsv) | 8913 | 117.2 | 0.33 | 391 |
+| [Phosphorus deoxidized copper, high residual phosphorus, C12200](copper-c12200-wrought-mil-hdbk-698a/manifest.tsv) | 8941 | 117.2 | 0.33 | 339 |
+| [Commercial bronze, 90 percent, C22000](commercial-bronze-c22000-wrought-mil-hdbk-698a/manifest.tsv) | 8802 | 117.2 | 0.33 | 189 |
+| [Red brass, 85 percent, C23000](brass-red-c23000-wrought-mil-hdbk-698a/manifest.tsv) | 8747 | 117.2 | 0.33 | 159 |
+| [Cartridge brass, 70 percent, C26000](brass-cartridge-c26000-wrought-mil-hdbk-698a/manifest.tsv) | 8525 | 110.3 | 0.33 | 121 |
+| [Yellow brass, 65 percent, C27000](brass-yellow-c27000-wrought-mil-hdbk-698a/manifest.tsv) | 8470 | 103.4 | 0.34 | 116 |
+| [Muntz metal, 60 percent, C28000](brass-muntz-c28000-wrought-mil-hdbk-698a/manifest.tsv) | 8387 | 103.4 | 0.34 | 123 |
+| [Free cutting brass, C36000](brass-free-cutting-c36000-wrought-mil-hdbk-698a/manifest.tsv) | 8498 | 96.5 | 0.32 | 116 |
+| [Naval brass, uninhibited, C46400](brass-naval-c46400-wrought-mil-hdbk-698a/manifest.tsv) | 8415 | 103.4 | 0.34 | 116 |
+| [Phosphor bronze, 5 percent A, C51000](phosphor-bronze-c51000-wrought-mil-hdbk-698a/manifest.tsv) | 8858 | 110.3 | 0.33 | 69.2 |
+| [Phosphor bronze, 8 percent C, C52100](phosphor-bronze-c52100-wrought-mil-hdbk-698a/manifest.tsv) | 8802 | 110.3 | 0.33 | 62.3 |
+| [Aluminum bronze D, C61400](aluminum-bronze-c61400-wrought-mil-hdbk-698a/manifest.tsv) | 7889 | 117.2 | 0.33 | 67.5 |
+| [High silicon bronze A, C65500](silicon-bronze-c65500-wrought-mil-hdbk-698a/manifest.tsv) | 8525 | 103.4 | 0.34 | 36.3 |
+| [Manganese bronze A, C67500](manganese-bronze-c67500-wrought-mil-hdbk-698a/manifest.tsv) | 8359 | 103.4 | 0.34 | 106 |
+| [Copper nickel, 10 percent, C70600](copper-nickel-c70600-wrought-mil-hdbk-698a/manifest.tsv) | 8941 | 124.1 | 0.32 | 45.0 |
+| [Copper nickel, 30 percent, C71500](copper-nickel-c71500-wrought-mil-hdbk-698a/manifest.tsv) | 8941 | 151.7 | 0.33 | 29.4 |
+| [Nickel silver 65-18, C75200](nickel-silver-c75200-wrought-mil-hdbk-698a/manifest.tsv) | 8747 | 124.1 | 0.32 | 32.9 |
+
+Beside other sources: for copper the handbook's Young's modulus is 7 percent below NIST's, for phosphor
+bronze C51000 also 7 percent. A heat run needs a conductivity over a range of temperature; for brass C26000
+and C23000 the bundles of the next section have one.
+
+Four older bundles hold rows of the same table without the property kinds that `frankensim run` looks for
+(`brass-cartridge-c26000-`, `brass-muntz-c28000-`, `copper-c11000-` and `phosphor-bronze-c51000-mil-hdbk-698a`).
+They stay, because tests and instruments name them.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search copper-oxygen-free-nist-mono177-nasa --property young-modulus --at temperature=293.15
+```
+
 ## Brass at the temperatures of ordinary parts
 
 Two cards with the conductivities that Ho and others recommend in J. Phys. Chem.
@@ -5281,7 +5329,7 @@ with that in mind. For 316 below 300 K, NIST's cryogenic curve
 (`stainless-316-nist-cryogenic`) lies 10 to 11 percent above this card, 15.3
 W/(m K) at 300 K, where NASA/TP-2010-216435 has 13.5.
 
-The card holds no stiffness (the cryogenic one has Young's modulus up to 294 K)
+The card holds no stiffness (for that use `stainless-316-nbsir80-1627-nasa`)
 and no expansion: Argonne's equation gives 18.6e-6 per K at 300 K, NIST's curve
 15.4e-6 at 20 C.
 

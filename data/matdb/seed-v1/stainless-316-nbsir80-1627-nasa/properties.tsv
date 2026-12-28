@@ -1,0 +1,22 @@
+frankensim.matdb-source.v1
+observation	elastic	Stainless steel 316, average of several sources of samples	NBSIR 80-1627, Table 1 on page 131, from ultrasonic velocities	The report finds variabilities below 2 percent for all elastic constants of 304, 310 and 316 (page 10); the half-width is that 2 percent. NIST's own fit for 316 gives 194.6 GPa at 294 K, the same value (bundle stainless-316-nist-cryogenic). The table ends at 295 K.
+observation	battelle	Two heats of type 316, 0.063 percent carbon, hot rolled, annealed and pickled	NASA-CR-54151: steady heat flow along a bar, and density at 20 C, the same on both heats	The same conductivities as in the bundle stainless-316-316l-nasa-cr-54151. The report estimates the absolute error of the conductivity at no more than 5 percent. It states none for the density. NIST's cryogenic curve for 316, which ends at 300 K, is 11 percent higher there.
+observation	table23	Generic 316 stainless steel	NASA/TP-2010-216435, Table 23, specific-heat column	The same values as in the bundle stainless-316-nasa-tp216435. No uncertainty is stated. NIST's cryogenic curve gives 490 J/(kg K) at 300 K, 5 percent more.
+curve	conductivity	battelle	thermal_conductivity	temperature	K	W/m/K	256:12.87,273.15:13.24,293.15:13.65,300:13.79,325:14.28,350:14.74,400:15.62,450:16.44,500:17.21,550:17.94,600:18.63,650:19.28,699:19.9,750:20.75,800:21.6,1000:25.04,1255:29.41	linear
+uncertainty	conductivity	relative	0.05	1	not-given	-
+validity	conductivity	temperature	256	1255	K
+curve	heat-capacity	table23	specific_heat_capacity	temperature	K	J/kg/K	273:456.39,300:467.69,400:502.87	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	273	400	K
+scalar	density	battelle	density	7950	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+curve	young-modulus	elastic	young_modulus	temperature	K	GPa	5:207.7,20:207.8,40:209.3,60:209.4,80:209.0,100:208.2,120:207.1,140:206.0,160:204.7,180:203.3,200:201.9,220:200.4,240:198.8,260:197.5,280:195.8,295:194.6	linear
+uncertainty	young-modulus	relative	0.02	1	not-given	-
+validity	young-modulus	temperature	5	295	K
+curve	shear-modulus	elastic	shear_modulus	temperature	K	GPa	5:81.0,20:81.1,40:81.7,60:81.7,80:81.4,100:81.1,120:80.6,140:80.1,160:79.5,180:78.9,200:78.3,220:77.7,240:77.0,260:76.4,280:75.7,295:75.2	linear
+uncertainty	shear-modulus	relative	0.02	1	not-given	-
+validity	shear-modulus	temperature	5	295	K
+curve	poisson-ratio	elastic	poisson_ratio	temperature	K	1	5:0.282,20:0.282,40:0.281,60:0.282,80:0.283,100:0.284,120:0.285,140:0.286,160:0.287,180:0.288,200:0.289,220:0.29,240:0.291,260:0.292,280:0.293,295:0.294	linear
+uncertainty	poisson-ratio	relative	0.02	1	not-given	-
+validity	poisson-ratio	temperature	5	295	K

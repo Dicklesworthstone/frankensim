@@ -1,0 +1,12 @@
+frankensim.matdb-manifest.v3
+pack_id	commercial-bronze-c22000-wrought-mil-hdbk-698a
+redistribution	permitted	Work of the US Government (Department of Defense Handbook, no copyright notice); retain handbook number, date and table numbers
+citation	MIL-HDBK-698A, Copper and Copper Alloys, Department of Defense Handbook, 1 June 1971, Table XV Some Physical Properties of Wrought Alloys (page 65) and Table XVI Nominal Composition of Wrought Alloys (pages 66 to 72); https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	mil-hdbk-698a-220	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+axis	temperature	temperature	absolute-temperature

@@ -1,0 +1,23 @@
+frankensim.matdb-source.v1
+observation	elastic	Oxygen-free copper C10100 to C10400, annealed	NIST Monograph 177, Equations 6-1, 6-3 and 6-6: fits to dynamic measurements from 4 to 300 K	E = 137 - 1.27e-4 T^2 GPa, G = 51.2 - 4.63e-5 T^2 GPa, nu = 0.339 + 7.03e-8 T^2. The half-widths are two standard deviations of the data about the fit (2.5 GPa, 0.5 GPa, 0.002). Cold work lowers Young's modulus: by 4 percent at 21 percent and 6 percent at 37 percent cold work (Table 6.2). MIL-HDBK-698A gives 117 GPa for alloy 102, 7 percent less.
+observation	general	Copper	NIST Monograph 177, Table 1.1, density at 293 K	No uncertainty is stated. MIL-HDBK-698A gives 0.323 lb/in3, the same value, for alloy 102.
+observation	conductivity	Copper, 99.999 percent and purer, annealed	NASA-CR-71699, Table I-4, selected values	The same values as in the bundle copper-pure-nasa-cr-71699. No uncertainty is stated. MIL-HDBK-698A gives 391 W/(m K) at 68 F for alloys 102 and 110, 2 percent less, and 339 for the phosphorus deoxidized alloy 122, 15 percent less.
+observation	heat	Copper, crystal, standard state	NASA/TP-3287/REV1, Table III.15	The same values as in the bundle copper-solid-nasa-tp3287, rounded. No uncertainty is stated.
+curve	conductivity	conductivity	thermal_conductivity	temperature	K	W/m/K	273:401,300:398,350:394,400:392,450:390,500:388,600:383,700:377,800:371,900:364,1000:357	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	273	1000	K
+curve	heat-capacity	heat	specific_heat_capacity	temperature	K	J/kg/K	200:356.3,298.15:384.6,400:398.8,500:408.6,600:416.7,700:424.1,800:431.9,900:440.8,1000:451.6	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	200	1000	K
+scalar	density	general	density	8940	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+curve	young-modulus	elastic	young_modulus	temperature	K	GPa	4:137.0,50:136.7,100:135.7,125:135.0,150:134.1,175:133.1,200:131.9,225:130.6,250:129.1,275:127.4,293:126.1,300:125.6	linear
+uncertainty	young-modulus	relative	0.04	1	not-given	-
+validity	young-modulus	temperature	4	300	K
+curve	shear-modulus	elastic	shear_modulus	temperature	K	GPa	4:51.20,50:51.08,100:50.74,125:50.48,150:50.16,175:49.78,200:49.35,225:48.86,250:48.31,275:47.70,293:47.23,300:47.03	linear
+uncertainty	shear-modulus	relative	0.022	1	not-given	-
+validity	shear-modulus	temperature	4	300	K
+curve	poisson-ratio	elastic	poisson_ratio	temperature	K	1	4:0.3390,50:0.3392,100:0.3397,125:0.3401,150:0.3406,175:0.3412,200:0.3418,225:0.3426,250:0.3434,275:0.3443,293:0.3450,300:0.3453	linear
+uncertainty	poisson-ratio	relative	0.012	1	not-given	-
+validity	poisson-ratio	temperature	4	300	K

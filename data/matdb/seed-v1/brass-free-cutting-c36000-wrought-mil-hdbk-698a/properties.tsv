@@ -1,0 +1,18 @@
+frankensim.matdb-source.v1
+observation	table	Free cutting brass, alloy 360, wrought; 60 to 63 percent copper, 2.5 to 3.7 lead, the rest zinc	MIL-HDBK-698A Table XV, values at 68 F	Printed: 0.307 lb/in3, 67 Btu ft/(h ft2 F), 14e6 psi in tension, 5.3e6 psi in shear. The table names no temperature for the moduli, no temper and no uncertainty.
+observation	ratio	Free cutting brass, alloy 360, wrought	Worked out here from the two moduli of the table: E / (2 G) - 1	14 / (2 x 5.3) - 1 = 0.321, given to two digits. Both moduli are rounded in the table, so the second digit is uncertain by several units.
+scalar	conductivity	table	thermal_conductivity	116.0	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293	294	K
+scalar	density	table	density	8498	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+scalar	young-modulus	table	young_modulus	96.5	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	293	294	K
+scalar	shear-modulus	table	shear_modulus	36.5	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293	294	K
+scalar	poisson-ratio	ratio	poisson_ratio	0.32	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	293	294	K

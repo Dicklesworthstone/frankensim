@@ -67,6 +67,7 @@ aluminum-7075-t6-mil-hdbk-5j	government	public-domain	-	-	the importer, in the m
 aluminum-7075-t6-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citations/19660014513	NASA, in the report's NTRS record	-	work of the United States government
 aluminum-a356-t6-cast-mil-hdbk-5j	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0001-0099/MIL_HDBK_5J_139/	the handbook, in its distribution statement A	-	work of the United States government
 aluminum-a356-t6-cast-ornl-2017	government	facts-with-citation	-	https://www.osti.gov/servlets/purl/1360031	the importer, in the manifest	2026-12-24	numbers with their citation; no text, table layout or picture; an Oak Ridge paper paid for by the US Department of Energy
+aluminum-bronze-c61400-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 aluminum-buffed-normal-emittance-nasa-rp1121	government	public-domain	-	https://ntrs.nasa.gov/citations/19840015630	NASA, in the report's NTRS record	-	work of the United States government
 aluminum-ec-h19-conductor-hb109-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
 aluminum-ec-h19-nbs-hb109	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -160,10 +161,16 @@ brass-c28000-cuzn40-dki-i5-reference	manufacturer or trade body	facts-with-citat
 brass-c36000-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 brass-c46400-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 brass-cartridge-c26000-mil-hdbk-698a	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+brass-cartridge-c26000-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 brass-cuzn30-annealed-dki	manufacturer or trade body	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	numerical entries from the Deutsches Kupferinstitut CW505L data sheet
 brass-cuzn30-cold-formed-dki	manufacturer or trade body	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	numerical entries from the Deutsches Kupferinstitut CW505L data sheet
 brass-cuzn36-substrate-cherneva2010	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	Cherneva et al. (2010), Table 1 and CuZn36 substrate description
+brass-free-cutting-c36000-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 brass-muntz-c28000-mil-hdbk-698a	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+brass-muntz-c28000-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
+brass-naval-c46400-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
+brass-red-c23000-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
+brass-yellow-c27000-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 brass-yellow-half-hard-damping-nasa-tn-d1467	government	public-domain	-	https://ntrs.nasa.gov/citations/19630001113	NASA, in the report's NTRS record	-	work of the United States government
 brass-yellow-horn-kob-lim2026	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-23	Kob and Lim, DAGA 2026, Table 1. Yellow brass model inputs for four horn bells.
 breath-woodwind-exhaled-coltman1966-nederveen1969	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
@@ -238,6 +245,7 @@ chromium-pure-ho-1972	government	facts-with-citation	-	https://srd.nist.gov/jpcr
 clay-ps6-lukawska-2020	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Łukawska et al., DOI 10.3390/en13040914, Table 2, PS-6. Converted density and averaged conductivity triplets.
 coarse-sand-pns3-lukawska-2020	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the authors	2026-12-25	Łukawska et al., DOI 10.3390/en13040914, Table 1, PNS-3. Converted density and averaged conductivity triplets.
 cobalt-goodfellow-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+commercial-bronze-c22000-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 concrete-argex-wc045-moreno2019	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 concrete-ca25-wc045-moreno2019	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 concrete-lightweight-cfast-sp1041	government	licensed	NIST software notice	https://www.nist.gov/open/license	NIST	-	keep the notice, say what was changed, name NIST
@@ -254,6 +262,8 @@ copper-annealed-iacs-conductor-hb100-tp3287	government	public-domain	-	https://n
 copper-annealed-iacs-nbs-hb100	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 copper-buffed-normal-emittance-nasa-rp1121	government	public-domain	-	https://ntrs.nasa.gov/citations/19840015630	NASA, in the report's NTRS record	-	work of the United States government
 copper-c11000-mil-hdbk-698a	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
+copper-c11000-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
+copper-c12200-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 copper-fusion-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
 copper-i-cyanide-solid-nbs1989	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
 copper-i-ion-aqueous-nbs1989	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
@@ -266,6 +276,9 @@ copper-ii-oxide-solid-nbs1989-thermochemistry	government	permission	NIST data st
 copper-ii-oxide-solid-usgs-b2131-thermochemistry	government	public-domain	-	https://www.usgs.gov/information-policies-and-instructions/copyrights-and-credits	USGS	2026-12-22	written by USGS staff; USGS puts its own work in the US public domain
 copper-liquid-nasa-tp3287	government	public-domain	-	https://ntrs.nasa.gov/citations/20010021116	NASA, in the report's NTRS record	-	work of the United States government
 copper-nickel-beryllium-c17510-ngk-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+copper-nickel-c70600-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
+copper-nickel-c71500-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
+copper-oxygen-free-nist-mono177-nasa	government	permission	NIST and NASA: public use permitted	https://nvlpubs.nist.gov/nistpubs/Legacy/MONO/nistmonograph177.pdf	NIST in the monograph; NASA in the NTRS records of its two reports	-	work of the United States government, and a contractor's report for NASA; as its NTRS record states
 copper-polished-emissivity-nyman-2022	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the publisher	2026-12-22	the publisher's Crossref record says the same
 copper-pure-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citations/19660014513	NASA, in the report's NTRS record	-	work of the United States government
 copper-pure-nbs-c447	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -598,6 +611,7 @@ malachite-solid-usgs-b2131-thermochemistry	government	public-domain	-	https://ww
 mallet-boxwood-padouk-bar-chaigne-doutaut1997	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 mallet-boxwood-rosewood-bar-doutaut-chaigne-jp4-1994	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
 mallet-rubber-padouk-bar-chaigne-doutaut1997	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	-	numbers from a publication; no licence is known
+manganese-bronze-c67500-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 maple-bridge-aubert-merhar2020	journal or thesis	licensed	CC BY 4.0	https://creativecommons.org/licenses/by/4.0/	the importer, in the manifest	-	as the manifest states it; the publisher registered no licence with Crossref
 maple-bridge-rodgers-masino1990-shell	journal or thesis	facts-with-citation	-	-	the importer, in the manifest	2026-12-25	numbers from a publication; no licence is known
 maple-red-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -675,6 +689,7 @@ nickel-200-annealed-special-metals-2006	manufacturer or trade body	not-establish
 nickel-201-annealed-special-metals-2006	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 nickel-nbs-circular485-1950	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 nickel-pure-nasa-cr-71699	government	public-domain	-	https://ntrs.nasa.gov/citations/19660014513	NASA, in the report's NTRS record	-	work of the United States government
+nickel-silver-c75200-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 nickel-steel-fe2p25ni-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 nickel-steel-fe5ni-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 nickel-steel-fe9ni-nist-thermal-reference	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
@@ -730,7 +745,9 @@ phosphor-bronze-5a-mil-hdbk-698a	government	public-domain	-	-	the importer, in t
 phosphor-bronze-c51000-mil-hdbk-698a	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 phosphor-bronze-c51000-nist-mono177	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
 phosphor-bronze-c51000-nist-mono177-thermal-elastic	government	public-domain	-	https://nvlpubs.nist.gov/nistpubs/Legacy/MONO/nistmonograph177.pdf	NIST / US Government Printing Office	2026-12-25	work of the United States government (NIST Monograph 177 Ch. 20-21 C51000 CTE, k, G, Cv)
+phosphor-bronze-c51000-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 phosphor-bronze-c52100-cda-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
+phosphor-bronze-c52100-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 pilkington-float-glass-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 pine-eastern-white-12-percent-water-fpl-gtr282	government	public-domain	-	https://research.fs.usda.gov/download/treesearch/62243.pdf	the importer, in the manifest	2026-12-24	work of the United States government
 pine-loblolly-fpl-gtr282	government	public-domain	-	-	the importer, in the manifest	-	work of the United States government
@@ -845,6 +862,7 @@ shell-heat-transfer-oil-s2-2011	manufacturer or trade body	not-established	-	-	t
 sibx-ixom-solid-reference	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 sika-monotop-412n-nz-2026	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 silicic-acid-component-aqueous-nbs1989	government	permission	NIST data statement	https://www.nist.gov/open/license	NIST	2026-12-22	numbers from NIST's public data set, which points to this statement; name NIST
+silicon-bronze-c65500-wrought-mil-hdbk-698a	government	public-domain	-	https://everyspec.com/MIL-HDBK/MIL-HDBK-0600-0699/MIL_HDBK_698A_1846/	the importer, in the manifest	-	work of the United States government
 silicon-carbide-cvd-morgan-2013	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 silicon-carbide-hexoloy-sa-2012	manufacturer or trade body	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 silicon-cubic-25c-nasa-rp1057	government	public-domain	-	https://ntrs.nasa.gov/citations/19800007749	NASA, in the report's NTRS record	-	work of the United States government
@@ -951,6 +969,7 @@ stainless-310-nist-thermal-reference	government	permission	NIST public informati
 stainless-316-20c-engineering-reference	government	not-established	-	-	the owner let it stay public	2026-12-21	numbers with their citation; no text, table layout or picture
 stainless-316-316l-nasa-cr-54151	government	facts-with-citation	-	https://ntrs.nasa.gov/citations/19650024830	the importer, in the manifest	2026-12-23	numbers with their citation; the conductivity comes from a NASA contractor's report (NTRS: public use permitted), heat capacity and density from a report of Argonne National Laboratory
 stainless-316-nasa-tp216435	government	public-domain	-	https://ntrs.nasa.gov/citations/20100029805	NASA, in the report's NTRS record	-	work of the United States government
+stainless-316-nbsir80-1627-nasa	government	permission	NBS and NASA: public use permitted	https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir80-1627.pdf	National Bureau of Standards in the report; NASA in the NTRS records of its two reports	-	work of the United States government, and a contractor's report for NASA; as its NTRS record states
 stainless-316-nist-cryogenic	government	permission	NIST public information	https://www.nist.gov/open/license	NIST	2026-12-22	free to use; NIST asks to be named
 stainless-316-oxidized-nasa-tn-d3234	government	public-domain	-	https://ntrs.nasa.gov/citations/19660006502	NASA, in the report's NTRS record	2026-12-27	work of the United States government
 stainless-321-ho-chu-1977	laboratory	facts-with-citation	-	https://archive.org/details/DTIC_ADA129160	the importer, in the manifest	2026-12-23	numbers with their citation; from a report of Purdue University for the American Iron and Steel Institute, distribution unlimited

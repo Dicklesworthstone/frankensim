@@ -1,0 +1,18 @@
+frankensim.matdb-source.v1
+observation	table	Manganese bronze A, alloy 675, wrought; 57 to 60 percent copper, 0.8 to 2.0 iron, 0.5 to 1.5 tin, the rest zinc	MIL-HDBK-698A Table XV, values at 68 F	Printed: 0.302 lb/in3, 61 Btu ft/(h ft2 F), 15e6 psi in tension, 5.6e6 psi in shear. The table names no temperature for the moduli, no temper and no uncertainty.
+observation	ratio	Manganese bronze A, alloy 675, wrought	Worked out here from the two moduli of the table: E / (2 G) - 1	15 / (2 x 5.6) - 1 = 0.339, given to two digits. Both moduli are rounded in the table, so the second digit is uncertain by several units.
+scalar	conductivity	table	thermal_conductivity	105.6	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293	294	K
+scalar	density	table	density	8359	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+scalar	young-modulus	table	young_modulus	103.4	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	293	294	K
+scalar	shear-modulus	table	shear_modulus	38.6	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293	294	K
+scalar	poisson-ratio	ratio	poisson_ratio	0.34	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	293	294	K

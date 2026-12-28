@@ -1,0 +1,18 @@
+frankensim.matdb-source.v1
+observation	table	High silicon bronze A, alloy 655, wrought; 2.8 to 3.8 percent silicon	MIL-HDBK-698A Table XV, values at 68 F	Printed: 0.308 lb/in3, 21 Btu ft/(h ft2 F), 15e6 psi in tension, 5.6e6 psi in shear. The table names no temperature for the moduli, no temper and no uncertainty.
+observation	ratio	High silicon bronze A, alloy 655, wrought	Worked out here from the two moduli of the table: E / (2 G) - 1	15 / (2 x 5.6) - 1 = 0.339, given to two digits. Both moduli are rounded in the table, so the second digit is uncertain by several units.
+scalar	conductivity	table	thermal_conductivity	36.3	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293	294	K
+scalar	density	table	density	8525	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+scalar	young-modulus	table	young_modulus	103.4	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	293	294	K
+scalar	shear-modulus	table	shear_modulus	38.6	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293	294	K
+scalar	poisson-ratio	ratio	poisson_ratio	0.34	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	293	294	K

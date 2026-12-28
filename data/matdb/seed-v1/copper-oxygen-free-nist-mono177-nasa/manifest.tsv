@@ -1,0 +1,13 @@
+frankensim.matdb-manifest.v3
+pack_id	copper-oxygen-free-nist-mono177-nasa
+redistribution	permitted	Works of the US Government (NIST) and a NASA contractor's report whose NTRS record permits public use; retain the names of NIST and NASA with equation and table numbers
+citation	Simon, N. J., Drexler, E. S., and Reed, R. P. (1992), Properties of Copper and Copper Alloys at Cryogenic Temperatures, NIST Monograph 177, Table 1.1, Equations 6-1, 6-3 and 6-6, https://nvlpubs.nist.gov/nistpubs/Legacy/MONO/nistmonograph177.pdf; Y. S. Touloukian, ed. (1966), Recommended Values of the Thermophysical Properties of Eight Alloys, Major Constituents and Their Oxides, NASA-CR-71699, Table I-4, https://ntrs.nasa.gov/citations/19660014513; McBride, B. J., Gordon, S., and Reno, M. A. (2001), Thermodynamic Data for Fifty Reference Elements, NASA/TP-3287/REV1, Table III.15, https://ntrs.nasa.gov/citations/20010021116
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	nist-nasa-copper	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+axis	temperature	temperature	absolute-temperature

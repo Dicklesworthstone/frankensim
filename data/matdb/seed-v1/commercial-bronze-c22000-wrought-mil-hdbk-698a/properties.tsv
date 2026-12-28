@@ -1,0 +1,18 @@
+frankensim.matdb-source.v1
+observation	table	Commercial bronze, 90 percent, alloy 220, wrought; 89 to 91 percent copper, the rest zinc	MIL-HDBK-698A Table XV, values at 68 F	Printed: 0.318 lb/in3, 109 Btu ft/(h ft2 F), 17e6 psi in tension, 6.4e6 psi in shear. The table names no temperature for the moduli, no temper and no uncertainty.
+observation	ratio	Commercial bronze, 90 percent, alloy 220, wrought	Worked out here from the two moduli of the table: E / (2 G) - 1	17 / (2 x 6.4) - 1 = 0.328, given to two digits. Both moduli are rounded in the table, so the second digit is uncertain by several units.
+scalar	conductivity	table	thermal_conductivity	188.7	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293	294	K
+scalar	density	table	density	8802	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+scalar	young-modulus	table	young_modulus	117.2	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	293	294	K
+scalar	shear-modulus	table	shear_modulus	44.1	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293	294	K
+scalar	poisson-ratio	ratio	poisson_ratio	0.33	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	293	294	K

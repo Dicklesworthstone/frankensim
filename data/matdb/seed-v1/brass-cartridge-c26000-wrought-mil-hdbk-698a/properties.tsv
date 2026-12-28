@@ -1,0 +1,18 @@
+frankensim.matdb-source.v1
+observation	table	Cartridge brass, 70 percent, alloy 260, wrought; 68.5 to 71.5 percent copper, the rest zinc	MIL-HDBK-698A Table XV, values at 68 F	Printed: 0.308 lb/in3, 70 Btu ft/(h ft2 F), 16e6 psi in tension, 6e6 psi in shear. The table names no temperature for the moduli, no temper and no uncertainty. The evaluation of Ho and others (bundle brass-70-30-c26000-ho-1978) gives a conductivity curve from 200 to 700 K.
+observation	ratio	Cartridge brass, 70 percent, alloy 260, wrought	Worked out here from the two moduli of the table: E / (2 G) - 1	16 / (2 x 6) - 1 = 0.333, given to two digits. Both moduli are rounded in the table, so the second digit is uncertain by several units.
+scalar	conductivity	table	thermal_conductivity	121.2	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293	294	K
+scalar	density	table	density	8525	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+scalar	young-modulus	table	young_modulus	110.3	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	293	294	K
+scalar	shear-modulus	table	shear_modulus	41.4	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293	294	K
+scalar	poisson-ratio	ratio	poisson_ratio	0.33	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	293	294	K

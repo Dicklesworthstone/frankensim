@@ -1,0 +1,18 @@
+frankensim.matdb-source.v1
+observation	table	Yellow brass, 65 percent, alloy 270, wrought; 63 to 68.5 percent copper, the rest zinc	MIL-HDBK-698A Table XV, values at 68 F	Printed: 0.306 lb/in3, 67 Btu ft/(h ft2 F), 15e6 psi in tension, 5.6e6 psi in shear. The table names no temperature for the moduli, no temper and no uncertainty. The table gives one row for 268 and 270.
+observation	ratio	Yellow brass, 65 percent, alloy 270, wrought	Worked out here from the two moduli of the table: E / (2 G) - 1	15 / (2 x 5.6) - 1 = 0.339, given to two digits. Both moduli are rounded in the table, so the second digit is uncertain by several units.
+scalar	conductivity	table	thermal_conductivity	116.0	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293	294	K
+scalar	density	table	density	8470	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+scalar	young-modulus	table	young_modulus	103.4	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	293	294	K
+scalar	shear-modulus	table	shear_modulus	38.6	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293	294	K
+scalar	poisson-ratio	ratio	poisson_ratio	0.34	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	293	294	K

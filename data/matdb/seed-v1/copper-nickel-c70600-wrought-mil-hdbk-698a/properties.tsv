@@ -1,0 +1,18 @@
+frankensim.matdb-source.v1
+observation	table	Copper nickel, 10 percent, alloy 706, wrought; 9 to 11 percent nickel, 1.0 to 1.8 iron	MIL-HDBK-698A Table XV, values at 68 F	Printed: 0.323 lb/in3, 26 Btu ft/(h ft2 F), 18e6 psi in tension, 6.8e6 psi in shear. The table names no temperature for the moduli, no temper and no uncertainty.
+observation	ratio	Copper nickel, 10 percent, alloy 706, wrought	Worked out here from the two moduli of the table: E / (2 G) - 1	18 / (2 x 6.8) - 1 = 0.324, given to two digits. Both moduli are rounded in the table, so the second digit is uncertain by several units.
+scalar	conductivity	table	thermal_conductivity	45.0	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	293	294	K
+scalar	density	table	density	8941	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	293	294	K
+scalar	young-modulus	table	young_modulus	124.1	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	293	294	K
+scalar	shear-modulus	table	shear_modulus	46.9	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	293	294	K
+scalar	poisson-ratio	ratio	poisson_ratio	0.32	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	293	294	K

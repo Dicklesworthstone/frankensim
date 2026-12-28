@@ -1,0 +1,13 @@
+frankensim.matdb-manifest.v3
+pack_id	stainless-316-nbsir80-1627-nasa
+redistribution	permitted	Work of the US Government (National Bureau of Standards, NASA) and a NASA contractor's report whose NTRS record permits public use; retain report and table numbers
+citation	H. M. Ledbetter, Elastic Constants of Stainless Steels 304, 310, and 316 Between 4 and 295 K, in Materials Studies for Magnetic Fusion Energy Applications at Low Temperatures - III, NBSIR 80-1627, National Bureau of Standards, 1980, Table 1 (page 131), https://nvlpubs.nist.gov/nistpubs/Legacy/IR/nbsir80-1627.pdf; J. Matolich, Jr. (1965), Thermal Conductivity and Electrical Resistivity of Type 316 Stainless Steel from 0 to 1800 F, NASA-CR-54151, https://ntrs.nasa.gov/citations/19650024830; Martin, J. J., Reid, R. S., and Bragg-Sitton, S. M. (2010), Design of Refractory Metal Life Test Heat Pipe and Calorimeter, NASA/TP-2010-216435, Table 23, https://ntrs.nasa.gov/citations/20100029805
+license	Work-of-the-US-Government-Public-Use-Permitted
+source	nbs-nasa-316	properties.tsv	material-tsv-v1
+property	thermal_conductivity	thermal-conductivity	thermal-conductivity
+property	specific_heat_capacity	specific-heat-capacity	dimensional
+property	density	density	dimensional
+property	young_modulus	young-modulus	dimensional
+property	shear_modulus	shear-modulus	dimensional
+property	poisson_ratio	poisson-ratio	dimensional
+axis	temperature	temperature	absolute-temperature
