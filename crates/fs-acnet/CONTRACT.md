@@ -103,6 +103,19 @@ execution contexts).
     `assemble`, `factor`, `solve`, `thevenin`, `fault`, `x_over_r` and
     `peak_equivalent_xr` admit a non-passive unit; `solve_nonlinear` and
     `trace_load_family` refuse it (`NonPassiveLeakage`).
+- `SequenceSource { lines [3], neutral, emf_v [3], z1_ohm, z2_ohm, z0_ohm }`
+  (FE B-W1-STUDY-03) and `elements(id) -> Result<SequenceSourceElements
+  { elements, star, neutral_ohm }, AcNetError>`: a three-phase four-wire
+  source with its own zero-sequence impedance, as three `TheveninSource`s
+  `{id}.a`, `{id}.b`, `{id}.c` behind `Z1` that meet at the internal node
+  `{id}.s`, and the `Impedance` `{id}.n` of `(Z0 - Z1)/3` from there to the
+  neutral. The caller declares the node. It is exact for every `Z0`, zero
+  included, and linear in both impedances, so `x_over_r` reads
+  `(2 X1 + X0)/(2 R1 + R0)` for a line-to-neutral fault at its terminals.
+  With `Z0 = Z1` (to `1e-12` of `|Z1|`) there is no star point and no neutral
+  branch. `z2_ohm` must equal `z1_ohm`. `Z0` below `Z1` makes the neutral
+  branch's resistance or reactance negative, and `peak_multimode` answers
+  `OutOfRange` with that branch's id.
 - `ThreePhaseBank { s_rated_va, high, low, clock, core, r_pct, x_pct, base,
   magnetizing }` (B-W1-ACNET-03 slice 2) and `elements(id) ->
   Result<BankElements { elements, notes }, AcNetError>`: a two-winding
@@ -1247,6 +1260,9 @@ The nonlinear steady state refuses with:
 - `NonFinite { field: "s_ref_va" }`, `DegenerateElement`, `UnknownNode`:
   as for every two-terminal element;
 - `BadNonlinearControls`: a control out of range;
+- `BadSequenceSource { element, reason }`: a value that is not finite, a
+  zero `Z1`, a negative resistance, a `Z2` other than `Z1`, or lines and a
+  neutral that are not four different nodes;
 - `BadStateSearch { element, reason }`: a search that names no load, one
   twice, or one that is not a ZIP load with a nonzero power, or whose
   `distinct_voltage_v` is not finite or is below `voltage_tol_v`;
@@ -2191,6 +2207,18 @@ per case, on B.1's phase a feeding a 30 m two-conductor copper segment
 - A motor dragged below its stall voltage by its neighbours' stall is a
   cascade; a state with no equilibrium is named and leaves the enumeration
   open; each malformed model is refused, and cancellation is honoured.
+
+`tests/sequence_source.rs` (FE B-W1-STUDY-03), one JSONL verdict per case,
+for `Z0` zero, below `Z1` at another angle, equal to it and above it:
+
+- bolted three-phase, line-to-line, line-to-neutral and two-line-to-neutral
+  faults at the terminals against the sequence formulas; the line-to-neutral
+  fault is 1.5 times the three-phase one at `Z0 = 0` and equal to it at
+  `Z0 = Z1`;
+- an unbalanced load on a neutral that is not the reference, against the
+  stated terminal law, and the same source as ideal EMFs behind its coupled
+  3 x 3 matrix;
+- X/R both ways, the multimode refusal and each refusal of a malformed source.
 
 `tests/multimode.rs` (FE B-W1-ACNET-14), one JSONL verdict per case:
 

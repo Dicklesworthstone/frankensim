@@ -1000,6 +1000,16 @@ now lists the three kinds.
   tap}], leakage [{windings [a, b], r_pct, x_pct, base {s_va, taps [a, b],
   reference_temperature_c}}], magnetizing? {winding, g_pct, b_pct}}`: one
   `CoupledUnit`, a single core.
+- `sequence_source {id, lines [3], neutral, emf_v [3], z1_ohm, z2_ohm,
+  z0_ohm}` (FE B-W1-STUDY-03): a three-phase source with its own
+  zero-sequence impedance, zero allowed.
+  - `SequenceSource::elements` builds `{id}.a`, `{id}.b`, `{id}.c` and, unless
+    `z0_ohm` equals `z1_ohm`, the neutral branch `{id}.n` and the node
+    `{id}.s`. The network holds those, and the node is not listed in `nodes`.
+  - A network section adds `sequence_sources [{id, elements, star, z1_ohm,
+    z2_ohm, z0_ohm, neutral_ohm, model}]`.
+  - A source that cannot be built is `acnet.bad_sequence_source`. That holds
+    for a `z2_ohm` other than `z1_ohm`: a machine or an inverter is not one.
 - `three_phase_bank {id, s_rated_va, high, low, clock, core, r_pct, x_pct,
   base, magnetizing? {side: high | low, g_pct, b_pct, zero_sequence?
   {r_pct, x_pct}}}`:

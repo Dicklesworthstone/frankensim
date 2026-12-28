@@ -160,6 +160,7 @@ mod prepare;
 mod rank;
 mod regulator;
 mod sequence;
+mod sequence_source;
 mod shaft;
 mod solve;
 mod sparse;
@@ -232,6 +233,7 @@ pub use sequence::{
     Rotation, SequenceComponents, SequenceError, VoltageUnbalance, sequence_components,
     voltage_unbalance,
 };
+pub use sequence_source::{SequenceSource, SequenceSourceElements};
 pub use shaft::{
     MAX_SHAFT_LOAD_SOLVES, SHAFT_LOAD_NO_CLAIM, ShaftLoad, ShaftLoadCause, ShaftLoadControls,
     ShaftLoadReport, ShaftLoadState, carry_shaft_loads,
@@ -1048,6 +1050,13 @@ pub enum AcNetError {
         /// What is wrong.
         reason: &'static str,
     },
+    /// A [`SequenceSource`] that cannot be built as stated.
+    BadSequenceSource {
+        /// The source's id.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
     /// A coupled unit whose description is malformed.
     BadCoupledUnit {
         /// Element id.
@@ -1307,6 +1316,9 @@ impl fmt::Display for AcNetError {
             }
             Self::BadStateSearch { element, reason } => {
                 write!(f, "steady-state search: load {element:?} {reason}")
+            }
+            Self::BadSequenceSource { element, reason } => {
+                write!(f, "sequence source {element:?}: {reason}")
             }
             Self::BadMultimodeControls { reason } => write!(f, "peak_multimode controls: {reason}"),
             Self::MultimodeInconsistent { relative } => write!(
