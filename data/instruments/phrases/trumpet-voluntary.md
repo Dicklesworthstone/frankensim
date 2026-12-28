@@ -475,6 +475,10 @@ floor. These depths are choices. A surface of two levels returns two arrivals in
 church follows both: the mirrored paths one by one, the scattered ones as rays. For the scattered part the energy is computed, and the
 fine detail of the wave is not.
 
+Above 5.7 kHz the scattered sound is too strong here. Its rays leave the bell there as they do in the octave around 4 kHz, in which the
+bell radiates 5.1 dB more than in the octave around 8 kHz. Where the page opens, everything the church returns is therefore 1.0 to 1.5 dB
+too strong from 5.6 to 8 kHz and 2.0 dB from 8 to 11 kHz. Below 3.9 kHz nothing changes. The playable trumpet sounds in the same church.
+
 Two microphones stand 42 cm apart at each seat. The table gives the time in which the sound falls by 60 dB, and how much weaker the
 first 5 ms are than everything that follows. They hold the straight sound from the bell and the platform's first echo, except close by,
 where that echo comes 5.4 ms after the straight sound. Two values are those of the left and the right microphone, and a minus sign means that
