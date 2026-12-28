@@ -149,6 +149,7 @@ mod prepare;
 mod rank;
 mod regulator;
 mod sequence;
+mod shaft;
 mod solve;
 mod sparse;
 mod stall;
@@ -211,6 +212,10 @@ pub use regulator::{
 pub use sequence::{
     Rotation, SequenceComponents, SequenceError, VoltageUnbalance, sequence_components,
     voltage_unbalance,
+};
+pub use shaft::{
+    MAX_SHAFT_LOAD_SOLVES, SHAFT_LOAD_NO_CLAIM, ShaftLoad, ShaftLoadCause, ShaftLoadControls,
+    ShaftLoadReport, ShaftLoadState, carry_shaft_loads,
 };
 pub use solve::{
     AssembledNetwork, COUPLED_UNIT_PREDICATE, FLOATING_GAUGE_PREDICATE, FactoredNetwork, assemble,
@@ -955,6 +960,24 @@ pub enum AcNetError {
         /// What is wrong.
         reason: &'static str,
     },
+    /// A motor's load ([`ShaftLoad`]) that cannot be applied as declared.
+    BadShaftLoad {
+        /// The element it names.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// A tolerance or solve limit of [`ShaftLoadControls`] out of range.
+    BadShaftLoadControls {
+        /// What is wrong.
+        reason: &'static str,
+    },
+    /// The motors do not carry their loads ([`carry_shaft_loads`]). No slip
+    /// is reported as the answer.
+    ShaftLoadNotCarried {
+        /// Why.
+        cause: ShaftLoadCause,
+    },
     /// A step regulator ([`StepRegulator`]) whose values are out of range.
     BadStepRegulator {
         /// Element id.
@@ -1177,6 +1200,24 @@ impl fmt::Display for AcNetError {
                 f,
                 "the steady state puts current-limited source {element:?} at {voltage_v} V, where the angle of its limited current is undefined; nothing is reported (a bolted fault at its terminals needs a fault impedance or its response envelope, B-W2-INV-ENV)"
             ),
+            Self::BadShaftLoad { element, reason } => {
+                write!(f, "shaft load of {element:?}: {reason}")
+            }
+            Self::BadShaftLoadControls { reason } => write!(f, "shaft load controls: {reason}"),
+            Self::ShaftLoadNotCarried { cause } => match cause {
+                ShaftLoadCause::BeyondLargestPower {
+                    element,
+                    load_w,
+                    largest_w,
+                } => write!(
+                    f,
+                    "induction motor {element:?} converts at most {largest_w} W at the voltage its load leaves it, below the {load_w} W it is to carry; no slip is reported"
+                ),
+                ShaftLoadCause::SolveLimit(limit) => write!(
+                    f,
+                    "the motors do not carry their loads within the tolerance after {limit} solves; no slip is reported"
+                ),
+            },
             Self::BadStepRegulator { element, reason } => {
                 write!(f, "step regulator {element:?}: {reason}")
             }

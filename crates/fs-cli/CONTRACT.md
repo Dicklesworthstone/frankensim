@@ -1209,12 +1209,27 @@ Tests (`tests/acnet_cli.rs`):
 
 `induction_motor {id, lines [a, b, c], stator_ohm, magnetizing_ohm, rotor_ohm,
 slip}` is fs-acnet's `InductionMotor` (`src/acnet_command/motor.rs`). Every
-field is required. A receipt whose network holds one adds `motors [{id, slip,
+field is required, except that `converted_w` may stand in place of `slip` (below).
+A receipt whose network holds one adds `motors [{id, slip,
 z_positive_ohm, z_negative_ohm, i_positive_a, i_negative_a,
 rotor_loss_positive_w, rotor_loss_negative_w, converted_w}]`; any other
 receipt is unchanged byte for byte. A value out of range is
 `acnet.bad_induction_motor`, and `faults`, `fault_preparation` or `xr` with one
 is `acnet.unsupported`.
+
+A motor that states `converted_w` has its slip solved for that power, and the
+request then needs `shaft_loads {power_tol_w, max_solves}` (fs-acnet's
+`carry_shaft_loads`; `src/acnet_command/shaft.rs`; FE fe-ld65). Every other
+field of the receipt is of the network at the solved slips, and `shaft_loads
+{motors [{element, load_w, slip, converted_w}], solves, max_solves, power_tol_w,
+no_claim}` is added; without the block the receipt is unchanged byte for byte.
+Both `slip` and `converted_w`, neither, or the block without such a motor or the
+reverse is `acnet.input`. A power that is not positive is `acnet.bad_shaft_load`,
+a control out of range `acnet.bad_shaft_load_controls`, and a power the motor
+cannot convert, or too few solves, `acnet.shaft_load_not_carried` with
+`shaft_load_not_carried {cause: beyond_largest_power, element, load_w,
+largest_w}` or `{cause: solve_limit, max_solves}`. Beside `regulation`, `stall`,
+`continuation` or a `subtransient_source` it is `acnet.unsupported`.
 
 `stall {motors [{element, stall_below_v, reaccelerate_at_v,
 locked_rotor_ohm}], enumeration_cap}` asks for the self-consistent stall

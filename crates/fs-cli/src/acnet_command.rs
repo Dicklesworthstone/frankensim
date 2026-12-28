@@ -37,6 +37,8 @@
 //!
 //! The `regulation` block settles the taps of the network's step regulators
 //! first (`regulator.rs`); every other block is then of the settled network.
+//! The `shaft_loads` block does the same for the slips of motors that state
+//! the power they convert (`shaft.rs`).
 //!
 //! The `fault_preparation` block prepares the network for its `faults`: each
 //! load's, motor's and limit's fault representation, declared, and the
@@ -61,6 +63,7 @@ mod multimode;
 mod nonlinear;
 mod prepare;
 mod regulator;
+mod shaft;
 mod stall;
 mod study;
 
@@ -106,7 +109,7 @@ const KINDS: [&str; 17] = [
     "step_regulator",
 ];
 
-const HELP: &str = "frankensim acnet <network.json> [--materials <card.fsmcdpk>]...\n\nSolves the sinusoidal steady state of a phasor network (fs-acnet): linear, or nonlinear\nwith ZIP loads or current-limited sources.\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}], tolerances?, thevenin?, faults?, xr?,\nunbalance?, nonlinear?, continuation?, fault_preparation?, islands?, stall?, peak_multimode?,\nregulation?.\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nline {from, to, length_m, raceway, arrangement, conductors};\nremote_return {a, b, resistance_ohm, geometry};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\nsubtransient_source {pos, neg, x_d_pp_pu, base_kva, base_v}: z = j x base_v^2 / (1000 base_kva),\n  E'' = the no-load prefault voltage across it (as_declared);\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed};\nzip_load {a, b, v_ref_v, s_ref_va, zip_p [z, i, p], zip_q [z, i, p], v_min_v}: every field required.\ncurrent_limited_source {pos, neg, s_va, i_limit_a}: delivers s_va out of pos with |I| at most\n  i_limit_a (proportional limiting); not an inverter response envelope; needs nonlinear.\ncoupled_unit {s_rated_va, windings [{id, pos, neg, v_rated_v, tap}], leakage [{windings [a, b],\n  r_pct, x_pct, base {s_va, taps [a, b], reference_temperature_c}}], magnetizing? {winding,\n  g_pct, b_pct}}: one core, every pair's %Z on its own test base;\nthree_phase_bank {s_rated_va, high, low, clock (0-11), core (single_phase | three_limb |\n  five_limb | shell), r_pct, x_pct, base, magnetizing? {side (high | low), g_pct, b_pct,\n  zero_sequence? {r_pct, x_pct}}}, each side {lines [3], connection (wye, with neutral | delta),\n  v_line_v, tap}: cores {id}.a, .b, .c, and with zero_sequence their shared branch {id}.m; a\n  three_limb wye-wye bank without it is refused (acnet.missing_input);\ncentre_tapped_unit {s_rated_va, high [2], v_high_v, high_tap, low [X1, X2, X3], v_half_v,\n  low_tap, r_pct, x_pct, base, halves, magnetizing?}: windings H, X1X2 and X2X3; halves is\n  {declared {h_x1x2, h_x2x3, x1x2_x2x3: {r_pct, x_pct, base}}} or {factors {x1x2, x2x3: {k_r,\n  k_x}}}; without halves it is refused (acnet.missing_input, input half_winding_impedance).\n  fs-acnet checks every value; nothing is defaulted. A receipt with a coupled unit adds\n  coupled_units (each pair as stamped: z_pu on the unit's rating beside its r_pct, x_pct and\n  base; leakage_passive), banks (cores, notes) and gauge_islands ({gauge, nodes, link}: voltages\n  relative to the gauge node; link windings or isolated). A receipt whose network has an\n  isolated island (no path to the reference or an ideal source) adds gauge_islands alone.\ninduction_motor {lines [a, b, c], stator_ohm, magnetizing_ohm, rotor_ohm, slip}: the per-phase\n  circuit at the solve frequency, lines in the motor's own rotation, slip in (0, 1] (1 is a\n  locked rotor); its negative-sequence impedance is at slip 2 - s. The receipt adds motors\n  {id, slip, both sequence impedances and currents, rotor losses, converted_w}. The slip is not\n  solved for a load, and every fault study and xr refuses it.\nstep_regulator {source, load, common, ratio_per_step, tap, z_ohm}: an autotransformer of ratio\n  1 + tap ratio_per_step from source to load, both to common, with z_ohm on the load side.\n  Linear at its stated tap; regulation settles the tap.\nnonlinear {voltage_tol_v, power_tol_va, fixed_point_max_iterations, anderson_depth,\n  newton_max_iterations}: required with a zip_load or current_limited_source, nothing\n  defaulted; the fixed point (Anderson), then Newton (Armijo); the receipt adds nonlinear\n  {stage, iteration counts, controls, achieved values, equilibrium_found, branch_id,\n  dynamic_stability}. With faults it needs fault_preparation; it cannot be combined with\n  thevenin or a subtransient_source, nor with xr.\ncontinuation {initial_step, min_step, max_step, max_steps, nose_load_factor_tol}: only with the\n  nonlinear block, nothing defaulted; traces the load family from no load (every zip_load\n  scaled, current sources held) instead of solving directly. Exit 0 for both outcomes, named\n  by continuation.outcome: reached (the nonlinear receipt with stage continuation and\n  branch_id upper_voltage_continuation, plus continuation {family, trace, controls}), or\n  fold_indicated (no steady state of the stated network: continuation {nose_load_factor,\n  nose_voltage_v, critical_node, ..., nose_network}, the family member at the nose).\nthevenin [{id, terminals [nodes, at most 16]}]: v_open and the k*k z_ohm (rows).\nfaults [{id, branches [{id, from, to, z_ohm?}]}]: z_ohm omitted or [0, 0] is bolted;\n  each fault by compensation from one factor (method compensation_incidence,\n  fault_model as_declared(fixed_linear)), with terminal currents, branches,\n  redundant-constraint diagnoses and the post-fault voltages and element currents.\nfault_preparation {regime (first_cycle | interrupting | time_delayed | steady), prefault\n  (solved | no_load), loads [{element, representation (constant_impedance_at_prefault |\n  omitted | kept)}], motors [{element (the motor's zip_load), z_subtransient_ohm}],\n  controls [{element, state (solved | frozen), justification}]}: every zip_load and\n  current_limited_source declared, nothing defaulted; needs faults, and refuses thevenin,\n  subtransient_source, xr and continuation. The faults are of the prepared network, by\n  compensation when it is linear, else solved with the branches inserted (each limit\n  active or not); the receipt adds fault_preparation {regime, prefault,\n  prefault_node_voltages, elements, route, no_claim}.\nxr [{id, at [p] | [p, q]}]: X/R at the driving point (p to the reference, or p to q) both\n  ways, complex_thevenin (X_th / R_th) and separate_rx (X_sep / R_sep, with the elements each\n  reduction shorted), and peak_equivalent_xr: each ratio's single R-L first-peak factor and\n  peak_a = factor sqrt(2) i_sym_a of a bolted fault there, labelled exact(single_rl) or\n  estimate(single_rl_equivalent) with its reason. A ratio or factor that does not exist is\n  {not_computed: <why>}, exit 0; each entry factors the network again.\npeak_multimode {max_states, max_evaluations, relative_gap}: needs faults, nothing defaulted; for each\n  fault, the largest instantaneous current of every element, fault branch and fault terminal, over\n  all time from closing and one closing angle shared by all sources, from the R-L network's own\n  modes and its prefault currents. Each has sym_rms_a, prefault_rms_a, peak_a, peak_bound_a (no\n  value is above it), factor = peak_a / (sqrt(2) sym_rms_a), time_s and closing_angle_deg. A\n  capacitance, a negative resistance, a current source, a kept nonlinear load or limit, and an\n  induction_motor are {not_computed: method_out_of_range, cause, element}; more loops than\n  max_states is {not_computed: unavailable}; exit 0 for both. The other peak is xr's\n  peak_equivalent_xr, of one equivalent branch.\nunbalance [{id, lines [a, b, c], rotation: abc | acb}]: the line-to-line set of the three line\n  voltages in the receipt's steady state, its magnitudes, max_deviation_ratio,\n  negative_sequence_ratio and sequences; {not_computed: no_steady_state} on a fold.\nislands {before_switching? [{id, closed}]}: de_energized (each node set no source reaches, with\n  its open_switches, the coupling its zero covers and excludes, and stored_energy) and\n  ungrounded_subnetworks (each energized island with no path to the reference, its likely_cause;\n  earth_referenced is not_computed). before_switching names each switch that was in the other\n  position before; stored_energy is solved in that state, and without it a set that holds a\n  capacitor says {not_computed, missing_input: prefault_state}. Not with continuation or\n  fault_preparation.\nregulation {regulators [{element (a step_regulator), tap_min, tap_max, setpoint_v, bandwidth_v,\n  line_drop_ohm}], max_tap_changes (1-10000)}: nothing defaulted ([0, 0] for no line-drop\n  compensation). From the stated taps, the regulator farthest outside its band moves one tap at a\n  time until each holds |V_load - V_common - line_drop_ohm I_out| within bandwidth_v / 2 of\n  setpoint_v, or is at the limit that stops it. Every other block, faults included, is then of the\n  network at those taps. The receipt adds regulation (each tap, at_limit, relay_v, regulated_v,\n  in_band). Taps that repeat, or outlast max_tap_changes, are refused\n  (acnet.regulator_non_convergence). Not with stall, continuation or subtransient_source.\nstall {motors [{element (a zip_load), stall_below_v, reaccelerate_at_v, locked_rotor_ohm}],\n  enumeration_cap (1-10)}: only with the nonlinear block, nothing defaulted; the network's\n  self-consistent stall states in place of one steady state. A motor below stall_below_v stays\n  on the network as its locked_rotor_ohm until its voltage reaches reaccelerate_at_v. stall.states\n  has each state's stalled motors, terminal voltages and solve fields; path is bracket, or\n  joint_enumeration with its reason; enumeration_closed is false at the cap or with an unsolved\n  state; stall_cascade_indicated lists each motor that others' stall pulls below its stall\n  voltage. Not with continuation, fault_preparation, islands or unbalance.\nA line is one straight FS-K3 bundle segment (the from/to order is the conductor order):\n  raceway: none | nonmetallic (magnetic and nonmagnetic_metallic are refused);\n  arrangement {kind: explicit | flat | triplexed | cradled, pitch_m | insulation_thickness_m,\n    raceway_inner_diameter_m (cradled)}; random_in_conduit is refused;\n  conductors [{radius_m, position_m [x, y] (explicit only), stranding? {area_eff_m2, gmr_factor},\n    material {card: <64-hex card content hash>, state: [{name, value, kind}]}}].\nEach conductor's resistivity is resolved from its card, supplied with --materials, at its\nstated state; nothing is defaulted. A request with a line states\ntolerances {bundle_current_imbalance} for the GMD validity check.\nA remote_return is stamped as its resistance with zero mutual coupling, labelled\nremote_return_inductance: bound_resistive_only; its geometry {path_length_m,\ndistance_from_bundle_m} is required.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
+const HELP: &str = "frankensim acnet <network.json> [--materials <card.fsmcdpk>]...\n\nSolves the sinusoidal steady state of a phasor network (fs-acnet): linear, or nonlinear\nwith ZIP loads or current-limited sources.\nRequest fields: schema (\"frankensim.acnet.request.v1\"), frequency_hz,\nconvention {time_sign: \"plus_j_omega_t\"|\"minus_i_omega_t\", amplitude: \"rms\"|\"peak\"},\nreference, nodes [names], elements [{id, kind, ...}], tolerances?, thevenin?, faults?, xr?,\nunbalance?, nonlinear?, continuation?, fault_preparation?, islands?, stall?, peak_multimode?,\nregulation?, shaft_loads?.\nKinds: impedance {a, b, z}; series {from, to, z (k*k), shunt_half?};\nline {from, to, length_m, raceway, arrangement, conductors};\nremote_return {a, b, resistance_ohm, geometry};\nthevenin_source {pos, neg, emf, z}; ideal_source {pos, neg, emf};\nsubtransient_source {pos, neg, x_d_pp_pu, base_kva, base_v}: z = j x base_v^2 / (1000 base_kva),\n  E'' = the no-load prefault voltage across it (as_declared);\ncurrent_source {from, to, current}; ideal_connection {a, b}; switch {a, b, closed};\nzip_load {a, b, v_ref_v, s_ref_va, zip_p [z, i, p], zip_q [z, i, p], v_min_v}: every field required.\ncurrent_limited_source {pos, neg, s_va, i_limit_a}: delivers s_va out of pos with |I| at most\n  i_limit_a (proportional limiting); not an inverter response envelope; needs nonlinear.\ncoupled_unit {s_rated_va, windings [{id, pos, neg, v_rated_v, tap}], leakage [{windings [a, b],\n  r_pct, x_pct, base {s_va, taps [a, b], reference_temperature_c}}], magnetizing? {winding,\n  g_pct, b_pct}}: one core, every pair's %Z on its own test base;\nthree_phase_bank {s_rated_va, high, low, clock (0-11), core (single_phase | three_limb |\n  five_limb | shell), r_pct, x_pct, base, magnetizing? {side (high | low), g_pct, b_pct,\n  zero_sequence? {r_pct, x_pct}}}, each side {lines [3], connection (wye, with neutral | delta),\n  v_line_v, tap}: cores {id}.a, .b, .c, and with zero_sequence their shared branch {id}.m; a\n  three_limb wye-wye bank without it is refused (acnet.missing_input);\ncentre_tapped_unit {s_rated_va, high [2], v_high_v, high_tap, low [X1, X2, X3], v_half_v,\n  low_tap, r_pct, x_pct, base, halves, magnetizing?}: windings H, X1X2 and X2X3; halves is\n  {declared {h_x1x2, h_x2x3, x1x2_x2x3: {r_pct, x_pct, base}}} or {factors {x1x2, x2x3: {k_r,\n  k_x}}}; without halves it is refused (acnet.missing_input, input half_winding_impedance).\n  fs-acnet checks every value; nothing is defaulted. A receipt with a coupled unit adds\n  coupled_units (each pair as stamped: z_pu on the unit's rating beside its r_pct, x_pct and\n  base; leakage_passive), banks (cores, notes) and gauge_islands ({gauge, nodes, link}: voltages\n  relative to the gauge node; link windings or isolated). A receipt whose network has an\n  isolated island (no path to the reference or an ideal source) adds gauge_islands alone.\ninduction_motor {lines [a, b, c], stator_ohm, magnetizing_ohm, rotor_ohm, slip}: the per-phase\n  circuit at the solve frequency, lines in the motor's own rotation, slip in (0, 1] (1 is a\n  locked rotor); its negative-sequence impedance is at slip 2 - s. The receipt adds motors\n  {id, slip, both sequence impedances and currents, rotor losses, converted_w}. converted_w in\n  place of slip has the slip solved for that power (shaft_loads). Every fault study and xr\n  refuses a motor.\nstep_regulator {source, load, common, ratio_per_step, tap, z_ohm}: an autotransformer of ratio\n  1 + tap ratio_per_step from source to load, both to common, with z_ohm on the load side.\n  Linear at its stated tap; regulation settles the tap.\nnonlinear {voltage_tol_v, power_tol_va, fixed_point_max_iterations, anderson_depth,\n  newton_max_iterations}: required with a zip_load or current_limited_source, nothing\n  defaulted; the fixed point (Anderson), then Newton (Armijo); the receipt adds nonlinear\n  {stage, iteration counts, controls, achieved values, equilibrium_found, branch_id,\n  dynamic_stability}. With faults it needs fault_preparation; it cannot be combined with\n  thevenin or a subtransient_source, nor with xr.\ncontinuation {initial_step, min_step, max_step, max_steps, nose_load_factor_tol}: only with the\n  nonlinear block, nothing defaulted; traces the load family from no load (every zip_load\n  scaled, current sources held) instead of solving directly. Exit 0 for both outcomes, named\n  by continuation.outcome: reached (the nonlinear receipt with stage continuation and\n  branch_id upper_voltage_continuation, plus continuation {family, trace, controls}), or\n  fold_indicated (no steady state of the stated network: continuation {nose_load_factor,\n  nose_voltage_v, critical_node, ..., nose_network}, the family member at the nose).\nthevenin [{id, terminals [nodes, at most 16]}]: v_open and the k*k z_ohm (rows).\nfaults [{id, branches [{id, from, to, z_ohm?}]}]: z_ohm omitted or [0, 0] is bolted;\n  each fault by compensation from one factor (method compensation_incidence,\n  fault_model as_declared(fixed_linear)), with terminal currents, branches,\n  redundant-constraint diagnoses and the post-fault voltages and element currents.\nfault_preparation {regime (first_cycle | interrupting | time_delayed | steady), prefault\n  (solved | no_load), loads [{element, representation (constant_impedance_at_prefault |\n  omitted | kept)}], motors [{element (the motor's zip_load), z_subtransient_ohm}],\n  controls [{element, state (solved | frozen), justification}]}: every zip_load and\n  current_limited_source declared, nothing defaulted; needs faults, and refuses thevenin,\n  subtransient_source, xr and continuation. The faults are of the prepared network, by\n  compensation when it is linear, else solved with the branches inserted (each limit\n  active or not); the receipt adds fault_preparation {regime, prefault,\n  prefault_node_voltages, elements, route, no_claim}.\nxr [{id, at [p] | [p, q]}]: X/R at the driving point (p to the reference, or p to q) both\n  ways, complex_thevenin (X_th / R_th) and separate_rx (X_sep / R_sep, with the elements each\n  reduction shorted), and peak_equivalent_xr: each ratio's single R-L first-peak factor and\n  peak_a = factor sqrt(2) i_sym_a of a bolted fault there, labelled exact(single_rl) or\n  estimate(single_rl_equivalent) with its reason. A ratio or factor that does not exist is\n  {not_computed: <why>}, exit 0; each entry factors the network again.\npeak_multimode {max_states, max_evaluations, relative_gap}: needs faults, nothing defaulted; for each\n  fault, the largest instantaneous current of every element, fault branch and fault terminal, over\n  all time from closing and one closing angle shared by all sources, from the R-L network's own\n  modes and its prefault currents. Each has sym_rms_a, prefault_rms_a, peak_a, peak_bound_a (no\n  value is above it), factor = peak_a / (sqrt(2) sym_rms_a), time_s and closing_angle_deg. A\n  capacitance, a negative resistance, a current source, a kept nonlinear load or limit, and an\n  induction_motor are {not_computed: method_out_of_range, cause, element}; more loops than\n  max_states is {not_computed: unavailable}; exit 0 for both. The other peak is xr's\n  peak_equivalent_xr, of one equivalent branch.\nunbalance [{id, lines [a, b, c], rotation: abc | acb}]: the line-to-line set of the three line\n  voltages in the receipt's steady state, its magnitudes, max_deviation_ratio,\n  negative_sequence_ratio and sequences; {not_computed: no_steady_state} on a fold.\nislands {before_switching? [{id, closed}]}: de_energized (each node set no source reaches, with\n  its open_switches, the coupling its zero covers and excludes, and stored_energy) and\n  ungrounded_subnetworks (each energized island with no path to the reference, its likely_cause;\n  earth_referenced is not_computed). before_switching names each switch that was in the other\n  position before; stored_energy is solved in that state, and without it a set that holds a\n  capacitor says {not_computed, missing_input: prefault_state}. Not with continuation or\n  fault_preparation.\nregulation {regulators [{element (a step_regulator), tap_min, tap_max, setpoint_v, bandwidth_v,\n  line_drop_ohm}], max_tap_changes (1-10000)}: nothing defaulted ([0, 0] for no line-drop\n  compensation). From the stated taps, the regulator farthest outside its band moves one tap at a\n  time until each holds |V_load - V_common - line_drop_ohm I_out| within bandwidth_v / 2 of\n  setpoint_v, or is at the limit that stops it. Every other block, faults included, is then of the\n  network at those taps. The receipt adds regulation (each tap, at_limit, relay_v, regulated_v,\n  in_band). Taps that repeat, or outlast max_tap_changes, are refused\n  (acnet.regulator_non_convergence). Not with stall, continuation or subtransient_source.\nshaft_loads {power_tol_w, max_solves (1-200)}: required with an induction_motor that states\n  converted_w (shaft load plus friction and windage, W, three phases), nothing defaulted. Each\n  such motor gets the smallest slip that converts its power within power_tol_w at the voltages\n  of the solved network; every other block is then of the network at those slips. The receipt\n  adds shaft_loads (each load_w, slip, converted_w). A power the motor cannot convert, or too\n  few solves, is refused (acnet.shaft_load_not_carried). Not with regulation, stall,\n  continuation or subtransient_source.\nstall {motors [{element (a zip_load), stall_below_v, reaccelerate_at_v, locked_rotor_ohm}],\n  enumeration_cap (1-10)}: only with the nonlinear block, nothing defaulted; the network's\n  self-consistent stall states in place of one steady state. A motor below stall_below_v stays\n  on the network as its locked_rotor_ohm until its voltage reaches reaccelerate_at_v. stall.states\n  has each state's stalled motors, terminal voltages and solve fields; path is bracket, or\n  joint_enumeration with its reason; enumeration_closed is false at the cap or with an unsolved\n  state; stall_cascade_indicated lists each motor that others' stall pulls below its stall\n  voltage. Not with continuation, fault_preparation, islands or unbalance.\nA line is one straight FS-K3 bundle segment (the from/to order is the conductor order):\n  raceway: none | nonmetallic (magnetic and nonmagnetic_metallic are refused);\n  arrangement {kind: explicit | flat | triplexed | cradled, pitch_m | insulation_thickness_m,\n    raceway_inner_diameter_m (cradled)}; random_in_conduit is refused;\n  conductors [{radius_m, position_m [x, y] (explicit only), stranding? {area_eff_m2, gmr_factor},\n    material {card: <64-hex card content hash>, state: [{name, value, kind}]}}].\nEach conductor's resistivity is resolved from its card, supplied with --materials, at its\nstated state; nothing is defaulted. A request with a line states\ntolerances {bundle_current_imbalance} for the GMD validity check.\nA remote_return is stamped as its resistance with zero mutual coupling, labelled\nremote_return_inductance: bound_resistive_only; its geometry {path_length_m,\ndistance_from_bundle_m} is required.\nComplex values are [re, im] in V, A, ohm, S (RMS). Only RMS plus_j_omega_t is computed;\nany other declared convention is refused.\nExit codes: 0 ok, 2 usage, 3 input, 4 refused, 130 cancelled.\n";
 
 struct Failure {
     exit_code: u8,
@@ -410,9 +413,9 @@ fn parse_convention(value: &J) -> Result<PhasorConvention, Failure> {
 struct Built {
     lines: line::Lines,
     banks: coupled::Banks,
-    /// The receipt's `regulation` object and a comma, once the taps are
-    /// settled; empty without the block.
-    regulation: String,
+    /// The receipt's `regulation` or `shaft_loads` object and a comma, once
+    /// the taps or slips are settled; empty without either block.
+    settled: String,
 }
 
 type Request = (
@@ -426,6 +429,7 @@ type Request = (
     Option<islands::Islands>,
     Option<stall::Stall>,
     Option<fs_acnet::RegulationControls>,
+    Option<fs_acnet::ShaftLoadControls>,
 );
 
 #[allow(clippy::too_many_lines)] // one step per request block
@@ -452,6 +456,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
             "stall",
             "peak_multimode",
             "regulation",
+            "shaft_loads",
         ],
         "request",
     )?;
@@ -473,6 +478,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
     let mut elements = Vec::with_capacity(items.len());
     let mut studies = study::Studies::default();
     let mut banks = coupled::Banks::default();
+    let mut loads = Vec::new();
     for (i, e) in items.iter().enumerate() {
         let element = match e.get("kind").and_then(J::as_str) {
             Some("line") => line::parse_line(e, i, frequency_hz, cards, &mut lines)?,
@@ -485,7 +491,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
             Some("zip_load") => nonlinear::parse_zip_load(e, i)?,
             Some("current_limited_source") => nonlinear::parse_current_limited_source(e, i)?,
             Some("coupled_unit") => coupled::parse_coupled_unit(e, i)?,
-            Some("induction_motor") => motor::parse(e, i)?,
+            Some("induction_motor") => motor::parse(e, i, &mut loads)?,
             Some("step_regulator") => regulator::parse_element(e, i)?,
             Some("centre_tapped_unit") => coupled::parse_centre_tapped(e, i)?,
             Some("three_phase_bank") => {
@@ -557,6 +563,22 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
             ),
         ],
     )?;
+    let again = "the slips would have to be solved again at each of its states";
+    let shaft_loads = shaft::parse(
+        &root,
+        loads,
+        controls,
+        &[
+            (regulation.is_some(), "regulation", again),
+            (stall.is_some(), "stall", again),
+            (continuation.is_some(), "continuation", again),
+            (
+                !studies.subtransient.is_empty(),
+                "a subtransient_source",
+                "its voltage is not known before the slips are solved",
+            ),
+        ],
+    )?;
     let spec = NetworkSpec {
         frequency_hz,
         convention: parse_convention(field(&root, "convention", "request")?)?,
@@ -568,7 +590,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
     let built = Built {
         lines,
         banks,
-        regulation: String::new(),
+        settled: String::new(),
     };
     Ok((
         spec,
@@ -581,6 +603,7 @@ fn parse_request(text: &str, cards: &line::Cards) -> Result<Request, coupled::Re
         islands,
         stall,
         regulation,
+        shaft_loads,
     ))
 }
 
@@ -612,6 +635,9 @@ fn error_code(e: &AcNetError) -> &'static str {
         AcNetError::BadCurrentLimitedSource { .. } => "acnet.bad_current_limited_source",
         AcNetError::NonlinearElement { .. } => "acnet.nonlinear_element",
         AcNetError::BadNonlinearControls { .. } => "acnet.bad_nonlinear_controls",
+        AcNetError::BadShaftLoad { .. } => "acnet.bad_shaft_load",
+        AcNetError::BadShaftLoadControls { .. } => "acnet.bad_shaft_load_controls",
+        AcNetError::ShaftLoadNotCarried { .. } => "acnet.shaft_load_not_carried",
         AcNetError::BadStepRegulator { .. } => "acnet.bad_step_regulator",
         AcNetError::BadRegulatorControl { .. } => "acnet.bad_regulator_control",
         AcNetError::BadTapChangeLimit { .. } => "acnet.bad_tap_change_limit",
@@ -842,10 +868,10 @@ fn network_fields(
     let line_fields = line::render(&built.lines, r, cards)?;
     let coupled_fields = coupled::render(&built.banks, spec, r, prefix)?;
     let motor_fields = motor::render(spec, r, prefix)?;
-    let regulation = &built.regulation;
+    let settled = &built.settled;
     let _ = write!(
         out,
-        ",\"residuals\":{},\"symmetry\":{{\"class\":\"{sym_class}\",\"max_asym_rel\":{}{nonreciprocal}}},\"merged_groups\":[{groups}],\"unknowns\":{},{},\"evidence\":{{\"color\":\"estimated\",\"estimator\":{},\"uncertainty_state\":\"unknown\"}},\"domain\":{{\"model\":{},\"predicates\":{},\"uncertainty\":{{\"numerical\":{},\"parameter_variability\":{},\"measurement\":{},\"model_discrepancy\":{}}}}},{line_fields}{coupled_fields}{motor_fields}{regulation}",
+        ",\"residuals\":{},\"symmetry\":{{\"class\":\"{sym_class}\",\"max_asym_rel\":{}{nonreciprocal}}},\"merged_groups\":[{groups}],\"unknowns\":{},{},\"evidence\":{{\"color\":\"estimated\",\"estimator\":{},\"uncertainty_state\":\"unknown\"}},\"domain\":{{\"model\":{},\"predicates\":{},\"uncertainty\":{{\"numerical\":{},\"parameter_variability\":{},\"measurement\":{},\"model_discrepancy\":{}}}}},{line_fields}{coupled_fields}{motor_fields}{settled}",
         residuals_json(r, &format!("{prefix}residuals"))?,
         num(sym_rel, &format!("{prefix}symmetry.max_asym_rel"))?,
         r.unknowns,
@@ -965,6 +991,7 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
         islands,
         stall,
         regulation,
+        shaft_loads,
     ) = match parse_request(&text, &cards) {
         Ok(parsed) => parsed,
         Err(coupled::Rejected::Failure(f)) => return diagnostic(&f, json_mode),
@@ -978,7 +1005,13 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
     };
     if let Some(regulation) = &regulation {
         match regulator::settle(&spec, regulation) {
-            Ok((settled, fields)) => (spec, built.regulation) = (settled, fields),
+            Ok((settled, fields)) => (spec, built.settled) = (settled, fields),
+            Err(r) => return diagnostic_carrying(&r.failure, &r.fields, json_mode),
+        }
+    }
+    if let Some(loads) = &shaft_loads {
+        match shaft::settle(&spec, loads) {
+            Ok((settled, fields)) => (spec, built.settled) = (settled, fields),
             Err(r) => return diagnostic_carrying(&r.failure, &r.fields, json_mode),
         }
     }
@@ -1014,7 +1047,9 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
             return continuation_receipt(&spec, &controls, &c, &built, &cards, derived, json_mode);
         }
         let islands = islands.as_ref();
-        return nonlinear_receipt(&spec, &controls, &built, &cards, derived, islands, json_mode);
+        return nonlinear_receipt(
+            &spec, &controls, &built, &cards, derived, islands, json_mode,
+        );
     }
     let receipt = in_cx(|cx| {
         let s = study::solve(spec, &studies, cx)?;

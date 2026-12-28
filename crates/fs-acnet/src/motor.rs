@@ -102,7 +102,7 @@ pub struct MotorOperation {
 }
 
 impl InductionMotor {
-    fn check(&self, id: &str) -> Result<(), AcNetError> {
+    pub(crate) fn check(&self, id: &str) -> Result<(), AcNetError> {
         let bad = |reason| {
             Err(AcNetError::BadInductionMotor {
                 element: id.to_string(),

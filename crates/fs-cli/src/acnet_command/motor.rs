@@ -1,13 +1,13 @@
 //! The `induction_motor` element of `frankensim acnet` (FE bead
 //! B-W1-ACNET-04C): fs-acnet's sequence-correct three-phase motor at a
-//! stated slip.
+//! stated slip, or at the slip that converts a stated power (`shaft.rs`).
 //!
 //! A receipt whose network holds one adds `motors`, in request order: each
 //! motor's two sequence impedances and currents, the rotor loss each
 //! sequence causes, and the power converted to mechanical form. Every
 //! number is fs-acnet's ([`fs_acnet::InductionMotor::operation`]).
 
-use fs_acnet::{Element, ElementKind, InductionMotor, NetworkReport, NetworkSpec};
+use fs_acnet::{Element, ElementKind, InductionMotor, NetworkReport, NetworkSpec, ShaftLoad};
 
 use super::nonlinear::number;
 use super::{
@@ -16,8 +16,13 @@ use super::{
 use crate::json_read::JsonValue as J;
 
 /// `elements[index]` of kind `induction_motor`. Its values are checked by
-/// fs-acnet (`acnet.bad_induction_motor`).
-pub(super) fn parse(value: &J, index: usize) -> Result<Element, Failure> {
+/// fs-acnet (`acnet.bad_induction_motor`). A motor that states `converted_w`
+/// adds it to `loads`; its slip is then a placeholder until it is solved.
+pub(super) fn parse(
+    value: &J,
+    index: usize,
+    loads: &mut Vec<ShaftLoad>,
+) -> Result<Element, Failure> {
     let path = format!("elements[{index}]");
     let keys = [
         "id",
@@ -27,18 +32,35 @@ pub(super) fn parse(value: &J, index: usize) -> Result<Element, Failure> {
         "magnetizing_ohm",
         "rotor_ohm",
         "slip",
+        "converted_w",
     ];
     object(value, &keys, &path)?;
     let lines = <[String; 3]>::try_from(strings(value, "lines", &path)?)
         .map_err(|_| bad(format!("{path}.lines must be an array of 3 node names")))?;
+    let id = string(value, "id", &path)?;
+    let slip = match (value.get("slip"), value.get("converted_w")) {
+        (Some(_), None) => number(value, "slip", &path)?,
+        (None, Some(_)) => {
+            loads.push(ShaftLoad {
+                element: id.clone(),
+                converted_w: number(value, "converted_w", &path)?,
+            });
+            1.0
+        }
+        _ => {
+            return Err(bad(format!(
+                "{path} must state one of slip and converted_w"
+            )));
+        }
+    };
     Ok(Element {
-        id: string(value, "id", &path)?,
+        id,
         kind: ElementKind::InductionMotor(InductionMotor {
             lines,
             stator_ohm: complex_field(value, "stator_ohm", &path)?,
             magnetizing_ohm: complex_field(value, "magnetizing_ohm", &path)?,
             rotor_ohm: complex_field(value, "rotor_ohm", &path)?,
-            slip: number(value, "slip", &path)?,
+            slip,
         }),
     })
 }

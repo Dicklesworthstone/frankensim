@@ -191,6 +191,26 @@ execution contexts).
     take it. A fault study does not: `prepare_fault`, `FactoredNetwork::fault`
     and `x_over_r` refuse it, because a running motor feeds a fault and this
     circuit would not show it.
+- `carry_shaft_loads(spec, &ShaftLoadControls { motors, power_tol_w,
+  max_solves, solve }, cx) -> ShaftLoadReport` (FE fe-ld65) finds the slip of
+  each named `InductionMotor` from the power it converts, `ShaftLoad {
+  element, converted_w }`: shaft load plus friction and windage, constant at
+  any speed. The slip those motors state is not used; any other motor keeps
+  its own.
+  - Every motor starts next to synchronous speed. Each round solves the
+    network and gives each motor the smallest slip that converts its load at
+    the sequence voltages found. The search is on the near side of the
+    largest power, so the larger slip that converts the same power beyond it
+    is never the answer.
+  - It ends when every converted power, read from the solved network, is
+    within `power_tol_w` of its load. The report holds each `slip` and
+    `converted_w`, `solves`, the network at those slips and its steady state.
+  - A load no slip converts is `ShaftLoadCause::BeyondLargestPower`, with the
+    most the motor converts at the last voltages found. The search ends at
+    the slip of the largest power on a balanced supply; with a negative
+    sequence the largest power is at a slightly larger slip, and a load
+    between the two is reported as beyond it.
+  - It does not say that a motor starts, recovers after a dip or runs stably.
 - Step voltage regulators (FE B-W1-ACNET-10, plan §6.3.1 "Regulated
   two-ports"):
   - `ElementKind::StepRegulator(StepRegulator { source, load, common,
@@ -1068,6 +1088,12 @@ part or core loss, a magnetizing reactance or rotor resistance that is not
 positive, or a slip outside `(0, 1]`. `operation` refuses with it too when the
 report has no computed currents of its three lines. A fault study of a network
 that holds one refuses with `Unsupported` naming the first by id.
+
+`carry_shaft_loads` refuses with `BadShaftLoad { element, reason }` for a load
+that names no induction motor or one twice, or is not finite and positive; with
+`BadShaftLoadControls` for a tolerance that is not positive or `max_solves`
+outside `1..=MAX_SHAFT_LOAD_SOLVES` (200); with `ShaftLoadNotCarried { cause }`;
+and with any refusal of the solve at a slip on the way.
 
 A step regulator refuses with `BadStepRegulator { element, reason }`: two
 terminals that are one node, a step that is not finite and positive, a ratio
