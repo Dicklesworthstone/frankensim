@@ -60,9 +60,10 @@ REACH = {"high": 0.84, "low": 0.50}
 # it: heard as free bodies in the room, each stroke stands as far under the backbeat as on the recording. The snare's
 # strokes and the backbeat are compared between 250 Hz and 5 kHz, the kick between 40 and 250 Hz and over all it has,
 # the hats between 3 and 12 kHz, always over the first 90 ms. A tom rings on one low note, whose level says little about
-# how loud it is, so the toms are compared by A-weighted level over 60 ms. Loudness 100 on a hat would be one as loud as
-# the backbeat, far beyond any arm: the reading asks for 16 to 43.
-REHEARSED = {"backbeat": (1.24, 5.0), "rimshot": (1.24, 7.0), "tom": (1.2, 9.46), "beater": (1.47, 4.17)}
+# how loud it is, so the toms are compared by A-weighted level over 60 ms. The floor tom was read from two lone strokes,
+# at 5 and at 8 m/s: 2.7 dB under the rack tom at either speed. Loudness 100 on a hat would be one as loud as the
+# backbeat, far beyond any arm: the reading asks for 16 to 43.
+REHEARSED = {"backbeat": (1.24, 5.0), "rimshot": (1.24, 7.0), "tom": (1.2, 9.46), "floor-tom": (1.4, 11.4), "beater": (1.47, 4.17)}
 # Strokes that follow one another on a tom within a tenth of a second are heard together with what still rings, and each
 # lands on a head the last one left moving: up to 5 dB between two equal blows, by where in its swing the head is met.
 # So the run that opens the fill was rehearsed as a run, in one solve, until each stroke stood as far under the backbeat
@@ -225,14 +226,14 @@ class Score:
         for across, away, share, after in tips:
             self.events.append((t + after / v, "strike", piece, f"{x + across:.4f}\t{y + away:.4f}\t{v * share / hand:.3f}\t{limb}"))
 
-    def rim(self, t, piece, towards, v, limb):
-        """A stick laid across the hoop: its tip lands 3 cm from the middle of the head on the side the arm comes from
-        while its shaft lands on the hoop, a millimetre later. How exactly a player joins the two was found measured
-        nowhere: 1 mm and its spread of half a millimetre are estimates. They decide how much of the drum's own
-        note is left in a rimshot, so no two are alike."""
+    def rim(self, t, piece, towards, v, limb, out=0.03):
+        """A stick laid across the hoop: its tip lands `out` [m] from the middle of the head on the side the arm comes from,
+        3 cm for a backbeat, while its shaft lands on the hoop, a millimetre later. How exactly a player joins the two was
+        found measured nowhere: 1 mm and its spread of half a millimetre are estimates. They decide how much of the drum's
+        own note is left in a rimshot, so no two are alike."""
         own = self.own[piece]
         # Two standard deviations at most: farther out the tip would lie where this stick cannot reach the hoop as well.
-        x, y = (0.03 * c + max(-2.0, min(2.0, own.gauss(0, 1))) * STICK_STRAY[0] for c in towards)
+        x, y = (out * c + max(-2.0, min(2.0, own.gauss(0, 1))) * STICK_STRAY[0] for c in towards)
         v *= 1 + own.gauss(0, 0.04)
         late = own.gauss(0.001, 0.0005)
         self.events.append((t, "rim", piece, f"{x:.4f}\t{y:.4f}\t{v:.3f}\t{late:.5f}\t{limb}"))
@@ -408,6 +409,10 @@ def kit(rows, score):
             score.strike(t, "kick", 0.0, 0.07, speed("beater", loudness), "foot")
         elif voice == "snare" and gesture == "rim":
             score.rim(t, drum, (-0.62, -0.79), speed("rimshot", loudness), hand)  # the way the left stick lies: estimate
+        elif voice == "snare" and gesture == "rim-out":
+            # The tip farther from the middle. Of four single strokes solved for the shuffle's first one (a rimshot 3 and
+            # 6 cm out, a plain stroke 10 and 14 cm out) this place stands nearest to how the recording's differs from its backbeats.
+            score.rim(t, drum, (-0.62, -0.79), speed("rimshot", loudness), hand, out=0.06)
         elif voice == "snare" and gesture == "accent" and not fill:
             score.strike(t, drum, -0.62 * 0.03, -0.79 * 0.03, speed("backbeat", loudness), hand, stray=STICK_STRAY)
         elif voice == "snare":
@@ -415,8 +420,8 @@ def kit(rows, score):
             score.strike(t, drum, x + (0.03 if hand == "right" else -0.03) * fill, y, speed("backbeat" if gesture == "accent" else "ghost", loudness), hand,
                          stray=STICK_STRAY)
         elif voice in ("high-tom", "low-tom"):
-            score.strike(t, drum, 0.04 if hand == "right" else -0.04, 0.02, speed("tom", loudness) * RUN_ON_A_TOM[min(run, 4)], hand,
-                         stray=STICK_STRAY)
+            score.strike(t, drum, 0.04 if hand == "right" else -0.04, 0.02,
+                         speed("tom" if voice == "high-tom" else "floor-tom", loudness) * RUN_ON_A_TOM[min(run, 4)], hand, stray=STICK_STRAY)
         elif voice == "hat":
             if gesture == "foot":
                 press(t - 0.035, "foot")  # the rims are heard to meet that long after the foot begins to press

@@ -1,9 +1,13 @@
-# Half-time shuffle as Bernard Purdie plays it alone at 4:33 of TW39i3ux28I. See ../drums.md.
+# Half-time shuffle as Bernard Purdie plays it alone at 4:32 of TW39i3ux28I. See ../drums.md.
 # time on the recording [s]	voice	gesture	loudness 0-100	cycle:partial (18 to a cycle)	basis (m: measured onset, h: heard without one, i: spaced evenly between measured onsets)
+272.633	snare	rim-out	85	0:9	m
+272.876	high-tom	stroke	82	0:11	m
+273.284	low-tom	stroke	76	0:14	m
+273.430	low-tom	stroke	78	0:15	m
 273.687	snare	ghost	58	0:17	m
 273.837	kick	stroke	80	1:0	m
 273.837	hat	tight	26	1:0	m
-273.978	snare	ghost	20	1:1	h
+273.960	snare	ghost	66	1:1	m
 274.103	kick	stroke	79	1:2	m
 274.105	hat	half	24	1:2	m
 274.251	hat	foot	46	1:3	m

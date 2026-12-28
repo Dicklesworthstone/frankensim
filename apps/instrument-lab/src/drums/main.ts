@@ -18,7 +18,7 @@ import {compareHeads,compareLoads,drawTone,matchedBands,mismatch,toneOf,type Ton
 type View="set"|"player"|"head"|"strike"|"wires"|"air"|"pedal"|"energy"|"spectrum";
 type Feature={id:string;who:string;title:string;about:string;link:[string,string];first:Piece;framing:Framing};
 const works:Feature[]=[
-  {id:"half-time-shuffle",who:"Drum kit",title:"The half-time shuffle",about:"Kick, snare, hi-hat and toms, after Bernard Purdie",link:["https://www.youtube.com/watch?v=TW39i3ux28I&t=273s","Listen to Purdie play it ↗"],first:"snare",framing:"seat"},
+  {id:"half-time-shuffle",who:"Drum kit",title:"The half-time shuffle",about:"Kick, snare, hi-hat and toms, after Bernard Purdie",link:["https://www.youtube.com/watch?v=TW39i3ux28I&t=272s","Listen to Purdie play it ↗"],first:"snare",framing:"seat"},
   {id:"bach-timpani",who:"Two kettledrums",title:"Bach’s Christmas Oratorio, the opening",about:"The timpani alone, bars 1 to 33",link:["https://www.youtube.com/watch?v=7dtiCWAkaQA&t=36s","Hear the full orchestra ↗"],first:"kettle-high",framing:"timpani"},
   {id:"martillo",who:"Bongos",title:"The martillo",about:"The traditional pattern, slow and then in double time",link:["https://www.youtube.com/watch?v=ciUPB6K5mfI&t=169s","Hear the martillo ↗"],first:"bongo-macho",framing:"bongos"},
 ];
@@ -32,7 +32,7 @@ const query=new URLSearchParams(location.search),requested=query.get("live");
 const practice=playable&&(!features.length||requested!==null);
 const initial:Station=requested==="bongos"||requested==="timpani"?requested:"kit";
 const views:Record<View,[string,string,string,string]>={
-  set:["Set","The whole set","One player","Enlarge the motion of the drumheads to see the waves. The hi-hat stays at actual scale so its rims meet as the pedal closes. Orange moves towards the player, blue away. Silence a drum above to hear the rest. The bass drum, the snare and the toms hear one another: the sound of each shakes the others, so the snare’s wires buzz along and the silent tom hums."],
+  set:["Set","The whole set","One player","Enlarge the motion of the drumheads to see the waves. The hi-hat stays at actual scale so its rims meet as the pedal closes. Orange moves towards the player, blue away. Silence a drum above to hear the rest. The bass drum, the snare and the toms hear one another: the sound of each shakes the others, so the snare’s wires buzz along and the toms hum between their strokes."],
   player:["Player","The approach","Hands at work","Follow a hand from its lift to the instant the surface takes the load. Change layers to see how the tendons turn the bones. The graph covers the last part of the approach."],
   head:["Head","Stick to surface","How it moves","Choose one pattern to see which parts of the surface rise together. The numbered shapes are the building blocks used to store this performance."],
   strike:["Strike","The first milliseconds","Inside one stroke","The stick is on the surface for a few thousandths of a second. The wave it starts runs to the rim and back, and it is the returning wave that throws the stick off. Step one sample at a time."],

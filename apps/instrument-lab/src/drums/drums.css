@@ -8,6 +8,7 @@
 body.practice :is(#recital,#views,#score,#legend),body.practice:not(.live) :is(#panel,#wide){display:none}
 body.practice:not(.live) #workspace{grid-template-columns:minmax(0,1fr)}
 body.practice #features button:hover{border-color:var(--brass)}
+button[aria-pressed=true]:hover:not(:disabled,.replays *){color:var(--brass);background:#483b2b}
 #stems{display:flex;gap:5px;flex-wrap:wrap}
 #stems button{min-height:30px;padding:2px 11px;font-size:12.5px;border-color:#374146;border-radius:15px;color:#dbe1dd}
 #stems button[aria-pressed=false]{color:#7e8a8d;text-decoration:line-through;border-style:dashed}

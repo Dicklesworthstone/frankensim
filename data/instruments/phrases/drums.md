@@ -26,7 +26,7 @@ The recordings decided notes, times and relative loudness. They decided
 nothing about timbre or level.
 
 **The shuffle** follows [Bernard Purdie playing it
-alone](https://www.youtube.com/watch?v=TW39i3ux28I&t=273s) from 4:33. There
+alone](https://www.youtube.com/watch?v=TW39i3ux28I&t=272s) from 4:32. There
 is no published score behind the reading. It was made from measured onsets
 and two separate hearings. One cycle holds 18 partials of about 0.138 s.
 The backbeat falls on partial 9. Ghost strokes on the snare fall on 1, 4, 7,
@@ -43,6 +43,16 @@ slowed four times, did not settle it, on the recording or on the solved fill.
 The four accents on the snare have the spectrum and the loudness of the
 backbeats, so they are read as rimshots. The strokes between them are 9 to
 12 dB softer.
+
+Four strokes lead in: one on the snare, one on the rack tom and two on the
+floor tom, the only two that drum gets. The snare stroke is not one more
+backbeat. On the recording it has less below the drum's own note and 6 dB
+more in the middle bands than the backbeats that follow. Four single strokes
+were solved for it: a rimshot with the tip 3 cm and 6 cm from the middle of the
+head, and a plain stroke 10 cm and 14 cm out. The rimshot at 6 cm came
+nearest, 6.5 dB from the recording's difference over seven bands, against 8.3,
+11.2 and 9.5 dB for the others. So it is played there, which is a reading of
+where the stick falls and not a measurement.
 
 The foot does not play with the hand: below 700 Hz, where the hi-hat has
 nothing, the kick on partial 0 and 2 begins within 6 ms of the cymbal, but
@@ -95,15 +105,18 @@ every number it uses with a label.
 - **The kit's speeds.** Each kind of stroke was solved at several speeds, and its
   level measured against a rimshot of 7 m/s, the median backbeat. The rimshot's
   pressure grows as the speed to the power 1.24, the tom's 1.2 and the pedal
-  beater's 1.47. The ghost strokes follow no single power: over nearly slack
+  beater's 1.47. The floor tom has a line of its own from two lone strokes, 67.4
+  dB at 5 m/s and 73.1 dB at 8 m/s (A-weighted over 60 ms): a power of 1.4. The
+  ghost strokes follow no single power: over nearly slack
   wires a stroke twice as fast is 4 dB louder at half a metre a second and 8 dB
   at two, so the player reads their speed off the solved line itself. In a whole
   shuffle, among the other strokes, a ghost stands 1.4 dB higher than alone,
   which is counted in. The speeds come from those lines, so that the reading's
-  differences in loudness are heard as such: the rimshots arrive at 5.5 to
-  7.2 m/s, the ghosts at 0.38 to 3.6, the five strokes on the tom at 2.4 to
-  6.2, the soft strokes between the fill's accents at 1.9 to 2.2, and the
-  beater at 2.0 to 3.2.
+  differences in loudness are heard as such. In the lead-in the rimshot
+  arrives at 5.7 m/s, the rack tom's stroke at 7.4 and the floor tom's two at
+  8.4 and 8.2. After it the rimshots arrive at 5.6 to 7.1 m/s, the ghosts at 1.0
+  to 3.7, the five strokes on the tom at 2.5 to 5.8, the soft strokes between
+  the fill's accents at 1.9 to 2.1, and the beater at 2.0 to 3.2.
 - **The hi-hat's speeds** are read off solved lines too, one for each way the
   foot holds the pair, on the grid of the performance and inside a short
   passage. On the closed pair twice the speed is 7 to 8 dB more, on the
@@ -450,7 +463,8 @@ place "Overheads, no room" plays the same strokes over the bare floor.
 Drums shake one another. The bass drum, the snare and the tom are solved
 alone first. Their sound at every other drum, straight and by way of the
 floor, then presses on both of its heads while that drum is solved again. The
-snare's wires answer it, and the floor tom, which nobody strikes here, hums.
+snare's wires answer it, and the floor tom, struck only in the lead-in, hums
+on through the rest.
 
 ## Playing them live
 
@@ -568,18 +582,22 @@ shows what a coarse grid does:
   note of one nodal line, at 575 Hz, a hundredth of its loss that way. In the
   performance such notes stand out of the drum in A after a strong stroke, as a
   thin ring.
-- **The closed hi-hat is more hiss than stick.** Beside four recorded closed
-  strokes (Salamander) a lone solved one starts with the same balance. Over the
-  first 45 ms the performance then lacks 6 to 9 dB from 3 to 5 kHz and about
-  5 dB below that. One cause is known. Where the two rims press on each other
+- **The closed hi-hat is more hiss than stick.** Over the first 60 ms its
+  strokes in the shuffle, taken without the other drums, stand 10 dB below
+  their own 5 to 8 kHz from 1 to 3 kHz, and 5 dB below it from 3 to 5 kHz.
+  Four recorded closed strokes (Salamander) stand 4 to 5 dB and 2 dB below. Eight
+  others (VCSL) stand 5 to 13 dB and 0 to 4 dB below, the lowest when struck
+  hardest. One cause is known. Where the two rims press on each other
   they also rub, and the solve stops that slip dead. Real metal gives way
   sideways first, by far less than a hair, and hands the energy back. So the
   solved pair rubs its waves away: around 2.5 kHz a lone stroke falls by about
   610 dB a second, and by 375 when the rims are solved as slippery. The finer
   the lattice, the faster it falls, which is the mark of a law without a limit.
-  Slippery rims do not mend the first 45 ms, though. There 5 to 7 dB are still
-  missing from 1 to 5 kHz, and the reason is open. The open hi-hat does not
-  have this fault.
+  Slippery rims do not mend the first 45 ms, though. A second cause is how the
+  shut pair is heard: the solve adds the sound of both cymbals as if each let
+  the other's through. Heard by its outer faces alone, as a closed body is, a
+  lone pair gains 4 to 6 dB from 1 to 2 kHz and 2 to 3 dB from 2 to 3 kHz. The
+  performance does not have that yet. The open hi-hat does not have this fault.
 - The sound of each head is solved as if a wide rigid wall surrounded its rim.
   For all three features it is then turned into that of one free body with two
   ends ([free_body.py](../../../apps/instrument-lab/tools/free_body.py)): low
