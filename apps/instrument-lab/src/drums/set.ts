@@ -169,7 +169,7 @@ function lathedBronze(seed:number,brilliant:number,radius:number){
 }
 
 /** Overlapping shallow dimples, as a round hammer leaves them; the tile repeats without a seam. */
-function beaten(seed:number){
+function beaten(seed:number,across=8,down=2){
   const n=512,h=new Float32Array(n*n),r=noise(seed);
   for(let k=0;k<620;k++){
     const cx=r()*n,cy=r()*n,w=13+7*r(),deep=.7+.6*r(),reach=Math.ceil(2.2*w);
@@ -186,7 +186,7 @@ function beaten(seed:number){
     }
     p.putImageData(d,0,0);
   });
-  map.colorSpace=T.NoColorSpace;map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(8,2);
+  map.colorSpace=T.NoColorSpace;map.wrapS=map.wrapT=T.RepeatWrapping;map.repeat.set(across,down);
   return map;
 }
 
@@ -285,7 +285,9 @@ function grained(colour:number,seed:number){
 }
 
 /** Every part that the gold edition replaces, film, wire and bronze, also knows its look in gold. */
-export function finishes(){
+/** `mirrored` is what gold sees around it, made when the first gold part is asked for. */
+export function finishes(mirrored?:()=>T.Texture,strength=1){
+  const around=()=>mirrored?{envMap:mirrored(),envMapIntensity:strength}:{};
   const golden=new Map<T.Material,()=>T.Material>();
   const either=<M extends T.Material>(plain:M,metal:()=>T.Material)=>{golden.set(plain,once(metal));return plain;};
   const chrome=new T.MeshPhysicalMaterial({color:0xf1f4f5,metalness:1,roughness:.12});
@@ -295,13 +297,13 @@ export function finishes(){
   const copper=new T.MeshPhysicalMaterial({color:0xe39a68,metalness:1,roughness:.2,normalMap:beaten(61),normalScale:new T.Vector2(.13,.13)});
   const frame=material(0x24272b,.4,.65),deerskin=material(0xe8dcc3,.88),cord=material(0xcdb68c,.9);
   const hickory=grained(0xf0cf9c,29),beech=grained(0xe3c39f,31);
-  const karat=(more:T.MeshPhysicalMaterialParameters={})=>new T.MeshPhysicalMaterial({color:0xffcf62,metalness:1,roughness:.17,side:T.DoubleSide,...more});
-  // Rolled foil under tension is bright and very slightly uneven; a turned cymbal keeps its grooves and hammer marks in any metal.
-  const foil=once(()=>karat({color:0xf6b23c,roughness:.25,vertexColors:true,normalMap:beaten(19),normalScale:new T.Vector2(.045,.045)}));
+  const karat=(more:T.MeshPhysicalMaterialParameters={})=>new T.MeshPhysicalMaterial({color:0xffcf62,metalness:1,roughness:.17,side:T.DoubleSide,...around(),...more});
+  // Rolled foil under tension has a satin face and is very slightly uneven; a turned cymbal keeps its grooves and hammer marks in any metal.
+  const foil=once(()=>karat({roughness:.42,anisotropy:.3,vertexColors:true,normalMap:beaten(19,3,3),normalScale:new T.Vector2(.035,.035)}));
   // The film goes on over the edge and down the side, so its collar is of the same stuff.
   const collar=either(new T.MeshPhysicalMaterial({color:0xe9e8e2,roughness:.45,side:T.DoubleSide}),karat);
   const film=(n:number)=>either(coated(n,0xf2f0ea),foil),skin=(n:number)=>either(hide(n),foil),milk=(n:number)=>either(milky(n),foil);
-  const bronze=(n:number,brilliant:number,radius:number)=>{const plain=lathedBronze(n,brilliant,radius);return either(plain,()=>{const c=plain.clone();c.color.set(0xffcf62);return c;});};
+  const bronze=(n:number,brilliant:number,radius:number)=>{const plain=lathedBronze(n,brilliant,radius);return either(plain,()=>{const c=plain.clone();c.color.set(0xffcf62);return Object.assign(c,around());});};
   const clear=either(new T.MeshPhysicalMaterial({color:0xf6f8fa,roughness:.12,transparent:true,opacity:.28,side:T.DoubleSide,
     depthWrite:false,vertexColors:true,clearcoat:1,clearcoatRoughness:.04}),foil);
   // Walls that have been cut open are seen from both sides.
@@ -698,8 +700,8 @@ function bongo(parent:T.Object3D,m:Finishes,which:"bongo-macho"|"bongo-hembra",s
   return {g,shell,lining,batter,hardware,open:opener(air,[shell,lining],[batter])};
 }
 
-export function buildSet(parent:T.Object3D){
-  const g=group(parent),m=finishes();
+export function buildSet(parent:T.Object3D,mirrored?:()=>T.Texture,strength?:number){
+  const g=group(parent),m=finishes(mirrored,strength);
   const drums={kick:drum(g,m,"kick",11),snare:drum(g,m,"snare",12),"tom-12":drum(g,m,"tom-12",13),"tom-14":drum(g,m,"tom-14",14)};
   const c=geometry.cymbals,hang=(at:Place)=>stand(g,at);
   const crash=cymbal(hang(places.crash),m,c.crash,31,.2),ride=cymbal(hang(places.ride),m,c.ride,32),splash=cymbal(hang(places.splash),m,c.splash,33,1);

@@ -68,8 +68,11 @@ const carpet={w:2.5,d:1.95,x:.06,z:-.06};
 /** What polished metal sees from the middle of the kit: the lit floor with the rug and the shadows on it, slats and
  *  lamp strips on dark walls, softboxes overhead, and the dark bodies of the other drums around. A plain gradient
  *  would leave every upright tube grey, because seen from above it mirrors the floor. */
-function surroundingLight(){
-  const w=1024,h=512,a=new Uint16Array(w*h*4);
+/** How the same room is lit for what is made of gold: the floor as bright as it is drawn, and lamps that the tone curve does not bleach. */
+const forGold={floor:2.4,lamps:.4};
+
+function surroundingLight(gold?:typeof forGold){
+  const w=gold?512:1024,h=w/2,a=new Uint16Array(w*h*4);
   const lamps:[number,number,number,number,number,number,number][]=[ // azimuth, elevation, half widths, r g b
     [.35,1.02,1.15,.17,10,9.1,7.9],[-2.4,.92,.85,.12,6.8,6.7,6.8],[1.75,.42,.15,.46,4.4,5.0,6.0],
     [-1.35,.40,.18,.50,7.2,5.6,4.0],[2.95,.36,.34,.10,3.4,2.8,2.2],[-.25,.30,.26,.09,2.9,2.6,2.2]];
@@ -91,14 +94,14 @@ function surroundingLight(){
       let r=.012,g=.013,b=.017;
       if(level<wall&&dy<0){
         const px=dx*level,pz=dz*level,far=Math.hypot(px,pz),u=Math.abs(px-carpet.x)/(carpet.w/2),t=Math.abs(pz-carpet.z)/(carpet.d/2);
-        const pool=.30+1.15*Math.exp(-((far/1.9)**2)),shade=1-.78*Math.exp(-(((px-.12)/.42)**2+((pz+.12)/.40)**2));
+        const pool=gold?.floor??.30+1.15*Math.exp(-((far/1.9)**2)),shade=1-.78*Math.exp(-(((px-.12)/.42)**2+((pz+.12)/.40)**2));
         if(Math.max(u,t)<1){
-          const rim=Math.min((1-u)*carpet.w/2,(1-t)*carpet.d/2),gold=Math.abs(rim-.058)<.007||Math.abs(rim-.29)<.008;
+          const rim=Math.min((1-u)*carpet.w/2,(1-t)*carpet.d/2),yellow=Math.abs(rim-.058)<.007||Math.abs(rim-.29)<.008;
           // The medallion breaks up what a drum over the middle mirrors. Reds are held back: one picture serves the
           // kettles too, and those stand on bare boards.
           // Its outline is soft: a hard one would stand on a close shell as if it were painted there.
           const petal=far/(.50+.035*Math.cos(12*Math.atan2(pz,px))),q=petal<1.2?.5+.5*Math.cos(2.5*Math.PI*petal):0;
-          [r,g,b]=gold?[.32,.23,.11]:rim<.29?[.030,.045,.072]:petal<1.2?[.060+.20*q,.062+.14*q,.074+.08*q]:[.150,.092,.080];
+          [r,g,b]=yellow?[.32,.23,.11]:rim<.29?[.030,.045,.072]:petal<1.2?[.060+.20*q,.062+.14*q,.074+.08*q]:[.150,.092,.080];
         }else{
           const seam=Math.abs((pz/.115)%1)<.05?.35:1;
           r=.27*seam;g=.165*seam;b=.105*seam;
@@ -116,7 +119,7 @@ function surroundingLight(){
         r+=(lit[0]!-r)*k;g+=(lit[1]!-g)*k;b+=(lit[2]!-b)*k;
       }
       for(const {lit,across,up} of bright){
-        const k=across[x]!*up[y]!;
+        const k=(gold?.lamps??1)*across[x]!*up[y]!;
         r+=lit[0]!*k;g+=lit[1]!*k;b+=lit[2]!*k;
       }
       const i=4*(x+w*y);
@@ -169,8 +172,8 @@ function room(parent:T.Group){
       box(q,dark,0,.07,.012,width,.14,.024);
       const n=Math.floor(width/.105);
       for(let i=0;i<n;i++){
-        // Bays of slats of three depths, with felt between them.
-        const x=(i+.5-n/2)*.105,bay=Math.floor(i/8)%3,deep=[.045,.075,.055][(i*5+bay)%3]!;
+        // Bays of thin battens, with the lining bare between them: the room is solved with each wall as one plane.
+        const x=(i+.5-n/2)*.105,bay=Math.floor(i/8)%3,deep=.022;
         if(bay!==1)box(q,slat,x,1.72,deep/2,.052,2.75,deep);
       }
       for(let k=0;k<Math.floor(width/2.5);k++){
@@ -313,7 +316,8 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
   const env=surroundingLight();
   scene.environment=env;scene.environmentIntensity=.62;scene.background=new T.Color(0x0b0f14);
   const openWalls=room(surroundings);
-  const set=buildSet(world);let gold:Look["gold"]=false;
+  let golden:T.Texture|undefined;
+  const set=buildSet(world,()=>golden??=surroundingLight(forGold),scene.environmentIntensity);let gold:Look["gold"]=false;
   const ambience=new T.HemisphereLight(0xd8e6ff,0xc98a58,.38);
   scene.add(ambience);
   const lamp=(c:number,p:number)=>{const l=new T.DirectionalLight(c,p);scene.add(l,l.target);return l;};
@@ -515,5 +519,5 @@ export async function stage(host:HTMLElement,status:(s:string)=>void,preferWebGL
       }
       look={...look,...next};draw();
     },
-    dispose(){destroyed=true;events.abort();resize.disconnect();release(world);release(surroundings);key.shadow.dispose();env.dispose();renderer.dispose();other?.renderer.dispose();}};
+    dispose(){destroyed=true;events.abort();resize.disconnect();release(world);release(surroundings);key.shadow.dispose();env.dispose();golden?.dispose();renderer.dispose();other?.renderer.dispose();}};
 }
