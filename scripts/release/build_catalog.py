@@ -4,8 +4,10 @@
     scripts/release/build_catalog.py <commit> <a frankensim that runs on this computer> <new folder>
 
 The folder then holds one `<name>.fsmcdpk` for each bundle of data/matdb/seed-v1 whose basis in data/matdb/SOURCES.tsv
-is a licence, the public domain, a permission or this repository's own work, and two tables: CATALOG.tsv with the
-properties, the licence and the citation of every card, and LEFT_OUT.tsv with the reason for every other bundle.
+is a licence, the public domain, a permission, this repository's own work, or numbers taken as facts with their citation
+(the owner's decision of 28 December 2026: the card and the table then say that no licence is known). Two tables come
+with them: CATALOG.tsv with the properties, the licence and the citation of every card, and LEFT_OUT.tsv with the reason
+for every other bundle.
 The data come from <commit>. Any version of the program that knows `material compile` gives the same cards, so one
 folder serves the archives of all systems: `pack_cli.sh` takes it as its fifth argument.
 
@@ -23,24 +25,36 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 SEED = "data/matdb/seed-v1"
-MAY_BE_HANDED_ON = ("licensed", "public-domain", "permission", "own-work")
+FACTS = "facts-with-citation"
+MAY_BE_HANDED_ON = ("licensed", "public-domain", "permission", "own-work", FACTS)
+NO_LICENCE = "no licence is known"
+# `material check` prints this line of a card as its terms.
+TERMS = re.compile(r"^(redistribution\tpermitted\t.*?)[. ]*$", re.M)
 WHY_NOT = {
-    "facts-with-citation": "numbers taken from a source that gives no licence",
     "not-established": "no licence; the bundle stays in the public repository only",
 }
 HOW_TO_USE = """\
 # The numbers of a card: frankensim material check catalog/<name>.fsmcdpk
 # To use a card by name, copy its file into `materials` beside the program, or into `materials` in your own folder.
+# "no licence is known": the numbers were taken as facts, with their citation. Nobody has given a licence for them.
 """
 NAMED = {"thermal-conductivity", "young-modulus"}  # what a short file asks a card for
 # Everything with those properties is a solid, except these.
-FLUID = re.compile(r"liquid|gas|vapor|steam|aqueous|water|glycol|oil|air|nitrogen|oxygen|hydrogen|helium|argon")
+FLUID = re.compile(r"liquid|gas|vapor|steam|aqueous|water|glycol|oil|air|nitrogen|oxygen|hydrogen|helium|argon|transport")
 PHASE = {
+    "argon-transport-lemmon2004": "gas",
+    "carbon-dioxide-transport-laesecke2017-huber2016": "gas",
+    "helium-transport-hurly-mehl2007": "gas",
     "lead-liquid-transport-nasa-cr144016": "liquid",
     "nasa-cr-115153-water-ethylene-glycol": "liquid",
+    "neon-transport-kestin1984": "gas",
+    "nitrogen-transport-lemmon2004": "gas",
     "nitrogen-transport-svehla1995": "gas",
-    "water-liquid-iapws-sr6-08": "liquid",
+    "oxygen-transport-lemmon2004": "gas",
     "polyurethane-helium-49p02-nist-thermal-reference": "solid",
+    "sulfur-hexafluoride-transport-quinones2012-assael2012": "gas",
+    "water-liquid-iapws-sr6-08": "liquid",
+    "water-vapor-transport-iapws2008-2011": "gas",
 }
 
 
@@ -51,7 +65,7 @@ def rows(text):
 def phase(name):
     if name in PHASE:
         return PHASE[name]
-    words = name.replace("-percent-water-", "-").split("-")
+    words = name.replace("-percent-water-", "-").replace("-oxygen-free-", "-").split("-")
     if any(FLUID.fullmatch(word) for word in words):
         sys.exit(f"build_catalog: is {name} a solid, a liquid or a gas? Add it to PHASE")
     return "solid"
@@ -86,8 +100,15 @@ def main():
         def compile_one(source):
             name = source["source_id"]
             folder, card = Path(work) / SEED / name, Path(work) / f"{name}.fsmcdpk"
-            manifest = rows((folder / "manifest.tsv").read_text(encoding="utf-8"))
-            cited = "; ".join(row[1] for row in manifest if row[0] == "citation")
+            text, licence = (folder / "manifest.tsv").read_text(encoding="utf-8"), source["licence"]
+            cited = "; ".join(row[1] for row in rows(text) if row[0] == "citation")
+            if source["basis"] == FACTS:
+                licence, terms = NO_LICENCE, TERMS.findall(text)
+                if len(terms) != 1:
+                    return name, None, "its manifest does not state its terms once"
+                if NO_LICENCE not in terms[0]:
+                    text = TERMS.sub(lambda line: f"{line[1]}; {NO_LICENCE}", text)
+                    (folder / "manifest.tsv").write_text(text, encoding="utf-8")
             code, says, error = material("check", folder)
             holds = {found.replace("_", "-") for found in re.findall(r"^property=(.*)$", says, re.M)}
             if "\nfamily=properties\n" in says and NAMED & holds:
@@ -99,7 +120,7 @@ def main():
                 return name, None, (error or "no citation").strip().splitlines()[0].replace(work, "").replace("\t", " ")
             shutil.copyfile(card, out / card.name)
             family = re.search(r"^family=(.*)$", says, re.M)[1]
-            return name, [name, family, ", ".join(sorted(holds)) or "-", source["basis"], source["licence"], source["link"], cited], None
+            return name, [name, family, ", ".join(sorted(holds)) or "-", source["basis"], licence, source["link"], cited], None
 
         with ThreadPoolExecutor(4) as pool:
             done = list(pool.map(compile_one, taken))
