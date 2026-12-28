@@ -1287,8 +1287,23 @@ study is `acnet.bad_harmonic_study`, a load or source without a harmonic model
 `acnet.harmonic_injection_domain` with `harmonic_injection_domain {element, cause:
 driving_point_peak | individual_voltage | total_distortion, ...}`. Beside
 `thevenin`, `faults`, `xr`, `continuation`, `fault_preparation`, `islands`, `stall`,
-`peak_multimode`, a `remote_return` or a `subtransient_source` it is
+`steady_states`, `peak_multimode`, a `remote_return` or a `subtransient_source` it is
 `acnet.unsupported`.
+
+`steady_states {loads, distinct_voltage_v}`, only beside `nonlinear`
+(`src/acnet_command/states.rs`; FE fe-o2mj), adds fs-acnet's
+`search_steady_states`: `steady_states {distinct_voltage_v, starts, exhaustive:
+false, reported_state, states [{start, ...}], unsolved [{start, code, message}],
+no_claim}`. The top level stays the state the plain solve or the continuation
+reached, and `reported_state` is its index among `states`, or null when the
+search did not reach it or the continuation ended at a fold. Each state has the
+solve fields, `unbalance` readings (when the request asks for them) and
+`nonlinear` object of a nonlinear receipt; `start` is `{kind:
+linear}` or `{kind: scaled_load, element, scale}`. A search that cannot be run is
+`acnet.bad_state_search`. With `shaft_loads` each state has its own slips and its
+own `shaft_loads` object. Beside `fault_preparation`, `islands`, `stall`,
+`regulation` or `harmonics` it is `acnet.unsupported`. Without the
+block the receipt is unchanged byte for byte.
 
 A motor that states `converted_w` has its slip solved for that power, and the
 request then needs `shaft_loads {power_tol_w, max_solves}` (fs-acnet's

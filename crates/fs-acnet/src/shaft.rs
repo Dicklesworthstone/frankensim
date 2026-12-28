@@ -254,6 +254,32 @@ pub fn carry_shaft_loads(
     controls: &ShaftLoadControls,
     cx: &Cx<'_>,
 ) -> Result<ShaftLoadReport, AcNetError> {
+    check(controls)?;
+    let units = units(spec, controls)?;
+    let mut network = spec.clone();
+    for unit in &units {
+        set_slip(&mut network, unit, START_SLIP);
+    }
+    carry(network, &units, controls, |network| {
+        Ok(match &controls.solve {
+            Some(c) => RegulatedState::Nonlinear(solve_nonlinear(network, c, cx)?),
+            None => RegulatedState::Linear(solve(network, cx)?),
+        })
+    })
+}
+
+/// [`carry_shaft_loads`] from the slips `spec` states, with `solver` for
+/// every network solve; `controls.solve` is not used.
+pub(crate) fn carry_from_stated_slips(
+    spec: &NetworkSpec,
+    controls: &ShaftLoadControls,
+    solver: impl Fn(&NetworkSpec) -> Result<RegulatedState, AcNetError>,
+) -> Result<ShaftLoadReport, AcNetError> {
+    check(controls)?;
+    carry(spec.clone(), &units(spec, controls)?, controls, solver)
+}
+
+fn check(controls: &ShaftLoadControls) -> Result<(), AcNetError> {
     if !(controls.power_tol_w.is_finite() && controls.power_tol_w > 0.0) {
         return Err(AcNetError::BadShaftLoadControls {
             reason: "power_tol_w must be finite and positive",
@@ -264,16 +290,19 @@ pub fn carry_shaft_loads(
             reason: "max_solves must be from 1 to 200",
         });
     }
-    let units = units(spec, controls)?;
-    let mut network = spec.clone();
-    for unit in &units {
-        set_slip(&mut network, unit, START_SLIP);
-    }
+    Ok(())
+}
+
+/// Solve `network` and move each unit's slip to the one that carries its
+/// load at the voltages found, until all are carried.
+fn carry(
+    mut network: NetworkSpec,
+    units: &[Unit<'_>],
+    controls: &ShaftLoadControls,
+    solver: impl Fn(&NetworkSpec) -> Result<RegulatedState, AcNetError>,
+) -> Result<ShaftLoadReport, AcNetError> {
     for solves in 1..=controls.max_solves {
-        let steady_state = match &controls.solve {
-            Some(c) => RegulatedState::Nonlinear(solve_nonlinear(&network, c, cx)?),
-            None => RegulatedState::Linear(solve(&network, cx)?),
-        };
+        let steady_state = solver(&network)?;
         let read = units
             .iter()
             .map(|u| read(&network, u, steady_state.network()))

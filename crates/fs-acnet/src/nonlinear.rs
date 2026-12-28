@@ -575,7 +575,7 @@ pub(crate) fn dense_jacobian(net: &FactoredNetwork) -> Result<(), AcNetError> {
 }
 
 /// Newton with an Armijo line search on the load's law, from `x`.
-fn newton(
+pub(crate) fn newton(
     net: &FactoredNetwork,
     loads: &[Load<'_>],
     mut x: Vec<C64>,

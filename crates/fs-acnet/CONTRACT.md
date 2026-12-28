@@ -275,6 +275,21 @@ execution contexts).
     `RegulatorCause::Hunting`, naming each regulator that moves and between
     which taps; so is running out of `max_tap_changes`.
 
+- `search_steady_states(spec, search, controls, shaft)` (FE fe-o2mj): the distinct
+  steady states Newton reaches from the linear solve and from the linear
+  solves with each named ZIP load in turn stamped `START_SCALE` (100) times
+  heavier and lighter, `2 n + 1` starts for `n <= MAX_STATE_SEARCH_LOADS` (32)
+  loads. Three constant-power loads on one floating point have two states, the
+  roots of `sum conj(S_i / (E_i - s)) = 0`; `solve_nonlinear` and
+  `trace_load_family` each return one. Two results are one state when no
+  node's voltage differs by more than `distinct_voltage_v`, the caller's.
+  `unsolved` lists each start that reached no reportable state, with its
+  refusal: `ConstantPowerBelowMinimumVoltage` there means a state exists
+  outside that load's model. With `shaft`, `spec` is a network that
+  `carry_shaft_loads` settled, and each state's motors are given the slips that
+  carry their loads at its own voltages; a state in which one cannot is
+  `unsolved` with `ShaftLoadNotCarried`. It does not show that there are no other states,
+  which one occurs, or that any is dynamically stable.
 - `solve_stall_states(spec, motors, controls)` (FE B-W1-ACNET-04C, plan
   §6.3.1): the self-consistent stall states of a network whose motors stall
   below one voltage and run again only at a higher one. A `StallModel` names
@@ -1232,6 +1247,9 @@ The nonlinear steady state refuses with:
 - `NonFinite { field: "s_ref_va" }`, `DegenerateElement`, `UnknownNode`:
   as for every two-terminal element;
 - `BadNonlinearControls`: a control out of range;
+- `BadStateSearch { element, reason }`: a search that names no load, one
+  twice, or one that is not a ZIP load with a nonzero power, or whose
+  `distinct_voltage_v` is not finite or is below `voltage_tol_v`;
 - `NonConvergence { stage, cause, fixed_point_iterations,
   newton_iterations, worst_node, mismatch }`: Newton met both tolerances
   at no iterate. `stage` is `Newton`; `cause` is `IterationCap`,

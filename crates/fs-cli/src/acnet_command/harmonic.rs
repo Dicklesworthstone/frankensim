@@ -30,7 +30,7 @@ use crate::json_read::JsonValue as J;
 const PATH: &str = "harmonics";
 
 /// The blocks that ask for something other than one steady state.
-const BESIDE: [&str; 8] = [
+const BESIDE: [&str; 9] = [
     "thevenin",
     "faults",
     "xr",
@@ -38,6 +38,7 @@ const BESIDE: [&str; 8] = [
     "fault_preparation",
     "islands",
     "stall",
+    "steady_states",
     "peak_multimode",
 ];
 

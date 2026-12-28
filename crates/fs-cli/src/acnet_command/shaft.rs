@@ -101,7 +101,10 @@ fn refusal_fields(e: &AcNetError) -> String {
     format!(",\"shaft_load_not_carried\":{{{fields}}}")
 }
 
-fn render(report: &ShaftLoadReport, controls: &ShaftLoadControls) -> Result<String, Failure> {
+pub(super) fn render(
+    report: &ShaftLoadReport,
+    controls: &ShaftLoadControls,
+) -> Result<String, Failure> {
     let motors = report
         .motors
         .iter()

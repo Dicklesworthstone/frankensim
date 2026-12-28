@@ -29,6 +29,7 @@ use fs_acnet::{
 use fs_exec::Cx;
 use fs_math::c64::C64;
 
+use super::states::Search;
 use super::study::unique;
 use super::{
     Failure, bad, complex, complex_array, error_code, field, num, object, opt, quote,
@@ -57,6 +58,8 @@ pub(super) struct Derived {
     xr: Option<Vec<XrStudy>>,
     unbalance: Option<Vec<UnbalanceStudy>>,
     multimode: Option<MultimodeControls>,
+    /// The `steady_states` block, which `states.rs` parses and renders.
+    pub(super) states: Option<Search>,
 }
 
 impl Derived {

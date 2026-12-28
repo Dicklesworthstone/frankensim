@@ -131,6 +131,11 @@
 //! ([`StoredEnergy`]); and each energized island with no path to the
 //! reference, with the likely cause ([`UngroundedSubnetwork`]).
 //!
+//! [`search_steady_states`] (FE fe-o2mj) runs Newton from several stated
+//! starts and returns every distinct steady state they reach: three
+//! constant-power loads on one floating point have two, and one solve finds
+//! one of them. It never claims to have found them all.
+//!
 //! [`inject_harmonics`] (FE B-W1-HARM-01) solves the harmonic currents that
 //! nonlinear loads draw, as prescribed current sources on the linear network
 //! at each order (tier H0): triplen currents on a shared neutral, each
@@ -159,6 +164,7 @@ mod shaft;
 mod solve;
 mod sparse;
 mod stall;
+mod states;
 mod thevenin;
 mod xr;
 mod zip;
@@ -239,6 +245,10 @@ pub use stall::{
     BracketRefusal, CascadeMotor, MAX_STALL_ENUMERATION, MAX_STALL_MOTORS, MotorState,
     STALL_NO_CLAIM, StallControls, StallModel, StallPath, StallReport, StallState, UnsolvedState,
     solve_stall_states,
+};
+pub use states::{
+    FoundState, MAX_STATE_SEARCH_LOADS, START_SCALE, STATE_SEARCH_NO_CLAIM, StateSearch,
+    StateSearchReport, StateStart, UnsolvedStart, same_state, search_steady_states,
 };
 pub use thevenin::TheveninAtBus;
 pub use xr::{
@@ -1031,6 +1041,13 @@ pub enum AcNetError {
         /// What is wrong.
         reason: &'static str,
     },
+    /// A state search ([`StateSearch`]) that cannot be run as declared.
+    BadStateSearch {
+        /// The load it names; empty when the search itself is at fault.
+        element: String,
+        /// What is wrong.
+        reason: &'static str,
+    },
     /// A coupled unit whose description is malformed.
     BadCoupledUnit {
         /// Element id.
@@ -1284,6 +1301,12 @@ impl fmt::Display for AcNetError {
             },
             Self::BadStallModel { element, reason } => {
                 write!(f, "stall model of {element:?}: {reason}")
+            }
+            Self::BadStateSearch { element, reason } if element.is_empty() => {
+                write!(f, "steady-state search: {reason}")
+            }
+            Self::BadStateSearch { element, reason } => {
+                write!(f, "steady-state search: load {element:?} {reason}")
             }
             Self::BadMultimodeControls { reason } => write!(f, "peak_multimode controls: {reason}"),
             Self::MultimodeInconsistent { relative } => write!(
