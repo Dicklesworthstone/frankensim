@@ -234,9 +234,19 @@ async function goLive(){
     if(mine!==session){made.close();return;}
     live=made;refresh();
     // Another seat may have been chosen while the engine opened.
-    if(pick("liveSeat").value!==seat)void made.sit(pick("liveSeat").value);
+    if(pick("liveSeat").value!==seat)moveSeat();
     const board=el("keys");board.scrollLeft=7*board.scrollWidth/18;
   }catch(e){if(mine===session){leaveLive();console.error(e);say(`The playable trumpet did not open (${e instanceof Error?e.message:e}). "Play it yourself" tries again.`);}}
+}
+const STAYED="That seat did not load. You still hear the one before it.";
+/** Move the live listener. If the new seat does not load, the old one goes on sounding and the menu returns to it. */
+function moveSeat(){
+  const l=live,asked=pick("liveSeat").value;refresh();if(!l)return;
+  l.sit(asked).then(()=>{if(el("notice").textContent===STAYED)say("");},e=>{
+    if(l!==live||pick("liveSeat").value!==asked)return;
+    pick("liveSeat").value=l.seat;refresh();
+    if(e instanceof Outdated)fail(e);else{console.warn(e);say(STAYED);}
+  });
 }
 /** Stop the picture where it is, or let it run again. */
 function hold(on:boolean){
@@ -511,7 +521,7 @@ function wire(){
   const playable=import.meta.env.DEV||!!files?.["engine.wasm"];
   el("modes").hidden=el("liveNote").hidden=!playable;
   btn("toLive").onclick=()=>{if(!playsLive){void goLive();bring(matchMedia("(max-width:760px)").matches?"keys":"live");}};btn("toPiece").onclick=()=>{leaveLive();bring("transport");};
-  pick("liveSeat").onchange=()=>{void live?.sit(pick("liveSeat").value);refresh();};
+  pick("liveSeat").onchange=moveSeat;
   btn("liveTongue").onclick=e=>live?.tongue(e.timeStamp);btn("freeze").onclick=()=>hold(!live?.frozen);
   box("back").oninput=()=>{live?.freeze(heldAt+box("back").valueAsNumber*RATE);refresh();};
   const slide=(by:number)=>{const b=el("keys");b.scrollBy({left:by*b.clientWidth*7/8,behavior:glide()});};

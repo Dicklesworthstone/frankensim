@@ -50,7 +50,7 @@ export async function playLive(o:Setup){
   const told={strength:-1,bend:0,vibrato:0,open:0};
   // One room at a time. A new seat fades in while the old one rings out.
   const inlet=context.createGain();
-  let room:{answer:ConvolverNode;out:GainNode}|undefined,seats=0;
+  let room:{answer:ConvolverNode;out:GainNode}|undefined,seats=0,seat=o.seat;
 
   function fail(error:unknown){
     if(done||failed)return;
@@ -58,13 +58,13 @@ export async function playLive(o:Setup){
     o.status.textContent="The live trumpet stopped";
     o.report((error instanceof Error?error.message:String(error))+". Choose Play it yourself to try again.");
   }
-  async function sit(seat:string){
-    const mine=++seats,both=await o.room(seat);if(done||mine!==seats)return;
+  async function sit(next:string){
+    const mine=++seats,both=await o.room(next);if(done||failed||mine!==seats)return;
     const n=both.length/2,buffer=context.createBuffer(2,n,RATE);
     buffer.copyToChannel(both.subarray(0,n),0);buffer.copyToChannel(both.subarray(n),1);
     const answer=new ConvolverNode(context,{disableNormalization:true,buffer}),out=context.createGain(),now=context.currentTime;
     inlet.connect(answer).connect(out).connect(context.destination);
-    const old=room;room={answer,out};
+    const old=room;room={answer,out};seat=next;
     if(!old)return;
     out.gain.setValueAtTime(0,now);out.gain.linearRampToValueAtTime(1,now+.03);
     old.out.gain.setValueAtTime(1,now);old.out.gain.linearRampToValueAtTime(0,now+.03);
@@ -283,7 +283,9 @@ export async function playLive(o:Setup){
     /** Hold the picture still at an engine frame that is still kept. The next note lets it run again. */
     freeze(frame:number){if(take)frozen=Math.max(take.end-(KEPT-.1)*RATE,Math.min(take.end-1,Math.round(frame)));},
     thaw(){frozen=-1;},
-    sit:(seat:string)=>sit(seat).catch(fail),rest,tongue,
+    /** The seat that is heard. It stays when the answer of the next one does not load. */
+    get seat(){return seat;},
+    sit,rest,tongue,
     close:()=>close(),
   };
 }
