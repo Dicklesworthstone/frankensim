@@ -48,9 +48,8 @@ CHART = {
 # what Fletcher and Tarnopolsky (1999) measured on trumpeters. How much was chosen
 # by listening from the player's side, for the call that opens the piece and for
 # the tune after it. The call is played with lighter lips (LIGHT, below), which
-# are as loud with less breath. In the tune 20 has a metallic edge that 17.5 has
-# not.
-EFFORT, CALL_ENDS = (11.7, 17.5), 6.3
+# are as loud with less breath. The tune was heard at 17.5, 19.25 and 21.
+EFFORT, CALL_ENDS = (11.7, 19.25), 6.3
 # Over or under that rule, for the level of an anechoic trumpet (University of
 # Iowa) at the solved bell: .34 dB more for each semitone at one written dynamic.
 EVEN = {

@@ -61,8 +61,8 @@ weight. During the piece the pressure of the air inside pushes on each shape, an
 | Bell from the bow to the rim | 185 g | 295 g |
 | The bell sliding on its braces | 590 Hz | 398 Hz |
 | Next rings | 3,640 and 6,231 Hz | 2,455 and 4,202 Hz |
-| Rim's travel on the piece's held D (587 Hz), rms | 5.8 µm | 0.6 µm |
-| Rim's travel on its held low F (349 Hz), rms | 1.4 µm | 2.9 µm |
+| Rim's travel on the piece's held D (587 Hz), rms | 6.4 µm | 0.7 µm |
+| Rim's travel on its held low F (349 Hz), rms | 1.6 µm | 3.2 µm |
 | Moving mass of a piston | 45 g | 70 g |
 | Piston half way down and half way up after the finger starts | 14 and 20 ms | 16 and 25 ms |
 
@@ -72,7 +72,7 @@ others measured (J. Acoust. Soc. Am. 138, 2015). Both metals have the same shape
 thickness, braces, springs and loss, so that only the numbers of the metal differ.
 
 Measured on steady notes blown more softly than the piece, the metal changes the pitch by less than a cent, and the whole sound by 0.4 dB
-at the most. In the piece the brass bell takes 0.7 to 1.4 dB more than the gold one from the harmonics of a held D above the sixth. On the
+at the most. In the piece the brass bell takes 0.8 to 1.6 dB more than the gold one from the harmonics of a held D above the sixth. On the
 other held notes no harmonic up to the eighteenth differs by more than 1 dB. That is a small difference, and it is what these equations
 give. The page does not enlarge it.
 
@@ -101,18 +101,18 @@ that trumpet and the listener, so the solved tone can be checked against it. A b
 was solved for this bell in open air and taken out of the recorded notes, for a microphone straight ahead. Which way it stood is not
 stated, but the recorded notes carry the marks of the beam as it is within about 10 degrees of the axis.
 
-Each of the 53 held notes of the tune was then set beside the recorded note of the same name, at the loudness that comes nearest, which
-in the middle case lies three quarters of the way from mezzo-forte to fortissimo. Over the first twelve harmonics they differ by 2.3 dB (rms, in the
-middle case; harmonics more than 45 dB under the strongest count a fifth). The recorded trumpet's own notes differ by 1.3 dB from one
-semitone to the next, and by 2.1 dB over three semitones.
+Each of the 53 held notes of the tune was then set beside the recorded note of the same name, at the loudness that comes nearest. In the
+middle case that is louder than the recorded fortissimo, by half the step that leads there from mezzo-forte. Over the first twelve
+harmonics they differ by 2.1 dB (rms, in the middle case; harmonics more than 45 dB under the strongest count a fifth). The recorded
+trumpet's own notes differ by 1.3 dB from one semitone to the next, and by 2.1 dB over three semitones.
 
 What is left has nearly the same shape on every note. The first harmonic is about 3 dB too strong, and the third and fourth are about
 2 dB too weak. Other mouthpieces, lips of other masses and forms, other shapes of the mouth and a tube a few per cent wider in any one
-place were tried, and none of them takes this away. In gold the difference is the same, 2.3 dB.
+place were tried, and none of them takes this away. In gold the difference is the same, 2.1 dB.
 
 The page draws this in **Tone**, there as it was recorded, with the beam in both. Its films keep eleven harmonics of each note. Over
-those the solved trumpet and the real one differ by 2.1 dB in brass and by 2.0 dB in gold, and notes of the real one three semitones
-apart by 2.0 dB. In the air that cannot steepen the difference is 7.2 dB. The levels used are in
+those the solved trumpet and the real one differ by 2.0 dB in brass and in gold, and so do notes of the real one three semitones apart.
+In the air that cannot steepen the difference is 7.2 dB. The levels used are in
 `data/instruments/measured-tones/trumpet-bach37-iowa.json`, and a test of the page repeats the comparison.
 
 These recordings enter the performance in three places only: how loud the notes are against each other (Lung pressure, in the table
@@ -150,9 +150,10 @@ The strengths are the player's gestures. Long notes are read from harmonics 3 to
 between 4 and 12 kHz, where the organ lies about 8 dB under the trumpet. Each note is compared only with itself or with other notes of the
 same name, so the recording's tone and tuning do not enter. (Five passing notes are the exception, see below.) How many decibels a trumpet
 gains for one decibel more breath was measured on the solved trumpet, note by note (3 dB on A4, 6 dB on G5), and turns each reading into
-breath. That was measured at 13 Pa of breath for each hertz. At the breath played now a trumpet gains less, 1.8 to 3.4 dB in the opening call
-and 2.1 to 3.3 dB in the tune, so a decibel in the list is about half of one in the sound. A church flattens a swell. The solved church does
-this to a level note by 0.42 - 2.2 exp(-t / 0.30 s) dB, t seconds after the onset, and that much is taken off the readings.
+breath. That was measured at 13 Pa of breath for each hertz. A trumpet blown harder gains less: 1.8 to 3.4 dB in the opening call at 11.7 Pa
+and its light lips, 2.1 to 3.3 dB in the tune at 17.5 Pa. So a decibel in the list is about half of one in the sound. A church flattens a
+swell. The solved church does this to a level note by 0.42 - 2.2 exp(-t / 0.30 s) dB, t seconds after the onset, and that much is taken off
+the readings.
 
 A note of 50 to 120 ms ends before the church has filled, so ten quick notes of the opening call, from F4 to D5, are blown harder than
 that reading says, by 0.2 to 3.8 dB. Each gets what its loudest 12 ms lacked below 2.5 kHz beside the recording's, both weighed against
@@ -179,10 +180,15 @@ the same way, from start to stop, and 22 notes were moved once more. After that 
 
 Last the weights were read beside the player, on the bell's sound alone and at each of two microphones 1.7 m above the boards, against
 both channels of the recording. The boards and the walls lift the C5 at that place. Three C5s are blown more softly for it, by about 5 dB
-in the list. Three quick notes of the flourish at 4.7 s were practised once more for the same place: the F4 and the D5 are struck more
-lightly, the B♭4 harder. Where the page opens, 0.5 m lower, 119 notes were then weighed against the notes within 1.6 s of them, and 20
+in the list. Where the page opens, 0.5 m lower, 119 notes were then weighed against the notes within 1.6 s of them, and 20
 notes were blown harder or softer for it, by 1.2 to 3.4 dB in the list. They miss the recording's weights by 1.2 dB (rms), and the
-recording's own two channels lie 1.7 dB apart. E♭5 and G5 come 1.6 and 2.5 dB too weak there and E5 1.7 dB too strong.
+recording's own two channels lie 1.7 dB apart. E♭5 and G5 come 1.6 and 1.4 dB too weak there and E5 1.7 dB too strong.
+
+In the opening call no organ hides anything, so its 18 notes were read more finely at that place. Each was compared with the recorded one in
+four bands from 300 Hz to 8 kHz, after the middle difference over all 18 had been thrown away, and 14 strengths were moved for it. In the
+flourish at 4.7 s the low F gained 12.5 dB in the list, and the B♭4 after it, which had covered it, lost 19. Inside the three held notes the
+breath follows the recorded course of three groups of harmonics (1 to 3, 4 to 8, 9 to 18), each weighed against its own mean in the note.
+AI models that can hear put the call with these strengths nearer to the recording than the one before in 31 of 48 answers.
 
 A trumpet that is blown harder sounds brighter, so the tone also tells how hard a note was blown. From 47 s on, the breath of 20 single
 notes follows how bright each one is in the recording beside other notes of its name. The same was tried before 47 s and dropped,
@@ -211,22 +217,22 @@ recording decides how this F differs from the other, and the tone of a low F sta
 call with this F nearer to the recording.
 
 Two held notes of the call have heavier lips than its quick ones. In the B♭s at 0.9 and 1.6 s 1.6 times as much moves, with more
-breath, so that they stay as loud. Without that they are brighter than a trumpet gets. With it they stand 1 and 2 dB from 3 to 5 kHz,
-and 1 and 3 dB from 5 to 8 kHz, over the brightest fortissimo that the University of Iowa recorded in a dead room. How much heavier
-these lips are was chosen by listening, among 1.3, 1.45 and 1.6 times, when all lips of the call were still as heavy as the tune's. The
-held high F at 3.6 s has the call's light lips. It stands 1.5 dB over that fortissimo from 3 to 5 kHz and 0.5 dB from 5 to 8 kHz. With
-lips 1.3 times as heavy it stood under it. The lighter ones were called nearer to the recording in 19 of 24 answers, each of them marked
-as a guess. Where the page opens, the three notes' harmonics from 5 to 10 kHz, against those from 0.3 to 3 kHz, stand 4, 3 and 3 dB under
-the recorded ones. The heavier lips take another 5 dB from the F.
+breath, so that they stay as loud. Without that they are brighter than a trumpet gets. With it the first stands under the brightest
+fortissimo that the University of Iowa recorded in a dead room, and the second 1.1 dB over it from 3 to 5 kHz and 0.5 dB from 5 to 8 kHz.
+How much heavier these lips are was chosen by listening, among 1.3, 1.45 and 1.6 times, when all lips of the call were still as heavy as
+the tune's. The held high F at 3.6 s has the call's light lips. It stands 1.2 dB over that fortissimo from 3 to 5 kHz and 0.5 dB under it
+from 5 to 8 kHz. With lips 1.3 times as heavy it stood lower. The lighter ones were called nearer to the recording in 19 of 24 answers,
+each of them marked as a guess. Where the page opens, the first of the three notes is as bright as the recorded one (its harmonics from 5
+to 10 kHz against those from 0.3 to 3 kHz), and the other two are 5 and 3 dB darker. The heavier lips take another 5 dB from the F.
 
 The tune's four low Fs, at 15.7, 16.4, 17.2 and 53.1 s, are played with lips that rest twice as far apart as on the rule in the table
 below, and reach 30 % farther into the cup. The wider gap was looked for beside the trumpet in the dead room, because the low F was the
 note farthest from it. With steady breath its first seven harmonics are 6.5 dB off (rms) on the rule and 4.5 dB off with the wider gap. In
 the piece the three held low Fs differ from the real trumpet's over twelve harmonics by 3.2 dB in the middle case, and by 3.7 dB on the
-rule. Their first harmonic is about 7 dB too strong all the same. The same change was tried on five other notes at the tune's breath, and
-none of them came nearer. That it is kept was decided by listening. With the recording's own organ under both, AI models that can hear put
-these Fs nearer to the recording than the same Fs on the rule in 34 of 48 answers, and in 29 of the 39 that were not marked as a guess.
-The note lies about 10 cents lower for it.
+rule at 17.5 Pa for each hertz. Their first harmonic is about 7 dB too strong all the same. The same change was tried on five other
+notes at the tune's breath, and none of them came nearer. That it is kept was decided by listening. With the recording's own organ under
+both, AI models that can hear put these Fs nearer to the recording than the same Fs on the rule in 34 of 48 answers, and in 29 of the 39
+that were not marked as a guess. The note lies about 10 cents lower for it.
 
 The last column comes from practice. The player starts a note at its own place in the piece, after the notes before it, with other
 settings each time: a stronger or longer push of breath (`puff`, a part of the note's breath, and `back`, seconds), another tension of
@@ -254,7 +260,7 @@ A held note comes in more softly beside the player than in front of the bell, be
 strongly than the straight sound arrives. So the openings were read again beside the player, 1.7 m above the boards: the level from
 10 to 50 ms after the written start against that of the 0.3 s after it, between 0.7 and 6 kHz. From the 17th second on, 19 held notes
 open stronger for it, by 80 % of what they lacked beside the recording. Before that AI models that can hear preferred the softer openings
-in 11 of 16 judgements, so those stayed. Where the page opens, the 44 notes of 0.28 s and more begin 0.8 dB softer than the recorded
+in 11 of 16 judgements, so those stayed. Where the page opens, the 44 notes of 0.28 s and more begin 0.6 dB softer than the recorded
 ones in the middle case.
 
 Last comes the question when a note has found its pitch. On the solved flow at the bell each vibration is compared with the one before
@@ -286,14 +292,14 @@ under the trumpet, and these finer readings are left out.
 
 | What | Value | Kind |
 |---|---|---|
-| Lung pressure | 17.5 Pa for each hertz of the note in the tune, times 1.22 on the low F and 0.92 to 1.02 on the others. In the opening call 11.7 Pa, times 0.98 to 1.17, and 24.4 Pa on its two low Fs. 19.0 kPa at the most | choice, made by listening from the player's side (see The church). N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The factors make the level at the bell climb with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
+| Lung pressure | 19.25 Pa for each hertz of the note in the tune, times 1.22 on the low F and 0.92 to 1.02 on the others. In the opening call 11.7 Pa, times 0.98 to 1.17, and 24.4 Pa on its two low Fs. 20.9 kPa at the most | choice, made by listening from the player's side (see The church). N. H. Fletcher and A. Tarnopolsky (1999) found a threshold near 7 Pa for each hertz and up to 3.9 times that at the loudest. The factors make the level at the bell climb with pitch as in the University of Iowa's recordings of a trumpet in a dead room |
 | Moving mass of both lips | 0.17 g at B♭4 in the tune and 0.06 g in the opening call, falling as one over frequency. The call's low Fs keep the tune's, and three of its notes have 1.45 or 1.6 times as much as others of their name | choice, the call's made by listening. The rule is Adachi and Sato's, and the tune's mass is close to theirs |
 | Lips' own frequency against the note | 0.95 to 1.02 in the tune, 0.99 to 1.05 in the opening call | chosen on the model alone, where a note starts at once over a wide range of breath |
 | Opening of the lips at rest | 0.045 mm to each side at D5, wider for low notes. On the tune's low F twice what that rule gives, 0.20 mm | chosen on the model alone. The low F's was found beside a trumpet in a dead room and kept by listening |
 | Breath as the tongue lets go | 35 % above the note's own where nothing else is written, gone after 0.04 s. None in the opening call but on its low Fs | chosen on the model alone; without it the high F of the tune speaks 75 ms late, and light lips speak at once. How much stronger or weaker it is on each tongued note is read from the recording |
 | Opening of a held note | grows to full strength in 0.08 s, from 1.9 dB under it where nothing could be read | read from the recording, note by note; the time is one value for all |
 | Breath inside a short tongued note | falls by 14 % from 0.02 s after the onset to the end, on notes under 0.28 s | read from the recording, one value for all: there such a note is brightest 0.03 to 0.06 s after its start and then loses 2 to 4 dB above 3 kHz |
-| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 31 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording, with the slow drift of the pitch under them. How far a tension bends each note (2.0 to 3.7 cents for one percent, up to 5.0 with the light lips of the call) was measured on the model alone. So was how the breath follows: on each pitch in the way that lets the tone from 0.7 to 10 kHz pulse least. The church blurs a swing of pitch, so the lips swing farther than a listener hears. How much farther was set note by note and swing by swing, until two microphones beside the player, 1.7 m above the boards, heard the swing that the recording's two channels have. In the middle case it was 4.0 and 5.1 cents there (rms, 3 to 9 swings a second), and 4.4 and 5.2 in the recording. Where the page opens, the 27 long notes of the tune swing by 6.1 and 6.9 cents, and by 5.3 and 6.5 in the recording, all four read from the second to the fifth harmonic. The low F at 17.2 s is left to the general rule. In the recording its pitch rises a little, and lips asked for that rise (9 cents) vibrate here in groups of three unequal cycles, which sounds rough |
+| Vibrato | about 4 a second on notes over 0.45 s. The jaw moves the lips' tension, and the breath follows a little. On 31 notes each crest and trough has its own time and size, elsewhere they are 6 cents either way and differ from one another by 28 % in size and 10 % in length | times and sizes are read from the recording, with the slow drift of the pitch under them. How far a tension bends each note (2.0 to 3.7 cents for one percent, up to 5.0 with the light lips of the call) was measured on the model alone. So was how the breath follows: on each pitch in the way that lets the tone from 0.7 to 10 kHz pulse least. The church blurs a swing of pitch, so the lips swing farther than a listener hears. How much farther was set note by note and swing by swing, until two microphones beside the player, 1.7 m above the boards, heard the swing that the recording's two channels have. In the middle case it was 4.0 and 5.1 cents there (rms, 3 to 9 swings a second), and 4.4 and 5.2 in the recording. Where the page opens, the 27 long notes of the tune swing by 6.7 cents in the left and 6.0 in the right microphone, and by 5.3 and 6.5 in the recording, all four read from the second to the fifth harmonic. The low F at 17.2 s is left to the general rule. In the recording its pitch rises a little, and lips asked for that rise (9 cents) vibrate here in groups of three unequal cycles, which sounds rough |
 | Letting a note go | the breath begins to fall when 60 % of the note has passed, but no sooner than 0.22 s before the written end, or 0.16 s on a note whose swell is read. It is gone 0.06 s after the end | chosen so that a held note loses its sound above 2.5 kHz nearly as late as in the recording |
 | Lean at the start of a held note | 3.6 % more breath, strongest 0.12 s after the onset | read from the recording, one value for all notes over 0.45 s. There a held note stands 2.8 dB over its middle from 5 to 11 kHz for its first 0.2 s, and has settled after 0.4 s |
 | Breath in a trill | one breath through the whole trill, stronger than on other notes, and stronger and weaker over several notes. The valves change the note. It is 12 % stronger in the first way of the next row, and 17 % stronger in the second | rule; the breathing muscles do not follow ten notes a second. The extra breath belongs to the closer lips of the next row. How much it is was read from the recording. With the 17 % those two trills weigh as much beside the rest of the piece as they do there, within 1.5 dB in the mean of the two, in four bands from 0.35 to 9 kHz. With both values the five trills stand 0.7 dB over the notes around them (0.7 to 6 kHz), and in the recording's two channels 0.6 and 0.3 dB |
@@ -310,7 +316,7 @@ under the trumpet, and these finer readings are left out.
 | Drag of a piston | 0.5 N s/m | estimate for light oil in a 15 µm gap |
 | Finger bones, tendons and pads | `data/anatomy/human/` | the lab's shared adult, sources there |
 | Rise and fall of a finger's muscles | 10 and 16 ms | the values of the lab's shared key player |
-| Greatest pressure of the breathing muscles | 22.8 kPa | measured on trumpet players: 234.6 ± 53.9 cm of water, which is 23.0 kPa, when they breathe out as hard as they can (J. A. Fiz and others, 1993, *Chest* 104, pages 1203 to 1204; read from the abstract). The player asks for 19.0 kPa at the most |
+| Greatest pressure of the breathing muscles | 22.8 kPa | measured on trumpet players: 234.6 ± 53.9 cm of water, which is 23.0 kPa, when they breathe out as hard as they can (J. A. Fiz and others, 1993, *Chest* 104, pages 1203 to 1204; read from the abstract). The player asks for 20.9 kPa at the most |
 
 The body acts before the solve. Muscles turn the fingers, the tongue and the jaw, and their motion sets the valves and the opening
 over the tongue. The lungs spend the air that the solved jet uses. No push of the solved lips on the player's jaw is returned. The
@@ -345,8 +351,8 @@ there. A model hears a stretch of the recording, then the same stretch solved in
 random, and says which of the two is nearer. A model that hears no difference guesses. To test the method, the recording's own second
 microphone was put against the solved trumpet. All 24 answers named the recording.
 
-The breath, the angle and the height were chosen first, in a church of 18 by 44 by 16 m with the same surfaces. The size of the church
-was chosen last.
+The breath, the angle and the height were chosen first, in a church of 18 by 44 by 16 m with the same surfaces. Then came the size of the
+church, and last the breath of the tune once more.
 
 The opening call, the first six seconds, is played by the trumpet alone in the recording too. Its breath was asked while it still had
 the tune's lips, and the light lips were then given the breath that makes each note as loud. Six stretches of it and four models give
@@ -390,7 +396,7 @@ recording is the C5's the stronger one.
 So other heights were heard as well, each against the place 1.7 m high at 106 degrees. That place and the one 1.9 m high lay on the side
 of the nave, the others on the side of the wall behind the platform, so most of these counts compare the two sides as well as the
 heights. Each count of the tune and of the call holds both microphones, eight passages of the tune with the recording's organ under them
-and three stretches of the call without it. In the trills only the left microphone was heard.
+and three stretches of the call without it. In the trills only the right microphone was heard.
 
 | Place at 1.5 m | Trills | Tune | Call |
 |---|---|---|---|
@@ -414,7 +420,7 @@ one at 117 degrees. These two were heard in the trills, the tune and the call, i
 Neither is put nearer in all three.
 
 Last the church itself was changed around that place, with the same performance in both versions. The first four rows were heard against
-the church of 18 by 44 by 16 m with bare boards, the last against the one of 26 by 64 by 22 m. The carpet's trills were heard in the right
+the church of 18 by 44 by 16 m with bare boards, the last against the one of 26 by 64 by 22 m. The carpet's trills were heard in the left
 microphone only.
 
 | Church | Trills | Tune | Call |
@@ -432,12 +438,24 @@ slowly, because the sound travels farther from one wall to the next. The recordi
 2.8 to 5.6 kHz stands 7.2 dB under the note between 40 and 80 ms, and 8.7 dB between 130 and 200 ms. In the church of 26 by 64 by 22 m
 these are 4.9 and 8.4 dB, in the one of 18 by 44 by 16 m 3.1 and 7.0 dB.
 
+In the church of 26 by 64 by 22 m, at the place where the page opens, the tune was then heard with more breath, in both microphones.
+
+| Breath in the tune, for each hertz | Trills | Tune |
+|---|---|---|
+| **19.25 Pa, against 17.5 Pa** | **21 of 40** | **69 of 128** |
+| 21 Pa, against 19.25 Pa | | 19 of 64 |
+| 21 Pa, against 17.5 Pa | 20 of 40 | |
+
+Between 17.5 and 19.25 Pa the answers are close to guessing. Beside the trumpet in the dead room the harder breath is a little nearer, 2.1
+dB off and not 2.3, so the tune is blown at 19.25 Pa. At 21 Pa the trills are nearer in the right microphone (19 of 20) and farther in the
+left one (1 of 20). The call with 12.9 Pa was put nearer than with 11.7 Pa in 12 of 24 answers, so it keeps 11.7.
+
 The place and the church belong together. For a listener 1.7 m high at 106 degrees, with the recording's organ under both, a church of 26
 by 64 by 22 m with the same surfaces was put nearer than the smaller one in only 15 of 36 comparisons, and one of 22 by 54 by 19 m
 panelled in wood in 11 of 36.
 
-Readings of the opening agree with the choice. What the church holds 50 to 200 ms after a note lies within 1.1 dB of the recording's
-from 300 Hz to 4.6 kHz, and 2.5 dB over it from there to 9 kHz. All the notes together stand within 4.2 dB of the recording's balance in
+Readings of the opening agree with the choice. What the church holds 50 to 200 ms after a note lies within 1.5 dB of the recording's
+from 300 Hz to 4.6 kHz, and 2.4 dB over it from there to 9 kHz. All the notes together stand within 3.7 dB of the recording's balance in
 five bands from 300 Hz to 9 kHz, when the mean level is set equal. The recording's own two channels lie up to 3.0 dB apart in the first
 reading and 3.4 dB in the second.
 
@@ -456,16 +474,16 @@ fine detail of the wave is not.
 
 Two microphones stand 42 cm apart at each seat. The table gives the time in which the sound falls by 60 dB, and how much weaker the
 first 5 ms are than everything that follows. They hold the straight sound from the bell and the platform's first echo, except close by,
-where that echo comes 5.4 ms after the straight sound. Two values are those of the two microphones, and a minus sign means that the first
-5 ms are the stronger. When the recording's last note stops, it falls by 60 dB in 3.9, 2.6, 3.3, 2.4 and 2.2 s in the octaves around 375
+where that echo comes 5.4 ms after the straight sound. Two values are those of the left and the right microphone, and a minus sign means that
+the first 5 ms are the stronger. When the recording's last note stops, it falls by 60 dB in 3.9, 2.6, 3.3, 2.4 and 2.2 s in the octaves around 375
 and 750 Hz and 1.5, 3 and 6 kHz. All seats share one gain, so the seat down the nave is much quieter.
 
 | Seat | 250 Hz | 1 kHz | 4 kHz | First 5 ms under the rest |
 |---|---|---|---|---|
-| To the side, 1.5 m (where the page opens) | 5.5 and 5.6 s | 3.9 and 3.8 s | 2.4 and 2.5 s | −4.6 and −4.7 dB |
-| Close by, 1.8 m | 5.1 s | 3.7 and 3.6 s | 2.1 and 2.0 s | −4.9 and −6.8 dB |
-| In front, 4.2 m | 5.3 and 5.6 s | 3.7 and 4.0 s | 2.1 s | −5.7 and −5.5 dB |
-| In the nave, 10 m | 5.2 s | 3.8 and 3.9 s | 2.5 s | 9.4 and 9.3 dB |
+| To the side, 1.5 m (where the page opens) | 5.6 and 5.5 s | 3.8 and 3.9 s | 2.5 and 2.4 s | −4.7 and −4.6 dB |
+| Close by, 1.8 m | 5.1 s | 3.6 and 3.7 s | 2.0 and 2.1 s | −6.8 and −4.9 dB |
+| In front, 4.2 m | 5.6 and 5.3 s | 4.0 and 3.7 s | 2.1 s | −5.5 and −5.7 dB |
+| In the nave, 10 m | 5.2 s | 3.9 and 3.8 s | 2.5 s | 9.3 and 9.4 dB |
 
 ## Playing it yourself
 
@@ -507,7 +525,6 @@ names these differences, the most audible first:
 - Quick tongued notes come out too much alike. The trumpeter leans on some and only touches others, most of all between 56 and 60
   seconds.
 - The tone is narrower and more nasal than the recorded trumpet's, and some low notes sound hollow. In the tune the highest harmonics
-  are too weak: from 5 to 10 kHz, against its own middle, a held note stands about 6 dB under the recorded one and a quick note 10 dB.
-  For a test, a filter raised the tune by 6 dB from 5 to 6.4 kHz and by 4 dB above, for the listening models only. They put that version
-  nearer in 28 of 64 answers and marked 61 of the 64 as guesses.
-- The sound stays close and sharply outlined, where the trumpeter's softens into the church. Notes end too tidily.
+  are too weak: from 5 to 10 kHz, against its own middle, a held note stands 2.5 dB under the recorded one and a quick note 4.4 dB. A
+  harder breath brings them up and still moves the tune away from the recording (21 Pa for each hertz, in the table above).
+- The sound stays close and sharply outlined, where the trumpeter's softens into the church.
