@@ -30,8 +30,8 @@ second. **Bones and tendons** in **Hands** shows the pull of both tendons of eac
 **Inside** in **Player** takes the clothes and the skin away and opens the head along its middle, so that one breath can be followed
 from the lungs through the windpipe and over the tongue to the lips. Solved there are the volumes of the lungs, the descent of the
 diaphragm, the gap over the tongue, the turn of the jaw and the three valve fingers. The rest is drawn by eye from common anatomy and
-fits no measured person: the section of the head, the voice box, the windpipe, the ribs and the muscles of the arms, which do not
-move.
+fits no measured person: the section of the head, the voice box, the windpipe, the ribs and the muscles of the arms. The ribs swing
+with the solved volume of the lungs. The voice box, the windpipe and the muscles of the arms do not move.
 
 ## The instrument
 
