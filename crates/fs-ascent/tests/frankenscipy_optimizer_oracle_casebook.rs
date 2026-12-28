@@ -31,9 +31,9 @@ use fsci_opt::{
 };
 
 const SUITE: &str = "bedrock/fs-ascent-frankenscipy-optimizer-oracle-v1";
-const ORACLE_VERSION: &str = "fsci-opt/0.2.0";
-const ORACLE_LOCK_VERSION: &str = "0.2.0";
-const ORACLE_PIN: &str = "06108aea50fbb1541863101d371f9cd503e283d2";
+const ORACLE_VERSION: &str = "fsci-opt/0.4.0";
+const ORACLE_LOCK_VERSION: &str = "0.4.0";
+const ORACLE_PIN: &str = "44c93c16bd84d52537acf47c56c698d46f344635";
 const CONSTELLATION_SCHEMA: &str = "frankensim-constellation-lock-v2";
 const CONSTELLATION_LOCK: &str = include_str!("../../../constellation.lock");
 const PRODUCTION_API: &str = "fs_ascent::LbfgsState:new+run;strong-wolfe;infinity-gradient-stop:v1";
@@ -78,11 +78,11 @@ const CORRUPTION_SEED: u64 = 0xF5A5_0024_0000_0101;
 // Filled after independent reconstruction of the framing functions without
 // executing either numerical implementation.
 const KAT_FRAME_LEN: usize = 1_953;
-const KAT_FRAME_FNV1A64: u64 = 0xa445_2f94_6023_514b;
+const KAT_FRAME_FNV1A64: u64 = 0x511e_1f88_7ebf_a23e;
 const ORACLE_FRAME_LEN: usize = 4_101;
-const ORACLE_FRAME_FNV1A64: u64 = 0xaf92_7e51_fc0e_88ad;
+const ORACLE_FRAME_FNV1A64: u64 = 0xb615_27bb_9f1d_4578;
 const CORRUPTION_FRAME_LEN: usize = 3_424;
-const CORRUPTION_FRAME_FNV1A64: u64 = 0x1e92_f5bb_04e3_6f44;
+const CORRUPTION_FRAME_FNV1A64: u64 = 0x879b_bbf5_ccb2_9f7a;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ProductionBits {
@@ -307,18 +307,9 @@ fn convergence_status_name(status: &ConvergenceStatus) -> &'static str {
 fn method_name(method: OptimizeMethod) -> &'static str {
     match method {
         OptimizeMethod::Bfgs => "Bfgs",
-        OptimizeMethod::ConjugateGradient => "ConjugateGradient",
-        OptimizeMethod::Powell => "Powell",
-        OptimizeMethod::NelderMead => "NelderMead",
         OptimizeMethod::LBfgsB => "LBfgsB",
-        OptimizeMethod::NewtonCg => "NewtonCg",
-        OptimizeMethod::TrustExact => "TrustExact",
-        OptimizeMethod::Tnc => "Tnc",
-        OptimizeMethod::Slsqp => "Slsqp",
-        OptimizeMethod::TrustConstr => "TrustConstr",
-        OptimizeMethod::TrustNcg => "TrustNcg",
-        OptimizeMethod::Dogleg => "Dogleg",
-        OptimizeMethod::Cobyla => "Cobyla",
+        // fsci-opt adds methods between its revisions; this casebook records only the two above.
+        other => panic!("the casebook records no {other:?} run"),
     }
 }
 
@@ -1261,7 +1252,7 @@ fn hex_bytes(bytes: &[u8]) -> String {
 
 fn kat_outcome() -> CaseOutcome {
     if let Err(error) = admit_oracle_declaration() {
-        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.2.0");
+        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.4.0");
     }
     let inputs = kat_inputs();
     let first = match capture_kat("first-kat-measurement") {
@@ -1298,12 +1289,12 @@ fn kat_outcome() -> CaseOutcome {
         hex_bytes(&first_receipt),
     ))
     .with_evidence("crates/fs-ascent/tests/frankenscipy_optimizer_oracle_casebook.rs#analytic-kat")
-    .with_evidence("constellation.lock:frankenscipy-0.2.0")
+    .with_evidence("constellation.lock:frankenscipy-0.4.0")
 }
 
 fn oracle_outcome() -> CaseOutcome {
     if let Err(error) = admit_oracle_declaration() {
-        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.2.0");
+        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.4.0");
     }
     let inputs = oracle_inputs();
     let first = match capture_oracle("first-oracle-measurement") {
@@ -1355,7 +1346,7 @@ fn oracle_outcome() -> CaseOutcome {
         hex_bytes(&first_receipt),
     ))
     .with_evidence("crates/fs-ascent/tests/frankenscipy_optimizer_oracle_casebook.rs#bounded-oracle")
-    .with_evidence("constellation.lock:frankenscipy-0.2.0")
+    .with_evidence("constellation.lock:frankenscipy-0.4.0")
 }
 
 fn corruption_frame(component: usize, bit: u32, canonical: u64, corrupted: u64) -> Vec<u8> {
@@ -1398,7 +1389,7 @@ fn reconstruct_corruption() -> Corruption {
 
 fn corruption_outcome(corruption: Corruption) -> CaseOutcome {
     if let Err(error) = admit_oracle_declaration() {
-        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.2.0");
+        return CaseOutcome::fail(error).with_evidence("constellation.lock:frankenscipy-0.4.0");
     }
     let measurement = match capture_kat("red-baseline-measurement") {
         Ok(measurement) => measurement,
