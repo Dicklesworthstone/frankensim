@@ -1160,6 +1160,7 @@ name = "fs-cli"
 version = "0.0.1"
 dependencies = [
  "fs-acnet",
+ "fs-acnet-thermal",
  "fs-ad",
  "fs-adjoint",
  "fs-airflow",

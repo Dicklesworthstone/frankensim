@@ -1353,6 +1353,43 @@ cannot convert, or too few solves, `acnet.shaft_load_not_carried` with
 largest_w}` or `{cause: solve_limit, max_solves}`. Beside `regulation`, `stall`,
 `continuation` or a `subtransient_source` it is `acnet.unsupported`.
 
+`thermal {enabled: true, temperature_tolerance_k, max_iterations, damping, cable
+{temperature_tolerance_k, max_solves, temperature_range_k}, air_properties [..],
+installations [..]}` finds the conductor temperatures that agree with the
+currents (fs-acnet-thermal's `solve_electrothermal`;
+`src/acnet_command/thermal.rs`; FE B-W1-THERM-01B). The verb holds no iteration.
+
+- An installation is `{id, air_k, gravity_m_s2, exposure, emissivity, raceway?,
+  uncertainty, cables}`. `exposure` is `{kind: enclosed, surroundings_k}` or
+  `{kind: rooftop, sky_k, roof_k, sky_view, irradiance_w_m2, absorptivity,
+  wind? {speed_m_s, height_m, surface_height_m, height_factor, least_m_s?}}`;
+  `raceway` is `{inner_diameter_m, wall [layers], cable_to_air, air_to_wall,
+  shared_diameter_m}` with `{a_k_m_per_w, b_per_m, c_per_m_k, reference_k}` for
+  each gap. A cable is `{id, element, conductor, length_m,
+  conductor_diameter_m, conductor_conductivity_w_m_k, layers [{name,
+  thickness_m, conductivity_w_m_k}], resistance_ohm_per_m [[K, ohm/m]],
+  added_w_per_m}`; a conductivity is a number or `[[K, value]]` points.
+- A named conductor's resistance is the sum over its cables, so its element, an
+  `impedance` or a conductor of a `series`, states none.
+- Every other field, faults included, is of the network at the estimate. The
+  receipt adds `thermal {estimate, upper, bases, iteration_gain, controls,
+  no_claim}`; a state is `{conductors [{installation, cable, element, conductor,
+  temperature_k, current_a, resistance_ohm}], installations [{id,
+  outer_surface_k, heat_w_per_m, heat_balance_w_per_m, interior_air_k,
+  inner_wall_k}], iterations, remaining_change_k}`. `iteration_gain` describes
+  the iteration and nothing physical.
+- An `uncertainty` row that the installation needs and leaves out is
+  `acnet.missing_input` with `missing_input {installation, input}`. An iteration
+  that does not settle is `acnet.numerical_nonconvergence`, never a statement
+  about the cables. A temperature outside a stated table is
+  `acnet.thermal_table_range`, a value out of range or a resistance stated twice
+  `acnet.bad_thermal_request`; the film's and the layers' own refusals are
+  `acnet.thermal_film_refused` and `acnet.thermal_conduction_refused`.
+- Beside `regulation`, `shaft_loads`, `voltage_hold`, `continuation`,
+  `steady_states`, `stall`, `islands`, `harmonics` or a `subtransient_source` it
+  is `acnet.unsupported`. Without the block the receipt is unchanged byte for
+  byte.
+
 `stall {motors [{element, stall_below_v, reaccelerate_at_v,
 locked_rotor_ohm}], enumeration_cap}` asks for the self-consistent stall
 states (fs-acnet's `solve_stall_states`; `src/acnet_command/stall.rs`) with

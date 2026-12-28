@@ -17,6 +17,7 @@ path = "src/main.rs"
 
 [dependencies]
 fs-acnet = { path = "../fs-acnet" }
+fs-acnet-thermal = { path = "../fs-acnet-thermal" }
 fs-ad = { path = "../fs-ad" }
 fs-adjoint = { path = "../fs-adjoint" }
 fs-alloc = { path = "../fs-alloc" }
