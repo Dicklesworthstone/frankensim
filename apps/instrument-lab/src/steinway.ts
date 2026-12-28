@@ -520,4 +520,4 @@ options("edition",materials,(Object.keys(materials) as Edition[]).filter(k=>!!ed
 byId("comparisons").hidden=!editions.gold&&!editions.dry;
 byId("goldStudy").hidden=!editions.gold;
 byId("dryStudy").hidden=!editions.dry;
-void changeEdition("grand","row");
+void changeEdition("grand","hall");
