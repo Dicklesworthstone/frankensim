@@ -1,0 +1,26 @@
+frankensim.matdb-source.v1
+observation	figure	ZK60A magnesium alloy; no temper named	MIL-HDBK-5J Figure 4.2.3.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid. The handbook states no uncertainty. The heat capacity is drawn from 300 F only and is not in this card.
+observation	expansion	ZK60A magnesium alloy; no temper named	MIL-HDBK-5J Figure 4.2.3.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
+observation	table	ZK60A magnesium alloy, extruded rod, bar and solid shapes	MIL-HDBK-5J Table 4.2.3.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card.
+curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	294:123.0,300:123.4,325:124.6,350:125.8,375:127.0,400:127.9,420:128.7	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	294	420	K
+curve	mean-expansion	expansion	mean_expansion	source_range_end_temperature	K	K^-1	325:24.61e-6,350:24.91e-6,375:25.20e-6,400:25.50e-6,420:25.75e-6	linear
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	source_range_end_temperature	325	420	K
+validity	mean-expansion	source_reference_temperature	294.26	294.26	K
+scalar	density	table	density	1824	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K
+scalar	young-modulus	table	young_modulus	44.8	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	compression-modulus	table	compression_modulus	44.8	GPa	constant
+uncertainty	compression-modulus	unstated	-	-	-	-
+validity	compression-modulus	temperature	294	294	K
+scalar	shear-modulus	table	shear_modulus	16.5	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	table	poisson_ratio	0.35	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K

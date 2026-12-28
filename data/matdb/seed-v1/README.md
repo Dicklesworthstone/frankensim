@@ -5199,6 +5199,51 @@ of these sheets depend on their thickness and are not in the cards.
 cargo run -p xtask -- matdb-catalog --search aluminum-7075-t6-mil-hdbk-5j --property thermal-conductivity --at temperature=323.15
 ```
 
+## Structural alloys: alloy steel, stainless, nickel, aluminum, magnesium and beryllium copper
+
+21 cards from MIL-HDBK-5J, a work of the United States government, for the weight of a part,
+for a bracket and for a heat run. Each has density, Young's, shear and (except C17200) compression
+modulus and Poisson's ratio at room temperature. Conductivity, heat capacity and expansion come from
+the handbook's figures, or from its tables where there is no figure.
+
+| Card | Density, kg/m3 | Young's modulus, GPa | Poisson's ratio | Conductivity, W/(m K) | Its range |
+| --- | ---: | ---: | ---: | --- | --- |
+| [4130 steel](steel-4130-mil-hdbk-5j/manifest.tsv) | 7833 | 199.9 | 0.32 | 41.0 at 25 C | -73 to 427 C |
+| [4340 steel](steel-4340-mil-hdbk-5j/manifest.tsv) | 7833 | 199.9 | 0.32 | 36.1 at 25 C | -73 to 427 C |
+| [1025 steel](steel-1025-mil-hdbk-5j/manifest.tsv) | 7861 | 199.9 | 0.32 | 51.9 at 0 C | that temperature only |
+| [17-4PH stainless, H900](stainless-17-4ph-h900-mil-hdbk-5j/manifest.tsv) | 7806 | 196.5 | 0.27 | 17.3 at 94 C | 94 to 427 C |
+| [15-5PH stainless, H900](stainless-15-5ph-h900-mil-hdbk-5j/manifest.tsv) | 7833 | 196.5 | 0.27 | 17.8 at 144 C | 144 to 427 C |
+| [Inconel 600](inconel-600-mil-hdbk-5j/manifest.tsv) | 8415 | 206.8 | 0.29 | 14.5 at 25 C | 2 to 727 C |
+| [Inconel 625](inconel-625-mil-hdbk-5j/manifest.tsv) | 8442 | 205.5 | 0.28 | 9.9 at 25 C | 2 to 727 C |
+| [Inconel 718](inconel-718-mil-hdbk-5j/manifest.tsv) | 8221 | 202.7 | 0.29 | 11.7 at 25 C | -13 to 627 C |
+| [Inconel X-750](inconel-x750-mil-hdbk-5j/manifest.tsv) | 8249 | 211.0 | 0.3 | 11.7 at 25 C | 2 to 627 C |
+| [Hastelloy X](hastelloy-x-mil-hdbk-5j/manifest.tsv) | 8221 | 205.5 | 0.32 | 10.7 at 54 C | 54 to 727 C |
+| [A-286](a-286-mil-hdbk-5j/manifest.tsv) | 7944 | 200.6 | 0.31 | 12.6 at 38 C | 38 to 627 C |
+| [Aluminum 2014-T6](aluminum-2014-t6-mil-hdbk-5j/manifest.tsv) | 2796 | 72.4 | 0.33 | 157 at 25 C | -73 to 152 C |
+| [Aluminum 2219-T8](aluminum-2219-t8-mil-hdbk-5j/manifest.tsv) | 2851 | 72.4 | 0.33 | 122 at 25 C | -73 to 177 C |
+| [Aluminum 5052](aluminum-5052-mil-hdbk-5j/manifest.tsv) | 2685 | 69.6 | 0.33 | 137 at 22 C | -173 to 22 C |
+| [Aluminum 5083](aluminum-5083-mil-hdbk-5j/manifest.tsv) | 2657 | 70.3 | 0.33 | 118 at 25 C | that temperature only |
+| [Aluminum 7050-T7451](aluminum-7050-t7451-mil-hdbk-5j/manifest.tsv) | 2823 | 71.0 | 0.33 | 158 at 25 C | that temperature only |
+| [Cast aluminum 356-T6](aluminum-356-t6-cast-mil-hdbk-5j/manifest.tsv) | 2685 | 71.0 | 0.33 | 152 at 25 C | that temperature only |
+| [Cast aluminum A356-T6](aluminum-a356-t6-cast-mil-hdbk-5j/manifest.tsv) | 2685 | 71.7 | 0.33 | 152 at 25 C | that temperature only |
+| [Cast magnesium AZ91C-T6](magnesium-az91c-t6-cast-mil-hdbk-5j/manifest.tsv) | 1805 | 44.8 | 0.35 | 71.0 at 100 C | 100 to 300 C |
+| [Magnesium ZK60A](magnesium-zk60a-mil-hdbk-5j/manifest.tsv) | 1824 | 44.8 | 0.35 | 123 at 25 C | 21 to 147 C |
+| [Copper beryllium C17200, TF00](beryllium-copper-c17200-tf00-mil-hdbk-5j/manifest.tsv) | 8249 | 127.6 | 0.27 | 90.0 at 25 C | -73 to 177 C |
+
+The handbook states no uncertainty for any of these numbers. Beside other sources, X-750 lies within
+1 percent of NASA's table, 625 within 2 percent and 718 within 3 percent of the maker's; 5083 lies
+1 percent below NIST's curve. Three disagree more: NIST's cryogenic curve for 718 is 17 percent lower
+at 275 K, the maker of C17200 states 15 percent more, and castings of 356 and A356 measured at Oak
+Ridge conduct 4 and 7 percent better.
+
+A run outside a card's range is refused. The figures for 17-4PH, 15-5PH, Hastelloy X and A-286 start
+above room temperature, and the one for 5052 ends there. Strengths depend on temper and thickness and
+are not in the cards.
+
+```bash
+cargo run -p xtask -- matdb-catalog --search inconel-718-mil-hdbk-5j --property thermal-conductivity --at temperature=323.15
+```
+
 ## Brass at the temperatures of ordinary parts
 
 Two cards with the conductivities that Ho and others recommend in J. Phys. Chem.

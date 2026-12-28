@@ -1,0 +1,29 @@
+frankensim.matdb-source.v1
+observation	figure	Inconel 625; no condition named	MIL-HDBK-5J Figure 6.3.3.0, curves at the indicated temperature	Read from the scanned figure at 300 dots per inch, scaled by its frame, to about 0.5 percent of the axis. The handbook states no uncertainty. The maker states 9.8, 10.8 and 14.1 W/(m K) at 294, 366 and 589 K (bundle inconel-625-special-metals-2013); this curve lies within 2 percent of that.
+observation	expansion	Inconel 625; no condition named	MIL-HDBK-5J Figure 6.3.3.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
+observation	table	Inconel 625, sheet and plate, annealed	MIL-HDBK-5J Table 6.3.3.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card.
+curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	275:9.54,300:9.91,325:10.28,350:10.65,375:11.03,400:11.41,425:11.77,450:12.15,475:12.53,500:12.91,525:13.28,550:13.66,575:14.04,600:14.41,625:14.78,650:15.15,675:15.52,700:15.88,725:16.25,750:16.63,775:16.99,800:17.36,825:17.72,850:18.08,875:18.45,900:18.82,925:19.19,950:19.55,975:19.92,1000:20.28	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	275	1000	K
+curve	heat-capacity	figure	specific_heat_capacity	temperature	K	J/kg/K	275:404,300:411,325:417,350:423,375:429,400:435,425:441,450:447,475:453,500:461,525:467,550:473,575:480,600:486,625:492,650:498,675:505,700:510,725:518,750:524,775:530,800:537,825:543,850:549,875:556,900:562,925:568,950:574,975:581,1000:587	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	275	1000	K
+curve	mean-expansion	expansion	mean_expansion	source_range_end_temperature	K	K^-1	400:12.83e-6,425:12.88e-6,450:12.93e-6,475:12.98e-6,500:13.05e-6,525:13.12e-6,550:13.19e-6,575:13.26e-6,600:13.33e-6,625:13.41e-6,650:13.49e-6,675:13.58e-6,700:13.66e-6,725:13.75e-6,750:13.85e-6,775:13.94e-6,800:14.04e-6,825:14.14e-6,850:14.24e-6,875:14.35e-6,900:14.46e-6,925:14.57e-6,950:14.69e-6,975:14.81e-6,1000:14.94e-6	linear
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	source_range_end_temperature	400	1000	K
+validity	mean-expansion	source_reference_temperature	294.26	294.26	K
+scalar	density	table	density	8442	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K
+scalar	young-modulus	table	young_modulus	205.5	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	compression-modulus	table	compression_modulus	205.5	GPa	constant
+uncertainty	compression-modulus	unstated	-	-	-	-
+validity	compression-modulus	temperature	294	294	K
+scalar	shear-modulus	table	shear_modulus	81.4	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	table	poisson_ratio	0.28	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K

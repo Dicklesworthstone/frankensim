@@ -1,0 +1,29 @@
+frankensim.matdb-source.v1
+observation	figure	AISI 4130 low-alloy steel; the heat capacity is one curve for 4130 and 4340	MIL-HDBK-5J Figure 2.3.1.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid. The handbook states no uncertainty. The heat capacity is drawn from 200 F only, so the card gives none for a colder part. The card ends at 700 K, below the usual tempering temperatures.
+observation	expansion	AISI 4130 low-alloy steel; the heat capacity is one curve for 4130 and 4340	MIL-HDBK-5J Figure 2.3.1.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
+observation	table	AISI 4130 low-alloy steel, all wrought forms, quenched and tempered	MIL-HDBK-5J Table 2.3.1.0(g2), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card.
+curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	200:36.4,225:38.0,250:39.3,275:40.4,300:41.1,325:41.6,350:42.0,375:42.4,400:42.6,425:42.7,450:42.5,475:42.3,500:42.0,525:41.6,550:41.1,575:40.7,600:40.2,625:39.7,650:39.1,675:38.6,700:38.0	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	200	700	K
+curve	heat-capacity	figure	specific_heat_capacity	temperature	K	J/kg/K	367:457,375:460,400:471,425:480,450:488,475:496,500:504,525:515,550:528,575:541,600:554,625:566,650:579,675:593,700:605	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	367	700	K
+curve	mean-expansion	expansion	mean_expansion	source_range_end_temperature	K	K^-1	325:12.08e-6,350:12.33e-6,375:12.56e-6,400:12.78e-6,425:12.97e-6,450:13.13e-6,475:13.28e-6,500:13.41e-6,525:13.54e-6,550:13.67e-6,575:13.78e-6,600:13.87e-6,625:13.95e-6,650:14.04e-6,675:14.11e-6,700:14.18e-6	linear
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	source_range_end_temperature	325	700	K
+validity	mean-expansion	source_reference_temperature	294.26	294.26	K
+scalar	density	table	density	7833	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K
+scalar	young-modulus	table	young_modulus	199.9	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	compression-modulus	table	compression_modulus	199.9	GPa	constant
+uncertainty	compression-modulus	unstated	-	-	-	-
+validity	compression-modulus	temperature	294	294	K
+scalar	shear-modulus	table	shear_modulus	75.8	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	table	poisson_ratio	0.32	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K

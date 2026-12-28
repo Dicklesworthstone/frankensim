@@ -1,0 +1,29 @@
+frankensim.matdb-source.v1
+observation	figure	17-4PH precipitation-hardening stainless steel; the expansion curve is marked H900; the other two name no condition	MIL-HDBK-5J Figure 2.6.9.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid. The handbook states no uncertainty. The conductivity is drawn from 200 F only, so a part at room temperature gets none from this card. H1075 weighs 0.283 and H1150 0.284 lb/in3; the moduli are the same. The card ends at 700 K, below the ageing at 900 F.
+observation	expansion	17-4PH precipitation-hardening stainless steel; the expansion curve is marked H900; the other two name no condition	MIL-HDBK-5J Figure 2.6.9.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
+observation	table	17-4PH precipitation-hardening stainless steel, sheet, strip and plate, condition H900	MIL-HDBK-5J Table 2.6.9.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card.
+curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	367:17.26,375:17.39,400:17.76,425:18.13,450:18.50,475:18.90,500:19.26,525:19.63,550:20.01,575:20.38,600:20.76,625:21.13,650:21.51,675:21.90,700:22.25	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	367	700	K
+curve	heat-capacity	figure	specific_heat_capacity	temperature	K	J/kg/K	260:424,275:432,300:444,325:456,350:468,375:480,400:490,425:499,450:510,475:522,500:533,525:545,550:559,575:574,600:591,625:609,650:628,675:646,700:665	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	260	700	K
+curve	mean-expansion	expansion	mean_expansion	source_range_end_temperature	K	K^-1	325:10.54e-6,350:10.62e-6,375:10.70e-6,400:10.76e-6,425:10.84e-6,450:10.91e-6,475:10.99e-6,500:11.06e-6,525:11.14e-6,550:11.22e-6,575:11.29e-6,600:11.37e-6,625:11.43e-6,650:11.51e-6,675:11.58e-6,700:11.67e-6	linear
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	source_range_end_temperature	325	700	K
+validity	mean-expansion	source_reference_temperature	294.26	294.26	K
+scalar	density	table	density	7806	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K
+scalar	young-modulus	table	young_modulus	196.5	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	compression-modulus	table	compression_modulus	206.8	GPa	constant
+uncertainty	compression-modulus	unstated	-	-	-	-
+validity	compression-modulus	temperature	294	294	K
+scalar	shear-modulus	table	shear_modulus	77.2	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	table	poisson_ratio	0.27	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K

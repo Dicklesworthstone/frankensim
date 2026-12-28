@@ -1,0 +1,29 @@
+frankensim.matdb-source.v1
+observation	figure	2219 aluminum alloy; the conductivity curve is marked T8XX; the other two name no temper	MIL-HDBK-5J Figure 3.2.8.0, curves at the indicated temperature	Read from the coordinates of the PDF's vector drawing, scaled by its grid. The handbook states no uncertainty. The card ends at 450 K: above it the temper no longer holds.
+observation	expansion	2219 aluminum alloy; the conductivity curve is marked T8XX; the other two name no temper	MIL-HDBK-5J Figure 3.2.8.0, mean coefficient between 70 F and the indicated temperature	A mean over the whole range from 70 F (294.26 K), not the slope at a temperature.
+observation	table	2219 aluminum alloy, sheet and plate, T81 and T851	MIL-HDBK-5J Table 3.2.8.0(b1), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card.
+curve	conductivity	figure	thermal_conductivity	temperature	K	W/m/K	200:100.0,225:107.2,250:113.2,275:117.8,300:121.8,325:125.6,350:129.4,375:132.6,400:135.9,425:138.6,450:141.0	linear
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	200	450	K
+curve	heat-capacity	figure	specific_heat_capacity	temperature	K	J/kg/K	200:752,225:789,250:818,275:840,300:857,325:873,350:888,375:901,400:915,425:927,450:938	linear
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	200	450	K
+curve	mean-expansion	expansion	mean_expansion	source_range_end_temperature	K	K^-1	325:22.24e-6,350:22.48e-6,375:22.74e-6,400:23.00e-6,425:23.26e-6,450:23.52e-6	linear
+uncertainty	mean-expansion	unstated	-	-	-	-
+validity	mean-expansion	source_range_end_temperature	325	450	K
+validity	mean-expansion	source_reference_temperature	294.26	294.26	K
+scalar	density	table	density	2851	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K
+scalar	young-modulus	table	young_modulus	72.4	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	compression-modulus	table	compression_modulus	74.5	GPa	constant
+uncertainty	compression-modulus	unstated	-	-	-	-
+validity	compression-modulus	temperature	294	294	K
+scalar	shear-modulus	table	shear_modulus	27.6	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	table	poisson_ratio	0.33	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K

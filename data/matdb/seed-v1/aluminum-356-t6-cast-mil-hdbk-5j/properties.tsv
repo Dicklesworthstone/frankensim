@@ -1,0 +1,23 @@
+frankensim.matdb-source.v1
+observation	table	356.0 aluminum casting alloy, sand, investment and permanent mold castings, T6	MIL-HDBK-5J Table 3.9.4.0(b), room temperature, typical values	The table names no temperature for the density and the moduli; 294 K stands for its room temperature. Strengths depend on temper and thickness and are not in this card. The table gives the heat capacity at 212 F and the conductivity at 77 F. The handbook states no uncertainty. A measurement at Oak Ridge on 356-T6 (bundle aluminum-356-t6-cast-ornl-2017) gives 159 W/(m K) at 298 K, 4 percent more.
+scalar	conductivity	table	thermal_conductivity	152.3	W/m/K	constant
+uncertainty	conductivity	unstated	-	-	-	-
+validity	conductivity	temperature	298	298	K
+scalar	heat-capacity	table	specific_heat_capacity	963	J/kg/K	constant
+uncertainty	heat-capacity	unstated	-	-	-	-
+validity	heat-capacity	temperature	373	373	K
+scalar	density	table	density	2685	kg/m3	constant
+uncertainty	density	unstated	-	-	-	-
+validity	density	temperature	294	294	K
+scalar	young-modulus	table	young_modulus	71.0	GPa	constant
+uncertainty	young-modulus	unstated	-	-	-	-
+validity	young-modulus	temperature	294	294	K
+scalar	compression-modulus	table	compression_modulus	71.0	GPa	constant
+uncertainty	compression-modulus	unstated	-	-	-	-
+validity	compression-modulus	temperature	294	294	K
+scalar	shear-modulus	table	shear_modulus	26.5	GPa	constant
+uncertainty	shear-modulus	unstated	-	-	-	-
+validity	shear-modulus	temperature	294	294	K
+scalar	poisson-ratio	table	poisson_ratio	0.33	1	constant
+uncertainty	poisson-ratio	unstated	-	-	-	-
+validity	poisson-ratio	temperature	294	294	K
