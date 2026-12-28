@@ -993,44 +993,22 @@ pub fn resolve_conduction_interface_pairs(
             let Some((from_slot, to_slot, from_source, to_source)) = orientation else {
                 continue;
             };
-            let mut interface_rows: Vec<&IndexedConductionSourceFace> = index
-                .get(interface)
-                .map(|rows| {
-                    rows.iter()
-                        .filter(|row| source_contains_triangle(row, candidate_coords))
-                        .collect()
-                })
-                .unwrap_or_default();
-            if interface_rows.is_empty()
-                && let Some(rows) = index.get(interface)
-            {
-                let patch = match coplanar_patch_sources(rows, candidate_coords, None, interface) {
-                    Ok(v) => v,
+            // A selector can include both sides of the joint. Recover the
+            // covering patch separately for each normal, even when only one
+            // side needs a different triangulation from the imported one.
+            let mut interface_sources = Vec::new();
+            for slot in [from_slot, to_slot] {
+                let normal = mesh.boundary()[slot].outward_normal;
+                match unique_oriented_source(&index, interface, candidate_coords, normal) {
+                    Ok(Some(source)) => interface_sources.push(source),
+                    Ok(None) => {}
                     Err(violation) => {
                         result.violations.push(violation);
                         return result;
                     }
-                };
-                // Keep one canonical largest-overlap face per distinct source identity so a
-                // subdivided coplanar CAD interface is neither missed nor treated as duplicate.
-                let mut by_identity: BTreeMap<(&str, &str), (&IndexedConductionSourceFace, f64)> =
-                    BTreeMap::new();
-                for (row, area) in patch {
-                    let key = (
-                        row.source.artifact.as_str(),
-                        row.source.source_identity.as_str(),
-                    );
-                    let replace = by_identity.get(&key).is_none_or(|(prev, prev_area)| {
-                        area > *prev_area
-                            || (area == *prev_area && row.source.face < prev.source.face)
-                    });
-                    if replace {
-                        by_identity.insert(key, (row, area));
-                    }
                 }
-                interface_rows = by_identity.into_values().map(|(row, _)| row).collect();
             }
-            if interface_rows.is_empty() {
+            if interface_sources.is_empty() {
                 result.violations.push(violation(
                     "project-conduction-interface-selector-miss",
                     format!(
@@ -1041,23 +1019,8 @@ pub fn resolve_conduction_interface_pairs(
                 ));
                 return result;
             }
-            let mut interface_sources = interface_rows
-                .iter()
-                .map(|row| row.source.clone())
-                .collect::<Vec<_>>();
             interface_sources.sort();
             interface_sources.dedup();
-            if interface_sources.len() > 2 {
-                result.violations.push(violation(
-                    "project-conduction-interface-selector-ambiguous",
-                    format!(
-                        "interface `{interface}` selects {} source faces for one exact geometric triangle",
-                        interface_sources.len()
-                    ),
-                    "select one shared CAD face or the two explicit duplicated traces; model higher-order junctions separately",
-                ));
-                return result;
-            }
             claims.push(ResolvedConductionInterfacePair {
                 interface: interface.to_string(),
                 from_region: from.to_string(),
@@ -1071,18 +1034,23 @@ pub fn resolve_conduction_interface_pairs(
         }
         match claims.as_slice() {
             [] => {
-                let side_a_region = unique_containing_region_token(
+                let side_a = unique_containing_region(
                     &index,
                     candidate_coords,
                     mesh.boundary()[candidate.side_a].outward_normal,
-                )
-                .unwrap_or_else(|| "<unresolved>".to_string());
-                let side_b_region = unique_containing_region_token(
+                );
+                let side_b = unique_containing_region(
                     &index,
                     candidate_coords,
                     mesh.boundary()[candidate.side_b].outward_normal,
-                )
-                .unwrap_or_else(|| "<unresolved>".to_string());
+                );
+                let token = |owner: Option<(&str, EntityId)>| {
+                    owner.map_or_else(|| "<unresolved>".to_string(), |(_, id)| id.token())
+                };
+                let owners = match (side_a, side_b) {
+                    (Some((a, _)), Some((b, _))) => format!("`{a}` and `{b}`"),
+                    _ => "the two owning regions".to_string(),
+                };
                 let mut considered_interfaces = declarations
                     .iter()
                     .map(|(interface, _, _)| *interface)
@@ -1093,12 +1061,12 @@ pub fn resolve_conduction_interface_pairs(
                     format!(
                         "coincident conduction boundary slots {} (region {}) and {} (region {}) have no uniquely oriented declared scenario interface; interface candidates considered: {:?}",
                         candidate.side_a,
-                        side_a_region,
+                        token(side_a),
                         candidate.side_b,
-                        side_b_region,
+                        token(side_b),
                         considered_interfaces,
                     ),
-                    "declare and geometrically assign the interface between the two owning regions; no contact law is inferred",
+                    format!("declare and geometrically assign the interface between {owners}; no contact law is inferred"),
                 ));
                 return result;
             }
@@ -1829,14 +1797,43 @@ mod containment_tests {
         };
         // Unit square on z = 0.0032 triangulated along (0,0)-(1,1).
         let rows = vec![
-            make_row(0, [[0.0, 0.0, 0.0032], [1.0, 0.0, 0.0032], [1.0, 1.0, 0.0032]]),
-            make_row(1, [[0.0, 0.0, 0.0032], [1.0, 1.0, 0.0032], [0.0, 1.0, 0.0032]]),
+            make_row(
+                0,
+                [[0.0, 0.0, 0.0032], [1.0, 0.0, 0.0032], [1.0, 1.0, 0.0032]],
+            ),
+            make_row(
+                1,
+                [[0.0, 0.0, 0.0032], [1.0, 1.0, 0.0032], [0.0, 1.0, 0.0032]],
+            ),
         ];
         // Flipped diagonal triangle (1,0)-(0,1)-(0,0) spans BOTH source triangles on z = 0.0032.
         let flipped = [[0.0, 0.0, 0.0032], [1.0, 0.0, 0.0032], [0.0, 1.0, 0.0032]];
-        let res = coplanar_patch_sources(&rows, flipped, Some([0.0, 0.0, 1.0]), "substrate")
+        let up = [0.0, 0.0, 1.0];
+        let down = [0.0, 0.0, -1.0];
+        let res = coplanar_patch_sources(&rows, flipped, up, "substrate")
             .expect("flipped coplanar diagonal succeeds");
-        assert_eq!(res.len(), 2, "must match both halves of the subdivided quad");
+        assert_eq!(
+            res.len(),
+            2,
+            "must match both halves of the subdivided quad"
+        );
+
+        // Two closed solids share the plane. Each covers it once, including
+        // when the extracted triangle spans both original faces.
+        let mut both = rows.clone();
+        for mut face in rows.clone() {
+            face.outward = down;
+            face.coordinates.swap(1, 2);
+            face.source.face += 2;
+            both.push(face);
+        }
+        for (normal, first) in [(up, 0), (down, 2)] {
+            let side = coplanar_patch_sources(&both, flipped, normal, "joint").unwrap();
+            assert_eq!(side.len(), 2);
+            assert_eq!(side[0].0.source.face, first);
+        }
+        both.push(rows[0].clone());
+        assert!(coplanar_patch_sources(&both, flipped, up, "joint").is_err());
 
         // Off-plane by 1 ULP must be rejected fail-closed.
         let off_plane = [
@@ -1844,15 +1841,25 @@ mod containment_tests {
             [1.0, 0.0, 0.0032],
             [0.0, 1.0, 0.0032_f64.next_up()],
         ];
-        let res_off = coplanar_patch_sources(&rows, off_plane, Some([0.0, 0.0, 1.0]), "substrate")
+        let res_off = coplanar_patch_sources(&rows, off_plane, up, "substrate")
             .expect("off-plane does not error");
         assert!(res_off.is_empty(), "off-plane triangle must never match");
 
         // Overhanging outside the patch must be rejected.
         let overhang = [[0.0, 0.0, 0.0032], [1.5, 0.0, 0.0032], [0.0, 1.0, 0.0032]];
-        let res_over = coplanar_patch_sources(&rows, overhang, Some([0.0, 0.0, 1.0]), "substrate")
+        let res_over = coplanar_patch_sources(&rows, overhang, up, "substrate")
             .expect("overhang does not error");
         assert!(res_over.is_empty(), "overhanging triangle must never match");
+
+        // A missing interface must still identify the owners of a retiled face.
+        let mut index = super::BTreeMap::from([("substrate".to_string(), rows)]);
+        let owner = super::unique_containing_region;
+        assert_eq!(owner(&index, flipped, up), Some(("substrate", sub_id)));
+        assert_eq!(owner(&index, flipped, down), None);
+        assert_eq!(owner(&index, off_plane, up), None);
+        assert_eq!(owner(&index, overhang, up), None);
+        index.insert("substrate".to_string(), both);
+        assert_eq!(owner(&index, flipped, up), None);
     }
 }
 
@@ -1873,7 +1880,7 @@ fn unique_oriented_source(
         .collect::<Vec<_>>();
     match matching.as_slice() {
         [] => {
-            let patch = coplanar_patch_sources(rows, candidate, Some(outward_normal), entity)?;
+            let patch = coplanar_patch_sources(rows, candidate, outward_normal, entity)?;
             if patch.is_empty() {
                 return Ok(None);
             }
@@ -1919,7 +1926,7 @@ fn unique_oriented_source(
 fn coplanar_patch_sources<'a>(
     rows: &'a [IndexedConductionSourceFace],
     candidate: [[f64; 3]; 3],
-    outward_normal: Option<[f64; 3]>,
+    outward_normal: [f64; 3],
     entity: &str,
 ) -> Result<Vec<(&'a IndexedConductionSourceFace, f64)>, Violation> {
     let cand_normal = cross3(
@@ -1933,15 +1940,21 @@ fn coplanar_patch_sources<'a>(
     let coplanar: Vec<&IndexedConductionSourceFace> = rows
         .iter()
         .filter(|row| {
-            if let Some(out) = outward_normal
-                && dot3(row.outward, out) <= 0.0
-            {
+            if dot3(row.outward, outward_normal) <= 0.0 {
                 return false;
             }
             candidate.iter().all(|pt| {
-                orient3d_preflight(row.coordinates[0], row.coordinates[1], row.coordinates[2], *pt)
-                    && orient3d(row.coordinates[0], row.coordinates[1], row.coordinates[2], *pt)
-                        == Sign::Zero
+                orient3d_preflight(
+                    row.coordinates[0],
+                    row.coordinates[1],
+                    row.coordinates[2],
+                    *pt,
+                ) && orient3d(
+                    row.coordinates[0],
+                    row.coordinates[1],
+                    row.coordinates[2],
+                    *pt,
+                ) == Sign::Zero
             })
         })
         .collect();
@@ -2030,9 +2043,8 @@ fn clip_polygon_by_ccw_triangle(subject: &[[f64; 2]], clip_tri: &[[f64; 2]; 3]) 
         let e0 = clip_tri[edge];
         let e1 = clip_tri[(edge + 1) % 3];
         let edge_vec = [e1[0] - e0[0], e1[1] - e0[1]];
-        let side = |p: [f64; 2]| -> f64 {
-            edge_vec[0] * (p[1] - e0[1]) - edge_vec[1] * (p[0] - e0[0])
-        };
+        let side =
+            |p: [f64; 2]| -> f64 { edge_vec[0] * (p[1] - e0[1]) - edge_vec[1] * (p[0] - e0[0]) };
         let mut next = Vec::with_capacity(poly.len() + 1);
         if poly.is_empty() {
             break;
@@ -2064,25 +2076,30 @@ fn clip_polygon_by_ccw_triangle(subject: &[[f64; 2]], clip_tri: &[[f64; 2]; 3]) 
     poly
 }
 
-fn unique_containing_region_token(
+fn unique_containing_region(
     index: &BTreeMap<String, Vec<IndexedConductionSourceFace>>,
     candidate: [[f64; 3]; 3],
     outward_normal: [f64; 3],
-) -> Option<String> {
-    let mut tokens = BTreeSet::new();
-    for rows in index.values() {
-        for row in rows {
-            if row.entity_id.kind() == EntityKind::Region
-                && dot3(row.outward, outward_normal) > 0.0
-                && source_contains_triangle(row, candidate)
-            {
-                tokens.insert(row.entity_id.token());
+) -> Option<(&str, EntityId)> {
+    let mut owner = None;
+    for (name, rows) in index {
+        let id = rows.first()?.entity_id;
+        if id.kind() != EntityKind::Region {
+            continue;
+        }
+        // Use the same geometric evidence as a declaration. If any candidate
+        // is ambiguous, do not guess a region for this side of the diagnostic.
+        if unique_oriented_source(index, name, candidate, outward_normal)
+            .ok()?
+            .is_some()
+        {
+            if owner.is_some() {
+                return None;
             }
+            owner = Some((name.as_str(), id));
         }
     }
-    let mut tokens = tokens.into_iter();
-    let token = tokens.next()?;
-    tokens.next().is_none().then_some(token)
+    owner
 }
 
 fn conduction_interface_cancelled(stage: &'static str) -> Violation {

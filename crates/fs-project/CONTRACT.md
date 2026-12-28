@@ -498,10 +498,15 @@ bindings; it runs no solves and admits no scenarios itself.
   region's covering face winding must agree with its
   `ConductionMesh` boundary slot's outward normal. Every exact coincident
   matching-P1 pair reported by `fs_conduction::ThermalInterfaces` must be
-  claimed by exactly one declared interface; that interface's own selector
-  must select a face containing the same triangle. A body may take part in
+  claimed by exactly one declared interface. Its selector must cover the
+  same triangle on one or both sides. For a change of diagonal the projected
+  area check runs separately on each outward orientation. Opposing traces
+  do not add to the coverage of a single side. A body may take part in
   several interfaces: a trace with only one side in an interface's two bodies
-  is another interface's to claim. Every declared interface
+  is another interface's to claim. Missing-interface diagnostics use the
+  same oriented coverage test for each region, including retriangulated
+  patches. When both owners are unique the fix names the declared regions.
+  Every declared interface
   must lower at least once. Success retains the oriented `from`/`to` slots
   plus covering source artifact/source-identity/face ordinals for both
   regions and the interface selector. It does not select a card or
