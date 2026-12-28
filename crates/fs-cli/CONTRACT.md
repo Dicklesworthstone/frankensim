@@ -521,7 +521,9 @@ The report always carries three arrays, empty when unused.
   - `gmd_validity`: `closes`, `no_current` or `indeterminate`, or
     `leaves_bundle` with
     `loop_inductance_checks:
-    unsupported_configuration(remote_return_inductive_coupling)`;
+    unsupported_configuration(remote_return_inductive_coupling)`. A line whose
+    currents are only the rounding of the solve is `no_current` with a null
+    imbalance (fs-acnet's `solved_gmd_validity`);
   - a `no_claim`.
 - `remote_returns[]`, each labelled
   `remote_return_inductance: bound_resistive_only`.

@@ -925,3 +925,139 @@ fn labels_and_gmd_validity() {
         &format!("{none:?}; {zero_tolerance:?}; {nan:?}; {free:?}"),
     );
 }
+
+/// A 120 V source feeds a loaded pair and an unloaded one of `idle_m` metres.
+/// Returns the largest node voltage and the conductor currents of both.
+fn loaded_and_idle(idle_m: f64) -> (f64, Vec<C64>, Vec<C64>) {
+    let stretch = |id: &str, length_m: f64, from: [&str; 2], to: [&str; 2]| {
+        segment_impedance(&pair(RHO_20), length_m, 60.0)
+            .unwrap()
+            .series_element(id, names(&from), names(&to))
+            .unwrap()
+    };
+    let between = |id: &str, a: &str, b: &str, ohm: f64| Element {
+        id: id.into(),
+        kind: ElementKind::Impedance {
+            a: a.into(),
+            b: b.into(),
+            z: C64::from_re(ohm),
+        },
+    };
+    let report = run(&NetworkSpec {
+        frequency_hz: 60.0,
+        convention: PhasorConvention::ACNET,
+        reference: "gnd".into(),
+        nodes: names(&["emf", "src", "gnd", "ld_l", "ld_n", "off_l", "off_n"]),
+        elements: vec![
+            Element {
+                id: "source".into(),
+                kind: ElementKind::IdealSource {
+                    pos: "emf".into(),
+                    neg: "gnd".into(),
+                    emf: C64::new(120.0, 0.0),
+                },
+            },
+            between("supply", "emf", "src", 0.02),
+            stretch("loaded", ONE_WAY, ["src", "gnd"], ["ld_l", "ld_n"]),
+            between("load", "ld_l", "ld_n", 6.0),
+            stretch("idle", idle_m, ["src", "gnd"], ["off_l", "off_n"]),
+        ],
+    });
+    let largest = report
+        .node_voltages
+        .iter()
+        .fold(0.0_f64, |m, n| m.max(n.voltage.abs()));
+    let loaded = currents(&report, "loaded")[..2].to_vec();
+    let idle = currents(&report, "idle")[..2].to_vec();
+    (largest, loaded, idle)
+}
+
+#[test]
+fn rounding_in_an_idle_segment_is_no_current() {
+    let lengths = [0.7, 3.1, 9.3, 12.5, 17.1, 21.3, 30.0, 61.7];
+    let mut misread = 0;
+    let mut largest_noise = 0.0_f64;
+    for metres in lengths {
+        let (voltage, loaded, idle) = loaded_and_idle(metres);
+        let segment = segment_impedance(&pair(RHO_20), metres, 60.0).unwrap();
+        let floor = segment.idle_current_a(voltage);
+        let noise = idle.iter().fold(0.0_f64, |m, i| m.max(i.abs()));
+        largest_noise = largest_noise.max(noise / floor);
+        misread += usize::from(matches!(
+            gmd_validity(&idle, 1e-8),
+            Ok(GmdValidity::LeavesBundle { .. })
+        ));
+        let read = segment.solved_gmd_validity(&idle, voltage, 1e-8);
+        verdict(
+            "idle_segment_has_no_current",
+            read == Ok(GmdValidity::NoCurrent) && noise < 0.1 * floor && floor < 1e-6,
+            &format!("{metres} m: {read:?}; {noise:e} A against {floor:e} A"),
+        );
+        // The segment beside it carries its load and closes.
+        let read = segment_impedance(&pair(RHO_20), ONE_WAY, 60.0)
+            .unwrap()
+            .solved_gmd_validity(&loaded, voltage, 1e-8);
+        verdict(
+            "loaded_segment_closes",
+            matches!(read, Ok(GmdValidity::Closes { .. })),
+            &format!("{read:?}"),
+        );
+    }
+    // The currents alone do not tell an idle segment from a return outside it.
+    verdict(
+        "idle_segment_without_its_voltage",
+        misread > 0,
+        &format!(
+            "{misread} of {} idle segments read as leaving the bundle; largest noise {largest_noise:e} of the level",
+            lengths.len()
+        ),
+    );
+}
+
+#[test]
+fn a_current_above_the_idle_level_is_judged() {
+    let segment = segment_impedance(&pair(RHO_20), ONE_WAY, 60.0).unwrap();
+    let floor = segment.idle_current_a(120.0);
+    let one_sided = |amps: f64| [C64::from_re(amps), C64::ZERO];
+    let below = segment.solved_gmd_validity(&one_sided(0.5 * floor), 120.0, 1e-8);
+    let above = segment.solved_gmd_validity(&one_sided(2.0 * floor), 120.0, 1e-8);
+    // The level follows the network's voltage and the segment's impedance.
+    let shorter = segment_impedance(&pair(RHO_20), 0.1 * ONE_WAY, 60.0)
+        .unwrap()
+        .idle_current_a(120.0);
+    verdict(
+        "idle_level",
+        below == Ok(GmdValidity::NoCurrent)
+            && matches!(above, Ok(GmdValidity::LeavesBundle { .. }))
+            && (segment.idle_current_a(240.0) / floor - 2.0).abs() < 1e-12
+            && shorter > 5.0 * floor,
+        &format!("{floor:e} A: below {below:?}, above {above:?}; {shorter:e} A at a tenth"),
+    );
+    // A dead network has no current, and nothing else is let through by the level.
+    let dead = segment.solved_gmd_validity(&[C64::ZERO, C64::ZERO], 0.0, 1e-8);
+    let nan = segment.solved_gmd_validity(&[C64::ONE, C64::new(f64::NAN, 0.0)], 120.0, 1e-8);
+    let voltage = segment.solved_gmd_validity(&one_sided(1.0), f64::INFINITY, 1e-8);
+    let tolerance = segment.solved_gmd_validity(&[C64::ZERO, C64::ZERO], 120.0, 0.0);
+    verdict(
+        "idle_level_refusals",
+        dead == Ok(GmdValidity::NoCurrent)
+            && nan
+                == Err(LineError::NonFinite {
+                    field: "currents",
+                    segment: Some(1),
+                })
+            && voltage
+                == Err(LineError::NonFinite {
+                    field: "largest_voltage_v",
+                    segment: None,
+                })
+            && matches!(
+                tolerance,
+                Err(LineError::NotPositive {
+                    field: "tolerance",
+                    ..
+                })
+            ),
+        &format!("{dead:?}; {nan:?}; {voltage:?}; {tolerance:?}"),
+    );
+}

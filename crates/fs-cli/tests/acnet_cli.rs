@@ -5215,3 +5215,61 @@ fn preparation_refusals_carry_stable_codes() {
         "documents the kind and the block",
     );
 }
+
+/// Two lines from one 120 V source: `running` feeds 1,500 W and `idle` a load
+/// at zero demand, with an equipment conductor beside its neutral.
+fn idle_request(card: &str, idle_m: f64) -> String {
+    let [a, b, c] = [
+        wire(card, 333.15, Some([0.0, 0.0])),
+        wire(card, 333.15, Some([SPACING, 0.0])),
+        wire(card, 333.15, Some([2.0 * SPACING, 0.0])),
+    ];
+    let load = |id: &str, a: &str, b: &str, watts: f64| {
+        format!(
+            r#"{{"id":"{id}","kind":"zip_load","a":"{a}","b":"{b}","v_ref_v":120,"s_ref_va":[{watts:?},0],"zip_p":[0,0,1],"zip_q":[1,0,0],"v_min_v":50}}"#
+        )
+    };
+    format!(
+        r#"{{"schema":"frankensim.acnet.request.v1","frequency_hz":60,
+  "convention":{{"time_sign":"plus_j_omega_t","amplitude":"rms"}},
+  "reference":"gnd","nodes":["gnd","s","on_l","on_n","off_l","off_n","off_g"],
+  "tolerances":{{"bundle_current_imbalance":1e-8}},
+  "elements":[
+    {{"id":"vs","kind":"thevenin_source","pos":"s","neg":"gnd","emf":[120,0],"z":[0.01,0.02]}},
+    {{"id":"running","kind":"line","from":["s","gnd"],"to":["on_l","on_n"],"length_m":13.7,
+      "raceway":"nonmetallic","arrangement":{{"kind":"explicit"}},"conductors":[{a},{b}]}},
+    {{"id":"idle","kind":"line","from":["s","gnd","gnd"],"to":["off_l","off_n","off_g"],"length_m":{idle_m:?},
+      "raceway":"nonmetallic","arrangement":{{"kind":"explicit"}},"conductors":[{a},{b},{c}]}},
+    {},
+    {}
+  ],
+  "nonlinear":{{"voltage_tol_v":1e-7,"power_tol_va":1e-4,"fixed_point_max_iterations":400,"anderson_depth":3,"newton_max_iterations":40}}}}"#,
+        load("on", "on_l", "on_n", 1500.0),
+        load("off", "off_l", "off_n", 0.0),
+    )
+}
+
+#[test]
+fn a_line_to_a_load_at_zero_demand_carries_no_current() {
+    let (pack, card) = card_pack();
+    for idle_m in [9.3_f64, 21.3, 30.0] {
+        let name = format!("line_idle_{}", idle_m.to_bits());
+        let out = run_line(&write(&name, &idle_request(&card, idle_m)), &[&pack]);
+        let s = &out.stdout;
+        let line = |id: &str| {
+            let at = s.find(&format!("{{\"id\":\"{id}\",\"length_m\":"));
+            at.map_or("", |at| {
+                &s[at..at + s[at..].find("\"no_claim\"").unwrap_or(0)]
+            })
+        };
+        let (idle, running) = (line("idle"), line("running"));
+        verdict(
+            "line/idle-has-no-current",
+            out.exit_code == 0
+                && idle.contains("\"bundle_current_imbalance\":null")
+                && idle.contains("\"gmd_validity\":{\"state\":\"no_current\",\"tolerance\":1e-8}")
+                && running.contains("\"gmd_validity\":{\"state\":\"closes\",\"tolerance\":1e-8}"),
+            &format!("{idle_m} m, exit {}: {} {idle}", out.exit_code, out.stderr),
+        );
+    }
+}

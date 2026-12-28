@@ -36,8 +36,7 @@ use crate::json_read::JsonValue as J;
 use crate::material_state_input::{coordinates, require_mentioned};
 use fs_acnet::line::{
     BundleConductor, GmdValidity, Label, LineError, SegmentImpedance, Stranding, cradled_positions,
-    flat_positions, gmd_validity, remote_return_bound, segment_impedance, touching_pitch,
-    triplexed_positions,
+    flat_positions, remote_return_bound, segment_impedance, touching_pitch, triplexed_positions,
 };
 use fs_acnet::{AcNetError, Element, ElementCurrents, ElementKind, NetworkReport};
 use fs_blake3::ContentHash;
@@ -643,12 +642,23 @@ fn gmd_json(
             format!("{{\"state\":\"indeterminate\",\"tolerance\":{tolerance_json}}}"),
         ));
     };
-    let validity = gmd_validity(&currents[..k.min(currents.len())], tolerance).map_err(|e| {
-        refused(
-            "acnet.non_finite_report",
-            format!("line {}: GMD validity: {e}", segment.id),
+    let largest_voltage_v = report
+        .node_voltages
+        .iter()
+        .fold(0.0_f64, |m, n| m.max(n.voltage.abs()));
+    let validity = segment
+        .impedance
+        .solved_gmd_validity(
+            &currents[..k.min(currents.len())],
+            largest_voltage_v,
+            tolerance,
         )
-    })?;
+        .map_err(|e| {
+            refused(
+                "acnet.non_finite_report",
+                format!("line {}: GMD validity: {e}", segment.id),
+            )
+        })?;
     let imbalance_path = format!("{path}.bundle_current_imbalance");
     Ok(match validity {
         GmdValidity::Closes { imbalance } => (

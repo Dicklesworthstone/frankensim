@@ -782,6 +782,13 @@ execution contexts).
       then `unsupported_configuration(remote_return_inductive_coupling)`
       until B-W2-LINE-REMOTE.
     - `NoCurrent` when every current is zero.
+  - `SegmentImpedance::solved_gmd_validity(&currents, largest_voltage_v,
+    tolerance)`: the same check of a solve's currents, where currents all at
+    or below `idle_current_a(largest_voltage_v)` are `NoCurrent`. That level
+    is what `IDLE_CURRENT_ROUNDINGS` = 1024 roundings of the network's
+    largest node voltage drive through the segment's own impedance. A solve
+    leaves a few of them in a segment without a load, and those currents
+    close on nothing.
 
 - `solve_nonlinear(&NetworkSpec, &NonlinearControls, &Cx) ->
   Result<NonlinearReport, AcNetError>` (B-W1-ACNET-04A slices 1 and 2,
@@ -1850,7 +1857,10 @@ three-limb unit without its data, and that data on single-phase units.
   - App. B.3's closing pair passes the check;
   - a fault returning partly through a remote bond stamped as the bound
     fails it, with the imbalance equal to `|I_remote| / max |i|`;
-  - zero currents give `NoCurrent`, and the refusals are typed.
+  - zero currents give `NoCurrent`, and the refusals are typed;
+  - eight unloaded segments beside a loaded one give `NoCurrent`, where
+    their currents alone read as leaving the bundle, and a one-sided
+    current above the idle level is judged.
 
 `tests/nonlinear.rs` (B-W1-ACNET-04A slices 1 and 2) logs one JSONL
 verdict per case:

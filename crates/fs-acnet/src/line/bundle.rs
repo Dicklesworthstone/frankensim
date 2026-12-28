@@ -101,7 +101,61 @@ pub struct SegmentImpedance {
     pub stranding: Vec<Option<Stranding>>,
 }
 
+/// How many roundings of the network's largest voltage a current may amount
+/// to and still not be told from none ([`SegmentImpedance::idle_current_a`]).
+/// A solve leaves a few of them in an idle segment. At 120 V this many drive
+/// 0.03 microampere through a milliohm.
+pub const IDLE_CURRENT_ROUNDINGS: f64 = 1024.0;
+
 impl SegmentImpedance {
+    /// The largest current that rounding can leave in an idle conductor of
+    /// this segment, in a network whose largest node voltage is
+    /// `largest_voltage_v`: what [`IDLE_CURRENT_ROUNDINGS`] roundings of that
+    /// voltage drive through the segment's own impedance. Zero for a singular
+    /// impedance, which no solve carries.
+    #[must_use]
+    pub fn idle_current_a(&self, largest_voltage_v: f64) -> f64 {
+        let k = self.conductors();
+        let Some(admittance) = crate::solve::invert(&self.z_ohm, k) else {
+            return 0.0;
+        };
+        let largest_row = admittance
+            .chunks(k.max(1))
+            .map(|row| row.iter().map(|y| y.abs()).sum::<f64>())
+            .fold(0.0_f64, f64::max);
+        IDLE_CURRENT_ROUNDINGS * f64::EPSILON * largest_voltage_v.abs() * largest_row
+    }
+
+    /// [`gmd_validity`] of this segment's solved currents, where currents all
+    /// at or below [`SegmentImpedance::idle_current_a`] are
+    /// [`GmdValidity::NoCurrent`]. A segment without a load still has the
+    /// rounding of its end voltages in its conductors, and those currents
+    /// close on nothing.
+    ///
+    /// # Errors
+    /// Those of [`gmd_validity`], and [`LineError::NonFinite`] for a
+    /// non-finite voltage.
+    pub fn solved_gmd_validity(
+        &self,
+        currents: &[C64],
+        largest_voltage_v: f64,
+        tolerance: f64,
+    ) -> Result<GmdValidity, LineError> {
+        let validity = gmd_validity(currents, tolerance)?;
+        if !largest_voltage_v.is_finite() {
+            return Err(LineError::NonFinite {
+                field: "largest_voltage_v",
+                segment: None,
+            });
+        }
+        let idle = self.idle_current_a(largest_voltage_v);
+        Ok(if currents.iter().all(|i| i.abs() <= idle) {
+            GmdValidity::NoCurrent
+        } else {
+            validity
+        })
+    }
+
     /// Number of conductors `k`.
     #[must_use]
     pub fn conductors(&self) -> usize {
@@ -399,7 +453,8 @@ pub enum GmdValidity {
         /// The tolerance it exceeds.
         tolerance: f64,
     },
-    /// Every current is zero: nothing to check.
+    /// Every current is zero, or no larger than rounding leaves in an idle
+    /// segment ([`SegmentImpedance::solved_gmd_validity`]): nothing to check.
     NoCurrent,
 }
 
