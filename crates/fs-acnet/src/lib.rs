@@ -236,7 +236,13 @@ pub use xr::{
 /// Crate version, for provenance stamping.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The threads a dense factor inside the closure may use, one if undeclared. No
+/// result depends on it.
+pub use fs_la::eigen_complex::with_lu_workers;
+
 /// Largest dense system (unknown node groups) the `DenseLu` backend admits.
+/// A factor of 2,000 unknowns took a median 1.3 s on four workers and 4.1 s on
+/// one; 4,000 took 9.1 s and 33 s (`tests/dense_bench.rs`, one shared host).
 /// Above it a network is factored by `SparseLdlt`, and what needs a dense
 /// matrix of its own (the constraint-stamped solve, Newton's Jacobian, a
 /// traced load family) is refused with [`AcNetError::TooLarge`].

@@ -1081,9 +1081,13 @@ const STREAM: StreamKey = StreamKey {
     iteration: 0,
 };
 
+/// The most threads the verb's dense factors use.
+const MAX_WORKERS: usize = 4;
+
 /// `f` run in the verb's execution context.
 fn in_cx<T>(f: impl FnOnce(&Cx<'_>) -> T) -> T {
     let gate = CancelGate::new();
+    let workers = std::thread::available_parallelism().map_or(1, |n| n.get().min(MAX_WORKERS));
     ArenaPool::new(ArenaConfig::default()).scope(|arena| {
         let cx = Cx::new(
             &gate,
@@ -1092,7 +1096,7 @@ fn in_cx<T>(f: impl FnOnce(&Cx<'_>) -> T) -> T {
             Budget::INFINITE,
             ExecMode::Deterministic,
         );
-        f(&cx)
+        fs_acnet::with_lu_workers(workers, || f(&cx))
     })
 }
 

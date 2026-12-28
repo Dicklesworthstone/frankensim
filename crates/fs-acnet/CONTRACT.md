@@ -1293,7 +1293,8 @@ and at every bisection, and before each report. The Newton factorization
 when it returns. All of them pass
 `Cx::is_cancel_requested` into the `fs-la`
 factorization and solve, which poll at every pivot and solve row,
-including the fault's small dense solve. The sparse backend passes it into
+including the fault's small dense solve; between two polls at most one block's
+update runs, about 64 (n - k)^2 complex updates shared by the workers. The sparse backend passes it into
 the ordering, the symbolic and the numeric factorization, and polls before
 each solve, which itself has no poll. Cancellation returns
 `AcNetError::Cancelled` and publishes no partial result. `prepare_fault`
@@ -1321,6 +1322,25 @@ contains no `unsafe`.
 ## Feature flags
 
 None.
+
+## Dense factor cost (B-W1-ACNET-08)
+
+Dense factors use fs-la's blocked elimination on the threads declared by
+`with_lu_workers` (one if undeclared; the `acnet` verb declares up to four). The
+bits are those of the row-by-row elimination for every worker count. Medians of
+five factors of a full complex symmetric matrix, optimized build, one shared
+64-CPU x86-64 host, 2026-12-22 (`tests/dense_bench.rs`):
+
+| n | row by row [s] | blocked, 1 worker [s] | blocked, 4 workers [s] |
+| ---: | ---: | ---: | ---: |
+| 500 | 0.093 | 0.068 | 0.032 |
+| 1,000 | 0.731 | 0.523 | 0.183 |
+| 2,000 | 6.104 | 4.146 | 1.264 |
+| 4,000 | not run | 32.98 | 9.086 |
+
+`DENSE_N_MAX` stays 2,048: a nonlinear solve factors many times, and each
+doubling costs about eight times as much. These times describe that host and gate
+nothing.
 
 ## Conformance tests
 

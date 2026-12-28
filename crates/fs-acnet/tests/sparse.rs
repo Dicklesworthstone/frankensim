@@ -21,7 +21,7 @@ use fs_acnet::{
     AcNetError, BackendKind, ConditionMethod, ContinuationControls, DENSE_N_MAX, Element,
     ElementKind, FaultBranch, NetworkReport, NetworkSpec, NonlinearControls, NonlinearStage,
     PhasorConvention, TerminalCurrent, assemble, factor, factor_with_backend, solve,
-    solve_nonlinear, trace_load_family,
+    solve_nonlinear, trace_load_family, with_lu_workers,
 };
 use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -444,6 +444,76 @@ fn the_backends_agree_below_the_dense_limit() {
             (id - is).abs() < 1e-9 * id.abs(),
             &format!("{} and {} A", id.abs(), is.abs()),
         );
+    }
+}
+
+#[test]
+fn no_result_depends_on_the_declared_workers() {
+    let spec = spec_of(&radial(21, 90, None));
+    let solved = |spec: &NetworkSpec, workers| {
+        let r = with_lu_workers(workers, || {
+            with_cx(|cx| factor_with_backend(spec, BackendKind::DenseLu, cx)?.solve(cx))
+        });
+        format!("{:?}", r.expect("a solution"))
+    };
+    let one = solved(&spec, 1);
+    let differ: Vec<usize> = [2, 3, 4]
+        .into_iter()
+        .filter(|&w| solved(&spec, w) != one)
+        .collect();
+    verdict(
+        "workers/same_report",
+        differ.is_empty(),
+        &format!(
+            "{} bytes of report, not those of workers {differ:?}",
+            one.len()
+        ),
+    );
+    // Planted: another network's report is not this one's.
+    let other = spec_of(&radial(22, 90, None));
+    verdict(
+        "workers/planted_other_network",
+        solved(&other, 4) != one,
+        "the comparison sees a difference",
+    );
+}
+
+/// Both backends on radial four-wire networks up to the dense limit, factor and
+/// solve together. Recorded, never judged; optimized builds only.
+#[test]
+#[ignore = "a benchmark: run it with --release"]
+fn dense_against_sparse_timings() {
+    for buses in [15, 30, 60, 120, 240, 480] {
+        let spec = spec_of(&radial(8, buses, None));
+        let mut reports = Vec::new();
+        for (backend, workers) in [
+            (BackendKind::DenseLu, 1),
+            (BackendKind::DenseLu, 4),
+            (BackendKind::SparseLdlt, 1),
+        ] {
+            let mut seconds = Vec::new();
+            let mut kept = None;
+            for _ in 0..5 {
+                let clock = Instant::now();
+                let r = with_lu_workers(workers, || {
+                    with_cx(|cx| factor_with_backend(&spec, backend, cx)?.solve(cx))
+                });
+                seconds.push(clock.elapsed().as_secs_f64());
+                kept = Some(r.expect("a solution"));
+            }
+            seconds.sort_by(f64::total_cmp);
+            let r = kept.expect("five runs");
+            println!(
+                "{{\"suite\":\"fs-acnet/sparse\",\"case\":\"timing\",\"backend\":\"{backend:?}\",\"workers\":{workers},\"unknowns\":{},\"optimized\":{},\"median_s\":{:.6},\"runs\":5}}",
+                r.unknowns,
+                !cfg!(debug_assertions),
+                seconds[2],
+            );
+            reports.push(r);
+        }
+        let gap = apart(&reports[2], &voltages(&reports[0]));
+        assert!(gap < 1e-8 * V_LN, "{gap:e} V apart");
+        assert!(reports[0].unknowns <= DENSE_N_MAX);
     }
 }
 

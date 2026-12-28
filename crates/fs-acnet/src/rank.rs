@@ -17,7 +17,9 @@
 //!   form vanishes on it. Taking the parts one by one keeps a negative
 //!   resistance that cancels a positive one from reading as lossless.
 
-use fs_la::eigen_complex::{LuComplex, LuComplexError, lu_complex_with_cancel};
+use fs_la::eigen_complex::{
+    LuComplex, LuComplexError, declared_workers, lu_complex_blocked_with_cancel,
+};
 use fs_math::c64::C64;
 
 /// The largest 1-norm condition estimate at which a factor is used: 2⁵³,
@@ -170,7 +172,9 @@ pub(crate) fn factor(
     n: usize,
     cancelled: &mut impl FnMut() -> bool,
 ) -> Result<Result<LuComplex, Singular>, LuComplexError> {
-    match lu_complex_with_cancel(a, n, &mut *cancelled) {
+    // The same bits as the row-by-row elimination for every worker count.
+    let workers = declared_workers();
+    match lu_complex_blocked_with_cancel(a, n, workers, &mut *cancelled) {
         Ok(lu) => {
             let condition_estimate = lu.condition_1(a, &mut *cancelled)?;
             if condition_estimate <= CONDITION_LIMIT {
@@ -197,7 +201,7 @@ pub(crate) fn factor(
                 for i in 0..n {
                     shifted[i * n + i] = shifted[i * n + i] + C64::from_re(unit * shift);
                 }
-                match lu_complex_with_cancel(&shifted, n, &mut *cancelled) {
+                match lu_complex_blocked_with_cancel(&shifted, n, workers, &mut *cancelled) {
                     Ok(lu) => {
                         mode = near_null(n, |b| lu.solve_with_cancel(b, &mut *cancelled))?;
                         break;
