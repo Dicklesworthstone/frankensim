@@ -74,6 +74,20 @@ function portrait(parent:T.Group,{jaw,crown,look,throat=-29}:Seat,frame:T.Matrix
     const f=data(i);
     faces.push(Number(f[0]),Number(f[1]),Number(f[2]));
   }
+  // The cast of the neck ends above the foot of the collar, and in front its cut edge showed. Draw that edge down inside.
+  const foot=(i:number)=>Number(data(start+i)[2])<1100,sides=new Map<string,number>();
+  for(let k=0;k<faces.length;k+=3)for(let s=0;s<3;s++){
+    const i=faces[k+s]!,j=faces[k+(s+1)%3]!;
+    if(!foot(i)||!foot(j))continue;
+    const e=Math.min(i,j)+","+Math.max(i,j);
+    sides.set(e,(sides.get(e)??0)+1);
+  }
+  const rim=new Set([...sides].filter(([,n])=>n===1).flatMap(([e])=>e.split(",").map(Number)));
+  for(const i of rim){
+    point.fromArray(p,3*i).applyMatrix4(neckFrame);
+    point.z=Math.min(point.z,.074);
+    point.applyMatrix4(frame).toArray(p,3*i);
+  }
   const face=surface(parent,"Portrait",p,c,faces,.59);
   const head=new T.BufferGeometry();
   for(const key of ["position","normal"])head.setAttribute(key,face.geometry.getAttribute(key));

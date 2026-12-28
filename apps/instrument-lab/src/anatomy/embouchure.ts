@@ -105,7 +105,8 @@ function head():Net&{skin:Uint8Array}{
 // Loop's scheme: four triangles for one. The rim that is shared with the
 // rest of the head keeps its corners and splits its sides in the middle,
 // so that no crack opens there. The free margin of the lips is a smooth curve.
-function refine(m:Net,rim:(i:number)=>boolean):Net{
+// A vertex has W numbers, its place first.
+function refine(m:Net,rim:(i:number)=>boolean,W=9):Net{
   const n=m.a.length/W,edges=new Map<number,[number,number,number,number]>()
   const key=(i:number,j:number)=>i<j?i*n+j:j*n+i
   for(let k=0;k<m.f.length;k+=3)for(let s=0;s<3;s++){
@@ -140,6 +141,17 @@ function refine(m:Net,rim:(i:number)=>boolean):Net{
     f.push(i,x,z,x,j,y,z,y,l,x,y,z)
   }
   return {a,f}
+}
+
+/** The vertices on sides that only one triangle has. */
+function margin(f:number[],n:number){
+  const sides=new Map<number,number>(),found=new Set<number>()
+  for(let k=0;k<f.length;k+=3)for(let s=0;s<3;s++){
+    const i=f[k+s]!,j=f[k+(s+1)%3]!,e=min(i,j)*n+max(i,j)
+    sides.set(e,(sides.get(e)??0)+1)
+  }
+  for(const [e,k] of sides)if(k===1){found.add(Math.floor(e/n));found.add(e%n)}
+  return found
 }
 
 /** Lips, cheeks and jaw that move, and the head they belong to. `rolled` is the share of the red lip that a player turns
@@ -208,7 +220,7 @@ export function lowerFace(seat:Surface,rolled=0,drawn=0,bow=0){
   }
   // The grain of the skin runs round the head, and under the jaw to the throat.
   const grain=(x:number,y:number,z:number)=>[1.28*Math.atan2(z,100+x),(y+.7*x)/72] as const
-  const base=new Float32Array(8*n),colours=new Float32Array(3*n),uv=new Float32Array(2*n)
+  const colours=new Float32Array(3*n),uv=new Float32Array(2*n)
   const border=new T.Color(0x943d37),pink=new T.Color(0xc9665a),plain=new T.Color(0,0,0),tone=new T.Color()
   // The study's painted lips are redder than lips turned in over the teeth. Take the skin just above them.
   let shades=0
@@ -217,31 +229,39 @@ export function lowerFace(seat:Surface,rolled=0,drawn=0,bow=0){
     if(x>0&&abs(z)<12&&y>10&&y<14){plain.r+=fine.a[W*i+3]!;plain.g+=fine.a[W*i+4]!;plain.b+=fine.a[W*i+5]!;shades++}
   }
   plain.multiplyScalar(1/max(1,shades))
-  for(let i=0;i<n;i++){
-    const [x0,y0,z0]=place(fine,i),up=side[i]!
-    // Height over the line where the closed lips of the study meet.
-    const r=abs(z0),line=.8*bell((r-12)/5)-.3,h=max(0,up*(y0-line))
-    const lip=1-smooth(r,14,25),hold=1-smooth(hypot(x0,y0,z0),30,reach-9)
-    // Corners to the middle, and the skin beyond them follows.
-    const pull=drawn*(1-smooth(r,17,46))*(1-smooth(h,7,up>0?22:30))*hold
-    const z=z0*(1-pull)
-    // Turned in, the roll of the lip is flatter. The ring of muscle carries the skin around it a little forward.
-    const x=x0-rolled*lip*3.4*bell((h-(up>0?4.4:4.6))/3.7)+9*drawn*bell(r/19)*bell((h-9)/7)*hold,y=y0
-    const height=(up>0?6.6+1.1*bell((r-4)/3.4)-.3*bell(z0/3):7.7)*(1-smooth(r,9,25))*(1-rolled)
-    const red=lip*(1-smooth(h,height*.75,height*1.15+.25))
-    const deep=smooth(front(r)-x0,.6,3.4)*lip*(h<6?1:0)
-    tone.fromArray(fine.a,W*i+3).lerp(plain,(1-smooth(h,8,13))*(1-smooth(r,20,27)))
-    const wet=pink.clone().lerp(border,.25+.55*bell(h/1.3))
-    tone.lerp(wet,max(red,deep)).multiplyScalar(1-.62*deep)
-    const angle=Math.atan2(z,66+x),[a,b]=bend(x,y);
-    [uv[2*i],uv[2*i+1]]=grain(x,y,z)
-    const swell=Math.sign(z)*bell((abs(angle)-.92)/.41)*bell((y-1)/17)*smooth(abs(angle),.25,.55)*hold
-    const clamp=lip*(1-smooth(h,2,14))
-    // On the tube that line runs along it. Towards the corners it follows the face.
-    const meet=bend(x,line)[1]
-    base.set([a,b-meet,z,swell,clamp,up<0?smooth(h,2,18)*hold:0,1.6*lip*bell((h-3)/3),meet*(1-lip*(1-smooth(r,wide,wide+10))*(1-smooth(h,3,16)))],8*i)
-    tone.toArray(colours,3*i)
+  function shape(drawn:number){
+    const base=new Float32Array(8*n)
+    for(let i=0;i<n;i++){
+      const [x0,y0,z0]=place(fine,i),up=side[i]!
+      // Height over the line where the closed lips of the study meet.
+      const r=abs(z0),line=.8*bell((r-12)/5)-.3,h=max(0,up*(y0-line))
+      const lip=1-smooth(r,14,25),hold=1-smooth(hypot(x0,y0,z0),30,reach-9)
+      // Corners to the middle, and the skin beyond them follows.
+      const pull=drawn*(1-smooth(r,17,46))*(1-smooth(h,7,up>0?22:30))*hold
+      const z=z0*(1-pull)
+      // Turned in, the roll of the lip is flatter. The ring of muscle carries the skin around it a little forward.
+      // Skin that is drawn towards the middle slides along the arch of the teeth.
+      const x=x0-rolled*lip*3.4*bell((h-(up>0?4.4:4.6))/3.7)+5*drawn*bell(r/26)*bell((h-9)/7)*hold+front(abs(z))-front(r),y=y0
+      const height=(up>0?6.6+1.1*bell((r-4)/3.4)-.3*bell(z0/3):7.7)*(1-smooth(r,9,25))*(1-rolled)
+      const red=lip*(1-smooth(h,height*.75,height*1.15+.25))
+      const deep=smooth(front(r)-x0,.6,3.4)*(drawn?1-smooth(r,25,32):lip)*(h<6?1:0) // drawn in, the corners open there for a breath
+      tone.fromArray(fine.a,W*i+3).lerp(plain,(1-smooth(h,8,13))*(1-smooth(r,20,27)))
+      const wet=pink.clone().lerp(border,.25+.55*bell(h/1.3))
+      tone.lerp(wet,max(red,deep)).multiplyScalar(1-.62*deep)
+      const angle=Math.atan2(z,66+x),[a,b]=bend(x,y);
+      [uv[2*i],uv[2*i+1]]=grain(x,y,z)
+      const swell=Math.sign(z)*bell((abs(angle)-.92)/.41)*bell((y-1)/17)*smooth(abs(angle),.25,.55)*hold
+      const clamp=lip*(1-smooth(h,2,14))
+      // On the tube that line runs along it. Towards the corners it follows the face.
+      const meet=bend(x,line)[1]
+      base.set([a,b-meet,z,swell,clamp,up<0?smooth(h,2,18)*hold:0,1.6*lip*bell((h-3)/3),meet*(1-lip*(1-smooth(r,wide,wide+10))*(1-smooth(h,3,16)))],8*i)
+      tone.toArray(colours,3*i)
+    }
+    return base
   }
+  // To take a breath at the corners the player lets the ring of muscle go by two fifths, and draws it in again.
+  const loose=shape(.6*drawn),tight=shape(drawn),base=tight.slice()
+  let eased=0
   const g=new T.BufferGeometry(),position=new T.BufferAttribute(new Float32Array(3*n),3)
   g.setIndex(fine.f)
   g.setAttribute('position',position.setUsage(T.DynamicDrawUsage))
@@ -256,12 +276,7 @@ export function lowerFace(seat:Surface,rolled=0,drawn=0,bow=0){
     const c=cos(bow),s=sin(bow),x=m.a[W*i+6]!,y=m.a[W*i+7]!
     return [x*c-y*s,x*s+y*c,m.a[W*i+8]!] as const
   }
-  const sides=new Map<number,number>(),seam=new Set<number>()
-  for(let k=0;k<fine.f.length;k+=3)for(let s=0;s<3;s++){
-    const i=fine.f[k+s]!,j=fine.f[k+(s+1)%3]!,e=min(i,j)*n+max(i,j)
-    sides.set(e,(sides.get(e)??0)+1)
-  }
-  for(const [e,k] of sides)if(k===1)for(const i of [Math.floor(e/n),e%n])if(outer(fine)(i))seam.add(i)
+  const seam=[...margin(fine.f,n)].filter(outer(fine))
 
   // The rest of the head stays still.
   const still=new T.BufferGeometry()
@@ -271,13 +286,55 @@ export function lowerFace(seat:Surface,rolled=0,drawn=0,bow=0){
     p.set([a,b,z],3*i);q.set(turned(whole,i),3*i)
     c.set(whole.a.slice(W*i+3,W*i+6),3*i);t.set(grain(x,y,z),2*i)
   }
-  still.setIndex([...rest,...hair])
-  still.addGroup(0,rest.length,0);still.addGroup(rest.length,hair.length,1)
+  const near:number[]=[],far:number[]=[]
+  for(let k=0;k<rest.length;k+=3){
+    const three=rest.slice(k,k+3)
+    ;(three.every(i=>place(whole,i)[1]<45&&distance(whole,i)<175)?near:far).push(...three)
+  }
+  still.setIndex([...far,...hair])
+  still.addGroup(0,far.length,0);still.addGroup(far.length,hair.length,1)
   still.setAttribute('position',new T.BufferAttribute(p,3));still.setAttribute('normal',new T.BufferAttribute(q,3))
   still.setAttribute('color',new T.BufferAttribute(c,3));still.setAttribute('uv',new T.BufferAttribute(t,2))
   root.add(new T.Mesh(still,[skin,new T.MeshStandardMaterial({vertexColors:true,roughness:.59,side:T.DoubleSide})]))
 
+  // Along the jaw and on the throat the study's triangles are up to 29 mm long, and so close up their straight sides
+  // show. Refine them twice, as the skin around the mouth. The rims keep their corners: all three parts meet.
+  const soft=new T.BufferGeometry()
+  root.add(new T.Mesh(soft,skin))
+  const parts=[['position',3],['color',3],['uv',2],['normal',3]] as const
+  function soften(){
+    const index=new Map<number,number>(),wide=parts.reduce((k,part)=>k+part[1],0)
+    let m:Net={a:[],f:[]}
+    for(const i of near){
+      if(!index.has(i)){
+        index.set(i,index.size)
+        for(const [name,size] of parts)for(let s=0;s<size;s++)m.a.push(still.getAttribute(name).array[size*i+s]!)
+      }
+      m.f.push(index.get(i)!)
+    }
+    for(let k=0;k<2;k++)m=refine(m,()=>true,wide)
+    const n=m.a.length/wide
+    let first=0
+    for(const [name,size] of parts){
+      const a=new Float32Array(size*n)
+      for(let i=0;i<n;i++)for(let s=0;s<size;s++)a[size*i+s]=m.a[wide*i+first+s]!
+      soft.setAttribute(name,new T.BufferAttribute(a,size))
+      first+=size
+    }
+    soft.setIndex(m.f)
+    soft.computeVertexNormals()
+    const normal=soft.getAttribute('normal') as T.BufferAttribute,v=new T.Vector3()
+    for(const i of margin(m.f,n)){v.fromArray(m.a,wide*i+first-3).normalize();normal.setXYZ(i,v.x,v.y,v.z)}
+    soft.computeBoundingSphere()
+  }
+  soften()
+
   return {root,
+    /** Where the closed lips meet, this far to the side of the tube. */
+    line(z:number){
+      const r=abs(z),[x,y]=bend(front(r),.8*bell((r-12)/5)-.3)
+      return new T.Vector3(x,y*smooth(r,wide,wide+10),z)
+    },
     /** Take the still part from the same head on a dressed player, whose neck bends into its collar. */
     wear(other:T.Mesh){
       root.updateWorldMatrix(true,false);other.updateWorldMatrix(true,false)
@@ -288,8 +345,14 @@ export function lowerFace(seat:Surface,rolled=0,drawn=0,bow=0){
         to.needsUpdate=true
       }
       still.computeBoundingSphere()
+      soften()
     },
     pose(l:LipPose,gap:number){
+    const ease=drawn?smooth(gap,0,1):0
+    if(ease!==eased){
+      eased=ease
+      for(let i=0;i<base.length;i++)base[i]=tight[i]!+ease*(loose[i]!-tight[i]!)
+    }
     for(let i=0;i<n;i++){
       const o=8*i,w=base[o+4]!,up=side[i]!,[travel,squeeze]=up>0?l.upper:l.lower
       const x=base[o]!+base[o+6]!*squeeze

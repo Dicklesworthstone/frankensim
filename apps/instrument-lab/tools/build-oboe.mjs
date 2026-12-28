@@ -2,6 +2,7 @@
 // whole of frankensim.org/oboe/ instead, with share cards and headers, for
 // cloudflare/oboe.jsonc.
 import { build } from "vite";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
 import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
@@ -431,6 +432,18 @@ if (extra.length) {
   data.alloy = { thickness, radius: ref("arch_radius_R") * 1000 / curvature,
     young: get("young"), poisson: get("nu"), density: get("density") };
 }
+// Several people edit the renderer next door. Bundle its last commit, not what one of them is in the middle of.
+// Its built files are not in Git, and are read from the disk.
+const committed = {
+  name: "committed-renderer",
+  enforce: "pre",
+  load(id) {
+    const [, repo, file] = id.match(/^(.*\/franken_threed)\/([^?]+\.m?js)$/) ?? [];
+    if (!repo) return null;
+    const { status, stdout } = spawnSync("git", ["-C", repo, "show", "HEAD:" + file], { encoding: "utf8", maxBuffer: 2 ** 26 });
+    return status === 0 ? stdout : null;
+  },
+};
 const bundle = await build({
   root,
   configFile: false,
@@ -438,7 +451,7 @@ const bundle = await build({
   base: "./",
   logLevel: "warn",
   define: { __OBOE__: JSON.stringify(data) },
-  plugins: [{ name: "oboe-card", transformIndexHtml(html, { filename }) {
+  plugins: [committed, { name: "oboe-card", transformIndexHtml(html, { filename }) {
     const live = filename.endsWith("oboe-live.html");
     return card && html.replace("</head>",
       shareTags("oboe", live ? { ...card, ...card.live } : card, live ? "oboe-live" : "") + "\n</head>");
