@@ -836,6 +836,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs-acnet-thermal"
+version = "0.0.1"
+dependencies = [
+ "fs-acnet",
+ "fs-alloc",
+ "fs-conduction",
+ "fs-convection",
+ "fs-exec",
+ "fs-math",
+]
+
+[[package]]
 name = "fs-acoustics"
 version = "0.0.1"
 dependencies = [
