@@ -18,9 +18,11 @@ if(web&&options.includes('--portable'))throw Error('Build the portable player se
 const outDir=site?resolve(output,'flute'):resolve(output);
 const inputs={warm,cold,study,gold,ice,sweep}, bindings={};
 const metadata={};
+let worn;
 const raw={};
 for(const [id,folder] of Object.entries(inputs)){
-  const binding=JSON.parse(readFileSync(resolve(folder,'take.json'),'utf8'));
+  const {hand,...binding}=JSON.parse(readFileSync(resolve(folder,'take.json'),'utf8'));
+  if(id==='warm')worn=hand;
   for(const [expected,name] of [[binding.data,'air.bin'],...binding.mics.map(m=>[m.audio,m.name]),
                                 ...binding.pages.map(p=>[p.sha,p.name])]){
     if(!/^(?:air\.bin|(?:head|foot|air|direct)\.flac|lens-\d+\.bin)$/.test(name))throw Error('Unexpected asset');
@@ -54,9 +56,13 @@ for(const [a,b] of [['warm','cold'],['gold','ice'],['warm','gold'],['cold','ice'
 }
 if(bindings.study.sheet!==bindings.warm.sheet||bindings.sweep.sheet!==bindings.gold.sheet)
   throw Error('Study uses a different instrument');
-const hands=execFileSync('python3',[resolve(root,'tools/flute_live.py'),'--hands',bindings.warm.controls],
-  {maxBuffer:24*1024*1024,timeout:180000});
+// A take restored from its published files brings the hands that played it.
+// Today's player may hold the flute otherwise, and would leave them out.
+const hands=worn?readFileSync(resolve(warm,'hands.bin')):
+  execFileSync('python3',[resolve(root,'tools/flute_live.py'),'--hands',bindings.warm.controls],
+    {maxBuffer:24*1024*1024,timeout:180000});
 const posture=hands.length?createHash('sha256').update(hands).digest('hex'):'';
+if(worn&&worn!==posture)throw Error('Wrong hands');
 if(posture){
   raw['assets/hands-'+posture.slice(0,16)+'.bin']=hands;
   for(const id of ['warm','cold','gold','ice'])bindings[id].hand=posture;
