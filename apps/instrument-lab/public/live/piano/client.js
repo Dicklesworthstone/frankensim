@@ -6,13 +6,13 @@
 // Units: strikes are POST-ESCAPEMENT hammer velocities in m/s; audio samples
 // are pressure [Pa] / info.fullScalePa at the declared Rayleigh receiver.
 
-/** The fastest blow the engine takes, and the published map from MIDI velocity to hammer speed at
- * the strings: Goebl and Bresin, J. Acoust. Soc. Am. 114, 2273 (2003). See src/live/pianoClient.ts. */
+/** The fastest blow the engine takes, and the recital's map from MIDI velocity to hammer speed at
+ * the strings: Goebl and Bresin's scale less a fitted .12 m/s. See src/live/pianoClient.ts. */
 export const HAMMER_MAX_M_S = 8;
 export const midiVelocityToMS = (velocity) => {
   if (!(velocity > 0)) return 0;
   const reported = 2 ** ((Math.min(127, velocity) - 52) / 25);
-  return Math.min(HAMMER_MAX_M_S, reported > 0.35 ? 1.1 * (reported - 0.24) : (reported * 1.1 * (0.35 - 0.24)) / 0.35);
+  return Math.min(HAMMER_MAX_M_S, reported > 0.24 ? 1.035 * (reported - 0.12) : (reported * 1.035 * (0.24 - 0.12)) / 0.24);
 };
 
 const KEY_HEADER = 9;

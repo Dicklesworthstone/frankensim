@@ -30,7 +30,7 @@ export function livePiano(base:Frame,model:Model,midi:PianoInput,update:(f:Frame
   const host=byId("keyboard");
   const events=new AbortController(),{signal}=events;
   host.innerHTML=`<div class="choices">
-    <label>Touch <input aria-label="Touch strength" id="hammer" type="range" min="20" max="112" step="1" value="65"><output id="speedMS">1.31 m/s</output></label>
+    <label>Touch <input aria-label="Touch strength" id="hammer" type="range" min="20" max="112" step="1" value="65"><output id="speedMS">1.36 m/s</output></label>
     <label hidden>Finger <select id="digit"><option value="0" selected>Auto</option><option value="1">Thumb</option><option value="2">Index</option><option value="3">Middle</option><option value="4">Ring</option><option value="5">Little</option></select></label>
     <label hidden>Articulation <select id="articulation"><option value="natural">Natural</option><option value="legato">Legato</option><option value="detached">Detached</option></select></label>
     <button id="silent" aria-pressed="false">Silent key</button>

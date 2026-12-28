@@ -15,20 +15,20 @@
 
 import { LIVE_BASE_URL, LiveRefusal, createLiveSink, type LiveSink } from './liveAudio';
 
-/** The fastest blow the engine takes. MIDI velocities from 125 up reach it. */
+/** The fastest blow the engine takes. MIDI velocity 127 reaches it. */
 export const HAMMER_MAX_M_S = 8;
 
 /** MIDI velocity n -> hammer speed at the strings, the recital's own map (at_string in
  * tools/steinway_player.py, op58.md). Computer-monitored grands report v = 2^((n-52)/25) m/s
- * (Goebl and Bresin, J. Acoust. Soc. Am. 114, 2273 (2003), note 11). The peak levels that two
- * grands made at each n (their figure 7a) put the hammer at 1.10 (v - .24) at the strings. Their
- * quietest note lies near .35 m/s. Below it the last ratio is kept. */
+ * (Goebl and Bresin, J. Acoust. Soc. Am. 114, 2273 (2003), note 11). Quiet hammers are slower
+ * than that. The .12 m/s they lose is fitted: with it the partials of this piano grow with n as
+ * those in recordings of three recitals do. Below .24 m/s the last ratio is kept. */
 export function midiVelocityToMS(velocity: number): number {
   if (!(velocity > 0)) return 0;
   const reported = 2 ** ((Math.min(127, velocity) - 52) / 25);
-  const quietest = 0.35;
-  return Math.min(HAMMER_MAX_M_S, reported > quietest ? 1.1 * (reported - 0.24)
-    : (reported * 1.1 * (quietest - 0.24)) / quietest);
+  const knee = 0.24;
+  return Math.min(HAMMER_MAX_M_S, reported > knee ? 1.035 * (reported - 0.12)
+    : (reported * 1.035 * (knee - 0.12)) / knee);
 }
 
 /** Exactly what the live model contains; produced by the engine itself. */

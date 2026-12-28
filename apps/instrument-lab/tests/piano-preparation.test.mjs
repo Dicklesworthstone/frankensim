@@ -523,14 +523,15 @@ test('a spaced pair takes the voiced felt and per-key dampers, and an older bina
   assert.throws(() => createPianoEngine(Engine, 48000, { voicedFelt: true }), /paired receiver/);
 });
 
-test('a MIDI velocity asks for the hammer speed of the published curve', () => {
-  // Goebl and Bresin's v = 2^((n-52)/25), then 1.10 (v - .24) at the strings.
+test('a MIDI velocity asks for the hammer speed the recital gives it', () => {
+  // Goebl and Bresin's v = 2^((n-52)/25), then 1.035 (v - .12) at the strings: at_string() in
+  // tools/steinway_player.py.
   assert.equal(midiVelocityToMS(0), 0);
-  assert.ok(Math.abs(midiVelocityToMS(52) - 1.1 * 0.76) < 1e-12);
-  assert.ok(Math.abs(midiVelocityToMS(77) - 1.1 * 1.76) < 1e-12);
+  assert.ok(Math.abs(midiVelocityToMS(52) - 1.035 * 0.88) < 1e-12);
+  assert.ok(Math.abs(midiVelocityToMS(77) - 1.035 * 1.88) < 1e-12);
   assert.equal(midiVelocityToMS(127), HAMMER_MAX_M_S);
   let softer = 0;
-  for (let n = 1; n < 125; n++) {
+  for (let n = 1; n < 127; n++) {
     const speed = midiVelocityToMS(n);
     assert.ok(speed > softer && speed < HAMMER_MAX_M_S, `velocity ${n}`);
     softer = speed;
