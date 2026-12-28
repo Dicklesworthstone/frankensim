@@ -101,27 +101,36 @@ class Arrivals:
 
 
 def arrivals(receivers, *, centre, rate, c, length, top, size, origin, walls, gas, order, seconds,
-             floor=None, late=None, step=.05, jobs=1):
+             floor=None, late=None, late_floor=None, most=np.inf, added=None, step=.05, jobs=1):
     """The images of each receiver, up to `top` Hz.
 
     `centre` and `receivers` are in the source's frame, whose zero lies at
     `origin` in the room. Images nearer than `seconds` of flight count. Those
     of up to `order` wall hits meet `walls` (and `floor`, as in
     `image_paths`), each at its own place. Those of more hits meet the walls
-    `late`, or are left out without them. They take the source's far
-    pressure, which at distance r is wrong by 1/(k r): choose `order` so that
-    they are many wavelengths away.
+    `late` (and `late_floor`), or are left out without them. They take the
+    source's far pressure, which at distance r is wrong by 1/(k r): choose
+    `order` so that they are many wavelengths away.
+
+    `most` and `added` are for walls that scatter, as in
+    `late_reflections.late_response`: the largest number of hits that still
+    counts, and for each receiver the spectra (nodes of `direction_net(step)`,
+    bins) in 1/m of what arrives by any other way.
     """
     if not (seconds > 0 and jobs >= 1 and 0 < top < rate/2):
         raise ValueError("Expected a positive duration, a process and a band")
+    if late is None and not (late_floor is None and added is None):
+        raise ValueError("Later arrivals need the walls that late images meet")
     size, origin, centre = (np.asarray(v, float) for v in (size, origin, centre))
     units, between = direction_net(step)
     bins = int(top*length/rate)+1
-    _hold(dict(walls=((walls, floor), (late, None)), size=size, start=origin+centre, gas=gas, rate=rate, c=c,
+    if added is not None and [np.shape(a) for a in added] != [(len(units), bins)]*len(receivers):
+        raise ValueError("Expected spectra for every receiver, node and bin")
+    _hold(dict(walls=((walls, floor), (late, late_floor)), size=size, start=origin+centre, gas=gas, rate=rate, c=c,
                length=length, bins=bins))
     points, rows, spectra = [] if late is None else [centre+FAR*units], [], []
     with get_context("fork").Pool(jobs) as pool:
-        for receiver in receivers:
+        for number, receiver in enumerate(receivers):
             receiver = np.asarray(receiver, float)
             cells, sites = receiver_images(size, origin, origin+receiver, order)
             heard = np.linalg.norm(sites-centre, axis=1) < c*seconds
@@ -135,14 +144,15 @@ def arrivals(receivers, *, centre, rate, c, length, top, size, origin, walls, ga
             mine = [np.arange(begin, begin+len(sites))]
             if late is not None:
                 far, places = distant_images(size, origin, receiver, centre, c*seconds, order)
-                delta = places-centre
+                keep = abs(far).sum(axis=1) <= most
+                far, delta = far[keep], places[keep]-centre
                 nodes, shares = between(delta/np.linalg.norm(delta, axis=1)[:, None])
                 rank = np.argsort(nodes[:, 0], kind="stable")
                 for part in np.array_split(rank, max(1, len(rank)//4096)):
                     if len(part):
                         lo, hi = nodes[part].min(), nodes[part].max()+1
                         tasks.append((1, lo, hi-lo, nodes[part], shares[part], far[part], delta[part]))
-                parts.append(np.zeros((len(units), bins), "c8"))
+                parts.append(np.zeros((len(units), bins), "c8") if added is None else np.array(added[number], "c8"))
                 mine.append(np.arange(len(units)))
             for kind, base, spectrum in pool.imap_unordered(_arrival_spectra, tasks):
                 parts[kind][base:base+len(spectrum)] += spectrum

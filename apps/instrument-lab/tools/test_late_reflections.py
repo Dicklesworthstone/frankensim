@@ -5,7 +5,7 @@ import numpy as np
 from scipy.signal import butter, sosfiltfilt
 
 from baffled_radiation import BaffledSurface
-from late_reflections import direction_patches, distant_images, late_response
+from late_reflections import LEAD, direction_patches, directional_integral, distant_images, late_response
 from room_boundary import receiver_images
 
 RHO, C, HZ, WAVE = 1.2, 343., 48000, 1024
@@ -77,6 +77,45 @@ class LateReflections(unittest.TestCase):
         self.assertLess(errors[1], .75*errors[0])
         self.assertLess(errors[2], .75*errors[1])
         self.assertLess(errors[2], .1)
+
+    def test_smooth_plate_counted_hits_and_arrivals_by_another_way(self):
+        # A loudspeaker panel in a warehouse with rough walls. Everything is
+        # compared with sums over the images themselves, path by path.
+        size, origin, mic = (6.2, 4.7, 3.1), (2.3, 1.9, .8), np.array((1.1, .7, .6))
+        s = plate(.5, .3, 3)
+        zero = np.zeros(WAVE//2+1)
+        walls, gas = [(zero+.04, zero+.1), (zero+.06, zero+.03), (zero+.02, zero+.2)], zero+.001
+        plain = dict(order=1, seconds=.03, step=.4)
+        a, = late_response(s, size, origin, [mic], walls, gas, **plain)
+
+        def same(x, y, tolerance=1e-6):
+            n = max(x[0]+len(x[1]), y[0]+len(y[1]))
+            u, v = (np.pad(h, ((first, n-first-len(h)), (0, 0))) for first, h in (x, y))
+            return abs(u-v).max() <= tolerance*abs(v).max()
+        # A plate of the floor's own admittance changes nothing; one that swallows sound does.
+        whole = (0, 6.2, 0, 4.7)
+        self.assertTrue(same(late_response(s, size, origin, [mic], walls, gas, floor=(whole, zero+.02), **plain)[0], a))
+        self.assertFalse(same(late_response(s, size, origin, [mic], walls, gas, floor=(whole, zero+1.), **plain)[0], a, .05))
+        # Hits 2 and 3 are all hits above 1 less all above 3.
+        some, = late_response(s, size, origin, [mic], walls, gas, most=3, **plain)
+        rest, = late_response(s, size, origin, [mic], walls, gas, **{**plain, "order": 3})
+        both = np.zeros((rest[0]+len(rest[1])+some[0]+len(some[1]), 2))
+        for first, h in (some, rest):
+            both[first:first+len(h)] += h
+        self.assertTrue(same((0, both), a, 1e-5))
+        # Rough walls that keep nothing leave only what comes by the other
+        # way: here one arrival in one direction, 700 samples after the motion.
+        units, _ = direction_patches(.4)
+        way = np.zeros((len(units), 900), "f4")
+        way[7, 700] = .25
+        (first, got), = late_response(s, size, origin, [mic], walls, gas, floor=((-2, -1, 0, 1), zero+.02, 0.), added=[way], **plain)
+        want = .25*directional_integral(s, units[7])
+        at = 700-LEAD-first
+        np.testing.assert_allclose(got[at:at+len(want)], want, atol=1e-6*abs(want).max())
+        got[at:at+len(want)] = 0
+        self.assertLess(abs(got).max(), 1e-6*abs(want).max())
+        with self.assertRaises(ValueError):
+            late_response(s, size, origin, [mic], walls, gas, added=[way[1:]], **plain)
 
     def test_images_agree_with_the_shared_lattice_and_patches_cover_the_sphere(self):
         size, origin, mic = (3., 4., 5.), (1., 2., 1.5), np.array((.3, -.4, .2))

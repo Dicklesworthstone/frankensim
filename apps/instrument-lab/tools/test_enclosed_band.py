@@ -53,6 +53,30 @@ class OpenSource(unittest.TestCase):
             # The sum that stops at the twentieth reflection must fail.
             self.assertGreater(abs(signal(early[i][:, 0])-want).max(), .08*abs(want).max())
 
+    def test_late_images_over_a_plate_counted_hits_and_arrivals_by_another_way(self):
+        # A pump in a store room with rough walls: only what the room does to
+        # the arrivals of each direction, compared part by part.
+        zero, whole = np.zeros(WAVE//2+1), (0, 6.2, 0, 4.7)
+        walls = [(zero+.04, zero+.1), (zero+.06, zero+.03), (zero+.02, zero+.2)]
+        nodes = len(direction_net(.3)[0])
+
+        def late(order=1, **options):
+            room = arrivals([(1.1, .7, .6)], centre=np.zeros(3), rate=HZ, c=C, length=4096, top=700., size=(6.2, 4.7, 3.1),
+                            origin=(2.3, 1.9, .8), walls=walls, late=walls, gas=zero+.001, order=order, seconds=.03,
+                            step=.3, jobs=1, **options)
+            return room.spectra[0][-nodes:]
+        plain = late()
+        self.assertGreater(abs(plain).max(), .1)
+        close = dict(atol=1e-5*abs(plain).max(), rtol=0)
+        np.testing.assert_allclose(late(late_floor=(whole, zero+.02)), plain, **close)
+        self.assertGreater(abs(late(late_floor=(whole, zero+1.))-plain).max(), .05*abs(plain).max())
+        np.testing.assert_allclose(late(most=3)+late(order=3), plain, **close)
+        # Walls that keep nothing in the mirror direction leave only what comes by the other way.
+        way = np.random.default_rng(2).normal(size=plain.shape).astype("c8")
+        np.testing.assert_allclose(late(late_floor=((-2, -1, 0, 1), zero+.02, 0.), added=[way]), way, atol=1e-5)
+        with self.assertRaises(ValueError):
+            late(added=[way[1:]])
+
     def test_the_net_interpolates_every_direction_to_second_order(self):
         v = np.random.default_rng(3).normal(size=(20000, 3))
         v = np.concatenate((v/np.linalg.norm(v, axis=1)[:, None], np.eye(3), -np.eye(3)))

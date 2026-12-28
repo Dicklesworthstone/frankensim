@@ -103,6 +103,27 @@ class PatchedFloor(unittest.TestCase):
         np.testing.assert_allclose(run((-2, -1, 0, 7)), plain, atol=1e-12)
         self.assertGreater(abs(run((0, 4, 0, 7))-plain).max(), .01)
 
+    def test_rough_walls_keep_their_share_at_every_hit_but_those_on_the_smooth_plate(self):
+        # A compressor on a steel plate in a hall of ribbed walls: paths are
+        # counted by hand, up to two hits, the plate under the machine.
+        plate, steel = (1., 4., 2., 5.), tabulated_wall((.02,)*6, HZ, SIZE)
+        wall = tabulated_wall((.2, .15, .1, .05, .04, .05), HZ, SIZE)
+        cells, delta = receiver_images(self.size, self.start, self.seat, 2)
+        rest = [(wall, wall)]*3, np.zeros(SIZE//2+1)+1e-4, plate, steel
+        smooth = patched_floor_paths(cells, self.start, delta, self.size, *rest)
+        keeps = np.sqrt(1-np.linspace(.1, .6, SIZE//2+1))       # rougher for shorter waves
+        rough = patched_floor_paths(cells, self.start, delta, self.size, *rest, keeps)
+        # The floor image lands at x = 2+4.5*1.2/2.9 = 3.9, y = 3.4, on the
+        # plate: nothing is lost. Floor and ceiling: x = 2.7, y = 3.2, once.
+        hits = {(0, 0, 0): 0, (1, 0, 0): 1, (0, 1, 1): 2, (0, 0, -1): 0, (0, 0, -2): 1}
+        seen = set()
+        for cell, a, b in zip(map(tuple, cells), np.fft.rfft(smooth), np.fft.rfft(rough)):
+            if cell in hits:
+                np.testing.assert_allclose(b, a*keeps**hits[cell], atol=1e-12)
+                seen.add(cell)
+        self.assertEqual(seen, set(hits))
+        np.testing.assert_array_equal(smooth, patched_floor_paths(cells, self.start, delta, self.size, *rest, 1.))
+
     def test_tabulated_reflections_return_the_exact_paths(self):
         # A pump in a workshop: three finishes, a soft mat under the
         # machine, 1300 images. The table rounds only the angle.

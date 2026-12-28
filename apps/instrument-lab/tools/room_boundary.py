@@ -282,11 +282,15 @@ def floor_landings(size, start, delta):
     return np.concatenate(rows), np.concatenate(points)
 
 
-def patched_floor_paths(cells, start, delta, size, walls, air, area, admittance):
+def patched_floor_paths(cells, start, delta, size, walls, air, area, admittance, mirrored=1.):
     """`cavity_paths` over a floor of another material inside a rectangle.
 
     `area` = (x0, x1, y0, y1) in the cavity. At each landing a path meets
-    the material on which its centre ray falls.
+    the material on which its centre ray falls. Surfaces with relief send
+    part of the reflected energy in other directions: `mirrored` is the part
+    of the pressure (one number, or one a frequency) that the mirror
+    direction keeps at every hit outside the rectangle, which stays smooth.
+    The rest is not in these paths; `relief_room.trace` follows it.
     """
     rows, points = floor_landings(size, start, delta)
     x0, x1, y0, y1 = area
@@ -298,6 +302,7 @@ def patched_floor_paths(cells, start, delta, size, walls, air, area, admittance)
     transfer = _transfer(cells, delta, [walls[0], walls[1], (np.zeros_like(floor), ceiling)], air)
     cosine = (abs(delta[:, 2])/np.linalg.norm(delta, axis=1))[:, None]
     transfer *= reflection(cosine, admittance)**on * reflection(cosine, floor)**off
+    transfer *= mirrored**(abs(cells).sum(axis=1)[:, None]-on)
     return np.fft.irfft(transfer, axis=1)
 
 

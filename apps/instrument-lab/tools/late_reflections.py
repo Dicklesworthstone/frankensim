@@ -14,7 +14,7 @@ from multiprocessing import get_context
 import numpy as np
 from scipy import fft
 
-from room_boundary import cavity_paths
+from room_boundary import cavity_paths, patched_floor_paths
 
 FAR = 400.      # metres at which the directional integral is evaluated
 LEAD = 420      # samples kept before the flight time of the surface centre
@@ -94,12 +94,13 @@ def _integral(unit):
 def _arrivals(job):
     """Impulse response of the images of each patch, as pressure at unit strength times distance."""
     cells, delta, patch, first, length = job
-    walls, gas, rate, c = (_shared[k] for k in ("walls", "gas", "rate", "c"))
+    walls, floor, size, start, gas, rate, c = (_shared[k] for k in ("walls", "floor", "size", "start", "gas", "rate", "c"))
     out, residue = np.zeros((_shared["patches"], length), "f4"), 0.
     for a in range(0, len(cells), 256):
         s = slice(a, a+256)
         d = np.linalg.norm(delta[s], axis=1)
-        h = cavity_paths(cells[s], delta[s], walls, gas)/d[:, None]
+        h = (cavity_paths(cells[s], delta[s], walls, gas) if floor is None else
+             patched_floor_paths(cells[s], start, delta[s], size, walls, gas, *floor))/d[:, None]
         residue = max(residue, abs(h[:, -64:]).max()/abs(h).max())
         t = d*rate/c-first
         k = t.astype(int)
@@ -109,29 +110,43 @@ def _arrivals(job):
     return out, residue
 
 
-def late_response(surface, size, origin, receivers, walls, gas, *, order, seconds, step=.1, jobs=1):
+def late_response(surface, size, origin, receivers, walls, gas, *, order, seconds, step=.1, jobs=1,
+                  floor=None, most=np.inf, added=None):
     """For each receiver (first sample, pressure per unit modal acceleration) of all images beyond `order` up to `seconds`.
 
-    `walls` and `gas` are those of `cavity_paths`. Add the result to
+    `walls`, `gas` and `floor` are those of `image_paths`. Add the result to
     `surface.response(..., order, ...)` for the complete enclosure.
+
+    Images of more than `most` wall hits are left out, which is allowed where
+    the walls scatter so much that the mirror direction keeps next to nothing
+    after them. `added` holds what reaches each receiver by any other way, as
+    (patches of `direction_patches(step)` in which it left the surface,
+    samples from the surface's motion on). An entry is in 1/m: it multiplies
+    the surface's far pressure times distance, as a free path's 1/r does.
     """
     if not (seconds > 0 and jobs >= 1):
         raise ValueError("Expected a positive duration and at least one process")
     units, patch = direction_patches(step)
     wave = 2*(len(gas)-1)
-    _hold(dict(surface=surface, walls=walls, gas=gas, rate=surface.rate, c=surface.c, patches=len(units)))
+    if added is not None and (len(added) != len(receivers) or any(np.ndim(a) != 2 or len(a) != len(units) for a in added)):
+        raise ValueError("Expected arrivals for every receiver and patch")
+    _hold(dict(surface=surface, walls=walls, floor=floor, size=size, start=np.asarray(origin)+surface.centre, gas=gas,
+               rate=surface.rate, c=surface.c, patches=len(units)))
     hop, results = BLOCK-(LEAD+TAIL)+1, []
     with get_context("fork").Pool(jobs) as pool:
         pattern = np.stack(pool.map(_integral, units, chunksize=4))
-        for receiver in receivers:
+        for number, receiver in enumerate(receivers):
             cells, sites = distant_images(size, origin, np.asarray(receiver, float), surface.centre, surface.c*seconds, order)
-            if not len(cells):
+            keep = abs(cells).sum(axis=1) <= most
+            cells, sites = cells[keep], sites[keep]
+            extra = np.zeros((len(units), 0), "f4") if added is None else added[number]
+            if not (len(cells) or extra.shape[1]):
                 results.append((0, np.zeros((0, pattern.shape[2]), "f4")))
                 continue
             delta = sites-surface.centre
             d = np.linalg.norm(delta, axis=1)
-            first = int(d.min()*surface.rate/surface.c)-1
-            length = int(d.max()*surface.rate/surface.c)-first+wave+3
+            first = 0 if extra.shape[1] else int(d.min()*surface.rate/surface.c)-1
+            length = max(extra.shape[1], int(d.max(initial=0)*surface.rate/surface.c)-first+wave+3)
             group = patch(delta/d[:, None])
             shares = [np.arange(len(cells))[i::jobs] for i in range(jobs)]
             train = np.zeros((len(units), length), "f4")
@@ -139,6 +154,7 @@ def late_response(surface, size, origin, receivers, walls, gas, *, order, second
                 if residue > 1e-6:
                     raise ValueError("Wall response longer than its window")
                 train += part
+            train[:, :extra.shape[1]] += extra
             blocks = -(-length//hop)
             spectrum = np.pad(train, ((0, 0), (0, blocks*hop-length))).reshape(len(units), blocks, hop)
             spectrum = fft.rfft(spectrum, BLOCK, axis=2, workers=jobs).astype("c8").transpose(2, 1, 0)
