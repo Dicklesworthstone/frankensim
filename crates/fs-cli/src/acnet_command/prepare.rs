@@ -5,13 +5,15 @@
 //! `FaultPreparation`, every field required and nothing defaulted:
 //! - `regime`: `first_cycle`, `interrupting`, `time_delayed` or `steady`;
 //! - `prefault`: `solved` (the declared network's steady state) or
-//!   `no_load` (the network with every ZIP load and current-limited source
-//!   removed);
+//!   `no_load` (the network with every ZIP load, induction motor and
+//!   current-limited source removed);
 //! - `loads`: each ZIP load that is not a motor, `{element,
 //!   representation}` with `constant_impedance_at_prefault`, `omitted` or
-//!   `kept`;
+//!   `kept`, and each `induction_motor` that is `omitted`;
 //! - `motors`: each motor, `{element, z_subtransient_ohm}`, the element
-//!   being the ZIP load that is its running load;
+//!   being the ZIP load that is its running load or an `induction_motor`.
+//!   The second may state `impedance: "constant_rotor_flux"` in place of
+//!   the number: fs-acnet's value for the circuit it declares;
 //! - `controls`: each current-limited source's limit, `{element, state,
 //!   justification}` with `solved` or `frozen`.
 //!
@@ -30,7 +32,8 @@
 //! The top-level steady state stays the declared network's, as without the
 //! block, and so do its `unbalance` entries. The block needs `faults`, and
 //! is refused (`acnet.unsupported`) with `thevenin`, a
-//! `subtransient_source`, `xr` or `continuation`. The verb factors each
+//! `subtransient_source` or `continuation`. `xr` entries are of the
+//! prepared network, like the faults. The verb factors each
 //! request itself, so no factor outlives a request. A request without the
 //! block keeps its receipt byte for byte.
 
@@ -42,9 +45,9 @@ use super::{
 };
 use crate::json_read::JsonValue as J;
 use fs_acnet::{
-    AcNetError, ControlFaultModel, ControlState, FaultPreparation, FaultRegime,
-    FaultRepresentation, LoadFaultModel, LoadRepresentation, MotorFaultModel, NetworkSpec,
-    NonlinearControls, NonlinearFaultReport, Prefault, PreparedElement, PreparedFault,
+    AcNetError, ControlFaultModel, ControlState, Element, ElementKind, FaultPreparation,
+    FaultRegime, FaultRepresentation, LoadFaultModel, LoadRepresentation, MotorFaultModel,
+    NetworkSpec, NonlinearControls, NonlinearFaultReport, Prefault, PreparedElement, PreparedFault,
 };
 use fs_exec::Cx;
 use fs_math::c64::C64;
@@ -131,16 +134,17 @@ fn entries<T>(
 }
 
 /// The request's `fault_preparation` block, `None` without it. `requested`
-/// names the request's studies, and `xr` and `traced` say whether it has
-/// the `xr` and `continuation` blocks. `controls` is the `nonlinear` block,
-/// whose controls solve a `solved` prefault.
+/// names the request's studies, and `traced` says whether it has the
+/// `continuation` block. `controls` is the `nonlinear` block, whose controls
+/// solve a `solved` prefault. `declared` are the network's elements, whose
+/// induction motors may give their own impedance.
 #[allow(clippy::too_many_lines)] // one arm per form a prepared motor can take
 pub(super) fn parse(
     root: &J,
     requested: &[&str],
-    xr: bool,
     traced: bool,
     controls: Option<NonlinearControls>,
+    declared: &[Element],
 ) -> Result<Option<FaultPreparation>, Failure> {
     let Some(block) = root.get("fault_preparation") else {
         return Ok(None);
@@ -157,7 +161,6 @@ pub(super) fn parse(
         .copied()
         .filter(|s| *s != "faults")
         .collect();
-    with.extend(xr.then_some("xr"));
     with.extend(traced.then_some("continuation"));
     if !with.is_empty() {
         return Err(refused(
@@ -199,10 +202,27 @@ pub(super) fn parse(
         })
     })?;
     let motors = entries(block, "motors", |v, p| {
-        object(v, &["element", "z_subtransient_ohm"], p)?;
+        object(v, &["element", "z_subtransient_ohm", "impedance"], p)?;
+        let element = string(v, "element", p)?;
+        let z_subtransient_ohm = match v.get("impedance") {
+            None => complex_field(v, "z_subtransient_ohm", p)?,
+            Some(_) if v.get("z_subtransient_ohm").is_some() => {
+                return Err(bad(format!(
+                    "{p} must state one of z_subtransient_ohm and impedance"
+                )));
+            }
+            Some(_) => {
+                one_of(v, "impedance", p, &[("constant_rotor_flux", ())])?;
+                circuit_impedance(declared, &element).ok_or_else(|| {
+                    bad(format!(
+                        "{p}.impedance: {element:?} is not an induction_motor, and only one has a circuit to take it from; state z_subtransient_ohm"
+                    ))
+                })?
+            }
+        };
         Ok(MotorFaultModel {
-            element: string(v, "element", p)?,
-            z_subtransient_ohm: complex_field(v, "z_subtransient_ohm", p)?,
+            element,
+            z_subtransient_ohm,
         })
     })?;
     let controls = entries(block, "controls", |v, p| {
@@ -230,9 +250,25 @@ pub(super) fn parse(
     }))
 }
 
+/// The impedance induction motor `id` of `declared` presents when a fault
+/// starts; `None` when no such motor is declared.
+fn circuit_impedance(declared: &[Element], id: &str) -> Option<C64> {
+    declared.iter().find_map(|e| match &e.kind {
+        ElementKind::InductionMotor(motor) if e.id == id => Some(motor.fault_impedance_ohm()),
+        _ => None,
+    })
+}
+
 /// One prepared element's record.
 fn element_json(e: &PreparedElement, path: &str) -> Result<String, Failure> {
     let c = |z: C64, key: &str| complex(z, &format!("{path}.{key}"));
+    let three = |z: &[C64; 3], key: &str| -> Result<String, Failure> {
+        let lines = z.iter().map(|z| c(*z, key));
+        Ok(format!(
+            "[{}]",
+            lines.collect::<Result<Vec<_>, _>>()?.join(",")
+        ))
+    };
     let fields = match &e.representation {
         FaultRepresentation::AsDeclared => "\"representation\":\"as_declared\"".to_string(),
         FaultRepresentation::ConstantImpedanceAtPrefault { v_pre, z_ohm } => format!(
@@ -252,6 +288,22 @@ fn element_json(e: &PreparedElement, path: &str) -> Result<String, Failure> {
             c(*v_pre, "v_pre")?,
             c(*i_pre, "i_pre")?,
             c(*emf, "emf")?,
+            c(*z_ohm, "z_ohm")?,
+        ),
+        FaultRepresentation::SubtransientMotor {
+            v_pre,
+            i_pre,
+            emf,
+            z_ohm,
+            star,
+            sources,
+        } => format!(
+            "\"representation\":\"subtransient_motor\",\"star\":{},\"sources\":[{}],\"v_pre\":{},\"i_pre\":{},\"emf\":{},\"z_ohm\":{}",
+            quote(star),
+            sources.each_ref().map(|s| quote(s)).join(","),
+            three(v_pre, "v_pre")?,
+            three(i_pre, "i_pre")?,
+            three(emf, "emf")?,
             c(*z_ohm, "z_ohm")?,
         ),
         FaultRepresentation::CurrentLimited {
@@ -422,9 +474,10 @@ pub(super) fn receipt(
             .map_err(|e| acnet(&e, Some("fault_preparation")))?;
         let (route, faults) = faults_json(&prepared, studies, controls, cx)?;
         let fields = format!(
-            "\"subtransient_sources\":[],\"thevenin\":[],\"faults\":[{}],{nonlinear_fields}\"fault_preparation\":{},{}{}",
+            "\"subtransient_sources\":[],\"thevenin\":[],\"faults\":[{}],{nonlinear_fields}\"fault_preparation\":{},{}{}{}",
             faults.join(","),
             preparation_json(&prepared, &route)?,
+            derived::xr_fields(derived, &prepared.network, cx)?,
             derived::unbalance_fields(derived, Some(&report))?,
             multimode::fields(derived.multimode(), &prepared.network, studies.faults(), cx)?,
         );

@@ -25,17 +25,19 @@
 //!
 //! No-claim boundary: one cage with constant parameters. No deep-bar or
 //! double-cage effect, saturation, skew, friction or windage. The slip is
-//! the caller's: nothing here solves it for a shaft load. Not a fault
-//! model: a running motor feeds a fault, which this steady-state circuit
-//! does not show, so a fault preparation refuses it.
+//! the caller's, or [`crate::carry_shaft_loads`] finds it.
+//!
+//! A running motor feeds a fault, which this steady-state circuit does not
+//! show. [`crate::prepare_fault`] replaces it, for the first cycle, by
+//! internal EMFs behind an impedance; any other fault study refuses it.
 
 use fs_math::c64::C64;
 
 use crate::sequence::{Rotation, SequenceComponents, sequence_components};
-use crate::{AcNetError, ElementCurrents, ElementKind, NetworkReport, NetworkSpec};
+use crate::{AcNetError, Element, ElementCurrents, ElementKind, NetworkReport, NetworkSpec};
 
-/// Why a fault study refuses an induction motor.
-pub(crate) const FAULT_REFUSAL: &str = "a fault study of an induction_motor, whose steady-state circuit does not show that a running motor feeds a fault (declare it as a zip_load with its subtransient impedance)";
+/// Why a fault study of an unprepared network refuses an induction motor.
+pub(crate) const FAULT_REFUSAL: &str = "a fault study of an induction_motor, whose steady-state circuit does not show that a running motor feeds a fault (prepare the network for the fault, which replaces the motor by its internal EMFs)";
 /// The refusal of a fault study of `spec` when it holds an induction motor.
 pub(crate) fn refuse_in_fault(spec: &NetworkSpec) -> Result<(), AcNetError> {
     let motors = spec
@@ -101,6 +103,16 @@ pub struct MotorOperation {
     pub converted_w: f64,
 }
 
+/// A motor's internal EMFs when a fault starts, and what stands for it.
+pub(crate) struct InternalEmfs {
+    /// Prefault voltage of each line to the mean of the three.
+    pub(crate) v_pre: [C64; 3],
+    pub(crate) emf: [C64; 3],
+    /// The motor's star node, joined to nothing else.
+    pub(crate) star: String,
+    pub(crate) sources: [Element; 3],
+}
+
 impl InductionMotor {
     pub(crate) fn check(&self, id: &str) -> Result<(), AcNetError> {
         let bad = |reason| {
@@ -141,6 +153,45 @@ impl InductionMotor {
     fn impedance_at(&self, slip: f64) -> C64 {
         let (m, r) = (self.magnetizing_ohm, self.rotor_at(slip));
         self.stator_ohm + m * r / (m + r)
+    }
+
+    /// What the motor presents when a fault starts, in ohms per phase: its
+    /// circuit while the rotor flux has not changed yet, `Z_stator + Z_m ||
+    /// j X_2`, which is `Z(s)` with the rotor resistance shorted.
+    #[must_use]
+    pub fn fault_impedance_ohm(&self) -> C64 {
+        self.impedance_at(f64::INFINITY)
+    }
+
+    /// The motor when a fault starts: in each phase `E'' = V + z I`, with `V`
+    /// from its line to the mean of the three and `I` the current it
+    /// delivers, behind `z` from its line to a star node of its own.
+    pub(crate) fn internal_emfs(
+        &self,
+        id: &str,
+        z: C64,
+        lines_v: [C64; 3],
+        delivered_a: [C64; 3],
+    ) -> InternalEmfs {
+        let mean = (lines_v[0] + lines_v[1] + lines_v[2]).scale(1.0 / 3.0);
+        let v_pre = lines_v.map(|v| v - mean);
+        let emf = [0, 1, 2].map(|k| v_pre[k] + z * delivered_a[k]);
+        let star = format!("{id}.star");
+        let sources = [0, 1, 2].map(|k| Element {
+            id: format!("{id}.{}", ["a", "b", "c"][k]),
+            kind: ElementKind::TheveninSource {
+                pos: self.lines[k].clone(),
+                neg: star.clone(),
+                emf: emf[k],
+                z,
+            },
+        });
+        InternalEmfs {
+            v_pre,
+            emf,
+            star,
+            sources,
+        }
     }
 
     /// `[Z_1, Z_2]`, in ohms per phase.

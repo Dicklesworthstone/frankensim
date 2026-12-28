@@ -309,9 +309,16 @@ fn malformed_motors_and_fault_studies_are_refused() {
         z_ohm: C64::ZERO,
     };
     let at = DrivingPoint::ToReference("a".into());
+    let undeclared = with_cx(|cx| prepare_fault(&spec, &preparation, cx));
+    let ok = matches!(&undeclared, Err(AcNetError::MissingInput { element, input })
+        if element == "m" && *input == "fault_representation");
+    verdict(
+        "undeclared_in_a_preparation",
+        ok,
+        &format!("{undeclared:?}"),
+    );
     let refusals = with_cx(|cx| {
         [
-            prepare_fault(&spec, &preparation, cx).map(|_| ()),
             factor(&spec, cx).and_then(|n| n.fault(&[branch], cx).map(|_| ())),
             x_over_r(&spec, &at, cx).map(|_| ()),
         ]

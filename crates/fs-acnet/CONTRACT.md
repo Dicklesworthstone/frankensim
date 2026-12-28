@@ -188,9 +188,11 @@ execution contexts).
     (`3 |I_2|^2 R_2`), and `converted_w`, `(1 - s)` of the positive less the
     negative sequence's air-gap power.
   - It is linear, and the network's own solve, Thevenin and nonlinear paths
-    take it. A fault study does not: `prepare_fault`, `FactoredNetwork::fault`
-    and `x_over_r` refuse it, because a running motor feeds a fault and this
-    circuit would not show it.
+    take it. `FactoredNetwork::fault` and `x_over_r` refuse it, because a
+    running motor feeds a fault and this circuit would not show it;
+    `prepare_fault` replaces it (below).
+  - `fault_impedance_ohm()` is `Z_stator + Z_m || j X_2`: the circuit while
+    the rotor flux has not changed yet.
 - `carry_shaft_loads(spec, &ShaftLoadControls { motors, power_tol_w,
   max_solves, solve }, cx) -> ShaftLoadReport` (FE fe-ld65) finds the slip of
   each named `InductionMotor` from the power it converts, `ShaftLoad {
@@ -450,14 +452,16 @@ execution contexts).
     `LoadRepresentation` `ConstantImpedanceAtPrefault`, `Omitted` or
     `Kept`;
   - `motors`: `MotorFaultModel { element, z_subtransient_ohm }`, the
-    element being the ZIP load that is the motor's running load;
+    element being the ZIP load that is the motor's running load, or an
+    `InductionMotor`, whose impedance is per phase;
   - `controls`: each current-limited source's limit, as
     `ControlFaultModel { element, state, justification }` with
     `ControlState` `Frozen` or `Solved` (GO (a)). A current limit acts
     inside every regime, so `Frozen` is refused.
 
-  Every ZIP load and current-limited source takes exactly one
-  declaration; nothing is defaulted.
+  Every ZIP load, `InductionMotor` and current-limited source takes exactly
+  one declaration; nothing is defaulted. An `InductionMotor` is a motor, or
+  a load that is `Omitted`. `NoLoad` removes it too.
   `PreparedFault { regime, prefault, prefault_state, elements, network }`
   records, for each declared element in order, a `PreparedElement
   { element, representation, justification }`:
@@ -474,6 +478,12 @@ execution contexts).
     `NoLoad`), `emf = v_pre + z_ohm i_pre`, stamped as a `TheveninSource`
     from `a` to `b` with the load's id. The prepared network therefore
     holds the prefault state at the motor's terminals;
+  - an `InductionMotor` is `SubtransientMotor { v_pre, i_pre, emf, z_ohm,
+    star, sources }`: the same in each phase, `v_pre` from its line to the
+    mean of the three, as `TheveninSource`s `<id>.a`, `<id>.b` and `<id>.c`
+    from its lines to an added node `<id>.star`. Both sequences meet
+    `z_ohm`; nothing else joins the star node, so there is no zero
+    sequence. A name already in use is refused (`BadFaultPreparation`);
   - a current-limited source is `CurrentLimited { v_pre, i_pre,
     limit_active_at_prefault, state, declared_justification }`, stamped
     as declared: `i_pre` is the current it delivers out of `pos` (zero,
@@ -1086,8 +1096,9 @@ An induction motor refuses with `BadInductionMotor { element, reason }`:
 two lines that are one node, a value that is not finite, a negative stator
 part or core loss, a magnetizing reactance or rotor resistance that is not
 positive, or a slip outside `(0, 1]`. `operation` refuses with it too when the
-report has no computed currents of its three lines. A fault study of a network
-that holds one refuses with `Unsupported` naming the first by id.
+report has no computed currents of its three lines. `FactoredNetwork::fault` and
+`x_over_r` on a network that holds one refuse with `Unsupported` naming the
+first by id.
 
 `carry_shaft_loads` refuses with `BadShaftLoad { element, reason }` for a load
 that names no induction motor or one twice, or is not finite and positive; with
@@ -2128,9 +2139,10 @@ set's zero is of the declared network: a voltage induced through a coupling
 nobody declared is not claimed to be zero. A likely cause is read from the
 declared switches and feeders, not a diagnosis of an installation.
 An induction motor is one cage with constant parameters: no deep-bar or
-double-cage effect, saturation, skew, friction or windage. Its slip is the
-caller's, and nothing here solves it for a shaft load, so a current at a
-stated slip is not evidence of how a real motor settles under unbalance. Stall
+double-cage effect, saturation, skew, friction or windage. A current at a
+stated slip is not evidence of how a real motor settles under unbalance. In a
+prepared fault its EMFs are those of the first cycle and do not decay, and its
+impedance is the stated one or the circuit's, not a measured one. Stall
 states are a static envelope over self-consistent states: not which of them
 occurs, how long one lasts, or whether it is dynamically stable, and the
 voltages and locked-rotor impedance they rest on are the caller's.

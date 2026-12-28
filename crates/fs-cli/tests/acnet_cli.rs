@@ -5102,7 +5102,7 @@ fn a_limit_that_activates_under_the_fault_is_solved_nonlinearly_through_the_verb
 }
 
 /// The block's refusals: name, body, exit code and two needles.
-fn preparation_refusals() -> [StudyRefusal; 10] {
+fn preparation_refusals() -> [StudyRefusal; 9] {
     let empty = r#","fault_preparation":{"regime":"first_cycle","prefault":"solved","loads":[],"motors":[],"controls":[]}"#;
     let ok = r04_prepared(",\"z_ohm\":[0.002,0]", "solved");
     [
@@ -5117,17 +5117,6 @@ fn preparation_refusals() -> [StudyRefusal; 10] {
             b1_request(0.0575, 1.0, false, &format!("{B1_STUDIES}{empty}")),
             4,
             ["acnet.unsupported", "thevenin with fault_preparation"],
-        ),
-        (
-            "with-xr",
-            b1_request(
-                0.0575,
-                1.0,
-                false,
-                &format!(r#"{B1_FAULTS},"xr":[{{"id":"x","at":["a"]}}]{empty}"#),
-            ),
-            4,
-            ["acnet.unsupported", "xr with fault_preparation"],
         ),
         (
             "undeclared-limit",

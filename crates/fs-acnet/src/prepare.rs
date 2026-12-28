@@ -19,6 +19,10 @@
 //!   prefault point. Every later regime needs the machine's decrement data,
 //!   which is [`AcNetError::MissingInput`] (`decrement_data`), never a
 //!   multiplier;
+//! - an [`crate::InductionMotor`] becomes the same in each phase, with its
+//!   star point joined to nothing else: it has no neutral lead, so it
+//!   feeds no zero-sequence current. Declared omitted, it is left out,
+//!   which is what a regime after its contribution has died away needs;
 //! - a current-limited source's limit is a control solved with the fault
 //!   (GO (c)): the source is kept as its law, and the nonlinear fault solve
 //!   decides whether the limit is active. Declared frozen, it is refused:
@@ -79,10 +83,10 @@ pub enum Prefault {
     /// a current-limited source (by [`solve`] otherwise, the controls
     /// unused).
     Solved(NonlinearControls),
-    /// The network with every ZIP load and current-limited source removed,
-    /// at the voltages its other sources' declared EMFs state: no load or
-    /// limited-source current flows before the fault, so each motor's
-    /// `E''` is its prefault voltage.
+    /// The network with every ZIP load, induction motor and current-limited
+    /// source removed, at the voltages its other sources' declared EMFs
+    /// state: no load, motor or limited-source current flows before the
+    /// fault, so each motor's `E''` is its prefault voltage.
     NoLoad,
 }
 
@@ -110,20 +114,23 @@ pub enum LoadRepresentation {
     Kept,
 }
 
-/// One ZIP load's declared fault representation.
+/// One load's declared fault representation: a ZIP load's, or
+/// [`LoadRepresentation::Omitted`] for an induction motor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LoadFaultModel {
-    /// The ZIP load's element id.
+    /// The load's or motor's element id.
     pub element: String,
     /// Its representation.
     pub representation: LoadRepresentation,
 }
 
-/// A motor: the ZIP load that is its running load, with its subtransient
-/// impedance.
+/// A motor: the ZIP load that is its running load or an induction motor,
+/// with its subtransient impedance per phase. For the induction motor,
+/// [`crate::InductionMotor::fault_impedance_ohm`] gives the one its own
+/// circuit implies.
 #[derive(Debug, Clone, PartialEq)]
 pub struct MotorFaultModel {
-    /// The ZIP load's element id (its terminals are the motor's).
+    /// The element's id (its terminals are the motor's).
     pub element: String,
     /// `z''` in ohms, `R + j X''d`: finite, nonzero, `R >= 0`.
     pub z_subtransient_ohm: C64,
@@ -157,7 +164,7 @@ pub struct FaultPreparation {
     pub regime: FaultRegime,
     /// The prefault state.
     pub prefault: Prefault,
-    /// Each ZIP load that is not a motor: its representation.
+    /// Each ZIP load that is not a motor, and each omitted induction motor.
     pub loads: Vec<LoadFaultModel>,
     /// Each motor.
     pub motors: Vec<MotorFaultModel>,
@@ -194,6 +201,23 @@ pub enum FaultRepresentation {
         emf: C64,
         /// `z''`, in ohms.
         z_ohm: C64,
+    },
+    /// An induction motor's internal EMFs: three Thevenin sources behind the
+    /// same impedance, each from a line to the motor's own star node.
+    SubtransientMotor {
+        /// Each line's prefault voltage to the mean of the three, in volts.
+        v_pre: [C64; 3],
+        /// The current it delivers out of each line before the fault, in
+        /// amperes.
+        i_pre: [C64; 3],
+        /// `E'' = v_pre + z_ohm i_pre`, line by line.
+        emf: [C64; 3],
+        /// `z''`, in ohms per phase.
+        z_ohm: C64,
+        /// The star node added to the fault network.
+        star: String,
+        /// The three sources' element ids, in the order of its lines.
+        sources: [String; 3],
     },
     /// A current-limited source kept as its law, its limit solved with the
     /// fault.
@@ -234,8 +258,8 @@ pub struct PreparedFault {
     pub prefault_state: NetworkReport,
     /// Each declared element's representation, in declaration order.
     pub elements: Vec<PreparedElement>,
-    /// The fault network: element ids are kept, and an omitted or open
-    /// load is absent.
+    /// The fault network: element ids are kept, an omitted or open load is
+    /// absent, and an induction motor is its three sources and star node.
     pub network: NetworkSpec,
 }
 
@@ -288,6 +312,7 @@ const OMITTED: &str = "declared omitted";
 const KEPT: &str = "declared kept: its current depends on the fault state, so only the nonlinear fault solve computes it";
 const SUBTRANSIENT: &str =
     "first cycle: E'' = V_pre + z'' I_pre behind z'', from the recorded prefault state";
+const SUBTRANSIENT_MOTOR: &str = "first cycle: in each phase E'' = V_pre + z'' I_pre behind z'', from the recorded prefault state; both sequences meet z'', and with no neutral lead there is no zero-sequence contribution";
 const LIMITED: &str = "current limit declared solved: the source is kept as its law (constant-PQ, proportional limiting), and the nonlinear fault solve decides whether the limit is active";
 
 impl PreparedFault {
@@ -441,15 +466,17 @@ enum Role<'a> {
 ///
 /// # Errors
 /// - [`AcNetError::BadFaultPreparation`] for a declaration that names no
-///   element, a load or motor declaration naming an element that is not a
-///   ZIP load, a control declaration naming one that is not a
-///   current-limited source, or an element declared twice; a motor whose
-///   `z''` is not finite, is zero or has negative resistance; or a
-///   current limit declared frozen;
-/// - [`AcNetError::MissingInput`] for a ZIP load or current-limited source
-///   with no declaration (`fault_representation`), and for a motor in any
-///   regime but the first cycle (`decrement_data`), both before the
-///   prefault solve;
+///   element, a load or motor declaration naming an element that is neither
+///   a ZIP load nor an induction motor, a control declaration naming one
+///   that is not a current-limited source, or an element declared twice; a
+///   motor whose `z''` is not finite, is zero or has negative resistance;
+///   an induction motor declared a constant impedance or kept, or whose
+///   star node or sources would take a name in use; or a current limit
+///   declared frozen;
+/// - [`AcNetError::MissingInput`] for a ZIP load, induction motor or
+///   current-limited source with no declaration (`fault_representation`),
+///   and for a motor in any regime but the first cycle
+///   (`decrement_data`), both before the prefault solve;
 /// - [`AcNetError::BadZipLoad`] or [`AcNetError::BadCurrentLimitedSource`]
 ///   for an invalid law, even one omitted;
 /// - [`AcNetError::ConstantPowerBelowMinimumVoltage`] for a load with a
@@ -473,21 +500,54 @@ pub fn prepare_fault(
         Prefault::Solved(_) => solve(spec, cx)?,
         Prefault::NoLoad => {
             let mut bare = spec.clone();
-            bare.elements.retain(|e| !nonlinear(e));
+            bare.elements.retain(|e| !nonlinear(e) && !is_motor(e));
             solve(&bare, cx)?
         }
     };
     let mut elements = Vec::with_capacity(spec.elements.len());
     let mut network = spec.clone();
     network.elements.clear();
-    // `roles` gives every ZIP load and current-limited source a role and
-    // every other element none.
+    // `roles` gives every ZIP load, induction motor and current-limited
+    // source a role and every other element none.
     for (e, role) in spec.elements.iter().zip(roles) {
         let Some(role) = role else {
             elements.push(prepared(e, FaultRepresentation::AsDeclared, LINEAR));
             network.elements.push(e.clone());
             continue;
         };
+        if let ElementKind::InductionMotor(motor) = &e.kind {
+            let Role::Motor(model) = role else {
+                elements.push(prepared(e, FaultRepresentation::Omitted, OMITTED));
+                continue;
+            };
+            let z_ohm = model.z_subtransient_ohm;
+            let i_pre = match preparation.prefault {
+                Prefault::NoLoad => [C64::ZERO; 3],
+                Prefault::Solved(_) => delivered_by(&prefault_state, &e.id)?,
+            };
+            let lines_v = [0, 1, 2].map(|k| voltage_of(&prefault_state, &motor.lines[k]));
+            let internal = motor.internal_emfs(&e.id, z_ohm, lines_v, i_pre);
+            let taken = spec.nodes.contains(&internal.star)
+                || (internal.sources.iter()).any(|s| spec.elements.iter().any(|e| e.id == s.id));
+            if taken {
+                return Err(AcNetError::BadFaultPreparation {
+                    element: e.id.clone(),
+                    reason: "the name of its star node or of one of its three sources is already in use",
+                });
+            }
+            let representation = FaultRepresentation::SubtransientMotor {
+                v_pre: internal.v_pre,
+                i_pre,
+                emf: internal.emf,
+                z_ohm,
+                star: internal.star.clone(),
+                sources: internal.sources.each_ref().map(|s| s.id.clone()),
+            };
+            elements.push(prepared(e, representation, SUBTRANSIENT_MOTOR));
+            network.nodes.push(internal.star);
+            network.elements.extend(internal.sources);
+            continue;
+        }
         let terminals = e.kind.terminals();
         let v_pre =
             voltage_of(&prefault_state, terminals[0]) - voltage_of(&prefault_state, terminals[1]);
@@ -503,6 +563,28 @@ pub fn prepare_fault(
         elements,
         network,
     })
+}
+
+fn is_motor(e: &Element) -> bool {
+    matches!(e.kind, ElementKind::InductionMotor(_))
+}
+
+/// The current induction motor `id` delivers out of each line in `report`.
+fn delivered_by(report: &NetworkReport, id: &str) -> Result<[C64; 3], AcNetError> {
+    let lines = report
+        .elements
+        .iter()
+        .find(|e| e.id == id)
+        .and_then(|e| match &e.currents {
+            ElementCurrents::Computed(i) => <[C64; 3]>::try_from(i.as_slice()).ok(),
+            ElementCurrents::Indeterminate(_) => None,
+        });
+    lines
+        .map(|i| i.map(|i| -i))
+        .ok_or_else(|| AcNetError::BadInductionMotor {
+            element: id.to_string(),
+            reason: "the prefault state has no currents of its three lines",
+        })
 }
 
 /// One ZIP load's or current-limited source's representation, its
@@ -644,7 +726,7 @@ fn prepared(
 }
 
 /// Each element's declared role (`None` for a linear element), checking
-/// that every ZIP load and current-limited source has exactly one
+/// that every ZIP load, induction motor and current-limited source has exactly one
 /// declaration, every declaration names an element of its kind, and every
 /// motor's `z''` and regime and every control's state are admitted.
 fn roles<'a>(
@@ -655,7 +737,6 @@ fn roles<'a>(
         element: element.to_string(),
         reason,
     };
-    crate::motor::refuse_in_fault(spec)?;
     let mut roles: Vec<Option<Role<'a>>> = spec.elements.iter().map(|_| None).collect();
     let declared = preparation
         .loads
@@ -685,10 +766,23 @@ fn roles<'a>(
                     "only a current-limited source takes a control state",
                 ));
             }
-            Role::Load(_) | Role::Motor(_) if !matches!(kind, ElementKind::ZipLoad { .. }) => {
+            Role::Load(
+                LoadRepresentation::ConstantImpedanceAtPrefault | LoadRepresentation::Kept,
+            ) if matches!(kind, ElementKind::InductionMotor(_)) => {
                 return Err(bad(
                     id,
-                    "only a ZIP load takes a load or motor representation",
+                    "an induction motor feeds a fault: declare it as a motor, or omitted",
+                ));
+            }
+            Role::Load(_) | Role::Motor(_)
+                if !matches!(
+                    kind,
+                    ElementKind::ZipLoad { .. } | ElementKind::InductionMotor(_)
+                ) =>
+            {
+                return Err(bad(
+                    id,
+                    "only a ZIP load or an induction motor takes a load or motor representation",
                 ));
             }
             _ => {}
@@ -728,7 +822,7 @@ fn roles<'a>(
         .iter()
         .zip(roles)
         .map(|(e, role)| match role {
-            None if e.kind.is_nonlinear() => Err(AcNetError::MissingInput {
+            None if e.kind.is_nonlinear() || is_motor(e) => Err(AcNetError::MissingInput {
                 element: e.id.clone(),
                 input: "fault_representation",
             }),

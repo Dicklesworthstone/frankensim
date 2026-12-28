@@ -1111,7 +1111,8 @@ A request may add `current_limited_source` elements and a top-level
   - `loads [{element, representation}]`: each ZIP load that is not a
     motor, as `constant_impedance_at_prefault`, `omitted` or `kept`.
   - `motors [{element, z_subtransient_ohm}]`: each motor, the element
-    being the `zip_load` that is its running load.
+    being the `zip_load` that is its running load, or an
+    `induction_motor` (below).
   - `controls [{element, state, justification}]`: each current-limited
     source's limit, `solved` or `frozen`.
   fs-acnet prepares the declared network (`prepare_fault`). An undeclared
@@ -1167,9 +1168,9 @@ Refusals:
   - a `regime`, `prefault`, `representation` or `state` outside its names;
   - a `current_limited_source` without the `nonlinear` block.
 - `acnet.unsupported` (exit 4):
-  - the block with `thevenin`, a `subtransient_source`, `xr` or
-    `continuation`: the verb computes only the faults of a prepared
-    network;
+  - the block with `thevenin`, a `subtransient_source` or
+    `continuation`: the verb computes only the faults and `xr` of a
+    prepared network;
   - `faults` with the `nonlinear` block but without this block;
   - `thevenin` or a `subtransient_source` with the `nonlinear` block.
 - fs-acnet's preparation and solve refusals keep their codes. The solve
@@ -1214,8 +1215,18 @@ A receipt whose network holds one adds `motors [{id, slip,
 z_positive_ohm, z_negative_ohm, i_positive_a, i_negative_a,
 rotor_loss_positive_w, rotor_loss_negative_w, converted_w}]`; any other
 receipt is unchanged byte for byte. A value out of range is
-`acnet.bad_induction_motor`, and `faults`, `fault_preparation` or `xr` with one
-is `acnet.unsupported`.
+`acnet.bad_induction_motor`, and `faults` or `xr` with one is `acnet.unsupported`
+without a `fault_preparation` block.
+
+The block declares each motor in `motors`, or in `loads` as `omitted`; one it
+does not name is `acnet.missing_input`. `motors` takes `z_subtransient_ohm`, per
+phase, or `impedance: "constant_rotor_flux"`, fs-acnet's `fault_impedance_ohm`
+of the declared circuit; both, or the second for a `zip_load`, is `acnet.input`.
+Its record is `{element, representation: "subtransient_motor", star, sources
+[3], v_pre [3], i_pre [3], emf [3], z_ohm, justification}`, and the faults'
+`node_voltages` and `elements` name its star node and three sources. `motors` in
+the receipt stays the declared network's steady state. `xr` beside the block is
+of the prepared network, so it holds the motors' contribution.
 
 A motor that states `converted_w` has its slip solved for that power, and the
 request then needs `shaft_loads {power_tol_w, max_solves}` (fs-acnet's
