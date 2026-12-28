@@ -55,14 +55,15 @@ async function opened(b:ArrayBuffer):Promise<ArrayBuffer>{
 type Moving={count:number;head:Float32Array;controls:Float32Array;air:Int8Array;tip:Int8Array};
 /** ms until a page that did not come is asked for again. The views ask with every picture. */
 const REST=2000;
-/** Pages near the cursor, fetched once each; the farthest one goes when the shelf is full. */
+/** Pages near the one last asked for, fetched once each; the farthest one goes when the shelf is full. */
 class Shelf<T>{
-  private kept=new Map<number,T>();private running=new Map<number,Promise<T>>();private rests=new Map<number,number>();
+  private kept=new Map<number,T>();private running=new Map<number,Promise<T>>();private rests=new Map<number,number>();private near=0;
   readonly size:number;readonly count:number;private make:(i:number)=>Promise<T>;private changed:()=>void;
   constructor(size:number,count:number,make:(i:number)=>Promise<T>,changed:()=>void){this.size=size;this.count=count;this.make=make;this.changed=changed;}
   get(i:number){return this.kept.get(i);}
   want(i:number):Promise<T>|undefined{
     if(i<0||i>=this.count)return;
+    this.near=i;
     const have=this.kept.get(i);if(have)return Promise.resolve(have);
     let p=this.running.get(i);
     if(!p){
@@ -70,7 +71,8 @@ class Shelf<T>{
       p=this.make(i).then(x=>{
         this.kept.set(i,x);this.rests.delete(i);
         if(this.kept.size>this.size){
-          const far=[...this.kept.keys()].sort((a,b)=>Math.abs(b-i)-Math.abs(a-i))[0]!;this.kept.delete(far);
+          // Measured from where the cursor is now: a page asked for before a jump may come after it.
+          const far=[...this.kept.keys()].sort((a,b)=>Math.abs(b-this.near)-Math.abs(a-this.near))[0]!;this.kept.delete(far);
         }
         this.changed();return x;
       }).catch(e=>{this.rests.set(i,performance.now()+REST);throw e;}).finally(()=>this.running.delete(i));
@@ -187,10 +189,12 @@ export class Pages{
   /** Next frame after `from` where the lips close (or open). */
   async edge(from:number,closing:boolean):Promise<number|undefined>{
     const {seconds,pages,scale}=this.take.sample,size=seconds*this.take.rate;
-    for(let i=Math.floor(from/size);i<pages.length;i++){
+    // The frame before a page's first is the last of the page before it.
+    for(let i=Math.floor(from/size),before=0;i<pages.length;i++){
       const page=await this.samples.want(i);if(!page)return;
-      const g=page[TIP.gap]!,z=.002/scale[TIP.gap]!;
-      for(let j=Math.max(1,from-i*size+1);j<g.length;j++)if((g[j]!<=z)===closing&&(g[j-1]!<=z)!==closing)return i*size+j;
+      const g=page[TIP.gap]!,z=.002/scale[TIP.gap]!,next=Math.max(0,from-i*size+1);
+      if(next)before=g[next-1]!;
+      for(let j=next;j<g.length;before=g[j++]!)if((g[j]!<=z)===closing&&(before<=z)!==closing)return i*size+j;
     }
     return;
   }

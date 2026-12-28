@@ -450,6 +450,9 @@ Between 17.5 and 19.25 Pa the answers are close to guessing. Beside the trumpet 
 dB off and not 2.3, so the tune is blown at 19.25 Pa. At 21 Pa the trills are nearer in the right microphone (19 of 20) and farther in the
 left one (1 of 20). The call with 12.9 Pa was put nearer than with 11.7 Pa in 12 of 24 answers, so it keeps 11.7.
 
+With this breath the place was also heard 1.5 m above the boards, against the one at 1.2 m. The higher one was put nearer in 1 of 40
+answers about the trills, 15 of 64 about the tune and 13 of 24 about the call, so the page opens at 1.2 m.
+
 The place and the church belong together. For a listener 1.7 m high at 106 degrees, with the recording's organ under both, a church of 26
 by 64 by 22 m with the same surfaces was put nearer than the smaller one in only 15 of 36 comparisons, and one of 22 by 54 by 19 m
 panelled in wood in 11 of 36.

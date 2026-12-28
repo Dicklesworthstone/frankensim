@@ -543,6 +543,8 @@ function wire(){
   btn("valve").onclick=()=>{stop();const p=pages();if(p){change("valves");jump(p.valve(Math.round(cursor)));}};
   btn("hear").onclick=()=>{const at=Math.round(cursor);if(divisor>1)setSpeed(1);seekTo(Math.max(0,at-1.5*RATE),true);leadTo=at+.3*RATE;start();};
   addEventListener("keydown",e=>{
+    // With one of these keys down it is the browser's own: an arrow then goes back a page.
+    if(e.ctrlKey||e.altKey||e.metaKey)return;
     if(modal.open||e.target instanceof HTMLSelectElement||e.target instanceof HTMLInputElement&&e.target.type!=="checkbox")return;
     if(playsLive){
       // The keys play (trumpet/live.ts). The arrows move a picture that is held still, by as little as the engine kept.

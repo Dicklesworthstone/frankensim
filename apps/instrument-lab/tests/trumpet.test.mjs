@@ -237,6 +237,22 @@ test("G4 · a page that does not come is asked for again after a rest, not with 
   assert.ok(failed.at(-1) instanceof Outdated); assert.ok(!(failed[0] instanceof Outdated)); assert.equal(other.controls(0), undefined);
 });
 
+test("G4 · a page asked for before a jump does not push out what is shown after it, and lips that close with a page's first frame are found", async t => {
+  // Twelve pages of ten frames. The lips stand open, except for the first three frames of page 1. Pages 0 and 1 are held back once.
+  const page = p => { const q = new Int16Array(40), gap = Array.from({ length: 10 }, (_, j) => p === 1 && j < 3 ? 0 : 100); gap.forEach((g, j) => { q[30 + j] = g - (j ? gap[j - 1] : 0); }); return new Uint8Array(q.buffer); };
+  const files = Array.from({ length: 12 }, (_, p) => page(p)), sha = b => createHash("sha256").update(b).digest("hex"), held = [];
+  let hold = true;
+  t.mock.method(globalThis, "fetch", async url => { const p = Number(/s(\d+)/.exec(url)[1]); if (hold && p < 2) await new Promise(go => held.push(go)); return new Response(files[p]); });
+  const take = { rate: 10, places: [["chain", 0]], reach: [1], step: .04, phases: 2, bell: { modes: [] }, moving: { seconds: 40, control: .004, pages: [] }, body: { step: .004, columns: [], scale: [], page: "" },
+    sample: { seconds: 1, fields: [["mouth", "Pa"], ["cup", "Pa"], ["out", "Pa"], ["gap", "mm"]], scale: [1, 1, 1, 1], pages: files.map(sha) } };
+  let came = 0; const pages = new Pages("./silver/", take, assert.fail, () => came++);
+  const until = async there => { for (let i = 0; i < 500 && !there(); i++) await new Promise(done => setTimeout(done, 10)); assert.ok(there()); };
+  pages.want(5, true); pages.want(105, true); pages.want(85, true);     // pages 0 and 1, then 9 to 11, then 7 to 9
+  await until(() => came === 5); hold = false; held.forEach(go => go()); await until(() => came === 7);
+  for (const p of [7, 8, 9, 10, 11]) assert.ok(pages.history(TIP.gap, 10 * p + 9, 10), `page ${p} is still there`);
+  assert.equal(await pages.edge(2, true), 10); assert.equal(await pages.edge(10, false), 13); assert.equal(await pages.edge(9, true), 10); assert.equal(await pages.edge(10, true), undefined);
+});
+
 test("G3 · however close two keys fall, the newer one is blown, and no tap is lost", () => {
   // The body's orders alone: 48 frames to a row, breath in Pa, tongue 0 open to 1 shut, then the pistons 3, 2, 1.
   const at = t => 9600 + Math.round(48 * t), press = (note, tongued) => ({ press: { note, strength: .6, tongued } });
