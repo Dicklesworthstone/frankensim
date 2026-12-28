@@ -154,7 +154,7 @@ def arrivals(receivers, *, centre, rate, c, length, top, size, origin, walls, ga
                         tasks.append((1, lo, hi-lo, nodes[part], shares[part], far[part], delta[part]))
                 parts.append(np.zeros((len(units), bins), "c8") if added is None else np.array(added[number], "c8"))
                 mine.append(np.arange(len(units)))
-            for kind, base, spectrum in pool.imap_unordered(_arrival_spectra, tasks):
+            for kind, base, spectrum in pool.imap(_arrival_spectra, tasks):
                 parts[kind][base:base+len(spectrum)] += spectrum
             points.append(sites)
             rows.append(np.concatenate(mine))

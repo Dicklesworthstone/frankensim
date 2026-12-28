@@ -109,6 +109,7 @@ class LateReflections(unittest.TestCase):
         way = np.zeros((len(units), 900), "f4")
         way[7, 700] = .25
         (first, got), = late_response(s, size, origin, [mic], walls, gas, floor=((-2, -1, 0, 1), zero+.02, 0.), added=[way], **plain)
+        self.assertGreaterEqual(first, 0)       # a caller adds it to its own samples from there on
         want = .25*directional_integral(s, units[7])
         at = 700-LEAD-first
         np.testing.assert_allclose(got[at:at+len(want)], want, atol=1e-6*abs(want).max())

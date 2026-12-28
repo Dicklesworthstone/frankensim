@@ -150,7 +150,7 @@ def late_response(surface, size, origin, receivers, walls, gas, *, order, second
             group = patch(delta/d[:, None])
             shares = [np.arange(len(cells))[i::jobs] for i in range(jobs)]
             train = np.zeros((len(units), length), "f4")
-            for part, residue in pool.imap_unordered(_arrivals, [(cells[i], delta[i], group[i], first, length) for i in shares]):
+            for part, residue in pool.imap(_arrivals, [(cells[i], delta[i], group[i], first, length) for i in shares]):
                 if residue > 1e-6:
                     raise ValueError("Wall response longer than its window")
                 train += part
@@ -164,5 +164,6 @@ def late_response(surface, size, origin, receivers, walls, gas, *, order, second
                 pieces = fft.irfft(np.matmul(spectrum, kernel), BLOCK, axis=0, workers=jobs)
                 for b in range(blocks):
                     out[b*hop:b*hop+BLOCK, a:a+64] += pieces[:, b]
-            results.append((first-LEAD, out[:length+LEAD+TAIL]))
+            start = first-LEAD      # nothing is heard before the surface moves
+            results.append((max(start, 0), out[max(-start, 0):length+LEAD+TAIL]))
     return results
