@@ -942,6 +942,32 @@ No claim: electromagnetic transients and their torque, an unbalanced supply,
 saturation, deep-bar or double-cage rotors, temperature, a supply frequency
 other than the stated one, or which equilibrium a system reaches.
 
+## Wound-field generator (`wound_field`, FE B-W2-GEN.1)
+
+`wound_field::WoundFieldMachine::new` admits a datasheet: the rating,
+`X_d`, `X'_d`, `X''_d`, `X_q`, `X''_q`, the short-circuit time constants, the
+inertia, the excitation (exactly `shunt`, `PMG` or `AREP`) with its sustained
+current, and the voltage-dip curve where there is one. Reactances that fall
+from subtransient to steady, a shunt machine with a sustained current, and a
+PMG or AREP machine without one are refused.
+
+The rotor has three states. `rates` moves them at a terminal voltage and a
+field voltage, `current` is what the network sees, and `equilibrium` finds the
+steady point for a load. The states are those of the datasheet's own
+short-circuit test, so a bolted fault from no load is the classical decrement
+exactly. The exciter's regulator and the governor are the caller's: they set
+the field voltage and the shaft torque and read the terminal voltage and the
+speed. `Excitation::supply_ratio` is what the exciter has left at a terminal
+voltage, which for a shunt machine is that voltage.
+
+`tests/wound_field.rs` puts a loaded steady point into the permanent-magnet
+flux model, with the magnet for the field, and requires the same terminal
+voltage and torque; a conjugated current and a peak one miss both.
+
+No claim: the DC offset, saturation, an unbalanced load, the winding's
+resistance, the change of the reactances and of the field's voltage with
+speed, derating, or a value the datasheet does not state.
+
 ## Purpose and layer
 
 Layer L2. Port-Hamiltonian systems (bead

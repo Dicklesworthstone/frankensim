@@ -98,6 +98,7 @@ pub use newton::{
     arithmetic_rounding_floor,
 };
 
+pub mod wound_field;
 mod zk;
 pub use zk::{
     MAX_ZK_DIFFUSIVE_POLES, ZK_MAX_SHEAR, ZK_MIN_SHEAR, ZK_SERIES_SWITCH, ZkDiffusive,
