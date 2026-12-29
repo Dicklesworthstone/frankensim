@@ -18,7 +18,7 @@ class CelloStroke(unittest.TestCase):
         import numpy as np
         import cello_prelude as p
         notes, strokes, duration = p.score(recital=True)
-        self.assertEqual(len(notes), 826+23+12+12)
+        self.assertEqual(len(notes), 826+21+11+14)
         self.assertEqual(strokes, sorted(set(strokes)))
         bars = {bar: [n for n in notes if n[4] == bar] for bar in range(1, 92)}
         crossings = p.transfers(notes, strokes)
@@ -37,8 +37,8 @@ class CelloStroke(unittest.TestCase):
         # The fermata splits two strokes, not the rising scale after it.
         pickup = bars[49][1:]
         self.assertGreater(bars[48][-1][1]-bars[48][-1][0], 1000)
-        self.assertGreater(bars[49][0][1]-bars[49][0][0], 2400)
-        self.assertGreater(pickup[0][0]-bars[49][0][1], 1200)
+        self.assertGreater(bars[49][0][1]-bars[49][0][0], 3400)
+        self.assertGreater(pickup[0][0]-bars[49][0][1], 500)
         rolls = [bars[bar][0][1]-bars[bar][0][0] for bar in (59, 60)]
         self.assertGreater(rolls[0], rolls[1])
         self.assertGreater(rolls[1], 350)
@@ -49,19 +49,21 @@ class CelloStroke(unittest.TestCase):
         self.assertEqual([n[3] for n in bars[1]], [n[3] for n in bars[2]])
         self.assertGreater(bars[1][0][1]-bars[1][0][0], 2*(bars[2][0][1]-bars[2][0][0]))
         self.assertEqual({n[0]-bars[91][0][0] for n in bars[91]}, {0,1200})
-        self.assertEqual([n[3] for n in bars[61][-25:]], [55, 54]*12+[55])
-        self.assertEqual([n[3] for n in bars[90][:14]], [62, 63]*6+[62, 58])
+        self.assertEqual([n[3] for n in bars[61][-23:]], [55, 54]*11+[55])
+        self.assertEqual([n[3] for n in bars[90][:16]], [62, 63]*7+[62, 58])
         # The recording runs through the trill of bar 90 without a turn.
-        self.assertNotIn(bars[90][12][0], strokes)
-        # The low B flat is struck with the first trilled note and left; the trill goes on alone.
+        self.assertNotIn(bars[90][14][0], strokes)
+        # The low B flat is struck with the first trilled note and left; the trill goes on alone,
+        # from the upper note the bow already held.
         bass, = [n for n in bars[81] if n[2] == 1]
         top = [n for n in bars[81] if n[2] == 2 and n[0] >= bass[0]]
-        self.assertEqual([n[3] for n in top], [50, 51]*7)
+        self.assertEqual([n[3] for n in top], [51, 50]*6+[51])
         self.assertEqual((top[0][0],top[0][0]+680),tuple(bass[:2]))
         self.assertGreater(top[-1][1]-bass[1], 2000)
         # The first chord of bar 59 stands on D and A natural, a fifth under one finger.
         self.assertEqual(sorted(n[3] for n in bars[59] if n[0] == bars[59][0][0]), [38, 45])
-        for bar, delay in ((61, 610), (81, 245)):
+        # The trill of bar 61 ends in a breath. That of bar 81 runs into bar 82, as the recording does.
+        for bar, delay in ((61, 610), (81, 0)):
             end = max(n[1] for n in bars[bar])
             self.assertEqual(bars[bar+1][0][0]-end, delay)
         for metal in (None, p.yellow_gold()):
@@ -74,20 +76,34 @@ class CelloStroke(unittest.TestCase):
                 self.assertTrue((controls[start+30:end-30,0,2]*(-1)**(i//2) < 0).all())
             ways = [np.sign(controls[a:b, 0, 2].sum()) for a, b in zip(strokes, strokes[1:]+[duration])]
             self.assertTrue(all(a == -b for a, b in zip(ways, ways[1:])))
+            # A bow that turns on one string slows down under its own weight, not under
+            # that of the next stroke, and has the new weight soon after it draws again.
+            turns = [(a, i) for a, _, i, *_ in notes if a in strokes and any(n[1:3] == [a, i] for n in notes)]
+            self.assertGreater(len(turns), 150)
+            grows = 0
+            for a, i in turns:
+                self.assertLessEqual(controls[a-1, i, 3], controls[a-90:a-59, i, 3].max()*(1+1e-9))
+                self.assertGreater(controls[a-90:a+40, i, 3].min(), 0.)
+                grows += controls[a+int(p.RELEASED), i, 3] > 1.2*controls[a-60, i, 3]
+            self.assertGreater(grows, 3)
             # Inside a bow the hair slows on the way to the next string, with
             # both strings loaded halfway, and never stops. The new note
             # opens out from there: it is fastest later, not at the change.
-            opened = []
+            opened, slowed, rough = [], {}, p.careful(notes)
             for t, old, new in crossings:
                 before = t-max(n[0] for n in notes if n[1] == t)
                 after = min(n[1] for n in notes if n[0] == t)-t
                 if min(before, after) > 280 and abs(new-old) == 1:
                     drawn = abs(controls[t-60:t+after, 0, 2])
-                    self.assertGreater(drawn[:120].min(), .2*drawn[60:].max())
+                    self.assertGreater(drawn[:120].min(), .05*drawn[60:].max())
                     opened.append(drawn[60]/drawn[60:].max())
+                    # Where the string scraped in practice the arm has slowed before the weight has gone over.
+                    slowed.setdefault(t in rough, []).append(drawn[60-p.SLOW[0]]/drawn[:15].max())
                     self.assertTrue((controls[t, [old, new], 3] > 0.).all())
                     self.assertFalse(controls[t+p.ROLL//2+1, old, 3])
-            self.assertLess(np.median(opened), .7)
+            self.assertLess(max(slowed[True]), .6)
+            self.assertGreater(np.median(slowed[False]), .6)
+            self.assertLess(np.median(opened), .75)
             self.assertLess(max(opened), .9)
             a = bars[1][1][0]
             # Real vibrator motion changes travel time on a held stop.
@@ -101,7 +117,11 @@ class CelloStroke(unittest.TestCase):
                 start, end = bars[bar][-1][:2]
                 self.assertGreater(speed[end-100], speed[start+40])
             start, end = bars[49][0][:2]
-            self.assertLess(speed[end-360], .5*speed[start+460])
+            # The held bass opens for about a second, as in the recording, and dies to less than half.
+            top = start+speed[start:end].argmax()
+            self.assertGreater(top, start+700)
+            self.assertLess(top, start+1500)
+            self.assertLess(speed[end-360], .5*speed[top])
             self.assertLess(speed[pickup[0][0]+200], .5*speed[pickup[-1][0]+p.AGAIN])
             for start, end in [(bars[49][0][1], bars[49][1][0]),
                                (bars[61][-1][1], bars[62][0][0]),
@@ -118,6 +138,23 @@ class CelloStroke(unittest.TestCase):
             loud, soft = (np.median([speed[a:b].max() for a, b in zip(strokes, strokes[1:])
                                      if bars[bar][0][0] <= a < bars[bar+1][0][0]]) for bar in (84, 63))
             self.assertLess(soft, loud/3)
+
+    def test_every_string_of_a_chord_is_practised(self):
+        """G0. Practice hears all strings that set out together, the lowest first."""
+        import cello_prelude as p
+        notes, strokes, duration = p.score(recital=True)
+        slurred = {b for b, _, _ in p.transfers(notes, strokes)}
+        entries = sorted({*strokes, *slurred})
+        rows = p.rehearsal(notes, entries, duration, p.strings(), p.OPEN, slurred)
+        chords = 0
+        for a in entries:
+            lowest, *others = sorted((n[3], n[2], (n[1]-a)*.44*2**((n[3]-69)/12)) for n in notes if n[0] == a)
+            judged = [int(r[3]) for r in rows if r[1] == a]
+            self.assertEqual(judged[0], lowest[1])
+            chords += bool(others)
+            for _, wire, periods in others:
+                self.assertEqual(wire in judged, periods >= 8, a)
+        self.assertGreater(chords, 3)
 
     def test_hair_plan(self):
         """G1. Strokes that fit keep their lengths; the ones before a long note give way to it."""

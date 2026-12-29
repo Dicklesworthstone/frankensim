@@ -1,0 +1,54 @@
+# Crossings of BWV 1010, I where a string scrapes as the bow comes over from its neighbour: found in practice by the player of this repository, not read from any recording.
+# One practice of the whole piece with the arm easing alike at every crossing inside a bow. Listed are those where the string was torn loose more than once in a period and the hand had to press more than
+# five per cent harder than planned until it spoke (rough_crossings() of apps/instrument-lab/tools/cello_prelude.py). There the arm slows down before the weight goes over (CAREFUL, SLOW). Wooden body.
+# Measure, which onset of the measure (0 the first).
+1	7
+4	5
+5	3
+6	3
+10	5
+12	5
+13	5
+14	3
+14	5
+15	7
+16	5
+16	7
+17	5
+17	7
+19	3
+20	3
+21	7
+22	5
+22	7
+23	5
+24	5
+24	7
+26	3
+26	7
+27	5
+28	5
+31	5
+32	5
+35	5
+35	7
+36	5
+36	7
+38	1
+46	5
+49	2
+50	6
+50	7
+50	11
+50	14
+53	3
+54	5
+55	5
+58	3
+58	12
+58	13
+67	7
+78	3
+87	3
+89	4
+89	5

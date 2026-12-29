@@ -1,0 +1,48 @@
+# How each stopped note of BWV 1010, I sounds when the player of this repository first practises it: computed, not read from any recording.
+# One whole take with every finger at the measured place of its written pitch; the period of the string's force on the bridge in the middle of each note.
+# The bow's friction delays each slip and the body gives way under the bridge, so a bowed note sounds beside the pitch its length alone would have.
+# Read by heard_stops() of apps/instrument-lab/tools/cello_prelude.py. The table holds for the wooden body and its four strings only.
+# String, semitones over the open string, cents beside the written pitch (median over the notes, weighed by their length), notes heard.
+C	1	-2.5	1
+C	2	-0.4	14
+C	3	-2.4	25
+C	4	-7.0	3
+C	5	-6.6	10
+C	6	1.0	4
+C	8	-3.6	10
+C	9	-4.4	2
+C	10	-2.6	3
+C	11	-1.5	2
+C	13	1.0	1
+G	1	0.1	14
+G	2	-0.8	11
+G	3	-2.4	47
+G	4	-0.9	6
+G	5	-2.2	32
+G	6	-1.3	7
+G	7	0.0	15
+G	8	-4.4	39
+G	9	-8.5	8
+G	10	-6.5	8
+G	11	-0.3	5
+G	12	3.6	2
+D	1	-6.5	24
+D	2	-2.9	12
+D	3	-7.4	35
+D	4	-2.7	37
+D	5	-8.8	83
+D	6	-12.7	46
+D	7	-10.9	4
+D	8	-12.3	45
+D	9	-11.9	7
+D	10	-7.7	12
+D	11	-9.1	1
+D	13	-8.3	2
+A	1	-7.8	11
+A	2	-3.4	3
+A	3	-6.2	31
+A	4	-8.1	9
+A	5	-11.8	15
+A	6	-12.5	18
+A	7	-17.0	2
+A	8	-10.4	1

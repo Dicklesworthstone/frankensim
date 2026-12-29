@@ -228,15 +228,17 @@ ROLLS = {(59,0):990, (60,0):700, (60,8):380, (61,0):480, (80,0):840, (91,0):1200
 STRUCK = {(81,8,46):680}
 
 
-# An alternate reading, transcribed by ear from Ma (see bwv1010.md).
-# Milliseconds per finger, including the final held principal. The first
-# turn starts on the upper neighbour. These are hand instructions, never
-# samples of the reference or changes to the resulting pressure.
+# How the performer turns the three trills (see bwv1010.md): milliseconds on each note,
+# to the held principal, beginning on the upper neighbour (1) or on the principal (0).
+# Read from which of the two notes sounds, in seven or eight partials at once. A computed
+# trill with known fingers was read beside it: a stop is heard 5 to 20 ms after the finger
+# lands, the note below it about 40 after it lifts, and that much was taken off.
+# Hand instructions only, never samples of the recording.
 TURNS = {
-    (61, 8): (1, [170, 250, 180, 170, 150, 130, 115, 110, 105, 100,
-                  95, 95, 90, 90, 90, 90, 90, 90, 85, 85, 85, 85, 90, 920]),
-    (81, 8): (0, [230, 150, 110, 95, 90, 80, 80, 75, 75, 70, 70, 70, 680]),
-    (90, 0): (0, [270, 175, 140, 115, 100, 90, 85, 80, 80, 75, 75, 75, 850]),
+    (61, 8): (1, [263, 270, 170, 190, 126, 146, 94, 130, 78, 110, 78,
+                  110, 66, 114, 66, 110, 66, 106, 64, 104, 68, 905]),
+    (81, 8): (1, [463, 140, 166, 94, 86, 94, 70, 98, 66, 66, 64, 741]),
+    (90, 0): (0, [176, 161, 159, 97, 123, 64, 96, 65, 103, 65, 75, 65, 92, 64, 660]),
 }
 
 
@@ -263,17 +265,21 @@ FIGURE = np.array([
      (1.15, 0.91, 0.97, 0.98, 10.), (2.18, 0.32, 0.97, 0.92, 10.), (1.40, 0.51, 0.97, 0.92, 10.), (1.09, 0.50, 0.88, 0.50, 10.)],
     [(1.39, 0.36, 0.82, 1.00, 11.), (1.05, 0.43, 0.97, 1.00, 14.), (1.14, 0.75, 0.97, 0.92, 11.), (1.70, 0.48, 0.86, 0.50, 11.),
      (1.15, 0.91, 0.97, 0.98, 11.), (2.18, 0.32, 0.97, 0.92, 11.), (1.40, 0.51, 0.97, 0.92, 11.), (1.09, 0.50, 0.88, 0.50, 11.)]])
+EIGHTH = 1.12             # the draw of those eight notes together, rms, for a note that has an accent of its own
 FIRST = (.76, .14, .68, .35, 12.)
 # Bow force over hair acceleration for which a string starts with one slip
 # in every period, F beta / (Z T a). Guettler's wedge, mapped with this
 # hair and rosin on all four strings (12 to 21 everywhere).
 CATCH = 14.
+LIGHTEST = .5             # of that, where practice begins: the start that speaks nearest to it is kept
 # That wedge is for a string at rest. A string that is already sounding when the
 # bow turns takes up the new direction soonest from a short pull under little
 # more than its steady weight. Of 26 turns tried on two notes of each string,
 # pulls of 35 to 50 ms at 1 to 1.3 times the steady weight gave the first three
 # partials back in 50 to 60 ms, against 100 for a pull of 120.
 TURN, KEPT, HARDEST = 45., 1.2, 9.       # ms, share of the steady weight, m/s²
+RELEASED = 40.            # ms
+LANDED = 80.              # ms in which hair that comes from another string has two thirds of its speed
 # Steady bow force F beta / (Z v) in a whisper and at full voice. More
 # weight sharpens the corner that travels along the string.
 WEIGHT = (1.05, 1.48)
@@ -315,15 +321,50 @@ DYNAMICS = np.array([
     (18.9, 1), (19.1, -4), (20.3, -3), (20.8, -1), (22, 0), (23.3, 0), (23.7, 3), (24.4, 3), (25.2, -1),
     (25.7, 1), (27, 3), (28.7, 4), (29.3, 2), (30.3, 3), (31.6, 1), (32.4, 0), (33.6, -1), (34.8, -4),
     (35.9, -5), (36.4, -3), (37.2, -2), (37.7, 0), (38.2, -2), (38.7, -7), (39, -11), (39.4, -11),
-    (39.7, -5), (40.2, -3), (40.7, 2), (41.2, 1), (41.6, 5), (42.4, 4), (43.2, 0), (44.2, 1), (44.7, -1),
-    (46.8, -1), (48.4, -3), (48.95, -3), (49, -5), (49.4, -5), (49.55, -12), (50.4, -11), (50.8, -7),
-    (51.1, -10), (52.2, -11), (52.7, -4), (53.3, -2), (54.4, 0), (56.2, 1), (56.3, -8), (57.2, -8),
-    (57.9, -6), (58.3, -4), (59.4, -4), (59.9, -4), (60.4, -3), (61.2, -3), (61.35, -12), (62.2, -12),
-    (62.8, -9), (63.3, -11), (63.9, -13), (64.2, -8), (64.8, -4), (65.8, -1), (66.3, -2), (67.2, 0),
-    (68.6, 2), (69.2, -1), (70.7, -1), (71.3, 2), (72.2, 2), (73.7, 0), (74.7, 2), (75.7, 2), (76.7, 0),
-    (77.6, 2), (78.2, 0), (78.8, 4), (79.7, 1), (80.7, 0), (81.6, 1), (82.4, 1), (83, 3), (85.7, 3),
-    (86.8, 4), (87.8, 4), (88.2, -1), (89.2, -1), (90, 1), (90.8, 3), (91, 0), (91.4, 0), (92, 1),
+    (39.7, -5), (40.2, -3), (40.7, 2), (41.2, 1), (41.6, 5), (42.4, 4), (43.2, 0), (44.2, 1),
+    (44.7, -1), (44.79, -1), (44.83, -5), (44.98, -5), (45.02, -1), (46.8, -1), (48.4, -3), (48.95, -3),
+    (49, -5), (49.4, -5), (49.55, -12), (49.65, -15), (49.79, -15), (49.84, -14), (49.88, -12), (50.4, -11),
+    (50.8, -7), (51.1, -10), (51.65, -10), (51.85, -13), (51.95, -15), (52.02, -12), (52.2, -11),
+    (52.7, -4), (52.86, -4), (53, -7), (53.16, -7), (53.2, -4), (53.3, -2), (54.4, 0), (56.22, 1),
+    (56.27, -6), (56.47, -6.5), (56.53, -9), (56.6, -11), (57.05, -11), (57.2, -8), (57.9, -6),
+    (58.3, -4), (59.2, -4), (59.25, -6), (59.53, -6), (59.57, -14), (59.61, -13), (59.65, -9),
+    (59.69, -7), (59.72, -4), (59.98, -4), (60.01, -1), (60.12, -1), (60.2, -4), (60.28, -7),
+    (60.36, -7), (60.45, -3), (61.26, -3), (61.33, -6), (61.38, -9), (61.48, -8), (61.57, -13),
+    (61.64, -14), (61.95, -14), (62.02, -15), (62.36, -15), (62.4, -12), (62.5, -10), (62.62, -7),
+    (62.72, -7), (62.8, -9), (62.84, -9), (62.87, -13), (62.97, -13), (63.02, -10.5), (63.3, -11),
+    (63.62, -13), (63.76, -15), (63.97, -15), (64.03, -11), (64.2, -8), (64.8, -4), (65.8, -1),
+    (66.3, -2), (67.2, 0), (67.79, .5), (67.83, -4), (67.98, -4), (68.02, -1.5), (68.22, -1.5),
+    (68.27, 1.5), (68.6, 2), (69.2, -1), (70.7, -1), (71.3, 2), (72.2, 2), (73.7, 0), (74.7, 2),
+    (75.7, 2), (76.7, 0), (77.6, 2), (78.2, 0), (78.8, 4), (79.7, 1), (80.7, 0), (81.6, 1), (82.4, 1),
+    (83, 3), (85.7, 3), (86.8, 4), (87.8, 4), (88.2, -1), (89.2, -1), (90, 1), (90.8, 3), (91, 0),
+    (91.4, 0), (92, 1),
 ]).T
+# A player gets louder by going nearer to the bridge as well as by drawing
+# faster. For three violinists the step from mezzo forte to forte is 2.1 dB of
+# speed and 2.6 of nearness, the one down to pianissimo 4.1 and 2.9: two bow
+# lengths of Schoonderwaldt's measurements (2009, figure 2.14), read at the
+# length of a bow in this piece. Nearness then takes this share of a mark,
+# between the reach of the loudest chord and the end of the fingerboard.
+NEARER, LANES = .47, (.050, .105)
+# "Closer to the bridge when playing in higher positions" (Chudy 2016, 3.3.2).
+# Near a fifth of the sounding string a light bow lets it slip twice in a
+# period: in a solve of the whole piece, 54 % of the time between .20 and .21
+# with the hair under .16 m/s, and 4 to 6 % between .15 and .19. So the hand
+# stays inside. Six cellists in Bach averaged .15 to .20.
+FARTHEST, SPAN, ARRIVED = .18, .69, 250  # share, m of open string, ms before and after a note
+# The louder and the longer a note, the nearer its limit. Three violinists on
+# their lowest string, in bows of .2, 2 and 4 s at pianissimo, mezzo forte and
+# forte: the hair's share of the sounding string, and how loud each was against
+# its mezzo forte by speed and nearness together (Schoonderwaldt 2009, figure
+# 2.14, bar heights of the drawing).
+LASTING = .2, 2., 4.                                                   # s
+LOUDER = (-4.8, 0., 3.9), (-8., 0., 2.4), (-7., 0., 2.9)               # dB
+SHARES = (.202, .178, .157), (.212, .137, .110), (.195, .112, .082)
+# In a crescendo the bow comes nearer as well as faster, and goes back when the
+# note dies (Schoonderwaldt 2009, figures 2.18 and 2.19, whole and half notes).
+# The arm needs half a second to change its lane, so only a note that lasts
+# longer than there and back is shaped so. In shorter ones the draw does it all.
+SHAPED = 1000             # ms
 # The hair can be drawn between these two places, m from the tip. The piece
 # opens on a down-bow, frog to tip, a little nearer the frog than the middle.
 HAIR, OPENS = (.04, .575), .345
@@ -334,7 +375,7 @@ LONG, RESERVE = 1150, .10  # the hair stiffens near either end: a stroke this lo
 # When each written position begins in the recital. Read from the reference
 # performance, times only: its rubato is the player's tempo plan.
 CLOCK = DATA / "instruments/phrases/bwv1010-prelude-clock.tsv"
-BREATHS = {61: 610, 81: 245}     # ms of silence after the last note of the bar
+BREATHS = {61: 610}              # ms of silence after the last note of the bar
 
 
 def clock():
@@ -548,12 +589,18 @@ def landing(notes, start):
 # turns through 9 to 20 degrees: 90 to 210 ms of an arm that rocks once in two
 # eighths. A string at rest cannot follow hair that comes at full speed. It is
 # torn loose several times in each period and scratches for a tenth of a second.
-# So the arm eases as the weight goes over and then draws again. Of 27 rolls 110
-# and 120 ms gave the string its one slip a period soonest. The new note already
-# starts below its own full draw and opens out from there (FIGURE), as every note
-# inside a bow of the recording does, so the roll itself takes only this much more.
-# The note before keeps its swell until the roll begins, half of ROLL ahead.
-ROLL, EASED, AGAIN = 110, .70, 120       # ms, share of the speed, ms to the full draw
+# So the arm eases as the weight goes over and then draws again. At six crossings
+# in seven that is enough. Where practice finds that the string still scrapes
+# (CROSSINGS), more weight would only turn the scrape into a blow. What holds a
+# string to the hair is weight over speed. There the arm slows down before the
+# weight has gone over, not after, waits until the new string has made its first
+# few periods, and draws again. The hand eases with it, by the root of the speed:
+# at a third of the speed a full weight would press the string flat. In quick
+# notes there is less time, and an arm slows no harder than in long ones, so
+# there it slows less.
+ROLL, AGAIN = 110, 120                # ms, ms to the full draw
+EASED = .70                           # share of the speed at the turn
+CAREFUL, SLOW = .35, (10, 30)         # share of the speed, ms before and after the turn
 
 
 def turning(notes, start):
@@ -599,16 +646,20 @@ def starts(notes, strokes, duration, slurred=()):
     """One while the player catches the string, zero once it is speaking.
 
     Practice varies the weight of each start on its own, and leaves the
-    phrasing of the rest of the stroke to the written gesture.
+    phrasing of the rest of the stroke to the written gesture. What it adds
+    goes when the hair is up to speed, over eight periods of the string:
+    let go at once, it takes the corner that has just formed along with it.
     """
     window = np.zeros(duration+1)
     for start in strokes:
         pitch = min(m for a, _, _, m, _ in notes if a == start)
         period = 1000 / (440*2**((pitch-69)/12))
         lay = max(0, start-seated(notes, start, slurred))
-        u = np.arange(lay, min(duration+1, start+int(15*period)+60))
+        letting = max(8*period, RELEASED)
+        last = start+LANDED+letting
+        u = np.arange(lay, min(duration+1, int(last)))
         # A hand needs the time in which the hair is seated to change its weight.
-        fade = np.minimum((u-lay)/SEATED, np.clip((start+15*period+60.-u)/60., 0., 1.)).clip(0., 1.)
+        fade = np.minimum((u-lay)/SEATED, np.clip((last-u)/letting, 0., 1.)).clip(0., 1.)
         window[u] = np.maximum(window[u], .5-.5*np.cos(np.pi*fade))
     return window
 
@@ -620,20 +671,44 @@ def fingertip_losses(wires, tuning):
 
 
 # A cellist knows the notes that boom and those that hide, and spends less
-# or more bow on them. How much of the difference the right hand takes up,
-# and the most it changes the speed either way.
-EVENING, FURTHEST = .6, 1.7
+# or more bow on them. The right hand takes up as much of the foretold
+# difference as proved true in a solved take of bars 1 to 26: .83 of it (.76 to
+# .92 when the 30 stops are drawn again). FURTHEST is the most it changes the
+# speed either way.
+EVENING, FURTHEST = .83, 1.7
+REACHED = 2.              # and at most this much for the accent of one note of the running figure
 
 
-def voicing(responses, wires, tuning=OPEN, stops=32):
+def resistance(tones, wires, tuning, radii):
+    """Force with which each string, open and left alone, answers its notch, per m/s of the notch, at the given Hz.
+
+    A stiff line fixed at its other end. Its partials are pits: there the
+    notch has to feed the string before it can move, [string, tone]. A radius
+    of 0 marks a string whose measured loss already holds the air's.
+    """
+    length, tension, density, bending, friction, bent = (c[:, None] for c in wires[:, :6].T)
+    first = 440*2**((np.asarray(tuning, float)[:, None]-69)/12)
+    stiff = np.pi**2*bending/(tension*length**2)
+    partial = tones/first
+    loss = np.pi*tones*(friction+bent*stiff*partial**2)/(1+stiff*partial**2)
+    for row, r, m in zip(loss, radii, density[:, 0]):
+        if r:
+            row += np.real(cylinder_impedance(r, 2*np.pi*tones, shell.RHO, shell.AIR_VISCOSITY))/(2*m)
+    return np.sqrt(tension*density)/np.tanh(1j*np.pi*partial*np.sqrt((1+stiff)/(1+stiff*partial**2))+loss/(2*first))
+
+
+def voicing(responses, wires, body, radii, tuning=OPEN, stops=32):
     """Level (dB, A-weighted) of one even bow stroke at each stop of each string.
 
     responses holds, for each ear, the pressure per unit force on each notch.
-    The string is an ideal one that lets go once a period, at one hair speed
-    and one contact point, so only the instrument and the hall differ.
+    The bowed string is an ideal one that lets go once a period, at one hair
+    speed and one contact point. Its notch moves the others, and they push
+    back: a note whose partials an open string shares loses them to it.
     """
     size = 1 << 18
-    ears = [np.fft.rfft(np.asarray(r[:4], float), size, axis=1) for r in responses]
+    ears = [np.fft.rfft(np.asarray(r[:8], float), size, axis=1) for r in responses]
+    omega, damping, shapes = body[:, 0], body[:, 1], body[:, 2:10]
+    pairs = (shapes[:, :, None]*shapes[:, None]).reshape(-1, 64)
     hz = np.fft.rfftfreq(size, 1/RATE)
     square = hz**2
     ear = (12194**2*square**2/((square+20.6**2)*np.sqrt((square+107.7**2)*(square+737.9**2))
@@ -644,11 +719,17 @@ def voicing(responses, wires, tuning=OPEN, stops=32):
             open_hz = 440*2**((tuning[i]-69)/12)*2**(k/12)
             tones = open_hz*np.arange(1, int(6000/open_hz))
             force = np.sqrt(tension*density)/(BOW/length*2**(k/12))/(tones/open_hz)
-            # A rocking fingertip and an ear both hear a few cycles around the tone.
-            heard = sum((abs(np.interp(tones*bend, hz, at[i].real)
-                             + 1j*np.interp(tones*bend, hz, at[i].imag))**2)
-                        for bend in (.99, 1., 1.01) for at in ears)/3/len(ears)
-            level[i, k] = 10*np.log10((force**2*heard*np.interp(tones, hz, ear)).sum())
+            # No finger lands on the same hundredth of a semitone twice, and it rocks. An open string stays where it is.
+            bends = np.linspace(.99, 1.01, 9) if k else np.ones(1)
+            asked = (tones[:, None]*bends).ravel()
+            w = 2*np.pi*asked[:, None]
+            moves = ((1j*w/(omega**2-w**2+1j*w*damping))@pairs).reshape(-1, 8, 8)
+            back = resistance(asked, wires, tuning, radii)
+            back[i] = np.sqrt(tension*density)
+            notches = np.linalg.solve(np.eye(8)+np.concatenate((back, back)).T[:, :, None]*moves, np.eye(8)[:, [i]])[:, :, 0]
+            heard = sum(abs(sum((np.interp(asked, hz, a.real)+1j*np.interp(asked, hz, a.imag))*notches[:, q]
+                                for q, a in enumerate(at)))**2 for at in ears)/len(ears)
+            level[i, k] = 10*np.log10((force**2*heard.reshape(len(tones), -1).mean(axis=1)*np.interp(tones, hz, ear)).sum())
     return level
 
 
@@ -712,22 +793,226 @@ def hair_plan(lengths, durations, place=OPENS, step=.001):
     return grid[places[::-1]]
 
 
-def lane(notes, duration, recital=True):
+def markings(notes, duration, recital=True):
+    """First millisecond of every bar, and the bar with its fraction at every millisecond."""
+    bars = [next(n[0] for n in notes if n[4] == bar)
+            for bar in range(1, notes[-1][4]+1)] + [duration-AFTER[recital]]
+    return bars, np.interp(np.arange(duration+1), bars, np.arange(1, len(bars)+1))
+
+
+def farthest(loudness, length):
+    """Largest share of the sounding string between bridge and hair in a note so loud (dB against mezzo forte) and so long (ms)."""
+    shares = [np.interp(loudness, louder, np.log(share)) for louder, share in zip(LOUDER, SHARES)]
+    return min(FARTHEST, np.exp(np.interp(np.log(length/1000), np.log(LASTING), shares)))
+
+
+def nearness(notes, duration, recital=True, tuning=OPEN):
+    """Where the hair lies for the marks of the part, in metres from the bridge. The last chord has a plan of its own."""
+    if not recital:
+        return np.full(duration+1, BOW)
+    marking = markings(notes, duration)[1]
+    wanted = np.interp(marking, *DYNAMICS)*np.clip(91-marking, 0, 1)
+    asked = wanted.copy()
+    course = swells(notes)[0]
+    for a, b, *_, bar in notes:
+        if b-a >= SHAPED and a in course and bar < 91:
+            wanted[a:a+len(course[a])] = asked[a:a+len(course[a])]+course[a]
+    window = np.hanning(603)[1:-1]     # the arm changes its lane in half a second
+    wanted = np.convolve(np.pad(wanted, 300, mode="edge"), window/window.sum(), "valid")
+    place = np.clip(BOW*10**(-NEARER*wanted/20), *LANES)
+    free = place.copy()
+    for a, b, string, pitch, bar in notes:
+        if bar == 91:
+            continue
+        near = slice(max(0, a-ARRIVED), b+ARRIVED)
+        reach = farthest(np.median(asked[a:b]), b-a)*SPAN*2**((tuning[string]-pitch)/12)
+        place[near] = np.minimum(place[near], max(reach, LANES[0]))
+    window = np.hanning(2*ARRIVED+3)[1:-1]
+    return np.minimum(free, np.convolve(np.pad(place, ARRIVED, mode="edge"), window/window.sum(), "valid"))
+
+
+def lane(notes, duration, recital=True, tuning=OPEN):
     """Distance of the hair from the bridge along the strings at every millisecond, in metres."""
-    place = np.full(duration+1, BOW)
+    place = nearness(notes, duration, recital, tuning)
     if recital and notes[-1][4] == 91:
         start = min(a for a, *_, bar in notes if bar == 91)
         # The arm takes a tenth of a second to start and to stop.
         window = np.hanning(203)[1:-1]
         moved = np.interp(np.arange(-100, duration+101)-start, *NEARING)
         place += np.convolve(moved, window/window.sum(), "valid")
-        place[:start+50] = BOW
+        place[start:start+50] = BOW
     return place
+
+
+DRAWN = DATA / "instruments/descriptions/players/cello-quick-strokes-vienna-2022.tsv"
+OWN = 120, 60             # ms at the start and at a turn that keep the cellist's own time
+
+
+def drawn_strokes(kind):
+    """How real cellists set a bow going and turn it (zenodo.org/records/17201350).
+
+    Hair speed over the first OWN[0] ms and the last OWN[1] ms of each stroke,
+    ms by ms, against the speed that it reaches there. A stroke that turns on
+    its string is of the "same" kind. One that begins on another string is of
+    the "other": the hair comes up to speed half as fast. What the bow does
+    in between was a scale's business there and is the phrase's here.
+    """
+    strokes = []
+    for row in (line.split("\t") for line in DRAWN.read_text().splitlines()[1:]):
+        if row[3] == kind:
+            took, course = int(row[2]), np.array(row[4:], float)
+            speed = np.interp(np.arange(took+1.)/took*(len(course)-1), np.arange(len(course)), course)
+            opening, turn = speed[:OWN[0]+1]/speed[OWN[0]], speed[-OWN[1]-1:]/speed[-OWN[1]-1]
+            strokes.append((opening, turn))
+    return strokes
+
+
+# The loudness inside each held note and each bass note that opens a bar of the
+# figure, read with a level meter from the same performance, place by place.
+# Decibels about the note's own level at the middles of equal parts. They move
+# the hair as the marks of DYNAMICS do.
+SWELLS = DATA / "instruments/phrases/bwv1010-prelude-swells.tsv"
+
+
+VIBRATO = DATA / "instruments/phrases/bwv1010-prelude-vibrato.tsv"
+
+
+# Where a string scraped in practice as the bow came over from its neighbour
+# (rough_crossings of a practice without this table).
+CROSSINGS = DATA / "instruments/phrases/bwv1010-prelude-crossings.tsv"
+
+
+def careful(notes):
+    """The onsets, ms, at which the arm slows down for the next string."""
+    onsets = {}
+    for a, *_, bar in notes:
+        onsets.setdefault(bar, set()).add(a)
+    rows = (line.split() for line in CROSSINGS.read_text().splitlines() if not line.startswith("#"))
+    return {sorted(onsets[int(bar)])[int(which)] for bar, which in rows if int(bar) in onsets}
+
+
+def rough_crossings(notes, strokes, planned, practised):
+    """Crossings inside a bow where practice had to press harder than the plan, by measure and onset.
+
+    `planned` and `practised` hold the weight on the four strings at every millisecond.
+    """
+    onsets = {}
+    for a, *_, bar in notes:
+        onsets.setdefault(bar, set()).add(a)
+    found = []
+    for b, _, new in transfers(notes, strokes):
+        bar = next(n[4] for n in notes if n[0] == b)
+        if practised[b+20:b+90, new].sum() > 1.05*planned[b+20:b+90, new].sum():
+            found.append((bar, sorted(onsets[bar]).index(b)))
+    return found
+
+
+def rolls(notes):
+    """How far the performer's fingertip rolls in each held note, metres either way in equal parts of the note, and how often, Hz, by onset."""
+    onsets = {}
+    for a, *_, bar in notes:
+        onsets.setdefault(bar, set()).add(a)
+    rows = (line.split("\t") for line in VIBRATO.read_text().splitlines() if not line.startswith("#"))
+    return {sorted(onsets[int(bar)])[int(which)]: (.001*np.array(widths.split(), float), float(rate))
+            for bar, which, widths, rate in rows if int(bar) in onsets}
+
+
+# How each stop sounds in practice (heard_stops of a take without this table).
+HEARD = DATA / "instruments/phrases/bwv1010-prelude-stops.tsv"
+
+
+def practised_stops():
+    """Cents by which each bowed stop sounded beside its pitch, by string and semitones over the open one."""
+    rows = (line.split() for line in HEARD.read_text().splitlines() if not line.startswith("#"))
+    return {("CGDA".index(wire), int(step)): float(cents) for wire, step, cents, _ in rows}
+
+
+def heard_stops(notes, control, force, tuning=OPEN):
+    """How each stop sounds in a finished take: cents beside the written pitch, by string and
+    semitones over the open one, with the number of notes heard.
+
+    `control` holds the solver's rows by the millisecond, `force` the pull of the four strings
+    on the bridge, 48 samples to each. The period is read over eight vibrations in the middle
+    of the note, and the place the finger took is taken off: what is left is the bow's friction
+    and the body giving way. A take played with a table can be heard again and the two added.
+    """
+    found = {}
+    for a, b, i, pitch, _ in notes:
+        step, u, v = round(pitch-tuning[i]), int(a+.3*(b-a)), int(a+.9*(b-a))
+        if b-a < 90 or not step or control[u:v, 4+4*i].mean() < .03:
+            continue
+        hz = 440*2**((pitch-69)/12)
+        placed = -1200*np.log2(np.median(control[u:v, 1+4*i]))-100*step
+        pull = np.asarray(force[48*u:48*v, i], float)
+        alike = np.fft.irfft(abs(np.fft.rfft(pull-pull.mean(), 1 << 17))**2)
+        many = max(2, min(8, int(.4*len(pull)*hz/48000)))
+        lag = round(many*48000/hz)
+        near = max(3, int(many*800/hz))
+        k = lag-near+int(alike[lag-near:lag+near+1].argmax())
+        k += .5*(alike[k-1]-alike[k+1])/(alike[k-1]-2*alike[k]+alike[k+1])
+        found.setdefault((i, step), []).append((1200*np.log2(many*48000/(k*hz))-placed, b-a))
+    heard = {}
+    for stop, told in sorted(found.items()):
+        # The short notes of a stop count only where it has no longer one.
+        cents, long = np.array(sorted([n for n in told if n[1] >= 150] or told)).T
+        heard[stop] = np.interp(.5, (long.cumsum()-long/2)/long.sum(), cents), len(cents)
+    return heard
+
+
+def swells(notes):
+    """How the performer shapes the notes: the course of each one, dB at each of its
+    milliseconds, and the accent of each note of the running figure against its bar, dB, by onset."""
+    onsets, ends = {}, {}
+    for a, b, *_, bar in notes:
+        onsets.setdefault(bar, set()).add(a)
+        ends[a] = max(b, ends.get(a, b))
+    begins = sorted(ends)
+    course, accent = {}, {}
+    for line in SWELLS.read_text().splitlines():
+        if line.startswith("#"):
+            continue
+        bar, which, levels, loud = line.split("\t")
+        if int(bar) not in onsets:
+            continue
+        a = sorted(onsets[int(bar)])[int(which)]
+        if loud != "-":
+            accent[a] = float(loud)
+        if levels == "-":
+            continue
+        b = min([ends[a], *begins[begins.index(a)+1:][:1]])
+        levels = np.array(levels.split(), float)
+        middles = a+70+(b-a-120)*(np.arange(len(levels))+.5)/len(levels)
+        shape = np.interp(np.arange(a, b)+.5, middles, levels)
+        course[a] = shape-10*np.log10(np.mean(10**(shape/10)))
+    return course, accent
+
+
+def accented(notes, accent, marked, level, tuning, evening):
+    """Draw of each note of the running figure, against the phrase's, that gives it its accent.
+
+    The player knows how loud the instrument answers at every stop. Where it
+    answers weakly the bow gives more. The bar keeps the loudness it had. An
+    accent is the note's level against its whole bar, so a hairpin inside the
+    bar is in it already: `marked`, the draw the marks ask for, is taken out.
+    """
+    bars = {}
+    for a, b, i, pitch, bar in notes:
+        if a in accent:
+            gives = 0. if level is None else level[i, int(round(pitch-tuning[i]))]
+            bars.setdefault(bar, []).append((a, accent[a], gives, np.mean((marked*evening)[a:b]**2), np.mean(marked[a:b]**2)))
+    draw = {}
+    for told in bars.values():
+        onsets, wanted, gives, before, marks = np.array(told).T
+        before = np.mean(before*10**(gives/10))/np.mean(10**(wanted/10))
+        whole = np.sqrt(marks.mean())
+        push = np.clip(np.sqrt(before*10**((wanted-gives)/10))/whole, 1/REACHED, REACHED)
+        draw.update(zip(onsets.astype(int), push*whole/np.sqrt(marks)))
+    return draw
 
 
 def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, answer=None):
     finger_losses = fingertip_losses(wires, tuning)
-    way = lane(notes, duration, recital)
+    way = lane(notes, duration, recital, tuning)
     control = np.zeros((duration+1, 4, 4))
     control[:, :, :2] = 1.
     # Smooth changes of bow direction. Re-centre within the usable hair
@@ -737,12 +1022,13 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
     x = .27
     sign = 1
     ease = lambda u: .5-.5*np.cos(np.pi*np.clip(u, 0, 1))
-    bars = [next(n[0] for n in notes if n[4] == bar)
-            for bar in range(1, notes[-1][4]+1)] + [duration-AFTER[recital]]
-    marking = np.interp(np.arange(duration+1), bars, np.arange(1, len(bars)+1))
-    bow_speed = (MEZZO_FORTE*10**(np.interp(marking, *DYNAMICS)/20) if recital
+    bars, marking = markings(notes, duration, recital)
+    near = BOW/nearness(notes, duration, recital, tuning)
+    # What the place does not give, the speed of the hair does.
+    bow_speed = (MEZZO_FORTE*10**(np.interp(marking, *DYNAMICS)/20)/near if recital
                  else np.interp(marking, PHRASING[0], PHRASING[2]))
     eighth = {}
+    held, accent = swells(notes) if recital else ({}, {})
     if recital:
         # The accent follows the written note, even when a long first
         # note displaces the whole group. Count a double stop only once.
@@ -755,10 +1041,12 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
     # Allocate a stroke by hand effort. For comparable stick/slip motion
     # the load scale is Z v / beta and the work rate scales as Z v² / beta.
     # Use open D as the player's reference speed. Double stops share
-    # the hand speed and slurred strokes keep the initial allocation.
+    # the hand speed. A slurred stroke of the recital takes the speed
+    # of each note's own string.
     impedance = np.sqrt(wires[:, 1]*wires[:, 2])
     resistance = impedance*wires[:, 0]/wires[:, 6]
     evening = np.ones(duration+1) if answer is None else even_bow(notes, duration, answer, tuning)
+    drawing = accented(notes, accent, bow_speed*near, answer, tuning, evening)
     releases = set()
     slowing = {}    # how long before its end each stroke begins to slow
     planned = []    # the recital's strokes before they are fitted to the hair
@@ -777,7 +1065,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
         settle = 6
         ramp = min(.4*(end-start-settle), max(72., 11*period))
         closing = start == strokes[-1] and notes[-1][4] == 91
-        fall = min(.29*(end-start), 320. if end-start > 1500 and not closing else 86.)
+        fall = min(.29*(end-start), 320. if end-start > 1500 and not closing and not (recital and end in strokes) else 86.)
         if recital:
             # A long slur may end on a very short note. Keep the
             # weight on until that note speaks, leaving at least
@@ -808,24 +1096,37 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
             bar = int(marking[start])
             draw = None
             if bar == 49:
-                # Slow well before lifting the long C sharp. Start the
-                # pickup on a moving whisper, gathering speed into bar 50.
-                if start == bars[48]:
-                    draw = 1.-.79*ease((u/(end-start)-.19)/.70)
-                elif start == pickup:
+                # Start the pickup on a moving whisper, gathering speed into bar 50.
+                if start == pickup:
                     draw = 1.-.70*ease((1140-u)/1040)
             if draw is not None:
                 pulse *= draw*((arc @ pulse)/(arc @ (pulse*draw)))
-        figure = eighth.get(start) if recital else None
-        if figure is None:
+        if eighth.get(start) is None or not recital:
             pulse *= np.sqrt(resistance[2]/effort)
             if 300 < end-start < 900 and not recital:
                 pulse *= emphasis
+        # The opening bow, the turn into bar 90 and the last chord have a plan of their own.
+        figure = eighth.get(start) if recital else None
+        own = start == strokes[0] or closing or 90 < len(bars) and start == bars[89]
+        turned = recital and turning(notes, start)
+        if recital and not own and figure is None and draw is None:
+            # Outside the figure nothing but the marks moves the bow. The arm spends
+            # the same effort on every note of a slur, so each has the speed of its own string.
+            effort = np.empty(end-start)
+            for t in sorted({t for t, *_ in notes if start <= t < end}):
+                pitch, on = min((m, i) for a, _, i, m, _ in notes if a == t)
+                effort[t-start:] = resistance[on]*2**((tuning[on]-pitch)/12)
+            pulse = 1.155*bow_speed[start:end]*np.sqrt(resistance[2]/effort)
+
+        def shaped(t, after, level):
+            """The bow through a held note: as loud on the whole as the level asks, and moving as the recording does."""
+            asked = near[t:after]*level
+            return np.sqrt(np.mean(asked**2))/near[t:after]*10**(held[t][:after-t]/20)
         if recital:
             # A string starts cleanly when weight and acceleration are in
             # proportion. Pull evenly from rest over a number of periods.
             def figured(at):
-                voiced = np.interp(bow_speed[at], [.15, .22], [1., 0.])
+                voiced = np.interp(bow_speed[at]*near[at], [.15, .22], [1., 0.])
                 return (1-voiced)*FIGURE[0,eighth[at]]+voiced*FIGURE[1,eighth[at]]
             shape = None if figure is None else figured(start)
             if start == strokes[0]:
@@ -834,7 +1135,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
             if figure is not None:
                 top, first, place, left, periods = shape
                 pull = max(pull, first*top*bow_speed[start]*1000/(4.5 if figure < 2 else 6.5))
-                if turning(notes, start):
+                if turned:
                     pull = max(TURN, first*top*1.32*bow_speed[start]*1000/HARDEST)
                 # One bow draws on through the change. Each note still starts
                 # below its full voice and grows by its own figure.
@@ -846,8 +1147,14 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
                         begin = 0.
                     v = np.arange(after-t)
                     place = max(place*(after-t), begin+1.)
-                    parts.append(top*np.where(v < place, first+(1.-first)*ease((v-begin)/(place-begin)),
-                                              left+(1.-left)*ease((after-t-v)/(after-t-place))))
+                    part = top*np.where(v < place, first+(1.-first)*ease((v-begin)/(place-begin)),
+                                        left+(1.-left)*ease((after-t-v)/(after-t-place)))
+                    if t in drawing:
+                        # The accent and the growth of this very note, as the performer has them.
+                        part = part*EIGHTH*drawing[t]/np.sqrt(np.mean(part**2))
+                    if t in held:
+                        part = shaped(t, after, bow_speed[t:after]*np.sqrt(np.mean(part**2)))/bow_speed[t:after]
+                    parts.append(part)
                 # The arm needs a few hundredths of a second to change its speed.
                 window = np.hanning(63)[1:-1]
                 pulse = 1.32*bow_speed[start:end]*np.convolve(np.pad(np.concatenate(parts), 30, mode="edge"),
@@ -855,13 +1162,33 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
                 fall = min(38. if eighth[t] < 2 else 26., .2*(end-t))
                 if end in strokes and turning(notes, end):
                     fall /= 2
+            elif not own:
+                for t in held:
+                    if start <= t < end:
+                        after = min(end, t+len(held[t]))
+                        pulse[t-start:after-start] = shaped(t, after, pulse[t-start:after-start])
+                window = np.hanning(63)[1:-1]
+                pulse = np.convolve(np.pad(pulse, 30, mode="edge"), window/window.sum(), "valid")
+                if end in strokes:
+                    fall = min(fall, 38.)
             # Come to rest before the hair lands for the next bow. On the
             # way to another string it lifts while the hair still moves.
             rest = end-start-(landing(notes, end) if end in strokes and rolling(notes, end) is None else 0)
             slowing[end] = end-start-rest+fall
             leave = ease((rest-u)/fall)
             arc = np.minimum(1., u/pull)*leave
-        pulse = pulse*evening[start:end]
+        if figure is None or start not in drawing:
+            pulse = pulse*evening[start:end]
+        if recital and not own:
+            # The arm sets the hair going and turns it like the arm of a cellist,
+            # another stroke for every bow. The phrase has what lies between.
+            table = drawn_strokes("same" if turned else "other")
+            opening, turn = table[np.random.default_rng((1010, len(planned))).integers(len(table))]
+            if end in strokes:
+                leave = np.interp(rest-u-.5, np.arange(len(turn)), turn[::-1])
+                slowing[end] = end-start-rest+np.count_nonzero(turn < .7)
+            arc = np.interp(u+.5, np.arange(len(opening)), opening)*leave
+            pull = TURN if turned else LANDED
         if recital:
             planned.append((start, end, string, period, pull, leave, arc, pulse))
             continue
@@ -881,27 +1208,40 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
         x += speed[start:end].sum()/1000
         sign *= -1
     crossings = transfers(notes, strokes)
-    eased = np.ones(duration+1)
+    eased, lighter = np.ones((2, duration+1))
+    slowly = careful(notes) if recital else ()
     for b, _, _ in crossings if recital else ():
         scale = 2*rolled(notes, b)/ROLL
-        before, after = int(scale*.5*ROLL), int(scale*AGAIN)
+        share, slow = (1-scale*(1-CAREFUL), SLOW) if b in slowly else (EASED, (0, 0))
+        before, lead, wait, after = (int(scale*q) for q in (ROLL/2, *slow, AGAIN))
         u = np.arange(b-before, b+after)
-        eased[u] = np.minimum(eased[u], 1-(1-EASED)*np.minimum(ease((u-b)/before+1), ease((b+after-u)/after)))
+        slower = 1-(1-share)*np.minimum(ease((u-b+before)/(before-lead)), ease((b+after-u)/(after-wait)))
+        eased[u] = np.minimum(eased[u], slower)
+        if b in slowly:
+            lighter[u] = np.minimum(lighter[u], np.sqrt(slower))
     ends = hair_plan([(arc @ (pulse*eased[start:end]))/1000 for start, end, *_, arc, pulse in planned],
                      [end-start for start, end, *_ in planned]) if recital else []
     for (start, end, string, period, pull, leave, arc, pulse), x, y in zip(planned, ends, ends[1:]):
-        drawn = arc*pulse*abs(y-x)*1000/(arc @ (pulse*eased[start:end]))
+        full = pulse*abs(y-x)*1000/(arc @ (pulse*eased[start:end]))
+        drawn = arc*full
         speed[start:end] = np.sign(y-x)*drawn*eased[start:end]
-        voice = max(LEAST, LEAN[string]*np.interp(drawn.max(), [.10, .30], WEIGHT))
+        # Weight follows how loud the bow is meant to be at every moment, by speed
+        # and place: in a crescendo players add force as well as speed and come
+        # nearer to the bridge (Schoonderwaldt 2009, figure 2.18). So a note that
+        # grows also grows brighter. Each note of the bow leans as its string asks.
+        lean = np.full(end-start, LEAN[string])
         if start in eighth:
-            # Each note of the bow gets the weight of its own string and speed.
-            voice = np.concatenate([np.full(t[1]-t[0], max(LEAST, LEAN[t[2]]*np.interp(
-                drawn[t[0]-start:t[1]-start].max(), [.10, .30], WEIGHT))) for t in notes if start <= t[0] < end])
+            lean = np.concatenate([np.full(t[1]-t[0], LEAN[t[2]]) for t in notes if start <= t[0] < end])
+        voice = np.maximum(LEAST, lean*np.interp(full*near[start:end], [.10, .30], WEIGHT))
         first = drawn[min(int(pull), len(drawn)-1)]/pull*1000        # m/s²
-        catch = CATCH*period/1000*first
-        if start in eighth and turning(notes, start):
-            catch = KEPT*voice[0]*first*pull/1000
-        grab = catch*ease((pull+2*period+60.-np.arange(end-start))/60.)
+        catch = LIGHTEST*CATCH*period/1000*first
+        if turning(notes, start):
+            catch = KEPT*voice[min(int(pull), len(voice)-1)]*first*pull/1000
+        # Only hair that gathers speed needs the extra weight. In the strokes of
+        # `drawn_strokes` it has done so at `pull`. The hand lets go within two
+        # periods, or in the RELEASED ms it takes to change its force.
+        letting = max(2*period, RELEASED)
+        grab = catch*ease((pull+letting-np.arange(end-start))/letting)
         cruise[start:end] = np.maximum(voice*drawn, grab*leave)
     control[:, :, 2] = speed[:, None]
     receiving = {(b, k) for b, _, k in crossings}
@@ -980,7 +1320,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
                 # dragged to a halt sticks and stops ringing.
                 lift = min(max(lift, slowing[b]), .3*(b-a))
         control[a:b, i, 3] = normal*loading*ease((b-a-u-lift)/release)
-        if recital and a in strokes:
+        if recital and a in strokes and idle:
             # Lay the hair on the string at rest just before the pull.
             # From another string its weight comes with the new stroke: a string
             # loaded before the turn starts to speak the wrong way round.
@@ -991,11 +1331,15 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
             control[span, i, 3] = np.maximum(control[span, i, 3],
                                              normal[0]*ease(np.arange(1, seat+1)/(seat+late))[-(a-span.start):])
             control[a:a+late, i, 3] *= ease((seat+1+np.arange(late))/(seat+late))
-            if idle == 0:
-                # Two bows on one string: turn with the hair on it. The
-                # weight eases to that of the next start and never leaves.
-                span = slice(a-60, a)
-                control[span, i, 3] = np.maximum(control[span, i, 3], normal[0])
+        elif recital and a in strokes:
+            # Two bows on one string: turn with the hair on it. Hair that
+            # slows under the weight of a louder start chokes the string, so
+            # the old stroke keeps to its own. The hand adds the rest in the
+            # time it takes to change its force, once the hair draws again.
+            kept = min(normal[0], control[a-90:a-59, i, 3].max())
+            control[a-90:a, i, 3] = np.maximum(control[a-90:a, i, 3], kept)
+            adding = np.arange(min(int(RELEASED), b-a))
+            control[a+adding, i, 3] *= (kept+(normal[adding]-kept)*ease(adding/RELEASED))/normal[adding]
         if legato:
             control[a-35:a+3, i, 3] = np.linspace(control[a-35, i, 3], normal[3], 38, endpoint=False)
     # Rock the fingertip on sustained stopped notes. Motion is in metres
@@ -1040,6 +1384,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
         control[b-passing:b+13,i,3] = 0.
         control[b-passing+q,i,3] = (1-u)*force
         control[b+q,k,3] = u*force
+    control[:, :, 3] *= lighter[:, None]
     return control, (OPENS if recital else .27) + np.r_[0, np.cumsum(speed[:-1]+speed[1:])/2000]
 
 
@@ -1098,6 +1443,21 @@ def recital_card():
 
 def recital_kernel(model, angle, aside=0.):
     return port_response(model, HALL, SEAT, recital_offset(angle, aside), FRAME, pressure=OMNIDIRECTIONAL)
+
+
+# The strings are solved with the body's modes up to here. A basis may go on
+# above it: those modes are driven by the strings and heard, and the little
+# they send back to the strings is left out.
+FELT = 10_000.  # Hz
+
+
+def felt(model):
+    """The body without the modes that only radiate."""
+    body, xyz, flux, neck, *surface = model
+    low = body[:, 0] < 2*np.pi*FELT
+    if low.all():
+        return model
+    return (body[low], xyz, flux[:, low], neck[low], *surface)
 
 
 def driven(model, take, raw):
@@ -1165,7 +1525,7 @@ def export(args, notes, strokes, bow, wires, model, *, written=None, fingering=N
         raise ValueError("Nonpositive bridge work")
     # Replay the linear observation from each independent string load.
     # Check it against the actual feedback velocities before evaluating air.
-    body = model[0]
+    body = felt(model)[0]
     for i in range(8):
         port = shell.kernels(body, body[None, :, i+2], acceleration=False)
         v = shell.response(forces, port)
@@ -1264,12 +1624,15 @@ def apply_hand(control, factors):
 
 
 # Weight while the string is caught, over the plan's, and that of the rest of the
-# draw. Practice goes down this list until every note of the draw speaks. The
+# draw. Practice goes down this list until every note of the draw speaks: the
+# plan itself, then the smallest change to either side, so that nothing is
+# pressed twice as hard where a twentieth less would have done. It ends at half
+# as hard again. Where no weight on the list speaks at once, the cleanest start
+# on it is kept: an accent on a start is heard as a choked string (Guettler and
+# Askenfelt 1997), and that is worse than a few periods that slip twice. The
 # rest keeps the weight of the plan, so that no note swells for its start.
-TRIES = [(c, 1.) for c in (1., 1.1, .92, 1.2, .85, 1.32, .78, 1.45, .7, 1.6, .64, 1.75, 1.05, .96, 1.15, .88, 1.26, .81,
-                           1.38, .74, 1.52, .67, 1.68, .61, 1.85, 2., 1.02, .98, 1.08, .94, 1.18, .9, 1.29, .83, 1.42,
-                           .76, 1.56, .55, 2.2, 1.12, 1.23, 1.35)]
-GOOD = .020               # seconds without one release per period: nobody hears less
+TRIES = [(c, 1.) for c in (1., .95, 1.07, .9, 1.15, .86, 1.23, .81, .77, 1.32, .73, 1.41, .69, 1.51, .65, .61, .57)]
+GOOD = .050               # seconds without one release per period that a trained ear accepts (Guettler and Askenfelt 1997)
 MOST = 9.                 # N, the heaviest this arm goes
 SEATED = 26               # ms before the draw in which the hair is already on the string
 SHARE = 24                # ms in which the weight passes from one string to another
@@ -1278,7 +1641,7 @@ SHARE = 24                # ms in which the weight passes from one string to ano
 def rehearsal(notes, strokes, duration, wires, tuning, slurred=()):
     """Rows for the solver: when the hair is laid on, and each note that has to speak in that draw."""
     impedance = np.sqrt(wires[:, 1]*wires[:, 2])
-    place = lane(notes, duration)
+    place = lane(notes, duration, tuning=tuning)
     laid = [max(1, a-seated(notes, a, slurred)) for a in strokes]
     rows = []
     for j, start in enumerate(strokes):
@@ -1290,9 +1653,10 @@ def rehearsal(notes, strokes, duration, wires, tuning, slurred=()):
             hz = 440*2**((pitch-69)/12)
             first = not rows or rows[-1][0] != laid[j]
             last = min(b, end if first else duration-1, duration-1)
-            # The lowest string leads a chord. Afterwards judge every note
-            # that begins on its own and lasts eight periods.
-            if first or (start+20 < a < after-1 and (last-a)*hz >= 8000.):
+            # The lowest string leads a chord, and the others have to speak with
+            # it. Afterwards judge every note that begins on its own. A note
+            # that lasts less than eight periods cannot be judged.
+            if first or (last-a)*hz >= 8000. and (a == start or start+20 < a < after-1):
                 rows.append([laid[j], a, last, i, hz, place[a]/wires[i, 0]*2**((pitch-tuning[i])/12), impedance[i]])
     return np.array(rows, float)
 
@@ -1344,8 +1708,9 @@ def run(args):
         raise ValueError("A saved grip rehearsal requires the articulated performer")
     metal = yellow_gold() if args.gold else None
     wires = strings(metal)
-    model = shell.modes(args.basis, wires, args.elements, metal,
+    whole = shell.modes(args.basis, wires, args.elements, metal,
                         lined=args.experimental_physics, matched=args.experimental_physics)
+    model = felt(whole)
     bridge = model[0]
     tuning=GOLD_OPEN if metal else OPEN
     written=notes
@@ -1356,8 +1721,9 @@ def run(args):
     # The player knows how loud this instrument answers at every stop,
     # as the main pair hears it.
     heard = [recital_kernel(model, 0., a) for a in EARS] if args.recital else None
+    bare = [r if metal is not None or tag != "dominant" else 0. for r, (_, tag, _) in zip(gauges(metal), string_cards())]
     control, bow = gestures(notes, strokes, duration, wires, tuning, recital=args.recital,
-                            answer=None if heard is None else voicing(heard, wires, tuning))
+                            answer=None if heard is None else voicing(heard, wires, bridge, bare, tuning))
     if args.shared_bow and args.recital:
         control[:, :, 3] /= FIXED_HAIR
     args.output.mkdir()
@@ -1379,7 +1745,7 @@ def run(args):
     # from rest, including every release.
     draft = args.output / "gestures.f64"
     settings = []
-    way = lane(notes, duration, args.recital)
+    way = lane(notes, duration, args.recital, tuning)
     if args.recital:
         settings.extend(["--moving-contact", args.output/"contact.f64"])
         (way-BOW).astype("<f8").tofile(settings[-1])
@@ -1395,7 +1761,9 @@ def run(args):
         performance=cello_player.play(performer,args.output,notes,strokes,fingering,
                                       wires,radii,transfers(notes,strokes),control,bow,
                                       tuning=tuning,place=way,
-                                      grip_rehearsal=dynamic)
+                                      grip_rehearsal=dynamic,
+                                      rolls=rolls(notes) if args.recital else None,
+                                      heard=practised_stops() if args.recital and metal is None else None)
         settings.extend(["--fingers",args.output/"returns.f64"])
         print("Prepared both hands,",len(strokes),"bows")
     if args.shared_bow:
@@ -1437,9 +1805,9 @@ def run(args):
         settings.extend(["--edge-states", args.output/"cello-edges.bin"])
     if args.experimental_physics:
         settings.extend(["--opening-pressure", args.output/"opening.f32"])
-    subprocess.run([args.solver, path, probes, *settings], check=True, timeout=900)
+    subprocess.run([args.solver, path, probes, *settings], check=True, timeout=1800)
     print(len(bridge), "modes,", len(notes), "events,", duration, "ms")
-    export(args, notes, strokes, bow, wires, model, written=written, fingering=fingering)
+    export(args, notes, strokes, bow, wires, whole, written=written, fingering=fingering)
 
 
 if __name__ == "__main__":

@@ -277,12 +277,21 @@ class Press:
     last: int | None  # Last sounding note, or None for a damping touch.
     turn: dict | None = None  # Earliest and latest bearing on each side of a fifth.
     light: int | None = None  # From here on the pad only touches, and rides with the hand.
+    drag: int | None = None  # From here on the hand drags the seated pad along the string.
+
+    def carried(self,palm,t):
+        """How far the hand has moved the pad along its string by each time t, m."""
+        since=min((x for x in (self.light,self.drag) if x is not None),default=None)
+        return np.zeros(len(t)) if since is None else palm[np.maximum(t,since)]-palm[since]
 
     def share(self,j,t):
         if self.turn is None:
             return 1.
         a,b=self.turn[j]
         return ease((t-a+10)/20)*ease((b-t+10)/20)
+
+
+SLIDE = 2.  # semitones, the player's choice: a wider slide would be heard as a glide from note to note
 
 
 def shifts(notes,stops,duration,crossings,*,prelude=True):
@@ -295,6 +304,7 @@ def shifts(notes,stops,duration,crossings,*,prelude=True):
     incoming={t for t,_,_ in crossings}
     palm=np.full(duration+1,stops[0].position)
     release={}
+    drags={}
     previous=0
     for a,g in phrases(notes):
         # While the open string speaks, the hand is free to travel.
@@ -320,18 +330,42 @@ def shifts(notes,stops,duration,crossings,*,prelude=True):
         skip=min(abs(stops[g[0]-1].wire-stops[j].wire) for j in g)
         carry=prelude and g[0]>0 and opening_leap(notes,g[0]-1)
         reach=min(steps//2,np.searchsorted(abs(move),.008)) if skip<=1 or carry else 0
+        trail=reach
+        # In a slur over a silent string the bow is in the air. The old finger
+        # trails the hand, and the new one reaches ahead of it, as far as each
+        # extends. The hair lands with the beat, and the finger just before it.
+        leap=prelude and skip>1 and a in incoming
+        if leap:
+            at=palm[-1]+move
+            far=lambda j: abs(stops[j].stop-at-OFFSETS[stops[j].finger-1])>EXTENSION[stops[j].finger-1]
+            held=[far(j) for j in range(g[0]) if notes[j][1]==a and stops[j].finger]
+            wanted=[far(j) for j in g if stops[j].finger]
+            trail=min(int(np.r_[np.flatnonzero(x),steps][0]) for x in held) if held else steps
+            reach=min(steps-1-int(np.r_[-1,np.flatnonzero(x)][-1]) for x in wanted)
         # On a string that still sounds the old stop holds until the beat.
         sounding={stops[j].wire for j in range(g[0]) if notes[j][1]==a}
         beat=prelude and len(g)==1 and stops[g[0]].wire in sounding
-        finish=min(a,a-(56 if a in incoming else 14 if beat else 38)+reach)
+        finish=min(a,a-(38 if leap else 56 if a in incoming else 14 if beat else 38)+reach)
         start=finish-steps
         if start<previous:
             raise ValueError(f"Overlapping shifts to {a} ms")
         # The command ends before the pad leaves the string. In
         # particular a soft pad under a high stop must first unload.
-        lift=start+reach-24
+        lift=start+trail-24
         for b in {notes[j][1] for j in range(g[0]) if lift<notes[j][1]<=a}:
             release[b]=lift
+        # The finger of a note that still sounds does not let go for a shift.
+        # It stays where it is as far as the hand extends. From there the hand
+        # drags it along the string until the note is over. For a wide shift it lifts.
+        old=[j for j in range(g[0]) if notes[j][1]==a]
+        if prelude and skip<=1 and len(old)==len(g)==1 and stops[old[0]].finger:
+            j=old[0]
+            i=stops[j].finger-1
+            far=abs(stops[j].stop-palm[-1]-move-OFFSETS[i])>EXTENSION[i]
+            held=int(np.r_[np.flatnonzero(far),steps-1][0])
+            free=np.linalg.norm(BRIDGE.mean(axis=0)-ORIGIN)-stops[j].stop
+            if abs(12*np.log2(1-(delta-move[held])/free))<SLIDE:
+                drags[j]=start+held,release.pop(a,a)
         palm[start:finish]+=move
         palm[finish:]=target
         previous=finish
@@ -347,12 +381,12 @@ def shifts(notes,stops,duration,crossings,*,prelude=True):
                 stretch=s.stop-palm[release[b]:b+17]-OFFSETS[i]
                 if np.max(abs(stretch))<=EXTENSION[i]:
                     del release[b]
-    return palm,release
+    return palm,release,drags
 
 
-def contacts(notes,stops,crossings,release,*,strokes=(),reach=STANDARD):
+def contacts(notes,stops,crossings,release,*,strokes=(),reach=STANDARD,prelude=True,drags={}):
     """Prepare before a slurred arrival. Keep a lower stop under a trill."""
-    landing = {(time,new) for time,_,new in crossings}
+    landing = {(time,new) for time,old,new in crossings if not prelude or abs(new-old)==1}
     reversals = set(strokes)
     ending = {(n[1],s.wire):j for j,(n,s) in enumerate(zip(notes,stops))}
     together = Counter(n[0] for n in notes)
@@ -467,6 +501,12 @@ def contacts(notes,stops,crossings,release,*,strokes=(),reach=STANDARD):
                 start=max(start,min(a-approach,notes[k][0]+45+clearance))
             previous.end=min(previous.end,start-clearance)
         row.append(Press(start,end,[j],j))
+    for event in (e for row in held for e in row if e.last in drags):
+        since,lift=drags[event.last]
+        if len(event.indexes)>1 or event.turn is not None:
+            event.end=min(event.end,lift)
+        elif since<event.end:
+            event.drag=since
     return held
 
 
@@ -508,8 +548,9 @@ def resonance(notes,stops,presses,palm,*,reach=STANDARD,yields=()):
                     for j in event.indexes}
             limit=min(limit,max(wanted.values()))
             for pad in pads:
-                stretch=abs(pad.stop-palm[finish:max(finish,limit)]-reach.offsets[i])
-                far=np.flatnonzero(stretch>reach.extension[i])
+                at=pad.stop+event.carried(palm,np.array([finish]))
+                stretch=abs(at-palm[finish:max(finish,limit)]-reach.offsets[i])
+                far=np.flatnonzero(stretch>reach.extension[i]+1e-9)
                 if len(far):
                     limit=min(limit,finish+int(far[0])-24)
                 for k,others in enumerate(presses):
@@ -555,9 +596,8 @@ def guide(notes,stops,presses,palm,*,yields=()):
                         continue
                     # Fingers keep their order. One pad rides with the
                     # hand, the other may still be planted or landing.
-                    mine=stops[event.last].stop+palm[t]-palm[off]
-                    other=stops[z.indexes[0]].stop+(0. if z.light is None else
-                                                    palm[np.maximum(t,z.light)]-palm[z.light])
+                    mine=stops[event.last].stop+palm[t]-palm[off if event.drag is None else event.drag]
+                    other=stops[z.indexes[0]].stop+z.carried(palm,t)
                     gap=(other-mine)*np.sign(k-i)
                     crowded=np.flatnonzero(gap<min(.011,gap[0] if z.begin<=off else .011))
                     if len(crowded):
@@ -591,6 +631,9 @@ class Left:
     crossings: list
 
 
+MUTE = 200  # ms that a finger rests on an open string to quiet it
+
+
 def damp_strings(notes,stops,presses,wrist,tuning,*,reach=STANDARD,touches=(),prelude=True):
     """Rest free fingertips on ringing strings, without bowing new notes."""
     damping=[]
@@ -604,10 +647,12 @@ def damp_strings(notes,stops,presses,wrist,tuning,*,reach=STANDARD,touches=(),pr
             if e.last is None:
                 continue
             stay=max(notes[j][1] for j in e.indexes) if e.light is None else e.light
-            if stay+125<=begin:
+            if stay+125<=begin or e.drag is not None and stay<begin:
                 e.end=min(e.end,begin-125)
                 if e.end==e.light:
                     e.light=None
+                if e.drag is not None and e.drag>=e.end:
+                    e.drag=None
         # Leave room for the approach and release of both gestures.
         if any(e.end+125>begin and e.begin-125<end for e in row):
             raise ValueError(f"Finger {digit} is busy at {begin} ms")
@@ -644,13 +689,32 @@ def damp_strings(notes,stops,presses,wrist,tuning,*,reach=STANDARD,touches=(),pr
             # is played on D. The trill occupies fingers three and four.
             end=max(t for _,t,_,_,m in notes if m==bar)
             touch(a+75,end-140,3,2)
+    # An open string would hum on for seconds under the notes that
+    # follow. As soon as the bow has left it, a free finger comes down on it
+    # lightly, with the hand at rest and the fingers in their order.
+    for j,(_,b,wire,_,_) in enumerate(notes):
+        if stops[j].finger:
+            continue
+        again=next((n[0] for n in notes[j+1:] if n[2]==wire),len(wrist))
+        for begin in range(b+25,min(again-MUTE-50,b+800),5):
+            end=begin+MUTE
+            if end+48>=len(wrist) or np.any(wrist[begin:end]!=wrist[begin]):
+                continue
+            held=[(i,stops[e.indexes[0]].stop+e.carried(wrist,np.array([begin]))[0]) for i,row in enumerate(presses)
+                  for e in row if e.last is not None and e.begin-24<end and e.end+24>begin]
+            free=next((i for i in (1,2,0,3)
+                       if not any(e.end+125>begin and e.begin-125<end for e in presses[i])
+                       and not any((wrist[begin]+reach.offsets[i]-at)*np.sign(i-k)<.011 for k,at in held if k!=i)),None)
+            if free is not None:
+                touch(begin,end,wire,free+1)
+                break
     if tuning is not None and tuning[3]==52:
         # On the alloy instrument D's fourth partial carries across
-        # the next bass voice. Catch the vibrating D lightly after an
-        # open D or a G on that string. Keep the real pad in the solve
-        # and let it go before the next crossing or shift.
+        # the next bass voice. Catch the vibrating D lightly after a G on
+        # that string too. Keep the real pad in the solve and let it go
+        # before the next crossing or shift.
         for j,(_,b,wire,pitch,bar) in enumerate(notes):
-            if wire!=2 or pitch not in (50,55) or bar in (49,61,81,90,91):
+            if wire!=2 or pitch!=55 or bar in (49,61,81,90,91):
                 continue
             begin,end=b+25,b+225
             if end+48>=len(wrist) or np.any(wrist[begin:end]!=wrist[begin]):
@@ -743,18 +807,55 @@ def prepare(*args,**options):
             yields.append(strain.time)
 
 
+def landings(notes,stops,presses,length,tuning,heard):
+    """The stops where a player who has heard the notes puts the fingers.
+
+    `heard` gives, by string and semitones over the open one, the cents by
+    which a note bowed at its measured place sounds beside its pitch. The bow
+    and the body pull it there, not the hand, so the finger goes as far to the
+    other side. All the notes of one press share its place.
+    """
+    landed=list(stops)
+    for event in (e for row in presses for e in row if e.last is not None):
+        cents=np.mean([heard.get((stops[j].wire,round(notes[j][3]-tuning[stops[j].wire])),0.)
+                       for j in event.indexes])
+        first=stops[event.indexes[0]]
+        move=(length[first.wire]-first.stop)*(1.-2.**(cents/1200.))
+        for j in event.indexes:
+            landed[j]=replace(stops[j],stop=stops[j].stop+move)
+    return landed
+
+
+def leaning(notes,stops,landed,duration):
+    """How far the palm goes along with fingers that land beside their stops.
+
+    A hand moves as one. In each position it takes the middle of what its
+    fingers ask for, and they stretch only for the rest.
+    """
+    steps=[]
+    for _,run in groupby(range(len(notes)),key=lambda j:stops[j].position):
+        run=[j for j in run if stops[j].finger]
+        if run:
+            moves=[landed[j].stop-stops[j].stop for j in run]
+            steps.append((notes[run[0]][0]-42,(min(moves)+max(moves))/2))
+    return glide(steps,duration,72) if steps else np.zeros(duration+1)
+
+
 def place(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
-          reach=STANDARD,placement=contact,final_bar=91,prelude=True,touches=(),yields=()):
+          reach=STANDARD,placement=contact,final_bar=91,prelude=True,touches=(),yields=(),heard=None):
     """A player positions the whole hand before recruiting each digit."""
     count=duration+1
-    wrist,release=shifts(notes,stops,duration,crossings,prelude=prelude)
-    presses=contacts(notes,stops,crossings,release,strokes=strokes,reach=reach)
+    wrist,release,drags=shifts(notes,stops,duration,crossings,prelude=prelude)
+    presses=contacts(notes,stops,crossings,release,strokes=strokes,reach=reach,prelude=prelude,drags=drags)
     if prelude:
         resonance(notes,stops,presses,wrist,reach=reach,yields=yields)
         guide(notes,stops,presses,wrist,yields=yields)
     damping=damp_strings(notes,stops,presses,wrist,tuning,reach=reach,touches=touches,
                          prelude=prelude)
-    targets=[*stops,*damping]
+    landed=landings(notes,stops,presses,wires[:,0],tuning,heard) if heard else stops
+    if heard:
+        wrist=wrist+leaning(notes,stops,landed,duration)
+    targets=[*landed,*damping]
     points = np.zeros((len(targets),4))
     for j,s in enumerate(targets):
         if s.finger:
@@ -810,14 +911,14 @@ def place(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
             next_time=sequence[q+1].begin if q+1<len(sequence) else count+4
             leave=min(count,end+24,next_time-4)
             station=s.stop
-            if event.turn is not None or event.light is not None:
+            if event.turn is not None or event.light is not None or event.drag is not None:
                 t=np.arange(arrive,leave)
                 share=np.array([event.share(k,t)*np.ones(len(t)) for k in event.indexes])
                 at=points[event.indexes][:,None]
                 station=np.full(len(t),s.stop)
-                if event.light is not None:
+                if event.light is not None or event.drag is not None:
                     # The string runs on under a pad that moves with the palm.
-                    station+=wrist[t]-wrist[np.minimum(t,event.light)]
+                    station+=event.carried(wrist,t)
                     far=[np.r_[placement(wires,radii,targets[k].wire,
                                          targets[k].stop+station[-1]-s.stop)] for k in event.indexes]
                     moved=(station-s.stop)/(station[-1]-s.stop or 1.)
@@ -918,12 +1019,20 @@ def simulate(solver,folder,name,cards,rows,*,opposition=False,line_impedance=Non
     return result
 
 
-def vibrato(notes,stops,left,motion):
-    """One longitudinal roll for the whole hand while a voice is seated."""
+def vibrato(notes,stops,left,motion,rolls=None):
+    """One longitudinal roll for the whole hand while a voice is seated.
+
+    `rolls` gives each note, by its onset, how far the fingertip moves
+    either way (metres, in one or more equal parts of the note) and how
+    often (Hz); a note it leaves out stays still. Without it every note of
+    300 ms or more rolls alike.
+    """
     onset=np.full(len(motion),-1,dtype=np.int32)
+    length={}
     for (a,b,*_),pad in zip(notes,stops):
-        if not pad.finger or b-a<300:
+        if not pad.finger or b-a<300 or rolls is not None and not np.any(rolls.get(a,(0.,))[0]):
             continue
+        length[a]=max(b-a,length.get(a,0))
         # A fifth or a held trill can use an earlier note's press.
         # Do not follow this finger to its next station on an early lift.
         i=pad.finger-1
@@ -942,8 +1051,17 @@ def vibrato(notes,stops,left,motion):
         # The note speaks first. The hand starts to roll as it blooms.
         wait=min(150.,.3*(end-start))
         window=ease((t-start-wait)/170)*ease((end-t)/65)
-        rate=5.5+.4*np.cos(onset[start]/530)
-        roll[start:end]=.0032*window*np.sin(2*np.pi*rate*t/1000)
+        if rolls is None:
+            width,rate=.0032,5.5+.4*np.cos(onset[start]/530)
+        else:
+            # One hand: a voice that joins widens or narrows the same roll.
+            rate=rolls[onset[start]][1]
+            width=np.empty(end-start)
+            for a in np.unique(onset[start:end]):
+                own,wide=onset[start:end]==a,np.atleast_1d(rolls[a][0])
+                width[own]=np.interp(t[own],a+length[a]*(np.arange(len(wide))+.5)/len(wide),wide)
+            width=uniform_filter1d(width,121,mode="nearest")
+        roll[start:end]=width*window*np.sin(2*np.pi*rate*t/1000)
     return roll
 
 
@@ -1027,6 +1145,17 @@ def reaches(notes,strokes,wires,tuning):
         if bar==74 and pitch==59:
             on_string[i]=2
             break
+    # The recital's held A at the end of bar 44 and the D that ends the trill
+    # of bar 81 roll by 9 and 13 cents, six times a second, so neither is an
+    # open string. Stop the A on D, and only that one: the two before it ring
+    # still and open. Trill in fourth position on G, with the B flat below it
+    # on C, from the E flat that follows the first D.
+    held=[i for i,(_,_,_,pitch,bar) in enumerate(notes) if bar==44 and pitch==57]
+    on_string.update({i:3 for i in held[1:-1] if tuning[3]==57}|{i:2 for i in held[-1:]})
+    turn=[i for i,(_,_,_,pitch,bar) in enumerate(notes) if bar==81 and pitch==51][1:]
+    if turn:
+        on_string.update((i,{46:0,50:1,51:1}[pitch]) for i,(_,_,_,pitch,bar) in enumerate(notes)
+                         if i>=turn[0] and bar==81 and pitch in (46,50,51))
     stops=fingering(notes,strokes,wires,tuning,on_string=on_string)
     played=[[a,b,s.wire,m,bar] for (a,b,_,m,bar),s in zip(notes,stops)]
     # Prepare both E flats together when the span permits it. Use
@@ -1143,6 +1272,7 @@ def coordinate(notes,control,bow,left,*,prelude=True):
     elapsed=np.arange(len(bow))
     leaps=[]
     slur_exits={(b,k) for b,k,_ in left.crossings}
+    over={(b,k) for b,k,new in left.crossings if abs(new-k)>1}
     for seq in left.presses:
         for event in seq:
             if event.last is None:
@@ -1153,7 +1283,8 @@ def coordinate(notes,control,bow,left,*,prelude=True):
                 a,b,k,_,_=notes[j]
                 off=event.end if event.light is None else event.light
                 if off < b-9:
-                    start=max(a,off-52)
+                    # In a leap the bow is about to leave by itself.
+                    start=max(a,off-(18 if prelude and (b,k) in over else 52))
                     # A slur carries the old string beyond the written
                     # change. Include the rest of that contact in the
                     # release, without touching the incoming string or
@@ -1572,14 +1703,15 @@ class Performance:
 
 
 def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,*,tuning=None,
-         place=None,grip_rehearsal=False):
-    left=prepare(notes,stops,len(bow)-1,wires,radii,crossings,tuning=tuning,strokes=strokes)
-    # The pad's own load decides how much of each returning wave it keeps.
-    fingers=simulate(solver,folder,"stopping",LINKS,left.rows,
-                     line_impedance=np.sqrt(wires[:,1]*wires[:,2]))
-    motion=fingers[:,:,:12]
-    _,roll,*paths=string_ends(control,notes,stops,left,motion,wires,np.zeros(len(wires)),
-                              pad_loss=fingers[:,:,12:])
+         place=None,grip_rehearsal=False,rolls=None,heard=None):
+    left=prepare(notes,stops,len(bow)-1,wires,radii,crossings,tuning=tuning,strokes=strokes,heard=heard)
+    # A string that a finger has seated ends on the hard fingerboard, and the pad
+    # keeps nothing that can be measured: less than .03 dB of each return, from 860
+    # partials of plucked notes on a real cello, open and stopped (see bwv1010.md).
+    # A finger that lands, leaves or only rests on a string still takes its wave away.
+    motion=simulate(solver,folder,"stopping",LINKS,left.rows)
+    roll=vibrato(notes,stops,left,motion,rolls)
+    _,roll,*paths=string_ends(control,notes,stops,left,motion,wires,np.zeros(len(wires)),roll=roll)
     with (folder/"returns.f64").open("xb") as stream:
         np.stack(paths,axis=-1).astype("<f8").tofile(stream)
     distribute_bow(strokes,control,bow,right_arm(control,bow,wires,radii,place=place)[1])

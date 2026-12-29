@@ -228,9 +228,9 @@ test("G3. The Prelude follows the score, keeps the bass ringing and rolls the la
   const music = decodePrelude(data);
   assert.deepEqual(Array.from(new Set(music.notes.map(n=>n[4]))),Array.from({length:91},(_,i)=>i+1));
   if(music.reading==="recital") {
-    assert.equal(music.notes.length,826+23+12+12);
+    assert.equal(music.notes.length,826+21+11+14);
     const lastTurn=music.notes.filter(n=>n[4]===90);
-    assert.deepEqual(lastTurn.slice(0,14).map(n=>n[3]),[62,63,62,63,62,63,62,63,62,63,62,63,62,58]);
+    assert.deepEqual(lastTurn.slice(0,16).map(n=>n[3]),[62,63,62,63,62,63,62,63,62,63,62,63,62,63,62,58]);
     assert.ok(music.edges);
   } else assert.equal(music.notes.length,826+2*8);
   assert.equal(music.ribbon,["BWV8","BWV9"].includes(packed.toString("ascii",0,4)));
@@ -372,7 +372,8 @@ test("G3. The solved fingers follow their own take through seeks, shifts and dou
       assert.ok(pressed,`${folder||"wood"} stopped note ${i} at ${start} ms`);
     }
     // A pause in the notation is not a command to lift the fingers.
-    const rest=piece.played.find(([,,,m,bar])=>bar===49 && m===37)[1]+500;
+    // They stay until the hand sets off for its next note.
+    const rest=piece.played.find(([,,,m,bar])=>bar===49 && m===37)[1]+20;
     assert.deepEqual(piece.at(3*rest).stops,[]);
     const held=player.at(rest).left.slice(0,4);
     assert.deepEqual(held.map(f=>f.mask),[1,2,4,8]);

@@ -17,7 +17,7 @@ from baffled_radiation import compact_disk
 from cello_receiver import C, LAB, RATE, RHO, accelerance, impacts, reaction, spacing
 import cello_shell as shell
 from cello_alloy import composed_gold as yellow_gold
-from cello_prelude import compand, driven
+from cello_prelude import compand, driven, felt
 from modal_response import port_power, sampled_velocity
 from radiating_surface import normal_modes, patch_fluxes
 
@@ -185,8 +185,9 @@ def prelude_field(basis, run, dest, elements):
         raise ValueError("Expected matching 48 kHz stereo and centre PCM16 recordings")
     wires = np.fromfile(run/"controls.f64", "<f8", count=40, offset=6*8).reshape(4, 10)
     metal = yellow_gold() if h.get("material")=="gold-14k-px0314" else None
-    model = shell.modes(basis, wires, elements, metal,
-                        lined=h["lined"], matched=h.get("matchedAir", False))
+    # The views stop at 6 kHz: the modes the strings feel are enough.
+    model = felt(shell.modes(basis, wires, elements, metal,
+                             lined=h["lined"], matched=h.get("matchedAir", False)))
     body, _, _, neck, _ = model
     controls = np.fromfile(run/"controls.f64", "<f8", count=body.size, offset=46*8)
     if len(body) != h["modes"] or not np.array_equal(body.ravel(), controls):
