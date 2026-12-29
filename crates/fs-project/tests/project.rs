@@ -20,9 +20,9 @@ use fs_project::{
     PerfectContactBinding, PowerDissipation, ProjectSpec, RadiatingSurface, RequirementDirection,
     RequirementSeverity, RequirementSource, RequirementSourceKind, SafetyFactorPolicy, Seeds,
     SolverSettings, ThermalBoundary, ThermalBoundaryCondition, ThermalLimit, UnitsDoctrine, Vent,
-    Versions, canonical_hash, migrate_envelope, parse_json, parse_sexpr, parse_sexpr_lenient,
-    parse_sexpr_migrating, print_json, print_sexpr, project_decision_authorities,
-    project_decision_authority, requirement_source_reviews,
+    Versions, canonical_hash, migrate_envelope, parse_file, parse_json, parse_sexpr,
+    parse_sexpr_lenient, parse_sexpr_migrating, print_json, print_sexpr,
+    project_decision_authorities, project_decision_authority, requirement_source_reviews,
 };
 use fs_qty::QtyAny;
 use fs_scenario::EntityDeclaration;
@@ -733,6 +733,45 @@ fn the_duty_default_is_receipted_never_silent() {
     assert!(
         refusal.code == "fsim-non-canonical" || refusal.code == "fsim-default-in-strict-mode",
         "unexpected refusal {refusal:?}"
+    );
+}
+
+/// A file kept by hand: its layout is free and its words are not. Everything the canonical text would not repeat is refused with its place.
+#[test]
+fn a_file_laid_out_by_hand_is_the_same_project_and_a_changed_word_is_named() {
+    let canonical = print_sexpr(&reference_project()).expect("renders");
+    let by_hand = format!("; kept by hand\n{}\n", canonical.replace(") (", ")\n    ("));
+    let read = parse_file(&by_hand, false).expect("layout is free");
+    assert!(read.recognition.is_empty(), "{:?}", read.recognition);
+    assert_eq!(read.canonical, canonical);
+    let receipt = read
+        .canonicalization
+        .expect("the file is not the canonical text");
+    assert!(receipt.verifies(by_hand.as_bytes(), canonical.as_bytes()));
+    let as_kept = parse_file(&canonical, false).expect("canonical text");
+    assert!(as_kept.canonicalization.is_none());
+    let json = print_json(&reference_project()).expect("renders");
+    let read = parse_file(&format!("{json}\n"), true).expect("layout is free in JSON");
+    assert_eq!(read.canonical, canonical);
+
+    let misspelt = by_hand.replacen(":root", ":rot", 1);
+    let read = parse_file(&misspelt, false).expect("an unknown name is a finding");
+    let finding = read
+        .recognition
+        .iter()
+        .find(|row| row.code == "project-unknown-field")
+        .expect("named");
+    assert!(finding.what.contains("`rot`"), "{finding:?}");
+    assert!(finding.fix.contains("takes :root"), "{finding:?}");
+
+    // Left out and filled in by default, or said twice: refused at its line, never passed over.
+    let without_duty = by_hand.replacen(" :duty 1.0", "", 1);
+    assert_ne!(without_duty, by_hand);
+    let refusal = parse_file(&without_duty, false).expect_err("nothing is filled in");
+    assert_eq!(refusal.code, "fsim-non-canonical");
+    assert!(
+        refusal.detail.starts_with("line ") && refusal.detail.contains("duty"),
+        "{refusal}"
     );
 }
 

@@ -2564,13 +2564,8 @@ fn read_project_for_import(
             "retry against a stable file no larger than the documented cap",
         ));
     }
-    let decoded = match syntax {
-        ProjectSyntax::Sexpr => {
-            fs_project::parse_sexpr_migrating(&source).map(|migrated| migrated.decoded)
-        }
-        ProjectSyntax::Json => fs_project::parse_json(&source),
-    }
-    .map_err(|error| import_refusal(mode, &label, error.code, error.detail, error.hint))?;
+    let decoded = fs_project::parse_file(&source, matches!(syntax, ProjectSyntax::Json))
+        .map_err(|error| import_refusal(mode, &label, error.code, error.detail, error.hint))?;
     Ok(decoded)
 }
 
@@ -3363,22 +3358,18 @@ fn read_project_for_solve(
             "retry against a stable file no larger than the documented cap",
         ));
     }
-    let decoded = match syntax {
-        ProjectSyntax::Sexpr => {
-            fs_project::parse_sexpr_migrating(&source).map(|migrated| migrated.decoded)
-        }
-        ProjectSyntax::Json => fs_project::parse_json(&source),
-    }
-    .map_err(|error| {
-        let diagnostic = Diagnostic::new("solve", error.code, error.detail, error.hint)
-            .with_subject(label.to_string());
-        refusal(
-            mode,
-            exit::REFUSED,
-            &diagnostic,
-            Some(("solve", "refused", &label, None, 1)),
-        )
-    })?;
+    let decoded = fs_project::parse_file(&source, matches!(syntax, ProjectSyntax::Json)).map_err(
+        |error| {
+            let diagnostic = Diagnostic::new("solve", error.code, error.detail, error.hint)
+                .with_subject(label.to_string());
+            refusal(
+                mode,
+                exit::REFUSED,
+                &diagnostic,
+                Some(("solve", "refused", &label, None, 1)),
+            )
+        },
+    )?;
     Ok(decoded)
 }
 
@@ -3919,13 +3910,7 @@ fn validate_loaded(
     syntax: ProjectSyntax,
     mode: OutputMode,
 ) -> CommandOutput {
-    let decoded = match syntax {
-        ProjectSyntax::Sexpr => {
-            fs_project::parse_sexpr_migrating(source).map(|migrated| migrated.decoded)
-        }
-        ProjectSyntax::Json => fs_project::parse_json(source),
-    };
-    let decoded = match decoded {
+    let decoded = match fs_project::parse_file(source, matches!(syntax, ProjectSyntax::Json)) {
         Ok(decoded) => decoded,
         Err(error) => {
             return refusal(

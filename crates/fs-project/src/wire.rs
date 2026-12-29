@@ -13,6 +13,8 @@
 //! [`CanonicalizationReceipt`] carrying both hashes. No silent defaults, no
 //! silent re-emission.
 
+use std::fmt::Write as _;
+
 use fs_blake3::{ContentHash, hash_domain};
 use fs_convection::tube_bank::{TubeBankGeometry, TubeBankLayout};
 use fs_io::{HalfSpaceSide, MeshSelector};
@@ -1370,6 +1372,101 @@ pub fn parse_sexpr_lenient(src: &str) -> Result<DecodedProject, ProjectError> {
     Ok(decoded)
 }
 
+/// Read a project file as a person keeps it. Line breaks, spaces, comments and the units a quantity is written in are free, as they are in a
+/// study; names, values and their order are not, so nothing is dropped or filled in. Unknown names are recognition findings of the
+/// result. The canonical text, which a run hashes and keeps, is in `canonical`, and a receipt says when the file differs from it.
+///
+/// # Errors
+/// Those of the strict readers. `fsim-non-canonical` then names the first place where the file says something else than its canonical
+/// text.
+pub fn parse_file(src: &str, json: bool) -> Result<DecodedProject, ProjectError> {
+    let strict = if json {
+        parse_json(src)
+    } else {
+        crate::migration::parse_sexpr_migrating(src).map(|read| read.decoded)
+    };
+    match strict {
+        Err(error) if error.code == "fsim-non-canonical" => {}
+        other => return other,
+    }
+    let syntax = |e: fs_ir::IrError| ProjectError::syntax(&e);
+    let node = if json {
+        fs_ir::json::parse(src).map_err(syntax)?
+    } else {
+        fs_ir::sexpr::parse(src).map_err(syntax)?
+    };
+    let mut decoded = recognize(&node)?;
+    if decoded.recognition.is_empty() {
+        let canonical = fs_ir::sexpr::parse(&decoded.canonical).map_err(syntax)?;
+        if let Some(detail) = first_difference((src, &node), (&decoded.canonical, &canonical)) {
+            return Err(ProjectError {
+                code: "fsim-non-canonical",
+                detail,
+                hint: "write there what the project format has; line breaks, spaces, comments and units are free".to_string(),
+            });
+        }
+        require_no_relaxations(&decoded)?;
+    }
+    decoded.canonicalization = Some(CanonicalizationReceipt {
+        source_hash: canonical_hash(src.as_bytes()),
+        canonical_hash: canonical_hash(decoded.canonical.as_bytes()),
+    });
+    Ok(decoded)
+}
+
+/// Where a file first says something else than its canonical text, each given with its tree.
+fn first_difference(file: (&str, &Node), canonical: (&str, &Node)) -> Option<String> {
+    let ((src, read), (text, wanted)) = (file, canonical);
+    if read.same_shape(wanted) {
+        return None;
+    }
+    let shown = |src: &str, node: &Node| {
+        let words = src.get(node.span.start..node.span.end).unwrap_or_default();
+        let line = words.lines().next().unwrap_or_default();
+        let short: String = line.chars().take(40).collect();
+        let more = if short.len() < words.len() {
+            " ..."
+        } else {
+            ""
+        };
+        format!("`{short}{more}`")
+    };
+    let place = |node: &Node| {
+        let before = src.get(..node.span.start).unwrap_or_default();
+        let line = before.matches('\n').count() + 1;
+        let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+        format!("line {line}, column {column}")
+    };
+    if let (NodeKind::List(items), NodeKind::List(others)) = (&read.kind, &wanted.kind) {
+        let mut inside = items.iter().zip(others);
+        let found = inside.find_map(|(item, other)| first_difference((src, item), (text, other)));
+        if found.is_some() {
+            return found;
+        }
+        if let Some(extra) = items.get(others.len()) {
+            return Some(format!(
+                "{}: {} is more than the project format has there",
+                place(extra),
+                shown(src, extra)
+            ));
+        }
+        if let Some(missing) = others.get(items.len()) {
+            return Some(format!(
+                "{}: {} ends without {}",
+                place(read),
+                shown(src, read),
+                shown(text, missing)
+            ));
+        }
+    }
+    Some(format!(
+        "{}: {} stands where the project format has {}",
+        place(read),
+        shown(src, read),
+        shown(text, wanted)
+    ))
+}
+
 fn require_canonical(src: &str, decoded: &DecodedProject) -> Result<(), ProjectError> {
     if src != decoded.canonical {
         return Err(non_canonical(
@@ -1787,6 +1884,9 @@ fn read_pairs<'a>(
         };
         if !known.contains(&key) {
             unknown_field(recognition, context, key);
+            if let Some(finding) = recognition.last_mut() {
+                let _ = write!(finding.fix, "; `{context}` takes :{}", known.join(", :"));
+            }
         } else if pairs.iter().any(|(seen, _)| *seen == key) {
             // `field` reads the first occurrence; a second one must not be
             // dropped without a finding (the lenient path would otherwise

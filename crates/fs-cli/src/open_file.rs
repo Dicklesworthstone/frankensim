@@ -618,11 +618,7 @@ fn fill_in(
     if !cards_given {
         opened.add_cards(&beside::project_cards(file, &text));
     }
-    let decoded = if text.trim_start().starts_with('{') {
-        fs_project::parse_json(&text)
-    } else {
-        fs_project::parse_sexpr_migrating(&text).map(|migrated| migrated.decoded)
-    };
+    let decoded = fs_project::parse_file(&text, text.trim_start().starts_with('{'));
     // `run` explains a project or a ledger that cannot be read.
     let Ok(decoded) = decoded else {
         return;

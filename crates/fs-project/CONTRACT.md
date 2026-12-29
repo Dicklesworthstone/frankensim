@@ -271,6 +271,11 @@ bindings; it runs no solves and admits no scenarios itself.
   `CanonicalizationReceipt` (both hashes, `verifies()`) and `DefaultReceipt`s.
   The strict parsers refuse noncanonical input (`fsim-non-canonical`, first
   difference position) and applied defaults (`fsim-default-in-strict-mode`).
+  `parse_file` reads a file that a person keeps: line breaks, spaces, comments
+  and units are free (with a `CanonicalizationReceipt`), everything else must
+  say what the canonical text says. A place where it does not is refused with
+  its line and column, and an unknown name is a finding that lists the names
+  its clause takes. Retained bytes are read back with the strict parsers.
   The canonical `assignments` section spells named-group, half-space, box,
   cylinder, nearest-datum, and explicit-face-set selectors without depending
   on imported face ordinals except where the explicitly fragile

@@ -208,14 +208,30 @@ fn g0_validate_retains_every_finding_and_fix() {
     assert!(output.stderr.contains("\"fix\":"));
 }
 
+/// A project file edited by hand keeps its project: layout and comments are free. A changed name is not, and the refusal says where.
 #[test]
-fn g0_validate_refuses_noncanonical_bytes_without_rewriting_them() {
-    let mut source = print_sexpr(&valid_project()).expect("fixture renders");
-    source.push('\n');
-    let output = validate_source("reference.fsim", &source, false, false);
+fn g0_validate_takes_a_file_laid_out_by_hand_and_names_a_wrong_word() {
+    let canonical = print_sexpr(&valid_project()).expect("fixture renders");
+    let by_hand = format!("; my part\n{}\n", canonical.replace(") (", ")\n  ("));
+    let kept = validate_source("reference.fsim", &canonical, false, false);
+    let output = validate_source("reference.fsim", &by_hand, false, false);
+    assert_eq!(output.exit_code, exit::SUCCESS, "{}", output.stderr);
+    let hash = |text: &str| {
+        let line = text.lines().find(|line| line.starts_with("project_hash="));
+        line.map(str::to_owned)
+    };
+    assert!(hash(&output.stdout).is_some());
+    assert_eq!(hash(&output.stdout), hash(&kept.stdout));
+
+    let misspelt = by_hand.replacen("(metadata ", "(metadta ", 1);
+    assert_ne!(misspelt, by_hand);
+    let output = validate_source("reference.fsim", &misspelt, false, false);
     assert_eq!(output.exit_code, exit::REFUSED);
-    assert!(output.stderr.contains("fsim-non-canonical"));
-    assert!(output.stderr.contains("use the lenient parser"));
+    assert!(
+        output.stderr.contains("carries unknown field `metadta`"),
+        "{}",
+        output.stderr
+    );
 }
 
 #[test]

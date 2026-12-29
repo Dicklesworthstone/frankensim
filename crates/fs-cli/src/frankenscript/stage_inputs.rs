@@ -189,14 +189,13 @@ impl Snapshots {
             )
         })?;
         let decoded = match path.extension().and_then(|s| s.to_str()) {
-            Some("fsim") => fs_project::parse_sexpr_migrating(source).map(|p| p.decoded),
-            Some("json") => fs_project::parse_json(source),
+            Some(kind @ ("fsim" | "json")) => fs_project::parse_file(source, kind == "json"),
             _ => {
                 return Err(refusal(
                     path,
                     mode,
                     "cli-input-format",
-                    "canonical projects require a .fsim or .json extension",
+                    "a project file has the extension .fsim or .json",
                 ));
             }
         }

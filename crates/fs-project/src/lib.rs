@@ -128,6 +128,6 @@ pub use study::{
     parse_study_sexpr, print_study_json, print_study_sexpr,
 };
 pub use wire::{
-    CanonicalizationReceipt, DecodedProject, ProjectError, canonical_hash, lower, parse_json,
-    parse_sexpr, parse_sexpr_lenient, print_json, print_sexpr, recognize,
+    CanonicalizationReceipt, DecodedProject, ProjectError, canonical_hash, lower, parse_file,
+    parse_json, parse_sexpr, parse_sexpr_lenient, print_json, print_sexpr, recognize,
 };
