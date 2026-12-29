@@ -89,6 +89,14 @@ holds for the chip:
   joint       75 um, 1.3 W/(m K), 30 %
 ```
 
+Without a place the chip sits in the middle of the bottom. Say where its middle is, counted from the left front corner of
+the base, and write a line for each when there are several. The answer is then the hottest metal, so leave `joint` out:
+
+```text
+  heat        10 W on 12 x 12 mm at 20 x 30 mm
+  heat        5 W on 8 x 8 mm at 60 x 30 mm
+```
+
 Without a fan, write `still`. The part then stands upright, with its fins running up and down, and its own heat moves the
 air:
 

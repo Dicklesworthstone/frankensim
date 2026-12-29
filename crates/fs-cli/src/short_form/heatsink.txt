@@ -14,6 +14,10 @@ heatsink
   # air         20 C, still
   # surface     black anodized             # it then radiates to the room too; or: clear anodized, white painted, emissivity 0.85, 10 %
 
+  # A chip off the middle, or several: a line for each, with its middle counted from the left front corner of the base:
+  # heat        10 W on 12 x 12 mm at 20 x 30 mm
+  # heat        5 W on 8 x 8 mm at 60 x 30 mm
+
   # A metal of your own, by its conductivity and how far off it may be:
   # material    cast aluminum, 96 W/(m K), 15 %
 

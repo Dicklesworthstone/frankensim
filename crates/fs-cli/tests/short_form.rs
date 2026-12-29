@@ -317,6 +317,33 @@ fn a_small_source_on_a_poor_conductor_gets_an_answer() {
     assert!(rise > 1.0 && rise < column, "{rise} K, column {column} K");
 }
 
+/// Two halves of the bottom with half the heat each are the whole bottom, on another mesh. Both in the middle, where a
+/// source without a place sits, they would share a face and be refused.
+#[test]
+fn two_sources_heat_a_part_together() {
+    let folder = folder("sources");
+    let rise = |name: &str, heat: &str| {
+        let part = format!(
+            "heatsink\n material test metal, 20 W/(m K), 1 %\n base 12 x 10 x 4 mm\n \
+             fins 2, 3 mm thick, 4 mm high\n {heat}\n air 20 C, 500 W/m2K\n insulated none\n \
+             keep hottest point below 200 C\n"
+        );
+        std::fs::write(folder.join(format!("{name}.txt")), part).unwrap();
+        let solved = frankensim(&folder, &format!("run {name}.txt"));
+        assert_eq!(solved.code, 0);
+        hottest(&folder, &run_id(&solved)) - 293.15
+    };
+    let whole = rise("whole", "heat 2 W under the base");
+    let halves = rise(
+        "halves",
+        "heat 1 W on 6 x 10 mm at 3 x 5 mm\n heat 1 W on 6 x 10 mm at 9 x 5 mm",
+    );
+    assert!(
+        (halves / whole - 1.0).abs() < 0.01,
+        "{halves} K, not {whole} K"
+    );
+}
+
 /// Some 11 C over its limit, this part was refused, because the card of its surface ended at that limit.
 #[test]
 fn a_part_far_over_its_limit_is_told_so() {

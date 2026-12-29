@@ -1,4 +1,4 @@
-//! A heatsink by its sizes, or any closed part by its STL file, heated in one place and cooled by air.
+//! A heatsink by its sizes, or any closed part by its STL file, heated in one or more places and cooled by air.
 
 use std::path::Path;
 
@@ -77,8 +77,10 @@ const SMOOTH: f64 = 0.94;
 /// Taking the walls between two fins as evenly bright lets them radiate too much, by up to this share in five finned
 /// plates that were also traced ray by ray.
 const EVEN: f64 = 0.02;
-/// The name of a heated rectangle in the middle of the bottom.
+/// The name of a heated rectangle in the bottom.
 const FOOTPRINT: &str = "footprint";
+/// The name of the bottom around it.
+const REST: &str = "rest of the bottom";
 
 /// A box that picks the faces lying in it, in the unit of the shape's file.
 #[derive(Debug, Clone, PartialEq)]
@@ -124,6 +126,23 @@ enum Place {
     Body,
     /// Through these faces.
     Faces(Patch),
+}
+
+/// One `heat` line.
+#[derive(Debug, Clone, PartialEq)]
+struct Source {
+    watts: f64,
+    place: Place,
+}
+
+impl Source {
+    /// The faces it heats; none for heat in the whole body.
+    fn face(&self) -> Option<&Patch> {
+        match &self.place {
+            Place::Faces(patch) => Some(patch),
+            Place::Body => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -227,8 +246,7 @@ struct Part {
     body: Body,
     material: Choice,
     tolerance: (f64, String),
-    watts: f64,
-    place: Place,
+    sources: Vec<Source>,
     joint: Option<Joint>,
     insulated: Vec<Patch>,
     /// Whether a line says which faces are insulated.
@@ -249,25 +267,40 @@ struct Part {
 pub(super) fn expand(file: &Path, text: &str, mut lines: Lines) -> Result<Expanded, Refused> {
     let mut assumed = Vec::new();
     let mut body = body(file, &mut lines)?;
-    let heat = lines.need(
+    let heat = lines.needs(
         "heat",
         "how much heat goes in, and where",
         "3 W under the base",
     )?;
-    let (watts, place) = heat_of(&heat, &body, &mut assumed)?;
-    if let Place::Faces(patch) = &place
-        && patch.name == FOOTPRINT
-    {
-        body.cut(Some([
-            patch.low[0],
-            patch.high[0],
-            patch.low[1],
-            patch.high[1],
-        ]));
+    let sources = heat
+        .iter()
+        .map(|line| heat_of(line, &body, &mut assumed))
+        .collect::<Result<Vec<Source>, Refused>>()?;
+    let footprints: Vec<[f64; 4]> = sources
+        .iter()
+        .filter_map(Source::face)
+        .filter(|patch| patch.name == FOOTPRINT)
+        .map(|patch| [patch.low[0], patch.high[0], patch.low[1], patch.high[1]])
+        .collect();
+    if !footprints.is_empty() {
+        body.cut(&footprints);
     }
-    let joint = match lines.take("joint")? {
-        Some(line) => Some(joint_of(&line, watts, &place, &body, &mut assumed)?),
-        None => None,
+    apart(&heat, &sources, &body)?;
+    let joint = match (lines.take("joint")?, sources.as_slice()) {
+        (Some(line), [source]) => Some(joint_of(
+            &line,
+            source.watts,
+            &source.place,
+            &body,
+            &mut assumed,
+        )?),
+        (Some(line), _) => {
+            return Err(line.refused(
+                "each of several sources has a step of its own across its joint, and this file takes one",
+                "take this line out; the limit then holds for the metal, and a source is hotter than the metal under it by its watts times the K/W of its joint",
+            ));
+        }
+        (None, _) => None,
     };
     let air_line = lines.need("air", "how it is cooled", "20 C, fan 2 L/s")?;
     let channel = channel_of(&mut lines, &body)?;
@@ -305,9 +338,9 @@ pub(super) fn expand(file: &Path, text: &str, mut lines: Lines) -> Result<Expand
     let (material, tolerance) = material_of(&named, file, (room.0, limit), &stated, &mut assumed)?;
     let faces_line = lines.take("insulated")?;
     let insulated = match &faces_line {
-        Some(line) => insulated_of(line, &body, &place)?,
+        Some(line) => insulated_of(line, &body, &sources)?,
         // The fan's air runs between the fins and does not pass the faces outside them.
-        None if matches!(air, Air::Fan(_)) => outside_the_channels(&body, &place),
+        None if matches!(air, Air::Fan(_)) => outside_the_channels(&body, &sources),
         None => Vec::new(),
     };
     lines.end(TAKES)?;
@@ -316,8 +349,7 @@ pub(super) fn expand(file: &Path, text: &str, mut lines: Lines) -> Result<Expand
         body,
         material,
         tolerance,
-        watts,
-        place,
+        sources,
         joint,
         insulated,
         faces_said: faces_line.is_some(),
@@ -578,7 +610,33 @@ fn fins_of(line: &Line, base: [f64; 3]) -> Result<Fins, Refused> {
     })
 }
 
-fn heat_of(line: &Line, body: &Body, assumed: &mut Vec<Assumed>) -> Result<(f64, Place), Refused> {
+/// Refuse two sources that heat the same face: which of them does it belong to?
+fn apart(lines: &[Line], sources: &[Source], body: &Body) -> Result<(), Refused> {
+    for (at, (line, source)) in lines.iter().zip(sources).enumerate() {
+        for (other, before) in lines.iter().zip(sources).take(at) {
+            let both = match (source.face(), before.face()) {
+                (Some(one), Some(two)) => body.shares(one, two),
+                _ => true,
+            };
+            if both {
+                return Err(line.refused(
+                    format!(
+                        "this source and the one on line {} heat the same place",
+                        other.number
+                    ),
+                    if body.made.is_some() {
+                        "say where the middle of each one sits, from the left front corner of the base: `heat 10 W on 12 x 12 mm at 20 x 30 mm`"
+                    } else {
+                        "give each a side or a box of its own: `heat 3 W on 10 x 10 x 0 to 30 x 30 x 0 mm`"
+                    },
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn heat_of(line: &Line, body: &Body, assumed: &mut Vec<Assumed>) -> Result<Source, Refused> {
     const WRITE: &str = "3 W under the base";
     const WORDS: &[&str] = &[
         "under", "base", "bottom", "top", "left", "right", "front", "back", "metal", "body",
@@ -609,8 +667,8 @@ fn heat_of(line: &Line, body: &Body, assumed: &mut Vec<Assumed>) -> Result<(f64,
         }
         _ => {
             return Err(line.refused(
-                "the heat has more than one power, and this file knows one source",
-                format!("write the sum, for example `heat {WRITE}`"),
+                "the heat has more than one power, and a line is one source",
+                format!("write the sum, for example `heat {WRITE}`, or a line for each source"),
             ));
         }
     };
@@ -619,17 +677,29 @@ fn heat_of(line: &Line, body: &Body, assumed: &mut Vec<Assumed>) -> Result<(f64,
             .iter()
             .any(|phrase| words.iter().any(|word| phrase.says(word)))
     };
-    let lengths: Vec<f64> = parts
-        .iter()
-        .flat_map(|phrase| &phrase.numbers)
-        .filter(|number| number.kind == Kind::Length)
-        .map(|number| number.si())
-        .collect();
+    let lengths_in = |text: &str| -> Vec<f64> {
+        phrases(text)
+            .into_iter()
+            .flatten()
+            .flat_map(|phrase| phrase.numbers)
+            .filter(|number| number.kind == Kind::Length)
+            .map(|number| number.si())
+            .collect()
+    };
+    // `12 x 12 mm at 20 x 30 mm`: a size, and where its middle is.
+    let (before, behind) = line
+        .rest
+        .split_once(" at ")
+        .unwrap_or((line.rest.as_str(), ""));
+    let (mut lengths, mut middle) = (lengths_in(before), lengths_in(behind));
+    if lengths.is_empty() {
+        std::mem::swap(&mut lengths, &mut middle);
+    }
     let side = SIDES.iter().find(|side| says(&[side]));
-    let place = match (lengths.as_slice(), side) {
-        ([], _) if says(&["metal", "body"]) => Place::Body,
-        ([], Some(side)) if *side != "bottom" => Place::Faces(body.side(line, side)?),
-        ([], _) => {
+    let place = match (lengths.as_slice(), middle.as_slice(), side) {
+        ([], _, _) if says(&["metal", "body"]) => Place::Body,
+        ([], _, Some(side)) if *side != "bottom" => Place::Faces(body.side(line, side)?),
+        ([], _, _) => {
             if side.is_none() && !says(&["under", "base"]) {
                 assumed.push(Assumed {
                     what: "where the heat enters",
@@ -643,8 +713,15 @@ fn heat_of(line: &Line, body: &Body, assumed: &mut Vec<Assumed>) -> Result<(f64,
             }
             Place::Faces(body.side(line, "bottom")?)
         }
-        (&[a, b], _) if body.made.is_some() => body.footprint(line, a, b)?,
-        (&[x0, y0, z0, x1, y1, z1], _) => {
+        (&[_, _], _, Some(side)) if body.made.is_some() && *side != "bottom" => {
+            return Err(line.refused(
+                format!("a source of a stated size sits on the bottom of the base, not on its {side}"),
+                "say where on the bottom its middle is, from the left front corner of the base: `heat 10 W on 12 x 12 mm at 20 x 30 mm`",
+            ));
+        }
+        (&[a, b], &[], _) if body.made.is_some() => body.footprint(line, a, b, None)?,
+        (&[a, b], &[x, y], _) if body.made.is_some() => body.footprint(line, a, b, Some([x, y]))?,
+        (&[x0, y0, z0, x1, y1, z1], &[], _) => {
             let low = [x0, y0, z0].map(|value| value / body.metres);
             let high = [x1, y1, z1].map(|value| value / body.metres);
             let patch = Patch {
@@ -664,14 +741,14 @@ fn heat_of(line: &Line, body: &Body, assumed: &mut Vec<Assumed>) -> Result<(f64,
             return Err(line.refused(
                 format!("cannot tell where the heat of `{}` enters", line.rest),
                 if body.made.is_some() {
-                    "write `heat 3 W under the base`, `heat 3 W on 20 x 20 mm` or `heat 3 W in the metal`"
+                    "write `heat 3 W under the base`, `heat 3 W on 20 x 20 mm`, `heat 3 W on 20 x 20 mm at 20 x 30 mm` or `heat 3 W in the metal`"
                 } else {
                     "write `heat 3 W on the bottom` (or top, left, right, front, back), `heat 3 W in the metal`, or a box from one corner to the other: `heat 3 W on 10 x 10 x 0 to 30 x 30 x 0 mm`"
                 },
             ));
         }
     };
-    Ok((watts, place))
+    Ok(Source { watts, place })
 }
 
 fn channel_of(lines: &mut Lines, body: &Body) -> Result<Option<Channel>, Refused> {
@@ -1065,7 +1142,7 @@ impl Part {
     /// a black surface of `black` [m2] radiates to walls at this temperature [K].
     fn warms(&self, film: impl Fn(f64) -> f64, black: f64, walls: f64) -> f64 {
         let cooled = self.cooled();
-        hotter(self.watts, |rise| {
+        hotter(self.watts(), |rise| {
             let glow = (self.inlet + rise).powi(4) - walls.powi(4);
             film(rise) * cooled * rise + STEFAN_BOLTZMANN * black * glow
         })
@@ -1084,6 +1161,11 @@ impl Part {
 
     /// What the surface is worth in the answer [K]: the spread of its emissivity, and walls that are as cold or as warm
     /// as the room gets. The solver moves only the air through that range.
+    /// Of all sources [W].
+    fn watts(&self) -> f64 {
+        self.sources.iter().map(|source| source.watts).sum()
+    }
+
     fn spread(&self) -> f64 {
         let [dull, taken, bright] = self.settles(self.inlet);
         let (cold, warm) = self.room;
@@ -1332,7 +1414,7 @@ fn material_of(
 
 /// The faces of a finned body that are neither a channel nor the tip of a fin, but for the one the
 /// heat enters by. None for a shape of the reader's own, whose channels are not known.
-fn outside_the_channels(body: &Body, place: &Place) -> Vec<Patch> {
+fn outside_the_channels(body: &Body, sources: &[Source]) -> Vec<Patch> {
     if body.made.is_none() {
         return Vec::new();
     }
@@ -1343,12 +1425,12 @@ fn outside_the_channels(body: &Body, place: &Place) -> Vec<Patch> {
     };
     ["bottom", "sides", "ends"]
         .iter()
-        .filter_map(|word| body.around(&line, word, place).ok())
+        .filter_map(|word| body.around(&line, word, sources).ok())
         .flatten()
         .collect()
 }
 
-fn insulated_of(line: &Line, body: &Body, place: &Place) -> Result<Vec<Patch>, Refused> {
+fn insulated_of(line: &Line, body: &Body, sources: &[Source]) -> Result<Vec<Patch>, Refused> {
     if line.rest.trim() == "none" {
         return Ok(Vec::new());
     }
@@ -1364,7 +1446,7 @@ fn insulated_of(line: &Line, body: &Body, place: &Place) -> Result<Vec<Patch>, R
             return Err(odd(line, &phrase, "bottom, sides, ends"));
         }
         for word in named {
-            for patch in body.around(line, word, place)? {
+            for patch in body.around(line, word, sources)? {
                 if !patches.contains(&patch) {
                     patches.push(patch);
                 }
@@ -1401,14 +1483,14 @@ impl Body {
             inside: [fins.base[0] / 2.0, fins.base[1] / 2.0, fins.base[2] / 2.0],
             made: Some(fins),
         };
-        body.cut(None);
+        body.cut(&[]);
         body
     }
 
-    /// Write the finned body, its bottom cut so that `patch` [x0, x1, y0, y1] is a group of whole triangles.
-    fn cut(&mut self, patch: Option<[f64; 4]>) {
+    /// Write the finned body, its bottom cut so that each patch [x0, x1, y0, y1] is a group of whole triangles.
+    fn cut(&mut self, patches: &[[f64; 4]]) {
         let Some(fins) = self.made else { return };
-        let quads = finned(&fins, patch);
+        let quads = finned(&fins, patches);
         self.stl = write_stl(&quads);
         self.triangles = quads
             .iter()
@@ -1516,12 +1598,8 @@ impl Body {
         }
     }
 
-    /// The faces that `insulated <word>` means; the place where the heat enters is left out.
-    fn around(&self, line: &Line, word: &str, place: &Place) -> Result<Vec<Patch>, Refused> {
-        let heated = match place {
-            Place::Faces(patch) => Some(patch),
-            Place::Body => None,
-        };
+    /// The faces that `insulated <word>` means; the places where heat enters are left out.
+    fn around(&self, line: &Line, word: &str, sources: &[Source]) -> Result<Vec<Patch>, Refused> {
         let mut found = Vec::new();
         let sides: &[&str] = match word {
             "sides" => &["left", "right"],
@@ -1538,23 +1616,25 @@ impl Body {
         };
         for side in sides {
             let whole = self.side(line, side)?;
-            match heated {
-                Some(heated) if self.shares(&whole, heated) => {
-                    // What is left of a bottom around the footprint: a strip on each side of it.
-                    if self.made.is_some() && *side == "bottom" {
-                        found.extend(
-                            strips(&whole, heated)
-                                .into_iter()
-                                .filter(|patch| self.area(patch) > 0.0),
-                        );
-                    } else {
-                        return Err(line.refused(
-                            format!("heat enters through the {side}, so it is not insulated"),
-                            "leave that side out",
-                        ));
-                    }
-                }
-                _ => found.push(whole),
+            let heated: Vec<&Patch> = sources
+                .iter()
+                .filter_map(Source::face)
+                .filter(|patch| self.shares(&whole, patch))
+                .collect();
+            if heated.is_empty() {
+                found.push(whole);
+            } else if self.made.is_some() && *side == "bottom" {
+                // What is left of a bottom around the footprints.
+                found.extend(
+                    around_all(&whole, &heated)
+                        .into_iter()
+                        .filter(|patch| self.area(patch) > 0.0),
+                );
+            } else {
+                return Err(line.refused(
+                    format!("heat enters through the {side}, so it is not insulated"),
+                    "leave that side out",
+                ));
             }
         }
         // The outside of the outer fins, and the base beside them.
@@ -1586,8 +1666,14 @@ impl Body {
         Ok(found)
     }
 
-    /// A footprint of `a` x `b` in the middle of the bottom [m].
-    fn footprint(&self, line: &Line, a: f64, b: f64) -> Result<Place, Refused> {
+    /// A footprint of `a` x `b` in the bottom, its middle there or in the middle of the bottom [m].
+    fn footprint(
+        &self,
+        line: &Line,
+        a: f64,
+        b: f64,
+        middle: Option<[f64; 2]>,
+    ) -> Result<Place, Refused> {
         let [width, length, _] = self.made.map_or([0.0; 3], |fins| fins.base);
         let (a, b) = (
             positive(line, a, "the source")?,
@@ -1603,18 +1689,61 @@ impl Body {
                 "give the width and the length of the source, as for the base",
             ));
         }
-        let [x0, x1, y0, y1] = [
-            (width - a) / 2.0,
-            (width + a) / 2.0,
-            (length - b) / 2.0,
-            (length + b) / 2.0,
-        ]
-        .map(round);
+        let [x0, x1, y0, y1] = if let Some([x, y]) = middle {
+            let [left, right] = [x - a / 2.0, x + a / 2.0];
+            let [front, back] = [y - b / 2.0, y + b / 2.0];
+            if left < -MICRON || front < -MICRON || right > width + MICRON || back > length + MICRON
+            {
+                return Err(line.refused(
+                    format!(
+                        "with its middle there this source reaches over the edge of the base of {:.1} x {:.1} mm",
+                        width * 1e3,
+                        length * 1e3
+                    ),
+                    "the place is that of its middle, counted from the left front corner of the base",
+                ));
+            }
+            // An edge within a micrometre of the base's own is that edge.
+            let low = |value: f64| if value > MICRON { round(value) } else { 0.0 };
+            let high = |value: f64, size: f64| {
+                if value < size - MICRON {
+                    round(value)
+                } else {
+                    size
+                }
+            };
+            [
+                low(left),
+                high(right, width),
+                low(front),
+                high(back, length),
+            ]
+        } else {
+            [
+                (width - a) / 2.0,
+                (width + a) / 2.0,
+                (length - b) / 2.0,
+                (length + b) / 2.0,
+            ]
+            .map(round)
+        };
         Ok(Place::Faces(Patch {
             name: FOOTPRINT.to_owned(),
             low: [x0, y0, 0.0],
             high: [x1, y1, 0.0],
         }))
+    }
+
+    /// Where the middle of a footprint is, unless it is the middle of the bottom.
+    fn middle_of(&self, patch: &Patch) -> String {
+        let [width, length, _] = self.made.map_or([0.0; 3], |fins| fins.base);
+        let [x, y] = [0, 1].map(|axis| f64::midpoint(patch.low[axis], patch.high[axis]));
+        let off = (x - width / 2.0).abs().max((y - length / 2.0).abs());
+        if patch.name != FOOTPRINT || off <= MICRON {
+            return String::new();
+        }
+        let [x, y] = [x, y].map(|value| (value * 1e6).round() / 1e3);
+        format!(", its middle {x} x {y} mm from the left front corner of the base")
     }
 
     fn holds(&self, patch: &Patch, triangle: &Triangle) -> bool {
@@ -1654,6 +1783,37 @@ impl Body {
     }
 }
 
+/// The parts of `whole`, a bottom, that lie in none of the `holes`.
+fn around_all(whole: &Patch, holes: &[&Patch]) -> Vec<Patch> {
+    if let [hole] = holes {
+        return strips(whole, hole);
+    }
+    let mut rests = vec![whole.clone()];
+    for hole in holes {
+        rests = rests
+            .iter()
+            .flat_map(|rest| around_hole(rest, hole))
+            .collect();
+    }
+    for rest in &mut rests {
+        REST.clone_into(&mut rest.name);
+    }
+    rests
+}
+
+/// The parts of `rest` outside `hole`, which may reach out of it or lie elsewhere.
+fn around_hole(rest: &Patch, hole: &Patch) -> Vec<Patch> {
+    let mut inside = hole.clone();
+    for axis in 0..2 {
+        inside.low[axis] = hole.low[axis].max(rest.low[axis]);
+        inside.high[axis] = hole.high[axis].min(rest.high[axis]);
+        if inside.low[axis] >= inside.high[axis] {
+            return vec![rest.clone()];
+        }
+    }
+    strips(rest, &inside)
+}
+
 /// The parts of `whole`, a bottom, on the four sides of `hole`.
 fn strips(whole: &Patch, hole: &Patch) -> Vec<Patch> {
     let strip = |name: &str, x: [f64; 2], y: [f64; 2]| Patch {
@@ -1689,7 +1849,7 @@ type Quad = ([[f64; 3]; 4], [i8; 3]);
 
 /// One closed shell of rectangles, cut along the same lines on every face, as in
 /// `examples/heatsink-fan/generate_heatsink_stl.py`: a mesh of it has no slivers.
-fn finned(fins: &Fins, patch: Option<[f64; 4]>) -> Vec<Quad> {
+fn finned(fins: &Fins, patches: &[[f64; 4]]) -> Vec<Quad> {
     let [width, length, floor] = fins.base;
     let top = floor + fins.high;
     let stands: Vec<[f64; 2]> = (0..fins.count)
@@ -1701,7 +1861,7 @@ fn finned(fins: &Fins, patch: Option<[f64; 4]>) -> Vec<Quad> {
     let mut xs = vec![0.0, width];
     xs.extend(stands.iter().flatten());
     let mut ys = vec![0.0, length];
-    if let Some([x0, x1, y0, y1]) = patch {
+    for &[x0, x1, y0, y1] in patches {
         xs.extend([x0, x1]);
         ys.extend([y0, y1]);
     }
@@ -1773,11 +1933,11 @@ fn finned(fins: &Fins, patch: Option<[f64; 4]>) -> Vec<Quad> {
             }
         }
         // The generator writes the walls here for a plain body and after the loop for one with a footprint.
-        if fin && patch.is_none() {
+        if fin && patches.is_empty() {
             walls(&mut quad, k);
         }
     }
-    if patch.is_some() {
+    if !patches.is_empty() {
         for (k, (_, fin)) in cells.iter().enumerate() {
             if *fin {
                 walls(&mut quad, k);
@@ -2002,12 +2162,13 @@ fn calm(part: &Part, line: &Line) -> Result<Calm, Refused> {
     });
     // A part cannot radiate more than a black box around it, whatever its fins look like.
     let high = floor + fins.high;
-    let covered = match &part.place {
-        Place::Faces(patch) if patch.name == FOOTPRINT || SIDES.contains(&patch.name.as_str()) => {
-            part.body.area(patch)
-        }
-        _ => 0.0,
-    };
+    let covered: f64 = part
+        .sources
+        .iter()
+        .filter_map(Source::face)
+        .filter(|patch| patch.name == FOOTPRINT || SIDES.contains(&patch.name.as_str()))
+        .map(|patch| part.body.area(patch))
+        .sum();
     let around = 2.0 * (width * long + long * high + width * high) - covered;
     let shine = match crowd {
         Some([taken, _]) => taken.rise - part.warms(|_| taken.film, around, part.inlet),
@@ -2088,13 +2249,29 @@ fn full_text(part: &Part, refined: bool) -> Result<String, (String, String)> {
             quote(shown)
         );
     };
-    let source = match &part.place {
-        Place::Faces(patch) => {
-            surface("source", "Where the heat enters", patch);
-            "source"
-        }
-        Place::Body => "body",
-    };
+    let mut heat = String::new();
+    for (at, source) in part.sources.iter().enumerate() {
+        let region = match source.face() {
+            None => "body".to_owned(),
+            Some(patch) if part.sources.len() == 1 => {
+                surface("source", "Where the heat enters", patch);
+                "source".to_owned()
+            }
+            Some(patch) => {
+                let name = format!("source-{}", at + 1);
+                surface(
+                    &name,
+                    &format!("Where the heat of source {} enters", at + 1),
+                    patch,
+                );
+                name
+            }
+        };
+        heat += &format!(
+            "(dissipation :region \"{region}\" :watts {:?}W :duty 1.0)",
+            source.watts
+        );
+    }
     let mut closed = String::new();
     for (at, patch) in part.insulated.iter().enumerate() {
         let name = format!("insulated-{}", at + 1);
@@ -2195,7 +2372,7 @@ fn full_text(part: &Part, refined: bool) -> Result<String, (String, String)> {
          (materials (binding :region \"body\" :card \"{card_hash}\" :state {state} :temp-lo {lowest:?}K \
          :temp-hi {hottest:?}K :source \"short file\" :conductivity-tolerance-rel {tolerance:?} \
          :tolerance-basis \"source-discrepancy\" :tolerance-source {tolerance_source}{conditions})) (interface-cards) \
-         (power (dissipation :region \"{source}\" :watts {watts:?}W :duty 1.0)) \
+         (power {heat}) \
          (cooling {cooling} (conduction :adiabatic-remainder false :regions (regions (region :name \"body\" :seed {seed})) \
          :boundaries (boundaries {laws}){radiation})) (envelope :ambient-lo {coldest:?}K :ambient-hi {warmest:?}K :pressure 101325.0Pa) \
          (requirements (t-limit :qoi \"temperature-max\" :class \"surface\" :region \"body\" :direction \"at-most\" \
@@ -2218,7 +2395,6 @@ fn full_text(part: &Part, refined: bool) -> Result<String, (String, String)> {
         warmest = part.room.1,
         tolerance = part.tolerance.0,
         tolerance_source = quote(&part.tolerance.1),
-        watts = part.watts,
         seed = vector(body.inside, "m"),
         limit = part.limit,
         spare = part.spare,
@@ -2386,7 +2562,7 @@ fn assumptions(part: &Part, calm: Option<Calm>, assumed: &mut Vec<Assumed>) {
         };
         assumed.insert(0, faces);
     } else if !part.faces_said {
-        let around = outside_the_channels(&part.body, &part.place);
+        let around = outside_the_channels(&part.body, &part.sources);
         assumed.push(Assumed {
             what: "the other faces",
             value: "every face where no heat enters is cooled alike".to_owned(),
@@ -2421,16 +2597,26 @@ fn assumptions(part: &Part, calm: Option<Calm>, assumed: &mut Vec<Assumed>) {
             ),
         });
     }
-    if let (Place::Faces(patch), None) = (&part.place, part.joint) {
-        let flux = part.watts / part.body.area(patch);
+    let most = part
+        .sources
+        .iter()
+        .filter_map(|source| Some(source.watts / part.body.area(source.face()?)))
+        .reduce(f64::max);
+    if let (Some(flux), None) = (most, part.joint) {
         let [low, high] = GREASE_75_UM.map(|layer| flux * layer);
+        let several = part.sources.len() > 1;
         assumed.push(Assumed {
             what: "the contact with the source",
             value: "perfect, with the heat spread evenly over it".to_owned(),
             source: "nothing says what is between the two, so the answer is for the metal".to_owned(),
-            write: "`joint 75 um, 1.3 W/(m K), 30 %` for a paste or a pad; then the answer is for the source",
+            write: if several {
+                "a lower limit; `joint` takes one source only"
+            } else {
+                "`joint 75 um, 1.3 W/(m K), 30 %` for a paste or a pad; then the answer is for the source"
+            },
             effect: Effect::Said(format!(
-                "75 um of grease make the source {low:.2} to {high:.2} C hotter than the metal it touches, by {GREASE_SOURCE}"
+                "75 um of grease make the source{} {low:.2} to {high:.2} C hotter than the metal it touches, by {GREASE_SOURCE}",
+                if several { " with the most heat on its area" } else { "" }
             )),
         });
     }
@@ -2501,31 +2687,35 @@ fn assumptions(part: &Part, calm: Option<Calm>, assumed: &mut Vec<Assumed>) {
 
 /// The faces with what happens there, and what happens on each triangle.
 fn faces_of(part: &Part) -> (Vec<(Does, Face)>, Vec<Does>) {
-    let heated = match &part.place {
-        Place::Faces(patch) => Some(patch),
-        Place::Body => None,
-    };
+    let heated: Vec<(usize, &Source, &Patch)> = part
+        .sources
+        .iter()
+        .enumerate()
+        .filter_map(|(at, source)| Some((at, source, source.face()?)))
+        .collect();
     let body = &part.body;
-    let bottom = if heated.is_some_and(|patch| patch.name == FOOTPRINT) {
-        "rest of the bottom"
+    let bottom = if heated.iter().any(|(_, _, patch)| patch.name == FOOTPRINT) {
+        REST
     } else {
         "bottom"
     };
     let mut rows: Vec<(Does, Face)> = Vec::new();
     let mut colours = Vec::with_capacity(body.triangles.len());
     for triangle in &body.triangles {
-        let hot = heated.is_some_and(|patch| body.holds(patch, triangle));
+        let hot = heated
+            .iter()
+            .find(|(_, _, patch)| body.holds(patch, triangle));
         let closed = part
             .insulated
             .iter()
             .find(|patch| body.holds(patch, triangle));
         let (does, name) = match (hot, closed) {
-            (true, _) => (
-                Does::Heated,
-                heated.map_or("", |patch| patch.name.as_str()).to_owned(),
-            ),
-            (false, Some(patch)) => (Does::Insulated, patch.name.clone()),
-            (false, None) => (Does::Cooled, place_of(body, triangle, bottom).to_owned()),
+            (Some((_, _, patch)), _) if part.sources.len() == 1 => {
+                (Does::Heated, patch.name.clone())
+            }
+            (Some((at, _, _)), _) => (Does::Heated, format!("source {}", at + 1)),
+            (None, Some(patch)) => (Does::Insulated, patch.name.clone()),
+            (None, None) => (Does::Cooled, place_of(body, triangle, bottom).to_owned()),
         };
         colours.push(does);
         let area = body.area_of(triangle);
@@ -2540,7 +2730,9 @@ fn faces_of(part: &Part) -> (Vec<(Does, Face)>, Vec<Does>) {
                     name,
                     area_m2: area,
                     says: match does {
-                        Does::Heated => format!("{} W enter here", part.watts),
+                        Does::Heated => hot.map_or_else(String::new, |(_, source, patch)| {
+                            format!("{} W enter here{}", source.watts, body.middle_of(patch))
+                        }),
                         Does::Cooled if part.skin.is_some() => {
                             "cooled by the air and by radiation".to_owned()
                         }
@@ -2667,6 +2859,100 @@ keep hottest point below 80 C, 5 C to spare
         assert_eq!(shape(content(&chip, ".stl")), solid);
         assert!((cm2(&chip, "footprint") - 4.0).abs() < 1e-6);
         assert!((cm2(&chip, "rest of the bottom") - 44.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_source_sits_where_its_line_says() {
+        let heat = |lines: &str| with(PART, "heat", Some(lines));
+        // Said or not, the middle is the middle.
+        let unsaid = whole(&heat("heat 3 W on 20 x 20 mm"));
+        let said = whole(&heat("heat 3 W on 20 x 20 mm at 40 x 30 mm"));
+        assert_eq!(content(&unsaid, ".stl"), content(&said, ".stl"));
+        assert_eq!(said.faces[0].says, "3 W enter here");
+
+        let two =
+            heat("heat 10 W on 12 x 12 mm at 20 x 30 mm\nheat 5 W on 8 x 10 mm at 76 x 15 mm");
+        let full = whole(&two);
+        let shape = shape(content(&full, ".stl"));
+        for (name, watts, x, y, area) in [
+            ("source 1", 10.0, [14.0, 26.0], [24.0, 36.0], 1.44),
+            ("source 2", 5.0, [72.0, 80.0], [10.0, 20.0], 0.8),
+        ] {
+            assert!((cm2(&full, name) - area).abs() < 1e-6, "{name}");
+            // The triangles of the bottom in that rectangle fill it.
+            let near = |value: f64, [low, high]: [f64; 2]| {
+                value * 1e3 > low - 1e-3 && value * 1e3 < high + 1e-3
+            };
+            let there: f64 = shape
+                .iter()
+                .filter(|triangle| {
+                    triangle
+                        .iter()
+                        .all(|p| p[2] == 0.0 && near(p[0], x) && near(p[1], y))
+                })
+                .map(|triangle| 0.5 * dot(normal(triangle), normal(triangle)).sqrt() * 1e4)
+                .sum();
+            assert!((there - area).abs() < 1e-5, "{name}: {there} cm2 there");
+            let region = name.replace(' ', "-");
+            let project = std::str::from_utf8(content(&full, ".fsim")).unwrap();
+            assert!(
+                project.contains(&format!(
+                    "(dissipation :region \"{region}\" :watts {watts:?}"
+                )),
+                "{project}"
+            );
+        }
+        let second = full.faces.iter().find(|face| face.name == "source 2");
+        assert_eq!(
+            second.unwrap().says,
+            "5 W enter here, its middle 76 x 15 mm from the left front corner of the base"
+        );
+        // The bottom around both, cooled or insulated.
+        assert!((cm2(&full, REST) - (48.0 - 1.44 - 0.8)).abs() < 1e-6);
+        let closed = whole(&with(&two, "insulated", Some("insulated bottom")));
+        assert!((cm2(&closed, REST) - (48.0 - 1.44 - 0.8)).abs() < 1e-6);
+        let face = closed.faces.iter().find(|face| face.name == REST);
+        assert_eq!(face.unwrap().says, "insulated");
+    }
+
+    #[test]
+    fn sources_that_cannot_be_meant_are_refused_with_their_line() {
+        for (heat, what, fix) in [
+            (
+                "heat 3 W on 20 x 20 mm at 5 x 30 mm",
+                "over the edge of the base of 80.0 x 60.0 mm",
+                "its middle",
+            ),
+            // The size used to go to the middle of the bottom, whatever side stood beside it.
+            (
+                "heat 3 W on 20 x 20 mm at the front",
+                "not on its front",
+                "at 20 x 30 mm",
+            ),
+            (
+                "heat 1 W on 8 x 8 mm\nheat 3 W on 20 x 20 mm",
+                "the one on line 5 heat the same place",
+                "at 20 x 30 mm",
+            ),
+            (
+                "heat 1 W in the metal\nheat 3 W on 20 x 20 mm",
+                "the one on line 5 heat the same place",
+                "at 20 x 30 mm",
+            ),
+        ] {
+            let text = with(PART, "heat", Some(heat));
+            let why = part(&text).unwrap_err();
+            let last = heat.lines().last();
+            let number = 1 + text.lines().position(|line| Some(line) == last).unwrap();
+            assert_eq!(why.line, Some(number), "{heat}: {why:?}");
+            assert!(why.what.contains(what), "{heat}: {why:?}");
+            assert!(why.fix.contains(fix), "{heat}: {why:?}");
+        }
+        let two = "heat 1 W on 8 x 8 mm at 20 x 30 mm\nheat 3 W on 20 x 20 mm at 60 x 30 mm";
+        let text = with(PART, "heat", Some(&format!("{two}\njoint 0.4 K/W, 10 %")));
+        let why = part(&text).unwrap_err();
+        assert!(why.what.contains("a step of its own"), "{why:?}");
+        assert!(why.fix.contains("watts times the K/W"), "{why:?}");
     }
 
     #[test]

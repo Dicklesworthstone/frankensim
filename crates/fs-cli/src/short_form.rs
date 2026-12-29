@@ -1534,10 +1534,10 @@ mod tests {
         let count = template.lines().count();
         let twice = read(
             Path::new("a.txt"),
-            &format!("{template}\nheat 4 W in the metal\n"),
+            &format!("{template}\nkeep hottest point below 80 C\n"),
         )
         .unwrap_err();
-        assert!(twice.what.contains("`heat` is given twice"), "{twice:?}");
+        assert!(twice.what.contains("`keep` is given twice"), "{twice:?}");
         assert!(twice.line.is_some_and(|line| line > count), "{twice:?}");
         let unknown =
             read(Path::new("a.txt"), &format!("{template}\ncolour: black\n")).unwrap_err();
