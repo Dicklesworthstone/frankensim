@@ -475,12 +475,8 @@ export function runningStatus(amplitudeDeg: number, rateSDay: number | null, tur
     : { detail: "Outside chronometer limits", short: "Off limits", title: mean, tone: "warn" };
 }
 
-/**
- * The engine calls a stop it cannot explain "mainspring unwound". A sound spring drives the watch down
- * to about 23% of its wind; one that is wound further and has no reserve has lost its temper instead.
- */
-export function annealedSpring(windFraction: number, reserveH: number, torqueNm: number): StatusText | null {
-  if (windFraction < 0.25 || reserveH > 0) return null;
+/** What the status "mainspring lost its temper" means for this watch, in the pill's words. */
+export function annealedSpring(windFraction: number, torqueNm: number): StatusText {
   return {
     detail: "Mainspring lost its temper",
     short: "Spring soft",

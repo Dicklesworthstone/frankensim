@@ -1879,8 +1879,8 @@ async function boot(): Promise<void> {
       title = `${label}. The field is gone, but it dragged the lever across its banking; the guard pin now rides the safety roller and holds it there. A watchmaker would have to open the case: press Reset.`;
     }
     const annealed =
-      label === "STOPPED — MAINSPRING UNWOUND" && lastEsc
-        ? annealedSpring(snap.mainspringWind, lastEsc[13] ?? 1, snap.mainspringTorqueNm)
+      label === "STOPPED — MAINSPRING LOST ITS TEMPER"
+        ? annealedSpring(snap.mainspringWind, snap.mainspringTorqueNm)
         : null;
     const status = simPaused ? null : (running ?? annealed);
     if (status) ({ detail, short, title } = status);

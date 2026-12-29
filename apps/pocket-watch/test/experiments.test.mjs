@@ -112,11 +112,11 @@ test("a watch held in the flame stops with a wound mainspring that lost its temp
   withSim((sim) => {
     sim.set_blowtorch(1, 0, -25, 1.5);
     const s = run(sim, 95);
-    const reserve = () => sim.escapement_state()[POWER_RESERVE_H];
-    assert.equal(sim.status_label(), "STOPPED — MAINSPRING UNWOUND");
+    assert.equal(sim.status_label(), "STOPPED — MAINSPRING LOST ITS TEMPER");
+    assert.equal(sim.escapement_state()[POWER_RESERVE_H], 0);
     assert.ok(s.mainspringWind > 0.5, `turns left on the barrel: ${s.mainspringWind}`);
     assert.ok(s.mainspringTorqueNm < 2e-3, `torque ${s.mainspringTorqueNm} N·m`);
-    assert.equal(annealedSpring(s.mainspringWind, reserve(), s.mainspringTorqueNm)?.detail, "Mainspring lost its temper");
+    assert.match(annealedSpring(s.mainspringWind, s.mainspringTorqueNm).title, /still \d\d% wound.*only 1\.\d mN·m/);
     // "Winding does not bring it back": flame off, the barrel wound full, the balance knocked.
     sim.set_blowtorch(0, 0, -25, 1.5);
     sim.wind_crown(1.5);
@@ -124,12 +124,6 @@ test("a watch held in the flame stops with a wound mainspring that lost its temp
     sim.trigger_mechanical_shock(500);
     assert.equal(run(sim, 5).totalBeats, s.totalBeats, "the watch must stay stopped");
   }));
-
-test("a spring that ran down is still called unwound", () => {
-  assert.equal(annealedSpring(0.01, 0, 1e-4), null);
-  assert.equal(annealedSpring(0.2, 0, 6.5e-3), null, "a sound spring stops driving the watch with a fifth of its turns left");
-  assert.equal(annealedSpring(0.7, 27, 8e-3), null, "a spring with reserve did not stop the watch");
-});
 
 test("the flood stalls the balance, and with the dropper gone the oil stays inside the watch", () =>
   withSim((sim) => {
