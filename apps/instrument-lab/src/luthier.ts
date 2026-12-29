@@ -5,6 +5,25 @@ const V = T.Vector3;
 const {sin, cos, exp, abs, PI} = Math;
 const {lerp, smoothstep} = T.MathUtils;
 
+// Draw a finished painting out of focus. Safari's canvas has no blur filter:
+// there, shrink the painting and enlarge it again, twice.
+export function defocus(c:CanvasRenderingContext2D,painting:HTMLCanvasElement,pixels:number,
+  x=0,y=0,w=painting.width,h=painting.height) {
+  if(typeof c.filter==="string"){
+    c.filter="blur("+pixels+"px)";c.drawImage(painting,x,y,w,h);c.filter="none";
+    return;
+  }
+  const halvings=Math.round(Math.log2(pixels*Math.SQRT2));
+  let from=painting;
+  for(let step=0;step<2*(halvings+1);step++){
+    const scale=2**((step+1)%(halvings+1)),to=document.createElement("canvas");
+    to.width=painting.width/scale;to.height=painting.height/scale;
+    to.getContext("2d")!.drawImage(from,0,0,to.width,to.height);
+    from=to;
+  }
+  c.drawImage(from,x,y,w,h);
+}
+
 // Light the fixed timber bays once. Planes remain in world space so
 // parallax, shadows on the floor and specular highlights track the camera.
 export function recitalStage(room:{size:[number,number,number];source:[number,number,number]}) {
@@ -67,7 +86,7 @@ export function recitalStage(room:{size:[number,number,number];source:[number,nu
         c.fillStyle="#483526";c.fillRect(0,top,2048,2);
       }
       // Defocus the distant walls once, leaving fine strings sharp.
-      c.filter="blur(4px)";c.drawImage(canvas,0,0);
+      defocus(c,canvas,4);
     }
     const texture=new T.CanvasTexture(canvas);
     texture.anisotropy=16;texture.colorSpace=T.SRGBColorSpace;

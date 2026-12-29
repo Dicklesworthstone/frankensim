@@ -5,7 +5,7 @@ import { contactForce } from './windContacts.ts';
 import adult from '../../../data/anatomy/human/airway.json' with {type:'json'};
 import { pressureRelief, platePair, magnification, plateMode, type Covers } from './fluteSection';
 import type { Radiation } from './flutePlots';
-import { recitalStage } from './luthier';
+import { defocus, recitalStage } from './luthier';
 import { diaphragmEdge } from './windAnatomy';
 import { film as resolveFilm, recitalRenderer } from './recitalRenderer';
 import type { Exposure, FluteGeometry } from './fluteTrace';
@@ -82,13 +82,22 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       camera.updateProjectionMatrix();
     }
   }
+  // The studio lifts the hall's dim walls. WebGL's tone curve takes them to
+  // black, so there the painted walls bypass it.
+  function lightHall(){
+    salon.traverse(p=>{
+      if(!(p instanceof T.Mesh)||!p.material.isMeshBasicMaterial)return;
+      p.material.toneMapped=!!gpu;
+      if(gpu)p.material.color.setRGB(.41,.47,.58);
+      else p.material.color.setRGB(1.8,2.1,3);
+    });
+  }
   const model=fluteModel(meta);
   const salon=recitalStage({size:[11.6,16.7,7.8],source:[4.8,4.6,1.56]});
   salon.rotation.y=.30;
   salon.traverse(obj=>{
     if(!(obj instanceof T.Mesh))return;
-    if(obj.material.isMeshBasicMaterial)obj.material.color.setRGB(.41,.47,.58);
-    else obj.material.color.setRGB(.08,.13,.19);
+    if(!obj.material.isMeshBasicMaterial)obj.material.color.setRGB(.08,.13,.19);
     // A CanvasTexture is potentially live and blocks idle accumulation.
     // Both room paintings are finished. Freeze the original sRGB texels
     // once per shared material, including orientation and mip filtering.
@@ -101,9 +110,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
       const layer=document.createElement('canvas');
       layer.width=width;layer.height=height;
       const c=layer.getContext('2d')!;
-      c.filter=obj.material.isMeshBasicMaterial?'blur(11px)':'blur(6px)';
-      c.drawImage(bitmap,-60,-60,width+120,height+120);
-      c.filter='none';
+      defocus(c,bitmap,obj.material.isMeshBasicMaterial?11:6,-60,-60,width+120,height+120);
       if(obj.material.isMeshBasicMaterial){
         // Warm pools around the six brass sconces in each bay.
         for(let i=0;i<6;i++){
@@ -736,6 +743,7 @@ export async function stage(root:HTMLElement,meta:FluteGeometry,initial:Exposure
     gpu=useStudio?studio:undefined;
     present=gpu?resolve:undefined;
     scene.environment=gpu?null:(cards??=atelier());
+    lightHall();
     keyLight.shadow=gpu?studioShadow:quickShadow;
     camera.coordinateSystem=keyLight.shadow.camera.coordinateSystem=
       gpu?T.WebGPUCoordinateSystem:T.WebGLCoordinateSystem;

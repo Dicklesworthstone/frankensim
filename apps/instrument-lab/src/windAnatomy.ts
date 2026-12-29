@@ -29,8 +29,9 @@ function polish<M extends T.Mesh>(mesh:M){
 // a rolled edge so orbiting the section shows the actual depth of a wall.
 class Part {
   /** `fine`: points along a drawn outline for each one of the usual five. A close view of the cut needs four times as many. */
-  constructor(readonly fine=1){}
+  readonly fine:number;
   pieces:T.BufferGeometry[]=[];
+  constructor(fine=1){this.fine=fine;}
   add(geometry:T.BufferGeometry,colour:number){
     const g=geometry.index?geometry:geometry.setIndex(Array.from({length:geometry.attributes.position!.count},(_,i)=>i));
     const a=g.attributes.position!,v=new Float32Array(a.count*3),c=new T.Color(colour);
