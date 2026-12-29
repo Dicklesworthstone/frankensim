@@ -1865,7 +1865,13 @@ fn unsteady_material_boundaries_refuse_without_publishing_a_partial_march() {
             "Boussinesq density relative departure",
         ),
         (
-            scene.replace(",\"flow\":\"unsteady\"", ""),
+            scene
+                .replace(",\"flow\":\"unsteady\"", "")
+                .replace("\"scheme\":\"bdf2\",", "")
+                .replace(
+                    ",\n        \"inner_iterations\":2000,\"inner_tolerance\":1e-9",
+                    "",
+                ),
             "requires flow",
         ),
         (
@@ -2236,7 +2242,7 @@ fn a_name_that_is_not_read_is_refused_with_its_place() {
             COMPACT_TRANSIENT,
             "\"steps\": 1",
             "\"steps\": 1, \"inlet_schedule\": [[0, 1]]",
-            "transient has a field \"inlet_schedule\"",
+            "transient.inlet_schedule requires transient.flow",
         ),
         (
             DUCT,

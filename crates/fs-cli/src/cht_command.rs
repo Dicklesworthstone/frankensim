@@ -854,14 +854,22 @@ impl Transient {
             "solid_storage",
             "endpoint_coupling",
         ];
+        let of_the_flow = [
+            "scheme",
+            "inner_iterations",
+            "inner_tolerance",
+            "inlet_schedule",
+            "energy",
+        ];
         if value.str_field("flow") == Some("unsteady") {
-            names.extend([
-                "scheme",
-                "inner_iterations",
-                "inner_tolerance",
-                "inlet_schedule",
-                "energy",
-            ]);
+            names.extend(of_the_flow);
+        } else if let Some(name) = of_the_flow
+            .into_iter()
+            .find(|name| value.get(name).is_some())
+        {
+            return Err(bad(format!(
+                "transient.{name} requires transient.flow: \"unsteady\""
+            )));
         }
         only(value, at, &names)?;
         let time_step_s = number(value, "time_step_s", at)?;

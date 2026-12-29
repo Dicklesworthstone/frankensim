@@ -261,19 +261,32 @@ fn vreman_graded_scene_reports_actual_directional_filter_widths() {
     assert!(f(&result, &["transient", "worst_step_closure_j"]) < 1e-8);
 }
 
+/// The text of `"name": {...}` in a scene.
+fn clause<'a>(scene: &'a str, name: &str) -> &'a str {
+    let start = scene.find(&format!("\"{name}\": {{")).unwrap();
+    let mut depth = 0;
+    let length = scene[start..]
+        .find(|c: char| {
+            depth += i32::from(c == '{') - i32::from(c == '}');
+            c == '}' && depth == 0
+        })
+        .unwrap();
+    &scene[start..=start + length]
+}
+
 #[test]
 fn sgs_controls_refuse_incomplete_or_inconsistent_solver_ownership() {
     let base = short_scene("sgs-refusal", "wale", 0.5);
     for (i, (from, to, reason)) in [
         (
-            "\"transient\":",
-            "\"unused_transient\":",
-            "requires transient.flow",
+            &*format!("{},", clause(&base, "transient")),
+            "",
+            "solver.sgs requires transient.flow",
         ),
         (
             "\"flow\": \"unsteady\"",
             "\"flow\": \"frozen\"",
-            "requires transient.flow",
+            "transient.scheme requires transient.flow",
         ),
         (
             "\"energy\": \"march\"",
@@ -316,8 +329,8 @@ fn sgs_controls_refuse_incomplete_or_inconsistent_solver_ownership() {
             "unsupported solver.sgs field",
         ),
         (
-            "\"sgs\": {",
-            "\"sgs\": null, \"unused_sgs\": {",
+            clause(&base, "sgs"),
+            "\"sgs\": null",
             "solver.sgs must be an object",
         ),
     ]
