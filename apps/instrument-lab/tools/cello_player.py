@@ -842,7 +842,8 @@ def leaning(notes,stops,landed,duration):
 
 
 def place(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
-          reach=STANDARD,placement=contact,final_bar=91,prelude=True,touches=(),yields=(),heard=None):
+          reach=STANDARD,placement=contact,final_bar=91,prelude=True,touches=(),yields=(),heard=None,
+          closing=None):
     """A player positions the whole hand before recruiting each digit."""
     count=duration+1
     wrist,release,drags=shifts(notes,stops,duration,crossings,prelude=prelude)
@@ -885,6 +886,12 @@ def place(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
             held={stops[j].wire for j in tail.indexes}
             if all(s.position==stops[tail.last].position and s.wire not in held
                    for s in stops[tail.last+1:]):
+                # The pads under the last pair press until the hand lets go,
+                # `closing` ms after the bow, and then only touch while the
+                # strings fall silent. A low fifth that the bow has left
+                # before goes quiet under the light touch it already has.
+                if closing is not None and notes[tail.last][1]==notes[-1][1]:
+                    tail.light=min(count-1,notes[-1][1]+closing)
                 tail.end=count
         last=0
         for q,event in enumerate(sequence):
@@ -1703,8 +1710,9 @@ class Performance:
 
 
 def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,*,tuning=None,
-         place=None,grip_rehearsal=False,rolls=None,heard=None):
-    left=prepare(notes,stops,len(bow)-1,wires,radii,crossings,tuning=tuning,strokes=strokes,heard=heard)
+         place=None,grip_rehearsal=False,rolls=None,heard=None,closing=None):
+    left=prepare(notes,stops,len(bow)-1,wires,radii,crossings,tuning=tuning,strokes=strokes,heard=heard,
+                 closing=closing)
     # A string that a finger has seated ends on the hard fingerboard, and the pad
     # keeps nothing that can be measured: less than .03 dB of each return, from 860
     # partials of plucked notes on a real cello, open and stopped (see bwv1010.md).

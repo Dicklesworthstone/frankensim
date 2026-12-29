@@ -303,7 +303,7 @@ class Cellist(unittest.TestCase):
             # The arm slows down for a string only where the bow comes over to one.
             self.assertLessEqual(p.careful(notes), {b for b, *_ in crossings})
         left = hand.prepare(notes, stops, duration, w, radii, crossings, tuning=tuning,
-                            strokes=strokes)
+                            strokes=strokes, closing=p.HELD)
         # The damping touches have contact geometry but no score events.
         self.assertEqual(len(notes), len(score))
         damped = [s.wire for s in left.damping]
@@ -353,6 +353,23 @@ class Cellist(unittest.TestCase):
         sustained = [k for seq in left.presses for e in seq if e.end == duration+1
                      for k in e.indexes]
         self.assertEqual(sorted(sustained), list(range(len(notes)-(2 if metal else 4), len(notes))))
+        # They press as they did under the bow until the hand lets go, and the bow
+        # leaves them while it is still drawn: at rest it would stop the strings.
+        off = notes[-1][1]
+        last = [k for k in sustained if notes[k][1] == off]
+        self.assertEqual(last, [len(notes)-2, len(notes)-1])
+        pressed = left.rows[:, sorted({stops[k].finger-1 for k in last}), 7]
+        np.testing.assert_allclose(pressed[off:off+p.HELD-30], np.broadcast_to(pressed[off-300], (p.HELD-30, pressed.shape[1])), rtol=.02)
+        self.assertLess((pressed[off+p.HELD+100]/pressed[off-300]).max(), .6)
+        # The low fifth goes when the bow has left it. Under a pressing finger it hums on below the upper pair.
+        for k in set(sustained)-set(last):
+            low = left.rows[:, stops[k].finger-1, 7]
+            self.assertLess(low[notes[k][1]+150], .5*low[notes[k][1]-300])
+            self.assertGreater(low[notes[k][1]+150:off].min(), 0.)
+        lifted = np.flatnonzero(c[:, :, 3].any(axis=1))[-1]
+        self.assertAlmostEqual(lifted, off, delta=2)
+        self.assertGreater(abs(c[lifted, 0, 2]), .9*abs(c[off-150, 0, 2]))
+        self.assertEqual(c[-1, 0, 2], 0.)
         # Neither knuckle separation nor the order of the loaded pads
         # may change as a result of taking a different string.
         np.testing.assert_allclose(np.diff(left.knuckles, axis=1),

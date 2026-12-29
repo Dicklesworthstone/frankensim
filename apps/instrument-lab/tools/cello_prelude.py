@@ -1053,6 +1053,11 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
     for start, stop in zip(strokes, strokes[1:]+[duration]):
         end = min(stop, max(b for a, b, *_ in notes if start <= a < stop))
         releases.add(end)
+        closing = start == strokes[-1] and notes[-1][4] == 91
+        if recital and closing:
+            # The bow leaves the last chord while it is still drawn, and the arm
+            # stops it in the air. Hair that comes to rest on the strings stops them.
+            end = min(stop, end+86)
         u = np.arange(end-start)
         # Guettler start. Seat the hair at rest, then accelerate under
         # load. A 240 Hz bow capture gives 4.54 m/s² at the 98th percentile
@@ -1064,7 +1069,6 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
         period = 1000 / (440*2**((pitch-69)/12))
         settle = 6
         ramp = min(.4*(end-start-settle), max(72., 11*period))
-        closing = start == strokes[-1] and notes[-1][4] == 91
         fall = min(.29*(end-start), 320. if end-start > 1500 and not closing and not (recital and end in strokes) else 86.)
         if recital:
             # A long slur may end on a very short note. Keep the
@@ -1319,6 +1323,8 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False, ans
                 # Leave a string while it is still drawn at speed. A string
                 # dragged to a halt sticks and stops ringing.
                 lift = min(max(lift, slowing[b]), .3*(b-a))
+            elif bar == 91:
+                release = RELEASED
         control[a:b, i, 3] = normal*loading*ease((b-a-u-lift)/release)
         if recital and a in strokes and idle:
             # Lay the hair on the string at rest just before the pull.
@@ -1763,7 +1769,8 @@ def run(args):
                                       tuning=tuning,place=way,
                                       grip_rehearsal=dynamic,
                                       rolls=rolls(notes) if args.recital else None,
-                                      heard=practised_stops() if args.recital and metal is None else None)
+                                      heard=practised_stops() if args.recital and metal is None else None,
+                                      closing=HELD if args.recital else None)
         settings.extend(["--fingers",args.output/"returns.f64"])
         print("Prepared both hands,",len(strokes),"bows")
     if args.shared_bow:
