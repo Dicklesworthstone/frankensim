@@ -1740,6 +1740,45 @@ fn g4_in_stage_evidence_cancellation_preserves_atomic_prefixes_at_every_owned_ph
     }
 }
 
+/// A project that differs only in its power takes over the import the first one
+/// made. A stop there is a stop like any other: no refusal is recorded against
+/// the run, so the next attempt completes the stage.
+#[test]
+fn g4_a_stop_while_an_import_is_reused_leaves_the_run_open() {
+    let bytes = tetra_stl();
+    let spec = fixture_project(7, &bytes);
+    let mut warmer = spec.clone();
+    warmer.power.as_mut().expect("fixture power")[0].watts =
+        QtyAny::new(6.0, fs_project::spec::dims::POWER);
+    let ledger = Ledger::open(":memory:").expect("ledger");
+    import_fixture(&ledger, &spec, bytes);
+    let _ = run_to_stage_prefix(&ledger, &decode(&spec), 1);
+
+    // The warmer project was never imported itself, so its import-verify stage
+    // can only come from the first run.
+    let decoded = decode(&warmer);
+    let gate = CancelGate::new_clock_free();
+    let plan = SolveCancellationPlan::new(SolveEvidencePhase::ReceiptDerivation, None, 0);
+    let mut clock = benign_clock();
+    let mut progress = Vec::new();
+    let refusal = run_solve_with_cancellation_plan(
+        &ledger,
+        &gate,
+        &mut clock,
+        &decoded,
+        &fixture_cards(),
+        &mut progress,
+        &plan,
+    )
+    .expect_err("the planned stop refuses");
+    assert!(plan.fired(), "the reused import reached its receipt");
+    assert_eq!(refusal.code, "cli-solve-cancelled", "{}", refusal.what);
+    assert!(refusal.recorded_op.is_none());
+
+    let (_, progress) = run_to_stage_prefix(&ledger, &decoded, 1);
+    assert_eq!(progress.len(), 1, "the next attempt completes the stage");
+}
+
 #[test]
 fn g4_chunked_raw_evidence_stops_before_a_later_storage_row_and_publishes_nothing() {
     let bytes = storage_row_spanning_tetra_stl();
