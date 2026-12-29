@@ -265,12 +265,9 @@ fn a_stated_error_of_the_coefficient_decides_the_answer() {
     }
 }
 
-/// Drawings are in millimetres and the solver takes metres. Heated evenly from below and cooled on top, a box is a slab:
-/// above the air, its bottom is as warm as the flux makes the metal's thickness and the film.
-#[test]
-fn a_part_of_one_s_own_in_millimetres_gets_the_exact_temperature_of_a_slab() {
-    let folder = folder("millimetres");
-    let corner = |at: usize| [12 * (at & 1), 10 * (at >> 1 & 1), 6 * (at >> 2)];
+/// A box from the origin as a drawing file.
+fn box_file([x, y, z]: [usize; 3]) -> String {
+    let corner = |at: usize| [x * (at & 1), y * (at >> 1 & 1), z * (at >> 2)];
     let mut stl = String::from("solid box\n");
     for [a, b, c, d] in [
         [0, 2, 3, 1],
@@ -289,7 +286,15 @@ fn a_part_of_one_s_own_in_millimetres_gets_the_exact_temperature_of_a_slab() {
         }
     }
     stl += "endsolid box\n";
-    std::fs::write(folder.join("box.stl"), stl).unwrap();
+    stl
+}
+
+/// Drawings are in millimetres and the solver takes metres. Heated evenly from below and cooled on top, a box is a slab:
+/// above the air, its bottom is as warm as the flux makes the metal's thickness and the film.
+#[test]
+fn a_part_of_one_s_own_in_millimetres_gets_the_exact_temperature_of_a_slab() {
+    let folder = folder("millimetres");
+    std::fs::write(folder.join("box.stl"), box_file([12, 10, 6])).unwrap();
     let part = "heatsink\n material test metal, 20 W/(m K), 1 %\n shape box.stl, mm\n heat 1 W on the bottom\n \
                 air 20 C, 500 W/m2K\n insulated sides, ends\n keep hottest point below 90 C\n";
     std::fs::write(folder.join("part.txt"), part).unwrap();
@@ -298,6 +303,65 @@ fn a_part_of_one_s_own_in_millimetres_gets_the_exact_temperature_of_a_slab() {
     let exact = 293.15 + 1.0 / (0.012 * 0.010) * (0.006 / 20.0 + 1.0 / 500.0);
     let hottest = hottest(&folder, &run_id(&solved));
     assert!((hottest - exact).abs() < 1e-3, "{hottest} K, not {exact} K");
+}
+
+/// A wide plate got no guaranteed range: the averaging points stood in its corners, too far from its middle, and a conductivity
+/// that varies with temperature was refused. Heated evenly from below, both plates have an exact answer.
+#[test]
+fn a_wide_plate_gets_a_guaranteed_range_from_an_earlier_mesh() {
+    let folder = folder("plate");
+    std::fs::write(folder.join("plate.stl"), box_file([80, 60, 5])).unwrap();
+    // 48 W on 80 x 60 mm are 1e4 W/m2: 20 K in the film and int k dT = 50 W/m in the metal. The card of the aluminum has
+    // 152.4 W/(m K) at 300 K and 155.7 at 325 K, so 154.136 at the cooled side and 0.132 more for each kelvin.
+    for (name, metal, inside) in [
+        ("stated", "test metal, 160 W/(m K), 1 %", 0.3125),
+        ("aluminum", "aluminum 6061-T6", 0.32434),
+    ] {
+        let part = format!(
+            "heatsink\n material {metal}\n shape plate.stl, mm\n heat 48 W on the bottom\n air 20 C, 500 W/m2K\n \
+             insulated sides, ends\n keep hottest point below 90 C\n"
+        );
+        std::fs::write(folder.join(format!("{name}.txt")), part).unwrap();
+        assert_eq!(frankensim(&folder, &format!("run {name}.txt .")).code, 3);
+        let full = folder.join(format!("{name}-full"));
+        let file = full.join(format!("{name}.fsim"));
+        let written = std::fs::read_to_string(&file).unwrap();
+        // Half of this is too little for the proof on the last of the three meshes.
+        let small = written.replace(":memory-bytes 2147483648", ":memory-bytes 16777216");
+        assert_ne!(small, written);
+        std::fs::write(&file, small).unwrap();
+        let solved = frankensim(&full, &format!("run {name}.fsim runs.db"));
+        assert_eq!(solved.code, 0, "{}", solved.err);
+        let explained = frankensim(&full, &format!("explain {} runs.db", run_id(&solved)));
+        let stage = explained
+            .out
+            .lines()
+            .find(|line| line.starts_with("stage=conduction "));
+        let receipt = stage.unwrap().split("receipt=").nth(1).unwrap();
+        let ledger = fs_ledger::Ledger::open(full.join("runs.db").to_str().unwrap()).unwrap();
+        let receipt = ledger.get_artifact(&fs_blake3::ContentHash::from_hex(receipt).unwrap());
+        let receipt = String::from_utf8(receipt.unwrap().unwrap()).unwrap();
+        let receipt = JsonValue::parse(&receipt).unwrap();
+        let range = receipt.get("hottest_point").unwrap();
+        assert_eq!(range.str_field("status"), Some("bounded"), "{range:?}");
+        let number = |key: &str| range.f64_field(key).unwrap();
+        let exact = 293.15 + 20.0 + inside;
+        assert!(
+            number("lower") < exact && exact < number("upper"),
+            "{exact}: {range:?}"
+        );
+        assert!(number("upper") - number("lower") < 2.0, "{range:?}");
+        let published = receipt
+            .path(&["mesh", "elements"])
+            .unwrap()
+            .as_f64()
+            .unwrap();
+        assert!(number("cells") < published, "{range:?}");
+        assert_eq!(
+            range.get("varying_conductivity").is_some(),
+            name == "aluminum"
+        );
+    }
 }
 
 /// Far from its small source the plastic is as cold as the air, and on a coarse mesh a corner comes out a little colder.

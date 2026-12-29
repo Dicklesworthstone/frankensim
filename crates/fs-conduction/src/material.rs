@@ -1139,6 +1139,15 @@ impl ConductivityModel {
         }
     }
 
+    /// The one table of an isotropic model, `None` for every other kind.
+    #[must_use]
+    pub fn isotropic_table(&self) -> Option<&ConductivityTable> {
+        match &self.kind {
+            ConductivityKind::Isotropic(table) => Some(table),
+            _ => None,
+        }
+    }
+
     /// True when any component varies with temperature (i.e. the solve
     /// is nonlinear).
     #[must_use]

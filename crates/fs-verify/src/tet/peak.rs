@@ -272,6 +272,22 @@ fn shared_way(a: Vector, b: Vector, radius: Iv) -> Iv {
         hi: mean.add(rest).hi.min(1.0),
     }
 }
+/// The same integral for a way with itself, and with a ball that stays at its
+/// start. On a way of length L >= 2R the overlap ends, and with q = 2R/L they are
+/// 2q (int c - q int v c) and q int c, where int c = 77/240 and int v c = 5/78
+/// over 0..1. The midpoints' allowance would grow with (L/R)^2.
+fn own_way(way: Vector, radius: Iv) -> [Iv; 2] {
+    let (long, twice) = (length(way), radius.scale_pos(2.0));
+    if long.lo < twice.hi {
+        return [way, [Iv::zero(); 3]].map(|other| shared_way(way, other, radius));
+    }
+    let q = twice.div_pos(long);
+    let all = ratio(77.0, 240.0);
+    [
+        q.mul(all.sub(q.mul(ratio(5.0, 78.0)))).scale_pos(2.0),
+        q.mul(all),
+    ]
+}
 /// Shares that make sum l_i error_i + scale sqrt(l'Gl) small. Any shares give a
 /// valid bound, so this is ordinary arithmetic: move weight between the best and
 /// the worst point as long as it pays.
@@ -452,6 +468,13 @@ impl Share {
 /// sphere; the weight they carry enters the limit as `missing`.
 const PATCH_RESOLUTION: f64 = 0.36;
 const HUB_RESOLUTION: f64 = 0.10;
+/// A heated rectangle is checked for flat balls in at most two to this many
+/// pieces, a way outside of one in at most two to that many.
+const SHEET_HALVINGS: usize = 16;
+const WAY_HALVINGS: usize = 4;
+/// Patches served by the averaging points in one search: a thin plate needs
+/// small ones.
+const MAX_LINKED: usize = 20_000;
 
 struct Resolver<'a> {
     rule: &'a Quadratic,
@@ -944,6 +967,22 @@ impl Bins {
     }
 }
 
+/// The bounding rectangle of a connected heated area.
+#[derive(Clone, Copy)]
+struct Area {
+    low: [f64; 3],
+    high: [f64; 3],
+}
+
+/// A heated rectangle whose every ball of one radius is flat. It is convex, so
+/// this holds for each way inside it too.
+struct Sheet {
+    area: Area,
+    radius: f64,
+    /// Every plane that some of the balls touch.
+    mirrors: Vec<Mirror>,
+}
+
 struct Search<'a> {
     problem: &'a Problem<'a>,
     candidate: &'a [f64],
@@ -961,6 +1000,7 @@ struct Search<'a> {
     field_depth: f64,
     primal: EnergyBound,
     rule: Quadratic,
+    sheets: Vec<Sheet>,
 }
 
 impl<'a> Search<'a> {
@@ -1072,11 +1112,91 @@ impl<'a> Search<'a> {
         Self::join((left, &[a, &mid], radius), (right, &[&mid, b], radius))
     }
 
+    /// `tube` for a whole rectangle in a coordinate plane. Walls on opposite
+    /// sides are both kept: no single ball touches both.
+    fn sheet(
+        &self,
+        area: Area,
+        radius: f64,
+        halvings: usize,
+        keep_going: &mut impl FnMut() -> bool,
+    ) -> Result<Option<Vec<Mirror>>, TetError> {
+        poll(keep_going)?;
+        let Area { low, high } = area;
+        let mid: [f64; 3] = std::array::from_fn(|d| {
+            if low[d] == high[d] {
+                low[d]
+            } else {
+                0.5 * low[d] + 0.5 * high[d]
+            }
+        });
+        let half = length(sub(point(low), point(mid)))
+            .hi
+            .max(length(sub(point(high), point(mid))).hi);
+        let need = up(radius + half);
+        let flat = self.flat(&mid, need);
+        if flat.reach >= need {
+            return Ok(Some(flat.mirrors));
+        }
+        if halvings == 0 || flat.reach < radius {
+            return Ok(None);
+        }
+        let side = |d: usize| high[d] - low[d];
+        let long = (1..3).fold(0, |a, b| if side(b) > side(a) { b } else { a });
+        let (mut end, mut start) = (high, low);
+        end[long] = mid[long];
+        start[long] = mid[long];
+        let first = Area { low, high: end };
+        let Some(left) = self.sheet(first, radius, halvings - 1, keep_going)? else {
+            return Ok(None);
+        };
+        let second = Area { low: start, high };
+        let Some(right) = self.sheet(second, radius, halvings - 1, keep_going)? else {
+            return Ok(None);
+        };
+        Ok(Self::agree(
+            (left, &[&low, &end], radius),
+            (right, &[&start, &high], radius),
+        ))
+    }
+
+    /// The planes seen by the balls along a way, or `None` if they are not known
+    /// to be flat all along it.
+    fn way(&self, a: &[f64; 3], b: &[f64; 3], radius: f64) -> Option<Vec<Mirror>> {
+        let around = |sheet: &&Sheet| {
+            let Area { low, high } = sheet.area;
+            let inside = |p: &[f64; 3]| (0..3).all(|d| low[d] <= p[d] && p[d] <= high[d]);
+            sheet.radius == radius && inside(a) && inside(b)
+        };
+        let Some(sheet) = self.sheets.iter().find(around) else {
+            return self.tube(a, b, radius, WAY_HALVINGS);
+        };
+        // A plane that neither end touches is clear of the whole way.
+        let near = |m: &&Mirror| m.distance(a).lo < radius || m.distance(b).lo < radius;
+        Self::single(sheet.mirrors.iter().filter(near).copied().collect())
+    }
+
+    /// The planes, if no two of them face each other: a ball between two such
+    /// would have images without end.
+    fn single(mirrors: Vec<Mirror>) -> Option<Vec<Mirror>> {
+        let facing = |(i, m): (usize, &Mirror)| mirrors[..i].iter().any(|o| o.axis == m.axis);
+        let any = mirrors.iter().enumerate().any(facing);
+        (!any).then_some(mirrors)
+    }
+
+    fn join(
+        a: (Vec<Mirror>, &[&[f64; 3]], f64),
+        b: (Vec<Mirror>, &[&[f64; 3]], f64),
+    ) -> Option<Vec<Mirror>> {
+        Self::single(Self::agree(a, b)?)
+    }
+
     /// Planes of two convex sets of balls taken together. A plane that bounds
     /// the body in one set only must stay clear of every ball of the other, or
     /// the even extension across it would not be the same in both. The distance
-    /// to a plane is affine, so the corners of each set of centers decide.
-    fn join(
+    /// to a plane is affine, so the corners of each set of centers decide; for a
+    /// rectangle and a coordinate plane two opposite ones do.
+    fn agree(
         a: (Vec<Mirror>, &[&[f64; 3]], f64),
         b: (Vec<Mirror>, &[&[f64; 3]], f64),
     ) -> Option<Vec<Mirror>> {
@@ -1088,13 +1208,9 @@ impl<'a> Search<'a> {
         }
         let mut all = a.0;
         for m in b.0 {
-            if all.contains(&m) {
-                continue;
+            if !all.contains(&m) {
+                all.push(m);
             }
-            if all.iter().any(|o| o.axis == m.axis) {
-                return None;
-            }
-            all.push(m);
         }
         Some(all)
     }
@@ -1557,7 +1673,7 @@ impl<'a> Search<'a> {
                 if used.len() == SHARES {
                     break;
                 }
-                let Some(way) = self.tube(&hub.center, &patch.center, radius, 4) else {
+                let Some(way) = self.way(&hub.center, &patch.center, radius) else {
                     continue;
                 };
                 let ends = [&hub.center, &patch.center];
@@ -1586,10 +1702,19 @@ impl<'a> Search<'a> {
                 .map(|h| sub(point(h.center), point(patch.center)))
                 .collect();
             let r = Iv::point(radius);
+            let own: Vec<[Iv; 2]> = ways.iter().map(|way| own_way(*way, r)).collect();
             let mut gram = vec![vec![Iv::zero(); used.len()]; used.len()];
             for i in 0..used.len() {
-                for j in 0..=i {
-                    gram[i][j] = dot(ways[i], ways[j]).mul(shared_way(ways[i], ways[j], r));
+                gram[i][i] = dot(ways[i], ways[i]).mul(own[i][0]);
+                for j in 0..i {
+                    // An overlap is an inner product: that of two ways is at most
+                    // the root of the product of their own.
+                    let shared = shared_way(ways[i], ways[j], r);
+                    let most = own[i][0].mul(own[j][0]).sqrt().hi;
+                    gram[i][j] = dot(ways[i], ways[j]).mul(Iv {
+                        lo: shared.lo,
+                        hi: shared.hi.min(most),
+                    });
                     gram[j][i] = gram[i][j];
                 }
             }
@@ -1629,8 +1754,8 @@ impl<'a> Search<'a> {
             let size = Iv::point(patch.size);
             let mut pull = [Iv::zero(); 3];
             let mut spread = Iv::zero();
-            for (way, l) in ways.iter().zip(&share_of) {
-                let along = shared_way(*way, [Iv::zero(); 3], r).mul(*l);
+            for ((way, [_, start]), l) in ways.iter().zip(&own).zip(&share_of) {
+                let along = start.mul(*l);
                 pull = std::array::from_fn(|d| pull[d].add(way[d].mul(along)));
                 spread = spread.add(length(*way).mul(*l));
             }
@@ -2104,7 +2229,7 @@ impl AffineSourceTetProblem<'_> {
         let below = |v: f64| hi(Iv::point(base).sub(Iv::point(v)));
         let field_depth = below(candidate_min)?;
         let depth = up(below(coldest.min(candidate_min))? + field_depth);
-        let search = Search {
+        let mut search = Search {
             problem: &problem,
             candidate,
             cells,
@@ -2118,6 +2243,7 @@ impl AffineSourceTetProblem<'_> {
             field_depth,
             primal,
             rule: Quadratic::new(),
+            sheets: Vec::new(),
         };
 
         // Every heated corner must take a ball: better known before any solve.
@@ -2159,10 +2285,15 @@ impl AffineSourceTetProblem<'_> {
         }
         // A lattice over each heated area serves it with the fewest points;
         // more follow below where it does not reach.
+        let areas = areas(&heated, self.vertices);
         if given.is_none() {
             let middle = patches.peek().map_or([0.0; 3], |p| p.center);
             let radius = 0.78 * search.flat(&middle, f64::INFINITY).reach;
-            for center in lattice(&heated, self.vertices, radius, budget.max_duals) {
+            let walled = |at: &[f64; 3], axis: usize| {
+                let flat = search.flat(at, radius);
+                flat.mirrors.iter().any(|m| m.axis == axis)
+            };
+            for center in lattice(&areas, radius, budget.max_duals, walled) {
                 let flat = search.flat(&center, radius);
                 if flat.reach < radius || !flat.mirrors.iter().any(|m| center[m.axis] == m.at) {
                     continue;
@@ -2182,8 +2313,26 @@ impl AffineSourceTetProblem<'_> {
                 }
             }
         }
+        let mut radii: Vec<f64> = hubs.iter().map(|h: &Hub| h.radius).collect();
+        radii.sort_by(f64::total_cmp);
+        radii.dedup();
+        let mut sheets = Vec::new();
+        for area in areas {
+            for &radius in &radii {
+                let checked = search.sheet(area, radius, SHEET_HALVINGS, keep_going)?;
+                if let Some(mirrors) = checked {
+                    sheets.push(Sheet {
+                        area,
+                        radius,
+                        mirrors,
+                    });
+                }
+            }
+        }
+        search.sheets = sheets;
         // Averages computed so far.
         let mut evaluated = 0;
+        let mut linked = 0;
         let (top, tolerance_met) = loop {
             poll(keep_going)?;
             let mut patch = patches.pop().ok_or(TetError::Invalid("empty cover"))?;
@@ -2215,6 +2364,10 @@ impl AffineSourceTetProblem<'_> {
             if patch.seen < hubs.len() {
                 patch.seen = hubs.len();
                 if let Some(link) = search.link(&patch, &hubs)? {
+                    if linked >= MAX_LINKED && patch.because.is_none() {
+                        return Err(TetError::Budget.into());
+                    }
+                    linked += 1;
                     let same = patch
                         .link
                         .as_ref()
@@ -2340,18 +2493,8 @@ impl AffineSourceTetProblem<'_> {
     }
 }
 
-/// Averaging points for heated faces in coordinate planes: on each connected
-/// area, a grid over its bounding rectangle from edge to edge, some 2.6 R apart
-/// or as far as `most` points allow. Places only; nothing is proved here.
-fn lattice(
-    heated: &[(Mirror, [usize; 3])],
-    vertices: &[[f64; 3]],
-    radius: f64,
-    most: usize,
-) -> Vec<[f64; 3]> {
-    if !radius.is_finite() || radius <= 0.0 {
-        return Vec::new();
-    }
+/// The connected areas of heated faces in coordinate planes.
+fn areas(heated: &[(Mirror, [usize; 3])], vertices: &[[f64; 3]]) -> Vec<Area> {
     let mut group: Vec<usize> = (0..heated.len()).collect();
     fn root(group: &mut [usize], mut i: usize) -> usize {
         while group[i] != i {
@@ -2370,27 +2513,45 @@ fn lattice(
             group[a.max(b)] = a.min(b);
         }
     }
-    let mut areas = BTreeMap::<usize, (Mirror, [f64; 3], [f64; 3])>::new();
-    for (f, (plane, face)) in heated.iter().enumerate() {
-        let area = areas.entry(root(&mut group, f)).or_insert((
-            *plane,
-            [f64::INFINITY; 3],
-            [f64::NEG_INFINITY; 3],
-        ));
+    let mut areas = BTreeMap::<usize, Area>::new();
+    for (f, (_, face)) in heated.iter().enumerate() {
+        let area = areas.entry(root(&mut group, f)).or_insert(Area {
+            low: [f64::INFINITY; 3],
+            high: [f64::NEG_INFINITY; 3],
+        });
         for d in 0..3 {
             for &v in face {
-                area.1[d] = area.1[d].min(vertices[v][d]);
-                area.2[d] = area.2[d].max(vertices[v][d]);
+                area.low[d] = area.low[d].min(vertices[v][d]);
+                area.high[d] = area.high[d].max(vertices[v][d]);
             }
         }
+    }
+    areas.into_values().collect()
+}
+
+/// Averaging points for heated areas: a grid over each bounding rectangle, some
+/// 2.6 R apart or as far as `most` points allow. The outer ones stand a tenth
+/// of the side inside, which shortens the longest way. Where the body ends at
+/// the edge they stand far enough inside to touch no wall, if that is at most a
+/// quarter: each wall doubles the square of the weight, and points at opposite
+/// walls cannot serve a patch together. `walled` tells whether a ball at a point
+/// touches a wall across an axis. Places only; nothing is proved here.
+fn lattice(
+    areas: &[Area],
+    radius: f64,
+    most: usize,
+    walled: impl Fn(&[f64; 3], usize) -> bool,
+) -> Vec<[f64; 3]> {
+    if !radius.is_finite() || radius <= 0.0 {
+        return Vec::new();
     }
     let mut spacing = 2.6 * radius;
     let count =
         |low: f64, high: f64, spacing: f64| ((high - low) / spacing).round().min(1e4) as usize + 1;
     let total = |spacing: f64| {
         areas
-            .values()
-            .map(|(_, low, high)| {
+            .iter()
+            .map(|Area { low, high }| {
                 (0..3)
                     .map(|d| count(low[d], high[d], spacing))
                     .product::<usize>()
@@ -2401,7 +2562,14 @@ fn lattice(
         spacing *= 1.1;
     }
     let mut points = Vec::new();
-    for (_, low, high) in areas.values() {
+    for Area { low, high } in areas {
+        let middle: [f64; 3] = std::array::from_fn(|d| 0.5 * low[d] + 0.5 * high[d]);
+        let inset = |d: usize, edge: f64| {
+            let (mut at, side) = (middle, high[d] - low[d]);
+            at[d] = edge;
+            let clear = if walled(&at, d) { 1.001 * radius } else { 0.0 };
+            clear.clamp(0.1 * side, 0.25 * side)
+        };
         let lines: [Vec<f64>; 3] = std::array::from_fn(|d| {
             let n = count(low[d], high[d], spacing);
             if low[d] == high[d] {
@@ -2409,14 +2577,9 @@ fn lattice(
             } else if n == 1 {
                 vec![0.5 * low[d] + 0.5 * high[d]]
             } else {
+                let (first, last) = (low[d] + inset(d, low[d]), high[d] - inset(d, high[d]));
                 (0..n)
-                    .map(|i| {
-                        if i + 1 == n {
-                            high[d]
-                        } else {
-                            low[d] + (high[d] - low[d]) * (i as f64 / (n - 1) as f64)
-                        }
-                    })
+                    .map(|i| first + (last - first) * (i as f64 / (n - 1) as f64))
                     .collect()
             }
         });

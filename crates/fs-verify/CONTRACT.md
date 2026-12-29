@@ -448,7 +448,13 @@ transport data.
   overlap of two balls. By the maximum principle the hottest point lies on a
   heated face or is no hotter than the surroundings, so covering the heated
   faces covers the body. `upper` and `lower` enclose the highest temperature;
-  `coldest` and `upper` enclose every temperature.
+  `coldest` and `upper` enclose every temperature. The first averaging points
+  form a grid over the bounding rectangle of each connected heated area, a tenth
+  to a quarter of its side inside the edge. That every ball over the rectangle is
+  flat is checked once, in at most 65,536 pieces, and then holds for every way
+  inside it; elsewhere a way is checked in at most 16 pieces. At most 20,000
+  patches are tried against the points before a first limit exists, so a wide
+  plate that is thin for its width ends with `TetError::Budget`.
 - `check_peak_limit` establishes a presented `PeakCertificate` again from the
   problem, the candidate and the certificate's dual fields; a limit those fields
   do not support for this problem is refused.

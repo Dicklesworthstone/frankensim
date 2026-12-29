@@ -3037,9 +3037,20 @@ assumed of the field: the range holds for any, and widens once the field is off
 by more than the mesh is (`tests/peak_limit.rs`). Constant conductivities from
 data with a finite temperature range are extended as constants for the proof,
 which counts only if the whole proven range lies inside those data; otherwise
-it is refused. Temperature-dependent conductivity, volume heat, imposed cooling
-flux and the geometric cases listed in the `fs-verify` contract are refused by
-name. No claim about input tolerances, the drawing or the film model.
+it is refused.
+
+One isotropic conductivity that varies with temperature in the whole body is
+made constant by the Kirchhoff transform about an anchor temperature
+(`region/peak/varying.rs` has the proof). The transformed problem is linear, but
+its surroundings are known only up to the transform's own shift, which is
+enclosed over every temperature the cooled faces can have and added to the
+range; `PeakTemperature::varying` reports anchor, conductivity and shift.
+`PeakConfig::surroundings_error` adds what the caller does not know about the
+surroundings themselves. Refused by name: a varying conductivity beside another
+material, a direction-dependent one, one that varies so strongly that the range
+does not close, two prescribed temperatures, a joint, volume heat, imposed
+cooling flux and the geometric cases listed in the `fs-verify` contract. No
+claim about input tolerances, the drawing or the film model.
 
 ### Rounding of one nodal temperature
 

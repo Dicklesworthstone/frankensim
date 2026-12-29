@@ -334,27 +334,93 @@ fn the_weight_its_potential_and_its_overlap_are_the_same_function() {
         );
     }
     // The enclosure of the mean overlap along two ways contains a fine sum.
+    let fine = |a: [f64; 3], b: [f64; 3]| {
+        let m = 100;
+        (0..m * m)
+            .map(|i| {
+                let (s, t) = (
+                    ((i / m) as f64 + 0.5) / m as f64,
+                    ((i % m) as f64 + 0.5) / m as f64,
+                );
+                let gap: f64 = (0..3)
+                    .map(|d| (s * a[d] - t * b[d]).powi(2))
+                    .sum::<f64>()
+                    .sqrt();
+                overlap(Iv::point(0.5 * gap)).hi
+            })
+            .sum::<f64>()
+            / (m * m) as f64
+    };
+    let one = Iv::point(1.0);
     let (a, b) = ([1.3, 0.4, 0.0], [-0.2, 0.9, 0.3]);
-    let m = 100;
-    let fine: f64 = (0..m * m)
-        .map(|i| {
-            let (s, t) = (
-                ((i / m) as f64 + 0.5) / m as f64,
-                ((i % m) as f64 + 0.5) / m as f64,
-            );
-            let gap: f64 = (0..3)
-                .map(|d| (s * a[d] - t * b[d]).powi(2))
-                .sum::<f64>()
-                .sqrt();
-            overlap(Iv::point(0.5 * gap)).hi
-        })
-        .sum::<f64>()
-        / (m * m) as f64;
-    let mean = shared_way(point(a), point(b), Iv::point(1.0));
+    let (sum, mean) = (fine(a, b), shared_way(point(a), point(b), one));
     assert!(
-        mean.lo < fine - 1e-4 && fine + 1e-4 < mean.hi && mean.hi - mean.lo < 0.05,
-        "{fine} {mean:?}"
+        mean.lo < sum - 1e-4 && sum + 1e-4 < mean.hi && mean.hi - mean.lo < 0.05,
+        "{sum} {mean:?}"
     );
+    // Long ways have exact values, where the midpoints' allowance says nothing.
+    let (a, b) = ([13.0, 2.0, 0.0], [9.0, -7.0, 0.0]);
+    assert_eq!(shared_way(point(a), point(a), one).hi, 1.0);
+    for way in [a, b, [1.6, 1.3, 0.0]] {
+        for (exact, sum) in own_way(point(way), one)
+            .into_iter()
+            .zip([fine(way, way), fine(way, [0.0; 3])])
+        {
+            assert!(
+                exact.hi - exact.lo < 1e-13 && (exact.hi - sum).abs() < 5e-5,
+                "{way:?}: {sum} {exact:?}"
+            );
+        }
+    }
+    // What two ways share is at most the root of the product of their own.
+    let most = own_way(point(a), one)[0].mul(own_way(point(b), one)[0]);
+    assert!(fine(a, b) < most.lo.sqrt());
+}
+
+/// A wide thin plate heated all over, one half of its back cooled better than the
+/// other. The hottest point is 19 K above the air, and from the averaging points to
+/// the farthest patch it is many radii.
+#[test]
+fn the_limit_reaches_every_part_of_a_wide_heated_plate() {
+    let plate = |n: usize| {
+        body(
+            &lines(&[0.0, 60.0], 6 * n),
+            &lines(&[0.0, 60.0], 6 * n),
+            &lines(&[0.0, 5.0], n),
+            160.0,
+            |_| true,
+            |c, out| {
+                if out[2] < 0.0 {
+                    BoundaryCondition::Neumann(-1e4)
+                } else {
+                    film(if c[0] < 0.030 { 800.0 } else { 200.0 })
+                }
+            },
+        )
+    };
+    let truth = highest(&plate(2).solve(None));
+    let part = plate(1);
+    let field = part.solve(None);
+    let limit = part.limit(&field, work(4)).unwrap();
+    assert!(
+        limit.upper > truth && limit.lower < truth,
+        "{truth}: {limit:?}"
+    );
+    assert!(
+        limit.upper - truth < 0.6 * (truth - AIR),
+        "{} over a rise of {}",
+        limit.upper - truth,
+        truth - AIR
+    );
+    let budget = PeakBudget {
+        max_patches: 400,
+        ..work(0)
+    };
+    let again = part
+        .problem()
+        .check_peak_limit(&field, &limit.certificate, budget, || true)
+        .unwrap();
+    assert!(again.upper <= limit.certificate.upper);
 }
 
 /// Exact field: linear through the thickness. It is in the trial space, so all

@@ -4497,7 +4497,7 @@ fn qoi_receipt(
                             "goal-oriented adaptive refinement met its tolerance after {} solved meshes; half-width = 2 x the larger of the dual-weighted estimate and the measured change against the published mesh's uniform ratio-2 enrichment (Richardson at an ASSUMED pointwise order >= 1)",
                             ladder.rungs
                         ),
-                        peak_limit::STATUS => "guaranteed range of the hottest point on the published mesh: equilibrated fluxes bound the energy error, and averaging balls on the heated surface turn it into a pointwise limit".to_string(),
+                        peak_limit::STATUS => "guaranteed range of the hottest point, proven on one of the solved meshes: equilibrated fluxes bound the energy error, and averaging balls on the heated surface turn it into a pointwise limit".to_string(),
                         "converged-exactly" => format!(
                             "the last three of {} uniform h-ladder rungs agree bit-for-bit",
                             ladder.rungs
@@ -7866,6 +7866,9 @@ fn conduction_solve_receipt(
         let mut rungs = vec![ladder_row(0, &complex, &solved, ladder_region)];
         let mut ladder_stop: &'static str = "complete";
         let trace_ladder = std::env::var_os("FS_CLI_TRACE_LADDER").is_some();
+        // The guaranteed range holds for the solved shape, whichever of its meshes proves
+        // it: the finest one it is affordable on is kept where the published one is not.
+        let mut proving: Option<RungSolved> = None;
         loop {
             if !ladder_requested {
                 ladder_stop = if adaptive_requested {
@@ -7900,7 +7903,7 @@ fn conduction_solve_receipt(
             }
             complex = finer;
             let rung_started = std::time::Instant::now();
-            solved = solve_rung(&complex).map_err(|error| {
+            let finer = solve_rung(&complex).map_err(|error| {
                 if matches!(error.code, "cli-solve-cancelled" | "cli-solve-work-envelope") {
                     error
                 } else {
@@ -7917,6 +7920,13 @@ fn conduction_solve_receipt(
                     )
                 }
             })?;
+            let coarser = std::mem::replace(&mut solved, finer);
+            if range_wanted
+                && peak_limit::affordable(&coarser.mesh, memory_bytes).is_ok()
+                && peak_limit::affordable(&solved.mesh, memory_bytes).is_err()
+            {
+                proving = Some(coarser);
+            }
             rungs.push(ladder_row(rungs.len(), &complex, &solved, ladder_region));
             if trace_ladder {
                 let row = rungs[rungs.len() - 1];
@@ -7955,7 +7965,7 @@ fn conduction_solve_receipt(
         } else { None };
         let range = match rungs.last() {
             Some(published) if range_wanted => peak_limit::extract(
-                &cx, &solved, published.t_max_k, region_ids.len(), memory_bytes, work)?,
+                &cx, &solved, proving.as_ref(), published.t_max_k, region_ids.len(), memory_bytes, work)?,
             _ => None,
         };
         check_deadline()?;
