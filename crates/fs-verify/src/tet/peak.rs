@@ -2289,11 +2289,18 @@ impl AffineSourceTetProblem<'_> {
         if given.is_none() {
             let middle = patches.peek().map_or([0.0; 3], |p| p.center);
             let radius = 0.78 * search.flat(&middle, f64::INFINITY).reach;
+            // No way leads from its balls to a corner where they do not fit, at
+            // a slot for example. Such a place needs smaller ones of its own.
+            let narrow = heated
+                .iter()
+                .flat_map(|h: &(Mirror, [usize; 3])| h.1)
+                .any(|v| search.flat(&self.vertices[v], radius).reach < radius);
+            let most = budget.max_duals / if narrow { 2 } else { 1 };
             let walled = |at: &[f64; 3], axis: usize| {
                 let flat = search.flat(at, radius);
                 flat.mirrors.iter().any(|m| m.axis == axis)
             };
-            for center in lattice(&areas, radius, budget.max_duals, walled) {
+            for center in lattice(&areas, radius, most, walled) {
                 let flat = search.flat(&center, radius);
                 if flat.reach < radius || !flat.mirrors.iter().any(|m| center[m.axis] == m.at) {
                     continue;
