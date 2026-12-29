@@ -92,7 +92,9 @@ struct Patch {
 #[derive(Debug, Clone)]
 struct Body {
     file: String,
+    /// The shape in metres, the only unit the solver takes.
     stl: Vec<u8>,
+    /// The unit of the reader's file, in which `triangles` and every [`Patch`] are.
     unit: &'static str,
     /// Metres in one unit of the file.
     metres: f64,
@@ -1358,7 +1360,11 @@ impl Body {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned(),
-            stl,
+            stl: if unit == "m" {
+                stl
+            } else {
+                scaled(&triangles, metres)
+            },
             unit,
             metres,
             // Corners written in single precision are off by a ten-millionth of the size.
@@ -1703,6 +1709,23 @@ fn write_stl(quads: &[Quad]) -> Vec<u8> {
     out.into_bytes()
 }
 
+/// The same shape, every length times `factor`. No digit is dropped, so corners that met still meet.
+fn scaled(triangles: &[Triangle], factor: f64) -> Vec<u8> {
+    use std::fmt::Write as _;
+    let mut out = String::from("solid part\n");
+    for triangle in triangles {
+        // A normal of zero leaves the direction to the order of the corners.
+        out.push_str("  facet normal 0 0 0\n    outer loop\n");
+        for corner in triangle {
+            let [x, y, z] = corner.map(|value| value * factor);
+            let _ = writeln!(out, "      vertex {x:?} {y:?} {z:?}");
+        }
+        out.push_str("    endloop\n  endfacet\n");
+    }
+    out.push_str("endsolid part\n");
+    out.into_bytes()
+}
+
 fn bounds(triangles: &[Triangle]) -> ([f64; 3], [f64; 3]) {
     let mut low = [f64::INFINITY; 3];
     let mut high = [f64::NEG_INFINITY; 3];
@@ -1920,19 +1943,18 @@ fn vector(values: [f64; 3], unit: &str) -> String {
 /// What cannot be solved, and what to write instead.
 fn full_text(part: &Part, refined: bool) -> Result<String, (String, String)> {
     let body = &part.body;
-    let unit = quote(body.unit);
     let assign = |target: &str, selector: &str| {
         format!(
-            "(assign :artifact \"shape\" :target {} :length-unit {unit} :selector {selector} :allow-overlap true)",
+            "(assign :artifact \"shape\" :target {} :length-unit \"m\" :selector {selector} :allow-overlap true)",
             quote(target)
         )
     };
     let boxed = |patch: &Patch| {
         format!(
             "(box :min {} :max {} :tolerance {:?})",
-            vector(patch.low, ""),
-            vector(patch.high, ""),
-            body.slack
+            vector(patch.low.map(|value| value * body.metres), ""),
+            vector(patch.high.map(|value| value * body.metres), ""),
+            body.slack * body.metres
         )
     };
     let (_, high) = bounds(&body.triangles);
@@ -1940,7 +1962,7 @@ fn full_text(part: &Part, refined: bool) -> Result<String, (String, String)> {
         "body",
         &format!(
             "(half-space :normal (vec3 1.0 0.0 0.0) :offset {:?} :side at-most :tolerance 0.0)",
-            high[0].abs() * 2.0 + 1.0
+            high[0].abs() * body.metres * 2.0 + 1.0
         ),
     );
     let mut faces = String::new();
@@ -3214,6 +3236,24 @@ keep hottest point below 75 C
 
         let inch = read(&file, &text.replace("stl, m", "stl, in")).unwrap();
         assert!((cm2(&inch, "bottom") - 48.0 * 0.0254 * 0.0254).abs() < 1e-9);
+
+        // The same part in millimetres: the reader sees the same sizes, the solver gets the same metres.
+        let small = scaled(&shape(&stl), 1000.0);
+        std::fs::write(folder.join("small.stl"), small).unwrap();
+        let small = read(&file, &text.replace("mine.stl, m", "small.stl, mm")).unwrap();
+        assert!((cm2(&small, "bottom") - 48.0).abs() < 1e-6);
+        let (solved, meant) = (shape(content(&small, ".stl")), shape(&stl));
+        assert_eq!(solved.len(), meant.len());
+        for (a, b) in solved
+            .iter()
+            .flatten()
+            .flatten()
+            .zip(meant.iter().flatten().flatten())
+        {
+            assert!((a - b).abs() < 1e-15, "{a} {b}");
+        }
+        let project = std::str::from_utf8(content(&small, ".fsim")).unwrap();
+        assert!(!project.contains("\"mm\""), "{project}");
         // The tips of the four fins.
         let top = read(&file, &text.replace("on the bottom", "on the top")).unwrap();
         assert!((cm2(&top, "top") - 14.4).abs() < 1e-6);

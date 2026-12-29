@@ -7110,7 +7110,7 @@ fn conduction_solve_receipt(
             return Err(conduction_error(
                 "cli-solve-conduction-length-unit",
                 "the conduction stage currently admits promoted coordinates only in metres",
-                "re-import with `--unit m`; no implicit geometry scaling is performed",
+                "write the shape in metres (a file in mm times 0.001) and import it with `--unit m`",
             ));
         }
         let memory_bytes = spec

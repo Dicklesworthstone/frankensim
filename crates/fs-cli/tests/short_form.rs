@@ -265,6 +265,41 @@ fn a_stated_error_of_the_coefficient_decides_the_answer() {
     }
 }
 
+/// Drawings are in millimetres and the solver takes metres. Heated evenly from below and cooled on top, a box is a slab:
+/// above the air, its bottom is as warm as the flux makes the metal's thickness and the film.
+#[test]
+fn a_part_of_one_s_own_in_millimetres_gets_the_exact_temperature_of_a_slab() {
+    let folder = folder("millimetres");
+    let corner = |at: usize| [12 * (at & 1), 10 * (at >> 1 & 1), 6 * (at >> 2)];
+    let mut stl = String::from("solid box\n");
+    for [a, b, c, d] in [
+        [0, 2, 3, 1],
+        [4, 5, 7, 6],
+        [0, 1, 5, 4],
+        [2, 6, 7, 3],
+        [0, 4, 6, 2],
+        [1, 3, 7, 5],
+    ] {
+        for triangle in [[a, b, c], [a, c, d]] {
+            stl += " facet normal 0 0 0\n  outer loop\n";
+            for [x, y, z] in triangle.map(corner) {
+                stl += &format!("   vertex {x} {y} {z}\n");
+            }
+            stl += "  endloop\n endfacet\n";
+        }
+    }
+    stl += "endsolid box\n";
+    std::fs::write(folder.join("box.stl"), stl).unwrap();
+    let part = "heatsink\n material test metal, 20 W/(m K), 1 %\n shape box.stl, mm\n heat 1 W on the bottom\n \
+                air 20 C, 500 W/m2K\n insulated sides, ends\n keep hottest point below 90 C\n";
+    std::fs::write(folder.join("part.txt"), part).unwrap();
+    let solved = frankensim(&folder, "run part.txt");
+    assert_eq!(solved.code, 0);
+    let exact = 293.15 + 1.0 / (0.012 * 0.010) * (0.006 / 20.0 + 1.0 / 500.0);
+    let hottest = hottest(&folder, &run_id(&solved));
+    assert!((hottest - exact).abs() < 1e-3, "{hottest} K, not {exact} K");
+}
+
 /// Some 11 C over its limit, this part was refused, because the card of its surface ended at that limit.
 #[test]
 fn a_part_far_over_its_limit_is_told_so() {
