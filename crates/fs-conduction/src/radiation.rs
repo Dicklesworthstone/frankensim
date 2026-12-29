@@ -361,13 +361,27 @@ impl SurfaceEmissivity {
         if let Some((lower_k, upper_k)) = self.temperature_validity_k
             && !(lower_k..=upper_k).contains(&temperature_k)
         {
+            // The reader has two ways out, and which two depends on the side.
+            let fix = if temperature_k > upper_k {
+                format!(
+                    "the emissivity claim holds only up to {upper_k} K: use a card or claim \
+                     measured to a higher temperature, or keep the {field} at or below \
+                     {upper_k} K (for a surface the solve heats: more cooling or less heat)"
+                )
+            } else {
+                format!(
+                    "the emissivity claim holds only from {lower_k} K: use a card or claim \
+                     measured to a lower temperature, or keep the {field} at or above \
+                     {lower_k} K"
+                )
+            };
             return Err(radiation_error(
                 surface_name,
                 format!(
                     "{field} {temperature_k} K is outside the selected emissivity claim's \
                      retained validity [{lower_k}, {upper_k}] K"
                 ),
-                "supply an in-domain surface temperature or resolve a different emissivity claim",
+                fix,
             ));
         }
         Ok(())

@@ -5174,6 +5174,41 @@ fn conduction_error(
     SolveRefusal::staged(code, SolveStage::Conduction, what, fix)
 }
 
+/// The refusal for a steady solve that fs-conduction refused. The caller
+/// turns a cancellation into its own resume or fresh refusal first.
+///
+/// A radiation refusal carries advice about its own emissivity card (for a
+/// surface the solve made hotter than the card covers: a card that goes
+/// further, or more cooling). That advice is the fix, printed once; the
+/// general advice below would send the reader to solver settings instead.
+fn steady_solve_refusal(error: fs_conduction::ConductionError) -> SolveRefusal {
+    match error {
+        fs_conduction::ConductionError::OutsideTemperatureSpan {
+            temperature,
+            low,
+            high,
+        } => conduction_error(
+            "cli-solve-conduction-material-span",
+            format!(
+                "the solution leaves the declared material validity span [{low}, {high}] K: the solver was driven to {temperature} K and every admissible step stalled at the span edge, so the design runs outside the range its conductivity card covers"
+            ),
+            "the part is too hot (or cold) for the declared range: add cooling or reduce power, or widen the binding's temp-lo/temp-hi only as far as the card is valid",
+        ),
+        fs_conduction::ConductionError::Radiation { surface, what, fix } => conduction_error(
+            "cli-solve-conduction-solve",
+            format!(
+                "steady heterogeneous conduction solve refused: thermal radiation {surface:?} refused: {what}"
+            ),
+            fix,
+        ),
+        other => conduction_error(
+            "cli-solve-conduction-solve",
+            format!("steady heterogeneous conduction solve refused: {other}"),
+            "inspect the declared boundary anchor, material span, and solver tolerance",
+        ),
+    }
+}
+
 fn assignment_limits(limits: ImportIrLimits) -> fs_io::AssignmentLimits {
     fs_io::AssignmentLimits {
         max_mesh_vertices: limits.max_mesh_vertices,
@@ -7404,18 +7439,7 @@ fn conduction_solve_receipt(
             let solved = radiation::solve(&cx, problem, interfaces.as_ref(), config, radiation.as_ref())
             .map_err(|error| match error {
                 fs_conduction::ConductionError::Cancelled { .. } => cancelled(),
-                fs_conduction::ConductionError::OutsideTemperatureSpan { temperature, low, high } => conduction_error(
-                    "cli-solve-conduction-material-span",
-                    format!(
-                        "the solution leaves the declared material validity span [{low}, {high}] K: the solver was driven to {temperature} K and every admissible step stalled at the span edge, so the design runs outside the range its conductivity card covers"
-                    ),
-                    "the part is too hot (or cold) for the declared range: add cooling or reduce power, or widen the binding's temp-lo/temp-hi only as far as the card is valid",
-                ),
-                other => conduction_error(
-                    "cli-solve-conduction-solve",
-                    format!("steady heterogeneous conduction solve refused: {other}"),
-                    "inspect the declared boundary anchor, material span, and solver tolerance",
-                ),
+                other => steady_solve_refusal(other),
             })?;
             if still_air_passes {
                 let free = fs_conduction::DofMap::new(&boundary, solve_mesh.vertex_count())
@@ -16149,5 +16173,41 @@ mod tests {
             "{}",
             refusal.what
         );
+    }
+
+    /// A surface the solve heats past its emissivity card is refused with the
+    /// card's own advice as the fix, once, and not with advice about solver
+    /// settings; other refusals keep the general advice.
+    #[test]
+    fn a_radiation_refusal_gives_the_emissivity_cards_advice_as_its_fix() {
+        let card_advice = "the emissivity claim holds only up to 333.15 K: use a card or claim measured to a higher temperature, or keep the ambient-radiation surface temperature at or below 333.15 K (for a surface the solve heats: more cooling or less heat)";
+        let refusal = super::steady_solve_refusal(fs_conduction::ConductionError::Radiation {
+            surface: "body".to_string(),
+            what: "ambient-radiation surface temperature 338.0379694159909 K is outside the selected emissivity claim's retained validity [293.15, 333.15] K".to_string(),
+            fix: card_advice.to_string(),
+        });
+        assert_eq!(refusal.code, "cli-solve-conduction-solve");
+        assert_eq!(refusal.stage, Some(super::SolveStage::Conduction.name()));
+        assert_eq!(refusal.fix, card_advice);
+        assert!(
+            refusal.what.contains("thermal radiation \"body\" refused"),
+            "{}",
+            refusal.what
+        );
+        assert!(
+            refusal.what.contains("[293.15, 333.15] K"),
+            "{}",
+            refusal.what
+        );
+        assert!(
+            !refusal.what.contains("fix:"),
+            "the advice is printed once: {}",
+            refusal.what
+        );
+
+        let other =
+            super::steady_solve_refusal(fs_conduction::ConductionError::SingularPureNeumann);
+        assert_eq!(other.code, "cli-solve-conduction-solve");
+        assert!(other.fix.contains("solver tolerance"), "{}", other.fix);
     }
 }

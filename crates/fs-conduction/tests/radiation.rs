@@ -740,11 +740,23 @@ fn radiosity_refuses_temperatures_outside_retained_emissivity_validity() {
         matches!(&refusal, Err(ConductionError::Radiation { .. })),
         "radiosity must not extrapolate retained emissivity"
     );
-    if let Err(ConductionError::Radiation { surface, what, .. }) = refusal {
+    if let Err(ConductionError::Radiation { surface, what, fix }) = refusal {
         assert_eq!(surface, "left");
         assert!(what.contains("365 K"));
         assert!(what.contains("[340, 360] K"));
+        // Too hot: the advice names the end of the card and both ways out.
+        assert!(fix.contains("only up to 360 K"), "{fix}");
+        assert!(fix.contains("measured to a higher temperature"), "{fix}");
+        assert!(fix.contains("at or below 360 K"), "{fix}");
     }
+    let colder = with_cx(|cx| enclosure.solve(cx, &[335.0, 350.0]));
+    let Err(ConductionError::Radiation { surface, fix, .. }) = &colder else {
+        panic!("a surface below its emissivity claim is refused too: {colder:?}");
+    };
+    assert_eq!(surface, "left");
+    assert!(fix.contains("only from 340 K"), "{fix}");
+    assert!(fix.contains("measured to a lower temperature"), "{fix}");
+    assert!(!fix.contains("more cooling"), "{fix}");
 }
 
 #[test]
