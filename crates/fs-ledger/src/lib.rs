@@ -11537,11 +11537,11 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ")
             .to_ascii_lowercase();
-        // fsqlite's EXPLAIN QUERY PLAN does not report covering-index usage
-        // (it emits "SCAN INDEX ... USING INDEX ...", never sqlite3's
-        // "USING COVERING INDEX"), so the covering property itself is not
-        // assertable here; the index choice and temp-b-tree absence are.
-        assert!(producer_plan.contains("using index idx_edges_artifact_role_op"));
+        // The index holds every column asked for, so no row of `edges` is read.
+        assert!(
+            producer_plan.contains("using covering index idx_edges_artifact_role_op"),
+            "{producer_plan}"
+        );
         assert!(!producer_plan.contains("temp b-tree"));
 
         let edge_plan = ledger
@@ -11558,7 +11558,10 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" ")
             .to_ascii_lowercase();
-        assert!(edge_plan.contains("using index idx_edges_op_role_artifact"));
+        assert!(
+            edge_plan.contains("using covering index idx_edges_op_role_artifact"),
+            "{edge_plan}"
+        );
         assert!(!edge_plan.contains("temp b-tree"));
     }
 
