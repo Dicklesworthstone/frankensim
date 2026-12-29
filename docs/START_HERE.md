@@ -80,6 +80,16 @@ its thermal conductivity up and write it down, with how far off it may be:
   material    cast aluminum, 96 W/(m K), 15 %
 ```
 
+Or look in the folder `catalog`. It holds about eight hundred cards with numbers from published sources, and
+`catalog/CATALOG.tsv` lists what each one has, where the numbers come from and under what licence. For about a quarter of
+them no licence is known: those numbers were taken as facts, with their citation. Write the whole name of a card:
+
+```text
+  material    inconel-x750-nasa-cr-71699
+```
+
+If you write only `inconel`, the program lists the cards that have the word in their name.
+
 So far the answer is the temperature of the metal. For a chip under it, say where the chip sits and what is in between, by
 thickness and conductivity or by the resistance on a data sheet (`0.4 K/W`), with how far off that may be. The limit then
 holds for the chip:

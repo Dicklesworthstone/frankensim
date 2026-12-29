@@ -220,6 +220,37 @@ pub(crate) fn material_packs(input: &Path) -> impl Iterator<Item = (PathBuf, Vec
         .filter(|(_, bytes)| !other_family(bytes) && !bytes.starts_with(b"FSINTPK\0"))
 }
 
+/// The material cards of a release's `catalog` folder whose file names pass `fits`, each name once. The folder lies beside the
+/// input, beside the program or under the working directory. Its property tables and joints are left out.
+pub(crate) fn catalog_cards(input: &Path, fits: impl Fn(&str) -> bool) -> Vec<(String, Vec<u8>)> {
+    let [beside, ..] = nearby_folders(input);
+    let program = std::env::current_exe()
+        .ok()
+        .and_then(|exe| Some(exe.parent()?.to_path_buf()));
+    let folders = [Some(beside), program, Some(PathBuf::from("."))]
+        .into_iter()
+        .flatten()
+        .map(|folder| folder.join("catalog"));
+    let mut cards: Vec<(String, Vec<u8>)> = Vec::new();
+    for path in files_in(folders, &["fsmcdpk"]) {
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if !fits(name) || cards.iter().any(|(known, _)| known == name) {
+            continue;
+        }
+        let small = std::fs::metadata(&path)
+            .is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_PACK_BYTES as u64);
+        if small
+            && let Ok(bytes) = std::fs::read(&path)
+            && bytes.starts_with(b"FSMCDPK\0")
+        {
+            cards.push((name.to_owned(), bytes));
+        }
+    }
+    cards
+}
+
 /// The card packs that an assembly names.
 ///
 /// Two packs can answer to one name, as a material's plain card and its variant with a sensible-heat law do. The card

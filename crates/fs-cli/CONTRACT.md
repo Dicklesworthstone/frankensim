@@ -10006,6 +10006,10 @@ added fields with `--json`.
   it (`src/beside.rs`). Cards are also sought in `materials` beside the program
   and under the working directory. Assemblies in the checkout can also use
   the example packs. Only a file the input names is taken, and each is listed.
+- A short file also finds a card of a release's `catalog` folder, beside the file,
+  beside the program or under the working directory, when it writes the card's
+  whole name. Built-in cards and `materials` come first. For a part of such a
+  name the refusal lists the cards that have it and takes none.
 - An assembly with a purely thermal part that is one steady conductance
   (`:fidelity (one-d-field 1)`) is run with `--analysis stationary` when the command
   line names no analysis: a run admits no other for that part.

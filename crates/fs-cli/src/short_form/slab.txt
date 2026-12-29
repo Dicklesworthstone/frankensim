@@ -20,3 +20,4 @@ slab
   # silver, gold, tungsten, zinc, tin and lead.
   # Anything else by its conductivity, with how far off it may be: material brick, 0.72 W/(m K), 10 %
   # A card file (.fsmcdpk) is found by its name in this folder, in `packs` inside it and in `packs` one folder up.
+  # The folder `catalog` of a release holds about eight hundred more. Write the whole name of one, as CATALOG.tsv has it.

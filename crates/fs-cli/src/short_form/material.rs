@@ -1272,10 +1272,14 @@ pub(super) fn find(
     }
 }
 
+/// The most cards of the catalog that a refusal names.
+const MOST_OFFERED: usize = 6;
+
 /// The cards that have a name: file, content, and the tolerance of a built-in one.
 type Called = Vec<(String, Vec<u8>, Option<(f64, &'static str)>)>;
 
-/// The built-in, nearby and installed material cards that `name` fits, each once.
+/// The built-in, nearby and installed material cards that `name` fits, each once. Without one, the card of the catalog with
+/// exactly this name.
 fn called(
     line: &Line,
     name: &str,
@@ -1333,6 +1337,23 @@ fn called(
             found.push((name, bytes, tolerance));
         }
     }
+    // A card of the catalog is taken under its whole name only. One word of it may belong to another material.
+    let mut catalog: Vec<String> = Vec::new();
+    if found.is_empty() && unread.is_empty() {
+        let fits = |card: &str| {
+            let has = tokens(card);
+            wanted.iter().all(|word| has.contains(word))
+        };
+        for (card, bytes) in crate::beside::catalog_cards(file, fits) {
+            if tokens(&card) != wanted {
+                catalog.push(format!("`{}`", card.trim_end_matches(".fsmcdpk")));
+            } else if let Err(why) = admitted(&card, &bytes) {
+                unread.push(why.what);
+            } else {
+                found.push((card, bytes, None));
+            }
+        }
+    }
     if found.is_empty() && !unread.is_empty() {
         return Err(line.refused(
             format!(
@@ -1353,10 +1374,23 @@ fn called(
         } else {
             format!("perhaps `{}`; ", near.join("` or `"))
         };
+        let more = match catalog.len().saturating_sub(MOST_OFFERED) {
+            0 => String::new(),
+            more => format!(" and {more} more, all listed in CATALOG.tsv"),
+        };
+        catalog.truncate(MOST_OFFERED);
+        let whole = if catalog.is_empty() {
+            String::new()
+        } else {
+            format!(
+                "the catalog has {}{more}: write the whole name of the one you mean; ",
+                catalog.join(", ")
+            )
+        };
         return Err(line.refused(
             format!("no card is called `{name}`"),
             format!(
-                "{meant}built in: {}. Put a card (.fsmcdpk) beside the file, in its `packs` or `../packs` folder, or in `materials` beside the program or under the working directory",
+                "{whole}{meant}built in: {}. Put a card (.fsmcdpk) beside the file, in its `packs` or `../packs` folder, or in `materials` beside the program or under the working directory",
                 built_in(shipped)
             ),
         ));
@@ -2494,6 +2528,52 @@ mod tests {
             "{}",
             useless.what
         );
+        std::fs::remove_dir_all(&folder).unwrap();
+    }
+
+    /// `tin` must not become the solder that has tin in its name, and a catalog must not make a built-in name ambiguous.
+    #[test]
+    fn a_card_of_the_catalog_answers_to_its_whole_name_only() {
+        let folder =
+            std::env::temp_dir().join(format!("frankensim-short-catalog-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("catalog")).unwrap();
+        let write = |name: &str, bytes: &[u8]| {
+            std::fs::write(folder.join("catalog").join(name), bytes).unwrap();
+        };
+        for name in [
+            "monel-400-table-3",
+            "monel-K500-table-9",
+            "mild-steel-table-1",
+        ] {
+            let bytes = crate::cards::tests::material_bytes(name, name);
+            write(&format!("{name}.fsmcdpk"), &bytes);
+        }
+        // Property tables and damaged cards lie in the same folder.
+        write("monel-density.fsmcdpk", b"FSMATPK\0");
+        write("bronze-table-4.fsmcdpk", b"FSMCDPK\0");
+        let file = folder.join("part.txt");
+        let word = find("monel", &file, 348.15).unwrap_err();
+        assert_eq!(word.what, "no card is called `monel`");
+        assert!(
+            word.fix.starts_with(
+                "the catalog has `monel-400-table-3`, `monel-K500-table-9`: write the whole name"
+            ),
+            "{}",
+            word.fix
+        );
+        let whole = find("Monel K500 table 9", &file, 348.15).unwrap();
+        assert_eq!(whole.file, "monel-K500-table-9.fsmcdpk");
+        assert!(whole.tolerance.is_none(), "the program says nothing");
+        let steel = find("mild steel", &file, 348.15).unwrap();
+        assert!(steel.tolerance.is_some(), "{}", steel.file);
+        let damaged = find("bronze-table-4", &file, 348.15).unwrap_err();
+        assert!(damaged.what.contains("cannot be read"), "{}", damaged.what);
+        for table in 5..12 {
+            let bytes = crate::cards::tests::material_bytes("monel", "monel");
+            write(&format!("monel-table-{table}.fsmcdpk"), &bytes);
+        }
+        let many = find("monel", &file, 348.15).unwrap_err();
+        assert!(many.fix.contains(" and 3 more, "), "{}", many.fix);
         std::fs::remove_dir_all(&folder).unwrap();
     }
 
