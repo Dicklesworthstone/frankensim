@@ -9,6 +9,7 @@ and only the surface integral is shared, by the images of one small patch of
 directions. The patch width `step` is the only approximation: the error of
 the pressure falls with it, and the surface's own integral is `ray`.
 """
+from mmap import mmap
 from multiprocessing import get_context
 
 import numpy as np
@@ -20,6 +21,7 @@ FAR = 400.      # metres at which the directional integral is evaluated
 LEAD = 420      # samples kept before the flight time of the surface centre
 TAIL = 900
 BLOCK = 4096
+STEP = 16       # shapes whose spectra are held at a time
 _shared = {}
 
 
@@ -83,19 +85,25 @@ def directional_integral(surface, unit, *, sub=8):
     return out
 
 
-def _hold(items):
-    _shared.update(items)
+def _table(size):
+    """Zeros that this process shares with those forked from it."""
+    return np.frombuffer(mmap(-1, 4*max(size, 1)), "f4")[:size]
 
 
 def _integral(unit):
-    return directional_integral(_shared["surface"], unit).astype("f4")
+    _shared["pattern"][unit] = directional_integral(_shared["surface"], _shared["units"][unit])
 
 
-def _arrivals(job):
-    """Impulse response of the images of each patch, as pressure at unit strength times distance."""
-    cells, delta, patch, first, length = job
+def _arrivals(number, share, shares):
+    """Adds the impulse responses of the images in every `shares`-th patch, as pressure at unit strength times distance.
+
+    A patch belongs to one process, so all of them write into one table.
+    """
     walls, floor, size, start, gas, rate, c = (_shared[k] for k in ("walls", "floor", "size", "start", "gas", "rate", "c"))
-    out, residue = np.zeros((_shared["patches"], length), "f4"), 0.
+    cells, delta, patch, first, _, width = _shared["paths"][number]
+    mine = patch % shares == share
+    cells, delta, patch = cells[mine], delta[mine], patch[mine]
+    out, residue = _shared["train"][:len(_shared["units"])*width].reshape(-1, width), 0.
     for a in range(0, len(cells), 256):
         s = slice(a, a+256)
         d = np.linalg.norm(delta[s], axis=1)
@@ -107,7 +115,7 @@ def _arrivals(job):
         for row, g, i, f in zip(h, patch[s], k, t-k):
             out[g, i:i+len(row)] += row*(1-f)
             out[g, i+1:i+1+len(row)] += row*f
-    return out, residue
+    return residue
 
 
 def late_response(surface, size, origin, receivers, walls, gas, *, order, seconds, step=.1, jobs=1,
@@ -123,6 +131,9 @@ def late_response(surface, size, origin, receivers, walls, gas, *, order, second
     (patches of `direction_patches(step)` in which it left the surface,
     samples from the surface's motion on). An entry is in 1/m: it multiplies
     the surface's far pressure times distance, as a free path's 1/r does.
+
+    The processes share one table of arrivals (patches x samples, single
+    precision). It and the spectra made from it are the largest things held.
     """
     if not (seconds > 0 and jobs >= 1):
         raise ValueError("Expected a positive duration and at least one process")
@@ -130,40 +141,42 @@ def late_response(surface, size, origin, receivers, walls, gas, *, order, second
     wave = 2*(len(gas)-1)
     if added is not None and (len(added) != len(receivers) or any(np.ndim(a) != 2 or len(a) != len(units) for a in added)):
         raise ValueError("Expected arrivals for every receiver and patch")
-    _hold(dict(surface=surface, walls=walls, floor=floor, size=size, start=np.asarray(origin)+surface.centre, gas=gas,
-               rate=surface.rate, c=surface.c, patches=len(units)))
-    hop, results = BLOCK-(LEAD+TAIL)+1, []
-    with get_context("fork").Pool(jobs) as pool:
-        pattern = np.stack(pool.map(_integral, units, chunksize=4))
-        for number, receiver in enumerate(receivers):
-            cells, sites = distant_images(size, origin, np.asarray(receiver, float), surface.centre, surface.c*seconds, order)
-            keep = abs(cells).sum(axis=1) <= most
-            cells, sites = cells[keep], sites[keep]
-            extra = np.zeros((len(units), 0), "f4") if added is None else added[number]
-            if not (len(cells) or extra.shape[1]):
-                results.append((0, np.zeros((0, pattern.shape[2]), "f4")))
-                continue
-            delta = sites-surface.centre
-            d = np.linalg.norm(delta, axis=1)
-            first = 0 if extra.shape[1] else int(d.min()*surface.rate/surface.c)-1
-            length = max(extra.shape[1], int(d.max(initial=0)*surface.rate/surface.c)-first+wave+3)
-            group = patch(delta/d[:, None])
-            shares = [np.arange(len(cells))[i::jobs] for i in range(jobs)]
-            train = np.zeros((len(units), length), "f4")
-            for part, residue in pool.imap(_arrivals, [(cells[i], delta[i], group[i], first, length) for i in shares]):
-                if residue > 1e-6:
+    hop, shapes, paths, results = BLOCK-(LEAD+TAIL)+1, surface.shapes.shape[1], [], []
+    for number, receiver in enumerate(receivers):
+        cells, sites = distant_images(size, origin, np.asarray(receiver, float), surface.centre, surface.c*seconds, order)
+        keep = abs(cells).sum(axis=1) <= most
+        cells, delta = cells[keep], sites[keep]-surface.centre
+        extra = 0 if added is None else added[number].shape[1]
+        d = np.linalg.norm(delta, axis=1)
+        first = 0 if extra or not len(d) else int(d.min()*surface.rate/surface.c)-1
+        length = max(extra, int(d.max()*surface.rate/surface.c)-first+wave+3 if len(d) else 0)
+        paths.append((cells, delta, patch(delta/d[:, None]), first, length, -(-length//hop)*hop))
+    pattern = _table(len(units)*(LEAD+TAIL)*shapes).reshape(len(units), LEAD+TAIL, shapes)
+    table = _table(len(units)*max((p[-1] for p in paths), default=0))
+    _shared.update(surface=surface, walls=walls, floor=floor, size=size, start=np.asarray(origin)+surface.centre, gas=gas,
+                   rate=surface.rate, c=surface.c, units=units, paths=paths, pattern=pattern, train=table)
+    try:
+        with get_context("fork").Pool(jobs) as pool:
+            pool.map(_integral, range(len(units)), chunksize=4)
+            for number, (*_, first, length, width) in enumerate(paths):
+                if not length:
+                    results.append((0, np.zeros((0, shapes), "f4")))
+                    continue
+                table[:] = 0
+                if max(pool.starmap(_arrivals, [(number, i, jobs) for i in range(jobs)], chunksize=1)) > 1e-6:
                     raise ValueError("Wall response longer than its window")
-                train += part
-            train[:, :extra.shape[1]] += extra
-            blocks = -(-length//hop)
-            spectrum = np.pad(train, ((0, 0), (0, blocks*hop-length))).reshape(len(units), blocks, hop)
-            spectrum = fft.rfft(spectrum, BLOCK, axis=2, workers=jobs).astype("c8").transpose(2, 1, 0)
-            out = np.zeros((blocks*hop+BLOCK, pattern.shape[2]), "f4")
-            for a in range(0, pattern.shape[2], 64):
-                kernel = fft.rfft(pattern[:, :, a:a+64], BLOCK, axis=1, workers=jobs).astype("c8").transpose(1, 0, 2)
-                pieces = fft.irfft(np.matmul(spectrum, kernel), BLOCK, axis=0, workers=jobs)
-                for b in range(blocks):
-                    out[b*hop:b*hop+BLOCK, a:a+64] += pieces[:, b]
-            start = first-LEAD      # nothing is heard before the surface moves
-            results.append((max(start, 0), out[max(-start, 0):length+LEAD+TAIL]))
+                train = table[:len(units)*width].reshape(len(units), width)
+                if added is not None:
+                    train[:, :added[number].shape[1]] += added[number]
+                spectrum = fft.rfft(train.reshape(len(units), -1, hop), BLOCK, axis=2).transpose(2, 1, 0)
+                out = np.zeros((width+BLOCK, shapes), "f4")
+                for a in range(0, shapes, STEP):
+                    kernel = fft.rfft(pattern[:, :, a:a+STEP], BLOCK, axis=1).transpose(1, 0, 2)
+                    pieces = fft.irfft(np.matmul(spectrum, kernel), BLOCK, axis=0)
+                    for b in range(width//hop):
+                        out[b*hop:b*hop+BLOCK, a:a+STEP] += pieces[:, b]
+                start = first-LEAD      # nothing is heard before the surface moves
+                results.append((max(start, 0), out[max(-start, 0):length+LEAD+TAIL]))
+    finally:
+        _shared.clear()
     return results

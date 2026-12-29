@@ -87,6 +87,10 @@ class LateReflections(unittest.TestCase):
         walls, gas = [(zero+.04, zero+.1), (zero+.06, zero+.03), (zero+.02, zero+.2)], zero+.001
         plain = dict(order=1, seconds=.03, step=.4)
         a, = late_response(s, size, origin, [mic], walls, gas, **plain)
+        # However many processes share the images, the sum is the same, bit for bit.
+        shared, = late_response(s, size, origin, [mic], walls, gas, jobs=3, **plain)
+        self.assertEqual(shared[0], a[0])
+        np.testing.assert_array_equal(shared[1], a[1])
 
         def same(x, y, tolerance=1e-6):
             n = max(x[0]+len(x[1]), y[0]+len(y[1]))
