@@ -11,7 +11,7 @@ use std::path::Path;
 
 use fs_scenario::kitchen::{JsonValue as Json, write_canonical_json};
 
-use super::heatsink::{odd, positive, split};
+use super::heatsink::{BELOW, known, odd, positive, split};
 use super::measure::Kind;
 use super::picture::escape;
 use super::{Assumed, By, Effect, Expanded, Face, Line, Lines, Refused};
@@ -278,6 +278,7 @@ fn stands(line: &Line, rows: &[Row], under_hood: bool, from: f64) -> Result<Vec<
             })?;
             let watts = parts
                 .first()
+                .filter(|power| power.words.iter().all(|word| word == "each"))
                 .and_then(|power| power.one(Kind::Power))
                 .ok_or_else(|| {
                     line.refused(
@@ -335,14 +336,48 @@ fn hours(line: &Line) -> Result<Hours, Refused> {
         busy: [false; DAY],
         days: (MONTH, false),
     };
+    const WORDS: &[&str] = &[
+        "open",
+        "busy",
+        "from",
+        "to",
+        "until",
+        "day",
+        "days",
+        "a",
+        "per",
+        "the",
+        "in",
+        "month",
+        "days/month",
+    ];
     for part in line.rest.split(',').map(str::trim) {
         let lower = part.to_lowercase();
+        let days = lower
+            .split_whitespace()
+            .find_map(|word| word.parse::<f64>().ok());
+        if let (true, Some(days)) = (lower.contains("week"), days) {
+            let month = days * MONTH / 7.0;
+            return Err(line.refused(
+                format!("`{part}` counts the days of a week, and the bill is for a month"),
+                format!("write `{month:.0} days a month`"),
+            ));
+        }
+        let strange = lower.split_whitespace().find(|word| {
+            !WORDS.contains(word) && !word.contains(':') && word.parse::<f64>().is_err()
+        });
+        if let Some(word) = strange.filter(|_| days.is_some() || !lower.contains("day")) {
+            return Err(odd(format!(
+                "cannot read `{part}`: `{word}` means nothing here"
+            )));
+        }
         if lower.contains("day") {
-            let days = lower
-                .split_whitespace()
-                .find_map(|word| word.parse::<f64>().ok())
+            let days = days
                 .filter(|days| *days > 0.0 && *days <= 31.0)
                 .ok_or_else(|| odd(format!("`{part}` is not a number of days in a month")))?;
+            if found.days.1 {
+                return Err(odd(format!("`{part}` is a second number of days")));
+            }
             found.days = (days, true);
             continue;
         }
@@ -425,12 +460,13 @@ impl Shares {
 /// `runs 25 %, busy 60 %, cold 40 %`
 fn shares(line: &Line) -> Result<Shares, Refused> {
     const WRITE: &str = "25 %, busy 60 %, cold 40 %";
-    let mut found = Shares::ASSUMED;
-    let mut busy = None;
-    for part in split(line)? {
+    let (mut open, mut busy, mut cold) = (None, None, None);
+    let parts = split(line)?;
+    known(line, &parts, &["busy", "cold", "open"], WRITE)?;
+    for part in &parts {
         let share = part
             .one(Kind::Percent)
-            .ok_or_else(|| odd(line, &part, WRITE))?
+            .ok_or_else(|| odd(line, part, WRITE))?
             .si();
         if !(0.0..=1.0).contains(&share) {
             return Err(line.refused(
@@ -438,16 +474,24 @@ fn shares(line: &Line) -> Result<Shares, Refused> {
                 format!("write for example `runs {WRITE}`"),
             ));
         }
-        if part.says("busy") {
-            busy = Some(share);
+        let slot = if part.says("busy") {
+            &mut busy
         } else if part.says("cold") {
-            found.cold = share;
+            &mut cold
         } else {
-            found.open = share;
+            &mut open
+        };
+        if slot.replace(share).is_some() {
+            return Err(odd(line, part, WRITE));
         }
     }
-    found.busy = busy.unwrap_or(found.busy.max(found.open));
-    Ok(found)
+    let assumed = Shares::ASSUMED;
+    let open = open.unwrap_or(assumed.open);
+    Ok(Shares {
+        open,
+        busy: busy.unwrap_or(assumed.busy.max(open)),
+        cold: cold.unwrap_or(assumed.cold),
+    })
 }
 
 /// Prices in dollars: per kWh, per kW of the month's highest quarter of an hour, per therm.
@@ -459,29 +503,32 @@ struct Prices {
 }
 
 fn prices(line: &Line) -> Result<Prices, Refused> {
-    let mut found = Prices {
-        energy: f64::NAN,
-        peak: None,
-        gas: None,
-    };
-    for part in split(line)? {
+    let (mut energy, mut peak, mut gas) = (None, None, None);
+    let parts = split(line)?;
+    let words = ["electricity", "energy", "power", "peak", "gas"];
+    known(line, &parts, &words, PRICE)?;
+    for part in &parts {
         let [price] = part.numbers.as_slice() else {
-            return Err(odd(line, &part, PRICE));
+            return Err(odd(line, part, PRICE));
         };
-        match price.kind {
-            Kind::PerKwh => found.energy = price.si(),
-            Kind::PerKw => found.peak = Some(price.si()),
-            Kind::PerTherm => found.gas = Some(price.si()),
-            _ => return Err(odd(line, &part, PRICE)),
+        let slot = match price.kind {
+            // Gas is read by the therm only: a price for its kWh is not the one of electricity.
+            Kind::PerKwh if !part.says("gas") => &mut energy,
+            Kind::PerKw => &mut peak,
+            Kind::PerTherm => &mut gas,
+            _ => return Err(odd(line, part, PRICE)),
+        };
+        if slot.replace(price.si()).is_some() {
+            return Err(odd(line, part, PRICE));
         }
     }
-    if found.energy.is_nan() {
+    let Some(energy) = energy else {
         return Err(line.refused(
             "it does not say what a kWh costs",
             format!("write for example `price {PRICE}`"),
         ));
-    }
-    Ok(found)
+    };
+    Ok(Prices { energy, peak, gas })
 }
 
 struct Kitchen {
@@ -620,6 +667,7 @@ pub(super) fn expand(file: &Path, said: &str, mut lines: Lines) -> Result<Expand
 fn room(line: &Line) -> Result<([f64; 3], bool), Refused> {
     const WRITE: &str = "6 x 5 m, 2.7 m high";
     let parts = split(line)?;
+    known(line, &parts, &["high", "tall", "ceiling"], WRITE)?;
     let (floor, height) = match parts.as_slice() {
         [floor] => (floor, None),
         [floor, height] => (floor, Some(height)),
@@ -652,6 +700,8 @@ fn limit_of(line: &Line) -> Result<f64, Refused> {
     let parts = split(line)?;
     match parts.as_slice() {
         [phrase] if phrase.says("bill") && !phrase.says("above") => {
+            let words = [BELOW, &["bill", "month", "monthly", "month's"]].concat();
+            known(line, &parts, &words, WRITE)?;
             let limit = phrase
                 .one(Kind::Money)
                 .ok_or_else(|| odd(line, phrase, WRITE))?;
@@ -1402,6 +1452,50 @@ mod tests {
                 "open 11:00",
             ),
             (", 1.35 $/therm", "", 6, "what gas costs", "$/therm"),
+            // Taken as 6 days a month, this kitchen's bill was a quarter of what it is.
+            (
+                "26 days a month",
+                "6 days a week",
+                5,
+                "days of a week",
+                "`26 days a month`",
+            ),
+            (
+                "26 days a month",
+                "26 days a month without holidays",
+                5,
+                "`without` means nothing here",
+                "26 days a month",
+            ),
+            (
+                "busy 12:00 to 14:00",
+                "closed 14:00 to 16:00",
+                5,
+                "`closed` means nothing here",
+                "busy 12:00",
+            ),
+            ("$/kW,", "$/kW a year,", 6, "`year`", "18 $/kW"),
+            (
+                "1.35 $/therm",
+                "gas 0.05 $/kWh",
+                6,
+                "cannot read `gas 0.05 $/kWh`",
+                "$/therm",
+            ),
+            (
+                "26 days a month",
+                "26 days a month, 20 days a month",
+                5,
+                "`20 days a month` is a second number",
+                "26 days a month",
+            ),
+            (
+                "bill below",
+                "yearly bill below",
+                7,
+                "`yearly`",
+                "bill below",
+            ),
             (
                 "bill below 2000 $",
                 "peak below 20 kW",

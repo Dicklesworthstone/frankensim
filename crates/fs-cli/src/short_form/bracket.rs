@@ -7,7 +7,7 @@
 
 use std::path::Path;
 
-use super::heatsink::{odd, positive, split};
+use super::heatsink::{BELOW, known, odd, positive, split};
 use super::material::{self, Stiffness};
 use super::measure::Kind;
 use super::picture::escape;
@@ -52,6 +52,7 @@ impl Bracket {
 pub(super) fn expand(file: &Path, text: &str, mut lines: Lines) -> Result<Expanded, Refused> {
     let line = lines.need("plate", "the plate it is cut from", PLATE)?;
     let sizes = split(&line)?;
+    known(&line, &sizes, &[], PLATE)?;
     let [size] = sizes.as_slice() else {
         return Err(line.refused(
             "a plate takes three sizes",
@@ -137,6 +138,17 @@ fn load_of(line: &Line, side: f64) -> Result<(f64, (f64, bool)), Refused> {
             ));
         }
     };
+    const WORDS: &[&str] = &[
+        "over",
+        "straight",
+        "down",
+        "downward",
+        "downwards",
+        "middle",
+        "right",
+        "side",
+    ];
+    known(line, &parts, WORDS, WRITE)?;
     let of = |kind: Kind| phrase.numbers.iter().filter(move |n| n.kind == kind);
     let (forces, lengths) = (of(Kind::Force).count(), of(Kind::Length).count());
     if forces != 1 || lengths > 1 || phrase.numbers.len() != forces + lengths {
@@ -165,6 +177,12 @@ fn load_of(line: &Line, side: f64) -> Result<(f64, (f64, bool)), Refused> {
 fn share_of(line: &Line) -> Result<f64, Refused> {
     const WRITE: &str = "45 % of the plate";
     let parts = split(line)?;
+    known(
+        line,
+        &parts,
+        &[BELOW, &["plate", "material"]].concat(),
+        WRITE,
+    )?;
     let share = match parts.as_slice() {
         [phrase] => phrase
             .one(Kind::Percent)
@@ -188,6 +206,8 @@ fn limit_of(line: &Line) -> Result<f64, Refused> {
     let parts = split(line)?;
     match parts.as_slice() {
         [phrase] if !phrase.says("above") => {
+            let words = [BELOW, &["bend", "deflection", "load"]].concat();
+            known(line, &parts, &words, WRITE)?;
             let bend = phrase
                 .one(Kind::Length)
                 .ok_or_else(|| odd(line, phrase, WRITE))?;
@@ -514,6 +534,15 @@ mod tests {
             ("over 25 cm", "over 2 m", 4, "only 1000 mm high"),
             ("45 %", "99 %", 5, "5 to 95 %"),
             ("below 0.1 mm", "above 0.1 mm", 6, "only a limit from above"),
+            ("25 kN over", "25 kN sideways over", 4, "`sideways`"),
+            ("45 %", "at least 45 %", 5, "`least`"),
+            ("bend below", "twist below", 6, "`twist`"),
+            (
+                "70 GPa, poisson 0.3",
+                "70 GPa, poisson 0.3, 5 %",
+                2,
+                "takes the stiffness as exact",
+            ),
             ("70 GPa, poisson 0.3", "70 GPa", 2, "two numbers"),
             (
                 "70 GPa, poisson 0.3",

@@ -718,6 +718,12 @@ fn own_numbers(line: &Line, write: &str) -> Result<Option<Stiffness>, Refused> {
             format!("write for example `{write}`"),
         ));
     };
+    if of(Kind::Percent).is_some() {
+        return Err(line.refused(
+            "the study takes the stiffness as exact and has no use for how far off it may be",
+            format!("write for example `{write}`; the largest and the smallest value, each in a run of its own, show what it is worth"),
+        ));
+    }
     let (modulus, poisson) = (modulus.si(), poisson.si());
     if !(modulus > 0.0 && (0.0..0.5).contains(&poisson)) {
         return Err(line.refused(

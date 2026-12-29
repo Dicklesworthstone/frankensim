@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::heatsink::{odd, positive, split};
+use super::heatsink::{BELOW, known, odd, positive, split};
 use super::material::{self, Choice};
 use super::measure::Kind;
 use super::picture::{self, Does, Triangle};
@@ -118,6 +118,7 @@ pub(super) fn expand(file: &Path, text: &str, mut lines: Lines) -> Result<Expand
     const SIZE: &str = "600 x 400 x 20 mm";
     let line = lines.need("size", "how large it is", SIZE)?;
     let sizes = split(&line)?;
+    known(&line, &sizes, &[], SIZE)?;
     let [size] = sizes.as_slice() else {
         return Err(line.refused(
             "a slab takes three sizes",
@@ -219,6 +220,16 @@ fn temperature(line: &Line) -> Result<f64, Refused> {
             format!("write for example `{} 20 C`", line.key),
         ));
     };
+    if phrase.says("air") {
+        return Err(line.refused(
+            "this is the temperature of the board itself, not of the air beside it",
+            format!(
+                "write the temperature of the surface, for example `{} side 20 C`",
+                line.key
+            ),
+        ));
+    }
+    known(line, &parts, &["side", "surface", "face"], "side 20 C")?;
     let kelvin = phrase
         .one(Kind::Temperature)
         .ok_or_else(|| odd(line, phrase, "20 C"))?
@@ -232,6 +243,8 @@ fn limit_of(line: &Line) -> Result<f64, Refused> {
     let parts = split(line)?;
     match parts.as_slice() {
         [phrase] if !phrase.says("above") => {
+            let words = [BELOW, &["heat", "loss", "flow"]].concat();
+            known(line, &parts, &words, WRITE)?;
             let watts = phrase
                 .one(Kind::Power)
                 .ok_or_else(|| odd(line, phrase, WRITE))?;
@@ -734,6 +747,9 @@ mod tests {
                 "only a limit from above",
             ),
             ("250 x 250 x 13.43 mm", "250 x 13.43 mm", 4, "cannot read"),
+            ("34 C", "34 C air", 5, "not of the air"),
+            ("250 x 250", "two of 250 x 250", 4, "`two`"),
+            ("heat below", "temperature below", 7, "`temperature`"),
             ("34 C", "80 C", 2, "covers 7.9 C to 39.9 C"),
         ] {
             let refused = slab(&SHIPPED.replacen(from, to, 1)).unwrap_err();

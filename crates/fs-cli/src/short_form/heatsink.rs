@@ -397,6 +397,44 @@ pub(super) fn split(line: &Line) -> Result<Vec<Phrase>, Refused> {
     })
 }
 
+/// Words that change nothing wherever they stand.
+const SMALL: &[&str] = &[
+    "a", "an", "the", "of", "and", "at", "is", "to", "in", "on", "with", "by", "x", "×",
+];
+
+/// The words of a limit from above.
+pub(super) const BELOW: &[&str] = &[
+    "below", "under", "less", "than", "most", "maximum", "max", "<", "≤",
+];
+
+/// Refuse a word that this line does not know: passed over in silence, `sideways` or `per fin` would get the answer to another question.
+pub(super) fn known(
+    line: &Line,
+    parts: &[Phrase],
+    words: &[&str],
+    write: &str,
+) -> Result<(), Refused> {
+    for phrase in parts {
+        let strange = phrase
+            .words
+            .iter()
+            .map(String::as_str)
+            .find(|word| !SMALL.contains(word) && !words.contains(word));
+        if let Some(word) = strange {
+            let takes = if words.is_empty() {
+                "it takes numbers and units only".to_owned()
+            } else {
+                format!("besides numbers and units it knows {}", words.join(", "))
+            };
+            return Err(line.refused(
+                format!("cannot read `{}`: `{word}` means nothing here", phrase.text),
+                format!("write for example `{} {write}`; {takes}", line.key),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn odd(line: &Line, phrase: &Phrase, write: &str) -> Refused {
     line.refused(
         format!("cannot read `{}`", phrase.text),
@@ -436,6 +474,7 @@ fn body(file: &Path, lines: &mut Lines) -> Result<Body, Refused> {
     )?;
     const BASE: &str = "80 x 60 x 5 mm";
     let sizes = split(&base)?;
+    known(&base, &sizes, &[], BASE)?;
     let [size] = sizes.as_slice() else {
         return Err(base.refused(
             "the base takes three sizes",
@@ -458,12 +497,18 @@ fn body(file: &Path, lines: &mut Lines) -> Result<Body, Refused> {
 
 fn fins_of(line: &Line, base: [f64; 3]) -> Result<Fins, Refused> {
     const WRITE: &str = "4, 6 mm thick, 20 mm high";
+    const WORDS: &[&str] = &[
+        "fins", "fin", "each", "thick", "wide", "high", "tall", "apart", "gap", "between", "them",
+        "from", "edge",
+    ];
     let (mut count, mut thick, mut high, mut gap, mut edge) = (None, None, None, None, None);
-    for phrase in split(line)? {
+    let parts = split(line)?;
+    known(line, &parts, WORDS, WRITE)?;
+    for phrase in &parts {
         let length = phrase.one(Kind::Length);
         let says = |words: &[&str]| words.iter().any(|word| phrase.says(word));
         let to = match (phrase.one(Kind::Count), length) {
-            (Some(number), _) => {
+            (Some(number), _) if count.is_none() => {
                 count = Some(number.si());
                 continue;
             }
@@ -471,8 +516,11 @@ fn fins_of(line: &Line, base: [f64; 3]) -> Result<Fins, Refused> {
             (_, Some(_)) if says(&["high", "tall"]) => &mut high,
             (_, Some(_)) if says(&["apart", "gap"]) => &mut gap,
             (_, Some(_)) if says(&["edge"]) => &mut edge,
-            _ => return Err(odd(line, &phrase, WRITE)),
+            _ => return Err(odd(line, phrase, WRITE)),
         };
+        if to.is_some() {
+            return Err(odd(line, phrase, WRITE));
+        }
         *to = length.map(super::measure::Number::si);
     }
     let missing = |what: &str| {
@@ -532,18 +580,40 @@ fn fins_of(line: &Line, base: [f64; 3]) -> Result<Fins, Refused> {
 
 fn heat_of(line: &Line, body: &Body, assumed: &mut Vec<Assumed>) -> Result<(f64, Place), Refused> {
     const WRITE: &str = "3 W under the base";
+    const WORDS: &[&str] = &[
+        "under", "base", "bottom", "top", "left", "right", "front", "back", "metal", "body",
+        "chip", "source", "from", "whole", "evenly", "through", "into", "over",
+    ];
     let parts = split(line)?;
-    let watts = parts
+    known(line, &parts, WORDS, WRITE)?;
+    let other = |phrase: &&Phrase| {
+        let mut kinds = phrase.numbers.iter().map(|number| number.kind);
+        kinds.any(|kind| !matches!(kind, Kind::Power | Kind::Length))
+    };
+    if let Some(phrase) = parts.iter().find(other) {
+        return Err(odd(line, phrase, WRITE));
+    }
+    let powers: Vec<f64> = parts
         .iter()
         .flat_map(|phrase| &phrase.numbers)
-        .find(|number| number.kind == Kind::Power)
-        .ok_or_else(|| {
-            line.refused(
+        .filter(|number| number.kind == Kind::Power)
+        .map(|number| number.si())
+        .collect();
+    let watts = match powers.as_slice() {
+        [watts] => positive(line, *watts, "the heat")?,
+        [] => {
+            return Err(line.refused(
                 "the heat has no watts",
                 format!("write for example `heat {WRITE}`"),
-            )
-        })?;
-    let watts = positive(line, watts.si(), "the heat")?;
+            ));
+        }
+        _ => {
+            return Err(line.refused(
+                "the heat has more than one power, and this file knows one source",
+                format!("write the sum, for example `heat {WRITE}`"),
+            ));
+        }
+    };
     let says = |words: &[&str]| {
         parts
             .iter()
@@ -619,12 +689,17 @@ fn channel_of(lines: &mut Lines, body: &Body) -> Result<Option<Channel>, Refused
         return Ok(between);
     };
     let (mut across, mut open, mut long) = (None, None, None);
-    for phrase in split(&line)? {
-        match (phrase.one(Kind::Length), phrase.one(Kind::Area)) {
-            (Some(size), _) if phrase.says("long") => long = Some(size.si()),
-            (Some(size), _) if phrase.says("across") => across = Some(size.si()),
-            (_, Some(size)) => open = Some(size.si()),
-            _ => return Err(odd(&line, &phrase, WRITE)),
+    let parts = split(&line)?;
+    known(&line, &parts, &["across", "open", "long"], WRITE)?;
+    for phrase in &parts {
+        let (slot, size) = match (phrase.one(Kind::Length), phrase.one(Kind::Area)) {
+            (Some(size), _) if phrase.says("long") => (&mut long, size),
+            (Some(size), _) if phrase.says("across") => (&mut across, size),
+            (_, Some(size)) => (&mut open, size),
+            _ => return Err(odd(&line, phrase, WRITE)),
+        };
+        if slot.replace(size.si()).is_some() {
+            return Err(odd(&line, phrase, WRITE));
         }
     }
     match (across, open, long) {
@@ -649,7 +724,14 @@ fn air_of(
     let (mut inlet, mut film, mut flow, mut pressure, mut speed, mut leak, mut error) =
         (None, None, None, None, None, None, None);
     let mut still = false;
-    for phrase in split(line)? {
+    let parts = split(line)?;
+    known(
+        line,
+        &parts,
+        &["air", "still", "fan", "speed", "leak"],
+        WRITE,
+    )?;
+    for phrase in &parts {
         let one = |kind| phrase.one(kind).map(super::measure::Number::si);
         let (field, value) = if let Some(value) = one(Kind::Temperature) {
             (&mut inlet, value)
@@ -776,13 +858,18 @@ fn finish_of(line: &Line) -> Result<Finish, Refused> {
     let parts = split(line)?;
     for phrase in &parts {
         let one = |kind| phrase.one(kind).map(super::measure::Number::si);
-        if let Some(value) = one(Kind::Count).filter(|_| phrase.says("emissivity")) {
-            own = Some(value);
-        } else if let Some(value) = one(Kind::Percent) {
-            share = Some(value);
-        } else if phrase.numbers.is_empty() {
-            words.extend(phrase.words.iter().map(String::as_str));
-        } else {
+        let (slot, value) =
+            if let Some(value) = one(Kind::Count).filter(|_| phrase.says("emissivity")) {
+                (&mut own, value)
+            } else if let Some(value) = one(Kind::Percent) {
+                (&mut share, value)
+            } else if phrase.numbers.is_empty() {
+                words.extend(phrase.words.iter().map(String::as_str));
+                continue;
+            } else {
+                return Err(odd(line, phrase, WRITE));
+            };
+        if slot.replace(value).is_some() {
             return Err(odd(line, phrase, WRITE));
         }
     }
@@ -1018,6 +1105,7 @@ fn open_assumption(what: &'static str) -> Assumed {
 
 fn room_of(line: &Line, inlet: f64) -> Result<(f64, f64), Refused> {
     let parts = split(line)?;
+    known(line, &parts, &["from"], "20 to 40 C")?;
     let range = match parts.as_slice() {
         [phrase] => phrase.all::<2>(Kind::Temperature),
         _ => None,
@@ -1056,8 +1144,14 @@ fn joint_of(
         ));
     };
     let flux = watts / body.area(patch);
+    const WORDS: &[&str] = &[
+        "grease", "paste", "pad", "thermal", "compound", "glue", "epoxy", "tape", "solder",
+        "layer", "thick",
+    ];
     let (mut thick, mut conducts, mut whole, mut share) = (None, None, None, None);
-    for phrase in split(line)? {
+    let parts = split(line)?;
+    known(line, &parts, WORDS, WRITE)?;
+    for phrase in parts {
         for number in &phrase.numbers {
             let value = number.si();
             let (slot, value) = match number.kind {
@@ -1117,10 +1211,25 @@ fn joint_of(
 
 fn keep_of(line: &Line, warmest: f64) -> Result<(f64, f64), Refused> {
     const WRITE: &str = "hottest point below 75 C";
-    let (mut limit, mut spare) = (None, 0.0);
-    for phrase in split(line)? {
+    const WORDS: &[&str] = &[
+        "hottest",
+        "point",
+        "spot",
+        "temperature",
+        "part",
+        "metal",
+        "chip",
+        "source",
+        "spare",
+    ];
+    let (mut limit, mut spare) = (None, None);
+    let parts = split(line)?;
+    known(line, &parts, &[BELOW, WORDS].concat(), WRITE)?;
+    for phrase in parts {
         match phrase.one(Kind::Temperature) {
-            Some(value) if phrase.says("spare") => spare = value.difference(),
+            Some(value) if phrase.says("spare") && spare.is_none() => {
+                spare = Some(value.difference());
+            }
             Some(value) if limit.is_none() => limit = Some(value.si()),
             _ => return Err(odd(line, &phrase, WRITE)),
         }
@@ -1141,6 +1250,7 @@ fn keep_of(line: &Line, warmest: f64) -> Result<(f64, f64), Refused> {
             "a part that heats up is warmer than the air; raise the limit",
         ));
     }
+    let spare = spare.unwrap_or(0.0);
     if spare < 0.0 {
         return Err(line.refused(
             "the spare is less than nothing",
@@ -2350,7 +2460,7 @@ fn assumptions(part: &Part, calm: Option<Calm>, assumed: &mut Vec<Assumed>) {
         assumed.push(Assumed {
             what: "the surface",
             value: format!(
-                "a flat piece has an emissivity of {:.2} over all directions, and all cooled faces together {:.2}, because the fins see each other",
+                "a flat piece has an emissivity of {:.2} over all directions and at every temperature, and all cooled faces together {:.2}, because the fins see each other",
                 skin.finish.gray[1], skin.emissivity
             ),
             source: format!("{}{own}", skin.finish.source),
@@ -2698,6 +2808,56 @@ keep hottest point below 80 C, 5 C to spare
                 "raise",
             ),
             ("insulated", "insulated bottom, lid", "`lid`", "bottom, top"),
+            // Passed over, each of these would have got the answer to another question.
+            (
+                "keep",
+                "keep hottest point above 75 C",
+                "`above` means nothing here",
+                "point below 75 C",
+            ),
+            ("keep", "keep average below 75 C", "`average`", "hottest"),
+            (
+                "keep",
+                "keep hottest point below 80 C, 5 C to spare, 6 C to spare",
+                "cannot read `6 C to spare`",
+                "hottest",
+            ),
+            ("heat", "heat 3 W per fin", "`per`", "3 W under the base"),
+            ("heat", "heat 3 W on 2 chips", "`chips`", "source"),
+            ("heat", "heat 3 W, 50 %", "cannot read `50 %`", "3 W"),
+            (
+                "heat",
+                "heat 3 W and 5 W under the base",
+                "more than one power",
+                "the sum",
+            ),
+            ("air", "air 20 C, no fan 2 L/s", "`no`", "still"),
+            (
+                "air",
+                "air 20 C, 30 C, fan 2 L/s",
+                "the same setting twice",
+                "each setting once",
+            ),
+            (
+                "fins",
+                "fins 4 pins, 6 mm thick, 20 mm high",
+                "`pins`",
+                "thick",
+            ),
+            (
+                "fins",
+                "fins 4, 6 mm thick, 8 mm wide, 20 mm high",
+                "cannot read `8 mm wide`",
+                "6 mm thick",
+            ),
+            // The first size is the width, whatever is written beside it.
+            (
+                "base",
+                "base 60 mm long x 80 mm wide x 5 mm",
+                "`long`",
+                "80 x 60 x 5 mm",
+            ),
+            ("room", "room 20 to 40 C outside", "`outside`", "20 to 40 C"),
         ] {
             let text = with(PART, key, Some(line));
             let why = part(&text).unwrap_err();
@@ -3132,6 +3292,12 @@ keep hottest point below 80 C, 5 C to spare
                 "heat 3 W under the base",
                 "joint 0.4 K/W, 0.5 K/W",
                 "cannot read `0.5 K/W`",
+                "joint",
+            ),
+            (
+                "heat 3 W under the base",
+                "joint 0.4 K/W twice",
+                "`twice` means nothing here",
                 "joint",
             ),
             (
